@@ -36,7 +36,7 @@
 // count at `maxCandidatesPerType`. Any internal exception returns [] so a
 // pathological input degrades coverage rather than hanging the worker.
 //
-// PLAN.md → D3 / mounted via `Object.assign(EncodedContentDetector.prototype,
+// Mounted via `Object.assign(EncodedContentDetector.prototype,
 // …)` so the candidates flow through `_processCommandObfuscation` (which
 // already handles severity, IOC extraction, and dangerous-keyword scoring).
 // ════════════════════════════════════════════════════════════════════════════

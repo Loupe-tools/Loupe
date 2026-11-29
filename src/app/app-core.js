@@ -37,15 +37,15 @@ class App {
     // entry is on screen (after ✕, or between stash and the next show).
     this.workspace = LoupeWorkspace.create();
     this._workspaceViewClosed = false;
-    // ── Render-epoch fence (Phase-1 of the C1/C2/C3 fix) ────────────────
+    // ── Render-epoch fence ───────────────────────────────────────────────
     // Monotonic counter bumped by `RenderRoute.run` on entry and on every
-    // fallback (watchdog timeout, size-cap, generic renderer error). Phase-2
-    // callers (PE/ELF/Mach-O/EVTX/encoded loops + WorkerManager + the next
+    // fallback (watchdog timeout, size-cap, generic renderer error).
+    // Callers (PE/ELF/Mach-O/EVTX/encoded loops + WorkerManager + the next
     // `_loadFile` invocation) capture it and ignore stale callbacks. The
     // current contract: any code path that intends to write to `app.findings`
     // / `app.currentResult` long after `RenderRoute.run` returned should
     // capture this value at the moment the work is queued and bail when it
-    // no longer matches. See PLAN.md C1 + the "Render-epoch fence" block in
+    // no longer matches. See the "Render-epoch fence" block in
     // src/render-route.js.
     this._renderEpoch = 0;
     // ── Drill-down navigation stack (single-owner, H6) ──────────────────

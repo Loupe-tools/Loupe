@@ -1749,7 +1749,7 @@ extendApp({
         nicelisted: !!r._nicelisted,               // carried through to STIX/MISP/CSV
         nicelistSource: r._nicelistSource || null, // 'Default Nicelist' | user-list display name | null
       };
-      // Reassembly provenance (Phase 4). When `_fromReassembly` is set the
+      // Reassembly provenance. When `_fromReassembly` is set the
       // IOC was surfaced ONLY by the EncodedReassembler's post-stitch
       // regex sweep — i.e. invisible in the per-finding cards above. CSV
       // / JSON consumers can use the flag to segregate stitched-only

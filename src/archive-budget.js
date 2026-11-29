@@ -1,6 +1,6 @@
 'use strict';
 // ════════════════════════════════════════════════════════════════════════════
-// archive-budget.js — aggregate archive-expansion budget (PLAN H5)
+// archive-budget.js — aggregate archive-expansion budget
 //
 // Each archive renderer enforces its own per-archive caps via
 // `PARSER_LIMITS.MAX_ENTRIES` (10 k rows) and the per-entry compression-ratio
