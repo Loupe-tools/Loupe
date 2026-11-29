@@ -33,6 +33,11 @@ class App {
     this.zoom = 100; this.dark = true; this.findings = null;
     this.fileHashes = null; this.sidebarOpen = false; this.activeTab = 'summary';
     this.currentResult = null; this._yaraResults = null; this._yaraEscHandler = null;
+    // The open investigation. One file until the analyst adds another.
+    this.case = (typeof LoupeCase !== 'undefined') ? LoupeCase.create() : null;
+    this._pendingCaseAdd = false;
+    this._caseAddNext = false;
+    this._caseRetainId = null;
     // ── Render-epoch fence (Phase-1 of the C1/C2/C3 fix) ────────────────
     // Monotonic counter bumped by `RenderRoute.run` on entry and on every
     // fallback (watchdog timeout, size-cap, generic renderer error). Phase-2
@@ -968,6 +973,7 @@ class App {
     // on some folder drops and the handle API sidesteps it entirely.
     const hasHandleDir = fsHandles.some(h => h && h.kind === 'directory');
     if (hasHandleDir) {
+      this._pendingCaseAdd = false;
       this._ingestFolderFromHandles(fsHandles, fileList);
       return;
     }
@@ -975,6 +981,7 @@ class App {
     // Path 1 — directory present in fsEntries → folder root.
     const hasDir = fsEntries.some(e => e && e.isDirectory);
     if (hasDir) {
+      this._pendingCaseAdd = false;
       // Pass the original FileList through so that, if the browser's
       // directory walker fails (Chromium macOS EncodingError on
       // `readEntries()` is a known offender), the ingest can fall back
@@ -990,6 +997,7 @@ class App {
     const hasRelPaths = fileList.some(f =>
       f && typeof f.webkitRelativePath === 'string' && f.webkitRelativePath);
     if (hasRelPaths) {
+      this._pendingCaseAdd = false;
       this._ingestFolderFromRelativePaths(fileList);
       return;
     }
@@ -997,6 +1005,7 @@ class App {
     // Path 3 — multi-file loose drop / multi-select picker. Bundle into
     // a synthetic "Dropped files" root so we never silently drop file 2..N.
     if (fileList.length > 1) {
+      this._pendingCaseAdd = false;
       // Multi-file drop onto an ACTIVE merged Timeline — route every
       // merge-eligible file through `_timelineTryHandle` (which in
       // turn calls `_timelineAddFile` because a Timeline is already
@@ -1075,8 +1084,18 @@ class App {
       return;
     }
 
-    // Path 4 — single file, regular flow.
+    // Path 4 — single file. Open replaces the investigation.
+    // Add (set by the Open menu before the picker) keeps the
+    // current file and appends this one.
     if (!fileList.length) return;
+    const adding = this._pendingCaseAdd && fileList.length === 1
+      && this.case && typeof LoupeCase !== 'undefined'
+      && LoupeCase.active(this.case);
+    this._pendingCaseAdd = false;
+    if (adding && typeof this._stashActiveCaseSource === 'function') {
+      this._stashActiveCaseSource();
+      this._caseAddNext = true;
+    }
     this._resetNavStack();
     this._loadFile(fileList[0]);
   }

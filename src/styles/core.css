@@ -271,6 +271,30 @@ body.dark #btn-close:hover {
   flex: 1;
 }
 
+.case-bar {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  max-width: 36vw;
+  overflow: auto;
+}
+.case-bar.hidden { display: none; }
+.case-chip {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 4px 8px;
+  border: 1px solid var(--hairline, #c3c7cf);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 12px;
+}
+.case-chip.is-active {
+  border-color: var(--accent, #3b82f6);
+}
+
 .tb-btn {
   padding: 6px 14px;
   border: 1px solid #c3c7cf;
