@@ -143,8 +143,9 @@ make that possible:
    loading the 9 MB bundle from `file://`. Tests must therefore tolerate
    prior-load state — see the cross-load reset in
    `_testApiResetCrossLoadState` (`src/app/app-test-api.js`), which
-   clears `findings`, `currentResult`, `_fileMeta`, `_skipTimelineRoute`
-   and the in-flight Timeline mount before every load. UI specs
+   clears `findings`, `currentResult`, `_fileMeta`, `_skipTimelineRoute`,
+   the in-flight Timeline mount, and the workspace file list before every
+   load. UI specs
    (`tests/e2e-ui/`) opt OUT — they need a virgin DOM and use
    `beforeEach(gotoBundle)`.
 

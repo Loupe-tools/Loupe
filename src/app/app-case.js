@@ -1,13 +1,12 @@
 'use strict';
-// App mixin — record the open investigation and switch between its files.
+// App mixin — record the workspace and switch between its files.
 // The data shape lives in src/case.js. This file only touches the DOM.
 
 extendApp({
 
   _noteCaseLoad(file) {
     if (typeof LoupeCase === 'undefined' || !this.case || !file) return null;
-    const drill = Array.isArray(this._navStack) && this._navStack.length > 0
-      && !this._caseAddNext;
+    const drill = !!this._caseDrillThisLoad;
     const retaining = this._caseRetainId != null;
     let src;
     if (retaining) {
@@ -23,15 +22,36 @@ extendApp({
         file,
       });
     } else {
-      src = LoupeCase.replaceRoot(this.case, {
+      // Open and drop append. They never wipe the other files.
+      src = LoupeCase.addRoot(this.case, {
         name: file.name,
         size: file.size,
         file,
       });
     }
     if (src && !drill && !retaining) src.file = file;
+    this._workspaceViewClosed = false;
+    this._toastWorkspaceEviction();
     this._renderCaseBar();
     return src;
+  },
+
+  _toastWorkspaceEviction() {
+    const evicted = this.case && this.case._lastEvicted;
+    if (!evicted) return;
+    this.case._lastEvicted = null;
+    if (typeof this._toast === 'function') {
+      this._toast('Workspace is full — removed ' + (evicted.name || 'a file'), 'info');
+    }
+  },
+
+  _demoteCaseTimeline() {
+    const src = (typeof LoupeCase !== 'undefined' && this.case)
+      ? LoupeCase.active(this.case) : null;
+    if (src && src.kind === 'timeline') {
+      src.kind = 'file';
+      this._renderCaseBar();
+    }
   },
 
   _markCaseTimeline() {
@@ -46,9 +66,10 @@ extendApp({
     const src = LoupeCase.active(this.case);
     if (!src) return;
     if (this._timelineCurrent) {
-      this._noteTimelineCaseFindings(this._timelineCurrent);
       src.kind = 'timeline';
-      src.view = { kind: 'timeline' };
+      const files = this._timelineWorkspaceFiles(this._timelineCurrent);
+      src.view = { kind: 'timeline', files: files };
+      if (files.length) src.file = files[0];
       try { this._timelineCurrent.destroy(); }
       catch (err) {
         if (typeof this._reportNonFatal === 'function') {
@@ -76,17 +97,22 @@ extendApp({
     return !!(this.case && typeof LoupeCase !== 'undefined' && LoupeCase.active(this.case));
   },
 
-  // Keep the open file and let the next `_loadFile` append instead of
-  // replacing. No-op when nothing is open.
-  _prepareCaseAdd() {
-    if (!this._caseHasOpenFile()) return false;
-    if (typeof this._stashActiveCaseSource === 'function') this._stashActiveCaseSource();
-    this._caseAddNext = true;
-    return true;
+  // File objects behind a timeline, including merged sources, so a
+  // later reopen can rebuild the same view.
+  _timelineWorkspaceFiles(view) {
+    const files = [];
+    if (view && view._sources && view._sources.length) {
+      for (let i = 0; i < view._sources.length; i++) {
+        const f = view._sources[i] && view._sources[i].file;
+        if (f) files.push(f);
+      }
+    }
+    if (!files.length && view && view.file) files.push(view.file);
+    return files;
   },
 
-  // Dropped files join the open investigation one at a time. A log
-  // dropped onto an open timeline still merges into that timeline.
+  // Dropped files join the workspace one at a time. A log dropped onto
+  // an open timeline still merges into that timeline.
   async _addDroppedFiles(fileList) {
     const list = fileList || [];
     for (let i = 0; i < list.length; i++) {
@@ -98,48 +124,104 @@ extendApp({
         && TIMELINE_MERGE_ELIGIBLE_KINDS.has(ext);
       if (merge) {
         try { await this._timelineAddFile(file); }
-        catch (_) { /* toast already shown */ }
+        catch (err) {
+          if (typeof this._reportNonFatal === 'function') {
+            this._reportNonFatal('workspace-drop-merge', err);
+          }
+        }
         continue;
       }
-      this._prepareCaseAdd();
       if (typeof this._resetNavStack === 'function') this._resetNavStack();
       await this._loadFile(file);
       if (this._timelineLoadInFlight) {
-        try { await this._timelineLoadInFlight; } catch (_) { /* toasted */ }
+        try { await this._timelineLoadInFlight; }
+        catch (err) {
+          if (typeof this._reportNonFatal === 'function') {
+            this._reportNonFatal('workspace-drop-timeline', err);
+          }
+        }
       }
     }
     if (typeof this._renderCaseBar === 'function') this._renderCaseBar();
   },
 
-  _beginCaseAdd() {
-    this._pendingCaseAdd = true;
-    const fi = document.getElementById('file-input');
-    if (fi) fi.click();
-    const clear = () => {
-      if (this._pendingCaseAdd) this._pendingCaseAdd = false;
-    };
-    if (fi) fi.addEventListener('cancel', clear, { once: true });
-    window.addEventListener('focus', () => {
-      setTimeout(() => {
-        const input = document.getElementById('file-input');
-        if (this._pendingCaseAdd && input && (!input.files || !input.files.length)) {
-          this._pendingCaseAdd = false;
+  // Hide the current view. The file stays in the workspace.
+  _closeWorkspaceView() {
+    if (this._workspaceViewClosed) return;
+    this._caseTimelineReplay = null;
+    if (typeof this._stashActiveCaseSource === 'function') this._stashActiveCaseSource();
+    this._workspaceViewClosed = true;
+    if (typeof this._clearFile === 'function') this._clearFile({ keepCase: true });
+    this._renderCaseBar();
+  },
+
+  // Same file dropped or opened again — show the tile we already have.
+  _reopenWorkspaceFile(file) {
+    if (!this.case || typeof LoupeCase === 'undefined') return false;
+    const existing = LoupeCase.findByFile(this.case, file);
+    if (!existing) return false;
+    this._switchCaseSource(existing.id);
+    return true;
+  },
+
+  // Remove every file and return to the drop zone.
+  _clearWorkspace() {
+    this._closeCaseSwitcher();
+    this._caseTimelineReplay = null;
+    if (this._timelineCurrent) {
+      try { this._timelineCurrent.destroy(); }
+      catch (err) {
+        if (typeof this._reportNonFatal === 'function') {
+          this._reportNonFatal('workspace-clear', err);
         }
-      }, 500);
-    }, { once: true });
+      }
+      this._timelineCurrent = null;
+      const host = document.getElementById('timeline-root');
+      if (host) host.innerHTML = '';
+      document.body.classList.remove('has-timeline');
+    }
+    if (typeof this._clearFile === 'function') this._clearFile();
+  },
+
+  // Drop a file from the workspace. If it is on screen, close the view.
+  _removeWorkspaceFile(id) {
+    if (!this.case || typeof LoupeCase === 'undefined') return;
+    const wasShown = !this._workspaceViewClosed && this.case.activeId === id;
+    if (wasShown) {
+      this._workspaceViewClosed = true;
+      if (this._timelineCurrent) {
+        try { this._timelineCurrent.destroy(); }
+        catch (err) {
+          if (typeof this._reportNonFatal === 'function') {
+            this._reportNonFatal('workspace-remove', err);
+          }
+        }
+        this._timelineCurrent = null;
+        const host = document.getElementById('timeline-root');
+        if (host) host.innerHTML = '';
+        document.body.classList.remove('has-timeline');
+      }
+      if (typeof this._clearFile === 'function') this._clearFile({ keepCase: true });
+    }
+    LoupeCase.remove(this.case, id);
+    this._renderCaseBar();
   },
 
   _switchCaseSource(id) {
     if (typeof LoupeCase === 'undefined' || !this.case) return;
-    if (id === this.case.activeId) return;
     const src = LoupeCase.get(this.case, id);
     if (!src) return;
-    this._stashActiveCaseSource();
+    const same = id === this.case.activeId;
+    if (same && !this._workspaceViewClosed) return;
+    if (!this._workspaceViewClosed) this._stashActiveCaseSource();
+    this._workspaceViewClosed = false;
     LoupeCase.activate(this.case, id);
-    if (src.view && src.view.kind === 'timeline' && src.file) {
+    if (src.view && src.view.kind === 'timeline' && (src.file || (src.view.files && src.view.files[0]))) {
+      const files = (src.view.files && src.view.files.length) ? src.view.files : [src.file];
       this._caseRetainId = src.id;
+      this._caseTimelineReplay = files.slice(1);
       if (typeof this._resetNavStack === 'function') this._resetNavStack();
-      this._loadFile(src.file);
+      this._loadFile(files[0]);
       return;
     }
     if (src.view && src.view.kind === 'analyser' && src.view.frame
@@ -160,65 +242,24 @@ extendApp({
     }
   },
 
-  _noteTimelineCaseFindings(view) {
-    if (!this.case || typeof LoupeCase === 'undefined' || !view) return;
-    const src = LoupeCase.active(this.case);
-    if (!src) return;
-    const bag = this._timelineIndicatorBag(view);
-    if (!bag) return;
-    src.findings = bag;
-    src.kind = 'timeline';
-  },
-
-  _timelineIndicatorBag(view) {
-    const values = [];
-    const pushRefs = (findings) => {
-      const refs = findings && findings.externalRefs;
-      if (!Array.isArray(refs)) return;
-      for (let i = 0; i < refs.length; i++) {
-        const row = refs[i];
-        if (!row) continue;
-        if (typeof IOC !== 'undefined'
-            && (row.type === IOC.PATTERN || row.type === IOC.INFO || row.type === IOC.YARA)) {
-          continue;
-        }
-        const v = row.url || row.value;
-        if (v) values.push(v);
-      }
-    };
-    pushRefs(view._evtxFindings);
-    pushRefs(view._pcapFindings);
-    if (view._evtxFindingsBySource && typeof view._evtxFindingsBySource.forEach === 'function') {
-      view._evtxFindingsBySource.forEach(pushRefs);
-    }
-    const store = view.store;
-    const cols = view.columns;
-    if (store && cols && typeof store.getCell === 'function') {
-      const idxs = [];
-      for (let c = 0; c < cols.length; c++) {
-        const name = String(cols[c] || '').toLowerCase();
-        if (/ip|host|url|domain|email|addr/.test(name)) idxs.push(c);
-      }
-      const rows = Math.min(store.rowCount || 0, 4000);
-      let added = 0;
-      for (let r = 0; r < rows && added < 1500; r++) {
-        for (let i = 0; i < idxs.length && added < 1500; i++) {
-          const cell = store.getCell(r, idxs[i]);
-          if (!LoupeCase.worthIndexing(cell)) continue;
-          values.push(cell);
-          added++;
+  async _replayCaseTimelineMerges(view) {
+    const extra = this._caseTimelineReplay;
+    if (!extra || !extra.length || this._caseTimelineReplaying || !view) return;
+    this._caseTimelineReplay = null;
+    this._caseTimelineReplaying = true;
+    try {
+      for (let i = 0; i < extra.length; i++) {
+        if (this._workspaceViewClosed || !this._timelineCurrent) return;
+        if (!extra[i] || typeof this._timelineAddFile !== 'function') continue;
+        try { await this._timelineAddFile(extra[i]); }
+        catch (err) {
+          if (typeof this._reportNonFatal === 'function') {
+            this._reportNonFatal('workspace-timeline-replay', err);
+          }
         }
       }
-    }
-    return values.length ? LoupeCase.bag(values) : null;
-  },
-
-  _applyCaseTimelinePivot(view) {
-    const pend = this._pendingCasePivot;
-    if (!pend || !this.case || this.case.activeId !== pend.sourceId) return;
-    this._pendingCasePivot = null;
-    if (view && typeof view._pivotAnyContainsToggle === 'function' && pend.value) {
-      view._pivotAnyContainsToggle([pend.value]);
+    } finally {
+      this._caseTimelineReplaying = false;
     }
   },
 
@@ -235,30 +276,38 @@ extendApp({
         this._toggleCaseSwitcher();
       });
     }
+    if (!menu.dataset.keys) {
+      menu.dataset.keys = '1';
+      menu.addEventListener('keydown', (ev) => this._onCaseSwitcherKey(ev));
+    }
     const sources = (this.case && this.case.sources) || [];
-    if (sources.length < 2) {
+    if (!sources.length) {
       wrap.classList.add('hidden');
       this._closeCaseSwitcher();
       menu.replaceChildren();
       return;
     }
     wrap.classList.remove('hidden');
-    const active = this.case.activeId;
-    const current = sources.find(s => s.id === active);
+    const shown = !this._workspaceViewClosed;
+    const active = shown ? this.case.activeId : null;
     if (label) {
-      const name = (current && current.name) || 'Files';
-      label.textContent = sources.length + ' files';
-      btn.title = 'Showing ' + name + '. Switch open file.';
+      label.textContent = 'Workspace';
+      btn.title = sources.length === 1
+        ? '1 file in the workspace'
+        : (sources.length + ' files in the workspace');
     }
     menu.replaceChildren();
     for (let i = 0; i < sources.length; i++) {
       const src = sources[i];
       const face = this._caseTileFace(src);
-      const tile = document.createElement('button');
-      tile.type = 'button';
-      tile.className = 'case-tile case-tone-' + face.tone + (src.id === active ? ' is-active' : '');
-      tile.setAttribute('role', 'menuitemradio');
-      tile.setAttribute('aria-checked', src.id === active ? 'true' : 'false');
+      const on = src.id === active;
+      const tile = document.createElement('div');
+      tile.className = 'case-tile case-tone-' + face.tone + (on ? ' is-active' : '');
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.className = 'case-tile-open';
+      open.setAttribute('role', 'menuitemradio');
+      open.setAttribute('aria-checked', on ? 'true' : 'false');
       const mark = document.createElement('span');
       mark.className = 'case-tile-mark';
       mark.textContent = face.icon;
@@ -273,14 +322,32 @@ extendApp({
       meta.textContent = face.label;
       text.appendChild(name);
       text.appendChild(meta);
-      tile.appendChild(mark);
-      tile.appendChild(text);
-      tile.addEventListener('click', () => {
+      open.appendChild(mark);
+      open.appendChild(text);
+      open.addEventListener('click', () => {
         this._closeCaseSwitcher();
         this._switchCaseSource(src.id);
       });
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'case-tile-remove';
+      remove.textContent = '\u2715';
+      remove.title = 'Remove from workspace';
+      remove.setAttribute('aria-label', 'Remove ' + (src.name || 'file') + ' from workspace');
+      remove.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._removeWorkspaceFile(src.id);
+      });
+      tile.appendChild(open);
+      tile.appendChild(remove);
       menu.appendChild(tile);
     }
+    const clear = document.createElement('button');
+    clear.type = 'button';
+    clear.className = 'case-workspace-clear';
+    clear.textContent = 'Clear workspace';
+    clear.addEventListener('click', () => this._clearWorkspace());
+    menu.appendChild(clear);
   },
 
   _caseTileFace(src) {
@@ -331,11 +398,36 @@ extendApp({
           && (menu.contains(ev.target) || btn.contains(ev.target))) return;
       this._closeCaseSwitcher();
     };
+    const gen = (this._caseSwitcherGen = (this._caseSwitcherGen || 0) + 1);
     this._caseSwitcherDismiss = off;
     setTimeout(() => {
+      if (this._caseSwitcherGen !== gen) return;
       document.addEventListener('mousedown', off, true);
       document.addEventListener('keydown', off, true);
+      const active = menu.querySelector('.case-tile.is-active .case-tile-open')
+        || menu.querySelector('.case-tile-open');
+      if (active) active.focus();
     }, 0);
+  },
+
+  _onCaseSwitcherKey(ev) {
+    const menu = document.getElementById('case-switcher-menu');
+    if (!menu || menu.classList.contains('hidden')) return;
+    const items = menu.querySelectorAll('.case-tile-open, .case-workspace-clear');
+    if (!items.length) return;
+    let i = -1;
+    for (let n = 0; n < items.length; n++) {
+      if (items[n] === document.activeElement) { i = n; break; }
+    }
+    let next = -1;
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowRight') next = (i + 1) % items.length;
+    else if (ev.key === 'ArrowUp' || ev.key === 'ArrowLeft') next = (i - 1 + items.length) % items.length;
+    else if (ev.key === 'Home') next = 0;
+    else if (ev.key === 'End') next = items.length - 1;
+    else return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    items[next].focus();
   },
 
   _closeCaseSwitcher() {
@@ -343,6 +435,7 @@ extendApp({
     const btn = document.getElementById('btn-case');
     if (menu) menu.classList.add('hidden');
     if (btn) btn.setAttribute('aria-expanded', 'false');
+    this._caseSwitcherGen = (this._caseSwitcherGen || 0) + 1;
     if (this._caseSwitcherDismiss) {
       document.removeEventListener('mousedown', this._caseSwitcherDismiss, true);
       document.removeEventListener('keydown', this._caseSwitcherDismiss, true);

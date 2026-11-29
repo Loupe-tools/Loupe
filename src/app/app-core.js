@@ -33,8 +33,9 @@ class App {
     this.zoom = 100; this.dark = true; this.findings = null;
     this.fileHashes = null; this.sidebarOpen = false; this.activeTab = 'summary';
     this.currentResult = null; this._yaraResults = null; this._yaraEscHandler = null;
-    // The open investigation. One file until the analyst adds another.
+    // Session workspace. Opening or dropping a file appends it.
     this.case = (typeof LoupeCase !== 'undefined') ? LoupeCase.create() : null;
+    this._workspaceViewClosed = false;
     this._pendingCaseAdd = false;
     this._caseAddNext = false;
     this._caseRetainId = null;
@@ -377,19 +378,19 @@ class App {
           // If neither handles nor entries produced directories, fall
           // through to the flat files list.
           if (fsHandles.length || fsEntries.length) {
-            this._handleFiles(files, opts);
+            this._handleFiles(files, Object.assign({ fromDrop: true }, opts));
           } else if (files && files.length) {
-            this._handleFiles(files);
+            this._handleFiles(files, { fromDrop: true });
           }
         });
         return;
       }
       if (fsEntries.length) {
-        this._handleFiles(files, { fsEntries });
+        this._handleFiles(files, { fsEntries, fromDrop: true });
         return;
       }
       if (files && files.length) {
-        this._handleFiles(files);
+        this._handleFiles(files, { fromDrop: true });
       }
     });
 
@@ -419,7 +420,7 @@ class App {
       hideOverlay();
       dz.classList.remove('drag-over');
       if (e.detail?.files) {
-        this._handleFiles(e.detail.files);
+        this._handleFiles(e.detail.files, { fromDrop: true });
       }
     });
 
@@ -530,10 +531,9 @@ class App {
     // macOS Chrome's drag-drop `EncodingError` bug.
     document.getElementById('btn-open').addEventListener('click', () => this._toggleOpenMenu());
     document.getElementById('btn-close').addEventListener('click', () => {
-      // Timeline view owns its own cleanup path; fall through to the regular
-      // analyser close otherwise. `_timelineCurrent` is the single source of
-      // truth for "a timeline file is loaded right now".
-      if (this._timelineCurrent) this._clearTimelineFile();
+      // Close the view only. The file stays in the workspace picker.
+      if (typeof this._closeWorkspaceView === 'function') this._closeWorkspaceView();
+      else if (this._timelineCurrent) this._clearTimelineFile();
       else this._clearFile();
     });
 
@@ -1006,6 +1006,14 @@ class App {
     // a synthetic "Dropped files" root so we never silently drop file 2..N.
     if (fileList.length > 1) {
       this._pendingCaseAdd = false;
+      // A pile dropped onto a workspace that is not already a timeline
+      // joins that workspace one file at a time. An open timeline still
+      // takes the merge path below.
+      if (o.fromDrop && this._caseHasOpenFile() && !this._timelineCurrent
+          && typeof this._addDroppedFiles === 'function') {
+        this._addDroppedFiles(fileList);
+        return;
+      }
       // Multi-file drop onto an ACTIVE merged Timeline — route every
       // merge-eligible file through `_timelineTryHandle` (which in
       // turn calls `_timelineAddFile` because a Timeline is already
@@ -1058,7 +1066,12 @@ class App {
         if (allEligible) {
           (async () => {
             this._resetNavStack();
+            if (!this._workspaceViewClosed && typeof this._stashActiveCaseSource === 'function') {
+              this._stashActiveCaseSource();
+            }
             // Mount the first file as a Timeline, then await the kick.
+            // `_timelineTryHandle` does not go through `_loadFile`, so
+            // the workspace entry is recorded only after the mount sticks.
             this._timelineTryHandle(fileList[0]);
             if (this._timelineLoadInFlight) {
               try { await this._timelineLoadInFlight; } catch (_) { /* toasted */ }
@@ -1069,6 +1082,18 @@ class App {
             if (!this._timelineCurrent) {
               this._ingestLooseMultiFile(fileList);
               return;
+            }
+            this._workspaceViewClosed = false;
+            const already = (typeof LoupeCase !== 'undefined')
+              ? LoupeCase.findByFile(this.case, fileList[0]) : null;
+            if (already) {
+              LoupeCase.activate(this.case, already.id);
+              already.kind = 'timeline';
+              already.file = fileList[0];
+              if (typeof this._renderCaseBar === 'function') this._renderCaseBar();
+            } else if (typeof this._noteCaseLoad === 'function') {
+              this._noteCaseLoad(fileList[0]);
+              if (typeof this._markCaseTimeline === 'function') this._markCaseTimeline();
             }
             for (let i = 1; i < fileList.length; i++) {
               try {
@@ -1084,20 +1109,25 @@ class App {
       return;
     }
 
-    // Path 4 — single file. Open replaces the investigation.
-    // Add (set by the Open menu before the picker) keeps the
-    // current file and appends this one.
+    // Path 4 — single file. It joins the workspace. A merge-eligible
+    // log dropped onto an open timeline still merges into that timeline.
     if (!fileList.length) return;
-    const adding = this._pendingCaseAdd && fileList.length === 1
-      && this.case && typeof LoupeCase !== 'undefined'
-      && LoupeCase.active(this.case);
-    this._pendingCaseAdd = false;
-    if (adding && typeof this._stashActiveCaseSource === 'function') {
-      this._stashActiveCaseSource();
-      this._caseAddNext = true;
+    const file = fileList[0];
+    const ext = (file && file.name) ? file.name.split('.').pop().toLowerCase() : '';
+    if (o.fromDrop && this._timelineCurrent && this._timelineAddFile
+        && typeof TIMELINE_MERGE_ELIGIBLE_KINDS !== 'undefined'
+        && TIMELINE_MERGE_ELIGIBLE_KINDS.has(ext)) {
+      this._pendingCaseAdd = false;
+      this._timelineAddFile(file).catch((err) => {
+        if (typeof this._reportNonFatal === 'function') {
+          this._reportNonFatal('workspace-drop-merge', err);
+        }
+      });
+      return;
     }
+    this._pendingCaseAdd = false;
     this._resetNavStack();
-    this._loadFile(fileList[0]);
+    this._loadFile(file);
   }
 
   // ── Folder ingress: webkitGetAsEntry path ──────────────────────────

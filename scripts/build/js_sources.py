@@ -113,7 +113,7 @@ APP_JS_FILES = [
     # on first use. Must load before any renderer that calls it.
     'src/lazy-vendors.js',
 
-    # case.js — investigation index (`LoupeCase`). No DOM. Must load
+    # case.js — workspace index (`LoupeCase`). No DOM. Must load
     # before app-core.js so the constructor can create `this.case`.
     'src/case.js',
 
@@ -778,7 +778,7 @@ APP_JS_FILES = [
     # (defines `extendApp`) before us, and us before `app-load.js`
     # (the consumer).
     'src/app/app-file-meta.js',
-    # app-case.js — chip bar and snapshot switch for LoupeCase.
+    # app-case.js — workspace picker and snapshot switch for LoupeCase.
     # Must load after app-core.js (`extendApp`) and before any
     # runtime call; placed next to the load path it records.
     'src/app/app-case.js',

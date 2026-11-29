@@ -295,19 +295,49 @@ body.dark .case-switcher-menu {
   box-shadow: 0 8px 28px rgba(0, 0, 0, .6);
 }
 .case-tile {
+  position: relative;
+  min-height: 58px;
+  border: 1px solid var(--hairline, #d0d3da);
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+}
+.case-tile-open {
   display: flex;
   flex-direction: row;
   align-items: center;
   gap: 8px;
+  width: 100%;
   min-height: 58px;
-  padding: 8px;
-  border: 1px solid var(--hairline, #d0d3da);
+  padding: 8px 26px 8px 8px;
+  border: none;
   border-radius: 10px;
   background: transparent;
   color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+.case-tile-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  opacity: .55;
+  cursor: pointer;
+  line-height: 18px;
+  font-size: 11px;
+}
+.case-tile-remove:hover {
+  opacity: 1;
+  color: var(--risk-high);
+  background: rgb(var(--risk-high-rgb) / .15);
 }
 .case-tile:hover {
   border-color: var(--case-tone, var(--accent, #3b82f6));
@@ -361,19 +391,22 @@ body.dark .case-switcher-menu {
 .case-tone-log { --case-tone: #fb7185; }
 .case-tone-timeline { --case-tone: #a78bfa; }
 .case-tone-file { --case-tone: #94a3b8; }
-.ioc-case-peers { margin-top: 2px; }
-.ioc-case-peer {
-  display: inline;
-  margin-right: 6px;
-  padding: 0;
+.case-workspace-clear {
+  grid-column: 1 / -1;
+  margin-top: 2px;
+  padding: 6px 8px;
   border: none;
-  background: none;
-  color: var(--accent, #3b82f6);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--risk-high);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
   cursor: pointer;
-  font-size: 11px;
-  text-decoration: underline;
 }
-tr.ioc-case-hit { outline: 2px solid var(--accent, #3b82f6); }
+.case-workspace-clear:hover {
+  background: rgb(var(--risk-high-rgb) / .12);
+}
 
 .tb-btn {
   padding: 6px 14px;
