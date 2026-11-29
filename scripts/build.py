@@ -952,11 +952,11 @@ HTML = f"""<!DOCTYPE html>
       </div>
       <button class="tb-btn hidden" id="btn-close" title="Close file">✕</button>
       <nav class="hidden" id="breadcrumbs" aria-label="File path"></nav>
-      <div class="tb-menu-wrap hidden" id="case-switcher">
-        <button type="button" class="tb-btn" id="btn-case" aria-haspopup="menu" aria-expanded="false" title="Workspace">
-          <span id="case-switcher-label">Workspace</span> <span class="tb-caret">▾</span>
+      <div class="tb-menu-wrap hidden" id="ws-switcher">
+        <button type="button" class="tb-btn" id="btn-ws" aria-haspopup="menu" aria-expanded="false" title="Workspace">
+          Workspace <span class="tb-caret">▾</span>
         </button>
-        <div class="case-switcher-menu hidden" id="case-switcher-menu" role="menu" aria-label="Workspace"></div>
+        <div class="ws-menu hidden" id="ws-menu" role="menu" aria-label="Workspace"></div>
       </div>
     </div>
     <div class="tb-spacer"></div>

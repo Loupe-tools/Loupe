@@ -113,9 +113,9 @@ APP_JS_FILES = [
     # on first use. Must load before any renderer that calls it.
     'src/lazy-vendors.js',
 
-    # case.js — workspace index (`LoupeCase`). No DOM. Must load
-    # before app-core.js so the constructor can create `this.case`.
-    'src/case.js',
+    # workspace.js — open-file list (`LoupeWorkspace`). No DOM. Must
+    # load before app-core.js so the constructor can create it.
+    'src/workspace.js',
 
     # renderer-helpers.js — shared pushExternalRef / mirrorDetectionsToExternalRefs /
     # calibrateRiskFromEvidence primitives for format handlers. Must load
@@ -778,10 +778,9 @@ APP_JS_FILES = [
     # (defines `extendApp`) before us, and us before `app-load.js`
     # (the consumer).
     'src/app/app-file-meta.js',
-    # app-case.js — workspace picker and snapshot switch for LoupeCase.
-    # Must load after app-core.js (`extendApp`) and before any
-    # runtime call; placed next to the load path it records.
-    'src/app/app-case.js',
+    # app-workspace.js — workspace switcher and the `_loadFile` hook.
+    # Needs `extendApp` from app-core.js.
+    'src/app/app-workspace.js',
     'src/app/app-load.js',
     'src/app/app-sidebar.js',
     # app-sidebar-focus.js holds the click-to-focus / highlighting engine:

@@ -837,10 +837,13 @@ extendApp({
     // checks the captured epoch it sees a stale value and no-ops on its
     // `app.findings` / `currentResult` writes.
     this._setRenderResult(null);
-    const keepCase = opts && opts.keepCase;
-    if (!keepCase && typeof LoupeCase !== 'undefined' && this.case) LoupeCase.clear(this.case);
-    if (!keepCase) this._workspaceViewClosed = false;
-    if (typeof this._renderCaseBar === 'function') this._renderCaseBar();
+    // `keepWorkspace`: ✕ and failed loads hide the view but keep the
+    // open-file list. Every other caller empties it.
+    if (!(opts && opts.keepWorkspace)) {
+      LoupeWorkspace.clear(this.workspace);
+      this._workspaceViewClosed = false;
+    }
+    this._renderWorkspaceBar();
 
     // ── Stale-load guard reset ────────────────────────────────────────────
     // `_loadToken` is the monotonic counter `_loadFile` bumps on every

@@ -57,6 +57,7 @@ const CSS_SRC = fs.readFileSync(
 const ctx = loadModules([
   'src/constants.js',
   'src/archive-budget.js',
+  'src/workspace.js',
   'src/app/app-core.js',
   'src/app/app-sidebar-focus.js',
 ], { expose: ['App', 'extendApp'] });

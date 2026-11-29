@@ -233,17 +233,27 @@ flowchart TD
     CTF --> CTFs[String search inside<br/>container._rawText]
 ```
 
-### Workspace (`LoupeCase`)
+### Workspace
 
-`src/case.js` is the list of files in the session workspace. The UI
-never says "case". Open and drop append a file (cap 8) and show it.
-The toolbar **Workspace** menu switches files. ✕ closes the view and
-keeps the file in the menu. The ✕ on a tile removes that file.
-**Clear workspace** drops every file. Opening a file already in the
-workspace (same name, size, and mtime) switches to that tile instead
-of adding another. Drill-down stays on the active file's nav stack.
-Analyser files restore the detached page. Timeline files reload; a
-merged timeline replays its source files.
+`src/workspace.js` (`LoupeWorkspace`) is the list of open files, as
+plain data. `src/app/app-workspace.js` renders the toolbar menu and
+owns `_workspaceBeforeLoad`, which `_loadFile` calls first:
+
+- `_loadFile(file, buf, { drill: true })` — drill-down inside the
+  shown file. The workspace is untouched; `openInnerFile` passes it.
+- `_loadFile(file, buf, { workspaceId })` — re-render that entry.
+- Anything else is a new file. If an entry already has the same
+  name, size, and mtime, that entry is shown instead. Otherwise the
+  shown view is stashed and a new entry is added (cap 8; the oldest
+  is dropped with a toast). A merge-eligible log opened while a
+  Timeline is shown merges into it and adds no entry.
+
+Stashed analyser views keep the detached page and buffer, so only the
+3 most recently hidden keep one (`MAX_LIVE_VIEWS`); older entries
+re-render from their `File`. Timeline entries keep only their source
+files and replay the merge when shown again. `_clearFile()` empties
+the workspace unless called with `{ keepWorkspace: true }` (✕ and
+failed loads).
 
 ### Render-epoch contract
 
