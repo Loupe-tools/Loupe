@@ -215,10 +215,7 @@ extendApp({
 // onto the prototype. `App.init()` calls `this._initSettings()` directly
 // (defined in `app-settings.js`, two files after `app-ui.js` in
 // `APP_JS_FILES`) — a mid-bundle kick-off threw
-// `TypeError: this._initSettings is not a function`, aborting `init()`
-// between `BgCanvas.setTheme()` (already invoked from `_initTheme`) and
-// `BgCanvas.init()`, which left the background canvas running on an
-// unsized 0×0 surface (the visible "janky starburst" symptom).
+// `TypeError: this._initSettings is not a function` and aborted `init()`.
 //
 // Putting the kick-off at the END of the bundle preserves the Tier 3
 // property — the App `<script>` block still parses *before* the heavy

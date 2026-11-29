@@ -162,8 +162,7 @@ extendApp({
 
   // ── Themes tab ─────────────────────────────────────────────────────────
   // Six-theme tile grid. Clicking a tile delegates to App._setTheme (defined
-  // in app-ui.js), which updates `loupe_theme`, swaps the body class, and
-  // re-runs the backdrop engine map (app-bg.js).
+  // in app-ui.js), which updates `loupe_theme` and swaps the body class.
   _renderThemesTab(body) {
     const themeRow = document.createElement('div');
     themeRow.className = 'settings-row';

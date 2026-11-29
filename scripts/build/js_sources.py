@@ -566,15 +566,6 @@ APP_JS_FILES = [
     # factory merged with bespoke overrides in app-load.js. Must load AFTER
     # every renderer class the SPEC references and BEFORE app-load.js.
     'src/renderer-dispatch-factory.js',
-    # app-bg.js — subtle per-theme animated landing-surface background
-    # (plasma drift on light/dark, floating hearts on mocha, floating
-    # kittens on latte, golden-ratio phyllotaxis spiral on solarized,
-    # nothing at all on midnight / prefers-reduced-motion). Exposes
-    # `window.BgCanvas = { init, setTheme }`. Must load BEFORE
-    # app-core.js (which calls `BgCanvas.init()` inside `App.init()`)
-    # and BEFORE app-ui.js (which calls `BgCanvas.setTheme(id)` from
-    # `_setTheme()` after applying the body class).
-    'src/app/app-bg.js',
     'src/app/app-core.js',
 
     # src/app/timeline/ — Timeline mode (CSV / TSV / EVTX / SQLite browser

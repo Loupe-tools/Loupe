@@ -4582,45 +4582,6 @@ body.dark mark.evtx-ioc-highlight-flash {
   }
 }
 
-/* ── Landing-surface background canvas ─────────────────────────────────
-   `#bg-canvas` is a single full-viewport <canvas> injected as the first
-   body child by `src/app/app-bg.js`. It paints a subtle per-theme
-   ambient effect (plasma drift / cute hearts / cute kitties / golden-
-   ratio spiral, see app-bg.js for the full lineup) that reads as a
-   background wash on the landing surface and sits behind every opaque
-   chrome element.
-
-   Why z-index:-1 (and not a positive value with pointer-events:none)?
-     • body keeps its own `background` / gradient painted beneath the
-       canvas — the canvas layers on top for subtle colour, not as a
-       replacement for the palette.
-     • Every toolbar / sidebar / viewer / dialog in core.css + viewers.css
-       is already in-flow at z-index:auto, so sitting the canvas at -1
-       means we never have to touch any other stacking context.
-
-   Hidden entirely when:
-     • a file is loaded (`.has-document` on the drop zone)
-     • the Midnight theme is active (OLED pure-black must stay pure-black)
-     • the user has `prefers-reduced-motion: reduce`
-*/
-#bg-canvas {
-  position: fixed;
-  inset: 0;
-  width: 100vw;
-  height: 100vh;
-  z-index: -1;
-  pointer-events: none;
-  display: block;
-}
-
-body.theme-midnight #bg-canvas { display: none; }
-body.has-document-loaded #bg-canvas,
-body:has(#drop-zone.has-document) #bg-canvas { display: none; }
-
-@media (prefers-reduced-motion: reduce) {
-  #bg-canvas { display: none; }
-}
-
 /* ── Drop zone ── */
 #drop-zone {
 
