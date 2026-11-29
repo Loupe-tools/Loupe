@@ -72,6 +72,45 @@ extendApp({
     };
   },
 
+  _caseHasOpenFile() {
+    return !!(this.case && typeof LoupeCase !== 'undefined' && LoupeCase.active(this.case));
+  },
+
+  // Keep the open file and let the next `_loadFile` append instead of
+  // replacing. No-op when nothing is open.
+  _prepareCaseAdd() {
+    if (!this._caseHasOpenFile()) return false;
+    if (typeof this._stashActiveCaseSource === 'function') this._stashActiveCaseSource();
+    this._caseAddNext = true;
+    return true;
+  },
+
+  // Dropped files join the open investigation one at a time. A log
+  // dropped onto an open timeline still merges into that timeline.
+  async _addDroppedFiles(fileList) {
+    const list = fileList || [];
+    for (let i = 0; i < list.length; i++) {
+      const file = list[i];
+      if (!file) continue;
+      const ext = (file.name || '').split('.').pop().toLowerCase();
+      const merge = this._timelineCurrent && this._timelineAddFile
+        && typeof TIMELINE_MERGE_ELIGIBLE_KINDS !== 'undefined'
+        && TIMELINE_MERGE_ELIGIBLE_KINDS.has(ext);
+      if (merge) {
+        try { await this._timelineAddFile(file); }
+        catch (_) { /* toast already shown */ }
+        continue;
+      }
+      this._prepareCaseAdd();
+      if (typeof this._resetNavStack === 'function') this._resetNavStack();
+      await this._loadFile(file);
+      if (this._timelineLoadInFlight) {
+        try { await this._timelineLoadInFlight; } catch (_) { /* toasted */ }
+      }
+    }
+    if (typeof this._renderCaseBar === 'function') this._renderCaseBar();
+  },
+
   _beginCaseAdd() {
     this._pendingCaseAdd = true;
     const fi = document.getElementById('file-input');
@@ -184,28 +223,89 @@ extendApp({
   },
 
   _renderCaseBar() {
-    const bar = document.getElementById('case-bar');
-    if (!bar) return;
+    const wrap = document.getElementById('case-switcher');
+    const btn = document.getElementById('btn-case');
+    const menu = document.getElementById('case-switcher-menu');
+    const label = document.getElementById('case-switcher-label');
+    if (!wrap || !btn || !menu) return;
+    if (!btn.dataset.bound) {
+      btn.dataset.bound = '1';
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._toggleCaseSwitcher();
+      });
+    }
     const sources = (this.case && this.case.sources) || [];
     if (sources.length < 2) {
-      bar.classList.add('hidden');
-      bar.replaceChildren();
+      wrap.classList.add('hidden');
+      this._closeCaseSwitcher();
+      menu.replaceChildren();
       return;
     }
-    bar.classList.remove('hidden');
-    bar.replaceChildren();
+    wrap.classList.remove('hidden');
     const active = this.case.activeId;
+    const current = sources.find(s => s.id === active);
+    if (label) {
+      const name = (current && current.name) || 'Files';
+      label.textContent = sources.length + ' files';
+      btn.title = 'Showing ' + name + '. Switch open file.';
+    }
+    menu.replaceChildren();
     for (let i = 0; i < sources.length; i++) {
       const src = sources[i];
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'case-chip' + (src.id === active ? ' is-active' : '');
-      btn.textContent = src.name || 'Untitled';
-      btn.title = src.kind === 'timeline'
-        ? 'Show this timeline'
-        : 'Show this file';
-      btn.addEventListener('click', () => this._switchCaseSource(src.id));
-      bar.appendChild(btn);
+      const tile = document.createElement('button');
+      tile.type = 'button';
+      tile.className = 'case-tile' + (src.id === active ? ' is-active' : '');
+      tile.setAttribute('role', 'menuitemradio');
+      tile.setAttribute('aria-checked', src.id === active ? 'true' : 'false');
+      const name = document.createElement('span');
+      name.className = 'case-tile-name';
+      name.textContent = src.name || 'Untitled';
+      const meta = document.createElement('span');
+      meta.className = 'case-tile-meta';
+      meta.textContent = src.kind === 'timeline' ? 'Timeline' : 'File';
+      tile.appendChild(name);
+      tile.appendChild(meta);
+      tile.addEventListener('click', () => {
+        this._closeCaseSwitcher();
+        this._switchCaseSource(src.id);
+      });
+      menu.appendChild(tile);
+    }
+  },
+
+  _toggleCaseSwitcher() {
+    const menu = document.getElementById('case-switcher-menu');
+    const btn = document.getElementById('btn-case');
+    if (!menu || !btn) return;
+    if (!menu.classList.contains('hidden')) {
+      this._closeCaseSwitcher();
+      return;
+    }
+    menu.classList.remove('hidden');
+    btn.setAttribute('aria-expanded', 'true');
+    const off = (ev) => {
+      if (ev.type === 'keydown' && ev.key !== 'Escape') return;
+      if (ev.type === 'mousedown'
+          && (menu.contains(ev.target) || btn.contains(ev.target))) return;
+      this._closeCaseSwitcher();
+    };
+    this._caseSwitcherDismiss = off;
+    setTimeout(() => {
+      document.addEventListener('mousedown', off, true);
+      document.addEventListener('keydown', off, true);
+    }, 0);
+  },
+
+  _closeCaseSwitcher() {
+    const menu = document.getElementById('case-switcher-menu');
+    const btn = document.getElementById('btn-case');
+    if (menu) menu.classList.add('hidden');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+    if (this._caseSwitcherDismiss) {
+      document.removeEventListener('mousedown', this._caseSwitcherDismiss, true);
+      document.removeEventListener('keydown', this._caseSwitcherDismiss, true);
+      this._caseSwitcherDismiss = null;
     }
   },
 });

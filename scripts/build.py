@@ -937,7 +937,12 @@ HTML = f"""<!DOCTYPE html>
       </div>
       <button class="tb-btn hidden" id="btn-close" title="Close file (Esc)">✕</button>
       <nav class="hidden" id="breadcrumbs" aria-label="File path"></nav>
-      <div id="case-bar" class="case-bar hidden" aria-label="Investigation files"></div>
+      <div class="tb-menu-wrap hidden" id="case-switcher">
+        <button type="button" class="tb-btn" id="btn-case" aria-haspopup="menu" aria-expanded="false" title="Switch open file">
+          <span id="case-switcher-label">Files</span> <span class="tb-caret">▾</span>
+        </button>
+        <div class="case-switcher-menu hidden" id="case-switcher-menu" role="menu" aria-label="Open files"></div>
+      </div>
     </div>
     <div class="tb-spacer"></div>
     <div class="tb-separator"></div>
