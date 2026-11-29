@@ -76,6 +76,10 @@ test.describe('screenshots', () => {
     await drop(page, 'examples/windows-scripts/ps-obfuscation.ps1');
     await page.evaluate(() => (window as any).app._openYaraDialog());
     await page.waitForTimeout(400);
+    // The filter is focused on open and shows its suggestion list; blur
+    // it so the shot shows the rule list.
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.waitForTimeout(200);
     await shot(page, 'yara.png');
     await page.keyboard.press('Escape');
     for (const [tab, file] of [['themes', 'themes.png'], ['help', 'help.png'], ['nicelists', 'nicelist.png'], ['settings', 'settings.png']]) {

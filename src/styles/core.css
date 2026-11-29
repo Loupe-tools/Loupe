@@ -922,9 +922,9 @@ body.dark .btn-pill-group .tb-btn+.tb-btn {
 }
 
 .vt-search input {
-  width: 100%;
-  min-width: 180px;
-  max-width: 280px;
+  flex: 0 1 280px;
+  width: 0;
+  min-width: 120px;
   height: 32px;
   margin-right: 4px;
   padding: 0 10px 0 32px;
@@ -948,6 +948,7 @@ body.dark .btn-pill-group .tb-btn+.tb-btn {
 
 .vt-search-nav,
 .vt-zoom-btn {
+  flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -969,8 +970,12 @@ body.dark .btn-pill-group .tb-btn+.tb-btn {
   color: var(--text-strong);
 }
 
+#doc-search-count:empty {
+  display: none;
+}
+
 #doc-search-count {
-  min-width: 55px;
+  flex: none;
   margin-left: 6px;
   color: var(--text-muted);
   font-size: 12px;
