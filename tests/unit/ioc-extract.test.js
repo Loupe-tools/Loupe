@@ -79,6 +79,26 @@ test('ioc-extract: dedupes against pre-seeded existingValues', () => {
   assert.equal(valuesOfType(dedup.findings, IOC.URL).length, 0);
 });
 
+test('ioc-extract: IPs inside URLs are not re-emitted; bare IPs are', () => {
+  // `_insideUrl` must stay correct when the URL span list is long — the
+  // lookup is a binary search over sorted non-overlapping spans.
+  const urls = [];
+  for (let i = 1; i <= 40; i++) {
+    const oct = i + 10;
+    urls.push(`https://cdn.example/p/${oct}?h=203.0.113.${oct}`);
+  }
+  const text = urls.join(' ') + ' bare 198.51.100.20 end';
+  const r = extractInterestingStringsCore(text);
+  const ips = valuesOfType(r.findings, IOC.IP);
+  assert.ok(ips.some(v => v.startsWith('198.51.100.20')),
+    `bare IP missing: ${JSON.stringify(ips)}`);
+  assert.equal(
+    ips.some(v => v.startsWith('203.0.113.')),
+    false,
+    `in-URL IPs leaked: ${JSON.stringify(ips)}`,
+  );
+});
+
 test('ioc-extract: extractor returns shape with droppedByType / totalSeenByType', () => {
   // The shape is consumed by both the host shim and the worker; freezing
   // the surface here catches accidental key renames.
