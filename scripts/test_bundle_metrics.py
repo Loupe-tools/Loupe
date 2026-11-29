@@ -9,7 +9,11 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from build.bundle_metrics import _script_sections, measure_bundle  # noqa: E402
+from build.bundle_metrics import (  # noqa: E402
+    _script_sections,
+    measure_bundle,
+    script_bodies,
+)
 
 
 REPO = Path(__file__).resolve().parent.parent
@@ -62,6 +66,10 @@ class TestBundleMetricsSections(unittest.TestCase):
         self.assertIn('bundle has 14 <script> blocks, expected 17', msg)
         self.assertIn('app=4', msg)
 
+    def test_script_bodies_match_uppercase_tags(self) -> None:
+        html = '<SCRIPT type="text/plain" id="loupe-lazy-xlsx">code</SCRIPT><script>app</script>'
+        self.assertEqual(script_bodies(html), ['code', 'app'])
+
     def test_script_sections_minimal_synthetic(self) -> None:
         # tiny 14-block shape
         html = '<script>t</script><script>e</script>' + '<script>a</script>' + '<script>v</script>' * 11
@@ -75,11 +83,8 @@ class TestBundleMetricsSections(unittest.TestCase):
         # Derive app_count from the *actual* block count in the on-disk bundle.
         # This makes the test robust when docs/ was produced by either build mode
         # (env may not match the file that is present).
-        import re as _re
         html = DEFAULT_BUNDLE.read_text(encoding='utf-8')
-        n_blocks = len(_re.findall(
-            r'<script(?:\s+type="text/plain"\s+id="loupe-lazy-[a-z0-9-]+")?>(.*?)</script>',
-            html, _re.DOTALL))
+        n_blocks = len(script_bodies(html))
         if n_blocks == 14:
             app_c = 1
         elif n_blocks == 17:

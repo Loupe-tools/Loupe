@@ -34,6 +34,13 @@ function b64(s) {
   return Buffer.from(s, 'utf8').toString('base64');
 }
 
+function hasExact(list, expected) {
+  for (let i = 0; i < list.length; i++) {
+    if (list[i] === expected) return true;
+  }
+  return false;
+}
+
 function collectUrls(findings, acc) {
   for (const f of findings || []) {
     for (const i of f.iocs || []) {
@@ -57,7 +64,7 @@ test('triple Base64 assigned to a variable unwraps to the inner URL', async () =
   const det = new EncodedContentDetector();
   const findings = await det.scan(text, new TextEncoder().encode(text), { fileType: 'ps1' });
   const urls = host(collectUrls(findings, []));
-  assert.ok(urls.includes(url), `expected ${url} in ${JSON.stringify(urls)}`);
+  assert.equal(hasExact(urls, url), true, `expected ${url} in ${JSON.stringify(urls)}`);
 });
 
 test('short aHR0c Base64 URL is rescued without FromBase64String context', async () => {
@@ -69,7 +76,7 @@ test('short aHR0c Base64 URL is rescued without FromBase64String context', async
   const det = new EncodedContentDetector();
   const findings = await det.scan(text, new TextEncoder().encode(text), { fileType: 'txt' });
   const urls = host(collectUrls(findings, []));
-  assert.ok(urls.includes(url), `expected ${url} in ${JSON.stringify(urls)}`);
+  assert.equal(hasExact(urls, url), true, `expected ${url} in ${JSON.stringify(urls)}`);
 });
 
 test('escaped-quote URL does not keep the trailing backslash', () => {
