@@ -98,8 +98,10 @@ test('Object.assign mixin blocks have matching property commas', () => {
   for (const filename of MIXIN_FILES) {
     const src = fs.readFileSync(path.join(MIXIN_DIR, filename), 'utf8');
     const lines = src.split('\n');
+    const mixinAt = lines.findIndex(l => l.startsWith('Object.assign('));
+    const start = mixinAt < 0 ? 0 : mixinAt;
     const offenders = [];
-    for (let i = 0; i < lines.length; i++) {
+    for (let i = start; i < lines.length; i++) {
       if (lines[i] !== '  }') continue;
       const next = (lines[i + 1] || '').trim();
       // Acceptable: end-of-mixin closer, or a blank line preceding
