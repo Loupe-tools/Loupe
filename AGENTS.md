@@ -157,7 +157,7 @@ All third-party Actions are pinned by full 40-char commit SHA; Dependabot rotate
 
 ## Architecture TL;DR
 
-- `src/` is concatenated into one inline `<script>` inside `docs/index.html` by `scripts/build.py`. No bundler, modules, runtime network, `eval`, or `new Function`.
+- `src/` is concatenated into one inline `<script>` inside `docs/index.html` by `scripts/build.py`. JS and CSS comments are stripped from the shipped file (whitespace kept, identifiers not renamed). No bundler, modules, runtime network, `eval`, or `new Function`.
 - `App` is one class extended by `src/app/app-*.js` via `Object.assign(App.prototype, {...})`; `JS_FILES` order is load-bearing.
 - Ingress: drop / picker / iframe `loupe-drop` → `App._handleFiles` → `_loadFile` → Timeline bypass or `RenderRoute.run` → renderer → sidebar → auto-YARA.
 - Drill-down uses bubbling `open-inner-file` → `App.openInnerFile` (push nav frame, re-enter `_loadFile`; unified in `22d1df1`).
