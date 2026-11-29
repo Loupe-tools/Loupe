@@ -294,6 +294,19 @@ body.dark #btn-close:hover {
 .case-chip.is-active {
   border-color: var(--accent, #3b82f6);
 }
+.ioc-case-peers { margin-top: 2px; }
+.ioc-case-peer {
+  display: inline;
+  margin-right: 6px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent, #3b82f6);
+  cursor: pointer;
+  font-size: 11px;
+  text-decoration: underline;
+}
+tr.ioc-case-hit { outline: 2px solid var(--accent, #3b82f6); }
 
 .tb-btn {
   padding: 6px 14px;

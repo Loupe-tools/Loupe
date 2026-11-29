@@ -68,6 +68,54 @@ const LoupeCase = {
     c.activeId = null;
   },
 
+  // Lower-cased indicator text. Short values are ignored by the
+  // cross-file index so a bare "a" does not match every file.
+  normIoc(value) {
+    if (value == null) return '';
+    const s = String(value).trim().toLowerCase();
+    return s.length > 200 ? s.slice(0, 200) : s;
+  },
+
+  // Map of indicator text → other files in the investigation that
+  // also contain it. The active file is omitted.
+  peerMap(c, activeId) {
+    const map = new Map();
+    if (!c || !c.sources || c.sources.length < 2) return map;
+    for (let i = 0; i < c.sources.length; i++) {
+      const src = c.sources[i];
+      if (src.id === activeId) continue;
+      const findings = src.findings
+        || (src.view && src.view.frame && src.view.frame.findings)
+        || null;
+      this._indexFindings(findings, map, src);
+    }
+    return map;
+  },
+
+  _indexFindings(findings, map, src) {
+    if (!findings) return;
+    const lists = [findings.externalRefs, findings.interestingStrings];
+    for (let i = 0; i < lists.length; i++) {
+      const list = lists[i];
+      if (!Array.isArray(list)) continue;
+      for (let j = 0; j < list.length; j++) {
+        const row = list[j];
+        const key = this.normIoc(row && (row.url || row.value));
+        if (key.length < 4) continue;
+        let bucket = map.get(key);
+        if (!bucket) {
+          bucket = [];
+          map.set(key, bucket);
+        }
+        let seen = false;
+        for (let k = 0; k < bucket.length; k++) {
+          if (bucket[k].id === src.id) { seen = true; break; }
+        }
+        if (!seen) bucket.push({ id: src.id, name: src.name || 'Untitled' });
+      }
+    }
+  },
+
   _make(c, info) {
     const meta = info || {};
     const id = c._seq++;

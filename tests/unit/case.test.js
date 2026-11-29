@@ -60,4 +60,26 @@ describe('LoupeCase', () => {
     assert.equal(c.sources.length, 0);
     assert.equal(c.activeId, null);
   });
+
+  test('peerMap names the other file that shares an indicator', () => {
+    const c = LoupeCase.create();
+    const a = LoupeCase.replaceRoot(c, { name: 'mail.eml' });
+    a.findings = { externalRefs: [{ url: 'https://evil.example/a' }, { url: '1.2.3.4' }] };
+    const b = LoupeCase.addRoot(c, { name: 'dropper.js' });
+    b.findings = { interestingStrings: [{ value: '1.2.3.4' }] };
+    const map = LoupeCase.peerMap(c, b.id);
+    const peers = map.get(LoupeCase.normIoc('1.2.3.4'));
+    assert.equal(peers.length, 1);
+    assert.equal(peers[0].name, 'mail.eml');
+    assert.equal(map.has(LoupeCase.normIoc('https://evil.example/a')), true);
+    assert.equal(LoupeCase.peerMap(c, a.id).has(LoupeCase.normIoc('https://evil.example/a')), false);
+  });
+
+  test('peerMap ignores short values and the active file', () => {
+    const c = LoupeCase.create();
+    const a = LoupeCase.replaceRoot(c, { name: 'a.txt' });
+    a.findings = { externalRefs: [{ url: 'ab' }] };
+    LoupeCase.addRoot(c, { name: 'b.txt' });
+    assert.equal(LoupeCase.peerMap(c, c.activeId).size, 0);
+  });
 });
