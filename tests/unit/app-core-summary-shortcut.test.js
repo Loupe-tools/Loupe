@@ -110,12 +110,12 @@ test('toolbar button title advertises the shortcut', () => {
 });
 
 test('Help tab lists the Ctrl+Enter shortcut', () => {
-  // Discoverability surface — analysts hit `?` / `H` to see the full
-  // table.
+  // Discoverability surface — analysts hit `?` / `H` to see the
+  // shortcut grid.
   const SETTINGS = readFileSync(
     join(__dirname, '..', '..', 'src', 'app', 'app-settings.js'),
     'utf8'
   );
-  assert.match(SETTINGS, /<kbd class="help-kbd">Ctrl\+Enter<\/kbd>/,
-    'expected a Ctrl+Enter row in the Help tab keyboard table');
+  assert.match(SETTINGS, /<kbd>Ctrl<\/kbd><kbd>Enter<\/kbd><\/span>Copy summary/,
+    'expected a Ctrl+Enter row in the Help tab shortcut grid');
 });
