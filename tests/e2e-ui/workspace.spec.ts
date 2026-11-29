@@ -154,6 +154,47 @@ test.describe('workspace', () => {
     expect(await page.evaluate(() => (window as any).app.findings.interestingStrings.length)).toBeGreaterThan(0);
   });
 
+  test('a CSV drilled out of an archive stays under the archive tile', async ({ page }) => {
+    // Build a zip holding a CSV in the page (JSZip ships in the bundle),
+    // drop it, then drill into the CSV the way the archive tree does.
+    await page.evaluate(async (csv) => {
+      const zip = new (window as any).JSZip();
+      zip.file('inner.csv', csv);
+      const u8 = await zip.generateAsync({ type: 'uint8array' });
+      const dt = new DataTransfer();
+      dt.items.add(new File([u8], 'bundle.zip', { lastModified: 1 }));
+      for (const t of ['dragenter', 'dragover', 'drop']) {
+        window.dispatchEvent(new DragEvent(t, { bubbles: true, cancelable: true, dataTransfer: dt }));
+      }
+      await new Promise(r => setTimeout(r, 0));
+      await (window as any).__loupeTest.waitForIdle();
+      const a = (window as any).app;
+      a.openInnerFile(new File([csv], 'inner.csv', { lastModified: 2 }), a.currentResult.buffer, {});
+    }, fs.readFileSync(path.join(REPO_ROOT, CSV), 'utf8'));
+    await settle(page);
+
+    let s = await state(page);
+    expect(s.timeline).toBe(true);
+    expect(s.entries).toEqual([{ name: 'bundle.zip', kind: 'file', live: false }]);
+
+    await drop(page, EML);
+    await pick(page, 'bundle.zip');
+    s = await state(page);
+    expect(s.active).toBe('bundle.zip');
+    expect(s.timeline).toBe(true);
+    expect(s.entries.map(e => e.kind)).toEqual(['file', 'file']);
+    expect(await page.evaluate(() => (window as any).app._navStack.length)).toBe(1);
+    await expect(page.locator('#breadcrumbs')).toContainText('bundle.zip');
+    await expect(page.locator('#breadcrumbs')).toContainText('inner.csv');
+
+    // Back to the archive through the breadcrumb.
+    await page.evaluate(() => (window as any).app._navJumpTo(0));
+    await settle(page);
+    s = await state(page);
+    expect(s.timeline).toBe(false);
+    expect(s.shown).toBe('bundle.zip');
+  });
+
   test('a timeline round-trips through the menu, and a log dropped on it merges', async ({ page }) => {
     await drop(page, CSV);
     let s = await state(page);

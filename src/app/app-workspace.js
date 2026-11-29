@@ -58,8 +58,11 @@ extendApp({
   },
 
   // The shown entry became a Timeline (or a multi-file drop mounted one).
+  // A Timeline opened by drill-down, or merged onto one, sits above the
+  // entry's own file on the nav stack; the entry keeps its kind.
   _markWorkspaceTimeline(file) {
     const ws = this.workspace;
+    if (!file && this._navStack.length) return;
     let e = file ? LoupeWorkspace.findByFile(ws, file) : null;
     if (e) LoupeWorkspace.activate(ws, e.id);
     else if (file) { this._addWorkspaceEntry(file, 'timeline'); return; }
@@ -80,9 +83,14 @@ extendApp({
     this._workspaceViewClosed = true;
     if (this._timelineCurrent) {
       const files = this._timelineFiles(this._timelineCurrent);
-      e.kind = 'timeline';
-      if (files.length) e.file = files[0];
-      LoupeWorkspace.stash(ws, e, { kind: 'timeline', files });
+      // Drilled Timeline: keep the parent frames so switching back
+      // rebuilds the same breadcrumb trail. The entry is still the parent.
+      const navStack = this._navStack.slice();
+      if (!navStack.length) {
+        e.kind = 'timeline';
+        if (files.length) e.file = files[0];
+      }
+      LoupeWorkspace.stash(ws, e, { kind: 'timeline', files, navStack });
       this._teardownTimelineView();
       return;
     }
@@ -179,6 +187,11 @@ extendApp({
       ? view.files : (e.file ? [e.file] : []);
     if (!files.length) return;
     this._timelineReplay = files.slice(1);
+    if (view && view.navStack && view.navStack.length) {
+      this._navStack = view.navStack;
+      this._loadFile(files[0], null, { drill: true });
+      return;
+    }
     this._resetNavStack();
     this._loadFile(files[0], null, { workspaceId: id });
   },

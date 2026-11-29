@@ -251,7 +251,10 @@ owns `_workspaceBeforeLoad`, which `_loadFile` calls first:
 Stashed analyser views keep the detached page and buffer, so only the
 3 most recently hidden keep one (`MAX_LIVE_VIEWS`); older entries
 re-render from their `File`. Timeline entries keep only their source
-files and replay the merge when shown again. `_clearFile()` empties
+files and replay the merge when shown again. A Timeline opened by
+drill-down (a CSV inside a ZIP) stays under its parent's entry: the
+snapshot also keeps the parent nav frames, so it counts against the cap,
+and switching back reopens it as a drill with the same breadcrumbs. `_clearFile()` empties
 the workspace unless called with `{ keepWorkspace: true }` (✕ and
 failed loads).
 
