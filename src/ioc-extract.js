@@ -411,7 +411,21 @@ function extractInterestingStringsCore(text, opts) {
     urlSpans.push([m.index, m.index + m[0].length]);
     processUrl(m[0], 'info', m.index, m[0].length);
   }
-  const _insideUrl = (idx) => urlSpans.some(([s, e]) => idx >= s && idx < e);
+  // Spans are sorted and non-overlapping (one left-to-right global
+  // scan). Binary search instead of a linear probe — a URL-heavy
+  // document otherwise does O(urls × later matches) on every IP,
+  // IPv6, and domain hit.
+  const _insideUrl = (idx) => {
+    let lo = 0;
+    let hi = urlSpans.length - 1;
+    let ans = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (urlSpans[mid][0] <= idx) { ans = mid; lo = mid + 1; }
+      else hi = mid - 1;
+    }
+    return ans >= 0 && idx < urlSpans[ans][1];
+  };
 
   // ── Email extraction ───────────────────────────────────────────────────
   /* safeRegex: builtin */
