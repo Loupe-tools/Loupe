@@ -72,10 +72,11 @@ npx --yes eslint@9.39.4 --config eslint.config.mjs "src/**/*.js"
 python3 scripts/run_fuzz.py --replay --quick
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same gates, build, ESLint, YARA
-lint, unit, and e2e on every push and PR; `.md`-only commits skip it. A
-green CI on `main` triggers `release.yml` (signed `loupe.html`) and the
-Pages deploy, so **merging to `main` ships**. Actions are pinned by SHA.
+CI (`.github/workflows/ci.yml`) runs the gates, build, ESLint, YARA lint,
+unit, and e2e on every PR (`.md`-only PRs skip it). It does not run on
+pushes to `main`. **Merging does not ship.** Releases and the Pages deploy
+happen only when someone runs `gh workflow run release.yml`, which re-runs
+CI on `main`, then signs, releases, and deploys. Actions are pinned by SHA.
 
 ---
 

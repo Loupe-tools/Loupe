@@ -1,44 +1,27 @@
 name: CI
 
-# CI + Pages deployment. This is the only path that produces and
-# deploys docs/index.html — the file is no longer tracked in git.
-# Contributors edit src/; this workflow rebuilds, lints, audits, and
-# publishes to GitHub Pages. The reproducibility invariant ("same
-# source → same bytes") is exercised here on every push: build.py
-# runs with SOURCE_DATE_EPOCH pinned to HEAD's commit-author timestamp
-# so the CI bundle is byte-identical to any auditor's local rebuild
-# from the same commit. See SECURITY.md § Reproducible Build.
+# Checks every pull request: build, vendored hashes, static CSP checks,
+# ESLint, YARA lint, unit and e2e tests. build.py runs with
+# SOURCE_DATE_EPOCH pinned to HEAD's commit timestamp, so the bundle is
+# byte-identical to any local rebuild (SECURITY.md § Reproducible Build).
 #
-# All third-party actions are pinned by full 40-char commit SHA (with
-# the human-readable version in the trailing comment) per OpenSSF
-# Scorecard's Pinned-Dependencies check. Dependabot bumps these
-# weekly — see .github/dependabot.yml.
-
-# Doc-only commits skip CI entirely. The `paths-ignore` filter below
-# matches Markdown + LICENSE — neither can change the built bundle's
-# bytes, the lint result, the test outcome, or the vendored hashes,
-# so running the full pipeline for them is pure waste. Anything else
-# (src/, vendor/, scripts/, tests/, .github/, eslint config, make.py,
-# .gitignore, .gitattributes, etc.) still triggers the full run.
+# CI does not run on pushes to main. Each PR must pass before merge, and
+# nothing ships from main until release.yml runs: it calls this workflow
+# (workflow_call) against main first, so the combined result of several
+# merges is tested before it is built, signed, and deployed.
 #
-# `release.yml` is downstream of this workflow via `workflow_run`, so
-# it inherits the same gate automatically — Pages and Releases stay
-# in lockstep with CI on every push.
+# Markdown / LICENSE-only PRs skip CI; they cannot change the bundle.
 #
-# `workflow_dispatch` is intentionally unfiltered: a maintainer can
-# always force a rebuild from the Actions tab.
+# Third-party actions are pinned by full commit SHA (Scorecard
+# Pinned-Dependencies); Dependabot bumps them weekly.
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - '**/*.md'
-      - 'LICENSE'
   pull_request:
     branches: [main]
     paths-ignore:
       - '**/*.md'
       - 'LICENSE'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -46,7 +29,7 @@ permissions:
 # Cancel any in-flight runs on the same ref when a new push arrives.
 # Saves compute and stops stale runs from racing the latest build.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -111,15 +94,6 @@ jobs:
           name: loupe-html
           path: docs/index.html
           retention-days: 14
-
-      # Also upload as a Pages artefact so the deploy job downstream
-      # can publish it. Only kept from pushes to main — PR builds don't
-      # deploy.
-      - name: Upload Pages artefact
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
-        with:
-          path: docs/
 
   # ──────────────────────────────────────────────────────────────────
   # Vendored-library hash verification. The source of truth is the
@@ -414,30 +388,3 @@ jobs:
             test-results/
           retention-days: 7
           if-no-files-found: ignore
-
-  # ──────────────────────────────────────────────────────────────────
-  # Deploy the built bundle to GitHub Pages. Runs only on pushes to
-  # main, only after build + verify-vendored + static-checks + lint +
-  # yara-lint + unit + e2e all pass — the full green CI run gates the
-  # publish. This replaces the old "commit docs/index.html to git"
-  # dance — Pages now serves the CI-produced bytes directly.
-  #
-  # Requires repository Pages settings to be set to "GitHub Actions"
-  # as the build source (Settings → Pages → Build and deployment →
-  # Source → GitHub Actions).
-  # ──────────────────────────────────────────────────────────────────
-  deploy-pages:
-    name: Deploy to GitHub Pages
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [build, verify-vendored, static-checks, lint, yara-lint, unit, e2e]
-    runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Deploy
-        id: deployment
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
