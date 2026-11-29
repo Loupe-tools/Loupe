@@ -1,4 +1,4 @@
-# 🕵🏻 Loupe
+<h1><img src="screenshots/logo.svg" width="36" height="36" alt="" align="top"> Loupe</h1>
 
 **Inspect suspicious files in your browser. Fully offline, one HTML file.**
 
@@ -30,7 +30,7 @@ It never runs the file. Use it to triage, then escalate to a sandbox if needed.
 2. Drop a file or folder, click **Open**, or paste with **Ctrl+V**.
 3. Press **?** for shortcuts.
 
-Files you open stay in the **Workspace** menu so you can switch between them.
+Files you open stay in the **Workspace** menu so you can switch between them. Drop several at once and pick the ones you want from the list.
 
 Sample files for every format are in [`examples/`](examples/).
 
