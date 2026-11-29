@@ -106,6 +106,8 @@ _DETECTOR_FILES = [
 
 APP_JS_FILES = [
     'src/constants.js',
+    # icons.js — loupeIcon() over LOUPE_ICONS (stamped by build.py).
+    'src/icons.js',
 
     # lazy-vendors.js — `LoupeLazy.ensure(group)` compiles SheetJS /
     # pdf.js / highlight.js from `<script type="text/plain">` slots

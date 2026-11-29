@@ -95,7 +95,7 @@ Extensionless and renamed files are auto-routed via magic-byte sniff, extension 
 | **Fingerprint pivots** | X.509 SHA-1 / SHA-256 thumbprints and OpenPGP key fingerprints / key IDs. |
 | **Identity pivots** | Usernames (document author, PDF `/Author`, MSI Author / Last Author, EML/MSG creator) and MAC addresses (LNK TrackerDataBlock). |
 | **Image-metadata pivots** | EXIF GPS coordinates, camera serial numbers, software/firmware strings, XMP DocumentID / InstanceID, full XMP tree. |
-| **Nicelist demotion** | IOCs matching a "known-good" nicelist are dimmed and sorted to the bottom of the sidebar with an optional "Hide" toggle; never affects Detections. Ships with a curated **Default Nicelist** (global infrastructure, package registries, CA/OCSP, XML schemas) plus unlimited user-defined lists (MDR customer domains, employee emails, on-network assets) managed from ⚙ Settings → 🛡 Nicelists with CSV/JSON/TXT import + export. |
+| **Nicelist demotion** | IOCs matching a "known-good" nicelist are dimmed and sorted to the bottom of the sidebar with an optional "Hide" toggle; never affects Detections. Ships with a curated **Default Nicelist** (global infrastructure, package registries, CA/OCSP, XML schemas) plus unlimited user-defined lists (MDR customer domains, employee emails, on-network assets) managed from Settings → Nicelists with CSV/JSON/TXT import + export. |
 
 ### Documents & Office
 
@@ -250,7 +250,7 @@ Every `.csv` / `.tsv` / `.evtx` / `.log` / `.jsonl` / `.ndjson` / `.cef` / `.lee
 | **Detections (EVTX)** | Sortable detection table with severity badge, rule description, Event ID (hover for the plain-English summary), channel / category, ATT&CK technique pills (linked to attack.mitre.org), and hit count. Severity summary strip aggregates totals — click any tier pill to filter the table to that severity, click again to clear. "Group by ATT&CK tactic" reorganises rows under tactic headers. Right-click any detection for filter / mark-sus / docs actions. On a merged Timeline the same table unions every EVTX source; clicking a row filters canonical `EventID`, and `is:detection` keeps only the rows from the source that fired that detection. |
 | **Entities (EVTX)** | Extracted hosts, users, filenames, processes, hashes, IPs, URLs, UNC paths, registry keys, domains, emails, and command-lines — grouped by IOC type with per-card search / sort-cycle / pin / drag-to-reorder controls mirroring the Top-values cards. Click any entity to pivot. |
 | **ATT&CK annotation** | Top-values "Event ID" cards, the EVTX detail drawer, the grid Event ID / EventID column, the Detections table, and (where applicable) Entities all surface human-readable Event-ID summaries plus MITRE ATT&CK technique pills from the bundled offline EID → technique map — no network lookups. Merged Timelines annotate only rows whose source is EVTX. |
-| **⚡ Summarize (EVTX / PCAP)** | Hybrid-Timeline toolbar button that copies a Markdown summary tuned for AI / LLM consumption. |
+| **Summarize (EVTX / PCAP)** | Hybrid-Timeline toolbar button that copies a Markdown summary tuned for AI / LLM consumption. |
 | **Merged multi-source Timelines** | Drop additional Timeline-eligible files on top of an existing Timeline — or drop several at once — to coalesce them into one chronologically-sorted view. The chip bar toggles each source on/off; 9 canonical columns (`__source`, `Timestamp`, `Host`, `User`, `EventID`, `Severity`, `Category`, `SourceIP`, `DestIP`) project across SIEM / audit / EDR vendor schemas so queries, pivots, and detections apply uniformly. Browser-history databases merge too — interleave a host EDR/CSV export with Chrome / Edge / Firefox history for triage (history contributes its `Timestamp` to the shared axis; its URL / Title / Domain / Type stay as native columns). Generic (non-browser) SQLite and PCAP can't merge — they open standalone. |
 
 ### Mechanics
@@ -274,14 +274,14 @@ Every `.csv` / `.tsv` / `.evtx` / `.log` / `.jsonl` / `.ndjson` / `.cef` / `.lee
 | Feature | What you get |
 |---|---|
 | **Hosted-mode privacy notice** | When Loupe is served via HTTP/HTTPS (e.g. GitHub Pages) instead of opened locally from `file://`, an amber-tinted drop-zone warning and a floating bar remind you to [download Loupe](https://github.com/Loupe-tools/Loupe/releases/latest/download/loupe.html) for full offline privacy. The bar is dismissable (persisted); the drop-zone tint stays as a gentle reminder. Your files never leave the browser either way. |
-| **Six-theme picker** | Light, Dark (default), Midnight OLED, Solarized, Mocha, Latte — chosen from the ◐ Themes tab. Your choice persists and is applied before first paint so you never see a flash of the wrong palette. First-boot users are matched to their OS `prefers-color-scheme`. |
-| **Settings / Themes / Nicelists / Help dialog** | `⚙` toolbar button (or `,` Settings, `T` Themes, `N` Nicelists, `?` / `H` Help) — a unified four-tabbed modal. ⚙ Settings carries the Summarize-size picker (Default / Large / Unlimited) and the GeoIP / ASN database row; ◐ Themes is the six-theme tile grid; 🛡 Nicelists toggles the built-in Default Nicelist and manages user-defined custom lists (create / import CSV-JSON-TXT / edit / export / delete); ? Help lists every keyboard shortcut and the offline / release links. |
+| **Six-theme picker** | Light, Dark (default), Midnight OLED, Solarized, Mocha, Latte — chosen from the Themes tab. Your choice persists and is applied before first paint so you never see a flash of the wrong palette. First-boot users are matched to their OS `prefers-color-scheme`. |
+| **Settings / Themes / Nicelists / Help dialog** | Settings toolbar button (or `,` Settings, `T` Themes, `N` Nicelists, `?` / `H` Help) — a unified four-tabbed modal. Settings carries the Summarize-size picker (Default / Large / Unlimited) and the GeoIP / ASN database row; Themes is the six-theme tile grid; Nicelists toggles the built-in Default Nicelist and manages user-defined custom lists (create / import CSV-JSON-TXT / edit / export / delete); Help lists every keyboard shortcut and the offline / release links. |
 | **Floating zoom** | 50 – 200 % zoom via a floating control that stays out of the way. |
 | **Click-and-drag panning** | Grab and drag to pan around rendered documents. |
 | **Resizable sidebar** | Drag the sidebar edge to resize it between 33 % and 60 % of the viewport. |
 | **Collapsible sidebar sections** | Single-pane sidebar with collapsible `<details>`: File Info, Macros, Signatures & IOCs. |
 | **Breadcrumb navigation** | Drill-down path as a clickable crumb trail (e.g. `📦 archive.zip ▸ 📄 doc.docm ▸ 🔧 Module1.bas`). Overflow `… ▾` dropdown keeps long trails on one line; the close button is anchored so its position never shifts with filename length. |
-| **Workspace** | Open or drop adds a file to the workspace (up to 8) and shows it. Opening the same file again switches to the tile you already have. The toolbar **Workspace** menu switches files (arrow keys move through it). ✕ closes the current view and leaves the file in the menu so it can be reopened. Each tile has its own ✕ to remove that file, and **Clear workspace** drops them all. A log dropped onto an open timeline still merges into that timeline. |
+| **Workspace** | Open or drop adds a file to the workspace (up to 8) and shows it. Opening the same file again switches to the tile you already have. Dropping several files at once adds one **Dropped files** list; each file you open from it gets its own tile. The toolbar **Workspace** menu switches files (arrow keys move through it). ✕ closes the current view and leaves the file in the menu so it can be reopened. Each tile has its own ✕ to remove that file, and **Clear workspace** drops them all. A log dropped onto an open timeline still merges into that timeline. |
 | **Archive browser** | Shared collapsible / searchable / sortable tree used by every archive-style renderer (ZIP, JAR / WAR / EAR, MSIX / APPX, CRX / XPI, TAR / `.tar.gz`, ISO / IMG, PKG / MPKG, CAB, RAR, 7z). Tree view with child counts and one-click drill-down; flat sortable table view; instant filter box; per-entry risk badges (executable, double-extension, ZipCrypto lock, tar-symlink target). Trees up to 256 entries open fully expanded on first paint; larger archives stay collapsed (use ⤵ Expand all to override). |
 | **Keyboard shortcuts** | `Ctrl+Enter` Copy ⚡ Summary to clipboard · `S` sidebar · `Y` YARA dialog · `N` Nicelists · `T` Themes · `,` Settings · `?` / `H` Help · `F` search document · `Ctrl+C` copy raw file (when nothing is selected) · `Ctrl+V` paste file for analysis · `Esc` close dialog / clear search. **Archive browser:** `/` focus filter · `↑ ↓` navigate rows · `← →` collapse / expand folder · `Enter` / `Space` open selected file. |
 | **Smart whole-token select** | Double-click in any monospace viewer selects the entire non-whitespace token — expanding past `/ . : = - _` and across visual line wraps — up to the nearest whitespace boundary. Great for URLs, hashes, base64 blobs, file paths, registry keys, PE imports, x509 fingerprints. |
@@ -299,15 +299,15 @@ Every `.csv` / `.tsv` / `.evtx` / `.log` / `.jsonl` / `.ndjson` / `.cef` / `.lee
   <tr>
     <td align="center" width="25%">
       <img src="screenshots/settings.png" alt="Settings tab — Summarize target picker and GeoIP / ASN database row" width="240"><br>
-      <sub><b>⚙ Settings tab</b> — Summarize target + GeoIP / ASN database.</sub>
+      <sub><b>Settings tab</b> — Summarize target + GeoIP / ASN database.</sub>
     </td>
     <td align="center" width="25%">
       <img src="screenshots/themes.png" alt="Themes tab — six-theme tile grid" width="240"><br>
-      <sub><b>◐ Themes tab</b> — six-theme tile grid with live preview swatches.</sub>
+      <sub><b>Themes tab</b> — six-theme tile grid with live preview swatches.</sub>
     </td>
     <td align="center" width="25%">
       <img src="screenshots/nicelist.png" alt="Nicelists tab — built-in toggle plus user-managed lists with CSV / JSON / TXT import and export" width="240"><br>
-      <sub><b>🛡 Nicelists tab</b> — built-in Default Nicelist + user-managed lists.</sub>
+      <sub><b>Nicelists tab</b> — built-in Default Nicelist + user-managed lists.</sub>
     </td>
     <td align="center" width="25%">
       <img src="screenshots/help.png" alt="Help tab — keyboard shortcuts and offline / release links" width="240"><br>
@@ -320,7 +320,7 @@ Every `.csv` / `.tsv` / `.evtx` / `.log` / `.jsonl` / `.ndjson` / `.cef` / `.lee
 
 ## 📤 Exports
 
-Loupe consolidates every "get this analysis out of the browser" action into a single **`📤 Export ▾`** dropdown in the viewer toolbar. Every export is generated entirely client-side — no network calls, no third-party services. The dropdown sits next to the one-shot **`⚡ Summarize`** button, which handles the plaintext / Markdown analysis report.
+Loupe consolidates every "get this analysis out of the browser" action into a single **Export** dropdown in the viewer toolbar. Every export is generated entirely client-side — no network calls, no third-party services. The dropdown sits next to the one-shot **Summarize** button, which handles the plaintext / Markdown analysis report.
 
 **Save raw file is the only true download in the dropdown — every other action writes to the clipboard** so your one-click flow is "Export → paste into ticket / TIP / jq pipeline".
 
@@ -340,11 +340,11 @@ Columns are export formats; rows are the sections of the analysis. A ✅ means t
 | Format-specific deep data (PE / ELF / Mach-O / X.509 / JAR, email auth, LNK) | ✅ (trimmed) |        |                      |                             |                        |
 | Size budget                   | configurable target | unlimited             | unlimited            | unlimited                   | unlimited              |
 
-### ⚡ Summarize button
+### Summarize button
 
 Copies a Markdown-formatted analysis report to the clipboard — File Info, Risk, Detections, IOCs, Macros, Deobfuscated layers, and format-specific deep data (PE / ELF / Mach-O / X.509 / JAR / LNK, PDF JavaScripts + embedded files, MSI CustomActions, OneNote embedded objects, RTF OLE objects, EML / MSG attachments + auth results, HTML credential forms, HTA / SVG active-content inventory, EVTX notable event IDs, SQLite schema, ZIP compression-ratio / zip-bomb indicators, ISO volume info, image EXIF, PGP key info, plist LaunchAgent persistence, AppleScript source + signatures, OOXML external relationships).
 
-The size is user-configurable in ⚙ Settings — **Default** (~16 K tokens / 64 000 chars), **Large** (~50 K tokens / 200 000 chars), or **Unlimited** (no truncation). Small files land in the report verbatim; larger files are intelligently trimmed section-by-section to fit the chosen budget. Unlimited gives you the full-fidelity output.
+The size is user-configurable in Settings — **Default** (~16 K tokens / 64 000 chars), **Large** (~50 K tokens / 200 000 chars), or **Unlimited** (no truncation). Small files land in the report verbatim; larger files are intelligently trimmed section-by-section to fit the chosen budget. Unlimited gives you the full-fidelity output.
 
 ### Export menu actions
 

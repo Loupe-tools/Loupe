@@ -154,6 +154,57 @@ test.describe('workspace', () => {
     expect(await page.evaluate(() => (window as any).app.findings.interestingStrings.length)).toBeGreaterThan(0);
   });
 
+  test('a multi-file drop is one picker entry; files opened from it get their own entries', async ({ page }) => {
+    await drop(page, VBS, JS, CMD);
+    // The picker is built asynchronously after the drop event.
+    await page.waitForFunction(() => (window as any).app.workspace.entries.length === 1);
+    await settle(page);
+    let s = await state(page);
+    expect(s.entries.map(e => e.name)).toEqual(['Dropped files (3)']);
+
+    // Open a file the way an analyst does: double-click its row.
+    await page.locator('#page-container .arch-tree-file', { hasText: 'example.js' }).dblclick();
+    await settle(page);
+    s = await state(page);
+    expect(s.entries.map(e => e.name)).toEqual(['Dropped files (3)', 'example.js']);
+    expect(s.shown).toBe('example.js');
+    expect(await page.evaluate(() => (window as any).app._navStack.length)).toBe(0);
+
+    // Back to the list: it is restored, and opening the same file again
+    // switches to the existing entry instead of adding another.
+    await pick(page, 'Dropped files (3)');
+    expect((await state(page)).shown).toBe('Dropped files (3)');
+    await page.locator('#page-container .arch-tree-file', { hasText: 'example.js' }).dblclick();
+    await settle(page);
+    s = await state(page);
+    expect(s.entries).toHaveLength(2);
+    expect(s.active).toBe('example.js');
+  });
+
+  test('a drilled-in view keeps its parent frames when another drop takes over', async ({ page }) => {
+    await page.evaluate(async () => {
+      const zip = new (window as any).JSZip();
+      zip.file('note.txt', 'hello https://example.invalid/x');
+      const u8 = await zip.generateAsync({ type: 'uint8array' });
+      const dt = new DataTransfer();
+      dt.items.add(new File([u8], 'outer.zip', { lastModified: 1 }));
+      for (const t of ['dragenter', 'dragover', 'drop']) {
+        window.dispatchEvent(new DragEvent(t, { bubbles: true, cancelable: true, dataTransfer: dt }));
+      }
+      await new Promise(r => setTimeout(r, 0));
+      await (window as any).__loupeTest.waitForIdle();
+      const a = (window as any).app;
+      a.openInnerFile(new File(['hello https://example.invalid/x'], 'note.txt', { lastModified: 2 }), a.currentResult.buffer, {});
+    });
+    await settle(page);
+    expect(await page.evaluate(() => (window as any).app._navStack.length)).toBe(1);
+
+    await drop(page, VBS, JS);
+    await pick(page, 'outer.zip');
+    expect(await page.evaluate(() => (window as any).app._navStack.length)).toBe(1);
+    expect((await state(page)).shown).toBe('note.txt');
+  });
+
   test('a CSV drilled out of an archive stays under the archive tile', async ({ page }) => {
     // Build a zip holding a CSV in the page (JSZip ships in the bundle),
     // drop it, then drill into the CSV the way the archive tree does.

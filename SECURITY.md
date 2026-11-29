@@ -35,7 +35,7 @@ Most user state lives in `localStorage` under the `loupe_` prefix
 (themes, sidebar widths, per-file extracted columns, etc.). One
 exception: the **GeoIP MMDB overrides**.
 
-If you upload a MaxMind-format MMDB via ⚙ Settings → "GeoIP database",
+If you upload a MaxMind-format MMDB via Settings → "GeoIP database",
 the file is stored in IndexedDB under database name `loupe-geoip` in
 two independent slots — `geo` (Country / City / Region) and `asn`
 (Autonomous System / Organisation), each capped at 256 MB. The DB is

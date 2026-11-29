@@ -235,6 +235,8 @@ class App {
 
   _setupDrop() {
     const dz = document.getElementById('drop-zone'), fi = document.getElementById('file-input');
+    // The landing markup lives in the HTML shell; _clearFile restores it.
+    this._dropZoneHtml = dz.innerHTML;
 
     // ── Full-page drag overlay ──────────────────────────────────────────
     // Sits above everything so dropped files are captured by the app.
@@ -399,7 +401,7 @@ class App {
     // ── Drop-zone click / file-input ────────────────────────────────────
     // The drop-zone itself (landing surface) still opens the file
     // picker on click — that's the analyst-expected behaviour. The
-    // toolbar `📁 Open ▾` button is a dropdown with both File and
+    // toolbar `Open` button is a dropdown with both File and
     // Folder choices; see `_setupToolbar` + `_openOpenMenu`.
     dz.addEventListener('click', () => fi.click());
     fi.addEventListener('change', e => {
@@ -497,7 +499,7 @@ class App {
   }
 
   _setupToolbar() {
-    // `#btn-open` is a dropdown ("📁 Open ▾") with File / Folder entries.
+    // `#btn-open` is a dropdown ("Open") with File / Folder entries.
     // The Folder entry triggers the dedicated `#folder-input`
     // (`webkitdirectory`) which is the reliable escape hatch for
     // macOS Chrome's drag-drop `EncodingError` bug.
@@ -588,12 +590,9 @@ class App {
 
     // Check for files (e.g., copied file from explorer, screenshot)
     if (dt.files && dt.files.length) {
-      // Paste is a fresh top-level load — reset the nav stack so a
-      // drilled-in context (zip inner-child, decoded payload, "All the
-      // way" chain) doesn't leave stale parent crumbs above the newly
-      // pasted file. Mirrors the reset every other top-level ingress
-      // performs (`_handleFiles`, folder walkers, `_clearFile`).
-      this._resetNavStack();
+      // Paste is a fresh top-level load. `_loadFile` stashes the shown
+      // view (with its nav stack) into the workspace, then starts a
+      // clean nav stack for the pasted file.
       this._loadFile(dt.files[0]);
       return;
     }
@@ -605,8 +604,6 @@ class App {
         if (blob) {
           const ext = item.type.split('/')[1] === 'jpeg' ? 'jpg' : item.type.split('/')[1];
           const file = new File([blob], `clipboard.${ext}`, { type: item.type });
-          // Paste is a fresh top-level load — see nav-stack note above.
-          this._resetNavStack();
           this._loadFile(file);
           return;
         }
@@ -631,14 +628,10 @@ class App {
         text.replace(/\r\n/g, '\n') === cached.normText) {
         const file = new File([cached.buffer], cached.name,
           { type: 'application/octet-stream' });
-        // Paste is a fresh top-level load — see nav-stack note above.
-        this._resetNavStack();
         this._loadFile(file);
         return;
       }
       const file = new File([text], 'clipboard.txt', { type: 'text/plain' });
-      // Paste is a fresh top-level load — see nav-stack note above.
-      this._resetNavStack();
       this._loadFile(file);
       return;
     }
@@ -647,8 +640,6 @@ class App {
     const html = dt.getData('text/html');
     if (html && html.trim()) {
       const file = new File([html], 'clipboard.html', { type: 'text/html' });
-      // Paste is a fresh top-level load — see nav-stack note above.
-      this._resetNavStack();
       this._loadFile(file);
       return;
     }
@@ -972,12 +963,6 @@ class App {
     // Path 3 — multi-file loose drop / multi-select picker. Bundle into
     // a synthetic "Dropped files" root so we never silently drop file 2..N.
     if (fileList.length > 1) {
-      // A pile dropped onto a shown analyser view adds one entry per
-      // file. A shown Timeline takes the merge path below.
-      if (o.fromDrop && this._workspaceHasEntry() && !this._timelineCurrent) {
-        this._addDroppedFiles(fileList);
-        return;
-      }
       // Multi-file drop onto an ACTIVE merged Timeline — route every
       // merge-eligible file through `_timelineTryHandle` (which in
       // turn calls `_timelineAddFile` because a Timeline is already
@@ -1029,8 +1014,8 @@ class App {
         });
         if (allEligible) {
           (async () => {
-            this._resetNavStack();
             this._stashShownEntry();
+            this._resetNavStack();
             // Mount the first file as a Timeline, then await the kick.
             // `_timelineTryHandle` does not go through `_loadFile`, so
             // the workspace entry is recorded only after the mount sticks.
@@ -1157,14 +1142,13 @@ class App {
             `Couldn't read folder "${rootName}" (${errTag}). ` +
             'Opening the one loose file from the drop instead.',
             'info');
-          this._resetNavStack();
           await this._loadFile(loose[0]);
           return;
         }
         this._toast(
           `Couldn't read folder "${rootName}" (${errTag}). ` +
           'This is a known Chromium macOS limitation on some folders — ' +
-          'use 📁 Open ▾ → Open Folder… instead.',
+          'use Open → Open folder… instead.',
           'error');
         return;
       }
@@ -1186,7 +1170,6 @@ class App {
           '(Chromium FileSystem API). Drilled-in results reflect what was readable.',
           'info');
       }
-      this._resetNavStack();
       // Stash the truncation flag so FolderRenderer.analyzeForSecurity
       // can surface the IOC.INFO row from inside its analyser hook (the
       // load pipeline doesn't pass per-file analysis options through).
@@ -1254,13 +1237,12 @@ class App {
           return;
         }
         if (loose.length === 1) {
-          this._resetNavStack();
           await this._loadFile(loose[0]);
           return;
         }
         this._toast(
           `Couldn't read folder "${rootName}". ` +
-          'Try the 📁 Open ▾ → Open Folder… button instead.',
+          'Try Open → Open folder… instead.',
           'error');
         return;
       }
@@ -1272,7 +1254,6 @@ class App {
           } entries — open a smaller subtree for full coverage.`,
           'info');
       }
-      this._resetNavStack();
       folder._loupeFolderTruncated = truncated;
       folder._loupeFolderWalkErrors = Array.isArray(walkErrors) ? walkErrors : [];
       await this._loadFile(folder);
@@ -1327,7 +1308,6 @@ class App {
           } entries — pick a smaller subtree for full coverage.`,
           'info');
       }
-      this._resetNavStack();
       folder._loupeFolderTruncated = truncated;
       await this._loadFile(folder);
     } catch (e) {
@@ -1484,14 +1464,16 @@ class App {
         path: file.name,
       }));
       const { folder, truncated } =
-        await FolderFile.fromEntries('Dropped files', sources);
+        await FolderFile.fromEntries(`Dropped files (${fileList.length})`, sources);
+      // A loose drop is a picker, not a folder: opening one of its files
+      // adds that file to the workspace instead of drilling down.
+      folder._loupeLooseDrop = true;
       if (truncated) {
         this._toast(
           `Loose-file drop truncated at ${
             (PARSER_LIMITS.MAX_FOLDER_ENTRIES || 4096).toLocaleString()
           } files.`, 'info');
       }
-      this._resetNavStack();
       folder._loupeFolderTruncated = truncated;
       await this._loadFile(folder);
     } catch (e) {

@@ -3,11 +3,11 @@
 //
 // Four-tabbed modal:
 //   ⚙ Settings   — 3-phase Summarize target picker + GeoIP / ASN database row
-//   ◐ Themes    — six-theme tile grid (delegates to App._setTheme in app-ui)
-//   🛡 Nicelists — built-in "Default Nicelist" toggle + user-managed custom
+//   Themes      — six-theme tile grid (delegates to App._setTheme in app-ui)
+//   Nicelists   — built-in "Default Nicelist" toggle + user-managed custom
 //                   lists (create / upload CSV/JSON/TXT / edit / delete /
 //                   export). Matches the UX of the YARA-rule upload dialog.
-//   ? Help       — 1:1 port of the legacy _openHelpDialog body
+//   Help        — 1:1 port of the legacy _openHelpDialog body
 //
 // The YARA dialog (app-yara.js) is a separate surface and is deliberately
 // NOT touched. The version-check popup (_checkVersionParam in app-ui.js)
@@ -110,14 +110,14 @@ extendApp({
     overlay.innerHTML = `
       <div class="settings-dialog" role="dialog" aria-modal="true" aria-label="Settings">
         <div class="settings-header">
-          <span class="settings-title">🕵🏻 Loupe</span>
-          <button class="settings-close" title="Close (Esc)" aria-label="Close">✕</button>
+          <span class="settings-title">${(document.querySelector('#app-title .logo-mark') || {}).outerHTML || ''}<span>Loupe</span></span>
+          <button class="settings-close" title="Close (Esc)" aria-label="Close">${loupeIconSvg('x')}</button>
         </div>
         <div class="settings-tabs" role="tablist">
-          <button class="settings-tab" data-tab="settings"  role="tab" aria-selected="false">⚙ Settings</button>
-          <button class="settings-tab" data-tab="themes"    role="tab" aria-selected="false">◐ Themes</button>
-          <button class="settings-tab" data-tab="nicelists" role="tab" aria-selected="false">🛡 Nicelists</button>
-          <button class="settings-tab" data-tab="help"      role="tab" aria-selected="false">? Help</button>
+          <button class="settings-tab" data-tab="settings"  role="tab" aria-selected="false">Settings</button>
+          <button class="settings-tab" data-tab="themes"    role="tab" aria-selected="false">Themes</button>
+          <button class="settings-tab" data-tab="nicelists" role="tab" aria-selected="false">Nicelists</button>
+          <button class="settings-tab" data-tab="help"      role="tab" aria-selected="false">Help</button>
         </div>
         <div class="settings-body" data-tab-body></div>
       </div>`;
@@ -197,7 +197,6 @@ extendApp({
           <span class="settings-theme-preview-dot settings-theme-preview-dot-risk"></span>
         </span>
         <span class="settings-theme-label-row">
-          <span class="settings-theme-icon">${t.icon}</span>
           <span class="settings-theme-label">${t.label}</span>
           <span class="settings-theme-sub">${t.dark ? 'Dark' : 'Light'}</span>
         </span>
@@ -881,7 +880,7 @@ extendApp({
       : 'Nothing leaves this tab';
     body.innerHTML = `
       <div class="help-strip">
-        <span class="help-strip-icon" aria-hidden="true">🔍</span>
+        <span class="help-strip-icon" aria-hidden="true">${(document.querySelector('#app-title .logo-mark') || {}).outerHTML || ''}</span>
         <span class="help-strip-name">Loupe</span>
         <span class="help-strip-ver">v${version}</span>
         <span class="help-strip-sep" aria-hidden="true">·</span>
@@ -902,7 +901,7 @@ extendApp({
         <tr><td><kbd class="help-kbd">,</kbd></td><td>Open Settings</td></tr>
         <tr><td><kbd class="help-kbd">?</kbd> / <kbd class="help-kbd">H</kbd></td><td>Open Help</td></tr>
         <tr><td><kbd class="help-kbd">F</kbd></td><td>Focus document search</td></tr>
-        <tr><td><kbd class="help-kbd">Ctrl+Enter</kbd></td><td>Copy ⚡ Summary to clipboard</td></tr>
+        <tr><td><kbd class="help-kbd">Ctrl+Enter</kbd></td><td>Copy the summary to the clipboard</td></tr>
         <tr><td><kbd class="help-kbd">Ctrl+C</kbd></td><td>Copy raw file content (when nothing is selected)</td></tr>
         <tr><td><kbd class="help-kbd">Ctrl+V</kbd></td><td>Paste file from clipboard</td></tr>
         <tr><td><kbd class="help-kbd">Esc</kbd></td><td>Close dialog / clear search</td></tr>
@@ -918,7 +917,7 @@ extendApp({
       </p>
 
       <div style="text-align:center;margin-top:12px;">
-        <a class="help-update-btn" href="https://loupe.tools/?v=v${version}" target="_blank" rel="noopener">🔄 Check for Updates</a>
+        <a class="help-update-btn" href="https://loupe.tools/?v=v${version}" target="_blank" rel="noopener">Check for updates</a>
       </div>
 
       <p style="margin-top:1.2em;opacity:0.5;font-size:0.85em;">Licensed under the Mozilla Public License Version 2.0</p>`;

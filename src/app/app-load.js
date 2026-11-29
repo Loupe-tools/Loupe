@@ -1407,6 +1407,12 @@ extendApp({
   //                                     round-trip completes.
   openInnerFile(file, parentBuf, ctx) {
     if (!file) return;
+    // From a "Dropped files" picker: the file becomes its own workspace
+    // entry. The picker stays in the workspace with its list intact.
+    if (this._isLooseDropPicker()) {
+      this._loadFile(file);
+      return;
+    }
     const opts = ctx || {};
     const crumb = opts.parentName
       || (this._fileMeta && this._fileMeta.name)
@@ -2103,7 +2109,7 @@ extendApp({
   //
   // Renders the toolbar breadcrumb trail: one clickable crumb per ancestor
   // frame on `_navStack` + a non-clickable current-layer crumb built from
-  // `_fileMeta`. Icons come from `_getFileIcon(name)`. When the trail is
+  // `_fileMeta`. When the trail is
   // wider than its container we collapse the middle crumbs into a `… ▾`
   // overflow dropdown to keep Open/Close + the root and current crumbs
   // always visible.
@@ -2202,7 +2208,7 @@ extendApp({
       el.setAttribute('aria-current', 'page');
       const icon = document.createElement('span');
       icon.className = 'crumb-icon';
-      icon.textContent = '📑';
+      icon.appendChild(loupeIcon('timeline'));
       el.appendChild(icon);
       const lbl = document.createElement('span');
       lbl.className = 'crumb-label';
@@ -2278,7 +2284,7 @@ extendApp({
       }
       const icon = document.createElement('span');
       icon.className = 'crumb-icon';
-      icon.textContent = this._getFileIcon(c.name);
+      icon.appendChild(loupeIcon('file'));
       el.appendChild(icon);
       const label = document.createElement('span');
       label.className = 'crumb-label';
@@ -2302,7 +2308,7 @@ extendApp({
     const appendSep = () => {
       const sep = document.createElement('span');
       sep.className = 'crumb-sep';
-      sep.textContent = '›';
+      sep.appendChild(loupeIcon('chevron-right'));
       nav.appendChild(sep);
     };
 
@@ -2443,29 +2449,6 @@ extendApp({
     };
     requestAnimationFrame(maybeCollapse);
   },
-
-  // Shared file-icon helper — duplicated from eml-renderer's _getFileIcon
-  // so breadcrumbs and other surfaces can reuse a consistent icon vocab
-  // without adding a cross-file import dependency.
-  _getFileIcon(name) {
-    const ext = (name || '').split('.').pop().toLowerCase();
-    if (['exe', 'dll', 'scr', 'com', 'msi', 'sys', 'ocx', 'drv', 'cpl'].includes(ext)) return '⚙️';
-    if (['bat', 'cmd', 'ps1', 'vbs', 'js', 'sh', 'wsf', 'wsh', 'wsc', 'hta'].includes(ext)) return '📜';
-    if (['doc', 'docx', 'docm', 'odt', 'rtf'].includes(ext)) return '📄';
-    if (['xls', 'xlsx', 'xlsm', 'ods', 'csv', 'tsv'].includes(ext)) return '📊';
-    if (['ppt', 'pptx', 'pptm', 'odp'].includes(ext)) return '📽️';
-    if (['pdf'].includes(ext)) return '📕';
-    if (['zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'cab', 'jar', 'war', 'ear', 'iso', 'img'].includes(ext)) return '📦';
-    if (['jpg', 'jpeg', 'png', 'gif', 'bmp', 'svg', 'webp', 'ico', 'tif', 'tiff'].includes(ext)) return '🖼️';
-    if (['txt', 'log', 'md'].includes(ext)) return '📝';
-    if (['html', 'htm', 'xml', 'json', 'mht', 'mhtml'].includes(ext)) return '🌐';
-    if (['eml', 'msg'].includes(ext)) return '✉️';
-    if (['pem', 'der', 'crt', 'cer', 'p12', 'pfx', 'key'].includes(ext)) return '🔐';
-    if (['pgp', 'gpg', 'asc', 'sig'].includes(ext)) return '🔑';
-    if (['lnk', 'url', 'webloc'].includes(ext)) return '🔗';
-    return '📄';
-  },
-
 
   // ── Interesting string extraction ────────────────────────────────────────
   //

@@ -1615,7 +1615,7 @@ extendApp({
       : binFormat === 'elf' ? 'ELF'
       : 'Mach-O';
 
-    sum.textContent = `🧬 Binary Triage — ${fmtLabel} (${verdict.risk})`;
+    this._setSectionTitle(sum, `Binary triage · ${fmtLabel}`, verdict.risk);
     det.appendChild(sum);
 
     const body = document.createElement('div');
@@ -1841,7 +1841,7 @@ extendApp({
     const totalTechs = rollup.reduce((s, t) => s + t.techniques.length, 0);
     const sum = document.createElement('summary');
     sum.className = 'sb-details-summary';
-    sum.textContent = `🎯 MITRE ATT&CK Coverage (${totalTechs})`;
+    this._setSectionTitle(sum, 'MITRE ATT&CK', totalTechs);
     det.appendChild(sum);
 
     const body = document.createElement('div');

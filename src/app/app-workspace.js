@@ -122,21 +122,12 @@ extendApp({
     return files;
   },
 
-  _workspaceHasEntry() {
-    return !!LoupeWorkspace.active(this.workspace);
-  },
-
-  // Several files dropped onto a shown analyser view: each becomes its
-  // own entry. Logs dropped onto a shown Timeline merge via `_loadFile`.
-  async _addDroppedFiles(fileList) {
-    for (const file of fileList || []) {
-      if (!file) continue;
-      await this._loadFile(file);
-      if (this._timelineLoadInFlight) {
-        try { await this._timelineLoadInFlight; }
-        catch (err) { this._reportNonFatal('workspace-drop', err); }
-      }
-    }
+  // True while the shown view is the top level of a loose multi-file
+  // drop (the "Dropped files" list), not a drill-down inside it.
+  _isLooseDropPicker() {
+    const e = LoupeWorkspace.active(this.workspace);
+    return !!(e && !this._workspaceViewClosed && this._navStack.length === 0
+      && e.file && e.file._loupeLooseDrop);
   },
 
   // ✕ in the toolbar: hide the view, keep the entry.
@@ -254,7 +245,8 @@ extendApp({
     open.type = 'button';
     open.setAttribute('role', 'menuitemradio');
     open.setAttribute('aria-checked', on ? 'true' : 'false');
-    const mark = el('span', 'ws-tile-mark', face.icon);
+    const mark = el('span', 'ws-tile-mark', face.badge || null);
+    if (face.icon) mark.appendChild(loupeIcon(face.icon));
     mark.setAttribute('aria-hidden', 'true');
     const text = el('span', 'ws-tile-text');
     text.appendChild(el('span', 'ws-tile-name', e.name));
@@ -265,7 +257,8 @@ extendApp({
       this._closeWorkspaceMenu();
       this._switchWorkspaceEntry(e.id);
     });
-    const remove = el('button', 'ws-tile-remove', '\u2715');
+    const remove = el('button', 'ws-tile-remove');
+    remove.appendChild(loupeIcon('x'));
     remove.type = 'button';
     remove.title = 'Remove from workspace';
     remove.setAttribute('aria-label', 'Remove ' + e.name + ' from workspace');
@@ -278,13 +271,23 @@ extendApp({
     return tile;
   },
 
+  // Tile badge: the file extension on a tinted square, or a chart icon
+  // for a Timeline. `tone` picks the tint (see .ws-tone-* in core.css).
   _workspaceTileFace(e) {
+    const entries = e.file && e.file._loupeFolderEntries;
+    if (entries) {
+      const n = entries.filter(x => !x.dir).length;
+      return { icon: 'folder', label: n === 1 ? '1 file' : n + ' files', tone: 'archive' };
+    }
     const ext = e.name.includes('.') ? e.name.split('.').pop().toLowerCase() : '';
     if (e.kind === 'timeline') {
-      return { icon: '📈', label: ext ? 'Timeline · ' + ext.toUpperCase() : 'Timeline', tone: 'timeline' };
+      return { icon: 'timeline', label: ext ? 'Timeline · ' + ext.toUpperCase() : 'Timeline', tone: 'timeline' };
     }
-    for (const g of WORKSPACE_TILE_GROUPS) if (g.exts.includes(ext)) return g;
-    return { icon: '📄', label: ext ? ext.toUpperCase() : 'File', tone: 'file' };
+    const badge = (ext || 'file').slice(0, 4).toUpperCase();
+    for (const g of WORKSPACE_TILE_GROUPS) {
+      if (g.exts.includes(ext)) return { badge, label: g.label, tone: g.tone };
+    }
+    return { badge, label: ext ? ext.toUpperCase() + ' file' : 'File', tone: 'file' };
   },
 
   _toggleWorkspaceMenu() {
@@ -339,18 +342,18 @@ extendApp({
 });
 
 const WORKSPACE_TILE_GROUPS = [
-  { tone: 'script', label: 'Script', icon: '📜', exts: ['ps1', 'bat', 'cmd', 'vbs', 'js', 'sh', 'py', 'php', 'hta', 'wsf'] },
-  { tone: 'pdf', label: 'PDF', icon: '📕', exts: ['pdf'] },
-  { tone: 'email', label: 'Email', icon: '✉️', exts: ['eml', 'msg'] },
-  { tone: 'sheet', label: 'Spreadsheet', icon: '📊', exts: ['xls', 'xlsx', 'xlsm', 'ods', 'csv', 'tsv'] },
-  { tone: 'slides', label: 'Slides', icon: '📽️', exts: ['ppt', 'pptx', 'pptm', 'odp'] },
-  { tone: 'doc', label: 'Document', icon: '📄', exts: ['doc', 'docx', 'docm', 'odt', 'rtf'] },
-  { tone: 'archive', label: 'Archive', icon: '📦', exts: ['zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'cab', 'iso', 'img'] },
-  { tone: 'image', label: 'Image', icon: '🖼️', exts: ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'svg', 'webp', 'ico', 'tif', 'tiff'] },
-  { tone: 'web', label: 'Web', icon: '🌐', exts: ['html', 'htm', 'xml', 'json', 'mht'] },
-  { tone: 'text', label: 'Text', icon: '📝', exts: ['txt', 'log', 'md'] },
-  { tone: 'cert', label: 'Certificate', icon: '🔐', exts: ['pem', 'crt', 'cer', 'p12', 'pfx', 'key'] },
-  { tone: 'binary', label: 'Program', icon: '⚙️', exts: ['exe', 'dll', 'msi', 'sys', 'scr'] },
-  { tone: 'pcap', label: 'Packet capture', icon: '📡', exts: ['pcap', 'pcapng', 'cap'] },
-  { tone: 'log', label: 'Event log', icon: '🗂️', exts: ['evtx'] },
+  { tone: 'script', label: 'Script', exts: ['ps1', 'bat', 'cmd', 'vbs', 'js', 'sh', 'py', 'php', 'hta', 'wsf'] },
+  { tone: 'pdf', label: 'PDF', exts: ['pdf'] },
+  { tone: 'email', label: 'Email', exts: ['eml', 'msg'] },
+  { tone: 'sheet', label: 'Spreadsheet', exts: ['xls', 'xlsx', 'xlsm', 'ods', 'csv', 'tsv'] },
+  { tone: 'slides', label: 'Slides', exts: ['ppt', 'pptx', 'pptm', 'odp'] },
+  { tone: 'doc', label: 'Document', exts: ['doc', 'docx', 'docm', 'odt', 'rtf'] },
+  { tone: 'archive', label: 'Archive', exts: ['zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'cab', 'iso', 'img'] },
+  { tone: 'image', label: 'Image', exts: ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'svg', 'webp', 'ico', 'tif', 'tiff'] },
+  { tone: 'web', label: 'Web', exts: ['html', 'htm', 'xml', 'json', 'mht'] },
+  { tone: 'file', label: 'Text', exts: ['txt', 'log', 'md'] },
+  { tone: 'cert', label: 'Certificate', exts: ['pem', 'crt', 'cer', 'p12', 'pfx', 'key'] },
+  { tone: 'file', label: 'Program', exts: ['exe', 'dll', 'msi', 'sys', 'scr'] },
+  { tone: 'pcap', label: 'Packet capture', exts: ['pcap', 'pcapng', 'cap'] },
+  { tone: 'log', label: 'Event log', exts: ['evtx'] },
 ];

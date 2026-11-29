@@ -2446,426 +2446,210 @@ body.dark .html-view-btn.active {
 
 /* ── Overlay & Dialog shell ──────────────────────────────────────────────── */
 .yara-overlay {
-  position: fixed;
-  inset: 0;
   z-index: 1500;
-  background: rgba(0, 0, 0, .55);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  padding: 0;
 }
 
 .yara-dialog {
   position: relative;
+  display: flex;
+  flex-direction: column;
   width: 90vw;
   max-width: 920px;
   height: 85vh;
   max-height: 780px;
-  background: #f8f9fa;
-  border-radius: 14px;
   overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  box-shadow: 0 8px 48px rgba(0, 0, 0, .35), 0 0 0 1px rgba(0, 0, 0, .08);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
 }
 
-body.dark .yara-dialog {
-  background: var(--panel-bg);
-  border: 1px solid var(--hairline);
-  box-shadow: 0 8px 48px rgba(0, 0, 0, .6), inset 0 1px 0 rgba(255, 255, 255, .04);
-}
-
-/* ── Header ──────────────────────────────────────────────────────────────── */
 .yara-header {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 18px;
-  border-bottom: 1px solid #ddd;
-  background: #f0f0f0;
-  flex-shrink: 0;
-}
-
-body.dark .yara-header {
-  background: var(--row-hover);
-  border-color: var(--hairline-soft);
+  padding: 12px 14px 12px 20px;
+  border-bottom: 1px solid var(--border);
 }
 
 .yara-title {
-  font-weight: 700;
-  font-size: 14px;
-  color: #333;
+  color: var(--text-strong);
+  font-size: 15px;
+  font-weight: 650;
 }
 
-body.dark .yara-title {
-  color: var(--text);
-}
-
-.yara-close {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  border: 1px solid rgb(var(--risk-high-rgb) / .25);
-  background: rgb(var(--risk-high-rgb) / .08);
-  color: var(--risk-high);
-  font-size: 14px;
-  font-weight: 700;
-  cursor: pointer;
-  transition: all .2s;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.yara-close:hover {
-  background: rgb(var(--risk-high-rgb) / .2);
-  border-color: rgb(var(--risk-high-rgb) / .4);
-}
-
-body.dark .yara-close {
-  border-color: rgb(var(--risk-high-rgb) / .3);
-  background: rgb(var(--risk-high-rgb) / .1);
-  color: var(--risk-high);
-}
-
-/* ── Toolbar (search + scan) ─────────────────────────────────────────────── */
+/* ── Toolbar (search + actions) ── */
 .yara-toolbar {
   display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding: 8px 14px;
-  border-bottom: 1px solid #e0e0e0;
-  background: #fafafa;
-  flex-shrink: 0;
-  /* On narrow overlays the action group flows beneath the search bar
-     instead of clipping. The flex-spacer between them keeps the search
-     bar as wide as possible until the wrap kicks in. */
-  flex-wrap: wrap;
   row-gap: 6px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
 }
 
-body.dark .yara-toolbar {
-  background: var(--row-hover);
-  border-color: var(--hairline-soft);
-}
-
-/* Hairline between the search-wrap (left) and action group (right). The
-   spacer flex:1 still does the layout work; the divider is purely a
-   visual cue that the two halves are different mental models. */
 .yara-toolbar-divider {
   display: inline-block;
-  width: 1px;
-  height: 22px;
-  background: #d8d8d8;
   flex-shrink: 0;
+  width: 1px;
+  height: 20px;
+  background: var(--border);
 }
 
-body.dark .yara-toolbar-divider {
-  background: var(--hairline-bold);
-}
-
-/* Action group wraps [Rules ▾] [Validate] [Run Scan] so they read as a
-   single cluster. No background tint — that would fight the rest of
-   Loupe's flat toolbar aesthetic; the divider + tight gap is enough. */
 .yara-action-group {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 6px;
-  flex-shrink: 0;
 }
 
 .yara-search-wrap {
   display: flex;
-  align-items: center;
-  gap: 3px;
   flex: 0 1 380px;
+  align-items: center;
+  gap: 2px;
 }
 
 .yara-search {
   flex: 1;
-  padding: 5px 10px;
-  border: 1px solid #ccc;
-  border-radius: 6px;
-  font-size: 12px;
-  font-family: inherit;
-  outline: none;
-  background: white;
-  color: #333;
   min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius);
+  outline: none;
+  background: var(--input-bg);
+  color: var(--text);
+  font: 13px var(--font-sans);
 }
 
 .yara-search:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px rgb(var(--accent-rgb) / .15);
-}
-
-body.dark .yara-search {
-  background: var(--hairline-soft);
-  border-color: var(--hairline-bold);
-  color: var(--text);
-}
-
-body.dark .yara-search:focus {
-  border-color: #58a6ff;
-  box-shadow: 0 0 0 2px rgba(88, 166, 255, .15);
+  box-shadow: var(--focus-ring);
 }
 
 .yara-search-nav {
-  width: 26px;
-  height: 26px;
-  border-radius: 6px;
-  border: 1px solid #ccc;
-  background: #f5f5f5;
-  color: #555;
-  font-size: 10px;
-  cursor: pointer;
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  transition: all .15s;
-  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
 }
 
 .yara-search-nav:hover {
-  background: #e8e8e8;
-  border-color: #aaa;
-}
-
-body.dark .yara-search-nav {
-  background: var(--hairline-soft);
-  border-color: var(--hairline-strong);
-  color: var(--text);
-}
-
-body.dark .yara-search-nav:hover {
-  background: var(--hairline-bold);
-  border-color: rgba(255, 255, 255, .2);
+  background: var(--surface-hover);
+  color: var(--text-strong);
 }
 
 .yara-search-count {
-  font-size: 10px;
-  font-weight: 600;
-  color: #888;
-  white-space: nowrap;
   min-width: 32px;
-  text-align: center;
-}
-
-body.dark .yara-search-count {
   color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+  white-space: nowrap;
 }
 
-.yara-scan-btn {
-  font-size: 11px !important;
-  padding: 5px 14px !important;
-  background: rgba(16, 185, 129, .12) !important;
-  border-color: rgba(16, 185, 129, .3) !important;
-  color: #059669 !important;
-  font-weight: 700 !important;
-  flex-shrink: 0;
-}
-
-.yara-scan-btn:hover {
-  background: rgba(16, 185, 129, .2) !important;
-  border-color: rgba(16, 185, 129, .4) !important;
-}
-
-body.dark .yara-scan-btn {
-  background: rgba(16, 185, 129, .15) !important;
-  border-color: rgba(16, 185, 129, .25) !important;
-  color: var(--risk-low) !important;
-}
-
-body.dark .yara-scan-btn:hover {
-  background: rgba(16, 185, 129, .25) !important;
-  border-color: rgba(16, 185, 129, .4) !important;
-  box-shadow: 0 0 12px rgba(16, 185, 129, .12) !important;
-}
-
-/* ── Save dropdown + Upload button ───────────────────────────────────────── */
-.yara-tb-btn {
-  font-size: 11px !important;
-  padding: 5px 12px !important;
-  flex-shrink: 0;
+.yara-tb-btn,
+.yara-scan-btn,
+.yara-validate-btn {
   position: relative;
+  flex-shrink: 0;
 }
 
+/* Rules ▾ menu */
 .yara-save-menu {
   position: absolute;
-  top: calc(100% + 4px);
+  top: calc(100% + 6px);
   right: 0;
-  min-width: 150px;
-  background: #fff;
-  border: 1px solid #d0d0d0;
-  border-radius: 8px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, .18);
-  overflow: hidden;
   z-index: 10;
+  min-width: 150px;
+  padding: 4px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
 }
 
-body.dark .yara-save-menu {
-  background: var(--panel-bg-raised);
-  border-color: var(--hairline-bold);
-  box-shadow: 0 4px 20px rgba(0, 0, 0, .5);
+.yara-rules-menu {
+  min-width: 200px;
 }
 
 .yara-save-menu-item {
   display: block;
   width: 100%;
-  padding: 8px 14px;
+  padding: 7px 10px;
   border: none;
+  border-radius: var(--radius-sm);
   background: none;
+  color: var(--text);
+  font-size: 13px;
   text-align: left;
-  font-size: 12px;
-  color: #333;
   cursor: pointer;
-  transition: background .12s;
 }
 
 .yara-save-menu-item:hover {
-  background: rgb(var(--accent-rgb) / .08);
+  background: var(--surface-hover);
+  color: var(--text-strong);
 }
 
-.yara-save-menu-item:disabled {
-  color: #bbb;
+.yara-save-menu-item:disabled,
+.yara-save-menu-item:disabled:hover {
+  background: none;
+  color: var(--text-faint);
   cursor: default;
 }
 
-.yara-save-menu-item:disabled:hover {
-  background: none;
-}
-
-body.dark .yara-save-menu-item {
-  color: #d0d0dc;
-}
-
-body.dark .yara-save-menu-item:hover {
-  background: rgb(var(--accent-rgb) / .08);
-}
-
-body.dark .yara-save-menu-item:disabled {
-  color: rgba(255, 255, 255, .2);
-}
-
-/* Menu separator between Upload / Save / Clear sections. Hairline only
-   so it doesn't compete with the menu items themselves. */
 .yara-save-menu-sep {
   height: 1px;
-  margin: 4px 0;
-  background: #ececec;
+  margin: 4px 6px;
+  background: var(--border);
 }
 
-body.dark .yara-save-menu-sep {
-  background: var(--hairline-soft);
-}
-
-/* "Danger" item (Clear uploaded rules…). Red text so the destructive
-   action is visually distinct, but no background — the existing hover
-   tint stays consistent with the rest of the menu. */
-.yara-save-menu-item-danger {
-  color: var(--risk-high) !important;
+.yara-save-menu-item-danger,
+.yara-save-menu-item-danger:hover {
+  color: var(--risk-high);
 }
 
 .yara-save-menu-item-danger:hover {
-  background: rgb(var(--risk-high-rgb) / .08) !important;
+  background: rgb(var(--risk-high-rgb) / .1);
 }
 
 .yara-save-menu-item-danger:disabled {
-  color: rgba(220, 38, 38, .35) !important;
+  color: rgb(var(--risk-high-rgb) / .35);
 }
 
-body.dark .yara-save-menu-item-danger:disabled {
-  color: rgba(248, 113, 113, .25) !important;
-}
-
-/* Rules ▾ split-button caret: one shade lighter than the label so it
-   reads as "this opens a menu" without shouting. */
-.yara-rules-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.yara-rules-caret {
-  font-size: 9px;
-  opacity: .55;
-  margin-left: 1px;
-}
-
-/* Rules menu mirrors the existing save-menu visual; the wider min-width
-   accommodates the longer item labels ("Save uploaded only…", "Clear
-   uploaded rules…"). */
-.yara-rules-menu {
-  min-width: 200px;
-}
-
-/* ── Info button (blue ℹ) ────────────────────────────────────────────────── */
 .yara-info-btn {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  border: 1px solid rgba(59, 130, 246, .35);
-  background: rgba(59, 130, 246, .1);
-  color: var(--risk-info);
-  font-size: 13px;
-  font-weight: 700;
-  font-style: italic;
-  font-family: Georgia, 'Times New Roman', serif;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: all .15s;
+  width: 32px;
+  height: 32px;
   padding: 0;
-  line-height: 1;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-muted);
+  font: 600 15px/1 var(--font-sans);
+  cursor: pointer;
 }
 
 .yara-info-btn:hover {
-  background: rgba(59, 130, 246, .2);
-  border-color: rgba(59, 130, 246, .5);
-  box-shadow: 0 0 8px rgba(59, 130, 246, .15);
-}
-
-body.dark .yara-info-btn {
-  border-color: rgba(96, 165, 250, .35);
-  background: var(--banner-info-bg);
-  color: var(--risk-info);
-}
-
-body.dark .yara-info-btn:hover {
-  background: rgba(96, 165, 250, .22);
-  border-color: rgba(96, 165, 250, .5);
-  box-shadow: 0 0 8px rgba(96, 165, 250, .15);
-}
-
-/* ── Validate button ─────────────────────────────────────────────────────── */
-.yara-validate-btn {
-  font-size: 11px !important;
-  padding: 5px 12px !important;
-  flex-shrink: 0;
-  background: rgba(59, 130, 246, .1) !important;
-  border-color: rgba(59, 130, 246, .3) !important;
-  color: var(--risk-info) !important;
-  font-weight: 600 !important;
-}
-
-.yara-validate-btn:hover {
-  background: rgba(59, 130, 246, .18) !important;
-  border-color: rgba(59, 130, 246, .45) !important;
-}
-
-body.dark .yara-validate-btn {
-  background: var(--banner-info-bg) !important;
-  border-color: var(--banner-info-border) !important;
-  color: var(--risk-info) !important;
-}
-
-body.dark .yara-validate-btn:hover {
-  background: rgba(96, 165, 250, .2) !important;
-  border-color: rgba(96, 165, 250, .4) !important;
+  background: var(--surface-hover);
+  color: var(--text-strong);
 }
 
 /* ── YARA Info Popup (reference card) ────────────────────────────────────── */
@@ -5998,9 +5782,12 @@ body.dark .help-strip {
 }
 
 .help-strip-icon {
-  font-size: 16px;
-  line-height: 1;
-  filter: drop-shadow(0 1px 3px rgb(var(--accent-rgb) / .35));
+  display: inline-flex;
+}
+
+.help-strip-icon .logo-mark {
+  width: 20px;
+  height: 20px;
 }
 
 .help-strip-name {
@@ -12957,12 +12744,13 @@ body.grid-timeline-dragging * {
 
 /* ── Toolbar row ────────────────────────────────────────────────────────── */
 .timeline-view .tl-toolbar {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--hairline);
-  background: var(--panel-bg-section);
+  gap: 12px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--chrome-bg);
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
@@ -13045,8 +12833,8 @@ body.grid-timeline-dragging * {
 
 .timeline-view .tl-sep {
   width: 1px;
-  height: 22px;
-  background: var(--hairline-strong);
+  height: 20px;
+  background: var(--border);
   flex: 0 0 auto;
 }
 
@@ -13062,18 +12850,17 @@ body.grid-timeline-dragging * {
 }
 
 .timeline-view .tl-field-label {
-  font-size: 10.5px;
-  text-transform: uppercase;
-  letter-spacing: .04em;
   color: var(--text-muted);
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .timeline-view .tl-field-select {
-  padding: 3px 8px;
-  font-size: 11.5px;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
   border: 1px solid var(--input-border);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--input-bg);
   color: inherit;
   max-width: 160px;
@@ -13087,29 +12874,28 @@ body.grid-timeline-dragging * {
 }
 
 .timeline-view .tl-row-stat {
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 600;
-  color: var(--text);
+  color: var(--text-strong);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .timeline-view .tl-reset-btn {
-  padding: 4px 10px;
-  border: 1px solid var(--hairline-strong);
-  border-radius: 6px;
-  background: var(--panel-bg-raised);
-  color: inherit;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
-  transition: background .15s ease, border-color .15s ease, color .15s ease;
 }
 
 .timeline-view .tl-reset-btn:hover {
-  background: rgb(var(--accent-rgb) / .1);
-  border-color: rgb(var(--accent-rgb) / .3);
-  color: var(--accent);
+  background: var(--surface-hover);
+  color: var(--risk-high);
 }
 
 /* ── Scrubber row ──────────────────────────────────────────────────────── */
@@ -14908,7 +14694,7 @@ body.tl-col-dragging * {
   flex-direction: column;
   flex: 0 0 auto;
   min-height: 0;
-  border-bottom: 1px solid var(--hairline);
+  border-bottom: 1px solid var(--border);
   background: var(--panel-bg);
 }
 
@@ -14916,53 +14702,53 @@ body.tl-col-dragging * {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
-  background: var(--panel-bg-section);
-  border-bottom: 1px solid var(--hairline);
-  font-size: 11px;
-  font-weight: 600;
+  min-height: 40px;
+  padding: 6px 12px 6px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-bg);
   color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: .04em;
+  font-size: 13px;
+  font-weight: 600;
   user-select: none;
   cursor: default;
-  min-height: 26px;
 }
 
 .timeline-view .tl-section-chev {
   appearance: none;
-  border: 0;
-  background: transparent;
-  padding: 2px 4px;
-  margin: 0;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
 }
 
-.timeline-view .tl-section-chev span {
-  display: inline-block;
+.timeline-view .tl-section-chev:hover {
+  background: var(--surface-hover);
+  color: var(--text-strong);
+}
+
+.timeline-view .tl-section-chev .icon {
   transition: transform .15s ease;
-  font-size: 11px;
 }
 
-.timeline-view .tl-section.collapsed .tl-section-chev span {
+.timeline-view .tl-section.collapsed .tl-section-chev .icon {
   transform: rotate(-90deg);
 }
 
 .timeline-view .tl-section-title {
   flex: 1 1 auto;
-  cursor: pointer;
   overflow: hidden;
+  color: var(--text-strong);
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 700;
-  letter-spacing: .04em;
-  color: var(--text);
-  opacity: .9;
+  cursor: pointer;
 }
 
 .timeline-view .tl-section-actions {
@@ -14972,11 +14758,9 @@ body.tl-col-dragging * {
   flex: 0 0 auto;
 }
 
-.timeline-view .tl-section-action {
-  padding: 2px 8px;
-  font-size: 10.5px;
-  text-transform: none;
-  letter-spacing: 0;
+.timeline-view .tl-section-action .icon {
+  width: 13px;
+  height: 13px;
 }
 
 /* Every block inside `.tl-host` that is the body of a collapsible
@@ -15003,64 +14787,15 @@ body.tl-col-dragging * {
   display: none;
 }
 
-/* ── Per-section accent styling ──────────────────────────────────────
-   Each collapsible section gets a unique left-border accent and a very
-   subtle background tint on its header so the sections are visually
-   distinguishable at a glance.  Colours are chosen to look balanced in
-   both light and dark themes — the left border is opaque while the bg
-   tint uses a low-opacity overlay that adapts to the base colour.
-   A small top-margin separates consecutive sections like cards. */
-
-.timeline-view .tl-section+.tl-section:not(.hidden) {
-  margin-top: 6px;
-}
-
-/* The query-bar + chips-strip divs between the chart and grid sections
-   break the adjacent-sibling chain, so the grid needs its own rule. */
-.timeline-view .tl-section-grid {
-  margin-top: 6px;
-}
-
-/* The splitter div between the grid and the next section (columns for
-   CSV/TSV, detections for EVTX) also breaks the chain. */
+/* Sections sit as separate cards with a small gap of page background. */
+.timeline-view .tl-section+.tl-section:not(.hidden),
+.timeline-view .tl-section-grid,
 .timeline-view .tl-splitter+.tl-section {
-  margin-top: 6px;
+  margin-top: 8px;
 }
 
-/* 📊 Timeline histogram — blue */
-.timeline-view .tl-section-chart>.tl-section-head {
-  border-left: 3px solid #4a90d9;
-  background: linear-gradient(to right, rgba(74, 144, 217, .08), var(--panel-bg-section) 60%);
-}
-
-/* 📋 Events — green */
-.timeline-view .tl-section-grid>.tl-section-head {
-  border-left: 3px solid #4caf50;
-  background: linear-gradient(to right, rgba(76, 175, 80, .08), var(--panel-bg-section) 60%);
-}
-
-/* 🏆 Top values — amber */
-.timeline-view .tl-section-columns>.tl-section-head {
-  border-left: 3px solid #f5a623;
-  background: linear-gradient(to right, rgba(245, 166, 35, .08), var(--panel-bg-section) 60%);
-}
-
-/* 🎯 Detections — red */
-.timeline-view .tl-section-detections>.tl-section-head {
-  border-left: 3px solid #e74c3c;
-  background: linear-gradient(to right, rgba(231, 76, 60, .08), var(--panel-bg-section) 60%);
-}
-
-/* 🧩 Entities — purple */
-.timeline-view .tl-section-entities>.tl-section-head {
-  border-left: 3px solid #9b59b6;
-  background: linear-gradient(to right, rgba(155, 89, 182, .08), var(--panel-bg-section) 60%);
-}
-
-/* 🧮 Pivot table — teal */
-.timeline-view .tl-section-pivot>.tl-section-head {
-  border-left: 3px solid #26a69a;
-  background: linear-gradient(to right, rgba(38, 166, 154, .08), var(--panel-bg-section) 60%);
+.timeline-view .tl-section {
+  border-top: 1px solid var(--border);
 }
 
 /* Red-tinted grid rows — rowClass('tl-row-sus') is applied per-row by
@@ -16026,17 +15761,21 @@ body.dark .grid-cell.tl-stack-text-71 { color: #fecdd3; }
 .tl-rowmenu .tl-tb-btn,
 .tl-colmenu .tl-tb-btn {
   appearance: none;
-  border: 1px solid var(--hairline-strong);
-  background: var(--panel-bg-raised);
-  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
   font: inherit;
-  font-size: 11px;
-  padding: 3px 10px;
-  border-radius: 5px;
-  cursor: pointer;
-  line-height: 1.4;
+  font-size: 12px;
+  font-weight: 500;
   white-space: nowrap;
-  transition: background .12s ease, border-color .12s ease, color .12s ease;
+  cursor: pointer;
+  transition: background-color .12s, border-color .12s, color .12s;
 }
 
 .timeline-view .tl-tb-btn:hover,
@@ -16044,9 +15783,9 @@ body.dark .grid-cell.tl-stack-text-71 { color: #fecdd3; }
 .tl-popover .tl-tb-btn:hover,
 .tl-rowmenu .tl-tb-btn:hover,
 .tl-colmenu .tl-tb-btn:hover {
-  background: rgb(var(--accent-rgb) / .1);
-  border-color: rgb(var(--accent-rgb) / .3);
-  color: var(--accent);
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+  color: var(--text-strong);
 }
 
 .tl-tb-btn:disabled {
@@ -16078,24 +15817,22 @@ body.dark .grid-cell.tl-stack-text-71 { color: #fecdd3; }
   color: var(--risk-high) !important;
 }
 
-/* ── Timeline ⚡ Summarize button ──────────────────────────────────────────
-   Accent variant of `.tl-tb-btn` that mirrors the global analyser-mode
-   `#btn-copy-analysis` (`.tb-accent-btn` in core.css) so both buttons
-   read as the same primary "produce a Markdown summary for AI / SOC
-   consumption" action across the two surfaces. EVTX-only — wired in
-   `timeline-view.js::_wireEvents` and only un-hidden when
-   `this._evtxFindings` is non-null. */
-.timeline-view .tl-summarize-btn {
-  background: rgb(var(--accent-rgb) / .12);
-  border-color: rgb(var(--accent-rgb) / .35);
-  color: var(--accent);
+/* Timeline Summarize — same primary style as #btn-copy-analysis. */
+.timeline-view .tl-summarize-btn,
+.timeline-view .tl-summarize-btn:hover {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-contrast);
   font-weight: 600;
 }
 
 .timeline-view .tl-summarize-btn:hover {
-  background: rgb(var(--accent-rgb) / .22) !important;
-  border-color: rgb(var(--accent-rgb) / .5) !important;
-  color: var(--accent) !important;
+  background: var(--accent-hover);
+}
+
+.timeline-view .tl-summarize-btn .icon {
+  width: 14px;
+  height: 14px;
 }
 
 /* ── Sus chip variant (additions to .tl-chip family) ──────────────────── */

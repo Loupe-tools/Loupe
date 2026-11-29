@@ -31,6 +31,7 @@ BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Local helper modules live alongside build.py in scripts/.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from build.strip_comments import strip_css_comments, strip_js_comments
+from build.ui_assets import favicon_data_uri, icon, icons_js_const, logo
 
 # ── --test-api flag ──────────────────────────────────────────────────────────
 # When set, the build:
@@ -835,6 +836,7 @@ else:
 # `LOUPE_VERSION` and `DEFAULT_YARA_RULES`.
 _block_srcs[0] = (
     f"const LOUPE_VERSION = '{VERSION}';\n"
+    + icons_js_const()
     + (f"const __LOUPE_TEST_API__ = true;\n" if TEST_API else '')
     + default_yara_js
     + geoip_bundle_js          # __GEOIP_BUNDLE_B64 — read by src/geoip/bundled-geoip.js
@@ -882,7 +884,7 @@ HTML = f"""<!DOCTYPE html>
         content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; frame-src blob:; worker-src blob:; form-action 'none'; base-uri 'none'; object-src 'none';">
   <meta name="description" content="Loupe — a 100% offline, single-file security analyser for suspicious files. No server, no uploads, no tracking.">
   <title>Loupe</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🕵🏻</text></svg>">
+  <link rel="icon" type="image/svg+xml" href="{favicon_data_uri()}">
   <style>{css}</style>
   <!-- Apply the saved theme before first paint. -->
   <script>
@@ -941,29 +943,26 @@ HTML = f"""<!DOCTYPE html>
 
   <!-- ── Toolbar ─────────────────────────────────────────────────────── -->
   <div id="toolbar">
-    <span id="app-title"><span class="logo">🕵🏻 Loupe</span></span>
+    <span id="app-title">{logo('tb')}<span class="logo-word">Loupe</span></span>
     <div class="tb-separator"></div>
     <!-- File operations group -->
     <div class="tb-group" id="file-ops">
       <div class="tb-menu-wrap">
-        <button class="tb-btn" id="btn-open" aria-haspopup="menu" aria-expanded="false" title="Open a file or folder (or drag &amp; drop)">📁 Open <span class="tb-caret">▾</span></button>
+        <button class="tb-btn" id="btn-open" aria-haspopup="menu" aria-expanded="false" title="Open a file or folder (or drag &amp; drop)">{icon('folder')}<span>Open</span>{icon('chevron-down', 'tb-caret')}</button>
         <div class="tb-menu hidden" id="open-menu" role="menu"></div>
       </div>
-      <button class="tb-btn hidden" id="btn-close" title="Close file">✕</button>
+      <button class="tb-btn tb-icon-btn hidden" id="btn-close" title="Close file" aria-label="Close file">{icon('x')}</button>
       <nav class="hidden" id="breadcrumbs" aria-label="File path"></nav>
       <div class="tb-menu-wrap hidden" id="ws-switcher">
         <button type="button" class="tb-btn" id="btn-ws" aria-haspopup="menu" aria-expanded="false" title="Workspace">
-          Workspace <span class="tb-caret">▾</span>
+          {icon('layers')}<span>Workspace</span>{icon('chevron-down', 'tb-caret')}
         </button>
         <div class="ws-menu hidden" id="ws-menu" role="menu" aria-label="Workspace"></div>
       </div>
     </div>
-    <div class="tb-spacer"></div>
-    <div class="tb-separator"></div>
-    <button class="tb-btn tb-icon-btn" id="btn-security" title="Toggle security sidebar (S)">🛡</button>
-    <div class="tb-separator"></div>
-    <button class="tb-btn tb-icon-btn" id="btn-yara" title="YARA rule editor (Y)">📐</button>
-    <button class="tb-btn tb-icon-btn" id="btn-settings" title="Settings (,) · Help (?)">⚙</button>
+    <button class="tb-btn tb-icon-btn" id="btn-security" title="Toggle security sidebar (S)" aria-label="Security sidebar">{icon('shield')}</button>
+    <button class="tb-btn tb-icon-btn" id="btn-yara" title="YARA rule editor (Y)" aria-label="YARA rules">{icon('scan')}</button>
+    <button class="tb-btn tb-icon-btn" id="btn-settings" title="Settings (,) · Help (?)" aria-label="Settings">{icon('sliders')}</button>
     <!-- File picker. accept is a hint; All Files still works. -->
     <input type="file" id="file-input" accept="{accept_attr}" multiple style="display:none">
     <!-- Folder picker. Drag-and-drop of a folder is unreliable in some browsers, so this is the dependable path. -->
@@ -978,29 +977,38 @@ HTML = f"""<!DOCTYPE html>
     <div id="viewer">
       <div id="viewer-toolbar" class="hidden">
         <div class="vt-group">
-          <button class="tb-btn tb-action-btn tb-accent-btn" id="btn-copy-analysis" title="Copy a summary to the clipboard (Ctrl+Enter)">⚡ Summarize</button>
+          <button class="tb-btn tb-accent-btn" id="btn-copy-analysis" title="Copy a summary to the clipboard (Ctrl+Enter)">{icon('sparkles')}<span>Summarize</span></button>
           <div class="tb-menu-wrap">
-            <button class="tb-btn tb-action-btn" id="btn-export" aria-haspopup="menu" aria-expanded="false" title="Export analysis in various formats">📤 Export <span class="tb-caret">▾</span></button>
+            <button class="tb-btn" id="btn-export" aria-haspopup="menu" aria-expanded="false" title="Export analysis in various formats">{icon('share')}<span>Export</span>{icon('chevron-down', 'tb-caret')}</button>
             <div class="tb-menu hidden" id="export-menu" role="menu"></div>
           </div>
         </div>
         <div class="vt-search">
+          {icon('search', 'vt-search-icon')}
           <input type="text" id="doc-search" placeholder="Search content…" spellcheck="false">
-          <button class="vt-search-nav" id="doc-search-prev" title="Previous match (Shift+Enter)">◀</button>
-          <button class="vt-search-nav" id="doc-search-next" title="Next match (Enter)">▶</button>
+          <button class="vt-search-nav" id="doc-search-prev" title="Previous match (Shift+Enter)" aria-label="Previous match">{icon('chevron-up')}</button>
+          <button class="vt-search-nav" id="doc-search-next" title="Next match (Enter)" aria-label="Next match">{icon('chevron-down')}</button>
           <span id="doc-search-count"></span>
         </div>
         <div class="vt-spacer"></div>
         <div class="vt-zoom">
-          <button class="tb-btn vt-zoom-btn" id="btn-zoom-out" title="Zoom out">−</button>
+          <button class="tb-btn vt-zoom-btn" id="btn-zoom-out" title="Zoom out" aria-label="Zoom out">{icon('minus')}</button>
           <span id="zoom-level">100%</span>
-          <button class="tb-btn vt-zoom-btn" id="btn-zoom-in" title="Zoom in">+</button>
+          <button class="tb-btn vt-zoom-btn" id="btn-zoom-in" title="Zoom in" aria-label="Zoom in">{icon('plus')}</button>
         </div>
       </div>
       <div id="drop-zone">
-        <span class="dz-icon">📄</span>
-        <div class="dz-text">Drop a file or folder here to analyse</div>
-        <div class="dz-sub">Extracts IOCs, decodes obfuscated payloads, runs 500+ YARA rules, and renders 60+ formats — 100% offline in your browser.</div>
+        <div class="dz-mark">{logo('dz', 60)}</div>
+        <div class="dz-text">Drop a file to inspect it</div>
+        <div class="dz-sub">Email, Office, PDF, archives, scripts, binaries, logs, and more. Nothing leaves this page.</div>
+        <div class="dz-actions">
+          <span class="dz-btn dz-btn-primary">{icon('upload')}<span>Choose a file</span></span>
+        </div>
+        <div class="dz-hints">
+          <span><kbd>Ctrl</kbd> <kbd>V</kbd> to paste</span>
+          <span>{icon('lock')} Works offline</span>
+          <span><kbd>?</kbd> for shortcuts</span>
+        </div>
       </div>
       <div id="page-container"></div>
     </div>

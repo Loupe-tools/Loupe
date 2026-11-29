@@ -6,7 +6,8 @@
 //     LOUPE_SCREENSHOTS=1 python3 scripts/run_tests_e2e.py tests/explore/screenshots.spec.ts
 //
 // Set LOUPE_SCREENSHOTS_DIR to write somewhere other than screenshots/
-// (handy for before/after comparisons during UI work).
+// (handy for before/after comparisons during UI work). The README logo is
+// regenerated with: python3 scripts/build/ui_assets.py > screenshots/logo.svg
 // ════════════════════════════════════════════════════════════════════════════
 
 import { test, Page } from '@playwright/test';
@@ -51,14 +52,11 @@ async function shot(page: Page, name: string) {
 test.describe('screenshots', () => {
   test.skip(!ENABLED, 'set LOUPE_SCREENSHOTS=1 to regenerate screenshots/');
 
-  test('hero and themes', async ({ page }) => {
+  test('hero', async ({ page }) => {
     await page.setViewportSize({ width: 1000, height: 550 });
     await gotoBundle(page);
-    for (const id of ['dark', 'light', 'midnight', 'solarized', 'mocha', 'latte']) {
-      await theme(page, id);
-      await shot(page, id === 'dark' ? 'hero.png' : `${id}_hero.png`);
-      if (id === 'dark') await shot(page, 'dark_hero.png');
-    }
+    await theme(page, 'dark');
+    await shot(page, 'hero.png');
   });
 
   test('analysis', async ({ page }) => {
