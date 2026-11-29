@@ -1133,6 +1133,8 @@ extendApp({
       host.innerHTML = '';
       host.appendChild(view.root());
       this._timelineCurrent = view;
+      if (typeof this._noteTimelineCaseFindings === 'function') this._noteTimelineCaseFindings(view);
+      if (typeof this._applyCaseTimelinePivot === 'function') this._applyCaseTimelinePivot(view);
 
       // Hide the analyser chrome that doesn't belong on a Timeline screen:
       // sidebar (close if open), viewer toolbar. The toolbar Close button
@@ -1529,6 +1531,8 @@ extendApp({
     host.innerHTML = '';
     host.appendChild(newView.root());
     this._timelineCurrent = newView;
+    if (typeof this._noteTimelineCaseFindings === 'function') this._noteTimelineCaseFindings(newView);
+    if (typeof this._applyCaseTimelinePivot === 'function') this._applyCaseTimelinePivot(newView);
     if (oldView) {
       // The old view's baseStore / _timeMs references were captured
       // into the new view's SourceRecord for the FIRST source, so we

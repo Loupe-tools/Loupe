@@ -685,6 +685,9 @@ Object.assign(TimelineView.prototype, {
     }
 
     const groups = this._collectEntities();
+    this._casePeerMap = (window.app && window.app.case && typeof LoupeCase !== 'undefined')
+      ? LoupeCase.peerMap(window.app.case, window.app.case.activeId)
+      : null;
     if (!groups.size) {
       sec.wrapper.classList.add('hidden');
       return;
@@ -814,6 +817,28 @@ Object.assign(TimelineView.prototype, {
           row.innerHTML = `
             <span class="tl-col-bar" style="width:${pct}%"></span>
             <span class="tl-entity-val">${_tlEsc(e.value)}</span>`;
+          const peers = this._casePeerMap && typeof LoupeCase !== 'undefined'
+            ? this._casePeerMap.get(LoupeCase.normIoc(e.value))
+            : null;
+          if (peers && peers.length && window.app) {
+            const shown = peers.slice(0, 2);
+            for (let pi = 0; pi < shown.length; pi++) {
+              const peer = shown[pi];
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'ioc-case-peer';
+              btn.textContent = 'Also in ' + peer.name;
+              btn.title = 'Open ' + peer.name + ' and show this indicator';
+              btn.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                window.app._pendingCasePivot = { sourceId: peer.id, value: e.value };
+                if (typeof window.app._switchCaseSource === 'function') {
+                  window.app._switchCaseSource(peer.id);
+                }
+              });
+              row.appendChild(btn);
+            }
+          }
           row.addEventListener('click', () => this._pivotOnEntity(t, e.value));
           list.appendChild(row);
         }

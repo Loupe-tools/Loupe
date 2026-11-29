@@ -75,6 +75,17 @@ describe('LoupeCase', () => {
     assert.equal(LoupeCase.peerMap(c, a.id).has(LoupeCase.normIoc('https://evil.example/a')), false);
   });
 
+  test('worthIndexing keeps hosts and drops timestamps', () => {
+    assert.equal(LoupeCase.worthIndexing('10.1.2.3'), true);
+    assert.equal(LoupeCase.worthIndexing('evil.example'), true);
+    assert.equal(LoupeCase.worthIndexing('a@b.co'), true);
+    assert.equal(LoupeCase.worthIndexing('2024-01-02T03:04:05Z'), false);
+    assert.equal(LoupeCase.worthIndexing('alice'), false);
+    const bag = LoupeCase.bag(['10.1.2.3', '10.1.2.3', 'x']);
+    assert.equal(bag.externalRefs.length, 1);
+    assert.equal(bag.externalRefs[0].url, '10.1.2.3');
+  });
+
   test('peerMap ignores short values and the active file', () => {
     const c = LoupeCase.create();
     const a = LoupeCase.replaceRoot(c, { name: 'a.txt' });

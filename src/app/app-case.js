@@ -46,8 +46,8 @@ extendApp({
     const src = LoupeCase.active(this.case);
     if (!src) return;
     if (this._timelineCurrent) {
+      this._noteTimelineCaseFindings(this._timelineCurrent);
       src.kind = 'timeline';
-      src.findings = null;
       src.view = { kind: 'timeline' };
       try { this._timelineCurrent.destroy(); }
       catch (err) {
@@ -118,6 +118,68 @@ extendApp({
       this._caseRetainId = src.id;
       if (typeof this._resetNavStack === 'function') this._resetNavStack();
       this._loadFile(src.file);
+    }
+  },
+
+  _noteTimelineCaseFindings(view) {
+    if (!this.case || typeof LoupeCase === 'undefined' || !view) return;
+    const src = LoupeCase.active(this.case);
+    if (!src) return;
+    const bag = this._timelineIndicatorBag(view);
+    if (!bag) return;
+    src.findings = bag;
+    src.kind = 'timeline';
+  },
+
+  _timelineIndicatorBag(view) {
+    const values = [];
+    const pushRefs = (findings) => {
+      const refs = findings && findings.externalRefs;
+      if (!Array.isArray(refs)) return;
+      for (let i = 0; i < refs.length; i++) {
+        const row = refs[i];
+        if (!row) continue;
+        if (typeof IOC !== 'undefined'
+            && (row.type === IOC.PATTERN || row.type === IOC.INFO || row.type === IOC.YARA)) {
+          continue;
+        }
+        const v = row.url || row.value;
+        if (v) values.push(v);
+      }
+    };
+    pushRefs(view._evtxFindings);
+    pushRefs(view._pcapFindings);
+    if (view._evtxFindingsBySource && typeof view._evtxFindingsBySource.forEach === 'function') {
+      view._evtxFindingsBySource.forEach(pushRefs);
+    }
+    const store = view.store;
+    const cols = view.columns;
+    if (store && cols && typeof store.getCell === 'function') {
+      const idxs = [];
+      for (let c = 0; c < cols.length; c++) {
+        const name = String(cols[c] || '').toLowerCase();
+        if (/ip|host|url|domain|email|addr/.test(name)) idxs.push(c);
+      }
+      const rows = Math.min(store.rowCount || 0, 4000);
+      let added = 0;
+      for (let r = 0; r < rows && added < 1500; r++) {
+        for (let i = 0; i < idxs.length && added < 1500; i++) {
+          const cell = store.getCell(r, idxs[i]);
+          if (!LoupeCase.worthIndexing(cell)) continue;
+          values.push(cell);
+          added++;
+        }
+      }
+    }
+    return values.length ? LoupeCase.bag(values) : null;
+  },
+
+  _applyCaseTimelinePivot(view) {
+    const pend = this._pendingCasePivot;
+    if (!pend || !this.case || this.case.activeId !== pend.sourceId) return;
+    this._pendingCasePivot = null;
+    if (view && typeof view._pivotAnyContainsToggle === 'function' && pend.value) {
+      view._pivotAnyContainsToggle([pend.value]);
     }
   },
 
