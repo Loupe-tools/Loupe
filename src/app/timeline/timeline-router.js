@@ -503,7 +503,7 @@ extendApp({
       // merge-eligible (PCAP). Surface a targeted toast and fall through
       // to the normal replace path.
       this._toast(
-        'PCAP files open standalone — the existing Timeline will be replaced.',
+        'PCAP files open standalone — the current Timeline stays in the workspace.',
         'info');
     }
     // Fire-and-forget: `_loadFile` returns synchronously after we kick
@@ -1133,8 +1133,9 @@ extendApp({
       host.innerHTML = '';
       host.appendChild(view.root());
       this._timelineCurrent = view;
-      if (typeof this._noteTimelineCaseFindings === 'function') this._noteTimelineCaseFindings(view);
-      if (typeof this._applyCaseTimelinePivot === 'function') this._applyCaseTimelinePivot(view);
+      if (typeof this._replayCaseTimelineMerges === 'function') {
+        await this._replayCaseTimelineMerges(view);
+      }
 
       // Hide the analyser chrome that doesn't belong on a Timeline screen:
       // sidebar (close if open), viewer toolbar. The toolbar Close button
@@ -1157,7 +1158,11 @@ extendApp({
       const host = document.getElementById('timeline-root');
       if (host) host.innerHTML = '';
       document.body.classList.remove('has-timeline');
-      this._clearFile();
+      // Keep the workspace. The failed file stays in the picker; the
+      // view goes back to the drop zone so the analyst can reopen another.
+      this._workspaceViewClosed = true;
+      this._clearFile({ keepCase: true });
+      if (typeof this._renderCaseBar === 'function') this._renderCaseBar();
     } finally {
       this._setLoading(false);
     }
@@ -1316,7 +1321,13 @@ extendApp({
     // #page-container, restores the drop-zone, hides viewer-toolbar /
     // btn-close, closes the sidebar, nulls _fileMeta / _navStack /
     // findings, re-renders breadcrumbs, clears search, and resets zoom.
-    this._clearFile();
+    const activeId = this.case && this.case.activeId;
+    this._workspaceViewClosed = true;
+    this._clearFile({ keepCase: true });
+    if (activeId != null && this.case && typeof LoupeCase !== 'undefined') {
+      LoupeCase.remove(this.case, activeId);
+    }
+    if (typeof this._renderCaseBar === 'function') this._renderCaseBar();
   },
 
   // ── Multi-source merge: add a file to the active Timeline ──────────
@@ -1531,8 +1542,6 @@ extendApp({
     host.innerHTML = '';
     host.appendChild(newView.root());
     this._timelineCurrent = newView;
-    if (typeof this._noteTimelineCaseFindings === 'function') this._noteTimelineCaseFindings(newView);
-    if (typeof this._applyCaseTimelinePivot === 'function') this._applyCaseTimelinePivot(newView);
     if (oldView) {
       // The old view's baseStore / _timeMs references were captured
       // into the new view's SourceRecord for the FIRST source, so we

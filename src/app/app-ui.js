@@ -783,7 +783,7 @@ extendApp({
   },
 
   // ── Clear file ────────────────────────────────────────────────────────────
-  _clearFile() {
+  _clearFile(opts) {
     // Reset viewer
     document.getElementById('page-container').innerHTML = '';
     // Restore drop zone
@@ -837,7 +837,9 @@ extendApp({
     // checks the captured epoch it sees a stale value and no-ops on its
     // `app.findings` / `currentResult` writes.
     this._setRenderResult(null);
-    if (typeof LoupeCase !== 'undefined' && this.case) LoupeCase.clear(this.case);
+    const keepCase = opts && opts.keepCase;
+    if (!keepCase && typeof LoupeCase !== 'undefined' && this.case) LoupeCase.clear(this.case);
+    if (!keepCase) this._workspaceViewClosed = false;
     if (typeof this._renderCaseBar === 'function') this._renderCaseBar();
 
     // ── Stale-load guard reset ────────────────────────────────────────────
@@ -1422,9 +1424,6 @@ extendApp({
       { id: 'open-folder', icon: '📂', label: 'Open Folder…', action: () => {
         const fi = document.getElementById('folder-input');
         if (fi) fi.click();
-      }},
-      { id: 'add-to-case', icon: '＋', label: 'Add to investigation…', action: () => {
-        if (typeof this._beginCaseAdd === 'function') this._beginCaseAdd();
       }},
     ];
   },

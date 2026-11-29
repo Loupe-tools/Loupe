@@ -58,7 +58,33 @@ extendApp({
   },
 
   async _loadFile(file, prefetchedBuffer /* optional – passed by Timeline fallback */) {
-    if (typeof this._noteCaseLoad === 'function') this._noteCaseLoad(file);
+    // A fresh file joins the workspace. Stash the view that is on
+    // screen first. Drill-down, a picker reopen, and a timeline
+    // fallback re-entry must not stash or append a second entry.
+    const retaining = this._caseRetainId != null;
+    const drill = !!this._caseDrillLoad;
+    this._caseDrillLoad = false;
+    this._caseDrillThisLoad = drill;
+    if (!this._skipTimelineRoute && !drill && !retaining
+        && typeof this._reopenWorkspaceFile === 'function'
+        && this._reopenWorkspaceFile(file)) {
+      return;
+    }
+    if (!this._skipTimelineRoute && !drill && !retaining) {
+      if (!this._workspaceViewClosed && typeof this._stashActiveCaseSource === 'function') {
+        this._stashActiveCaseSource();
+      }
+      this._workspaceViewClosed = false;
+      // A new workspace file is not a drill, even if the previous view
+      // still had a nav stack (paste, for example, does not reset it).
+      if (typeof this._resetNavStack === 'function') this._resetNavStack();
+    }
+    if (this._skipTimelineRoute) {
+      if (typeof this._demoteCaseTimeline === 'function') this._demoteCaseTimeline();
+    } else if (typeof this._noteCaseLoad === 'function') {
+      this._noteCaseLoad(file);
+    }
+    this._caseDrillThisLoad = false;
     // ── Stale-load token bump ───────────────────────────────
     // Monotonic per-`_loadFile` invocation. Async work queued by the
     // *previous* load (QR decoders running over a PDF page raster, the
@@ -1461,6 +1487,7 @@ extendApp({
     // overwriting the restored ancestor's `currentResult`. Mirrors the
     // `_timelineLoadInFlight` pattern in `timeline-router.js`. Only the
     // test API reads this field; production logic is unaffected.
+    this._caseDrillLoad = true;
     const _innerP = this._loadFile(file, parentBuf || null)
       .catch(() => { /* errors already surfaced by _loadFile */ });
     this._openInnerFileInFlight = _innerP;
@@ -1772,6 +1799,14 @@ extendApp({
     this._pendingReturnFocus = state.returnFocus || null;
 
     this._renderSidebar(state.parentName, null);
+    // A switch or Back that happened before the auto-scan finished
+    // stored no results (`null`, not an empty list). Run it now against
+    // the restored buffer. A finished scan — including zero hits — is
+    // an array and is left alone.
+    if (state.yaraResults == null && typeof this._autoYaraScan === 'function') {
+      const cr = this.currentResult;
+      if (cr && (cr.buffer || cr.yaraBuffer)) this._autoYaraScan();
+    }
 
     // Ensure the viewer toolbar is visible — it may have been hidden by a
     // Timeline view that was active before this frame was restored.

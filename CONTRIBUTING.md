@@ -233,18 +233,17 @@ flowchart TD
     CTF --> CTFs[String search inside<br/>container._rawText]
 ```
 
-### Investigation (`LoupeCase`)
+### Workspace (`LoupeCase`)
 
-`src/case.js` is the list of files in the current investigation. Open
-replaces that list. **Add to investigation…** appends a file (cap 8)
-and the toolbar chips switch the stashed view. Close clears the list.
-Drill-down stays on the active file's nav stack. Timeline files in the
-investigation reload when you switch back to them; other files restore
-the detached page. Indicators shared with another open file render an
-**Also in** link that switches to that file and scrolls to the row.
-A timeline contributes its extracted indicators plus IP / host / URL
-cells from the grid (capped, not a full-text sweep). Switching to a
-timeline filters the grid to that value.
+`src/case.js` is the list of files in the session workspace. The UI
+never says "case". Open and drop append a file (cap 8) and show it.
+The toolbar **Workspace** menu switches files. ✕ closes the view and
+keeps the file in the menu. The ✕ on a tile removes that file.
+**Clear workspace** drops every file. Opening a file already in the
+workspace (same name, size, and mtime) switches to that tile instead
+of adding another. Drill-down stays on the active file's nav stack.
+Analyser files restore the detached page. Timeline files reload; a
+merged timeline replays its source files.
 
 ### Render-epoch contract
 

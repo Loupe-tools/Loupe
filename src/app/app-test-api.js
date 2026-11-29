@@ -84,6 +84,18 @@ extendApp({
     // re-entry) is no longer reachable now that `waitForIdle` drains
     // `_timelineLoadInFlight` before returning.
     this.findings = null;
+    // Shared-page specs open many files on one App. Without this the
+    // workspace keeps every previous fixture and the 8-file cap starts
+    // evicting mid-suite. Production close does not do this.
+    if (typeof LoupeCase !== 'undefined' && this.case) LoupeCase.clear(this.case);
+    this._workspaceViewClosed = false;
+    this._caseRetainId = null;
+    this._caseAddNext = false;
+    this._caseTimelineReplay = null;
+    this._caseDrillLoad = false;
+    this._caseDrillThisLoad = false;
+    if (typeof this._renderCaseBar === 'function') this._renderCaseBar();
+    if (typeof this._closeCaseSwitcher === 'function') this._closeCaseSwitcher();
     // The Timeline zero-row escape's finally clause runs after the
     // test API's idle gate has already returned to the test body —
     // see the doc-comment above. Force-clear here so the next load's

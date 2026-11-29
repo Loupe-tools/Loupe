@@ -679,15 +679,16 @@ Object.assign(TimelineView.prototype, {
     if (!sec || !body) return;
 
     // EVTX-only feature — hide for CSV / TSV without running the collector.
-    if (!this._evtxFindings) {
+    // A merged timeline leaves `_evtxFindings` null and keeps per-source
+    // findings on `_evtxFindingsBySource`.
+    const hasEvtxFindings = this._evtxFindings
+      || (this._evtxFindingsBySource && this._evtxFindingsBySource.size);
+    if (!hasEvtxFindings) {
       sec.wrapper.classList.add('hidden');
       return;
     }
 
     const groups = this._collectEntities();
-    this._casePeerMap = (window.app && window.app.case && typeof LoupeCase !== 'undefined')
-      ? LoupeCase.peerMap(window.app.case, window.app.case.activeId)
-      : null;
     if (!groups.size) {
       sec.wrapper.classList.add('hidden');
       return;
@@ -817,28 +818,6 @@ Object.assign(TimelineView.prototype, {
           row.innerHTML = `
             <span class="tl-col-bar" style="width:${pct}%"></span>
             <span class="tl-entity-val">${_tlEsc(e.value)}</span>`;
-          const peers = this._casePeerMap && typeof LoupeCase !== 'undefined'
-            ? this._casePeerMap.get(LoupeCase.normIoc(e.value))
-            : null;
-          if (peers && peers.length && window.app) {
-            const shown = peers.slice(0, 2);
-            for (let pi = 0; pi < shown.length; pi++) {
-              const peer = shown[pi];
-              const btn = document.createElement('button');
-              btn.type = 'button';
-              btn.className = 'ioc-case-peer';
-              btn.textContent = 'Also in ' + peer.name;
-              btn.title = 'Open ' + peer.name + ' and show this indicator';
-              btn.addEventListener('click', (ev) => {
-                ev.stopPropagation();
-                window.app._pendingCasePivot = { sourceId: peer.id, value: e.value };
-                if (typeof window.app._switchCaseSource === 'function') {
-                  window.app._switchCaseSource(peer.id);
-                }
-              });
-              row.appendChild(btn);
-            }
-          }
           row.addEventListener('click', () => this._pivotOnEntity(t, e.value));
           list.appendChild(row);
         }
@@ -991,8 +970,10 @@ Object.assign(TimelineView.prototype, {
     // used to get a full-grid regex sweep here; it was quadratic on big
     // logs and has been removed. The analyser's sidebar still surfaces
     // the same IOCs for those formats via the rawText scan.
-    if (this._evtxFindings && Array.isArray(this._evtxFindings.externalRefs)) {
-      for (const r of this._evtxFindings.externalRefs) {
+    const ingest = (findings) => {
+      const refs = findings && findings.externalRefs;
+      if (!Array.isArray(refs)) return;
+      for (const r of refs) {
         if (!r || !r.type) continue;
         if (r.type === IOC.PATTERN || r.type === IOC.INFO || r.type === IOC.YARA) continue;
         const val = r.url || r.value;
@@ -1000,6 +981,11 @@ Object.assign(TimelineView.prototype, {
         if (typeof isNicelisted === 'function' && isNicelisted(val, r.type)) continue;
         push(r.type, val);
       }
+    };
+    if (this._evtxFindingsBySource && this._evtxFindingsBySource.size) {
+      this._evtxFindingsBySource.forEach(ingest);
+    } else {
+      ingest(this._evtxFindings);
     }
 
     // Materialise as sorted arrays, capped per type.

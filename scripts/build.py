@@ -110,6 +110,21 @@ pako_js      = read('vendor/pako.min.js')
 lzma_js      = read('vendor/lzma-d-min.js')
 jsqr_js      = read('vendor/jsqr.min.js')
 
+# HTML ends a <script> at the first </script>, including type=text/plain
+# lazy slots. A vendor that contains that sequence would truncate the
+# bundle. Fail here instead of shipping a half-parsed page.
+for _slot_name, _slot_src in (
+    ('jszip', jszip), ('xlsx', xlsx_js), ('pdf', pdf_js),
+    ('pdf-worker', pdf_wrk_js), ('hljs', highlight_js),
+    ('utif', utif_js), ('exifr', exifr_js), ('tldts', tldts_js),
+    ('pako', pako_js), ('lzma', lzma_js), ('jsqr', jsqr_js),
+):
+    if _slot_src and '</script' in _slot_src.lower():
+        raise SystemExit(
+            'build: vendor ' + _slot_name + ' contains </script> and would '
+            'truncate the HTML bundle'
+        )
+
 # ── Bundled GeoIP IPv4-country binary ───────────────────────────────────────
 # `vendor/geoip-country-ipv4.bin` is a hand-rolled fixed-record binary
 # produced by `scripts/fetch_geoip.py` from the five RIR delegated-stats
@@ -935,13 +950,13 @@ HTML = f"""<!DOCTYPE html>
         <button class="tb-btn" id="btn-open" aria-haspopup="menu" aria-expanded="false" title="Open a file or folder (or drag &amp; drop)">📁 Open <span class="tb-caret">▾</span></button>
         <div class="tb-menu hidden" id="open-menu" role="menu"></div>
       </div>
-      <button class="tb-btn hidden" id="btn-close" title="Close file (Esc)">✕</button>
+      <button class="tb-btn hidden" id="btn-close" title="Close file">✕</button>
       <nav class="hidden" id="breadcrumbs" aria-label="File path"></nav>
       <div class="tb-menu-wrap hidden" id="case-switcher">
-        <button type="button" class="tb-btn" id="btn-case" aria-haspopup="menu" aria-expanded="false" title="Switch open file">
-          <span id="case-switcher-label">Files</span> <span class="tb-caret">▾</span>
+        <button type="button" class="tb-btn" id="btn-case" aria-haspopup="menu" aria-expanded="false" title="Workspace">
+          <span id="case-switcher-label">Workspace</span> <span class="tb-caret">▾</span>
         </button>
-        <div class="case-switcher-menu hidden" id="case-switcher-menu" role="menu" aria-label="Open files"></div>
+        <div class="case-switcher-menu hidden" id="case-switcher-menu" role="menu" aria-label="Workspace"></div>
       </div>
     </div>
     <div class="tb-spacer"></div>

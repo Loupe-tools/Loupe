@@ -1,6 +1,6 @@
 'use strict';
-// LoupeCase is the investigation index. Opening replaces it. Adding
-// keeps the previous files. Nothing here touches the DOM.
+// LoupeCase is the workspace index. Opening appends. Removing a
+// tile drops that file. Nothing here touches the DOM.
 
 const { describe, test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -61,36 +61,34 @@ describe('LoupeCase', () => {
     assert.equal(c.activeId, null);
   });
 
-  test('peerMap names the other file that shares an indicator', () => {
+  test('remove drops one file and clears active when it was showing', () => {
     const c = LoupeCase.create();
-    const a = LoupeCase.replaceRoot(c, { name: 'mail.eml' });
-    a.findings = { externalRefs: [{ url: 'https://evil.example/a' }, { url: '1.2.3.4' }] };
-    const b = LoupeCase.addRoot(c, { name: 'dropper.js' });
-    b.findings = { interestingStrings: [{ value: '1.2.3.4' }] };
-    const map = LoupeCase.peerMap(c, b.id);
-    const peers = map.get(LoupeCase.normIoc('1.2.3.4'));
-    assert.equal(peers.length, 1);
-    assert.equal(peers[0].name, 'mail.eml');
-    assert.equal(map.has(LoupeCase.normIoc('https://evil.example/a')), true);
-    assert.equal(LoupeCase.peerMap(c, a.id).has(LoupeCase.normIoc('https://evil.example/a')), false);
+    const first = LoupeCase.replaceRoot(c, { name: 'a.txt' });
+    const second = LoupeCase.addRoot(c, { name: 'b.eml' });
+    assert.equal(LoupeCase.remove(c, second.id).name, 'b.eml');
+    assert.equal(c.sources.length, 1);
+    assert.equal(c.activeId, null);
+    assert.equal(LoupeCase.remove(c, first.id).name, 'a.txt');
+    assert.equal(c.sources.length, 0);
   });
 
-  test('worthIndexing keeps hosts and drops timestamps', () => {
-    assert.equal(LoupeCase.worthIndexing('10.1.2.3'), true);
-    assert.equal(LoupeCase.worthIndexing('evil.example'), true);
-    assert.equal(LoupeCase.worthIndexing('a@b.co'), true);
-    assert.equal(LoupeCase.worthIndexing('2024-01-02T03:04:05Z'), false);
-    assert.equal(LoupeCase.worthIndexing('alice'), false);
-    const bag = LoupeCase.bag(['10.1.2.3', '10.1.2.3', 'x']);
-    assert.equal(bag.externalRefs.length, 1);
-    assert.equal(bag.externalRefs[0].url, '10.1.2.3');
+  test('addRoot records the file it evicts', () => {
+    const c = LoupeCase.create();
+    LoupeCase.replaceRoot(c, { name: '0' });
+    for (let i = 1; i <= LoupeCase.MAX_ROOTS; i++) {
+      LoupeCase.addRoot(c, { name: String(i) });
+    }
+    assert.equal(c._lastEvicted.name, '0');
+    assert.equal(c.sources.length, LoupeCase.MAX_ROOTS);
+    assert.equal(LoupeCase.active(c).name, String(LoupeCase.MAX_ROOTS));
   });
 
-  test('peerMap ignores short values and the active file', () => {
+  test('findByFile matches name, size, and mtime', () => {
     const c = LoupeCase.create();
-    const a = LoupeCase.replaceRoot(c, { name: 'a.txt' });
-    a.findings = { externalRefs: [{ url: 'ab' }] };
-    LoupeCase.addRoot(c, { name: 'b.txt' });
-    assert.equal(LoupeCase.peerMap(c, c.activeId).size, 0);
+    const file = { name: 'a.txt', size: 12, lastModified: 9 };
+    const src = LoupeCase.replaceRoot(c, { name: 'a.txt', file });
+    assert.equal(LoupeCase.findByFile(c, file).id, src.id);
+    assert.equal(LoupeCase.findByFile(c, { name: 'a.txt', size: 12, lastModified: 8 }), null);
+    assert.equal(LoupeCase.findByFile(c, { name: 'Dropped files', size: 0, lastModified: 0 }), null);
   });
 });
