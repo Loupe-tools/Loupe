@@ -58,6 +58,7 @@ extendApp({
   },
 
   async _loadFile(file, prefetchedBuffer /* optional – passed by Timeline fallback */) {
+    if (typeof this._noteCaseLoad === 'function') this._noteCaseLoad(file);
     // ── Stale-load token bump ───────────────────────────────
     // Monotonic per-`_loadFile` invocation. Async work queued by the
     // *previous* load (QR decoders running over a PDF page raster, the
@@ -100,7 +101,10 @@ extendApp({
     // analyser's hex/strings view instead of dead-ending.
     if (!this._skipTimelineRoute
       && this._timelineTryHandle
-      && this._timelineTryHandle(file)) return;
+      && this._timelineTryHandle(file)) {
+      if (typeof this._markCaseTimeline === 'function') this._markCaseTimeline();
+      return;
+    }
 
     // ── YARA worker cancellation ────────────────────────────
     // A YARA scan from the *previous* file may still be running in a

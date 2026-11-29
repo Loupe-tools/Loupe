@@ -233,6 +233,15 @@ flowchart TD
     CTF --> CTFs[String search inside<br/>container._rawText]
 ```
 
+### Investigation (`LoupeCase`)
+
+`src/case.js` is the list of files in the current investigation. Open
+replaces that list. **Add to investigation…** appends a file (cap 8)
+and the toolbar chips switch the stashed view. Close clears the list.
+Drill-down stays on the active file's nav stack. Timeline files in the
+investigation reload when you switch back to them; other files restore
+the detached page.
+
 ### Render-epoch contract
 
 `app._renderEpoch` is a monotonic counter fencing each renderer
