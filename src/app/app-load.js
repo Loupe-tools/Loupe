@@ -65,12 +65,20 @@ extendApp({
     const drill = !!this._caseDrillLoad;
     this._caseDrillLoad = false;
     this._caseDrillThisLoad = drill;
-    if (!this._skipTimelineRoute && !drill && !retaining
+    // A merge-eligible log opened while a Timeline is showing joins
+    // that Timeline. Stashing first would destroy the view, so
+    // `_timelineTryHandle` would open a second file instead of merging.
+    const mergeExt = (file && file.name) ? String(file.name).split('.').pop().toLowerCase() : '';
+    const mergeIntoTimeline = !this._skipTimelineRoute && !drill && !retaining
+      && !!this._timelineCurrent
+      && typeof TIMELINE_MERGE_ELIGIBLE_KINDS !== 'undefined'
+      && TIMELINE_MERGE_ELIGIBLE_KINDS.has(mergeExt);
+    if (!this._skipTimelineRoute && !drill && !retaining && !mergeIntoTimeline
         && typeof this._reopenWorkspaceFile === 'function'
         && this._reopenWorkspaceFile(file)) {
       return;
     }
-    if (!this._skipTimelineRoute && !drill && !retaining) {
+    if (!this._skipTimelineRoute && !drill && !retaining && !mergeIntoTimeline) {
       if (!this._workspaceViewClosed && typeof this._stashActiveCaseSource === 'function') {
         this._stashActiveCaseSource();
       }
@@ -81,7 +89,7 @@ extendApp({
     }
     if (this._skipTimelineRoute) {
       if (typeof this._demoteCaseTimeline === 'function') this._demoteCaseTimeline();
-    } else if (typeof this._noteCaseLoad === 'function') {
+    } else if (!mergeIntoTimeline && typeof this._noteCaseLoad === 'function') {
       this._noteCaseLoad(file);
     }
     this._caseDrillThisLoad = false;
