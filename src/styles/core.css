@@ -4338,12 +4338,19 @@ body.dark mark.evtx-ioc-highlight-flash {
 }
 
 /* ── Landing page ──
-   Soft accent glow and a faint dot grid behind the drop zone. Shown only
-   while no file is open. */
+   Soft accent glow behind the drop zone, over the node network that
+   src/ui-backdrop.js draws on #bg-canvas. Shown only while no file is open. */
 #viewer:has(> #drop-zone:not(.has-document)) {
-  background:
-    radial-gradient(60% 45% at 50% 0%, rgb(var(--accent-rgb) / .12), transparent 70%),
-    radial-gradient(circle at 1px 1px, var(--hairline-strong) 1px, transparent 0) 0 0 / 22px 22px;
+  background: radial-gradient(60% 45% at 50% 0%, rgb(var(--accent-rgb) / .12), transparent 70%);
+}
+
+#bg-canvas {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
 }
 
 #drop-zone {
