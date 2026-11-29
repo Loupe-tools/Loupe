@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -12,10 +11,33 @@ DEFAULT_OUT = REPO / 'dist' / 'bundle-metrics.json'
 
 # Eager `<script>` plus lazy vendor slots (`type="text/plain"`).
 # Both are inline script bodies; lazy ones are not compiled at startup.
-_SCRIPT_RE = re.compile(
-    r'<script(?:\s+type="text/plain"\s+id="loupe-lazy-[a-z0-9-]+")?>(.*?)</script>',
-    re.DOTALL,
-)
+# A scanner, not a sanitizer: the bundle is our own build output.
+# Case-insensitive so an uppercase tag is still a block, and the body
+# is a slice of the original text so a `<` inside JavaScript is not a tag.
+
+
+def script_bodies(html: str) -> list[str]:
+    """Return the raw text of each `<script>…</script>` body."""
+    if not html:
+        return []
+    lower = html.lower()
+    bodies: list[str] = []
+    i = 0
+    open_tag = '<script'
+    close_tag = '</script>'
+    while True:
+        start = lower.find(open_tag, i)
+        if start < 0:
+            break
+        gt = html.find('>', start)
+        if gt < 0:
+            break
+        end = lower.find(close_tag, gt + 1)
+        if end < 0:
+            break
+        bodies.append(html[gt + 1:end])
+        i = end + len(close_tag)
+    return bodies
 
 
 def _script_sections(html: str, *, theme_present=True, early_present=True,
@@ -26,7 +48,7 @@ def _script_sections(html: str, *, theme_present=True, early_present=True,
     Concat: theme=1, early=1, app=4, vendor=11  → 17 blocks.
     esbuild-full: theme=1, early=1, app=1, vendor=11 → 14 blocks.
     """
-    blocks = _SCRIPT_RE.findall(html)
+    blocks = script_bodies(html)
     expected = (1 if theme_present else 0) + (1 if early_present else 0) \
         + app_count + vendor_count
     if len(blocks) != expected:
