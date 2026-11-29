@@ -341,7 +341,7 @@ const BinaryStrings = (() => {
 
     const sub = document.createElement('div');
     sub.className = 'bin-strings-cats-sub';
-    sub.textContent = 'Forensically-relevant string categories auto-classified from the binary\'s ASCII + UTF-16LE corpus. Full lists are also emitted as IOCs in the sidebar.';
+    sub.textContent = 'Strings from the binary, grouped by what they look like. The full lists are in the sidebar.';
     card.appendChild(sub);
 
     for (const s of sections) {

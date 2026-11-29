@@ -2083,8 +2083,8 @@ extendApp({
       ]
     ));
     const predFootnote = document.createElement('p');
-    predFootnote.innerHTML = 'See <code>FORMAT_PREDICATES</code> in <code>src/yara-engine.js</code> '
-      + 'for the complete list (\u2248 60 predicates covering every format Loupe can detect).';
+    predFootnote.innerHTML = 'About 60 format predicates cover every format Loupe detects. '
+      + 'An unrecognised name is reported when the rule is saved.';
     body.appendChild(predFootnote);
 
     // ── 7. Severity Levels (Loupe-specific) ──────────────────────

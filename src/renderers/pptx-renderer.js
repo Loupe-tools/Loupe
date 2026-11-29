@@ -17,7 +17,7 @@ class PptxRenderer {
     try { zip = await JSZip.loadAsync(buffer); }
     catch (e) { return this._err(wrap, 'Failed to parse presentation', e.message); }
     const presXml = await this._xml(zip, 'ppt/presentation.xml');
-    if (!presXml) { wrap.textContent = 'Could not parse presentation.xml'; return wrap; }
+    if (!presXml) { wrap.textContent = 'Could not read this presentation.'; return wrap; }
     const presRels = await this._xml(zip, 'ppt/_rels/presentation.xml.rels');
     const sldSz = presXml.getElementsByTagNameNS(this.PML, 'sldSz')[0];
     const emuW = parseInt(sldSz?.getAttribute('cx') || '9144000');

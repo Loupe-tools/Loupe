@@ -25,7 +25,7 @@ class OdtRenderer {
     catch (e) { return this._err(wrap, 'Failed to parse ODT file', e.message); }
 
     const contentXml = await this._xml(zip, 'content.xml');
-    if (!contentXml) return this._err(wrap, 'Could not parse content.xml', 'File may be corrupted or not a valid ODT.');
+    if (!contentXml) return this._err(wrap, 'Could not read this document', 'File may be corrupted or not a valid ODT.');
 
     // Load images
     const media = await this._loadMedia(zip);

@@ -25,7 +25,7 @@ class ContentRenderer {
   render() {
     const container = document.createElement('div'); container.className = 'doc-container';
     if (!this.parsed.document) {
-      const e = document.createElement('p'); e.className = 'error-inline'; e.textContent = '⚠ Failed to parse document.xml';
+      const e = document.createElement('p'); e.className = 'error-inline'; e.textContent = '⚠ Could not read this document';
       container.appendChild(e); return container;
     }
     const body = this.parsed.document.getElementsByTagNameNS(W, 'body')[0];

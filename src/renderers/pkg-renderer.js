@@ -55,7 +55,7 @@ class PkgRenderer {
     } catch (e) {
       const err = document.createElement('p');
       err.style.cssText = 'color:var(--risk-high);padding:20px';
-      err.textContent = `Could not parse xar archive: ${e.message}`;
+      err.textContent = `Could not read this installer: ${e.message}`;
       wrap.appendChild(err);
       return wrap;
     }
@@ -63,7 +63,7 @@ class PkgRenderer {
     // Summary
     const summ = document.createElement('div'); summ.className = 'zip-summary';
     const partLabel = pkg.isDistribution ? 'distribution (mpkg)' : 'component';
-    summ.textContent = `${pkg.files.length} file(s) · ${partLabel} · ${this._fmtBytes(bytes.length)} · xar v${pkg.version}`;
+    summ.textContent = `${pkg.files.length} file(s) · ${partLabel} · ${this._fmtBytes(bytes.length)}`;
     wrap.appendChild(summ);
 
     // Warnings

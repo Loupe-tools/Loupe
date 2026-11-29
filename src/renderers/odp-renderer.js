@@ -26,7 +26,7 @@ class OdpRenderer {
     catch (e) { return this._err(wrap, 'Failed to parse ODP file', e.message); }
 
     const contentXml = await this._xml(zip, 'content.xml');
-    if (!contentXml) return this._err(wrap, 'Could not parse content.xml', 'File may be corrupted or not a valid ODP.');
+    if (!contentXml) return this._err(wrap, 'Could not read this presentation', 'File may be corrupted or not a valid ODP.');
 
     // Load images
     const media = await this._loadMedia(zip);

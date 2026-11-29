@@ -86,7 +86,7 @@ class DmgRenderer {
       udif = this._parseKoly(bytes);
     } catch (e) {
       const p = document.createElement('p'); p.style.cssText = 'color:var(--risk-high);padding:20px';
-      p.textContent = `Could not parse UDIF trailer: ${e.message}`;
+      p.textContent = `Could not read this disk image: ${e.message}`;
       wrap.appendChild(p);
       return wrap;
     }
@@ -105,7 +105,7 @@ class DmgRenderer {
     const strings = this._scanStrings(bytes);
 
     const summ = document.createElement('div'); summ.className = 'zip-summary';
-    summ.textContent = `${parts.length} partition(s) · ${strings.apps.length} app bundle path(s) · xml plist ${this._fmtBytes(udif.xmlLength)}`;
+    summ.textContent = `${parts.length} partition(s) · ${strings.apps.length} app bundle path(s)`;
     wrap.appendChild(summ);
 
     // Warnings

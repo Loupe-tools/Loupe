@@ -543,7 +543,7 @@ extendApp({
     if (recon.truncated) {
       const note = document.createElement('div');
       note.className = 'enc-finding-note';
-      note.textContent = '⚠ Reconstruction truncated at output ceiling — analyse the deobfuscated script to see the full body.';
+      note.textContent = '⚠ Reconstruction was cut short — open the deobfuscated script for the full body.';
       details.appendChild(note);
     }
     if (Array.isArray(recon.collisions) && recon.collisions.length) {
@@ -638,7 +638,7 @@ extendApp({
     const btn = document.createElement('button');
     btn.className = 'tb-btn enc-btn-load';
     btn.textContent = '▶ Analyse Deobfuscated Script';
-    btn.title = 'Open the deobfuscated script as a synthetic file — IOC extract + decoded-payload YARA scan run against the full body.';
+    btn.title = 'Open the deobfuscated script and scan it for indicators and YARA matches.';
     btn.addEventListener('click', () => {
       // Delegate to the shared helper — this click path is byte-for-byte
       // the same drill-down the caret (▾) menu's "🧩 Deobfuscated Script"
@@ -1328,15 +1328,9 @@ extendApp({
     const body = document.createElement('div');
     body.className = 'sb-details-body';
 
-    // ── Reconstructed-script composite card (Phase 1) ───────────────────
-    // When `EncodedReassembler.build()` stitched two or more decoded spans
-    // back into the source, paint a single composite card at the top of
-    // the Deobfuscation section. This is the "one stitched script" view
-    // an analyst is after when a dropper's `iex "$a $b $c"` line is
-    // spread across three findings — the per-finding cards below retain
-    // their provenance detail, but this card gives them somewhere to
-    // start. Phase 2 will attach IOC-diff + decoded-payload YARA results
-    // here; Phase 1 ships the card + "Load for analysis" drill-down only.
+    // Stitched-script card at the top of Deobfuscation when two or more
+    // decoded spans were joined. Shows techniques, YARA hits, indicators
+    // that only appear after stitching, and a drill-down button.
     const _recon = this.findings && this.findings.reconstructedScript;
     if (_recon && _recon.text && Array.isArray(_recon.spans) && _recon.spans.length >= 2) {
       this._renderReassembledScriptCard(body, _recon, fileName);

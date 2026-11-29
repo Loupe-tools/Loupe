@@ -479,7 +479,7 @@ class YaraEngine {
         seen.add(key);
         if (!YaraEngine.FORMAT_PREDICATES[key]) {
           warnings.push(p + 'unknown format predicate "' + im[0] +
-            '" \u2014 see YaraEngine.FORMAT_PREDICATES');
+            '" \u2014 not a format Loupe detects');
         }
       }
     }
@@ -488,7 +488,7 @@ class YaraEngine {
       for (const tok of tokens) {
         if (!YaraEngine._resolveAppliesToToken(tok).length) {
           warnings.push(p + 'unknown applies_to value "' + tok +
-            '" \u2014 see YaraEngine.FORMAT_PREDICATES');
+            '" \u2014 not a format Loupe detects');
         }
       }
     }
