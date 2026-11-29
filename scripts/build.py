@@ -870,20 +870,7 @@ HTML = f"""<!DOCTYPE html>
   <title>Loupe</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🕵🏻</text></svg>">
   <style>{css}</style>
-  <!-- ── FOUC-prevention theme bootstrap ──────────────────────────────────
-       Runs synchronously before <body> is painted so the correct theme
-       class lives on <body> from the very first frame. Without this the
-       page would flash the default light palette for a few hundred ms
-       while app-ui.js loaded, even for users who had saved a dark theme.
-       Logic mirrors _initTheme in src/app/app-ui.js:
-         1. saved `localStorage.loupe_theme`  (if valid)
-         2. OS `prefers-color-scheme: light`   (first boot only)
-         3. hard-coded fallback ('dark')
-       The theme IDs must be kept in sync with the THEMES array in
-       src/app/app-ui.js — a stale entry here just means the bootstrap
-       refuses to apply that theme and _initTheme does so one tick later.
-       Allowed by CSP: `script-src 'unsafe-inline'` is already granted for
-       the rest of the single-file bundle, so no extra relaxation. -->
+  <!-- Apply the saved theme before first paint. -->
   <script>
     (function () {{
       try {{
@@ -957,19 +944,9 @@ HTML = f"""<!DOCTYPE html>
     <div class="tb-separator"></div>
     <button class="tb-btn tb-icon-btn" id="btn-yara" title="YARA rule editor (Y)">📐</button>
     <button class="tb-btn tb-icon-btn" id="btn-settings" title="Settings (,) · Help (?)">⚙</button>
-    <!-- File picker — `multiple` so multi-file selection reaches
-         `_ingestLooseMultiFile`. `accept` is a hint only; analysts can
-         always override via "All Files". -->
+    <!-- File picker. accept is a hint; All Files still works. -->
     <input type="file" id="file-input" accept="{accept_attr}" multiple style="display:none">
-    <!-- Folder picker — `webkitdirectory` flips the native dialog into
-         directory-selection mode. `accept` is deliberately omitted here:
-         browsers ignore `accept` under `webkitdirectory` and in some
-         versions it even suppresses legitimate sub-files. The picker
-         silently flattens the tree; every leaf carries
-         `webkitRelativePath` which `_ingestFolderFromRelativePaths`
-         consumes. This exists because drag-dropping a folder on macOS
-         Chrome is unreliable (known Chromium `EncodingError` on
-         `readEntries()` for folders dragged from Finder). -->
+    <!-- Folder picker. Drag-and-drop of a folder is unreliable in some browsers, so this is the dependable path. -->
     <input type="file" id="folder-input" webkitdirectory multiple style="display:none">
 
   </div>
@@ -981,7 +958,7 @@ HTML = f"""<!DOCTYPE html>
     <div id="viewer">
       <div id="viewer-toolbar" class="hidden">
         <div class="vt-group">
-          <button class="tb-btn tb-action-btn tb-accent-btn" id="btn-copy-analysis" title="Copy AI/SOC summary to clipboard (Ctrl+Enter)">⚡ Summarize</button>
+          <button class="tb-btn tb-action-btn tb-accent-btn" id="btn-copy-analysis" title="Copy a summary to the clipboard (Ctrl+Enter)">⚡ Summarize</button>
           <div class="tb-menu-wrap">
             <button class="tb-btn tb-action-btn" id="btn-export" aria-haspopup="menu" aria-expanded="false" title="Export analysis in various formats">📤 Export <span class="tb-caret">▾</span></button>
             <div class="tb-menu hidden" id="export-menu" role="menu"></div>
@@ -1019,20 +996,12 @@ HTML = f"""<!DOCTYPE html>
       <div id="sb-body"></div>
     </div>
 
-    <!-- Timeline root — sibling of #viewer. Shown whenever a CSV / TSV /
-         EVTX is loaded (the analyser surface hides via body.has-timeline).
-         Populated by src/app/app-timeline.js::_loadFileInTimeline(). -->
+    <!-- Timeline. -->
     <div id="timeline-root"></div>
 
   </div><!-- /#main-area -->
 
-  <!-- ── Loading overlay ─────────────────────────────────────────────── -->
-  <!-- The overlay has two phrase pools: the default analyser pool (`.lm`)
-       and a decode-specific pool (`.lm-decode`) shown when the overlay's
-       `data-mode` attribute is `decode`. The selection-decode flow
-       (src/app/app-selection-decode.js) sets `data-mode="decode"` before
-       calling `_setLoading(true)`; `_setLoading(false)` clears it. CSS
-       in src/styles/core.css toggles which set is visible. -->
+  <!-- Loading overlay. The decode phrase pool shows while a selection decode is running. -->
   <div id="loading" class="hidden">
     <div class="loading-content">
       <span class="spinner"></span>
@@ -1097,11 +1066,7 @@ HTML = f"""<!DOCTYPE html>
         <span class="lm" style="--i:56">Turning over every stone</span>
         <span class="lm" style="--i:57">Recalibrating the flux capacitor</span>
 
-        <!-- Decode-selection phrase pool. Hidden by default; shown only
-             when `#loading[data-mode="decode"]` is set by the
-             selection-decode flow (src/app/app-selection-decode.js). The
-             default `.lm` pool above is then hidden by the corresponding
-             rule in src/styles/core.css. -->
+        <!-- Decode phrases. Hidden unless a selection decode is running. -->
         <span class="lm-decode" style="--i:0">Throwing every key at the lock</span>
         <span class="lm-decode" style="--i:1">Bruteforcing the XOR key</span>
         <span class="lm-decode" style="--i:2">Trying ROT-1 through ROT-25</span>
@@ -1135,11 +1100,7 @@ HTML = f"""<!DOCTYPE html>
         <span class="lm-decode" style="--i:30">Brute-forcing politely</span>
         <span class="lm-decode" style="--i:31">Decoding all the way down</span>
       </div>
-      <!-- Optional progress subtitle. Empty by default; populated by
-           callers that have a meaningful progress signal (e.g.
-           `timeline-router.js` sets "1.2M rows…" as RowStore chunks
-           stream in from the worker). Lives below the rotating phrase
-           pool so the existing animation keeps running unchanged. -->
+      <!-- Progress line, for example a row count while a timeline is parsing. -->
       <div id="loading-subtitle" class="loading-subtitle"></div>
     </div>
   </div>
@@ -1156,59 +1117,23 @@ HTML = f"""<!DOCTYPE html>
     </div>
   </noscript>
 
-  <!-- ── Group A: pre-App essentials (Tier 3 reorder) ────────────────────
-        Capture-phase drag/drop/paste glue. Buffers files into
-        `window.__loupePendingDrop` / `window.__loupePendingPaste` during
-        the cold-load window so a drop arriving before the App's own
-        listeners are wired isn't lost to the browser's default
-        navigate-to-file behaviour. Drained + torn down by
-        `App._setupDrop()` once the constructor runs. Must beat every
-        other inline `<script>` to the parser — see EARLY_JS_FILES in
-        scripts/build.py and the file header in
-        src/app/early-drop-bootstrap.js. -->
+  <!-- Drop and paste capture. Runs before the rest of the app so an early drop is not lost. -->
   <script>
 {early_drop_js}
   </script>
 
-  <!-- ── Application — emitted as FOUR `<script>` blocks (Tier 5 split) ───
-        The App bundle is split into four inline `<script>` tags so the
-        browser can yield to layout / paint / event delivery between
-        compiles. Same load order as before — only the emission shape
-        changed (one `<script>` per block instead of one mega-block).
-        Block 1 prepends `LOUPE_VERSION`, `DEFAULT_YARA_RULES`, and the
-        three `__*_WORKER_BUNDLE_SRC` constants so `worker-manager.js`
-        (also in Block 1) and `app-core.js` (Block 3) find them at
-        module-eval time.
-        These blocks are emitted AHEAD of the heavy renderer vendors
-        below (JSZip / SheetJS / pdf.js / pako / LZMA / jsQR / tldts /
-        utif / exifr / hljs) — Tier 3 invariant — so the App owns
-        drag/drop end-to-end before any vendor compiles. The trailing
-        `new App().init();` lives at the end of `app-breadcrumbs.js`,
-        the LAST entry in `APP_JS_FILES` and therefore the last line of
-        Block 4, so every `Object.assign(App.prototype, …)` mixin has
-        landed its methods on the prototype before `App.init()` fires.
-        Synchronous call (no DOMContentLoaded wrapper) — every DOM id
-        the App queries is already in the document above. -->
+  <!-- Application. Split into several script blocks so the page can paint between them. -->
 {app_blocks_html}
 
 
-  <!-- ── Group C: renderer vendors ─────────────────────────────────────
-        JSZip, tldts, pako, UTIF, exifr, LZMA, and jsQR still execute
-        here (they sit on common load paths). SheetJS, pdf.js,
-        pdf.worker, and highlight.js are text/plain slots above and
-        are compiled by LoupeLazy.ensure() on first use, so a cold
-        open does not pay their parse. -->
+  <!-- Libraries. SheetJS, pdf.js, and highlight.js are compiled on first use. -->
 
-  <!-- ── JSZip (inlined) ─────────────────────────────────────────────── -->
+  <!-- JSZip. -->
   <script>
 {jszip}
   </script>
 
-  <!-- ── SheetJS / pdf.js / highlight.js — not compiled at startup.
-        `type="text/plain"` keeps them out of the HTML parser's script
-        list. `LoupeLazy.ensure()` injects a real inline script on first
-        use (`script-src 'unsafe-inline'`, not eval). The pdf group
-        injects pdf.worker before pdf.js. -->
+  <!-- SheetJS, pdf.js, and highlight.js. Not run until a file needs them. -->
   <script type="text/plain" id="loupe-lazy-xlsx">
 {xlsx_js}
   </script>
@@ -1222,42 +1147,32 @@ HTML = f"""<!DOCTYPE html>
 {highlight_js}
   </script>
 
-  <!-- ── UTIF.js (inlined — TIFF decoder used by image-renderer) ─────── -->
+  <!-- UTIF — TIFF images. -->
   <script>
 {utif_js}
   </script>
 
-  <!-- ── exifr (inlined — EXIF / XMP / IPTC / GPS parser for images) ──── -->
+  <!-- exifr — image metadata. -->
   <script>
 {exifr_js}
   </script>
 
-  <!-- ── tldts (inlined — public-suffix-aware domain extractor,
-        used by pushIOC() to auto-derive IOC.DOMAIN from every URL) ──── -->
+  <!-- tldts — domain extraction. -->
   <script>
 {tldts_js}
   </script>
 
-  <!-- ── pako (inlined — synchronous zlib/deflate/gzip fallback used by
-        Decompressor when DecompressionStream is unavailable or the
-        caller needs a sync inflate) ──────────────────────────────── -->
+  <!-- pako — zlib / gzip. -->
   <script>
 {pako_js}
   </script>
 
-  <!-- ── LZMA-JS (decoder-only, inlined — used by SevenZRenderer to
-        decompress LZMA-encoded 7z end-headers so the file listing is
-        available even for large archives that compress their own
-        metadata) ───────────────────────────────────────────────── -->
+  <!-- LZMA — 7-Zip headers. -->
   <script>
 {lzma_js}
   </script>
 
-  <!-- ── jsQR (inlined — QR-code decoder shared by QrDecoder; consumers
-        are ImageRenderer, PdfRenderer, SvgRenderer, OneNoteRenderer,
-        EmlRenderer — any raster surface Loupe renders is scanned for
-        QR payloads and the decoded contents land in findings.metadata
-        / interestingStrings as IOCs via pushIOC()) ─────────────── -->
+  <!-- jsQR — QR codes in images, PDFs, and email. -->
   <script>
 {jsqr_js}
   </script>

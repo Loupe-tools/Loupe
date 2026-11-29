@@ -431,8 +431,7 @@ extendApp({
         const stitchedMax = charCap(12000);
         const pct = Math.round(((_recon.coverage && _recon.coverage.ratio) || 0) * 100);
         let d = '\n## Reassembled Script\n';
-        d += '*N encoded spans spliced back into the source for a whole-script view of a parallel-obfuscation payload. IOCs tagged ';
-        d += '`_fromReassembly` below were NOT visible in the per-finding cards above — only the stitched body surfaces them.*\n\n';
+        d += '*Decoded pieces spliced back into one script. Indicators listed here were not visible until the pieces were joined.*\n\n';
         d += `- **Spans stitched:** ${_recon.spans.length}\n`;
         d += `- **Coverage:** ${pct}% of source (${_recon.coverage ? _recon.coverage.bytesReplaced : 0} / ${_recon.coverage ? _recon.coverage.sourceBytes : 0} bytes)\n`;
         if (_recon.techniques && _recon.techniques.length) {
@@ -441,7 +440,7 @@ extendApp({
         if (_recon.severity && _recon.severity !== 'info') {
           d += `- **Max span severity:** ${_recon.severity}\n`;
         }
-        if (_recon.truncated) d += `- **Truncated:** output ceiling hit; reconstruction is partial.\n`;
+        if (_recon.truncated) d += `- **Truncated:** reconstruction is partial.\n`;
         if (_recon.collisions && _recon.collisions.length) {
           d += `- **Overlaps resolved:** ${_recon.collisions.length} (higher severity / longer decoded text wins)\n`;
         }

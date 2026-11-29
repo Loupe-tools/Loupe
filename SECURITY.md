@@ -94,9 +94,8 @@ CSV / TSV / EVTX / SQLite payloads decode into a `RowStore` (flat
 chunked typed-array container — see
 [CONTRIBUTING.md § RowStore container contract](CONTRIBUTING.md#rowstore-container-contract))
 that holds every parsed cell on the JS heap until the user clears the
-view. A 1 M-row CSV with ~80-character rows budgets ~880 MB after the
-Phase 4 migration; older builds were ~4× heavier and reliably OOM'd
-the renderer process on a 16 GB Chromium.
+view. A 1 M-row CSV with ~80-character rows budgets about 880 MB.
+That is enough to exhaust a 16 GB Chromium if the projection is ignored.
 
 `src/app/timeline/timeline-router.js` consults Chromium's
 non-standard `performance.memory.jsHeapSizeLimit` *before* the worker
