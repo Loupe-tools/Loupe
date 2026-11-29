@@ -76,7 +76,8 @@ def logo(uid: str, size: int = 26) -> str:
 def favicon_data_uri() -> str:
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
            f'{_logo_body("f")}</svg>')
-    return 'data:image/svg+xml,' + quote(svg, safe='/:=" .,-')
+    # The URI sits inside href="…": swap to single quotes, encode the rest.
+    return 'data:image/svg+xml,' + quote(svg.replace('"', "'"), safe="/:=' .,-")
 
 
 def logo_file_svg() -> str:

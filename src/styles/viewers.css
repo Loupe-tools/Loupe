@@ -17763,3 +17763,51 @@ body.dark .timeline-view .tl-det-row.tl-det-sev-medium .tl-det-sev-badge {
   margin: 2px;
   border-radius: 2px;
 }
+
+/* ── Help tab: action row + two-column shortcut grid ── */
+.help-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0 4px;
+}
+
+.settings-body .help-actions a {
+  text-decoration: none;
+}
+
+.help-actions .tb-btn {
+  color: var(--text);
+}
+
+.help-actions .tb-accent-btn,
+.help-actions .tb-accent-btn:hover {
+  color: var(--accent-contrast);
+}
+
+.help-keys {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px 24px;
+}
+
+.help-keys > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.help-keys > div > span {
+  display: inline-flex;
+  flex: 0 0 80px;
+  gap: 3px;
+}
+
+.help-license {
+  margin-top: 16px;
+  color: var(--text-faint);
+  font-size: 12px;
+}

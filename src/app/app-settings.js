@@ -2,7 +2,7 @@
 // App — unified Settings / Themes / Nicelists / Help dialog
 //
 // Four-tabbed modal:
-//   ⚙ Settings   — 3-phase Summarize target picker + GeoIP / ASN database row
+//   Settings    — 3-phase Summarize target picker + GeoIP / ASN database row
 //   Themes      — six-theme tile grid (delegates to App._setTheme in app-ui)
 //   Nicelists   — built-in "Default Nicelist" toggle + user-managed custom
 //                   lists (create / upload CSV/JSON/TXT / edit / delete /
@@ -892,34 +892,28 @@ extendApp({
         </span>
       </div>
 
-      <h3>Keyboard Shortcuts</h3>
-      <table class="help-kbd-table">
-        <tr><td><kbd class="help-kbd">S</kbd></td><td>Toggle security sidebar</td></tr>
-        <tr><td><kbd class="help-kbd">Y</kbd></td><td>Open YARA rule editor</td></tr>
-        <tr><td><kbd class="help-kbd">N</kbd></td><td>Open Nicelists</td></tr>
-        <tr><td><kbd class="help-kbd">T</kbd></td><td>Open Themes</td></tr>
-        <tr><td><kbd class="help-kbd">,</kbd></td><td>Open Settings</td></tr>
-        <tr><td><kbd class="help-kbd">?</kbd> / <kbd class="help-kbd">H</kbd></td><td>Open Help</td></tr>
-        <tr><td><kbd class="help-kbd">F</kbd></td><td>Focus document search</td></tr>
-        <tr><td><kbd class="help-kbd">Ctrl+Enter</kbd></td><td>Copy the summary to the clipboard</td></tr>
-        <tr><td><kbd class="help-kbd">Ctrl+C</kbd></td><td>Copy raw file content (when nothing is selected)</td></tr>
-        <tr><td><kbd class="help-kbd">Ctrl+V</kbd></td><td>Paste file from clipboard</td></tr>
-        <tr><td><kbd class="help-kbd">Esc</kbd></td><td>Close dialog / clear search</td></tr>
-      </table>
-
-      <h3>Links</h3>
-      <p>
-        <a href="https://github.com/Loupe-tools/Loupe/releases/latest/download/loupe.html" target="_blank" rel="noopener">Download Loupe</a>
-        ·
-        <a href="https://github.com/Loupe-tools/Loupe" target="_blank" rel="noopener">GitHub Repository</a>
-        ·
-        <a href="https://loupe.tools/" target="_blank" rel="noopener">Live Demo</a>
-      </p>
-
-      <div style="text-align:center;margin-top:12px;">
-        <a class="help-update-btn" href="https://loupe.tools/?v=v${version}" target="_blank" rel="noopener">Check for updates</a>
+      <div class="help-actions">
+        <a class="tb-btn tb-accent-btn" href="https://loupe.tools/?v=v${version}" target="_blank" rel="noopener">Check for updates</a>
+        <a class="tb-btn" href="https://github.com/Loupe-tools/Loupe/releases/latest/download/loupe.html" target="_blank" rel="noopener">${loupeIconSvg('download')}<span>Download</span></a>
+        <a class="tb-btn" href="https://github.com/Loupe-tools/Loupe" target="_blank" rel="noopener">GitHub</a>
+        <a class="tb-btn" href="https://loupe.tools/" target="_blank" rel="noopener">Live demo</a>
       </div>
 
-      <p style="margin-top:1.2em;opacity:0.5;font-size:0.85em;">Licensed under the Mozilla Public License Version 2.0</p>`;
+      <h3>Keyboard shortcuts</h3>
+      <div class="help-keys">
+        <div><span><kbd>S</kbd></span>Security sidebar</div>
+        <div><span><kbd>Ctrl</kbd><kbd>Enter</kbd></span>Copy summary</div>
+        <div><span><kbd>Y</kbd></span>YARA rules</div>
+        <div><span><kbd>Ctrl</kbd><kbd>V</kbd></span>Paste a file</div>
+        <div><span><kbd>N</kbd></span>Nicelists</div>
+        <div><span><kbd>Ctrl</kbd><kbd>C</kbd></span>Copy raw file (no selection)</div>
+        <div><span><kbd>T</kbd></span>Themes</div>
+        <div><span><kbd>F</kbd></span>Search the document</div>
+        <div><span><kbd>,</kbd></span>Settings</div>
+        <div><span><kbd>Esc</kbd></span>Close dialog / clear search</div>
+        <div><span><kbd>?</kbd><kbd>H</kbd></span>Help</div>
+      </div>
+
+      <p class="help-license">Licensed under the Mozilla Public License 2.0</p>`;
   },
 });
