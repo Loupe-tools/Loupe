@@ -242,6 +242,9 @@ Drill-down stays on the active file's nav stack. Timeline files in the
 investigation reload when you switch back to them; other files restore
 the detached page. Indicators shared with another open file render an
 **Also in** link that switches to that file and scrolls to the row.
+A timeline contributes its extracted indicators plus IP / host / URL
+cells from the grid (capped, not a full-text sweep). Switching to a
+timeline filters the grid to that value.
 
 ### Render-epoch contract
 

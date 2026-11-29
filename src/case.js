@@ -68,6 +68,32 @@ const LoupeCase = {
     c.activeId = null;
   },
 
+  // A cell from a log column is worth indexing when it looks like
+  // an IP, a host, a URL, or an email. Timestamps and bare words are
+  // not — those match too often to be a useful pivot.
+  worthIndexing(value) {
+    const s = value == null ? '' : String(value).trim();
+    if (s.length < 4 || s.length > 200) return false;
+    if (/^\d{4}-\d{2}-\d{2}/.test(s)) return false;
+    if (s.indexOf('@') >= 0) return true;
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(s)) return true;
+    return s.indexOf('.') >= 0 && /[a-z]/i.test(s);
+  },
+
+  bag(values) {
+    const externalRefs = [];
+    const seen = new Set();
+    const list = values || [];
+    for (let i = 0; i < list.length; i++) {
+      const raw = list[i] == null ? '' : String(list[i]).trim();
+      const key = this.normIoc(raw);
+      if (key.length < 4 || seen.has(key)) continue;
+      seen.add(key);
+      externalRefs.push({ url: raw });
+    }
+    return { externalRefs };
+  },
+
   // Lower-cased indicator text. Short values are ignored by the
   // cross-file index so a bare "a" does not match every file.
   normIoc(value) {
