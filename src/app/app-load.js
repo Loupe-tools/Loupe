@@ -237,7 +237,7 @@ extendApp({
     // Show the breadcrumb trail immediately so the user sees the filename
     // while the (potentially slow) parse runs. The full _fileMeta (entropy,
     // magic, size-with-page-count) is filled in once parsing completes.
-    this._fileMeta = { name: file.name, size: file.size };
+    this._fileMeta = { name: file.name, size: file.size, looseDrop: !!file._loupeLooseDrop };
     this._renderBreadcrumbs();
     const ext = file.name.split('.').pop().toLowerCase();
 
@@ -290,6 +290,7 @@ extendApp({
       this._fileMeta = {
         name: file.name,
         size: file.size,
+        looseDrop: !!file._loupeLooseDrop,
         mimeType: file.type || '',
         lastModified: file.lastModified ? new Date(file.lastModified).toISOString().replace('T', ' ').replace(/\.\d+Z/, ' UTC') : '',
         magic: this._detectMagic(new Uint8Array(buffer)),
@@ -1407,11 +1408,13 @@ extendApp({
   //                                     round-trip completes.
   openInnerFile(file, parentBuf, ctx) {
     if (!file) return;
-    // From a "Dropped files" picker: the file becomes its own workspace
-    // entry. The picker stays in the workspace with its list intact.
-    if (this._isLooseDropPicker()) {
-      this._loadFile(file);
-      return;
+    // From a "Dropped files" list the file becomes its own workspace entry,
+    // with the list as its parent crumb. A file already in the workspace
+    // is shown instead of opened twice.
+    const fromPicker = this._isLooseDropPicker();
+    if (fromPicker) {
+      const existing = LoupeWorkspace.findByFile(this.workspace, file);
+      if (existing) { this._switchWorkspaceEntry(existing.id); return; }
     }
     const opts = ctx || {};
     const crumb = opts.parentName
@@ -1469,7 +1472,7 @@ extendApp({
     // overwriting the restored ancestor's `currentResult`. Mirrors the
     // `_timelineLoadInFlight` pattern in `timeline-router.js`. Only the
     // test API reads this field; production logic is unaffected.
-    const _innerP = this._loadFile(file, parentBuf || null, { drill: true })
+    const _innerP = this._loadFile(file, parentBuf || null, fromPicker ? { fromPicker: true } : { drill: true })
       .catch(() => { /* errors already surfaced by _loadFile */ });
     this._openInnerFileInFlight = _innerP;
     _innerP.then(() => {
@@ -1747,6 +1750,11 @@ extendApp({
 
     const pc = document.getElementById('page-container');
     while (pc.firstChild) pc.removeChild(pc.firstChild);
+    // Same chrome as a fresh load. Back navigation already has it, but a
+    // workspace switch after ✕ starts from the drop zone.
+    const dz = document.getElementById('drop-zone');
+    dz.className = 'has-document'; dz.innerHTML = '';
+    document.getElementById('btn-close').classList.remove('hidden');
 
     let reattached = false;
     if (state.pageNode) {
@@ -1920,6 +1928,7 @@ extendApp({
       state = this._navStack.pop();
     }
     if (state) this._restoreNavFrame(state);
+    this._workspaceAfterNavJump();
   },
 
 

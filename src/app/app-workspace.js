@@ -9,6 +9,9 @@
 // `_loadFile(file, buf, opts)` calls `_workspaceBeforeLoad` first:
 //   opts.drill        drill-down inside the shown file; workspace untouched
 //   opts.workspaceId  re-render that entry (its snapshot was dropped)
+//   opts.fromPicker   opened from a "Dropped files" list: add an entry whose
+//                     nav stack starts with the list (rootDepth 1)
+//   a loose drop      the list itself: shown, but never a workspace entry
 //   otherwise         a new file: show an existing entry for it, or stash
 //                     the shown view and add an entry
 // ════════════════════════════════════════════════════════════════════════════
@@ -32,6 +35,18 @@ extendApp({
       this._renderWorkspaceBar();
       return false;
     }
+    if (opts.fromPicker) {
+      this._addWorkspaceEntry(file, 'file', this._navStack.length);
+      return false;
+    }
+    // A "Dropped files" list is a launcher, not an entry, so the same drop
+    // twice never duplicates anything.
+    if (file && file._loupeLooseDrop) {
+      this._stashShownEntry();
+      this._resetNavStack();
+      this._renderWorkspaceBar();
+      return false;
+    }
     // A log opened onto a shown Timeline merges into it; no new entry.
     if (this._isTimelineMerge(file)) return false;
     const existing = LoupeWorkspace.findByFile(ws, file);
@@ -50,19 +65,20 @@ extendApp({
     return TIMELINE_MERGE_ELIGIBLE_KINDS.has(file.name.split('.').pop().toLowerCase());
   },
 
-  _addWorkspaceEntry(file, kind) {
-    const { evicted } = LoupeWorkspace.add(this.workspace, { name: file.name, file, kind });
+  _addWorkspaceEntry(file, kind, rootDepth) {
+    const { evicted } = LoupeWorkspace.add(this.workspace, { name: file.name, file, kind, rootDepth });
     this._workspaceViewClosed = false;
     if (evicted) this._toast('Workspace is full — removed ' + evicted.name, 'info');
     this._renderWorkspaceBar();
   },
 
   // The shown entry became a Timeline (or a multi-file drop mounted one).
-  // A Timeline opened by drill-down, or merged onto one, sits above the
-  // entry's own file on the nav stack; the entry keeps its kind.
+  // A Timeline opened by drill-down sits above the entry's own file on the
+  // nav stack; the entry keeps its kind.
   _markWorkspaceTimeline(file) {
     const ws = this.workspace;
-    if (!file && this._navStack.length) return;
+    const shown = LoupeWorkspace.active(ws);
+    if (!file && this._navStack.length > ((shown && shown.rootDepth) || 0)) return;
     let e = file ? LoupeWorkspace.findByFile(ws, file) : null;
     if (e) LoupeWorkspace.activate(ws, e.id);
     else if (file) { this._addWorkspaceEntry(file, 'timeline'); return; }
@@ -83,10 +99,11 @@ extendApp({
     this._workspaceViewClosed = true;
     if (this._timelineCurrent) {
       const files = this._timelineFiles(this._timelineCurrent);
-      // Drilled Timeline: keep the parent frames so switching back
-      // rebuilds the same breadcrumb trail. The entry is still the parent.
+      // Keep the parent frames so switching back rebuilds the same
+      // breadcrumbs. Drilled past the entry's own file: the entry is
+      // still the parent, so its kind and file stay.
       const navStack = this._navStack.slice();
-      if (!navStack.length) {
+      if (navStack.length <= (e.rootDepth || 0)) {
         e.kind = 'timeline';
         if (files.length) e.file = files[0];
       }
@@ -122,17 +139,29 @@ extendApp({
     return files;
   },
 
-  // True while the shown view is the top level of a loose multi-file
-  // drop (the "Dropped files" list), not a drill-down inside it.
+  // True while the "Dropped files" list is on screen at the top level.
   _isLooseDropPicker() {
-    const e = LoupeWorkspace.active(this.workspace);
-    return !!(e && !this._workspaceViewClosed && this._navStack.length === 0
-      && e.file && e.file._loupeLooseDrop);
+    return this._navStack.length === 0 && !this._timelineCurrent
+      && !!(this._fileMeta && this._fileMeta.looseDrop);
   },
 
-  // ✕ in the toolbar: hide the view, keep the entry.
+  // Back from a file to the "Dropped files" list above it: the list is not
+  // an entry, so no workspace entry is shown. The entry's frames were just
+  // popped, so its next switch re-renders from its file.
+  _workspaceAfterNavJump() {
+    const e = LoupeWorkspace.active(this.workspace);
+    if (!e || this._workspaceViewClosed) return;
+    if (this._navStack.length < (e.rootDepth || 0)) {
+      e.view = null;
+      this._workspaceViewClosed = true;
+      this._renderWorkspaceBar();
+    }
+  },
+
+  // ✕ in the toolbar: hide the view, keep the entry. With no entry shown
+  // (a "Dropped files" list) it just returns to the landing page.
   _closeWorkspaceView() {
-    if (this._workspaceViewClosed) return;
+    if (this._workspaceViewClosed) { this._clearFile({ keepWorkspace: true }); return; }
     this._timelineReplay = null;
     this._stashShownEntry();
     this._workspaceViewClosed = true;
@@ -170,7 +199,6 @@ extendApp({
     if (view && view.kind === 'analyser') {
       this._navStack = view.navStack || [];
       this._restoreNavFrame(view.frame);
-      document.getElementById('btn-close').classList.remove('hidden');
       this._renderWorkspaceBar();
       return;
     }
