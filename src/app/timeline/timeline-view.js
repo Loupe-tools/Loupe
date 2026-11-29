@@ -248,11 +248,13 @@ class TimelineView {
     this._susAny = false;      // true if ≥ 1 sus chip exists
     // Intersection of filteredIdx and susBitmap (rows visible AND sus).
     this._susFilteredIdx = null;
-    // Detection bitmap (EVTX-only) — 1 if the row's Event ID appears in at
-    // least one Sigma-style detection from `_evtxFindings.externalRefs`.
-    // Built once at construction via `_rebuildDetectionBitmap()` and never
-    // invalidated (detections are static for a given file). `null` for
-    // CSV/TSV (no findings) — `is:detection` simply matches nothing.
+    // Detection bitmap — 1 if the row's event id appears in at least one
+    // Sigma-style detection. Single-file EVTX reads `_evtxFindings`;
+    // composite views read `_evtxFindingsBySource` and only flag rows
+    // from the source that emitted the detection. Built once at
+    // construction via `_rebuildDetectionBitmap()` and never invalidated
+    // (detections are static for a given file). `null` when no source
+    // has findings — `is:detection` simply matches nothing.
     this._detectionBitmap = null;
     // Red-line cursor on the histogram / scrubber / sus chart — which row
     // is "currently focused" by the analyst (set on grid-row click). null =

@@ -27,6 +27,59 @@
 // Loads AFTER timeline-view.js (which declares `class TimelineView`).
 // ════════════════════════════════════════════════════════════════════════════
 
+// Composite detection bitmap. Returns a Uint8Array aligned with the
+// composite store, or null when no source contributed a PATTERN
+// event id (so `is:detection` matches nothing — same as a CSV).
+//
+// Matching is source-scoped: a row is flagged only when ITS source
+// emitted a detection for that event id. A global union would light
+// up a CSV / syslog row that happened to project the same token into
+// canonical `EventID`.
+function _tlCompositeDetectionBitmap(view) {
+  const sources = view && view._sources;
+  const bySource = view && view._evtxFindingsBySource;
+  const sor = view && view._sourceOfRow;
+  if (!sources || !bySource || !bySource.size || !sor || !view.store) return null;
+  const sets = new Array(sources.length);
+  let any = false;
+  for (let s = 0; s < sources.length; s++) {
+    const src = sources[s];
+    const eids = new Set();
+    const findings = src ? bySource.get(src.sourceId) : null;
+    const refs = findings && findings.externalRefs;
+    if (Array.isArray(refs)) {
+      for (let i = 0; i < refs.length; i++) {
+        const r = refs[i];
+        if (!r || r.type !== IOC.PATTERN || r.eventId == null || r.eventId === '') continue;
+        eids.add(String(r.eventId));
+      }
+    }
+    sets[s] = eids;
+    if (eids.size) any = true;
+  }
+  if (!any) return null;
+  // Canonical `EventID` is the cross-source slot. Fall back to the
+  // native name when the canonical column was culled (empty sample).
+  let eventIdCol = -1;
+  const store = view.store;
+  const cols = view._baseColumns || [];
+  if (store && typeof store.colIndex === 'function') {
+    eventIdCol = store.colIndex('EventID');
+    if (eventIdCol < 0) eventIdCol = store.colIndex(EVTX_COLUMNS.EVENT_ID);
+  }
+  if (eventIdCol < 0) eventIdCol = cols.indexOf('EventID');
+  if (eventIdCol < 0) eventIdCol = cols.indexOf(EVTX_COLUMNS.EVENT_ID);
+  if (eventIdCol < 0) return null;
+  const n = store.rowCount;
+  const bm = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const eids = sets[sor[i]];
+    if (!eids || !eids.size) continue;
+    if (eids.has(view._cellAt(i, eventIdCol))) bm[i] = 1;
+  }
+  return bm;
+}
+
 Object.assign(TimelineView.prototype, {
 
   // ── Timestamp parsing ────────────────────────────────────────────────────
@@ -303,32 +356,39 @@ Object.assign(TimelineView.prototype, {
   },
 
   // Build `_detectionBitmap` from EVTX Sigma-style findings. Each row
-  // whose Event ID column matches at least one `IOC.PATTERN` detection
+  // whose event-id cell matches at least one `IOC.PATTERN` detection
   // gets flagged. CSV/TSV files have no findings → bitmap stays `null`
   // and `is:detection` matches nothing. Called once at construction —
   // detection results are static for the lifetime of a view.
+  //
+  // Single-file EVTX reads `_evtxFindings` and the native `Event ID`
+  // column. Composite views leave that slot null and stash per-source
+  // findings on `_evtxFindingsBySource`; those match against canonical
+  // `EventID`, and only rows that belong to the source that emitted
+  // the detection are flagged (a CSV row that happens to project the
+  // same id must not light up).
   _rebuildDetectionBitmap() {
-    if (!this._evtxFindings || !Array.isArray(this._evtxFindings.externalRefs)) {
-      this._detectionBitmap = null;
+    if (this._evtxFindings && Array.isArray(this._evtxFindings.externalRefs)) {
+      const refs = this._evtxFindings.externalRefs;
+      const eids = new Set();
+      for (let i = 0; i < refs.length; i++) {
+        const r = refs[i];
+        if (r && r.type === IOC.PATTERN && r.eventId != null) {
+          eids.add(String(r.eventId));
+        }
+      }
+      if (!eids.size) { this._detectionBitmap = null; return; }
+      const eventIdCol = this._baseColumns.indexOf(EVTX_COLUMNS.EVENT_ID);
+      if (eventIdCol < 0) { this._detectionBitmap = null; return; }
+      const n = this.store.rowCount;
+      const bm = new Uint8Array(n);
+      for (let i = 0; i < n; i++) {
+        if (eids.has(this._cellAt(i, eventIdCol))) bm[i] = 1;
+      }
+      this._detectionBitmap = bm;
       return;
     }
-    const refs = this._evtxFindings.externalRefs;
-    const eids = new Set();
-    for (let i = 0; i < refs.length; i++) {
-      const r = refs[i];
-      if (r && r.type === IOC.PATTERN && r.eventId != null) {
-        eids.add(String(r.eventId));
-      }
-    }
-    if (!eids.size) { this._detectionBitmap = null; return; }
-    const eventIdCol = this._baseColumns.indexOf(EVTX_COLUMNS.EVENT_ID);
-    if (eventIdCol < 0) { this._detectionBitmap = null; return; }
-    const n = this.store.rowCount;
-    const bm = new Uint8Array(n);
-    for (let i = 0; i < n; i++) {
-      if (eids.has(this._cellAt(i, eventIdCol))) bm[i] = 1;
-    }
-    this._detectionBitmap = bm;
+    this._detectionBitmap = _tlCompositeDetectionBitmap(this);
   },
 
   // Fast path — re-derives `_filteredIdx` + `_susFilteredIdx` from the cached

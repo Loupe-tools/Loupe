@@ -274,25 +274,55 @@ Object.assign(TimelineView.prototype, {
     // parameter is kept on the method signature because `_tlRole` is still
     // stamped on the GridViewer instance further down — other callers
     // (scroll → cursor resolver) read it.
-    // EVTX Event-ID annotation hooks — only wired when the Timeline is
-    // hosting an EVTX file (identified by the `_evtxFindings` side-
-    // channel). Looks up `<channel>:<eid>` (then bare `<eid>`) in the
+    // EVTX Event-ID annotation hooks. Single-file EVTX is identified
+    // by `_evtxFindings` and annotates the native `Event ID` column.
+    // Composite views leave that slot null; when any source is EVTX
+    // we annotate canonical `EventID` instead, and only on rows whose
+    // source is actually EVTX — a CSV that projected "4688" into
+    // EventID must not pick up a Windows event tooltip.
+    // Looks up `<channel>:<eid>` (then bare `<eid>`) in the
     // EvtxEventIds registry and renders:
     //   - a multi-line `td.title` tooltip on every Event-ID body cell
     //     (Row grid view)
     //   - a summary pill + MITRE-technique pill next to the Event-ID
     //     value in the drawer pane
-    // Disabled on non-EVTX timeline files (CSV / TSV / JSON) — returning
-    // null from the hooks short-circuits the augment path.
+    // Disabled when no EVTX source is present — returning null from
+    // the hooks short-circuits the augment path.
     const Reg = (typeof window !== 'undefined' && window.EvtxEventIds) || null;
-    const evtxEidCol = (this._evtxFindings && Reg)
-      ? this._baseColumns.indexOf(EVTX_COLUMNS.EVENT_ID)
-      : -1;
+    let evtxEidCol = -1;
+    if (Reg && this._baseColumns) {
+      const compositeEvtx = this._sources
+        && this._evtxFindingsBySource
+        && this._evtxFindingsBySource.size;
+      if (compositeEvtx) {
+        evtxEidCol = this._baseColumns.indexOf('EventID');
+        if (evtxEidCol < 0) evtxEidCol = this._baseColumns.indexOf(EVTX_COLUMNS.EVENT_ID);
+      } else if (this._evtxFindings) {
+        evtxEidCol = this._baseColumns.indexOf(EVTX_COLUMNS.EVENT_ID);
+      }
+    }
     const evtxChannelCol = (evtxEidCol >= 0)
       ? this._baseColumns.indexOf(EVTX_COLUMNS.CHANNEL)
       : -1;
+    // null → single-file (every row is the EVTX file). A Set → composite;
+    // only those source indices get pills.
+    const evtxSourceIdx = (evtxEidCol >= 0 && this._sources && this._sourceOfRow)
+      ? (() => {
+        const set = new Set();
+        for (let i = 0; i < this._sources.length; i++) {
+          if (this._sources[i] && this._sources[i].formatKind === 'evtx') set.add(i);
+        }
+        return set;
+      })()
+      : null;
+    const rowIsEvtx = (visIdx) => {
+      if (!evtxSourceIdx) return true;
+      const orig = origIdx[visIdx];
+      if (orig == null || orig < 0) return false;
+      return evtxSourceIdx.has(this._sourceOfRow[orig]);
+    };
     const evtxLookupRec = (dataIdx) => {
-      if (evtxEidCol < 0) return null;
+      if (evtxEidCol < 0 || !rowIsEvtx(dataIdx)) return null;
       // `dataIdx` is the grid's visIdx — the position within
       // `rowView` (which already has the chrono sort + chip filter
       // applied). Read the EID and Channel cells out of the rowView
@@ -310,7 +340,7 @@ Object.assign(TimelineView.prototype, {
       try { return Reg.formatTooltip(rec); } catch (_) { return null; }
     } : null;
     const detailAugment = (evtxEidCol >= 0) ? (dataIdx, colIdx, value, ctx) => {
-      if (colIdx !== evtxEidCol) return;
+      if (colIdx !== evtxEidCol || !rowIsEvtx(dataIdx)) return;
       const valEl = ctx && ctx.valEl;
       if (!valEl) return;
       // Resolve the row's eid + channel and emit pills via the shared
@@ -336,7 +366,7 @@ Object.assign(TimelineView.prototype, {
     // `.tl-evtx-eid-pill` single-line / max-width / ellipsis CSS keeps
     // the cell on a single 28 px row regardless of summary length.
     const cellAugment = (evtxEidCol >= 0) ? (dataIdx, colIdx, _raw, td) => {
-      if (colIdx !== evtxEidCol) return;
+      if (colIdx !== evtxEidCol || !rowIsEvtx(dataIdx)) return;
       const eid = rowView.getCell(dataIdx, evtxEidCol);
       if (eid === '') return;
       const ch = evtxChannelCol >= 0 ? rowView.getCell(dataIdx, evtxChannelCol) : '';
@@ -731,9 +761,22 @@ Object.assign(TimelineView.prototype, {
     // below can append a `.tl-evtx-eid-pill` (Microsoft summary) +
     // optional `.tl-evtx-mitre-pill` (ATT&CK) to each top-values row.
     // Resolves to -1 on CSV / TSV / SQLite — pill rendering is skipped.
-    const tlEvtxEidCol = (this._evtxFindings && this._baseColumns)
-      ? this._baseColumns.indexOf(EVTX_COLUMNS.EVENT_ID)
-      : -1;
+    // Top-values pills are column-aggregated, so they only fire when
+    // every row in the column is EVTX (single-file, or a merge of
+    // EVTX sources only). A mixed merge would otherwise label a CSV
+    // value "4688" as a Windows logon.
+    const tlEvtxEidCol = (() => {
+      if (!this._baseColumns) return -1;
+      if (this._evtxFindings) return this._baseColumns.indexOf(EVTX_COLUMNS.EVENT_ID);
+      const sources = this._sources;
+      if (sources && sources.length
+          && this._evtxFindingsBySource && this._evtxFindingsBySource.size
+          && sources.every(s => s && s.formatKind === 'evtx')) {
+        const canon = this._baseColumns.indexOf('EventID');
+        return canon >= 0 ? canon : this._baseColumns.indexOf(EVTX_COLUMNS.EVENT_ID);
+      }
+      return -1;
+    })();
 
 
     // Build column-index iteration order: if a saved drag-order exists,
