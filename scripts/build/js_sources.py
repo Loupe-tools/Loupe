@@ -23,7 +23,7 @@ _DETECTOR_FILES = [
     # xor-bruteforce.js depends on entropy.js (`_tryDecodeUTF8`,
     # `_shannonEntropyBytes`) and is consumed from `_processCandidate`
     # to emit a synthetic XOR-cleartext inner finding when the surrounding
-    # source mentions an XOR operator. See PLAN.md → D1.
+    # source mentions an XOR operator.
     'src/decoders/xor-bruteforce.js',
     'src/decoders/ioc-extract.js',
     # decoder-ioc.js — sentinel-gated pattern IOC helpers for encoded-content
@@ -36,7 +36,7 @@ _DETECTOR_FILES = [
     'src/decoders/cmd-obfuscation.js',
     # ps-mini-evaluator.js depends on cmd-obfuscation.js (it emits
     # `cmd-obfuscation` candidates that flow through
-    # `_processCommandObfuscation`). See PLAN.md → D3.
+    # `_processCommandObfuscation`).
     'src/decoders/ps-mini-evaluator.js',
     # js-assembly.js — JS string-array obfuscation resolver (obfuscator.io
     # / javascript-obfuscator npm package shape). Same `cmd-obfuscation`
@@ -44,7 +44,6 @@ _DETECTOR_FILES = [
     # `_processCommandObfuscation` pipeline (severity, IOC extraction,
     # deobfuscated-command sidebar shape) is reused unchanged. Must load
     # AFTER cmd-obfuscation.js (it consumes `_processCommandObfuscation`).
-    # See PLAN.md → D6.
     'src/decoders/js-assembly.js',
     # bash-obfuscation.js — POSIX-shell obfuscation/deobfuscation:
     # ${V:n:m} parameter slicing, $'…' ANSI-C quoting, printf '\xNN'
@@ -369,7 +368,7 @@ APP_JS_FILES = [
     # `decoded-yara-filter.js` (same phase ordering — yara-gate runs
     # first so reassembly sees the YARA-retained subset) and BEFORE
     # `src/app/app-load.js` (the host integration site). No worker
-    # bundle duplication — reassembly is main-thread only (Phase 1).
+    # bundle duplication — reassembly is main-thread only.
     'src/encoded-reassembler.js',
     'src/qr-decoder.js',
 
@@ -387,7 +386,7 @@ APP_JS_FILES = [
     'src/renderers/ppt-renderer.js',
     'src/renderers/rtf-renderer.js',
     # archive-budget.js — aggregate archive-expansion budget shared across
-    # every archive renderer in the recursive drill-down chain (PLAN H5).
+    # every archive renderer in the recursive drill-down chain.
     # Each renderer consults `app._archiveBudget` before pushing each row;
     # when the entry-count or aggregate-decompressed-bytes cap fires the
     # renderer breaks its enumeration loop and surfaces a single

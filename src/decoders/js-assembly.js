@@ -71,7 +71,7 @@
 //   * Sink calls per file: `this.maxCandidatesPerType` (host-set).
 // Any internal exception returns `[]`.
 //
-// PLAN.md → D6. Mounted via `Object.assign(EncodedContentDetector.prototype,
+// Mounted via `Object.assign(EncodedContentDetector.prototype,
 // …)` so candidates flow through `_processCommandObfuscation` (severity,
 // IOC extraction, sidebar wiring already handled there).
 // ════════════════════════════════════════════════════════════════════════════

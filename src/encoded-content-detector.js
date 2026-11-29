@@ -302,7 +302,7 @@ class EncodedContentDetector {
     // XOR-context check (`_hasXorContext`) against the surrounding ±200
     // chars when a Char-Array / Base64 / Hex decode produces high-entropy
     // bytes. The synthetic XOR finding is emitted from inside
-    // `_processCandidate`. See PLAN.md → D1 / src/decoders/xor-bruteforce.js.
+    // `_processCandidate`. See src/decoders/xor-bruteforce.js.
     this._scanText = (typeof textContent === 'string') ? textContent : '';
 
     // ── Primary finders: tight patterns, always run. ────────────────────
@@ -660,7 +660,7 @@ class EncodedContentDetector {
       if (result) findings.push(result);
     }
 
-    // ── FP-suppression post-scan filter (PLAN: strict-default mode) ─────
+    // ── FP-suppression post-scan filter (strict-default mode) ───────────
     // In bruteforce / kitchen-sink mode the analyst has explicitly
     // selected a region they suspect is encoded — they want EVERY hit
     // including noisy ones, so the prune pass is skipped there. In all
@@ -953,7 +953,7 @@ class EncodedContentDetector {
     // Determine severity
     let severity = this._assessSeverity(classification, iocs, decoded);
 
-    // ── Synthetic XOR-cleartext inner finding (PLAN.md → D1) ─────────────
+    // ── Synthetic XOR-cleartext inner finding ────────────────────────────
     // If the decoded bytes look gibberish (high entropy, no classification,
     // not valid UTF-8 text) AND the surrounding source mentions an XOR
     // operator, brute-force a single-byte XOR key. A clear winner becomes a
@@ -1108,7 +1108,7 @@ class EncodedContentDetector {
       innerFindings.unshift(syntheticDecompFinding);
     }
 
-    // Same treatment for the synthetic XOR-cleartext finding (PLAN.md → D1).
+    // Same treatment for the synthetic XOR-cleartext finding.
     // Prepended AFTER the decompressed finding so a Base64 → zlib → XOR
     // chain still surfaces the decompressed layer first; the XOR layer
     // is the one the analyst picks from the layer-picker ▾ menu.

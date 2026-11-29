@@ -650,7 +650,7 @@ extendApp({
       // This whole block is best-effort: any rejection / exception
       // collapses into a `skipped` reason in the analyze result, the
       // reconstructedScript field stays valid, and the card still
-      // paints (just without the Phase-2 evidence row). Guarded by the
+      // paints (just without the evidence row). Guarded by the
       // same `_isReassemblyChild` flag — we don't re-scan a stitched
       // body's own reassembled drill-down.
       if (!this._isReassemblyChild

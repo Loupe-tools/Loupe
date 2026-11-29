@@ -1,35 +1,29 @@
 # AGENTS.md — Loupe
 
-> Operating guide for AI/automation agents working in this repository.
-> Keep it dense and action-oriented. `CONTRIBUTING.md` is authoritative when
-> docs conflict; update this file in the same PR when behaviour, gates, or
-> build steps change.
+> Operating guide for AI/automation agents. Keep it short. `CONTRIBUTING.md`
+> wins when docs conflict; update this file in the same commit when
+> behaviour, gates, or build steps change.
 
 Loupe is a **single-file, 100% offline** browser-based static security
-analyser. The shipped product is one HTML file (`docs/index.html` →
-`loupe.html` at release time) opened over `file://` or served from any
-static host; there is no backend, no module loader, no network at runtime.
+analyser. The product is one HTML file (`docs/index.html` → `loupe.html` at
+release) opened over `file://` or any static host. No backend, no module
+loader, no network at runtime.
 
-**Authoritative sources:** `AGENTS.md` for agent workflow,
-`CONTRIBUTING.md` for developer details, `SECURITY.md` for threat model / CSP /
-limits, `FEATURES.md` for format capabilities, and `tests/README.md` for test
-API + Playwright provisioning.
+Other docs: `CONTRIBUTING.md` (developer detail), `SECURITY.md` (threat
+model, CSP, limits), `FEATURES.md` (formats), `tests/README.md` (test API,
+Playwright).
 
 **Agents must…**
-- Search with the **fff** MCP server in `.pi/mcp.json`. Pi exposes
-  `mcp__fff__find_files`, `mcp__fff__grep`, `mcp__fff__multi_grep`.
-  Do not call `fff_find_files` / `fff_grep` — those names are not registered.
-  If fff is not connected, use `rg`; do not invent a second search path.
-- `AGENTS.md` is the only agent guide. Ignore `.clinerules`, `CODEMAP.md`,
-  and `.opencode/` if a session drops them in. They are not maintained.
-- **Never** stage build artefacts: `docs/index.html`,
-  `docs/index.test.html`, `dist/`, `loupe.html*`, `playwright-report/`,
-  `test-results/`, `.opencode/`, `.agents/`, `.clinerules`.
-- Stage source / test / script / doc edits as needed. Vendor changes require a
-  same-commit `VENDORED.md` hash update.
-- **Keep this file lean.**
-- Do not `git push` or open a pull request unless the user explicitly
-  asked for that in the current session. Commit locally; stop there.
+- Search with the **fff** MCP server in `.pi/mcp.json`
+  (`mcp__fff__find_files`, `mcp__fff__grep`, `mcp__fff__multi_grep`). If it
+  is not connected, use `rg`.
+- Treat this file as the only agent guide. Ignore `.clinerules`,
+  `CODEMAP.md`, `.opencode/` if they appear.
+- **Never** stage build artefacts: `docs/index.html`, `docs/index.test.html`,
+  `dist/`, `loupe.html*`, `playwright-report/`, `test-results/`,
+  `.opencode/`, `.agents/`, `.clinerules`.
+- Rotate the `VENDORED.md` hash in the same commit as any vendor change.
+- Not `git push` or open a PR unless asked to in the current session.
 
 ---
 
@@ -37,160 +31,110 @@ API + Playwright provisioning.
 
 ```text
 src/
-  app/                 App.prototype mixins; `scripts/build.py` load order matters.
-  app/timeline/        Timeline route; bypasses normal renderer/finding pipeline. Merged-source registry (mapper, composite store, chip bar) enables multi-file coalescing.
+  app/                 App.prototype mixins; load order in scripts/build/js_sources.py matters.
+  app/timeline/        Timeline route; bypasses the renderer/findings pipeline.
   renderers/           Static `render(file, buf, app)` classes plus helpers.
-  decoders/            EncodedContentDetector mixins via `_DETECTOR_FILES`.
-  workers/             YARA / encoded / timeline / IOC extract bodies + shims.
+  decoders/            EncodedContentDetector mixins.
+  workers/             YARA / encoded / timeline / IOC-extract bodies + shims.
   geoip/               IDB store, mmdb reader, bundled IPv4 country DB.
-  rules/*.yar          Comment-free YARA rule packs with strict meta whitelist.
+  rules/*.yar          Comment-free YARA rule packs.
   styles/              Core, viewer, and theme CSS.
   constants.js         PARSER_LIMITS, RENDER_LIMITS, IOC.*, pushIOC, safeRegex,
-                       lfNormalize, throwIfAborted, EVTX_COLUMNS.
+                       lfNormalize, throwIfAborted.
   render-route.js      Dispatch wrapper, watchdog, epoch fence, plaintext fallback.
   renderer-registry.js Probe → renderer-class map.
+  workspace.js         Open-file list (data only); UI in app/app-workspace.js.
+  lazy-vendors.js      Compiles SheetJS / pdf.js / highlight.js on first use.
   worker-manager.js    Sole Worker(blob:) spawner.
-  sandbox-preview.js   Single HTML/SVG sandbox-iframe factory.
-  file-download.js     Single blob-download helper.
-  archive-budget.js    Nested aggregate archive budget.
-
-scripts/               Build, gates, tests, fuzz/perf runners; `make.py` fronts them.
-tests/                 Unit, e2e, perf, fuzz, helpers, fixture snapshots.
-vendor/                Pinned third-party libs; hashes in `VENDORED.md`.
+  sandbox-preview.js   Sole HTML/SVG sandbox-iframe factory.
+  file-download.js     Sole blob-download helper.
+scripts/               Build, gates, test/fuzz/perf runners; make.py fronts them.
+tests/                 unit (node:test), e2e-fixtures + e2e-ui (Playwright), perf, fuzz.
+vendor/                Pinned third-party libs; hashes in VENDORED.md.
 examples/              Fixture corpus.
-.github/workflows/     ci, release, codeql, scorecard, refresh-geoip.
-docs/index.html        BUILD ARTEFACT (gitignored). Never commit.
-docs/index.test.html   TEST BUILD ARTEFACT (gitignored). Never commit.
-dist/                  SBOM, perf reports, test deps. Gitignored.
 ```
 
 ---
 
-## Build / verify / test cheatsheet
+## Commands
 
 ```bash
-# Default local edit-build-verify loop (zero-deps; Python 3.8+ stdlib only)
-python make.py                          # 25-step gate chain → build → contract (see below)
-python make.py build contract           # fastest re-verify after a src/ tweak (run full make.py before push)
-python make.py verify                   # vendor SHA-256 pin check
-python make.py regex                    # ReDoS / safeRegex annotation gate
-python make.py shim-codegen             # worker shim @loupe-codegen regions match constants.js
-python make.py parity                   # worker-shim ↔ canonical PARSER_LIMITS / IOC table
-python make.py dispatch-sync            # dispatch manifest ↔ registry/caps alignment
-python make.py decoder-ioc              # decoder IOC chokepoints (DecoderIoc + merge gate)
-python make.py timeline-contract        # timeline composite _sources contract
-python make.py renderer-ioc             # renderer pushIOC chokepoint contract
-python make.py chokepoint-apis          # WorkerManager / FileDownload / SandboxPreview allow-list
-python make.py risk-pre-stamp           # escalateRisk() chokepoint (no direct findings.risk writes)
-python make.py bare-ioc-types           # IOC.* constants only (no bare-string type: values)
-python make.py pushioc-only             # pushIOC() chokepoint (no bare findings.*.push)
-python make.py raw-text-lf              # lfNormalize() on every _rawText write
-python make.py worker-spawn             # new Worker() allow-list (worker-manager + workers/)
-python make.py silent-catch             # no empty catch {} in app-load / app-yara
-python make.py storage-access           # safeStorage chokepoint (no direct localStorage)
-python make.py extend-app               # extendApp() mixin chokepoint
-python make.py backtick-comment         # no */ inside backtick spans in block comments
-python make.py gate-tests               # Python unit tests for scripts/build/gates/
-python make.py pipeline-sync            # make.py STEPS ↔ build.pipeline parity
-python make.py release-test-api         # release bundle must not contain __loupeTest markers
-python make.py fuzz-path-leak           # built bundle must not contain tests/fuzz/ paths
-python make.py yara-lint                # YARA house-style; --fix variant below
-python scripts/lint_yara.py --fix       # autofix YARA meta-key order, comments, whitespace
-python make.py contract                 # static renderer-contract check
-python make.py sbom                     # opt-in; release-time only
-python make.py perf                     # opt-in; writes dist/perf-report.{json,md}
-python make.py fuzz                     # opt-in; Jazzer.js over tests/fuzz/targets/
-LOUPE_ESBUILD=full LOUPE_ESBUILD_MINIFY=1 python scripts/build.py  # experimental single-block minify (~26.6% smaller)
-LOUPE_ESBUILD=1 python scripts/build.py # legacy per-block import bundle (bisect only; breaks globals)
-python scripts/gen_dispatch_manifest.py # regen scripts/dispatch-manifest.toml after registry/dispatch edits
-
-# Test pipeline (opt-in; never blocks the default loop)
-python make.py test                     # pre-build gates → test-build → test-unit → test-e2e
-python make.py test-build               # build docs/index.test.html with --test-api
-python make.py test-unit                # node:test over tests/unit/
-python make.py test-e2e                 # Playwright e2e-fixtures + e2e-ui
-python scripts/run_tests_e2e.py --grep "phishing"
-python scripts/run_tests_e2e.py tests/e2e-fixtures/email.spec.ts
-
-# Perf / fuzz / fixtures
-LOUPE_PERF=1 python scripts/run_perf.py --rows 10000 --runs 1
-python scripts/run_fuzz.py --replay --quick
-python scripts/run_fuzz.py --time 300 text/ioc-extract
-python scripts/fuzz_promote.py <target> <crash-dir>
-python scripts/run_fuzz.py --coverage --replay --quick
-LOUPE_EXPLORE=1 python scripts/run_tests_e2e.py tests/explore/dump-fixtures.spec.ts
-python scripts/gen_expected.py
-python scripts/gen_yara_coverage.py
+python3 make.py                    # all pre-build gates → build → contract (~10 s)
+python3 make.py build contract     # quick re-verify after a src/ edit
+python3 make.py <gate>             # one gate; names are printed by the full run
+python3 make.py test               # gates → test build → unit → e2e (~4 min)
+python3 make.py test-unit
+python3 scripts/run_tests_e2e.py tests/e2e-ui/workspace.spec.ts   # one spec
+python3 scripts/run_tests_e2e.py --grep "phishing"
+python3 scripts/lint_yara.py --fix
+python3 scripts/gen_dispatch_manifest.py   # after registry / dispatch edits
 npx --yes eslint@9.39.4 --config eslint.config.mjs "src/**/*.js"
+python3 scripts/run_fuzz.py --replay --quick
 ```
 
----
-
-## CI / GitHub workflow map
-
-Five workflows in `.github/workflows/`:
-
-| Workflow | Triggers | Notes |
-|---|---|---|
-| `ci.yml` | push to `main`, PRs, `workflow_dispatch` | Doc-only commits skip via `paths-ignore: '**/*.md', LICENSE`. `concurrency` cancels in-flight runs on same ref. |
-| `release.yml` | `workflow_run` after green `ci.yml` on `main` | Checks out the **exact `head_sha` CI validated** → "release ⇔ green main CI". Sigstore-signs `loupe.html`. |
-| `codeql.yml` | push to `main`, weekly | `security-extended` query pack. |
-| `scorecard.yml` | weekly | OpenSSF Scorecard → Security tab + README badge endpoint. |
-| `refresh-geoip.yml` | monthly | Auto-PR to refresh `vendor/geoip-country-ipv4.bin`. |
-
-`ci.yml` jobs (all gating except where noted):
-
-| Job | What it guarantees |
-|---|---|
-| `build` | Full `make.py` pre-build gate chain + `scripts/build.py`; `SOURCE_DATE_EPOCH` pinned to HEAD's commit-author timestamp; SHA-256 + size in job summary; bundle uploaded as artefact. |
-| `verify-vendored` | Every `vendor/*.js` matches `VENDORED.md` SHA-256 (no missing, no unpinned). |
-| `yara-lint` | Comment-free, meta-key whitelist, canonical order, severity values. |
-| `static-checks` | On the built bundle: CSP meta present, `default-src 'none'` intact, no inline `on*=` attribute handlers, no `'unsafe-eval'`, no remote CSP hosts. |
-| `lint` | ESLint **9.39.4** (pinned) over `src/**/*.js`; minimal config, not a style enforcer. |
-| `unit` | `python make.py test-unit` (Node 24, `node:test`, `vm.Context`). |
-| `e2e` | Runs pre-build gates + `test-build` (`--test-api`); caches `@playwright/test` + Chromium browsers keyed by `PLAYWRIGHT_VERSION`. |
-| `deploy-pages` | **Only on `main`**, after build + verify-vendored + static-checks + lint + yara-lint + unit + e2e pass. |
-
-All third-party Actions are pinned by full 40-char commit SHA; Dependabot rotates them weekly.
+CI (`.github/workflows/ci.yml`) runs the same gates, build, ESLint, YARA
+lint, unit, and e2e on every push and PR; `.md`-only commits skip it. A
+green CI on `main` triggers `release.yml` (signed `loupe.html`) and the
+Pages deploy, so **merging to `main` ships**. Actions are pinned by SHA.
 
 ---
 
-## Architecture TL;DR
+## Architecture
 
-- `src/` is concatenated into one inline `<script>` inside `docs/index.html` by `scripts/build.py`. JS and CSS comments are stripped from the shipped file (whitespace kept, identifiers not renamed). SheetJS, pdf.js, pdf.worker, and highlight.js are `text/plain` slots compiled by `LoupeLazy.ensure()` on first use. No bundler, modules, runtime network, `eval`, or `new Function`.
-- `App` is one class extended by `src/app/app-*.js` via `Object.assign(App.prototype, {...})`; `JS_FILES` order is load-bearing.
-- Ingress: drop / picker / iframe `loupe-drop` → `App._handleFiles` → `_loadFile` → Timeline bypass or `RenderRoute.run` → renderer → sidebar → auto-YARA. Open and drop add an entry to the workspace (`src/workspace.js`, `src/app/app-workspace.js`); ✕ hides the view and keeps the entry. Drill-down must call `_loadFile(file, buf, { drill: true })` or it adds a workspace entry.
-- Drill-down uses bubbling `open-inner-file` → `App.openInnerFile` (push nav frame, re-enter `_loadFile`; unified in `22d1df1`).
-- Timeline CSV / TSV / EVTX / PCAP / SQLite / structured logs bypass normal findings/IOC/encoded recursion. EVTX and PCAP run analyzer side-channels for Summarize.
-- Timeline can hold ≥1 "sources". A single-file load carries `_sources=null` and takes the legacy single-file path; dropping additional CSV/TSV/EVTX/structured-log/browser-history files on top (or a fresh multi-file drop where every file is merge-eligible) triggers `_timelineAddFile`, which builds a composite RowStore prefixed with `TIMELINE_CANONICAL_COLS` (the 9-entry trimmed schema: `__source`, `Timestamp`, `Host`, `User`, `EventID`, `Severity`, `Category`, `SourceIP`, `DestIP` — short identifier-shape values only, no `Process` / `Message` / `__format` slots; wide-narrative columns stay on each source's native plane, and format identity is conveyed by the source filename plus the per-chip format badge in the source-bar) and a `_sources` / `_sourceOfRow` / `_sourceEnabledBitmap` registry. Per-format projection lives in `src/app/timeline/timeline-mapper.js`; composite build in `src/app/timeline/timeline-composite.js`. Per-source colour (chip swatch, breadcrumb dot, `__source` cell tint) is derived from CURRENT array position via `timelineSourceColor(idx)` so all surfaces always share a hue and reshuffle in lockstep on add/remove. Browser-history SQLite is merge-ELIGIBLE (`'sqlite'`/`'db'` in `TIMELINE_MERGE_ELIGIBLE_KINDS`) but only for recognised browser DBs — `timelineSourceFromFile` throws `SQLITE_NOT_BROWSER` for a generic DB so the merge is refused with a toast (history projects only `Timestamp` into a canonical slot; its URL/Title/Domain/Type stay native). PCAP stays merge-INELIGIBLE (its `_pcapInfo` side-channel doesn't aggregate cleanly). For a single-source (n=1) composite view the canonical columns are hidden by default at mount via `_seedHiddenColumns`. Composite persistence is session-only (`TIMELINE_COMPOSITE_KEY_PREFIX`); per-source `_fileKey`s still work for solo reopen.
-- Renderers mutate `app.findings` and `app.currentResult` in place, fenced by render-epoch.
+- `scripts/build.py` concatenates `src/` into inline `<script>` blocks in
+  `docs/index.html`, stripping JS/CSS comments (identifiers untouched).
+  SheetJS, pdf.js, and highlight.js ship as `text/plain` slots that
+  `LoupeLazy.ensure()` compiles on first use. No bundler, modules, `eval`,
+  `new Function`, or network.
+- `App` is one class extended by `src/app/app-*.js` via `extendApp({...})`.
+- Ingress: drop / picker / paste → `App._handleFiles` → `_loadFile` →
+  `_workspaceBeforeLoad` → Timeline route or `RenderRoute.run` → renderer →
+  sidebar → auto-YARA.
+- Workspace: Open and drop add an entry and show it; ✕ hides the view and
+  keeps the entry. Drill-down (`App.openInnerFile`) must call
+  `_loadFile(file, buf, { drill: true })` or it adds a workspace entry.
+- Timeline (CSV / TSV / EVTX / PCAP / SQLite history / logs) skips the
+  findings / IOC / encoded pipeline. Dropping more merge-eligible files on a
+  Timeline builds a composite view (`timeline-composite.js`,
+  `timeline-mapper.js`) with 9 canonical columns (`__source`, `Timestamp`,
+  `Host`, `User`, `EventID`, `Severity`, `Category`, `SourceIP`, `DestIP`).
+  PCAP and non-browser SQLite never merge.
+- Renderers mutate `app.findings` / `app.currentResult` in place, fenced by
+  the render epoch.
 
 ---
 
-## The hard invariants
+## Hard invariants
 
 1. **No `eval` / `new Function` / network.** CSP rejects them; do not relax.
-2. **Never commit `docs/index.html`, `docs/index.test.html`, `dist/`, `loupe.html*`, reports, or test results.** CI/release/test runs produce them.
-3. **`IOC.*` constants only**; never bare strings like `'url'` / `'ip'`.
-4. **`pushIOC()` only**; never raw `findings.interestingStrings.push(...)`. Use `_noDomainSibling: true` if manually emitting a URL's domain.
-5. **`escalateRisk(findings, tier)` only.** Never write `findings.risk = ...`; final risk is evidence-derived from `externalRefs`.
-6. **`container._rawText = lfNormalize(...)`** always (`7ab62b7`), or click-to-focus offsets drift after CR.
-7. **`safeRegex(...)` for user-input regex** (`ffd265e`). Other `new RegExp(...)` needs `/* safeRegex: builtin */` within 3 lines.
-8. **No comments in `.yar` files**; meta key order is `description, severity, category, mitre, applies_to`.
-9. **All `localStorage` keys use `loupe_` prefix** and must be documented in `CONTRIBUTING.md § Persistence Keys`.
-10. **Workers spawn only via `WorkerManager`; downloads via `FileDownload.*`; sandbox iframes via `SandboxPreview.create()`.**
-11. **No silent `catch{}` in load chain**; use `App._reportNonFatal(where, err, opts?)`. Escape hatch: `// loupe-allow:silent-catch`.
-12. **Renderers must finish under `RENDERER_TIMEOUT_MS` (30 s).** Long loops poll `throwIfAborted(opts?.signal)` amortised, not per-byte.
+2. **`IOC.*` constants only**; never bare strings like `'url'`.
+3. **`pushIOC()` only**; never `findings.interestingStrings.push(...)`. Pass
+   `_noDomainSibling: true` if you already emitted the URL's domain.
+4. **`escalateRisk(findings, tier)` only**; never `findings.risk = ...`.
+5. **`container._rawText = lfNormalize(...)`**, or click-to-focus drifts after CR.
+6. **`safeRegex(...)` for user-input regex.** Other `new RegExp(...)` needs
+   `/* safeRegex: builtin */` within 3 lines.
+7. **No comments in `.yar`**; meta order `description, severity, category, mitre, applies_to`.
+8. **`localStorage` keys start with `loupe_`** and are listed in
+   `CONTRIBUTING.md § Persistence Keys`. IndexedDB is only `loupe-geoip`.
+9. **Workers via `WorkerManager`, downloads via `FileDownload`, sandbox
+   iframes via `SandboxPreview.create()`.**
+10. **No silent `catch {}` in the load chain**; use `App._reportNonFatal(where, err)`.
+    Escape hatch: `// loupe-allow:silent-catch`.
+11. **Renderers finish under 30 s**; long loops poll `throwIfAborted(signal)`
+    amortised, not per byte.
+
+Most of these have a `make.py` gate that fails the build.
 
 ---
 
 ## Render-epoch contract
 
-`App._setRenderResult(result)` is the **only** epoch++ site. `RenderRoute.run(file, buf, app, null, epoch)` captures the caller-owned epoch and checks it before final writes.
-
-`RenderRoute._orphanInFlight(app, buf)` must **not** bump `_renderEpoch`: bumping inside fallback makes the same dispatch look superseded, so `_loadFile` early-returns and fallback paints blank (`06cbb04`; worker-channel cleanup in `58b6778`).
-
-Worker-driven renderers must capture `_renderEpoch` at job dispatch and discard `onmessage` payloads whose captured epoch differs from the live one.
+`App._setRenderResult(result)` is the **only** place `_renderEpoch` goes up.
+`RenderRoute.run(file, buf, app, null, epoch)` checks the captured epoch
+before final writes. `RenderRoute._orphanInFlight` must **not** bump it, or
+the fallback looks superseded and paints blank. Worker-driven renderers
+capture the epoch at dispatch and drop replies from an older one.
 
 ---
 
@@ -200,83 +144,63 @@ Worker-driven renderers must capture `_renderEpoch` at job dispatch and discard 
 class FooRenderer {
   static render(file, arrayBuffer, app /* , opts */) {
     const docEl = document.createElement('div');
-    const rawText = '';
     const findings = app.findings; // mutate in place
     pushIOC(findings, { type: IOC.URL, value: 'https://example.invalid/' });
-    docEl._rawText = lfNormalize(rawText);
+    docEl._rawText = lfNormalize('');
     return docEl; // or { docEl, findings?, rawText?, binary?, navTitle?, analyzer? }
   }
 }
 ```
 
-Full skeleton details live in `CONTRIBUTING.md § Renderer Contract` (detection mirrors, metadata pivots, evidence-derived risk, cancellation polling, drill-down wiring).
-
-X.509 / PGP `analyzeForSecurity()` paths use `finalizeScoreBasedRisk(findings)` from `renderer-helpers.js` (not bare `calibrateRiskFromEvidence`) — see CONTRIBUTING.md → Risk Tier Calibration.
-
-**Wire-up checklist:** renderer file; probe + class in `renderer-registry.js`; add to `JS_FILES` after registry and before `app-core.js`; extension route in `app-load.js` if needed; viewer CSS; `PARSER_LIMITS.MAX_FILE_BYTES_BY_DISPATCH` entry; docs in `FEATURES.md` + `README.md`; async analyzers must await all work before returning.
-
----
-
-## Workers, limits, and storage
-
-- Spawn workers only via `WorkerManager`; try/catch `new Worker(blob:)` and provide sync fallback for Firefox `file://` denial.
-- Transfer buffers as `ArrayBuffer`; the worker takes ownership, so re-read from original `File` if needed.
-- `WORKER_TIMEOUT_MS = 5 min` (Timeline scales 30 min); `terminate()` is the only real JS preemption.
-- Worker shims and bodies must mirror canonical constants; `scripts/check_shim_parity.py` covers `throwIfAborted`, `row-store.js`, and `RENDER_LIMITS` parity (`b00ada6`, `97fffb2`, `7d4861d`).
-- `PARSER_LIMITS` is the safety envelope; raising it weakens defenses and needs `SECURITY.md`.
-- `RENDER_LIMITS` is UI display cap only; raising it affects completeness/memory.
-- Aggregate archive budget is 50k entries / 256 MiB and resets only at top-level `_handleFiles` (`369c8e9`).
-- `loupe_timeline_*` keys are scoped by `name|size|lastModified`; Timeline Reset wipes all `loupe_timeline_*` plus drawer/grid-width overrides.
-- IndexedDB is only `loupe-geoip`; new stores need a `src/<feature>/<feature>-store.js` accessor and `CONTRIBUTING.md` row.
+Wire-up: renderer file; probe + class in `renderer-registry.js`; entry in
+`JS_FILES` (after the registry, before `app-core.js`);
+`PARSER_LIMITS.MAX_FILE_BYTES_BY_DISPATCH[id]`; viewer CSS; `FEATURES.md` +
+`README.md`. Async analyzers await all work before returning. Details:
+`CONTRIBUTING.md § Renderer Contract`.
 
 ---
 
-## PR / commit hygiene
+## Workers and limits
 
-- Run `python make.py` locally before pushing. Renderer changes should also run `python make.py test-unit`; renderer logic changes should run `python make.py test-e2e`.
-- Commit style: `feat(area):`, `fix(area):`, `perf(area):`, `refactor(area):`, `test(area):`, `docs(area):`, `chore(area):`, `build(area):`, `ci(area):`.
-- User-visible behaviour changes update `FEATURES.md` + `README.md`; CSP / parser-limit / sandbox changes update `SECURITY.md`; vendor changes update `VENDORED.md`.
-- License is **MPL-2.0**; do not introduce GPL / LGPL / proprietary deps.
-- Doc-only commits skip CI (`paths-ignore: '**/*.md', LICENSE`); use `gh workflow run ci.yml --ref main` to force Pages deploy after doc-only edits.
-
-### Docs reflect the live state
-
-Loupe is in development. There are no shipped users, no upgrade paths, no migration windows, no deprecation cycles. **Documentation describes what the code does today** — drop "previously…", "was…", "in earlier versions…", "for backwards compatibility…", "Commit X retired…" framing whenever you find it. If a feature is gone, the docs simply describe the current shape; if a constant changed, the docs name the current value. Refresh docs in the same commit as the code change so the two never drift. Source-comment headers describing per-module rationale follow the same rule: explain why the current design is correct, not why some prior design was wrong.
+- Wrap `new Worker(blob:)` in try/catch with a sync fallback (Firefox `file://`).
+- Transferred `ArrayBuffer`s belong to the worker; re-read the `File` if needed.
+- Worker shims mirror constants from `constants.js`; the `parity` and
+  `shim-codegen` gates check it.
+- `PARSER_LIMITS` is the safety envelope (raising it needs `SECURITY.md`);
+  `RENDER_LIMITS` only caps display.
+- Archive budget: 50k entries / 256 MiB, reset only at top-level `_handleFiles`.
 
 ---
 
-## Common agent mistakes
+## Commits and docs
 
-- Forgetting `await Promise.all(...)` in async analyzers using `QrDecoder.decodeBlob()` → sidebar snapshots empty findings.
-- `datetime.now()` / `os.walk` / random IDs / unsorted sets in `scripts/build.py` → non-reproducible build.
-- Reordering `JS_FILES` / `CSS_FILES` / `YARA_FILES` / `_DETECTOR_FILES` without reading comments → silent override drift.
-- Adding a dispatch id without `MAX_FILE_BYTES_BY_DISPATCH[id]` → 128 MiB `_DEFAULT` fall-through.
-- Forgetting to mirror Detections into `externalRefs` as `IOC.PATTERN` → invisible to risk calc, Summary, STIX, MISP.
-- Forgetting `_noDomainSibling: true` on a URL push that already emitted a manual domain → duplicate domain IOC.
-- Emitting `IOC.HOSTNAME` for a value that parses as a registrable domain — use `IOC.DOMAIN`. `IOC.HOSTNAME` is for structured-source host references (cert Subject CN, EVTX machine name, LNK TrackerDataBlock machineID, plist machine ID) where the bare host is the primary artefact, not a URL pivot. The `dedupeHostPivots(findings)` helper (runs at the end of `App._loadFile`) collapses HOSTNAME rows that overlap URL / DOMAIN coverage, but it's a safety net — emit the right type to start with.
-- Emitting IOCs via bare `findings.interestingStrings.push({...})` / `findings.externalRefs.push({...})` instead of `pushIOC(findings, {type, value, severity, bucket?})`. Bare pushes skip auto-sibling emission (URL → DOMAIN / punycode / abuse-suffix), skip wire-shape validation, and diverge in field naming (`url:` vs `value:`). See `PLAN-pushIOC-compliance.md` for the ongoing migration scope and the staged build gate.
-- Routing encoded-content IOCs manually instead of calling `this._mergeEncodedFindingIocs(ef, analysisText)` in `App._loadFile`. The helper owns cross-bucket dedupe, monotonic severity escalation, technique-scoped note stamping, and back-reference wiring for cross-flash UI.
-- Emitting IOCs derived from partially-resolved decoder cleartext without running `hasUnresolvedSentinel(value)` first. AppleScript / cmd / bash obfuscation decoders embed `⟨unresolved:NAME⟩`, `⟨VAR:~start,length⟩`, and `⟨…⟩` placeholders (U+27E8 / U+27E9) for operands the resolver couldn't fill. These are load-bearing in the Deobfuscation viewer but must be filtered before any `pushIOC` / `_patternIocs` / `_dynamicFetchUrls` emission — a URL like `https://⟨unresolved:__iunw9unf⟩/` is not a real pivot. `hasUnresolvedSentinel` (constants.js) is the canonical gate; `_mergeEncodedFindingIocs` and `_extractIOCsFromDecoded` run it as the last-line defence.
-- Treating Timeline auto-extracted columns as persistent; only Regex-tab extracts persist.
-- Mutating App state outside the file-load pipeline in tests; shared-bundle pages reuse state.
-- Bumping a vendor file without rotating its SHA-256 in `VENDORED.md` in the same commit.
+- Run `python3 make.py` before pushing; add `test-unit` / `test-e2e` for
+  renderer or load-path changes.
+- Commit style: `feat|fix|perf|refactor|test|docs|chore|build|ci(area): …`.
+- User-visible changes update `FEATURES.md` + `README.md`; CSP / limits /
+  sandbox changes update `SECURITY.md`.
+- License is MPL-2.0; no GPL / LGPL / proprietary deps.
+- **Docs describe the code as it is today.** No "previously…", commit
+  hashes, phase labels, or references to planning docs.
+- PR descriptions are read by a human: short, plain English, bullets.
 
 ---
 
-## Quick reminders
+## Common mistakes
 
-```text
-mcp__fff__grep "pushIOC"            ← canonical IOC push sites
-mcp__fff__grep "_setRenderResult"   ← the only epoch++ site
-mcp__fff__grep "throwIfAborted"     ← cooperative-cancel call sites
-mcp__fff__grep "_reportNonFatal"    ← non-fatal error reporting
-mcp__fff__find_files "renderer.js"  ← every renderer module
-git log --oneline --grep=<area>     ← scoped history
-```
-
----
-
-## Further reading
-
-- `CONTRIBUTING.md` — Footguns Cheat-Sheet, Renderer Contract, IOC Push Helpers & Checklist, Persistence Keys table, Adding things recipes.
-- `SECURITY.md` — threat model, full CSP, parser-limit table, reproducible-build recipe.
+- Missing `await Promise.all(...)` around `QrDecoder.decodeBlob()` → empty sidebar.
+- `datetime.now()`, `os.walk` order, random IDs, or unsorted sets in the
+  build → non-reproducible output.
+- Reordering `JS_FILES` / `CSS_FILES` / `YARA_FILES` without reading the
+  comments next to them.
+- New dispatch id without `MAX_FILE_BYTES_BY_DISPATCH[id]` → 128 MiB default.
+- Detections not mirrored into `externalRefs` as `IOC.PATTERN` → invisible
+  to risk, Summary, STIX, MISP.
+- `IOC.HOSTNAME` for a registrable domain; use `IOC.DOMAIN`. HOSTNAME is
+  for bare host artefacts (cert CN, EVTX machine name, LNK machine ID).
+- Routing encoded-content IOCs by hand instead of
+  `this._mergeEncodedFindingIocs(ef, analysisText)`.
+- Emitting IOCs from decoder output that still contains `⟨unresolved:…⟩`
+  placeholders; gate with `hasUnresolvedSentinel(value)`.
+- Treating Timeline auto-extracted columns as persistent; only Regex-tab
+  extracts persist.

@@ -58,7 +58,7 @@ Object.assign(EncodedContentDetector.prototype, {
       // winner. The bruteforced cleartext rides on the candidate as
       // `_xorBytes`; this case simply returns it so the regular
       // classification / IOC-extraction / recursion path can run on the
-      // post-XOR cleartext. See PLAN.md → D1 and src/decoders/xor-bruteforce.js.
+      // post-XOR cleartext. See src/decoders/xor-bruteforce.js.
       case 'XOR':
         return candidate._xorBytes || null;
       default: return null;

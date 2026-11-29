@@ -3,8 +3,8 @@
 
 Background
 ----------
-`CONTRIBUTING.md → Footguns Cheat-Sheet` rule #4 and `AGENTS.md → The hard
-invariants` rule #4 require every IOC emission to route through
+`CONTRIBUTING.md → Footguns Cheat-Sheet` rule #4 and `AGENTS.md → Hard
+invariants` rule #3 require every IOC emission to route through
 `pushIOC(findings, opts)` from `src/constants.js`. Bare pushes
 (`findings.interestingStrings.push({...})` /
 `findings.externalRefs.push({...})`) silently skip:

@@ -16,9 +16,8 @@
 //      the buffer to the `plaintext` handler, and surface a single
 //      `IOC.INFO` row explaining why the structured viewer didn't load.
 //      Genuine parser exceptions ALSO route through the same plaintext
-//      fallback (PLAN.md C4) — the failure surface used to be a bare
-//      "Failed to open file" toast, which is the wrong default for a
-//      tool whose job is to survive corrupt input gracefully.
+//      fallback: a tool whose job is to survive corrupt input should
+//      show what it can, not a bare "Failed to open file" toast.
 //
 //   2. **Per-dispatch file-size cap.** `PARSER_LIMITS
 //      .MAX_FILE_BYTES_BY_DISPATCH[id]` (with `_DEFAULT` fallback) is
@@ -154,7 +153,7 @@ const RenderRoute = {
    *  return on the resulting `_superseded` sentinel, leaving the page
    *  blank instead of painting the plaintext view.
    *
-   *  Mechanics (PLAN.md C1 Phase 1):
+   *  Mechanics:
    *    1. The previous `app.findings` is `Object.freeze`-d before being
    *       replaced so any continued `findings.X.push(...)` from the
    *       hung renderer throws under strict mode. The throw is caught
@@ -348,7 +347,7 @@ const RenderRoute = {
         //   • Anything else (RangeError from a bad header, OleCfbParser
         //     bounds exception, JSZip rejection, ...) → graceful
         //     plaintext fallback with the original error attached as a
-        //     visible sidebar warning. PLAN.md C4: a security analyser
+        //     visible sidebar warning. A security analyser
         //     whose job is to *survive* corrupt input must not paint
         //     "Failed to open file" on a truncated PE / EVTX / SQLite.
         //
