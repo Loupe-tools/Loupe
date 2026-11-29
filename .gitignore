@@ -9,12 +9,14 @@ __pycache__/
 Thumbs.db
 desktop.ini
 
-# Editor
+# Editor / stale agent guides
 .vscode/
 .idea/
 *.swp
 *.swo
 *~
+.clinerules
+.cline/
 
 # Build output — produced by scripts/build.py, never committed.
 # CI rebuilds it on every push (deterministically, via SOURCE_DATE_EPOCH)

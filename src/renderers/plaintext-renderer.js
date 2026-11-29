@@ -357,7 +357,7 @@ class PlainTextRenderer {
 
     // Decode text using detected encoding — normalised to \n so downstream
     // consumers (sidebar click-to-focus offsets, YARA scan buffer, IOC
-    // extraction) don't drift on CRLF files. See `.clinerules` gotcha.
+    // extraction) don't drift on CRLF files. See AGENTS.md invariant 6.
     const decodedText = this._normalizeNewlines(this._decodeAs(bytes, detected.encoding));
 
     // Pre-compute whether the rich-rendering toggles (Format + Wrap) are

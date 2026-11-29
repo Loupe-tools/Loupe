@@ -549,7 +549,7 @@ early_drop_js = '\n'.join(read(f) for f in EARLY_JS_FILES)
 #     bare-IOC types, `_rawText` LF-normalisation, worker-spawn allow-list)
 #     from iterating worker-only code that has no business obeying any of
 #     those rules.
-# Worker source itself is still subject to the same `.clinerules` ban on
+# Worker source itself is still subject to the AGENTS.md ban on
 # `eval` / `new Function` / network — review at the file level, not via a
 # build gate.
 #
