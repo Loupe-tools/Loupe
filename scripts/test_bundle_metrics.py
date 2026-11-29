@@ -77,7 +77,9 @@ class TestBundleMetricsSections(unittest.TestCase):
         # (env may not match the file that is present).
         import re as _re
         html = DEFAULT_BUNDLE.read_text(encoding='utf-8')
-        n_blocks = len(_re.findall(r'<script>(.*?)</script>', html, _re.DOTALL))
+        n_blocks = len(_re.findall(
+            r'<script(?:\s+type="text/plain"\s+id="loupe-lazy-[a-z0-9-]+")?>(.*?)</script>',
+            html, _re.DOTALL))
         if n_blocks == 14:
             app_c = 1
         elif n_blocks == 17:

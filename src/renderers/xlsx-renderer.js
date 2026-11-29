@@ -11,6 +11,7 @@
 // ════════════════════════════════════════════════════════════════════════════
 class XlsxRenderer {
   render(buffer, fileName) {
+    if (typeof LoupeLazy !== 'undefined') LoupeLazy.ensure('xlsx');
     const wrap = document.createElement('div');
     wrap.className = 'xlsx-view';
     let wb;
@@ -228,6 +229,7 @@ class XlsxRenderer {
 
   // ── Security analysis ──────────────────────────────────────────────────
   async analyzeForSecurity(buffer, fileName) {
+    if (typeof LoupeLazy !== 'undefined') LoupeLazy.ensure('xlsx');
     const ext = (fileName || '').split('.').pop().toLowerCase();
     const f = { risk: 'low', hasMacros: false, macroSize: 0, autoExec: [], modules: [], externalRefs: [], metadata: {} };
     try {

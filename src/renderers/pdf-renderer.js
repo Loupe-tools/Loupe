@@ -41,6 +41,7 @@ class PdfRenderer {
    * a partial render is the expected outcome of a deliberate cancellation.
    */
   async render(buffer, fileName, findings) {
+    if (typeof LoupeLazy !== 'undefined') LoupeLazy.ensure('pdf');
     if (typeof pdfjsLib === 'undefined') throw new Error('PDF.js library not loaded — cannot render PDF');
     const data = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer).slice();
     const pdf = await pdfjsLib.getDocument({ data, disableAutoFetch: true, disableStream: true }).promise;
@@ -358,6 +359,7 @@ class PdfRenderer {
 
     // ── pdf.js metadata + annotations + JS actions + attachment bytes ─────
     try {
+      if (typeof LoupeLazy !== 'undefined') LoupeLazy.ensure('pdf');
       if (typeof pdfjsLib === 'undefined') {
         // pdf.js absent — still surface raw-scan results
         this._attachJavaScripts(f, rawScripts);

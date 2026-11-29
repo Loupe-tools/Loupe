@@ -10,7 +10,12 @@ REPO = Path(__file__).resolve().parent.parent.parent
 DEFAULT_BUNDLE = REPO / 'docs' / 'index.html'
 DEFAULT_OUT = REPO / 'dist' / 'bundle-metrics.json'
 
-_SCRIPT_RE = re.compile(r'<script>(.*?)</script>', re.DOTALL)
+# Eager `<script>` plus lazy vendor slots (`type="text/plain"`).
+# Both are inline script bodies; lazy ones are not compiled at startup.
+_SCRIPT_RE = re.compile(
+    r'<script(?:\s+type="text/plain"\s+id="loupe-lazy-[a-z0-9-]+")?>(.*?)</script>',
+    re.DOTALL,
+)
 
 
 def _script_sections(html: str, *, theme_present=True, early_present=True,

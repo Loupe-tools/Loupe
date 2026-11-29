@@ -108,6 +108,11 @@ _DETECTOR_FILES = [
 APP_JS_FILES = [
     'src/constants.js',
 
+    # lazy-vendors.js — `LoupeLazy.ensure(group)` compiles SheetJS /
+    # pdf.js / highlight.js from `<script type="text/plain">` slots
+    # on first use. Must load before any renderer that calls it.
+    'src/lazy-vendors.js',
+
     # renderer-helpers.js — shared pushExternalRef / mirrorDetectionsToExternalRefs /
     # calibrateRiskFromEvidence primitives for format handlers. Must load
     # immediately after constants.js (depends on pushIOC / escalateRisk / IOC.*).
