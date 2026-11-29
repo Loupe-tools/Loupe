@@ -4384,8 +4384,7 @@ body.dark mark.evtx-ioc-highlight-flash {
 }
 
 .dz-mark .logo-mark {
-  border-radius: 16px;
-  box-shadow: 0 12px 28px -10px rgba(76, 110, 245, .65);
+  filter: drop-shadow(0 10px 18px rgb(var(--accent-rgb) / .35));
 }
 
 .dz-text {
