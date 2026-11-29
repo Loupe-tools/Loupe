@@ -108,6 +108,8 @@ APP_JS_FILES = [
     'src/constants.js',
     # icons.js — loupeIcon() over LOUPE_ICONS (stamped by build.py).
     'src/icons.js',
+    # ui-backdrop.js — landing-page node network; starts itself when idle.
+    'src/ui-backdrop.js',
 
     # lazy-vendors.js — `LoupeLazy.ensure(group)` compiles SheetJS /
     # pdf.js / highlight.js from `<script type="text/plain">` slots
