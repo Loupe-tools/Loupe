@@ -338,9 +338,10 @@ and the existing `dist/test-deps/` Playwright rig; cost when
 * **Chromium fails to launch on Linux** — set
   `PWBROWSER_DEPS=1 python make.py test-e2e` once to install the
   Chromium runtime deps via apt (needs sudo). CI's `e2e` job runs on
-  GitHub-hosted `ubuntu-latest` which already ships these libs, so
-  `PWBROWSER_DEPS` is not set there; this is only relevant for fresh
-  workstations.
+  GitHub-hosted `ubuntu-24.04` (not `ubuntu-latest` / 26.04 — Playwright
+  1.56 has no Chromium build for that image) which already ships these
+  libs, so `PWBROWSER_DEPS` is not set there; this is only relevant for
+  fresh workstations.
 * **Test-API leaks into release bundle** —
   `_check_no_test_api_in_release` in `scripts/build.py` will fail with
   a clear message. The only path that should be triggering this is a

@@ -319,7 +319,13 @@ jobs:
 
   e2e:
     name: e2e tests (Playwright)
-    runs-on: ubuntu-latest
+    # ubuntu-latest is 26.04. Playwright 1.56 (PLAYWRIGHT_VERSION in
+    # scripts/run_tests_e2e.py) has no Chromium build for that image
+    # and fails at `playwright install` with "does not support chromium
+    # on ubuntu26.04-x64". 24.04 is still a hosted image and matches
+    # the build 1.56 ships. Drop this pin when Playwright is bumped to
+    # >= 1.61, which added ubuntu26.04 host builds.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -385,9 +391,11 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-pw-browsers-${{ steps.pw.outputs.version }}
+          # Include the image label. runner.os is just "Linux", so a
+          # 26.04 cache would otherwise be restored onto this 24.04 job.
+          key: ubuntu-24.04-pw-browsers-${{ steps.pw.outputs.version }}
 
-      # GitHub-hosted `ubuntu-latest` already ships the system libraries
+      # GitHub-hosted ubuntu-24.04 already ships the system libraries
       # Chromium needs (libnss3, libatk1.0-0, etc.); we no longer pass
       # `PWBROWSER_DEPS=1` / `--with-deps` since that triggers a slow
       # apt-get path that's redundant on the runner image.
