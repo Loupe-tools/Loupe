@@ -18,42 +18,27 @@ name: Release
 #     YYYYMMDD.HHMM UTC), so the release tag (vLOUPE_VERSION) is a direct
 #     function of the commit timestamp too.
 #
-#   * The trigger is `workflow_run` gated on a successful CI run on `main`.
-#     This keeps Pages and Releases in lockstep: CI is the single entry
-#     point, it decides whether a commit is shippable (build + lint +
-#     static checks + vendor hash verification), and only then does this
-#     workflow fire. CI is filtered to skip `**/*.md` + `LICENSE` only;
-#     Release inherits that filter via `workflow_run`, so doc-only
-#     commits cleanly skip both Pages and Release in lockstep — no
-#     more LOUPE_VERSION bumps from a typo fix in README. Same-minute
-#     pushes still collapse to one Release thanks to the "tag already
-#     exists → skip" guard below.
+#   * Manual trigger only (Actions tab → Release → Run workflow, or
+#     `gh workflow run release.yml`). Merges to main do nothing on their
+#     own, so several can land before one release. The run re-checks
+#     main with the full CI suite (ci.yml via workflow_call), then
+#     builds, signs, and releases, then deploys the same bytes to Pages.
 #
-#   * Because workflow_run-triggered jobs default to checking out the
-#     default branch's tip (which may have moved past the commit CI
-#     green-lit), every `actions/checkout` here pins
-#     `ref: ${{ github.event.workflow_run.head_sha || github.sha }}`
-#     and `target_commitish` on the Release step uses the same SHA. The
-#     released tag therefore points at exactly the commit CI validated,
-#     not at whatever `main` happens to be when this job lands on a
-#     runner.
-#
-#   * Release trusts CI's gate: verify-vendored, static-checks (CSP,
-#     inline-handler audit) and lint all ran successfully before this
-#     workflow was triggered (see the `if:` on the job). We deliberately
-#     do NOT re-run those checks here — duplicating them would just
-#     add runtime without changing the invariant.
+#   * Same-minute runs collapse to one release: the tag is derived from
+#     the commit timestamp and an existing tag skips the release steps.
+#     Pages still deploys, so a re-run republishes the site.
 #
 # All third-party actions are pinned by full 40-char commit SHA (with
 # the human-readable version in the trailing comment) per OpenSSF
 # Scorecard's Pinned-Dependencies check. Dependabot bumps these
 # weekly — see .github/dependabot.yml.
 on:
-  workflow_run:
-    workflows: ["CI"]
-    types: [completed]
-    branches: [main]
   workflow_dispatch:
+
+# One release at a time; a second dispatch waits instead of racing.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 # Top-level permissions are read-only; the `release` job below
 # re-grants itself the minimum writes it actually needs. This
@@ -63,18 +48,14 @@ permissions:
   contents: read
 
 jobs:
+  # Full CI suite against the commit being released.
+  ci:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
+
   release:
+    needs: ci
     runs-on: ubuntu-latest
-    # Gate: only fire for a successful CI run on main, or a manual
-    # workflow_dispatch. `workflow_run` fires on *every* CI conclusion
-    # (success, failure, cancelled, skipped) so the explicit conclusion
-    # check is mandatory. `head_branch` pins us to main even though the
-    # top-level `branches:` filter already does — defence in depth.
-    if: >
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.event == 'push' &&
-       github.event.workflow_run.head_branch == 'main')
     # Job-level permissions:
     #   contents: write  — required to create the git tag + GitHub
     #                      Release for the signed bundle.
@@ -91,17 +72,11 @@ jobs:
       # "Resource not accessible by integration".
       attestations: write
     steps:
-      # Pin the checkout to the exact commit CI green-lit. Without
-      # `ref:`, workflow_run-triggered jobs default to the default
-      # branch's current tip, which may have moved past head_sha by
-      # the time this runner starts — that would tag / release a
-      # different commit than the one that actually passed CI.
-      # workflow_dispatch falls through to github.sha (the ref the
-      # user dispatched).
+      # Pin to the commit the `ci` job tested, even if main moved since.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ github.sha }}
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -117,7 +92,7 @@ jobs:
       # gets byte-identical output — see SECURITY.md § Reproducible Build.
       # ──────────────────────────────────────────────────────────────
       # `git log -1 --format=%ct HEAD` here reads the commit the
-      # checkout step just pinned us to (head_sha), so this is the
+      # checkout step just pinned us to, so this is the
       # same integer the auditor's local rebuild will produce.
       - name: Compute SOURCE_DATE_EPOCH from HEAD
         id: epoch
@@ -296,14 +271,8 @@ jobs:
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           tag_name: ${{ steps.version.outputs.version }}
-          # Point the tag at exactly the commit CI validated. On
-          # workflow_run this is the triggering CI run's head_sha; on
-          # workflow_dispatch we fall back to github.sha (the dispatched
-          # ref), which matches the checkout above. Note: the release
-          # notes link to SECURITY.md#verify-your-download at this tag;
-          # the tag is created by this step so the link resolves the
-          # moment the release is published.
-          target_commitish: ${{ github.event.workflow_run.head_sha || github.sha }}
+          # The tag points at the commit the `ci` job tested.
+          target_commitish: ${{ github.sha }}
           body_path: release-notes.md
           append_body: true
           generate_release_notes: true
@@ -314,3 +283,26 @@ jobs:
             loupe.cdx.json
             loupe.cdx.json.sigstore
             loupe.intoto.jsonl
+
+      # Hand the same bytes to the Pages deploy below.
+      - name: Upload Pages artefact
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: docs/
+
+  # Publish the release build to GitHub Pages. Requires Settings → Pages
+  # → Source: GitHub Actions.
+  deploy-pages:
+    name: Deploy to GitHub Pages
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

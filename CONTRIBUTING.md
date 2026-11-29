@@ -101,14 +101,12 @@ the default test pipeline.
 
 ### Continuous Integration
 
-`.github/workflows/ci.yml` runs on every push and PR **except** when
-the diff is `**/*.md` or `LICENSE` only — those changes can't affect
-the bundle, the lint result, or the vendored hashes, so the full
-pipeline is skipped. Anything else (`src/`, `vendor/`, `scripts/`,
-`tests/`, `.github/`, eslint config, `make.py`, …) still triggers the
-full run. `release.yml` is downstream of CI via `workflow_run` and so
-inherits the same gate — doc-only commits also skip Pages and Release.
-Use `workflow_dispatch` on the Actions tab to force a rebuild.
+`.github/workflows/ci.yml` runs on every PR to `main`, **except** when
+the diff is `**/*.md` or `LICENSE` only (those cannot change the bundle,
+lint result, or vendored hashes). It does not run on pushes to `main`.
+PRs must pass before merge but need not be rebased onto the latest
+`main`; a release re-runs the full suite on `main` before it ships. Use `workflow_dispatch` on the Actions
+tab to run it by hand.
 
 | Job | Guarantees |
 |---|---|
@@ -119,16 +117,20 @@ Use `workflow_dispatch` on the Actions tab to force a rebuild.
 | `lint` | ESLint 9 over `src/**/*.js` (real foot-guns — `no-eval`, `no-new-func`, `no-const-assign`, …, not style). |
 | `unit` | Node `node:test` over `tests/unit/` in a `vm.Context`. |
 | `e2e` | Playwright over fixtures + UI; builds `docs/index.test.html` inline. |
-| `deploy-pages` | On `main` only: publishes `docs/index.html` to GitHub Pages. |
 
 `codeql.yml` (push-to-main + weekly) runs the `security-extended`
 query pack; `scorecard.yml` publishes weekly OpenSSF Scorecard results
 to the Security tab + the README badge endpoint.
 
-`release.yml` is chained off CI via `workflow_run`, fires only after a
-green `push`-triggered run on `main`, and checks out the exact
-`head_sha` CI validated — i.e. **a commit gets a GitHub Release ⇔ its
-CI run went green on `main` and was deployed to Pages**.
+`release.yml` is **manual** (`gh workflow run release.yml`, or Actions →
+Release → Run workflow), so several merges can land before one release.
+A run on `main`:
+
+1. calls `ci.yml` (full suite) against the current `main` commit;
+2. rebuilds `docs/index.html` deterministically, signs it with Sigstore,
+   attaches the SBOM and SLSA provenance, and creates the GitHub Release
+   (skipped if that commit's tag already exists);
+3. deploys the same bytes to GitHub Pages.
 
 GitHub Actions are pinned by full 40-char commit SHA with the version
 in a trailing comment; Dependabot rotates them weekly. Loupe has zero
