@@ -789,6 +789,9 @@ extendApp({
     // it" instruction set by deobfuscation drill-down buttons. When present
     // it also force-expands its owning section, overriding any stored
     // collapse — the user explicitly returned to focus there.
+    this._casePeerMap = (typeof LoupeCase !== 'undefined' && this.case)
+      ? LoupeCase.peerMap(this.case, this.case.activeId)
+      : null;
     this._sectionOpenOverrides = this._pendingSectionOpenState || null;
     const returnFocus = this._pendingReturnFocus || null;
     this._pendingSectionOpenState = null;
@@ -2873,6 +2876,45 @@ extendApp({
       const badge = document.createElement('span');
       badge.className = `badge badge-${ref.severity}`; badge.textContent = ref.severity;
       td3.appendChild(badge);
+      if (isIocSection && ref.url && this._casePeerMap && typeof LoupeCase !== 'undefined') {
+        const peers = this._casePeerMap.get(LoupeCase.normIoc(ref.url));
+        if (peers && peers.length) {
+          const wrap = document.createElement('div');
+          wrap.className = 'ioc-case-peers';
+          const shown = peers.slice(0, 3);
+          for (let pi = 0; pi < shown.length; pi++) {
+            const peer = shown[pi];
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'ioc-case-peer';
+            btn.textContent = 'Also in ' + peer.name;
+            btn.title = 'Open ' + peer.name + ' and show this indicator';
+            btn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              this._pendingCasePivot = { sourceId: peer.id, value: ref.url };
+              if (typeof this._switchCaseSource === 'function') this._switchCaseSource(peer.id);
+            });
+            wrap.appendChild(btn);
+          }
+          if (peers.length > shown.length) {
+            const more = document.createElement('span');
+            more.className = 'ioc-case-peer-more';
+            more.textContent = '+' + (peers.length - shown.length);
+            wrap.appendChild(more);
+          }
+          td2.appendChild(wrap);
+        }
+      }
+      if (isIocSection && this._pendingCasePivot && ref.url
+          && typeof LoupeCase !== 'undefined'
+          && this.case && this.case.activeId === this._pendingCasePivot.sourceId
+          && LoupeCase.normIoc(ref.url) === LoupeCase.normIoc(this._pendingCasePivot.value)) {
+        tr.classList.add('ioc-case-hit');
+        this._pendingCasePivot = null;
+        const hitRow = tr;
+        queueMicrotask(() => hitRow.scrollIntoView({ block: 'nearest' }));
+      }
+
       tr.appendChild(td1); tr.appendChild(td2); tr.appendChild(td3);
 
       // Click-to-navigate: apply filter in EVTX view or scroll to match in content

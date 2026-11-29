@@ -240,7 +240,8 @@ replaces that list. **Add to investigation…** appends a file (cap 8)
 and the toolbar chips switch the stashed view. Close clears the list.
 Drill-down stays on the active file's nav stack. Timeline files in the
 investigation reload when you switch back to them; other files restore
-the detached page.
+the detached page. Indicators shared with another open file render an
+**Also in** link that switches to that file and scrolls to the row.
 
 ### Render-epoch contract
 

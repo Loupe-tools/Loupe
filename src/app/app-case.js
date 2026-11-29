@@ -47,6 +47,7 @@ extendApp({
     if (!src) return;
     if (this._timelineCurrent) {
       src.kind = 'timeline';
+      src.findings = null;
       src.view = { kind: 'timeline' };
       try { this._timelineCurrent.destroy(); }
       catch (err) {
@@ -61,6 +62,7 @@ extendApp({
       return;
     }
     if (typeof this._captureNavFrame !== 'function') return;
+    src.findings = this.findings || null;
     const frame = this._captureNavFrame(src.name);
     src.kind = 'file';
     src.view = {
