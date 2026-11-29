@@ -170,7 +170,14 @@ Object.assign(TimelineView.prototype, {
     // of the detections pane on column-set change) don't re-walk
     // the column array.
     const store = this._dataset ? this._dataset.store : this.store;
-    const eventIdCol = store ? store.colIndex(EVTX_COLUMNS.EVENT_ID) : -1;
+    // Composite grids pivot on canonical `EventID` (the native
+    // `Event ID` column may be namespaced or off-screen). Single-file
+    // EVTX keeps the native name.
+    let eventIdCol = -1;
+    if (store && typeof store.colIndex === 'function') {
+      if (this._sources) eventIdCol = store.colIndex('EventID');
+      if (eventIdCol < 0) eventIdCol = store.colIndex(EVTX_COLUMNS.EVENT_ID);
+    }
     const channelCol = store ? store.colIndex(EVTX_COLUMNS.CHANNEL) : -1;
 
     // Pre-decorate every detection row with the registry lookup +

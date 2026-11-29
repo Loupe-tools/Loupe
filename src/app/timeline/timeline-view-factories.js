@@ -831,17 +831,12 @@ Object.assign(TimelineView, {
       ipColumns: [],
     };
 
-    // The TimelineView constructor does NOT yet know how to walk a
-    // composite `_evtxEvents` parallel array (single-file slot is per
-    // row; composite rows from non-EVTX sources have no corresponding
-    // event). Leave the slot null; per-source detections walk
-    // `_evtxFindingsBySource` directly. The
-    // `_rebuildDetectionBitmap` path in `timeline-view-filter.js`
-    // checks `this._evtxFindings` first, which stays null here — so
-    // detection highlighting in the grid defaults to OFF in composite
-    // mode for now, and the per-source Detections panel carries the
-    // load. A follow-up can build a composite detection bitmap via
-    // `_evtxFindingsBySource` if needed.
+    // No composite `_evtxEvents` parallel array: single-file slot is
+    // per row, and non-EVTX composite rows have no corresponding
+    // event. Per-source detections walk `_evtxFindingsBySource`.
+    // `_rebuildDetectionBitmap` builds the `is:detection` bitmap from
+    // that map (canonical `EventID`, source-scoped), and the grid
+    // annotates EventID pills only on rows whose source is EVTX.
     void anyEvtxEvents;
 
     // Pre-parse `_timeMs` from the concat'd array rather than the

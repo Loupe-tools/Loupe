@@ -1242,7 +1242,7 @@ class TimelineQueryEditor {
         <div><code>"foo bar"</code> — phrase</div>
         <div><code>[Event ID]:4624</code> — name with spaces</div>
         <div><code>is:sus</code> — rows matching a 🚩 suspicious mark</div>
-        <div><code>is:detection</code> — rows matching a detection (EVTX)</div>
+        <div><code>is:detection</code> — rows matching a detection (EVTX, including merged timelines)</div>
         <div style="margin-top:4px;opacity:.7">Ctrl/⌘-Space to show suggestions · Esc to dismiss · Tab / Enter to accept · Ctrl/⌘-↓ to open history</div>
         <div style="margin-top:2px;opacity:.7">Ctrl/⌘-Z to undo · Ctrl/⌘-Shift-Z (or Ctrl-Y) to redo · Ctrl/⌘-Backspace to delete the clause left of the caret</div>
       </div>
