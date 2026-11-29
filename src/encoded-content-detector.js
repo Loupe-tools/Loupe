@@ -69,6 +69,23 @@ const _EXEC_INTENT_RE = /\b(eval|exec|invoke|iex|powershell|pwsh|cmd\.exe|wscrip
 // payloads, scripts, archives, encrypted/packed blobs in XOR contexts).
 const _RETAIN_CLASSIFICATIONS = /pe executable|elf|mach-o|hta|powershell|vbscript|shell script|jscript|wsf|ole|pdf|rtf|java class|zip archive|rar archive|7-zip|gzip|zlib|deobfuscated command|encrypted\/packed/i;
 
+// True when `text` is itself another encoding blob (base64 / hex /
+// base32), not prose. Recursive scans of those blobs must drop the
+// 64-char default floor — each onion layer shrinks by ~25%, so a
+// 108-char outer blob becomes a 60-char inner blob that the default
+// finder silently skips, and the whole chain is then pruned because
+// the outer cleartext is "just more base64" with no IOC of its own.
+function _nextLayerAggressive(text, already) {
+  if (already) return true;
+  if (!text || text.length < 16) return false;
+  const compact = String(text).replace(/\s+/g, '');
+  if (compact.length < 16 || compact.length / Math.max(1, String(text).trim().length) < 0.85) return false;
+  if (/^[A-Za-z0-9+/=_-]+$/.test(compact)) return true;
+  if (/^[A-Z2-7=]+$/.test(compact)) return true;
+  if (/^[0-9a-fA-F]+$/.test(compact) && (compact.length % 2) === 0) return true;
+  return false;
+}
+
 class EncodedContentDetector {
 
   constructor(opts = {}) {
@@ -259,6 +276,12 @@ class EncodedContentDetector {
     { prefix: 'UmFy', desc: 'RAR archive' },
     { prefix: 'N3q8', desc: '7-Zip archive' },
     { prefix: 'f0VM', desc: 'ELF binary' },
+    // `http://` / `https://` both base64-encode to a string starting
+    // with `aHR0c`. Short URL blobs (under the 64-char default floor)
+    // are a common onion inner layer and a common one-liner payload;
+    // the prefix is specific enough that the rescue pass can auto-decode
+    // them without opening the floodgates on random identifiers.
+    { prefix: 'aHR0c', desc: 'Base64-encoded http(s) URL' },
   ];
 
   // ════════════════════════════════════════════════════════════════════════
@@ -834,7 +857,7 @@ class EncodedContentDetector {
               const innerDet = new EncodedContentDetector({
                 maxRecursionDepth: this.maxRecursionDepth,
                 maxCandidatesPerType: this.maxCandidatesPerType,
-                aggressive: this._aggressive,
+                aggressive: _nextLayerAggressive(decompText, this._aggressive),
                 bruteforce: this._bruteforce,
                 _finderBudget: this._finderBudget,
               });
@@ -1007,7 +1030,7 @@ class EncodedContentDetector {
                 const innerDet = new EncodedContentDetector({
                   maxRecursionDepth: this.maxRecursionDepth,
                   maxCandidatesPerType: this.maxCandidatesPerType,
-                  aggressive: this._aggressive,
+                  aggressive: _nextLayerAggressive(xorText, this._aggressive),
                   bruteforce: this._bruteforce,
                   _finderBudget: this._finderBudget,
                 });
@@ -1059,7 +1082,9 @@ class EncodedContentDetector {
         const innerDetector = new EncodedContentDetector({
           maxRecursionDepth: this.maxRecursionDepth,
           maxCandidatesPerType: this.maxCandidatesPerType,
-          aggressive: this._aggressive,
+          // Encoding-shaped cleartext (another base64/hex blob) drops
+          // the 64-char floor so a shrinking onion still unwraps.
+          aggressive: _nextLayerAggressive(decodedText, this._aggressive),
           bruteforce: this._bruteforce,
           // Share the parent's cumulative finder budget so total
           // secondary-finder wall-clock across the recursion tree is

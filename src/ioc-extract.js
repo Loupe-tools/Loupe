@@ -182,7 +182,7 @@ function extractInterestingStringsCore(text, opts) {
   const totalSeenByType = new Map();
 
   const add = (type, val, sev, note, sourceInfo) => {
-    val = (val || '').trim().replace(/[.,;:!?)\]>]+$/, '');
+    val = (val || '').trim().replace(/[.,;:!?)\]>\\]+$/, '');
     if (!val || val.length < 4 || val.length > 400 || seen.has(val)) return false;
     // ── Unresolved-sentinel rejection ─────────────────────────────────
     // Partially-resolved decoder output (AppleScript / cmd / bash
@@ -304,7 +304,7 @@ function extractInterestingStringsCore(text, opts) {
   // `nestedFrom` is the outer URL string (used as `highlightText` for the
   // inner row so click-to-focus lands on the visible source).
   const processUrl = (rawUrl, baseSeverity, matchOffset, matchLength, depth, nestedFrom) => {
-    const url = stripDerTail((rawUrl || '').trim().replace(/[.,;:!?)\]>]+$/, ''));
+    const url = stripDerTail((rawUrl || '').trim().replace(/[.,;:!?)\]>\\]+$/, ''));
     if (!url || url.length < 6) return;
     depth = depth | 0;
     const isNested = depth > 0;
@@ -693,7 +693,7 @@ function extractInterestingStringsCore(text, opts) {
   for (const src of vbaModuleSources) {
     /* safeRegex: builtin */
     for (const m of _matchAll((src || ''), /https?:\/\/[^\s"'\u27E8\u27E9]{6,}/g)) {
-      const v = m[0].replace(/[.,;:!?)\]>]+$/, '');
+      const v = m[0].replace(/[.,;:!?)\]>\\]+$/, '');
       if (!seen.has(v)) {
         const unwrapped = _unwrapSafeLink(v);
         if (unwrapped) {

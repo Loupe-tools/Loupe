@@ -22,7 +22,7 @@ Object.assign(EncodedContentDetector.prototype, {
     const iocs = [];
     const seen = new Set();
     const add = (type, val, sev, note) => {
-      val = (val || '').trim().replace(/[.,;:!?)\]>]+$/, '');
+      val = (val || '').trim().replace(/[.,;:!?)\]>\\]+$/, '');
       if (!val || val.length < 4 || val.length > 400 || seen.has(val)) return;
       // ── Unresolved-sentinel rejection ─────────────────────────────────
       // Partially-resolved decoder output embeds `⟨unresolved:NAME⟩` /
@@ -53,8 +53,10 @@ Object.assign(EncodedContentDetector.prototype, {
     //   • `\u27E8` / `\u27E9` are excluded so unresolved-ref sentinels
     //     terminate the match rather than being captured into the URL
     //     (belt-and-braces — `add()` also rejects sentinel-bearing values).
+    // Trailing `\` is stripped in the trim below: JS/PS emitters write
+    // `\"http://…\"` and the escape must not stick to the URL.
     for (const m of text.matchAll(/https?:\/\/[^\s"'<>()\[\]{}\u0000-\u001F\u27E8\u27E9]{6,}/g)) {
-      const url = (m[0] || '').trim().replace(/[.,;:!?)\]>]+$/, '');
+      const url = (m[0] || '').trim().replace(/[.,;:!?)\]>\\]+$/, '');
       // Extract hostname portion for sanity check.
       const hostMatch = url.match(/^https?:\/\/([^\/\s?#]+)/i);
       if (!hostMatch) continue;
