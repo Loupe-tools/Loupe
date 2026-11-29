@@ -75,6 +75,14 @@ describe('LoupeWorkspace', () => {
     assert.equal(entries.filter(e => e.view).length, W.MAX_LIVE_VIEWS + 1);
   });
 
+  test('a drilled timeline snapshot counts against the cap', () => {
+    const { ws, entries } = filled(W.MAX_LIVE_VIEWS + 1);
+    W.stash(ws, entries[0], { kind: 'timeline', files: [], navStack: [{}] });
+    for (const e of entries.slice(1)) W.stash(ws, e, { kind: 'analyser' });
+    assert.equal(entries[0].view, null);
+    assert.equal(entries.filter(e => e.view).length, W.MAX_LIVE_VIEWS);
+  });
+
   test('findByFile matches name, size, and mtime', () => {
     const ws = W.create();
     const file = { name: 'a.txt', size: 12, lastModified: 9 };

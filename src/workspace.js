@@ -71,14 +71,16 @@ const LoupeWorkspace = {
     ws.activeId = null;
   },
 
-  // Store a hidden entry's snapshot, then drop the oldest analyser
-  // snapshots beyond MAX_LIVE_VIEWS. Timeline snapshots are only a file
-  // list, so they do not count.
+  // Store a hidden entry's snapshot, then drop the oldest heavy
+  // snapshots beyond MAX_LIVE_VIEWS. A plain Timeline snapshot is only a
+  // file list and does not count; one opened by drill-down also holds
+  // its parents' nav frames, so it does.
   stash(ws, entry, view) {
     entry.view = view;
     entry.stashedAt = ws._stashSeq++;
+    const heavy = v => v.kind === 'analyser' || (v.navStack && v.navStack.length > 0);
     const live = ws.entries
-      .filter(e => e.view && e.view.kind === 'analyser')
+      .filter(e => e.view && heavy(e.view))
       .sort((a, b) => b.stashedAt - a.stashedAt);
     for (let i = this.MAX_LIVE_VIEWS; i < live.length; i++) live[i].view = null;
   },
