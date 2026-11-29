@@ -130,6 +130,9 @@ test.describe('workspace', () => {
 
     await pick(page, 'example.vbs');
     expect((await state(page)).shown).toBe('example.vbs');
+    // The restored view replaces the landing page; they never show together.
+    await expect(page.locator('#drop-zone')).toBeHidden();
+    await expect(page.locator('#page-container > *')).toHaveCount(1);
 
     await openMenu(page);
     await page.locator('.ws-tile', { hasText: 'example.vbs' }).locator('.ws-tile-remove').click();
@@ -154,31 +157,42 @@ test.describe('workspace', () => {
     expect(await page.evaluate(() => (window as any).app.findings.interestingStrings.length)).toBeGreaterThan(0);
   });
 
-  test('a multi-file drop is one picker entry; files opened from it get their own entries', async ({ page }) => {
+  test('a multi-file drop is a list, not an entry; files opened from it join the workspace', async ({ page }) => {
+    const shownName = () => page.evaluate(() => (window as any).app._fileMeta && (window as any).app._fileMeta.name);
     await drop(page, VBS, JS, CMD);
-    // The picker is built asynchronously after the drop event.
-    await page.waitForFunction(() => (window as any).app.workspace.entries.length === 1);
+    await page.waitForFunction(() => {
+      const m = (window as any).app._fileMeta;
+      return m && m.name === 'Dropped files (3)';
+    });
     await settle(page);
-    let s = await state(page);
-    expect(s.entries.map(e => e.name)).toEqual(['Dropped files (3)']);
+    expect((await state(page)).entries).toHaveLength(0);
 
     // Open a file the way an analyst does: double-click its row.
     await page.locator('#page-container .arch-tree-file', { hasText: 'example.js' }).dblclick();
     await settle(page);
-    s = await state(page);
-    expect(s.entries.map(e => e.name)).toEqual(['Dropped files (3)', 'example.js']);
+    let s = await state(page);
+    expect(s.entries.map(e => e.name)).toEqual(['example.js']);
     expect(s.shown).toBe('example.js');
-    expect(await page.evaluate(() => (window as any).app._navStack.length)).toBe(0);
+    await expect(page.locator('#breadcrumbs')).toContainText('Dropped files (3)');
 
-    // Back to the list: it is restored, and opening the same file again
-    // switches to the existing entry instead of adding another.
-    await pick(page, 'Dropped files (3)');
-    expect((await state(page)).shown).toBe('Dropped files (3)');
+    // Back to the list through the breadcrumb: no workspace entry is shown.
+    await page.locator('#breadcrumbs .crumb', { hasText: 'Dropped files (3)' }).click();
+    await settle(page);
+    expect(await shownName()).toBe('Dropped files (3)');
+    expect((await state(page)).closed).toBe(true);
+
+    // Opening the same file again shows its entry instead of adding another.
     await page.locator('#page-container .arch-tree-file', { hasText: 'example.js' }).dblclick();
     await settle(page);
     s = await state(page);
-    expect(s.entries).toHaveLength(2);
-    expect(s.active).toBe('example.js');
+    expect(s.entries).toHaveLength(1);
+    expect(s.shown).toBe('example.js');
+
+    // Dropping the same files again does not add anything either.
+    await drop(page, VBS, JS, CMD);
+    await page.waitForFunction(() => (window as any).app._fileMeta?.name === 'Dropped files (3)');
+    await settle(page);
+    expect((await state(page)).entries.map(e => e.name)).toEqual(['example.js']);
   });
 
   test('a drilled-in view keeps its parent frames when another drop takes over', async ({ page }) => {

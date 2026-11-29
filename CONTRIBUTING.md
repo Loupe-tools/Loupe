@@ -266,10 +266,14 @@ owns `_workspaceBeforeLoad`, which `_loadFile` calls first:
   is dropped with a toast). A merge-eligible log opened while a
   Timeline is shown merges into it and adds no entry.
 
-A loose multi-file drop becomes one "Dropped files (N)" entry
-(`FolderFile` with `_loupeLooseDrop`). While that list is shown at the
-top level, `openInnerFile` loads the chosen file as its own entry
-instead of drilling down. Real folders and archives still drill down.
+A loose multi-file drop shows a "Dropped files (N)" list (`FolderFile`
+with `_loupeLooseDrop`, mirrored as `_fileMeta.looseDrop`). The list is
+never a workspace entry. While it is shown at the top level,
+`openInnerFile` pushes it as a nav frame and loads the chosen file with
+`{ fromPicker: true }`, which adds an entry with `rootDepth: 1` (its own
+file sits one level below the list). A file already in the workspace is
+switched to instead. Jumping back to the list leaves no entry shown.
+Real folders and archives still drill down.
 
 Top-level ingress must not call `_resetNavStack()` before `_loadFile`;
 `_workspaceBeforeLoad` resets it after stashing the shown view, so a

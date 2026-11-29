@@ -42,6 +42,8 @@ const LoupeWorkspace = {
       name: meta.name || 'Untitled',
       kind: meta.kind || 'file',
       file: meta.file || null,
+      // Nav depth of the entry's own file (1 when opened from a list).
+      rootDepth: meta.rootDepth || 0,
       view: null,
       stashedAt: 0,
     };
