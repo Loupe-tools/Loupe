@@ -240,6 +240,10 @@ const RenderRoute = {
    * @returns {Promise<RenderResult>}
    */
   async run(file, buffer, app, rctx = null, epoch = null) {
+    // highlight.js is a startup-only cost for files that never show
+    // source. Compile it on the first non-Timeline render; later calls
+    // are a flag check. Timeline bypasses RenderRoute entirely.
+    if (typeof LoupeLazy !== 'undefined') LoupeLazy.ensure('hljs');
     rctx = rctx || RendererRegistry.makeContext(file, buffer);
     const decision = RendererRegistry.detect(rctx);
     let dispatchId = decision.id;

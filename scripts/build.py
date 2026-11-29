@@ -1192,38 +1192,33 @@ HTML = f"""<!DOCTYPE html>
 {app_blocks_html}
 
 
-  <!-- ── Group C: heavy renderer-only vendors (Tier 3 reorder) ────────────
-        These compiled AHEAD of the App before Tier 3, blocking
-        `App._setupDrop()` from binding listeners until the slowest
-        vendor (SheetJS, ~30 ms) finished parsing. Now they trail the
-        App `<script>` so the App owns drag/drop end-to-end before any
-        of them touch the parser. The early-drop bootstrap above
-        remains as defence-in-depth for the sub-millisecond gap
-        between the App `<script>` parsing and `_setupDrop()`
-        running. -->
+  <!-- ── Group C: renderer vendors ─────────────────────────────────────
+        JSZip, tldts, pako, UTIF, exifr, LZMA, and jsQR still execute
+        here (they sit on common load paths). SheetJS, pdf.js,
+        pdf.worker, and highlight.js are text/plain slots above and
+        are compiled by LoupeLazy.ensure() on first use, so a cold
+        open does not pay their parse. -->
 
   <!-- ── JSZip (inlined) ─────────────────────────────────────────────── -->
   <script>
 {jszip}
   </script>
 
-  <!-- ── SheetJS (inlined) ──────────────────────────────────────────── -->
-  <script>
+  <!-- ── SheetJS / pdf.js / highlight.js — not compiled at startup.
+        `type="text/plain"` keeps them out of the HTML parser's script
+        list. `LoupeLazy.ensure()` injects a real inline script on first
+        use (`script-src 'unsafe-inline'`, not eval). The pdf group
+        injects pdf.worker before pdf.js. -->
+  <script type="text/plain" id="loupe-lazy-xlsx">
 {xlsx_js}
   </script>
-
-  <!-- ── pdf.js worker (inlined — must load before pdf.js) ───────────── -->
-  <script>
+  <script type="text/plain" id="loupe-lazy-pdf-worker">
 {pdf_wrk_js}
   </script>
-
-  <!-- ── pdf.js (inlined) ────────────────────────────────────────────── -->
-  <script>
+  <script type="text/plain" id="loupe-lazy-pdf">
 {pdf_js}
   </script>
-
-  <!-- ── highlight.js (inlined) ──────────────────────────────────────── -->
-  <script>
+  <script type="text/plain" id="loupe-lazy-hljs">
 {highlight_js}
   </script>
 
