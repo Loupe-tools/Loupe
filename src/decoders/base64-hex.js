@@ -276,7 +276,12 @@ Object.assign(EncodedContentDetector.prototype, {
     // 24-char gate via the high-confidence rescue pass at the bottom of
     // this function (see "High-confidence rescue pass" below).
     const minLen = this._bruteforce ? 4 : (this._aggressive ? 16 : 64);
-    if (!text || text.length < minLen) return [];
+    // Rescue pass (below) accepts 24-char high-confidence prefixes, so
+    // the whole-text bail must use that floor — a 40-char file whose
+    // only content is `aHR0c…` is exactly the payload the rescue exists
+    // to catch.
+    const textFloor = this._bruteforce ? 4 : (this._aggressive ? 16 : 24);
+    if (!text || text.length < textFloor) return [];
     const candidates = [];
 
     // ── Wrapped-block pre-pass ────────────────────────────────────────
