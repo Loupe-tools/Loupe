@@ -872,8 +872,8 @@ subtly misbehave.
   renderer-only vendors emitted **after** the App `<script>` so vendor
   compile doesn't block `App._setupDrop()`.
 - **`Object.assign(App.prototype, …)` ordering rules** (later
-  overrides earlier): `app-bg.js` before `app-core.js` /
-  `app-ui.js`; `app-copy-analysis.js` after `app-ui.js`;
+  overrides earlier): `app-core.js` first; `app-copy-analysis.js`
+  after `app-ui.js`;
   `app-sidebar-focus.js` after `app-sidebar.js`; `app-settings.js`
   after `app-ui.js` and `app-copy-analysis.js`.
 - **Timeline route (`src/app/timeline/`) is analysis-bypass** — owns
@@ -1082,10 +1082,7 @@ A theme is a token overlay — never selectors / layout / components.
    `{ id, label, icon, dark }`.
 4. Add the id to `THEME_IDS` in the FOUC bootstrap inside
    `scripts/build.py`; also `DARK_THEMES` if dark.
-5. *(Optional)* map an engine in `THEME_ENGINES` (`src/app/app-bg.js`):
-   `penroseLight`, `networkDark`, `penrose`, `cuteKitties`,
-   `cuteHearts`, or `null`.
-6. **Docs:** `FEATURES.md` if shipped in the picker; `README.md` only
+5. **Docs:** `FEATURES.md` if shipped in the picker; `README.md` only
    if promoted.
 
 The FOUC bootstrap stamps the saved theme class on `<body>` before

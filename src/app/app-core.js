@@ -95,32 +95,6 @@ class App {
     if (typeof this._initBreadcrumbs === 'function') {
       try { this._initBreadcrumbs(); } catch (_) { /* diagnostics are cosmetic */ }
     }
-    // Subtle per-theme animated background on the landing surface.
-    // Lives in its own module (`app-bg.js`) and exposes a tiny
-    // `window.BgCanvas` singleton. Safe to no-op if the module failed to
-    // load for any reason (we never want a cosmetic effect to break init).
-    //
-    // Deferred via `requestIdleCallback` (with a `setTimeout` fallback for
-    // browsers without the API) so the canvas tiling/network build never
-    // shares a task with the App constructor. Profiler markers showed the
-    // dots-animation paint was acting as the visual "ready" cue for users,
-    // who would attempt drag-and-drop just before it appeared and miss the
-    // App's drop handlers — see `early-drop-bootstrap.js` for the other
-    // half of that fix. Pushing the cosmetic build off the construct task
-    // makes the page genuinely interactive ahead of the dots, removing
-    // the misleading visual gate.
-    try {
-      if (window.BgCanvas) {
-        const startBg = () => {
-          try { window.BgCanvas.init(); } catch (_) { /* background is cosmetic */ }
-        };
-        if (typeof window.requestIdleCallback === 'function') {
-          window.requestIdleCallback(startBg, { timeout: 500 });
-        } else {
-          setTimeout(startBg, 0);
-        }
-      }
-    } catch (_) { /* background is cosmetic */ }
     // ── GeoIP provider resolvers ────────────────────────────────────────
     // Two parallel surfaces feed the Timeline GeoIP enrichment mixin:
     //

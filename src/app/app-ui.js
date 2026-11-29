@@ -1095,14 +1095,6 @@ extendApp({
     this._themeId = theme.id;
 
     safeStorage.set(_THEME_PREF_KEY, theme.id);
-
-    // Retint the landing-surface background canvas to match. The module
-    // rebuilds its engine on every call (never reuses across themes) so
-    // there's zero state bleed between e.g. mocha hearts and solarized
-    // phyllotaxis. Guarded because `BgCanvas` may not be loaded yet on
-    // the very first _setTheme() call during _initTheme() — that's fine,
-    // BgCanvas.init() bootstraps from the theme class on <body> itself.
-    try { if (window.BgCanvas) window.BgCanvas.setTheme(theme.id); } catch (_) { /* background is cosmetic */ }
   },
 
 
@@ -2226,9 +2218,7 @@ extendApp({
 // landed their methods on the prototype. `App.init()` calls
 // `this._initSettings()` (defined in `app-settings.js`) directly, so a
 // mid-bundle kick-off threw `TypeError: this._initSettings is not a
-// function`, which in turn aborted `App.init()` between
-// `BgCanvas.setTheme()` (called from `_initTheme`) and `BgCanvas.init()`
-// — leaving the background canvas running on an unsized 0×0 surface.
+// function` and aborted `App.init()`.
 //
 // Putting the kick-off in the LAST mixin preserves the Tier 3 property
 // (App `<script>` runs ahead of the heavy renderer vendors) while

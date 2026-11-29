@@ -737,7 +737,7 @@ ioc_extract_worker_js = (
 #     helper chain (`docx-parser.js`, `style-resolver.js`,
 #     `numbering-resolver.js`, `content-renderer.js`,
 #     `security-analyzer.js`), `renderer-registry.js`, `render-route.js`.
-#   • Block 3 (App shell, part 1) — `app-bg.js`, `app-core.js`, every
+#   • Block 3 (App shell, part 1) — `app-core.js`, every
 #     `src/app/timeline/*.js`, `app-load.js`, `app-sidebar.js`,
 #     `app-sidebar-focus.js`.
 #   • Block 4 (App shell, part 2 + kick-off) — `app-yara.js`,
@@ -754,9 +754,8 @@ ioc_extract_worker_js = (
 # (not re-ordered), so the across-block sequence is identical to today's
 # single-block sequence. The block boundaries are aligned to natural
 # subsystem seams so no Object.assign mixin straddles a boundary in a way
-# that matters: `app-bg.js` (defines `BgCanvas`) is the first entry of
-# Block 3; `app-core.js` and `app-ui.js` (both call into `BgCanvas`) are
-# in Blocks 3 and 4 respectively, both after Block 3 starts. ✅
+# that matters: `app-core.js` (defines `App` and `extendApp`) is the
+# first entry of Block 3, ahead of every mixin.
 #
 # Build gates (`_check_risk_pre_stamping`, `_check_bare_ioc_types`,
 # `_check_raw_text_normalisation`, `_check_worker_spawn_allowlist`)
@@ -775,7 +774,7 @@ def _index_of(rel):
         )
 
 _BLOCK2_START = _index_of('src/docx-parser.js')
-_BLOCK3_START = _index_of('src/app/app-bg.js')
+_BLOCK3_START = _index_of('src/app/app-core.js')
 _BLOCK4_START = _index_of('src/app/app-yara.js')
 
 APP_BLOCKS = [
