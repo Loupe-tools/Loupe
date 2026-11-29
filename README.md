@@ -147,7 +147,7 @@ Strict CSP (`default-src 'none'`), no `eval` / `new Function`, sandboxed HTML & 
 
 ## 🤝 Get Involved
 
-Loupe is open source under the [Mozilla Public License 2.0](LICENSE). The codebase is vanilla JavaScript — no frameworks, no bundlers — to keep it auditable.
+Loupe is open source under the [Mozilla Public License 2.0](LICENSE). The codebase is vanilla JavaScript — no frameworks. The shipped file is that source with comments removed and identifiers left intact, so it stays readable.
 
 - ⭐ **Star the repo** — helps others discover the project.
 - 🐛 **Open an issue** — bug reports, feature requests, format support suggestions.

@@ -46,7 +46,10 @@ python make.py                   # default 25-step gate chain → build → cont
 python make.py <step> [<step>…]  # any subset, any order
 ```
 
-`make.py` is a thin orchestrator over `scripts/`. **DEFAULT_STEPS** (in
+`make.py` is a thin orchestrator over `scripts/`. The shipped HTML is
+the source concatenated in a fixed order, with JS and CSS comments
+removed (replaced by whitespace so line numbers still match `src/`).
+Identifiers are not renamed. **DEFAULT_STEPS** (in
 order): `verify`, `regex`, `shim-codegen`, `parity`, `yara-lint`,
 `dispatch-sync`, `decoder-ioc`, `timeline-contract`, `renderer-ioc`,
 `chokepoint-apis`, `risk-pre-stamp`, `bare-ioc-types`, `pushioc-only`,

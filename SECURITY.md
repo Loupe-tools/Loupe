@@ -265,7 +265,9 @@ sha256sum docs/index.html loupe.html
 Matching hashes means the signed asset corresponds exactly to the
 tagged source. Only `LOUPE_VERSION` (the UI's version string) is
 time-derived; everything else is a deterministic concatenation in a
-fixed order. `build.py` auto-derives `SOURCE_DATE_EPOCH` from HEAD in a
+fixed order, with JS and CSS comments removed (whitespace kept, so a
+stack trace still lines up with `src/`). Identifiers are not renamed.
+`build.py` auto-derives `SOURCE_DATE_EPOCH` from HEAD in a
 git checkout, so contributors don't need to export it.
 
 Reproducibility proves **source → bytes**, not **source → benign**: it

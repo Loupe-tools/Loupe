@@ -4,8 +4,9 @@
 Reproducible-build support
 --------------------------
 Given a fixed commit, `python scripts/build.py` produces byte-identical
-output. The only time-derived byte in the bundle is the embedded
-``LOUPE_VERSION`` string, which is resolved in this order:
+output. JS and CSS comments are stripped (replaced with whitespace;
+identifiers are not renamed). The only time-derived byte in the bundle
+is the embedded ``LOUPE_VERSION`` string, which is resolved in this order:
 
   1. ``SOURCE_DATE_EPOCH``  (the reproducible-builds.org standard) — used
      verbatim if set. This is the path CI takes at release time.
@@ -29,6 +30,7 @@ BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Local helper modules live alongside build.py in scripts/.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from build.strip_comments import strip_css_comments, strip_js_comments
 
 # ── --test-api flag ──────────────────────────────────────────────────────────
 # When set, the build:
@@ -83,7 +85,14 @@ else:
 
 def read(rel):
     with open(os.path.join(BASE, rel), 'r', encoding='utf-8') as f:
-        return f.read()
+        text = f.read()
+    # Shipped JS drops comments (replaced with whitespace) so loupe.html
+    # is smaller to download and parse. Identifiers and layout stay.
+    # Source files are untouched — gates and unit tests read them directly.
+    # Vendor blobs are already minified and must not be re-scanned.
+    if rel.startswith('src/') and rel.endswith('.js'):
+        return strip_js_comments(text)
+    return text
 
 jszip        = read('vendor/jszip.min.js')
 xlsx_js      = read('vendor/xlsx.full.min.js')
@@ -128,7 +137,7 @@ CSS_FILES = [
     'src/styles/themes/latte.css',
 ]
 
-css = ''.join(read(f) for f in CSS_FILES)
+css = ''.join(strip_css_comments(read(f)) for f in CSS_FILES)
 
 # Default YARA rules — split by category, concatenated and injected as a JS constant
 YARA_FILES = [
