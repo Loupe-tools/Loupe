@@ -16,14 +16,20 @@ limits, `FEATURES.md` for format capabilities, and `tests/README.md` for test
 API + Playwright provisioning.
 
 **Agents must…**
-- Use the **fff** MCP tools (`fff_find_files`, `fff_grep`, `fff_multi_grep`)
-  for all in-repo file/content search instead of default tools.
+- Search with the **fff** MCP server in `.pi/mcp.json`. Pi exposes
+  `mcp__fff__find_files`, `mcp__fff__grep`, `mcp__fff__multi_grep`.
+  Do not call `fff_find_files` / `fff_grep` — those names are not registered.
+  If fff is not connected, use `rg`; do not invent a second search path.
+- `AGENTS.md` is the only agent guide. Ignore `.clinerules`, `CODEMAP.md`,
+  and `.opencode/` if a session drops them in. They are not maintained.
 - **Never** stage build artefacts: `docs/index.html`,
   `docs/index.test.html`, `dist/`, `loupe.html*`, `playwright-report/`,
-  `test-results/`, `.opencode/`, `.agents/`.
+  `test-results/`, `.opencode/`, `.agents/`, `.clinerules`.
 - Stage source / test / script / doc edits as needed. Vendor changes require a
   same-commit `VENDORED.md` hash update.
 - **Keep this file lean.**
+- Do not `git push` or open a pull request unless the user explicitly
+  asked for that in the current session. Commit locally; stop there.
 
 ---
 
@@ -260,12 +266,12 @@ Loupe is in development. There are no shipped users, no upgrade paths, no migrat
 ## Quick reminders
 
 ```text
-fff_grep "pushIOC"              ← canonical IOC push sites
-fff_grep "_setRenderResult"     ← the only epoch++ site
-fff_grep "throwIfAborted"       ← cooperative-cancel call sites
-fff_grep "_reportNonFatal"      ← non-fatal error reporting
-fff_find_files "renderer.js"    ← every renderer module
-git log --oneline --grep=<area> ← scoped history
+mcp__fff__grep "pushIOC"            ← canonical IOC push sites
+mcp__fff__grep "_setRenderResult"   ← the only epoch++ site
+mcp__fff__grep "throwIfAborted"     ← cooperative-cancel call sites
+mcp__fff__grep "_reportNonFatal"    ← non-fatal error reporting
+mcp__fff__find_files "renderer.js"  ← every renderer module
+git log --oneline --grep=<area>     ← scoped history
 ```
 
 ---

@@ -1278,8 +1278,8 @@ class GridViewer {
 
   // ══════════════════════════════════════════════════════════════════════════
   //  MANUAL COLUMN RESIZE — persisted per-grid-kind under `loupe_`
-  //  prefix (see .clinerules — user-persisted preferences are required
-  //  to use this namespace).
+  //  prefix (CONTRIBUTING.md persistence keys — user-persisted
+  //  preferences use this namespace).
   // ══════════════════════════════════════════════════════════════════════════
 
   _colWidthStorageKey() {
