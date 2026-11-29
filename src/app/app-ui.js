@@ -8,24 +8,23 @@
 //      `body.theme-<id> { … overrides … }`.
 //   2. Add the file to CSS_FILES in build.py.
 //   3. Add a row to this array — no other wiring required.
-// `dark: true` toggles the legacy `body.dark` class so the ~150 existing dark
-// rules across core.css / viewers.css act as the baseline the overlay refines.
+// `dark: true` adds `body.dark`, so the overlay starts from the dark tokens.
 // Each entry also carries a `preview` triple { bg, accent, risk } used by the
 // Settings-tab theme-picker to render an in-palette swatch strip per card —
 // the actual CSS custom properties only activate when the theme class is on
 // <body>, so the picker bakes the preview colours directly.
 const THEMES = [
-  { id: 'light',     label: 'Light',           icon: '☀', dark: false,
-    preview: { bg: '#ffffff', accent: '#1a73e8', risk: '#dc2626' } },
-  { id: 'dark',      label: 'Dark',            icon: '🌙', dark: true,
-    preview: { bg: '#12131c', accent: '#22d3ee', risk: '#f87171' } },
-  { id: 'midnight',  label: 'Midnight',        icon: '🌑', dark: true,
-    preview: { bg: '#000000', accent: '#22d3ee', risk: '#f87171' } },
-  { id: 'solarized', label: 'Solarized',       icon: '🟡', dark: true,
-    preview: { bg: '#073642', accent: '#b58900', risk: '#dc322f' } },
-  { id: 'mocha',     label: 'Mocha',           icon: '🌺', dark: true,
+  { id: 'light',     label: 'Light',     dark: false,
+    preview: { bg: '#f5f6f8', accent: '#4c6ef5', risk: '#dc2626' } },
+  { id: 'dark',      label: 'Dark',      dark: true,
+    preview: { bg: '#0b0d12', accent: '#7c8cff', risk: '#f87171' } },
+  { id: 'midnight',  label: 'Midnight',  dark: true,
+    preview: { bg: '#000000', accent: '#7c8cff', risk: '#f87171' } },
+  { id: 'solarized', label: 'Solarized', dark: true,
+    preview: { bg: '#002b36', accent: '#b58900', risk: '#dc322f' } },
+  { id: 'mocha',     label: 'Mocha',     dark: true,
     preview: { bg: '#1e1e2e', accent: '#cba6f7', risk: '#f38ba8' } },
-  { id: 'latte',     label: 'Latte',           icon: '🍵', dark: false,
+  { id: 'latte',     label: 'Latte',     dark: false,
     preview: { bg: '#eff1f5', accent: '#8839ef', risk: '#d20f39' } },
 ];
 
@@ -788,10 +787,7 @@ extendApp({
     document.getElementById('page-container').innerHTML = '';
     // Restore drop zone
     const dz = document.getElementById('drop-zone');
-    dz.className = ''; dz.innerHTML = '';
-    const icon = document.createElement('span'); icon.className = 'dz-icon'; icon.textContent = '📄'; dz.appendChild(icon);
-    const txt = document.createElement('div'); txt.className = 'dz-text'; txt.textContent = 'Drop a file or folder here to analyse'; dz.appendChild(txt);
-    const sub = document.createElement('div'); sub.className = 'dz-sub'; sub.textContent = 'Extracts IOCs, decodes obfuscated payloads, runs 500+ YARA rules, and renders 60+ formats — 100% offline in your browser.'; dz.appendChild(sub);
+    dz.className = ''; dz.innerHTML = this._dropZoneHtml || '';
     // Hide close button + viewer toolbar. Breadcrumbs get hidden via
     // _renderBreadcrumbs() below once _fileMeta is cleared.
     document.getElementById('btn-close').classList.add('hidden');
@@ -1387,13 +1383,13 @@ extendApp({
   },
 
   // ════════════════════════════════════════════════════════════════════════
-  // Open menu — "📁 Open ▾" dropdown hosting File / Folder picker entries
+  // Open menu — "Open" dropdown hosting File / Folder picker entries
   // ════════════════════════════════════════════════════════════════════════
   //
-  // The toolbar's `📁 Open ▾` button opens a two-item menu:
-  //   • "Open File…"   → triggers the hidden `#file-input` (`multiple`,
+  // The toolbar's `Open` button opens a two-item menu:
+  //   • "Open file…"   → triggers the hidden `#file-input` (`multiple`,
   //                      `accept` extension list).
-  //   • "Open Folder…" → triggers the hidden `#folder-input`
+  //   • "Open folder…" → triggers the hidden `#folder-input`
   //                      (`webkitdirectory multiple`), which flattens
   //                      the directory tree into `webkitRelativePath`
   //                      leaves — consumed by
@@ -1412,11 +1408,11 @@ extendApp({
 
   _getOpenMenuItems() {
     return [
-      { id: 'open-file', icon: '📄', label: 'Open File…', action: () => {
+      { id: 'open-file', icon: 'file', label: 'Open file…', action: () => {
         const fi = document.getElementById('file-input');
         if (fi) fi.click();
       }},
-      { id: 'open-folder', icon: '📂', label: 'Open Folder…', action: () => {
+      { id: 'open-folder', icon: 'folder', label: 'Open folder…', action: () => {
         const fi = document.getElementById('folder-input');
         if (fi) fi.click();
       }},
@@ -1436,7 +1432,7 @@ extendApp({
       btn.setAttribute('role', 'menuitem');
       const iconSpan = document.createElement('span');
       iconSpan.className = 'tb-menu-icon';
-      iconSpan.textContent = item.icon;
+      fillIconSlot(iconSpan, item.icon);
       btn.appendChild(iconSpan);
       const labelSpan = document.createElement('span');
       labelSpan.className = 'tb-menu-label';
@@ -1519,21 +1515,21 @@ extendApp({
   // into a ticket / TIP.
   _getExportMenuItems() {
     return [
-      { id: 'save-raw', icon: '💾', label: 'Save raw file', action: () => this._saveContent() },
+      { id: 'save-raw', icon: 'download', label: 'Save raw file', action: () => this._saveContent() },
       // `enabled` is re-evaluated on every menu open (see _buildExportMenu)
       // so the "Copy raw content" row greys out for binary formats that
       // can't survive a clipboard text round-trip. Tooltip spells out the
       // canonical alternative (💾 Save raw file) so users understand why.
       {
-        id: 'copy-raw', icon: '📋', label: 'Copy raw content', action: () => this._copyContent(),
+        id: 'copy-raw', icon: 'clipboard', label: 'Copy raw content', action: () => this._copyContent(),
         enabled: () => this._isRawCopyable(),
         disabledTooltip: 'Binary file — use 💾 Save raw file instead',
       },
       { separator: true },
-      { id: 'stix', icon: '🧾', label: 'Copy STIX 2.1 bundle (JSON)', action: () => this._exportStix() },
-      { id: 'misp', icon: '🎯', label: 'Copy MISP event (JSON)', action: () => this._exportMisp() },
-      { id: 'iocs-json', icon: '{…}', label: 'Copy IOCs as JSON', action: () => this._exportIocsJson() },
-      { id: 'iocs-csv', icon: '🔢', label: 'Copy IOCs as CSV', action: () => this._exportIocsCsv() },
+      { id: 'stix', icon: 'share', label: 'Copy STIX 2.1 bundle (JSON)', action: () => this._exportStix() },
+      { id: 'misp', icon: 'share', label: 'Copy MISP event (JSON)', action: () => this._exportMisp() },
+      { id: 'iocs-json', icon: 'clipboard', label: 'Copy IOCs as JSON', action: () => this._exportIocsJson() },
+      { id: 'iocs-csv', icon: 'clipboard', label: 'Copy IOCs as CSV', action: () => this._exportIocsCsv() },
     ];
   },
 
@@ -1552,7 +1548,6 @@ extendApp({
         const sep = document.createElement('div');
         sep.className = 'tb-menu-separator';
         sep.setAttribute('role', 'separator');
-        sep.style.cssText = 'height:1px;margin:4px 2px;background:currentColor;opacity:.12;';
         menu.appendChild(sep);
         continue;
       }
@@ -1563,7 +1558,7 @@ extendApp({
       btn.setAttribute('role', 'menuitem');
       const iconSpan = document.createElement('span');
       iconSpan.className = 'tb-menu-icon';
-      iconSpan.textContent = item.icon;
+      fillIconSlot(iconSpan, item.icon);
       btn.appendChild(iconSpan);
       const labelSpan = document.createElement('span');
       labelSpan.className = 'tb-menu-label';

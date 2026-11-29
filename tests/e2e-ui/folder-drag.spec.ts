@@ -79,7 +79,7 @@ test.describe('folder ingest', () => {
 
     const r = result.result as { dispatchId: string };
     expect(r.dispatchId).toBe('folder');
-    expect(result.fileMetaName).toBe('Dropped files');
+    expect(result.fileMetaName).toBe('Dropped files (2)');
     // Folder roots short-circuit encoded-content + auto-YARA — both
     // would produce noise on filename-only text. See `app-load.js`'s
     // `isFolderRoot` branch.
@@ -319,17 +319,23 @@ test.describe('folder ingest', () => {
   // We don't actually exhaust the budget (256 MiB / 50k entries — too
   // expensive for an e2e); instead we drill in then back, and assert
   // that the budget's tracked entry count was reset.
+  // Uses a real folder root: leaves of a loose multi-file drop open as
+  // their own workspace entries instead of drilling down.
   test('Back navigation from a folder leaf resets _archiveBudget', async ({ page }) => {
     await page.evaluate(async () => {
       const w = window as unknown as {
         app: {
-          _handleFiles(files: File[]): void;
+          _loadFile(file: unknown): Promise<void>;
           _testApiWaitForIdle(opts?: { timeoutMs?: number }): Promise<void>;
         };
+        FolderFile: { fromEntries(name: string, src: unknown[]): Promise<{ folder: unknown }> };
       };
       const a = new File(['a\n'], 'a.txt', { type: 'text/plain' });
       const b = new File(['b\n'], 'b.txt', { type: 'text/plain' });
-      w.app._handleFiles([a, b]);
+      const { folder } = await w.FolderFile.fromEntries('docs', [
+        { file: a, path: 'a.txt' }, { file: b, path: 'b.txt' },
+      ]);
+      await w.app._loadFile(folder);
       await w.app._testApiWaitForIdle({ timeoutMs: 10000 });
     });
 
@@ -561,7 +567,7 @@ test.describe('folder ingest', () => {
     // synthetic root, NOT an empty `Archive` tree.
     const r = result.result as { dispatchId: string };
     expect(r.dispatchId).toBe('folder');
-    expect(result.fileMetaName).toBe('Dropped files');
+    expect(result.fileMetaName).toBe('Dropped files (2)');
 
     // Tree shows both loose siblings, neither of which was the
     // `Archive` directory row.
@@ -633,9 +639,9 @@ test.describe('folder ingest', () => {
     expect(toastText).toContain("Couldn't read folder");
     expect(toastText).toContain('Archive');
     // Toast points the analyst at a recoverable action — specifically
-    // the new "📁 Open ▾ → Open Folder…" menu that the folder-handle
+    // the new "Open → Open Folder…" menu that the folder-handle
     // fix introduced as the reliable escape hatch on Chromium macOS.
-    expect(toastText).toMatch(/Open Folder…|Open ▾/);
+    expect(toastText).toMatch(/Open folder…/);
     // Pre-fix regression: never claim a 4,096-entry truncation when
     // nothing was truncated.
     expect(toastText).not.toContain('truncated at 4,096');
@@ -739,7 +745,7 @@ test.describe('folder ingest', () => {
     const toastText = await page.locator('#toast').innerText();
     expect(toastText).toContain("Couldn't read folder");
     expect(toastText).toContain('fold');
-    expect(toastText).toMatch(/Open Folder…|Open ▾/);
+    expect(toastText).toMatch(/Open folder…/);
     expect(toastText).not.toContain('truncated at 4,096');
   });
 

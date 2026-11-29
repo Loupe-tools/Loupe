@@ -7,6 +7,21 @@ const _SIDEBAR_SEV_ORDER = { critical: 0, high: 1, medium: 2, info: 3 };
 
 extendApp({
 
+  // Sidebar <summary> label: title text plus an optional count pill.
+  _setSectionTitle(sum, title, count) {
+    sum.textContent = '';
+    const t = document.createElement('span');
+    t.className = 'sb-details-title';
+    t.textContent = title;
+    sum.appendChild(t);
+    if (count != null && count !== '') {
+      const c = document.createElement('span');
+      c.className = 'sb-details-count';
+      c.textContent = String(count);
+      sum.appendChild(c);
+    }
+  },
+
   // Shared helper: create a synthetic file from decoded bytes and dispatch
   // it through the unified `App.openInnerFile` drill-down.
   // Deduplicated from the "Decode & Analyse" / "Load for analysis" /
@@ -882,8 +897,8 @@ extendApp({
     const _DETECTION_TYPES = new Set([IOC.YARA, IOC.PATTERN, IOC.INFO]);
     const detections = allRefs.filter(r => _DETECTION_TYPES.has(r.type));
     const iocRefs = allRefs.filter(r => !_DETECTION_TYPES.has(r.type));
-    this._renderFindingsTableSection(body, detections, fileName, '🚨', 'Detections', '✅ No detections triggered.');
-    this._renderFindingsTableSection(body, iocRefs, fileName, '📡', 'IOCs', '✅ No indicators of compromise found.');
+    this._renderFindingsTableSection(body, detections, fileName, 'Detections', '✅ No detections triggered.');
+    this._renderFindingsTableSection(body, iocRefs, fileName, 'Indicators', '✅ No indicators of compromise found.');
 
     // 3b. Binary triage surfaces — only present when the currently loaded
     // file routed through one of the three native-binary renderers. Both
@@ -962,7 +977,7 @@ extendApp({
 
     const sum = document.createElement('summary');
     sum.className = 'sb-details-summary';
-    sum.textContent = '📋 File Info';
+    this._setSectionTitle(sum, 'File info');
     det.appendChild(sum);
 
     const body = document.createElement('div');
@@ -1111,8 +1126,7 @@ extendApp({
     const sum = document.createElement('summary');
     sum.className = 'sb-details-summary';
     const modCount = (f.modules || []).filter(m => m.source).length || (f.modules || []).length;
-    let sumText = `⚡ Macros (${modCount} module${modCount !== 1 ? 's' : ''})`;
-    sum.textContent = sumText;
+    this._setSectionTitle(sum, 'Macros', `${modCount} module${modCount !== 1 ? 's' : ''}`);
     if (f.autoExec && f.autoExec.length) {
       const badge = document.createElement('span');
       badge.className = 'badge badge-high';
@@ -1212,7 +1226,7 @@ extendApp({
 
     const sum = document.createElement('summary');
     sum.className = 'sb-details-summary';
-    sum.textContent = `📜 PDF JavaScript (${scripts.length})`;
+    this._setSectionTitle(sum, 'PDF JavaScript', scripts.length);
     const badge = document.createElement('span');
     badge.className = 'badge badge-high';
     badge.style.marginLeft = '6px';
@@ -1315,7 +1329,7 @@ extendApp({
 
     const sum = document.createElement('summary');
     sum.className = 'sb-details-summary';
-    sum.textContent = `🧅 Deobfuscation (${encodedFindings.length})`;
+    this._setSectionTitle(sum, 'Deobfuscation', encodedFindings.length);
     if (hasHigh) {
       const badge = document.createElement('span');
       badge.className = 'badge badge-high';
@@ -2335,7 +2349,7 @@ extendApp({
       if (activeSeverities.size > 0) {
         sum.textContent = `🧅 Deobfuscation (${visibleCount}/${encodedFindings.length})`;
       } else {
-        sum.textContent = `🧅 Deobfuscation (${encodedFindings.length})`;
+        this._setSectionTitle(sum, 'Deobfuscation', encodedFindings.length);
       }
     };
 
@@ -2344,7 +2358,7 @@ extendApp({
   },
 
   // ── Generic findings table section (used for Detections + IOCs) ────────
-  _renderFindingsTableSection(container, refs, fileName, sectionEmoji, sectionTitle, emptyMessage) {
+  _renderFindingsTableSection(container, refs, fileName, sectionTitle, emptyMessage) {
     const det = document.createElement('details');
     det.className = 'sb-details';
     // Section key for manual collapse-state preservation across nav
@@ -2363,9 +2377,7 @@ extendApp({
 
     const sum = document.createElement('summary');
     sum.className = 'sb-details-summary';
-    sum.textContent = refs.length
-      ? `${sectionEmoji} ${sectionTitle} (${refs.length})`
-      : `${sectionEmoji} ${sectionTitle}`;
+    this._setSectionTitle(sum, sectionTitle, refs.length || null);
     det.appendChild(sum);
 
     const body = document.createElement('div');
@@ -2990,9 +3002,9 @@ extendApp({
       // Update summary count if filters are active
       const hasActiveFilters = activeSeverities.size > 0 || activeTypes.size > 0 || q;
       if (hasActiveFilters) {
-        sum.textContent = `${sectionEmoji} ${sectionTitle} (${visibleCount}/${refs.length})`;
+        this._setSectionTitle(sum, sectionTitle, `${visibleCount}/${refs.length}`);
       } else {
-        sum.textContent = `${sectionEmoji} ${sectionTitle} (${refs.length})`;
+        this._setSectionTitle(sum, sectionTitle, refs.length);
       }
     };
 

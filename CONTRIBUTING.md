@@ -235,6 +235,22 @@ flowchart TD
     CTF --> CTFs[String search inside<br/>container._rawText]
 ```
 
+### UI design system
+
+- **Tokens.** Every colour, radius, shadow, and font comes from the
+  variables at the top of `src/styles/core.css` (`:root` = light,
+  `body.dark` = dark). Theme files in `src/styles/themes/` declare
+  tokens only; component rules never hard-code a theme colour.
+- **Icons.** Stroke icons live in `src/icons.json`. `scripts/build.py`
+  inlines them into the HTML shell (`icon('name')`) and exposes them to
+  the app as `LOUPE_ICONS`; use `loupeIcon(name)` / `loupeIconSvg(name)`
+  from `src/icons.js` at runtime. Chrome (toolbar, menus, dialogs,
+  section headers) uses these, not emoji.
+- **Logo.** `scripts/build/ui_assets.py` draws the logo, favicon, and
+  `screenshots/logo.svg` from one definition.
+- **Screenshots.** `LOUPE_SCREENSHOTS=1 python3 scripts/run_tests_e2e.py
+  tests/explore/screenshots.spec.ts` regenerates `screenshots/`.
+
 ### Workspace
 
 `src/workspace.js` (`LoupeWorkspace`) is the list of open files, as
@@ -249,6 +265,15 @@ owns `_workspaceBeforeLoad`, which `_loadFile` calls first:
   shown view is stashed and a new entry is added (cap 8; the oldest
   is dropped with a toast). A merge-eligible log opened while a
   Timeline is shown merges into it and adds no entry.
+
+A loose multi-file drop becomes one "Dropped files (N)" entry
+(`FolderFile` with `_loupeLooseDrop`). While that list is shown at the
+top level, `openInnerFile` loads the chosen file as its own entry
+instead of drilling down. Real folders and archives still drill down.
+
+Top-level ingress must not call `_resetNavStack()` before `_loadFile`;
+`_workspaceBeforeLoad` resets it after stashing the shown view, so a
+drilled-in view keeps its parent frames.
 
 Stashed analyser views keep the detached page and buffer, so only the
 3 most recently hidden keep one (`MAX_LIVE_VIEWS`); older entries
@@ -988,7 +1013,7 @@ the documented values.
 | `loupe_dev_breadcrumbs` | `_toggleDevBreadcrumbs` | `"1"` mounts dev-breadcrumb ribbon. Toggle from devtools — no Settings UI. |
 | `loupe_deobf_selection_enabled` | `_setSelectionDecodeEnabled` | `"1"` (default) / `"0"`. Floating "🔍 Decode selection" chip. |
 
-**Timeline ↺ Reset** wipes every `loupe_timeline_*` key plus
+**Timeline Reset** wipes every `loupe_timeline_*` key plus
 `loupe_grid_drawer_w` and every `loupe_grid_colW_tl-grid-inner_*`
 override. New `loupe_timeline_*` keys are covered by the prefix sweep
 automatically.
@@ -1047,7 +1072,7 @@ edits.
 
 ### Export format
 
-Toolbar **📤 Export** is a declarative menu in `src/app/app-ui.js`.
+Toolbar **Export** is a declarative menu in `src/app/app-ui.js`.
 Exporters are offline, sync (or `async` for `crypto.subtle` only), and
 default to the clipboard.
 

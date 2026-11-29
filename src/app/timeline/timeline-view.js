@@ -671,9 +671,9 @@ class TimelineView {
         <select class="tl-field-select" data-field="bucket"></select>
       </label>
       <span class="tl-spacer"></span>
-      <button class="tl-tb-btn tl-summarize-btn" type="button" data-act="summarize" hidden title="Copy AI-ready Markdown summary of this timeline (EVTX: events, detections, entities, relationships, ATT&amp;CK, beacon cadence; PCAP: top talkers, DNS / HTTP / TLS hosts, capture window) to clipboard. Honours the global ⚡ Summarize target setting.">⚡ Summarize</button>
-      <button class="tl-tb-btn" type="button" data-act="extract" title="Extract values (URLs, hostnames, Key=Value fields, regex) into new columns">ƒx Extract values</button>
-      <button class="tl-reset-btn" type="button" title="Reset view: clear query, range window, column hides, 🚩 Suspicious marks, stack column, pivot, extracted columns, AND every saved Timeline preference (grid/chart heights, bucket, section collapse, card widths, query history, drawer width, grid column widths)">↺ Reset</button>
+      <button class="tl-tb-btn tl-summarize-btn" type="button" data-act="summarize" hidden title="Copy AI-ready Markdown summary of this timeline (EVTX: events, detections, entities, relationships, ATT&amp;CK, beacon cadence; PCAP: top talkers, DNS / HTTP / TLS hosts, capture window) to clipboard. Honours the Summarize target setting.">${loupeIconSvg('sparkles')}<span>Summarize</span></button>
+      <button class="tl-tb-btn" type="button" data-act="extract" title="Extract values (URLs, hostnames, Key=Value fields, regex) into new columns">ƒx<span>Extract values</span></button>
+      <button class="tl-reset-btn" type="button" title="Reset view: clear query, range window, column hides, 🚩 Suspicious marks, stack column, pivot, extracted columns, AND every saved Timeline preference (grid/chart heights, bucket, section collapse, card widths, query history, drawer width, grid column widths)">Reset</button>
 
     `;
     host.appendChild(toolbar);
@@ -707,7 +707,7 @@ class TimelineView {
     host.appendChild(scrubber.wrapper);
 
     // Chart section
-    const chart = this._buildSection('chart', '📊 Timeline histogram', () => {
+    const chart = this._buildSection('chart', 'Histogram', () => {
       const el = document.createElement('div');
       el.className = 'tl-chart';
       el.innerHTML = `
@@ -720,8 +720,8 @@ class TimelineView {
       return el;
     }, {
       actions: [
-        { label: '⬇ PNG', act: 'chart-png', title: 'Download chart as PNG' },
-        { label: '⬇ CSV', act: 'chart-csv', title: 'Download bucket counts as CSV' },
+        { label: 'PNG', icon: 'download', act: 'chart-png', title: 'Download chart as PNG' },
+        { label: 'CSV', icon: 'download', act: 'chart-csv', title: 'Download bucket counts as CSV' },
       ],
     });
     host.appendChild(chart.wrapper);
@@ -754,13 +754,13 @@ class TimelineView {
 
 
     // Grid section (collapsible)
-    const gridSec = this._buildSection('grid', '📋 Events', () => {
+    const gridSec = this._buildSection('grid', 'Events', () => {
       const el = document.createElement('div');
       el.className = 'tl-grid';
       return el;
     }, {
       actions: [
-        { label: '⬇ CSV', act: 'grid-csv', title: 'Download filtered rows as CSV' },
+        { label: 'CSV', icon: 'download', act: 'grid-csv', title: 'Download filtered rows as CSV' },
       ],
     });
     host.appendChild(gridSec.wrapper);
@@ -773,18 +773,18 @@ class TimelineView {
     host.appendChild(splitter);
 
     // Columns section (collapsible)
-    const colsSec = this._buildSection('columns', '🏆 Top values', () => {
+    const colsSec = this._buildSection('columns', 'Top values', () => {
       const el = document.createElement('div');
       el.className = 'tl-columns';
       return el;
     }, {
       actions: [
-        { label: '⬇ CSV', act: 'columns-csv', title: 'Download all top-values as CSV' },
+        { label: 'CSV', icon: 'download', act: 'columns-csv', title: 'Download all top-values as CSV' },
       ],
     });
 
     // Detections section — EVTX Sigma-style rule hits, hidden when empty.
-    const detectionsSec = this._buildSection('detections', '🎯 Detections', () => {
+    const detectionsSec = this._buildSection('detections', 'Detections', () => {
       const el = document.createElement('div');
       el.className = 'tl-detections';
       el.innerHTML = '<div class="tl-detections-empty">No detections for this file.</div>';
@@ -792,13 +792,13 @@ class TimelineView {
     }, {
       extraClass: 'tl-sec-detections',
       actions: [
-        { label: '⬇ CSV', act: 'detections-csv', title: 'Download detections as CSV' },
+        { label: 'CSV', icon: 'download', act: 'detections-csv', title: 'Download detections as CSV' },
       ],
     });
     detectionsSec.wrapper.classList.add('hidden');
 
     // Entities section — hostnames / users / URLs / hashes / processes, hidden when empty.
-    const entitiesSec = this._buildSection('entities', '🧩 Entities', () => {
+    const entitiesSec = this._buildSection('entities', 'Entities', () => {
       const el = document.createElement('div');
       el.className = 'tl-entities';
       el.innerHTML = '<div class="tl-entities-empty">No entities extracted from this file.</div>';
@@ -806,7 +806,7 @@ class TimelineView {
     }, {
       extraClass: 'tl-sec-entities',
       actions: [
-        { label: '⬇ CSV', act: 'entities-csv', title: 'Download entities as CSV' },
+        { label: 'CSV', icon: 'download', act: 'entities-csv', title: 'Download entities as CSV' },
       ],
     });
     entitiesSec.wrapper.classList.add('hidden');
@@ -831,7 +831,7 @@ class TimelineView {
 
 
     // Pivot section
-    const pivotSec = this._buildSection('pivot', '🧮 Pivot table', () => {
+    const pivotSec = this._buildSection('pivot', 'Pivot table', () => {
       const el = document.createElement('div');
       el.className = 'tl-pivot';
       el.innerHTML = `
@@ -859,7 +859,7 @@ class TimelineView {
     }, {
       startCollapsed: true,
       actions: [
-        { label: '⬇ CSV', act: 'pivot-csv', title: 'Download pivot as CSV' },
+        { label: 'CSV', icon: 'download', act: 'pivot-csv', title: 'Download pivot as CSV' },
       ],
     });
     host.appendChild(pivotSec.wrapper);
@@ -925,7 +925,7 @@ class TimelineView {
       head = document.createElement('header');
       head.className = 'tl-section-head';
       head.innerHTML = `
-        <button class="tl-section-chev" type="button" aria-label="Toggle section"><span>▾</span></button>
+        <button class="tl-section-chev" type="button" aria-label="Toggle section">${loupeIconSvg('chevron-down')}</button>
         <span class="tl-section-title">${_tlEsc(title)}</span>
         <span class="tl-section-actions"></span>
       `;
@@ -935,7 +935,8 @@ class TimelineView {
           const b = document.createElement('button');
           b.type = 'button';
           b.className = 'tl-tb-btn tl-section-action';
-          b.textContent = a.label;
+          if (a.icon) b.appendChild(loupeIcon(a.icon));
+          b.appendChild(document.createTextNode(a.label));
           if (a.title) b.title = a.title;
           b.dataset.act = a.act;
           actions.appendChild(b);

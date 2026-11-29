@@ -44,6 +44,7 @@ src/
   render-route.js      Dispatch wrapper, watchdog, epoch fence, plaintext fallback.
   renderer-registry.js Probe → renderer-class map.
   workspace.js         Open-file list (data only); UI in app/app-workspace.js.
+  icons.json           UI icon set; build.py inlines it, icons.js reads LOUPE_ICONS.
   lazy-vendors.js      Compiles SheetJS / pdf.js / highlight.js on first use.
   worker-manager.js    Sole Worker(blob:) spawner.
   sandbox-preview.js   Sole HTML/SVG sandbox-iframe factory.

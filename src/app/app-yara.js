@@ -476,11 +476,12 @@ extendApp({
     const title = document.createElement('span');
     title.className = 'yara-title';
     title.id = 'yara-title';
-    title.textContent = '\u{1F4D0} YARA Rules (' + totalRules + ')';
+    title.textContent = 'YARA rules (' + totalRules + ')';
     header.appendChild(title);
     const closeBtn = document.createElement('button');
     closeBtn.className = 'yara-close';
-    closeBtn.textContent = '\u2715';
+    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.appendChild(loupeIcon('x'));
     closeBtn.title = 'Close (Esc)';
     closeBtn.addEventListener('click', () => this._closeYaraDialog());
     header.appendChild(closeBtn);
@@ -527,13 +528,13 @@ extendApp({
 
     const prevBtn = document.createElement('button');
     prevBtn.className = 'yara-search-nav';
-    prevBtn.textContent = '\u25C0';
+    prevBtn.appendChild(loupeIcon('chevron-up'));
     prevBtn.title = 'Previous match (Shift+Enter)';
     searchWrap.appendChild(prevBtn);
 
     const nextBtn = document.createElement('button');
     nextBtn.className = 'yara-search-nav';
-    nextBtn.textContent = '\u25B6';
+    nextBtn.appendChild(loupeIcon('chevron-down'));
     nextBtn.title = 'Next match (Enter)';
     searchWrap.appendChild(nextBtn);
 
@@ -548,20 +549,8 @@ extendApp({
     spacer.style.flex = '1';
     toolbar.appendChild(spacer);
 
-    // Pre-H8 the toolbar laid five sibling buttons in a flat row
-    // (Save \u25be, Upload, Validate, \u2139, Run Scan). That made the busy
-    // "search bar + chips on the left, scattered actions on the right"
-    // composition feel unstructured. Post-H8 the actions are grouped:
-    //
-    //   [search\u2026]  \u2502  [\u{1F4DA} Rules \u25be]  [\u2714 Validate]  [\u25B6 Run Scan]   \u2139
-    //              ^                ^^^^^^^^^^^^^^   ^^^^^^^^^^^^   ^^^^^^^^^^^^^   ^
-    //              divider          library mgmt     correctness    primary CTA    reference
-    //
-    // The Rules menu collapses Save All / Save Uploaded / Upload /
-    // Clear-uploaded into one split-button so the "library management"
-    // surface lives in a single mental model. \u2139 is intentionally
-    // floated to the far right (separated by a small gap) so it reads
-    // as reference rather than action.
+    // Layout: [search] | [Rules ▾] [Validate] [Run scan]  [?]
+    // Rules holds upload / save / clear; ? opens the rule reference.
 
     // ── Toolbar divider (between search-wrap and action group) ──────
     const tbDiv = document.createElement('span');
@@ -569,7 +558,7 @@ extendApp({
     tbDiv.setAttribute('aria-hidden', 'true');
     toolbar.appendChild(tbDiv);
 
-    // ── Action group (Rules \u25be / Validate / Run Scan) ──────────────
+    // ── Action group (Rules / Validate / Run scan) ──────────────
     const actionGroup = document.createElement('div');
     actionGroup.className = 'yara-action-group';
 
@@ -593,7 +582,7 @@ extendApp({
 
     const rulesBtn = document.createElement('button');
     rulesBtn.className = 'tb-btn yara-tb-btn yara-rules-btn';
-    rulesBtn.innerHTML = '\u{1F4DA} Rules <span class="yara-rules-caret">\u25BE</span>';
+    rulesBtn.innerHTML = '<span>Rules</span>' + loupeIconSvg('chevron-down', 'tb-caret');
     rulesBtn.title = 'Manage rule library: upload, save, or clear uploaded rules';
 
     let rulesMenuOpen = false;
@@ -672,7 +661,7 @@ extendApp({
     // ── Validate button ─────────────────────────────────────────────
     const validateBtn = document.createElement('button');
     validateBtn.className = 'tb-btn yara-validate-btn';
-    validateBtn.textContent = '\u2714 Validate';
+    validateBtn.textContent = 'Validate';
     validateBtn.title = 'Validate all rules (built-in + uploaded)';
     validateBtn.addEventListener('click', () => {
       const allSrc = this._getAllYaraSource();
@@ -697,8 +686,8 @@ extendApp({
 
     // ── Scan button ─────────────────────────────────────────────────
     const scanBtn = document.createElement('button');
-    scanBtn.className = 'tb-btn yara-scan-btn';
-    scanBtn.textContent = '\u25B6 Run Scan';
+    scanBtn.className = 'tb-btn tb-accent-btn yara-scan-btn';
+    scanBtn.textContent = 'Run scan';
     scanBtn.title = 'Scan loaded file against these rules';
     scanBtn.addEventListener('click', () => this._yaraRunScan());
     actionGroup.appendChild(scanBtn);
@@ -710,7 +699,7 @@ extendApp({
     // it reads as a reference affordance rather than another action.
     const infoBtn = document.createElement('button');
     infoBtn.className = 'yara-info-btn';
-    infoBtn.textContent = 'i';
+    infoBtn.textContent = '?';
     infoBtn.title = 'YARA rule writing reference';
     infoBtn.addEventListener('click', () => this._openYaraInfoPopup(dialog));
     toolbar.appendChild(infoBtn);
@@ -854,7 +843,7 @@ extendApp({
             // Update total count
             const allRemaining = browser.querySelectorAll('.yara-rule-row');
             const titleEl = document.getElementById('yara-title');
-            if (titleEl) titleEl.textContent = '\u{1F4D0} YARA Rules (' + allRemaining.length + ')';
+            if (titleEl) titleEl.textContent = 'YARA rules (' + allRemaining.length + ')';
 
           });
           ruleSum.appendChild(delBtn);
@@ -900,7 +889,7 @@ extendApp({
     const status = document.createElement('div');
     status.id = 'yara-status';
     status.className = 'yara-status';
-    status.textContent = 'Ready \u2014 load a file and click Run Scan';
+    status.textContent = 'Ready \u2014 load a file and click Run scan';
     dialog.appendChild(status);
 
     // ── Results area ────────────────────────────────────────────────
@@ -1898,14 +1887,15 @@ extendApp({
     const hdr = document.createElement('div');
     hdr.className = 'yara-info-header';
     const h3 = document.createElement('h3');
-    h3.textContent = '\u{1F4D6} YARA Rule Reference';
+    h3.textContent = 'YARA rule reference';
     hdr.appendChild(h3);
     const closeBtn = document.createElement('button');
     // Reuse the main YARA dialog's close-button styling so the info popup
     // has the same rounded-square, red-tinted affordance as the parent
     // dialog header.
     closeBtn.className = 'yara-close';
-    closeBtn.textContent = '\u2715';
+    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.appendChild(loupeIcon('x'));
     closeBtn.title = 'Close';
     closeBtn.addEventListener('click', () => ov.remove());
     hdr.appendChild(closeBtn);

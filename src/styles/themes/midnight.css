@@ -1,18 +1,17 @@
 /* ══════════════════════════════════════════════════════
    Theme: Midnight (OLED pure-black)
    ──────────────────────────────────────────────────────
-   An overlay that sits on top of `body.dark`. Flattens the
-   layered dark gradient to true black (#000) for OLED /
-   low-ambient-light use, and bumps border/text contrast
-   modestly so UI chrome doesn't melt into the void.
+   An overlay on top of `body.dark` with true-black (#000)
+   surfaces for OLED / low-light use, and slightly stronger
+   borders and text so the UI stays legible.
 
    Activation: <body class="dark theme-midnight">
    Registry:   src/app/app-ui.js → THEMES
    ══════════════════════════════════════════════════════ */
 
 /* ── Token overrides ──────────────────────────────────────────────────
-   Midnight inherits the `body.dark` cyan accent — only the hairlines
-   are bumped so dividers remain visible on pure-black surfaces. */
+   Midnight keeps the `body.dark` accent. Surfaces drop to pure black and
+   hairlines are lifted so dividers stay visible. */
 body.theme-midnight {
   --hairline-soft:   rgba(255, 255, 255, .08);
   --hairline:        rgba(255, 255, 255, .1);
@@ -47,58 +46,14 @@ body.theme-midnight {
   --banner-ok-bg:      rgba(74, 222, 128, .08);
   --banner-ok-text:    #4ade80;
   --banner-ok-border:  rgba(74, 222, 128, .28);
-}
 
-body.theme-midnight {
-  background: #000;
-  background-image: none;
-  color: #e5e5ec;
-}
-
-/* Toolbar / viewer-toolbar — no blur halo, solid near-black */
-body.theme-midnight #toolbar {
-  background: rgba(0, 0, 0, .92);
-  border-bottom-color: rgba(255, 255, 255, .12);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, .04);
-}
-
-body.theme-midnight #viewer-toolbar {
-  background: rgba(0, 0, 0, .9);
-  border-color: rgba(255, 255, 255, .12);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, .04);
-}
-
-/* Sidebar — pure black, crisper separator */
-body.theme-midnight #sidebar {
-  background: #000;
-  border-left-color: rgba(255, 255, 255, .12);
-}
-
-/* Stronger hairlines so section dividers stay visible on #000 */
-body.theme-midnight .sb-details               { border-color: rgba(255, 255, 255, .1); }
-body.theme-midnight .sb-section               { border-color: rgba(255, 255, 255, .12); }
-body.theme-midnight .hash-table td,
-body.theme-midnight .meta-table td,
-body.theme-midnight .ext-table td             { border-color: rgba(255, 255, 255, .1); }
-body.theme-midnight .ext-table th             { border-bottom-color: rgba(255, 255, 255, .14); }
-body.theme-midnight .tb-separator             { background: rgba(255, 255, 255, .14); }
-
-/* Toolbar buttons — slightly brighter outline so they read off pure black */
-body.theme-midnight .tb-btn {
-  background: rgba(255, 255, 255, .03);
-  border-color: rgba(255, 255, 255, .12);
-  color: rgba(255, 255, 255, .82);
-}
-
-/* Legibility bumps — lift muted greys a touch on pure black */
-body.theme-midnight .sb-details-summary       { color: rgba(255, 255, 255, .7); }
-body.theme-midnight .sb-section               { color: rgba(255, 255, 255, .55); }
-body.theme-midnight #zoom-level,
-body.theme-midnight #doc-search-count         { color: rgba(255, 255, 255, .62); }
-body.theme-midnight .ioc-decoded-from         { color: rgba(255, 255, 255, .55); }
-
-/* Drop zone — match the flat black base */
-body.theme-midnight #drop-zone {
-  background: rgba(255, 255, 255, .02);
-  border-color: rgba(255, 255, 255, .18);
+  /* ── App shell ── */
+  --bg:              #000000;
+  --chrome-bg:       rgba(0, 0, 0, .85);
+  --surface:         #0b0b0d;
+  --surface-hover:   #151518;
+  --surface-active:  #1e1e22;
+  --border:          rgba(255, 255, 255, .12);
+  --border-strong:   rgba(255, 255, 255, .2);
+  --text-strong:     #ffffff;
 }
