@@ -1133,9 +1133,7 @@ extendApp({
       host.innerHTML = '';
       host.appendChild(view.root());
       this._timelineCurrent = view;
-      if (typeof this._replayCaseTimelineMerges === 'function') {
-        await this._replayCaseTimelineMerges(view);
-      }
+      await this._replayTimelineMerges(view);
 
       // Hide the analyser chrome that doesn't belong on a Timeline screen:
       // sidebar (close if open), viewer toolbar. The toolbar Close button
@@ -1158,11 +1156,10 @@ extendApp({
       const host = document.getElementById('timeline-root');
       if (host) host.innerHTML = '';
       document.body.classList.remove('has-timeline');
-      // Keep the workspace. The failed file stays in the picker; the
-      // view goes back to the drop zone so the analyst can reopen another.
+      // The failed file stays in the workspace menu; the view goes
+      // back to the drop zone.
       this._workspaceViewClosed = true;
-      this._clearFile({ keepCase: true });
-      if (typeof this._renderCaseBar === 'function') this._renderCaseBar();
+      this._clearFile({ keepWorkspace: true });
     } finally {
       this._setLoading(false);
     }
@@ -1321,13 +1318,11 @@ extendApp({
     // #page-container, restores the drop-zone, hides viewer-toolbar /
     // btn-close, closes the sidebar, nulls _fileMeta / _navStack /
     // findings, re-renders breadcrumbs, clears search, and resets zoom.
-    const activeId = this.case && this.case.activeId;
+    // Every source was removed, so the workspace entry goes too.
+    const activeId = this.workspace.activeId;
     this._workspaceViewClosed = true;
-    this._clearFile({ keepCase: true });
-    if (activeId != null && this.case && typeof LoupeCase !== 'undefined') {
-      LoupeCase.remove(this.case, activeId);
-    }
-    if (typeof this._renderCaseBar === 'function') this._renderCaseBar();
+    this._clearFile({ keepWorkspace: true });
+    if (activeId != null) this._removeWorkspaceEntry(activeId);
   },
 
   // ── Multi-source merge: add a file to the active Timeline ──────────

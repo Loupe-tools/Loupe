@@ -46,6 +46,7 @@ const ctx = loadModules(
   [
     'src/constants.js',
     'src/archive-budget.js',
+    'src/workspace.js',
     'src/app/app-core.js',
     'src/app/app-load.js',
   ],

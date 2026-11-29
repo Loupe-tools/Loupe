@@ -33,12 +33,10 @@ class App {
     this.zoom = 100; this.dark = true; this.findings = null;
     this.fileHashes = null; this.sidebarOpen = false; this.activeTab = 'summary';
     this.currentResult = null; this._yaraResults = null; this._yaraEscHandler = null;
-    // Session workspace. Opening or dropping a file appends it.
-    this.case = (typeof LoupeCase !== 'undefined') ? LoupeCase.create() : null;
+    // Open files for this session (src/workspace.js). True while no
+    // entry is on screen (after ✕, or between stash and the next show).
+    this.workspace = LoupeWorkspace.create();
     this._workspaceViewClosed = false;
-    this._pendingCaseAdd = false;
-    this._caseAddNext = false;
-    this._caseRetainId = null;
     // ── Render-epoch fence (Phase-1 of the C1/C2/C3 fix) ────────────────
     // Monotonic counter bumped by `RenderRoute.run` on entry and on every
     // fallback (watchdog timeout, size-cap, generic renderer error). Phase-2
@@ -531,10 +529,8 @@ class App {
     // macOS Chrome's drag-drop `EncodingError` bug.
     document.getElementById('btn-open').addEventListener('click', () => this._toggleOpenMenu());
     document.getElementById('btn-close').addEventListener('click', () => {
-      // Close the view only. The file stays in the workspace picker.
-      if (typeof this._closeWorkspaceView === 'function') this._closeWorkspaceView();
-      else if (this._timelineCurrent) this._clearTimelineFile();
-      else this._clearFile();
+      // Close the view only. The file stays in the workspace menu.
+      this._closeWorkspaceView();
     });
 
     document.getElementById('btn-security').addEventListener('click', () => this._toggleSidebar());
@@ -973,7 +969,6 @@ class App {
     // on some folder drops and the handle API sidesteps it entirely.
     const hasHandleDir = fsHandles.some(h => h && h.kind === 'directory');
     if (hasHandleDir) {
-      this._pendingCaseAdd = false;
       this._ingestFolderFromHandles(fsHandles, fileList);
       return;
     }
@@ -981,7 +976,6 @@ class App {
     // Path 1 — directory present in fsEntries → folder root.
     const hasDir = fsEntries.some(e => e && e.isDirectory);
     if (hasDir) {
-      this._pendingCaseAdd = false;
       // Pass the original FileList through so that, if the browser's
       // directory walker fails (Chromium macOS EncodingError on
       // `readEntries()` is a known offender), the ingest can fall back
@@ -997,7 +991,6 @@ class App {
     const hasRelPaths = fileList.some(f =>
       f && typeof f.webkitRelativePath === 'string' && f.webkitRelativePath);
     if (hasRelPaths) {
-      this._pendingCaseAdd = false;
       this._ingestFolderFromRelativePaths(fileList);
       return;
     }
@@ -1005,12 +998,9 @@ class App {
     // Path 3 — multi-file loose drop / multi-select picker. Bundle into
     // a synthetic "Dropped files" root so we never silently drop file 2..N.
     if (fileList.length > 1) {
-      this._pendingCaseAdd = false;
-      // A pile dropped onto a workspace that is not already a timeline
-      // joins that workspace one file at a time. An open timeline still
-      // takes the merge path below.
-      if (o.fromDrop && this._caseHasOpenFile() && !this._timelineCurrent
-          && typeof this._addDroppedFiles === 'function') {
+      // A pile dropped onto a shown analyser view adds one entry per
+      // file. A shown Timeline takes the merge path below.
+      if (o.fromDrop && this._workspaceHasEntry() && !this._timelineCurrent) {
         this._addDroppedFiles(fileList);
         return;
       }
@@ -1066,9 +1056,7 @@ class App {
         if (allEligible) {
           (async () => {
             this._resetNavStack();
-            if (!this._workspaceViewClosed && typeof this._stashActiveCaseSource === 'function') {
-              this._stashActiveCaseSource();
-            }
+            this._stashShownEntry();
             // Mount the first file as a Timeline, then await the kick.
             // `_timelineTryHandle` does not go through `_loadFile`, so
             // the workspace entry is recorded only after the mount sticks.
@@ -1083,18 +1071,7 @@ class App {
               this._ingestLooseMultiFile(fileList);
               return;
             }
-            this._workspaceViewClosed = false;
-            const already = (typeof LoupeCase !== 'undefined')
-              ? LoupeCase.findByFile(this.case, fileList[0]) : null;
-            if (already) {
-              LoupeCase.activate(this.case, already.id);
-              already.kind = 'timeline';
-              already.file = fileList[0];
-              if (typeof this._renderCaseBar === 'function') this._renderCaseBar();
-            } else if (typeof this._noteCaseLoad === 'function') {
-              this._noteCaseLoad(fileList[0]);
-              if (typeof this._markCaseTimeline === 'function') this._markCaseTimeline();
-            }
+            this._markWorkspaceTimeline(fileList[0]);
             for (let i = 1; i < fileList.length; i++) {
               try {
                 await this._timelineAddFile(fileList[i]);
@@ -1109,25 +1086,10 @@ class App {
       return;
     }
 
-    // Path 4 — single file. It joins the workspace. A merge-eligible
-    // log dropped onto an open timeline still merges into that timeline.
+    // Path 4 — single file. `_loadFile` adds it to the workspace, or
+    // merges it into a shown Timeline.
     if (!fileList.length) return;
-    const file = fileList[0];
-    const ext = (file && file.name) ? file.name.split('.').pop().toLowerCase() : '';
-    if (o.fromDrop && this._timelineCurrent && this._timelineAddFile
-        && typeof TIMELINE_MERGE_ELIGIBLE_KINDS !== 'undefined'
-        && TIMELINE_MERGE_ELIGIBLE_KINDS.has(ext)) {
-      this._pendingCaseAdd = false;
-      this._timelineAddFile(file).catch((err) => {
-        if (typeof this._reportNonFatal === 'function') {
-          this._reportNonFatal('workspace-drop-merge', err);
-        }
-      });
-      return;
-    }
-    this._pendingCaseAdd = false;
-    this._resetNavStack();
-    this._loadFile(file);
+    this._loadFile(fileList[0]);
   }
 
   // ── Folder ingress: webkitGetAsEntry path ──────────────────────────

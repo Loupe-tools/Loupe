@@ -57,42 +57,10 @@ extendApp({
     return this._renderEpoch;
   },
 
-  async _loadFile(file, prefetchedBuffer /* optional – passed by Timeline fallback */) {
-    // A fresh file joins the workspace. Stash the view that is on
-    // screen first. Drill-down, a picker reopen, and a timeline
-    // fallback re-entry must not stash or append a second entry.
-    const retaining = this._caseRetainId != null;
-    const drill = !!this._caseDrillLoad;
-    this._caseDrillLoad = false;
-    this._caseDrillThisLoad = drill;
-    // A merge-eligible log opened while a Timeline is showing joins
-    // that Timeline. Stashing first would destroy the view, so
-    // `_timelineTryHandle` would open a second file instead of merging.
-    const mergeExt = (file && file.name) ? String(file.name).split('.').pop().toLowerCase() : '';
-    const mergeIntoTimeline = !this._skipTimelineRoute && !drill && !retaining
-      && !!this._timelineCurrent
-      && typeof TIMELINE_MERGE_ELIGIBLE_KINDS !== 'undefined'
-      && TIMELINE_MERGE_ELIGIBLE_KINDS.has(mergeExt);
-    if (!this._skipTimelineRoute && !drill && !retaining && !mergeIntoTimeline
-        && typeof this._reopenWorkspaceFile === 'function'
-        && this._reopenWorkspaceFile(file)) {
-      return;
-    }
-    if (!this._skipTimelineRoute && !drill && !retaining && !mergeIntoTimeline) {
-      if (!this._workspaceViewClosed && typeof this._stashActiveCaseSource === 'function') {
-        this._stashActiveCaseSource();
-      }
-      this._workspaceViewClosed = false;
-      // A new workspace file is not a drill, even if the previous view
-      // still had a nav stack (paste, for example, does not reset it).
-      if (typeof this._resetNavStack === 'function') this._resetNavStack();
-    }
-    if (this._skipTimelineRoute) {
-      if (typeof this._demoteCaseTimeline === 'function') this._demoteCaseTimeline();
-    } else if (!mergeIntoTimeline && typeof this._noteCaseLoad === 'function') {
-      this._noteCaseLoad(file);
-    }
-    this._caseDrillThisLoad = false;
+  // opts.drill: drill-down inside the shown file (see openInnerFile).
+  // opts.workspaceId: re-render that workspace entry.
+  async _loadFile(file, prefetchedBuffer /* optional – passed by Timeline fallback */, opts = {}) {
+    if (this._workspaceBeforeLoad(file, opts)) return;
     // ── Stale-load token bump ───────────────────────────────
     // Monotonic per-`_loadFile` invocation. Async work queued by the
     // *previous* load (QR decoders running over a PDF page raster, the
@@ -136,7 +104,7 @@ extendApp({
     if (!this._skipTimelineRoute
       && this._timelineTryHandle
       && this._timelineTryHandle(file)) {
-      if (typeof this._markCaseTimeline === 'function') this._markCaseTimeline();
+      this._markWorkspaceTimeline();
       return;
     }
 
@@ -1495,8 +1463,7 @@ extendApp({
     // overwriting the restored ancestor's `currentResult`. Mirrors the
     // `_timelineLoadInFlight` pattern in `timeline-router.js`. Only the
     // test API reads this field; production logic is unaffected.
-    this._caseDrillLoad = true;
-    const _innerP = this._loadFile(file, parentBuf || null)
+    const _innerP = this._loadFile(file, parentBuf || null, { drill: true })
       .catch(() => { /* errors already surfaced by _loadFile */ });
     this._openInnerFileInFlight = _innerP;
     _innerP.then(() => {
@@ -1811,7 +1778,7 @@ extendApp({
     // stored no results (`null`, not an empty list). Run it now against
     // the restored buffer. A finished scan — including zero hits — is
     // an array and is left alone.
-    if (state.yaraResults == null && typeof this._autoYaraScan === 'function') {
+    if (state.yaraResults == null) {
       const cr = this.currentResult;
       if (cr && (cr.buffer || cr.yaraBuffer)) this._autoYaraScan();
     }
