@@ -253,25 +253,66 @@ extendApp({
     menu.replaceChildren();
     for (let i = 0; i < sources.length; i++) {
       const src = sources[i];
+      const face = this._caseTileFace(src);
       const tile = document.createElement('button');
       tile.type = 'button';
-      tile.className = 'case-tile' + (src.id === active ? ' is-active' : '');
+      tile.className = 'case-tile case-tone-' + face.tone + (src.id === active ? ' is-active' : '');
       tile.setAttribute('role', 'menuitemradio');
       tile.setAttribute('aria-checked', src.id === active ? 'true' : 'false');
+      const mark = document.createElement('span');
+      mark.className = 'case-tile-mark';
+      mark.textContent = face.icon;
+      mark.setAttribute('aria-hidden', 'true');
+      const text = document.createElement('span');
+      text.className = 'case-tile-text';
       const name = document.createElement('span');
       name.className = 'case-tile-name';
       name.textContent = src.name || 'Untitled';
       const meta = document.createElement('span');
       meta.className = 'case-tile-meta';
-      meta.textContent = src.kind === 'timeline' ? 'Timeline' : 'File';
-      tile.appendChild(name);
-      tile.appendChild(meta);
+      meta.textContent = face.label;
+      text.appendChild(name);
+      text.appendChild(meta);
+      tile.appendChild(mark);
+      tile.appendChild(text);
       tile.addEventListener('click', () => {
         this._closeCaseSwitcher();
         this._switchCaseSource(src.id);
       });
       menu.appendChild(tile);
     }
+  },
+
+  _caseTileFace(src) {
+    const name = (src && src.name) || '';
+    const ext = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
+    if (src && src.kind === 'timeline') {
+      return {
+        icon: '📈',
+        label: ext ? ('Timeline · ' + ext.toUpperCase()) : 'Timeline',
+        tone: 'timeline',
+      };
+    }
+    const groups = [
+      { tone: 'script', label: 'Script', icon: '📜', exts: ['ps1', 'bat', 'cmd', 'vbs', 'js', 'sh', 'py', 'php', 'hta', 'wsf'] },
+      { tone: 'pdf', label: 'PDF', icon: '📕', exts: ['pdf'] },
+      { tone: 'email', label: 'Email', icon: '✉️', exts: ['eml', 'msg'] },
+      { tone: 'sheet', label: 'Spreadsheet', icon: '📊', exts: ['xls', 'xlsx', 'xlsm', 'ods', 'csv', 'tsv'] },
+      { tone: 'slides', label: 'Slides', icon: '📽️', exts: ['ppt', 'pptx', 'pptm', 'odp'] },
+      { tone: 'doc', label: 'Document', icon: '📄', exts: ['doc', 'docx', 'docm', 'odt', 'rtf'] },
+      { tone: 'archive', label: 'Archive', icon: '📦', exts: ['zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'cab', 'iso', 'img'] },
+      { tone: 'image', label: 'Image', icon: '🖼️', exts: ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'svg', 'webp', 'ico', 'tif', 'tiff'] },
+      { tone: 'web', label: 'Web', icon: '🌐', exts: ['html', 'htm', 'xml', 'json', 'mht'] },
+      { tone: 'text', label: 'Text', icon: '📝', exts: ['txt', 'log', 'md'] },
+      { tone: 'cert', label: 'Certificate', icon: '🔐', exts: ['pem', 'crt', 'cer', 'p12', 'pfx', 'key'] },
+      { tone: 'binary', label: 'Program', icon: '⚙️', exts: ['exe', 'dll', 'msi', 'sys', 'scr'] },
+      { tone: 'pcap', label: 'Packet capture', icon: '📡', exts: ['pcap', 'pcapng', 'cap'] },
+      { tone: 'log', label: 'Event log', icon: '🗂️', exts: ['evtx'] },
+    ];
+    for (let i = 0; i < groups.length; i++) {
+      if (groups[i].exts.indexOf(ext) >= 0) return groups[i];
+    }
+    return { icon: '📄', label: ext ? ext.toUpperCase() : 'File', tone: 'file' };
   },
 
   _toggleCaseSwitcher() {
