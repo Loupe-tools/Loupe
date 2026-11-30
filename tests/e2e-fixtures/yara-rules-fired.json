@@ -1,7 +1,6 @@
 {
   "anchorFixtures": {
     "examples/archives/example-security.evtx.tar.gz": [
-      "Confusable_Codepoint_Density",
       "Embedded_Compressed_Stream"
     ],
     "examples/archives/example.7z": [
@@ -29,7 +28,6 @@
       "SSH_Private_Key_Reference"
     ],
     "examples/elf/example": [
-      "ELF_Reverse_Shell",
       "Info_Reverse_Shell_Patterns"
     ],
     "examples/elf/example.so": [
@@ -194,11 +192,13 @@
     ],
     "examples/office/example.docm": [
       "Office_Macro_Project_Present",
-      "PPAM_PPTM_AddIn",
       "VBA_AutoExec_Trigger"
     ],
     "examples/office/example.iqy": [
       "IQY_Web_Query_File"
+    ],
+    "examples/office/example.pptm": [
+      "PPAM_PPTM_AddIn"
     ],
     "examples/office/example.rtf": [
       "Standalone_RTF_Obfuscation"
@@ -230,6 +230,7 @@
       "VBA_WbemDisp_WMI"
     ],
     "examples/onenote/onenote-example.one": [
+      "Embedded_PE_Header",
       "OneNote_Any_Embedded_File"
     ],
     "examples/pdf/javascript-example.pdf": [
@@ -401,10 +402,10 @@
     ]
   },
   "summary": {
-    "anchorFixtures": 72,
-    "rulesFiredInCorpus": 255,
+    "anchorFixtures": 73,
+    "rulesFiredInCorpus": 254,
     "rulesUnanchored": 339,
-    "totalRulesDefined": 594
+    "totalRulesDefined": 593
   },
   "unanchoredRules": [
     "AD_Database_Dump",
@@ -455,9 +456,9 @@
     "ELF_Persistence_Mechanism",
     "ELF_Proc_Hiding",
     "ELF_Ptrace_AntiDebug",
+    "ELF_Reverse_Shell",
     "ELF_Self_Deletion",
     "ELF_UPX_Packed",
-    "Embedded_PE_Header",
     "Encoded_Base64_OLE_Document",
     "Encoded_Base64_PDF",
     "Encoded_Base64_ZIP",

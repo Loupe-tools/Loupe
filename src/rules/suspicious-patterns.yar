@@ -1,17 +1,17 @@
 rule Embedded_PE_Header
 {
     meta:
-        description = "File contains an embedded MZ PE header (4D5A9000) — hidden executable inside non-PE file"
+        description = "Windows executable hidden inside a document, image, script or other non-executable file — MZ header followed by a valid PE header"
         severity    = "critical"
         category    = "defense-evasion"
         mitre       = "T1027.009"
-        applies_to  = "any"
+        applies_to  = "any, !is_native_binary, !is_archive, !msi, !msix, !jar"
 
     strings:
-        $mz = { 4D 5A 90 00 }
+        $mz = { 4D 5A }
 
     condition:
-        not ($mz at 0) and $mz
+        for any i in (1..#mz) : ( @mz[i] > 0 and uint32(@mz[i] + uint32(@mz[i] + 0x3C)) == 0x00004550 )
 }
 
 rule Suspicious_COM_Hijack_CLSID

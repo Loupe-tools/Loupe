@@ -45,7 +45,8 @@ test.describe('Office (OOXML / CFB / OpenDocument)', () => {
   test('macro-bearing .xlsm fires Office_Macro_Project_Present', async () => {
     const findings = await loadFixture(ctx.page, 'examples/office/example.xlsm');
     expect(ruleNames(findings)).toContain('Office_Macro_Project_Present');
-    expect(isRiskAtLeast(findings.risk, 'high')).toBe(true);
+    // Macros but no auto-run handler: medium, not high.
+    expect(findings.risk).toBe('medium');
   });
 
   test('macro-bearing .pptm fires Office_Macro_Project_Present + PPAM_PPTM_AddIn', async () => {
