@@ -146,6 +146,11 @@ function _tlsFromView(file, formatKind, view, existingLabels) {
   view._evtxEvents = null;
   view._baseColumns = null;
   view._extractedCols = null;
+  // The constructor queued a render, post-mount timers, a
+  // ResizeObserver and document listeners. Destroy the wrapper so none
+  // of them run against the fields nulled above (or leak). Nothing it
+  // still references belongs to the record.
+  try { view.destroy(); } catch (_) { /* best-effort: the record is complete */ }
   return record;
 }
 

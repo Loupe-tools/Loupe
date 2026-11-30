@@ -866,6 +866,9 @@ class TimelineView {
 
     this._root = root;
     this._els = {
+      // Set by `_buildSourcesBar` above; keep it or the chip bar never
+      // re-renders after a toggle.
+      sourcesBar: this._els && this._els.sourcesBar,
       host, toolbar,
       scrubber: scrubber.body,
       scrubberSection: scrubber,
