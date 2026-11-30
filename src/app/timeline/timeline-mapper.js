@@ -90,6 +90,9 @@
 // lowercase because mapper lookups ("computer" / "Computer" /
 // "COMPUTER") all resolve to the same index.
 function _tlmCol(source, name) {
+  // Fast path: the mappers pass the same alias literals for every row.
+  const hit = source._colIdxByAlias && source._colIdxByAlias.get(name);
+  if (hit !== undefined) return hit;
   if (!source._colIdxCache) {
     const m = new Map();
     const cols = source.baseColumns || [];
@@ -100,7 +103,9 @@ function _tlmCol(source, name) {
     source._colIdxCache = m;
   }
   const idx = source._colIdxCache.get(String(name || '').toLowerCase());
-  return idx == null ? -1 : idx;
+  const out = idx == null ? -1 : idx;
+  (source._colIdxByAlias || (source._colIdxByAlias = new Map())).set(name, out);
+  return out;
 }
 
 // Return the first non-empty `baseCellArr` cell matching any of the

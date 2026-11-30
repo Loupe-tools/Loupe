@@ -296,84 +296,183 @@ function buildCompositeSchema(sources) {
 // schema plan. Rows appear in source-add order (NOT time-sorted); the
 // view's `_sortedFullIdx` handles chronology.
 //
-// Heap profile: allocates one `string[]` of length `compositeColumns.length`
-// per source row, then delegates to `RowStoreBuilder.addRow`. The
-// builder packs rows into chunks (~50k rows / 16 MB each) so peak
-// intermediate allocation stays bounded even for multi-million-row
-// merges.
+// Byte-level: native cells are copied straight from each source chunk's
+// bytes (no decode / re-encode — they are usually the bulk, e.g. a JSON
+// `Raw` column), the `__source` label and mapper outputs are encoded once
+// per cell, and only the base columns the source's mapper actually reads
+// are decoded (`_compositeMapperReadSet`). Per composite cell the value is
+// the native cell when this source emits one there, else the mapper's
+// value for that canonical column, else the source label for `__source`,
+// else empty — the same precedence the row-at-a-time builder applied.
+// Output is chunked at 50k rows / 16 MB like RowStoreBuilder.
 function buildCompositeStore(sources, plan) {
-  const builder = new RowStoreBuilder(plan.compositeColumns);
-  const totalCols = plan.compositeColumns.length;
-  // Pre-compute canonical col name → composite col index.
-  // (plan.canonicalIdx is shared by every source's plan.)
+  const columns = plan.compositeColumns;
+  const totalCols = columns.length;
   const canonicalIdx = plan.sourceColPlans[0]
     ? plan.sourceColPlans[0].canonicalIdx
     : new Map();
+  const canonKeyAt = new Array(totalCols).fill(null);
+  for (const [k, idx] of canonicalIdx) if (idx >= 0 && idx < totalCols) canonKeyAt[idx] = k;
+  const iSource = canonicalIdx.get('__source');
 
-  // Per-source scratch row buffer (re-used for the mapper input only).
-  // The output cell buffer MUST be freshly allocated per row because
-  // `RowStoreBuilder.addRow` pushes references into a pending queue and
-  // flushes them in batches — re-using one scratch array would leave
-  // every pending row pointing at the last iteration's cells.
-  const baseRowBuf = [];
-
-  // Amortised cooperative-cancel poll. This is a byte-intensive
-  // main-thread pass over the SUM of every source's rows (multi-million
-  // on a large merge); poll once per block so an active parser-watchdog
-  // signal can preempt it rather than wedging the UI (invariant #12).
+  const w = _compositeWriter(totalCols);
+  const dec = new TextDecoder('utf-8');
   let rowsDone = 0;
 
   for (let s = 0; s < sources.length; s++) {
     const src = sources[s];
-    const srcPlan = plan.sourceColPlans[s];
-    const mapper = timelineMapperFor(src.formatKind);
     const store = src.baseStore;
     if (!store) continue;
-    const rc = store.rowCount;
+    const mapper = timelineMapperFor(src.formatKind);
     const baseColCount = store.colCount;
-    baseRowBuf.length = baseColCount;
-    const sourceLabel = src.sourceLabel || '';
-    // Pre-resolve canonical indices so the inner loop is straight-line.
-    const iSource = canonicalIdx.get('__source');
+    // Native base column feeding each composite column (last emit wins).
+    const nativeAt = new Int32Array(totalCols).fill(-1);
+    for (const e of plan.sourceColPlans[s].nativeEmit) nativeAt[e.compositeColIdx] = e.baseColIdx;
+    const label = src.sourceLabel || '';
+    const readSet = _compositeMapperReadSet(mapper, src, store);
+    const row = new Array(baseColCount).fill('');
 
-    for (let r = 0; r < rc; r++) {
-      if ((rowsDone++ & 0x3fff) === 0) throwIfAborted();
-      // Fresh per-row cell buffer — see note above on builder batching.
-      const cellBuf = new Array(totalCols);
-      for (let c = 0; c < totalCols; c++) cellBuf[c] = '';
-      store.getRowInto(r, baseRowBuf);
-
-      // Stamp `__source` for every row (uniform). Format identity is
-      // intentionally NOT a canonical column — the source filename
-      // already conveys it and the per-chip format badge in the
-      // source-bar covers the explicit case.
-      if (iSource != null) cellBuf[iSource] = sourceLabel;
-
-      // Project canonical cells via the format-specific mapper.
-      const mapped = mapper(src, baseRowBuf);
-      if (mapped) {
-        for (const k in mapped) {
-          const idx = canonicalIdx.get(k);
-          if (idx != null) {
-            const v = mapped[k];
-            cellBuf[idx] = v == null ? '' : String(v);
-          }
+    for (let ci = 0; ci < store.chunks.length; ci++) {
+      const chunk = store.chunks[ci];
+      const bytes = chunk.bytes, offsets = chunk.offsets, ascii = chunk.allAscii;
+      const stride = baseColCount + 1;
+      for (let r = 0; r < chunk.rowCount; r++) {
+        if ((rowsDone++ & 0x3fff) === 0) throwIfAborted();
+        const base = r * stride;
+        for (let k = 0; k < readSet.length; k++) {
+          const c = readSet[k];
+          const a = offsets[base + c], b = offsets[base + c + 1];
+          row[c] = a === b ? '' : (ascii ? _decodeAsciiSlice(bytes, a, b) : dec.decode(bytes.subarray(a, b)));
         }
+        const mapped = mapper ? mapper(src, row) : null;
+        w.beginRow();
+        for (let c = 0; c < totalCols; c++) {
+          const nb = nativeAt[c];
+          if (nb >= 0) {
+            w.putBytes(bytes, offsets[base + nb], offsets[base + nb + 1], ascii);
+          } else {
+            const key = canonKeyAt[c];
+            if (key !== null && mapped && Object.prototype.hasOwnProperty.call(mapped, key)) {
+              const v = mapped[key];
+              w.putString(v == null ? '' : String(v));
+            } else if (c === iSource) {
+              w.putString(label);
+            }
+          }
+          w.endCell();
+        }
+        w.endRow();
       }
-
-      // Emit this source's native cells into their composite positions.
-      const emit = srcPlan.nativeEmit;
-      for (let e = 0; e < emit.length; e++) {
-        const cc = emit[e];
-        const v = baseRowBuf[cc.baseColIdx];
-        cellBuf[cc.compositeColIdx] = v == null ? '' : String(v);
-      }
-
-      builder.addRow(cellBuf);
     }
   }
+  return RowStore.fromChunks(columns, w.finish());
+}
 
-  return builder.finalize();
+// Which base columns `mapper` reads for this source. Recorded with a Proxy
+// over an all-empty row, an all-filled row, and the first rows of the
+// source (the probing mappers read further candidates only when earlier
+// ones are empty), then checked on later rows against a fully decoded
+// row. Any disagreement falls back to decoding every column.
+function _compositeMapperReadSet(mapper, src, store) {
+  const n = store.colCount;
+  const all = [];
+  for (let c = 0; c < n; c++) all.push(c);
+  if (!mapper || !n) return all;
+  const seen = new Set();
+  const probe = (cells) => {
+    const p = new Proxy(cells, {
+      get(t, k) {
+        if (typeof k === 'string' && k.length && k.charCodeAt(0) >= 48 && k.charCodeAt(0) <= 57) seen.add(+k);
+        return t[k];
+      },
+    });
+    mapper(src, p);
+  };
+  try {
+    probe(new Array(n).fill(''));
+    probe(new Array(n).fill('x'));
+    const rc = store.rowCount;
+    const learn = Math.min(rc, 200);
+    for (let r = 0; r < learn; r++) probe(store.getRow(r));
+    const readSet = Array.from(seen).filter(c => c >= 0 && c < n).sort((a, b) => a - b);
+    const partial = new Array(n);
+    for (let r = learn; r < Math.min(rc, learn + 500); r++) {
+      const full = store.getRow(r);
+      partial.fill('');
+      for (const c of readSet) partial[c] = full[c];
+      if (JSON.stringify(mapper(src, full)) !== JSON.stringify(mapper(src, partial))) return all;
+    }
+    return readSet;
+  } catch (_) {
+    return all;
+  }
+}
+
+// Chunked RowStore writer for `buildCompositeStore`.
+function _compositeWriter(colCount) {
+  const stride = colCount + 1;
+  const ROWS = 50000;
+  const SOFT_CAP = 16 * 1024 * 1024;
+  const enc = new TextEncoder();
+  const chunks = [];
+  let bytes, offsets, pos, rows, hi, base, col;
+  // Chunks are sized for the soft cap up front so filling one never
+  // re-copies (growth only happens for a single row larger than that).
+  const start = () => {
+    bytes = new Uint8Array(SOFT_CAP + (1 << 20));
+    offsets = new Uint32Array(ROWS * stride);
+    pos = 0; rows = 0; hi = 0;
+  };
+  const ensure = (n) => {
+    if (pos + n <= bytes.length) return;
+    let size = bytes.length * 2;
+    while (size < pos + n) size *= 2;
+    const next = new Uint8Array(size);
+    next.set(bytes.subarray(0, pos));
+    bytes = next;
+  };
+  const flush = () => {
+    if (!rows) return;
+    chunks.push({
+      // Keep the buffer unless most of it is unused (the last chunk).
+      bytes: pos < bytes.length / 2 ? bytes.slice(0, pos) : bytes.subarray(0, pos),
+      offsets: rows === ROWS ? offsets : offsets.slice(0, rows * stride),
+      rowCount: rows,
+      allAscii: hi < 0x80,
+    });
+    start();
+  };
+  start();
+  return {
+    beginRow() { base = rows * stride; offsets[base] = pos; col = 0; },
+    endCell() { offsets[base + (++col)] = pos; },
+    endRow() { rows++; if (rows === ROWS || pos >= SOFT_CAP) flush(); },
+    putBytes(src, a, b, srcAscii) {
+      const len = b - a;
+      if (!len) return;
+      ensure(len);
+      if (len > 32) bytes.set(src.subarray(a, b), pos);
+      else for (let k = 0; k < len; k++) bytes[pos + k] = src[a + k];
+      if (!srcAscii) for (let k = a; k < b; k++) hi |= src[k];
+      pos += len;
+    },
+    putString(str) {
+      const len = str.length;
+      if (!len) return;
+      ensure(len * 3);
+      let k = 0;
+      for (; k < len; k++) {
+        const ch = str.charCodeAt(k);
+        if (ch >= 0x80) break;
+        bytes[pos + k] = ch;
+      }
+      if (k === len) { pos += len; return; }
+      const r = enc.encodeInto(str, bytes.subarray(pos));
+      pos += r.written;
+      hi |= 0x80;
+    },
+    finish() { flush(); return chunks; },
+  };
 }
 
 // ── Time + bitmap + sort helpers ───────────────────────────────────────────

@@ -158,9 +158,19 @@ function _tlsFromView(file, formatKind, view, existingLabels) {
 // `TimelineView.fromXxx` intermediate parser. Returns a
 // Promise<SourceRecord>. `existingLabels` is a Set of labels already
 // used in the current merge — used to dedup filename collisions.
-async function timelineSourceFromFile(file, buffer, formatKind, existingLabels) {
+//
+// `opts.buildView(file, buffer, formatKind)` — optional async parser tried
+// first (the App passes its Timeline-worker parse so merges don't block
+// the main thread); resolving null falls back to the main-thread
+// factories below.
+async function timelineSourceFromFile(file, buffer, formatKind, existingLabels, opts) {
   let view = null;
-  if (formatKind === 'evtx') {
+  if (opts && typeof opts.buildView === 'function') {
+    view = await opts.buildView(file, buffer, formatKind);
+  }
+  if (view) {
+    // Built off-thread; the SQLite browser-history check below still applies.
+  } else if (formatKind === 'evtx') {
     view = await TimelineView.fromEvtx(file, buffer);
   } else if (formatKind === 'csv' || formatKind === 'tsv' || formatKind === 'log') {
     const explicit = formatKind === 'tsv' ? '\t' : (formatKind === 'log' ? ' ' : null);
@@ -174,6 +184,11 @@ async function timelineSourceFromFile(file, buffer, formatKind, existingLabels) 
           || formatKind === 'access-log') {
     view = await TimelineView.fromStructuredLogAsync(file, buffer, formatKind);
   } else if (formatKind === 'sqlite' || formatKind === 'db') {
+    view = TimelineView.fromSqlite(file, buffer);
+  } else {
+    throw new Error('timeline-sources: unsupported merge formatKind=' + formatKind);
+  }
+  if (formatKind === 'sqlite' || formatKind === 'db') {
     // SQLite is merge-eligible ONLY for browser-history databases.
     // `fromSqlite` returns a zero-row view tagged `formatLabel:'SQLite'`
     // (no " – … History" suffix) for non-browser or empty DBs — that's
@@ -182,7 +197,6 @@ async function timelineSourceFromFile(file, buffer, formatKind, existingLabels) 
     // model), so detect that shape and throw a typed error the caller
     // turns into a refusal toast. Browser-history views always have rows
     // and wall-clock timestamps, so they interleave with CSV / EVTX.
-    view = TimelineView.fromSqlite(file, buffer);
     const isBrowserHistory = view && view.store && view.store.rowCount > 0
       && /History/.test(view.formatLabel || '');
     if (!isBrowserHistory) {
@@ -192,8 +206,6 @@ async function timelineSourceFromFile(file, buffer, formatKind, existingLabels) 
       err.code = 'SQLITE_NOT_BROWSER';
       throw err;
     }
-  } else {
-    throw new Error('timeline-sources: unsupported merge formatKind=' + formatKind);
   }
   const labels = existingLabels instanceof Set
     ? existingLabels
@@ -211,6 +223,7 @@ function releaseSourceRecord(record) {
   record.evtxEvents = null;
   record.evtxFindings = null;
   record._colIdxCache = null;
+  record._colIdxByAlias = null;
 }
 
 if (typeof window !== 'undefined') {
