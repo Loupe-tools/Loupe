@@ -140,9 +140,14 @@ Object.assign(TimelineView.prototype, {
     // a stale record.
     const useIdle = typeof window !== 'undefined'
       && typeof window.requestIdleCallback === 'function';
+    // The idle deadline is short on purpose: the column-stats sweep yields
+    // through MessageChannel tasks, so the thread rarely looks idle and a
+    // long deadline turned every step into a ~1 s wait (measured: 10
+    // steps, ~1 s of a 2.3 s phase spent waiting). 50 ms still lets input
+    // and a paint in between steps.
     const schedule = (fn) => {
       if (useIdle) {
-        const handle = window.requestIdleCallback(fn, { timeout: 1000 });
+        const handle = window.requestIdleCallback(fn, { timeout: 50 });
         return { cancel: () => { try { window.cancelIdleCallback(handle); } catch (_) { /* noop */ } } };
       }
       const handle = setTimeout(fn, 0);
@@ -271,6 +276,7 @@ Object.assign(TimelineView.prototype, {
       // would balloon memory on big files for no win).
       let cachedSrcCol = -1;
       let cachedSrcValues = null;
+      let cachedParsed = null;
 
       // ── Perf-marker counters (test-API only; no-op in release) ──────
       // The auto-extract apply pump is the dominant phase 2 cost on
@@ -325,10 +331,9 @@ Object.assign(TimelineView.prototype, {
       const applyStep = () => {
         this._autoExtractIdleHandle = null;
         // Per-iteration perf bookkeeping. Track gaps between
-        // consecutive applyStep firings — a gap > 1 s is strong
+        // consecutive applyStep firings — a gap well above 50 ms is
         // evidence the idle scheduler was starved (the pump uses
-        // requestIdleCallback with a 1000 ms timeout, so each step
-        // SHOULD fire within ~1 s of the prior schedule).
+        // requestIdleCallback with a 50 ms timeout).
         if (_perfMark) {
           const _now = (typeof performance !== 'undefined' && performance.now)
             ? performance.now() : 0;
@@ -431,9 +436,21 @@ Object.assign(TimelineView.prototype, {
           const buf = new Array(n);
           for (let i = 0; i < n; i++) buf[i] = this._cellAt(i, p.sourceCol);
           cachedSrcValues = buf;
+          cachedParsed = null;
+        }
+        // JSON proposals share one parse per row for the whole group.
+        if (!cachedParsed && (p.kind === 'json-url' || p.kind === 'json-host' || p.kind === 'json-leaf')) {
+          const n = cachedSrcValues.length;
+          cachedParsed = new Array(n);
+          for (let i = 0; i < n; i++) {
+            const raw = cachedSrcValues[i];
+            let parsed = null;
+            if (raw) { try { parsed = JSON.parse(raw); } catch (_) { parsed = null; } }
+            cachedParsed[i] = parsed;
+          }
         }
         try {
-          this._applyAutoProposal(p, cachedSrcValues);
+          this._applyAutoProposal(p, cachedSrcValues, cachedParsed);
         } catch (e) {
           // Skip on error, keep going. Surface to console only when
           // the analyst has set `app.debug = true` so a regression in
@@ -474,6 +491,7 @@ Object.assign(TimelineView.prototype, {
         const next = ranked[idx];
         if (!next || next.sourceCol !== cachedSrcCol) {
           cachedSrcValues = null;
+          cachedParsed = null;
           cachedSrcCol = -1;
         }
         // Note: we do NOT clear _jsonCache between source-column groups.
@@ -513,7 +531,7 @@ Object.assign(TimelineView.prototype, {
   // Dedup is handled inside `_addJsonExtractedColNoRender` /
   // `_addRegexExtractNoRender` via `_findDuplicateExtractedCol`, so
   // re-running this for an already-extracted proposal is a silent no-op.
-  _applyAutoProposal(p, srcValues) {
+  _applyAutoProposal(p, srcValues, parsedRows) {
     // Optional `srcValues` is a pre-decoded `string[]` of the proposal's
     // source column (length === store.rowCount). Threaded through from
     // `applyStep`, where the apply pump groups proposals by `sourceCol`
@@ -523,7 +541,7 @@ Object.assign(TimelineView.prototype, {
     // future invocations).
     if (!p) return;
     if (p.kind === 'json-url' || p.kind === 'json-host' || p.kind === 'json-leaf') {
-      this._addJsonExtractedColNoRender(p.sourceCol, p.path, p.proposedName, { autoKind: p.kind, srcValues });
+      this._addJsonExtractedColNoRender(p.sourceCol, p.path, p.proposedName, { autoKind: p.kind, srcValues, parsedRows });
     } else if (p.kind === 'text-url' || p.kind === 'text-host') {
       this._addRegexExtractNoRender({
         name: p.proposedName,
