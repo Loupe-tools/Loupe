@@ -415,7 +415,11 @@ contributes an atom of up to 12 case-folded bytes, and every atom hit is
 verified with `_findString`'s exact semantics. `_findString` remains the
 reference and handles regexes and the literals with no usable atom.
 `tests/unit/yara-prefilter.test.js` holds the two equal on every bundled
-string; keep it passing when you touch either side.
+string; keep it passing when you touch either side. Regex strings get a
+presence gate: `_regexAtom` extracts a literal every match must contain,
+and a regex whose atom never occurs isn't run (it can't match).
+`tests/unit/yara-regex-atom.test.js` checks the extractor against every
+match the bundled regexes find in `examples/`.
 
 **Per-string regex budgets** (`_findString`): `MAX = 1 000` retained
 matches, `MAX_REGEX_ITERS = 10 000`, `TIME_BUDGET_MS = 250` (sampled
