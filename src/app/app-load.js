@@ -1228,6 +1228,8 @@ extendApp({
     async pdf(file, buffer) {
       const r = new PdfRenderer();
       this.findings = await r.analyzeForSecurity(buffer, file.name);
+      // YARA also sees decompressed object streams and extracted scripts.
+      if (this.findings.augmentedBuffer) this.currentResult.yaraBuffer = this.findings.augmentedBuffer;
       const docEl = await r.render(buffer, file.name, this.findings);
       this._wireInnerFileListener(docEl, file.name);
       return { docEl };

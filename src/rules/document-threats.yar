@@ -1,8 +1,8 @@
 rule PDF_JavaScript_Execution
 {
     meta:
-        description = "PDF contains JavaScript references — can be used for exploitation"
-        severity    = "high"
+        description = "PDF contains JavaScript — common in interactive forms; see PDF_JavaScript_Suspicious_API for the calls exploits use"
+        severity    = "medium"
         category    = "execution"
         mitre       = "T1059.007"
         applies_to  = "pdf"
@@ -17,10 +17,34 @@ rule PDF_JavaScript_Execution
         $pdf at 0 and any of ($a, $b, $c)
 }
 
+rule PDF_JavaScript_Suspicious_API
+{
+    meta:
+        description = "PDF JavaScript uses calls that exploits and droppers rely on — exportDataObject launch, util.printf, Collab, media.newPlayer, spell.customDictionaryOpen, getAnnots, %u heap spray, eval of decoded text"
+        severity    = "high"
+        category    = "execution"
+        mitre       = "T1203"
+        applies_to  = "pdf"
+
+    strings:
+        $pdf    = { 25 50 44 46 }
+        $export = /exportDataObject\s*\\?\(\s*\{[^}]{0,300}nLaunch\s*:\s*[12]/
+        $printf = /util\.printf\s*\\?\(/
+        $collab = /Collab\.(collectEmailInfo|getIcon)\s*\\?\(/
+        $media  = /media\.newPlayer\s*\\?\(/
+        $spell  = "spell.customDictionaryOpen"
+        $annots = /\.getAnnots\s*\\?\(/
+        $spray  = /(%u[0-9A-Fa-f]{4}){4}/
+        $eval   = /\beval\s*\\?\(\s*(unescape|String\.fromCharCode|atob)\s*\\?\(/
+
+    condition:
+        $pdf at 0 and any of ($export, $printf, $collab, $media, $spell, $annots, $spray, $eval)
+}
+
 rule PDF_AutoOpen_Action
 {
     meta:
-        description = "PDF runs an action on open (OpenAction or Additional Actions) and carries JavaScript, Launch, SubmitForm, ImportData or a remote GoTo"
+        description = "PDF runs an action when it opens (document OpenAction, page-open or page-visible trigger) and carries JavaScript, Launch, SubmitForm, ImportData or a remote GoTo"
         severity    = "high"
         category    = "execution"
         mitre       = "T1204.002"
@@ -29,7 +53,7 @@ rule PDF_AutoOpen_Action
     strings:
         $pdf    = { 25 50 44 46 }
         $open   = "/OpenAction"
-        $aa     = /\/AA\s*(<<|\d+\s+\d+\s+R)/
+        $aa     = /\/AA\s*<<[^>]{0,300}\/(O|PO|PV)\s*(\d+\s+\d+\s+R|<<)/
         $js     = /\/(JavaScript|JS)\b/
         $launch = "/Launch"
         $submit = "/SubmitForm"
@@ -133,26 +157,26 @@ rule PDF_URI_Link
 rule PDF_GoToR_Remote_Link
 {
     meta:
-        description = "PDF uses /GoToR to open a remote PDF — can chain to exploit"
+        description = "PDF jumps to a document on a remote server (/GoToR) or into an embedded PDF (/GoToE) — can chain to an exploit"
         severity    = "high"
         category    = "initial-access"
         mitre       = "T1566.002"
         applies_to  = "pdf"
 
     strings:
-        $pdf = { 25 50 44 46 }
-        $a = "/GoToR"
-        $b = "/GoToE"
+        $pdf    = { 25 50 44 46 }
+        $remote = /\/GoToR\b[^>]{0,400}(https?:|ftp:|smb:|\\\\)/
+        $goe    = /\/S\s*\/GoToE\b/
 
     condition:
-        $pdf at 0 and ($a or $b)
+        $pdf at 0 and ($remote or $goe)
 }
 
 rule PDF_XFA_Form
 {
     meta:
-        description = "PDF contains XFA forms — complex attack surface, historically exploited"
-        severity    = "high"
+        description = "PDF contains an XFA form — used by government and enterprise forms; a large, historically exploited attack surface"
+        severity    = "medium"
         category    = "execution"
         mitre       = "T1203"
         applies_to  = "pdf"
@@ -170,8 +194,8 @@ rule PDF_XFA_Form
 rule PDF_Encrypted_Content
 {
     meta:
-        description = "PDF is encrypted — may bypass content scanning by email gateways"
-        severity    = "medium"
+        description = "PDF uses encryption — often only to restrict printing or copying; a password-protected PDF is flagged separately"
+        severity    = "low"
         category    = "defense-evasion"
         mitre       = "T1027"
         applies_to  = "pdf"
@@ -187,8 +211,8 @@ rule PDF_Encrypted_Content
 rule PDF_Phishing_QR_Code_Indicators
 {
     meta:
-        description = "PDF contains image XObjects — may be an image-only PDF used for QR code phishing (quishing)"
-        severity    = "medium"
+        description = "PDF contains images — Loupe decodes any QR codes in them separately (quishing)"
+        severity    = "info"
         category    = "initial-access"
         mitre       = "T1566.002"
         applies_to  = "pdf"
@@ -635,8 +659,8 @@ rule CSV_Formula_Injection
 rule PDF_AcroForm_With_JavaScript
 {
     meta:
-        description = "PDF has AcroForm combined with JavaScript — interactive form exploitation"
-        severity    = "high"
+        description = "PDF form with JavaScript — usually field formatting and calculation scripts"
+        severity    = "low"
         category    = "execution"
         mitre       = "T1059.007"
         applies_to  = "pdf"
@@ -666,26 +690,6 @@ rule PDF_RichMedia_Content
 
     condition:
         $pdf at 0 and $a
-}
-
-rule PDF_ObjectStream_With_Action
-{
-    meta:
-        description = "PDF uses object streams with auto-action — can hide malicious objects"
-        severity    = "high"
-        category    = "defense-evasion"
-        mitre       = "T1027"
-        applies_to  = "pdf"
-
-    strings:
-        $pdf   = { 25 50 44 46 }
-        $obj   = "/ObjStm"
-        $a     = "/OpenAction"
-        $b     = "/AA"
-        $c     = "/JavaScript"
-
-    condition:
-        $pdf at 0 and $obj and any of ($a, $b, $c)
 }
 
 rule PDF_Eval_Obfuscation

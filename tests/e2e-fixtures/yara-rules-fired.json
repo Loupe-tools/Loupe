@@ -249,6 +249,12 @@
       "PDF_AutoOpen_Action",
       "PDF_JavaScript_Execution"
     ],
+    "examples/pdf/objstm-javascript.pdf": [
+      "PDF_JavaScript_Suspicious_API"
+    ],
+    "examples/pdf/password-protected.pdf": [
+      "PDF_Encrypted_Content"
+    ],
     "examples/pdf/qr-example.pdf": [
       "PDF_Phishing_QR_Code_Indicators"
     ],
@@ -414,9 +420,9 @@
     ]
   },
   "summary": {
-    "anchorFixtures": 75,
-    "rulesFiredInCorpus": 262,
-    "rulesUnanchored": 332,
+    "anchorFixtures": 77,
+    "rulesFiredInCorpus": 264,
+    "rulesUnanchored": 330,
     "totalRulesDefined": 594
   },
   "unanchoredRules": [
@@ -636,12 +642,10 @@
     "PCAP_TLS_JA3_SelfSigned_Indicator",
     "PDF_AcroForm_With_JavaScript",
     "PDF_Embedded_File_Attachment",
-    "PDF_Encrypted_Content",
     "PDF_Eval_Obfuscation",
     "PDF_GoToR_Remote_Link",
     "PDF_Launch_Action",
     "PDF_Obfuscated_Stream",
-    "PDF_ObjectStream_With_Action",
     "PDF_RichMedia_Content",
     "PDF_SubmitForm_Action",
     "PDF_URI_Link",
