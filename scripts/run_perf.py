@@ -24,6 +24,7 @@ Usage
     python scripts/run_perf.py --mode multi                 # 1×100K + 4×5K merge
     python scripts/run_perf.py --mode multi --multi-sources 8 --multi-rows-each 2500
     python scripts/run_perf.py --mode both --runs 5
+    python scripts/run_perf.py --mode file --files dist/perf-fixtures/big.exe --runs 1
     python scripts/run_perf.py --report dist/perf-after.json --runs 5
 
 Notes
@@ -99,9 +100,17 @@ def main() -> int:
     p = argparse.ArgumentParser(
         description='Run the Loupe Timeline performance harness.',
     )
-    p.add_argument('--mode', choices=['single', 'multi', 'both'],
+    p.add_argument('--mode', choices=['single', 'multi', 'both', 'file'],
                    default='single',
-                   help='Which spec(s) to run (default: single)')
+                   help='Which spec(s) to run (default: single). `file` loads '
+                        'the --files list through the file picker '
+                        '(tests/perf/large-file.spec.ts)')
+    p.add_argument('--files', type=str, default='',
+                   help='Comma-separated paths for --mode file')
+    p.add_argument('--file-report', type=str,
+                   default=os.path.join(BASE, 'dist', 'perf-large-file.json'),
+                   help='JSON report for --mode file '
+                        '(default: dist/perf-large-file.json)')
     # Single-file (also: primary-load) knobs.
     p.add_argument('--rows', type=int, default=100_000,
                    help='Row count for the single-file CSV (default: 100000)')
@@ -151,6 +160,15 @@ def main() -> int:
             args.multi_report = os.path.join(BASE, 'dist', 'perf-report-multi.json')
         else:
             args.multi_report = derived
+
+    if args.mode == 'file':
+        if not args.files:
+            p.error('--mode file needs --files a,b,...')
+        env = _build_env(args, multi=False, report_path=args.report)
+        env['LOUPE_PERF_FILES'] = args.files
+        env['LOUPE_PERF_FILE_REPORT'] = os.path.abspath(args.file_report)
+        env['LOUPE_PERF_PHASE_TIMEOUT_MS'] = str(max(args.phase_timeout_ms, 600_000))
+        return _invoke('tests/perf/large-file.spec.ts', env, extra, ui=args.ui, debug=args.debug)
 
     rc_single = 0
     rc_multi = 0
