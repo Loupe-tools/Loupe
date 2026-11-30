@@ -439,7 +439,7 @@ class YaraEngine {
     // ── Condition references to undefined strings ($var, #var, @var) ─────
     const defined = new Set(rule.strings.map(s => s.id.toLowerCase()));
     const cond = rule.condition || '';
-    const refRx = /(\$\w+\*?|#\w+|@\w+)/g;
+    const refRx = /(\$\w+\*?|#\w+|@\w+|!(?!=)\w+)/g;
     let cv;
     const checked = new Set();
     while ((cv = refRx.exec(cond)) !== null) {
@@ -1371,9 +1371,19 @@ class YaraEngine {
     // Arithmetic operators (`+ - *`) are tokens too: the tokenizer skips
     // anything it doesn't recognise, and a dropped `-` silently turned
     // `$a in (filesize - 512 .. filesize)` into an empty range.
-    const rx = /(\$[\w*]+|#\w+|uint(?:8|16|32)|int(?:8|16|32)|0x[0-9a-fA-F]+|\d+|!=|==|>=|<=|>|<|\.\.|and|or|not|at|of|in|them|any|all|filesize|true|false|is_\w+|[(),+*-])/gi;
+    // `$` / `#` / `@` / `!` with no name are the current string inside
+    // `for … of`. Bare identifiers are loop variables; anything else is
+    // still skipped (tests/unit/yara-engine-conditions.test.js checks
+    // the bundled rules never rely on that).
+    const rx = /(\$[\w*]*|#\w*|@\w*|!=|!\w*|uint(?:8|16|32)(?:be)?|int(?:8|16|32)(?:be)?|0x[0-9a-fA-F]+|\d+(?:KB|MB)?|==|>=|<=|>|<|\.\.|\b(?:and|or|not|at|of|in|them|any|all|none|for|filesize|true|false)\b|is_\w+|[a-z_]\w*|[(),+*\-\[\]:])/gi;
     let tm;
     while ((tm = rx.exec(condition)) !== null) tokens.push(tm[1]);
+
+    // Loop state: `for` binds an identifier (`vars`) or, for `for … of`,
+    // the string that a bare `$` / `#` / `@` / `!` refers to (`anon`).
+    const vars = Object.create(null);
+    let anon = null;
+    const LOOP_MAX = 100000;
 
     let pos = 0;
     const peek = () => pos < tokens.length ? tokens[pos] : null;
@@ -1389,8 +1399,12 @@ class YaraEngine {
     //  sum         → product (('+' | '-') product)*
     //  product     → value ('*' value)*
     //  value       → '(' expr ')' | '$var' ['at' N | 'in' '(' N '..' N ')']
-    //              | '#var' | number ['of' set] | 'any'|'all' 'of' set
-    //              | uint/int func | 'filesize' | 'true' | 'false'
+    //              | '#var' | '@var' ['[' sum ']'] | '!var' ['[' sum ']']
+    //              | number ['of' set] | 'any'|'all'|'none' 'of' set
+    //              | 'for' quant ident 'in' '(' sum '..' sum ')' ':' '(' expr ')'
+    //              | 'for' quant 'of' set ':' '(' expr ')'
+    //              | uint/int func | 'filesize' | 'true' | 'false' | ident
+    //  quant       → 'any' | 'all' | 'none' | number
 
     const parseOr = () => {
       let left = parseAnd();
@@ -1471,7 +1485,7 @@ class YaraEngine {
       // ── String variable: $var [at N | in (lo..hi)] ──────────────────────
       if (t.startsWith('$') && !t.includes('*')) {
         next();
-        const varId = tl;
+        const varId = tl === '$' ? anon : tl;
         const matches = sm[varId] || [];
 
         // $var at <offset>
@@ -1497,26 +1511,47 @@ class YaraEngine {
       // ── Count reference: #var ───────────────────────────────────────────
       if (t.startsWith('#')) {
         next();
-        const varId = '$' + tl.substring(1);
+        const varId = tl === '#' ? anon : '$' + tl.substring(1);
         return (sm[varId] || []).length;
       }
 
-      // ── any of … | all of … ────────────────────────────────────────────
-      if (tl === 'any' || tl === 'all') {
+      // ── Match offset / length: @var[i], !var[i] (1-based; default 1) ───
+      // A missing match is NaN, so any comparison with it is false.
+      if (t.startsWith('@') || (t.startsWith('!') && t !== '!=')) {
+        next();
+        const varId = t.length === 1 ? anon : '$' + tl.substring(1);
+        let idx = 1;
+        if (peek() === '[') { next(); idx = Number(parseSum()); if (peek() === ']') next(); }
+        const m = (sm[varId] || [])[idx - 1];
+        if (!m) return NaN;
+        return t[0] === '@' ? m.offset : (m.length != null ? m.length : NaN);
+      }
+
+      // ── for <quant> <var> in (lo..hi) : (expr) | for <quant> of set : (expr)
+      if (tl === 'for') {
+        next();
+        return parseFor();
+      }
+
+      // ── any / all / none of … ──────────────────────────────────────────
+      if (tl === 'any' || tl === 'all' || tl === 'none') {
         next();
         if (lc(peek()) === 'of') {
           next();
           const set = parseOfSet();
-          if (tl === 'any') return set.some(id => (sm[id] || []).length > 0);
-          return set.length > 0 && set.every(id => (sm[id] || []).length > 0);
+          const hits = set.filter(id => (sm[id] || []).length > 0).length;
+          if (tl === 'any') return hits > 0;
+          if (tl === 'none') return hits === 0;
+          return set.length > 0 && hits === set.length;
         }
         return false;
       }
 
       // ── Numeric literal (may begin "N of …") ───────────────────────────
-      if (/^(0x[0-9a-f]+|\d+)$/i.test(t)) {
+      if (/^(0x[0-9a-f]+|\d+(kb|mb)?)$/i.test(t)) {
         next();
-        const num = tl.startsWith('0x') ? parseInt(t, 16) : parseInt(t, 10);
+        const num = tl.startsWith('0x') ? parseInt(t, 16)
+          : parseInt(t, 10) * (tl.endsWith('kb') ? 1024 : tl.endsWith('mb') ? 1048576 : 1);
         if (lc(peek()) === 'of') {
           next();
           const set = parseOfSet();
@@ -1527,7 +1562,7 @@ class YaraEngine {
       }
 
       // ── Integer functions: uint8/16/32(N), int8/16/32(N) ────────────────
-      if (/^u?int(?:8|16|32)$/i.test(tl)) {
+      if (/^u?int(?:8|16|32)(?:be)?$/i.test(tl)) {
         next();
         if (peek() === '(') next();
         const offset = parseSum();
@@ -1552,9 +1587,69 @@ class YaraEngine {
         return formatTag ? allowed.includes(formatTag) : false;
       }
 
+      // ── Loop variable ───────────────────────────────────────────────────
+      if (/^[a-z_]\w*$/i.test(t) && Object.prototype.hasOwnProperty.call(vars, tl)) {
+        next();
+        return vars[tl];
+      }
+
       // Unknown token — skip
       next();
       return false;
+    };
+
+    // `for` loops. The evaluator works while it parses, so the body is
+    // re-parsed from its first token for every iteration; an empty loop
+    // still parses the body once to find where it ends. `any` / `none`
+    // stop at the first true body and `all` at the first false one.
+    const parseFor = () => {
+      const q = lc(next());
+      let need;                                    // bodies that must be true
+      if (q === 'any') need = 1;
+      else if (q === 'all') need = -1;
+      else if (q === 'none') need = 0;
+      else need = /^(0x[0-9a-f]+|\d+)$/i.test(q) ? Number(q) : 1;
+
+      let items, bind;
+      if (lc(peek()) === 'of') {
+        next();
+        items = parseOfSet();
+        bind = (v) => { anon = v; };
+      } else {
+        const name = lc(next());
+        if (lc(peek()) === 'in') next();
+        if (peek() === '(') next();
+        const lo = Number(parseSum());
+        if (peek() === '..') next();
+        const hi = Number(parseSum());
+        if (peek() === ')') next();
+        items = [];
+        if (Number.isFinite(lo) && Number.isFinite(hi)) {
+          for (let v = lo; v <= hi && items.length < LOOP_MAX; v++) items.push(v);
+        }
+        bind = (v) => { vars[name] = v; };
+      }
+      if (peek() === ':') next();
+
+      const start = pos;
+      const saved = { anon, vars: Object.assign({}, vars) };
+      let end = -1, trues = 0, falses = 0;
+      for (const v of items) {
+        pos = start;
+        bind(v);
+        if (parseValue()) trues++; else falses++;
+        end = pos;
+        if (need === -1 ? falses > 0 : need === 0 ? trues > 0 : trues >= need) break;
+      }
+      if (end < 0) { pos = start; bind(0); parseValue(); end = pos; }
+      pos = end;
+      anon = saved.anon;
+      for (const k of Object.keys(vars)) if (!(k in saved.vars)) delete vars[k];
+      Object.assign(vars, saved.vars);
+      // As in YARA, `all` over an empty range is true.
+      if (need === -1) return falses === 0;
+      if (need === 0) return trues === 0;
+      return trues >= need;
     };
 
     // Parse set specifier after "of":  them | ($a, $b, …) | ($prefix*)
@@ -1591,17 +1686,22 @@ class YaraEngine {
 
   // ── Internal: Read integer from buffer (little-endian, matching YARA) ─────
 
+  // `uint32be(…)` etc. read big-endian. An offset that isn't a number
+  // (e.g. `@a[3]` when there are two matches) gives NaN, so comparisons
+  // against it are false; an out-of-range offset reads 0.
   static _readInt(bytes, func, offset) {
+    if (!Number.isFinite(offset)) return NaN;
     if (!bytes || offset < 0 || offset + 1 > bytes.length) return 0;
     const f = func.toLowerCase();
     const signed = f.startsWith('int') && !f.startsWith('uint');
+    const le = !f.endsWith('be');
     const bits = parseInt(f.replace(/^u?int/, ''));
     try {
       const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       switch (bits) {
         case 8:  return signed ? dv.getInt8(offset) : dv.getUint8(offset);
-        case 16: return signed ? dv.getInt16(offset, true) : dv.getUint16(offset, true);
-        case 32: return signed ? dv.getInt32(offset, true) : dv.getUint32(offset, true);
+        case 16: return signed ? dv.getInt16(offset, le) : dv.getUint16(offset, le);
+        case 32: return signed ? dv.getInt32(offset, le) : dv.getUint32(offset, le);
       }
     } catch (_) { /* offset out of bounds */ }
     return 0;
