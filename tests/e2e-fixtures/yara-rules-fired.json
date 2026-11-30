@@ -75,7 +75,6 @@
       "Standalone_HTML_Code_Execution"
     ],
     "examples/encoded-payloads/js-string-array-obfuscation.js": [
-      "PowerShell_Download_Cradle",
       "Standalone_Download_Network_Indicators"
     ],
     "examples/encoded-payloads/mixed-obfuscations.txt": [
@@ -371,11 +370,12 @@
       "CMD_Caret_Obfuscation",
       "CMD_Environment_Substring_Abuse",
       "CMD_Set_Variable_Obfuscation",
+      "PowerShell_Download_Cradle",
+      "PowerShell_Execution_Policy_Bypass",
       "Suspicious_ClickFix_RunDialog"
     ],
     "examples/windows-scripts/encoded-powershell.bat": [
-      "PowerShell_Encoded_Command",
-      "Standalone_LNK_Argument_Patterns"
+      "PowerShell_Encoded_Command"
     ],
     "examples/windows-scripts/example.cmd": [
       "BAT_Download_Execute",
@@ -430,7 +430,6 @@
       "PowerShell_AddType_Inline_CSharp",
       "PowerShell_Certutil_Combo",
       "PowerShell_Credential_Theft",
-      "PowerShell_Execution_Policy_Bypass",
       "PowerShell_Hidden_Window",
       "PowerShell_Invoke_Command_Remote",
       "PowerShell_Reflective_Load",
@@ -440,8 +439,8 @@
   },
   "summary": {
     "anchorFixtures": 81,
-    "rulesFiredInCorpus": 275,
-    "rulesUnanchored": 318,
+    "rulesFiredInCorpus": 274,
+    "rulesUnanchored": 319,
     "totalRulesDefined": 593
   },
   "unanchoredRules": [
@@ -725,6 +724,7 @@
     "SVG_Event_Handler_Error",
     "Scheduled_Task_XML",
     "Space_Delimited_Hex_Payload",
+    "Standalone_LNK_Argument_Patterns",
     "Standalone_RTF_Exploit_Patterns",
     "Standalone_RTF_OLE_Keywords",
     "Suspicious_Finger_LOLBin",

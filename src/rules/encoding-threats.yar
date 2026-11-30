@@ -349,7 +349,7 @@ rule Standalone_LNK_Argument_Patterns
         severity    = "high"
         category    = "execution"
         mitre       = "T1204.002"
-        applies_to  = "lnk, ps1, bat, plaintext, decoded-payload"
+        applies_to  = "lnk, decoded-payload"
 
     strings:
         $enc_flag     = /-e(nc(odedcommand)?)\b/ nocase
