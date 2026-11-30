@@ -615,6 +615,7 @@ _timeline_worker_bundle_src = (
     read('src/workers/timeline-worker-shim.js') + '\n'
     + read('src/app/timeline/timeline-parser-helpers.js') + '\n'
     + read('src/row-store.js') + '\n'
+    + read('src/csv-byte-parser.js') + '\n'
     + read('src/renderers/csv-renderer.js') + '\n'
     + read('src/renderers/sqlite-renderer.js') + '\n'
     + read('src/renderers/evtx-renderer.js') + '\n'

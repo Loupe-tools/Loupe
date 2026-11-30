@@ -767,6 +767,58 @@ async function _parseCsv(buffer, explicitDelim, kindHint) {
     };
   }
 
+  // ── Byte-level path ──────────────────────────────────────────────────
+  // `CsvByteParser` (src/csv-byte-parser.js) writes RowStore chunks
+  // straight from the bytes — no TextDecoder, no per-cell strings, no
+  // re-encode in `packRowChunk` — with the same row semantics as the
+  // string parser below, which stays as the fallback for a delimiter the
+  // byte parser can't take.
+  if (typeof CsvByteParser !== 'undefined') {
+    let sniff = decoder.decode(bytes.subarray(0, Math.min(bytes.length, 32768)));
+    if (sniff.charCodeAt(0) === 0xFEFF) sniff = sniff.slice(1);
+    if (!delim) {
+      try { delim = r._delim(sniff); } catch (_) { delim = ','; }
+      formatLabel = (delim === '\t') ? 'TSV' : 'CSV';
+    }
+    if (CsvByteParser.supports(delim)) {
+      _workerMark('csvFirstDecodeEnd');
+      let firstPosted = false;
+      const res = CsvByteParser.parse(bytes, {
+        delim,
+        maxRows: TIMELINE_MAX_ROWS,
+        firstChunkRows: WORKER_FIRST_CHUNK_ROWS,
+        chunkRows: WORKER_CHUNK_ROWS,
+        onColumns: (cols) => _postColumns(cols),
+        onChunk: (ch) => {
+          self.postMessage(
+            {
+              event: 'rows-chunk',
+              bytes: ch.bytes.buffer,
+              offsets: ch.offsets.buffer,
+              rowCount: ch.rowCount,
+              allAscii: ch.allAscii,
+            },
+            [ch.bytes.buffer, ch.offsets.buffer],
+          );
+          _workerBumpCounter('chunksPosted', 1);
+          if (!firstPosted) { _workerMark('csvFirstChunkPosted'); firstPosted = true; }
+        },
+      });
+      _workerMark('csvParseLoopEnd');
+      _workerMark('csvFlushEnd');
+      _workerBumpCounter('byteParserRows', res.rowCount);
+      return {
+        columns: res.columns,
+        rows: [],
+        formatLabel,
+        truncated: res.truncated,
+        originalRowCount: res.truncated
+          ? Math.round(res.rowCount * (bytes.length / Math.max(1, res.endPos)))
+          : res.rowCount,
+      };
+    }
+  }
+
   // Counters object passed through every `parseChunk` call so the
   // parser can record fast-vs-slow path hits per emitted row. The
   // shape is `{ fastPathRows: N, slowPathRows: N }`; parseChunk
