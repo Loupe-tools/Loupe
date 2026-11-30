@@ -4,6 +4,7 @@ rule Npm_Lifecycle_Hook_Download {
         severity    = "critical"
         category    = "execution"
         mitre       = "T1105"
+        applies_to  = "npm"
     strings:
         $h1    = "\"preinstall\"" ascii wide nocase
         $h2    = "\"postinstall\"" ascii wide nocase
@@ -24,6 +25,7 @@ rule Npm_Lifecycle_Hook_Eval_Chain {
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1027"
+        applies_to  = "npm"
     strings:
         $h1    = "\"preinstall\"" ascii wide nocase
         $h2    = "\"postinstall\"" ascii wide nocase
@@ -45,6 +47,7 @@ rule Npm_ShaiHulud_Workflow {
         severity    = "critical"
         category    = "persistence"
         mitre       = "T1546"
+        applies_to  = "npm"
     strings:
         $w1    = "shai-hulud.yml" ascii wide nocase
         $w2    = "shai-hulud.yaml" ascii wide nocase
@@ -60,6 +63,7 @@ rule Npm_ShaiHulud_Repo_Exfil {
         severity    = "critical"
         category    = "exfiltration"
         mitre       = "T1567"
+        applies_to  = "npm"
     strings:
         $n1    = "Shai-Hulud" ascii wide
         $n2    = "shai-hulud" ascii wide nocase
@@ -77,6 +81,7 @@ rule Npm_ShaiHulud_Bundle_Stealer {
         severity    = "critical"
         category    = "credential-access"
         mitre       = "T1552"
+        applies_to  = "npm"
     strings:
         $bn1   = "bundle.js" ascii wide nocase
         $bn2   = "dist/index.js" ascii wide nocase
@@ -96,6 +101,7 @@ rule Npm_Npmrc_Token_Exfil {
         severity    = "high"
         category    = "credential-access"
         mitre       = "T1552.001"
+        applies_to  = "npm"
     strings:
         $rc1   = ".npmrc" ascii wide nocase
         $rc2   = "NPM_TOKEN" ascii wide
@@ -115,6 +121,7 @@ rule Npm_Env_Harvest {
         severity    = "high"
         category    = "credential-access"
         mitre       = "T1552.001"
+        applies_to  = "npm"
     strings:
         $e1    = "process.env" ascii wide
         $e2    = "Object.keys(process.env)" ascii wide
@@ -139,6 +146,7 @@ rule Npm_Wallet_Scanner {
         severity    = "critical"
         category    = "credential-access"
         mitre       = "T1555"
+        applies_to  = "npm"
     strings:
         $w1    = "MetaMask" ascii wide
         $w2    = "nkbihfbeogaeaoehlefnkodbefgpgknn" ascii wide nocase
@@ -161,6 +169,7 @@ rule Npm_Clipboard_Wallet_Swap {
         severity    = "high"
         category    = "impact"
         mitre       = "T1115"
+        applies_to  = "npm"
     strings:
         $cb1   = "clipboardy" ascii wide nocase
         $cb2   = "clipboard-event" ascii wide nocase
@@ -178,6 +187,7 @@ rule Npm_Webhook_Beacon {
         severity    = "high"
         category    = "exfiltration"
         mitre       = "T1567.002"
+        applies_to  = "npm"
     strings:
         $d1    = "discord.com/api/webhooks" ascii wide nocase
         $d2    = "discordapp.com/api/webhooks" ascii wide nocase
@@ -199,6 +209,7 @@ rule Npm_Obfuscator_IO {
         severity    = "medium"
         category    = "defense-evasion"
         mitre       = "T1027"
+        applies_to  = "npm"
     strings:
         $o1    = "_0x" ascii wide
         $o2    = "['push']['apply']" ascii wide
@@ -215,6 +226,7 @@ rule Npm_Native_Binary_Dropper {
         severity    = "high"
         category    = "execution"
         mitre       = "T1204.002"
+        applies_to  = "npm"
     strings:
         $h1    = "\"postinstall\"" ascii wide nocase
         $h2    = "\"install\"" ascii wide nocase
@@ -237,6 +249,7 @@ rule Npm_Typosquat_Lookalike {
         severity    = "medium"
         category    = "initial-access"
         mitre       = "T1195.002"
+        applies_to  = "npm"
     strings:
         $n1    = "\"name\": \"crossenv\"" ascii wide nocase
         $n2    = "\"name\":\"crossenv\"" ascii wide nocase
@@ -260,6 +273,7 @@ rule Npm_Bin_Shell_Wrapper {
         severity    = "medium"
         category    = "persistence"
         mitre       = "T1546"
+        applies_to  = "npm"
     strings:
         $b      = "\"bin\"" ascii wide nocase
         $s1     = ".sh\"" ascii wide nocase
@@ -276,6 +290,7 @@ rule Npm_Lockfile_Nonregistry_Resolved {
         severity    = "medium"
         category    = "supply-chain"
         mitre       = "T1195.001"
+        applies_to  = "npm"
     strings:
         $lv    = "\"lockfileVersion\"" ascii wide
         $r1    = "\"resolved\": \"git+" ascii wide nocase

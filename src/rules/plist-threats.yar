@@ -5,6 +5,7 @@ rule plist_launchagent_shell_execution
         severity    = "critical"
         category    = "persistence"
         mitre       = "T1543.004"
+        applies_to  = "plist, scpt"
     strings:
         $label   = "Label" ascii nocase
         $prog    = "ProgramArguments" ascii nocase
@@ -22,6 +23,7 @@ rule plist_launchagent_runatload_shell
         severity    = "critical"
         category    = "persistence"
         mitre       = "T1543.004"
+        applies_to  = "plist, scpt"
     strings:
         $runatload = "RunAtLoad" ascii nocase
         $true_xml  = "<true/>" ascii nocase
@@ -40,6 +42,7 @@ rule plist_hidden_label
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1564.001"
+        applies_to  = "plist, scpt"
     strings:
         $key     = "<key>Label</key>" ascii nocase
         $hidden1 = "<string>." ascii
@@ -54,6 +57,7 @@ rule plist_suspicious_program_path_tmp
         severity    = "high"
         category    = "execution"
         mitre       = "T1074.001"
+        applies_to  = "plist, scpt"
     strings:
         $prog  = "ProgramArguments" ascii nocase
         $tmp1  = "/tmp/" ascii
@@ -71,6 +75,7 @@ rule plist_curl_wget_download
         severity    = "high"
         category    = "command-and-control"
         mitre       = "T1105"
+        applies_to  = "plist, scpt"
     strings:
         $prog  = "ProgramArguments" ascii nocase
         $dl1   = "/usr/bin/curl" ascii
@@ -88,6 +93,7 @@ rule plist_osascript_execution
         severity    = "high"
         category    = "execution"
         mitre       = "T1059.002"
+        applies_to  = "plist, scpt"
     strings:
         $prog  = "ProgramArguments" ascii nocase
         $osa1  = "/usr/bin/osascript" ascii
@@ -103,6 +109,7 @@ rule plist_python_perl_execution
         severity    = "medium"
         category    = "execution"
         mitre       = "T1059.006"
+        applies_to  = "plist, scpt"
     strings:
         $prog  = "ProgramArguments" ascii nocase
         $py1   = "/usr/bin/python" ascii
@@ -120,6 +127,7 @@ rule plist_environment_variable_manipulation
         severity    = "medium"
         category    = "defense-evasion"
         mitre       = "T1574.007"
+        applies_to  = "plist, scpt"
     strings:
         $env = "EnvironmentVariables" ascii nocase
     condition:
@@ -133,6 +141,7 @@ rule plist_dyld_insert_libraries
         severity    = "medium"
         category    = "privilege-escalation"
         mitre       = "T1574.006"
+        applies_to  = "plist, scpt"
     strings:
         $dyld = "DYLD_INSERT_LIBRARIES" ascii
     condition:
@@ -146,6 +155,7 @@ rule plist_dyld_environment
         severity    = "high"
         category    = "privilege-escalation"
         mitre       = "T1574.006"
+        applies_to  = "plist, scpt"
     strings:
         $dyld1 = "DYLD_LIBRARY_PATH" ascii
         $dyld2 = "DYLD_FRAMEWORK_PATH" ascii
@@ -161,6 +171,7 @@ rule plist_keepalive_persistence
         severity    = "high"
         category    = "persistence"
         mitre       = "T1543.004"
+        applies_to  = "plist, scpt"
     strings:
         $keep  = "KeepAlive" ascii nocase
         $run   = "RunAtLoad" ascii nocase
@@ -176,6 +187,7 @@ rule plist_short_startinterval
         severity    = "medium"
         category    = "command-and-control"
         mitre       = "T1573"
+        applies_to  = "plist, scpt"
     strings:
         $key  = "StartInterval" ascii nocase
         $val1 = "<integer>1</integer>" ascii nocase
@@ -196,6 +208,7 @@ rule plist_watchpaths_monitoring
         severity    = "low"
         category    = "persistence"
         mitre       = "T1543.004"
+        applies_to  = "plist, scpt"
     strings:
         $watch = "WatchPaths" ascii nocase
     condition:
@@ -209,6 +222,7 @@ rule plist_url_scheme_handler
         severity    = "medium"
         category    = "persistence"
         mitre       = "T1071"
+        applies_to  = "plist, scpt"
     strings:
         $url_types   = "CFBundleURLTypes" ascii
         $url_schemes = "CFBundleURLSchemes" ascii
@@ -223,6 +237,7 @@ rule plist_login_item_hidden
         severity    = "medium"
         category    = "defense-evasion"
         mitre       = "T1564.001"
+        applies_to  = "plist, scpt"
     strings:
         $ui1 = "LSUIElement" ascii
         $ui2 = "LSBackgroundOnly" ascii
@@ -237,6 +252,7 @@ rule plist_base64_encoded_args
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1140"
+        applies_to  = "plist, scpt"
     strings:
         $prog   = "ProgramArguments" ascii nocase
         $b64_1  = "base64" ascii nocase
@@ -253,6 +269,7 @@ rule plist_netcat_reverse_shell
         severity    = "critical"
         category    = "execution"
         mitre       = "T1059.004"
+        applies_to  = "plist, scpt"
     strings:
         $prog  = "ProgramArguments" ascii nocase
         $nc1   = "/usr/bin/nc" ascii
@@ -269,6 +286,7 @@ rule plist_tcc_bypass_indicator
         severity    = "medium"
         category    = "privilege-escalation"
         mitre       = "T1548"
+        applies_to  = "plist, scpt"
     strings:
         $tcc1 = "kTCCServiceAccessibility" ascii
         $tcc2 = "kTCCServiceScreenCapture" ascii
@@ -286,6 +304,7 @@ rule plist_binary_format
         severity    = "info"
         category    = "file-type"
         mitre       = ""
+        applies_to  = "plist, scpt"
     strings:
         $magic = "bplist00" ascii
     condition:
@@ -299,6 +318,7 @@ rule plist_certificate_manipulation
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1553.004"
+        applies_to  = "plist, scpt"
     strings:
         $prog  = "ProgramArguments" ascii nocase
         $cert1 = "add-trusted-cert" ascii
@@ -315,6 +335,7 @@ rule plist_network_config_change
         severity    = "high"
         category    = "command-and-control"
         mitre       = "T1090"
+        applies_to  = "plist, scpt"
     strings:
         $prog  = "ProgramArguments" ascii nocase
         $net1  = "networksetup" ascii

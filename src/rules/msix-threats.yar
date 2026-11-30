@@ -4,6 +4,7 @@ rule MSIX_Capability_RunFullTrust {
         severity    = "high"
         category    = "privilege-escalation"
         mitre       = "T1548"
+        applies_to  = "msix"
     strings:
         $pkg   = "<Package" ascii wide nocase
         $c1    = "Name=\"runFullTrust\"" ascii wide nocase
@@ -18,6 +19,7 @@ rule MSIX_Capability_BroadFileSystem {
         severity    = "high"
         category    = "discovery"
         mitre       = "T1083"
+        applies_to  = "msix"
     strings:
         $pkg   = "<Package" ascii wide nocase
         $c1    = "Name=\"broadFileSystemAccess\"" ascii wide nocase
@@ -34,6 +36,7 @@ rule MSIX_Extension_FullTrustProcess {
         severity    = "high"
         category    = "privilege-escalation"
         mitre       = "T1574.002"
+        applies_to  = "msix"
     strings:
         $pkg   = "<Package" ascii wide nocase
         $ft    = "Category=\"windows.fullTrustProcess\"" ascii wide nocase
@@ -47,6 +50,7 @@ rule MSIX_Extension_StartupTask {
         severity    = "medium"
         category    = "persistence"
         mitre       = "T1547.001"
+        applies_to  = "msix"
     strings:
         $pkg   = "<Package" ascii wide nocase
         $st    = "Category=\"windows.startupTask\"" ascii wide nocase
@@ -61,6 +65,7 @@ rule MSIX_AppExecutionAlias_CommonName {
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1574.009"
+        applies_to  = "msix"
     strings:
         $pkg   = "<Package" ascii wide nocase
         $aea   = "windows.appExecutionAlias" ascii wide nocase
@@ -86,6 +91,7 @@ rule MSIX_AppInstaller_HTTP {
         severity    = "high"
         category    = "command-and-control"
         mitre       = "T1557.001"
+        applies_to  = "msix"
     strings:
         $root  = "<AppInstaller" ascii wide nocase
         $mp    = "<MainPackage" ascii wide nocase
@@ -101,6 +107,7 @@ rule MSIX_AppInstaller_Suspicious_TLD {
         severity    = "high"
         category    = "command-and-control"
         mitre       = "T1608.001"
+        applies_to  = "msix"
     strings:
         $root  = "<AppInstaller" ascii wide nocase
         $uri   = "Uri=" ascii wide nocase
@@ -126,6 +133,7 @@ rule MSIX_AppInstaller_Silent_AutoUpdate {
         severity    = "medium"
         category    = "persistence"
         mitre       = "T1195"
+        applies_to  = "msix"
     strings:
         $root  = "<AppInstaller" ascii wide nocase
         $ol    = "<OnLaunch" ascii wide nocase
@@ -141,6 +149,7 @@ rule MSIX_Protocol_Claim_Common {
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1574.010"
+        applies_to  = "msix"
     strings:
         $pkg   = "<Package" ascii wide nocase
         $proto = "Category=\"windows.protocol\"" ascii wide nocase
