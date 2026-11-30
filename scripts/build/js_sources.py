@@ -394,6 +394,9 @@ APP_JS_FILES = [
     # container-yara.js — YARA input for compressed documents (OOXML / ODF
     # parts, VBA source). Called at render time only.
     'src/container-yara.js',
+    # ole-objects.js — embedded OLE object classification and table, shared
+    # by RTF, .doc / .xls and OOXML. After ole-cfb-parser.js.
+    'src/ole-objects.js',
     'src/renderers/xlsx-renderer.js',
     'src/renderers/pptx-renderer.js',
     'src/renderers/odt-renderer.js',

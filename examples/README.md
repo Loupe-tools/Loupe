@@ -19,6 +19,9 @@ Headline samples are listed below; each subdirectory contains more.
 - [`office/ooxml-attack-surface.docx`](office/ooxml-attack-surface.docx) — DDEAUTO field, remote INCLUDEPICTURE, remote template, remote linked OLE object (inert)
 - [`office/xlm-macro.xlsm`](office/xlm-macro.xlsm) — hidden Excel 4.0 macro sheet run by Auto_Open, plus a WEBSERVICE formula (inert)
 - [`office/malicious-objects.rtf`](office/malicious-objects.rtf) — RTF dropper shapes: packaged script with `\objupdate`, Equation Editor object behind obfuscated hex and a lying `\objclass`, OLE2Link to a remote HTA (inert)
+- [`office/ole-objects.doc`](office/ole-objects.doc) — Word 97-2003 with a packaged `.vbs` and an Equation Editor object in `ObjectPool` (inert)
+- [`office/ole-objects.docx`](office/ole-objects.docx) — `word/embeddings/` with a packaged `.hta`, an Equation Editor object and an OLE2Link URL moniker (inert)
+- [`office/ole-objects.ppt`](office/ole-objects.ppt) — PowerPoint 97-2003 whose VBA project and packaged `.js` sit in compressed `ExOleObjStg` records (inert)
 - [`office/vba-stomped.docm`](office/vba-stomped.docm) — VBA stomping: the module's source is a decoy, its compiled p-code holds a PowerShell download
 - [`pdf/javascript-example.pdf`](pdf/javascript-example.pdf) — PDF with `/OpenAction` triggering embedded JavaScript
 - [`pdf/objstm-javascript.pdf`](pdf/objstm-javascript.pdf) — the same idea hidden in a compressed object stream (inert)

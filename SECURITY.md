@@ -69,6 +69,7 @@ the UI renders** — raising affects only completeness / memory.
 | `MAX_UNCOMPRESSED` | 256 MB | Per-stream decompressed-size cap (zip-bomb defence). The companion `MAX_RATIO` (100×) bounds amplification independently — a 256 MB cap with a 100× ratio cap means a hostile archive needs at least 2.56 MB of compressed payload to reach the cap, exceeding what any drive-by drop-target trickle-feeds. |
 | `MAX_RATIO` | 100× | Per-entry compression ratio cap (zip-bomb defence) |
 | `MAX_CONTAINER_TEXT` | 16 MB | Decompressed XML / text parts of an OOXML or OpenDocument file that are added to its YARA input; parts over 4 MB are skipped |
+| Embedded OLE objects | 64 objects, 32 MB each | Per document, in `ole-objects.js`: RTF `\objdata`, `.doc` / `.xls` object storages, `.ppt` `ExOleObjStg` records (zlib, also bounded by the decompressor's output cap) and OOXML `embeddings/` parts. Larger objects are skipped; decoded object bytes added to the YARA input share the `MAX_CONTAINER_TEXT` budget |
 | `MAX_VBA_SOURCE` | 16 MB | Decompressed VBA source per project, all modules together. MS-OVBA compression can amplify about 800×, and real projects are kilobytes; modules past the budget are listed with no source |
 | `MAX_ENTRIES` | 10 000 | Archive entry-count cap |
 | `TIMEOUT_MS` | 60 s | `ParserWatchdog` cap around the initial `file.arrayBuffer()` read |

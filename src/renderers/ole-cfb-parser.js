@@ -12,6 +12,7 @@ class OleCfbParser {
     this.buf = new Uint8Array(ab);
     this.dv = new DataView(ab);
     this.streams = new Map();
+    this.storageClsids = new Map(); // storage path (lower case) → CLSID
     this.streamMeta = new Map(); // Metadata-only: {size, start, isMini} without loading content
   }
 
@@ -83,6 +84,8 @@ class OleCfbParser {
     if (e.type === 2) {
       const isMini = e.size > 0 && e.size < this._cut && e.start < 0xFFFFFFF0;
       this.streams.set(path.toLowerCase(), this._chain(e.start, e.size, isMini));
+    } else if (e.type === 1 && e.clsid) {
+      this.storageClsids.set(path.toLowerCase(), e.clsid);
     }
     if (e.type !== 2 && e.child < 0xFFFFFFF0) this._walk(e.child, e.type === 5 ? '' : path, depth + 1);
     if (e.lsib < 0xFFFFFFF0) this._walk(e.lsib, prefix, depth + 1);

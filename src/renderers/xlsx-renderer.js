@@ -7,7 +7,7 @@
 // collapsed (the top-left of every merge carries the value; continuation
 // cells become blank).
 //
-// Depends on: vba-utils.js, XLSX (vendor / SheetJS), JSZip (vendor)
+// Depends on: vba-utils.js, ole-objects.js, XLSX (vendor / SheetJS), JSZip (vendor)
 // ════════════════════════════════════════════════════════════════════════════
 class XlsxRenderer {
   render(buffer, fileName) {
@@ -29,6 +29,9 @@ class XlsxRenderer {
       wrap.textContent = 'No sheets found.';
       return wrap;
     }
+
+    const oleSec = OleObjects.renderSection(this._ole, wrap);
+    if (oleSec) wrap.appendChild(oleSec);
 
     const tabBar = document.createElement('div');
     tabBar.className = 'sheet-tab-bar';
@@ -423,9 +426,17 @@ class XlsxRenderer {
         });
       }
     }
+    // Embedded OLE objects: MBD* storages (.xls) or xl/embeddings/ (OOXML).
+    this._ole = [];
+    try {
+      const head = new Uint8Array(buffer, 0, Math.min(4, buffer.byteLength));
+      if (head.join() === '208,207,17,224') this._ole = OleObjects.fromCfb(new OleCfbParser(buffer).parse());
+      else if (head[0] === 0x50 && head[1] === 0x4B) this._ole = await OleObjects.fromZip(await JSZip.loadAsync(buffer));
+    } catch (e) { this._ole = []; } // loupe-allow:silent-catch — unreadable container; the sheet view reports parse errors
+    const olePieces = OleObjects.apply(f, this._ole);
     // YARA input: file bytes + decompressed XML parts (OOXML / ODS) +
-    // macro source.
-    const aug = await ContainerYara.forZipBuffer(buffer, f.modules.map(m => m.source));
+    // macro source + embedded object data.
+    const aug = await ContainerYara.forZipBuffer(buffer, f.modules.map(m => m.source).concat(olePieces));
     if (aug) f.augmentedBuffer = aug;
     return f;
   }

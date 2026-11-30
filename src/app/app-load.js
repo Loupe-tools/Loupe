@@ -1173,11 +1173,17 @@ extendApp({
       const parsed = await new DocxParser().parse(buffer);
       const analyzer = new SecurityAnalyzer();
       this.findings = analyzer.analyze(parsed);
-      // YARA sees the decompressed XML parts and VBA source after the
-      // file's bytes.
-      const aug = ContainerYara.buffer(buffer, (parsed.yaraParts || []).concat((this.findings.modules || []).map(m => m.source)));
+      // Embedded OLE objects (word/embeddings/): verdicts, IOCs, and the
+      // decoded data for YARA.
+      const olePieces = OleObjects.apply(this.findings, parsed.oleObjects);
+      // YARA sees the decompressed XML parts, VBA source and embedded
+      // object data after the file's bytes.
+      const aug = ContainerYara.buffer(buffer, (parsed.yaraParts || []).concat((this.findings.modules || []).map(m => m.source), olePieces));
       if (aug) this.currentResult.yaraBuffer = aug;
       const docEl = new ContentRenderer(parsed).render();
+      const oleSec = OleObjects.renderSection(parsed.oleObjects, docEl);
+      if (oleSec) docEl.insertBefore(oleSec, docEl.firstChild);
+      this._wireInnerFileListener(docEl, file.name);
       return { docEl, analyzer };
     },
 

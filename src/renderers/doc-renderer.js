@@ -1,7 +1,7 @@
 'use strict';
 // ════════════════════════════════════════════════════════════════════════════
 // doc-renderer.js — Text extraction from .doc (Word 97-2003) binary files
-// Depends on: ole-cfb-parser.js
+// Depends on: ole-cfb-parser.js, ole-objects.js
 // ════════════════════════════════════════════════════════════════════════════
 class DocBinaryRenderer {
   render(buffer) {
@@ -14,6 +14,9 @@ class DocBinaryRenderer {
     let paras = [];
     try {
       const cfb = new OleCfbParser(buffer).parse();
+      if (!this._ole) this._ole = OleObjects.fromCfb(cfb);
+      const sec = OleObjects.renderSection(this._ole, wrap);
+      if (sec) wrap.appendChild(sec);
       paras = this._extract(cfb);
     } catch (e) {
       const b = document.createElement('div'); b.className = 'error-box';
@@ -112,13 +115,14 @@ class DocBinaryRenderer {
       }
       if (vbaStream) { f.macroSize = vbaStream.length; f.rawBin = vbaStream; }
       // The VBA storage (Macros/VBA) lives in the document's own CFB.
-      if (f.hasMacros) {
-        analyzeVba(f, cfb);
-        const aug = ContainerYara.buffer(buffer, f.modules.map(m => m.source));
-        if (aug) f.augmentedBuffer = aug;
-      }
+      if (f.hasMacros) analyzeVba(f, cfb);
+      // Embedded OLE objects (ObjectPool/_NNN storages).
+      this._ole = OleObjects.fromCfb(cfb);
+      const pieces = OleObjects.apply(f, this._ole);
+      const aug = ContainerYara.buffer(buffer, f.modules.map(m => m.source).concat(pieces));
+      if (aug) f.augmentedBuffer = aug;
       const si = cfb.streams.get('\x05summaryinformation');
-      if (si) f.metadata = this._si(si);
+      if (si) f.metadata = Object.assign(this._si(si), f.metadata);
     } catch (e) { }
     return f;
   }

@@ -10,10 +10,10 @@ const path = require('node:path');
 const { loadModules } = require('../helpers/load-bundle.js');
 
 const ctx = loadModules(
-  ['src/constants.js', 'src/renderers/ole-cfb-parser.js', 'src/container-yara.js', 'src/renderers/rtf-renderer.js'],
-  { expose: ['RtfRenderer', 'IOC'] },
+  ['src/constants.js', 'src/renderers/ole-cfb-parser.js', 'src/container-yara.js', 'src/ole-objects.js', 'src/renderers/rtf-renderer.js'],
+  { expose: ['RtfRenderer', 'OleObjects', 'IOC'] },
 );
-const { RtfRenderer: R, IOC } = ctx;
+const { RtfRenderer: R, OleObjects: O, IOC } = ctx;
 const FIXTURE = path.join(__dirname, '..', '..', 'examples', 'office', 'malicious-objects.rtf');
 const hexOf = u8 => Buffer.from(u8).toString('hex');
 
@@ -47,14 +47,14 @@ test('parseOle1: embedded and linked headers; garbage rejected', () => {
   const lp = s => { const b = Buffer.from(s + '\0', 'latin1'); const n = Buffer.alloc(4); n.writeUInt32LE(b.length); return Buffer.concat([n, b]); };
   const u32 = v => { const b = Buffer.alloc(4); b.writeUInt32LE(v); return b; };
   const emb = Buffer.concat([u32(0x501), u32(2), lp('Paint.Picture'), lp(''), lp(''), u32(3), Buffer.from([7, 8, 9])]);
-  const e = R.parseOle1(new Uint8Array(emb));
+  const e = O.parseOle1(new Uint8Array(emb));
   assert.equal(e.className, 'Paint.Picture');
   assert.equal(hexOf(e.native), '070809');
   const lnk = Buffer.concat([u32(0x501), u32(1), lp('Word.Document.8'), lp('\\\\srv.example.invalid\\share\\a.doc'), lp(''), lp(''), u32(0), u32(2)]);
-  const l = R.parseOle1(new Uint8Array(lnk));
+  const l = O.parseOle1(new Uint8Array(lnk));
   assert.equal(l.linked, true);
   assert.equal(l.topic, '\\\\srv.example.invalid\\share\\a.doc');
-  assert.equal(R.parseOle1(new Uint8Array(32).fill(0x41)), null);
+  assert.equal(O.parseOle1(new Uint8Array(32).fill(0x41)), null);
 });
 
 test('parseOleNative: packaged file name, paths and contents', () => {
@@ -62,7 +62,7 @@ test('parseOleNative: packaged file name, paths and contents', () => {
   const body = Buffer.from('MsgBox 1', 'latin1');
   const b = Buffer.concat([Buffer.from([2, 0]), Buffer.from('a.vbs\0C:\\src\\a.vbs\0', 'latin1'),
     Buffer.from([0, 0, 3, 0]), Buffer.from([tmp.length, 0, 0, 0]), tmp, Buffer.from([body.length, 0, 0, 0]), body]);
-  const p = R.parseOleNative(new Uint8Array(b), false);
+  const p = O.parseOleNative(new Uint8Array(b), false);
   assert.equal(p.label, 'a.vbs');
   assert.equal(p.srcPath, 'C:\\src\\a.vbs');
   assert.equal(p.tmpPath, 'C:\\Temp\\a.vbs');
@@ -71,7 +71,7 @@ test('parseOleNative: packaged file name, paths and contents', () => {
 
 test('malicious-objects.rtf: three objects classified from their data', () => {
   const text = fs.readFileSync(FIXTURE, 'latin1');
-  const objs = R.inspectObjects(R.parseObjects(text));
+  const objs = O.fromRtf(R.parseObjects(text));
   assert.equal(objs.length, 3);
   const [pkg, eq, link] = objs;
   const labels = o => o.verdicts.map(v => `${v.sev}: ${v.label}`).join('\n');

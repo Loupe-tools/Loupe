@@ -1,7 +1,7 @@
 'use strict';
 // ════════════════════════════════════════════════════════════════════════════
 // ppt-renderer.js — Legacy PowerPoint (.ppt) text extraction via OLE/CFB
-// Depends on: ole-cfb-parser.js, vba-utils.js, constants.js (IOC)
+// Depends on: ole-cfb-parser.js, ole-objects.js, vba-utils.js, constants.js (IOC)
 // ════════════════════════════════════════════════════════════════════════════
 class PptBinaryRenderer {
 
@@ -26,6 +26,8 @@ class PptBinaryRenderer {
     let slides = [];
     try {
       const cfb = new OleCfbParser(buffer).parse();
+      const sec = OleObjects.renderSection(this._ole, wrap);
+      if (sec) wrap.appendChild(sec);
       slides = this._extract(cfb);
     } catch (e) {
       const b = document.createElement('div'); b.className = 'error-box';
@@ -109,19 +111,40 @@ class PptBinaryRenderer {
           for (const e of rawEntries) totalSize += e.data.length;
           f.macroSize = totalSize;
         }
-        // PowerPoint 97-2003 keeps its VBA project compressed inside the
-        // PowerPoint Document stream (ExOleObjStg), not as a CFB storage,
-        // so this only finds one in unusual files.
         analyzeVba(f, cfb);
-        const aug = ContainerYara.buffer(buffer, f.modules.map(m => m.source));
-        if (aug) f.augmentedBuffer = aug;
       }
+
+      // PowerPoint 97-2003 keeps its VBA project and every embedded OLE
+      // object as ExOleObjStg records (usually zlib) inside the
+      // PowerPoint Document stream, not as CFB storages.
+      const objs = [];
+      const pptDoc = cfb.streams.get('powerpoint document');
+      for (const s of OleObjects.pptStorages(pptDoc)) {
+        let sub;
+        try { sub = new OleCfbParser(s.data).parse(); }
+        catch (e) { continue; } // loupe-allow:silent-catch — damaged storage; the rest still scan
+        if ([...sub.streams.keys()].some(n => /(^|\/)vba\/dir$/.test(n))) {
+          if (!f.modules.length) {
+            f.hasMacros = true; escalateRisk(f, 'medium');
+            f.macroSize = s.data.length; f.rawBin = s.data;
+            analyzeVba(f, sub);
+          }
+          continue;
+        }
+        for (const o of OleObjects.fromCfbBytes(s.data, `ExOleObjStg@0x${s.offset.toString(16)}`)) {
+          o.index = objs.length; objs.push(o);
+        }
+      }
+      this._ole = objs;
+      const pieces = OleObjects.apply(f, objs);
+      const aug = ContainerYara.buffer(buffer, f.modules.map(m => m.source).concat(pieces));
+      if (aug) f.augmentedBuffer = aug;
 
       // Metadata from DocumentSummaryInfo / SummaryInfo streams
       const summaryInfo = cfb.streams.get('\x05summaryinformation') || cfb.streams.get('summaryinformation');
       if (summaryInfo) {
         try {
-          f.metadata = this._parseSummaryInfo(summaryInfo);
+          f.metadata = Object.assign(this._parseSummaryInfo(summaryInfo), f.metadata);
         } catch (e) { }
       }
 

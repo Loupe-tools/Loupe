@@ -1536,15 +1536,16 @@ extendApp({
     }
   },
 
-  // ── RTF deep data — OLE objects live on externalRefs ─────────────────
+  // ── Embedded OLE objects (RTF / .doc / .xls / .ppt / OOXML) — the
+  //    per-object verdicts are Pattern rows "OLE object #N: …" ─────────
   _copyAnalysisRTF(f, parts, tp) {
     const ole = (f.externalRefs || []).filter(r =>
-      r && r.note && /ole\s*object|objdata|objclass/i.test(r.note));
+      r && r.type === IOC.PATTERN && /^OLE object #\d+: /.test(r.url || ''));
     if (!ole.length) return;
     const N = this._sCaps.rowCap(20);
-    parts.push(`\n## RTF OLE Objects (${ole.length})`);
+    parts.push(`\n## Embedded OLE Objects (${ole.length} finding${ole.length !== 1 ? 's' : ''})`);
     for (const e of ole.slice(0, N)) {
-      parts.push(`- [${(e.severity || 'info').toUpperCase()}] ${tp(e.note || '')}: \`${tp(e.url || '')}\``);
+      parts.push(`- [${(e.severity || 'info').toUpperCase()}] ${tp(e.url || '')}`);
     }
     if (ole.length > N) parts.push(`… and ${ole.length - N} more`);
   },

@@ -16,8 +16,10 @@ class PptxRenderer {
     let zip;
     try { zip = await JSZip.loadAsync(buffer); }
     catch (e) { return this._err(wrap, 'Failed to parse presentation', e.message); }
+    const oleSec = OleObjects.renderSection(this._ole, wrap);
+    if (oleSec) wrap.appendChild(oleSec);
     const presXml = await this._xml(zip, 'ppt/presentation.xml');
-    if (!presXml) { wrap.textContent = 'Could not read this presentation.'; return wrap; }
+    if (!presXml) { wrap.appendChild(document.createTextNode('Could not read this presentation.')); return wrap; }
     const presRels = await this._xml(zip, 'ppt/_rels/presentation.xml.rels');
     const sldSz = presXml.getElementsByTagNameNS(this.PML, 'sldSz')[0];
     const emuW = parseInt(sldSz?.getAttribute('cx') || '9144000');
@@ -202,8 +204,12 @@ class PptxRenderer {
         if (r.severity === 'high') escalateRisk(f, 'high');
         else if (r.severity === 'medium' && f.risk === 'low') escalateRisk(f, 'medium');
       }
-      // YARA input: file bytes + decompressed XML parts + macro source.
-      const aug = ContainerYara.buffer(buffer, (await ContainerYara.textParts(zip)).concat(f.modules.map(m => m.source)));
+      // Embedded OLE objects (ppt/embeddings/).
+      this._ole = await OleObjects.fromZip(zip);
+      const olePieces = OleObjects.apply(f, this._ole);
+      // YARA input: file bytes + decompressed XML parts + macro source +
+      // embedded object data.
+      const aug = ContainerYara.buffer(buffer, (await ContainerYara.textParts(zip)).concat(f.modules.map(m => m.source), olePieces));
       if (aug) f.augmentedBuffer = aug;
 
     } catch (e) { }

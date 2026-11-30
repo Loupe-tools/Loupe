@@ -4066,6 +4066,12 @@ body.dark .rtf-ole-section {
   border-color: rgb(var(--risk-high-rgb) / .25);
 }
 
+.ole-objects-section {
+  align-self: stretch;
+  box-sizing: border-box;
+  max-width: calc(100% - 24px);
+}
+
 .rtf-object-table {
   table-layout: fixed;
 }
