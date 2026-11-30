@@ -11,6 +11,10 @@
 //                                              renderers that run inside
 //                                              analyzeForSecurity (which must
 //                                              return synchronously).
+//   • embeddedHeaderLength / probeEmbedded /
+//     inflateEmbedded(bytes, offset, format) → sync pako paths for a zlib or
+//                                              gzip stream found inside a
+//                                              larger file (see below).
 // ════════════════════════════════════════════════════════════════════════════
 
 const Decompressor = {
@@ -178,6 +182,146 @@ const Decompressor = {
     } catch (_) {
       return null;
     }
+  },
+
+  // ── Embedded streams ─────────────────────────────────────────────────
+  // A zlib / gzip stream found by magic bytes inside a larger file (the
+  // encoded-content scan) is followed by unrelated bytes. `tryDecompress`
+  // copies the whole rest of the file into a Blob per attempt and the
+  // native stream then rejects the trailing bytes, which made a 32 MB
+  // binary cost seconds for nothing. These helpers parse the zlib / gzip
+  // header themselves, inflate the body as raw deflate (which stops at
+  // the end of the stream), and check the Adler-32 / CRC-32 trailer — the
+  // same checks the native stream and `pako.inflate` apply.
+  //
+  // `format` is 'zlib' or 'gzip'. All three need pako; callers fall back
+  // to `tryAll` without it.
+
+  // Bytes of header before the deflate data, or -1 when the header isn't
+  // a plausible zlib / gzip header.
+  embeddedHeaderLength(bytes, offset, format) {
+    const n = bytes.length;
+    if (format === 'zlib') {
+      if (offset + 2 > n) return -1;
+      const cmf = bytes[offset], flg = bytes[offset + 1];
+      if ((cmf & 0x0F) !== 8 || (cmf >> 4) > 7) return -1;   // deflate, window <= 32K
+      if (((cmf << 8) | flg) % 31 !== 0) return -1;           // header check
+      if (flg & 0x20) return -1;                              // preset dictionary
+      return 2;
+    }
+    if (format === 'gzip') {
+      if (offset + 10 > n) return -1;
+      if (bytes[offset] !== 0x1F || bytes[offset + 1] !== 0x8B || bytes[offset + 2] !== 8) return -1;
+      const flg = bytes[offset + 3];
+      if (flg & 0xE0) return -1;                              // reserved flag bits
+      const xfl = bytes[offset + 8], os = bytes[offset + 9];
+      if (xfl !== 0 && xfl !== 2 && xfl !== 4) return -1;
+      if (os > 13 && os !== 255) return -1;
+      let p = offset + 10;
+      if (flg & 0x04) {                                       // FEXTRA
+        if (p + 2 > n) return -1;
+        p += 2 + (bytes[p] | (bytes[p + 1] << 8));
+      }
+      for (const bit of [0x08, 0x10]) {                       // FNAME, FCOMMENT
+        if (!(flg & bit)) continue;
+        const stop = Math.min(n, p + 4096);
+        while (p < stop && bytes[p] !== 0) p++;
+        if (p >= stop) return -1;
+        p++;
+      }
+      if (flg & 0x02) p += 2;                                 // FHCRC
+      return p < n ? p - offset : -1;
+    }
+    return -1;
+  },
+
+  // Inflate raw deflate from `start`, reading at most up to `endIn`.
+  // { status } is 0 at a clean end of stream, < 0 on a data error, and
+  // null when the input ran out first.
+  _inflateRawStream(bytes, start, endIn, maxOut) {
+    const inf = new pako.Inflate({ raw: true });
+    const chunks = [];
+    let outLen = 0, status = null, over = false;
+    inf.onData = (c) => {
+      outLen += c.length;
+      if (outLen > maxOut) over = true; else chunks.push(c);
+    };
+    inf.onEnd = (st) => { status = st; };
+    const end = Math.min(bytes.length, endIn);
+    const STEP = 16384;   // bounds the work done past `maxOut` to one step
+    for (let i = start; i < end && !inf.ended && !over; i += STEP) {
+      inf.push(bytes.subarray(i, Math.min(i + STEP, end)), false);
+    }
+    return { status, over, chunks, outLen, consumed: inf.strm ? inf.strm.total_in : 0 };
+  },
+
+  // Cheap plausibility check: a sound header and no deflate error in the
+  // first `windowBytes` of data. Random bytes fail within a few bytes.
+  probeEmbedded(bytes, offset, format, windowBytes) {
+    if (!Decompressor._hasPako) return true;
+    const h = Decompressor.embeddedHeaderLength(bytes, offset, format);
+    if (h < 0) return false;
+    const start = offset + h;
+    const r = Decompressor._inflateRawStream(bytes, start, start + (windowBytes || 2048), Infinity);
+    return r.status === null || r.status === 0;
+  },
+
+  // Full decode with the trailer checked. Returns
+  // { data, format, consumed } (consumed = stream bytes incl. header and
+  // trailer), or null.
+  inflateEmbedded(bytes, offset, format) {
+    if (!Decompressor._hasPako) return null;
+    const h = Decompressor.embeddedHeaderLength(bytes, offset, format);
+    if (h < 0) return null;
+    const start = offset + h;
+    let r;
+    try {
+      r = Decompressor._inflateRawStream(bytes, start, bytes.length, Decompressor.MAX_OUTPUT);
+    } catch (_) {
+      return null;
+    }
+    if (r.status !== 0 || r.over || !r.outLen) return null;
+    const data = new Uint8Array(r.outLen);
+    let pos = 0;
+    for (const c of r.chunks) { data.set(c, pos); pos += c.length; }
+    const t = start + r.consumed;
+    if (format === 'zlib') {
+      if (t + 4 > bytes.length) return null;
+      const want = ((bytes[t] << 24) | (bytes[t + 1] << 16) | (bytes[t + 2] << 8) | bytes[t + 3]) >>> 0;
+      if (Decompressor._adler32(data) !== want) return null;
+      return { data, format, consumed: t + 4 - offset };
+    }
+    if (t + 8 > bytes.length) return null;
+    const crc = (bytes[t] | (bytes[t + 1] << 8) | (bytes[t + 2] << 16) | (bytes[t + 3] << 24)) >>> 0;
+    const isize = (bytes[t + 4] | (bytes[t + 5] << 8) | (bytes[t + 6] << 16) | (bytes[t + 7] << 24)) >>> 0;
+    if (isize !== (data.length >>> 0) || Decompressor._crc32(data) !== crc) return null;
+    return { data, format, consumed: t + 8 - offset };
+  },
+
+  _adler32(data) {
+    let a = 1, b = 0;
+    for (let i = 0; i < data.length;) {
+      const end = Math.min(data.length, i + 5552);
+      for (; i < end; i++) { a += data[i]; b += a; }
+      a %= 65521; b %= 65521;
+    }
+    return ((b << 16) | a) >>> 0;
+  },
+
+  _crcTable: null,
+  _crc32(data) {
+    let t = Decompressor._crcTable;
+    if (!t) {
+      t = Decompressor._crcTable = new Int32Array(256);
+      for (let n = 0; n < 256; n++) {
+        let c = n;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+        t[n] = c;
+      }
+    }
+    let crc = -1;
+    for (let i = 0; i < data.length; i++) crc = t[(crc ^ data[i]) & 0xFF] ^ (crc >>> 8);
+    return (crc ^ -1) >>> 0;
   },
 
   /**

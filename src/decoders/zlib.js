@@ -38,7 +38,13 @@ Object.assign(EncodedContentDetector.prototype, {
     ];
     if (zipContainers.includes(fileType)) return [];
 
-    // Scan for magic bytes at each offset
+    // Scan for magic bytes at each offset. Only bytes that start some
+    // signature are examined (one table lookup per byte). With pako
+    // present, a zlib / gzip hit must also have a sound header and inflate
+    // cleanly for its first 2 KB (`Decompressor.probeEmbedded`) before it
+    // takes one of the `maxCandidatesPerType` slots, so random bytes in a
+    // large binary no longer use up the budget in the first megabyte.
+    if (fileType === 'pdf') return [];   // content streams belong to PdfRenderer
     const magics = [
       { bytes: [0x1F, 0x8B], format: 'gzip', label: 'Gzip' },
       { bytes: [0x78, 0x9C], format: 'zlib', label: 'Zlib (default)' },
@@ -47,8 +53,15 @@ Object.assign(EncodedContentDetector.prototype, {
       { bytes: [0x78, 0x5E], format: 'zlib', label: 'Zlib (fast)' },
       { bytes: [0x50, 0x4B, 0x03, 0x04], format: 'zip', label: 'Embedded ZIP' },
     ];
+    const lead = new Uint8Array(256);
+    for (const m of magics) lead[m.bytes[0]] = 1;
+    const canProbe = typeof Decompressor !== 'undefined'
+      && typeof Decompressor.probeEmbedded === 'function' && Decompressor._hasPako;
 
-    for (let i = 0; i < bytes.length - 4 && candidates.length < this.maxCandidatesPerType; i++) {
+    const n = bytes.length - 4;
+    for (let i = 0; i < n && candidates.length < this.maxCandidatesPerType; i++) {
+      if (!lead[bytes[i]]) continue;
+      if ((i & 0xFFFFF) === 0 && i) throwIfAborted();
       for (const sig of magics) {
         let match = true;
         for (let j = 0; j < sig.bytes.length; j++) {
@@ -56,15 +69,15 @@ Object.assign(EncodedContentDetector.prototype, {
         }
         if (!match) continue;
 
-        // For PDF files, skip content stream compressed blobs (handled by PdfRenderer)
-        if (fileType === 'pdf') continue;
-
         // Zlib header checksum (RFC 1950 §2.2): first two bytes as a
         // big-endian uint16 must be divisible by 31.  This cheaply prunes
         // random byte sequences that accidentally start with 0x78.
         if (sig.format === 'zlib') {
           const check = (bytes[i] << 8) | bytes[i + 1];
           if (check % 31 !== 0) continue;
+        }
+        if (canProbe && sig.format !== 'zip' && !Decompressor.probeEmbedded(bytes, i, sig.format, 2048)) {
+          break;
         }
 
         candidates.push({
@@ -127,12 +140,16 @@ Object.assign(EncodedContentDetector.prototype, {
       };
     }
 
-    // Attempt eager decompression of zlib/gzip blobs
+    // Attempt eager decompression of zlib/gzip blobs. With pako the stream
+    // is decoded in place (no copy of the rest of the file) and its
+    // checksum verified; otherwise `tryAll` uses DecompressionStream.
     let eagerAttempted = false;
     if (rawBytes && typeof Decompressor !== 'undefined') {
       eagerAttempted = true;
       try {
-        const result = await Decompressor.tryAll(rawBytes, candidate.offset);
+        const result = (Decompressor._hasPako && typeof Decompressor.inflateEmbedded === 'function')
+          ? Decompressor.inflateEmbedded(rawBytes, candidate.offset, candidate.format)
+          : await Decompressor.tryAll(rawBytes, candidate.offset);
         if (result && result.data && result.data.length > 0) {
           const decoded = result.data;
           const classification = this._classify(decoded);
