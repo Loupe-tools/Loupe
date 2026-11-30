@@ -676,8 +676,16 @@ class PeRenderer {
     pe.isAutoHotkey = false;
     pe.autoHotkeyScript = null;
     pe.autoHotkeyOffset = 0;
+    // Every marker this pass looks for, found in one scan of the file.
     const AHK_MARKER = '>AUTOHOTKEY SCRIPT<';
-    const ahkIdx = this._findAscii(bytes, AHK_MARKER);
+    const buildInfoMagic = new Uint8Array([0xff, 0x20, 0x47, 0x6f, 0x20, 0x62, 0x75, 0x69, 0x6c, 0x64, 0x69, 0x6e, 0x66, 0x3a]);
+    const innoMagicA = [0x7a, 0x6c, 0x62, 0x1a];        // "zlb\x1A"
+    const innoMagicB = [0x69, 0x64, 0x73, 0x6b, 0x61, 0x33, 0x32, 0x1a]; // "idska32\x1A"
+    const [ahkIdx, goIdx, innoAIdx, innoBIdx, innoVerIdx, nsisExeheadIdx, nsisInstIdx, nsisLongMarkIdx] =
+      LoupeBytes.indexOfEach(bytes, [
+        AHK_MARKER, buildInfoMagic, innoMagicA, innoMagicB, 'Inno Setup Setup Data (',
+        'Nullsoft.NSIS.exehead', 'NullsoftInst', 'Nullsoft Install System',
+      ]);
     if (ahkIdx >= 0) {
       pe.isAutoHotkey = true;
       pe.autoHotkeyOffset = ahkIdx;
@@ -720,8 +728,6 @@ class PeRenderer {
     //     2. Presence of runtime.main / go:itab strings in pclntab.
     pe.isGoBinary = false;
     pe.goBuildInfo = null;
-    const buildInfoMagic = new Uint8Array([0xff, 0x20, 0x47, 0x6f, 0x20, 0x62, 0x75, 0x69, 0x6c, 0x64, 0x69, 0x6e, 0x66, 0x3a]);
-    const goIdx = this._findBytes(bytes, buildInfoMagic);
     if (goIdx >= 0) {
       pe.isGoBinary = true;
       pe.goBuildInfo = this._parseGoBuildInfo(bytes, goIdx);
@@ -742,15 +748,13 @@ class PeRenderer {
     //   "NullsoftInst" in the firstheader near the end of the binary.
     pe.installerType = null;
     pe.installerVersion = null;
-    // Inno: search near end of file (overlay region) then fall back to full scan
-    const innoMagicA = [0x7a, 0x6c, 0x62, 0x1a];        // "zlb\x1A"
-    const innoMagicB = [0x69, 0x64, 0x73, 0x6b, 0x61, 0x33, 0x32, 0x1a]; // "idska32\x1A"
-    const innoIdx = this._findBytesAny(bytes, [innoMagicA, innoMagicB]);
+    // Inno: either overlay magic, earliest wins.
+    const innoIdx = innoAIdx < 0 ? innoBIdx : (innoBIdx < 0 ? innoAIdx : Math.min(innoAIdx, innoBIdx));
     if (innoIdx >= 0) {
       pe.installerType = 'Inno Setup';
       // Inno stubs also contain a human-readable version string like
       // "Inno Setup Setup Data (5.5.0)" — grab if nearby.
-      const vIdx = this._findAscii(bytes, 'Inno Setup Setup Data (');
+      const vIdx = innoVerIdx;
       if (vIdx >= 0) {
         const end = Math.min(bytes.length, vIdx + 80);
         const str = this._str(bytes, vIdx, end - vIdx);
@@ -760,12 +764,10 @@ class PeRenderer {
     }
     if (!pe.installerType) {
       // NSIS: "Nullsoft Install System" ascii marker, or firstheader
-      // magic 0xDEADBEEF + "NullsoftInst" near file end.
-      // _findAscii returns -1 (not null) on miss, so chain with an explicit
-      // fall-through instead of `??` (which would never reach the second probe).
-      let nsisIdx = this._findAscii(bytes, 'Nullsoft.NSIS.exehead');
-      if (nsisIdx < 0) nsisIdx = this._findAscii(bytes, 'NullsoftInst');
-      const nsisLongIdx = this._findAscii(bytes, 'Nullsoft Install System');
+      // magic 0xDEADBEEF + "NullsoftInst" near file end. Misses are -1,
+      // not null, so the fallback is an explicit `< 0` check.
+      const nsisIdx = nsisExeheadIdx >= 0 ? nsisExeheadIdx : nsisInstIdx;
+      const nsisLongIdx = nsisLongMarkIdx;
 
       if (nsisIdx >= 0 || nsisLongIdx >= 0) {
         pe.installerType = 'NSIS';
@@ -777,29 +779,6 @@ class PeRenderer {
         }
       }
     }
-  }
-
-  // Locate an ASCII needle in the byte buffer. Returns index or -1.
-  // (Callers that need fall-through must compare against `< 0`; `??`
-  // won't work because -1 is not nullish.)
-  _findAscii(bytes, needle) {
-    return LoupeBytes.indexOf(bytes, needle);
-  }
-
-  // Locate a byte sequence in the buffer. Returns index or -1.
-  _findBytes(bytes, needle) {
-    return LoupeBytes.indexOf(bytes, needle);
-  }
-
-  // Locate any of the given byte sequences. Returns earliest hit or -1.
-  _findBytesAny(bytes, needles) {
-    let best = -1;
-    for (const n of needles) {
-      const arr = (n instanceof Uint8Array) ? n : new Uint8Array(n);
-      const idx = this._findBytes(bytes, arr);
-      if (idx >= 0 && (best < 0 || idx < best)) best = idx;
-    }
-    return best;
   }
 
   // Parse the Go build-info header at offset `off`. Returns a summary
