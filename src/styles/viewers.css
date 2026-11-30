@@ -15778,6 +15778,10 @@ body.dark .grid-cell.tl-stack-text-71 { color: #fecdd3; }
   transition: background-color .12s, border-color .12s, color .12s;
 }
 
+.timeline-view .tl-tb-btn[hidden] {
+  display: none;
+}
+
 .timeline-view .tl-tb-btn:hover,
 .tl-dialog .tl-tb-btn:hover,
 .tl-popover .tl-tb-btn:hover,
