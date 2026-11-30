@@ -445,12 +445,16 @@ calls with `WORKER_TIMEOUT_MS` (5 min; Timeline 30 min); on expiry
 
 | Worker | Spawner | Purpose |
 |---|---|---|
-| `yara.worker.js` | `runYara` / `runDecodedYara` | Auto + manual + decoded-payload second pass. |
-| `timeline.worker.js` | `runTimeline` | Off-thread parser for CSV / TSV / EVTX / SQLite. |
+| `yara.worker.js` | `runYara` (`yara` channel) / `runDecodedYara` (`yaraDecoded`) | Auto + manual scan; decoded-payload second pass on its own channel so the two run side by side. |
+| `timeline.worker.js` | `runTimeline` | Off-thread parser for CSV / TSV / EVTX / SQLite / logs, for the first mount and for merges (`_timelineParseInWorker`). CSV goes through `CsvByteParser` straight into RowStore chunks. |
 | `encoded.worker.js` | `runEncoded` | Off-thread `EncodedContentDetector.scan()`. |
+| `ioc-extract.worker.js` | `runIocExtract` | IOC mass-extract for analysis text over 256 KB. |
+| `hash.worker.js` | `runHash` | File MD5 / SHA-1 / SHA-256 and the overlay SHA-256 for buffers of 4 MB+ (`fileDigests` / `rangeSha256` in `hashes.js`, queued one job at a time). |
 | `vendor/pdf.worker.js` | `pdfjsLib` | PDF page rendering. |
 
 YARA worker is the canonical reference for new workers.
+`WorkerManager.stats()` reports per channel whether a worker is busy and
+how long its last job took; `run_perf.py --mode file` prints it.
 
 ### Encoded-content recursion
 
