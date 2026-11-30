@@ -236,3 +236,21 @@ test('RendererDispatchFactory.build(): eml awaits analyze and wires inner listen
   assert.equal(out.docEl._tag, 'eml-doc');
   assert.deepEqual(wired, { el: out.docEl, name: 'phish.eml' });
 });
+// A renderer that builds findings.augmentedBuffer (its YARA input) must be
+// dispatched with augmentedYara: true, or YARA silently scans the raw
+// bytes instead (the npm hook-script rules were dead this way).
+test('renderers that build an augmented YARA buffer have it hoisted', () => {
+  const classFile = {};
+  for (const f of fs.readdirSync(path.join(REPO, 'src/renderers'))) {
+    const src = fs.readFileSync(path.join(REPO, 'src/renderers', f), 'utf8');
+    const m = src.match(/^class (\w+)/m);
+    if (m) classFile[m[1]] = src;
+  }
+  const missing = [];
+  for (const m of factorySrc.matchAll(/\{\s*id:\s*'(\w+)',\s*Class:\s*(\w+)([^}]*)\}/g)) {
+    const [, id, cls, opts] = m;
+    const src = classFile[cls] || '';
+    if (/augmentedBuffer\s*=/.test(src) && !/augmentedYara:\s*true/.test(opts)) missing.push(`${id} (${cls})`);
+  }
+  assert.deepEqual(missing, []);
+});

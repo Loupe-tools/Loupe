@@ -197,6 +197,16 @@
     "examples/macos-system/example.webloc": [
       "Info_Shortcut_WEBLOC"
     ],
+    "examples/npm/malicious-postinstall.tgz": [
+      "Info_Exfil_HTTP_POST",
+      "Npm_Bin_Shell_Wrapper",
+      "Npm_Env_Harvest",
+      "Npm_Lifecycle_Hook_Download",
+      "Npm_Lifecycle_Hook_Eval_Chain",
+      "Npm_Npmrc_Token_Exfil",
+      "Npm_Wallet_Scanner",
+      "Npm_Webhook_Beacon"
+    ],
     "examples/office/example.docm": [
       "Office_Macro_Project_Present",
       "VBA_AutoExec_Trigger",
@@ -300,7 +310,6 @@
       "HTML_Invisible_Iframe",
       "HTML_JavaScript_Redirect",
       "HTML_Meta_Redirect_Phish",
-      "Info_Exfil_HTTP_POST",
       "Info_Web_Beacon_Keywords",
       "SVG_Animate_Href_Manipulation",
       "SVG_Base64_Embedded_Content",
@@ -428,10 +437,10 @@
     ]
   },
   "summary": {
-    "anchorFixtures": 79,
-    "rulesFiredInCorpus": 268,
-    "rulesUnanchored": 326,
-    "totalRulesDefined": 594
+    "anchorFixtures": 80,
+    "rulesFiredInCorpus": 275,
+    "rulesUnanchored": 318,
+    "totalRulesDefined": 593
   },
   "unanchoredRules": [
     "AD_Database_Dump",
@@ -454,7 +463,6 @@
     "Browser_NSS_Cred_Reference",
     "CMSTP_CommandLine_Execution",
     "CMSTP_INF_Bypass",
-    "CSV_Formula_Injection",
     "ClickOnce_AppRef_MS",
     "Cloud_CLI_Exfil",
     "CredFile_Walk_CrossOS",
@@ -607,21 +615,14 @@
     "Netsh_PortProxy_Forwarding",
     "Netsh_Wifi_Cred_Theft",
     "NodeJS_Child_Process_Execution",
-    "Npm_Bin_Shell_Wrapper",
     "Npm_Clipboard_Wallet_Swap",
-    "Npm_Env_Harvest",
-    "Npm_Lifecycle_Hook_Download",
-    "Npm_Lifecycle_Hook_Eval_Chain",
     "Npm_Lockfile_Nonregistry_Resolved",
     "Npm_Native_Binary_Dropper",
-    "Npm_Npmrc_Token_Exfil",
     "Npm_Obfuscator_IO",
     "Npm_ShaiHulud_Bundle_Stealer",
     "Npm_ShaiHulud_Repo_Exfil",
     "Npm_ShaiHulud_Workflow",
     "Npm_Typosquat_Lookalike",
-    "Npm_Wallet_Scanner",
-    "Npm_Webhook_Beacon",
     "OLE10Native_Embedded_Executable",
     "Office_ActiveX_Embedded",
     "Office_DDE_AutoLink_Legacy",

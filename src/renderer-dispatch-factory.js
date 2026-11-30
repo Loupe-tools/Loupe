@@ -45,7 +45,7 @@ const RendererDispatchFactory = {
     { id: 'sevenz', Class: SevenZRenderer, awaitAnalyze: true, awaitRender: true, wireInner: true },
     { id: 'msix', Class: MsixRenderer, awaitAnalyze: true, awaitRender: true, wireInner: true },
     { id: 'browserext', Class: BrowserExtRenderer, awaitAnalyze: true, awaitRender: true, wireInner: true },
-    { id: 'npm', Class: NpmRenderer, awaitAnalyze: true, awaitRender: true, wireInner: true },
+    { id: 'npm', Class: NpmRenderer, awaitAnalyze: true, awaitRender: true, wireInner: true, augmentedYara: true },
     { id: 'rtf', Class: RtfRenderer },
     { id: 'hta', Class: HtaRenderer, analyzeBufferOnly: true, renderBufferOnly: true },
     { id: 'url', Class: UrlShortcutRenderer },
