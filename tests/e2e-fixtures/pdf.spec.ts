@@ -15,6 +15,7 @@
 import { test, expect } from '@playwright/test';
 import {
   loadFixture,
+  dumpResult,
   isRiskAtLeast,
   ruleNames,
   useSharedBundlePage,
@@ -44,5 +45,26 @@ test.describe('PDF renderer', () => {
     // The phishing-QR companion rule must also fire.
     expect(ruleNames(findings)).toContain('PDF_Phishing_QR_Code_Indicators');
     expect(isRiskAtLeast(findings.risk, 'medium')).toBe(true);
+  });
+
+  // Catalog, page tree and the /OpenAction script exist only inside a
+  // compressed object stream; the raw bytes never mention them.
+  test('object-stream PDF: action and script inside /ObjStm are found', async () => {
+    const findings = await loadFixture(ctx.page, 'examples/pdf/objstm-javascript.pdf');
+    const rules = ruleNames(findings);
+    for (const r of ['PDF_AutoOpen_Action', 'PDF_JavaScript_Execution', 'PDF_JavaScript_Suspicious_API']) {
+      expect.soft(rules, r).toContain(r);
+    }
+    expect(findings.iocs.some(i => /OpenAction present/.test(i.value))).toBe(true);
+    expect(isRiskAtLeast(findings.risk, 'high')).toBe(true);
+  });
+
+  test('password-protected PDF keeps the PDF view and is flagged', async () => {
+    const findings = await loadFixture(ctx.page, 'examples/pdf/password-protected.pdf');
+    const result = await dumpResult(ctx.page);
+    expect(result?.formatTag).toBe('pdf');
+    expect(findings.iocs.some(i => /Password-protected PDF/.test(i.value))).toBe(true);
+    expect(findings.risk).toBe('high');
+    expect(await ctx.page.locator('.pdf-locked').count()).toBe(1);
   });
 });

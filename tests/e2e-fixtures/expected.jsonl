@@ -119,6 +119,8 @@
 {"formatTag":"onenote","iocCountAtLeast":2,"iocTypeMustInclude":["Pattern"],"path":"examples/onenote/onenote-example.one","riskFloor":"critical","timeline":false,"yaraRulesMustInclude":["Embedded_PE_Header","OneNote_Any_Embedded_File"]}
 {"formatTag":"pdf","iocCountAtLeast":1,"iocTypeMustInclude":["Domain","URL"],"path":"examples/pdf/example.pdf","riskFloor":"any","timeline":false,"yaraRulesMustInclude":[]}
 {"formatTag":"pdf","iocCountAtLeast":3,"iocTypeMustInclude":["Domain","Pattern","URL"],"path":"examples/pdf/javascript-example.pdf","riskFloor":"high","timeline":false,"yaraRulesMustInclude":["PDF_AutoOpen_Action","PDF_JavaScript_Execution"]}
+{"formatTag":"pdf","iocCountAtLeast":3,"iocTypeMustInclude":["Pattern"],"path":"examples/pdf/objstm-javascript.pdf","riskFloor":"high","timeline":false,"yaraRulesMustInclude":["PDF_AutoOpen_Action","PDF_JavaScript_Execution","PDF_JavaScript_Suspicious_API"]}
+{"formatTag":"pdf","iocCountAtLeast":1,"iocTypeMustInclude":["Pattern"],"path":"examples/pdf/password-protected.pdf","riskFloor":"high","timeline":false,"yaraRulesMustInclude":["PDF_Encrypted_Content"]}
 {"formatTag":"pdf","iocCountAtLeast":2,"iocTypeMustInclude":["Domain","URL"],"path":"examples/pdf/qr-example.pdf","riskFloor":"medium","timeline":false,"yaraRulesMustInclude":["PDF_Phishing_QR_Code_Indicators"]}
 {"formatTag":"pe","iocCountAtLeast":6,"iocTypeMustInclude":["Domain","File Path","URL"],"path":"examples/pe/example.dll","riskFloor":"medium","timeline":false,"yaraRulesMustInclude":[]}
 {"formatTag":"pe","iocCountAtLeast":6,"iocTypeMustInclude":["Domain","File Path","IP Address","Pattern","URL"],"path":"examples/pe/example.exe","riskFloor":"high","timeline":false,"yaraRulesMustInclude":["PE_Anti_Debug_Techniques"]}

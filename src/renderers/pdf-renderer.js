@@ -44,7 +44,24 @@ class PdfRenderer {
     if (typeof LoupeLazy !== 'undefined') LoupeLazy.ensure('pdf');
     if (typeof pdfjsLib === 'undefined') throw new Error('PDF.js library not loaded — cannot render PDF');
     const data = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer).slice();
-    const pdf = await pdfjsLib.getDocument({ data, disableAutoFetch: true, disableStream: true }).promise;
+    let pdf;
+    try {
+      pdf = await pdfjsLib.getDocument({ data, disableAutoFetch: true, disableStream: true }).promise;
+    } catch (err) {
+      // Needs a password to open: keep the PDF view (the structural scan
+      // and YARA still ran) instead of falling back to text of ciphertext.
+      if (!(err && err.name === 'PasswordException')) throw err;
+      const locked = document.createElement('div');
+      locked.className = 'pdf-view';
+      this._renderExtractedBanner(locked, findings, fileName);
+      const note = document.createElement('div');
+      note.className = 'pdf-locked';
+      note.textContent = 'This PDF needs a password to open, so its pages can\'t be shown. ' +
+        'The findings come from the parts that aren\'t encrypted.';
+      locked.appendChild(note);
+      locked.dataset.pageCount = '0';
+      return locked;
+    }
     PdfRenderer._activeDocs.add(pdf);
     const wrap = document.createElement('div');
     wrap.className = 'pdf-view';
@@ -111,7 +128,20 @@ class PdfRenderer {
 
 
   /** Analyse PDF buffer for security-relevant artefacts. */
+  // Structural scan plus the YARA input: the file's bytes, then the
+  // decompressed object streams and every extracted JavaScript body. Without
+  // them YARA never sees actions or scripts packed into /ObjStm.
   async analyzeForSecurity(buffer, fileName) {
+    this._objStmBytes = [];
+    const f = await this._analyzeForSecurity(buffer, fileName);
+    const scripts = (f.metadata && f.metadata.pdfJavaScripts) || [];
+    const aug = ContainerYara.buffer(buffer, this._objStmBytes.concat(scripts.map(s => s.source)));
+    if (aug) f.augmentedBuffer = aug;
+    this._objStmBytes = [];
+    return f;
+  }
+
+  async _analyzeForSecurity(buffer, fileName) {
     const f = {
       risk: 'low', hasMacros: false, macroSize: 0, macroHash: '',
       autoExec: [], modules: [], externalRefs: [], metadata: {},
@@ -121,10 +151,16 @@ class PdfRenderer {
     // ── Raw-string scan (always runs; survives pdf.js parse failures) ─────
     const raw = this._decodeRaw(buffer);
     const rawBytes = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer);
+    // `scan` adds the dictionaries packed in object streams, so the action,
+    // URI and JavaScript checks below see them. Work that needs byte
+    // offsets (stream extraction) keeps using `raw`.
+    const objStm = await this._expandObjectStreams(raw, rawBytes);
+    this._objStmBytes = objStm.bytes;
+    const scan = objStm.text ? raw + '\n' + objStm.text : raw;
 
     // URIs — parenthesised
     const uriSeen = new Set();
-    for (const m of raw.matchAll(/\/URI\s*\(((?:\\[\s\S]|[^\\)])*)\)/g)) {
+    for (const m of scan.matchAll(/\/URI\s*\(((?:\\[\s\S]|[^\\)])*)\)/g)) {
       const uri = this._unescapePdfString(m[1]);
       if (uri && !uriSeen.has(uri)) {
         uriSeen.add(uri);
@@ -133,7 +169,7 @@ class PdfRenderer {
       }
     }
     // URIs — hex-escaped
-    for (const m of raw.matchAll(/\/URI\s*<([0-9A-Fa-f]+)>/g)) {
+    for (const m of scan.matchAll(/\/URI\s*<([0-9A-Fa-f]+)>/g)) {
       try {
         const decoded = m[1].match(/.{2}/g).map(h => String.fromCharCode(parseInt(h, 16))).join('')
           .replace(/\u0000/g, '').trim();
@@ -146,7 +182,7 @@ class PdfRenderer {
     }
 
     // ── /Launch actions (F / Win launch) ───────────────────────────────────
-    for (const m of raw.matchAll(/\/Launch\b[^>]{0,400}?\/F\s*\(((?:\\[\s\S]|[^\\)])*)\)/g)) {
+    for (const m of scan.matchAll(/\/Launch\b[^>]{0,400}?\/F\s*\(((?:\\[\s\S]|[^\\)])*)\)/g)) {
       const target = this._unescapePdfString(m[1]);
       if (target) {
         pushIOC(f, {
@@ -157,7 +193,7 @@ class PdfRenderer {
       }
     }
     // /Launch with embedded Win dict
-    for (const m of raw.matchAll(/\/Win\b[^>]{0,400}?\/F\s*\(((?:\\[\s\S]|[^\\)])*)\)/g)) {
+    for (const m of scan.matchAll(/\/Win\b[^>]{0,400}?\/F\s*\(((?:\\[\s\S]|[^\\)])*)\)/g)) {
       const target = this._unescapePdfString(m[1]);
       if (target) {
         pushIOC(f, {
@@ -169,7 +205,7 @@ class PdfRenderer {
     }
 
     // ── /GoToR (remote file jump) ──────────────────────────────────────────
-    for (const m of raw.matchAll(/\/S\s*\/GoToR\b[^>]{0,400}?\/F\s*\(((?:\\[\s\S]|[^\\)])*)\)/g)) {
+    for (const m of scan.matchAll(/\/S\s*\/GoToR\b[^>]{0,400}?\/F\s*\(((?:\\[\s\S]|[^\\)])*)\)/g)) {
       const target = this._unescapePdfString(m[1]);
       if (target) {
         const isUrl = /^(https?|ftp):\/\//i.test(target);
@@ -183,7 +219,7 @@ class PdfRenderer {
     }
 
     // ── /GoToE (embedded-file jump) ────────────────────────────────────────
-    const goToECount = (raw.match(/\/S\s*\/GoToE\b/g) || []).length;
+    const goToECount = (scan.match(/\/S\s*\/GoToE\b/g) || []).length;
     if (goToECount) {
       pushIOC(f, {
         type: IOC.PATTERN, url: `${goToECount} /GoToE action(s)`,
@@ -193,7 +229,7 @@ class PdfRenderer {
     }
 
     // ── /SubmitForm and /ImportData ───────────────────────────────────────
-    const submitCount = (raw.match(/\/S\s*\/SubmitForm\b/g) || []).length;
+    const submitCount = (scan.match(/\/S\s*\/SubmitForm\b/g) || []).length;
     if (submitCount) {
       pushIOC(f, {
         type: IOC.PATTERN, url: `${submitCount} /SubmitForm action(s)`,
@@ -201,7 +237,7 @@ class PdfRenderer {
       bucket: 'externalRefs' });
       if (f.risk === 'low') escalateRisk(f, 'medium');
     }
-    const importCount = (raw.match(/\/S\s*\/ImportData\b/g) || []).length;
+    const importCount = (scan.match(/\/S\s*\/ImportData\b/g) || []).length;
     if (importCount) {
       pushIOC(f, {
         type: IOC.PATTERN, url: `${importCount} /ImportData action(s)`,
@@ -217,8 +253,8 @@ class PdfRenderer {
     // a JS action by name. We count them separately instead of OR-matching
     // `/(JS|JavaScript)` — that double-counted every action (one hit for
     // `/JavaScript`, one for `/JS`).
-    const jsActionCount = (raw.match(/\/S\s*\/JavaScript\b/g) || []).length;
-    const jsNameCount = (raw.match(/\/JavaScript\b/g) || []).length - jsActionCount;
+    const jsActionCount = (scan.match(/\/S\s*\/JavaScript\b/g) || []).length;
+    const jsNameCount = (scan.match(/\/JavaScript\b/g) || []).length - jsActionCount;
     const jsCount = jsActionCount + Math.max(0, jsNameCount);
     if (jsCount) {
       pushIOC(f, {
@@ -229,14 +265,14 @@ class PdfRenderer {
     }
 
     // ── /OpenAction / /AA (additional actions) presence ───────────────────
-    if (/\/OpenAction\b/.test(raw)) {
+    if (/\/OpenAction\b/.test(scan)) {
       pushIOC(f, {
         type: IOC.PATTERN, url: '/OpenAction present',
         severity: 'medium', note: 'Action runs automatically on open',
       bucket: 'externalRefs' });
       if (f.risk === 'low') escalateRisk(f, 'medium');
     }
-    const aaCount = (raw.match(/\/AA\b/g) || []).length;
+    const aaCount = (scan.match(/\/AA\b/g) || []).length;
     if (aaCount) {
       pushIOC(f, {
         type: IOC.PATTERN, url: `/AA additional-actions (${aaCount})`,
@@ -246,7 +282,7 @@ class PdfRenderer {
     }
 
     // ── Embedded files (/EmbeddedFile streams, names only at this stage) ──
-    const ef = this._extractEmbeddedFiles(raw);
+    const ef = this._extractEmbeddedFiles(scan);
     if (ef.length) {
       f.metadata.embeddedFiles = ef.map(e => ({
         name: e.name, mime: e.mime, size: e.size,
@@ -302,9 +338,8 @@ class PdfRenderer {
       f.metadata.encrypted = true;
       pushIOC(f, {
         type: IOC.PATTERN, url: 'Encrypted PDF',
-        severity: 'medium', note: 'Content may be obfuscated from static scanners',
+        severity: 'low', note: 'Often only restricts printing or copying; needing a password to open it is reported separately',
       bucket: 'externalRefs' });
-      if (f.risk === 'low') escalateRisk(f, 'medium');
     }
 
     // ── T2.12: JBIG2 / CCITTFax filter chain flagging ──────────────────
@@ -355,7 +390,7 @@ class PdfRenderer {
     }
 
     // ── Extract JavaScript bodies (raw-scan, works even if pdf.js fails) ──
-    const rawScripts = await this._extractJsFromRaw(raw, rawBytes);
+    const rawScripts = await this._extractJsFromRaw(scan, rawBytes, raw);
 
     // ── pdf.js metadata + annotations + JS actions + attachment bytes ─────
     try {
@@ -648,7 +683,17 @@ class PdfRenderer {
       this._attachJavaScripts(f, [...pdfJsScripts, ...rawScripts]);
       this._mirrorPdfMetadataIOCs(f);
       return f;
-    } catch (_) {
+    } catch (err) {
+      // A password is needed just to open the file: the content is hidden
+      // from scanners, and phishing mails carry the password in the body.
+      if (err && err.name === 'PasswordException') {
+        f.metadata.passwordProtected = true;
+        pushIOC(f, {
+          type: IOC.PATTERN, url: 'Password-protected PDF — content cannot be inspected without the password',
+          severity: 'high', note: 'Phishing mails often give the password in the message body',
+          bucket: 'externalRefs' });
+        escalateRisk(f, 'high');
+      }
       // pdf.js failed (malformed / malicious) — rely on raw-scan alone.
       // (Includes the cancellation case, where `disposeWorker()`
       // tore the doc down mid-scan; the catch leaves us with whatever
@@ -728,6 +773,48 @@ class PdfRenderer {
   }
 
   /**
+   * Decompress every Flate-encoded `/Type /ObjStm` stream (PDF 1.5+ object
+   * streams). The dictionaries packed inside — actions, /JS, /URI, /Launch,
+   * annotations — never appear in the file's raw bytes. Returns the bodies
+   * as bytes (for YARA) and as one latin-1 string (for the regex scans),
+   * within PARSER_LIMITS.MAX_CONTAINER_TEXT.
+   */
+  async _expandObjectStreams(raw, rawBytes) {
+    const out = { text: '', bytes: [] };
+    if (raw.indexOf('/ObjStm') < 0) return out;
+    const budget = (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS.MAX_CONTAINER_TEXT) || 16 * 1024 * 1024;
+    const texts = [];
+    let total = 0;
+    const typeRe = /\/Type\s*\/ObjStm\b/g;
+    const streamRe = /stream\r?\n/g;
+    let m;
+    while ((m = typeRe.exec(raw)) !== null && out.bytes.length < 4096) {
+      streamRe.lastIndex = m.index;
+      const s = streamRe.exec(raw);
+      if (!s || s.index - m.index > 4096) continue;
+      const objStart = raw.lastIndexOf(' obj', m.index);
+      const dict = raw.slice(objStart < 0 || m.index - objStart > 4096 ? m.index : objStart, s.index);
+      if (!/\/Filter\s*(?:\/FlateDecode|\[\s*\/FlateDecode\s*\])/.test(dict)) continue;
+      const start = s.index + s[0].length;
+      const end = raw.indexOf('endstream', start);
+      if (end < 0) continue;
+      typeRe.lastIndex = end;
+      // The EOL before `endstream` isn't stream data; strict inflaters
+      // (DecompressionStream) reject trailing bytes.
+      let stop = end;
+      while (stop > start && (rawBytes[stop - 1] === 0x0A || rawBytes[stop - 1] === 0x0D)) stop--;
+      const dec = await this._maybeInflate(rawBytes.subarray(start, stop), dict);
+      if (!dec || dec.buffer === rawBytes.buffer) continue;   // inflate failed
+      if (total + dec.length > budget) break;
+      total += dec.length;
+      out.bytes.push(dec);
+      texts.push(typeof LoupeBytes !== 'undefined' ? LoupeBytes.toLatin1(dec) : new TextDecoder('latin1').decode(dec));
+    }
+    out.text = texts.join('\n');
+    return out;
+  }
+
+  /**
    * Extract JavaScript bodies via raw-buffer scanning. Handles all three
    * carriers found in real-world samples:
    *   1. `/JS ( … )`           — literal string (PDF string-escape rules apply)
@@ -737,18 +824,19 @@ class PdfRenderer {
    *                              the shared Decompressor) or inline content.
    * Returns [{ trigger, source }].
    */
-  async _extractJsFromRaw(raw, rawBytes) {
+  async _extractJsFromRaw(scan, rawBytes, raw) {
     const out = [];
+    raw = raw || scan;
 
     // 1. Literal strings ---------------------------------------------------
     // We greedily match up to a closing paren with PDF escape handling.
-    for (const m of raw.matchAll(/\/JS\s*\(((?:\\[\s\S]|[^\\)])*)\)/g)) {
+    for (const m of scan.matchAll(/\/JS\s*\(((?:\\[\s\S]|[^\\)])*)\)/g)) {
       const src = this._unescapePdfString(m[1]);
       if (src && src.trim()) out.push({ trigger: '/JS literal string', source: src });
     }
 
     // 2. Hex strings -------------------------------------------------------
-    for (const m of raw.matchAll(/\/JS\s*<([0-9A-Fa-f\s]+)>/g)) {
+    for (const m of scan.matchAll(/\/JS\s*<([0-9A-Fa-f\s]+)>/g)) {
       try {
         const hex = m[1].replace(/\s+/g, '');
         if (hex.length >= 2) {
@@ -762,7 +850,7 @@ class PdfRenderer {
     // 3. Indirect references ----------------------------------------------
     // Collect every `/JS N 0 R` then resolve each.
     const refs = [];
-    for (const m of raw.matchAll(/\/JS\s+(\d+)\s+(\d+)\s+R\b/g)) {
+    for (const m of scan.matchAll(/\/JS\s+(\d+)\s+(\d+)\s+R\b/g)) {
       refs.push({ id: parseInt(m[1], 10), gen: parseInt(m[2], 10) });
     }
     for (const { id, gen } of refs) {

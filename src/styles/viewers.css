@@ -1759,6 +1759,17 @@ body.dark .hta-script-label {
   height: auto;
 }
 
+.pdf-view .pdf-locked {
+  max-width: 560px;
+  margin: 24px auto;
+  padding: 14px 18px;
+  border: 1px solid rgb(var(--risk-high-rgb) / .35);
+  border-radius: 8px;
+  background: rgb(var(--risk-high-rgb) / .08);
+  color: var(--text);
+  line-height: 1.5;
+}
+
 /* ── Plain-text / catch-all view ───────────────────────────────────────── */
 /*
  * The plaintext renderer is mounted inside `#viewer`, which is
