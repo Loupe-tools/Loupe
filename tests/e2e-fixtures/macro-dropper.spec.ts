@@ -95,7 +95,8 @@ test.describe('Office macro-dropper (office-macros.yar cluster)', () => {
 
     // ── 4. Structural baseline ───────────────────────────────────────
     expect(seen).toContain('Office_Macro_Project_Present');
-    expect(seen).toContain('PPAM_PPTM_AddIn');
+    // A Word document is not a PowerPoint add-in.
+    expect(seen).not.toContain('PPAM_PPTM_AddIn');
 
     // ── 5. Risk floor ─────────────────────────────────────────────────
     expect(isRiskAtLeast(findings.risk, 'critical')).toBe(true);

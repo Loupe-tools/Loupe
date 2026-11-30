@@ -400,15 +400,16 @@ rule Office_Follina_MSDT
 rule Office_Equation_Editor_CLSID
 {
     meta:
-        description = "Office document references Equation Editor CLSID — CVE-2017-11882 family"
-        severity    = "critical"
+        description = "Office document embeds an Equation Editor object — the component Microsoft removed in 2018 after CVE-2017-11882 / CVE-2018-0802; open in Loupe, not Office"
+        severity    = "medium"
         category    = "execution"
         mitre       = "T1203"
 
     strings:
         $a = "0002CE02-0000-0000-C000-000000000046" nocase
-        $b = "0002ce02" nocase
+        $b = { 02 CE 02 00 00 00 00 00 C0 00 00 00 00 00 00 46 }
         $c = "Equation.3" nocase
+        $d = "Equation Native" wide
 
     condition:
         (uint32(0) == 0xE011CFD0 or uint16(0) == 0x4B50 or uint32(0) == 0x74725C7B)
@@ -535,18 +536,17 @@ rule AddIn_XLL_File
 rule PPAM_PPTM_AddIn
 {
     meta:
-        description = "PowerPoint Add-In (.ppam) or macro-enabled file — less scrutinized than docm/xlsm"
-        severity    = "high"
+        description = "Macro-enabled PowerPoint file or add-in (.pptm / .ppam) — PowerPoint macros get less scrutiny than Word or Excel ones"
+        severity    = "medium"
         category    = "execution"
         mitre       = "T1137.006"
+        applies_to  = "pptx, zip"
 
     strings:
         $a = "ppt/vbaProject.bin"
-        $b = "vbaProject.bin"
-        $c = "macroEnabled" nocase
 
     condition:
-        uint32(0) == 0x04034B50 and any of ($a, $b, $c)
+        uint32(0) == 0x04034B50 and $a
 }
 
 rule VBA_GetObject_WMI

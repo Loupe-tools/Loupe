@@ -160,7 +160,7 @@ rule ELF_ESXi_Ransomware {
 
 rule ELF_Reverse_Shell {
     meta:
-        description = "Reverse shell indicators"
+        description = "Reverse shell — /dev/tcp target with host and port, a small binary wiring a socket to a shell, or an embedded Python / Perl shell one-liner"
         severity = "high"
         category = "backdoor"
         mitre       = "T1059.004"
@@ -168,22 +168,21 @@ rule ELF_Reverse_Shell {
         $sh1 = "/bin/sh" ascii
         $sh2 = "/bin/bash" ascii
         $sh3 = "/bin/dash" ascii
-        $net1 = "/dev/tcp/" ascii
-        $net2 = "/dev/udp/" ascii
-        $net3 = "SOCK_STREAM" ascii
+        $devtcp = /\/dev\/(tcp|udp)\/[0-9A-Za-z.\-]{3,64}\/[0-9]{2,5}/
         $cmd1 = "dup2" ascii
         $cmd2 = "execve" ascii
         $cmd3 = "socket" ascii
         $cmd4 = "connect" ascii
         $py1 = "import socket" ascii
-        $py2 = "subprocess" ascii
+        $py2 = "os.dup2(" ascii
         $perl1 = "IO::Socket" ascii
+        $perl2 = /open\s*\(\s*STDIN\s*,\s*["']>&/
     condition:
         uint32(0) == 0x464C457F and
-        (($cmd3 and $cmd1 and ($cmd2 or 1 of ($sh*))) or
+        ($devtcp or
+         (filesize < 256KB and $cmd1 and $cmd2 and $cmd3 and $cmd4 and 1 of ($sh*)) or
          ($py1 and $py2) or
-         ($perl1 and 1 of ($sh*)) or
-         1 of ($net1, $net2))
+         ($perl1 and $perl2))
 }
 
 rule ELF_LD_PRELOAD_Hijack {
@@ -212,8 +211,8 @@ rule ELF_LD_PRELOAD_Hijack {
 
 rule ELF_Proc_Hiding {
     meta:
-        description = "Process/file hiding via /proc manipulation"
-        severity = "high"
+        description = "Reads /proc and directory listings — normal for process tools, also what /proc-hiding rootkits do; weigh with other hits"
+        severity = "low"
         category = "rootkit"
         mitre       = "T1564.001"
     strings:
@@ -268,24 +267,18 @@ rule ELF_Self_Deletion {
 
 rule ELF_Kernel_Module_Rootkit {
     meta:
-        description = "Kernel module / LKM rootkit indicators"
+        description = "Kernel module that reaches for the syscall table, or looks up kernel symbols and unlinks itself from the module list — LKM rootkit behaviour"
         severity = "critical"
         category = "rootkit"
         mitre       = "T1547.006"
     strings:
-        $s1 = "init_module" ascii
-        $s2 = "finit_module" ascii
-        $s3 = "delete_module" ascii
-        $s4 = "insmod" ascii
-        $s5 = "modprobe" ascii
+        $mod = "__this_module" ascii
         $hook1 = "sys_call_table" ascii
         $hook2 = "kallsyms_lookup_name" ascii
-        $hook3 = "register_kprobe" ascii
         $hide1 = "list_del" ascii
-        $hide2 = "__this_module" ascii
     condition:
-        uint32(0) == 0x464C457F and
-        1 of ($s*) and (1 of ($hook*) or 1 of ($hide*))
+        uint32(0) == 0x464C457F and uint16(16) == 1 and $mod and
+        ($hook1 or ($hook2 and $hide1))
 }
 
 rule ELF_Credential_Access {
@@ -336,25 +329,22 @@ rule ELF_Persistence_Mechanism {
 
 rule ELF_Container_Escape {
     meta:
-        description = "Container escape / breakout indicators"
+        description = "Container escape primitive — cgroup release_agent abuse, core_pattern overwrite, nsenter into PID 1, or the Docker socket"
         severity = "critical"
         category = "container_escape"
         mitre       = "T1611"
     strings:
-        $s1 = "/.dockerenv" ascii
-        $s2 = "/proc/1/cgroup" ascii
-        $s3 = "docker" ascii
-        $s4 = "kubelet" ascii
-        $s5 = "kubernetes" ascii
-        $esc1 = "nsenter" ascii
-        $esc2 = "mount" ascii
-        $esc3 = "chroot" ascii
-        $esc4 = "/proc/sysrq-trigger" ascii
-        $esc5 = "CAP_SYS_ADMIN" ascii
-        $esc6 = "release_agent" ascii
+        $ra = "release_agent" ascii
+        $nor = "notify_on_release" ascii
+        $core = "/proc/sys/kernel/core_pattern" ascii
+        $env = "/.dockerenv" ascii
+        $cg = "/proc/1/cgroup" ascii
+        $ns = /nsenter\s+(-t|--target)\s+1\b/
+        $sock = "/var/run/docker.sock" ascii
+        $runtime = "containerd" ascii
     condition:
         uint32(0) == 0x464C457F and
-        2 of ($s*) and 2 of ($esc*)
+        (($ra and $nor) or ($core and ($env or $cg)) or $ns or ($sock and ($env or $cg) and not $runtime))
 }
 
 rule ELF_Go_Binary {
@@ -376,18 +366,13 @@ rule ELF_Go_Binary {
 
 rule ELF_BPF_Rootkit {
     meta:
-        description = "eBPF-based rootkit indicators"
+        description = "eBPF program that overrides syscall return values or writes user memory — the helpers eBPF rootkits use to tamper with the system"
         severity = "high"
         category = "rootkit"
         mitre       = "T1014"
     strings:
-        $s1 = "bpf_probe_read" ascii
-        $s2 = "bpf_map_update_elem" ascii
-        $s3 = "bpf_override_return" ascii
-        $s4 = "BPF_PROG_LOAD" ascii
-        $s5 = "BPF_MAP_CREATE" ascii
-        $s6 = "tracepoint" ascii
-        $s7 = "kprobe" ascii
+        $override = "bpf_override_return" ascii
+        $write = "bpf_probe_write_user" ascii
     condition:
-        uint32(0) == 0x464C457F and 3 of them
+        uint32(0) == 0x464C457F and any of them
 }
