@@ -60,7 +60,8 @@
     ],
     "examples/encoded-payloads/encoded-hex-base64-powershell.txt": [
       "PowerShell_Decode_Execute",
-      "Stacked_Encoding_Indicators"
+      "Stacked_Encoding_Indicators",
+      "Standalone_PowerShell_Indicators"
     ],
     "examples/encoded-payloads/example-safelinks.txt": [
       "Info_Unique_Token_In_URL"
@@ -71,8 +72,7 @@
     ],
     "examples/encoded-payloads/js-string-array-obfuscation.js": [
       "PowerShell_Download_Cradle",
-      "Standalone_Download_Network_Indicators",
-      "Standalone_PowerShell_Indicators"
+      "Standalone_Download_Network_Indicators"
     ],
     "examples/encoded-payloads/mixed-obfuscations.txt": [
       "Encoded_Base64_Gzip",
@@ -112,8 +112,7 @@
       "Info_Socket_Connection",
       "Python_Char_Construction",
       "Python_Reverse_Shell",
-      "Python_Subprocess_Shell_Sink",
-      "Standalone_Script_Shell_Execution"
+      "Python_Subprocess_Shell_Sink"
     ],
     "examples/images/example.jpg": [
       "Info_JPEG_Appended_Data"
@@ -192,7 +191,9 @@
     ],
     "examples/office/example.docm": [
       "Office_Macro_Project_Present",
-      "VBA_AutoExec_Trigger"
+      "VBA_AutoExec_Trigger",
+      "VBA_PowerShell_Invocation",
+      "VBA_Shell_Execution"
     ],
     "examples/office/example.iqy": [
       "IQY_Web_Query_File"
@@ -212,6 +213,7 @@
       "Office_Remote_Template_Injection",
       "Standalone_COM_Objects",
       "Standalone_LOLBin_Indicators",
+      "Standalone_Script_Shell_Execution",
       "VBA_ActiveX_Control",
       "VBA_Certutil_Decode",
       "VBA_Download_Capability",
@@ -221,11 +223,9 @@
       "VBA_MSHTA_Invocation",
       "VBA_NewObject_PowerShell",
       "VBA_Obfuscation_Techniques",
-      "VBA_PowerShell_Invocation",
       "VBA_Registry_Manipulation",
       "VBA_Scheduled_Task_Persistence",
       "VBA_Shell_Application_Abuse",
-      "VBA_Shell_Execution",
       "VBA_Sleep_Delay",
       "VBA_WbemDisp_WMI"
     ],
