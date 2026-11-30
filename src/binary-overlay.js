@@ -145,11 +145,9 @@ const BinaryOverlay = (() => {
   // without reaching into the subtle API themselves.
   async function sha256Hex(u8) {
     try {
-      // crypto.subtle wants a fresh buffer, not a subarray view with offset.
-      const view = (u8.byteOffset === 0 && u8.byteLength === u8.buffer.byteLength)
-        ? u8.buffer
-        : u8.slice().buffer;
-      const digest = await crypto.subtle.digest('SHA-256', view);
+      // `digest` takes any BufferSource, views included (it copies the
+      // bytes itself), so a sub-range needs no `slice()` first.
+      const digest = await crypto.subtle.digest('SHA-256', u8);
       const bytes = new Uint8Array(digest);
       let hex = '';
       for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, '0');

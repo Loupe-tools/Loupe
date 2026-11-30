@@ -7,7 +7,7 @@
 // bit identical to the prior in-file definitions; this file only moves them.
 //
 // Provides:
-//   • `_md5(bytes)` — top-level pure function (crypto.subtle has no MD5).
+//   • `_md5(bytes)` — alias of `_md5Bytes` (src/hashes.js).
 //   • `_hashFile(buffer)` — App method, returns `{md5, sha1, sha256}`.
 //   • `_detectMagic(bytes)` — App method, returns `{hex, label}`.
 //   • `_looksLikePgp(bytes)` — App method, OpenPGP key/armor sniff.
@@ -18,47 +18,22 @@
 // ════════════════════════════════════════════════════════════════════════════
 
 // ════════════════════════════════════════════════════════════════════════════
-// _md5  — compact pure-JS MD5 (crypto.subtle doesn't support MD5)
+// _md5 — kept as a name for older callers; the implementation is the shared
+// `_md5Bytes` in src/hashes.js.
 // ════════════════════════════════════════════════════════════════════════════
 function _md5(bytes) {
-  function add(x, y) { const l = (x & 0xFFFF) + (y & 0xFFFF); return (((x >> 16) + (y >> 16) + (l >> 16)) << 16) | (l & 0xFFFF); }
-  function rol(x, n) { return (x << n) | (x >>> (32 - n)); }
-  const T = []; for (let i = 1; i <= 64; i++)T[i] = Math.floor(Math.abs(Math.sin(i)) * 0x100000000) >>> 0;
-  const S = [7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21];
-  const n = bytes.length, pad = new Uint8Array((n + 72) & ~63);
-  pad.set(bytes); pad[n] = 0x80;
-  const dv = new DataView(pad.buffer);
-  dv.setUint32(pad.length - 8, n << 3, true); dv.setUint32(pad.length - 4, n >>> 29, true);
-  let a = 0x67452301, b = 0xEFCDAB89, c = 0x98BADCFE, d = 0x10325476;
-  for (let o = 0; o < pad.length; o += 64) {
-    const W = []; for (let i = 0; i < 16; i++)W[i] = dv.getUint32(o + i * 4, true);
-    let A = a, B = b, C = c, D = d;
-    for (let i = 0; i < 64; i++) {
-      let F, g;
-      if (i < 16) { F = (B & C) | (~B & D); g = i; }
-      else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
-      else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
-      else { F = C ^ (B | ~D); g = 7 * i % 16; }
-      F = add(add(add(F, A), W[g]), T[i + 1]);
-      A = D; D = C; C = B; B = add(B, rol(F, S[i]));
-    }
-    a = add(a, A); b = add(b, B); c = add(c, C); d = add(d, D);
-  }
-  return [a, b, c, d].map(v => [v & 255, v >> 8 & 255, v >> 16 & 255, v >> 24 & 255].map(x => x.toString(16).padStart(2, '0')).join('')).join('');
+  return _md5Bytes(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
 }
 
 extendApp({
 
   // ── Hashing ─────────────────────────────────────────────────────────────
+  // Shared with the binary summary card through `fileDigests` (hashes.js),
+  // so each loaded buffer is hashed once.
   async _hashFile(buffer) {
-    const data = buffer instanceof ArrayBuffer ? buffer : buffer.buffer;
+    const u8 = buffer instanceof ArrayBuffer ? new Uint8Array(buffer) : buffer;
     try {
-      const [s1, s256] = await Promise.all([
-        crypto.subtle.digest('SHA-1', data),
-        crypto.subtle.digest('SHA-256', data)
-      ]);
-      const hex = b => Array.from(new Uint8Array(b)).map(x => x.toString(16).padStart(2, '0')).join('');
-      return { md5: _md5(new Uint8Array(data)), sha1: hex(s1), sha256: hex(s256) };
+      return await fileDigests(u8);
     } catch (e) { return { md5: '—', sha1: '—', sha256: '—' }; }
   },
 

@@ -89,11 +89,9 @@
 //   }) → HTMLElement
 //
 // The MD5 / SHA-1 / SHA-256 placeholders are filled in asynchronously:
-//   - SHA-1 + SHA-256 via `crypto.subtle.digest` (CSP-safe, same path the
-//     overlay card uses for its overlay hash).
-//   - MD5 via the shared `md5()` in `hashes.js`. Pure JS, synchronous for
-//     small files, but wrapped in a 0-timeout so a 500 MB sample doesn't
-//     block the main thread while the card is painting.
+//   all three from `fileDigests()` in `hashes.js`, which hashes a buffer
+//   once (SHA via `crypto.subtle`, MD5 in JS) and shares the result with
+//   the sidebar file hashes.
 //
 // Load order: `src/hashes.js` must be concatenated BEFORE this file in
 // `scripts/build.py` so `md5` is defined at renderCard time. The helper
@@ -138,10 +136,9 @@ const BinarySummary = (() => {
   // ── crypto.subtle wrappers ──────────────────────────────────────────────
   async function _subtleHex(algo, u8) {
     try {
-      const view = (u8.byteOffset === 0 && u8.byteLength === u8.buffer.byteLength)
-        ? u8.buffer
-        : u8.slice().buffer;
-      const digest = await crypto.subtle.digest(algo, view);
+      // `digest` takes any BufferSource, views included (it copies the
+      // bytes itself), so a sub-range needs no `slice()` first.
+      const digest = await crypto.subtle.digest(algo, u8);
       const bytes = new Uint8Array(digest);
       let hex = '';
       for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, '0');
@@ -181,18 +178,11 @@ const BinarySummary = (() => {
     v.textContent = 'computing…';
     row.appendChild(l);
     row.appendChild(v);
-    if (algo === 'MD5') {
-      // md5() is synchronous pure JS. For anything below a few MiB it
-      // completes well under a frame; for larger inputs we still want it
-      // off the painting path, so defer a tick.
-      setTimeout(() => {
-        try {
-          const hex = (typeof md5 === 'function') ? md5(bytes) : null;
-          v.textContent = hex || '—';
-        } catch (_) {
-          v.textContent = '—';
-        }
-      }, 0);
+    // `fileDigests` (hashes.js) hashes each buffer once and is shared with
+    // the sidebar file hashes, so this card costs nothing extra.
+    const key = algo === 'MD5' ? 'md5' : algo === 'SHA-1' ? 'sha1' : algo === 'SHA-256' ? 'sha256' : null;
+    if (key && typeof fileDigests === 'function') {
+      fileDigests(bytes).then(h => { v.textContent = h[key] || '—'; }, () => { v.textContent = '—'; });
     } else {
       _subtleHex(algo, bytes).then(hex => { v.textContent = hex || '—'; });
     }

@@ -168,6 +168,11 @@ APP_JS_FILES = [
     # Pure JS, no dependencies. Must load BEFORE every consumer above.
     'src/util/ipv4.js',
 
+    # util/bytes.js — `LoupeBytes.indexOf` fast byte-sequence search
+    # (native first-byte jump). Pure, no dependencies; must load BEFORE the
+    # renderers that scan whole binaries (PE / ELF / DMG).
+    'src/util/bytes.js',
+
     # nicelist.js — known-good global infrastructure (NICELIST) used by the
     # sidebar IOC table to demote / hide benign cloud / registry / CA /
     # XML-namespace surfaces. Pure data + string helpers, no dependencies,

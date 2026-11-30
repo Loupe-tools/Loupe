@@ -584,11 +584,7 @@ class DmgRenderer {
   }
 
   _contains(slice, needle) {
-    outer: for (let i = 0; i + needle.length <= slice.length; i++) {
-      for (let j = 0; j < needle.length; j++) if (slice[i + j] !== needle[j]) continue outer;
-      return true;
-    }
-    return false;
+    return LoupeBytes.includes(slice, needle);
   }
 
   _decodeBase64(str) {

@@ -671,16 +671,7 @@ class ElfRenderer {
 
   // Byte-sequence search constrained to [start, end). Returns index or -1.
   _findBytesInRange(bytes, needle, start, end) {
-    const n = needle.length;
-    if (n === 0) return -1;
-    const stop = Math.min(end, bytes.length) - n;
-    const first = needle[0];
-    outer: for (let i = start; i <= stop; i++) {
-      if (bytes[i] !== first) continue;
-      for (let j = 1; j < n; j++) if (bytes[i + j] !== needle[j]) continue outer;
-      return i;
-    }
-    return -1;
+    return LoupeBytes.indexOf(bytes, needle, start, end);
   }
 
   // Same parser as pe-renderer.js — Go build-info is format-agnostic.
