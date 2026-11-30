@@ -10,6 +10,7 @@ import { test, expect } from '@playwright/test';
 import {
   loadFixture,
   isRiskAtLeast,
+  ruleNames,
   useSharedBundlePage,
 } from '../helpers/playwright-helpers';
 
@@ -23,5 +24,17 @@ test.describe('npm tarball renderer', () => {
     expect(findings.iocTypes).toContain('File Path');
     expect(findings.iocTypes).toContain('Package Name');
     expect(isRiskAtLeast(findings.risk, 'high')).toBe(false);
+  });
+
+  // The hook-script rules read setup.js through the renderer's augmented
+  // YARA input (manifest + every script the "scripts" block runs).
+  test('malicious-postinstall.tgz: install hooks harvest and beacon', async () => {
+    const findings = await loadFixture(ctx.page, 'examples/npm/malicious-postinstall.tgz');
+    const rules = ruleNames(findings);
+    for (const r of ['Npm_Lifecycle_Hook_Download', 'Npm_Lifecycle_Hook_Eval_Chain', 'Npm_Env_Harvest',
+      'Npm_Npmrc_Token_Exfil', 'Npm_Wallet_Scanner', 'Npm_Webhook_Beacon']) {
+      expect.soft(rules, r).toContain(r);
+    }
+    expect(findings.risk).toBe('critical');
   });
 });

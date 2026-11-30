@@ -94,6 +94,7 @@
 {"formatTag":"plist","iocCountAtLeast":15,"iocTypeMustInclude":["Domain","File Path","Pattern","URL"],"path":"examples/macos-system/example.plist","riskFloor":"critical","timeline":false,"yaraRulesMustInclude":["plist_curl_wget_download","plist_dyld_insert_libraries","plist_environment_variable_manipulation"]}
 {"formatTag":"url","iocCountAtLeast":2,"iocTypeMustInclude":["Domain","URL"],"path":"examples/macos-system/example.webloc","riskFloor":"any","timeline":false,"yaraRulesMustInclude":[]}
 {"formatTag":"macho","iocCountAtLeast":6,"iocTypeMustInclude":["File Path","GUID","Pattern"],"path":"examples/macos-system/overlay-random.dylib","riskFloor":"medium","timeline":false,"yaraRulesMustInclude":[]}
+{"formatTag":"npm","iocCountAtLeast":10,"iocTypeMustInclude":["Domain","File Path","Hash","Package Name","Pattern","URL"],"path":"examples/npm/malicious-postinstall.tgz","riskFloor":"critical","timeline":false,"yaraRulesMustInclude":["Npm_Bin_Shell_Wrapper","Npm_Env_Harvest","Npm_Lifecycle_Hook_Download"]}
 {"formatTag":"npm","iocCountAtLeast":17,"iocTypeMustInclude":["Domain","File Path","Hash","Package Name","URL"],"path":"examples/npm/npm-example.tgz","riskFloor":"any","timeline":false,"yaraRulesMustInclude":[]}
 {"formatTag":"TSV","iocCountAtLeast":0,"iocTypeMustInclude":[],"path":"examples/office/example-multiline.tsv","riskFloor":null,"timeline":true,"yaraRulesMustInclude":[]}
 {"formatTag":"CSV","iocCountAtLeast":0,"iocTypeMustInclude":[],"path":"examples/office/example.csv","riskFloor":null,"timeline":true,"yaraRulesMustInclude":[]}

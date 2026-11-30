@@ -21,10 +21,10 @@ rule Npm_Lifecycle_Hook_Download {
 
 rule Npm_Lifecycle_Hook_Eval_Chain {
     meta:
-        description = "npm lifecycle hook composes eval / new Function / Buffer.from(…'base64') to decode and execute a runtime-assembled payload"
+        description = "npm lifecycle hook runs eval / new Function on a decoded or fetched payload"
         severity    = "high"
-        category    = "defense-evasion"
-        mitre       = "T1027"
+        category    = "execution"
+        mitre       = "T1059.007"
         applies_to  = "npm"
     strings:
         $h1    = "\"preinstall\"" ascii wide nocase
@@ -38,7 +38,7 @@ rule Npm_Lifecycle_Hook_Eval_Chain {
         $e6    = "require('child_process')" ascii wide nocase
         $e7    = "child_process.exec" ascii wide nocase
     condition:
-        1 of ($h*) and 2 of ($e*)
+        1 of ($h*) and 1 of ($e1, $e2) and 1 of ($e3, $e4, $e5, $e6, $e7)
 }
 
 rule Npm_ShaiHulud_Workflow {
@@ -269,19 +269,15 @@ rule Npm_Typosquat_Lookalike {
 
 rule Npm_Bin_Shell_Wrapper {
     meta:
-        description = "Package 'bin' entry points at a .sh / .bat / .cmd wrapper — installing the package drops a shell script onto the user's PATH"
-        severity    = "medium"
+        description = "Package 'bin' entry is a .sh / .bat / .cmd / .ps1 script — installing the package puts a shell script on the user's PATH"
+        severity    = "low"
         category    = "persistence"
         mitre       = "T1546"
         applies_to  = "npm"
     strings:
-        $b      = "\"bin\"" ascii wide nocase
-        $s1     = ".sh\"" ascii wide nocase
-        $s2     = ".bat\"" ascii wide nocase
-        $s3     = ".cmd\"" ascii wide nocase
-        $s4     = ".ps1\"" ascii wide nocase
+        $bin = /"bin"\s*:\s*(\{[^}]{0,400})?"[^"\r\n]{1,200}\.(sh|bat|cmd|ps1)"/ nocase
     condition:
-        $b and 1 of ($s*)
+        $bin
 }
 
 rule Npm_Lockfile_Nonregistry_Resolved {

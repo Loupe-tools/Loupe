@@ -62,10 +62,12 @@ Headline samples are listed below; each subdirectory contains more.
 - [`java/stealer-loader.jar`](java/stealer-loader.jar) — inert JAR shaped like a stealer / loader (browser credential stores, remote URLClassLoader, shell)
 - [`images/polyglot-example.png`](images/polyglot-example.png) — PNG with a ZIP appended past the IEND marker
 
-## Browser extensions & archives
+## Browser extensions, npm & archives
 
 - [`browser-extensions/suspicious-chrome.crx`](browser-extensions/suspicious-chrome.crx) — `nativeMessaging`, `<all_urls>`, `unsafe-eval` CSP, non-store update URL
 - [`browser-extensions/ublock-example.xpi`](browser-extensions/ublock-example.xpi) — real-world uBlock Origin XPI
+- [`npm/npm-example.tgz`](npm/npm-example.tgz) — the real js-cookie package (benign)
+- [`npm/malicious-postinstall.tgz`](npm/malicious-postinstall.tgz) — inert typosquat whose install hooks pipe curl to sh, harvest secrets and wallets, and beacon to a webhook
 - [`archives/recursive-example.zip`](archives/recursive-example.zip) — nested-archive ZIP (drill-down depth)
 - [`archives/encrypted-example.zip`](archives/encrypted-example.zip) — ZipCrypto-encrypted entries
 - [`archives/example.iso`](archives/example.iso) — ISO 9660 with clickable filesystem drill-down
