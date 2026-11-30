@@ -25,8 +25,13 @@ const Decompressor = {
   /** Is the browser-native DecompressionStream API available? */
   _hasNativeDS: (typeof DecompressionStream !== 'undefined'),
 
-  /** Is the vendored pako library available? */
-  _hasPako: (typeof pako !== 'undefined' && pako && typeof pako.inflate === 'function'),
+  /** Is the vendored pako library available? Checked on each read: in the
+   *  main bundle pako is a deferred vendor script that loads *after* this
+   *  file, so a value captured at load time was always false and every
+   *  main-thread sync inflate (npm tarball sniff, script decoders) failed. */
+  get _hasPako() {
+    return typeof pako !== 'undefined' && !!pako && typeof pako.inflate === 'function';
+  },
 
   /**
    * Attempt to decompress `bytes` starting at `offset` using the given format.
