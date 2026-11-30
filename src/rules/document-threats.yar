@@ -832,48 +832,22 @@ rule RTF_ObjClass_Exploit
         $rtf at 0 and $objclass and ($eq3 or $eq4 or $ole2link or $package or $html1 or $html2)
 }
 
-rule OOXML_External_Template
-{
-    meta:
-        description = "OOXML document with external relationship target — template injection or remote OLE"
-        severity    = "high"
-        category    = "initial-access"
-        mitre       = "T1221"
-        applies_to  = "is_office_ooxml"
-
-    strings:
-        $extmode   = "TargetMode=\"External\"" nocase
-        $template  = "attachedTemplate" nocase
-        $dotm      = ".dotm" nocase
-        $http      = "Target=\"http" nocase
-        $unc       = "Target=\"\\\\" nocase
-        $oleobj    = "oleObject" nocase
-
-    condition:
-        $extmode and ($template or $dotm or $http or $unc or $oleobj)
-}
-
 rule OOXML_DDE_Field_Code
 {
     meta:
-        description = "OOXML document with DDE or dangerous field code in w:instrText — code execution without macros"
+        description = "Word field that runs DDE, or pulls text / a picture from a remote location — code execution or tracking without macros"
         severity    = "high"
         category    = "execution"
         mitre       = "T1559.002"
         applies_to  = "is_office_ooxml"
 
     strings:
-        $instr1 = "w:instrText" nocase
-        $instr2 = "w:fldSimple" nocase
-        $dde1   = "DDEAUTO" nocase
-        $dde2   = "DDE " nocase
-        $inc1   = "INCLUDETEXT" nocase
-        $inc2   = "INCLUDEPICTURE" nocase
-        $import = "IMPORT " nocase
-        $quote  = "QUOTE " nocase
+        $dde_run    = /<w:instrText[^>]*>\s*DDE(AUTO)?\b/ nocase
+        $dde_simple = /w:instr\s*=\s*"\s*DDE(AUTO)?\b/ nocase
+        $include    = /INCLUDE(PICTURE|TEXT)\s+"?\s*(https?:|\\\\|file:\/\/(?!localhost\/)[^\/"])/ nocase
 
     condition:
-        ($instr1 or $instr2) and ($dde1 or $dde2 or $inc1 or $inc2 or $import or $quote)
+        any of them
 }
 
 rule RTF_Nested_Objects

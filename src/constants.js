@@ -17,6 +17,9 @@ const PARSER_LIMITS = Object.freeze({
                                              // caps still bound zip-bomb
                                              // amplification — see SECURITY.md.
   MAX_RATIO:            100,                 // Per-entry compression ratio abort
+  MAX_CONTAINER_TEXT:   16 * 1024 * 1024,    // 16 MB — decompressed XML / text
+                                             // parts of an OOXML / ODF file
+                                             // added to its YARA input.
   MAX_VBA_SOURCE:       16 * 1024 * 1024,    // 16 MB — decompressed VBA source
                                              // per project, all modules
                                              // together (MS-OVBA chunks can

@@ -113,7 +113,7 @@ class PptBinaryRenderer {
         // PowerPoint Document stream (ExOleObjStg), not as a CFB storage,
         // so this only finds one in unusual files.
         analyzeVba(f, cfb);
-        const aug = vbaYaraBuffer(buffer, f.modules);
+        const aug = ContainerYara.buffer(buffer, f.modules.map(m => m.source));
         if (aug) f.augmentedBuffer = aug;
       }
 

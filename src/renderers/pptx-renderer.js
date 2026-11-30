@@ -186,8 +186,6 @@ class PptxRenderer {
           f.macroSize = d.length;
           f.rawBin = d;
           analyzeVba(f, d);
-          const aug = vbaYaraBuffer(buffer, f.modules);
-          if (aug) f.augmentedBuffer = aug;
         }
       }
       const core = await this._xml(zip, 'docProps/core.xml');
@@ -204,6 +202,9 @@ class PptxRenderer {
         if (r.severity === 'high') escalateRisk(f, 'high');
         else if (r.severity === 'medium' && f.risk === 'low') escalateRisk(f, 'medium');
       }
+      // YARA input: file bytes + decompressed XML parts + macro source.
+      const aug = ContainerYara.buffer(buffer, (await ContainerYara.textParts(zip)).concat(f.modules.map(m => m.source)));
+      if (aug) f.augmentedBuffer = aug;
 
     } catch (e) { }
     return f;

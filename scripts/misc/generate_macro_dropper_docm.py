@@ -11,8 +11,9 @@
 # (vbaYaraBuffer), so these fixtures cover that whole path. The macros are
 # inert: the p-code is a stand-in, so Office would not run them.
 #
-# The .rels parts stay STORED so the raw-byte relationship rules
-# (Office_Remote_Template_Injection etc.) still see them.
+# Every part is deflated, as in a file Word saved; the relationship rules
+# (Office_Remote_Template_Injection etc.) see the .rels through the same
+# augmented YARA input as the macros.
 #
 # Run from the repo root:
 #     python scripts/misc/generate_macro_dropper_docm.py
@@ -218,30 +219,22 @@ STOMPED_PCODE = vba_project_writer.pcode_with_strings(
 
 
 
-def _write_stored(zf: zipfile.ZipFile, name: str, data: bytes) -> None:
-    """Write a zip entry with compression method 0 (STORED) so the raw
-    bytes of `data` appear contiguously in the resulting .docm —
-    required so YARA's substring-match conditions hit on the
-    payload literals."""
-    zi = zipfile.ZipInfo(name)
-    zi.compress_type = zipfile.ZIP_STORED
-    # Pin a stable mtime so SOURCE_DATE_EPOCH-style determinism holds
-    # across regenerations (matches OneNote / PCAP fixture style).
-    zi.date_time = (1980, 1, 1, 0, 0, 0)
+def _write(zf: zipfile.ZipFile, name: str, data: bytes) -> None:
+    """Deflated entry with a pinned mtime (deterministic output)."""
+    zi = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+    zi.compress_type = zipfile.ZIP_DEFLATED
     zf.writestr(zi, data)
 
 
 def _docm(vba_bin: bytes) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, 'w') as zf:
-        _write_stored(zf, '[Content_Types].xml',          CONTENT_TYPES)
-        _write_stored(zf, '_rels/.rels',                   ROOT_RELS)
-        _write_stored(zf, 'word/_rels/document.xml.rels',  DOC_RELS)
-        _write_stored(zf, 'word/document.xml',             DOCUMENT)
-        _write_stored(zf, 'docProps/core.xml',             CORE_PROPS)
-        zi = zipfile.ZipInfo('word/vbaProject.bin', date_time=(1980, 1, 1, 0, 0, 0))
-        zi.compress_type = zipfile.ZIP_DEFLATED
-        zf.writestr(zi, vba_bin)
+        _write(zf, '[Content_Types].xml',          CONTENT_TYPES)
+        _write(zf, '_rels/.rels',                   ROOT_RELS)
+        _write(zf, 'word/_rels/document.xml.rels',  DOC_RELS)
+        _write(zf, 'word/document.xml',             DOCUMENT)
+        _write(zf, 'docProps/core.xml',             CORE_PROPS)
+        _write(zf, 'word/vbaProject.bin',           vba_bin)
     return buf.getvalue()
 
 

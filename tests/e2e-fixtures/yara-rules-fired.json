@@ -129,9 +129,6 @@
     "examples/java/example.ear": [
       "Info_Contains_Java_JAR"
     ],
-    "examples/java/example.jar": [
-      "Info_Alternate_Data_Stream"
-    ],
     "examples/json/array-of-objects-example.json": [
       "Info_Data_URI_Scheme"
     ],
@@ -211,8 +208,6 @@
       "SLK_Symbolic_Link_File"
     ],
     "examples/office/macro-dropper.docm": [
-      "OOXML_External_Template",
-      "Office_External_Relationship",
       "Office_Remote_Template_Injection",
       "Standalone_COM_Objects",
       "Standalone_LOLBin_Indicators",
@@ -231,6 +226,20 @@
       "VBA_Shell_Application_Abuse",
       "VBA_Sleep_Delay",
       "VBA_WbemDisp_WMI"
+    ],
+    "examples/office/ooxml-attack-surface.docx": [
+      "OOXML_DDE_Field_Code",
+      "Office_DDE_AutoLink_OOXML",
+      "Office_External_OLE_Link",
+      "Office_External_Relationship",
+      "UNC_Path_NTLM_Theft",
+      "VBA_DDE_Field_Injection"
+    ],
+    "examples/office/xlm-macro.xlsm": [
+      "Excel_High_Risk_Formula_Function",
+      "Office_ExternalLink_Formula",
+      "Office_XLM_4_Macro",
+      "Office_XLM_Macro_Execution"
     ],
     "examples/onenote/onenote-example.one": [
       "Embedded_PE_Header",
@@ -405,9 +414,9 @@
     ]
   },
   "summary": {
-    "anchorFixtures": 74,
-    "rulesFiredInCorpus": 255,
-    "rulesUnanchored": 339,
+    "anchorFixtures": 75,
+    "rulesFiredInCorpus": 262,
+    "rulesUnanchored": 332,
     "totalRulesDefined": 594
   },
   "unanchoredRules": [
@@ -466,7 +475,6 @@
     "Encoded_Base64_PDF",
     "Encoded_Base64_ZIP",
     "Encoded_Script_File_JSE_VBE",
-    "Excel_High_Risk_Formula_Function",
     "Exfil_Discord_Webhook",
     "Exfil_File_Drop_Hosts",
     "Exfil_OAST_Collaborator",
@@ -492,6 +500,7 @@
     "INF_Script_Execution",
     "INF_URL_Reference",
     "Info_AWS_Hosting_URL",
+    "Info_Alternate_Data_Stream",
     "Info_Android_APK",
     "Info_Apple_Disk_Image_DMG",
     "Info_Azure_Hosting_URL",
@@ -605,17 +614,12 @@
     "Npm_Wallet_Scanner",
     "Npm_Webhook_Beacon",
     "OLE10Native_Embedded_Executable",
-    "OOXML_DDE_Field_Code",
     "Office_ActiveX_Embedded",
     "Office_DDE_AutoLink_Legacy",
-    "Office_DDE_AutoLink_OOXML",
     "Office_Encrypted_Content",
     "Office_Equation_Editor_CLSID",
-    "Office_ExternalLink_Formula",
-    "Office_External_OLE_Link",
     "Office_Follina_MSDT",
     "Office_OLE_Embedded_Object",
-    "Office_XLM_4_Macro",
     "OneNote_Embedded_PE",
     "OneNote_Embedded_Script",
     "PCAP_Cobalt_Strike_Malleable_C2",
@@ -714,10 +718,8 @@
     "Standalone_RTF_OLE_Keywords",
     "Suspicious_Finger_LOLBin",
     "Tunneling_Tool_Reference",
-    "UNC_Path_NTLM_Theft",
     "URL_Shortcut_To_Script_Handler",
     "URL_Shortcut_UNC_Icon",
-    "VBA_DDE_Field_Injection",
     "VBS_Obfuscation_ChrW",
     "VBS_Registry_Persistence",
     "VBS_Scheduled_Task",

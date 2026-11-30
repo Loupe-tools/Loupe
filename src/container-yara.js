@@ -1,0 +1,84 @@
+'use strict';
+// ════════════════════════════════════════════════════════════════════════════
+// container-yara.js — YARA input for documents whose content is compressed.
+//
+// OOXML (.docx / .xlsx / .pptx) and OpenDocument files are zips with
+// deflated XML parts, and VBA module source is MS-OVBA-compressed. Scanned
+// as raw bytes, none of the text the Office rules look for (relationships,
+// field codes, macro calls) is visible. The renderers build the YARA input
+// here instead: the file's own bytes first (so magic checks and offsets are
+// unchanged), then each decompressed text part, then any macro source.
+//
+//   ContainerYara.textParts(zip)    → Promise<Uint8Array[]>   (JSZip)
+//   ContainerYara.buffer(raw, pieces) → ArrayBuffer | null
+// ════════════════════════════════════════════════════════════════════════════
+
+const ContainerYara = {
+  TEXT_PART: /\.(xml|rels|vml|json|txt)$|^\[content_types\]\.xml$|(^|\/)mimetype$/i,
+  MAX_PART: 4 * 1024 * 1024,
+
+  // Decompressed text for all parts together (PARSER_LIMITS; SECURITY.md).
+  get MAX_TOTAL() {
+    return (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS.MAX_CONTAINER_TEXT) || 16 * 1024 * 1024;
+  },
+
+  // Text parts of a JSZip archive, in name order. Parts over MAX_PART, or
+  // past the total budget, are skipped.
+  async textParts(zip) {
+    if (!zip || !zip.files) return [];
+    const names = Object.keys(zip.files)
+      .filter(n => !zip.files[n].dir && ContainerYara.TEXT_PART.test(n))
+      .sort();
+    const out = [];
+    let total = 0;
+    for (const name of names) {
+      const entry = zip.files[name];
+      const declared = entry._data && typeof entry._data.uncompressedSize === 'number' ? entry._data.uncompressedSize : 0;
+      if (declared > ContainerYara.MAX_PART || total + declared > ContainerYara.MAX_TOTAL) continue;
+      let data;
+      try { data = await entry.async('uint8array'); } catch (_) { continue; } // loupe-allow:silent-catch — a corrupt part just isn't scanned
+      if (data.length > ContainerYara.MAX_PART || total + data.length > ContainerYara.MAX_TOTAL) continue;
+      total += data.length;
+      out.push(data);
+    }
+    return out;
+  },
+
+  // The augmented buffer for a zip-based document held as bytes:
+  // its text parts plus `extra` pieces (macro source). Null when the
+  // bytes aren't a zip and there is nothing extra.
+  async forZipBuffer(raw, extra) {
+    const head = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+    let parts = [];
+    if (head.length > 4 && head[0] === 0x50 && head[1] === 0x4B && typeof JSZip !== 'undefined') {
+      try { parts = await ContainerYara.textParts(await JSZip.loadAsync(raw)); } catch (_) { parts = []; } // loupe-allow:silent-catch — not a readable zip: scan the raw bytes
+    }
+    return ContainerYara.buffer(raw, parts.concat(extra || []));
+  },
+
+  // File bytes, then each non-empty piece (Uint8Array or string) after a
+  // CRLF. Null when there is nothing to add.
+  buffer(raw, pieces) {
+    if (!raw) return null;
+    const enc = new TextEncoder();
+    const parts = [];
+    for (const p of pieces || []) {
+      if (!p) continue;
+      const u = typeof p === 'string' ? enc.encode(p) : p;
+      if (u.length) parts.push(u);
+    }
+    if (!parts.length) return null;
+    const head = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+    let len = head.length;
+    for (const u of parts) len += 2 + u.length;
+    const out = new Uint8Array(len);
+    out.set(head, 0);
+    let o = head.length;
+    for (const u of parts) {
+      out[o++] = 13; out[o++] = 10;
+      out.set(u, o);
+      o += u.length;
+    }
+    return out.buffer;
+  },
+};

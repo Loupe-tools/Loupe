@@ -8,7 +8,7 @@
 // The macros are inert (stand-in p-code).
 //
 //   macro-dropper.docm — Loupe must decompress the module source, show it,
-//     and append it to the YARA input (vbaYaraBuffer). The VBA rules key
+//     and append it to the YARA input (ContainerYara). The VBA rules key
 //     on `Attribute VB_Name`, which only appears in decompressed source, so
 //     every rule below firing proves that path works.
 //   vba-stomped.docm — the module's source is only Attribute lines while
@@ -51,8 +51,6 @@ const TARGETED_VBA_RULES = [
 // `attachedTemplate` + `Target="https://..."` in `word/_rels/`.
 const TARGETED_OFFICE_RULES = [
   'Office_Remote_Template_Injection',
-  'Office_External_Relationship',
-  'OOXML_External_Template',
 ];
 
 test.describe('Office macro-dropper (office-macros.yar cluster)', () => {

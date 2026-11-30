@@ -207,7 +207,7 @@ class SecurityAnalyzer {
         analyzeVba(f, parsed.macros.rawBin);
       }
       // Pattern detection against the VBA source is YARA's job; app-load
-      // appends the source to the YARA input (vbaYaraBuffer).
+      // appends the source to the YARA input (ContainerYara).
     }
     for (const ref of this._externalRefs(parsed)) {
       pushIOC(f, Object.assign({ bucket: 'externalRefs' }, ref));

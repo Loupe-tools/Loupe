@@ -8,9 +8,9 @@ const { loadModules } = require('../helpers/load-bundle.js');
 
 const ctx = loadModules(
   ['src/constants.js', 'src/renderers/ole-cfb-parser.js', 'src/vba-project.js', 'src/vba-utils.js'],
-  { expose: ['VbaProject', 'OleCfbParser', 'analyzeVba', 'vbaYaraBuffer', 'IOC'] },
+  { expose: ['VbaProject', 'OleCfbParser', 'analyzeVba', 'IOC'] },
 );
-const { VbaProject: V, analyzeVba, vbaYaraBuffer } = ctx;
+const { VbaProject: V, analyzeVba } = ctx;
 const findings = () => ({ risk: 'low', autoExec: [], modules: [], externalRefs: [], interestingStrings: [] });
 const stompIocs = f => f.externalRefs.filter(r => /VBA stomping/.test(r.url));
 
@@ -155,14 +155,6 @@ test('reads module names, source, and p-code size from a real CFB', () => {
   assert.equal(f.autoExec.length, 1);
   assert.equal(f.risk, 'high', 'AutoOpen escalates');
   assert.equal(stompIocs(f).length, 0);
-});
-
-test('vbaYaraBuffer: raw bytes first, then the decompressed source', () => {
-  const raw = Uint8Array.of(0xD0, 0xCF, 0x11, 0xE0);
-  const out = new Uint8Array(vbaYaraBuffer(raw.buffer, [{ source: 'Sub A()' }, { source: '' }, { source: 'Shell "x"' }]));
-  assert.deepEqual(Array.from(out.subarray(0, 4)), Array.from(raw));
-  assert.equal(Buffer.from(out.subarray(4)).toString('utf8'), '\r\nSub A()\r\nShell "x"');
-  assert.equal(vbaYaraBuffer(raw, [{ source: '' }]), null);
 });
 
 test('stomped module: suspicious p-code strings with no matching source', () => {

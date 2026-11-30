@@ -267,8 +267,6 @@ class XlsxRenderer {
         if (!f.modules.length && new Uint8Array(buffer, 0, Math.min(4, buffer.byteLength)).join() === '208,207,17,224') {
           analyzeVba(f, new Uint8Array(buffer));
         }
-        const aug = vbaYaraBuffer(buffer, f.modules);
-        if (aug) f.augmentedBuffer = aug;
       }
       if (['xlsx', 'xlsm', 'xltx', 'xltm', 'xlam', 'xlsb'].includes(ext)) {
         try {
@@ -425,6 +423,10 @@ class XlsxRenderer {
         });
       }
     }
+    // YARA input: file bytes + decompressed XML parts (OOXML / ODS) +
+    // macro source.
+    const aug = await ContainerYara.forZipBuffer(buffer, f.modules.map(m => m.source));
+    if (aug) f.augmentedBuffer = aug;
     return f;
   }
 

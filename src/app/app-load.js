@@ -1173,8 +1173,9 @@ extendApp({
       const parsed = await new DocxParser().parse(buffer);
       const analyzer = new SecurityAnalyzer();
       this.findings = analyzer.analyze(parsed);
-      // YARA sees the decompressed VBA source after the file's bytes.
-      const aug = vbaYaraBuffer(buffer, this.findings.modules);
+      // YARA sees the decompressed XML parts and VBA source after the
+      // file's bytes.
+      const aug = ContainerYara.buffer(buffer, (parsed.yaraParts || []).concat((this.findings.modules || []).map(m => m.source)));
       if (aug) this.currentResult.yaraBuffer = aug;
       const docEl = new ContentRenderer(parsed).render();
       return { docEl, analyzer };

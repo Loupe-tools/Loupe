@@ -435,7 +435,7 @@ rule Encoded_Base64_ZIP
         severity    = "medium"
         category    = "defense-evasion"
         mitre       = "T1027"
-        applies_to  = "any, decoded-payload"
+        applies_to  = "any, !is_office_ooxml, !is_office_odf, decoded-payload"
 
     strings:
         $b64_zip = /UEsD[A-Za-z0-9+\/]{40,}/ ascii
