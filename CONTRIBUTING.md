@@ -408,6 +408,15 @@ on their returned `docEl`. The encoded-content sidebar's
 | Manual scan tab | User opens YARA tab | Worker; main fallback | Unrestricted. |
 | Rules editor preview | User edits dialog | Main, sync | Unrestricted. |
 
+**Literal prefilter.** `YaraEngine.scan` finds every text string (any
+modifiers) and every hex string with a fixed byte in one Aho-Corasick
+pass over the buffer (`_literalPrefilter` / `_runPrefilter`): each
+contributes an atom of up to 12 case-folded bytes, and every atom hit is
+verified with `_findString`'s exact semantics. `_findString` remains the
+reference and handles regexes and the literals with no usable atom.
+`tests/unit/yara-prefilter.test.js` holds the two equal on every bundled
+string; keep it passing when you touch either side.
+
 **Per-string regex budgets** (`_findString`): `MAX = 1 000` retained
 matches, `MAX_REGEX_ITERS = 10 000`, `TIME_BUDGET_MS = 250` (sampled
 every 256 iters). `RegExp`s memoise on the rule; failures null the
