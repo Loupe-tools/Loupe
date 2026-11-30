@@ -68,6 +68,7 @@
     ],
     "examples/encoded-payloads/js-additional-obfuscation.js": [
       "JS_Deobfuscation_Heavy",
+      "JS_Obfuscated_Payload",
       "Standalone_HTML_Code_Execution"
     ],
     "examples/encoded-payloads/js-string-array-obfuscation.js": [
@@ -76,11 +77,9 @@
     ],
     "examples/encoded-payloads/mixed-obfuscations.txt": [
       "Encoded_Base64_Gzip",
-      "General_Hex_Encoded_Shellcode",
       "Hex_Shellcode_Pattern",
       "JS_Bracket_Hex_Property_Execution",
       "JS_Comment_Injection_Obfuscation",
-      "JS_Obfuscated_Payload",
       "JS_Proxy_Function_Hiding",
       "JS_ROT13_Cipher_Implementation",
       "JS_Split_Join_Deobfuscation",
@@ -113,6 +112,10 @@
       "Python_Char_Construction",
       "Python_Reverse_Shell",
       "Python_Subprocess_Shell_Sink"
+    ],
+    "examples/encoded-payloads/shellcode-loader.py": [
+      "General_Hex_Encoded_Shellcode",
+      "Python_Ctypes_Shellcode_Loader"
     ],
     "examples/images/example.jpg": [
       "Info_JPEG_Appended_Data"
@@ -402,10 +405,10 @@
     ]
   },
   "summary": {
-    "anchorFixtures": 73,
-    "rulesFiredInCorpus": 254,
+    "anchorFixtures": 74,
+    "rulesFiredInCorpus": 255,
     "rulesUnanchored": 339,
-    "totalRulesDefined": 593
+    "totalRulesDefined": 594
   },
   "unanchoredRules": [
     "AD_Database_Dump",
