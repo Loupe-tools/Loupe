@@ -1717,6 +1717,33 @@ extendApp({
    *
    *  Scan errors are routed through `App._reportNonFatal('auto-yara', err)`,
    *  which surfaces them as a sidebar `IOC.INFO` row plus a `console.warn`. */
+  // Start the auto-YARA worker scan for the current result without touching
+  // the sidebar. `_loadFile` calls this right after rendering so the scan
+  // overlaps the encoded-content pass; `_autoYaraScan` takes the promise
+  // over. No-op without workers (the sync path runs later, as before) and
+  // on machines with fewer than 4 cores, where the extra worker competes
+  // with the main thread and the encoded-content worker and delays the
+  // sidebar instead (measured on 2 cores).
+  _autoYaraPrefetch() {
+    this._autoYaraEarly = null;
+    const cores = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 0;
+    if (cores < 4) return;
+    const cr = this.currentResult;
+    const buf = cr && (cr.yaraBuffer || cr.buffer);
+    if (!buf) return;
+    const wm = window.WorkerManager;
+    if (!(wm && wm.workersAvailable && wm.workersAvailable())) return;
+    const source = this._getAllYaraSource();
+    if (!source) return;
+    let copy;
+    try { copy = buf.slice(0); } catch (_) { return; }
+    const formatTag = (typeof cr.formatTag === 'string') ? cr.formatTag : null;
+    const promise = wm.runYara(copy, source, { formatTag });
+    // Rejections are handled by whoever consumes it; never unhandled.
+    promise.catch(() => {});
+    this._autoYaraEarly = { cr, buf, source, promise };
+  },
+
   _autoYaraScan() {
     const cr = this.currentResult;
     if (!cr || (!cr.buffer && !cr.yaraBuffer)) return;
@@ -1725,6 +1752,10 @@ extendApp({
 
     const buf = cr.yaraBuffer || cr.buffer;
     if (!buf) return;
+    const early = this._autoYaraEarly;
+    this._autoYaraEarly = null;
+    const prefetched = (early && early.cr === cr && early.buf === buf && early.source === source)
+      ? early.promise : null;
 
     // `formatTag` (Loupe-detected file format) drives `is_*` predicates
     // and `meta: applies_to` short-circuits in the engine. Captured here
@@ -1736,14 +1767,16 @@ extendApp({
 
     // ── Worker path (no size gate — terminate() is real preemption) ────────
     if (useWorker) {
-      let copy;
-      try {
-        copy = buf.slice(0);
-      } catch (_) {
-        // Detached / OOM — fall through to sync path below.
-        copy = null;
+      let copy = null;
+      if (!prefetched) {
+        try {
+          copy = buf.slice(0);
+        } catch (_) {
+          // Detached / OOM — fall through to sync path below.
+          copy = null;
+        }
       }
-      if (copy) {
+      if (prefetched || copy) {
         // Surface a "scanning rules…" indicator in the sidebar Detections
         // section while the worker scan is in flight. Cleared on every
         // terminal branch below (success, late-veto handoff to sync,
@@ -1755,7 +1788,7 @@ extendApp({
           const fileName = (this._fileMeta && this._fileMeta.name) || '';
           this._renderSidebar(fileName, null);
         }
-        wm.runYara(copy, source, { formatTag }).then((out) => {
+        (prefetched || wm.runYara(copy, source, { formatTag })).then((out) => {
           this._yaraScanInProgress = false;
           const results = (out && out.results) || [];
           this._yaraResults = results;
