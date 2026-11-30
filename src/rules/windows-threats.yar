@@ -461,6 +461,7 @@ rule Info_Email_EML_Format
         severity    = "info"
         category    = "file-type"
         mitre       = ""
+        applies_to  = "eml, plaintext"
 
     strings:
         $from    = "From: " nocase

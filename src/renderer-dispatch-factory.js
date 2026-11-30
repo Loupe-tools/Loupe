@@ -23,7 +23,7 @@ const RendererDispatchFactory = {
    *   pinYaraRaw     — pin currentResult.yaraBuffer = buffer (wasm/pcap pattern)
    */
   SPEC: [
-    { id: 'msg', Class: MsgRenderer, analyzeBufferOnly: true, renderBufferOnly: true, wireInner: true },
+    { id: 'msg', Class: MsgRenderer, analyzeBufferOnly: true, renderBufferOnly: true, wireInner: true, awaitAnalyze: true, augmentedYara: true },
     { id: 'msi', Class: MsiRenderer, wireInner: true },
     { id: 'doc', Class: DocBinaryRenderer, analyzeBufferOnly: true, renderBufferOnly: true, awaitAnalyze: true, augmentedYara: true },
     { id: 'ppt', Class: PptBinaryRenderer, analyzeBufferOnly: true, renderBufferOnly: true, awaitAnalyze: true, augmentedYara: true },

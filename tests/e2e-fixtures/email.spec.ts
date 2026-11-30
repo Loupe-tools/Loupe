@@ -1,7 +1,7 @@
 // ════════════════════════════════════════════════════════════════════════════
 // email.spec.ts — Fixture-driven smoke for the email renderer.
 //
-// Loads two committed `.eml` fixtures from `examples/email/` through the
+// Loads the committed `.eml` / `.msg` fixtures from `examples/email/` through the
 // production ingress path (synthetic File → `App._loadFile`) and asserts
 // that the canonical findings shape contains the expected IOC types.
 // We assert on `iocTypes` rather than exact IOC values so the test stays
@@ -10,7 +10,7 @@
 // ════════════════════════════════════════════════════════════════════════════
 
 import { test, expect } from '@playwright/test';
-import { loadFixture, useSharedBundlePage } from '../helpers/playwright-helpers';
+import { loadFixture, ruleNames, useSharedBundlePage } from '../helpers/playwright-helpers';
 
 test.describe('email renderer (fixture-driven)', () => {
   const ctx = useSharedBundlePage();
@@ -45,5 +45,29 @@ test.describe('email renderer (fixture-driven)', () => {
     // `yaraInProgress` is still true the harness's wait-for-idle helper
     // gave up, which is itself a problem worth surfacing here.
     expect(findings.yaraInProgress).toBe(false);
+  });
+
+  // Older-Outlook layout: ANSI string properties, and the HTML body exists
+  // only inside the compressed-RTF property. The header, authentication
+  // and body checks are the same ones .eml gets.
+  test('phishing-rtf-only.msg: headers, RTF-only HTML body, attachment', async () => {
+    const findings = await loadFixture(ctx.page, 'examples/email/phishing-rtf-only.msg');
+    const urls = findings.iocs.map(i => i.value);
+    expect(urls.some(u => /spf=fail/.test(u))).toBe(true);
+    expect(urls.some(u => /^Reply-To/.test(u))).toBe(true);
+    expect(urls.some(u => /login\.example\.invalid\/owa\/auth\/verify\.aspx/.test(u))).toBe(true);
+    expect(urls.some(u => /Display name|brand/i.test(u))).toBe(true);
+    expect(findings.risk).toBe('high');
+    expect(ruleNames(findings)).toContain('Info_Email_SPF_Fail');
+    const shown = await ctx.page.evaluate(() => document.querySelector('.msg-view')?.textContent || '');
+    expect(shown).toContain('Action required: mailbox storage full');
+    expect(shown).toContain('Verify your account now');
+  });
+
+  test('example.msg keeps its subject and body', async () => {
+    const findings = await loadFixture(ctx.page, 'examples/email/example.msg');
+    expect(findings.iocCount + findings.externalRefCount).toBeGreaterThan(0);
+    const shown = await ctx.page.evaluate(() => document.querySelector('.msg-view')?.textContent || '');
+    expect(shown).toContain('MSG Test File');
   });
 });
