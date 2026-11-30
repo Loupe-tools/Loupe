@@ -338,21 +338,20 @@ rule OneNote_Any_Embedded_File
 rule SVG_Redirect_Phish
 {
     meta:
-        description = "SVG image with embedded link or meta redirect — phishing lure disguised as image"
-        severity    = "high"
+        description = "SVG that sends the viewer elsewhere — meta refresh, script location redirect, or a link to an external site — phishing lure disguised as an image"
+        severity    = "medium"
         category    = "initial-access"
         mitre       = "T1566.002"
         applies_to  = "svg"
 
     strings:
-        $svg = "<svg" nocase
-        $a = "<a " nocase
-        $b = "href=" nocase
-        $c = "xlink:href=" nocase
-        $d = "http-equiv=\"refresh\"" nocase
+        $svg     = "<svg" nocase
+        $refresh = /http-equiv\s*=\s*["']?refresh/ nocase
+        $loc     = /(window\.|document\.|top\.)?location(\.href)?\s*=\s*["'`a-z]|location\.(replace|assign)\s*\(/ nocase
+        $a_ext   = /<a\b[^>]{0,300}href\s*=\s*["']\s*https?:\/\// nocase
 
     condition:
-        $svg and 2 of ($a, $b, $c, $d)
+        $svg and any of ($refresh, $loc, $a_ext)
 }
 
 rule SVG_Base64_Embedded_Content
@@ -426,20 +425,18 @@ rule HTML_Credential_Phish_Form
 rule HTML_Meta_Redirect_Phish
 {
     meta:
-        description = "HTML file with meta refresh redirect — used in phishing redirectors"
-        severity    = "high"
+        description = "HTML meta refresh that redirects to an external site — the shape of a phishing redirector attachment"
+        severity    = "medium"
         category    = "initial-access"
         mitre       = "T1566.002"
         applies_to  = "is_html, svg, eml, msg"
 
     strings:
-        $a = "http-equiv=\"refresh\"" nocase
-        $b = "http-equiv='refresh'" nocase
-        $c = "url=" nocase
-        $d = "<meta" nocase
+        $refresh = /<meta[^>]{0,200}http-equiv\s*=\s*["']?refresh["']?[^>]{0,200}url\s*=\s*["']?\s*https?:\/\// nocase
+        $refresh2 = /<meta[^>]{0,200}url\s*=\s*["']?\s*https?:\/\/[^>]{0,300}http-equiv\s*=\s*["']?refresh/ nocase
 
     condition:
-        ($a or $b) and $c and $d
+        any of them
 }
 
 rule HTML_JavaScript_Redirect

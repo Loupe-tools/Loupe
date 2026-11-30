@@ -78,22 +78,20 @@ rule JS_WSH_Dropper
 rule JS_Obfuscated_Payload
 {
     meta:
-        description = "Heavily obfuscated JavaScript — charCode loops, eval, or large encoded arrays"
+        description = "Obfuscated JavaScript — decoded or escaped text fed straight to eval / Function, char-code strings, or a p,a,c,k,e,d packer"
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1027"
-        applies_to  = "js, html, hta, plaintext, decoded-payload"
+        applies_to  = "js, html, hta, svg, plaintext, decoded-payload"
     strings:
-        $cc1 = "fromCharCode" nocase
-        $cc2 = "String.fromCharCode" nocase
-        $cc3 = "charCodeAt" nocase
-        $eval = "eval("
-        $func = "Function("
-        $arr = /\[\d{2,3}(,\d{2,3}){20,}\]/
-        $split = /\"[^\"]{200,}\"\.split\(/
-
+        $sink_dec = /\b(eval|Function|setTimeout|setInterval|document\.write)\s*\(\s*(window\.)?(atob|unescape|decodeURIComponent|String\.fromCharCode)\s*[.(]/
+        $sink_esc = /\b(eval|Function)\s*\(\s*["'](\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}){8,}/
+        $cc_args  = /String\.fromCharCode\s*\(\s*\d{2,3}(\s*,\s*\d{2,3}){7,}/
+        $cc_apply = /String\.fromCharCode\.apply\s*\(\s*\w+\s*,\s*\[\d{2,3}(\s*,\s*\d{2,3}){7,}/
+        $packer   = /eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,\s*[dr]\s*\)/
+        $arr      = /\[\d{2,3}(\s*,\s*\d{2,3}){20,}\][\s\S]{0,200}fromCharCode/
     condition:
-        (($cc1 or $cc2 or $cc3) and ($eval or $func)) or $arr or ($split and ($eval or $func))
+        any of ($sink_dec, $sink_esc, $cc_args, $cc_apply, $packer, $arr)
 }
 
 rule Encoded_Script_File_JSE_VBE
@@ -153,22 +151,23 @@ rule JS_Clipboard_Paste_Lure
 rule JS_Deobfuscation_Heavy
 {
     meta:
-        description = "JavaScript uses multiple layers of encoding — base64, unescape, decode chains"
+        description = "JavaScript stacks obfuscation — two or more different techniques, or decoders chained into eval / Function"
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1140"
-        applies_to  = "js, html, hta, plaintext, decoded-payload"
+        applies_to  = "js, html, hta, svg, plaintext, decoded-payload"
     strings:
-        $a = "atob(" nocase
-        $b = "btoa(" nocase
-        $c = "unescape(" nocase
-        $d = "decodeURIComponent(" nocase
-        $e = "String.fromCharCode" nocase
-        $f = "eval(" nocase
-        $g = "Function(" nocase
-
+        $sink_dec = /\b(eval|Function|setTimeout|setInterval|document\.write)\s*\(\s*(window\.)?(atob|unescape|decodeURIComponent|String\.fromCharCode)\s*[.(]/
+        $sink_esc = /\b(eval|Function)\s*\(\s*["'](\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}){8,}/
+        $cc_args  = /String\.fromCharCode\s*\(\s*\d{2,3}(\s*,\s*\d{2,3}){7,}/
+        $cc_apply = /String\.fromCharCode\.apply\s*\(\s*\w+\s*,\s*\[\d{2,3}(\s*,\s*\d{2,3}){7,}/
+        $packer   = /eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,\s*[dr]\s*\)/
+        $arr      = /\[\d{2,3}(\s*,\s*\d{2,3}){20,}\][\s\S]{0,200}fromCharCode/
+        $chain    = /\b(eval|Function|document\.write)\s*\(\s*(atob|unescape|decodeURIComponent|escape)\s*\(\s*(atob|unescape|decodeURIComponent|escape)\s*\(/
+        $dbl      = /\batob\s*\(\s*atob\s*\(/
+        $xor_cc   = /fromCharCode\s*\(\s*[\w.]+(\.charCodeAt\s*\(\s*\w*\s*\))?\s*\^\s*[\w.]+/
     condition:
-        3 of them
+        $chain or $dbl or 2 of ($sink_dec, $sink_esc, $cc_args, $cc_apply, $packer, $xor_cc)
 }
 
 rule VBS_Download_Execute
@@ -483,43 +482,31 @@ rule BAT_Registry_Persistence
 rule JS_DocumentWrite_With_Obfuscation
 {
     meta:
-        description = "JavaScript uses document.write with encoding/decoding — DOM-based payload injection"
+        description = "JavaScript writes decoded content into the page — document.write fed by unescape / atob / decodeURIComponent / fromCharCode / eval"
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1027"
-        applies_to  = "js, html, hta, plaintext, decoded-payload"
+        applies_to  = "js, html, hta, svg, plaintext, decoded-payload"
     strings:
-        $dw    = "document.write" nocase
-        $a     = "unescape" nocase
-        $b     = "atob" nocase
-        $c     = "fromCharCode" nocase
-        $d     = "decodeURIComponent" nocase
-        $e     = "eval(" nocase
-
+        $dw = /document\.write(ln)?\s*\(\s*(window\.)?(unescape|atob|decodeURIComponent|String\.fromCharCode|eval)\s*\(/ nocase
     condition:
-        $dw and any of ($a, $b, $c, $d, $e)
+        $dw
 }
 
 rule JS_Location_Redirect_Obfuscated
 {
     meta:
-        description = "JavaScript redirects via window.location with encoding — phishing redirect"
+        description = "JavaScript redirects to a decoded URL — location set from atob / unescape / decodeURIComponent / fromCharCode"
         severity    = "high"
         category    = "initial-access"
         mitre       = "T1566.002"
-        applies_to  = "js, html, hta, plaintext, decoded-payload"
+        applies_to  = "js, html, hta, svg, plaintext, decoded-payload"
     strings:
-        $loc1  = "window.location" nocase
-        $loc2  = "document.location" nocase
-        $loc3  = "location.href" nocase
-        $loc4  = "location.replace" nocase
-        $a     = "atob(" nocase
-        $b     = "fromCharCode" nocase
-        $c     = "unescape" nocase
-        $d     = "decodeURIComponent" nocase
-
+        $assign = /location(\.href)?\s*=\s*(window\.)?(atob|unescape|decodeURIComponent|String\.fromCharCode)\s*\(/ nocase
+        $call   = /location\.(replace|assign)\s*\(\s*(window\.)?(atob|unescape|decodeURIComponent|String\.fromCharCode)\s*\(/ nocase
+        $open   = /window\.open\s*\(\s*(atob|unescape|decodeURIComponent|String\.fromCharCode)\s*\(/ nocase
     condition:
-        any of ($loc1, $loc2, $loc3, $loc4) and any of ($a, $b, $c, $d)
+        any of them
 }
 
 rule JS_ActiveX_With_XMLHttp
@@ -1187,27 +1174,17 @@ rule Python_Reverse_Shell
 rule NodeJS_Child_Process_Execution
 {
     meta:
-        description = "Detects Node.js child_process module usage for command execution"
-        severity = "high"
+        description = "Node.js child_process call that runs a shell or downloader given as a literal (cmd, powershell, sh, bash, curl, wget)"
+        severity = "medium"
         category = "execution"
         mitre       = "T1059.007"
         applies_to  = "js, plaintext, decoded-payload"
     strings:
-        $require_cp = "require('child_process')" nocase
-        $require_cp2 = "require(\"child_process\")" nocase
-        $import_cp = "from 'child_process'" nocase
-        $import_cp2 = "from \"child_process\"" nocase
-        $exec       = ".exec(" nocase
-        $execSync   = ".execSync(" nocase
-        $spawn      = ".spawn(" nocase
-        $spawnSync  = ".spawnSync(" nocase
-        $execFile   = ".execFile(" nocase
-        $cmd        = "cmd" nocase
-        $powershell = "powershell" nocase
-        $bash       = "/bin/sh" nocase
-
+        $require_cp = /require\s*\(\s*["'](node:)?child_process["']\s*\)/
+        $import_cp  = /from\s+["'](node:)?child_process["']/
+        $shell_lit  = /\.(exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\(\s*["'`](cmd(\.exe)?|powershell(\.exe)?|pwsh|\/bin\/(ba)?sh|bash|sh|curl|wget)\b/
     condition:
-        any of ($require_cp*,$import_cp*) and any of ($exec,$execSync,$spawn,$spawnSync,$execFile) and any of ($cmd,$powershell,$bash)
+        ($require_cp or $import_cp) and $shell_lit
 }
 
 rule ReverseShell_Perl_OneLiner
@@ -1875,11 +1852,28 @@ rule JS_Jjencode_Symbol_Carrier
         $jj_opener and ($jj_toString or $jj_alphabet)
 }
 
+rule Python_Ctypes_Shellcode_Loader
+{
+    meta:
+        description = "Python uses ctypes to allocate executable memory, copy bytes into it and run them — shellcode loader"
+        severity    = "critical"
+        category    = "execution"
+        mitre       = "T1055"
+        applies_to  = "py, plaintext, decoded-payload"
+    strings:
+        $ct   = "ctypes"
+        $mem  = /VirtualAlloc(Ex)?\b|mmap\.mmap\s*\([^\r\n]{0,200}PROT_EXEC|\bmprotect\b/
+        $copy = /RtlMoveMemory|\bmemmove\b|WriteProcessMemory/
+        $run  = /CreateThread|CreateRemoteThread|CFUNCTYPE|EnumWindows|EnumSystemLocales|QueueUserAPC/
+    condition:
+        $ct and $mem and $copy and $run
+}
+
 rule Python_Subprocess_Shell_Sink
 {
     meta:
         description = "Detects Python command-execution sinks fed a user-reachable argument — subprocess.run / Popen / check_output with shell=True, os.system / os.popen / os.exec* / os.spawn*, or subprocess.getoutput. The sink construct is the signal; literal-arg vs dynamic-arg disambiguation is outside YARA's reach"
-        severity    = "high"
+        severity    = "medium"
         category    = "execution"
         mitre       = "T1059.006"
         applies_to  = "py, plaintext, decoded-payload"

@@ -9,11 +9,14 @@ Headline samples are listed below; each subdirectory contains more.
 - [`nested-double-b64-ip.txt`](encoded-payloads/nested-double-b64-ip.txt) — double Base64-encoded PowerShell with hidden C2 IP
 - [`encoded-zlib-base64.txt`](encoded-payloads/encoded-zlib-base64.txt) — nested encoded content with compressed payloads
 - [`mixed-obfuscations.txt`](encoded-payloads/mixed-obfuscations.txt) — combined obfuscation techniques
+- [`shellcode-loader.py`](encoded-payloads/shellcode-loader.py) — inert Python shellcode loader (hex-escaped bytes with shellcode markers)
 
 ## Office, PDF & email
 
 - [`office/example.docm`](office/example.docm) — macro-enabled Word document with AutoOpen + Shell VBA
 - [`office/example.xlsm`](office/example.xlsm) — macro-enabled Excel workbook
+- [`office/macro-dropper.docm`](office/macro-dropper.docm) — Word document whose (inert) macros exercise every VBA rule
+- [`office/vba-stomped.docm`](office/vba-stomped.docm) — VBA stomping: the module's source is a decoy, its compiled p-code holds a PowerShell download
 - [`pdf/javascript-example.pdf`](pdf/javascript-example.pdf) — PDF with `/OpenAction` triggering embedded JavaScript
 - [`email/phishing-example.eml`](email/phishing-example.eml) — phishing email with SPF/DKIM/DMARC failures and a tracking pixel
 

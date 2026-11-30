@@ -36,18 +36,24 @@ rule Suspicious_COM_Hijack_CLSID
 rule General_Hex_Encoded_Shellcode
 {
     meta:
-        description = "File contains patterns consistent with hex-encoded shellcode blobs"
+        description = "Long hex-escaped byte blob that contains x86 / x64 shellcode markers — msfvenom prologue, NOP sled, register zeroing, or PEB access"
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1027"
         applies_to  = "text_like, decoded-payload"
-
     strings:
         $hex_prefix = /\\x[0-9a-fA-F]{2}(\\x[0-9a-fA-F]{2}){15,}/
         $hex_comma  = /0x[0-9a-fA-F]{2}(,\s*0x[0-9a-fA-F]{2}){15,}/
-
+        $x_msf      = /\\x[fF][cC]\\x[eE]8|\\x[fF][cC]\\x48\\x83\\x[eE]4/
+        $x_nop      = /(\\x90){8,}/
+        $x_xor      = /\\x(31|33)\\x([cC]0|[dD]2|[dD][bB]|[cC]9|[fF]6|[fF][fF])/
+        $x_peb      = /\\x64\\x(8[bB]|[aA]1)\\x[0-9a-fA-F]{2}\\x30|\\x65\\x48\\x8[bB]/
+        $c_msf      = /0x[fF][cC],\s*0x[eE]8/
+        $c_nop      = /(0x90,\s*){8,}/
+        $c_xor      = /0x(31|33),\s*0x([cC]0|[dD]2|[dD][bB]|[cC]9|[fF]6|[fF][fF])/
+        $c_peb      = /0x64,\s*0x(8[bB]|[aA]1),\s*0x[0-9a-fA-F]{2},\s*0x30|0x65,\s*0x48,\s*0x8[bB]/
     condition:
-        any of them
+        ($hex_prefix and any of ($x_*)) or ($hex_comma and any of ($c_*))
 }
 
 rule Embedded_ZIP_In_Non_Archive
