@@ -812,6 +812,8 @@ extendApp({
               offsets:  new Uint32Array(m.offsets),
               rowCount: rc,
             };
+            // The byte-level CSV parser reports it; others are rescanned.
+            if (typeof m.allAscii === 'boolean') chunk.allAscii = m.allAscii;
             if (builder) {
               // W4 fast path — chunks land directly into the builder
               // as they arrive, so the post-`done` "assemble" loop

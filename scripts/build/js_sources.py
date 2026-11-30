@@ -491,6 +491,9 @@ APP_JS_FILES = [
     # pattern as `src/ioc-extract.js` — also concatenated into the
     # timeline parse-only worker bundle below.
     'src/row-store.js',
+    # csv-byte-parser.js — CSV bytes → RowStore chunks (also in the Timeline
+    # worker bundle). Pure; after row-store.js.
+    'src/csv-byte-parser.js',
     # grid-viewer.js — bulletproof shared virtual-scroll grid (fixed-height
     # rows, absolute-positioned rows, right-side resizable drawer, unified
     # highlight state machine, chunked cooperative parse, mandatory
