@@ -1,45 +1,46 @@
 rule Java_Deserialization_CommonsCollections {
     meta:
-        description = "Apache Commons Collections deserialization gadget chain"
+        description = "Serialized Java object stream carrying a deserialization gadget chain (ysoserial-style payload)"
         severity = "critical"
         category = "execution"
-        mitre = "T1059"
+        mitre = "T1203"
         applies_to = "jar, plaintext"
     strings:
+        $ser = { AC ED 00 05 }
         $cc1 = "InvokerTransformer" ascii
         $cc2 = "ChainedTransformer" ascii
-        $cc3 = "ConstantTransformer" ascii
-        $cc4 = "InstantiateTransformer" ascii
-        $cc5 = "commons/collections" ascii nocase
-        $cc6 = "commons.collections.functors" ascii
-    condition:
-        any of ($cc1, $cc2, $cc3, $cc4) and any of ($cc5, $cc6)
-}
-
-rule Java_Deserialization_Gadgets {
-    meta:
-        description = "Known Java deserialization gadget classes"
-        severity = "critical"
-        category = "execution"
-        mitre = "T1059"
-        applies_to = "jar, plaintext"
-    strings:
+        $cc3 = "InstantiateTransformer" ascii
         $g1 = "TemplatesImpl" ascii
         $g2 = "BeanComparator" ascii
         $g3 = "ConvertedClosure" ascii
         $g4 = "bsh/Interpreter" ascii
-        $g5 = "c3p0/WrapperConnectionPoolDataSource" ascii
-        $g6 = "BasicPropertyAccessor" ascii
-        $g7 = "DiskFileItem" ascii
-        $g8 = "InterceptorMethodHandler" ascii
-        $g9 = "NativeJavaObject" ascii
-        $g10 = "com/alibaba/fastjson" ascii
-        $context1 = "ObjectInputStream" ascii
-        $context2 = "readObject" ascii
-        $context3 = "Serializable" ascii
+        $g5 = "WrapperConnectionPoolDataSource" ascii
+        $g6 = "DiskFileItem" ascii
+        $g7 = "NativeJavaObject" ascii
     condition:
-        2 of ($g1, $g2, $g3, $g4, $g5, $g6, $g7, $g8, $g9, $g10) or
-        (any of ($g1, $g2, $g3, $g4, $g5, $g6, $g7, $g8, $g9, $g10) and any of ($context1, $context2, $context3))
+        $ser and any of ($cc*, $g*)
+}
+
+rule Java_Deserialization_Gadgets {
+    meta:
+        description = "Code references known deserialization gadget classes — a bundled vulnerable library, a blocklist, or an exploit tool"
+        severity = "medium"
+        category = "execution"
+        mitre = "T1203"
+        applies_to = "jar, plaintext"
+    strings:
+        $cc1 = "InvokerTransformer" ascii
+        $cc2 = "ChainedTransformer" ascii
+        $cc3 = "InstantiateTransformer" ascii
+        $g1 = "TemplatesImpl" ascii
+        $g2 = "BeanComparator" ascii
+        $g3 = "ConvertedClosure" ascii
+        $g4 = "bsh/Interpreter" ascii
+        $g5 = "WrapperConnectionPoolDataSource" ascii
+        $g6 = "DiskFileItem" ascii
+        $g7 = "NativeJavaObject" ascii
+    condition:
+        2 of ($cc*, $g*)
 }
 
 rule Java_JNDI_Injection {
@@ -66,45 +67,35 @@ rule Java_JNDI_Injection {
 
 rule Java_Remote_ClassLoader {
     meta:
-        description = "Remote class loading via URLClassLoader or similar"
+        description = "Loads classes from a hard-coded remote URL, or defines classes from Base64-decoded bytes"
         severity = "high"
         category = "execution"
         mitre = "T1105"
         applies_to = "jar, plaintext"
     strings:
-        $cl1 = "URLClassLoader" ascii
-        $cl2 = "defineClass" ascii
-        $cl3 = "findClass" ascii
-        $cl4 = "loadClass" ascii
-        $cl5 = "forName" ascii
-        $net1 = "http://" ascii
-        $net2 = "https://" ascii
-        $net3 = "URL" ascii
-        $net4 = "openConnection" ascii
+        $def  = "defineClass" ascii
+        $url  = /URLClassLoader[\s\S]{0,2000}https?:\/\/[^\s"'<>]{4,200}\.(jar|class)\b|https?:\/\/[^\s"'<>]{4,200}\.(jar|class)\b[\s\S]{0,2000}URLClassLoader/
+        $b64a = "java/util/Base64" ascii
+        $b64b = "decodeBuffer" ascii
+        $b64c = "parseBase64Binary" ascii
     condition:
-        any of ($cl1, $cl2) and any of ($net1, $net2, $net3, $net4)
+        $url or ($def and any of ($b64a, $b64b, $b64c) and filesize < 2MB)
 }
 
 rule Java_Command_Execution {
     meta:
-        description = "OS command execution via Runtime.exec or ProcessBuilder"
-        severity = "high"
+        description = "Runs a shell through Runtime.exec or ProcessBuilder"
+        severity = "medium"
         category = "execution"
         mitre = "T1059"
         applies_to = "jar, plaintext"
     strings:
-        $exec1 = "Runtime" ascii
-        $exec2 = "getRuntime" ascii
-        $exec3 = "exec" ascii
-        $exec4 = "ProcessBuilder" ascii
-        $exec5 = "ProcessImpl" ascii
-        $cmd1 = "/bin/sh" ascii
-        $cmd2 = "/bin/bash" ascii
-        $cmd3 = "cmd.exe" ascii
-        $cmd4 = "powershell" ascii nocase
-        $cmd5 = "cmd /c" ascii nocase
+        $rt   = "getRuntime" ascii
+        $exec = "exec" ascii
+        $pb   = "ProcessBuilder" ascii
+        $sh   = /\/bin\/(ba)?sh\b|cmd(\.exe)?\s+\/c\b|powershell(\.exe)?\s+-/ nocase
     condition:
-        (($exec1 and $exec2 and $exec3) or $exec4 or $exec5) and any of ($cmd1, $cmd2, $cmd3, $cmd4, $cmd5)
+        (($rt and $exec) or $pb) and $sh
 }
 
 rule Java_Reverse_Shell {
@@ -133,21 +124,19 @@ rule Java_Reverse_Shell {
 
 rule Java_Script_Engine {
     meta:
-        description = "JavaScript/script engine usage for code execution"
-        severity = "high"
+        description = "Uses a Java script engine (Nashorn / javax.script) — can run code built at runtime"
+        severity = "medium"
         category = "execution"
         mitre = "T1059.007"
         applies_to = "jar, plaintext"
     strings:
         $se1 = "ScriptEngineManager" ascii
-        $se2 = "ScriptEngine" ascii
-        $se3 = "Nashorn" ascii
-        $se4 = "javax/script" ascii
-        $se5 = "getEngineByName" ascii
-        $eval1 = "eval" ascii
-        $eval2 = "compile" ascii
+        $se2 = "getEngineByName" ascii
+        $se3 = "javax/script" ascii
+        $se4 = "Nashorn" ascii
+        $eval = "eval" ascii
     condition:
-        any of ($se1, $se2, $se3, $se4) and ($se5 or any of ($eval1, $eval2))
+        any of ($se1, $se2, $se3, $se4) and $eval
 }
 
 rule Java_Agent_Instrumentation {
@@ -174,21 +163,19 @@ rule Java_Agent_Instrumentation {
 
 rule Java_Native_Library_Loading {
     meta:
-        description = "Native library loading via JNI"
-        severity = "high"
+        description = "Loads native code through JNI — normal for drivers and bindings, also how Java droppers run native payloads"
+        severity = "low"
         category = "execution"
-        mitre = "T1055"
+        mitre = "T1129"
         applies_to = "jar, plaintext"
     strings:
         $load1 = "System.loadLibrary" ascii
         $load2 = "System.load" ascii
-        $load3 = "Runtime.load" ascii
-        $load4 = "Runtime.loadLibrary" ascii
-        $jni1 = "native" ascii
+        $load3 = "loadLibrary" ascii
         $jni2 = "JNI_OnLoad" ascii
         $jni3 = "Java_" ascii
     condition:
-        any of ($load1, $load2, $load3, $load4) or ($jni2 and $jni3)
+        any of ($load1, $load2, $load3) or ($jni2 and $jni3)
 }
 
 rule Java_Network_RAT {
@@ -270,97 +257,74 @@ rule Java_Obfuscation_ZKM {
 
 rule Java_Security_Manager_Bypass {
     meta:
-        description = "Security manager manipulation or bypass"
-        severity = "high"
-        category = "defense-evasion"
-        mitre = "T1562"
+        description = "Replaces the Java security manager (setSecurityManager) — used by exploits to escape the sandbox"
+        severity = "low"
+        category = "privilege-escalation"
+        mitre = "T1548"
         applies_to = "jar, plaintext"
     strings:
         $sm1 = "setSecurityManager" ascii
-        $sm2 = "SecurityManager" ascii
-        $sm3 = "checkPermission" ascii
-        $sm4 = "AccessController" ascii
-        $sm5 = "doPrivileged" ascii
-        $sm6 = "ProtectionDomain" ascii
-        $null = "null" ascii
     condition:
-        ($sm1 and $null) or ($sm2 and $sm5) or (3 of ($sm1, $sm2, $sm3, $sm4, $sm5, $sm6))
+        $sm1
 }
 
 rule Java_Credential_Theft {
     meta:
-        description = "Credential harvesting via keystore, LDAP bind, or password interception"
+        description = "Reads the files Java stealers target — browser password and cookie stores, Discord tokens, crypto wallets, Minecraft sessions"
         severity = "high"
-        category = "credential-theft"
-        mitre = "T1552"
+        category = "credential-access"
+        mitre = "T1555.003"
         applies_to = "jar, plaintext"
     strings:
-        $ks1 = "KeyStore" ascii
-        $ks2 = "keystore" ascii nocase
-        $ks3 = "PasswordCallback" ascii
-        $ks4 = "getPassword" ascii
-        $ldap1 = "LdapContext" ascii
-        $ldap2 = "SECURITY_CREDENTIALS" ascii
-        $ldap3 = "SECURITY_PRINCIPAL" ascii
-        $cred1 = "password" ascii nocase
-        $cred2 = "credential" ascii nocase
-        $cred3 = "passwd" ascii nocase
+        $b1 = "Login Data" ascii
+        $b2 = "logins.json" ascii
+        $b3 = "key4.db" ascii
+        $b4 = "cookies.sqlite" ascii
+        $b5 = "os_crypt" ascii
+        $b6 = "encrypted_key" ascii
+        $d1 = /discord[^\r\n]{0,40}Local Storage[\/\\]+leveldb/ nocase
+        $d2 = /[\w-]{24}\.[\w-]{6}\.[\w-]{27}/
+        $w1 = /wallet\.dat|Exodus[\/\\]exodus\.wallet|Electrum[\/\\]wallets/ nocase
+        $m1 = /launcher_accounts\.json|\.minecraft[\/\\]session/ nocase
     condition:
-        (any of ($ks1, $ks2) and any of ($ks3, $ks4)) or
-        ($ldap1 and any of ($ldap2, $ldap3)) or
-        (2 of ($cred1, $cred2, $cred3) and any of ($ks1, $ks2, $ks3, $ks4, $ldap1))
+        2 of ($b*) or $d1 or ($d2 and any of ($b*)) or $w1 or ($m1 and any of ($b*, $d1))
 }
 
 rule Java_File_Encryption_Ransomware {
     meta:
-        description = "File encryption patterns consistent with ransomware"
+        description = "Encrypts files while walking directories and carries ransom-note wording or a locked-file extension"
         severity = "critical"
         category = "impact"
         mitre = "T1486"
         applies_to = "jar, plaintext"
     strings:
-        $crypto1 = "javax/crypto/Cipher" ascii
-        $crypto2 = "AES" ascii
-        $crypto3 = "RSA" ascii
-        $crypto4 = "SecretKeySpec" ascii
-        $file1 = "FileInputStream" ascii
-        $file2 = "FileOutputStream" ascii
-        $file3 = "listFiles" ascii
-        $file4 = "isDirectory" ascii
-        $ransom1 = "ransom" ascii nocase
-        $ransom2 = "decrypt" ascii nocase
-        $ransom3 = "encrypted" ascii nocase
-        $ransom4 = "bitcoin" ascii nocase
-        $ransom5 = ".locked" ascii
-        $ransom6 = ".encrypted" ascii
-        $ransom7 = "README" ascii
+        $cipher = "javax/crypto/Cipher" ascii
+        $walk1  = "listFiles" ascii
+        $walk2  = "walkFileTree" ascii
+        $walk3  = "java/nio/file/Files" ascii
+        $note1  = /your (files|documents|data) (have been|are|were) encrypted/ nocase
+        $note2  = /bitcoin|monero|BTC wallet/ nocase
+        $note3  = /"\.(locked|crypt|encrypted|enc|crypted)"/
+        $note4  = /ransom/ nocase
     condition:
-        (2 of ($crypto1, $crypto2, $crypto3, $crypto4)) and
-        (2 of ($file1, $file2, $file3, $file4)) and
-        any of ($ransom1, $ransom2, $ransom3, $ransom4, $ransom5, $ransom6, $ransom7)
+        $cipher and any of ($walk*) and (($note1) or ($note3 and any of ($note2, $note4)) or ($note2 and $note4))
 }
 
 rule Java_Data_Exfiltration {
     meta:
-        description = "Data collection and exfiltration patterns"
-        severity = "high"
+        description = "Collects host details and POSTs them over HTTP — common in updaters and telemetry, also in stealers"
+        severity = "low"
         category = "exfiltration"
         mitre = "T1041"
         applies_to = "jar, plaintext"
     strings:
-        $collect1 = "getProperty" ascii
-        $collect2 = "user.home" ascii
-        $collect3 = "user.name" ascii
-        $collect4 = "os.name" ascii
-        $collect5 = "getHostName" ascii
-        $collect6 = "getHostAddress" ascii
-        $collect7 = "InetAddress" ascii
+        $collect1 = "user.home" ascii
+        $collect2 = "user.name" ascii
+        $collect3 = "os.name" ascii
+        $collect4 = "getHostName" ascii
         $exfil1 = "HttpURLConnection" ascii
-        $exfil2 = "openConnection" ascii
+        $exfil2 = "setDoOutput" ascii
         $exfil3 = "POST" ascii
-        $exfil4 = "setDoOutput" ascii
-        $exfil5 = "getOutputStream" ascii
     condition:
-        3 of ($collect1, $collect2, $collect3, $collect4, $collect5, $collect6, $collect7) and
-        2 of ($exfil1, $exfil2, $exfil3, $exfil4, $exfil5)
+        3 of ($collect*) and all of ($exfil*)
 }

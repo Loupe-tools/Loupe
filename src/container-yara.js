@@ -22,12 +22,17 @@ const ContainerYara = {
     return (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS.MAX_CONTAINER_TEXT) || 16 * 1024 * 1024;
   },
 
-  // Text parts of a JSZip archive, in name order. Parts over MAX_PART, or
-  // past the total budget, are skipped.
-  async textParts(zip) {
+  // Java archives: manifests, properties, descriptors and bundled scripts.
+  JAR_TEXT_PART: /\.(mf|properties|xml|json|txt|sh|bat|cmd|ps1|js|py|groovy|policy|conf|yml|yaml)$/i,
+
+  // Text parts of a JSZip archive (names matching `pattern`, default
+  // TEXT_PART), in name order. Parts over MAX_PART, or past the total
+  // budget, are skipped.
+  async textParts(zip, pattern) {
     if (!zip || !zip.files) return [];
+    const re = pattern || ContainerYara.TEXT_PART;
     const names = Object.keys(zip.files)
-      .filter(n => !zip.files[n].dir && ContainerYara.TEXT_PART.test(n))
+      .filter(n => !zip.files[n].dir && re.test(n))
       .sort();
     const out = [];
     let total = 0;
