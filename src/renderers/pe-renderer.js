@@ -783,34 +783,12 @@ class PeRenderer {
   // (Callers that need fall-through must compare against `< 0`; `??`
   // won't work because -1 is not nullish.)
   _findAscii(bytes, needle) {
-    const n = needle.length;
-    if (n === 0 || n > bytes.length) return -1;
-    const first = needle.charCodeAt(0);
-    const last = bytes.length - n;
-    outer: for (let i = 0; i <= last; i++) {
-      if (bytes[i] !== first) continue;
-      for (let j = 1; j < n; j++) {
-        if (bytes[i + j] !== needle.charCodeAt(j)) continue outer;
-      }
-      return i;
-    }
-    return -1;
+    return LoupeBytes.indexOf(bytes, needle);
   }
 
   // Locate a byte sequence in the buffer. Returns index or -1.
   _findBytes(bytes, needle) {
-    const n = needle.length;
-    if (n === 0 || n > bytes.length) return -1;
-    const first = needle[0];
-    const last = bytes.length - n;
-    outer: for (let i = 0; i <= last; i++) {
-      if (bytes[i] !== first) continue;
-      for (let j = 1; j < n; j++) {
-        if (bytes[i + j] !== needle[j]) continue outer;
-      }
-      return i;
-    }
-    return -1;
+    return LoupeBytes.indexOf(bytes, needle);
   }
 
   // Locate any of the given byte sequences. Returns earliest hit or -1.
