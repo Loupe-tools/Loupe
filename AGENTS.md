@@ -14,14 +14,14 @@ model, CSP, limits), `FEATURES.md` (formats), `tests/README.md` (test API,
 Playwright).
 
 **Agents must…**
-- Search with the **fff** MCP server in `.pi/mcp.json`
+- Search with the **fff** MCP server (local `.pi/mcp.json`, not committed)
   (`mcp__fff__find_files`, `mcp__fff__grep`, `mcp__fff__multi_grep`). If it
   is not connected, use `rg`.
 - Treat this file as the only agent guide. Ignore `.clinerules`,
   `CODEMAP.md`, `.opencode/` if they appear.
 - **Never** stage build artefacts: `docs/index.html`, `docs/index.test.html`,
   `dist/`, `loupe.html*`, `playwright-report/`, `test-results/`,
-  `.opencode/`, `.agents/`, `.clinerules`.
+  `.opencode/`, `.agents/`, `.clinerules`, `.pi/`.
 - Rotate the `VENDORED.md` hash in the same commit as any vendor change.
 - Not `git push` or open a PR unless asked to in the current session.
 
