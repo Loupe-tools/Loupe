@@ -599,8 +599,12 @@ class YaraEngine {
       const stringMatches = {};
       for (const strDef of rule.strings) {
         const hit = pre && pre.get(strDef);
-        stringMatches[strDef.id] = hit
-          || YaraEngine._findString(textOf(), bytes, strDef, errorSink, rule.name, scanState);
+        if (hit) { stringMatches[strDef.id] = hit; continue; }
+        if (pre && pre.absentRegex.has(strDef) && YaraEngine._regexReady(strDef)) {
+          stringMatches[strDef.id] = [];
+          continue;
+        }
+        stringMatches[strDef.id] = YaraEngine._findString(textOf(), bytes, strDef, errorSink, rule.name, scanState);
       }
 
       // Evaluate condition
@@ -653,6 +657,20 @@ class YaraEngine {
   static PREFILTER_ATOM_MAX = 12;
   static PREFILTER_MATCH_MAX = 1000;   // = `_findString`'s per-string MAX
 
+  // True when the regex compiles (compiling and caching it like
+  // `_findString` does). A regex that doesn't compile is left to
+  // `_findString`, which records the error.
+  static _regexReady(strDef) {
+    if (strDef._compiledRx !== undefined) return strDef._compiledRx !== null;
+    try {
+      /* safeRegex: builtin */
+      strDef._compiledRx = new RegExp(strDef.pattern, 'g' + (strDef.nocase ? 'i' : ''));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   // Latin-1 `toLowerCase`: A-Z and À-Þ (except ×) shift by 0x20.
   static _FOLD = (() => {
     const t = new Uint8Array(256);
@@ -671,6 +689,78 @@ class YaraEngine {
   }
 
   // Build (or reuse) the automaton for this exact list of rules.
+  // Required literal of a JS regex source: the longest run of ASCII
+  // literal characters every match must contain, or null. Conservative:
+  // top-level alternation gives null; groups, classes, escapes other than
+  // plain literals (\d \w \b \1 \u …), anchors, `.`, and any quantified
+  // atom break a run instead of joining it. ASCII only, so the prefilter's
+  // case folding equals the regex `i` flag's. Runs shorter than 3 are
+  // useless as a filter.
+  static _regexAtom(src) {
+    const runs = []; let cur = '';
+    const brk = () => { if (cur) runs.push(cur); cur = ''; };
+    const n = src.length; let i = 0;
+    const QUANT = c => c === '?' || c === '*' || c === '+';
+    const quantAt = (j) => {
+      if (j >= n) return 0;
+      const c = src[j];
+      if (QUANT(c)) return 1 + (src[j + 1] === '?' ? 1 : 0);
+      if (c === '{') { const m = /^\{\d+(,\d*)?\}\??/.exec(src.slice(j)); return m ? m[0].length : 0; }
+      return 0;
+    };
+    while (i < n) {
+      const c = src[i];
+      if (c === '|') return null;                       // top-level alternation
+      if (c === '(') {                                   // skip group
+        let d = 0, j = i;
+        for (; j < n; j++) {
+          const x = src[j];
+          if (x === '\\') { j++; continue; }
+          if (x === '[') { j++; if (src[j] === '^') j++; if (src[j] === ']') j++; while (j < n && src[j] !== ']') { if (src[j] === '\\') j++; j++; } continue; }
+          if (x === '(') d++; else if (x === ')') { d--; if (d === 0) break; }
+        }
+        if (j >= n) return null;
+        i = j + 1; i += quantAt(i); brk(); continue;
+      }
+      if (c === '[') {
+        let j = i + 1; if (src[j] === '^') j++; if (src[j] === ']') j++;
+        while (j < n && src[j] !== ']') { if (src[j] === '\\') j++; j++; }
+        if (j >= n) return null;
+        i = j + 1; i += quantAt(i); brk(); continue;
+      }
+      let lit = null, len = 1;
+      if (c === '\\') {
+        const e = src[i + 1]; len = 2;
+        if (e === undefined) return null;
+        // Multi-char escapes consume their whole body so it is never read
+        // as literal text: \uXXXX, \cX, \k<name>, \p{…}, and the digits of
+        // an octal / backreference escape.
+        const rest = src.slice(i + 2);
+        let m;
+        if (e === 'u' && (m = /^[0-9a-fA-F]{4}/.exec(rest))) len = 6;
+        else if (e === 'c' && /^[A-Za-z]/.test(rest)) len = 3;
+        else if (e === 'k' && (m = /^<[^>]*>/.exec(rest))) len = 2 + m[0].length;
+        else if ((e === 'p' || e === 'P') && (m = /^\{[^}]*\}/.exec(rest))) len = 2 + m[0].length;
+        else if (e >= '0' && e <= '9') len = 2 + /^[0-9]*/.exec(rest)[0].length;
+        if (len > 2 || (e >= '0' && e <= '9')) lit = null;
+        else if (e === 'x' && /^[0-9a-fA-F]{2}$/.test(src.substr(i + 2, 2))) { lit = String.fromCharCode(parseInt(src.substr(i + 2, 2), 16)); len = 4; }
+        else if (e === 'n') lit = '\n'; else if (e === 't') lit = '\t'; else if (e === 'r') lit = '\r';
+        else if (/[\\\/.^$|?*+()[\]{}\-"'#@!%&,:;<=>~`]/.test(e)) lit = e;
+        else lit = null;                                // \d \w \s \b \B \1 \u \c … : not literal
+      } else if (c === '.' || c === '^' || c === '$' || QUANT(c) || c === '{' || c === '}' || c === ')' || c === ']') {
+        lit = null;
+      } else lit = c;
+      const q = quantAt(i + len);
+      if (lit !== null && !q && lit.charCodeAt(0) < 0x80) cur += lit;
+      else brk();
+      i += len + q;
+    }
+    brk();
+    let best = '';
+    for (const r of runs) if (r.length > best.length) best = r;
+    return best.length >= 3 ? best : null;
+  }
+
   // Cached per parsed rule set (keyed on its first rule) and per list, so
   // scans that alternate format tags each keep their own automaton.
   static _literalPrefilter(rules) {
@@ -680,12 +770,14 @@ class YaraEngine {
     if (bucket) {
       const hit = bucket.get(sig);
       if (hit && hit.rules.every((r, i) => r === rules[i])
-          && hit.strDefs.every(o => o.shape === YaraEngine._strShape(o.strDef))) return hit;
+          && hit.strDefs.every(o => o.shape === YaraEngine._strShape(o.strDef))
+          && hit.gates.every(g => g.shape === YaraEngine._strShape(g.strDef))) return hit;
     }
     const FOLD = YaraEngine._FOLD;
     const ATOM_MAX = YaraEngine.PREFILTER_ATOM_MAX;
     const items = [];        // one per searched variant
     const strDefs = [];      // strDefs fully handled by the prefilter
+    const gates = [];        // regex presence gates
     const fits = s => { for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) > 0xFF) return false; return true; };
     for (const rule of rules) {
       for (const strDef of rule.strings) {
@@ -717,6 +809,16 @@ class YaraEngine {
             items.push(item);
           }
           strDefs.push(owner);
+        } else if (strDef.type === 'regex') {
+          // Presence gate only: if the atom never occurs, the regex can't
+          // match. The regex itself still runs through `_findString`.
+          const atomStr = YaraEngine._regexAtom(strDef.pattern);
+          if (!atomStr) continue;
+          const atom = new Uint8Array(Math.min(ATOM_MAX, atomStr.length));
+          for (let i = 0; i < atom.length; i++) atom[i] = FOLD[atomStr.charCodeAt(i)];
+          const item = { owner: null, strDef, shape: YaraEngine._strShape(strDef), kind: 'gate', atom, atomOff: 0, idx: items.length };
+          gates.push(item);
+          items.push(item);
         } else if (strDef.type === 'hex') {
           if (strDef._hexFor !== strDef.pattern) {
             strDef._hexBytes = YaraEngine._parseHexPattern(strDef.pattern);
@@ -811,7 +913,7 @@ class YaraEngine {
       }
     }
 
-    const pf = { rules: rules.slice(), items, strDefs, K, rawCls, delta, ownOut, dict };
+    const pf = { rules: rules.slice(), items, strDefs, gates, K, rawCls, delta, ownOut, dict };
     if (key) {
       if (!bucket) YaraEngine._prefilterCache.set(key, bucket = new Map());
       bucket.set(sig, pf);
@@ -823,6 +925,7 @@ class YaraEngine {
   // prefilter owns, in `_findString`'s exact shape and order.
   static _runPrefilter(bytes, pf) {
     const out = new Map();
+    out.absentRegex = new Set();
     if (!pf.items.length) return out;
     const { items, K, rawCls, delta, ownOut, dict } = pf;
     const FOLD = YaraEngine._FOLD;
@@ -863,14 +966,16 @@ class YaraEngine {
       return true;
     };
 
+    const gateSeen = new Uint8Array(items.length);
     const report = (end, st) => {
       for (let s = st; s >= 0; s = dict[s]) {
         const own = ownOut[s];
         for (let k = 0; k < own.length; k++) {
           const idx = own[k];
+          const it = items[idx];
+          if (it.kind === 'gate') { gateSeen[idx] = 1; continue; }
           const list = lists[idx];
           if (list.length >= MAX) continue;
-          const it = items[idx];
           const start = end - it.atom.length + 1 - it.atomOff;
           if (verify(it, start)) list.push({ offset: start, length: it.len });
         }
@@ -894,6 +999,8 @@ class YaraEngine {
       }
       out.set(owner.strDef, matches);
     }
+    out.absentRegex = new Set();
+    for (const g of pf.gates) if (!gateSeen[g.idx]) out.absentRegex.add(g.strDef);
     return out;
   }
 
