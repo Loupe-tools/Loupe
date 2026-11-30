@@ -12811,6 +12811,7 @@ body.grid-timeline-dragging * {
   font-size: 11px;
 }
 .timeline-view .tl-source-toggle,
+.timeline-view .tl-source-split,
 .timeline-view .tl-source-trash {
   background: none;
   border: 0;
@@ -12821,6 +12822,7 @@ body.grid-timeline-dragging * {
   line-height: 1;
 }
 .timeline-view .tl-source-toggle:hover,
+.timeline-view .tl-source-split:hover,
 .timeline-view .tl-source-trash:hover {
   color: var(--accent);
 }

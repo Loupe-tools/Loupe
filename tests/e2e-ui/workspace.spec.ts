@@ -3,7 +3,8 @@
 //
 // Files are dropped with a synthesised DragEvent (same shape as a real
 // OS drop, see drag-drop.spec.ts) so the ingress goes through
-// `_handleFiles` → `_loadFile` → `_workspaceBeforeLoad`.
+// `_handleFiles` → `_loadFile` → `_workspaceBeforeLoad`. Timelines and
+// merging live in workspace-timeline.spec.ts.
 // ════════════════════════════════════════════════════════════════════════════
 
 import { test, expect, Page } from '@playwright/test';
@@ -17,7 +18,6 @@ const JS = 'examples/windows-scripts/example.js';
 const CMD = 'examples/windows-scripts/example.cmd';
 const PS1 = 'examples/windows-scripts/ps-obfuscation.ps1';
 const CSV = 'examples/forensics/json-example.csv';
-const LOG = 'examples/forensics/apache-access-example.log';
 
 type Entry = { name: string; kind: string; live: boolean };
 type State = { entries: Entry[]; active: string | null; closed: boolean; timeline: boolean; shown: string | null };
@@ -258,31 +258,5 @@ test.describe('workspace', () => {
     s = await state(page);
     expect(s.timeline).toBe(false);
     expect(s.shown).toBe('bundle.zip');
-  });
-
-  test('a timeline round-trips through the menu, and a log dropped on it merges', async ({ page }) => {
-    await drop(page, CSV);
-    let s = await state(page);
-    expect(s.timeline).toBe(true);
-    expect(s.entries[0].kind).toBe('timeline');
-
-    await drop(page, LOG);
-    s = await state(page);
-    expect(s.entries).toHaveLength(1);
-    expect(await page.evaluate(() => (window as any).app._timelineCurrent._sources.length)).toBe(2);
-
-    await drop(page, EML);
-    s = await state(page);
-    expect(s.timeline).toBe(false);
-    expect(s.entries.map(e => e.kind)).toEqual(['timeline', 'file']);
-
-    await pick(page, 'json-example.csv');
-    s = await state(page);
-    expect(s.timeline).toBe(true);
-    expect(s.active).toBe('json-example.csv');
-    await page.waitForFunction(() => {
-      const v = (window as any).app._timelineCurrent;
-      return v && v._sources && v._sources.length === 2;
-    });
   });
 });

@@ -4523,6 +4523,51 @@ body:not(.dark) #hosted-bar {
   /* invisible but captures events  */
 }
 
+/* Over a Timeline the overlay shows two drop targets: merge into the
+   Timeline, or open as a new workspace entry. */
+#drag-overlay .drop-target {
+  display: none;
+}
+
+#drag-overlay.drop-split {
+  gap: 16px;
+  padding: 24px;
+  background: rgb(0 0 0 / .35);
+}
+
+#drag-overlay.drop-split .drop-target {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 2px dashed var(--hairline-strong);
+  border-radius: 12px;
+  background: var(--panel-bg);
+  color: var(--text-muted);
+  opacity: .92;
+  transition: border-color .12s, color .12s;
+}
+
+#drag-overlay.drop-split .drop-target.is-hot {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+#drag-overlay .drop-target > * {
+  pointer-events: none;
+}
+
+#drag-overlay .drop-target-title {
+  font-size: 20px;
+  font-weight: 600;
+}
+
+#drag-overlay .drop-target-sub {
+  font-size: 13px;
+}
+
 /* ── Spinner / Loading ── */
 .spinner {
   display: inline-block;

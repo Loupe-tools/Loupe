@@ -90,6 +90,8 @@ extendApp({
     LoupeWorkspace.clear(this.workspace);
     this._workspaceViewClosed = false;
     this._timelineReplay = null;
+    this._timelineMounting = null;
+    this._timelineMergeChain = null;
     this._renderWorkspaceBar();
     this._closeWorkspaceMenu();
     // The Timeline zero-row escape's finally clause runs after the
@@ -141,13 +143,15 @@ extendApp({
       { type: o.type || 'application/octet-stream' });
     if (!o.skipNavReset) this._resetNavStack();
     // `skipCrossLoadReset` — opt-in escape hatch for tests that WANT
-    // to exercise the multi-source Timeline merge path. The reset
+    // to exercise the multi-source Timeline merge path (merge intent). The reset
     // unconditionally destroys `_timelineCurrent` (see
     // `_testApiResetCrossLoadState` doc-comment), which would defeat
     // the whole point of a drop-to-add merge assertion. Default stays
     // false so every existing test keeps its fresh-per-load semantics.
     if (!o.skipCrossLoadReset) this._testApiResetCrossLoadState();
-    await this._loadFile(file);
+    // Onto a shown Timeline this is the "Add to this Timeline" drop.
+    if (o.skipCrossLoadReset && this._timelineCurrent) await this._timelineMergeFiles([file]);
+    else await this._loadFile(file);
     await this._testApiWaitForIdle({ timeoutMs: o.timeoutMs || 15000 });
     return this._testApiDumpFindings();
   },
