@@ -3,10 +3,11 @@
 // bytes.js — fast search in Uint8Arrays.
 //
 // `LoupeBytes.indexOf(hay, needle, from, to)` finds `needle` (Uint8Array,
-// byte array, or a string of chars <= U+00FF) in `hay[from, to)`. It jumps
-// between occurrences of the needle's first byte with the native
-// `TypedArray.indexOf`, then compares the rest, which is many times faster
-// than a per-byte JS loop on a large binary. Returns -1 when absent.
+// byte array, or a string of chars <= U+00FF) in `hay[from, to)`, -1 when
+// absent. Needles of 8+ bytes use Boyer-Moore-Horspool (probe every ~n
+// bytes); shorter ones jump between first-byte hits with the native
+// `TypedArray.indexOf`. Both are many times faster than a per-byte JS loop
+// on a large binary.
 //
 // Pure, no dependencies; loads before every renderer.
 // ════════════════════════════════════════════════════════════════════════════
@@ -28,8 +29,28 @@ const LoupeBytes = {
     const end = Math.min(to == null ? hay.length : to, hay.length);
     let i = Math.max(0, from | 0);
     if (n === 0 || end - i < n) return -1;
-    const first = nd[0];
     const last = end - n;
+    if (n >= 8) {
+      // Boyer-Moore-Horspool: test the needle's last byte and skip by the
+      // shift table, so a long marker is probed every ~n bytes instead of
+      // at every occurrence of its first byte. Below 8 bytes the native
+      // first-byte jump is faster in Chromium (its cost doesn't depend on
+      // the needle length).
+      const m1 = n - 1;
+      const tail = nd[m1];
+      const skip = LoupeBytes._skipTable(nd);
+      while (i <= last) {
+        const c = hay[i + m1];
+        if (c === tail) {
+          let j = 0;
+          while (j < m1 && hay[i + j] === nd[j]) j++;
+          if (j === m1) return i;
+        }
+        i += skip[c];
+      }
+      return -1;
+    }
+    const first = nd[0];
     while (i <= last) {
       i = hay.indexOf(first, i);
       if (i < 0 || i > last) return -1;
@@ -39,6 +60,21 @@ const LoupeBytes = {
       i++;
     }
     return -1;
+  },
+
+  _skipTable(nd) {
+    const m1 = nd.length - 1;
+    const skip = new Int32Array(256).fill(nd.length);
+    for (let k = 0; k < m1; k++) skip[nd[k]] = m1 - k;
+    return skip;
+  },
+
+  // First index of each needle (-1 when absent); `indexOfEach(hay, ns)[k]`
+  // equals `indexOf(hay, ns[k])`.
+  indexOfEach(hay, needles) {
+    const out = new Int32Array(needles.length);
+    for (let k = 0; k < needles.length; k++) out[k] = LoupeBytes.indexOf(hay, needles[k]);
+    return out;
   },
 
   // Latin-1 string of `bytes` (one char per byte, no decoding). Built from
