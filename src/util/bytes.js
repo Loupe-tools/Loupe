@@ -41,6 +41,19 @@ const LoupeBytes = {
     return -1;
   },
 
+  // Latin-1 string of `bytes` (one char per byte, no decoding). Built from
+  // 4 KB `fromCharCode.apply` pieces: measured fastest in both Chromium
+  // and Node (32 KB pieces are 2-8x slower on large buffers).
+  toLatin1(bytes) {
+    const CHUNK = 4096;
+    if (bytes.length <= CHUNK) return String.fromCharCode.apply(null, bytes);
+    const parts = [];
+    for (let i = 0; i < bytes.length; i += CHUNK) {
+      parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK)));
+    }
+    return parts.join('');
+  },
+
   includes(hay, needle, from, to) {
     return LoupeBytes.indexOf(hay, needle, from, to) >= 0;
   },

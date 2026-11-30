@@ -1598,9 +1598,9 @@ function extractAsciiAndUtf16leStrings(bytes, opts) {
   // ConsString-chain pathological case on multi-MB embedded text blobs;
   // accumulating code points into an Array<number> and flushing via
   // `String.fromCharCode.apply(null, codes)` in 32 K-code chunks avoids it.
-  // 32 768 is well under V8's ~65 536 spread-arg limit and Safari's 65 535.
-  // For the common short-run case (<32 KB) this is a single apply() call.
-  const FLUSH_CHUNK = 32768;
+  // 4 096 codes per apply() is the measured sweet spot in Chromium and Node
+  // (much larger argument lists get slower, not faster).
+  const FLUSH_CHUNK = 4096;
   function flush(codes) {
     if (codes.length <= FLUSH_CHUNK) {
       return String.fromCharCode.apply(null, codes);

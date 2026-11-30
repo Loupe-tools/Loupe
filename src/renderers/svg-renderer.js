@@ -1071,12 +1071,7 @@ class SvgRenderer {
     try {
       return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     } catch (_) { }
-    const chunks = [];
-    const CHUNK = 32 * 1024;
-    for (let i = 0; i < bytes.length; i += CHUNK) {
-      chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK)));
-    }
-    return chunks.join('');
+    return LoupeBytes.toLatin1(bytes);
   }
 
   /** Escape HTML entities */
