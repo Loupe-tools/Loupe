@@ -554,48 +554,53 @@ class YaraEngine {
    */
   static scan(buffer, rules, opts) {
     const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
-    // Decode as latin-1 for string matching
-    const textChunks = [];
-    const CHUNK = 32 * 1024;
-    for (let i = 0; i < bytes.length; i += CHUNK) {
-      textChunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK)));
-    }
-    const text = textChunks.join('');
-
     const errorSink = (opts && Array.isArray(opts.errors)) ? opts.errors : null;
     const ctx = (opts && opts.context) ? opts.context : null;
     const formatTag = (ctx && typeof ctx.formatTag === 'string') ? ctx.formatTag : null;
 
-    // Per-scan state: one shared lowercase view of `text` is built lazily
-    // on first `nocase` text-string lookup and reused thereafter. With
-    // ~1300 `nocase` modifiers active across the bundled corpus (post the
-    // May 2026 parser-modifier-capture fix), recomputing `text.toLowerCase()`
-    // per `_findString` call costs ~400 ms on a 161 KB blob; sharing the
-    // result reduces that to <1 ms.
-    const scanState = { text, lowerText: null };
-
-    const results = [];
+    const applicable = [];
     for (const rule of rules) {
-      // Cooperative-cancel: abort the YARA scan early when a newer file
-      // load supersedes this one. Per-rule granularity is the right
-      // cadence — string-search time per rule is bounded by an internal
-      // iter cap, so checking once per rule keeps latency under a few ms.
-      throwIfAborted();
       // ── meta: applies_to short-circuit ──────────────────────────────
       // Rules tagged with an `applies_to` meta value are skipped entirely
       // (string-matching included) when the current `formatTag` isn't one
-      // of the listed formats. Skipped rules don't contribute to results
-      // and don't pay the latin-1 string-search cost.
-      if (rule.meta && rule.meta.applies_to) {
-        if (!YaraEngine._matchesAppliesTo(rule.meta.applies_to, formatTag)) continue;
+      // of the listed formats.
+      if (rule.meta && rule.meta.applies_to
+          && !YaraEngine._matchesAppliesTo(rule.meta.applies_to, formatTag)) continue;
+      applicable.push(rule);
+    }
+
+    // Every literal string (text, any modifiers; hex with a fixed byte)
+    // is found in one Aho-Corasick pass; see `_literalPrefilter`.
+    // `opts._noPrefilter` keeps the per-string path (equivalence tests).
+    const pre = (opts && opts._noPrefilter)
+      ? null : YaraEngine._runPrefilter(bytes, YaraEngine._literalPrefilter(applicable));
+
+    // The latin-1 view of `bytes` (and its lowercase twin) is only needed
+    // by regex strings and the few literals the prefilter can't take, so
+    // it is built on first use.
+    const scanState = { _text: null, lowerText: null };
+    const textOf = () => {
+      if (scanState._text === null) {
+        const chunks = [];
+        const CHUNK = 32 * 1024;
+        for (let i = 0; i < bytes.length; i += CHUNK) {
+          chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK)));
+        }
+        scanState._text = chunks.join('');
       }
+      return scanState._text;
+    };
 
+    const results = [];
+    for (const rule of applicable) {
+      // Cooperative-cancel: abort the YARA scan early when a newer file
+      // load supersedes this one.
+      throwIfAborted();
       const stringMatches = {};
-      // Evaluate each string definition
       for (const strDef of rule.strings) {
-        const matchList = YaraEngine._findString(text, bytes, strDef, errorSink, rule.name, scanState);
-        stringMatches[strDef.id] = matchList;
-
+        const hit = pre && pre.get(strDef);
+        stringMatches[strDef.id] = hit
+          || YaraEngine._findString(textOf(), bytes, strDef, errorSink, rule.name, scanState);
       }
 
       // Evaluate condition
@@ -621,6 +626,275 @@ class YaraEngine {
       }
     }
     return results;
+  }
+
+  // ── Literal prefilter (Aho-Corasick) ──────────────────────────────────────
+  // Searching each string separately costs one full pass over the buffer
+  // per string, and `wide` / hex strings ran a per-byte JS loop. With ~2,000
+  // strings in the bundled packs that was ~22 s on a 5 MB PE.
+  //
+  // Instead every eligible string contributes an "atom" — up to ATOM_MAX
+  // bytes it must contain, case-folded — to one Aho-Corasick DFA, the
+  // buffer is walked once, and each atom hit is verified against the full
+  // string with exactly the semantics of `_findString` (case folding,
+  // `fullword`, wildcards, ascii-then-wide order, the per-string cap).
+  // Results are identical; `_findString` stays the reference and handles
+  // regexes plus the rare literal with no usable atom (empty, a char above
+  // U+00FF, an all-wildcard hex string).
+  //
+  //   text, ascii   atom = first ATOM_MAX chars of the pattern (lowercased
+  //                 when nocase, like `_findString`)
+  //   text, wide    atom = first ATOM_MAX bytes of the UTF-16LE pattern
+  //   hex           atom = up to ATOM_MAX bytes of its longest fixed run
+  //
+  // The DFA runs over case-folded bytes (latin-1 `toLowerCase`), which only
+  // merges byte values, so it reports a superset of the true matches.
+
+  static PREFILTER_ATOM_MAX = 12;
+  static PREFILTER_MATCH_MAX = 1000;   // = `_findString`'s per-string MAX
+
+  // Latin-1 `toLowerCase`: A-Z and À-Þ (except ×) shift by 0x20.
+  static _FOLD = (() => {
+    const t = new Uint8Array(256);
+    for (let b = 0; b < 256; b++) {
+      t[b] = (b >= 0x41 && b <= 0x5A) || (b >= 0xC0 && b <= 0xDE && b !== 0xD7) ? b + 0x20 : b;
+    }
+    return t;
+  })();
+
+  static _prefilterCache = new WeakMap();
+
+  // What a cached automaton depends on for one string; a parsed strDef
+  // edited in place (tests do this) invalidates the cache.
+  static _strShape(sd) {
+    return sd.type + '|' + sd.pattern + '|' + !!sd.nocase + !!sd.wide + sd.ascii + !!sd.fullword;
+  }
+
+  // Build (or reuse) the automaton for this exact list of rules.
+  // Cached per parsed rule set (keyed on its first rule) and per list, so
+  // scans that alternate format tags each keep their own automaton.
+  static _literalPrefilter(rules) {
+    const key = rules.length ? rules[0] : null;
+    const sig = rules.length + ':' + (rules.length ? rules[rules.length - 1].name : '');
+    let bucket = key ? YaraEngine._prefilterCache.get(key) : null;
+    if (bucket) {
+      const hit = bucket.get(sig);
+      if (hit && hit.rules.every((r, i) => r === rules[i])
+          && hit.strDefs.every(o => o.shape === YaraEngine._strShape(o.strDef))) return hit;
+    }
+    const FOLD = YaraEngine._FOLD;
+    const ATOM_MAX = YaraEngine.PREFILTER_ATOM_MAX;
+    const items = [];        // one per searched variant
+    const strDefs = [];      // strDefs fully handled by the prefilter
+    const fits = s => { for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) > 0xFF) return false; return true; };
+    for (const rule of rules) {
+      for (const strDef of rule.strings) {
+        if (strDef.type === 'text') {
+          const pattern = strDef.pattern;
+          if (!pattern || !fits(pattern)) continue;
+          const wantAscii = strDef.ascii === true || (strDef.ascii === undefined && !strDef.wide);
+          const variants = [];
+          if (wantAscii) {
+            const p = strDef.nocase ? pattern.toLowerCase() : pattern;
+            if (p.length !== pattern.length || !fits(p)) continue;
+            const bytes = new Uint8Array(p.length);
+            for (let i = 0; i < p.length; i++) bytes[i] = p.charCodeAt(i);
+            variants.push({ kind: 'ascii', bytes, len: pattern.length });
+          }
+          if (strDef.wide) {
+            const bytes = new Uint8Array(pattern.length * 2);
+            for (let i = 0; i < pattern.length; i++) bytes[i * 2] = pattern.charCodeAt(i);
+            variants.push({ kind: 'wide', bytes, len: bytes.length });
+          }
+          const owner = { strDef, shape: YaraEngine._strShape(strDef), variants: [] };
+          for (const v of variants) {
+            const atom = new Uint8Array(Math.min(ATOM_MAX, v.bytes.length));
+            for (let i = 0; i < atom.length; i++) atom[i] = FOLD[v.bytes[i]];
+            const item = { owner, kind: v.kind, bytes: v.bytes, len: v.len, atom, atomOff: 0,
+              nocase: !!strDef.nocase, fullword: !!strDef.fullword };
+            item.idx = items.length;
+            owner.variants.push(item);
+            items.push(item);
+          }
+          strDefs.push(owner);
+        } else if (strDef.type === 'hex') {
+          if (strDef._hexFor !== strDef.pattern) {
+            strDef._hexBytes = YaraEngine._parseHexPattern(strDef.pattern);
+            strDef._hexFor = strDef.pattern;
+          }
+          const hex = strDef._hexBytes;
+          if (!hex) continue;
+          // Longest run of fixed bytes; the first one wins ties.
+          let best = -1, bestLen = 0;
+          for (let i = 0; i < hex.length;) {
+            if (hex[i] === -1) { i++; continue; }
+            let j = i;
+            while (j < hex.length && hex[j] !== -1) j++;
+            if (j - i > bestLen) { best = i; bestLen = j - i; }
+            i = j;
+          }
+          if (best < 0) continue;
+          const atom = new Uint8Array(Math.min(ATOM_MAX, bestLen));
+          for (let i = 0; i < atom.length; i++) atom[i] = FOLD[hex[best + i]];
+          const owner = { strDef, shape: YaraEngine._strShape(strDef), variants: [] };
+          const item = { owner, kind: 'hex', bytes: hex, len: hex.length, atom, atomOff: best, idx: items.length };
+          owner.variants.push(item);
+          items.push(item);
+          strDefs.push(owner);
+        }
+      }
+    }
+
+    // Byte classes: only bytes that occur in some atom get a column.
+    const cls = new Uint16Array(256);
+    let K = 1;
+    for (const it of items) for (const b of it.atom) if (!cls[b]) cls[b] = K++;
+    const rawCls = new Uint16Array(256);
+    for (let b = 0; b < 256; b++) rawCls[b] = cls[FOLD[b]];
+
+    // Trie. `goto` is grown in blocks; -1 = no edge yet.
+    let cap = 1024;
+    let go = new Int32Array(cap * K).fill(-1);
+    let ownOut = [[]];
+    let states = 1;
+    items.forEach((it, idx) => {
+      let s = 0;
+      for (const b of it.atom) {
+        const c = cls[b];
+        let t = go[s * K + c];
+        if (t < 0) {
+          if (states === cap) {
+            const grown = new Int32Array(cap * 2 * K).fill(-1);
+            grown.set(go);
+            go = grown;
+            cap *= 2;
+          }
+          t = states++;
+          go[s * K + c] = t;
+          ownOut.push([]);
+        }
+        s = t;
+      }
+      ownOut[s].push(idx);
+    });
+
+    // BFS: failure links, full DFA transitions, and the nearest suffix
+    // state with outputs (`dict`).
+    const fail = new Int32Array(states);
+    const dict = new Int32Array(states).fill(-1);
+    const queue = new Int32Array(states);
+    let qh = 0, qt = 0;
+    for (let c = 0; c < K; c++) {
+      const t = go[c];
+      if (t < 0) go[c] = 0;
+      else { fail[t] = 0; queue[qt++] = t; }
+    }
+    while (qh < qt) {
+      const s = queue[qh++];
+      const f = fail[s];
+      dict[s] = ownOut[f].length ? f : dict[f];
+      for (let c = 0; c < K; c++) {
+        const t = go[s * K + c];
+        if (t < 0) go[s * K + c] = go[f * K + c];
+        else { fail[t] = go[f * K + c]; queue[qt++] = t; }
+      }
+    }
+
+    // Packed transition table: the next state's row offset, bit-inverted
+    // (negative) when that state reports any atom.
+    const delta = new Int32Array(states * K);
+    for (let s = 0; s < states; s++) {
+      for (let c = 0; c < K; c++) {
+        const t = go[s * K + c];
+        const hasOut = ownOut[t].length > 0 || dict[t] >= 0;
+        delta[s * K + c] = hasOut ? ~(t * K) : t * K;
+      }
+    }
+
+    const pf = { rules: rules.slice(), items, strDefs, K, rawCls, delta, ownOut, dict };
+    if (key) {
+      if (!bucket) YaraEngine._prefilterCache.set(key, bucket = new Map());
+      bucket.set(sig, pf);
+    }
+    return pf;
+  }
+
+  // Walk `bytes` once; returns Map<strDef, matches[]> for every string the
+  // prefilter owns, in `_findString`'s exact shape and order.
+  static _runPrefilter(bytes, pf) {
+    const out = new Map();
+    if (!pf.items.length) return out;
+    const { items, K, rawCls, delta, ownOut, dict } = pf;
+    const FOLD = YaraEngine._FOLD;
+    const MAX = YaraEngine.PREFILTER_MATCH_MAX;
+    const n = bytes.length;
+    const isWord = b => (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || b === 0x5F;
+    const lists = items.map(() => []);
+
+    const verify = (it, start) => {
+      if (start < 0 || start + it.len > n) return false;
+      const p = it.bytes;
+      if (it.kind === 'hex') {
+        for (let j = 0; j < p.length; j++) if (p[j] !== -1 && bytes[start + j] !== p[j]) return false;
+        return true;
+      }
+      if (it.kind === 'ascii') {
+        if (it.nocase) {
+          for (let j = 0; j < p.length; j++) if (FOLD[bytes[start + j]] !== p[j]) return false;
+        } else {
+          for (let j = 0; j < p.length; j++) if (bytes[start + j] !== p[j]) return false;
+        }
+        if (it.fullword) {
+          if (start > 0 && isWord(bytes[start - 1])) return false;
+          if (start + it.len < n && isWord(bytes[start + it.len])) return false;
+        }
+        return true;
+      }
+      // wide: ASCII-only folding on the character bytes, like `_findString`.
+      for (let j = 0; j < p.length; j++) {
+        let b = bytes[start + j];
+        let q = p[j];
+        if (it.nocase && (j & 1) === 0) {
+          if (b >= 0x41 && b <= 0x5A) b += 0x20;
+          if (q >= 0x41 && q <= 0x5A) q += 0x20;
+        }
+        if (b !== q) return false;
+      }
+      return true;
+    };
+
+    const report = (end, st) => {
+      for (let s = st; s >= 0; s = dict[s]) {
+        const own = ownOut[s];
+        for (let k = 0; k < own.length; k++) {
+          const idx = own[k];
+          const list = lists[idx];
+          if (list.length >= MAX) continue;
+          const it = items[idx];
+          const start = end - it.atom.length + 1 - it.atomOff;
+          if (verify(it, start)) list.push({ offset: start, length: it.len });
+        }
+      }
+    };
+
+    const ABORT_EVERY = 1 << 22;
+    let s = 0;
+    for (let i = 0; i < n; i++) {
+      if ((i & (ABORT_EVERY - 1)) === 0 && i) throwIfAborted();
+      let v = delta[s + rawCls[bytes[i]]];
+      if (v < 0) { v = ~v; report(i, v / K); }
+      s = v;
+    }
+
+    for (const owner of pf.strDefs) {
+      const matches = [];
+      for (const it of owner.variants) {
+        const list = lists[it.idx];
+        for (let k = 0; k < list.length && matches.length < MAX; k++) matches.push(list[k]);
+      }
+      out.set(owner.strDef, matches);
+    }
+    return out;
   }
 
   // ── Internal: Parse a single rule body ────────────────────────────────────
