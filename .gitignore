@@ -17,6 +17,8 @@ desktop.ini
 *~
 .clinerules
 .cline/
+# Local agent-harness config (pi); per-machine, never committed.
+.pi/
 
 # Build output — produced by scripts/build.py, never committed.
 # CI rebuilds it on every push (deterministically, via SOURCE_DATE_EPOCH)
