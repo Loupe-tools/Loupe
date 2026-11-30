@@ -638,24 +638,6 @@ rule SLK_Symbolic_Link_File
         $a at 0
 }
 
-rule CSV_Formula_Injection
-{
-    meta:
-        description = "CSV cell starting a formula that runs a command (DDE), calls out, or leaks cell data through a link"
-        severity    = "high"
-        category    = "execution"
-        mitre       = "T1204.002"
-        applies_to  = "csv"
-
-    strings:
-        $dde  = /(^|[\r\n,;\t"])[=+\-@][^,;\t\r\n]{0,40}\b(cmd|powershell|pwsh|mshta|msiexec|rundll32|regsvr32|certutil|bitsadmin|wscript|cscript)\b[^,;\t\r\n]{0,80}\|/ nocase
-        $call = /(^|[\r\n,;\t"])[=+\-@]\s*(EXEC|CALL|REGISTER|WEBSERVICE|IMPORTXML|IMPORTDATA|IMPORTRANGE|IMAGE)\s*\(/ nocase
-        $leak = /(^|[\r\n,;\t"])[=+\-@]\s*HYPERLINK\s*\([^,;\r\n]{0,200}&/ nocase
-
-    condition:
-        any of them
-}
-
 rule PDF_AcroForm_With_JavaScript
 {
     meta:

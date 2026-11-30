@@ -1692,19 +1692,16 @@ rule CMSTP_CommandLine_Execution
 rule Msiexec_Remote_Install
 {
     meta:
-        description = "Msiexec loads remote MSI package — payload delivery via Windows Installer"
-        severity    = "critical"
+        description = "msiexec installs a package straight from a URL or UNC path — payload delivery via Windows Installer"
+        severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1218.007"
 
     strings:
-        $a     = "msiexec" nocase
-        $b     = "/i" nocase
-        $c     = "/q" nocase
-        $d     = "http" nocase
+        $remote = /msiexec(\.exe)?["']?\s+[^\r\n]{0,80}[\/-](i|package|y)\s+["']?(https?:\/\/|\\\\)/ nocase
 
     condition:
-        $a and $b and $d
+        $remote
 }
 
 rule Rundll32_Script_Proxy
@@ -1735,6 +1732,7 @@ rule REG_Persistence_Run_Key
         severity    = "critical"
         category    = "persistence"
         mitre       = "T1547.001"
+        applies_to  = "reg, decoded-payload"
 
     strings:
         $header1 = "Windows Registry Editor" nocase
@@ -1755,6 +1753,7 @@ rule REG_Persistence_Winlogon
         severity    = "critical"
         category    = "persistence"
         mitre       = "T1547.004"
+        applies_to  = "reg, decoded-payload"
 
     strings:
         $header1 = "Windows Registry Editor" nocase
@@ -1774,6 +1773,7 @@ rule REG_Security_Disable
         severity    = "critical"
         category    = "defense-evasion"
         mitre       = "T1562.001"
+        applies_to  = "reg, decoded-payload"
 
     strings:
         $header1 = "Windows Registry Editor" nocase
@@ -1797,6 +1797,7 @@ rule REG_IFEO_Debugger
         severity    = "critical"
         category    = "persistence"
         mitre       = "T1546.012"
+        applies_to  = "reg, decoded-payload"
 
     strings:
         $header1 = "Windows Registry Editor" nocase
@@ -1815,6 +1816,7 @@ rule REG_Service_Creation
         severity    = "high"
         category    = "persistence"
         mitre       = "T1543.003"
+        applies_to  = "reg, decoded-payload"
 
     strings:
         $header1 = "Windows Registry Editor" nocase
@@ -1834,6 +1836,7 @@ rule REG_UAC_Disable
         severity    = "critical"
         category    = "privilege-escalation"
         mitre       = "T1548.002"
+        applies_to  = "reg, decoded-payload"
 
     strings:
         $header1 = "Windows Registry Editor" nocase
@@ -1853,6 +1856,7 @@ rule REG_COM_Hijack
         severity    = "high"
         category    = "persistence"
         mitre       = "T1546.015"
+        applies_to  = "reg, decoded-payload"
 
     strings:
         $header1 = "Windows Registry Editor" nocase
@@ -1872,6 +1876,7 @@ rule REG_Suspicious_Values
         severity    = "high"
         category    = "execution"
         mitre       = "T1059"
+        applies_to  = "reg, decoded-payload"
 
     strings:
         $header1 = "Windows Registry Editor" nocase
@@ -1901,6 +1906,7 @@ rule REG_File_Association_Hijack
         severity    = "high"
         category    = "persistence"
         mitre       = "T1546.001"
+        applies_to  = "reg, decoded-payload"
 
     strings:
         $header1 = "Windows Registry Editor" nocase
@@ -1922,6 +1928,7 @@ rule REG_Any_Presence
         severity    = "info"
         category    = "file-type"
         mitre       = ""
+        applies_to  = "reg, decoded-payload"
 
     strings:
         $header1 = "Windows Registry Editor Version 5.00"
@@ -1938,6 +1945,7 @@ rule INF_Command_Execution
         severity    = "critical"
         category    = "execution"
         mitre       = "T1218.003"
+        applies_to  = "inf, decoded-payload"
 
     strings:
         $sec1 = "[RunPreSetupCommands]" nocase
@@ -1956,6 +1964,7 @@ rule INF_CMSTP_Bypass
         severity    = "critical"
         category    = "defense-evasion"
         mitre       = "T1218.003"
+        applies_to  = "inf, decoded-payload"
 
     strings:
         $cmstp1 = "cmstp" nocase
@@ -1973,6 +1982,7 @@ rule INF_LOLBin_Reference
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1218"
+        applies_to  = "inf, decoded-payload"
 
     strings:
         $inf = "[DefaultInstall" nocase
@@ -1995,6 +2005,7 @@ rule INF_Script_Execution
         severity    = "high"
         category    = "execution"
         mitre       = "T1059"
+        applies_to  = "inf, decoded-payload"
 
     strings:
         $inf = "[DefaultInstall" nocase
@@ -2016,6 +2027,7 @@ rule INF_Registry_Modification
         severity    = "medium"
         category    = "persistence"
         mitre       = "T1112"
+        applies_to  = "inf, decoded-payload"
 
     strings:
         $addreg = "AddReg" nocase
@@ -2034,6 +2046,7 @@ rule INF_DLL_Registration
         severity    = "high"
         category    = "execution"
         mitre       = "T1218.010"
+        applies_to  = "inf, decoded-payload"
 
     strings:
         $reg1 = "RegisterDlls" nocase
@@ -2052,6 +2065,7 @@ rule INF_URL_Reference
         severity    = "medium"
         category    = "command-and-control"
         mitre       = "T1105"
+        applies_to  = "inf, decoded-payload"
 
     strings:
         $url1 = "http://" ascii wide nocase
@@ -2069,6 +2083,7 @@ rule INF_Any_Presence
         severity    = "info"
         category    = "file-type"
         mitre       = ""
+        applies_to  = "inf, decoded-payload"
 
     strings:
         $ver = "[Version]" nocase
@@ -2087,6 +2102,7 @@ rule SCT_Squiblydoo
         severity    = "critical"
         category    = "defense-evasion"
         mitre       = "T1218.010"
+        applies_to  = "inf, decoded-payload"
 
     strings:
         $sct1 = "<scriptlet" nocase
@@ -2105,6 +2121,7 @@ rule SCT_Script_Execution
         severity    = "high"
         category    = "execution"
         mitre       = "T1059"
+        applies_to  = "inf, decoded-payload"
 
     strings:
         $sct = "<scriptlet" nocase
@@ -2123,6 +2140,7 @@ rule SCT_COM_Object_Creation
         severity    = "high"
         category    = "execution"
         mitre       = "T1059"
+        applies_to  = "inf, decoded-payload"
 
     strings:
         $sct = "<scriptlet" nocase
@@ -2143,6 +2161,7 @@ rule SCT_Network_Access
         severity    = "high"
         category    = "command-and-control"
         mitre       = "T1105"
+        applies_to  = "inf, decoded-payload"
 
     strings:
         $sct = "<scriptlet" nocase
@@ -2164,6 +2183,7 @@ rule SCT_Shell_Command
         severity    = "critical"
         category    = "execution"
         mitre       = "T1059"
+        applies_to  = "inf, decoded-payload"
 
     strings:
         $sct = "<scriptlet" nocase
@@ -2185,6 +2205,7 @@ rule SCT_Any_Presence
         severity    = "medium"
         category    = "file-type"
         mitre       = ""
+        applies_to  = "inf, decoded-payload"
 
     strings:
         $sct1 = "<scriptlet" nocase
