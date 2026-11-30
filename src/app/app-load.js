@@ -153,6 +153,10 @@ extendApp({
     if (window.WorkerManager && WorkerManager.cancelIocExtract) {
       WorkerManager.cancelIocExtract();
     }
+    // Same for the previous file's digests (src/hashes.js `fileDigests`).
+    if (window.WorkerManager && WorkerManager.cancelHash) {
+      WorkerManager.cancelHash();
+    }
 
     // ── Sidebar-paint sentinel ─────────────────────────────────────────
     // Cleared at the start of every load so async post-render patchers

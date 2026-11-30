@@ -593,6 +593,14 @@ yara_worker_js = (
     + '`;\n'
 )
 
+# File-digest worker: `_md5Bytes` from hashes.js + the onmessage handler.
+_hash_worker_bundle_src = read('src/hashes.js') + '\n' + read('src/workers/hash.worker.js')
+hash_worker_js = (
+    'const __HASH_WORKER_BUNDLE_SRC = `'
+    + _esc_for_template(_hash_worker_bundle_src)
+    + '`;\n'
+)
+
 # Timeline parse-only worker.
 # Bundle order matters — the shim defines `RENDER_LIMITS`, `EVTX_COLUMN_ORDER`,
 # `TIMELINE_MAX_ROWS`, the `IOC` proxy, and the `escalateRisk` / `pushIOC` /
@@ -842,6 +850,7 @@ _block_srcs[0] = (
     + default_yara_js
     + geoip_bundle_js          # __GEOIP_BUNDLE_B64 — read by src/geoip/bundled-geoip.js
     + yara_worker_js
+    + hash_worker_js
     + timeline_worker_js
     + encoded_worker_js
     + ioc_extract_worker_js

@@ -143,15 +143,10 @@ const BinaryOverlay = (() => {
   // origin and is explicitly allowed. Returns a Promise for a lowercase hex
   // string. Wrapped in a function so callers can `await` OR `.then()`
   // without reaching into the subtle API themselves.
+  // In the hash worker for large overlays (`rangeSha256`, hashes.js).
   async function sha256Hex(u8) {
     try {
-      // `digest` takes any BufferSource, views included (it copies the
-      // bytes itself), so a sub-range needs no `slice()` first.
-      const digest = await crypto.subtle.digest('SHA-256', u8);
-      const bytes = new Uint8Array(digest);
-      let hex = '';
-      for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, '0');
-      return hex;
+      return await rangeSha256(u8);
     } catch (_) {
       return null;
     }

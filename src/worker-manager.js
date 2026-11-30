@@ -93,6 +93,7 @@ window.WorkerManager = (function () {
     timeline:   { active: null, token: 0, currentJob: null, last: null },
     encoded:    { active: null, token: 0, currentJob: null, last: null },
     iocExtract: { active: null, token: 0, currentJob: null, last: null },
+    hash:       { active: null, token: 0, currentJob: null, last: null },
   };
 
   function _probe() {
@@ -703,6 +704,22 @@ window.WorkerManager = (function () {
   }
   function cancelEncoded() { _cancelChannel('encoded'); }
 
+  /** File digests in the hash worker (see src/workers/hash.worker.js).
+   *  `buffer` is transferred. Resolves `{ md5?, sha1?, sha256?, ranges }`.
+   *  Rejects like every other channel ('workers-unavailable',
+   *  'superseded', watchdog timeout, worker error). */
+  function runHash(buffer, opts) {
+    const o = opts || {};
+    return _runWorkerJob({
+      channel:   'hash',
+      bundleSrc: typeof __HASH_WORKER_BUNDLE_SRC !== 'undefined' ? __HASH_WORKER_BUNDLE_SRC : '',
+      payload:   { buffer, whole: !!o.whole, ranges: Array.isArray(o.ranges) ? o.ranges : [] },
+      transfers: [buffer],
+      decodeDone: (m) => ({ md5: m.md5, sha1: m.sha1, sha256: m.sha256, ranges: m.ranges || [] }),
+    });
+  }
+  function cancelHash() { _cancelChannel('hash'); }
+
   /** Returns true when `Worker(blob:)` is usable for the rest of the
    *  session. Cached after first call. Auto-YARA uses this to decide
    *  whether the `SYNC_YARA_FALLBACK_MAX_BYTES` size gate still applies
@@ -733,6 +750,8 @@ window.WorkerManager = (function () {
     cancelEncoded,
     runIocExtract,
     cancelIocExtract,
+    runHash,
+    cancelHash,
     workersAvailable,
     stats,
   };
