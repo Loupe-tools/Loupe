@@ -523,16 +523,16 @@ rule Unicode_Escape_Obfuscation
 rule Space_Delimited_Hex_Payload
 {
     meta:
-        description = "Detects space, colon, or dash delimited hex byte strings that may encode payloads"
+        description = "40+ bytes written as space, colon or dash separated hex on one line — a common way to carry an encoded payload (longer than any certificate fingerprint)"
         severity = "medium"
         category = "obfuscation"
         mitre       = "T1027"
         applies_to  = "any, decoded-payload"
 
     strings:
-        $hex_space = /([0-9a-fA-F]{2}\s){15,}[0-9a-fA-F]{2}/
-        $hex_colon = /([0-9a-fA-F]{2}:){15,}[0-9a-fA-F]{2}/
-        $hex_dash = /([0-9a-fA-F]{2}-){15,}[0-9a-fA-F]{2}/
+        $hex_space = /([0-9a-fA-F]{2}[ \t]){39,}[0-9a-fA-F]{2}/
+        $hex_colon = /([0-9a-fA-F]{2}:){39,}[0-9a-fA-F]{2}/
+        $hex_dash = /([0-9a-fA-F]{2}-){39,}[0-9a-fA-F]{2}/
 
     condition:
         any of them

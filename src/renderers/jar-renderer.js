@@ -20,6 +20,9 @@ class JarRenderer {
   };
 
   // ── Suspicious Java APIs / classes (for constant pool string scanning) ──
+  // High is kept for calls that act on the system or fetch code (exec,
+  // URLClassLoader, setSecurityManager, agents). Capabilities every large
+  // library has (serialization, JNDI, script engines, JNI) are medium.
   static SUSPICIOUS_APIS = {
     // Command execution
     'Runtime.exec': { desc: 'OS command execution', severity: 'high', mitre: 'T1059' },
@@ -28,23 +31,23 @@ class JarRenderer {
     // Reflection / classloading
     'ClassLoader': { desc: 'Dynamic class loading', severity: 'medium', mitre: 'T1620' },
     'URLClassLoader': { desc: 'Remote class loading', severity: 'high', mitre: 'T1105' },
-    'defineClass': { desc: 'Runtime class definition', severity: 'high', mitre: 'T1620' },
+    'defineClass': { desc: 'Runtime class definition', severity: 'medium', mitre: 'T1620' },
     'java.lang.reflect': { desc: 'Reflection API usage', severity: 'medium', mitre: 'T1620' },
     'Method.invoke': { desc: 'Reflective method invocation', severity: 'medium', mitre: 'T1620' },
     'forName': { desc: 'Dynamic class loading by name', severity: 'medium', mitre: 'T1620' },
     // Serialization (deserialization attacks)
-    'ObjectInputStream': { desc: 'Java deserialization', severity: 'high', mitre: 'T1059' },
-    'readObject': { desc: 'Deserialization entry point', severity: 'high', mitre: 'T1059' },
+    'ObjectInputStream': { desc: 'Java deserialization', severity: 'medium', mitre: 'T1059' },
+    'readObject': { desc: 'Deserialization entry point', severity: 'medium', mitre: 'T1059' },
     'readResolve': { desc: 'Deserialization hook', severity: 'medium', mitre: 'T1059' },
     'Serializable': { desc: 'Serializable interface', severity: 'low', mitre: 'T1059' },
     // JNDI / Naming (Log4Shell family)
-    'InitialContext': { desc: 'JNDI context creation', severity: 'high', mitre: 'T1190' },
+    'InitialContext': { desc: 'JNDI context creation', severity: 'medium', mitre: 'T1190' },
     'jndi:': { desc: 'JNDI lookup string', severity: 'critical', mitre: 'T1190' },
     'javax.naming': { desc: 'JNDI naming API', severity: 'medium', mitre: 'T1190' },
-    'NamingManager': { desc: 'JNDI naming manager', severity: 'high', mitre: 'T1190' },
+    'NamingManager': { desc: 'JNDI naming manager', severity: 'medium', mitre: 'T1190' },
     // Network
     'Socket': { desc: 'Network socket', severity: 'medium', mitre: 'T1071' },
-    'ServerSocket': { desc: 'Server socket (listener)', severity: 'high', mitre: 'T1571' },
+    'ServerSocket': { desc: 'Server socket (listener)', severity: 'medium', mitre: 'T1571' },
     'HttpURLConnection': { desc: 'HTTP connection', severity: 'medium', mitre: 'T1071.001' },
     'URL.openConnection': { desc: 'URL connection', severity: 'medium', mitre: 'T1071' },
     'DatagramSocket': { desc: 'UDP socket', severity: 'medium', mitre: 'T1071' },
@@ -58,16 +61,16 @@ class JarRenderer {
     'RandomAccessFile': { desc: 'Random file access', severity: 'low', mitre: 'T1005' },
     'Files.write': { desc: 'File write (NIO)', severity: 'low', mitre: 'T1005' },
     // Native code
-    'System.loadLibrary': { desc: 'Native library loading', severity: 'high', mitre: 'T1055' },
-    'System.load': { desc: 'Native library loading (path)', severity: 'high', mitre: 'T1055' },
+    'System.loadLibrary': { desc: 'Native library loading', severity: 'medium', mitre: 'T1055' },
+    'System.load': { desc: 'Native library loading (path)', severity: 'medium', mitre: 'T1055' },
     'JNI': { desc: 'Java Native Interface', severity: 'medium', mitre: 'T1055' },
     // Script engines
-    'ScriptEngine': { desc: 'Script engine (eval)', severity: 'high', mitre: 'T1059' },
-    'ScriptEngineManager': { desc: 'Script engine factory', severity: 'high', mitre: 'T1059' },
-    'Nashorn': { desc: 'JavaScript engine', severity: 'high', mitre: 'T1059.007' },
+    'ScriptEngine': { desc: 'Script engine (eval)', severity: 'medium', mitre: 'T1059' },
+    'ScriptEngineManager': { desc: 'Script engine factory', severity: 'medium', mitre: 'T1059' },
+    'Nashorn': { desc: 'JavaScript engine', severity: 'medium', mitre: 'T1059.007' },
     // Java agent / instrumentation
     'java.lang.instrument': { desc: 'Java instrumentation API', severity: 'high', mitre: 'T1055' },
-    'Instrumentation': { desc: 'Bytecode instrumentation', severity: 'high', mitre: 'T1055' },
+    'Instrumentation': { desc: 'Bytecode instrumentation', severity: 'medium', mitre: 'T1055' },
     'agentmain': { desc: 'Dynamic agent entry point', severity: 'high', mitre: 'T1055' },
     'premain': { desc: 'Static agent entry point', severity: 'high', mitre: 'T1055' },
     // Privilege / security
@@ -378,7 +381,10 @@ class JarRenderer {
       for (const gadget of JarRenderer.GADGET_CLASSES) {
         const dotted = v.replace(/\//g, '.');
         if (dotted.includes(gadget)) {
-          suspicious.push({ value: v, api: gadget.split('.').pop(), desc: 'Deserialization gadget class', severity: 'critical', mitre: 'T1059', source: s.index !== undefined ? `CP#${s.index}` : 'string' });
+          // Medium: libraries bundle or blocklist these classes; a serialized
+          // gadget payload is what YARA's Java_Deserialization_CommonsCollections
+          // flags as critical.
+          suspicious.push({ value: v, api: gadget.split('.').pop(), desc: 'Deserialization gadget class (bundled library, blocklist, or exploit tool)', severity: 'medium', mitre: 'T1059', source: s.index !== undefined ? `CP#${s.index}` : 'string' });
           break;
         }
       }
@@ -1232,6 +1238,14 @@ class JarRenderer {
     const analysis = this._analyzeStrings(allStrings);
     const obfuscation = this._detectObfuscation(classEntries, allStrings);
     this._applyAnalysisToFindings(f, analysis, obfuscation);
+
+    // YARA input: the archive's bytes, then every parsed class's constant-
+    // pool strings (one per line) and the text resources. Class files are
+    // deflated, so the Java rules otherwise only match plain source.
+    const cpText = parsedClasses.map(p => p.strings.map(s => s.value).join('\n')).join('\n');
+    const textParts = await ContainerYara.textParts(zip, ContainerYara.JAR_TEXT_PART);
+    const aug = ContainerYara.buffer(bytes, [cpText.slice(0, ContainerYara.MAX_TOTAL)].concat(textParts));
+    if (aug) f.augmentedBuffer = aug;
 
     // Check for dangerous file types inside JAR
     const dangerousExts = new Set(['exe', 'dll', 'bat', 'cmd', 'ps1', 'vbs', 'sh', 'so', 'dylib']);

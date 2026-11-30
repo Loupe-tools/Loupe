@@ -92,7 +92,6 @@
       "Python_Dynamic_Import_Getattr",
       "Python_Eval_Codec_Obfuscation",
       "Python_Exec_Base64_Obfuscation",
-      "Space_Delimited_Hex_Payload",
       "Unicode_Escape_Obfuscation"
     ],
     "examples/encoded-payloads/nested-triple-b64-url.txt": [
@@ -128,6 +127,16 @@
     ],
     "examples/java/example.ear": [
       "Info_Contains_Java_JAR"
+    ],
+    "examples/java/example.jar": [
+      "Info_DNS_TXT_Lookup"
+    ],
+    "examples/java/stealer-loader.jar": [
+      "Info_Browser_Credential_Paths",
+      "Java_Command_Execution",
+      "Java_Credential_Theft",
+      "Java_Data_Exfiltration",
+      "Java_Remote_ClassLoader"
     ],
     "examples/json/array-of-objects-example.json": [
       "Info_Data_URI_Scheme"
@@ -168,7 +177,6 @@
       "plist_watchpaths_monitoring"
     ],
     "examples/macos-system/example.app": [
-      "Info_DNS_TXT_Lookup",
       "Info_Sensitive_File_Extensions",
       "ZIP_Contains_MacApp_Bundle"
     ],
@@ -420,9 +428,9 @@
     ]
   },
   "summary": {
-    "anchorFixtures": 77,
-    "rulesFiredInCorpus": 264,
-    "rulesUnanchored": 330,
+    "anchorFixtures": 79,
+    "rulesFiredInCorpus": 268,
+    "rulesUnanchored": 326,
     "totalRulesDefined": 594
   },
   "unanchoredRules": [
@@ -510,7 +518,6 @@
     "Info_Android_APK",
     "Info_Apple_Disk_Image_DMG",
     "Info_Azure_Hosting_URL",
-    "Info_Browser_Credential_Paths",
     "Info_CSS_Content_Injection",
     "Info_Cloudflare_Workers_URL",
     "Info_DLL_Sideload_Indicators",
@@ -548,10 +555,7 @@
     "JS_Location_Redirect_Obfuscated",
     "JS_WMI_Execution",
     "Java_Agent_Instrumentation",
-    "Java_Command_Execution",
-    "Java_Credential_Theft",
     "Java_Cryptominer",
-    "Java_Data_Exfiltration",
     "Java_Deserialization_CommonsCollections",
     "Java_Deserialization_Gadgets",
     "Java_File_Encryption_Ransomware",
@@ -560,7 +564,6 @@
     "Java_Network_RAT",
     "Java_Obfuscation_Allatori",
     "Java_Obfuscation_ZKM",
-    "Java_Remote_ClassLoader",
     "Java_Reverse_Shell",
     "Java_Script_Engine",
     "Java_Security_Manager_Bypass",
@@ -718,6 +721,7 @@
     "SVG_Base64_Script_Payload",
     "SVG_Event_Handler_Error",
     "Scheduled_Task_XML",
+    "Space_Delimited_Hex_Payload",
     "Standalone_RTF_Exploit_Patterns",
     "Standalone_RTF_OLE_Keywords",
     "Suspicious_Finger_LOLBin",

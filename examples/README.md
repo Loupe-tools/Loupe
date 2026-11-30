@@ -59,6 +59,7 @@ Headline samples are listed below; each subdirectory contains more.
 - [`web/example-malicious.svg`](web/example-malicious.svg) — SVG with embedded scripts, `<foreignObject>` phishing form
 - [`web/example.wasm`](web/example.wasm) — WebAssembly module with network/eval-bridge and WASI process-spawn imports
 - [`java/example.jar`](java/example.jar) — Java archive with class files and constant pool analysis
+- [`java/stealer-loader.jar`](java/stealer-loader.jar) — inert JAR shaped like a stealer / loader (browser credential stores, remote URLClassLoader, shell)
 - [`images/polyglot-example.png`](images/polyglot-example.png) — PNG with a ZIP appended past the IEND marker
 
 ## Browser extensions & archives

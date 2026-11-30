@@ -1220,6 +1220,8 @@ extendApp({
       document.body.classList.add('jar-active');
       const r = new JarRenderer();
       this.findings = await r.analyzeForSecurity(buffer, file.name);
+      // YARA also sees class constant pools and text resources.
+      if (this.findings.augmentedBuffer) this.currentResult.yaraBuffer = this.findings.augmentedBuffer;
       const docEl = await r.render(buffer, file.name);
       this._wireInnerFileListener(docEl, file.name);
       return { docEl };
