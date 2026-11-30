@@ -704,287 +704,21 @@ extendApp({
       // through to the legacy synchronous TimelineView factories so
       // every load path stays usable. See `src/workers/timeline.worker.js`.
       let view = null;
-      let workerKind = null;
-      if (ext === 'evtx') workerKind = 'evtx';
-      else if (ext === 'csv' || ext === 'tsv' || ext === 'log'
-            || ext === 'syslog3164' || ext === 'syslog5424'
-            || ext === 'zeek' || ext === 'jsonl'
-            || ext === 'cloudtrail' || ext === 'cef'
-            || ext === 'leef' || ext === 'logfmt'
-            || ext === 'w3c' || ext === 'apache-error'
-            || ext === 'access-log') workerKind = 'csv';
-      else if (ext === 'sqlite' || ext === 'db') workerKind = 'sqlite';
-      else if (ext === 'pcap' || ext === 'pcapng' || ext === 'cap') workerKind = 'pcap';
-
-      if (workerKind && window.WorkerManager
-          && typeof window.WorkerManager.runTimeline === 'function'
-          && window.WorkerManager.workersAvailable && window.WorkerManager.workersAvailable()) {
-        try {
-          // ── Buffer ownership ──
-          // `transferOriginal` controls only whether we hand the worker
-          // the live ArrayBuffer (zero-copy) or a `slice(0)` duplicate.
-          // It is independent of row streaming — Phase 6 promoted EVTX
-          // and SQLite to the same `rows-chunk` protocol CSV uses, so
-          // every kind streams now.
-          //
-          // Why CSV transfers and EVTX / SQLite copy:
-          //   - CSV / TSV: the host has no further use for the buffer
-          //     post-parse (no analyzer side-channel; the zero-row
-          //     escape hatch re-reads via `_loadFile`'s re-fetch path).
-          //     Transferring saves a 318 MB memcpy on multi-hundred-MB
-          //     drops — empirically halves peak memory there.
-          //   - EVTX: main thread still needs the buffer to drive
-          //     `EvtxDetector.analyzeForSecurity` post-parse.
-          //   - SQLite: the zero-row escape hatch passes `buffer` to
-          //     `_loadFile` so the file isn't re-read from disk.
-          const transferOriginal = (workerKind === 'csv');
-          const transfer = transferOriginal ? buffer : buffer.slice(0);
-
-          // ── Streaming RowStore builder (every kind) ──
-          // The worker emits `{event:'rows-chunk', bytes, offsets,
-          // rowCount}` every `WORKER_CHUNK_ROWS` rows. Each chunk's
-          // two ArrayBuffers ride the postMessage transfer list
-          // (zero-copy across the worker boundary), so we wrap them
-          // in typed-array views and hand them straight to
-          // `RowStoreBuilder.addChunk`. The structured-clone of the
-          // legacy `string[][]` batch — which doubled main-thread peak
-          // memory on the postback hand-off — is gone for every kind.
-          //
-          // W4: the worker now emits a `{event:'columns', columns}`
-          // event AHEAD of the first `rows-chunk`, so we can construct
-          // `RowStoreBuilder` and `addChunk` straight into it as the
-          // chunks land — no buffering. `pendingChunks` is the legacy
-          // fallback path: if a future worker bundle (or one that
-          // failed mid-header) never emits the early columns event,
-          // chunks accumulate in `pendingChunks` until the terminal
-          // `done` provides columns, then we replay them. Empty header
-          // files also hit the fallback (the worker skips
-          // `_postColumns` when `columns.length === 0`).
-          let builder = null;
-          const pendingChunks = [];
-          let rowsSeen = 0;
-          let lastSubtitleAt = 0;
-          // Perf-marker latches — flipped on the FIRST observation of
-          // each event kind so the harness sees worker→host first-byte
-          // and first-row deltas separately. Subsequent events don't
-          // re-stamp (we want the FIRST arrival, not the last).
-          let perfColumnsSeen = false;
-          let perfFirstChunkSeen = false;
-          const onBatch = (m) => {
-            if (!m) return;
-            if (m.event === 'columns') {
-              if (!perfColumnsSeen && typeof window !== 'undefined'
-                  && window.__loupePerfMark) {
-                window.__loupePerfMark('workerColumnsEvent');
-                perfColumnsSeen = true;
-              }
-              // W4 early-mount path. Build the RowStoreBuilder NOW
-              // and replay any chunks that snuck in before the
-              // columns event (shouldn't happen with the current
-              // worker, but the worker → host event order isn't
-              // strictly guaranteed by the postMessage contract, so
-              // tolerate either ordering).
-              const cols = Array.isArray(m.columns) ? m.columns : [];
-              if (cols.length && !builder) {
-                builder = new RowStoreBuilder(cols);
-                if (pendingChunks.length) {
-                  for (let i = 0; i < pendingChunks.length; i++) {
-                    builder.addChunk(pendingChunks[i]);
-                  }
-                  pendingChunks.length = 0;
-                }
-              }
-              return;
-            }
-            if (m.event !== 'rows-chunk') return;
-            if (!perfFirstChunkSeen && typeof window !== 'undefined'
-                && window.__loupePerfMark) {
-              window.__loupePerfMark('workerFirstChunk');
-              perfFirstChunkSeen = true;
-            }
-            // Wrap the transferred buffers as typed-array views.
-            // Buffers are detached on the worker side post-transfer,
-            // so this is a zero-copy view into the bytes we own now.
-            const rc = m.rowCount | 0;
-            if (rc <= 0) return;
-            const chunk = {
-              bytes:    new Uint8Array(m.bytes),
-              offsets:  new Uint32Array(m.offsets),
-              rowCount: rc,
-            };
-            // The byte-level CSV parser reports it; others are rescanned.
-            if (typeof m.allAscii === 'boolean') chunk.allAscii = m.allAscii;
-            if (builder) {
-              // W4 fast path — chunks land directly into the builder
-              // as they arrive, so the post-`done` "assemble" loop
-              // becomes a single `finalize()` call instead of an
-              // O(chunks) replay of buffered references.
-              builder.addChunk(chunk);
-            } else {
-              // Legacy fallback — buffer until the terminal `done`
-              // (or a late `columns` event) provides the column list.
-              pendingChunks.push(chunk);
-            }
-            rowsSeen += rc;
-            // Live progress subtitle. Throttle updates to roughly
-            // one per 100 ms via a wall-clock comparison so high-
-            // frequency chunk flushes don't churn the DOM.
-            const now = (typeof performance !== 'undefined'
-              && performance.now) ? performance.now() : Date.now();
-            if (now - lastSubtitleAt >= 100) {
-              lastSubtitleAt = now;
-              try {
-                if (typeof this._setLoadingSubtitle === 'function') {
-                  this._setLoadingSubtitle(
-                    rowsSeen.toLocaleString() + ' rows…');
-                }
-              } catch (_) { /* best-effort progress UI */ }
-            }
-          };
-
-          // ── Per-call timeout ──
-          // Default `PARSER_LIMITS.WORKER_TIMEOUT_MS` is 5 min; for
-          // very large CSV / TSV files we scale roughly with size
-          // (~500 ms per MB of input plus the 5 min floor) so a 318 MB
-          // parse on a slow disk doesn't false-positive at the cap.
-          // Cap at 30 min — beyond that the user should pre-process
-          // the file rather than wait inside the analyser.
-          const baseTimeout = (typeof PARSER_LIMITS !== 'undefined'
-            && PARSER_LIMITS.WORKER_TIMEOUT_MS) || 300_000;
-          const sizeTimeout = Math.min(
-            30 * 60_000,
-            Math.max(baseTimeout, ((file && file.size) || 0) / 1_000_000 * 500)
-          );
-
-          // `.log` (Apache / Nginx CLF) is space-delimited; pass the
-          // delimiter explicitly because `CsvRenderer._delim` only
-          // probes `, ; \t |`. `kindHint: 'log'` switches the worker
-          // into log-mode: the bracketed CLF date cell is re-merged
-          // post-parse, the first row is treated as data (CLF has no
-          // header), and canonical column names are applied when the
-          // row width matches 9 (Combined) or 7 (Common).
-          //
-          // `kindHint: 'syslog3164'` (and the other structured-log
-          // hints introduced alongside) bypass CsvRenderer entirely
-          // and feed the buffer to a dedicated per-format tokeniser
-          // (see the matching `if (kindHint === ...)` branch in
-          // `timeline.worker.js::_parseCsv`). Structured-log loads
-          // also pass `fileLastModified` so the parser can infer the
-          // year for RFC 3164 timestamps deterministically.
-          const _structuredLog = (ext === 'syslog3164' || ext === 'syslog5424'
-                                  || ext === 'zeek' || ext === 'jsonl'
-                                  || ext === 'cloudtrail' || ext === 'cef'
-                                  || ext === 'leef' || ext === 'logfmt'
-                                  || ext === 'w3c' || ext === 'apache-error'
-                                  || ext === 'access-log');
-          const opts = (workerKind === 'csv')
-            ? { explicitDelim: ext === 'tsv' ? '\t'
-                  : (ext === 'log' ? ' ' : null),
-                kindHint:    ext === 'log' ? 'log'
-                  : (_structuredLog ? ext : null),
-                fileLastModified: file && file.lastModified || 0,
-                onBatch, timeoutMs: sizeTimeout }
-            : { onBatch, timeoutMs: sizeTimeout };
-          const msg = await window.WorkerManager.runTimeline(transfer, workerKind, opts);
-          // Perf markers — terminal `done` resolved. Also stamp the
-          // worker's self-reported `parseMs` (added in
-          // `timeline.worker.js::onmessage`) onto the dedicated
-          // perf-state slot.
-          if (typeof window !== 'undefined' && window.__loupePerfMark) {
-            window.__loupePerfMark('workerDone');
-            if (msg && typeof msg.parseMs === 'number'
-                && window.__loupePerfWorkerParseMs) {
-              window.__loupePerfWorkerParseMs(msg.parseMs);
-            }
-            // Worker-internal marker bag + counters (additive — older
-            // worker bundles omit them, the host setter no-ops on
-            // missing/non-object). Surfaced via `perfState()` for the
-            // perf harness to attribute time inside the worker without
-            // a host-side `performance.now()` for every event.
-            if (msg && msg.workerMarks
-                && typeof msg.workerMarks === 'object'
-                && window.__loupePerfWorkerMarks) {
-              window.__loupePerfWorkerMarks(msg.workerMarks);
-            }
-            if (msg && msg.workerCounters
-                && typeof msg.workerCounters === 'object'
-                && window.__loupePerfWorkerCounters) {
-              window.__loupePerfWorkerCounters(msg.workerCounters);
-            }
-          }
-          // Clear the live "N rows…" subtitle the moment the worker
-          // hands back the terminal `done` — the build / mount phase
-          // has its own dedicated phrases so a stale row-count would
-          // be misleading. `_setLoading(false)` clears defensively too,
-          // but doing it here keeps the spinner clean during the
-          // intermediate RowStore-build window below.
-          try {
-            if (typeof this._setLoadingSubtitle === 'function') {
-              this._setLoadingSubtitle('');
-            }
-          } catch (_) { /* best-effort */ }
-          // Assemble the streamed `rows-chunk` payloads into a
-          // `RowStore` keyed by the columns the worker resolved from
-          // the header / schema. The terminal `msg` carries metadata
-          // only — its `rows` array is empty by contract. We splice
-          // the RowStore onto `msg.rowStore` and hand the (still-
-          // rowless) msg to `_buildTimelineViewFromWorker`.
-          //
-          // W4: in the common case the builder was constructed during
-          // streaming (on the early `columns` event) and chunks were
-          // applied as they arrived, so this block becomes a single
-          // `finalize()` call. The fallback branch handles two cases:
-          // (a) the worker never emitted a `columns` event (older
-          // bundle, or an empty-header file), and (b) chunks arrived
-          // before the columns event for some reason — they're then
-          // replayed into a freshly-constructed builder here.
-          {
-            if (!builder) {
-              const cols = Array.isArray(msg.columns) ? msg.columns : [];
-              builder = new RowStoreBuilder(cols);
-            }
-            if (pendingChunks.length) {
-              for (let i = 0; i < pendingChunks.length; i++) {
-                builder.addChunk(pendingChunks[i]);
-              }
-              // Drop the chunk list so the typed arrays are uniquely
-              // owned by the builder (and, after finalize, by the
-              // resulting RowStore).
-              pendingChunks.length = 0;
-            }
-            msg.rowStore = builder.finalize();
-            builder = null;
-          }
-          // Perf marker — `RowStore` is now sealed; next sub-phase is
-          // `TimelineView` construction (which runs the synchronous
-          // post-load passes: `_parseAllTimestamps`,
-          // `_buildStableStackColorMap`, `_rebuildSusBitmap`,
-          // `_rebuildDetectionBitmap`, `_recomputeFilter`, `_buildDOM`).
-          if (typeof window !== 'undefined' && window.__loupePerfMark) {
-            window.__loupePerfMark('rowStoreFinalized');
-            window.__loupePerfMark('timelineViewCtorStart');
-          }
-          view = this._buildTimelineViewFromWorker(
-            file, workerKind, msg, transferOriginal ? null : buffer);
-          if (typeof window !== 'undefined' && window.__loupePerfMark) {
-            window.__loupePerfMark('timelineViewCtorEnd');
-          }
-        } catch (e) {
-          // A newer file load has bumped the timeline-channel token and
-          // aborted this parse. Bail out entirely — `_loadFile` has
-          // already kicked off the new view, and falling through to the
-          // synchronous main-thread parse here would waste CPU on a
-          // file the user has already moved on from, then potentially
-          // mount a stale view over the new one.
-          if (e && e.message === 'superseded') {
-            this._setLoading(false);
-            return;
-          }
-          if (!e || e.message !== 'workers-unavailable') {
-            console.warn('[timeline] worker parse failed; falling back to main-thread parse:', e);
-          }
-          view = null; // fall through to sync path
+      const workerKind = this._timelineWorkerKind(ext);
+      try {
+        view = await this._timelineParseInWorker(file, buffer, ext);
+      } catch (e) {
+        // A newer file load has bumped the timeline-channel token and
+        // aborted this parse. Bail out entirely — `_loadFile` has
+        // already kicked off the new view, and falling through to the
+        // synchronous main-thread parse here would waste CPU on a
+        // file the user has already moved on from, then potentially
+        // mount a stale view over the new one.
+        if (e && e.message === 'superseded') {
+          this._setLoading(false);
+          return;
         }
+        throw e;
       }
 
       // ── Synchronous fallback (legacy path) ─────────────────────────
@@ -1142,6 +876,295 @@ extendApp({
       if (this._timelineMounting === mounting) this._timelineMounting = null;
       this._setLoading(false);
     }
+  },
+
+  // Worker kind for a resolved Timeline extension / sniffed kind, or null.
+  _timelineWorkerKind(ext) {
+    if (ext === 'evtx') return 'evtx';
+    if (ext === 'csv' || ext === 'tsv' || ext === 'log'
+        || ext === 'syslog3164' || ext === 'syslog5424'
+        || ext === 'zeek' || ext === 'jsonl'
+        || ext === 'cloudtrail' || ext === 'cef'
+        || ext === 'leef' || ext === 'logfmt'
+        || ext === 'w3c' || ext === 'apache-error'
+        || ext === 'access-log') return 'csv';
+    if (ext === 'sqlite' || ext === 'db') return 'sqlite';
+    if (ext === 'pcap' || ext === 'pcapng' || ext === 'cap') return 'pcap';
+    return null;
+  },
+
+  // Parse `buffer` (resolved kind `ext`) in the Timeline worker and build
+  // the TimelineView. Used by the initial mount and by merges, so neither
+  // parses on the main thread. Returns null when workers are unavailable
+  // or the worker failed (callers fall back to the main-thread
+  // factories); throws Error('superseded') when a newer load cancelled
+  // the job.
+  async _timelineParseInWorker(file, buffer, ext) {
+    const workerKind = this._timelineWorkerKind(ext);
+    if (!(workerKind && window.WorkerManager
+        && typeof window.WorkerManager.runTimeline === 'function'
+        && window.WorkerManager.workersAvailable && window.WorkerManager.workersAvailable())) {
+      return null;
+    }
+    let view = null;
+    try {
+      // ── Buffer ownership ──
+      // `transferOriginal` controls only whether we hand the worker
+      // the live ArrayBuffer (zero-copy) or a `slice(0)` duplicate.
+      // It is independent of row streaming — Phase 6 promoted EVTX
+      // and SQLite to the same `rows-chunk` protocol CSV uses, so
+      // every kind streams now.
+      //
+      // Why CSV transfers and EVTX / SQLite copy:
+      //   - CSV / TSV: the host has no further use for the buffer
+      //     post-parse (no analyzer side-channel; the zero-row
+      //     escape hatch re-reads via `_loadFile`'s re-fetch path).
+      //     Transferring saves a 318 MB memcpy on multi-hundred-MB
+      //     drops — empirically halves peak memory there.
+      //   - EVTX: main thread still needs the buffer to drive
+      //     `EvtxDetector.analyzeForSecurity` post-parse.
+      //   - SQLite: the zero-row escape hatch passes `buffer` to
+      //     `_loadFile` so the file isn't re-read from disk.
+      const transferOriginal = (workerKind === 'csv');
+      const transfer = transferOriginal ? buffer : buffer.slice(0);
+
+      // ── Streaming RowStore builder (every kind) ──
+      // The worker emits `{event:'rows-chunk', bytes, offsets,
+      // rowCount}` every `WORKER_CHUNK_ROWS` rows. Each chunk's
+      // two ArrayBuffers ride the postMessage transfer list
+      // (zero-copy across the worker boundary), so we wrap them
+      // in typed-array views and hand them straight to
+      // `RowStoreBuilder.addChunk`. The structured-clone of the
+      // legacy `string[][]` batch — which doubled main-thread peak
+      // memory on the postback hand-off — is gone for every kind.
+      //
+      // W4: the worker now emits a `{event:'columns', columns}`
+      // event AHEAD of the first `rows-chunk`, so we can construct
+      // `RowStoreBuilder` and `addChunk` straight into it as the
+      // chunks land — no buffering. `pendingChunks` is the legacy
+      // fallback path: if a future worker bundle (or one that
+      // failed mid-header) never emits the early columns event,
+      // chunks accumulate in `pendingChunks` until the terminal
+      // `done` provides columns, then we replay them. Empty header
+      // files also hit the fallback (the worker skips
+      // `_postColumns` when `columns.length === 0`).
+      let builder = null;
+      const pendingChunks = [];
+      let rowsSeen = 0;
+      let lastSubtitleAt = 0;
+      // Perf-marker latches — flipped on the FIRST observation of
+      // each event kind so the harness sees worker→host first-byte
+      // and first-row deltas separately. Subsequent events don't
+      // re-stamp (we want the FIRST arrival, not the last).
+      let perfColumnsSeen = false;
+      let perfFirstChunkSeen = false;
+      const onBatch = (m) => {
+        if (!m) return;
+        if (m.event === 'columns') {
+          if (!perfColumnsSeen && typeof window !== 'undefined'
+              && window.__loupePerfMark) {
+            window.__loupePerfMark('workerColumnsEvent');
+            perfColumnsSeen = true;
+          }
+          // W4 early-mount path. Build the RowStoreBuilder NOW
+          // and replay any chunks that snuck in before the
+          // columns event (shouldn't happen with the current
+          // worker, but the worker → host event order isn't
+          // strictly guaranteed by the postMessage contract, so
+          // tolerate either ordering).
+          const cols = Array.isArray(m.columns) ? m.columns : [];
+          if (cols.length && !builder) {
+            builder = new RowStoreBuilder(cols);
+            if (pendingChunks.length) {
+              for (let i = 0; i < pendingChunks.length; i++) {
+                builder.addChunk(pendingChunks[i]);
+              }
+              pendingChunks.length = 0;
+            }
+          }
+          return;
+        }
+        if (m.event !== 'rows-chunk') return;
+        if (!perfFirstChunkSeen && typeof window !== 'undefined'
+            && window.__loupePerfMark) {
+          window.__loupePerfMark('workerFirstChunk');
+          perfFirstChunkSeen = true;
+        }
+        // Wrap the transferred buffers as typed-array views.
+        // Buffers are detached on the worker side post-transfer,
+        // so this is a zero-copy view into the bytes we own now.
+        const rc = m.rowCount | 0;
+        if (rc <= 0) return;
+        const chunk = {
+          bytes:    new Uint8Array(m.bytes),
+          offsets:  new Uint32Array(m.offsets),
+          rowCount: rc,
+        };
+        // The byte-level CSV parser reports it; others are rescanned.
+        if (typeof m.allAscii === 'boolean') chunk.allAscii = m.allAscii;
+        if (builder) {
+          // W4 fast path — chunks land directly into the builder
+          // as they arrive, so the post-`done` "assemble" loop
+          // becomes a single `finalize()` call instead of an
+          // O(chunks) replay of buffered references.
+          builder.addChunk(chunk);
+        } else {
+          // Legacy fallback — buffer until the terminal `done`
+          // (or a late `columns` event) provides the column list.
+          pendingChunks.push(chunk);
+        }
+        rowsSeen += rc;
+        // Live progress subtitle. Throttle updates to roughly
+        // one per 100 ms via a wall-clock comparison so high-
+        // frequency chunk flushes don't churn the DOM.
+        const now = (typeof performance !== 'undefined'
+          && performance.now) ? performance.now() : Date.now();
+        if (now - lastSubtitleAt >= 100) {
+          lastSubtitleAt = now;
+          try {
+            if (typeof this._setLoadingSubtitle === 'function') {
+              this._setLoadingSubtitle(
+                rowsSeen.toLocaleString() + ' rows…');
+            }
+          } catch (_) { /* best-effort progress UI */ }
+        }
+      };
+
+      // ── Per-call timeout ──
+      // Default `PARSER_LIMITS.WORKER_TIMEOUT_MS` is 5 min; for
+      // very large CSV / TSV files we scale roughly with size
+      // (~500 ms per MB of input plus the 5 min floor) so a 318 MB
+      // parse on a slow disk doesn't false-positive at the cap.
+      // Cap at 30 min — beyond that the user should pre-process
+      // the file rather than wait inside the analyser.
+      const baseTimeout = (typeof PARSER_LIMITS !== 'undefined'
+        && PARSER_LIMITS.WORKER_TIMEOUT_MS) || 300_000;
+      const sizeTimeout = Math.min(
+        30 * 60_000,
+        Math.max(baseTimeout, ((file && file.size) || 0) / 1_000_000 * 500)
+      );
+
+      // `.log` (Apache / Nginx CLF) is space-delimited; pass the
+      // delimiter explicitly because `CsvRenderer._delim` only
+      // probes `, ; \t |`. `kindHint: 'log'` switches the worker
+      // into log-mode: the bracketed CLF date cell is re-merged
+      // post-parse, the first row is treated as data (CLF has no
+      // header), and canonical column names are applied when the
+      // row width matches 9 (Combined) or 7 (Common).
+      //
+      // `kindHint: 'syslog3164'` (and the other structured-log
+      // hints introduced alongside) bypass CsvRenderer entirely
+      // and feed the buffer to a dedicated per-format tokeniser
+      // (see the matching `if (kindHint === ...)` branch in
+      // `timeline.worker.js::_parseCsv`). Structured-log loads
+      // also pass `fileLastModified` so the parser can infer the
+      // year for RFC 3164 timestamps deterministically.
+      const _structuredLog = (ext === 'syslog3164' || ext === 'syslog5424'
+                              || ext === 'zeek' || ext === 'jsonl'
+                              || ext === 'cloudtrail' || ext === 'cef'
+                              || ext === 'leef' || ext === 'logfmt'
+                              || ext === 'w3c' || ext === 'apache-error'
+                              || ext === 'access-log');
+      const opts = (workerKind === 'csv')
+        ? { explicitDelim: ext === 'tsv' ? '\t'
+              : (ext === 'log' ? ' ' : null),
+            kindHint:    ext === 'log' ? 'log'
+              : (_structuredLog ? ext : null),
+            fileLastModified: file && file.lastModified || 0,
+            onBatch, timeoutMs: sizeTimeout }
+        : { onBatch, timeoutMs: sizeTimeout };
+      const msg = await window.WorkerManager.runTimeline(transfer, workerKind, opts);
+      // Perf markers — terminal `done` resolved. Also stamp the
+      // worker's self-reported `parseMs` (added in
+      // `timeline.worker.js::onmessage`) onto the dedicated
+      // perf-state slot.
+      if (typeof window !== 'undefined' && window.__loupePerfMark) {
+        window.__loupePerfMark('workerDone');
+        if (msg && typeof msg.parseMs === 'number'
+            && window.__loupePerfWorkerParseMs) {
+          window.__loupePerfWorkerParseMs(msg.parseMs);
+        }
+        // Worker-internal marker bag + counters (additive — older
+        // worker bundles omit them, the host setter no-ops on
+        // missing/non-object). Surfaced via `perfState()` for the
+        // perf harness to attribute time inside the worker without
+        // a host-side `performance.now()` for every event.
+        if (msg && msg.workerMarks
+            && typeof msg.workerMarks === 'object'
+            && window.__loupePerfWorkerMarks) {
+          window.__loupePerfWorkerMarks(msg.workerMarks);
+        }
+        if (msg && msg.workerCounters
+            && typeof msg.workerCounters === 'object'
+            && window.__loupePerfWorkerCounters) {
+          window.__loupePerfWorkerCounters(msg.workerCounters);
+        }
+      }
+      // Clear the live "N rows…" subtitle the moment the worker
+      // hands back the terminal `done` — the build / mount phase
+      // has its own dedicated phrases so a stale row-count would
+      // be misleading. `_setLoading(false)` clears defensively too,
+      // but doing it here keeps the spinner clean during the
+      // intermediate RowStore-build window below.
+      try {
+        if (typeof this._setLoadingSubtitle === 'function') {
+          this._setLoadingSubtitle('');
+        }
+      } catch (_) { /* best-effort */ }
+      // Assemble the streamed `rows-chunk` payloads into a
+      // `RowStore` keyed by the columns the worker resolved from
+      // the header / schema. The terminal `msg` carries metadata
+      // only — its `rows` array is empty by contract. We splice
+      // the RowStore onto `msg.rowStore` and hand the (still-
+      // rowless) msg to `_buildTimelineViewFromWorker`.
+      //
+      // W4: in the common case the builder was constructed during
+      // streaming (on the early `columns` event) and chunks were
+      // applied as they arrived, so this block becomes a single
+      // `finalize()` call. The fallback branch handles two cases:
+      // (a) the worker never emitted a `columns` event (older
+      // bundle, or an empty-header file), and (b) chunks arrived
+      // before the columns event for some reason — they're then
+      // replayed into a freshly-constructed builder here.
+      {
+        if (!builder) {
+          const cols = Array.isArray(msg.columns) ? msg.columns : [];
+          builder = new RowStoreBuilder(cols);
+        }
+        if (pendingChunks.length) {
+          for (let i = 0; i < pendingChunks.length; i++) {
+            builder.addChunk(pendingChunks[i]);
+          }
+          // Drop the chunk list so the typed arrays are uniquely
+          // owned by the builder (and, after finalize, by the
+          // resulting RowStore).
+          pendingChunks.length = 0;
+        }
+        msg.rowStore = builder.finalize();
+        builder = null;
+      }
+      // Perf marker — `RowStore` is now sealed; next sub-phase is
+      // `TimelineView` construction (which runs the synchronous
+      // post-load passes: `_parseAllTimestamps`,
+      // `_buildStableStackColorMap`, `_rebuildSusBitmap`,
+      // `_rebuildDetectionBitmap`, `_recomputeFilter`, `_buildDOM`).
+      if (typeof window !== 'undefined' && window.__loupePerfMark) {
+        window.__loupePerfMark('rowStoreFinalized');
+        window.__loupePerfMark('timelineViewCtorStart');
+      }
+      view = this._buildTimelineViewFromWorker(
+        file, workerKind, msg, transferOriginal ? null : buffer);
+      if (typeof window !== 'undefined' && window.__loupePerfMark) {
+        window.__loupePerfMark('timelineViewCtorEnd');
+      }
+    } catch (e) {
+      if (e && e.message === 'superseded') throw e;
+      if (!e || e.message !== 'workers-unavailable') {
+        console.warn('[timeline] worker parse failed; falling back to main-thread parse:', e);
+      }
+      return null;
+    }
+    return view;
   },
 
   // Hide the analyser chrome that doesn't belong on a Timeline screen:
@@ -1412,7 +1435,12 @@ extendApp({
       }
 
       const existingLabels = new Set(this._timelineExistingSources(live()).map(s => s.sourceLabel));
-      newSource = await timelineSourceFromFile(file, buffer, kindHint, existingLabels);
+      // Parse in the Timeline worker when available (main-thread factories
+      // otherwise). A newer file load cancels the worker job ('superseded');
+      // the catch below then finds the Timeline gone and queues the file.
+      newSource = await timelineSourceFromFile(file, buffer, kindHint, existingLabels, {
+        buildView: (f, b, k) => this._timelineParseInWorker(f, b, k),
+      });
       const cur = live();
       if (!cur) {
         releaseSourceRecord(newSource);
