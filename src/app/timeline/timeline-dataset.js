@@ -153,6 +153,53 @@ class TimelineDataset {
   }
 
   /**
+   * Categorical view of one column: `codes[row]` indexes `values` (distinct
+   * cell strings in first-seen order). Built once and cached — base
+   * columns never change and an extracted column is keyed on its `values`
+   * array — so per-render passes such as the histogram's stack-by count
+   * stop decoding the same column on every render. Returns null for a
+   * column with more than `maxDistinct` distinct values (callers read
+   * cells instead); a 2,000-row probe skips obviously high-cardinality
+   * columns without decoding them all.
+   */
+  columnCodes(totalCol, maxDistinct) {
+    if (!(totalCol >= 0 && totalCol < this.totalColCount)) return null;
+    const cap = maxDistinct || 65536;
+    const baseLen = this._store.colCount;
+    const owner = totalCol < baseLen
+      ? this._store
+      : (this._extractedCols[totalCol - baseLen] || {}).values;
+    if (!owner) return null;
+    const cache = this._codeCache || (this._codeCache = new Map());
+    const hit = cache.get(totalCol);
+    if (hit && hit.owner === owner) return hit.result;
+    const n = this.rowCount;
+    let result = null;
+    const probe = Math.min(n, 2000);
+    const seen = new Set();
+    for (let r = 0; r < probe; r++) seen.add(this.cellAt(r, totalCol));
+    if (!(probe >= 200 && seen.size > probe * 0.5 && n > cap)) {
+      const codes = new Int32Array(n);
+      const values = [];
+      const index = new Map();
+      result = { codes, values };
+      for (let r = 0; r < n; r++) {
+        const v = this.cellAt(r, totalCol);
+        let id = index.get(v);
+        if (id === undefined) {
+          if (values.length >= cap) { result = null; break; }
+          id = values.length;
+          values.push(v);
+          index.set(v, id);
+        }
+        codes[r] = id;
+      }
+    }
+    cache.set(totalCol, { owner, result });
+    return result;
+  }
+
+  /**
    * P3-F: Fill `out[0..totalColCount)` with every cell of `origRow`,
    * resolving base columns via `RowStore.getRowInto` (one chunk search
    * per row instead of one per cell) and extracted columns via direct

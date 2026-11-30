@@ -803,7 +803,31 @@ Object.assign(TimelineView.prototype, {
 
     let stackKeys = null;
     let stackKeyOf = null;
-    if (Number.isInteger(stackCol)) {
+    let stackIdxOf = null;
+    // Cached categorical codes (TimelineDataset.columnCodes) avoid decoding
+    // the stack column twice per row on every render. Same keys and order
+    // as the cell path below: first-seen order, stable-sorted by count.
+    const cc = Number.isInteger(stackCol) && this._dataset
+      && typeof this._dataset.columnCodes === 'function'
+      ? this._dataset.columnCodes(stackCol) : null;
+    if (cc) {
+      const codes = cc.codes;
+      const perCode = new Int32Array(cc.values.length);
+      const order = [];
+      for (let i = 0; i < idx.length; i++) {
+        const c = codes[idx[i]];
+        if (perCode[c]++ === 0) order.push(c);
+      }
+      const sorted = order.map(c => [c, perCode[c]]).sort((a, b) => b[1] - a[1]);
+      stackKeys = sorted.map(e => cc.values[e[0]]);
+      const keyIdxOfCode = new Int32Array(cc.values.length).fill(-1);
+      sorted.forEach((e, si) => { keyIdxOfCode[e[0]] = si; });
+      const last = stackKeys.length - 1;
+      stackIdxOf = (dataIdx) => {
+        const ki = keyIdxOfCode[codes[dataIdx]];
+        return ki >= 0 ? ki : last;
+      };
+    } else if (Number.isInteger(stackCol)) {
       const counts = new Map();
       for (let i = 0; i < idx.length; i++) {
         const v = this._cellAt(idx[i], stackCol);
@@ -831,7 +855,9 @@ Object.assign(TimelineView.prototype, {
       if (rel < 0 || rel > rangeMs) continue;
       let b = Math.floor(rel / bucketMs);
       if (b >= bucketCount) b = bucketCount - 1;
-      if (stackKeyOf) {
+      if (stackIdxOf) {
+        buckets[b * k + stackIdxOf(di)]++;
+      } else if (stackKeyOf) {
         const key = stackKeyOf(di);
         const ki = stackKeyIdx.get(key);
         buckets[b * k + (ki !== undefined ? ki : 0)]++;

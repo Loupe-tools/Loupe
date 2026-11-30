@@ -273,9 +273,19 @@ function _scanChunkAllAscii(bytes) {
 // V8's argument-count threshold (the spec is engine-defined; 65 535 is
 // the floor in V8, but Safari has historically been more conservative
 // — 4 KB is comfortably under every observed limit).
+// Past ~56 bytes Chromium's TextDecoder beats `fromCharCode.apply` and its
+// cost stays flat (1.5 KB cell: 0.4 µs vs 4.2 µs); below that the call
+// overhead loses. For 7-bit input both give the same string (a UTF-8 BOM
+// can't occur), so long cells — JSON blobs, user agents — go through the
+// decoder.
+const _ASCII_DECODER_MIN = 64;
+let _asciiDecoder = null;
 function _decodeAsciiSlice(bytes, start, end) {
   const len = end - start;
   if (len === 0) return '';
+  if (len >= _ASCII_DECODER_MIN) {
+    return (_asciiDecoder ||= new TextDecoder('utf-8')).decode(bytes.subarray(start, end));
+  }
   if (len <= 4096) {
     // V8 fast path — fromCharCode.apply on a typed-array view is
     // accelerated; the spread alternative (`...bytes.subarray(...)`)

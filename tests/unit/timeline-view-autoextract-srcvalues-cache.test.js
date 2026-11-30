@@ -82,13 +82,13 @@ test('_addRegexExtractNoRender main loop uses srcValues with _cellAt fallback', 
 
 // ── Auto-extract side: pump groups by sourceCol and threads cache ──────────
 
-test('_applyAutoProposal accepts srcValues as a 2nd positional arg', () => {
+test('_applyAutoProposal accepts srcValues and parsedRows positional args', () => {
   // The arity bump is the public surface of the optimisation — every
   // future caller gets the same opt-in. Manual / dialog callers that
-  // omit the arg keep working because the helpers fall back to
-  // `_cellAt`.
-  assert.match(AUTO, /_applyAutoProposal\(p, srcValues\) \{/,
-    'expected `_applyAutoProposal(p, srcValues)` signature');
+  // omit the args keep working because the helpers fall back to
+  // `_cellAt` / `_jsonCache`.
+  assert.match(AUTO, /_applyAutoProposal\(p, srcValues, parsedRows\) \{/,
+    'expected `_applyAutoProposal(p, srcValues, parsedRows)` signature');
 });
 
 test('_applyAutoProposal threads srcValues into BOTH json and regex helpers', () => {
@@ -98,8 +98,8 @@ test('_applyAutoProposal threads srcValues into BOTH json and regex helpers', ()
   // part) collapse into two helpers, so `srcValues` should appear in
   // each helper's call site at least once.
   assert.match(AUTO,
-    /_addJsonExtractedColNoRender\(p\.sourceCol, p\.path, p\.proposedName, \{ autoKind: p\.kind, srcValues \}\);/,
-    'expected JSON helper call to forward srcValues');
+    /_addJsonExtractedColNoRender\(p\.sourceCol, p\.path, p\.proposedName, \{ autoKind: p\.kind, srcValues, parsedRows \}\);/,
+    'expected JSON helper call to forward srcValues and parsedRows');
 
   // Regex helper gets a bag — `srcValues` should be a property of
   // each call's options literal. Match the trailing `srcValues,` line
@@ -151,8 +151,8 @@ test('apply pump drops cache at group boundary (peak memory stays at one column)
   // string array. Without this the cache would grow to all 30 columns
   // by pump end on a wide grid.
   assert.match(AUTO,
-    /const next = ranked\[idx\];\s*if \(!next \|\| next\.sourceCol !== cachedSrcCol\) \{\s*cachedSrcValues = null;\s*cachedSrcCol = -1;\s*\}/,
-    'expected the cache-drop gate to release the buffer at group boundaries');
+    /const next = ranked\[idx\];\s*if \(!next \|\| next\.sourceCol !== cachedSrcCol\) \{\s*cachedSrcValues = null;\s*cachedParsed = null;\s*cachedSrcCol = -1;\s*\}/,
+    'expected the cache-drop gate to release both caches at group boundaries');
 });
 
 test('apply pump passes cachedSrcValues into _applyAutoProposal', () => {
@@ -160,6 +160,15 @@ test('apply pump passes cachedSrcValues into _applyAutoProposal', () => {
   // through. A caller that forgets the second arg silently regresses
   // every helper to the `_cellAt` path.
   assert.match(AUTO,
-    /this\._applyAutoProposal\(p, cachedSrcValues\);/,
-    'expected `_applyAutoProposal(p, cachedSrcValues)` invocation');
+    /this\._applyAutoProposal\(p, cachedSrcValues, cachedParsed\);/,
+    'expected `_applyAutoProposal(p, cachedSrcValues, cachedParsed)` invocation');
+});
+
+test('JSON proposals in a group share one parse per row', () => {
+  // Built lazily on the group's first JSON proposal; the JSON helper
+  // reads `parsedRows[i]` instead of a `_jsonCache` lookup per row.
+  assert.match(AUTO, /if \(!cachedParsed && \(p\.kind === 'json-url'/,
+    'expected lazy per-group JSON parse');
+  assert.match(DRAWER, /const parsedRows = \(opts && Array\.isArray\(opts\.parsedRows\)/,
+    'expected the JSON helper to accept `opts.parsedRows`');
 });

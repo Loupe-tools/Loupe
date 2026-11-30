@@ -151,6 +151,26 @@ Object.assign(TimelineView.prototype, {
     // pick, regex tab, persisted-regex replay).
     const srcValues = (opts && Array.isArray(opts.srcValues)
       && opts.srcValues.length === this.store.rowCount) ? opts.srcValues : null;
+    // Optional pre-parsed column from the same pump group: `parsedRows[i]`
+    // is the row's parsed JSON (null when empty / invalid), shared by every
+    // JSON proposal on the column. Avoids one `_jsonCache` Map lookup per
+    // row per proposal and keeps 100k parsed objects out of the long-lived
+    // cache.
+    const parsedRows = (opts && Array.isArray(opts.parsedRows)
+      && opts.parsedRows.length === this.store.rowCount) ? opts.parsedRows : null;
+    if (parsedRows) {
+      for (let i = 0; i < parsedRows.length; i++) {
+        const parsed = parsedRows[i];
+        if (parsed == null || typeof parsed !== 'object') { values[i] = ''; continue; }
+        const v = this._jsonPathGetWithStar(parsed, path);
+        values[i] = v == null ? '' : (typeof v === 'object' ? JSON.stringify(v) : String(v));
+      }
+      this._dataset.addExtractedCol({
+        name, kind: (opts && opts.autoKind) ? 'auto' : 'json',
+        sourceCol: colIdx, path, values,
+      });
+      return;
+    }
 
     // Cache key: encode both the source column and the row index so that
     // two JSON columns at different indices don't collide. We use a

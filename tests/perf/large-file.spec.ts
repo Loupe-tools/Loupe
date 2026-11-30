@@ -8,9 +8,11 @@
 // picker fires:
 //
 //   rendered       `currentResult` set and the loading overlay hidden
+//                  (Timeline: first grid row painted)
 //   sidebar        the sidebar's first full paint (`_sidebarPainted`)
 //   yara           auto-YARA finished (`_yaraResults` set)
-//   idle           no worker busy and nothing pending, held for 300 ms
+//   idle           no worker busy and nothing pending (Timeline: auto-
+//                  extract / GeoIP / queued renders done), held for 300 ms
 //
 // plus the last job time of each worker channel (`WorkerManager.stats()`),
 // CDP heap / task metrics at idle, and the top main-thread functions by
@@ -95,11 +97,17 @@ test.describe('Large-file performance', () => {
             while (performance.now() < deadline) {
               const now = performance.now();
               const loading = !document.getElementById('loading')!.classList.contains('hidden');
-              if (out.rendered < 0 && a.currentResult && !loading) out.rendered = now - t0;
-              if (out.sidebar < 0 && a._sidebarPainted) out.sidebar = now - t0;
-              if (out.yara < 0 && a._yaraResults && !a._yaraScanInProgress) out.yara = now - t0;
+              // A Timeline has no sidebar or auto-YARA: it is "rendered" at
+              // its first grid paint and busy while auto-extract runs.
+              const tl = a._timelineCurrent;
+              const tlPainted = !!(tl && document.querySelector('#timeline-root .grid-row'));
+              if (out.rendered < 0 && ((a.currentResult && !loading) || tlPainted)) out.rendered = now - t0;
+              if (out.sidebar < 0 && (a._sidebarPainted || tlPainted)) out.sidebar = now - t0;
+              if (out.yara < 0 && ((a._yaraResults && !a._yaraScanInProgress) || tlPainted)) out.yara = now - t0;
               const st = (window as any).WorkerManager.stats();
-              const busy = Object.values(st).some((c: any) => c.busy);
+              const tlBusy = !!(tl && (tl._autoExtractIdleHandle || tl._postMountAutoExtractTimer
+                || tl._autoExtractApplying || tl._postMountGeoipTimer || (tl._pendingTasks && tl._pendingTasks.size)));
+              const busy = tlBusy || !!a._timelineLoadInFlight || Object.values(st).some((c: any) => c.busy);
               const quiet = out.rendered >= 0 && out.sidebar >= 0 && out.yara >= 0 && !busy && !loading;
               if (quiet) {
                 if (quietSince < 0) quietSince = now;
@@ -121,7 +129,7 @@ test.describe('Large-file performance', () => {
             return {
               workers,
               yaraHits: (a._yaraResults || []).length,
-              iocs: a.findings && a.findings.interestingStrings ? a.findings.interestingStrings.length : 0,
+              iocs: a._timelineCurrent ? 0 : (a.findings && a.findings.interestingStrings ? a.findings.interestingStrings.length : 0),
               risk: a.findings ? a.findings.risk : null,
             };
           });
