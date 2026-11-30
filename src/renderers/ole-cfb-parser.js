@@ -26,6 +26,7 @@ class OleCfbParser {
     this._dir = this._readDir(this.dv.getUint32(0x30, true));
     if (!this._dir.length) throw new Error('OLE: empty directory');
     const root = this._dir[0];
+    this.rootClsid = root.clsid || '';
     this._mini = this._chain(root.start, root.size, false);
     if (root.child < 0xFFFFFFF0) this._walk(root.child, '', 0);
     return this;
@@ -162,6 +163,19 @@ class OleCfbParser {
     return res;
   }
 
+  // Directory-entry CLSID as an upper-case GUID string ('' when all zero).
+  _clsid(off) {
+    const d = this.dv, h = (n, w) => n.toString(16).padStart(w, '0');
+    if (off + 16 > this.buf.length) return '';
+    let zero = true;
+    for (let i = 0; i < 16; i++) if (this.buf[off + i]) { zero = false; break; }
+    if (zero) return '';
+    let tail = '';
+    for (let i = 8; i < 16; i++) tail += h(this.buf[off + i], 2);
+    return (h(d.getUint32(off, true), 8) + '-' + h(d.getUint16(off + 4, true), 4) + '-' +
+      h(d.getUint16(off + 6, true), 4) + '-' + tail.slice(0, 4) + '-' + tail.slice(4)).toUpperCase();
+  }
+
   _readDir(first) {
     const dir = []; let sec = first;
     const bufLen = this.buf.length;
@@ -188,6 +202,7 @@ class OleCfbParser {
           child: this.dv.getUint32(b + 76, true),
           start: this.dv.getUint32(b + 116, true),
           size: this.dv.getUint32(b + 120, true),
+          clsid: this._clsid(b + 80),
         });
       }
       sec = this._fat[sec] ?? 0xFFFFFFFE;

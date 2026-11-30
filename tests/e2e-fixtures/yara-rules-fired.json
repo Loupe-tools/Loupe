@@ -247,6 +247,18 @@
       "VBA_Sleep_Delay",
       "VBA_WbemDisp_WMI"
     ],
+    "examples/office/malicious-objects.rtf": [
+      "Office_Equation_Editor_CLSID",
+      "Office_OLE_Embedded_Object",
+      "RTF_Embedded_Object",
+      "RTF_Equation_Editor_Exploit",
+      "RTF_Nested_Objects",
+      "RTF_ObjClass_Exploit",
+      "RTF_ObjUpdate_AutoExec",
+      "RTF_Package_Object",
+      "Standalone_RTF_Exploit_Patterns",
+      "Standalone_RTF_OLE_Keywords"
+    ],
     "examples/office/ooxml-attack-surface.docx": [
       "OOXML_DDE_Field_Code",
       "Office_DDE_AutoLink_OOXML",
@@ -438,9 +450,9 @@
     ]
   },
   "summary": {
-    "anchorFixtures": 81,
-    "rulesFiredInCorpus": 274,
-    "rulesUnanchored": 319,
+    "anchorFixtures": 82,
+    "rulesFiredInCorpus": 284,
+    "rulesUnanchored": 309,
     "totalRulesDefined": 593
   },
   "unanchoredRules": [
@@ -628,9 +640,7 @@
     "Office_ActiveX_Embedded",
     "Office_DDE_AutoLink_Legacy",
     "Office_Encrypted_Content",
-    "Office_Equation_Editor_CLSID",
     "Office_Follina_MSDT",
-    "Office_OLE_Embedded_Object",
     "OneNote_Embedded_PE",
     "OneNote_Embedded_Script",
     "PCAP_Cobalt_Strike_Malleable_C2",
@@ -695,14 +705,8 @@
     "REG_Persistence_Winlogon",
     "REG_Suspicious_Values",
     "REG_UAC_Disable",
-    "RTF_Embedded_Object",
-    "RTF_Equation_Editor_Exploit",
     "RTF_Large_Hex_Blob",
-    "RTF_Nested_Objects",
     "RTF_Obfuscated_Header",
-    "RTF_ObjClass_Exploit",
-    "RTF_ObjUpdate_AutoExec",
-    "RTF_Package_Object",
     "Reassembled_DownloadExec_Chain",
     "Reassembled_IEX_Invocation",
     "Reassembled_Reverse_Shell_Indicator",
@@ -725,8 +729,6 @@
     "Scheduled_Task_XML",
     "Space_Delimited_Hex_Payload",
     "Standalone_LNK_Argument_Patterns",
-    "Standalone_RTF_Exploit_Patterns",
-    "Standalone_RTF_OLE_Keywords",
     "Suspicious_Finger_LOLBin",
     "Tunneling_Tool_Reference",
     "URL_Shortcut_To_Script_Handler",

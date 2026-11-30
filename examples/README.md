@@ -18,6 +18,7 @@ Headline samples are listed below; each subdirectory contains more.
 - [`office/macro-dropper.docm`](office/macro-dropper.docm) — Word document whose (inert) macros exercise every VBA rule
 - [`office/ooxml-attack-surface.docx`](office/ooxml-attack-surface.docx) — DDEAUTO field, remote INCLUDEPICTURE, remote template, remote linked OLE object (inert)
 - [`office/xlm-macro.xlsm`](office/xlm-macro.xlsm) — hidden Excel 4.0 macro sheet run by Auto_Open, plus a WEBSERVICE formula (inert)
+- [`office/malicious-objects.rtf`](office/malicious-objects.rtf) — RTF dropper shapes: packaged script with `\objupdate`, Equation Editor object behind obfuscated hex and a lying `\objclass`, OLE2Link to a remote HTA (inert)
 - [`office/vba-stomped.docm`](office/vba-stomped.docm) — VBA stomping: the module's source is a decoy, its compiled p-code holds a PowerShell download
 - [`pdf/javascript-example.pdf`](pdf/javascript-example.pdf) — PDF with `/OpenAction` triggering embedded JavaScript
 - [`pdf/objstm-javascript.pdf`](pdf/objstm-javascript.pdf) — the same idea hidden in a compressed object stream (inert)

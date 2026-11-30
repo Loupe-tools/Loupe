@@ -258,9 +258,12 @@ rule RTF_Equation_Editor_Exploit
     strings:
         $rtf = "{\\rtf"
         $clsid = "0002ce02" nocase
+        $clsid_hex = "02ce020000000000c000000000000046" nocase
+        $clsid_bin = { 02 CE 02 00 00 00 00 00 C0 00 00 00 00 00 00 46 }
+        $eqn_stream = "Equation Native" wide
 
     condition:
-        $rtf at 0 and $clsid
+        $rtf at 0 and any of ($clsid*, $eqn_stream)
 }
 
 rule RTF_Obfuscated_Header

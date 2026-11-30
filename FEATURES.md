@@ -29,7 +29,7 @@ Extensionless and renamed files are auto-routed via magic-byte sniff, extension 
 | **Office (modern)** | `.docx` `.docm` `.xlsx` `.xlsm` `.pptx` `.pptm` `.ods` |
 | **Office (legacy)** | `.doc` `.xls` `.ppt` |
 | **OpenDocument** | `.odt` (text) · `.odp` (presentation) |
-| **RTF** | `.rtf` — text extraction + OLE/exploit analysis |
+| **RTF** | `.rtf` — text extraction, decoded OLE objects you can open, exploit analysis |
 | **Document attack vectors** | `.iqy` (Internet Query — phishing-pulled URL → worksheet) · `.slk` (SYLK — DDE-injection / formula attack vector) · `.xsl` `.xslt` (XSLT — T1220 SquiblyTwo signed-binary proxy execution via wmic.exe / msxsl.exe) — Excel-readable script-like formats abused as macro-warning bypass |
 | **PDF** | `.pdf` |
 | **Email** | `.eml` `.msg` |
@@ -118,7 +118,7 @@ Extensionless and renamed files are auto-routed via magic-byte sniff, extension 
 | **EML / email analysis** | Full RFC 5322 / MIME parser — headers, multipart body, attachments, SPF / DKIM / DMARC auth results, tracking pixel detection. Outlook `.msg` gets the same checks: Loupe rebuilds the message from its transport headers and bodies, reads both Unicode and older ANSI string properties (with the message code page), and recovers the body from compressed RTF (including HTML wrapped in RTF) when that is the only copy. YARA sees the headers and bodies as text. |
 | **Phishing pretext detection** | EML and MSG flag display-name / sender-domain mismatch against a curated brand list (PayPal, Microsoft, Apple, banks, shippers, …) — catches the "PayPal Support &lt;attacker@evil.tld&gt;" pattern; also fires when the display-name embeds a domain literal that disagrees with the actual sender domain. |
 | **OneNote analysis** | FileDataStoreObject parsing with MIME-sniffed embedded blobs, phishing-lure detection. |
-| **RTF analysis** | Text extraction plus OLE-object and exploit-pattern detection. |
+| **RTF analysis** | Text extraction, plus every `\objdata` object decoded the way Word reads it (junk groups, control words and stray characters in the hex are skipped, and flagged as obfuscation). The OLE 1.0 header gives the real class, so a `\objclass` that lies is caught. Equation Editor objects (class, storage CLSID, `Equation Native` stream, over-long MTEF font name — CVE-2017-11882 / CVE-2018-0802), OLE2Link URL monikers (CVE-2017-0199), and Package objects (file name, source and drop paths) are identified. Packaged files and embedded compound files open in place or download, and YARA scans them. |
 
 ### Windows
 

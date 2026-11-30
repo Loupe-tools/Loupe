@@ -4066,22 +4066,72 @@ body.dark .rtf-ole-section {
   border-color: rgb(var(--risk-high-rgb) / .25);
 }
 
-.rtf-ole-item {
-  padding: 4px 8px;
-  margin: 2px 0;
-  font-size: 12px;
-  border-radius: 4px;
-  font-family: monospace;
+.rtf-object-table {
+  table-layout: fixed;
 }
 
-.rtf-ole-high {
+.rtf-object-table th:nth-child(1) { width: 28px; }
+.rtf-object-table th:nth-child(2) { width: 96px; }
+.rtf-object-table th:nth-child(3) { width: 14%; }
+.rtf-object-table th:nth-child(4) { width: 64px; }
+.rtf-object-table th:nth-child(6) { width: 160px; }
+
+.rtf-object-table td {
+  vertical-align: top;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+
+.rtf-object-details div {
+  margin-bottom: 2px;
+}
+
+.rtf-verdict {
+  font-weight: 600;
+}
+
+.rtf-verdict-critical {
+  color: var(--risk-critical);
+}
+
+.rtf-verdict-high {
   color: var(--risk-high);
-  background: rgb(var(--risk-high-rgb) / .06);
 }
 
-.rtf-ole-medium {
+.rtf-verdict-medium {
   color: var(--risk-med);
-  background: rgba(251, 191, 36, .06);
+}
+
+.rtf-object-actions div:not(.rtf-payload-name) {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+
+.rtf-object-name {
+  font-weight: 600;
+}
+
+.rtf-object-flags {
+  font-family: monospace;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.rtf-payload-name {
+  font-family: monospace;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rtf-ole-keywords {
+  margin-top: 8px;
+  font-family: monospace;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .rtf-raw-details {
