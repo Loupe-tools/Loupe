@@ -45,24 +45,26 @@ rule Right_To_Left_Override
 rule Standalone_Script_Shell_Execution
 {
     meta:
-        description = "Two or more script/shell execution indicators co-located (standalone match)"
+        description = "Script creates a COM shell object and runs a command through it (WScript.Shell / Shell.Application / CreateObject with Run, Exec, Shell or ShellExecute)"
         severity    = "medium"
         category    = "execution"
         mitre       = "T1059"
-        applies_to  = "any, decoded-payload"
+        applies_to  = "any, !is_native_binary, decoded-payload"
 
     strings:
-        $wscript_shell   = "WScript.Shell" ascii wide nocase
-        $create_object   = "CreateObject" ascii wide nocase
-        $get_object      = "GetObject" ascii wide nocase
-        $shell_call      = /\bShell\s*\(/ nocase
-        $shell_execute   = "ShellExecute" ascii wide nocase
-        $shell_app       = "Shell.Application" ascii wide nocase
-        $run_call        = /\bRun\s*\(/ nocase
-        $exec_call       = /\bExec\s*\(/ nocase
+        $wscript_shell = "WScript.Shell" ascii wide nocase
+        $shell_app     = "Shell.Application" ascii wide nocase
+        $create_object = /CreateObject\s*\(\s*["']/ nocase
+        $active_x      = /new\s+ActiveXObject\s*\(\s*["']/ nocase
+        $get_object    = /GetObject\s*\(\s*["'](winmgmts|new:|script:)/ nocase
+        $shell_call    = /(^|[^\w.])Shell\s*[("]/ nocase
+        $shell_execute = /\.ShellExecute\b/ nocase
+        $run_call      = /\.Run\s*[("]/ nocase
+        $exec_call     = /\.Exec\s*[("]/ nocase
 
     condition:
-        2 of them
+        any of ($wscript_shell, $shell_app, $create_object, $active_x, $get_object) and
+        any of ($shell_call, $shell_execute, $run_call, $exec_call)
 }
 
 rule Standalone_COM_Objects
@@ -87,28 +89,22 @@ rule Standalone_COM_Objects
 rule Standalone_Download_Network_Indicators
 {
     meta:
-        description = "Two or more network/download indicators co-located (standalone match)"
+        description = "Two or more different download primitives — .NET WebClient, PowerShell web cmdlets, BITS, ActiveX XMLHTTP / WinHttp, URLDownloadToFile, InternetExplorer automation"
         severity    = "medium"
         category    = "command-and-control"
         mitre       = "T1105"
-        applies_to  = "any, decoded-payload"
+        applies_to  = "any, !is_native_binary, decoded-payload"
 
     strings:
-        $dl_file       = "DownloadFile" ascii wide nocase
-        $dl_string     = "DownloadString" ascii wide nocase
-        $webclient     = "Net.WebClient" ascii wide nocase
-        $xmlhttp       = "XMLHTTP" ascii wide nocase
-        $msxml2        = "MSXML2" ascii wide nocase
-        $ms_xmlhttp    = "Microsoft.XMLHTTP" ascii wide nocase
-        $winhttp       = "WinHttp.WinHttpRequest" ascii wide nocase
-        $urldownload   = "URLDownloadToFile" ascii wide nocase
-        $iwr           = "Invoke-WebRequest" ascii wide nocase
-        $irm           = "Invoke-RestMethod" ascii wide nocase
-        $bits_transfer = "Start-BitsTransfer" ascii wide nocase
-        $inet_connect  = "InternetConnectA" ascii wide nocase
-        $ie_app        = "InternetExplorer.Application" ascii wide nocase
-        $xmlhttp_req   = "XMLHttpRequest" ascii wide nocase
-        $msxml2_xmlhttp = "MSXML2.XMLHTTP" ascii wide nocase
+        $webclient  = "Net.WebClient" ascii wide nocase
+        $dl_method  = /\.Download(String|File|Data)\s*\(/ nocase
+        $ps_web     = /Invoke-(WebRequest|RestMethod)|\biwr\b|\birm\b/ nocase
+        $bits       = /Start-BitsTransfer|bitsadmin(\.exe)?\s+\/transfer/ nocase
+        $activex    = /(Microsoft|MSXML2)\.(Server)?XMLHTTP/ nocase
+        $winhttp    = "WinHttp.WinHttpRequest" ascii wide nocase
+        $urldl      = "URLDownloadToFile" ascii wide nocase
+        $ie_app     = "InternetExplorer.Application" ascii wide nocase
+        $stream     = "ADODB.Stream" ascii wide nocase
 
     condition:
         2 of them
@@ -117,30 +113,25 @@ rule Standalone_Download_Network_Indicators
 rule Standalone_PowerShell_Indicators
 {
     meta:
-        description = "Two or more PowerShell indicators co-located (standalone match)"
+        description = "PowerShell launch line with two or more stager traits — encoded payload, -nop, -noni, hidden window, -ep bypass, iex, download cradle, base64 decoding"
         severity    = "medium"
         category    = "execution"
         mitre       = "T1059.001"
-        applies_to  = "any, decoded-payload"
+        applies_to  = "any, !is_native_binary, decoded-payload"
 
     strings:
-        $iex            = "Invoke-Expression" ascii wide nocase
-        $iex_alias      = /\biex\s/ nocase
-        $start_process  = "Start-Process" ascii wide nocase
-        $new_object     = "New-Object" ascii wide nocase
-        $enc_cmd        = "-EncodedCommand" ascii wide nocase
-        $enc_short      = /\s-enc\s/ nocase
-        $enc_e          = /\s-e\s/ nocase
-        $nop            = "-nop" ascii wide nocase
-        $noni           = "-noni" ascii wide nocase
-        $hidden_win     = "-w hidden" ascii wide nocase
-        $invoke_cmd     = "Invoke-Command" ascii wide nocase
-        $add_type       = "Add-Type" ascii wide nocase
-        $reflection     = "System.Reflection.Assembly" ascii wide nocase
-        $ps_enc_payload = /-[Ee](?:nc|ncodedcommand)\s+[A-Za-z0-9+\/=]{20,}/
+        $ps     = /\b(powershell|pwsh)(\.exe)?\b/ nocase
+        $enc    = /\s[-\/]e(nc|ncodedcommand)?\s+[A-Za-z0-9+\/=]{20,}/ nocase
+        $nop    = /\s[-\/]nop(rofile)?\b/ nocase
+        $noni   = /\s[-\/]noni(nteractive)?\b/ nocase
+        $hidden = /\s[-\/]w(indowstyle)?\s+(hidden|1)\b/ nocase
+        $bypass = /\s[-\/](ep|exec|executionpolicy)\s+(bypass|unrestricted)\b/ nocase
+        $iex    = /\b(iex|Invoke-Expression)\b/ nocase
+        $cradle = /DownloadString|DownloadFile|DownloadData|Net\.WebClient|\biwr\b|Invoke-WebRequest/ nocase
+        $b64    = "FromBase64String" ascii wide nocase
 
     condition:
-        2 of them
+        $ps and 2 of ($enc, $nop, $noni, $hidden, $bypass, $iex, $cradle, $b64)
 }
 
 rule Standalone_LOLBin_Indicators
@@ -150,7 +141,7 @@ rule Standalone_LOLBin_Indicators
         severity    = "info"
         category    = "defense-evasion"
         mitre       = "T1218"
-        applies_to  = "any, decoded-payload"
+        applies_to  = "any, !is_native_binary, decoded-payload"
 
     strings:
         $certutil   = "certutil" nocase fullword

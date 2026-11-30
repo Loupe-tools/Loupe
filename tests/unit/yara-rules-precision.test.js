@@ -93,3 +93,12 @@ test('PPAM_PPTM_AddIn and Office_Equation_Editor_CLSID', () => {
   assert.equal(hits.length, 1);
   assert.equal(hits[0].meta.severity, 'medium');
 });
+
+test('VBA shell rules: Shell with a variable argument', () => {
+  const vba = src => Uint8Array.from(Buffer.from('PK\x03\x04\r\nAttribute VB_Name = "M"\r\n' + src, 'latin1'));
+  const hit = fired(vba('Sub AutoOpen()\r\n  cmd = "powershell.exe -nop -w hidden"\r\n  Shell cmd, vbHide\r\nEnd Sub\r\n'), 'docx');
+  assert.ok(hit.has('VBA_Shell_Execution'));
+  assert.ok(hit.has('VBA_PowerShell_Invocation'));
+  // Prose in a comment is not a call.
+  assert.ok(!fired(vba("' Shell execution detection demo\r\nSub A()\r\nEnd Sub\r\n"), 'docx').has('VBA_Shell_Execution'));
+});

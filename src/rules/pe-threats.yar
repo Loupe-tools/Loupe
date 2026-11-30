@@ -97,8 +97,8 @@ rule PE_PECompact_Packed {
 
 rule PE_Process_Injection_APIs {
     meta:
-        description = "PE imports process injection API combination"
-        severity = "high"
+        description = "PE imports remote-process memory and thread APIs used for injection — also used by debuggers and system tools; the PE view weighs imports by signer and size"
+        severity = "medium"
         category = "suspicious_api"
         mitre       = "T1055"
     strings:
@@ -217,8 +217,8 @@ rule PE_Dynamic_API_Resolution {
 
 rule PE_Service_Persistence {
     meta:
-        description = "PE creates Windows services with matched A or W variants of CreateService + OpenSCManager — most legitimate service-control code uses only one ANSI/Wide flavour, persistence droppers tend to ship full"
-        severity = "high"
+        description = "PE imports the service-control APIs (CreateService / OpenSCManager) — normal for installers and admin tools; the PE view weighs imports by signer and size"
+        severity = "low"
         category = "suspicious_api"
         mitre       = "T1543.003"
     strings:

@@ -1,8 +1,8 @@
 rule PE_Shellcode_Loader_Pattern
 {
     meta:
-        description = "PE imports memory manipulation APIs commonly used for shellcode loading"
-        severity    = "high"
+        description = "PE imports VirtualAlloc / VirtualProtect / RtlMoveMemory / LoadLibraryA — what shellcode loaders use, and also most C runtimes"
+        severity    = "low"
         category    = "execution"
         mitre       = "T1055"
 
@@ -42,8 +42,8 @@ rule PE_Download_Execute
 rule PE_Suspicious_Imports_Cluster
 {
     meta:
-        description = "PE binary imports 3+ suspicious APIs spanning injection, download, and execution categories"
-        severity    = "high"
+        description = "PE imports three or more injection, download or execution APIs — the PE view weighs imports by signer and size"
+        severity    = "medium"
         category    = "execution"
         mitre       = "T1055"
 

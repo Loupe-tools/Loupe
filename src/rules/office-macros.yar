@@ -45,7 +45,7 @@ rule VBA_Shell_Execution
 
     strings:
         $vb = "Attribute VB_Name"
-        $x_shell = /(VBA\.|[^\w.])Shell[ \t]*[("]/ nocase
+        $x_shell = /(VBA\.|[^\w.])Shell([ \t]*[("]|[ \t]+[A-Za-z_]\w*[ \t]*[,\r\n])/ nocase
         $x_wsh   = "WScript.Shell" nocase
         $x_run   = /\.(Run|Exec)[ \t(]/ nocase
         $x_se    = "ShellExecute" nocase
@@ -114,7 +114,7 @@ rule VBA_PowerShell_Invocation
     strings:
         $vb = "Attribute VB_Name"
         $ps = "powershell" nocase
-        $x_shell = /(VBA\.|[^\w.])Shell[ \t]*[("]/ nocase
+        $x_shell = /(VBA\.|[^\w.])Shell([ \t]*[("]|[ \t]+[A-Za-z_]\w*[ \t]*[,\r\n])/ nocase
         $x_wsh   = "WScript.Shell" nocase
         $x_run   = /\.(Run|Exec)[ \t(]/ nocase
         $x_se    = "ShellExecute" nocase
@@ -327,10 +327,11 @@ rule Office_DDE_AutoLink_Legacy
 rule Office_OLE_Embedded_Object
 {
     meta:
-        description = "Document contains embedded OLE object control words"
+        description = "RTF document embeds an OLE object (\\object / \\objdata / \\objemb)"
         severity    = "high"
         category    = "execution"
         mitre       = "T1204.002"
+        applies_to  = "rtf"
 
     strings:
         $a = "\\object" nocase
