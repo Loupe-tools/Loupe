@@ -44,6 +44,15 @@ async function theme(page: Page, id: string) {
   await page.waitForTimeout(200);
 }
 
+// Fold a sidebar section so the ones below it are in frame.
+async function fold(page: Page, section: string) {
+  await page.evaluate((key) => {
+    const d = document.querySelector(`details[data-sb-section="${key}"]`) as HTMLDetailsElement | null;
+    if (d) d.open = false;
+  }, section);
+  await page.waitForTimeout(150);
+}
+
 async function shot(page: Page, name: string) {
   fs.mkdirSync(OUT, { recursive: true });
   await page.screenshot({ path: path.join(OUT, name) });
@@ -89,6 +98,35 @@ test.describe('screenshots', () => {
       await page.keyboard.press('Escape');
       await page.waitForTimeout(150);
     }
+  });
+
+  test('macro', async ({ page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await gotoBundle(page);
+    await theme(page, 'dark');
+    await drop(page, 'examples/office/macro-dropper.docm');
+    await page.waitForTimeout(800);
+    await fold(page, 'fileInfo');
+    await shot(page, 'macro.png');
+  });
+
+  test('binary', async ({ page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await gotoBundle(page);
+    await theme(page, 'dark');
+    await drop(page, 'examples/pe/overlay-pe-in-pe.exe');
+    await page.waitForTimeout(800);
+    await shot(page, 'binary.png');
+  });
+
+  test('email', async ({ page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await gotoBundle(page);
+    await theme(page, 'dark');
+    await drop(page, 'examples/email/phishing-example.eml');
+    await page.waitForTimeout(800);
+    await fold(page, 'fileInfo');
+    await shot(page, 'email.png');
   });
 
   test('timeline', async ({ page }) => {

@@ -1,53 +1,189 @@
-<h1><img src="screenshots/logo.svg" width="36" height="36" alt="" align="top"> Loupe</h1>
+<div align="center">
 
-**Inspect suspicious files in your browser. Fully offline, one HTML file.**
+<img src="screenshots/logo.svg" width="88" height="88" alt="Loupe logo">
 
-Nothing is uploaded. Nothing is installed. Drop a file and look inside.
+# Loupe
 
-**[▶ Try it at loupe.tools](https://loupe.tools/)** · [⬇️ Download `loupe.html`](https://github.com/Loupe-tools/Loupe/releases/latest/download/loupe.html) · [Features](FEATURES.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
+**Look inside suspicious files without sending them anywhere.**
 
-![License: MPL-2.0](https://img.shields.io/badge/License-MPL%202.0-brightgreen.svg)
-[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/12604/badge)](https://www.bestpractices.dev/projects/12604)
-[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/Loupe-tools/Loupe/badge)](https://securityscorecards.dev/viewer/?uri=github.com/Loupe-tools/Loupe)
+Loupe is a file analyser that runs in your browser from a single HTML file. Drop in an email, document, script, binary or log and see what it contains, what it talks to, and how worried you should be. Nothing is uploaded, and nothing is run.
+
+[**Open Loupe**](https://loupe.tools/) &nbsp;·&nbsp; [**Download `loupe.html`**](https://github.com/Loupe-tools/Loupe/releases/latest/download/loupe.html) &nbsp;·&nbsp; [Features](FEATURES.md) &nbsp;·&nbsp; [Security](SECURITY.md) &nbsp;·&nbsp; [Contributing](CONTRIBUTING.md)
+
+[![License: MPL-2.0](https://img.shields.io/badge/License-MPL%202.0-brightgreen.svg)](LICENSE) [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/12604/badge)](https://www.bestpractices.dev/projects/12604) [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/Loupe-tools/Loupe/badge)](https://securityscorecards.dev/viewer/?uri=github.com/Loupe-tools/Loupe)
+
+</div>
 
 <p align="center">
-<img src="screenshots/hero.png" alt="Loupe analysing a file" width="800">
+<img src="screenshots/email.png" alt="Loupe showing a phishing email with its detections" width="900">
+<br>
+<sub>A phishing email in Loupe. The display name claims Microsoft, SPF, DKIM and DMARC all fail, and replies go to a different address.</sub>
 </p>
 
-## What it does
+## Why Loupe
 
-- **Opens 120+ file types**: email, Office, PDF, archives, scripts, Windows / Linux / macOS binaries, certificates, images, and more. Renamed files are detected by content.
-- **Finds what matters**: URLs, IPs, hashes, and other indicators; nearly 600 built-in YARA rules; macro and phishing checks.
-- **Peels obfuscation**: nested Base64, hex, gzip, XOR, and PowerShell / JavaScript / Bash tricks, layer by layer.
-- **Builds timelines**: EVTX, CSV, logs, packet captures, and browser history in one fast, filterable view, up to a million rows.
-- **Exports** to STIX 2.1, MISP, CSV, or a summary you can paste anywhere.
+<table>
+<tr>
+<td width="50%" valign="top">
 
-It never runs the file. Use it to triage, then escalate to a sandbox if needed.
+**Private by design**<br>
+Everything happens in your browser tab. A strict Content-Security-Policy blocks every network request, so neither Loupe nor the file you open can phone home.
+
+</td>
+<td width="50%" valign="top">
+
+**One file, nothing to install**<br>
+`loupe.html` is about 10 MB and runs from a USB stick, an air-gapped laptop, or straight off disk. No server, no extension, no admin rights.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+**Reads, never runs**<br>
+Files are parsed, not executed. Macros are decompressed and read, binaries are taken apart, and HTML is previewed in a locked-down sandbox.
+
+</td>
+<td valign="top">
+
+**Made for triage**<br>
+You get a risk verdict, the indicators worth pivoting on, and one-click exports for a ticket, a threat-intel platform, or an AI assistant.
+
+</td>
+</tr>
+</table>
+
+## What it opens
+
+More than 120 file types. Renamed and extensionless files are recognised by their content, and anything else opens as text or a hex dump.
+
+| Kind | What Loupe reads |
+|---|---|
+| **Email** | `.eml` and `.msg`: headers, SPF / DKIM / DMARC results, and attachments you can open in place |
+| **Documents** | Word, Excel and PowerPoint (current and 97–2003), OpenDocument, RTF, OneNote, PDF |
+| **Archives and disk images** | ZIP, 7z, RAR, TAR / GZ, CAB, ISO, DMG, PKG, MSI. Browse the tree and open any entry |
+| **Windows** | EXE / DLL, shortcuts (`.lnk`), HTA, PowerShell, VBScript, batch, JScript, MSIX, ClickOnce, `.reg`, `.inf` |
+| **Linux and macOS** | ELF and Mach-O binaries, shell scripts, AppleScript / JXA, property lists |
+| **Web and code** | HTML, SVG, JavaScript, Python, PHP, Java (JAR / class), WebAssembly, browser extensions, npm packages |
+| **Logs and data** | Windows event logs (EVTX), CSV / TSV, JSON lines, syslog, Zeek, CloudTrail, CEF / LEEF, packet captures, browser history |
+| **Certificates and keys** | X.509, PKCS#12, OpenPGP |
+| **Images** | JPEG, PNG, GIF, TIFF, WebP and more, checked for hidden data, odd metadata and QR codes |
+
+The full list, with what Loupe extracts from each format, is in [FEATURES.md](FEATURES.md#-supported-formats).
+
+## What it finds
+
+- **Indicators.** URLs, domains, IP addresses, email addresses, hashes, file paths, registry keys, crypto wallets, and leaked secrets such as AWS, GitHub, Slack and Stripe keys. Defanged indicators (`hxxp://`, `1[.]2[.]3[.]4`) are refanged first, and IP addresses get an offline country lookup.
+- **Detections.** Nearly 600 built-in YARA rules run on every file, and again on every layer Loupe decodes. Browse them in the app, or drop in your own `.yar` files.
+- **Obfuscation, peeled back.** Base64, hex, gzip / zlib, XOR, character-code chains, and PowerShell, JavaScript, Bash, Python and PHP tricks are unwrapped layer by layer, and every indicator found inside is traced back to the layer it came from.
+- **Office attacks.** VBA macros are decompressed and shown in full, auto-run handlers are flagged, and stomped modules (source swapped for a decoy while the compiled code stays) are caught. DDE fields, remote templates, Excel 4.0 macros and formula droppers are flagged too.
+- **Phishing.** Spoofed senders, failed authentication, look-alike domains, credential-harvesting forms, ClickFix fake CAPTCHAs, and QR codes hidden in images, PDFs and emails.
+- **Binaries.** PE, ELF and Mach-O files get a one-line verdict: signer, packer, suspicious imports, overlays, capabilities mapped to MITRE ATT&CK, and pivot hashes (imphash, RichHash, telfhash, SymHash).
+
+## Timelines
+
+Event logs, CSVs, packet captures and browser history open as a Timeline: a histogram, a fast grid and top-value cards for every column, in one view that handles up to a million rows.
+
+Filter with a small query language such as `EventID=4624 AND User NOT IN (svc_backup, admin)`, right-click any value to include, exclude or flag it, and drag across the chart to zoom into a time window. Windows events are annotated with plain-English descriptions and ATT&CK techniques. To investigate across machines, drop more logs on **Add to this Timeline** and Loupe merges them into one sorted view.
+
+<p align="center">
+<img src="screenshots/timeline.png" alt="Timeline view of a Windows security event log" width="900">
+</p>
+
+## A closer look
+
+<table>
+<tr>
+<td width="50%" align="center" valign="top">
+<img src="screenshots/macro.png" alt="Macro-enabled Word document with critical VBA detections"><br>
+<sub><b>Office macros.</b> Decompressed VBA matched by the macro rules: downloads, PowerShell, persistence.</sub>
+</td>
+<td width="50%" align="center" valign="top">
+<img src="screenshots/binary.png" alt="PE executable with triage banner and pivot hashes"><br>
+<sub><b>Windows executables.</b> Verdict, risk score and pivot hashes above the fold, with headers, imports and resources below.</sub>
+</td>
+</tr>
+<tr>
+<td align="center" valign="top">
+<img src="screenshots/analysis.png" alt="VBScript with a Base64 and zlib encoded URL decoded in the sidebar"><br>
+<sub><b>Encoded payloads.</b> A URL hidden behind Base64 and zlib, decoded and flagged.</sub>
+</td>
+<td align="center" valign="top">
+<img src="screenshots/yara.png" alt="YARA rule browser grouped by category"><br>
+<sub><b>YARA rules.</b> Browse the built-in rules, write your own, and rescan instantly.</sub>
+</td>
+</tr>
+</table>
 
 ## Get started
 
-1. Open [loupe.tools](https://loupe.tools/), or download `loupe.html` and double-click it.
-2. Drop a file or folder, click **Open**, or paste with **Ctrl+V**.
-3. Press **?** for shortcuts.
-
-Files you open stay in the **Workspace** menu so you can switch between them. Drop several at once and pick the ones you want from the list. Drop logs on **Add to this Timeline** to merge them into the Timeline you're looking at.
-
-Sample files for every format are in [`examples/`](examples/).
-
-## Why trust it
-
-- **No network.** A strict [Content-Security-Policy](SECURITY.md#full-content-security-policy) blocks every request.
-- **Signed and reproducible.** Releases are Sigstore-signed with build provenance and an SBOM. [How to verify](SECURITY.md#verify-your-download).
-- **Readable.** Plain JavaScript, no framework. The shipped file is the source without comments.
-
-## Screenshots
+1. Open [loupe.tools](https://loupe.tools/), or [download `loupe.html`](https://github.com/Loupe-tools/Loupe/releases/latest/download/loupe.html) and open it in your browser. The hosted page is the same static file, and your files never leave your machine either way.
+2. Drop in files or a whole folder, click **Open**, or paste with <kbd>Ctrl</kbd>+<kbd>V</kbd>.
+3. Read the verdict at the top of the sidebar, then work down through detections, indicators and decoded layers. Click any finding to jump to it in the file.
 
 <p align="center">
-<img src="screenshots/analysis.png" alt="File analysis with the security sidebar" width="400">
-<img src="screenshots/yara.png" alt="YARA rule editor" width="400">
-<img src="screenshots/timeline.png" alt="Timeline view" width="808">
+<img src="screenshots/hero.png" alt="Loupe's start page with a drop zone" width="700">
 </p>
+
+Files you open stay in the **Workspace** menu, so you can move between several at once. Archives, attachments and embedded files open in place, with a breadcrumb to find your way back.
+
+| Key | Action |
+|---|---|
+| <kbd>?</kbd> | All shortcuts |
+| <kbd>F</kbd> | Search the file |
+| <kbd>S</kbd> | Show or hide the sidebar |
+| <kbd>Y</kbd> | YARA rules |
+| <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | Copy the summary |
+
+Want something to try it on? [`examples/`](examples/) has a harmless sample for every supported format, including phishing emails, macro documents, obfuscated scripts and suspicious executables.
+
+## Sharing results
+
+- **Summarize** copies a Markdown report: verdict, detections, indicators, macros, decoded layers and format details. You can size it for a ticket or for pasting into an AI assistant.
+- **Export** copies indicators as STIX 2.1, a MISP event, JSON or CSV, ready for a threat-intel platform or a script.
+- Timeline grids, charts and pivot tables export to CSV, with formula injection defused.
+
+## Trust, but verify
+
+- **No network.** The [Content-Security-Policy](SECURITY.md#full-content-security-policy) allows no connections, so analysis can't leak, even by accident.
+- **Signed releases.** Every release is signed with Sigstore and ships an SBOM and SLSA build provenance. With [cosign](https://docs.sigstore.dev/cosign/installation/):
+
+  ```bash
+  cosign verify-blob \
+    --bundle loupe.html.sigstore \
+    --certificate-identity "https://github.com/Loupe-tools/Loupe/.github/workflows/release.yml@refs/heads/main" \
+    --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+    loupe.html
+  ```
+
+- **Reproducible.** Building a release tag yourself produces a byte-identical `loupe.html`. [How to check](SECURITY.md#reproducible-build).
+- **Readable.** Loupe's own code is plain JavaScript with no framework. The shipped file is that source with comments removed; nothing is renamed or minified. Bundled libraries are their upstream releases, pinned by hash.
+
+The threat model, parser limits and vulnerability reporting are in [SECURITY.md](SECURITY.md).
+
+## Good to know
+
+- **Loupe is not a sandbox.** It never runs a file, so anything that only appears at runtime, such as unpacked code or network traffic, won't show up. Use it to triage, then detonate in a sandbox if you need to.
+- **A clean result isn't a clean bill of health.** Loupe shows you what it found; it can't prove a file is safe.
+- **Big files have limits.** Each format has a size cap that keeps the tab responsive; see [Parser Limits](SECURITY.md#parser-limits).
+- **Browsers.** The test suite runs in Chromium, so Chrome and Edge get the most coverage. Firefox and Safari work too. Firefox blocks background workers for pages opened from disk, so large scans there run more slowly.
+
+## Build from source
+
+You need Python 3.8 or newer and nothing else.
+
+```bash
+git clone https://github.com/Loupe-tools/Loupe
+cd Loupe
+python3 make.py        # checks, then builds docs/index.html
+```
+
+Open `docs/index.html` in your browser. [CONTRIBUTING.md](CONTRIBUTING.md) covers the architecture, tests, and how to add a format or a rule.
 
 ## Contributing
 
-Bug reports, format requests, YARA rules, and parsers are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). Licensed under [MPL-2.0](LICENSE).
+Bug reports, format requests, YARA rules and new parsers are all welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md), and report security issues privately as described in [SECURITY.md](SECURITY.md#reporting-a-vulnerability).
+
+## Credits and licence
+
+Loupe is licensed under [MPL-2.0](LICENSE). It builds on pdf.js, SheetJS, JSZip, highlight.js, pako, exifr, jsQR, tldts, UTIF.js and LZMA-JS, and its IP-to-country data comes from the five regional internet registries. Versions, licences and pinned hashes are in [VENDORED.md](VENDORED.md).
