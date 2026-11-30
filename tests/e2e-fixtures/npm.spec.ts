@@ -16,10 +16,12 @@ import {
 test.describe('npm tarball renderer', () => {
   const ctx = useSharedBundlePage();
 
-  test('npm-example.tgz enumerates entries and escalates risk', async () => {
+  // npm-example.tgz is the real js-cookie 3.0.5 package: no install hooks,
+  // nothing to escalate.
+  test('npm-example.tgz enumerates the package without escalating', async () => {
     const findings = await loadFixture(ctx.page, 'examples/npm/npm-example.tgz');
     expect(findings.iocTypes).toContain('File Path');
-    expect(findings.iocTypes).toContain('Pattern');
-    expect(isRiskAtLeast(findings.risk, 'high')).toBe(true);
+    expect(findings.iocTypes).toContain('Package Name');
+    expect(isRiskAtLeast(findings.risk, 'high')).toBe(false);
   });
 });

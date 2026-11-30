@@ -388,6 +388,9 @@ APP_JS_FILES = [
     'src/security-analyzer.js',
     'src/renderers/protobuf-reader.js',
     'src/renderers/ole-cfb-parser.js',
+    # vba-project.js — MS-OVBA reader (dir stream, module decompression,
+    # stomping check) used through vba-utils.js. After ole-cfb-parser.js.
+    'src/vba-project.js',
     'src/renderers/xlsx-renderer.js',
     'src/renderers/pptx-renderer.js',
     'src/renderers/odt-renderer.js',

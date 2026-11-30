@@ -18,19 +18,23 @@ import {
 test.describe('Windows scripts', () => {
   const ctx = useSharedBundlePage();
 
-  test('cmd-obfuscation.bat fires CMD_Caret + BAT_Download_Execute', async () => {
+  // The downloads in this file are caret- / variable-obfuscated
+  // (b^i^t^s^a^d^m^i^n, %aa%%bb%%cc% -urlcache), which the literal
+  // BAT_Download_Execute rule can't see; the obfuscation rules do.
+  test('cmd-obfuscation.bat fires the CMD obfuscation rules', async () => {
     const findings = await loadFixture(
       ctx.page, 'examples/windows-scripts/cmd-obfuscation.bat');
     expect(isRiskAtLeast(findings.risk, 'critical')).toBe(true);
     const rules = ruleNames(findings);
     expect(rules).toContain('CMD_Caret_Obfuscation');
-    expect(rules).toContain('BAT_Download_Execute');
+    expect(rules).toContain('CMD_Environment_Substring_Abuse');
   });
 
-  test('encoded-powershell.bat fires BAT_Download_Execute', async () => {
+  // The download is inside the -EncodedCommand payload, not in the batch.
+  test('encoded-powershell.bat fires PowerShell_Encoded_Command', async () => {
     const findings = await loadFixture(
       ctx.page, 'examples/windows-scripts/encoded-powershell.bat');
-    expect(ruleNames(findings)).toContain('BAT_Download_Execute');
+    expect(ruleNames(findings)).toContain('PowerShell_Encoded_Command');
     expect(isRiskAtLeast(findings.risk, 'critical')).toBe(true);
   });
 

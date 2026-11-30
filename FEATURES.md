@@ -101,8 +101,8 @@ Extensionless and renamed files are auto-routed via magic-byte sniff, extension 
 
 | Capability | What you get |
 |---|---|
-| **VBA / macro analysis** | Extracts and syntax-highlights VBA source; flags auto-execute entry points (`AutoOpen`, `Workbook_Open`, `Shell`, etc.). Download decoded VBA as `.txt`, or the raw `vbaProject.bin` for offline analysis with olevba / oledump. |
-| **VBA stomping (T1564.007)** | Heuristic flag when a VBA project carries compiled P-code (`_VBA_PROJECT`) but no source-module markers (`Attribute VB_`) — covers both legacy `.doc`/`.ppt` and OOXML `.docm`/`.xlsm`/`.pptm`. |
+| **VBA / macro analysis** | Reads the VBA project (MS-OVBA): module names from the `dir` stream and each module's decompressed source, for `.doc` / `.xls` and OOXML `.docm` / `.xlsm` / `.pptm`. Syntax-highlights the source and flags auto-execute entry points (`AutoOpen`, `Workbook_Open`, `Shell`, etc.). The decompressed source is appended to the YARA input, so the `VBA_*` rules match real macro code rather than compressed fragments. Download decoded VBA as `.txt`, or the raw `vbaProject.bin` for offline analysis with olevba / oledump. |
+| **VBA stomping (T1564.007)** | Flags a module whose compiled p-code holds code-like strings (URLs, shell / download APIs, script and executable names) that its decompressed source doesn't contain — the source was swapped for a decoy while Office still runs the p-code. Critical `Pattern` IOC naming the module. |
 | **OOXML relationship scan** | Deep walk of `_rels/*.rels` — surfaces external targets, remote-template injection (`attachedTemplate`), and embedded `oleObject` references that classic metadata extraction misses. |
 | **OOXML DDE / field code analysis** | Field-code walker flags `DDEAUTO`, `DDE`, `INCLUDETEXT`, `INCLUDEPICTURE`, `IMPORT`, `QUOTE` in `w:instrText` / `w:fldSimple`; extracts URLs from field codes. |
 | **OOXML custom properties** | Scans custom document properties for stashed URLs, IP addresses, and Base64 blobs. |

@@ -254,25 +254,7 @@ class XlsxRenderer {
             const vbaData = await vbaEntry.async('uint8array');
             if (!f.macroSize) f.macroSize = vbaData.length;
             f.rawBin = vbaData;
-            f.modules = parseVBAText(vbaData);
-            for (const m of f.modules) {
-              if (!m.source) continue;
-              const pats = autoExecPatterns(m.source);
-              if (pats.length) { f.autoExec.push({ module: m.name, patterns: pats }); escalateRisk(f, 'high'); }
-            }
-            // VBA stomping (T1564.007) — applies to vbaProject.bin extracted
-            // from .xlsm/.xltm/.xlam. The outer YARA rule covers .xls only.
-            const st = detectVbaStomping(vbaData);
-            if (st.stomped) {
-              pushIOC(f, {
-                type: IOC.PATTERN,
-                value: 'VBA stomping detected — compiled P-code present without source modules (T1564.007)',
-                severity: 'critical',
-                note: 'Office may execute the cached P-code while static analysis sees only stripped source',
-                bucket: 'externalRefs',
-              });
-              escalateRisk(f, 'critical');
-            }
+            analyzeVba(f, vbaData);
           }
           if (!f.rawBin && wb.vbaraw)
             f.rawBin = wb.vbaraw instanceof Uint8Array ? wb.vbaraw : new Uint8Array(wb.vbaraw);
@@ -281,6 +263,12 @@ class XlsxRenderer {
             try { f.rawBin = wb.vbaraw instanceof Uint8Array ? wb.vbaraw : new Uint8Array(wb.vbaraw); } catch (_) { }
           }
         }
+        // Legacy .xls: the VBA storage lives in the workbook's own CFB.
+        if (!f.modules.length && new Uint8Array(buffer, 0, Math.min(4, buffer.byteLength)).join() === '208,207,17,224') {
+          analyzeVba(f, new Uint8Array(buffer));
+        }
+        const aug = vbaYaraBuffer(buffer, f.modules);
+        if (aug) f.augmentedBuffer = aug;
       }
       if (['xlsx', 'xlsm', 'xltx', 'xltm', 'xlam', 'xlsb'].includes(ext)) {
         try {
