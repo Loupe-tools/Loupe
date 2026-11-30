@@ -351,6 +351,27 @@ extendApp({
       // (`open-inner-file` → `_loadFile` recursion).
       const isFolderRoot = !!(file && file._loupeFolderEntries);
 
+      // ── Auto-YARA, started early ───────────────────────────────────
+      // The YARA input is final once the renderer has run, so the worker
+      // scan starts now and runs alongside the IOC / encoded-content
+      // passes below; `_autoYaraScan()` applies the results after the
+      // sidebar paint, as before.
+      //
+      // If the renderer decoded non-UTF-8 content (e.g. UTF-16LE PowerShell),
+      // re-encode as UTF-8 for YARA scanning so text-based rules can match.
+      // Route through `currentResult.yaraBuffer` (not `currentResult.buffer`)
+      // so Save / Copy raw keep the original on-disk bytes — renderers like
+      // OsascriptRenderer expose a string-extraction view via `_rawText`
+      // that is NOT the file's real content. Respect any yaraBuffer already
+      // set by an earlier site (SVG / HTML / Plist / Scpt augmented buffer,
+      // or the raw-bytes pin for PE / wasm / pcap).
+      if (!isFolderRoot) {
+        if (docEl && docEl._rawText && !this.currentResult.yaraBuffer) {
+          this.currentResult.yaraBuffer = new TextEncoder().encode(docEl._rawText).buffer;
+        }
+        this._autoYaraPrefetch();
+      }
+
       // Extract interesting strings from rendered text + VBA source.
       // `result.rawText` is `lfNormalize(docEl._rawText || docEl.textContent)`
       // — the centralised LF-normalisation introduced by D1, replacing
@@ -798,23 +819,9 @@ extendApp({
       // fallback shim are free to re-render directly.
       this._sidebarPainted = true;
 
-      // If the renderer decoded non-UTF-8 content (e.g. UTF-16LE PowerShell),
-      // re-encode as UTF-8 for YARA scanning so text-based rules can match.
-      // Route through `currentResult.yaraBuffer` (not `currentResult.buffer`)
-      // so Save / Copy raw keep the original on-disk bytes — renderers like
-      // OsascriptRenderer expose a string-extraction view via `_rawText`
-      // that is NOT the file's real content. Respect any yaraBuffer already
-      // set by an earlier site (SVG / HTML / Plist / Scpt augmented buffer).
-      if (docEl._rawText && !this.currentResult.yaraBuffer) {
-        this.currentResult.yaraBuffer = new TextEncoder().encode(docEl._rawText).buffer;
-      }
-
-      // Auto-run YARA scan against loaded file
-      // Folder roots have a zero-byte yaraBuffer (`FolderFile.arrayBuffer`
-      // returns an empty `ArrayBuffer`) — every rule that gates on a
-      // magic-byte check (PE / ELF / Mach-O / OLE / archive headers)
-      // would no-op anyway, and the spawn cost is wasted. Per-leaf
-      // scans happen on drill-down.
+      // Apply the auto-YARA results (the scan itself was started right
+      // after rendering; see `_autoYaraPrefetch` above). Folder roots
+      // skip YARA: per-leaf scans happen on drill-down.
       if (!isFolderRoot) this._autoYaraScan();
 
       // Breadcrumb was already rendered up front; re-render now so the

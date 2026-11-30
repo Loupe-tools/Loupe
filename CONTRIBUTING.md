@@ -403,8 +403,8 @@ on their returned `docEl`. The encoded-content sidebar's
 
 | Path | Trigger | Thread | Gating |
 |---|---|---|---|
-| Auto-YARA | Every `_loadFile` | Worker; main fallback | Worker unbounded; fallback skipped above `SYNC_YARA_FALLBACK_MAX_BYTES` (32 MiB). |
-| Decoded-payload gate | After `runEncoded` finds payloads | Worker (skip if unavailable) | Default mode only; `applies_to ⊇ decoded-payload`; payload `[16 B, 256 KiB]`, ≤256/file. |
+| Auto-YARA | Every `_loadFile` | Worker (`yara` channel); main fallback | Worker unbounded; fallback skipped above `SYNC_YARA_FALLBACK_MAX_BYTES` (32 MiB). With ≥4 cores the worker starts right after rendering (`_autoYaraPrefetch`) and `_autoYaraScan` applies the results after the sidebar paint. |
+| Decoded-payload gate | After `runEncoded` finds payloads | Worker (`yaraDecoded` channel; skip if unavailable) | Default mode only; `applies_to ⊇ decoded-payload`; payload `[16 B, 256 KiB]`, ≤256/file. |
 | Manual scan tab | User opens YARA tab | Worker; main fallback | Unrestricted. |
 | Rules editor preview | User edits dialog | Main, sync | Unrestricted. |
 

@@ -86,10 +86,13 @@ window.WorkerManager = (function () {
   // `setTimeout`, `reject`, and captured payload reference instead of
   // letting them sit in the closure for the full timeout window.
   const _channels = {
-    yara:       { active: null, token: 0, currentJob: null },
-    timeline:   { active: null, token: 0, currentJob: null },
-    encoded:    { active: null, token: 0, currentJob: null },
-    iocExtract: { active: null, token: 0, currentJob: null },
+    yara:       { active: null, token: 0, currentJob: null, last: null },
+    // Decoded-payload YARA pass (`runDecodedYara`) — its own channel so it
+    // runs alongside the auto-YARA scan instead of cancelling it.
+    yaraDecoded: { active: null, token: 0, currentJob: null, last: null },
+    timeline:   { active: null, token: 0, currentJob: null, last: null },
+    encoded:    { active: null, token: 0, currentJob: null, last: null },
+    iocExtract: { active: null, token: 0, currentJob: null, last: null },
   };
 
   function _probe() {
@@ -219,6 +222,7 @@ window.WorkerManager = (function () {
       return Promise.reject(new Error('workers-unavailable'));
     }
     ch.active = w;
+    const startedAt = (typeof performance !== 'undefined') ? performance.now() : Date.now();
 
     // `PARSER_LIMITS.WORKER_TIMEOUT_MS` is defined unconditionally in
     // `src/constants.js` and `worker-manager.js` already requires the rest
@@ -249,6 +253,8 @@ window.WorkerManager = (function () {
         if (settled) return;
         settled = true;
         cleanup();
+        const now = (typeof performance !== 'undefined') ? performance.now() : Date.now();
+        ch.last = { ms: Math.round(now - startedAt), ok: fn === resolve };
         fn(val);
       };
 
@@ -424,7 +430,7 @@ window.WorkerManager = (function () {
       }),
     });
   }
-  function cancelYara() { _cancelChannel('yara'); }
+  function cancelYara() { _cancelChannel('yara'); _cancelChannel('yaraDecoded'); }
 
   /** Run a curated YARA pass against a list of decoded encoded-content
    *  payloads. Returns a Promise.
@@ -492,11 +498,8 @@ window.WorkerManager = (function () {
     }
 
     return _runWorkerJob({
-      channel:   'yara',                      // shares the yara channel —
-                                              // a newer file load's
-                                              // auto-YARA supersedes us
-                                              // automatically, which is
-                                              // the desired behaviour.
+      channel:   'yaraDecoded',               // `cancelYara()` (a newer
+                                              // file load) cancels it too.
       bundleSrc: typeof __YARA_WORKER_BUNDLE_SRC !== 'undefined' ? __YARA_WORKER_BUNDLE_SRC : '',
       payload: {
         mode:    'multi',
@@ -709,6 +712,17 @@ window.WorkerManager = (function () {
     return _probe();
   }
 
+  // Per channel: is a worker running, and how the last job ended
+  // ({ ms, ok }). Read by the perf harness and the dev breadcrumbs.
+  function stats() {
+    const out = {};
+    for (const name of Object.keys(_channels)) {
+      const ch = _channels[name];
+      out[name] = { busy: !!ch.active, last: ch.last };
+    }
+    return out;
+  }
+
   return {
     runYara,
     cancelYara,
@@ -720,6 +734,7 @@ window.WorkerManager = (function () {
     runIocExtract,
     cancelIocExtract,
     workersAvailable,
+    stats,
   };
 
 
