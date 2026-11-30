@@ -244,23 +244,78 @@ function computeSymHash(importedSymbols, dylibs) {
 
 // ── Whole-file digests ───────────────────────────────────────────────────────
 // MD5 / SHA-1 / SHA-256 of a whole ArrayBuffer, computed once and shared
-// by the sidebar file hashes (`App._hashFile`) and the binary summary card,
-// which used to hash the same bytes again. Cached per ArrayBuffer (weakly)
-// when `u8` covers all of it.
+// by the sidebar file hashes (`App._hashFile`) and the binary summary card.
+// Cached per ArrayBuffer (weakly) when `u8` covers all of it.
+//
+// Buffers of HASH_WORKER_MIN_BYTES or more are hashed in the hash worker
+// (`WorkerManager.runHash`): Chromium's `crypto.subtle.digest` runs on the
+// calling thread and MD5 is JS, so a 96 MB binary used to cost ~1.4 s of
+// main-thread time. Worker jobs are queued (the channel runs one at a
+// time); any worker failure other than supersession falls back to the
+// main thread. `rangeSha256` does the same for one sub-range (the PE
+// overlay hash).
+const HASH_WORKER_MIN_BYTES = 4 * 1024 * 1024;
 const _fileDigestCache = new WeakMap();
+let _hashQueue = Promise.resolve();
+
+function _hashHex(b) {
+  const v = new Uint8Array(b);
+  let s = '';
+  for (let i = 0; i < v.length; i++) s += v[i].toString(16).padStart(2, '0');
+  return s;
+}
+
+// Run `job(u8copy)` in the hash worker after earlier jobs; null when the
+// worker can't be used (caller hashes on the main thread).
+function _hashInWorker(u8, opts) {
+  const wm = (typeof window !== 'undefined') ? window.WorkerManager : null;
+  if (u8.byteLength < HASH_WORKER_MIN_BYTES || !wm || typeof wm.runHash !== 'function'
+      || !(wm.workersAvailable && wm.workersAvailable())) return null;
+  const run = () => {
+    const copy = u8.slice().buffer;
+    return wm.runHash(copy, opts);
+  };
+  const p = _hashQueue.then(run, run);
+  _hashQueue = p.then(() => {}, () => {});
+  return p;
+}
+
+function _isSuperseded(err) {
+  return !!(err && err.message === 'superseded');
+}
+
+function _fileDigestsMain(u8) {
+  return Promise.all([
+    crypto.subtle.digest('SHA-1', u8),
+    crypto.subtle.digest('SHA-256', u8),
+    // MD5 is synchronous JS; start it after the subtle digests are queued.
+    new Promise(r => setTimeout(r, 0)).then(() => _md5Bytes(u8)),
+  ]).then(([s1, s256, m]) => ({ md5: m, sha1: _hashHex(s1), sha256: _hashHex(s256) }));
+}
+
 function fileDigests(u8) {
   const whole = u8.byteOffset === 0 && u8.byteLength === u8.buffer.byteLength;
   if (whole) {
     const hit = _fileDigestCache.get(u8.buffer);
     if (hit) return hit;
   }
-  const hex = b => { const v = new Uint8Array(b); let s = ''; for (let i = 0; i < v.length; i++) s += v[i].toString(16).padStart(2, '0'); return s; };
-  const p = Promise.all([
-    crypto.subtle.digest('SHA-1', u8),
-    crypto.subtle.digest('SHA-256', u8),
-    // MD5 is synchronous JS; start it after the subtle digests are queued.
-    new Promise(r => setTimeout(r, 0)).then(() => _md5Bytes(u8)),
-  ]).then(([s1, s256, m]) => ({ md5: m, sha1: hex(s1), sha256: hex(s256) }));
-  if (whole) _fileDigestCache.set(u8.buffer, p);
+  const viaWorker = _hashInWorker(u8, { whole: true });
+  const p = viaWorker
+    ? viaWorker.then(
+      r => ({ md5: r.md5, sha1: r.sha1, sha256: r.sha256 }),
+      err => { if (_isSuperseded(err)) throw err; return _fileDigestsMain(u8); })
+    : _fileDigestsMain(u8);
+  if (whole) {
+    _fileDigestCache.set(u8.buffer, p);
+    p.catch(() => { if (_fileDigestCache.get(u8.buffer) === p) _fileDigestCache.delete(u8.buffer); });
+  }
   return p;
+}
+
+// SHA-256 hex of `u8` (any view), in the worker when large.
+function rangeSha256(u8) {
+  const viaWorker = _hashInWorker(u8, { ranges: [[0, u8.byteLength]] });
+  const main = () => crypto.subtle.digest('SHA-256', u8).then(_hashHex);
+  if (!viaWorker) return main();
+  return viaWorker.then(r => r.ranges[0], err => { if (_isSuperseded(err)) throw err; return main(); });
 }
