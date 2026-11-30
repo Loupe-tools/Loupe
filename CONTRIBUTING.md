@@ -164,7 +164,7 @@ python make.py fuzz          # Fuzz harness under tests/fuzz/
 | `tests/e2e-fixtures/` | Playwright + `docs/index.test.html` | Real fixtures driven through `__loupeTest.loadBytes` → real `App._loadFile` → asserted findings shape. |
 | `tests/e2e-ui/` | Playwright | Ingress paths — file picker (`setInputFiles`), drag-drop (synthetic `DragEvent`), paste. |
 | `tests/fuzz/` | Jazzer.js + replay harness | Opt-in malformed-input fuzzing for parsers, decoders, and regex consumers. |
-| `tests/perf/` | Playwright | Opt-in Timeline performance harness (`LOUPE_PERF=1`). |
+| `tests/perf/` | Playwright | Opt-in performance harness (`LOUPE_PERF=1`): Timeline load / merge, and any file via `run_perf.py --mode file`. |
 
 `python make.py fuzz` runs every discovered `tests/fuzz/targets/**/*.fuzz.js`
 target under Jazzer by default; use

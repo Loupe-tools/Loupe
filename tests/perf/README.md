@@ -1,6 +1,13 @@
-# Loupe Timeline performance harness
+# Loupe performance harness
 
-Opt-in performance tests for the Timeline route. Two suites:
+Opt-in performance tests. Three suites:
+
+- **Any file** (`large-file.spec.ts`) — loads the files you name through
+  the real file picker and reports the time to render, sidebar paint,
+  auto-YARA done and idle, each worker channel's last job time
+  (`WorkerManager.stats()`), and the top main-thread functions by self
+  time from a CDP CPU profile. Use it for large binaries and anything
+  outside the Timeline route.
 
 - **Single-file** (`timeline-100k.spec.ts`) — drives an end-to-end load
   through the production file-picker path on a generated CSV fixture,
@@ -53,6 +60,24 @@ runtime cost of `python make.py test-e2e`.
 
 `python make.py perf` is the equivalent invocation through the
 make.py orchestrator (mirrors the opt-in `sbom` step).
+
+### Any file
+
+```bash
+# Milestones, worker times, main-thread profile → dist/perf-large-file.json
+python scripts/run_perf.py --mode file --files dist/perf-fixtures/big.exe,examples/pe/signed-example.exe --runs 2
+```
+
+Large test binaries aren't committed; build them from a real sample
+plus an overlay, e.g. `examples/pe/signed-example.exe` followed by 32 MB
+of random bytes (high-entropy installer shape) or of strings, URLs and
+base64 (text-heavy shape).
+
+Worker code isn't in the browser CPU profile. Profile it under Node,
+which runs the same V8: load the worker's sources with
+`tests/helpers/load-bundle.js` (`loadModules([...], { expose, shims })`
+— pass Node's `DecompressionStream` etc. via `shims` so the code takes
+the same paths as in the browser) and run with `node --cpu-prof`.
 
 ## What gets measured
 

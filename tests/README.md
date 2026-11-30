@@ -10,7 +10,7 @@ that constraint while adding several complementary layers:
 | `tests/e2e-fixtures/` | Playwright    | Real fixtures from `examples/` → real renderer dispatch.  |
 | `tests/e2e-ui/`  | Playwright         | UI ingress (file picker, drag-drop, paste) round-trips.   |
 | `tests/fuzz/`    | Jazzer.js + replay | Opt-in malformed-input fuzzing for parsers, decoders, and regex consumers — see `tests/fuzz/README.md`. |
-| `tests/perf/`    | Playwright         | Opt-in (`LOUPE_PERF=1`) Timeline performance harness — see `tests/perf/README.md`. |
+| `tests/perf/`    | Playwright         | Opt-in (`LOUPE_PERF=1`) performance harness: Timeline load / merge, and any file (`--mode file`) — see `tests/perf/README.md`. |
 
 Everything is wired through `make.py`:
 
