@@ -156,4 +156,25 @@ test.describe('Office (OOXML / CFB / OpenDocument)', () => {
     // would have produced 26 rows here.
     expect(result!.timelineRowCount).toBe(3);
   });
+
+  // Deflated like real Office files: these rules see the XML only through
+  // the decompressed-parts YARA input (src/container-yara.js).
+  test('ooxml-attack-surface.docx: DDE, remote include, template, OLE link, image', async () => {
+    const findings = await loadFixture(ctx.page, 'examples/office/ooxml-attack-surface.docx');
+    const rules = ruleNames(findings);
+    for (const r of ['OOXML_DDE_Field_Code', 'Office_DDE_AutoLink_OOXML', 'Office_Remote_Template_Injection',
+      'Office_External_OLE_Link', 'Office_External_Relationship']) {
+      expect.soft(rules, r).toContain(r);
+    }
+    expect(isRiskAtLeast(findings.risk, 'critical')).toBe(true);
+  });
+
+  test('xlm-macro.xlsm: Excel 4.0 macro sheet that runs EXEC, plus WEBSERVICE', async () => {
+    const findings = await loadFixture(ctx.page, 'examples/office/xlm-macro.xlsm');
+    const rules = ruleNames(findings);
+    for (const r of ['Office_XLM_4_Macro', 'Office_XLM_Macro_Execution', 'Office_ExternalLink_Formula']) {
+      expect.soft(rules, r).toContain(r);
+    }
+    expect(isRiskAtLeast(findings.risk, 'critical')).toBe(true);
+  });
 });

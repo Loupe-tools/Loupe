@@ -76,6 +76,7 @@ rule ZIP_Contains_Office_Macro_File
         severity    = "high"
         category    = "delivery"
         mitre       = "T1566.001"
+        applies_to  = "zip"
 
     strings:
         $a = ".docm" fullword

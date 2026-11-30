@@ -391,6 +391,9 @@ APP_JS_FILES = [
     # vba-project.js — MS-OVBA reader (dir stream, module decompression,
     # stomping check) used through vba-utils.js. After ole-cfb-parser.js.
     'src/vba-project.js',
+    # container-yara.js — YARA input for compressed documents (OOXML / ODF
+    # parts, VBA source). Called at render time only.
+    'src/container-yara.js',
     'src/renderers/xlsx-renderer.js',
     'src/renderers/pptx-renderer.js',
     'src/renderers/odt-renderer.js',

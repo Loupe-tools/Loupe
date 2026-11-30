@@ -2,7 +2,7 @@ rule UNC_Path_NTLM_Theft
 {
     meta:
         description = "File contains UNC path reference — may trigger NTLM authentication to attacker"
-        severity    = "high"
+        severity    = "medium"
         category    = "credential-access"
         mitre       = "T1187"
         applies_to  = "text_like, decoded-payload"

@@ -761,7 +761,7 @@ rule Info_Alternate_Data_Stream
         applies_to  = "any"
 
     strings:
-        $a = /[a-zA-Z]:\\[^\s:]+:[^\s:]+/ nocase
+        $a = /\b[a-zA-Z]:\\[^\s:"<>|*?]{1,200}\.[A-Za-z0-9]{1,6}:[A-Za-z0-9_.$-]{1,64}(:\$DATA)?\b/
         $b = "Zone.Identifier" nocase
         $c = ":$DATA" nocase
 
@@ -2729,17 +2729,17 @@ rule PostEx_Tool_Reference
     strings:
         $a = "Rubeus" ascii wide
         $b = "SharpHound" ascii wide nocase
-        $c = "BloodHound" ascii wide nocase
-        $d = "Seatbelt" ascii wide nocase
+        $c = "BloodHound" ascii wide
+        $d = /Seatbelt(\.exe)?\s+(-group|-full|AntiVirus|TokenPrivileges|InterestingProcesses)/
         $e = "SharpView" ascii wide nocase
         $f = "SharpDPAPI" ascii wide nocase
         $g = "GhostPack" ascii wide nocase
         $h = "PowerView" ascii wide nocase
-        $i = "Inveigh" ascii wide nocase
+        $i = /Invoke-Inveigh|Inveigh\.(exe|ps1)/ nocase
         $j = "Responder.py" ascii wide nocase
         $k = "PowerSploit" ascii wide nocase
         $l = "Invoke-Empire" ascii wide nocase
-        $m = "Covenant" ascii wide nocase
+        $m = /Covenant[^\r\n]{0,60}\b(Grunt|GruntHTTP|C2|listener)\b/
         $n = "Sliver implant" ascii wide nocase
         $o = "Havoc framework" ascii wide nocase
         $p = "BruteRatel" ascii wide nocase

@@ -1,7 +1,7 @@
 'use strict';
 // vba-utils.test.js — VBA helper functions: the text fallback and
 // autoExecPatterns. Real project reading, analyzeVba, stomping (T1564.007)
-// and vbaYaraBuffer are covered by vba-project.test.js.
+// are covered by vba-project.test.js; the YARA input by container-yara.test.js.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');

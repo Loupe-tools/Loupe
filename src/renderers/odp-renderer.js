@@ -114,6 +114,11 @@ class OdpRenderer {
         }
       }
 
+      // YARA input: file bytes + decompressed XML parts (content.xml,
+      // Basic/ macros, manifest, ...).
+      const aug = ContainerYara.buffer(buffer, await ContainerYara.textParts(zip));
+      if (aug) f.augmentedBuffer = aug;
+
     } catch (e) { }
     return f;
   }

@@ -346,37 +346,35 @@ rule Office_OLE_Embedded_Object
 rule Office_Remote_Template_Injection
 {
     meta:
-        description = "OOXML document references external template URL (template injection)"
+        description = "OOXML document loads its template, a frame or a sub-document from a remote location — template injection"
         severity    = "critical"
         category    = "defense-evasion"
         mitre       = "T1221"
+        applies_to  = "is_office_ooxml, zip"
 
     strings:
-        $a = "attachedTemplate" nocase
-        $b = "Target=\"http" nocase
-        $c = "Target=\"https" nocase
-        $d = "TargetMode=\"External\"" nocase
+        $rel1 = /<Relationship\b[^>]{0,600}relationships\/(attachedTemplate|frame|subDocument)"[^>]{0,600}Target\s*=\s*"\s*(https?:|\\\\|file:\/\/(?!localhost\/)[^\/"])/ nocase
+        $rel2 = /<Relationship\b[^>]{0,600}Target\s*=\s*"\s*(https?:|\\\\|file:\/\/(?!localhost\/)[^\/"])[^>]{0,600}relationships\/(attachedTemplate|frame|subDocument)"/ nocase
 
     condition:
-        uint32(0) == 0x04034B50
-        and $a and ($b or $c or $d)
+        uint32(0) == 0x04034B50 and any of them
 }
 
 rule Office_External_OLE_Link
 {
     meta:
-        description = "OOXML document contains external OLE link (Follina-style or remote payload)"
+        description = "OOXML document links an OLE object from a remote location — CVE-2017-0199 style remote payload"
         severity    = "critical"
         category    = "execution"
         mitre       = "T1204.002"
+        applies_to  = "is_office_ooxml, zip"
 
     strings:
-        $a = "oleObject" nocase
-        $b = "External" nocase
-        $c = /https?:\/\/[^"\s<]{4,}/
+        $rel1 = /<Relationship\b[^>]{0,600}relationships\/oleObject"[^>]{0,600}Target\s*=\s*"\s*(https?:|\\\\|file:\/\/(?!localhost\/)[^\/"])/ nocase
+        $rel2 = /<Relationship\b[^>]{0,600}Target\s*=\s*"\s*(https?:|\\\\|file:\/\/(?!localhost\/)[^\/"])[^>]{0,600}relationships\/oleObject"/ nocase
 
     condition:
-        uint32(0) == 0x04034B50 and $a and $b and $c
+        uint32(0) == 0x04034B50 and any of them
 }
 
 rule Office_Follina_MSDT
@@ -420,21 +418,18 @@ rule Office_Equation_Editor_CLSID
 rule Office_External_Relationship
 {
     meta:
-        description = "OOXML document has external relationship — may fetch remote content on open"
-        severity    = "high"
+        description = "OOXML document pulls a part from a remote location (other than a hyperlink) — e.g. a remote image that phones home or leaks NTLM credentials"
+        severity    = "medium"
         category    = "defense-evasion"
         mitre       = "T1221"
+        applies_to  = "is_office_ooxml, zip"
 
     strings:
-        $a = "TargetMode=\"External\"" nocase
-        $b = "Target=\"http" nocase
-        $c = "Target=\"https" nocase
-        $d = "Target=\"file:" nocase
-        $e = "Target=\"\\\\" nocase
+        $rel1 = /<Relationship\b[^>]{0,600}relationships\/(?!hyperlink"|attachedTemplate"|oleObject"|frame"|subDocument")[A-Za-z]+"[^>]{0,600}Target\s*=\s*"\s*(https?:|\\\\|file:\/\/(?!localhost\/)[^\/"])/ nocase
+        $rel2 = /<Relationship\b[^>]{0,600}Target\s*=\s*"\s*(https?:|\\\\|file:\/\/(?!localhost\/)[^\/"])[^>]{0,600}relationships\/(?!hyperlink"|attachedTemplate"|oleObject"|frame"|subDocument")[A-Za-z]+"/ nocase
 
     condition:
-        uint32(0) == 0x04034B50
-        and $a and any of ($b, $c, $d, $e)
+        uint32(0) == 0x04034B50 and any of them
 }
 
 rule Office_ActiveX_Embedded
@@ -458,8 +453,8 @@ rule Office_ActiveX_Embedded
 rule Office_XLM_4_Macro
 {
     meta:
-        description = "Excel document uses XLM 4.0 macros (legacy macros, no VBA project needed)"
-        severity    = "critical"
+        description = "Excel workbook contains an Excel 4.0 (XLM) macro sheet — legacy macros that need no VBA project"
+        severity    = "high"
         category    = "execution"
         mitre       = "T1059.005"
 
@@ -478,20 +473,34 @@ rule Office_XLM_4_Macro
         and 2 of them
 }
 
+rule Office_XLM_Macro_Execution
+{
+    meta:
+        description = "Excel 4.0 macro sheet formula runs a program, calls a DLL or writes / downloads a file (EXEC, CALL, REGISTER, FWRITE, URLDownloadToFile)"
+        severity    = "critical"
+        category    = "execution"
+        mitre       = "T1059.005"
+        applies_to  = "xlsx, zip"
+
+    strings:
+        $sheet = /macrosheet/ nocase
+        $f     = /<f>[^<]{0,300}\b(EXEC|CALL|REGISTER|FWRITE|FWRITELN|URLDownloadToFile[AW]?)\s*\(/ nocase
+
+    condition:
+        uint32(0) == 0x04034B50 and $sheet and $f
+}
+
 rule Office_ExternalLink_Formula
 {
     meta:
-        description = "Office document contains external link formula — remote data fetch"
+        description = "Spreadsheet formula fetches remote data (WEBSERVICE / IMPORTDATA)"
         severity    = "high"
         category    = "execution"
         mitre       = "T1559.002"
 
     strings:
-        $a = "WEBSERVICE(" nocase
-        $b = "IMPORTDATA(" nocase
-        $c = "FILTERXML(" nocase
-        $d = "ENCODEURL(" nocase
-        $e = "externalLink" nocase
+        $a = /WEBSERVICE\s*\(/ nocase
+        $b = /IMPORTDATA\s*\(/ nocase
 
     condition:
         (uint32(0) == 0xE011CFD0 or uint16(0) == 0x4B50)

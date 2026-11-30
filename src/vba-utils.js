@@ -1,7 +1,8 @@
 'use strict';
 // ════════════════════════════════════════════════════════════════════════════
 // vba-utils.js — Office-renderer glue around VbaProject (src/vba-project.js):
-// module list, auto-exec hooks, stomping IOC, and the YARA input.
+// module list, auto-exec hooks, and the stomping IOC. The YARA input is
+// built by ContainerYara (src/container-yara.js).
 // Used by: SecurityAnalyzer, DocBinaryRenderer, PptBinaryRenderer,
 // XlsxRenderer, PptxRenderer, and the docx handler in app-load.js.
 // ════════════════════════════════════════════════════════════════════════════
@@ -66,28 +67,6 @@ function analyzeVba(f, input) {
     escalateRisk(f, 'critical');
   }
   return project;
-}
-
-/**
- * YARA input for an Office file with macros: the file's own bytes followed
- * by the decompressed VBA source. On disk the source is MS-OVBA-compressed
- * (and, in OOXML, deflated inside the zip), so without this the VBA rules
- * only ever see fragments. The raw bytes stay first so header checks and
- * offsets are unchanged. Returns null when there is no source to add.
- *
- * @param {ArrayBuffer|Uint8Array} raw  The file's bytes.
- * @param {{source: string}[]} modules
- * @returns {ArrayBuffer|null}
- */
-function vbaYaraBuffer(raw, modules) {
-  const text = (modules || []).map(m => m.source || '').filter(Boolean).join('\r\n');
-  if (!text || !raw) return null;
-  const head = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
-  const tail = new TextEncoder().encode('\r\n' + text);
-  const out = new Uint8Array(head.length + tail.length);
-  out.set(head, 0);
-  out.set(tail, head.length);
-  return out.buffer;
 }
 
 /**

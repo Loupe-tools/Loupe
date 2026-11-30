@@ -19,7 +19,8 @@ class DocxParser {
     const macros = await this._extractMacros(zip);
     // Collect every _rels/*.rels file for deep external-reference analysis
     const allRels = await this._parseAllRels(zip);
-    return { document, styles, numbering, rels, metadata, headers, footers, media, macros, allRels };
+    const yaraParts = await ContainerYara.textParts(zip);
+    return { document, styles, numbering, rels, metadata, headers, footers, media, macros, allRels, yaraParts };
   }
 
   // Walk every *.rels entry in the package and return [{path, owner, dom}, …].

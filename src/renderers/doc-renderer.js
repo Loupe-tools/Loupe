@@ -114,7 +114,7 @@ class DocBinaryRenderer {
       // The VBA storage (Macros/VBA) lives in the document's own CFB.
       if (f.hasMacros) {
         analyzeVba(f, cfb);
-        const aug = vbaYaraBuffer(buffer, f.modules);
+        const aug = ContainerYara.buffer(buffer, f.modules.map(m => m.source));
         if (aug) f.augmentedBuffer = aug;
       }
       const si = cfb.streams.get('\x05summaryinformation');
