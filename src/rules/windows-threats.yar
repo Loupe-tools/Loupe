@@ -2558,8 +2558,8 @@ rule LOLBAS_LongTail_CodeExec
         $appvlp          = /\bappvlp(\.exe)?\s+/ nocase
         $settingsync     = "SettingSyncHost.exe" nocase
         $vshadow         = /\bvshadow(\.exe)?\s+[\-\/](script|exec)\b/ nocase
-        $sqlps           = /\bsqlps(\.exe)?\b/ nocase
-        $sqltools        = /\bsqltoolsps(\.exe)?\b/ nocase
+        $sqlps           = /\bsqlps(\.exe)?\s+[\-\/](c|command|f|file)\b/ nocase
+        $sqltools        = /\bsqltoolsps(\.exe)?\s+[\-\/](c|command|f|file)\b/ nocase
         $msdeploy        = /\bmsdeploy(\.exe)?\s+[\-\/]verb:/ nocase
         $vstest          = /\bvstest\.console(\.exe)?\s+\/Settings:/ nocase
         $intellitrace    = "IntelliTraceCollector" nocase
@@ -2730,7 +2730,7 @@ rule Defender_Tampering
         $k = /Disable-WindowsOptionalFeature[^\r\n]{0,80}Defender/ nocase
         $l = /auditpol(\.exe)?\s+\/clear/ nocase
         $m = /wevtutil(\.exe)?\s+cl\s+(security|system|application)/ nocase
-        $n = "Clear-EventLog" nocase
+        $n = /Clear-EventLog\s+(-LogName\s+)?["']?(Security|System|Application|Windows PowerShell)\b/ nocase
         $o = /fltmc(\.exe)?\s+unload\b/ nocase
         $p = "Stop-Service WinDefend" nocase
         $q = "DisableAntiSpyware" nocase

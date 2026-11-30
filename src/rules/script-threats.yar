@@ -1,18 +1,17 @@
 rule PS_ScriptBlock_Reflection_Create
 {
     meta:
-        description = "Detects PowerShell ScriptBlock creation via .NET reflection"
+        description = "PowerShell reaches ScriptBlock.Create through reflection instead of calling it — a way to hide code construction from simple scanners"
         severity = "high"
         category = "obfuscation"
         mitre       = "T1059.001"
         applies_to  = "ps1, plaintext, decoded-payload"
     strings:
-        $sb_reflect = "ScriptBlock].GetMethod" nocase
-        $sb_create = /ScriptBlock\].*Create/ nocase
-        $invoke = ".Invoke(" nocase
-        $automation = "System.Management.Automation" nocase
+        $sb_reflect = /\[(System\.Management\.Automation\.)?ScriptBlock\]\s*\.\s*(GetMethod|GetMember|InvokeMember|GetMethods)\s*\(/ nocase
+        $sb_type    = /GetType\s*\(\s*["']System\.Management\.Automation\.ScriptBlock["']\s*\)/ nocase
+        $sb_method  = /\.(GetMethod|InvokeMember)\s*\(\s*["']Create["']/ nocase
     condition:
-        ($sb_reflect or $sb_create) and ($invoke or $automation)
+        $sb_reflect or ($sb_type and $sb_method)
 }
 
 rule Python_Dynamic_Import_Getattr
@@ -265,24 +264,16 @@ rule PowerShell_Encoded_Command
 rule PowerShell_Download_Cradle
 {
     meta:
-        description = "PowerShell download cradle — fetches and executes remote code"
+        description = "PowerShell download cradle — remote content fed straight to Invoke-Expression"
         severity    = "critical"
         category    = "execution"
         mitre       = "T1059.001"
-        applies_to  = "ps1, plaintext, decoded-payload"
+        applies_to  = "ps1, bat, lnk, plaintext, decoded-payload"
     strings:
-        $iex1 = "Invoke-Expression" nocase
-        $iex2 = "IEX"
-        $iex3 = "iex " nocase
-        $dl1 = "DownloadString" nocase
-        $dl2 = "DownloadFile" nocase
-        $dl3 = "Invoke-WebRequest" nocase
-        $dl4 = "Net.WebClient" nocase
-        $dl5 = "Start-BitsTransfer" nocase
-        $dl6 = "Invoke-RestMethod" nocase
-
+        $iex_dl  = /(iex|Invoke-Expression)\b[^\r\n]{0,300}(DownloadString|DownloadData|Net\.WebClient|\biwr\b|\birm\b|Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer)/ nocase
+        $dl_iex  = /(DownloadString|DownloadData|\biwr\b|\birm\b|Invoke-WebRequest|Invoke-RestMethod)[^\r\n]{0,300}\|\s*(iex|Invoke-Expression)\b/ nocase
     condition:
-        ($iex1 or $iex2 or $iex3) and ($dl1 or $dl2 or $dl3 or $dl4 or $dl5 or $dl6)
+        any of them
 }
 
 rule PowerShell_Reflective_Load
@@ -326,39 +317,31 @@ rule PowerShell_Decode_Execute
 rule PowerShell_Execution_Policy_Bypass
 {
     meta:
-        description = "PowerShell bypasses execution policy — allows unsigned scripts to run"
-        severity    = "high"
+        description = "PowerShell turns off execution policy (Bypass / Unrestricted) — common in CI and installers, and in droppers"
+        severity    = "medium"
         category    = "defense-evasion"
         mitre       = "T1059.001"
-        applies_to  = "ps1, plaintext, decoded-payload"
+        applies_to  = "ps1, bat, lnk, plaintext, decoded-payload"
     strings:
-        $a = "-ExecutionPolicy" nocase
-        $b = "Bypass" nocase
-        $c = "Unrestricted" nocase
-        $d = "-ep " nocase
-        $e = "Set-ExecutionPolicy" nocase
-
+        $flag = /\s[-\/](ExecutionPolicy|ExecutionPol|ExecPolicy|exec|ep)\s+["']?(Bypass|Unrestricted)\b/ nocase
+        $set  = /Set-ExecutionPolicy\s+(-ExecutionPolicy\s+)?["']?(Bypass|Unrestricted)\b/ nocase
     condition:
-        ($a and ($b or $c)) or ($d and ($b or $c)) or ($e and ($b or $c))
+        any of them
 }
 
 rule PowerShell_Hidden_Window
 {
     meta:
-        description = "PowerShell runs with hidden window — user won't see execution"
+        description = "PowerShell launched with a hidden window — the user won't see it run"
         severity    = "high"
         category    = "defense-evasion"
-        mitre       = "T1059.001"
-        applies_to  = "ps1, plaintext, decoded-payload"
+        mitre       = "T1564.003"
+        applies_to  = "ps1, bat, lnk, plaintext, decoded-payload"
     strings:
-        $a = "-WindowStyle" nocase
-        $b = "Hidden" nocase
-        $c = "-w hidden" nocase
-        $d = "-win hidden" nocase
-        $e = "-nop" nocase
-
+        $launch = /(powershell|pwsh)(\.exe)?["']?\s[^\r\n]{0,300}\s[-\/]w(in(dowstyle)?)?\s+["']?(hidden|1)\b/ nocase
+        $start  = /Start-Process[^\r\n]{0,200}(powershell|pwsh)[^\r\n]{0,300}-WindowStyle\s+["']?Hidden/ nocase
     condition:
-        ($a and $b) or ($c and $e) or ($d and $e)
+        any of them
 }
 
 rule PowerShell_Credential_Theft
@@ -444,22 +427,15 @@ rule BAT_Obfuscated_Variables
 rule BAT_Recursive_Copy_Drop
 {
     meta:
-        description = "Batch file copies or moves files from temp paths — payload staging"
-        severity    = "high"
+        description = "Batch file copies or moves files into a temp or profile folder — payload staging"
+        severity    = "medium"
         category    = "execution"
         mitre       = "T1074.001"
-        applies_to  = "bat, plaintext, decoded-payload"
+        applies_to  = "bat, decoded-payload"
     strings:
-        $a = "copy " nocase
-        $b = "move " nocase
-        $c = "xcopy" nocase
-        $d = "%TEMP%" nocase
-        $e = "%APPDATA%" nocase
-        $f = "%USERPROFILE%" nocase
-        $g = "%PUBLIC%" nocase
-
+        $stage = /\b(copy|move|xcopy|robocopy)\b[^\r\n]{0,200}%(TEMP|TMP|APPDATA|LOCALAPPDATA|USERPROFILE|PUBLIC|PROGRAMDATA)%/ nocase
     condition:
-        any of ($a, $b, $c) and any of ($d, $e, $f, $g)
+        $stage
 }
 
 rule BAT_Registry_Persistence
@@ -587,19 +563,15 @@ rule PowerShell_Stealth_Flags_Combo
 rule WMIC_Process_Create
 {
     meta:
-        description = "WMIC used to create remote processes — lateral movement technique"
-        severity    = "critical"
+        description = "WMIC starts a process (process call create), locally or on another host with /node"
+        severity    = "high"
         category    = "execution"
         mitre       = "T1047"
-        applies_to  = "bat, plaintext, decoded-payload"
+        applies_to  = "bat, ps1, lnk, plaintext, decoded-payload"
     strings:
-        $a     = "wmic" nocase
-        $b     = "process" nocase fullword
-        $c     = "call" nocase fullword
-        $d     = "create" nocase fullword
-
+        $create = /\bwmic(\.exe)?\b[^\r\n]{0,200}\bprocess\s+call\s+create\b/ nocase
     condition:
-        $a and $b and $c and $d
+        $create
 }
 
 rule PowerShell_WMI_Event_Persistence
@@ -990,16 +962,12 @@ rule PS_EnvVar_Payload_Execution
         mitre       = "T1027"
         applies_to  = "ps1, plaintext, decoded-payload"
     strings:
-        $env_set = /\$env:\w+\s*=\s*['"]/ nocase
-        $env_set2 = /\[Environment\]::SetEnvironmentVariable\s*\(/ nocase
-        $env_get = /\$env:\w+/ nocase
-        $iex = "iex" nocase
-        $invoke_expr = "Invoke-Expression" nocase
         $env_iex_combo = /iex\s*\(?\s*\$env:\w+/ nocase
         $env_iex_combo2 = /Invoke-Expression\s*\(?\s*\$env:\w+/ nocase
-
+        $env_call = /&\s*\(?\s*\$env:\w+\s*\)?\s*['"(]/ nocase
+        $env_holds_iex = /\$env:\w+\s*=\s*['"](iex|Invoke-Expression)['"]/ nocase
     condition:
-        any of ($env_iex_combo*) or (any of ($env_set*) and any of ($iex, $invoke_expr) and $env_get)
+        any of ($env_iex_combo*) or $env_call or $env_holds_iex
 }
 
 rule PS_Split_Join_Reassembly
@@ -1800,8 +1768,8 @@ rule PHP_Superglobal_Taint_LocalVar
 rule Bash_Live_Fetch_Pipe_Shell
 {
     meta:
-        description = "Detects bash live-fetch pipe-to-shell — curl / wget / fetch output piped directly (or via base64 / xxd / rev) into sh / bash. Canonical T1105 payload-delivery primitive; the upstream URL is the actionable artefact"
-        severity = "critical"
+        description = "Detects bash live-fetch pipe-to-shell — curl / wget / fetch output piped directly (or via base64 / xxd / rev) into sh / bash. Common in installers, and the standard way droppers run a remote payload; the URL is the thing to check"
+        severity = "high"
         category = "execution"
         mitre = "T1105"
         applies_to = "bash, plaintext, decoded-payload"
