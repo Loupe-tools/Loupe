@@ -1368,7 +1368,10 @@ class YaraEngine {
     // existing identifiers like `int8`/`uint16`/`filesize` still match their
     // dedicated branches (none of which start with `is_`).
     const tokens = [];
-    const rx = /(\$[\w*]+|#\w+|uint(?:8|16|32)|int(?:8|16|32)|0x[0-9a-fA-F]+|\d+|!=|==|>=|<=|>|<|\.\.|and|or|not|at|of|in|them|any|all|filesize|true|false|is_\w+|[(),])/gi;
+    // Arithmetic operators (`+ - *`) are tokens too: the tokenizer skips
+    // anything it doesn't recognise, and a dropped `-` silently turned
+    // `$a in (filesize - 512 .. filesize)` into an empty range.
+    const rx = /(\$[\w*]+|#\w+|uint(?:8|16|32)|int(?:8|16|32)|0x[0-9a-fA-F]+|\d+|!=|==|>=|<=|>|<|\.\.|and|or|not|at|of|in|them|any|all|filesize|true|false|is_\w+|[(),+*-])/gi;
     let tm;
     while ((tm = rx.exec(condition)) !== null) tokens.push(tm[1]);
 
@@ -1382,7 +1385,9 @@ class YaraEngine {
     //  or_expr     → and_expr ('or' and_expr)*
     //  and_expr    → not_expr ('and' not_expr)*
     //  not_expr    → 'not' not_expr | comparison
-    //  comparison  → value (comp_op value)?
+    //  comparison  → sum (comp_op sum)?
+    //  sum         → product (('+' | '-') product)*
+    //  product     → value ('*' value)*
     //  value       → '(' expr ')' | '$var' ['at' N | 'in' '(' N '..' N ')']
     //              | '#var' | number ['of' set] | 'any'|'all' 'of' set
     //              | uint/int func | 'filesize' | 'true' | 'false'
@@ -1412,12 +1417,28 @@ class YaraEngine {
       return parseComparison();
     };
 
+    const parseProduct = () => {
+      let left = parseValue();
+      while (peek() === '*') { next(); left = Number(left) * Number(parseValue()); }
+      return left;
+    };
+
+    const parseSum = () => {
+      let left = parseProduct();
+      while (peek() === '+' || peek() === '-') {
+        const op = next();
+        const right = parseProduct();
+        left = op === '+' ? Number(left) + Number(right) : Number(left) - Number(right);
+      }
+      return left;
+    };
+
     const parseComparison = () => {
-      const left = parseValue();
+      const left = parseSum();
       const op = peek();
       if (op && /^(!=|==|>=|<=|>|<)$/.test(op)) {
         next();
-        const right = parseValue();
+        const right = parseSum();
         switch (op) {
           case '==': return left == right;
           case '!=': return left != right;
@@ -1456,16 +1477,16 @@ class YaraEngine {
         // $var at <offset>
         if (lc(peek()) === 'at') {
           next();
-          const offset = parseValue();
+          const offset = parseSum();
           return matches.some(m => m.offset === offset);
         }
         // $var in (<lo>..<hi>)
         if (lc(peek()) === 'in') {
           next();
           if (peek() === '(') next();
-          const lo = parseValue();
+          const lo = parseSum();
           if (lc(peek()) === '..') next();
-          const hi = parseValue();
+          const hi = parseSum();
           if (peek() === ')') next();
           return matches.some(m => m.offset >= lo && m.offset <= hi);
         }
@@ -1509,7 +1530,7 @@ class YaraEngine {
       if (/^u?int(?:8|16|32)$/i.test(tl)) {
         next();
         if (peek() === '(') next();
-        const offset = parseValue();
+        const offset = parseSum();
         if (peek() === ')') next();
         return YaraEngine._readInt(bytes, tl, offset);
       }
