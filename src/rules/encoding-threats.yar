@@ -28,15 +28,15 @@ rule Double_Extension_Any_File
 rule Right_To_Left_Override
 {
     meta:
-        description = "File contains Right-to-Left Override character — filename spoofing technique"
+        description = "Right-to-Left Override before an executable extension — filename spoofing such as invoice[RLO]fdp.exe"
         severity    = "critical"
         category    = "defense-evasion"
         mitre       = "T1036.002"
         applies_to  = "any"
 
     strings:
-        $a = { E2 80 AE }
-        $b = { FE FF 20 2E }
+        $utf8  = /\xE2\x80\xAE[^\x00-\x1F\/\\:*?"<>|]{1,80}\.(exe|scr|com|pif|bat|cmd|js|jse|vbs|vbe|wsf|hta|lnk|msi|ps1|jar|dll|cpl)\b/ nocase
+        $utf16 = /\x2E\x20([\x20-\x7E]\x00){1,80}\.\x00(e\x00x\x00e|s\x00c\x00r|c\x00o\x00m|p\x00i\x00f|b\x00a\x00t|c\x00m\x00d|j\x00s\x00|v\x00b\x00s|h\x00t\x00a|l\x00n\x00k|m\x00s\x00i|p\x00s\x001|j\x00a\x00r|d\x00l\x00l|c\x00p\x00l)/ nocase
 
     condition:
         any of them

@@ -20,19 +20,24 @@ rule PDF_JavaScript_Execution
 rule PDF_AutoOpen_Action
 {
     meta:
-        description = "PDF uses OpenAction or Additional Actions to auto-execute on open"
+        description = "PDF runs an action on open (OpenAction or Additional Actions) and carries JavaScript, Launch, SubmitForm, ImportData or a remote GoTo"
         severity    = "high"
         category    = "execution"
         mitre       = "T1204.002"
         applies_to  = "pdf"
 
     strings:
-        $pdf = { 25 50 44 46 }
-        $a = "/OpenAction"
-        $b = "/AA"
+        $pdf    = { 25 50 44 46 }
+        $open   = "/OpenAction"
+        $aa     = /\/AA\s*(<<|\d+\s+\d+\s+R)/
+        $js     = /\/(JavaScript|JS)\b/
+        $launch = "/Launch"
+        $submit = "/SubmitForm"
+        $import = "/ImportData"
+        $goto   = /\/GoTo[RE]\b/
 
     condition:
-        $pdf at 0 and ($a or $b)
+        $pdf at 0 and ($open or $aa) and any of ($js, $launch, $submit, $import, $goto)
 }
 
 rule PDF_Launch_Action
