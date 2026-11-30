@@ -68,7 +68,7 @@ Extensionless and renamed files are auto-routed via magic-byte sniff, extension 
 | Capability | What you get |
 |---|---|
 | **Risk assessment** | Colour-coded risk bar (low / medium / high / critical) with a finding summary. |
-| **YARA rule engine** | 500+ default rules covering scripts, documents, binaries, archives, and network indicators; auto-scans every file on load. Drag any `.yar` file onto Loupe to extend detection — rules are validated, saved locally, and rescans are instant. |
+| **YARA rule engine** | Nearly 600 default rules covering scripts, documents, binaries, archives, and network indicators; auto-scans every file on load. Drag any `.yar` file onto Loupe to extend detection — rules are validated, saved locally, and rescans are instant. |
 | **File hashes** | MD5, SHA-1, SHA-256 computed in-browser with one-click VirusTotal lookup. |
 | **Document search** | In-toolbar search with match highlighting, match counter, `Enter`/`Shift+Enter` navigation (`F` to focus). |
 | **Recursive deobfuscation** | Peels nested Base64, hex, Base32, gzip, zlib, deflate, and single-byte XOR, plus common PowerShell, JavaScript, Bash, Python, and PHP obfuscation (string joins, char-code chains, quote-splitting, wildcard cmdlets, packer wrappers, `eval` decoder onions). The sidebar shows each layer with a size delta. Wrapped Base64, hex, and Base32 in email, PEM, or here-strings decode the same as a single block. |
