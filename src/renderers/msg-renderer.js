@@ -1,7 +1,16 @@
 'use strict';
 // ════════════════════════════════════════════════════════════════════════════
 // msg-renderer.js — Renders .msg (Outlook) files via OLE CFB / MAPI properties
-// Depends on: ole-cfb-parser.js, constants.js (sanitizeUrl)
+//
+// String properties come in Unicode (…001F) or ANSI (…001E, decoded with
+// the message code page). The body is the plain-text property, the HTML
+// property, or the compressed RTF (MS-OXRTFCP), from which HTML or text is
+// un-encapsulated (MS-OXRTFEX). Analysis rebuilds an RFC 5322 message from
+// the transport headers and bodies and runs EmlRenderer's analysis on it,
+// so .msg gets the same header, authentication and body checks as .eml.
+//
+// Depends on: ole-cfb-parser.js, eml-renderer.js, container-yara.js,
+// constants.js
 // ════════════════════════════════════════════════════════════════════════════
 class MsgRenderer {
   render(buffer) {
@@ -118,46 +127,234 @@ class MsgRenderer {
   }
 
   _extract(cfb) {
-    const msg = { subject: '', from: '', to: '', cc: '', date: '', body: '', bodyHtml: '', attachments: [] };
-    const gs = id => this._u16(cfb.streams.get(`__substg1.0_${id}001f`));
+    const msg = { subject: '', from: '', to: '', cc: '', date: '', body: '', bodyHtml: '', headers: '', attachments: [] };
+    const props = this._props(cfb, '__properties_version1.0', 32);
+    // 8-bit string properties use the message code page, or failing that
+    // the ANSI code page of the message locale; the HTML body uses the
+    // internet code page.
+    this._codepage = props[0x3FFD] || MsgRenderer.lcidCodepage(props[0x3FF1]) || 1252;
+    const htmlCp = props[0x3FDE] || props[0x3FFD] || 65001;
+    const gs = id => this._str(cfb, '', id);
     msg.subject = gs('0037'); msg.body = gs('1000');
     msg.from = gs('0c1a') || gs('5d01') || gs('0065');
+    const fromAddr = gs('0c1f') || gs('5d02') || gs('0065');
+    if (msg.from && fromAddr && !msg.from.includes('@') && fromAddr.includes('@')) msg.from = `${msg.from} <${fromAddr}>`;
     msg.to = gs('0e04'); msg.cc = gs('0e03');
+    msg.headers = gs('007d');
     const htmlBin = cfb.streams.get('__substg1.0_10130102');
-    if (htmlBin) { try { msg.bodyHtml = new TextDecoder('utf-8', { fatal: false }).decode(htmlBin); } catch (e) { } }
+    if (htmlBin) { try { msg.bodyHtml = MsgRenderer.decoderFor(htmlCp).decode(htmlBin); } catch (e) { } }
     if (!msg.bodyHtml) msg.bodyHtml = gs('1013');
-    if (msg.bodyHtml && !/<(html|body|div|p|table|span|br)\b/i.test(msg.bodyHtml)) msg.bodyHtml = '';
 
-    // Date from MAPI properties
-    const props = cfb.streams.get('__properties_version1.0');
-    if (props && props.length >= 32) {
-      const dv = new DataView(props.buffer, props.byteOffset, props.byteLength);
-      const count = dv.getUint32(16, true);
-      for (let i = 0; i < count && 32 + i * 16 + 16 <= props.length; i++) {
-        const off = 32 + i * 16, pType = dv.getUint16(off, true), pId = dv.getUint16(off + 2, true);
-        if (pType === 0x0040 && (pId === 0x0039 || pId === 0x0E06)) {
-          const lo = dv.getUint32(off + 8, true), hi = dv.getUint32(off + 12, true);
-          const ms = (hi * 4294967296 + lo) / 10000 - 11644473600000;
-          if (ms > 0 && ms < 32503680000000) { msg.date = new Date(ms).toLocaleString(); break; }
-        }
+    // Compressed RTF body: often the only copy of the HTML (\fromhtml1).
+    const rtfBin = cfb.streams.get('__substg1.0_10090102');
+    if (rtfBin && (!msg.bodyHtml || !msg.body)) {
+      const rtf = MsgRenderer.decompressRtf(rtfBin);
+      if (rtf) {
+        const out = MsgRenderer.rtfBody(rtf);
+        if (out.html && !msg.bodyHtml) msg.bodyHtml = out.html;
+        if (out.text && !msg.body) msg.body = out.text;
       }
     }
+    if (msg.bodyHtml && !/<(html|body|div|p|table|span|br|a)\b/i.test(msg.bodyHtml)) msg.bodyHtml = '';
+
+    // Date from MAPI properties
+    const t = props[0x0039] || props[0x0E06];
+    if (t) msg.date = new Date(t).toLocaleString();
+
     // Attachments
     const attPfx = new Set();
     for (const path of cfb.streams.keys()) { const m = path.match(/^(__attach_version1\.0_#\d+)\//); if (m) attPfx.add(m[1]); }
-    for (const pre of attPfx) {
-      const name =
-        this._u16(cfb.streams.get(`${pre}/__substg1.0_3707001f`)) ||
-        this._u16(cfb.streams.get(`${pre}/__substg1.0_3704001f`)) ||
-        (() => { const d = cfb.streams.get(`${pre}/__substg1.0_3707001e`); return d ? new TextDecoder('latin1').decode(d) : ''; })() ||
-        'attachment';
+    for (const pre of [...attPfx].sort()) {
+      const name = this._str(cfb, pre + '/', '3707') || this._str(cfb, pre + '/', '3704') || 'attachment';
       const data = cfb.streams.get(`${pre}/__substg1.0_37010102`);
       msg.attachments.push({ name, size: data ? data.length : 0, data: data || null });
     }
     return msg;
   }
 
-  _u16(data) { if (!data || !data.length) return ''; try { return new TextDecoder('utf-16le').decode(data).replace(/\0+$/, ''); } catch (e) { return ''; } }
+  // A string property: Unicode stream, else ANSI decoded with the code page.
+  _str(cfb, pre, id) {
+    const u = this._u16(cfb.streams.get(`${pre}__substg1.0_${id}001f`));
+    if (u) return u;
+    const a = cfb.streams.get(`${pre}__substg1.0_${id}001e`);
+    if (!a || !a.length) return '';
+    try { return MsgRenderer.decoderFor(this._codepage).decode(a).replace(/\0/g, ''); }
+    catch (e) { return ''; }
+  }
+
+  // Fixed-size properties (PT_LONG, PT_SYSTIME) from a property stream;
+  // `headerLen` is 32 for the top-level message. Times come back as ms.
+  _props(cfb, name, headerLen) {
+    const out = {};
+    const data = cfb.streams.get(name);
+    if (!data || data.length < headerLen) return out;
+    const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    for (let off = headerLen; off + 16 <= data.length; off += 16) {
+      const type = dv.getUint16(off, true), id = dv.getUint16(off + 2, true);
+      if (type === 0x0003) out[id] = dv.getUint32(off + 8, true);
+      else if (type === 0x0040) {
+        const ms = (dv.getUint32(off + 12, true) * 4294967296 + dv.getUint32(off + 8, true)) / 10000 - 11644473600000;
+        if (ms > 0 && ms < 32503680000000) out[id] = ms;
+      }
+    }
+    return out;
+  }
+
+  // ANSI code page of a Windows locale id (primary language).
+  static lcidCodepage(lcid) {
+    if (!lcid) return 0;
+    const exact = { 2052: 936, 4100: 936, 1028: 950, 3076: 950, 5124: 950 };
+    if (exact[lcid]) return exact[lcid];
+    const byLang = {
+      0x19: 1251, 0x22: 1251, 0x23: 1251, 0x02: 1251, 0x2f: 1251, 0x1a: 1250, 0x05: 1250, 0x15: 1250,
+      0x0e: 1250, 0x1b: 1250, 0x24: 1250, 0x18: 1250, 0x1c: 1250, 0x08: 1253, 0x1f: 1254, 0x0d: 1255,
+      0x01: 1256, 0x29: 1256, 0x20: 1256, 0x25: 1257, 0x26: 1257, 0x27: 1257, 0x2a: 1258, 0x1e: 874,
+      0x11: 932, 0x12: 949,
+    };
+    return byLang[lcid & 0x3ff] || 1252;
+  }
+
+  // Windows code page → TextDecoder (windows-1252 when unknown).
+  static decoderFor(cp) {
+    const map = { 874: 'windows-874', 932: 'shift_jis', 936: 'gbk', 949: 'euc-kr', 950: 'big5', 1200: 'utf-16le',
+      20127: 'windows-1252', 28591: 'iso-8859-1', 28592: 'iso-8859-2', 28595: 'iso-8859-5', 50220: 'iso-2022-jp',
+      51932: 'euc-jp', 65001: 'utf-8' };
+    const label = map[cp] || (cp >= 1250 && cp <= 1258 ? 'windows-' + cp : 'windows-1252');
+    try { return new TextDecoder(label); } catch (_) { return new TextDecoder('windows-1252'); }
+  }
+
+  // MS-OXRTFCP: decompress PidTagRtfCompressed. Returns the RTF as a
+  // latin-1 string, or '' when the stream isn't valid.
+  static decompressRtf(bytes) {
+    if (!bytes || bytes.length < 16) return '';
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const compSize = dv.getUint32(0, true), rawSize = dv.getUint32(4, true), type = dv.getUint32(8, true);
+    const end = Math.min(bytes.length, compSize + 4);
+    const cap = Math.min(rawSize, 32 * 1024 * 1024);
+    if (type === 0x414C454D) return LoupeBytesLatin1(bytes.subarray(16, 16 + cap));   // "MELA": stored
+    if (type !== 0x75465A4C) return '';                                                 // "LZFu"
+    const dict = new Uint8Array(4096);
+    const pre = MsgRenderer._RTF_PREBUF;
+    for (let i = 0; i < pre.length; i++) dict[i] = pre.charCodeAt(i);
+    let w = pre.length;
+    const out = new Uint8Array(cap);
+    let n = 0, pos = 16;
+    while (pos < end && n < cap) {
+      const control = bytes[pos++];
+      for (let bit = 0; bit < 8 && pos < end && n < cap; bit++) {
+        if (!(control & (1 << bit))) {
+          const b = bytes[pos++];
+          out[n++] = b; dict[w] = b; w = (w + 1) & 4095;
+          continue;
+        }
+        if (pos + 1 >= end) { pos = end; break; }
+        const ref = (bytes[pos] << 8) | bytes[pos + 1];
+        pos += 2;
+        let off = ref >> 4;
+        const len = (ref & 15) + 2;
+        if (off === w) { pos = end; break; }     // end marker
+        for (let k = 0; k < len && n < cap; k++) {
+          const b = dict[off]; off = (off + 1) & 4095;
+          out[n++] = b; dict[w] = b; w = (w + 1) & 4095;
+        }
+      }
+    }
+    return LoupeBytesLatin1(out.subarray(0, n));
+  }
+
+  // MS-OXRTFEX: the HTML encapsulated in an RTF body (\fromhtml1), or the
+  // plain text of a \fromtext / ordinary RTF body. Returns { html, text }.
+  static rtfBody(rtf) {
+    const fromHtml = /\\fromhtml1/.test(rtf.slice(0, 4096));
+    const cpM = rtf.slice(0, 4096).match(/\\ansicpg(\d+)/);
+    const dec = MsgRenderer.decoderFor(cpM ? Number(cpM[1]) : 1252);
+    const SKIP = /^(fonttbl|colortbl|stylesheet|info|pict|object|themedata|colorschememapping|latentstyles|datastore|xmlnstbl|listtable|listoverridetable|rsidtbl|generator|mmathPr|header|footer)$/;
+    let out = '';
+    let pend = [];                               // pending \'hh bytes
+    const flush = () => { if (pend.length) { out += dec.decode(Uint8Array.from(pend)); pend = []; } };
+    const emit = (str) => { flush(); out += str; };
+    // Group stack entries: { skip, html, htmlrtf, uc }
+    const stack = [];
+    let st = { skip: false, html: false, htmlrtf: false, uc: 1 };
+    let ucSkip = 0;
+    const visible = () => !st.skip && (fromHtml ? (st.html || !st.htmlrtf) : true);
+    let i = 0;
+    const L = rtf.length;
+    while (i < L && out.length < 16 * 1024 * 1024) {
+      const c = rtf[i];
+      if (c === '{') { flush(); stack.push(st); st = Object.assign({}, st); st.first = true; i++; continue; }
+      if (c === '}') { flush(); st = stack.pop() || st; i++; continue; }
+      if (c === '\r' || c === '\n') { i++; continue; }
+      if (c !== '\\') {
+        if (ucSkip > 0) { ucSkip--; i++; continue; }
+        if (visible()) emit(c);
+        st.first = false; i++; continue;
+      }
+      // Control symbol or word
+      const nx = rtf[i + 1];
+      if (nx === '\\' || nx === '{' || nx === '}') { if (visible()) emit(nx); i += 2; continue; }
+      if (nx === '\'') {
+        const b = parseInt(rtf.substr(i + 2, 2), 16);
+        if (ucSkip > 0) ucSkip--;
+        else if (visible() && !Number.isNaN(b)) pend.push(b);
+        i += 4; continue;
+      }
+      if (nx === '*') { st.star = true; i += 2; continue; }
+      if (nx === '~') { if (visible()) emit('\u00a0'); i += 2; continue; }
+      if (nx === '-' || nx === '_') { i += 2; continue; }
+      const m = /^([a-zA-Z]{1,32})(-?\d{1,10})? ?/.exec(rtf.slice(i + 1, i + 46));
+      if (!m) { i += 2; continue; }
+      i += 1 + m[0].length;
+      const word = m[1], arg = m[2] !== undefined ? Number(m[2]) : null;
+      const first = st.first; st.first = false;
+      if (first && (SKIP.test(word) || (st.star && word !== 'htmltag'))) { st.skip = true; continue; }
+      if (word === 'htmltag') { st.html = true; st.star = false; continue; }
+      if (word === 'htmlrtf') { st.htmlrtf = arg !== 0; continue; }
+      if (word === 'uc') { st.uc = arg === null ? 1 : arg; continue; }
+      if (word === 'u' && arg !== null) {
+        if (visible()) emit(String.fromCharCode(arg < 0 ? arg + 65536 : arg));
+        ucSkip = st.uc; continue;
+      }
+      if (!visible()) continue;
+      if (word === 'par' || word === 'line') emit(fromHtml && st.html ? '\r\n' : '\n');
+      else if (word === 'tab') emit('\t');
+      else if (word === 'emdash') emit('\u2014');
+      else if (word === 'endash') emit('\u2013');
+      else if (word === 'lquote' || word === 'rquote') emit('\'');
+      else if (word === 'ldblquote' || word === 'rdblquote') emit('"');
+    }
+    flush();
+    out = out.replace(/\u0000/g, '');
+    return fromHtml ? { html: out, text: '' } : { html: '', text: out.trim() };
+  }
+
+  // A synthetic RFC 5322 message: the transport headers (minus their
+  // original MIME structure) or headers built from MAPI properties, then
+  // the plain and HTML bodies as multipart/alternative.
+  _asEml(msg) {
+    let head = (msg.headers || '').replace(/\r?\n/g, '\r\n').trim();
+    if (head) {
+      const unfolded = head.replace(/\r\n[ \t]+/g, ' ');
+      head = unfolded.split('\r\n')
+        .filter(l => !/^(content-type|content-transfer-encoding|mime-version):/i.test(l)).join('\r\n');
+    } else {
+      const h = [];
+      if (msg.from) h.push('From: ' + msg.from);
+      if (msg.to) h.push('To: ' + msg.to);
+      if (msg.cc) h.push('Cc: ' + msg.cc);
+      if (msg.subject) h.push('Subject: ' + msg.subject);
+      if (msg.date) h.push('Date: ' + msg.date);
+      head = h.join('\r\n');
+    }
+    const B = 'loupe-msg-boundary';
+    let body = `MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary="${B}"\r\n\r\n`;
+    if (msg.body) body += `--${B}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n${msg.body}\r\n`;
+    if (msg.bodyHtml) body += `--${B}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n${msg.bodyHtml}\r\n`;
+    body += `--${B}--\r\n`;
+    return head + '\r\n' + body;
+  }
+
+  _u16(data) { if (!data || !data.length) return ''; try { return new TextDecoder('utf-16le').decode(data).replace(/\0/g, ''); } catch (e) { return ''; } }
 
   _openAttachment(att, wrap) {
     if (!att.data) return;
@@ -253,134 +450,44 @@ class MsgRenderer {
     if (doc.body) walk(doc.body, container);
   }
 
-  analyzeForSecurity(buffer) {
-    const f = { risk: 'low', hasMacros: false, macroSize: 0, macroHash: '', autoExec: [], modules: [], externalRefs: [], metadata: {} };
-    try {
-      const cfb = new OleCfbParser(buffer).parse();
-      const msg = this._extract(cfb);
-      f.metadata = { title: msg.subject, creator: msg.from, created: msg.date };
-      for (const a of msg.attachments) {
-        if (/\.(exe|bat|cmd|vbs|js|ps1|hta|scr|msi|dll|com|jar)$/i.test(a.name)) { escalateRisk(f, 'high'); pushIOC(f, { type: IOC.ATTACHMENT, url: a.name, severity: 'high' , bucket: 'externalRefs' }); }
-        else if (/\.(doc[mx]?|xls[mx]?|ppt[mx]?|doc|xls|ppt)$/i.test(a.name)) { if (f.risk === 'low') escalateRisk(f, 'medium'); pushIOC(f, { type: IOC.ATTACHMENT, url: a.name, severity: 'medium' , bucket: 'externalRefs' }); }
+  async analyzeForSecurity(buffer) {
+    let f = { risk: 'low', hasMacros: false, macroSize: 0, macroHash: '', autoExec: [], modules: [], externalRefs: [], metadata: {} };
+    let msg;
+    try { msg = this._extract(new OleCfbParser(buffer).parse()); }
+    catch (e) { return f; } // loupe-allow:silent-catch — not a readable .msg; the view shows the parse error
+    // Header, authentication, spoofing and body checks: the same as .eml.
+    const eml = this._asEml(msg);
+    if (typeof EmlRenderer !== 'undefined') {
+      try { f = await new EmlRenderer().analyzeForSecurity(new TextEncoder().encode(eml).buffer); }
+      catch (e) { /* keep the empty findings; attachment checks below still run */ }
+    }
+    f.metadata = Object.assign(f.metadata || {}, { title: msg.subject, creator: msg.from, created: msg.date });
+    if (msg.attachments.length) f.metadata.attachments = msg.attachments.map(a => ({ name: a.name, size: a.size }));
+    for (const a of msg.attachments) {
+      if (/\.(exe|bat|cmd|vbs|js|ps1|hta|scr|msi|dll|com|jar|lnk|iso|img|vhdx?|one|wsf|cpl)$/i.test(a.name)) {
+        escalateRisk(f, 'high');
+        pushIOC(f, { type: IOC.ATTACHMENT, url: a.name, severity: 'high', bucket: 'externalRefs' });
+      } else if (/\.(docm|xlsm|pptm|doc|xls|ppt|docx|xlsx|pptx|rtf|pdf|zip|rar|7z|html?)$/i.test(a.name)) {
+        if (f.risk === 'low') escalateRisk(f, 'medium');
+        pushIOC(f, { type: IOC.ATTACHMENT, url: a.name, severity: 'medium', bucket: 'externalRefs' });
       }
-      if (msg.bodyHtml) {
-        // Extract body URLs with a hard cap; emit _highlightText so the
-        // sidebar can find the URL inside the rendered HTML body pane.
-        // The cap applies to WRAPPERS only — a SafeLink / URLDefense
-        // wrapper always emits its decoded inner URL alongside, so the
-        // analyst never sees a wrapper without its real destination.
-        const BODY_URL_CAP = 100;
-        const allBodyUrls = msg.bodyHtml.match(/https?:\/\/[^\s"'<>()]+/gi) || [];
-        const seenUrls = new Set();
-        const seenEmails = new Set();
-        let sawUnwrap = false;
-        for (const u of allBodyUrls.slice(0, BODY_URL_CAP)) {
-          const key = u.toLowerCase();
-          if (seenUrls.has(key)) continue;
-          seenUrls.add(key);
-
-          // ── SafeLink / URLDefense unwrap ──
-          let unwrapped = null;
-          if (typeof EncodedContentDetector !== 'undefined') {
-            try { unwrapped = EncodedContentDetector.unwrapSafeLink(u); }
-            catch (_) { unwrapped = null; }
-          }
-
-          if (unwrapped) {
-            // Wrapper (info) — the URL visible in the HTML body.
-            pushIOC(f, {
-              type: IOC.URL,
-              url: u,
-              severity: 'info',
-              note: `${unwrapped.provider} wrapper`,
-              _highlightText: u,
-            bucket: 'externalRefs' });
-            // Decoded inner URL (high) — the real destination. Only
-            // count the unwrap as material (`sawUnwrap`) when we actually
-            // emit the inner IOC: an empty-`u=` Proofpoint wrapper would
-            // otherwise vacuously escalate `f.risk` low → medium without
-            // adding any new information for the analyst.
-            const innerKey = (unwrapped.originalUrl || '').toLowerCase();
-            if (unwrapped.originalUrl && !seenUrls.has(innerKey)) {
-              seenUrls.add(innerKey);
-              sawUnwrap = true;
-              pushIOC(f, {
-                type: IOC.URL,
-                url: unwrapped.originalUrl,
-                severity: 'high',
-                note: `Extracted from ${unwrapped.provider}`,
-                _highlightText: u,
-              bucket: 'externalRefs' });
-            }
-            // Microsoft SafeLinks embeds the recipient email in `data=`.
-            for (const em of (unwrapped.emails || [])) {
-              const ek = em.toLowerCase();
-              if (seenEmails.has(ek)) continue;
-              seenEmails.add(ek);
-              pushIOC(f, {
-                type: IOC.EMAIL,
-                url: em,
-                severity: 'medium',
-                note: `Extracted from ${unwrapped.provider}`,
-                _highlightText: u,
-              bucket: 'externalRefs' });
-            }
-          } else {
-            pushIOC(f, {
-              type: IOC.URL,
-              url: u,
-              severity: 'info',
-              _highlightText: u,
-            bucket: 'externalRefs' });
-          }
-        }
-        if (allBodyUrls.length > BODY_URL_CAP) {
-          pushIOC(f, {
-            type: IOC.INFO,
-            url: `URL extraction truncated at ${BODY_URL_CAP} — body contains ${allBodyUrls.length} total URLs`,
-            severity: 'info',
-          bucket: 'externalRefs' });
-        }
-        // A decoded SafeLink in the body is a phishing-worthy signal on
-        // its own — escalate risk past the baseline.
-        if (sawUnwrap && f.risk === 'low') escalateRisk(f, 'medium');
-        if (/width=.{0,5}[01].{0,5}height=.{0,5}[01]/i.test(msg.bodyHtml))
-          pushIOC(f, { type: IOC.PATTERN, url: '1x1 or 0x0 image detected', severity: 'medium' , bucket: 'externalRefs' });
-      }
-
-      // Display-name / brand mismatch on the From header (M1.12). MSG
-      // exposes `msg.from` either as a bare address (`a@b.c`) or as a
-      // display-name + address concatenation (`Name <a@b.c>`); the helper
-      // handles both shapes.
-      if (msg.from && typeof EmailSpoof !== 'undefined') {
-        for (const d of EmailSpoof.analyseFromHeader(msg.from)) {
-          pushIOC(f, {
-            type: IOC.PATTERN,
-            url: d.reason,
-            severity: d.severity,
-            note: d.kind === 'brand-mismatch'
-              ? 'Display-name brand keyword does not match sender domain — phishing pretext'
-              : 'Display-name embeds a different domain than the sender',
-          bucket: 'externalRefs' });
-          if (d.severity === 'high' && f.risk !== 'high') escalateRisk(f, 'high');
-          else if (d.severity === 'medium' && f.risk === 'low') escalateRisk(f, 'medium');
-        }
-      }
-
-      if (f.externalRefs.some(r => r.severity !== 'info') && f.risk === 'low') escalateRisk(f, 'medium');
-
-      // Mirror classic-pivot metadata into the IOC table. For .msg the
-      // `creator` field stores the From address — treat it as an email
-      // IOC if it contains an `@`, otherwise fall through as a username.
-      if (f.metadata && f.metadata.creator) {
-        const c = String(f.metadata.creator);
-        if (/[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/.test(c)) {
-          mirrorMetadataIOCs(f, { creator: IOC.EMAIL });
-        } else {
-          mirrorMetadataIOCs(f, { creator: IOC.USERNAME });
-        }
-      }
-    } catch (e) { }
+    }
+    // YARA reads the headers and bodies as UTF-8 text after the raw file
+    // (in the compound file they're UTF-16 or code-page text).
+    const aug = ContainerYara.buffer(buffer, [eml]);
+    if (aug) f.augmentedBuffer = aug;
     return f;
   }
+}
+
+// MS-OXRTFCP preset dictionary (207 bytes).
+MsgRenderer._RTF_PREBUF = '{\\rtf1\\ansi\\mac\\deff0\\deftab720{\\fonttbl;}{\\f0\\fnil \\froman \\fswiss \\fmodern ' +
+  '\\fscript \\fdecor MS Sans SerifSymbolArialTimes New RomanCourier{\\colortbl\\red0\\green0\\blue0\r\n\\par ' +
+  '\\pard\\plain\\f0\\fs20\\b\\i\\u\\tab\\tx';
+
+function LoupeBytesLatin1(u8) {
+  if (typeof LoupeBytes !== 'undefined') return LoupeBytes.toLatin1(u8);
+  let s = '';
+  for (let i = 0; i < u8.length; i += 4096) s += String.fromCharCode.apply(null, u8.subarray(i, i + 4096));
+  return s;
 }

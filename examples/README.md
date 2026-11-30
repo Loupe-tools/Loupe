@@ -23,6 +23,7 @@ Headline samples are listed below; each subdirectory contains more.
 - [`pdf/objstm-javascript.pdf`](pdf/objstm-javascript.pdf) — the same idea hidden in a compressed object stream (inert)
 - [`pdf/password-protected.pdf`](pdf/password-protected.pdf) — needs the password `invoice2024` to open, as phishing PDFs do
 - [`email/phishing-example.eml`](email/phishing-example.eml) — phishing email with SPF/DKIM/DMARC failures and a tracking pixel
+- [`email/phishing-rtf-only.msg`](email/phishing-rtf-only.msg) — Outlook message with ANSI properties whose HTML body exists only as compressed RTF, plus a credential-form attachment (inert)
 
 ## Windows scripts, shortcuts & installers
 

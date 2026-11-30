@@ -48,6 +48,9 @@
       "Info_External_Image_Load",
       "Info_Tracking_Pixel"
     ],
+    "examples/email/phishing-rtf-only.msg": [
+      "HTML_Credential_Phish_Form"
+    ],
     "examples/encoded-payloads/bash-obfuscation-suite.sh": [
       "Bash_Base64_Execution",
       "Bash_DevTcp_Reverse_Shell",
@@ -306,7 +309,6 @@
       "URL_Encoded_Command"
     ],
     "examples/web/example-malicious.svg": [
-      "HTML_Credential_Phish_Form",
       "HTML_Invisible_Iframe",
       "HTML_JavaScript_Redirect",
       "HTML_Meta_Redirect_Phish",
@@ -437,7 +439,7 @@
     ]
   },
   "summary": {
-    "anchorFixtures": 80,
+    "anchorFixtures": 81,
     "rulesFiredInCorpus": 275,
     "rulesUnanchored": 318,
     "totalRulesDefined": 593
