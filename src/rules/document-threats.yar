@@ -400,23 +400,24 @@ rule SVG_Base64_Embedded_Content
 rule HTML_Smuggling
 {
     meta:
-        description = "HTML file using blob/download smuggling to deliver hidden payload"
+        description = "HTML builds a file from decoded bytes in a Blob and triggers a download — HTML smuggling"
         severity    = "critical"
         category    = "defense-evasion"
         mitre       = "T1027.006"
         applies_to  = "is_html, svg, eml, msg"
 
     strings:
-        $a = "new Blob" nocase
-        $b = "URL.createObjectURL" nocase
-        $c = "msSaveOrOpenBlob" nocase
-        $d = "download=" nocase
-        $e = ".click()"
-        $f = "atob("
-        $g = "Uint8Array"
+        $blob  = "new Blob" nocase
+        $url   = "URL.createObjectURL" nocase
+        $save  = "msSaveOrOpenBlob" nocase
+        $dl1   = /download\s*=\s*["'][^"']{1,120}\.(zip|iso|img|vhdx?|exe|msi|js|hta|lnk|one|7z|rar|html?|docm|xlsm)["']/ nocase
+        $dl2   = /\.download\s*=/ nocase
+        $click = ".click()"
+        $atob  = "atob("
+        $u8    = "Uint8Array"
 
     condition:
-        3 of them
+        ($blob or $url) and ($atob or $u8) and ($save or (($dl1 or $dl2) and ($click or $url)))
 }
 
 rule HTML_Credential_Phish_Form

@@ -102,13 +102,13 @@ rule Encoded_Script_File_JSE_VBE
         mitre       = "T1027.010"
         applies_to  = "js, vbs, plaintext, decoded-payload"
     strings:
-        $marker_start = "#@~^" ascii
-        $marker_end   = "^#~@" ascii
+        $marker_start = /#@~\^[A-Za-z0-9+\/]{6}==/
+        $marker_end   = /==\^#~@/
         $lang1 = "JScript.Encode" nocase
         $lang2 = "VBScript.Encode" nocase
 
     condition:
-        ($marker_start and $marker_end) or any of ($lang*)
+        $marker_start and ($marker_end or any of ($lang*))
 }
 
 rule JS_WMI_Execution

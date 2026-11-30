@@ -273,6 +273,7 @@ rule WSF_MultiEngine_Script
         severity    = "high"
         category    = "execution"
         mitre       = "T1059"
+        applies_to  = "wsf, plaintext, decoded-payload"
 
     strings:
         $a = "<job" nocase
@@ -287,17 +288,17 @@ rule WSF_MultiEngine_Script
 rule VHD_Disk_Image
 {
     meta:
-        description = "VHD/VHDX virtual disk image — MotW bypass, mounts as drive on double-click"
+        description = "VHD / VHDX virtual disk image — mounts as a drive on double-click, and files inside don't carry Mark of the Web"
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1553.005"
 
     strings:
-        $a = "conectix"
-        $b = "vhdxfile"
+        $vhd  = "conectix"
+        $vhdx = "vhdxfile"
 
     condition:
-        any of them
+        $vhd at 0 or $vhd in (filesize - 512 .. filesize) or $vhdx at 0
 }
 
 rule MSI_Installer_Suspicious

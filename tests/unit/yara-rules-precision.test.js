@@ -177,3 +177,24 @@ test('PowerShell rules: the construct on one line, not words anywhere', () => {
   assert.ok(fired('wmic /node:10.0.0.5 process call create "cmd /c calc"', 'bat').has('WMIC_Process_Create'));
   assert.ok(fired('Clear-EventLog -LogName Security', 'ps1').has('Defender_Tampering'));
 });
+
+test('HTML smuggling, VHD, JSE / VBE, Mirai: the real shapes', () => {
+  const smuggle = '<script>var b=atob("UEsDBA==");var u=new Uint8Array(b.length);' +
+    'var blob=new Blob([u]);var a=document.createElement("a");a.href=URL.createObjectURL(blob);' +
+    'a.download="invoice.zip";a.click();</script>';
+  assert.ok(fired(smuggle, 'html').has('HTML_Smuggling'));
+  // API documentation mentions the same calls but never triggers a download.
+  assert.ok(!fired('<p>new Blob(), URL.createObjectURL(), atob(), Uint8Array</p>', 'html').has('HTML_Smuggling'));
+
+  const vhd = new Uint8Array(1024); vhd.set(Buffer.from('conectix'), 512);
+  assert.ok(fired(vhd, 'plaintext').has('VHD_Disk_Image'));
+  // A MIME database naming the magic in the middle of a large file.
+  assert.ok(!fired('<x/>'.repeat(300) + '<glob pattern="*.vhd"/> conectix vhdxfile' + '<x/>'.repeat(300), 'plaintext').has('VHD_Disk_Image'));
+
+  assert.ok(fired('#@~^XgAAAA==\\ko$K6,JCV^GJqAAAA==^#~@', 'vbs').has('Encoded_Script_File_JSE_VBE'));
+  assert.ok(!fired('<mime-type type="text/vbscript.encode"><comment>VBScript.Encode</comment>', 'plaintext').has('Encoded_Script_File_JSE_VBE'));
+
+  const elf = s => Uint8Array.from([0x7F, 0x45, 0x4C, 0x46, ...Buffer.from('\0'.repeat(60) + s, 'latin1')]);
+  assert.ok(fired(elf('table_lock_val\0table_unlock_val\0'), 'elf').has('ELF_Mirai_Config'));
+  assert.ok(!fired(elf('table_init\0.arc\0.x86\0'), 'elf').has('ELF_Mirai_Config'));
+});
