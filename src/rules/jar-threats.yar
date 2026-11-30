@@ -4,6 +4,7 @@ rule Java_Deserialization_CommonsCollections {
         severity = "critical"
         category = "execution"
         mitre = "T1059"
+        applies_to = "jar, plaintext"
     strings:
         $cc1 = "InvokerTransformer" ascii
         $cc2 = "ChainedTransformer" ascii
@@ -21,6 +22,7 @@ rule Java_Deserialization_Gadgets {
         severity = "critical"
         category = "execution"
         mitre = "T1059"
+        applies_to = "jar, plaintext"
     strings:
         $g1 = "TemplatesImpl" ascii
         $g2 = "BeanComparator" ascii
@@ -46,6 +48,7 @@ rule Java_JNDI_Injection {
         severity = "medium"
         category = "initial-access"
         mitre = "T1190"
+        applies_to = "jar, plaintext"
     strings:
         $jndi1 = "jndi:ldap://" ascii nocase
         $jndi2 = "jndi:rmi://" ascii nocase
@@ -67,6 +70,7 @@ rule Java_Remote_ClassLoader {
         severity = "high"
         category = "execution"
         mitre = "T1105"
+        applies_to = "jar, plaintext"
     strings:
         $cl1 = "URLClassLoader" ascii
         $cl2 = "defineClass" ascii
@@ -87,6 +91,7 @@ rule Java_Command_Execution {
         severity = "high"
         category = "execution"
         mitre = "T1059"
+        applies_to = "jar, plaintext"
     strings:
         $exec1 = "Runtime" ascii
         $exec2 = "getRuntime" ascii
@@ -108,6 +113,7 @@ rule Java_Reverse_Shell {
         severity = "critical"
         category = "command-and-control"
         mitre = "T1059"
+        applies_to = "jar, plaintext"
     strings:
         $sock = "Socket" ascii
         $exec1 = "Runtime" ascii
@@ -131,6 +137,7 @@ rule Java_Script_Engine {
         severity = "high"
         category = "execution"
         mitre = "T1059.007"
+        applies_to = "jar, plaintext"
     strings:
         $se1 = "ScriptEngineManager" ascii
         $se2 = "ScriptEngine" ascii
@@ -149,6 +156,7 @@ rule Java_Agent_Instrumentation {
         severity = "high"
         category = "defense-evasion"
         mitre = "T1055"
+        applies_to = "jar, plaintext"
     strings:
         $agent1 = "Premain-Class" ascii
         $agent2 = "Agent-Class" ascii
@@ -170,6 +178,7 @@ rule Java_Native_Library_Loading {
         severity = "high"
         category = "execution"
         mitre = "T1055"
+        applies_to = "jar, plaintext"
     strings:
         $load1 = "System.loadLibrary" ascii
         $load2 = "System.load" ascii
@@ -188,6 +197,7 @@ rule Java_Network_RAT {
         severity = "critical"
         category = "collection"
         mitre = "T1219"
+        applies_to = "jar, plaintext"
     strings:
         $rat1 = "Robot" ascii
         $rat2 = "createScreenCapture" ascii
@@ -210,6 +220,7 @@ rule Java_Cryptominer {
         severity = "high"
         category = "impact"
         mitre = "T1496"
+        applies_to = "jar, plaintext"
     strings:
         $pool1 = "stratum+tcp://" ascii nocase
         $pool2 = "stratum+ssl://" ascii nocase
@@ -233,6 +244,7 @@ rule Java_Obfuscation_Allatori {
         severity = "medium"
         category = "obfuscation"
         mitre = "T1027"
+        applies_to = "jar, plaintext"
     strings:
         $a1 = "Allatori" ascii nocase
         $a2 = "ALLATORIxDEMO" ascii
@@ -247,6 +259,7 @@ rule Java_Obfuscation_ZKM {
         severity = "medium"
         category = "obfuscation"
         mitre = "T1027"
+        applies_to = "jar, plaintext"
     strings:
         $z1 = "ZKM" ascii
         $z2 = "zelix" ascii nocase
@@ -261,6 +274,7 @@ rule Java_Security_Manager_Bypass {
         severity = "high"
         category = "defense-evasion"
         mitre = "T1562"
+        applies_to = "jar, plaintext"
     strings:
         $sm1 = "setSecurityManager" ascii
         $sm2 = "SecurityManager" ascii
@@ -279,6 +293,7 @@ rule Java_Credential_Theft {
         severity = "high"
         category = "credential-theft"
         mitre = "T1552"
+        applies_to = "jar, plaintext"
     strings:
         $ks1 = "KeyStore" ascii
         $ks2 = "keystore" ascii nocase
@@ -302,6 +317,7 @@ rule Java_File_Encryption_Ransomware {
         severity = "critical"
         category = "impact"
         mitre = "T1486"
+        applies_to = "jar, plaintext"
     strings:
         $crypto1 = "javax/crypto/Cipher" ascii
         $crypto2 = "AES" ascii
@@ -330,6 +346,7 @@ rule Java_Data_Exfiltration {
         severity = "high"
         category = "exfiltration"
         mitre = "T1041"
+        applies_to = "jar, plaintext"
     strings:
         $collect1 = "getProperty" ascii
         $collect2 = "user.home" ascii

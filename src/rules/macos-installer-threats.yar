@@ -17,6 +17,7 @@ rule DMG_UDIF_Disk_Image {
         severity    = "info"
         category    = "defense-evasion"
         mitre       = "T1553.005"
+        applies_to  = "dmg"
     strings:
         $koly = { 6B 6F 6C 79 }
     condition:
@@ -29,6 +30,7 @@ rule DMG_Encrypted {
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1027.013"
+        applies_to  = "dmg"
     strings:
         $aea      = { 41 45 41 31 }
         $encrcdsa = "encrcdsa" ascii
@@ -43,6 +45,7 @@ rule DMG_Contains_App_Launcher {
         severity    = "high"
         category    = "initial-access"
         mitre       = "T1204.002"
+        applies_to  = "dmg"
     strings:
         $koly     = { 6B 6F 6C 79 }
         $apps_sym = "Applications" ascii
@@ -58,6 +61,7 @@ rule DMG_Contains_Hidden_App {
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1564.001"
+        applies_to  = "dmg"
     strings:
         $koly       = { 6B 6F 6C 79 }
         $hidden1    = "/.app" ascii

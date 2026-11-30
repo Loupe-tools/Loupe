@@ -615,23 +615,19 @@ rule SLK_Symbolic_Link_File
 rule CSV_Formula_Injection
 {
     meta:
-        description = "CSV file with formula injection — payloads execute when opened in Excel"
+        description = "CSV cell starting a formula that runs a command (DDE), calls out, or leaks cell data through a link"
         severity    = "high"
         category    = "execution"
         mitre       = "T1204.002"
+        applies_to  = "csv"
 
     strings:
-        $a = "=CMD(" nocase
-        $b = "=EXEC(" nocase
-        $c = "=SYSTEM(" nocase
-        $d = /^=[A-Z]+\(/ nocase
-        $e = "+cmd" nocase
-        $f = "-cmd" nocase
-        $g = "@SUM(" nocase
-        $h = "=HYPERLINK(" nocase
+        $dde  = /(^|[\r\n,;\t"])[=+\-@][^,;\t\r\n]{0,40}\b(cmd|powershell|pwsh|mshta|msiexec|rundll32|regsvr32|certutil|bitsadmin|wscript|cscript)\b[^,;\t\r\n]{0,80}\|/ nocase
+        $call = /(^|[\r\n,;\t"])[=+\-@]\s*(EXEC|CALL|REGISTER|WEBSERVICE|IMPORTXML|IMPORTDATA|IMPORTRANGE|IMAGE)\s*\(/ nocase
+        $leak = /(^|[\r\n,;\t"])[=+\-@]\s*HYPERLINK\s*\([^,;\r\n]{0,200}&/ nocase
 
     condition:
-        any of ($a, $b, $c, $e, $f) or ($d and ($g or $h))
+        any of them
 }
 
 rule PDF_AcroForm_With_JavaScript

@@ -49,13 +49,13 @@ $alt      = "powershell -nop -ep bypass -WindowStyle Hidden"
 Write-Host "Synthesised launcher (display only): $launcher"
 Write-Host "Alt form (display only): $alt"
 
-# ── Credential theft (Get-Credential + ConvertTo-SecureString) ──────────
-Write-Host "[TEST] Credential-theft cmdlets:"
-# Display-only — never invoke. The literal cmdlet names anchor
-# `PowerShell_Credential_Theft`.
-$ct = "Get-Credential -UserName 'svc-test' -Message 'TEST ONLY'"
-$cs = "ConvertTo-SecureString 'placeholder' -AsPlainText -Force"
-Write-Host "Display only: $ct ; $cs"
+# ── Credential theft (fake prompt validated against the domain) ─────────
+Write-Host "[TEST] Credential-harvest prompt:"
+# Display-only — never invoke. A credential prompt plus a domain check of
+# what was typed is the phishing loop `PowerShell_Credential_Theft` looks for.
+$ct = "`$Host.UI.PromptForCredential('Windows Security', 'Enter your password', `$env:USERNAME, '')"
+$cv = "[System.DirectoryServices.AccountManagement.PrincipalContext]::new('Domain').ValidateCredentials(`$u, `$p)"
+Write-Host "Display only: $ct ; $cv"
 
 # ── Inline C# via Add-Type (loads native APIs through DllImport) ────────
 Write-Host "[TEST] Add-Type inline C# (System.Runtime.InteropServices):"

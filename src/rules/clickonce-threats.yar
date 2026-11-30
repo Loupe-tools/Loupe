@@ -4,6 +4,7 @@ rule ClickOnce_AppDomainManager_Override {
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1574.014"
+        applies_to  = "clickonce"
     strings:
         $asm    = "<assembly" ascii wide nocase
         $adma   = "appDomainManagerAssembly" ascii wide nocase
@@ -19,6 +20,7 @@ rule ClickOnce_HTTP_Deployment {
         severity    = "medium"
         category    = "command-and-control"
         mitre       = "T1105"
+        applies_to  = "clickonce"
     strings:
         $dep    = "<deployment" ascii wide nocase
         $cb     = "codebase=\"http://" ascii wide nocase
@@ -33,6 +35,7 @@ rule ClickOnce_FullTrust_Requested {
         severity    = "high"
         category    = "privilege-escalation"
         mitre       = "T1059"
+        applies_to  = "clickonce"
     strings:
         $asm   = "<assembly" ascii wide nocase
         $ts    = "<trustInfo" ascii wide nocase
@@ -49,6 +52,7 @@ rule ClickOnce_Suspicious_Codebase_TLD {
         severity    = "high"
         category    = "command-and-control"
         mitre       = "T1608.001"
+        applies_to  = "clickonce"
     strings:
         $dep   = "<deployment" ascii wide nocase
         $cb    = "codebase=" ascii wide nocase

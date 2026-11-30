@@ -249,23 +249,18 @@ rule VBS_Obfuscation_ChrW
 rule PowerShell_Encoded_Command
 {
     meta:
-        description = "PowerShell invoked with encoded command flag — hides base64 payload"
-        severity    = "critical"
+        description = "PowerShell launched with an encoded command and its base64 payload inline"
+        severity    = "high"
         category    = "execution"
         mitre       = "T1059.001"
-        applies_to  = "ps1, plaintext, decoded-payload"
+        applies_to  = "any, decoded-payload"
     strings:
-        $ps  = "powershell" nocase
-        $a   = "-EncodedCommand" nocase
-        $b   = "-enc " nocase
-        $c   = "-ec " nocase
-        $enc1 = /-[Ee]nc\s+[A-Za-z0-9+\/]{20,}/
-        $enc2 = /-[Ee]ncodedcommand\s+[A-Za-z0-9+\/]{20,}/ nocase
-        $enc3 = /-[Ee][Cc]\s+[A-Za-z0-9+\/]{20,}/
-        $from = "FromBase64String" nocase fullword
+        $enc1 = /-enc\s+[A-Za-z0-9+\/]{20,}/ nocase
+        $enc2 = /-encodedcommand\s+[A-Za-z0-9+\/]{20,}/ nocase
+        $enc3 = /-ec\s+[A-Za-z0-9+\/]{20,}/ nocase
 
     condition:
-        ($ps and ($a or $b or $c or $from)) or any of ($enc*)
+        any of them
 }
 
 rule PowerShell_Download_Cradle
@@ -294,21 +289,39 @@ rule PowerShell_Download_Cradle
 rule PowerShell_Reflective_Load
 {
     meta:
-        description = "PowerShell reflectively loads .NET assembly or PE — fileless attack"
+        description = "PowerShell loads a .NET assembly from decoded or decompressed bytes in memory — fileless execution"
         severity    = "critical"
         category    = "defense-evasion"
         mitre       = "T1620"
         applies_to  = "ps1, plaintext, decoded-payload"
     strings:
-        $a = "Reflection.Assembly" nocase
-        $b = "Assembly]::Load" nocase
-        $c = "LoadWithPartialName" nocase
-        $d = "FromBase64String" nocase
-        $e = "MemoryStream" nocase
-        $f = "GZipStream" nocase
+        $load = /Assembly\]::Load\s*\(/ nocase
+        $b64  = "FromBase64String" nocase
+        $gzip = "GZipStream" nocase
+        $defl = "DeflateStream" nocase
 
     condition:
-        2 of them
+        $load and any of ($b64, $gzip, $defl)
+}
+
+rule PowerShell_Decode_Execute
+{
+    meta:
+        description = "PowerShell decodes a base64 or compressed blob and executes it (iex / Invoke-Expression / ScriptBlock::Create) — classic stager"
+        severity    = "critical"
+        category    = "execution"
+        mitre       = "T1027"
+        applies_to  = "ps1, plaintext, decoded-payload"
+    strings:
+        $b64  = "FromBase64String" nocase
+        $gzip = "GZipStream" nocase
+        $defl = "DeflateStream" nocase
+        $iex1 = /\biex\b/ nocase
+        $iex2 = "Invoke-Expression" nocase
+        $sb   = "ScriptBlock]::Create" nocase
+
+    condition:
+        any of ($b64, $gzip, $defl) and any of ($iex1, $iex2, $sb)
 }
 
 rule PowerShell_Execution_Policy_Bypass
@@ -352,20 +365,28 @@ rule PowerShell_Hidden_Window
 rule PowerShell_Credential_Theft
 {
     meta:
-        description = "PowerShell accesses stored credentials or prompts for credentials"
+        description = "PowerShell harvests credentials: fake prompt validated against the domain, Windows vault / Credential Manager dump, or DPAPI decryption of browser logins"
         severity    = "critical"
         category    = "credential-access"
-        mitre       = "T1003"
+        mitre       = "T1555"
         applies_to  = "ps1, plaintext, decoded-payload"
     strings:
-        $a = "Get-Credential" nocase
-        $b = "CredentialCache" nocase
-        $c = "SecureString" nocase
-        $d = "ConvertTo-SecureString" nocase
-        $e = "NetworkCredential" nocase
+        $prompt1  = "PromptForCredential" nocase
+        $prompt2  = "Get-Credential" nocase
+        $check1   = "ValidateCredentials" nocase
+        $check2   = "DirectoryServices.AccountManagement" nocase
+        $vault1   = "vaultcmd" nocase
+        $vault2   = "PasswordVault" nocase
+        $vault3   = "RetrieveAll" nocase
+        $credenum = "CredEnumerate" nocase
+        $dpapi    = "ProtectedData]::Unprotect" nocase
+        $browser1 = "Login Data" nocase
+        $browser2 = "Local State" nocase
 
     condition:
-        2 of them
+        (any of ($prompt*) and any of ($check*))
+        or $vault1 or ($vault2 and $vault3) or $credenum
+        or ($dpapi and any of ($browser*))
 }
 
 rule PowerShell_Certutil_Combo
@@ -388,24 +409,20 @@ rule PowerShell_Certutil_Combo
 rule BAT_Download_Execute
 {
     meta:
-        description = "Batch file downloads and executes a remote payload"
+        description = "Batch script downloads with a LOLBin: certutil -urlcache / -decode or bitsadmin /transfer"
         severity    = "critical"
         category    = "execution"
-        mitre       = "T1059.003"
+        mitre       = "T1105"
         applies_to  = "bat, plaintext, decoded-payload"
     strings:
-        $a = "certutil" nocase
-        $b = "bitsadmin" nocase
-        $c = "powershell" nocase
-        $d = "curl " nocase
-        $e = "wget " nocase
-        $f = "-decode" nocase
-        $g = "/transfer" nocase
-        $h = "-urlcache" nocase
-        $i = /-[Ee]nc(odedCommand)?\b/
+        $certutil = "certutil" nocase
+        $urlcache = "-urlcache" nocase
+        $decode   = "-decode" nocase
+        $bits     = "bitsadmin" nocase
+        $transfer = "/transfer" nocase
 
     condition:
-        any of ($a, $b, $c, $d, $e) and any of ($f, $g, $h, $i)
+        ($certutil and ($urlcache or $decode)) or ($bits and $transfer)
 }
 
 rule BAT_Obfuscated_Variables
@@ -527,7 +544,7 @@ rule PowerShell_AddType_Inline_CSharp
 {
     meta:
         description = "PowerShell compiles inline C# via Add-Type — used for API access and evasion"
-        severity    = "critical"
+        severity    = "medium"
         category    = "execution"
         mitre       = "T1059.001"
         applies_to  = "ps1, plaintext, decoded-payload"
@@ -545,28 +562,26 @@ rule PowerShell_AddType_Inline_CSharp
 rule PowerShell_Invoke_Command_Remote
 {
     meta:
-        description = "PowerShell uses Invoke-Command for lateral movement"
-        severity    = "critical"
+        description = "PowerShell runs a script block on another computer (Invoke-Command -ComputerName) — routine remoting, also used for lateral movement"
+        severity    = "low"
         category    = "lateral-movement"
         mitre       = "T1021.006"
         applies_to  = "ps1, plaintext, decoded-payload"
     strings:
         $a     = "Invoke-Command" nocase
         $b     = "-ComputerName" nocase
-        $c     = "-ScriptBlock" nocase
-        $d     = "-Session" nocase
 
     condition:
-        $a and any of ($b, $c, $d)
+        $a and $b
 }
 
 rule PowerShell_Stealth_Flags_Combo
 {
     meta:
-        description = "PowerShell uses multiple stealth flags together (hidden, noprofile, noninteractive)"
-        severity    = "critical"
+        description = "PowerShell launched with a hidden window plus other stealth flags (no profile, non-interactive, policy bypass)"
+        severity    = "high"
         category    = "execution"
-        mitre       = "T1059.001"
+        mitre       = "T1564.003"
         applies_to  = "ps1, plaintext, decoded-payload"
     strings:
         $ps    = "powershell" nocase
@@ -574,11 +589,12 @@ rule PowerShell_Stealth_Flags_Combo
         $b     = "-noni" nocase
         $c     = "-w hidden" nocase
         $d     = "-win hidden" nocase
+        $g     = "-windowstyle hidden" nocase
         $e     = "-ep bypass" nocase
         $f     = "-ExecutionPolicy Bypass" nocase
 
     condition:
-        $ps and 2 of ($a, $b, $c, $d, $e, $f)
+        $ps and any of ($c, $d, $g) and any of ($a, $b, $e, $f)
 }
 
 rule WMIC_Process_Create

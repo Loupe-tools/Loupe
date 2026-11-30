@@ -4,6 +4,7 @@ rule BrowserExt_Permission_NativeMessaging {
         severity    = "high"
         category    = "execution"
         mitre       = "T1559"
+        applies_to  = "browserext"
     strings:
         $mv    = "\"manifest_version\"" ascii wide nocase
         $p     = "\"nativeMessaging\"" ascii wide nocase
@@ -17,6 +18,7 @@ rule BrowserExt_HostPermission_AllUrls {
         severity    = "high"
         category    = "collection"
         mitre       = "T1539"
+        applies_to  = "browserext"
     strings:
         $mv    = "\"manifest_version\"" ascii wide nocase
         $h1    = "\"<all_urls>\"" ascii wide nocase
@@ -33,6 +35,7 @@ rule BrowserExt_CSP_UnsafeEval {
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1027"
+        applies_to  = "browserext"
     strings:
         $mv    = "\"manifest_version\"" ascii wide nocase
         $csp   = "\"content_security_policy\"" ascii wide nocase
@@ -48,6 +51,7 @@ rule BrowserExt_Debugger_Management {
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1562.001"
+        applies_to  = "browserext"
     strings:
         $mv    = "\"manifest_version\"" ascii wide nocase
         $d1    = "\"debugger\"" ascii wide nocase
@@ -63,6 +67,7 @@ rule BrowserExt_ExternallyConnectable_Wide {
         severity    = "high"
         category    = "initial-access"
         mitre       = "T1189"
+        applies_to  = "browserext"
     strings:
         $mv    = "\"manifest_version\"" ascii wide nocase
         $ext   = "\"externally_connectable\"" ascii wide nocase
@@ -78,6 +83,7 @@ rule BrowserExt_Proxy_Permission {
         severity    = "medium"
         category    = "command-and-control"
         mitre       = "T1090.002"
+        applies_to  = "browserext"
     strings:
         $mv    = "\"manifest_version\"" ascii wide nocase
         $p     = "\"proxy\"" ascii wide nocase
@@ -91,6 +97,7 @@ rule BrowserExt_Cookies_History_Combo {
         severity    = "medium"
         category    = "collection"
         mitre       = "T1539"
+        applies_to  = "browserext"
     strings:
         $mv    = "\"manifest_version\"" ascii wide nocase
         $c     = "\"cookies\"" ascii wide nocase
@@ -106,6 +113,7 @@ rule BrowserExt_UpdateUrl_NonStore {
         severity    = "medium"
         category    = "persistence"
         mitre       = "T1546"
+        applies_to  = "browserext"
     strings:
         $mv    = "\"manifest_version\"" ascii wide nocase
         $uu    = "\"update_url\"" ascii wide nocase
@@ -125,6 +133,7 @@ rule BrowserExt_LegacyXUL_Bootstrap {
         severity    = "medium"
         category    = "execution"
         mitre       = "T1218"
+        applies_to  = "browserext"
     strings:
         $rdf   = "install.rdf" ascii wide nocase
         $ns    = "em:bootstrap" ascii wide nocase
@@ -140,6 +149,7 @@ rule BrowserExt_WebAccessibleResources_AllUrls {
         severity    = "medium"
         category    = "defense-evasion"
         mitre       = "T1027"
+        applies_to  = "browserext"
     strings:
         $mv    = "\"manifest_version\"" ascii wide nocase
         $war   = "\"web_accessible_resources\"" ascii wide nocase
@@ -155,6 +165,7 @@ rule BrowserExt_NativeHost_Bridge {
         severity    = "high"
         category    = "execution"
         mitre       = "T1559"
+        applies_to  = "browserext"
     strings:
         $ao    = "\"allowed_origins\"" ascii wide nocase
         $path  = "\"path\"" ascii wide nocase
@@ -170,6 +181,7 @@ rule BrowserExt_Eval_InScript {
         severity    = "medium"
         category    = "defense-evasion"
         mitre       = "T1140"
+        applies_to  = "browserext"
     strings:
         $api1  = "chrome.runtime" ascii wide nocase
         $api2  = "browser.runtime" ascii wide nocase

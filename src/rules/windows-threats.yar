@@ -370,7 +370,10 @@ rule Info_Contains_MachO_Binary
     strings:
         $macho32    = { CE FA ED FE }
         $macho64    = { CF FA ED FE }
-        $macho_fat  = { CA FE BA BE }
+        $fat1       = { CA FE BA BE 00 00 00 01 }
+        $fat2       = { CA FE BA BE 00 00 00 02 }
+        $fat3       = { CA FE BA BE 00 00 00 03 }
+        $fat4       = { CA FE BA BE 00 00 00 04 }
 
     condition:
         any of them

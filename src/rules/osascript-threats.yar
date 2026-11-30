@@ -5,6 +5,7 @@ rule osascript_credential_dialog_hidden
         severity    = "critical"
         category    = "credential-theft"
         mitre       = "T1056.002"
+        applies_to  = "scpt"
     strings:
         $dialog   = "display dialog" ascii nocase
         $default  = "default answer" ascii nocase
@@ -20,6 +21,7 @@ rule osascript_credential_dialog_social_engineering
         severity    = "high"
         category    = "credential-theft"
         mitre       = "T1056.002"
+        applies_to  = "scpt"
     strings:
         $dialog  = "display dialog" ascii nocase
         $answer  = "default answer" ascii nocase
@@ -42,6 +44,7 @@ rule osascript_admin_shell_execution
         severity    = "high"
         category    = "execution"
         mitre       = "T1548.004"
+        applies_to  = "scpt"
     strings:
         $shell  = "do shell script" ascii nocase
         $admin  = "administrator privileges" ascii nocase
@@ -56,6 +59,7 @@ rule osascript_shell_with_download
         severity    = "high"
         category    = "execution"
         mitre       = "T1105"
+        applies_to  = "scpt"
     strings:
         $shell  = "do shell script" ascii nocase
         $curl   = "curl " ascii nocase
@@ -72,6 +76,7 @@ rule osascript_keychain_theft
         severity    = "high"
         category    = "credential-theft"
         mitre       = "T1555.001"
+        applies_to  = "scpt"
     strings:
         $sec1 = "security find-generic-password" ascii nocase
         $sec2 = "security find-internet-password" ascii nocase
@@ -89,6 +94,7 @@ rule osascript_browser_credential_theft
         severity    = "medium"
         category    = "credential-theft"
         mitre       = "T1539"
+        applies_to  = "scpt"
     strings:
         $cook1 = "Cookies.binarycookies" ascii
         $cook2 = "cookies.sqlite" ascii
@@ -108,6 +114,7 @@ rule osascript_launchagent_persistence
         severity    = "high"
         category    = "persistence"
         mitre       = "T1543.001"
+        applies_to  = "scpt"
     strings:
         $la  = "LaunchAgents" ascii
         $ld  = "LaunchDaemons" ascii
@@ -128,6 +135,7 @@ rule osascript_login_item_persistence
         severity    = "high"
         category    = "persistence"
         mitre       = "T1547.015"
+        applies_to  = "scpt"
     strings:
         $li1 = "login item" ascii nocase
         $li2 = "make new login item" ascii nocase
@@ -143,6 +151,7 @@ rule osascript_keystroke_injection
         severity    = "high"
         category    = "execution"
         mitre       = "T1056.001"
+        applies_to  = "scpt"
     strings:
         $sysev = "System Events" ascii nocase
         $key1  = "keystroke" ascii nocase
@@ -158,6 +167,7 @@ rule osascript_screen_capture
         severity    = "high"
         category    = "collection"
         mitre       = "T1113"
+        applies_to  = "scpt"
     strings:
         $sc1 = "screencapture" ascii
         $sc2 = "screen capture" ascii nocase
@@ -175,6 +185,7 @@ rule osascript_browser_js_injection
         severity    = "high"
         category    = "execution"
         mitre       = "T1059.007"
+        applies_to  = "scpt"
     strings:
         $dojs   = "do JavaScript" ascii nocase
         $safari = "Safari" ascii
@@ -192,6 +203,7 @@ rule osascript_base64_obfuscation
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1140"
+        applies_to  = "scpt"
     strings:
         $shell  = "do shell script" ascii nocase
         $b64d1  = "base64 -D" ascii
@@ -209,6 +221,7 @@ rule osascript_cron_persistence
         severity    = "high"
         category    = "persistence"
         mitre       = "T1053.003"
+        applies_to  = "scpt"
     strings:
         $shell = "do shell script" ascii nocase
         $cron1 = "crontab" ascii
@@ -224,6 +237,7 @@ rule jxa_objc_process_execution
         severity    = "high"
         category    = "execution"
         mitre       = "T1059.007"
+        applies_to  = "scpt"
     strings:
         $import = "ObjC.import" ascii
         $task1  = "$.NSTask" ascii
@@ -241,6 +255,7 @@ rule jxa_objc_network_operations
         severity    = "high"
         category    = "command-and-control"
         mitre       = "T1071"
+        applies_to  = "scpt"
     strings:
         $import  = "ObjC.import" ascii
         $url1    = "$.NSURL" ascii
@@ -261,6 +276,7 @@ rule jxa_eval_dynamic_execution
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1059.007"
+        applies_to  = "scpt"
     strings:
         $eval1 = /eval\s*\(/ ascii
         $func1 = /Function\s*\(/ ascii
@@ -277,6 +293,7 @@ rule osascript_atomic_stealer_indicators
         severity    = "critical"
         category    = "malware"
         mitre       = "T1555.001"
+        applies_to  = "scpt"
     strings:
         $dialog = "display dialog" ascii nocase
         $hidden = "hidden answer" ascii nocase
@@ -299,6 +316,7 @@ rule osascript_multi_technique_attack
         severity    = "critical"
         category    = "malware"
         mitre       = "T1059.002"
+        applies_to  = "scpt"
     strings:
         $shell   = "do shell script" ascii nocase
         $dialog  = "display dialog" ascii nocase

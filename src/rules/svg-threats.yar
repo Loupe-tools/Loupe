@@ -4,6 +4,7 @@ rule SVG_Embedded_Script {
         severity    = "critical"
         category    = "execution"
         mitre       = "T1059.007"
+        applies_to  = "svg"
     strings:
         $svg     = "<svg" nocase
         $script1 = "<script" nocase
@@ -18,6 +19,7 @@ rule SVG_ForeignObject_Form {
         severity    = "high"
         category    = "phishing"
         mitre       = "T1566.002"
+        applies_to  = "svg"
     strings:
         $fo   = "<foreignObject" nocase
         $form = "<form" nocase
@@ -31,6 +33,7 @@ rule SVG_ForeignObject_Password {
         severity    = "critical"
         category    = "credential-access"
         mitre       = "T1056.003"
+        applies_to  = "svg"
     strings:
         $fo   = "<foreignObject" nocase
         $pwd1 = "type=\"password\"" nocase
@@ -46,6 +49,7 @@ rule SVG_ForeignObject_Iframe {
         severity    = "high"
         category    = "phishing"
         mitre       = "T1566.002"
+        applies_to  = "svg"
     strings:
         $fo     = "<foreignObject" nocase
         $iframe = "<iframe" nocase
@@ -59,6 +63,7 @@ rule SVG_Event_Handler_OnLoad {
         severity    = "high"
         category    = "execution"
         mitre       = "T1059.007"
+        applies_to  = "svg"
     strings:
         $svg     = "<svg" nocase
         $onload1 = /onload\s*=\s*["'][^"']{1,500}["']/i
@@ -73,6 +78,7 @@ rule SVG_Event_Handler_Mouse {
         severity    = "high"
         category    = "execution"
         mitre       = "T1059.007"
+        applies_to  = "svg"
     strings:
         $svg    = "<svg" nocase
         $mouse1 = /onmouseover\s*=\s*["'][^"']{1,500}["']/i
@@ -89,6 +95,7 @@ rule SVG_Event_Handler_Error {
         severity    = "high"
         category    = "execution"
         mitre       = "T1059.007"
+        applies_to  = "svg"
     strings:
         $svg     = "<svg" nocase
         $onerror = /onerror\s*=\s*["'][^"']{1,500}["']/i
@@ -102,6 +109,7 @@ rule SVG_Base64_Script_Payload {
         severity    = "critical"
         category    = "obfuscation"
         mitre       = "T1027"
+        applies_to  = "svg"
     strings:
         $data_js1 = "data:text/javascript;base64," nocase
         $data_js2 = "data:application/javascript;base64," nocase
@@ -116,6 +124,7 @@ rule SVG_Data_URI_HTML {
         severity    = "high"
         category    = "phishing"
         mitre       = "T1566.002"
+        applies_to  = "svg, html, hta"
     strings:
         $data_html1 = "data:text/html;base64," nocase
         $data_html2 = "data:text/html," nocase
@@ -129,6 +138,7 @@ rule SVG_JavaScript_Obfuscation {
         severity    = "high"
         category    = "obfuscation"
         mitre       = "T1027"
+        applies_to  = "svg"
     strings:
         $svg   = "<svg" nocase
         $eval  = /eval\s*\(/ nocase
@@ -146,6 +156,7 @@ rule SVG_Document_Cookie {
         severity    = "critical"
         category    = "credential-access"
         mitre       = "T1539"
+        applies_to  = "svg"
     strings:
         $cookie = "document.cookie" nocase
         $svg    = "<svg" nocase
@@ -159,6 +170,7 @@ rule SVG_Location_Redirect {
         severity    = "high"
         category    = "phishing"
         mitre       = "T1566.002"
+        applies_to  = "svg"
     strings:
         $loc1 = "window.location" nocase
         $loc2 = "document.location" nocase
@@ -175,6 +187,7 @@ rule SVG_XMLHttpRequest_Fetch {
         severity    = "high"
         category    = "exfiltration"
         mitre       = "T1048"
+        applies_to  = "svg"
     strings:
         $xhr   = "XMLHttpRequest" nocase
         $fetch = /fetch\s*\(/ nocase
@@ -189,6 +202,7 @@ rule SVG_External_Use_Reference {
         severity    = "medium"
         category    = "command-and-control"
         mitre       = "T1105"
+        applies_to  = "svg"
     strings:
         $use   = "<use" nocase
         $http1 = /xlink:href\s*=\s*["']https?:\/\//i
@@ -203,6 +217,7 @@ rule SVG_Animate_Href_Manipulation {
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1027"
+        applies_to  = "svg"
     strings:
         $anim1 = "<animate" nocase
         $anim2 = "<set" nocase
@@ -220,6 +235,7 @@ rule SVG_XXE_Entity {
         severity    = "high"
         category    = "initial-access"
         mitre       = "T1190"
+        applies_to  = "svg"
     strings:
         $svg    = "<svg" nocase
         $entity = /<!ENTITY\s+\w+/i
@@ -234,6 +250,7 @@ rule SVG_Meta_Refresh_Redirect {
         severity    = "high"
         category    = "phishing"
         mitre       = "T1566.002"
+        applies_to  = "svg"
     strings:
         $meta = /http-equiv\s*=\s*["']?refresh/i
         $url  = /url\s*=\s*["']?https?:\/\//i
@@ -248,6 +265,7 @@ rule SVG_Phishing_Multi_Indicator {
         severity    = "critical"
         category    = "phishing"
         mitre       = "T1566.002"
+        applies_to  = "svg"
     strings:
         $script = "<script" nocase
         $fo     = "<foreignObject" nocase
