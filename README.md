@@ -30,7 +30,7 @@ It never runs the file. Use it to triage, then escalate to a sandbox if needed.
 2. Drop a file or folder, click **Open**, or paste with **Ctrl+V**.
 3. Press **?** for shortcuts.
 
-Files you open stay in the **Workspace** menu so you can switch between them. Drop several at once and pick the ones you want from the list.
+Files you open stay in the **Workspace** menu so you can switch between them. Drop several at once and pick the ones you want from the list. Drop logs on **Add to this Timeline** to merge them into the Timeline you're looking at.
 
 Sample files for every format are in [`examples/`](examples/).
 

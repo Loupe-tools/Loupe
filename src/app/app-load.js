@@ -249,25 +249,15 @@ extendApp({
       // `_skipTimelineRoute` to escape the loop), sniff the buffer for
       // EVTX magic or a CSV/TSV-shaped text head. This catches renamed
       // / extensionless logs that the fast-path `_timelineTryHandle`
-      // couldn't spot from the filename alone.
-      //
-      // When a merged Timeline is already mounted AND the sniffed kind
-      // is merge-eligible, route into `_timelineAddFile(file, buffer)`
-      // so the extensionless drop merges instead of replacing. Pass the
-      // already-read buffer through to avoid a second file read.
+      // couldn't spot from the filename alone. (Merging into a shown
+      // Timeline never comes through here; see `_timelineMergeFiles`.)
       if (!this._skipTimelineRoute
         && this._sniffTimelineContent
         && !this._isTimelineExt(file)) {
         const sniffed = this._sniffTimelineContent(buffer);
         if (sniffed) {
           this._setLoading(false);
-          if (this._timelineCurrent
-              && typeof TIMELINE_MERGE_ELIGIBLE_KINDS !== 'undefined'
-              && TIMELINE_MERGE_ELIGIBLE_KINDS.has(sniffed)) {
-            await this._timelineAddFile(file, buffer);
-          } else {
-            await this._loadFileInTimeline(file, buffer);
-          }
+          await this._loadFileInTimeline(file, buffer);
           return;
         }
       }

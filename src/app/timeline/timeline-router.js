@@ -469,43 +469,12 @@ extendApp({
   //
   // Extensionless files are handled separately inside `_loadFile` via the
   // magic + text sniff (see `_sniffTimelineContent`).
+  //
+  // This always mounts a fresh Timeline. Merging into the shown one needs
+  // the explicit merge intent (`_handleFiles(files, { merge: true })` →
+  // `_timelineMergeFiles` → `_timelineAddFile`).
   _timelineTryHandle(file) {
     if (!this._isTimelineExt(file)) return false;
-    // Merge branch — when ANY Timeline is already loaded AND the incoming
-    // file kind is merge-eligible (CSV/TSV/log/structured-log/EVTX, plus
-    // browser-history SQLite), route into `_timelineAddFile` instead of
-    // replacing the view. The check is intentionally `this._timelineCurrent`
-    // (not `this._timelineCurrent._sources`): the first merge onto a legacy
-    // single-file view is handled by `_timelineAddFile`, which
-    // synthesises a SourceRecord from the prior view via
-    // `_singleFileSourceFromView(prior)` before assembling the composite.
-    //
-    // SQLite is in the eligible set but is browser-history-only:
-    // `_timelineAddFile` → `timelineSourceFromFile` throws
-    // `SQLITE_NOT_BROWSER` for a generic DB and surfaces a refusal toast
-    // (the existing Timeline is left intact). PCAP (`pcap`/`pcapng`/
-    // `cap`) is NOT in the eligible set and falls through to the
-    // single-file replace path below — its `_pcapInfo` side-channel
-    // doesn't aggregate cleanly.
-    if (this._timelineCurrent) {
-      const ext = file && file.name
-        ? file.name.split('.').pop().toLowerCase() : '';
-      if (TIMELINE_MERGE_ELIGIBLE_KINDS.has(ext)) {
-        const pm = this._timelineAddFile(file)
-          .catch(() => { /* error already surfaced by _timelineAddFile */ });
-        this._timelineLoadInFlight = pm;
-        pm.then(() => {
-          if (this._timelineLoadInFlight === pm) this._timelineLoadInFlight = null;
-        });
-        return true;
-      }
-      // Incoming file is a legitimate Timeline extension but NOT
-      // merge-eligible (PCAP). Surface a targeted toast and fall through
-      // to the normal replace path.
-      this._toast(
-        'PCAP files open standalone — the current Timeline stays in the workspace.',
-        'info');
-    }
     // Fire-and-forget: `_loadFile` returns synchronously after we kick
     // the Timeline mount so the drop-zone unblocks. Track the promise
     // on the App so the test API can await full settlement before the
@@ -583,6 +552,11 @@ extendApp({
       this._toast(
         `Large file (${mb} MB) — loading may take a moment.`, 'info');
     }
+    // Hiding the workspace entry mid-parse (`_stashShownEntry`) reads
+    // this to keep the file in the entry's snapshot, and bumps the
+    // generation so this mount goes stale.
+    const mounting = { file };
+    this._timelineMounting = mounting;
     this._setLoading(true);
     try {
       if (this._timelineCurrent) {
@@ -601,6 +575,7 @@ extendApp({
       // line-delimited form before dispatch.
       let buffer = prefetchedBuffer
         || await ParserWatchdog.run(() => file.arrayBuffer());
+      if (isStale()) return;
       // Perf marker — buffer is now available; the next sub-phase is
       // worker dispatch + parse. No-op in release builds (the global
       // is only defined when `app-test-api.js` is concatenated into
@@ -703,6 +678,8 @@ extendApp({
         } catch (_) {
           // Malformed JSON: bail out of Timeline and let the regular
           // pipeline (JsonRenderer / PlainTextRenderer) render it.
+          if (isStale()) return;
+          this._timelineMounting = null;
           this._skipTimelineRoute = true;
           try { await this._loadFile(file, buffer); }
           finally { this._skipTimelineRoute = false; }
@@ -1069,6 +1046,8 @@ extendApp({
       const evtCount = view && view._evtxEvents ? view._evtxEvents.length : 0;
       if (rowCount === 0 && evtCount === 0) {
         if (view) { try { view.destroy(); } catch (_) { /* noop */ } }
+        if (isStale()) return;
+        this._timelineMounting = null;
         this._setLoading(false);
         // The previous file may have set body.has-timeline (which hides
         // #viewer via CSS).  The earlier `destroy()` already nulled
@@ -1132,19 +1111,15 @@ extendApp({
       }
       host.innerHTML = '';
       host.appendChild(view.root());
+      // Merges keep the lineage (`_swapTimelineView`), so an in-flight
+      // merge can tell its Timeline from a later one.
+      view._lineage = (this._timelineLineageSeq = (this._timelineLineageSeq || 0) + 1);
       this._timelineCurrent = view;
+      this._showTimelineChrome();
+      this._syncWorkspaceTimeline();
       await this._replayTimelineMerges(view);
-
-      // Hide the analyser chrome that doesn't belong on a Timeline screen:
-      // sidebar (close if open), viewer toolbar. The toolbar Close button
-      // stays visible so the analyst can return to the drop-zone.
-      if (this.sidebarOpen) { try { this._toggleSidebar(); } catch (_) { /* noop */ } }
-      const btnClose = document.getElementById('btn-close');
-      if (btnClose) btnClose.classList.remove('hidden');
-      const vt = document.getElementById('viewer-toolbar');
-      if (vt) vt.classList.add('hidden');
-      document.body.classList.add('has-timeline');
     } catch (e) {
+      if (isStale()) return;
       console.error('[timeline] load failed:', e);
       this._toast(`Failed to open in Timeline: ${e && e.message ? e.message : e}`,
         'error');
@@ -1159,10 +1134,24 @@ extendApp({
       // The failed file stays in the workspace menu; the view goes
       // back to the drop zone.
       this._workspaceViewClosed = true;
+      this._spillTimelineReplay();
       this._clearFile({ keepWorkspace: true });
     } finally {
+      if (this._timelineMounting === mounting) this._timelineMounting = null;
       this._setLoading(false);
     }
+  },
+
+  // Hide the analyser chrome that doesn't belong on a Timeline screen:
+  // sidebar (close if open), viewer toolbar. The toolbar Close button
+  // stays visible so the analyst can return to the drop-zone.
+  _showTimelineChrome() {
+    if (this.sidebarOpen) { try { this._toggleSidebar(); } catch (_) { /* noop */ } }
+    const btnClose = document.getElementById('btn-close');
+    if (btnClose) btnClose.classList.remove('hidden');
+    const vt = document.getElementById('viewer-toolbar');
+    if (vt) vt.classList.add('hidden');
+    document.body.classList.add('has-timeline');
   },
 
   // Construct a TimelineView from a parse-only worker `done` payload.
@@ -1329,17 +1318,37 @@ extendApp({
   //
   // Parses `file` as a SourceRecord, assembles a new composite view
   // from `[existingSources..., newRecord]`, and swaps the mounted
-  // TimelineView. Called from `_timelineTryHandle` when the dropped
-  // file matches one of `TIMELINE_MERGE_ELIGIBLE_KINDS` AND a
-  // Timeline is already loaded.
+  // TimelineView. Callers: `_timelineMergeFiles` (merge intent from the
+  // drop overlay / "Add files"), and `_replayTimelineMerges` (rebuilding
+  // a workspace entry).
   //
-  // Error paths:
-  //   - Cap exceeded (soft warn at 8, hard refuse at 16) → toast only.
-  //   - Mixed numeric / wall-clock time domains → toast only.
-  //   - Cumulative heap budget exceeded → toast only.
-  //   - Parse failure (worker reject / sync fallback exception) →
-  //     toast + log; the existing view stays mounted, no state change.
-  async _timelineAddFile(file, prefetchedBuffer) {
+  // Merges run one at a time, each against the view the previous one
+  // produced. A merge belongs to the Timeline shown when it was asked
+  // for (its `_lineage`); if that Timeline is hidden or replaced before
+  // the merge lands, the file goes to its workspace entry's snapshot
+  // instead (`_timelineMergeStale`) and merges when the entry returns.
+  //
+  // opts.target   workspace entry the merge is for (default: the shown one)
+  // opts.quiet    no "Merged …" toast (workspace replay)
+  // opts.enabled  false → the new source starts switched off
+  //
+  // Resolves to 'merged' | 'duplicate' | 'refused' | 'stale'. Refused
+  // files (not a log, generic SQLite, no rows, incompatible time axis,
+  // at the source cap, over the heap budget, parse failure) are added to
+  // the workspace on their own with a toast.
+  _timelineAddFile(file, prefetchedBuffer, opts) {
+    const o = opts || {};
+    const cur = this._timelineCurrent;
+    const lineage = cur && !cur._destroyed ? cur._lineage : null;
+    const target = o.target !== undefined ? o.target : this._shownTimelineEntryId();
+    const run = () => this._timelineAddFileNow(file, prefetchedBuffer, o, lineage, target)
+      .catch((err) => { this._reportNonFatal('timeline-merge', err); return 'refused'; });
+    const p = (this._timelineMergeChain || Promise.resolve()).then(run);
+    this._timelineMergeChain = p;
+    return p;
+  },
+
+  async _timelineAddFileNow(file, prefetchedBuffer, o, lineage, target) {
     // Perf marker — top of the merge path. Stamped from production
     // code so the perf harness can attribute swap cost end-to-end
     // without depending on host-side `Date.now()` (which doesn't
@@ -1352,117 +1361,187 @@ extendApp({
     if (typeof window !== 'undefined' && window.__loupePerfMark) {
       window.__loupePerfMark('mergeAddStart');
     }
-    const prior = this._timelineCurrent;
-    if (!prior) {
-      // Nothing to merge with — fall through to the regular loader.
-      return this._loadFileInTimeline(file, prefetchedBuffer);
-    }
-    // Build the existing sources list. For a first-time merge (prior
-    // view is single-file, has no `_sources`), synthesise a
-    // SourceRecord from the prior view's fields so the composite path
-    // can build uniformly.
-    const existingSources = prior._sources
-      ? prior._sources.slice()
-      : [this._singleFileSourceFromView(prior)];
-
-    // Soft / hard caps.
-    if (existingSources.length >= RENDER_LIMITS.TIMELINE_SOURCE_CAP_HARD) {
-      this._toast(
-        'Merged Timeline already at max capacity (' +
-        RENDER_LIMITS.TIMELINE_SOURCE_CAP_HARD +
-        ' sources). Remove one via the source chip bar to make room.',
-        'error');
-      return;
+    const live = () => {
+      const v = this._timelineCurrent;
+      return v && !v._destroyed && lineage != null && v._lineage === lineage ? v : null;
+    };
+    if (!live()) return this._timelineMergeStale(file, target, o.enabled);
+    const name = (file && file.name) || 'file';
+    if (!live().canMergeInto()) {
+      return this._timelineMergeRefused(file, 'nothing can be merged into a packet capture');
     }
 
-    // Check merge-eligibility + basic sniff on the incoming file.
-    const ext = file && file.name ? file.name.split('.').pop().toLowerCase() : '';
-    if (!TIMELINE_MERGE_ELIGIBLE_KINDS.has(ext)) {
-      this._toast(
-        `'${ext}' files cannot be merged into a Timeline. Use Close to start fresh.`,
-        'error');
-      return;
+    // Already a source (same File, or same name / size / mtime).
+    if (this._timelineSourceList(live()).some(s => LoupeWorkspace.sameFile(s.file, file))) {
+      if (!o.quiet) this._toast(name + ' is already in this Timeline', 'info');
+      return 'duplicate';
+    }
+
+    const sourceCount = () => {
+      const v = live();
+      return v && v._sources ? v._sources.length : 1;
+    };
+    if (sourceCount() >= RENDER_LIMITS.TIMELINE_SOURCE_CAP_HARD) {
+      return this._timelineMergeRefused(file,
+        'the Timeline already has ' + RENDER_LIMITS.TIMELINE_SOURCE_CAP_HARD + ' sources');
     }
 
     this._setLoading(true);
     let newSource = null;
     try {
       // Read the file buffer (respects watchdog timeout). If the caller
-      // already has the bytes — e.g. `_loadFile`'s extensionless-sniff
-      // branch read them for the sniff pass — reuse instead of a
-      // second fetch so large log drops don't pay the double-read cost.
+      // already has the bytes, reuse them instead of a second fetch.
       const buffer = prefetchedBuffer
         || await ParserWatchdog.run(() => file.arrayBuffer());
-      // If the file is extensionless / mislabelled, prefer the sniffed
-      // kind. Structured-log tokeniser routing is driven by
+      if (!live()) return this._timelineMergeStale(file, target, o.enabled);
+
+      // Prefer the sniffed kind so extensionless / mislabelled logs merge
+      // too. Structured-log tokeniser routing is driven by
       // `_sniffTimelineContent`.
-      let kindHint = ext;
+      const ext = file && file.name && file.name.includes('.')
+        ? file.name.split('.').pop().toLowerCase() : '';
       const sniffed = this._sniffTimelineContent(buffer);
-      if (sniffed && TIMELINE_MERGE_ELIGIBLE_KINDS.has(sniffed)) {
-        kindHint = sniffed;
-      } else if (sniffed === 'log' && ext !== 'log') {
-        kindHint = 'log';
+      let kindHint = null;
+      if (sniffed && TIMELINE_MERGE_ELIGIBLE_KINDS.has(sniffed)) kindHint = sniffed;
+      else if (TIMELINE_MERGE_ELIGIBLE_KINDS.has(ext)) kindHint = ext;
+      if (!kindHint) {
+        return this._timelineMergeRefused(file,
+          'only logs, CSV / TSV, EVTX and browser history can be merged');
       }
 
-      // Existing-label set for dedup.
-      const existingLabels = new Set(existingSources.map(s => s.sourceLabel));
-
+      const existingLabels = new Set(this._timelineExistingSources(live()).map(s => s.sourceLabel));
       newSource = await timelineSourceFromFile(file, buffer, kindHint, existingLabels);
+      const cur = live();
+      if (!cur) {
+        releaseSourceRecord(newSource);
+        return this._timelineMergeStale(file, target, o.enabled);
+      }
+      // Re-read the sources: one may have been removed or switched off
+      // while this file parsed.
+      const existingSources = this._timelineExistingSources(cur);
 
+      const rows = newSource.baseStore ? newSource.baseStore.rowCount : 0;
+      const events = newSource.evtxEvents ? newSource.evtxEvents.length : 0;
+      if (!rows && !events) {
+        releaseSourceRecord(newSource);
+        return this._timelineMergeRefused(file, 'no rows were found in it');
+      }
+      if (existingSources.length >= RENDER_LIMITS.TIMELINE_SOURCE_CAP_HARD) {
+        releaseSourceRecord(newSource);
+        return this._timelineMergeRefused(file,
+          'the Timeline already has ' + RENDER_LIMITS.TIMELINE_SOURCE_CAP_HARD + ' sources');
+      }
       // Time-domain + heap preflight using the new source's metadata.
       if (!!newSource.baseTimeIsNumeric !== !!existingSources[0].baseTimeIsNumeric) {
         releaseSourceRecord(newSource);
-        this._toast(
-          'Cannot merge a numeric-axis file with a wall-clock Timeline. ' +
-          'The time domains are incompatible.',
-          'error');
-        return;
+        return this._timelineMergeRefused(file,
+          'its time axis is numeric and the Timeline\'s is wall-clock (or the other way round)');
       }
       try {
         assertCompositeHeapOk(existingSources, newSource);
       } catch (e) {
         releaseSourceRecord(newSource);
-        this._toast(e && e.message ? e.message : 'Merged Timeline too large for available memory.',
-          'error');
-        return;
+        return this._timelineMergeRefused(file,
+          (e && e.message) || 'the merged Timeline would be too large for available memory');
       }
 
       // Soft cap — warn but accept.
-      if (existingSources.length + 1 > RENDER_LIMITS.TIMELINE_SOURCE_CAP_SOFT) {
+      if (existingSources.length + 1 > RENDER_LIMITS.TIMELINE_SOURCE_CAP_SOFT && !o.quiet) {
         this._toast(
           `Merged Timeline now has ${existingSources.length + 1} sources — ` +
           'large merges may slow the UI.',
           'info');
       }
 
+      if (o.enabled === false) newSource.enabled = false;
       // Build composite view from [existing..., new].
       const nextSources = existingSources.concat([newSource]);
       const view = TimelineView.fromSources(nextSources);
 
       this._swapTimelineView(view);
-      this._toast(
-        `Merged ${newSource.sourceLabel} (${newSource.baseStore.rowCount.toLocaleString()} rows) into Timeline`,
-        'info');
+      if (!o.quiet) {
+        this._toast(
+          `Merged ${newSource.sourceLabel} (${newSource.baseStore.rowCount.toLocaleString()} rows) into Timeline`,
+          'info');
+      }
+      return 'merged';
     } catch (e) {
       console.error('[timeline] add failed:', e);
       if (newSource) releaseSourceRecord(newSource);
+      if (!live()) return this._timelineMergeStale(file, target, o.enabled);
       // Generic (non-browser-history) SQLite reaches here via the
       // `SQLITE_NOT_BROWSER` throw from `timelineSourceFromFile`. The
       // existing Timeline is left intact (we never reached the swap).
       if (e && e.code === 'SQLITE_NOT_BROWSER') {
-        this._toast(
-          'Only browser-history databases (Chrome / Edge / Firefox) can be ' +
-          'merged into a Timeline. Close the current Timeline to open this ' +
-          'database on its own.',
-          'error');
-      } else {
-        this._toast(
-          'Failed to merge file: ' + (e && e.message ? e.message : e),
-          'error');
+        return this._timelineMergeRefused(file,
+          'only browser-history databases (Chrome / Edge / Firefox) can be merged');
       }
+      return this._timelineMergeRefused(file,
+        'it could not be parsed (' + (e && e.message ? e.message : e) + ')');
     } finally {
       this._setLoading(false);
     }
+  },
+
+  // The sources of a mounted Timeline as SourceRecords. A single-file
+  // view gets one synthesised from its fields.
+  _timelineExistingSources(view) {
+    return view._sources ? view._sources.slice() : [this._singleFileSourceFromView(view)];
+  },
+
+  // A merge that cannot join the Timeline still gets its own workspace
+  // entry, so a dropped file is never silently lost.
+  _timelineMergeRefused(file, reason) {
+    const name = (file && file.name) || 'file';
+    const added = this._addHiddenWorkspaceEntry(file);
+    this._toast(name + ' was not merged: ' + reason + '.'
+      + (added ? ' It is in the workspace menu on its own.' : ''), 'error');
+    return 'refused';
+  },
+
+  // The Timeline a merge was for is no longer on screen. Queue the file
+  // on that workspace entry so it merges when the entry is shown again.
+  _timelineMergeStale(file, target, enabled) {
+    const ws = this.workspace;
+    const e = target != null ? LoupeWorkspace.get(ws, target) : null;
+    const name = (file && file.name) || 'file';
+    if (!e) {
+      this._toast(name + ' was not merged: its Timeline was closed.', 'info');
+      return 'stale';
+    }
+    const rec = { file, enabled: enabled !== false };
+    const has = list => list.some(s => LoupeWorkspace.sameFile(s.file, file));
+    const shown = this._shownTimelineEntryId() === e.id;
+    if (shown && this._timelineCurrent) {
+      // Shown again under a new view: merge onto that one.
+      this._timelineAddFile(file, null, { target: e.id, quiet: true, enabled });
+      return 'stale';
+    }
+    if (shown && (this._timelineReplay || this._timelineMounting)) {
+      // Shown again, still mounting: join the replay that runs once
+      // the mount lands.
+      const plan = this._timelineReplay || (this._timelineReplay = { first: null, extra: [] });
+      plan.extra = plan.extra || [];
+      if (!has(plan.extra) && !(plan.first && LoupeWorkspace.sameFile(plan.first.file, file))) plan.extra.push(rec);
+      return 'stale';
+    }
+    const v = e.view;
+    let queued = false;
+    if (v && v.kind === 'timeline') {
+      if (!has(v.sources)) v.sources.push(rec);
+      queued = true;
+    }
+    if (e.kind === 'timeline') {
+      if (!e.sources) e.sources = e.file ? [{ file: e.file, enabled: true }] : [];
+      if (!has(e.sources)) e.sources.push({ file, enabled: rec.enabled });
+      queued = true;
+    }
+    if (!queued) {
+      this._toast(name + ' was not merged: its Timeline was closed.', 'info');
+      return 'stale';
+    }
+    this._renderWorkspaceBar();
+    return 'stale';
   },
 
   // Synthesise a SourceRecord from an already-mounted single-file
@@ -1536,6 +1615,9 @@ extendApp({
     }
     host.innerHTML = '';
     host.appendChild(newView.root());
+    newView._lineage = oldView && oldView._lineage != null
+      ? oldView._lineage
+      : (this._timelineLineageSeq = (this._timelineLineageSeq || 0) + 1);
     this._timelineCurrent = newView;
     if (oldView) {
       // The old view's baseStore / _timeMs references were captured
@@ -1650,26 +1732,28 @@ extendApp({
     if (typeof window !== 'undefined' && window.__loupePerfMark) {
       window.__loupePerfMark('mergeSwapPaint');
     }
+    this._syncWorkspaceTimeline();
   },
 
   // Re-mount the Timeline from a reduced `sources` list — used by the
-  // chip-bar's 🗑 remove action.
+  // chip-bar's 🗑 remove action and by split-out.
+  //   opts.removed  the SourceRecord taken out (released here)
+  //   opts.quiet    no "Removed …" toast
   _timelineRemountFromSources(sources, opts) {
+    const o = opts || {};
     try {
       if (!sources || !sources.length) {
         this._clearTimelineFile();
         return;
       }
+      // A lone source has no chip bar to switch it back on.
+      if (sources.length === 1) sources[0].enabled = true;
       const view = TimelineView.fromSources(sources);
-      // When removing a source drops the count to 1, refresh
-      // `_fileMeta` to point at the surviving source so the legacy
-      // single-source breadcrumb (rendered by `_renderBreadcrumbs`
-      // when `_sources.length < 2`) shows the correct filename. If
-      // the removed source was the original `_fileMeta` owner, not
-      // refreshing here would leave a stale filename in the
-      // breadcrumb + tab title.
-      if (sources.length === 1 && sources[0] && sources[0].file) {
-        const f = sources[0].file;
+      // Keep `_fileMeta` on the first remaining source so the
+      // single-source breadcrumb, the tab title, and the auto-extract
+      // size gate never point at a removed file.
+      const f = sources[0] && sources[0].file;
+      if (f) {
         this._fileMeta = {
           name: f.name || '',
           size: typeof f.size === 'number' ? f.size : 0,
@@ -1679,9 +1763,9 @@ extendApp({
         };
       }
       this._swapTimelineView(view);
-      const removed = opts && opts.removed;
+      const removed = o.removed;
       if (removed && removed.sourceLabel) {
-        this._toast('Removed ' + removed.sourceLabel + ' from Timeline', 'info');
+        if (!o.quiet) this._toast('Removed ' + removed.sourceLabel + ' from Timeline', 'info');
         // Release the removed source's heavy data.
         if (typeof releaseSourceRecord === 'function') releaseSourceRecord(removed);
       }
@@ -1689,6 +1773,25 @@ extendApp({
       console.error('[timeline] remount after remove failed:', e);
       this._toast('Failed to update Timeline after remove', 'error');
     }
+  },
+
+  // Chip-bar "open on its own": take the source out of the merged
+  // Timeline and give it its own (hidden) workspace entry.
+  _timelineSplitSource(sourceId) {
+    const view = this._timelineCurrent;
+    if (!view || !view._sources || view._sources.length < 2) return;
+    const idx = view._sources.findIndex(s => s.sourceId === sourceId);
+    if (idx < 0) return;
+    const removed = view._sources[idx];
+    const file = removed.file;
+    const remaining = view._sources.slice();
+    remaining.splice(idx, 1);
+    this._timelineRemountFromSources(remaining, { removed, quiet: true });
+    const added = this._addHiddenWorkspaceEntry(file);
+    this._toast(added
+      ? 'Moved ' + file.name + ' to its own entry in the workspace menu'
+      : 'Removed ' + file.name + ' from Timeline; it already has its own entry in the workspace menu',
+    'info');
   },
 
 });

@@ -69,7 +69,7 @@ describe('LoupeWorkspace', () => {
 
   test('timeline snapshots do not count against the analyser cap', () => {
     const { ws, entries } = filled(W.MAX_LIVE_VIEWS + 1);
-    W.stash(ws, entries[0], { kind: 'timeline', files: [] });
+    W.stash(ws, entries[0], { kind: 'timeline', sources: [] });
     for (const e of entries.slice(1)) W.stash(ws, e, { kind: 'analyser' });
     assert.equal(entries[0].view.kind, 'timeline');
     assert.equal(entries.filter(e => e.view).length, W.MAX_LIVE_VIEWS + 1);
@@ -77,10 +77,76 @@ describe('LoupeWorkspace', () => {
 
   test('a drilled timeline snapshot counts against the cap', () => {
     const { ws, entries } = filled(W.MAX_LIVE_VIEWS + 1);
-    W.stash(ws, entries[0], { kind: 'timeline', files: [], navStack: [{}] });
+    W.stash(ws, entries[0], { kind: 'timeline', sources: [], navStack: [{}] });
     for (const e of entries.slice(1)) W.stash(ws, e, { kind: 'analyser' });
     assert.equal(entries[0].view, null);
     assert.equal(entries.filter(e => e.view).length, W.MAX_LIVE_VIEWS);
+  });
+
+  test('add without activating keeps the shown entry and never evicts it', () => {
+    const { ws, entries } = filled(W.MAX_ENTRIES);
+    W.activate(ws, entries[0].id);
+    const { entry, evicted } = W.add(ws, { name: 'hidden' }, { activate: false });
+    assert.equal(ws.activeId, entries[0].id);
+    assert.equal(evicted.name, '1');
+    assert.ok(ws.entries.includes(entry));
+  });
+
+  test('a timeline entry takes its file and name from the first source', () => {
+    const ws = W.create();
+    const a = { name: 'a.csv', size: 1, lastModified: 1 };
+    const b = { name: 'b.log', size: 2, lastModified: 1 };
+    const { entry } = W.add(ws, { kind: 'timeline', sources: [{ file: a }, { file: b, enabled: false }] });
+    assert.equal(entry.file, a);
+    assert.equal(entry.name, 'a.csv');
+    assert.deepEqual(entry.sources.map(s => s.enabled), [true, false]);
+    assert.deepEqual(W.entryFiles(entry), [a, b]);
+  });
+
+  test('findByFile prefers an own file, then a timeline that merged it', () => {
+    const ws = W.create();
+    const a = { name: 'a.csv', size: 1, lastModified: 1 };
+    const b = { name: 'b.log', size: 2, lastModified: 1 };
+    const merged = W.add(ws, { kind: 'timeline', sources: [{ file: a }, { file: b }] }).entry;
+    assert.equal(W.findByFile(ws, { name: 'b.log', size: 2, lastModified: 1 }).id, merged.id);
+    const own = W.add(ws, { name: 'b.log', file: b }).entry;
+    assert.equal(W.findByFile(ws, b).id, own.id);
+  });
+
+  test('findBySources matches the same set in any order', () => {
+    const ws = W.create();
+    const a = { name: 'a.csv', size: 1, lastModified: 1 };
+    const b = { name: 'b.log', size: 2, lastModified: 1 };
+    const c = { name: 'c.log', size: 3, lastModified: 1 };
+    const { entry } = W.add(ws, { kind: 'timeline', sources: [{ file: a }, { file: b }] });
+    assert.equal(W.findBySources(ws, [b, a]).id, entry.id);
+    assert.equal(W.findBySources(ws, [a]), null);
+    assert.equal(W.findBySources(ws, [a, b, c]), null);
+  });
+
+  test('dropping a snapshot calls onDropView', () => {
+    const dropped = [];
+    const ws = W.create({ onDropView: v => dropped.push(v) });
+    const { entry } = W.add(ws, { name: 'a' });
+    const view = { kind: 'timeline', sources: [], live: {} };
+    W.stash(ws, entry, view);
+    W.remove(ws, entry.id);
+    assert.deepEqual(dropped, [view]);
+  });
+
+  test('only MAX_LIVE_TIMELINES hidden timelines keep their view; the file lists stay', () => {
+    const dropped = [];
+    const ws = W.create({ onDropView: v => dropped.push(v.live) });
+    const entries = [W.add(ws, { name: 'a' }).entry, W.add(ws, { name: 'b' }).entry];
+    const liveA = { id: 'A' };
+    const liveB = { id: 'B' };
+    W.stash(ws, entries[0], { kind: 'timeline', sources: [], live: liveA });
+    W.stash(ws, entries[1], { kind: 'timeline', sources: [], live: liveB });
+    assert.equal(W.MAX_LIVE_TIMELINES, 1);
+    assert.equal(entries[0].view.live, null);
+    assert.equal(entries[0].view.kind, 'timeline');
+    assert.equal(entries[1].view.live, liveB);
+    assert.deepEqual(dropped, [liveA]);
   });
 
   test('findByFile matches name, size, and mtime', () => {

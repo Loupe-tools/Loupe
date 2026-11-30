@@ -35,7 +35,7 @@ class App {
     this.currentResult = null; this._yaraResults = null; this._yaraEscHandler = null;
     // Open files for this session (src/workspace.js). True while no
     // entry is on screen (after ✕, or between stash and the next show).
-    this.workspace = LoupeWorkspace.create();
+    this.workspace = LoupeWorkspace.create({ onDropView: (v) => this._disposeWorkspaceView(v) });
     this._workspaceViewClosed = false;
     // ── Render-epoch fence ───────────────────────────────────────────────
     // Monotonic counter bumped by `RenderRoute.run` on entry and on every
@@ -242,19 +242,51 @@ class App {
     // Sits above everything so dropped files are captured by the app.
     // Combined with .html-drag-shield elements that cover iframes, this
     // prevents files from being opened/downloaded inside iframe content.
+    //
+    // While a Timeline is shown the overlay splits in two: "Add to this
+    // Timeline" (merge intent) and "Open as new" (a new workspace entry).
+    // A drop anywhere else counts as "Open as new".
     const overlay = document.createElement('div');
     overlay.id = 'drag-overlay';
+    const dropTarget = (intent, title, sub) => {
+      const t = document.createElement('div');
+      t.className = 'drop-target';
+      t.dataset.drop = intent;
+      const h = document.createElement('span');
+      h.className = 'drop-target-title';
+      h.textContent = title;
+      const p = document.createElement('span');
+      p.className = 'drop-target-sub';
+      p.textContent = sub;
+      t.appendChild(h);
+      t.appendChild(p);
+      return t;
+    };
+    overlay.appendChild(dropTarget('merge', 'Add to this Timeline', 'Merge the files into the Timeline on screen'));
+    overlay.appendChild(dropTarget('new', 'Open as new', 'Add them to the workspace and show them'));
     document.body.appendChild(overlay);
 
     let _dragCounter = 0;
 
     const showOverlay = () => {
-      overlay.style.display = 'block';
+      const tl = this._timelineCurrent;
+      const split = !!tl && tl.canMergeInto() && document.body.classList.contains('has-timeline');
+      overlay.classList.toggle('drop-split', split);
+      overlay.style.display = split ? 'flex' : 'block';
     };
 
     const hideOverlay = () => {
       overlay.style.display = '';
+      overlay.classList.remove('drop-split');
+      for (const t of overlay.children) t.classList.remove('is-hot');
       _dragCounter = 0;
+    };
+
+    // 'merge' when the drop landed on the "Add to this Timeline" half.
+    const dropIntent = (e) => {
+      if (!overlay.classList.contains('drop-split')) return null;
+      const t = e && e.target && e.target.closest ? e.target.closest('[data-drop]') : null;
+      return t ? t.dataset.drop : null;
     };
 
     // ── Window-level drag handlers ──────────────────────────────────────
@@ -290,6 +322,10 @@ class App {
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
       if (!dz.classList.contains('has-document')) dz.classList.add('drag-over');
+      if (overlay.classList.contains('drop-split')) {
+        const hot = dropIntent(e);
+        for (const t of overlay.children) t.classList.toggle('is-hot', t.dataset.drop === hot);
+      }
     });
 
     window.addEventListener('dragleave', e => {
@@ -305,6 +341,7 @@ class App {
       if (!isExternalFileDrag(e)) return;
       e.preventDefault();
       e.stopPropagation();
+      const intent = dropIntent(e) === 'merge' ? { merge: true } : {};
       hideOverlay();
       dz.classList.remove('drag-over');
       // Three ingress shapes (preference order):
@@ -352,19 +389,19 @@ class App {
           // If neither handles nor entries produced directories, fall
           // through to the flat files list.
           if (fsHandles.length || fsEntries.length) {
-            this._handleFiles(files, Object.assign({ fromDrop: true }, opts));
+            this._handleFiles(files, Object.assign({ fromDrop: true }, intent, opts));
           } else if (files && files.length) {
-            this._handleFiles(files, { fromDrop: true });
+            this._handleFiles(files, Object.assign({ fromDrop: true }, intent));
           }
         });
         return;
       }
       if (fsEntries.length) {
-        this._handleFiles(files, { fsEntries, fromDrop: true });
+        this._handleFiles(files, Object.assign({ fsEntries, fromDrop: true }, intent));
         return;
       }
       if (files && files.length) {
-        this._handleFiles(files, { fromDrop: true });
+        this._handleFiles(files, Object.assign({ fromDrop: true }, intent));
       }
     });
 
@@ -928,6 +965,20 @@ class App {
     const fsEntries = Array.isArray(o.fsEntries) ? o.fsEntries : [];
     const fsHandles = Array.isArray(o.fsHandles) ? o.fsHandles : [];
 
+    // Merge intent ("Add to this Timeline" drop half, or the Timeline's
+    // "Add files" button): every file goes into the shown Timeline. A
+    // file that can't merge gets its own workspace entry instead.
+    // Folders have no merge meaning and take the normal paths below.
+    if (o.merge && this._timelineCurrent && fileList.length) {
+      const hasDir = fsHandles.some(h => h && h.kind === 'directory')
+        || fsEntries.some(e => e && e.isDirectory)
+        || fileList.some(f => f && typeof f.webkitRelativePath === 'string' && f.webkitRelativePath);
+      if (!hasDir) {
+        this._timelineMergeFiles(fileList.filter(Boolean));
+        return;
+      }
+    }
+
     // Path 0 — FileSystemHandle with at least one directory → modern
     // API folder walk. Preferred over the legacy fsEntries path
     // because Chromium macOS `readEntries()` throws `EncodingError`
@@ -963,80 +1014,21 @@ class App {
     // Path 3 — multi-file loose drop / multi-select picker. Bundle into
     // a synthetic "Dropped files" root so we never silently drop file 2..N.
     if (fileList.length > 1) {
-      // Multi-file drop onto an ACTIVE merged Timeline — route every
-      // merge-eligible file through `_timelineTryHandle` (which in
-      // turn calls `_timelineAddFile` because a Timeline is already
-      // loaded). Non-eligible files in the drop (binaries, PCAPs)
-      // fall back to the regular multi-file folder bundling. This
-      // keeps the drop-to-add UX fluid when an analyst drags a pile
-      // of logs at once.
-      if (this._timelineCurrent && this._timelineTryHandle) {
-        const eligible = [];
-        const other = [];
-        for (const f of fileList) {
-          if (!f || !f.name) { other.push(f); continue; }
-          const ext = f.name.split('.').pop().toLowerCase();
-          if (TIMELINE_MERGE_ELIGIBLE_KINDS.has(ext)) eligible.push(f);
-          else other.push(f);
-        }
-        if (eligible.length && !other.length) {
-          // Sequence the merges so each completes before the next
-          // starts — `_timelineAddFile` mutates `_timelineCurrent` and
-          // parallel calls would race on the shared registry.
-          (async () => {
-            for (const f of eligible) {
-              try {
-                await this._timelineAddFile(f);
-              } catch (_) { /* error already toasted by _timelineAddFile */ }
-            }
-          })();
-          return;
-        }
-        // Mixed drop — fall through to the folder-bundle path below.
-      }
-
-      // Fresh multi-file drop (no Timeline loaded yet) where EVERY file
-      // is merge-eligible — build a merged Timeline directly instead of
-      // bundling into a "Dropped files" folder. This is the primary
-      // DFIR workflow: drop an EDR/host CSV export together with a
-      // browser-history database (or several logs at once) and get one
-      // interleaved, chronologically-sorted Timeline. The first file
-      // mounts a Timeline via `_timelineTryHandle`; the rest merge onto
-      // it. Any single file that isn't actually browser-history SQLite,
-      // or that has an incompatible time domain, surfaces its own toast
-      // from `_timelineAddFile` and is skipped without aborting the run.
-      if (!this._timelineCurrent && this._timelineTryHandle
-          && this._isTimelineExt) {
+      // Every file merge-eligible: open them as one new merged Timeline
+      // entry (or show the entry that already holds exactly these). This
+      // is the primary DFIR workflow: drop an EDR/host CSV export together
+      // with a browser-history database (or several logs at once) and get
+      // one interleaved, chronologically-sorted Timeline. A file that
+      // can't merge (generic SQLite, incompatible time axis) gets its own
+      // workspace entry with a toast.
+      if (this._timelineTryHandle && this._isTimelineExt) {
         const allEligible = fileList.every(f => {
           if (!f || !f.name) return false;
           const ext = f.name.split('.').pop().toLowerCase();
           return TIMELINE_MERGE_ELIGIBLE_KINDS.has(ext);
         });
         if (allEligible) {
-          (async () => {
-            this._stashShownEntry();
-            this._resetNavStack();
-            // Mount the first file as a Timeline, then await the kick.
-            // `_timelineTryHandle` does not go through `_loadFile`, so
-            // the workspace entry is recorded only after the mount sticks.
-            this._timelineTryHandle(fileList[0]);
-            if (this._timelineLoadInFlight) {
-              try { await this._timelineLoadInFlight; } catch (_) { /* toasted */ }
-            }
-            // If the first file didn't actually open a Timeline (e.g. a
-            // generic .sqlite that fell through to the analyser), fall
-            // back to bundling the whole drop so no file is lost.
-            if (!this._timelineCurrent) {
-              this._ingestLooseMultiFile(fileList);
-              return;
-            }
-            this._markWorkspaceTimeline(fileList[0]);
-            for (let i = 1; i < fileList.length; i++) {
-              try {
-                await this._timelineAddFile(fileList[i]);
-              } catch (_) { /* error already toasted by _timelineAddFile */ }
-            }
-          })();
+          this._openTimelineSet(fileList);
           return;
         }
       }
@@ -1045,8 +1037,8 @@ class App {
       return;
     }
 
-    // Path 4 — single file. `_loadFile` adds it to the workspace, or
-    // merges it into a shown Timeline.
+    // Path 4 — single file. `_loadFile` adds it to the workspace (or
+    // shows the entry that already has it).
     if (!fileList.length) return;
     this._loadFile(fileList[0]);
   }

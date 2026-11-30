@@ -12,8 +12,21 @@
 //   opts.fromPicker   opened from a "Dropped files" list: add an entry whose
 //                     nav stack starts with the list (rootDepth 1)
 //   a loose drop      the list itself: shown, but never a workspace entry
-//   otherwise         a new file: show an existing entry for it, or stash
-//                     the shown view and add an entry
+//   otherwise         a new file: show an existing entry for it (its own,
+//                     or a Timeline that merged it), or stash the shown
+//                     view and add an entry
+//
+// Merging into a Timeline never goes through `_loadFile`. It needs the
+// merge intent: the "Add to this Timeline" half of the drop overlay or
+// the Timeline's "Add files" button (`_handleFiles(files, { merge })`).
+// Several logs dropped at once onto nothing in particular open as one
+// new merged Timeline entry (`_openTimelineSet`).
+//
+// A Timeline entry's `sources` follow the shown view
+// (`_syncWorkspaceTimeline`). Hiding it keeps the source list, and the
+// detached view itself when small enough. Merges that finish after
+// their Timeline was hidden are added to that entry's snapshot
+// (`_timelineMergeStale` in timeline-router.js) and run when it returns.
 // ════════════════════════════════════════════════════════════════════════════
 
 extendApp({
@@ -24,7 +37,8 @@ extendApp({
     if (this._skipTimelineRoute) {
       // Timeline fallback: the same file is re-entering as an analyser view.
       const e = LoupeWorkspace.active(ws);
-      if (e && e.kind === 'timeline') e.kind = 'file';
+      if (e && e.kind === 'timeline') { e.kind = 'file'; e.sources = null; }
+      this._spillTimelineReplay();
       this._renderWorkspaceBar();
       return false;
     }
@@ -36,6 +50,7 @@ extendApp({
       return false;
     }
     if (opts.fromPicker) {
+      this._timelineReplay = null;
       this._addWorkspaceEntry(file, 'file', this._navStack.length);
       return false;
     }
@@ -43,26 +58,24 @@ extendApp({
     // twice never duplicates anything.
     if (file && file._loupeLooseDrop) {
       this._stashShownEntry();
+      this._timelineReplay = null;
       this._resetNavStack();
       this._renderWorkspaceBar();
       return false;
     }
-    // A log opened onto a shown Timeline merges into it; no new entry.
-    if (this._isTimelineMerge(file)) return false;
     const existing = LoupeWorkspace.findByFile(ws, file);
     if (existing) {
+      if (!LoupeWorkspace.sameFile(existing.file, file)) {
+        this._toast(file.name + ' is part of the ' + existing.name + ' Timeline', 'info');
+      }
       this._switchWorkspaceEntry(existing.id);
       return true;
     }
     this._stashShownEntry();
+    this._timelineReplay = null;
     this._resetNavStack();
     this._addWorkspaceEntry(file);
     return false;
-  },
-
-  _isTimelineMerge(file) {
-    if (!this._timelineCurrent || !file || !file.name) return false;
-    return TIMELINE_MERGE_ELIGIBLE_KINDS.has(file.name.split('.').pop().toLowerCase());
   },
 
   _addWorkspaceEntry(file, kind, rootDepth) {
@@ -72,20 +85,131 @@ extendApp({
     this._renderWorkspaceBar();
   },
 
-  // The shown entry became a Timeline (or a multi-file drop mounted one).
-  // A Timeline opened by drill-down sits above the entry's own file on the
-  // nav stack; the entry keeps its kind.
-  _markWorkspaceTimeline(file) {
-    const ws = this.workspace;
-    const shown = LoupeWorkspace.active(ws);
-    if (!file && this._navStack.length > ((shown && shown.rootDepth) || 0)) return;
-    let e = file ? LoupeWorkspace.findByFile(ws, file) : null;
-    if (e) LoupeWorkspace.activate(ws, e.id);
-    else if (file) { this._addWorkspaceEntry(file, 'timeline'); return; }
-    else e = LoupeWorkspace.active(ws);
-    if (e) e.kind = 'timeline';
+  // Add a file to the menu without showing it. Returns false when the
+  // workspace already has it.
+  _addHiddenWorkspaceEntry(file) {
+    if (!file || LoupeWorkspace.findByFile(this.workspace, file)) return false;
+    const { evicted } = LoupeWorkspace.add(this.workspace, { name: file.name, file }, { activate: false });
+    if (evicted) this._toast('Workspace is full — removed ' + evicted.name, 'info');
+    this._renderWorkspaceBar();
+    return true;
+  },
+
+  // The shown entry became a Timeline. A Timeline opened by drill-down
+  // sits above the entry's own file on the nav stack; the entry keeps
+  // its kind.
+  _markWorkspaceTimeline() {
+    const e = LoupeWorkspace.active(this.workspace);
+    if (!e || this._navStack.length > (e.rootDepth || 0)) return;
+    e.kind = 'timeline';
     this._workspaceViewClosed = false;
     this._renderWorkspaceBar();
+  },
+
+  // Entry id of the Timeline on screen, or null.
+  _shownTimelineEntryId() {
+    return this._workspaceViewClosed ? null : this.workspace.activeId;
+  },
+
+  // True when the shown Timeline is the entry's own file, not a drill-down.
+  _timelineIsEntryRoot(e) {
+    return !!e && this._navStack.length <= (e.rootDepth || 0);
+  },
+
+  // { file, enabled } for every source of a Timeline view.
+  _timelineSourceList(view) {
+    const out = [];
+    for (const s of (view && view._sources) || []) {
+      if (s && s.file) out.push({ file: s.file, enabled: s.enabled !== false });
+    }
+    if (!out.length && view && view.file) out.push({ file: view.file, enabled: true });
+    return out;
+  },
+
+  // Copy the shown Timeline's sources onto its entry so the menu,
+  // findByFile, and a later rebuild see every merged file.
+  _syncWorkspaceTimeline() {
+    if (this._workspaceViewClosed) return;
+    const e = LoupeWorkspace.active(this.workspace);
+    const view = this._timelineCurrent;
+    if (!e || !view || !this._timelineIsEntryRoot(e)) return;
+    const sources = this._timelineSourceList(view);
+    if (!sources.length) return;
+    this._setEntrySources(e, sources);
+    this._renderWorkspaceBar();
+  },
+
+  _setEntrySources(e, sources) {
+    e.kind = 'timeline';
+    e.sources = sources.map(s => ({ file: s.file, enabled: s.enabled !== false }));
+    e.file = e.sources[0].file;
+    e.name = e.file.name || e.name;
+  },
+
+  // Several logs dropped at once (no merge intent): one new Timeline
+  // entry holding all of them, or the entry that already holds exactly
+  // these files.
+  _openTimelineSet(files) {
+    const ws = this.workspace;
+    const same = LoupeWorkspace.findBySources(ws, files);
+    if (same) { this._switchWorkspaceEntry(same.id); return; }
+    // A database is the file likeliest not to be browser history, so
+    // mount a log first.
+    const isDb = f => /\.(sqlite|db)$/i.test(f.name || '');
+    const ordered = files.filter(f => !isDb(f)).concat(files.filter(isDb));
+    this._stashShownEntry();
+    this._resetNavStack();
+    const { entry, evicted } = LoupeWorkspace.add(ws, {
+      kind: 'timeline',
+      sources: ordered.map(file => ({ file, enabled: true })),
+    });
+    if (evicted) this._toast('Workspace is full — removed ' + evicted.name, 'info');
+    this._workspaceViewClosed = true;
+    this._switchWorkspaceEntry(entry.id);
+  },
+
+  // Merge intent: add each file to the shown Timeline, one at a time.
+  _timelineMergeFiles(files) {
+    const target = this._shownTimelineEntryId();
+    const run = (async () => {
+      for (const f of files) await this._timelineAddFile(f, null, { target });
+    })();
+    this._timelineLoadInFlight = run;
+    run.then(() => { if (this._timelineLoadInFlight === run) this._timelineLoadInFlight = null; });
+    return run;
+  },
+
+  // The Timeline's "Add files" button.
+  _pickTimelineMergeFiles() {
+    let input = document.getElementById('merge-input');
+    if (!input) {
+      input = document.createElement('input');
+      input.type = 'file';
+      input.id = 'merge-input';
+      input.multiple = true;
+      input.hidden = true;
+      input.addEventListener('change', () => {
+        const files = Array.from(input.files || []);
+        input.value = '';
+        if (files.length) this._handleFiles(files, { merge: true });
+      });
+      document.body.appendChild(input);
+    }
+    input.click();
+  },
+
+  // A mount that will not happen (fallback to the analyser, or failure)
+  // leaves its queued merges behind; give each its own entry.
+  _spillTimelineReplay() {
+    const plan = this._timelineReplay;
+    this._timelineReplay = null;
+    if (!plan || !plan.extra || !plan.extra.length) return;
+    const added = plan.extra.filter(rec => this._addHiddenWorkspaceEntry(rec.file));
+    if (added.length) {
+      this._toast(added.length === 1
+        ? added[0].file.name + ' was added to the workspace on its own'
+        : added.length + ' files were added to the workspace on their own', 'info');
+    }
   },
 
   // Snapshot the shown view into its entry and take it off screen.
@@ -97,21 +221,44 @@ extendApp({
     const e = LoupeWorkspace.active(ws);
     if (!e) return;
     this._workspaceViewClosed = true;
-    if (this._timelineCurrent) {
-      const files = this._timelineFiles(this._timelineCurrent);
+    // Any Timeline mount still parsing belongs to the view going away.
+    this._timelineLoadGen = (this._timelineLoadGen || 0) + 1;
+    const mounting = !this._timelineCurrent && this._timelineMounting;
+    if (this._timelineCurrent || mounting) {
+      let sources;
+      if (this._timelineCurrent) {
+        sources = this._timelineSourceList(this._timelineCurrent);
+      } else {
+        // Still mounting: keep the file and the merges queued behind it.
+        sources = [{ file: mounting.file, enabled: true }];
+        const plan = this._timelineReplay;
+        if (plan && plan.first && LoupeWorkspace.sameFile(plan.first.file, mounting.file)) {
+          sources[0].enabled = plan.first.enabled !== false;
+        }
+        if (plan && plan.extra) sources.push(...plan.extra);
+        this._timelineReplay = null;
+        this._timelineMounting = null;
+      }
       // Keep the parent frames so switching back rebuilds the same
       // breadcrumbs. Drilled past the entry's own file: the entry is
       // still the parent, so its kind and file stay.
       const navStack = this._navStack.slice();
-      if (navStack.length <= (e.rootDepth || 0)) {
-        e.kind = 'timeline';
-        if (files.length) e.file = files[0];
+      if (navStack.length <= (e.rootDepth || 0) && sources.length) this._setEntrySources(e, sources);
+      const snap = { kind: 'timeline', sources: sources.map(s => ({ file: s.file, enabled: s.enabled })), navStack };
+      const view = this._timelineCurrent;
+      if (view && this._canKeepTimelineLive(view, sources)) {
+        snap.live = view;
+        snap.fileMeta = this._fileMeta;
+        this._detachTimelineView();
+      } else {
+        this._teardownTimelineView();
       }
-      LoupeWorkspace.stash(ws, e, { kind: 'timeline', files, navStack });
-      this._teardownTimelineView();
+      LoupeWorkspace.stash(ws, e, snap);
+      this._renderWorkspaceBar();
       return;
     }
     e.kind = 'file';
+    e.sources = null;
     LoupeWorkspace.stash(ws, e, {
       kind: 'analyser',
       navStack: Array.isArray(this._navStack) ? this._navStack.slice() : [],
@@ -119,7 +266,30 @@ extendApp({
     });
   },
 
+  // A hidden Timeline keeps its view (query, filters, extracted columns)
+  // when it is settled and small. Busy views are rebuilt on return.
+  _canKeepTimelineLive(view, sources) {
+    if (!view || view._destroyed || typeof view.suspend !== 'function') return false;
+    if (view._postMountAutoExtractTimer || view._autoExtractIdleHandle || view._postMountGeoipTimer) return false;
+    let bytes = 0;
+    for (const s of sources) bytes += (s.file && s.file.size) || 0;
+    return bytes <= LoupeWorkspace.MAX_LIVE_TIMELINE_BYTES;
+  },
+
+  _detachTimelineView() {
+    const view = this._timelineCurrent;
+    this._timelineCurrent = null;
+    if (view) {
+      try { view.suspend(); }
+      catch (err) { this._reportNonFatal('workspace-timeline-suspend', err); }
+    }
+    const host = document.getElementById('timeline-root');
+    if (host) host.innerHTML = '';
+    document.body.classList.remove('has-timeline');
+  },
+
   _teardownTimelineView() {
+    this._timelineLoadGen = (this._timelineLoadGen || 0) + 1;
     if (this._timelineCurrent) {
       try { this._timelineCurrent.destroy(); }
       catch (err) { this._reportNonFatal('workspace-timeline-teardown', err); }
@@ -130,13 +300,13 @@ extendApp({
     document.body.classList.remove('has-timeline');
   },
 
-  // Every File behind a Timeline, merged sources included, so a later
-  // reopen rebuilds the same view.
-  _timelineFiles(view) {
-    const files = [];
-    for (const s of (view && view._sources) || []) if (s && s.file) files.push(s.file);
-    if (!files.length && view && view.file) files.push(view.file);
-    return files;
+  // LoupeWorkspace drops a snapshot: destroy a detached TimelineView.
+  _disposeWorkspaceView(view) {
+    if (!view || !view.live) return;
+    const live = view.live;
+    view.live = null;
+    try { live.destroy(); }
+    catch (err) { this._reportNonFatal('workspace-timeline-dispose', err); }
   },
 
   // True while the "Dropped files" list is on screen at the top level.
@@ -147,12 +317,12 @@ extendApp({
 
   // Back from a file to the "Dropped files" list above it: the list is not
   // an entry, so no workspace entry is shown. The entry's frames were just
-  // popped, so its next switch re-renders from its file.
+  // popped, so its next switch re-renders from its file (or sources).
   _workspaceAfterNavJump() {
     const e = LoupeWorkspace.active(this.workspace);
     if (!e || this._workspaceViewClosed) return;
     if (this._navStack.length < (e.rootDepth || 0)) {
-      e.view = null;
+      LoupeWorkspace.dropView(this.workspace, e);
       this._workspaceViewClosed = true;
       this._renderWorkspaceBar();
     }
@@ -162,8 +332,8 @@ extendApp({
   // (a "Dropped files" list) it just returns to the landing page.
   _closeWorkspaceView() {
     if (this._workspaceViewClosed) { this._clearFile({ keepWorkspace: true }); return; }
-    this._timelineReplay = null;
     this._stashShownEntry();
+    this._timelineReplay = null;
     this._workspaceViewClosed = true;
     this._clearFile({ keepWorkspace: true });
   },
@@ -171,6 +341,7 @@ extendApp({
   _clearWorkspace() {
     this._closeWorkspaceMenu();
     this._timelineReplay = null;
+    this._timelineMounting = null;
     this._teardownTimelineView();
     this._clearFile();
   },
@@ -179,6 +350,8 @@ extendApp({
     const ws = this.workspace;
     if (!this._workspaceViewClosed && ws.activeId === id) {
       this._workspaceViewClosed = true;
+      this._timelineReplay = null;
+      this._timelineMounting = null;
       this._teardownTimelineView();
       this._clearFile({ keepWorkspace: true });
     }
@@ -202,30 +375,85 @@ extendApp({
       this._renderWorkspaceBar();
       return;
     }
-    const files = (view && view.kind === 'timeline' && view.files.length)
-      ? view.files : (e.file ? [e.file] : []);
-    if (!files.length) return;
-    this._timelineReplay = files.slice(1);
+    if (view && view.live) {
+      if (view.navStack && view.navStack.length) this._navStack = view.navStack;
+      else this._resetNavStack();
+      this._showLiveTimeline(view);
+      return;
+    }
+    let sources;
+    if (view && view.kind === 'timeline' && view.sources.length) sources = view.sources;
+    else if (e.sources && e.sources.length) sources = e.sources;
+    else sources = e.file ? [{ file: e.file, enabled: true }] : [];
+    if (!sources.length) return;
+    this._timelineReplay = (sources.length > 1 || sources[0].enabled === false)
+      ? { first: sources[0], extra: sources.slice(1) } : null;
     if (view && view.navStack && view.navStack.length) {
       this._navStack = view.navStack;
-      this._loadFile(files[0], null, { drill: true });
+      this._loadFile(sources[0].file, null, { drill: true });
       return;
     }
     this._resetNavStack();
-    this._loadFile(files[0], null, { workspaceId: id });
+    this._loadFile(sources[0].file, null, { workspaceId: id });
+  },
+
+  // Put a detached Timeline back on screen, then merge whatever was
+  // queued for it while it was hidden.
+  _showLiveTimeline(snap) {
+    const view = snap.live;
+    snap.live = null;
+    this._loadToken = (this._loadToken || 0) + 1;
+    this._timelineLoadGen = (this._timelineLoadGen || 0) + 1;
+    if (snap.fileMeta) this._fileMeta = snap.fileMeta;
+    let host = document.getElementById('timeline-root');
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'timeline-root';
+      (document.getElementById('main-area') || document.body).appendChild(host);
+    }
+    host.innerHTML = '';
+    host.appendChild(view.root());
+    this._timelineCurrent = view;
+    try { view.resume(); }
+    catch (err) { this._reportNonFatal('workspace-timeline-resume', err); }
+    this._showTimelineChrome();
+    this._renderBreadcrumbs();
+    this._syncWorkspaceTimeline();
+    this._renderWorkspaceBar();
+    const have = this._timelineSourceList(view);
+    const missing = snap.sources.filter(s => !have.some(h => LoupeWorkspace.sameFile(h.file, s.file)));
+    if (!missing.length) return;
+    this._timelineReplay = { first: null, extra: missing };
+    const run = this._replayTimelineMerges(view);
+    this._timelineLoadInFlight = run;
+    run.then(() => { if (this._timelineLoadInFlight === run) this._timelineLoadInFlight = null; });
   },
 
   // Called by the Timeline router once a reopened Timeline is mounted:
-  // merge back the sources it had when it was stashed.
+  // merge back the sources it had when it was stashed, then restore
+  // which ones were switched off.
   async _replayTimelineMerges(view) {
-    const extra = this._timelineReplay;
+    const plan = this._timelineReplay;
     this._timelineReplay = null;
-    if (!extra || !extra.length || !view) return;
-    for (const file of extra) {
-      if (this._workspaceViewClosed || this._timelineCurrent !== view) return;
-      try { await this._timelineAddFile(file); }
-      catch (err) { this._reportNonFatal('workspace-timeline-replay', err); }
-      view = this._timelineCurrent;
+    if (!plan || !view) return;
+    const target = this._shownTimelineEntryId();
+    const lineage = view._lineage;
+    const extra = plan.extra || [];
+    for (let i = 0; i < extra.length; i++) {
+      const cur = this._timelineCurrent;
+      if (!cur || cur._lineage !== lineage) {
+        // Hidden again mid-replay: the rest wait in its snapshot.
+        for (const rec of extra.slice(i)) this._timelineMergeStale(rec.file, target, rec.enabled);
+        return;
+      }
+      try {
+        await this._timelineAddFile(extra[i].file, null, { target, quiet: true, enabled: extra[i].enabled });
+      } catch (err) { this._reportNonFatal('workspace-timeline-replay', err); }
+    }
+    const off = [plan.first].concat(extra).filter(s => s && s.enabled === false).map(s => s.file);
+    const cur = this._timelineCurrent;
+    if (off.length && cur && cur._lineage === lineage && typeof cur._applySourceEnabled === 'function') {
+      cur._applySourceEnabled(s => !off.some(f => LoupeWorkspace.sameFile(f, s.file)));
     }
   },
 
@@ -273,6 +501,8 @@ extendApp({
     open.type = 'button';
     open.setAttribute('role', 'menuitemradio');
     open.setAttribute('aria-checked', on ? 'true' : 'false');
+    const files = LoupeWorkspace.entryFiles(e);
+    if (files.length > 1) open.title = files.map(f => f.name).join('\n');
     const mark = el('span', 'ws-tile-mark', face.badge || null);
     if (face.icon) mark.appendChild(loupeIcon(face.icon));
     mark.setAttribute('aria-hidden', 'true');
@@ -309,7 +539,10 @@ extendApp({
     }
     const ext = e.name.includes('.') ? e.name.split('.').pop().toLowerCase() : '';
     if (e.kind === 'timeline') {
-      return { icon: 'timeline', label: ext ? 'Timeline · ' + ext.toUpperCase() : 'Timeline', tone: 'timeline' };
+      const n = e.sources ? e.sources.length : 1;
+      const label = n > 1 ? 'Timeline · ' + n + ' files'
+        : (ext ? 'Timeline · ' + ext.toUpperCase() : 'Timeline');
+      return { icon: 'timeline', label, tone: 'timeline' };
     }
     const badge = (ext || 'file').slice(0, 4).toUpperCase();
     for (const g of WORKSPACE_TILE_GROUPS) {

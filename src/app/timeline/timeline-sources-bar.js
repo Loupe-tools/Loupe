@@ -4,7 +4,7 @@
 // merged-timeline "source chip bar" sitting above the scrubber / chart.
 //
 // One chip per SourceRecord:
-//   [⬤ events.csv · CSV · 12,345 rows · ☑]  [⬤ sec.evtx · EVTX · 4,567 · ☑]  [🗑]
+//   [⬤ events.csv · CSV · 12,345 rows · ☑ ↗ 🗑]  [⬤ sec.evtx · EVTX · 4,567 · ☑ ↗ 🗑]
 //
 // The color swatch (⬤) is taken from `TIMELINE_SOURCE_PALETTE` indexed
 // by the chip's CURRENT position in the live `_sources` array (via
@@ -16,7 +16,8 @@
 // enabled bitmap, and re-runs `_recomputeFilter` so the grid / chart
 // / top values / detections all update to reflect the new active
 // set. Clicking the 🗑 removes the source — composite schema is
-// re-built, view re-mounted.
+// re-built, view re-mounted. ↗ does the same and gives the file its own
+// workspace entry (`App._timelineSplitSource`).
 //
 // Visibility rule: the chip bar renders iff `this._sources` is
 // non-null AND `this._sources.length >= 2`. Single-file views leave
@@ -110,6 +111,21 @@ Object.assign(TimelineView.prototype, {
       });
       chip.appendChild(toggleBtn);
 
+      const splitBtn = document.createElement('button');
+      splitBtn.type = 'button';
+      splitBtn.className = 'tl-source-split';
+      splitBtn.title = 'Take this source out of the merged Timeline and give it its own workspace entry';
+      splitBtn.setAttribute('aria-label', 'Open ' + s.sourceLabel + ' on its own');
+      splitBtn.textContent = '↗';
+      splitBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (this._app && typeof this._app._timelineSplitSource === 'function') {
+          this._app._timelineSplitSource(s.sourceId);
+        }
+      });
+      chip.appendChild(splitBtn);
+
       const trashBtn = document.createElement('button');
       trashBtn.type = 'button';
       trashBtn.className = 'tl-source-trash';
@@ -125,10 +141,10 @@ Object.assign(TimelineView.prototype, {
       host.appendChild(chip);
     }
 
-    // Trailing help tip — "Drop a file anywhere to add".
+    // Trailing help tip — the drop overlay's merge half.
     const hint = document.createElement('span');
     hint.className = 'tl-source-hint';
-    hint.textContent = '⤵ Drop another log file to merge it in';
+    hint.textContent = '⤵ Drop logs on "Add to this Timeline" to merge them in';
     host.appendChild(hint);
   },
 
@@ -149,10 +165,29 @@ Object.assign(TimelineView.prototype, {
     // Rebuild the per-row enabled bitmap from scratch — cheaper than
     // hand-patching the slice belonging to this source (a bitmap write
     // is O(n) regardless, and the full rebuild is branch-free).
+    this._sourcesEnabledChanged();
+  },
+
+  // Set every source's enabled flag from `isOn(source)` in one pass
+  // (workspace replay restoring which sources were switched off).
+  _applySourceEnabled(isOn) {
+    if (!this._sources) return;
+    let changed = false;
+    for (const s of this._sources) {
+      const on = !!isOn(s);
+      if ((s.enabled !== false) !== on) { s.enabled = on; changed = true; }
+    }
+    if (changed) this._sourcesEnabledChanged();
+  },
+
+  _sourcesEnabledChanged() {
     this._sourceEnabledBitmap = buildEnabledBitmap(this._sources, this._sourceOfRow);
     this._recomputeFilter();
     this._renderSourcesBar();
     this._scheduleRender(['chart', 'scrubber', 'chips', 'grid', 'columns', 'detections', 'entities', 'pivot']);
+    if (this._app && typeof this._app._syncWorkspaceTimeline === 'function') {
+      this._app._syncWorkspaceTimeline();
+    }
   },
 
   // Remove a source from the merged Timeline. Composite schema

@@ -95,9 +95,11 @@ CI on `main`, then signs, releases, and deploys. Actions are pinned by SHA.
 - Workspace: Open and drop add an entry and show it; ✕ hides the view and
   keeps the entry. Drill-down (`App.openInnerFile`) must call
   `_loadFile(file, buf, { drill: true })` or it adds a workspace entry.
+  `_loadFile` never merges; merging needs `_handleFiles(files, { merge: true })`.
 - Timeline (CSV / TSV / EVTX / PCAP / SQLite history / logs) skips the
-  findings / IOC / encoded pipeline. Dropping more merge-eligible files on a
-  Timeline builds a composite view (`timeline-composite.js`,
+  findings / IOC / encoded pipeline. Dropping files on the "Add to this
+  Timeline" half of the drop overlay (or **Add files**) merges them into
+  one workspace entry, a composite view (`timeline-composite.js`,
   `timeline-mapper.js`) with 9 canonical columns (`__source`, `Timestamp`,
   `Host`, `User`, `EventID`, `Severity`, `Category`, `SourceIP`, `DestIP`).
   PCAP and non-browser SQLite never merge.

@@ -261,10 +261,31 @@ owns `_workspaceBeforeLoad`, which `_loadFile` calls first:
   shown file. The workspace is untouched; `openInnerFile` passes it.
 - `_loadFile(file, buf, { workspaceId })` — re-render that entry.
 - Anything else is a new file. If an entry already has the same
-  name, size, and mtime, that entry is shown instead. Otherwise the
-  shown view is stashed and a new entry is added (cap 8; the oldest
-  is dropped with a toast). A merge-eligible log opened while a
-  Timeline is shown merges into it and adds no entry.
+  name, size, and mtime (as its own file, or as a source merged into
+  a Timeline), that entry is shown instead. Otherwise the shown view
+  is stashed and a new entry is added (cap 8; the oldest is dropped
+  with a toast). `_loadFile` never merges.
+
+Merging needs the merge intent: `_handleFiles(files, { merge: true })`,
+sent by the "Add to this Timeline" half of the drop overlay (the
+overlay splits only while a mergeable Timeline is shown) and by the
+Timeline's **Add files** button. It calls `_timelineMergeFiles`, which
+runs `_timelineAddFile` per file. Merges are queued one at a time and
+belong to the Timeline shown when they were asked for (the view's
+`_lineage`, kept across merge swaps). A merge that lands after its
+Timeline was hidden or replaced is queued on that entry's snapshot
+(`_timelineMergeStale`) and runs when the entry is shown again. A file
+that can't merge (not a log, generic SQLite, no rows, other time axis,
+source cap, heap budget, parse error) gets its own hidden entry with a
+toast; a file already in the Timeline is skipped. Several merge-eligible
+files dropped without the merge intent open as one new Timeline entry
+(`_openTimelineSet`), or show the entry that holds exactly those files.
+
+A Timeline entry owns `sources: [{ file, enabled }]`; `file` and `name`
+follow the first source. `_syncWorkspaceTimeline` copies them from the
+shown view after every merge, remove, split-out, and toggle. The chip
+bar's ↗ (`_timelineSplitSource`) takes a source out and gives it its
+own hidden entry.
 
 A loose multi-file drop shows a "Dropped files (N)" list (`FolderFile`
 with `_loupeLooseDrop`, mirrored as `_fileMeta.looseDrop`). The list is
@@ -281,13 +302,21 @@ drilled-in view keeps its parent frames.
 
 Stashed analyser views keep the detached page and buffer, so only the
 3 most recently hidden keep one (`MAX_LIVE_VIEWS`); older entries
-re-render from their `File`. Timeline entries keep only their source
-files and replay the merge when shown again. A Timeline opened by
-drill-down (a CSV inside a ZIP) stays under its parent's entry: the
-snapshot also keeps the parent nav frames, so it counts against the cap,
-and switching back reopens it as a drill with the same breadcrumbs. `_clearFile()` empties
-the workspace unless called with `{ keepWorkspace: true }` (✕ and
-failed loads).
+re-render from their `File`. A hidden Timeline keeps its source list
+(with enabled flags). The most recently hidden one
+(`MAX_LIVE_TIMELINES`) also keeps its detached `TimelineView`
+(`suspend()` / `resume()`), so its query, filters and extracted columns
+survive, when its post-mount work has finished and its files total at
+most `MAX_LIVE_TIMELINE_BYTES` (64 MiB). Others are torn down and
+re-parsed and re-merged when shown again (`_replayTimelineMerges`).
+`LoupeWorkspace` calls the `onDropView` hook when it drops a snapshot,
+and the App destroys a detached view there. Hiding a Timeline that is
+still mounting keeps its file and queued merges in the snapshot. A
+Timeline opened by drill-down (a CSV inside a ZIP) stays under its
+parent's entry: the snapshot also keeps the parent nav frames, so it
+counts against the cap, and switching back reopens it as a drill with
+the same breadcrumbs. `_clearFile()` empties the workspace unless called
+with `{ keepWorkspace: true }` (✕ and failed loads).
 
 ### Render-epoch contract
 

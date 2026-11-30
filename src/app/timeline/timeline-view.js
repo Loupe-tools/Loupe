@@ -427,6 +427,62 @@ class TimelineView {
 
   root() { return this._root; }
 
+  // False for packet captures: their side-channel doesn't aggregate, so
+  // nothing merges into them.
+  canMergeInto() {
+    return !this._pcapInfo && !this._pcapFindings;
+  }
+
+  // ── Hidden-but-kept (workspace) ─────────────────────────────────────────
+  // `suspend()` takes the view off screen without freeing anything: it
+  // closes popovers, drops the document listeners, remembers scroll
+  // offsets, and detaches the root. `resume()` reverses it after the
+  // root is back in the document. `destroy()` works from either state.
+  suspend() {
+    if (this._destroyed || this._suspended) return;
+    this._suspended = true;
+    this._closePopover();
+    this._closeDialog();
+    if (this._onDocClick) document.removeEventListener('mousedown', this._onDocClick, true);
+    if (this._onDocKey) document.removeEventListener('keydown', this._onDocKey, true);
+    if (this._onDocScroll) window.removeEventListener('scroll', this._onDocScroll, true);
+    if (this._onDocKeyUp) document.removeEventListener('keyup', this._onDocKeyUp, true);
+    if (typeof this._uninstallSourcesKeyShortcuts === 'function') this._uninstallSourcesKeyShortcuts();
+    this._suspendedScroll = [];
+    if (this._root) {
+      const walk = [this._root].concat(Array.from(this._root.querySelectorAll('*')));
+      for (const el of walk) {
+        if (el.scrollTop || el.scrollLeft) {
+          this._suspendedScroll.push({ el, top: el.scrollTop, left: el.scrollLeft });
+        }
+      }
+      if (this._root.parentNode) this._root.parentNode.removeChild(this._root);
+    }
+  }
+
+  resume() {
+    if (this._destroyed || !this._suspended) return;
+    this._suspended = false;
+    if (this._onDocClick) document.addEventListener('mousedown', this._onDocClick, true);
+    if (this._onDocKey) document.addEventListener('keydown', this._onDocKey, true);
+    if (this._onDocScroll) window.addEventListener('scroll', this._onDocScroll, true);
+    if (this._onDocKeyUp) document.addEventListener('keyup', this._onDocKeyUp, true);
+    if (typeof this._installSourcesKeyShortcuts === 'function') this._installSourcesKeyShortcuts();
+    this._scheduleRender(['chart', 'scrubber', 'chips', 'grid', 'columns', 'detections', 'entities', 'pivot', 'sections']);
+    const scroll = this._suspendedScroll || [];
+    this._suspendedScroll = null;
+    if (scroll.length) {
+      requestAnimationFrame(() => {
+        if (this._destroyed) return;
+        for (const s of scroll) {
+          if (!s.el.isConnected) continue;
+          s.el.scrollTop = s.top;
+          s.el.scrollLeft = s.left;
+        }
+      });
+    }
+  }
+
   destroy() {
     if (this._destroyed) return;
     this._destroyed = true;
@@ -671,6 +727,7 @@ class TimelineView {
         <select class="tl-field-select" data-field="bucket"></select>
       </label>
       <span class="tl-spacer"></span>
+      <button class="tl-tb-btn tl-add-source-btn" type="button" data-act="add-source" hidden title="Merge more log files into this Timeline. You can also drag them onto the &quot;Add to this Timeline&quot; half of the drop overlay.">${loupeIconSvg('plus')}<span>Add files</span></button>
       <button class="tl-tb-btn tl-summarize-btn" type="button" data-act="summarize" hidden title="Copy AI-ready Markdown summary of this timeline (EVTX: events, detections, entities, relationships, ATT&amp;CK, beacon cadence; PCAP: top talkers, DNS / HTTP / TLS hosts, capture window) to clipboard. Honours the Summarize target setting.">${loupeIconSvg('sparkles')}<span>Summarize</span></button>
       <button class="tl-tb-btn" type="button" data-act="extract" title="Extract values (URLs, hostnames, Key=Value fields, regex) into new columns">ƒx<span>Extract values</span></button>
       <button class="tl-reset-btn" type="button" title="Reset view: clear query, range window, column hides, 🚩 Suspicious marks, stack column, pivot, extracted columns, AND every saved Timeline preference (grid/chart heights, bucket, section collapse, card widths, query history, drawer width, grid column widths)">Reset</button>
@@ -887,6 +944,7 @@ class TimelineView {
       resetBtn: toolbar.querySelector('.tl-reset-btn'),
       extractBtn: toolbar.querySelector('[data-act="extract"]'),
       summarizeBtn: toolbar.querySelector('[data-act="summarize"]'),
+      addSourceBtn: toolbar.querySelector('[data-act="add-source"]'),
       chartCanvas: chart.body.querySelector('.tl-chart-canvas'),
       chartLegend: chart.body.querySelector('.tl-chart-legend'),
       chartEmpty: chart.body.querySelector('.tl-chart-empty'),
@@ -1075,6 +1133,15 @@ class TimelineView {
     // timelines never see it. The dispatcher in `_summarizeAndCopy`
     // routes to `_copyAnalysisEvtx` / `_copyAnalysisPcap` based on which
     // side-channel is populated.
+    if (els.addSourceBtn && this.canMergeInto()) {
+      els.addSourceBtn.hidden = false;
+      els.addSourceBtn.addEventListener('click', () => {
+        if (this._app && typeof this._app._pickTimelineMergeFiles === 'function') {
+          this._app._pickTimelineMergeFiles();
+        }
+      });
+    }
+
     if (els.summarizeBtn) {
       if (this._evtxFindings || this._pcapFindings) {
         els.summarizeBtn.hidden = false;
