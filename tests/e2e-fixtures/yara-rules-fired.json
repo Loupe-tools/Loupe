@@ -61,7 +61,7 @@
       "Encoded_Base64_PE_Header"
     ],
     "examples/encoded-payloads/encoded-hex-base64-powershell.txt": [
-      "PowerShell_Encoded_Command",
+      "PowerShell_Decode_Execute",
       "Stacked_Encoding_Indicators"
     ],
     "examples/encoded-payloads/example-safelinks.txt": [
@@ -92,7 +92,6 @@
       "PS_ScriptBlock_Reflection_Create",
       "PS_Split_Join_Reassembly",
       "PS_String_Reversal_Obfuscation",
-      "PowerShell_Reflective_Load",
       "Python_Dynamic_Import_Getattr",
       "Python_Eval_Codec_Obfuscation",
       "Python_Exec_Base64_Obfuscation",
@@ -105,6 +104,7 @@
     "examples/encoded-payloads/php-webshell-suite.php": [
       "PHP_Eval_Superglobal",
       "PHP_Preg_Replace_E_Modifier",
+      "PHP_Stream_Wrapper_Include",
       "PHP_Superglobal_Taint_LocalVar",
       "PHP_Variable_Variable_Obfuscation",
       "PHP_Webshell_Decoder_Onion",
@@ -114,6 +114,7 @@
       "Info_Socket_Connection",
       "Python_Char_Construction",
       "Python_Reverse_Shell",
+      "Python_Subprocess_Shell_Sink",
       "Standalone_Script_Shell_Execution"
     ],
     "examples/images/example.jpg": [
@@ -123,8 +124,7 @@
       "Info_PNG_Appended_Data"
     ],
     "examples/java/Example.class": [
-      "Info_Contains_Java_Class",
-      "Info_Contains_MachO_Binary"
+      "Info_Contains_Java_Class"
     ],
     "examples/java/example.ear": [
       "Info_Contains_Java_JAR"
@@ -146,13 +146,19 @@
       "osascript_launchagent_persistence",
       "osascript_login_item_persistence",
       "osascript_multi_technique_attack",
-      "osascript_shell_with_download"
+      "osascript_shell_with_download",
+      "plist_curl_wget_download",
+      "plist_launchagent_runatload_shell",
+      "plist_launchagent_shell_execution",
+      "plist_osascript_execution",
+      "plist_suspicious_program_path_tmp"
     ],
     "examples/macos-scripts/example.jxa": [
       "jxa_eval_dynamic_execution",
       "jxa_objc_network_operations",
       "jxa_objc_process_execution",
-      "osascript_screen_capture"
+      "osascript_screen_capture",
+      "plist_base64_encoded_args"
     ],
     "examples/macos-scripts/property-dropper.applescript": [
       "osascript_char_code_admin_shell_reassembly",
@@ -160,11 +166,8 @@
       "osascript_randomised_property_names"
     ],
     "examples/macos-system/example-binary.plist": [
-      "plist_curl_wget_download",
       "plist_dyld_insert_libraries",
       "plist_environment_variable_manipulation",
-      "plist_launchagent_shell_execution",
-      "plist_suspicious_program_path_tmp",
       "plist_watchpaths_monitoring"
     ],
     "examples/macos-system/example.app": [
@@ -172,13 +175,18 @@
       "Info_Sensitive_File_Extensions",
       "ZIP_Contains_MacApp_Bundle"
     ],
+    "examples/macos-system/example.dmg": [
+      "DMG_UDIF_Disk_Image"
+    ],
+    "examples/macos-system/example.dylib": [
+      "Info_Contains_MachO_Binary"
+    ],
     "examples/macos-system/example.pkg": [
       "PKG_Xar_Archive"
     ],
     "examples/macos-system/example.plist": [
       "plist_hidden_label",
       "plist_keepalive_persistence",
-      "plist_launchagent_runatload_shell",
       "plist_short_startinterval"
     ],
     "examples/macos-system/example.webloc": [
@@ -186,7 +194,8 @@
     ],
     "examples/office/example.docm": [
       "Office_Macro_Project_Present",
-      "PPAM_PPTM_AddIn"
+      "PPAM_PPTM_AddIn",
+      "VBA_AutoExec_Trigger"
     ],
     "examples/office/example.iqy": [
       "IQY_Web_Query_File"
@@ -203,7 +212,7 @@
       "Office_Remote_Template_Injection",
       "Standalone_COM_Objects",
       "Standalone_LOLBin_Indicators",
-      "VBA_AutoExec_Trigger",
+      "VBA_ActiveX_Control",
       "VBA_Certutil_Decode",
       "VBA_Download_Capability",
       "VBA_Environment_Enumeration",
@@ -255,6 +264,7 @@
       "HTML_Data_URI_Payload",
       "HTML_Entity_Obfuscated_Script",
       "Info_HTML_Entity_Obfuscation",
+      "SVG_Data_URI_HTML",
       "Standalone_HTA_VBScript_Indicators",
       "URL_Encoded_Command"
     ],
@@ -267,7 +277,6 @@
       "Info_Web_Beacon_Keywords",
       "SVG_Animate_Href_Manipulation",
       "SVG_Base64_Embedded_Content",
-      "SVG_Data_URI_HTML",
       "SVG_Document_Cookie",
       "SVG_Embedded_Script",
       "SVG_Event_Handler_Mouse",
@@ -320,7 +329,6 @@
       "ClickOnce_Suspicious_Codebase_TLD"
     ],
     "examples/windows-scripts/cmd-obfuscation.bat": [
-      "BAT_Download_Execute",
       "BAT_Obfuscated_Variables",
       "CMD_Caret_Obfuscation",
       "CMD_Environment_Substring_Abuse",
@@ -328,9 +336,11 @@
       "Suspicious_ClickFix_RunDialog"
     ],
     "examples/windows-scripts/encoded-powershell.bat": [
+      "PowerShell_Encoded_Command",
       "Standalone_LNK_Argument_Patterns"
     ],
     "examples/windows-scripts/example.cmd": [
+      "BAT_Download_Execute",
       "BAT_Registry_Persistence"
     ],
     "examples/windows-scripts/example.inf": [
@@ -377,6 +387,7 @@
       "PS_Replace_Chain_Obfuscation"
     ],
     "examples/windows-scripts/ps-stealth-launcher.ps1": [
+      "AMSI_ETW_Bypass",
       "Info_WMI_Event_Subscription",
       "PowerShell_AddType_Inline_CSharp",
       "PowerShell_Certutil_Combo",
@@ -384,19 +395,19 @@
       "PowerShell_Execution_Policy_Bypass",
       "PowerShell_Hidden_Window",
       "PowerShell_Invoke_Command_Remote",
+      "PowerShell_Reflective_Load",
       "PowerShell_Stealth_Flags_Combo",
       "PowerShell_WMI_Event_Persistence"
     ]
   },
   "summary": {
-    "anchorFixtures": 70,
-    "rulesFiredInCorpus": 247,
-    "rulesUnanchored": 348,
-    "totalRulesDefined": 595
+    "anchorFixtures": 72,
+    "rulesFiredInCorpus": 255,
+    "rulesUnanchored": 339,
+    "totalRulesDefined": 594
   },
   "unanchoredRules": [
     "AD_Database_Dump",
-    "AMSI_ETW_Bypass",
     "Archive_Double_Extension",
     "BAT_Recursive_Copy_Drop",
     "BITSAdmin_Download",
@@ -425,7 +436,6 @@
     "DMG_Contains_App_Launcher",
     "DMG_Contains_Hidden_App",
     "DMG_Encrypted",
-    "DMG_UDIF_Disk_Image",
     "Discovery_Cluster_Unix",
     "Discovery_Cluster_Windows",
     "Discovery_SPN_Kerberoast_Precursor",
@@ -452,7 +462,6 @@
     "Encoded_Base64_PDF",
     "Encoded_Base64_ZIP",
     "Encoded_Script_File_JSE_VBE",
-    "Excel_AutoOpen_Defined_Name",
     "Excel_High_Risk_Formula_Function",
     "Exfil_Discord_Webhook",
     "Exfil_File_Drop_Hosts",
@@ -602,7 +611,6 @@
     "Office_External_OLE_Link",
     "Office_Follina_MSDT",
     "Office_OLE_Embedded_Object",
-    "Office_VBA_Stomping",
     "Office_XLM_4_Macro",
     "OneNote_Embedded_PE",
     "OneNote_Embedded_Script",
@@ -657,7 +665,6 @@
     "PE_Suspicious_Strings_CnC",
     "PE_Themida_Packed",
     "PE_VMProtect_Packed",
-    "PHP_Stream_Wrapper_Include",
     "PS_Comment_Injection_Obfuscation",
     "PS_GetCommand_Wildcard_Obfuscation",
     "PS_Quote_Interruption_Obfuscation",
@@ -666,7 +673,6 @@
     "PowerShell_SecureString_Inline_Key",
     "PowerShell_TCPClient_RevShell",
     "Punycode_IDN_Homograph",
-    "Python_Subprocess_Shell_Sink",
     "REG_File_Association_Hijack",
     "REG_IFEO_Debugger",
     "REG_Persistence_Winlogon",
@@ -707,7 +713,6 @@
     "UNC_Path_NTLM_Theft",
     "URL_Shortcut_To_Script_Handler",
     "URL_Shortcut_UNC_Icon",
-    "VBA_ActiveX_Control",
     "VBA_DDE_Field_Injection",
     "VBS_Obfuscation_ChrW",
     "VBS_Registry_Persistence",
@@ -732,14 +737,12 @@
     "osascript_base64_obfuscation",
     "osascript_browser_js_injection",
     "osascript_cron_persistence",
-    "plist_base64_encoded_args",
     "plist_binary_format",
     "plist_certificate_manipulation",
     "plist_dyld_environment",
     "plist_login_item_hidden",
     "plist_netcat_reverse_shell",
     "plist_network_config_change",
-    "plist_osascript_execution",
     "plist_python_perl_execution",
     "plist_tcc_bypass_indicator",
     "plist_url_scheme_handler"

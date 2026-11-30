@@ -21,285 +21,263 @@ rule Office_Macro_Project_Present
 rule VBA_AutoExec_Trigger
 {
     meta:
-        description = "VBA macro with auto-execution entry point — runs on document open/close"
-        severity    = "high"
+        description = "VBA macro defines an auto-run handler (AutoOpen, Document_Open, Workbook_Open, ...) that runs when the document opens or closes"
+        severity    = "medium"
         category    = "execution"
         mitre       = "T1204.002"
 
     strings:
-        $a = "AutoOpen" nocase
-        $b = "AutoExec" nocase
-        $c = "Auto_Open" nocase
-        $d = "Document_Open" nocase
-        $e = "Workbook_Open" nocase
-        $f = "Auto_Close" nocase
-        $g = "Document_Close" nocase
-        $h = "Workbook_BeforeClose" nocase
-        $i = "Document_BeforeSave" nocase
+        $vb = "Attribute VB_Name"
+        $h = /(Sub|Function)[ \t]+(Auto_?(Open|Exec|New|Close|Exit)|Document_(Open|New|Close|BeforeClose|BeforeSave)|DocumentOpen|DocumentBeforeClose|Workbook_(Open|Activate|BeforeClose|Deactivate))[ \t]*\(/ nocase
 
     condition:
         (uint32(0) == 0xE011CFD0 or uint16(0) == 0x4B50 or uint32(0) == 0x74725C7B)
-        and any of them
+        and $vb and $h
 }
 
 rule VBA_Shell_Execution
 {
     meta:
-        description = "VBA macro spawns a shell or external process alongside VBA context markers"
-        severity    = "critical"
+        description = "VBA macro starts a process (Shell, WScript.Shell Run/Exec, ShellExecute, WinExec, CreateProcess, cmd /c)"
+        severity    = "high"
         category    = "execution"
         mitre       = "T1059.005"
 
     strings:
-        $exec1 = "WScript.Shell" nocase
-        $exec2 = "cmd.exe" nocase
-        $exec3 = "cmd /c" nocase
-        $exec4 = "WinExec" nocase
-        $exec5 = "ShellExecute" nocase
-        $exec6 = "CreateObject" nocase
-        $vba1 = "Sub " nocase
-        $vba2 = "Function " nocase
-        $vba3 = "Attribute VB_"
+        $vb = "Attribute VB_Name"
+        $x_shell = /(VBA\.|[^\w.])Shell[ \t]*[("]/ nocase
+        $x_wsh   = "WScript.Shell" nocase
+        $x_run   = /\.(Run|Exec)[ \t(]/ nocase
+        $x_se    = "ShellExecute" nocase
+        $x_we    = "WinExec" nocase
+        $x_cp    = "CreateProcess" nocase
+        $cmd     = /cmd(\.exe)?["']?[ \t]+\/[ck]\b/ nocase
 
     condition:
         (uint32(0) == 0xE011CFD0 or uint16(0) == 0x4B50 or uint32(0) == 0x74725C7B)
-        and ($vba1 or $vba2 or $vba3)
-        and any of ($exec1, $exec2, $exec3, $exec4, $exec5, $exec6)
+        and $vb and ($x_shell or ($x_wsh and $x_run) or $x_se or $x_we or $x_cp or $cmd)
 }
 
 rule VBA_Download_Capability
 {
     meta:
-        description = "VBA macro uses HTTP objects or download functions to fetch remote content"
+        description = "VBA macro downloads a file to disk (URLDownloadToFile, or an HTTP request whose response is saved)"
         severity    = "critical"
         category    = "command-and-control"
         mitre       = "T1105"
 
     strings:
-        $dl1 = "MSXML2.XMLHTTP" nocase
-        $dl2 = "WinHttp.WinHttpRequest" nocase
-        $dl3 = "Microsoft.XMLHTTP" nocase
-        $dl4 = "MSXML2.ServerXMLHTTP" nocase
-        $dl5 = "URLDownloadToFile" nocase
-        $dl6 = "DownloadFile" nocase
-        $dl7 = "Net.WebClient" nocase
-        $dl8 = "InternetExplorer.Application" nocase
-        $vba1 = "Sub " nocase
-        $vba2 = "Function " nocase
+        $vb = "Attribute VB_Name"
+        $udf   = "URLDownloadToFile" nocase
+        $dlf   = /\.DownloadFile[ \t]*\(/ nocase
+        $http1 = "XMLHTTP" nocase
+        $http2 = "WinHttpRequest" nocase
+        $http3 = "Net.WebClient" nocase
+        $http4 = "InternetExplorer.Application" nocase
+        $save1 = "SaveToFile" nocase
+        $save2 = "responseBody" nocase
+        $save3 = /Open[ \t]+\S+[ \t]+For[ \t]+Binary[ \t]+(Access[ \t]+)?(Lock[ \t]+\w+[ \t]+)?(Write|As)/ nocase
 
     condition:
         (uint32(0) == 0xE011CFD0 or uint16(0) == 0x4B50 or uint32(0) == 0x74725C7B)
-        and ($vba1 or $vba2)
-        and 2 of ($dl1, $dl2, $dl3, $dl4, $dl5, $dl6, $dl7, $dl8)
+        and $vb and ($udf or $dlf or (any of ($http*) and any of ($save*)))
 }
 
 rule VBA_Obfuscation_Techniques
 {
     meta:
-        description = "VBA macro uses 3+ obfuscation techniques (string building, encoding, reversal)"
+        description = "VBA macro hides strings — long Chr chains, or several of StrReverse, CallByName, base64 decoding"
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1027"
 
     strings:
-        $a = "Chr(" nocase
-        $b = "ChrW(" nocase
-        $c = "Asc(" nocase
-        $d = "StrReverse" nocase
-        $e = "Replace(" nocase
-        $f = "Join(" nocase
-        $g = "Mid(" nocase
-        $h = "CallByName" nocase
-        $i = "FromBase64String" nocase
+        $vb = "Attribute VB_Name"
+        $chr = /\bChrW?\$?[ \t]*\([ \t]*[0-9&]/ nocase
+        $rev = "StrReverse" nocase
+        $cbn = "CallByName" nocase
+        $b64 = /FromBase64String|bin\.base64|Base64Decode/ nocase
 
     condition:
         (uint32(0) == 0xE011CFD0 or uint16(0) == 0x4B50 or uint32(0) == 0x74725C7B)
-        and 3 of them
+        and $vb and (#chr >= 40 or 2 of ($rev, $cbn, $b64))
 }
 
 rule VBA_PowerShell_Invocation
 {
     meta:
-        description = "VBA macro invokes PowerShell — common malware dropper technique"
+        description = "VBA macro starts PowerShell"
         severity    = "critical"
         category    = "execution"
         mitre       = "T1059.001"
 
     strings:
+        $vb = "Attribute VB_Name"
         $ps = "powershell" nocase
-        $a = "Sub " nocase
-        $b = "Shell" nocase
-        $c = "CreateObject" nocase
+        $x_shell = /(VBA\.|[^\w.])Shell[ \t]*[("]/ nocase
+        $x_wsh   = "WScript.Shell" nocase
+        $x_run   = /\.(Run|Exec)[ \t(]/ nocase
+        $x_se    = "ShellExecute" nocase
+        $x_we    = "WinExec" nocase
+        $x_cp    = "CreateProcess" nocase
 
     condition:
         (uint32(0) == 0xE011CFD0 or uint16(0) == 0x4B50 or uint32(0) == 0x74725C7B)
-        and $ps and ($a or $b or $c)
+        and $vb and $ps and ($x_shell or ($x_wsh and $x_run) or $x_se or $x_we or $x_cp)
 }
 
 rule VBA_Environment_Enumeration
 {
     meta:
-        description = "VBA macro enumerates environment variables or WMI (sandbox evasion / recon)"
-        severity    = "medium"
+        description = "VBA macro reads host or user details (Environ, WMI system classes) — sandbox checks or recon"
+        severity    = "low"
         category    = "discovery"
         mitre       = "T1082"
 
     strings:
+        $vb = "Attribute VB_Name"
         $a = "Environ(" nocase
         $b = "Application.UserName" nocase
         $c = "ComputerName" nocase
-        $d = "GetObject(\"winmgmts" nocase
+        $d = /GetObject[ \t]*\([ \t]*"winmgmts/ nocase
         $e = "Win32_Process" nocase
         $f = "Win32_ComputerSystem" nocase
 
     condition:
         (uint32(0) == 0xE011CFD0 or uint16(0) == 0x4B50 or uint32(0) == 0x74725C7B)
-        and 2 of them
+        and $vb and 2 of ($a, $b, $c, $d, $e, $f)
 }
 
 rule VBA_File_System_Write
 {
     meta:
-        description = "VBA macro writes files to disk — potential payload drop"
+        description = "VBA macro writes a binary stream or an executable / script file to disk — likely payload drop"
         severity    = "high"
         category    = "execution"
-        mitre       = "T1059.005"
+        mitre       = "T1105"
 
     strings:
-        $fs1 = "Scripting.FileSystemObject" nocase
-        $fs2 = "CreateTextFile" nocase
-        $fs3 = "SaveToFile" nocase
-        $fs4 = "ADODB.Stream" nocase
-        $vba1 = "Sub " nocase
-        $vba2 = "Function " nocase
+        $vb = "Attribute VB_Name"
+        $ado   = "ADODB.Stream" nocase
+        $save  = "SaveToFile" nocase
+        $ctf   = /CreateTextFile|OpenTextFile|Open[ \t]+\S+[ \t]+For[ \t]+(Binary|Output)/ nocase
+        $ext   = /\.(exe|dll|scr|com|pif|vbs|vbe|js|jse|wsf|hta|ps1|bat|cmd|lnk)["']/ nocase
 
     condition:
         (uint32(0) == 0xE011CFD0 or uint16(0) == 0x4B50 or uint32(0) == 0x74725C7B)
-        and ($vba1 or $vba2)
-        and any of ($fs1, $fs2, $fs3, $fs4)
+        and $vb and (($ado and $save) or ($ctf and $ext))
 }
 
 rule VBA_Registry_Manipulation
 {
     meta:
-        description = "VBA macro reads or writes Windows registry keys — persistence or config theft"
+        description = "VBA macro writes or deletes registry keys"
         severity    = "high"
-        category    = "persistence"
-        mitre       = "T1547.001"
+        category    = "defense-evasion"
+        mitre       = "T1112"
 
     strings:
-        $a = "RegRead" nocase
-        $b = "RegWrite" nocase
-        $c = "RegDelete" nocase
-        $d = "HKEY_CURRENT_USER" nocase
-        $e = "HKEY_LOCAL_MACHINE" nocase
-        $f = "HKCU" nocase
-        $g = "HKLM" nocase
-        $vba1 = "Sub " nocase
-        $vba2 = "Function " nocase
+        $vb = "Attribute VB_Name"
+        $a = /\.Reg(Write|Delete)\b/ nocase
+        $b = /reg(\.exe)?["']?[ \t]+(add|delete|import)[ \t]/ nocase
+        $c = /\.(SetStringValue|SetDWORDValue|SetExpandedStringValue|DeleteKey|CreateKey)\b/ nocase
 
     condition:
         (uint32(0) == 0xE011CFD0 or uint16(0) == 0x4B50 or uint32(0) == 0x74725C7B)
-        and ($vba1 or $vba2)
-        and 2 of ($a, $b, $c, $d, $e, $f, $g)
+        and $vb and any of ($a, $b, $c)
 }
 
 rule VBA_Scheduled_Task_Persistence
 {
     meta:
-        description = "VBA macro creates scheduled tasks or startup entries for persistence"
+        description = "VBA macro creates a scheduled task, Run key, or Startup-folder entry for persistence"
         severity    = "critical"
         category    = "persistence"
         mitre       = "T1053.005"
 
     strings:
+        $vb = "Attribute VB_Name"
         $a = "schtasks" nocase
         $b = "Schedule.Service" nocase
-        $c = "CurrentVersion\\Run" nocase
-        $d = "Startup" nocase
+        $c = /CurrentVersion\\Run/ nocase
+        $d = /Programs\\Startup|SpecialFolders[ \t]*\([ \t]*"(All Users )?Startup"/ nocase
         $e = "Win32_ScheduledJob" nocase
-        $vba1 = "Sub " nocase
-        $vba2 = "CreateObject" nocase
 
     condition:
         (uint32(0) == 0xE011CFD0 or uint16(0) == 0x4B50 or uint32(0) == 0x74725C7B)
-        and ($vba1 or $vba2)
-        and any of ($a, $b, $c, $d, $e)
+        and $vb and any of ($a, $b, $c, $d, $e)
 }
 
 rule VBA_ActiveX_Control
 {
     meta:
-        description = "VBA macro uses ActiveX controls — can auto-trigger macro execution"
+        description = "VBA macro handles an ActiveX control event that fires without user action (InkPicture Painting, Frame/MultiPage Layout, WebBrowser navigation)"
         severity    = "high"
         category    = "execution"
-        mitre       = "T1559.001"
+        mitre       = "T1204.002"
 
     strings:
-        $a = "InkPicture" nocase
-        $b = "InkEdit" nocase
-        $c = "Forms.CommandButton" nocase
-        $d = "MSComctlLib" nocase
-        $e = "Painting" nocase
+        $vb = "Attribute VB_Name"
+        $a = /Sub[ \t]+\w+_(Painting|Layout|DocumentComplete|NavigateComplete2|BeforeNavigate2|OnConnecting|Resize)[ \t]*\(/ nocase
+        $b = /Sub[ \t]+Ink(Edit|Picture)\w*_\w+/ nocase
 
     condition:
         (uint32(0) == 0xE011CFD0 or uint16(0) == 0x4B50 or uint32(0) == 0x74725C7B)
-        and any of them
+        and $vb and any of ($a, $b)
 }
 
 rule VBA_MSHTA_Invocation
 {
     meta:
-        description = "VBA macro invokes mshta.exe — runs HTA or inline script"
+        description = "VBA macro references mshta — runs an HTA or inline script"
         severity    = "critical"
         category    = "defense-evasion"
         mitre       = "T1218.005"
 
     strings:
-        $a = "mshta" nocase
-        $b = "Sub " nocase
-        $c = "Shell" nocase
+        $vb = "Attribute VB_Name"
+        $a = /mshta(\.exe)?\b/ nocase
 
     condition:
         (uint32(0) == 0xE011CFD0 or uint16(0) == 0x4B50 or uint32(0) == 0x74725C7B)
-        and $a and ($b or $c)
+        and $vb and $a
 }
 
 rule VBA_Certutil_Decode
 {
     meta:
-        description = "VBA macro uses certutil to decode base64 payloads"
+        description = "VBA macro uses certutil to decode or download a payload"
         severity    = "critical"
         category    = "defense-evasion"
         mitre       = "T1140"
 
     strings:
+        $vb = "Attribute VB_Name"
         $a = "certutil" nocase
-        $b = "-decode" nocase
-        $c = "Sub " nocase
+        $b = /[-\/](decode|decodehex|urlcache)\b/ nocase
 
     condition:
         (uint32(0) == 0xE011CFD0 or uint16(0) == 0x4B50 or uint32(0) == 0x74725C7B)
-        and $a and $b and $c
+        and $vb and $a and $b
 }
 
 rule VBA_Sleep_Delay
 {
     meta:
-        description = "VBA macro uses sleep or delay — sandbox evasion technique"
-        severity    = "medium"
+        description = "VBA macro waits or delays — can be sandbox evasion"
+        severity    = "low"
         category    = "defense-evasion"
         mitre       = "T1497.003"
 
     strings:
-        $a = "Sleep" nocase
+        $vb = "Attribute VB_Name"
+        $a = /Declare[^\r\n]{0,40}\bSleep\b[^\r\n]{0,40}kernel32/ nocase
         $b = "Application.Wait" nocase
-        $c = "kernel32" nocase
-        $d = "Application.OnTime" nocase
+        $c = "Application.OnTime" nocase
 
     condition:
         (uint32(0) == 0xE011CFD0 or uint16(0) == 0x4B50 or uint32(0) == 0x74725C7B)
-        and 2 of them
+        and $vb and any of ($a, $b, $c)
 }
 
 rule Office_DDE_AutoLink_OOXML
@@ -535,25 +513,6 @@ rule Office_Encrypted_Content
         uint32(0) == 0xE011CFD0 and any of them
 }
 
-rule Office_VBA_Stomping
-{
-    meta:
-        description = "Office document has VBA p-code without matching source — VBA stomping technique"
-        severity    = "critical"
-        category    = "defense-evasion"
-        mitre       = "T1564.007"
-
-    strings:
-        $a = "_VBA_PROJECT" wide
-        $b = "Attribute VB_"
-        $c = "VBA_PROJECT_CUR" wide
-        $d = "PROJECT" wide
-
-    condition:
-        uint32(0) == 0xE011CFD0
-        and $a and not $b and ($c or $d)
-}
-
 rule AddIn_XLL_File
 {
     meta:
@@ -593,40 +552,36 @@ rule PPAM_PPTM_AddIn
 rule VBA_GetObject_WMI
 {
     meta:
-        description = "VBA uses GetObject to access WMI or remote resources"
-        severity    = "high"
+        description = "VBA macro uses WMI through GetObject winmgmts"
+        severity    = "medium"
         category    = "execution"
         mitre       = "T1047"
 
     strings:
-        $get   = "GetObject" nocase
-        $a     = "winmgmts" nocase
-        $b     = "Win32_Process" nocase
-        $c     = "Win32_ComputerSystem" nocase
-        $vba   = "Sub " nocase
+        $vb = "Attribute VB_Name"
+        $a = /GetObject[ \t]*\([ \t]*"winmgmts/ nocase
 
     condition:
         (uint32(0) == 0xE011CFD0 or uint16(0) == 0x4B50 or uint32(0) == 0x74725C7B)
-        and $vba and $get and any of ($a, $b, $c)
+        and $vb and $a
 }
 
 rule VBA_Shell_Application_Abuse
 {
     meta:
-        description = "VBA creates Shell.Application object — can execute programs and browse namespace"
+        description = "VBA macro runs a program through Shell.Application ShellExecute"
         severity    = "high"
         category    = "execution"
         mitre       = "T1059.005"
 
     strings:
-        $a     = "Shell.Application" nocase
-        $b     = "ShellExecute" nocase
-        $c     = "CreateObject" nocase
-        $vba   = "Sub " nocase
+        $vb = "Attribute VB_Name"
+        $a = "Shell.Application" nocase
+        $b = /\.ShellExecute\b/ nocase
 
     condition:
         (uint32(0) == 0xE011CFD0 or uint16(0) == 0x4B50 or uint32(0) == 0x74725C7B)
-        and $vba and $a and ($b or $c)
+        and $vb and $a and $b
 }
 
 rule VBA_DDE_Field_Injection
@@ -654,39 +609,38 @@ rule VBA_DDE_Field_Injection
 rule VBA_NewObject_PowerShell
 {
     meta:
-        description = "VBA passes New-Object to PowerShell — .NET object instantiation from macro"
+        description = "VBA macro passes New-Object to PowerShell — .NET object creation from a macro"
         severity    = "critical"
         category    = "execution"
         mitre       = "T1059.001"
 
     strings:
-        $ps    = "powershell" nocase
-        $no    = "New-Object" nocase
-        $vba1  = "Sub " nocase
-        $vba2  = "Shell" nocase
+        $vb = "Attribute VB_Name"
+        $ps = "powershell" nocase
+        $no = "New-Object" nocase
 
     condition:
         (uint32(0) == 0xE011CFD0 or uint16(0) == 0x4B50 or uint32(0) == 0x74725C7B)
-        and $ps and $no and ($vba1 or $vba2)
+        and $vb and $ps and $no
 }
 
 rule VBA_WbemDisp_WMI
 {
     meta:
-        description = "VBA references wbemdisp.dll — WMI scripting library for process creation"
-        severity    = "high"
+        description = "VBA macro uses the WMI scripting library (SWbemLocator / WbemScripting)"
+        severity    = "medium"
         category    = "execution"
         mitre       = "T1047"
 
     strings:
-        $a     = "wbemdisp.dll" nocase
-        $b     = "SWbemLocator" nocase
-        $c     = "WbemScripting" nocase
-        $vba   = "Sub " nocase
+        $vb = "Attribute VB_Name"
+        $a = "wbemdisp.dll" nocase
+        $b = "SWbemLocator" nocase
+        $c = "WbemScripting" nocase
 
     condition:
         (uint32(0) == 0xE011CFD0 or uint16(0) == 0x4B50 or uint32(0) == 0x74725C7B)
-        and $vba and any of ($a, $b, $c)
+        and $vb and any of ($a, $b, $c)
 }
 
 rule Excel_High_Risk_Formula_Function
@@ -708,21 +662,4 @@ rule Excel_High_Risk_Formula_Function
 
     condition:
         uint32(0) == 0x04034B50 and $xlsx_zip and any of ($webservice, $importdata, $call, $register, $exec, $rtd)
-}
-
-rule Excel_AutoOpen_Defined_Name
-{
-    meta:
-        description = "XLSX / XLSM defines Auto_Open or Workbook_Open — legacy macro-auto-execution vector still honoured by Excel"
-        severity    = "high"
-        category    = "persistence"
-        mitre       = "T1137.001"
-
-    strings:
-        $a = "Auto_Open"      nocase
-        $b = "Workbook_Open"  nocase
-        $xlsx_zip = "xl/workbook.xml" nocase
-
-    condition:
-        uint32(0) == 0x04034B50 and $xlsx_zip and ($a or $b)
 }

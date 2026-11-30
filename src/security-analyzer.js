@@ -200,33 +200,14 @@ class SecurityAnalyzer {
     if (parsed.metadata) f.metadata = this._metadata(parsed.metadata);
     if (parsed.macros?.present) {
       f.hasMacros = true;
-      f.modules = parsed.macros.modules || [];
       f.macroSize = parsed.macros.size || 0;
       f.macroHash = parsed.macros.sha256;
-      if (parsed.macros.rawBin) f.rawBin = parsed.macros.rawBin;
-      for (const m of f.modules) {
-        if (m.source) {
-          const p = autoExecPatterns(m.source);
-          if (p.length) f.autoExec.push({ module: m.name, patterns: p });
-        }
-      }
-      // Pattern detection against VBA source is handled by YARA (auto-scan on file load)
-      // VBA stomping (T1564.007) — applies to vbaProject.bin extracted from
-      // .docx/.docm/.dotm. The outer YARA rule covers .doc only; this
-      // covers the OOXML path. Heuristic: P-code present, source absent.
       if (parsed.macros.rawBin) {
-        const st = detectVbaStomping(parsed.macros.rawBin);
-        if (st.stomped) {
-          pushIOC(f, {
-            type: IOC.PATTERN,
-            value: 'VBA stomping detected — compiled P-code present without source modules (T1564.007)',
-            severity: 'critical',
-            note: 'Office may execute the cached P-code while static analysis sees only stripped source',
-            bucket: 'externalRefs',
-          });
-          escalateRisk(f, 'critical');
-        }
+        f.rawBin = parsed.macros.rawBin;
+        analyzeVba(f, parsed.macros.rawBin);
       }
+      // Pattern detection against the VBA source is YARA's job; app-load
+      // appends the source to the YARA input (vbaYaraBuffer).
     }
     for (const ref of this._externalRefs(parsed)) {
       pushIOC(f, Object.assign({ bucket: 'externalRefs' }, ref));

@@ -1,18 +1,19 @@
 'use strict';
 // ════════════════════════════════════════════════════════════════════════════
-// vba-utils.js — Shared VBA binary decoding and pattern matching
-// Used by: DocxParser, XlsxRenderer, PptxRenderer, SecurityAnalyzer
+// vba-utils.js — Office-renderer glue around VbaProject (src/vba-project.js):
+// module list, auto-exec hooks, stomping IOC, and the YARA input.
+// Used by: SecurityAnalyzer, DocBinaryRenderer, PptBinaryRenderer,
+// XlsxRenderer, PptxRenderer, and the docx handler in app-load.js.
 // ════════════════════════════════════════════════════════════════════════════
 
 /**
- * Decode raw VBA binary (Uint8Array) into an array of module objects.
- * Each item is { name: string, source: string }.
- * Source may be empty when the binary cannot be decoded as printable text.
+ * Best-effort module list when the VBA project can't be read as MS-OVBA:
+ * printable runs that look like VBA source.
  *
- * @param {Uint8Array} data  Raw bytes of the vbaProject.bin stream.
+ * @param {Uint8Array} data
  * @returns {{ name: string, source: string }[]}
  */
-function parseVBAText(data) {
+function _parseVBATextFallback(data) {
   const txt = new TextDecoder('latin1').decode(data);
   const mods = [];
   const nameRe = /Attribute VB_Name = "([^"]+)"/g;
@@ -30,80 +31,63 @@ function parseVBAText(data) {
 }
 
 /**
- * Detect VBA stomping (T1564.007) by inspecting the raw vbaProject.bin bytes.
+ * Read the VBA project in `input` and record it on Office findings `f`:
+ * `f.modules` (name + decompressed source), `f.autoExec` (escalates to
+ * high), and the stomping detection (IOC.PATTERN, escalates to critical).
+ * One code path for .doc / .xls / .ppt and the OOXML vbaProject.bin.
+ * Stomping (T1564.007): see `VbaProject._stompedModules`. A literal scan of
+ * the raw bytes can't do this — on disk the source is compressed, so
+ * `Attribute VB_` never appears literally even in a normal document.
  *
- * VBA stomping (a.k.a. P-code injection / "PCode hijack") replaces the source
- * stream of a compiled VBA module with decoy text — usually nothing, a single
- * blank module, or an innocuous comment — while leaving the compiled P-code
- * intact in the `_VBA_PROJECT` performance cache. Office runs the P-code when
- * the host VBA version matches; static scanners that read source see only the
- * decoy and miss the payload entirely. See:
- *   - Walmart Labs / Carrera Pena, "Anti-Forensics: VBA Stomping"
- *   - oletools `olevba --vba-stomp-detection`
- *   - pcodedmp by Vesselin Bontchev
- *
- * Heuristic (matches the office-macros.yar Office_VBA_Stomping rule, but here
- * applied to the *inner* vbaProject.bin extracted from .docx/.xlsm/.pptx —
- * the YARA rule alone covers only the outer .doc/.xls OLE container):
- *
- *   • The performance-cache marker `_VBA_PROJECT` is present (UTF-16 LE),
- *     proving the file carries compiled P-code.
- *   • No source-module marker `Attribute VB_` appears anywhere. Every
- *     legitimate VBA module begins with at least
- *       `Attribute VB_Name = "<ModuleName>"`
- *     so its absence — when P-code IS present — is a strong stomping
- *     signature. Empty/zero-module projects are extremely rare in the wild.
- *
- * The check is a literal byte scan on the raw bin, no inner-CFB parse: this
- * keeps the helper cheap and resilient to malformed mini-streams that already
- * trip parsers like olevba. False-positive risk: a bug-free legitimate
- * project with the source streams *legitimately* zeroed (template-author
- * tooling stripping comments) — observed exclusively in Microsoft's own
- * sample tooling and not in real-world Office output.
- *
- * @param {Uint8Array} data  Raw bytes of the vbaProject.bin stream.
- * @returns {{stomped: boolean, hasPcode: boolean, hasSource: boolean,
- *            sourceMarkers: number}}
+ * @param {object} f  Findings object (mutated).
+ * @param {Uint8Array|OleCfbParser} input  vbaProject.bin bytes, a whole OLE
+ *        document, or an already-parsed OleCfbParser.
+ * @returns {object|null}  The VbaProject, or null if none was readable.
  */
-function detectVbaStomping(data) {
-  const out = { stomped: false, hasPcode: false, hasSource: false, sourceMarkers: 0 };
-  if (!data || !data.length) return out;
-  // Scan up to 4 MB — vbaProject.bin is typically <200 KB; an outsized blob
-  // (>4 MB) is itself suspicious and we still scan the prefix.
-  const SCAN_CAP = 4 * 1024 * 1024;
-  const len = Math.min(data.length, SCAN_CAP);
-
-  // 1. _VBA_PROJECT in UTF-16 LE: bytes "_\0V\0B\0A\0_\0P\0R\0O\0J\0E\0C\0T\0".
-  //    We look for the ASCII run interleaved with NULs, byte-by-byte.
-  const PCODE_TAG = '_VBA_PROJECT';
-  outer: for (let i = 0; i + PCODE_TAG.length * 2 <= len; i++) {
-    for (let j = 0; j < PCODE_TAG.length; j++) {
-      if (data[i + j * 2] !== PCODE_TAG.charCodeAt(j) || data[i + j * 2 + 1] !== 0) continue outer;
-    }
-    out.hasPcode = true;
-    break;
+function analyzeVba(f, input) {
+  const project = (input && (input.length || input.streams) && typeof VbaProject !== 'undefined')
+    ? VbaProject.analyze(input) : null;
+  if (project) f.modules = project.modules.map(m => ({ name: m.name, source: m.source }));
+  else if (input instanceof Uint8Array) f.modules = _parseVBATextFallback(input);
+  for (const m of f.modules || []) {
+    if (!m.source) continue;
+    const pats = autoExecPatterns(m.source);
+    if (pats.length) { f.autoExec.push({ module: m.name, patterns: pats }); escalateRisk(f, 'high'); }
   }
-
-  // 2. `Attribute VB_` in ASCII (decompressed source). Each module has at
-  //    least one Attribute line so the count is a coarse module-source proxy.
-  //    Stop at first hit for the boolean; a second pass counts up to a cap.
-  const ATTR = 'Attribute VB_';
-  const A0 = ATTR.charCodeAt(0); // 'A'
-  let count = 0;
-  scan: for (let i = 0; i + ATTR.length <= len; i++) {
-    if (data[i] !== A0) continue;
-    for (let j = 1; j < ATTR.length; j++) {
-      if (data[i + j] !== ATTR.charCodeAt(j)) continue scan;
-    }
-    count++;
-    if (count >= 64) break;
-    i += ATTR.length - 1;
+  if (project && project.stomped) {
+    pushIOC(f, {
+      type: IOC.PATTERN,
+      value: 'VBA stomping detected — compiled p-code of ' + project.stompedModules.join(', ') +
+        ' holds code its source no longer has (T1564.007)',
+      severity: 'critical',
+      note: 'Office may run the compiled p-code while the visible source is a decoy',
+      bucket: 'externalRefs',
+    });
+    escalateRisk(f, 'critical');
   }
-  out.sourceMarkers = count;
-  out.hasSource = count > 0;
+  return project;
+}
 
-  out.stomped = out.hasPcode && !out.hasSource;
-  return out;
+/**
+ * YARA input for an Office file with macros: the file's own bytes followed
+ * by the decompressed VBA source. On disk the source is MS-OVBA-compressed
+ * (and, in OOXML, deflated inside the zip), so without this the VBA rules
+ * only ever see fragments. The raw bytes stay first so header checks and
+ * offsets are unchanged. Returns null when there is no source to add.
+ *
+ * @param {ArrayBuffer|Uint8Array} raw  The file's bytes.
+ * @param {{source: string}[]} modules
+ * @returns {ArrayBuffer|null}
+ */
+function vbaYaraBuffer(raw, modules) {
+  const text = (modules || []).map(m => m.source || '').filter(Boolean).join('\r\n');
+  if (!text || !raw) return null;
+  const head = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+  const tail = new TextEncoder().encode('\r\n' + text);
+  const out = new Uint8Array(head.length + tail.length);
+  out.set(head, 0);
+  out.set(tail, head.length);
+  return out.buffer;
 }
 
 /**

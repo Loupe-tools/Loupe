@@ -92,7 +92,7 @@ class DocxParser {
     try {
       const data = await f.async('uint8array');
       // rawBin preserved so _downloadMacros can offer binary download when text decoding fails.
-      return { present: true, size: data.length, sha256: await this._sha256(data), modules: parseVBAText(data), rawBin: data };
+      return { present: true, size: data.length, sha256: await this._sha256(data), rawBin: data };
     } catch (e) { return { present: true, size: 0, sha256: null, modules: [], error: e.message }; }
   }
 
