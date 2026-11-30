@@ -78,7 +78,7 @@ rule ELF_Mirai_Config {
         $arch6 = ".m68k" ascii
     condition:
         uint32(0) == 0x464C457F and
-        ($table_init or ($cnc1 or $cnc2)) and 2 of ($arch*)
+        (($table_lock and $table_unlock) or (($cnc1 or $cnc2) and 3 of ($arch*)))
 }
 
 rule ELF_Cryptominer_XMRig {
