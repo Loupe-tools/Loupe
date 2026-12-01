@@ -57,6 +57,7 @@ import { test, expect } from '@playwright/test';
 import {
   REPO_ROOT,
   loadFixture,
+  dumpFindings,
   dumpResult,
   isRiskAtLeast,
   ruleNames,
@@ -121,10 +122,15 @@ test.describe('snapshot matrix', () => {
   test(`walks ${RECORDS.length} fixture records`, async () => {
     test.setTimeout(10 * 60 * 1000); // 10 min wall budget for the full walk
 
+    // The tier each fixture shows when opened, for the contents-scan
+    // check after the walk.
+    const opened = new Map<string, string>();
+
     for (const rec of RECORDS) {
       await test.step(rec.path, async () => {
         const findings = await loadFixture(ctx.page, rec.path);
         const result = await dumpResult(ctx.page);
+        if (!rec.timeline && findings.risk) opened.set(rec.path, findings.risk);
 
         // ── 1. Routing assertion: Timeline vs renderer.
         if (rec.timeline) {
@@ -194,5 +200,58 @@ test.describe('snapshot matrix', () => {
         }
       });
     }
+
+    // ── The contents scan agrees with the opened verdict ──────────────
+    // Every fixture again, this time dropped together as one pile of
+    // files. The scan (src/app/app-inner-scan.js) analyses each without a
+    // view; its tier must be the tier the walk above saw when the file
+    // was opened. A difference means the two paths have drifted: fix the
+    // scan (or have the renderer expose what its view scans as
+    // `findings._viewText`), do not list an exception.
+    await test.step('contents scan: same tier as when opened', async () => {
+      const files = RECORDS.map(rec => ({
+        // Flattened to one level; the extension stays at the end.
+        name: rec.path.replace(/\//g, '__'),
+        b64: fs.readFileSync(path.join(REPO_ROOT, rec.path)).toString('base64'),
+      }));
+      await ctx.page.evaluate((files) => {
+        const dt = new DataTransfer();
+        for (const f of files) {
+          const bin = atob(f.b64);
+          const u8 = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+          dt.items.add(new File([u8], f.name, { lastModified: 1 }));
+        }
+        for (const t of ['dragenter', 'dragover', 'drop']) {
+          window.dispatchEvent(new DragEvent(t, { bubbles: true, cancelable: true, dataTransfer: dt }));
+        }
+      }, files);
+      // The last fixture of the walk is still on screen when the drop
+      // lands, so wait for the list itself, then for its scan.
+      await ctx.page.waitForFunction(() => {
+        const a = (window as any).app;
+        return !!(a._fileMeta && /^Dropped files/.test(a._fileMeta.name)
+          && a.findings && a.findings.inner && a.findings.inner.state === 'done');
+      }, null, { timeout: 180000 });
+      const inner = (await dumpFindings(ctx.page)).inner!;
+
+      expect(inner, 'the dropped pile was scanned').not.toBeNull();
+      expect(inner.state).toBe('done');
+      expect(inner.limit, 'the corpus fits within the scan limits').toBe('');
+      const scanned = new Map<string, { status: string; why: string; tier: string }>(
+        inner.items.map((it: { path: string; status: string; why: string; tier: string }) =>
+          [it.path.replace(/__/g, '/'), it]));
+      for (const rec of RECORDS) {
+        const it = scanned.get(rec.path);
+        expect.soft(it, `${rec.path}: missing from the contents scan`).toBeTruthy();
+        if (!it) continue;
+        if (rec.timeline) {
+          expect.soft(it.why, `${rec.path}: a Timeline file is not analysed`).toBe('timeline');
+          continue;
+        }
+        expect.soft(it.status, `${rec.path}: not analysed (${it.why})`).toBe('done');
+        expect.soft(it.tier, `${rec.path}: contents scan and opened view disagree`).toBe(opened.get(rec.path));
+      }
+    });
   });
 });

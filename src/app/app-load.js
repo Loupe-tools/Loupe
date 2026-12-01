@@ -350,9 +350,9 @@ extendApp({
       // are not threat signal at the root level) and burns ~1 worker
       // round-trip per drop. Skip the heavy passes — the renderer-side
       // `FolderRenderer.analyzeForSecurity` has already pushed filename
-      // heuristics into `externalRefs`, and per-leaf analysis runs
-      // organically when the analyst clicks into a tree entry
-      // (`open-inner-file` → `_loadFile` recursion).
+      // heuristics into `externalRefs`. Each leaf is analysed by the
+      // contents scan (`_innerScanKick` below), and in full when the
+      // analyst opens it (`open-inner-file` → `_loadFile` recursion).
       const isFolderRoot = !!(file && file._loupeFolderEntries);
 
       // ── Auto-YARA, started early ───────────────────────────────────
@@ -474,7 +474,7 @@ extendApp({
       // the same pattern.
       // Folder roots (`FolderFile`) skip the entire encoded pass — the
       // analysisText is the ArchiveTree's filename listing and produces
-      // no real signal; per-leaf scans run on drill-down. Initialise the
+      // no real signal; the leaves are scanned one by one. Initialise the
       // field to an empty array so `Verdict.compute` and
       // sidebar render see a clean slate (other code paths assume the
       // field is always present after `_loadFile`).
@@ -825,12 +825,16 @@ extendApp({
 
       // Apply the auto-YARA results (the scan itself was started right
       // after rendering; see `_autoYaraPrefetch` above). Folder roots
-      // skip YARA: per-leaf scans happen on drill-down.
+      // skip YARA: the contents scan runs it on each leaf.
       if (!isFolderRoot) this._autoYaraScan();
 
       // Breadcrumb was already rendered up front; re-render now so the
       // current layer shows its final page count / size suffix.
       this._renderBreadcrumbs();
+
+      // A file that holds other files: analyse them in the background
+      // (src/app/app-inner-scan.js).
+      this._innerScanKick();
 
     } catch (e) {
       console.error(e);
@@ -1144,10 +1148,10 @@ extendApp({
     // `buffer` is a zero-byte `ArrayBuffer` (every other dispatch
     // assumes a real on-disk byte stream — folder is the one
     // exception). The renderer is fully static; analysis runs on the
-    // file metadata, not on the buffer. Per-leaf analysis happens
-    // organically when the analyst clicks an entry: the bubbled
-    // `open-inner-file` CustomEvent re-enters `_loadFile` with the
-    // real `File` object stashed on `entry._file`. Aggregate budget
+    // file metadata, not on the buffer. The contents scan analyses
+    // each leaf in the background; clicking an entry opens it in full:
+    // the bubbled `open-inner-file` CustomEvent re-enters `_loadFile`
+    // with the real `File` object stashed on `entry._file`. Aggregate budget
     // (`_archiveBudget`) is reset on Back so siblings don't share a
     // single 256 MiB pool — see `_restoreNavFrame` below.
     folder(file, buffer) {
@@ -1180,6 +1184,7 @@ extendApp({
       // object data after the file's bytes.
       const aug = ContainerYara.buffer(buffer, (parsed.yaraParts || []).concat((this.findings.modules || []).map(m => m.source), olePieces));
       if (aug) this.currentResult.yaraBuffer = aug;
+      if (this._headless) return { docEl: null, analyzer };
       const docEl = new ContentRenderer(parsed).render();
       const oleSec = OleObjects.renderSection(parsed.oleObjects, docEl);
       if (oleSec) docEl.insertBefore(oleSec, docEl.firstChild);
@@ -1200,6 +1205,7 @@ extendApp({
       const text = CsvRenderer.decodeBuffer(buffer);
       const r = new CsvRenderer();
       this.findings = r.analyzeForSecurity(text);
+      if (this._headless) return { docEl: null };
       return { docEl: r.render(text, file.name) };
     },
 
@@ -1215,10 +1221,16 @@ extendApp({
       const text = await file.text();
       const r = new JsonRenderer();
       this.findings = r.analyzeForSecurity(text);
+      if (this._headless) return { docEl: null };
       return { docEl: r.render(text, file.name) };
     },
 
     async jar(file, buffer) {
+      if (this._headless) {
+        this.findings = await new JarRenderer().analyzeForSecurity(buffer, file.name);
+        if (this.findings.augmentedBuffer) this.currentResult.yaraBuffer = this.findings.augmentedBuffer;
+        return { docEl: null };
+      }
       // body.jar-active clamps the sidebar to 33vw (vs the default 50vw)
       // — JAR viewers have dense tables, file tree, and a tab strip that
       // need horizontal room. Set BEFORE `_renderSidebar` runs so the
@@ -1238,6 +1250,7 @@ extendApp({
       this.findings = await r.analyzeForSecurity(buffer, file.name);
       // YARA also sees decompressed object streams and extracted scripts.
       if (this.findings.augmentedBuffer) this.currentResult.yaraBuffer = this.findings.augmentedBuffer;
+      if (this._headless) return { docEl: null };
       const docEl = await r.render(buffer, file.name, this.findings);
       this._wireInnerFileListener(docEl, file.name);
       return { docEl };
@@ -1248,36 +1261,43 @@ extendApp({
       const r = new HtmlRenderer();
       this.findings = r.analyzeForSecurity(buffer, file.name);
       if (this.findings.augmentedBuffer) this.currentResult.yaraBuffer = this.findings.augmentedBuffer;
+      if (this._headless) return { docEl: null };
       return { docEl: r.render(buffer, file.name) };
     },
     url(file, buffer) {
       const r = new UrlShortcutRenderer();
       this.findings = r.analyzeForSecurity(buffer, file.name);
+      if (this._headless) return { docEl: null };
       return { docEl: r.render(buffer, file.name) };
     },
     ics(file, buffer) {
       const r = new IcsRenderer();
       this.findings = r.analyzeForSecurity(buffer, file.name);
+      if (this._headless) return { docEl: null };
       return { docEl: r.render(buffer, file.name) };
     },
     scf(file, buffer) {
       const r = new ScfRenderer();
       this.findings = r.analyzeForSecurity(buffer, file.name);
+      if (this._headless) return { docEl: null };
       return { docEl: r.render(buffer, file.name) };
     },
     libraryms(file, buffer) {
       const r = new LibraryMsRenderer();
       this.findings = r.analyzeForSecurity(buffer, file.name);
+      if (this._headless) return { docEl: null };
       return { docEl: r.render(buffer, file.name) };
     },
     mof(file, buffer) {
       const r = new MofRenderer();
       this.findings = r.analyzeForSecurity(buffer, file.name);
+      if (this._headless) return { docEl: null };
       return { docEl: r.render(buffer, file.name) };
     },
     xslt(file, buffer) {
       const r = new XsltRenderer();
       this.findings = r.analyzeForSecurity(buffer, file.name);
+      if (this._headless) return { docEl: null };
       return { docEl: r.render(buffer, file.name) };
     },
     async wasm(file, buffer) {
@@ -1292,6 +1312,7 @@ extendApp({
       // anchored by `wasm-threats.yar`. Pin the YARA buffer back to the
       // original raw bytes so the rules see the actual module bytes.
       this.currentResult.yaraBuffer = buffer;
+      if (this._headless) return { docEl: null };
       return { docEl: r.render(buffer, file.name) };
     },
     pcap(file, buffer) {
@@ -1304,6 +1325,7 @@ extendApp({
       // capture. Pin yaraBuffer to the unmodified bytes so those rules
       // can match.
       this.currentResult.yaraBuffer = buffer;
+      if (this._headless) return { docEl: null };
       return { docEl: r.render(buffer, file.name) };
     },
     // ── SVG — augmentedBuffer goes to YARA (plist/scpt via factory) ────
@@ -1311,6 +1333,7 @@ extendApp({
       const r = new SvgRenderer();
       this.findings = await r.analyzeForSecurity(buffer, file.name);
       if (this.findings.augmentedBuffer) this.currentResult.yaraBuffer = this.findings.augmentedBuffer;
+      if (this._headless) return { docEl: null };
       return { docEl: r.render(buffer, file.name) };
     },
     // ── Native binaries ─────────────────────────────────────────────────
@@ -1346,6 +1369,7 @@ extendApp({
       // UTF-8-encode `_rawText` into the YARA buffer and lose the
       // magic gate). Same rationale as `wasm()` / `pcap()` below.
       this.currentResult.yaraBuffer = buffer;
+      if (this._headless) return { docEl: null };
       const docEl = r.render(buffer, file.name);
       // Overlay card may emit `open-inner-file` when the user clicks the
       // "Analyse overlay" button — wire the listener so the synthetic File
@@ -1362,6 +1386,7 @@ extendApp({
       // the extracted-strings `_rawText` cannot satisfy. See the
       // `pe()` route comment for the full rationale.
       this.currentResult.yaraBuffer = buffer;
+      if (this._headless) return { docEl: null };
       const docEl = r.render(buffer, file.name);
       // Overlay card drill-down — see pe() above.
       this._wireInnerFileListener(docEl, file.name);
@@ -1377,6 +1402,7 @@ extendApp({
       // extracted-strings `_rawText` cannot satisfy. See the `pe()`
       // route comment for the full rationale.
       this.currentResult.yaraBuffer = buffer;
+      if (this._headless) return { docEl: null };
       const docEl = r.render(buffer, file.name);
       // Overlay / Fat-container-tail drill-down — see pe() above.
       this._wireInnerFileListener(docEl, file.name);
@@ -1388,6 +1414,7 @@ extendApp({
     plaintext(file, buffer) {
       const r = new PlainTextRenderer();
       this.findings = r.analyzeForSecurity(buffer, file.name);
+      if (this._headless) return { docEl: null };
       return { docEl: r.render(buffer, file.name, file.type) };
     },
   }),
@@ -1829,6 +1856,8 @@ extendApp({
     } catch (_) { /* best-effort */ }
 
     this._renderBreadcrumbs();
+    // Pick the contents scan up again if this view's was interrupted.
+    this._innerScanKick();
   },
 
   // Open a read-only popover anchored under the merged-Timeline

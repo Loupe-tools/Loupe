@@ -28,6 +28,7 @@ Headline samples are listed below; each subdirectory contains more.
 - [`pdf/password-protected.pdf`](pdf/password-protected.pdf) — needs the password `invoice2024` to open, as phishing PDFs do
 - [`email/phishing-example.eml`](email/phishing-example.eml) — phishing email with SPF/DKIM/DMARC failures and a tracking pixel
 - [`email/phishing-rtf-only.msg`](email/phishing-rtf-only.msg) — Outlook message with ANSI properties whose HTML body exists only as compressed RTF, plus a credential-form attachment (inert)
+- [`email/invoice-zip-attachment.eml`](email/invoice-zip-attachment.eml) — an ordinary-looking invoice email whose ZIP attachment holds a macro document (inert): the verdict comes from two levels down
 
 ## Windows scripts, shortcuts & installers
 

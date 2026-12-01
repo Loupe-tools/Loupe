@@ -39,6 +39,31 @@ async function drop(page: Page, rel: string): Promise<void> {
   await page.waitForTimeout(600);
 }
 
+// Several files in one drop: opens the list, with a verdict per file.
+async function dropMany(page: Page, rels: string[]): Promise<void> {
+  const files = rels.map(rel => ({
+    name: path.basename(rel),
+    b64: fs.readFileSync(path.join(REPO_ROOT, rel)).toString('base64'),
+  }));
+  await page.evaluate((files) => {
+    const dt = new DataTransfer();
+    for (const f of files) {
+      const bin = atob(f.b64);
+      const u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      dt.items.add(new File([u8], f.name, { lastModified: 1 }));
+    }
+    for (const t of ['dragenter', 'dragover', 'drop']) {
+      window.dispatchEvent(new DragEvent(t, { bubbles: true, cancelable: true, dataTransfer: dt }));
+    }
+  }, files);
+  await page.waitForFunction(() => {
+    const a = (window as any).app;
+    return !!(a.findings && a.findings.inner && a.findings.inner.state === 'done');
+  });
+  await page.waitForTimeout(600);
+}
+
 async function theme(page: Page, id: string) {
   await page.evaluate((id) => (window as any).app._setTheme(id), id);
   await page.waitForTimeout(200);
@@ -127,6 +152,25 @@ test.describe('screenshots', () => {
     await page.waitForTimeout(800);
     await fold(page, 'fileInfo');
     await shot(page, 'email.png');
+  });
+
+  test('triage', async ({ page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await gotoBundle(page);
+    await theme(page, 'dark');
+    await dropMany(page, [
+      'examples/email/invoice-zip-attachment.eml',
+      'examples/email/phishing-example.eml',
+      'examples/office/example.xlsx',
+      'examples/office/example.pptx',
+      'examples/pdf/javascript-example.pdf',
+      'examples/pe/example.exe',
+      'examples/windows-scripts/ps-obfuscation.ps1',
+      'examples/windows-scripts/example.lnk',
+      'examples/images/example.png',
+    ]);
+    await fold(page, 'fileInfo');
+    await shot(page, 'triage.png');
   });
 
   test('timeline', async ({ page }) => {

@@ -220,6 +220,13 @@ Why ranges, not exact pins? See the comment block at the top of
 or *escalates* risk shouldn't break the matrix; only regressions
 that drop rows / demote risk / drop family rules will.
 
+After the walk, the same test drops every fixture together as one pile
+of files and compares the tier the contents scan gives each
+(`src/app/app-inner-scan.js`, analysis without a view) with the tier the
+fixture showed when it was opened. A difference fails: the two paths
+must agree. `tests/e2e-ui/inner-scan.spec.ts` covers the scan's UI
+(rows, tally, nesting, limits, drill-down).
+
 To regenerate after a deliberate baseline shift:
 
 ```bash

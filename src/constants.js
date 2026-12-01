@@ -76,6 +76,27 @@ const PARSER_LIMITS = Object.freeze({
   // walk time, the aggregate cap fires once per archive opened.
   MAX_FOLDER_ENTRIES:              4_096,
 
+  // ── Contents scan (src/app/app-inner-scan.js) ────────────
+  // After a container is shown (dropped files, an archive, an email),
+  // each file inside it is analysed without a view so its verdict can
+  // be shown on its row and counted in the container's verdict. The
+  // scan stops at whichever cap is reached first; files it did not get
+  // to are marked as not analysed.
+  //   INNER_MAX_FILES      files analysed per top-level container,
+  //                        nested containers included.
+  //   INNER_MAX_FILE_BYTES largest single file analysed this way.
+  //   INNER_MAX_BYTES      bytes analysed in total.
+  //   INNER_MAX_DEPTH      container-in-container levels followed.
+  //   INNER_TIME_MS        wall-clock budget for one scan.
+  //   INNER_TEXT_BYTES     decoded text given to the indicator and
+  //                        decoder passes per file.
+  INNER_MAX_FILES:                 300,
+  INNER_MAX_FILE_BYTES:            32 * 1024 * 1024,
+  INNER_MAX_BYTES:                 192 * 1024 * 1024,
+  INNER_MAX_DEPTH:                 3,
+  INNER_TIME_MS:                   90_000,
+  INNER_TEXT_BYTES:                2 * 1024 * 1024,
+
 
   TIMEOUT_MS:           60_000,              // Buffer-read cap (`file.arrayBuffer()`)
                                              // — also the default for any
@@ -979,6 +1000,9 @@ const PUSH_IOC_EXTRAS_ALLOWED = Object.freeze([
   // EVTX event-id + count (Timeline detection filtering + summaries)
   'eventId',
   'count',
+  // A file inside this one, from the contents scan (app-inner-scan.js)
+  '_inner',
+  '_innerPath',
 ]);
 function pushIOC(findings, opts) {
   if (!findings || !opts || !opts.type) return;

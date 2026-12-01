@@ -308,6 +308,27 @@ extendApp({
         sections.push({ text: d, priority: 3, maxLen: charCap(10000) });
       }
 
+      // ═══════ 3b. Files inside (the contents scan) ═════════════════════════
+      // One row per file the container holds, worst first, with its
+      // verdict and what put it there.
+      if (f.inner && Array.isArray(f.inner.items) && f.inner.items.length) {
+        const items = f.inner.items.slice().sort((a, b) => InnerScan.sortRank(b) - InnerScan.sortRank(a));
+        const c = InnerScan.counts(items);
+        const innerCap = rowCap(60);
+        const analysed = items.length - c.skipped;
+        let t = `\n## Files Inside\n${analysed} analysed`
+          + (c.skipped ? `, ${c.skipped} not analysed` : '')
+          + (f.inner.state !== 'done' ? ' (scan still running)' : '') + '\n\n'
+          + '| File | Verdict | Why |\n|------|---------|-----|\n';
+        for (const it of items.slice(0, innerCap)) {
+          const verdictText = it.status === 'done' ? (it.tier || 'low').toUpperCase() : 'not analysed';
+          const whyText = it.status === 'done' ? it.reason : (InnerScan.WHY[it.why] || '');
+          t += `| ${tp(it.path)} | ${verdictText} | ${tp(whyText)} |\n`;
+        }
+        if (items.length > innerCap) t += `\n… and ${items.length - innerCap} more files\n`;
+        sections.push({ text: t, priority: 3, maxLen: charCap(6000) });
+      }
+
       // ═══════ 4. IOCs (ALL types except detections) ═══════════════════════
       // Defensive nicelist tagging — `_loadFile` does this once, but
       // `Copy Analysis` can in theory be invoked against a findings

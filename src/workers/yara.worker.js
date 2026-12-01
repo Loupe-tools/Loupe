@@ -95,6 +95,10 @@
 // `.worker.js` source file appears AFTER it in the build concatenation.
 function throwIfAborted() { /* no-op in worker */ }
 
+// The last rule source parsed in this worker, and its result.
+let _parsedSource = null;
+let _parsed = null;
+
 self.onmessage = function (ev) {
   const msg = ev && ev.data ? ev.data : {};
   const mode = (msg && typeof msg.mode === 'string') ? msg.mode : 'single';
@@ -121,7 +125,13 @@ self.onmessage = function (ev) {
     }
 
     const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-    const parsed = YaraEngine.parseRules(source);
+    // A worker kept for a run of scans (the contents scan) is sent the
+    // same rule source every time; parse it once.
+    if (source !== _parsedSource) {
+      _parsed = YaraEngine.parseRules(source);
+      _parsedSource = source;
+    }
+    const parsed = _parsed;
     const rules  = (parsed && parsed.rules)  || [];
     const errs   = (parsed && parsed.errors) || [];
     const t1 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();

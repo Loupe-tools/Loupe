@@ -17,9 +17,11 @@
 //     `open-inner-file` `CustomEvent` already wired by
 //     `App._wireInnerFileListener` (`app-load.js`).
 //   • Risk model: folder roots themselves are inert (zero bytes, no
-//     parser). Per-file YARA / encoded-content / IOC sweeps run when the
-//     analyst opens a child via the tree — exactly the same code paths as
-//     drilling into a ZIP entry. We DO emit a small set of folder-level
+//     parser). Every leaf is listed on `findings._innerFiles`, so the
+//     contents scan (`src/app/app-inner-scan.js`) analyses it in the
+//     background and puts its verdict on its row and in the folder's
+//     verdict; opening a child runs the full pipeline, as for a ZIP
+//     entry. We DO emit a small set of folder-level
 //     filename heuristics (executable count, archive depth, encoded-name
 //     hints) as `IOC.PATTERN` rows mirrored into `externalRefs` so the
 //     summary panel and `escalateRisk` ladder see them.
@@ -77,14 +79,8 @@ class FolderRenderer {
       `${fileCount.toLocaleString()} file${fileCount === 1 ? '' : 's'}` +
       `${dirCount ? `, ${dirCount.toLocaleString()} folder${dirCount === 1 ? '' : 's'}` : ''}` +
       ` — ${sizeLabel} total`;
-    const note = document.createElement('div');
-    note.className = 'folder-note';
-    note.textContent =
-      'Synthetic folder root — no auto-analysis runs at this level. ' +
-      'Click a file to load and analyse it; ⏎ on a focused row works too.';
     header.appendChild(title);
     header.appendChild(summary);
-    header.appendChild(note);
     wrap.appendChild(header);
 
     // ── Tree ──────────────────────────────────────────────────────────────
@@ -112,6 +108,7 @@ class FolderRenderer {
       },
       showDate: true,
       emptyText: 'Folder is empty.',
+      verdicts: true,
       // Synthetic roots open fully expanded — the analyst just dropped
       // these in and wants the whole structure visible immediately.
       // Hard-capped at PARSER_LIMITS.MAX_FOLDER_ENTRIES (4 096) so a
@@ -150,7 +147,9 @@ class FolderRenderer {
    *
    * The folder root never emits `IOC.URL` / `IOC.IP` / etc. — those only
    * arise from byte content, which is the responsibility of each child's
-   * own renderer when the analyst drills in.
+   * own renderer when the analyst drills in. What the children's bytes
+   * say about risk reaches the root through `_innerFiles` and the
+   * contents scan.
    */
   static analyzeForSecurity(file, opts) {
     const findings = {
@@ -173,6 +172,9 @@ class FolderRenderer {
       'File count': fileCount,
       'Directory count': dirCount,
     };
+    // Every file is read from disk only when the contents scan gets to it.
+    findings._innerFiles = entries.filter(e => e && !e.dir && e.file).map(e =>
+      InnerFiles.entry(e.path, e.size || (e.file && e.file.size) || 0, () => e.file.arrayBuffer()));
 
     // Distinguish "browser refused to enumerate a directory" from
     // "walker hit MAX_FOLDER_ENTRIES cap". The former is a Chromium

@@ -92,6 +92,16 @@ window.WorkerManager = (function () {
     yaraDecoded: { active: null, token: 0, currentJob: null, last: null },
     timeline:   { active: null, token: 0, currentJob: null, last: null },
     encoded:    { active: null, token: 0, currentJob: null, last: null },
+    // The contents scan (`src/app/app-inner-scan.js`) analyses the files
+    // inside a shown container one at a time, in the background. Its
+    // YARA and decoder jobs have their own channels so they neither
+    // cancel nor are cancelled by the shown file's own scans.
+    // Both are `keepAlive` channels: the scan runs hundreds of small
+    // jobs back to back, and a worker that finished one is kept (`idle`)
+    // for the next instead of compiling its bundle again. `cancelInner()`
+    // releases it.
+    yaraInner:    { active: null, token: 0, currentJob: null, last: null, idle: null },
+    encodedInner: { active: null, token: 0, currentJob: null, last: null, idle: null },
     iocExtract: { active: null, token: 0, currentJob: null, last: null },
     hash:       { active: null, token: 0, currentJob: null, last: null },
   };
@@ -165,6 +175,11 @@ window.WorkerManager = (function () {
    * @param {number}  [spec.timeoutMs]    deadline; defaults to
    *                                      `PARSER_LIMITS.WORKER_TIMEOUT_MS`
    *                                      (5 min). Pass 0 / negative to opt out.
+   * @param {boolean} [spec.keepAlive]    keep the worker after a job that
+   *                                      ended normally and hand it to the
+   *                                      next job on the channel. A job
+   *                                      that is cancelled or times out
+   *                                      still terminates its worker.
    * @param {(batch:any)=>void} [spec.onBatch]  optional sink for streaming
    *                                      worker events (e.g. `{event:'rows',
    *                                      batch:[...]}` from the timeline
@@ -212,9 +227,10 @@ window.WorkerManager = (function () {
     }
     const myToken = ++ch.token;
 
-    let w;
+    let w = null;
+    if (spec.keepAlive && ch.idle) { w = ch.idle; ch.idle = null; }
     try {
-      w = _spawnFromBundle(spec.bundleSrc, spec.channel);
+      if (!w) w = _spawnFromBundle(spec.bundleSrc, spec.channel);
     } catch (_) {
       // Spawn failure post-probe (e.g. resource exhaustion, late CSP veto).
       // Demote to "workers-unavailable" so the caller falls back permanently
@@ -244,16 +260,23 @@ window.WorkerManager = (function () {
       // follows the next `_runWorkerJob` call.
       let jobRecord = null;
 
-      const cleanup = () => {
+      const cleanup = (keep) => {
         if (timer !== null) { clearTimeout(timer); timer = null; }
-        try { w.terminate(); } catch (_) {}
+        if (keep && spec.keepAlive && !ch.idle) {
+          w.onmessage = null;
+          w.onerror = null;
+          ch.idle = w;
+        } else {
+          try { w.terminate(); } catch (_) {}
+        }
         if (ch.active === w) ch.active = null;
         if (jobRecord && ch.currentJob === jobRecord) ch.currentJob = null;
       };
       const finish = (fn, val) => {
         if (settled) return;
         settled = true;
-        cleanup();
+        // Only a worker that reported `done` is known to be idle.
+        cleanup(fn === resolve);
         const now = (typeof performance !== 'undefined') ? performance.now() : Date.now();
         ch.last = { ms: Math.round(now - startedAt), ok: fn === resolve };
         fn(val);
@@ -382,6 +405,10 @@ window.WorkerManager = (function () {
       try { ch.active.terminate(); } catch (_) {}
       ch.active = null;
     }
+    if (ch.idle) {
+      try { ch.idle.terminate(); } catch (_) {}
+      ch.idle = null;
+    }
   }
 
   // ── Public per-channel wrappers ──────────────────────────────────────────
@@ -412,13 +439,17 @@ window.WorkerManager = (function () {
    *                                gates. Omit on legacy callers — the
    *                                engine treats absence safely (no
    *                                `is_*` matches; `applies_to` rules
-   *                                skip). */
+   *                                skip). `{ inner: true }` runs the
+   *                                scan on the contents scan's own
+   *                                channel. */
   function runYara(buffer, source, opts) {
     const formatTag = (opts && typeof opts.formatTag === 'string') ? opts.formatTag : null;
     const payload = { buffer, source };
     if (formatTag) payload.formatTag = formatTag;
+    const inner = !!(opts && opts.inner);
     return _runWorkerJob({
-      channel:   'yara',
+      channel:   inner ? 'yaraInner' : 'yara',
+      keepAlive: inner,
       bundleSrc: typeof __YARA_WORKER_BUNDLE_SRC !== 'undefined' ? __YARA_WORKER_BUNDLE_SRC : '',
       payload,
       transfers: [buffer],
@@ -686,9 +717,11 @@ window.WorkerManager = (function () {
   }
   function cancelIocExtract() { _cancelChannel('iocExtract'); }
 
-  function runEncoded(buffer, textContent, options) {
+  // `inner: true` runs the job on the contents scan's own channel.
+  function runEncoded(buffer, textContent, options, inner) {
     return _runWorkerJob({
-      channel:   'encoded',
+      channel:   inner ? 'encodedInner' : 'encoded',
+      keepAlive: !!inner,
       bundleSrc: typeof __ENCODED_WORKER_BUNDLE_SRC !== 'undefined' ? __ENCODED_WORKER_BUNDLE_SRC : '',
       payload: {
         textContent: typeof textContent === 'string' ? textContent : '',
@@ -703,6 +736,8 @@ window.WorkerManager = (function () {
     });
   }
   function cancelEncoded() { _cancelChannel('encoded'); }
+  /** Stop the contents scan's worker jobs. */
+  function cancelInner() { _cancelChannel('yaraInner'); _cancelChannel('encodedInner'); }
 
   /** File digests in the hash worker (see src/workers/hash.worker.js).
    *  `buffer` is transferred. Resolves `{ md5?, sha1?, sha256?, ranges }`.
@@ -748,6 +783,7 @@ window.WorkerManager = (function () {
     cancelTimeline,
     runEncoded,
     cancelEncoded,
+    cancelInner,
     runIocExtract,
     cancelIocExtract,
     runHash,

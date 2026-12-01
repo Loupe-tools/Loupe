@@ -984,6 +984,9 @@ class BrowserExtRenderer {
       parsed.containerKind = parsed.containerKind || (parsed.hasChromeManifest ? 'xpi-legacy' : 'xpi');
     }
     f.browserExtInfo = parsed;
+    // The manifest is the text the view shows and YARA scans. Kept for
+    // analysis without a view (the contents scan).
+    f._viewText = manifestText || '';
 
     // ── Metadata ───────────────────────────────────────────────────────
     const md = f.metadata;

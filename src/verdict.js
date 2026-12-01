@@ -15,8 +15,12 @@
 //   externalRefs (IOC.YARA)  a rule hit lifts the tier to its severity.
 //   encodedContent           a decoded payload lifts the tier to its
 //                            severity.
+//   inner.items              a file inside this one (an attachment, an
+//                            archive member, a dropped file) lifts the
+//                            tier to its own verdict. Filled in by the
+//                            contents scan (`src/app/app-inner-scan.js`).
 //
-//   tier = the highest of the three.
+//   tier = the highest of the four.
 //
 // `App._updateVerdict()` stores the result on `findings.verdict` whenever
 // evidence changes; every surface that names the tier (sidebar banner,
@@ -29,7 +33,7 @@
 // -------
 // `drivers` lists the evidence at or above the tier, most severe first:
 //
-//   { source: 'finding' | 'reason' | 'yara' | 'decoded',
+//   { source: 'finding' | 'reason' | 'yara' | 'decoded' | 'inner',
 //     severity, label, detail? }
 //
 // A renderer that raises the tier must leave a row that says why: an
@@ -45,8 +49,8 @@ const Verdict = (() => {
   const RANK = Object.freeze({ low: 1, medium: 2, high: 3, critical: 4 });
   const MAX_DRIVERS = 8;
   // Within one severity: what the renderer found, then rule hits, then
-  // decoded payloads.
-  const SOURCE_ORDER = Object.freeze({ reason: 0, finding: 0, yara: 1, decoded: 2 });
+  // decoded payloads, then files inside.
+  const SOURCE_ORDER = Object.freeze({ reason: 0, finding: 0, yara: 1, decoded: 2, inner: 3 });
 
   const rank = (sev) => RANK[sev] || 0;
   const tierName = (sev) => (RANK[sev] ? sev : 'low');
@@ -82,6 +86,25 @@ const Verdict = (() => {
     return out;
   }
 
+  // One row per file inside that has a verdict above low. The label is
+  // the path and what was found: `invoice.zip › a.docm: Macro runs…`.
+  function innerLabel(item) {
+    const path = String((item && item.path) || '');
+    const why = String((item && item.reason) || '');
+    if (!why) return path;
+    return path + (item.reasonIsInner ? ' › ' : ': ') + why;
+  }
+
+  function _innerRows(findings) {
+    const out = [];
+    const items = findings.inner && Array.isArray(findings.inner.items) ? findings.inner.items : [];
+    for (const it of items) {
+      if (!it || rank(it.tier) < RANK.medium) continue;
+      out.push({ source: 'inner', severity: it.tier, label: innerLabel(it), detail: it.format || '' });
+    }
+    return out;
+  }
+
   // Rows the renderer left: detections in `externalRefs`, indicators it
   // rated medium or above, and reason rows.
   // A native binary's build-hygiene reasons never count toward its tier
@@ -91,7 +114,8 @@ const Verdict = (() => {
     const out = [];
     const yaraType = (typeof IOC !== 'undefined') ? IOC.YARA : 'YARA Match';
     for (const r of (findings.externalRefs || [])) {
-      if (!r || r.type === yaraType || !rank(r.severity)) continue;
+      // `_inner` rows mirror `inner.items` for the sidebar and exports.
+      if (!r || r.type === yaraType || r._inner || !rank(r.severity)) continue;
       const label = String(r.url || r.value || r.note || '').trim();
       if (!label) continue;
       out.push({ source: 'finding', severity: r.severity, label, detail: r.note || '' });
@@ -167,10 +191,12 @@ const Verdict = (() => {
     const rendererTier = tierName(f.risk);
     const yara = _yaraRows(f);
     const decoded = _decodedRows(f);
+    const inner = _innerRows(f);
 
     let tier = rendererTier;
     for (const r of yara) tier = higher(tier, r.severity);
     for (const r of decoded) tier = higher(tier, r.severity);
+    for (const r of inner) tier = higher(tier, r.severity);
 
     // Did the renderer leave a row at its own tier? Independent of what
     // YARA or a decode added on top.
@@ -184,7 +210,7 @@ const Verdict = (() => {
 
     const need = rank(tier);
     const atTier = (r) => rank(r.severity) >= need;
-    let drivers = yara.filter(atTier).concat(decoded.filter(atTier));
+    let drivers = yara.filter(atTier).concat(decoded.filter(atTier), inner.filter(atTier));
     let explained = drivers.length > 0;
 
     if (rank(rendererTier) === need) {
@@ -212,16 +238,18 @@ const Verdict = (() => {
   }
 
   const _PREFIX = Object.freeze({ critical: 'CRITICAL', high: 'HIGH RISK', medium: 'MEDIUM RISK' });
-  const _SOURCE_LABEL = Object.freeze({ yara: 'YARA', decoded: 'Decoded', finding: 'Finding', reason: 'Finding' });
+  const _SOURCE_LABEL = Object.freeze({ yara: 'YARA', decoded: 'Decoded', finding: 'Finding', reason: 'Finding', inner: 'Inside' });
 
   function _clip(text, max) {
     const t = String(text || '').replace(/\s+/g, ' ').trim();
     return t.length > max ? t.slice(0, max - 1).trimEnd() + '…' : t;
   }
 
-  function _driverText(d) {
+  /** A driver as a phrase: its label, with rule hits named as such. */
+  function driverText(d) {
     return d.source === 'yara' ? 'YARA rule ' + d.label : d.label;
   }
+  const _driverText = driverText;
 
   /**
    * One line naming the tier and what put it there, plus the full driver
@@ -259,5 +287,5 @@ const Verdict = (() => {
     return findings.verdict;
   }
 
-  return Object.freeze({ compute, tierOf, update, headline, rank });
+  return Object.freeze({ compute, tierOf, update, headline, rank, driverText, innerLabel });
 })();

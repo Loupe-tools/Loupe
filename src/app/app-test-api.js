@@ -246,6 +246,15 @@ extendApp({
         new Promise(r => setTimeout(r, remaining)),
       ]);
     }
+    // The contents scan of a container (src/app/app-inner-scan.js) adds
+    // to its findings and verdict as it goes.
+    while (this._innerScan) {
+      if (Date.now() - t0 > timeoutMs) {
+        throw new Error(
+          `__loupeTest.waitForIdle: contents scan still running after ${timeoutMs}ms`);
+      }
+      await new Promise(r => setTimeout(r, 25));
+    }
   },
 
   /** JSON-serialisable snapshot of `app.findings` plus a summary of the
@@ -309,6 +318,16 @@ extendApp({
       metadata: f.metadata ? Object.assign({}, f.metadata) : {},
       yaraHits,
       yaraInProgress: !!this._yaraScanInProgress,
+      // The contents scan of a container (src/app/app-inner-scan.js).
+      inner: f.inner ? {
+        state: f.inner.state,
+        total: f.inner.total,
+        limit: f.inner.limit || '',
+        items: f.inner.items.map(it => ({
+          path: it.path, status: it.status, why: it.why || '', tier: it.tier,
+          reason: it.reason, format: it.format,
+        })),
+      } : null,
     };
   },
 

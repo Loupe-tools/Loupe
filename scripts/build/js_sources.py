@@ -501,6 +501,12 @@ APP_JS_FILES = [
     # renderer (archive-tree.js + cab/rar/seven7/zip/jar/msix/browserext/
     # npm/iso/dmg/pkg).
     'src/archive-budget.js',
+    # inner-files.js — `InnerFiles.entry()` / `readZipEntry()`: how a
+    # container renderer lists the files it holds on
+    # `findings._innerFiles` for the contents scan. Must load AFTER
+    # constants.js and BEFORE every renderer that fills the list
+    # (zip / iso / cab / rar / eml / msg / folder).
+    'src/inner-files.js',
     # archive-analysis.js — canonical EXEC / DECOY classifier sets +
     # strict Zip-Slip / Tar-Slip traversal detector + common warning
     # builder shared across every archive renderer (zip / rar / 7z /
@@ -893,6 +899,11 @@ APP_JS_FILES = [
     # simply lands both halves onto App.prototype.
     'src/app/app-sidebar-focus.js',
     'src/app/app-yara.js',
+    # app-inner-scan.js — the contents scan: analyses the files inside a
+    # shown container without a view and puts their verdicts on its rows
+    # and in its verdict. Calls into app-load.js (renderer dispatch) and
+    # app-yara.js (rule source, YARA rows) by name.
+    'src/app/app-inner-scan.js',
     'src/app/app-ui.js',
     # app-copy-analysis.js holds the 28 per-format _copyAnalysisXxx markdown
     # builders plus the _copyAnalysisFormatSpecific dispatcher they're called

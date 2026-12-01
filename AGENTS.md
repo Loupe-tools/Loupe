@@ -47,6 +47,7 @@ src/
   file-format.js       FileFormat.ext / label / typeTag (name vs detected format).
   render-route.js      Dispatch wrapper, watchdog, epoch fence, plaintext fallback.
   renderer-registry.js Probe → renderer-class map.
+  inner-files.js       InnerFiles.entry(): how a container lists the files it holds.
   workspace.js         Open-file list (data only); UI in app/app-workspace.js.
   icons.json           UI icon set; build.py inlines it, icons.js reads LOUPE_ICONS.
   lazy-vendors.js      Compiles SheetJS / pdf.js / highlight.js on first use.
@@ -106,6 +107,12 @@ CI on `main`, then signs, releases, and deploys. Actions are pinned by SHA.
   keeps the entry. Drill-down (`App.openInnerFile`) must call
   `_loadFile(file, buf, { drill: true })` or it adds a workspace entry.
   `_loadFile` never merges; merging needs `_handleFiles(files, { merge: true })`.
+- Contents scan (`app/app-inner-scan.js`): a container (dropped files,
+  archive, email) lists its members on `findings._innerFiles`; each is
+  analysed in the background without a view (`_headless` dispatch on a
+  shadow App, own worker channels) into `findings.inner.items`, which
+  `Verdict.compute` reads. One scan at a time; `_innerScanKick` starts or
+  resumes it whenever a view is shown.
 - Timeline (CSV / TSV / EVTX / PCAP / SQLite history / logs) skips the
   findings / IOC / encoded pipeline. Dropping files on the "Add to this
   Timeline" half of the drop overlay (or **Add files**) merges them into
@@ -226,6 +233,13 @@ Wire-up: renderer file; probe + class in `renderer-registry.js`; entry in
 - Raising the tier without a row at that severity → the verdict cannot
   say why, and the snapshot matrix fails. Pass a reason:
   `escalateRisk(f, 'high', 'what was found')`.
+- Analysis that only happens in `render()`, or a view that scans text
+  the analyser never exposes → the contents scan's verdict differs from
+  the opened file's and the snapshot matrix fails. Analyse in
+  `analyzeForSecurity`; expose view-only text as `findings._viewText`.
+- `window.app.updateFindings(...)` from an analyser without checking
+  `window.app.findings === findings` → a file scanned inside a container
+  writes into the container.
 - `IOC.HOSTNAME` for a registrable domain; use `IOC.DOMAIN`. HOSTNAME is
   for bare host artefacts (cert CN, EVTX machine name, LNK machine ID).
 - Routing encoded-content IOCs by hand instead of

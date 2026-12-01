@@ -1,0 +1,684 @@
+'use strict';
+// ════════════════════════════════════════════════════════════════════════════
+// app-inner-scan.js — the contents scan.
+//
+// A container (dropped files, an archive, an email with attachments) is
+// only as safe as what it holds. Once one is shown, this mixin analyses
+// each file inside it in the background, without a view, and:
+//
+//   • puts the file's verdict on its row (`ArchiveTree.setVerdict`, or any
+//     element carrying `data-inner-path`),
+//   • records it on the container's findings as `findings.inner.items`,
+//     which `Verdict.compute` reads, so the container's verdict is at
+//     least that of the worst file inside and names it,
+//   • mirrors every item above low into `externalRefs` as an `IOC.PATTERN`
+//     row flagged `_inner`, so the sidebar and the exports list it.
+//
+// What gets scanned
+// -----------------
+// `findings._innerFiles` (`src/inner-files.js`), filled in by the
+// container's `analyzeForSecurity`. A member that is itself a container is
+// followed, `PARSER_LIMITS.INNER_MAX_DEPTH` levels deep; its own verdict
+// then includes what it holds.
+//
+// How a file is analysed without a view
+// -------------------------------------
+// `_innerAnalyze` runs the same registry detection and the same dispatch
+// handler as `_loadFile`, on a shadow of the App (`Object.create(this)`
+// with its own `findings` / `currentResult`) whose `_headless` flag makes
+// the handler return after `analyzeForSecurity`. Then the same YARA rules
+// and the same decoder pass run on worker channels of their own, and
+// `Verdict.compute` reads the result. It skips the view, the indicator
+// sweep and the sidebar, so the verdict can differ from the one shown
+// when the file is opened only where that verdict depends on rendered
+// text (`tests/e2e-ui/inner-scan.spec.ts` holds the two to each other
+// over `examples/`).
+//
+// Lifetime
+// --------
+// One scan runs at a time. It belongs to a container's `findings` object
+// and keeps going while that object is shown or sits on the nav stack
+// (the analyst drilled into a member), pausing while a file is loading.
+// When the container goes away the scan stops; `_innerScanKick`, called
+// whenever a view is shown (`_loadFile`, `_restoreNavFrame`), resumes an
+// unfinished one where it left off.
+//
+// Limits: `PARSER_LIMITS.INNER_*` (SECURITY.md § Parser Limits). Archive
+// rows enumerated during the scan count against a budget of the scan's
+// own, not the shown file's.
+// ════════════════════════════════════════════════════════════════════════════
+
+const InnerScan = {
+  RANK: Object.freeze({ low: 1, medium: 2, high: 3, critical: 4 }),
+  LABEL: Object.freeze({ critical: 'CRITICAL', high: 'HIGH', medium: 'MEDIUM' }),
+
+  // Formats whose analysed text is the file's own text. For these the
+  // decoder pass and YARA read the decoded source, as they do in a view.
+  TEXT_FORMATS: Object.freeze(new Set([
+    'plaintext', 'hta', 'reg', 'inf', 'url', 'ics', 'scf', 'libraryms', 'mof',
+    'xslt', 'iqyslk', 'wsf', 'clickonce', 'eml', 'html', 'svg', 'json', 'csv',
+  ])),
+
+  // Why a file was not analysed, as shown on its row.
+  WHY: Object.freeze({
+    size: 'Too large to analyse here. Open it to analyse it.',
+    unreadable: 'Could not be read (encrypted, or a compression method Loupe does not unpack).',
+    empty: 'Empty file.',
+    timeline: 'A log or table. Open it to view it as a Timeline.',
+    limit: 'Not reached: the contents scan hit its limit. Open it to analyse it.',
+    depth: 'Nested too deep to analyse here. Open it to analyse it.',
+    error: 'Analysis failed. Open it to see why.',
+  }),
+
+  // The scan's caps. One place, so a test can lower them.
+  limits() {
+    const L = PARSER_LIMITS;
+    return {
+      files: L.INNER_MAX_FILES, fileBytes: L.INNER_MAX_FILE_BYTES, bytes: L.INNER_MAX_BYTES,
+      depth: L.INNER_MAX_DEPTH, ms: L.INNER_TIME_MS, textBytes: L.INNER_TEXT_BYTES,
+    };
+  },
+
+  state(total) {
+    return { state: 'running', total: total || 0, items: [], limit: '', spent: { files: 0, bytes: 0, ms: 0 } };
+  },
+
+  basename(path) {
+    const parts = String(path || '').split(/[\\/]/);
+    return parts[parts.length - 1] || String(path || '');
+  },
+
+  // Bytes as an ArrayBuffer of exactly the member's length. A view over
+  // part of a larger buffer (a TAR or ISO member) is copied out.
+  toArrayBuffer(data) {
+    if (!data) return null;
+    if (data instanceof ArrayBuffer) return data;
+    if (ArrayBuffer.isView(data)) {
+      if (data.byteOffset === 0 && data.byteLength === data.buffer.byteLength) return data.buffer;
+      return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+    }
+    return null;
+  },
+
+  // What the dispatch handlers read from a File, without copying the bytes.
+  fileLike(name, buffer) {
+    return {
+      name,
+      size: buffer.byteLength,
+      type: '',
+      lastModified: 0,
+      arrayBuffer: () => Promise.resolve(buffer),
+      text: () => Promise.resolve(new TextDecoder('utf-8', { fatal: false }).decode(buffer)),
+    };
+  },
+
+  // A driver in a few words, for a row. A rule hit reads better as what
+  // the rule describes than as its name.
+  reason(d) {
+    if (d.source === 'yara' && d.detail) return String(d.detail).replace(/\s+/g, ' ').trim();
+    return Verdict.driverText(d);
+  },
+
+  // Tier counts over a list of items, plus how many were not analysed.
+  counts(items) {
+    const c = { critical: 0, high: 0, medium: 0, low: 0, skipped: 0 };
+    for (const it of (items || [])) {
+      if (!it) continue;
+      if (it.status !== 'done') c.skipped++;
+      else c[InnerScan.RANK[it.tier] ? it.tier : 'low']++;
+    }
+    return c;
+  },
+
+  // Order for the Verdict column: worst first, not-analysed last.
+  sortRank(item) {
+    if (!item || item.status !== 'done') return 0;
+    return InnerScan.RANK[item.tier] || 1;
+  },
+
+  // Rebuild the `_inner` rows on `findings.externalRefs` from
+  // `findings.inner.items`. Returns a string that changes when the rows do.
+  mirror(findings) {
+    findings.externalRefs = (findings.externalRefs || []).filter(r => !(r && r._inner));
+    const items = (findings.inner && findings.inner.items) || [];
+    const rows = items.filter(it => it && InnerScan.RANK[it.tier] >= InnerScan.RANK.medium)
+      .sort((a, b) => InnerScan.RANK[b.tier] - InnerScan.RANK[a.tier]);
+    const sig = [];
+    for (const it of rows) {
+      const label = Verdict.innerLabel(it);
+      sig.push(it.tier + '|' + label);
+      pushIOC(findings, {
+        type: IOC.PATTERN,
+        value: label,
+        severity: it.tier,
+        note: 'A file inside this one',
+        highlightText: it.name,
+        bucket: 'externalRefs',
+        extras: { _inner: true, _innerPath: it.path },
+      });
+    }
+    return sig.join('\n');
+  },
+
+  // The verdict chip for one item.
+  chip(item) {
+    const el = document.createElement('span');
+    const done = item.status === 'done';
+    const tier = done ? (InnerScan.RANK[item.tier] ? item.tier : 'low') : 'none';
+    el.className = 'inner-chip inner-chip-' + tier;
+    if (!done) {
+      el.textContent = 'not analysed';
+      el.title = InnerScan.WHY[item.why] || InnerScan.WHY.error;
+      return el;
+    }
+    if (tier === 'low' && item.innerSkipped) {
+      // A container too deep to look into: nothing is known about it.
+      el.className = 'inner-chip inner-chip-none';
+      el.textContent = 'contents not analysed';
+      el.title = InnerScan.WHY[item.innerSkipped] || InnerScan.WHY.depth;
+      return el;
+    }
+    if (tier === 'low') {
+      el.textContent = 'nothing found';
+      el.title = 'No threats detected' + (item.format ? ' (' + item.format + ')' : '');
+      return el;
+    }
+    const strong = document.createElement('strong');
+    strong.textContent = InnerScan.LABEL[tier];
+    el.appendChild(strong);
+    if (item.reason) el.appendChild(document.createTextNode(' ' + item.reason));
+    el.title = (item.drivers || []).map(d => d.severity + ' · ' + d.label).join('\n');
+    return el;
+  },
+
+  // "2 critical · 1 high · 9 nothing found · 3 not analysed" as elements.
+  countsLine(c) {
+    const frag = document.createDocumentFragment();
+    const add = (n, text, cls) => {
+      if (!n) return;
+      if (frag.childNodes.length) frag.appendChild(document.createTextNode(' · '));
+      const s = document.createElement('span');
+      s.className = 'inner-count ' + cls;
+      s.textContent = n.toLocaleString() + ' ' + text;
+      frag.appendChild(s);
+    };
+    add(c.critical, 'critical', 'inner-count-critical');
+    add(c.high, 'high', 'inner-count-high');
+    add(c.medium, 'medium', 'inner-count-medium');
+    add(c.low, 'nothing found', 'inner-count-low');
+    add(c.skipped, 'not analysed', 'inner-count-none');
+    return frag;
+  },
+};
+
+if (typeof window !== 'undefined') window.InnerScan = InnerScan;
+
+extendApp({
+
+  // Start, or pick up again, the contents scan of the shown file. Called
+  // whenever a view is shown. A no-op for a file that holds nothing.
+  _innerScanKick() {
+    const f = this.findings;
+    if (!f || !Array.isArray(f._innerFiles) || !f._innerFiles.length) return;
+    if (!f.inner) f.inner = InnerScan.state(f._innerFiles.length);
+    this._innerPaintAll();
+    this._innerScanStart(f);
+  },
+
+  // Run the scan for `f` unless it is finished or already running. The
+  // shown file comes first: a scan of some other container is stopped,
+  // and picked up again when this one ends (`_innerScanNext`).
+  _innerScanStart(f) {
+    if (!f || !f.inner || f.inner.state === 'done') return;
+    const cur = this._innerScan;
+    if (cur && cur.findings === f && !cur.stopped) return;
+    if (cur) this._innerScanStop();
+    const scan = {
+      findings: f,
+      stopped: false,
+      t0: (typeof performance !== 'undefined') ? performance.now() : Date.now(),
+      budget: (typeof ArchiveBudget !== 'undefined') ? new ArchiveBudget() : null,
+      rules: null,
+      lastSig: null,
+      lastSidebar: 0,
+    };
+    this._innerScan = scan;
+    scan.promise = this._innerScanRun(scan)
+      .catch((e) => { this._reportNonFatal('inner-scan', e, { silent: true }); })
+      .then(() => {
+        if (this._innerScan !== scan) return;
+        this._innerScan = null;
+        // Release the workers kept between files.
+        if (window.WorkerManager && WorkerManager.cancelInner) WorkerManager.cancelInner();
+        this._innerScanNext();
+      });
+  },
+
+  // After a scan ends: an unfinished container further up the breadcrumb
+  // trail (its scan gave way to the one that just ended) carries on.
+  _innerScanNext() {
+    const stack = this._navStack || [];
+    for (let i = stack.length - 1; i >= 0; i--) {
+      const f = stack[i] && stack[i].findings;
+      if (f && f.inner && f.inner.state !== 'done' && Array.isArray(f._innerFiles)) {
+        this._innerScanStart(f);
+        return;
+      }
+    }
+  },
+
+  // Stop the running scan. What it finished stays on its findings.
+  _innerScanStop() {
+    const scan = this._innerScan;
+    if (!scan) return;
+    scan.stopped = true;
+    this._innerScan = null;
+    if (window.WorkerManager && WorkerManager.cancelInner) WorkerManager.cancelInner();
+  },
+
+  // True while the scan's container is still open somewhere: shown, a
+  // parent of what is shown, or in a workspace entry that is hidden.
+  _innerScanAlive(scan) {
+    if (!scan || scan.stopped) return false;
+    const f = scan.findings;
+    if (this.findings === f) return true;
+    const inStack = (stack) => (stack || []).some(fr => fr && fr.findings === f);
+    if (inStack(this._navStack)) return true;
+    const entries = (this.workspace && this.workspace.entries) || [];
+    return entries.some(e => e && e.view
+      && ((e.view.frame && e.view.frame.findings === f) || inStack(e.view.navStack)));
+  },
+
+  _innerScanElapsed(scan) {
+    const now = (typeof performance !== 'undefined') ? performance.now() : Date.now();
+    return scan.findings.inner.spent.ms + (now - scan.t0);
+  },
+
+  // Between files: let the page breathe, wait out a file that is loading,
+  // and stop if the container has gone.
+  async _innerScanGate(scan) {
+    await new Promise(r => setTimeout(r, 0));
+    for (;;) {
+      if (!this._innerScanAlive(scan)) { scan.stopped = true; return false; }
+      const loading = document.getElementById('loading');
+      if (!loading || loading.classList.contains('hidden')) return true;
+      await new Promise(r => setTimeout(r, 60));
+    }
+  },
+
+  async _innerScanRun(scan) {
+    const f = scan.findings;
+    const inner = f.inner;
+    inner.state = 'running';
+    this._innerPublish(scan, null, true);
+    try {
+      await this._innerScanList(scan, f._innerFiles, inner, 1);
+    } finally {
+      inner.spent.ms = this._innerScanElapsed(scan);
+    }
+    if (scan.stopped) return;
+    inner.state = 'done';
+    this._innerPublish(scan, null, true);
+  },
+
+  // Analyse `entries` into `state.items`, skipping any already there.
+  async _innerScanList(scan, entries, state, depth) {
+    const have = new Set(state.items.map(it => it.path));
+    for (const entry of entries) {
+      if (!entry || have.has(entry.path)) continue;
+      if (!(await this._innerScanGate(scan))) return;
+      const item = await this._innerScanOne(scan, entry, depth);
+      if (scan.stopped) return;
+      state.items.push(item);
+      if (depth === 1) this._innerPublish(scan, item, false);
+    }
+  },
+
+  // Analyse one member. Always resolves an item; a failure is an item
+  // with `status: 'error'`.
+  async _innerScanOne(scan, entry, depth) {
+    const L = InnerScan.limits();
+    const top = scan.findings.inner;
+    const name = entry.name || InnerScan.basename(entry.path);
+    const item = {
+      path: entry.path, name, size: entry.size || 0, status: 'done',
+      tier: 'low', reason: '', reasonIsInner: false, drivers: [], format: '',
+    };
+    const skip = (why) => { item.status = 'skipped'; item.why = why; return item; };
+    const limit = (which) => { if (!top.limit) top.limit = which; return skip('limit'); };
+
+    if (top.spent.files >= L.files) return limit('files');
+    if (top.spent.bytes >= L.bytes) return limit('bytes');
+    if (this._innerScanElapsed(scan) >= L.ms) return limit('time');
+    if (item.size > L.fileBytes) return skip('size');
+
+    try {
+      const buffer = InnerScan.toArrayBuffer(await entry.read());
+      if (scan.stopped) return item;
+      if (!buffer) return skip('unreadable');
+      if (!buffer.byteLength) return skip('empty');
+      if (buffer.byteLength > L.fileBytes) return skip('size');
+      item.size = buffer.byteLength;
+      top.spent.files++;
+      top.spent.bytes += buffer.byteLength;
+
+      const file = InnerScan.fileLike(name, buffer);
+      if (this._innerIsTimeline(file, buffer)) return skip('timeline');
+
+      // A file that starts loading tears down what the previous one left
+      // running (`_loadFile` destroys every open pdf.js document), which
+      // can cut this analysis short. If one started meanwhile, wait for
+      // it and analyse again.
+      let res = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const loadToken = this._loadToken;
+        res = await this._innerAnalyze(scan, file, buffer);
+        if (scan.stopped) return item;
+        if (this._loadToken === loadToken) break;
+        if (!(await this._innerScanGate(scan))) return item;
+      }
+      const cf = res.findings;
+      item.format = res.format || '';
+
+      // A container inside the container: its verdict includes its files.
+      if (Array.isArray(cf._innerFiles) && cf._innerFiles.length) {
+        if (depth < L.depth) {
+          cf.inner = InnerScan.state(cf._innerFiles.length);
+          await this._innerScanList(scan, cf._innerFiles, cf.inner, depth + 1);
+          if (scan.stopped) return item;
+          item.inner = InnerScan.counts(cf.inner.items);
+        } else {
+          item.innerSkipped = 'depth';
+        }
+      }
+
+      const v = Verdict.compute(cf);
+      item.tier = v.tier;
+      item.drivers = v.drivers.slice(0, 4).map(d => ({
+        severity: d.severity, source: d.source, label: Verdict.driverText(d),
+      }));
+      if (v.drivers.length) {
+        item.reason = InnerScan.reason(v.drivers[0]);
+        item.reasonIsInner = v.drivers[0].source === 'inner';
+      }
+      return item;
+    } catch (err) {
+      // A cancelled worker job means the scan was stopped; the item is
+      // dropped by the caller.
+      if (err && err.message === 'superseded') { scan.stopped = true; return item; }
+      this._reportNonFatal('inner-scan:' + name, err, { silent: true });
+      return skip('error');
+    }
+  },
+
+  // Would `_loadFile` send this file to the Timeline instead of analysing it?
+  _innerIsTimeline(file, buffer) {
+    try {
+      const ext = timelineFileExt(file.name);
+      if (TIMELINE_EXTS.has(ext)) {
+        // A database is a Timeline only when it is browser history.
+        if (ext === 'sqlite' || ext === 'db') return this._sniffTimelineContent(buffer) === 'sqlite';
+        const named = ext === 'csv' || ext === 'tsv' || ext === 'log';
+        return !(named && this._timelineNameMisleads(file, buffer));
+      }
+      return !!this._sniffTimelineContent(buffer);
+    } catch (e) {
+      this._reportNonFatal('inner-scan:timeline-check', e, { silent: true });
+      return false;
+    }
+  },
+
+  // Analyse `buffer` the way `_loadFile` does, minus the view. Resolves
+  // `{ findings, format }`; the findings carry the renderer's analysis,
+  // the YARA rows and the decoded payloads.
+  async _innerAnalyze(scan, file, buffer) {
+    const L = InnerScan.limits();
+    const ctx = Object.create(this);
+    ctx._headless = true;
+    ctx.findings = RenderRoute._emptyFindings();
+    ctx.currentResult = RenderRoute._emptyResult(buffer);
+    ctx._renderEpoch = 0;
+    ctx._fileMeta = { name: file.name, size: file.size };
+    ctx._currentAnalyzer = null;
+    ctx._scheduleSidebarRefresh = () => {};
+    ctx._wireInnerFileListener = () => {};
+
+    // Archive rows listed while analysing count against the scan's own
+    // budget. Renderers read the budget off the App, so swap it for the call.
+    const shownBudget = this._archiveBudget;
+    if (scan.budget) this._archiveBudget = scan.budget;
+    let result;
+    try {
+      result = await RenderRoute.run(file, buffer, ctx, null, 0);
+    } finally {
+      this._archiveBudget = shownBudget;
+    }
+    const cf = ctx.findings || RenderRoute._emptyFindings();
+    const format = (result && (result.formatTag || result.dispatchId)) || '';
+    const dispatchId = (result && result.dispatchId) || '';
+
+    // The text a view of this file would show and scan: the file's own
+    // text for the formats that are text, or what the renderer says it
+    // shows (`findings._viewText`, a package's manifest).
+    let text = '';
+    const bytes = new Uint8Array(buffer);
+    if (typeof cf._viewText === 'string' && cf._viewText) {
+      text = lfNormalize(cf._viewText.slice(0, L.textBytes));
+    } else if (InnerScan.TEXT_FORMATS.has(dispatchId) && bytes.length <= L.textBytes) {
+      const pt = new PlainTextRenderer();
+      const enc = pt._detectEncoding(bytes);
+      if (enc.isText) text = lfNormalize(pt._decodeAs(bytes, enc.encoding));
+    }
+
+    const wm = window.WorkerManager;
+    const workers = !!(wm && wm.workersAvailable && wm.workersAvailable());
+    const dot = file.name.lastIndexOf('.');
+    const ext = dot >= 0 ? file.name.slice(dot + 1).toLowerCase() : '';
+
+    // Decoder pass, on the contents scan's own worker channel. Without
+    // workers it is skipped: the synchronous detector would block the page.
+    const decode = async () => {
+      if (!workers) return;
+      try {
+        const out = await wm.runEncoded(buffer.slice(0), text, {
+          fileType: ext,
+          formatTag: format || null,
+          mimeAttachments: cf._mimeAttachments || null,
+        }, true);
+        // Only the payloads' severities matter here: they are what
+        // `Verdict.compute` reads. Their indicators are merged into the
+        // findings when the file is opened.
+        cf.encodedContent = (out.findings || []).filter(ef => ef && !ef._detectionOnly);
+      } catch (e) {
+        if (e && e.message === 'superseded') throw e;
+        if (!(e && e.message === 'workers-unavailable')) {
+          this._reportNonFatal('inner-scan:decode', e, { silent: true });
+        }
+        cf.encodedContent = [];
+      }
+    };
+
+    // YARA. The input is what `_loadFile` would scan: the renderer's
+    // augmented buffer, else the text, else the bytes.
+    const yara = async () => {
+      const cr = ctx.currentResult || {};
+      const yaraBuf = cr.yaraBuffer || (text ? new TextEncoder().encode(text).buffer : buffer);
+      const source = this._getAllYaraSource();
+      if (!source || !yaraBuf) return;
+      const context = { formatTag: format || null };
+      let results = null;
+      let sync = !workers;
+      if (!sync) {
+        try {
+          // The worker takes ownership of what it is sent; the file's own
+          // bytes are still needed (a nested container reads from them).
+          const send = yaraBuf === buffer ? yaraBuf.slice(0) : yaraBuf;
+          const out = await wm.runYara(send, source, { formatTag: context.formatTag, inner: true });
+          results = out.results || [];
+        } catch (e) {
+          if (e && e.message === 'superseded') throw e;
+          if (e && e.message === 'workers-unavailable' && yaraBuf.byteLength) sync = true;
+          else this._reportNonFatal('inner-scan:yara', e, { silent: true });
+        }
+      }
+      if (sync && yaraBuf.byteLength <= PARSER_LIMITS.SYNC_YARA_FALLBACK_MAX_BYTES) {
+        if (!scan.rules) scan.rules = YaraEngine.parseRules(source).rules || [];
+        results = YaraEngine.scan(yaraBuf, scan.rules, { context });
+      }
+      if (results) this._yaraRowsInto(cf, results, null);
+    };
+
+    // The two passes are independent and each has a worker of its own.
+    await Promise.all([decode(), yara()]);
+
+    return { findings: cf, format };
+  },
+
+  // ── Showing the results ────────────────────────────────────────────────
+
+  // Record progress on the container and, when it is the shown file,
+  // repaint what changed.
+  _innerPublish(scan, item, force) {
+    const f = scan.findings;
+    const sig = InnerScan.mirror(f);
+    if (this.findings !== f) return;
+    const docEl = this._innerDocEl();
+    if (docEl) {
+      if (item) this._innerPaintItem(docEl, item);
+      this._innerPaintStatus(docEl, f.inner);
+      if (force) this._innerRollUp(docEl);
+    }
+    // The sidebar lists the rows and names the verdict. Re-render it when
+    // the rows changed, at most twice a second while the scan runs.
+    const now = Date.now();
+    const changed = sig !== scan.lastSig;
+    if (force || (changed && now - scan.lastSidebar > 500)) {
+      scan.lastSig = sig;
+      scan.lastSidebar = now;
+      const name = (this._fileMeta && this._fileMeta.name) || '';
+      this._renderSidebar(name, this._currentAnalyzer || null);
+    }
+  },
+
+  _innerDocEl() {
+    const pc = document.getElementById('page-container');
+    return (pc && pc.firstElementChild) || null;
+  },
+
+  // Repaint every chip and the status line of the shown file. Used when a
+  // view comes back (Back, a workspace switch) or was rebuilt.
+  _innerPaintAll() {
+    const f = this.findings;
+    const docEl = this._innerDocEl();
+    if (!f || !f.inner || !docEl) return;
+    for (const it of f.inner.items) this._innerPaintItem(docEl, it);
+    this._innerPaintStatus(docEl, f.inner);
+    this._innerRollUp(docEl);
+  },
+
+  _innerPaintItem(docEl, item) {
+    const chip = InnerScan.chip(item);
+    const rank = InnerScan.sortRank(item);
+    let placed = false;
+    docEl.querySelectorAll('.arch-view').forEach((root) => {
+      if (ArchiveTree.setVerdict(root, item.path, chip, rank)) placed = true;
+    });
+    if (placed) return;
+    // Any other element that names the member (an attachment row, the
+    // "open the decompressed file" block).
+    if (!docEl._innerSlots) {
+      docEl._innerSlots = new Map();
+      docEl.querySelectorAll('[data-inner-path]').forEach(el => docEl._innerSlots.set(el.dataset.innerPath, el));
+    }
+    const host = docEl._innerSlots.get(item.path);
+    if (!host) return;
+    const target = host.querySelector('.zip-path') || host;
+    const old = target.querySelector(':scope > .inner-chip');
+    if (old) old.remove();
+    target.appendChild(chip);
+  },
+
+  // Scroll to a member's row and flash it. True when there is one.
+  _innerFocusRow(path) {
+    const docEl = this._innerDocEl();
+    if (!docEl) return false;
+    let row = null;
+    for (const root of docEl.querySelectorAll('.arch-view')) {
+      const idx = ArchiveTree._rowIndex(root);
+      const flatShown = root.querySelector('.arch-pane-flat') && !root.querySelector('.arch-pane-flat').hidden;
+      const li = idx.tree.get(path);
+      const tr = idx.flat.get(path);
+      if (flatShown && tr) { row = tr; break; }
+      if (li) {
+        // Open the folders above it.
+        for (let p = li.parentElement; p && p !== root; p = p.parentElement) {
+          if (p.tagName === 'LI' && p.classList.contains('arch-tree-folder')) ArchiveTree._toggleFolder(p, true);
+        }
+        row = li.querySelector(':scope > .arch-tree-row');
+        break;
+      }
+    }
+    if (!row) {
+      for (const el of docEl.querySelectorAll('[data-inner-path]')) {
+        if (el.dataset.innerPath === path) { row = el; break; }
+      }
+    }
+    if (!row) return false;
+    row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    row.classList.add('inner-row-flash');
+    setTimeout(() => row.classList.remove('inner-row-flash'), 1200);
+    return true;
+  },
+
+  _innerRollUp(docEl) {
+    const cls = (rank) => (rank >= 4 ? 'inner-dot-critical' : rank === 3 ? 'inner-dot-high' : rank === 2 ? 'inner-dot-medium' : '');
+    docEl.querySelectorAll('.arch-view').forEach(root => ArchiveTree.rollUpVerdicts(root, cls));
+  },
+
+  // One line above the listing: progress while the scan runs, then the
+  // tally.
+  _innerPaintStatus(docEl, inner) {
+    let el = docEl.querySelector('.inner-status');
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'inner-status';
+      el.setAttribute('role', 'status');
+      const tree = docEl.querySelector('.arch-view');
+      // A listing with verdicts uses the width of the viewer, so long
+      // names shorten instead of pushing the rows off screen.
+      if (tree) docEl.classList.add('inner-wide');
+      const slot = tree || docEl.querySelector('[data-inner-path]');
+      const anchor = slot && (slot.closest('table') || slot);
+      if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(el, anchor);
+      else docEl.insertBefore(el, docEl.firstChild);
+    }
+    const done = inner.items.length;
+    const c = InnerScan.counts(inner.items);
+    el.classList.toggle('inner-status-running', inner.state !== 'done');
+    el.replaceChildren();
+    const lead = document.createElement('span');
+    lead.className = 'inner-status-lead';
+    if (inner.state !== 'done') {
+      lead.textContent = 'Analysing contents… ' + done.toLocaleString() + ' of ' + inner.total.toLocaleString();
+    } else {
+      const n = done - c.skipped;
+      lead.textContent = 'Contents analysed: ' + n.toLocaleString() + ' file' + (n === 1 ? '' : 's');
+    }
+    el.appendChild(lead);
+    if (done) {
+      el.appendChild(document.createTextNode(' — '));
+      el.appendChild(InnerScan.countsLine(c));
+    }
+    if (inner.state === 'done' && inner.limit) {
+      const note = document.createElement('span');
+      note.className = 'inner-status-note';
+      const L = InnerScan.limits();
+      note.textContent = inner.limit === 'files'
+        ? ' The scan stops after ' + L.files.toLocaleString() + ' files; open the rest to analyse them.'
+        : inner.limit === 'bytes'
+          ? ' The scan stops after ' + Math.round(L.bytes / (1024 * 1024)) + ' MB; open the rest to analyse them.'
+          : ' The scan stops after ' + Math.round(L.ms / 1000) + ' s; open the rest to analyse them.';
+      el.appendChild(note);
+    }
+  },
+});
