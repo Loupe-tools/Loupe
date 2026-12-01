@@ -163,7 +163,8 @@ class MsgRenderer {
 
     // Date from MAPI properties
     const t = props[0x0039] || props[0x0E06];
-    if (t) msg.date = new Date(t).toLocaleString();
+    // In UTC, so the text does not depend on the analyst's locale.
+    if (t) { const d = new Date(t); msg.date = isNaN(d.getTime()) ? String(t) : d.toUTCString(); }
 
     // Attachments
     const attPfx = new Set();

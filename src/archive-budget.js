@@ -96,7 +96,7 @@ class ArchiveBudget {
 
     if (this._entries > capE) {
       this._reason =
-        `Aggregate archive-entry budget exhausted at ${capE.toLocaleString()} entries — ` +
+        `Aggregate archive-entry budget exhausted at ${String(capE).replace(/\B(?=(\d{3})+(?!\d))/g, ',')} entries — ` +
         `further nested-archive rows skipped to bound memory.`;
       return false;
     }
