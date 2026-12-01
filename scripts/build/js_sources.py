@@ -956,3 +956,69 @@ APP_JS_FILES = [
     # diagnostics layer never hides a real bootstrap dependency.
     'src/app/app-breadcrumbs.js',
 ]
+
+# The page's App bundle is emitted as four <script> blocks, cut before each
+# of these files (scripts/build.py). The Node build follows the same cut:
+# a block that starts with 'use strict' is strict in both.
+APP_BLOCK_ANCHORS = ('src/docx-parser.js', 'src/app/app-core.js', 'src/app/app-yara.js')
+
+# ── Node build (dist/loupe-mcp.js, `python3 scripts/build.py --node`) ───────
+# The same APP_JS_FILES, in the same order, run in a worker thread of a
+# Node process (scripts/build/node_bundle.py). Left out, and why: files
+# that only draw the page. Nothing that analyses may be listed here.
+NODE_EXCLUDE = {
+    'src/ui-backdrop.js': 'draws the landing-page backdrop on a canvas at load',
+    'src/app/app-breadcrumbs.js': 'the dev-mode ribbon; its last line starts the page App',
+}
+
+# Before APP_JS_FILES in the analysis thread: the DOM and browser surface
+# the analysers expect (src/node/realm.js says what is and is not there).
+NODE_PRELUDE_FILES = [
+    'src/node/html-entities.js',
+    'src/node/dom.js',
+    'src/node/png.js',
+    'src/node/realm.js',
+]
+
+# The vendored libraries, after APP_JS_FILES as in the page (which compiles
+# SheetJS, pdf.js and highlight.js on first use; here they load up front).
+# Second item: `var` globals a library declares that must be lifted onto
+# the global object, as a classic <script> would.
+NODE_VENDORS = [
+    ('vendor/jszip.min.js', []),
+    ('vendor/xlsx.full.min.js', ['XLSX']),
+    ('vendor/pdf.worker.min.js', []),
+    ('vendor/pdf.min.js', []),
+    ('vendor/highlight.min.js', ['hljs']),
+    ('vendor/utif.min.js', []),
+    ('vendor/exifr.min.js', []),
+    ('vendor/tldts.min.js', []),
+    ('vendor/pako.min.js', []),
+    ('vendor/lzma-d-min.js', []),
+    ('vendor/jsqr.min.js', []),
+]
+
+# After the vendors: one file in, its report out.
+NODE_ANALYSIS_FILES = [
+    'src/node/analyse.js',
+]
+
+# The main thread reads reports with the page's own pure modules (the
+# Summary and its fencing).
+NODE_REPORT_FILES = [
+    'src/constants.js',
+    'src/verdict.js',
+    'src/file-format.js',
+    'src/inner-files.js',
+    'src/report-schema.js',
+    'src/report-model.js',
+    'src/report-markdown.js',
+]
+
+# The program's own code (file access, the analysis thread's supervisor),
+# last src/node/main.js, which starts whichever side the running thread is.
+NODE_HOST_FILES = [
+    'src/node/host-files.js',
+    'src/node/host-analyser.js',
+    'src/node/main.js',
+]

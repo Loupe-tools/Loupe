@@ -26,7 +26,8 @@ Usage
     python make.py build contract           # any subset, in the order given
 
 Test pipeline (opt-in; not part of the default run):
-    python make.py test                     # alias for test-build → test-unit → test-e2e
+    python make.py test                     # alias for test-build → node-build → test-unit → test-e2e
+    python make.py node-build               # dist/loupe-mcp.js (MCP server + command line)
     python make.py test-build               # build docs/index.test.html (--test-api flag)
     python make.py test-unit                # node:test unit tests under tests/unit/
     python make.py test-e2e                 # Playwright tests under tests/e2e-*/
@@ -83,6 +84,10 @@ STEPS: dict[str, tuple[str, str, list[str]]] = {
     'pipeline-sync': ('Check pipeline orchestration sync', 'scripts/check_pipeline_sync.py', []),
     'build':      ('Build docs/index.html',        'scripts/build.py',               []),
     'release-test-api': ('Check release bundle test-API leak', 'scripts/check_release_test_api.py', []),
+    # The Node build (MCP server + command line) from the same sources, and
+    # its gate: no network, processes or writes (scripts/build/node_bundle.py).
+    'node-build': ('Build dist/loupe-mcp.js',     'scripts/build.py',               ['--node']),
+    'node-contract': ('Check dist/loupe-mcp.js capabilities', 'scripts/check_node_contract.py', []),
     'fuzz-path-leak': ('Check bundle fuzz path leak', 'scripts/check_fuzz_path_leak.py', []),
     'fuzz-path-leak-test': (
         'Check test bundle fuzz path leak',
@@ -133,17 +138,19 @@ DEFAULT_STEPS = [
     'risk-pre-stamp', 'bare-ioc-types', 'pushioc-only', 'raw-text-lf',
     'worker-spawn', 'silent-catch', 'storage-access', 'extend-app',
     'backtick-comment', 'gate-tests', 'pipeline-sync', 'build', 'release-test-api',
-    'fuzz-path-leak', 'contract',
+    'fuzz-path-leak', 'contract', 'node-build', 'node-contract',
 ]
 # Pre-build gates shared by the test pipeline (build + post-build bundle gates omitted).
 TEST_PIPELINE_GATES = [
     s for s in DEFAULT_STEPS
-    if s not in ('build', 'release-test-api', 'fuzz-path-leak', 'contract')
+    if s not in ('build', 'release-test-api', 'fuzz-path-leak', 'contract', 'node-build', 'node-contract')
 ]
 # `test` is a pseudo-alias expanded by `_parse_args`. Real steps are in STEPS.
 TEST_STEPS = TEST_PIPELINE_GATES + [
     'test-build',
     'fuzz-path-leak-test',
+    'node-build',
+    'node-contract',
     'test-unit',
     'fuzz-replay',
     'test-e2e',
@@ -221,7 +228,7 @@ def main() -> int:
     t0 = time.perf_counter()
     ran_pre_build_gates = False
     for step in steps:
-        if step in ('build', 'test-build') and ran_pre_build_gates:
+        if step in ('build', 'test-build', 'node-build') and ran_pre_build_gates:
             env = os.environ.copy()
             env['LOUPE_SKIP_GATES'] = '1'
             rc = _run(step, env=env)

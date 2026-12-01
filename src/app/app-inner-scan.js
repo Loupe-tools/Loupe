@@ -42,6 +42,11 @@
 // depends on rendered text (`tests/e2e-fixtures/corpus.spec.ts` holds the
 // two to each other over `examples/`).
 //
+// `_analyseFile` wraps the same path into the report of one file that is not
+// shown at all: the Node build (dist/loupe-mcp.js) analyses every file
+// through it, and `__loupeTest.analyseHeadless` holds the page to the same
+// answer.
+//
 // Lifetime
 // --------
 // One scan runs at a time. It belongs to a container's `findings` object
@@ -499,9 +504,11 @@ extendApp({
 
   // Analyse `buffer` the way `_loadFile` does, minus the view. Resolves
   // `{ findings, format }`; the findings carry the renderer's analysis,
-  // the YARA rows and the decoded payloads.
-  async _innerAnalyze(scan, file, buffer) {
-    const L = InnerScan.limits();
+  // the YARA rows and the decoded payloads. `limits` defaults to the
+  // scan's (`InnerScan.limits()`); the Node build passes its own for the
+  // file it was given (src/node/analyse.js).
+  async _innerAnalyze(scan, file, buffer, limits) {
+    const L = limits || InnerScan.limits();
     const ctx = Object.create(this);
     ctx._headless = true;
     ctx.findings = RenderRoute._emptyFindings();
@@ -659,6 +666,60 @@ extendApp({
     if (ruleHits) this._yaraRowsInto(cf, ruleHits, null);
 
     return { findings: cf, format, dispatchId, formatTag, text };
+  },
+
+  // The report of a file analysed without a view, as the shown file's
+  // report would read: the same detection, analysers, rules, decoder pass
+  // and contents scan as above, and the file's own text whole (the shown
+  // file's is not cut at `INNER_TEXT_BYTES`). Runs on a shadow of the App,
+  // so nothing shown changes. The Node build analyses every file through
+  // this (src/node/analyse.js); `__loupeTest.analyseHeadless` holds the
+  // page to the same answer. Resolves `{ timeline: { kind } }` for a file
+  // the page opens as a Timeline, else `{ report }`. `opts.version` is the
+  // report's tool version, `opts.unavailable` goes to `LoupeReport.build`.
+  async _analyseFile(name, buffer, opts) {
+    const o = opts || {};
+    const ctx = Object.create(this);
+    ctx.findings = null;
+    ctx.currentResult = null;
+    ctx._navStack = [];
+    ctx._innerScan = null;
+    ctx._archiveBudget = new ArchiveBudget();
+    const file = InnerScan.fileLike(name, buffer);
+    if (ctx._innerIsTimeline(file, buffer)) {
+      const ext = timelineFileExt(name);
+      return { timeline: { kind: ctx._sniffTimelineContent(buffer) || (TIMELINE_EXTS.has(ext) ? ext : 'log') } };
+    }
+    const scan = {
+      findings: null, stopped: false, t0: (typeof performance !== 'undefined') ? performance.now() : Date.now(),
+      budget: new ArchiveBudget(), rules: null, lastSig: null, lastSidebar: 0,
+    };
+    const res = await ctx._innerAnalyze(scan, file, buffer, Object.assign(InnerScan.limits(), { textBytes: Infinity }));
+    const cf = res.findings;
+    // What it holds, scanned as for a shown container. The shadow's nav
+    // stack is what keeps a scan of a file that is not shown alive.
+    if (Array.isArray(cf._innerFiles) && cf._innerFiles.length) {
+      cf.inner = InnerScan.state(cf._innerFiles.length);
+      ctx._navStack = [{ findings: cf }];
+      ctx._innerScanStart(cf);
+      const running = ctx._innerScan;
+      if (running && running.promise) await running.promise;
+      ctx._navStack = [];
+    }
+    const u8 = new Uint8Array(buffer);
+    const hashes = await this._hashFile(buffer);
+    const magic = this._detectMagic(u8);
+    const report = LoupeReport.build({
+      findings: cf,
+      name,
+      size: buffer.byteLength,
+      format: { id: res.dispatchId || null, tag: res.formatTag || null },
+      hashes: res.dispatchId === 'folder' ? null : hashes,
+      magic: magic ? magic.label : null,
+      entropy: this._computeEntropy(u8),
+      text: res.text || null,
+    }, { version: o.version || null, unavailable: o.unavailable });
+    return { report };
   },
 
   // ── Showing the results ────────────────────────────────────────────────

@@ -59,8 +59,14 @@ _argparser.add_argument(
 )
 # `parse_known_args` so a future `python make.py build` orchestrator pass-
 # through still works (make.py invokes this script with no extra args today).
+_argparser.add_argument(
+    '--node', action='store_true',
+    help='Emit dist/loupe-mcp.js (the Node MCP server and command line) '
+         'instead of the page. See scripts/build/node_bundle.py.',
+)
 _args, _unknown = _argparser.parse_known_args()
 TEST_API = bool(_args.test_api)
+NODE_BUILD = bool(_args.node)
 
 _epoch = os.environ.get('SOURCE_DATE_EPOCH')
 if not _epoch:
@@ -759,9 +765,10 @@ def _index_of(rel):
             "APP_JS_FILES. Re-pick a boundary or update _index_of() callers."
         )
 
-_BLOCK2_START = _index_of('src/docx-parser.js')
-_BLOCK3_START = _index_of('src/app/app-core.js')
-_BLOCK4_START = _index_of('src/app/app-yara.js')
+from build.js_sources import APP_BLOCK_ANCHORS  # noqa: E402
+_BLOCK2_START = _index_of(APP_BLOCK_ANCHORS[0])
+_BLOCK3_START = _index_of(APP_BLOCK_ANCHORS[1])
+_BLOCK4_START = _index_of(APP_BLOCK_ANCHORS[2])
 
 APP_BLOCKS = [
     APP_JS_FILES[:_BLOCK2_START],                # Block 1 — primitives
@@ -838,6 +845,37 @@ _block_srcs[0] = (
 app_blocks_html = '\n'.join(f'  <script>\n{src}\n  </script>' for src in _block_srcs)
 
 # Source-tree gates run via build.pipeline / make.py (scripts/build/gates/).
+
+# ── Node build ───────────────────────────────────────────────────────────────
+# `--node` writes dist/loupe-mcp.js from the same sources and stops: the
+# page is not written. scripts/build/node_bundle.py has the layout.
+if NODE_BUILD:
+    from build.node_bundle import node_bundle_source  # noqa: E402
+    _vendor_text = {
+        'vendor/jszip.min.js': jszip, 'vendor/xlsx.full.min.js': xlsx_js,
+        'vendor/pdf.min.js': pdf_js, 'vendor/pdf.worker.min.js': pdf_wrk_js,
+        'vendor/highlight.min.js': highlight_js, 'vendor/utif.min.js': utif_js,
+        'vendor/exifr.min.js': exifr_js, 'vendor/tldts.min.js': tldts_js,
+        'vendor/pako.min.js': pako_js, 'vendor/lzma-d-min.js': lzma_js,
+        'vendor/jsqr.min.js': jsqr_js,
+    }
+    _node_src = node_bundle_source(
+        read=read, version=VERSION, default_yara_js=default_yara_js,
+        geoip_js=geoip_bundle_js, vendor_src=lambda rel: _vendor_text[rel],
+    )
+    # LOUPE_NODE_OUT: write elsewhere (the reproducibility test builds twice).
+    _node_out = os.environ.get('LOUPE_NODE_OUT') or os.path.join(BASE, 'dist', 'loupe-mcp.js')
+    os.makedirs(os.path.dirname(os.path.abspath(_node_out)), exist_ok=True)
+    with open(_node_out, 'w', encoding='utf-8', newline='\n') as _f:
+        _f.write(_node_src)
+    os.chmod(_node_out, 0o755)
+    print(f"OK  Built {_node_out}  ({os.path.getsize(_node_out):,} bytes)")
+    from build.gates.node_contract import check_node_contract  # noqa: E402
+    _node_violations = check_node_contract(_node_out)
+    if _node_violations:
+        raise SystemExit('Build gate failed — dist/loupe-mcp.js reaches for a forbidden capability.\n  '
+                         + '\n  '.join(_node_violations))
+    raise SystemExit(0)
 
 # File extensions accepted by the open-file input. Keep as a list for sanity.
 ACCEPT_EXTS = [
