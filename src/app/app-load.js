@@ -560,18 +560,7 @@ extendApp({
         // Any rejection (probe failure, supersession, watchdog) is a
         // silent no-op — the existing `_pruneFindings` result still stands.
         try {
-          if (window.DecodedYaraFilter
-              && typeof DecodedYaraFilter.applyDecodedYaraGate === 'function'
-              && typeof this._getAllYaraSource === 'function') {
-            const yaraSource = this._getAllYaraSource();
-            if (yaraSource) {
-              await DecodedYaraFilter.applyDecodedYaraGate(encodedFindings, {
-                source:     yaraSource,
-                bruteforce,
-                workerManager: window.WorkerManager,
-              });
-            }
-          }
+          await this._decodedYaraPass(encodedFindings, bruteforce, window.WorkerManager);
         } catch (yaraGateErr) {
           // The gate is best-effort. Log via the breadcrumb channel but
           // don't abort the post-encoded merge below — the existing
@@ -607,18 +596,7 @@ extendApp({
             && encodedFindings.length > 0) {
           try {
             const reassemblyMode = bruteforce ? 'bruteforce' : (aggressive ? 'aggressive' : 'auto');
-            const recon = window.EncodedReassembler.build(
-              analysisText,
-              encodedFindings,
-              { mode: reassemblyMode },
-            );
-            // Only attach the field when we actually have something
-            // stitched to show. `skipReason` results (too-few-findings,
-            // below-coverage, no-source) produce a null so the sidebar
-            // can short-circuit cheaply.
-            if (recon && recon.text && Array.isArray(recon.spans) && recon.spans.length >= 2) {
-              this.findings.reconstructedScript = recon;
-            }
+            this.findings.reconstructedScript = this._reassemblyBuild(analysisText, encodedFindings, reassemblyMode);
           } catch (reassemblyErr) {
             this._reportNonFatal('encoded-reassembler', reassemblyErr, { silent: true });
           }
@@ -677,99 +655,7 @@ extendApp({
           && window.EncodedReassembler
           && typeof window.EncodedReassembler.analyze === 'function') {
         try {
-          // Collect the set of IOC values already surfaced by the
-          // renderer + encoded-content merge above, so `analyze()`
-          // can diff the reassembly's regex sweep against them. Using
-          // a Set<string> keyed on the canonical `url` / `value`
-          // keeps the diff O(N) and matches how the encoded-content
-          // merge above dedupes.
-          const allValues = new Set();
-          for (const r of (this.findings.interestingStrings || [])) {
-            if (r && (r.url || r.value)) allValues.add(r.url || r.value);
-          }
-          for (const r of (this.findings.externalRefs || [])) {
-            if (r && (r.url || r.value)) allValues.add(r.url || r.value);
-          }
-          const yaraSource = (typeof this._getAllYaraSource === 'function')
-            ? this._getAllYaraSource()
-            : '';
-          const vbaModuleSources = (this.findings.modules || []).map(m => m.source || '');
-          const analysis = await window.EncodedReassembler.analyze(
-            this.findings.reconstructedScript,
-            {
-              existingIocs: { allValues },
-              extractInterestingStringsCore: (typeof extractInterestingStringsCore === 'function')
-                ? extractInterestingStringsCore
-                : null,
-              workerManager: window.WorkerManager,
-              yaraSource,
-              vbaModuleSources,
-            },
-          );
-          // Stamp the analysis onto the reconstructedScript so the
-          // sidebar composite card can render it without a side-channel
-          // lookup. Always attach — even a skipped/empty analysis is
-          // useful context for the card.
-          this.findings.reconstructedScript.yaraHits     = analysis.yaraHits || [];
-          this.findings.reconstructedScript.novelIocs    = analysis.novelIocs || [];
-          this.findings.reconstructedScript.analyzeStats = {
-            scannedBytes: analysis.scannedBytes || 0,
-            extractMs:    analysis.extractMs    || 0,
-            yaraMs:       analysis.yaraMs       || 0,
-            skipped:      analysis.skipped      || {},
-          };
-
-          // Merge every novel IOC into `findings.interestingStrings`
-          // with provenance — the reconstructed hash scopes the
-          // "where did this come from" back-pointer, and the
-          // `_fromReassembly` flag is already set by `analyze()`.
-          // Escalate `externalRefs` parity: the analyser's post-pipeline
-          // `escalateRisk` run reads from `externalRefs`, and novel IOCs
-          // surfaced only by reassembly are NOT evidence of a harder
-          // verdict — they're additional pivots on the same payload.
-          // So we push into `interestingStrings` (pivot bucket) rather
-          // than `externalRefs` (evidence bucket) to avoid double-
-          // counting the same payload across the risk calculation.
-          for (const ioc of analysis.novelIocs || []) {
-            if (!ioc) continue;
-            const v = ioc.url || ioc.value;
-            if (!v) continue;
-            // ── Unresolved-sentinel rejection (defence in depth) ────────
-            // `extractInterestingStringsCore::add()` already gates
-            // sentinel-bearing values at the extractor boundary, but the
-            // reassembler's novelIocs path funnels directly into
-            // `pushIOC` here (bypassing `_mergeEncodedFindingIocs` which
-            // has its own gate). Guarding at every pushIOC call on
-            // decoder-derived text is the only way to guarantee no
-            // `https://⟨unresolved:…⟩/` row reaches the sidebar. See
-            // `src/constants.js::hasUnresolvedSentinel`.
-            if (hasUnresolvedSentinel(v)) continue;
-            // Final paranoid dedupe: `analyze()` already skipped values
-            // in `allValues`, but nothing prevents two novel IOCs from
-            // sharing a URL across the batch.
-            if (this.findings.interestingStrings.some(r => (r.url || r.value) === v)) continue;
-            ioc._reassemblySpans = this.findings.reconstructedScript.spans.length;
-            // The analyser emits bare `{ type, url|value, severity, ... }`
-            // rows with no auto-sibling emission (it runs tldts-free by
-            // design). Funnel through pushIOC so the wire shape is
-            // validated and URL→DOMAIN siblings fire.
-            pushIOC(this.findings, {
-              type: ioc.type,
-              value: v,
-              severity: ioc.severity,
-              note: ioc.note || null,
-              highlightText: ioc._highlightText || null,
-            });
-            // `pushIOC` doesn't carry the reassembly-span marker — it's a
-            // host-side provenance flag, not a wire-shape field. Stamp it
-            // on the just-pushed entry.
-            const just = this.findings.interestingStrings[
-              this.findings.interestingStrings.length - 1];
-            if (just && (just.url === v)) {
-              just._reassemblySpans = ioc._reassemblySpans;
-              if (ioc._fromReassembly) just._fromReassembly = true;
-            }
-          }
+          await this._reassemblyAnalyze(this.findings, window.WorkerManager);
         } catch (analyzeErr) {
           this._reportNonFatal('encoded-reassembler-analyze', analyzeErr, { silent: true });
         }
@@ -1027,6 +913,131 @@ extendApp({
             just._decodedFrom = ef.chain.join(' → ');
           }
         }
+      }
+    }
+  },
+
+  // ── Decoded payloads: the YARA pass and the reassembled script ────────
+  // Shared by `_loadFile` and the contents scan (src/app/app-inner-scan.js),
+  // which passes a worker manager whose jobs run on its own channels.
+
+  // Stamp `_yaraHits` on each decoded payload the `decoded-payload` rules
+  // match (src/decoded-yara-filter.js). Additive; never moves the verdict.
+  async _decodedYaraPass(list, bruteforce, wm) {
+    if (!window.DecodedYaraFilter || typeof DecodedYaraFilter.applyDecodedYaraGate !== 'function') return;
+    if (typeof this._getAllYaraSource !== 'function') return;
+    const source = this._getAllYaraSource();
+    if (!source) return;
+    await DecodedYaraFilter.applyDecodedYaraGate(list, { source, bruteforce, workerManager: wm });
+  },
+
+  // The decoded spans spliced back into the source as one script, or
+  // null when there is nothing to stitch (fewer than two spans, too
+  // little coverage, no source).
+  _reassemblyBuild(analysisText, list, mode) {
+    if (!window.EncodedReassembler || typeof window.EncodedReassembler.build !== 'function') return null;
+    if (!Array.isArray(list) || !list.length) return null;
+    const recon = window.EncodedReassembler.build(analysisText, list, { mode: mode || 'auto' });
+    return (recon && recon.text && Array.isArray(recon.spans) && recon.spans.length >= 2) ? recon : null;
+  },
+
+  // Phase 2: re-analyse `findings.reconstructedScript` (indicator sweep
+  // and decoded-payload YARA over the stitched body) and add the
+  // indicators only the stitched body shows.
+  async _reassemblyAnalyze(findings, wm) {
+    if (!findings || !findings.reconstructedScript) return;
+    if (!window.EncodedReassembler || typeof window.EncodedReassembler.analyze !== 'function') return;
+    // Collect the set of IOC values already surfaced by the
+    // renderer + encoded-content merge above, so `analyze()`
+    // can diff the reassembly's regex sweep against them. Using
+    // a Set<string> keyed on the canonical `url` / `value`
+    // keeps the diff O(N) and matches how the encoded-content
+    // merge above dedupes.
+    const allValues = new Set();
+    for (const r of (findings.interestingStrings || [])) {
+      if (r && (r.url || r.value)) allValues.add(r.url || r.value);
+    }
+    for (const r of (findings.externalRefs || [])) {
+      if (r && (r.url || r.value)) allValues.add(r.url || r.value);
+    }
+    const yaraSource = (typeof this._getAllYaraSource === 'function')
+      ? this._getAllYaraSource()
+      : '';
+    const vbaModuleSources = (findings.modules || []).map(m => m.source || '');
+    const analysis = await window.EncodedReassembler.analyze(
+      findings.reconstructedScript,
+      {
+        existingIocs: { allValues },
+        extractInterestingStringsCore: (typeof extractInterestingStringsCore === 'function')
+          ? extractInterestingStringsCore
+          : null,
+        workerManager: wm,
+        yaraSource,
+        vbaModuleSources,
+      },
+    );
+    // Stamp the analysis onto the reconstructedScript so the
+    // sidebar composite card can render it without a side-channel
+    // lookup. Always attach — even a skipped/empty analysis is
+    // useful context for the card.
+    findings.reconstructedScript.yaraHits     = analysis.yaraHits || [];
+    findings.reconstructedScript.novelIocs    = analysis.novelIocs || [];
+    findings.reconstructedScript.analyzeStats = {
+      scannedBytes: analysis.scannedBytes || 0,
+      extractMs:    analysis.extractMs    || 0,
+      yaraMs:       analysis.yaraMs       || 0,
+      skipped:      analysis.skipped      || {},
+    };
+
+    // Merge every novel IOC into `findings.interestingStrings`
+    // with provenance — the reconstructed hash scopes the
+    // "where did this come from" back-pointer, and the
+    // `_fromReassembly` flag is already set by `analyze()`.
+    // Escalate `externalRefs` parity: the analyser's post-pipeline
+    // `escalateRisk` run reads from `externalRefs`, and novel IOCs
+    // surfaced only by reassembly are NOT evidence of a harder
+    // verdict — they're additional pivots on the same payload.
+    // So we push into `interestingStrings` (pivot bucket) rather
+    // than `externalRefs` (evidence bucket) to avoid double-
+    // counting the same payload across the risk calculation.
+    for (const ioc of analysis.novelIocs || []) {
+      if (!ioc) continue;
+      const v = ioc.url || ioc.value;
+      if (!v) continue;
+      // ── Unresolved-sentinel rejection (defence in depth) ────────
+      // `extractInterestingStringsCore::add()` already gates
+      // sentinel-bearing values at the extractor boundary, but the
+      // reassembler's novelIocs path funnels directly into
+      // `pushIOC` here (bypassing `_mergeEncodedFindingIocs` which
+      // has its own gate). Guarding at every pushIOC call on
+      // decoder-derived text is the only way to guarantee no
+      // `https://⟨unresolved:…⟩/` row reaches the sidebar. See
+      // `src/constants.js::hasUnresolvedSentinel`.
+      if (hasUnresolvedSentinel(v)) continue;
+      // Final paranoid dedupe: `analyze()` already skipped values
+      // in `allValues`, but nothing prevents two novel IOCs from
+      // sharing a URL across the batch.
+      if (findings.interestingStrings.some(r => (r.url || r.value) === v)) continue;
+      ioc._reassemblySpans = findings.reconstructedScript.spans.length;
+      // The analyser emits bare `{ type, url|value, severity, ... }`
+      // rows with no auto-sibling emission (it runs tldts-free by
+      // design). Funnel through pushIOC so the wire shape is
+      // validated and URL→DOMAIN siblings fire.
+      pushIOC(findings, {
+        type: ioc.type,
+        value: v,
+        severity: ioc.severity,
+        note: ioc.note || null,
+        highlightText: ioc._highlightText || null,
+      });
+      // `pushIOC` doesn't carry the reassembly-span marker — it's a
+      // host-side provenance flag, not a wire-shape field. Stamp it
+      // on the just-pushed entry.
+      const just = findings.interestingStrings[
+        findings.interestingStrings.length - 1];
+      if (just && (just.url === v)) {
+        just._reassemblySpans = ioc._reassemblySpans;
+        if (ioc._fromReassembly) just._fromReassembly = true;
       }
     }
   },

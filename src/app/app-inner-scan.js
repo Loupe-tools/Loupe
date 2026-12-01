@@ -34,7 +34,9 @@
 // and the same decoder pass run on worker channels of their own, the
 // indicator sweep runs over the text it has (a text format's own text, or
 // `_viewText`, and the VBA source), the decoded payloads' indicators are
-// merged as `_loadFile` merges them, and `Verdict.compute` reads the
+// merged as `_loadFile` merges them, the decoded-payload rules and the
+// reassembled script run as there (`_decodedYaraPass`, `_reassemblyBuild`,
+// `_reassemblyAnalyze` in app-load.js), and `Verdict.compute` reads the
 // result. It skips the view and the sidebar, so the verdict can differ
 // from the one shown when the file is opened only where that verdict
 // depends on rendered text (`tests/e2e-fixtures/corpus.spec.ts` holds the
@@ -540,6 +542,12 @@ extendApp({
 
     const wm = window.WorkerManager;
     const workers = !!(wm && wm.workersAvailable && wm.workersAvailable());
+    // The decoded-payload YARA jobs (the gate and the reassembled
+    // script's re-scan) on the scan's own channel.
+    const decodedWm = workers ? {
+      workersAvailable: () => wm.workersAvailable(),
+      runDecodedYara: (payloads, source, o) => wm.runDecodedYara(payloads, source, Object.assign({}, o, { inner: true })),
+    } : null;
     const dot = file.name.lastIndexOf('.');
     const ext = dot >= 0 ? file.name.slice(dot + 1).toLowerCase() : '';
 
@@ -554,6 +562,10 @@ extendApp({
           mimeAttachments: cf._mimeAttachments || null,
         }, true);
         cf.encodedContent = (out.findings || []).filter(Boolean);
+        // As `_loadFile` does: the decoded-payload rules over each
+        // payload, then the spans stitched back into one script.
+        await this._decodedYaraPass(cf.encodedContent, false, decodedWm);
+        cf.reconstructedScript = this._reassemblyBuild(text, cf.encodedContent, 'auto');
       } catch (e) {
         if (e && e.message === 'superseded') throw e;
         if (!(e && e.message === 'workers-unavailable')) {
@@ -632,6 +644,14 @@ extendApp({
     }
     ctx._mergeEncodedContent(cf.encodedContent, text);
     cf.encodedContent = (cf.encodedContent || []).filter(ef => ef && !ef._detectionOnly);
+    if (cf.reconstructedScript) {
+      try {
+        await ctx._reassemblyAnalyze(cf, decodedWm);
+      } catch (e) {
+        if (e && e.message === 'superseded') throw e;
+        this._reportNonFatal('inner-scan:reassembly', e, { silent: true });
+      }
+    }
     if (typeof dedupeHostPivots === 'function') dedupeHostPivots(cf);
     if (typeof annotateNicelist === 'function') annotateNicelist(cf);
 
