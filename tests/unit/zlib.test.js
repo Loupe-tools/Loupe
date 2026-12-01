@@ -89,6 +89,9 @@ test('zlib: skips scanning inside zip-container fileTypes', () => {
     const candidates = d._findCompressedBlobCandidates(bytes, { fileType });
     assert.deepEqual(host(candidates), [], `must skip scan inside ${fileType}`);
   }
+  // An MSIX / APPX package is a ZIP too, by name or by detected format.
+  assert.deepEqual(host(d._findCompressedBlobCandidates(bytes, { fileType: 'msix' })), []);
+  assert.deepEqual(host(d._findCompressedBlobCandidates(bytes, { formatTag: 'msix' })), []);
 });
 
 test('zlib: returns empty for too-short input', () => {

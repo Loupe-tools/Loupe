@@ -35,13 +35,14 @@ Object.assign(EncodedContentDetector.prototype, {
       'zip', 'rar', '7z', 'cab', 'gz', 'tar', 'iso', 'img',
       'docx', 'docm', 'xlsx', 'xlsm', 'pptx', 'pptm',
       'odt', 'ods', 'odp', 'jar', 'apk', 'xpi', 'epub',
+      'msix', 'msixbundle', 'appx', 'appxbundle',
     ];
     // The detected format decides when the host supplies it; the extension
     // list above is for callers that only know a name. A container named by
     // hash is still a container.
     const containerFormats = [
       'zip', 'rar', 'sevenz', 'cab', 'iso',
-      'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp', 'jar', 'browserext',
+      'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp', 'jar', 'browserext', 'msix',
     ];
     const format = context.formatTag || '';
     if (zipContainers.includes(fileType) || containerFormats.includes(format)) return [];

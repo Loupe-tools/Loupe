@@ -152,7 +152,9 @@ class RendererRegistry {
         const entries = ctx.zipEntries;
         if (!entries) return false;
         for (const n of entries) {
-          if (n === 'AppxManifest.xml' || n === 'AppxBundleManifest.xml') return true;
+          // A bundle keeps its manifest under AppxMetadata/.
+          if (n === 'AppxManifest.xml' || n === 'AppxBundleManifest.xml'
+            || n === 'AppxMetadata/AppxBundleManifest.xml') return true;
         }
         return false;
       },
@@ -1548,8 +1550,22 @@ class RendererRegistry {
     //   off+10: total number of entries in central directory
     //   off+12: size of central directory (bytes)
     //   off+16: offset of central directory from start of archive
-    const totalEntries = dv.getUint16(eocdOff + 10, true);
-    const cdOff = dv.getUint32(eocdOff + 16, true);
+    let totalEntries = dv.getUint16(eocdOff + 10, true);
+    let cdOff = dv.getUint32(eocdOff + 16, true);
+    // Zip64 (every MSIX / APPX package, and any archive past 64k entries
+    // or 4 GiB) saturates both fields and keeps the real values in the
+    // Zip64 end record, found through the locator just before the EOCD:
+    //   locator  PK\x06\x07, off+8: u64 offset of the Zip64 end record
+    //   record   PK\x06\x06, off+32: u64 total entries, off+48: u64 CD offset
+    if ((totalEntries === 0xFFFF || cdOff === 0xFFFFFFFF) && eocdOff >= 20
+      && dv.getUint32(eocdOff - 20, true) === 0x07064b50) {
+      const u64 = (off) => dv.getUint32(off, true) + dv.getUint32(off + 4, true) * 0x100000000;
+      const recOff = u64(eocdOff - 20 + 8);
+      if (recOff + 56 <= bytes.length && dv.getUint32(recOff, true) === 0x06064b50) {
+        totalEntries = u64(recOff + 32);
+        cdOff = u64(recOff + 48);
+      }
+    }
 
     // Cap how many entries we enumerate — even a pathological zip bomb
     // declaring millions of entries can't blow the budget.
