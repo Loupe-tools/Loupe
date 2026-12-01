@@ -504,6 +504,11 @@ Summary). The consumers are **Summarize** (`App._buildAnalysisText`),
   is one node with its children as stubs; `read(report, bodyId, offset,
   length)` a slice of a body; `indicators(report, id, deep)` the rows of a
   node or a subtree. Bodies live in `report.bodies`, out of the nodes.
+- **`unavailable`.** Top-level: what the program that built the report
+  could not check, `[{ id, text, nodes }]`. Always `[]` in the page; the
+  Node build fills it (`LoupeReport.build(input, { unavailable })`), and
+  the Summary writes each as a **Not checked here** line on the first
+  screen.
 - **Deterministic.** Same bytes and settings → the same JSON: no times,
   no random ids, order as found. `version` is the schema version.
   `corpus.spec.ts` checks every fixture: valid, the same when built

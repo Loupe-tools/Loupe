@@ -38,6 +38,10 @@
 // reader so; `segments(md)` splits Markdown into Loupe's text and file
 // text the way a reader following that convention would (tests use it).
 //
+// A report the Node build made can say what it could not check
+// (`report.unavailable`); each is a **Not checked here** line on the first
+// screen.
+//
 // Pure: no DOM, no App. Needs nothing but the report.
 // ════════════════════════════════════════════════════════════════════════════
 
@@ -643,6 +647,15 @@ const LoupeReportMarkdown = (() => {
     } else if (r.scan && r.scan.limit) {
       out.push('');
       out.push('The contents scan stopped at its ' + plain(r.scan.limit) + ' limit; files past it were not analysed.');
+    }
+    // What the program that wrote the report could not check (the Node
+    // build; the page checks everything and leaves this empty).
+    for (const u of (Array.isArray(report.unavailable) ? report.unavailable : [])) {
+      const ids = (u.nodes || []).filter(id => id !== '/');
+      let s = '**Not checked here:** ' + plain(u.text);
+      if (ids.length) s += ' Concerns ' + ids.slice(0, 5).map(id => code(id)).join(', ') + (ids.length > 5 ? ' and ' + plural(ids.length - 5, 'more') : '') + '.';
+      out.push('');
+      out.push(s);
     }
     out.push('');
     const drivers = r.verdict ? r.verdict.drivers : [];

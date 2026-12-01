@@ -319,3 +319,18 @@ test('inline values: code spans that their own backticks cannot close', () => {
     assert.ok(segs[2].text.endsWith(' tail'));
   }
 });
+
+test('what the program that built the report could not check is said on the first screen', () => {
+  const plainReport = LoupeReport.build({ findings: { risk: 'low' }, name: 'a.png', format: { id: 'image' } });
+  assert.deepEqual(host(plainReport.unavailable), []);
+  assert.doesNotMatch(MD.render(plainReport, {}), /Not checked here/);
+  const findings = Object.assign({ risk: 'low' }, inner([member('INV.zip', { risk: 'low' }, { id: 'zip' })]));
+  const r = LoupeReport.build({ findings, name: 'invoice.eml', format: { id: 'eml' } }, {
+    unavailable: (root) => [{ id: 'qr', text: 'QR codes were not looked for.', nodes: [root.id, root.children[0].id, '/gone'] }],
+  });
+  assert.deepEqual(host(r.unavailable), [{ id: 'qr', text: 'QR codes were not looked for.', nodes: ['/', '/INV.zip'] }]);
+  assert.deepEqual(host(ctx.LoupeReportSchema.validate(r)), []);
+  const md = MD.render(r, { budget: 4000 });
+  const head = md.slice(0, md.indexOf('**Why**'));
+  assert.match(head, /\*\*Not checked here:\*\* QR codes were not looked for\. Concerns `\/INV\.zip`\./);
+});
