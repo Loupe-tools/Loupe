@@ -438,7 +438,8 @@ reads. Nested containers are followed `INNER_MAX_DEPTH` levels.
   sweep runs over the text the scan has (a text format's own text, or
   `_viewText`, plus the VBA source; on the `iocExtractInner` channel past
   256 KB) and the decoded payloads' indicators
-  are merged as `_loadFile` merges them. A handler must
+  are merged as `_loadFile` merges them, and the rule hits last (as a
+  shown file gets them). A handler must
   therefore do all its analysis before its `if (this._headless) return`,
   and `analyzeForSecurity` must not write to the live App (use the
   `findings` it returns).
