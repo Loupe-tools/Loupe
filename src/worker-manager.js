@@ -117,6 +117,7 @@ window.WorkerManager = (function () {
     // cancel nor are cancelled by the shown file's own scans.
     // `cancelInner()` releases their idle workers when the scan ends.
     yaraInner:    _slot(true),
+    yaraDecodedInner: _slot(true),
     encodedInner: _slot(true),
     iocExtractInner: _slot(false),
     iocExtract: _slot(false),
@@ -513,7 +514,9 @@ window.WorkerManager = (function () {
    *
    *  @param {Array<{id: string|number, bytes: Uint8Array}>} payloads
    *  @param {string}    source     YARA rule source (parseRules input)
-   *  @param {object}    [opts]     `{ formatTag?: string }` — defaults to
+   *  @param {object}    [opts]     `{ formatTag?: string, inner?: boolean }`;
+   *                                `inner` runs on the contents scan's
+   *                                channel. formatTag defaults to
    *                                `'decoded-payload'`. The synthetic
    *                                tag is registered in
    *                                `YaraEngine.FORMAT_PREDICATES.is_decoded_payload`
@@ -553,8 +556,9 @@ window.WorkerManager = (function () {
     }
 
     return _runWorkerJob({
-      channel:   'yaraDecoded',               // `cancelYara()` (a newer
-                                              // file load) cancels it too.
+      // `cancelYara()` (a newer file load) cancels it too; `inner: true`
+      // runs on the contents scan's channel instead.
+      channel:   (opts && opts.inner) ? 'yaraDecodedInner' : 'yaraDecoded',
       bundleSrc: typeof __YARA_WORKER_BUNDLE_SRC !== 'undefined' ? __YARA_WORKER_BUNDLE_SRC : '',
       payload: {
         mode:    'multi',
@@ -763,6 +767,7 @@ window.WorkerManager = (function () {
   /** Stop the contents scan's worker jobs and release its workers. */
   function cancelInner() {
     _cancelChannel('yaraInner', true);
+    _cancelChannel('yaraDecodedInner', true);
     _cancelChannel('encodedInner', true);
     _cancelChannel('iocExtractInner', true);
   }
