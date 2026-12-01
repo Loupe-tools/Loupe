@@ -508,6 +508,13 @@ APP_JS_FILES = [
     # iso / cab / rar / sevenz / jar / pdf / onenote / msi / pkg / eml /
     # msg / folder). ole-objects.js, above, calls it only while analysing.
     'src/inner-files.js',
+    # report-schema.js / report-model.js — the report of a file as one tree
+    # of artifacts (`LoupeReport.build`) and its JSON Schema with a small
+    # validator (`LoupeReportSchema`). Pure; report-model.js needs
+    # constants.js, verdict.js, file-format.js and inner-files.js (above).
+    # The contents scan (app-inner-scan.js) keeps a draft per member.
+    'src/report-schema.js',
+    'src/report-model.js',
     # archive-analysis.js — canonical EXEC / DECOY classifier sets +
     # strict Zip-Slip / Tar-Slip traversal detector + common warning
     # builder shared across every archive renderer (zip / rar / 7z /
