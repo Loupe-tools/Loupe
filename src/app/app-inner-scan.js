@@ -12,7 +12,11 @@
 //     which `Verdict.compute` reads, so the container's verdict is at
 //     least that of the worst file inside and names it,
 //   • mirrors every item above low into `externalRefs` as an `IOC.PATTERN`
-//     row flagged `_inner`, so the sidebar and the exports list it.
+//     row flagged `_inner`, so the sidebar and the exports list it,
+//   • keeps the file's report node on its row (`item.report`, a draft from
+//     `LoupeReport.capture`, src/report-model.js): its verdict, rule hits,
+//     indicators, facts and bodies, within `PARSER_LIMITS.REPORT_*`. The
+//     file's findings themselves (buffers, parsed structures) are dropped.
 //
 // What gets scanned
 // -----------------
@@ -27,12 +31,14 @@
 // handler as `_loadFile`, on a shadow of the App (`Object.create(this)`
 // with its own `findings` / `currentResult`) whose `_headless` flag makes
 // the handler return after `analyzeForSecurity`. Then the same YARA rules
-// and the same decoder pass run on worker channels of their own, and
-// `Verdict.compute` reads the result. It skips the view, the indicator
-// sweep and the sidebar, so the verdict can differ from the one shown
-// when the file is opened only where that verdict depends on rendered
-// text (`tests/e2e-fixtures/corpus.spec.ts` holds the two to each other
-// over `examples/`).
+// and the same decoder pass run on worker channels of their own, the
+// indicator sweep runs over the text it has (a text format's own text, or
+// `_viewText`, and the VBA source), the decoded payloads' indicators are
+// merged as `_loadFile` merges them, and `Verdict.compute` reads the
+// result. It skips the view and the sidebar, so the verdict can differ
+// from the one shown when the file is opened only where that verdict
+// depends on rendered text (`tests/e2e-fixtures/corpus.spec.ts` holds the
+// two to each other over `examples/`).
 //
 // Lifetime
 // --------
@@ -59,17 +65,14 @@ const InnerScan = {
     'xslt', 'iqyslk', 'wsf', 'clickonce', 'eml', 'html', 'svg', 'json', 'csv',
   ])),
 
-  // Why a file was not analysed, as shown on its row.
-  WHY: Object.freeze({
-    size: 'Too large to analyse here. Open it to analyse it.',
-    unreadable: 'Could not be read (encrypted, or a compression method Loupe does not unpack).',
-    empty: 'Empty file.',
-    timeline: 'A log or table. Open it to view it as a Timeline.',
-    limit: 'Not reached: the contents scan hit its limit. Open it to analyse it.',
-    depth: 'Nested too deep to analyse here. Open it to analyse it.',
-    error: 'Analysis failed. Open it to see why.',
-    payload: 'The program this package installs: not analysed file by file here. Open it to analyse it.',
-  }),
+  // Why a file was not analysed, as shown on its row (src/inner-files.js).
+  WHY: InnerFiles.WHY,
+
+  // Run the indicator sweep over each member's text, as for an opened
+  // file; past SWEEP_SYNC_MAX characters (text and VBA source) it runs on
+  // the scan's own IOC worker channel, as `_loadFile` does past 256 KB.
+  SWEEP: true,
+  SWEEP_SYNC_MAX: 256 * 1024,
 
   // The scan's caps. One place, so a test can lower them.
   limits() {
@@ -114,10 +117,18 @@ const InnerScan = {
   },
 
   // A driver in a few words, for a row. A rule hit reads better as what
-  // the rule describes than as its name.
+  // the rule describes than as its name. One definition, shared with the
+  // report (src/report-model.js).
   reason(d) {
-    if (d.source === 'yara' && d.detail) return String(d.detail).replace(/\s+/g, ' ').trim();
-    return Verdict.driverText(d);
+    return LoupeReport.driverReason(d);
+  },
+
+  // MD5 / SHA-1 / SHA-256 of a member, for its report node. The SHAs come
+  // from WebCrypto (off the main thread); MD5 is the shared `_md5Bytes`.
+  async digests(u8) {
+    const subtle = (typeof crypto !== 'undefined') && crypto.subtle;
+    if (!subtle) return null;
+    return { sha256: _hashHex(await subtle.digest('SHA-256', u8)) };
   },
 
   // Tier counts over a list of items, plus how many were not analysed.
@@ -386,6 +397,12 @@ extendApp({
 
       const file = InnerScan.fileLike(name, buffer);
       if (this._innerIsTimeline(file, buffer)) return skip('timeline');
+      // The report node's hashes, computed off the main thread while the
+      // file is analysed (WebCrypto copies the bytes when it is called).
+      const digests = InnerScan.digests(new Uint8Array(buffer)).catch((e) => {
+        this._reportNonFatal('inner-scan:hash', e, { silent: true });
+        return null;
+      });
 
       // A file that starts loading tears down what the previous one left
       // running (`_loadFile` destroys every open pdf.js document), which
@@ -408,6 +425,7 @@ extendApp({
           cf.inner = InnerScan.state(cf._innerFiles.length);
           await this._innerScanList(scan, cf._innerFiles, cf.inner, depth + 1);
           if (scan.stopped) return item;
+          cf.inner.state = 'done';
           item.inner = InnerScan.counts(cf.inner.items);
         } else {
           item.innerSkipped = 'depth';
@@ -423,6 +441,9 @@ extendApp({
         item.reason = InnerScan.reason(v.drivers[0]);
         item.reasonIsInner = v.drivers[0].source === 'inner';
       }
+      item.dispatchId = res.dispatchId || '';
+      // What the report keeps of this file: its node, not its findings.
+      item.report = await this._innerReport(top, cf, res, item, buffer, digests);
       return item;
     } catch (err) {
       // A cancelled worker job means the scan was stopped; the item is
@@ -430,6 +451,29 @@ extendApp({
       if (err && err.message === 'superseded') { scan.stopped = true; return item; }
       this._reportNonFatal('inner-scan:' + name, err, { silent: true });
       return skip('error');
+    }
+  },
+
+  // The report node of an analysed member (src/report-model.js), within
+  // the scan's budget. Captured after its own members, so a container's
+  // node holds theirs. A failure here costs the node its detail, never
+  // the row its verdict.
+  async _innerReport(top, cf, res, item, buffer, digests) {
+    try {
+      const u8 = new Uint8Array(buffer);
+      const hashes = await digests;
+      const magic = this._detectMagic(u8);
+      const draft = LoupeReport.capture({
+        findings: cf, name: item.name, path: item.path, size: buffer.byteLength,
+        format: { id: res.dispatchId || null, tag: res.formatTag || null },
+        hashes, magic: magic ? magic.label : null, entropy: this._computeEntropy(u8),
+        text: res.text || null, innerSkipped: item.innerSkipped || null,
+      });
+      if (!top._report) top._report = LoupeReport.retainer();
+      return LoupeReport.retain(top._report, draft);
+    } catch (e) {
+      this._reportNonFatal('inner-scan:report', e, { silent: true });
+      return null;
     }
   },
 
@@ -478,6 +522,7 @@ extendApp({
     const cf = ctx.findings || RenderRoute._emptyFindings();
     const format = (result && (result.formatTag || result.dispatchId)) || '';
     const dispatchId = (result && result.dispatchId) || '';
+    const formatTag = (result && result.formatTag) || '';
 
     // The text a view of this file would show and scan: the file's own
     // text for the formats that are text, or what the renderer says it
@@ -507,10 +552,7 @@ extendApp({
           formatTag: format || null,
           mimeAttachments: cf._mimeAttachments || null,
         }, true);
-        // Only the payloads' severities matter here: they are what
-        // `Verdict.compute` reads. Their indicators are merged into the
-        // findings when the file is opened.
-        cf.encodedContent = (out.findings || []).filter(ef => ef && !ef._detectionOnly);
+        cf.encodedContent = (out.findings || []).filter(Boolean);
       } catch (e) {
         if (e && e.message === 'superseded') throw e;
         if (!(e && e.message === 'workers-unavailable')) {
@@ -550,10 +592,49 @@ extendApp({
       if (results) this._yaraRowsInto(cf, results, null);
     };
 
-    // The two passes are independent and each has a worker of its own.
-    await Promise.all([decode(), yara()]);
+    // The indicator sweep the opened file gets, over the text the scan
+    // has and the VBA source. It reads only the renderer's rows, so it
+    // runs alongside the other two passes.
+    const sweep = async () => {
+      if (!InnerScan.SWEEP) return null;
+      const vba = (cf.modules || []).map(m => (m && m.source) || '');
+      const size = vba.reduce((n, s) => n + s.length, text.length);
+      if (workers && size > InnerScan.SWEEP_SYNC_MAX) {
+        try {
+          const existingValues = (cf.externalRefs || []).concat(cf.interestingStrings || []).map(r => r && r.url);
+          const out = await wm.runIocExtract(text, { vbaModuleSources: vba, existingValues }, true);
+          return { rows: out.findings || [], dropped: out.droppedByType, seen: out.totalSeenByType };
+        } catch (e) {
+          if (e && e.message === 'superseded') throw e;
+          this._reportNonFatal('inner-scan:sweep', e, { silent: true });
+        }
+      }
+      const rows = ctx._extractInterestingStrings(text, cf);
+      return { rows, dropped: rows._droppedByType, seen: rows._totalSeenByType };
+    };
 
-    return { findings: cf, format };
+    // The passes are independent and each has a worker of its own.
+    const [, , swept] = await Promise.all([decode(), yara(), sweep()]);
+
+    // The indicator rows the opened file would list: the sweep's, then
+    // each decoded payload's, through the same helpers and in the same
+    // order as `_loadFile`. None of this moves the verdict; it fills the
+    // member's report node.
+    if (swept) {
+      const have = new Set((cf.externalRefs || []).concat(cf.interestingStrings || []).map(r => r && r.url));
+      const fresh = swept.rows.filter(r => r && r.url && !have.has(r.url) && have.add(r.url));
+      cf.interestingStrings = (cf.interestingStrings || []).concat(fresh);
+      ctx._backfillUrlSiblings(fresh);
+      if (swept.dropped && swept.dropped.size > 0) {
+        cf._iocTruncation = { droppedByType: swept.dropped, totalSeenByType: swept.seen };
+      }
+    }
+    ctx._mergeEncodedContent(cf.encodedContent, text);
+    cf.encodedContent = (cf.encodedContent || []).filter(ef => ef && !ef._detectionOnly);
+    if (typeof dedupeHostPivots === 'function') dedupeHostPivots(cf);
+    if (typeof annotateNicelist === 'function') annotateNicelist(cf);
+
+    return { findings: cf, format, dispatchId, formatTag, text };
   },
 
   // ── Showing the results ────────────────────────────────────────────────
