@@ -208,6 +208,31 @@ test('_mergeEncodedFindingIocs: stamps _encodedFinding + _decodedFrom on normal 
     `_decodedFrom must be the chain; got: ${row._decodedFrom}`);
 });
 
+test('_mergeEncodedFindingIocs: the back-ref lands on the URL row, not on its domain sibling', () => {
+  // With tldts loaded `pushIOC` adds the URL's domain right after it, so
+  // the row just pushed is not the last one.
+  const methods = {};
+  const ctx = loadModules(['vendor/tldts.min.js', 'src/constants.js', 'src/app/app-load.js'], {
+    shims: {
+      RendererDispatchFactory: { build: () => ({}) },
+      extendApp: (obj) => Object.assign(methods, obj),
+    },
+    expose: ['IOC'],
+  });
+  const findings = newFindings();
+  const ef = {
+    chain: ['Base64', 'text'], offset: 0, length: 10,
+    iocs: [{ type: ctx.IOC.URL, url: 'http://decoded.example.com/a', severity: 'high' }],
+  };
+  methods._mergeEncodedFindingIocs.call({ findings }, ef, '');
+  const url = findings.interestingStrings.find(r => r.type === ctx.IOC.URL);
+  const domain = findings.interestingStrings.find(r => r.type === ctx.IOC.DOMAIN);
+  assert.ok(domain, 'the domain sibling is emitted');
+  assert.strictEqual(url._encodedFinding, ef);
+  assert.equal(url._decodedFrom, 'Base64 → text');
+  assert.equal(domain._encodedFinding, undefined);
+});
+
 test('_mergeEncodedFindingIocs: does NOT stamp _encodedFinding on detection-only sentinels', () => {
   // Detection-only sentinels are filtered out of encodedContent
   // downstream; stamping a back-ref to them would point at a card

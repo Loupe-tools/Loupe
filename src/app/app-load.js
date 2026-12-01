@@ -1003,6 +1003,7 @@ extendApp({
         || (ef.offset !== undefined && ef.length && analysisText
              ? analysisText.substring(ef.offset, ef.offset + Math.min(ef.length, 200))
              : null);
+      const at = this.findings[bucket].length;
       pushIOC(this.findings, {
         type: ioc.type,
         value: ioc.url,
@@ -1015,10 +1016,12 @@ extendApp({
       });
       // `pushIOC` doesn't carry cross-flash back-refs (those are a
       // host-side concern, not part of the wire shape). Stamp them on
-      // the just-pushed entry for normal (non-sentinel) findings.
+      // the just-pushed entry for normal (non-sentinel) findings. It is
+      // the first row pushed: a URL's sibling rows (its domain, an IP
+      // literal) come after it.
       if (!ef._detectionOnly) {
-        const just = this.findings[bucket][this.findings[bucket].length - 1];
-        if (just && just.url === ioc.url) {
+        const just = this.findings[bucket][at];
+        if (just && just.type === ioc.type) {
           just._encodedFinding = ef;
           if (Array.isArray(ef.chain) && ef.chain.length) {
             just._decodedFrom = ef.chain.join(' → ');
