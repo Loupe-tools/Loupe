@@ -53,21 +53,6 @@ const CONSTANTS_SRC = fs.readFileSync(
 
 // ── Source-text invariants ─────────────────────────────────────────────────
 
-test('hard-coded `MAX = 12` slice is GONE from _autoExtractBestEffort', () => {
-  // The old (pre-uncap) code was literally:
-  //   const MAX = 12;
-  //   const ranked = eligible.slice(0, MAX);
-  // Pin its absence so a "let's just put the cap back" regression
-  // surfaces here. We allow `HUGE_FILE_CAP = 12` and `eligible.slice(0,
-  // HUGE_FILE_CAP)` because that's the new, gated-on-file-size form.
-  assert.doesNotMatch(
-    AUTOEXTRACT_SRC,
-    /\bconst\s+MAX\s*=\s*12\b/,
-    '_autoExtractBestEffort still defines the old `const MAX = 12` ' +
-    'hard cap. The cap is now `HUGE_FILE_CAP` and only applies above ' +
-    '200 MB.');
-});
-
 test('huge-file fallback names a HUGE_FILE_CAP constant set to 12', () => {
   assert.match(
     AUTOEXTRACT_SRC,

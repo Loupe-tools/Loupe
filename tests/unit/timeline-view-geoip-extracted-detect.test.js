@@ -51,14 +51,6 @@ const VIEW_SRC = fs.readFileSync(
 
 // ── _detectIpColumnsExtracted source-text invariants ───────────────────────
 
-test('_detectIpColumnsExtracted is defined exactly once in geoip mixin', () => {
-  const re = /^\s+_detectIpColumnsExtracted\s*\(/gm;
-  const matches = GEOIP_SRC.match(re) || [];
-  assert.equal(matches.length, 1,
-    `_detectIpColumnsExtracted must appear exactly once in the ` +
-    `geoip mixin (got ${matches.length})`);
-});
-
 // Helper — locate the body of `_detectIpColumnsExtracted` by anchoring
 // on the method definition (leading whitespace + `(` after the name)
 // rather than just the bare identifier (which also appears at the

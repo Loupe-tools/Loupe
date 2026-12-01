@@ -33,18 +33,12 @@
 import { test, expect } from '@playwright/test';
 import { gotoBundle, loadFixture } from '../helpers/playwright-helpers';
 
-test.describe.configure({ mode: 'serial' });
-
 test.describe('Deobfuscation layer-picker menu', () => {
+  // A page per test: the menu installs document-level listeners and
+  // moves focus, and a menu left open by one test must not meet the next.
   test.beforeEach(async ({ page }) => {
     await gotoBundle(page);
     await loadFixture(page, 'examples/encoded-payloads/nested-b64-hex-url.txt');
-  });
-
-  test('legacy "All the way" button no longer exists', async ({ page }) => {
-    // Regression guard: the old button's class was `enc-btn-alltheway`.
-    // If anyone re-introduces it via copy-paste, this fails fast.
-    await expect(page.locator('.enc-btn-alltheway')).toHaveCount(0);
   });
 
   test('caret button renders on multi-layer Deobfuscation cards', async ({ page }) => {

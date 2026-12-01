@@ -76,7 +76,9 @@ function buildSandbox() {
   'src/app/timeline/timeline-helpers.js',
   ];
 
-  const stubClass = 'class TimelineView { constructor() {} }\n';
+  const stubClass = 'class TimelineView { constructor() {} }\n' +
+    // What timeline-view.js defines for its mixins.
+    'function extendTimelineView(m, s) { Object.assign(s ? TimelineView : TimelineView.prototype, m); }\n';
 
   const tail = [
     'src/app/timeline/timeline-drawer.js',

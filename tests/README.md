@@ -15,12 +15,13 @@ that constraint while adding several complementary layers:
 Everything is wired through `make.py`:
 
 ```bash
-python make.py test          # full pipeline: test-build → test-unit → test-e2e
+python make.py test          # full pipeline: test-build → test-unit → fuzz-replay → test-e2e
 python make.py test-build    # rebuild docs/index.test.html (--test-api)
 python make.py test-unit     # node:test under tests/unit/
 python make.py test-e2e      # Playwright under tests/e2e-fixtures/ + tests/e2e-ui/
 python make.py perf          # Timeline perf harness (opt-in)
-python make.py fuzz          # fuzz harness under tests/fuzz/ (opt-in)
+python make.py fuzz-replay   # every fuzz target's seeds + seeded mutations, plain Node (~8 s)
+python make.py fuzz          # open-ended Jazzer.js fuzzing under tests/fuzz/ (opt-in)
 ```
 
 `python make.py` (no args) is **unchanged** — the test pipeline is opt-in
@@ -273,11 +274,15 @@ input/textarea focus gate.
 
 ## Fuzz harness — `tests/fuzz/`
 
-Opt-in only. `python make.py fuzz` runs every discovered
-`tests/fuzz/targets/**/*.fuzz.js` target under Jazzer.js by default;
-`python scripts/run_fuzz.py --replay --quick` is the fastest no-`npm`
-smoke path and is the same path used by crash reproduction,
-minimisation, and promoted regression tests.
+`python make.py fuzz-replay` (`scripts/run_fuzz.py --replay --quick`)
+runs every target's seeds and 20 seeded mutations of each in plain
+Node. It is deterministic, takes a few seconds, and is part of
+`make.py test` and the CI unit job. It is the same path used by crash
+reproduction, minimisation, and promoted regression tests.
+
+`python make.py fuzz` runs every discovered
+`tests/fuzz/targets/**/*.fuzz.js` target under Jazzer.js and is opt-in:
+open-ended fuzzing is a deliberate, manual activity.
 
 Loader model:
 

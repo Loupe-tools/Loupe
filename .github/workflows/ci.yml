@@ -297,6 +297,12 @@ jobs:
       - name: Run unit tests
         run: python make.py test-unit
 
+      # Every fuzz target's seeds plus a few seeded mutations of each, in
+      # plain Node. Deterministic and quick; the open-ended Jazzer run
+      # stays manual (tests/fuzz/README.md).
+      - name: Replay fuzz seeds
+        run: python make.py fuzz-replay
+
   e2e:
     name: e2e tests (Playwright)
     # ubuntu-latest is 26.04. Playwright 1.56 (PLAYWRIGHT_VERSION in

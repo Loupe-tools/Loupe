@@ -23,10 +23,10 @@
 // stringify shape.
 //
 // Loads AFTER timeline-view.js so the class identifier exists when
-// `Object.assign(TimelineView, {...})` runs.
+// `extendTimelineView({...}, true)` runs.
 // ════════════════════════════════════════════════════════════════════════════
 
-Object.assign(TimelineView, {
+extendTimelineView({
 
   _loadBucketPref() {
     const v = safeStorage.get(TIMELINE_KEYS.BUCKET);
@@ -274,4 +274,4 @@ Object.assign(TimelineView, {
     safeStorage.setJSON(TIMELINE_KEYS.SUS_MARKS, all);
   },
 
-});
+}, true);

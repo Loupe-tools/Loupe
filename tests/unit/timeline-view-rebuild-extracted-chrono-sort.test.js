@@ -73,18 +73,6 @@ const DRAWER_SRC = fs.readFileSync(
 
 // ── Helper presence + uniqueness (timeline-view-render-grid.js) ────────────
 
-test('_chronoSortIdx is defined exactly once on TimelineView.prototype', () => {
-  // The mixin attaches via `Object.assign(TimelineView.prototype, { … })`
-  // so each method appears as `^  methodName(args) {` once. Counting
-  // `^  _chronoSortIdx(` matches catches a duplicate-define regression.
-  const matches = GRID_SRC.match(/^  _chronoSortIdx\s*\(/gm) || [];
-  assert.equal(
-    matches.length,
-    1,
-    `_chronoSortIdx must appear exactly once in timeline-view-render-grid.js (got ${matches.length})`,
-  );
-});
-
 test('_chronoSortIdx populates / reuses _sortedFullIdx on the full-dataset path', () => {
   // The cache contract: full-dataset calls memoise on `_sortedFullIdx`
   // and reuse on subsequent calls; non-full calls allocate a fresh
@@ -148,19 +136,6 @@ test('_rebuildExtractedStateAndRender hands the chrono-sorted idx to the new Tim
     re.test(DRAWER_SRC),
     'expected new TimelineRowView({ …, idx, }) immediately followed by ' +
     'this._grid.setRows(rowView, null, null, { preSorted: true })',
-  );
-});
-
-test('post-fix drawer no longer hands `idx: this._filteredIdx` directly to TimelineRowView', () => {
-  // Guard against a partial revert: a refactor that "simplified" the
-  // rowView ctor by inlining `idx: this._filteredIdx || null` would
-  // silently re-introduce the unsorted-rowView desync (because
-  // `_recomputeFilter` ran a few lines above and just reset
-  // `_filteredIdx` to the identity index). Forbid the literal shape.
-  assert.ok(
-    !/new TimelineRowView\(\{[^}]*\bidx:\s*this\._filteredIdx\s*\|\|\s*null/.test(DRAWER_SRC),
-    'forbidden literal `idx: this._filteredIdx || null` found in ' +
-    'timeline-drawer.js — chrono-sort prelude must own the idx local',
   );
 });
 

@@ -683,7 +683,7 @@ class TimelineView {
   // ignore-one-column index helper, bucket-size resolver, and
   // `_computeChartData` (the histogram bucketer) live in the sibling
   // mixin `timeline-view-filter.js` (B2c). Methods attach to the
-  // prototype via `Object.assign(TimelineView.prototype, {...})`.
+  // prototype via `extendTimelineView({...})`.
 
   // ── DOM ──────────────────────────────────────────────────────────────────
   _buildDOM() {
@@ -1861,3 +1861,22 @@ class TimelineView {
   // dispatch.
 }
 
+// ── Mixins ───────────────────────────────────────────────────────────────────
+// The rest of TimelineView lives in sibling files (filter, grid, chart,
+// popovers, export, GeoIP, …), each adding its methods through
+// `extendTimelineView({...})`, or `extendTimelineView({...}, true)` for
+// statics. A name that is already defined throws at load: with a plain
+// `Object.assign` the later definition would silently replace the
+// earlier one. Same contract as `extendApp` (src/app/app-core.js).
+function extendTimelineView(members, statics) {
+  const target = statics ? TimelineView : TimelineView.prototype;
+  for (const k of Object.keys(members)) {
+    if (Object.prototype.hasOwnProperty.call(target, k)) {
+      throw new Error(
+        `extendTimelineView: TimelineView${statics ? '' : '.prototype'}.${k} is already defined. ` +
+        'Two files define the same member — rename one.'
+      );
+    }
+  }
+  Object.assign(target, members);
+}

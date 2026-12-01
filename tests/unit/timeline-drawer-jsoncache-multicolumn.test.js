@@ -52,7 +52,9 @@ function loadDrawerSandbox() {
     path.join(REPO_ROOT, 'src/app/timeline/timeline-drawer.js'), 'utf8');
 
   // Minimal stub class — the mixin attaches to its prototype.
-  const stubClass = 'class TimelineView { constructor() {} }\n';
+  const stubClass = 'class TimelineView { constructor() {} }\n' +
+    // What timeline-view.js defines for its mixins.
+    'function extendTimelineView(m, s) { Object.assign(s ? TimelineView : TimelineView.prototype, m); }\n';
   const expose = '\nglobalThis.TimelineView = TimelineView;\n';
 
   const combined =

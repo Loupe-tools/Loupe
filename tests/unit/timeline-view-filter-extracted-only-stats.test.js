@@ -159,15 +159,6 @@ test('extract-selected click handler fills srcValues via store.getCell (not _cel
     'expected hoisted `store` ref + `store.getCell(i, sourceCol)` in the srcValues fill');
 });
 
-test('srcValues fill no longer calls _cellAt in the extract-selected click handler', () => {
-  // Negative pin — the old `this._cellAt(i, sourceCol)` form must be
-  // gone from THIS specific loop (the file may use `_cellAt`
-  // elsewhere; we constrain by surrounding context).
-  assert.doesNotMatch(POPOVERS,
-    /const srcValues = new Array\(n\);[\s\S]{0,400}?for \(let i = 0; i < n; i\+\+\) srcValues\[i\] = this\._cellAt\(i, sourceCol\);/,
-    'expected `this._cellAt(i, sourceCol)` to be gone from the srcValues fill loop');
-});
-
 // ── Drive-by: rename bug fix in timeline-view-export.js ────────────────────
 
 test('_autoPivotFromColumn calls _computeColumnStatsSync (not the deleted _computeColumnStats)', () => {

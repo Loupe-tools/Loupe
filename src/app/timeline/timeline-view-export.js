@@ -43,7 +43,7 @@
 // Loads AFTER timeline-view.js (which declares `class TimelineView`).
 // ════════════════════════════════════════════════════════════════════════════
 
-Object.assign(TimelineView.prototype, {
+extendTimelineView({
 
   // ── Pivot ────────────────────────────────────────────────────────────────
   // Auto-pivot heuristic — pick sensible Rows / Cols / Aggregate selections

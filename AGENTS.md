@@ -68,7 +68,7 @@ examples/              Fixture corpus.
 python3 make.py                    # all pre-build gates → build → contract (~10 s)
 python3 make.py build contract     # quick re-verify after a src/ edit
 python3 make.py <gate>             # one gate; names are printed by the full run
-python3 make.py test               # gates → test build → unit → e2e (~4 min)
+python3 make.py test               # gates → test build → unit → fuzz replay → e2e (~4 min)
 python3 make.py test-unit
 python3 scripts/run_tests_e2e.py tests/e2e-ui/workspace.spec.ts   # one spec
 python3 scripts/run_tests_e2e.py --grep "phishing"
@@ -99,7 +99,9 @@ CI on `main`, then signs, releases, and deploys. Actions are pinned by SHA.
   SheetJS, pdf.js, and highlight.js ship as `text/plain` slots that
   `LoupeLazy.ensure()` compiles on first use. No bundler, modules, `eval`,
   `new Function`, or network.
-- `App` is one class extended by `src/app/app-*.js` via `extendApp({...})`.
+- `App` is one class extended by `src/app/app-*.js` via `extendApp({...})`;
+  `TimelineView` by `src/app/timeline/*.js` via `extendTimelineView({...})`.
+  Both throw on a name that is already defined.
 - Ingress: drop / picker / paste → `App._handleFiles` → `_loadFile` →
   `_workspaceBeforeLoad` → Timeline route or `RenderRoute.run` → renderer →
   sidebar → auto-YARA.

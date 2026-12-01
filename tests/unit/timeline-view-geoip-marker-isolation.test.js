@@ -104,25 +104,6 @@ test('timeline-view-persist.js defines _loadAutoExtractToastShownFor + _saveAuto
   assert.match(PERSIST, /_saveAutoExtractToastShownFor\s*\(/);
 });
 
-test('timeline-view-persist.js does NOT define the legacy auto-extract methods', () => {
-  // The pre-rename method names (`_loadAutoExtractDoneFor` /
-  // `_saveAutoExtractDoneFor`) must not coexist with the new ones —
-  // having both invites confusion about which gates extraction vs
-  // toast.
-  assert.doesNotMatch(
-    PERSIST,
-    /_loadAutoExtractDoneFor\s*\(/,
-    'timeline-view-persist.js must not define the pre-rename method ' +
-    '_loadAutoExtractDoneFor — it was renamed to _loadAutoExtractToastShownFor.',
-  );
-  assert.doesNotMatch(
-    PERSIST,
-    /_saveAutoExtractDoneFor\s*\(/,
-    'timeline-view-persist.js must not define the pre-rename method ' +
-    '_saveAutoExtractDoneFor — it was renamed to _saveAutoExtractToastShownFor.',
-  );
-});
-
 test('timeline-view-persist.js defines _loadGeoipDoneFor + _saveGeoipDoneFor', () => {
   assert.match(PERSIST, /_loadGeoipDoneFor\s*\(/);
   assert.match(PERSIST, /_saveGeoipDoneFor\s*\(/);

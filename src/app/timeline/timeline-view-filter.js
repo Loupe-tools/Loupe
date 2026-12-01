@@ -80,7 +80,7 @@ function _tlCompositeDetectionBitmap(view) {
   return bm;
 }
 
-Object.assign(TimelineView.prototype, {
+extendTimelineView({
 
   // ── Timestamp parsing ────────────────────────────────────────────────────
   // Also (re-)derives `_timeIsNumeric` from the column's shape. When the

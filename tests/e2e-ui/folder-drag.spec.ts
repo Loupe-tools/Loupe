@@ -38,8 +38,6 @@ import { test, expect } from '@playwright/test';
 import { gotoBundle } from '../helpers/playwright-helpers';
 
 test.describe('folder ingest', () => {
-  test.describe.configure({ mode: 'serial' });
-
   test.beforeEach(async ({ page }) => {
     await gotoBundle(page);
   });

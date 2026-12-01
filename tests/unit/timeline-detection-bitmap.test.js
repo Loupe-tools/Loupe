@@ -19,7 +19,12 @@ const ctx = loadModules([
   'src/app/timeline/timeline-query.js',
   'src/app/timeline/timeline-view-filter.js',
 ], {
-  shims: { TimelineView: class TimelineView {} },
+  shims: (() => {
+    class TimelineView {}
+    // What timeline-view.js defines for its mixins.
+    const extendTimelineView = (m, s) => { Object.assign(s ? TimelineView : TimelineView.prototype, m); };
+    return { TimelineView, extendTimelineView };
+  })(),
   expose: ['_tlTokenize', '_tlParseQuery', '_tlCompileAst', 'IOC', 'EVTX_COLUMNS', 'TimelineView'],
 });
 

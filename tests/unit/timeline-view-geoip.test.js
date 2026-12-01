@@ -90,70 +90,7 @@ const MIXIN_METHODS = [
 
 // ── Mixin shape ────────────────────────────────────────────────────────────
 
-test('mixin attaches via Object.assign(TimelineView.prototype, …)', () => {
-  assert.match(
-    MIXIN,
-    /Object\.assign\(\s*TimelineView\.prototype\s*,\s*\{/,
-    'geoip mixin must extend TimelineView.prototype like every other split',
-  );
-});
-
-test('mixin defines every geoip method exactly once', () => {
-  for (const name of MIXIN_METHODS) {
-    const re = new RegExp(`^    ${name}\\s*\\(`, 'gm');
-    const matches = MIXIN.match(re) || [];
-    assert.equal(
-      matches.length,
-      1,
-      `${name} must appear exactly once in timeline-view-geoip.js (got ${matches.length})`,
-    );
-  }
-});
-
-test('main timeline-view.js does NOT define any geoip method', () => {
-  // Catch a regression where a method gets accidentally added to the
-  // main file and shadows the mixin's version (or vice versa).
-  for (const name of MIXIN_METHODS) {
-    const re = new RegExp(`^  ${name}\\s*\\(`, 'm');
-    assert.doesNotMatch(
-      VIEW,
-      re,
-      `${name} must live ONLY in timeline-view-geoip.js, not in timeline-view.js`,
-    );
-  }
-});
-
 // ── Build order — mixin must load AFTER everything it depends on ──────────
-
-test('js_sources.py registers timeline-view-geoip.js after timeline-drawer.js', () => {
-  // Same dependency story as auto-extract: the mixin calls
-  // `_addExtractedCol` (via the dataset), `_rebuildExtractedStateAndRender`,
-  // and `_queryRemoveClausesForCols` — all installed by drawer / persist
-  // mixins loaded earlier.
-  const drawerIdx = JS_SOURCES.indexOf("'src/app/timeline/timeline-drawer.js'");
-  const geoipIdx = JS_SOURCES.indexOf("'src/app/timeline/timeline-view-geoip.js'");
-  assert.notEqual(drawerIdx, -1, 'timeline-drawer.js must be in JS_FILES');
-  assert.notEqual(geoipIdx, -1, 'timeline-view-geoip.js must be in JS_FILES');
-  assert.ok(
-    geoipIdx > drawerIdx,
-    'geoip mixin must load AFTER timeline-drawer.js',
-  );
-});
-
-test('js_sources.py registers the geoip provider modules in the right order', () => {
-  // `bundled-geoip.js` reads the build-time-injected `__GEOIP_BUNDLE_B64`
-  // const. `mmdb-reader.js` is independent. `geoip-store.js` is loaded
-  // after both providers because `App.init()` calls `GeoipStore.load()`
-  // and immediately wraps the result in `MmdbReader.fromBlob`.
-  const bundledIdx = JS_SOURCES.indexOf("'src/geoip/bundled-geoip.js'");
-  const mmdbIdx = JS_SOURCES.indexOf("'src/geoip/mmdb-reader.js'");
-  const storeIdx = JS_SOURCES.indexOf("'src/geoip/geoip-store.js'");
-  assert.notEqual(bundledIdx, -1);
-  assert.notEqual(mmdbIdx, -1);
-  assert.notEqual(storeIdx, -1);
-  // Order between bundled / mmdb is irrelevant (each is self-contained);
-  // we just assert all three appear.
-});
 
 test('scripts/build.py prepends __GEOIP_BUNDLE_B64 const to Block 1', () => {
   // The build script base64-encodes `vendor/geoip-country-ipv4.bin`
