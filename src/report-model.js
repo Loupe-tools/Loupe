@@ -47,6 +47,10 @@
 // Caps: `PARSER_LIMITS.REPORT_*` (SECURITY.md § Parser Limits). Whatever is
 // cut is counted in the node's `truncated`.
 //
+// `report.unavailable` lists what the program that built the report could
+// not check (`opts.unavailable(root)`): always empty in the page; the Node
+// build (src/node/analyse.js) fills it.
+//
 // Pure: no DOM, no App. Needs constants.js (IOC, PARSER_LIMITS),
 // verdict.js, file-format.js and inner-files.js (the reasons a file was not
 // analysed).
@@ -948,12 +952,21 @@ const LoupeReport = (() => {
       tool: { name: 'Loupe', version: o.version ? String(o.version) : null },
       limits: { nodes: L.nodes, rows: L.rows, string: L.string, body: L.body, bytes: L.bytes },
       truncated: false,
+      // What the program that built the report could not check, and where
+      // that matters (`[{ id, text, nodes }]`). Empty in the page; the Node
+      // build fills it (`o.unavailable(root)`, src/node/analyse.js).
+      unavailable: [],
       root,
       bodies,
     };
     countAll(root);
+    if (typeof o.unavailable === 'function') report.unavailable = o.unavailable(root) || [];
     fitBytes(report, L);
     countAll(root);
+    if (report.unavailable.length) {
+      const ids = new Set(index(report).keys());
+      for (const u of report.unavailable) u.nodes = u.nodes.filter(id => ids.has(id));
+    }
     report.truncated = anyCut(root);
     return report;
   }

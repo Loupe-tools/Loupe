@@ -54,6 +54,11 @@ const LoupeReportSchema = (() => {
       tool: obj({ name: S('loupe'), version: SN('loupe') }),
       limits: obj({ nodes: INT, rows: INT, string: INT, body: INT, bytes: INT }),
       truncated: { type: 'boolean', description: 'Something somewhere was cut to fit the limits.' },
+      unavailable: {
+        type: 'array',
+        description: 'What the program that built this report could not check, and the nodes it concerns. Empty in the page.',
+        items: obj({ id: S('loupe'), text: S('loupe'), nodes: { type: 'array', items: S('loupe') } }),
+      },
       root: ref('node'),
       bodies: {
         type: 'object',
@@ -61,7 +66,7 @@ const LoupeReportSchema = (() => {
         additionalProperties: S('file'),
       },
     },
-    required: ['schema', 'version', 'tool', 'limits', 'truncated', 'root', 'bodies'],
+    required: ['schema', 'version', 'tool', 'limits', 'truncated', 'unavailable', 'root', 'bodies'],
     additionalProperties: false,
     $defs: {
       node: obj({
