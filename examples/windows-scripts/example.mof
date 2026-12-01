@@ -1,0 +1,24 @@
+// Inert example: the WMI event-subscription persistence triad (T1546.003).
+// Never compile this with mofcomp.exe. The command only writes a marker file.
+#pragma namespace("\\\\.\\root\\subscription")
+
+instance of __EventFilter as $Filter
+{
+    Name = "LoupeExampleFilter";
+    EventNamespace = "root\\cimv2";
+    QueryLanguage = "WQL";
+    Query = "SELECT * FROM __InstanceModificationEvent WITHIN 60 WHERE TargetInstance ISA 'Win32_PerfFormattedData_PerfOS_System' AND TargetInstance.SystemUpTime >= 240";
+};
+
+instance of CommandLineEventConsumer as $Consumer
+{
+    Name = "LoupeExampleConsumer";
+    CommandLineTemplate = "cmd.exe /c echo loupe-example > C:\\Users\\Public\\loupe-example.txt";
+    RunInteractively = false;
+};
+
+instance of __FilterToConsumerBinding
+{
+    Filter = $Filter;
+    Consumer = $Consumer;
+};

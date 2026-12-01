@@ -131,36 +131,34 @@ Playwright cannot drive a file dialog; that's incorrect —
 
 ### Wall-time and parallelism
 
-The full e2e suite walks ~290 fixture loads across ~22 spec files in
-roughly 60–90 seconds locally (`python make.py test-e2e`). Two pieces
-make that possible:
+The e2e suite takes about four minutes on a two-core machine with one
+worker (`python make.py test-e2e`) and less on CI, which runs four.
 
 1. **Page reuse via `useSharedBundlePage()`** (in
    `tests/helpers/playwright-helpers.ts`). Most fixture specs install a
    `beforeAll` that opens one bundle page, then run their tests in
    serial against that single page (`test.describe.configure({ mode:
-   'serial' })`). Re-using the page avoids the ~200 ms-per-test cost of
-   loading the 9 MB bundle from `file://`. Tests must therefore tolerate
+   'serial' })`). Re-using the page avoids loading the 10 MB bundle from
+   `file://` for every test (about 0.45 s). Tests must therefore tolerate
    prior-load state — see the cross-load reset in
    `_testApiResetCrossLoadState` (`src/app/app-test-api.js`), which
    clears `findings`, `currentResult`, `_fileMeta`, `_skipTimelineRoute`,
    the in-flight Timeline mount, and the workspace file list before every
-   load. UI specs
-   (`tests/e2e-ui/`) opt OUT — they need a virgin DOM and use
-   `beforeEach(gotoBundle)`.
+   load. UI specs (`tests/e2e-ui/`) that need a virgin DOM use
+   `beforeEach(gotoBundle)` instead.
 
-2. **Spec-file parallelism**. `tests/playwright.config.ts` sets
-   `fullyParallel: true` with `workers: '50%'` locally and `workers: 2`
-   on CI. Different `.spec.ts` files run on different workers; tests
-   inside one file remain serial because they share a page.
+2. **Parallelism**. `tests/playwright.config.ts` sets
+   `fullyParallel: true` with `workers: '50%'` locally and `workers: 4`
+   on CI. Tests in one file run on different workers unless the file
+   shares a page (serial mode). The page under test runs worker threads
+   of its own (YARA, decoding, hashing), so one Playwright worker keeps
+   about two cores busy.
 
-The matrix and YARA-coverage walks (138 + 56 fixtures) deliberately
-collapse into single tests with `test.step` + `expect.soft` per record
-rather than minting 138 / 56 individual `test()` blocks. Each block
-would otherwise re-open the bundle, which dominated the previous wall
-time. The `test.step` form keeps per-record reporting intact (the
-failed step's `fixture` shows up in the report) without paying the
-per-test overhead.
+3. **What a load costs.** Opening a fixture takes about 125 ms: 30 ms in
+   the renderer, the rest in the decoder and YARA jobs and the sidebar.
+   Those jobs reuse their workers between files (`worker-manager.js`,
+   keep-alive); without that each load pays about 100 ms more to start
+   them.
 
 ### Playwright provisioning
 
@@ -195,65 +193,63 @@ python scripts/run_tests_e2e.py tests/e2e-fixtures/email.spec.ts
 `make.py test-e2e` doesn't forward extra args (it's a pure orchestrator
 step) — invoke `scripts/run_tests_e2e.py` directly when you need them.
 
-## Coverage layers added by the fixture-walk pass
+## What the e2e layers check
 
-A subsequent expansion pass added several layers that broaden coverage
-across the entire `examples/` corpus. Each is built on the same
-test-API surface — no new ingress paths.
+### The corpus walk (`expected.jsonl` + `corpus.spec.ts`)
 
-### Snapshot matrix (`expected.jsonl` + `snapshot-matrix.spec.ts`)
+`tests/e2e-fixtures/expected.jsonl` holds one record per file under
+`examples/`: route (Timeline or analyser), renderer, format tag, the
+**exact** verdict tier, every YARA rule that fires, the indicator types,
+a lower bound on the indicator count, and the row count for a Timeline.
+`corpus.spec.ts` opens every fixture and compares. For each it also:
 
-`tests/e2e-fixtures/expected.jsonl` is one JSON record per fixture
-encoding range-based assertions: `formatTag` pin, Timeline-route
-boolean, `riskFloor` (lower-bound band), `iocTypeMustInclude` subset,
-`iocCountAtLeast` lower bound, and a small `yaraRulesMustInclude` set
-of family-anchor rules. The spec walks every record (138 fixtures)
-inside a single Playwright `test()` using `test.step` + `expect.soft`
-per record, sharing one bundle page across the walk. A failure in any
-step surfaces in the test report with the offending record's
-`fixture` field; `expect.soft` lets the walk continue past a single
-regression so the report enumerates *every* drift in one run instead
-of stopping at the first.
+- opens the file again under a name with no extension and requires the
+  same format, verdict, indicator count and report sections (a sample
+  named by hash must get the same analysis);
+- requires that nothing went wrong while loading: no uncaught page
+  error, no `_reportNonFatal` call, no error box in the view and no
+  "parser failed" row. A parser that throws half-way still shows
+  something, and this is what notices.
 
-Why ranges, not exact pins? See the comment block at the top of
-`snapshot-matrix.spec.ts`. Short version: a renderer that *adds* a row
-or *escalates* risk shouldn't break the matrix; only regressions
-that drop rows / demote risk / drop family rules will.
+The tier is pinned exactly because a benign fixture that turns critical
+is as much a regression as a malicious one that turns low. The rules
+are a must-include list: a rule that stops firing fails, a rule that
+starts firing does not (unless it moves the tier).
 
-After the walk, the same test drops every fixture together as one pile
-of files and compares the tier the contents scan gives each
-(`src/app/app-inner-scan.js`, analysis without a view) with the tier the
-fixture showed when it was opened. A difference fails: the two paths
-must agree. `tests/e2e-ui/inner-scan.spec.ts` covers the scan's UI
-(rows, tally, nesting, limits, drill-down).
+The walk is cut into six `test()`s, each with a page of its own, so it
+spreads over the workers; inside one, each fixture is a `test.step`
+with `expect.soft`, so one run reports every drift. Three more tests in
+the same file:
 
-To regenerate after a deliberate baseline shift:
+- `expected.jsonl` has exactly one record per file on disk;
+- every renderer in `scripts/dispatch-manifest.toml` is reached by at
+  least one fixture;
+- the whole corpus dropped as one pile of files: the contents scan
+  (`src/app/app-inner-scan.js`, analysis without a view) must give each
+  file the tier in its record. `tests/e2e-ui/inner-scan.spec.ts` covers
+  the scan's UI (rows, tally, nesting, limits, drill-down).
+
+Known gaps are lists that may only shrink; an entry that no longer
+applies fails too: `verdict-unexplained.json` (a renderer tier with no
+row that explains it) and `NAME_ONLY` in the spec (formats with no
+content signature).
+
+After a deliberate change to what a fixture shows, or a new fixture:
 
 ```bash
-LOUPE_EXPLORE=1 python scripts/run_tests_e2e.py tests/explore/dump-fixtures.spec.ts
+LOUPE_UPDATE=1 python scripts/run_tests_e2e.py tests/e2e-fixtures/corpus.spec.ts
 python scripts/gen_expected.py
 git diff tests/e2e-fixtures/expected.jsonl
 ```
 
-### YARA rule coverage (`yara-rules-fired.json` + `yara-rules-coverage.spec.ts`)
-
-Inverse of the matrix: for every YARA rule that fires across the
-corpus, the JSON manifest records its first-anchor fixture. The spec
-loads each anchor once and asserts every "rules anchored here"
-continues to fire. This catches the long tail of ~50 rules that
-`expected.jsonl` deliberately doesn't pin (it caps at three
-family-anchor rules per fixture). Same single-test + `test.step` +
-`expect.soft` pattern as the snapshot matrix.
-
-Unanchored rules (rules with no fixture coverage at all) are tracked
-in the manifest's `unanchoredRules` field — documentation only, not
-gated by CI. Add fixtures or rules incrementally; running
-`python scripts/gen_yara_coverage.py` re-derives both numbers.
+Update mode opens every file on disk and writes what it saw to
+`dist/corpus/`; `gen_expected.py` merges that into `expected.jsonl`.
+Read the diff: every changed line should follow from the change made.
 
 ### Per-renderer e2e smokes (`tests/e2e-fixtures/*.spec.ts`)
 
-In addition to email / encoded-payloads / pe / web, the corpus now
-has dedicated smokes for: archives, browser-extensions, crypto, elf,
+Besides email / encoded-payloads / pe / web there are dedicated
+smokes for: archives, browser-extensions, crypto, elf,
 forensics, images, java, macos (scripts + system), npm, office, pdf,
 windows-installers, windows-scripts. Each spec anchors family-level
 invariants per renderer (e.g. `MSIX_*` cluster fires for `.msix`,
@@ -329,10 +325,11 @@ and the existing `dist/test-deps/` Playwright rig; cost when
 * **Visual regressions.** Playwright screenshot diffs over a
   reference theme set would catch CSS / layout regressions; not yet
   wired.
-* **Long-tail YARA rule coverage.** 331 rules are currently
-  unanchored — see `yara-rules-fired.json:unanchoredRules`. CI
-  doesn't block on growing this list, but new fixtures should
-  incrementally close the gap.
+* **Long-tail YARA rule coverage.** About half the bundled rules
+  fire on no fixture (`corpus.spec.ts` prints the numbers). They are
+  parsed and shown reachable by `tests/unit/yara-rules-reachable.test.js`,
+  but nothing would notice if one stopped matching real input. New
+  fixtures close the gap.
 
 ## Troubleshooting
 

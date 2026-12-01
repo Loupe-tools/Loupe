@@ -424,9 +424,10 @@ reads. Nested containers are followed `INNER_MAX_DEPTH` levels.
 - **Same verdict as when opened.** YARA scans
   `currentResult.yaraBuffer`, else the file's text, else its bytes. A
   renderer whose view scans some other text (a package's manifest) sets
-  `findings._viewText` to it. The snapshot matrix ends by dropping every
-  fixture as one pile and comparing each scan tier with the tier the
-  fixture showed when opened; a difference fails.
+  `findings._viewText` to it. `corpus.spec.ts` drops every fixture as
+  one pile and compares each scan tier with the tier in the fixture's
+  `expected.jsonl` record (the one it shows when opened); a difference
+  fails.
 - **Lifetime.** One scan at a time, tied to the container's `findings`.
   It runs while that container is shown, is a parent of what is shown,
   or sits in a hidden workspace entry, and pauses while a file is
@@ -477,6 +478,18 @@ takes ownership). Each load bumps a cancellation token; stale
 `onmessage` from a terminated worker drops silently. `run*` brackets
 calls with `WORKER_TIMEOUT_MS` (5 min; Timeline 30 min); on expiry
 `terminate()` real-preempts the JS engine.
+
+**Keep-alive.** Starting a worker compiles its bundle and, for YARA,
+parses the rules: about 100 ms per job on two cores, and every opened
+file runs a decoder job and a YARA job. The YARA and decoder channels
+(`yara`, `yaraDecoded`, `encoded`, and the contents scan's `yaraInner` /
+`encodedInner`) therefore keep the worker of a job that reported `done`
+and give it the channel's next job. A job that is cancelled, fails or
+times out still terminates its worker, a kept worker is terminated
+after 30 s idle, and a cancel with nothing in flight leaves it alone.
+So a worker script on one of these channels **must not carry state
+from one message to the next** (the YARA worker's parsed-rules cache,
+keyed on the rule source, is the one exception).
 
 | Worker | Spawner | Purpose |
 |---|---|---|
@@ -638,10 +651,10 @@ name:
   must be more than two ASCII letters: `MZ,Intensity` opens CSVs and
   `BMI` opens notes.
 
-`tests/e2e-fixtures/name-independence.spec.ts` loads every fixture
-under its own name and under a hash, and fails if the format, verdict,
-indicator count or Summary sections differ. The fixtures whose format
-has no content signature are listed there and in
+`tests/e2e-fixtures/corpus.spec.ts` loads every fixture under its own
+name and under a hash, and fails if the format, verdict, indicator
+count or Summary sections differ. The fixtures whose format has no
+content signature are listed there and in
 `tests/unit/format-by-content.test.js`; the list may only shrink.
 
 ### The five rules
@@ -719,7 +732,7 @@ evidence (a YARA rescan without a rule) lowers it. Read the tier with
 **Every tier above `low` needs a row that says why**: a detection in
 `externalRefs`, an indicator rated `medium` or above, the macro facts
 (`hasMacros`, `autoExec`), or a reason passed as
-`escalateRisk(f, tier, 'reason')`. The snapshot matrix fails on a
+`escalateRisk(f, tier, 'reason')`. `corpus.spec.ts` fails on a
 fixture whose renderer tier has no such row;
 `tests/e2e-fixtures/verdict-unexplained.json` lists the known gaps
 (renderers that still sum a score) and may only shrink.

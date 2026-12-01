@@ -33,6 +33,12 @@
 //      `err._watchdogTimeout` continue to work.
 //   7. `runDecodedYara([])` short-circuits to a resolved empty result
 //      WITHOUT spawning a worker (the empty-input optimisation).
+//   8. Keep-alive: on the YARA and decoder channels the worker of a job
+//      that reported `done` is kept and runs the channel's next job. A
+//      cancelled, failed or timed-out job still terminates its worker;
+//      a cancel between jobs keeps the idle one; an idle worker is
+//      terminated after `IDLE_MS`, or at once by `releaseIdle()`. Other
+//      channels terminate after every job.
 //
 // Mocking strategy
 // ----------------
@@ -84,6 +90,7 @@ function makeManager(opts) {
     __TIMELINE_WORKER_BUNDLE_SRC: 'self.close();',
     __ENCODED_WORKER_BUNDLE_SRC: 'self.close();',
     __IOC_EXTRACT_WORKER_BUNDLE_SRC: 'self.close();',
+    __HASH_WORKER_BUNDLE_SRC: 'self.close();',
   };
   if (o.constructorThrows) {
     // Replace the Worker shim with one that throws on construction —
@@ -161,8 +168,12 @@ test('runYara resolves with the decoded done payload', async () => {
   assert.equal(result.parseMs, 1);
   assert.equal(result.scanMs, 2);
   assert.equal(result.ruleCount, 1);
-  assert.equal(jobWorker._terminated, true,
-    'worker must be terminate()-d on the resolved branch (no leak)');
+  // YARA is a keep-alive channel: the worker waits for the next scan.
+  assert.equal(jobWorker._terminated, false, 'a worker that reported done is kept');
+  assert.equal(jobWorker.onmessage, null, 'and holds no reference to the finished job');
+  assert.equal(ctx.WorkerManager.stats().yara.idle, true);
+  ctx.WorkerManager.releaseIdle();
+  assert.equal(jobWorker._terminated, true, 'releaseIdle() terminates it');
 });
 
 // ── 3. Supersession via cancelYara() — production pattern ─────────────
@@ -212,7 +223,8 @@ test('after cancelYara(), the next runYara resolves cleanly (production pattern)
   } });
   const r = await p2;
   assert.equal(r.results[0].rule, 'b');
-  assert.equal(w2._terminated, true);
+  assert.equal(w2._terminated, false, 'the finished worker is kept for the next scan');
+  ctx.WorkerManager.releaseIdle();
 });
 
 // ── 4. cancelYara is idempotent ────────────────────────────────────────
@@ -263,6 +275,7 @@ test('back-to-back runYara() without cancelYara supersedes the first and resolve
   } });
   const r = await p2;
   assert.equal(r.results[0].rule, 'b');
+  ctx.WorkerManager.releaseIdle();
   assert.equal(w2._terminated, true);
 });
 
@@ -301,6 +314,7 @@ test('stale `done` from a cancelled worker does NOT bleed into a fresh runYara',
   assert.equal(r.results.length, 1);
   assert.equal(r.results[0].rule, 'fresh',
     'stale onmessage from cancelled worker must NOT bleed into the fresh promise (58b6778)');
+  ctx.WorkerManager.releaseIdle();
 });
 
 // ── 6. Worker-reported error rejects the promise ───────────────────────
@@ -355,4 +369,122 @@ test('runDecodedYara([]) resolves to an empty result without spawning a worker',
   assert.equal(r.hits.length, 0);
   assert.equal(r.payloadCount, 0);
   assert.equal(r.ruleCount, 0);
+});
+
+// ── 8. Keep-alive ──────────────────────────────────────────────────────
+
+const DONE = { event: 'done', results: [], scanErrors: [], parseMs: 0, scanMs: 0, ruleCount: 0 };
+const done = (w, extra) => w.onmessage({ data: Object.assign({}, DONE, extra) });
+
+test('keep-alive: the next job on the channel reuses the worker', async () => {
+  const ctx = makeManager({});
+  const WM = ctx.WorkerManager;
+  const p1 = WM.runYara(new ctx.ArrayBuffer(8), 'rule a {condition: true}');
+  const w = ctx._constructedWorkers[1];
+  done(w, { results: [{ rule: 'a' }] });
+  assert.equal((await p1).results[0].rule, 'a');
+
+  // `_loadFile` cancels every channel before the next file's jobs. That
+  // must not cost the idle worker.
+  WM.cancelYara();
+  assert.equal(w._terminated, false, 'a cancel with nothing in flight keeps the idle worker');
+
+  const p2 = WM.runYara(new ctx.ArrayBuffer(8), 'rule b {condition: true}');
+  assert.equal(ctx._constructedWorkers.length, 2, 'no new worker was constructed');
+  assert.equal(w._postMessages.length, 2, 'the second job went to the same worker');
+  assert.equal(WM.stats().yara.idle, false, 'it is not idle while it works');
+  done(w, { results: [{ rule: 'b' }] });
+  assert.equal((await p2).results[0].rule, 'b');
+  assert.equal(w._terminated, false);
+  WM.releaseIdle();
+});
+
+test('keep-alive: a job that fails, is cancelled or superseded does not leave a worker behind', async () => {
+  const ctx = makeManager({});
+  const WM = ctx.WorkerManager;
+
+  // Worker-reported error: terminated, and the next job gets a new one.
+  const p1 = WM.runYara(new ctx.ArrayBuffer(8), 'x');
+  const w1 = ctx._constructedWorkers[1];
+  w1.onmessage({ data: { event: 'error', message: 'boom' } });
+  await assert.rejects(p1, /boom/);
+  assert.equal(w1._terminated, true);
+  assert.equal(WM.stats().yara.idle, false);
+
+  // Cancelled while running: terminated.
+  const p2 = WM.runYara(new ctx.ArrayBuffer(8), 'x');
+  const w2 = ctx._constructedWorkers[2];
+  assert.notEqual(w2, w1);
+  WM.cancelYara();
+  await assert.rejects(p2, /superseded/);
+  assert.equal(w2._terminated, true);
+
+  // A reused worker that is then cancelled mid-job is terminated too.
+  const p3 = WM.runYara(new ctx.ArrayBuffer(8), 'x');
+  const w3 = ctx._constructedWorkers[3];
+  done(w3);
+  await p3;
+  const p4 = WM.runYara(new ctx.ArrayBuffer(8), 'x');
+  assert.equal(ctx._constructedWorkers.length, 4, 'w3 was reused');
+  WM.cancelYara();
+  await assert.rejects(p4, /superseded/);
+  assert.equal(w3._terminated, true);
+  assert.equal(WM.stats().yara.idle, false);
+});
+
+test('keep-alive: channels are independent, and only YARA and the decoder keep workers', async () => {
+  const ctx = makeManager({});
+  const WM = ctx.WorkerManager;
+
+  const pe = WM.runEncoded(new ctx.ArrayBuffer(8), 'text', {});
+  const we = ctx._constructedWorkers[1];
+  we.onmessage({ data: { event: 'done', findings: [] } });
+  await pe;
+  assert.equal(we._terminated, false, 'decoder worker kept');
+
+  // The contents scan has channels (and so workers) of its own.
+  const pi = WM.runEncoded(new ctx.ArrayBuffer(8), 'text', {}, true);
+  const wi = ctx._constructedWorkers[2];
+  assert.notEqual(wi, we);
+  wi.onmessage({ data: { event: 'done', findings: [] } });
+  await pi;
+  WM.cancelInner();
+  assert.equal(wi._terminated, true, 'cancelInner() releases the scan\'s idle worker');
+  assert.equal(we._terminated, false, 'and leaves the shown file\'s alone');
+
+  // Hashing runs once per file on its own small bundle: not kept.
+  const ph = WM.runHash(new ctx.ArrayBuffer(8), { whole: true });
+  const wh = ctx._constructedWorkers[3];
+  wh.onmessage({ data: { event: 'done', sha256: 'x' } });
+  await ph;
+  assert.equal(wh._terminated, true);
+  assert.equal(WM.stats().hash.idle, false);
+  WM.releaseIdle();
+  assert.equal(we._terminated, true);
+});
+
+test('keep-alive: an idle worker is terminated after IDLE_MS', async () => {
+  let fire = null;
+  const ctx = makeManager({
+    // Capture the idle timer; let the job's own watchdog timer be.
+    setTimeout: (fn, ms) => {
+      if (ms === 30000) { fire = fn; return 1; }
+      return globalThis.setTimeout(fn, ms);
+    },
+  });
+  const WM = ctx.WorkerManager;
+  const p = WM.runYara(new ctx.ArrayBuffer(8), 'x');
+  const w = ctx._constructedWorkers[1];
+  done(w);
+  await p;
+  assert.equal(w._terminated, false);
+  assert.equal(typeof fire, 'function', 'an idle timer was armed for 30 s');
+  fire();
+  assert.equal(w._terminated, true);
+  assert.equal(WM.stats().yara.idle, false);
+  // The next job starts a new worker.
+  const p2 = WM.runYara(new ctx.ArrayBuffer(8), 'x');
+  assert.equal(ctx._constructedWorkers.length, 3);
+  WM.cancelYara();
+  await assert.rejects(p2, /superseded/);
 });

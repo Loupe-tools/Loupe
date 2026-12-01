@@ -97,7 +97,7 @@ async function dumpStoreShape(page: import('@playwright/test').Page): Promise<St
 
 // ── EVTX + SQLite RowStore parity ────────────────────────────────────────────
 // Both fixtures are committed under `examples/forensics/` and tracked
-// by the existing snapshot matrix (`expected.jsonl`); this describe
+// by the corpus walk (`expected.jsonl`); this describe
 // adds the RowStore-shape assertions on top of the smoke that already
 // exists in `forensics.spec.ts`.
 test.describe('Timeline RowStore parity — EVTX + SQLite (Phase 6)', () => {

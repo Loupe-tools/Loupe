@@ -9,9 +9,9 @@
 // `PowerShell_*` rule below the obfuscation/encoded-command tier was
 // unanchored — the corpus contained the rules but no fixture proved
 // they fired, so a regression that broke the rule body or its
-// `applies_to` gate would ship silently. See
-// `tests/e2e-fixtures/yara-rules-coverage.spec.ts` for the
-// complementary coverage walk.
+// `applies_to` gate would ship silently. `corpus.spec.ts` pins the
+// rules every fixture fires; this spec names the ones this fixture
+// exists for.
 //
 // What this spec proves:
 //   1. The fixture sniffs as `formatTag === 'ps1'` (NOT `'bash'` —
@@ -21,19 +21,12 @@
 //      `Set-StrictMode` markers exist specifically to flip the
 //      `_sniffScriptKind` outcome to `ps1`).
 //   2. All ten target PowerShell_* rules fire on this fixture.
-//      Listing them explicitly here (not just relying on
-//      `expected.jsonl`'s family-anchor sample of three) gives a
-//      fast, focused regression signal — losing any one of them
-//      points at a single rule body or its `applies_to` predicate.
+//      `expected.jsonl` pins them too, but it is regenerated from
+//      what the fixture shows; listing them here means a
+//      regeneration cannot quietly drop one.
 //   3. The risk floor escalates to 'critical' (multiple critical-
 //      severity rules ⇒ `escalateRisk(findings, 'critical')`).
 //
-// Why one spec instead of relying on `snapshot-matrix.spec.ts`:
-//   The matrix pins at most three "family-anchor" rules per fixture
-//   (intentional — see `scripts/gen_expected.py` header). This spec
-//   pins the FULL ten-rule cluster so the rule pack as a system has
-//   visible regression coverage, not just the first three sorted
-//   alphabetically.
 // ════════════════════════════════════════════════════════════════════════════
 
 import { test, expect } from '@playwright/test';

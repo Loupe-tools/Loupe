@@ -9,8 +9,7 @@
     the YARA scan anchors the corresponding rules.
 
     Rules this fixture is intended to anchor (one source of truth —
-    keep this list in lockstep with `expected.jsonl` /
-    `yara-rules-fired.json`):
+    keep this list in lockstep with `expected.jsonl`):
 
       * PowerShell_Execution_Policy_Bypass
       * PowerShell_Hidden_Window

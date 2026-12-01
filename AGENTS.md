@@ -229,13 +229,13 @@ Wire-up: renderer file; probe + class in `renderer-registry.js`; entry in
   to risk, Summary, STIX, MISP.
 - Deciding by `name.split('.').pop()` after the registry has run → a
   sample named by hash gets a different verdict or a thinner report;
-  `name-independence.spec.ts` fails.
+  `corpus.spec.ts` fails.
 - Raising the tier without a row at that severity → the verdict cannot
-  say why, and the snapshot matrix fails. Pass a reason:
+  say why, and `corpus.spec.ts` fails. Pass a reason:
   `escalateRisk(f, 'high', 'what was found')`.
 - Analysis that only happens in `render()`, or a view that scans text
   the analyser never exposes → the contents scan's verdict differs from
-  the opened file's and the snapshot matrix fails. Analyse in
+  the opened file's and `corpus.spec.ts` fails. Analyse in
   `analyzeForSecurity`; expose view-only text as `findings._viewText`.
 - `window.app.updateFindings(...)` from an analyser without checking
   `window.app.findings === findings` → a file scanned inside a container

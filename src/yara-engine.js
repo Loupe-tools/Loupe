@@ -47,6 +47,11 @@ class YaraEngine {
    * `dispatchId` (and, for plaintext, `_sniffScriptKind`). When extending
    * either side, keep them in lockstep — `_validateAppliesTo` warns on
    * unknown tokens so typos surface in the editor's validate pass.
+   *
+   * Every dispatch id must appear in at least one list. A tag that is
+   * in none is unknown to `applies_to`, `any` included, so no bundled
+   * rule runs on that format at all
+   * (`tests/unit/yara-format-tags.test.js`).
    */
   static FORMAT_PREDICATES = Object.freeze({
     // ── Binaries ────────────────────────────────────────────────────────
@@ -70,7 +75,9 @@ class YaraEngine {
     is_svg:             ['svg'],
     is_html:            ['html', 'hta'],
     is_hta:             ['hta'],
-    is_xml_like:        ['svg', 'html', 'hta', 'plist', 'wsf', 'clickonce'],
+    is_xml_like:        ['svg', 'html', 'hta', 'plist', 'wsf', 'clickonce',
+                         'libraryms', 'xslt'],
+    is_xslt:            ['xslt'],
 
     // ── Containers / archives ───────────────────────────────────────────
     is_zip_plain:       ['zip'],
@@ -95,6 +102,9 @@ class YaraEngine {
     is_reg:             ['reg'],
     is_inf:             ['inf'],
     is_iqyslk:          ['iqyslk'],
+    is_scf:             ['scf'],
+    is_libraryms:       ['libraryms'],
+    is_mof:             ['mof'],
 
     // ── macOS / Apple ───────────────────────────────────────────────────
     is_plist:           ['plist'],
@@ -121,12 +131,15 @@ class YaraEngine {
     is_eml:             ['eml'],
     is_msg:             ['msg'],
     is_email:           ['eml', 'msg'],
+    is_ics:             ['ics'],
     is_pgp:             ['pgp'],
     is_x509:            ['x509'],
     is_sqlite:          ['sqlite'],
     is_evtx:            ['evtx'],
     is_image:           ['image'],
     is_pcap:            ['pcap'],
+    is_json:            ['json'],
+    is_csv:             ['csv'],
 
     // ── Plaintext / catch-alls ──────────────────────────────────────────
     is_plaintext:       ['plaintext'],
@@ -146,7 +159,9 @@ class YaraEngine {
                          'scpt', 'wsf', 'inf', 'lnk', 'url', 'reg',
                          'rtf', 'pdf', 'svg', 'plist', 'clickonce',
                          'doc', 'xls', 'ppt', 'docx', 'xlsx', 'pptx',
-                         'odt', 'ods', 'odp'],
+                         'odt', 'ods', 'odp',
+                         'ics', 'scf', 'libraryms', 'mof', 'xslt',
+                         'json', 'csv'],
 
     // ── Decoded-payload tier (Loupe extension) ──────────────────────────
     // Synthetic format tag stamped by `decoded-yara-filter.js` when the

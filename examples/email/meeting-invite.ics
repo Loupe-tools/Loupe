@@ -1,0 +1,20 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Loupe Examples//Inert Calendar Invite//EN
+METHOD:REQUEST
+BEGIN:VEVENT
+UID:loupe-example-0001@northwind-supplies.example
+DTSTAMP:20250303T090000Z
+DTSTART:20250305T140000Z
+DTEND:20250305T143000Z
+SUMMARY:Action required: confirm your mailbox before Friday
+ORGANIZER;CN=IT Service Desk:mailto:servicedesk@northwind-supplies.example
+ATTENDEE;CN=Accounts Payable;ROLE=REQ-PARTICIPANT:mailto:ap@contoso.example
+LOCATION:https://login.example.invalid/owa/meeting/join?id=4471
+DESCRIPTION:Your mailbox is scheduled for migration.\nConfirm your account
+  before the meeting: https://login.example.invalid/owa/auth/verify.aspx\n
+ The meeting link opens in your browser.
+URL:https://login.example.invalid/owa/meeting/join?id=4471
+ATTACH:https://files.example.invalid/migration-guide.pdf
+END:VEVENT
+END:VCALENDAR
