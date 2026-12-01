@@ -35,6 +35,7 @@ const fuzz = defineFuzzTarget({
     'src/mitre.js',
     'src/trusted-cas.js',
     'src/binary-reader.js',
+    'src/renderer-helpers.js',
     'src/binary-class.js',
     'src/capabilities.js',
     'src/binary-overlay.js',

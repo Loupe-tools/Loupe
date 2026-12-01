@@ -315,9 +315,6 @@ const _EVIDENCE_GROUP = Object.freeze({
   'timing':      'evasion',
 });
 
-// Distinct medium-severity groups needed before the tier leaves `low`.
-const _MEDIUM_GROUPS_FOR_MEDIUM = 2;
-
 /**
  * Evidence group of a reason category, or '' for hygiene categories.
  * `capability:<category>` rows share a group with the renderer's own
@@ -333,8 +330,8 @@ function evidenceGroup(category) {
 /**
  * Derive the risk tier of a native binary from its reason rows
  * (`findings.riskReasons`, one per signal, each with a severity and a
- * category). The tier follows the evidence rule every other renderer
- * uses, applied to distinct evidence groups rather than raw rows:
+ * category): `evidenceTier` (`src/renderer-helpers.js`) over the rows'
+ * evidence groups.
  *
  *   any critical row            → critical
  *   high rows in ≥ 2 groups     → high
@@ -351,24 +348,11 @@ function evidenceGroup(category) {
  *             highGroups: string[], mediumGroups: string[] }}
  */
 function tierFromEvidence(reasons) {
-  const high = new Set();
-  const medium = new Set();
-  let critical = false;
+  const rows = [];
   for (const r of (Array.isArray(reasons) ? reasons : [])) {
-    if (!r) continue;
-    const group = evidenceGroup(r.category);
-    if (!group) continue;
-    if (r.severity === 'critical') { critical = true; high.add(group); }
-    else if (r.severity === 'high') high.add(group);
-    else if (r.severity === 'medium') medium.add(group);
+    if (r) rows.push({ severity: r.severity, group: evidenceGroup(r.category) });
   }
-  for (const g of high) medium.delete(g);
-  let tier = 'low';
-  if (critical) tier = 'critical';
-  else if (high.size >= 2) tier = 'high';
-  else if (high.size === 1) tier = 'medium';
-  else if (medium.size >= _MEDIUM_GROUPS_FOR_MEDIUM) tier = 'medium';
-  return { tier, highGroups: [...high].sort(), mediumGroups: [...medium].sort() };
+  return evidenceTier(rows);
 }
 
 const BinaryClass = Object.freeze({

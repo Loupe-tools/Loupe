@@ -27,6 +27,7 @@ const { loadModules } = require('../helpers/load-bundle.js');
 function fresh() {
   return loadModules([
     'src/trusted-cas.js',
+    'src/renderer-helpers.js',
     'src/binary-class.js',
   ], {
     expose: ['BinaryClass', 'TrustedCAs'],

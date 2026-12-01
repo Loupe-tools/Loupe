@@ -10,7 +10,7 @@ const assert = require('node:assert/strict');
 const { loadModules } = require('../helpers/load-bundle.js');
 
 const { Verdict, IOC } = loadModules(
-  ['src/constants.js', 'src/binary-class.js', 'src/verdict.js'],
+  ['src/constants.js', 'src/renderer-helpers.js', 'src/binary-class.js', 'src/verdict.js'],
   { expose: ['Verdict', 'IOC'] });
 
 const yara = (name, severity, description) =>
