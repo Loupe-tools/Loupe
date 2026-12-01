@@ -118,6 +118,7 @@ window.WorkerManager = (function () {
     // `cancelInner()` releases their idle workers when the scan ends.
     yaraInner:    _slot(true),
     encodedInner: _slot(true),
+    iocExtractInner: _slot(false),
     iocExtract: _slot(false),
     hash:       _slot(false),
   };
@@ -716,11 +717,13 @@ window.WorkerManager = (function () {
    *  @param {boolean}  [opts.formatIsHtml]     true when the renderer
    *                                            already extracted URLs from
    *                                            HTML href/src attrs (caller
-   *                                            still does that on the host) */
-  function runIocExtract(text, opts) {
+   *                                            still does that on the host)
+   *  @param {boolean}  [inner]                 run on the contents scan's
+   *                                            own channel */
+  function runIocExtract(text, opts, inner) {
     const safeOpts = opts || {};
     return _runWorkerJob({
-      channel:   'iocExtract',
+      channel:   inner ? 'iocExtractInner' : 'iocExtract',
       bundleSrc: typeof __IOC_EXTRACT_WORKER_BUNDLE_SRC !== 'undefined' ? __IOC_EXTRACT_WORKER_BUNDLE_SRC : '',
       payload: {
         text:             typeof text === 'string' ? text : '',
@@ -758,7 +761,11 @@ window.WorkerManager = (function () {
   }
   function cancelEncoded() { _cancelChannel('encoded'); }
   /** Stop the contents scan's worker jobs and release its workers. */
-  function cancelInner() { _cancelChannel('yaraInner', true); _cancelChannel('encodedInner', true); }
+  function cancelInner() {
+    _cancelChannel('yaraInner', true);
+    _cancelChannel('encodedInner', true);
+    _cancelChannel('iocExtractInner', true);
+  }
 
   /** File digests in the hash worker (see src/workers/hash.worker.js).
    *  `buffer` is transferred. Resolves `{ md5?, sha1?, sha256?, ranges }`.

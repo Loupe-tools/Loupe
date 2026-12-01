@@ -1031,6 +1031,13 @@ extendApp({
     }
   },
 
+  // Every finding's indicators through `_mergeEncodedFindingIocs`, for a
+  // caller that holds the whole list (the contents scan merges a member's
+  // decoded payloads the way `_loadFile` does for the opened file).
+  _mergeEncodedContent(list, analysisText) {
+    for (const ef of (Array.isArray(list) ? list : [])) this._mergeEncodedFindingIocs(ef, analysisText);
+  },
+
   updateFindings(patch, opts) {
     if (!this.findings || !patch) return;
     if (opts && opts.token !== undefined && opts.token !== this._loadToken) {
