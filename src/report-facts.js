@@ -15,7 +15,10 @@
 //     scripts  { label, name, lang, text, groups } — a script the file
 //              carries, which becomes a `script` node with its text as a body
 //     bodies   { key, label, lang, text } — more text of the file itself
-//              (an email's decoded message), bodies of the file's node
+//              (an email's headers and decoded message), bodies of the
+//              file's node. An analyser records them on
+//              `findings.reportBodies`; `findings.reportFileText = false`
+//              says they stand in for the file's raw text
 //     skipMetadata  metadata keys a producer says better than the generic
 //              metadata group does
 //     metadataDetail  true when the format's own groups cover what its

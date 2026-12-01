@@ -252,6 +252,16 @@ test('email: the decoded message is a body; HTML forms and HTA blocks are tables
   const r = build({ reportBodies: [{ key: 'body', label: 'Message text', lang: 'text', text: 'Pay now' }],
     htmlForms: [{ action: 'https://x.example/login', method: 'POST', hasPassword: true }],
     htaScripts: [{ language: 'VBScript', lines: 3, chars: 40 }] }, 'eml', { text: 'From: a\r\n\r\nPay now' });
+
+test('email: recorded bodies can stand in for the file\'s raw text', () => {
+  const f = { reportFileText: false, reportBodies: [
+    { key: 'headers', label: 'Message headers', lang: 'text', text: 'From: a' },
+    { key: 'body', label: 'Message text', lang: 'text', text: 'Pay now' }] };
+  const r = build(f, 'eml', { text: 'From: a\r\n\r\nPay now\r\nUEsDBBQAAAAI' });
+  assert.deepEqual(host(r.root.bodies.map(b => b.key)), ['headers', 'body'], 'no raw MIME body');
+  assert.equal(r.bodies['/#text'], undefined);
+  assert.deepEqual(host(LoupeReportSchema.validate(r)), []);
+});
   assert.deepEqual(host(r.root.bodies.map(b => b.key)), ['body', 'text'], 'the decoded text before the raw file');
   assert.equal(r.bodies['/#body'], 'Pay now');
   const g = Object.fromEntries(r.root.facts.map(x => [x.key, x]));

@@ -214,9 +214,17 @@ class EmlRenderer {
         if (verdicts.dmarc) f.dmarc = verdicts.dmarc;
       }
 
-      // The decoded message, for the report (src/report-facts.js): the
-      // file's own text is the raw MIME, encoded parts and all.
+      // The message, for the report (src/report-facts.js): its headers as
+      // written, then the decoded text. These stand in for the file's own
+      // text (`reportFileText`): the rest of the raw MIME is the same
+      // message and its attachments again, Base64-encoded, and each
+      // attachment is a node of its own.
       f.reportBodies = [];
+      f.reportFileText = false;
+      const lf = text.replace(/\r\n?/g, '\n');
+      const headerEnd = lf.indexOf('\n\n');
+      const headerText = (headerEnd >= 0 ? lf.substring(0, headerEnd) : lf).trim();
+      if (headerText) f.reportBodies.push({ key: 'headers', label: 'Message headers', lang: 'text', text: headerText });
       if (email.bodyText) f.reportBodies.push({ key: 'body', label: 'Message text', lang: 'text', text: email.bodyText });
       if (email.bodyHtml) f.reportBodies.push({ key: 'html', label: 'Message HTML', lang: 'html', text: email.bodyHtml });
 

@@ -521,7 +521,7 @@ Summary). The consumers are **Summarize** (`App._buildAnalysisText`),
 | `externalRefs` / `interestingStrings` | the node's `detections` (YARA / Pattern / Info) and `indicators` (the rest), as the Summary splits them; `_inner` rows are left out (they are the children) |
 | `metadata` | `facts`: scalars in one `fields` group, an array of scalars a `list`, an array of objects a `table`, an object its own `fields` group; bytes are left out. Their names may be the file's (`keys: 'mixed'`) |
 | the format's parse data and structured lists (`peInfo`, `elfInfo`, `machoInfo`, `x509Certs`, `jarInfo`, `clickOnceInfo`, `msixInfo`, `browserExtInfo`, `wasmInfo`, `pcapInfo`, `msiCustomActions`, `htmlForms`, `htaScripts`, `mofInfo`, `xsltInfo`, `scfInfo`, `libraryMsLocations`) | `facts` groups from the producers in `src/report-facts.js`; scripts a format carries (an AutoHotkey script, an MSI custom action's inline script) become `script` nodes |
-| `reportBodies` (`[{ key, label, lang, text }]`) | text bodies of the file's node before its `text` (an email's decoded message, a Word document's text) |
+| `reportBodies` (`[{ key, label, lang, text }]`) | text bodies of the file's node before its `text` (an email's headers and decoded message, a Word document's text). `reportFileText = false` says they stand in for the file's raw text, which is then left out (an email's raw MIME repeats the message and its attachments in Base64) |
 | `riskReasons`, the macro facts (`hasMacros`, `macroSize`, `macroHash`), `lnkTarget` / `lnkArgs` / `lnkWorkingDir`, `authResults` / `spf` / `dkim` / `dmarc` | `facts` groups of their own |
 | `modules` (+ `autoExec` `{ module, patterns }`) | `macro` nodes with the source as a body |
 | `metadata.pdfJavaScripts` | `script` nodes |
