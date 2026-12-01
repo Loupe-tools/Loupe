@@ -97,7 +97,7 @@ test('malicious-objects.rtf: findings, IOCs and YARA input', () => {
   const buf = fs.readFileSync(FIXTURE);
   const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
   const f = new R().analyzeForSecurity(ab, 'malicious-objects.rtf');
-  assert.equal(f.risk, 'high');
+  assert.equal(f.risk, 'critical');
   const vals = f.externalRefs.map(r => `${r.type}|${r.url}`);
   assert.ok(vals.includes(`${IOC.URL}|http://attacker.example.invalid/template.hta`));
   assert.ok(vals.includes(`${IOC.ATTACHMENT}|invoice.js`));

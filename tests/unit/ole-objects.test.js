@@ -35,7 +35,7 @@ test('ole-objects.doc: ObjectPool storages classified', async () => {
   assert.equal(objs[1].verdicts.filter(v => /Equation Editor \(EQNEDT32/.test(v.label)).length, 1);
 
   const f = await new ctx.DocBinaryRenderer().analyzeForSecurity(ab(fs.readFileSync(path.join(EX, 'ole-objects.doc'))));
-  assert.equal(f.risk, 'high');
+  assert.equal(f.risk, 'critical');
   assert.ok(Buffer.from(f.augmentedBuffer).includes(Buffer.from('WScript.Echo')));
 });
 
@@ -51,7 +51,7 @@ test('ole-objects.docx: embeddings, including an OLE2Link URL moniker', async ()
   assert.match(labels(link), /critical: moniker fetches a remote resource/);
   const f = { risk: 'low', externalRefs: [], metadata: {} };
   const pieces = O.apply(f, objs);
-  assert.equal(f.risk, 'high');
+  assert.equal(f.risk, 'critical');
   assert.equal(f.metadata.embeddedObjects.length, 3);
   assert.ok(pieces.length >= 3);
 });

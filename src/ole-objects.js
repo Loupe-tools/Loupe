@@ -466,7 +466,7 @@ const OleObjects = {
   apply(f, objects) {
     const pieces = [];
     if (!objects || !objects.length) return pieces;
-    const tierOf = sev => (sev === 'critical' || sev === 'high') ? 'high' : (sev === 'medium' ? 'medium' : null);
+    const tierOf = sev => (sev === 'critical' || sev === 'high' || sev === 'medium') ? sev : null;
     const seen = new Set();
     for (const o of objects) {
       for (const v of o.verdicts) {
