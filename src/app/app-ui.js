@@ -97,6 +97,19 @@ extendApp({
   // "copyable as text" as: fatal-UTF-8-decode succeeds AND the detected
   // type is not on the explicit binary denylist. 💾 Save raw file remains
   // the canonical "get the bytes out" path for every file.
+  // ── The detected format ─────────────────────────────────────────────────
+  // What the loaded file is, as decided by `RendererRegistry.detect()` from
+  // its bytes (`currentResult.dispatchId`). Anything that behaves
+  // differently per format asks here, never the file name: samples are
+  // usually named by hash.
+  _formatId() {
+    return (this.currentResult && this.currentResult.dispatchId) || '';
+  },
+
+  _formatIs(...ids) {
+    return ids.includes(this._formatId());
+  },
+
   _RAW_COPY_BINARY_DENYLIST: new Set([
     // Native binaries
     'pe', 'elf', 'macho', 'exe', 'dll', 'sys', 'scr', 'cpl', 'ocx', 'drv',
@@ -133,10 +146,8 @@ extendApp({
     // Detected-type denylist — catches spuriously UTF-8-decodable binaries
     // like compiled .scpt whose FasTX bytes happen to pass fatal decode.
     const meta = this._fileMeta || {};
-    const detected = (meta.detectedType || '').toLowerCase();
-    const ext = ((meta.name || '').split('.').pop() || '').toLowerCase();
-    if (this._RAW_COPY_BINARY_DENYLIST.has(detected)) return false;
-    if (this._RAW_COPY_BINARY_DENYLIST.has(ext)) return false;
+    if (this._RAW_COPY_BINARY_DENYLIST.has(this._formatId())) return false;
+    if (this._RAW_COPY_BINARY_DENYLIST.has(FileFormat.ext(meta.name))) return false;
 
     // Fatal UTF-8 decode — any high-bit sequence that isn't valid UTF-8
     // means this isn't text and the text-channel copy would mangle it.
@@ -257,32 +268,11 @@ extendApp({
       const sections = [];
 
       // ═══════ 1. File Info (priority: always included) ════════════════════
-      const FMT = {
-        docx: 'Word Document', docm: 'Word Macro-Enabled Document', xlsx: 'Excel Workbook',
-        xlsm: 'Excel Macro-Enabled Workbook', xls: 'Excel 97-2003 Workbook', ods: 'OpenDocument Spreadsheet',
-        pptx: 'PowerPoint Presentation', pptm: 'PowerPoint Macro-Enabled Presentation',
-        csv: 'Comma-Separated Values', tsv: 'Tab-Separated Values', doc: 'Word 97-2003 Document',
-        msg: 'Outlook Message', eml: 'Email Message', lnk: 'Windows Shortcut', hta: 'HTML Application',
-        pdf: 'PDF Document', rtf: 'Rich Text Format', html: 'HTML Document', htm: 'HTML Document',
-        one: 'OneNote Document', iso: 'Disk Image (ISO)', img: 'Disk Image (IMG)', zip: 'ZIP Archive',
-        rar: 'RAR Archive', '7z': '7-Zip Archive', wsf: 'Windows Script File', url: 'Internet Shortcut',
-        svg: 'SVG Image', iqy: 'Internet Query File', slk: 'Symbolic Link File', evtx: 'Windows Event Log',
-        sqlite: 'SQLite Database', db: 'SQLite Database', exe: 'PE Executable', dll: 'PE Dynamic Library',
-        sys: 'PE Driver', elf: 'ELF Binary', so: 'ELF Shared Object', jar: 'Java Archive',
-        class: 'Java Class', pem: 'PEM Certificate', der: 'DER Certificate', crt: 'X.509 Certificate',
-        p12: 'PKCS#12 Keystore', war: 'Java WAR', ear: 'Java EAR', msi: 'Windows Installer',
-        reg: 'Registry File', inf: 'INF File', sct: 'Scriptlet', scpt: 'Compiled AppleScript',
-        applescript: 'AppleScript Source', jxa: 'JavaScript for Automation', plist: 'Property List',
-        pfx: 'PKCS#12 Keystore', cer: 'X.509 Certificate', odt: 'OpenDocument Text',
-        odp: 'OpenDocument Presentation', ppt: 'PowerPoint 97-2003', dylib: 'Mach-O Dynamic Library',
-        bundle: 'Mach-O Bundle', o: 'Object File', cab: 'Cabinet Archive',
-        gz: 'Gzip Archive', tgz: 'Tar Gzip Archive', tar: 'Tar Archive',
-      };
       const fileName = (meta.name || '').toString();
-      const ext = fileName.split('.').pop().toLowerCase();
-      const fileType = FMT[ext] || (ext.toUpperCase() + ' File');
+      const ext = FileFormat.ext(fileName);
+      const fileType = FileFormat.label(fileName, this._formatId());
       let s = '# File Analysis Report\n\n## File Info\n| Property | Value |\n|----------|-------|\n';
-      s += `| Filename | ${tp(fileName)} |\n| Type | ${fileType} (.${ext}) |\n`;
+      s += `| Filename | ${tp(fileName)} |\n| Type | ${fileType}${ext ? ' (.' + ext + ')' : ''} |\n`;
       if (meta.size) s += `| Size | ${fmtBytes(meta.size)} (${meta.size.toLocaleString()} bytes) |\n`;
       if (meta.magic) s += `| Magic | ${tp(meta.magic.label)}${meta.magic.hex ? ' [' + meta.magic.hex + ']' : ''} |\n`;
       if (hashes.md5) s += `| MD5 | \`${hashes.md5}\` |\n`;
@@ -1853,7 +1843,7 @@ extendApp({
     return {
       name: meta.name || null,
       size: meta.size || null,
-      detectedType: (meta.name || '').split('.').pop().toLowerCase() || null,
+      detectedType: FileFormat.typeTag(meta.name, this._formatId()) || null,
       magic: meta.magic ? (meta.magic.label || null) : null,
       entropy: (meta.entropy !== undefined) ? Number(meta.entropy.toFixed(3)) : null,
       hashes: {
@@ -2177,8 +2167,8 @@ extendApp({
       { name: 'tlp:clear' },
       { name: `loupe:risk="${risk}"` },
     ];
-    const ext = (meta.name || '').split('.').pop().toLowerCase();
-    if (ext) tags.push({ name: `loupe:detected-type="${ext}"` });
+    const detectedType = FileFormat.typeTag(meta.name, this._formatId());
+    if (detectedType) tags.push({ name: `loupe:detected-type="${detectedType}"` });
 
     return {
       Event: {

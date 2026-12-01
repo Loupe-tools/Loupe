@@ -21,9 +21,29 @@ class ImageRenderer {
     tiff: 'image/tiff', avif: 'image/avif',
   };
 
+  // The image type, from the bytes. The file name is only a fallback: a
+  // sample named by hash must be decoded, scanned for a QR code and checked
+  // for appended data exactly like one named `.png`.
+  static kindOf(bytes, fileName) {
+    const b = bytes || [];
+    if (b.length >= 12) {
+      if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47) return 'png';
+      if (b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF) return 'jpg';
+      if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return 'gif';
+      if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46
+        && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return 'webp';
+      if ((b[0] === 0x49 && b[1] === 0x49 && b[2] === 0x2A && b[3] === 0x00)
+        || (b[0] === 0x4D && b[1] === 0x4D && b[2] === 0x00 && b[3] === 0x2A)) return 'tiff';
+      if (b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) return 'avif';
+      if (b[0] === 0x00 && b[1] === 0x00 && (b[2] === 0x01 || b[2] === 0x02) && b[3] === 0x00) return 'ico';
+      if (b[0] === 0x42 && b[1] === 0x4D) return 'bmp';
+    }
+    return FileFormat.ext(fileName);
+  }
+
   render(buffer, fileName) {
     const bytes = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer);
-    const ext = (fileName || '').split('.').pop().toLowerCase();
+    const ext = ImageRenderer.kindOf(bytes, fileName);
     const mime = ImageRenderer.MIME_MAP[ext] || 'image/png';
     const wrap = document.createElement('div'); wrap.className = 'image-view';
 
@@ -125,7 +145,7 @@ class ImageRenderer {
     };
 
     const bytes = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer);
-    const ext = (fileName || '').split('.').pop().toLowerCase();
+    const ext = ImageRenderer.kindOf(bytes, fileName);
 
     // ── Appended-data steganography checks ──────────────────────────────
     if (ext === 'png' || ext === 'PNG') {

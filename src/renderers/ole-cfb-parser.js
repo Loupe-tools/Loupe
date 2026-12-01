@@ -49,6 +49,7 @@ class OleCfbParser {
     this._dir = this._readDir(this.dv.getUint32(0x30, true));
     if (!this._dir.length) throw new Error('OLE: empty directory');
     const root = this._dir[0];
+    this.rootClsid = root.clsid || '';
     // Store root info for potential mini-stream loading later
     this._rootStart = root.start;
     this._rootSize = root.size;

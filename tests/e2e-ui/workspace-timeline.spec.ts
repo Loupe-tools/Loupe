@@ -403,6 +403,13 @@ test.describe('workspace timelines', () => {
     });
   }
 
+  test('a text format with its own magic is not a Timeline either', async ({ page }) => {
+    await drop(page, { rel: 'examples/office/example.rtf', name: 'notes.csv' });
+    const s = await state(page);
+    expect(s.timeline).toBe(false);
+    expect(await page.evaluate(() => (window as any).app.currentResult.dispatchId)).toBe('rtf');
+  });
+
   test('an executable named like a log does not merge into a Timeline', async ({ page }) => {
     await drop(page, CSV);
     await dropMerge(page, { rel: EXE, name: 'more.csv' });

@@ -44,6 +44,7 @@ src/
   constants.js         PARSER_LIMITS, RENDER_LIMITS, IOC.*, pushIOC, safeRegex,
                        lfNormalize, throwIfAborted.
   verdict.js           Verdict.compute(findings): the tier and its drivers.
+  file-format.js       FileFormat.ext / label / typeTag (name vs detected format).
   render-route.js      Dispatch wrapper, watchdog, epoch fence, plaintext fallback.
   renderer-registry.js Probe → renderer-class map.
   workspace.js         Open-file list (data only); UI in app/app-workspace.js.
@@ -140,6 +141,9 @@ CI on `main`, then signs, releases, and deploys. Actions are pinned by SHA.
     Escape hatch: `// loupe-allow:silent-catch`.
 11. **Renderers finish under 30 s**; long loops poll `throwIfAborted(signal)`
     amortised, not per byte.
+12. **The bytes say what a file is.** After detection use
+    `app._formatIs(...)` / `currentResult.dispatchId`, never the file
+    name; `FileFormat.ext(name)` when a name really is the subject.
 
 Most of these have a `make.py` gate that fails the build.
 
@@ -213,6 +217,9 @@ Wire-up: renderer file; probe + class in `renderer-registry.js`; entry in
 - New dispatch id without `MAX_FILE_BYTES_BY_DISPATCH[id]` → 128 MiB default.
 - Detections not mirrored into `externalRefs` as `IOC.PATTERN` → invisible
   to risk, Summary, STIX, MISP.
+- Deciding by `name.split('.').pop()` after the registry has run → a
+  sample named by hash gets a different verdict or a thinner report;
+  `name-independence.spec.ts` fails.
 - Raising the tier without a row at that severity → the verdict cannot
   say why, and the snapshot matrix fails. Pass a reason:
   `escalateRisk(f, 'high', 'what was found')`.

@@ -1617,8 +1617,7 @@ extendApp({
     // HTA renderer doesn't set a distinctive top-level marker; only emit
     // when the file extension is .hta AND there are externalRefs flagged
     // as script-language indicators.
-    const fileName = ((this._fileMeta && this._fileMeta.name) || '').toLowerCase();
-    if (!fileName.endsWith('.hta')) return;
+    if (!this._formatIs('hta')) return;
     const scripts = (f.externalRefs || []).filter(r =>
       r && (r.note && /hta|script|vbscript|jscript/i.test(r.note)));
     if (!scripts.length) return;
@@ -1633,8 +1632,7 @@ extendApp({
 
   // ── SVG deep data — script/handler/foreignObject counts ──────────────
   _copyAnalysisSVG(f, parts, tp) {
-    const fileName = ((this._fileMeta && this._fileMeta.name) || '').toLowerCase();
-    if (!fileName.endsWith('.svg')) return;
+    if (!this._formatIs('svg')) return;
     // SVG renderer emits notes like "script element", "event handler",
     // "foreignObject", "external reference" — bucket them.
     const refs = f.externalRefs || [];
@@ -1730,8 +1728,7 @@ extendApp({
   // ── ZIP deep data — compression ratio (zip-bomb indicator), dangerous files ──
   _copyAnalysisZIP(f, parts, tp) {
     const m = f.metadata || {};
-    const ext = ((this._fileMeta && this._fileMeta.name) || '').toLowerCase().split('.').pop();
-    if (!['zip', 'jar', 'war', 'ear', 'apk'].includes(ext)) return;
+    if (!this._formatIs('zip', 'jar')) return;
     const hasInteresting = m.compressedSize != null || m.decompressedSize != null ||
       m.compressionRatio != null || m.zipEntries;
     const dangerFiles = (f.externalRefs || []).filter(r =>
@@ -1772,8 +1769,7 @@ extendApp({
   // ── ISO deep data — volume info ───────────────────────────────────────
   _copyAnalysisISO(f, parts, tp) {
     const m = f.metadata || {};
-    const ext = ((this._fileMeta && this._fileMeta.name) || '').toLowerCase().split('.').pop();
-    if (!['iso', 'img'].includes(ext)) return;
+    if (!this._formatIs('iso')) return;
     if (!m.title && !m.creator && !m.subject) return;
     parts.push('\n## ISO / Disk Image Details');
     if (m.title) parts.push(`- **Volume ID:** ${tp(m.title)}`);
@@ -1788,8 +1784,7 @@ extendApp({
   //   entries it emits for every detected .app bundle.
   _copyAnalysisDMG(f, parts, tp) {
     const m = f.metadata || {};
-    const ext = ((this._fileMeta && this._fileMeta.name) || '').toLowerCase().split('.').pop();
-    if (ext !== 'dmg') return;
+    if (!this._formatIs('dmg')) return;
     if (!m.title && !m.creator && !m.subject && !(f.externalRefs || []).length) return;
 
     parts.push('\n## Apple Disk Image (DMG) Details');
@@ -1818,8 +1813,7 @@ extendApp({
   //   "Scripts/" segment or is a well-known script name).
   _copyAnalysisPKG(f, parts, tp) {
     const m = f.metadata || {};
-    const ext = ((this._fileMeta && this._fileMeta.name) || '').toLowerCase().split('.').pop();
-    if (!['pkg', 'mpkg'].includes(ext)) return;
+    if (!this._formatIs('pkg')) return;
     if (!m.title && !m.creator && !m.subject && !(f.externalRefs || []).length) return;
 
     parts.push('\n## macOS Installer Package (PKG) Details');
@@ -1857,8 +1851,7 @@ extendApp({
   // ── Image deep data — EXIF / dims / format ───────────────────────────
   _copyAnalysisImage(f, parts, tp) {
     const m = f.metadata || {};
-    const ext = ((this._fileMeta && this._fileMeta.name) || '').toLowerCase().split('.').pop();
-    if (!['png', 'jpg', 'jpeg', 'gif', 'bmp', 'tiff', 'webp', 'ico', 'heic'].includes(ext)) return;
+    if (!this._formatIs('image')) return;
     if (!m.exif && !m.format && m.size == null) return;
     parts.push('\n## Image Details');
     if (m.format) parts.push(`- **Format:** ${tp(m.format)}`);
@@ -1895,8 +1888,7 @@ extendApp({
   // ── Plist deep data — LaunchAgent persistence, URL schemes, UTIs ─────
   _copyAnalysisPlist(f, parts, tp) {
     const m = f.metadata || {};
-    const ext = ((this._fileMeta && this._fileMeta.name) || '').toLowerCase().split('.').pop();
-    if (ext !== 'plist') return;
+    if (!this._formatIs('plist')) return;
     const interesting = m.label || m.bundleIdentifier || m.bundleName ||
       m.executable || m.program || m.programArguments || m.runAtLoad != null ||
       m.keepAlive != null || (Array.isArray(m.watchPaths) && m.watchPaths.length);
@@ -1933,8 +1925,7 @@ extendApp({
 
   _copyAnalysisOsascript(f, parts, tp) {
     const m = f.metadata || {};
-    const ext = ((this._fileMeta && this._fileMeta.name) || '').toLowerCase().split('.').pop();
-    if (!['scpt', 'applescript', 'jxa'].includes(ext)) return;
+    if (!this._formatIs('scpt')) return;
     const sigs = Array.isArray(f.signatureMatches) ? f.signatureMatches : [];
     if (!m.format && m.hasEmbeddedSource == null && m.lineCount == null && !sigs.length) return;
     parts.push('\n## Osascript Details');
@@ -1956,8 +1947,7 @@ extendApp({
   // notes like "OOXML Relationship (External)" — filter by that so the
   // scanner output is grouped separately from document-body IOCs.
   _copyAnalysisOOXMLRels(f, parts, tp) {
-    const ext = ((this._fileMeta && this._fileMeta.name) || '').toLowerCase().split('.').pop();
-    if (!['pptx', 'xlsx', 'pptm', 'xlsm'].includes(ext)) return;
+    if (!this._formatIs('pptx', 'xlsx')) return;
     const rels = (f.externalRefs || []).filter(r =>
       r && r.note && /ooxml|relationship|external\s*target/i.test(r.note));
     if (!rels.length) return;
@@ -2169,8 +2159,7 @@ extendApp({
   // surface the parsed instance-of class list and binding count, then
   // pulls WQL queries out of externalRefs.
   _copyAnalysisMof(f, parts, tp) {
-    const ext = ((this._fileMeta && this._fileMeta.name) || '').toLowerCase().split('.').pop();
-    if (ext !== 'mof') return;
+    if (!this._formatIs('mof')) return;
     if (typeof MofRenderer === 'undefined' || typeof MofRenderer._summarize !== 'function') return;
     const text = f && f._rawText;
     if (!text) return;
@@ -2216,8 +2205,7 @@ extendApp({
   // <msxsl:script> count and remote-href list (xsl:include / xsl:import
   // / document() with http(s) or UNC targets).
   _copyAnalysisXslt(f, parts, tp) {
-    const ext = ((this._fileMeta && this._fileMeta.name) || '').toLowerCase().split('.').pop();
-    if (!['xsl', 'xslt'].includes(ext)) return;
+    if (!this._formatIs('xslt')) return;
     if (typeof XsltRenderer === 'undefined' || typeof XsltRenderer._summarize !== 'function') return;
     const text = f && f._rawText;
     if (!text) return;
@@ -2244,8 +2232,7 @@ extendApp({
   // INI tree. SCF files are typically < 1 KB; a generous rowCap(60)
   // per section emits everything at the default budget.
   _copyAnalysisScf(f, parts, tp) {
-    const ext = ((this._fileMeta && this._fileMeta.name) || '').toLowerCase().split('.').pop();
-    if (ext !== 'scf') return;
+    if (!this._formatIs('scf')) return;
     if (typeof ScfRenderer === 'undefined' || typeof ScfRenderer._parseIni !== 'function') return;
     const text = f && f._rawText;
     if (!text) return;
@@ -2276,8 +2263,7 @@ extendApp({
   // its classified kind (unc / http / other). The heading switches on
   // the root element so library-ms vs searchConnector-ms reads true.
   _copyAnalysisLibraryMs(f, parts, tp) {
-    const ext = ((this._fileMeta && this._fileMeta.name) || '').toLowerCase().split('.').pop();
-    if (!['library-ms', 'searchconnector-ms'].includes(ext)) return;
+    if (!this._formatIs('libraryms')) return;
     if (typeof LibraryMsRenderer === 'undefined' || typeof LibraryMsRenderer._extractLocations !== 'function') return;
     const text = f && f._rawText;
     if (!text) return;

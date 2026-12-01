@@ -6,10 +6,22 @@
 // ════════════════════════════════════════════════════════════════════════════
 class WsfRenderer {
 
+  // 'wsf', 'wsc' or 'wsh', from the content: a script file has a <job> or
+  // <package> root, a script component <component> or <scriptlet>, and
+  // host settings are INI. The name decides only when the content does not.
+  static kindOf(text, fileName) {
+    const head = String(text || '').slice(0, 4096);
+    if (/<\s*(component|scriptlet)[\s>]/i.test(head)) return 'wsc';
+    if (/<\s*(job|package)[\s>]/i.test(head)) return 'wsf';
+    if (/^\s*\[\s*scriptfile\s*\]/im.test(head)) return 'wsh';
+    const ext = FileFormat.ext(fileName);
+    return (ext === 'wsc' || ext === 'wsh') ? ext : 'wsf';
+  }
+
   render(buffer, fileName) {
     const bytes = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer);
     const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-    const ext = (fileName || '').split('.').pop().toLowerCase();
+    const ext = WsfRenderer.kindOf(text, fileName);
     const wrap = document.createElement('div'); wrap.className = 'wsf-view';
 
     // Banner
@@ -146,7 +158,7 @@ class WsfRenderer {
 
     const bytes = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer);
     const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-    const ext = (fileName || '').split('.').pop().toLowerCase();
+    const ext = WsfRenderer.kindOf(text, fileName);
 
     pushIOC(f, {
       type: IOC.PATTERN,

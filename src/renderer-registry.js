@@ -95,10 +95,16 @@ class RendererRegistry {
       id: 'msi',
       className: 'MsiRenderer',
       exts: ['msi'],
+      // An installer database is an OLE file whose root storage carries
+      // the MSI package / patch / transform CLSID, or whose table streams
+      // use MSI's name packing (every table name starts with U+4840).
       magic: (ctx) => {
         const names = ctx.oleStreams;
         if (!names) return false;
-        return names.has('!_stringpool') || names.has('!_stringdata');
+        if (/^000C108[246]-0000-0000-C000-000000000046$/.test(ctx.oleRootClsid)) return true;
+        if (names.has('!_stringpool') || names.has('!_stringdata')) return true;
+        for (const n of names) if (n.charCodeAt(0) === 0x4840) return true;
+        return false;
       },
       description: 'Windows Installer (MSI)',
     },
@@ -150,8 +156,10 @@ class RendererRegistry {
         }
         return false;
       },
-      // .appinstaller is a standalone XML document (not ZIP). The renderer
-      // handles both shapes internally, so the extension match is enough.
+      // .appinstaller is a standalone XML document (not ZIP); the renderer
+      // handles both shapes. Its root element and namespace identify it.
+      textSniff: (ctx) => /<AppInstaller[\s>]/.test(ctx.head4k)
+        && ctx.head4k.includes('schemas.microsoft.com/appx/appinstaller'),
       description: 'MSIX / APPX / AppInstaller Package',
     },
     {
@@ -171,6 +179,8 @@ class RendererRegistry {
           else if (n === 'install.rdf') hasInstallRdf = true;
         }
         if (hasInstallRdf) return true;
+        // A signed add-on carries Mozilla's signature files.
+        if (hasManifest && (entries.has('META-INF/mozilla.rsa') || entries.has('META-INF/cose.sig'))) return true;
         // A bare root-level manifest.json is ambiguous in isolation
         // (many unrelated ZIPs ship one), but combined with a declared
         // .xpi / .crx extension it is the definitive modern WebExtension
@@ -467,8 +477,16 @@ class RendererRegistry {
       id: 'pe',
       className: 'PeRenderer',
       exts: ['exe', 'dll', 'sys', 'scr', 'cpl', 'ocx', 'drv', 'com', 'xll'],
-      magic: (ctx) => ctx.bytes.length >= 2
-        && ctx.bytes[0] === 0x4D && ctx.bytes[1] === 0x5A,
+      // `MZ` plus a NUL in the DOS header. Two letters alone also open
+      // text files (a CSV whose first column is `MZ`); a DOS header is
+      // mostly zero bytes, so a truncated or malformed image still matches.
+      magic: (ctx) => {
+        const b = ctx.bytes;
+        if (b.length < 2 || b[0] !== 0x4D || b[1] !== 0x5A) return false;
+        const end = Math.min(b.length, 64);
+        for (let i = 2; i < end; i++) if (b[i] === 0) return true;
+        return false;
+      },
       description: 'Windows PE Executable',
     },
     {
@@ -655,10 +673,7 @@ class RendererRegistry {
       id: 'eml',
       className: 'EmlRenderer',
       exts: ['eml'],
-      textSniff: (ctx) => {
-        const h = ctx.head;
-        return h.startsWith('From ') || h.startsWith('Received:') || h.startsWith('MIME-Version');
-      },
+      textSniff: (ctx) => RendererRegistry._sniffEmail(ctx),
       description: 'RFC 5322 / MIME Email',
     },
     {
@@ -702,9 +717,12 @@ class RendererRegistry {
       textSniff: (ctx) => {
         const h = ctx.head200;
         // .inf: starts with [Version] (case-insensitive)
-        if (/^\s*\[version\]/i.test(h)) return true;
+        // Comment lines (`;`) may come first.
+        if (/^\s*\[version\]/im.test(ctx.head500)) return true;
         // .sct: XML scriptlet — <scriptlet>, <registration>, or <?XML version=…?>
         //       followed shortly by <script language=...>
+        //       A <component> root is a .wsc and belongs to WsfRenderer.
+        if (/<component\b|<\?component\b/i.test(ctx.head500)) return false;
         if (/<scriptlet\b/i.test(h) || /<registration\b/i.test(h)) return true;
         return false;
       },
@@ -839,9 +857,10 @@ class RendererRegistry {
         // WSC (scriptlet):    <component>, <scriptlet> (shared with .sct)
         // WSH (settings ini): [ScriptFile]  — pure INI, low risk
         if (/<job\b/i.test(h) || /<package\b/i.test(h)) return true;
-        if (/<\?job\b/i.test(h)) return true;
-        if (/<component\b/i.test(h) && /<script\b/i.test(h)) return true;
-        if (/^\s*\[ScriptFile\]/i.test(h)) return true;
+        if (/<\?job\b/i.test(h) || /<\?component\b/i.test(h)) return true;
+        if (/<component\b/i.test(ctx.head500)) return true;
+        if (/^\s*\[ScriptFile\]/im.test(h)) return true;
+        if (/<WSHSettings[\s>]/.test(h)) return true;
         return false;
       },
       description: 'Windows Script File',
@@ -908,7 +927,7 @@ class RendererRegistry {
   // archive-parse cost.
   static makeContext(file, buffer) {
     const bytes = new Uint8Array(buffer);
-    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    const ext = FileFormat.ext(file.name);
     const sliceAscii = (n) => {
       if (bytes.length === 0) return '';
       const end = Math.min(n, bytes.length);
@@ -923,24 +942,26 @@ class RendererRegistry {
 
     const ctx = { file, buffer, bytes, ext, head, head200, head500, head4k };
 
-    // Lazy OLE stream enumeration — only runs when a predicate asks.
+    // Lazy OLE directory read — only runs when a predicate asks. One
+    // parse serves both the stream-name set and the root storage CLSID.
     let _ole = undefined;
-    Object.defineProperty(ctx, 'oleStreams', {
-      get() {
-        if (_ole !== undefined) return _ole;
-        if (!(bytes.length >= 4
-          && bytes[0] === 0xD0 && bytes[1] === 0xCF
-          && bytes[2] === 0x11 && bytes[3] === 0xE0)) {
-          return (_ole = null);
-        }
-        if (typeof OleCfbParser === 'undefined') return (_ole = null);
-        try {
-          const parser = new OleCfbParser(buffer);
-          parser.parseMetadataOnly();
-          return (_ole = new Set(parser.streamMeta.keys()));
-        } catch (e) { return (_ole = null); }
-      },
-    });
+    let _oleClsid = '';
+    const readOle = () => {
+      if (_ole !== undefined) return;
+      _ole = null;
+      if (!(bytes.length >= 4
+        && bytes[0] === 0xD0 && bytes[1] === 0xCF
+        && bytes[2] === 0x11 && bytes[3] === 0xE0)) return;
+      if (typeof OleCfbParser === 'undefined') return;
+      try {
+        const parser = new OleCfbParser(buffer);
+        parser.parseMetadataOnly();
+        _ole = new Set(parser.streamMeta.keys());
+        _oleClsid = parser.rootClsid || '';
+      } catch (e) { _ole = null; }
+    };
+    Object.defineProperty(ctx, 'oleStreams', { get() { readOle(); return _ole; } });
+    Object.defineProperty(ctx, 'oleRootClsid', { get() { readOle(); return _oleClsid; } });
 
     // Lazy ZIP central-directory peek — returns Set of entry names.
     let _zip = undefined;
@@ -1032,6 +1053,26 @@ class RendererRegistry {
   // ── Shared helpers ────────────────────────────────────────────────────────
 
   /**
+   * An RFC 5322 message by its header block: the file opens with a header
+   * line (or an mbox `From ` line), names a sender, and carries at least
+   * two more of the fields every mail has. An HTTP capture has `Date:` and
+   * `Content-Type:` but no `From:` / `Subject:` / `To:`.
+   */
+  static _sniffEmail(ctx) {
+    const h = ctx.head4k || '';
+    if (!/^(From |[A-Za-z][A-Za-z0-9-]{1,40}:[ \t])/.test(h)) return false;
+    const block = h.split(/\r?\n\r?\n/, 1)[0];
+    const has = (name) => new RegExp('^' + name + ':', 'im').test(block); /* safeRegex: builtin */
+    // The sender is an address (`key: value` config files have a `from:` too).
+    if (!/^From:[^\r\n]*@/im.test(block) && !h.startsWith('From ')) return false;
+    let n = 0;
+    for (const f of ['To', 'Subject', 'Date', 'Message-ID', 'Received', 'MIME-Version', 'Return-Path', 'Delivered-To']) {
+      if (has(f)) n++;
+    }
+    return n >= 2;
+  }
+
+  /**
    * Heuristic: does this buffer look like OpenPGP data? Used for the
    * overloaded .key / .pem / .crt / .cer / .der extensions to decide
    * between X509Renderer and PgpRenderer.
@@ -1057,10 +1098,15 @@ class RendererRegistry {
     if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47) return true;
     // JPEG
     if (b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF) return true;
-    // GIF
-    if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return true;
-    // BMP
-    if (b[0] === 0x42 && b[1] === 0x4D) return true;
+    // GIF87a / GIF89a
+    if (b.length >= 6 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38
+      && (b[4] === 0x37 || b[4] === 0x39) && b[5] === 0x61) return true;
+    // BMP: `BM`, two reserved words of zero, and a known DIB header size.
+    // The two letters alone also open text files.
+    if (b.length >= 18 && b[0] === 0x42 && b[1] === 0x4D
+      && b[6] === 0 && b[7] === 0 && b[8] === 0 && b[9] === 0
+      && b[15] === 0 && b[16] === 0 && b[17] === 0
+      && [12, 40, 52, 56, 64, 108, 124].includes(b[14])) return true;
     // TIFF little-endian (II*\0)
     if (b[0] === 0x49 && b[1] === 0x49 && b[2] === 0x2A && b[3] === 0x00) return true;
     // TIFF big-endian (MM\0*)
@@ -1115,6 +1161,9 @@ class RendererRegistry {
     if (!head4k) return false;
     const nonPrintable = (head4k.match(/[\x00-\x08\x0E-\x1F]/g) || []).length;
     if (nonPrintable / Math.max(head4k.length, 1) >= 0.01) return false;
+    // JavaScript for Automation: the Objective-C bridge import is its
+    // signature and has no other home.
+    if (/\bObjC\.import\s*\(\s*['"]/.test(head4k)) return true;
     let score = 0;
     if (/\btell\s+application\s+"/i.test(head4k)) score += 3;
     // `do shell script "literal"` — classic unobfuscated form.

@@ -8,10 +8,20 @@
 // ════════════════════════════════════════════════════════════════════════════
 class InfSctRenderer {
 
+  // 'sct' or 'inf', from the content: a scriptlet is XML with a
+  // <scriptlet> / <component> root, a setup file is INI. The name decides
+  // only when the content does not.
+  static kindOf(text, fileName) {
+    const head = String(text || '').slice(0, 4096);
+    if (/<\s*(scriptlet|component)[\s>]/i.test(head)) return 'sct';
+    if (/^\s*\[\s*version\s*\]/im.test(head)) return 'inf';
+    return FileFormat.ext(fileName) === 'sct' ? 'sct' : 'inf';
+  }
+
   render(buffer, fileName) {
     const bytes = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer);
     const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-    const ext = (fileName || '').split('.').pop().toLowerCase();
+    const ext = InfSctRenderer.kindOf(text, fileName);
     const wrap = document.createElement('div'); wrap.className = 'inf-view';
 
     if (ext === 'sct') return this._renderSct(wrap, text, bytes, fileName);
@@ -200,7 +210,7 @@ class InfSctRenderer {
 
     const bytes = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer);
     const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-    const ext = (fileName || '').split('.').pop().toLowerCase();
+    const ext = InfSctRenderer.kindOf(text, fileName);
 
     if (ext === 'sct') {
       pushIOC(f, {

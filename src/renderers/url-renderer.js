@@ -5,11 +5,20 @@
 // ════════════════════════════════════════════════════════════════════════════
 class UrlShortcutRenderer {
 
+  // 'webloc' (a property list), 'url' or 'website' (INI). The content
+  // says which; the name decides only between the two INI spellings.
+  static kindOf(text, fileName) {
+    const head = String(text || '').slice(0, 2048);
+    if (/<plist[\s>]|<!DOCTYPE\s+plist/i.test(head)) return 'webloc';
+    const ext = FileFormat.ext(fileName);
+    if (/^\s*\[/m.test(head)) return ext === 'website' ? 'website' : 'url';
+    return (ext === 'webloc' || ext === 'website') ? ext : 'url';
+  }
+
   render(buffer, fileName) {
     const bytes = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer);
     const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
     const normalizedText = lfNormalize(text);
-    const ext = (fileName || '').split('.').pop().toLowerCase();
     const wrap = document.createElement('div'); wrap.className = 'url-view';
 
     // Banner
@@ -17,6 +26,7 @@ class UrlShortcutRenderer {
     banner.innerHTML = '<strong>Internet Shortcut Analysis</strong> — .url / .webloc / .website files can redirect users to malicious sites or UNC paths.';
     wrap.appendChild(banner);
 
+    const ext = UrlShortcutRenderer.kindOf(text, fileName);
     const parsed = ext === 'webloc' ? this._parseWebloc(text) : this._parseUrlFile(text);
 
     // URL display card
@@ -155,7 +165,7 @@ class UrlShortcutRenderer {
     const bytes = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer);
     const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
     const normalizedText = lfNormalize(text);
-    const ext = (fileName || '').split('.').pop().toLowerCase();
+    const ext = UrlShortcutRenderer.kindOf(text, fileName);
     const parsed = ext === 'webloc' ? this._parseWebloc(text) : this._parseUrlFile(text);
 
     // Helper — locate `needle` in the raw text and return offset/length (or null).

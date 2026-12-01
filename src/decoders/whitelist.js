@@ -28,7 +28,7 @@ Object.assign(EncodedContentDetector.prototype, {
 
   _isMIMEBody(text, offset, context) {
     // Skip Base64 blocks that are MIME-encoded attachment bodies (already handled by EmlRenderer)
-    if (context.fileType !== 'eml') return false;
+    if (context.fileType !== 'eml' && context.formatTag !== 'eml') return false;
     // Check if preceded by Content-Transfer-Encoding: base64 header
     const lookback = text.substring(Math.max(0, offset - 300), offset);
     return /Content-Transfer-Encoding:\s*base64/i.test(lookback);
