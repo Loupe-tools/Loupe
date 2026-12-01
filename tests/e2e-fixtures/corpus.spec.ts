@@ -292,6 +292,13 @@ test.describe('corpus', () => {
     test.skip(UPDATE, 'being regenerated');
     test.setTimeout(5 * 60 * 1000);
     await gotoBundle(page);
+    // The pile and everything nested in it is one scan, well past the
+    // file cap a single container gets; the other caps stay as shipped.
+    await page.evaluate(() => {
+      const S = (window as any).InnerScan;
+      const real = S.limits;
+      S.limits = () => Object.assign(real(), { files: 2000 });
+    });
     const files = RECORDS.map(rec => ({
       // Flattened to one level; the extension stays at the end.
       name: rec.path.replace(/\//g, '__'),

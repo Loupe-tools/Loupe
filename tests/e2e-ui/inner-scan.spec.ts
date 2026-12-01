@@ -195,6 +195,80 @@ test.describe('contents scan', () => {
     await expect(page.locator('#page-container .arch-pane-tree .inner-chip-none')).toHaveCount(2);
   });
 
+  // Containers other than archives and emails: the file they carry sets
+  // their verdict, its row says so, and the verdict names it. Fixtures from
+  // scripts/misc/generate_inner_scan_examples.py.
+  const CARRIERS: Array<{ file: string; member: string; row: string; reason: RegExp }> = [
+    { file: 'examples/pdf/attachment-dropper.pdf', member: 'invoice.vbs', row: 'tr[data-inner-path="invoice.vbs"]', reason: /VBScript/ },
+    { file: 'examples/office/packaged-docm.rtf', member: 'invoice.docm', row: '[data-inner-path="invoice.docm"]', reason: /VBA macro/ },
+    { file: 'examples/onenote/embedded-docm.one', member: 'invoice.docm', row: 'tr[data-inner-path="invoice.docm"]', reason: /VBA macro/ },
+    { file: 'examples/windows-installers/custom-action.msi', member: 'Binary.Setup', row: '[data-inner-path="Binary.Setup"]', reason: /Batch script/ },
+    { file: 'examples/java/bundled-script.jar', member: 'scripts/install.ps1', row: 'li.arch-tree-file[data-arch-file-name="install.ps1"] > .arch-tree-row', reason: /PowerShell/ },
+    { file: 'examples/macos-system/postinstall.pkg', member: 'Scripts/postinstall', row: 'li.arch-tree-file[data-arch-file-name="postinstall"] > .arch-tree-row', reason: /reverse-shell/ },
+  ];
+  for (const c of CARRIERS) {
+    test(`${path.basename(c.file)}: the file it carries sets its verdict and is named`, async ({ page }) => {
+      await drop(page, [c.file]);
+      const f = await dumpFindings(page);
+      expect(f.risk).toBe('critical');
+      const item = f.inner!.items.find(i => i.path === c.member)!;
+      expect(item.tier).toBe('critical');
+      expect(item.reason).toMatch(c.reason);
+      // The verdict names the member (first, unless the container's own
+      // rows are at the same tier).
+      const inner = f.verdict!.drivers.filter(d => d.source === 'inner');
+      expect(inner.map(d => d.label)).toContain(c.member + ': ' + item.reason);
+      const row = page.locator('#page-container ' + c.row).first();
+      await expect(row.locator('.inner-chip-critical')).toContainText('CRITICAL');
+      await expect(page.locator('#page-container .inner-status')).toContainText('1 critical');
+    });
+  }
+
+  test('a JAR lists what it bundles, not its classes', async ({ page }) => {
+    await drop(page, ['examples/java/example.jar']);
+    const f = await dumpFindings(page);
+    expect(f.inner!.items.length).toBeGreaterThan(0);
+    expect(f.inner!.items.some(i => /\.class$/.test(i.path))).toBe(false);
+  });
+
+  test('an installer\'s payload is listed as not analysed, and says why', async ({ page }) => {
+    await drop(page, ['examples/windows-installers/custom-action.msi']);
+    const f = await dumpFindings(page);
+    const cab = f.inner!.items.find(i => i.path === 'product.cab')!;
+    expect(cab.status).toBe('skipped');
+    expect(cab.why).toBe('payload');
+    const chip = page.locator('#page-container [data-inner-path="product.cab"] .inner-chip-none');
+    await expect(chip).toHaveText('not analysed');
+    await expect(chip).toHaveAttribute('title', /program this package installs/);
+  });
+
+  test('7z members, which Loupe does not unpack, say "not analysed" instead of nothing', async ({ page }) => {
+    await drop(page, ['examples/archives/nested-example.7z']);
+    const f = await dumpFindings(page);
+    expect(f.inner!.items.length).toBeGreaterThan(0);
+    expect(f.inner!.items.every(i => i.status === 'skipped' && i.why === 'unreadable')).toBe(true);
+    await expect(page.locator('#page-container .arch-pane-tree .inner-chip-none').first()).toHaveText('not analysed');
+    await expect(page.locator('#page-container .inner-status')).toContainText('Contents analysed: 0 files');
+  });
+
+  test('an archive opened with a password the analyst types has its members analysed', async ({ page }) => {
+    // No guess works, so the archive waits for a password.
+    // @ts-ignore -- a class declared by the bundle, not a window property
+    await page.evaluate(() => { ZipRenderer.PASSWORD_LIST = []; });
+    await drop(page, [CRACKED]);
+    let f = await dumpFindings(page);
+    expect(f.inner).toBeNull();
+    await page.locator('#page-container input[placeholder="Enter password…"]').fill('infected');
+    await page.locator('#page-container button', { hasText: 'Try Password' }).click();
+    await expect(page.locator('#page-container .inner-status')).toContainText('Contents analysed');
+    await page.evaluate(() => (window as any).__loupeTest.waitForIdle());
+    f = await dumpFindings(page);
+    expect(f.inner!.state).toBe('done');
+    expect(f.inner!.items.length).toBeGreaterThan(0);
+    expect(f.inner!.items.every(i => i.status === 'done')).toBe(true);
+    await expect(page.locator('#page-container .arch-pane-tree .inner-chip').first()).toBeVisible();
+  });
+
   test('a file analysed inside a container does not leak into the container', async ({ page }) => {
     // A PE computes its overlay hash late and reports it to the App; that
     // must reach only a PE that is on screen.
