@@ -599,11 +599,12 @@ class MsiRenderer {
   }
 
   // ── MSI stream name decoding ──────────────────────────────────────────────
-  // MSI encodes stream names using a base-64-like scheme:
-  // - 0x4840 = start marker (skip)
-  // - 0x3800-0x383F = single character (base-64 digit)
-  // - 0x3840-0x483F = two characters (high = val/64, low = val%64)
-  // Base-64 mapping: 0-9=0-9, A-Z=10-35, a-z=36-61, _=62, .=63
+  // MSI packs stream names two characters to a code unit (as Windows
+  // Installer and msitools do):
+  // - U+4840 marks a table stream (skipped here)
+  // - U+3800-U+47FF: two characters, the first in the low six bits
+  // - U+4800-U+483F: one character
+  // Six-bit digits: 0-9, A-Z, a-z, then '.' (62) and '_' (63).
 
   _decodeMsiStreamName(encoded) {
     let result = '';
@@ -611,23 +612,21 @@ class MsiRenderer {
       if (val < 10) return String.fromCharCode(0x30 + val);        // 0-9
       if (val < 36) return String.fromCharCode(0x41 + val - 10);   // A-Z
       if (val < 62) return String.fromCharCode(0x61 + val - 36);   // a-z
-      if (val === 62) return '_';
-      if (val === 63) return '.';
-      return '?';
+      return val === 62 ? '.' : '_';
     };
 
     for (const c of encoded) {
       const code = c.charCodeAt(0);
       if (code === 0x4840) continue; // Skip start marker
 
-      if (code >= 0x3800 && code < 0x3840) {
+      if (code >= 0x4800 && code < 0x4840) {
         // Single character encoding
-        result += decodeDigit(code - 0x3800);
-      } else if (code >= 0x3840 && code < 0x4840) {
+        result += decodeDigit(code - 0x4800);
+      } else if (code >= 0x3800 && code < 0x4800) {
         // Two-character encoding
-        const val = code - 0x3840;
-        result += decodeDigit(Math.floor(val / 64));
-        result += decodeDigit(val % 64);
+        const val = code - 0x3800;
+        result += decodeDigit(val & 0x3F);
+        result += decodeDigit((val >> 6) & 0x3F);
       } else {
         // Pass through other characters (e.g., regular ASCII)
         result += c;
