@@ -235,6 +235,8 @@ class HtmlRenderer {
     }
 
     // ── 2. Form credential harvesting detection ─────────────────────────
+    // Every form, for the report (src/report-facts.js).
+    f.htmlForms = domInfo.forms;
     for (const form of domInfo.forms) {
       if (form.hasPassword) {
         // T3.1: Cross-origin form with password field

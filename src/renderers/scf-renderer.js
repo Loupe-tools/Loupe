@@ -92,9 +92,9 @@ class ScfRenderer {
       risk: 'low', hasMacros: false, macroSize: 0, macroHash: '',
       autoExec: [], modules: [], externalRefs: [], metadata: {},
       signatureMatches: [],
-      // Mirror the LF-normalised source so `_copyAnalysisScf` can
-      // re-run `ScfRenderer._parseIni` without re-decoding the buffer.
+      // The INI sections and keys, for the report (src/report-facts.js).
       _rawText: normalized,
+      scfInfo: ScfRenderer._parseIni(normalized),
     };
 
     // Format banner — always emit so the analyst sees an SCF was identified

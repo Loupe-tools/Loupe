@@ -2255,8 +2255,8 @@ class ElfRenderer {
       } catch (_) { /* export-anomaly analysis is best-effort */ }
 
       // ── Go binary metadata ─────────────────────────────────────────
-      // Surface the Go-specific fields on findings.metadata so the Summary
-      // (_copyAnalysisELF in app-ui.js) can display them alongside the
+      // Surface the Go-specific fields on findings.metadata so the report
+      // (src/report-facts.js) can display them alongside the
       // standard ELF header info. Kept below the generic linking check
       // so ordering in the Summary mirrors PE output.
       if (elf.isGoBinary) {

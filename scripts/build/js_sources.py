@@ -513,7 +513,12 @@ APP_JS_FILES = [
     # validator (`LoupeReportSchema`). Pure; report-model.js needs
     # constants.js, verdict.js, file-format.js and inner-files.js (above).
     # The contents scan (app-inner-scan.js) keeps a draft per member.
+    # report-facts.js — the format facts each node carries (`ReportFacts`),
+    # read by report-model.js when a draft is captured; it calls
+    # binary-verdict.js / binary-anomalies.js / mitre.js (above).
+    # All three are pure.
     'src/report-schema.js',
+    'src/report-facts.js',
     'src/report-model.js',
     # archive-analysis.js — canonical EXEC / DECOY classifier sets +
     # strict Zip-Slip / Tar-Slip traversal detector + common warning

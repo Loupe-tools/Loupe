@@ -214,8 +214,14 @@ class EmlRenderer {
         if (verdicts.dmarc) f.dmarc = verdicts.dmarc;
       }
 
-      // Attachment inventory for the Summary writer's _copyAnalysisEML helper.
-      // We use the already-parsed MIME attachment list rather than re-parsing.
+      // The decoded message, for the report (src/report-facts.js): the
+      // file's own text is the raw MIME, encoded parts and all.
+      f.reportBodies = [];
+      if (email.bodyText) f.reportBodies.push({ key: 'body', label: 'Message text', lang: 'text', text: email.bodyText });
+      if (email.bodyHtml) f.reportBodies.push({ key: 'html', label: 'Message HTML', lang: 'html', text: email.bodyHtml });
+
+      // Attachment inventory (the report's metadata table). We use the
+      // already-parsed MIME attachment list rather than re-parsing.
       if (email.attachments && email.attachments.length) {
         f.metadata.attachments = email.attachments.map(a => ({
           name: a.filename || '(unnamed)',

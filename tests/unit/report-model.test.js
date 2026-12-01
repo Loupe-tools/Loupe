@@ -257,7 +257,12 @@ test('decoded layers: text bodies when the bytes read as text, YARA hits as dete
 test('facts: metadata as fields, tables and lists; nodes and bytes stay out', () => {
   const r = LoupeReport.build(input(fixture()));
   const g = Object.fromEntries(r.root.facts.map(x => [x.key, x]));
-  assert.deepEqual(host(g.file.fields), [{ key: 'magic', value: 'OLE/CFB Compound File' }, { key: 'entropy', value: 4.568 }]);
+  assert.deepEqual(host(g.file.fields), [{ key: 'Magic', value: 'OLE/CFB Compound File' }, { key: 'Entropy', value: 4.568 }]);
+  // Whose words: the model's own groups are Loupe's, metadata may be the file's.
+  assert.equal(g.file.keys, 'loupe');
+  assert.equal(g.file.detail, true, 'magic and entropy are reference data');
+  assert.equal(g.metadata.keys, 'mixed');
+  assert.equal(g['metadata.attachments'].keys, 'mixed');
   assert.deepEqual(host(g.metadata.fields), [{ key: 'title', value: 'Quarterly report' }, { key: 'pages', value: 3 }]);
   assert.equal(g['metadata.attachments'].kind, 'table');
   assert.deepEqual(host(g['metadata.attachments'].columns), ['name', 'size']);
@@ -266,7 +271,7 @@ test('facts: metadata as fields, tables and lists; nodes and bytes stay out', ()
   assert.deepEqual(host(g['metadata.author'].fields), [{ key: 'name', value: 'x' }, { key: 'org', value: '{"unit":"y"}' }]);
   assert.equal(g['metadata.pdfJavaScripts'], undefined, 'scripts are nodes');
   assert.equal(g['metadata.blob'], undefined, 'bytes are not facts');
-  assert.equal(g.macros.fields.find(x => x.key === 'hash').value, 'c'.repeat(64));
+  assert.equal(g.macros.fields.find(x => x.key === 'Hash').value, 'c'.repeat(64));
   const script = find(r, '/@script:1');
   assert.equal(script.name, '/OpenAction');
   assert.equal(r.bodies['/@script:1#source'], 'app.alert(1)');

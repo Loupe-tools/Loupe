@@ -1,0 +1,681 @@
+'use strict';
+// ════════════════════════════════════════════════════════════════════════════
+// report-facts.js — what a format knows about a file, as structured facts
+// for the report (src/report-model.js).
+//
+// `ReportFacts.collect(findings, input)` runs every producer over one
+// analysed file's findings and returns
+//   { groups, scripts, bodies, skipMetadata }
+//     groups   fact groups: { kind: 'fields', key, title, pairs: [[k, v]] }
+//              | { kind: 'table', key, title, columns: [..], rows: [[..]] }
+//              | { kind: 'list', key, title, items: [..] }
+//              each with `detail` (reference data, read after the bodies)
+//              and `keys` ('loupe' when the field names and title are
+//              Loupe's own words, 'file' when they came out of the file)
+//     scripts  { label, name, lang, text, groups } — a script the file
+//              carries, which becomes a `script` node with its text as a body
+//     bodies   { key, label, lang, text } — more text of the file itself
+//              (an email's decoded message), bodies of the file's node
+//     skipMetadata  metadata keys a producer says better than the generic
+//              metadata group does
+//     metadataDetail  true when the format's own groups cover what its
+//              metadata says (a native binary's headers): the metadata
+//              groups are then reference data
+//
+// A producer reads only `findings` (the parse data a renderer left there:
+// `peInfo`, `elfInfo`, `machoInfo`, `x509Certs`, `jarInfo`, `msixInfo`, …,
+// and the structured lists analysers record for the report) and the
+// format id. It runs when the report draft is captured, right after the
+// file was analysed, so a member of a container gets the same facts as
+// the opened file, and Node can produce them. No DOM, no App.
+//
+// Values stay as the file gave them; whatever is text from the file is
+// fenced by the Markdown writer (src/report-markdown.js).
+// ════════════════════════════════════════════════════════════════════════════
+
+const ReportFacts = (() => {
+  const hx = (n) => (typeof n === 'number' && Number.isFinite(n) ? '0x' + n.toString(16) : null);
+  const yes = (b) => (b === undefined || b === null ? null : !!b);
+  const arr = (v) => (Array.isArray(v) ? v : []);
+  const str = (v) => (v === undefined || v === null ? null : String(v));
+  const join = (v, sep) => (Array.isArray(v) && v.length ? v.map(String).join(sep || ', ') : null);
+  const fixed = (n, d) => (typeof n === 'number' && Number.isFinite(n) ? Math.round(n * 10 ** d) / 10 ** d : null);
+
+  function sink() {
+    const out = { groups: [], scripts: [], bodies: [], skipMetadata: [], metadataDetail: false };
+    const grp = (g, o) => {
+      g.detail = !!(o && o.detail);
+      g.keys = (o && o.keys) || 'loupe';
+      return g;
+    };
+    out.fields = (key, title, pairs, o) => {
+      const p = pairs.filter(([, v]) => v !== undefined && v !== null && v !== '');
+      if (p.length) out.groups.push(grp({ kind: 'fields', key, title, pairs: p }, o));
+    };
+    out.table = (key, title, columns, rows, o) => {
+      if (rows.length) out.groups.push(grp({ kind: 'table', key, title, columns, rows }, o));
+    };
+    out.list = (key, title, items, o) => {
+      const it = items.filter(v => v !== undefined && v !== null && v !== '');
+      if (it.length) out.groups.push(grp({ kind: 'list', key, title, items: it }, o));
+    };
+    out.script = (s) => { if (s && typeof s.text === 'string' && s.text) out.scripts.push(s); };
+    out.body = (key, label, lang, text) => {
+      if (typeof text === 'string' && text) out.bodies.push({ key, label, lang: lang || null, text });
+    };
+    return out;
+  }
+
+  // ── Shared ──────────────────────────────────────────────────────────────
+
+  function certRows(certs) {
+    return arr(certs).map((c) => {
+      let pk = c.publicKeyAlgorithm || '';
+      if (c.publicKeySize) pk += ' ' + c.publicKeySize + '-bit';
+      if (c.publicKeyCurve) pk += ' (' + c.publicKeyCurve + ')';
+      return [
+        str(c.subjectStr), str(c.issuerStr), str(c.serialNumber), str(c.notBeforeStr), str(c.notAfterStr),
+        pk || null, str(c.signatureAlgorithm), c.isSelfSigned ? true : null, c.isCA ? true : null,
+      ];
+    });
+  }
+  const CERT_COLS = ['Subject', 'Issuer', 'Serial', 'Not before', 'Not after', 'Public key', 'Signature', 'Self-signed', 'CA'];
+
+  function goBuild(out, parsed) {
+    if (!parsed || !parsed.isGoBinary) return;
+    const g = parsed.goBuildInfo || {};
+    const pairs = [['Go version', g.version], ['Main package', g.path], ['VCS', g.vcs], ['Revision', g.revision], ['Build time', g.buildTime]];
+    if (!g.version && !g.path) pairs.push(['Note', 'Go binary recognised by its sections; the build info header could not be read']);
+    out.fields('go', 'Go build info', pairs);
+    if (g.settings && typeof g.settings === 'object') {
+      const extra = Object.keys(g.settings).filter(k => k !== 'vcs' && k !== 'vcs.revision' && k !== 'vcs.time');
+      out.fields('go.settings', 'Go build settings', extra.map(k => [k, str(g.settings[k])]), { detail: true, keys: 'file' });
+    }
+  }
+
+  // ── Every format ────────────────────────────────────────────────────────
+
+  // Security issues a format records as strings or labels on `autoExec`
+  // (the VBA `{ module, patterns }` shape is the macro nodes').
+  function autoExec(out, f) {
+    if (f.hasMacros) return;
+    // A native binary records its scored reasons both here and in
+    // `riskReasons` (the model's own table); say each once.
+    const said = new Set(arr(f.riskReasons).map(r => r && String(r.label)));
+    const items = [];
+    for (const a of arr(f.autoExec)) {
+      if (typeof a === 'string') { if (!said.has(a)) items.push(a); } else if (a && a.label) items.push(String(a.label));
+      else if (a && a.module && Array.isArray(a.patterns)) continue;
+    }
+    out.list('issues', 'Security issues', items);
+  }
+
+  // MITRE ATT&CK techniques named by the format's capability rows.
+  function mitre(out, f) {
+    if (typeof MITRE === 'undefined' || typeof MITRE.rollupByTactic !== 'function') return;
+    const SEV = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };
+    const seen = new Map();
+    const techRe = /\[(T\d{4}(?:\.\d{3})?)\]/g;
+    for (const r of arr(f.externalRefs)) {
+      if (!r || r._inner || String(r.type || '').toLowerCase() !== 'pattern') continue;
+      const hay = String(r.url || r.value || '');
+      const sev = String(r.severity || 'medium').toLowerCase();
+      let m;
+      techRe.lastIndex = 0;
+      while ((m = techRe.exec(hay)) !== null) {
+        const prev = seen.get(m[1]);
+        if (!prev || (SEV[sev] || 0) > (SEV[prev.severity] || 0)) seen.set(m[1], { id: m[1], severity: sev });
+      }
+    }
+    if (!seen.size) return;
+    const ids = Array.from(seen.values()).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const rows = [];
+    for (const t of arr(MITRE.rollupByTactic(ids))) {
+      for (const tech of arr(t.techniques)) rows.push([t.tacticLabel, tech.id, tech.name, tech.severity || null]);
+    }
+    out.table('mitre', 'MITRE ATT&CK techniques', ['Tactic', 'Technique', 'Name', 'Severity'], rows);
+  }
+
+  // ── Native binaries ─────────────────────────────────────────────────────
+
+  function triage(out, f, input) {
+    const fmt = f.peInfo ? 'PE' : f.elfInfo ? 'ELF' : f.machoInfo ? 'Mach-O' : null;
+    if (!fmt) return;
+    // The headers below say what the generic metadata says, and more.
+    out.metadataDetail = true;
+    const parsed = f.peInfo || f.elfInfo || f.machoInfo;
+    if (typeof BinaryVerdict !== 'undefined') {
+      let v = null;
+      try { v = BinaryVerdict.summarize({ parsed, findings: f, format: fmt, fileSize: (input && input.size) || 0 }); } catch (_) { v = null; }
+      if (v) {
+        const caps = v.capabilityCounts || {};
+        const breakdown = ['critical', 'high', 'medium', 'low'].filter(k => caps[k]).map(k => caps[k] + ' ' + k).join(', ');
+        out.fields('binary.triage', 'Binary triage', [
+          ['Summary', v.headline || null],
+          ['Risk score', typeof v.risk === 'number' ? v.risk + ' / 100' : null],
+          ['Signer', v.signer || null],
+          ['Badges', join(arr(v.badges).map(b => b && b.label).filter(Boolean))],
+          ['Capabilities', caps.total ? caps.total + (breakdown ? ' (' + breakdown + ')' : '') : null],
+        ]);
+      }
+    }
+    if (typeof BinaryAnomalies !== 'undefined') {
+      let a = null;
+      try { a = BinaryAnomalies.detect({ parsed, findings: f, format: fmt }); } catch (_) { a = null; }
+      const rows = arr(a && a.ribbon).filter(c => c && c.label).map(c => [c.label, c.severity || null, c.mitre || null]);
+      out.table('binary.anomalies', 'Anomalies', ['Anomaly', 'Severity', 'MITRE'], rows);
+    }
+  }
+
+  function pe(out, f) {
+    const p = f.peInfo;
+    if (!p) return;
+    if (p.coff) {
+      const o = p.optional || {};
+      out.fields('pe.headers', 'PE headers', [
+        ['Machine', p.coff.machineStr], ['Sections', p.coff.numSections], ['Timestamp', p.coff.timestampStr],
+        ['Characteristics', join(p.coff.characteristicsFlags)], ['PE format', o.magicStr],
+        ['Entry point', hx(o.entryPoint)], ['Image base', hx(o.imageBase)], ['Subsystem', o.subsystemStr],
+        ['DLL characteristics', join(o.dllCharFlags)],
+      ]);
+    }
+    if (p.security) {
+      const s = p.security;
+      out.fields('pe.security', 'Security features', [
+        ['ASLR', yes(s.aslr)], ['DEP / NX', yes(s.dep)], ['CFG', yes(s.cfg)], ['SEH', yes(s.seh)],
+        ['Signed', yes(s.signed)], ['GS', yes(s.gs)], ['High-entropy VA', yes(s.highEntropyVA)],
+      ]);
+    }
+    const dbg = p.debugInfo || {};
+    out.fields('pe.ids', 'Identifiers', [
+      ['PDB path', dbg.pdbPath], ['Debug GUID', dbg.guid ? dbg.guid + (dbg.age != null ? ' (age ' + dbg.age + ')' : '') : null],
+      ['Imphash', p.imphash], ['TLS callbacks', arr(p.tlsCallbacks).length || null],
+      ['Overlay', p.overlayInfo && p.overlayInfo.size
+        ? p.overlayInfo.size + ' bytes at ' + hx(p.overlayInfo.offset || 0)
+          + (p.overlayInfo.entropy != null ? ' (entropy ' + fixed(p.overlayInfo.entropy, 2) + ')' : '') : null],
+    ]);
+    if (p.versionInfo && typeof p.versionInfo === 'object') {
+      out.fields('pe.version', 'Version info', Object.keys(p.versionInfo).map(k => [k, str(p.versionInfo[k])]), { keys: 'file' });
+    }
+    if (arr(p.certificates).length) {
+      out.table('pe.certificates', 'Authenticode certificates', CERT_COLS, certRows(p.certificates));
+    }
+    // Imports: the DLLs with suspicious functions, then the rest.
+    const sus = [];
+    const other = [];
+    for (const imp of arr(p.imports)) {
+      const dll = imp.dllName || imp.dll || imp.name || '?';
+      const fns = arr(imp.functions);
+      const bad = fns.filter(fn => fn && fn.isSuspicious).map(fn => fn.name);
+      if (bad.length) sus.push([dll, bad.length, fns.length, bad.join(', ')]);
+      else other.push([dll, fns.length, fns.map(fn => fn && fn.name).filter(Boolean).join(', ')]);
+    }
+    out.table('pe.imports.suspicious', 'Suspicious imports', ['DLL', 'Suspicious', 'Total', 'Functions'], sus);
+    out.table('pe.imports', 'Other imports', ['DLL', 'Functions', 'Names'], other, { detail: true });
+    if (p.exports && arr(p.exports.names).length) {
+      out.fields('pe.exports.info', 'Exports', [['DLL name', p.exports.dllName], ['Functions', p.exports.numNames || p.exports.names.length]]);
+      out.list('pe.exports', 'Exported functions', p.exports.names.map(n => n.name || 'Ordinal#' + n.ordinal), { detail: true, keys: 'loupe' });
+    }
+    out.table('pe.sections', 'Sections', ['Name', 'Virtual size', 'Raw size', 'Entropy', 'Flags'],
+      arr(p.sections).map(s => [str(s.name), hx(s.virtualSize || 0), hx(s.rawDataSize || 0), fixed(s.entropy, 2),
+        join(s.charFlags) || str(s.characteristics)]), { detail: true });
+    if (p.richHeader && arr(p.richHeader.entries).length) {
+      out.table('pe.rich', 'Rich header (XOR key ' + hx(p.richHeader.xorKey || 0) + ')', ['CompID', 'BuildID', 'Count'],
+        p.richHeader.entries.map(e => [e.compId, e.buildId, e.count]), { detail: true });
+    }
+    out.table('pe.resources', 'Resources', ['Type', 'Entries'],
+      arr(p.resources).map(r => [r.typeName || 'Type#' + r.id, r.count || null]), { detail: true });
+    out.table('pe.directories', 'Data directories', ['Directory', 'RVA', 'Size'],
+      arr(p.dataDirectories).filter(d => d && d.size > 0).map(d => [str(d.name), hx(d.rva || 0), hx(d.size || 0)]), { detail: true });
+    if (p.isXll) {
+      out.fields('pe.xll', 'Excel add-in (XLL)', [
+        ['Runtime', p.xllIsExcelDna ? 'Excel-DNA managed add-in (.NET)' : null],
+        ['Hooks', join(p.xllExports)],
+        ['Note', 'Excel loads it as a DLL; xlAutoOpen runs on load'],
+      ]);
+    }
+    if (p.isAutoHotkey) {
+      out.fields('pe.ahk', 'Compiled AutoHotkey script', [
+        ['Script offset', hx(p.autoHotkeyOffset)],
+        ['Script size', typeof p.autoHotkeyScript === 'string' ? p.autoHotkeyScript.length : null],
+      ]);
+      if (typeof p.autoHotkeyScript === 'string') {
+        out.script({ label: 'AutoHotkey script', name: null, lang: 'ahk', text: p.autoHotkeyScript.replace(/\r\n?/g, '\n') });
+      }
+    }
+    if (p.installerType) {
+      out.fields('pe.installer', 'Installer', [
+        ['Type', p.installerType], ['Version', p.installerVersion],
+        ['Note', 'the payload is an archive in the PE overlay; Loupe does not unpack it'],
+      ]);
+    }
+    goBuild(out, p);
+  }
+
+  function elf(out, f) {
+    const e = f.elfInfo;
+    if (!e) return;
+    const id = e.ident || {};
+    const h = e.header || {};
+    out.fields('elf.header', 'ELF header', [
+      ['Class', id.classStr], ['Endianness', id.dataStr], ['OS / ABI', id.osabiStr], ['Type', h.typeStr],
+      ['Machine', h.machineStr], ['Entry point', h.entry != null ? hx(h.entry) : null], ['Interpreter', e.interpreter],
+      ['Strings extracted', e.stringCount != null ? e.stringCount : null],
+    ]);
+    if (e.security) {
+      const s = e.security;
+      out.fields('elf.security', 'Security features', [
+        ['RELRO', s.relro || null], ['NX', yes(s.nx)], ['PIE', yes(s.pie)], ['Stack canary', yes(s.canary)],
+        ['Fortify', yes(s.fortify)], ['Stripped', yes(s.stripped)],
+      ]);
+    }
+    out.list('elf.needed', 'Shared libraries needed', arr(e.neededLibs).map(String), { keys: 'loupe' });
+    const syms = arr(e.dynsyms).concat(arr(e.symtab));
+    const bad = syms.filter(s => s && (s._suspicious || s._risky));
+    out.table('elf.symbols.suspicious', 'Suspicious symbols', ['Symbol', 'Type', 'Bind'],
+      bad.map(s => [str(s.name), str(s.type), str(s.bind)]));
+    out.list('elf.symbols', 'Other named symbols', syms.filter(s => s && s.name && !s._suspicious && !s._risky).map(s => s.name),
+      { detail: true });
+    out.table('elf.sections', 'Sections', ['Name', 'Type', 'Size', 'Entropy', 'Flags'],
+      arr(e.sections).map(s => [str(s.name), str(s.typeStr), hx(s.size || 0), fixed(s.entropy, 2), str(s.flagsStr)]), { detail: true });
+    out.table('elf.segments', 'Segments', ['Type', 'Flags', 'File size', 'Memory size'],
+      arr(e.segments).map(s => [str(s.typeStr), str(s.flagsStr), hx(s.filesz || 0), hx(s.memsz || 0)]), { detail: true });
+    out.table('elf.dynamic', 'Dynamic entries', ['Tag', 'Value'],
+      arr(e.dynamic).filter(d => d && d.tagName !== 'DT_NULL').map(d => [str(d.tagName), str(d.valStr || d.val)]), { detail: true });
+    out.table('elf.notes', 'Notes', ['Name', 'Type', 'Description'],
+      arr(e.notes).map(n => [str(n.name), n.type, str(n.desc || '')]), { detail: true });
+    out.table('elf.verneed', 'Version needs', ['File', 'Versions'],
+      arr(e.verneed).map(v => [str(v.file || '?'), arr(v.versions).map(x => x.name).join(', ')]), { detail: true });
+    goBuild(out, e);
+  }
+
+  function macho(out, f) {
+    const m = f.machoInfo;
+    if (!m) return;
+    if (m.fatHeader) {
+      out.table('macho.fat', 'Universal binary (' + (m.fatHeader.nfat_arch || 0) + ' architectures)', ['CPU', 'Subtype', 'Offset', 'Size'],
+        arr(m.fatHeader.archs).map(a => [str(a.cputypeStr), str(a.cpusubtypeStr), a.offset, a.size]));
+    }
+    const bv = m.buildVersion || {};
+    out.fields('macho.header', 'Mach-O header', [
+      ['CPU', m.cputypeStr ? m.cputypeStr + (m.cpusubtypeStr ? ' (' + m.cpusubtypeStr + ')' : '') : null],
+      ['File type', m.filetypeStr ? m.filetypeStr + (m.filetypeDesc ? ' — ' + m.filetypeDesc : '') : null],
+      ['Load commands', m.ncmds], ['Flags', join(m.flagsList)], ['UUID', m.uuid],
+      ['Entry point', m.entryPoint != null ? hx(m.entryPoint) : null],
+      ['Platform', bv.platform], ['Minimum OS', bv.minos], ['SDK', bv.sdk],
+    ]);
+    if (m.security) {
+      const s = m.security;
+      out.fields('macho.security', 'Security features', [
+        ['PIE', yes(s.pie)], ['ARC', yes(s.arc)], ['Stack canary', yes(s.stackCanary)], ['NX', yes(s.nx)],
+        ['Code signed', yes(s.codeSign)], ['Encrypted', yes(s.encrypted)], ['Fortify', yes(s.fortify)],
+      ]);
+    }
+    if (m.codeSignature) {
+      const cs = m.codeSignature;
+      out.fields('macho.signature', 'Code signature', [
+        ['Identifier', cs.identifier], ['Team ID', cs.teamID], ['CDHash', cs.cdhash], ['Flags', cs.flags != null ? hx(cs.flags) : null],
+      ]);
+    }
+    const csInfo = m.codeSignatureInfo || m.codeSignature;
+    if (csInfo && arr(csInfo.certificates).length) {
+      out.table('macho.certificates', 'Code-signing certificates', CERT_COLS, certRows(csInfo.certificates));
+    }
+    out.table('macho.dylibs', 'Dynamic libraries', ['Library', 'Version'],
+      arr(m.dylibs).map(d => [str(d.name), d.currentVersion ? String(d.currentVersion) : null]));
+    out.list('macho.rpaths', 'RPATHs', arr(m.rpaths).map(String), { keys: 'loupe' });
+    const syms = arr(m.symbols);
+    const bad = syms.filter(s => s && (s._suspicious || s.category === 'suspicious'));
+    out.list('macho.symbols.suspicious', 'Suspicious symbols', bad.map(s => s.name));
+    out.list('macho.symbols', 'Other named symbols',
+      syms.filter(s => s && s.name && s.name.length > 1 && !s._suspicious && s.category !== 'suspicious').map(s => s.name), { detail: true });
+    out.table('macho.segments', 'Segments', ['Segment', 'VM size', 'File size', 'Max prot', 'Sections'],
+      arr(m.segments).map(s => [str(s.segname), hx(s.vmsize || 0), hx(s.filesize || 0), str(s.maxprot), arr(s.sections).length]), { detail: true });
+    out.list('macho.sections', 'Sections', arr(m.sections).map(s => s.segname + ',' + s.sectname), { detail: true });
+    out.list('macho.weak', 'Weak dylibs', arr(m.weakDylibs).map(d => (typeof d === 'string' ? d : (d && d.name) || '')), { detail: true });
+    if (m.exportsTrie && m.exportsTrie.length) out.fields('macho.exports', 'Exports', [['Exports trie symbols', m.exportsTrie.length]]);
+    out.list('macho.linker', 'Linker options', arr(m.linkerOpts).map(String), { detail: true });
+    if (typeof m.entitlements === 'string' && m.entitlements) out.body('entitlements', 'Entitlements', 'xml', m.entitlements);
+  }
+
+  // ── Certificates, Java, manifests ───────────────────────────────────────
+
+  function x509(out, f) {
+    const certs = arr(f.x509Certs);
+    if (!certs.length) return;
+    if (f.summary) out.fields('x509.summary', 'Certificates', [['Summary', f.summary], ['Count', certs.length]]);
+    certs.forEach((c, i) => {
+      let pk = c.publicKeyAlgorithm || '';
+      if (c.publicKeySize) pk += ' ' + c.publicKeySize + '-bit';
+      if (c.publicKeyCurve) pk += ' (' + c.publicKeyCurve + ')';
+      out.fields('x509.cert' + (i + 1), 'Certificate ' + (i + 1), [
+        ['Subject', c.subjectStr], ['Issuer', c.issuerStr], ['Version', c.version != null ? 'v' + c.version : null],
+        ['Serial', c.serialNumber], ['Not before', c.notBeforeStr], ['Not after', c.notAfterStr], ['Public key', pk || null],
+        ['Signature', c.signatureAlgorithm], ['Self-signed', c.isSelfSigned ? true : null], ['CA', c.isCA ? true : null],
+      ]);
+      out.table('x509.cert' + (i + 1) + '.extensions', 'Certificate ' + (i + 1) + ' extensions', ['Extension', 'Critical', 'Value'],
+        arr(c.extensions).map(x => [str(x.name || x.oid), x.critical ? true : null, str(x.value || '')]), { detail: true });
+    });
+  }
+
+  function jar(out, f) {
+    const j = f.jarInfo;
+    if (!j) return;
+    out.fields('jar', 'JAR', [
+      ['Main-Class', j.manifest && j.manifest.mainClass], ['Entries', j.entryCount != null ? j.entryCount : null],
+      ['Classes', arr(j.classes).length || null],
+    ]);
+    if (j.manifest && j.manifest.attrs) {
+      out.fields('jar.manifest', 'MANIFEST.MF', Object.keys(j.manifest.attrs).map(k => [k, str(j.manifest.attrs[k])]), { keys: 'file' });
+    }
+    const seen = new Set();
+    const apis = [];
+    for (const s of arr(j.suspiciousAPIs)) {
+      if (!s || seen.has(s.api)) continue;
+      seen.add(s.api);
+      apis.push([str(s.api), s.severity || 'medium', str(s.desc), s.mitre || null]);
+    }
+    out.table('jar.apis', 'Suspicious APIs', ['API', 'Severity', 'What', 'MITRE'], apis);
+    out.list('jar.obfuscation', 'Obfuscation indicators', arr(j.obfuscation).map(String), { keys: 'loupe' });
+    out.list('jar.embedded', 'Embedded JARs', arr(j.embeddedJars).map(e => (typeof e === 'string' ? e : (e && (e.name || e.path)) || '?')));
+    out.table('jar.certificates', 'Signing certificates', ['Subject', 'Issuer', 'SHA-256'],
+      arr(j.signingCerts).map(c => [str((c.subject && c.subject.CN) || c.subjectStr), str(c.issuerStr), str(c.sha256)]));
+    out.list('jar.config', 'Config files', arr(j.configFiles).map(String));
+    out.list('jar.dependencies', 'Dependencies', arr(j.dependencies).map(String), { detail: true });
+    out.list('jar.classes', 'Classes', arr(j.classes).map(String), { detail: true });
+  }
+
+  function clickOnce(out, f) {
+    const co = f.clickOnceInfo;
+    if (!co) return;
+    const id = co.identity || {};
+    const d = co.deployment || {};
+    const ep = co.entryPoint || {};
+    const da = ep.dependentAssembly || {};
+    const desc = co.description || {};
+    out.fields('clickonce', 'ClickOnce manifest', [
+      ['Kind', co.kind === 'deployment' ? 'Deployment manifest (.application)' : co.kind === 'application' ? 'Application manifest (.manifest)' : co.kind],
+      ['Identity', [id.name, id.version && 'v' + id.version, id.processorArchitecture, id.publicKeyToken && 'pkt=' + id.publicKeyToken].filter(Boolean).join(' ') || null],
+      ['Publisher', desc.publisher], ['Product', desc.product], ['Support URL', desc.supportUrl],
+      ['Codebase', d.codebase], ['Codebase over plain HTTP', d.codebase ? /^http:\/\//i.test(d.codebase) : null],
+      ['Install', d.install != null ? !!d.install : null], ['Map file extensions', d.mapFileExtensions != null ? !!d.mapFileExtensions : null],
+      ['Trust URL parameters', d.trustUrlParameters != null ? !!d.trustUrlParameters : null],
+      ['Minimum required version', d.minimumRequiredVersion],
+      ['Entry point command', ep.commandLineFile], ['Entry point parameters', ep.commandLineParameters],
+      ['Entry point assembly', da.name ? [da.name, da.version && 'v' + da.version, da.processorArchitecture].filter(Boolean).join(' ') : null],
+      ['Requested trust', co.trust ? (co.trust.fullTrust ? 'FullTrust (Unrestricted="true"): unsandboxed .NET' : (co.trust.permissionSet || 'a declared permission set')) : null],
+      ['Default assembly request', co.trust && co.trust.defaultAssemblyRequest],
+      ['AppDomainManager assembly', co.appDomainManager && co.appDomainManager.assembly],
+      ['AppDomainManager type', co.appDomainManager && co.appDomainManager.type],
+      ['Signature', co.signature ? (co.signature.hasCertificate ? 'Authenticode-signed (embedded X.509 certificate)'
+        : co.signature.hasSignature ? 'XMLDSig-signed (no embedded certificate)' : 'unsigned') : null],
+      ['Signer', co.signature && co.signature.subjectName],
+    ]);
+    out.table('clickonce.dependencies', 'Dependent assemblies', ['Name', 'Version', 'Architecture', 'Codebase'],
+      arr(co.dependentAssemblies).map(a => [str(a.name || '?'), str(a.version), str(a.processorArchitecture), str(a.codebase)]));
+  }
+
+  function msixExtension(ex) {
+    const cat = ex.category || '(extension)';
+    const bits = [];
+    if (ex.executable) bits.push('→ ' + ex.executable);
+    if (ex.taskId) bits.push('task ' + ex.taskId);
+    if (ex.enabled === true) bits.push('enabled');
+    if (arr(ex.aliases).length) bits.push('aliases: ' + ex.aliases.join(', '));
+    if (arr(ex.protocols).length) bits.push('protocols: ' + ex.protocols.join(', '));
+    if (arr(ex.fileTypes).length) bits.push('file types: ' + ex.fileTypes.join(', '));
+    if (arr(ex.triggers).length) bits.push('triggers: ' + ex.triggers.join(', '));
+    if (ex.entryPoint) bits.push('entry: ' + ex.entryPoint);
+    if (ex.name) bits.push('name: ' + ex.name);
+    return [cat, bits.join('; ') || null, ex.severity || null];
+  }
+
+  function msix(out, f) {
+    const mx = f.msixInfo;
+    if (!mx) return;
+    const id = mx.identity || {};
+    const props = mx.properties || {};
+    const pkg = mx.containerKind === 'package' || mx.containerKind === 'bundle';
+    out.fields('msix', 'App package', [
+      ['Kind', mx.containerKind === 'bundle' ? 'MSIX / APPX bundle' : mx.containerKind === 'package' ? 'MSIX / APPX package'
+        : mx.containerKind === 'appinstaller' ? 'App Installer file' : mx.containerKind],
+      ['Identity', [id.name, id.version && 'v' + id.version, id.processorArchitecture, id.resourceId && 'res=' + id.resourceId].filter(Boolean).join(' ') || null],
+      ['Publisher', id.publisher], ['Display name', props.displayName], ['Publisher display name', props.publisherDisplayName],
+      ['Description', props.description],
+      ['Signature', pkg ? (mx.hasSignature ? 'AppxSignature.p7x' + (mx.hasCodeIntegrityCat ? ' and CodeIntegrity catalog' : '') : 'unsigned (sideload only)') : null],
+      ['Block map', pkg ? !!mx.hasBlockMap : null],
+      ['Target device families', join(arr(mx.targetDeviceFamilies).map(t => (t.name || '?') + (t.minVersion ? ' ≥ ' + t.minVersion : '')))],
+    ]);
+    const caps = arr(mx.capabilities);
+    out.table('msix.capabilities', 'Declared capabilities', ['Capability', 'Class'],
+      caps.map(c => [str(c.name || '?'), c.restricted ? 'restricted' : c.device ? 'device' : 'general']));
+    const apps = [];
+    for (const a of arr(mx.applications)) {
+      apps.push([str(a.id || '(app)'), str(a.executable), str(a.entryPoint), str(a.displayName), str(a.startPage)]);
+    }
+    out.table('msix.applications', 'Applications', ['Id', 'Executable', 'Entry point', 'Display name', 'Start page'], apps);
+    const exts = [];
+    for (const a of arr(mx.applications)) for (const ex of arr(a.extensions)) if (ex) exts.push([str(a.id || '(app)')].concat(msixExtension(ex)));
+    out.table('msix.extensions', 'Application extensions', ['Application', 'Extension', 'Details', 'Severity'], exts);
+    out.table('msix.bundle', 'Bundle contents', ['Type', 'Architecture', 'Version', 'File'],
+      arr(mx.bundlePackages).map(p => [str(p.type), str(p.architecture), str(p.version), str(p.fileName)]));
+    if (mx.containerKind === 'appinstaller') {
+      const mp = mx.mainPackage || {};
+      const mb = mx.mainBundle || {};
+      const us = mx.updateSettings || {};
+      const ol = us.onLaunch || null;
+      out.fields('msix.appinstaller', 'App Installer', [
+        ['Self URI', mx.uri], ['Version', mx.version],
+        ['Main package', [mp.name, mp.version && 'v' + mp.version, mp.processorArchitecture].filter(Boolean).join(' ') || null],
+        ['Main package URI', mp.uri],
+        ['Main bundle', [mb.name, mb.version && 'v' + mb.version, mb.processorArchitecture].filter(Boolean).join(' ') || null],
+        ['Main bundle URI', mb.uri],
+        ['Update on launch', ol ? [ol.hoursBetweenUpdateChecks != null ? 'every ' + ol.hoursBetweenUpdateChecks + 'h' : null,
+          ol.updateBlocksActivation === true ? 'blocks activation' : null, ol.showPrompt === false ? 'silent (no prompt)' : null]
+          .filter(Boolean).join(', ') || 'enabled' : null],
+        ['Automatic background task', us.automaticBackgroundTask ? true : null],
+        ['Force update from any version', us.forceUpdateFromAnyVersion === true ? true : null],
+      ]);
+      out.table('msix.dependencies', 'Dependencies', ['Name', 'Version', 'Architecture', 'URI'],
+        arr(mx.dependencies).map(d => [str(d.name), str(d.version), str(d.processorArchitecture), str(d.uri)]));
+    }
+  }
+
+  function browserExt(out, f) {
+    const bx = f.browserExtInfo;
+    if (!bx) return;
+    const crx = bx.containerKind === 'crx';
+    const xpi = bx.containerKind === 'xpi' || bx.containerKind === 'xpi-legacy';
+    const store = bx.updateUrl ? /(^|\.)google\.com\/|(^|\.)mozilla\.org\/|addons\.mozilla\.org/i.test(bx.updateUrl) : null;
+    out.fields('browserext', 'Browser extension', [
+      ['Kind', crx ? 'Chrome / Edge extension (.crx)' : bx.containerKind === 'xpi' ? 'Firefox WebExtension (.xpi)'
+        : bx.containerKind === 'xpi-legacy' ? 'Legacy Firefox add-on (install.rdf)' : bx.containerKind || null],
+      ['Name', bx.name], ['Version', bx.version], ['Description', bx.description], ['Author', bx.author], ['Homepage', bx.homepageUrl],
+      ['Manifest version', bx.manifestVersion != null ? bx.manifestVersion : null],
+      ['CRX envelope', crx ? ['Cr24 v' + (bx.crxVersion || '?'),
+        bx.crxVersion === 2 ? 'public key ' + (bx.crxPubKeyLen || 0) + ' B, signature ' + (bx.crxSigLen || 0) + ' B' : null,
+        bx.crxVersion === 3 ? 'header ' + (bx.crxHeaderLen || 0) + ' B (protobuf, not parsed)' : null].filter(Boolean).join(', ') : null],
+      ['Chrome extension ID', bx.crxId],
+      ['Mozilla signature', xpi ? ([bx.hasMozillaSig ? 'META-INF/mozilla.rsa' : null, bx.hasCoseSig ? 'META-INF/cose.sig' : null]
+        .filter(Boolean).join(' and ') || 'unsigned') : null],
+      ['gecko.id', bx.geckoId], ['gecko.strict_min_version', bx.geckoStrictMinVersion],
+      ['Update URL', bx.updateUrl], ['Update channel', bx.updateUrl ? (/^http:\/\//i.test(bx.updateUrl) ? 'plain HTTP' : store ? 'store' : 'off-store') : null],
+      ['Content Security Policy', bx.contentSecurityPolicy],
+      ['Legacy bootstrap add-on', bx.bootstrap ? true : null], ['chrome.manifest', bx.hasChromeManifest ? true : null],
+    ]);
+    const HIGH = (typeof BrowserExtRenderer !== 'undefined' && BrowserExtRenderer.PERM_HIGH) || new Set();
+    const MED = (typeof BrowserExtRenderer !== 'undefined' && BrowserExtRenderer.PERM_MEDIUM) || new Set();
+    const perms = [];
+    for (const p of arr(bx.permissions)) perms.push([str(p), 'permission', HIGH.has(p) ? 'high' : MED.has(p) ? 'medium' : 'standard']);
+    for (const p of arr(bx.optionalPermissions)) perms.push([str(p), 'optional permission', HIGH.has(p) ? 'high' : MED.has(p) ? 'medium' : 'standard']);
+    const broad = (h) => /^<all_urls>$|^\*:\/\/\*\/\*$|^https?:\/\/\*\/\*$/i.test(h);
+    for (const h of arr(bx.hostPermissions)) perms.push([str(h), 'host', broad(h) ? 'every site' : null]);
+    for (const h of arr(bx.optionalHostPermissions)) perms.push([str(h), 'optional host', broad(h) ? 'every site' : null]);
+    out.table('browserext.permissions', 'Permissions', ['Permission', 'Kind', 'Risk'], perms);
+    const entries = [
+      ['background.service_worker', bx.serviceWorker], ['background.page', bx.backgroundPage],
+      ['background.scripts', join(bx.backgroundScripts)], ['action.default_popup', bx.actionPopup],
+      ['browser_action.default_popup', bx.browserActionPopup], ['page_action.default_popup', bx.pageActionPopup],
+      ['options_page', bx.optionsPage], ['options_ui.page', bx.optionsUiPage], ['devtools_page', bx.devtoolsPage],
+      ['sidebar_action.default_panel', bx.sidebarActionPanel],
+    ];
+    out.fields('browserext.entry', 'Entry points', entries);
+    out.table('browserext.content', 'Content scripts', ['Matches', 'Scripts', 'CSS', 'Run at', 'World'],
+      arr(bx.contentScripts).map(cs => [join(cs.matches), join(cs.js), join(cs.css), str(cs.runAt), str(cs.world)]));
+    if (bx.externallyConnectable) {
+      const ec = bx.externallyConnectable;
+      out.fields('browserext.connectable', 'Externally connectable', [
+        ['Extension ids', join(ec.ids)], ['Matches', join(ec.matches)], ['Accepts TLS channel id', ec.acceptsTlsChannelId ? true : null],
+      ]);
+    }
+    out.table('browserext.war', 'Web-accessible resources', ['Resources', 'Matches'],
+      arr(bx.webAccessibleResources).map(w => [join(w.resources), join(w.matches)]), { detail: true });
+    out.table('browserext.commands', 'Commands', ['Command', 'Key', 'Description'],
+      arr(bx.commands).map(c => [str(c.name || '?'), str(c.suggestedKey), str(c.description)]), { detail: true });
+    if (crx && bx.crxPublicKey) out.fields('browserext.key', 'CRX public key', [['Public key (base64)', bx.crxPublicKey]], { detail: true });
+  }
+
+  // ── Installers, documents, scripts ──────────────────────────────────────
+
+  function msi(out, f) {
+    const rows = arr(f.msiCustomActions);
+    out.table('msi.customActions', 'Custom actions', ['Action', 'Type', 'Kind', 'Source', 'Target', 'Flags', 'Severity'],
+      rows.map(r => [str(r.action), str(r.type), str(r.kind), str(r.source), str(r.target), str(r.flags), r.severity || null]));
+    rows.forEach((r) => {
+      if (r.script && r.target) {
+        out.script({ label: 'Custom action script (' + r.script + ')', name: r.action, lang: r.script === 'VBScript' ? 'vbscript' : 'javascript', text: r.target });
+      }
+    });
+  }
+
+  function html(out, f) {
+    out.table('html.forms', 'Forms', ['Action', 'Method', 'Password field'],
+      arr(f.htmlForms).map(x => [str(x.action || '(same page)'), str(x.method), !!x.hasPassword]));
+  }
+
+  function hta(out, f) {
+    out.table('hta.scripts', 'Script blocks', ['Language', 'Lines', 'Characters'],
+      arr(f.htaScripts).map(s => [str(s.language || 'unknown'), s.lines, s.chars]));
+  }
+
+  // Formats that keep plain facts under the generic metadata names.
+  const RELABEL = {
+    iso: [['title', 'Volume ID'], ['creator', 'Publisher'], ['subject', 'Subject']],
+    dmg: [['creator', 'Container'], ['subject', 'Layout'], ['title', 'First partition']],
+    pkg: [['title', 'Package identifier'], ['subject', 'Version'], ['creator', 'Signature']],
+    msg: [['title', 'Subject'], ['creator', 'Sender'], ['created', 'Date']],
+  };
+
+  function relabel(out, f, input) {
+    const id = input && input.format && input.format.id;
+    const map = RELABEL[id];
+    const m = f.metadata;
+    if (!map || !m) return;
+    const pairs = map.filter(([k]) => typeof m[k] === 'string' || typeof m[k] === 'number').map(([k, label]) => [label, m[k]]);
+    if (!pairs.length) return;
+    out.fields(id, input.format.id === 'msg' ? 'Message' : 'Image', pairs);
+    out.skipMetadata.push(...map.map(([k]) => k));
+  }
+
+  function mof(out, f) {
+    const m = f.mofInfo;
+    if (!m) return;
+    const counts = new Map();
+    for (const c of arr(m.classes)) counts.set(c, (counts.get(c) || 0) + 1);
+    out.fields('mof', 'MOF', [['__FilterToConsumerBinding entries', m.bindings || 0], ['Instances', arr(m.classes).length]]);
+    out.table('mof.classes', 'WMI classes instantiated', ['Class', 'Count'],
+      Array.from(counts).sort((a, b) => (b[1] - a[1]) || (a[0] < b[0] ? -1 : 1)).map(([c, n]) => [c, n]));
+    out.list('mof.wql', 'WQL queries', arr(m.queries).map(String));
+  }
+
+  function xslt(out, f) {
+    const x = f.xsltInfo;
+    if (!x) return;
+    out.fields('xslt', 'XSLT', [['msxsl:script blocks with a language', x.scripts || 0], ['Remote-load directives', x.remoteRefs || 0]]);
+    out.table('xslt.remote', 'Remote references', ['Context', 'Target'], arr(x.remoteList).map(r => [str(r.context), str(r.value)]));
+  }
+
+  function scf(out, f) {
+    const p = f.scfInfo;
+    if (!p || typeof p !== 'object') return;
+    for (const sec of Object.keys(p)) {
+      const e = p[sec] || {};
+      out.fields('scf.' + sec, '[' + sec + ']', Object.keys(e).map(k => [k, str(e[k])]), { keys: 'file' });
+    }
+  }
+
+  function libraryMs(out, f) {
+    const locs = f.libraryMsLocations;
+    if (!Array.isArray(locs)) return;
+    out.table('libraryms.locations', 'Locations', ['Tag', 'Kind', 'Value'], locs.map(l => [str(l.tag), str(l.kind || 'other'), str(l.value)]));
+  }
+
+  function wasm(out, f) {
+    const w = f.wasmInfo;
+    if (!w) return;
+    const SECTION = (typeof WasmRenderer !== 'undefined' && WasmRenderer.SECTION_NAMES) || {};
+    out.fields('wasm', 'WebAssembly module', [
+      ['Version', w.version != null ? String(w.version) : null], ['Module hash', w.modulehash], ['Parse error', w.error],
+      ['Sections', arr(w.sections).length], ['Imports', arr(w.imports).length], ['Exports', arr(w.exports).length],
+      ['Type signatures', arr(w.types).length],
+      ['Memory (initial pages)', w.memory ? w.memory.initial : null],
+      ['Memory (maximum pages)', w.memory ? (w.memory.maximum != null ? w.memory.maximum : 'unbounded') : null],
+    ]);
+    const imps = arr(w.imports);
+    out.table('wasm.imports.suspicious', 'Suspicious imports', ['Module', 'Field', 'Kind', 'Severity'],
+      imps.filter(i => i && i.suspicious).map(i => [str(i.module), str(i.field), str(i.kindName), i.suspicious]));
+    out.table('wasm.imports', 'Imports', ['Module', 'Field', 'Kind', 'Description'],
+      imps.map(i => [str(i.module), str(i.field), str(i.kindName), str(i.desc)]), { detail: true });
+    out.table('wasm.exports', 'Exports', ['Name', 'Kind', 'Index'], arr(w.exports).map(e => [str(e.name), str(e.kindName), e.index]), { detail: true });
+    out.table('wasm.sections', 'Sections', ['Id', 'Name', 'Size', 'Offset'],
+      arr(w.sections).map(s => [s.id, SECTION[s.id] || '(unknown ' + s.id + ')', s.size, hx(s.offset || 0)]), { detail: true });
+    out.table('wasm.custom', 'Custom sections', ['Name', 'Size'], arr(w.customSections).map(c => [str(c.name), c.size]), { detail: true });
+  }
+
+  function pcap(out, f) {
+    const p = f.pcapInfo;
+    if (!p) return;
+    const proto = [p.telnetSeen ? 'Telnet (TCP/23)' : null, p.ftpSeen ? 'FTP control channel (TCP/21)' : null].filter(Boolean);
+    out.fields('pcap', 'Network capture', [
+      ['Format', p.formatLabel || (p.kind === 'pcapng' ? 'PCAPNG' : 'libpcap')], ['Version', p.version != null ? String(p.version) : null],
+      ['Link type', p.linktype != null ? p.linktype + (p.linktypeName ? ' (' + p.linktypeName + ')' : '') : null],
+      ['Snap length', p.snaplen], ['Packets', p.packetCount], ['First packet', p.firstTs], ['Last packet', p.lastTs],
+      ['Truncated', p.truncated ? true : null], ['Parse note', p.error],
+      ['HTTP Basic auth requests', p.httpBasicAuthCount || null], ['Plaintext protocols', join(proto)],
+    ]);
+    out.list('pcap.dns', 'DNS queries', arr(p.dnsNames).map(String));
+    out.list('pcap.http', 'HTTP Host headers', arr(p.httpHosts).map(String));
+    out.list('pcap.sni', 'TLS SNI', arr(p.tlsSnis).map(String));
+    if (p.ipCounts && typeof p.ipCounts.entries === 'function') {
+      const ranked = Array.from(p.ipCounts.entries()).sort((a, b) => (b[1] - a[1]) || (a[0] < b[0] ? -1 : 1)).slice(0, 40);
+      out.table('pcap.talkers', 'Top talkers', ['IP', 'Packets'], ranked);
+    }
+  }
+
+  // Bodies and scripts analysers recorded for the report.
+  function recorded(out, f) {
+    for (const b of arr(f.reportBodies)) if (b) out.body(b.key, b.label, b.lang, b.text);
+  }
+
+  const PRODUCERS = Object.freeze([
+    triage, pe, elf, macho, mitre, autoExec, x509, jar, clickOnce, msix, browserExt, msi, html, hta,
+    relabel, mof, xslt, scf, libraryMs, wasm, pcap, recorded,
+  ]);
+
+  // Run every producer. One that throws loses its own facts only.
+  function collect(findings, input) {
+    const out = sink();
+    const f = findings || {};
+    for (const p of PRODUCERS) {
+      try { p(out, f, input || {}); } catch (e) {
+        out.groups.push({ kind: 'fields', key: 'error.' + p.name, title: 'Facts not available', keys: 'loupe', detail: true,
+          pairs: [['Producer', p.name], ['Error', String((e && e.message) || e).slice(0, 200)]] });
+      }
+    }
+    return { groups: out.groups, scripts: out.scripts, bodies: out.bodies, skipMetadata: out.skipMetadata, metadataDetail: out.metadataDetail };
+  }
+
+  return Object.freeze({ collect, PRODUCERS: PRODUCERS.map(p => p.name) });
+})();
+
+if (typeof window !== 'undefined') window.ReportFacts = ReportFacts;

@@ -90,9 +90,10 @@ class XsltRenderer {
       risk: 'low', hasMacros: false, macroSize: 0, macroHash: '',
       autoExec: [], modules: [], externalRefs: [], metadata: {},
       signatureMatches: [],
-      // Mirror the LF-normalised source so `_copyAnalysisXslt` can
-      // re-run `XsltRenderer._summarize` without re-decoding the buffer.
+      // Script blocks and remote references, for the report
+      // (src/report-facts.js).
       _rawText: normalized,
+      xsltInfo: XsltRenderer._summarize(normalized),
     };
 
     pushIOC(f, {

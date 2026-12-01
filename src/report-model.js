@@ -65,6 +65,8 @@ const LoupeReport = (() => {
     ['authResults', 'Authentication-Results'], ['spf', 'SPF'], ['dkim', 'DKIM'], ['dmarc', 'DMARC'],
   ]);
   const MAX_COLUMNS = 32;
+  const MIXED_KEY = Object.freeze({ keys: 'mixed' });
+  const MIXED_DETAIL = Object.freeze({ keys: 'mixed', detail: true });
 
   function limits(opts) {
     const L = (typeof PARSER_LIMITS !== 'undefined') ? PARSER_LIMITS : {};
@@ -228,7 +230,9 @@ const LoupeReport = (() => {
       severity: sev(r.severity),
       rule: yara ? clip(ctx, r._yaraRuleName || r.ruleName || null) : null,
       category: yara ? clip(ctx, r._yaraCategory || null) : null,
-      text: clip(ctx, yara ? (r.description || value || '') : (value || '')),
+      // A rule hit reads as the rule's description (its author's words);
+      // the matched strings stay in the row, out of the report.
+      text: clip(ctx, yara ? (r.description || r._yaraRuleName || r.ruleName || value || '') : (value || '')),
       note: clip(ctx, r.note || null),
       from: from || null,
     };
@@ -276,7 +280,19 @@ const LoupeReport = (() => {
 
   // ── Facts ───────────────────────────────────────────────────────────────
 
-  function fieldsGroup(ctx, key, title, pairs) {
+  // `o.keys`: 'loupe' when the title and field names are Loupe's words
+  // (the default for groups the model and src/report-facts.js write);
+  // 'file' when the title is Loupe's and the names came out of the file
+  // (a version-info block); 'mixed' when both may be the file's
+  // (metadata keys).
+  // `o.detail`: reference data a reader wants after the bodies.
+  function groupOpts(g, o) {
+    g.keys = o && (o.keys === 'mixed' || o.keys === 'file') ? o.keys : 'loupe';
+    g.detail = !!(o && o.detail);
+    return g;
+  }
+
+  function fieldsGroup(ctx, key, title, pairs, o) {
     const fields = [];
     for (const [k, v] of pairs) {
       if (v === undefined || v === null || v === '' || v === '—') continue;
@@ -284,16 +300,34 @@ const LoupeReport = (() => {
       fields.push({ key: clip(ctx, k), value: cell(ctx, v) });
     }
     if (!fields.length) return null;
-    return { key, title, kind: 'fields', fields: capList(ctx, fields, 'facts') };
+    return groupOpts({ key, title, kind: 'fields', fields: capList(ctx, fields, 'facts') }, o);
   }
 
-  function listGroup(ctx, key, title, values) {
+  function listGroup(ctx, key, title, values, o) {
     const items = values.filter(v => v !== undefined && v !== null && v !== '' && !isBinary(v)).map(v => cell(ctx, v));
     if (!items.length) return null;
-    return { key, title, kind: 'list', items: capList(ctx, items, 'facts') };
+    return groupOpts({ key, title, kind: 'list', items: capList(ctx, items, 'facts') }, o);
   }
 
-  function tableGroup(ctx, key, title, objs) {
+  // A table with named columns: `rows` are arrays in column order.
+  function columnsGroup(ctx, key, title, columns, rows, o) {
+    const cols = columns.slice(0, MAX_COLUMNS).map(c => clip(ctx, c));
+    const out = rows.filter(Array.isArray).map(r => cols.map((_, i) => cell(ctx, r[i])));
+    if (!out.length) return null;
+    return groupOpts({ key, title, kind: 'table', columns: cols, rows: capList(ctx, out, 'facts') }, o);
+  }
+
+  // A group from src/report-facts.js.
+  function specGroup(ctx, g) {
+    const o = { keys: g.keys === 'file' ? 'file' : 'loupe', detail: !!g.detail };
+    const title = clip(ctx, g.title);
+    if (g.kind === 'fields') return fieldsGroup(ctx, g.key, title, g.pairs || [], o);
+    if (g.kind === 'table') return columnsGroup(ctx, g.key, title, g.columns || [], g.rows || [], o);
+    if (g.kind === 'list') return listGroup(ctx, g.key, title, g.items || [], o);
+    return null;
+  }
+
+  function tableGroup(ctx, key, title, objs, o) {
     const cols = [];
     for (const o of objs) {
       for (const k of Object.keys(o)) {
@@ -302,11 +336,12 @@ const LoupeReport = (() => {
       }
     }
     if (!cols.length) return null;
-    const rows = objs.map(o => cols.map(c => (isBinary(o[c]) ? null : cell(ctx, o[c]))));
-    return { key, title, kind: 'table', columns: cols.map(c => clip(ctx, c)), rows: capList(ctx, rows, 'facts') };
+    const rows = objs.map(x => cols.map(c => (isBinary(x[c]) ? null : cell(ctx, x[c]))));
+    return groupOpts({ key, title, kind: 'table', columns: cols.map(c => clip(ctx, c)), rows: capList(ctx, rows, 'facts') }, o);
   }
 
-  function metadataGroups(ctx, meta, skip) {
+  function metadataGroups(ctx, meta, skip, detail) {
+    const MIXED = detail ? MIXED_DETAIL : MIXED_KEY;
     const out = [];
     if (!isPlain(meta)) return out;
     const scalars = [];
@@ -318,17 +353,17 @@ const LoupeReport = (() => {
       let g = null;
       if (Array.isArray(v)) {
         if (!v.length) continue;
-        if (v.every(isScalar)) g = listGroup(ctx, 'metadata.' + k, k, v);
-        else if (v.every(isPlain)) g = tableGroup(ctx, 'metadata.' + k, k, v);
-        else g = listGroup(ctx, 'metadata.' + k, k, v.map(x => (isScalar(x) ? x : compactJson(x))));
+        if (v.every(isScalar)) g = listGroup(ctx, 'metadata.' + k, k, v, MIXED);
+        else if (v.every(isPlain)) g = tableGroup(ctx, 'metadata.' + k, k, v, MIXED);
+        else g = listGroup(ctx, 'metadata.' + k, k, v.map(x => (isScalar(x) ? x : compactJson(x))), MIXED);
       } else if (isPlain(v)) {
-        g = fieldsGroup(ctx, 'metadata.' + k, k, Object.keys(v).map(x => [x, v[x]]));
+        g = fieldsGroup(ctx, 'metadata.' + k, k, Object.keys(v).map(x => [x, v[x]]), MIXED);
       } else {
         scalars.push([k, String(v)]);
       }
       if (g) out.push(g);
     }
-    const head = fieldsGroup(ctx, 'metadata', 'Metadata', scalars);
+    const head = fieldsGroup(ctx, 'metadata', 'Metadata', scalars, MIXED);
     if (head) out.unshift(head);
     return out;
   }
@@ -360,7 +395,7 @@ const LoupeReport = (() => {
     return out;
   }
 
-  function scriptDrafts(ctx, f, used) {
+  function scriptDrafts(ctx, f, used, more) {
     const out = [];
     const js = f.metadata && Array.isArray(f.metadata.pdfJavaScripts) ? f.metadata.pdfJavaScripts : [];
     js.forEach((s, i) => {
@@ -370,7 +405,7 @@ const LoupeReport = (() => {
       into(ctx, d, () => {
         d.name = clip(ctx, s.trigger || null);
         d.size = num(s.size);
-        const g = fieldsGroup(ctx, 'script', 'Script', [['trigger', s.trigger], ['size', s.size], ['hash', s.hash]]);
+        const g = fieldsGroup(ctx, 'script', 'Script', [['Trigger', s.trigger], ['Size', s.size], ['Hash', s.hash]]);
         if (g) d.facts.push(g);
         const sus = listGroup(ctx, 'suspicious', 'Suspicious patterns', Array.isArray(s.suspicious) ? s.suspicious : []);
         if (sus) d.facts.push(sus);
@@ -378,6 +413,23 @@ const LoupeReport = (() => {
       });
       out.push(d);
     });
+    // Scripts other formats carry (src/report-facts.js): an AutoHotkey
+    // script compiled into a PE, an MSI custom action's inline script.
+    for (const s of (Array.isArray(more) ? more : [])) {
+      const d = blank('script', s.label || 'Script');
+      d.seg = unique(used, '@script:' + (out.length + 1));
+      into(ctx, d, () => {
+        d.label = clip(ctx, d.label);
+        d.name = clip(ctx, s.name || null);
+        d.size = s.text.length;
+        for (const g of (s.groups || [])) {
+          const x = specGroup(ctx, g);
+          if (x) d.facts.push(x);
+        }
+        bodyOf(ctx, d, 'source', 'Script source', s.lang || null, s.text);
+      });
+      out.push(d);
+    }
     return out;
   }
 
@@ -402,11 +454,11 @@ const LoupeReport = (() => {
         d.size = num(ef.decodedSize) != null ? ef.decodedSize : (ef.decodedBytes ? ef.decodedBytes.length : null);
         const cls = ef.classification || {};
         const g = fieldsGroup(ctx, 'decoded', 'Decoding', [
-          ['encoding', ef.encoding], ['chain', chain], ['technique', ef.technique],
-          ['offset', num(ef.offset)], ['length', num(ef.length)], ['decodedSize', num(ef.decodedSize)],
-          ['entropy', num(ef.entropy) != null ? Math.round(ef.entropy * 1000) / 1000 : null],
-          ['hint', typeof ef.hint === 'string' ? ef.hint : null],
-          ['type', cls.type || null], ['ext', cls.ext || null],
+          ['Encoding', ef.encoding], ['Chain', chain], ['Technique', ef.technique],
+          ['Offset', num(ef.offset)], ['Length', num(ef.length)], ['Decoded size', num(ef.decodedSize)],
+          ['Entropy', num(ef.entropy) != null ? Math.round(ef.entropy * 1000) / 1000 : null],
+          ['Hint', typeof ef.hint === 'string' ? ef.hint : null],
+          ['Type', cls.type || null], ['Extension', cls.ext || null],
         ]);
         if (g) d.facts.push(g);
         const rows = splitRows(ctx, Array.isArray(ef.iocs) ? ef.iocs : [], null);
@@ -434,9 +486,9 @@ const LoupeReport = (() => {
       d.size = text.length;
       const cov = r.coverage || {};
       const g = fieldsGroup(ctx, 'reassembly', 'Reassembly', [
-        ['spans', r.spans.length], ['coverage', num(cov.ratio) != null ? Math.round(cov.ratio * 1000) / 1000 : null],
-        ['bytesReplaced', num(cov.bytesReplaced)], ['sourceBytes', num(cov.sourceBytes)],
-        ['truncated', r.truncated ? true : null], ['reconstructedHash', r.reconstructedHash],
+        ['Spans', r.spans.length], ['Coverage', num(cov.ratio) != null ? Math.round(cov.ratio * 1000) / 1000 : null],
+        ['Bytes replaced', num(cov.bytesReplaced)], ['Source bytes', num(cov.sourceBytes)],
+        ['Truncated', r.truncated ? true : null], ['Hash', r.reconstructedHash],
       ]);
       if (g) d.facts.push(g);
       const tech = listGroup(ctx, 'techniques', 'Techniques', Array.isArray(r.techniques) ? r.techniques : []);
@@ -541,8 +593,8 @@ const LoupeReport = (() => {
       })), 'detections');
       d.indicators = splitRows(ctx, (o.iocs || []).map(i => ({ type: i.type, url: i.value, severity: i.severity })), null).indicators;
       const g = fieldsGroup(ctx, 'object', 'Object', [
-        ['source', o.source], ['kind', o.kind], ['className', o.className], ['declaredClass', o.declaredClass],
-        ['clsid', o.clsid], ['flags', Array.isArray(o.flags) && o.flags.length ? o.flags.join(', ') : null],
+        ['Source', o.source], ['Kind', o.kind], ['Class', o.className], ['Declared class', o.declaredClass],
+        ['CLSID', o.clsid], ['Flags', Array.isArray(o.flags) && o.flags.length ? o.flags.join(', ') : null],
       ]);
       if (g) d.facts.push(g);
       const det = listGroup(ctx, 'details', 'Details', Array.isArray(o.details) ? o.details : []);
@@ -598,8 +650,11 @@ const LoupeReport = (() => {
       placed.set(m.path, m.draft.seg);
       direct.push(m.draft);
     }
+    // What the format knows, from src/report-facts.js.
+    const known = (typeof ReportFacts !== 'undefined')
+      ? ReportFacts.collect(f, inp) : { groups: [], scripts: [], bodies: [], skipMetadata: [], metadataDetail: false };
     const macros = macroDrafts(ctx, f, used);
-    const scripts = scriptDrafts(ctx, f, used);
+    const scripts = scriptDrafts(ctx, f, used, known.scripts);
     const refs = new Map();
     const decoded = decodedDrafts(ctx, f.encodedContent, '', refs);
     for (const x of decoded) x.seg = unique(used, x.seg);
@@ -645,29 +700,36 @@ const LoupeReport = (() => {
     // Facts.
     const facts = [];
     const fileFacts = fieldsGroup(ctx, 'file', 'File', [
-      ['magic', inp.magic || null],
-      ['entropy', num(inp.entropy) != null ? Math.round(inp.entropy * 1000) / 1000 : null],
-    ]);
+      ['Magic', inp.magic && inp.magic !== 'Unknown' ? inp.magic : null],
+      ['Entropy', num(inp.entropy) != null ? Math.round(inp.entropy * 1000) / 1000 : null],
+    ], { detail: true });
     if (fileFacts) facts.push(fileFacts);
     if (f.hasMacros) {
       const g = fieldsGroup(ctx, 'macros', 'Macros', [
-        ['modules', Array.isArray(f.modules) ? f.modules.length : null],
-        ['size', num(f.macroSize)], ['hash', f.macroHash || null],
+        ['Modules', Array.isArray(f.modules) ? f.modules.length : null],
+        ['Size', num(f.macroSize)], ['Hash', f.macroHash || null],
       ]);
       if (g) facts.push(g);
     }
-    const top = fieldsGroup(ctx, 'findings', 'Details', TOP_FACTS.map(([k]) => [k, f[k]]));
+    const top = fieldsGroup(ctx, 'findings', 'Details', TOP_FACTS.map(([k, label]) => [label, f[k]]));
     if (top) facts.push(top);
     // A native binary's scored reasons (the verdict band's "why").
     const reasons = (Array.isArray(f.riskReasons) ? f.riskReasons : []).filter(isPlain)
-      .map(r => ({ label: r.label, severity: r.severity || null, category: r.category || null, delta: num(r.delta) }));
+      .map(r => [r.label, r.severity || null, r.category || null, num(r.delta)]);
     if (reasons.length) {
-      const g = tableGroup(ctx, 'riskReasons', 'Risk reasons', reasons);
+      const g = columnsGroup(ctx, 'riskReasons', 'Risk reasons', ['Reason', 'Severity', 'Category', 'Score'], reasons);
       if (g) facts.push(g);
     }
-    const skip = Array.isArray(f.oleObjects) && f.oleObjects.length ? { embeddedObjects: true } : null;
-    d.facts = facts.concat(metadataGroups(ctx, f.metadata, skip));
+    for (const g of known.groups) {
+      const x = specGroup(ctx, g);
+      if (x) facts.push(x);
+    }
+    const skip = {};
+    if (Array.isArray(f.oleObjects) && f.oleObjects.length) skip.embeddedObjects = true;
+    for (const k of known.skipMetadata) skip[k] = true;
+    d.facts = facts.concat(metadataGroups(ctx, f.metadata, skip, known.metadataDetail));
 
+    for (const b of known.bodies) bodyOf(ctx, d, b.key, b.label, b.lang, b.text);
     bodyOf(ctx, d, 'text', 'File text', null, typeof inp.text === 'string' ? inp.text : '');
     return d;
   }
