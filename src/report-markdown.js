@@ -592,8 +592,23 @@ const LoupeReportMarkdown = (() => {
       if (budget === Infinity || md.length <= budget) return md;
       reserve += md.length - budget + 200 * (attempt + 1);
     }
-    // Still over (a tiny budget): the first screen and the outline, cut.
-    return cut(md, Math.max(0, budget - 40)) + '\n\n(Summary cut to fit the budget.)\n';
+    // Still over (a tiny budget, or a tree too long for it): the first
+    // screen and as much of the tree as fits, cut between lines. Neither
+    // has a fenced block, so a cut there cannot leave one open.
+    const end = '\n(The evidence did not fit; it is in Loupe\'s report, Copy report as JSON.)\n\n— End of Loupe report. —\n';
+    return fitLines(head + outline, Math.max(0, budget - end.length)) + end;
+  }
+
+  // Whole lines of `text`, as many as fit in `room` characters.
+  function fitLines(text, room) {
+    if (text.length <= room) return text;
+    const lines = text.split('\n');
+    let out = '';
+    for (const line of lines) {
+      if (out.length + line.length + 1 > room) break;
+      out += line + '\n';
+    }
+    return out;
   }
 
   function firstScreen(report, idx) {

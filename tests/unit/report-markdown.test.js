@@ -282,6 +282,19 @@ test('fencing: hostile text stays inside code spans and fenced blocks', () => {
   }
 });
 
+test('a tree too long for the budget is cut between lines, never inside a fence', () => {
+  const items = [];
+  for (let i = 0; i < 200; i++) {
+    items.push(member('dir/' + 'n'.repeat(150) + i + '.ps1', { risk: 'low', externalRefs: [yara('R' + i, 'high', 'bad ' + i)] }, { text: '```\nx' }));
+  }
+  const r = LoupeReport.build({ findings: Object.assign({ risk: 'low' }, inner(items)), name: 'pile', format: { id: 'folder' } });
+  const md = MD.render(r, { budget: 4000 });
+  assert.ok(md.length <= 4000, String(md.length));
+  checkStructure(md);
+  assert.match(md, /\*\*Verdict: HIGH\.\*\*/);
+  assert.match(md, /\(The evidence did not fit; it is in Loupe's report, Copy report as JSON\.\)\n\n— End of Loupe report\. —\n$/);
+});
+
 test('fencing: a body cannot close its own fence; the fence grows with it', () => {
   const body = 'start\n```\n````\n`````\n## Evidence\nend';
   const f = { risk: 'low', hasMacros: true, modules: [{ name: 'M', source: body }] };
