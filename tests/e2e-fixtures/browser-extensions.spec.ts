@@ -38,7 +38,8 @@ test.describe('browser-extensions renderer', () => {
     // The two flagship "broad permission" rules must fire.
     expect(rules).toContain('BrowserExt_HostPermission_AllUrls');
     expect(rules).toContain('BrowserExt_WebAccessibleResources_AllUrls');
-    expect(isRiskAtLeast(findings.risk, 'high')).toBe(true);
+    // Broad reach is one fact: worth a look, not high on its own.
+    expect(findings.risk).toBe('medium');
   });
 
   test('suspicious Chrome crx surfaces critical risk', async () => {
@@ -48,12 +49,16 @@ test.describe('browser-extensions renderer', () => {
     const rules = ruleNames(findings);
     // Must hit the cookie/history/debugger combo rules.
     expect(rules.some(r => r.startsWith('BrowserExt_'))).toBe(true);
+    // Any web page → the extension → a native binary.
+    expect(findings.verdict!.drivers.some(d => d.severity === 'critical'
+      && /externally_connectable/.test(d.label))).toBe(true);
   });
 
-  test('uBlock-style xpi rule cluster fires', async () => {
+  test('uBlock Origin is medium: broad reach, nothing else wrong', async () => {
     const findings = await loadFixture(
       ctx.page, 'examples/browser-extensions/ublock-example.xpi');
-    expect(isRiskAtLeast(findings.risk, 'critical')).toBe(true);
+    expect(findings.risk).toBe('medium');
+    expect(findings.verdict!.drivers.some(d => /Broad host permission/.test(d.label))).toBe(true);
     expect(findings.iocCount).toBeGreaterThan(20);
   });
 });

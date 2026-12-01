@@ -734,8 +734,8 @@ evidence (a YARA rescan without a rule) lowers it. Read the tier with
 (`hasMacros`, `autoExec`), or a reason passed as
 `escalateRisk(f, tier, 'reason')`. `corpus.spec.ts` fails on a
 fixture whose renderer tier has no such row;
-`tests/e2e-fixtures/verdict-unexplained.json` lists the known gaps
-(renderers that still sum a score) and may only shrink.
+`tests/e2e-fixtures/verdict-unexplained.json` lists known gaps (it is
+empty) and may only shrink.
 
 **The renderer's tier.**
 `findings.risk ∈ {'low', 'medium', 'high', 'critical'}` — never
@@ -761,19 +761,16 @@ YARA-only findings are invisible to this calculation.
 Tripwire renderers (HTML, SVG, …) call `calibrateRiskFromEvidence(f)`
 from `src/renderer-helpers.js` at the end of `analyzeForSecurity()`.
 
-Score-based renderers (X.509, PGP) accumulate `findings.riskScore`
-per detection, then call `finalizeScoreBasedRisk(findings)` — same
-module. That helper mirrors detections, maps score → tier via
-`riskLevelFromScore()` (≥50 critical, ≥30 high, ≥10 medium), calls
-`escalateRisk`, then `calibrateRiskFromEvidence` as a monotonic lift
-only (never downgrades the score-derived floor). Keep the per-detection
-`riskScore += N` weights in the renderer; only finalization is shared.
+The PGP renderer accumulates `findings.riskScore` per detection and
+calls `finalizeScoreBasedRisk(findings)` — same module — which maps the
+score to a tier (`riskLevelFromScore()`: ≥50 critical, ≥30 high, ≥10
+medium) and then lifts it from `externalRefs` like the rule above.
 
-Native binaries (PE, ELF, Mach-O) record one reason row per signal
-with `_bumpRisk(label, delta, severity, category)` and derive the tier
-with `BinaryClass.tierFromEvidence(findings.riskReasons)`
-(`src/binary-class.js`). It is the same rule, counted over distinct
-**evidence groups** instead of raw rows:
+**Evidence groups.** Renderers whose rows pile up on ordinary files —
+native binaries, browser extensions, MSIX / App Installer, ClickOnce,
+X.509 — count the same rule over distinct **evidence groups** instead
+of raw rows, with `evidenceTier(rows)` (`src/renderer-helpers.js`). Each
+row carries a `group`: the one independent fact it is evidence of.
 
 | Evidence | Tier |
 |---|---|
@@ -782,6 +779,33 @@ with `BinaryClass.tierFromEvidence(findings.riskReasons)`
 | `high` rows in 1 group | medium |
 | `medium` rows in ≥ 2 groups | medium |
 | anything else | low |
+
+- Rows that are views of one fact share a group: three all-sites host
+  patterns and an all-pages content script are one `access` fact; an
+  HTTP codebase and the silent install that uses it are one `transport`
+  fact; full trust and `broadFileSystemAccess` are one `reach` fact.
+- A row with group `''` is shown but never counts: how a file was
+  built or published (an unsigned XPI, MSIX or ClickOnce manifest, a
+  certificate without SAN), not what it does.
+- The tier is never above the most severe counted row, so the rows
+  explain it without an extra reason. A `critical` row names a whole
+  construct with no ordinary use (a web page able to reach a native
+  binary through an extension; a full-trust ClickOnce app with an
+  AppDomainManager override delivered from a throwaway host).
+- Rate a row for what it proves on its own. What ordinary software in
+  the format asks for (an ad blocker's `<all_urls>` and
+  `webRequestBlocking`, a desktop MSIX's `runFullTrust`, a ClickOnce
+  app's FullTrust) is at most one `high` row, so the file is at most
+  medium until something unrelated is wrong too. YARA rules for those
+  capabilities are `medium` or `low`, since a rule hit lifts the
+  verdict to its severity directly.
+
+Browser extensions, MSIX and ClickOnce tag each `_assess()` row with
+its group; X.509 tags each detection. Native binaries (PE, ELF, Mach-O)
+record one reason row per signal with `_bumpRisk(label, delta,
+severity, category)` and `BinaryClass.tierFromEvidence(riskReasons)`
+(`src/binary-class.js`) maps each category to its group before calling
+`evidenceTier`:
 
 - A group is the row's category, with `capability:<cat>` folded into
   `<cat>` and correlated categories merged: `section`, `segment`,
@@ -808,6 +832,22 @@ node scripts/misc/binary_verdict_corpus.js list.txt --show high
 reasons behind every non-low verdict. Benign software should be almost
 never `critical` or `high`. `tests/unit/binary-verdict-fixtures.test.js`
 pins the tiers of the fixtures in `examples/`.
+
+For formats that need the browser to analyse (extensions, MSIX /
+App Installer, ClickOnce, X.509, or anything else), open the corpus in
+the test bundle instead:
+
+```bash
+python make.py test-build
+node scripts/misc/verdict_corpus_browser.js list.txt --show high
+```
+
+It prints the renderer tier and the verdict (with YARA and decoded
+payloads) per format, and the rows behind every verdict at or above
+`--show`. Popular store extensions, signed Store / GitHub-release MSIX
+packages, published ClickOnce manifests and `/etc/ssl/certs` make a
+good benign set. `tests/unit/package-risk-tiers.test.js` and
+`tests/unit/crypto-risk-tiers.test.js` pin the rules and fixtures.
 
 ### IOC Push Helpers & Checklist
 

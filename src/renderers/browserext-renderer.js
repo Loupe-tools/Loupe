@@ -36,18 +36,11 @@
 class BrowserExtRenderer {
 
   // ── Permissions that meaningfully escalate the extension's reach ────
-  // High-tier: these alone can exfiltrate data, install native code,
-  // replay cookies, tamper with network requests, or hand the attacker a
-  // debugger handle over any tab.
+  // High-tier: control over the browser that an ordinary extension has
+  // no use for — a debugger on any tab, or the enterprise / ChromeOS
+  // device and certificate APIs.
   static PERM_HIGH = new Set([
-    'nativeMessaging',
     'debugger',
-    'management',
-    'proxy',
-    'privacy',
-    'webRequestBlocking',
-    'webRequestAuthProvider',
-    'declarativeNetRequestWithHostAccess',
     'enterprise.hardwarePlatform',
     'enterprise.deviceAttributes',
     'enterprise.platformKeys',
@@ -58,8 +51,18 @@ class BrowserExtRenderer {
     'platformKeys',
   ]);
 
-  // Medium-tier: sensitive data access but still sandboxed to the browser.
+  // Medium-tier: sensitive reach that ad blockers, password managers,
+  // proxy switchers and tab managers ask for as a matter of course —
+  // intercepting requests, reading cookies or history, talking to a
+  // native helper, managing other extensions, changing privacy settings.
   static PERM_MEDIUM = new Set([
+    'nativeMessaging',
+    'management',
+    'proxy',
+    'privacy',
+    'webRequestBlocking',
+    'webRequestAuthProvider',
+    'declarativeNetRequestWithHostAccess',
     'cookies',
     'history',
     'tabs',
@@ -73,17 +76,11 @@ class BrowserExtRenderer {
     'webRequest',
     'declarativeNetRequest',
     'declarativeWebRequest',
-    'storage',
     'bookmarks',
     'topSites',
     'identity',
     'identity.email',
     'geolocation',
-    'notifications',
-    'system.cpu',
-    'system.memory',
-    'system.storage',
-    'system.display',
     'processes',
     'sessions',
     'browsingData',
@@ -734,9 +731,9 @@ class BrowserExtRenderer {
     const broadHosts = hosts.filter(h => this._isBroadHost(h));
     const narrowHosts = hosts.filter(h => !this._isBroadHost(h));
 
-    tierList('⚠ High — sensitive APIs', high, 'clickonce-warn');
+    tierList('⚠ High — browser-control APIs', high, 'clickonce-warn');
     tierList('⚠ High — broad host permissions', broadHosts, 'clickonce-warn');
-    tierList('Medium — data-access APIs', medium);
+    tierList('Medium — sensitive APIs', medium);
     tierList('Medium — narrow host permissions', narrowHosts);
     tierList('Low — standard APIs', low);
 
@@ -842,8 +839,9 @@ class BrowserExtRenderer {
       }
     }
     if (p.contentSecurityPolicy) {
-      const unsafe = /unsafe-eval|unsafe-inline/i.test(p.contentSecurityPolicy);
-      const remoteHttp = /http:\/\//i.test(p.contentSecurityPolicy);
+      const src = this._cspScriptSources(p.contentSecurityPolicy);
+      const unsafe = src.includes("'unsafe-eval'") || src.includes("'unsafe-inline'");
+      const remoteHttp = src.some(t => /^http:\/\//.test(t));
       block('content_security_policy', p.contentSecurityPolicy,
         unsafe ? 'UNSAFE-EVAL / UNSAFE-INLINE' : remoteHttp ? 'HTTP SOURCE' : null);
     }
@@ -1030,7 +1028,6 @@ class BrowserExtRenderer {
       const idx = manifestText.indexOf(needle);
       return idx === -1 ? null : { offset: idx, length: needle.length };
     };
-    let score = 0;
     for (const r of risks) {
       const ref = { type: IOC.PATTERN, url: r.msg, severity: r.sev };
       if (r.highlight) {
@@ -1039,10 +1036,6 @@ class BrowserExtRenderer {
         if (loc) { ref._sourceOffset = loc.offset; ref._sourceLength = loc.length; }
       }
       pushIOC(f, Object.assign({ bucket: 'externalRefs' }, ref));
-      if (r.sev === 'critical') score += 5;
-      else if (r.sev === 'high') score += 3;
-      else if (r.sev === 'medium') score += 1.5;
-      else score += 0.5;
     }
 
     // ── URL IOCs from the manifest ────────────────────────────────────
@@ -1080,11 +1073,12 @@ class BrowserExtRenderer {
       }
     }
 
-    // ── Risk bucket — matches MsixRenderer's critical / high / medium / low ladder
-    if (score >= 8) escalateRisk(f, 'critical');
-    else if (score >= 5) escalateRisk(f, 'high');
-    else if (score >= 2) escalateRisk(f, 'medium');
-    else escalateRisk(f, 'low');
+    // ── Tier — distinct evidence groups, not a sum of rows (`evidenceTier`).
+    // Broad reach alone (an ad blocker, a password manager) is medium;
+    // high needs a second, independent problem such as a wide-open
+    // externally_connectable, an HTTP update channel or a broken CRX
+    // envelope.
+    escalateRisk(f, evidenceTier(risks.map(r => ({ severity: r.sev, group: r.group }))).tier);
 
     // Mirror classic-pivot metadata into the IOC table. CRX ID + Gecko ID +
     // update URL are the standard pivots for browser-extension hunting.
@@ -1099,51 +1093,56 @@ class BrowserExtRenderer {
   }
 
   // ═══════════════════════════════════════════════════════════════════════
-  // Risk assessment — returns [{ sev, msg, highlight? }]
+  // Risk assessment — returns [{ sev, group, msg, highlight? }]
+  //
+  // `group` is the independent fact a row is evidence of; the tier
+  // counts groups, not rows (`evidenceTier`):
+  //   access     what the extension can reach: broad host grants,
+  //              all-pages content scripts, browser-control APIs
+  //   exposure   who can reach the extension: externally_connectable,
+  //              web_accessible_resources
+  //   code       how its own pages may run code (CSP)
+  //   update     where its updates come from
+  //   envelope   a CRX signature envelope that is broken or does not match
+  //   legacy     pre-WebExtension add-on model
+  // An unsigned XPI is shown but not counted (group ''): it says how the
+  // add-on was built, not what it does.
   // ═══════════════════════════════════════════════════════════════════════
   _assess(parsed) {
     const risks = [];
     const perms = parsed.permissions || [];
     const hosts = parsed.hostPermissions || [];
+    const hasBroadHost = hosts.some(h => this._isBroadHost(h));
 
-    // ── Tier-1 permissions ─────────────────────────────────────────────
+    // ── Browser-control permissions ──────────────────────────────────
     for (const p of perms) {
       if (BrowserExtRenderer.PERM_HIGH.has(p)) {
         risks.push({
-          sev: 'high',
+          sev: 'high', group: 'access',
           msg: `⚠ High-risk permission requested: ${p}`,
           highlight: `"${p}"`,
         });
       }
     }
-    // nativeMessaging + broad-host combo → native-code bridge exposed to any site.
-    const hasNative = perms.includes('nativeMessaging');
-    const hasBroadHost = hosts.some(h => this._isBroadHost(h));
-    if (hasNative && hasBroadHost) {
-      risks.push({
-        sev: 'critical',
-        msg: '⚠ nativeMessaging + <all_urls> — browser extension can bridge any site to a native helper binary',
-        highlight: '"nativeMessaging"',
-      });
-    }
 
     // ── Broad host permissions ────────────────────────────────────────
+    // One row per pattern for the view; they are one fact for the tier.
     for (const h of hosts) {
       if (this._isBroadHost(h)) {
         risks.push({
-          sev: 'high',
+          sev: 'high', group: 'access',
           msg: `⚠ Broad host permission: ${h} — reads / modifies every page the user visits`,
           highlight: `"${h}"`,
         });
       }
     }
-    // Match patterns on content scripts — the same risk applies even if
-    // the API permission list is clean.
+    // Match patterns on content scripts — the same reach even if the
+    // API permission list is clean.
     for (const cs of (parsed.contentScripts || [])) {
       for (const m of (cs.matches || [])) {
         if (this._isBroadHost(m)) {
           risks.push({
-            sev: 'high',
+            sev: 'high', group: 'access',
             msg: `⚠ Content script injected into every page: matches "${m}"`,
             highlight: `"${m}"`,
           });
@@ -1151,57 +1150,79 @@ class BrowserExtRenderer {
         }
       }
     }
+    // nativeMessaging + broad host: every page's content can be relayed to
+    // a native helper. Password managers do exactly this; it is reach, not
+    // a separate problem.
+    const hasNative = perms.includes('nativeMessaging');
+    if (hasNative && hasBroadHost) {
+      risks.push({
+        sev: 'high', group: 'access',
+        msg: '⚠ nativeMessaging + <all_urls> — the extension can relay any site to a native helper binary',
+        highlight: '"nativeMessaging"',
+      });
+    }
 
-    // ── CSP downgrades ────────────────────────────────────────────────
-    if (parsed.contentSecurityPolicy) {
-      if (/unsafe-eval/i.test(parsed.contentSecurityPolicy)) {
-        risks.push({
-          sev: 'high',
-          msg: '⚠ content_security_policy allows `unsafe-eval` — dynamic code evaluation',
-          highlight: 'unsafe-eval',
-        });
-      }
-      if (/unsafe-inline/i.test(parsed.contentSecurityPolicy)) {
-        risks.push({
-          sev: 'medium',
-          msg: 'content_security_policy allows `unsafe-inline`',
-          highlight: 'unsafe-inline',
-        });
-      }
-      if (/\bhttp:\/\//i.test(parsed.contentSecurityPolicy)) {
-        risks.push({
-          sev: 'high',
-          msg: '⚠ content_security_policy lists a plain-HTTP remote script source',
-          highlight: 'http://',
-        });
-      }
+    // ── CSP downgrades (script sources only) ─────────────────────────
+    const scriptSrc = this._cspScriptSources(parsed.contentSecurityPolicy);
+    if (scriptSrc.includes("'unsafe-eval'")) {
+      risks.push({
+        sev: 'medium', group: 'code',
+        msg: 'content_security_policy allows `unsafe-eval` in script-src — the extension can evaluate strings as code',
+        highlight: "'unsafe-eval'",
+      });
+    }
+    if (scriptSrc.includes("'unsafe-inline'")) {
+      risks.push({
+        sev: 'medium', group: 'code',
+        msg: 'content_security_policy allows `unsafe-inline` in script-src',
+        highlight: "'unsafe-inline'",
+      });
+    }
+    const httpScript = scriptSrc.find(t => /^http:\/\//i.test(t) && !/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?:[:/]|$)/i.test(t));
+    if (httpScript) {
+      risks.push({
+        sev: 'high', group: 'code',
+        msg: `⚠ content_security_policy loads scripts over plain HTTP (${httpScript}) — remote code anyone on the path can replace`,
+        highlight: httpScript,
+      });
     }
 
     // ── Externally connectable opened to the web ──────────────────────
+    let openToWeb = false;
     if (parsed.externallyConnectable) {
       const matches = parsed.externallyConnectable.matches || [];
       const ids = parsed.externallyConnectable.ids || [];
       if (matches.some(m => this._isBroadHost(m))) {
+        openToWeb = true;
         risks.push({
-          sev: 'high',
+          sev: 'high', group: 'exposure',
           msg: '⚠ externally_connectable allows messaging from <all_urls> — any site can pipe into the extension',
           highlight: '"externally_connectable"',
         });
       }
       if (ids.includes('*')) {
         risks.push({
-          sev: 'high',
+          sev: 'high', group: 'exposure',
           msg: '⚠ externally_connectable ids: ["*"] — any other extension can send messages',
           highlight: '"*"',
         });
       }
+    }
+    // Any web page → the extension → a native binary. No password manager
+    // or other ordinary extension opens this path.
+    if (openToWeb && hasNative) {
+      risks.push({
+        sev: 'critical', group: 'exposure',
+        msg: '⚠ externally_connectable is open to every site and the extension holds nativeMessaging — any web page can reach a native binary through it',
+        highlight: '"nativeMessaging"',
+      });
     }
 
     // ── web_accessible_resources open to the web ──────────────────────
     for (const w of (parsed.webAccessibleResources || [])) {
       if ((w.matches || []).some(m => this._isBroadHost(m))) {
         risks.push({
-          sev: 'medium',
+          sev: 'medium', group: 'exposure',
           msg: 'web_accessible_resources exposed to <all_urls> — content-script hijack / fingerprint surface',
           highlight: '"web_accessible_resources"',
         });
@@ -1213,20 +1234,20 @@ class BrowserExtRenderer {
     if (parsed.updateUrl) {
       if (/^http:\/\//i.test(parsed.updateUrl)) {
         risks.push({
-          sev: 'high',
+          sev: 'high', group: 'update',
           msg: '⚠ update_url is plain HTTP — MITM swap of every future update',
           highlight: parsed.updateUrl,
         });
       } else if (!BrowserExtRenderer.STORE_UPDATE_URL_RE.test(parsed.updateUrl)) {
         risks.push({
-          sev: 'medium',
+          sev: 'medium', group: 'update',
           msg: `update_url points outside the official Chrome/Edge/Firefox stores: ${parsed.updateUrl}`,
           highlight: parsed.updateUrl,
         });
       }
       if (BrowserExtRenderer.SUSPICIOUS_HOST_RE.test(parsed.updateUrl)) {
         risks.push({
-          sev: 'high',
+          sev: 'high', group: 'update',
           msg: 'update_url points to a low-reputation / tunnelling host',
           highlight: parsed.updateUrl,
         });
@@ -1236,7 +1257,7 @@ class BrowserExtRenderer {
     // ── Legacy XUL / bootstrapped add-ons ─────────────────────────────
     if (parsed.containerKind === 'xpi-legacy') {
       risks.push({
-        sev: 'medium',
+        sev: 'medium', group: 'legacy',
         msg: 'Legacy Firefox add-on (install.rdf) — pre-WebExtensions model with full XPCOM access; only ancient Firefox forks still load these',
       });
     }
@@ -1245,7 +1266,7 @@ class BrowserExtRenderer {
     if ((parsed.containerKind === 'xpi' || parsed.containerKind === 'xpi-legacy')
       && !parsed.hasMozillaSig && !parsed.hasCoseSig) {
       risks.push({
-        sev: 'medium',
+        sev: 'medium', group: '',
         msg: 'XPI is unsigned (no META-INF/mozilla.rsa / cose.sig) — Firefox release/ESR will refuse to install it',
       });
     }
@@ -1257,30 +1278,30 @@ class BrowserExtRenderer {
     if (parsed.containerKind === 'crx' && parsed.crxVersion === 3) {
       if (parsed.crxV3HeaderMalformed) {
         risks.push({
-          sev: 'high',
+          sev: 'high', group: 'envelope',
           msg: '⚠ CRX v3 signed header protobuf is malformed — envelope cannot be validated and Chromium will refuse to install',
         });
       } else if (parsed.crxV3HeaderEmpty) {
         risks.push({
-          sev: 'high',
+          sev: 'high', group: 'envelope',
           msg: '⚠ CRX v3 signed header is empty (0 B) — package is effectively unsigned and cannot be installed without developer mode',
         });
       } else {
         if ((parsed.crxRsaSigCount || 0) + (parsed.crxEcdsaSigCount || 0) === 0) {
           risks.push({
-            sev: 'high',
+            sev: 'high', group: 'envelope',
             msg: '⚠ CRX v3 header declares zero AsymmetricKeyProof signatures — package is unsigned',
           });
         }
         if (parsed.crxIdMatches === false) {
           risks.push({
-            sev: 'high',
+            sev: 'high', group: 'envelope',
             msg: '⚠ CRX v3 extension ID mismatch — declared SignedData.crx_id does not match any embedded public key (envelope tampering or substitution)',
           });
         }
         if (parsed.crxDeclaredIdLen != null && parsed.crxDeclaredIdLen !== 16) {
           risks.push({
-            sev: 'medium',
+            sev: 'medium', group: 'envelope',
             msg: `CRX v3 SignedData.crx_id has non-standard length ${parsed.crxDeclaredIdLen} (expected 16 bytes)`,
           });
         }
@@ -1288,6 +1309,27 @@ class BrowserExtRenderer {
     }
 
     return risks;
+  }
+
+  // Script sources the extension's own pages allow, lower-cased: the
+  // `script-src` directive of each policy, or `default-src` where a policy
+  // has none. A `style-src 'unsafe-inline'` or an HTTP `connect-src` is
+  // not a way to run code.
+  _cspScriptSources(csp) {
+    if (!csp) return [];
+    const out = [];
+    // MV3 policies arrive joined as `extension_pages: …  •  sandbox: …`.
+    for (const policy of String(csp).split('•')) {
+      const body = policy.replace(/^\s*[a-z_]+:\s/i, '');
+      const directives = new Map();
+      for (const d of body.split(';')) {
+        const parts = d.trim().split(/\s+/).filter(Boolean);
+        if (parts.length) directives.set(parts[0].toLowerCase(), parts.slice(1));
+      }
+      const src = directives.get('script-src') || directives.get('default-src') || [];
+      for (const t of src) out.push(t.toLowerCase());
+    }
+    return out;
   }
 
   // ═══════════════════════════════════════════════════════════════════════

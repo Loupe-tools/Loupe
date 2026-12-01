@@ -16,9 +16,9 @@
 // are a perennial CVE class.
 //
 // X.509 findings shape DIFFERS from the PE/ELF/Mach-O family:
-//   { detections, interestingStrings, riskLevel, riskScore, summary,
+//   { detections, interestingStrings, riskLevel, summary,
 //     formatSpecific, x509Certs?, metadata?, externalRefs?, risk? }
-// `risk` is set by escalateRisk; `riskLevel` is the renderer's own field.
+// `risk` is set by escalateRisk; `riskLevel` repeats it.
 // ════════════════════════════════════════════════════════════════════════════
 
 const { defineFuzzTarget } = require('../../helpers/harness.js');
@@ -71,10 +71,8 @@ const fuzz = defineFuzzTarget({
         && (typeof findings.risk !== 'string' || !VALID_RISK.has(findings.risk))) {
       throw new Error(`invariant: findings.risk ${JSON.stringify(findings.risk)} invalid`);
     }
-    if (typeof findings.riskScore !== 'number'
-        || !Number.isFinite(findings.riskScore)
-        || findings.riskScore < 0) {
-      throw new Error(`invariant: findings.riskScore ${findings.riskScore} not non-neg finite`);
+    if (findings.risk !== undefined && findings.riskLevel !== findings.risk) {
+      throw new Error(`invariant: riskLevel ${findings.riskLevel} differs from risk ${findings.risk}`);
     }
     for (const k of ['detections', 'interestingStrings', 'formatSpecific']) {
       if (!Array.isArray(findings[k])) {

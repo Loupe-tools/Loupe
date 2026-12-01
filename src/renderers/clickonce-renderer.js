@@ -17,6 +17,11 @@
 // ════════════════════════════════════════════════════════════════════════════
 class ClickOnceRenderer {
 
+  // Tunnelling, dynamic-DNS and paste hosts: throwaway infrastructure a
+  // publisher does not deploy from. Mirrors ClickOnce_Suspicious_Codebase_TLD.
+  static TUNNEL_HOST_RE =
+    /^[a-z][a-z0-9+.-]*:\/\/(?:[^/?#@]*@)?(?:[^/?#:]*\.)?(?:trycloudflare\.com|ngrok\.io|ngrok-free\.app|serveo\.net|loca\.lt|duckdns\.org|sytes\.net|zapto\.org|hopto\.org|serveftp\.com|no-ip\.com|dynu\.net|pastebin\.com|transfer\.sh)(?:[/:?#]|$)/i;
+
   render(buffer, fileName) {
     const bytes = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer);
     const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
@@ -251,16 +256,12 @@ class ClickOnceRenderer {
 
     // ── Risk assessment ────────────────────────────────────────────────
     const risks = this._assess(parsed);
-    let score = 0;
     for (const r of risks) {
       const loc = locate(r.highlight);
       const ref = { type: IOC.PATTERN, url: r.msg, severity: r.sev };
       if (r.highlight) ref._highlightText = r.highlight;
       if (loc) { ref._sourceOffset = loc.offset; ref._sourceLength = loc.length; }
       pushIOC(f, Object.assign({ bucket: 'externalRefs' }, ref));
-      if (r.sev === 'high') score += 3;
-      else if (r.sev === 'medium') score += 1.5;
-      else score += 0.5;
     }
 
     // ── URL IOCs from manifest ─────────────────────────────────────────
@@ -281,11 +282,10 @@ class ClickOnceRenderer {
       pushIOC(f, Object.assign({ bucket: 'externalRefs' }, ref));
     }
 
-    // ── Final risk bucket ──────────────────────────────────────────────
-    if (score >= 8) escalateRisk(f, 'critical');
-    else if (score >= 5) escalateRisk(f, 'high');
-    else if (score >= 2) escalateRisk(f, 'medium');
-    else escalateRisk(f, 'low');
+    // ── Tier — distinct evidence groups, not a sum of rows (`evidenceTier`).
+    // A full-trust app published over HTTP is medium; high needs two
+    // independent problems (an AppDomainManager hook and a tunnel host).
+    escalateRisk(f, evidenceTier(risks.map(r => ({ severity: r.sev, group: r.group }))).tier);
 
     return f;
   }
@@ -393,30 +393,37 @@ class ClickOnceRenderer {
     }
 
     // Trust info — the whole point of ClickOnce's security model.
+    // The permission sets sit in <applicationRequestMinimum> (what Visual
+    // Studio and mage write) or <requestedPermissions>; the one that
+    // applies is the set <defaultAssemblyRequest> names.
     const trustEl = pick(root, 'trustInfo');
     if (trustEl) {
-      const reqEl = pick(trustEl, 'requestedPermissions');
-      const psEl = reqEl ? pick(reqEl, 'PermissionSet') : null;
+      const reqEl = pick(trustEl, 'applicationRequestMinimum') || pick(trustEl, 'requestedPermissions');
+      const defReq = reqEl ? pick(reqEl, 'defaultAssemblyRequest') : null;
+      const ref = defReq ? attr(defReq, 'permissionSetReference') : null;
+      const sets = reqEl ? Array.from(reqEl.getElementsByTagNameNS('*', 'PermissionSet')) : [];
+      const psEl = (ref && sets.find(el => attr(el, 'ID') === ref)) || sets[0] || null;
       parsed.trust = {
         fullTrust: psEl ? this._parseBool(attr(psEl, 'Unrestricted')) === true : false,
-        permissionSet: psEl ? (attr(psEl, 'class') || attr(psEl, 'ID') || null) : null,
+        permissionSet: psEl ? (attr(psEl, 'ID') || attr(psEl, 'class') || null) : null,
       };
-      // Also flag defaultAssemblyRequest references.
-      const defReq = reqEl ? pick(reqEl, 'defaultAssemblyRequest') : null;
-      if (defReq) parsed.trust.defaultAssemblyRequest = attr(defReq, 'permissionSetReference');
+      if (ref) parsed.trust.defaultAssemblyRequest = ref;
     }
 
     // AppDomainManager override — lives on the root <assembly> element in
     // application manifests, under the `runtime`/`AppDomainManager*`
     // attributes, or as explicit elements. Check both.
+    // The .config form is `<runtime><appDomainManagerAssembly value="…"/>`
+    // (camel-case, value in an attribute); XML names are case-sensitive.
     const adA = root.getAttribute('AppDomainManagerAssembly');
     const adT = root.getAttribute('AppDomainManagerType');
-    const adAEl = pick(root, 'AppDomainManagerAssembly');
-    const adTEl = pick(root, 'AppDomainManagerType');
+    const adAEl = pick(root, 'AppDomainManagerAssembly') || pick(root, 'appDomainManagerAssembly');
+    const adTEl = pick(root, 'AppDomainManagerType') || pick(root, 'appDomainManagerType');
+    const elValue = (el) => (el ? (attr(el, 'value') || el.textContent.trim() || null) : null);
     if (adA || adT || adAEl || adTEl) {
       parsed.appDomainManager = {
-        assembly: adA || (adAEl ? adAEl.textContent.trim() : null),
-        type: adT || (adTEl ? adTEl.textContent.trim() : null),
+        assembly: adA || elValue(adAEl),
+        type: adT || elValue(adTEl),
       };
     }
 
@@ -454,51 +461,88 @@ class ClickOnceRenderer {
   }
 
   // ═══════════════════════════════════════════════════════════════════════
-  // Risk assessment — returns array of { sev, msg, highlight? }
+  // Risk assessment — returns [{ sev, group, msg, highlight? }]
+  //
+  // `group` is the independent fact a row is evidence of; the tier
+  // counts groups, not rows (`evidenceTier`):
+  //   transport  plain-HTTP deployment or dependency codebase (and the
+  //              silent install that rides on it)
+  //   host       codebase on a raw IP, tunnelling / dynamic-DNS host or
+  //              abuse-heavy TLD
+  //   trust      FullTrust permission set — what most ClickOnce apps ask
+  //   hijack     AppDomainManager override (T1574.014)
+  //   arguments  trustURLParameters
+  // An unsigned manifest is shown but not counted (group ''): like a
+  // missing signature on a binary, it says how the app was published,
+  // not what it does.
   // ═══════════════════════════════════════════════════════════════════════
   _assess(parsed) {
     const risks = [];
 
     // HTTP (not HTTPS) deployment codebase — trivial MITM hijack vector.
     const cb = parsed.deployment && parsed.deployment.codebase;
-    if (cb && /^http:\/\//i.test(cb)) {
+    const httpCodebase = !!(cb && /^http:\/\//i.test(cb));
+    if (httpCodebase) {
       risks.push({
-        sev: 'high',
+        sev: 'high', group: 'transport',
         msg: '⚠ Deployment codebase is HTTP (not HTTPS) — MITM can swap the payload',
         highlight: cb,
       });
     }
 
-    // Suspicious TLDs / IP-based codebase.
-    if (cb && /^https?:\/\/\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/i.test(cb)) {
+    // Where the codebase lives.
+    let untrustedHost = false;
+    if (cb && ClickOnceRenderer.TUNNEL_HOST_RE.test(cb)) {
+      untrustedHost = true;
       risks.push({
-        sev: 'medium',
+        sev: 'high', group: 'host',
+        msg: '⚠ Deployment codebase is on a tunnelling / dynamic-DNS / paste host — throwaway infrastructure, not a publisher\'s server',
+        highlight: cb,
+      });
+    }
+    if (cb && /^https?:\/\/\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/i.test(cb)) {
+      untrustedHost = true;
+      risks.push({
+        sev: 'medium', group: 'host',
         msg: 'Deployment codebase uses a raw IP — no domain validation',
         highlight: cb,
       });
     }
     if (cb && /\.(?:top|xyz|tk|ml|cf|ga|gq|zip|mov|click|country|work)(?:[/:]|$)/i.test(cb)) {
+      untrustedHost = true;
       risks.push({
-        sev: 'medium',
+        sev: 'medium', group: 'host',
         msg: 'Deployment codebase uses a low-reputation / abuse-heavy TLD',
         highlight: cb,
       });
     }
 
-    // FullTrust requested — grants unrestricted .NET execution.
-    if (parsed.trust && parsed.trust.fullTrust) {
+    // FullTrust requested — unrestricted .NET execution. The Visual Studio
+    // default for a ClickOnce desktop app, so on its own it is context.
+    const fullTrust = !!(parsed.trust && parsed.trust.fullTrust);
+    if (fullTrust) {
       risks.push({
-        sev: 'high',
-        msg: '⚠ Manifest requests FullTrust (Unrestricted) — unsandboxed .NET execution',
+        sev: 'medium', group: 'trust',
+        msg: 'Manifest requests FullTrust (Unrestricted) — unsandboxed .NET execution',
         highlight: 'Unrestricted="true"',
       });
     }
 
     // AppDomainManager override — MITRE T1574.014.
-    if (parsed.appDomainManager && (parsed.appDomainManager.assembly || parsed.appDomainManager.type)) {
+    const adm = !!(parsed.appDomainManager && (parsed.appDomainManager.assembly || parsed.appDomainManager.type));
+    if (adm) {
       risks.push({
-        sev: 'high',
+        sev: 'high', group: 'hijack',
         msg: '⚠ AppDomainManager override — MITRE T1574.014; runs attacker code in every CLR process loading this config',
+        highlight: parsed.appDomainManager.assembly || parsed.appDomainManager.type,
+      });
+    }
+    // The whole ClickOnce AppDomainManager-injection chain: a CLR hook,
+    // full trust to run it, delivered from a server nobody vouches for.
+    if (adm && fullTrust && (httpCodebase || untrustedHost)) {
+      risks.push({
+        sev: 'critical', group: 'hijack',
+        msg: '⚠ Full-trust ClickOnce app with an AppDomainManager override, delivered over HTTP or from a throwaway host — the AppDomainManager-injection delivery chain',
         highlight: parsed.appDomainManager.assembly || parsed.appDomainManager.type,
       });
     }
@@ -506,15 +550,16 @@ class ClickOnceRenderer {
     // Unsigned manifest.
     if (parsed.signature && !parsed.signature.hasSignature) {
       risks.push({
-        sev: 'medium',
+        sev: 'medium', group: '',
         msg: 'Manifest is unsigned — any tamper goes undetected',
       });
     }
 
-    // install="true" + HTTP codebase is especially bad.
-    if (parsed.deployment && parsed.deployment.install === true && cb && /^http:\/\//i.test(cb)) {
+    // install="true" + HTTP codebase: the same plain-HTTP channel, used
+    // for a persistent install.
+    if (parsed.deployment && parsed.deployment.install === true && httpCodebase) {
       risks.push({
-        sev: 'high',
+        sev: 'high', group: 'transport',
         msg: '⚠ Silent install (install="true") with HTTP codebase — one-click compromise',
         highlight: 'install="true"',
       });
@@ -523,7 +568,7 @@ class ClickOnceRenderer {
     // trustURLParameters — allows runtime args to flow from the launching URL.
     if (parsed.deployment && parsed.deployment.trustUrlParameters === true) {
       risks.push({
-        sev: 'medium',
+        sev: 'medium', group: 'arguments',
         msg: 'trustURLParameters="true" — URL query string is passed to the app as command-line args',
         highlight: 'trustURLParameters="true"',
       });
@@ -533,7 +578,7 @@ class ClickOnceRenderer {
     for (const d of (parsed.dependentAssemblies || [])) {
       if (d.codebase && /^http:\/\//i.test(d.codebase)) {
         risks.push({
-          sev: 'medium',
+          sev: 'medium', group: 'transport',
           msg: `Dependent assembly "${d.name || '?'}" loaded from HTTP codebase`,
           highlight: d.codebase,
         });

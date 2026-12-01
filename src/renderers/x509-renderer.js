@@ -1166,11 +1166,12 @@ class X509Renderer {
   // ── Security Analysis ───────────────────────────────────────────────────
   analyzeForSecurity(buffer, fileName) {
     const bytes = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer || buffer);
+    // Each detection carries the evidence `group` it belongs to; the tier
+    // counts groups, not rows (`X509Renderer._finalizeRisk`).
     const findings = {
       detections: [],
       interestingStrings: [],
       riskLevel: 'low',
-      riskScore: 0,
       summary: '',
       formatSpecific: [],
     };
@@ -1185,14 +1186,19 @@ class X509Renderer {
           if (block.label === 'CERTIFICATE' || block.label === 'X509 CERTIFICATE' || block.label === 'TRUSTED CERTIFICATE') {
             try { certs.push(this._parseCertificate(block.der)); } catch (e) { /* skip */ }
           }
-          // Flag private keys
+          // Flag private keys. A secret worth knowing about, not a sign
+          // the file is hostile: one group, so the tier stops at medium
+          // unless something else is wrong too.
           if (block.label.includes('PRIVATE KEY')) {
+            const encrypted = block.label.includes('ENCRYPTED');
             findings.detections.push({
               name: 'Private Key Detected',
-              description: `File contains a ${block.label} (${block.der.length} bytes). Private keys should never be shared or stored unprotected.`,
-              severity: 'high',
+              description: encrypted
+                ? `File contains a ${block.label} (${block.der.length} bytes), protected by a passphrase.`
+                : `File contains a ${block.label} (${block.der.length} bytes). Private keys should never be shared or stored unprotected.`,
+              severity: encrypted ? 'medium' : 'high',
+              group: 'private-key',
             });
-            findings.riskScore += 40;
           }
         }
       } else if (this._isPKCS12(bytes)) {
@@ -1217,7 +1223,7 @@ class X509Renderer {
         findings.metadata = {};
         for (const fs of findings.formatSpecific) findings.metadata[fs.label] = fs.value;
         findings.externalRefs = [];
-        finalizeScoreBasedRisk(findings);
+        X509Renderer._finalizeRisk(findings);
         return findings;
       } else if (this._isDER(bytes)) {
         try { certs.push(this._parseCertificate(bytes)); } catch (e) { /* skip */ }
@@ -1237,7 +1243,7 @@ class X509Renderer {
         findings.metadata = {};
         for (const fs of findings.formatSpecific) findings.metadata[fs.label] = fs.value;
         findings.externalRefs = [];
-        finalizeScoreBasedRisk(findings);
+        X509Renderer._finalizeRisk(findings);
         return findings;
       }
 
@@ -1246,14 +1252,18 @@ class X509Renderer {
         const cn = cert.subject.CN || cert.subjectStr || '(unnamed)';
         const now = new Date();
 
+        // A self-signed CA is a trust anchor: nobody checks the signature
+        // on it, so its own signature algorithm says nothing.
+        const trustAnchor = cert.isSelfSigned && cert.isCA;
+
         // ── Self-signed ──
         if (cert.isSelfSigned && !cert.isCA) {
           findings.detections.push({
             name: 'Self-Signed Certificate',
             description: `"${cn}" is self-signed (issuer matches subject). Common for C2 infrastructure, development servers, and malicious redirectors.`,
             severity: 'medium',
+            group: 'self-signed',
           });
-          findings.riskScore += 15;
         }
 
         // ── Expired ──
@@ -1263,8 +1273,8 @@ class X509Renderer {
             name: 'Expired Certificate',
             description: `"${cn}" expired ${daysExpired} days ago (${cert.notAfterStr}).`,
             severity: 'low',
+            group: 'validity',
           });
-          findings.riskScore += 5;
         }
 
         // ── Not yet valid ──
@@ -1273,8 +1283,8 @@ class X509Renderer {
             name: 'Certificate Not Yet Valid',
             description: `"${cn}" is not valid until ${cert.notBeforeStr}.`,
             severity: 'medium',
+            group: 'validity',
           });
-          findings.riskScore += 10;
         }
 
         // ── Weak signature algorithm ──
@@ -1282,17 +1292,21 @@ class X509Renderer {
         if (sigLow.includes('md5') || sigLow.includes('md2')) {
           findings.detections.push({
             name: 'Critically Weak Signature Algorithm',
-            description: `"${cn}" uses ${cert.signatureAlgorithm} which is cryptographically broken. Susceptible to collision attacks.`,
-            severity: 'high',
+            description: trustAnchor
+              ? `"${cn}" is a self-signed CA signed with ${cert.signatureAlgorithm}. A trust anchor's own signature is not verified, so this does not weaken it.`
+              : `"${cn}" uses ${cert.signatureAlgorithm} which is cryptographically broken. Susceptible to collision attacks.`,
+            severity: trustAnchor ? 'low' : 'high',
+            group: 'weak-crypto',
           });
-          findings.riskScore += 30;
         } else if (sigLow.includes('sha1')) {
           findings.detections.push({
             name: 'Weak Signature Algorithm',
-            description: `"${cn}" uses ${cert.signatureAlgorithm}. SHA-1 is deprecated and considered insecure for digital signatures.`,
-            severity: 'medium',
+            description: trustAnchor
+              ? `"${cn}" is a self-signed CA signed with ${cert.signatureAlgorithm}. A trust anchor's own signature is not verified, so this does not weaken it.`
+              : `"${cn}" uses ${cert.signatureAlgorithm}. SHA-1 is deprecated and considered insecure for digital signatures.`,
+            severity: trustAnchor ? 'low' : 'medium',
+            group: 'weak-crypto',
           });
-          findings.riskScore += 15;
         }
 
         // ── Weak key size ──
@@ -1302,15 +1316,15 @@ class X509Renderer {
               name: 'Critically Weak RSA Key',
               description: `"${cn}" uses ${cert.publicKeySize}-bit RSA. Keys under 1024-bit can be factored.`,
               severity: 'high',
+              group: 'weak-crypto',
             });
-            findings.riskScore += 30;
           } else if (cert.publicKeySize < 2048) {
             findings.detections.push({
               name: 'Weak RSA Key',
               description: `"${cn}" uses ${cert.publicKeySize}-bit RSA. NIST recommends a minimum of 2048-bit.`,
               severity: 'medium',
+              group: 'weak-crypto',
             });
-            findings.riskScore += 15;
           }
         }
         if (cert.publicKeyAlgorithm === 'EC Public Key' && cert.publicKeySize && cert.publicKeySize < 256) {
@@ -1318,32 +1332,34 @@ class X509Renderer {
             name: 'Weak EC Key',
             description: `"${cn}" uses ${cert.publicKeySize}-bit EC key. Minimum 256-bit recommended.`,
             severity: 'medium',
+            group: 'weak-crypto',
           });
-          findings.riskScore += 15;
         }
 
         // ── Very long validity period (suspicious for C2) ──
+        // A root CA lives for decades by design; a self-signed leaf that
+        // does is the C2 shape. Same fact as "self-signed", seen twice.
         if (cert.notBefore && cert.notAfter) {
           const days = (cert.notAfter - cert.notBefore) / (1000 * 60 * 60 * 24);
-          if (days > 3650 && cert.isSelfSigned) { // 10+ years, self-signed
+          if (days > 3650 && cert.isSelfSigned && !cert.isCA) { // 10+ years, self-signed leaf
             findings.detections.push({
               name: 'Unusually Long Validity (Self-Signed)',
               description: `"${cn}" has a ${Math.round(days / 365)}-year validity period. Self-signed certificates with very long validity are common in C2 infrastructure and malware.`,
               severity: 'medium',
+              group: 'self-signed',
             });
-            findings.riskScore += 10;
           }
         }
 
-        // ── Missing SAN extension ──
+        // ── Missing SAN extension (a TLS server certificate's, not a CA's) ──
         const hasSAN = cert.extensions.some(e => e.oid === '2.5.29.17');
-        if (!hasSAN && cert.version >= 3) {
+        if (!hasSAN && cert.version >= 3 && !cert.isCA) {
           findings.detections.push({
             name: 'Missing Subject Alternative Name',
             description: `"${cn}" has no SAN extension. Modern browsers require SAN for TLS validation. May indicate a test, legacy, or malicious certificate.`,
             severity: 'low',
+            group: '',
           });
-          findings.riskScore += 3;
         }
 
         // ── Wildcard certificate ──
@@ -1424,7 +1440,7 @@ class X509Renderer {
       findings.metadata = {};
       for (const fs of findings.formatSpecific) findings.metadata[fs.label] = fs.value;
       findings.externalRefs = [];
-      finalizeScoreBasedRisk(findings);
+      X509Renderer._finalizeRisk(findings);
 
       // Mirror classic-pivot fingerprints into the IOC table. X.509
       // certs are pivoted on SHA-1 and SHA-256 thumbprints — treat any
@@ -1449,10 +1465,23 @@ class X509Renderer {
       findings.summary = `Analysis error: ${e.message}`;
       findings.metadata = {};
       findings.externalRefs = [];
-      finalizeScoreBasedRisk(findings);
+      X509Renderer._finalizeRisk(findings);
     }
 
     return findings;
+  }
+
+  // End of analysis: mirror detections into `externalRefs` (the rows the
+  // sidebar, exports and verdict read) and set the tier from distinct
+  // evidence groups (`evidenceTier`). A certificate or key file is not
+  // hostile by itself: a private key, a self-signed leaf or a weak
+  // algorithm alone is at most medium; high needs two of them.
+  // `riskLevel` is the same tier.
+  static _finalizeRisk(findings) {
+    mirrorDetectionsToExternalRefs(findings);
+    const rows = findings.detections.map(d => ({ severity: d.severity, group: d.group || '' }));
+    escalateRisk(findings, evidenceTier(rows).tier);
+    findings.riskLevel = findings.risk;
   }
 
   // ═══════════════════════════════════════════════════════════════════════

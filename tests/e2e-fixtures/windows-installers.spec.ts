@@ -22,20 +22,21 @@ test.describe('Windows installers', () => {
     expect(isRiskAtLeast(findings.risk, 'medium')).toBe(true);
   });
 
-  test('MSIX package escalates to critical with capability rules', async () => {
+  test('MSIX package with a hijacked alias and elevation is high', async () => {
     const findings = await loadFixture(ctx.page, 'examples/windows-installers/example.msix');
-    expect(isRiskAtLeast(findings.risk, 'critical')).toBe(true);
+    // Two independent problems: `powershell.exe` alias + allowElevation.
+    expect(findings.risk).toBe('high');
     const rules = ruleNames(findings);
     // Must hit at least one MSIX_* rule.
     expect(rules.some(r => r.startsWith('MSIX_'))).toBe(true);
   });
 
-  test('AppInstaller XML escalates to critical with HTTP + auto-update rules', async () => {
+  test('AppInstaller XML over HTTP from a throwaway host is high', async () => {
     const findings = await loadFixture(ctx.page, 'examples/windows-installers/example.appinstaller');
     const rules = ruleNames(findings);
     expect(rules).toContain('MSIX_AppInstaller_HTTP');
     expect(rules).toContain('MSIX_AppInstaller_Silent_AutoUpdate');
-    expect(isRiskAtLeast(findings.risk, 'critical')).toBe(true);
+    expect(findings.risk).toBe('high');
   });
 
   test('benign ClickOnce .application parses with URL/IP', async () => {
@@ -44,10 +45,12 @@ test.describe('Windows installers', () => {
     expect(findings.iocTypes).toContain('IP Address');
   });
 
-  test('ClickOnce manifest fires FullTrust_Requested', async () => {
+  test('ClickOnce manifest with a custom permission set is not FullTrust', async () => {
+    // One unrestricted IPermission inside a custom PermissionSet is not
+    // an unrestricted permission set.
     const findings = await loadFixture(ctx.page, 'examples/windows-installers/example.manifest');
-    expect(ruleNames(findings)).toContain('ClickOnce_FullTrust_Requested');
-    expect(isRiskAtLeast(findings.risk, 'high')).toBe(true);
+    expect(ruleNames(findings)).not.toContain('ClickOnce_FullTrust_Requested');
+    expect(findings.risk).toBe('low');
   });
 
   test('malicious ClickOnce escalates to critical with override + DDNS rules', async () => {
@@ -57,5 +60,8 @@ test.describe('Windows installers', () => {
     const rules = ruleNames(findings);
     expect(rules).toContain('ClickOnce_AppDomainManager_Override');
     expect(rules).toContain('ClickOnce_FullTrust_Requested');
+    // The renderer names the chain that makes it critical.
+    expect(findings.verdict!.drivers.some(d => d.severity === 'critical'
+      && /AppDomainManager/.test(d.label))).toBe(true);
   });
 });

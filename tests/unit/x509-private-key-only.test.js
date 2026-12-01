@@ -7,7 +7,7 @@
 // ----------------------------------------
 // Inside `X509Renderer.analyzeForSecurity`, the PEM-decode branch walked
 // every BEGIN/END block and pushed a high-severity `Private Key Detected`
-// detection (+40 risk score) whenever it hit a `*PRIVATE KEY*` block. The
+// detection whenever it hit a `*PRIVATE KEY*` block. The
 // post-loop code that mirrored every `findings.detections[]` entry into
 // `findings.externalRefs` as `IOC.PATTERN` only ran AFTER the per-cert
 // analysis loop. When the file contained a private key but no parseable
@@ -22,17 +22,17 @@
 //
 // Fix (src/renderers/x509-renderer.js, in the `certs.length === 0`
 // branch): mirror detections into externalRefs, stamp metadata from
-// formatSpecific, derive riskLevel from accumulated riskScore, and call
-// escalateRisk — all the same ceremony the post-loop block performs.
+// formatSpecific, and set the tier — the same ceremony the post-loop
+// block performs.
 //
 // What this test asserts
 // ----------------------
 //  1. A private-key-only PEM produces a non-empty `findings.externalRefs`.
 //  2. That array contains an `IOC.PATTERN` entry whose `url` mentions
 //     "Private Key Detected" — the canonical detection name.
-//  3. `findings.riskScore >= 40` (one detection × +40 score).
-//  4. `findings.riskLevel === 'high'` (40 falls in the >=30 bucket per
-//     the renderer's risk-bucket logic).
+//  3. `findings.risk === 'medium'`: one high-severity row, one evidence
+//     group (`evidenceTier`).
+//  4. `findings.riskLevel` repeats the tier.
 //  5. `findings.summary` reflects that this was a key-only file, not a
 //     truly-empty parse failure.
 // ════════════════════════════════════════════════════════════════════════════
@@ -97,12 +97,10 @@ test('x509-renderer: private-key-only PEM mirrors detection into externalRefs', 
   assert.equal(mirror.type, IOC.PATTERN, 'mirror type must be IOC.PATTERN');
   assert.equal(mirror.severity, 'high', 'mirror severity must carry through');
 
-  // Risk: the renderer adds +40 per Private Key block.
-  assert.ok(findings.riskScore >= 40,
-    `riskScore must reflect the +40 detection (got ${findings.riskScore})`);
-  // riskLevel maps from riskScore (>=30 → 'high', >=50 → 'critical').
-  assert.ok(['high', 'critical'].includes(findings.riskLevel),
-    `riskLevel must be high or critical (got ${findings.riskLevel})`);
+  // Risk: one high row in one evidence group is medium (`evidenceTier`);
+  // a key file is a secret worth a look, not a hostile file.
+  assert.equal(findings.risk, 'medium');
+  assert.equal(findings.riskLevel, 'medium');
 
   // Summary text should distinguish "private key only" from a truly
   // unparseable file so the analyst doesn't think the parser failed.
