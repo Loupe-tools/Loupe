@@ -24,6 +24,23 @@ class DocxParser {
     return { document, styles, numbering, rels, metadata, headers, footers, media, macros, allRels, yaraParts, oleObjects };
   }
 
+  // The body's text, a line per paragraph: what a reader of the document
+  // sees, for the report (src/report-facts.js). Tabs and breaks kept.
+  static plainText(dom) {
+    if (!dom || typeof dom.getElementsByTagNameNS !== 'function') return '';
+    const out = [];
+    for (const p of dom.getElementsByTagNameNS('*', 'p')) {
+      let line = '';
+      for (const el of p.getElementsByTagNameNS('*', '*')) {
+        if (el.localName === 't') line += el.textContent;
+        else if (el.localName === 'tab') line += '\t';
+        else if (el.localName === 'br' || el.localName === 'cr') line += '\n';
+      }
+      out.push(line);
+    }
+    return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
   // Walk every *.rels entry in the package and return [{path, owner, dom}, …].
   // `owner` is the XML part the rels file describes (e.g. 'word/document.xml'
   // for 'word/_rels/document.xml.rels'; '[Content_Types]' for the top rels).

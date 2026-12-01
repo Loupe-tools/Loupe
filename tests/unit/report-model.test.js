@@ -249,6 +249,11 @@ test('decoded layers: text bodies when the bytes read as text, YARA hits as dete
   assert.equal(l2.detections.find(d => d.type === IOC.YARA).rule, 'PowerShell_Download_Cradle');
   assert.equal(l2.indicators[0].value, 'http://c2.example/a');
   assert.equal(find(r, '/@decoded:2').bodies.length, 0, 'binary bytes have no text body');
+  // UTF-16LE text (a PowerShell -EncodedCommand) reads as text too.
+  const u16 = new Uint8Array([...'IEX $x'].flatMap(c => [c.charCodeAt(0), 0]));
+  const r16 = LoupeReport.build(input({ risk: 'low', encodedContent: [{ severity: 'high', chain: ['Base64', 'PowerShell (UTF-16LE)'],
+    decodedBytes: u16, iocs: [], innerFindings: [] }] }));
+  assert.equal(r16.bodies['/@decoded:1#decoded'], 'IEX $x');
   const st = find(r, '/@stitched');
   assert.equal(r.bodies['/@stitched#source'], 'aIEX xb', 'sentinels stripped');
   assert.equal(st.detections[0].rule, 'Reassembled_IEX_Invocation');

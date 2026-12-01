@@ -200,10 +200,26 @@ const LoupeReport = (() => {
     d.bodies.push({ key, label, lang: lang || null, length: text.length, text: keep, truncated: keep.length < text.length });
   }
 
-  // Decoded bytes as text when they read as text (the Summary's test: UTF-8
-  // with under 10 % control characters in the first 2 000 bytes).
+  // Decoded bytes as text when they read as text: UTF-8, or UTF-16LE (a
+  // BOM, or NULs in most odd bytes: an -EncodedCommand payload), with
+  // under 10 % control characters in the first 2 000 characters.
   function textOfBytes(bytes) {
     if (!bytes || !bytes.length) return '';
+    const n = Math.min(bytes.length, 2000) & ~1;
+    let odd = 0;
+    for (let i = 1; i < n; i += 2) if (bytes[i] === 0) odd++;
+    if (n >= 4 && ((bytes[0] === 0xFF && bytes[1] === 0xFE) || odd / (n / 2) > 0.6)) {
+      try {
+        const t = new TextDecoder('utf-16le', { fatal: false }).decode(bytes).replace(/^\uFEFF/, '');
+        const head = t.slice(0, 2000);
+        let ctrl = 0;
+        for (let i = 0; i < head.length; i++) {
+          const c = head.charCodeAt(i);
+          if (c < 32 && c !== 9 && c !== 10 && c !== 13) ctrl++;
+        }
+        if (head.length && ctrl / head.length < 0.1) return t;
+      } catch (_) { /* not UTF-16 after all */ }
+    }
     try {
       const dec = new TextDecoder('utf-8', { fatal: true });
       const head = dec.decode(bytes.subarray(0, Math.min(bytes.length, 2000)), { stream: bytes.length > 2000 });
@@ -488,6 +504,7 @@ const LoupeReport = (() => {
       const g = fieldsGroup(ctx, 'reassembly', 'Reassembly', [
         ['Spans', r.spans.length], ['Coverage', num(cov.ratio) != null ? Math.round(cov.ratio * 1000) / 1000 : null],
         ['Bytes replaced', num(cov.bytesReplaced)], ['Source bytes', num(cov.sourceBytes)],
+        ['Overlaps resolved', Array.isArray(r.collisions) && r.collisions.length ? r.collisions.length : null],
         ['Truncated', r.truncated ? true : null], ['Hash', r.reconstructedHash],
       ]);
       if (g) d.facts.push(g);
