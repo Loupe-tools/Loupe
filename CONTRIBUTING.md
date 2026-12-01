@@ -491,7 +491,8 @@ Summary). The consumers are **Summarize** (`App._buildAnalysisText`),
   control characters and a leading `@` are percent-encoded in a segment
   (`/bundle.jar/scripts%2Finstall.ps1`); siblings with one segment get
   `~2`, `~3` in order. A body is `<node id>#<key>`. Links between nodes
-  (an inner verdict driver's `node`, a row's `from`) are ids.
+  are ids: a verdict driver's `node` (the member, decoded layer, embedded
+  object or reassembled script it came from) and a row's `from`.
 - **Whose words.** Every string in the schema carries `x-text`: `loupe`,
   `file` (names, paths, indicator values, metadata values, bodies) or
   `mixed` (a Loupe sentence that may quote the file: detection text,
@@ -567,8 +568,10 @@ opened file's does.
 
 - **Order.** First screen (what the file is, the verdict, why, each driver
   followed through `verdict.drivers[].node` to the artifact that set it),
-  the tree, the evidence (nodes on the verdict's path first, deepest file
-  first, then other flagged nodes, then the rest), then what was left out.
+  the tree (compact: the path and the flagged nodes, at most 30 % of the
+  budget), the evidence (nodes on the path of the first drivers first,
+  deepest file first, then other flagged nodes, then the rest), then what
+  was left out.
   Inside a node: findings above info, indicators, facts, bodies, info
   notes, `detail` facts, nicelisted indicators.
 - **Budget.** Each piece of a node is an item with a priority (its kind
