@@ -635,6 +635,35 @@ fall back to a best-effort TreeWalker highlight on the first match.
 
 ### Risk Tier Calibration
 
+**The verdict.** `findings.risk` is the *renderer's* tier. The tier the
+analyst sees is `findings.verdict`, computed by `Verdict.compute(findings)`
+(`src/verdict.js`) from whatever evidence is on `findings` at that moment:
+
+| Evidence | Lifts the tier to |
+|---|---|
+| `findings.risk` (the renderer, via `escalateRisk`) | that tier |
+| a YARA hit (`externalRefs`, `IOC.YARA`) | the rule's severity |
+| a decoded payload (`encodedContent`) | the finding's severity |
+
+The verdict is the highest of the three, plus `drivers`: the rows at or
+above the tier, which the sidebar banner, the binary verdict band and
+the Summary report quote. `App._updateVerdict()` recomputes it whenever
+evidence changes and `_renderSidebar` calls it first, so code that adds
+evidence after the renderer **pushes rows and re-renders; it never
+calls `escalateRisk`**. Because the verdict is recomputed, removing
+evidence (a YARA rescan without a rule) lowers it. Read the tier with
+`Verdict.tierOf(findings)` or `Verdict.compute(findings).tier`, not
+`findings.risk`.
+
+**Every tier above `low` needs a row that says why**: a detection in
+`externalRefs`, an indicator rated `medium` or above, the macro facts
+(`hasMacros`, `autoExec`), or a reason passed as
+`escalateRisk(f, tier, 'reason')`. The snapshot matrix fails on a
+fixture whose renderer tier has no such row;
+`tests/e2e-fixtures/verdict-unexplained.json` lists the known gaps
+(renderers that still sum a score) and may only shrink.
+
+**The renderer's tier.**
 `findings.risk ∈ {'low', 'medium', 'high', 'critical'}` — never
 `'info'`, never a bespoke string. Tier is **evidence-based**, not
 format-based: initialise `'low'`, then at the end of

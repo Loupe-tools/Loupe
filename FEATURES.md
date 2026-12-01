@@ -67,7 +67,7 @@ Extensionless and renamed files are auto-routed via magic-byte sniff, extension 
 
 | Capability | What you get |
 |---|---|
-| **Risk assessment** | Colour-coded risk bar (low / medium / high / critical) with a finding summary. |
+| **Risk assessment** | Colour-coded risk bar (low / medium / high / critical) that names what put the file there: the top finding, YARA rule or decoded payload, with the rest in the tooltip and in the Summary report. The verdict is recomputed whenever evidence changes, so the bar, the binary verdict band and the exports always agree, and a rescan that drops a rule lowers it. |
 | **YARA rule engine** | Nearly 600 default rules covering scripts, documents, binaries, archives, and network indicators; auto-scans every file on load. Drag any `.yar` file onto Loupe to extend detection — rules are validated, saved locally, and rescans are instant. |
 | **File hashes** | MD5, SHA-1, SHA-256 computed in-browser with one-click VirusTotal lookup. |
 | **Document search** | In-toolbar search with match highlighting, match counter, `Enter`/`Shift+Enter` navigation (`F` to focus). |

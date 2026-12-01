@@ -475,7 +475,7 @@ extendApp({
       // Folder roots (`FolderFile`) skip the entire encoded pass — the
       // analysisText is the ArchiveTree's filename listing and produces
       // no real signal; per-leaf scans run on drill-down. Initialise the
-      // field to an empty array so `_updateRiskFromEncodedContent` and
+      // field to an empty array so `Verdict.compute` and
       // sidebar render see a clean slate (other code paths assume the
       // field is always present after `_loadFile`).
       if (isFolderRoot) {
@@ -634,7 +634,7 @@ extendApp({
         // Drop detection-only sentinels (emitted by
         // `_processCommandObfuscation` when `deobfuscated === raw`) from
         // the encoded-content list so the sidebar's Deobfuscation section
-        // and `_updateRiskFromEncodedContent` never see them. Their IOCs
+        // and `Verdict.compute` never see them. Their IOCs
         // already landed in `externalRefs` / `interestingStrings` via the
         // helper above; risk escalation for these candidates is owned by
         // the evidence-based `externalRefs` tier, not the encoded-content
@@ -775,8 +775,6 @@ extendApp({
         }
       }
 
-      // Bump overall risk if encoded content findings have high severity
-      this._updateRiskFromEncodedContent();
 
       // Collapse redundant URL / DOMAIN / HOSTNAME pivot rows so the
       // sidebar IOC table shows each host exactly once at its highest-

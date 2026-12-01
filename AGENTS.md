@@ -43,6 +43,7 @@ src/
   styles/              Core, viewer, and theme CSS.
   constants.js         PARSER_LIMITS, RENDER_LIMITS, IOC.*, pushIOC, safeRegex,
                        lfNormalize, throwIfAborted.
+  verdict.js           Verdict.compute(findings): the tier and its drivers.
   render-route.js      Dispatch wrapper, watchdog, epoch fence, plaintext fallback.
   renderer-registry.js Probe → renderer-class map.
   workspace.js         Open-file list (data only); UI in app/app-workspace.js.
@@ -125,6 +126,8 @@ CI on `main`, then signs, releases, and deploys. Actions are pinned by SHA.
 3. **`pushIOC()` only**; never `findings.interestingStrings.push(...)`. Pass
    `_noDomainSibling: true` if you already emitted the URL's domain.
 4. **`escalateRisk(findings, tier)` only**; never `findings.risk = ...`.
+   It is the renderer's tier. After the renderer, add evidence rows and
+   let `App._updateVerdict()` recompute; read `Verdict.tierOf(findings)`.
 5. **`container._rawText = lfNormalize(...)`**, or click-to-focus drifts after CR.
 6. **`safeRegex(...)` for user-input regex.** Other `new RegExp(...)` needs
    `/* safeRegex: builtin */` within 3 lines.
@@ -210,6 +213,9 @@ Wire-up: renderer file; probe + class in `renderer-registry.js`; entry in
 - New dispatch id without `MAX_FILE_BYTES_BY_DISPATCH[id]` → 128 MiB default.
 - Detections not mirrored into `externalRefs` as `IOC.PATTERN` → invisible
   to risk, Summary, STIX, MISP.
+- Raising the tier without a row at that severity → the verdict cannot
+  say why, and the snapshot matrix fails. Pass a reason:
+  `escalateRisk(f, 'high', 'what was found')`.
 - `IOC.HOSTNAME` for a registrable domain; use `IOC.DOMAIN`. HOSTNAME is
   for bare host artefacts (cert CN, EVTX machine name, LNK machine ID).
 - Routing encoded-content IOCs by hand instead of

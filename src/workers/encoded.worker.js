@@ -19,7 +19,7 @@
 //   • re-attaching `_rawBytes` for compressed findings whose lazy-decode is
 //     deferred until the user clicks the sidebar row (the worker stripped
 //     `_rawBytes` before posting — see "Buffer ownership" below).
-//   • `_updateRiskFromEncodedContent()` and the second-tier escalation loop.
+//   • the verdict (`App._updateVerdict`) and the second-tier escalation loop.
 //
 // Build-time inlining
 // -------------------

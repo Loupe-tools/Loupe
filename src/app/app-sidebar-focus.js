@@ -870,19 +870,39 @@ extendApp({
   },
 
 
-  // ── Update overall risk from encoded content severity ──────────────────
-  _updateRiskFromEncodedContent() {
-    if (!this.findings || !this.findings.encodedContent) return;
-    const riskRank = { critical: 4, high: 3, medium: 2, low: 1 };
-    const sevToRisk = { critical: 'critical', high: 'high', medium: 'medium' };
-    let maxRisk = null;
-    for (const ef of this.findings.encodedContent) {
-      const mapped = sevToRisk[ef.severity];
-      if (mapped && (riskRank[mapped] || 0) > (riskRank[maxRisk] || 0)) {
-        maxRisk = mapped;
-      }
+  // ── The verdict ─────────────────────────────────────────────────────────
+  // Recompute `findings.verdict` from the evidence on `findings` right now
+  // (`src/verdict.js`) and repaint what names it: the sidebar banner and,
+  // for a native binary, the verdict band inside the document. Call it
+  // whenever evidence changes — after analysis, a YARA scan, or a decode.
+  // `_renderSidebar` calls it first, so a caller that re-renders the
+  // sidebar needs nothing else.
+  _updateVerdict() {
+    if (!this.findings) return null;
+    const verdict = Verdict.update(this.findings);
+    this._paintRiskBanner(verdict);
+    const band = document.querySelector('#page-container .bin-triage');
+    if (band && typeof band._loupeRefreshVerdict === 'function') {
+      try { band._loupeRefreshVerdict(); }
+      catch (e) { this._reportNonFatal('verdict-band', e, { silent: true }); }
     }
-    if (maxRisk) escalateRisk(this.findings, maxRisk);
+    return verdict;
+  },
+
+  // Sidebar risk banner: tier colour, a severity dot, and one line naming
+  // the tier and the top driver. The tooltip lists every driver.
+  _paintRiskBanner(verdict) {
+    const rb = document.getElementById('sb-risk');
+    const title = document.getElementById('sb-risk-title');
+    if (!rb || !title) return;
+    const tier = verdict ? verdict.tier : 'low';
+    const head = Verdict.headline(verdict, this.findings);
+    rb.className = `sb-risk risk-${tier}`;
+    rb.title = head.lines.join('\n');
+    const dot = document.createElement('span');
+    dot.className = `sev-dot sev-dot-${tier}`;
+    dot.setAttribute('aria-hidden', 'true');
+    title.replaceChildren(dot, document.createTextNode(head.text));
   },
 
   // ── Highlight encoded content in the view pane ──────────────────────────

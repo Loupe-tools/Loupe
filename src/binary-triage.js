@@ -256,14 +256,32 @@
     const wrap = document.createElement('section');
     wrap.className = 'bin-triage';
 
-    // 1) Verdict band
-    let verdict = null;
-    try {
-      if (typeof BinaryVerdict !== 'undefined') {
-        verdict = BinaryVerdict.summarize({ parsed, findings, format, fileSize });
-        wrap.appendChild(_renderVerdictBand(verdict));
+    // 1) Verdict band. It is drawn with the renderer's evidence; YARA and
+    // decoded payloads arrive later and can change the tier, so the App
+    // calls `_loupeRefreshVerdict` whenever it recomputes the verdict
+    // (`App._updateVerdict`). The band is rebuilt only when its content
+    // would differ.
+    let bandEl = null;
+    let bandSig = '';
+    const drawBand = () => {
+      if (typeof BinaryVerdict === 'undefined') return;
+      const verdict = BinaryVerdict.summarize({ parsed, findings, format, fileSize });
+      const sig = verdict.tier + '|' + verdict.risk + '|' + verdict.reasons.length;
+      if (bandEl && sig === bandSig) return;
+      const next = _renderVerdictBand(verdict);
+      if (bandEl) {
+        const wasOpen = bandEl.querySelector('details.bin-triage-why[open]');
+        const why = next.querySelector('details.bin-triage-why');
+        if (wasOpen && why) why.open = true;
+        bandEl.replaceWith(next);
+      } else {
+        wrap.appendChild(next);
       }
-    } catch (_) { /* best-effort */ }
+      bandEl = next;
+      bandSig = sig;
+    };
+    try { drawBand(); } catch (_) { /* best-effort */ }
+    wrap._loupeRefreshVerdict = drawBand;
 
     // 2) Anomaly ribbon
     let anomalies = null;

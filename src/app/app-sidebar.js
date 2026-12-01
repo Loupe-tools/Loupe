@@ -814,46 +814,12 @@ extendApp({
 
 
     const f = this.findings;
-    const yaraResults = this._yaraResults || [];
-    // Inspect the actual YARA-rule severities to attribute the banner copy
-    // honestly. A renderer (e.g. elf-renderer) can escalate findings.risk to
-    // critical via its own scoring path without any YARA rule firing at
-    // critical severity — the previous "any YARA hit ⇒ Critical YARA rules
-    // matched" copy mis-attributed those escalations to YARA. We now only
-    // claim YARA caused the banner level when a rule of matching severity
-    // actually fired.
-    const yaraCrit = yaraResults.some(r => /critical/i.test((r.meta && r.meta.severity) || ''));
-    const yaraHighOrAbove = yaraResults.some(r => /^(high|critical)$/i.test((r.meta && r.meta.severity) || ''));
-
 
     // ── Risk bar ─────────────────────────────────────────────────────────
-    // Severity is shown as a coloured CSS dot (.sev-dot) prefixed to the
-    // banner text. Previously used Unicode coloured-square emoji (🟣🔴🟡🟢)
-    // which Firefox rendered with a glyph box that overflowed the line-box
-    // and got clipped by the sidebar's overflow:hidden.
-    const rb = document.getElementById('sb-risk');
-    rb.className = `sb-risk risk-${f.risk}`;
-    let dotCls, riskText;
-    if (f.risk === 'critical') {
-      dotCls = 'critical';
-      riskText = yaraCrit ? 'CRITICAL — Critical YARA rules matched' : 'CRITICAL — Critical threats detected';
-    } else if (f.risk === 'high') {
-      dotCls = 'high';
-      if (f.hasMacros && (f.autoExec || []).length) riskText = 'HIGH RISK — Auto-execute macros detected';
-      else if (yaraHighOrAbove) riskText = 'HIGH RISK — YARA rules matched';
-      else riskText = 'HIGH RISK — Dangerous content detected';
-    } else if (f.risk === 'medium') {
-      dotCls = 'medium';
-      riskText = f.hasMacros ? 'Macros present' : 'Potential risks detected';
-    } else {
-      dotCls = 'low';
-      riskText = 'No threats detected';
-    }
-    const sbRiskTitle = document.getElementById('sb-risk-title');
-    const riskDot = document.createElement('span');
-    riskDot.className = `sev-dot sev-dot-${dotCls}`;
-    riskDot.setAttribute('aria-hidden', 'true');
-    sbRiskTitle.replaceChildren(riskDot, document.createTextNode(riskText));
+    // The verdict is recomputed from the evidence present now, so every
+    // path that re-renders the sidebar (YARA results, worker patches,
+    // decoded payloads, settings) shows the current tier and its reason.
+    this._updateVerdict();
 
     // (No sidebar-side reasons panel: PE/ELF/Mach-O viewers already render
     // the same `findings.riskReasons` rows in the in-content verdict band
@@ -2139,7 +2105,7 @@ extendApp({
           try {
             const detector = new EncodedContentDetector();
             await detector.lazyDecode(finding);
-            this._updateRiskFromEncodedContent();
+            this._updateVerdict();
             if (finding.decodedBytes) {
               const ext = finding.ext || '.bin';
               const synName = `decoded_${finding.encoding.toLowerCase().replace(/[^a-z0-9]/g, '_')}_offset${finding.offset}${ext}`;
@@ -2199,7 +2165,7 @@ extendApp({
           try {
             const detector = new EncodedContentDetector();
             await detector.lazyDecode(finding);
-            this._updateRiskFromEncodedContent();
+            this._updateVerdict();
             if (finding.decodedBytes) {
               const ext = finding.ext || '.bin';
               const synName = `decompressed_${finding.encoding.toLowerCase().replace(/[^a-z0-9]/g, '_')}_offset${finding.offset}${ext}`;

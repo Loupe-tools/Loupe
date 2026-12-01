@@ -125,6 +125,12 @@ APP_JS_FILES = [
     # immediately after constants.js (depends on pushIOC / escalateRisk / IOC.*).
     'src/renderer-helpers.js',
 
+    # verdict.js — `Verdict.compute(findings)`: the risk tier and the rows
+    # behind it, from the renderer's tier, YARA hits and decoded payloads.
+    # Pure; needs IOC (constants.js). `BinaryClass` is looked up at call
+    # time. Must load before the app-*.js mixins that call it.
+    'src/verdict.js',
+
     # util/url-normalize.js — pure deobfuscator for URL strings (unicode /
     # hex inline escapes, percent-encoding in host+path, hex/octal/decimal
     # encoded IPs). Consumed by `src/ioc-extract.js::processUrl` and
