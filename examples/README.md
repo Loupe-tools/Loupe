@@ -19,6 +19,7 @@ Headline samples are listed below; each subdirectory contains more.
 - [`office/ooxml-attack-surface.docx`](office/ooxml-attack-surface.docx) — DDEAUTO field, remote INCLUDEPICTURE, remote template, remote linked OLE object (inert)
 - [`office/xlm-macro.xlsm`](office/xlm-macro.xlsm) — hidden Excel 4.0 macro sheet run by Auto_Open, plus a WEBSERVICE formula (inert)
 - [`office/malicious-objects.rtf`](office/malicious-objects.rtf) — RTF dropper shapes: packaged script with `\objupdate`, Equation Editor object behind obfuscated hex and a lying `\objclass`, OLE2Link to a remote HTA (inert)
+- [`office/packaged-docm.rtf`](office/packaged-docm.rtf) — RTF whose OLE Package holds a macro document; the document sets the RTF's verdict (inert)
 - [`office/ole-objects.doc`](office/ole-objects.doc) — Word 97-2003 with a packaged `.vbs` and an Equation Editor object in `ObjectPool` (inert)
 - [`office/ole-objects.docx`](office/ole-objects.docx) — `word/embeddings/` with a packaged `.hta`, an Equation Editor object and an OLE2Link URL moniker (inert)
 - [`office/ole-objects.ppt`](office/ole-objects.ppt) — PowerPoint 97-2003 whose VBA project and packaged `.js` sit in compressed `ExOleObjStg` records (inert)
@@ -26,6 +27,8 @@ Headline samples are listed below; each subdirectory contains more.
 - [`pdf/javascript-example.pdf`](pdf/javascript-example.pdf) — PDF with `/OpenAction` triggering embedded JavaScript
 - [`pdf/objstm-javascript.pdf`](pdf/objstm-javascript.pdf) — the same idea hidden in a compressed object stream (inert)
 - [`pdf/password-protected.pdf`](pdf/password-protected.pdf) — needs the password `invoice2024` to open, as phishing PDFs do
+- [`pdf/attachment-dropper.pdf`](pdf/attachment-dropper.pdf) — PDF with an attached VBScript dropper; the attachment sets the PDF's verdict (inert)
+- [`onenote/embedded-docm.one`](onenote/embedded-docm.one) — OneNote file with an embedded macro document; the document sets its verdict (inert)
 - [`email/phishing-example.eml`](email/phishing-example.eml) — phishing email with SPF/DKIM/DMARC failures and a tracking pixel
 - [`email/phishing-rtf-only.msg`](email/phishing-rtf-only.msg) — Outlook message with ANSI properties whose HTML body exists only as compressed RTF, plus a credential-form attachment (inert)
 - [`email/meeting-invite.ics`](email/meeting-invite.ics) — calendar invite whose location, description and attachment point at a sign-in page (inert)
@@ -40,6 +43,7 @@ Headline samples are listed below; each subdirectory contains more.
 - [`windows-scripts/example.mof`](windows-scripts/example.mof) — WMI event-subscription persistence triad (T1546.003, inert)
 - [`windows-scripts/example.xsl`](windows-scripts/example.xsl) — XSLT stylesheet with an `msxsl:script` block and a remote import, the SquiblyTwo shape (T1220, inert)
 - [`windows-installers/example.msi`](windows-installers/example.msi) — Windows Installer (CustomActions, embedded CAB, Authenticode)
+- [`windows-installers/custom-action.msi`](windows-installers/custom-action.msi) — MSI whose Binary table holds a batch script, plus an embedded cabinet listed as the payload (inert)
 - [`windows-installers/malicious-example.application`](windows-installers/malicious-example.application) — ClickOnce deployment manifest with hijack indicators
 
 ## Forensics & native binaries
@@ -60,6 +64,7 @@ Headline samples are listed below; each subdirectory contains more.
 - [`macos-system/example.plist`](macos-system/example.plist) — XML property list with LaunchAgent / persistence detection
 - [`macos-system/example.dmg`](macos-system/example.dmg) — Apple Disk Image with partition + `.app` enumeration
 - [`macos-system/example.pkg`](macos-system/example.pkg) — flat PKG (xar) installer with pre/post-install script flagging
+- [`macos-system/postinstall.pkg`](macos-system/postinstall.pkg) — flat PKG whose postinstall is an obfuscated shell script (inert)
 
 ## Crypto, web, Java & images
 
@@ -70,6 +75,7 @@ Headline samples are listed below; each subdirectory contains more.
 - [`web/example.wasm`](web/example.wasm) — WebAssembly module with network/eval-bridge and WASI process-spawn imports
 - [`java/example.jar`](java/example.jar) — Java archive with class files and constant pool analysis
 - [`java/stealer-loader.jar`](java/stealer-loader.jar) — inert JAR shaped like a stealer / loader (browser credential stores, remote URLClassLoader, shell)
+- [`java/bundled-script.jar`](java/bundled-script.jar) — JAR that ships a PowerShell script beside its class; the script sets the JAR's verdict (inert)
 - [`images/polyglot-example.png`](images/polyglot-example.png) — PNG with a ZIP appended past the IEND marker
 
 ## Browser extensions, npm & archives
