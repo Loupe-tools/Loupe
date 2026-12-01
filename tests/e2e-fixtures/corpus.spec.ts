@@ -72,6 +72,14 @@ const NAME_ONLY = new Set([
   'examples/macos-system/example.webloc',
 ]);
 
+// Fixtures whose report still differs, past the root's name, between the
+// named and the hashed load (a renderer reads the extension). May only
+// shrink.
+const REPORT_NAME_DEPENDENT = new Set([
+  'examples/office/xlm-macro.xlsm',       // `hasMacros` is set by extension
+  'examples/windows-scripts/example.wsh', // the row names the extension
+]);
+
 // Too open-ended to pin: the YARA rows are pinned by rule name, and
 // renderers add `Info` rows freely.
 const UNPINNED_IOC_TYPES = new Set(['YARA Match', 'Info']);
@@ -107,8 +115,25 @@ const NO_ANALYSER_FIXTURE = new Set([
   'csv', 'evtx', 'pcap',  // these open as Timelines (records with `timeline: true`)
 ]);
 
+// What the report (src/report-model.js) of one load looked like.
+interface ReportCheck {
+  /** Schema problems (`LoupeReportSchema.validate`). */
+  problems: string[];
+  /** Built twice from the same findings, byte for byte the same. */
+  stable: boolean;
+  /** The root node's severity (the verdict tier). */
+  tier: string | null;
+  size: number;
+  cap: number;
+  /** Members whose node disagrees with the scan's row: `path: row ≠ node`. */
+  members: string[];
+  /** The JSON with the root's name and name-derived labels blanked. */
+  normalised: string;
+}
+
 interface View {
   findings: FindingsSnapshot;
+  report: ReportCheck | null;
   result: ResultSnapshot | null;
   /** Dispatch id, or 'timeline'. */
   format: string | null;
@@ -128,6 +153,37 @@ async function open(page: Page, rel: string, alsoHashed: boolean): Promise<{ nam
     for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
     const api = (window as any).__loupeTest;
     const app = (window as any).app;
+    // The report of what is shown: valid, stable, the verdict tier at the
+    // root, within its cap, and every member's node agreeing with its row.
+    const checkReport = () => {
+      const r = api.dumpReport();
+      if (!r) return null;
+      const json = JSON.stringify(r);
+      const nodes: any[] = [];
+      const walk = (n: any) => { nodes.push(n); n.children.forEach(walk); };
+      walk(r.root);
+      const members: string[] = [];
+      for (const it of (app.findings.inner ? app.findings.inner.items : [])) {
+        const node = nodes.find(n => n.kind === 'file' && n.path === it.path
+          && (n.parent === '/' || /^\/@object:[^/]+$/.test(n.parent)));
+        const row = it.status === 'done' ? it.tier : 'skipped';
+        const got = !node ? 'missing' : node.analysis.status === 'analysed' ? node.severity : 'skipped';
+        if (row !== got) members.push(`${it.path}: ${row} ≠ ${got}`);
+      }
+      const norm = JSON.parse(json);
+      norm.root.name = null;
+      norm.root.label = null;
+      if (norm.root.format) norm.root.format.label = null;
+      return {
+        problems: (window as any).LoupeReportSchema.validate(r),
+        stable: JSON.stringify(api.dumpReport()) === json,
+        tier: r.root.severity,
+        size: json.length,
+        cap: r.limits.bytes,
+        members,
+        normalised: JSON.stringify(norm),
+      };
+    };
     const view = async (n: string) => {
       api.takeNonFatal();
       const findings = await api.loadBytes(n, u8);
@@ -136,6 +192,7 @@ async function open(page: Page, rel: string, alsoHashed: boolean): Promise<{ nam
       const report = app.findings ? String(app._buildAnalysisText(Infinity)) : '';
       return {
         findings,
+        report: timeline ? null : checkReport(),
         result,
         format: timeline ? 'timeline' : (app.currentResult ? app.currentResult.dispatchId : null),
         sections: (report.match(/^##+ .*$/gm) || []).sort(),
@@ -214,11 +271,29 @@ function check(rec: ExpectedRecord, named: View, hashed: View | null, errors: st
       `${p}: YARA rules that no longer fire`,
     ).toEqual([]);
     expect.soft(named.findings.yaraInProgress, `${p}: YARA still running at idle`).toBe(false);
+
+    const rep = named.report;
+    expect.soft(rep, `${p}: no report`).not.toBeNull();
+    if (rep) {
+      expect.soft(rep.problems, `${p}: report does not match the schema`).toEqual([]);
+      expect.soft(rep.stable, `${p}: report differs between two builds`).toBe(true);
+      expect.soft(rep.tier, `${p}: report root and verdict differ`).toBe(named.findings.risk);
+      expect.soft(rep.size, `${p}: report over its cap`).toBeLessThanOrEqual(rep.cap);
+      expect.soft(rep.members, `${p}: member nodes that disagree with the contents scan`).toEqual([]);
+    }
   }
 
   if (hashed) {
     const pick = (v: View) => ({ format: v.format, risk: v.findings.risk, iocCount: v.findings.iocCount, sections: v.sections });
     expect.soft(pick(hashed), `${p}: analysis depends on the file name`).toEqual(pick(named));
+    if (named.report && hashed.report) {
+      const same = hashed.report.normalised === named.report.normalised;
+      if (REPORT_NAME_DEPENDENT.has(p)) {
+        expect.soft(same, `${p}: no longer depends on the name: remove it from REPORT_NAME_DEPENDENT`).toBe(false);
+      } else {
+        expect.soft(same, `${p}: report depends on the file name`).toBe(true);
+      }
+    }
   }
 
   // A parser that throws half-way still shows something; this is what
@@ -263,7 +338,7 @@ test.describe('corpus', () => {
     expect(RECORDS.map(r => r.path).sort()).toEqual(corpusOnDisk().sort());
     // The gap lists only name fixtures that exist.
     const known = new Set(RECORDS.map(r => r.path));
-    for (const p of [...UNEXPLAINED, ...NAME_ONLY]) {
+    for (const p of [...UNEXPLAINED, ...NAME_ONLY, ...REPORT_NAME_DEPENDENT]) {
       expect.soft(known.has(p), `${p}: listed as a known gap but not in the corpus`).toBe(true);
     }
   });
@@ -321,6 +396,16 @@ test.describe('corpus', () => {
       return !!(a.findings && a.findings.inner && a.findings.inner.state === 'done');
     }, null, { timeout: 180000 });
     const inner = (await dumpFindings(page)).inner!;
+    // The pile's report: within its cap, valid, and each fixture's node
+    // with the tier on its row.
+    const rep = await page.evaluate(() => {
+      const r = (window as any).__loupeTest.dumpReport();
+      const tiers: Record<string, string | null> = {};
+      for (const c of r.root.children) tiers[c.path] = c.analysis.status === 'analysed' ? c.severity : null;
+      return { problems: (window as any).LoupeReportSchema.validate(r), size: JSON.stringify(r).length, cap: r.limits.bytes, tiers };
+    });
+    expect.soft(rep.problems, 'the pile\'s report matches the schema').toEqual([]);
+    expect.soft(rep.size, 'the pile\'s report is within its cap').toBeLessThanOrEqual(rep.cap);
 
     expect(inner.limit, 'the corpus fits within the scan limits').toBe('');
     const scanned = new Map(inner.items.map(it => [it.path.replace(/__/g, '/'), it]));
@@ -334,6 +419,7 @@ test.describe('corpus', () => {
       }
       expect.soft(it.status, `${rec.path}: not analysed (${it.why})`).toBe('done');
       expect.soft(it.tier, `${rec.path}: contents scan and opened view disagree`).toBe(rec.risk);
+      expect.soft(rep.tiers[it.path], `${rec.path}: report node and contents scan disagree`).toBe(it.tier);
     }
   });
 
