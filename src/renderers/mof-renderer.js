@@ -84,9 +84,10 @@ class MofRenderer {
       risk: 'low', hasMacros: false, macroSize: 0, macroHash: '',
       autoExec: [], modules: [], externalRefs: [], metadata: {},
       signatureMatches: [],
-      // Mirror the LF-normalised source so `_copyAnalysisMof` can
-      // re-run `MofRenderer._summarize` without re-decoding the buffer.
+      // The classes instantiated, the binding count and the WQL queries,
+      // for the report (src/report-facts.js).
       _rawText: normalized,
+      mofInfo: Object.assign(MofRenderer._summarize(normalized), { queries: [] }),
     };
 
     // Format banner — always emitted. MOF is rare enough in user-supplied
@@ -196,6 +197,7 @@ class MofRenderer {
     for (const m of normalized.matchAll(queryRe)) {
       const q = m[1];
       if (!q) continue;
+      f.mofInfo.queries.push(q);
       pushIOC(f, {
         type: IOC.PATTERN,
         value: `WQL Query: ${q.slice(0, 100)}`,

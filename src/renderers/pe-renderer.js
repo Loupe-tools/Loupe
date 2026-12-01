@@ -622,7 +622,7 @@ class PeRenderer {
   // ═══════════════════════════════════════════════════════════════════════
   //  Format heuristics — XLL / AutoHotkey / Go / Installer
   //  Each fills flat fields on `pe` consumed by render(), analyzeForSecurity()
-  //  and Summary (_copyAnalysisPE in app-ui.js). Cheap scans only — no
+  //  and the report (src/report-facts.js). Cheap scans only — no
   //  decompression, no full byte-walk beyond bounded windows.
   // ═══════════════════════════════════════════════════════════════════════
 

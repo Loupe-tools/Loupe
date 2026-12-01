@@ -404,6 +404,17 @@ class MsiRenderer {
               if (flagBits.length) noteParts.push(`flags=[${flagBits.join(', ')}]`);
               const isInScript = (row.type & 0x3000) !== 0;
               const finalSev = isInScript && sev === 'high' ? 'critical' : sev;
+              // The row as the report shows it (src/report-facts.js). Types
+              // 0x25 / 0x26 keep the script text itself in Target; that
+              // becomes a script node.
+              const isJs = lowType === 0x25;
+              const isVbs = lowType === 0x26;
+              (f.msiCustomActions || (f.msiCustomActions = [])).push({
+                action: row.action, type: '0x' + row.type.toString(16).padStart(4, '0'), kind: typeLabel,
+                source: row.source || null, target: row.target || null,
+                flags: flagBits.length ? flagBits.join(', ') : null, severity: finalSev,
+                script: row.target && (isJs || isVbs) ? (isJs ? 'JScript' : 'VBScript') : null,
+              });
               pushIOC(f, {
                 type: IOC.COMMAND_LINE,
                 url: noteParts.join(' · '),

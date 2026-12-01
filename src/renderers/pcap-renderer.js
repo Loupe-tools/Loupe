@@ -311,9 +311,9 @@ class PcapRenderer {
       bucket: 'externalRefs' });
     }
 
-    // Stash full parsed-capture shape on the findings object so
-    // `_copyAnalysisPcap` (in app-copy-analysis.js) can render the
-    // header / DNS / HTTP host / TLS-SNI / top-talker tables without
+    // Stash full parsed-capture shape on the findings object so the
+    // report (src/report-facts.js) and the Timeline's Summarize can list
+    // the header / DNS / HTTP host / TLS-SNI / top-talker tables without
     // re-parsing. Mirrors the `findings.peInfo` pattern.
     f.pcapInfo = parsed;
 
@@ -352,7 +352,7 @@ class PcapRenderer {
       packetCount: 0,
       truncated: false,
       // Whole-second window for the existing summary block (legacy
-      // shape — `_copyAnalysisPcap` reads firstTs/lastTs).
+      // shape — the summaries read firstTs/lastTs).
       firstTs: null,
       lastTs: null,
       // Full-microsecond resolution for the Timeline grid's Time

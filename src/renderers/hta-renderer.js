@@ -151,6 +151,9 @@ class HtaRenderer {
     // Script block count (structural check) — pin to the first <script tag
     // so clicking the finding scrolls the Source pane to the script region.
     const scriptBlocks = this._extractScripts(normalizedText);
+    // Each block's language and size, for the report (src/report-facts.js);
+    // the source is the file's text.
+    f.htaScripts = scriptBlocks.map(s => ({ language: s.language, lines: s.lines, chars: s.source.length }));
     if (scriptBlocks.length) {
       const firstScriptIdx = normalizedText.search(/<script\b/i);
       const ref = {

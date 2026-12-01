@@ -11,6 +11,10 @@
 //           Attacker-controlled; fence it before an LLM reads it.
 //   mixed   Loupe's sentence that may quote the file (a detection row, a
 //           verdict driver, an indicator note). Treat as file text.
+//           A fact group says whose its title and names are (`keys`):
+//           `loupe` for most groups a format's fact producer writes
+//           (src/report-facts.js), `file` when only the names came out
+//           of the file (a version-info block), `mixed` for metadata.
 // `LoupeReportSchema.textOf(path)` answers for a dotted path into a node
 // (`indicators.value`, `verdict.drivers.label`, `facts.fields.value`);
 // a unit test checks that every string in the schema says which it is.
@@ -130,10 +134,12 @@ const LoupeReportSchema = (() => {
       }),
       facts: obj({
         key: S('loupe'),
-        title: S('mixed'),
+        title: S('mixed', { description: 'Loupe\'s words unless `keys` is `mixed`.' }),
         kind: { enum: ['fields', 'table', 'list'] },
-        fields: { type: 'array', items: obj({ key: S('mixed'), value: ref('value') }) },
-        columns: { type: 'array', items: S('mixed') },
+        keys: { enum: ['loupe', 'file', 'mixed'], description: 'Whose words the title and the field / column names are: `loupe` both Loupe\'s; `file` the title Loupe\'s, the names the file\'s (a version-info block, a manifest); `mixed` both possibly the file\'s (metadata).' },
+        detail: { type: 'boolean', description: 'Reference data (section tables, symbol lists) a reader wants after the bodies.' },
+        fields: { type: 'array', items: obj({ key: S('mixed', { description: 'Loupe\'s words when the group\'s `keys` is `loupe`.' }), value: ref('value') }) },
+        columns: { type: 'array', items: S('mixed', { description: 'Loupe\'s words when the group\'s `keys` is `loupe`.' }) },
         rows: { type: 'array', items: { type: 'array', items: ref('value') } },
         items: { type: 'array', items: ref('value') },
       }, ['key', 'title', 'kind']),

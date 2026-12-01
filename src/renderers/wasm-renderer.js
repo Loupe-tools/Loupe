@@ -456,9 +456,9 @@ class WasmRenderer {
     // `render` on the same instance.
     parsed.modulehash = await WasmRenderer._modulehash(parsed.imports);
     this._modulehash = parsed.modulehash;
-    // Stash full parsed-module shape on the findings object so
-    // `_copyAnalysisWasm` (in app-copy-analysis.js) can render the
-    // header/sections/imports/exports tables without re-parsing.
+    // Stash full parsed-module shape on the findings object so the
+    // report (src/report-facts.js) can list the header, sections,
+    // imports and exports without re-parsing.
     // Mirrors the `findings.peInfo` / `findings.elfInfo` /
     // `findings.machoInfo` pattern.
     f.wasmInfo = parsed;
@@ -478,6 +478,8 @@ class WasmRenderer {
         (h) => path === h.match || path.startsWith(h.match + '/') || imp.module === h.match
       );
       if (!hit) continue;
+      // Marked on the parsed import for the report's import tables.
+      imp.suspicious = hit.severity;
       pushIOC(f, {
         type: IOC.PATTERN,
         url: `${path} — ${hit.note}`,
