@@ -25,6 +25,7 @@ function loadHelpers() {
       'pushExternalRef',
       'riskLevelFromScore',
       'finalizeScoreBasedRisk',
+      'evidenceTier',
       'IOC',
     ],
   });
@@ -126,4 +127,58 @@ test('finalizeScoreBasedRisk: score-tier-critical + low evidence stays critical'
   finalizeScoreBasedRisk(findings);
   assert.equal(findings.riskLevel, 'critical');
   assert.equal(findings.risk, 'critical');      // no downgrade from low evidence
+});
+// ── evidenceTier ──────────────────────────────────────────────────────────
+const rows = (...spec) => spec.map(s => { const [severity, group] = s.split(':'); return { severity, group }; });
+
+test('evidenceTier: one high group is medium, two are high', () => {
+  const { evidenceTier } = loadHelpers();
+  assert.equal(evidenceTier(rows('high:access')).tier, 'medium');
+  assert.equal(evidenceTier(rows('high:access', 'high:exposure')).tier, 'high');
+});
+
+test('evidenceTier: rows in one group count once, however many there are', () => {
+  const { evidenceTier } = loadHelpers();
+  // uBlock Origin: three broad host patterns, an all-pages content script.
+  const r = evidenceTier(rows('high:access', 'high:access', 'high:access', 'high:access', 'medium:exposure'));
+  assert.equal(r.tier, 'medium');
+  assert.deepEqual([...r.highGroups], ['access']);
+  assert.deepEqual([...r.mediumGroups], ['exposure']);
+});
+
+test('evidenceTier: medium rows need two groups to leave low', () => {
+  const { evidenceTier } = loadHelpers();
+  assert.equal(evidenceTier(rows('medium:reach', 'medium:reach', 'medium:reach')).tier, 'low');
+  assert.equal(evidenceTier(rows('medium:reach', 'medium:persistence')).tier, 'medium');
+});
+
+test('evidenceTier: a medium row in a group that also has a high row adds nothing', () => {
+  const { evidenceTier } = loadHelpers();
+  const r = evidenceTier(rows('high:transport', 'medium:transport'));
+  assert.equal(r.tier, 'medium');
+  assert.equal(r.mediumGroups.length, 0);
+});
+
+test('evidenceTier: any critical row is critical', () => {
+  const { evidenceTier } = loadHelpers();
+  assert.equal(evidenceTier(rows('critical:hijack')).tier, 'critical');
+});
+
+test('evidenceTier: rows without a group, and low / info rows, never count', () => {
+  const { evidenceTier } = loadHelpers();
+  assert.equal(evidenceTier(rows('critical:', 'high:', 'low:crypto', 'info:x')).tier, 'low');
+  assert.equal(evidenceTier([null, undefined, {}]).tier, 'low');
+  assert.equal(evidenceTier(undefined).tier, 'low');
+});
+
+test('evidenceTier: the tier is never above the most severe counted row', () => {
+  const { evidenceTier } = loadHelpers();
+  const RANK = { low: 1, medium: 2, high: 3, critical: 4 };
+  const sev = ['low', 'medium', 'high', 'critical'];
+  for (let n = 0; n < 200; n++) {
+    const list = [];
+    for (let i = 0; i < 1 + (n % 6); i++) list.push({ severity: sev[(n * 7 + i * 3) % 4], group: 'g' + ((n + i) % 3) });
+    const top = Math.max(1, ...list.map(r => RANK[r.severity]));
+    assert.ok(RANK[evidenceTier(list).tier] <= top);
+  }
 });
