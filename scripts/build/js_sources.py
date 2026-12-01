@@ -1003,8 +1003,8 @@ NODE_ANALYSIS_FILES = [
     'src/node/analyse.js',
 ]
 
-# The main thread reads reports with the page's own pure modules (the
-# Summary and its fencing).
+# The server thread reads reports with the page's own pure modules (outline,
+# artifact, body slices, the Summary and its fencing).
 NODE_REPORT_FILES = [
     'src/constants.js',
     'src/verdict.js',
@@ -1013,12 +1013,16 @@ NODE_REPORT_FILES = [
     'src/report-schema.js',
     'src/report-model.js',
     'src/report-markdown.js',
+    'src/node/views.js',
 ]
 
-# The program's own code (file access, the analysis thread's supervisor),
-# last src/node/main.js, which starts whichever side the running thread is.
+# The server's own code (file access, the analysis thread's supervisor, the
+# tools, the protocol), last src/node/main.js, which starts whichever side
+# the running thread is.
 NODE_HOST_FILES = [
     'src/node/host-files.js',
     'src/node/host-analyser.js',
+    'src/node/tools.js',
+    'src/node/mcp.js',
     'src/node/main.js',
 ]

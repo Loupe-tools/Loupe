@@ -40,7 +40,8 @@
 //
 // A report the Node build made can say what it could not check
 // (`report.unavailable`); each is a **Not checked here** line on the first
-// screen.
+// screen. `parts` hands the pieces above to src/node/views.js, which writes
+// the MCP tools' answers one piece of a report at a time.
 //
 // Pure: no DOM, no App. Needs nothing but the report.
 // ════════════════════════════════════════════════════════════════════════════
@@ -820,49 +821,8 @@ const LoupeReportMarkdown = (() => {
     const leftOut = [];
     const ev = [];
     for (const e of evOrder) {
-      const n = e.node;
-      const its = (byNode.get(n.id) || []).slice().sort((a, b) => (a.pos - b.pos) || (a.sub - b.sub));
-      const opened = its.some(it => it.taken);
-      const parts = opened ? [nodeHeader(n, e, idx)] : null;
-      const heads = new Set();
-      for (const it of its) {
-        if (it.kind === 'bodyGone') {
-          if (opened) {
-            parts.push('**File data: ' + plain(it.body.label) + '** ' + code(it.body.id) + ', '
-              + plural(it.body.length, 'character') + ': not kept in the report (over its size cap).');
-          }
-          continue;
-        }
-        if (it.kind === 'bodyMore' || it.kind === 'more') continue;
-        if (it.kind === 'body') {
-          const more = its.find(x => x.kind === 'bodyMore' && x.body === it.body);
-          const total = it.text.length;
-          const shown = it.taken + (more && it.taken === it.to - it.from ? more.taken : 0);
-          if (shown) parts.push(bodyBlock(Object.assign({}, it, { taken: shown }), false));
-          if (shown < total) leftOut.push({ n, body: it.body, from: shown, rest: total - shown });
-          continue;
-        }
-        // A list and its continuation, as one.
-        const rowsAll = it.more ? it.rows.concat(it.more.rows) : it.rows;
-        const taken = it.taken + (it.more && it.taken === it.rows.length ? it.more.taken : 0);
-        if (!taken) { leftOut.push({ n, it, rest: rowsAll.length }); continue; }
-        let block = '';
-        const hk = it.headKey || (it.kind + '|' + it.sub);
-        if (it.head && !heads.has(hk)) {
-          heads.add(hk);
-          block += it.head + (it.tableish ? '\n' : '\n\n');
-        }
-        block += rowsAll.slice(0, taken).join('\n');
-        if (taken < rowsAll.length) {
-          const rest = rowsAll.length - taken;
-          const w = WHAT[it.kind];
-          block += '\n\n(' + num(rest) + ' more ' + (w ? w[rest === 1 ? 0 : 1] : it.tableish ? (rest === 1 ? 'row' : 'rows')
-            : (rest === 1 ? 'line' : 'lines')) + ' left out.)';
-          leftOut.push({ n, it, rest, partial: true });
-        }
-        parts.push(block);
-      }
-      if (opened) ev.push(parts.join('\n\n'));
+      const block = nodeBlock(e, byNode.get(e.node.id) || [], idx, leftOut);
+      if (block) ev.push(block);
     }
     if (ev.length) {
       out.push('## Evidence\n\nMost important first: the artifacts that set the verdict, then other flagged ones, then the rest.\n\n');
@@ -872,6 +832,54 @@ const LoupeReportMarkdown = (() => {
     if (lo) out.push(lo);
     out.push('— End of Loupe report. —\n');
     return out.join('');
+  }
+
+  // One node's evidence: its header and the pieces taken, or '' when none
+  // was. What did not fit goes on `leftOut`.
+  function nodeBlock(e, nodeItemsOf, idx, leftOut) {
+    const n = e.node;
+    const its = nodeItemsOf.slice().sort((a, b) => (a.pos - b.pos) || (a.sub - b.sub));
+    const opened = its.some(it => it.taken);
+    const parts = opened ? [nodeHeader(n, e, idx)] : null;
+    const heads = new Set();
+    for (const it of its) {
+      if (it.kind === 'bodyGone') {
+        if (opened) {
+          parts.push('**File data: ' + plain(it.body.label) + '** ' + code(it.body.id) + ', '
+            + plural(it.body.length, 'character') + ': not kept in the report (over its size cap).');
+        }
+        continue;
+      }
+      if (it.kind === 'bodyMore' || it.kind === 'more') continue;
+      if (it.kind === 'body') {
+        const more = its.find(x => x.kind === 'bodyMore' && x.body === it.body);
+        const total = it.text.length;
+        const shown = it.taken + (more && it.taken === it.to - it.from ? more.taken : 0);
+        if (shown) parts.push(bodyBlock(Object.assign({}, it, { taken: shown }), false));
+        if (shown < total) leftOut.push({ n, body: it.body, from: shown, rest: total - shown });
+        continue;
+      }
+      // A list and its continuation, as one.
+      const rowsAll = it.more ? it.rows.concat(it.more.rows) : it.rows;
+      const taken = it.taken + (it.more && it.taken === it.rows.length ? it.more.taken : 0);
+      if (!taken) { leftOut.push({ n, it, rest: rowsAll.length }); continue; }
+      let block = '';
+      const hk = it.headKey || (it.kind + '|' + it.sub);
+      if (it.head && !heads.has(hk)) {
+        heads.add(hk);
+        block += it.head + (it.tableish ? '\n' : '\n\n');
+      }
+      block += rowsAll.slice(0, taken).join('\n');
+      if (taken < rowsAll.length) {
+        const rest = rowsAll.length - taken;
+        const w = WHAT[it.kind];
+        block += '\n\n(' + num(rest) + ' more ' + (w ? w[rest === 1 ? 0 : 1] : it.tableish ? (rest === 1 ? 'row' : 'rows')
+          : (rest === 1 ? 'line' : 'lines')) + ' left out.)';
+        leftOut.push({ n, it, rest, partial: true });
+      }
+      parts.push(block);
+    }
+    return opened ? parts.join('\n\n') : '';
   }
 
   const WHAT = Object.freeze({
@@ -982,7 +990,15 @@ const LoupeReportMarkdown = (() => {
     return out;
   }
 
-  return Object.freeze({ CONVENTION, DEFAULT_BUDGET, render, segments, code, oneLine });
+  // The Summary's own pieces, for src/node/views.js (the Node build's MCP
+  // tools pull a report one piece at a time and write each piece the way
+  // the Summary does). Not used by the page.
+  const parts = Object.freeze({
+    indexOf, evidencePath, flagged, firstScreen, outlineText, outlineLine, nodeItems, nodeHeader,
+    nodeBlock, select, bodyText, fenceFor, num, plural, WHAT,
+  });
+
+  return Object.freeze({ CONVENTION, DEFAULT_BUDGET, render, segments, code, oneLine, plain, parts });
 })();
 
 if (typeof window !== 'undefined') window.LoupeReportMarkdown = LoupeReportMarkdown;

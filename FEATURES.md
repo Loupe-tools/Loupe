@@ -15,6 +15,7 @@
 - [Timeline](#-timeline)
 - [User Interface](#-user-interface)
 - [Exports](#-exports)
+- [MCP server for AI assistants](#-mcp-server-for-ai-assistants)
 
 Sample files for every supported format, with a guided tour, are in [`examples/README.md`](examples/README.md).
 
@@ -390,6 +391,7 @@ The size is set in Settings: **Default** (~16 K tokens / 64 000 characters), **L
 - **Limits.** 2 000 nodes (filled level by level), 300 rows per list, 2 000 characters per string, 256 K characters per body, 8 MiB in all. Anything cut is counted in the node's `truncated`.
 - **Facts.** Each file carries its format's facts, the same whether it was opened or found inside a container: headers, imports, signer and certificates of a binary, a JAR's manifest, an email's authentication results, an MSI's custom actions, an extension's permissions, and so on, as fields, tables or lists. A script a format carries (an AutoHotkey script compiled into a PE, an MSI custom action's inline script) is a node of its own; an email's decoded message, a Word document's text and a Mach-O's entitlements are text bodies of the file.
 - **Not in it.** Timeline views (they have their own Summarize).
+- **`unavailable`.** What the program that built the report could not check, and the artifacts it concerns. Always empty in the page; the [MCP server](#-mcp-server-for-ai-assistants) fills it.
 
 ### STIX 2.1 IOC → pattern mapping
 
@@ -420,3 +422,27 @@ The size is set in Settings: **Default** (~16 K tokens / 64 000 characters), **L
 | Any other type | `text` | Other | false |
 
 IOCs with Loupe severity `info` always force `to_ids: false` regardless of type.
+
+---
+
+## 🤖 MCP server for AI assistants
+
+`dist/loupe-mcp.js` is Loupe as a local [Model Context Protocol](https://modelcontextprotocol.io) server: one Node file, built from the same sources as the page (`python3 make.py node-build`), with no dependencies and no network. An assistant gives it a path; it analyses the file the way the page does and answers questions about the report one piece at a time, so the assistant reads the overview first and pulls only what it needs. Setup is in [README.md](README.md#use-loupe-from-an-ai-assistant); the threat model in [SECURITY.md](SECURITY.md#the-mcp-server-distloupe-mcpjs).
+
+| Tool | Answers with |
+|---|---|
+| `loupe_open` | The overview: what the file is, the verdict and why (each reason followed to the artifact that set it), and the tree of what it holds with an id per artifact. |
+| `loupe_artifact` | One artifact by id: its findings, indicators, facts, the start of its text bodies, and the artifacts inside it. |
+| `loupe_read` | A slice of one text body (macro or script source, decoded payload, message, document text) by body id and character offset. |
+| `loupe_indicators` | The indicators of the file or one artifact and what it holds, de-duplicated, worst first, with where each was found and the SHA-256 of every file; as a table or as plain lists per type for a blocklist. Known-good infrastructure is left out unless asked for. |
+| `loupe_search` | Where a string or regular expression occurs in the text Loupe holds (bodies, names, indicators, findings, facts), as ids and character offsets. |
+| `loupe_summary` | The Summary, at a size the assistant chooses. |
+
+- **Same analysis.** The file goes through the page's own analysers, YARA rules, decoders and contents scan (the path the page runs for every file inside a container), and the report is the page's report. A report says what this program could not check (**Not checked here**, `unavailable` in the JSON): QR codes in images other than PNG and TIFF and in PDF / OneNote pages, and indicators the page finds in the text of its rendered view of a non-text file.
+- **Bounded answers.** Every answer has a default size, a parameter for more, and a line saying what was left out and how to get it.
+- **Fenced.** The file's text is in code spans and fenced blocks, as in the Summary; the server's instructions tell the assistant how to read them.
+- **Only the folders it is given.** It reads regular files under the `--root` folders it was started with and refuses everything else, including links that lead out.
+- **Kept in memory.** Reports stay in memory (16 by default) so the other tools answer at once; a file that changes on disk is analysed again and the answer says so.
+- **Logs and tables** (EVTX, CSV, PCAP, browser history and other Timeline files) are named as such and not analysed: they have no report in the page either.
+- **Command line.** `node loupe-mcp.js analyse FILE` prints the report as JSON, or with `--markdown` the Summary.
+

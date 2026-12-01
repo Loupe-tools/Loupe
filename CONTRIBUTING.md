@@ -59,7 +59,7 @@ order): `verify`, `regex`, `shim-codegen`, `parity`, `yara-lint`,
 `raw-text-lf`, `worker-spawn`, `silent-catch`, `storage-access`,
 `extend-app`, `backtick-comment`, `gate-tests`, `pipeline-sync`, `build`,
 `release-test-api`, `fuzz-path-leak`, `contract`, `node-build`,
-`node-contract` (the last two: [The Node build](#the-node-build)). JS concat order lives in
+`node-contract` (the last two: [The Node build](#the-node-build-mcp-server)). JS concat order lives in
 `scripts/build/js_sources.py` (`EARLY_JS_FILES`, `APP_JS_FILES`,
 `_DETECTOR_FILES`). Direct `python scripts/build.py` runs pre-build gates via
 `scripts/build/pipeline.py` derived from `make.py` (skip with
@@ -446,7 +446,7 @@ reads. Nested containers are followed `INNER_MAX_DEPTH` levels.
   and `analyzeForSecurity` must not write to the live App (use the
   `findings` it returns). `_analyseFile` wraps the same path into the
   report of one file with no view at all; it is how the Node build
-  analyses everything ([The Node build](#the-node-build)).
+  analyses everything ([The Node build](#the-node-build-mcp-server)).
 - **What it keeps.** The row (`{ path, status, tier, reason, drivers,
   … }`) and the file's report node (`item.report`, see [The
   report](#the-report)). The member's `findings` (buffers, parsed
@@ -474,7 +474,7 @@ the two that feed and read it: `src/report-facts.js` (`ReportFacts`, a
 format's facts) and `src/report-markdown.js` (`LoupeReportMarkdown`, the
 Summary). The consumers are **Summarize** (`App._buildAnalysisText`),
 **Copy report as JSON** (`src/app/app-report.js`),
-`__loupeTest.dumpReport()` and the Node build (`dist/loupe-mcp.js`).
+`__loupeTest.dumpReport()` and the MCP server (`dist/loupe-mcp.js`).
 
 - **One tree, one node shape.** The file is the root. Below it, each in
   the order shown: the files it holds (the contents scan's rows), embedded
@@ -603,10 +603,10 @@ opened file's does.
 - **Deterministic.** No dates, no random ids, numbers formatted without
   the locale.
 
-### The Node build
+### The Node build (MCP server)
 
-`dist/loupe-mcp.js` is Loupe as a Node program, a command line
-(`node loupe-mcp.js analyse FILE`) for now. One CommonJS file,
+`dist/loupe-mcp.js` is Loupe as a Node program: an MCP server over stdio
+and a command line (`node loupe-mcp.js analyse FILE`). One CommonJS file,
 no npm dependencies, built from the same `src/` by `python3 scripts/build.py
 --node` (`python3 make.py node-build`), reproducibly, into `dist/`.
 
@@ -643,17 +643,27 @@ analyser or a Node branch in an analyser: make the page's code run.
   `Buffer` and `global` hidden by parameters; libraries take their browser
   paths (pdf.js, JSZip). `fetch` and the other network globals are removed
   from the analysis thread.
-- The main thread reads reports with `__loupeReportRealm`
-  (`NODE_REPORT_FILES`: the pure report modules), and runs
-  `NODE_HOST_FILES`: `host-files.js` (which files may be read, and reading
-  them), `host-analyser.js` (the thread, its time and memory bounds, the
-  cache) and `main.js`.
+- The server thread reads reports with `__loupeReportRealm`
+  (`NODE_REPORT_FILES`: the pure report modules and `src/node/views.js`),
+  and runs `NODE_HOST_FILES`: `host-files.js` (root scoping),
+  `host-analyser.js` (the thread, its time and memory bounds, the cache),
+  `tools.js`, `mcp.js` (JSON-RPC over stdio) and `main.js`.
 
 **Gates.** `node-contract` (`scripts/build/gates/node_contract.py`) fails
-the build when the program's own code requires anything but `fs`, `path` and
+the build when the server's code requires anything but `fs`, `path` and
 `worker_threads`, writes, fetches or loads code, or when a realm stops
 hiding the Node names. Lint: `eslint.config.mjs` gives `src/node/` its own
 globals.
+
+**Adding a tool.** An entry in `TOOLS` in `src/node/tools.js`: a
+`loupe_` name, a title, a description written for a model (what it
+answers, when to use it), an `inputSchema` (`additionalProperties:
+false`; the validator there implements the subset the tools use) and
+`run(args)`. Write every value from a report with `code()` / a fenced
+block (`src/node/views.js`, `LoupeReportMarkdown`), bound the answer
+(`max_chars` or an equivalent, and a line saying what was left out and
+how to get it), and add it to `tests/unit/node-mcp-tools.test.js`
+(including the hostile-file fencing test). Keep the set small.
 
 **The parity rule.** The Node build's report of every fixture must equal
 the page's (`tests/unit/node-parity.test.js`). The page's side is
