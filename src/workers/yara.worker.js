@@ -125,8 +125,8 @@ self.onmessage = function (ev) {
     }
 
     const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-    // A worker kept for a run of scans (the contents scan) is sent the
-    // same rule source every time; parse it once.
+    // A worker kept between scans (worker-manager.js, keep-alive) is
+    // sent the same rule source every time; parse it once.
     if (source !== _parsedSource) {
       _parsed = YaraEngine.parseRules(source);
       _parsedSource = source;
@@ -192,7 +192,11 @@ function _dispatchMulti(msg) {
   }
 
   const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-  const parsed = YaraEngine.parseRules(source);
+  if (source !== _parsedSource) {
+    _parsed = YaraEngine.parseRules(source);
+    _parsedSource = source;
+  }
+  const parsed = _parsed;
   const rules  = (parsed && parsed.rules)  || [];
   const errs   = (parsed && parsed.errors) || [];
   const t1 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();

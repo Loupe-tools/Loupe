@@ -14,10 +14,12 @@
 //      probe persistently caches `false` and every subsequent call rejects
 //      with `Error('workers-unavailable')` — callers fall back to the
 //      synchronous in-tree path.
-//   2. Each `run*` call spawns one worker, transfers the buffer, and
-//      resolves on `{event:'done'}` or rejects on `{event:'error'}` /
-//      `onerror`. The worker is `terminate()`-d in every terminal branch
-//      so we never leak.
+//   2. Each `run*` call runs one job on one worker, transfers the
+//      buffer, and resolves on `{event:'done'}` or rejects on
+//      `{event:'error'}` / `onerror`. The worker is `terminate()`-d in
+//      every terminal branch, except that a keep-alive channel (YARA and
+//      the decoder; see `_channels`) keeps the worker of a job that
+//      ended normally for the channel's next job.
 //   3. A monotonic per-channel token is bumped on every call. Stale
 //      messages from a superseded worker are dropped at receive time.
 //      The matching `cancel*()` helper bumps the token and terminates the
@@ -85,26 +87,48 @@ window.WorkerManager = (function () {
   // superseding call (or `_cancelChannel`) can release the prior job's
   // `setTimeout`, `reject`, and captured payload reference instead of
   // letting them sit in the closure for the full timeout window.
+  //
+  // Keep-alive. Starting a worker means compiling its bundle (the decoder
+  // bundle is half a megabyte of source) and, for YARA, parsing ~600
+  // rules: about 100 ms per job on a two-core machine, and every file
+  // opened runs a decoder job and a YARA job. A `keepAlive` channel
+  // therefore keeps the worker of a job that ended normally (`idle`) and
+  // hands it to the next job. The worker scripts hold no state between
+  // messages apart from the parsed rules. A worker is only ever reused
+  // after it reported `done`; a job that is cancelled, fails or times out
+  // terminates its worker as before, so the next one starts clean. An
+  // idle worker is terminated after `IDLE_MS` without work, which gives
+  // its memory back between bursts.
+  const IDLE_MS = 30000;
+  const _slot = (keepAlive) => ({
+    active: null, token: 0, currentJob: null, last: null,
+    keepAlive: !!keepAlive, idle: null, idleTimer: null,
+  });
   const _channels = {
-    yara:       { active: null, token: 0, currentJob: null, last: null },
+    yara:       _slot(true),
     // Decoded-payload YARA pass (`runDecodedYara`) — its own channel so it
     // runs alongside the auto-YARA scan instead of cancelling it.
-    yaraDecoded: { active: null, token: 0, currentJob: null, last: null },
-    timeline:   { active: null, token: 0, currentJob: null, last: null },
-    encoded:    { active: null, token: 0, currentJob: null, last: null },
+    yaraDecoded: _slot(true),
+    timeline:   _slot(false),
+    encoded:    _slot(true),
     // The contents scan (`src/app/app-inner-scan.js`) analyses the files
     // inside a shown container one at a time, in the background. Its
     // YARA and decoder jobs have their own channels so they neither
     // cancel nor are cancelled by the shown file's own scans.
-    // Both are `keepAlive` channels: the scan runs hundreds of small
-    // jobs back to back, and a worker that finished one is kept (`idle`)
-    // for the next instead of compiling its bundle again. `cancelInner()`
-    // releases it.
-    yaraInner:    { active: null, token: 0, currentJob: null, last: null, idle: null },
-    encodedInner: { active: null, token: 0, currentJob: null, last: null, idle: null },
-    iocExtract: { active: null, token: 0, currentJob: null, last: null },
-    hash:       { active: null, token: 0, currentJob: null, last: null },
+    // `cancelInner()` releases their idle workers when the scan ends.
+    yaraInner:    _slot(true),
+    encodedInner: _slot(true),
+    iocExtract: _slot(false),
+    hash:       _slot(false),
   };
+
+  function _dropIdle(ch) {
+    if (ch.idleTimer !== null) { clearTimeout(ch.idleTimer); ch.idleTimer = null; }
+    if (ch.idle) {
+      try { ch.idle.terminate(); } catch (_) {}
+      ch.idle = null;
+    }
+  }
 
   function _probe() {
     if (_available !== null) return _available;
@@ -175,11 +199,6 @@ window.WorkerManager = (function () {
    * @param {number}  [spec.timeoutMs]    deadline; defaults to
    *                                      `PARSER_LIMITS.WORKER_TIMEOUT_MS`
    *                                      (5 min). Pass 0 / negative to opt out.
-   * @param {boolean} [spec.keepAlive]    keep the worker after a job that
-   *                                      ended normally and hand it to the
-   *                                      next job on the channel. A job
-   *                                      that is cancelled or times out
-   *                                      still terminates its worker.
    * @param {(batch:any)=>void} [spec.onBatch]  optional sink for streaming
    *                                      worker events (e.g. `{event:'rows',
    *                                      batch:[...]}` from the timeline
@@ -228,7 +247,11 @@ window.WorkerManager = (function () {
     const myToken = ++ch.token;
 
     let w = null;
-    if (spec.keepAlive && ch.idle) { w = ch.idle; ch.idle = null; }
+    if (ch.keepAlive && ch.idle) {
+      w = ch.idle;
+      ch.idle = null;
+      if (ch.idleTimer !== null) { clearTimeout(ch.idleTimer); ch.idleTimer = null; }
+    }
     try {
       if (!w) w = _spawnFromBundle(spec.bundleSrc, spec.channel);
     } catch (_) {
@@ -262,10 +285,11 @@ window.WorkerManager = (function () {
 
       const cleanup = (keep) => {
         if (timer !== null) { clearTimeout(timer); timer = null; }
-        if (keep && spec.keepAlive && !ch.idle) {
+        if (keep && ch.keepAlive && !ch.idle) {
           w.onmessage = null;
           w.onerror = null;
           ch.idle = w;
+          ch.idleTimer = setTimeout(() => { ch.idleTimer = null; _dropIdle(ch); }, IDLE_MS);
         } else {
           try { w.terminate(); } catch (_) {}
         }
@@ -387,8 +411,11 @@ window.WorkerManager = (function () {
    * scan / parse.
    *
    * @param {string} channel  'yara' | 'timeline' | 'encoded'
+   * @param {boolean} [release]  also terminate the channel's idle worker.
+   *                             A plain cancel keeps it: the next file's
+   *                             job is about to want it.
    */
-  function _cancelChannel(channel) {
+  function _cancelChannel(channel, release) {
     const ch = _channels[channel];
     if (!ch) return;
     ch.token++;
@@ -405,10 +432,7 @@ window.WorkerManager = (function () {
       try { ch.active.terminate(); } catch (_) {}
       ch.active = null;
     }
-    if (ch.idle) {
-      try { ch.idle.terminate(); } catch (_) {}
-      ch.idle = null;
-    }
+    if (release) _dropIdle(ch);
   }
 
   // ── Public per-channel wrappers ──────────────────────────────────────────
@@ -446,10 +470,8 @@ window.WorkerManager = (function () {
     const formatTag = (opts && typeof opts.formatTag === 'string') ? opts.formatTag : null;
     const payload = { buffer, source };
     if (formatTag) payload.formatTag = formatTag;
-    const inner = !!(opts && opts.inner);
     return _runWorkerJob({
-      channel:   inner ? 'yaraInner' : 'yara',
-      keepAlive: inner,
+      channel:   (opts && opts.inner) ? 'yaraInner' : 'yara',
       bundleSrc: typeof __YARA_WORKER_BUNDLE_SRC !== 'undefined' ? __YARA_WORKER_BUNDLE_SRC : '',
       payload,
       transfers: [buffer],
@@ -721,7 +743,6 @@ window.WorkerManager = (function () {
   function runEncoded(buffer, textContent, options, inner) {
     return _runWorkerJob({
       channel:   inner ? 'encodedInner' : 'encoded',
-      keepAlive: !!inner,
       bundleSrc: typeof __ENCODED_WORKER_BUNDLE_SRC !== 'undefined' ? __ENCODED_WORKER_BUNDLE_SRC : '',
       payload: {
         textContent: typeof textContent === 'string' ? textContent : '',
@@ -736,8 +757,8 @@ window.WorkerManager = (function () {
     });
   }
   function cancelEncoded() { _cancelChannel('encoded'); }
-  /** Stop the contents scan's worker jobs. */
-  function cancelInner() { _cancelChannel('yaraInner'); _cancelChannel('encodedInner'); }
+  /** Stop the contents scan's worker jobs and release its workers. */
+  function cancelInner() { _cancelChannel('yaraInner', true); _cancelChannel('encodedInner', true); }
 
   /** File digests in the hash worker (see src/workers/hash.worker.js).
    *  `buffer` is transferred. Resolves `{ md5?, sha1?, sha256?, ranges }`.
@@ -755,6 +776,11 @@ window.WorkerManager = (function () {
   }
   function cancelHash() { _cancelChannel('hash'); }
 
+  /** Terminate every idle worker now instead of after `IDLE_MS`. */
+  function releaseIdle() {
+    for (const name of Object.keys(_channels)) _dropIdle(_channels[name]);
+  }
+
   /** Returns true when `Worker(blob:)` is usable for the rest of the
    *  session. Cached after first call. Auto-YARA uses this to decide
    *  whether the `SYNC_YARA_FALLBACK_MAX_BYTES` size gate still applies
@@ -770,7 +796,7 @@ window.WorkerManager = (function () {
     const out = {};
     for (const name of Object.keys(_channels)) {
       const ch = _channels[name];
-      out[name] = { busy: !!ch.active, last: ch.last };
+      out[name] = { busy: !!ch.active, idle: !!ch.idle, last: ch.last };
     }
     return out;
   }
@@ -789,6 +815,7 @@ window.WorkerManager = (function () {
     runHash,
     cancelHash,
     workersAvailable,
+    releaseIdle,
     stats,
   };
 
