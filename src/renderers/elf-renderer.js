@@ -2356,7 +2356,10 @@ class ElfRenderer {
             if (!hex) return;
             findings.metadata['Overlay SHA-256'] = hex;
             if (typeof window !== 'undefined' && window.app
-                && typeof window.app.updateFindings === 'function') {
+                && typeof window.app.updateFindings === 'function'
+                // Only the file on screen: these findings may belong to a
+                // file analysed without a view, or one already replaced.
+                && window.app.findings === findings) {
               window.app.updateFindings({
                 metadata: { 'Overlay SHA-256': hex },
               });

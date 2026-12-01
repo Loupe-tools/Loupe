@@ -60,9 +60,13 @@ class MsgRenderer {
       thead.appendChild(headerRow); attTbl.appendChild(thead);
 
       const tbody = document.createElement('tbody');
-      for (const a of msg.attachments) {
+      const innerPaths = (typeof EmlRenderer !== 'undefined') ? EmlRenderer.innerPaths(msg.attachments, x => x.name) : [];
+      for (let ai = 0; ai < msg.attachments.length; ai++) {
+        const a = msg.attachments[ai];
         const tr = document.createElement('tr');
         if (a.data) tr.classList.add('zip-row-clickable');
+        // The contents scan puts this attachment's verdict on its row.
+        if (innerPaths[ai]) tr.dataset.innerPath = innerPaths[ai];
 
         // Icon
         const tdIcon = document.createElement('td'); tdIcon.className = 'zip-icon';
@@ -463,6 +467,7 @@ class MsgRenderer {
     }
     f.metadata = Object.assign(f.metadata || {}, { title: msg.subject, creator: msg.from, created: msg.date });
     if (msg.attachments.length) f.metadata.attachments = msg.attachments.map(a => ({ name: a.name, size: a.size }));
+    if (typeof EmlRenderer !== 'undefined') f._innerFiles = EmlRenderer.innerFiles(msg.attachments, a => a.name);
     for (const a of msg.attachments) {
       if (/\.(exe|bat|cmd|vbs|js|ps1|hta|scr|msi|dll|com|jar|lnk|iso|img|vhdx?|one|wsf|cpl)$/i.test(a.name)) {
         escalateRisk(f, 'high');

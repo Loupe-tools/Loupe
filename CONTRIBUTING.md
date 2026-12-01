@@ -399,12 +399,47 @@ Container renderers call `_wireInnerFileListener(docEl, parentName)`
 on their returned `docEl`. The encoded-content sidebar's
 `_drillDownToSynthetic` calls `openInnerFile` directly.
 
+### The contents scan
+
+A container's verdict includes what it holds. After a file that lists
+`findings._innerFiles` is shown, `src/app/app-inner-scan.js` analyses
+each member in the background and writes `findings.inner.items` (one
+`{ path, status, tier, reason, … }` per member), which `Verdict.compute`
+reads. Nested containers are followed `INNER_MAX_DEPTH` levels.
+
+- **Listing members.** In `analyzeForSecurity`, set
+  `findings._innerFiles = [InnerFiles.entry(path, size, read), …]`
+  (`src/inner-files.js`). `read()` returns the member's bytes (or a
+  Promise, or null when it cannot be read). `path` must match the row:
+  the `ArchiveTree` entry path, or a `data-inner-path` attribute on any
+  other element that names the member. Pass `verdicts: true` to
+  `ArchiveTree.render` for the Verdict column.
+- **Analysis without a view.** `_innerAnalyze` runs `RenderRoute.run` on
+  a shadow of the App whose `_headless` flag makes the dispatch handler
+  return after `analyzeForSecurity`; then YARA and the decoder pass run
+  on the `yaraInner` / `encodedInner` worker channels. A handler must
+  therefore do all its analysis before its `if (this._headless) return`,
+  and `analyzeForSecurity` must not write to the live App (use the
+  `findings` it returns).
+- **Same verdict as when opened.** YARA scans
+  `currentResult.yaraBuffer`, else the file's text, else its bytes. A
+  renderer whose view scans some other text (a package's manifest) sets
+  `findings._viewText` to it. The snapshot matrix ends by dropping every
+  fixture as one pile and comparing each scan tier with the tier the
+  fixture showed when opened; a difference fails.
+- **Lifetime.** One scan at a time, tied to the container's `findings`.
+  It runs while that container is shown, is a parent of what is shown,
+  or sits in a hidden workspace entry, and pauses while a file is
+  loading. `_innerScanKick` (end of `_loadFile` and `_restoreNavFrame`)
+  starts or resumes it.
+
 ### YARA cost model
 
 | Path | Trigger | Thread | Gating |
 |---|---|---|---|
 | Auto-YARA | Every `_loadFile` | Worker (`yara` channel); main fallback | Worker unbounded; fallback skipped above `SYNC_YARA_FALLBACK_MAX_BYTES` (32 MiB). With ≥4 cores the worker starts right after rendering (`_autoYaraPrefetch`) and `_autoYaraScan` applies the results after the sidebar paint. |
 | Decoded-payload gate | After `runEncoded` finds payloads | Worker (`yaraDecoded` channel; skip if unavailable) | Default mode only; `applies_to ⊇ decoded-payload`; payload `[16 B, 256 KiB]`, ≤256/file. |
+| Contents scan | Each file inside a shown container | Worker (`yaraInner` channel, kept alive between files so the bundle compiles and the rules parse once); main fallback | `PARSER_LIMITS.INNER_*`; fallback skipped above `SYNC_YARA_FALLBACK_MAX_BYTES`. |
 | Manual scan tab | User opens YARA tab | Worker; main fallback | Unrestricted. |
 | Rules editor preview | User edits dialog | Main, sync | Unrestricted. |
 
@@ -650,6 +685,8 @@ Optional hooks a text-backed renderer can attach to its container:
 | `container._rawText: string` | LF-normalised source. Drives `_findIOCMatches` / `_highlightMatchesInline` and encoded-content line numbers. CSV/TSV writes the verbatim LF-normalised buffer (`\n` inside RFC-4180 multi-line cells included), so grid `rowOffsets` may span multiple physical newlines per logical row — expected, byte ranges align. |
 | `container._showSourcePane()` | Invoked before highlighting on renderers with a Preview/Source toggle (HTML, SVG, URL). |
 | `findings.augmentedBuffer: ArrayBuffer` | Optional. `app-load.js` hoists onto `app.currentResult.yaraBuffer` so auto-YARA scans the augmented surface while Copy / Save still serve the raw bytes. |
+| `findings._viewText: string` | Optional. The text the view shows when it is neither the file's own text nor an augmented buffer (a package's manifest). The contents scan has no view, so it scans this instead of `_rawText`. |
+| `findings._innerFiles: InnerEntry[]` | Optional. The files this one holds, for [the contents scan](#the-contents-scan). |
 
 A renderer that emits a `.plaintext-table` (one `<tr>` per line, a
 `.plaintext-code` cell) gets character-level match highlighting,
@@ -667,8 +704,9 @@ analyst sees is `findings.verdict`, computed by `Verdict.compute(findings)`
 | `findings.risk` (the renderer, via `escalateRisk`) | that tier |
 | a YARA hit (`externalRefs`, `IOC.YARA`) | the rule's severity |
 | a decoded payload (`encodedContent`) | the finding's severity |
+| a file inside (`inner.items`, from [the contents scan](#the-contents-scan)) | that file's own verdict |
 
-The verdict is the highest of the three, plus `drivers`: the rows at or
+The verdict is the highest of the four, plus `drivers`: the rows at or
 above the tier, which the sidebar banner, the binary verdict band and
 the Summary report quote. `App._updateVerdict()` recomputes it whenever
 evidence changes and `_renderSidebar` calls it first, so code that adds
@@ -1007,8 +1045,9 @@ Rules every synthetic root must follow:
      noise on a synthesised root.
   4. The synthetic-root renderer's `analyzeForSecurity` runs **only
      metadata** heuristics (filenames, entry counts, truncation
-     status). Per-byte heuristics happen organically when the
-     analyst clicks a leaf.
+     status) and lists the leaves on `findings._innerFiles`. Their
+     bytes are analysed by [the contents scan](#the-contents-scan),
+     and in full when the analyst opens a leaf.
   5. The renderer dispatch handler MUST call
      `this._wireInnerFileListener(docEl, file.name)` so leaves
      bubble through `open-inner-file` into `App.openInnerFile`.

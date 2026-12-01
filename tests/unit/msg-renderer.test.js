@@ -10,7 +10,7 @@ const path = require('node:path');
 const { loadModules } = require('../helpers/load-bundle.js');
 
 const ctx = loadModules(
-  ['src/constants.js', 'src/renderers/ole-cfb-parser.js', 'src/container-yara.js', 'src/renderers/eml-renderer.js', 'src/renderers/msg-renderer.js'],
+  ['src/constants.js', 'src/inner-files.js', 'src/renderers/ole-cfb-parser.js', 'src/container-yara.js', 'src/renderers/eml-renderer.js', 'src/renderers/msg-renderer.js'],
   { expose: ['MsgRenderer', 'OleCfbParser'] },
 );
 const { MsgRenderer: M } = ctx;

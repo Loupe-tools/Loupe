@@ -126,6 +126,7 @@ class CabRenderer {
       execExts: CabRenderer.EXEC_EXTS,
       decoyExts: CabRenderer.DECOY_EXTS,
       showDate: true,
+      verdicts: true,
       expandAll: 'auto',
     });
     wrap.appendChild(tree);
@@ -443,6 +444,14 @@ class CabRenderer {
     };
     if (parsed.header.prevCabinet) f.metadata['Previous Cabinet'] = parsed.header.prevCabinet;
     if (parsed.header.nextCabinet) f.metadata['Next Cabinet'] = parsed.header.nextCabinet;
+
+    // Members the contents scan may read (stored and MSZIP folders).
+    f._innerFiles = parsed.files.filter(e => e && !e._extractionBlocked && e.size > 0).map(e =>
+      InnerFiles.entry(e.path, e.size, () => {
+        const payload = this._ensureFolderDecompressed(e.folder);
+        const end = e.uoffFolderStart + e.size;
+        return end > payload.length ? null : payload.slice(e.uoffFolderStart, end);
+      }));
 
     // Compression breakdown (per-folder)
     for (const fd of parsed.folders) {

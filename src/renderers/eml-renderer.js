@@ -57,9 +57,13 @@ class EmlRenderer {
         thead.appendChild(hr); attTbl.appendChild(thead);
 
         const tbody = document.createElement('tbody');
-        for (const att of email.attachments) {
+        const innerPaths = EmlRenderer.innerPaths(email.attachments, a => a.filename);
+        for (let ai = 0; ai < email.attachments.length; ai++) {
+          const att = email.attachments[ai];
           const tr = document.createElement('tr');
           if (att.data) tr.classList.add('zip-row-clickable');
+          // The contents scan puts this attachment's verdict on its row.
+          tr.dataset.innerPath = innerPaths[ai];
 
           // Icon
           const tdIcon = document.createElement('td'); tdIcon.className = 'zip-icon';
@@ -217,6 +221,7 @@ class EmlRenderer {
           name: a.filename || '(unnamed)',
           size: a.size || 0,
         }));
+        f._innerFiles = EmlRenderer.innerFiles(email.attachments, a => a.filename);
       }
 
 
@@ -928,6 +933,31 @@ class EmlRenderer {
     }
 
     if (doc.body) walk(doc.body, container);
+  }
+
+  // A path for each attachment, unique within the message: its file
+  // name, numbered when two attachments share one. Shared with .msg.
+  static innerPaths(attachments, nameOf) {
+    const seen = new Map();
+    return (attachments || []).map((a) => {
+      const name = String(nameOf(a) || 'attachment');
+      const n = (seen.get(name) || 0) + 1;
+      seen.set(name, n);
+      return n === 1 ? name : name + ' (' + n + ')';
+    });
+  }
+
+  // `findings._innerFiles` for a list of attachments with `.data`.
+  static innerFiles(attachments, nameOf) {
+    const paths = EmlRenderer.innerPaths(attachments, nameOf);
+    const out = [];
+    (attachments || []).forEach((a, i) => {
+      if (!a || !a.data || !a.data.length) return;
+      const e = InnerFiles.entry(paths[i], a.data.length, () => a.data);
+      e.name = String(nameOf(a) || 'attachment');
+      out.push(e);
+    });
+    return out;
   }
 
   _fmtSize(n) {

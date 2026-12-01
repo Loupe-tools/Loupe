@@ -17884,3 +17884,181 @@ body.dark .timeline-view .tl-det-row.tl-det-sev-medium .tl-det-sev-badge {
   color: var(--text-faint);
   font-size: 12px;
 }
+
+/* ──────────────────────────────────────────────────────────────────────── */
+/*  Contents scan (src/app/app-inner-scan.js): the verdict of each file     */
+/*  inside a container, on its row, and the tally above the listing.        */
+/* ──────────────────────────────────────────────────────────────────────── */
+
+.inner-chip {
+  display: inline-block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 44ch;
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 3px;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
+  vertical-align: middle;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.inner-chip strong {
+  font-weight: 700;
+  letter-spacing: .02em;
+}
+
+.inner-chip-critical {
+  background: rgb(var(--risk-critical-rgb) / .16);
+  color: var(--risk-critical);
+}
+
+.inner-chip-high {
+  background: rgb(var(--risk-high-rgb) / .14);
+  color: var(--risk-high);
+}
+
+.inner-chip-medium {
+  background: rgba(230, 126, 34, .16);
+  color: var(--risk-med);
+}
+
+.inner-chip-low {
+  color: var(--risk-low);
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.inner-chip-none {
+  color: #888;
+  font-style: italic;
+  padding-left: 0;
+  padding-right: 0;
+}
+
+body.dark .inner-chip-none {
+  color: var(--text-muted);
+}
+
+/* The name gives way last: a long reason shortens before it does. */
+.arch-tree-row>.inner-chip {
+  flex-shrink: 6;
+}
+
+.inner-row-flash {
+  animation: inner-row-flash 1.2s ease-out;
+}
+
+@keyframes inner-row-flash {
+  0% { background: rgba(250, 204, 21, .55); }
+  100% { background: transparent; }
+}
+
+/* The table layout is fixed: the header cell sets the column's share of
+   the width, and the chip shortens to fit it. In a narrow viewer the
+   table keeps a workable width and scrolls sideways. */
+.arch-col-verdict {
+  width: 30%;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.arch-flat-table:has(th.arch-col-verdict) {
+  min-width: 700px;
+}
+
+.arch-flat-table th.arch-col-date {
+  font-size: inherit;
+}
+
+.arch-col-verdict .inner-chip {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin-left: 0;
+}
+
+.arch-verdict-dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.inner-dot-critical {
+  background: var(--risk-critical);
+}
+
+.inner-dot-high {
+  background: var(--risk-high);
+}
+
+.inner-dot-medium {
+  background: var(--risk-med);
+}
+
+.inner-status {
+  padding: 8px 14px;
+  font-size: 12px;
+  color: #555;
+  border-bottom: 1px solid #e4e4e4;
+  font-variant-numeric: tabular-nums;
+}
+
+body.dark .inner-status {
+  color: var(--text-muted);
+  border-color: var(--panel-border);
+}
+
+.inner-status-lead {
+  font-weight: 600;
+  color: inherit;
+}
+
+.inner-status-running .inner-status-lead::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: var(--risk-info);
+  animation: inner-pulse 1s ease-in-out infinite;
+}
+
+@keyframes inner-pulse {
+  0%, 100% { opacity: .25; }
+  50% { opacity: 1; }
+}
+
+.inner-count {
+  font-weight: 600;
+}
+
+.inner-count-critical { color: var(--risk-critical); }
+.inner-count-high { color: var(--risk-high); }
+.inner-count-medium { color: var(--risk-med); }
+.inner-count-low { color: var(--risk-low); }
+.inner-count-none { font-weight: 400; font-style: italic; }
+
+.inner-status-note {
+  font-style: italic;
+}
+
+#page-container:has(> .inner-wide) {
+  align-self: stretch;
+  align-items: stretch;
+}
+
+.inner-wide {
+  width: 100%;
+  max-width: 1200px;
+  min-width: 0;
+  margin: 0 auto;
+}

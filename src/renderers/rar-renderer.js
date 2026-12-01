@@ -107,6 +107,7 @@ class RarRenderer {
       decoyExts: RarRenderer.DECOY_EXTS,
       showCompressed: true,
       showDate: true,
+      verdicts: true,
       expandAll: 'auto',
     });
     wrap.appendChild(tree);
@@ -626,6 +627,10 @@ class RarRenderer {
       'Encrypted Headers': parsed.encryptedHeaders ? 'yes' : 'no',
       'Recovery Record': parsed.recoveryRecord ? 'yes' : 'no',
     };
+
+    // Members the contents scan may read: stored, unencrypted entries.
+    f._innerFiles = parsed.files.filter(e => e && !e.isDir && !e.encrypted && e.data && e.size > 0).map(e =>
+      InnerFiles.entry(e.path, e.size, () => e.data));
 
     if (parsed.encryptedHeaders) {
       pushIOC(f, {

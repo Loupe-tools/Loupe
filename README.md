@@ -75,10 +75,17 @@ The full list, with what Loupe extracts from each format, is in [FEATURES.md](FE
 
 - **Indicators.** URLs, domains, IP addresses, email addresses, hashes, file paths, registry keys, crypto wallets, and leaked secrets such as AWS, GitHub, Slack and Stripe keys. Defanged indicators (`hxxp://`, `1[.]2[.]3[.]4`) are refanged first, and IP addresses get an offline country lookup.
 - **Detections.** Nearly 600 built-in YARA rules run on every file, and again on every layer Loupe decodes. Browse them in the app, or drop in your own `.yar` files.
+- **What's inside.** An email is rated by its worst attachment, an archive by its worst member. Drop a folder of samples and every file gets its own verdict on its row, so you can see at a glance which ones to open.
 - **Obfuscation, peeled back.** Base64, hex, gzip / zlib, XOR, character-code chains, and PowerShell, JavaScript, Bash, Python and PHP tricks are unwrapped layer by layer, and every indicator found inside is traced back to the layer it came from.
 - **Office attacks.** VBA macros are decompressed and shown in full, auto-run handlers are flagged, and stomped modules (source swapped for a decoy while the compiled code stays) are caught. DDE fields, remote templates, Excel 4.0 macros and formula droppers are flagged too, and embedded OLE objects in RTF and Office files are decoded and classified (Equation Editor exploits, OLE2Link, packaged scripts), with their contents one click away.
 - **Phishing.** Spoofed senders, failed authentication, look-alike domains, credential-harvesting forms, ClickFix fake CAPTCHAs, and QR codes hidden in images, PDFs and emails.
 - **Binaries.** PE, ELF and Mach-O files get a one-line verdict: signer, packer, suspicious imports, overlays, capabilities mapped to MITRE ATT&CK, and pivot hashes (imphash, RichHash, telfhash, SymHash).
+
+<p align="center">
+<img src="screenshots/triage.png" alt="Nine files dropped at once, each with its own verdict and reason" width="900">
+<br>
+<sub>Nine files dropped at once. Each gets a verdict and the reason for it; the invoice email is critical because of the macro document inside its ZIP attachment.</sub>
+</p>
 
 ## Timelines
 
@@ -118,7 +125,7 @@ Filter with a small query language such as `EventID=4624 AND User NOT IN (svc_ba
 ## Get started
 
 1. Open [loupe.tools](https://loupe.tools/), or [download `loupe.html`](https://github.com/Loupe-tools/Loupe/releases/latest/download/loupe.html) and open it in your browser. The hosted page is the same static file, and your files never leave your machine either way.
-2. Drop in files or a whole folder, click **Open**, or paste with <kbd>Ctrl</kbd>+<kbd>V</kbd>.
+2. Drop in files or a whole folder, click **Open**, or paste with <kbd>Ctrl</kbd>+<kbd>V</kbd>. Several files at once open as a list with a verdict next to each.
 3. Read the verdict at the top of the sidebar, then work down through detections, indicators and decoded layers. Click any finding to jump to it in the file.
 
 <p align="center">

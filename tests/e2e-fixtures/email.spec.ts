@@ -57,7 +57,12 @@ test.describe('email renderer (fixture-driven)', () => {
     expect(urls.some(u => /^Reply-To/.test(u))).toBe(true);
     expect(urls.some(u => /login\.example\.invalid\/owa\/auth\/verify\.aspx/.test(u))).toBe(true);
     expect(urls.some(u => /Display name|brand/i.test(u))).toBe(true);
-    expect(findings.risk).toBe('high');
+    // The message alone is high; the credential form it carries as an
+    // attachment (found by the contents scan) makes it critical.
+    expect(findings.verdict!.rendererTier).toBe('high');
+    expect(findings.risk).toBe('critical');
+    expect(findings.verdict!.drivers[0]).toMatchObject({ source: 'inner', severity: 'critical' });
+    expect(findings.verdict!.drivers[0].label).toMatch(/^Mailbox-Verification\.html: /);
     expect(ruleNames(findings)).toContain('Info_Email_SPF_Fail');
     const shown = await ctx.page.evaluate(() => document.querySelector('.msg-view')?.textContent || '');
     expect(shown).toContain('Action required: mailbox storage full');

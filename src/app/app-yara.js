@@ -2423,21 +2423,34 @@ extendApp({
   /** Update sidebar extracted tab with YARA results. */
   _updateSidebarWithYara(results) {
     if (!this.findings) return;
-    // Remove any previous YARA findings
-    this.findings.externalRefs = (this.findings.externalRefs || []).filter(r => r.type !== IOC.YARA);
-    // Add new YARA findings with severity from rule meta
-    const validSeverities = ['critical', 'high', 'medium', 'low', 'info'];
-
     // Convert YARA's byte offsets → JS char offsets so that downstream
     // highlighting (which works on _rawText char indices) lands on the
     // correct text even when the file contains multi-byte UTF-8 sequences.
-    const byteToChar = this._buildYaraByteToCharMap();
+    this._yaraRowsInto(this.findings, results, this._buildYaraByteToCharMap());
+    // The rule hits are evidence now; `_renderSidebar` recomputes the
+    // verdict from them (`_updateVerdict`). A rescan that drops a rule
+    // lowers the tier again.
+    // Re-render sidebar. Use _fileMeta as single source of truth for the
+    // filename (legacy #file-info element was replaced by the breadcrumb trail).
+    const fileName = (this._fileMeta && this._fileMeta.name) || '';
+    this._renderSidebar(fileName, null);
+  },
+
+  /** Replace the YARA rows on `findings` with one row per rule hit in
+   *  `results`. `byteToChar` maps match offsets into the shown text; pass
+   *  null when there is no view (the contents scan), and offsets stay as
+   *  the engine reported them. */
+  _yaraRowsInto(findings, results, byteToChar) {
+    // Remove any previous YARA findings
+    findings.externalRefs = (findings.externalRefs || []).filter(r => r.type !== IOC.YARA);
+    // Add new YARA findings with severity from rule meta
+    const validSeverities = ['critical', 'high', 'medium', 'low', 'info'];
 
     // Build a per-rule "structural finding present?" check: YARA_SUPPRESS_IF_
     // STRUCTURAL is a Map<ruleName, regex>; for each entry, if any existing
     // externalRef's `note` or `url` matches the regex, suppress the YARA rule
     // from the sidebar (it remains visible in the YARA results dialog).
-    const refsForMatch = (this.findings.externalRefs || []).filter(r => r && r.type !== IOC.YARA);
+    const refsForMatch = (findings.externalRefs || []).filter(r => r && r.type !== IOC.YARA);
     const ruleHasStructural = (ruleName) => {
       if (typeof YARA_SUPPRESS_IF_STRUCTURAL === 'undefined') return false;
       const re = YARA_SUPPRESS_IF_STRUCTURAL.get(ruleName);
@@ -2508,7 +2521,7 @@ extendApp({
         }
       }
       allMatches.sort((a, b) => a.offset - b.offset);
-      pushIOC(this.findings, {
+      pushIOC(findings, {
         type: IOC.YARA,
         value: text,
         severity: sev,
@@ -2523,13 +2536,6 @@ extendApp({
         },
       });
     }
-    // The rule hits are evidence now; `_renderSidebar` recomputes the
-    // verdict from them (`_updateVerdict`). A rescan that drops a rule
-    // lowers the tier again.
-    // Re-render sidebar. Use _fileMeta as single source of truth for the
-    // filename (legacy #file-info element was replaced by the breadcrumb trail).
-    const fileName = (this._fileMeta && this._fileMeta.name) || '';
-    this._renderSidebar(fileName, null);
   },
 
   // ═══════════════════════════════════════════════════════════════════════

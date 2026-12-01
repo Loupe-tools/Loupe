@@ -95,6 +95,10 @@ class ArchiveTree {
   //   showDate        — bool                    (Flat view: Date column)
   //   initialView     — 'tree' | 'flat'         (default 'tree')
   //   emptyText       — string                  (default "Archive is empty.")
+  //   verdicts        — bool                    (Flat view: sortable Verdict
+  //                     column. Set by renderers whose members the contents
+  //                     scan analyses; the scan fills the rows in through
+  //                     `ArchiveTree.setVerdict`.)
   //   expandAll       — true | false | 'auto'   (default false / collapsed)
   //                     true   — expand every folder on first paint.
   //                     'auto' — expand iff `entries.length` is at or below
@@ -118,6 +122,7 @@ class ArchiveTree {
     const showDate = !!(opts && opts.showDate);
     const initialView = (opts && opts.initialView === 'flat') ? 'flat' : 'tree';
     const emptyText = (opts && opts.emptyText) || 'Archive is empty.';
+    const verdicts = !!(opts && opts.verdicts);
     const expandAllOpt = opts ? opts.expandAll : false;
     const shouldExpandAll =
       expandAllOpt === true ||
@@ -165,7 +170,7 @@ class ArchiveTree {
     const flatPane = document.createElement('div');
     flatPane.className = 'arch-pane arch-pane-flat';
     flatPane.hidden = initialView !== 'flat';
-    flatPane.appendChild(ArchiveTree._buildFlatTable(entries, { execExts, decoyExts, showCompressed, showDate }));
+    flatPane.appendChild(ArchiveTree._buildFlatTable(entries, { execExts, decoyExts, showCompressed, showDate, verdicts }));
     root.appendChild(flatPane);
 
     // ── Wire interactions ───────────────────────────────────────────────
@@ -318,12 +323,15 @@ class ArchiveTree {
     tbl.className = 'arch-flat-table';
 
     const cols = [];
-    cols.push({ key: 'icon', label: '', sortable: false });
+    // The table layout is fixed, so the header cells carry the column
+    // classes that set the widths; Path takes what is left.
+    cols.push({ key: 'icon', label: '', sortable: false, cls: 'arch-col-icon' });
     cols.push({ key: 'path', label: 'Path', sortable: true });
     cols.push({ key: 'size', label: 'Size', sortable: true, cls: 'arch-col-num' });
     if (ctx.showCompressed) cols.push({ key: 'compressed', label: 'Compressed', sortable: true, cls: 'arch-col-num' });
-    if (ctx.showDate) cols.push({ key: 'date', label: 'Date', sortable: true });
-    cols.push({ key: 'action', label: '', sortable: false });
+    if (ctx.showDate) cols.push({ key: 'date', label: 'Date', sortable: true, cls: 'arch-col-date' });
+    if (ctx.verdicts) cols.push({ key: 'verdict', label: 'Verdict', sortable: true, cls: 'arch-col-verdict' });
+    cols.push({ key: 'action', label: '', sortable: false, cls: 'arch-col-action' });
 
     const thead = document.createElement('thead');
     const hr = document.createElement('tr');
@@ -419,6 +427,13 @@ class ArchiveTree {
       tr.appendChild(tdD);
     }
 
+    // Verdict (optional) — filled in by `setVerdict`.
+    if (ctx.verdicts) {
+      const tdV = document.createElement('td');
+      tdV.className = 'arch-col-verdict';
+      tr.appendChild(tdV);
+    }
+
     // Action
     const tdAct = document.createElement('td');
     tdAct.className = 'arch-col-action';
@@ -433,6 +448,68 @@ class ArchiveTree {
     }
     tr.appendChild(tdAct);
     return tr;
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  // Verdicts (the contents scan, src/app/app-inner-scan.js)
+  // ══════════════════════════════════════════════════════════════════════
+
+  static _rowIndex(root) {
+    if (root._archRowIndex) return root._archRowIndex;
+    const tree = new Map();
+    const flat = new Map();
+    root.querySelectorAll('li.arch-tree-file').forEach(li => tree.set(li.getAttribute('data-arch-file-path'), li));
+    root.querySelectorAll('tr.arch-flat-row').forEach(tr => flat.set(tr.dataset.archPath, tr));
+    root._archRowIndex = { tree, flat };
+    return root._archRowIndex;
+  }
+
+  // Show one file's verdict on its row in both views. `chip` is an
+  // element (cloned per view), `rank` orders the Verdict column
+  // (higher is worse). Returns false when the path has no row.
+  static setVerdict(root, path, chip, rank) {
+    const idx = ArchiveTree._rowIndex(root);
+    const li = idx.tree.get(path);
+    const tr = idx.flat.get(path);
+    if (li) {
+      const row = li.querySelector(':scope > .arch-tree-row');
+      const old = row && row.querySelector(':scope > .arch-verdict');
+      if (old) old.remove();
+      if (row && chip) {
+        const c = chip.cloneNode(true);
+        c.classList.add('arch-verdict');
+        row.insertBefore(c, row.querySelector(':scope > .arch-tree-meta'));
+      }
+      li.dataset.archVerdict = String(rank || 0);
+    }
+    if (tr) {
+      tr.dataset.archVerdict = String(rank || 0);
+      const td = tr.querySelector('.arch-col-verdict');
+      if (td) td.replaceChildren(chip ? chip.cloneNode(true) : '');
+    }
+    return !!(li || tr);
+  }
+
+  // Mark each folder row with the worst verdict below it. `cls(rank)`
+  // gives the class for a rank (or '' for none).
+  static rollUpVerdicts(root, cls) {
+    root.querySelectorAll('li.arch-tree-folder').forEach(folder => {
+      let worst = 0;
+      folder.querySelectorAll('li.arch-tree-file').forEach(li => {
+        const r = Number(li.dataset.archVerdict || 0);
+        if (r > worst) worst = r;
+      });
+      const row = folder.querySelector(':scope > .arch-tree-folder-row');
+      if (!row) return;
+      const old = row.querySelector(':scope > .arch-verdict-dot');
+      if (old) old.remove();
+      const c = cls(worst);
+      if (!c) return;
+      const dot = document.createElement('span');
+      dot.className = 'arch-verdict-dot ' + c;
+      dot.setAttribute('aria-hidden', 'true');
+      row.insertBefore(dot, row.querySelector(':scope > .arch-tree-meta'));
+    });
   }
 
   static _badge(text, cls) {
@@ -531,6 +608,9 @@ class ArchiveTree {
           case 'date':
             va = Number(a.dataset.archDate || 0); vb = Number(b.dataset.archDate || 0);
             break;
+          case 'verdict':
+            va = Number(a.dataset.archVerdict || 0); vb = Number(b.dataset.archVerdict || 0);
+            break;
           case 'path':
           default:
             va = (a.dataset.archPath || '').toLowerCase();
@@ -563,7 +643,8 @@ class ArchiveTree {
       const key = th.dataset.archSort;
       if (!key) return;
       if (sortKey === key) sortDir = -sortDir;
-      else { sortKey = key; sortDir = 1; }
+      // The first click on Verdict puts the worst files on top.
+      else { sortKey = key; sortDir = key === 'verdict' ? -1 : 1; }
       applySort();
     };
     table.addEventListener('click', (ev) => {

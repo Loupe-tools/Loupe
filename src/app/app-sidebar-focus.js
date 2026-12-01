@@ -35,6 +35,9 @@ extendApp({
     const pc = document.getElementById('page-container');
     const containerEl = pc && pc.firstElementChild;
 
+    // A file inside this one (the contents scan): show its row.
+    if (ref._inner && this._innerFocusRow(ref._innerPath)) return;
+
     // Renderers with a Preview/Source toggle (HTML, SVG) expose
     // `_showSourcePane()` so the highlight surface is actually visible before
     // we try to scroll a <mark> into view.

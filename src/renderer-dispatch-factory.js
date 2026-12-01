@@ -21,6 +21,9 @@ const RendererDispatchFactory = {
    *   renderBufferOnly  — render(buffer) without fileName
    *   augmentedYara  — hoist findings.augmentedBuffer → currentResult.yaraBuffer
    *   pinYaraRaw     — pin currentResult.yaraBuffer = buffer (wasm/pcap pattern)
+   *
+   * A handler called with `this._headless` set analyses and returns
+   * without rendering.
    */
   SPEC: [
     { id: 'msg', Class: MsgRenderer, analyzeBufferOnly: true, renderBufferOnly: true, wireInner: true, awaitAnalyze: true, augmentedYara: true },
@@ -101,6 +104,8 @@ const RendererDispatchFactory = {
       if (pinYaraRaw) {
         this.currentResult.yaraBuffer = buffer;
       }
+      // Analysis only (the contents scan, src/app/app-inner-scan.js).
+      if (this._headless) return { docEl: null };
       const renderArgs = renderBufferOnly
         ? [buffer]
         : [buffer, file.name];

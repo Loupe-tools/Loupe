@@ -130,11 +130,7 @@ class ZipRenderer {
     }
 
     // Successfully decompressed - determine inner file name
-    let innerName = gzInfo.originalName || (fileName || 'file').replace(/\.(gz|gzip)$/i, '') || 'decompressed';
-    // If no extension after stripping .gz, try to detect from content
-    if (!innerName.includes('.') || innerName === fileName) {
-      innerName = this._guessFilename(decompressed, innerName);
-    }
+    const innerName = this._gzInnerName(gzInfo, decompressed, fileName);
 
     const decompInfo = document.createElement('div'); decompInfo.style.cssText = 'padding:0 20px 12px;';
     const compressionRatio = decompressed.length > 0 ? ((1 - bytes.length / decompressed.length) * 100).toFixed(1) : '0.0';
@@ -154,6 +150,7 @@ class ZipRenderer {
 
     // Not a TAR — offer to open the decompressed file for analysis
     const openDiv = document.createElement('div'); openDiv.style.cssText = 'padding:12px 20px;';
+    openDiv.dataset.innerPath = innerName;
     const openBtn = document.createElement('button');
     openBtn.className = 'zip-extract-btn';
     openBtn.style.cssText = 'padding:8px 16px;background:#0af;color:#000;border:none;border-radius:4px;cursor:pointer;font-weight:600;';
@@ -229,6 +226,43 @@ class ZipRenderer {
     }
 
     return info;
+  }
+
+  // The name of the file a .gz holds: the one in its header, else the
+  // archive's name without `.gz`, with an extension guessed from the
+  // content when that leaves none.
+  _gzInnerName(gzInfo, decompressed, fileName) {
+    let innerName = (gzInfo && gzInfo.originalName) || (fileName || 'file').replace(/\.(gz|gzip)$/i, '') || 'decompressed';
+    if (!innerName.includes('.') || innerName === fileName) {
+      innerName = this._guessFilename(decompressed, innerName);
+    }
+    return innerName;
+  }
+
+  // `findings._innerFiles` for a ZIP (a JSZip instance): the members the
+  // contents scan may read. An entry whose declared ratio is past
+  // MAX_RATIO is left out, as it is from the listing.
+  _zipInner(zip) {
+    const out = [];
+    zip.forEach((path, entry) => {
+      if (entry.dir || out.length >= PARSER_LIMITS.MAX_ENTRIES) return;
+      const uncomp = entry._data ? (entry._data.uncompressedSize || 0) : 0;
+      const comp = entry._data ? (entry._data.compressedSize || 0) : 0;
+      if (comp > 0 && uncomp / comp > PARSER_LIMITS.MAX_RATIO) return;
+      out.push(InnerFiles.entry(path, uncomp, () => InnerFiles.readZipEntry(entry)));
+    });
+    return out;
+  }
+
+  // `findings._innerFiles` for a TAR: every regular file with data.
+  _tarInner(bytes, entries) {
+    const out = [];
+    for (const e of entries) {
+      if (!e || e.dir || !e.size) continue;
+      out.push(InnerFiles.entry(e.path, e.sparseRealSize != null ? e.sparseRealSize : e.size,
+        () => TarParser.extractEntry(bytes, e)));
+    }
+    return out;
   }
 
   _guessFilename(bytes, baseName) {
@@ -321,6 +355,7 @@ class ZipRenderer {
       decoyExts: ZipRenderer.DECOY_EXTS,
       showDate: true,
       expandAll: 'auto',
+      verdicts: true,
     });
     wrap.appendChild(tree);
 
@@ -445,6 +480,7 @@ class ZipRenderer {
       showCompressed: true,
       showDate: true,
       expandAll: 'auto',
+      verdicts: true,
     });
     wrap.appendChild(tree);
     return wrap;
@@ -1059,8 +1095,15 @@ class ZipRenderer {
           // Check if it's a tar archive
           if (this._isTar(decompressed)) {
             const entries = this._parseTar(decompressed);
+            f._innerFiles = this._tarInner(decompressed, entries);
             return this._analyzeArchiveEntries(f, entries);
           }
+          // One compressed file. Inflated again on demand so the findings
+          // do not pin the decompressed copy.
+          f._innerFiles = [InnerFiles.entry(
+            this._gzInnerName(this._parseGzipHeader(bytes), decompressed, fileName),
+            decompressed.length,
+            () => Decompressor.inflate(bytes, 'gzip'))];
         }
       } catch (e) {
         pushIOC(f, { type: IOC.INFO, url: 'Gzip decompression failed — file may be corrupted', severity: 'medium' , bucket: 'externalRefs' });
@@ -1072,6 +1115,7 @@ class ZipRenderer {
     if (this._isTar(bytes)) {
       pushIOC(f, { type: IOC.INFO, url: 'TAR archive', severity: 'info' , bucket: 'externalRefs' });
       const entries = this._parseTar(bytes);
+      f._innerFiles = this._tarInner(bytes, entries);
       return this._analyzeArchiveEntries(f, entries);
     }
 
@@ -1084,6 +1128,9 @@ class ZipRenderer {
       const result = await this._tryPasswords(bytes, ZipRenderer.PASSWORD_LIST);
       if (result.success) {
         pushIOC(f, { type: IOC.PATTERN, url: `Archive password cracked: "${result.password}"`, severity: 'high' , bucket: 'externalRefs' });
+        // The password opened it, so its members can be analysed too.
+        try { f._innerFiles = this._zipInner(await JSZip.loadAsync(result.decryptedBuffer)); }
+        catch (_) { /* the listing below still names the files */ } // loupe-allow:silent-catch
       }
 
       // Show filenames from central directory
@@ -1114,6 +1161,8 @@ class ZipRenderer {
 
     const entries = [];
     zip.forEach((path, entry) => entries.push({ path, dir: entry.dir }));
+
+    f._innerFiles = this._zipInner(zip);
 
     // ─── Per-entry forensic surface (JSZip + central directory) ────────
     // JSZip exposes `unixPermissions`, `dosPermissions`, `comment`,

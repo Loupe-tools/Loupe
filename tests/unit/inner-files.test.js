@@ -1,0 +1,83 @@
+'use strict';
+// inner-files.test.js — `InnerFiles`: how a container lists the files it
+// holds for the contents scan, and the capped read of a ZIP member.
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const zlib = require('node:zlib');
+const { loadModules } = require('../helpers/load-bundle.js');
+
+const { InnerFiles, JSZip, PARSER_LIMITS } = loadModules(
+  ['src/constants.js', 'vendor/jszip.min.js', 'src/inner-files.js'],
+  { expose: ['InnerFiles', 'JSZip', 'PARSER_LIMITS'] });
+
+test('entry: path, a non-negative whole size, and a read function', () => {
+  const e = InnerFiles.entry('a/b.txt', 12.7, () => 'x');
+  assert.equal(e.path, 'a/b.txt');
+  assert.equal(e.size, 12);
+  assert.equal(e.read(), 'x');
+  const bad = InnerFiles.entry(null, -5, 'not a function');
+  assert.equal(bad.path, '');
+  assert.equal(bad.size, 0);
+  assert.equal(bad.read(), null);
+  assert.equal(InnerFiles.entry('x', NaN).size, 0);
+});
+
+test('maxBytes follows PARSER_LIMITS.INNER_MAX_FILE_BYTES', () => {
+  assert.equal(InnerFiles.maxBytes(), PARSER_LIMITS.INNER_MAX_FILE_BYTES);
+});
+
+test('readZipEntry: a member under the cap comes back whole', async () => {
+  const zip = new JSZip();
+  const body = 'hello '.repeat(5000);
+  zip.file('dir/hello.txt', body, { compression: 'DEFLATE' });
+  const loaded = await JSZip.loadAsync(await zip.generateAsync({ type: 'uint8array' }));
+  const out = await InnerFiles.readZipEntry(loaded.file('dir/hello.txt'));
+  assert.equal(Buffer.from(out).toString('latin1'), body);
+});
+
+test('readZipEntry: stops once the real output passes the cap', async () => {
+  const zip = new JSZip();
+  // 4 MB of zeros deflates to a few KB: a small member that inflates big.
+  zip.file('bomb.bin', new Uint8Array(4 * 1024 * 1024), { compression: 'DEFLATE' });
+  const loaded = await JSZip.loadAsync(await zip.generateAsync({ type: 'uint8array' }));
+  const entry = loaded.file('bomb.bin');
+  assert.equal(await InnerFiles.readZipEntry(entry, 64 * 1024), null);
+  // The same member within a larger cap is read in full.
+  const whole = await InnerFiles.readZipEntry(entry, 8 * 1024 * 1024);
+  assert.equal(whole.length, 4 * 1024 * 1024);
+});
+
+test('readZipEntry: folders, missing entries and unreadable members are null', async () => {
+  const zip = new JSZip();
+  zip.folder('empty');
+  zip.file('ok.txt', 'ok');
+  const bytes = await zip.generateAsync({ type: 'uint8array' });
+  const loaded = await JSZip.loadAsync(bytes);
+  assert.equal(await InnerFiles.readZipEntry(loaded.files['empty/']), null);
+  assert.equal(await InnerFiles.readZipEntry(null), null);
+  assert.equal(await InnerFiles.readZipEntry({ dir: false }), null);
+  // A member whose stream errors resolves null instead of rejecting.
+  const broken = { dir: false, internalStream: () => { throw new Error('encrypted'); } };
+  assert.equal(await InnerFiles.readZipEntry(broken), null);
+});
+
+test('the bundled nested example is what its generator writes', () => {
+  // examples/email/invoice-zip-attachment.eml is generated; a stray edit
+  // to either side shows up here as a size or content mismatch.
+  const root = path.resolve(__dirname, '..', '..');
+  const eml = fs.readFileSync(path.join(root, 'examples/email/invoice-zip-attachment.eml'), 'latin1');
+  const b64 = eml.split('Content-Transfer-Encoding: base64\n\n')[1].split('\n--')[0].replace(/\n/g, '');
+  const zipBytes = Buffer.from(b64, 'base64');
+  assert.equal(zipBytes.readUInt32LE(0), 0x04034b50);
+  const doc = fs.readFileSync(path.join(root, 'examples/office/macro-dropper.docm'));
+  // The first member is the macro document, deflated: find it by its
+  // local header and compare the inflated bytes.
+  const nameLen = zipBytes.readUInt16LE(26), extraLen = zipBytes.readUInt16LE(28);
+  const compSize = zipBytes.readUInt32LE(18);
+  assert.equal(zipBytes.subarray(30, 30 + nameLen).toString('latin1'), 'INV-2291.docm');
+  const start = 30 + nameLen + extraLen;
+  assert.deepEqual(zlib.inflateRawSync(zipBytes.subarray(start, start + compSize)), doc);
+});

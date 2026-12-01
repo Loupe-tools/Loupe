@@ -160,3 +160,63 @@ test('rendererExplained is about the renderer alone, whatever YARA adds', () => 
   assert.equal(v.explained, true);
   assert.equal(v.rendererExplained, false);
 });
+
+// ── Files inside (the contents scan, src/app/app-inner-scan.js) ────────────
+
+const inner = (items) => ({ state: 'done', total: items.length, items });
+const item = (path, tier, reason, extra) =>
+  Object.assign({ path, name: path, status: 'done', tier, reason: reason || '', reasonIsInner: false }, extra);
+
+test('a file inside lifts the tier to its verdict and is named as the driver', () => {
+  const f = { risk: 'low', externalRefs: [], inner: inner([
+    item('readme.txt', 'low'),
+    item('invoice.docm', 'critical', 'Macro runs automatically (AutoOpen) in ThisDocument'),
+  ]) };
+  const v = Verdict.compute(f);
+  assert.equal(v.tier, 'critical');
+  assert.equal(v.rendererTier, 'low');
+  assert.equal(v.explained, true);
+  assert.equal(labels(v), 'inner:invoice.docm: Macro runs automatically (AutoOpen) in ThisDocument');
+  assert.equal(Verdict.headline(v, f).text,
+    'CRITICAL — invoice.docm: Macro runs automatically (AutoOpen) in ThisDocument');
+  assert.match(Verdict.headline(v, f).lines[0], /^critical · Inside · invoice\.docm: /);
+});
+
+test('a nested file is named by its path through the containers', () => {
+  const zip = item('invoice.zip', 'high', 'invoice.docm: Contains macros', { reasonIsInner: true });
+  assert.equal(Verdict.innerLabel(zip), 'invoice.zip › invoice.docm: Contains macros');
+  assert.equal(Verdict.innerLabel(item('a.bin', 'medium')), 'a.bin');
+  const v = Verdict.compute({ risk: 'low', externalRefs: [], inner: inner([zip]) });
+  assert.equal(labels(v), 'inner:invoice.zip › invoice.docm: Contains macros');
+});
+
+test('files that are low, or were not analysed, do not move the verdict', () => {
+  const f = { risk: 'low', externalRefs: [], inner: inner([
+    item('a.txt', 'low'),
+    { path: 'big.iso', name: 'big.iso', status: 'skipped', why: 'size', tier: 'low', reason: '' },
+  ]) };
+  const v = Verdict.compute(f);
+  assert.equal(v.tier, 'low');
+  assert.equal(v.drivers.length, 0);
+});
+
+test("the container's own findings come before a file inside at the same severity", () => {
+  const f = { risk: 'high', externalRefs: [pattern('Sender is spoofed', 'high')],
+    inner: inner([item('form.html', 'high', 'Credential form')]) };
+  const v = Verdict.compute(f);
+  assert.equal(v.tier, 'high');
+  assert.equal(labels(v), 'finding:Sender is spoofed | inner:form.html: Credential form');
+});
+
+test('the rows that mirror inner items for the sidebar are not counted twice', () => {
+  const mirrored = Object.assign(pattern('invoice.docm: Contains macros', 'medium'), { _inner: true });
+  const f = { risk: 'low', externalRefs: [mirrored],
+    inner: inner([item('invoice.docm', 'medium', 'Contains macros')]) };
+  const v = Verdict.compute(f);
+  assert.equal(v.tier, 'medium');
+  assert.equal(v.driverCount, 1);
+  assert.equal(v.drivers[0].source, 'inner');
+  // And a mirrored row alone (no item behind it) is not renderer evidence.
+  const orphan = Verdict.compute({ risk: 'medium', externalRefs: [mirrored] });
+  assert.equal(orphan.rendererExplained, false);
+});

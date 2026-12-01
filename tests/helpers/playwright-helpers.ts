@@ -65,6 +65,17 @@ export interface FindingsSnapshot {
   metadata: Record<string, unknown>;
   yaraHits: Array<{ rule?: string; tags: string[]; severity?: string }>;
   yaraInProgress: boolean;
+  /** The contents scan of a container (`src/app/app-inner-scan.js`):
+   *  one item per file inside it. Null for a file that holds none. */
+  inner: {
+    state: 'running' | 'done';
+    total: number;
+    limit: string;
+    items: Array<{
+      path: string; status: 'done' | 'skipped'; why: string;
+      tier: string; reason: string; format: string;
+    }>;
+  } | null;
 }
 
 /**
