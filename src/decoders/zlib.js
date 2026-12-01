@@ -36,7 +36,15 @@ Object.assign(EncodedContentDetector.prototype, {
       'docx', 'docm', 'xlsx', 'xlsm', 'pptx', 'pptm',
       'odt', 'ods', 'odp', 'jar', 'apk', 'xpi', 'epub',
     ];
-    if (zipContainers.includes(fileType)) return [];
+    // The detected format decides when the host supplies it; the extension
+    // list above is for callers that only know a name. A container named by
+    // hash is still a container.
+    const containerFormats = [
+      'zip', 'rar', 'sevenz', 'cab', 'iso',
+      'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp', 'jar', 'browserext',
+    ];
+    const format = context.formatTag || '';
+    if (zipContainers.includes(fileType) || containerFormats.includes(format)) return [];
 
     // Scan for magic bytes at each offset. Only bytes that start some
     // signature are examined (one table lookup per byte). With pako
@@ -44,7 +52,7 @@ Object.assign(EncodedContentDetector.prototype, {
     // cleanly for its first 2 KB (`Decompressor.probeEmbedded`) before it
     // takes one of the `maxCandidatesPerType` slots, so random bytes in a
     // large binary no longer use up the budget in the first megabyte.
-    if (fileType === 'pdf') return [];   // content streams belong to PdfRenderer
+    if (fileType === 'pdf' || format === 'pdf') return [];   // content streams belong to PdfRenderer
     const magics = [
       { bytes: [0x1F, 0x8B], format: 'gzip', label: 'Gzip' },
       { bytes: [0x78, 0x9C], format: 'zlib', label: 'Zlib (default)' },

@@ -950,29 +950,14 @@ extendApp({
     body.className = 'sb-details-body';
 
     // File properties table
-    const ext = (fileName || '').split('.').pop().toLowerCase();
-    const FMT = {
-      docx: 'Word Document', docm: 'Word Macro-Enabled Document',
-      xlsx: 'Excel Workbook', xlsm: 'Excel Macro-Enabled Workbook',
-      xls: 'Excel 97-2003 Workbook', ods: 'OpenDocument Spreadsheet',
-      pptx: 'PowerPoint Presentation', pptm: 'PowerPoint Macro-Enabled Presentation',
-      csv: 'Comma-Separated Values', tsv: 'Tab-Separated Values',
-      doc: 'Word 97-2003 Document', msg: 'Outlook Message',
-      eml: 'Email Message', lnk: 'Windows Shortcut', hta: 'HTML Application',
-      pdf: 'PDF Document', rtf: 'Rich Text Format', html: 'HTML Document',
-      htm: 'HTML Document', one: 'OneNote Document', iso: 'Disk Image (ISO)',
-      img: 'Disk Image (IMG)', zip: 'ZIP Archive', rar: 'RAR Archive',
-      '7z': '7-Zip Archive', wsf: 'Windows Script File', url: 'Internet Shortcut',
-      svg: 'SVG Image', iqy: 'Internet Query File', slk: 'Symbolic Link File',
-      evtx: 'Windows Event Log', sqlite: 'SQLite Database', db: 'SQLite Database',
-      plist: 'Property List',
-    };
+    const ext = FileFormat.ext(fileName);
+    const formatLabel = FileFormat.label(fileName, this._formatId()) + (ext ? ' (.' + ext + ')' : '');
     const meta = this._fileMeta || {};
     body.appendChild(this._sec('File Properties'));
     const ft = document.createElement('table'); ft.className = 'meta-table';
     const fileProps = [
       ['Filename', meta.name || fileName || '—'],
-      ['Format', (FMT[ext] || ext.toUpperCase() + ' File') + ' (.' + ext + ')'],
+      ['Format', formatLabel],
       ['Size', meta.size ? this._fmtBytes(meta.size) + ' (' + meta.size.toLocaleString() + ' bytes)' : '—'],
     ];
     if (meta.mimeType) fileProps.push(['MIME Type', meta.mimeType]);

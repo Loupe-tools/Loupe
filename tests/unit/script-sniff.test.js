@@ -14,6 +14,7 @@ const { loadModules } = require('../helpers/load-bundle.js');
 
 const ctx = loadModules([
   'src/constants.js',
+  'src/file-format.js',
   'src/renderer-registry.js',
 ], { expose: ['RendererRegistry'] });
 const { RendererRegistry } = ctx;

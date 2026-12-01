@@ -63,6 +63,20 @@ extendApp({
     return TIMELINE_EXTS.has(timelineFileExt(file.name));
   },
 
+  // A `.csv` / `.tsv` / `.log` name on bytes that are something else: not
+  // text at all, or a format the registry recognises by its magic (a PDF,
+  // an RTF document). The delimited parser would make rows of either.
+  _timelineNameMisleads(file, buffer) {
+    if (timelineLooksBinary(buffer)) return true;
+    try {
+      const det = RendererRegistry.detect(RendererRegistry.makeContext(file, buffer));
+      return det.via === 'magic';
+    } catch (e) {
+      this._reportNonFatal('timeline-format-check', e, { silent: true });
+      return false;
+    }
+  },
+
   // Content sniff for extensionless (or mis-named) timeline files. Returns
   // the ext to use (`'evtx'`, `'csv'`, `'tsv'`, `'log'`) or null.
   //
@@ -597,7 +611,7 @@ extendApp({
       // executable, archive or document under a harmless name): the
       // delimited parser would turn it into rows and nothing would
       // analyse it. Hand it to the regular pipeline instead.
-      if ((ext === 'csv' || ext === 'tsv' || ext === 'log') && timelineLooksBinary(buffer)) {
+      if ((ext === 'csv' || ext === 'tsv' || ext === 'log') && this._timelineNameMisleads(file, buffer)) {
         if (isStale()) return;
         this._timelineMounting = null;
         this._setLoading(false);
@@ -1442,7 +1456,7 @@ extendApp({
       let kindHint = null;
       if (sniffed && TIMELINE_MERGE_ELIGIBLE_KINDS.has(sniffed)) kindHint = sniffed;
       else if (TIMELINE_MERGE_ELIGIBLE_KINDS.has(ext)
-        && !((ext === 'csv' || ext === 'tsv' || ext === 'log') && timelineLooksBinary(buffer))) kindHint = ext;
+        && !((ext === 'csv' || ext === 'tsv' || ext === 'log') && this._timelineNameMisleads(file, buffer))) kindHint = ext;
       if (!kindHint) {
         return this._timelineMergeRefused(file,
           'only logs, CSV / TSV, EVTX and browser history can be merged');

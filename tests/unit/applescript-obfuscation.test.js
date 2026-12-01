@@ -552,6 +552,7 @@ test('applescript-obfuscation: sink candidate promotes to high+ severity with UR
 const osCtx = loadModules([
   'vendor/tldts.min.js',
   'src/constants.js',
+  'src/file-format.js',
   'src/renderers/osascript-renderer.js',
 ], { expose: ['OsascriptRenderer', 'pushIOC', 'pushBareDomain', 'IOC'] });
 const { OsascriptRenderer } = osCtx;

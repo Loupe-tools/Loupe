@@ -10,7 +10,7 @@
 // test pins the contract:
 //
 //   • Each helper is a no-op when its trigger conditions are missing
-//     (no stash on `findings`, wrong file extension, etc.) so the
+//     (no stash on `findings`, a different detected format, etc.) so the
 //     dispatcher can call them unconditionally.
 //   • Each helper emits its expected `## <heading>` and the structural
 //     fields downstream consumers (SOC tickets, the e2e snapshot
@@ -49,11 +49,17 @@ function makeCaps(scale) {
 // `_formatMetadataValue` (only used by the generic Metadata block,
 // which we don't drive here). We bind the captured method to this
 // fake.
-function fakeApp({ scale = 1, fileName = '' } = {}) {
+// `format` is the detected format (`currentResult.dispatchId`). The
+// helpers gate on it, never on the file name: every test below names its
+// file by hash to prove that.
+const HASH_NAME = '5f3c9a1e7b2d4c6f8a0b1c2d3e4f5a6b';
+function fakeApp({ scale = 1, format = '' } = {}) {
   return {
     _sCaps: makeCaps(scale),
-    _fileMeta: { name: fileName, size: 0 },
-    currentResult: null,
+    _fileMeta: { name: HASH_NAME, size: 0 },
+    currentResult: format ? { dispatchId: format } : null,
+    _formatId() { return (this.currentResult && this.currentResult.dispatchId) || ''; },
+    _formatIs(...ids) { return ids.includes(this._formatId()); },
   };
 }
 
@@ -104,7 +110,7 @@ const tp = (s) => String(s);
 
 test('copy-analysis(wasm): no-op when wasmInfo is absent', () => {
   const { methods } = loadCopyAnalysisMethods();
-  const app = fakeApp({ fileName: 'x.wasm' });
+  const app = fakeApp({ format: 'wasm' });
   const parts = [];
   methods._copyAnalysisWasm.call(app, {}, parts, tp);
   assert.equal(parts.length, 0);
@@ -112,7 +118,7 @@ test('copy-analysis(wasm): no-op when wasmInfo is absent', () => {
 
 test('copy-analysis(wasm): emits header + sections + imports + exports tables', () => {
   const { methods } = loadCopyAnalysisMethods();
-  const app = fakeApp({ fileName: 'evil.wasm' });
+  const app = fakeApp({ format: 'wasm' });
   const findings = {
     externalRefs: [
       // Match shape `<module>/<field> — <note>` so the helper marks
@@ -259,9 +265,9 @@ test('copy-analysis(pcap): emits header + DNS / HTTP / SNI / top-talkers', () =>
 // MOF
 // ─────────────────────────────────────────────────────────────────────
 
-test('copy-analysis(mof): no-op when extension is not .mof', () => {
+test('copy-analysis(mof): no-op when the format is not MOF', () => {
   const { methods } = loadCopyAnalysisMethods();
-  const app = fakeApp({ fileName: 'x.txt' });
+  const app = fakeApp({ format: 'plaintext' });
   const parts = [];
   methods._copyAnalysisMof.call(app, { _rawText: 'instance of Foo {};' }, parts, tp);
   assert.equal(parts.length, 0);
@@ -269,7 +275,7 @@ test('copy-analysis(mof): no-op when extension is not .mof', () => {
 
 test('copy-analysis(mof): emits class table + binding count + WQL queries', () => {
   const { methods } = loadCopyAnalysisMethods();
-  const app = fakeApp({ fileName: 'persist.mof' });
+  const app = fakeApp({ format: 'mof' });
   const findings = {
     externalRefs: [
       { type: 'pattern', url: 'WQL Query: SELECT * FROM __InstanceModificationEvent WITHIN 60' },
@@ -297,9 +303,9 @@ test('copy-analysis(mof): emits class table + binding count + WQL queries', () =
 // XSLT
 // ─────────────────────────────────────────────────────────────────────
 
-test('copy-analysis(xslt): no-op when extension is not .xsl/.xslt', () => {
+test('copy-analysis(xslt): no-op when the format is not XSLT', () => {
   const { methods } = loadCopyAnalysisMethods();
-  const app = fakeApp({ fileName: 'x.xml' });
+  const app = fakeApp({ format: 'plaintext' });
   const parts = [];
   methods._copyAnalysisXslt.call(app, { _rawText: '<msxsl:script language="JScript"/>' }, parts, tp);
   assert.equal(parts.length, 0);
@@ -307,7 +313,7 @@ test('copy-analysis(xslt): no-op when extension is not .xsl/.xslt', () => {
 
 test('copy-analysis(xslt): emits script count + remote-href list', () => {
   const { methods } = loadCopyAnalysisMethods();
-  const app = fakeApp({ fileName: 'evil.xsl' });
+  const app = fakeApp({ format: 'xslt' });
   const findings = {
     externalRefs: [],
     _rawText: [
@@ -336,9 +342,9 @@ test('copy-analysis(xslt): emits script count + remote-href list', () => {
 // SCF
 // ─────────────────────────────────────────────────────────────────────
 
-test('copy-analysis(scf): no-op when extension is not .scf', () => {
+test('copy-analysis(scf): no-op when the format is not SCF', () => {
   const { methods } = loadCopyAnalysisMethods();
-  const app = fakeApp({ fileName: 'x.lnk' });
+  const app = fakeApp({ format: 'lnk' });
   const parts = [];
   methods._copyAnalysisScf.call(app, { _rawText: '[Shell]\nIconFile=foo' }, parts, tp);
   assert.equal(parts.length, 0);
@@ -346,7 +352,7 @@ test('copy-analysis(scf): no-op when extension is not .scf', () => {
 
 test('copy-analysis(scf): emits per-section key/value tables', () => {
   const { methods } = loadCopyAnalysisMethods();
-  const app = fakeApp({ fileName: 'lure.scf' });
+  const app = fakeApp({ format: 'scf' });
   const findings = {
     externalRefs: [],
     _rawText: [
@@ -373,9 +379,9 @@ test('copy-analysis(scf): emits per-section key/value tables', () => {
 // library-ms / searchConnector-ms
 // ─────────────────────────────────────────────────────────────────────
 
-test('copy-analysis(library-ms): no-op when extension is unrelated', () => {
+test('copy-analysis(library-ms): no-op when the format is unrelated', () => {
   const { methods } = loadCopyAnalysisMethods();
-  const app = fakeApp({ fileName: 'x.xml' });
+  const app = fakeApp({ format: 'plaintext' });
   const parts = [];
   methods._copyAnalysisLibraryMs.call(app, { _rawText: '<libraryDescription/>' }, parts, tp);
   assert.equal(parts.length, 0);
@@ -383,7 +389,7 @@ test('copy-analysis(library-ms): no-op when extension is unrelated', () => {
 
 test('copy-analysis(library-ms): emits Library heading + UNC location row', () => {
   const { methods } = loadCopyAnalysisMethods();
-  const app = fakeApp({ fileName: 'foo.library-ms' });
+  const app = fakeApp({ format: 'libraryms' });
   const findings = {
     externalRefs: [],
     _rawText: [
@@ -409,7 +415,7 @@ test('copy-analysis(library-ms): emits Library heading + UNC location row', () =
 
 test('copy-analysis(library-ms): switches heading for searchConnector-ms', () => {
   const { methods } = loadCopyAnalysisMethods();
-  const app = fakeApp({ fileName: 'q.searchconnector-ms' });
+  const app = fakeApp({ format: 'libraryms' });
   const findings = {
     externalRefs: [],
     _rawText: '<searchConnectorDescription><url>https://example/api</url></searchConnectorDescription>',

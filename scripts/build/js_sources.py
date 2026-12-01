@@ -131,6 +131,11 @@ APP_JS_FILES = [
     # time. Must load before the app-*.js mixins that call it.
     'src/verdict.js',
 
+    # file-format.js — `FileFormat.ext / label / typeTag`: the extension of
+    # a name ('' when it has no dot) and display labels by extension and by
+    # detected format. Pure, no deps.
+    'src/file-format.js',
+
     # util/url-normalize.js — pure deobfuscator for URL strings (unicode /
     # hex inline escapes, percent-encoding in host+path, hex/octal/decimal
     # encoded IPs). Consumed by `src/ioc-extract.js::processUrl` and

@@ -586,6 +586,29 @@ fallback) **before** invoking the handler. Over-cap files reroute to
 `plaintext` (uncapped) with a single `IOC.INFO` row. Renderers
 therefore do **not** size-gate inside `static render()`.
 
+**The bytes say what a file is.** Samples usually arrive named by hash.
+`RendererRegistry.detect()` decides the format (magic → extension → text
+sniff) and stamps `app.currentResult.dispatchId`. Everything that runs
+after it asks for that format and never re-derives one from the file
+name:
+
+- App code: `this._formatIs('zip', 'jar')` / `this._formatId()`.
+- A renderer that handles two formats picks the variant from the
+  content, the name only as a fallback (`ImageRenderer.kindOf`,
+  `InfSctRenderer.kindOf`, `WsfRenderer.kindOf`).
+- Labels and export tags: `FileFormat.label(name, formatId)` /
+  `FileFormat.typeTag(...)`. `FileFormat.ext(name)` is `''` for a name
+  without a dot, so a file called `csv` is not a CSV.
+- A new format gets a `magic` or `textSniff` in the registry. A magic
+  must be more than two ASCII letters: `MZ,Intensity` opens CSVs and
+  `BMI` opens notes.
+
+`tests/e2e-fixtures/name-independence.spec.ts` loads every fixture
+under its own name and under a hash, and fails if the format, verdict,
+indicator count or Summary sections differ. The fixtures whose format
+has no content signature are listed there and in
+`tests/unit/format-by-content.test.js`; the list may only shrink.
+
 ### The five rules
 
 1. **Return shape:** a bare `HTMLElement`, or

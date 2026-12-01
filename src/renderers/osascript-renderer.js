@@ -157,14 +157,21 @@ class OsascriptRenderer {
         return result;
     }
 
-    /* ── Detect script type from filename ──────────────────────────── */
+    /* ── Detect script type: the bytes first, then the file name ──── */
 
-    _scriptType(fileName) {
-        const ext = (fileName || '').split('.').pop().toLowerCase();
-        if (ext === 'scpt') return 'scpt';
+    _scriptType(fileName, bytes) {
+        const ext = FileFormat.ext(fileName);
         if (ext === 'scptd') return 'scptd';
-        if (ext === 'jxa') return 'jxa';
-        return 'applescript'; /* .applescript or fallback */
+        /* Compiled AppleScript: FasTX / FasdUAS magic. */
+        if (bytes && bytes.length >= 4 && bytes[0] === 0x46 && bytes[1] === 0x61
+            && bytes[2] === 0x73 && (bytes[3] === 0x54 || bytes[3] === 0x64)) return 'scpt';
+        if (ext === 'scpt' || ext === 'jxa' || ext === 'applescript') return ext;
+        /* No telling name: JXA is JavaScript, AppleScript is not. */
+        if (bytes) {
+            const head = new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(0, 4096));
+            if (/\bObjC\.import\s*\(|\bApplication\s*\(\s*['"]|\$\.NS[A-Z]\w+|\bfunction\s+run\s*\(/.test(head)) return 'jxa';
+        }
+        return 'applescript';
     }
 
     /* ── Decode buffer to text (UTF-8 / UTF-16 with BOM) ──────────── */
@@ -446,7 +453,7 @@ class OsascriptRenderer {
 
     render(buffer, fileName) {
         const bytes = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer || buffer);
-        const type = this._scriptType(fileName);
+        const type = this._scriptType(fileName, bytes);
         const esc = OsascriptRenderer._esc;
         const wrap = document.createElement('div');
         wrap.className = 'osascript-viewer';
@@ -533,7 +540,7 @@ class OsascriptRenderer {
 
     analyzeForSecurity(buffer, fileName) {
         const bytes = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer || buffer);
-        const type = this._scriptType(fileName);
+        const type = this._scriptType(fileName, bytes);
 
         const findings = {
             risk: 'low',

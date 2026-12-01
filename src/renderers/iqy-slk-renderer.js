@@ -6,10 +6,19 @@
 // ════════════════════════════════════════════════════════════════════════════
 class IqySlkRenderer {
 
+  // 'iqy' or 'slk', from the content: a web query opens with `WEB`, a
+  // SYLK sheet with `ID;`. The name decides only when the content does not.
+  static kindOf(text, fileName) {
+    const head = String(text || '').replace(/^\uFEFF/, '').trimStart().slice(0, 16);
+    if (/^WEB\s*[\r\n]/i.test(head)) return 'iqy';
+    if (/^ID;/.test(head)) return 'slk';
+    return FileFormat.ext(fileName) === 'iqy' ? 'iqy' : 'slk';
+  }
+
   render(buffer, fileName) {
     const bytes = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer);
     const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-    const ext = (fileName || '').split('.').pop().toLowerCase();
+    const ext = IqySlkRenderer.kindOf(text, fileName);
     const wrap = document.createElement('div'); wrap.className = 'iqy-view';
 
     if (ext === 'iqy') {
@@ -20,7 +29,6 @@ class IqySlkRenderer {
   }
 
   analyzeForSecurity(buffer, fileName) {
-    const ext = (fileName || '').split('.').pop().toLowerCase();
     // Start 'low'; the format banner (high) plus any EXEC/CALL/RUN/URL
     // evidence collected below will lift the risk via the calibration at
     // the end. Keeps this renderer consistent with the rest of the tree.
@@ -33,6 +41,7 @@ class IqySlkRenderer {
     const bytes = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer);
     const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
     const normalizedText = lfNormalize(text);
+    const ext = IqySlkRenderer.kindOf(text, fileName);
 
     if (ext === 'iqy') {
       pushIOC(f, {
