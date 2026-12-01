@@ -103,8 +103,6 @@ extendApp({
       return;
     }
 
-    const version = typeof LOUPE_VERSION !== 'undefined' ? LOUPE_VERSION : 'dev';
-
     const overlay = document.createElement('div');
     overlay.className = 'settings-overlay';
     overlay.innerHTML = `

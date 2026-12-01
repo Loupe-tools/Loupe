@@ -198,7 +198,7 @@ class ZipRenderer {
 
     // Byte 3: flags
     const flags = bytes[3];
-    const FTEXT = 0x01, FHCRC = 0x02, FEXTRA = 0x04, FNAME = 0x08, FCOMMENT = 0x10;
+    const FEXTRA = 0x04, FNAME = 0x08;
 
     // Bytes 4-7: modification time (Unix timestamp)
     const mtime = bytes[4] | (bytes[5] << 8) | (bytes[6] << 16) | (bytes[7] << 24);

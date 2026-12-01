@@ -480,7 +480,7 @@ default_yara_js = f'const DEFAULT_YARA_RULES = `{yar_rules_escaped}`;\n'
 # (worker bundle) so the two stay in sync. See CONTRIBUTING.md →
 # Encoded-content split.
 # _DETECTOR_FILES — authoritative list in build/js_sources.py.
-from build.js_sources import _DETECTOR_FILES  # noqa: E402
+from build.js_sources import _DETECTOR_FILES, WORKER_BUNDLES  # noqa: E402
 
 
 
@@ -582,11 +582,16 @@ early_drop_js = '\n'.join(read(f) for f in EARLY_JS_FILES)
 # `_block_srcs[0]` prepend sequence can reference them.
 #
 # See CONTRIBUTING.md → Worker subsystem.
+def _worker_bundle(name: str) -> str:
+    """Source of one worker bundle: its files (build/js_sources.py), in order."""
+    return '\n'.join(read(f) for f in WORKER_BUNDLES[name])
+
+
 def _esc_for_template(s: str) -> str:
     """Escape a string for a JS template literal (backticks, backslashes, ${)."""
     return s.replace('\\', '\\\\').replace('`', '\\`').replace('${', '\\${')
 
-_yara_worker_bundle_src = read('src/yara-engine.js') + '\n' + read('src/workers/yara.worker.js')
+_yara_worker_bundle_src = _worker_bundle('yara')
 yara_worker_js = (
     'const __YARA_WORKER_BUNDLE_SRC = `'
     + _esc_for_template(_yara_worker_bundle_src)
@@ -594,7 +599,7 @@ yara_worker_js = (
 )
 
 # File-digest worker: `_md5Bytes` from hashes.js + the onmessage handler.
-_hash_worker_bundle_src = read('src/hashes.js') + '\n' + read('src/workers/hash.worker.js')
+_hash_worker_bundle_src = _worker_bundle('hash')
 hash_worker_js = (
     'const __HASH_WORKER_BUNDLE_SRC = `'
     + _esc_for_template(_hash_worker_bundle_src)
@@ -619,17 +624,7 @@ hash_worker_js = (
 # defines). The worker only calls `PcapRenderer._parsePcap` /
 # `_parsePcapng` (pure parsers) plus `_streamPacketRows` / `_pktToRow`
 # (pure formatters).
-_timeline_worker_bundle_src = (
-    read('src/workers/timeline-worker-shim.js') + '\n'
-    + read('src/app/timeline/timeline-parser-helpers.js') + '\n'
-    + read('src/row-store.js') + '\n'
-    + read('src/csv-byte-parser.js') + '\n'
-    + read('src/renderers/csv-renderer.js') + '\n'
-    + read('src/renderers/sqlite-renderer.js') + '\n'
-    + read('src/renderers/evtx-renderer.js') + '\n'
-    + read('src/renderers/pcap-renderer.js') + '\n'
-    + read('src/workers/timeline.worker.js')
-)
+_timeline_worker_bundle_src = _worker_bundle('timeline')
 
 # ── Dual-bundle invariant: row-store.js MUST be in BOTH bundles ─────────────
 # `src/row-store.js` defines `RowStore` / `RowStoreBuilder` / `packRowChunk`,
@@ -681,18 +676,7 @@ timeline_worker_js = (
 # `_DETECTOR_FILES` (defined above) lists the class root + nine helper
 # modules under `src/decoders/`; concatenating them in that order is
 # equivalent to what `JS_FILES` does on the main thread.
-_encoded_worker_bundle_src = (
-    read('src/workers/encoded-worker-shim.js') + '\n'
-    + pako_js + '\n'
-    + jszip + '\n'
-    + read('src/decompressor.js') + '\n'
-    # url-normalize.js — pure helper consumed by `src/decoders/ioc-extract.js`
-    # (inside _DETECTOR_FILES) for the obfuscated-URL deobfuscation pass.
-    # Mirrors the host-bundle wiring; must load BEFORE the detector files.
-    + read('src/util/url-normalize.js') + '\n'
-    + '\n'.join(read(f) for f in _DETECTOR_FILES) + '\n'
-    + read('src/workers/encoded.worker.js')
-)
+_encoded_worker_bundle_src = _worker_bundle('encoded')
 
 encoded_worker_js = (
     'const __ENCODED_WORKER_BUNDLE_SRC = `'
@@ -712,15 +696,7 @@ encoded_worker_js = (
 #
 # `scripts/check_shim_parity.py` diffs the shim's IOC table / helper bodies
 # against `src/constants.js` so silent drift is caught at build time.
-_ioc_extract_worker_bundle_src = (
-    read('src/workers/ioc-extract-worker-shim.js') + '\n'
-    # url-normalize.js — pure helper consumed by `src/ioc-extract.js`'s
-    # processUrl for the obfuscated-URL deobfuscation pass. Mirrors the
-    # host-bundle wiring; must load BEFORE `src/ioc-extract.js`.
-    + read('src/util/url-normalize.js') + '\n'
-    + read('src/ioc-extract.js') + '\n'
-    + read('src/workers/ioc-extract.worker.js')
-)
+_ioc_extract_worker_bundle_src = _worker_bundle('ioc-extract')
 ioc_extract_worker_js = (
     'const __IOC_EXTRACT_WORKER_BUNDLE_SRC = `'
     + _esc_for_template(_ioc_extract_worker_bundle_src)

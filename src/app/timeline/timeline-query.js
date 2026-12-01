@@ -616,24 +616,6 @@ function _tlCompileAst(ast, view) {
   return compile(ast);
 }
 
-// Walk the AST and return the set of column indices referenced by its
-// predicates. Used by the column-menu "Values" path to strip the query's
-// constraints on the target column when computing pivot-counts (mirrors
-// the chip-exclusion logic in `_indexIgnoringColumn`).
-function _tlQueryCollectCols(ast, set) {
-  if (!ast || ast.k === 'empty') return set || new Set();
-  const out = set || new Set();
-  const walk = (n) => {
-    if (!n) return;
-    if (n.k === 'pred' && n.colIdx >= 0) out.add(n.colIdx);
-    if (n.k === 'in' && n.colIdx >= 0) out.add(n.colIdx);
-    if (n.children) for (const c of n.children) walk(c);
-    if (n.child) walk(n.child);
-  };
-
-  walk(ast);
-  return out;
-}
 
 // Compile an AST into a predicate while EXCLUDING any predicate that
 // targets `excludeColIdx`. Used by `_indexIgnoringColumn` so the column

@@ -2334,12 +2334,6 @@ function _tlFormatRelative(ms) {
   return '';
 }
 
-function _tlFormatBytes(n) {
-  if (n < 1024) return n + ' B';
-  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
-  if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
-  return (n / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
-}
 
 function _tlEsc(s) {
   return String(s == null ? '' : s)
@@ -2371,21 +2365,6 @@ function _tlCsvCell(s) {
 }
 function _tlCsvRow(cells) { return cells.map(_tlCsvCell).join(','); }
 
-// Evaluate a JSON path-array against a parsed value. Paths look like
-//   ['user', '[2]', 'name'] — bracketed integers select array indices.
-function _tlJsonPathGet(value, path) {
-  let cur = value;
-  for (const seg of path) {
-    if (cur == null) return undefined;
-    if (/^\[\d+\]$/.test(seg)) {
-      const i = Number(seg.slice(1, -1));
-      cur = cur[i];
-    } else {
-      cur = cur[seg];
-    }
-  }
-  return cur;
-}
 
 function _tlJsonPathLabel(path) {
   if (!path.length) return '(root)';

@@ -73,7 +73,7 @@ python3 scripts/run_tests_e2e.py tests/e2e-ui/workspace.spec.ts   # one spec
 python3 scripts/run_tests_e2e.py --grep "phishing"
 python3 scripts/lint_yara.py --fix
 python3 scripts/gen_dispatch_manifest.py   # after registry / dispatch edits
-npx --yes eslint@9.39.4 --config eslint.config.mjs "src/**/*.js"
+python3 make.py lint               # ESLint: all of src/, then each worker bundle
 python3 scripts/run_fuzz.py --replay --quick
 ```
 
@@ -187,6 +187,9 @@ Wire-up: renderer file; probe + class in `renderer-registry.js`; entry in
 - Transferred `ArrayBuffer`s belong to the worker; re-read the `File` if needed.
 - Worker shims mirror constants from `constants.js`; the `parity` and
   `shim-codegen` gates check it.
+- A worker sees only the files in its `WORKER_BUNDLES` list
+  (`scripts/build/js_sources.py`). `make.py lint` fails if one of them
+  uses a name the bundle does not define.
 - `PARSER_LIMITS` is the safety envelope (raising it needs `SECURITY.md`);
   `RENDER_LIMITS` only caps display.
 - Archive budget: 50k entries / 256 MiB, reset only at top-level `_handleFiles`.

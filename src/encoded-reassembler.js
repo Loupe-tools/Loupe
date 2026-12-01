@@ -76,7 +76,6 @@
     const slice = bytes.slice(0, DEFAULTS.MAX_DECODE_PREVIEW);
     try {
       const t = new TextDecoder('utf-8', { fatal: true }).decode(slice);
-      const cc = 0;
       // Count the run of non-printable bytes (ignoring \t \n \r) as a
       // sanity filter. Same 10% threshold the sidebar uses.
       let ctrl = 0;

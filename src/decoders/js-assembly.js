@@ -626,7 +626,6 @@
         let decoded = '';
         try {
           if (typeof atob === 'function') decoded = atob(b64);
-          /* eslint-disable-next-line no-undef */
           else decoded = Buffer.from(b64, 'base64').toString('binary');
         } catch (_) { continue; }
         if (decoded.length < 4) continue;
