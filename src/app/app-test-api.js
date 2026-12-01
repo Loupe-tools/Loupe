@@ -681,6 +681,15 @@ extendApp({
       if (!window.app) return null;
       return window.app._testApiDumpReport(opts);
     },
+    // The report of `bytes` analysed without a view (`App._analyseFile`),
+    // the path the Node build takes for every file; nothing shown changes.
+    // Resolves `{ report }` or `{ timeline: { kind } }`.
+    async analyseHeadless(name, bytes) {
+      await ready;
+      const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      return window.app._analyseFile(String(name), u8.slice().buffer,
+        { version: typeof LOUPE_VERSION !== 'undefined' ? LOUPE_VERSION : null });
+    },
     // Every `_reportNonFatal` call since the last take, as `where` names.
     // Most of those reports are silent (console only), so this is how a
     // test sees an error the pipeline caught and carried on from.

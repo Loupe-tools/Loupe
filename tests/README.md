@@ -33,6 +33,7 @@ and never blocks the local edit-build-codemap loop.
 |------------------------------|-------------------------------------------|---------------------------|----------|
 | `docs/index.html`            | `python scripts/build.py`                 | No                        | Yes (Pages, Sigstore-signed) |
 | `docs/index.test.html`       | `python scripts/build.py --test-api`      | Yes                       | **Never** — gitignored, blocked by build gate |
+| `dist/loupe-mcp.js`          | `python scripts/build.py --node`          | No                        | Not yet (CI artefact) |
 
 `scripts/build.py --test-api` does three things:
 
@@ -110,6 +111,16 @@ If a new test needs a public symbol not in `DEFAULT_EXPOSE` (in
 `tests/helpers/load-bundle.js`), append it to that array — it's a
 no-op for any names not actually declared by the loaded files, so
 keep the list permissive.
+
+### The Node build — `tests/unit/node-*.test.js`
+
+These run the built `dist/loupe-mcp.js` (`scripts/run_tests_unit.py`
+rebuilds it first when it is older than its sources), `require()`d:
+
+| File | Checks |
+|---|---|
+| `node-parity.test.js` | every fixture: Timeline or not, the tier in `expected.jsonl`, and the report equal to the page's (`tests/fixtures/node-parity.jsonl`, recorded by `tests/e2e-fixtures/node-parity.spec.ts`); the two lists of declared differences (`NODE_GAPS`, `VIEW`) may only shrink. ~15 s. |
+| `node-png.test.js` | the PNG decoder that lets the QR decoder read PNG images without a browser |
 
 ## End-to-end tests — `tests/e2e-fixtures/` + `tests/e2e-ui/`
 

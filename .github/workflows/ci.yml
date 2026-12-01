@@ -95,6 +95,25 @@ jobs:
           path: docs/index.html
           retention-days: 14
 
+      # The Node build (MCP server + command line) comes out of the same
+      # `python make.py` run (steps node-build, node-contract).
+      - name: Record SHA-256 of dist/loupe-mcp.js
+        run: |
+          test -s dist/loupe-mcp.js || { echo "::error::dist/loupe-mcp.js was not produced"; exit 1; }
+          HASH=$(sha256sum dist/loupe-mcp.js | awk '{print $1}')
+          SIZE=$(stat -c '%s' dist/loupe-mcp.js)
+          {
+            echo "| \`dist/loupe-mcp.js\` size | ${SIZE} bytes ($((SIZE / 1024)) KB) |"
+            echo "| \`dist/loupe-mcp.js\` SHA-256 | \`${HASH}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the Node build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: loupe-mcp
+          path: dist/loupe-mcp.js
+          retention-days: 14
+
   # ──────────────────────────────────────────────────────────────────
   # Vendored-library hash verification. The source of truth is the
   # SHA-256 table in VENDORED.md — any drift means either a vendor
@@ -293,7 +312,9 @@ jobs:
 
       # Unit tests do not depend on the test bundle — the harness in
       # tests/helpers/load-bundle.js evaluates pure src/ modules in a
-      # vm sandbox. Faster than waiting for test-build.
+      # vm sandbox. Faster than waiting for test-build. The Node build's
+      # tests run dist/loupe-mcp.js, which scripts/run_tests_unit.py
+      # builds first.
       - name: Run unit tests
         run: python make.py test-unit
 
@@ -302,6 +323,29 @@ jobs:
       # stays manual (tests/fuzz/README.md).
       - name: Replay fuzz seeds
         run: python make.py fuzz-replay
+
+  # dist/loupe-mcp.js (the MCP server and command line) also supports
+  # Node 22: its own tests, on that version.
+  node22:
+    name: Node build on Node 22
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.x'
+
+      - name: Build dist/loupe-mcp.js and run its tests
+        run: |
+          python make.py node-build node-contract
+          node --test --test-reporter=spec tests/unit/node-*.test.js
 
   e2e:
     name: e2e tests (Playwright)

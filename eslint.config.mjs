@@ -53,12 +53,16 @@ function declaredIn(names, file) {
   for (const m of src.matchAll(/^\s*(?:window|self|globalThis|global)\.([A-Za-z_$][\w$]*)\s*=/gm)) names[m[1]] = 'readonly';
 }
 
-function sourceGlobals() {
+// src/node/ is the Node build's own code (dist/loupe-mcp.js); the page
+// never sees its names, so they are only known to src/node/ itself.
+const NODE_DIR = path.join(SRC, 'node');
+
+function sourceGlobals(withNode) {
   const names = {};
   const walk = (dir) => {
     for (const e of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       const p = path.join(dir, e.name);
-      if (e.isDirectory()) walk(p);
+      if (e.isDirectory()) { if (withNode || p !== NODE_DIR) walk(p); }
       else if (e.name.endsWith('.js')) declaredIn(names, p);
     }
   };
@@ -121,62 +125,87 @@ const WORKER_SPEC = process.env.LOUPE_LINT_WORKER_BUNDLE
   ? JSON.parse(process.env.LOUPE_LINT_WORKER_BUNDLE) : null;
 const GLOBALS = WORKER_SPEC
   ? workerGlobals(WORKER_SPEC)
-  : { ...PLATFORM, ...VENDORED, ...BUILD_STAMPED, ...NODE_GUARDED, ...sourceGlobals() };
+  : { ...PLATFORM, ...VENDORED, ...BUILD_STAMPED, ...NODE_GUARDED, ...sourceGlobals(false) };
+
+// ── The Node build (src/node/, scripts/build/node_bundle.py) ───────────────
+// The files that run with the page's code (the DOM, the realm and
+// analyse.js in the analysis thread; views.js with the report readers) see
+// `require`, `process` and `Buffer` hidden: they get the page's names plus
+// the two Node globals they use. The server side (the rest of src/node/) is
+// ordinary Node code.
+const NODE_REALM_FILES = ['src/node/html-entities.js', 'src/node/dom.js', 'src/node/png.js', 'src/node/realm.js', 'src/node/analyse.js', 'src/node/views.js'];
+const NODE_BUILD = readonly(['structuredClone', 'setImmediate', '__LOUPE_NODE_WORKERS', '__loupeAnalysisRealm', '__loupeReportRealm']);
+const NODE_HOST = readonly(['require', 'process', 'module', '__filename', 'Buffer']);
+const NODE_REALM_GLOBALS = { ...PLATFORM, ...VENDORED, ...BUILD_STAMPED, ...NODE_GUARDED, ...sourceGlobals(true), ...NODE_BUILD };
+const NODE_HOST_GLOBALS = { ...NODE_REALM_GLOBALS, ...NODE_HOST };
+
+const RULES = {
+  // ── Security invariants (hard errors) ────────────────────────
+  'no-eval': 'error',
+  'no-implied-eval': 'error',
+  'no-new-func': 'error',
+  'no-script-url': 'error',
+
+  // ── Classic bug shapes (hard errors) ─────────────────────────
+  'no-const-assign': 'error',
+  'no-dupe-args': 'error',
+  'no-dupe-class-members': 'error',
+  'no-dupe-keys': 'error',
+  'no-duplicate-case': 'error',
+  'no-func-assign': 'error',
+  'no-import-assign': 'error',
+  'no-obj-calls': 'error',
+  'no-unreachable': 'error',
+  'no-unsafe-finally': 'error',
+  'no-unsafe-negation': 'error',
+  'use-isnan': 'error',
+  'valid-typeof': 'error',
+  'getter-return': 'error',
+  'no-self-assign': 'error',
+  'no-compare-neg-zero': 'error',
+
+  // ── Suspicious patterns (warn — don't fail CI) ───────────────
+  'no-cond-assign': ['warn', 'except-parens'],
+  'no-sparse-arrays': 'warn',
+  'no-unused-vars': ['warn', {
+    vars: 'local',         // a top-level name is another file's import
+    args: 'none',          // unused fn args are common in renderer sigs
+    varsIgnorePattern: '^_',
+    caughtErrors: 'none',  // `catch (e)` with unused e is idiomatic here
+  }],
+  'no-empty': ['warn', { allowEmptyCatch: true }],
+  'no-constant-condition': ['warn', { checkLoops: false }],
+  'no-ex-assign': 'warn',
+
+  // ── Undefined names (see the globals above) ──────────────────
+  'no-undef': 'error',
+
+  // ── Explicitly OFF (architectural, see file header) ──────────
+  'no-redeclare': 'off',
+};
+
+const LANG = (globals) => ({ ecmaVersion: 2022, sourceType: 'script', globals });
+const LINTER = { reportUnusedDisableDirectives: 'warn' };
 
 export default [
   {
     files: ['src/**/*.js'],
-    languageOptions: {
-      ecmaVersion: 2022,
-      sourceType: 'script',
-      globals: GLOBALS,
-    },
-    linterOptions: {
-      reportUnusedDisableDirectives: 'warn',
-    },
-    rules: {
-      // ── Security invariants (hard errors) ────────────────────────
-      'no-eval': 'error',
-      'no-implied-eval': 'error',
-      'no-new-func': 'error',
-      'no-script-url': 'error',
-
-      // ── Classic bug shapes (hard errors) ─────────────────────────
-      'no-const-assign': 'error',
-      'no-dupe-args': 'error',
-      'no-dupe-class-members': 'error',
-      'no-dupe-keys': 'error',
-      'no-duplicate-case': 'error',
-      'no-func-assign': 'error',
-      'no-import-assign': 'error',
-      'no-obj-calls': 'error',
-      'no-unreachable': 'error',
-      'no-unsafe-finally': 'error',
-      'no-unsafe-negation': 'error',
-      'use-isnan': 'error',
-      'valid-typeof': 'error',
-      'getter-return': 'error',
-      'no-self-assign': 'error',
-      'no-compare-neg-zero': 'error',
-
-      // ── Suspicious patterns (warn — don't fail CI) ───────────────
-      'no-cond-assign': ['warn', 'except-parens'],
-      'no-sparse-arrays': 'warn',
-      'no-unused-vars': ['warn', {
-        vars: 'local',         // a top-level name is another file's import
-        args: 'none',          // unused fn args are common in renderer sigs
-        varsIgnorePattern: '^_',
-        caughtErrors: 'none',  // `catch (e)` with unused e is idiomatic here
-      }],
-      'no-empty': ['warn', { allowEmptyCatch: true }],
-      'no-constant-condition': ['warn', { checkLoops: false }],
-      'no-ex-assign': 'warn',
-
-      // ── Undefined names (see the globals above) ──────────────────
-      'no-undef': 'error',
-
-      // ── Explicitly OFF (architectural, see file header) ──────────
-      'no-redeclare': 'off',
-    },
+    ignores: ['src/node/**'],
+    languageOptions: LANG(GLOBALS),
+    linterOptions: LINTER,
+    rules: RULES,
+  },
+  {
+    files: NODE_REALM_FILES,
+    languageOptions: LANG(NODE_REALM_GLOBALS),
+    linterOptions: LINTER,
+    rules: RULES,
+  },
+  {
+    files: ['src/node/**/*.js'],
+    ignores: NODE_REALM_FILES,
+    languageOptions: LANG(NODE_HOST_GLOBALS),
+    linterOptions: LINTER,
+    rules: RULES,
   },
 ];

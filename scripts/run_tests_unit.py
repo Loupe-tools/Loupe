@@ -7,8 +7,9 @@ stance also covers the CI test path. The harness in
 `tests/helpers/load-bundle.js` reads source files from `src/` directly into
 a `vm.Context` (with the same shimming the worker bundles use) and exposes
 the populated globals to the tests — so unit tests don't depend on a
-prior `python scripts/build.py --test-api` invocation. They DO depend on
-a Node installation; CI's `lint` job already provisions Node 24, so the
+prior `python scripts/build.py --test-api` invocation. The Node build's
+tests (node-*.test.js) run dist/loupe-mcp.js, rebuilt here when stale. They
+DO depend on a Node installation; CI's `lint` job already provisions Node 24, so the
 test-unit job inherits the same setup.
 
 Returns whatever exit code `node --test` returns, so a single failing test
@@ -46,6 +47,29 @@ test_files = sorted(glob.glob(os.path.join(TESTS_DIR, '**', '*.test.js'),
 if not test_files:
     print(f'ERROR  no *.test.js files found under {TESTS_DIR}', file=sys.stderr)
     sys.exit(2)
+
+# The Node build's tests (tests/unit/node-*.test.js) run dist/loupe-mcp.js.
+# Rebuild it when it is missing or older than anything it is built from.
+NODE_BUNDLE = os.path.join(BASE, 'dist', 'loupe-mcp.js')
+
+
+def _newest(*dirs: str) -> float:
+    newest = 0.0
+    for d in dirs:
+        for root, _dirs, files in os.walk(os.path.join(BASE, d)):
+            for f in files:
+                newest = max(newest, os.path.getmtime(os.path.join(root, f)))
+    return newest
+
+
+if (not os.path.isfile(NODE_BUNDLE)
+        or os.path.getmtime(NODE_BUNDLE) < _newest('src', 'vendor', os.path.join('scripts', 'build'))
+        or os.path.getmtime(NODE_BUNDLE) < os.path.getmtime(os.path.join(BASE, 'scripts', 'build.py'))):
+    print('$ python scripts/build.py --node  (dist/loupe-mcp.js missing or stale)', flush=True)
+    env = dict(os.environ, LOUPE_SKIP_GATES='1')
+    rc = subprocess.call([sys.executable, os.path.join(BASE, 'scripts', 'build.py'), '--node'], cwd=BASE, env=env)
+    if rc != 0:
+        sys.exit(rc)
 
 cmd = [node, '--test', '--test-reporter=spec'] + test_files
 # Print a compact form of the command (the absolute file list can be

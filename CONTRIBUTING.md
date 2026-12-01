@@ -58,7 +58,8 @@ order): `verify`, `regex`, `shim-codegen`, `parity`, `yara-lint`,
 `chokepoint-apis`, `risk-pre-stamp`, `bare-ioc-types`, `pushioc-only`,
 `raw-text-lf`, `worker-spawn`, `silent-catch`, `storage-access`,
 `extend-app`, `backtick-comment`, `gate-tests`, `pipeline-sync`, `build`,
-`release-test-api`, `fuzz-path-leak`, `contract`. JS concat order lives in
+`release-test-api`, `fuzz-path-leak`, `contract`, `node-build`,
+`node-contract` (the last two: [The Node build](#the-node-build)). JS concat order lives in
 `scripts/build/js_sources.py` (`EARLY_JS_FILES`, `APP_JS_FILES`,
 `_DETECTOR_FILES`). Direct `python scripts/build.py` runs pre-build gates via
 `scripts/build/pipeline.py` derived from `make.py` (skip with
@@ -110,12 +111,13 @@ tab to run it by hand.
 
 | Job | Guarantees |
 |---|---|
-| `build` | `scripts/build.py` succeeds; SHA-256 + size in summary; bundle uploaded as artefact. |
+| `build` | `python make.py` succeeds (the page and `dist/loupe-mcp.js`); SHA-256 + size of both in summary; both uploaded as artefacts. |
 | `verify-vendored` | Every `vendor/*.js` matches its `VENDORED.md` SHA-256 pin (no missing, no unpinned). |
 | `yara-lint` | Comments, meta-key whitelist, canonical key order, severity values. |
 | `static-checks` | On the built `docs/index.html`: CSP meta present, `default-src 'none'` intact, no inline handlers, no `unsafe-eval`, no remote CSP hosts. |
 | `lint` | `python make.py lint`: ESLint 9, real foot-guns only (`no-eval`, `no-new-func`, `no-const-assign`, undefined names, unused locals), not style. One pass over `src/` against every top-level name in the tree, then one pass per worker bundle against only the names that bundle's files declare, so a helper missing from a worker fails here instead of throwing inside it. Warnings fail too. |
-| `unit` | Node `node:test` over `tests/unit/` in a `vm.Context`. |
+| `unit` | Node `node:test` over `tests/unit/` in a `vm.Context`, and the Node build's tests against `dist/loupe-mcp.js` (Node 24). |
+| `node22` | The Node build's tests (`tests/unit/node-*.test.js`) on Node 22. |
 | `e2e` | Playwright over fixtures + UI; builds `docs/index.test.html` inline. |
 
 `codeql.yml` (push-to-main + weekly) runs the `security-extended`
@@ -442,7 +444,9 @@ reads. Nested containers are followed `INNER_MAX_DEPTH` levels.
   shown file gets them). A handler must
   therefore do all its analysis before its `if (this._headless) return`,
   and `analyzeForSecurity` must not write to the live App (use the
-  `findings` it returns).
+  `findings` it returns). `_analyseFile` wraps the same path into the
+  report of one file with no view at all; it is how the Node build
+  analyses everything ([The Node build](#the-node-build)).
 - **What it keeps.** The row (`{ path, status, tier, reason, drivers,
   … }`) and the file's report node (`item.report`, see [The
   report](#the-report)). The member's `findings` (buffers, parsed
@@ -469,8 +473,8 @@ no DOM, no `App`, runnable under `tests/helpers/load-bundle.js`. So are
 the two that feed and read it: `src/report-facts.js` (`ReportFacts`, a
 format's facts) and `src/report-markdown.js` (`LoupeReportMarkdown`, the
 Summary). The consumers are **Summarize** (`App._buildAnalysisText`),
-**Copy report as JSON** (`src/app/app-report.js`) and
-`__loupeTest.dumpReport()`.
+**Copy report as JSON** (`src/app/app-report.js`),
+`__loupeTest.dumpReport()` and the Node build (`dist/loupe-mcp.js`).
 
 - **One tree, one node shape.** The file is the root. Below it, each in
   the order shown: the files it holds (the contents scan's rows), embedded
@@ -598,6 +602,81 @@ opened file's does.
   corpus through every slot.
 - **Deterministic.** No dates, no random ids, numbers formatted without
   the locale.
+
+### The Node build
+
+`dist/loupe-mcp.js` is Loupe as a Node program, a command line
+(`node loupe-mcp.js analyse FILE`) for now. One CommonJS file,
+no npm dependencies, built from the same `src/` by `python3 scripts/build.py
+--node` (`python3 make.py node-build`), reproducibly, into `dist/`.
+
+**One analysis.** A file is analysed by `App._analyseFile`
+(`src/app/app-inner-scan.js`): the page's headless path, the one its
+contents scan runs for every file inside a container (Timeline check,
+registry detection, the format's `analyzeForSecurity`, YARA, the decoder
+pass, the indicator sweep, the contents scan over what the file holds,
+`LoupeReport.build`), with the file's own text whole. The page runs the
+same method for `__loupeTest.analyseHeadless`. Never add a Node-only
+analyser or a Node branch in an analyser: make the page's code run.
+
+**How it is assembled** (`scripts/build/node_bundle.py`, lists in
+`scripts/build/js_sources.py`):
+
+- The analysis runs in a worker thread (`src/node/host-analyser.js` starts
+  the same file there). `__loupeAnalysisRealm` holds, in order: the
+  browser surface the analysers expect (`NODE_PRELUDE_FILES`:
+  `src/node/dom.js`, a small XML / HTML DOM with `DOMParser` and
+  selectors, and `src/node/realm.js`: `window`, `document`, an in-memory
+  `localStorage`, `Worker`, `Blob`, an `Image` that decodes PNG only
+  (`src/node/png.js`) and a canvas that can only draw it back), the
+  page's constants (YARA rules, GeoIP data), `APP_JS_FILES` minus
+  `NODE_EXCLUDE` (files that only draw the page) in the page's four
+  blocks, the vendored libraries (`NODE_VENDORS`), and
+  `src/node/analyse.js`.
+- Strictness follows the page: a block that starts with `'use strict'`
+  (the renderers' block) runs strict, the others sloppy.
+- Each worker bundle (`WORKER_BUNDLES`) becomes a function; the `Worker`
+  of `realm.js` runs it on the analysis thread behind the page's message
+  interface (structured clones, transfers), so `WorkerManager` and the
+  worker scripts run unchanged.
+- The page's code and the libraries see `require`, `process`, `module`,
+  `Buffer` and `global` hidden by parameters; libraries take their browser
+  paths (pdf.js, JSZip). `fetch` and the other network globals are removed
+  from the analysis thread.
+- The main thread reads reports with `__loupeReportRealm`
+  (`NODE_REPORT_FILES`: the pure report modules), and runs
+  `NODE_HOST_FILES`: `host-files.js` (which files may be read, and reading
+  them), `host-analyser.js` (the thread, its time and memory bounds, the
+  cache) and `main.js`.
+
+**Gates.** `node-contract` (`scripts/build/gates/node_contract.py`) fails
+the build when the program's own code requires anything but `fs`, `path` and
+`worker_threads`, writes, fetches or loads code, or when a realm stops
+hiding the Node names. Lint: `eslint.config.mjs` gives `src/node/` its own
+globals.
+
+**The parity rule.** The Node build's report of every fixture must equal
+the page's (`tests/unit/node-parity.test.js`). The page's side is
+recorded in `tests/fixtures/node-parity.jsonl` by
+`tests/e2e-fixtures/node-parity.spec.ts`: a digest of the report of the
+file opened in its view and of the same bytes through `_analyseFile`. A
+change that changes reports changes both sides; re-record and read the
+diff:
+
+```bash
+LOUPE_UPDATE=1 python scripts/run_tests_e2e.py tests/e2e-fixtures/node-parity.spec.ts
+git diff tests/fixtures/node-parity.jsonl
+```
+
+The unit test fails on a fixture whose Node report differs from the
+page's `_analyseFile` report, unless it is in `NODE_GAPS` (what Node
+cannot do: no canvas to draw a PDF page for its QR codes), and on one that
+differs from the page's opened report, unless it is in `VIEW` (the page's
+view adds what it finds in the text it renders, which the contents scan
+does not see either). Both lists may only shrink, every entry must be
+declared by the report's `unavailable` (`CAPS` in `src/node/analyse.js`),
+and on a mismatch the reports are written to `dist/node-parity/node/`
+(`LOUPE_DUMP=1` on the spec writes the page's to `dist/node-parity/page/`).
 
 ### YARA cost model
 
