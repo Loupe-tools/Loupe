@@ -295,63 +295,86 @@ function shouldSurfaceLowSeverity(klass, category) {
   return true;
 }
 
+// Reason categories that describe how a binary was built or signed, not
+// what it does. They are shown and scored but never raise the tier: a
+// missing mitigation or signature is true of most software ever shipped.
+const _HYGIENE_CATEGORIES = new Set([
+  'mitigations', 'signing', 'dotnet', 'timestamp', 'stripped',
+  'static-link', 'library-hijack', 'entitlement',
+]);
+
+// Categories that are different views of one fact count once. A packed
+// binary has a W+X section, a packer section name, a high-entropy section
+// and an entry point inside it — one finding, not four.
+const _EVIDENCE_GROUP = Object.freeze({
+  'section':     'packing',
+  'segment':     'packing',
+  'packer':      'packing',
+  'entry-point': 'packing',
+  'anti-debug':  'evasion',
+  'timing':      'evasion',
+});
+
+// Distinct medium-severity groups needed before the tier leaves `low`.
+const _MEDIUM_GROUPS_FOR_MEDIUM = 2;
+
 /**
- * Map an additive `riskScore` to a final risk tier with a strong-signal
- * gate on the `critical` band. The PE / ELF / Mach-O renderers all build
- * `riskScore` by accumulating low/medium-severity API quorums, missing
- * security features, and capability hits. Without a gate, legitimate
- * system tools trivially clear `>= 8` and escalate to `critical` purely
- * on additive quorum noise — e.g. GNU bash imports socket+dup2+execve,
- * fork, setuid, setgid, dlopen, dlsym, plus several categorical bumps,
- * scoring ~13 with no actual evasion / injection / packing evidence.
- *
- * The fix: `critical` requires `riskScore >= 8` AND at least one
- * renderer-internal *strong* signal. YARA-driven escalation runs
- * independently afterwards in `app-yara.js`, so curated high/critical
- * rule hits still escalate even when the renderer caps at `high`.
- *
- * Strong signals (any one is sufficient):
- *   • highSevCapability        — `findings.capabilities[].severity` ∈ {high, critical}
- *   • wxSection                — section or LOAD segment is writable+executable
- *   • highEntropyOverlay       — large unrecognised high-entropy appended payload
- *   • highEntropyCodeSection   — packed/encrypted code section
- *
- * Tier boundaries:
- *   score >= 8  + strong signal  → critical
- *   score >= 8  + no strong sig. → high  (capped, audit-trail in metadata)
- *   score >= 5                   → high
- *   score >= 2                   → medium
- *   score <  2                   → low
- *
- * @param {number} score
- * @param {object} [signals]
- * @param {boolean} [signals.highSevCapability]
- * @param {boolean} [signals.wxSection]
- * @param {boolean} [signals.highEntropyOverlay]
- * @param {boolean} [signals.highEntropyCodeSection]
- * @returns {{ tier: 'critical'|'high'|'medium'|'low', capped: boolean, reason?: string }}
+ * Evidence group of a reason category, or '' for hygiene categories.
+ * `capability:<category>` rows share a group with the renderer's own
+ * import-cluster row of the same category.
  */
-function tierForScore(score, signals) {
-  const s = Number(score) || 0;
-  const sig = signals || {};
-  const strong = !!(sig.highSevCapability || sig.wxSection
-    || sig.highEntropyOverlay || sig.highEntropyCodeSection);
-  if (s >= 8) {
-    if (strong) return { tier: 'critical', capped: false };
-    return {
-      tier: 'high',
-      capped: true,
-      reason: 'no strong-signal evidence',
-    };
+function evidenceGroup(category) {
+  let cat = String(category || '');
+  if (cat.indexOf('capability:') === 0) cat = cat.slice(11);
+  if (_HYGIENE_CATEGORIES.has(cat)) return '';
+  return _EVIDENCE_GROUP[cat] || cat || 'other';
+}
+
+/**
+ * Derive the risk tier of a native binary from its reason rows
+ * (`findings.riskReasons`, one per signal, each with a severity and a
+ * category). The tier follows the evidence rule every other renderer
+ * uses, applied to distinct evidence groups rather than raw rows:
+ *
+ *   any critical row            → critical
+ *   high rows in ≥ 2 groups     → high
+ *   high rows in 1 group        → medium
+ *   medium rows in ≥ 2 groups   → medium
+ *   otherwise                   → low
+ *
+ * Hygiene rows and low / info rows never count. The additive
+ * `riskScore` is not an input: summing weak signals would put ordinary
+ * system tools at `critical`.
+ *
+ * @param {Array<{severity:string, category:string}>} reasons
+ * @returns {{ tier: 'critical'|'high'|'medium'|'low',
+ *             highGroups: string[], mediumGroups: string[] }}
+ */
+function tierFromEvidence(reasons) {
+  const high = new Set();
+  const medium = new Set();
+  let critical = false;
+  for (const r of (Array.isArray(reasons) ? reasons : [])) {
+    if (!r) continue;
+    const group = evidenceGroup(r.category);
+    if (!group) continue;
+    if (r.severity === 'critical') { critical = true; high.add(group); }
+    else if (r.severity === 'high') high.add(group);
+    else if (r.severity === 'medium') medium.add(group);
   }
-  if (s >= 5) return { tier: 'high',   capped: false };
-  if (s >= 2) return { tier: 'medium', capped: false };
-  return { tier: 'low', capped: false };
+  for (const g of high) medium.delete(g);
+  let tier = 'low';
+  if (critical) tier = 'critical';
+  else if (high.size >= 2) tier = 'high';
+  else if (high.size === 1) tier = 'medium';
+  else if (medium.size >= _MEDIUM_GROUPS_FOR_MEDIUM) tier = 'medium';
+  return { tier, highGroups: [...high].sort(), mediumGroups: [...medium].sort() };
 }
 
 const BinaryClass = Object.freeze({
   classify: classifyBinary,
   weightFor,
   shouldSurfaceLowSeverity,
-  tierForScore,
+  evidenceGroup,
+  tierFromEvidence,
 });

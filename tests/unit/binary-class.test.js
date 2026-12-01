@@ -224,3 +224,70 @@ test('classify: `large` boolean is true at the large/huge size tiers', () => {
   assert.equal(c(33 * 1024 * 1024).large, true, 'large mid');
   assert.equal(c(100 * 1024 * 1024).large, true, 'huge');
 });
+
+// ── tierFromEvidence ─────────────────────────────────────────────────────
+// The tier is a count of distinct evidence groups, not a sum of points.
+
+const row = (severity, category) => ({ label: 'x', severity, category });
+const tier = (ctx, rows) => ctx.BinaryClass.tierFromEvidence(rows).tier;
+
+test('tierFromEvidence: hygiene never raises the tier, however much of it there is', () => {
+  const ctx = fresh();
+  assert.equal(tier(ctx, [
+    row('medium', 'mitigations'), row('medium', 'mitigations'), row('high', 'mitigations'),
+    row('medium', 'signing'), row('medium', 'static-link'), row('medium', 'library-hijack'),
+    row('medium', 'entitlement'), row('high', 'timestamp'), row('medium', 'dotnet'),
+  ]), 'low');
+});
+
+test('tierFromEvidence: low rows never count', () => {
+  const ctx = fresh();
+  assert.equal(tier(ctx, [
+    row('low', 'execution'), row('low', 'networking'), row('low', 'privilege'),
+    row('low', 'anti-debug'), row('low', 'anti-forensic'), row('low', 'rwx-memory'),
+  ]), 'low');
+});
+
+test('tierFromEvidence: one packed binary is one high group, not four', () => {
+  const ctx = fresh();
+  const upx = [
+    row('high', 'section'), row('high', 'section'), row('medium', 'section'),
+    row('high', 'packer'), row('high', 'packer'), row('high', 'entry-point'),
+  ];
+  const t = ctx.BinaryClass.tierFromEvidence(upx);
+  assert.equal(t.tier, 'medium');
+  assert.equal(t.highGroups.join(), 'packing');
+  // A second, independent high finding makes it high.
+  assert.equal(tier(ctx, upx.concat([row('high', 'injection')])), 'high');
+});
+
+test('tierFromEvidence: a capability and the import cluster of the same category count once', () => {
+  const ctx = fresh();
+  assert.equal(tier(ctx, [row('high', 'injection'), row('high', 'capability:injection')]), 'medium');
+  assert.equal(tier(ctx, [row('high', 'injection'), row('high', 'capability:cred-theft')]), 'high');
+});
+
+test('tierFromEvidence: any critical row is critical', () => {
+  const ctx = fresh();
+  assert.equal(tier(ctx, [row('critical', 'overlay')]), 'critical');
+  assert.equal(tier(ctx, [row('critical', 'capability:cred-theft'), row('low', 'networking')]), 'critical');
+});
+
+test('tierFromEvidence: medium needs two distinct medium groups', () => {
+  const ctx = fresh();
+  assert.equal(tier(ctx, [row('medium', 'capability:networking')]), 'low');
+  assert.equal(tier(ctx, [row('medium', 'capability:anti-debug'), row('medium', 'capability:timing')]), 'low',
+               'anti-debug and timing are both evasion');
+  assert.equal(tier(ctx, [row('medium', 'capability:networking'), row('medium', 'capability:persistence')]), 'medium');
+  // Mediums never reach high on their own.
+  assert.equal(tier(ctx, [
+    row('medium', 'capability:networking'), row('medium', 'capability:persistence'),
+    row('medium', 'capability:surveillance'), row('medium', 'embedded-payload'),
+  ]), 'medium');
+});
+
+test('tierFromEvidence: tolerates missing input', () => {
+  const ctx = fresh();
+  assert.equal(tier(ctx, undefined), 'low');
+  assert.equal(tier(ctx, [null, {}]), 'low');
+});

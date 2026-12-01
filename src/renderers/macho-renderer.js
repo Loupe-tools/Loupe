@@ -2227,14 +2227,6 @@ class MachoRenderer {
       let riskScore = 0;
       findings.riskReasons = [];
 
-      // Strong-signal flags gate the renderer-side `critical` tier — see
-      // `BinaryClass.tierForScore` and the parallel comment in
-      // `elf-renderer.js`. Mirrored across PE / ELF / Mach-O for parity.
-      let _strongHighSevCapability   = false;
-      let _strongWxSection           = false;
-      let _strongHighEntropyOverlay  = false;
-      let _strongHighEntropyCodeSec  = false;
-
       // Helper: pair a `riskScore += delta` bump with a structured reason
       // row on `findings.riskReasons` for the sidebar / verdict-band
       // "Why this risk?" panels. Mirrors the pe/elf renderers.
@@ -2448,7 +2440,6 @@ class MachoRenderer {
       for (const sec of mo.sections) {
         if (sec.entropy > 7.0 && sec.size > 1024) {
           _bumpRisk(`Section "${sec.sectname}" (${sec.segname}) has very high entropy (${sec.entropy.toFixed(3)}) — likely packed or encrypted`, 1.5, 'medium', 'section');
-          _strongHighEntropyCodeSec = true;
         }
       }
 
@@ -2456,7 +2447,6 @@ class MachoRenderer {
       for (const seg of mo.segments) {
         if ((seg.initprot & 2) && (seg.initprot & 4)) { // W+X
           _bumpRisk(`Segment "${seg.segname}" has W+X permissions — unusual, potential code injection region`, 2, 'high', 'segment');
-          _strongWxSection = true;
         }
       }
 
@@ -2474,55 +2464,57 @@ class MachoRenderer {
       if (suspiciousImports.length > 0) {
         riskScore += Math.min(suspiciousImports.length * 0.3, 4);
 
-        const hasExec = suspiciousImports.some(x =>
-          /execution|command|launch/i.test(suspMap[x.lookup]));
-        const hasInjection = suspiciousImports.some(x =>
-          /injection|another.*process|task_for_pid|mach_vm/i.test(suspMap[x.lookup]));
-        const hasNetwork = suspiciousImports.some(x =>
-          /network|socket|C2|exfiltration|backdoor/i.test(suspMap[x.lookup]));
-        const hasPrivesc = suspiciousImports.some(x =>
-          /privilege|AuthorizationExecute/i.test(suspMap[x.lookup]));
-        const hasAntiDebug = suspiciousImports.some(x =>
-          /debug|deny_attach|prevent/i.test(suspMap[x.lookup]));
-        const hasKeychain = suspiciousImports.some(x =>
-          /keychain|credential|password/i.test(suspMap[x.lookup]));
-        const hasFileless = suspiciousImports.some(x =>
-          /fileless|NSCreateObject|memory.*load/i.test(suspMap[x.lookup]));
-        const hasSurveillance = suspiciousImports.some(x =>
-          /screen.*capture|keylog|event.*tap|window.*capture/i.test(suspMap[x.lookup]));
-        const hasPersistence = suspiciousImports.some(x =>
-          /login.*item|persistence/i.test(suspMap[x.lookup]));
+        // Clusters are explicit symbol sets. Running commands, opening
+        // sockets and reading the caller's own Keychain items are what
+        // ordinary applications do; only primitives with no ordinary use
+        // are rated `high`.
+        const impNames = new Set(suspiciousImports.map(x => x.lookup));
+        const hasAny = (names) => names.some(n => impNames.has(n));
 
-        // Cluster bumps. Critical clusters (injection / cred-theft /
-        // privesc / fileless / surveillance / persistence) are NEVER
-        // demoted — they keep full weight regardless of trust. Only the
-        // ubiquitous-API noise (anti-debug ptrace, generic networking,
-        // generic exec) is gated through `_weight`/`_surface` so that
-        // signed-trusted media-SDKs / system utilities / compiler
-        // toolchains stop being flagged for normal infrastructure usage.
+        const hasExec = hasAny(['execve', 'execvp', 'execl', 'system', 'popen']);
+        const hasNetwork = hasAny(['socket', 'connect', 'bind', 'listen', 'accept',
+                                   'send', 'recv', 'sendto', 'recvfrom']);
+
         if (hasExec && _surface('execution')) {
-          _bumpRisk('Imports command execution functions (execve/system/popen)', 1 * _weight('medium', 'execution'), 'medium', 'execution');
+          _bumpRisk('Imports command execution functions (execve/system/popen)', 0.5 * _weight('low', 'execution'), 'low', 'execution');
         }
-        if (hasInjection) _bumpRisk('Imports process memory manipulation APIs (task_for_pid/mach_vm_write)', 2, 'high', 'injection');
+        // Injection = another process's task port + a write into it.
+        if (hasAny(['task_for_pid']) && hasAny(['mach_vm_write'])) {
+          _bumpRisk('Imports process memory manipulation APIs (task_for_pid + mach_vm_write)', 2, 'high', 'injection');
+        }
         if (hasNetwork && _surface('networking')) {
-          _bumpRisk('Imports network socket APIs — potential C2/backdoor capability', 1 * _weight('low', 'networking'), 'medium', 'networking');
+          _bumpRisk('Imports network socket APIs', 0.5 * _weight('low', 'networking'), 'low', 'networking');
         }
-        if (hasPrivesc) _bumpRisk('Imports privilege escalation functions (AuthorizationExecuteWithPrivileges)', 2, 'high', 'persistence');
-        if (hasAntiDebug && _surface('anti-debug')) {
-          _bumpRisk('Imports anti-debugging function (ptrace/PT_DENY_ATTACH)', 1 * _weight('low', 'anti-debug'), 'low', 'anti-debug');
+        if (hasAny(['AuthorizationExecuteWithPrivileges'])) {
+          _bumpRisk('Imports AuthorizationExecuteWithPrivileges — runs a tool as root after a password prompt (deprecated API)', 1, 'medium', 'privilege');
         }
-        if (hasKeychain) _bumpRisk('Imports Keychain access APIs — potential credential theft (Atomic Stealer pattern)', 2.5, 'high', 'cred-theft');
-        if (hasFileless) _bumpRisk('Imports fileless execution functions (NSCreateObjectFileImageFromMemory)', 2, 'high', 'execution');
-        if (hasSurveillance) _bumpRisk('Imports screen capture/keylogging APIs — surveillance capability', 2, 'high', 'surveillance');
-        if (hasPersistence) _bumpRisk('Imports login item/persistence APIs', 1.5, 'medium', 'persistence');
+        if (hasAny(['ptrace']) && _surface('anti-debug')) {
+          _bumpRisk('Imports ptrace', 0.5 * _weight('low', 'anti-debug'), 'low', 'anti-debug');
+        }
+        if (hasAny(['SecKeychainFindGenericPassword', 'SecKeychainFindInternetPassword',
+                    'SecItemCopyMatching', 'SecKeychainItemCopyContent'])) {
+          _bumpRisk('Imports Keychain access APIs', 1, 'medium', 'cred-theft');
+        }
+        if (hasAny(['_NSCreateObjectFileImageFromMemory'])) {
+          _bumpRisk('Imports fileless execution functions (NSCreateObjectFileImageFromMemory)', 2, 'high', 'execution');
+        }
+        if (hasAny(['CGDisplayCreateImage', 'CGEventTapCreate', 'CGWindowListCreateImage'])) {
+          _bumpRisk('Imports screen capture / event tap APIs', 1, 'medium', 'surveillance');
+        }
+        if (hasAny(['SMLoginItemSetEnabled', 'LSSharedFileListInsertItemURL'])) {
+          _bumpRisk('Imports login item APIs', 1, 'medium', 'persistence');
+        }
 
-        // Check for reverse shell pattern: socket + dup2 + exec
-        const hasSocket = suspiciousImports.some(x => x.lookup === 'socket');
-        const hasDup2 = suspiciousImports.some(x => x.lookup === 'dup2');
-        const hasExecve = suspiciousImports.some(x =>
-          x.lookup === 'execve' || x.lookup === 'execvp' || x.lookup === 'execl');
-        if (hasSocket && hasDup2 && hasExecve) {
-          _bumpRisk('Reverse shell pattern detected: socket + dup2 + exec combination', 3, 'high', 'reverse-shell');
+        // Remote shell: a socket wired to stdio and then exec. In a small
+        // purpose-built binary those three calls are the program; in a
+        // shell, daemon or interpreter with hundreds of imports they are
+        // unrelated features.
+        if (hasAny(['socket']) && hasAny(['dup2']) && hasAny(['execve', 'execvp', 'execl'])) {
+          if (binaryClass && binaryClass.flags.hasManyImports) {
+            _bumpRisk('socket + dup2 + exec are all imported (remote-shell primitives; usual in shells and daemons)', 0.5, 'low', 'reverse-shell');
+          } else {
+            _bumpRisk('Reverse shell pattern detected: socket + dup2 + exec combination', 3, 'high', 'reverse-shell');
+          }
         }
       }
 
@@ -2644,8 +2636,14 @@ class MachoRenderer {
             forwardedExports: reexports,
             ordinalOnlyCount: 0,
           });
-          if (expCounts.sideLoadHit)    { findings.metadata['DLL Side-Load Host'] = 'Yes'; riskScore += 2; }
-          if (expCounts.forwarderCount) { findings.metadata['Re-exported Dylibs'] = String(expCounts.forwarderCount); riskScore += Math.min(expCounts.forwarderCount * 0.5, 2); }
+          if (expCounts.sideLoadHit) {
+            findings.metadata['DLL Side-Load Host'] = 'Yes';
+            _bumpRisk('Library name is a known side-loading target (T1574.002)', 2, 'high', 'side-load');
+          }
+          if (expCounts.forwarderCount) {
+            findings.metadata['Re-exported Dylibs'] = String(expCounts.forwarderCount);
+            _bumpRisk(`${expCounts.forwarderCount} re-exported dylib${expCounts.forwarderCount === 1 ? '' : 's'} outside the system paths — proxy-dylib shape (T1574.002)`, Math.min(expCounts.forwarderCount * 0.5, 2), 'medium', 'exports');
+          }
         }
       } catch (_) { /* export-anomaly analysis is best-effort */ }
 
@@ -2761,7 +2759,6 @@ class MachoRenderer {
             const unrecognised = !overlayMagic;
             if (large && highEntropy && unrecognised) {
               _bumpRisk(`Large high-entropy overlay (${overlaySize.toLocaleString()} B, ${overlayPct.toFixed(1)}% ${overlayContext}, entropy ${overlayEntropy.toFixed(2)}) with no recognised container magic — likely packed / encrypted payload`, 2, 'high', 'overlay');
-              _strongHighEntropyOverlay = true;
               pushIOC(findings, {
                 type: IOC.PATTERN,
                 value: `High-entropy overlay [T1027.002]`,
@@ -2822,6 +2819,7 @@ class MachoRenderer {
             typeof d === 'string' ? d : (d && d.name) || ''
           ).filter(Boolean);
           const caps = Capabilities.detect({
+            format:  'macho',
             imports: importTokens,
             dylibs:  dylibTokens,
             strings: mo.strings || [],
@@ -2829,40 +2827,6 @@ class MachoRenderer {
           if (caps.length) {
             findings.capabilities = caps;
             const sevWeight = { critical: 3, high: 2, medium: 1, low: 0.5, info: 0 };
-            // Mirror of the capCategory map in pe-renderer.js / elf-renderer.js.
-            // Suppresses ubiquitous-API rows (anti-debug ptrace, generic
-            // networking, dynamic loading) on signed-trusted system-class
-            // Mach-O binaries while NEVER demoting injection / cred-theft
-            // / ransomware-class / persistence findings.
-            const capCategory = {
-              'anti-debug-winapi':        'anti-debug',
-              'anti-debug-ptrace':        'anti-debug',
-              'anti-debug-macos':         'anti-debug',
-              'sandbox-sleep-skip':       'timing',
-              'network-winhttp':          'networking',
-              'network-sockets':          'networking',
-              'proc-injection-classic':   'injection',
-              'proc-hollowing':           'injection',
-              'proc-injection-apc':       'injection',
-              'proc-injection-reflective':'injection',
-              'proc-inject-ptrace':       'injection',
-              'proc-inject-mach':         'injection',
-              'creds-lsa':                'cred-theft',
-              'creds-sam':                'cred-theft',
-              'creds-dpapi':              'cred-theft',
-              'creds-keychain':           'cred-theft',
-              'creds-shadow':             'cred-theft',
-              'ransomware-crypto':        'ransomware',
-              'shadow-copy-delete':       'ransomware',
-              'persist-run-key':          'persistence',
-              'persist-schtasks':         'persistence',
-              'persist-service':          'persistence',
-              'persist-launchd':          'persistence',
-              'persist-cron':             'persistence',
-              'persist-systemd':          'persistence',
-              'persist-ld-preload':       'persistence',
-              'fileless-memfd':           'execution',
-            };
             // Helper: append a suppressed-capability row with a
             // human-readable reason (mirrors PE/ELF renderers).
             const _classTag = () => {
@@ -2879,7 +2843,7 @@ class MachoRenderer {
               findings.metadata['Suppressed Capability'] = cur ? cur + '\n' + line : line;
             };
             for (const cap of caps) {
-              const cat = capCategory[cap.id] || 'other';
+              const cat = cap.category || 'other';
               if ((cap.severity === 'medium' || cap.severity === 'low' || cap.severity === 'info')
                   && !_surface(cat)) {
                 _addSuppressed(cap, `${cap.severity}-severity ${cat} not surfaced at this trust tier`);
@@ -2897,37 +2861,20 @@ class MachoRenderer {
                 note: cap.description || '',
                 _noDomainSibling: true,
               });
-              _bumpRisk(`Capability — ${cap.name}` + (cap.mitre ? ` [${cap.mitre}]` : ''), (sevWeight[cap.severity] || 0) * w, cap.severity || 'medium', 'capability');
-              if (cap.severity === 'critical' || cap.severity === 'high') {
-                _strongHighSevCapability = true;
-              }
+              _bumpRisk(`Capability — ${cap.name}` + (cap.mitre ? ` [${cap.mitre}]` : ''), (sevWeight[cap.severity] || 0) * w, cap.severity || 'medium', 'capability:' + cat);
             }
           }
         }
       } catch (_) { /* capability detection is best-effort */ }
 
       // ── Risk assessment ────────────────────────────────────────────
-      // The renderer-side `critical` tier is gated on at least one strong
-      // signal (high-sev capability / W+X / packed overlay / packed code
-      // section). See `BinaryClass.tierForScore` and the parallel comment
-      // in `elf-renderer.js`. YARA-driven escalation in `app-yara.js`
-      // runs afterwards and is independent.
+      // The tier comes from the evidence rows, not from the additive
+      // score — see `BinaryClass.tierFromEvidence`. `riskScore` still
+      // feeds the verdict-band gauge in `binary-verdict.js`. YARA-driven
+      // escalation in `app-yara.js` runs afterwards and is independent.
       findings.autoExec = issues;
-      // Plumb local `riskScore` to verdict-band gauge (`binary-verdict.js`).
       findings.riskScore = riskScore;
-      const _tier = (typeof BinaryClass !== 'undefined' && BinaryClass.tierForScore)
-        ? BinaryClass.tierForScore(riskScore, {
-            highSevCapability:      _strongHighSevCapability,
-            wxSection:              _strongWxSection,
-            highEntropyOverlay:     _strongHighEntropyOverlay,
-            highEntropyCodeSection: _strongHighEntropyCodeSec,
-          })
-        : { tier: riskScore >= 8 ? 'critical' : riskScore >= 5 ? 'high' : riskScore >= 2 ? 'medium' : 'low', capped: false };
-      escalateRisk(findings, _tier.tier);
-      if (_tier.capped) {
-        findings.metadata['Risk Tier Note'] =
-          `High (capped from critical: ${_tier.reason} — score=${riskScore.toFixed(1)})`;
-      }
+      escalateRisk(findings, BinaryClass.tierFromEvidence(findings.riskReasons).tier);
 
 
     } catch (e) {

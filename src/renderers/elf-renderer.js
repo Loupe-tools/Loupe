@@ -1944,18 +1944,6 @@ class ElfRenderer {
       let riskScore = 0;
       findings.riskReasons = [];
 
-      // Strong-signal flags gate the renderer-side `critical` tier.
-      // Additive low/medium API quorums (suspicious-symbol bumps, missing
-      // security features, reverse-shell trio) trivially clear riskScore
-      // 8 on legitimate system tools (GNU bash scores ~13). The
-      // `BinaryClass.tierForScore` cap at the bottom of this method
-      // requires at least one of these signals before allowing critical.
-      // YARA-driven escalation (app-yara.js) is independent and unaffected.
-      let _strongHighSevCapability   = false;
-      let _strongWxSection           = false;
-      let _strongHighEntropyOverlay  = false;
-      let _strongHighEntropyCodeSec  = false;
-
       // Helper: pair a `riskScore += delta` bump with a structured reason
       // row on `findings.riskReasons` for the sidebar / verdict-band
       // "Why this risk?" panels. Mirrors the pe/macho renderers.
@@ -2079,11 +2067,17 @@ class ElfRenderer {
       for (const sec of elf.sections) {
         if (sec.isWritable && sec.isExec) {
           _bumpRisk(`Section "${sec.name}" is W+X (writable and executable) — code injection risk`, 2, 'high', 'section');
-          _strongWxSection = true;
         }
-        if (sec.entropy > 7.0 && sec.size > 1024) {
-          _bumpRisk(`Section "${sec.name}" has very high entropy (${sec.entropy.toFixed(3)}) — likely packed or encrypted`, 1.5, 'medium', 'section');
-          _strongHighEntropyCodeSec = true;
+        // High entropy means "packed" only for code. Loaded data sections
+        // (`.rodata` with compression tables or embedded assets) are noted
+        // at `low`; sections that are never loaded (`.gnu_debugdata`,
+        // compressed debug info) are high-entropy by design and skipped.
+        if (sec.isAlloc && sec.entropy > 7.0 && sec.size > 1024) {
+          if (sec.isExec) {
+            _bumpRisk(`Section "${sec.name}" has very high entropy (${sec.entropy.toFixed(3)}) — likely packed or encrypted`, 1.5, 'medium', 'section');
+          } else {
+            _bumpRisk(`Section "${sec.name}" has very high entropy (${sec.entropy.toFixed(3)}) — compressed or encrypted data`, 0.5, 'low', 'section');
+          }
         }
       }
 
@@ -2091,7 +2085,6 @@ class ElfRenderer {
       for (const seg of elf.segments) {
         if (seg.type === 1 && seg.permW && seg.permX) { // LOAD segment W+X
           _bumpRisk(`LOAD segment at ${this._hex(seg.vaddr, 8)} is W+X — unusual, potential shellcode region`, 2, 'high', 'segment');
-          _strongWxSection = true;
         }
       }
 
@@ -2107,50 +2100,46 @@ class ElfRenderer {
         // legitimately.
         riskScore += Math.min(suspiciousImports.length * 0.3, 4) * _weight('low', 'dynamic-loading');
 
-        // Categorize suspicious patterns
-        const hasExec = suspiciousImports.some(s =>
-          /execution|command|launch/i.test(suspMap[s.name]));
-        const hasInjection = suspiciousImports.some(s =>
-          /injection|another.*process/i.test(suspMap[s.name]));
-        const hasNetwork = suspiciousImports.some(s =>
-          /network|socket|C2|exfiltration|backdoor/i.test(suspMap[s.name]));
-        const hasPrivesc = suspiciousImports.some(s =>
-          /privilege|setuid|setgid|capability/i.test(suspMap[s.name]));
-        const hasAntiDebug = suspiciousImports.some(s =>
-          /debug|prevent/i.test(suspMap[s.name]));
-        const hasRootkit = suspiciousImports.some(s =>
-          /rootkit|kernel.*module/i.test(suspMap[s.name]));
-        const hasFileless = suspiciousImports.some(s =>
-          /fileless|memfd|memory/i.test(suspMap[s.name]));
-        const hasAntiForensic = suspiciousImports.some(s =>
-          /forensic|deletion|self.*delet/i.test(suspMap[s.name]));
+        // Clusters are explicit symbol sets. Most of them are facts about
+        // what a program can do (run commands, open sockets, drop
+        // privileges) that hold for a large share of /usr/bin, so they are
+        // `low`. Only primitives with no ordinary use are rated higher.
+        const impNames = new Set(suspiciousImports.map(s => s.name));
+        const hasAny = (names) => names.some(n => impNames.has(n));
 
-        if (hasExec) _bumpRisk('Imports command execution functions (execve/system/popen)', 1 * _weight('medium', 'execution'), 'medium', 'execution');
-        if (hasInjection) _bumpRisk('Imports process memory manipulation APIs', 2 * _weight('high', 'injection'), 'high', 'injection');
+        const hasExec = hasAny(['execve', 'execvp', 'execl', 'system', 'popen']);
+        const hasNetwork = hasAny(['socket', 'connect', 'bind', 'listen', 'accept',
+                                   'send', 'recv', 'sendto', 'recvfrom']);
+        const hasPrivilege = hasAny(['setuid', 'setgid', 'setreuid', 'setregid', 'capset']);
+
+        if (hasExec) _bumpRisk('Imports command execution functions (execve/system/popen)', 0.5 * _weight('low', 'execution'), 'low', 'execution');
+        if (hasAny(['process_vm_writev'])) _bumpRisk('Imports process_vm_writev — writes into another process', 2 * _weight('high', 'injection'), 'high', 'injection');
         if (hasNetwork && _surface('networking')) {
-          _bumpRisk('Imports network socket APIs — potential C2/backdoor capability', 1 * _weight('medium', 'networking'), 'medium', 'networking');
+          _bumpRisk('Imports network socket APIs', 0.5 * _weight('low', 'networking'), 'low', 'networking');
         }
-        if (hasPrivesc) _bumpRisk('Imports privilege escalation functions (setuid/setgid)', 1.5 * _weight('medium', 'persistence'), 'medium', 'persistence');
-        if (hasAntiDebug && _surface('anti-debug')) {
-          _bumpRisk('Imports anti-debugging function (ptrace)', 1 * _weight('low', 'anti-debug'), 'low', 'anti-debug');
+        if (hasPrivilege) _bumpRisk('Imports identity-changing functions (setuid/setgid)', 0.5, 'low', 'privilege');
+        if (hasAny(['ptrace']) && _surface('anti-debug')) {
+          _bumpRisk('Imports ptrace', 0.5 * _weight('low', 'anti-debug'), 'low', 'anti-debug');
         }
-        if (hasRootkit) _bumpRisk('Imports kernel module loading functions — potential rootkit', 3, 'high', 'rootkit');
-        if (hasFileless) _bumpRisk('Imports fileless execution functions (memfd_create/fexecve)', 2 * _weight('high', 'execution'), 'high', 'execution');
-        if (hasAntiForensic) _bumpRisk('Imports file deletion functions — potential self-deletion', 0.5, 'low', 'anti-forensic');
+        if (hasAny(['init_module', 'finit_module', 'delete_module', 'kexec_load'])) {
+          _bumpRisk('Imports kernel module loading functions — potential rootkit', 3, 'high', 'rootkit');
+        }
+        if (hasAny(['unlink', 'unlinkat'])) _bumpRisk('Imports file deletion functions', 0.5, 'low', 'anti-forensic');
 
-        // Check for reverse shell pattern: socket + dup2 + execve
-        const hasSocket = suspiciousImports.some(s => s.name === 'socket');
-        const hasDup2 = suspiciousImports.some(s => s.name === 'dup2');
-        const hasExecve = suspiciousImports.some(s => s.name === 'execve' || s.name === 'execvp' || s.name === 'execl');
-        if (hasSocket && hasDup2 && hasExecve) {
-          _bumpRisk('Reverse shell pattern detected: socket + dup2 + exec combination', 3, 'high', 'reverse-shell');
+        // Remote shell: a socket wired to stdio and then exec. In a small
+        // purpose-built binary those three calls are the program; in a
+        // shell, daemon or interpreter with hundreds of imports they are
+        // unrelated features.
+        if (hasAny(['socket']) && hasAny(['dup2']) && hasAny(['execve', 'execvp', 'execl'])) {
+          if (binaryClass && binaryClass.flags.hasManyImports) {
+            _bumpRisk('socket + dup2 + exec are all imported (remote-shell primitives; usual in shells and daemons)', 0.5, 'low', 'reverse-shell');
+          } else {
+            _bumpRisk('Reverse shell pattern detected: socket + dup2 + exec combination', 3, 'high', 'reverse-shell');
+          }
         }
 
-        // Check for RWX memory pattern: mmap + mprotect
-        const hasMmap = suspiciousImports.some(s => s.name === 'mmap');
-        const hasMprotect = suspiciousImports.some(s => s.name === 'mprotect');
-        if (hasMmap && hasMprotect) {
-          _bumpRisk('Runtime code generation pattern: mmap + mprotect — can create executable memory', 1, 'medium', 'rwx-memory');
+        if (hasAny(['mmap']) && hasAny(['mprotect'])) {
+          _bumpRisk('mmap + mprotect — can create executable memory at run time', 0.5, 'low', 'rwx-memory');
         }
       }
 
@@ -2258,7 +2247,10 @@ class ElfRenderer {
             forwardedExports: [],
             ordinalOnlyCount: 0,
           });
-          if (expCounts.sideLoadHit) { findings.metadata['DLL Side-Load Host'] = 'Yes'; riskScore += 2; }
+          if (expCounts.sideLoadHit) {
+            findings.metadata['DLL Side-Load Host'] = 'Yes';
+            _bumpRisk('Library name is a known side-loading target (T1574.002)', 2, 'high', 'side-load');
+          }
         }
       } catch (_) { /* export-anomaly analysis is best-effort */ }
 
@@ -2343,7 +2335,6 @@ class ElfRenderer {
           const unrecognised = !overlayMagic;
           if (large && highEntropy && unrecognised) {
             _bumpRisk(`Large high-entropy overlay (${overlaySize.toLocaleString()} B, ${overlayPct.toFixed(1)}% of file, entropy ${overlayEntropy.toFixed(2)}) with no recognised container magic — likely packed / encrypted payload`, 2, 'high', 'overlay');
-            _strongHighEntropyOverlay = true;
             pushIOC(findings, {
               type: IOC.PATTERN,
               value: `High-entropy overlay [T1027.002]`,
@@ -2405,42 +2396,10 @@ class ElfRenderer {
         const capDylibs = (elf.neededLibs || []).map(n => String(n || '').toLowerCase());
         const capStrings = elf.strings || [];
         const caps = (typeof Capabilities !== 'undefined' && Capabilities && Capabilities.detect)
-          ? Capabilities.detect({ imports: capImports, dylibs: capDylibs, strings: capStrings })
+          ? Capabilities.detect({ format: 'elf', imports: capImports, dylibs: capDylibs, strings: capStrings })
           : [];
         findings.capabilities = caps;
         const sevWeight = { critical: 3, high: 2, medium: 1, low: 0.5, info: 0 };
-        // Same id → category map as PE; suppresses ubiquitous-API rows on
-        // signed-trusted system-class binaries (rare for ELF — there's no
-        // Authenticode equivalent we read offline — but kept for parity).
-        const capCategory = {
-          'anti-debug-winapi':       'anti-debug',
-          'anti-debug-ptrace':       'anti-debug',
-          'anti-debug-macos':        'anti-debug',
-          'sandbox-sleep-skip':      'timing',
-          'network-winhttp':         'networking',
-          'network-sockets':         'networking',
-          'proc-injection-classic':  'injection',
-          'proc-hollowing':          'injection',
-          'proc-injection-apc':      'injection',
-          'proc-injection-reflective':'injection',
-          'proc-inject-ptrace':      'injection',
-          'proc-inject-mach':        'injection',
-          'creds-lsa':               'cred-theft',
-          'creds-sam':               'cred-theft',
-          'creds-dpapi':             'cred-theft',
-          'creds-keychain':          'cred-theft',
-          'creds-shadow':            'cred-theft',
-          'ransomware-crypto':       'ransomware',
-          'shadow-copy-delete':      'ransomware',
-          'persist-run-key':         'persistence',
-          'persist-schtasks':        'persistence',
-          'persist-service':         'persistence',
-          'persist-launchd':         'persistence',
-          'persist-cron':            'persistence',
-          'persist-systemd':         'persistence',
-          'persist-ld-preload':      'persistence',
-          'fileless-memfd':          'execution',
-        };
         // Helper: append a suppressed-capability row with a human-readable
         // reason explaining why this capability didn't fire as an IOC.
         const _classTag = () => {
@@ -2457,7 +2416,7 @@ class ElfRenderer {
           findings.metadata['Suppressed Capability'] = cur ? cur + '\n' + line : line;
         };
         for (const c of caps) {
-          const cat = capCategory[c.id] || 'other';
+          const cat = c.category || 'other';
           if ((c.severity === 'medium' || c.severity === 'low' || c.severity === 'info')
               && !_surface(cat)) {
             _addSuppressed(c, `${c.severity}-severity ${cat} not surfaced at this trust tier`);
@@ -2475,38 +2434,18 @@ class ElfRenderer {
             note: c.description + (c.evidence && c.evidence.length ? ` — evidence: ${c.evidence.slice(0, 4).join(', ')}` : ''),
             _noDomainSibling: true,
           });
-          _bumpRisk(`${c.name} (${c.mitre})`, (sevWeight[c.severity] || 0) * w, c.severity || 'medium', 'capability');
-          if (c.severity === 'critical' || c.severity === 'high') {
-            _strongHighSevCapability = true;
-          }
+          _bumpRisk(`${c.name} (${c.mitre})`, (sevWeight[c.severity] || 0) * w, c.severity || 'medium', 'capability:' + cat);
         }
       } catch (_) { /* capability detection is best-effort */ }
 
       // ── Risk assessment ────────────────────────────────────────────
-      // The renderer-side `critical` tier is gated on at least one strong
-      // signal (high-sev capability / W+X / packed overlay / packed code
-      // section). Without one, additive low/medium quorums can only escalate
-      // as far as `high`. This prevents legitimate system tools (e.g. GNU
-      // bash, which imports socket+dup2+execve plus a dozen libc routines)
-      // from tripping `critical` purely on shape. YARA-driven escalation in
-      // `app-yara.js` runs afterwards and is independent — a curated
-      // high/critical-severity rule still escalates as expected.
+      // The tier comes from the evidence rows, not from the additive
+      // score — see `BinaryClass.tierFromEvidence`. `riskScore` still
+      // feeds the verdict-band gauge in `binary-verdict.js`. YARA-driven
+      // escalation in `app-yara.js` runs afterwards and is independent.
       findings.autoExec = issues;
-      // Plumb local `riskScore` to verdict-band gauge (`binary-verdict.js`).
       findings.riskScore = riskScore;
-      const _tier = (typeof BinaryClass !== 'undefined' && BinaryClass.tierForScore)
-        ? BinaryClass.tierForScore(riskScore, {
-            highSevCapability:      _strongHighSevCapability,
-            wxSection:              _strongWxSection,
-            highEntropyOverlay:     _strongHighEntropyOverlay,
-            highEntropyCodeSection: _strongHighEntropyCodeSec,
-          })
-        : { tier: riskScore >= 8 ? 'critical' : riskScore >= 5 ? 'high' : riskScore >= 2 ? 'medium' : 'low', capped: false };
-      escalateRisk(findings, _tier.tier);
-      if (_tier.capped) {
-        findings.metadata['Risk Tier Note'] =
-          `High (capped from critical: ${_tier.reason} — score=${riskScore.toFixed(1)})`;
-      }
+      escalateRisk(findings, BinaryClass.tierFromEvidence(findings.riskReasons).tier);
 
     } catch (e) {
       escalateRisk(findings, 'medium');

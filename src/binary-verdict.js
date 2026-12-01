@@ -55,6 +55,17 @@
     return 'clean';
   }
 
+  // Gauge range of each `findings.risk` tier — the inverse of
+  // `_tierFromRisk`. The tier is decided by the renderer from evidence
+  // (and raised by YARA); the gauge only places the file inside that tier,
+  // so the band names the same tier as `findings.risk`.
+  const _GAUGE_RANGE = {
+    low:      [0, 29],
+    medium:   [30, 54],
+    high:     [55, 79],
+    critical: [80, 100],
+  };
+
   // ── Per-format signal extraction ─────────────────────────────────────────
   function _peSignals(pe, fileSize, findings) {
     const s = {
@@ -317,7 +328,8 @@
       parts.push('no capability hits');
     }
 
-    risk = Math.min(100, Math.max(0, risk));
+    const range = _GAUGE_RANGE[findings.risk] || [0, 100];
+    risk = Math.min(range[1], Math.max(range[0], risk));
     const tier = _tierFromRisk(risk);
 
     return {

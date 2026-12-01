@@ -3510,14 +3510,6 @@ class PeRenderer {
       let riskScore = 0;
       findings.riskReasons = [];
 
-      // Strong-signal flags gate the renderer-side `critical` tier — see
-      // `BinaryClass.tierForScore` and the parallel comment in
-      // `elf-renderer.js`. Mirrored across PE / ELF / Mach-O for parity.
-      let _strongHighSevCapability   = false;
-      let _strongWxSection           = false;
-      let _strongHighEntropyOverlay  = false;
-      let _strongHighEntropyCodeSec  = false;
-
       // Helper: mirror a `riskScore += delta` bump into a structured reason
       // row on `findings.riskReasons` so the sidebar + verdict-band
       // "Why this risk?" panels can show analysts how the score was reached.
@@ -3595,11 +3587,11 @@ class PeRenderer {
         pushIOC(findings, {
           type: IOC.PATTERN,
           value: '.NET Managed Assembly [T1059.005]',
-          severity: 'medium',
+          severity: 'info',
           note: `Managed .NET binary — CLR runtime ${pe.dotnet.runtimeVersionString || pe.dotnet.runtimeVersion}${flagBits.length ? ' (' + flagBits.join(', ') + ')' : ''}.`,
           _noDomainSibling: true,
         });
-        _bumpRisk(`.NET managed assembly — CLR runtime ${pe.dotnet.runtimeVersionString || pe.dotnet.runtimeVersion} (T1059.005)`, 1, 'medium', 'dotnet');
+        _bumpRisk(`.NET managed assembly — CLR runtime ${pe.dotnet.runtimeVersionString || pe.dotnet.runtimeVersion} (T1059.005)`, 0.5, 'low', 'dotnet');
         if (pe.dotnet.hasStrongName) {
           pushIOC(findings, {
             type: IOC.PATTERN,
@@ -3713,11 +3705,13 @@ class PeRenderer {
 
       // ── Timestamp anomalies ────────────────────────────────────────
       const ts = pe.coff.timestamp;
-      if (ts === 0) _bumpRisk('Compilation timestamp is epoch zero (likely zeroed)', 1, 'medium', 'timestamp');
-      else if (ts === 0xFFFFFFFF) _bumpRisk('Compilation timestamp is invalid (0xFFFFFFFF)', 1, 'medium', 'timestamp');
+      if (ts === 0) _bumpRisk('Compilation timestamp is epoch zero (likely zeroed)', 0.5, 'low', 'timestamp');
+      else if (ts === 0xFFFFFFFF) _bumpRisk('Compilation timestamp is invalid (0xFFFFFFFF)', 0.5, 'low', 'timestamp');
       else {
         const now = Date.now() / 1000;
-        if (ts > now + 86400) _bumpRisk('Compilation timestamp is in the future', 2, 'high', 'timestamp');
+        // Reproducible builds store a content hash in this field, so a
+        // "future" date is common in ordinary software.
+        if (ts > now + 86400) _bumpRisk('Compilation timestamp is in the future (not a real build date)', 0.5, 'low', 'timestamp');
         if (ts < 946684800) _bumpRisk('Compilation timestamp is before year 2000 (possibly forged)', 0.5, 'low', 'timestamp');
       }
 
@@ -3726,14 +3720,12 @@ class PeRenderer {
       for (const sec of pe.sections) {
         if (sec.isWritable && sec.isExecutable) {
           _bumpRisk(`Section "${sec.name}" is W+X (writable and executable) — code injection risk`, 2, 'high', 'section');
-          _strongWxSection = true;
         }
         if (sec.entropy > 7.0) {
           if (sec.name === '.rsrc') {
             _bumpRisk(`Section "${sec.name}" has very high entropy (${sec.entropy.toFixed(3)}) — compressed resources`, 0.5, 'low', 'section');
           } else {
             _bumpRisk(`Section "${sec.name}" has very high entropy (${sec.entropy.toFixed(3)}) — likely packed or encrypted`, 1.5, 'medium', 'section');
-            _strongHighEntropyCodeSec = true;
           }
         }
         if (sec.packerMatch) {
@@ -3770,30 +3762,37 @@ class PeRenderer {
         const perApiBase = Math.min(suspiciousImports.length * 0.5, 5);
         riskScore += perApiBase * _weight('low', 'dynamic-loading');
 
-        // Categorize suspicious API patterns
-        const hasInjection = suspiciousImports.some(s =>
-          /injection|hollowing|remote.*thread|WriteProcessMemory/i.test(s.info));
-        const hasCredTheft = suspiciousImports.some(s =>
-          /credential|LSA|SAM|DPAPI/i.test(s.info));
-        const hasAntiDebug = suspiciousImports.some(s =>
-          /debug|sandbox|evasion/i.test(s.info));
-        const hasNetworking = suspiciousImports.some(s =>
-          /C2|download|HTTP|Internet|Winsock/i.test(s.info));
-        const hasCrypto = suspiciousImports.some(s =>
-          /ransomware|encryption|crypto/i.test(s.info));
+        // Clusters are explicit API sets. Each one names the primitives
+        // the behaviour cannot do without: VirtualAlloc or CryptEncrypt on
+        // their own are memory management and ordinary cryptography.
+        const impNames = new Set(suspiciousImports.map(s => s.func));
+        const hasAny = (names) => names.some(n => impNames.has(n));
 
-        // Critical clusters (injection, cred-theft, ransomware crypto) keep
-        // full weight regardless of signer — see binary-class.js. Low /
-        // medium clusters (anti-debug, generic networking) demote.
-        if (hasInjection) _bumpRisk('Imports process injection APIs (VirtualAlloc/WriteProcessMemory/CreateRemoteThread)', 2 * _weight('high', 'injection'), 'high', 'injection');
-        if (hasCredTheft) _bumpRisk('Imports credential theft APIs', 2 * _weight('high', 'cred-theft'), 'high', 'cred-theft');
+        // Injection = write into another process + make it run there.
+        const hasInjection =
+          hasAny(['WriteProcessMemory', 'NtWriteVirtualMemory']) &&
+          hasAny(['CreateRemoteThread', 'CreateRemoteThreadEx', 'NtCreateThreadEx',
+                  'RtlCreateUserThread', 'QueueUserAPC', 'NtQueueApcThread', 'SetThreadContext']);
+        const hasCredDump = hasAny(['LsaRetrievePrivateData', 'SamConnect']);
+        const hasCredStore = hasAny(['CredEnumerateA', 'CredEnumerateW', 'CryptUnprotectData']);
+        const hasAntiDebug = hasAny(['IsDebuggerPresent', 'CheckRemoteDebuggerPresent',
+                                     'NtQueryInformationProcess', 'OutputDebugStringA']);
+        const hasNetworking = hasAny(['InternetOpenA', 'InternetOpenW', 'InternetOpenUrlA', 'InternetOpenUrlW',
+                                      'HttpSendRequestA', 'HttpSendRequestW',
+                                      'URLDownloadToFileA', 'URLDownloadToFileW', 'WSAStartup']);
+        const hasCrypto = hasAny(['CryptEncrypt', 'CryptDecrypt', 'CryptGenKey', 'CryptDeriveKey',
+                                  'CryptAcquireContextA', 'CryptAcquireContextW', 'BCryptEncrypt']);
+
+        if (hasInjection) _bumpRisk('Imports cross-process injection APIs (remote memory write + remote execution)', 2 * _weight('high', 'injection'), 'high', 'injection');
+        if (hasCredDump) _bumpRisk('Imports credential dumping APIs (LSA secrets / SAM)', 2 * _weight('high', 'cred-theft'), 'high', 'cred-theft');
+        else if (hasCredStore) _bumpRisk('Imports stored-credential APIs (Credential Manager / DPAPI)', 1 * _weight('medium', 'cred-theft'), 'medium', 'cred-theft');
         if (hasAntiDebug && _surface('anti-debug')) {
-          _bumpRisk('Imports anti-debugging / sandbox evasion APIs', 1 * _weight('low', 'anti-debug'), 'low', 'anti-debug');
+          _bumpRisk('Imports debugger-detection APIs', 0.5 * _weight('low', 'anti-debug'), 'low', 'anti-debug');
         }
         if (hasNetworking && _surface('networking')) {
-          _bumpRisk('Imports networking APIs (C2 / download capability)', 1 * _weight('medium', 'networking'), 'medium', 'networking');
+          _bumpRisk('Imports networking APIs', 0.5 * _weight('low', 'networking'), 'low', 'networking');
         }
-        if (hasCrypto) _bumpRisk('Imports cryptographic APIs (potential ransomware)', 1.5 * _weight('high', 'ransomware'), 'high', 'ransomware');
+        if (hasCrypto) _bumpRisk('Imports cryptographic APIs', 0.5 * _weight('low', 'crypto'), 'low', 'crypto');
       }
 
       // ── T3.9: Suspicious delay-loaded imports ─────────────────────
@@ -3943,10 +3942,18 @@ class PeRenderer {
             forwardedExports: pe.exports.forwarders || [],
             ordinalOnlyCount: pe.exports.ordinalOnlyCount || 0,
           });
-          if (expCounts.sideLoadHit)    { findings.metadata['DLL Side-Load Host']   = 'Yes'; riskScore += 2; }
-          if (expCounts.forwarderCount) { findings.metadata['Forwarded Exports']    = String(expCounts.forwarderCount); riskScore += Math.min(expCounts.forwarderCount * 0.5, 2); }
+          if (expCounts.sideLoadHit) {
+            findings.metadata['DLL Side-Load Host'] = 'Yes';
+            _bumpRisk('DLL name is a known side-loading target (T1574.002)', 2, 'high', 'side-load');
+          }
+          if (expCounts.forwarderCount) {
+            findings.metadata['Forwarded Exports'] = String(expCounts.forwarderCount);
+            _bumpRisk(`${expCounts.forwarderCount} export${expCounts.forwarderCount === 1 ? '' : 's'} forwarded to a non-system DLL — proxy-DLL shape (T1574.002)`, Math.min(expCounts.forwarderCount * 0.5, 2), 'medium', 'exports');
+          }
           if (expCounts.ordinalOnly)    { findings.metadata['Ordinal-Only Exports'] = String(expCounts.ordinalOnly); }
-          if (expCounts.ordinalOnlyRatio >= 0.5 && expCounts.ordinalOnly >= 4) riskScore += 1;
+          if (expCounts.ordinalOnlyRatio >= 0.5 && expCounts.ordinalOnly >= 4) {
+            _bumpRisk(`${expCounts.ordinalOnly} exports have no names (ordinal-only)`, 1, 'medium', 'exports');
+          }
         }
       } catch (_) { /* export-anomaly analysis is best-effort */ }
 
@@ -4049,7 +4056,6 @@ class PeRenderer {
             const unrecognised = !overlayMagic;
             if (large && highEntropy && unrecognised) {
               _bumpRisk(`Large high-entropy overlay (${overlaySize.toLocaleString()} B, ${overlayPct.toFixed(1)}% of file, entropy ${overlayEntropy.toFixed(2)}) with no recognised container magic — likely packed / encrypted payload`, 2, 'high', 'overlay');
-              _strongHighEntropyOverlay = true;
               pushIOC(findings, {
                 type: IOC.PATTERN,
                 value: `High-entropy overlay [T1027.002]`,
@@ -4148,7 +4154,6 @@ class PeRenderer {
             });
           } else if (epi.inWX) {
             _bumpRisk(`Entry point in W+X section "${epi.section.name}" — self-modifying unpacker pattern (T1027.002)`, 2.5, 'high', 'entry-point');
-            _strongWxSection = true;
             pushIOC(findings, {
               type: IOC.PATTERN,
               value: 'Entry point in W+X section [T1027.002]',
@@ -4179,15 +4184,13 @@ class PeRenderer {
           // Stash for renderer card (per-callback hint badges).
           pe.tlsInspection = tlsInsp;
 
-          // Score: weight the hints. tinyStub does NOT contribute.
+          // Only two hints say something about the callback itself: a PEB
+          // read (the debugger flags live there) and code in a W+X section.
+          // The other hints are shown on the card but do not rate the
+          // finding — loops, indirect calls and large functions are what
+          // compiled code looks like.
           const h = tlsInsp.hints;
-          const score =
-              h.pebAccess       * 3
-            + h.antiDebugImport * 3
-            + h.decryptStub     * 3
-            + h.dynApi          * 2
-            + h.inWX            * 2
-            + h.largeCallback   * 1;
+          const score = h.pebAccess * 3 + h.inWX * 2;
 
           // Suppression rule: large signed-trusted media-SDK / system-utility
           // binary with only tiny-stub callbacks → metadata only, no IOC,
@@ -4202,12 +4205,9 @@ class PeRenderer {
             // Render the callback list for analyst inspection but don't
             // surface it as a finding.
           } else {
-            const severity = score >= 4 ? 'high' : score >= 2 ? 'medium' : 'info';
+            const severity = h.pebAccess ? 'high' : score >= 2 ? 'medium' : 'info';
             const evidence = [];
             if (h.pebAccess)       evidence.push(`PEB walk × ${h.pebAccess}`);
-            if (h.antiDebugImport) evidence.push(`anti-debug call × ${h.antiDebugImport}`);
-            if (h.decryptStub)     evidence.push(`decrypt-stub shape × ${h.decryptStub}`);
-            if (h.dynApi)          evidence.push(`dyn-API call × ${h.dynApi}`);
             if (h.inWX)            evidence.push(`W+X callback × ${h.inWX}`);
             if (h.largeCallback)   evidence.push(`large callback × ${h.largeCallback}`);
             if (!evidence.length)  evidence.push(`${n} callback${n === 1 ? '' : 's'}, no specific shape`);
@@ -4246,42 +4246,10 @@ class PeRenderer {
         const capDylibs = (pe.imports || []).map(i => String(i.dllName || '').toLowerCase());
         const capStrings = [...pe.strings.ascii, ...pe.strings.unicode];
         const caps = (typeof Capabilities !== 'undefined' && Capabilities && Capabilities.detect)
-          ? Capabilities.detect({ imports: capImports, dylibs: capDylibs, strings: capStrings })
+          ? Capabilities.detect({ format: 'pe', imports: capImports, dylibs: capDylibs, strings: capStrings })
           : [];
         findings.capabilities = caps;
         const sevWeight = { critical: 3, high: 2, medium: 1, low: 0.5, info: 0 };
-        // Map capability id → category for `_weight` / `_surface`. Only
-        // ubiquitous-API capabilities are listed here; everything else
-        // gets full weight.
-        const capCategory = {
-          'anti-debug-winapi':       'anti-debug',
-          'anti-debug-ptrace':       'anti-debug',
-          'anti-debug-macos':        'anti-debug',
-          'sandbox-sleep-skip':      'timing',
-          'network-winhttp':         'networking',
-          'network-sockets':         'networking',
-          'proc-injection-classic':  'injection',
-          'proc-hollowing':          'injection',
-          'proc-injection-apc':      'injection',
-          'proc-injection-reflective':'injection',
-          'proc-inject-ptrace':      'injection',
-          'proc-inject-mach':        'injection',
-          'creds-lsa':               'cred-theft',
-          'creds-sam':               'cred-theft',
-          'creds-dpapi':             'cred-theft',
-          'creds-keychain':          'cred-theft',
-          'creds-shadow':            'cred-theft',
-          'ransomware-crypto':       'ransomware',
-          'shadow-copy-delete':      'ransomware',
-          'persist-run-key':         'persistence',
-          'persist-schtasks':        'persistence',
-          'persist-service':         'persistence',
-          'persist-launchd':         'persistence',
-          'persist-cron':            'persistence',
-          'persist-systemd':         'persistence',
-          'persist-ld-preload':      'persistence',
-          'fileless-memfd':          'execution',
-        };
         // Helper: append a suppressed-capability row with a human-readable
         // reason explaining why this capability didn't fire as an IOC. The
         // reason is composed from the binaryClass tier so the analyst can
@@ -4300,39 +4268,7 @@ class PeRenderer {
           findings.metadata['Suppressed Capability'] = cur ? cur + '\n' + line : line;
         };
         for (const c of caps) {
-          const cat = capCategory[c.id] || 'other';
-          // Reflective-DLL Injection special-case: this rule fires on the
-          // ubiquitous trio VirtualAlloc + VirtualProtect + CreateThread.
-          // On large signed-trusted SDKs / runtimes those three appear by
-          // sheer happenstance; the simple-string match is too weak to
-          // claim "manual map" without corroborating shellcode evidence.
-          // Suppress on signed-trusted + benign-family entirely; demote to
-          // medium / weight 0.5 on signed-trusted + large otherwise.
-          if (c.id === 'proc-injection-reflective' && binaryClass) {
-            const trustedFamily = binaryClass.trust === 'signed-trusted' && (
-              binaryClass.family === 'media-sdk' ||
-              binaryClass.family === 'compiler-toolchain' ||
-              binaryClass.family === 'system-utility');
-            if (trustedFamily) {
-              _addSuppressed(c, 'reflective-DLL quorum (VirtualAlloc+VirtualProtect+CreateThread) too coincidental on this binary class');
-              continue;
-            }
-            if (binaryClass.trust === 'signed-trusted' && binaryClass.large) {
-              // Demote: treat as medium with reduced weight; still surfaces
-              // but no longer pushes risk to high on its own.
-              pushIOC(findings, {
-                type: IOC.PATTERN,
-                value: `${c.name} [${c.mitre}]`,
-                severity: 'medium',
-                note: c.description + ' — DEMOTED: signed-trusted large binary; ubiquitous-API quorum has high false-positive rate on big SDKs. ' +
-                      (c.evidence && c.evidence.length ? `Evidence: ${c.evidence.slice(0, 4).join(', ')}` : ''),
-                _noDomainSibling: true,
-              });
-              _bumpRisk(`${c.name} (${c.mitre}) [demoted]`, (sevWeight['medium'] || 0) * 0.5, 'medium', 'capability:' + cat);
-              continue;
-            }
-            // Fall through to default handling below for unsigned / signed-untrusted.
-          }
+          const cat = c.category || 'other';
           // Suppress low-severity ubiquitous-API rows on signed-trusted
           // system-class binaries — exposes a metadata row instead so the
           // analyst can audit if needed.
@@ -4356,9 +4292,6 @@ class PeRenderer {
             _noDomainSibling: true,
           });
           _bumpRisk(`${c.name} (${c.mitre})`, (sevWeight[c.severity] || 0) * w, c.severity || 'medium', 'capability:' + cat);
-          if (c.severity === 'critical' || c.severity === 'high') {
-            _strongHighSevCapability = true;
-          }
         }
       } catch (_) { /* capability detection is best-effort */ }
 
@@ -4423,8 +4356,7 @@ class PeRenderer {
                   ? BinaryOverlay.shannonEntropy(slice) : 0;
                 if (ent > 7.2) {
                   embeddedCount++;
-                  _bumpRisk(`High-entropy blob in ${L.typeIsNamed ? `named type "${L.typeName}"` : `RT_${L.typeName}`} (${L.size.toLocaleString()} B, entropy ${ent.toFixed(2)}) — possible packed payload (T1027.002)`, 1, 'medium', 'overlay');
-                  _strongHighEntropyOverlay = true;
+                  _bumpRisk(`High-entropy blob in ${L.typeIsNamed ? `named type "${L.typeName}"` : `RT_${L.typeName}`} (${L.size.toLocaleString()} B, entropy ${ent.toFixed(2)}) — possible packed payload (T1027.002)`, 1, 'medium', 'embedded-payload');
                   pushIOC(findings, {
                     type: IOC.PATTERN,
                     value: `High-entropy resource blob [T1027.002]`,
@@ -4443,30 +4375,13 @@ class PeRenderer {
       } catch (_) { /* resource-payload analysis is best-effort */ }
 
       // ── Risk assessment ────────────────────────────────────────────
-      // The renderer-side `critical` tier is gated on at least one strong
-      // signal (high-sev capability / W+X / packed overlay / packed code
-      // section). See `BinaryClass.tierForScore` and the parallel comment
-      // in `elf-renderer.js`. YARA-driven escalation in `app-yara.js`
-      // runs afterwards and is independent.
+      // The tier comes from the evidence rows, not from the additive
+      // score — see `BinaryClass.tierFromEvidence`. `riskScore` still
+      // feeds the verdict-band gauge in `binary-verdict.js`. YARA-driven
+      // escalation in `app-yara.js` runs afterwards and is independent.
       findings.autoExec = issues;
-      // Plumb the local `riskScore` through to the verdict-band gauge in
-      // `binary-verdict.js`, which reads `findings.riskScore`. Without this
-      // the band shows 0 ("No obvious threat") even when the sidebar tier
-      // is High because the band re-derives `risk` from a missing field.
       findings.riskScore = riskScore;
-      const _tier = (typeof BinaryClass !== 'undefined' && BinaryClass.tierForScore)
-        ? BinaryClass.tierForScore(riskScore, {
-            highSevCapability:      _strongHighSevCapability,
-            wxSection:              _strongWxSection,
-            highEntropyOverlay:     _strongHighEntropyOverlay,
-            highEntropyCodeSection: _strongHighEntropyCodeSec,
-          })
-        : { tier: riskScore >= 8 ? 'critical' : riskScore >= 5 ? 'high' : riskScore >= 2 ? 'medium' : 'low', capped: false };
-      escalateRisk(findings, _tier.tier);
-      if (_tier.capped) {
-        findings.metadata['Risk Tier Note'] =
-          `High (capped from critical: ${_tier.reason} — score=${riskScore.toFixed(1)})`;
-      }
+      escalateRisk(findings, BinaryClass.tierFromEvidence(findings.riskReasons).tier);
 
     } catch (e) {
       escalateRisk(findings, 'medium');
