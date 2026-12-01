@@ -63,7 +63,6 @@ const CsvByteParser = {
     let offsets = null;
     let chunkLimit = firstChunkRows;
     let rowsInChunk = 0;
-    let firstChunk = true;
     let columns = [];
     const hdrBounds = [0];           // header cell end positions in `out`
 
@@ -92,7 +91,6 @@ const CsvByteParser = {
       const offs = offsets.length === rowsInChunk * stride ? offsets : offsets.slice(0, rowsInChunk * stride);
       opts.onChunk({ bytes, offsets: offs, rowCount: rowsInChunk, allAscii: hi < 0x80 });
       const used = pos;
-      firstChunk = false;
       chunkLimit = chunkRows;
       rowsInChunk = 0;
       pos = 0;

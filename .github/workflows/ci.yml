@@ -232,8 +232,10 @@ jobs:
   # ──────────────────────────────────────────────────────────────────
   # ESLint over src/. Deliberately minimal config (see eslint.config.mjs
   # header for rationale). This is a foot-gun catcher for real bugs
-  # and the no-eval / no-new-func guarantees — it is NOT a style
-  # enforcer. Kept as a separate job so a lint regression doesn't
+  # (undefined names included) and the no-eval / no-new-func
+  # guarantees — it is NOT a style enforcer. scripts/lint_js.py runs
+  # one pass over src/ and one per worker bundle, and fails on
+  # warnings too. Kept as a separate job so a lint regression doesn't
   # block the build artefact from being produced and inspected.
   # ──────────────────────────────────────────────────────────────────
   lint:
@@ -247,11 +249,15 @@ jobs:
         with:
           node-version: '24'
 
-      # Pinned to a concrete minor so CI output is deterministic and matches
-      # what developers get locally with the same invocation. Bump this in
-      # lockstep with local dev environments when upgrading the ruleset.
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.x'
+
+      # The ESLint version is pinned in scripts/lint_js.py so CI output is
+      # deterministic and matches what developers get locally.
       - name: Run ESLint
-        run: npx --yes eslint@9.39.4 --config eslint.config.mjs "src/**/*.js"
+        run: python scripts/lint_js.py
 
   # ──────────────────────────────────────────────────────────────────
   # Test pipeline (opt-in for contributors locally; mandatory in CI).

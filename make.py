@@ -116,6 +116,10 @@ STEPS: dict[str, tuple[str, str, list[str]]] = {
     # tests/fuzz/README.md for the runbook.
     'fuzz':       ('Run fuzz harness (Jazzer.js)', 'scripts/run_fuzz.py',          []),
     'bundle-metrics': ('Emit bundle size breakdown', 'scripts/check_bundle_metrics.py', []),
+    # `lint` is opt-in locally (it fetches ESLint through npx) and is its
+    # own CI job. One pass over src/, then one per worker bundle: see
+    # scripts/lint_js.py and eslint.config.mjs.
+    'lint':       ('Lint JavaScript (ESLint)',    'scripts/lint_js.py',            []),
 }
 
 DEFAULT_STEPS = [

@@ -123,7 +123,6 @@ function _phpB64ToBytes(s) {
       for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
       return out;
     }
-    /* eslint-disable-next-line no-undef */
     return new Uint8Array(Buffer.from(clean, 'base64'));
   } catch (_) { return null; }
 }

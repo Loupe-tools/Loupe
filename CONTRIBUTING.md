@@ -114,7 +114,7 @@ tab to run it by hand.
 | `verify-vendored` | Every `vendor/*.js` matches its `VENDORED.md` SHA-256 pin (no missing, no unpinned). |
 | `yara-lint` | Comments, meta-key whitelist, canonical key order, severity values. |
 | `static-checks` | On the built `docs/index.html`: CSP meta present, `default-src 'none'` intact, no inline handlers, no `unsafe-eval`, no remote CSP hosts. |
-| `lint` | ESLint 9 over `src/**/*.js` (real foot-guns — `no-eval`, `no-new-func`, `no-const-assign`, …, not style). |
+| `lint` | `python make.py lint`: ESLint 9, real foot-guns only (`no-eval`, `no-new-func`, `no-const-assign`, undefined names, unused locals), not style. One pass over `src/` against every top-level name in the tree, then one pass per worker bundle against only the names that bundle's files declare, so a helper missing from a worker fails here instead of throwing inside it. Warnings fail too. |
 | `unit` | Node `node:test` over `tests/unit/` in a `vm.Context`. |
 | `e2e` | Playwright over fixtures + UI; builds `docs/index.test.html` inline. |
 

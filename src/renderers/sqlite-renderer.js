@@ -511,17 +511,13 @@ class SqliteRenderer {
 
   // ── Domain extractor (virtual column) ────────────────────────────────────
   //
-  // Extracts the FQDN (hostname) from a URL string.  Prefers tldts via the
-  // shared _parseUrlHost() helper when available; falls back to the URL API.
+  // The hostname of a history URL. `URL` is used on purpose: this runs in
+  // the Timeline worker as well as on the main thread, and the worker has
+  // no tldts.
 
   _extractDomain(url) {
     if (!url || typeof url !== 'string') return '';
-    try {
-      const h = _parseUrlHost(url);
-      if (h && h.hostname) return h.hostname;
-    } catch (_) { /* tldts unavailable or parse failure */ }
-    try { return new URL(url).hostname; } catch (_) { /* malformed URL */ }
-    return '';
+    try { return new URL(url).hostname; } catch (_) { return ''; }
   }
 
   // ── Transition type decoders ────────────────────────────────────────────

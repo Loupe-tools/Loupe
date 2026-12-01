@@ -104,6 +104,82 @@ _DETECTOR_FILES = [
     'src/decoders/interleaved-separator.js',
 ]
 
+# ── Worker bundles ───────────────────────────────────────────────────────────
+# Each worker runs its own small bundle: these files, in this order, joined
+# with a newline and shipped as a string constant that `worker-manager.js`
+# turns into a blob: URL. A worker sees nothing else, so a name one of these
+# files uses must be defined by a file in the same list (or by the worker
+# platform). `scripts/lint_js.py` checks exactly that, bundle by bundle.
+#
+#   yara         the rule engine plus its message handler.
+#   hash         `_md5Bytes` from hashes.js plus the handler.
+#   timeline     parse-only. The shim defines `RENDER_LIMITS`, the `IOC`
+#                proxy and no-op `escalateRisk` / `pushIOC` / `lfNormalize`
+#                stubs the renderer sources reach for at load. `row-store.js`
+#                is also in APP_JS_FILES: the worker packs rows with it and
+#                the host unpacks them, so the two copies are one file. The
+#                worker calls the pure parsers only; analysis (EvtxDetector,
+#                PCAP findings) runs on the main thread.
+#   encoded      the detector with pako and JSZip (DecompressionStream is
+#                not in every WorkerGlobalScope; JSZip validates embedded
+#                ZIP candidates). `url-normalize.js` must precede the
+#                detector files.
+#   ioc-extract  the shim mirrors the IOC table and host helpers that
+#                `ioc-extract.js` reads at load (`check_shim_parity.py`
+#                diffs them against constants.js).
+WORKER_BUNDLES = {
+    'yara': [
+        'src/yara-engine.js',
+        'src/workers/yara.worker.js',
+    ],
+    'hash': [
+        'src/hashes.js',
+        'src/workers/hash.worker.js',
+    ],
+    'timeline': [
+        'src/workers/timeline-worker-shim.js',
+        'src/app/timeline/timeline-parser-helpers.js',
+        'src/row-store.js',
+        'src/csv-byte-parser.js',
+        'src/renderers/csv-renderer.js',
+        'src/renderers/sqlite-renderer.js',
+        'src/renderers/evtx-renderer.js',
+        'src/renderers/pcap-renderer.js',
+        'src/workers/timeline.worker.js',
+    ],
+    'encoded': [
+        'src/workers/encoded-worker-shim.js',
+        'vendor/pako.min.js',
+        'vendor/jszip.min.js',
+        'src/decompressor.js',
+        'src/util/url-normalize.js',
+        *_DETECTOR_FILES,
+        'src/workers/encoded.worker.js',
+    ],
+    'ioc-extract': [
+        'src/workers/ioc-extract-worker-shim.js',
+        'src/util/url-normalize.js',
+        'src/ioc-extract.js',
+        'src/workers/ioc-extract.worker.js',
+    ],
+}
+
+# Names a worker bundle's files mention that the per-bundle lint must let
+# through, because the worker never evaluates them:
+#   - the renderer sources carry their DOM `render()` next to the pure
+#     parser the worker calls (timeline);
+#   - a few shared files test `typeof X !== 'undefined'` before touching a
+#     name that only the main bundle has.
+# Keep each list as short as it can be: an entry is a name the lint cannot
+# check in that bundle.
+WORKER_UNCHECKED_NAMES = {
+    'yara': ['DEFAULT_YARA_RULES'],           # typeof-guarded default-rules lookup
+    'hash': ['window'],                       # typeof-guarded WorkerManager lookup
+    'encoded': ['window'],                    # typeof-guarded export in url-normalize.js
+    'ioc-extract': ['window'],                # same
+    'timeline': ['document', 'window', 'navigator', 'GridViewer', 'EvtxDetector'],
+}
+
 APP_JS_FILES = [
     'src/constants.js',
     # icons.js — loupeIcon() over LOUPE_ICONS (stamped by build.py).

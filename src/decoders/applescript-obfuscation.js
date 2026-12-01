@@ -152,8 +152,7 @@ function _isAppleScriptPlausibleContext(text) {
   let propCount = 0;
   /* safeRegex: builtin */
   const propRe = /\bproperty\s+_[A-Za-z0-9]{5,}\s*:/gi;
-  let m;
-  while ((m = propRe.exec(text)) !== null) {
+  while (propRe.exec(text) !== null) {
     if (++propCount >= 2) return true;
     if (propCount > 64) break; // pathological guard
   }
@@ -162,7 +161,7 @@ function _isAppleScriptPlausibleContext(text) {
   let primCount = 0;
   /* safeRegex: builtin */
   const primRe = /\(\s*(?:ASCII\s+character|character\s+id)\s+\d{1,6}\s*\)|\bstring\s+id\s*\{\s*\d/gi;
-  while ((m = primRe.exec(text)) !== null) {
+  while (primRe.exec(text) !== null) {
     if (++primCount >= 3) return true;
     if (primCount > 256) break;
   }

@@ -6,7 +6,6 @@
 // Depends on: constants.js (PARSER_LIMITS)
 // ════════════════════════════════════════════════════════════════════════════
 
-// eslint-disable-next-line no-unused-vars
 const TarParser = {
 
   // ── Public API ────────────────────────────────────────────────────────────

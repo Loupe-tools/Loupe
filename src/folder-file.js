@@ -240,7 +240,6 @@ class FolderFile {
         if (src.asRoot && entry.isDirectory) {
           try { await walkDir(entry, ''); }
           catch (e) {
-            // eslint-disable-next-line no-console
             console.warn('FolderFile: root walk failed for', entry.name, e);
             walkErrors.push({
               path: entry.name || '',
@@ -263,7 +262,6 @@ class FolderFile {
             // A single failed directory shouldn't kill the whole ingest.
             // Record on walkErrors so the caller can differentiate
             // "walk failed" from "cap hit".
-            // eslint-disable-next-line no-console
             console.warn('FolderFile: directory walk failed for', relPath, e);
             walkErrors.push({
               path: relPath,
@@ -280,7 +278,6 @@ class FolderFile {
             });
             if (!pushFile(relPath, file)) break;
           } catch (e) {
-            // eslint-disable-next-line no-console
             console.warn('FolderFile: file read failed for', relPath, e);
             walkErrors.push({
               path: relPath,
