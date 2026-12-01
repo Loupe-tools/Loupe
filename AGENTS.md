@@ -48,6 +48,8 @@ src/
   render-route.js      Dispatch wrapper, watchdog, epoch fence, plaintext fallback.
   renderer-registry.js Probe → renderer-class map.
   inner-files.js       InnerFiles.entry(): how a container lists the files it holds.
+  report-model.js      LoupeReport: an analysed file as one tree of artifacts (pure).
+  report-schema.js     The report's JSON Schema (whose words each string is) + validator.
   workspace.js         Open-file list (data only); UI in app/app-workspace.js.
   icons.json           UI icon set; build.py inlines it, icons.js reads LOUPE_ICONS.
   lazy-vendors.js      Compiles SheetJS / pdf.js / highlight.js on first use.
@@ -114,8 +116,14 @@ CI on `main`, then signs, releases, and deploys. Actions are pinned by SHA.
   its members on `findings._innerFiles`; each is analysed in the
   background without a view (`_headless` dispatch on a shadow App, own
   worker channels) into `findings.inner.items`, which
-  `Verdict.compute` reads. One scan at a time; `_innerScanKick` starts or
-  resumes it whenever a view is shown.
+  `Verdict.compute` reads, each item keeping its report node
+  (`item.report`), not its findings. One scan at a time; `_innerScanKick`
+  starts or resumes it whenever a view is shown.
+- Report (`report-model.js`): `LoupeReport.build` turns `findings` (and
+  the scan's member nodes) into one tree with path ids
+  (`/a.zip/b.docm/@macro:M`); Copy report as JSON and
+  `__loupeTest.dumpReport()` use it. It reads findings only, never the
+  DOM. Caps: `PARSER_LIMITS.REPORT_*`.
 - Timeline (CSV / TSV / EVTX / PCAP / SQLite history / logs) skips the
   findings / IOC / encoded pipeline. Dropping files on the "Add to this
   Timeline" half of the drop overlay (or **Add files**) merges them into

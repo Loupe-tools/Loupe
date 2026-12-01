@@ -277,3 +277,57 @@ export function ruleNames(findings: FindingsSnapshot): string[] {
       .filter(Boolean),
   )).sort();
 }
+
+// ── The report (src/report-model.js) ─────────────────────────────────────────
+// A node of `__loupeTest.dumpReport()`. Only the fields the specs read;
+// `src/report-schema.js` has the whole shape.
+export interface ReportNode {
+  id: string;
+  parent: string | null;
+  kind: 'file' | 'object' | 'macro' | 'script' | 'decoded' | 'stitched';
+  name: string | null;
+  label: string;
+  path: string | null;
+  format: { id: string | null; tag: string | null; label: string } | null;
+  hashes: { md5?: string; sha1?: string; sha256?: string } | null;
+  analysis: { status: string; why: string | null; text: string | null };
+  severity: string | null;
+  verdict: { tier: string; drivers: Array<{ source: string; severity: string; label: string; node: string | null }> } | null;
+  reason: string | null;
+  detections: Array<{ type: string; severity: string; rule: string | null; text: string; from: string | null }>;
+  indicators: Array<{ type: string; value: string; severity: string; from: string | null }>;
+  facts: Array<{ key: string; kind: string }>;
+  bodies: Array<{ id: string; key: string; length: number; kept: number; truncated: boolean }>;
+  children: ReportNode[];
+}
+export interface Report {
+  schema: string;
+  version: number;
+  truncated: boolean;
+  limits: { bytes: number };
+  root: ReportNode;
+  bodies: Record<string, string>;
+}
+
+export async function dumpReport(page: Page): Promise<Report | null> {
+  return page.evaluate(() => {
+    const w = window as unknown as { __loupeTest: { dumpReport(): unknown } };
+    return w.__loupeTest.dumpReport() as unknown;
+  }) as Promise<Report | null>;
+}
+
+/** Problems `LoupeReportSchema.validate` finds in `report` (in the page). */
+export async function reportProblems(page: Page, report: Report): Promise<string[]> {
+  return page.evaluate((r) => {
+    const w = window as unknown as { LoupeReportSchema: { validate(r: unknown): string[] } };
+    return w.LoupeReportSchema.validate(r);
+  }, report);
+}
+
+/** Every node of a report, in tree order, by id. */
+export function reportNodes(report: Report): Map<string, ReportNode> {
+  const out = new Map<string, ReportNode>();
+  const walk = (n: ReportNode) => { out.set(n.id, n); n.children.forEach(walk); };
+  walk(report.root);
+  return out;
+}

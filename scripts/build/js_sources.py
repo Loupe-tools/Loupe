@@ -912,6 +912,10 @@ APP_JS_FILES = [
     # and in its verdict. Calls into app-load.js (renderer dispatch) and
     # app-yara.js (rule source, YARA rows) by name.
     'src/app/app-inner-scan.js',
+    # app-report.js — the shown file's report (`_buildReport`, built by
+    # src/report-model.js from findings) and the "Copy report as JSON"
+    # export. Reads `InnerScan.TEXT_FORMATS` from app-inner-scan.js.
+    'src/app/app-report.js',
     'src/app/app-ui.js',
     # app-copy-analysis.js holds the 28 per-format _copyAnalysisXxx markdown
     # builders plus the _copyAnalysisFormatSpecific dispatcher they're called

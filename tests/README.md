@@ -62,6 +62,7 @@ window.__loupeTest = {
   waitForIdle(opts?),          // Resolve when App._yaraScanInProgress is false
   dumpFindings(),              // JSON-safe snapshot of app.findings + YARA hits
   dumpResult(),                // JSON-safe snapshot of app.currentResult metadata
+  dumpReport(opts?),           // the shown file's report (src/report-model.js); { outline: true } for the outline
 };
 ```
 
@@ -207,6 +208,10 @@ a lower bound on the indicator count, and the row count for a Timeline.
 - opens the file again under a name with no extension and requires the
   same format, verdict, indicator count and report sections (a sample
   named by hash must get the same analysis);
+- checks the file's report (`src/report-model.js`): it matches the
+  schema, is the same when built twice and under the hashed name (past
+  the root's name), its root carries the verdict tier, it is within its
+  byte cap, and each member's node has the tier on the member's row;
 - requires that nothing went wrong while loading: no uncaught page
   error, no `_reportNonFatal` call, no error box in the view and no
   "parser failed" row. A parser that throws half-way still shows
@@ -232,8 +237,9 @@ the same file:
 
 Known gaps are lists that may only shrink; an entry that no longer
 applies fails too: `verdict-unexplained.json` (a renderer tier with no
-row that explains it) and `NAME_ONLY` in the spec (formats with no
-content signature).
+row that explains it), `NAME_ONLY` in the spec (formats with no
+content signature) and `REPORT_NAME_DEPENDENT` (fixtures whose report
+still reads the extension somewhere).
 
 After a deliberate change to what a fixture shows, or a new fixture:
 

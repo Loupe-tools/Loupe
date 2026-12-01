@@ -434,10 +434,18 @@ reads. Nested containers are followed `INNER_MAX_DEPTH` levels.
 - **Analysis without a view.** `_innerAnalyze` runs `RenderRoute.run` on
   a shadow of the App whose `_headless` flag makes the dispatch handler
   return after `analyzeForSecurity`; then YARA and the decoder pass run
-  on the `yaraInner` / `encodedInner` worker channels. A handler must
+  on the `yaraInner` / `encodedInner` worker channels, the indicator
+  sweep runs over the text the scan has (a text format's own text, or
+  `_viewText`, plus the VBA source; on the `iocExtractInner` channel past
+  256 KB) and the decoded payloads' indicators
+  are merged as `_loadFile` merges them. A handler must
   therefore do all its analysis before its `if (this._headless) return`,
   and `analyzeForSecurity` must not write to the live App (use the
   `findings` it returns).
+- **What it keeps.** The row (`{ path, status, tier, reason, drivers,
+  … }`) and the file's report node (`item.report`, see [The
+  report](#the-report)). The member's `findings` (buffers, parsed
+  structures) are dropped once the node is captured.
 - **Same verdict as when opened.** YARA scans
   `currentResult.yaraBuffer`, else the file's text, else its bytes. A
   renderer whose view scans some other text (a package's manifest) sets
@@ -450,6 +458,78 @@ reads. Nested containers are followed `INNER_MAX_DEPTH` levels.
   or sits in a hidden workspace entry, and pauses while a file is
   loading. `_innerScanKick` (end of `_loadFile` and `_restoreNavFrame`)
   starts or resumes it.
+
+### The report
+
+`src/report-model.js` (`LoupeReport`) turns an analysed file into one
+JSON tree of what Loupe found in it; `src/report-schema.js`
+(`LoupeReportSchema`) is its JSON Schema and a validator. Both are pure:
+no DOM, no `App`, runnable under `tests/helpers/load-bundle.js`. The
+consumers today are **Copy report as JSON** (`src/app/app-report.js`) and
+`__loupeTest.dumpReport()`.
+
+- **One tree, one node shape.** The file is the root. Below it, each in
+  the order shown: the files it holds (the contents scan's rows), embedded
+  OLE objects with the files they carry, VBA modules, PDF scripts, decoded
+  layers (each under the layer it was decoded from) and the reassembled
+  script. Kinds: `file`, `object`, `macro`, `script`, `decoded`,
+  `stitched`. Every node has every field (`null` / `[]` where it does not
+  apply): `id`, `parent`, `kind`, `name`, `label`, `path`, `format`,
+  `size`, `hashes`, `analysis { status, why, text }`, `severity`,
+  `verdict`, `reason`, `scan`, `counts`, `detections`, `indicators`,
+  `facts`, `bodies`, `truncated`, `children`. A file's `verdict` is
+  `Verdict.compute` over its findings, the call the scan makes for its
+  row; a part (`analysis.status: 'part'`) has no verdict of its own and
+  its `severity` is the rating Loupe gave it (a decoded layer's, an OLE
+  object's worst verdict), if any.
+- **Ids.** `/` is the root; each level adds one segment: a member's path
+  inside its parent, or `@kind:key` (`@macro:ThisDocument`,
+  `@decoded:2`, `@object:1`, `@script:1`, `@stitched`). `%`, `/`, `#`,
+  control characters and a leading `@` are percent-encoded in a segment
+  (`/bundle.jar/scripts%2Finstall.ps1`); siblings with one segment get
+  `~2`, `~3` in order. A body is `<node id>#<key>`. Links between nodes
+  (an inner verdict driver's `node`, a row's `from`) are ids.
+- **Whose words.** Every string in the schema carries `x-text`: `loupe`,
+  `file` (names, paths, indicator values, metadata values, bodies) or
+  `mixed` (a Loupe sentence that may quote the file: detection text,
+  driver labels, notes). `LoupeReportSchema.textOf('indicators.value')`
+  answers by path. Keep a new field to one kind of text, and annotate it.
+- **Overview and detail.** `LoupeReport.outline(report)` is the tree
+  with kind, name, verdict, reason and counts only; `artifact(report, id)`
+  is one node with its children as stubs; `read(report, bodyId, offset,
+  length)` a slice of a body; `indicators(report, id, deep)` the rows of a
+  node or a subtree. Bodies live in `report.bodies`, out of the nodes.
+- **Deterministic.** Same bytes and settings → the same JSON: no times,
+  no random ids, order as found. `version` is the schema version.
+  `corpus.spec.ts` checks every fixture: valid, the same when built
+  twice, the root's tier equal to the verdict, within its cap, each
+  member's node equal to its row, and the same under a hashed name
+  (`REPORT_NAME_DEPENDENT` lists the exceptions; it may only shrink).
+- **Bounded.** `PARSER_LIMITS.REPORT_*` (SECURITY.md § Parser Limits).
+  The contents scan captures a draft per member (`LoupeReport.capture`)
+  and keeps it under the same byte cap with `LoupeReport.retain`, which
+  drops the bodies of files rated no higher than the one arriving.
+
+**How a renderer contributes.** Through `findings`, nothing else:
+
+| On `findings` | Becomes |
+|---|---|
+| `externalRefs` / `interestingStrings` | the node's `detections` (YARA / Pattern / Info) and `indicators` (the rest), as the Summary splits them; `_inner` rows are left out (they are the children) |
+| `metadata` | `facts`: scalars in one `fields` group, an array of scalars a `list`, an array of objects a `table`, an object its own `fields` group; bytes are left out |
+| `riskReasons`, the macro facts (`hasMacros`, `macroSize`, `macroHash`), `lnkTarget` / `lnkArgs` / `lnkWorkingDir`, `authResults` / `spf` / `dkim` / `dmarc` | `facts` groups of their own |
+| `modules` (+ `autoExec` `{ module, patterns }`) | `macro` nodes with the source as a body |
+| `metadata.pdfJavaScripts` | `script` nodes |
+| `encodedContent` (`innerFindings`) | `decoded` nodes; an indicator row with `_encodedFinding` points at its layer |
+| `reconstructedScript` | the `stitched` node |
+| `oleObjects` (`OleObjects.apply`) | `object` nodes; the files they carry (`payloads`) sit under them |
+| `_innerFiles` + `inner.items` | the member `file` nodes |
+| `_viewText`, or the text of a text format | the file's `text` body |
+
+Format-specific structure the Summary renders today (PE headers, a JAR
+manifest, a ClickOnce trust block) belongs in `facts` as `fields`,
+`table` or `list` groups with a `key` of its own; a script or document
+the format carries belongs in a node. A view that only exists in the DOM
+cannot reach the report.
 
 ### YARA cost model
 
@@ -1366,7 +1446,8 @@ default to the clipboard.
 1. Add `_buildXxx(model)` + `_exportXxx()` to the
    `Object.assign(App.prototype, {...})` block. Reuse `_collectIocs`,
    `_fileMeta`, `fileHashes`, `findings`, `_fileSourceRecord`,
-   `_copyToClipboard` + `_toast`, `_buildAnalysisText(Infinity)`. For
+   `_copyToClipboard` + `_toast`, `_buildAnalysisText(Infinity)`, or
+   `_buildReport()` (the structured analysis, [The report](#the-report)). For
    actual file output use `_downloadText/Bytes/Json` /
    `_exportFilename` — **never call `URL.createObjectURL` directly**;
    add a helper to `src/file-download.js`.

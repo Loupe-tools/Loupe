@@ -1537,6 +1537,8 @@ extendApp({
       { id: 'misp', icon: 'share', label: 'Copy MISP event (JSON)', action: () => this._exportMisp() },
       { id: 'iocs-json', icon: 'clipboard', label: 'Copy IOCs as JSON', action: () => this._exportIocsJson() },
       { id: 'iocs-csv', icon: 'clipboard', label: 'Copy IOCs as CSV', action: () => this._exportIocsCsv() },
+      { separator: true },
+      { id: 'report-json', icon: 'clipboard', label: 'Copy report as JSON', action: () => this._exportReportJson() },
     ];
   },
 

@@ -327,6 +327,15 @@ extendApp({
     };
   },
 
+  /** The shown file's report (src/report-model.js), or its outline with
+   *  `{ outline: true }`. Null when nothing is shown or a Timeline is.
+   *  JSON-safe; a fresh object every call. */
+  _testApiDumpReport(opts) {
+    const report = this._buildReport();
+    if (!report) return null;
+    return (opts && opts.outline) ? LoupeReport.outline(report) : report;
+  },
+
   /** Stamp a perf sub-phase marker. Test-only — production code paths
    *  invoke this through the `window.__loupePerfMark` global which is
    *  ONLY defined in `--test-api` builds (see the IIFE at the bottom
@@ -666,6 +675,11 @@ extendApp({
     dumpResult() {
       if (!window.app) return null;
       return window.app._testApiDumpResult();
+    },
+    // The shown file's report; `{ outline: true }` for the outline.
+    dumpReport(opts) {
+      if (!window.app) return null;
+      return window.app._testApiDumpReport(opts);
     },
     // Every `_reportNonFatal` call since the last take, as `where` names.
     // Most of those reports are silent (console only), so this is how a

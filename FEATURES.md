@@ -335,17 +335,18 @@ Loupe consolidates every "get this analysis out of the browser" action into a si
 
 Columns are export formats; rows are the sections of the analysis. A ✅ means the export carries that data; a blank cell means it's deliberately omitted because the target format has no idiomatic slot for it.
 
-| Content section              | Summarize (clipboard) | IOCs JSON (clipboard) | IOCs CSV (clipboard) | STIX 2.1 bundle (clipboard) | MISP event (clipboard) |
-|------------------------------|:-------------------:|:---------------------:|:--------------------:|:---------------------------:|:----------------------:|
-| File metadata (name, size, type) | ✅              | ✅                    |                      | ✅ (file SCO)               | ✅ (filename attr)     |
-| File hashes (MD5 / SHA-1 / SHA-256) | ✅             | ✅                    |                      | ✅ (file SCO)               | ✅ (md5 / sha1 / sha256 attrs) |
-| Risk level + summary          | ✅                  |                       |                      | ✅ (report desc)            | ✅ (threat_level_id + tag) |
-| YARA / pattern detections     | ✅                  |                       |                      | ✅ (report)                 | ✅ (yara attrs)        |
-| IOCs (URL / IP / domain / email / hash / path) | ✅ | ✅                    | ✅                   | ✅ (indicators)             | ✅ (attributes)        |
-| VBA macro source              | ✅ (trimmed)        |                       |                      |                             |                        |
-| Deobfuscated payload layers   | ✅ (trimmed)        |                       |                      |                             |                        |
-| Format-specific deep data (PE / ELF / Mach-O / X.509 / JAR, email auth, LNK) | ✅ (trimmed) |        |                      |                             |                        |
-| Size budget                   | configurable target | unlimited             | unlimited            | unlimited                   | unlimited              |
+| Content section              | Summarize (clipboard) | IOCs JSON (clipboard) | IOCs CSV (clipboard) | STIX 2.1 bundle (clipboard) | MISP event (clipboard) | Report JSON (clipboard) |
+|------------------------------|:-------------------:|:---------------------:|:--------------------:|:---------------------------:|:----------------------:|:----------------------:|
+| File metadata (name, size, type) | ✅              | ✅                    |                      | ✅ (file SCO)               | ✅ (filename attr)     | ✅                     |
+| File hashes (MD5 / SHA-1 / SHA-256) | ✅             | ✅                    |                      | ✅ (file SCO)               | ✅ (md5 / sha1 / sha256 attrs) | ✅ (and SHA-256 of each file inside) |
+| Risk level + summary          | ✅                  |                       |                      | ✅ (report desc)            | ✅ (threat_level_id + tag) | ✅ (per file, with what put it there) |
+| YARA / pattern detections     | ✅                  |                       |                      | ✅ (report)                 | ✅ (yara attrs)        | ✅ (per file and layer) |
+| IOCs (URL / IP / domain / email / hash / path) | ✅ | ✅                    | ✅                   | ✅ (indicators)             | ✅ (attributes)        | ✅ (per file and layer) |
+| Files inside (archive members, attachments, embedded objects) | ✅ (one row each) | | | ✅ (one row each) | ✅ (one row each) | ✅ (each analysed in full, nested) |
+| VBA macro source              | ✅ (trimmed)        |                       |                      |                             |                        | ✅ (per module)        |
+| Deobfuscated payload layers   | ✅ (trimmed)        |                       |                      |                             |                        | ✅ (each layer under the one it came from) |
+| Format-specific deep data (PE / ELF / Mach-O / X.509 / JAR, email auth, LNK) | ✅ (trimmed) |        |                      |                             |                        | metadata only          |
+| Size budget                   | configurable target | unlimited             | unlimited            | unlimited                   | unlimited              | 8 MiB                  |
 
 ### Summarize button
 
@@ -363,6 +364,24 @@ The size is user-configurable in Settings — **Default** (~16 K tokens / 64 000
 | 4 | 🎯 Copy MISP event (JSON) | Clipboard | MISP v2 Event JSON — file-level attributes, per-IOC attributes, `yara` attributes per rule hit, `tlp:clear` / `loupe:risk` / `loupe:detected-type` tags. |
 | 5 | `{…}` Copy IOCs as JSON | Clipboard | Flat JSON — file source record + sorted `iocs[{type, value, severity, note, source}]`. Ideal for scripting / jq. |
 | 6 | 🔢 Copy IOCs as CSV | Clipboard | RFC 4180 CSV — `type, value, severity, note, source`. Excel / LibreOffice friendly. |
+| 7 | 📋 Copy report as JSON | Clipboard | The whole analysis as one tree: the file, then everything Loupe found in it, each under the thing it was found in: archive members and attachments (analysed in full, their own members below them), embedded OLE objects and the files they carry, VBA modules, PDF scripts, decoded layers and the reassembled script. Every node has the same fields: what it is, whether it was analysed (and if not, why), its verdict and what put it there, detections, indicators, facts, and the text bodies it has (macro source, decoded text, a script's or file's text). Ids are paths (`/invoice.zip/invoice.docm/@macro:ThisDocument`). The schema marks which strings are Loupe's words and which came out of the file. The same file gives the same JSON. Capped at 8 MiB: the bodies of the least severe files go first, and whatever is cut is marked. See [the report](#the-report). |
+
+### The report
+
+**Copy report as JSON** gives the analysis as data rather than prose, for a script or an LLM to read:
+
+```text
+/                                                 Email Message                 critical
+/INV-2291.zip                                     ZIP Archive                   critical
+/INV-2291.zip/INV-2291.docm                       Word Macro-Enabled Document   critical  25 detections, 9 indicators
+/INV-2291.zip/INV-2291.docm/@macro:ThisDocument   VBA module                    source
+/INV-2291.zip/README.txt                          TXT File                      low       text
+```
+
+- **What is in it.** The files inside a container are the ones the contents scan analysed (the same verdict as on their rows), as deep as it went; a file it did not analyse says why. Decoded layers sit under the layer they were decoded from, and an indicator found in a layer points at it.
+- **Whose words.** The schema (`src/report-schema.js`) marks every string as Loupe's (`loupe`), the file's (`file`: names, indicator values, metadata values, bodies) or a Loupe sentence that may quote the file (`mixed`), so a reader can fence what the file says before an LLM sees it.
+- **Limits.** 2 000 nodes (filled level by level), 300 rows per list, 2 000 characters per string, 256 K characters per body, 8 MiB in all. Anything cut is counted in the node's `truncated`.
+- **Not in it (yet).** Timeline views, and the format-specific detail the Summary renders (PE headers, certificates, and the like) beyond each file's metadata.
 
 ### STIX 2.1 IOC → pattern mapping
 
