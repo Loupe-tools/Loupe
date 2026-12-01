@@ -23,6 +23,7 @@ const VALID_IOC_VALUES = new Set();
 const fuzz = defineFuzzTarget({
   modules: [
     'src/constants.js',
+    'src/inner-files.js',
     'src/renderers/onenote-renderer.js',
   ],
   expose: ['IOC', 'OneNoteRenderer'],

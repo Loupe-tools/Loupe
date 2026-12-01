@@ -119,16 +119,20 @@ class OneNoteRenderer {
       const tbl = document.createElement('table'); tbl.className = 'zip-table';
       const thead = document.createElement('thead');
       const hr = document.createElement('tr');
-      for (const col of ['', 'Name / Object', 'Size', 'Sniffed Type', 'GUID']) {
+      for (const col of ['', 'Name / Object', 'Size', 'Sniffed Type', 'GUID', '']) {
         const th = document.createElement('th'); th.textContent = col; hr.appendChild(th);
       }
       thead.appendChild(hr); tbl.appendChild(thead);
 
       const tbody = document.createElement('tbody');
-      for (const obj of objects) {
+      const paths = this._innerPaths(objects);
+      objects.forEach((obj, oi) => {
         const tr = document.createElement('tr');
         const isDanger = this._isDangerous(obj);
         if (isDanger) tr.className = 'zip-row-danger';
+        // The contents scan puts this object's verdict on the row.
+        tr.dataset.innerPath = paths[oi];
+        const data = this._objectBytes(bytes, obj);
 
         const tdIcon = document.createElement('td'); tdIcon.className = 'zip-icon';
         tdIcon.textContent = isDanger ? '⚠️' : '📎';
@@ -155,8 +159,24 @@ class OneNoteRenderer {
         tdGuid.title = obj.storeGuid || '';
         tr.appendChild(tdGuid);
 
+        const tdAct = document.createElement('td'); tdAct.className = 'zip-action';
+        if (data) {
+          const open = () => {
+            const file = new File([data], this._memberFileName(obj, paths[oi]), { type: 'application/octet-stream' });
+            wrap.dispatchEvent(new CustomEvent('open-inner-file', { bubbles: true, detail: file }));
+          };
+          tr.classList.add('zip-row-clickable');
+          const openBtn = document.createElement('span'); openBtn.className = 'zip-badge-open';
+          openBtn.textContent = '🔍 Open';
+          openBtn.title = `Open ${this._label(obj)} for analysis`;
+          openBtn.addEventListener('click', (ev) => { ev.stopPropagation(); open(); });
+          tdAct.appendChild(openBtn);
+          tr.addEventListener('click', open);
+        }
+        tr.appendChild(tdAct);
+
         tbody.appendChild(tr);
-      }
+      });
       tbl.appendChild(tbody); sec.appendChild(tbl);
       wrap.appendChild(sec);
     }
@@ -262,6 +282,17 @@ class OneNoteRenderer {
         }
       }
 
+      // Each object, for the contents scan, read from where it sits in the
+      // file. One whose bytes were not found is listed as unreadable.
+      const paths = this._innerPaths(objects);
+      f._innerFiles = objects.map((obj, oi) => {
+        const data = this._objectBytes(bytes, obj);
+        if (!data) return InnerFiles.unreadable(paths[oi], obj.size || 0);
+        const e = InnerFiles.entry(paths[oi], data.length, () => data);
+        e.name = this._memberFileName(obj, paths[oi]);
+        return e;
+      });
+
       if (guids.length) f.metadata.fileDataStoreGuids = Array.from(new Set(guids)).slice(0, 16);
       if (sniffs.length) f.metadata.sniffedBlobTypes = Array.from(new Set(sniffs));
 
@@ -307,6 +338,25 @@ class OneNoteRenderer {
   }
 
   // ── Helpers for object labelling / classification ───────────────────────────
+
+  // The bytes of an object found by its FileDataStoreObject header, or null.
+  _objectBytes(bytes, obj) {
+    if (!obj || !obj.storeGuid || !(obj.size > 0) || obj.offset == null) return null;
+    if (obj.offset + obj.size > bytes.length) return null;
+    return bytes.subarray(obj.offset, obj.offset + obj.size);
+  }
+
+  // A path per object, unique within the file: its stored name, else
+  // `object-N.<sniffed extension>`.
+  _innerPaths(objects) {
+    return InnerFiles.uniquePaths((objects || []).map((obj, i) =>
+      obj.name || `object-${i + 1}.${obj.sniffedExt || 'bin'}`));
+  }
+
+  // The file name an object is analysed and opened under.
+  _memberFileName(obj, path) {
+    return obj.name || path;
+  }
 
   _isDangerous(obj) {
     if (obj.name) {

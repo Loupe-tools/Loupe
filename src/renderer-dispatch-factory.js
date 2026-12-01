@@ -40,7 +40,7 @@ const RendererDispatchFactory = {
     { id: 'iso', Class: IsoRenderer, wireInner: true },
     { id: 'dmg', Class: DmgRenderer },
     { id: 'pkg', Class: PkgRenderer, awaitAnalyze: true, awaitRender: true, wireInner: true },
-    { id: 'onenote', Class: OneNoteRenderer, awaitAnalyze: true },
+    { id: 'onenote', Class: OneNoteRenderer, awaitAnalyze: true, wireInner: true },
     { id: 'eml', Class: EmlRenderer, awaitAnalyze: true, wireInner: true },
     { id: 'zip', Class: ZipRenderer, awaitAnalyze: true, awaitRender: true, wireInner: true },
     { id: 'cab', Class: CabRenderer, awaitAnalyze: true, awaitRender: true, wireInner: true },

@@ -17,7 +17,9 @@
 //   OleObjects.fromRtf(parsed)        → objects   (RtfRenderer.parseObjects)
 //   OleObjects.fromCfb(cfb, label)    → objects   (storages inside a CFB)
 //   OleObjects.fromZip(zip)           → Promise<objects>  (OOXML embeddings)
-//   OleObjects.apply(findings, objs)  → Uint8Array[]  (pieces for YARA)
+//   OleObjects.apply(findings, objs)  → Uint8Array[]  (pieces for YARA);
+//                                       lists the payloads on
+//                                       findings._innerFiles (contents scan)
 //   OleObjects.renderSection(objs, wrap) → HTMLElement | null
 //
 // Each object: { index, source, className, kind, flags, declaredClass,
@@ -481,6 +483,19 @@ const OleObjects = {
     if (!f.metadata || typeof f.metadata !== 'object') f.metadata = {};
     f.metadata.embeddedObjects = objects.map(o => `${o.className || 'OLE'} (${o.kind}, ${OleObjects._fmtBytes(o.size)})` +
       (o.payloads.length ? ' \u2192 ' + o.payloads.map(p => p.name).join(', ') : ''));
+    // Each payload (a packaged file, an embedded document, an object's
+    // native data) is a file inside this one, for the contents scan.
+    if (typeof InnerFiles !== 'undefined') {
+      const paths = OleObjects.payloadPaths(objects);
+      const list = [];
+      objects.forEach((o, oi) => o.payloads.forEach((p, pi) => {
+        if (!p.data || !p.data.length) return;
+        const e = InnerFiles.entry(paths[oi][pi], p.data.length, () => p.data);
+        e.name = p.name;
+        list.push(e);
+      }));
+      if (list.length) f._innerFiles = (Array.isArray(f._innerFiles) ? f._innerFiles : []).concat(list);
+    }
     let total = 0;
     const budget = (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS.MAX_CONTAINER_TEXT) || 16 * 1024 * 1024;
     for (const o of objects) {
@@ -490,6 +505,16 @@ const OleObjects = {
       }
     }
     return pieces;
+  },
+
+  // A path per payload (`[object][payload]`), unique within the document:
+  // the payload's name, numbered when two share one.
+  payloadPaths(objects) {
+    const names = [];
+    for (const o of objects || []) for (const p of o.payloads) names.push(p.name);
+    const flat = (typeof InnerFiles !== 'undefined') ? InnerFiles.uniquePaths(names) : names;
+    let i = 0;
+    return (objects || []).map(o => o.payloads.map(() => flat[i++]));
   },
 
   // ── View ──────────────────────────────────────────────────────────────────
@@ -515,7 +540,8 @@ const OleObjects = {
     thead.appendChild(hr); tbl.appendChild(thead);
     const tbody = document.createElement('tbody');
     const rank = { critical: 0, high: 1, medium: 2 };
-    for (const o of objects) {
+    const paths = OleObjects.payloadPaths(objects);
+    objects.forEach((o, oi) => {
       const danger = o.verdicts.some(v => v.sev === 'critical' || v.sev === 'high');
       const tr = document.createElement('tr'); if (danger) tr.className = 'zip-row-danger';
       const tdIcon = document.createElement('td'); tdIcon.className = 'zip-icon';
@@ -552,7 +578,7 @@ const OleObjects = {
       tr.appendChild(tdInfo);
 
       const tdAct = document.createElement('td'); tdAct.className = 'rtf-object-actions';
-      for (const p of o.payloads) {
+      o.payloads.forEach((p, pi) => {
         const label = document.createElement('div'); label.className = 'rtf-payload-name';
         label.textContent = p.name; label.title = p.name;
         tdAct.appendChild(label);
@@ -567,11 +593,13 @@ const OleObjects = {
         dl.textContent = '⬇'; dl.title = `Download ${p.name}`;
         dl.addEventListener('click', () => window.FileDownload.downloadBytes(p.data, p.name, 'application/octet-stream'));
         const row = document.createElement('div'); row.appendChild(open); row.appendChild(dl);
+        // The contents scan puts the payload's verdict here.
+        row.dataset.innerPath = paths[oi][pi];
         tdAct.appendChild(row);
-      }
+      });
       tr.appendChild(tdAct);
       tbody.appendChild(tr);
-    }
+    });
     tbl.appendChild(tbody);
     return tbl;
   },

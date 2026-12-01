@@ -765,6 +765,7 @@ class JarRenderer {
         } catch {}
       },
       expandAll: 'auto',
+      verdicts: true,
     });
     treeSection.appendChild(archTree);
     wrap.appendChild(treeSection);
@@ -1246,6 +1247,12 @@ class JarRenderer {
     const textParts = await ContainerYara.textParts(zip, ContainerYara.JAR_TEXT_PART);
     const aug = ContainerYara.buffer(bytes, [cpText.slice(0, ContainerYara.MAX_TOTAL)].concat(textParts));
     if (aug) f.augmentedBuffer = aug;
+
+    // The files inside, for the contents scan. Classes are left out: they
+    // are analysed above as one body of code (APIs, obfuscation, YARA over
+    // the constant pools), which is how a JAR runs; one at a time a class
+    // says little and its short name reads as obfuscation.
+    f._innerFiles = InnerFiles.fromZip(zip, p => /\.class$/i.test(p));
 
     // Check for dangerous file types inside JAR
     const dangerousExts = new Set(['exe', 'dll', 'bat', 'cmd', 'ps1', 'vbs', 'sh', 'so', 'dylib']);

@@ -146,6 +146,7 @@ class SevenZRenderer {
         decoyExts: SevenZRenderer.DECOY_EXTS,
         showDate: true,
         expandAll: 'auto',
+        verdicts: true,
       });
       wrap.appendChild(tree);
     }
@@ -945,6 +946,12 @@ class SevenZRenderer {
         bucket: 'externalRefs',
       });
     }
+
+    // Every file, for the contents scan. Loupe does not unpack 7z
+    // members, so each row says it was not analysed rather than showing
+    // nothing.
+    f._innerFiles = parsed.files.filter(e => e && !e.isDir && !e.isEmpty).map(e =>
+      InnerFiles.unreadable(e.path, e.size));
 
     // Warnings → externalRefs + risk
     const warnings = this._checkWarnings(parsed);

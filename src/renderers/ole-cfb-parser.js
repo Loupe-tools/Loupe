@@ -78,6 +78,21 @@ class OleCfbParser {
     return data;
   }
 
+  /**
+   * The first `n` bytes of a stream, without loading the rest of it
+   * (metadata-only parse). Used to sniff a stream that may be large.
+   * @returns {Uint8Array|null}
+   */
+  peekStream(name, n) {
+    if (this.streams.has(name)) return this.streams.get(name).subarray(0, n);
+    const meta = this.streamMeta.get(name);
+    if (!meta) return null;
+    if (meta.isMini || meta.size <= this._ss) return this.getStream(name).subarray(0, n);
+    if (meta.start >= 0xFFFFFFF0) return new Uint8Array(0);
+    const off = this._so(meta.start);
+    return this.buf.slice(off, off + Math.min(n, this._ss, meta.size));
+  }
+
   _walk(idx, prefix, depth) {
     if (depth > 64 || idx >= 0xFFFFFFF0 || idx >= this._dir.length) return;
     const e = this._dir[idx]; if (!e || e.type === 0) return;
