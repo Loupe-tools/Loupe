@@ -122,6 +122,7 @@ tests/fuzz/targets/
 │   ├── evtx-detector.fuzz.js    ← EvtxDetector key/value tokenizer
 │   ├── ioc-extract.fuzz.js      ← extractIOCs / pushIOC plumbing
 │   ├── ooxml-rel.fuzz.js        ← OoxmlRelScanner._classifyTarget tokenizer
+│   ├── report-markdown.fuzz.js  ← LoupeReportMarkdown.render fencing over file text in every slot
 │   └── safe-regex.fuzz.js       ← safeRegex / safeMatchAll / safeExec / safeTest
 ├── obfuscation/
 │   ├── cmd-obfuscation.fuzz.js        ← _findCommandObfuscationCandidates (CMD branches)
