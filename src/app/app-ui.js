@@ -302,7 +302,7 @@ extendApp({
         const detCap = rowCap(250);
         let d = '\n## Detections\n| Rule | Severity | Description |\n|------|----------|-------------|\n';
         for (const det of detections.slice(0, detCap)) {
-          d += `| ${tp(det.ruleName || det.type)} | ${(det.severity || 'info').toUpperCase()} | ${tp(det.description || det.url)} |\n`;
+          d += `| ${tp(det._yaraRuleName || det.type)} | ${(det.severity || 'info').toUpperCase()} | ${tp(det.description || det.url)} |\n`;
         }
         if (detections.length > detCap) d += `\n… and ${detections.length - detCap} more detections\n`;
         sections.push({ text: d, priority: 3, maxLen: charCap(10000) });
@@ -1716,7 +1716,7 @@ extendApp({
         type: r.type,
         value: r.url,
         severity: r.severity || 'info',
-        note: r.description || r.ruleName || '',
+        note: r.description || '',
         source: r._source || r.section || '',
         stixType,                                  // may be null for unmappable types (skipped by STIX)
         nicelisted: !!r._nicelisted,               // carried through to STIX/MISP/CSV
@@ -1972,7 +1972,7 @@ extendApp({
     // Malware-analysis report SDO tying it all together.
     const yaraRules = [];
     for (const r of (f.externalRefs || []).concat(f.interestingStrings || [])) {
-      if (r && r.type === IOC.YARA && r.ruleName) yaraRules.push(r.ruleName);
+      if (r && r.type === IOC.YARA && r._yaraRuleName) yaraRules.push(r._yaraRuleName);
     }
     const uniqueYara = Array.from(new Set(yaraRules));
     const reportKey = `report|${sha256}|${nowIso}`;
@@ -2153,11 +2153,11 @@ extendApp({
     // name alone isn't a detection primitive).
     const yaraSeen = new Set();
     for (const r of (f.externalRefs || []).concat(f.interestingStrings || [])) {
-      if (r && r.type === IOC.YARA && r.ruleName && !yaraSeen.has(r.ruleName)) {
-        yaraSeen.add(r.ruleName);
+      if (r && r.type === IOC.YARA && r._yaraRuleName && !yaraSeen.has(r._yaraRuleName)) {
+        yaraSeen.add(r._yaraRuleName);
         pushAttr({
           type: 'yara', category: 'Payload delivery', to_ids: '0', distribution: '5',
-          value: r.ruleName,
+          value: r._yaraRuleName,
           comment: r.description || 'YARA rule hit',
         });
       }
