@@ -162,3 +162,30 @@ test('no delimited-text fixture is claimed by a magic number', () => {
     assert.notEqual(det.via, 'magic', `${rel} claimed by ${det.id}`);
   }
 });
+
+// A one-entry Zip64 archive: the EOCD carries 0xFFFF / 0xFFFFFFFF and the
+// real counts sit in the Zip64 end record, as in every MSIX package.
+function zip64With(name) {
+  const n = Buffer.from(name, 'latin1');
+  const lfh = Buffer.alloc(30); lfh.writeUInt32LE(0x04034b50, 0);
+  const cdh = Buffer.alloc(46); cdh.writeUInt32LE(0x02014b50, 0); cdh.writeUInt16LE(n.length, 28);
+  const cdOff = lfh.length + n.length;
+  const cd = Buffer.concat([cdh, n]);
+  const rec = Buffer.alloc(56); rec.writeUInt32LE(0x06064b50, 0);
+  rec.writeBigUInt64LE(1n, 24); rec.writeBigUInt64LE(1n, 32);
+  rec.writeBigUInt64LE(BigInt(cd.length), 40); rec.writeBigUInt64LE(BigInt(cdOff), 48);
+  const recOff = cdOff + cd.length;
+  const loc = Buffer.alloc(20); loc.writeUInt32LE(0x07064b50, 0); loc.writeBigUInt64LE(BigInt(recOff), 8);
+  const eocd = Buffer.alloc(22); eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0xFFFF, 8); eocd.writeUInt16LE(0xFFFF, 10);
+  eocd.writeUInt32LE(0xFFFFFFFF, 12); eocd.writeUInt32LE(0xFFFFFFFF, 16);
+  return Buffer.concat([lfh, n, cd, rec, loc, eocd]);
+}
+
+test('MSIX: Zip64 central directories are read, and a bundle\'s manifest is under AppxMetadata/', () => {
+  const pkg = zip64With('AppxManifest.xml');
+  assert.ok(RendererRegistry._scanZipCentralDir(new Uint8Array(pkg)).has('AppxManifest.xml'));
+  assert.equal(RendererRegistry.detect(RendererRegistry.makeContext({ name: HASH }, ab(pkg))).id, 'msix');
+  const bundle = zip64With('AppxMetadata/AppxBundleManifest.xml');
+  assert.equal(RendererRegistry.detect(RendererRegistry.makeContext({ name: HASH }, ab(bundle))).id, 'msix');
+});
