@@ -92,7 +92,7 @@ const VALID_IOC_TYPES = new Set([
   'URL', 'Email', 'IP Address', 'File Path', 'UNC Path', 'Attachment',
   'YARA Match', 'Pattern', 'Info', 'Hash', 'Command Line', 'Process',
   'Hostname', 'Username', 'Registry Key', 'MAC Address', 'Domain',
-  'GUID', 'Fingerprint', 'Package Name',
+  'GUID', 'Fingerprint', 'Package Name', 'Crypto Address', 'Secret',
 ]);
 
 function computeAnomalies(row: FixtureRow): string[] {

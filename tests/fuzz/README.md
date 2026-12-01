@@ -149,6 +149,17 @@ FileDataStoreObject scanner) runs inside `analyzeForSecurity`'s
 `try` block and feeds `findings.<format>Info` on the same instance
 — so `render()`'s absence costs no parser coverage.
 
+That `try` block also hides bugs: any exception becomes a
+`<format> parsing partially failed: <message>` row. A target whose
+`modules` list misses a dependency still runs green, mutating inputs
+against `X is not defined`. The PE / ELF / Mach-O targets therefore
+call `assertNoSwallowedBug(findings)` from
+`helpers/binary-invariants.js` (a parse error is fine, the engine's
+wording for a programming error is a crash), and
+`tests/unit/fuzz-binary-targets-live.test.js` feeds each target its
+real fixtures unmutated and requires a clean parse. A new target for
+an analyzer that catches its own exceptions needs both.
+
 The exception is `binary/evtx-renderer`, which fuzzes `_parse(bytes)`
 directly (the binary walker) rather than the 1-line
 `analyzeForSecurity` delegate to `EvtxDetector` (already covered by
