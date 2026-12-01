@@ -1,202 +1,170 @@
 rule MachO_Atomic_Stealer_Keychain {
   meta:
-    description = "Atomic Stealer / AMOS infostealer — Keychain credential theft patterns"
+    description = "Atomic Stealer / AMOS-style infostealer — names the login Keychain file together with three or more browser credential stores or wallet directories"
     severity    = "critical"
     category    = "malware"
     mitre       = "T1555.001"
+    applies_to  = "macho"
   strings:
-    $magic1 = { CF FA ED FE }
-    $magic2 = { CE FA ED FE }
-    $magic3 = { CA FE BA BE }
-    $kc1 = "SecKeychainFindGenericPassword" ascii
-    $kc2 = "SecKeychainFindInternetPassword" ascii
-    $kc3 = "SecItemCopyMatching" ascii
-    $kc4 = "SecKeychainItemCopyContent" ascii
-    $kc5 = "login.keychain" ascii
-    $browser1 = "Login Data" ascii
-    $browser2 = "Chrome" ascii
-    $browser3 = "Firefox" ascii
-    $browser4 = "Cookies" ascii
+    $kc = "login.keychain" ascii
+    $store1 = "Login Data" ascii
+    $store2 = "Web Data" ascii
+    $store3 = "key4.db" ascii
+    $store4 = "logins.json" ascii
+    $store5 = "cookies.sqlite" ascii
+    $store6 = "Cookies.binarycookies" ascii
+    $store7 = "Local Extension Settings" ascii
+    $store8 = "/Exodus/" ascii
+    $store9 = "/electrum/wallets" ascii nocase
+    $store10 = "Application Support/Google/Chrome" ascii
+    $store11 = "Application Support/Firefox/Profiles" ascii
+    $store12 = "BraveSoftware/Brave-Browser" ascii
   condition:
-    ($magic1 at 0 or $magic2 at 0 or $magic3 at 0) and
-    (2 of ($kc*)) and (1 of ($browser*))
+    $kc and 3 of ($store*)
 }
 
 rule MachO_AMOS_Credential_Prompt {
   meta:
-    description = "AMOS-style credential harvesting via osascript dialog"
+    description = "AMOS-style password harvesting — an osascript dialog with a hidden answer whose input is checked against the account with dscl authonly"
     severity    = "critical"
     category    = "malware"
     mitre       = "T1056.002"
+    applies_to  = "macho"
   strings:
-    $magic1 = { CF FA ED FE }
-    $magic2 = { CE FA ED FE }
-    $magic3 = { CA FE BA BE }
-    $osa1 = "osascript" ascii
-    $osa2 = "/usr/bin/osascript" ascii
-    $dialog1 = "display dialog" ascii
-    $dialog2 = "hidden answer" ascii
-    $dialog3 = "password" ascii nocase
-    $dialog4 = "with icon" ascii
+    $dialog = "display dialog" ascii
+    $hidden = "hidden answer" ascii
+    $check1 = "authonly" ascii
+    $check2 = "-authonly" ascii
   condition:
-    ($magic1 at 0 or $magic2 at 0 or $magic3 at 0) and
-    (1 of ($osa*)) and (2 of ($dialog*))
+    $dialog and $hidden and 1 of ($check*)
+}
+
+rule MachO_Osascript_Password_Prompt {
+  meta:
+    description = "Executable shows its own password prompt through osascript (display dialog with a hidden answer) instead of a system authorisation dialog"
+    severity    = "high"
+    category    = "credential-access"
+    mitre       = "T1056.002"
+    applies_to  = "macho"
+  strings:
+    $osa = "osascript" ascii
+    $dialog = "display dialog" ascii
+    $hidden = "hidden answer" ascii
+  condition:
+    $osa and $dialog and $hidden
 }
 
 rule MachO_Reverse_Shell {
   meta:
-    description = "Reverse shell pattern — socket + dup2 + exec combination"
-    severity    = "critical"
-    category    = "malware"
+    description = "Reverse shell — a /dev/tcp target with host and port, a small binary that connects out and wires the socket to a shell without ever listening, or an embedded Python / Perl shell one-liner"
+    severity    = "high"
+    category    = "backdoor"
     mitre       = "T1059.004"
+    applies_to  = "macho"
   strings:
-    $magic1 = { CF FA ED FE }
-    $magic2 = { CE FA ED FE }
-    $magic3 = { CA FE BA BE }
-    $s1 = "_socket" ascii
-    $s2 = "_connect" ascii
-    $s3 = "_dup2" ascii
-    $s4 = "_execve" ascii
-    $s5 = "_execvp" ascii
-    $s6 = "/bin/sh" ascii
-    $s7 = "/bin/bash" ascii
-    $s8 = "/bin/zsh" ascii
+    $sock = "_socket" ascii
+    $conn = "_connect" ascii
+    $dup = "_dup2" ascii
+    $exec1 = "_execve" ascii
+    $exec2 = "_execvp" ascii
+    $exec3 = "_execl" ascii
+    $sh1 = "/bin/sh" ascii
+    $sh2 = "/bin/bash" ascii
+    $sh3 = "/bin/zsh" ascii
+    $srv1 = "_accept" ascii
+    $srv2 = "_listen" ascii
+    $devtcp = /\/dev\/(tcp|udp)\/[0-9A-Za-z.\-]{3,64}\/[0-9]{2,5}/
+    $py1 = "import socket" ascii
+    $py2 = "os.dup2(" ascii
+    $perl1 = "IO::Socket" ascii
+    $perl2 = /open\s*\(\s*STDIN\s*,\s*["']>&/
   condition:
-    ($magic1 at 0 or $magic2 at 0 or $magic3 at 0) and
-    $s1 and $s3 and (1 of ($s4, $s5)) and (1 of ($s6, $s7, $s8))
+    $devtcp or
+    (filesize < 256KB and $sock and $conn and $dup and 1 of ($exec*) and 1 of ($sh*) and not $srv1 and not $srv2) or
+    ($py1 and $py2) or
+    ($perl1 and $perl2)
 }
 
 rule MachO_RAT_Surveillance {
   meta:
-    description = "Remote access tool — screen capture and keylogging capabilities"
+    description = "Remote access tool shape — a keyboard event tap, screen capture and a network socket in one binary"
     severity    = "high"
     category    = "malware"
     mitre       = "T1113"
+    applies_to  = "macho"
   strings:
-    $magic1 = { CF FA ED FE }
-    $magic2 = { CE FA ED FE }
-    $magic3 = { CA FE BA BE }
-    $sc1 = "CGDisplayCreateImage" ascii
-    $sc2 = "CGWindowListCreateImage" ascii
-    $sc3 = "CGEventTapCreate" ascii
-    $sc4 = "AVCaptureDevice" ascii
-    $sc5 = "CGEventGetIntegerValueField" ascii
+    $tap = "CGEventTapCreate" ascii
+    $shot1 = "CGDisplayCreateImage" ascii
+    $shot2 = "CGWindowListCreateImage" ascii
     $net1 = "_socket" ascii
     $net2 = "_connect" ascii
-    $net3 = "_send" ascii
+    $net3 = "NSURLSession" ascii
   condition:
-    ($magic1 at 0 or $magic2 at 0 or $magic3 at 0) and
-    (2 of ($sc*)) and (1 of ($net*))
+    $tap and 1 of ($shot*) and 1 of ($net*)
 }
 
 rule MachO_Privilege_Escalation {
   meta:
-    description = "Privilege escalation via AuthorizationExecuteWithPrivileges or osascript admin prompt"
-    severity    = "high"
+    description = "Executable asks for root through AppleScript (do shell script … with administrator privileges) — a password prompt the program words itself"
+    severity    = "medium"
     category    = "exploit"
     mitre       = "T1548.004"
+    applies_to  = "macho"
   strings:
-    $magic1 = { CF FA ED FE }
-    $magic2 = { CE FA ED FE }
-    $magic3 = { CA FE BA BE }
-    $pe1 = "AuthorizationExecuteWithPrivileges" ascii
-    $pe2 = "AuthorizationCreate" ascii
-    $pe3 = "with administrator privileges" ascii
-    $pe4 = "do shell script" ascii
-    $pe5 = "sudo" ascii
+    $admin = "with administrator privileges" ascii
+    $shell = "do shell script" ascii
   condition:
-    ($magic1 at 0 or $magic2 at 0 or $magic3 at 0) and
-    ($pe1 or ($pe2 and $pe1) or ($pe3 and $pe4) or ($pe4 and $pe5))
+    $admin and $shell
 }
 
 rule MachO_Persistence_LaunchAgent {
   meta:
-    description = "Persistence via LaunchAgent/LaunchDaemon plist installation"
-    severity    = "high"
+    description = "Executable carries a launchd job definition (RunAtLoad with ProgramArguments) and a LaunchAgents / LaunchDaemons path to install it to"
+    severity    = "medium"
     category    = "persistence"
     mitre       = "T1543.001"
+    applies_to  = "macho"
   strings:
-    $magic1 = { CF FA ED FE }
-    $magic2 = { CE FA ED FE }
-    $magic3 = { CA FE BA BE }
-    $la1 = "LaunchAgents" ascii
-    $la2 = "LaunchDaemons" ascii
-    $la3 = "/Library/LaunchAgents" ascii
-    $la4 = "/Library/LaunchDaemons" ascii
-    $la5 = "~/Library/LaunchAgents" ascii
-    $plist1 = "RunAtLoad" ascii
-    $plist2 = "KeepAlive" ascii
-    $plist3 = "ProgramArguments" ascii
-    $plist4 = ".plist" ascii
+    $dir1 = "/Library/LaunchAgents" ascii
+    $dir2 = "/Library/LaunchDaemons" ascii
+    $run = "RunAtLoad" ascii
+    $args = "ProgramArguments" ascii
   condition:
-    ($magic1 at 0 or $magic2 at 0 or $magic3 at 0) and
-    (1 of ($la*)) and (1 of ($plist*))
+    1 of ($dir*) and $run and $args
 }
 
 rule MachO_Persistence_LoginItem {
   meta:
-    description = "Persistence via login items API"
-    severity    = "medium"
+    description = "Executable can register a login item (SMLoginItemSetEnabled / LSSharedFileList) — how applications start at login, and a persistence route"
+    severity    = "low"
     category    = "persistence"
     mitre       = "T1547.015"
+    applies_to  = "macho"
   strings:
-    $magic1 = { CF FA ED FE }
-    $magic2 = { CE FA ED FE }
-    $magic3 = { CA FE BA BE }
     $li1 = "SMLoginItemSetEnabled" ascii
     $li2 = "LSSharedFileListInsertItemURL" ascii
-    $li3 = "LSSharedFileListCreate" ascii
-    $li4 = "kLSSharedFileListSessionLoginItems" ascii
-    $li5 = "com.apple.loginitems" ascii
+    $li3 = "kLSSharedFileListSessionLoginItems" ascii
+    $li4 = "com.apple.loginitems" ascii
   condition:
-    ($magic1 at 0 or $magic2 at 0 or $magic3 at 0) and
-    (1 of ($li*))
-}
-
-rule MachO_Anti_Debug {
-  meta:
-    description = "Anti-debugging via ptrace PT_DENY_ATTACH or sysctl anti-debug"
-    severity    = "high"
-    category    = "evasion"
-    mitre       = "T1497.001"
-  strings:
-    $magic1 = { CF FA ED FE }
-    $magic2 = { CE FA ED FE }
-    $magic3 = { CA FE BA BE }
-    $ad1 = "_ptrace" ascii
-    $ad2 = "PT_DENY_ATTACH" ascii
-    $ad3 = { 1F 00 00 00 }
-    $sc1 = "_sysctl" ascii
-    $sc2 = "kern.proc.pid" ascii
-    $sc3 = "P_TRACED" ascii
-    $sc4 = "_isatty" ascii
-  condition:
-    ($magic1 at 0 or $magic2 at 0 or $magic3 at 0) and
-    (($ad1 and ($ad2 or $ad3)) or ($sc1 and ($sc2 or $sc3)) or ($ad1 and $sc4))
+    1 of ($li*)
 }
 
 rule MachO_VM_Detection {
   meta:
-    description = "Virtual machine detection — VMware, VirtualBox, Parallels checks"
+    description = "Virtual machine check — reads the hypervisor flag, or the hardware model alongside VMware / VirtualBox / Parallels / QEMU names"
     severity    = "medium"
     category    = "evasion"
     mitre       = "T1497.001"
+    applies_to  = "macho"
   strings:
-    $magic1 = { CF FA ED FE }
-    $magic2 = { CE FA ED FE }
-    $magic3 = { CA FE BA BE }
-    $vm1 = "VMware" ascii nocase
-    $vm2 = "VirtualBox" ascii nocase
-    $vm3 = "Parallels" ascii nocase
-    $vm4 = "QEMU" ascii nocase
-    $vm5 = "hw.model" ascii
-    $vm6 = "kern.hv_vmm_present" ascii
-    $vm7 = "sysctl.proc_translated" ascii
-    $sc1 = "_sysctl" ascii
-    $sc2 = "IOServiceMatching" ascii
+    $vendor1 = "VMware" ascii
+    $vendor2 = "VirtualBox" ascii
+    $vendor3 = "Parallels" ascii
+    $vendor4 = "QEMU" ascii
+    $model = "hw.model" ascii
+    $flag = "kern.hv_vmm_present" ascii
   condition:
-    ($magic1 at 0 or $magic2 at 0 or $magic3 at 0) and
-    (2 of ($vm*)) and (1 of ($sc*))
+    ($flag and 1 of ($vendor*)) or ($model and 3 of ($vendor*))
 }
 
 rule MachO_Packed_UPX {
@@ -205,32 +173,27 @@ rule MachO_Packed_UPX {
     severity    = "medium"
     category    = "packer"
     mitre       = "T1027.002"
+    applies_to  = "macho"
   strings:
-    $magic1 = { CF FA ED FE }
-    $magic2 = { CE FA ED FE }
-    $magic3 = { CA FE BA BE }
     $upx1 = "UPX!" ascii
-    $upx2 = "UPX0" ascii
-    $upx3 = "$Info: This file is packed with the UPX" ascii
+    $upx2 = "$Info: This file is packed with the UPX" ascii
   condition:
-    ($magic1 at 0 or $magic2 at 0 or $magic3 at 0) and
-    (1 of ($upx*))
+    1 of ($upx*)
 }
 
 rule MachO_Encrypted_Binary {
   meta:
-    description = "Encrypted Mach-O binary — LC_ENCRYPTION_INFO with active encryption"
-    severity    = "high"
+    description = "Encrypted Mach-O binary — LC_ENCRYPTION_INFO with a non-zero cryptid, so the code on disk is ciphertext"
+    severity    = "medium"
     category    = "packer"
     mitre       = "T1027.002"
+    applies_to  = "macho"
   strings:
-    $magic1 = { CF FA ED FE }
-    $magic2 = { CE FA ED FE }
-    $lc_enc32 = { 21 00 00 00 14 00 00 00 }
-    $lc_enc64 = { 2C 00 00 00 18 00 00 00 }
+    $enc32 = { 21 00 00 00 14 00 00 00 }
+    $enc64 = { 2C 00 00 00 18 00 00 00 }
   condition:
-    ($magic1 at 0 or $magic2 at 0) and
-    (($lc_enc32 in (0..4096)) or ($lc_enc64 in (0..4096)))
+    for any i in (1..#enc32) : ( @enc32[i] < 8192 and uint32(@enc32[i] + 16) != 0 ) or
+    for any i in (1..#enc64) : ( @enc64[i] < 8192 and uint32(@enc64[i] + 16) != 0 )
 }
 
 rule MachO_Cryptominer {
@@ -239,130 +202,109 @@ rule MachO_Cryptominer {
     severity    = "high"
     category    = "cryptominer"
     mitre       = "T1496"
+    applies_to  = "macho"
   strings:
-    $magic1 = { CF FA ED FE }
-    $magic2 = { CE FA ED FE }
-    $magic3 = { CA FE BA BE }
-    $m1 = "stratum+tcp://" ascii
-    $m2 = "stratum+ssl://" ascii
-    $m3 = "mining.pool" ascii nocase
-    $m4 = "xmrig" ascii nocase
-    $m5 = "cryptonight" ascii nocase
-    $m6 = "randomx" ascii nocase
-    $m7 = "hashrate" ascii nocase
-    $m8 = "pool_address" ascii nocase
-    $wallet = /[13][a-km-zA-HJ-NP-Z1-9]{25,34}/ ascii
+    $s1 = "stratum+tcp://" ascii
+    $s2 = "stratum+ssl://" ascii
+    $s3 = "stratum+tls://" ascii
+    $s4 = "xmrig" ascii nocase
+    $s5 = "cryptonight" ascii nocase
+    $s6 = "randomx" ascii nocase
+    $s7 = "--donate-level" ascii
+    $s8 = "mining.subscribe" ascii
+    $s9 = "mining.authorize" ascii
   condition:
-    ($magic1 at 0 or $magic2 at 0 or $magic3 at 0) and
-    (2 of ($m*) or ($wallet and 1 of ($m*)))
+    2 of them
 }
 
 rule MachO_Dylib_Hijack {
   meta:
-    description = "DYLD injection / dylib hijacking indicators"
-    severity    = "high"
+    description = "Executable names DYLD_INSERT_LIBRARIES — the variable that injects a library into another program at launch; launchers, debuggers and tools that scrub the environment name it too"
+    severity    = "low"
     category    = "exploit"
-    mitre       = "T1574.004"
+    mitre       = "T1574.006"
+    applies_to  = "macho"
   strings:
-    $magic1 = { CF FA ED FE }
-    $magic2 = { CE FA ED FE }
-    $magic3 = { CA FE BA BE }
-    $dh1 = "DYLD_INSERT_LIBRARIES" ascii
-    $dh2 = "DYLD_LIBRARY_PATH" ascii
-    $dh3 = "DYLD_FRAMEWORK_PATH" ascii
-    $dh4 = "@rpath" ascii
-    $dh5 = "@loader_path/../Frameworks" ascii
-    $dh6 = "NSCreateObjectFileImageFromMemory" ascii
-    $dh7 = "_dlopen" ascii
-    $dh8 = "DYLD_PRINT_LIBRARIES" ascii
+    $dyld = "DYLD_INSERT_LIBRARIES" ascii
   condition:
-    ($magic1 at 0 or $magic2 at 0 or $magic3 at 0) and
-    (($dh1 or $dh2 or $dh3) or ($dh6 and $dh7) or (2 of ($dh4, $dh5, $dh8)))
+    $dyld
 }
 
 rule MachO_Camera_Microphone {
   meta:
-    description = "Camera/microphone access — potential surveillance malware"
-    severity    = "high"
-    category    = "malware"
+    description = "Executable uses the camera or microphone capture APIs"
+    severity    = "low"
+    category    = "collection"
     mitre       = "T1123"
+    applies_to  = "macho"
   strings:
-    $magic1 = { CF FA ED FE }
-    $magic2 = { CE FA ED FE }
-    $magic3 = { CA FE BA BE }
-    $cam1 = "AVCaptureDevice" ascii
-    $cam2 = "AVCaptureSession" ascii
-    $cam3 = "AVCaptureVideoDataOutput" ascii
-    $cam4 = "AVCaptureAudioDataOutput" ascii
-    $cam5 = "kTCCServiceCamera" ascii
-    $cam6 = "kTCCServiceMicrophone" ascii
-    $tcc1 = "com.apple.TCC" ascii
-    $tcc2 = "tcc.db" ascii
+    $cam1 = "AVCaptureSession" ascii
+    $cam2 = "AVCaptureVideoDataOutput" ascii
+    $cam3 = "AVCaptureAudioDataOutput" ascii
+    $cam4 = "AVCaptureDeviceInput" ascii
   condition:
-    ($magic1 at 0 or $magic2 at 0 or $magic3 at 0) and
-    ((2 of ($cam*)) or (1 of ($tcc*) and 1 of ($cam*)))
+    2 of them
+}
+
+rule MachO_TCC_Database_Access {
+  meta:
+    description = "Executable names the TCC privacy database file — reading or editing it directly sidesteps the camera, microphone and disk-access consent prompts"
+    severity    = "medium"
+    category    = "evasion"
+    mitre       = "T1548.006"
+    applies_to  = "macho"
+  strings:
+    $db1 = "com.apple.TCC/TCC.db" ascii
+    $db2 = "com.apple.TCC/tcc.db" ascii
+  condition:
+    any of them
 }
 
 rule MachO_Suspicious_Entitlements {
   meta:
-    description = "Suspicious code signing entitlements that weaken security"
-    severity    = "medium"
+    description = "Code signature carries two or more entitlements that relax the hardened runtime (library validation off, unsigned executable memory, JIT, debuggable) — usual for browsers, Electron apps and language runtimes"
+    severity    = "low"
     category    = "evasion"
     mitre       = "T1553"
+    applies_to  = "macho"
   strings:
-    $magic1 = { CF FA ED FE }
-    $magic2 = { CE FA ED FE }
-    $magic3 = { CA FE BA BE }
     $ent1 = "com.apple.security.cs.disable-library-validation" ascii
     $ent2 = "com.apple.security.cs.allow-unsigned-executable-memory" ascii
     $ent3 = "com.apple.security.cs.disable-executable-page-protection" ascii
     $ent4 = "com.apple.security.get-task-allow" ascii
     $ent5 = "com.apple.security.cs.allow-jit" ascii
   condition:
-    ($magic1 at 0 or $magic2 at 0 or $magic3 at 0) and
-    (2 of ($ent*))
+    2 of them
 }
 
 rule MachO_Adware_Installer {
   meta:
-    description = "Adware/bundleware installer patterns — system modification indicators"
+    description = "Executable drives networksetup to change the system proxy or DNS servers — traffic redirection used by adware and proxy malware"
     severity    = "medium"
     category    = "adware"
-    mitre       = "T1176"
+    mitre       = "T1090"
+    applies_to  = "macho"
   strings:
-    $magic1 = { CF FA ED FE }
-    $magic2 = { CE FA ED FE }
-    $magic3 = { CA FE BA BE }
-    $ad1 = "SystemConfiguration" ascii
-    $ad2 = "SCDynamicStore" ascii
-    $ad3 = "networksetup" ascii
-    $ad4 = "scutil" ascii
-    $ad5 = "dscl" ascii
-    $proxy1 = "autoproxy" ascii nocase
-    $proxy2 = "webproxy" ascii nocase
-    $proxy3 = "socksproxy" ascii nocase
-    $dns1 = "setdnsservers" ascii nocase
-    $dns2 = "/etc/hosts" ascii
+    $tool = "networksetup" ascii
+    $set1 = "-setwebproxy" ascii nocase
+    $set2 = "-setsecurewebproxy" ascii nocase
+    $set3 = "-setautoproxyurl" ascii nocase
+    $set4 = "-setsocksfirewallproxy" ascii nocase
+    $set5 = "-setdnsservers" ascii nocase
   condition:
-    ($magic1 at 0 or $magic2 at 0 or $magic3 at 0) and
-    (2 of ($ad*) and (1 of ($proxy*) or 1 of ($dns*)))
+    $tool and 1 of ($set*)
 }
 
 rule MachO_Fileless_Execution {
   meta:
-    description = "Fileless Mach-O execution via NSCreateObjectFileImageFromMemory"
-    severity    = "critical"
+    description = "Fileless Mach-O execution — NSCreateObjectFileImageFromMemory with NSLinkModule loads code from memory without a file on disk"
+    severity    = "high"
     category    = "exploit"
     mitre       = "T1620"
+    applies_to  = "macho"
   strings:
-    $magic1 = { CF FA ED FE }
-    $magic2 = { CE FA ED FE }
-    $magic3 = { CA FE BA BE }
     $fl1 = "NSCreateObjectFileImageFromMemory" ascii
     $fl2 = "NSLinkModule" ascii
-    $fl3 = "NSLookupSymbolInModule" ascii
-    $fl4 = "NSAddressOfSymbol" ascii
   condition:
-    ($magic1 at 0 or $magic2 at 0 or $magic3 at 0) and
-    ($fl1 and $fl2)
+    $fl1 and $fl2
 }

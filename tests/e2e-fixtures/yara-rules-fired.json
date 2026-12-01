@@ -292,14 +292,14 @@
     ],
     "examples/pe/example.exe": [
       "Info_Debugger_Detection",
-      "Info_Timing_Based_Evasion",
-      "PE_Anti_Debug_Techniques"
+      "Info_Timing_Based_Evasion"
     ],
     "examples/pe/example.xll": [
       "AddIn_XLL_File",
       "Info_Contains_DLL_Export",
       "Info_Contains_DotNet_Assembly",
       "PE_Dot_NET_Assembly",
+      "PE_Embedded_PE",
       "PE_XLL_ExcelDNA_Managed",
       "PE_XLL_Excel_AddIn"
     ],
@@ -452,8 +452,8 @@
   "summary": {
     "anchorFixtures": 82,
     "rulesFiredInCorpus": 284,
-    "rulesUnanchored": 309,
-    "totalRulesDefined": 593
+    "rulesUnanchored": 310,
+    "totalRulesDefined": 594
   },
   "unanchoredRules": [
     "AD_Database_Dump",
@@ -504,7 +504,6 @@
     "ELF_Proc_Hiding",
     "ELF_Ptrace_AntiDebug",
     "ELF_Reverse_Shell",
-    "ELF_Self_Deletion",
     "ELF_UPX_Packed",
     "Encoded_Base64_OLE_Document",
     "Encoded_Base64_PDF",
@@ -609,13 +608,13 @@
     "MSI_Suspicious_CustomAction",
     "MachO_AMOS_Credential_Prompt",
     "MachO_Adware_Installer",
-    "MachO_Anti_Debug",
     "MachO_Atomic_Stealer_Keychain",
     "MachO_Camera_Microphone",
     "MachO_Cryptominer",
     "MachO_Dylib_Hijack",
     "MachO_Encrypted_Binary",
     "MachO_Fileless_Execution",
+    "MachO_Osascript_Password_Prompt",
     "MachO_Packed_UPX",
     "MachO_Persistence_LaunchAgent",
     "MachO_Persistence_LoginItem",
@@ -623,6 +622,7 @@
     "MachO_RAT_Surveillance",
     "MachO_Reverse_Shell",
     "MachO_Suspicious_Entitlements",
+    "MachO_TCC_Database_Access",
     "MachO_VM_Detection",
     "Msiexec_Remote_Install",
     "Netsh_PortProxy_Forwarding",
@@ -666,13 +666,13 @@
     "PDF_URI_Link",
     "PDF_XFA_Form",
     "PE_ASPack_Packed",
+    "PE_Anti_Debug_Techniques",
     "PE_AutoIT_Compiled",
     "PE_Cobalt_Strike_Indicators",
     "PE_Compiled_AutoHotkey",
     "PE_Credential_Theft_APIs",
     "PE_Download_Execute",
     "PE_Dynamic_API_Resolution",
-    "PE_Embedded_PE",
     "PE_Enigma_Packed",
     "PE_Go_Binary",
     "PE_Installer_InnoSetup",
@@ -699,6 +699,7 @@
     "PostEx_Tool_Reference",
     "PowerShell_SecureString_Inline_Key",
     "PowerShell_TCPClient_RevShell",
+    "Private_Key_Embedded_In_Binary",
     "Punycode_IDN_Homograph",
     "REG_File_Association_Hijack",
     "REG_IFEO_Debugger",

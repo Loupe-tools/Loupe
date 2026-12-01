@@ -42,8 +42,8 @@ rule PE_Download_Execute
 rule PE_Suspicious_Imports_Cluster
 {
     meta:
-        description = "PE imports three or more injection, download or execution APIs — the PE view weighs imports by signer and size"
-        severity    = "medium"
+        description = "PE names three or more process, memory or download APIs that droppers and injectors use — common in system tools; the PE view rates the import table itself"
+        severity    = "low"
         category    = "execution"
         mitre       = "T1055"
 

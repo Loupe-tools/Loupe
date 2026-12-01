@@ -282,8 +282,8 @@ const _CAPABILITIES = [
     category: 'cred-theft',
     mitre: 'T1555.001',
     platform: ['macho'],
-    description: 'References the Keychain database files directly rather than going through the Keychain API — stealers copy them for offline cracking.',
-    need: [{ strings: ['login.keychain', '/library/keychains/'] }],
+    description: 'References the login Keychain database file directly rather than going through the Keychain API — stealers copy it for offline cracking. The system Keychains that hold root certificates do not count.',
+    need: [{ strings: ['login.keychain'] }],
   },
   {
     id: 'creds-shadow',
@@ -387,10 +387,11 @@ const _CAPABILITIES = [
   },
 
   // ── Network / C2 ─────────────────────────────────────────────────────
+  // Talking to the network is what most software does: both are `low`.
   {
     id: 'network-winhttp',
     name: 'Network Client (WinHTTP/WinInet)',
-    severity: 'medium',
+    severity: 'low',
     category: 'networking',
     mitre: 'T1071.001',
     platform: ['pe'],
@@ -407,7 +408,7 @@ const _CAPABILITIES = [
   {
     id: 'network-sockets',
     name: 'Network Client (raw sockets)',
-    severity: 'medium',
+    severity: 'low',
     category: 'networking',
     mitre: 'T1095',
     description: 'Raw sockets (WSAStartup/socket/connect) — custom protocol or non-HTTP C2.',

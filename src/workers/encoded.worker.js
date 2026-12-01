@@ -49,7 +49,7 @@
 // --------------------
 // in:  { textContent: string,
 //        rawBytes: ArrayBuffer (transferred),
-//        options:   { fileType?, mimeAttachments?, maxRecursionDepth?,
+//        options:   { fileType?, formatTag?, mimeAttachments?, maxRecursionDepth?,
 //                     maxCandidatesPerType? } }
 //
 // out (success):
@@ -130,6 +130,7 @@ self.onmessage = async function (ev) {
 
     const findings = await detector.scan(textContent, rawBytes, {
       fileType:        options.fileType,
+      formatTag:       options.formatTag,
       mimeAttachments: options.mimeAttachments || null,
       // existingIOCs is intentionally omitted — the host merges decoded IOCs
       // against `findings.interestingStrings` post-scan, where the canonical

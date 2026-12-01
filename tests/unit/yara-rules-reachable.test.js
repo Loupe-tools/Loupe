@@ -4,8 +4,8 @@
 //  1. Each applies_to token resolves to a format tag Loupe produces (a
 //     typo or a tag no renderer emits silently disables the rule).
 //  2. With its magic bytes written and every string faked as matched (or,
-//     failing that, the strings under `not` removed), the condition is
-//     true under a format tag the rule applies to.
+//     failing that, the strings under `not` / `not N of (...)` removed),
+//     the condition is true under a format tag the rule applies to.
 //
 // Conditions the faked data can't model (fixed offsets, header fields,
 // byte-level loops) are listed in NOT_MODELLED; each has a fixture or
@@ -28,7 +28,9 @@ const NOT_MODELLED = new Set([
   'DMG_Contains_Hidden_App',
   'Office_OLE_Embedded_Object',  // not ($d at 0)
   'Embedded_PE_Header',          // MZ -> e_lfanew -> PE\0\0 loop
-  'Embedded_ZIP_In_Non_Archive', // not ($pk at 0)
+  'Embedded_ZIP_In_Non_Archive', // local-file-header field loop
+  'PE_Embedded_PE',              // MZ -> e_lfanew -> PE\0\0 loop
+  'MachO_Encrypted_Binary',      // LC_ENCRYPTION_INFO cryptid field
 ]);
 const MAGIC_TAG = { 0x5A4D: 'pe', 0x464C457F: 'elf', 0xFEEDFACF: 'macho', 0xFEEDFACE: 'macho', 0xCAFEBABE: 'macho', 0xE011CFD0: 'doc', 0x04034B50: 'docx', 0x4B50: 'docx', 0x46445025: 'pdf', 0x74725C7B: 'rtf' };
 
@@ -87,6 +89,13 @@ test('every condition can be satisfied', () => {
     let ok = Y._evalCondition(cond, fake(ids), r.strings, bytes, { formatTag: tag });
     if (!ok) {
       const negated = new Set((cond.match(/not\s+\$\w+/gi) || []).map(s => s.split(/\s+/)[1]));
+      // `not any of ($tool*)` / `not 2 of ($tbl*, $x)`: drop the whole set.
+      for (const m of cond.matchAll(/not\s+(?:any|all|\d+)\s+of\s+\(([^)]*)\)/gi)) {
+        for (const ref of m[1].split(',').map(t => t.trim()).filter(Boolean)) {
+          const prefix = ref.replace(/\*$/, '');
+          for (const id of ids) if (ref.endsWith('*') ? id.startsWith(prefix) : id === ref) negated.add(id);
+        }
+      }
       ok = Y._evalCondition(cond, fake(new Set([...ids].filter(id => !negated.has(id)))), r.strings, bytes, { formatTag: tag });
     }
     if (!ok) bad.push(`${file} ${r.name}`);

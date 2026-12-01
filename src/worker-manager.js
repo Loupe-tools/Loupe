@@ -614,7 +614,7 @@ window.WorkerManager = (function () {
    *  @param {ArrayBuffer} buffer        bytes to scan; will be transferred
    *  @param {string}      textContent   decoded text passed to `scan()`
    *  @param {object}      [options]     forwarded to the detector:
-   *                                       fileType?, mimeAttachments?,
+   *                                       fileType?, formatTag?, mimeAttachments?,
    *                                       maxRecursionDepth?, maxCandidatesPerType? */
   /** Run an IOC mass-extract pass in a worker. Returns a Promise.
    *  Resolves with `{ findings, droppedByType, totalSeenByType, parseMs }`

@@ -328,3 +328,26 @@ test('rule integrity: every fired capability carries a category', () => {
     assert.match(c.category, /^[a-z-]+$/, `${c.id} has no category`);
   }
 });
+
+test('creds-keychain: the login Keychain file, not the system certificate stores', () => {
+  const ctx = fresh();
+  // libcurl / clamav: read root certificates from the system Keychains.
+  const certs = ctx.Capabilities.detect({
+    format: 'macho', imports: [], dylibs: [],
+    strings: ['/System/Library/Keychains/SystemRootCertificates.keychain', '/Library/Keychains/System.keychain'],
+  });
+  assert.equal(certs.find(c => c.id === 'creds-keychain'), undefined);
+  const stealer = ctx.Capabilities.detect({
+    format: 'macho', imports: [], dylibs: [],
+    strings: ['/Users/%s/Library/Keychains/login.keychain-db'],
+  });
+  assert.ok(stealer.find(c => c.id === 'creds-keychain'));
+});
+
+test('network clients are low: talking to the network is not evidence', () => {
+  const ctx = fresh();
+  const sock = ctx.Capabilities.detect({ format: 'macho', imports: ['socket', 'connect', 'send', 'recv'], dylibs: [], strings: [] });
+  assert.equal(sock.find(c => c.id === 'network-sockets').severity, 'low');
+  const http = ctx.Capabilities.detect({ format: 'pe', imports: ['WinHttpOpen', 'WinHttpSendRequest'], dylibs: [], strings: [] });
+  assert.equal(http.find(c => c.id === 'network-winhttp').severity, 'low');
+});

@@ -507,6 +507,7 @@ extendApp({
             analysisText,
             {
               fileType: ext,
+              formatTag: (this.currentResult && this.currentResult.formatTag) || null,
               mimeAttachments: this.findings._mimeAttachments || null,
               aggressive,
               bruteforce,
@@ -534,6 +535,7 @@ extendApp({
             new Uint8Array(buffer),
             {
               fileType: ext,
+              formatTag: (this.currentResult && this.currentResult.formatTag) || null,
               existingIOCs: this.findings.interestingStrings,
               mimeAttachments: this.findings._mimeAttachments || null,
             }
