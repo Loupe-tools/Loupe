@@ -223,7 +223,7 @@ ZIP listings additionally surface per-entry risk signals classic archive viewers
 
 ## 📈 Timeline
 
-Every `.csv` / `.tsv` / `.evtx` / `.log` / `.jsonl` / `.ndjson` / `.cef` / `.leef` / `.pcap` / `.pcapng` / `.cap` file — and SQLite browser history databases (Chrome / Edge / Firefox) — opens directly in Timeline: scrubber, stacked-bar chart, compact auto-sized virtual grid, and per-column top-value cards on one page. Extensionless drops are routed by magic-byte / text sniff. Generic (non-browser-history) SQLite databases use the tabbed-grid viewer.
+Every `.csv` / `.tsv` / `.evtx` / `.log` / `.jsonl` / `.ndjson` / `.cef` / `.leef` / `.pcap` / `.pcapng` / `.cap` file — and SQLite browser history databases (Chrome / Edge / Firefox) — opens directly in Timeline: scrubber, stacked-bar chart, compact auto-sized virtual grid, and per-column top-value cards on one page. Extensionless drops are routed by magic-byte / text sniff. A `.csv`, `.tsv` or `.log` name on a file that is not text (an executable or archive under a harmless name) is ignored, and the file gets the normal analysis. Generic (non-browser-history) SQLite databases use the tabbed-grid viewer.
 
 `.log` files are dispatched by content sniff. Each format yields a stable column projection so filtering, sorting, and the histogram stack column behave consistently across vendor variants.
 

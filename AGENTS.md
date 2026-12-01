@@ -104,7 +104,9 @@ CI on `main`, then signs, releases, and deploys. Actions are pinned by SHA.
   one workspace entry, a composite view (`timeline-composite.js`,
   `timeline-mapper.js`) with 9 canonical columns (`__source`, `Timestamp`,
   `Host`, `User`, `EventID`, `Severity`, `Category`, `SourceIP`, `DestIP`).
-  PCAP and non-browser SQLite never merge.
+  PCAP and non-browser SQLite never merge. The route is by name, so
+  `.csv` / `.tsv` / `.log` must pass `timelineLooksBinary` first: binary
+  content goes to the analyser.
 - Renderers mutate `app.findings` / `app.currentResult` in place, fenced by
   the render epoch.
 

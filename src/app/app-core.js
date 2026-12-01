@@ -1024,8 +1024,7 @@ class App {
       if (this._timelineTryHandle && this._isTimelineExt) {
         const allEligible = fileList.every(f => {
           if (!f || !f.name) return false;
-          const ext = f.name.split('.').pop().toLowerCase();
-          return TIMELINE_MERGE_ELIGIBLE_KINDS.has(ext);
+          return TIMELINE_MERGE_ELIGIBLE_KINDS.has(timelineFileExt(f.name));
         });
         if (allEligible) {
           this._openTimelineSet(fileList);

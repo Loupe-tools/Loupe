@@ -116,6 +116,42 @@ const TIMELINE_EXTS = new Set(['csv', 'tsv', 'evtx', 'sqlite', 'db', 'log',
                                'jsonl', 'ndjson', 'cef', 'leef',
                                'pcap', 'pcapng', 'cap']);
 
+// Lowercased extension of a file name, or '' when the name has no dot.
+// A file called `csv` or `log` has no extension; it is not a CSV.
+function timelineFileExt(name) {
+  const n = String(name || '');
+  const dot = n.lastIndexOf('.');
+  return dot < 0 ? '' : n.slice(dot + 1).toLowerCase();
+}
+
+// True when the head of the buffer is plainly not text: a PDF, or four or
+// more different control bytes in the first 4 KB (executables, archives,
+// images and Office files all qualify within their first few dozen bytes).
+//
+// `.csv`, `.tsv` and `.log` say nothing about the bytes, and the delimited
+// parser turns anything into rows, so the router asks this before trusting
+// one of those names — an executable renamed `invoice.csv` must reach the
+// analyser, not a grid. One repeated control byte is still text: UTF-16
+// (NUL), Hive `^A`-delimited exports, ANSI colour escapes.
+function timelineLooksBinary(buffer) {
+  if (!buffer || !buffer.byteLength) return false;
+  const b = new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 4096));
+  if (b.length >= 5 && b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44
+      && b[3] === 0x46 && b[4] === 0x2D) return true;   // %PDF-
+  const seen = new Uint8Array(32);
+  let distinct = 0;
+  for (let i = 0; i < b.length; i++) {
+    const c = b[i];
+    // TAB, LF, VT, FF, CR and ESC appear in ordinary text.
+    if (c >= 0x20 || (c >= 0x09 && c <= 0x0D) || c === 0x1B) continue;
+    if (!seen[c]) {
+      seen[c] = 1;
+      if (++distinct >= 4) return true;
+    }
+  }
+  return false;
+}
+
 // ── CLF (Common / Combined Log Format) helpers ─────────────────────────────
 // Apache / Nginx access logs use a bracketed date token containing a
 // single space: `[20/Jun/2012:19:05:12 +0200]`. A naive single-space
