@@ -138,7 +138,31 @@ class PdfRenderer {
     const aug = ContainerYara.buffer(buffer, this._objStmBytes.concat(scripts.map(s => s.source)));
     if (aug) f.augmentedBuffer = aug;
     this._objStmBytes = [];
+    // The attachments, for the contents scan. One whose bytes pdf.js did
+    // not hand over (encrypted, or only named in the raw scan) is listed
+    // as unreadable.
+    const files = PdfRenderer.attachments(f);
+    if (files.length) {
+      const paths = PdfRenderer.attachmentPaths(files);
+      f._innerFiles = files.map((e, i) => {
+        if (!e.data || !e.data.length) return InnerFiles.unreadable(paths[i], e.size || 0);
+        const entry = InnerFiles.entry(paths[i], e.data.length, () => e.data);
+        entry.name = e.name || 'embedded';
+        return entry;
+      });
+    }
     return f;
+  }
+
+  // The embedded files the analysis found, in table order.
+  static attachments(findings) {
+    return ((findings && findings.metadata && findings.metadata.embeddedFiles) || []).filter(e => !!e);
+  }
+
+  // A path per embedded file, unique within the PDF: its name, numbered
+  // when two share one.
+  static attachmentPaths(files) {
+    return InnerFiles.uniquePaths(files.map(e => e.name || 'embedded'));
   }
 
   async _analyzeForSecurity(buffer, fileName) {
@@ -753,7 +777,10 @@ class PdfRenderer {
     }
 
     // Also catch legacy /Type /EmbeddedFile streams without /Filespec wrappers
-    // (their /Subtype indicates MIME; name is harder to recover here)
+    // (their /Subtype indicates MIME; name is harder to recover here). A
+    // /Filespec that gives no /Size is matched to one such stream by count:
+    // its stream is that file, not another one.
+    let unsized = out.filter(o => !o.size).length;
     const efRe = /\/Type\s*\/EmbeddedFile\b([\s\S]{0,512}?)(?=stream|endobj|\/Type\s*\/|$)/g;
     while ((m = efRe.exec(raw)) !== null) {
       const body = m[1];
@@ -761,6 +788,7 @@ class PdfRenderer {
       const sizeM = body.match(/\/Length\s+(\d+)/);
       // Only add if we don't already have an equivalent Filespec-based entry
       if (!out.some(o => o.mime === mime && (o.size || 0) === (sizeM ? parseInt(sizeM[1], 10) : 0))) {
+        if (unsized > 0) { unsized--; continue; }
         out.push({
           name: '(stream)',
           mime: mime ? mime.replace(/#20/g, ' ') : '',
@@ -1134,7 +1162,8 @@ class PdfRenderer {
   _renderExtractedBanner(wrap, findings, fileName) {
     if (!findings || !findings.metadata) return;
     const scripts = findings.metadata.pdfJavaScripts || [];
-    const files = (findings.metadata.embeddedFiles || []).filter(e => !!e);
+    const files = PdfRenderer.attachments(findings);
+    const paths = PdfRenderer.attachmentPaths(files);
     if (!scripts.length && !files.length) return;
 
     const banner = document.createElement('div');
@@ -1160,9 +1189,11 @@ class PdfRenderer {
       thead.appendChild(headerRow); attTbl.appendChild(thead);
 
       const tbody = document.createElement('tbody');
-      for (const e of files) {
+      files.forEach((e, fi) => {
         const tr = document.createElement('tr');
         if (e.data) tr.classList.add('zip-row-clickable');
+        // The contents scan puts this file's verdict on the row.
+        tr.dataset.innerPath = paths[fi];
 
         const tdIcon = document.createElement('td'); tdIcon.className = 'zip-icon';
         tdIcon.textContent = this._getFileIcon(e.name); tr.appendChild(tdIcon);
@@ -1212,7 +1243,7 @@ class PdfRenderer {
         }
         tr.appendChild(tdAct);
         tbody.appendChild(tr);
-      }
+      });
       attTbl.appendChild(tbody); wrap.appendChild(attTbl);
     }
 

@@ -162,6 +162,8 @@ class MsiRenderer {
       }
       stTbl.appendChild(hdr);
 
+      // The contents scan puts each carried file's verdict on its row.
+      const innerPath = new Map(this._innerStreams(this._ole).map(st => [st.rawName, st.path]));
       for (const s of analysis.streams) {
         const tr = document.createElement('tr');
         tr.classList.add('zip-row-clickable');
@@ -169,6 +171,7 @@ class MsiRenderer {
         const tdN = document.createElement('td'); tdN.className = 'lnk-val';
         tdN.textContent = s.name;
         tdN.style.cssText = 'font-family:monospace;font-size:12px;';
+        if (innerPath.has(s.rawName)) tdN.dataset.innerPath = innerPath.get(s.rawName);
 
         const tdS = document.createElement('td'); tdS.className = 'lnk-val';
         tdS.textContent = this._fmtBytes(s.size);
@@ -306,6 +309,14 @@ class MsiRenderer {
         url: `${ole.streamMeta.size} OLE stream(s), ${tables.length} MSI table(s)`,
         severity: 'info',
       bucket: 'externalRefs' });
+
+      // The files the package carries (Binary table entries such as
+      // custom-action DLLs and scripts, icons), for the contents scan. An
+      // embedded cabinet holds the program the package installs: it is
+      // listed but not analysed file by file.
+      f._innerFiles = this._innerStreams(ole).map(st => (st.isCab
+        ? InnerFiles.skipped(st.path, st.size, 'payload')
+        : InnerFiles.entry(st.path, st.size, () => ole.getStream(st.rawName))));
 
       // ── T2.11: _Validation table absence flag ─────────────────────────
       if (!tables.includes('_Validation')) {
@@ -494,6 +505,26 @@ class MsiRenderer {
     });
 
     return f;
+  }
+
+  // ── Files carried in the package ─────────────────────────────────────────
+  // Every stream that is not a table (table streams start with U+4840) or
+  // a property set (\x05 / \x01): Binary.* and Icon.* entries, embedded
+  // cabinets, other files. `path` is the decoded name the stream table
+  // shows, unique within the package.
+  _innerStreams(ole) {
+    const out = [];
+    for (const [rawName, meta] of ole.streamMeta) {
+      if (!rawName || !(meta.size > 0)) continue;
+      const c = rawName.charAt(0);
+      if (c === '\x05' || c === '\x01' || c === '\u4840') continue;
+      const head = ole.peekStream(rawName, 4);
+      const isCab = !!(head && head.length >= 4 && head[0] === 0x4D && head[1] === 0x53 && head[2] === 0x43 && head[3] === 0x46);
+      out.push({ rawName, name: this._decodeMsiStreamName(rawName), size: meta.size, isCab });
+    }
+    const paths = InnerFiles.uniquePaths(out.map(st => st.name));
+    out.forEach((st, i) => { st.path = paths[i]; });
+    return out;
   }
 
   // ── MSI analysis (lightweight, metadata-only) ────────────────────────────

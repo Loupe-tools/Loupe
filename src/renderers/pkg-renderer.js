@@ -136,6 +136,7 @@ class PkgRenderer {
         },
         showCompressed: true,
         expandAll: 'auto',
+        verdicts: true,
       });
       wrap.appendChild(tree);
     }
@@ -162,6 +163,13 @@ class PkgRenderer {
 
     let pkg;
     try { pkg = await this._parse(bytes); } catch (e) { return f; }
+
+    // The files in the package, for the contents scan. A component's
+    // Payload is the program the package installs, packed as one cpio
+    // archive: it is listed but not analysed as one blob of text.
+    f._innerFiles = pkg.files.filter(e => !e.dir && e.uncompSize > 0).map(e => (e.name === 'Payload'
+      ? InnerFiles.skipped(e.path, e.uncompSize, 'payload')
+      : InnerFiles.entry(e.path, e.uncompSize, () => this._readMember(bytes, pkg, e))));
 
     // Metadata for the Summary block
     f.metadata = {
@@ -288,19 +296,27 @@ class PkgRenderer {
   async _readScriptBody(bytes, pkg, fileEntry) {
     if (fileEntry.dir) return null;
     if (!fileEntry.compSize || fileEntry.uncompSize > 256 * 1024) return null;
-    const slice = bytes.subarray(
-      pkg.heapOffset + fileEntry.offset,
-      pkg.heapOffset + fileEntry.offset + fileEntry.compSize
-    );
-    let data = slice;
-    if (fileEntry.encoding === 'gzip') {
-      data = await Decompressor.inflate(slice, 'gzip') || slice;
-    } else if (fileEntry.encoding !== 'none' && fileEntry.encoding !== 'raw') {
-      data = await Decompressor.inflate(slice, 'deflate')
-        || await Decompressor.inflate(slice, 'deflate-raw')
-        || slice;
+    const data = await this._readMember(bytes, pkg, fileEntry);
+    return data ? new TextDecoder('utf-8', { fatal: false }).decode(data) : null;
+  }
+
+  // One file's bytes from the heap. xar's "application/x-gzip" encoding
+  // is a zlib stream (a gzip one from some writers); octet-stream and no
+  // encoding are stored. Null when the data cannot be decoded (bzip2, or
+  // a stream that does not inflate) or lies outside the file.
+  async _readMember(bytes, pkg, fileEntry) {
+    if (!fileEntry || fileEntry.dir || !fileEntry.compSize) return null;
+    const start = pkg.heapOffset + fileEntry.offset;
+    const end = start + fileEntry.compSize;
+    if (fileEntry.offset < 0 || end > bytes.length) return null;
+    const slice = bytes.subarray(start, end);
+    if (fileEntry.encoding === 'none' || fileEntry.encoding === 'raw') return slice;
+    if (fileEntry.encoding === 'bzip2') return null;
+    for (const fmt of ['deflate', 'gzip', 'deflate-raw']) {
+      const out = await Decompressor.inflate(slice, fmt);
+      if (out) return out;
     }
-    return new TextDecoder('utf-8', { fatal: false }).decode(data);
+    return null;
   }
 
   // ── xar parsing ────────────────────────────────────────────────────────────
@@ -425,18 +441,7 @@ class PkgRenderer {
     const xmlFile = distFile || pkgInfoFile;
     if (xmlFile && xmlFile.uncompSize && xmlFile.uncompSize < 1024 * 1024) {
       try {
-        const heapSlice = bytes.subarray(
-          heapOffset + xmlFile.offset,
-          heapOffset + xmlFile.offset + xmlFile.compSize
-        );
-        let xmlBytes = heapSlice;
-        if (xmlFile.encoding === 'gzip') {
-          xmlBytes = await Decompressor.inflate(heapSlice, 'gzip');
-        } else if (xmlFile.encoding === 'deflate' || xmlFile.encoding === 'unknown') {
-          xmlBytes = await Decompressor.inflate(heapSlice, 'deflate')
-            || await Decompressor.inflate(heapSlice, 'deflate-raw')
-            || heapSlice;
-        }
+        const xmlBytes = await this._readMember(bytes, { heapOffset }, xmlFile);
         if (xmlBytes) {
           distributionXml = new TextDecoder('utf-8', { fatal: false }).decode(xmlBytes);
           isDistribution = !!distFile;
@@ -484,25 +489,16 @@ class PkgRenderer {
   async _extractAndOpen(bytes, pkg, fileEntry, wrap) {
     if (fileEntry.dir) return;
 
-    const slice = bytes.subarray(
-      pkg.heapOffset + fileEntry.offset,
-      pkg.heapOffset + fileEntry.offset + fileEntry.compSize
-    );
-    let data = slice;
-
-    try {
-      if (fileEntry.encoding === 'gzip') {
-        data = await Decompressor.inflate(slice, 'gzip') || slice;
-      } else if (fileEntry.encoding === 'bzip2') {
-        // No bzip2 in DecompressionStream — leave compressed and let the
-        // fallback viewer hex-dump it. Still useful for triage.
-      } else if (fileEntry.encoding !== 'none' && fileEntry.encoding !== 'raw') {
-        // Try deflate/zlib for "unknown" or other styles
-        data = await Decompressor.inflate(slice, 'deflate')
-          || await Decompressor.inflate(slice, 'deflate-raw')
-          || slice;
-      }
-    } catch (e) { data = slice; }
+    // What the contents scan analyses; a member that does not decode
+    // (bzip2) opens as its stored bytes.
+    let data = null;
+    try { data = await this._readMember(bytes, pkg, fileEntry); } catch (e) { data = null; }
+    if (!data) {
+      data = bytes.subarray(
+        pkg.heapOffset + fileEntry.offset,
+        pkg.heapOffset + fileEntry.offset + fileEntry.compSize
+      );
+    }
 
     const name = fileEntry.path.split('/').pop() || fileEntry.name || 'file';
     const file = new File([data], name, { type: 'application/octet-stream' });

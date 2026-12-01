@@ -628,9 +628,11 @@ class RarRenderer {
       'Recovery Record': parsed.recoveryRecord ? 'yes' : 'no',
     };
 
-    // Members the contents scan may read: stored, unencrypted entries.
-    f._innerFiles = parsed.files.filter(e => e && !e.isDir && !e.encrypted && e.data && e.size > 0).map(e =>
-      InnerFiles.entry(e.path, e.size, () => e.data));
+    // Members for the contents scan: stored, unencrypted entries are read;
+    // compressed or encrypted ones are listed as unreadable, so their rows
+    // say "not analysed" rather than showing nothing.
+    f._innerFiles = parsed.files.filter(e => e && !e.isDir && e.size > 0).map(e =>
+      (!e.encrypted && e.data ? InnerFiles.entry(e.path, e.size, () => e.data) : InnerFiles.unreadable(e.path, e.size)));
 
     if (parsed.encryptedHeaders) {
       pushIOC(f, {

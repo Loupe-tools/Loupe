@@ -501,11 +501,12 @@ APP_JS_FILES = [
     # renderer (archive-tree.js + cab/rar/seven7/zip/jar/msix/browserext/
     # npm/iso/dmg/pkg).
     'src/archive-budget.js',
-    # inner-files.js — `InnerFiles.entry()` / `readZipEntry()`: how a
-    # container renderer lists the files it holds on
+    # inner-files.js — `InnerFiles.entry()` / `fromZip()` / `readZipEntry()`:
+    # how a container renderer lists the files it holds on
     # `findings._innerFiles` for the contents scan. Must load AFTER
-    # constants.js and BEFORE every renderer that fills the list
-    # (zip / iso / cab / rar / eml / msg / folder).
+    # constants.js and BEFORE every renderer that fills the list (zip /
+    # iso / cab / rar / sevenz / jar / pdf / onenote / msi / pkg / eml /
+    # msg / folder). ole-objects.js, above, calls it only while analysing.
     'src/inner-files.js',
     # archive-analysis.js — canonical EXEC / DECOY classifier sets +
     # strict Zip-Slip / Tar-Slip traversal detector + common warning

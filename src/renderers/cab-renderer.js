@@ -445,13 +445,16 @@ class CabRenderer {
     if (parsed.header.prevCabinet) f.metadata['Previous Cabinet'] = parsed.header.prevCabinet;
     if (parsed.header.nextCabinet) f.metadata['Next Cabinet'] = parsed.header.nextCabinet;
 
-    // Members the contents scan may read (stored and MSZIP folders).
-    f._innerFiles = parsed.files.filter(e => e && !e._extractionBlocked && e.size > 0).map(e =>
-      InnerFiles.entry(e.path, e.size, () => {
+    // Members for the contents scan: stored and MSZIP folders are read;
+    // LZX / Quantum ones are listed as unreadable, so their rows say "not
+    // analysed" rather than showing nothing.
+    f._innerFiles = parsed.files.filter(e => e && e.size > 0).map(e => (e._extractionBlocked
+      ? InnerFiles.unreadable(e.path, e.size)
+      : InnerFiles.entry(e.path, e.size, () => {
         const payload = this._ensureFolderDecompressed(e.folder);
         const end = e.uoffFolderStart + e.size;
         return end > payload.length ? null : payload.slice(e.uoffFolderStart, end);
-      }));
+      })));
 
     // Compression breakdown (per-folder)
     for (const fd of parsed.folders) {
