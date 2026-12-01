@@ -155,7 +155,17 @@ async function main() {
   return 1;
 }
 
-main().then((rc) => process.exit(rc), (err) => {
+// Exit by letting the event loop drain, not `process.exit()`: analyzers
+// start `crypto.subtle` digests they do not await (overlay hashes), and
+// Node can deadlock when it is told to exit while one is still running on
+// the thread pool. The unref'd timer only fires if something else keeps
+// the loop alive.
+function finish(rc) {
+  process.exitCode = rc;
+  setTimeout(() => process.exit(rc), 10_000).unref();
+}
+
+main().then(finish, (err) => {
   console.error('replay-runner crashed:', err);
-  process.exit(2);
+  finish(2);
 });

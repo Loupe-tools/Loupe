@@ -244,7 +244,16 @@ def _run_replay(target_path: str, target_id: str, args) -> int:
     if args.coverage:
         _augment_env_for_coverage(env, target_id)
     print(f'$ {" ".join(cmd)}', flush=True)
-    return subprocess.call(cmd, cwd=BASE, env=env)
+    # A quick replay takes about a second per target. One that is still
+    # running after two minutes is hung, and should fail rather than hold
+    # the job until the CI runner gives up.
+    timeout = 120 if args.quick else None
+    try:
+        return subprocess.call(cmd, cwd=BASE, env=env, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        print(f'FAIL  {target_id}: replay still running after {timeout}s; killed.',
+              flush=True)
+        return 1
 
 
 def _run_jazzer(target_path: str, target_id: str, args) -> int:
