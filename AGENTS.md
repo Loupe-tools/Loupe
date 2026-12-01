@@ -75,6 +75,12 @@ npx --yes eslint@9.39.4 --config eslint.config.mjs "src/**/*.js"
 python3 scripts/run_fuzz.py --replay --quick
 ```
 
+Run **one heavy job at a time, in the foreground**: an e2e run, a fuzz
+run and a corpus scan each take hundreds of MB, and Chromium more. Never
+leave one in the background (`&`, `nohup`) while starting another; on a
+small box the kernel kills the whole session. Cap one-off Node scripts
+with `node --max-old-space-size=1024`.
+
 CI (`.github/workflows/ci.yml`) runs the gates, build, ESLint, YARA lint,
 unit, and e2e on every PR (`.md`-only PRs skip it). It does not run on
 pushes to `main`. **Merging does not ship.** Releases and the Pages deploy

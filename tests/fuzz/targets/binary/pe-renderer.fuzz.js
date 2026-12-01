@@ -37,9 +37,12 @@
 
 const { defineFuzzTarget } = require('../../helpers/harness.js');
 const { loadSeeds } = require('../../helpers/seed-corpus.js');
+const { assertNoSwallowedBug } = require('../../helpers/binary-invariants.js');
 
 const VALID_RISK = new Set(['safe', 'low', 'medium', 'high', 'critical']);
 const VALID_IOC_VALUES = new Set();
+// Findings of the most recent iteration, for the liveness unit test.
+let lastFindings = null;
 
 const fuzz = defineFuzzTarget({
   // Canonical load order mirrors the binary-renderer prefix in
@@ -52,11 +55,13 @@ const fuzz = defineFuzzTarget({
     'src/hashes.js',
     'src/mitre.js',
     'src/trusted-cas.js',
+    'src/binary-reader.js',
     'src/binary-class.js',
     'src/capabilities.js',
     'src/binary-overlay.js',
     'src/binary-strings.js',
     'src/binary-exports.js',
+    'src/renderers/x509-renderer.js',
     'src/renderers/pe-renderer.js',
   ],
   expose: [
@@ -115,6 +120,10 @@ const fuzz = defineFuzzTarget({
     if (!findings || typeof findings !== 'object') {
       throw new Error('invariant: analyzeForSecurity returned non-object');
     }
+    lastFindings = findings;
+    // The analyzer catches its own exceptions; a programming error must
+    // not hide behind that catch.
+    assertNoSwallowedBug(findings);
     if (typeof findings.risk !== 'string' || !VALID_RISK.has(findings.risk)) {
       throw new Error(`invariant: findings.risk ${JSON.stringify(findings.risk)} invalid`);
     }
@@ -176,4 +185,4 @@ function syntheticMinimalPe() {
 
 seeds.push(syntheticMinimalPe());
 
-module.exports = { fuzz, seeds, name: 'pe-renderer' };
+module.exports = { fuzz, seeds, name: 'pe-renderer', lastFindings: () => lastFindings };
