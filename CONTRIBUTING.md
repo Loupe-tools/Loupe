@@ -413,7 +413,24 @@ reads. Nested containers are followed `INNER_MAX_DEPTH` levels.
   Promise, or null when it cannot be read). `path` must match the row:
   the `ArchiveTree` entry path, or a `data-inner-path` attribute on any
   other element that names the member. Pass `verdicts: true` to
-  `ArchiveTree.render` for the Verdict column.
+  `ArchiveTree.render` for the Verdict column. `InnerFiles.fromZip(zip,
+  skip?)` lists a JSZip archive; `InnerFiles.uniquePaths(names)` numbers
+  repeated names.
+- **What to list.** Every member the view shows as a file. One Loupe
+  cannot extract (a 7z member, an LZX folder, an encrypted attachment)
+  is listed with `InnerFiles.unreadable(path, size)`, so its row says
+  "not analysed" instead of showing nothing. One deliberately not
+  analysed on its own is listed with `InnerFiles.skipped(path, size,
+  why)`, `why` a key of `InnerScan.WHY` (`payload`: the program an
+  installer installs). A member the container's own analysis reads as
+  part of the whole (a JAR's classes, an MSI's tables) is left out.
+- **Not every container.** Browser extensions, npm packages and MSIX /
+  APPX do not list their files: their scripts and binaries are the
+  software, and the per-file checks (built for files delivered on their
+  own) rate ordinary library code high or critical. Measure a new
+  container on real, benign samples before listing its members
+  (`scripts/misc/verdict_corpus_browser.js` prints what the scan
+  flagged inside each file).
 - **Analysis without a view.** `_innerAnalyze` runs `RenderRoute.run` on
   a shadow of the App whose `_headless` flag makes the dispatch handler
   return after `analyzeForSecurity`; then YARA and the decoder pass run

@@ -110,9 +110,10 @@ CI on `main`, then signs, releases, and deploys. Actions are pinned by SHA.
   `_loadFile(file, buf, { drill: true })` or it adds a workspace entry.
   `_loadFile` never merges; merging needs `_handleFiles(files, { merge: true })`.
 - Contents scan (`app/app-inner-scan.js`): a container (dropped files,
-  archive, email) lists its members on `findings._innerFiles`; each is
-  analysed in the background without a view (`_headless` dispatch on a
-  shadow App, own worker channels) into `findings.inner.items`, which
+  archive, email, PDF / OneNote / OLE attachments, JAR, MSI, PKG) lists
+  its members on `findings._innerFiles`; each is analysed in the
+  background without a view (`_headless` dispatch on a shadow App, own
+  worker channels) into `findings.inner.items`, which
   `Verdict.compute` reads. One scan at a time; `_innerScanKick` starts or
   resumes it whenever a view is shown.
 - Timeline (CSV / TSV / EVTX / PCAP / SQLite history / logs) skips the
