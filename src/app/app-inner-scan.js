@@ -68,6 +68,7 @@ const InnerScan = {
     limit: 'Not reached: the contents scan hit its limit. Open it to analyse it.',
     depth: 'Nested too deep to analyse here. Open it to analyse it.',
     error: 'Analysis failed. Open it to see why.',
+    payload: 'The program this package installs: not analysed file by file here. Open it to analyse it.',
   }),
 
   // The scan's caps. One place, so a test can lower them.
@@ -225,6 +226,18 @@ extendApp({
     this._innerScanStart(f);
   },
 
+  // A shown container that learns what it holds after it was analysed (a
+  // ZIP opened with a password the analyst typed): scan `entries` instead
+  // of what was listed before. A no-op unless `f` is the shown file.
+  _innerScanReplace(f, entries) {
+    if (!f || this.findings !== f) return;
+    if (this._innerScan && this._innerScan.findings === f) this._innerScanStop();
+    f._innerFiles = Array.isArray(entries) ? entries : [];
+    f.inner = null;
+    InnerScan.mirror(f);
+    this._innerScanKick();
+  },
+
   // Run the scan for `f` unless it is finished or already running. The
   // shown file comes first: a scan of some other container is stopped,
   // and picked up again when this one ends (`_innerScanNext`).
@@ -296,8 +309,14 @@ extendApp({
 
   // Between files: let the page breathe, wait out a file that is loading,
   // and stop if the container has gone.
+  // A container with thousands of rows that are not read (past a cap,
+  // or unreadable) yields every 30 ms rather than after each row.
   async _innerScanGate(scan) {
-    await new Promise(r => setTimeout(r, 0));
+    const now = Date.now();
+    if (!scan.lastYield || now - scan.lastYield >= 30) {
+      await new Promise(r => setTimeout(r, 0));
+      scan.lastYield = Date.now();
+    }
     for (;;) {
       if (!this._innerScanAlive(scan)) { scan.stopped = true; return false; }
       const loading = document.getElementById('loading');
@@ -346,6 +365,9 @@ extendApp({
     };
     const skip = (why) => { item.status = 'skipped'; item.why = why; return item; };
     const limit = (which) => { if (!top.limit) top.limit = which; return skip('limit'); };
+
+    // A member the container lists but does not want analysed on its own.
+    if (entry.skip) return skip(InnerScan.WHY[entry.skip] ? entry.skip : 'error');
 
     if (top.spent.files >= L.files) return limit('files');
     if (top.spent.bytes >= L.bytes) return limit('bytes');

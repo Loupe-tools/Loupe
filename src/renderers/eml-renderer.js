@@ -938,13 +938,7 @@ class EmlRenderer {
   // A path for each attachment, unique within the message: its file
   // name, numbered when two attachments share one. Shared with .msg.
   static innerPaths(attachments, nameOf) {
-    const seen = new Map();
-    return (attachments || []).map((a) => {
-      const name = String(nameOf(a) || 'attachment');
-      const n = (seen.get(name) || 0) + 1;
-      seen.set(name, n);
-      return n === 1 ? name : name + ' (' + n + ')';
-    });
+    return InnerFiles.uniquePaths((attachments || []).map(a => nameOf(a) || 'attachment'));
   }
 
   // `findings._innerFiles` for a list of attachments with `.data`.

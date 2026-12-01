@@ -25,6 +25,48 @@ test('entry: path, a non-negative whole size, and a read function', () => {
   assert.equal(InnerFiles.entry('x', NaN).size, 0);
 });
 
+test('unreadable and skipped: listed, never read, skipped says why', () => {
+  const u = InnerFiles.unreadable('a.7z/x.exe', 10);
+  assert.equal(u.path, 'a.7z/x.exe');
+  assert.equal(u.size, 10);
+  assert.equal(u.read(), null);
+  assert.equal(u.skip, undefined);
+  const s = InnerFiles.skipped('Payload', 99, 'payload');
+  assert.equal(s.read(), null);
+  assert.equal(s.skip, 'payload');
+});
+
+test('uniquePaths: repeats are numbered, in order', () => {
+  assert.deepEqual([...InnerFiles.uniquePaths(['a.txt', 'b', 'a.txt', '', 'a.txt', null])],
+    ['a.txt', 'b', 'a.txt (2)', 'file', 'a.txt (3)', 'file (2)']);
+});
+
+test('fromZip: files by their JSZip paths, folders out, skip() honoured', async () => {
+  const zip = new JSZip();
+  zip.file('META-INF/MANIFEST.MF', 'Manifest-Version: 1.0\n');
+  zip.file('com/example/A.class', 'cafebabe');
+  zip.file('lib/native.so', 'ELF');
+  zip.folder('empty');
+  const loaded = await JSZip.loadAsync(await zip.generateAsync({ type: 'uint8array' }));
+  const all = InnerFiles.fromZip(loaded);
+  assert.deepEqual([...all.map(e => e.path)].sort(),
+    ['META-INF/MANIFEST.MF', 'com/example/A.class', 'lib/native.so']);
+  const noClasses = InnerFiles.fromZip(loaded, p => /\.class$/.test(p));
+  assert.deepEqual([...noClasses.map(e => e.path)].sort(), ['META-INF/MANIFEST.MF', 'lib/native.so']);
+  const so = noClasses.find(e => e.path === 'lib/native.so');
+  assert.equal(so.size, 3);
+  assert.equal(Buffer.from(await so.read()).toString('latin1'), 'ELF');
+  assert.equal(InnerFiles.fromZip(null).length, 0);
+});
+
+test('fromZip: a member whose declared ratio is past MAX_RATIO is left out', async () => {
+  const zip = new JSZip();
+  zip.file('bomb.bin', new Uint8Array(1024 * 1024), { compression: 'DEFLATE' });
+  zip.file('ok.txt', 'ok');
+  const loaded = await JSZip.loadAsync(await zip.generateAsync({ type: 'uint8array' }));
+  assert.deepEqual([...InnerFiles.fromZip(loaded).map(e => e.path)], ['ok.txt']);
+});
+
 test('maxBytes follows PARSER_LIMITS.INNER_MAX_FILE_BYTES', () => {
   assert.equal(InnerFiles.maxBytes(), PARSER_LIMITS.INNER_MAX_FILE_BYTES);
 });
