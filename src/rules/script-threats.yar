@@ -1397,33 +1397,33 @@ rule Linux_Persist_Add_User
 rule PasswordManager_DB_Reference
 {
     meta:
-        description = "Reference to a password-manager / secret-vault database file by name (Bitwarden data.json, 1Password .opvault, KeePass .kdbx, LastPass lp.sqlite, Enpass vault.json, NordPass, Dashlane, RoboForm, pass / password-store)"
+        description = "Reference to a password-manager / secret-vault database (Bitwarden data.json, 1Password .opvault, KeePass .kdbx, LastPass lp.sqlite, Enpass vault.json, NordPass, Dashlane, RoboForm, pass / password-store) — in an executable, two or more vault files by path"
         severity    = "high"
         category    = "credential-access"
         mitre       = "T1555.005"
         applies_to  = "any, decoded-payload"
 
     strings:
-        $bw_data    = "Bitwarden\\data.json" nocase
-        $bw_data2   = "/Bitwarden/data.json" nocase
-        $op_vault   = ".opvault" nocase
-        $op_sqlite  = "1Password.sqlite" nocase
-        $op_4       = "OnePassword4.sqlite" nocase
-        $kp_kdbx    = ".kdbx" nocase
-        $kp_kdb     = ".kdb" nocase
-        $lp_sqlite  = "lp.sqlite" nocase
-        $enpass     = "vault.enpassdb" nocase
-        $enpass2    = "Enpass\\vault.json" nocase
-        $nordpass   = "NordPass" ascii wide nocase
-        $dashlane   = "Dashlane" ascii wide nocase
-        $roboform   = "RoboForm" ascii wide nocase
-        $stickyp    = "StickyPassword" ascii wide nocase
-        $passstore  = "/.password-store/" nocase
-        $keepassxc  = "KeePassXC" ascii wide nocase
-        $keeper     = /\bkeeper(security)?\b/ nocase
+        $f_bw1      = "Bitwarden\\data.json" nocase
+        $f_bw2      = "/Bitwarden/data.json" nocase
+        $f_opvault  = ".opvault" nocase
+        $f_opsqlite = "1Password.sqlite" nocase
+        $f_op4      = "OnePassword4.sqlite" nocase
+        $f_kdbx     = ".kdbx" nocase
+        $f_lp       = "lp.sqlite" nocase
+        $f_enpass1  = "vault.enpassdb" nocase
+        $f_enpass2  = "Enpass\\vault.json" nocase
+        $f_pass     = "/.password-store/" nocase
+        $n_kdb      = ".kdb" nocase
+        $n_nordpass = "NordPass" ascii wide nocase
+        $n_dashlane = "Dashlane" ascii wide nocase
+        $n_roboform = "RoboForm" ascii wide nocase
+        $n_stickyp  = "StickyPassword" ascii wide nocase
+        $n_kpxc     = "KeePassXC" ascii wide nocase
+        $n_keeper   = /\bkeeper(security)?\b/ nocase
 
     condition:
-        any of them
+        (not is_native_binary and any of them) or 2 of ($f_*)
 }
 
 rule Browser_NSS_Cred_Reference

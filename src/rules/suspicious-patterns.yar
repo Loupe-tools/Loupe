@@ -59,7 +59,7 @@ rule General_Hex_Encoded_Shellcode
 rule Embedded_ZIP_In_Non_Archive
 {
     meta:
-        description = "ZIP local file header (PK\\x03\\x04) found inside a non-archive file"
+        description = "ZIP archive inside a non-archive file — a local file header past the start of the file with a valid version, compression method and name"
         severity    = "medium"
         category    = "defense-evasion"
         mitre       = "T1027.009"
@@ -69,7 +69,15 @@ rule Embedded_ZIP_In_Non_Archive
         $pk = { 50 4B 03 04 }
 
     condition:
-        not ($pk at 0) and #pk > 0
+        not ($pk at 0) and
+        for any i in (1..#pk) : (
+            uint16(@pk[i] + 4) < 64 and
+            (uint16(@pk[i] + 8) == 0 or uint16(@pk[i] + 8) == 8 or uint16(@pk[i] + 8) == 9 or
+             uint16(@pk[i] + 8) == 12 or uint16(@pk[i] + 8) == 14 or uint16(@pk[i] + 8) == 93 or
+             uint16(@pk[i] + 8) == 95 or uint16(@pk[i] + 8) == 99) and
+            uint16(@pk[i] + 26) > 0 and uint16(@pk[i] + 26) < 1024 and
+            uint8(@pk[i] + 30) >= 0x20 and uint8(@pk[i] + 30) < 0x7F
+        )
 }
 
 rule Embedded_Compressed_Stream

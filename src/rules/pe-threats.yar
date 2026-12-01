@@ -97,24 +97,26 @@ rule PE_PECompact_Packed {
 
 rule PE_Process_Injection_APIs {
     meta:
-        description = "PE imports remote-process memory and thread APIs used for injection — also used by debuggers and system tools; the PE view weighs imports by signer and size"
+        description = "PE names the three steps of remote-thread injection: allocate in another process, write to it, start a thread there — debuggers and system tools do the same"
         severity = "medium"
         category = "suspicious_api"
-        mitre       = "T1055"
+        mitre       = "T1055.002"
     strings:
-        $alloc = "VirtualAllocEx" ascii
-        $write = "WriteProcessMemory" ascii
-        $thread = "CreateRemoteThread" ascii
-        $hollow = "NtUnmapViewOfSection" ascii
-        $ctx = "SetThreadContext" ascii
+        $alloc1 = "VirtualAllocEx" ascii
+        $alloc2 = "NtAllocateVirtualMemory" ascii
+        $write1 = "WriteProcessMemory" ascii
+        $write2 = "NtWriteVirtualMemory" ascii
+        $thread1 = "CreateRemoteThread" ascii
+        $thread2 = "NtCreateThreadEx" ascii
+        $thread3 = "RtlCreateUserThread" ascii
     condition:
-        uint16(0) == 0x5A4D and (($alloc and $write) or ($alloc and $thread) or $hollow or ($ctx and $thread))
+        uint16(0) == 0x5A4D and 1 of ($alloc*) and 1 of ($write*) and 1 of ($thread*)
 }
 
 rule PE_Process_Hollowing {
     meta:
-        description = "PE shows signs of process hollowing technique"
-        severity = "critical"
+        description = "PE names every step of process hollowing: create a process, unmap its image, rewrite memory or the thread context, resume — also how Cygwin-style fork emulation works"
+        severity = "high"
         category = "suspicious_api"
         mitre       = "T1055.012"
     strings:
@@ -130,38 +132,39 @@ rule PE_Process_Hollowing {
 
 rule PE_Anti_Debug_Techniques {
     meta:
-        description = "PE uses anti-debug API quorum that includes at least one strong signal (CheckRemoteDebuggerPresent or NtQueryInformationProcess) plus another debug-detection probe — IsDebuggerPresent + OutputDebugStringA alone are normal Win32 noise"
+        description = "PE checks for a debugger attached from outside and can hide threads from it (CheckRemoteDebuggerPresent with NtSetInformationThread or NtQueryInformationProcess) — IsDebuggerPresent and OutputDebugString alone are in every C runtime"
         severity = "medium"
         category = "evasion"
-        mitre       = "T1497.001"
+        mitre       = "T1622"
     strings:
-        $dbg1 = "IsDebuggerPresent" ascii
-        $dbg2 = "CheckRemoteDebuggerPresent" ascii
-        $dbg3 = "NtQueryInformationProcess" ascii
-        $dbg4 = "OutputDebugStringA" ascii
+        $remote = "CheckRemoteDebuggerPresent" ascii
+        $hide = "NtSetInformationThread" ascii
+        $query = "NtQueryInformationProcess" ascii
+        $zwhide = "ZwSetInformationThread" ascii
+        $zwquery = "ZwQueryInformationProcess" ascii
     condition:
-        uint16(0) == 0x5A4D and ($dbg2 or $dbg3) and 2 of them
+        uint16(0) == 0x5A4D and $remote and ($hide or $zwhide) and ($query or $zwquery)
 }
 
 rule PE_Credential_Theft_APIs {
     meta:
-        description = "PE imports credential theft APIs"
-        severity = "critical"
+        description = "PE reads LSA secrets or the SAM database through their private APIs (LsaRetrievePrivateData, SamConnect / SamIConnect) — Credential Manager and DPAPI calls alone are ordinary"
+        severity = "medium"
         category = "suspicious_api"
         mitre       = "T1003"
     strings:
-        $cred1 = "CredEnumerate" ascii
-        $cred2 = "LsaRetrievePrivateData" ascii
-        $cred3 = "SamConnect" ascii
-        $cred4 = "CryptUnprotectData" ascii
-        $cred5 = "CredRead" ascii
+        $lsa = "LsaRetrievePrivateData" ascii
+        $sam1 = "SamConnect" ascii
+        $sam2 = "SamIConnect" ascii
+        $sam3 = "SamrQueryInformationUser" ascii
+        $sam4 = "SamIGetPrivateData" ascii
     condition:
-        uint16(0) == 0x5A4D and 2 of them
+        uint16(0) == 0x5A4D and any of them
 }
 
 rule PE_Ransomware_APIs {
     meta:
-        description = "PE imports encryption APIs combined with file operations (ransomware indicator)"
+        description = "PE can encrypt files across a directory tree and carries a command that deletes shadow copies or disables recovery — the ransomware pairing"
         severity = "critical"
         category = "suspicious_api"
         mitre       = "T1486"
@@ -171,12 +174,17 @@ rule PE_Ransomware_APIs {
         $enc3 = "CryptGenKey" ascii
         $file1 = "FindFirstFileA" ascii
         $file1w = "FindFirstFileW" ascii
+        $file1x = "FindFirstFileExW" ascii
         $file2 = "FindNextFileA" ascii
         $file2w = "FindNextFileW" ascii
-        $del1 = "DeleteFileA" ascii
-        $del1w = "DeleteFileW" ascii
+        $inhibit1 = "vssadmin delete shadows" ascii wide nocase
+        $inhibit2 = "wmic shadowcopy delete" ascii wide nocase
+        $inhibit3 = "wbadmin delete catalog" ascii wide nocase
+        $inhibit4 = "recoveryenabled no" ascii wide nocase
+        $inhibit5 = "delete shadows /all" ascii wide nocase
+        $inhibit6 = "Win32_ShadowCopy" ascii wide
     condition:
-        uint16(0) == 0x5A4D and ($enc1 or $enc2 or $enc3) and ($file1 or $file1w) and ($file2 or $file2w)
+        uint16(0) == 0x5A4D and 1 of ($enc*) and 1 of ($file1*) and ($file2 or $file2w) and 1 of ($inhibit*)
 }
 
 rule PE_Download_Capability {
@@ -200,19 +208,15 @@ rule PE_Download_Capability {
 
 rule PE_Dynamic_API_Resolution {
     meta:
-        description = "PE uses dynamic API resolution (LdrLoadDll / LdrGetProcedureAddress or multiple LoadLibrary variants alongside GetProcAddress)"
+        description = "PE loads libraries and resolves functions through the native loader (LdrLoadDll with LdrGetProcedureAddress) instead of LoadLibrary / GetProcAddress — sidesteps hooks on the documented APIs"
         severity = "medium"
         category = "evasion"
         mitre       = "T1027.007"
     strings:
-        $gpa = "GetProcAddress" ascii
-        $lla = "LoadLibraryA" ascii
-        $llw = "LoadLibraryW" ascii
         $ldr = "LdrLoadDll" ascii
         $ldr2 = "LdrGetProcedureAddress" ascii
     condition:
-        uint16(0) == 0x5A4D and
-        ($ldr or $ldr2 or ($gpa and $lla and $llw))
+        uint16(0) == 0x5A4D and $ldr and $ldr2
 }
 
 rule PE_Service_Persistence {
@@ -232,18 +236,16 @@ rule PE_Service_Persistence {
 
 rule PE_Registry_Persistence {
     meta:
-        description = "PE writes to common persistence registry keys"
-        severity = "medium"
+        description = "PE can write registry values and names the Run / RunOnce autostart key — malware persistence, and how ordinary applications start at login"
+        severity = "low"
         category = "persistence"
         mitre       = "T1547.001"
     strings:
         $reg1 = "RegSetValueExA" ascii
         $reg2 = "RegSetValueExW" ascii
         $run1 = "Software\\Microsoft\\Windows\\CurrentVersion\\Run" ascii wide nocase
-        $run2 = "Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce" ascii wide nocase
-        $run3 = "CurrentVersion\\Explorer\\Shell Folders" ascii wide nocase
     condition:
-        uint16(0) == 0x5A4D and ($reg1 or $reg2) and any of ($run*)
+        uint16(0) == 0x5A4D and ($reg1 or $reg2) and $run1
 }
 
 rule PE_Suspicious_Section_Name {
@@ -323,15 +325,17 @@ rule PE_NSIS_Installer {
 
 rule PE_Embedded_PE {
     meta:
-        description = "PE file contains another embedded PE file"
-        severity = "high"
+        description = "PE carries a second executable — another DOS stub and PE header past the start of the file (dropper payload, or a tool shipping its other-architecture build)"
+        severity = "medium"
         category = "defense-evasion"
         mitre       = "T1027.009"
     strings:
-        $mz = "MZ" ascii
-        $pe = "PE\x00\x00" ascii
+        $stub1 = "This program cannot be run in DOS mode" ascii
+        $stub2 = "This program must be run under Win" ascii
+        $mz = { 4D 5A }
     condition:
-        uint16(0) == 0x5A4D and #mz > 1 and #pe > 1
+        uint16(0) == 0x5A4D and (#stub1 + #stub2) > 1 and
+        for any i in (2..#mz) : ( uint32(@mz[i] + uint32(@mz[i] + 0x3C)) == 0x00004550 )
 }
 
 rule PE_Suspicious_Strings_CnC {

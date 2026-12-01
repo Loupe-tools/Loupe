@@ -116,7 +116,7 @@ rule SSH_Private_Key_Reference
         severity    = "medium"
         category    = "credential-access"
         mitre       = "T1552.004"
-        applies_to  = "any"
+        applies_to  = "any, !is_native_binary"
 
     strings:
         $rsa     = "-----BEGIN RSA PRIVATE KEY-----"
@@ -126,6 +126,24 @@ rule SSH_Private_Key_Reference
         $pgp     = "-----BEGIN PGP PRIVATE KEY BLOCK-----"
         $generic = "-----BEGIN PRIVATE KEY-----"
         $ppk     = "PuTTY-User-Key-File" nocase
+
+    condition:
+        any of them
+}
+
+rule Private_Key_Embedded_In_Binary
+{
+    meta:
+        description = "Executable carries a complete private key — the PEM header followed by key data, not just the header text a key parser contains"
+        severity    = "medium"
+        category    = "credential-access"
+        mitre       = "T1552.004"
+        applies_to  = "is_native_binary"
+
+    strings:
+        $pem  = /-----BEGIN (RSA |OPENSSH |EC |DSA |ENCRYPTED )?PRIVATE KEY-----\r?\n(Proc-Type: 4,ENCRYPTED|[A-Za-z0-9+\/]{48})/
+        $pgp  = /-----BEGIN PGP PRIVATE KEY BLOCK-----\r?\n([A-Za-z]+: [^\r\n]{1,80}\r?\n){0,3}\r?\n[A-Za-z0-9+\/]{48}/
+        $ppk  = /PuTTY-User-Key-File-[23]: [a-z0-9-]{3,40}\r?\nEncryption: /
 
     condition:
         any of them

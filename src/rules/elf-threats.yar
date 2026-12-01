@@ -15,16 +15,16 @@ rule ELF_UPX_Packed {
 
 rule ELF_Generic_Packer {
     meta:
-        description = "Possible packed/encrypted ELF binary (modified section names)"
+        description = "ELF has a section named by a packer or protector (.packed, .crypted, .obfusc, .protect, .vmp0)"
         severity = "medium"
         category = "packer"
         mitre       = "T1027.002"
     strings:
-        $s1 = ".packed" ascii
-        $s2 = ".crypted" ascii
-        $s3 = ".obfusc" ascii
-        $s4 = ".protect" ascii
-        $s5 = "MPRESS" ascii
+        $s1 = { 00 2E 70 61 63 6B 65 64 00 }
+        $s2 = { 00 2E 63 72 79 70 74 65 64 00 }
+        $s3 = { 00 2E 6F 62 66 75 73 63 00 }
+        $s4 = { 00 2E 70 72 6F 74 65 63 74 00 }
+        $s5 = { 00 2E 76 6D 70 30 00 }
     condition:
         uint32(0) == 0x464C457F and any of them
 }
@@ -233,36 +233,18 @@ rule ELF_Proc_Hiding {
 
 rule ELF_Ptrace_AntiDebug {
     meta:
-        description = "Anti-debugging via ptrace"
+        description = "ELF reads TracerPid from /proc/self/status — a check for an attached debugger or tracer"
         severity = "medium"
         category = "evasion"
-        mitre       = "T1497.001"
+        mitre       = "T1622"
     strings:
-        $s1 = "PTRACE_TRACEME" ascii
-        $s2 = "ptrace" ascii
-        $s3 = "TracerPid" ascii
-        $s4 = "/proc/self/status" ascii
+        $field = "TracerPid" ascii
+        $status = "/proc/self/status" ascii
+        $tool1 = "PTRACE_TRACEME" ascii
+        $tool2 = "PTRACE_ATTACH" ascii
+        $tool3 = "VmRSS" ascii
     condition:
-        uint32(0) == 0x464C457F and
-        ($s1 or ($s2 and ($s3 or $s4)))
-}
-
-rule ELF_Self_Deletion {
-    meta:
-        description = "Self-deleting binary (anti-forensics)"
-        severity = "medium"
-        category = "evasion"
-        mitre       = "T1070.004"
-    strings:
-        $s1 = "/proc/self/exe" ascii
-        $s2 = "unlink" ascii
-        $s3 = "unlinkat" ascii
-        $s4 = "remove" ascii
-        $s5 = "shred" ascii
-        $argv0 = "argv[0]" ascii
-    condition:
-        uint32(0) == 0x464C457F and
-        $s1 and 1 of ($s2, $s3, $s4, $s5)
+        uint32(0) == 0x464C457F and $field and $status and not any of ($tool*)
 }
 
 rule ELF_Kernel_Module_Rootkit {
@@ -304,27 +286,27 @@ rule ELF_Credential_Access {
 
 rule ELF_Persistence_Mechanism {
     meta:
-        description = "Linux persistence mechanism indicators"
-        severity = "high"
+        description = "ELF names three or more places a program installs itself to survive a reboot (cron, systemd units, rc scripts, shell profiles, authorized_keys, ld.so.preload)"
+        severity = "medium"
         category = "persistence"
         mitre       = "T1053.003"
     strings:
         $cron1 = "/etc/crontab" ascii
         $cron2 = "/var/spool/cron" ascii
-        $cron3 = "crontab" ascii
+        $cron3 = "/etc/cron.d" ascii
         $svc1 = "/etc/systemd/system" ascii
         $svc2 = "/lib/systemd/system" ascii
         $svc3 = "systemctl enable" ascii
-        $svc4 = "systemctl start" ascii
         $rc1 = "/etc/rc.local" ascii
         $rc2 = "/etc/init.d/" ascii
         $rc3 = "update-rc.d" ascii
         $prof1 = ".bashrc" ascii
-        $prof2 = ".profile" ascii
-        $prof3 = "/etc/profile.d/" ascii
-        $auth1 = "authorized_keys" ascii
+        $prof2 = "/etc/profile.d/" ascii
+        $auth1 = ".ssh/authorized_keys" ascii
+        $pre1 = "/etc/ld.so.preload" ascii
     condition:
-        uint32(0) == 0x464C457F and 3 of them
+        uint32(0) == 0x464C457F and
+        1 of ($cron*) and 1 of ($svc*, $rc*) and 1 of ($prof*, $auth*, $pre*)
 }
 
 rule ELF_Container_Escape {
@@ -366,13 +348,18 @@ rule ELF_Go_Binary {
 
 rule ELF_BPF_Rootkit {
     meta:
-        description = "eBPF program that overrides syscall return values or writes user memory — the helpers eBPF rootkits use to tamper with the system"
+        description = "ELF names the eBPF helpers that override syscall return values or write user memory, without the rest of the helper table a tracer or compiler carries — the helpers eBPF rootkits use to tamper with the system"
         severity = "high"
         category = "rootkit"
         mitre       = "T1014"
     strings:
         $override = "bpf_override_return" ascii
         $write = "bpf_probe_write_user" ascii
+        $tbl1 = "bpf_skb_vlan_push" ascii
+        $tbl2 = "bpf_l3_csum_replace" ascii
+        $tbl3 = "bpf_clone_redirect" ascii
+        $tbl4 = "bpf_get_cgroup_classid" ascii
+        $tbl5 = "bpf_skb_change_proto" ascii
     condition:
-        uint32(0) == 0x464C457F and any of them
+        uint32(0) == 0x464C457F and ($override or $write) and not 2 of ($tbl*)
 }

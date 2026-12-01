@@ -482,6 +482,16 @@ recovered payload as a `cmd-obfuscation` candidate. Loads **after**
 arrays, runtime shuffles, `Function.prototype.constructor`,
 bracket-property access on indexer returns.
 
+### Script finders and native binaries
+
+The finders that read script syntax (CMD / PowerShell / Bash / Python /
+PHP / AppleScript / JavaScript deobfuscation, comment and concatenation
+obfuscation) are skipped when the host passes `formatTag` `pe`, `elf`
+or `macho`: the text of a binary is a dump of unrelated strings where
+those shapes line up by chance. Encoded and compressed blobs are still
+found, and what they decode to is scanned with every finder. A
+selection-driven decode (aggressive / bruteforce) runs everything.
+
 ### Decoded-payload YARA gate
 
 After `runEncoded` returns, `src/decoded-yara-filter.js` runs a second
@@ -691,7 +701,7 @@ node scripts/misc/binary_verdict_corpus.js list.txt --show high
 ```
 
 `list.txt` is one path per line (a Windows tool suite, a sample of
-`/usr/bin` and its libraries). It prints the tier distribution and the
+`/usr/bin` and its libraries, Homebrew bottles for Mach-O). It prints the tier distribution and the
 reasons behind every non-low verdict. Benign software should be almost
 never `critical` or `high`. `tests/unit/binary-verdict-fixtures.test.js`
 pins the tiers of the fixtures in `examples/`.
@@ -1161,7 +1171,29 @@ edits.
    (`info|low|medium|high|critical`) · `category` · `mitre` ·
    `applies_to`. Other keys are rejected. `python scripts/lint_yara.py
    --fix` normalises order, strips comments, trims whitespace.
-3. **Docs:** add a row to `FEATURES.md`'s security-analysis table only
+3. **Severity is the verdict.** Auto-YARA lifts the file's risk to the
+   highest severity that fired, so a rule's severity is the tier that
+   rule justifies on its own: `critical` for a named family or a
+   construct with no benign use, `high` for a construct that is rare in
+   ordinary files, `medium` for something worth a look, `low` / `info`
+   for context.
+4. **Rules for PE / ELF / Mach-O** scope themselves with a magic check
+   or `applies_to = "macho"`, and name a whole construct. An executable
+   is megabytes of unrelated strings: any three common words are in
+   there, `MPRESS` is inside `COMPRESS`, and a four-byte magic is an
+   operand somewhere in the code. An API name that the renderer
+   already reads from the import table belongs in
+   `src/capabilities.js`, not in a second string rule.
+5. **Measure it** on benign files before it ships:
+
+   ```bash
+   node scripts/misc/yara_corpus.js list.txt            # every rule at medium+
+   node scripts/misc/yara_corpus.js list.txt --rule PE_Embedded_PE
+   ```
+
+   `list.txt` is one path per line. Add the benign shape that fired and
+   the true positive to `tests/unit/yara-rules-precision.test.js`.
+6. **Docs:** add a row to `FEATURES.md`'s security-analysis table only
    if the rule flags a **new class** of threat.
 
 ### Export format

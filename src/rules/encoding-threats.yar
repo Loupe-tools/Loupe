@@ -508,7 +508,7 @@ rule Unicode_Escape_Obfuscation
         severity    = "medium"
         category    = "defense-evasion"
         mitre       = "T1027"
-        applies_to  = "any, decoded-payload"
+        applies_to  = "any, !is_native_binary, decoded-payload"
 
     strings:
         $uesc = /(\\u[0-9a-fA-F]{4}){16,}/ ascii

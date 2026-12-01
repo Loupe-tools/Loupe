@@ -727,6 +727,12 @@ class MachoRenderer {
       cmdOff += cmdsize;
     }
 
+    // ── Go binary detection ─────────────────────────────────────────
+    // The Go linker always emits its function table and build-info
+    // sections; either name is high-confidence.
+    mo.isGoBinary = mo.sections.some(sec =>
+      sec.sectname === '__gopclntab' || sec.sectname === '__go_buildinfo' || sec.sectname === '__gosymtab');
+
     // ── Parse symbol table ──────────────────────────────────────────
     mo.symbols = [];
     if (mo.symtabCmd) {
@@ -2356,6 +2362,7 @@ class MachoRenderer {
             imports: _capImportsForClass,
             dylibs: _capDylibsForClass,
             flags: {
+              isGoBinary:       !!mo.isGoBinary,
               isFat:            !!fat,
               isUniversal:      !!fat,
               hardenedRuntime:  !!mo.security.hardenedRuntime,
@@ -2437,15 +2444,26 @@ class MachoRenderer {
       }
 
       // ── Section anomalies ──────────────────────────────────────────
+      // High entropy means "packed" only for code. Data sections
+      // (`__const` with crypto tables, embedded compressed assets) are
+      // high-entropy by design and noted at `low`.
       for (const sec of mo.sections) {
         if (sec.entropy > 7.0 && sec.size > 1024) {
-          _bumpRisk(`Section "${sec.sectname}" (${sec.segname}) has very high entropy (${sec.entropy.toFixed(3)}) — likely packed or encrypted`, 1.5, 'medium', 'section');
+          // S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS
+          const isCode = sec.sectname === '__text' || ((sec.flags >>> 0) & 0x80000400) !== 0;
+          if (isCode) {
+            _bumpRisk(`Section "${sec.sectname}" (${sec.segname}) has very high entropy (${sec.entropy.toFixed(3)}) — likely packed or encrypted`, 1.5, 'medium', 'section');
+          } else {
+            _bumpRisk(`Section "${sec.sectname}" (${sec.segname}) has very high entropy (${sec.entropy.toFixed(3)}) — compressed or encrypted data`, 0.5, 'low', 'section');
+          }
         }
       }
 
       // ── Segment anomalies ──────────────────────────────────────────
+      // An object file (MH_OBJECT) has one unnamed rwx segment by design:
+      // the linker assigns the real protections.
       for (const seg of mo.segments) {
-        if ((seg.initprot & 2) && (seg.initprot & 4)) { // W+X
+        if (mo.filetype !== 1 && (seg.initprot & 2) && (seg.initprot & 4)) { // W+X
           _bumpRisk(`Segment "${seg.segname}" has W+X permissions — unusual, potential code injection region`, 2, 'high', 'segment');
         }
       }
@@ -2508,9 +2526,10 @@ class MachoRenderer {
         // Remote shell: a socket wired to stdio and then exec. In a small
         // purpose-built binary those three calls are the program; in a
         // shell, daemon or interpreter with hundreds of imports they are
-        // unrelated features.
+        // unrelated features. A Go binary links the whole syscall package,
+        // so it imports all three whatever it does.
         if (hasAny(['socket']) && hasAny(['dup2']) && hasAny(['execve', 'execvp', 'execl'])) {
-          if (binaryClass && binaryClass.flags.hasManyImports) {
+          if (mo.isGoBinary || (binaryClass && binaryClass.flags.hasManyImports)) {
             _bumpRisk('socket + dup2 + exec are all imported (remote-shell primitives; usual in shells and daemons)', 0.5, 'low', 'reverse-shell');
           } else {
             _bumpRisk('Reverse shell pattern detected: socket + dup2 + exec combination', 3, 'high', 'reverse-shell');

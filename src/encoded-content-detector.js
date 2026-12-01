@@ -292,7 +292,7 @@ class EncodedContentDetector {
    * Scan content for encoded/compressed blobs.
    * @param {string}     textContent  Text representation of the file.
    * @param {Uint8Array} rawBytes     Raw file bytes.
-   * @param {object}     context      { fileType, existingIOCs, mimeAttachments }
+   * @param {object}     context      { fileType, formatTag, existingIOCs, mimeAttachments }
    * @returns {Promise<Array>}  Array of finding objects.
    */
   async scan(textContent, rawBytes, context = {}) {
@@ -376,6 +376,18 @@ class EncodedContentDetector {
       }
     };
 
+    // Script-syntax finders read source code: variable assignments,
+    // backticks, comment markers, concatenation operators. The text of a
+    // native binary is a dump of unrelated strings where those shapes
+    // line up by chance (`$1$2$3` format strings, a backtick near a `<?`),
+    // so they are skipped for PE / ELF / Mach-O. Encoded and compressed
+    // blobs are still found, and what they decode to is scanned with
+    // every finder. A selection-driven decode runs everything.
+    const fmt = context && context.formatTag;
+    const skipScriptFinders = (fmt === 'pe' || fmt === 'elf' || fmt === 'macho')
+      && !this._aggressive && !this._bruteforce;
+    const _runScriptFinder = (fn) => (skipScriptFinders ? [] : _runFinder(fn));
+
     const urlEncCandidates       = _runFinder(this._findUrlEncodedCandidates);
     const htmlEntCandidates      = _runFinder(this._findHtmlEntityCandidates);
     const unicodeEscCandidates   = _runFinder(this._findUnicodeEscapeCandidates);
@@ -384,19 +396,19 @@ class EncodedContentDetector {
     const scriptEncCandidates    = _runFinder(this._findScriptEncodedCandidates);
     const spaceHexCandidates     = _runFinder(this._findSpaceDelimitedHexCandidates);
     const rot13Candidates        = _runFinder(this._findRot13Candidates);
-    const splitJoinCandidates    = _runFinder(this._findSplitJoinCandidates);
+    const splitJoinCandidates    = _runScriptFinder(this._findSplitJoinCandidates);
     const jsHexEscCandidates     = _runFinder(this._findJsHexEscapeCandidates);
     const reverseCandidates      = _runFinder(this._findReverseStringCandidates);
-    const concatCandidates       = _runFinder(this._findStringConcatCandidates);
-    const spacedTokenCandidates  = _runFinder(this._findSpacedTokenCandidates);
-    const commentObfCandidates   = _runFinder(this._findCommentObfuscationCandidates);
-    const cmdObfCandidates       = _runFinder(this._findCommandObfuscationCandidates);
-    const psVarResCandidates     = _runFinder(this._findPsVariableResolutionCandidates);
+    const concatCandidates       = _runScriptFinder(this._findStringConcatCandidates);
+    const spacedTokenCandidates  = _runScriptFinder(this._findSpacedTokenCandidates);
+    const commentObfCandidates   = _runScriptFinder(this._findCommentObfuscationCandidates);
+    const cmdObfCandidates       = _runScriptFinder(this._findCommandObfuscationCandidates);
+    const psVarResCandidates     = _runScriptFinder(this._findPsVariableResolutionCandidates);
     // JS string-array obfuscation resolver (obfuscator.io shape).
     // Defensively guarded so a missing prototype method doesn't blow up
     // the bundle if the mixin order regresses.
     const jsStringArrayCandidates = (typeof this._findJsStringArrayCandidates === 'function')
-      ? _runFinder(this._findJsStringArrayCandidates)
+      ? _runScriptFinder(this._findJsStringArrayCandidates)
       : [];
     // Bash / POSIX-shell obfuscation finder. Emits the same
     // `cmd-obfuscation` candidate shape as cmd-obfuscation.js and
@@ -405,7 +417,7 @@ class EncodedContentDetector {
     // is reused unchanged. Defensively guarded against mixin-order
     // regressions.
     const bashObfCandidates       = (typeof this._findBashObfuscationCandidates === 'function')
-      ? _runFinder(this._findBashObfuscationCandidates)
+      ? _runScriptFinder(this._findBashObfuscationCandidates)
       : [];
     // Python obfuscation finder. Emits the same `cmd-obfuscation`
     // candidate shape (six branches: P1 zlib+base64 carrier, P2 marshal
@@ -413,7 +425,7 @@ class EncodedContentDetector {
     // string-concat, P6 subprocess/os.system/socket sinks). Defensively
     // guarded against mixin-order regressions.
     const pyObfCandidates         = (typeof this._findPythonObfuscationCandidates === 'function')
-      ? _runFinder(this._findPythonObfuscationCandidates)
+      ? _runScriptFinder(this._findPythonObfuscationCandidates)
       : [];
     // PHP webshell / dropper finder. Emits the same `cmd-obfuscation`
     // candidate shape (six branches: PHP1 eval(decoder-onion), PHP2
@@ -421,7 +433,7 @@ class EncodedContentDetector {
     // /e modifier, PHP5 superglobal eval, PHP6 data:/php:// stream
     // wrapper include). Defensively guarded.
     const phpObfCandidates        = (typeof this._findPhpObfuscationCandidates === 'function')
-      ? _runFinder(this._findPhpObfuscationCandidates)
+      ? _runScriptFinder(this._findPhpObfuscationCandidates)
       : [];
     // AppleScript / JXA char-code reassembly finder. Emits the same
     // `cmd-obfuscation` candidate shape as the rest of the decoder
@@ -433,7 +445,7 @@ class EncodedContentDetector {
     // into bash-obfuscation.js on sidebar "Load for analysis".
     // Defensively guarded against mixin-order regressions.
     const appleScriptObfCandidates = (typeof this._findAppleScriptObfuscationCandidates === 'function')
-      ? _runFinder(this._findAppleScriptObfuscationCandidates)
+      ? _runScriptFinder(this._findAppleScriptObfuscationCandidates)
       : [];
     // JS additional obfuscator shapes — packer.js (Dean Edwards),
     // aaencode/jjencode (Hasegawa pure-symbol encoders), and
@@ -441,13 +453,13 @@ class EncodedContentDetector {
     // Function(unescape('...'))(), Function.constructor RCE).
     // Defensively guarded against mixin-order regressions.
     const jsPackerCandidates      = (typeof this._findJsPackerCandidates === 'function')
-      ? _runFinder(this._findJsPackerCandidates)
+      ? _runScriptFinder(this._findJsPackerCandidates)
       : [];
     const jsAaJjCandidates        = (typeof this._findJsAaJjEncodeCandidates === 'function')
-      ? _runFinder(this._findJsAaJjEncodeCandidates)
+      ? _runScriptFinder(this._findJsAaJjEncodeCandidates)
       : [];
     const jsFnWrapperCandidates   = (typeof this._findJsFunctionWrapperCandidates === 'function')
-      ? _runFinder(this._findJsFunctionWrapperCandidates)
+      ? _runScriptFinder(this._findJsFunctionWrapperCandidates)
       : [];
     // Interleaved-separator finder (`$\x00W\x00C\x00=…`, `a.b.c.d…`,
     // `&#0;A&#0;B…`). Defensively guarded so a missing prototype method
