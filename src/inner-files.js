@@ -13,6 +13,16 @@
 //   read   () => bytes | null, or a Promise of them. Extracts the member.
 //          Null means it cannot be read (encrypted, unsupported method).
 //
+// An entry may also carry `name`, the file name to analyse it under when
+// that is not the last part of `path` (two attachments with one name),
+// and `skip`, a reason not to analyse it (`InnerFiles.skipped`).
+//
+// List every member the view shows as a file, including the ones that
+// cannot be read (`InnerFiles.unreadable`): their rows then say "not
+// analysed" instead of showing nothing. A member the container's own
+// analysis already reads as part of the whole (a JAR's classes, an MSI's
+// tables) is left out.
+//
 // The contents scan (`src/app/app-inner-scan.js`) reads the list, analyses
 // each member and shows its verdict next to it. The list is the only thing
 // the scan knows about a container, so a format gets scanned by filling it
@@ -29,6 +39,53 @@ const InnerFiles = {
       size: Number.isFinite(size) && size > 0 ? Math.floor(size) : 0,
       read: typeof read === 'function' ? read : () => null,
     };
+  },
+
+  // A member that is listed but cannot be extracted (encrypted, or a
+  // compression method Loupe does not unpack).
+  unreadable(path, size) {
+    return InnerFiles.entry(path, size, () => null);
+  },
+
+  // A member listed but deliberately not analysed on its own; `why` is a
+  // key of `InnerScan.WHY` (`payload`: the program an installer installs).
+  skipped(path, size, why) {
+    const e = InnerFiles.entry(path, size, () => null);
+    e.skip = String(why || '');
+    return e;
+  },
+
+  // `name`, then `name (2)`, `name (3)` … for repeats: paths that are
+  // unique within a container whose members share names.
+  uniquePaths(names) {
+    const seen = new Map();
+    return (names || []).map((raw) => {
+      const name = String(raw || 'file');
+      const n = (seen.get(name) || 0) + 1;
+      seen.set(name, n);
+      return n === 1 ? name : name + ' (' + n + ')';
+    });
+  },
+
+  // The members of a JSZip archive, by the paths JSZip gives them (the
+  // paths ArchiveTree shows). `skip(path)` leaves a member out. A member
+  // whose declared ratio is past MAX_RATIO is left out, as it is from the
+  // listing; at most MAX_ENTRIES are listed.
+  fromZip(zip, skip) {
+    const out = [];
+    if (!zip || typeof zip.forEach !== 'function') return out;
+    const L = (typeof PARSER_LIMITS !== 'undefined') ? PARSER_LIMITS : {};
+    const maxEntries = L.MAX_ENTRIES || 10000;
+    const maxRatio = L.MAX_RATIO || 100;
+    zip.forEach((path, entry) => {
+      if (entry.dir || out.length >= maxEntries) return;
+      if (skip && skip(path)) return;
+      const uncomp = entry._data ? (entry._data.uncompressedSize || 0) : 0;
+      const comp = entry._data ? (entry._data.compressedSize || 0) : 0;
+      if (comp > 0 && uncomp / comp > maxRatio) return;
+      out.push(InnerFiles.entry(path, uncomp, () => InnerFiles.readZipEntry(entry)));
+    });
+    return out;
   },
 
   // The largest member the contents scan will extract.

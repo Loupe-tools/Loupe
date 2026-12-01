@@ -239,19 +239,9 @@ class ZipRenderer {
     return innerName;
   }
 
-  // `findings._innerFiles` for a ZIP (a JSZip instance): the members the
-  // contents scan may read. An entry whose declared ratio is past
-  // MAX_RATIO is left out, as it is from the listing.
+  // `findings._innerFiles` for a ZIP (a JSZip instance).
   _zipInner(zip) {
-    const out = [];
-    zip.forEach((path, entry) => {
-      if (entry.dir || out.length >= PARSER_LIMITS.MAX_ENTRIES) return;
-      const uncomp = entry._data ? (entry._data.uncompressedSize || 0) : 0;
-      const comp = entry._data ? (entry._data.compressedSize || 0) : 0;
-      if (comp > 0 && uncomp / comp > PARSER_LIMITS.MAX_RATIO) return;
-      out.push(InnerFiles.entry(path, uncomp, () => InnerFiles.readZipEntry(entry)));
-    });
-    return out;
+    return InnerFiles.fromZip(zip);
   }
 
   // `findings._innerFiles` for a TAR: every regular file with data.
@@ -591,6 +581,12 @@ class ZipRenderer {
           successBanner.innerHTML = `<strong>Archive Contents</strong> — decrypted with password "<strong>${escHtml(pwd)}</strong>". Click any file to open it.`;
           wrap.appendChild(successBanner);
           this._renderZipContents(wrap, zip, r.decryptedBuffer, fileName);
+          // The files are readable now: the contents scan analyses them,
+          // as it does those of an archive whose password was guessed.
+          const app = window.app;
+          if (app && app._innerScanReplace && this._findings && app.findings === this._findings) {
+            app._innerScanReplace(this._findings, this._zipInner(zip));
+          }
         } catch (e) {
           resetBtn();
           input.style.borderColor = 'var(--risk-high)';
@@ -1077,6 +1073,9 @@ class ZipRenderer {
       autoExec: [], modules: [], externalRefs: [], metadata: {},
       signatureMatches: []
     };
+    // The view of this file (`render`, same instance) hands the contents
+    // scan a new list once the analyst types the archive's password.
+    this._findings = f;
 
     const bytes = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer);
 
