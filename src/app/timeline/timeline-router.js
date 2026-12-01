@@ -60,8 +60,7 @@ extendApp({
   // in `_sniffTimelineContent` so a renamed .evtx still lands here.
   _isTimelineExt(file) {
     if (!file || !file.name) return false;
-    const ext = file.name.split('.').pop().toLowerCase();
-    return TIMELINE_EXTS.has(ext);
+    return TIMELINE_EXTS.has(timelineFileExt(file.name));
   },
 
   // Content sniff for extensionless (or mis-named) timeline files. Returns
@@ -593,8 +592,23 @@ extendApp({
       // structured-log kind ('syslog3164', etc.) when the magic-prefix
       // pattern matches. CLF stays the default for `.log` when no
       // structured-log sniff fires.
-      let ext = (file.name && file.name.indexOf('.') !== -1)
-        ? file.name.split('.').pop().toLowerCase() : '';
+      let ext = timelineFileExt(file.name);
+      // `.csv` / `.tsv` / `.log` on something that is not text (an
+      // executable, archive or document under a harmless name): the
+      // delimited parser would turn it into rows and nothing would
+      // analyse it. Hand it to the regular pipeline instead.
+      if ((ext === 'csv' || ext === 'tsv' || ext === 'log') && timelineLooksBinary(buffer)) {
+        if (isStale()) return;
+        this._timelineMounting = null;
+        this._setLoading(false);
+        document.body.classList.remove('has-timeline');
+        const vt = document.getElementById('viewer-toolbar');
+        if (vt) vt.classList.remove('hidden');
+        this._skipTimelineRoute = true;
+        try { await this._loadFile(file, buffer); }
+        finally { this._skipTimelineRoute = false; }
+        return;
+      }
       if (!TIMELINE_EXTS.has(ext)) {
         const sniffed = this._sniffTimelineContent(buffer);
         if (sniffed) ext = sniffed;
@@ -1423,12 +1437,12 @@ extendApp({
       // Prefer the sniffed kind so extensionless / mislabelled logs merge
       // too. Structured-log tokeniser routing is driven by
       // `_sniffTimelineContent`.
-      const ext = file && file.name && file.name.includes('.')
-        ? file.name.split('.').pop().toLowerCase() : '';
+      const ext = timelineFileExt(file && file.name);
       const sniffed = this._sniffTimelineContent(buffer);
       let kindHint = null;
       if (sniffed && TIMELINE_MERGE_ELIGIBLE_KINDS.has(sniffed)) kindHint = sniffed;
-      else if (TIMELINE_MERGE_ELIGIBLE_KINDS.has(ext)) kindHint = ext;
+      else if (TIMELINE_MERGE_ELIGIBLE_KINDS.has(ext)
+        && !((ext === 'csv' || ext === 'tsv' || ext === 'log') && timelineLooksBinary(buffer))) kindHint = ext;
       if (!kindHint) {
         return this._timelineMergeRefused(file,
           'only logs, CSV / TSV, EVTX and browser history can be merged');

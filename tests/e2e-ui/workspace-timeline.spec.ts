@@ -21,6 +21,7 @@ const CSV3 = 'tests/e2e-fixtures/timeline-merge-chrono-older.csv';
 const SQL = 'examples/forensics/example.sqlite';
 const EML = 'examples/email/phishing-example.eml';
 const PCAP = 'examples/forensics/example-capture.pcap';
+const EXE = 'examples/pe/example.exe';
 
 type Dropped = { rel: string; name?: string };
 
@@ -381,6 +382,45 @@ test.describe('workspace timelines', () => {
     await pick(page, 'json-example.csv');
     s = await state(page);
     expect(s.sources).toEqual(['json-example.csv', 'timeline-merge-second.csv']);
+  });
+
+  // The delimited parser turns any bytes into rows, so a Timeline name on
+  // a binary must not decide the route: the file would get a grid and no
+  // analysis.
+  for (const name of ['invoice.csv', 'export.tsv', 'access.log', 'csv']) {
+    test(`an executable named ${name} is analysed, not shown as a Timeline`, async ({ page }) => {
+      await drop(page, { rel: EXE, name });
+      const s = await state(page);
+      expect(s.timeline).toBe(false);
+      expect(s.shown).toBe(name);
+      expect(s.entries.map(e => e.kind)).toEqual(['file']);
+      const r = await page.evaluate(() => {
+        const a = (window as any).app;
+        return { id: a.currentResult && a.currentResult.dispatchId, risk: a.findings && a.findings.risk };
+      });
+      expect(r.id).toBe('pe');
+      expect(r.risk).toBeTruthy();
+    });
+  }
+
+  test('an executable named like a log does not merge into a Timeline', async ({ page }) => {
+    await drop(page, CSV);
+    await dropMerge(page, { rel: EXE, name: 'more.csv' });
+    const s = await state(page);
+    expect(s.sources).toEqual(['json-example.csv']);
+    expect(s.entries.map(e => e.name)).toEqual(['json-example.csv', 'more.csv']);
+  });
+
+  test('UTF-16 and control-delimited text still open as a Timeline', async ({ page }) => {
+    const rows = ['time,user,action', '2024-01-01T00:00:00Z,alice,login', '2024-01-01T00:01:00Z,bob,logout'];
+    const utf16 = Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.from(rows.join('\r\n'), 'utf16le')]);
+    await page.evaluate(async (b64) => {
+      const bin = atob(b64); const u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      await (window as any).__loupeTest.loadBytes('excel-unicode.csv', u8);
+    }, utf16.toString('base64'));
+    await settle(page);
+    expect((await state(page)).timeline).toBe(true);
   });
 
   test('split-out moves a source to its own entry', async ({ page }) => {
