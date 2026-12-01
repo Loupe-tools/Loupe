@@ -58,13 +58,23 @@ async function main() {
         const bin = atob(b64);
         const u8 = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-        const snap = await window.__loupeTest.loadBytes(name, u8);
+        // The contents scan of a package can run past the default wait.
+        const snap = await window.__loupeTest.loadBytes(name, u8, { timeoutMs: 180000 });
         const app = window.app;
         return {
           format: app.currentResult && app.currentResult.dispatchId,
           renderer: snap.verdict ? snap.verdict.rendererTier : null,
           verdict: snap.risk,
           drivers: snap.verdict ? snap.verdict.drivers.map(d => `${d.severity} ${d.source}: ${d.label}`) : [],
+          // The contents scan: how many files inside, which cap stopped
+          // it, and every file inside rated above low.
+          inner: snap.inner ? {
+            total: snap.inner.total,
+            limit: snap.inner.limit,
+            notAnalysed: snap.inner.items.filter(it => it.status !== 'done').length,
+            flagged: snap.inner.items.filter(it => it.status === 'done' && it.tier !== 'low')
+              .map(it => `${it.tier} ${it.path} (${it.format}): ${it.reason}`),
+          } : null,
         };
       }, { b64: buf.toString('base64'), name: path.basename(f) });
       rows.push(Object.assign({ f }, r));
@@ -87,6 +97,9 @@ async function main() {
     for (const r of rs.filter(x => TIERS.indexOf(x.verdict) >= TIERS.indexOf(show))) {
       console.log(`  [${r.verdict}] ${r.f}`);
       for (const d of r.drivers.slice(0, 4)) console.log(`      ${d.slice(0, 120)}`);
+      if (r.inner && r.inner.flagged.length) {
+        for (const d of r.inner.flagged.slice(0, 6)) console.log(`      inside: ${d.slice(0, 140)}`);
+      }
     }
   }
   const errs = rows.filter(r => r.err);
