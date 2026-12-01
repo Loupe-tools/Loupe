@@ -29,7 +29,19 @@ export const TEST_BUNDLE = path.join(REPO_ROOT, 'docs', 'index.test.html');
  *  than against `app.findings` directly — the projection is JSON-safe and
  *  serialises across the worker bridge. */
 export interface FindingsSnapshot {
+  /** The verdict tier: the renderer's tier raised by YARA hits and
+   *  decoded payloads (`src/verdict.js`). */
   risk: string | null;
+  /** How the tier was reached. `rendererExplained` is false when the
+   *  renderer raised its tier without leaving a row at that severity. */
+  verdict: {
+    tier: string;
+    rendererTier: string;
+    explained: boolean;
+    rendererExplained: boolean;
+    driverCount: number;
+    drivers: Array<{ source: string; severity: string; label: string }>;
+  } | null;
   /** Numeric additive risk score (PE/ELF/Mach-O only; null for other
    *  renderers). Used by the verdict-band gauge in `binary-verdict.js`. */
   riskScore: number | null;

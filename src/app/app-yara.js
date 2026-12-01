@@ -2427,8 +2427,6 @@ extendApp({
     this.findings.externalRefs = (this.findings.externalRefs || []).filter(r => r.type !== IOC.YARA);
     // Add new YARA findings with severity from rule meta
     const validSeverities = ['critical', 'high', 'medium', 'low', 'info'];
-    let maxSeverity = null;
-    const sevRank = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };
 
     // Convert YARA's byte offsets → JS char offsets so that downstream
     // highlighting (which works on _rawText char indices) lands on the
@@ -2524,17 +2522,10 @@ extendApp({
           _yaraMatches: allMatches,      // For click-to-highlight cycling
         },
       });
-
-      if (!maxSeverity || sevRank[sev] > sevRank[maxSeverity]) maxSeverity = sev;
     }
-    // Bump overall risk based on highest YARA severity
-    if (results.length > 0) {
-      const riskRank = { critical: 4, high: 3, medium: 2, low: 1 };
-      const currentRank = riskRank[this.findings.risk] || 1;
-      if (maxSeverity === 'critical' && currentRank < 4) escalateRisk(this.findings, 'critical');
-      else if (maxSeverity === 'high' && currentRank < 3) escalateRisk(this.findings, 'high');
-      else if (maxSeverity === 'medium' && currentRank < 2) escalateRisk(this.findings, 'medium');
-    }
+    // The rule hits are evidence now; `_renderSidebar` recomputes the
+    // verdict from them (`_updateVerdict`). A rescan that drops a rule
+    // lowers the tier again.
     // Re-render sidebar. Use _fileMeta as single source of truth for the
     // filename (legacy #file-info element was replaced by the breadcrumb trail).
     const fileName = (this._fileMeta && this._fileMeta.name) || '';

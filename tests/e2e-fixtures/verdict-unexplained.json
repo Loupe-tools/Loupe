@@ -1,0 +1,7 @@
+[
+  "examples/browser-extensions/ublock-example.xpi",
+  "examples/crypto/example-with-key.pem",
+  "examples/windows-installers/example.appinstaller",
+  "examples/windows-installers/example.msix",
+  "examples/windows-installers/malicious-example.application"
+]

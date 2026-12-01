@@ -1,0 +1,263 @@
+'use strict';
+// ════════════════════════════════════════════════════════════════════════════
+// verdict.js — the file's risk tier and the evidence behind it.
+//
+// Evidence about a file arrives in stages: the renderer analyses it, then
+// auto-YARA scans it, then encoded content is decoded (some of it lazily,
+// when the analyst expands a row), and a manual YARA scan can replace the
+// rule hits at any time. `Verdict.compute(findings)` reads everything that
+// is on `findings` right now and returns the tier plus the rows that put
+// it there. It is pure: same findings, same verdict.
+//
+//   findings.risk            the renderer's own tier. Renderers raise it
+//                            with `escalateRisk()`; nothing after the
+//                            renderer writes it.
+//   externalRefs (IOC.YARA)  a rule hit lifts the tier to its severity.
+//   encodedContent           a decoded payload lifts the tier to its
+//                            severity.
+//
+//   tier = the highest of the three.
+//
+// `App._updateVerdict()` stores the result on `findings.verdict` whenever
+// evidence changes; every surface that names the tier (sidebar banner,
+// binary verdict band, exports, test API) reads it through
+// `Verdict.tierOf(findings)`. Because the verdict is recomputed rather
+// than accumulated, removing evidence (a YARA rescan without a rule)
+// lowers it again.
+//
+// Drivers
+// -------
+// `drivers` lists the evidence at or above the tier, most severe first:
+//
+//   { source: 'finding' | 'reason' | 'yara' | 'decoded',
+//     severity, label, detail? }
+//
+// A renderer that raises the tier must leave a row that says why: an
+// `externalRefs` detection, or a reason passed to `escalateRisk(f, tier,
+// reason)`. When the renderer's tier is higher than any row it left,
+// `rendererExplained` is false; if nothing else reaches the tier either,
+// `explained` is false and `drivers` falls back to the renderer's most
+// severe rows. The snapshot matrix (`tests/e2e-fixtures/`) fails on a
+// fixture whose renderer tier is unexplained.
+// ════════════════════════════════════════════════════════════════════════════
+
+const Verdict = (() => {
+  const RANK = Object.freeze({ low: 1, medium: 2, high: 3, critical: 4 });
+  const MAX_DRIVERS = 8;
+  // Within one severity: what the renderer found, then rule hits, then
+  // decoded payloads.
+  const SOURCE_ORDER = Object.freeze({ reason: 0, finding: 0, yara: 1, decoded: 2 });
+
+  const rank = (sev) => RANK[sev] || 0;
+  const tierName = (sev) => (RANK[sev] ? sev : 'low');
+  const higher = (a, b) => (rank(b) > rank(a) ? b : a);
+
+  function _yaraRows(findings) {
+    const out = [];
+    const yaraType = (typeof IOC !== 'undefined') ? IOC.YARA : 'YARA Match';
+    for (const r of (findings.externalRefs || [])) {
+      if (!r || r.type !== yaraType || !rank(r.severity)) continue;
+      out.push({
+        source: 'yara',
+        severity: r.severity,
+        label: r._yaraRuleName || r.ruleName || 'YARA rule',
+        detail: r.description || '',
+      });
+    }
+    return out;
+  }
+
+  function _decodedRows(findings) {
+    const out = [];
+    for (const ef of (findings.encodedContent || [])) {
+      if (!ef || !rank(ef.severity)) continue;
+      const chain = Array.isArray(ef.chain) && ef.chain.length ? ef.chain.join(' → ') : '';
+      out.push({
+        source: 'decoded',
+        severity: ef.severity,
+        label: 'Decoded content: ' + (chain || ef.encoding || 'encoded payload'),
+        detail: ef.hint || '',
+      });
+    }
+    return out;
+  }
+
+  // Rows the renderer left: detections in `externalRefs`, indicators it
+  // rated medium or above, and reason rows.
+  // A native binary's build-hygiene reasons never count toward its tier
+  // (`BinaryClass.evidenceGroup` returns '' for them), so they are not
+  // offered as the reason for it either.
+  function _rendererRows(findings) {
+    const out = [];
+    const yaraType = (typeof IOC !== 'undefined') ? IOC.YARA : 'YARA Match';
+    for (const r of (findings.externalRefs || [])) {
+      if (!r || r.type === yaraType || !rank(r.severity)) continue;
+      const label = String(r.url || r.value || r.note || '').trim();
+      if (!label) continue;
+      out.push({ source: 'finding', severity: r.severity, label, detail: r.note || '' });
+    }
+    // An indicator the renderer rated above the default for its type
+    // (the URL a QR code hides, an executable inside a JAR) is evidence
+    // too; its note says what it is.
+    for (const r of (findings.interestingStrings || [])) {
+      if (!r || rank(r.severity) < RANK.medium) continue;
+      const value = String(r.url || r.value || '').trim();
+      if (!value) continue;
+      out.push({
+        source: 'finding',
+        severity: r.severity,
+        label: (r.note ? r.note + ': ' : (r.type ? r.type + ': ' : '')) + value,
+        detail: r.note || '',
+      });
+    }
+    // Macro facts every Office renderer records. `autoExec` is shared with
+    // other formats (binaries store issue strings there), so only the VBA
+    // shape `{ module, patterns }` counts.
+    let autoRun = 0;
+    for (const a of (Array.isArray(findings.autoExec) ? findings.autoExec : [])) {
+      if (!a || typeof a !== 'object' || !a.module || !Array.isArray(a.patterns)) continue;
+      autoRun++;
+      out.push({
+        source: 'finding',
+        severity: 'high',
+        label: 'Macro runs automatically (' + a.patterns.join(', ') + ') in ' + a.module,
+      });
+    }
+    if (findings.hasMacros && !autoRun) {
+      out.push({ source: 'finding', severity: 'medium', label: 'Contains macros' });
+    }
+    const hasGroups = typeof BinaryClass !== 'undefined' && BinaryClass.evidenceGroup;
+    for (const r of (findings.riskReasons || [])) {
+      if (!r || !r.label || !rank(r.severity)) continue;
+      if (hasGroups && BinaryClass.evidenceGroup(r.category) === '') continue;
+      out.push({ source: 'reason', severity: r.severity, label: String(r.label), detail: r.category || '' });
+    }
+    return out;
+  }
+
+  function _sortDrivers(rows) {
+    return rows.slice().sort((a, b) =>
+      (rank(b.severity) - rank(a.severity))
+      || ((SOURCE_ORDER[a.source] || 0) - (SOURCE_ORDER[b.source] || 0)));
+  }
+
+  function _dedupe(rows) {
+    const seen = new Set();
+    const out = [];
+    for (const r of rows) {
+      const key = r.source + '|' + r.label;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(r);
+    }
+    return out;
+  }
+
+  /**
+   * @param {object} findings
+   * @returns {{ tier: 'low'|'medium'|'high'|'critical',
+   *             rendererTier: string,
+   *             drivers: Array<{source:string, severity:string, label:string, detail?:string}>,
+   *             driverCount: number,
+   *             explained: boolean,
+   *             rendererExplained: boolean }}
+   */
+  function compute(findings) {
+    const f = findings || {};
+    const rendererTier = tierName(f.risk);
+    const yara = _yaraRows(f);
+    const decoded = _decodedRows(f);
+
+    let tier = rendererTier;
+    for (const r of yara) tier = higher(tier, r.severity);
+    for (const r of decoded) tier = higher(tier, r.severity);
+
+    // Did the renderer leave a row at its own tier? Independent of what
+    // YARA or a decode added on top.
+    const rows = rendererTier === 'low' ? [] : _rendererRows(f);
+    const rendererExplained = rendererTier === 'low'
+      || rows.some(r => rank(r.severity) >= rank(rendererTier));
+
+    if (tier === 'low') {
+      return { tier, rendererTier, drivers: [], driverCount: 0, explained: true, rendererExplained };
+    }
+
+    const need = rank(tier);
+    const atTier = (r) => rank(r.severity) >= need;
+    let drivers = yara.filter(atTier).concat(decoded.filter(atTier));
+    let explained = drivers.length > 0;
+
+    if (rank(rendererTier) === need) {
+      const own = rows.filter(atTier);
+      if (own.length) {
+        drivers = own.concat(drivers);
+        explained = true;
+      } else if (!explained && rows.length) {
+        // The renderer reached this tier without a row at it. Show the
+        // most severe rows it did leave.
+        const top = rows.reduce((m, r) => Math.max(m, rank(r.severity)), 0);
+        drivers = rows.filter(r => rank(r.severity) === top);
+      }
+    }
+
+    drivers = _dedupe(_sortDrivers(drivers));
+    return {
+      tier,
+      rendererTier,
+      drivers: drivers.slice(0, MAX_DRIVERS),
+      driverCount: drivers.length,
+      explained,
+      rendererExplained,
+    };
+  }
+
+  const _PREFIX = Object.freeze({ critical: 'CRITICAL', high: 'HIGH RISK', medium: 'MEDIUM RISK' });
+  const _SOURCE_LABEL = Object.freeze({ yara: 'YARA', decoded: 'Decoded', finding: 'Finding', reason: 'Finding' });
+
+  function _clip(text, max) {
+    const t = String(text || '').replace(/\s+/g, ' ').trim();
+    return t.length > max ? t.slice(0, max - 1).trimEnd() + '…' : t;
+  }
+
+  function _driverText(d) {
+    return d.source === 'yara' ? 'YARA rule ' + d.label : d.label;
+  }
+
+  /**
+   * One line naming the tier and what put it there, plus the full driver
+   * list for a tooltip / report.
+   * @returns {{ text: string, lines: string[] }}
+   */
+  function headline(verdict, findings) {
+    const v = verdict || compute(findings);
+    if (v.tier === 'low') return { text: 'No threats detected', lines: [] };
+    const prefix = _PREFIX[v.tier];
+    const lines = v.drivers.map(d =>
+      d.severity + ' · ' + _SOURCE_LABEL[d.source] + ' · ' + _clip(_driverText(d), 200));
+    if (v.explained && v.drivers.length) {
+      const more = v.driverCount > 1 ? ' (+' + (v.driverCount - 1) + ' more)' : '';
+      return { text: prefix + ' — ' + _clip(_driverText(v.drivers[0]), 90) + more, lines };
+    }
+    // The renderer raised the tier without leaving a row at it.
+    const what = v.tier === 'critical' ? 'Critical threats detected'
+      : v.tier === 'high' ? 'Dangerous content detected'
+        : 'Potential risks detected';
+    return { text: prefix + ' — ' + what, lines };
+  }
+
+  /** The tier every surface shows: the stored verdict, else the renderer's. */
+  function tierOf(findings) {
+    if (!findings) return 'low';
+    if (findings.verdict && RANK[findings.verdict.tier]) return findings.verdict.tier;
+    return tierName(findings.risk);
+  }
+
+  /** Recompute and store `findings.verdict`. Returns it. */
+  function update(findings) {
+    if (!findings) return compute(null);
+    findings.verdict = compute(findings);
+    return findings.verdict;
+  }
+
+  return Object.freeze({ compute, tierOf, update, headline, rank });
+})();

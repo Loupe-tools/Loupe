@@ -1,0 +1,162 @@
+'use strict';
+// verdict.test.js — `Verdict.compute(findings)`: the tier and its drivers.
+//
+// The verdict is a pure function of the evidence on `findings`:
+//   tier = highest of (renderer's tier, any YARA hit, any decoded payload)
+// and `drivers` are the rows at or above that tier.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { loadModules } = require('../helpers/load-bundle.js');
+
+const { Verdict, IOC } = loadModules(
+  ['src/constants.js', 'src/binary-class.js', 'src/verdict.js'],
+  { expose: ['Verdict', 'IOC'] });
+
+const yara = (name, severity, description) =>
+  ({ type: IOC.YARA, url: 'x', severity, _yaraRuleName: name, description });
+const pattern = (label, severity) => ({ type: IOC.PATTERN, url: label, severity });
+const labels = v => v.drivers.map(d => d.source + ':' + d.label).join(' | ');
+
+test('no evidence: low, explained, no drivers', () => {
+  const v = Verdict.compute({ risk: 'low', externalRefs: [] });
+  assert.equal(v.tier, 'low');
+  assert.equal(v.explained, true);
+  assert.equal(v.drivers.length, 0);
+  assert.equal(Verdict.compute(null).tier, 'low');
+  assert.equal(Verdict.compute({}).tier, 'low');
+  assert.equal(Verdict.headline(v, {}).text, 'No threats detected');
+});
+
+test('a YARA hit lifts the tier to its severity and is the driver', () => {
+  const f = { risk: 'low', externalRefs: [yara('PE_Process_Hollowing', 'high', 'hollowing'), yara('Info_Rule', 'info')] };
+  const v = Verdict.compute(f);
+  assert.equal(v.tier, 'high');
+  assert.equal(v.rendererTier, 'low');
+  assert.equal(labels(v), 'yara:PE_Process_Hollowing');
+  assert.equal(v.explained, true);
+  assert.equal(Verdict.headline(v, f).text, 'HIGH RISK — YARA rule PE_Process_Hollowing');
+});
+
+test('removing the rule hit lowers the verdict again', () => {
+  const f = { risk: 'low', externalRefs: [yara('Custom_Rule', 'critical')] };
+  assert.equal(Verdict.update(f).tier, 'critical');
+  f.externalRefs = [];
+  assert.equal(Verdict.update(f).tier, 'low');
+  assert.equal(f.verdict.tier, 'low');
+  assert.equal(f.risk, 'low', 'the renderer tier is never written');
+});
+
+test('a decoded payload lifts the tier to its severity', () => {
+  const f = { risk: 'low', encodedContent: [
+    { severity: 'info', encoding: 'Base64', chain: ['Base64', 'text'] },
+    { severity: 'high', encoding: 'Base64', chain: ['Base64', 'PowerShell'] },
+  ] };
+  const v = Verdict.compute(f);
+  assert.equal(v.tier, 'high');
+  assert.equal(labels(v), 'decoded:Decoded content: Base64 → PowerShell');
+});
+
+test('the renderer tier is explained by its own rows at that tier', () => {
+  const f = { risk: 'high', externalRefs: [
+    pattern('Auto-open macro', 'high'), pattern('Shell call', 'high'), pattern('Hidden sheet', 'medium'),
+    { type: IOC.URL, url: 'https://example.invalid/', severity: 'info' },
+  ] };
+  const v = Verdict.compute(f);
+  assert.equal(v.tier, 'high');
+  assert.equal(labels(v), 'finding:Auto-open macro | finding:Shell call');
+  assert.equal(v.driverCount, 2);
+  assert.equal(Verdict.headline(v, f).text, 'HIGH RISK — Auto-open macro (+1 more)');
+});
+
+test('one high row explains a medium tier (the one-high rule)', () => {
+  const v = Verdict.compute({ risk: 'medium', externalRefs: [pattern('Encrypted archive', 'high')] });
+  assert.equal(v.explained, true);
+  assert.equal(labels(v), 'finding:Encrypted archive');
+});
+
+test('a renderer tier above every row it left is unexplained', () => {
+  const f = { risk: 'critical', externalRefs: [pattern('Broad host permissions', 'high'), pattern('Uses eval', 'medium')] };
+  const v = Verdict.compute(f);
+  assert.equal(v.tier, 'critical');
+  assert.equal(v.explained, false);
+  // Falls back to the most severe rows so the banner still points somewhere.
+  assert.equal(labels(v), 'finding:Broad host permissions');
+  assert.equal(Verdict.headline(v, f).text, 'CRITICAL — Critical threats detected');
+
+  const bare = Verdict.compute({ risk: 'medium', externalRefs: [] });
+  assert.equal(bare.explained, false);
+  assert.equal(Verdict.headline(bare, {}).text, 'MEDIUM RISK — Potential risks detected');
+});
+
+test('a reason passed to escalateRisk explains the tier', () => {
+  const v = Verdict.compute({ risk: 'medium', externalRefs: [],
+    riskReasons: [{ label: 'Contains VBA macros', severity: 'medium', category: '', source: '' }] });
+  assert.equal(v.explained, true);
+  assert.equal(labels(v), 'reason:Contains VBA macros');
+});
+
+test('renderer rows and YARA hits at the tier are both drivers; lower rows are not', () => {
+  const f = { risk: 'high',
+    externalRefs: [pattern('Embedded executable', 'high'), yara('Rule_High', 'high'), yara('Rule_Medium', 'medium')],
+    encodedContent: [{ severity: 'medium', encoding: 'Hex' }] };
+  const v = Verdict.compute(f);
+  assert.equal(labels(v), 'finding:Embedded executable | yara:Rule_High');
+});
+
+test('YARA above the renderer: the renderer rows are not offered as the reason', () => {
+  const f = { risk: 'medium', externalRefs: [pattern('Run key', 'medium'), yara('Mimikatz', 'critical')] };
+  const v = Verdict.compute(f);
+  assert.equal(v.tier, 'critical');
+  assert.equal(labels(v), 'yara:Mimikatz');
+});
+
+test('native binaries: build-hygiene reasons are never drivers', () => {
+  const f = { risk: 'medium', externalRefs: [], riskReasons: [
+    { label: 'No code signature', severity: 'medium', category: 'signing', source: 'macho' },
+    { label: 'Embedded executable', severity: 'high', category: 'embedded-payload', source: 'pe' },
+  ] };
+  assert.equal(labels(Verdict.compute(f)), 'reason:Embedded executable');
+});
+
+test('tierOf: stored verdict first, renderer tier otherwise', () => {
+  assert.equal(Verdict.tierOf(null), 'low');
+  assert.equal(Verdict.tierOf({ risk: 'high' }), 'high');
+  assert.equal(Verdict.tierOf({ risk: 'info' }), 'low');
+  assert.equal(Verdict.tierOf({ risk: 'low', verdict: { tier: 'critical' } }), 'critical');
+});
+
+test('drivers are deduplicated, capped, and the count is kept', () => {
+  const refs = [];
+  for (let i = 0; i < 20; i++) refs.push(yara('Rule_' + (i % 12), 'high'));
+  const v = Verdict.compute({ risk: 'low', externalRefs: refs });
+  assert.equal(v.driverCount, 12);
+  assert.equal(v.drivers.length, 8);
+});
+
+test('macro facts and rated indicators are renderer evidence', () => {
+  const macros = Verdict.compute({ risk: 'medium', hasMacros: true, externalRefs: [] });
+  assert.equal(macros.rendererExplained, true);
+  assert.equal(labels(macros), 'finding:Contains macros');
+
+  const auto = Verdict.compute({ risk: 'high', hasMacros: true, externalRefs: [],
+    autoExec: [{ module: 'ThisDocument', patterns: ['AutoOpen', 'Document_Open'] }] });
+  assert.equal(labels(auto), 'finding:Macro runs automatically (AutoOpen, Document_Open) in ThisDocument');
+
+  // A binary keeps issue strings in autoExec; they are not macros.
+  const bin = Verdict.compute({ risk: 'medium', externalRefs: [], autoExec: ['No ASLR', 'Imports VirtualAlloc'] });
+  assert.equal(bin.rendererExplained, false);
+
+  const qr = Verdict.compute({ risk: 'medium', externalRefs: [], interestingStrings: [
+    { type: IOC.URL, url: 'https://evil.example/login', severity: 'medium', note: 'QR code payload' },
+    { type: IOC.URL, url: 'https://example.invalid/', severity: 'info' },
+  ] });
+  assert.equal(labels(qr), 'finding:QR code payload: https://evil.example/login');
+});
+
+test('rendererExplained is about the renderer alone, whatever YARA adds', () => {
+  const f = { risk: 'critical', externalRefs: [pattern('Broad host permissions', 'high'), yara('Some_Rule', 'critical')] };
+  const v = Verdict.compute(f);
+  assert.equal(v.explained, true);
+  assert.equal(v.rendererExplained, false);
+});

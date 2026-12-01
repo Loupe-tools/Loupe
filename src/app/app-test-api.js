@@ -273,7 +273,14 @@ extendApp({
         }))
       : [];
     return {
-      risk: f.risk || null,
+      // The tier every surface shows, and what explains it (`src/verdict.js`).
+      risk: f.risk ? Verdict.compute(f).tier : null,
+      verdict: f.risk ? (v => ({
+        tier: v.tier, rendererTier: v.rendererTier, explained: v.explained,
+        rendererExplained: v.rendererExplained,
+        driverCount: v.driverCount,
+        drivers: v.drivers.map(d => ({ source: d.source, severity: d.severity, label: d.label })),
+      }))(Verdict.compute(f)) : null,
       // Numeric `riskScore` and structured `riskReasons` populated by the
       // PE / ELF / Mach-O renderers (and any other renderer that opts in
       // via `pushRiskReason`). Surfaced for the e2e regression that

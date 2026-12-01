@@ -97,6 +97,13 @@ function loadExpected(): ExpectedRecord[] {
 //    discover-time rather than mid-run.
 const RECORDS = loadExpected();
 
+// Fixtures whose renderer raises its tier without leaving a detection row
+// or an `escalateRisk` reason at that severity, so the verdict cannot say
+// why. The list may only shrink: a new entry fails, and so does an entry
+// that is explained now (delete it).
+const UNEXPLAINED: Set<string> = new Set(JSON.parse(fs.readFileSync(
+  path.join(REPO_ROOT, 'tests', 'e2e-fixtures', 'verdict-unexplained.json'), 'utf-8')));
+
 test.describe('snapshot matrix', () => {
   const ctx = useSharedBundlePage();
 
@@ -153,6 +160,17 @@ test.describe('snapshot matrix', () => {
         }
 
         // ── 4. IOC count lower bound.
+        if (findings.verdict) {
+          const v = findings.verdict;
+          expect.soft(
+            v.rendererExplained ? 'explained' : 'unexplained',
+            `${rec.path}: renderer tier '${v.rendererTier}' — every tier above low needs `
+            + 'a detection row or an escalateRisk reason at that severity '
+            + '(tests/e2e-fixtures/verdict-unexplained.json lists the known gaps)',
+          ).toBe(UNEXPLAINED.has(rec.path) ? 'unexplained' : 'explained');
+          expect.soft(findings.risk, `${rec.path}: risk and verdict tier differ`).toBe(v.tier);
+        }
+
         expect.soft(
           findings.iocCount,
           `${rec.path}: iocCount ${findings.iocCount} < floor ${rec.iocCountAtLeast}`,

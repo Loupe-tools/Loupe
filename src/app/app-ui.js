@@ -292,10 +292,16 @@ extendApp({
       sections.push({ text: s, priority: 1, maxLen: charCap(800) });
 
       // ═══════ 2. Risk Assessment ══════════════════════════════════════════
-      const risk = f.risk || f.riskLevel || '';
-      if (risk) {
+      const verdict = Verdict.compute(f);
+      const risk = verdict.tier;
+      {
         const sev = { critical: '🔴 CRITICAL', high: '🟠 HIGH', medium: '🟡 MEDIUM', low: '🟢 LOW' };
-        sections.push({ text: `\n## Risk Assessment\n**${sev[risk] || risk.toUpperCase()}**\n`, priority: 2, maxLen: charCap(200) });
+        let why = '';
+        if (verdict.drivers.length) {
+          why = '\nWhy:\n' + Verdict.headline(verdict, f).lines.slice(0, 5).map(l => '- ' + tp(l)).join('\n') + '\n';
+          if (verdict.driverCount > 5) why += `- … ${verdict.driverCount - 5} more\n`;
+        }
+        sections.push({ text: `\n## Risk Assessment\n**${sev[risk] || risk.toUpperCase()}**\n${why}`, priority: 2, maxLen: charCap(900) });
       }
 
       // ═══════ 3. Detections ═══════════════════════════════════════════════
@@ -803,17 +809,7 @@ extendApp({
     document.getElementById('sidebar').style.width = '';
 
     document.getElementById('sb-body').innerHTML = '';
-    document.getElementById('sb-risk').className = 'sb-risk risk-low';
-    // Mirror the populated-state rendering in app-sidebar.js: dot + text
-    // node so the reset/no-file banner uses the same .sev-dot kit and
-    // matches every other severity-coloured surface in the UI.
-    {
-      const sbT = document.getElementById('sb-risk-title');
-      const dot = document.createElement('span');
-      dot.className = 'sev-dot sev-dot-low';
-      dot.setAttribute('aria-hidden', 'true');
-      sbT.replaceChildren(dot, document.createTextNode('No threats detected'));
-    }
+    this._paintRiskBanner(null);
     // Reset state
     this.findings = null; this.fileHashes = null;
     this._yaraResults = null;
@@ -1992,7 +1988,7 @@ extendApp({
     const reportKey = `report|${sha256}|${nowIso}`;
     const reportId = 'report--' + (await this._uuidv5(reportKey, LOUPE_NS));
     const descLines = [];
-    if (f.risk) descLines.push(`Risk: ${String(f.risk).toUpperCase()}`);
+    if (f.risk) descLines.push(`Risk: ${Verdict.compute(f).tier.toUpperCase()}`);
     if (uniqueYara.length) descLines.push(`YARA: ${uniqueYara.join(', ')}`);
     objects.push({
       type: 'report', spec_version: '2.1', id: reportId,
@@ -2065,7 +2061,7 @@ extendApp({
     const nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, '.000Z');
     const today = nowIso.slice(0, 10);
 
-    const risk = String(f.risk || 'info').toLowerCase();
+    const risk = (f && f.risk) ? Verdict.compute(f).tier : 'info';
     const threatLevel = (risk === 'high' || risk === 'critical') ? '1'
       : (risk === 'medium') ? '2'
         : (risk === 'low') ? '3' : '4';

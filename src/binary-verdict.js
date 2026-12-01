@@ -55,10 +55,10 @@
     return 'clean';
   }
 
-  // Gauge range of each `findings.risk` tier — the inverse of
-  // `_tierFromRisk`. The tier is decided by the renderer from evidence
-  // (and raised by YARA); the gauge only places the file inside that tier,
-  // so the band names the same tier as `findings.risk`.
+  // Gauge range of each verdict tier — the inverse of `_tierFromRisk`.
+  // The tier is decided from evidence (`Verdict.compute`); the gauge only
+  // places the file inside that tier, so the band names the same tier as
+  // the sidebar.
   const _GAUGE_RANGE = {
     low:      [0, 29],
     medium:   [30, 54],
@@ -328,9 +328,21 @@
       parts.push('no capability hits');
     }
 
-    const range = _GAUGE_RANGE[findings.risk] || [0, 100];
+    // The band names the file's verdict (`src/verdict.js`): the renderer's
+    // tier, raised by any YARA hit or decoded payload. Rows that came from
+    // those are listed with the renderer's own reasons.
+    const verdict = (typeof Verdict !== 'undefined') ? Verdict.compute(findings) : null;
+    const range = _GAUGE_RANGE[verdict ? verdict.tier : findings.risk] || [0, 100];
     risk = Math.min(range[1], Math.max(range[0], risk));
     const tier = _tierFromRisk(risk);
+    const outside = verdict
+      ? verdict.drivers.filter(d => d.source === 'yara' || d.source === 'decoded').map(d => ({
+          label: d.source === 'yara' ? 'YARA rule ' + d.label + (d.detail ? ' — ' + d.detail : '') : d.label,
+          delta: 0,
+          severity: d.severity,
+          category: d.source,
+        }))
+      : [];
 
     return {
       headline: parts.filter(Boolean).join(' · '),
@@ -339,7 +351,7 @@
       badges,
       signer: sig.signerLabel || '',
       capabilityCounts: caps,
-      reasons: Array.isArray(findings.riskReasons) ? findings.riskReasons : [],
+      reasons: (Array.isArray(findings.riskReasons) ? findings.riskReasons : []).concat(outside),
       rawScore: typeof findings.riskScore === 'number' ? findings.riskScore : 0,
     };
   }
