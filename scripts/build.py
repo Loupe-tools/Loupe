@@ -868,7 +868,6 @@ if NODE_BUILD:
     os.makedirs(os.path.dirname(os.path.abspath(_node_out)), exist_ok=True)
     with open(_node_out, 'w', encoding='utf-8', newline='\n') as _f:
         _f.write(_node_src)
-    os.chmod(_node_out, 0o755)
     print(f"OK  Built {_node_out}  ({os.path.getsize(_node_out):,} bytes)")
     from build.gates.node_contract import check_node_contract  # noqa: E402
     _node_violations = check_node_contract(_node_out)
