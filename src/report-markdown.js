@@ -221,18 +221,23 @@ const LoupeReportMarkdown = (() => {
   };
   const OUTLINE_FULL = 12;
   const HEAD_ROWS = 8;
+  const PATH_ROOT_DRIVERS = 3;
+  const PATH_DRIVERS = 2;
   const POS = { detections: 0, iocHigh: 1, iocs: 2, facts: 3, body: 4, bodyTail: 4, info: 5, detail: 6, nice: 7 };
 
-  // Which nodes are on the path of the verdict: the root, every node a
-  // driver links to (followed down), and the parts of those files.
+  // Which nodes are on the path of the verdict: the root, the nodes its
+  // first drivers link to (followed down), and the parts of those files.
   function evidencePath(report, idx) {
     const path = new Set(['/']);
     const files = [report.root];
     const seenFiles = new Set(['/']);
+    // The first few reasons only: a pile of a hundred flagged files has a
+    // hundred reasons, and the evidence for the top ones comes first.
     while (files.length) {
       const n = files.shift();
-      for (const d of (n.verdict ? n.verdict.drivers : [])) {
-        if (!d.node || !idx.byId.has(d.node)) continue;
+      const linked = (n.verdict ? n.verdict.drivers : []).filter(d => d.node && idx.byId.has(d.node))
+        .slice(0, n === report.root ? PATH_ROOT_DRIVERS : PATH_DRIVERS);
+      for (const d of linked) {
         for (let e = idx.byId.get(d.node); e && !path.has(e.node.id); e = e.parent) path.add(e.node.id);
         const t = idx.byId.get(d.node).node;
         if (t.kind === 'file' && !seenFiles.has(t.id)) { seenFiles.add(t.id); files.push(t); }
@@ -558,8 +563,8 @@ const LoupeReportMarkdown = (() => {
     const evRank = new Map(evOrder.map((e, i) => [e.node.id, i]));
 
     const head = firstScreen(report, idx);
-    const outline = outlineText(report, idx, onPath, false);
-    const outlineFull = outlineText(report, idx, onPath, true);
+    const outline = outlineText(report, idx, onPath, false, budget === Infinity ? Infinity : Math.max(1500, Math.floor(budget * 0.3)));
+    const outlineFull = outlineText(report, idx, onPath, true, Infinity);
 
     // Items of every node.
     const items = [];
@@ -685,7 +690,11 @@ const LoupeReportMarkdown = (() => {
     return s;
   }
 
-  function outlineText(report, idx, onPath, full) {
+  // The tree. Compact (`room` characters at most): the nodes on the
+  // verdict's path and the flagged ones with their containers; clean
+  // siblings fold into a count when there are more than three, and nodes
+  // past the room fold into one line. Full: every node.
+  function outlineText(report, idx, onPath, full, room) {
     const out = ['## What is inside', ''];
     const interesting = new Set();
     for (const e of idx.order) {
@@ -698,22 +707,43 @@ const LoupeReportMarkdown = (() => {
       out.push('Nothing: Loupe found no files, scripts or decoded layers inside this file.');
       return out.join('\n') + '\n\n';
     }
+    let used = 0;
+    let past = 0;
+    let pastFlagged = 0;
     const walk = (n, depth) => {
-      out.push(outlineLine(n, depth, idx));
+      const line = outlineLine(n, depth, idx);
+      if (!full && depth > 0 && used + line.length + 1 > room) {
+        const count = (x) => {
+          past++;
+          if (flagged(x)) pastFlagged++;
+          x.children.forEach(count);
+        };
+        count(n);
+        return;
+      }
+      used += line.length + 1;
+      out.push(line);
       const hidden = [];
+      const fold = !full && n.children.filter(c => !interesting.has(c.id)).length > 3;
       for (const c of n.children) {
-        if (full || interesting.has(c.id) || n.children.length <= 8) walk(c, depth + 1);
+        if (full || interesting.has(c.id) || !fold) walk(c, depth + 1);
         else hidden.push(c);
       }
       if (hidden.length) {
         const kinds = new Map();
         for (const c of hidden) kinds.set(c.label, (kinds.get(c.label) || 0) + 1);
         const list = Array.from(kinds).map(([k, v]) => num(v) + ' × ' + plain(k)).join(', ');
-        out.push('  '.repeat(depth + 1) + '- and ' + num(hidden.length) + ' more with nothing above low: ' + list
-          + ' (ids under ' + code(n.id) + ')');
+        const fl = '  '.repeat(depth + 1) + '- and ' + num(hidden.length) + ' more with nothing above low: ' + list
+          + ' (ids under ' + code(n.id) + ')';
+        used += fl.length + 1;
+        out.push(fl);
       }
     };
     walk(report.root, 0);
+    if (past) {
+      out.push('- and ' + plural(past, 'more artifact') + (pastFlagged ? ' (' + num(pastFlagged) + ' of them flagged)' : '')
+        + ', not listed here for want of space.');
+    }
     return out.join('\n') + '\n\n';
   }
 

@@ -30,7 +30,8 @@ extendApp({
       name: meta.name || '',
       size: typeof meta.size === 'number' ? meta.size : null,
       format: { id, tag: cr.formatTag || null },
-      hashes: this.fileHashes || null,
+      // A folder of dropped files has no bytes of its own to hash.
+      hashes: id === 'folder' ? null : (this.fileHashes || null),
       magic: meta.magic ? meta.magic.label : null,
       entropy: typeof meta.entropy === 'number' ? meta.entropy : null,
       text,
