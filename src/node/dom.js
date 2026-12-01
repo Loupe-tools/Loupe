@@ -496,16 +496,24 @@ const NodeDom = (() => {
     'keygen', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
   const RAW_SERIAL = new Set(['style', 'script', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext']);
 
-  function escText(s, attr) {
-    let t = String(s).replace(/&/g, '&amp;').replace(/\u00A0/g, '&nbsp;');
-    t = attr ? t.replace(/"/g, '&quot;') : t.replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    return t;
+  // Text and attribute values, escaped as the HTML and XML serialisers
+  // escape them. One function per context, so an attribute value can only
+  // go through the one that escapes the quote.
+  function escText(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/\u00A0/g, '&nbsp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 
-  function escXml(s, attr) {
-    let t = String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
-    t = attr ? t.replace(/"/g, '&quot;').replace(/\t/g, '&#9;').replace(/\n/g, '&#10;').replace(/\r/g, '&#13;') : t.replace(/>/g, '&gt;');
-    return t;
+  function escAttr(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/\u00A0/g, '&nbsp;').replace(/"/g, '&quot;');
+  }
+
+  function escXml(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function escXmlAttr(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;')
+      .replace(/\t/g, '&#9;').replace(/\n/g, '&#10;').replace(/\r/g, '&#13;');
   }
 
   function serialize(root) {
@@ -520,7 +528,7 @@ const NodeDom = (() => {
         case TEXT: {
           const p = n.parentNode;
           const raw = p && p.nodeType === ELEMENT && html(p) && p.namespaceURI === NS_HTML && RAW_SERIAL.has(p.localName);
-          out.push(raw ? n.data : (html(n) ? escText(n.data, false) : escXml(n.data, false)));
+          out.push(raw ? n.data : (html(n) ? escText(n.data) : escXml(n.data)));
           break;
         }
         case CDATA: out.push('<![CDATA[' + n.data + ']]>'); break;
@@ -530,7 +538,7 @@ const NodeDom = (() => {
         case ELEMENT: {
           const h = html(n);
           let s = '<' + n._qname;
-          for (const a of n.attributes) s += ' ' + a.name + '="' + (h ? escText(a.value, true) : escXml(a.value, true)) + '"';
+          for (const a of n.attributes) s += ' ' + a.name + '="' + (h ? escAttr(a.value) : escXmlAttr(a.value)) + '"';
           const isVoid = h && n.namespaceURI === NS_HTML && VOID.has(n.localName);
           if (!h && !n.childNodes.length) { out.push(s + '/>'); break; }
           out.push(s + '>');
