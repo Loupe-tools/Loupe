@@ -51,7 +51,7 @@
 // Loads AFTER timeline-view.js (which declares `class TimelineView`).
 // ════════════════════════════════════════════════════════════════════════════
 
-Object.assign(TimelineView.prototype, {
+extendTimelineView({
 
   // ── Best-effort auto-extract ──────────────────────────────────────────
   // Replaces the old "nudge strip" prompt UX. On a freshly opened file

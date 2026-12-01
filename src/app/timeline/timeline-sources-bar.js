@@ -33,7 +33,7 @@
 // AFTER `timeline-sources.js` (uses the palette constant).
 // ════════════════════════════════════════════════════════════════════════════
 
-Object.assign(TimelineView.prototype, {
+extendTimelineView({
 
   // Build a permanent host for the chip bar. Called once from
   // `_buildDOM` (see the sentinel patch in timeline-view.js). Absent

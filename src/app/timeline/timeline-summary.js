@@ -158,7 +158,7 @@
   // Severity ranking for sort.
   const _SEV_RANK = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };
 
-  Object.assign(TimelineView.prototype, {
+  extendTimelineView({
 
     // ── Public entry point ──────────────────────────────────────────
     // Wired to the toolbar `data-act="summarize"` button by `_wireEvents`.

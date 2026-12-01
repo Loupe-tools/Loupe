@@ -56,7 +56,7 @@
 // Loads AFTER timeline-view.js (which declares `class TimelineView`).
 // ════════════════════════════════════════════════════════════════════════════
 
-Object.assign(TimelineView.prototype, {
+extendTimelineView({
 
   // ── Scrubber ─────────────────────────────────────────────────────────────
   _renderScrubber() {

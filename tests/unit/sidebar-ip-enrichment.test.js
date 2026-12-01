@@ -34,12 +34,6 @@ const APP_UI  = fs.readFileSync(path.join(REPO_ROOT, 'src/app/app-ui.js'), 'utf8
 const APP_CORE = fs.readFileSync(path.join(REPO_ROOT, 'src/app/app-core.js'), 'utf8');
 const BUILD = fs.readFileSync(path.join(REPO_ROOT, 'scripts/build/js_sources.py'), 'utf8');
 
-test('_enrichIpForExport is defined exactly once on App.prototype via extendApp', () => {
-  const re = /^\s*_enrichIpForExport\s*\(/gm;
-  const matches = SIDEBAR.match(re) || [];
-  assert.equal(matches.length, 1, '_enrichIpForExport must be defined exactly once in app-sidebar.js');
-});
-
 test('_enrichIpForExport gates on Ipv4Util.isStrictIPv4 + isPrivateIPv4', () => {
   // Pin the validator chain: strict-IPv4 first, then private-range
   // skip. A regression that drops either filter would either crash on

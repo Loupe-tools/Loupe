@@ -45,7 +45,7 @@ const _TL_ENTITY_ORDER = [
   IOC.UNC_PATH, IOC.REGISTRY_KEY, IOC.HASH,
 ];
 
-Object.assign(TimelineView.prototype, {
+extendTimelineView({
 
   // ── EVTX Event-ID + ATT&CK pill renderer ─────────────────────────────
   // Shared by the GridViewer drawer's `detailAugment` callback (in

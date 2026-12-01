@@ -97,7 +97,7 @@ STEPS: dict[str, tuple[str, str, list[str]]] = {
     # `test-e2e`   runs Playwright via `npx --yes playwright@<pinned>` over
     #              tests/e2e-fixtures/ + tests/e2e-ui/. Requires the
     #              test-build artefact to exist.
-    # `test`       chains test-build → test-unit → test-e2e.
+    # `test`       chains test-build → test-unit → fuzz-replay → test-e2e.
     # See tests/README.md for the contract.
     'test-build': ('Build docs/index.test.html (--test-api)', 'scripts/build.py', ['--test-api']),
     'test-unit':  ('Run Node unit tests',         'scripts/run_tests_unit.py',     []),
@@ -115,6 +115,11 @@ STEPS: dict[str, tuple[str, str, list[str]]] = {
     # or test pipeline — fuzzing is a deliberate, manual activity. See
     # tests/fuzz/README.md for the runbook.
     'fuzz':       ('Run fuzz harness (Jazzer.js)', 'scripts/run_fuzz.py',          []),
+    # `fuzz-replay` is the part of the fuzz harness that belongs in the
+    # test pipeline: every target's seeds plus 20 seeded mutations each,
+    # in plain Node (no Jazzer, no npm). Deterministic, a few seconds.
+    # A parser that starts throwing on a seed, or hangs, fails here.
+    'fuzz-replay': ('Replay fuzz seeds (quick)',  'scripts/run_fuzz.py', ['--replay', '--quick']),
     'bundle-metrics': ('Emit bundle size breakdown', 'scripts/check_bundle_metrics.py', []),
     # `lint` is opt-in locally (it fetches ESLint through npx) and is its
     # own CI job. One pass over src/, then one per worker bundle: see
@@ -140,6 +145,7 @@ TEST_STEPS = TEST_PIPELINE_GATES + [
     'test-build',
     'fuzz-path-leak-test',
     'test-unit',
+    'fuzz-replay',
     'test-e2e',
 ]
 ALL_STEPS = list(STEPS.keys())

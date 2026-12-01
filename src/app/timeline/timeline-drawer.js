@@ -11,7 +11,7 @@
 // already-parsed row data and emit no IOCs.
 // ════════════════════════════════════════════════════════════════════════════
 
-Object.assign(TimelineView.prototype, {
+extendTimelineView({
 
   // Walk a parsed JSON value and invoke `cb(pathKey, path, leafValue)` for
   // every primitive leaf reachable within `maxDepth` levels. `path` is a

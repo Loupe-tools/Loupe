@@ -44,7 +44,7 @@
 // Loads AFTER timeline-view.js (which declares `class TimelineView`).
 // ════════════════════════════════════════════════════════════════════════════
 
-Object.assign(TimelineView.prototype, {
+extendTimelineView({
 
   // ── "＋ Add Sus" popover ─────────────────────────────────────────────────
 

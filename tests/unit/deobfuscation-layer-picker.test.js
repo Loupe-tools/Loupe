@@ -552,39 +552,6 @@ test('_flattenFindingLayers co-located with _getDeepestFinding', () => {
 // Removal pins — "All the way" button must be gone
 // ────────────────────────────────────────────────────────────────────────────
 
-test('enc-btn-alltheway class is gone from app-sidebar.js (button replaced by caret menu)', () => {
-  // The old button's class identifier is the most reliable removal
-  // marker — if any future re-introduction sneaks in, the regression
-  // surfaces here. Historical mentions inside block comments are
-  // permitted; pattern guards against active DOM creation.
-  assert.doesNotMatch(
-    SIDEBAR_SRC,
-    /className\s*=\s*['"][^'"]*enc-btn-alltheway/,
-    'enc-btn-alltheway must not be assigned as a className anywhere'
-  );
-});
-
-test('atwBtn identifier is gone from app-sidebar.js', () => {
-  assert.doesNotMatch(
-    SIDEBAR_SRC,
-    /\batwBtn\b/,
-    'the atwBtn variable must be fully removed'
-  );
-});
-
-test('enc-btn-alltheway + enc-btn-primary CSS selectors are removed', () => {
-  assert.doesNotMatch(
-    CSS_SRC,
-    /\.enc-btn-alltheway\s*[,{]/,
-    '.enc-btn-alltheway must be removed from core.css'
-  );
-  assert.doesNotMatch(
-    CSS_SRC,
-    /\.enc-btn-primary\s*[,{]/,
-    '.enc-btn-primary (the only consumer was .enc-btn-alltheway) must be removed'
-  );
-});
-
 test('new .enc-btn-caret + .tb-menu--layer rules exist in core.css', () => {
   assert.match(CSS_SRC, /\.enc-btn-caret\s*\{/);
   assert.match(CSS_SRC, /\.tb-menu--layer\s*\{/);

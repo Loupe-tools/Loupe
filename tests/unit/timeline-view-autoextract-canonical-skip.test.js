@@ -53,7 +53,9 @@ function loadScannerSandbox() {
     path.join(REPO_ROOT, 'src/app/timeline/timeline-view-autoextract.js'), 'utf8');
 
   const stubClass =
-    'class TimelineView { constructor() {} }\n';
+    'class TimelineView { constructor() {} }\n' +
+    // What timeline-view.js defines for its mixins.
+    'function extendTimelineView(m, s) { Object.assign(s ? TimelineView : TimelineView.prototype, m); }\n';
   const expose =
     `\nglobalThis.TimelineView = TimelineView;\n` +
     `globalThis._tlMaybeJson = (typeof _tlMaybeJson !== 'undefined') ? _tlMaybeJson : undefined;\n` +

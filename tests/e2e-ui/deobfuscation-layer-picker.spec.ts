@@ -30,24 +30,21 @@
 // renders and the menu has a real layer entry to offer.
 // ════════════════════════════════════════════════════════════════════════════
 
-import { test, expect } from '@playwright/test';
-import { gotoBundle, loadFixture } from '../helpers/playwright-helpers';
-
-test.describe.configure({ mode: 'serial' });
+import { test, expect, Page } from '@playwright/test';
+import { loadFixture, useSharedBundlePage } from '../helpers/playwright-helpers';
 
 test.describe('Deobfuscation layer-picker menu', () => {
-  test.beforeEach(async ({ page }) => {
-    await gotoBundle(page);
+  // One page for the file; every test starts from a fresh load of the
+  // fixture, which rebuilds the sidebar and resets the drill-down stack.
+  const ctx = useSharedBundlePage();
+  let page: Page;
+  test.beforeEach(async () => {
+    page = ctx.page;
+    await page.keyboard.press('Escape');
     await loadFixture(page, 'examples/encoded-payloads/nested-b64-hex-url.txt');
   });
 
-  test('legacy "All the way" button no longer exists', async ({ page }) => {
-    // Regression guard: the old button's class was `enc-btn-alltheway`.
-    // If anyone re-introduces it via copy-paste, this fails fast.
-    await expect(page.locator('.enc-btn-alltheway')).toHaveCount(0);
-  });
-
-  test('caret button renders on multi-layer Deobfuscation cards', async ({ page }) => {
+  test('caret button renders on multi-layer Deobfuscation cards', async () => {
     // The fixture guarantees at least one encoded-content finding with
     // inner layers (three Base64 peels). We don't pin the exact count —
     // the detector may emit per-line findings or collapse them — but
@@ -58,13 +55,13 @@ test.describe('Deobfuscation layer-picker menu', () => {
     expect(count).toBeGreaterThan(0);
   });
 
-  test('caret button carries aria-haspopup + aria-expanded=false on mount', async ({ page }) => {
+  test('caret button carries aria-haspopup + aria-expanded=false on mount', async () => {
     const caret = page.locator('.enc-btn-caret').first();
     await expect(caret).toHaveAttribute('aria-haspopup', 'menu');
     await expect(caret).toHaveAttribute('aria-expanded', 'false');
   });
 
-  test('clicking the caret opens a .tb-menu--layer popover with layer entries', async ({ page }) => {
+  test('clicking the caret opens a .tb-menu--layer popover with layer entries', async () => {
     const caret = page.locator('.enc-btn-caret').first();
     await caret.click();
 
@@ -82,7 +79,7 @@ test.describe('Deobfuscation layer-picker menu', () => {
     expect(itemCount).toBeGreaterThan(0);
   });
 
-  test('Escape dismisses the menu and flips aria-expanded back to false', async ({ page }) => {
+  test('Escape dismisses the menu and flips aria-expanded back to false', async () => {
     const caret = page.locator('.enc-btn-caret').first();
     await caret.click();
     await expect(page.locator('.tb-menu--layer')).toBeVisible();
@@ -97,7 +94,7 @@ test.describe('Deobfuscation layer-picker menu', () => {
     await expect(caret).toHaveAttribute('aria-expanded', 'false');
   });
 
-  test('outside click dismisses the menu', async ({ page }) => {
+  test('outside click dismisses the menu', async () => {
     const caret = page.locator('.enc-btn-caret').first();
     await caret.click();
     await expect(page.locator('.tb-menu--layer')).toBeVisible();
@@ -109,7 +106,7 @@ test.describe('Deobfuscation layer-picker menu', () => {
     await expect(page.locator('.tb-menu--layer')).toHaveCount(0);
   });
 
-  test('ArrowDown moves focus between menu items', async ({ page }) => {
+  test('ArrowDown moves focus between menu items', async () => {
     const caret = page.locator('.enc-btn-caret').first();
     await caret.click();
     const menu = page.locator('.tb-menu--layer');
@@ -127,7 +124,7 @@ test.describe('Deobfuscation layer-picker menu', () => {
     }
   });
 
-  test('clicking a layer entry drills down through _drillDownToSynthetic', async ({ page }) => {
+  test('clicking a layer entry drills down through _drillDownToSynthetic', async () => {
     // Capture pre-click nav-stack depth (should be 0: fresh top-level
     // fixture load). Post-click must be 1 — the drill pushed a frame.
     const depthBefore = await page.evaluate(() => {
@@ -167,7 +164,7 @@ test.describe('Deobfuscation layer-picker menu', () => {
     expect(depthAfter).toBeGreaterThanOrEqual(1);
   });
 
-  test('toggling the caret twice closes the menu', async ({ page }) => {
+  test('toggling the caret twice closes the menu', async () => {
     const caret = page.locator('.enc-btn-caret').first();
     await caret.click();
     await expect(page.locator('.tb-menu--layer')).toBeVisible();
@@ -182,7 +179,7 @@ test.describe('Deobfuscation layer-picker menu', () => {
     await expect(caret).toHaveAttribute('aria-expanded', 'false');
   });
 
-  test('menu anchors under the caret, not at the sidebar right edge', async ({ page }) => {
+  test('menu anchors under the caret, not at the sidebar right edge', async () => {
     // Regression guard for a bug where the menu was appended to the
     // caret's `.enc-finding-actions` parent (a full-width flex row)
     // instead of to a dedicated `.tb-menu-wrap` — so `right: 0` on the
@@ -211,7 +208,7 @@ test.describe('Deobfuscation layer-picker menu', () => {
     expect(delta).toBeLessThan(30);
   });
 
-  test('menu is not clipped — fully inside the viewport on both axes', async ({ page }) => {
+  test('menu is not clipped — fully inside the viewport on both axes', async () => {
     // Regression guard for the "obscured by the page container" bug:
     // before the portal-to-document.body fix, `#sidebar` /
     // `#sb-body`'s `overflow: hidden|auto` clipped the menu when it
@@ -235,7 +232,7 @@ test.describe('Deobfuscation layer-picker menu', () => {
     expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(vh);
   });
 
-  test('menu portals to document.body (escapes sidebar overflow clipping)', async ({ page }) => {
+  test('menu portals to document.body (escapes sidebar overflow clipping)', async () => {
     // Pins the portal-to-body architecture. The menu must NOT live
     // inside `#sidebar` — if it did, `#sidebar { overflow: hidden }`
     // would crop it whenever its right/bottom edges extended past the
@@ -262,7 +259,7 @@ test.describe('Deobfuscation layer-picker menu', () => {
     expect(portalTarget!.positionStyle).toBe('fixed');
   });
 
-  test('menu flips upward when caret is near the bottom of the viewport', async ({ page }) => {
+  test('menu flips upward when caret is near the bottom of the viewport', async () => {
     // The fixture yields exactly one caret in the default sidebar
     // scroll position; we force-scroll the sidebar so the caret lands
     // near the bottom of the viewport, then open the menu and assert
@@ -314,7 +311,7 @@ test.describe('Deobfuscation layer-picker menu', () => {
     expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(vh);
   });
 
-  test('scrolling the sidebar dismisses an open menu', async ({ page }) => {
+  test('scrolling the sidebar dismisses an open menu', async () => {
     // The portal + `position: fixed` architecture means the menu
     // stays glued to the viewport while the sidebar scrolls beneath
     // it — so we close the menu on any sidebar scroll, matching

@@ -144,7 +144,7 @@
     return false;
   }
 
-  Object.assign(TimelineView.prototype, {
+  extendTimelineView({
 
     // ── Public entry point ──────────────────────────────────────────────
     // `opts.force`              — true|'geo'|'asn'. true drops both kinds

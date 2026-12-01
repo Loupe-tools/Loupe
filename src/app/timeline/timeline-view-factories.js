@@ -17,7 +17,7 @@
 // concatenated bundle.
 //
 // Loads AFTER timeline-view.js (which declares `class TimelineView`).
-// `Object.assign(TimelineView, {...})` attaches enumerable own
+// `extendTimelineView({...}, true)` attaches enumerable own
 // properties on the constructor — invisible to callers (`TimelineView
 // .fromCsvAsync(...)` works whether the method was declared with the
 // `static` keyword or attached here). No callers do
@@ -89,7 +89,7 @@ TimelineView._STRUCTURED_LOG_KINDS = {
   },
 };
 
-Object.assign(TimelineView, {
+extendTimelineView({
 
   // Parse a CSV / TSV buffer resiliently. Janky inputs (unescaped JSON or XML
   // in cells, ragged row widths, embedded newlines, mixed CRLF/LF) must not
@@ -856,4 +856,4 @@ Object.assign(TimelineView, {
     return new TimelineView(opts);
   },
 
-});
+}, true);

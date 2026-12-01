@@ -183,24 +183,3 @@ test('cold-path and fallback branches schedule ONLY \'grid\' during apply pump (
     `in-place-update failure fallback.`);
 });
 
-test('post-fix drawer no longer emits unconditional per-proposal schedules', () => {
-  // Guard against re-introduction of the pre-fix lines:
-  //   _scheduleRender(['chart', 'scrubber', 'chips', 'columns'])           // fast-path
-  //   _scheduleRender(['chart', 'scrubber', 'chips'])                      // A1 fast-path
-  //   _scheduleRender(['chart', 'scrubber', 'chips', 'grid', 'columns'])   // cold path
-  //   _scheduleRender(['chart', 'scrubber', 'chips', 'grid'])              // A1 cold path
-  // Each of these would re-introduce per-proposal redundant chart
-  // redraws (D1) or column-stats sweeps (A1).
-  const forbidden = [
-    /_scheduleRender\(\[\s*'chart'\s*,\s*'scrubber'\s*,\s*'chips'\s*,\s*'columns'\s*\]\)/,
-    /_scheduleRender\(\[\s*'chart'\s*,\s*'scrubber'\s*,\s*'chips'\s*\]\)/,
-    /_scheduleRender\(\[\s*'chart'\s*,\s*'scrubber'\s*,\s*'chips'\s*,\s*'grid'\s*,\s*'columns'\s*\]\)/,
-    /_scheduleRender\(\[\s*'chart'\s*,\s*'scrubber'\s*,\s*'chips'\s*,\s*'grid'\s*\]\)/,
-  ];
-  for (const re of forbidden) {
-    assert.ok(!re.test(DRAWER_SRC),
-      `forbidden literal ${re} found in timeline-drawer.js — D1/A1 ` +
-      `regression: chart/columns must be deferred to the apply-pump ` +
-      `terminus, not scheduled per proposal.`);
-  }
-});

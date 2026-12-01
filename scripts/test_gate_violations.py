@@ -133,6 +133,18 @@ class TestGateViolations(unittest.TestCase):
             self._write(t, 'src/renderers/x.js', 'Object.assign(App.prototype, {foo(){}});\n')
             self.assertTrue(extend_app.check_extend_app(root=t))
 
+    def test_extend_app_catches_bare_object_assign_timeline_view(self):
+        for src in ('Object.assign(TimelineView.prototype, {foo(){}});\n',
+                    'Object.assign(TimelineView, {fromCsv(){}});\n'):
+            with tempfile.TemporaryDirectory() as t:
+                self._write(t, 'src/app/timeline/timeline-view-x.js', src)
+                self.assertTrue(extend_app.check_extend_app(root=t), src)
+        # The helper itself, and a mixin that goes through it, are fine.
+        with tempfile.TemporaryDirectory() as t:
+            self._write(t, 'src/app/timeline/timeline-view.js', 'Object.assign(target, members);\n')
+            self._write(t, 'src/app/timeline/timeline-view-x.js', 'extendTimelineView({foo(){}});\n')
+            self.assertEqual(extend_app.check_extend_app(root=t), [])
+
     def test_extend_app_clean(self):
         with tempfile.TemporaryDirectory() as t:
             self._write(t, 'src/app/app-core.js', 'extendApp(App, {foo(){}});\n')

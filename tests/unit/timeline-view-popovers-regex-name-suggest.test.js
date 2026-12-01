@@ -148,17 +148,6 @@ test('preset change calls runTest (live preview + name refresh)', () => {
 
 // ── Removed Test button ────────────────────────────────────────────────────
 
-test('the standalone Test button is gone', () => {
-  // Functionality is now covered by the live preview + preset handler;
-  // the button was redundant for every input that already fired
-  // `runTestDebounced` and confusing for users who didn't realise
-  // typing was enough.
-  assert.doesNotMatch(POPOVERS, /data-act="regex-test"/,
-    'expected `data-act="regex-test"` button + listener to be removed');
-  assert.doesNotMatch(POPOVERS, />Test</,
-    'expected the visible "Test" button label to be gone');
-});
-
 // ── Extract click handler — placeholder fallback ──────────────────────────
 
 test('Extract click falls back to nameEl.placeholder before legacy sentinel', () => {

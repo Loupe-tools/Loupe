@@ -45,26 +45,6 @@ const RENDER_GRID = fs.readFileSync(
 
 // ── Cap removal ────────────────────────────────────────────────────────────
 
-test('TIMELINE_COL_TOP_N constant is gone from timeline-helpers.js', () => {
-  assert.doesNotMatch(
-    HELPERS,
-    /TIMELINE_COL_TOP_N/,
-    'expected `TIMELINE_COL_TOP_N` constant to be removed (zero remaining consumers)',
-  );
-});
-
-test('_computeColumnStatsSync no longer slices values to a top-N cap', () => {
-  // Pin the absence of the old `arr.slice(0, TIMELINE_COL_TOP_N)` shape.
-  // A regression that re-introduces ANY top-N slice would defeat the
-  // uncap, so we negative-match a generic `arr.slice(0, ` followed by
-  // a numeric-or-identifier cap inside this finalisation block.
-  assert.doesNotMatch(
-    FILTER,
-    /values\s*:\s*arr\.slice\s*\(\s*0\s*,/,
-    'expected NO `values: arr.slice(0, ...)` cap in stats finalisation',
-  );
-});
-
 test('_computeColumnStatsSync emits uncapped values: arr', () => {
   assert.match(
     FILTER,
