@@ -178,7 +178,7 @@ test('budget: never over it; the least important goes first; what is left out is
 test('nicelisted indicators: grouped, omitted or inline; IP notes from the caller', () => {
   const r = email();
   assert.match(MD.render(r, {}), /\*\*Nicelisted indicators\*\*[^\n]*\n\n- Default Nicelist: Domain `microsoft\.com`/);
-  assert.ok(!MD.render(r, { nicelisted: 'omit' }).includes('microsoft.com'));
+  assert.doesNotMatch(MD.render(r, { nicelisted: 'omit' }), /Nicelisted indicators|`microsoft\.com`/);
   assert.match(MD.render(r, { nicelisted: 'inline' }), /- Domain \(1\): `microsoft\.com` \(nicelisted\)/);
   const md = MD.render(r, { ipInfo: (ip) => (ip === '203.0.113.9' ? 'Testland/TL' : null) });
   assert.match(md, /- IP Address \(1\): `203\.0\.113\.9` \(Testland\/TL\)/);
