@@ -123,8 +123,9 @@ const InnerScan = {
     return LoupeReport.driverReason(d);
   },
 
-  // MD5 / SHA-1 / SHA-256 of a member, for its report node. The SHAs come
-  // from WebCrypto (off the main thread); MD5 is the shared `_md5Bytes`.
+  // SHA-256 of a member, for its report node, from WebCrypto (off the
+  // main thread). MD5 and SHA-1 are left to the opened file: MD5 runs in
+  // JavaScript and the pair costs the scan more than it is worth.
   async digests(u8) {
     const subtle = (typeof crypto !== 'undefined') && crypto.subtle;
     if (!subtle) return null;
