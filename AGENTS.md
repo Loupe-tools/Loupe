@@ -39,7 +39,7 @@ src/
   decoders/            EncodedContentDetector mixins.
   workers/             YARA / encoded / timeline / IOC-extract bodies + shims.
   node/                The Node build (dist/loupe-mcp.js): DOM + browser shims
-                       for the analysis thread, file scoping, command line.
+                       for the analysis thread, MCP server, tools, file scoping.
   geoip/               IDB store, mmdb reader, bundled IPv4 country DB.
   rules/*.yar          Comment-free YARA rule packs.
   styles/              Core, viewer, and theme CSS.
@@ -81,7 +81,7 @@ python3 scripts/run_tests_e2e.py --grep "phishing"
 python3 scripts/lint_yara.py --fix
 python3 scripts/gen_dispatch_manifest.py   # after registry / dispatch edits
 python3 make.py lint               # ESLint: all of src/, then each worker bundle
-python3 make.py node-build node-contract   # dist/loupe-mcp.js (Node build) + its gate
+python3 make.py node-build node-contract   # dist/loupe-mcp.js (MCP server) + its gate
 node dist/loupe-mcp.js analyse examples/email/invoice-zip-attachment.eml --markdown
 LOUPE_UPDATE=1 python3 scripts/run_tests_e2e.py tests/e2e-fixtures/node-parity.spec.ts  # after report changes
 python3 scripts/run_fuzz.py --replay --quick
@@ -137,10 +137,11 @@ CI on `main`, then signs, releases, and deploys. Actions are pinned by SHA.
   `report-markdown.js`, never plain text (it is read by LLMs).
 - Node build (`dist/loupe-mcp.js`, `python3 scripts/build.py --node`): the
   same `src/` run in a worker thread with shims (`src/node/`), analysing
-  through `App._analyseFile` (the contents scan's headless path). Never
-  fork an analyser for Node. Its report must equal the page's for every
-  fixture (`node-parity.test.js`; re-record with the command above); a gap
-  goes on that test's short list and in the report's `unavailable`. The
+  through `App._analyseFile` (the contents scan's headless path), served
+  as MCP tools over stdio. Never fork an analyser for Node. Its report
+  must equal the page's for every fixture (`node-parity.test.js`;
+  re-record with the command above); a gap goes on that test's short list
+  and in the report's `unavailable`. It reads only under `--root`; the
   `node-contract` gate allows `fs`, `path`, `worker_threads` only.
 - Timeline (CSV / TSV / EVTX / PCAP / SQLite history / logs) skips the
   findings / IOC / encoded pipeline. Dropping files on the "Add to this

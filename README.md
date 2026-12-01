@@ -150,6 +150,31 @@ Want something to try it on? [`examples/`](examples/) has a harmless sample for 
 - **Export** copies indicators as STIX 2.1, a MISP event, JSON or CSV, ready for a threat-intel platform or a script, or the whole analysis as one JSON tree (each file inside, macro, script and decoded layer a node of its own) for a script or an LLM.
 - Timeline grids, charts and pivot tables export to CSV, with formula injection defused.
 
+## Use Loupe from an AI assistant
+
+`dist/loupe-mcp.js` runs Loupe as a local [MCP](https://modelcontextprotocol.io) server, so an assistant in any MCP client can analyse a file you point it at and read the report piece by piece: the verdict and why, then one artifact, one macro's source, the indicators to block. It is a single Node file (Node 22 or newer) built from the same sources as the page, with no dependencies, no network and no writes. Build it with `python3 make.py node-build`.
+
+It only reads files under the folders you give it with `--root`. Give it a folder of samples, not your home directory:
+
+```json
+{
+  "mcpServers": {
+    "loupe": {
+      "command": "node",
+      "args": [
+        "--permission", "--allow-worker",
+        "--allow-fs-read=/opt/loupe/loupe-mcp.js", "--allow-fs-read=/home/me/samples",
+        "/opt/loupe/loupe-mcp.js", "--root", "/home/me/samples"
+      ]
+    }
+  }
+}
+```
+
+The `--permission` flags are optional: they have Node itself refuse to read anywhere else, write or start processes. Then ask, for example, *"Is /home/me/samples/invoice.eml malicious? What should we block?"*. The tools (`loupe_open`, `loupe_artifact`, `loupe_read`, `loupe_indicators`, `loupe_search`, `loupe_summary`) are described in [FEATURES.md](FEATURES.md#-mcp-server-for-ai-assistants), and what the server does and does not guarantee in [SECURITY.md](SECURITY.md#the-mcp-server-distloupe-mcpjs). `node loupe-mcp.js analyse FILE` prints one report without a client.
+
+Text from the file stays fenced as in the Summary, but a model can still be swayed by what it reads: treat its conclusions as you would the sample.
+
 ## Trust, but verify
 
 - **No network.** The [Content-Security-Policy](SECURITY.md#full-content-security-policy) allows no connections, so analysis can't leak, even by accident.

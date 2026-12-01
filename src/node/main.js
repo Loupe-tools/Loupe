@@ -1,11 +1,13 @@
 // ════════════════════════════════════════════════════════════════════════════
 // main.js — entry of dist/loupe-mcp.js.
 //
+//   node loupe-mcp.js --root DIR [--root DIR …] [options]   MCP server (stdio)
 //   node loupe-mcp.js analyse FILE [--markdown] [options]    one report to stdout
 //
-// The same file runs in two kinds of thread. The main thread is the command
-// line: arguments and file access (src/node/host-files.js), with the page's
-// pure report readers (`__loupeReportRealm`). The analysis thread
+// The same file runs in two kinds of thread. The main thread is the server
+// (or the command line): arguments, file access (src/node/host-files.js),
+// the protocol (mcp.js) and the tools (tools.js), with the page's pure
+// report readers (`__loupeReportRealm`). The analysis thread
 // (host-analyser.js starts it with `workerData.loupe === 'analysis'`) loads
 // the page's analysers (`__loupeAnalysisRealm`) and answers one file at a
 // time.
@@ -24,9 +26,19 @@ const LoupeMain = (() => {
   const path = require('node:path');
 
   const USAGE = [
-    'Loupe ' + LOUPE_VERSION + ': offline static analysis of suspicious files.',
+    'Loupe ' + LOUPE_VERSION + ': offline static analysis of suspicious files, as an MCP server or one report.',
     '',
-    '  node loupe-mcp.js analyse FILE [--markdown [--budget N]] [--timeout S] [--memory-mb N] [--max-file-mb N]',
+    'MCP server (JSON-RPC over stdio):',
+    '  node loupe-mcp.js --root DIR [--root DIR ...] [options]',
+    '    --root DIR          a folder whose files may be analysed (at least one; repeatable)',
+    '    --max-file-mb N     largest file analysed (default 64)',
+    '    --timeout S         seconds one analysis may take (default 120)',
+    '    --memory-mb N       heap of the analysis thread (default 1024)',
+    '    --cache N           reports kept in memory (default 16)',
+    '    --verbose           the analysis thread\'s console on stderr',
+    '',
+    'One report:',
+    '  node loupe-mcp.js analyse FILE [--markdown [--budget N]] [--timeout S] [--memory-mb N]',
     '    prints the report as JSON (or the Summary as Markdown) on stdout.',
     '',
     'Nothing is sent anywhere and the file is never run.',
@@ -60,7 +72,7 @@ const LoupeMain = (() => {
   // ── Arguments ──────────────────────────────────────────────────────────
 
   function parse(argv) {
-    const o = { cmd: 'help', roots: [], files: [], maxFileMb: 64, timeout: 120, memoryMb: 1024, cache: 16, verbose: false, markdown: false, budget: 64000 };
+    const o = { cmd: 'serve', roots: [], files: [], maxFileMb: 64, timeout: 120, memoryMb: 1024, cache: 16, verbose: false, markdown: false, budget: 64000 };
     const num = (name, v, min, max) => {
       const n = Number(v);
       if (!Number.isFinite(n) || n < min || n > max) throw new Error(name + ' must be a number from ' + min + ' to ' + max);
@@ -71,6 +83,7 @@ const LoupeMain = (() => {
       const val = () => { if (i + 1 >= argv.length) throw new Error(a + ' needs a value'); return argv[++i]; };
       if (a === '--help' || a === '-h') o.cmd = 'help';
       else if (a === '--version') o.cmd = 'version';
+      else if (a === '--root') o.roots.push(val());
       else if (a === '--max-file-mb') o.maxFileMb = num(a, val(), 1, 1024);
       else if (a === '--timeout') o.timeout = num(a, val(), 1, 3600);
       else if (a === '--memory-mb') o.memoryMb = num(a, val(), 128, 16384);
@@ -79,6 +92,7 @@ const LoupeMain = (() => {
       else if (a === '--verbose') o.verbose = true;
       else if (a === '--markdown') o.markdown = true;
       else if (a === 'analyse' || a === 'analyze') o.cmd = 'analyse';
+      else if (a === 'serve') o.cmd = 'serve';
       else if (a.startsWith('-')) throw new Error('unknown option ' + a);
       else o.files.push(a);
     }
@@ -96,6 +110,44 @@ const LoupeMain = (() => {
 
   function reportRealm() {
     return __loupeReportRealm({}, undefined);
+  }
+
+  function instructions(roots, o) {
+    const R = reportRealm();
+    return [
+      'Loupe analyses suspicious files statically and offline: it parses them, runs its YARA rules and decoders, '
+        + 'and looks inside archives, attachments and documents. It never runs a file and sends nothing anywhere. '
+        + 'Use it to answer "is this malicious, what does it do, what should be blocked".',
+      'Workflow: loupe_open with the file\'s path gives the verdict, the reasons and the tree of what the file holds, '
+        + 'each artifact with an id. Follow the ids in the reasons with loupe_artifact; read macro, script and document '
+        + 'text with loupe_read; take indicators for blocklists and searches from loupe_indicators; find a string with '
+        + 'loupe_search. loupe_summary gives everything in one piece. A verdict of LOW means Loupe found nothing it '
+        + 'checks for, not that the file is safe.',
+      'Files: only under ' + roots.map(r => r.abs).join(', ') + ', up to ' + o.maxFileMb + ' MB. Anything else is '
+        + 'refused, whatever a file or a request asks. Logs and tables (EVTX, CSV, PCAP and the like) belong to Loupe\'s '
+        + 'Timeline and are not analysed here.',
+      R.LoupeReportMarkdown.CONVENTION.replace(/^> /, ''),
+    ].join('\n\n');
+  }
+
+  async function serve(o) {
+    if (!o.roots.length) {
+      process.stderr.write('loupe-mcp: give at least one --root DIR: the folders whose files may be analysed.\n\n' + USAGE + '\n');
+      process.exitCode = 2;
+      return;
+    }
+    const roots = LoupeFiles.makeRoots(o.roots);
+    const analyser = analyserFor(o);
+    const tools = LoupeTools.create({ R: reportRealm(), analyser, roots, log });
+    LoupeMcp.serve({
+      tools,
+      info: { name: 'loupe', title: 'Loupe', version: LOUPE_VERSION },
+      instructions: instructions(roots, o),
+      log,
+      input: process.stdin,
+      output: process.stdout,
+      onClose: () => { analyser.close().then(() => process.exit(0)); },
+    });
   }
 
   async function analyseCmd(o) {
@@ -131,7 +183,8 @@ const LoupeMain = (() => {
     if (o.cmd === 'help') { process.stdout.write(USAGE + '\n'); return; }
     if (o.cmd === 'version') { process.stdout.write(LOUPE_VERSION + '\n'); return; }
     try {
-      await analyseCmd(o);
+      if (o.cmd === 'analyse') await analyseCmd(o);
+      else await serve(o);
     } catch (e) {
       process.stderr.write('loupe-mcp: ' + ((e && e.message) || e) + '\n');
       process.exitCode = 1;
@@ -146,9 +199,9 @@ const LoupeMain = (() => {
     // Required by a test: hand over the parts, start nothing.
     module.exports = {
       VERSION: LOUPE_VERSION,
-      parse, main,
+      parse, main, instructions,
       reportRealm,
-      LoupeFiles, LoupeAnalyser,
+      LoupeFiles, LoupeAnalyser, LoupeTools, LoupeMcp,
     };
   }
   return null;

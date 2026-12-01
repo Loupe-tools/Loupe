@@ -1,0 +1,122 @@
+'use strict';
+// ════════════════════════════════════════════════════════════════════════════
+// views.js — one piece of a report at a time, for the Node build's MCP tools.
+//
+// An assistant pulls a report piece by piece (src/node/tools.js): the first
+// screen and the tree, one artifact's evidence, a slice of one body. Each
+// piece is written with the Summary's own parts (`LoupeReportMarkdown.parts`,
+// src/report-markdown.js): the same fencing, the same words, the same
+// choice of what goes in first under a budget. Each takes a budget in
+// characters and says what it left out and under which id.
+//
+// Pure, like the Summary. Runs in the server thread of dist/loupe-mcp.js.
+// ════════════════════════════════════════════════════════════════════════════
+
+const LoupeViews = (() => {
+  const MD = LoupeReportMarkdown;
+  const P = MD.parts;
+  const { code, plain } = MD;
+  const { num, plural, WHAT } = P;
+
+  function budgetOf(o, dflt) {
+    return o && o.budget === Infinity ? Infinity
+      : (o && typeof o.budget === 'number' && o.budget > 0 ? Math.floor(o.budget) : dflt);
+  }
+
+  // The verdict, why, and the tree with every node's id (folded to fit).
+  function overview(report, opts) {
+    const budget = budgetOf(opts, 8000);
+    const idx = P.indexOf(report);
+    const onPath = P.evidencePath(report, idx);
+    const head = P.firstScreen(report, idx);
+    const room = budget === Infinity ? Infinity : Math.max(600, budget - head.length);
+    let tree = P.outlineText(report, idx, onPath, true, Infinity);
+    let complete = true;
+    if (tree.length > room) {
+      tree = P.outlineText(report, idx, onPath, false, room);
+      complete = false;
+    }
+    return { text: head + tree, complete };
+  }
+
+  // One node: its header, findings, indicators, facts and the head of its
+  // bodies as the Summary writes them, its children one line each, and
+  // what was left out. Null for an id the report does not have.
+  function artifact(report, id, opts) {
+    const budget = budgetOf(opts, 12000);
+    const idx = P.indexOf(report);
+    const e = idx.byId.get(id);
+    if (!e) return null;
+    const n = e.node;
+    const onPath = P.evidencePath(report, idx);
+    const cls = onPath.has(n.id) ? 0 : P.flagged(n) ? 1 : 2;
+    const ctx = { budget, nice: 'group', ipInfo: null, bodies: report.bodies || {} };
+    const items = P.nodeItems(n, e, cls, ctx);
+    // A child's text bodies by id, so a reader can go straight to them.
+    const kids = n.children.map(c => P.outlineLine(c, 0, idx)
+      + (c.bodies.length ? ' — text: ' + c.bodies.map(b => code(b.id)).join(', ') : ''));
+    const kidsText = kids.length ? '**Inside it** (' + plural(kids.length, 'artifact') + ')\n\n' : '';
+    const header = P.nodeHeader(n, e, idx);
+    for (const it of items) { it.order = 0; it.nodeHead = header.length + 2; }
+    if (budget === Infinity) {
+      for (const it of items) it.taken = it.rows ? it.rows.length : (it.kind === 'bodyGone' ? 0 : it.to - it.from);
+    } else {
+      const room = budget - header.length - Math.min(kidsText.length + kids.join('\n').length, Math.floor(budget / 3)) - 400;
+      P.select(items, Math.max(0, room), 0);
+    }
+    const leftOut = [];
+    const block = P.nodeBlock(e, items, idx, leftOut) || header;
+    const out = [block];
+    if (kids.length) {
+      let used = 0;
+      const cap = budget === Infinity ? Infinity : Math.max(400, budget - block.length - 600);
+      const shown = [];
+      for (const k of kids) {
+        if (used + k.length + 1 > cap) break;
+        used += k.length + 1;
+        shown.push(k);
+      }
+      out.push(kidsText + shown.join('\n') + (shown.length < kids.length
+        ? '\n- and ' + plural(kids.length - shown.length, 'more artifact') + ' under ' + code(n.id) + ', not listed for want of space.'
+        : ''));
+    }
+    const lost = leftOut.map(x => (x.body
+      ? 'body ' + code(x.body.id) + (x.from ? ' from character ' + num(x.from + 1) : '') + ' (' + plural(x.rest, 'char') + ')'
+      : num(x.rest) + ' ' + (WHAT[x.it.kind] ? WHAT[x.it.kind][x.rest === 1 ? 0 : 1] : (x.rest === 1 ? 'row' : 'rows'))
+        + (x.it.what ? ' of ' + x.it.what : '')));
+    return { text: out.join('\n\n') + '\n', leftOut: lost, complete: !lost.length };
+  }
+
+  // Characters `offset` … `offset + length` of a body, fenced, with where
+  // they sit in it. Null for a body id the report does not have.
+  function bodySlice(report, bodyId, offset, length) {
+    const text = report && report.bodies ? report.bodies[bodyId] : undefined;
+    const nodeId = String(bodyId).slice(0, String(bodyId).lastIndexOf('#'));
+    const idx = P.indexOf(report);
+    const e = idx.byId.get(nodeId);
+    const desc = e ? e.node.bodies.find(b => b.id === bodyId) : null;
+    if (!desc) return null;
+    if (typeof text !== 'string') {
+      return { text: '**File data: ' + plain(desc.label) + '** ' + code(bodyId) + ', ' + plural(desc.length, 'character')
+        + ': not kept in the report (over its size cap).\n', from: 0, to: 0, total: 0, more: false };
+    }
+    let from = Math.max(0, Math.min(text.length, Math.floor(offset) || 0));
+    if (from > 0 && from < text.length && text.charCodeAt(from) >= 0xDC00 && text.charCodeAt(from) <= 0xDFFF) from--;
+    let to = Math.min(text.length, from + Math.max(1, Math.floor(length) || 0));
+    if (to < text.length && to > from && text.charCodeAt(to - 1) >= 0xD800 && text.charCodeAt(to - 1) <= 0xDBFF) to--;
+    const slice = text.slice(from, to);
+    const lineOf = (k) => { let c = 1; for (let i = 0; i < k; i++) if (text.charCodeAt(i) === 10) c++; return c; };
+    const body = P.bodyText(slice.replace(/\r\n?/g, '\n'));
+    const fence = P.fenceFor(body);
+    const lang = /^[a-z0-9]{1,16}$/.test(desc.lang || '') ? desc.lang : 'text';
+    let line = '**File data: ' + plain(desc.label) + '** ' + code(bodyId) + ', characters ' + num(from) + '–' + num(to)
+      + ' of ' + num(text.length) + ' (lines ' + num(lineOf(from)) + '–' + num(lineOf(to)) + ')';
+    if (desc.length > text.length) line += '; the file had ' + plural(desc.length, 'character') + ', the report kept the first ' + num(text.length);
+    return {
+      text: line + '\n\n' + fence + lang + '\n' + body + (body.endsWith('\n') ? '' : '\n') + fence + '\n',
+      from, to, total: text.length, more: to < text.length,
+    };
+  }
+
+  return Object.freeze({ overview, artifact, bodySlice });
+})();

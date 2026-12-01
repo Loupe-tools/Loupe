@@ -115,12 +115,15 @@ keep the list permissive.
 ### The Node build — `tests/unit/node-*.test.js`
 
 These run the built `dist/loupe-mcp.js` (`scripts/run_tests_unit.py`
-rebuilds it first when it is older than its sources), `require()`d:
+rebuilds it first when it is older than its sources), as a subprocess
+through `tests/helpers/mcp-client.js` or `require()`d:
 
 | File | Checks |
 |---|---|
 | `node-parity.test.js` | every fixture: Timeline or not, the tier in `expected.jsonl`, and the report equal to the page's (`tests/fixtures/node-parity.jsonl`, recorded by `tests/e2e-fixtures/node-parity.spec.ts`); the two lists of declared differences (`NODE_GAPS`, `VIEW`) may only shrink. ~15 s. |
-| `node-png.test.js` | the PNG decoder that lets the QR decoder read PNG images without a browser |
+| `node-mcp-protocol.test.js` | handshake and version negotiation, `tools/list` schemas, ping, every JSON-RPC error path, batches, an over-long line, cancellation, exit on EOF |
+| `node-mcp-tools.test.js` | root scoping (`..`, symlinks, FIFOs, folders, size, NUL), each tool, answer sizes, fencing on hostile files, determinism, changed and deleted files, the analysis thread's time and memory bounds |
+| `node-mcp-contract.test.js` | the modules a full session loads and the sockets it opens (none); two builds give the same bytes |
 
 ## End-to-end tests — `tests/e2e-fixtures/` + `tests/e2e-ui/`
 
