@@ -5,7 +5,8 @@
 // `_yaraRuleName` (`App._updateSidebarWithYara`). The Summary report, the
 // STIX bundle and the MISP event are built from those rows, so each one
 // must name the rules that matched:
-//   • Summary  — the Detections table's Rule column;
+//   • Summary  — a finding line per rule above info ("(YARA rule X)"), the
+//                info ones on one "YARA rules (info)" line;
 //   • STIX 2.1 — the `YARA:` line of the report SDO's description;
 //   • MISP     — one `yara` attribute per rule.
 // ════════════════════════════════════════════════════════════════════════════
@@ -40,13 +41,11 @@ test('the Summary, STIX and MISP exports name the YARA rules that matched', asyn
     };
   });
 
-  // Summary: one Detections row per rule, named in the Rule column.
-  const detections = out.summary.split('\n## ').find(s => s.startsWith('Detections')) || '';
-  for (const rule of rules) {
-    expect(detections).toContain(`| ${rule} | `);
-  }
-  expect(detections).toContain('| PE_Download_Capability | HIGH | ');
-  expect(detections).not.toContain('| YARA Match | ');
+  // Summary: every rule named, the high one as a finding of its own.
+  const evidence = out.summary.slice(out.summary.indexOf('## Evidence'));
+  for (const rule of rules) expect(evidence).toContain(rule);
+  expect(evidence).toMatch(/- \*\*high\*\* .*\(YARA rule PE_Download_Capability\)/);
+  expect(evidence).not.toContain('YARA Match');
 
   // STIX: the report description lists every rule once.
   const yaraLine = out.stixReport.split('\n').find(l => l.startsWith('YARA: ')) || '';

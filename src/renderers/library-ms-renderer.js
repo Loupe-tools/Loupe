@@ -101,7 +101,6 @@ class LibraryMsRenderer {
       signatureMatches: [],
       // Every location value with its kind, for the report
       // (src/report-facts.js).
-      _rawText: normalized,
       libraryMsLocations: LibraryMsRenderer._extractLocations(normalized),
     };
 

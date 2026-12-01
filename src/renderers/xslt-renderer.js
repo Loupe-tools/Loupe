@@ -92,7 +92,6 @@ class XsltRenderer {
       signatureMatches: [],
       // Script blocks and remote references, for the report
       // (src/report-facts.js).
-      _rawText: normalized,
       xsltInfo: XsltRenderer._summarize(normalized),
     };
 

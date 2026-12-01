@@ -99,8 +99,8 @@ class TimelineView {
     // `_evtxEvents`. `_pcapInfo` is the parsed-result object minus
     // `pkts` (those rode `rows-chunk` into `this.store`); `_pcapFindings`
     // is the synthetic findings object produced by
-    // `PcapRenderer._analyzePcapInfo` so `_copyAnalysisPcap` (in
-    // `app-copy-analysis.js`) can format the ⚡ Summarize markdown
+    // `PcapRenderer._analyzePcapInfo` so `_buildPcapSummary`
+    // (timeline-summary.js) can format the ⚡ Summarize markdown
     // without re-parsing the file. Both `null` for non-pcap timelines.
     this._pcapInfo = opts.pcapInfo && typeof opts.pcapInfo === 'object'
       ? opts.pcapInfo : null;
@@ -1131,7 +1131,7 @@ class TimelineView {
     // `hidden` attribute; we un-hide it whenever the view has the
     // corresponding analyser side-channel attached. CSV / TSV / SQLite
     // timelines never see it. The dispatcher in `_summarizeAndCopy`
-    // routes to `_copyAnalysisEvtx` / `_copyAnalysisPcap` based on which
+    // routes to `_buildTimelineSummary` / `_buildPcapSummary` based on which
     // side-channel is populated.
     if (els.addSourceBtn && this.canMergeInto()) {
       els.addSourceBtn.hidden = false;

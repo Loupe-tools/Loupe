@@ -93,7 +93,6 @@ class ScfRenderer {
       autoExec: [], modules: [], externalRefs: [], metadata: {},
       signatureMatches: [],
       // The INI sections and keys, for the report (src/report-facts.js).
-      _rawText: normalized,
       scfInfo: ScfRenderer._parseIni(normalized),
     };
 

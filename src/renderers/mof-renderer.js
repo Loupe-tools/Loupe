@@ -86,7 +86,6 @@ class MofRenderer {
       signatureMatches: [],
       // The classes instantiated, the binding count and the WQL queries,
       // for the report (src/report-facts.js).
-      _rawText: normalized,
       mofInfo: Object.assign(MofRenderer._summarize(normalized), { queries: [] }),
     };
 

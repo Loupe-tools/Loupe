@@ -187,503 +187,47 @@ extendApp({
     this._copyToClipboard(asText);
   },
 
-  // ── ⚡ Copy Analysis (Summary) — structured report for AI / SOC ──────
+  // ── ⚡ Summarize — the report as Markdown, for a person or a model ─────
   _copyAnalysis() {
     if (!this.currentResult || !this.currentResult.buffer || !this.findings) {
       this._toast('No file loaded', 'error'); return;
     }
-    // Budget is user-configurable via the Settings dialog (logarithmic
-    // 10-step slider from ~4 KB to unbudgeted). The default step (~64 KB)
-    // carries every renderer's per-format deep data (PDF JavaScripts,
-    // MSI CustomActions, EVTX event distribution, PGP key info, plist
-    // persistence, …) rather than only a compact headline view.  Strict
-    // IOC/STIX/MISP exporters are not affected — they live in
-    // _collectIocs / _buildStix / _buildMisp and remain TIP-friendly.
+    // Budget: the Summarize size in Settings (Default / Large / Unlimited).
+    // The IOC / STIX / MISP exports are separate (_collectIocs,
+    // _buildStix, _buildMisp).
     const report = this._buildAnalysisText(this._getSummaryCharBudget());
     this._copyToClipboard(report);
   },
 
-
-  // Produce the plaintext summary report.
-  //
-  // ── Target semantics (as of the 3-phase Summarize picker) ───────────
-  // `budget` is a **target character count**, not a hard threshold. The
-  // algorithm is build-full → measure → shrink-to-fit:
-  //
-  //   1. Build every section at full fidelity (SCALE = Infinity — no row
-  //      caps, no per-field truncation). Raw scripts, full tables, full
-  //      metadata trees.
-  //   2. If the assembled total fits under `budget`, emit it unchanged.
-  //      This is the whole point: a tiny file whose raw content fits
-  //      inside the target should land in the report verbatim.
-  //   3. If over budget, walk sections from the **most expendable**
-  //      (highest priority number — 7: Format-specific, 6: Deobfuscated,
-  //      …) down toward File Info (priority 1), swapping each section's
-  //      text for a tighter-SCALE rebuild along the ladder
-  //      [4, 2, 1, 0.5, 0.25]. Re-measure after every swap; stop the
-  //      instant the total fits.
-  //   4. If still over at SCALE=0.25 for every section, fall back to the
-  //      legacy per-section `maxLen` cap + hard slice so we never exceed
-  //      the target.
-  //
-  // `budget === Infinity` (Unlimited phase) short-circuits step 1: the
-  // full-fidelity build is returned directly, no measurement, no caps.
+  // The Summary: the shown file's report (src/report-model.js, built by
+  // `_buildReport`) written as Markdown by src/report-markdown.js, within
+  // `budget` characters (Infinity for no limit). What it contains and in
+  // what order, and how text from the file is fenced, is documented there.
+  // App-side it adds only the two preferences the writer takes: how to
+  // show nicelisted indicators (`loupe_summary_include_nicelisted`:
+  // 'group' | 'omit' | 'inline') and the GeoIP / ASN note for an IP.
   _buildAnalysisText(budget) {
-    if (!this.findings) return '';
-    const UNBUDGETED = !isFinite(budget);
-    const BUDGET = UNBUDGETED ? Number.MAX_SAFE_INTEGER : budget;
     const f = this.findings;
-    const meta = this._fileMeta || {};
-    const hashes = this.fileHashes || {};
-
-    // Helper: truncate a section to fit a max length. A max of Infinity
-    // short-circuits so unbudgeted / fitted reports skip the comparison
-    // entirely.
-    const cap = (text, max) => {
-      if (!text) return '';
-      if (max === Infinity) return text;
-      return text.length <= max ? text : text.slice(0, max) + '\n… (section truncated)\n';
+    if (!f) return '';
+    // `_loadFile` tags nicelisted rows; a findings object that bypassed
+    // it is tagged here (idempotent).
+    if (typeof annotateNicelist === 'function'
+        && (f.externalRefs || []).concat(f.interestingStrings || []).some(r => r && typeof r._nicelisted === 'undefined')) {
+      annotateNicelist(f);
+    }
+    const report = this._buildReport();
+    if (!report) return '';
+    const v = safeStorage.get('loupe_summary_include_nicelisted');
+    const nicelisted = (v === 'omit' || v === 'inline') ? v : 'group';
+    if (typeof this._resetEnrichIpCache === 'function') this._resetEnrichIpCache();
+    const ipInfo = (ip) => {
+      if (typeof this._enrichIpForExport !== 'function') return null;
+      const enr = this._enrichIpForExport(ip);
+      if (!enr) return null;
+      return [enr.geoStr, enr.asnStr].filter(Boolean).join(' — ') || null;
     };
-    // Helper: escape pipe characters for markdown tables
-    const tp = (v) => String(v || '').replace(/\|/g, '∣').replace(/\n/g, ' ');
-
-    // ── buildSectionsAtScale(SCALE) ──────────────────────────────────────
-    // Re-runs the entire section-building pipeline at a given SCALE and
-    // returns the resulting `sections` array. Every `_copyAnalysisXxx`
-    // helper in App.prototype reads caps from `this._sCaps`, so setting
-    // it here propagates to the whole format-specific deep-dive section.
-    //
-    //   SCALE   rowCap(n)              charCap(n)
-    //    ∞       Infinity               Infinity           (full fidelity)
-    //    4       max(5, ⌈n×4⌉)          max(120, ⌈n×4⌉)
-    //    2       max(5, ⌈n×2⌉)          max(120, ⌈n×2⌉)
-    //    1       max(5, n)              max(120, n)        (legacy default)
-    //    0.5     max(5, ⌈n÷2⌉)          max(120, ⌈n÷2⌉)
-    //    0.25    max(5, ⌈n÷4⌉)          max(120, ⌈n÷4⌉)   (tightest)
-    const _prevCaps = this._sCaps;
-    const buildSectionsAtScale = (SCALE) => {
-      const rowCap  = (n) => SCALE === Infinity ? Infinity : Math.max(5,   Math.ceil(n * SCALE));
-      const charCap = (n) => SCALE === Infinity ? Infinity : Math.max(120, Math.ceil(n * SCALE));
-      this._sCaps = { SCALE, rowCap, charCap };
-      const sections = [];
-
-      // ═══════ 1. File Info (priority: always included) ════════════════════
-      const fileName = (meta.name || '').toString();
-      const ext = FileFormat.ext(fileName);
-      const fileType = FileFormat.label(fileName, this._formatId());
-      let s = '# File Analysis Report\n\n## File Info\n| Property | Value |\n|----------|-------|\n';
-      s += `| Filename | ${tp(fileName)} |\n| Type | ${fileType}${ext ? ' (.' + ext + ')' : ''} |\n`;
-      if (meta.size) s += `| Size | ${fmtBytes(meta.size)} (${meta.size.toLocaleString()} bytes) |\n`;
-      if (meta.magic) s += `| Magic | ${tp(meta.magic.label)}${meta.magic.hex ? ' [' + meta.magic.hex + ']' : ''} |\n`;
-      if (hashes.md5) s += `| MD5 | \`${hashes.md5}\` |\n`;
-      if (hashes.sha1) s += `| SHA-1 | \`${hashes.sha1}\` |\n`;
-      if (hashes.sha256) s += `| SHA-256 | \`${hashes.sha256}\` |\n`;
-      if (meta.entropy !== undefined) s += `| Entropy | ${meta.entropy.toFixed(3)} / 8.000 |\n`;
-      sections.push({ text: s, priority: 1, maxLen: charCap(800) });
-
-      // ═══════ 2. Risk Assessment ══════════════════════════════════════════
-      const verdict = Verdict.compute(f);
-      const risk = verdict.tier;
-      {
-        const sev = { critical: '🔴 CRITICAL', high: '🟠 HIGH', medium: '🟡 MEDIUM', low: '🟢 LOW' };
-        let why = '';
-        if (verdict.drivers.length) {
-          why = '\nWhy:\n' + Verdict.headline(verdict, f).lines.slice(0, 5).map(l => '- ' + tp(l)).join('\n') + '\n';
-          if (verdict.driverCount > 5) why += `- … ${verdict.driverCount - 5} more\n`;
-        }
-        sections.push({ text: `\n## Risk Assessment\n**${sev[risk] || risk.toUpperCase()}**\n${why}`, priority: 2, maxLen: charCap(900) });
-      }
-
-      // ═══════ 3. Detections ═══════════════════════════════════════════════
-      const detectionTypes = new Set([IOC.YARA, IOC.PATTERN, IOC.INFO]);
-      const allRefs = [...(f.externalRefs || []), ...(f.interestingStrings || [])];
-      const detections = allRefs.filter(r => detectionTypes.has(r.type));
-      if (detections.length) {
-        const detCap = rowCap(250);
-        let d = '\n## Detections\n| Rule | Severity | Description |\n|------|----------|-------------|\n';
-        for (const det of detections.slice(0, detCap)) {
-          d += `| ${tp(det._yaraRuleName || det.type)} | ${(det.severity || 'info').toUpperCase()} | ${tp(det.description || det.url)} |\n`;
-        }
-        if (detections.length > detCap) d += `\n… and ${detections.length - detCap} more detections\n`;
-        sections.push({ text: d, priority: 3, maxLen: charCap(10000) });
-      }
-
-      // ═══════ 3b. Files inside (the contents scan) ═════════════════════════
-      // One row per file the container holds, worst first, with its
-      // verdict and what put it there.
-      if (f.inner && Array.isArray(f.inner.items) && f.inner.items.length) {
-        const items = f.inner.items.slice().sort((a, b) => InnerScan.sortRank(b) - InnerScan.sortRank(a));
-        const c = InnerScan.counts(items);
-        const innerCap = rowCap(60);
-        const analysed = items.length - c.skipped;
-        let t = `\n## Files Inside\n${analysed} analysed`
-          + (c.skipped ? `, ${c.skipped} not analysed` : '')
-          + (f.inner.state !== 'done' ? ' (scan still running)' : '') + '\n\n'
-          + '| File | Verdict | Why |\n|------|---------|-----|\n';
-        for (const it of items.slice(0, innerCap)) {
-          const verdictText = it.status === 'done' ? (it.tier || 'low').toUpperCase() : 'not analysed';
-          const whyText = it.status === 'done' ? it.reason : (InnerScan.WHY[it.why] || '');
-          t += `| ${tp(it.path)} | ${verdictText} | ${tp(whyText)} |\n`;
-        }
-        if (items.length > innerCap) t += `\n… and ${items.length - innerCap} more files\n`;
-        sections.push({ text: t, priority: 3, maxLen: charCap(6000) });
-      }
-
-      // ═══════ 4. IOCs (ALL types except detections) ═══════════════════════
-      // Defensive nicelist tagging — `_loadFile` does this once, but
-      // `Copy Analysis` can in theory be invoked against a findings
-      // shape that bypassed the load chain (e.g. a future "report from
-      // saved JSON" path). Cheap idempotent op.
-      if (typeof annotateNicelist === 'function'
-          && allRefs.some(r => r && typeof r._nicelisted === 'undefined')) {
-        annotateNicelist(f);
-      }
-      // Honour the user setting controlling how nicelisted IOCs appear
-      // in the Summary output:
-      //   • 'group'  — separate "### Nicelisted IOCs" subsection (default)
-      //   • 'omit'   — drop nicelisted rows entirely
-      //   • 'inline' — single combined table (legacy behaviour, no marker)
-      // Persisted as `loupe_summary_include_nicelisted`.
-      const niceMode = (() => {
-        const v = safeStorage.get('loupe_summary_include_nicelisted');
-        return (v === 'omit' || v === 'inline') ? v : 'group';
-      })();
-      const iocSeen = new Set();
-      const iocs = [];
-      const niceIocs = [];
-      for (const r of allRefs) {
-        if (!detectionTypes.has(r.type) && r.url && !iocSeen.has(r.type + '|' + r.url)) {
-          iocSeen.add(r.type + '|' + r.url);
-          if (r._nicelisted) {
-            if (niceMode === 'omit') continue;
-            if (niceMode === 'group') { niceIocs.push(r); continue; }
-            // 'inline' falls through into the main bucket.
-          }
-          iocs.push(r);
-        }
-      }
-      if (iocs.length || niceIocs.length) {
-        // Reset the per-render IP enrichment cache so the same provider
-        // results are reused across the IOCs section, the nicelisted
-        // sub-section, and any subsequent export the analyst triggers
-        // from the same render pass. See `_enrichIpForExport` in
-        // app-sidebar.js for the contract.
-        if (typeof this._resetEnrichIpCache === 'function') this._resetEnrichIpCache();
-        // Build a per-row Enrichment cell for IOC.IP rows (and only
-        // those). Empty string for everything else so the column reads
-        // cleanly when piped through awk.
-        const _enrichCell = (ioc) => {
-          if (ioc.type !== IOC.IP || !ioc.url) return '';
-          if (typeof this._enrichIpForExport !== 'function') return '';
-          const enr = this._enrichIpForExport(ioc.url);
-          if (!enr) return '';
-          const parts = [];
-          if (enr.geoStr) parts.push('🌍 ' + enr.geoStr);
-          if (enr.asnStr) parts.push('🛰 ' + enr.asnStr);
-          return tp(parts.join(' — '));
-        };
-        const iocCap = rowCap(350);
-        let d = '\n## IOCs\n| Type | Value | Severity | Enrichment |\n|------|-------|----------|------------|\n';
-        for (const ioc of iocs.slice(0, iocCap)) {
-          d += `| ${tp(ioc.type)} | \`${tp(ioc.url)}\` | ${ioc.severity || 'info'} | ${_enrichCell(ioc)} |\n`;
-        }
-        if (iocs.length > iocCap) d += `\n… and ${iocs.length - iocCap} more IOCs\n`;
-        // Nicelisted bucket — separate sub-table so the row count is
-        // honest but the analyst can collapse / skip it. Receivers piping
-        // this into a TIP can `grep -B999 '^### Nicelisted'` to discard.
-        if (niceIocs.length && niceMode === 'group') {
-          d += '\n### Nicelisted IOCs (matched Loupe nicelist — likely benign)\n';
-          d += '| Type | Value | Source | Enrichment |\n|------|-------|--------|------------|\n';
-          const niceCap = rowCap(150);
-          for (const ioc of niceIocs.slice(0, niceCap)) {
-            d += `| ${tp(ioc.type)} | \`${tp(ioc.url)}\` | ${tp(ioc._nicelistSource || 'nicelist')} | ${_enrichCell(ioc)} |\n`;
-          }
-          if (niceIocs.length > niceCap) d += `\n… and ${niceIocs.length - niceCap} more nicelisted IOCs\n`;
-        }
-        sections.push({ text: d, priority: 4, maxLen: charCap(10000) });
-      }
-
-      // ═══════ 5. Macros ═══════════════════════════════════════════════════
-      if (f.hasMacros && f.modules && f.modules.length) {
-        const mods = f.modules.filter(m => m.source);
-        if (mods.length) {
-          let d = '\n## Macros\n';
-          if (f.autoExec && f.autoExec.length) {
-            const items = f.autoExec.map(a => typeof a === 'string' ? a : `${a.module}: ${(a.patterns || []).join(', ')}`);
-            d += '**Auto-exec:** ' + items.join('; ') + '\n\n';
-          }
-          for (const mod of mods) {
-            // At shrinking SCALEs we still emit whole modules intact at
-            // the section-build stage — any trim happens through the
-            // section maxLen cap in the final fallback path. Tightening
-            // VBA source mid-decompilation produces garbage output.
-            d += `### ${mod.name}\n\`\`\`vba\n${mod.source}\n\`\`\`\n\n`;
-          }
-          sections.push({ text: d, priority: 5, maxLen: charCap(12000) });
-        }
-      }
-
-      // ═══════ 5.5. Reassembled Script ═════════════════════════════════════
-      // When `EncodedReassembler.build()` stitched two or more decoded spans
-      // back into a single reconstructed script during `_loadFile`
-      // (findings.reconstructedScript), surface the stitched body (sentinels
-      // stripped) PLUS any novel IOCs the re-analyse pass found only after
-      // stitching, PLUS any decoded-payload YARA rules that hit the
-      // stitched body. This sits BEFORE "Deobfuscated Findings" (priority
-      // 6) because the reassembled script is a distilled view of that
-      // section's per-finding payloads — showing it first anchors the
-      // reader before they scroll the per-finding detail.
-      //
-      // Shrink ladder: reuse the same charCap scaling as the per-finding
-      // Deobfuscated Findings section. The stitched body can be megabytes
-      // on pathological inputs; the final Shrink-to-Fit pass in
-      // `_buildAnalysisText` will trim with the section's maxLen.
-      const _recon = f.reconstructedScript;
-      if (_recon && _recon.text && Array.isArray(_recon.spans) && _recon.spans.length >= 2) {
-        const stripFn = (window.EncodedReassembler && typeof window.EncodedReassembler.stripSentinels === 'function')
-          ? window.EncodedReassembler.stripSentinels
-          : (t) => t;
-        const stitched = stripFn(_recon.text);
-        const stitchedMax = charCap(12000);
-        const pct = Math.round(((_recon.coverage && _recon.coverage.ratio) || 0) * 100);
-        let d = '\n## Reassembled Script\n';
-        d += '*Decoded pieces spliced back into one script. Indicators listed here were not visible until the pieces were joined.*\n\n';
-        d += `- **Spans stitched:** ${_recon.spans.length}\n`;
-        d += `- **Coverage:** ${pct}% of source (${_recon.coverage ? _recon.coverage.bytesReplaced : 0} / ${_recon.coverage ? _recon.coverage.sourceBytes : 0} bytes)\n`;
-        if (_recon.techniques && _recon.techniques.length) {
-          d += `- **Techniques:** ${_recon.techniques.map(t => `\`${t}\``).join(', ')}\n`;
-        }
-        if (_recon.severity && _recon.severity !== 'info') {
-          d += `- **Max span severity:** ${_recon.severity}\n`;
-        }
-        if (_recon.truncated) d += `- **Truncated:** reconstruction is partial.\n`;
-        if (_recon.collisions && _recon.collisions.length) {
-          d += `- **Overlaps resolved:** ${_recon.collisions.length} (higher severity / longer decoded text wins)\n`;
-        }
-        if (Array.isArray(_recon.yaraHits) && _recon.yaraHits.length) {
-          d += `- **YARA on stitched body:** ${_recon.yaraHits.map(h => `\`${h.ruleName}\`${h.severity ? ' (' + h.severity + ')' : ''}`).join(', ')}\n`;
-        }
-        if (Array.isArray(_recon.novelIocs) && _recon.novelIocs.length) {
-          d += `- **Novel IOCs (reassembly-only):** ${_recon.novelIocs.length}\n`;
-          for (const ioc of _recon.novelIocs.slice(0, 12)) {
-            const v = ioc && (ioc.url || ioc.value);
-            if (v) d += `  - \`${tp(v)}\`${ioc.type ? ` _(${ioc.type})_` : ''}\n`;
-          }
-          if (_recon.novelIocs.length > 12) {
-            d += `  - … +${_recon.novelIocs.length - 12} more (full list in Signatures & IOCs below)\n`;
-          }
-        }
-        d += '\n### Stitched body\n```\n';
-        d += (stitchedMax !== Infinity && stitched.length > stitchedMax)
-          ? stitched.slice(0, stitchedMax) + '\n… (truncated)'
-          : stitched;
-        d += '\n```\n';
-        sections.push({ text: d, priority: 5.5, maxLen: charCap(14000) });
-      }
-
-      // ═══════ 6. Deobfuscated Findings ════════════════════════════════════
-      // Walk the full innerFindings tree — every decoded layer (including
-      // deeper ones like Base64 → gzip → PowerShell) becomes its own section
-      // so the analyst / LLM sees the actual payload, not just the outer
-      // encoding. Duplicates are deduped by (chain + first 120 chars of
-      // decoded text) so re-packaged identical payloads aren't emitted twice.
-      const _flattenEncoded = (ef, out) => {
-        out.push(ef);
-        for (const inner of (ef.innerFindings || [])) _flattenEncoded(inner, out);
-        return out;
-      };
-      const encoded = (f.encodedContent || []).reduce((a, ef) => _flattenEncoded(ef, a), []);
-      const meaningful = encoded.filter(ef => {
-        if (ef._deobfuscatedText) return true;
-        if (ef.decodedBytes && ef.decodedBytes.length) {
-          try {
-            const t = new TextDecoder('utf-8', { fatal: true }).decode(ef.decodedBytes.slice(0, 2000));
-            return [...t].filter(c => c.charCodeAt(0) < 32 && c !== '\n' && c !== '\r' && c !== '\t').length / t.length < 0.1;
-          } catch (_) { return false; }
-        }
-        return false;
-      });
-      // Dedupe identical chain+payload so nested re-wrappings don't double up.
-      const _seenLayers = new Set();
-      const uniqueLayers = [];
-      for (const ef of meaningful) {
-        const keyText = ef._deobfuscatedText
-          || (ef.decodedBytes ? (() => {
-            try { return new TextDecoder('utf-8', { fatal: true }).decode(ef.decodedBytes.slice(0, 120)); }
-            catch (_) { return ''; }
-          })() : '');
-        const key = ((ef.chain || []).join('→')) + '|' + keyText.slice(0, 120);
-        if (_seenLayers.has(key)) continue;
-        _seenLayers.add(key);
-        uniqueLayers.push(ef);
-      }
-      if (uniqueLayers.length) {
-        // Per-layer decode/emit budgets scale with the current SCALE so
-        // the shrink-to-fit ladder can claw back space from bulky
-        // decoded blobs without nuking the section entirely.
-        const decodeMax = charCap(16000);
-        const emitMax = charCap(8000);
-        let d = '\n## Deobfuscated Findings\n';
-        for (const ef of uniqueLayers) {
-          const chain = (ef.chain && ef.chain.length) ? ef.chain.join(' → ') : ef.encoding || 'decoded';
-          d += `### ${chain}\n`;
-          if (ef.severity && ef.severity !== 'info') d += `**Severity:** ${ef.severity}\n`;
-          let dec = ef._deobfuscatedText || '';
-          if (!dec && ef.decodedBytes) {
-            try {
-              const sliceN = decodeMax === Infinity ? ef.decodedBytes.length : decodeMax;
-              dec = new TextDecoder('utf-8', { fatal: true }).decode(ef.decodedBytes.slice(0, sliceN));
-            } catch (_) { }
-          }
-          if (dec) d += '```\n' + ((emitMax !== Infinity && dec.length > emitMax) ? dec.slice(0, emitMax) + '\n… (truncated)' : dec) + '\n```\n';
-          if (ef.iocs && ef.iocs.length) d += '**IOCs:** ' + ef.iocs.map(i => `${i.type}: \`${i.url}\``).join(', ') + '\n';
-          d += '\n';
-        }
-        sections.push({ text: d, priority: 6, maxLen: charCap(14000) });
-      }
-
-      // ═══════ 7. Format-Specific Deep Data ════════════════════════════════
-      // The per-format helpers (PE, ELF, Mach-O, PDF, MSI, EVTX, SQLite,
-      // X.509, JAR, …) all read caps from `this._sCaps`, which we set at
-      // the top of this closure.
-      const deep = this._copyAnalysisFormatSpecific(f, tp);
-      if (deep) sections.push({ text: deep, priority: 7, maxLen: BUDGET });
-
-      return sections;
-    };
-
-    try {
-      // ── Pass 1: full fidelity ──────────────────────────────────────────
-      const fullSections = buildSectionsAtScale(Infinity);
-      const joinSorted = (secs) =>
-        secs.slice().sort((a, b) => a.priority - b.priority).map(s => s.text).join('');
-
-      // Unlimited phase — emit full-fidelity output untouched.
-      if (UNBUDGETED) return joinSorted(fullSections);
-
-      const fullText = joinSorted(fullSections);
-      if (fullText.length <= BUDGET) return fullText;
-
-      // ── Pass 2: shrink-to-fit ladder ───────────────────────────────────
-      // Pre-build every SCALE variant once so the inner loop is just
-      // string concatenation. 5 extra builds is cheap compared with the
-      // YARA / parsing pipeline that produced `f` in the first place.
-      const SCALE_LADDER = [4, 2, 1, 0.5, 0.25];
-      const variants = new Map();
-      variants.set(Infinity, fullSections);
-      for (const SCALE of SCALE_LADDER) {
-        variants.set(SCALE, buildSectionsAtScale(SCALE));
-      }
-
-      // Walk sections from the most expendable (highest priority number)
-      // down, swapping in progressively tighter rebuilds for each one.
-      // Measure after every swap so we stop at the first fit.
-      const current = new Map(); // priority → section (start from full fidelity)
-      for (const sec of fullSections) current.set(sec.priority, sec);
-      const priorities = [...current.keys()].sort((a, b) => a - b);
-
-      for (let i = priorities.length - 1; i >= 0; i--) {
-        const prio = priorities[i];
-        for (const SCALE of SCALE_LADDER) {
-          const replacement = (variants.get(SCALE) || []).find(s => s.priority === prio);
-          if (replacement) current.set(prio, replacement);
-          const combined = joinSorted([...current.values()]);
-          if (combined.length <= BUDGET) return combined;
-        }
-      }
-
-      // ── Pass 3: last-resort hard truncation ────────────────────────────
-      // Even at SCALE=0.25 for every section the report exceeds BUDGET
-      // (rare — usually huge deobfuscated PowerShell or a massive
-      // embedded cert chain). Fall back to the legacy per-section maxLen
-      // cap + hard slice so the output is always ≤ BUDGET.
-      const finalSecs = [...current.values()].sort((a, b) => a.priority - b.priority);
-      let remaining = BUDGET;
-      const output = [];
-      for (const sec of finalSecs) {
-        if (remaining <= 0) break;
-        const limit = sec.priority === 7 ? remaining : Math.min(sec.maxLen, remaining);
-        const text = cap(sec.text, limit);
-        output.push(text);
-        remaining -= text.length;
-      }
-      let report = output.join('');
-      if (report.length > BUDGET) report = report.slice(0, BUDGET) + '\n… (report truncated)';
-      return report;
-    } finally {
-      // Restore caps in case a nested _buildAnalysisText call (or a
-      // future re-entrancy) stashed one before us.
-      this._sCaps = _prevCaps;
-    }
+    return LoupeReportMarkdown.render(report, { budget, nicelisted, ipInfo });
   },
-
-
-  // Recursive pretty-printer for the generic metadata loop. The legacy
-  // writer just did `${v}` which stringified arrays/objects as "[object
-  // Object]" or "[object]","[object]","...". This formatter renders the
-  // actual structure so analysts get the real nested data without the
-  // report blowing up.
-  //
-  // Caps are scaled by the Summary budget via `this._sCaps` (set by
-  // _buildAnalysisText). At the 64 K default (SCALE=1) this matches the
-  // legacy behaviour — depth ≤ 3, arrays/objects ≤ 20, strings ≤ 500 chars
-  // — byte-for-byte. At 256 K the tree opens up (depth 5, ≤80 items,
-  // ≤2 000-char strings) so previously-hidden nested fields (plist
-  // MachServices, EML Received: chains, SQLite per-table columns, etc.)
-  // reach the report. At MAX the caps are all Infinity.
-  _formatMetadataValue(v, depth) {
-    depth = depth || 0;
-    if (v == null) return '';
-    const t = typeof v;
-    // Resolve caps from the cap set stashed by _buildAnalysisText. If a
-    // caller invokes this directly without a budget (shouldn't happen,
-    // but keep the old bounds as a fallback) we honour the legacy 500 /
-    // 20 / 3 literals.
-    const caps = this._sCaps || null;
-    const S = caps ? caps.SCALE : 1;
-    const strMax  = caps ? caps.charCap(500) : 500;
-    const itemMax = caps ? caps.rowCap(20)   : 20;
-    // Depth scales in three steps: default ≤3, 2× →4, ≥4× →5, MAX ∞.
-    const depthMax = (S === Infinity) ? Infinity
-      : S >= 4 ? 5
-      : S >= 2 ? 4
-      : 3;
-    if (t === 'string') {
-      if (strMax === Infinity || v.length <= strMax) return v;
-      return v.slice(0, strMax) + '… (truncated)';
-    }
-    if (t === 'number' || t === 'boolean') return String(v);
-    if (v instanceof Uint8Array || (ArrayBuffer.isView && ArrayBuffer.isView(v))) {
-      return `<${v.byteLength || v.length} bytes>`;
-    }
-    if (Array.isArray(v)) {
-      if (!v.length) return '[]';
-      if (depth >= depthMax) return `[${v.length} items]`;
-      const take = itemMax === Infinity ? v.length : Math.min(v.length, itemMax);
-      const shown = v.slice(0, take).map(x => this._formatMetadataValue(x, depth + 1));
-      // For scalar arrays use a compact inline representation; for
-      // object/nested arrays lay them out one per line for legibility.
-      const anyComplex = shown.some(s => s.includes('\n') || s.length > 60);
-      const tail = v.length > take ? `, … and ${v.length - take} more` : '';
-      if (!anyComplex) return '[' + shown.join(', ') + tail + ']';
-      return '\n' + shown.map(s => '  - ' + s.replace(/\n/g, '\n    ')).join('\n')
-        + (tail ? '\n  ' + tail : '');
-    }
-    if (t === 'object') {
-      if (depth >= depthMax) return '{…}';
-      const keys = Object.keys(v);
-      if (!keys.length) return '{}';
-      const take = itemMax === Infinity ? keys.length : Math.min(keys.length, itemMax);
-      const shown = keys.slice(0, take).map(k => `${k}: ${this._formatMetadataValue(v[k], depth + 1)}`);
-      const tail = keys.length > take ? `, … and ${keys.length - take} more` : '';
-      const anyComplex = shown.some(s => s.includes('\n') || s.length > 60);
-      if (!anyComplex) return '{' + shown.join(', ') + tail + '}';
-      return '\n' + shown.map(s => '  - ' + s.replace(/\n/g, '\n    ')).join('\n')
-        + (tail ? '\n  ' + tail : '');
-    }
-    return String(v);
-  },
-
 
 
   // ── Downloads ────────────────────────────────────────────────────────────
@@ -2218,7 +1762,7 @@ extendApp({
 // single inline `<script>`. `Object.assign(App.prototype, …)` runs at
 // statement-time (not hoisted), so calling `new App().init()` from the
 // middle of the bundle triggers `init()` *before* later mixin files
-// (`app-copy-analysis.js`, `app-settings.js`, `app-breadcrumbs.js`) have
+// (`app-settings.js`, `app-breadcrumbs.js`) have
 // landed their methods on the prototype. `App.init()` calls
 // `this._initSettings()` (defined in `app-settings.js`) directly, so a
 // mid-bundle kick-off threw `TypeError: this._initSettings is not a

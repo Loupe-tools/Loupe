@@ -777,6 +777,39 @@ extendApp({
     return result;
   },
 
+  // A metadata value that is not a scalar, as readable text for the
+  // sidebar's metadata table: arrays and objects to depth 3, at most 20
+  // items each, strings cut at 500 characters.
+  _formatMetadataValue(v, depth) {
+    depth = depth || 0;
+    if (v == null) return '';
+    const t = typeof v;
+    if (t === 'string') return v.length <= 500 ? v : v.slice(0, 500) + '… (truncated)';
+    if (t === 'number' || t === 'boolean') return String(v);
+    if (ArrayBuffer.isView(v)) return `<${v.byteLength} bytes>`;
+    const lay = (shown, tail) => {
+      const anyComplex = shown.some(s => s.includes('\n') || s.length > 60);
+      if (!anyComplex) return null;
+      return '\n' + shown.map(s => '  - ' + s.replace(/\n/g, '\n    ')).join('\n') + (tail ? '\n  ' + tail : '');
+    };
+    if (Array.isArray(v)) {
+      if (!v.length) return '[]';
+      if (depth >= 3) return `[${v.length} items]`;
+      const shown = v.slice(0, 20).map(x => this._formatMetadataValue(x, depth + 1));
+      const tail = v.length > 20 ? `, … and ${v.length - 20} more` : '';
+      return lay(shown, tail) || '[' + shown.join(', ') + tail + ']';
+    }
+    if (t === 'object') {
+      if (depth >= 3) return '{…}';
+      const keys = Object.keys(v);
+      if (!keys.length) return '{}';
+      const shown = keys.slice(0, 20).map(k => `${k}: ${this._formatMetadataValue(v[k], depth + 1)}`);
+      const tail = keys.length > 20 ? `, … and ${keys.length - 20} more` : '';
+      return lay(shown, tail) || '{' + shown.join(', ') + tail + '}';
+    }
+    return String(v);
+  },
+
   // Reset the per-render enrichment cache. Called from `_renderSidebar`
   // and `_buildAnalysisText` at the start of each render so duplicate
   // IPs in the same table only hit the provider once but a re-render

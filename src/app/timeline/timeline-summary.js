@@ -35,9 +35,8 @@
 //                     ips / domains / hashes / registry keys for easy
 //                     pivoting against other timelines / log sources)
 //
-// Honours `app._getSummaryCharBudget()` via the same build-full →
-// measure → shrink-ladder pattern used by `_buildAnalysisText` in
-// `app-ui.js`. SCALE controls per-section row caps (top-N tables,
+// Honours `app._getSummaryCharBudget()` with a build-full → measure →
+// shrink-ladder pass: SCALE controls per-section row caps (top-N tables,
 // detection list, entity list, relationship cluster size).
 //
 // **Analysis-bypass.** Like the rest of `src/app/timeline/`, this
@@ -57,7 +56,7 @@
 (function () {
   if (typeof TimelineView === 'undefined') return;
 
-  // ── Cap helper (mirrors app-ui.js `cap`) ──────────────────────────
+  // ── Cap helper ──────────────────────────────────────────────
   const _tlsCap = (text, max) => {
     if (!text) return '';
     if (max === Infinity) return text;
@@ -66,6 +65,53 @@
 
   // ── Markdown table-cell escape: pipe + newline → safe glyphs ──────
   const _tp = (v) => String(v == null ? '' : v).replace(/\|/g, '∣').replace(/\n/g, ' ');
+
+  // The PCAP capture as Markdown: header table, DNS / HTTP / SNI lists,
+  // top talkers, plaintext-protocol callouts.
+  function _tlsPcapSection(p, parts) {
+    const N = 200;
+    parts.push('\n## Network Capture Details');
+    parts.push('\n### Header');
+    parts.push('| Field | Value |');
+    parts.push('|-------|-------|');
+    parts.push(`| Format | ${_tp(p.formatLabel || (p.kind === 'pcapng' ? 'PCAPNG' : 'libpcap'))} |`);
+    if (p.version) parts.push(`| Version | ${_tp(String(p.version))} |`);
+    if (p.linktype != null) parts.push(`| Linktype | ${p.linktype} (${_tp(p.linktypeName || '?')}) |`);
+    if (p.snaplen != null) parts.push(`| Snaplen | ${p.snaplen} |`);
+    if (p.packetCount != null) parts.push(`| Packet count | ${p.packetCount} |`);
+    if (p.firstTs != null) parts.push(`| First packet (ts) | ${p.firstTs} |`);
+    if (p.lastTs != null) parts.push(`| Last packet (ts) | ${p.lastTs} |`);
+    if (p.truncated) parts.push('| Truncated | yes (analysis cap reached) |');
+    if (p.error) parts.push(`| Parse note | ${_tp(p.error)} |`);
+    const list = (title, items) => {
+      if (!items || !items.length) return;
+      parts.push(`\n### ${title}`);
+      for (const x of items.slice(0, N)) parts.push(`- \`${_tp(x)}\``);
+      if (items.length > N) parts.push(`… and ${items.length - N} more`);
+    };
+    list(`DNS Queries (${(p.dnsNames || []).length}${p.dnsTruncated ? ', truncated' : ''})`, p.dnsNames);
+    list(`HTTP Host Headers — plaintext (${(p.httpHosts || []).length})`, p.httpHosts);
+    if (p.httpHosts && p.httpHosts.length && p.httpBasicAuthCount > 0) {
+      parts.push(`\n**HTTP Basic auth observed:** ${p.httpBasicAuthCount} request${p.httpBasicAuthCount === 1 ? '' : 's'} (T1040 plaintext credentials)`);
+    }
+    list(`TLS SNI (${(p.tlsSnis || []).length})`, p.tlsSnis);
+    if (p.ipCounts && typeof p.ipCounts.entries === 'function' && p.ipCounts.size) {
+      const ranked = (typeof PcapRenderer !== 'undefined' && typeof PcapRenderer._rankTopN === 'function')
+        ? PcapRenderer._rankTopN(p.ipCounts, 40)
+        : Array.from(p.ipCounts.entries()).map(([key, count]) => ({ key, count }))
+          .sort((a, b) => b.count - a.count || (a.key < b.key ? -1 : 1)).slice(0, 40);
+      if (ranked.length) {
+        parts.push(`\n### Top Talkers (${ranked.length})`);
+        parts.push('| IP | Packets |');
+        parts.push('|----|---------|');
+        for (const { key, count } of ranked) parts.push(`| ${_tp(key)} | ${count} |`);
+      }
+    }
+    const proto = [];
+    if (p.telnetSeen) proto.push('Telnet (TCP/23) traffic observed');
+    if (p.ftpSeen) proto.push('FTP control-channel (TCP/21) traffic observed');
+    if (proto.length) parts.push('\n**Sub-protocol surfaces:** ' + proto.join('; '));
+  }
 
   // ── Shorten free text for inline list usage ───────────────────────
   const _short = (s, n) => {
@@ -210,63 +256,19 @@
     },
 
     // ── PCAP summary builder ────────────────────────────────────────
-    // Reuses `App.prototype._copyAnalysisPcap` so the markdown shape is
-    // bit-for-bit identical between the analyser-mode "Copy analysis"
-    // path and the Timeline-mode ⚡ Summarize button. The helper reads
-    // only `f.pcapInfo`, which we synthesise from `_pcapInfo` (the
-    // parsed result minus `pkts`); top-talker / DNS / HTTP / SNI lists
-    // were already populated by `PcapRenderer._analyzePcapInfo` and
-    // travel inside `pcapInfo` itself.
-    //
-    // Falls back to an inline minimal builder if the host App
-    // prototype is missing the helper (test harness, very old build) —
-    // surfaces just the capture window + packet count so the user
-    // gets *something* useful instead of an empty clipboard.
+    // The capture header plus the indicator sets (DNS queries, HTTP
+    // hosts, TLS SNIs, top-talker IPs) `PcapRenderer._analyzePcapInfo`
+    // already put in `_pcapInfo`. Single-shot: lists are capped (200
+    // names, 40 talkers) and the result is sliced to the budget.
     _buildPcapSummary(budget) {
-      const app = this._app;
       const file = this._file;
       const parts = [];
-      // Header — mirrors `_copyAnalysisHeader` shape so downstream
-      // ingestion (LLM prompt / ticket paste) sees the file name +
-      // size on the first line.
+      // Header: the file name and size on the first lines.
       const name = (file && file.name) || 'capture';
       const sizeBytes = (file && typeof file.size === 'number') ? file.size : 0;
       parts.push(`# ${_tp(name)}`);
       if (sizeBytes) parts.push(`*Size:* ${sizeBytes} bytes`);
-
-      const synthetic = { pcapInfo: this._pcapInfo };
-      if (app && typeof app._copyAnalysisPcap === 'function') {
-        // `_copyAnalysisPcap` reads row caps from `app._sCaps` —
-        // normally set just-in-time by the analyser-mode "Copy
-        // analysis" pipeline (see app-ui.js:253-542). Stand in with a
-        // SCALE=1 caps shim around the call (matches the legacy
-        // default for the analyser-mode pipeline) and restore the
-        // host's prior `_sCaps` after. The helper's internal
-        // truncations (200 DNS / 200 hosts / 200 SNIs / 40 talkers)
-        // already keep the output sane; the final budget slice below
-        // is the hard backstop.
-        const _prevCaps = app._sCaps;
-        const rowCap  = (n) => Math.max(5,   Math.ceil(n * 1));
-        const charCap = (n) => Math.max(120, Math.ceil(n * 1));
-        app._sCaps = { SCALE: 1, rowCap, charCap };
-        try {
-          app._copyAnalysisPcap(synthetic, parts, _tp);
-        } catch (e) {
-          // If the helper trips, fall through to the minimal builder.
-          // Don't throw — a partial summary is more useful than none.
-          parts.push(`\n*[copy-analysis helper failed: ${_tp(e && e.message || String(e))}]*`);
-        } finally {
-          app._sCaps = _prevCaps;
-        }
-      } else {
-        const p = this._pcapInfo;
-        parts.push('\n## Network Capture Details');
-        if (p.formatLabel) parts.push(`- **Format:** ${_tp(p.formatLabel)}`);
-        if (p.packetCount != null) parts.push(`- **Packets:** ${p.packetCount}`);
-        if (p.firstTs != null && p.lastTs != null) {
-          parts.push(`- **Capture window:** ${p.firstTs} → ${p.lastTs}`);
-        }
-      }
+      _tlsPcapSection(this._pcapInfo || {}, parts);
       const out = parts.join('\n') + '\n';
       // Hard truncation if a malicious / pathological capture
       // overflows the budget. Unlike EVTX (which has a SCALE ladder),
@@ -277,7 +279,7 @@
     },
 
     // ── EVTX builder ────────────────────────────────────────────────
-    // Mirrors app-ui.js's build-full → measure → shrink-ladder pattern.
+    // Build full → measure → shrink-ladder.
     // Sections are produced by `_tlsBuildSectionsAtScale(SCALE)`.
     _buildTimelineSummary(budget) {
       const UNBUDGETED = !isFinite(budget);
@@ -314,7 +316,7 @@
         }
       }
 
-      // Last-resort hard truncation per priority — mirrors app-ui.js.
+      // Last-resort hard truncation per priority.
       const finalSecs = [...current.values()].sort((a, b) => a.priority - b.priority);
       let remaining = BUDGET;
       const out = [];

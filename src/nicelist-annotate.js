@@ -23,8 +23,9 @@
 //   • `app-ui.js` `_collectIocs` carries the tags through into the IOC
 //     export pipeline (CSV columns, STIX `confidence:25` + label, MISP
 //     `to_ids:'0'` + comment).
-//   • `app-copy-analysis.js` honours the `loupe_summary_include_nicelisted`
-//     setting (`group` | `omit` | `inline`) when emitting the Summary.
+//   • the Summary (`App._buildAnalysisText`, src/report-markdown.js)
+//     honours the `loupe_summary_include_nicelisted` setting (`group` |
+//     `omit` | `inline`).
 //
 // Contract
 // --------
