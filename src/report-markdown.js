@@ -161,9 +161,12 @@ const LoupeReportMarkdown = (() => {
     return n.severity || null;
   }
 
+  // A member is named by its path in its container (`docs/a.txt`), the
+  // rest by name.
   function nodeTitle(n) {
     const label = plain(n.label || n.kind);
-    return n.name ? label + ' ' + code(n.name) : label;
+    const name = n.kind === 'file' && n.path ? n.path : n.name;
+    return name ? label + ' ' + code(name) : label;
   }
 
   function tag(n) {
@@ -651,11 +654,15 @@ const LoupeReportMarkdown = (() => {
     return out.join('\n') + '\n';
   }
 
-  function outlineLine(n, depth) {
+  function outlineLine(n, depth, idx) {
     const t = tag(n);
     let s = '  '.repeat(depth) + '- ' + (t ? '**' + t + '** ' : '') + nodeTitle(n) + ' ' + code(n.id);
     if (n.kind !== 'file' && n.size != null) s += ' — ' + plural(n.size, 'char');
     else if (n.kind === 'file' && n.size != null && n.id !== '/') s += ' — ' + bytes(n.size);
+    // What set a member's verdict, followed down to where it was found.
+    if (n.id !== '/' && n.verdict && n.verdict.drivers.length && rankOf(n.verdict.tier) >= RANK.medium) {
+      s += ': ' + driverPhrase(followDriver(n.verdict.drivers[0], idx).leaf);
+    }
     if (n.truncated && n.truncated.children) s += ' — ' + plural(n.truncated.children, 'more item') + ' not in the report';
     return s;
   }
@@ -674,7 +681,7 @@ const LoupeReportMarkdown = (() => {
       return out.join('\n') + '\n\n';
     }
     const walk = (n, depth) => {
-      out.push(outlineLine(n, depth));
+      out.push(outlineLine(n, depth, idx));
       const hidden = [];
       for (const c of n.children) {
         if (full || interesting.has(c.id) || n.children.length <= 8) walk(c, depth + 1);

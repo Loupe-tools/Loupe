@@ -1198,6 +1198,10 @@ extendApp({
       const parsed = await new DocxParser().parse(buffer);
       const analyzer = new SecurityAnalyzer();
       this.findings = analyzer.analyze(parsed);
+      // The document's text, for the report (not scanned: YARA reads the
+      // package's XML parts).
+      const docText = DocxParser.plainText(parsed.document);
+      if (docText) this.findings.reportBodies = [{ key: 'document', label: 'Document text', lang: 'text', text: docText }];
       // Embedded OLE objects (word/embeddings/): verdicts, IOCs, and the
       // decoded data for YARA.
       const olePieces = OleObjects.apply(this.findings, parsed.oleObjects);
