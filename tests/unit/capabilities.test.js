@@ -1,16 +1,16 @@
 'use strict';
 // capabilities.test.js — capa-lite capability tagger.
 //
-// `Capabilities.detect({imports, dylibs, strings})` walks the static
-// rule list in `src/capabilities.js` and returns the named behaviours
-// each binary's API + string corpus matches. The PE / ELF / Mach-O
-// renderers feed the result into the IOC sidebar (Pattern rows tagged
-// `[capability]`) and the riskScore tally.
+// `Capabilities.detect({format, imports, dylibs, strings})` walks the
+// static rule list in `src/capabilities.js` and returns the named
+// behaviours each binary's API + string corpus matches. The PE / ELF /
+// Mach-O renderers feed the result into the IOC sidebar and into the
+// evidence rows the risk tier is derived from.
 //
-// This file pins the behavioural contract for the noise-reduction work
-// landed 2026-04 (split quorum, tightened anti-debug, network-winhttp
-// quorum) — failures here usually mean a future contributor relaxed a
-// quorum and re-introduced false positives on benign system DLLs.
+// Two things are pinned here. Precision: a rule must not fire on the
+// import profile of ordinary software (the CRT, a GUI toolkit, a login
+// tool). Recall: there is no malware corpus, so the import / string
+// profile of each well-known technique is written out and must fire.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -72,29 +72,142 @@ test('anti-debug-winapi: fires when ONE import + ONE PEB-walk string co-occur', 
             'import+string quorum should fire the anti-debug cluster');
 });
 
-test('sandbox-sleep-skip: split quorum requires BOTH timing AND stalling primitives', () => {
-  // The split-quorum policy means `Sleep` + `SleepEx` (two stalling APIs
-  // alone) must NOT fire — that is benign Windows CRT init. A timing
-  // primitive (`GetTickCount`) needs to co-occur with the stalling
-  // primitive for the sandbox-evasion pattern to be plausible.
+test('precision: ordinary import profiles fire nothing above medium', () => {
   const ctx = fresh();
-  const stallingOnly = ctx.Capabilities.detect({
-    imports: ['sleep', 'sleepex'],
-  });
-  assert.equal(stallingOnly.find(c => c.id === 'sandbox-sleep-skip'), undefined,
-               'two stalling primitives alone must not fire sandbox-sleep-skip');
+  const profiles = {
+    // MSVC CRT + a JIT / loader.
+    crt: {
+      format: 'pe',
+      imports: ['VirtualAlloc', 'VirtualProtect', 'CreateThread', 'IsDebuggerPresent',
+                'OutputDebugStringW', 'GetTickCount', 'QueryPerformanceCounter', 'Sleep',
+                'NtQueryInformationProcess', 'NtClose', 'LoadLibraryA', 'GetProcAddress'],
+      strings: ['System', 'Security', 'SAM', 'Microsoft Visual C++ Runtime Library'],
+    },
+    // A double-buffered GUI application with keyboard shortcuts.
+    gui: {
+      format: 'pe',
+      imports: ['BitBlt', 'GetDC', 'CreateCompatibleDC', 'CreateCompatibleBitmap',
+                'GetKeyState', 'GetAsyncKeyState', 'CreateWindowExW'],
+      strings: [],
+    },
+    // An account-rights tool: opens the LSA policy, enumerates sessions.
+    lsaPolicy: {
+      format: 'pe',
+      imports: ['LsaOpenPolicy', 'LsaEnumerateLogonSessions', 'LsaGetLogonSessionData', 'LsaClose'],
+      strings: [],
+    },
+    // An ETW provider and AMSI client.
+    telemetry: {
+      format: 'pe',
+      imports: ['EtwEventWrite', 'EtwEventRegister', 'VirtualProtect'],
+      strings: ['EtwEventWrite', 'amsi.dll', 'AmsiInitialize', 'AmsiScanBuffer', 'AmsiUninitialize'],
+    },
+    // A Linux daemon that uses shared memory and names LD_PRELOAD.
+    daemon: {
+      format: 'elf',
+      imports: ['memfd_create', 'socket', 'connect', 'send', 'recv', 'execve', 'mmap', 'ptrace'],
+      strings: ['LD_PRELOAD', 'unable to open /proc/self/status'],
+    },
+  };
+  for (const [name, p] of Object.entries(profiles)) {
+    const loud = ctx.Capabilities.detect(p).filter(c => c.severity === 'high' || c.severity === 'critical');
+    assert.equal(loud.length, 0, `${name}: unexpected ${ids(loud).join(', ')}`);
+  }
+});
 
-  const timingOnly = ctx.Capabilities.detect({
-    imports: ['gettickcount', 'queryperformancecounter'],
-  });
-  assert.equal(timingOnly.find(c => c.id === 'sandbox-sleep-skip'), undefined,
-               'two timing primitives alone must not fire sandbox-sleep-skip');
+test('recall: the import / string profile of each known technique fires', () => {
+  const ctx = fresh();
+  const cases = [
+    ['proc-injection-classic', 'high', {
+      format: 'pe', imports: ['OpenProcess', 'VirtualAllocEx', 'WriteProcessMemory', 'CreateRemoteThread'],
+    }],
+    // Native-API variant of the same technique.
+    ['proc-injection-classic', 'high', {
+      format: 'pe', imports: ['NtAllocateVirtualMemory', 'NtWriteVirtualMemory', 'NtCreateThreadEx'],
+    }],
+    ['proc-hollowing', 'high', {
+      format: 'pe', imports: ['CreateProcessW', 'NtUnmapViewOfSection', 'WriteProcessMemory',
+                              'SetThreadContext', 'ResumeThread'],
+    }],
+    ['proc-injection-apc', 'high', {
+      format: 'pe', imports: ['OpenThread', 'WriteProcessMemory', 'QueueUserAPC'],
+    }],
+    ['proc-injection-reflective', 'high', {
+      format: 'pe', imports: [], strings: ['ReflectiveLoader'],
+    }],
+    ['creds-lsa', 'high', {
+      format: 'pe', imports: ['LsaOpenPolicy', 'LsaRetrievePrivateData'],
+    }],
+    ['creds-lsass-dump', 'critical', {
+      format: 'pe', imports: ['OpenProcess', 'MiniDumpWriteDump'], strings: ['lsass.exe'],
+    }],
+    ['creds-sam', 'critical', {
+      format: 'pe', imports: ['RegOpenKeyExW'],
+      strings: ['SAM\\SAM\\Domains\\Account\\Users', 'SYSTEM\\CurrentControlSet\\Control\\Lsa\\JD'],
+    }],
+    ['shadow-copy-delete', 'critical', {
+      format: 'pe', imports: ['CreateProcessW'],
+      strings: ['cmd.exe /c vssadmin delete shadows /all /quiet'],
+    }],
+    ['evasion-amsi-bypass', 'high', {
+      format: 'pe', imports: ['GetProcAddress', 'VirtualProtect'], strings: ['amsi.dll', 'AmsiScanBuffer'],
+    }],
+    ['evasion-etw-patch', 'high', {
+      format: 'pe', imports: ['GetProcAddress', 'VirtualProtect'], strings: ['ntdll.dll', 'EtwEventWrite'],
+    }],
+    ['fileless-memfd', 'high', {
+      format: 'elf', imports: ['memfd_create', 'write', 'fexecve'],
+    }],
+    ['proc-inject-ptrace', 'high', {
+      format: 'elf', imports: ['ptrace', 'waitpid'], strings: ['PTRACE_ATTACH failed', 'PTRACE_POKETEXT'],
+    }],
+    ['proc-inject-mach', 'high', {
+      format: 'macho', imports: ['task_for_pid', 'mach_vm_allocate', 'mach_vm_write'],
+    }],
+    ['keylog-evtap', 'high', {
+      format: 'macho', imports: ['CGEventTapCreate', 'CFRunLoopRun'],
+    }],
+  ];
+  for (const [id, severity, profile] of cases) {
+    const hit = ctx.Capabilities.detect(profile).find(c => c.id === id);
+    assert.ok(hit, `${id} should fire`);
+    assert.equal(hit.severity, severity, `${id} severity`);
+  }
+});
 
-  const bothBuckets = ctx.Capabilities.detect({
-    imports: ['gettickcount', 'sleep'],
+test('PE import tokens match the A / W variants; other formats match exactly', () => {
+  const ctx = fresh();
+  const pe = ctx.Capabilities.detect({
+    format: 'pe', imports: ['SetWindowsHookExW', 'GetAsyncKeyState'],
   });
-  assert.ok(bothBuckets.find(c => c.id === 'sandbox-sleep-skip'),
-            'one timing + one stalling primitive together must fire');
+  assert.ok(pe.find(c => c.id === 'keylog-hooks'), 'SetWindowsHookExW satisfies setwindowshookex');
+  const svc = ctx.Capabilities.detect({ format: 'pe', imports: ['CreateServiceA'] });
+  assert.ok(svc.find(c => c.id === 'persist-service'));
+  // `socket` + `connect` + a symbol that merely ends in `a` is not `send`.
+  const elf = ctx.Capabilities.detect({ format: 'elf', imports: ['socket', 'connect', 'senda'] });
+  assert.equal(elf.find(c => c.id === 'network-sockets'), undefined);
+});
+
+test('platform scoping: a rule only runs on the format it describes', () => {
+  const ctx = fresh();
+  const strings = ['/etc/shadow', 'Software\\Microsoft\\Windows\\CurrentVersion\\Run',
+                   '/Library/LaunchDaemons/com.example.plist'];
+  // Compared as strings: the result array belongs to the vm realm.
+  assert.equal(ids(ctx.Capabilities.detect({ format: 'pe', strings })).join(), 'persist-run-key');
+  assert.equal(ids(ctx.Capabilities.detect({ format: 'elf', strings })).join(), 'creds-shadow');
+  assert.equal(ids(ctx.Capabilities.detect({ format: 'macho', strings })).join(), 'persist-launchd');
+});
+
+test('absent clause: an AMSI client or ETW provider is not a bypass', () => {
+  const ctx = fresh();
+  const client = ctx.Capabilities.detect({
+    format: 'pe', imports: [], strings: ['AmsiInitialize', 'AmsiScanBuffer'],
+  });
+  assert.equal(client.find(c => c.id === 'evasion-amsi-bypass'), undefined);
+  const provider = ctx.Capabilities.detect({
+    format: 'pe', imports: ['EtwEventWrite', 'VirtualProtect'], strings: ['EtwEventWrite'],
+  });
+  assert.equal(provider.find(c => c.id === 'evasion-etw-patch'), undefined);
 });
 
 test('network-winhttp: requires QUORUM ≥ 2 — single API alone never fires', () => {
@@ -198,31 +311,20 @@ test('rule integrity: anti-debug-winapi keeps quorum semantics', () => {
                'anti-debug-winapi must require quorum ≥ 2 — never `any:true`');
 });
 
-// The PE / ELF / Mach-O renderers depend on stable `id` strings (they
-// build the `capCategory` map keyed off them). Lock down a small set of
-// well-known ids so a renaming / id-rotation gets caught here before
-// the gating maps drift.
-test('rule integrity: stable capability ids the renderers depend on', () => {
+// The renderers key risk weighting and the tier's evidence groups off
+// `category`; a rule without one would fall into a catch-all group.
+test('rule integrity: every fired capability carries a category', () => {
   const ctx = fresh();
   const fired = ctx.Capabilities.detect({
-    imports: [
-      // anti-debug-winapi (quorum ≥ 2)
-      'isdebuggerpresent', 'checkremotedebuggerpresent',
-      // proc-injection-classic
-      'virtualallocex', 'writeprocessmemory', 'createremotethread',
-      // network-winhttp (quorum ≥ 2)
-      'winhttpopenrequest', 'winhttpsendrequest',
-      // sandbox-sleep-skip (split quorum)
-      'gettickcount', 'sleep',
-    ],
+    imports: ['isdebuggerpresent', 'checkremotedebuggerpresent',
+              'virtualallocex', 'writeprocessmemory', 'createremotethread',
+              'winhttpopenrequest', 'winhttpsendrequest',
+              'memfd_create', 'fexecve', 'task_for_pid', 'mach_vm_write',
+              'createservice', 'cryptunprotectdata'],
+    strings: ['/etc/shadow', '/etc/cron.d', 'vssadmin delete shadows'],
   });
-  const got = ids(fired);
-  for (const id of [
-    'anti-debug-winapi',
-    'proc-injection-classic',
-    'network-winhttp',
-    'sandbox-sleep-skip',
-  ]) {
-    assert.ok(got.includes(id), `expected capability id "${id}" to fire — got [${got.join(', ')}]`);
+  assert.ok(fired.length >= 8, `expected a broad hit set, got [${ids(fired).join(', ')}]`);
+  for (const c of fired) {
+    assert.match(c.category, /^[a-z-]+$/, `${c.id} has no category`);
   }
 });

@@ -2,15 +2,13 @@
 // elf.spec.ts — Smoke for the ELF renderer (`src/renderers/elf-renderer.js`).
 //
 // Mirrors the PE renderer in shape: section listing, hash trio,
-// embedded-strings IOC sweep. The ELF analyser is responsible for
-// flagging reverse-shell shapes via YARA when binary contains the
-// classic `socket()/connect()` cluster.
+// embedded-strings IOC sweep. The fixtures are ordinary system binaries
+// (bash, libcairo), so the renderer must not rate them as threats.
 // ════════════════════════════════════════════════════════════════════════════
 
 import { test, expect } from '@playwright/test';
 import {
   loadFixture,
-  isRiskAtLeast,
   ruleNames,
   useSharedBundlePage,
 } from '../helpers/playwright-helpers';
@@ -18,9 +16,12 @@ import {
 test.describe('ELF renderer', () => {
   const ctx = useSharedBundlePage();
 
-  test('reverse-shell ELF binary fires reverse-shell rule', async () => {
+  test('bash loads as a benign ELF with a full strings extraction', async () => {
+    // bash imports socket + dup2 + execve (for /dev/tcp redirection) and
+    // most of libc. That is what a shell is, not a reverse shell: the
+    // renderer must not escalate on it.
     const findings = await loadFixture(ctx.page, 'examples/elf/example');
-    expect(isRiskAtLeast(findings.risk, 'high')).toBe(true);
+    expect(findings.risk).toBe('low');
     expect(ruleNames(findings)).toContain('Info_Reverse_Shell_Patterns');
     // Expect a sizeable strings extraction.
     expect(findings.iocCount).toBeGreaterThan(20);
@@ -36,23 +37,18 @@ test.describe('ELF renderer', () => {
   test('overlay-zip-elf polyglot loads as ELF first', async () => {
     // The fixture is a valid ELF whose appended overlay is a ZIP —
     // first-pass dispatch picks ELF (the magic at byte 0 wins). The
-    // appended-data check happens inside the ELF renderer.
+    // appended archive is found by the embedded-ZIP YARA rule.
     const findings = await loadFixture(ctx.page, 'examples/elf/overlay-zip-elf');
-    expect(isRiskAtLeast(findings.risk, 'high')).toBe(true);
+    expect(ruleNames(findings)).toContain('Embedded_ZIP_In_Non_Archive');
   });
 
-  test('riskScore + riskReasons populated so verdict band agrees with sidebar', async () => {
-    // Regression for the dual-verdict bug: `BinaryVerdict.summarize` reads
-    // `findings.riskScore` to seed the gauge; before the fix the renderers
-    // kept that score in a local variable, so the gauge displayed 0 ("No
-    // obvious threat") even when the sidebar tier was correctly High. This
-    // test pins the plumbing: any High-risk ELF must surface a non-zero
-    // numeric `riskScore` AND a non-empty `riskReasons` audit trail so
-    // the "Why this risk?" panels have content to display.
+  test('riskScore + riskReasons populated for the "Why this risk?" panels', async () => {
+    // `BinaryVerdict.summarize` reads `findings.riskScore` to seed the
+    // gauge and `findings.riskReasons` to fill the reasons panel, so both
+    // must reach the findings object even for a low-risk binary.
     const findings = await loadFixture(ctx.page, 'examples/elf/example');
-    expect(isRiskAtLeast(findings.risk, 'high')).toBe(true);
     expect(typeof findings.riskScore).toBe('number');
-    expect(findings.riskScore).toBeGreaterThanOrEqual(5);
+    expect(findings.riskScore).toBeGreaterThan(0);
     expect(Array.isArray(findings.riskReasons)).toBe(true);
     expect(findings.riskReasons.length).toBeGreaterThan(0);
     // Each row should have a label and numeric delta — the renderReasons

@@ -656,6 +656,46 @@ module. That helper mirrors detections, maps score → tier via
 only (never downgrades the score-derived floor). Keep the per-detection
 `riskScore += N` weights in the renderer; only finalization is shared.
 
+Native binaries (PE, ELF, Mach-O) record one reason row per signal
+with `_bumpRisk(label, delta, severity, category)` and derive the tier
+with `BinaryClass.tierFromEvidence(findings.riskReasons)`
+(`src/binary-class.js`). It is the same rule, counted over distinct
+**evidence groups** instead of raw rows:
+
+| Evidence | Tier |
+|---|---|
+| any `critical` row | critical |
+| `high` rows in ≥ 2 groups | high |
+| `high` rows in 1 group | medium |
+| `medium` rows in ≥ 2 groups | medium |
+| anything else | low |
+
+- A group is the row's category, with `capability:<cat>` folded into
+  `<cat>` and correlated categories merged: `section`, `segment`,
+  `packer` and `entry-point` are all `packing`; `anti-debug` and
+  `timing` are `evasion`. One UPX-packed file is one finding.
+- **Hygiene categories never count**, at any severity: `mitigations`,
+  `signing`, `dotnet`, `timestamp`, `stripped`, `static-link`,
+  `library-hijack`, `entitlement`. They describe how a file was built,
+  not what it does.
+- `findings.riskScore` (the sum of deltas) only positions the
+  verdict-band gauge inside the tier. It is not an input to the tier.
+- Rate a signal for what it proves. An import that most software has
+  (`VirtualAlloc`, `execve`, `socket`, `CryptEncrypt`) is `low`; `high`
+  is for a construct with no ordinary use.
+
+After changing a signal or the rule, measure it on benign software:
+
+```bash
+node scripts/misc/binary_verdict_corpus.js list.txt --show high
+```
+
+`list.txt` is one path per line (a Windows tool suite, a sample of
+`/usr/bin` and its libraries). It prints the tier distribution and the
+reasons behind every non-low verdict. Benign software should be almost
+never `critical` or `high`. `tests/unit/binary-verdict-fixtures.test.js`
+pins the tiers of the fixtures in `examples/`.
+
 ### IOC Push Helpers & Checklist
 
 Two helpers in `src/constants.js`:
@@ -798,9 +838,13 @@ noise-reduction contract:
 
 1. **Route capability rolls through `Capabilities.detect()`.** Don't
    push bare `IOC.PATTERN` rows for "imports `WriteProcessMemory`" —
-   wire the API into a rule in `src/capabilities.js` so the cluster
-   fires only when the named *behaviour* is present (`quorum`,
-   `splitQuorum`, or full-AND — never `any: true` for low-severity).
+   wire the API into a rule in `src/capabilities.js`. A rule is a list
+   of `need` clauses that must all hold, one clause per step of the
+   technique, with interchangeable APIs / strings inside a clause; an
+   optional `absent` clause vetoes it. Set `platform` so a Windows rule
+   never runs on an ELF, and `category` so the rule lands in the right
+   evidence group. A rule that can only name one common API is
+   `medium` at most.
 2. **Compute `findings.binaryClass` once** via `BinaryClass.classify(…)`
    after the trust tier is known; mirror to
    `findings.metadata['Binary Class']`.
