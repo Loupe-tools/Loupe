@@ -652,10 +652,13 @@ const LoupeReportMarkdown = (() => {
         if (shown >= WHY_MAX) break;
         const { leaf, hops } = followDriver(d, idx);
         let s = '- **' + leaf.severity + '**: ' + driverPhrase(leaf);
-        if (hops.length) {
-          const at = hops[hops.length - 1];
-          s += ' — in ' + nodeTitle(at) + ' ' + code(at.id);
-          if (hops.length > 1) s += ', inside ' + hops.slice(0, -1).reverse().map(nodeTitle).join(', inside ');
+        // Where: the part it came from (a decoded layer, an object), in
+        // the member it came from, inside the containers above it.
+        const part = leaf.source !== 'inner' && leaf.node && idx.byId.has(leaf.node) ? idx.byId.get(leaf.node).node : null;
+        const where = (part ? [part] : []).concat(hops.slice().reverse());
+        if (where.length) {
+          s += ' — in ' + nodeTitle(where[0]) + ' ' + code(where[0].id);
+          if (where.length > 1) s += ', inside ' + where.slice(1).map(nodeTitle).join(', inside ');
         }
         if (seen.has(s)) continue;
         seen.add(s);

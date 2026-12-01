@@ -234,6 +234,15 @@ test('links: an inner driver names the member, a row names where it came from', 
   assert.equal(byValue['Domain microsoft.com'].nicelisted, 'Built-in');
   const ole = r.root.detections.find(d => /^OLE object #1/.test(d.text));
   assert.equal(ole.from, '/@object:1');
+  // A decoded layer, or a row that came from an embedded object, that
+  // drives a verdict links to its node.
+  const ef = { severity: 'high', encoding: 'Base64', chain: ['Base64', 'PowerShell'], decodedBytes: enc('iwr x'), iocs: [], innerFindings: [] };
+  const dr = LoupeReport.build(input({ risk: 'low', encodedContent: [ef] }));
+  assert.equal(dr.root.verdict.drivers[0].source, 'decoded');
+  assert.equal(dr.root.verdict.drivers[0].node, '/@decoded:1');
+  const od = LoupeReport.build(input({ risk: 'critical', oleObjects: fixture().oleObjects,
+    externalRefs: [pattern('OLE object #1: packaged file "drop.exe" is a Windows executable', 'critical')] }));
+  assert.equal(od.root.verdict.drivers[0].node, '/@object:1');
   // The `_inner` mirror row is the child, not a detection; duplicates go.
   assert.equal(r.root.detections.some(d => /INV\.zip ›/.test(d.text)), false);
   assert.equal(r.root.indicators.filter(i => i.value === 'c2.example').length, 1);

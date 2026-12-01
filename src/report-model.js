@@ -678,34 +678,17 @@ const LoupeReport = (() => {
     const stitched = stitchedDraft(ctx, f, used);
     d.children = direct.concat(objects, macros, scripts, decoded, stitched ? [stitched] : []);
 
-    // Verdict: the same call the contents scan makes for its row.
-    const v = Verdict.compute(f);
-    const innerAt = new Map();
-    for (const it of (f.inner && Array.isArray(f.inner.items) ? f.inner.items : [])) {
-      if (it && placed.has(it.path)) innerAt.set(Verdict.innerLabel(it), placed.get(it.path));
-    }
-    d.severity = v.tier;
-    d.verdict = {
-      tier: v.tier, rendererTier: v.rendererTier, explained: v.explained,
-      rendererExplained: v.rendererExplained, driverCount: v.driverCount,
-      drivers: v.drivers.map(x => ({
-        source: x.source, severity: sev(x.severity), label: clip(ctx, x.label),
-        detail: clip(ctx, x.detail || null),
-        node: x.source === 'inner' && innerAt.has(x.label) ? innerAt.get(x.label) : null,
-      })),
-    };
-    d.reason = v.drivers.length ? clip(ctx, driverReason(v.drivers[0])) : null;
-
     // Rows. One that came from a decoded layer, the reassembled script or
     // an embedded object points at that node (`from`).
     const objAt = new Map(objects.map(o => [o.seg.replace(/^@object:/, ''), o.seg]));
-    const rows = splitRows(ctx, (f.externalRefs || []).concat(f.interestingStrings || []), (r) => {
+    function rowFrom(r) {
       if (r._encodedFinding && refs.has(r._encodedFinding)) return refs.get(r._encodedFinding);
       if (r._fromReassembly && stitched) return stitched.seg;
       const m = r.type === IOC.PATTERN && /^OLE object #(\d+): /.exec(String(r.url || ''));
       if (m && objAt.has(m[1])) return objAt.get(m[1]);
       return null;
-    });
+    }
+    const rows = splitRows(ctx, (f.externalRefs || []).concat(f.interestingStrings || []), rowFrom);
     d.detections = rows.detections;
     d.indicators = rows.indicators;
     if (f._iocTruncation && f._iocTruncation.droppedByType instanceof Map) {
@@ -713,6 +696,44 @@ const LoupeReport = (() => {
       for (const c of f._iocTruncation.droppedByType.values()) n += c || 0;
       if (n) d.cut.sweep = n;
     }
+
+    // Verdict: the same call the contents scan makes for its row. A
+    // driver links to the node it came from: a member, a decoded layer, an
+    // embedded object or the reassembled script.
+    const v = Verdict.compute(f);
+    const innerAt = new Map();
+    for (const it of (f.inner && Array.isArray(f.inner.items) ? f.inner.items : [])) {
+      if (it && placed.has(it.path)) innerAt.set(Verdict.innerLabel(it), placed.get(it.path));
+    }
+    const decodedAt = new Map();
+    for (const ef of (Array.isArray(f.encodedContent) ? f.encodedContent : [])) {
+      if (!ef || !refs.has(ef)) continue;
+      const chain = Array.isArray(ef.chain) && ef.chain.length ? ef.chain.join(' → ') : '';
+      const key = 'Decoded content: ' + (chain || ef.encoding || 'encoded payload') + '|' + ef.severity;
+      if (!decodedAt.has(key)) decodedAt.set(key, refs.get(ef));
+    }
+    const rowAt = new Map();
+    for (const r of (f.externalRefs || [])) {
+      const at = r && !r._inner ? rowFrom(r) : null;
+      const label = r ? String(r.url || r.value || r.note || '').trim() : '';
+      if (at && label && !rowAt.has(label)) rowAt.set(label, at);
+    }
+    const linkOf = (x) => {
+      if (x.source === 'inner') return innerAt.get(x.label) || null;
+      if (x.source === 'decoded') return decodedAt.get(x.label + '|' + x.severity) || null;
+      if (x.source === 'finding') return rowAt.get(x.label) || null;
+      return null;
+    };
+    d.severity = v.tier;
+    d.verdict = {
+      tier: v.tier, rendererTier: v.rendererTier, explained: v.explained,
+      rendererExplained: v.rendererExplained, driverCount: v.driverCount,
+      drivers: v.drivers.map(x => ({
+        source: x.source, severity: sev(x.severity), label: clip(ctx, x.label),
+        detail: clip(ctx, x.detail || null), node: linkOf(x),
+      })),
+    };
+    d.reason = v.drivers.length ? clip(ctx, driverReason(v.drivers[0])) : null;
 
     // Facts.
     const facts = [];
