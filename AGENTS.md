@@ -23,7 +23,9 @@ Playwright).
   `dist/`, `loupe.html*`, `playwright-report/`, `test-results/`,
   `.opencode/`, `.agents/`, `.clinerules`, `.pi/`.
 - Rotate the `VENDORED.md` hash in the same commit as any vendor change.
-- Not `git push` or open a PR unless asked to in the current session.
+- Commit, `git push`, open PRs, and merge without asking; none of these
+  ship anything (see Commands). **Never** run `release.yml` unless asked
+  to in the current session.
 
 ---
 
