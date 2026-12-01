@@ -602,7 +602,7 @@ extendApp({
         if (!scan.rules) scan.rules = YaraEngine.parseRules(source).rules || [];
         results = YaraEngine.scan(yaraBuf, scan.rules, { context });
       }
-      if (results) this._yaraRowsInto(cf, results, null);
+      return results;
     };
 
     // The indicator sweep the opened file gets, over the text the scan
@@ -627,7 +627,7 @@ extendApp({
     };
 
     // The passes are independent and each has a worker of its own.
-    const [, , swept] = await Promise.all([decode(), yara(), sweep()]);
+    const [, ruleHits, swept] = await Promise.all([decode(), yara(), sweep()]);
 
     // The indicator rows the opened file would list: the sweep's, then
     // each decoded payload's, through the same helpers and in the same
@@ -654,6 +654,9 @@ extendApp({
     }
     if (typeof dedupeHostPivots === 'function') dedupeHostPivots(cf);
     if (typeof annotateNicelist === 'function') annotateNicelist(cf);
+    // The rule hits last, as a shown file gets them (after its sidebar
+    // paint), so the rows read in the same order.
+    if (ruleHits) this._yaraRowsInto(cf, ruleHits, null);
 
     return { findings: cf, format, dispatchId, formatTag, text };
   },
