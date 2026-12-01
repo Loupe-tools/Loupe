@@ -25,34 +25,36 @@ function analyzeFixture(Renderer, rel) {
   return new Renderer().analyzeForSecurity(ab, path.basename(rel));
 }
 
+// X.509 tiers come from distinct evidence groups (`evidenceTier`): a
+// certificate or key file is not hostile by itself. PGP still sums a
+// score (`finalizeScoreBasedRisk`).
 const PINS = [
   {
+    // Expired (low) and self-signed (medium, one group): low.
     renderer: 'x509',
     path: 'examples/crypto/example-expired.crt',
-    risk: 'medium',
-    riskLevel: 'medium',
-    riskScore: 20,
+    risk: 'low',
+    riskLevel: 'low',
   },
   {
     renderer: 'x509',
     path: 'examples/crypto/example-selfsigned.pem',
-    risk: 'medium',
-    riskLevel: 'medium',
-    riskScore: 15,
+    risk: 'low',
+    riskLevel: 'low',
   },
   {
+    // Private key (high) + self-signed leaf + 1024-bit RSA (medium):
+    // one high group, so medium.
     renderer: 'x509',
     path: 'examples/crypto/example-with-key.pem',
-    risk: 'critical',
-    riskLevel: 'critical',
-    riskScore: 83,
+    risk: 'medium',
+    riskLevel: 'medium',
   },
   {
     renderer: 'x509',
     path: 'examples/crypto/google-chain.pem',
-    risk: 'medium',
-    riskLevel: 'medium',
-    riskScore: 21,
+    risk: 'low',
+    riskLevel: 'low',
   },
   {
     renderer: 'pgp',
@@ -70,11 +72,13 @@ for (const pin of PINS) {
     const findings = analyzeFixture(Renderer, pin.path);
     assert.equal(findings.risk, pin.risk, `${label} risk`);
     assert.equal(findings.riskLevel, pin.riskLevel, `${label} riskLevel`);
-    assert.equal(
-      findings.riskScore,
-      pin.riskScore,
-      `${label} riskScore exact ${pin.riskScore} (got ${findings.riskScore})`,
-    );
+    if (pin.riskScore !== undefined) {
+      assert.equal(
+        findings.riskScore,
+        pin.riskScore,
+        `${label} riskScore exact ${pin.riskScore} (got ${findings.riskScore})`,
+      );
+    }
     assert.ok(Array.isArray(findings.externalRefs) && findings.externalRefs.length >= 1,
       `${label} must mirror detections into externalRefs`);
     assert.ok(

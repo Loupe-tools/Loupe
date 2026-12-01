@@ -31,19 +31,17 @@ rule ClickOnce_HTTP_Deployment {
 
 rule ClickOnce_FullTrust_Requested {
     meta:
-        description = "ClickOnce application requests FullTrust permission set (runs unsandboxed)"
-        severity    = "high"
+        description = "ClickOnce application requests FullTrust permission set (runs unsandboxed; the Visual Studio default for desktop apps)"
+        severity    = "low"
         category    = "privilege-escalation"
         mitre       = "T1059"
         applies_to  = "clickonce"
     strings:
         $asm   = "<assembly" ascii wide nocase
         $ts    = "<trustInfo" ascii wide nocase
-        $pset  = "<PermissionSet" ascii wide nocase
-        $ft1   = "Unrestricted=\"true\"" ascii wide nocase
-        $ft3   = "ID=\"FullTrust\"" ascii wide nocase
+        $full  = /<PermissionSet[^>]{0,400}(Unrestricted="true"|ID="FullTrust")/ nocase
     condition:
-        $asm and $ts and $pset and ($ft1 or $ft3)
+        $asm and $ts and $full
 }
 
 rule ClickOnce_Suspicious_Codebase_TLD {

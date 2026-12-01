@@ -1,7 +1,7 @@
 rule MSIX_Capability_RunFullTrust {
     meta:
-        description = "MSIX manifest requests rescap:runFullTrust or allowElevation — package runs outside the AppContainer sandbox"
-        severity    = "high"
+        description = "MSIX manifest requests rescap:runFullTrust or allowElevation — package runs outside the AppContainer sandbox (every packaged Win32 desktop app does)"
+        severity    = "low"
         category    = "privilege-escalation"
         mitre       = "T1548"
         applies_to  = "msix"
@@ -16,7 +16,7 @@ rule MSIX_Capability_RunFullTrust {
 rule MSIX_Capability_BroadFileSystem {
     meta:
         description = "MSIX manifest requests broad file-system or package-management capabilities"
-        severity    = "high"
+        severity    = "medium"
         category    = "discovery"
         mitre       = "T1083"
         applies_to  = "msix"
@@ -25,7 +25,6 @@ rule MSIX_Capability_BroadFileSystem {
         $c1    = "Name=\"broadFileSystemAccess\"" ascii wide nocase
         $c2    = "Name=\"packageManagement\"" ascii wide nocase
         $c3    = "Name=\"packageQuery\"" ascii wide nocase
-        $c4    = "Name=\"unvirtualizedResources\"" ascii wide nocase
     condition:
         $pkg and 1 of ($c*)
 }
@@ -33,7 +32,7 @@ rule MSIX_Capability_BroadFileSystem {
 rule MSIX_Extension_FullTrustProcess {
     meta:
         description = "MSIX manifest declares a windows.fullTrustProcess helper — spawns arbitrary binaries outside the sandbox"
-        severity    = "high"
+        severity    = "low"
         category    = "privilege-escalation"
         mitre       = "T1574.002"
         applies_to  = "msix"
@@ -61,14 +60,14 @@ rule MSIX_Extension_StartupTask {
 
 rule MSIX_AppExecutionAlias_CommonName {
     meta:
-        description = "MSIX windows.appExecutionAlias claims a common CLI name (python/curl/wget/pwsh/git) — hijacks invocations from an admin shell"
+        description = "MSIX windows.appExecutionAlias claims a common CLI name (python/curl/wget/pwsh/powershell/cmd/git) — hijacks invocations from an admin shell"
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1574.009"
         applies_to  = "msix"
     strings:
         $pkg   = "<Package" ascii wide nocase
-        $aea   = "windows.appExecutionAlias" ascii wide nocase
+        $ext   = "windows.appExecutionAlias" ascii wide nocase
         $a1    = "Alias=\"python.exe\"" ascii wide nocase
         $a2    = "Alias=\"python3.exe\"" ascii wide nocase
         $a3    = "Alias=\"pip.exe\"" ascii wide nocase
@@ -81,8 +80,10 @@ rule MSIX_AppExecutionAlias_CommonName {
         $a10   = "Alias=\"openssl.exe\"" ascii wide nocase
         $a11   = "Alias=\"java.exe\"" ascii wide nocase
         $a12   = "Alias=\"code.exe\"" ascii wide nocase
+        $a13   = "Alias=\"powershell.exe\"" ascii wide nocase
+        $a14   = "Alias=\"cmd.exe\"" ascii wide nocase
     condition:
-        $pkg and $aea and 1 of ($a*)
+        $pkg and $ext and 1 of ($a*)
 }
 
 rule MSIX_AppInstaller_HTTP {
@@ -152,12 +153,12 @@ rule MSIX_Protocol_Claim_Common {
         applies_to  = "msix"
     strings:
         $pkg   = "<Package" ascii wide nocase
-        $proto = "Category=\"windows.protocol\"" ascii wide nocase
-        $p1    = "Name=\"http\"" ascii wide nocase
-        $p2    = "Name=\"https\"" ascii wide nocase
-        $p3    = "Name=\"ftp\"" ascii wide nocase
-        $p4    = "Name=\"file\"" ascii wide nocase
-        $p5    = "Name=\"ms-appinstaller\"" ascii wide nocase
+        $ext   = "Category=\"windows.protocol\"" ascii wide nocase
+        $n1    = "Name=\"http\"" ascii wide nocase
+        $n2    = "Name=\"https\"" ascii wide nocase
+        $n3    = "Name=\"ftp\"" ascii wide nocase
+        $n4    = "Name=\"file\"" ascii wide nocase
+        $n5    = "Name=\"ms-appinstaller\"" ascii wide nocase
     condition:
-        $pkg and $proto and 1 of ($p*)
+        $pkg and $ext and 1 of ($n*)
 }

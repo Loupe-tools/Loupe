@@ -375,3 +375,44 @@ test('MachO_Encrypted_Binary: cryptid decides', () => {
   assert.ok(!fired(build(0), 'macho').has('MachO_Encrypted_Binary'));
   assert.ok(fired(build(1), 'macho').has('MachO_Encrypted_Binary'));
 });
+
+test('BrowserExt_ExternallyConnectable_Wide: <all_urls> inside externally_connectable, not anywhere', () => {
+  const hostOnly = '{"manifest_version": 3, "host_permissions": ["<all_urls>"], "externally_connectable": {"matches": ["https://docs.google.com/*"]}}';
+  assert.ok(!fired(hostOnly, 'browserext').has('BrowserExt_ExternallyConnectable_Wide'));
+  const wide = '{"manifest_version": 3, "externally_connectable": {"matches": ["https://a.example/*", "*://*/*"]}}';
+  assert.ok(fired(wide, 'browserext').has('BrowserExt_ExternallyConnectable_Wide'));
+});
+
+test('BrowserExt_CSP_UnsafeEval: unsafe-eval, not wasm-unsafe-eval or style unsafe-inline', () => {
+  const benign = `{"manifest_version": 2, "content_security_policy": "script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'"}`;
+  assert.ok(!fired(benign, 'browserext').has('BrowserExt_CSP_UnsafeEval'));
+  const evalCsp = `{"manifest_version": 2, "content_security_policy": "script-src 'self' 'unsafe-eval'"}`;
+  assert.ok(fired(evalCsp, 'browserext').has('BrowserExt_CSP_UnsafeEval'));
+});
+
+test('MSIX alias / protocol rules: a common name, not any alias or protocol', () => {
+  const terminal = '<Package><uap3:Extension Category="windows.appExecutionAlias"><desktop:ExecutionAlias Alias="wt.exe"/></uap3:Extension>'
+    + '<uap:Extension Category="windows.protocol"><uap:Protocol Name="notepads"/></uap:Extension></Package>';
+  const hits = fired(terminal, 'msix');
+  assert.ok(!hits.has('MSIX_AppExecutionAlias_CommonName'));
+  assert.ok(!hits.has('MSIX_Protocol_Claim_Common'));
+  const squat = '<Package><uap5:Extension Category="windows.appExecutionAlias"><uap5:ExecutionAlias Alias="python.exe"/></uap5:Extension>'
+    + '<uap:Extension Category="windows.protocol"><uap:Protocol Name="https"/></uap:Extension></Package>';
+  assert.ok(fired(squat, 'msix').has('MSIX_AppExecutionAlias_CommonName'));
+  assert.ok(fired(squat, 'msix').has('MSIX_Protocol_Claim_Common'));
+});
+
+test('MSIX_Capability_BroadFileSystem: not unvirtualizedResources', () => {
+  assert.ok(!fired('<Package><rescap:Capability Name="unvirtualizedResources"/></Package>', 'msix').has('MSIX_Capability_BroadFileSystem'));
+  assert.ok(fired('<Package><rescap:Capability Name="broadFileSystemAccess"/></Package>', 'msix').has('MSIX_Capability_BroadFileSystem'));
+});
+
+test('ClickOnce_FullTrust_Requested: an unrestricted PermissionSet, not one unrestricted IPermission', () => {
+  const custom = '<assembly><trustInfo><security><applicationRequestMinimum><PermissionSet ID="Custom" SameSite="site">'
+    + '<IPermission class="System.Security.Permissions.UIPermission" version="1" Unrestricted="true" /></PermissionSet>'
+    + '</applicationRequestMinimum></security></trustInfo></assembly>';
+  assert.ok(!fired(custom, 'clickonce').has('ClickOnce_FullTrust_Requested'));
+  const full = '<assembly><trustInfo><security><applicationRequestMinimum><PermissionSet Unrestricted="true" ID="FullTrust" />'
+    + '</applicationRequestMinimum></security></trustInfo></assembly>';
+  assert.ok(fired(full, 'clickonce').has('ClickOnce_FullTrust_Requested'));
+});

@@ -1,7 +1,7 @@
 rule BrowserExt_Permission_NativeMessaging {
     meta:
-        description = "WebExtension manifest requests nativeMessaging — content script can pipe stdio to a native host binary installed on disk"
-        severity    = "high"
+        description = "WebExtension manifest requests nativeMessaging — the extension can exchange messages with a native host program installed on disk (password managers, download helpers)"
+        severity    = "medium"
         category    = "execution"
         mitre       = "T1559"
         applies_to  = "browserext"
@@ -14,8 +14,8 @@ rule BrowserExt_Permission_NativeMessaging {
 
 rule BrowserExt_HostPermission_AllUrls {
     meta:
-        description = "WebExtension claims <all_urls> or *://*/* host access — content scripts / webRequest see every site the user visits"
-        severity    = "high"
+        description = "WebExtension claims <all_urls> or *://*/* host access — content scripts / webRequest see every site the user visits (ad blockers, password managers)"
+        severity    = "medium"
         category    = "collection"
         mitre       = "T1539"
         applies_to  = "browserext"
@@ -31,24 +31,23 @@ rule BrowserExt_HostPermission_AllUrls {
 
 rule BrowserExt_CSP_UnsafeEval {
     meta:
-        description = "WebExtension manifest relaxes content_security_policy with 'unsafe-eval' or 'unsafe-inline' — lets the extension run runtime-assembled JS"
-        severity    = "high"
+        description = "WebExtension manifest relaxes content_security_policy with 'unsafe-eval' — lets the extension run runtime-assembled JS"
+        severity    = "medium"
         category    = "defense-evasion"
         mitre       = "T1027"
         applies_to  = "browserext"
     strings:
         $mv    = "\"manifest_version\"" ascii wide nocase
         $csp   = "\"content_security_policy\"" ascii wide nocase
-        $e1    = "'unsafe-eval'" ascii wide nocase
-        $e2    = "'unsafe-inline'" ascii wide nocase
+        $eval  = "'unsafe-eval'" ascii wide nocase
     condition:
-        $mv and $csp and 1 of ($e*)
+        $mv and $csp and $eval
 }
 
 rule BrowserExt_Debugger_Management {
     meta:
         description = "WebExtension requests debugger, management, or declarativeNetRequestFeedback — can inspect / kill other extensions or attach to tabs as a debugger"
-        severity    = "high"
+        severity    = "medium"
         category    = "defense-evasion"
         mitre       = "T1562.001"
         applies_to  = "browserext"
@@ -70,11 +69,9 @@ rule BrowserExt_ExternallyConnectable_Wide {
         applies_to  = "browserext"
     strings:
         $mv    = "\"manifest_version\"" ascii wide nocase
-        $ext   = "\"externally_connectable\"" ascii wide nocase
-        $w1    = "\"<all_urls>\"" ascii wide nocase
-        $w2    = "\"*://*/*\"" ascii wide nocase
+        $wide  = /"externally_connectable"\s{0,8}:\s{0,8}\{[^}]{0,4000}"(<all_urls>|\*:\/\/\*\/\*)"/ nocase
     condition:
-        $mv and $ext and 1 of ($w*)
+        $mv and $wide
 }
 
 rule BrowserExt_Proxy_Permission {

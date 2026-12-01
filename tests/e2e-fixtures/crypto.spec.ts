@@ -19,7 +19,6 @@
 import { test, expect } from '@playwright/test';
 import {
   loadFixture,
-  isRiskAtLeast,
   ruleNames,
   useSharedBundlePage,
 } from '../helpers/playwright-helpers';
@@ -29,8 +28,9 @@ test.describe('crypto / X.509 renderer', () => {
 
   test('PEM CA certificate (DER-encoded variant) parses without error', async () => {
     const findings = await loadFixture(ctx.page, 'examples/crypto/example-ca.der');
-    // Self-signed CA — at minimum the CA fact lands as a Pattern row.
-    expect(findings.iocTypes).toContain('Pattern');
+    // A self-signed CA is a trust anchor: parsed, described, not flagged.
+    expect(findings.metadata['CA Certificate']).toBe('Yes');
+    expect(findings.risk).toBe('low');
   });
 
   test('expired certificate flags expiry', async () => {
@@ -39,7 +39,8 @@ test.describe('crypto / X.509 renderer', () => {
     // mirrored Pattern row is the user-visible signal.
     expect(findings.detectionCount).toBeGreaterThan(0);
     expect(findings.iocTypes).toContain('Pattern');
-    expect(isRiskAtLeast(findings.risk, 'medium')).toBe(true);
+    // Expired and self-signed: shown, but not a reason to worry alone.
+    expect(findings.risk).toBe('low');
   });
 
   test('SAN-rich certificate enumerates host IOCs', async () => {
@@ -54,17 +55,18 @@ test.describe('crypto / X.509 renderer', () => {
     const findings = await loadFixture(ctx.page, 'examples/crypto/example-selfsigned.pem');
     expect(findings.iocTypes).toContain('Pattern');
     expect(findings.iocTypes).toContain('Hostname');
-    expect(isRiskAtLeast(findings.risk, 'medium')).toBe(true);
+    expect(findings.risk).toBe('low');
   });
 
-  test('certificate-with-embedded-key escalates to critical', async () => {
-    // The single most important regression target — a PEM bundle
-    // that ships the private key alongside the cert. The
-    // `SSH_Private_Key_Reference` YARA rule must fire and the risk
-    // floor must be 'critical'.
+  test('certificate-with-embedded-key is medium, explained by the key', async () => {
+    // A PEM bundle that ships the private key alongside the cert: a
+    // secret worth a look, not a hostile file. The
+    // `SSH_Private_Key_Reference` YARA rule must fire and the private
+    // key row must explain the tier.
     const findings = await loadFixture(ctx.page, 'examples/crypto/example-with-key.pem');
-    expect(isRiskAtLeast(findings.risk, 'critical')).toBe(true);
+    expect(findings.risk).toBe('medium');
     expect(ruleNames(findings)).toContain('SSH_Private_Key_Reference');
+    expect(findings.verdict!.drivers.some(d => /Private Key Detected/.test(d.label))).toBe(true);
   });
 
   test('Google certificate chain enumerates hostnames + URLs', async () => {

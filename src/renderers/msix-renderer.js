@@ -31,23 +31,24 @@
 // ════════════════════════════════════════════════════════════════════════════
 class MsixRenderer {
 
-  // Restricted capabilities (<rescap:Capability>) — these require a special
-  // Store declaration and are the primary reason an MSIX would warrant a
-  // second look. `runFullTrust` alone effectively disables the MSIX sandbox.
+  // Restricted capabilities (<rescap:Capability>) need a Store
+  // declaration. Most are what packaging a Win32 desktop app means
+  // (`runFullTrust`, `unvirtualizedResources`); these reach past the
+  // package and its user: elevate, install or remove other packages,
+  // change package policy, run system services.
   static RESCAP_HIGH = new Set([
-    'runFullTrust',
     'allowElevation',
-    'broadFileSystemAccess',
     'packageManagement',
-    'packageQuery',
     'packagePolicySystem',
+    'localSystemServices',
+  ]);
+
+  // Restricted capabilities an ordinary desktop package declares to work
+  // at all. Listed, not flagged. Any other rescap is medium.
+  static RESCAP_ORDINARY = new Set([
     'unvirtualizedResources',
     'confirmAppClose',
-    'enterpriseDataPolicy',
-    'enterpriseAuthentication',
-    'previewStore',
-    'localSystemServices',
-    'extendedExecutionUnconstrained',
+    'appLicensing',
   ]);
 
   // Device / filesystem capabilities that warrant medium-severity mention.
@@ -86,7 +87,11 @@ class MsixRenderer {
   static P7X_MAGIC = [0x50, 0x4B, 0x43, 0x58]; // "PKCX"
   // 1.3.6.1.4.1.311.2.1.4 — Microsoft SpcIndirectDataContent
   static OID_SPC_INDIRECT_DATA = [0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x01, 0x04];
-  // 1.3.6.1.4.1.311.84.2.1  — AppxSipInfo (identifies the p7x SIP)
+  // 1.3.6.1.4.1.311.2.1.30  — SPC_SIPINFO_OBJID: the SpcSipInfo naming
+  // the subject-interface package (Appx / AppxBundle) inside the
+  // SpcIndirectDataContent of every real package signature.
+  static OID_SPC_SIP_INFO     = [0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x01, 0x1e];
+  // 1.3.6.1.4.1.311.84.2.1  — older AppxSipInfo marker, still accepted.
   static OID_APPX_SIP_INFO    = [0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x54, 0x02, 0x01];
   // 2.5.4.3  — id-at-commonName
   static OID_AT_COMMON_NAME   = [0x55, 0x04, 0x03];
@@ -514,7 +519,7 @@ class MsixRenderer {
       const li = document.createElement('li');
       const sev = this._capSeverity(c);
       const tag = c.restricted ? 'rescap' : (c.device ? 'device' : 'general');
-      li.textContent = `[${tag}] ${c.name}${sev === 'high' ? '  — requires Store declaration / unsandboxed' : sev === 'medium' ? '  — broad user-data access' : ''}`;
+      li.textContent = `[${tag}] ${c.name}${sev === 'high' ? '  — reaches past the package (elevation / other packages / system)' : sev === 'medium' ? (c.restricted ? '  — restricted capability' : '  — broad user-data access') : ''}`;
       if (sev !== 'low') li.className = 'clickonce-warn';
       list.appendChild(li);
     }
@@ -523,8 +528,9 @@ class MsixRenderer {
   }
 
   _capSeverity(c) {
-    if (c.restricted || MsixRenderer.RESCAP_HIGH.has(c.name)) return 'high';
-    if (MsixRenderer.DEVCAP_MEDIUM.has(c.name)) return 'medium';
+    if (MsixRenderer.RESCAP_HIGH.has(c.name)) return 'high';
+    if (MsixRenderer.RESCAP_ORDINARY.has(c.name)) return 'low';
+    if (c.restricted || MsixRenderer.DEVCAP_MEDIUM.has(c.name)) return 'medium';
     return 'low';
   }
 
@@ -776,7 +782,6 @@ class MsixRenderer {
       const idx = manifestText.indexOf(needle);
       return idx === -1 ? null : { offset: idx, length: needle.length };
     };
-    let score = 0;
     for (const r of risks) {
       const ref = { type: IOC.PATTERN, url: r.msg, severity: r.sev };
       if (r.highlight) {
@@ -785,9 +790,6 @@ class MsixRenderer {
         if (loc) { ref._sourceOffset = loc.offset; ref._sourceLength = loc.length; }
       }
       pushIOC(f, Object.assign({ bucket: 'externalRefs' }, ref));
-      if (r.sev === 'high') score += 3;
-      else if (r.sev === 'medium') score += 1.5;
-      else score += 0.5;
     }
 
     // ── URL IOCs from the manifest ────────────────────────────────────
@@ -833,16 +835,11 @@ class MsixRenderer {
       }
     }
 
-    // Critical bucket aligns this renderer's tiering with inf / reg / pdf /
-    // jar, which all escalate to 'critical' once multiple unambiguously
-    // high-severity indicators stack (e.g. runFullTrust + silent install +
-    // HTTP MainPackage Uri + fullTrustProcess helper + AppExecutionAlias
-    // hijack). Without the critical bucket, those stacks topped out at
-    // 'high', visibly under-calling peer formats.
-    if (score >= 8) escalateRisk(f, 'critical');
-    else if (score >= 5) escalateRisk(f, 'high');
-    else if (score >= 2) escalateRisk(f, 'medium');
-    else escalateRisk(f, 'low');
+    // ── Tier — distinct evidence groups, not a sum of rows (`evidenceTier`).
+    // A full-trust desktop package is ordinary; high needs two independent
+    // problems, e.g. a hijacked command alias and an elevation capability,
+    // or a plain-HTTP package source on a throwaway host.
+    escalateRisk(f, evidenceTier(risks.map(r => ({ severity: r.sev, group: r.group }))).tier);
 
     // Mirror classic-pivot metadata into the IOC table. Publisher DN +
     // computed PublisherId are the two fields every incident responder
@@ -1153,23 +1150,40 @@ class MsixRenderer {
   }
 
   // ═══════════════════════════════════════════════════════════════════════
-  // Risk assessment — returns [{ sev, msg, highlight? }]
+  // Risk assessment — returns [{ sev, group, msg, highlight? }]
+  //
+  // `group` is the independent fact a row is evidence of; the tier
+  // counts groups, not rows (`evidenceTier`):
+  //   reach        what the package may do once installed: full trust,
+  //                restricted and broad capabilities (a full-trust app
+  //                already has whatever broadFileSystemAccess grants)
+  //   persistence  starts itself at sign-in
+  //   hijack       claims a command alias or protocol other software owns
+  //   transport    plain-HTTP package or update source
+  //   host         package source on a tunnelling / throwaway host
+  //   updates      silent or forced updates
+  //   signature    signature malformed, or not the publisher's
+  // An absent signature is shown but not counted (group ''): it says how
+  // the package was built, not what it does.
   // ═══════════════════════════════════════════════════════════════════════
   _assess(parsed) {
     const risks = [];
 
     // ── Capability-based risks (package / bundle only) ────────────────
     for (const c of (parsed.capabilities || [])) {
-      if (c.restricted || MsixRenderer.RESCAP_HIGH.has(c.name)) {
+      const sev = this._capSeverity(c);
+      if (sev === 'high') {
         risks.push({
-          sev: 'high',
-          msg: `⚠ Restricted capability requested: ${c.name}${c.restricted ? ' (rescap)' : ''} — typically requires Store approval and grants unsandboxed behaviour`,
+          sev: 'high', group: 'reach',
+          msg: `⚠ Restricted capability requested: ${c.name}${c.restricted ? ' (rescap)' : ''} — reaches past the package (elevation, other packages, system services)`,
           highlight: `Name="${c.name}"`,
         });
-      } else if (MsixRenderer.DEVCAP_MEDIUM.has(c.name)) {
+      } else if (sev === 'medium') {
         risks.push({
-          sev: 'medium',
-          msg: `Broad user-data capability: ${c.name}`,
+          sev: 'medium', group: 'reach',
+          msg: c.restricted
+            ? `Restricted capability requested: ${c.name} (rescap) — needs a Store declaration; runs or reaches outside the AppContainer sandbox`
+            : `Broad user-data capability: ${c.name}`,
           highlight: `Name="${c.name}"`,
         });
       }
@@ -1179,22 +1193,22 @@ class MsixRenderer {
     for (const a of (parsed.applications || [])) {
       if (a.entryPoint === 'Windows.FullTrustApplication') {
         risks.push({
-          sev: 'high',
-          msg: `⚠ Application "${a.id || '?'}" uses EntryPoint="Windows.FullTrustApplication" — bypasses the AppContainer sandbox`,
+          sev: 'medium', group: 'reach',
+          msg: `Application "${a.id || '?'}" uses EntryPoint="Windows.FullTrustApplication" — a desktop app outside the AppContainer sandbox`,
           highlight: 'Windows.FullTrustApplication',
         });
       }
       for (const ex of (a.extensions || [])) {
         if (ex.category === 'windows.fullTrustProcess') {
           risks.push({
-            sev: 'high',
-            msg: `⚠ fullTrustProcess extension spawns helper "${ex.executable || '(no exe)'}" outside the sandbox`,
+            sev: 'medium', group: 'reach',
+            msg: `fullTrustProcess extension spawns helper "${ex.executable || '(no exe)'}" outside the sandbox`,
             highlight: ex.executable || 'windows.fullTrustProcess',
           });
         }
         if (ex.category === 'windows.startupTask' && ex.enabled === true) {
           risks.push({
-            sev: 'medium',
+            sev: 'medium', group: 'persistence',
             msg: `startupTask "${ex.taskId || '?'}" launches automatically on sign-in`,
             highlight: ex.taskId ? `TaskId="${ex.taskId}"` : 'windows.startupTask',
           });
@@ -1203,7 +1217,7 @@ class MsixRenderer {
           for (const al of ex.aliases) {
             if (MsixRenderer.ALIAS_HIJACK_NAMES.has(al.toLowerCase())) {
               risks.push({
-                sev: 'high',
+                sev: 'high', group: 'hijack',
                 msg: `⚠ AppExecutionAlias claims "${al}" — hijacks a common CLI name on PATH`,
                 highlight: `Alias="${al}"`,
               });
@@ -1215,13 +1229,13 @@ class MsixRenderer {
             const lp = p.toLowerCase();
             if (['http', 'https', 'ftp', 'file'].includes(lp)) {
               risks.push({
-                sev: 'high',
+                sev: 'high', group: 'hijack',
                 msg: `⚠ Claims the "${p}" protocol handler — would be invoked for all ${p}:// links`,
                 highlight: `Name="${p}"`,
               });
             } else if (lp === 'ms-appinstaller') {
               risks.push({
-                sev: 'medium',
+                sev: 'medium', group: 'hijack',
                 msg: `Claims the "ms-appinstaller" protocol — mirrors CVE-2021-43890-style handler hijack`,
                 highlight: `Name="${p}"`,
               });
@@ -1235,35 +1249,35 @@ class MsixRenderer {
     const pkgUri = (parsed.mainPackage && parsed.mainPackage.uri) || (parsed.mainBundle && parsed.mainBundle.uri) || null;
     if (pkgUri && /^http:\/\//i.test(pkgUri)) {
       risks.push({
-        sev: 'high',
+        sev: 'high', group: 'transport',
         msg: '⚠ MainPackage/MainBundle Uri is plain HTTP — MITM swap on first install and every auto-update',
         highlight: pkgUri,
       });
     }
     if (pkgUri && MsixRenderer.SUSPICIOUS_HOST_RE.test(pkgUri)) {
       risks.push({
-        sev: 'high',
-        msg: 'MainPackage/MainBundle Uri points to a low-reputation / tunnelling host',
+        sev: 'high', group: 'host',
+        msg: '⚠ MainPackage/MainBundle Uri points to a low-reputation / tunnelling host',
         highlight: pkgUri,
       });
     }
     if (parsed.uri && /^http:\/\//i.test(parsed.uri)) {
       risks.push({
-        sev: 'medium',
+        sev: 'medium', group: 'transport',
         msg: 'App Installer Uri itself is HTTP (auto-update channel can be swapped)',
         highlight: parsed.uri,
       });
     }
     if (parsed.updateSettings && parsed.updateSettings.onLaunch && parsed.updateSettings.onLaunch.showPrompt === false) {
       risks.push({
-        sev: 'medium',
+        sev: 'medium', group: 'updates',
         msg: 'OnLaunch auto-update has ShowPrompt="false" — updates apply silently without user confirmation',
         highlight: 'ShowPrompt="false"',
       });
     }
     if (parsed.updateSettings && parsed.updateSettings.forceUpdateFromAnyVersion === true) {
       risks.push({
-        sev: 'medium',
+        sev: 'medium', group: 'updates',
         msg: 'ForceUpdateFromAnyVersion="true" — any prior version is forcibly replaced',
         highlight: 'ForceUpdateFromAnyVersion',
       });
@@ -1271,7 +1285,7 @@ class MsixRenderer {
     for (const d of (parsed.dependencies || [])) {
       if (d && d.uri && /^http:\/\//i.test(d.uri)) {
         risks.push({
-          sev: 'medium',
+          sev: 'medium', group: 'transport',
           msg: `Dependency "${d.name || '?'}" uses plain-HTTP Uri`,
           highlight: d.uri,
         });
@@ -1281,7 +1295,7 @@ class MsixRenderer {
     // ── Signature absence (package / bundle only) ─────────────────────
     if ((parsed.containerKind === 'package' || parsed.containerKind === 'bundle') && parsed.hasSignature === false) {
       risks.push({
-        sev: 'medium',
+        sev: 'medium', group: '',
         msg: 'Package is unsigned (no AppxSignature.p7x) — cannot be installed without developer mode / sideload policy',
       });
     }
@@ -1297,13 +1311,13 @@ class MsixRenderer {
     if (sig && sig.present) {
       if (sig.hasPkcxMagic === false) {
         risks.push({
-          sev: 'high',
+          sev: 'high', group: 'signature',
           msg: '⚠ AppxSignature.p7x is present but missing the "PKCX" magic header — signature envelope is malformed or stubbed',
         });
       }
       if (sig.hasPkcxMagic && sig.hasAppxSipInfo === false) {
         risks.push({
-          sev: 'medium',
+          sev: 'medium', group: 'signature',
           msg: 'AppxSignature.p7x lacks the AppxSipInfo OID (1.3.6.1.4.1.311.84.2.1) — payload is not a real Appx SIP signature',
         });
       }
@@ -1312,7 +1326,7 @@ class MsixRenderer {
         const signerCN = sig.signerCN.trim().toLowerCase();
         if (manifestCN !== signerCN) {
           risks.push({
-            sev: 'high',
+            sev: 'high', group: 'signature',
             msg: `⚠ Signer CN "${sig.signerCN}" does not match manifest Identity/@Publisher CN "${parsed.publisherDN.cn}" — package was re-signed or repackaged`,
             highlight: parsed.publisherDN.cn ? `CN=${parsed.publisherDN.cn}` : null,
           });
@@ -1333,9 +1347,10 @@ class MsixRenderer {
   // Rather than implement a real ASN.1 walker we scan the body for a small
   // set of well-known OID byte sequences. This is enough to answer the
   // three questions the summary card cares about:
-  //   1. Is this actually an Appx signature? → AppxSipInfo OID present.
-  //   2. Who did Windows think signed it?     → id-at-commonName under the
-  //      first Name structure (the signer's Subject CN).
+  //   1. Is this actually an Appx signature? → SpcSipInfo OID present.
+  //   2. Who did Windows think signed it?     → the Subject of the
+  //      end-entity certificate (parsed with X509Renderer); a DER token
+  //      scan cannot tell it apart from the issuer Names around it.
   //   3. Does it look structurally plausible? → PKCX magic + SpcIndirectData.
   // The scan is deliberately conservative: missing OIDs flip the
   // corresponding bool but never throw, so a stub / synthetic p7x (the
@@ -1387,7 +1402,22 @@ class MsixRenderer {
     };
 
     out.hasSpcIndirectData = indexOfBytes(MsixRenderer.OID_SPC_INDIRECT_DATA, 0) !== -1;
-    out.hasAppxSipInfo     = indexOfBytes(MsixRenderer.OID_APPX_SIP_INFO, 0)    !== -1;
+    out.hasAppxSipInfo     = indexOfBytes(MsixRenderer.OID_SPC_SIP_INFO, 0) !== -1
+      || indexOfBytes(MsixRenderer.OID_APPX_SIP_INFO, 0) !== -1;
+
+    // The signer is the end-entity certificate: the one that issued no
+    // other certificate in the set. (The first CN in the DER belongs to
+    // that certificate's issuer — TBSCertificate lists issuer first.)
+    if (out.hasPkcxMagic && typeof X509Renderer !== 'undefined') {
+      const certs = X509Renderer.parseCertificatesFromCMS(bytes.subarray(4)).certs || [];
+      const leaf = certs.find(c => !certs.some(d => d !== c && d.issuerStr === c.subjectStr));
+      if (leaf) {
+        out.signerCN = (leaf.subject && leaf.subject.CN) || null;
+        out.signerO = (leaf.subject && leaf.subject.O) || null;
+        return out;
+      }
+      if (certs.length) return out;
+    }
 
     // Extract the first Subject CN / O by walking every CN / O OID and
     // reading the immediately-following tagged string. The DER encoding
