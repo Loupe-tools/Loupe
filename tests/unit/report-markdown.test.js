@@ -147,6 +147,8 @@ test('a part\'s indicators that its file already lists are not repeated', () => 
   const md = MD.render(LoupeReport.build({ findings: f, name: 'a.ps1', format: { id: 'plaintext' } }), {});
   assert.match(md, /- \*\*high\*\* URL `http:\/\/c2\.example\/a` — from `\/@decoded:1`/);
   assert.match(md, /1 indicator found here is listed under `\/`\./);
+  // The why line names the layer that set the verdict.
+  assert.match(md, /- \*\*high\*\*: `Decoded content: Base64 → PowerShell` — in Decoded Base64 → PowerShell `\/@decoded:1`/);
 });
 
 test('budget: never over it; the least important goes first; what is left out is named', () => {
