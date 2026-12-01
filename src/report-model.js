@@ -768,7 +768,11 @@ const LoupeReport = (() => {
     d.facts = facts.concat(metadataGroups(ctx, f.metadata, skip, known.metadataDetail));
 
     for (const b of known.bodies) bodyOf(ctx, d, b.key, b.label, b.lang, b.text);
-    bodyOf(ctx, d, 'text', 'File text', null, typeof inp.text === 'string' ? inp.text : '');
+    // The file's own text, unless its format says the bodies above stand
+    // in for it (`findings.reportFileText === false`: an email).
+    if (f.reportFileText !== false) {
+      bodyOf(ctx, d, 'text', 'File text', null, typeof inp.text === 'string' ? inp.text : '');
+    }
     return d;
   }
 
