@@ -20,6 +20,8 @@
 //   OleObjects.apply(findings, objs)  → Uint8Array[]  (pieces for YARA);
 //                                       lists the payloads on
 //                                       findings._innerFiles (contents scan)
+//                                       and the objects, without their
+//                                       bytes, on findings.oleObjects
 //   OleObjects.renderSection(objs, wrap) → HTMLElement | null
 //
 // Each object: { index, source, className, kind, flags, declaredClass,
@@ -483,10 +485,20 @@ const OleObjects = {
     if (!f.metadata || typeof f.metadata !== 'object') f.metadata = {};
     f.metadata.embeddedObjects = objects.map(o => `${o.className || 'OLE'} (${o.kind}, ${OleObjects._fmtBytes(o.size)})` +
       (o.payloads.length ? ' \u2192 ' + o.payloads.map(p => p.name).join(', ') : ''));
+    const paths = OleObjects.payloadPaths(objects);
+    // The objects without their bytes, for the report (src/report-model.js):
+    // each is a node, and the files it carries (`payloads`, the paths they
+    // are listed under below) sit beneath it.
+    f.oleObjects = (Array.isArray(f.oleObjects) ? f.oleObjects : []).concat(objects.map((o, oi) => ({
+      index: o.index, source: o.source, className: o.className, kind: o.kind,
+      flags: (o.flags || []).slice(), declaredClass: o.declaredClass, size: o.size, clsid: o.clsid,
+      details: o.details.slice(), verdicts: o.verdicts.map(v => ({ severity: v.sev, label: v.label })),
+      iocs: o.iocs.map(i => ({ type: i.type, value: i.value, severity: i.severity })),
+      payloads: paths[oi].slice(),
+    })));
     // Each payload (a packaged file, an embedded document, an object's
     // native data) is a file inside this one, for the contents scan.
     if (typeof InnerFiles !== 'undefined') {
-      const paths = OleObjects.payloadPaths(objects);
       const list = [];
       objects.forEach((o, oi) => o.payloads.forEach((p, pi) => {
         if (!p.data || !p.data.length) return;

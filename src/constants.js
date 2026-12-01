@@ -97,6 +97,29 @@ const PARSER_LIMITS = Object.freeze({
   INNER_TIME_MS:                   90_000,
   INNER_TEXT_BYTES:                2 * 1024 * 1024,
 
+  // ── Report model (src/report-model.js) ───────────────────
+  // The report of a file is a tree of what Loupe found in it. The
+  // contents scan keeps a report node for each file it analyses (not
+  // the file's whole findings), so these caps bound what a scan keeps
+  // in memory as well as the size of an exported report. Anything cut
+  // is marked truncated where it was cut.
+  //   REPORT_MAX_NODES   nodes in one report; the tree is filled
+  //                      level by level, so deep nodes go first.
+  //   REPORT_MAX_ROWS    detections, indicators, fact rows and
+  //                      children listed per node, each.
+  //   REPORT_MAX_STRING  characters kept of any one name, value or
+  //                      label.
+  //   REPORT_MAX_BODY    characters kept of one text body (a macro
+  //                      module's source, a decoded layer, a file's text).
+  //   REPORT_MAX_BYTES   the whole report as JSON. Over it, the bodies
+  //                      of the least severe files go first, then their
+  //                      detail.
+  REPORT_MAX_NODES:                2_000,
+  REPORT_MAX_ROWS:                 300,
+  REPORT_MAX_STRING:               2_000,
+  REPORT_MAX_BODY:                 256 * 1024,
+  REPORT_MAX_BYTES:                8 * 1024 * 1024,
+
 
   TIMEOUT_MS:           60_000,              // Buffer-read cap (`file.arrayBuffer()`)
                                              // — also the default for any
