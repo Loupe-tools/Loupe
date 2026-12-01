@@ -35,13 +35,10 @@ const TEST_BUNDLE = path.join(REPO_ROOT, 'docs', 'index.test.html');
 
 export default defineConfig({
   testDir: __dirname,
-  // `explore/**` self-skips unless `LOUPE_EXPLORE=1` is set in the env,
-  // so it costs nothing in the default CI loop. The explore spec exists
-  // to walk every file under `examples/` and dump the canonical findings
-  // shape into `dist/fixture-report.json` — research-grade, not a
-  // regression gate. Bringing the dir into testMatch means contributors
-  // can run it via the same `python make.py test-e2e` pipeline rather
-  // than maintaining a parallel runner.
+  // `explore/**` holds specs that are tools, not tests (regenerating
+  // `screenshots/`). Each self-skips unless its own env var is set, so
+  // it costs nothing in a normal run and can be started through the
+  // same `scripts/run_tests_e2e.py` as everything else.
   testMatch: [
     'e2e-fixtures/**/*.spec.ts',
     'e2e-ui/**/*.spec.ts',
@@ -54,16 +51,15 @@ export default defineConfig({
     'perf/**/*.spec.ts',
   ],
 
-  // Parallel by default. Each worker spins its own Chromium and
-  // navigates to a `file://` URL of the 9 MB bundle once per spec
-  // file (see the `beforeAll(gotoBundle)` pattern in the heavy
-  // specs). With ~290 tests across ~22 spec files the parallel
-  // speedup is substantial. Workers are capped on CI to keep
-  // Chromium memory pressure inside the runner's budget.
+  // Parallel. Each worker has its own Chromium; tests in one file run
+  // on different workers unless the file asks for `mode: 'serial'`.
+  // GitHub's hosted runners for public repositories have 4 cores. On a
+  // developer machine use half of them: the page under test runs its
+  // own worker threads (YARA, decoding, hashing), so one Playwright
+  // worker already keeps about two cores busy.
   //
-  // Override with `--workers=N` for diagnosis (`--workers=1` reverts
-  // to the old serialised behaviour for clean failure logs).
-  workers: process.env.CI ? 2 : '50%',
+  // Override with `--workers=N` (`--workers=1` for clean failure logs).
+  workers: process.env.CI ? 4 : '50%',
   fullyParallel: true,
 
   // Fail fast on local but never bail in CI — we want every failure

@@ -241,13 +241,10 @@ export async function dumpResult(page: Page): Promise<ResultSnapshot | null> {
 }
 
 // ── Severity / risk band assertions ──────────────────────────────────────────
-// Loupe's risk floor escalates from 'low' through 'medium' / 'high' /
-// 'critical' as `externalRefs` severities accumulate. Tests should
-// assert on band membership, not exact strings — the floors retune
-// over time and an exact match on 'medium' would flake when a renderer
-// adds a new high-severity Pattern row that pushes the same fixture to
-// 'high'. Use `expectRiskAtLeast` / `expectRiskInBand` to encode this
-// posture once.
+// The exact tier of every fixture is pinned in `expected.jsonl`
+// (`corpus.spec.ts`). A per-format spec that only cares that a file is
+// "at least high" can say so with `isRiskAtLeast` / `isRiskInBand`
+// instead of repeating the pin.
 export const RISK_ORDER: Record<string, number> =
   { low: 0, medium: 1, high: 2, critical: 3 };
 

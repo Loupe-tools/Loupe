@@ -28,6 +28,7 @@ Headline samples are listed below; each subdirectory contains more.
 - [`pdf/password-protected.pdf`](pdf/password-protected.pdf) — needs the password `invoice2024` to open, as phishing PDFs do
 - [`email/phishing-example.eml`](email/phishing-example.eml) — phishing email with SPF/DKIM/DMARC failures and a tracking pixel
 - [`email/phishing-rtf-only.msg`](email/phishing-rtf-only.msg) — Outlook message with ANSI properties whose HTML body exists only as compressed RTF, plus a credential-form attachment (inert)
+- [`email/meeting-invite.ics`](email/meeting-invite.ics) — calendar invite whose location, description and attachment point at a sign-in page (inert)
 - [`email/invoice-zip-attachment.eml`](email/invoice-zip-attachment.eml) — an ordinary-looking invoice email whose ZIP attachment holds a macro document (inert): the verdict comes from two levels down
 
 ## Windows scripts, shortcuts & installers
@@ -35,6 +36,9 @@ Headline samples are listed below; each subdirectory contains more.
 - [`windows-scripts/example.lnk`](windows-scripts/example.lnk) — Windows shortcut with suspicious target path
 - [`windows-scripts/example.hta`](windows-scripts/example.hta) — HTML Application with embedded scripts
 - [`windows-scripts/ps-obfuscation.ps1`](windows-scripts/ps-obfuscation.ps1), [`encoded-powershell.bat`](windows-scripts/encoded-powershell.bat) — obfuscated PowerShell / cmd
+- [`windows-scripts/example.scf`](windows-scripts/example.scf), [`example.library-ms`](windows-scripts/example.library-ms) — Explorer command and Library files whose icon / location is a UNC path: forced NTLM authentication (T1187, inert)
+- [`windows-scripts/example.mof`](windows-scripts/example.mof) — WMI event-subscription persistence triad (T1546.003, inert)
+- [`windows-scripts/example.xsl`](windows-scripts/example.xsl) — XSLT stylesheet with an `msxsl:script` block and a remote import, the SquiblyTwo shape (T1220, inert)
 - [`windows-installers/example.msi`](windows-installers/example.msi) — Windows Installer (CustomActions, embedded CAB, Authenticode)
 - [`windows-installers/malicious-example.application`](windows-installers/malicious-example.application) — ClickOnce deployment manifest with hijack indicators
 

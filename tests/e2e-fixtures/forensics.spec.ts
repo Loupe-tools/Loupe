@@ -73,8 +73,8 @@ test.describe('forensics / Timeline-routed renderers', () => {
     // standard `assertTimelineLoaded` checks (timeline:true, no IOCs in
     // findings, rows landed) confirm both halves of the contract are
     // wired correctly. The Timeline `formatLabel` is the stable tag
-    // `'PCAP'` so the snapshot-matrix `formatTag` assertion at
-    // expected.jsonl:56 is variant-stable across libpcap/PCAPNG.
+    // `'PCAP'` so the `formatTag` in its `expected.jsonl` record
+    // is variant-stable across libpcap/PCAPNG.
     const result = await assertTimelineLoaded('examples/forensics/example-capture.pcap');
     expect(result.formatTag).toBe('PCAP');
     // Sanity: the worker streamed packet rows. The fixture has ~10s of

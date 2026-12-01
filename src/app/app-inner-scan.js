@@ -31,7 +31,7 @@
 // `Verdict.compute` reads the result. It skips the view, the indicator
 // sweep and the sidebar, so the verdict can differ from the one shown
 // when the file is opened only where that verdict depends on rendered
-// text (`tests/e2e-ui/inner-scan.spec.ts` holds the two to each other
+// text (`tests/e2e-fixtures/corpus.spec.ts` holds the two to each other
 // over `examples/`).
 //
 // Lifetime

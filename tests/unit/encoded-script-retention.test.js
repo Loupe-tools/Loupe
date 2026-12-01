@@ -220,7 +220,7 @@ test('_EXEC_INTENT_RE keyword set still covers the legacy LOLBin vocabulary', ()
 // specific interpretation (16-char vs 64-char alphabet) and is what
 // discovers the inner Base64 → script chain. Dropping it silently
 // loses the entire recursion subtree (regression caught by the
-// `snapshot-matrix` e2e on `encoded-hex-base64-powershell.txt` and
+// corpus e2e walk on `encoded-hex-base64-powershell.txt` and
 // `nested-hex-b64-multi-ioc.sh`).
 
 test('scan(): Hex candidate inside a MIXED-alphabet Base64 span is suppressed at top level', async () => {

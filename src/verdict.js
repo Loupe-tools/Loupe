@@ -41,7 +41,7 @@
 // reason)`. When the renderer's tier is higher than any row it left,
 // `rendererExplained` is false; if nothing else reaches the tier either,
 // `explained` is false and `drivers` falls back to the renderer's most
-// severe rows. The snapshot matrix (`tests/e2e-fixtures/`) fails on a
+// severe rows. The corpus walk (`tests/e2e-fixtures/corpus.spec.ts`) fails on a
 // fixture whose renderer tier is unexplained.
 // ════════════════════════════════════════════════════════════════════════════
 

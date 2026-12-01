@@ -8,7 +8,7 @@
 // Files are dropped with a synthesised DragEvent so the ingress is the
 // real one (`_handleFiles`). That the scan's verdict for a file equals the
 // verdict shown when the file is opened is checked over all of `examples/`
-// at the end of `tests/e2e-fixtures/snapshot-matrix.spec.ts`.
+// in `tests/e2e-fixtures/corpus.spec.ts`.
 // ════════════════════════════════════════════════════════════════════════════
 
 import { test, expect, Page } from '@playwright/test';

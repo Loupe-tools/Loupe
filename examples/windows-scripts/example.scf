@@ -1,0 +1,6 @@
+[Shell]
+Command=2
+IconFile=\\fileserver.example.invalid\share\icon.ico
+IconIndex=1
+[Taskbar]
+Command=ToggleDesktop

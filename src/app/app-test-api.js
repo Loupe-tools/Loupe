@@ -180,7 +180,9 @@ extendApp({
    *       `dumpResult()` shape exposed in `_testApiDumpResult` for
    *       Timeline mounts.
    *
-   *    2. Wait for `_yaraScanInProgress` to clear. The encoded-content
+   *    2. Wait for `_yaraScanInProgress` to clear, for a Timeline mount
+   *       or drill-down load in flight, and for the contents scan, going
+   *       round until nothing is pending. The encoded-content
    *       worker scan, QR decoders, and PE/ELF/Mach-O overlay-hash
    *       post-paint may still mutate findings asynchronously after
    *       this resolves — that's by design; tests opt into
@@ -200,60 +202,54 @@ extendApp({
         throw new Error(
           `__loupeTest.waitForIdle: no currentResult/_timelineCurrent after ${timeoutMs}ms`);
       }
-      await new Promise(r => setTimeout(r, 25));
+      await new Promise(r => setTimeout(r, 10));
     }
-    while (this._yaraScanInProgress) {
+    // Everything below can start something else: a Timeline that turns
+    // out to have no rows re-enters `_loadFile`, whose YARA scan starts
+    // only after the mount promise settles. So go round until one full
+    // pass finds nothing left to wait for.
+    const deadline = (what) => {
       if (Date.now() - t0 > timeoutMs) {
-        throw new Error(
-          `__loupeTest.waitForIdle: yara still in progress after ${timeoutMs}ms`);
+        throw new Error(`__loupeTest.waitForIdle: ${what} after ${timeoutMs}ms`);
       }
-      await new Promise(r => setTimeout(r, 25));
-    }
-    // Drain in-flight Timeline mount. `_timelineTryHandle` kicks
-    // `_loadFileInTimeline` fire-and-forget; the zero-row escape inside
-    // that promise sets `_skipTimelineRoute=true` then re-enters
-    // `_loadFile` and clears the flag in a `finally`. The two prior
-    // wait loops resolve on `currentResult` / `_yaraScanInProgress`,
-    // both of which can settle inside the inner `_loadFile` BEFORE the
-    // outer `finally` runs — leaking `_skipTimelineRoute=true` into the
-    // next test's load. Await the tracked promise to flush the outer
-    // unwind before returning to the test body. Bounded by `timeoutMs`
-    // through `Promise.race`. Swallow errors: the inner load's
-    // failure path has already surfaced them via toast / console.
-    if (this._timelineLoadInFlight) {
-      const remaining = Math.max(0, timeoutMs - (Date.now() - t0));
-      await Promise.race([
-        this._timelineLoadInFlight.catch(() => {}),
-        new Promise(r => setTimeout(r, remaining)),
-      ]);
-    }
-    // Drain any in-flight inner-file load kicked off by `openInnerFile`
-    // (which calls `_loadFile` fire-and-forget). Without this, a test that
-    // clicks an archive row button and immediately calls `_navJumpTo` can
-    // race: `waitForIdle` exits on the PARENT's non-null `currentResult`,
-    // `_navJumpTo` bumps the epoch (E+1), but the inner `_loadFile` is still
-    // awaiting its buffer read; it later calls `_setRenderResult(_emptyResult)`
-    // (bumping to E+2), captures that epoch, completes its render, finds
-    // E+2 === E+2 (not superseded), and overwrites the restored parent result.
-    // Draining here ensures the inner render has stamped `currentResult`
-    // before the caller can call `_navJumpTo`, so the jump's epoch bump
-    // correctly supersedes any further inner-file writes.
-    // Mirrors the `_timelineLoadInFlight` drain above.
-    if (this._openInnerFileInFlight) {
-      const remaining = Math.max(0, timeoutMs - (Date.now() - t0));
-      await Promise.race([
-        this._openInnerFileInFlight.catch(() => {}),
-        new Promise(r => setTimeout(r, remaining)),
-      ]);
-    }
-    // The contents scan of a container (src/app/app-inner-scan.js) adds
-    // to its findings and verdict as it goes.
-    while (this._innerScan) {
-      if (Date.now() - t0 > timeoutMs) {
-        throw new Error(
-          `__loupeTest.waitForIdle: contents scan still running after ${timeoutMs}ms`);
+    };
+    const drain = (p) => Promise.race([
+      p.catch(() => {}),
+      new Promise(r => setTimeout(r, Math.max(0, timeoutMs - (Date.now() - t0)))),
+    ]);
+    for (;;) {
+      let waited = false;
+      while (this._yaraScanInProgress) {
+        waited = true;
+        deadline('yara still in progress');
+        await new Promise(r => setTimeout(r, 10));
       }
-      await new Promise(r => setTimeout(r, 25));
+      // In-flight Timeline mount. `_timelineTryHandle` kicks
+      // `_loadFileInTimeline` fire-and-forget; the zero-row escape inside
+      // that promise sets `_skipTimelineRoute=true`, re-enters `_loadFile`
+      // and clears the flag in a `finally`. Returning before that unwinds
+      // would leak the flag into the next test's load.
+      if (this._timelineLoadInFlight) {
+        waited = true;
+        await drain(this._timelineLoadInFlight);
+      }
+      // In-flight inner-file load kicked off by `openInnerFile` (also
+      // fire-and-forget). A caller that goes on to `_navJumpTo` before it
+      // has stamped `currentResult` would have the inner render overwrite
+      // the restored parent.
+      if (this._openInnerFileInFlight) {
+        waited = true;
+        await drain(this._openInnerFileInFlight);
+      }
+      // The contents scan of a container (src/app/app-inner-scan.js) adds
+      // to its findings and verdict as it goes.
+      while (this._innerScan) {
+        waited = true;
+        deadline('contents scan still running');
+        await new Promise(r => setTimeout(r, 10));
+      }
+      if (!waited) break;
+      deadline('still busy');
     }
   },
 
@@ -591,6 +587,13 @@ extendApp({
 // fully constructed.
 (function () {
   if (typeof window === 'undefined') return;
+  // Record where every non-fatal report came from (`takeNonFatal`).
+  const _nonFatal = [];
+  const _report = App.prototype._reportNonFatal;
+  App.prototype._reportNonFatal = function (where, err, opts) {
+    _nonFatal.push(String(where));
+    return _report.call(this, where, err, opts);
+  };
   const ready = new Promise(resolve => {
     const probe = () => {
       if (window.app && typeof window.app._loadFile === 'function') {
@@ -663,6 +666,12 @@ extendApp({
     dumpResult() {
       if (!window.app) return null;
       return window.app._testApiDumpResult();
+    },
+    // Every `_reportNonFatal` call since the last take, as `where` names.
+    // Most of those reports are silent (console only), so this is how a
+    // test sees an error the pipeline caught and carried on from.
+    takeNonFatal() {
+      return _nonFatal.splice(0, _nonFatal.length);
     },
     // Read-only state observer for `tests/perf/`. Cheap synchronous
     // call (no awaits, no allocations besides the result object) so
