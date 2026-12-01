@@ -9,6 +9,14 @@
 //
 // Depends on: vba-utils.js, ole-objects.js, XLSX (vendor / SheetJS), JSZip (vendor)
 // ════════════════════════════════════════════════════════════════════════════
+
+// A workbook property date as ISO 8601 UTC ('' when absent or invalid).
+function xlsxDate(v) {
+  if (!v) return '';
+  const d = new Date(v);
+  return isNaN(d.getTime()) ? String(v) : d.toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
 class XlsxRenderer {
   render(buffer, fileName) {
     if (typeof LoupeLazy !== 'undefined') LoupeLazy.ensure('xlsx');
@@ -243,8 +251,10 @@ class XlsxRenderer {
           subject: wb.Props.Subject || '',
           creator: wb.Props.Author || '',
           lastModifiedBy: wb.Props.LastAuthor || '',
-          created: wb.Props.CreatedDate ? new Date(wb.Props.CreatedDate).toLocaleString() : '',
-          modified: wb.Props.ModifiedDate ? new Date(wb.Props.ModifiedDate).toLocaleString() : '',
+          // ISO 8601 in UTC: the same text whatever the analyst's locale
+          // and time zone (the report is deterministic).
+          created: xlsxDate(wb.Props.CreatedDate),
+          modified: xlsxDate(wb.Props.ModifiedDate),
         };
       }
       if (wb.vbaraw || ['xlsm', 'xltm', 'xlam'].includes(ext)) {

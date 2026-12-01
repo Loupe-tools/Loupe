@@ -909,7 +909,7 @@ class SevenZRenderer {
       'Files Listed': parsed.files.length,
       'Encoded Header': parsed.encodedHeader ? 'yes (LZMA)' : 'no',
       'Encryption': parsed.hasEncryption ? 'AES-256' : 'none',
-      'End-header Offset': parsed.nextHeaderOffset.toLocaleString(),
+      'End-header Offset': parsed.nextHeaderOffset,
       'End-header Size': fmtBytes(parsed.nextHeaderSize),
     };
 
