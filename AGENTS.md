@@ -50,6 +50,8 @@ src/
   inner-files.js       InnerFiles.entry(): how a container lists the files it holds.
   report-model.js      LoupeReport: an analysed file as one tree of artifacts (pure).
   report-schema.js     The report's JSON Schema (whose words each string is) + validator.
+  report-facts.js      ReportFacts: a format's facts on its report node (pure).
+  report-markdown.js   The Summary: a report as Markdown, file text fenced (pure).
   workspace.js         Open-file list (data only); UI in app/app-workspace.js.
   icons.json           UI icon set; build.py inlines it, icons.js reads LOUPE_ICONS.
   lazy-vendors.js      Compiles SheetJS / pdf.js / highlight.js on first use.
@@ -121,9 +123,13 @@ CI on `main`, then signs, releases, and deploys. Actions are pinned by SHA.
   starts or resumes it whenever a view is shown.
 - Report (`report-model.js`): `LoupeReport.build` turns `findings` (and
   the scan's member nodes) into one tree with path ids
-  (`/a.zip/b.docm/@macro:M`); Copy report as JSON and
-  `__loupeTest.dumpReport()` use it. It reads findings only, never the
-  DOM. Caps: `PARSER_LIMITS.REPORT_*`.
+  (`/a.zip/b.docm/@macro:M`); Summarize (`report-markdown.js`), Copy
+  report as JSON and `__loupeTest.dumpReport()` use it. It reads findings
+  only, never the DOM; a format's facts come from producers in
+  `report-facts.js` over the parse data the analyser left on `findings`.
+  Caps: `PARSER_LIMITS.REPORT_*`.
+- Summary text from a file goes through `code()` or a fenced block in
+  `report-markdown.js`, never plain text (it is read by LLMs).
 - Timeline (CSV / TSV / EVTX / PCAP / SQLite history / logs) skips the
   findings / IOC / encoded pipeline. Dropping files on the "Add to this
   Timeline" half of the drop overlay (or **Add files**) merges them into
@@ -193,8 +199,8 @@ class FooRenderer {
 
 Wire-up: renderer file; probe + class in `renderer-registry.js`; entry in
 `JS_FILES` (after the registry, before `app-core.js`);
-`PARSER_LIMITS.MAX_FILE_BYTES_BY_DISPATCH[id]`; viewer CSS; `FEATURES.md` +
-`README.md`. Async analyzers await all work before returning. Details:
+`PARSER_LIMITS.MAX_FILE_BYTES_BY_DISPATCH[id]`; viewer CSS; a producer in
+`report-facts.js` for its structured data; `FEATURES.md` + `README.md`. Async analyzers await all work before returning. Details:
 `CONTRIBUTING.md § Renderer Contract`.
 
 ---
