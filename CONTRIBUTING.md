@@ -464,8 +464,11 @@ reads. Nested containers are followed `INNER_MAX_DEPTH` levels.
 `src/report-model.js` (`LoupeReport`) turns an analysed file into one
 JSON tree of what Loupe found in it; `src/report-schema.js`
 (`LoupeReportSchema`) is its JSON Schema and a validator. Both are pure:
-no DOM, no `App`, runnable under `tests/helpers/load-bundle.js`. The
-consumers today are **Copy report as JSON** (`src/app/app-report.js`) and
+no DOM, no `App`, runnable under `tests/helpers/load-bundle.js`. So are
+the two that feed and read it: `src/report-facts.js` (`ReportFacts`, a
+format's facts) and `src/report-markdown.js` (`LoupeReportMarkdown`, the
+Summary). The consumers are **Summarize** (`App._buildAnalysisText`),
+**Copy report as JSON** (`src/app/app-report.js`) and
 `__loupeTest.dumpReport()`.
 
 - **One tree, one node shape.** The file is the root. Below it, each in
@@ -515,7 +518,9 @@ consumers today are **Copy report as JSON** (`src/app/app-report.js`) and
 | On `findings` | Becomes |
 |---|---|
 | `externalRefs` / `interestingStrings` | the node's `detections` (YARA / Pattern / Info) and `indicators` (the rest), as the Summary splits them; `_inner` rows are left out (they are the children) |
-| `metadata` | `facts`: scalars in one `fields` group, an array of scalars a `list`, an array of objects a `table`, an object its own `fields` group; bytes are left out |
+| `metadata` | `facts`: scalars in one `fields` group, an array of scalars a `list`, an array of objects a `table`, an object its own `fields` group; bytes are left out. Their names may be the file's (`keys: 'mixed'`) |
+| the format's parse data and structured lists (`peInfo`, `elfInfo`, `machoInfo`, `x509Certs`, `jarInfo`, `clickOnceInfo`, `msixInfo`, `browserExtInfo`, `wasmInfo`, `pcapInfo`, `msiCustomActions`, `htmlForms`, `htaScripts`, `mofInfo`, `xsltInfo`, `scfInfo`, `libraryMsLocations`) | `facts` groups from the producers in `src/report-facts.js`; scripts a format carries (an AutoHotkey script, an MSI custom action's inline script) become `script` nodes |
+| `reportBodies` (`[{ key, label, lang, text }]`) | text bodies of the file's node before its `text` (an email's decoded message, a Word document's text) |
 | `riskReasons`, the macro facts (`hasMacros`, `macroSize`, `macroHash`), `lnkTarget` / `lnkArgs` / `lnkWorkingDir`, `authResults` / `spf` / `dkim` / `dmarc` | `facts` groups of their own |
 | `modules` (+ `autoExec` `{ module, patterns }`) | `macro` nodes with the source as a body |
 | `metadata.pdfJavaScripts` | `script` nodes |
@@ -525,11 +530,65 @@ consumers today are **Copy report as JSON** (`src/app/app-report.js`) and
 | `_innerFiles` + `inner.items` | the member `file` nodes |
 | `_viewText`, or the text of a text format | the file's `text` body |
 
-Format-specific structure the Summary renders today (PE headers, a JAR
-manifest, a ClickOnce trust block) belongs in `facts` as `fields`,
-`table` or `list` groups with a `key` of its own; a script or document
-the format carries belongs in a node. A view that only exists in the DOM
-cannot reach the report.
+**Adding a format's facts.** Leave the structured data on `findings` in
+`analyzeForSecurity` (never only in `render()`: the contents scan and
+Node never call it), then add a producer to `src/report-facts.js`:
+
+```js
+function foo(out, f, input) {
+  const x = f.fooInfo;
+  if (!x) return;
+  out.fields('foo', 'Foo header', [['Version', x.version], ['Signed', x.signed]]);
+  out.table('foo.parts', 'Parts', ['Name', 'Size'], x.parts.map(p => [p.name, p.size]), { detail: true });
+  out.list('foo.urls', 'Update URLs', x.urls);
+  out.script({ label: 'Foo script', name: x.scriptName, lang: 'javascript', text: x.script });
+}
+```
+
+- Field and column names are Loupe's labels (`Entry point`, not
+  `entryPoint`); pass `{ keys: 'file' }` when the names come out of the
+  file (a version-info block, a manifest's attributes).
+- `{ detail: true }` marks reference data (section tables, symbol lists,
+  exports) the Summary puts after the bodies and drops first.
+- Decide by `findings` and `input.format.id` (the detected format), never
+  the file name.
+- Never re-read a detection row's text to recover structure: record the
+  structure where the analyser has it.
+- A producer that throws loses only its own facts (an `error.<name>`
+  group says so). `tests/unit/report-facts.test.js` holds one test per
+  format.
+
+### The Summary
+
+`LoupeReportMarkdown.render(report, { budget, nicelisted, ipInfo })`
+(`src/report-markdown.js`) writes the report as Markdown. It reads the
+report only, so a member's detail reaches the Summary exactly as the
+opened file's does.
+
+- **Order.** First screen (what the file is, the verdict, why, each driver
+  followed through `verdict.drivers[].node` to the artifact that set it),
+  the tree, the evidence (nodes on the verdict's path first, deepest file
+  first, then other flagged nodes, then the rest), then what was left out.
+  Inside a node: findings above info, indicators, facts, bodies, info
+  notes, `detail` facts, nicelisted indicators.
+- **Budget.** Each piece of a node is an item with a priority (its kind
+  and the node's class); long lists and bodies enter as a head and a
+  tail. Items go in most important first while they fit; whatever is cut
+  is listed under "Left out" by node and body id with its size.
+- **Fencing.** Text the schema tags `file` or `mixed` only appears through
+  `code()` (a code span whose backtick run is longer than any run in the
+  value, `|` escaped in tables, line breaks as `⏎`) or in a fenced block
+  whose fence is longer than any backtick run in the body, after a
+  `**File data**` line. Hidden and direction-changing characters are
+  written as `⟨U+XXXX⟩`. YARA rule names and descriptions are the only
+  non-Loupe text written plain (with Markdown made inert). The paragraph
+  `CONVENTION` tells the reader this. A new kind of text in the Summary
+  goes through `code()`, a fence, or `plain()` if and only if it is
+  Loupe's own; `segments(md)` splits Markdown back into Loupe's text and
+  the file's, and `tests/unit/report-markdown.test.js` runs a hostile
+  corpus through every slot.
+- **Deterministic.** No dates, no random ids, numbers formatted without
+  the locale.
 
 ### YARA cost model
 
@@ -682,9 +741,10 @@ Exports: `_collectIocs` forwards `fromReassembly` + `reconstructedHash`
 into the row shape; the STIX builder emits `x_loupe_source =
 "reassembly"` + `x_loupe_reconstructed_hash` + `loupe-reassembly-
 derived` label on the indicator SDO; the MISP builder prefixes
-`[loupe-reassembly:<hash>]` onto the attribute comment. Summary / copy-
-analysis adds a priority-5.5 "Reassembled Script" section between
-Macros and Deobfuscated Findings.
+`[loupe-reassembly:<hash>]` onto the attribute comment. The report (and
+so the Summary) has it as the `@stitched` node, sentinels stripped. The
+contents scan builds and re-analyses it for each member as `_loadFile`
+does (`_reassemblyBuild` / `_reassemblyAnalyze` in `app-load.js`).
 
 Rules: `src/rules/reassembled-payloads.yar` ships four gated rules
 (`Reassembled_IEX_Invocation`, `Reassembled_DownloadExec_Chain`,
@@ -750,7 +810,7 @@ name:
 
 `tests/e2e-fixtures/corpus.spec.ts` loads every fixture under its own
 name and under a hash, and fails if the format, verdict, indicator
-count or Summary sections differ. The fixtures whose format has no
+count, report or Summary headings differ. The fixtures whose format has no
 content signature are listed there and in
 `tests/unit/format-by-content.test.js`; the list may only shrink.
 
@@ -769,9 +829,9 @@ content signature are listed there and in
 
    | Field | When | Read by |
    |---|---|---|
-   | `app.findings` | always | sidebar, copy-analysis, exporters |
+   | `app.findings` | always | sidebar, report (and Summary), exporters |
    | `app.currentResult.yaraBuffer` | augmented surfaces (SVG / HTML inject decoded payload) | auto-YARA |
-   | `app.currentResult.binary = {format, parsed}` | PE / ELF / Mach-O | verdict band, copy-analysis |
+   | `app.currentResult.binary = {format, parsed}` | PE / ELF / Mach-O | verdict band, sidebar binary cards |
    | `container._rawText` | every text-backed renderer | click-to-focus |
 
    `app.currentResult.buffer` is filled by `RenderRoute.run` from the
@@ -1242,10 +1302,9 @@ subtly misbehave.
   renderer-only vendors emitted **after** the App `<script>` so vendor
   compile doesn't block `App._setupDrop()`.
 - **`Object.assign(App.prototype, …)` ordering rules** (later
-  overrides earlier): `app-core.js` first; `app-copy-analysis.js`
-  after `app-ui.js`;
+  overrides earlier): `app-core.js` first;
   `app-sidebar-focus.js` after `app-sidebar.js`; `app-settings.js`
-  after `app-ui.js` and `app-copy-analysis.js`.
+  after `app-ui.js`.
 - **Timeline route (`src/app/timeline/`) is analysis-bypass** — owns
   the only viewer path for CSV / TSV / EVTX / SQLite, but pushes no
   IOCs, mutates no `app.findings`, runs no `EncodedContentDetector`.
@@ -1325,10 +1384,10 @@ the documented values.
 | Key | Written by | Values / shape |
 |---|---|---|
 | `loupe_theme` | `_setTheme` (`app-ui.js`) | `light` / `dark` / `midnight` / `solarized` / `mocha` / `latte`. FOUC bootstrap applies before first paint; missing/invalid falls back to OS `prefers-color-scheme` then `dark`. |
-| `loupe_summary_target` | `_setSummaryTarget` (`app-settings.js`) | `default` / `large` / `unlimited`. Drives the build-full → measure → shrink-to-fit assembler. Char budgets `64 000` / `200 000` / `Infinity`. |
+| `loupe_summary_target` | `_setSummaryTarget` (`app-settings.js`) | `default` / `large` / `unlimited`: the Summary's character budget (`64 000` / `200 000` / `Infinity`), also the Timeline Summarize's. |
 | `loupe_uploaded_yara` | `setUploadedYara` (`app-yara.js`) | Raw concatenated `.yar` text. Merged with the default ruleset at scan time. |
 | `loupe_ioc_hide_nicelisted` | `_setHideNicelisted` (`app-sidebar.js`) | `"0"` (show, dimmed — default) or `"1"` (hide). |
-| `loupe_summary_include_nicelisted` | Summary builder (`app-ui.js`) | `"group"` (separate sub-table — default), `"omit"` (drop nicelisted rows), or `"inline"` (single combined table, no marker). |
+| `loupe_summary_include_nicelisted` | Summary (`App._buildAnalysisText`, `src/report-markdown.js`) | `"group"` (listed apart, per nicelist — default), `"omit"` (left out), or `"inline"` (with the other indicators, marked "nicelisted"). |
 | `loupe_nicelist_builtin_enabled` | `setBuiltinEnabled` (`nicelist-user.js`) | `"1"` (on — default) / `"0"` (off). |
 | `loupe_nicelists_user` | `save` (`nicelist-user.js`) | `{version:1, lists:[{id,name,enabled,createdAt,updatedAt,entries}]}`. Capped at 64 lists × 10 000 entries × 1 MB. |
 | `loupe_plaintext_format` | `PlainTextRenderer._writeFormatPref` | `"on"` / `"off"` (default). Gated by the shared rich-render gate (`RICH_MAX_BYTES` 1 MB / `RICH_MAX_LINES` 20 000 / `RICH_MAX_LINE_LEN` 10 000 chars) AND a detected `LANG_MAP` / MIME language — no button is shown on unknown-language files or on builds without `CodeFormatter`. Visual-only: `_rawText` (sidebar click-to-focus, IOC offsets, YARA scan buffer) always tracks the unformatted source. |

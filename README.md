@@ -146,7 +146,7 @@ Want something to try it on? [`examples/`](examples/) has a harmless sample for 
 
 ## Sharing results
 
-- **Summarize** copies a Markdown report: verdict, detections, indicators, macros, decoded layers and format details. You can size it for a ticket or for pasting into an AI assistant.
+- **Summarize** copies a Markdown report of the file and everything inside it: the verdict and what set it, the tree of what is inside, then the evidence (detections, indicators, format details, macro source, decoded layers), most important first. Text from the file is fenced so it reads as data, not instructions. You can size it for a ticket or for pasting into an AI assistant.
 - **Export** copies indicators as STIX 2.1, a MISP event, JSON or CSV, ready for a threat-intel platform or a script, or the whole analysis as one JSON tree (each file inside, macro, script and decoded layer a node of its own) for a script or an LLM.
 - Timeline grids, charts and pivot tables export to CSV, with formula injection defused.
 
