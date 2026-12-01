@@ -727,7 +727,7 @@ ioc_extract_worker_js = (
 #     `src/app/timeline/*.js`, `app-load.js`, `app-sidebar.js`,
 #     `app-sidebar-focus.js`.
 #   • Block 4 (App shell, part 2 + kick-off) — `app-yara.js`,
-#     `app-ui.js`, `app-copy-analysis.js`, `app-settings.js`,
+#     `app-ui.js`, `app-settings.js`,
 #     `app-breadcrumbs.js`. The trailing `new App().init();` lives at the
 #     end of `app-breadcrumbs.js` — the LAST file in `APP_JS_FILES` and
 #     therefore the LAST line of Block 4 — so every

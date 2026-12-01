@@ -516,10 +516,12 @@ APP_JS_FILES = [
     # report-facts.js — the format facts each node carries (`ReportFacts`),
     # read by report-model.js when a draft is captured; it calls
     # binary-verdict.js / binary-anomalies.js / mitre.js (above).
-    # All three are pure.
+    # report-markdown.js — the Summary: a report as Markdown
+    # (`LoupeReportMarkdown.render`). All four are pure.
     'src/report-schema.js',
     'src/report-facts.js',
     'src/report-model.js',
+    'src/report-markdown.js',
     # archive-analysis.js — canonical EXEC / DECOY classifier sets +
     # strict Zip-Slip / Tar-Slip traversal detector + common warning
     # builder shared across every archive renderer (zip / rar / 7z /
@@ -922,13 +924,6 @@ APP_JS_FILES = [
     # export. Reads `InnerScan.TEXT_FORMATS` from app-inner-scan.js.
     'src/app/app-report.js',
     'src/app/app-ui.js',
-    # app-copy-analysis.js holds the 28 per-format _copyAnalysisXxx markdown
-    # builders plus the _copyAnalysisFormatSpecific dispatcher they're called
-    # from. Split out of app-ui.js to keep that file below ~2K lines. Must
-    # load AFTER app-ui.js (which defines _formatMetadataValue + _sCaps that
-    # these builders consume) and BEFORE app-settings.js (which overrides
-    # _copyAnalysis itself with the Summary-budget variant).
-    'src/app/app-copy-analysis.js',
     # app-settings.js attaches unified Settings/Help dialog methods onto
     # App.prototype. Must load AFTER app-ui.js because the Settings tab's
     # theme picker references the THEMES registry + _setTheme defined there.

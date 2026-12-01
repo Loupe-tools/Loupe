@@ -12,7 +12,11 @@
 //      count and report sections (code must not decide by file name once
 //      the bytes have said what the file is);
 //   3. requires that nothing went wrong on the way: no uncaught page
-//      error, no non-fatal report, no "parser failed" row.
+//      error, no non-fatal report, no "parser failed" row;
+//   4. checks the report (valid, stable, within its cap) and the Summary
+//      written from it: within its budget, stable, the verdict on the
+//      first screen, and the file's text only inside code spans and
+//      fenced blocks (src/report-markdown.js).
 //
 // The walk is cut into SLICES tests so it spreads over the workers; each
 // has a page of its own. A last test drops the whole corpus as one pile
@@ -131,9 +135,25 @@ interface ReportCheck {
   normalised: string;
 }
 
+// What the Summary (src/report-markdown.js) of one load looked like, at
+// the default budget.
+interface SummaryCheck {
+  length: number;
+  budget: number;
+  /** Built twice, the same text. */
+  stable: boolean;
+  /** The first screen names the verdict the report has. */
+  verdictFirst: boolean;
+  /** Fences that do not close, headings / quotes / table rows Loupe did
+   *  not write, and file text (names, indicator values) found outside a
+   *  code span or fenced block. */
+  fencing: string[];
+}
+
 interface View {
   findings: FindingsSnapshot;
   report: ReportCheck | null;
+  summary: SummaryCheck | null;
   result: ResultSnapshot | null;
   /** Dispatch id, or 'timeline'. */
   format: string | null;
@@ -184,18 +204,65 @@ async function open(page: Page, rel: string, alsoHashed: boolean): Promise<{ nam
         normalised: JSON.stringify(norm),
       };
     };
+    // The Summary at the default budget: within it, stable, the verdict on
+    // the first screen, and the file's text only where the convention
+    // says it is.
+    const checkSummary = () => {
+      const MD = (window as any).LoupeReportMarkdown;
+      const budget = app._getSummaryCharBudget();
+      const md = String(app._buildAnalysisText(budget));
+      const r = api.dumpReport();
+      const tier = String(r.root.severity || 'low').toUpperCase();
+      const problems: string[] = [];
+      let fence: string | null = null;
+      let cols = -1;
+      for (const line of md.split('\n')) {
+        if (fence) { if (line === fence) fence = null; continue; }
+        const m = /^(`{3,})[a-z0-9]*$/.exec(line);
+        if (m) { fence = m[1]; continue; }
+        if (/^#/.test(line) && !/^(# Loupe report: |## (What is inside|Evidence|Left out)$|### )/.test(line)) problems.push('heading: ' + line.slice(0, 80));
+        if (/^>/.test(line) && line !== MD.CONVENTION) problems.push('quote: ' + line.slice(0, 80));
+        if (/^\s{0,3}(~{3,}|`{3,})/.test(line)) problems.push('fence-like line: ' + line.slice(0, 80));
+        if (/^\|/.test(line)) {
+          const n = line.replace(/\\\\/g, '').replace(/\\\|/g, '').split('|').length;
+          if (cols < 0) cols = n; else if (n !== cols) problems.push('table row: ' + line.slice(0, 80));
+        } else cols = -1;
+      }
+      if (fence) problems.push('a fence that does not close');
+      // Names and indicator values of every node: never in Loupe's text.
+      const needles = new Set<string>();
+      const walk = (n: any) => {
+        if (n.name && n.name.length >= 12) needles.add(n.name);
+        for (const i of n.indicators) if (i.value && i.value.length >= 12 && i.value.length <= 300) needles.add(i.value);
+        n.children.forEach(walk);
+      };
+      walk(r.root);
+      const loupe = MD.segments(md).filter((x: any) => x.who === 'loupe').map((x: any) => x.text).join('');
+      for (const v of needles) if (loupe.includes(v)) problems.push('outside a fence: ' + v.slice(0, 80));
+      return {
+        length: md.length,
+        budget,
+        stable: String(app._buildAnalysisText(budget)) === md,
+        verdictFirst: md.slice(0, 4000).includes('**Verdict: ' + tier + '.**'),
+        fencing: problems.slice(0, 5),
+      };
+    };
     const view = async (n: string) => {
       api.takeNonFatal();
       const findings = await api.loadBytes(n, u8);
       const result = api.dumpResult();
       const timeline = !!app._timelineCurrent;
       const report = app.findings ? String(app._buildAnalysisText(Infinity)) : '';
+      // A heading that names the shown file (its own section) differs
+      // with the name by design; the others must not.
+      const rootName = /^### .* · `\/`$|^# Loupe report: /;
       return {
         findings,
         report: timeline ? null : checkReport(),
+        summary: timeline ? null : checkSummary(),
         result,
         format: timeline ? 'timeline' : (app.currentResult ? app.currentResult.dispatchId : null),
-        sections: (report.match(/^##+ .*$/gm) || []).sort(),
+        sections: (report.match(/^##+ .*$/gm) || []).filter(h => !rootName.test(h)).sort(),
         nonFatal: api.takeNonFatal(),
         errorBox: ((document.querySelector('#page-container .error-box') || {}).textContent || '').trim(),
       };
@@ -280,6 +347,14 @@ function check(rec: ExpectedRecord, named: View, hashed: View | null, errors: st
       expect.soft(rep.tier, `${p}: report root and verdict differ`).toBe(named.findings.risk);
       expect.soft(rep.size, `${p}: report over its cap`).toBeLessThanOrEqual(rep.cap);
       expect.soft(rep.members, `${p}: member nodes that disagree with the contents scan`).toEqual([]);
+    }
+    const sum = named.summary;
+    expect.soft(sum, `${p}: no Summary`).not.toBeNull();
+    if (sum) {
+      expect.soft(sum.length, `${p}: Summary over its budget`).toBeLessThanOrEqual(sum.budget);
+      expect.soft(sum.stable, `${p}: Summary differs between two builds`).toBe(true);
+      expect.soft(sum.verdictFirst, `${p}: the Summary's first screen does not name the verdict`).toBe(true);
+      expect.soft(sum.fencing, `${p}: the Summary's fencing`).toEqual([]);
     }
   }
 
@@ -402,10 +477,18 @@ test.describe('corpus', () => {
       const r = (window as any).__loupeTest.dumpReport();
       const tiers: Record<string, string | null> = {};
       for (const c of r.root.children) tiers[c.path] = c.analysis.status === 'analysed' ? c.severity : null;
-      return { problems: (window as any).LoupeReportSchema.validate(r), size: JSON.stringify(r).length, cap: r.limits.bytes, tiers };
+      const app = (window as any).app;
+      const budget = app._getSummaryCharBudget();
+      const md = String(app._buildAnalysisText(budget));
+      return {
+        problems: (window as any).LoupeReportSchema.validate(r), size: JSON.stringify(r).length, cap: r.limits.bytes, tiers,
+        summary: { length: md.length, budget, verdict: md.includes('**Verdict: ' + String(r.root.severity).toUpperCase() + '.**') },
+      };
     });
     expect.soft(rep.problems, 'the pile\'s report matches the schema').toEqual([]);
     expect.soft(rep.size, 'the pile\'s report is within its cap').toBeLessThanOrEqual(rep.cap);
+    expect.soft(rep.summary.length, 'the pile\'s Summary is within its budget').toBeLessThanOrEqual(rep.summary.budget);
+    expect.soft(rep.summary.verdict, 'the pile\'s Summary names its verdict').toBe(true);
 
     expect(inner.limit, 'the corpus fits within the scan limits').toBe('');
     const scanned = new Map(inner.items.map(it => [it.path.replace(/__/g, '/'), it]));

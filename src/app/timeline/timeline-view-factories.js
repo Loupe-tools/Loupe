@@ -651,7 +651,7 @@ extendTimelineView({
     const parsed = PcapRenderer._parse(bytes);
 
     // Run the main-thread analyser on the parsed result so the synthetic
-    // findings populate `_copyAnalysisPcap`'s expected shape. This is
+    // findings feed ⚡ Summarize (`_buildPcapSummary`). This is
     // the ONLY path on which `pushIOC` / `IOC.*` / `escalateRisk` run
     // for pcap — the worker path stages `pcapInfo` for an equivalent
     // call inside `_buildTimelineViewFromWorker`.

@@ -1286,7 +1286,7 @@ extendApp({
       // `pushIOC` / `IOC.*` / `escalateRisk` — globals defined only
       // in the main bundle. The synthetic `pcapFindings` is parked on
       // the side-channel TimelineView opt; ⚡ Summarize pulls from
-      // there via `_copyAnalysisPcap`. The sidebar stays empty for
+      // there (`_buildPcapSummary`). The sidebar stays empty for
       // pcap (matches the EVTX hybrid contract — analyser bypass).
       const pcapInfo = msg.pcapInfo || null;
       let pcapFindings = null;

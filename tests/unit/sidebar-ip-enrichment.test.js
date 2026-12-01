@@ -15,7 +15,7 @@
 //   • `_resetEnrichIpCache` is invoked at the start of `_renderSidebar`.
 //   • `_collectIocs` resets the cache and attaches geo / asn for IPs.
 //   • The IOC CSV header gained the geo_*/asn_* columns.
-//   • The Summary IOCs markdown table gained an `Enrichment` column.
+//   • The Summary notes the location / network of each IP indicator.
 //   • The reEnrich() callback in app-core.js triggers a sidebar re-render
 //     when an MMDB hydrates.
 //   • `src/util/ipv4.js` is wired into JS_FILES BEFORE app-sidebar.js,
@@ -119,20 +119,16 @@ test('_exportIocsJson forwards geo/asn fields when present', () => {
   assert.match(body, /i\.asn/, '_exportIocsJson must propagate i.asn when present');
 });
 
-test('_buildAnalysisText IOCs table has an Enrichment column', () => {
-  // The Summary markdown — what the user copies via the ⚡ Summary
-  // button — is the headline surface this PR targets. Pin the new
-  // column header AND the per-row cell call.
-  assert.match(
-    APP_UI,
-    /\|\s*Type\s*\|\s*Value\s*\|\s*Severity\s*\|\s*Enrichment\s*\|/,
-    'Summary IOCs markdown table must declare a 4th Enrichment column',
-  );
-  assert.match(
-    APP_UI,
-    /Type\s*\|\s*Value\s*\|\s*Source\s*\|\s*Enrichment/,
-    'Summary Nicelisted IOCs sub-table must also declare the Enrichment column',
-  );
+test('_buildAnalysisText hands the Summary writer the IP enrichment', () => {
+  // The Summary (src/report-markdown.js) notes the GeoIP / ASN of an IP
+  // indicator through the `ipInfo` callback the App passes it, built on
+  // `_enrichIpForExport` with a fresh per-render cache.
+  const fn = APP_UI.match(/_buildAnalysisText\(budget\)\s*\{[\s\S]*?LoupeReportMarkdown\.render\([^)]*\)/);
+  assert.ok(fn, '_buildAnalysisText must call LoupeReportMarkdown.render');
+  assert.match(fn[0], /_resetEnrichIpCache\(\)/);
+  assert.match(fn[0], /_enrichIpForExport\(ip\)/);
+  assert.match(fn[0], /geoStr[\s\S]*asnStr/);
+  assert.match(fn[0], /render\(report,\s*\{[^}]*ipInfo/);
 });
 
 test('reEnrich() in app-core.js re-renders the sidebar after MMDB hydrate', () => {
