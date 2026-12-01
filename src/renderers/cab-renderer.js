@@ -434,6 +434,11 @@ class CabRenderer {
       return f;
     }
 
+    // The members are read from this parse (`_ensureFolderDecompressed`),
+    // whether or not the cabinet is ever shown (the contents scan analyses
+    // a cabinet inside a container without rendering it).
+    if (!this._parsed) this._parsed = parsed;
+
     f.metadata = {
       'CAB Version': parsed.header.version,
       'Total Size': fmtBytes(parsed.header.cbCabinet),
