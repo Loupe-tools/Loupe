@@ -611,8 +611,12 @@ for (const kind of ['rc4', 'aes128', 'aes256']) {
       9: '<< /Type /Annot /Subtype /Screen /Rect [0 0 10 10] /AA << /PV << /S /Launch /Win << /F (cmd.exe) /P (/c calc) >> >> >> >>',
     }, { encrypt: kind }));
     atLeast(r, 'critical', /cmd\.exe/);
-    if (r.raw) assert.ok(r.drivers.some(d => /files\.example\.net/.test(d)), r.drivers.join(' | '));
-    else assert.ok(JSON.stringify(r.root).includes('files.example.net'), 'the GoToR target is listed');
+    // The GoToR target, decrypted, is a row of its own.
+    const unc = '\\\\files.example.net\\share\\doc.pdf';
+    const values = [];
+    const collect = (o) => { if (typeof o === 'string') values.push(o); else if (o && typeof o === 'object') for (const v of Object.values(o)) collect(v); };
+    collect(r.raw ? r.drivers.map(d => d.split(' ')[1]) : r.root);
+    assert.ok(values.some(v => v === unc), `no row for ${unc}`);
   });
 }
 
