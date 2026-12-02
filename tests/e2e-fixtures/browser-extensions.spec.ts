@@ -20,6 +20,10 @@ import {
 } from '../helpers/playwright-helpers';
 
 test.describe('browser-extensions renderer', () => {
+  // Two fixtures are real extensions with hundreds of files, each
+  // analysed by the contents scan before the load is idle: many seconds
+  // on a CI runner that shares its cores between four browsers.
+  test.describe.configure({ timeout: 150_000 });
   const ctx = useSharedBundlePage();
 
   test('benign Firefox xpi loads without crash', async () => {

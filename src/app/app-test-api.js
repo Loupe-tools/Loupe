@@ -190,9 +190,14 @@ extendApp({
    *       post-paint mutation has landed". Tests that care about late
    *       mutations should poll `dumpFindings()` themselves.
    *
-   *  Both stages share the same `timeoutMs` budget; the timeout
-   *  message identifies which stage stalled to make CI failures
-   *  diagnosable without re-running with a debugger. */
+   *  The stages share the same `timeoutMs` budget, except the contents
+   *  scan: it is a background job with a limit of its own
+   *  (`PARSER_LIMITS.INNER_TIME_MS`), and a package with hundreds of
+   *  files takes many seconds on a busy machine, so it gets that limit
+   *  plus a margin (or `scanTimeoutMs`). Waiting longer than that can
+   *  only mean it hung. The timeout message identifies which stage
+   *  stalled to make CI failures diagnosable without re-running with a
+   *  debugger. */
   async _testApiWaitForIdle(opts) {
     const o = opts || {};
     const timeoutMs = typeof o.timeoutMs === 'number' ? o.timeoutMs : 15000;
@@ -208,11 +213,14 @@ extendApp({
     // out to have no rows re-enters `_loadFile`, whose YARA scan starts
     // only after the mount promise settles. So go round until one full
     // pass finds nothing left to wait for.
-    const deadline = (what) => {
-      if (Date.now() - t0 > timeoutMs) {
-        throw new Error(`__loupeTest.waitForIdle: ${what} after ${timeoutMs}ms`);
+    const deadline = (what, ms) => {
+      const limit = ms || timeoutMs;
+      if (Date.now() - t0 > limit) {
+        throw new Error(`__loupeTest.waitForIdle: ${what} after ${limit}ms`);
       }
     };
+    const scanTimeoutMs = typeof o.scanTimeoutMs === 'number' ? o.scanTimeoutMs
+      : Math.max(timeoutMs, InnerScan.limits().ms + 30000);
     const drain = (p) => Promise.race([
       p.catch(() => {}),
       new Promise(r => setTimeout(r, Math.max(0, timeoutMs - (Date.now() - t0)))),
@@ -243,13 +251,16 @@ extendApp({
       }
       // The contents scan of a container (src/app/app-inner-scan.js) adds
       // to its findings and verdict as it goes.
+      let scanned = false;
       while (this._innerScan) {
         waited = true;
-        deadline('contents scan still running');
+        scanned = true;
+        deadline('contents scan still running', scanTimeoutMs);
         await new Promise(r => setTimeout(r, 10));
       }
       if (!waited) break;
-      deadline('still busy');
+      // A pass that waited for the scan has used the scan's allowance.
+      deadline('still busy', scanned ? scanTimeoutMs : 0);
     }
   },
 

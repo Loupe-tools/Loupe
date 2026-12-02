@@ -60,12 +60,19 @@ window.__loupeTest = {
   ready,                  // Promise that resolves once App.init() has run
   loadBytes(name, u8, opts?),  // Wrap bytes as File → App._loadFile → wait idle → return findings snapshot
   loadFile(file, opts?),       // Same, but caller already has a File in hand
-  waitForIdle(opts?),          // Resolve when App._yaraScanInProgress is false
+  waitForIdle(opts?),          // Resolve when the load, YARA and the contents scan have finished
   dumpFindings(),              // JSON-safe snapshot of app.findings + YARA hits
   dumpResult(),                // JSON-safe snapshot of app.currentResult metadata
   dumpReport(opts?),           // the shown file's report (src/report-model.js); { outline: true } for the outline
 };
 ```
+
+`timeoutMs` (default 15 s) covers the load and YARA. The contents scan of
+a container gets its own allowance, the scan's limit
+(`PARSER_LIMITS.INNER_TIME_MS`) plus a margin, or `scanTimeoutMs`: a
+package with hundreds of files takes many seconds on a busy runner, and a
+test that loads one needs a test timeout to match
+(`test.describe.configure({ timeout })`).
 
 The mixin methods live on `App.prototype` as `_testApi*` (so they don't
 collide with regular App methods if the mixin file is somehow loaded
