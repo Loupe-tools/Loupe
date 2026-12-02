@@ -595,6 +595,9 @@ test('LOLBAS_LongTail_CodeExec: dotnet running a DLL, not a developer building a
   // PowerShell's ResGen/Program.cs, now read as code rather than as another language.
   assert.ok(!fired("// We are assuming resgen is run with 'dotnet run pathToResx'\n", 'js').has('LOLBAS_LongTail_CodeExec'));
   assert.ok(!fired('dotnet build -c Release && dotnet test', 'bash').has('LOLBAS_LongTail_CodeExec'));
+  // A README running the app it builds (PowerShell's WebListener).
+  assert.ok(!fired('```\ndotnet bin/WebListener.dll ServerCert.pfx password 8083\n```', 'plaintext').has('LOLBAS_LongTail_CodeExec'));
+  assert.ok(fired('dotnet "%APPDATA%\\x\\run.dll"', 'bat').has('LOLBAS_LongTail_CodeExec'));
   assert.ok(fired('dotnet.exe C:\\Users\\Public\\payload.dll', 'bat').has('LOLBAS_LongTail_CodeExec'));
   assert.ok(fired('dotnet exec %TEMP%\\x.dll', 'bat').has('LOLBAS_LongTail_CodeExec'));
 });
