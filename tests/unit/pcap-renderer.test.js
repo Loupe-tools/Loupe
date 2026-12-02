@@ -591,7 +591,7 @@ test('analyze: DNS query → DOMAIN IOC in interestingStrings', () => {
     (x) => x.type === IOC.IP && x.url === '10.0.0.1'));
 });
 
-test('analyze: HTTP request → escalates to medium + T1040 capability', () => {
+test('analyze: HTTP request → noted with T1040, not held against the capture', () => {
   const http = httpRequest('phish.example.test');
   const tcp = tcpHdr(50000, 80);
   const ip = ipv4Hdr(6, [10, 0, 0, 2], [203, 0, 113, 6], tcp.length + http.length);
@@ -604,9 +604,10 @@ test('analyze: HTTP request → escalates to medium + T1040 capability', () => {
   ];
   const r = new PcapRenderer();
   const f = r.analyzeForSecurity(bufFrom(bytes), 'h.pcap');
-  assert.equal(f.risk, 'medium');
+  // Nearly every capture has some plaintext HTTP: it is listed, not rated.
+  assert.equal(f.risk, 'low');
   assert.ok(f.capabilities.some((c) => c.id === 'T1040'));
-  assert.ok(f.externalRefs.some((x) => /plaintext HTTP/.test(x.url)));
+  assert.ok(f.externalRefs.some((x) => /plaintext HTTP/.test(x.url) && x.severity === 'info'));
 });
 
 test('analyze: HTTP Basic auth → escalates to high', () => {

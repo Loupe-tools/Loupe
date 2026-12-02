@@ -49,45 +49,47 @@ class EvtxDetector {
       if (channels.size) f.metadata.channels = [...channels].join(', ');
       if (providers.size) f.metadata.providers = [...providers].slice(0, 20).join(', ');
 
-      // Flag suspicious event IDs — comprehensive threat-hunting patterns.
-      const suspiciousPatterns = EvtxDetector._SUSPICIOUS_PATTERNS;
-
-      // Build lookup of IDs to detect
-      const suspiciousIds = new Set(suspiciousPatterns.map(p => p[0]));
-
-      // Also track provider context to differentiate Sysmon EIDs from Security EIDs
-      const foundByProvider = new Map(); // eid -> Set<provider>
-      const found = new Set();
-      for (const ev of events) {
-        const eid = parseInt(ev.eventId, 10);
-        if (suspiciousIds.has(eid)) {
-          found.add(eid);
-          if (!foundByProvider.has(eid)) foundByProvider.set(eid, new Set());
-          if (ev.provider) foundByProvider.get(eid).add(ev.provider);
-        }
-      }
-
-      // Count events per suspicious ID for enriched messages
-      const eidCounts = {};
-      for (const ev of events) {
-        const eid = parseInt(ev.eventId, 10);
-        if (found.has(eid)) eidCounts[eid] = (eidCounts[eid] || 0) + 1;
-      }
-
-      // Sysmon events (low EIDs 1-29) should only match when provider is Sysmon
+      // Flag suspicious event IDs — threat-hunting patterns. Each row says
+      // how notable the event is (its severity, which the Timeline's
+      // Detections list sorts by); only some of them raise the file's
+      // verdict (the fourth column of the table below). An event ID means
+      // that event only from its own provider (the fifth column): 1008 is
+      // Defender failing to remove malware, and also a performance counter
+      // failing to load. An event whose provider the parser could not read
+      // still counts. Sysmon IDs (1-29) need the Sysmon provider.
       const sysmonEids = new Set([1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]);
+      const byId = new Map();
+      for (const p of EvtxDetector._SUSPICIOUS_PATTERNS) byId.set(p[0], p);
+      const counts = new Map();   // eid -> events that are that event
+      let lsass = 0;              // Sysmon 10 events whose target is lsass.exe
+      for (const ev of events) {
+        const eid = parseInt(ev.eventId, 10);
+        const p = byId.get(eid);
+        if (!p) continue;
+        const prov = ev.provider || '';
+        if (sysmonEids.has(eid) ? !/sysmon/i.test(prov) : (p[4] && prov && !p[4].test(prov))) continue;
+        counts.set(eid, (counts.get(eid) || 0) + 1);
+        if (eid === 10 && /TargetImage=[^|]*\\lsass\.exe\b/i.test(ev.eventData || '')) lsass++;
+      }
 
-      for (const [eid, desc, severity, riskEsc] of suspiciousPatterns) {
-        if (!found.has(eid)) continue;
-
-        // For Sysmon EIDs, only report if the provider is actually Sysmon
-        if (sysmonEids.has(eid)) {
-          const provs = foundByProvider.get(eid);
-          const isSysmon = provs && [...provs].some(p => /sysmon/i.test(p));
-          if (!isSysmon) continue;
+      for (const [eid, desc, severity, riskEsc] of EvtxDetector._SUSPICIOUS_PATTERNS) {
+        let count = counts.get(eid) || 0;
+        if (!count) continue;
+        // Sysmon 10 is credential dumping when lsass.exe is the target;
+        // other process access is routine.
+        if (eid === 10 && lsass) {
+          const sfx = lsass > 1 ? ` (${lsass} events)` : '';
+          pushIOC(f, {
+            type: IOC.PATTERN,
+            value: 'Sysmon Event 10: Process accessed lsass.exe (credential dumping indicator)' + sfx,
+            severity: 'high',
+            bucket: 'externalRefs',
+            extras: { eventId: eid, count: lsass },
+          });
+          escalateRisk(f, 'high');
+          count -= lsass;
+          if (!count) continue;
         }
-
-        const count = eidCounts[eid] || 0;
         const countSuffix = count > 1 ? ` (${count} events)` : '';
         pushIOC(f, {
           type: IOC.PATTERN,
@@ -99,8 +101,6 @@ class EvtxDetector {
 
         if (riskEsc) escalateRisk(f, riskEsc);
       }
-
-      if (f.risk === 'low' && f.externalRefs.length > 0) escalateRisk(f, 'medium');
 
       // ── Extract IOCs from event data fields ─────────────────────────
       EvtxDetector._extractEvtxIOCs(events, f);
@@ -409,15 +409,34 @@ class EvtxDetector {
   }
 }
 
-// Each entry: [eventId, description, severity, riskEscalation]
+// Each entry: [eventId, description, severity, riskEscalation, provider?]
+//   severity        how notable the event is (the row's severity)
+//   riskEscalation  the verdict it gives the file, or null. Only events that
+//                   are alarms on their own (a log cleared, malware found,
+//                   protection switched off, code injected into a process,
+//                   WMI persistence) raise it; the ones a clean machine
+//                   logs every day (logons, service and task installs,
+//                   PowerShell logging, account changes) are listed only.
+//   provider        the providers that use this ID for this event, where
+//                   others reuse the number.
+const _EVTX_PROVIDER = Object.freeze({
+  EVENTLOG: /Eventlog/i,
+  SCM: /Service Control Manager/i,
+  POWERSHELL: /PowerShell/i,
+  DEFENDER: /Defender|Antimalware/i,
+  WMI: /WMI/i,
+  APPLOCKER: /AppLocker/i,
+  RDP: /TerminalServices|RemoteConnection/i,
+  BITS: /Bits/i,
+});
 EvtxDetector._SUSPICIOUS_PATTERNS = [
-  [1100, 'Event 1100: Event logging service shut down', 'high', 'high'],
-  [1102, 'Event 1102: Security audit log was cleared', 'high', 'high'],
-  [104, 'Event 104: System log was cleared', 'high', 'high'],
+  [1100, 'Event 1100: Event logging service shut down', 'medium', null, _EVTX_PROVIDER.EVENTLOG],
+  [1102, 'Event 1102: Security audit log was cleared', 'high', 'high', _EVTX_PROVIDER.EVENTLOG],
+  [104, 'Event 104: System log was cleared', 'high', 'high', _EVTX_PROVIDER.EVENTLOG],
   [4624, 'Event 4624: Successful logon events present', 'info', null],
   [4625, 'Event 4625: Failed logon attempts present', 'medium', null],
   [4634, 'Event 4634: Account logoff events present', 'info', null],
-  [4648, 'Event 4648: Logon using explicit credentials (pass-the-hash indicator)', 'high', 'medium'],
+  [4648, 'Event 4648: Logon using explicit credentials', 'medium', null],
   [4672, 'Event 4672: Special privilege logon events', 'medium', null],
   [4768, 'Event 4768: Kerberos TGT requested', 'info', null],
   [4769, 'Event 4769: Kerberos service ticket requested', 'info', null],
@@ -441,24 +460,24 @@ EvtxDetector._SUSPICIOUS_PATTERNS = [
   [4656, 'Event 4656: Handle to an object was requested', 'info', null],
   [4657, 'Event 4657: Registry value was modified', 'medium', null],
   [4663, 'Event 4663: Attempt to access an object', 'info', null],
-  [4697, 'Event 4697: Service installed in the system', 'medium', 'medium'],
-  [4698, 'Event 4698: Scheduled task created', 'medium', 'medium'],
+  [4697, 'Event 4697: Service installed in the system', 'medium', null],
+  [4698, 'Event 4698: Scheduled task created', 'medium', null],
   [4699, 'Event 4699: Scheduled task deleted', 'medium', null],
   [4700, 'Event 4700: Scheduled task enabled', 'medium', null],
   [4701, 'Event 4701: Scheduled task disabled', 'info', null],
   [4702, 'Event 4702: Scheduled task updated', 'medium', null],
-  [7034, 'Event 7034: Service crashed unexpectedly', 'medium', null],
-  [7036, 'Event 7036: Service entered running/stopped state', 'info', null],
-  [7040, 'Event 7040: Service start type changed (persistence indicator)', 'medium', 'medium'],
-  [7045, 'Event 7045: New service installed in the system', 'medium', 'medium'],
+  [7034, 'Event 7034: Service crashed unexpectedly', 'medium', null, _EVTX_PROVIDER.SCM],
+  [7036, 'Event 7036: Service entered running/stopped state', 'info', null, _EVTX_PROVIDER.SCM],
+  [7040, 'Event 7040: Service start type changed', 'medium', null, _EVTX_PROVIDER.SCM],
+  [7045, 'Event 7045: New service installed in the system', 'medium', null, _EVTX_PROVIDER.SCM],
   [5140, 'Event 5140: Network share object was accessed', 'medium', null],
   [5145, 'Event 5145: Network share object access checked', 'info', null],
   [5156, 'Event 5156: Windows Filtering Platform allowed a connection', 'info', null],
-  [4103, 'Event 4103: PowerShell module logging', 'medium', 'medium'],
-  [4104, 'Event 4104: PowerShell script block logging', 'medium', 'medium'],
-  [40961, 'Event 40961: PowerShell console started', 'info', null],
-  [40962, 'Event 40962: PowerShell console ready', 'info', null],
-  [53504, 'Event 53504: PowerShell ISE session started', 'info', null],
+  [4103, 'Event 4103: PowerShell module logging', 'medium', null, _EVTX_PROVIDER.POWERSHELL],
+  [4104, 'Event 4104: PowerShell script block logging', 'medium', null, _EVTX_PROVIDER.POWERSHELL],
+  [40961, 'Event 40961: PowerShell console started', 'info', null, _EVTX_PROVIDER.POWERSHELL],
+  [40962, 'Event 40962: PowerShell console ready', 'info', null, _EVTX_PROVIDER.POWERSHELL],
+  [53504, 'Event 53504: PowerShell ISE session started', 'info', null, _EVTX_PROVIDER.POWERSHELL],
   [1, 'Sysmon Event 1: Process created', 'medium', null],
   [2, 'Sysmon Event 2: File creation time changed (timestomping)', 'high', 'medium'],
   [3, 'Sysmon Event 3: Network connection detected', 'medium', null],
@@ -467,12 +486,12 @@ EvtxDetector._SUSPICIOUS_PATTERNS = [
   [7, 'Sysmon Event 7: Image loaded (DLL)', 'info', null],
   [8, 'Sysmon Event 8: CreateRemoteThread (process injection indicator)', 'high', 'high'],
   [9, 'Sysmon Event 9: RawAccessRead (direct disk access)', 'high', 'medium'],
-  [10, 'Sysmon Event 10: Process accessed (credential dumping indicator)', 'high', 'high'],
+  [10, 'Sysmon Event 10: Process accessed', 'medium', null],
   [11, 'Sysmon Event 11: File created', 'info', null],
   [12, 'Sysmon Event 12: Registry object added or deleted', 'medium', null],
   [13, 'Sysmon Event 13: Registry value set', 'medium', null],
   [14, 'Sysmon Event 14: Registry object renamed', 'medium', null],
-  [15, 'Sysmon Event 15: File stream created (Alternate Data Streams)', 'medium', 'medium'],
+  [15, 'Sysmon Event 15: File stream created (Alternate Data Streams)', 'medium', null],
   [17, 'Sysmon Event 17: Pipe created', 'medium', null],
   [18, 'Sysmon Event 18: Pipe connected', 'medium', null],
   [19, 'Sysmon Event 19: WMI EventFilter activity detected', 'high', 'medium'],
@@ -486,28 +505,28 @@ EvtxDetector._SUSPICIOUS_PATTERNS = [
   [27, 'Sysmon Event 27: File block executable', 'medium', null],
   [28, 'Sysmon Event 28: File block shredding', 'medium', null],
   [29, 'Sysmon Event 29: File executable detected', 'medium', null],
-  [1006, 'Defender Event 1006: Malware or unwanted software detected', 'high', 'high'],
-  [1007, 'Defender Event 1007: Action to protect system from malware', 'high', 'high'],
-  [1008, 'Defender Event 1008: Failed to take action on malware', 'high', 'high'],
-  [1009, 'Defender Event 1009: Item restored from quarantine', 'medium', null],
-  [1116, 'Defender Event 1116: Detected malware or unwanted software', 'high', 'high'],
-  [1117, 'Defender Event 1117: Performed action to protect from malware', 'high', 'high'],
-  [5001, 'Defender Event 5001: Real-time protection disabled', 'high', 'high'],
-  [5004, 'Defender Event 5004: Real-time protection config changed', 'medium', null],
-  [5007, 'Defender Event 5007: Antimalware platform config changed', 'medium', null],
-  [5010, 'Defender Event 5010: Scanning for malware disabled', 'high', 'medium'],
-  [5012, 'Defender Event 5012: Scanning for viruses disabled', 'high', 'medium'],
-  [5857, 'WMI Event 5857: Provider started', 'info', null],
-  [5858, 'WMI Event 5858: Provider error', 'medium', null],
-  [5859, 'WMI Event 5859: Subscription operation', 'medium', 'medium'],
-  [5860, 'WMI Event 5860: Temporary event created', 'medium', null],
-  [5861, 'WMI Event 5861: Permanent event subscription (persistence)', 'high', 'medium'],
-  [8003, 'AppLocker Event 8003: Executable was allowed', 'info', null],
-  [8004, 'AppLocker Event 8004: Executable was blocked', 'medium', null],
-  [8006, 'AppLocker Event 8006: Script/MSI was allowed', 'info', null],
-  [8007, 'AppLocker Event 8007: Script/MSI was blocked', 'medium', null],
-  [1149, 'RDP Event 1149: User authentication succeeded (remote logon)', 'medium', null],
+  [1006, 'Defender Event 1006: Malware or unwanted software detected', 'high', 'high', _EVTX_PROVIDER.DEFENDER],
+  [1007, 'Defender Event 1007: Action to protect system from malware', 'high', 'high', _EVTX_PROVIDER.DEFENDER],
+  [1008, 'Defender Event 1008: Failed to take action on malware', 'high', 'high', _EVTX_PROVIDER.DEFENDER],
+  [1009, 'Defender Event 1009: Item restored from quarantine', 'medium', null, _EVTX_PROVIDER.DEFENDER],
+  [1116, 'Defender Event 1116: Detected malware or unwanted software', 'high', 'high', _EVTX_PROVIDER.DEFENDER],
+  [1117, 'Defender Event 1117: Performed action to protect from malware', 'high', 'high', _EVTX_PROVIDER.DEFENDER],
+  [5001, 'Defender Event 5001: Real-time protection disabled', 'high', 'high', _EVTX_PROVIDER.DEFENDER],
+  [5004, 'Defender Event 5004: Real-time protection config changed', 'medium', null, _EVTX_PROVIDER.DEFENDER],
+  [5007, 'Defender Event 5007: Antimalware platform config changed', 'medium', null, _EVTX_PROVIDER.DEFENDER],
+  [5010, 'Defender Event 5010: Scanning for malware disabled', 'high', 'medium', _EVTX_PROVIDER.DEFENDER],
+  [5012, 'Defender Event 5012: Scanning for viruses disabled', 'high', 'medium', _EVTX_PROVIDER.DEFENDER],
+  [5857, 'WMI Event 5857: Provider started', 'info', null, _EVTX_PROVIDER.WMI],
+  [5858, 'WMI Event 5858: Provider error', 'medium', null, _EVTX_PROVIDER.WMI],
+  [5859, 'WMI Event 5859: Subscription operation', 'medium', 'medium', _EVTX_PROVIDER.WMI],
+  [5860, 'WMI Event 5860: Temporary event created', 'medium', null, _EVTX_PROVIDER.WMI],
+  [5861, 'WMI Event 5861: Permanent event subscription (persistence)', 'high', 'medium', _EVTX_PROVIDER.WMI],
+  [8003, 'AppLocker Event 8003: Executable was allowed', 'info', null, _EVTX_PROVIDER.APPLOCKER],
+  [8004, 'AppLocker Event 8004: Executable was blocked', 'medium', null, _EVTX_PROVIDER.APPLOCKER],
+  [8006, 'AppLocker Event 8006: Script/MSI was allowed', 'info', null, _EVTX_PROVIDER.APPLOCKER],
+  [8007, 'AppLocker Event 8007: Script/MSI was blocked', 'medium', null, _EVTX_PROVIDER.APPLOCKER],
+  [1149, 'RDP Event 1149: User authentication succeeded (remote logon)', 'medium', null, _EVTX_PROVIDER.RDP],
   [4778, 'Event 4778: Session reconnected to a window station', 'info', null],
   [4779, 'Event 4779: Session disconnected from a window station', 'info', null],
-  [60, 'BITS Event 60: BITS transfer started (possible data exfil)', 'medium', null],
+  [60, 'BITS Event 60: BITS transfer started (possible data exfil)', 'medium', null, _EVTX_PROVIDER.BITS],
 ];

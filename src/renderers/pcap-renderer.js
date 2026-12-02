@@ -251,7 +251,7 @@ class PcapRenderer {
       });
     }
 
-    // ── HTTP Host headers → DOMAIN IOCs (medium — plaintext HTTP) ──────
+    // ── HTTP Host headers → DOMAIN IOCs ────────────────────────────────
     for (const host of parsed.httpHosts) {
       pushIOC(f, {
         type: IOC.DOMAIN,
@@ -261,14 +261,15 @@ class PcapRenderer {
       });
     }
     if (parsed.httpHosts.length > 0) {
-      // Plaintext HTTP in 2026 is itself a finding for credential / cookie
-      // exposure. T1040 (network sniffing) covers the analyst-side case;
-      // the operator-side risk is unencrypted credential transit.
-      escalateRisk(f, 'medium');
+      // Plaintext HTTP exposes cookies and credentials in transit (T1040
+      // covers the analyst-side case). Nearly every capture has some
+      // (certificate revocation, update checks, captive-portal probes), so
+      // it is noted, not held against the capture; credentials actually
+      // seen in it are (Basic auth, below).
       pushIOC(f, {
         type: IOC.PATTERN,
         url: `${parsed.httpHosts.length} plaintext HTTP host${parsed.httpHosts.length === 1 ? '' : 's'} observed — credential / cookie exposure surface`,
-        severity: 'medium',
+        severity: 'info',
       bucket: 'externalRefs' });
       f.capabilities.push({ id: 'T1040', source: 'pcap-http-plaintext' });
     }

@@ -728,34 +728,37 @@ class CsvRenderer {
 
   // ═══════════════════════════════════════════════════════════════════════
   //  Security analysis — formula-injection (CWE-1236) detection.
-  //  A bare leading =/+/-/@ is the baseline indicator (medium). When the
-  //  formula also references a known dangerous function — DDE (`cmd|/C`,
-  //  `powershell`), MSEXCEL/MSExcel DDE channels, or an external
-  //  HYPERLINK/WEBSERVICE pointing outside the workbook — we escalate to
-  //  critical, because the cell is actively weaponised, not just suspicious.
+  //  A cell a spreadsheet would run as a formula is the baseline indicator
+  //  (medium). When that formula also references a known dangerous
+  //  function — DDE (`cmd|/C`, `powershell`), MSEXCEL/MSExcel DDE channels,
+  //  or an external HYPERLINK/WEBSERVICE pointing outside the workbook — we
+  //  escalate to critical, because the cell is actively weaponised, not
+  //  just suspicious. Both are read per cell: a negative number, a phone
+  //  number, a `-` placeholder or a `--flag` is not a formula, and a
+  //  command line in one cell does not arm a number in the next.
   // ═══════════════════════════════════════════════════════════════════════
   analyzeForSecurity(text) {
     const f = { risk: 'low', hasMacros: false, macroSize: 0, macroHash: '', autoExec: [], modules: [], externalRefs: [], metadata: {} };
     const lines = text.split('\n').slice(0, 5000);
+    const delim = CsvRenderer._formulaDelimiter(lines);
     let anyFormula = false;
     let dangerHit = null;
-    const DANGER_RE = /(cmd(?:\.exe)?\s*[|/]|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|\bDDE(?:AUTO)?\b|MSEXCEL\|['"]|MSExcel\|['"]|=\s*HYPERLINK\s*\(|=\s*WEBSERVICE\s*\(|=\s*IMPORTXML\s*\(|=\s*IMPORTDATA\s*\(|=\s*IMPORTHTML\s*\()/i;
+    const DANGER_RE = /(cmd(?:\.exe)?\s*[|/]|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|\bDDE(?:AUTO)?\b|MSEXCEL\|['"]|MSExcel\|['"]|\b(?:HYPERLINK|WEBSERVICE|IMPORTXML|IMPORTDATA|IMPORTHTML)\s*\()/i;
 
-    for (let i = 0; i < lines.length; i++) {
+    for (let i = 0; i < lines.length && !dangerHit; i++) {
       const l = lines[i];
-      const t = l.trim();
-      if (!t) continue;
-      if (/^["']?[=+\-@]/.test(t) || /[,;\t|]["']?[=+\-@]/.test(l)) {
+      if (!l.trim() || !/[=+\-@]/.test(l)) continue;
+      for (const cell of CsvRenderer._formulaCells(l, delim)) {
+        if (!CsvRenderer._isFormula(cell)) continue;
         anyFormula = true;
-        if (!dangerHit) {
-          const m = l.match(DANGER_RE);
-          if (m) {
-            const idx = m.index || 0;
-            dangerHit = {
-              line: i + 1,
-              snippet: l.substring(Math.max(0, idx - 8), Math.min(l.length, idx + 80)).trim(),
-            };
-          }
+        const m = cell.match(DANGER_RE);
+        if (m) {
+          const idx = m.index || 0;
+          dangerHit = {
+            line: i + 1,
+            snippet: cell.substring(Math.max(0, idx - 8), Math.min(cell.length, idx + 80)).trim(),
+          };
+          break;
         }
       }
     }
@@ -771,10 +774,77 @@ class CsvRenderer {
       escalateRisk(f, 'medium');
       pushIOC(f, {
         type: IOC.PATTERN,
-        url: 'Formula injection risk (CWE-1236) — cells beginning with =, +, -, or @ detected. Opened in a spreadsheet these may execute if the user accepts the formula prompt.',
+        url: 'Formula injection risk (CWE-1236) — cells a spreadsheet would run as formulas (starting with =, +, - or @). Opened in a spreadsheet these may execute if the user accepts the formula prompt.',
         severity: 'medium',
       bucket: 'externalRefs' });
     }
     return f;
+  }
+
+  // The delimiter the formula check splits cells on: whichever of `,` TAB
+  // `;` `|` occurs most, outside double quotes, in the first non-empty
+  // lines. (A DDE payload has a `|` of its own; the file's delimiter is
+  // on every line.)
+  static _formulaDelimiter(lines) {
+    const counts = { ',': 0, '\t': 0, ';': 0, '|': 0 };
+    let seen = 0;
+    for (const l of lines) {
+      if (!l.trim()) continue;
+      let q = false;
+      for (let i = 0; i < l.length && i < 4096; i++) {
+        const c = l[i];
+        if (c === '"') q = !q;
+        else if (!q && c in counts) counts[c]++;
+      }
+      if (++seen >= 20) break;
+    }
+    let best = ',';
+    for (const d of ['\t', ';', '|']) if (counts[d] > counts[best]) best = d;
+    return best;
+  }
+
+  // The cells of one line, unquoted (`"a,b"` → `a,b`, `""` → `"`).
+  static _formulaCells(line, delim) {
+    const out = [];
+    let cur = '';
+    let q = false;
+    let quoted = false;
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i];
+      if (q) {
+        if (c !== '"') cur += c;
+        else if (line[i + 1] === '"') { cur += '"'; i++; }
+        else q = false;
+      } else if (c === '"' && !quoted && !cur.trim()) {
+        q = true;
+        quoted = true;
+        cur = '';
+      } else if (c === delim) {
+        out.push(cur);
+        cur = '';
+        quoted = false;
+      } else {
+        cur += c;
+      }
+    }
+    out.push(cur);
+    return out;
+  }
+
+  // Would a spreadsheet run this cell as a formula? `=` followed by an
+  // expression; `+` / `-` followed by a function call, a DDE pipe or a
+  // sheet reference; `@` followed by a function call or a DDE pipe. Not:
+  // numbers, sums of numbers, phone numbers and dates (`-5`,
+  // `+44 20 7946 0958`, `-1+2`), dashes, `--flags` and `--key=value`,
+  // `@handles`, `==>` arrows.
+  static _isFormula(cell) {
+    const c = String(cell).trim();
+    if (c.length < 2) return false;
+    const ch = c.charAt(0);
+    if (ch === '=') return /^=\s*[\w$("'+\-@!.]/.test(c);
+    if (ch === '@') return /^@[A-Za-z_][\w.]*\(|\|/.test(c);
+    if (ch !== '+' && ch !== '-') return false;
+    if (/^[+-][\d\s.,:/()%+*^-]*$/.test(c)) return false;
+    return /[A-Za-z_][\w.]*\(|\||![$]?[A-Za-z]{1,3}[$]?\d/.test(c);
   }
 }
