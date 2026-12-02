@@ -1237,7 +1237,7 @@ class PgpRenderer {
             if (ageYears > 10) {
               findings.detections.push({
                 name: 'Very Old PGP Key with No Expiry',
-                description: `Primary key for ${primaryName} was created ${ageYears.toFixed(1)} years ago (${this._fmtDate(primary.created)}) and carries no expiration. Long-lived keys without expiry are a common operational hygiene issue.`,
+                description: `Primary key for ${primaryName} was created on ${this._fmtDate(primary.created)}, more than ten years ago, and carries no expiration. Long-lived keys without expiry are a common operational hygiene issue.`,
                 severity: 'low',
               });
               findings.riskScore += 3;

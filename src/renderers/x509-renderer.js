@@ -1268,10 +1268,11 @@ class X509Renderer {
 
         // ── Expired ──
         if (cert.notAfter && now > cert.notAfter) {
-          const daysExpired = Math.round((now - cert.notAfter) / (1000 * 60 * 60 * 24));
+          // The date, not the days since: the report of a file does not
+          // change from one day to the next.
           findings.detections.push({
             name: 'Expired Certificate',
-            description: `"${cn}" expired ${daysExpired} days ago (${cert.notAfterStr}).`,
+            description: `"${cn}" expired on ${cert.notAfterStr}.`,
             severity: 'low',
             group: 'validity',
           });

@@ -688,6 +688,13 @@ declared by the report's `unavailable` (`CAPS` in `src/node/analyse.js`),
 and on a mismatch the reports are written to `dist/node-parity/node/`
 (`LOUPE_DUMP=1` on the spec writes the page's to `dist/node-parity/page/`).
 
+Both sides analyse as of one fixed day (`tests/helpers/fixed-clock.js`),
+because a few findings are true or false by today's date (a certificate
+has expired, a key is more than ten years old) and a fixture's
+certificate runs out some day. Findings state the date, never the time
+elapsed since ("expired on …", not "expired 140 days ago"), so that a
+file's report is the same from one day to the next.
+
 ### YARA cost model
 
 | Path | Trigger | Thread | Gating |
