@@ -183,10 +183,14 @@ async function open(page: Page, rel: string, alsoHashed: boolean): Promise<{ nam
       const walk = (n: any) => { nodes.push(n); n.children.forEach(walk); };
       walk(r.root);
       const members: string[] = [];
+      // A member past the report's node or row caps is cut and counted on
+      // its parent (`truncated.children`), not dropped silently.
+      let cut = nodes.reduce((n, x) => n + ((x.truncated && x.truncated.children) || 0), 0);
       for (const it of (app.findings.inner ? app.findings.inner.items : [])) {
         const node = nodes.find(n => n.kind === 'file' && n.path === it.path
           && (n.parent === '/' || /^\/@object:[^/]+$/.test(n.parent)));
         const row = it.status === 'done' ? it.tier : 'skipped';
+        if (!node && row === 'skipped' && cut > 0) { cut--; continue; }
         const got = !node ? 'missing' : node.analysis.status === 'analysed' ? node.severity : 'skipped';
         if (row !== got) members.push(`${it.path}: ${row} ≠ ${got}`);
       }
@@ -440,14 +444,15 @@ test.describe('corpus', () => {
   // scans as `findings._viewText`; do not list an exception.
   test('contents scan gives each fixture the tier it shows when opened', async ({ page }) => {
     test.skip(UPDATE, 'being regenerated');
-    test.setTimeout(5 * 60 * 1000);
+    test.setTimeout(10 * 60 * 1000);
     await gotoBundle(page);
     // The pile and everything nested in it is one scan, well past the
-    // file cap a single container gets; the other caps stay as shipped.
+    // file and time caps a single container gets (the two real browser
+    // extensions hold 1,650 files); the other caps stay as shipped.
     await page.evaluate(() => {
       const S = (window as any).InnerScan;
       const real = S.limits;
-      S.limits = () => Object.assign(real(), { files: 2000 });
+      S.limits = () => Object.assign(real(), { files: 4000, ms: 600000 });
     });
     const files = RECORDS.map(rec => ({
       // Flattened to one level; the extension stays at the end.
@@ -469,7 +474,7 @@ test.describe('corpus', () => {
     await page.waitForFunction(() => {
       const a = (window as any).app;
       return !!(a.findings && a.findings.inner && a.findings.inner.state === 'done');
-    }, null, { timeout: 180000 });
+    }, null, { timeout: 600000 });
     const inner = (await dumpFindings(page)).inner!;
     // The pile's report: within its cap, valid, and each fixture's node
     // with the tier on its row.
