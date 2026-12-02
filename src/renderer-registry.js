@@ -1427,6 +1427,12 @@ class RendererRegistry {
       if (cmd === 'osascript') return null; // routed to scpt by registry
     }
 
+    // ── Source map ──────────────────────────────────────────────────────
+    // `{"version":3,"sources":[…],"sourcesContent":[…]}` for a script: a
+    // JSON document whose strings are the JavaScript it maps, read as that.
+    if (/^\s*\{\s*"version"\s*:\s*3\s*,/.test(h) && /"(?:sources|mappings)"\s*:/.test(h)
+        && /\.(?:[cm]?js|jsx|tsx?|vue|svelte)"/.test(h)) return 'js';
+
     // ── Ad-blocker filter list ──────────────────────────────────────────
     // `[Adblock Plus 2.0]` / `! Title: …` and then filter rules
     // (`||host^`, `##selector`, `@@exception`, `! comment`). A filter list
