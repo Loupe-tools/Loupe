@@ -77,6 +77,8 @@ test.describe('Timeline names', () => {
   });
 
   test('real logs and tables still open as Timelines', async () => {
+    // Some fifty Timeline loads, each waiting for the analysis of its file.
+    test.setTimeout(180_000);
     const files: string[] = [];
     for (const dir of ['examples/forensics', 'examples/office', 'tests/e2e-fixtures']) {
       for (const f of fs.readdirSync(path.join(REPO_ROOT, dir)).sort()) {
