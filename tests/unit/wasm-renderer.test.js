@@ -305,7 +305,7 @@ test('wasm: keylogger export → critical + T1056.001', async () => {
   assert.ok(f.capabilities.some((c) => c.id === 'T1056.001'));
 });
 
-test('wasm: large initial memory (≥256 pages) → medium', async () => {
+test('wasm: a large initial memory is shown, not rated', async () => {
   const bytes = [
     ...HEADER,
     ...memorySection(120, null), // 120 < 127 so single-byte LEB128 works
@@ -321,15 +321,15 @@ test('wasm: large initial memory (≥256 pages) → medium', async () => {
     { value: 100, configurable: true, writable: true });
   try {
     const f2 = await r.analyzeForSecurity(bufFrom(bytes), 'a.wasm');
-    assert.equal(f2.risk, 'medium');
-    assert.ok(f2.externalRefs.some((x) => /Large initial memory/.test(x.url)));
+    assert.equal(f2.risk, 'low', 'memory size is shown, not rated');
+    assert.ok(f2.externalRefs.some((x) => /Large initial memory/.test(x.url) && x.severity === 'low'));
   } finally {
     Object.defineProperty(WasmRenderer, 'MEMORY_LARGE_INITIAL',
       { value: orig, configurable: true, writable: true });
   }
 });
 
-test('wasm: huge max memory → high', async () => {
+test('wasm: a huge maximum memory is shown, not rated (Emscripten asks for 2-4 GiB)', async () => {
   // We can't naturally hit 16 384 with single-byte LEB128, so monkey-patch
   // MEMORY_HUGE_MAX down to 5 and feed max=10 in the fixture.
   const orig = WasmRenderer.MEMORY_HUGE_MAX;
@@ -339,8 +339,8 @@ test('wasm: huge max memory → high', async () => {
     const bytes = [...HEADER, ...memorySection(1, 10)];
     const r = new WasmRenderer();
     const f = await r.analyzeForSecurity(bufFrom(bytes), 'huge.wasm');
-    assert.equal(f.risk, 'high');
-    assert.ok(f.externalRefs.some((x) => /Huge maximum memory/.test(x.url)));
+    assert.equal(f.risk, 'low');
+    assert.ok(f.externalRefs.some((x) => /Maximum memory 10 pages/.test(x.url) && x.severity === 'low'));
   } finally {
     Object.defineProperty(WasmRenderer, 'MEMORY_HUGE_MAX',
       { value: orig, configurable: true, writable: true });

@@ -3739,7 +3739,10 @@ class PeRenderer {
       // entropy due to compressed images / icons / manifests.
       const totalImportFuncs = pe.imports.reduce((s, d) => s + d.functions.length, 0);
       const hasHighEntropyNonResource = pe.sections.some(s => s.entropy > 6.5 && s.name !== '.rsrc');
-      if (totalImportFuncs < 10 && hasHighEntropyNonResource) {
+      // A .NET assembly imports one function (_CorExeMain / _CorDllMain)
+      // and its .text holds IL, metadata and resources: that is how it is
+      // built, not packing.
+      if (totalImportFuncs < 10 && hasHighEntropyNonResource && !pe.dotnet) {
         if (!packerDetected) {
           _bumpRisk('Very few imports (' + totalImportFuncs + ') with high-entropy sections — likely packed', 2, 'high', 'packer');
         }
@@ -3941,10 +3944,15 @@ class PeRenderer {
             exportNames: pe.exports.names.map(n => n.name).filter(Boolean),
             forwardedExports: pe.exports.forwarders || [],
             ordinalOnlyCount: pe.exports.ordinalOnlyCount || 0,
+            originalFilename: (pe.versionInfo && pe.versionInfo.OriginalFilename) || '',
+            signed: !!(pe.certificates && pe.certificates.length),
           });
           if (expCounts.sideLoadHit) {
             findings.metadata['DLL Side-Load Host'] = 'Yes';
             _bumpRisk('DLL name is a known side-loading target (T1574.002)', 2, 'high', 'side-load');
+          } else if (expCounts.sideLoadGenuine) {
+            findings.metadata['DLL Side-Load Host'] = 'Name only (the library itself)';
+            _bumpRisk('DLL name is a known side-loading target; it is signed and its version information says it is that library', 0, 'low', 'library-hijack');
           }
           if (expCounts.forwarderCount) {
             findings.metadata['Forwarded Exports'] = String(expCounts.forwarderCount);

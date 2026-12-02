@@ -186,6 +186,7 @@ const BinaryExports = (() => {
 
     const out = {
       sideLoadHit: 0,
+      sideLoadGenuine: 0,
       forwarderCount: 0,
       ordinalOnly: ordinalOnlyCount,
       ordinalOnlyRatio,
@@ -198,7 +199,24 @@ const BinaryExports = (() => {
     // Only fires for libraries (PE DLLs, MH_DYLIB, ELF ET_DYN with
     // SONAME). An executable named "version.dll" would be nonsensical
     // but harmless; the loader won't use it as a side-loading target.
-    if (isLib && base && SIDE_LOADING.has(base)) {
+    // A signed library whose version resource names it by this very file
+    // name (OriginalFilename) is that library: the genuine runtime a
+    // package ships. It is still a name a planted copy can use, which the
+    // row says, but it is not evidence. A side-load payload is a different
+    // DLL wearing the name; one that copies the version resource as well
+    // is unsigned or carries a signature that is not its own (which the
+    // signature rows show), so an unsigned DLL keeps the row.
+    const original = _basename(shape.originalFilename || '');
+    if (isLib && base && SIDE_LOADING.has(base) && shape.signed && original && original === base) {
+      pushIOC(findings, {
+        type: IOC.PATTERN,
+        value: `DLL "${base}" is a documented T1574.002 side-loading name; its version information says it is that library`,
+        severity: 'low',
+        note: 'Hijack-libs / MITRE T1574.002 — the genuine library; a planted copy beside a signed app is the risk',
+        _noDomainSibling: true,
+      });
+      out.sideLoadGenuine = 1;
+    } else if (isLib && base && SIDE_LOADING.has(base)) {
       pushIOC(findings, {
         type: IOC.PATTERN,
         value: `DLL side-loading host — filename "${base}" is a documented T1574.002 target`,

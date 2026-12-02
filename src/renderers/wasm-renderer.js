@@ -42,10 +42,11 @@
 //     surface (file open, network connect, process spawn) and outside a
 //     trusted-runtime context (Wasmtime / Wasmer with capability-based
 //     gating) is uncommon in browser-delivered WASM.
-//   • Cryptominer signature — `_emscripten_random` + `cryptonight_*` /
-//     `argon2_*` / `keccak*` / `scrypt*` exports or imports — high.
-//   • Unusually-large initial memory (> 16 MiB) — medium (memory-mining
-//     primitive). Maximum-memory > 1 GiB — high.
+//   • Cryptominer signature — `cryptonight_*` exports or imports —
+//     critical. Argon2 / scrypt / Keccak are password hashes and SHA-3,
+//     shown at `low`.
+//   • Large initial memory (≥ 16 MiB) and a maximum of 1 GiB or more are
+//     shown at `low`: Emscripten and wasm-bindgen ask for that much.
 //   • Module-shape hash (`modulehash`) — Loupe-specific SHA-256 over the
 //     normalised import vector ("module|field|kind" sorted, joined by
 //     '\n', UTF-8). Independent of code-section perturbations so a
@@ -158,20 +159,22 @@ class WasmRenderer {
     // forks).
     { match: 'env/cryptonight',           severity: 'critical',
       technique: 'T1496', note: 'CryptoNight import — in-browser cryptominer (T1496)' },
-    { match: 'env/argon2',                severity: 'high',
-      technique: 'T1496', note: 'Argon2 KDF import — likely cryptominer (T1496)' },
-    { match: 'env/keccak',                severity: 'medium',
-      note: 'Keccak hash import — common cryptominer primitive' },
-    { match: 'env/scrypt',                severity: 'high',
-      technique: 'T1496', note: 'scrypt KDF import — likely cryptominer (T1496)' },
+    // Argon2, scrypt and Keccak are password hashes and SHA-3: what a
+    // password manager or a crypto library imports. Shown, not rated.
+    { match: 'env/argon2',                severity: 'low',
+      note: 'Argon2 KDF import — password hashing (also a mining primitive)' },
+    { match: 'env/keccak',                severity: 'low',
+      note: 'Keccak (SHA-3) hash import' },
+    { match: 'env/scrypt',                severity: 'low',
+      note: 'scrypt KDF import — password hashing (also a mining primitive)' },
   ]);
 
   // ── Suspicious export-name signatures ────────────────────────────────────
   static SUSPICIOUS_EXPORTS = Object.freeze([
     { match: /^cryptonight_/,             severity: 'critical',
       technique: 'T1496', note: 'CryptoNight export — in-browser cryptominer (T1496)' },
-    { match: /^argon2_/,                  severity: 'high',
-      technique: 'T1496', note: 'Argon2 export — likely cryptominer (T1496)' },
+    { match: /^argon2_/,                  severity: 'low',
+      note: 'Argon2 export — password hashing (also a mining primitive)' },
     { match: /^keylogger/i,               severity: 'critical',
       technique: 'T1056.001', note: 'keylogger export — credential capture primitive' },
     { match: /^stealer/i,                 severity: 'critical',
@@ -518,18 +521,18 @@ class WasmRenderer {
       if (parsed.memory.initial >= WasmRenderer.MEMORY_LARGE_INITIAL) {
         pushIOC(f, {
           type: IOC.PATTERN,
-          url: `Large initial memory — ${parsed.memory.initial} pages (${this._fmtBytes(parsed.memory.initial * 65536)}) — possible memory-mining or buffer-allocation attack primitive`,
-          severity: 'medium',
+          url: `Large initial memory — ${parsed.memory.initial} pages (${this._fmtBytes(parsed.memory.initial * 65536)})`,
+          severity: 'low',
         bucket: 'externalRefs' });
-        if (f.risk === 'low') escalateRisk(f, 'medium');
       }
       if (parsed.memory.maximum != null && parsed.memory.maximum >= WasmRenderer.MEMORY_HUGE_MAX) {
         pushIOC(f, {
           type: IOC.PATTERN,
-          url: `Huge maximum memory — ${parsed.memory.maximum} pages (≥ 1 GiB) — DoS / memory-exhaustion primitive`,
-          severity: 'high',
+          // A ceiling the module may grow to (Emscripten and wasm-bindgen
+          // set 2 or 4 GiB when memory can grow), not memory it takes.
+          url: `Maximum memory ${parsed.memory.maximum} pages (≥ 1 GiB) — the most the module may grow to`,
+          severity: 'low',
         bucket: 'externalRefs' });
-        escalateRisk(f, 'high');
       }
     }
 
