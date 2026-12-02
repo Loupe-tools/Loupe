@@ -621,6 +621,22 @@ pass, the indicator sweep, the contents scan over what the file holds,
 same method for `__loupeTest.analyseHeadless`. Never add a Node-only
 analyser or a Node branch in an analyser: make the page's code run.
 
+Where an analyser's step needs something a shim cannot give, the step
+asks for the capability rather than for the environment, and skips itself
+when it is missing: the PDF analyser draws a page to look for QR codes
+only if the canvas can draw one (`PdfRenderer.canDrawPage`). Never let a
+step run whose result the shim will throw away: pdf.js decodes every
+image on a page before it draws, and a small image can ask for
+gigabytes. What is skipped is declared in the report (`CAPS` in
+`src/node/analyse.js`).
+
+**Memory.** V8's heap cap on the analysis thread does not count typed
+arrays and buffers, which is where decoders put their output. The
+thread that talks to the client therefore watches the process's
+resident memory while a file is analysed and terminates the analysis
+thread once it has grown by more than `--memory-mb`
+(`src/node/host-analyser.js`; `tests/unit/node-memory-bound.test.js`).
+
 **How it is assembled** (`scripts/build/node_bundle.py`, lists in
 `scripts/build/js_sources.py`):
 

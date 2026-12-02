@@ -15,7 +15,12 @@
 //             stops it mid-loop, and the request fails with a message.
 //   • memory: the thread's heap is capped (`memoryMb`, Node's
 //             `resourceLimits`). A file that needs more ends the thread
-//             with an out-of-memory error instead of the process.
+//             with an out-of-memory error instead of the process. The
+//             heap cap does not cover typed arrays and buffers, which is
+//             where a decoder that runs away puts its memory, so while a
+//             job runs this thread also watches the process's resident
+//             memory: once it has grown by more than `memoryMb` since the
+//             job started, the analysis thread is terminated.
 //   • crash:  anything that ends the thread fails that request only. The
 //             next request starts a fresh thread.
 // Inside the thread PARSER_LIMITS still apply as in the page.
@@ -40,7 +45,12 @@ const LoupeAnalyser = (() => {
       timeoutMs: 120000, memoryMb: 1024, maxBytes: 64 * 1024 * 1024,
       cacheEntries: 16, cacheBytes: 256 * 1024 * 1024, searchMs: 15000,
       log: () => {}, verbose: false, recycleAfter: 200,
+      // How often the memory watch looks, in ms. Memory can be taken at
+      // hundreds of MB a second, so this is what the bound overshoots by.
+      memoryPollMs: 25,
     }, cfg || {});
+    const memoryBytes = c.memoryMb * 1024 * 1024;
+    const rss = () => process.memoryUsage.rss();
 
     let worker = null;
     let ready = null;
@@ -117,17 +127,30 @@ const LoupeAnalyser = (() => {
         jobs++;
         const id = nextId++;
         return new Promise((resolve, reject) => {
-          const timer = setTimeout(() => {
+          const stop = (err) => {
             if (!pending.has(id)) return;
             pending.delete(id);
+            clearTimeout(timer);
+            clearInterval(watch);
             if (worker === w) worker = null;
             w.terminate();
-            reject(new AnalysisError('timeout', 'The analysis took longer than ' + Math.round(ms / 1000)
-              + ' s and was stopped (--timeout). The file may be built to make analysis slow.'));
-          }, ms);
+            reject(err);
+          };
+          const timer = setTimeout(() => stop(new AnalysisError('timeout', 'The analysis took longer than '
+            + Math.round(ms / 1000) + ' s and was stopped (--timeout). The file may be built to make analysis slow.')), ms);
+          // Resident memory the process has gained since this job began:
+          // the thread's heap, and the typed arrays and buffers its heap
+          // cap does not count.
+          const before = rss();
+          const watch = setInterval(() => {
+            if (rss() - before > memoryBytes) {
+              stop(new AnalysisError('memory', 'The analysis needed more than ' + c.memoryMb
+                + ' MB of memory and was stopped (--memory-mb). The file may be built to exhaust memory.'));
+            }
+          }, c.memoryPollMs);
           pending.set(id, {
-            resolve: (v) => { clearTimeout(timer); resolve(v); },
-            reject: (e) => { clearTimeout(timer); reject(e); },
+            resolve: (v) => { clearTimeout(timer); clearInterval(watch); resolve(v); },
+            reject: (e) => { clearTimeout(timer); clearInterval(watch); reject(e); },
           });
           w.postMessage(Object.assign({ id }, msg), transfer || []);
         });

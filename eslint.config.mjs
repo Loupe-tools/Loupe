@@ -135,7 +135,7 @@ const GLOBALS = WORKER_SPEC
 // ordinary Node code.
 const NODE_REALM_FILES = ['src/node/html-entities.js', 'src/node/dom.js', 'src/node/png.js', 'src/node/realm.js', 'src/node/analyse.js', 'src/node/views.js'];
 const NODE_BUILD = readonly(['structuredClone', 'setImmediate', '__LOUPE_NODE_WORKERS', '__loupeAnalysisRealm', '__loupeReportRealm']);
-const NODE_HOST = readonly(['require', 'process', 'module', '__filename', 'Buffer']);
+const NODE_HOST = readonly(['require', 'process', 'module', '__filename', 'Buffer', 'setInterval', 'clearInterval']);
 const NODE_REALM_GLOBALS = { ...PLATFORM, ...VENDORED, ...BUILD_STAMPED, ...NODE_GUARDED, ...sourceGlobals(true), ...NODE_BUILD };
 const NODE_HOST_GLOBALS = { ...NODE_REALM_GLOBALS, ...NODE_HOST };
 

@@ -121,6 +121,7 @@ through `tests/helpers/mcp-client.js` or `require()`d:
 | File | Checks |
 |---|---|
 | `node-parity.test.js` | every fixture: Timeline or not, the tier in `expected.jsonl`, and the report equal to the page's (`tests/fixtures/node-parity.jsonl`, recorded by `tests/e2e-fixtures/node-parity.spec.ts`); the two lists of declared differences (`NODE_GAPS`, `VIEW`) may only shrink. ~15 s. |
+| `node-memory-bound.test.js` | memory that is not on the JavaScript heap: a file whose decompressed buffers pass `--memory-mb` is stopped and the next request is served; a PDF's page images are not decoded where no page can be drawn |
 | `node-mcp-protocol.test.js` | handshake and version negotiation, `tools/list` schemas, ping, every JSON-RPC error path, batches, an over-long line, cancellation, exit on EOF |
 | `node-mcp-tools.test.js` | root scoping (`..`, symlinks, FIFOs, folders, size, NUL), each tool, answer sizes, fencing on hostile files, determinism, changed and deleted files, the analysis thread's time and memory bounds |
 | `node-mcp-contract.test.js` | the modules a full session loads and the sockets it opens (none); two builds give the same bytes |

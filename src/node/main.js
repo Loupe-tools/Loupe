@@ -33,7 +33,7 @@ const LoupeMain = (() => {
     '    --root DIR          a folder whose files may be analysed (at least one; repeatable)',
     '    --max-file-mb N     largest file analysed (default 64)',
     '    --timeout S         seconds one analysis may take (default 120)',
-    '    --memory-mb N       heap of the analysis thread (default 1024)',
+    '    --memory-mb N       memory one analysis may use, in MB (default 1024)',
     '    --cache N           reports kept in memory (default 16)',
     '    --verbose           the analysis thread\'s console on stderr',
     '',

@@ -1,0 +1,109 @@
+'use strict';
+// ════════════════════════════════════════════════════════════════════════════
+// node-memory-bound.test.js — the Node build's memory bound holds for memory
+// that is not on the JavaScript heap.
+//
+// The analysis thread's heap is capped by V8, but a decoder puts its output
+// in typed arrays and buffers, which that cap does not count. Two things
+// keep a file from taking the process's memory through them:
+//
+//   • the memory watch (src/node/host-analyser.js): the analysis thread is
+//     stopped once the process has gained more than `memoryMb` of resident
+//     memory since the job began;
+//   • the PDF analyser does not ask pdf.js to draw a page into a canvas
+//     that cannot draw one (the Node build's): drawing decodes every image
+//     on the page, and a few hundred bytes of image can ask for gigabytes.
+//
+// Both files are made here: nothing in them is hostile outside this test.
+// ════════════════════════════════════════════════════════════════════════════
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const zlib = require('node:zlib');
+
+const REPO = path.resolve(__dirname, '..', '..');
+const BUNDLE = path.join(REPO, 'dist', 'loupe-mcp.js');
+const MB = 1024 * 1024;
+
+// A one-page PDF whose only content is a w × h grey image of zeros.
+function imagePdf(w, h) {
+  const img = zlib.deflateSync(Buffer.alloc(w * h), { level: 9 });
+  const content = Buffer.from('200 0 0 200 0 0 cm\n/Im Do\n');
+  const parts = [Buffer.from('%PDF-1.4\n%\xb5\xb6\n', 'latin1')];
+  const offsets = [];
+  let size = parts[0].length;
+  const push = (b) => { parts.push(b); size += b.length; };
+  const add = (n, dict, stream) => {
+    offsets[n] = size;
+    push(Buffer.from(n + ' 0 obj\n' + dict + '\n', 'latin1'));
+    if (stream) { push(Buffer.from('stream\n')); push(stream); push(Buffer.from('\nendstream\n')); }
+    push(Buffer.from('endobj\n'));
+  };
+  add(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  add(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
+  add(3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /XObject << /Im 5 0 R >> >> >>');
+  add(4, '<< /Length ' + content.length + ' >>', content);
+  add(5, '<< /Type /XObject /Subtype /Image /Width ' + w + ' /Height ' + h
+    + ' /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length ' + img.length + ' >>', img);
+  const xref = size;
+  let table = 'xref\n0 6\n0000000000 65535 f \n';
+  for (let n = 1; n <= 5; n++) table += String(offsets[n]).padStart(10, '0') + ' 00000 n \n';
+  push(Buffer.from(table + 'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n'));
+  return Buffer.concat(parts);
+}
+
+let tmp;
+test.before(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-mem-')); });
+test.after(() => { if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); });
+
+test('an analysis whose buffers pass --memory-mb is stopped, and the next request is served', { timeout: 120000 }, async () => {
+  assert.ok(fs.existsSync(BUNDLE), 'dist/loupe-mcp.js is missing: python3 scripts/build.py --node');
+  const L = require(BUNDLE);
+  // 250 MB of zeros in a quarter of a megabyte: inside Loupe's own
+  // decompression limit, and none of it on the JavaScript heap.
+  const bomb = path.join(tmp, 'zeros.bin.gz');
+  fs.writeFileSync(bomb, zlib.gzipSync(Buffer.alloc(250 * MB), { level: 1 }));
+  assert.ok(fs.statSync(bomb).size < 2 * MB);
+  const small = path.join(tmp, 'note.txt');
+  fs.writeFileSync(small, 'Nothing to see.\n');
+
+  const roots = L.LoupeFiles.makeRoots([tmp]);
+  const an = L.LoupeAnalyser.create({ memoryMb: 192, timeoutMs: 60000 });
+  const before = process.memoryUsage.rss();
+  try {
+    await assert.rejects(an.open(L.LoupeFiles.locate(roots, bomb), { roots }),
+      (e) => e.code === 'memory' && /192 MB/.test(e.message) && /built to exhaust memory/.test(e.message));
+    // Stopped near the bound, not after the whole 250 MB and its copies.
+    const gained = (process.memoryUsage.rss() - before) / MB;
+    assert.ok(gained < 192 + 200, 'the process gained ' + Math.round(gained) + ' MB');
+    // A fresh thread serves the next request.
+    const ok = await an.open(L.LoupeFiles.locate(roots, small), { roots });
+    assert.equal(ok.entry.report.root.severity, 'low');
+  } finally {
+    await an.close();
+  }
+});
+
+test('a PDF page is not drawn where nothing can draw it, so its images are not decoded', { timeout: 120000 }, async () => {
+  const L = require(BUNDLE);
+  // A quarter-megabyte PDF whose page image is 16 000 × 16 000: 256 MB
+  // decoded, a gigabyte once pdf.js makes it RGBA.
+  const pdf = path.join(tmp, 'big-image.pdf');
+  fs.writeFileSync(pdf, imagePdf(16000, 16000));
+  assert.ok(fs.statSync(pdf).size < 1 * MB);
+
+  const roots = L.LoupeFiles.makeRoots([tmp]);
+  const an = L.LoupeAnalyser.create({ memoryMb: 192, timeoutMs: 60000 });
+  try {
+    // Within 192 MB: decoding the image would pass that several times over.
+    const { entry } = await an.open(L.LoupeFiles.locate(roots, pdf), { roots });
+    assert.equal(entry.report.root.format.id, 'pdf');
+    // The report says what was not looked for.
+    assert.ok(entry.report.unavailable.some(u => u.id === 'qr'), 'the report declares that pages were not searched for QR codes');
+  } finally {
+    await an.close();
+  }
+});
