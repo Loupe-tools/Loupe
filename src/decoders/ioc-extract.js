@@ -107,7 +107,7 @@ Object.assign(EncodedContentDetector.prototype, {
       add(IOC.URL, url, 'high');
     }
 
-    for (const m of text.matchAll(/\b[a-zA-Z0-9._%+\-]{2,}@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,6}\b/g))
+    for (const m of text.matchAll(/\b[a-zA-Z0-9._%+\-]{2,64}@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,6}\b/g))
       add(IOC.EMAIL, m[0], 'medium');
     for (const m of text.matchAll(/(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?![\d.])/g)) {
       const parts = m[0].split('.').map(Number);

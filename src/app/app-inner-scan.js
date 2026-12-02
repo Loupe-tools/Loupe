@@ -63,6 +63,8 @@
 
 const InnerScan = {
   RANK: Object.freeze({ low: 1, medium: 2, high: 3, critical: 4 }),
+  // What `_innerWithin` resolves when a file ran out of time.
+  TIMED_OUT: Object.freeze({ timedOut: true }),
   LABEL: Object.freeze({ critical: 'CRITICAL', high: 'HIGH', medium: 'MEDIUM' }),
 
   // Formats whose analysed text is the file's own text. For these the
@@ -86,7 +88,7 @@ const InnerScan = {
     const L = PARSER_LIMITS;
     return {
       files: L.INNER_MAX_FILES, fileBytes: L.INNER_MAX_FILE_BYTES, bytes: L.INNER_MAX_BYTES,
-      depth: L.INNER_MAX_DEPTH, ms: L.INNER_TIME_MS, textBytes: L.INNER_TEXT_BYTES,
+      depth: L.INNER_MAX_DEPTH, ms: L.INNER_TIME_MS, fileMs: L.INNER_FILE_MS, textBytes: L.INNER_TEXT_BYTES,
     };
   },
 
@@ -419,8 +421,9 @@ extendApp({
       let res = null;
       for (let attempt = 0; attempt < 3; attempt++) {
         const loadToken = this._loadToken;
-        res = await this._innerAnalyze(scan, file, buffer);
+        res = await this._innerWithin(L.fileMs, (run) => this._innerAnalyze(scan, file, buffer, null, run));
         if (scan.stopped) return item;
+        if (res === InnerScan.TIMED_OUT) return skip('time');
         if (this._loadToken === loadToken) break;
         if (!(await this._innerScanGate(scan))) return item;
       }
@@ -459,6 +462,35 @@ extendApp({
       if (err && err.message === 'superseded') { scan.stopped = true; return item; }
       this._reportNonFatal('inner-scan:' + name, err, { silent: true });
       return skip('error');
+    }
+  },
+
+  // `work()`, or `InnerScan.TIMED_OUT` once `ms` have passed. A file
+  // whose analysis runs past its budget (a regular expression gone
+  // quadratic on a long line, a decoder chasing a huge blob) must not
+  // hold up the rest: its worker jobs are stopped, which ends what runs
+  // there, and whatever it still does on this thread is dropped. Work on
+  // this thread cannot be interrupted, so a synchronous step is over
+  // before the timer is seen; the renderer has its own watchdog.
+  // `work(run)` gets `run.late`, set once it is abandoned: it must not
+  // start another worker job then, or that job would supersede the next
+  // file's on the same channel.
+  async _innerWithin(ms, work) {
+    const run = { late: false };
+    if (!(ms > 0)) return work(run);
+    let timer = null;
+    const job = work(run);
+    const late = new Promise((resolve) => { timer = setTimeout(() => resolve(InnerScan.TIMED_OUT), ms); });
+    try {
+      const out = await Promise.race([job, late]);
+      if (out === InnerScan.TIMED_OUT) {
+        run.late = true;
+        job.catch(() => null);   // its late result or its rejection is dropped
+        if (window.WorkerManager && WorkerManager.cancelInner) WorkerManager.cancelInner();
+      }
+      return out;
+    } finally {
+      clearTimeout(timer);
     }
   },
 
@@ -507,8 +539,9 @@ extendApp({
   // the YARA rows and the decoded payloads. `limits` defaults to the
   // scan's (`InnerScan.limits()`); the Node build passes its own for the
   // file it was given (src/node/analyse.js).
-  async _innerAnalyze(scan, file, buffer, limits) {
+  async _innerAnalyze(scan, file, buffer, limits, run) {
     const L = limits || InnerScan.limits();
+    const abandoned = () => { if (run && run.late) throw new Error('inner-late'); };
     const ctx = Object.create(this);
     ctx._headless = true;
     ctx.findings = RenderRoute._emptyFindings();
@@ -529,6 +562,7 @@ extendApp({
     } finally {
       this._archiveBudget = shownBudget;
     }
+    abandoned();
     const cf = ctx.findings || RenderRoute._emptyFindings();
     const format = (result && (result.formatTag || result.dispatchId)) || '';
     const dispatchId = (result && result.dispatchId) || '';
@@ -652,6 +686,7 @@ extendApp({
     ctx._mergeEncodedContent(cf.encodedContent, text);
     cf.encodedContent = (cf.encodedContent || []).filter(ef => ef && !ef._detectionOnly);
     if (cf.reconstructedScript) {
+      abandoned();
       try {
         await ctx._reassemblyAnalyze(cf, decodedWm);
       } catch (e) {

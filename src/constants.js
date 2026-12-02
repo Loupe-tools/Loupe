@@ -88,6 +88,10 @@ const PARSER_LIMITS = Object.freeze({
   //   INNER_MAX_BYTES      bytes analysed in total.
   //   INNER_MAX_DEPTH      container-in-container levels followed.
   //   INNER_TIME_MS        wall-clock budget for one scan.
+  //   INNER_FILE_MS        wall-clock budget for one file in it: past it
+  //                        the file's analysis is abandoned (its worker
+  //                        jobs stopped), it is marked as not analysed and
+  //                        the scan goes on.
   //   INNER_TEXT_BYTES     decoded text given to the indicator and
   //                        decoder passes per file.
   INNER_MAX_FILES:                 300,
@@ -95,6 +99,7 @@ const PARSER_LIMITS = Object.freeze({
   INNER_MAX_BYTES:                 192 * 1024 * 1024,
   INNER_MAX_DEPTH:                 3,
   INNER_TIME_MS:                   90_000,
+  INNER_FILE_MS:                   30_000,
   INNER_TEXT_BYTES:                2 * 1024 * 1024,
 
   // ── Report model (src/report-model.js) ───────────────────

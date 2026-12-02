@@ -108,7 +108,7 @@ function _unwrapSafeLink(url) {
       if (data) {
         let dataDecoded = data;
         try { dataDecoded = decodeURIComponent(data); } catch (_) { /* keep raw */ }
-        const emailRe = /\b[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}\b/g;
+        const emailRe = /\b[a-zA-Z0-9._%+\-]{1,64}@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}\b/g;
         let em;
         while ((em = emailRe.exec(dataDecoded)) !== null) {
           if (!emails.includes(em[0])) emails.push(em[0]);
@@ -429,7 +429,7 @@ function extractInterestingStringsCore(text, opts) {
 
   // ── Email extraction ───────────────────────────────────────────────────
   /* safeRegex: builtin */
-  for (const m of _matchAll(full, /\b[a-zA-Z0-9._%+\-]{2,}@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,6}\b/g)) {
+  for (const m of _matchAll(full, /\b[a-zA-Z0-9._%+\-]{2,64}@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,6}\b/g)) {
     add(IOC.EMAIL, m[0], 'info', null, { offset: m.index, length: m[0].length });
   }
 
@@ -672,7 +672,7 @@ function extractInterestingStringsCore(text, opts) {
   }
 
   /* safeRegex: builtin */
-  const defangedEmailRe = /\b[a-zA-Z0-9._%+\-]+\[@\][a-zA-Z0-9.\-\[\]]+\b/g;
+  const defangedEmailRe = /\b[a-zA-Z0-9._%+\-]{1,64}\[@\][a-zA-Z0-9.\-\[\]]+\b/g;
   for (const m of _matchAll(full, defangedEmailRe)) {
     const result = _refangString(m[0]);
     if (result) {
