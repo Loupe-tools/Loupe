@@ -223,6 +223,7 @@ class NpmRenderer {
         onOpen: (entry) => this._extractTarEntry(bytes, entry._tarRef || entry, parsed, wrap),
         showDate: true,
         expandAll: 'auto',
+        verdicts: true,
       });
       section.appendChild(tree);
       wrap.appendChild(section);
@@ -307,6 +308,14 @@ class NpmRenderer {
     const bytes = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer);
     const parsed = await this._parseInput(bytes, fileName);
     f.npmInfo = parsed;
+    // The package's files, for the contents scan; package.json is the
+    // manifest analysed here.
+    if (parsed.tarEntries && parsed._tarBytes && typeof InnerFiles !== 'undefined') {
+      const tar = parsed._tarBytes;
+      const own = parsed.manifestPath || 'package/package.json';
+      f._innerFiles = InnerFiles.codeFirst(parsed.tarEntries.filter(e => !e.dir && e.size > 0 && e.path !== own)
+        .map(e => InnerFiles.entry(e.path, e.size, () => TarParser.extractEntry(tar, e))));
+    }
 
     const manifestText = parsed.manifestText || '';
     const locate = (needle) => {
@@ -1066,6 +1075,8 @@ class NpmRenderer {
   async _parseTarBytes(tarBytes, parsed) {
     const entries = TarParser.parse(tarBytes);
     parsed.tarEntries = entries;
+    // The inflated tar, for reading members (not part of the parse data).
+    Object.defineProperty(parsed, '_tarBytes', { value: tarBytes, enumerable: false, configurable: true });
     parsed.unpackedSize = entries.reduce((s, e) => s + (e.dir ? 0 : (e.size || 0)), 0);
 
     // Pull package.json out of the tarball — the conventional path is
@@ -1074,6 +1085,7 @@ class NpmRenderer {
     const preferred = entries.find(e => !e.dir && e.path === 'package/package.json');
     const fallback = preferred || entries.find(e => !e.dir && /(?:^|\/)package\.json$/.test(e.path));
     if (fallback) {
+      parsed.manifestPath = fallback.path;
       const data = TarParser.extractEntry(tarBytes, fallback);
       const text = data ? new TextDecoder('utf-8', { fatal: false }).decode(data) : '';
       const normalised = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');

@@ -123,3 +123,10 @@ test('the bundled nested example is what its generator writes', () => {
   const start = 30 + nameLen + extraLen;
   assert.deepEqual(zlib.inflateRawSync(zipBytes.subarray(start, start + compSize)), doc);
 });
+
+test('codeFirst: scripts, pages and binaries before data, then media; stable', () => {
+  const list = ['images/a.png', 'data.json', 'js/app.js', 'fonts/x.woff2', 'popup.html', 'lib/core.wasm', 'b.svg', 'js/b.js', 'v1.2/notes']
+    .map(p => InnerFiles.entry(p, 1, () => null));
+  assert.deepEqual(Array.from(InnerFiles.codeFirst(list), e => e.path),
+    ['js/app.js', 'popup.html', 'lib/core.wasm', 'js/b.js', 'data.json', 'b.svg', 'v1.2/notes', 'images/a.png', 'fonts/x.woff2']);
+});

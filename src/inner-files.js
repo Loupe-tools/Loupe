@@ -84,22 +84,43 @@ const InnerFiles = {
   // The members of a JSZip archive, by the paths JSZip gives them (the
   // paths ArchiveTree shows). `skip(path)` leaves a member out. A member
   // whose declared ratio is past MAX_RATIO is left out, as it is from the
-  // listing; at most MAX_ENTRIES are listed.
-  fromZip(zip, skip) {
-    const out = [];
+  // listing; at most MAX_ENTRIES are listed. `opts.codeFirst` orders the
+  // list with `InnerFiles.codeFirst` before it is cut.
+  fromZip(zip, skip, opts) {
+    let out = [];
     if (!zip || typeof zip.forEach !== 'function') return out;
     const L = (typeof PARSER_LIMITS !== 'undefined') ? PARSER_LIMITS : {};
     const maxEntries = L.MAX_ENTRIES || 10000;
     const maxRatio = L.MAX_RATIO || 100;
+    const all = !!(opts && opts.codeFirst);
     zip.forEach((path, entry) => {
-      if (entry.dir || out.length >= maxEntries) return;
+      if (entry.dir || (!all && out.length >= maxEntries)) return;
       if (skip && skip(path)) return;
       const uncomp = entry._data ? (entry._data.uncompressedSize || 0) : 0;
       const comp = entry._data ? (entry._data.compressedSize || 0) : 0;
       if (comp > 0 && uncomp / comp > maxRatio) return;
       out.push(InnerFiles.entry(path, uncomp, () => InnerFiles.readZipEntry(entry)));
     });
+    if (all) out = InnerFiles.codeFirst(out).slice(0, maxEntries);
     return out;
+  },
+
+  // A package's members in the order the contents scan should reach them
+  // when it cannot reach all (INNER_MAX_FILES): what runs first (scripts,
+  // pages, binaries), then other text and data, then images, fonts and
+  // media. Stable within each group. The order only decides what is
+  // analysed before a limit; each file is still analysed by its bytes.
+  codeFirst(list) {
+    const CODE = /^(?:js|mjs|cjs|jsm|ts|html?|xhtml|xul|wasm|dll|exe|sys|node|so|dylib|ps1|psm1|bat|cmd|vbs|wsf|hta|sh|py|jar)$/;
+    const MEDIA = /^(?:png|jpe?g|gif|webp|ico|bmp|avif|tiff?|woff2?|ttf|otf|eot|mp[34]|webm|ogg|wav|flac|m4a)$/;
+    const ext = (p) => {
+      const s = String(p || '').replace(/^.*[\\/]/, '');
+      if (typeof FileFormat !== 'undefined' && FileFormat.ext) return FileFormat.ext(s);
+      const m = /\.([A-Za-z0-9]+)$/.exec(s);
+      return m ? m[1].toLowerCase() : '';
+    };
+    const rank = (e) => { const x = ext(e.path); return CODE.test(x) ? 0 : MEDIA.test(x) ? 2 : 1; };
+    return (list || []).map((e, i) => [rank(e), i, e]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(t => t[2]);
   },
 
   // The largest member the contents scan will extract.

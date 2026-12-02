@@ -30,6 +30,12 @@
 // Depends on: constants.js (IOC, escHtml), JSZip (vendor), DOMParser (built-in)
 // ════════════════════════════════════════════════════════════════════════════
 class MsixRenderer {
+  // The files the package's own analysis reads (manifests, block map,
+  // signature, catalog), left out of the contents scan's list.
+  static ownFile(path) {
+    return /^(?:AppxManifest\.xml|AppxBundleManifest\.xml|AppxBlockMap\.xml|AppxSignature\.p7x|\[Content_Types\]\.xml|AppxMetadata\/.*)$/i.test(path);
+  }
+
 
   // Restricted capabilities (<rescap:Capability>) need a Store
   // declaration. Most are what packaging a Win32 desktop app means
@@ -677,6 +683,7 @@ class MsixRenderer {
         }
       },
       expandAll: 'auto',
+      verdicts: true,
     });
     sec.appendChild(tree);
     return sec;
@@ -711,6 +718,8 @@ class MsixRenderer {
         parsed.hasCodeIntegrityCat = !!zip.file('AppxMetadata/CodeIntegrity.cat');
         parsed.hasBlockMap = !!zip.file('AppxBlockMap.xml');
         parsed.containerKind = hasBundle ? 'bundle' : 'package';
+        // The package's files, for the contents scan.
+        if (typeof InnerFiles !== 'undefined') f._innerFiles = InnerFiles.fromZip(zip, MsixRenderer.ownFile, { codeFirst: true });
         // Mirror the render path: decorate with parsed p7x + computed
         // PublisherId so `_assess` (called below) emits the same
         // signer-mismatch / malformed-envelope risks here that the
