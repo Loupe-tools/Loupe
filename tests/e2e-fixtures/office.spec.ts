@@ -69,11 +69,12 @@ test.describe('Office (OOXML / CFB / OpenDocument)', () => {
     expect(findings.risk).toBe('low');
   });
 
-  test('legacy .doc fires MSI_Network_Indicators / Embedded_ZIP rules', async () => {
+  test('legacy .doc: an embedded object stored as a ZIP is structure, not a finding', async () => {
     const findings = await loadFixture(ctx.page, 'examples/office/example.doc');
     const rules = ruleNames(findings);
     expect(rules).toContain('Embedded_Compressed_Stream');
-    expect(rules.some(r => /MSI_Network_Indicators|Embedded_ZIP/.test(r))).toBe(true);
+    expect(rules).not.toContain('Embedded_ZIP_In_Non_Archive');
+    expect(findings.risk).toBe('low');
   });
 
   test('legacy .ppt fires Embedded_Compressed_Stream', async () => {

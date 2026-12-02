@@ -15,11 +15,17 @@ import {
 test.describe('Windows installers', () => {
   const ctx = useSharedBundlePage();
 
-  test('MSI installer parses with Pattern + Info rows', async () => {
+  test('MSI installer parses with Pattern + Info rows; being an installer is not a verdict', async () => {
     const findings = await loadFixture(ctx.page, 'examples/windows-installers/example.msi');
     expect(findings.iocTypes).toContain('Pattern');
     expect(findings.iocTypes).toContain('Info');
-    expect(isRiskAtLeast(findings.risk, 'medium')).toBe(true);
+    expect(findings.risk).toBe('low');
+  });
+
+  test('MSI whose custom action downloads and runs PowerShell is critical, and says so', async () => {
+    const findings = await loadFixture(ctx.page, 'examples/windows-installers/script-custom-action.msi');
+    expect(findings.risk).toBe('critical');
+    expect(findings.verdict!.drivers.some(d => /downloads and runs/.test(d.label))).toBe(true);
   });
 
   test('MSIX package with a hijacked alias and elevation is high', async () => {
