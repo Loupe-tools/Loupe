@@ -117,17 +117,18 @@ test.describe('contents scan', () => {
     expect(byPath.get('macro-dropper.docm')!.tier).toBe('critical');
     expect(byPath.get('ps-obfuscation.ps1')!.tier).toBe('critical');
     expect(byPath.get('example.pdf')!.tier).toBe('low');
-    // A log or table opens as a Timeline; it is not analysed here and says so.
-    expect(byPath.get('json-example.csv')).toMatchObject({ status: 'skipped', why: 'timeline' });
+    // A log or table opens as a Timeline, and is analysed here like any
+    // other file.
+    expect(byPath.get('json-example.csv')).toMatchObject({ status: 'done', tier: 'low' });
 
     await expect(treeRow(page, 'macro-dropper.docm').locator('.inner-chip-critical')).toBeVisible();
     await expect(treeRow(page, 'example.pdf').locator('.inner-chip')).toHaveText('nothing found');
-    await expect(treeRow(page, 'json-example.csv').locator('.inner-chip')).toHaveText('not analysed');
+    await expect(treeRow(page, 'json-example.csv').locator('.inner-chip')).toHaveText('nothing found');
     const status = page.locator('#page-container .inner-status');
-    await expect(status).toContainText('Contents analysed: 3 files');
+    await expect(status).toContainText('Contents analysed: 4 files');
     await expect(status).toContainText('2 critical');
-    await expect(status).toContainText('1 nothing found');
-    await expect(status).toContainText('1 not analysed');
+    await expect(status).toContainText('2 nothing found');
+    await expect(status).not.toContainText('not analysed');
 
     // Flat view: the Verdict column sorts the worst files to the top.
     await page.locator('#page-container [data-arch-view="flat"]').click();
@@ -135,7 +136,26 @@ test.describe('contents scan', () => {
     const order = await page.locator('#page-container tr.arch-flat-row').evaluateAll(
       rows => rows.map(r => (r as HTMLElement).dataset.archPath));
     expect(order.slice(0, 2).sort()).toEqual(['macro-dropper.docm', 'ps-obfuscation.ps1']);
-    expect(order[3]).toBe('json-example.csv');
+    expect(order.slice(2).sort()).toEqual(['example.pdf', 'json-example.csv']);
+  });
+
+  test('payloads under log and table names are rated by what they hold', async ({ page }) => {
+    // A DDE formula CSV, a shell dropper named `.log` and an HTML page
+    // named `.csv`: none of them is left to the Timeline unanalysed.
+    await drop(page, ['examples/archives/log-named-payloads.zip']);
+    const f = await dumpFindings(page);
+    expect(f.risk).toBe('critical');
+    const items = Object.fromEntries(f.inner!.items.map(i => [i.path, [i.status, i.tier]]));
+    expect(items).toEqual({
+      'dde.csv': ['done', 'critical'], 'run.log': ['done', 'medium'], 'page.csv': ['done', 'high'],
+    });
+    expect(f.verdict!.drivers[0].source).toBe('inner');
+    expect(f.verdict!.drivers[0].label).toMatch(/^dde\.csv: Weaponised formula-injection payload/);
+    expect(await banner(page)).toMatch(/^CRITICAL — dde\.csv: /);
+    const reasons = f.inner!.items.map(i => i.reason).join('\n');
+    expect(reasons).toMatch(/Bash_Live_Fetch_Pipe_Shell|pipe-to-shell/);
+    expect(reasons).toMatch(/Obfuscated JavaScript/);
+    await expect(page.locator('#page-container .inner-status')).toContainText('Contents analysed: 3 files');
   });
 
   test('the scan keeps going while one of the files is open, and the list is complete on return', async ({ page }) => {

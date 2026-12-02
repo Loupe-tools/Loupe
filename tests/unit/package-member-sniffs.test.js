@@ -17,6 +17,7 @@ const ctx = loadModules([
   'src/constants.js',
   'src/file-format.js',
   'src/decompressor.js',
+  'src/text-shape.js',
   'src/renderer-registry.js',
 ], { expose: ['RendererRegistry', 'Decompressor'] });
 const { RendererRegistry: R } = ctx;
@@ -105,6 +106,7 @@ const timeline = (() => {
   let mix = null;
   const sandbox = { extendApp: (o) => { mix = o; }, TextDecoder, console };
   vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'text-shape.js'), 'utf8'), sandbox);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'app', 'timeline', 'timeline-router.js'), 'utf8'), sandbox);
   return (text) => mix._sniffTimelineContent.call(mix, new TextEncoder().encode(text).buffer);
 })();

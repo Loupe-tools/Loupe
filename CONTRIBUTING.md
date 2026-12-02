@@ -617,8 +617,8 @@ no npm dependencies, built from the same `src/` by `python3 scripts/build.py
 
 **One analysis.** A file is analysed by `App._analyseFile`
 (`src/app/app-inner-scan.js`): the page's headless path, the one its
-contents scan runs for every file inside a container (Timeline check,
-registry detection, the format's `analyzeForSecurity`, YARA, the decoder
+contents scan runs for every file inside a container, a log or table the
+page opens as a Timeline included (registry detection, the format's `analyzeForSecurity`, YARA, the decoder
 pass, the indicator sweep, the contents scan over what the file holds,
 `LoupeReport.build`), with the file's own text whole. The page runs the
 same method for `__loupeTest.analyseHeadless`. Never add a Node-only
@@ -1449,9 +1449,14 @@ subtly misbehave.
   `app-sidebar-focus.js` after `app-sidebar.js`; `app-settings.js`
   after `app-ui.js`.
 - **Timeline route (`src/app/timeline/`) is analysis-bypass** — owns
-  the only viewer path for CSV / TSV / EVTX / SQLite, but pushes no
+  the opened view of CSV / TSV / EVTX / SQLite / logs, but pushes no
   IOCs, mutates no `app.findings`, runs no `EncodedContentDetector`.
-  EVTX is the sole exception via `EvtxDetector.analyzeForSecurity`.
+  EVTX is the sole exception via `EvtxDetector.analyzeForSecurity`. It is
+  a choice of view, not of analysis: the contents scan and the Node build
+  analyse the same bytes through the registry (`csv`, `json`, `evtx`,
+  `pcap`, `sqlite`, `plaintext`). A Timeline name on text that is plainly
+  something else (`TextShape.notRows`, `src/text-shape.js`) opens in the
+  analyser instead, as binary content does.
 - **`EncodedContentDetector` is split** — class root in
   `src/encoded-content-detector.js`, helper modules under
   `src/decoders/` attached via prototype mixin. Canonical load order

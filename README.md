@@ -75,7 +75,7 @@ The full list, with what Loupe extracts from each format, is in [FEATURES.md](FE
 
 - **Indicators.** URLs, domains, IP addresses, email addresses, hashes, file paths, registry keys, crypto wallets, and leaked secrets such as AWS, GitHub, Slack and Stripe keys. Defanged indicators (`hxxp://`, `1[.]2[.]3[.]4`) are refanged first, and IP addresses get an offline country lookup.
 - **Detections.** Nearly 600 built-in YARA rules run on every file, and again on every layer Loupe decodes. Browse them in the app, or drop in your own `.yar` files.
-- **What's inside.** An email is rated by its worst attachment, an archive by its worst member, a PDF, a document or an installer by the worst file it carries, and a browser extension or an npm or MSIX package by its code as well as its manifest. Drop a folder of samples and every file gets its own verdict on its row, so you can see at a glance which ones to open.
+- **What's inside.** An email is rated by its worst attachment, an archive by its worst member, a PDF, a document or an installer by the worst file it carries, and a browser extension or an npm or MSIX package by its code as well as its manifest. Logs and tables inside are analysed too, so a payload named `.log` or `.csv` still counts. Drop a folder of samples and every file gets its own verdict on its row, so you can see at a glance which ones to open.
 - **Obfuscation, peeled back.** Base64, hex, gzip / zlib, XOR, character-code chains, and PowerShell, JavaScript, Bash, Python and PHP tricks are unwrapped layer by layer, and every indicator found inside is traced back to the layer it came from.
 - **Office attacks.** VBA macros are decompressed and shown in full, auto-run handlers are flagged, and stomped modules (source swapped for a decoy while the compiled code stays) are caught. DDE fields, remote templates, Excel 4.0 macros and formula droppers are flagged too, and embedded OLE objects in RTF and Office files are decoded and classified (Equation Editor exploits, OLE2Link, packaged scripts), with their contents one click away.
 - **Phishing.** Spoofed senders, failed authentication, look-alike domains, credential-harvesting forms, ClickFix fake CAPTCHAs, and QR codes hidden in images, PDFs and emails.
@@ -89,7 +89,7 @@ The full list, with what Loupe extracts from each format, is in [FEATURES.md](FE
 
 ## Timelines
 
-Event logs, CSVs, packet captures and browser history open as a Timeline: a histogram, a fast grid and top-value cards for every column, in one view that handles up to a million rows.
+Event logs, CSVs, packet captures and browser history open as a Timeline: a histogram, a fast grid and top-value cards for every column, in one view that handles up to a million rows. A file with a log or table name that holds something else, such as an HTML page or a script, is analysed instead.
 
 Filter with a small query language such as `EventID=4624 AND User NOT IN (svc_backup, admin)`, right-click any value to include, exclude or flag it, and drag across the chart to zoom into a time window. Windows events are annotated with plain-English descriptions and ATT&CK techniques. To investigate across machines, drop more logs on **Add to this Timeline** and Loupe merges them into one sorted view.
 

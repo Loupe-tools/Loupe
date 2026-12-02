@@ -30,13 +30,6 @@ const LoupeTools = (() => {
   const SEV = ['info', 'low', 'medium', 'high', 'critical'];
   const RANK = { info: 0, low: 1, medium: 2, high: 3, critical: 4 };
 
-  const TIMELINE = {
-    evtx: 'a Windows event log (EVTX)', csv: 'a CSV table', tsv: 'a TSV table', log: 'a log file',
-    sqlite: 'a browser history database (SQLite)', db: 'a browser history database (SQLite)',
-    jsonl: 'a JSON-lines log', ndjson: 'a JSON-lines log', cef: 'a CEF log', leef: 'a LEEF log',
-    pcap: 'a packet capture (PCAP)', pcapng: 'a packet capture (PCAPNG)', cap: 'a packet capture',
-  };
-
   const PATH = { type: 'string', description: 'The file: an absolute path, or one relative to the first allowed folder.' };
   const ID = (what) => ({ type: 'string', description: what });
   const INT = (min, max, dflt, what) => ({ type: 'integer', minimum: min, maximum: max, default: dflt, description: what });
@@ -78,12 +71,6 @@ const LoupeTools = (() => {
     }
 
     function finish(ent, note) {
-      if (ent.timeline) {
-        const what = TIMELINE[ent.timeline.kind] || 'a log or table';
-        throw new ToolError('Not analysed: ' + code(ent.name) + ' is ' + what + ', a log / table that Loupe opens in '
-          + 'its Timeline view in the browser. This server does not analyse Timeline files yet, so there is no verdict '
-          + 'or report for it here. Open it in Loupe (loupe.html) to browse and filter its records.');
-      }
       const notes = [];
       if (note === 'changed') {
         notes.push('**The file changed on disk since it was last analysed.** This answer is about its current '

@@ -883,9 +883,10 @@ class RendererRegistry {
       id: 'csv',
       className: 'CsvRenderer',
       exts: ['csv', 'tsv'],
-      // CSV / TSV have no content signature — pure extension match. The
-      // renderer refuses unconvincing inputs so misroutes degrade
-      // gracefully into the plaintext fallback.
+      // CSV / TSV have no content signature — an extension match, unless
+      // the text plainly is something else (markup, a script, program
+      // source: `TextShape.notRows`), which then goes by its content.
+      extDisambiguator: (ctx) => !TextShape.notRows(TextShape.head(ctx.buffer)),
       description: 'CSV / TSV Tabular Data',
     },
 
@@ -898,14 +899,14 @@ class RendererRegistry {
     //    root is an array (or the blob looks like NDJSON). Object-root and
     //    scalar-root JSON fall through to PlainTextRenderer which still
     //    renders them with JSON syntax highlighting. The extDisambiguator
-    //    is deliberately liberal for `.ndjson` / `.jsonl` — those extensions
-    //    are unambiguous on their own.
+    //    is deliberately liberal for `.ndjson` / `.jsonl`: those extensions
+    //    claim any text that is not plainly markup or a script.
     {
       id: 'json',
       className: 'JsonRenderer',
       exts: ['json', 'ndjson', 'jsonl'],
       extDisambiguator: (ctx) => {
-        if (ctx.ext === 'ndjson' || ctx.ext === 'jsonl') return true;
+        if (ctx.ext === 'ndjson' || ctx.ext === 'jsonl') return !TextShape.notRows(TextShape.head(ctx.buffer));
         return RendererRegistry._sniffJsonArrayOrNdjson(ctx);
       },
       // No magic / textSniff — we only claim via extension. Extensionless

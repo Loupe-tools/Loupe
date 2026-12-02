@@ -87,4 +87,5 @@ Headline samples are listed below; each subdirectory contains more.
 - [`npm/malicious-postinstall.tgz`](npm/malicious-postinstall.tgz) — inert typosquat whose install hooks pipe curl to sh, harvest secrets and wallets, and beacon to a webhook
 - [`archives/recursive-example.zip`](archives/recursive-example.zip) — nested-archive ZIP (drill-down depth)
 - [`archives/encrypted-example.zip`](archives/encrypted-example.zip) — ZipCrypto-encrypted entries
+- [`archives/log-named-payloads.zip`](archives/log-named-payloads.zip) — payloads under log and table names: a DDE formula CSV, a shell dropper named `.log`, an HTML page named `.csv`; each member is rated by what it holds (inert)
 - [`archives/example.iso`](archives/example.iso) — ISO 9660 with clickable filesystem drill-down

@@ -7,11 +7,14 @@
 //   _timelineTryHandle, _loadFileInTimeline,
 //   _buildTimelineViewFromWorker, _clearTimelineFile.
 //
-// Every CSV / TSV / EVTX / SQLite (browser-history) file routes through
-// the Timeline view unconditionally via `_timelineTryHandle(file)`
+// A file with a Timeline name (CSV / TSV / EVTX / SQLite browser history /
+// logs) routes through the Timeline view via `_timelineTryHandle(file)`
 // from `App._loadFile`. Returning truthy short-circuits the analyser
 // pipeline — the file has been (or is being) rendered in the Timeline
-// surface.
+// surface — unless its bytes are not rows after all
+// (`_timelineNameMisleads`), which hands it back to the analyser. The
+// Timeline is a choice of view: the contents scan and the Node build
+// analyse these files like any other (src/app/app-inner-scan.js).
 //
 // **Analysis-bypass guard.** This file does NOT push IOCs, mutate
 // `app.findings`, run `EncodedContentDetector`, or invoke `pushIOC`.
@@ -37,8 +40,9 @@
 // ════════════════════════════════════════════════════════════════════════════
 // App mixin — Timeline routing + container lifecycle.
 //
-// Every CSV / TSV / EVTX file routes through the Timeline view unconditionally.
-// There is no "Timeline mode" state on the App any more — a Timeline file is
+// Every file with a Timeline name routes through the Timeline view unless
+// its bytes are not rows (`_timelineNameMisleads`). There is no "Timeline
+// mode" state on the App any more — a Timeline file is
 // considered loaded iff `this._timelineCurrent` is non-null. `_loadFile`
 // calls `_timelineTryHandle(file)`; if it returns truthy, the file has been
 // (or is being) rendered in the Timeline surface and the analyser pipeline
@@ -63,11 +67,15 @@ extendApp({
     return TIMELINE_EXTS.has(timelineFileExt(file.name));
   },
 
-  // A `.csv` / `.tsv` / `.log` name on bytes that are something else: not
-  // text at all, or a format the registry recognises by its magic (a PDF,
-  // an RTF document). The delimited parser would make rows of either.
+  // A log or table name (`TIMELINE_TEXT_EXTS`) on bytes that are something
+  // else: not text at all, text that plainly is not rows (markup, a
+  // script, program source: `TextShape.notRows`), or a format the
+  // registry recognises by its magic (a PDF, an RTF document). The
+  // delimited parser would make rows of any of them, and nothing would
+  // analyse them.
   _timelineNameMisleads(file, buffer) {
     if (timelineLooksBinary(buffer)) return true;
+    if (TextShape.notRows(TextShape.head(buffer))) return true;
     try {
       const det = RendererRegistry.detect(RendererRegistry.makeContext(file, buffer));
       return det.via === 'magic';
@@ -75,21 +83,6 @@ extendApp({
       this._reportNonFatal('timeline-format-check', e, { silent: true });
       return false;
     }
-  },
-
-  // Do the first lines of a text read as program source (JavaScript, C,
-  // and the like)? At least a third of them open with a keyword or a
-  // closing bracket, start a comment, or end a statement or a block.
-  _timelineHeadIsSource(lines) {
-    const CODE = /^\s*(?:(?:var|let|const|function|class|import|export|return|if|else|for|while|switch|case|try|catch|async|await|module\.exports|require\s*\(|'use strict'|"use strict")\b|[}\])]|\/[/*]|\*\/?|\(\s*(?:function\b|\(\s*\)\s*=>|async\b)|!function\b|(?:[\w$]+|"[^"]*"|'[^']*')\s*:\s*.+,\s*(?:\/\/.*)?$)|[{;]\s*$|=>\s*[{(]?\s*$/;
-    // A minified bundle: a long line of functions and statements.
-    const PACKED = /function\s*\(|=>|\)\s*\{|;\s*(?:var|let|const|return|if|for)\b/g;
-    let n = 0;
-    for (const l of lines) {
-      if (CODE.test(l.length > 400 ? l.slice(0, 200) + l.slice(-200) : l)) n++;
-      else if (l.length > 200 && (l.slice(0, 2000).match(PACKED) || []).length >= 3) n++;
-    }
-    return n * 3 >= lines.length;
   },
 
   // Content sniff for extensionless (or mis-named) timeline files. Returns
@@ -134,26 +127,14 @@ extendApp({
       return null;
     }
 
-    // Text sniff — decode only the first 4 KB, tolerate a leading BOM.
-    let text;
-    try {
-      const head = bytes.subarray(0, Math.min(bytes.length, 4096));
-      text = new TextDecoder('utf-8', { fatal: false }).decode(head);
-    } catch (_) { return null; }
+    // Text sniff — the first 4 KB, without a leading BOM.
+    const text = TextShape.head(buffer);
     if (!text) return null;
-    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
     const trimmed = text.trimStart();
     if (!trimmed) return null;
-    // Reject obvious non-tabular shapes: JSON, XML, shebangs, HTML fragments.
-    //
-    // Syslog RFC 3164 lines start with `<PRI>` — a 1-3 digit number in
-    // angle brackets. The HTML/XML reject below would catch them too
-    // (it triggers on a leading `<`), so we run a quick syslog probe
-    // first and let those lines through. Other `<…>` content is still
-    // rejected as before.
+    // Reject obvious non-tabular shapes: JSON, XML, shebangs, HTML
+    // fragments (a syslog `<PRI>` head is not markup; `TextShape.opener`).
     const firstCh = trimmed.charAt(0);
-    const _looksLikeSyslogHead =
-      firstCh === '<' && /^<\d{1,3}>/.test(trimmed);
     // CloudTrail wrapped probe — AWS writes CloudTrail logs as a
     // single JSON document `{"Records":[{event}, {event}, …]}`. The
     // file is one JSON value, NOT line-delimited, so the JSONL
@@ -231,8 +212,10 @@ extendApp({
       && /^\[(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) {1,2}\d{1,2} \d{2}:\d{2}:\d{2}(?:\.\d+)? \d{4}\]/
         .test(trimmed);
     if (firstCh === '{' || (firstCh === '[' && !_looksLikeApacheErrHead)) return null;
-    if (firstCh === '<' && !_looksLikeSyslogHead) return null;
-    if (trimmed.startsWith('#!') || trimmed.startsWith('<?')) return null;
+    // Markup (but not a syslog `<PRI>`), shebangs, batch files, SYLK and
+    // Excel web queries: `TextShape.opener`. SYLK and IQY use `;` or tabs
+    // and would pass the delimiter probe; they belong to `IqySlkRenderer`.
+    if (TextShape.opener(trimmed)) return null;
     // C-family line comments (`//`) are a strong signal of source code
     // (JS, JXA, C, C#, Java, etc.) — not tabular data.  Without this
     // guard, semicolon-terminated languages consistently produce a 2-col
@@ -240,25 +223,14 @@ extendApp({
     if (trimmed.startsWith('//')) return null;
     // Reject binary-ish heads (NUL in the first kB).
     if (text.indexOf('\u0000') !== -1) return null;
-    // Reject tabular-but-not-CSV formats that happen to use `;` or tabs
-    // as separators and would otherwise pass the delimiter probe:
-    //   - SLK (Symbolic Link) — starts with `ID;` and uses `;`-delimited
-    //     records; belongs to `IqySlkRenderer`, not the CSV viewer.
-    //   - IQY (Excel Web Query) — starts with `WEB` on its own line and
-    //     is handled by `IqySlkRenderer`.
-    // Extensions for these land here only when the file is renamed /
-    // extensionless, so sniffing is our only defence against mis-routing.
-    if (trimmed.startsWith('ID;')) return null;
-    if (/^WEB\s*\r?\n/.test(trimmed)) return null;
 
-
-    const lines = text.split(/\r\n|\r|\n/).map(l => l).filter(l => l.length > 0).slice(0, 20);
+    const lines = TextShape.lines(text);
     if (lines.length < 2) return null;
     // Program source is not a log. Statements end in `;` or `{`, object
     // literals in `,`, and `key=value` assignments read as logfmt; a
     // script whose head lines up so is still a script, and a Timeline
     // would leave it unanalysed.
-    if (this._timelineHeadIsSource(lines)) return null;
+    if (TextShape.isSource(lines)) return null;
     // Apache / Nginx CLF sniff. The bracketed `[DD/Mon/YYYY:HH:MM:SS ±ZZZZ]`
     // token is essentially a magic signature — when ≥ 60 % of the first
     // 5 non-empty lines carry it the file is a web access log. Runs
@@ -477,23 +449,9 @@ extendApp({
       }
       if (head.length >= 2 && hits / head.length >= 0.6) return 'access-log';
     }
-    const candidates = [',', '\t', ';', '|'];
-    let best = { delim: null, cols: 0, confidence: 0 };
-    for (const d of candidates) {
-      const rows = lines.map(l => l.split(d));
-      const counts = rows.map(r => r.length);
-      const maxC = Math.max(...counts);
-      if (maxC < 2) continue;
-      // A row with one value and a trailing delimiter (`"in",`) is a
-      // list, not a table: a consistent row has two cells with text.
-      const consistent = rows.filter(r => r.length === maxC && r.filter(c => c.trim()).length >= 2).length;
-      const confidence = consistent / counts.length;
-      if (confidence >= 0.8 && maxC > best.cols) {
-        best = { delim: d, cols: maxC, confidence };
-      }
-    }
-    if (!best.delim) return null;
-    return best.delim === '\t' ? 'tsv' : 'csv';
+    const delim = TextShape.delimiter(lines);
+    if (!delim) return null;
+    return delim === '\t' ? 'tsv' : 'csv';
   },
 
   // Attempt to route `file` into the Timeline view. Called from `_loadFile`.
@@ -630,11 +588,11 @@ extendApp({
       // pattern matches. CLF stays the default for `.log` when no
       // structured-log sniff fires.
       let ext = timelineFileExt(file.name);
-      // `.csv` / `.tsv` / `.log` on something that is not text (an
-      // executable, archive or document under a harmless name): the
-      // delimited parser would turn it into rows and nothing would
-      // analyse it. Hand it to the regular pipeline instead.
-      if ((ext === 'csv' || ext === 'tsv' || ext === 'log') && this._timelineNameMisleads(file, buffer)) {
+      // A log or table name on something that is not rows (an executable,
+      // archive or document, an HTML page or a script under a harmless
+      // name): the delimited parser would turn it into rows and nothing
+      // would analyse it. Hand it to the regular pipeline instead.
+      if (TIMELINE_TEXT_EXTS.has(ext) && this._timelineNameMisleads(file, buffer)) {
         if (isStale()) return;
         this._timelineMounting = null;
         this._setLoading(false);
@@ -1479,7 +1437,7 @@ extendApp({
       let kindHint = null;
       if (sniffed && TIMELINE_MERGE_ELIGIBLE_KINDS.has(sniffed)) kindHint = sniffed;
       else if (TIMELINE_MERGE_ELIGIBLE_KINDS.has(ext)
-        && !((ext === 'csv' || ext === 'tsv' || ext === 'log') && this._timelineNameMisleads(file, buffer))) kindHint = ext;
+        && !(TIMELINE_TEXT_EXTS.has(ext) && this._timelineNameMisleads(file, buffer))) kindHint = ext;
       if (!kindHint) {
         return this._timelineMergeRefused(file,
           'only logs, CSV / TSV, EVTX and browser history can be merged');

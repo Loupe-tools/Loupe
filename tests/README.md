@@ -127,7 +127,7 @@ through `tests/helpers/mcp-client.js` or `require()`d:
 
 | File | Checks |
 |---|---|
-| `node-parity.test.js` | every fixture: Timeline or not, the tier in `expected.jsonl`, and the report equal to the page's (`tests/fixtures/node-parity.jsonl`, recorded by `tests/e2e-fixtures/node-parity.spec.ts`); the two lists of declared differences (`NODE_GAPS`, `VIEW`) may only shrink. ~15 s. |
+| `node-parity.test.js` | every fixture, logs and tables included: the tier in `expected.jsonl` and the report equal to the page's (`tests/fixtures/node-parity.jsonl`, recorded by `tests/e2e-fixtures/node-parity.spec.ts`; for a file the page opens as a Timeline, the page's report of the same bytes without a view); the two lists of declared differences (`NODE_GAPS`, `VIEW`) may only shrink. ~15 s. |
 | `node-memory-bound.test.js` | memory that is not on the JavaScript heap: a file whose decompressed buffers pass `--memory-mb` is stopped and the next request is served; a PDF's page images are not decoded where no page can be drawn |
 | `node-mcp-protocol.test.js` | handshake and version negotiation, `tools/list` schemas, ping, every JSON-RPC error path, batches, an over-long line, cancellation, exit on EOF |
 | `node-mcp-tools.test.js` | root scoping (`..`, symlinks, FIFOs, folders, size, NUL), each tool, answer sizes, fencing on hostile files, determinism, changed and deleted files, the analysis thread's time and memory bounds |
@@ -225,6 +225,8 @@ step) — invoke `scripts/run_tests_e2e.py` directly when you need them.
 `examples/`: route (Timeline or analyser), renderer, format tag, the
 **exact** verdict tier, every YARA rule that fires, the indicator types,
 a lower bound on the indicator count, and the row count for a Timeline.
+A Timeline shows no verdict: its record's tier is the one its bytes get
+without a view (`__loupeTest.analyseHeadless`, the contents scan's path).
 `corpus.spec.ts` opens every fixture and compares. For each it also:
 
 - opens the file again under a name with no extension and requires the

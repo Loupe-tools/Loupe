@@ -694,7 +694,7 @@ extendApp({
     },
     // The report of `bytes` analysed without a view (`App._analyseFile`),
     // the path the Node build takes for every file; nothing shown changes.
-    // Resolves `{ report }` or `{ timeline: { kind } }`.
+    // Resolves `{ report }`.
     async analyseHeadless(name, bytes) {
       await ready;
       const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);

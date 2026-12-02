@@ -6,7 +6,9 @@
 //   1. opens it under its own name and compares the result with its
 //      record in `expected.jsonl`: route (Timeline or analyser), format,
 //      the exact verdict tier, the YARA rules that fire, the indicator
-//      types and a lower bound on their number;
+//      types and a lower bound on their number. A Timeline shows no
+//      verdict; for a log or table the record pins the tier its bytes get
+//      without a view (`analyseHeadless`, the contents scan's path);
 //   2. opens it again under a name with no extension, the way samples
 //      usually arrive, and requires the same format, verdict, indicator
 //      count and report sections (code must not decide by file name once
@@ -59,7 +61,8 @@ interface ExpectedRecord {
   /** The renderer that took it; null for a Timeline. */
   dispatchId: string | null;
   formatTag: string | null;
-  /** Exact verdict tier; null for a Timeline (it has no verdict). */
+  /** Exact verdict tier. A Timeline shows none: for one, the tier its
+   *  bytes get without a view (the contents scan, the Node build). */
   risk: string | null;
   /** Rows parsed, for a Timeline. */
   timelineRows?: number;
@@ -116,7 +119,7 @@ const UNEXPLAINED = new Set(readJson<string[]>('verdict-unexplained.json'));
 // Renderers no analyser fixture reaches, and why that is fine.
 const NO_ANALYSER_FIXTURE = new Set([
   'folder',               // synthetic root for dropped files; folder-drag and inner-scan specs
-  'csv', 'evtx', 'pcap',  // these open as Timelines (records with `timeline: true`)
+  'csv', 'evtx', 'pcap',  // these open as Timelines (records with `timeline: true`); the contents scan reaches them
 ]);
 
 // What the report (src/report-model.js) of one load looked like.
@@ -157,6 +160,8 @@ interface View {
   result: ResultSnapshot | null;
   /** Dispatch id, or 'timeline'. */
   format: string | null;
+  /** For a Timeline: the tier of the same bytes analysed without a view. */
+  headlessTier: string | null;
   sections: string[];
   nonFatal: string[];
   /** Text of an error box in the view, if the renderer drew one. */
@@ -257,6 +262,7 @@ async function open(page: Page, rel: string, alsoHashed: boolean): Promise<{ nam
       const result = api.dumpResult();
       const timeline = !!app._timelineCurrent;
       const report = app.findings ? String(app._buildAnalysisText(Infinity)) : '';
+      const headlessTier = timeline ? (await api.analyseHeadless(n, u8)).report.root.severity : null;
       // A heading that names the shown file (its own section) differs
       // with the name by design; the others must not.
       const rootName = /^### .* · `\/`$|^# Loupe report: /;
@@ -266,6 +272,7 @@ async function open(page: Page, rel: string, alsoHashed: boolean): Promise<{ nam
         summary: timeline ? null : checkSummary(),
         result,
         format: timeline ? 'timeline' : (app.currentResult ? app.currentResult.dispatchId : null),
+        headlessTier,
         sections: (report.match(/^##+ .*$/gm) || []).filter(h => !rootName.test(h)).sort(),
         nonFatal: api.takeNonFatal(),
         errorBox: ((document.querySelector('#page-container .error-box') || {}).textContent || '').trim(),
@@ -301,7 +308,7 @@ function observed(rel: string, v: View): ExpectedRecord {
     timeline,
     dispatchId: timeline ? null : (v.result ? v.result.dispatchId : null),
     formatTag: v.result ? v.result.formatTag : null,
-    risk: timeline ? null : v.findings.risk,
+    risk: timeline ? v.headlessTier : v.findings.risk,
     iocTypeMustInclude: timeline ? [] : v.findings.iocTypes.filter(t => !UNPINNED_IOC_TYPES.has(t)).sort(),
     iocCountAtLeast: timeline ? 0 : Math.floor(v.findings.iocCount / 2),
     yaraRulesMustInclude: timeline ? [] : [...new Set(v.findings.yaraHits.map(h => h.rule || '').filter(Boolean))].sort(),
@@ -321,6 +328,7 @@ function check(rec: ExpectedRecord, named: View, hashed: View | null, errors: st
 
   if (rec.timeline) {
     expect.soft(got.timelineRows, `${p}: Timeline rows`).toBe(rec.timelineRows);
+    expect.soft(got.risk, `${p}: verdict tier of its bytes without a view`).toBe(rec.risk);
   } else {
     expect.soft(got.risk, `${p}: verdict tier`).toBe(rec.risk);
     const v = named.findings.verdict;
@@ -438,8 +446,9 @@ test.describe('corpus', () => {
   });
 
   // The whole corpus dropped as one pile of files: the contents scan
-  // analyses each without a view, and must reach the tier in its record
-  // (the one it shows when opened). A difference means the two paths have
+  // analyses each without a view, logs and tables included, and must reach
+  // the tier in its record (the one it shows when opened; for a Timeline,
+  // the one `analyseHeadless` gives). A difference means the two paths have
   // drifted: fix the scan, or have the renderer expose what its view
   // scans as `findings._viewText`; do not list an exception.
   test('contents scan gives each fixture the tier it shows when opened', async ({ page }) => {
@@ -501,10 +510,6 @@ test.describe('corpus', () => {
       const it = scanned.get(rec.path);
       expect.soft(it, `${rec.path}: missing from the contents scan`).toBeTruthy();
       if (!it) continue;
-      if (rec.timeline) {
-        expect.soft(it.why, `${rec.path}: a Timeline file is not analysed`).toBe('timeline');
-        continue;
-      }
       expect.soft(it.status, `${rec.path}: not analysed (${it.why})`).toBe('done');
       expect.soft(it.tier, `${rec.path}: contents scan and opened view disagree`).toBe(rec.risk);
       expect.soft(rep.tiers[it.path], `${rec.path}: report node and contents scan disagree`).toBe(it.tier);

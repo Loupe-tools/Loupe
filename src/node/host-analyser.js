@@ -183,7 +183,7 @@ const LoupeAnalyser = (() => {
     // The report of a located file (LoupeFiles.locate), from the cache when
     // the file has not changed. Resolves { entry, note } where note is
     // null, 'changed' or 'gone'; entry is { real, display, name, identity,
-    // report | timeline, ms }.
+    // report, ms }.
     async function open(loc, opts) {
       const o = opts || {};
       const real = loc.real;
@@ -200,7 +200,7 @@ const LoupeAnalyser = (() => {
         const res = await job({ type: 'analyse', name, bytes }, [bytes], c.timeoutMs);
         const entry = {
           real, display: loc.display, name, identity,
-          report: res.report || null, timeline: res.timeline || null, ms: res.ms || 0,
+          report: res.report || null, ms: res.ms || 0,
           bytes: res.report ? JSON.stringify(res.report).length : 256,
         };
         if (cache.has(real)) cacheBytes -= cache.get(real).bytes;
