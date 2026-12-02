@@ -222,10 +222,10 @@ class HtmlRenderer {
       if (normalized.startsWith('javascript:') || normalized.startsWith('vbscript:') || normalized.startsWith('data:')) {
         sev = 'high';
         escalateRisk(f, 'high');
-      } else if (normalized.startsWith('http:') || normalized.startsWith('https:')) {
-        sev = 'medium';
-        escalateRisk(f, 'medium');
       }
+      // An http(s) link is listed, not rated: every page has them. What a
+      // page does with one (a form that posts elsewhere, a hidden iframe,
+      // a redirect) is rated where it is found.
       pushExternalRef(f, {
         type: IOC.URL,
         url: url,

@@ -1,7 +1,7 @@
 rule Discovery_Cluster_Windows
 {
     meta:
-        description = "Three or more Windows host/domain reconnaissance verbs co-located — typical post-access enumeration cluster (T1082 host info + T1087 account discovery + T1018 remote system discovery)"
+        description = "Three or more Windows host/domain reconnaissance commands co-located — typical post-access enumeration cluster (T1082 host info + T1087 account discovery + T1018 remote system discovery); a one-word tool counts as a command, not inside an identifier (taskList, location.hostname)"
         severity    = "medium"
         category    = "discovery"
         mitre       = "T1082"
@@ -11,9 +11,9 @@ rule Discovery_Cluster_Windows
         $whoami_all     = "whoami /all" nocase
         $whoami_groups  = "whoami /groups" nocase
         $whoami_priv    = "whoami /priv" nocase
-        $systeminfo     = "systeminfo" nocase
+        $systeminfo     = /(?<![\w.$(-])systeminfo(\.exe)?(?![\w$-])(?![ \t]*[=:(.,\[{})\];])/ nocase
         $ipconfig_all   = "ipconfig /all" nocase
-        $getmac         = "getmac" nocase
+        $getmac         = /(?<![\w.$(-])getmac(\.exe)?(?![\w$-])(?![ \t]*[=:(.,\[{})\];])/ nocase
         $net_user       = "net user" nocase
         $net_localgroup = "net localgroup" nocase
         $net_view       = "net view" nocase
@@ -23,10 +23,10 @@ rule Discovery_Cluster_Windows
         $netstat_ano    = "netstat -ano" nocase
         $arp_a          = "arp -a" nocase
         $route_print    = "route print" nocase
-        $tasklist       = "tasklist" nocase
-        $qwinsta        = "qwinsta" nocase
-        $quser          = "quser" nocase
-        $dsquery        = "dsquery" nocase
+        $tasklist       = /(?<![\w.$(-])tasklist(\.exe)?(?![\w$-])(?![ \t]*[=:(.,\[{})\];])/ nocase
+        $qwinsta        = /(?<![\w.$(-])qwinsta(\.exe)?(?![\w$-])(?![ \t]*[=:(.,\[{})\];])/ nocase
+        $quser          = /(?<![\w.$(-])quser(\.exe)?(?![\w$-])(?![ \t]*[=:(.,\[{})\];])/ nocase
+        $dsquery        = /(?<![\w.$(-])dsquery(\.exe)?(?![\w$-])(?![ \t]*[=:(.,\[{})\];])/ nocase
         $nltest_trusts  = "nltest /domain_trusts" nocase
         $nltest_dclist  = "nltest /dclist" nocase
         $gpresult       = "gpresult /R" nocase
@@ -34,11 +34,12 @@ rule Discovery_Cluster_Windows
         $wmic_proc      = "wmic process" nocase
         $wmic_cs        = "wmic computersystem" nocase
         $wmic_os        = "wmic os get" nocase
-        $klist          = "klist" nocase
+        $klist          = /(?<![\w.$(-])klist(\.exe)?(?![\w$-])(?![ \t]*[=:(.,\[{})\];])/ nocase
         $cmdkey_list    = "cmdkey /list" nocase
         $wevtutil_qe    = "wevtutil qe" nocase
-        $driverquery    = "driverquery" nocase
-        $hostname       = "hostname" ascii wide nocase
+        $driverquery    = /(?<![\w.$(-])driverquery(\.exe)?(?![\w$-])(?![ \t]*[=:(.,\[{})\];])/ nocase
+        $hostname       = /(?<![\w.$(-])hostname(\.exe)?(?![\w$-])(?![ \t]*[=:(.,\[{})\];])/ nocase
+        $hostname_w     = "hostname" wide nocase
 
     condition:
         3 of them
