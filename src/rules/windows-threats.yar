@@ -2490,7 +2490,7 @@ rule LOLBAS_LongTail_CodeExec
         $update_app      = /\bUpdate(\.exe)?\s+--processStart/ nocase
         $dnscmd          = /\bdnscmd(\.exe)?\s+\/config\s+\/serverlevelplugindll/ nocase
         $fltmc           = /\bfltmc(\.exe)?\s+unload\b/ nocase
-        $dotnet_run      = /\bdotnet(\.exe)?\s+(?:exec\s+)?["']?[^\s"'<>|]{0,200}\.dll\b/ nocase
+        $dotnet_run      = /\bdotnet\.exe\s+(?:exec\s+)?["']?[^\s"'<>|]{0,200}\.dll\b|\bdotnet\s+(?:exec\s+)?["']?(?:[A-Za-z]:[\\\/]|%\w+%|\$env:\w+|\\\\)[^\s"'<>|]{0,200}\.dll\b/ nocase
         $wsl_exec        = /\bwsl(\.exe)?\s+(?:-e|-u\s+root|--exec)/ nocase
         $bash_exe        = /\bbash\.exe\s+-c\b/ nocase
         $hh_chm          = /\bhh(\.exe)?\s+(?:http|javascript:|mk:@)/ nocase
