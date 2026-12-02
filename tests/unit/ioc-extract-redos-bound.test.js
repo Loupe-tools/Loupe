@@ -90,3 +90,17 @@ test('redos-bound: safeMatchAll caps each regex at 10 000 matches', () => {
   assert.equal(acceptedEmails.length, 400,
     `per-type cap must hold (expected 400, got ${acceptedEmails.length}).`);
 });
+
+test('redos-bound: the email regexes stay linear on a long run of path data', () => {
+  // SVG path data ("M1.5-2.3.4-5.6…") is one long run of characters an
+  // email's local part may hold, with a word boundary every few bytes.
+  // An unbounded local part made each boundary scan to the end of the run
+  // (an icon in a browser extension took 9 s per regex); RFC 5321 caps
+  // the local part at 64.
+  const text = 'M1.5-2.3.4-5.6'.repeat(15_000);
+  const ms = elapsedMs(() => extractInterestingStringsCore(text));
+  assert.ok(ms < 2000, `210 KB of path data took ${ms.toFixed(1)} ms`);
+  const r = extractInterestingStringsCore('mail ' + 'x'.repeat(10) + '.ops@example.com and a[@]example[.]com');
+  const emails = host(r.findings.filter(e => e.type === IOC.EMAIL).map(e => e.url));
+  assert.ok(emails.includes('xxxxxxxxxx.ops@example.com'), JSON.stringify(emails));
+});
