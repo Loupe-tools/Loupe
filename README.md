@@ -178,7 +178,7 @@ Text from the file stays fenced as in the Summary, but a model can still be sway
 ## Trust, but verify
 
 - **No network.** The [Content-Security-Policy](SECURITY.md#full-content-security-policy) allows no connections, so analysis can't leak, even by accident.
-- **Signed releases.** Every release is signed with Sigstore and ships an SBOM and SLSA build provenance. With [cosign](https://docs.sigstore.dev/cosign/installation/):
+- **Signed releases.** Every release is signed with Sigstore and ships an SBOM and SLSA build provenance. With [cosign](https://docs.sigstore.dev/cosign/installation/) 3 or newer:
 
   ```bash
   cosign verify-blob \

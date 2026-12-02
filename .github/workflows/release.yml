@@ -303,8 +303,8 @@ jobs:
         if: steps.check.outputs.exists == 'false'
         run: |
           cat > release-notes.md <<EOF
-          SHA-256 \`loupe.html\`: \`${{ steps.hash.outputs.hash }}\`
-          SHA-256 \`loupe-mcp.js\`: \`${{ steps.hash.outputs.mcp_hash }}\`
+          - SHA-256 \`loupe.html\`: \`${{ steps.hash.outputs.hash }}\`
+          - SHA-256 \`loupe-mcp.js\`: \`${{ steps.hash.outputs.mcp_hash }}\`
 
           [Verify & reproduce →](https://github.com/${{ github.repository }}/blob/${{ steps.version.outputs.version }}/SECURITY.md#verify-your-download)
 
