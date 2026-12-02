@@ -54,12 +54,12 @@ test.describe('Windows scripts', () => {
     expect(isRiskAtLeast(findings.risk, 'critical')).toBe(true);
   });
 
-  test('JS dropper fires JS_WSH_Dropper + JS_ActiveX rules', async () => {
+  test('JScript running a command through WScript.Shell fires JS_WSH_Dropper (high: it fetches nothing)', async () => {
     const findings = await loadFixture(ctx.page, 'examples/windows-scripts/example.js');
     const rules = ruleNames(findings);
     expect(rules).toContain('JS_WSH_Dropper');
-    expect(rules).toContain('JS_ActiveX_With_XMLHttp');
-    expect(isRiskAtLeast(findings.risk, 'critical')).toBe(true);
+    expect(rules).not.toContain('JS_ActiveX_With_XMLHttp');
+    expect(findings.risk).toBe('high');
   });
 
   test('LNK shortcut surfaces command line + GUID', async () => {
