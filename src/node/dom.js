@@ -142,12 +142,19 @@ const NodeDom = (() => {
   }
 
   // Descendants in document order, without recursion.
-  function* descendants(root) {
+  // An HTML <template>'s children are its `content`, a fragment of its
+  // own in a browser: not in the document's tree, so not found by
+  // querySelectorAll / getElementsByTagName, and not in textContent.
+  // `all` walks into them anyway (adopting a subtree).
+  const inertTemplate = (n) => n.nodeType === ELEMENT && n.localName === 'template' && n.namespaceURI === NS_HTML
+    && n.ownerDocument && n.ownerDocument._html;
+  function* descendants(root, all) {
     const stack = [];
-    for (let i = root.childNodes.length - 1; i >= 0; i--) stack.push(root.childNodes[i]);
+    if (all || !inertTemplate(root)) for (let i = root.childNodes.length - 1; i >= 0; i--) stack.push(root.childNodes[i]);
     while (stack.length) {
       const n = stack.pop();
       yield n;
+      if (!all && inertTemplate(n)) continue;
       const c = n.childNodes;
       for (let i = c.length - 1; i >= 0; i--) stack.push(c[i]);
     }
@@ -430,7 +437,7 @@ const NodeDom = (() => {
   function adopt(node, doc) {
     if (node.parentNode) node.parentNode.removeChild(node);
     node.ownerDocument = doc;
-    for (const n of descendants(node)) n.ownerDocument = doc;
+    for (const n of descendants(node, true)) n.ownerDocument = doc;
     return node;
   }
 
