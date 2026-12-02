@@ -133,7 +133,7 @@ rule Java_Script_Engine {
         $se1 = "ScriptEngineManager" ascii
         $se2 = "getEngineByName" ascii
         $se3 = "javax/script" ascii
-        $se4 = "Nashorn" ascii
+        $se4 = /jdk[.\/]nashorn\b/ ascii
         $eval = "eval" ascii
     condition:
         any of ($se1, $se2, $se3, $se4) and $eval
@@ -180,34 +180,34 @@ rule Java_Native_Library_Loading {
 
 rule Java_Network_RAT {
     meta:
-        description = "Remote access trojan patterns (keylogger, screen capture, webcam)"
+        description = "Remote access trojan patterns in Java (AWT Robot screen capture, global key hooks, clipboard, webcam) with a java.net socket — by the Java class names, which a script mentioning Robot or Socket does not have"
         severity = "critical"
         category = "collection"
         mitre = "T1219"
         applies_to = "jar, plaintext"
     strings:
-        $rat1 = "Robot" ascii
+        $rat1 = /java[.\/]awt[.\/]Robot\b/ ascii
         $rat2 = "createScreenCapture" ascii
-        $rat3 = "KeyListener" ascii
-        $rat4 = "keyPressed" ascii
-        $rat5 = "keyReleased" ascii
+        $rat3 = /java[.\/]awt[.\/]event[.\/]KeyListener\b/ ascii
+        $rat4 = "NativeKeyListener" ascii
+        $rat5 = "nativeKeyPressed" ascii
         $rat6 = "getDefaultToolkit" ascii
-        $rat7 = "Clipboard" ascii
-        $rat8 = "Webcam" ascii
-        $net1 = "ServerSocket" ascii
-        $net2 = "Socket" ascii
-        $net3 = "DatagramSocket" ascii
+        $rat7 = "getSystemClipboard" ascii
+        $rat8 = /com[.\/]github[.\/]sarxos[.\/]webcam/ ascii
+        $net1 = /java[.\/]net[.\/]ServerSocket\b/ ascii
+        $net2 = /java[.\/]net[.\/]Socket\b/ ascii
+        $net3 = /java[.\/]net[.\/]DatagramSocket\b/ ascii
     condition:
         2 of ($rat1, $rat2, $rat3, $rat4, $rat5, $rat6, $rat7, $rat8) and any of ($net1, $net2, $net3)
 }
 
 rule Java_Cryptominer {
     meta:
-        description = "Cryptocurrency mining indicators in Java"
+        description = "Cryptocurrency mining indicators in a Java archive's classes"
         severity = "high"
         category = "impact"
         mitre = "T1496"
-        applies_to = "jar, plaintext"
+        applies_to = "jar"
     strings:
         $pool1 = "stratum+tcp://" ascii nocase
         $pool2 = "stratum+ssl://" ascii nocase
@@ -219,7 +219,7 @@ rule Java_Cryptominer {
         $mine2 = "hashrate" ascii nocase
         $mine3 = "mining" ascii nocase
         $mine4 = "monero" ascii nocase
-        $wallet = /[48][0-9AB][0-9a-zA-Z]{93}/ ascii
+        $wallet = /[48][0-9AB][1-9A-HJ-NP-Za-km-z]{93}/ ascii
     condition:
         any of ($pool1, $pool2, $pool3, $pool4, $pool5, $pool6) or
         (2 of ($mine1, $mine2, $mine3, $mine4) and $wallet)

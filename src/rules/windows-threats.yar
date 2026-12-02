@@ -276,13 +276,11 @@ rule WSF_MultiEngine_Script
         applies_to  = "wsf, plaintext, decoded-payload"
 
     strings:
-        $a = "<job" nocase
-        $b = "<script" nocase
-        $c = "language=" nocase
-        $d = "WScript" nocase
+        $a = /<job\b[^>]{0,200}>/ nocase
+        $b = /<script\b[^>]{0,200}\blanguage\s*=/ nocase
 
     condition:
-        $a and $b and ($c or $d)
+        $a and $b
 }
 
 rule VHD_Disk_Image
@@ -299,25 +297,6 @@ rule VHD_Disk_Image
 
     condition:
         $vhd at 0 or $vhd in (filesize - 512 .. filesize) or $vhdx at 0
-}
-
-rule MSI_Installer_Suspicious
-{
-    meta:
-        description = "MSI Windows Installer — uncommon as legitimate email attachment"
-        severity    = "high"
-        category    = "execution"
-        mitre       = "T1218.007"
-        applies_to  = "msi"
-
-    strings:
-        $ole = { D0 CF 11 E0 A1 B1 1A E1 }
-        $a = "SummaryInformation" wide
-        $b = "InstallExecuteSequence" wide
-        $c = "CustomAction" wide
-
-    condition:
-        $ole at 0 and any of ($a, $b, $c)
 }
 
 rule MSIX_APPX_Installer
@@ -2218,77 +2197,11 @@ rule SCT_Any_Presence
         $sct1 and any of ($sct2, $sct3)
 }
 
-rule MSI_Embedded_PE
-{
-    meta:
-        description = "MSI installer contains embedded PE executable"
-        severity    = "critical"
-        category    = "execution"
-        mitre       = "T1218.007"
-        applies_to  = "msi"
-
-    strings:
-        $ole = { D0 CF 11 E0 A1 B1 1A E1 }
-        $mz1 = { 4D 5A 90 00 }
-        $mz2 = { 4D 5A 50 45 }
-        $pe  = "This program cannot be run in DOS mode"
-
-    condition:
-        $ole at 0 and (any of ($mz*) or $pe)
-}
-
-rule MSI_Embedded_Script
-{
-    meta:
-        description = "MSI installer contains embedded script content"
-        severity    = "high"
-        category    = "execution"
-        mitre       = "T1218.007"
-        applies_to  = "msi"
-
-    strings:
-        $ole = { D0 CF 11 E0 A1 B1 1A E1 }
-        $sc1 = "WScript.Shell" nocase
-        $sc2 = "Scripting.FileSystemObject" nocase
-        $sc3 = "CreateObject" nocase
-        $sc4 = "powershell" nocase
-        $sc5 = "cmd.exe /c" nocase
-        $sc6 = "Shell.Application" nocase
-
-    condition:
-        $ole at 0 and 2 of ($sc*)
-}
-
-rule MSI_Suspicious_CustomAction
-{
-    meta:
-        description = "MSI installer references CustomAction execution patterns"
-        severity    = "high"
-        category    = "execution"
-        mitre       = "T1218.007"
-        applies_to  = "msi"
-
-    strings:
-        $ole = { D0 CF 11 E0 A1 B1 1A E1 }
-        $ca = "CustomAction" nocase
-        $cmd1 = "powershell" nocase
-        $cmd2 = "cmd.exe" nocase
-        $cmd3 = "mshta" nocase
-        $cmd4 = "wscript" nocase
-        $cmd5 = "cscript" nocase
-        $cmd6 = "certutil" nocase
-        $cmd7 = "bitsadmin" nocase
-        $cmd8 = "rundll32" nocase
-
-    condition:
-        $ole at 0 and $ca and any of ($cmd*)
-}
-
 rule MSI_Network_Indicators
 {
     meta:
-        description = "MSI installer contains network URL references"
-        severity    = "medium"
+        description = "MSI installer contains network URLs (support and update links are ordinary; what its custom actions do with one is what matters)"
+        severity    = "info"
         category    = "command-and-control"
         mitre       = "T1105"
         applies_to  = "msi"
@@ -2326,8 +2239,8 @@ rule MSI_Encoded_Content
 rule MSI_Service_Install
 {
     meta:
-        description = "MSI installer creates Windows services"
-        severity    = "medium"
+        description = "MSI installer names the ServiceInstall / ServiceControl tables (agents and servers install services)"
+        severity    = "info"
         category    = "persistence"
         mitre       = "T1543.003"
         applies_to  = "msi"
@@ -2577,7 +2490,7 @@ rule LOLBAS_LongTail_CodeExec
         $update_app      = /\bUpdate(\.exe)?\s+--processStart/ nocase
         $dnscmd          = /\bdnscmd(\.exe)?\s+\/config\s+\/serverlevelplugindll/ nocase
         $fltmc           = /\bfltmc(\.exe)?\s+unload\b/ nocase
-        $dotnet_run      = /\bdotnet(\.exe)?\s+(?:run|build|exec)\s/ nocase
+        $dotnet_run      = /\bdotnet(\.exe)?\s+(?:exec\s+)?["']?[^\s"'<>|]{0,200}\.dll\b/ nocase
         $wsl_exec        = /\bwsl(\.exe)?\s+(?:-e|-u\s+root|--exec)/ nocase
         $bash_exe        = /\bbash\.exe\s+-c\b/ nocase
         $hh_chm          = /\bhh(\.exe)?\s+(?:http|javascript:|mk:@)/ nocase
@@ -2751,7 +2664,8 @@ rule PostEx_Tool_Reference
 
     strings:
         $a = "Rubeus" ascii wide
-        $b = "SharpHound" ascii wide nocase
+        $b = /SharpHound(?![\w-]*\.(com|net|org|io|xyz|top|ru)\b)/ nocase
+        $b_w = "SharpHound" wide nocase
         $c = "BloodHound" ascii wide
         $d = /Seatbelt(\.exe)?\s+(-group|-full|AntiVirus|TokenPrivileges|InterestingProcesses)/
         $e = "SharpView" ascii wide nocase
@@ -2767,7 +2681,8 @@ rule PostEx_Tool_Reference
         $o = "Havoc framework" ascii wide nocase
         $p = "BruteRatel" ascii wide nocase
         $q = "BadRatel" ascii wide nocase
-        $r = "CobaltStrike" ascii wide nocase
+        $r = /CobaltStrike(?![\w-]*\.(com|net|org|io|xyz|top|ru)\b)/ nocase
+        $r_w = "CobaltStrike" wide nocase
         $s = "beacon.dll" ascii wide nocase
         $t = "ReflectiveLoader" ascii wide
         $u = "SafetyKatz" ascii wide nocase

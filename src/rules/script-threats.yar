@@ -52,8 +52,8 @@ rule JS_Comment_Injection_Obfuscation
 rule JS_WSH_Dropper
 {
     meta:
-        description = "JavaScript uses Windows Script Host objects with execution capability"
-        severity    = "critical"
+        description = "JavaScript drives Windows Script Host objects (WScript.Shell, Shell.Application, FileSystemObject, ADODB.Stream) and runs, executes or saves with them; an XMLHTTP fallback inside a browser library is not one. Fetching and running is JS_ActiveX_With_XMLHttp"
+        severity    = "high"
         category    = "execution"
         mitre       = "T1059.007"
         applies_to  = "js, html, hta, plaintext, decoded-payload"
@@ -71,7 +71,7 @@ rule JS_WSH_Dropper
         $act4 = "SaveToFile" nocase
 
     condition:
-        2 of ($wsh1, $wsh2, $wsh3, $wsh4, $wsh5, $wsh6, $wsh7) and ($act1 or $act2 or $act3 or $act4)
+        any of ($wsh1, $wsh2, $wsh3, $wsh5, $wsh6) and 2 of ($wsh*) and any of ($act*)
 }
 
 rule JS_Obfuscated_Payload
@@ -132,19 +132,18 @@ rule JS_WMI_Execution
 rule JS_Clipboard_Paste_Lure
 {
     meta:
-        description = "JavaScript or HTML uses clipboard manipulation — paste-jacking attack"
+        description = "Page or script puts a command on the clipboard (PowerShell, cmd /c, mshta, msiexec, curl | sh) or tells the reader to paste into the Run dialog — paste-jacking / ClickFix; a copy button alone is not one"
         severity    = "high"
         category    = "execution"
         mitre       = "T1204.001"
         applies_to  = "js, html, hta, plaintext, decoded-payload"
     strings:
-        $a = "navigator.clipboard" nocase
-        $b = "document.execCommand" nocase
-        $c = "clipboardData" nocase
-        $d = "writeText" nocase
+        $write = /navigator\.clipboard\.writeText\s*\(|clipboardData\.setData\s*\(|execCommand\s*\(\s*['"]copy['"]/ nocase
+        $cmd   = /['"`]\s*(powershell|pwsh|cmd(\.exe)?\s+\/[ck]\s|mshta(\.exe)?\s|msiexec(\.exe)?\s+\/[iq]|rundll32(\.exe)?\s|conhost(\.exe)?\s|curl\s[^'"`\r\n]{0,200}\|\s*(ba|z)?sh\b)/ nocase
+        $lure  = /\b(Win(dows)?(\s+key)?\s*\+\s*R\b|press\s+(the\s+)?Win(dows)?\s+key|open\s+the\s+Run\s+dialog)/ nocase
 
     condition:
-        2 of them
+        for any i in (1..#write) : ( $cmd in (@write[i] - 600 .. @write[i] + 600) or $lure in (@write[i] - 4000 .. @write[i] + 4000) )
 }
 
 rule JS_Deobfuscation_Heavy
@@ -194,18 +193,17 @@ rule VBS_Download_Execute
 rule VBS_Registry_Persistence
 {
     meta:
-        description = "VBScript writes registry Run keys for persistence"
-        severity    = "critical"
+        description = "Script writes a registry Run / RunOnce key with RegWrite (persistence at logon)"
+        severity    = "high"
         category    = "persistence"
         mitre       = "T1547.001"
         applies_to  = "vbs, hta, plaintext, decoded-payload"
     strings:
         $a = "RegWrite" nocase
-        $b = "CurrentVersion\\Run" nocase
-        $c = "WScript.Shell" nocase
+        $b = /CurrentVersion\\{1,2}Run(Once)?\b/ nocase
 
     condition:
-        $a and ($b or $c)
+        $a and $b
 }
 
 rule VBS_Scheduled_Task
@@ -270,8 +268,8 @@ rule PowerShell_Download_Cradle
         mitre       = "T1059.001"
         applies_to  = "ps1, bat, lnk, plaintext, decoded-payload"
     strings:
-        $iex_dl  = /(iex|Invoke-Expression)\b[^\r\n]{0,300}(DownloadString|DownloadData|Net\.WebClient|\biwr\b|\birm\b|Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer)/ nocase
-        $dl_iex  = /(DownloadString|DownloadData|\biwr\b|\birm\b|Invoke-WebRequest|Invoke-RestMethod)[^\r\n]{0,300}\|\s*(iex|Invoke-Expression)\b/ nocase
+        $iex_dl  = /(iex|Invoke-Expression)(\s+-Command)?\s*[(\$][^\r\n]{0,300}(DownloadString|DownloadData|Net\.WebClient|\biwr\s+\S|\birm\s+\S|Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer)/ nocase
+        $dl_iex  = /(DownloadString|DownloadData|\biwr\s+\S|\birm\s+\S|Invoke-WebRequest|Invoke-RestMethod)[^\r\n]{0,300}\|\s*(iex|Invoke-Expression)\b/ nocase
     condition:
         any of them
 }
@@ -354,8 +352,8 @@ rule PowerShell_Credential_Theft
         applies_to  = "ps1, plaintext, decoded-payload"
     strings:
         $prompt1  = "PromptForCredential" nocase
-        $prompt2  = "Get-Credential" nocase
-        $check1   = "ValidateCredentials" nocase
+        $prompt2  = /\bGet-Credential\b(?![\w-])/ nocase
+        $check1   = /\.ValidateCredentials\s*\(/ nocase
         $check2   = "DirectoryServices.AccountManagement" nocase
         $vault1   = "vaultcmd" nocase
         $vault2   = "PasswordVault" nocase
@@ -488,7 +486,7 @@ rule JS_Location_Redirect_Obfuscated
 rule JS_ActiveX_With_XMLHttp
 {
     meta:
-        description = "JavaScript creates ActiveXObject for HTTP requests — classic dropper pattern"
+        description = "JavaScript fetches with an ActiveX HTTP object and has a Windows Script Host object to write or run what it fetched (ADODB.Stream, FileSystemObject, WScript.Shell, Shell.Application) — the classic dropper; an old-IE XMLHTTP fallback alone is not one"
         severity    = "critical"
         category    = "execution"
         mitre       = "T1059.007"
@@ -497,10 +495,15 @@ rule JS_ActiveX_With_XMLHttp
         $ax    = "ActiveXObject" nocase
         $a     = "MSXML2.XMLHTTP" nocase
         $b     = "Microsoft.XMLHTTP" nocase
+        $d     = "MSXML2.ServerXMLHTTP" nocase
+        $e     = "WinHttp.WinHttpRequest" nocase
         $c     = "WScript.Shell" nocase
+        $f     = "ADODB.Stream" nocase
+        $g     = "Scripting.FileSystemObject" nocase
+        $h     = "Shell.Application" nocase
 
     condition:
-        $ax and any of ($a, $b, $c)
+        $ax and any of ($a, $b, $d, $e) and any of ($c, $f, $g, $h)
 }
 
 rule PowerShell_AddType_Inline_CSharp
@@ -636,7 +639,7 @@ rule CMD_Caret_Obfuscation
         $c6 = /[mM]\^[sS]\^[hH]\^[tT]\^[aA]/ ascii
         $c7 = /[bB]\^[iI]\^[tT]\^[sS]\^[aA]\^[dD]\^[mM]\^[iI]\^[nN]/ ascii
         $c8 = /[cC]\^[eE]\^[rR]\^[tT]\^[uU]\^[tT]\^[iI]\^[lL]/ ascii
-        $generic = /\w\^\w\^\w\^\w\^\w\^\w/ ascii
+        $generic = /(^|[\s"'=(&|])[A-Za-z]\^[A-Za-z]\^[A-Za-z]\^[A-Za-z]\^[A-Za-z]\^[A-Za-z](\^?[A-Za-z])*([\s"'.)&|]|$)/ ascii
 
     condition:
         any of them
@@ -1397,7 +1400,7 @@ rule Linux_Persist_Add_User
 rule PasswordManager_DB_Reference
 {
     meta:
-        description = "Reference to a password-manager / secret-vault database (Bitwarden data.json, 1Password .opvault, KeePass .kdbx, LastPass lp.sqlite, Enpass vault.json, NordPass, Dashlane, RoboForm, pass / password-store) — in an executable, two or more vault files by path"
+        description = "Password-manager vault files as a stealer targets them (Bitwarden data.json, 1Password .opvault / 1Password.sqlite, KeePass .kdbx, LastPass lp.sqlite, Enpass vault, pass / password-store): two vault files by path, or in a script one searched for by wildcard, under a user-profile path, or a manager's folder in the profile; a product name is not one"
         severity    = "high"
         category    = "credential-access"
         mitre       = "T1555.005"
@@ -1414,16 +1417,12 @@ rule PasswordManager_DB_Reference
         $f_enpass1  = "vault.enpassdb" nocase
         $f_enpass2  = "Enpass\\vault.json" nocase
         $f_pass     = "/.password-store/" nocase
-        $n_kdb      = ".kdb" nocase
-        $n_nordpass = "NordPass" ascii wide nocase
-        $n_dashlane = "Dashlane" ascii wide nocase
-        $n_roboform = "RoboForm" ascii wide nocase
-        $n_stickyp  = "StickyPassword" ascii wide nocase
-        $n_kpxc     = "KeePassXC" ascii wide nocase
-        $n_keeper   = /\bkeeper(security)?\b/ nocase
+        $glob       = /\*\.(kdbx|opvault|enpassdb)\b/ nocase
+        $dir        = /(%(LOCAL)?APPDATA%|\$env:(LOCAL)?APPDATA|AppData[\\\/]+(Roaming|Local))[\\\/]+(NordPass|Dashlane|RoboForm|Keeper|KeePassXC|Bitwarden|1Password|Enpass|StickyPassword|LastPass)\b/ nocase
+        $profile    = /%(LOCAL)?APPDATA%|\$env:(LOCAL)?APPDATA|AppData[\\\/]+(Roaming|Local)|Library\/Application Support|GetFolderPath\s*\(|process\.env\.(LOCAL)?APPDATA|os\.environ|os\.getenv\s*\(\s*['"](LOCAL)?APPDATA|expanduser\s*\(/ nocase
 
     condition:
-        (not is_native_binary and any of them) or 2 of ($f_*)
+        2 of ($f_*) or (not is_native_binary and ($glob or $dir or (any of ($f_*) and $profile)))
 }
 
 rule Browser_NSS_Cred_Reference
@@ -1768,8 +1767,8 @@ rule PHP_Superglobal_Taint_LocalVar
 rule Bash_Live_Fetch_Pipe_Shell
 {
     meta:
-        description = "Detects bash live-fetch pipe-to-shell — curl / wget / fetch output piped directly (or via base64 / xxd / rev) into sh / bash. Common in installers, and the standard way droppers run a remote payload; the URL is the thing to check"
-        severity = "high"
+        description = "Detects bash live-fetch pipe-to-shell — curl / wget / fetch output piped directly (or via base64 / xxd / rev) into sh / bash. The standard way droppers run a remote payload, and how install instructions in READMEs and installer scripts read too; the URL is the thing to check"
+        severity = "medium"
         category = "execution"
         mitre = "T1105"
         applies_to = "bash, plaintext, decoded-payload"
@@ -1782,6 +1781,21 @@ rule Bash_Live_Fetch_Pipe_Shell
         $eval_subshell_curl = /\beval\s*\$\(\s*(?:curl|wget)\b/ nocase
         $bash_subshell_curl = /\bbash\s+<\(\s*(?:curl|wget)\b/ nocase
         $source_subshell_curl = /\bsource\s+<\(\s*(?:curl|wget)\b/ nocase
+    condition:
+        any of them
+}
+
+rule Bash_Fetch_Pipe_Shell_IP_Host
+{
+    meta:
+        description = "Bash pipes a script fetched from a bare IP address into a shell (curl / wget http://203.0.113.7/x | sh, bash <(curl …)) — how droppers run a remote payload; install instructions name the vendor's domain"
+        severity = "high"
+        category = "execution"
+        mitre = "T1105"
+        applies_to = "bash, plaintext, decoded-payload"
+    strings:
+        $pipe = /\b(curl|wget)\b[^\r\n|]{0,400}\b(https?|ftp):\/\/\d{1,3}(\.\d{1,3}){3}\b[^\r\n|]{0,300}\|\s*(sudo\s+)?(ba|z)?sh\b/ nocase
+        $subst = /\b(bash|sh|source|eval)\s+(<\(|"?\$\()\s*(curl|wget)\b[^\r\n)]{0,300}\b(https?|ftp):\/\/\d{1,3}(\.\d{1,3}){3}\b/ nocase
     condition:
         any of them
 }

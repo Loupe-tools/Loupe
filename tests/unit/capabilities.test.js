@@ -351,3 +351,21 @@ test('network clients are low: talking to the network is not evidence', () => {
   const http = ctx.Capabilities.detect({ format: 'pe', imports: ['WinHttpOpen', 'WinHttpSendRequest'], dylibs: [], strings: [] });
   assert.equal(http.find(c => c.id === 'network-winhttp').severity, 'low');
 });
+
+test('network-download-exec: URLDownloadToFile with a way to start a program, read from the imports', () => {
+  const ctx = fresh();
+  // The classic downloader: urlmon's URLDownloadToFile, then WinExec / ShellExecute.
+  const dl = ctx.Capabilities.detect({ format: 'pe', imports: ['URLDownloadToFileA', 'WinExec', 'ExitProcess'] });
+  const hit = dl.find(c => c.id === 'network-download-exec');
+  assert.ok(hit, ids(dl).join(','));
+  assert.equal(hit.severity, 'medium');
+  // MFC names WinINet and CreateProcess in its strings and imports neither
+  // (mfc140.dll): strings alone are not the construct.
+  const mfc = ctx.Capabilities.detect({ format: 'pe', imports: ['GetProcAddress', 'LoadLibraryW'],
+    strings: ['InternetConnectA', 'InternetOpenA', 'InternetReadFile', 'ShellExecuteA', 'URLDownloadToFileA'] });
+  assert.ok(!ids(mfc).includes('network-download-exec'));
+  // An HTTP client with no download-to-file is a network client (low).
+  const http = ctx.Capabilities.detect({ format: 'pe', imports: ['WinHttpOpen', 'WinHttpSendRequest', 'CreateProcessW'] });
+  assert.ok(!ids(http).includes('network-download-exec'));
+  assert.equal(http.find(c => c.id === 'network-winhttp').severity, 'low');
+});

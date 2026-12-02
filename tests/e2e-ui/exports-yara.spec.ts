@@ -14,13 +14,13 @@
 import { test, expect } from '@playwright/test';
 import { gotoBundle, loadFixture, ruleNames } from '../helpers/playwright-helpers';
 
-// `PE_Download_Capability` (high) matches this file.
-const DLL = 'examples/pe/signed-example.dll';
+// `PE_Embedded_PE` (medium) matches this file.
+const DLL = 'examples/pe/overlay-pe-in-pe.exe';
 
 test('the Summary, STIX and MISP exports name the YARA rules that matched', async ({ page }) => {
   await gotoBundle(page);
   const rules = ruleNames(await loadFixture(page, DLL));
-  expect(rules).toContain('PE_Download_Capability');
+  expect(rules).toContain('PE_Embedded_PE');
 
   const out = await page.evaluate(async () => {
     type StixObject = { type: string; description?: string };
@@ -41,10 +41,10 @@ test('the Summary, STIX and MISP exports name the YARA rules that matched', asyn
     };
   });
 
-  // Summary: every rule named, the high one as a finding of its own.
+  // Summary: every rule named, the medium one as a finding of its own.
   const evidence = out.summary.slice(out.summary.indexOf('## Evidence'));
   for (const rule of rules) expect(evidence).toContain(rule);
-  expect(evidence).toMatch(/- \*\*high\*\* .*\(YARA rule PE_Download_Capability\)/);
+  expect(evidence).toMatch(/- \*\*medium\*\* .*\(YARA rule PE_Embedded_PE\)/);
   expect(evidence).not.toContain('YARA Match');
 
   // STIX: the report description lists every rule once.

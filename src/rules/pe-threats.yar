@@ -187,25 +187,6 @@ rule PE_Ransomware_APIs {
         uint16(0) == 0x5A4D and 1 of ($enc*) and 1 of ($file1*) and ($file2 or $file2w) and 1 of ($inhibit*)
 }
 
-rule PE_Download_Capability {
-    meta:
-        description = "PE has download/C2 capability via URLDownloadToFile (always-suspicious) or 2+ HTTP transport APIs in the same image — bare InternetOpenUrl alone is too common in legitimate signed binaries"
-        severity = "high"
-        category = "suspicious_api"
-        mitre       = "T1105"
-    strings:
-        $dl1 = "URLDownloadToFileA" ascii
-        $dl2 = "URLDownloadToFileW" ascii
-        $dl3 = "URLDownloadToCacheFile" ascii
-        $http1 = "HttpSendRequestA" ascii
-        $http2 = "HttpSendRequestW" ascii
-        $inet1 = "InternetOpenUrlA" ascii
-        $inet2 = "InternetOpenUrlW" ascii
-        $winhttp = "WinHttpSendRequest" ascii
-    condition:
-        uint16(0) == 0x5A4D and (any of ($dl*) or 2 of ($http1, $http2, $inet1, $inet2, $winhttp))
-}
-
 rule PE_Dynamic_API_Resolution {
     meta:
         description = "PE loads libraries and resolves functions through the native loader (LdrLoadDll with LdrGetProcedureAddress) instead of LoadLibrary / GetProcAddress — sidesteps hooks on the documented APIs"
