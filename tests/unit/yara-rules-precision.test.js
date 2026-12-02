@@ -42,6 +42,18 @@ test('PDF_AutoOpen_Action: needs an active action, not just an initial view', ()
   assert.ok(fired(launch, 'pdf').has('PDF_AutoOpen_Action'));
 });
 
+test('Space_Delimited_Hex_Payload: hex bytes, not a run of decimal numbers', () => {
+  const decimal = Array.from({ length: 60 }, (_, i) => String(10 + (i * 7) % 89)).join(' ');
+  assert.ok(!fired('%PDF-1.4\n[' + decimal + ']\n', 'pdf').has('Space_Delimited_Hex_Payload'));
+  const hex = Array.from({ length: 60 }, (_, i) => ((i * 37) & 255).toString(16).padStart(2, '0')).join(' ');
+  assert.ok(fired('payload = "' + hex + '"\n', 'plaintext').has('Space_Delimited_Hex_Payload'));
+});
+
+test('PostEx_Tool_Reference: PowerView the tool, not Powerview the town', () => {
+  assert.ok(fired('Import-Module .\\PowerView.ps1; Get-NetUser\n', 'plaintext').has('PostEx_Tool_Reference'));
+  assert.ok(!fired('<City lic="5266">Powerview</City>\n', 'plaintext').has('PostEx_Tool_Reference'));
+});
+
 // Minimal ELF: magic, e_type at offset 16 (1 = relocatable / .ko, 2 = exec,
 // 3 = shared), then whatever strings the case needs.
 function elf(type, ...strings) {

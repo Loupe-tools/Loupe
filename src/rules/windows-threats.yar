@@ -2671,7 +2671,7 @@ rule PostEx_Tool_Reference
         $e = "SharpView" ascii wide nocase
         $f = "SharpDPAPI" ascii wide nocase
         $g = "GhostPack" ascii wide nocase
-        $h = "PowerView" ascii wide nocase
+        $h = "PowerView" ascii wide
         $i = /Invoke-Inveigh|Inveigh\.(exe|ps1)/ nocase
         $j = "Responder.py" ascii wide nocase
         $k = "PowerSploit" ascii wide nocase

@@ -523,16 +523,16 @@ rule Unicode_Escape_Obfuscation
 rule Space_Delimited_Hex_Payload
 {
     meta:
-        description = "40+ bytes written as space, colon or dash separated hex on one line — a common way to carry an encoded payload (longer than any certificate fingerprint)"
+        description = "40+ bytes written as space, colon or dash separated hex on one line — a common way to carry an encoded payload (longer than any certificate fingerprint); a run of decimal digit pairs, such as a PDF number array, is not hex"
         severity = "medium"
         category = "obfuscation"
         mitre       = "T1027"
         applies_to  = "any, decoded-payload"
 
     strings:
-        $hex_space = /([0-9a-fA-F]{2}[ \t]){39,}[0-9a-fA-F]{2}/
-        $hex_colon = /([0-9a-fA-F]{2}:){39,}[0-9a-fA-F]{2}/
-        $hex_dash = /([0-9a-fA-F]{2}-){39,}[0-9a-fA-F]{2}/
+        $hex_space = /(?=(?:[0-9]{2}[ \t]){0,39}(?:[a-fA-F][0-9a-fA-F]|[0-9][a-fA-F]))([0-9a-fA-F]{2}[ \t]){39,}[0-9a-fA-F]{2}/
+        $hex_colon = /(?=(?:[0-9]{2}:){0,39}(?:[a-fA-F][0-9a-fA-F]|[0-9][a-fA-F]))([0-9a-fA-F]{2}:){39,}[0-9a-fA-F]{2}/
+        $hex_dash = /(?=(?:[0-9]{2}-){0,39}(?:[a-fA-F][0-9a-fA-F]|[0-9][a-fA-F]))([0-9a-fA-F]{2}-){39,}[0-9a-fA-F]{2}/
 
     condition:
         any of them
