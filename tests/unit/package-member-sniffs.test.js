@@ -39,6 +39,11 @@ test('a minified bundle is JavaScript, not bash, perl or ruby', () => {
   assert.equal(kind(closure), 'js');
 });
 
+test('a script\'s source map is JavaScript; a stylesheet\'s is not', () => {
+  assert.equal(kind('{"version":3,"file":"axios.min.js","sources":["../lib/helpers/bind.js","../lib/utils.js"],"names":[],"mappings":"AAAA"}'), 'js');
+  assert.notEqual(kind('{"version":3,"sources":["../scss/app.scss"],"names":[],"mappings":"AAAA,IAAI"}'), 'js');
+});
+
 test('a text with code in several languages is not tagged by JavaScript alone', () => {
   // The sample of PowerShell, JavaScript and Python obfuscations keeps every language's rules.
   const head = fs.readFileSync(path.join(__dirname, '..', '..', 'examples', 'encoded-payloads', 'mixed-obfuscations.txt')).subarray(0, 4096).toString('utf8');
