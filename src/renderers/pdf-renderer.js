@@ -599,6 +599,11 @@ class PdfRenderer {
               qrCanvas.width = Math.ceil(qrVp.width);
               qrCanvas.height = Math.ceil(qrVp.height);
               const qrCtx = qrCanvas.getContext('2d');
+              // A context that cannot draw a page (the Node build's canvas
+              // only copies decoded images) is not asked to: rendering
+              // would still decode every image on the page, for nothing,
+              // and an image built to exhaust memory would get its way.
+              if (!PdfRenderer.canDrawPage(qrCtx)) { qrPagesScanned = QR_PAGE_CAP; throw new Error('no page raster'); }
               await page.render({ canvasContext: qrCtx, viewport: qrVp }).promise;
               const imgData = qrCtx.getImageData(0, 0, qrCanvas.width, qrCanvas.height);
               const qr = QrDecoder.decodeRGBA(imgData.data, qrCanvas.width, qrCanvas.height);
@@ -1433,6 +1438,13 @@ class PdfRenderer {
 // `AbortException` rejections as benign supersession.
 // ════════════════════════════════════════════════════════════════════════════
 PdfRenderer._activeDocs = new Set();
+
+// Can pdf.js draw a page into this 2D context? It needs the vector
+// drawing calls, which a real canvas has.
+PdfRenderer.canDrawPage = function canDrawPage(ctx) {
+  return !!ctx && typeof ctx.setTransform === 'function' && typeof ctx.beginPath === 'function'
+    && typeof ctx.fill === 'function';
+};
 
 PdfRenderer.disposeWorker = async function disposeWorker() {
   const docs = Array.from(PdfRenderer._activeDocs);
