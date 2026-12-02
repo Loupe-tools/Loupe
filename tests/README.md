@@ -125,7 +125,10 @@ as well. `pdf-risk.test.js` builds small PDFs (an auto-run
 `eval(unescape(…))`, a heap spray, the Acrobat exploit calls, `/Launch`
 of `cmd.exe`, `/GoToR` to a UNC path, `exportDataObject` of an attached
 `.exe`, `#xx`-escaped names, scripts in Flate and ASCIIHex streams and
-split over object streams, and the ordinary shapes that stay low) and
+split over object streams, scripts written around the regex tables,
+XFA event scripts, the filters and damaged streams readers accept,
+files encrypted with no user password, hostile object layouts, and the
+ordinary shapes that stay low) and
 checks each tier twice: through the build (pdf.js, YARA, the verdict)
 and through the renderer loaded with `loadModules` and no pdf.js.
 

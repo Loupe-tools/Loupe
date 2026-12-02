@@ -20,7 +20,7 @@ rule PDF_JavaScript_Execution
 rule PDF_JavaScript_Suspicious_API
 {
     meta:
-        description = "PDF JavaScript uses calls that exploits and droppers rely on — exportDataObject launch, util.printf, Collab, media.newPlayer, spell.customDictionaryOpen, getAnnots, %u heap spray, eval of decoded text"
+        description = "PDF JavaScript uses calls that exploits and droppers rely on — exportDataObject launch, util.printf with an overlong format, Collab, media.newPlayer, spell.customDictionaryOpen, getAnnots, %u heap spray, eval of decoded text"
         severity    = "high"
         category    = "execution"
         mitre       = "T1203"
@@ -29,7 +29,7 @@ rule PDF_JavaScript_Suspicious_API
     strings:
         $pdf    = { 25 50 44 46 }
         $export = /exportDataObject\s*\\?\(\s*\{[^}]{0,300}nLaunch\s*:\s*[12]/
-        $printf = /util\.printf\s*\\?\(/
+        $printf = /util\.printf\s*\\?\(\s*\\?["'][^"'\\]{0,20}%[-+ #0,]{0,4}[0-9]{3,}/
         $collab = /Collab\.(collectEmailInfo|getIcon)\s*\\?\(/
         $media  = /media\.newPlayer\s*\\?\(/
         $spell  = "spell.customDictionaryOpen"
