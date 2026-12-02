@@ -1164,14 +1164,24 @@ them (`_actionGraph`, `_rateActions`, `PdfRenderer.classifyScript` in
 form scripts, attachments, XFA, a view `/OpenAction`, JBIG2 / CCITT
 pages and object streams are listed at `info` / `low`, and the `PDF_*`
 rules for them are `info` / `low` too, since a rule hit sets the verdict
-directly. A script is judged by its text: the exploit-era calls and
-shapes are high anywhere; reaching past the document is rated only when
-the script runs on open; a script that cannot be read says why. The
+directly. A script is judged by its text, read back as code
+(`PdfRenderer._jsScan`): the exploit-era calls and shapes are high
+anywhere; reaching past the document is rated only when the script runs
+without a click; and a script that runs without a click and is not
+recognisably form code (it calls a name outside `JS_FORM_NAMES` and the
+names the document's scripts define, or hides what it calls) is medium
+at least. Add a name to `JS_FORM_NAMES` only for a call ordinary forms
+make and that does nothing outside the document. A script, a target or
+an object stream that cannot be read says why, and is rated when it
+runs on open; a file larger than the reader's limits (`incomplete`) is
+medium, because what lies past the limit is unknown. The
 `PDF_*` rules that rate name a construct (a Launch of a program, a
 GoToR to a remote host, a chain of three filters), not a word anywhere in
 the file. Measure a change on pdf.js's test PDFs, which hold every odd
 action type, and pin the malicious shapes in `tests/unit/pdf-risk.test.js`
-(it builds them, and runs each with and without pdf.js).
+(it builds them, encrypted ones included, and runs each with and without
+pdf.js). `tests/fuzz/targets/binary/pdf-renderer.fuzz.js` drives the
+reader without pdf.js.
 
 **Installers and the files packages are made of.** An MSI is rated by
 what its custom actions run (`_assessCustomAction` in

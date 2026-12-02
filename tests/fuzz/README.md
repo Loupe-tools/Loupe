@@ -111,6 +111,7 @@ tests/fuzz/targets/
 │   ├── msi-renderer.fuzz.js     ← MsiRenderer.analyzeForSecurity (OLE-CFB + tables)
 │   ├── onenote-renderer.fuzz.js ← OneNoteRenderer.analyzeForSecurity (async)
 │   ├── pcap-renderer.fuzz.js    ← PcapRenderer.analyzeForSecurity (libpcap + pcapng)
+│   ├── pdf-renderer.fuzz.js     ← PdfRenderer.analyzeForSecurity without pdf.js (reader, decryption, scripts)
 │   ├── pe-renderer.fuzz.js      ← PeRenderer.analyzeForSecurity
 │   ├── plist-renderer.fuzz.js   ← PlistRenderer.analyzeForSecurity (binary + XML)
 │   ├── sqlite-renderer.fuzz.js  ← SqliteRenderer.analyzeForSecurity

