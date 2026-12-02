@@ -34,7 +34,8 @@ Playwright).
 ```text
 src/
   app/                 App.prototype mixins; load order in scripts/build/js_sources.py matters.
-  app/timeline/        Timeline route: a view of logs and tables, with no findings of its own.
+  app/timeline/        Timeline route: a view of logs and tables, with no findings of its own
+                       (app/app-timeline-verdict.js analyses the files it shows).
   renderers/           Static `render(file, buf, app)` classes plus helpers.
   decoders/            EncodedContentDetector mixins.
   workers/             YARA / encoded / timeline / IOC-extract bodies + shims.
@@ -133,7 +134,8 @@ CI on `main`, then signs, releases, and deploys. Actions are pinned by SHA.
   worker channels) into `findings.inner.items`, which
   `Verdict.compute` reads, each item keeping its report node
   (`item.report`), not its findings. One scan at a time; `_innerScanKick`
-  starts or resumes it whenever a view is shown.
+  starts or resumes it whenever a view is shown. A Timeline's files are
+  its members too (`app/app-timeline-verdict.js`, below).
 - Report (`report-model.js`): `LoupeReport.build` turns `findings` (and
   the scan's member nodes) into one tree with path ids
   (`/a.zip/b.docm/@macro:M`); Summarize (`report-markdown.js`), Copy
@@ -152,10 +154,20 @@ CI on `main`, then signs, releases, and deploys. Actions are pinned by SHA.
   and in the report's `unavailable`. It reads only under `--root`; the
   `node-contract` gate allows `fs`, `path`, `worker_threads` only.
 - Timeline (CSV / TSV / EVTX / PCAP / SQLite history / logs) is a view:
-  the opened Timeline skips the findings / IOC / encoded pipeline and has
-  no verdict. It never decides whether bytes are analysed: the contents
-  scan and the Node build analyse a log or table by its format (`csv`,
-  `json`, `evtx`, `pcap`, `sqlite`, `plaintext`) like any other file.
+  it never sweeps its rows into findings / IOCs / decoders. It never
+  decides whether bytes are analysed: the contents scan and the Node
+  build analyse a log or table by its format (`csv`, `json`, `evtx`,
+  `pcap`, `sqlite`, `plaintext`) like any other file, and so does the
+  opened Timeline: `app-timeline-verdict.js` lists its source files on a
+  findings object of its own (`view._verdictFindings`, `_timeline: true`,
+  `app.findings` while it is shown) and the contents scan analyses them
+  once the Timeline has settled (`_timelineVerdictSchedule`), stopping
+  when it is closed, replaced or hidden (`TimelineView.destroy` /
+  `suspend` → `_timelineVerdictLeave`). Medium or above puts the
+  `.tl-verdict` strip above it; **Open in analyser** pushes the Timeline
+  as a nav frame (`state.timeline`) and loads the file with
+  `{ drill: true, analyse: true }`. Merges hand the object on in
+  `_swapTimelineView`.
   Dropping files on the "Add to this
   Timeline" half of the drop overlay (or **Add files**) merges them into
   one workspace entry, a composite view (`timeline-composite.js`,

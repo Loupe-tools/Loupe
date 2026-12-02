@@ -316,6 +316,8 @@ re-parsed and re-merged when shown again (`_replayTimelineMerges`).
 `LoupeWorkspace` calls the `onDropView` hook when it drops a snapshot,
 and the App destroys a detached view there. Hiding a Timeline that is
 still mounting keeps its file and queued merges in the snapshot. A
+file opened from a Timeline's verdict strip sits above the Timeline on
+the nav stack the same way: hiding it keeps the entry a Timeline. A
 Timeline opened by drill-down (a CSV inside a ZIP) stays under its
 parent's entry: the snapshot also keeps the parent nav frames, so it
 counts against the cap, and switching back reopens it as a drill with
@@ -468,6 +470,30 @@ reads. Nested containers are followed `INNER_MAX_DEPTH` levels.
   or sits in a hidden workspace entry, and pauses while a file is
   loading. `_innerScanKick` (end of `_loadFile` and `_restoreNavFrame`)
   starts or resumes it.
+- **A Timeline's files.** A Timeline is a view of rows with no findings
+  of its own; `src/app/app-timeline-verdict.js` makes the files it shows
+  the members of a findings object that stands for it
+  (`view._verdictFindings`, flagged `_timeline`, `app.findings` while it
+  is shown). `_timelineVerdictAttach` runs when a Timeline mounts
+  (`_loadFileInTimeline`), takes over from another (`_swapTimelineView`:
+  a merge or a removed source; the object moves on, a new file is added,
+  a removed one dropped) or comes back (`_showLiveTimeline`, Back). Each
+  entry reads its `File` again (the Timeline's worker owns the parsed
+  buffer). The scan starts only after the Timeline has painted and its
+  auto-extract / GeoIP work has settled, on an idle callback
+  (`_timelineVerdictSchedule`, `_timelineVerdictJob` until then; the
+  test API's idle wait waits for both). Such a scan is alive only while
+  that Timeline is on screen or on the nav stack: `TimelineView.destroy`
+  / `suspend` call `_timelineVerdictLeave`, which drops a pending start
+  and stops it otherwise. Its results are published to the `.tl-verdict`
+  strip above the Timeline (medium or above only, nothing while it runs)
+  instead of the sidebar. **Open in analyser** (`_timelineOpenSource`)
+  pushes a nav frame carrying the suspended view (`state.timeline`) and
+  loads the file with `{ drill: true, analyse: true }` (`analyse` skips
+  the Timeline route); `_restoreNavFrame` hands such a frame to
+  `_timelineRestoreFrame`. `_buildReport` builds the Timeline's report
+  from it (format id `timeline`), and the Timeline's Summarize writes
+  its section (`_timelineVerdictMarkdown`).
 
 ### The report
 

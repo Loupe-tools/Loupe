@@ -15,10 +15,10 @@
 //   3. `formatLabel` becomes `'Zeek (conn)'` thanks to the `#path`
 //      directive — proving the dynamic-label override works through
 //      the worker → `defaultStackColIdx` / `formatLabel` pathway.
-//   4. Zero IOCs are emitted despite the fixture containing IPv4
-//      addresses (10.0.0.42, 8.8.8.8, 1.1.1.1, etc.) — the
-//      structured-log Timeline route stays analyser-free, mirroring
-//      every other Timeline-routed format.
+//   4. Zero IOCs are listed despite the fixture containing IPv4
+//      addresses (10.0.0.42, 8.8.8.8, 1.1.1.1, etc.) — the Timeline's
+//      findings carry only the file's own verdict (low here), never
+//      its rows' indicators, as for every other Timeline-routed format.
 //   5. `(empty)` and `-` cells are blanked in the rendered grid (Zeek
 //      NILVALUE conventions).
 // ════════════════════════════════════════════════════════════════════════════
@@ -56,12 +56,12 @@ test.describe('Timeline — Zeek TSV', () => {
   test('sniffs Zeek, parses #fields schema, routes through Timeline', async () => {
     const findings = await loadFixture(ctx.page, FIXTURE_REL);
 
-    // Timeline route: no IOCs. The fixture's IPv4 columns
-    // (id.orig_h / id.resp_h) are exactly the kind of cells that
-    // would surface in the global findings sidebar if the Zeek file
-    // had been mis-routed into the analyser pipeline.
+    // Timeline route: no IOCs, and the file's own verdict. The
+    // fixture's IPv4 columns (id.orig_h / id.resp_h) are exactly the
+    // kind of cells that would surface in the global findings sidebar
+    // if the Zeek file had been mis-routed into the analyser pipeline.
     expect(findings.iocCount).toBe(0);
-    expect(findings.risk).toBeNull();
+    expect(findings.risk).toBe('low');
 
     const result = await dumpResult(ctx.page);
     expect(result).not.toBeNull();
@@ -82,9 +82,11 @@ test.describe('Timeline — Zeek TSV', () => {
     // `_app` is wired). Poll the live `timelineColumns` until the
     // two `.geo` columns land — a regression that lost GeoIP
     // enrichment would time out here.
+    // Auto-extract may add columns after them.
     await expect.poll(async () => {
       const r = await dumpResult(ctx.page);
-      return (r as { timelineColumns?: string[] }).timelineColumns;
+      return ((r as { timelineColumns?: string[] }).timelineColumns || [])
+        .slice(0, EXPECTED_COLUMNS_AFTER_GEOIP.length);
     }, { timeout: 5_000 }).toEqual(EXPECTED_COLUMNS_AFTER_GEOIP);
   });
 

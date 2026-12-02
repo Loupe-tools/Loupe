@@ -121,19 +121,19 @@ test.describe('Office (OOXML / CFB / OpenDocument)', () => {
     expect(isRiskAtLeast(findings.risk, 'medium')).toBe(true);
   });
 
-  test('CSV routes to Timeline (no findings panel)', async () => {
+  test('CSV routes to Timeline (the file\'s own verdict, no indicators)', async () => {
     const findings = await loadFixture(ctx.page, 'examples/office/example.csv');
     expect(findings.iocCount).toBe(0);
-    expect(findings.risk).toBeNull();
+    expect(findings.risk).toBe('low');
     const result = await dumpResult(ctx.page);
     expect(result).not.toBeNull();
     expect(result!.timeline).toBe(true);
   });
 
-  test('TSV routes to Timeline (no findings panel)', async () => {
+  test('TSV routes to Timeline (the file\'s own verdict, no indicators)', async () => {
     const findings = await loadFixture(ctx.page, 'examples/office/example.tsv');
     expect(findings.iocCount).toBe(0);
-    expect(findings.risk).toBeNull();
+    expect(findings.risk).toBe('low');
     const result = await dumpResult(ctx.page);
     expect(result).not.toBeNull();
     expect(result!.timeline).toBe(true);

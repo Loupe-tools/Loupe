@@ -44,9 +44,10 @@ test.describe('Timeline — Apache error_log', () => {
   test('sniff-promotes `.log` → Apache error_log with 8-col schema', async () => {
     const findings = await loadFixture(ctx.page, FIXTURE_REL);
     // No IOC enrichment on the Timeline path — IPs and the
-    // referer URL in the fixture must NOT show up.
+    // referer URL in the fixture must NOT show up; the findings carry
+    // the file's own verdict only.
     expect(findings.iocCount).toBe(0);
-    expect(findings.risk).toBeNull();
+    expect(findings.risk).toBe('low');
 
     const result = await dumpResult(ctx.page);
     expect(result).not.toBeNull();

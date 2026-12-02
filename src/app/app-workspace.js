@@ -257,8 +257,12 @@ extendApp({
       this._renderWorkspaceBar();
       return;
     }
-    e.kind = 'file';
-    e.sources = null;
+    // A file opened from the entry's own Timeline (or archive) sits above
+    // it on the nav stack; the entry keeps its kind and files.
+    if (this._navStack.length <= (e.rootDepth || 0)) {
+      e.kind = 'file';
+      e.sources = null;
+    }
     LoupeWorkspace.stash(ws, e, {
       kind: 'analyser',
       navStack: Array.isArray(this._navStack) ? this._navStack.slice() : [],
@@ -300,9 +304,18 @@ extendApp({
     document.body.classList.remove('has-timeline');
   },
 
-  // LoupeWorkspace drops a snapshot: destroy a detached TimelineView.
+  // LoupeWorkspace drops a snapshot: destroy a detached TimelineView, and
+  // one kept under a file opened from its verdict strip.
   _disposeWorkspaceView(view) {
-    if (!view || !view.live) return;
+    if (!view) return;
+    for (const fr of (view.navStack || [])) {
+      const tl = fr && fr.timeline && fr.timeline.view;
+      if (!tl) continue;
+      fr.timeline.view = null;
+      try { tl.destroy(); }
+      catch (err) { this._reportNonFatal('workspace-timeline-dispose', err); }
+    }
+    if (!view.live) return;
     const live = view.live;
     view.live = null;
     try { live.destroy(); }
@@ -420,6 +433,8 @@ extendApp({
     this._renderBreadcrumbs();
     this._syncWorkspaceTimeline();
     this._renderWorkspaceBar();
+    // Its files' verdict comes back with it; an unfinished scan resumes.
+    this._timelineVerdictAttach(view, view);
     const have = this._timelineSourceList(view);
     const missing = snap.sources.filter(s => !have.some(h => LoupeWorkspace.sameFile(h.file, s.file)));
     if (!missing.length) return;

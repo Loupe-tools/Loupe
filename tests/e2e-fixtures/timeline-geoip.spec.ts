@@ -52,10 +52,11 @@ test.describe('Timeline GeoIP — bundled provider', () => {
 
   test('CSV with IPv4 column gets a `<src>.geo` enrichment column', async () => {
     const findings = await loadFixture(ctx.page, FIXTURE_REL);
-    // Timeline-routed loads never stamp findings (matches the existing
-    // example.csv assertion in office.spec.ts).
+    // A Timeline's findings carry its file's own verdict, not its
+    // rows' indicators (matches the example.csv assertion in
+    // office.spec.ts).
     expect(findings.iocCount).toBe(0);
-    expect(findings.risk).toBeNull();
+    expect(findings.risk).toBe('low');
 
     const result = await dumpResult(ctx.page);
     expect(result).not.toBeNull();

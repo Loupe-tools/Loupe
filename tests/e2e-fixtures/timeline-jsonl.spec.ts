@@ -18,8 +18,8 @@
 //      ranks above `severity` and far above the auto-detect default).
 //   5. Zero IOCs are emitted despite the fixture containing IPv4
 //      addresses inside `client.ip` cells (10.0.0.42, 192.0.2.13,
-//      192.0.2.99) — the structured-log Timeline route stays
-//      analyser-free.
+//      192.0.2.99) — the Timeline's findings carry only the file's
+//      own verdict (low), never its rows' indicators.
 //   6. Records carrying unknown keys (line 9 has `trace_id`,
 //      `span_id`; line 10 has `retry_count`) populate `_extra`
 //      with a JSON-encoded sub-object rather than dropping the
@@ -43,7 +43,7 @@ test.describe('Timeline — JSONL', () => {
     const findings = await loadFixture(ctx.page, FIXTURE_REL);
 
     expect(findings.iocCount).toBe(0);
-    expect(findings.risk).toBeNull();
+    expect(findings.risk).toBe('low');
 
     const result = await dumpResult(ctx.page);
     expect(result).not.toBeNull();

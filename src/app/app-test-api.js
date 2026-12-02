@@ -92,6 +92,7 @@ extendApp({
     this._timelineReplay = null;
     this._timelineMounting = null;
     this._timelineMergeChain = null;
+    this._timelineVerdictCancel();
     this._renderWorkspaceBar();
     this._closeWorkspaceMenu();
     // The Timeline zero-row escape's finally clause runs after the
@@ -181,7 +182,8 @@ extendApp({
    *       Timeline mounts.
    *
    *    2. Wait for `_yaraScanInProgress` to clear, for a Timeline mount
-   *       or drill-down load in flight, and for the contents scan, going
+   *       or drill-down load in flight, and for the contents scan (a
+   *       Timeline's files included, from before it starts), going
    *       round until nothing is pending. The encoded-content
    *       worker scan, QR decoders, and PE/ELF/Mach-O overlay-hash
    *       post-paint may still mutate findings asynchronously after
@@ -250,8 +252,16 @@ extendApp({
         await drain(this._openInnerFileInFlight);
       }
       // The contents scan of a container (src/app/app-inner-scan.js) adds
-      // to its findings and verdict as it goes.
+      // to its findings and verdict as it goes. A Timeline's files are
+      // scanned the same way once it has settled
+      // (src/app/app-timeline-verdict.js): wait for that start too.
       let scanned = false;
+      while (this._timelineVerdictJob) {
+        waited = true;
+        scanned = true;
+        deadline('Timeline analysis not started', scanTimeoutMs);
+        await new Promise(r => setTimeout(r, 10));
+      }
       while (this._innerScan) {
         waited = true;
         scanned = true;
@@ -339,8 +349,9 @@ extendApp({
   },
 
   /** The shown file's report (src/report-model.js), or its outline with
-   *  `{ outline: true }`. Null when nothing is shown or a Timeline is.
-   *  JSON-safe; a fresh object every call. */
+   *  `{ outline: true }`. Null when nothing is shown. For a Timeline, the
+   *  Timeline with its files as members. JSON-safe; a fresh object every
+   *  call. */
   _testApiDumpReport(opts) {
     const report = this._buildReport();
     if (!report) return null;

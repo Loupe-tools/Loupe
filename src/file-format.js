@@ -52,7 +52,7 @@ const FileFormat = (() => {
 
   // By detected format (`dispatchId`): used when the name says nothing.
   const FORMAT_LABEL = Object.freeze({
-    folder: 'Folder', msg: 'Outlook Message', msi: 'Windows Installer',
+    folder: 'Folder', timeline: 'Timeline', msg: 'Outlook Message', msi: 'Windows Installer',
     doc: 'Word 97-2003 Document', xls: 'Excel 97-2003 Workbook',
     ppt: 'PowerPoint 97-2003', msix: 'MSIX / App Installer Package',
     browserext: 'Browser Extension', jar: 'Java Archive',

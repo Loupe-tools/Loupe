@@ -60,7 +60,7 @@ window.__loupeTest = {
   ready,                  // Promise that resolves once App.init() has run
   loadBytes(name, u8, opts?),  // Wrap bytes as File → App._loadFile → wait idle → return findings snapshot
   loadFile(file, opts?),       // Same, but caller already has a File in hand
-  waitForIdle(opts?),          // Resolve when the load, YARA and the contents scan have finished
+  waitForIdle(opts?),          // Resolve when the load, YARA and the contents scan (a Timeline's files included) have finished
   dumpFindings(),              // JSON-safe snapshot of app.findings + YARA hits
   dumpResult(),                // JSON-safe snapshot of app.currentResult metadata
   dumpReport(opts?),           // the shown file's report (src/report-model.js); { outline: true } for the outline
@@ -68,7 +68,8 @@ window.__loupeTest = {
 ```
 
 `timeoutMs` (default 15 s) covers the load and YARA. The contents scan of
-a container gets its own allowance, the scan's limit
+a container (or of the files a Timeline shows, which starts once the
+Timeline has settled) gets its own allowance, the scan's limit
 (`PARSER_LIMITS.INNER_TIME_MS`) plus a margin, or `scanTimeoutMs`: a
 package with hundreds of files takes many seconds on a busy runner, and a
 test that loads one needs a test timeout to match
@@ -225,9 +226,9 @@ step) — invoke `scripts/run_tests_e2e.py` directly when you need them.
 `examples/`: route (Timeline or analyser), renderer, format tag, the
 **exact** verdict tier, every YARA rule that fires, the indicator types,
 a lower bound on the indicator count, and the row count for a Timeline.
-A Timeline shows no verdict: its record's tier is the one its bytes get
-without a view (`__loupeTest.analyseHeadless`, the contents scan's path).
-`corpus.spec.ts` opens every fixture and compares. For each it also:
+A Timeline's tier is the one the contents scan gives the file it shows
+(src/app/app-timeline-verdict.js). `corpus.spec.ts` opens every fixture
+and compares. For each it also:
 
 - opens the file again under a name with no extension and requires the
   same format, verdict, indicator count and report sections (a sample
@@ -257,7 +258,9 @@ the same file:
 - the whole corpus dropped as one pile of files: the contents scan
   (`src/app/app-inner-scan.js`, analysis without a view) must give each
   file the tier in its record. `tests/e2e-ui/inner-scan.spec.ts` covers
-  the scan's UI (rows, tally, nesting, limits, drill-down).
+  the scan's UI (rows, tally, nesting, limits, drill-down);
+  `tests/e2e-ui/timeline-verdict.spec.ts` the Timeline's (the strip,
+  **Open in analyser** and back, merges, closing mid-analysis).
 
 Known gaps are lists that may only shrink; an entry that no longer
 applies fails too: `verdict-unexplained.json` (a renderer tier with no

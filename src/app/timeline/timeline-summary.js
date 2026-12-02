@@ -2,7 +2,11 @@
 // ════════════════════════════════════════════════════════════════════════════
 // timeline-summary.js — TimelineView prototype mixin.
 //
-// Implements the EVTX-only "⚡ Summarize" toolbar action: produces a
+// Implements the "⚡ Summarize" toolbar action. Every Timeline's summary
+// names its files with the verdict the contents scan gave each
+// (`_tlsVerdictSection`); a CSV / log / browser-history Timeline gets that
+// and its sources table (`_buildSourcesSummary`), a PCAP the capture's
+// details (`_buildPcapSummary`), and an EVTX produces a
 // Markdown-formatted, AI/LLM-friendly digest of the **whole file**
 // (every event, no filter / window / query applied) plus a dedicated
 // "Active Analyst View" sub-section that records what the human is
@@ -16,6 +20,7 @@
 //   1  File header  (name / size / hashes / format / event count /
 //                    first-last timestamps / duration / channel +
 //                    provider distribution)
+//   1½ Source files analysed (each file's verdict and reasons)
 //   2  Active Analyst View   (query DSL / time window / visible vs
 //                    total / sus marks / cursor)
 //   3  Risk summary  (severity tally + top tactics roll-up)
@@ -208,31 +213,26 @@
 
     // ── Public entry point ──────────────────────────────────────────
     // Wired to the toolbar `data-act="summarize"` button by `_wireEvents`.
-    // Runs strictly read-only against this view's pre-built EVTX side
-    // channels.
+    // Runs strictly read-only against this view's side channels and the
+    // verdict of its files.
     _summarizeAndCopy() {
       // Two hybrid timeline kinds carry an analyser side-channel:
       //   • EVTX  → `_evtxFindings` + per-row `_evtxEvents`
       //   • PCAP  → `_pcapFindings` + `_pcapInfo`
       // Probe the dataset's evtxEvents slot rather than the legacy
       // `this._evtxEvents` reference (the dataset is the canonical
-      // owner post-B1b/B1c).
+      // owner post-B1b/B1c). Any other Timeline gets its files and
+      // their verdicts.
       const evEvents = this._dataset ? this._dataset.evtxEvents : null;
       const isEvtx = !!(this._evtxFindings && Array.isArray(evEvents));
       const isPcap = !!(this._pcapFindings && this._pcapInfo);
-      if (!isEvtx && !isPcap) {
-        if (this._app && typeof this._app._toast === 'function') {
-          this._app._toast('Summarize is only available for EVTX and PCAP timelines', 'error');
-        }
-        return;
-      }
       const budget = (this._app && typeof this._app._getSummaryCharBudget === 'function')
         ? this._app._getSummaryCharBudget() : 64 * 1024;
       let report = '';
       try {
-        report = isPcap
-          ? this._buildPcapSummary(budget)
-          : this._buildTimelineSummary(budget);
+        report = isPcap ? this._buildPcapSummary(budget)
+          : isEvtx ? this._buildTimelineSummary(budget)
+            : this._buildSourcesSummary(budget);
       } catch (e) {
         if (this._app && typeof this._app._toast === 'function') {
           this._app._toast('Summarize failed: ' + (e && e.message ? e.message : e), 'error');
@@ -268,6 +268,8 @@
       const sizeBytes = (file && typeof file.size === 'number') ? file.size : 0;
       parts.push(`# ${_tp(name)}`);
       if (sizeBytes) parts.push(`*Size:* ${sizeBytes} bytes`);
+      const verdict = this._tlsVerdictSection();
+      if (verdict) parts.push(verdict);
       _tlsPcapSection(this._pcapInfo || {}, parts);
       const out = parts.join('\n') + '\n';
       // Hard truncation if a malicious / pathological capture
@@ -276,6 +278,38 @@
       const BUDGET = isFinite(budget) ? budget : Number.MAX_SAFE_INTEGER;
       if (out.length <= BUDGET) return out;
       return out.slice(0, Math.max(0, BUDGET - 32)) + '\n\n*[truncated to fit summary budget]*\n';
+    },
+
+    // The verdict of the Timeline's files (`App._timelineVerdictMarkdown`,
+    // src/app/app-timeline-verdict.js): each file with its tier and
+    // reasons, file text in code spans. Empty when the App has none.
+    _tlsVerdictSection() {
+      const app = this._app;
+      if (!app || typeof app._timelineVerdictMarkdown !== 'function') return '';
+      return app._timelineVerdictMarkdown(this) || '';
+    },
+
+    // ── Summary of any other Timeline (CSV / TSV / logs / browser
+    // history, merged or not): its files, their rows, and their verdicts.
+    // Single-shot, sliced to the budget like the PCAP one.
+    _buildSourcesSummary(budget) {
+      const MD = LoupeReportMarkdown;
+      const sources = (this._sources && this._sources.length)
+        ? this._sources
+        : [{ file: this.file, formatLabel: this.formatLabel, baseStore: this.store }];
+      let s = '# Timeline Summary\n\n';
+      s += '| File | Format | Rows | Size |\n|------|--------|-----:|-----:|\n';
+      for (const src of sources) {
+        const f = src.file || {};
+        const rows = src.baseStore ? src.baseStore.rowCount : 0;
+        const size = typeof f.size === 'number' ? f.size : 0;
+        s += '| ' + MD.code(f.name || 'source', { table: true }) + ' | ' + MD.plain(src.formatLabel || '—')
+          + ' | ' + rows.toLocaleString() + ' | ' + (typeof fmtBytes === 'function' ? fmtBytes(size) : size + ' B') + ' |\n';
+      }
+      s += this._tlsVerdictSection();
+      const BUDGET = isFinite(budget) ? budget : Number.MAX_SAFE_INTEGER;
+      if (s.length <= BUDGET) return s;
+      return s.slice(0, Math.max(0, BUDGET - 32)) + '\n\n*[truncated to fit summary budget]*\n';
     },
 
     // ── EVTX builder ────────────────────────────────────────────────
@@ -350,6 +384,10 @@
         priority: 1,
         maxLen: charCap(2400),
       });
+
+      // ═══════ 1½. The verdict of the Timeline's files ═══════════════
+      const verdict = this._tlsVerdictSection();
+      if (verdict) sections.push({ text: verdict, priority: 1.5, maxLen: 32000 });
 
       // ═══════ 2. Active Analyst View (the metadata one) ═════════════
       sections.push({

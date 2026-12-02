@@ -90,10 +90,10 @@ test.describe('Timeline RowStore — generated CSV', () => {
 
   test('generated CSV lands in Timeline with all rows in the RowStore', async () => {
     const findings = await loadFixture(ctx.page, FIXTURE_REL);
-    // Timeline-routed loads never stamp findings — no IOCs, no risk,
-    // identical to the existing example.csv assertion in office.spec.ts.
+    // A Timeline's findings carry its file's own verdict, not its
+    // rows' indicators, as in the example.csv assertion in office.spec.ts.
     expect(findings.iocCount).toBe(0);
-    expect(findings.risk).toBeNull();
+    expect(findings.risk).toBe('low');
 
     const result = await dumpResult(ctx.page);
     expect(result).not.toBeNull();

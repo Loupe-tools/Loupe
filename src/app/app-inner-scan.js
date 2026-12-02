@@ -51,14 +51,18 @@
 // through it, and `__loupeTest.analyseHeadless` holds the page to the same
 // answer.
 //
+// A Timeline's files are scanned the same way: the Timeline stands for a
+// container whose members are the files it shows
+// (src/app/app-timeline-verdict.js).
+//
 // Lifetime
 // --------
 // One scan runs at a time. It belongs to a container's `findings` object
 // and keeps going while that object is shown or sits on the nav stack
 // (the analyst drilled into a member), pausing while a file is loading.
 // When the container goes away the scan stops; `_innerScanKick`, called
-// whenever a view is shown (`_loadFile`, `_restoreNavFrame`), resumes an
-// unfinished one where it left off.
+// whenever a view is shown (`_loadFile`, `_restoreNavFrame`, a Timeline
+// once it has settled), resumes an unfinished one where it left off.
 //
 // Limits: `PARSER_LIMITS.INNER_*` (SECURITY.md § Parser Limits). Archive
 // rows enumerated during the scan count against a budget of the scan's
@@ -315,11 +319,16 @@ extendApp({
   },
 
   // True while the scan's container is still open somewhere: shown, a
-  // parent of what is shown, or in a workspace entry that is hidden.
+  // parent of what is shown, or in a workspace entry that is hidden. A
+  // Timeline's files (src/app/app-timeline-verdict.js) count as shown
+  // only while that Timeline is on screen.
   _innerScanAlive(scan) {
     if (!scan || scan.stopped) return false;
     const f = scan.findings;
-    if (this.findings === f) return true;
+    if (f && f._timeline) {
+      const tl = this._timelineCurrent;
+      if (tl && !tl._destroyed && tl._verdictFindings === f) return true;
+    } else if (this.findings === f) return true;
     const inStack = (stack) => (stack || []).some(fr => fr && fr.findings === f);
     if (inStack(this._navStack)) return true;
     const entries = (this.workspace && this.workspace.entries) || [];
@@ -747,6 +756,12 @@ extendApp({
   _innerPublish(scan, item, force) {
     const f = scan.findings;
     const sig = InnerScan.mirror(f);
+    // A Timeline's files: the strip above the Timeline, no sidebar.
+    if (f._timeline) {
+      const tl = this._timelineCurrent;
+      if (tl && tl._verdictFindings === f) this._timelineVerdictPaint();
+      return;
+    }
     if (this.findings !== f) return;
     const docEl = this._innerDocEl();
     if (docEl) {
@@ -775,6 +790,7 @@ extendApp({
   // view comes back (Back, a workspace switch) or was rebuilt.
   _innerPaintAll() {
     const f = this.findings;
+    if (f && f._timeline) { this._timelineVerdictPaint(); return; }
     const docEl = this._innerDocEl();
     if (!f || !f.inner || !docEl) return;
     for (const it of f.inner.items) this._innerPaintItem(docEl, it);

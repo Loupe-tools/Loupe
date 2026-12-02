@@ -23,7 +23,8 @@
 //      `pool`, `query`, `dur_ms`, `method`, `path`, `status`,
 //      `client`, `user`, `attempts`, …) populate `_extra`.
 //   5. Zero IOCs are emitted despite the fixture carrying public
-//      IPv4s — the logfmt Timeline route is analyser-free.
+//      IPv4s — the Timeline's findings carry only the file's own
+//      verdict (low), never its rows' indicators.
 // ════════════════════════════════════════════════════════════════════════════
 
 import { test, expect } from '@playwright/test';
@@ -42,7 +43,7 @@ test.describe('Timeline — logfmt', () => {
   test('sniff-promotes `.log` → logfmt; schema locks from first record', async () => {
     const findings = await loadFixture(ctx.page, FIXTURE_REL);
     expect(findings.iocCount).toBe(0);
-    expect(findings.risk).toBeNull();
+    expect(findings.risk).toBe('low');
     const result = await dumpResult(ctx.page);
     expect(result).not.toBeNull();
     expect(result!.timeline).toBe(true);

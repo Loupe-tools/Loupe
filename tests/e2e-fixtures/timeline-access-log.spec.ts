@@ -39,10 +39,10 @@ test.describe('Timeline — generic access log (TLS fingerprint)', () => {
 
   test('sniff-promotes `.log` → TLS Access Log with 8-col schema', async () => {
     const findings = await loadFixture(ctx.page, FIXTURE_REL);
-    // Timeline route is analyser-free — IPs, URLs, user-agents
-    // in the fixture must NOT enrich the findings list.
+    // The Timeline's findings carry the file's own verdict only —
+    // IPs, URLs, user-agents in its rows must NOT enrich them.
     expect(findings.iocCount).toBe(0);
-    expect(findings.risk).toBeNull();
+    expect(findings.risk).toBe('low');
 
     const result = await dumpResult(ctx.page);
     expect(result).not.toBeNull();

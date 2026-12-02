@@ -22,7 +22,8 @@
 //      6 with `app=`, 7 with `fname=`, 8 with `url=`) populate
 //      `_extra` rather than dropping the data.
 //   5. Zero IOCs are emitted despite the fixture carrying public
-//      IPv4s and a URL — the CEF Timeline route is analyser-free.
+//      IPv4s and a URL — the Timeline's findings carry only the
+//      file's own verdict (low), never its rows' indicators.
 // ════════════════════════════════════════════════════════════════════════════
 
 import { test, expect } from '@playwright/test';
@@ -41,7 +42,7 @@ test.describe('Timeline — CEF', () => {
   test('routes to CEF parser, schema is header + ext keys + _extra', async () => {
     const findings = await loadFixture(ctx.page, FIXTURE_REL);
     expect(findings.iocCount).toBe(0);
-    expect(findings.risk).toBeNull();
+    expect(findings.risk).toBe('low');
     const result = await dumpResult(ctx.page);
     expect(result).not.toBeNull();
     expect(result!.timeline).toBe(true);

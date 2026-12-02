@@ -8,7 +8,8 @@
 // entropy, and its text when the format is text. Nothing else: the
 // builder never reads the DOM, so the same model can be built in Node.
 // The members' nodes were captured by the contents scan
-// (`src/app/app-inner-scan.js`) and hang off `findings.inner.items`.
+// (`src/app/app-inner-scan.js`) and hang off `findings.inner.items`; a
+// Timeline's files are its members (`_timelineReportInput`).
 // ════════════════════════════════════════════════════════════════════════════
 
 extendApp({
@@ -38,18 +39,19 @@ extendApp({
     };
   },
 
-  // The report of the shown file, or null when nothing is shown (or a
-  // Timeline is: it has no findings).
+  // The report of the shown file, or null when nothing is shown. A
+  // Timeline's report has a node for the Timeline and its files as
+  // members, each with the node the contents scan captured
+  // (src/app/app-timeline-verdict.js).
   _buildReport() {
-    if (this._timelineCurrent) return null;
-    const input = this._reportInput();
+    const input = this._timelineCurrent ? this._timelineReportInput() : this._reportInput();
     if (!input) return null;
     return LoupeReport.build(input, { version: typeof LOUPE_VERSION !== 'undefined' ? LOUPE_VERSION : null });
   },
 
   _exportReportJson() {
     const report = this._buildReport();
-    if (!report) { this._toast(this._timelineCurrent ? 'Not available for a Timeline' : 'No file loaded', 'error'); return; }
+    if (!report) { this._toast('No file loaded', 'error'); return; }
     this._copyToClipboard(JSON.stringify(report, null, 2));
     const n = LoupeReport.nodeCount(report);
     this._toast(`Report copied as JSON (${n} artifact${n !== 1 ? 's' : ''})`);

@@ -177,12 +177,17 @@ const LoupeReport = (() => {
   // extension when Loupe names that extension, else by detected format.
   // (`FileFormat.label` falls back to the extension itself, which is the
   // file's text.)
+  // Nodes that stand for something Loupe made up, not a file with a name
+  // of its own: dropped files, a Timeline.
+  const SYNTHETIC = Object.freeze({ folder: true, timeline: true });
+
   function formatOf(name, id, tag) {
     if (!id && !tag) return null;
     let label = 'File';
     if (typeof FileFormat !== 'undefined') {
       const ext = FileFormat.ext(name || '');
-      if (ext && FileFormat.EXT_LABEL[ext]) label = FileFormat.EXT_LABEL[ext];
+      if (SYNTHETIC[id] && FileFormat.FORMAT_LABEL[id]) label = FileFormat.FORMAT_LABEL[id];
+      else if (ext && FileFormat.EXT_LABEL[ext]) label = FileFormat.EXT_LABEL[ext];
       else if (tag && FileFormat.FORMAT_LABEL[tag]) label = FileFormat.FORMAT_LABEL[tag];
       else if (id && FileFormat.FORMAT_LABEL[id]) label = FileFormat.FORMAT_LABEL[id];
     }

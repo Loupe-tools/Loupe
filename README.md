@@ -89,7 +89,7 @@ The full list, with what Loupe extracts from each format, is in [FEATURES.md](FE
 
 ## Timelines
 
-Event logs, CSVs, packet captures and browser history open as a Timeline: a histogram, a fast grid and top-value cards for every column, in one view that handles up to a million rows. A file with a log or table name that holds something else, such as an HTML page or a script, is analysed instead.
+Event logs, CSVs, packet captures and browser history open as a Timeline: a histogram, a fast grid and top-value cards for every column, in one view that handles up to a million rows. A file with a log or table name that holds something else, such as an HTML page or a script, is analysed instead. The files a Timeline shows are analysed in the background too, as files inside an archive are: a weaponised CSV or an event log full of attack events puts a strip above the Timeline naming the file, its verdict and why, with a button that opens it in the analyser.
 
 Filter with a small query language such as `EventID=4624 AND User NOT IN (svc_backup, admin)`, right-click any value to include, exclude or flag it, and drag across the chart to zoom into a time window. Windows events are annotated with plain-English descriptions and ATT&CK techniques. To investigate across machines, drop more logs on **Add to this Timeline** and Loupe merges them into one sorted view.
 
