@@ -25,6 +25,8 @@ import { REPO_ROOT, gotoBundle } from '../helpers/playwright-helpers';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const parity = require('../helpers/node-parity.js');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { FIXED_NOW } = require('../helpers/fixed-clock.js');
 
 const UPDATE = process.env.LOUPE_UPDATE === '1';
 const DUMP = process.env.LOUPE_DUMP === '1';
@@ -37,6 +39,9 @@ const EXPECTED: Expected[] = fs.readFileSync(path.join(REPO_ROOT, 'tests', 'e2e-
 
 test('the page gives the reports node-parity.jsonl records', async ({ page }) => {
   test.setTimeout(10 * 60 * 1000);
+  // Findings that depend on today's date (an expired certificate) are
+  // recorded as of a fixed day; the Node test analyses at the same one.
+  await page.clock.setFixedTime(new Date(FIXED_NOW));
   await gotoBundle(page);
   const got: Record[] = [];
   for (const rec of EXPECTED) {

@@ -24,7 +24,17 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { Worker } = require('node:worker_threads');
 const parity = require('../helpers/node-parity.js');
+
+// The baseline was recorded at a fixed "now" (tests/helpers/fixed-clock.js):
+// a finding such as "certificate expired" depends on today's date. So the
+// comparison runs in a second process started with that clock preloaded;
+// the analysis thread inherits a process's start-up options, and nothing
+// else may hand it any (the node-contract gate).
+const FIXED_CLOCK = path.join(__dirname, '..', 'helpers', 'fixed-clock-preload.js');
+const UNDER_FIXED_CLOCK = Date.__loupeFixed === true;
 
 const BUNDLE = path.join(parity.REPO, 'dist', 'loupe-mcp.js');
 
@@ -78,12 +88,33 @@ const VIEW = [
   'examples/windows-scripts/example.lnk',
 ];
 
+// `Date.now()` as a worker thread started from this process sees it.
+function threadNow() {
+  return new Promise((resolve, reject) => {
+    const w = new Worker('require("node:worker_threads").parentPort.postMessage(Date.now())', { eval: true });
+    w.once('message', resolve);
+    w.once('error', reject);
+  });
+}
+
 function readJsonl(p) {
   return fs.readFileSync(p, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l));
 }
 
 test('the Node build analyses every fixture as the page does', { timeout: 15 * 60 * 1000 }, async () => {
   assert.ok(fs.existsSync(BUNDLE), 'dist/loupe-mcp.js is missing: python3 scripts/build.py --node');
+  if (!UNDER_FIXED_CLOCK) {
+    const env = Object.assign({}, process.env);
+    delete env.NODE_TEST_CONTEXT;   // the second process reports in plain text
+    const r = spawnSync(process.execPath, ['--require', FIXED_CLOCK, __filename], { env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    const out = (r.stdout || '') + (r.stderr || '');
+    const line = /^# node-parity: .*$/m.exec(out);
+    if (line) process.stdout.write(line[0] + '\n');
+    assert.equal(r.status, 0, out.slice(-6000));
+    return;
+  }
+  // The analysis thread must be on the fixed clock too.
+  assert.equal(await threadNow(), require('../helpers/fixed-clock.js').FIXED_NOW, 'the analysis thread is not on the fixed clock');
   const L = require(BUNDLE);
   const expected = readJsonl(path.join(parity.REPO, 'tests', 'e2e-fixtures', 'expected.jsonl'));
   const base = new Map(parity.readBaseline().map(r => [r.path, r]));
@@ -99,7 +130,7 @@ test('the Node build analyses every fixture as the page does', { timeout: 15 * 6
     fs.writeFileSync(path.join(dir, rel.replace(/\//g, '__') + '.json'), JSON.stringify(JSON.parse(parity.normalise(report)), null, 1));
   };
   const view = new Set(VIEW);
-  const t0 = Date.now();
+  const t0 = performance.now();   // not `Date`: the clock is fixed
   try {
     for (const rec of expected) {
       const rel = rec.path;
@@ -134,6 +165,6 @@ test('the Node build analyses every fixture as the page does', { timeout: 15 * 6
   }
   for (const p of VIEW) if (!expected.some(r => r.path === p)) problems.push(p + ': in VIEW but not a fixture');
   for (const p of Object.keys(NODE_GAPS)) if (!expected.some(r => r.path === p)) problems.push(p + ': in NODE_GAPS but not a fixture');
-  process.stdout.write('# node-parity: ' + expected.length + ' fixtures in ' + ((Date.now() - t0) / 1000).toFixed(1) + ' s\n');
+  process.stdout.write('# node-parity: ' + expected.length + ' fixtures in ' + ((performance.now() - t0) / 1000).toFixed(1) + ' s\n');
   assert.deepEqual(problems, []);
 });
