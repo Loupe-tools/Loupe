@@ -9,49 +9,57 @@
 // returns structured findings. Callers flatten the returned array into
 // their `externalRefs` list (shape: { type, url, severity, note }).
 //
-// Relationship-type keywords we classify (case-insensitive endsWith):
-//   attachedTemplate  — Follina / APT29 template-injection vector     → high
-//   oleObject         — remote OLE embedding                           → high
-//   subDocument       — external subdoc load                           → high
-//   frame             — external frame                                 → high
-//   externalLink      — Excel external-link reference                  → high
-//   externalLinkPath  — ditto (path variant)                           → high
-//   package           — embedded package (OLE replacement)             → high
-//   hyperlink         — user-visible hyperlink                         → info/medium
-//   image             — remote image                                   → medium
-//   header / footer   — external header/footer refs                    → medium
-//   settings          — references to external settings.xml targets    → medium
-//   (unknown)         — anything else with TargetMode="External"       → high
+// A relationship is rated by what it does with its target and where the
+// target is (`_rate`), not by having one:
 //
-// Protocol-based escalation even when mode isn't "External":
-//   UNC (\\host\share)        → high (NTLM credential theft vector)
-//   file://                   → medium
-//   mhtml:/ms-*:              → high (handler abuse — ms-word, ms-excel, etc.)
-//   webdav / http URL ending in .dot[x|m]? or .dotx (remote template) → high
+//   hyperlink            a link the reader may click. Listed (info); a link
+//                        to a file share is medium (following it sends the
+//                        Windows credentials to that host).
+//   image, audio, video  loaded when the document opens. A web address is
+//                        low (the open is visible to that server); a file
+//                        share is high (forced authentication on open).
+//   attachedTemplate,    content or code pulled in from outside the file.
+//   oleObject, frame,    Remote (web, WebDAV, file share) is high: template
+//   subDocument, package injection and remote OLE (CVE-2017-0199) look like
+//                        this. A path on the author's disk is listed.
+//   externalLink(Path)   a workbook that links to another. Remote is
+//                        medium (Excel asks before updating); a local or
+//                        relative path is listed.
+//   anything else        remote is medium, a file share high.
+//
+// `mhtml:` and `ms-*:` protocol handlers are high wherever they appear
+// (CVE-2021-40444, ms-msdt).
 class OoxmlRelScanner {
-  static _SEV_BY_KEY = Object.freeze({
-    'attachedtemplate': 'high',
-    'oleobject': 'high',
-    'subdocument': 'high',
-    'frame': 'high',
-    'externallink': 'high',
-    'externallinkpath': 'high',
-    'package': 'high',
-    'hyperlink': 'info',
-    'image': 'medium',
-    'header': 'medium',
-    'footer': 'medium',
-    'settings': 'medium',
-  });
+  // Relationship kinds by how the target is used.
+  static _LOADED = Object.freeze(new Set(['image', 'audio', 'video', 'media']));
+  static _PULLED = Object.freeze(new Set(['attachedtemplate', 'oleobject', 'subdocument', 'frame', 'package']));
+  static _LINKED = Object.freeze(new Set(['externallink', 'externallinkpath']));
+
+  // The severity of a relationship of kind `key` whose target is `cls`
+  // (`_classifyTarget`).
+  static _rate(key, cls) {
+    if (cls.protocol === 'msproto') return 'high';
+    const share = cls.protocol === 'unc' || cls.protocol === 'file-remote';
+    const remote = share || cls.protocol === 'http' || cls.protocol === 'webdav' || cls.protocol === 'remote-template';
+    if (key === 'hyperlink') return share ? 'medium' : 'info';
+    if (OoxmlRelScanner._LOADED.has(key)) return share ? 'high' : remote ? 'low' : 'info';
+    if (OoxmlRelScanner._PULLED.has(key)) return remote ? 'high' : key === 'attachedtemplate' ? 'info' : 'low';
+    if (OoxmlRelScanner._LINKED.has(key)) return remote ? 'medium' : 'info';
+    return share ? 'high' : remote ? 'medium' : 'info';
+  }
 
   // Return an array of ref objects: { type, url, severity, note }.
   // `rels` is either:
   //   - array of {path, owner, dom} (preferred — shape from DocxParser._parseAllRels)
   //   - a JSZip instance (we'll scan every *.rels ourselves)
   static async scan(rels) {
+    return OoxmlRelScanner.scanDoms(Array.isArray(rels) ? rels : await OoxmlRelScanner._fromZip(rels));
+  }
+
+  // The same over parsed `.rels` documents ({ path, dom }), synchronously.
+  static scanDoms(entries) {
     const out = [];
-    const entries = Array.isArray(rels) ? rels : await OoxmlRelScanner._fromZip(rels);
-    for (const { path, dom } of entries) {
+    for (const { path, dom } of (entries || [])) {
       if (!dom) continue;
       for (const rel of dom.getElementsByTagNameNS(PKG, 'Relationship')) {
         const mode = rel.getAttribute('TargetMode') || '';
@@ -60,38 +68,17 @@ class OoxmlRelScanner {
         if (!target) continue;
         const keyMatch = type.match(/\/([^/]+)$/);
         const key = keyMatch ? keyMatch[1].toLowerCase() : '';
-        const baseSev = OoxmlRelScanner._SEV_BY_KEY[key];
-        // Classify the target
         const cls = OoxmlRelScanner._classifyTarget(target);
-        if (mode === 'External') {
-          // Always surface an external rel — severity = max(baseSev, protocolSev)
-          const sev = OoxmlRelScanner._max(baseSev ?? 'high', cls.severity);
-          out.push({
-            type: cls.iocType,
-            url: target,
-            severity: sev,
-            note: OoxmlRelScanner._note(key, cls, path),
-          });
-        } else if (baseSev === 'high' && /oleobject|attachedtemplate|subdocument|frame|externallink|package/.test(key)) {
-          // Structural high-risk rel types should be surfaced even if
-          // TargetMode isn't explicitly "External" (some samples omit it).
-          if (cls.severity !== 'info') {
-            out.push({
-              type: cls.iocType,
-              url: target,
-              severity: 'high',
-              note: OoxmlRelScanner._note(key, cls, path),
-            });
-          }
-        } else if (cls.severity === 'high' && cls.iocType === IOC.UNC_PATH) {
-          // UNC path inside any rel is credential-theft territory
-          out.push({
-            type: IOC.UNC_PATH,
-            url: target,
-            severity: 'high',
-            note: `UNC path in ${path}${key ? ' (' + key + ')' : ''}`,
-          });
-        }
+        // An internal relationship names a part of the package. Some
+        // samples leave `TargetMode` off a target that is not one: a
+        // target with a scheme or a UNC path is read as external.
+        if (mode !== 'External' && cls.protocol === 'relative') continue;
+        out.push({
+          type: cls.iocType,
+          url: target,
+          severity: OoxmlRelScanner._rate(key, cls),
+          note: OoxmlRelScanner._note(key, cls, path),
+        });
       }
     }
     return out;
@@ -120,12 +107,16 @@ class OoxmlRelScanner {
     if (/^\\\\(?!\?\\)[^\\]+\\/.test(t) || /^\\\\\?\\UNC\\/i.test(t)) {
       return { iocType: IOC.UNC_PATH, severity: 'high', protocol: 'unc' };
     }
-    // file:// scheme
+    // file:// scheme: `file://host/share` is a file share, `file:///C:\…`
+    // and `file://localhost/…` a path on this machine.
     if (/^file:\/\//i.test(t)) {
-      return { iocType: IOC.FILE_PATH, severity: 'medium', protocol: 'file' };
+      if (/^file:\/\/(?!localhost(?:\/|$))[^/\\]/i.test(t)) {
+        return { iocType: IOC.FILE_PATH, severity: 'high', protocol: 'file-remote' };
+      }
+      return { iocType: IOC.FILE_PATH, severity: 'info', protocol: 'file' };
     }
     // mhtml: / ms-*: protocol handlers (e.g. ms-word:ofe|u|...)
-    if (/^(mhtml|ms-[a-z]+|ms-word|ms-excel|ms-powerpoint):/i.test(t)) {
+    if (/^(mhtml|ms-[a-z-]+|search-ms|search):/i.test(t)) {
       return { iocType: IOC.URL, severity: 'high', protocol: 'msproto' };
     }
     // Remote Office template (common in injection attacks)
@@ -136,7 +127,7 @@ class OoxmlRelScanner {
     if (/^https?:\/\/[^/]+\/.*(?:webdav|\/dav\/|\.asmx)/i.test(t)) {
       return { iocType: IOC.URL, severity: 'high', protocol: 'webdav' };
     }
-    if (/^https?:\/\//i.test(t)) {
+    if (/^(https?|ftp):\/\//i.test(t)) {
       return { iocType: IOC.URL, severity: 'medium', protocol: 'http' };
     }
     if (/^mailto:/i.test(t)) {
@@ -149,18 +140,15 @@ class OoxmlRelScanner {
   static _note(key, cls, relPath) {
     const bits = [];
     if (key) bits.push(key);
-    if (cls.protocol === 'remote-template') bits.push('remote template (template injection)');
+    const link = key === 'hyperlink';
+    if (cls.protocol === 'remote-template') { if (!link) bits.push('remote template (template injection)'); }
+    else if (cls.protocol === 'webdav') { if (!link) bits.push('WebDAV path'); }
     else if (cls.protocol === 'unc') bits.push('UNC — NTLM credential theft vector');
-    else if (cls.protocol === 'webdav') bits.push('WebDAV path');
     else if (cls.protocol === 'msproto') bits.push('MS protocol handler');
-    else if (cls.protocol === 'file') bits.push('file:// target');
+    else if (cls.protocol === 'file-remote') bits.push('file:// share — NTLM credential theft vector');
+    else if (cls.protocol === 'file') bits.push('local file');
     if (relPath) bits.push('in ' + relPath);
     return bits.join(' · ');
-  }
-
-  static _max(a, b) {
-    const order = { info: 0, low: 1, medium: 2, high: 3, critical: 4 };
-    return (order[a] || 0) >= (order[b] || 0) ? a : b;
   }
 }
 
@@ -211,6 +199,7 @@ class SecurityAnalyzer {
     }
     for (const ref of this._externalRefs(parsed)) {
       pushIOC(f, Object.assign({ bucket: 'externalRefs' }, ref));
+      if (ref.severity === 'high' || ref.severity === 'medium') escalateRisk(f, ref.severity);
     }
 
     // ── T3.4: docProps/custom.xml IOC scanning ──────────────────────────
@@ -284,7 +273,10 @@ class SecurityAnalyzer {
               else if (f.risk === 'low') escalateRisk(f, 'medium');
             }
           }
-          // Extract URLs from field instructions
+          // URLs in field instructions. A HYPERLINK field is a link (listed
+          // by `_externalRefs`); any other field with a URL fetches it
+          // when the fields update (INCLUDEPICTURE, INCLUDETEXT, …).
+          if (/^\s*HYPERLINK\b/i.test(text)) continue;
           const urlM = text.match(/https?:\/\/[^\s"']+/gi) || [];
           for (const url of urlM) {
             if (!seen.has('url:' + url)) {
@@ -315,7 +307,7 @@ class SecurityAnalyzer {
     }
 
     if (f.hasMacros && f.autoExec.length) escalateRisk(f, 'high');
-    else if (f.hasMacros || f.externalRefs.length) if (f.risk === 'low') escalateRisk(f, 'medium');
+    else if (f.hasMacros && f.risk === 'low') escalateRisk(f, 'medium');
     return f;
   }
 
@@ -337,39 +329,9 @@ class SecurityAnalyzer {
 
   _externalRefs(parsed) {
     const refs = [];
-    // Deep scan — walk every _rels/*.rels in the package, classifying by
-    // relationship type and target protocol. Note: OoxmlRelScanner.scan is
-    // async when given a JSZip; here we pass a pre-parsed rels array, so
-    // the resolved promise is synchronously available via DOMParser output.
-    // We use a sync fallback for single parsed.rels in case allRels is absent.
-    const scan = (rels) => {
-      // Inline, synchronous clone of OoxmlRelScanner.scan for Array input.
-      const out = [];
-      for (const { path, dom } of (rels || [])) {
-        if (!dom) continue;
-        for (const rel of dom.getElementsByTagNameNS(PKG, 'Relationship')) {
-          const mode = rel.getAttribute('TargetMode') || '';
-          const target = (rel.getAttribute('Target') || '').trim();
-          const type = rel.getAttribute('Type') || '';
-          if (!target) continue;
-          const keyMatch = type.match(/\/([^/]+)$/);
-          const key = keyMatch ? keyMatch[1].toLowerCase() : '';
-          const baseSev = OoxmlRelScanner._SEV_BY_KEY[key];
-          const cls = OoxmlRelScanner._classifyTarget(target);
-          if (mode === 'External') {
-            const sev = OoxmlRelScanner._max(baseSev ?? 'high', cls.severity);
-            out.push({ type: cls.iocType, url: target, severity: sev, note: OoxmlRelScanner._note(key, cls, path) });
-          } else if (baseSev === 'high' && /oleobject|attachedtemplate|subdocument|frame|externallink|package/.test(key)) {
-            if (cls.severity !== 'info') {
-              out.push({ type: cls.iocType, url: target, severity: 'high', note: OoxmlRelScanner._note(key, cls, path) });
-            }
-          } else if (cls.severity === 'high' && cls.iocType === IOC.UNC_PATH) {
-            out.push({ type: IOC.UNC_PATH, url: target, severity: 'high', note: `UNC path in ${path}${key ? ' (' + key + ')' : ''}` });
-          }
-        }
-      }
-      return out;
-    };
+    // Deep scan — walk every _rels/*.rels in the package, rating each
+    // external relationship by its kind and target (`OoxmlRelScanner`).
+    const scan = (rels) => OoxmlRelScanner.scanDoms(rels);
     if (parsed.allRels && parsed.allRels.length) {
       refs.push(...scan(parsed.allRels));
     } else if (parsed.rels) {
