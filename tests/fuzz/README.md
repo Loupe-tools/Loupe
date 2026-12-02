@@ -108,6 +108,7 @@ tests/fuzz/targets/
 │   ├── evtx-renderer.fuzz.js    ← EvtxRenderer._parse (binary EVTX walker)
 │   ├── lnk-renderer.fuzz.js     ← LnkRenderer.analyzeForSecurity
 │   ├── macho-renderer.fuzz.js   ← MachoRenderer.analyzeForSecurity (thin + Fat)
+│   ├── msi-renderer.fuzz.js     ← MsiRenderer.analyzeForSecurity (OLE-CFB + tables)
 │   ├── onenote-renderer.fuzz.js ← OneNoteRenderer.analyzeForSecurity (async)
 │   ├── pcap-renderer.fuzz.js    ← PcapRenderer.analyzeForSecurity (libpcap + pcapng)
 │   ├── pe-renderer.fuzz.js      ← PeRenderer.analyzeForSecurity

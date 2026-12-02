@@ -93,8 +93,13 @@ class OleCfbParser {
     return this.buf.slice(off, off + Math.min(n, this._ss, meta.size));
   }
 
-  _walk(idx, prefix, depth) {
-    if (depth > 64 || idx >= 0xFFFFFFF0 || idx >= this._dir.length) return;
+  // The directory is a red-black tree; a hostile file can point siblings
+  // and children back at one another, so each entry is visited once
+  // (three links per entry would otherwise be 3^64 visits within the
+  // depth limit).
+  _walk(idx, prefix, depth, seen = new Set()) {
+    if (depth > 64 || idx >= 0xFFFFFFF0 || idx >= this._dir.length || seen.has(idx)) return;
+    seen.add(idx);
     const e = this._dir[idx]; if (!e || e.type === 0) return;
     const path = prefix ? prefix + '/' + e.name : e.name;
     if (e.type === 2) {
@@ -103,13 +108,14 @@ class OleCfbParser {
     } else if (e.type === 1 && e.clsid) {
       this.storageClsids.set(path.toLowerCase(), e.clsid);
     }
-    if (e.type !== 2 && e.child < 0xFFFFFFF0) this._walk(e.child, e.type === 5 ? '' : path, depth + 1);
-    if (e.lsib < 0xFFFFFFF0) this._walk(e.lsib, prefix, depth + 1);
-    if (e.rsib < 0xFFFFFFF0) this._walk(e.rsib, prefix, depth + 1);
+    if (e.type !== 2 && e.child < 0xFFFFFFF0) this._walk(e.child, e.type === 5 ? '' : path, depth + 1, seen);
+    if (e.lsib < 0xFFFFFFF0) this._walk(e.lsib, prefix, depth + 1, seen);
+    if (e.rsib < 0xFFFFFFF0) this._walk(e.rsib, prefix, depth + 1, seen);
   }
 
-  _walkMetaOnly(idx, prefix, depth) {
-    if (depth > 64 || idx >= 0xFFFFFFF0 || idx >= this._dir.length) return;
+  _walkMetaOnly(idx, prefix, depth, seen = new Set()) {
+    if (depth > 64 || idx >= 0xFFFFFFF0 || idx >= this._dir.length || seen.has(idx)) return;
+    seen.add(idx);
     const e = this._dir[idx]; if (!e || e.type === 0) return;
     const path = prefix ? prefix + '/' + e.name : e.name;
     if (e.type === 2) {
@@ -117,9 +123,9 @@ class OleCfbParser {
       // Store only metadata, don't load content
       this.streamMeta.set(path.toLowerCase(), { size: e.size, start: e.start, isMini });
     }
-    if (e.type !== 2 && e.child < 0xFFFFFFF0) this._walkMetaOnly(e.child, e.type === 5 ? '' : path, depth + 1);
-    if (e.lsib < 0xFFFFFFF0) this._walkMetaOnly(e.lsib, prefix, depth + 1);
-    if (e.rsib < 0xFFFFFFF0) this._walkMetaOnly(e.rsib, prefix, depth + 1);
+    if (e.type !== 2 && e.child < 0xFFFFFFF0) this._walkMetaOnly(e.child, e.type === 5 ? '' : path, depth + 1, seen);
+    if (e.lsib < 0xFFFFFFF0) this._walkMetaOnly(e.lsib, prefix, depth + 1, seen);
+    if (e.rsib < 0xFFFFFFF0) this._walkMetaOnly(e.rsib, prefix, depth + 1, seen);
   }
 
   // MS-CFB spec: for sector size > 512, header occupies first full sector
@@ -166,7 +172,10 @@ class OleCfbParser {
 
   _chain(start, size, mini) {
     if (size === 0 || start >= 0xFFFFFFF0) return new Uint8Array(0);
-    const res = new Uint8Array(size < 0 ? 0 : size);
+    // A stream cannot hold more than the file: a directory entry claiming
+    // 4 GB gets what the file has.
+    size = Math.min(size < 0 ? 0 : size, this.buf.length);
+    const res = new Uint8Array(size);
     const sz = mini ? this._ms : this._ss;
     const fat = mini ? this._mfat : this._fat;
     let sec = start, pos = 0;
