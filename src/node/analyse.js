@@ -5,11 +5,12 @@
 //
 // There is no second analyser here. `App._analyseFile`
 // (src/app/app-inner-scan.js) is the page's own headless path, the one its
-// contents scan runs for every file inside a container: Timeline check,
-// registry detection, the format's analyser, YARA, the decoder pass, the
-// indicator sweep, the contents scan over what the file holds, and
-// `LoupeReport.build`. This file adds what only this environment knows:
-// what it could not check (CAPS), written into the report's `unavailable`.
+// contents scan runs for every file inside a container, a log or table the
+// page opens as a Timeline included: registry detection, the format's
+// analyser, YARA, the decoder pass, the indicator sweep, the contents scan
+// over what the file holds, and `LoupeReport.build`. This file adds what
+// only this environment knows: what it could not check (CAPS), written into
+// the report's `unavailable`.
 // ════════════════════════════════════════════════════════════════════════════
 
 const LoupeNodeAnalysis = (() => {
@@ -63,8 +64,7 @@ const LoupeNodeAnalysis = (() => {
 
   let app = null;
 
-  // `req`: { name, bytes (ArrayBuffer) }. Resolves `{ report }` or
-  // `{ timeline: { kind } }`.
+  // `req`: { name, bytes (ArrayBuffer) }. Resolves `{ report }`.
   async function analyse(req) {
     if (!app) app = new App();
     const t0 = performance.now();

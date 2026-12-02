@@ -116,6 +116,12 @@ const TIMELINE_EXTS = new Set(['csv', 'tsv', 'evtx', 'sqlite', 'db', 'log',
                                'jsonl', 'ndjson', 'cef', 'leef',
                                'pcap', 'pcapng', 'cap']);
 
+// The Timeline names that say "text in rows" and nothing more: a file under
+// one of them goes to the Timeline only when its bytes are text that may be
+// rows (`timelineLooksBinary`, `TextShape.notRows`). EVTX, PCAP and SQLite
+// are parsed by their magic and fall back to the analyser without it.
+const TIMELINE_TEXT_EXTS = new Set(['csv', 'tsv', 'log', 'jsonl', 'ndjson', 'cef', 'leef']);
+
 // Lowercased extension of a file name, or '' when the name has no dot.
 // A file called `csv` or `log` has no extension; it is not a CSV.
 function timelineFileExt(name) {
@@ -128,10 +134,10 @@ function timelineFileExt(name) {
 // more different control bytes in the first 4 KB (executables, archives,
 // images and Office files all qualify within their first few dozen bytes).
 //
-// `.csv`, `.tsv` and `.log` say nothing about the bytes, and the delimited
-// parser turns anything into rows, so the router asks this before trusting
-// one of those names — an executable renamed `invoice.csv` must reach the
-// analyser, not a grid. One repeated control byte is still text: UTF-16
+// `.csv`, `.tsv`, `.log` and the other `TIMELINE_TEXT_EXTS` say nothing
+// about the bytes, and the delimited parser turns anything into rows, so the
+// router asks this before trusting one of those names — an executable
+// renamed `invoice.csv` must reach the analyser, not a grid. One repeated control byte is still text: UTF-16
 // (NUL), Hive `^A`-delimited exports, ANSI colour escapes.
 function timelineLooksBinary(buffer) {
   if (!buffer || !buffer.byteLength) return false;

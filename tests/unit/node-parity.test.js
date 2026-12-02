@@ -6,13 +6,14 @@
 // fixture in tests/e2e-fixtures/expected.jsonl this test analyses the bytes
 // with the built Node program and requires:
 //
-//   • a Timeline file is reported as one (and only those are);
-//   • the verdict tier is the one expected.jsonl pins;
+//   • the verdict tier is the one expected.jsonl pins (for a log or table
+//     the page opens as a Timeline, the tier its bytes get without a view);
 //   • the report equals the page's report of the same bytes without a view
 //     (the digest node-parity.spec.ts recorded), except for NODE_GAPS;
 //   • the report equals the page's report of the file opened in its view,
 //     except for VIEW: fixtures whose page view adds what it finds in the
-//     text it renders, which the page's contents scan does not see either;
+//     text it renders, which the page's contents scan does not see either,
+//     and the Timeline files, whose view has no report;
 //   • every difference is declared in the report's `unavailable`.
 //
 // Both lists may only shrink: an entry that no longer differs fails too.
@@ -136,11 +137,9 @@ test('the Node build analyses every fixture as the page does', { timeout: 15 * 6
       const rel = rec.path;
       const b = base.get(rel);
       const { entry } = await an.open(L.LoupeFiles.locate(roots, path.join(parity.REPO, rel)), { roots });
-      if (rec.timeline || entry.timeline) {
-        if (!(rec.timeline && entry.timeline)) problems.push(rel + ': Timeline ' + rec.timeline + ' in the page, ' + !!entry.timeline + ' here');
-        continue;
-      }
       const r = entry.report;
+      if (!r) { problems.push(rel + ': no report'); continue; }
+      if (!!rec.timeline !== !!b.timeline) problems.push(rel + ': opens as a Timeline in expected.jsonl ' + rec.timeline + ', in the baseline ' + b.timeline);
       const gap = NODE_GAPS[rel];
       const declared = new Set(r.unavailable.map(u => u.id));
       if (r.root.severity !== rec.risk && !gap) problems.push(rel + ': tier ' + r.root.severity + ', expected ' + rec.risk);
@@ -153,7 +152,10 @@ test('the Node build analyses every fixture as the page does', { timeout: 15 * 6
         dump(rel, r);
       }
       const opened = d === b.opened;
-      if (view.has(rel)) {
+      if (rec.timeline) {
+        // The page shows a Timeline, which has no report to compare.
+        if (view.has(rel)) problems.push(rel + ': opens as a Timeline; remove it from VIEW');
+      } else if (view.has(rel)) {
         if (b.opened === b.headless) problems.push(rel + ': the page\'s view no longer adds anything; remove it from VIEW');
         if (!declared.has('view')) problems.push(rel + ': the report does not declare `view` unavailable');
       } else if (!opened && !gap) {

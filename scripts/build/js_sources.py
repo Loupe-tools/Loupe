@@ -677,6 +677,12 @@ APP_JS_FILES = [
     # can attach `static EXTS` + `static canHandle()` to each class by
     # name, and BEFORE app-core.js so `App._loadFile` can call
     # `RendererRegistry.detect()` / `RendererRegistry.makeContext()`.
+    # text-shape.js — `TextShape`: does the start of a text read as rows
+    # (a log or a table)? Pure. Shared by the registry (the `csv` / `json`
+    # entries do not claim markup or a script by its name) and the
+    # Timeline router (src/app/timeline/timeline-router.js). Must load
+    # BEFORE renderer-registry.js.
+    'src/text-shape.js',
     'src/renderer-registry.js',
     # render-route.js — central renderer dispatch helper. Exposes
     # `window.RenderRoute.run(file, buf, app, rctx?)` which calls

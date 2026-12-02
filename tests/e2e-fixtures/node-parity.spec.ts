@@ -4,7 +4,9 @@
 // For every fixture in expected.jsonl the page gives two reports: the one of
 // the file opened in its view (`dumpReport`) and the one of the same bytes
 // analysed without a view (`analyseHeadless`, App._analyseFile), which is
-// what dist/loupe-mcp.js runs. tests/fixtures/node-parity.jsonl records a
+// what dist/loupe-mcp.js runs. A log or table opens as a Timeline, which
+// has no report: its only one is the report without a view (the one the
+// contents scan gives the same bytes). tests/fixtures/node-parity.jsonl records a
 // digest of each (tests/helpers/node-parity.js); this spec fails when the
 // page no longer gives what is recorded, and tests/unit/node-parity.test.js
 // holds the Node build to the same records.
@@ -32,7 +34,7 @@ const UPDATE = process.env.LOUPE_UPDATE === '1';
 const DUMP = process.env.LOUPE_DUMP === '1';
 
 interface Expected { path: string; timeline: boolean }
-interface Record { path: string; timeline: boolean; kind?: string; tier?: string; opened?: string; headless?: string }
+interface Record { path: string; timeline: boolean; tier: string; opened: string | null; headless: string }
 
 const EXPECTED: Expected[] = fs.readFileSync(path.join(REPO_ROOT, 'tests', 'e2e-fixtures', 'expected.jsonl'), 'utf-8')
   .split('\n').filter(l => l.trim()).map(l => JSON.parse(l));
@@ -52,15 +54,14 @@ test('the page gives the reports node-parity.jsonl records', async ({ page }) =>
       for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
       const api = (window as any).__loupeTest;
       const h = await api.analyseHeadless(name, u8);
-      if (h.timeline) return { timeline: true, kind: h.timeline.kind };
       await api.loadBytes(name, u8);
-      const opened = api.dumpReport();
-      return { timeline: false, opened: opened ? JSON.stringify(opened) : null, headless: JSON.stringify(h.report) };
+      const timeline = !!(window as any).app._timelineCurrent;
+      const opened = timeline ? null : api.dumpReport();
+      return { timeline, opened: opened ? JSON.stringify(opened) : null, headless: JSON.stringify(h.report) };
     }, { b64, name: path.basename(rec.path) });
-    if (r.timeline) { got.push({ path: rec.path, timeline: true, kind: r.kind }); continue; }
-    const headless = JSON.parse(r.headless!);
+    const headless = JSON.parse(r.headless);
     got.push({
-      path: rec.path, timeline: false, tier: headless.root.severity,
+      path: rec.path, timeline: r.timeline, tier: headless.root.severity,
       opened: r.opened ? parity.digest(r.opened) : null, headless: parity.digest(headless),
     });
     if (DUMP) {
@@ -81,7 +82,7 @@ test('the page gives the reports node-parity.jsonl records', async ({ page }) =>
   for (const g of got) {
     const w = byPath.get(g.path);
     if (!w) { stale.push(g.path + ': not recorded'); continue; }
-    for (const k of ['timeline', 'kind', 'tier', 'opened', 'headless'] as const) {
+    for (const k of ['timeline', 'tier', 'opened', 'headless'] as const) {
       if ((w as any)[k] !== (g as any)[k]) stale.push(g.path + ': ' + k + ' ' + JSON.stringify((w as any)[k]) + ' → ' + JSON.stringify((g as any)[k]));
     }
   }

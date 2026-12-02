@@ -89,8 +89,9 @@ extendApp({
     }
 
     // ── Timeline intercept ────────────────────────────────────────────
-    // Every CSV / TSV / EVTX file opens in the Timeline view
-    // unconditionally. `_timelineTryHandle` returns truthy when it
+    // A file with a Timeline name opens in the Timeline view (which hands
+    // it back here when its bytes are not rows, `_timelineNameMisleads`).
+    // `_timelineTryHandle` returns truthy when it
     // recognises the extension and dispatches the load; the regular
     // analyser pipeline only runs when it returns falsy. Extensionless
     // files are picked up below after the buffer is read via a magic-

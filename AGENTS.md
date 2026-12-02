@@ -34,7 +34,7 @@ Playwright).
 ```text
 src/
   app/                 App.prototype mixins; load order in scripts/build/js_sources.py matters.
-  app/timeline/        Timeline route; bypasses the renderer/findings pipeline.
+  app/timeline/        Timeline route: a view of logs and tables, with no findings of its own.
   renderers/           Static `render(file, buf, app)` classes plus helpers.
   decoders/            EncodedContentDetector mixins.
   workers/             YARA / encoded / timeline / IOC-extract bodies + shims.
@@ -47,6 +47,7 @@ src/
                        lfNormalize, throwIfAborted.
   verdict.js           Verdict.compute(findings): the tier and its drivers.
   file-format.js       FileFormat.ext / label / typeTag (name vs detected format).
+  text-shape.js        TextShape: is a text rows (a log, a table) or markup / a script?
   render-route.js      Dispatch wrapper, watchdog, epoch fence, plaintext fallback.
   renderer-registry.js Probe → renderer-class map.
   inner-files.js       InnerFiles.entry(): how a container lists the files it holds.
@@ -126,7 +127,8 @@ CI on `main`, then signs, releases, and deploys. Actions are pinned by SHA.
   `_loadFile` never merges; merging needs `_handleFiles(files, { merge: true })`.
 - Contents scan (`app/app-inner-scan.js`): a container (dropped files,
   archive, email, PDF / OneNote / OLE attachments, JAR, MSI, PKG) lists
-  its members on `findings._innerFiles`; each is analysed in the
+  its members on `findings._innerFiles`; each, logs and tables included,
+  is analysed in the
   background without a view (`_headless` dispatch on a shadow App, own
   worker channels) into `findings.inner.items`, which
   `Verdict.compute` reads, each item keeping its report node
@@ -149,15 +151,22 @@ CI on `main`, then signs, releases, and deploys. Actions are pinned by SHA.
   re-record with the command above); a gap goes on that test's short list
   and in the report's `unavailable`. It reads only under `--root`; the
   `node-contract` gate allows `fs`, `path`, `worker_threads` only.
-- Timeline (CSV / TSV / EVTX / PCAP / SQLite history / logs) skips the
-  findings / IOC / encoded pipeline. Dropping files on the "Add to this
+- Timeline (CSV / TSV / EVTX / PCAP / SQLite history / logs) is a view:
+  the opened Timeline skips the findings / IOC / encoded pipeline and has
+  no verdict. It never decides whether bytes are analysed: the contents
+  scan and the Node build analyse a log or table by its format (`csv`,
+  `json`, `evtx`, `pcap`, `sqlite`, `plaintext`) like any other file.
+  Dropping files on the "Add to this
   Timeline" half of the drop overlay (or **Add files**) merges them into
   one workspace entry, a composite view (`timeline-composite.js`,
   `timeline-mapper.js`) with 9 canonical columns (`__source`, `Timestamp`,
   `Host`, `User`, `EventID`, `Severity`, `Category`, `SourceIP`, `DestIP`).
-  PCAP and non-browser SQLite never merge. The route is by name, so
-  `.csv` / `.tsv` / `.log` must pass `timelineLooksBinary` first: binary
-  content goes to the analyser.
+  PCAP and non-browser SQLite never merge. The route is by name, so a
+  `TIMELINE_TEXT_EXTS` name (`.csv`, `.tsv`, `.log`, `.jsonl`, …) must pass
+  `_timelineNameMisleads` first: binary content, a registry magic hit, or
+  text that `TextShape.notRows` calls markup / a script / program source
+  goes to the analyser, and the registry's `csv` / `json` entries refuse
+  the same text, so it is detected by its content.
 - Renderers mutate `app.findings` / `app.currentResult` in place, fenced by
   the render epoch.
 

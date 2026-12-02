@@ -22,6 +22,7 @@ const ctx = loadModules([
   'src/constants.js',
   'src/file-format.js',
   'src/renderers/ole-cfb-parser.js',
+  'src/text-shape.js',
   'src/renderer-registry.js',
   'src/renderers/image-renderer.js',
   'src/renderers/inf-renderer.js',

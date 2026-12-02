@@ -124,8 +124,7 @@ const LoupeMain = (() => {
         + 'loupe_search. loupe_summary gives everything in one piece. A verdict of LOW means Loupe found nothing it '
         + 'checks for, not that the file is safe.',
       'Files: only under ' + roots.map(r => r.abs).join(', ') + ', up to ' + o.maxFileMb + ' MB. Anything else is '
-        + 'refused, whatever a file or a request asks. Logs and tables (EVTX, CSV, PCAP and the like) belong to Loupe\'s '
-        + 'Timeline and are not analysed here.',
+        + 'refused, whatever a file or a request asks.',
       R.LoupeReportMarkdown.CONVENTION.replace(/^> /, ''),
     ].join('\n\n');
   }
@@ -158,12 +157,6 @@ const LoupeMain = (() => {
     const analyser = analyserFor(o);
     try {
       const { entry } = await analyser.open(loc, { roots });
-      if (entry.timeline) {
-        process.stderr.write('loupe-mcp: ' + entry.name + ' is a log / table (' + entry.timeline.kind + ') that Loupe\'s Timeline handles; '
-          + 'this program does not analyse Timeline files.\n');
-        process.exitCode = 3;
-        return;
-      }
       const R = reportRealm();
       const text = o.markdown ? R.LoupeReportMarkdown.render(entry.report, { budget: o.budget })
         : JSON.stringify(entry.report, null, 2) + '\n';

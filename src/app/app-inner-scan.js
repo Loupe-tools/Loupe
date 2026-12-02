@@ -23,7 +23,11 @@
 // `findings._innerFiles` (`src/inner-files.js`), filled in by the
 // container's `analyzeForSecurity`. A member that is itself a container is
 // followed, `PARSER_LIMITS.INNER_MAX_DEPTH` levels deep; its own verdict
-// then includes what it holds.
+// then includes what it holds. A member is analysed by what its bytes are,
+// whatever its name: a log or table the page would open as a Timeline
+// (`.csv`, `.log`, `.evtx`, `.pcap`, …) gets its format's analyser here
+// (CSV formula injection, EVTX events, PCAP traffic, the rules and
+// indicators of its text), within the same limits as any other file.
 //
 // How a file is analysed without a view
 // -------------------------------------
@@ -406,7 +410,6 @@ extendApp({
       top.spent.bytes += buffer.byteLength;
 
       const file = InnerScan.fileLike(name, buffer);
-      if (this._innerIsTimeline(file, buffer)) return skip('timeline');
       // The report node's hashes, computed off the main thread while the
       // file is analysed (WebCrypto copies the bytes when it is called).
       const digests = InnerScan.digests(new Uint8Array(buffer)).catch((e) => {
@@ -514,23 +517,6 @@ extendApp({
     } catch (e) {
       this._reportNonFatal('inner-scan:report', e, { silent: true });
       return null;
-    }
-  },
-
-  // Would `_loadFile` send this file to the Timeline instead of analysing it?
-  _innerIsTimeline(file, buffer) {
-    try {
-      const ext = timelineFileExt(file.name);
-      if (TIMELINE_EXTS.has(ext)) {
-        // A database is a Timeline only when it is browser history.
-        if (ext === 'sqlite' || ext === 'db') return this._sniffTimelineContent(buffer) === 'sqlite';
-        const named = ext === 'csv' || ext === 'tsv' || ext === 'log';
-        return !(named && this._timelineNameMisleads(file, buffer));
-      }
-      return !!this._sniffTimelineContent(buffer);
-    } catch (e) {
-      this._reportNonFatal('inner-scan:timeline-check', e, { silent: true });
-      return false;
     }
   },
 
@@ -709,9 +695,10 @@ extendApp({
   // file's is not cut at `INNER_TEXT_BYTES`). Runs on a shadow of the App,
   // so nothing shown changes. The Node build analyses every file through
   // this (src/node/analyse.js); `__loupeTest.analyseHeadless` holds the
-  // page to the same answer. Resolves `{ timeline: { kind } }` for a file
-  // the page opens as a Timeline, else `{ report }`. `opts.version` is the
-  // report's tool version, `opts.unavailable` goes to `LoupeReport.build`.
+  // page to the same answer. A log or table the page opens as a Timeline is
+  // analysed here like any other file. Resolves `{ report }`.
+  // `opts.version` is the report's tool version, `opts.unavailable` goes
+  // to `LoupeReport.build`.
   async _analyseFile(name, buffer, opts) {
     const o = opts || {};
     const ctx = Object.create(this);
@@ -721,10 +708,6 @@ extendApp({
     ctx._innerScan = null;
     ctx._archiveBudget = new ArchiveBudget();
     const file = InnerScan.fileLike(name, buffer);
-    if (ctx._innerIsTimeline(file, buffer)) {
-      const ext = timelineFileExt(name);
-      return { timeline: { kind: ctx._sniffTimelineContent(buffer) || (TIMELINE_EXTS.has(ext) ? ext : 'log') } };
-    }
     const scan = {
       findings: null, stopped: false, t0: (typeof performance !== 'undefined') ? performance.now() : Date.now(),
       budget: new ArchiveBudget(), rules: null, lastSig: null, lastSidebar: 0,

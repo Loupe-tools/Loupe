@@ -39,7 +39,6 @@ const InnerFiles = {
     size: 'Too large to analyse here. Open it to analyse it.',
     unreadable: 'Could not be read (encrypted, or a compression method Loupe does not unpack).',
     empty: 'Empty file.',
-    timeline: 'A log or table. Open it to view it as a Timeline.',
     limit: 'Not reached: the contents scan hit its limit. Open it to analyse it.',
     depth: 'Nested too deep to analyse here. Open it to analyse it.',
     error: 'Analysis failed. Open it to see why.',
