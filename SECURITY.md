@@ -303,6 +303,9 @@ material. Each release ships:
 | `loupe.html` | The bundle itself |
 | `loupe.html.sha256` | Plain-text SHA-256 for a quick eyeball check |
 | `loupe.html.sigstore` | Sigstore bundle (cert + signature + Rekor inclusion proof) |
+| `loupe-mcp.js` | The MCP server (Node), built from the same sources in the same run |
+| `loupe-mcp.js.sha256` | Plain-text SHA-256 |
+| `loupe-mcp.js.sigstore` | Sigstore bundle for the MCP server |
 | `loupe.cdx.json` | CycloneDX 1.5 SBOM — every vendored library with SHA-256 pin |
 | `loupe.cdx.json.sigstore` | Sigstore bundle for the SBOM |
 | `loupe.intoto.jsonl` | SLSA v1.0 build-provenance attestation binding the release bytes to this workflow run |
@@ -320,6 +323,10 @@ cosign verify-blob \
 A successful verification proves the bytes of `loupe.html` were produced
 by `.github/workflows/release.yml` in `Loupe-tools/Loupe`. It attests
 **provenance**, not that the source is benign.
+
+`loupe-mcp.js` is verified the same way: use `loupe-mcp.js.sigstore` and
+`loupe-mcp.js` in the command above. Verify it before you add it to an
+assistant's configuration; it is a program you run, not a page you open.
 
 ### SLSA build provenance
 
@@ -347,6 +354,9 @@ cosign verify-blob-attestation \
   loupe.html
 ```
 
+The attestation covers `loupe-mcp.js` too: both commands work with it in
+place of `loupe.html`.
+
 This is the same provenance signal OpenSSF Scorecard inspects for its
 Signed-Releases check, and is additive to the `.sigstore` bundles —
 both remain valid and required.
@@ -370,6 +380,15 @@ SOURCE_DATE_EPOCH=$(git log -1 --format=%ct HEAD) \
   TZ=UTC LC_ALL=C.UTF-8 \
   python scripts/build.py
 sha256sum docs/index.html loupe.html
+```
+
+`loupe-mcp.js` is reproduced the same way, with `--node`:
+
+```sh
+SOURCE_DATE_EPOCH=$(git log -1 --format=%ct HEAD) \
+  TZ=UTC LC_ALL=C.UTF-8 \
+  python scripts/build.py --node
+sha256sum dist/loupe-mcp.js loupe-mcp.js
 ```
 
 Matching hashes means the signed asset corresponds exactly to the
