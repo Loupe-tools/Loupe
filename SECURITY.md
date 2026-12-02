@@ -310,7 +310,9 @@ material. Each release ships:
 | `loupe.cdx.json.sigstore` | Sigstore bundle for the SBOM |
 | `loupe.intoto.jsonl` | SLSA v1.0 build-provenance attestation binding the release bytes to this workflow run |
 
-With [cosign](https://docs.sigstore.dev/cosign/installation/) installed:
+With [cosign](https://docs.sigstore.dev/cosign/installation/) 3 or newer installed
+(the bundles are in the Sigstore bundle v0.3 format; cosign 2.4 and 2.5 read
+them with `--new-bundle-format` added, older versions do not):
 
 ```bash
 cosign verify-blob \
