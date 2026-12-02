@@ -152,7 +152,7 @@ Want something to try it on? [`examples/`](examples/) has a harmless sample for 
 
 ## Use Loupe from an AI assistant
 
-`dist/loupe-mcp.js` runs Loupe as a local [MCP](https://modelcontextprotocol.io) server, so an assistant in any MCP client can analyse a file you point it at and read the report piece by piece: the verdict and why, then one artifact, one macro's source, the indicators to block. It is a single Node file (Node 22 or newer) built from the same sources as the page, with no dependencies, no network and no writes. Build it with `python3 make.py node-build`.
+`loupe-mcp.js` runs Loupe as a local [MCP](https://modelcontextprotocol.io) server, so an assistant in any MCP client can analyse a file you point it at and read the report piece by piece: the verdict and why, then one artifact, one macro's source, the indicators to block. It is a single Node file (Node 22 or newer) built from the same sources as the page, with no dependencies, no network and no writes. It ships with each [release](https://github.com/Loupe-tools/Loupe/releases/latest) next to `loupe.html`, signed the same way ([verify it](SECURITY.md#verify-your-download) before you run it), or build it yourself with `python3 make.py node-build` (it lands in `dist/`).
 
 It only reads files under the folders you give it with `--root`. Give it a folder of samples, not your home directory:
 
@@ -188,7 +188,7 @@ Text from the file stays fenced as in the Summary, but a model can still be sway
     loupe.html
   ```
 
-- **Reproducible.** Building a release tag yourself produces a byte-identical `loupe.html`. [How to check](SECURITY.md#reproducible-build).
+- **Reproducible.** Building a release tag yourself produces a byte-identical `loupe.html` and `loupe-mcp.js`. [How to check](SECURITY.md#reproducible-build).
 - **Readable.** Loupe's own code is plain JavaScript with no framework. The shipped file is that source with comments removed; nothing is renamed or minified. Bundled libraries are their upstream releases, pinned by hash.
 
 The threat model, parser limits and vulnerability reporting are in [SECURITY.md](SECURITY.md).

@@ -129,8 +129,10 @@ Release → Run workflow), so several merges can land before one release.
 A run on `main`:
 
 1. calls `ci.yml` (full suite) against the current `main` commit;
-2. rebuilds `docs/index.html` deterministically, signs it with Sigstore,
-   attaches the SBOM and SLSA provenance, and creates the GitHub Release
+2. rebuilds `docs/index.html` (released as `loupe.html`) and
+   `dist/loupe-mcp.js` (released as `loupe-mcp.js`) deterministically,
+   signs both with Sigstore, attaches the SBOM and SLSA provenance, and
+   creates the GitHub Release
    (skipped if that commit's tag already exists);
 3. deploys the same bytes to GitHub Pages.
 

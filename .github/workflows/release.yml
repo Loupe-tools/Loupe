@@ -1,10 +1,12 @@
 name: Release
 
-# Release pipeline — rebuilds docs/index.html from source on the runner
-# under a deterministic SOURCE_DATE_EPOCH (HEAD's commit-author timestamp)
-# and signs the resulting bytes with Sigstore keyless. The committed tree
-# no longer contains docs/index.html — the bundle is produced here, in a
-# clean runner, and never round-trips through a contributor's machine.
+# Release pipeline — rebuilds docs/index.html (released as loupe.html) and
+# dist/loupe-mcp.js (the MCP server, released as loupe-mcp.js) from source
+# on the runner under a deterministic SOURCE_DATE_EPOCH (HEAD's
+# commit-author timestamp) and signs the resulting bytes with Sigstore
+# keyless. The committed tree contains neither file — both are produced
+# here, in a clean runner, and never round-trip through a contributor's
+# machine.
 #
 # Why this shape:
 #
@@ -125,19 +127,43 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Prepare release asset
+      # The MCP server: the same sources and the same SOURCE_DATE_EPOCH, so
+      # an auditor reproduces it the same way, with `--node`. build.py
+      # runs the node-contract gate on the file it writes (no network, no
+      # process spawning, no writes) and fails the step if it does not hold.
+      - name: Build dist/loupe-mcp.js (deterministic)
         if: steps.check.outputs.exists == 'false'
-        run: cp docs/index.html loupe.html
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.epoch.outputs.epoch }}
+          TZ: UTC
+          LC_ALL: C.UTF-8
+        run: python scripts/build.py --node
+
+      - name: Prepare release assets
+        if: steps.check.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          cp docs/index.html loupe.html
+          cp dist/loupe-mcp.js loupe-mcp.js
+          # Both files are one build: the server names the page's version.
+          if ! head -n 5 loupe-mcp.js | grep -qF "Loupe ${VERSION#v} "; then
+            echo "::error::loupe-mcp.js does not carry version ${VERSION#v}"
+            exit 1
+          fi
 
       # ──────────────────────────────────────────────────────────────
       # Supply-chain transparency. Every release asset ships with:
       #   loupe.html              — the bundle itself (rebuilt here)
       #   loupe.html.sha256       — plain-text SHA-256 for eyeball / CI diff
       #   loupe.html.sigstore     — Sigstore bundle (cert + sig + Rekor proof)
+      #   loupe-mcp.js            — the MCP server (rebuilt here)
+      #   loupe-mcp.js.sha256     — plain-text SHA-256
+      #   loupe-mcp.js.sigstore   — Sigstore bundle for the MCP server
       #   loupe.cdx.json          — CycloneDX 1.5 SBOM (vendored libs + hash)
       #   loupe.cdx.json.sigstore — Sigstore bundle for the SBOM
       #
-      # Both the bundle and the SBOM are signed via Sigstore keyless
+      # The bundle, the MCP server and the SBOM are signed via Sigstore keyless
       # (Fulcio short-lived cert issued to this workflow's OIDC identity,
       # Rekor transparency log entry). Users verify with
       # `cosign verify-blob --bundle …` anchored to the workflow identity
@@ -151,7 +177,11 @@ jobs:
           HASH=$(sha256sum loupe.html | awk '{print $1}')
           echo "${HASH}  loupe.html" > loupe.html.sha256
           echo "hash=${HASH}" >> "$GITHUB_OUTPUT"
-          echo "SHA-256: ${HASH}"
+          echo "SHA-256 loupe.html: ${HASH}"
+          MCP_HASH=$(sha256sum loupe-mcp.js | awk '{print $1}')
+          echo "${MCP_HASH}  loupe-mcp.js" > loupe-mcp.js.sha256
+          echo "mcp_hash=${MCP_HASH}" >> "$GITHUB_OUTPUT"
+          echo "SHA-256 loupe-mcp.js: ${MCP_HASH}"
 
       - name: Generate CycloneDX SBOM
         # Builds an SBOM from VENDORED.md + the just-built docs/index.html
@@ -174,6 +204,14 @@ jobs:
             --yes \
             --bundle loupe.html.sigstore \
             loupe.html
+
+      - name: Sign loupe-mcp.js with Sigstore keyless
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          cosign sign-blob \
+            --yes \
+            --bundle loupe-mcp.js.sigstore \
+            loupe-mcp.js
 
       - name: Sign loupe.cdx.json with Sigstore keyless
         # Signing the SBOM binds it to the same workflow identity as
@@ -202,6 +240,11 @@ jobs:
             --certificate-identity "${COSIGN_IDENTITY}" \
             --certificate-oidc-issuer "${COSIGN_ISSUER}" \
             loupe.html
+          cosign verify-blob \
+            --bundle loupe-mcp.js.sigstore \
+            --certificate-identity "${COSIGN_IDENTITY}" \
+            --certificate-oidc-issuer "${COSIGN_ISSUER}" \
+            loupe-mcp.js
           cosign verify-blob \
             --bundle loupe.cdx.json.sigstore \
             --certificate-identity "${COSIGN_IDENTITY}" \
@@ -240,6 +283,7 @@ jobs:
         with:
           subject-path: |
             loupe.html
+            loupe-mcp.js
             loupe.cdx.json
 
       - name: Attach provenance bundle next to release assets
@@ -251,7 +295,7 @@ jobs:
         run: cp "${{ steps.provenance.outputs.bundle-path }}" loupe.intoto.jsonl
 
       # ──────────────────────────────────────────────────────────────
-      # Release notes: one SHA-256 line + one link to the verify /
+      # Release notes: a SHA-256 line per file + one link to the verify /
       # reproduce recipe in SECURITY.md. Everything else comes from
       # generate_release_notes (auto-generated commit log).
       # ──────────────────────────────────────────────────────────────
@@ -259,7 +303,8 @@ jobs:
         if: steps.check.outputs.exists == 'false'
         run: |
           cat > release-notes.md <<EOF
-          SHA-256: \`${{ steps.hash.outputs.hash }}\`
+          SHA-256 \`loupe.html\`: \`${{ steps.hash.outputs.hash }}\`
+          SHA-256 \`loupe-mcp.js\`: \`${{ steps.hash.outputs.mcp_hash }}\`
 
           [Verify & reproduce →](https://github.com/${{ github.repository }}/blob/${{ steps.version.outputs.version }}/SECURITY.md#verify-your-download)
 
@@ -280,6 +325,9 @@ jobs:
             loupe.html
             loupe.html.sha256
             loupe.html.sigstore
+            loupe-mcp.js
+            loupe-mcp.js.sha256
+            loupe-mcp.js.sigstore
             loupe.cdx.json
             loupe.cdx.json.sigstore
             loupe.intoto.jsonl

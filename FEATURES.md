@@ -427,7 +427,7 @@ IOCs with Loupe severity `info` always force `to_ids: false` regardless of type.
 
 ## 🤖 MCP server for AI assistants
 
-`dist/loupe-mcp.js` is Loupe as a local [Model Context Protocol](https://modelcontextprotocol.io) server: one Node file, built from the same sources as the page (`python3 make.py node-build`), with no dependencies and no network. An assistant gives it a path; it analyses the file the way the page does and answers questions about the report one piece at a time, so the assistant reads the overview first and pulls only what it needs. Setup is in [README.md](README.md#use-loupe-from-an-ai-assistant); the threat model in [SECURITY.md](SECURITY.md#the-mcp-server-distloupe-mcpjs).
+`loupe-mcp.js` is Loupe as a local [Model Context Protocol](https://modelcontextprotocol.io) server: one Node file, built from the same sources as the page, with no dependencies and no network. It ships with each release next to `loupe.html`, signed the same way; `python3 make.py node-build` builds it into `dist/`. An assistant gives it a path; it analyses the file the way the page does and answers questions about the report one piece at a time, so the assistant reads the overview first and pulls only what it needs. Setup is in [README.md](README.md#use-loupe-from-an-ai-assistant); the threat model in [SECURITY.md](SECURITY.md#the-mcp-server-distloupe-mcpjs).
 
 | Tool | Answers with |
 |---|---|
