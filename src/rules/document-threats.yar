@@ -512,23 +512,16 @@ rule HTML_Obfuscated_Phish_Page
 rule HTML_Invisible_Iframe
 {
     meta:
-        description = "HTML page with hidden/invisible iframe — clickjacking or silent redirect"
+        description = "HTML page with a hidden iframe (display:none, visibility:hidden, zero width or height on the iframe or on the element that wraps it) — clickjacking or silent redirect; display:none elsewhere on the page is not one"
         severity    = "high"
         category    = "initial-access"
         mitre       = "T1566.002"
         applies_to  = "is_html, svg, eml, msg"
-
     strings:
-        $a = "<iframe" nocase
-        $b = "display:none" nocase
-        $c = "visibility:hidden" nocase
-        $d = "width=\"0\"" nocase
-        $e = "height=\"0\"" nocase
-        $f = "width:0" nocase
-        $g = "height:0" nocase
-
+        $a = /<iframe\b[^>]{0,600}(display\s*:\s*none|visibility\s*:\s*hidden|\b(width|height)\s*=\s*["']?0+(px)?["'\s\/>]|\b(width|height)\s*:\s*0+(px)?\s*[;"'])/ nocase
+        $b = /<(div|span|p|section)\b[^>]{0,300}(display\s*:\s*none|visibility\s*:\s*hidden)[^>]{0,300}>\s*<iframe\b/ nocase
     condition:
-        $a and any of ($b, $c, $d, $e, $f, $g)
+        $a or $b
 }
 
 rule HTML_Captcha_Phish_Gate

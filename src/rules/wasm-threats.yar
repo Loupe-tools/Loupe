@@ -12,7 +12,7 @@ rule Info_Contains_WebAssembly {
 
 rule WASM_Cryptominer_Imports {
     meta:
-        description = "WebAssembly cryptominer (CryptoNight / Argon2 / RandomX symbols in imports or exports)"
+        description = "WebAssembly cryptominer (CryptoNight / RandomX / CoinHive symbols in imports or exports); Argon2 alone is the password hash password managers use"
         severity    = "critical"
         category    = "malware"
         mitre       = "T1496"
@@ -20,7 +20,6 @@ rule WASM_Cryptominer_Imports {
     strings:
         $cn1     = "cryptonight" ascii nocase
         $cn2     = "cryptonight_hash" ascii nocase
-        $argon   = "argon2" ascii nocase
         $randomx = "randomx" ascii nocase
         $coinhive = "coinhive" ascii nocase
         $hashvert = "hashvert" ascii nocase
@@ -31,8 +30,8 @@ rule WASM_Cryptominer_Imports {
 
 rule WASM_Network_Bridge_Imports {
     meta:
-        description = "WebAssembly imports a JS network bridge (fetch / XHR / WebSocket) — possible C2 over WASM"
-        severity    = "high"
+        description = "WebAssembly imports a JS network bridge (fetch / XHR / WebSocket): the module talks to a server, as an app's core does; worth a look for where"
+        severity    = "medium"
         category    = "network"
         mitre       = "T1071.001"
         applies_to  = "wasm"

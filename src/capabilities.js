@@ -406,6 +406,19 @@ const _CAPABILITIES = [
     }],
   },
   {
+    id: 'network-download-exec',
+    name: 'Download and Execute',
+    severity: 'medium',
+    category: 'networking',
+    mitre: 'T1105',
+    platform: ['pe'],
+    description: 'URLDownloadToFile with a way to start a program (WinExec / ShellExecute / CreateProcess) — a downloader can fetch and run a file. Updaters do the same, so on its own it is worth a look, not a verdict.',
+    need: [
+      { imports: ['urldownloadtofile', 'urldownloadtocachefile'] },
+      { imports: ['winexec', 'shellexecute', 'shellexecuteex', 'createprocess'] },
+    ],
+  },
+  {
     id: 'network-sockets',
     name: 'Network Client (raw sockets)',
     severity: 'low',

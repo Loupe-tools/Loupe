@@ -36,7 +36,7 @@ rule Suspicious_COM_Hijack_CLSID
 rule General_Hex_Encoded_Shellcode
 {
     meta:
-        description = "Long hex-escaped byte blob that contains x86 / x64 shellcode markers — msfvenom prologue, NOP sled, register zeroing, or PEB access"
+        description = "Long hex-escaped byte blob that contains x86 / x64 shellcode markers — msfvenom prologue, NOP sled or PEB access (a register-zeroing pair alone turns up in any data table)"
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1027"
@@ -53,17 +53,18 @@ rule General_Hex_Encoded_Shellcode
         $c_xor      = /0x(31|33),\s*0x([cC]0|[dD]2|[dD][bB]|[cC]9|[fF]6|[fF][fF])/
         $c_peb      = /0x64,\s*0x(8[bB]|[aA]1),\s*0x[0-9a-fA-F]{2},\s*0x30|0x65,\s*0x48,\s*0x8[bB]/
     condition:
-        ($hex_prefix and any of ($x_*)) or ($hex_comma and any of ($c_*))
+        ($hex_prefix and (any of ($x_msf, $x_nop, $x_peb) or ($x_xor and #x_xor > 1))) or
+        ($hex_comma and (any of ($c_msf, $c_nop, $c_peb) or ($c_xor and #c_xor > 1)))
 }
 
 rule Embedded_ZIP_In_Non_Archive
 {
     meta:
-        description = "ZIP archive inside a non-archive file — a local file header past the start of the file with a valid version, compression method and name"
+        description = "ZIP archive inside a non-archive file — a local file header past the start of the file with a valid version, compression method and name (not in Office, OneNote, RTF, MSI or email files, which store embedded objects and attachments that way and list them)"
         severity    = "medium"
         category    = "defense-evasion"
         mitre       = "T1027.009"
-        applies_to  = "any"
+        applies_to  = "any, !is_office_legacy, !onenote, !rtf, !eml"
 
     strings:
         $pk = { 50 4B 03 04 }
@@ -101,7 +102,7 @@ rule Embedded_Compressed_Stream
 rule Crypto_Miner_Indicators
 {
     meta:
-        description = "File contains cryptocurrency mining indicators — pool addresses, miner tools"
+        description = "Cryptocurrency miner configuration or launch — a stratum URL, a mining pool host with its port, a miner started with a pool option, an XMRig release archive fetched, or a CoinHive miner object; a pool or miner name in a blocklist is not one"
         severity    = "high"
         category    = "impact"
         mitre       = "T1496"
@@ -110,20 +111,14 @@ rule Crypto_Miner_Indicators
     strings:
         $pool1  = "stratum+tcp://" nocase
         $pool2  = "stratum+ssl://" nocase
-        $pool3  = "pool.minexmr.com" nocase
-        $pool4  = "xmrpool.eu" nocase
-        $pool5  = "nanopool.org" nocase
-        $pool6  = "hashvault.pro" nocase
-        $miner1 = "xmrig" nocase
-        $miner2 = "cpuminer" nocase
-        $miner3 = "cgminer" nocase
-        $miner4 = "bfgminer" nocase
-        $miner5 = "CoinHive" nocase
-        $wallet = /[14][a-km-zA-HJ-NP-Z1-9]{25,34}/ ascii
-        $monero = /4[0-9AB][1-9A-HJ-NP-Za-km-z]{93}/ ascii
+        $pool3  = /(pool\.minexmr\.com|xmrpool\.eu|nanopool\.org|hashvault\.pro|supportxmr\.com|moneroocean\.stream|c3pool\.com|herominers\.com|unmineable\.com|minergate\.com|nicehash\.com|2miners\.com|f2pool\.com):\d{2,5}\b/ nocase
+        $miner1 = /\b(xmrig|cpuminer|cgminer|bfgminer|ccminer|minerd)(\.exe)?["']?\s+[^\r\n]{0,120}(\s-o\s|--url[\s=]|--donate-level|--coin[\s=]|-a\s+(cryptonight|rx\/0|randomx))/ nocase
+        $miner2 = /\bCoinHive\.(Anonymous|User|Token)\s*\(/
+        $miner3 = /["']donate-level["']\s*:\s*\d/ nocase
+        $miner4 = /xmrig-\d+\.\d+\.\d+-(linux|freebsd|macos|msvc|gcc|win(32|64))[\w.-]*\.(tar\.gz|tgz|zip)\b/ nocase
 
     condition:
-        any of ($pool*) or any of ($miner*) or ($wallet and any of ($pool*, $miner*)) or ($monero and any of ($pool*, $miner*))
+        any of ($pool*) or any of ($miner*)
 }
 
 rule OLE10Native_Embedded_Executable

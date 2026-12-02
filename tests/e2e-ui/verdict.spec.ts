@@ -12,8 +12,8 @@
 import { test, expect, Page } from '@playwright/test';
 import { gotoBundle, loadFixture, dumpFindings } from '../helpers/playwright-helpers';
 
-// Renderer says low; `PE_Download_Capability` (high) lifts it.
-const DLL = 'examples/pe/signed-example.dll';
+// Renderer says low; `PE_Embedded_PE` (medium) lifts it.
+const DLL = 'examples/pe/overlay-pe-in-pe.exe';
 
 const banner = (page: Page) => page.locator('#sb-risk-title').innerText();
 // The band label is upper-cased by CSS; compare the text content.
@@ -26,19 +26,19 @@ test('a YARA lift reaches the banner, the band and the snapshot together', async
 
   expect(f.verdict).not.toBeNull();
   expect(f.verdict!.rendererTier).toBe('low');
-  expect(f.verdict!.tier).toBe('high');
-  expect(f.risk).toBe('high');
+  expect(f.verdict!.tier).toBe('medium');
+  expect(f.risk).toBe('medium');
   expect(f.verdict!.drivers.map(d => d.source)).toContain('yara');
-  expect(f.verdict!.drivers.every(d => d.severity === 'high' || d.severity === 'critical')).toBe(true);
+  expect(f.verdict!.drivers.every(d => d.severity === 'medium')).toBe(true);
 
-  expect(await banner(page)).toMatch(/^HIGH RISK — YARA rule \w+/);
-  await expect(page.locator('#sb-risk')).toHaveClass(/risk-high/);
+  expect(await banner(page)).toMatch(/^MEDIUM RISK — YARA rule \w+/);
+  await expect(page.locator('#sb-risk')).toHaveClass(/risk-medium/);
   // The tooltip lists every driver.
   expect(await page.locator('#sb-risk').getAttribute('title')).toContain('YARA');
 
   // The band was drawn from the renderer's evidence alone; it must have
   // been redrawn with the verdict.
-  expect(await bandTier(page)).toBe('High risk');
+  expect(await bandTier(page)).toBe('Medium risk');
   await page.locator('#page-container .bin-triage-why-summary').click();
   await expect(page.locator('#page-container .bin-triage-why-tbl')).toContainText('YARA rule');
 });
@@ -46,7 +46,7 @@ test('a YARA lift reaches the banner, the band and the snapshot together', async
 test('a rescan that no longer matches lowers the verdict again', async ({ page }) => {
   await gotoBundle(page);
   await loadFixture(page, DLL);
-  expect(await bandTier(page)).toBe('High risk');
+  expect(await bandTier(page)).toBe('Medium risk');
 
   // What a manual scan with no matching rule does.
   await page.evaluate(() => (window as any).app._updateSidebarWithYara([]));
@@ -56,7 +56,7 @@ test('a rescan that no longer matches lowers the verdict again', async ({ page }
   expect(f.verdict!.drivers).toEqual([]);
   expect(await banner(page)).toBe('No threats detected');
   await expect(page.locator('#sb-risk')).toHaveClass(/risk-low/);
-  expect(await bandTier(page)).not.toBe('High risk');
+  expect(await bandTier(page)).not.toBe('Medium risk');
 });
 
 test('a document verdict names the finding behind it', async ({ page }) => {

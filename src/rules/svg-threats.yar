@@ -1,16 +1,27 @@
 rule SVG_Embedded_Script {
     meta:
-        description = "SVG contains embedded <script> element — potential JavaScript execution"
+        description = "SVG runs script that reaches out: a <script> element (with code or a reference) in an SVG that also fetches, navigates, evaluates strings, writes markup into the document or reads cookies — the SVG smuggling / phishing shape. A script loaded from elsewhere is one too. A script that only draws the image (Inkscape's mesh polyfill), or an empty <script/> left by a browser extension, is not one"
         severity    = "critical"
         category    = "execution"
         mitre       = "T1059.007"
         applies_to  = "svg"
     strings:
         $svg     = "<svg" nocase
-        $script1 = "<script" nocase
+        $script1 = /<script\b[^>]{0,400}(?<!\/)>\s*[^<\s]/ nocase
         $script2 = "&lt;script" nocase
+        $script3 = /<script\b[^>]{0,400}\b(xlink:)?(href|src)\s*=/ nocase
+        $sink1   = "XMLHttpRequest"
+        $sink2   = /\bfetch\s*\(/
+        $sink3   = /\blocation\s*(\.\s*(href|replace|assign)\b|=[^=])/
+        $sink4   = /\b(eval|atob|unescape)\s*\(/
+        $sink5   = /(?<![\w.$])Function\s*\(/
+        $sink6   = /document\s*\.\s*(write|cookie)/
+        $sink7   = /window\s*\.\s*open\s*\(/
+        $sink8   = /createObjectURL|\.submit\s*\(|sendBeacon/
+        $sink9   = /\.(inner|outer)HTML\s*=[^=]|insertAdjacentHTML\s*\(/
+        $sink10  = /\[\s*["'](eval|location|cookie|atob)["']\s*\]/
     condition:
-        $svg and any of ($script*)
+        $svg and ($script3 or (any of ($script1, $script2) and any of ($sink*)))
 }
 
 rule SVG_ForeignObject_Form {

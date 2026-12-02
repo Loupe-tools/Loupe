@@ -365,15 +365,15 @@ rule Standalone_LNK_Argument_Patterns
 rule Encoded_Base64_PE_Header
 {
     meta:
-        description = "Base64-encoded PE executable (MZ header = TVqQ/TVpQ/TVro)"
+        description = "Base64-encoded PE executable (MZ header = TVqQAA… / the Delphi TVpQAAIAAAAEAA… / TVro); four letters of a signature or hash are not one"
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1027"
         applies_to  = "any, decoded-payload"
 
     strings:
-        $b64_mz1 = /TVqQ[A-Za-z0-9+\/]{40,}/ ascii
-        $b64_mz2 = /TVpQ[A-Za-z0-9+\/]{40,}/ ascii
+        $b64_mz1 = /TVqQAA[A-Za-z0-9+\/]{38,}/ ascii
+        $b64_mz2 = /TVpQAAIAAAAEAA[A-Za-z0-9+\/]{26,}/ ascii
         $b64_mz3 = /TVro[A-Za-z0-9+\/]{40,}/ ascii
 
     condition:
@@ -481,11 +481,11 @@ rule Hex_Shellcode_Pattern
 rule Stacked_Encoding_Indicators
 {
     meta:
-        description = "Indicators of multi-layer encoding/obfuscation"
+        description = "Script decodes in layers: base64 or [Convert]:: with a decompression or memory stream, or with Invoke-Expression (a .NET library naming its own types is not one)"
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1140"
-        applies_to  = "any, decoded-payload"
+        applies_to  = "any, !is_native_binary, decoded-payload"
 
     strings:
         $decompress   = "IO.Compression" nocase
@@ -498,7 +498,7 @@ rule Stacked_Encoding_Indicators
         $iex_short    = /\bIEX\b/
 
     condition:
-        3 of them
+        3 of them and any of ($from_b64, $convert, $iex, $iex_short)
 }
 
 rule Unicode_Escape_Obfuscation
