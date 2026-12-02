@@ -140,6 +140,10 @@ class YaraEngine {
     is_pcap:            ['pcap'],
     is_json:            ['json'],
     is_csv:             ['csv'],
+    // An ad-blocker filter list (`_sniffScriptKind`): the hosts and
+    // snippets it blocks. Not text_like, so the command and script rules,
+    // which would read the list as the threat, do not run on it.
+    is_filterlist:      ['filterlist'],
 
     // ── Plaintext / catch-alls ──────────────────────────────────────────
     is_plaintext:       ['plaintext'],

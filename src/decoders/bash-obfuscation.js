@@ -358,8 +358,10 @@ Object.assign(EncodedContentDetector.prototype, {
       throwIfAborted();
       if (candidates.length >= this.maxCandidatesPerType) break;
       const body = m[1];
-      // Must contain ≥2 escape sequences to qualify as obfuscation.
-      const escCount = (body.match(/\\[xXuU0-7abefnrtv\\'"?cE]/g) || []).length;
+      // Must contain ≥2 escapes that encode a character (hex, octal,
+      // unicode) to qualify as obfuscation: `\n` and `\t` are how a
+      // message or a format string writes a line break.
+      const escCount = (body.match(/\\(?:[xX][0-9a-fA-F]|[uU][0-9a-fA-F]|[0-7])/g) || []).length;
       if (escCount < 2) continue;
       const decoded = _decodeAnsiCQuoted(body);
       if (decoded === body || decoded.length < 2) continue;
