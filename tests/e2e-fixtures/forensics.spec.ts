@@ -3,9 +3,10 @@
 // SQLite, CSV, TSV).
 //
 // These formats route to the `Timeline` view rather than the
-// `Findings` panel — `app.findings` stays `null` by design. The test
-// API's `dumpFindings()` therefore returns an empty projection
-// (risk=null, iocCount=0, ...). To assert that the file actually
+// analyser. The Timeline's findings (`dumpFindings()`) hold only the
+// verdict the contents scan gives each file it shows
+// (src/app/app-timeline-verdict.js), so `risk` is that file's tier and
+// the rows' indicators are not listed. To assert that the file actually
 // loaded we read `dumpResult()` and check `bufferLength` plus the
 // dispatched filename.
 //
@@ -15,7 +16,7 @@
 // it touches `pushIOC` / `IOC.*` / `escalateRisk` globals that aren't
 // in the worker bundle. Either way the analyser's findings go to a
 // side-channel (`_evtxFindings` / `_pcapFindings`) consumed by the ⚡
-// Summarize button, NOT to `app.findings`.
+// Summarize button and the in-view sections, NOT to `app.findings`.
 // ════════════════════════════════════════════════════════════════════════════
 
 import { test, expect } from '@playwright/test';
@@ -33,13 +34,15 @@ test.describe('forensics / Timeline-routed renderers', () => {
   //   parsed (`timelineRowCount > 0` or `bufferLength > 0`). Returns
   //   the dumpResult so callers can pin format-specific fields
   //   (e.g. `formatTag === 'PCAP'` for the hybrid PCAP route).
-  async function assertTimelineLoaded(relPath: string) {
+  //   `tier` is the file's own verdict (its record in expected.jsonl);
+  //   above low it is the one row the Timeline's findings carry.
+  async function assertTimelineLoaded(relPath: string, tier = 'low') {
     const findings = await loadFixture(ctx.page, relPath);
-    // findings should be a well-formed empty projection — Timeline
-    // route does not populate the findings panel.
-    expect(findings.iocCount).toBe(0);
-    expect(findings.externalRefCount).toBe(0);
-    expect(findings.risk).toBeNull();
+    expect(findings.risk).toBe(tier);
+    const rows = tier === 'low' ? 0 : 1;
+    expect(findings.iocCount).toBe(rows);
+    expect(findings.externalRefCount).toBe(rows);
+    expect(findings.inner!.items.map(i => i.status)).toEqual(['done']);
     const result = await dumpResult(ctx.page);
     expect(result).not.toBeNull();
     expect(result!.timeline).toBe(true);
@@ -58,7 +61,8 @@ test.describe('forensics / Timeline-routed renderers', () => {
   });
 
   test('EVTX system log loads via Timeline', async () => {
-    await assertTimelineLoaded('examples/forensics/example.evtx');
+    // Its events rate it high (EvtxDetector), as they do in an archive.
+    await assertTimelineLoaded('examples/forensics/example.evtx', 'high');
   });
 
   test('PCAP libpcap capture loads via Timeline (hybrid route)', async () => {
@@ -70,8 +74,8 @@ test.describe('forensics / Timeline-routed renderers', () => {
     // globals that don't exist in the worker bundle. The analyser's
     // findings land on the TimelineView's `_pcapFindings` side-channel
     // (driving the ⚡ Summarize button), NOT on `app.findings`. The
-    // standard `assertTimelineLoaded` checks (timeline:true, no IOCs in
-    // findings, rows landed) confirm both halves of the contract are
+    // standard `assertTimelineLoaded` checks (timeline:true, the file's
+    // own verdict, rows landed) confirm both halves of the contract are
     // wired correctly. The Timeline `formatLabel` is the stable tag
     // `'PCAP'` so the `formatTag` in its `expected.jsonl` record
     // is variant-stable across libpcap/PCAPNG.

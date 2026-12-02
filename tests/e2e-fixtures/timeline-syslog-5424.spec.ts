@@ -45,14 +45,14 @@ test.describe('Timeline — Syslog RFC 5424', () => {
   test('sniffs syslog 5424, routes through Timeline, populates RowStore', async () => {
     const findings = await loadFixture(ctx.page, FIXTURE_REL);
 
-    // Timeline route: no IOCs emitted, no global risk stamp. The
+    // Timeline route: no IOCs listed, and the file's own verdict. The
     // fixture carries IPv4 addresses inside MSG bodies and SD blocks
     // (10.0.0.42, 192.0.2.13, 192.0.2.99). Observing zero IOCs proves
-    // the structured-log Timeline route stayed analysis-free; a
+    // the rows stayed out of the Timeline's findings; a
     // regression that re-routed `.log` 5424 into `_loadFile`'s
     // text/IOC pipeline would surface here as a non-zero count.
     expect(findings.iocCount).toBe(0);
-    expect(findings.risk).toBeNull();
+    expect(findings.risk).toBe('low');
 
     const result = await dumpResult(ctx.page);
     expect(result).not.toBeNull();

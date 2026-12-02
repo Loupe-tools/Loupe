@@ -441,6 +441,9 @@ class TimelineView {
   suspend() {
     if (this._destroyed || this._suspended) return;
     this._suspended = true;
+    if (this._app && typeof this._app._timelineVerdictLeave === 'function') {
+      this._app._timelineVerdictLeave(this);
+    }
     this._closePopover();
     this._closeDialog();
     if (this._onDocClick) document.removeEventListener('mousedown', this._onDocClick, true);
@@ -486,6 +489,11 @@ class TimelineView {
   destroy() {
     if (this._destroyed) return;
     this._destroyed = true;
+    // The background analysis of its files stops with it
+    // (src/app/app-timeline-verdict.js).
+    if (this._app && typeof this._app._timelineVerdictLeave === 'function') {
+      this._app._timelineVerdictLeave(this);
+    }
     cancelAnimationFrame(this._colStatsRaf);
     this._colStatsRaf = 0;
     // Cancel the post-mount auto-extract / geoip kick-off timers. Without
@@ -728,7 +736,7 @@ class TimelineView {
       </label>
       <span class="tl-spacer"></span>
       <button class="tl-tb-btn tl-add-source-btn" type="button" data-act="add-source" hidden title="Merge more log files into this Timeline. You can also drag them onto the &quot;Add to this Timeline&quot; half of the drop overlay.">${loupeIconSvg('plus')}<span>Add files</span></button>
-      <button class="tl-tb-btn tl-summarize-btn" type="button" data-act="summarize" hidden title="Copy AI-ready Markdown summary of this timeline (EVTX: events, detections, entities, relationships, ATT&amp;CK, beacon cadence; PCAP: top talkers, DNS / HTTP / TLS hosts, capture window) to clipboard. Honours the Summarize target setting.">${loupeIconSvg('sparkles')}<span>Summarize</span></button>
+      <button class="tl-tb-btn tl-summarize-btn" type="button" data-act="summarize" title="Copy AI-ready Markdown summary of this timeline to clipboard: its files and their verdicts; for EVTX also events, detections, entities, relationships, ATT&amp;CK, beacon cadence; for PCAP top talkers, DNS / HTTP / TLS hosts, capture window. Honours the Summarize target setting.">${loupeIconSvg('sparkles')}<span>Summarize</span></button>
       <button class="tl-tb-btn" type="button" data-act="extract" title="Extract values (URLs, hostnames, Key=Value fields, regex) into new columns">ƒx<span>Extract values</span></button>
       <button class="tl-reset-btn" type="button" title="Reset view: clear query, range window, column hides, 🚩 Suspicious marks, stack column, pivot, extracted columns, AND every saved Timeline preference (grid/chart heights, bucket, section collapse, card widths, query history, drawer width, grid column widths)">Reset</button>
 
@@ -1127,12 +1135,10 @@ class TimelineView {
     els.resetBtn.addEventListener('click', () => this._reset());
     els.extractBtn.addEventListener('click', () => this._openExtractionDialog(null));
 
-    // Summarize button — EVTX or PCAP only. Hidden in _buildDOM via the
-    // `hidden` attribute; we un-hide it whenever the view has the
-    // corresponding analyser side-channel attached. CSV / TSV / SQLite
-    // timelines never see it. The dispatcher in `_summarizeAndCopy`
-    // routes to `_buildTimelineSummary` / `_buildPcapSummary` based on which
-    // side-channel is populated.
+    // Summarize button. The dispatcher in `_summarizeAndCopy` routes to
+    // `_buildTimelineSummary` (EVTX) / `_buildPcapSummary` (PCAP) when the
+    // view has that analyser side-channel, else `_buildSourcesSummary`;
+    // each names the source files with their verdicts.
     if (els.addSourceBtn && this.canMergeInto()) {
       els.addSourceBtn.hidden = false;
       els.addSourceBtn.addEventListener('click', () => {
@@ -1143,10 +1149,7 @@ class TimelineView {
     }
 
     if (els.summarizeBtn) {
-      if (this._evtxFindings || this._pcapFindings) {
-        els.summarizeBtn.hidden = false;
-        els.summarizeBtn.addEventListener('click', () => this._summarizeAndCopy());
-      }
+      els.summarizeBtn.addEventListener('click', () => this._summarizeAndCopy());
     }
 
     // Construct the query editor now that columns / stats are available

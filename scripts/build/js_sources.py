@@ -929,6 +929,12 @@ APP_JS_FILES = [
     # src/report-model.js from findings) and the "Copy report as JSON"
     # export. Reads `InnerScan.TEXT_FORMATS` from app-inner-scan.js.
     'src/app/app-report.js',
+    # app-timeline-verdict.js — the files a Timeline shows, analysed by the
+    # contents scan as a container's members: their verdict strip above
+    # the Timeline, "Open in analyser", the Timeline's report and the
+    # Summary's section on them. Calls into app-inner-scan.js,
+    # app-workspace.js and timeline-router.js by name.
+    'src/app/app-timeline-verdict.js',
     'src/app/app-ui.js',
     # app-settings.js attaches unified Settings/Help dialog methods onto
     # App.prototype. Must load AFTER app-ui.js because the Settings tab's

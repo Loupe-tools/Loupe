@@ -20,8 +20,8 @@
 //      `'AWS ALB'` because `target_status_code` is in the
 //      schema.
 //   5. Zero IOCs are emitted despite both fixtures carrying
-//      public IPv4s and a URL — the W3C Timeline route is
-//      analyser-free.
+//      public IPv4s and a URL — the Timeline's findings carry only
+//      the file's own verdict (low), never its rows' indicators.
 // ════════════════════════════════════════════════════════════════════════════
 
 import { test, expect } from '@playwright/test';
@@ -42,7 +42,7 @@ test.describe('Timeline — W3C Extended (IIS)', () => {
   test('sniff-promotes `.log` → IIS W3C; schema includes synthesised Timestamp', async () => {
     const findings = await loadFixture(ctx.page, IIS_FIXTURE_REL);
     expect(findings.iocCount).toBe(0);
-    expect(findings.risk).toBeNull();
+    expect(findings.risk).toBe('low');
     const result = await dumpResult(ctx.page);
     expect(result).not.toBeNull();
     expect(result!.timeline).toBe(true);
@@ -98,7 +98,7 @@ test.describe('Timeline — W3C Extended (AWS ALB)', () => {
   test('tab-delimited ALB log gets `AWS ALB` format label via schema fingerprint', async () => {
     const findings = await loadFixture(ctx.page, ALB_FIXTURE_REL);
     expect(findings.iocCount).toBe(0);
-    expect(findings.risk).toBeNull();
+    expect(findings.risk).toBe('low');
     const result = await dumpResult(ctx.page);
     expect(result).not.toBeNull();
     expect(result!.timeline).toBe(true);

@@ -18,13 +18,13 @@
 //
 // **Analysis-bypass guard.** This file does NOT push IOCs, mutate
 // `app.findings`, run `EncodedContentDetector`, or invoke `pushIOC`.
-// EVTX *is* the sole exception, but only via
-// `EvtxDetector.analyzeForSecurity` (called on the main thread after
-// the worker hands back parsed events) and only to feed the in-view
-// Detections + Entities sections inside `TimelineView` — never the
-// global sidebar. Adding any IOC sweep / encoded-content pass here
-// would silently turn forensic logs into analyser inputs and break
-// the route's intentional analyser-free property.
+// EVTX and PCAP run their analysers on the main thread only to feed
+// the in-view Detections / Entities sections and the Summary. The
+// verdict of the files a Timeline shows comes from the contents scan,
+// which analyses each of them as a container's member, off the
+// Timeline's critical path (`_timelineVerdictAttach`,
+// src/app/app-timeline-verdict.js); the rows themselves are never
+// swept.
 //
 // Worker-first loading: `_loadFileInTimeline` dispatches to
 // `WorkerManager.runTimeline(buffer.slice(0), kind, opts)` and falls
@@ -862,6 +862,9 @@ extendApp({
       this._timelineCurrent = view;
       this._showTimelineChrome();
       this._syncWorkspaceTimeline();
+      // Its files are analysed in the background once it has settled
+      // (src/app/app-timeline-verdict.js).
+      this._timelineVerdictAttach(view, null);
       await this._replayTimelineMerges(view);
     } catch (e) {
       if (isStale()) return;
@@ -1772,6 +1775,9 @@ extendApp({
       window.__loupePerfMark('mergeSwapPaint');
     }
     this._syncWorkspaceTimeline();
+    // The verdict of its files moves to the new view; a new file is
+    // analysed, a removed one forgotten.
+    this._timelineVerdictAttach(newView, oldView);
   },
 
   // Re-mount the Timeline from a reduced `sources` list — used by the

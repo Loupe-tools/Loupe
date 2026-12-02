@@ -25,10 +25,11 @@
 //   4. Histogram stack column auto-picks `eventName` (the canonical
 //      headline action — different from JSONL's level-first
 //      priority list).
-//   5. Both forms are analyser-free: `iocCount === 0` despite
+//   5. Both forms list no indicators: `iocCount === 0` despite
 //      records carrying public IPv4s (`203.0.113.42`, `198.51.100.7`,
 //      `192.0.2.55`, `185.220.101.33`) in `sourceIPAddress`. The
-//      Timeline pipeline never invokes `analyzeForSecurity`.
+//      Timeline's findings carry only the file's own verdict (low),
+//      never its rows' indicators.
 // ════════════════════════════════════════════════════════════════════════════
 
 import { test, expect } from '@playwright/test';
@@ -48,7 +49,7 @@ test.describe('Timeline — AWS CloudTrail (JSONL form)', () => {
   test('routes via cloudtrail kind, formatTag is AWS CloudTrail', async () => {
     const findings = await loadFixture(ctx.page, JSONL_FIXTURE);
     expect(findings.iocCount).toBe(0);
-    expect(findings.risk).toBeNull();
+    expect(findings.risk).toBe('low');
     const result = await dumpResult(ctx.page);
     expect(result).not.toBeNull();
     expect(result!.timeline).toBe(true);
@@ -109,7 +110,7 @@ test.describe('Timeline — AWS CloudTrail (wrapped JSON form)', () => {
   test('wrapped {"Records":[...]} document is detected, unwrapped, and routed', async () => {
     const findings = await loadFixture(ctx.page, WRAPPED_FIXTURE);
     expect(findings.iocCount).toBe(0);
-    expect(findings.risk).toBeNull();
+    expect(findings.risk).toBe('low');
     const result = await dumpResult(ctx.page);
     expect(result).not.toBeNull();
     expect(result!.timeline).toBe(true);

@@ -334,6 +334,16 @@ test('labels are Loupe\'s words: an unknown extension does not become one', () =
   assert.equal(find(r, '/INV.docm').label, 'Word Macro-Enabled Document');
 });
 
+test('a Timeline or a folder is labelled what it is, whatever it is named', () => {
+  const m = member('events.csv', { risk: 'low', externalRefs: [] }, { id: 'csv' });
+  const f = Object.assign({ risk: 'low' }, innerOf([m]));
+  const tl = LoupeReport.build(input(f, { name: 'events.csv', format: { id: 'timeline', tag: null }, hashes: null }));
+  assert.deepEqual([tl.root.format.id, tl.root.format.label], ['timeline', 'Timeline']);
+  assert.equal(find(tl, '/events.csv').format.label, 'Comma-Separated Values');
+  const dir = LoupeReport.build(input(f, { name: 'old.zip', format: { id: 'folder', tag: null }, hashes: null }));
+  assert.equal(dir.root.format.label, 'Folder');
+});
+
 test('a scan still running: members it has not reached are pending', () => {
   const f = fixture();
   f.inner.state = 'running';

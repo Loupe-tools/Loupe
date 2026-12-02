@@ -12823,6 +12823,46 @@ body.grid-timeline-dragging * {
   white-space: nowrap;
 }
 
+/* ── Verdict of the Timeline's files (src/app/app-timeline-verdict.js) ──
+   One line per file rated medium or above, above the Timeline and outside
+   its scrolling host, so it stays in sight. Colours are the sidebar
+   banner's (`.risk-*`, core.css). Absent while the analysis runs and
+   when every file is low. */
+.timeline-view > .tl-verdict {
+  flex: 0 0 auto;
+  padding: 4px 14px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: .2px;
+}
+
+.timeline-view .tl-verdict-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 30px;
+}
+
+.timeline-view .tl-verdict-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.timeline-view .tl-verdict-open {
+  flex: 0 0 auto;
+  margin-left: 12px;
+}
+
+.timeline-view .tl-verdict-more {
+  padding: 2px 0 4px 18px;
+  font-weight: 500;
+  font-style: italic;
+}
+
 /* ── Merged-sources chip bar ────────────────────────────────────────────── */
 .timeline-view .tl-sources-bar {
   display: flex;

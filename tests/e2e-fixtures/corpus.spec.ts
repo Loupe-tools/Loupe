@@ -6,9 +6,10 @@
 //   1. opens it under its own name and compares the result with its
 //      record in `expected.jsonl`: route (Timeline or analyser), format,
 //      the exact verdict tier, the YARA rules that fire, the indicator
-//      types and a lower bound on their number. A Timeline shows no
-//      verdict; for a log or table the record pins the tier its bytes get
-//      without a view (`analyseHeadless`, the contents scan's path);
+//      types and a lower bound on their number. A log or table opens as
+//      a Timeline, whose verdict is the one the contents scan gives the
+//      file it shows (src/app/app-timeline-verdict.js), with a report of
+//      its own;
 //   2. opens it again under a name with no extension, the way samples
 //      usually arrive, and requires the same format, verdict, indicator
 //      count and report sections (code must not decide by file name once
@@ -61,8 +62,7 @@ interface ExpectedRecord {
   /** The renderer that took it; null for a Timeline. */
   dispatchId: string | null;
   formatTag: string | null;
-  /** Exact verdict tier. A Timeline shows none: for one, the tier its
-   *  bytes get without a view (the contents scan, the Node build). */
+  /** Exact verdict tier shown; for a Timeline, its file's. */
   risk: string | null;
   /** Rows parsed, for a Timeline. */
   timelineRows?: number;
@@ -160,8 +160,6 @@ interface View {
   result: ResultSnapshot | null;
   /** Dispatch id, or 'timeline'. */
   format: string | null;
-  /** For a Timeline: the tier of the same bytes analysed without a view. */
-  headlessTier: string | null;
   sections: string[];
   nonFatal: string[];
   /** Text of an error box in the view, if the renderer drew one. */
@@ -261,18 +259,16 @@ async function open(page: Page, rel: string, alsoHashed: boolean): Promise<{ nam
       const findings = await api.loadBytes(n, u8);
       const result = api.dumpResult();
       const timeline = !!app._timelineCurrent;
-      const report = app.findings ? String(app._buildAnalysisText(Infinity)) : '';
-      const headlessTier = timeline ? (await api.analyseHeadless(n, u8)).report.root.severity : null;
+      const report = app.findings && !timeline ? String(app._buildAnalysisText(Infinity)) : '';
       // A heading that names the shown file (its own section) differs
       // with the name by design; the others must not.
       const rootName = /^### .* · `\/`$|^# Loupe report: /;
       return {
         findings,
-        report: timeline ? null : checkReport(),
+        report: checkReport(),
         summary: timeline ? null : checkSummary(),
         result,
         format: timeline ? 'timeline' : (app.currentResult ? app.currentResult.dispatchId : null),
-        headlessTier,
         sections: (report.match(/^##+ .*$/gm) || []).filter(h => !rootName.test(h)).sort(),
         nonFatal: api.takeNonFatal(),
         errorBox: ((document.querySelector('#page-container .error-box') || {}).textContent || '').trim(),
@@ -308,7 +304,7 @@ function observed(rel: string, v: View): ExpectedRecord {
     timeline,
     dispatchId: timeline ? null : (v.result ? v.result.dispatchId : null),
     formatTag: v.result ? v.result.formatTag : null,
-    risk: timeline ? v.headlessTier : v.findings.risk,
+    risk: v.findings.risk,
     iocTypeMustInclude: timeline ? [] : v.findings.iocTypes.filter(t => !UNPINNED_IOC_TYPES.has(t)).sort(),
     iocCountAtLeast: timeline ? 0 : Math.floor(v.findings.iocCount / 2),
     yaraRulesMustInclude: timeline ? [] : [...new Set(v.findings.yaraHits.map(h => h.rule || '').filter(Boolean))].sort(),
@@ -326,11 +322,14 @@ function check(rec: ExpectedRecord, named: View, hashed: View | null, errors: st
   expect.soft(got.dispatchId, `${p}: renderer`).toBe(rec.dispatchId);
   expect.soft(got.formatTag, `${p}: format`).toBe(rec.formatTag);
 
+  expect.soft(got.risk, `${p}: verdict tier`).toBe(rec.risk);
   if (rec.timeline) {
     expect.soft(got.timelineRows, `${p}: Timeline rows`).toBe(rec.timelineRows);
-    expect.soft(got.risk, `${p}: verdict tier of its bytes without a view`).toBe(rec.risk);
+    // The file it shows was analysed, and is the one member.
+    const inner = named.findings.inner;
+    expect.soft(inner && inner.state, `${p}: the Timeline's file was not analysed`).toBe('done');
+    expect.soft(inner ? inner.items.map(i => i.status) : [], `${p}: the Timeline's file`).toEqual(['done']);
   } else {
-    expect.soft(got.risk, `${p}: verdict tier`).toBe(rec.risk);
     const v = named.findings.verdict;
     if (v) {
       expect.soft(
@@ -351,15 +350,6 @@ function check(rec: ExpectedRecord, named: View, hashed: View | null, errors: st
     ).toEqual([]);
     expect.soft(named.findings.yaraInProgress, `${p}: YARA still running at idle`).toBe(false);
 
-    const rep = named.report;
-    expect.soft(rep, `${p}: no report`).not.toBeNull();
-    if (rep) {
-      expect.soft(rep.problems, `${p}: report does not match the schema`).toEqual([]);
-      expect.soft(rep.stable, `${p}: report differs between two builds`).toBe(true);
-      expect.soft(rep.tier, `${p}: report root and verdict differ`).toBe(named.findings.risk);
-      expect.soft(rep.size, `${p}: report over its cap`).toBeLessThanOrEqual(rep.cap);
-      expect.soft(rep.members, `${p}: member nodes that disagree with the contents scan`).toEqual([]);
-    }
     const sum = named.summary;
     expect.soft(sum, `${p}: no Summary`).not.toBeNull();
     if (sum) {
@@ -368,6 +358,17 @@ function check(rec: ExpectedRecord, named: View, hashed: View | null, errors: st
       expect.soft(sum.verdictFirst, `${p}: the Summary's first screen does not name the verdict`).toBe(true);
       expect.soft(sum.fencing, `${p}: the Summary's fencing`).toEqual([]);
     }
+  }
+
+  // The report of what is shown; a Timeline's has its file as a member.
+  const rep = named.report;
+  expect.soft(rep, `${p}: no report`).not.toBeNull();
+  if (rep) {
+    expect.soft(rep.problems, `${p}: report does not match the schema`).toEqual([]);
+    expect.soft(rep.stable, `${p}: report differs between two builds`).toBe(true);
+    expect.soft(rep.tier, `${p}: report root and verdict differ`).toBe(named.findings.risk);
+    expect.soft(rep.size, `${p}: report over its cap`).toBeLessThanOrEqual(rep.cap);
+    expect.soft(rep.members, `${p}: member nodes that disagree with the contents scan`).toEqual([]);
   }
 
   if (hashed) {
@@ -402,8 +403,8 @@ test.describe('corpus', () => {
       for (const rel of mine) {
         await test.step(rel, async () => {
           const rec = BY_PATH.get(rel);
-          // A Timeline has no verdict to compare, and a NAME_ONLY format
-          // is known to need its extension.
+          // A log or table is routed to the Timeline by its name, and a
+          // NAME_ONLY format is known to need its extension.
           const alsoHashed = !UPDATE && !!rec && !rec.timeline && !NAME_ONLY.has(rel);
           pageErrors.length = 0;
           const { named, hashed } = await open(page, rel, alsoHashed);
@@ -447,8 +448,8 @@ test.describe('corpus', () => {
 
   // The whole corpus dropped as one pile of files: the contents scan
   // analyses each without a view, logs and tables included, and must reach
-  // the tier in its record (the one it shows when opened; for a Timeline,
-  // the one `analyseHeadless` gives). A difference means the two paths have
+  // the tier in its record (the one it shows when opened; a Timeline shows
+  // the contents scan's own). A difference means the two paths have
   // drifted: fix the scan, or have the renderer expose what its view
   // scans as `findings._viewText`; do not list an exception.
   test('contents scan gives each fixture the tier it shows when opened', async ({ page }) => {

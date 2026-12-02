@@ -59,6 +59,8 @@ extendApp({
 
   // opts.drill: drill-down inside the shown file (see openInnerFile).
   // opts.workspaceId: re-render that workspace entry.
+  // opts.analyse: open it in the analyser even if it is a log or table
+  //   (a Timeline's source opened from its verdict strip).
   async _loadFile(file, prefetchedBuffer /* optional – passed by Timeline fallback */, opts = {}) {
     if (this._workspaceBeforeLoad(file, opts)) return;
     // ── Stale-load token bump ───────────────────────────────
@@ -102,7 +104,7 @@ extendApp({
     // (EVTX with an unreadable header, empty CSV) it re-enters
     // `_loadFile` with the flag set so the file degrades into the
     // analyser's hex/strings view instead of dead-ending.
-    if (!this._skipTimelineRoute
+    if (!this._skipTimelineRoute && !opts.analyse
       && this._timelineTryHandle
       && this._timelineTryHandle(file)) {
       this._markWorkspaceTimeline();
@@ -256,7 +258,7 @@ extendApp({
       // / extensionless logs that the fast-path `_timelineTryHandle`
       // couldn't spot from the filename alone. (Merging into a shown
       // Timeline never comes through here; see `_timelineMergeFiles`.)
-      if (!this._skipTimelineRoute
+      if (!this._skipTimelineRoute && !opts.analyse
         && this._sniffTimelineContent
         && !this._isTimelineExt(file)) {
         const sniffed = this._sniffTimelineContent(buffer);
@@ -1771,6 +1773,9 @@ extendApp({
   // re-attaching the detached DOM node fails, fall back to re-rendering
   // from the stored buffer.
   _restoreNavFrame(state) {
+    // A Timeline whose source was opened in the analyser
+    // (src/app/app-timeline-verdict.js).
+    if (state && state.timeline) { this._timelineRestoreFrame(state); return; }
     // Tear down any active Timeline view — the frame being restored is a
     // regular analyser view that renders into #page-container inside #viewer,
     // which is hidden while body.has-timeline is set.
@@ -2321,8 +2326,8 @@ extendApp({
     // Build the full crumb list: ancestors (from nav stack) + current
     const stack = this._navStack || [];
     const crumbs = stack.map((s, i) => {
-      const name = (s.fileMeta && s.fileMeta.name) || s.parentName || 'file';
-      return { name, depth: i, current: false };
+      const name = s.crumbName || (s.fileMeta && s.fileMeta.name) || s.parentName || 'file';
+      return { name, depth: i, current: false, icon: s.crumbIcon || null };
     });
     crumbs.push({ name: this._fileMeta.name, depth: stack.length, current: true });
 
@@ -2363,7 +2368,7 @@ extendApp({
       }
       const icon = document.createElement('span');
       icon.className = 'crumb-icon';
-      icon.appendChild(loupeIcon('file'));
+      icon.appendChild(loupeIcon(c.icon || 'file'));
       el.appendChild(icon);
       const label = document.createElement('span');
       label.className = 'crumb-label';

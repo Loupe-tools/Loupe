@@ -5,8 +5,8 @@
 `tests/e2e-fixtures/corpus.spec.ts` must see when it opens the file
 (route, format, exact verdict tier, the YARA rules that fire, indicator
 types, a lower bound on the indicator count, and the row count for a
-Timeline; a Timeline shows no verdict, so its tier is the one its bytes
-get without a view, as in the contents scan).
+Timeline, whose tier is the one the contents scan gives the file it
+shows).
 
 The records are observed, not written by hand. Run the corpus spec in
 update mode, which opens every file on disk and writes what it saw to

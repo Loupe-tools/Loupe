@@ -2,15 +2,16 @@
 // timeline-names.spec.ts — a log or table name does not switch analysis off.
 //
 // `.csv`, `.tsv`, `.log`, `.jsonl`, `.cef` and `.leef` open in the Timeline,
-// which does not analyse. A file under one of those names whose text is
-// plainly something else (markup, a script, program source:
-// `TextShape.notRows`, src/text-shape.js) is opened in the analyser
-// instead, detected by its content and rated as it would be with no name
-// at all. Real logs and tables still open as Timelines.
+// a view of rows. A file under one of those names whose text is plainly
+// something else (markup, a script, program source: `TextShape.notRows`,
+// src/text-shape.js) is opened in the analyser instead, detected by its
+// content and rated as it would be with no name at all. Real logs and
+// tables still open as Timelines.
 //
 // The contents scan side (a container of such files is rated by them) is
-// in tests/e2e-ui/inner-scan.spec.ts; the Node build's in
-// tests/unit/node-mcp-tools.test.js.
+// in tests/e2e-ui/inner-scan.spec.ts; the Timeline's own verdict of the
+// file it shows in tests/e2e-ui/timeline-verdict.spec.ts; the Node
+// build's in tests/unit/node-mcp-tools.test.js.
 // ════════════════════════════════════════════════════════════════════════════
 
 import * as fs from 'fs';
