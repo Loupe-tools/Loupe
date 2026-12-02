@@ -428,13 +428,16 @@ reads. Nested containers are followed `INNER_MAX_DEPTH` levels.
   why)`, `why` a key of `InnerScan.WHY` (`payload`: the program an
   installer installs). A member the container's own analysis reads as
   part of the whole (a JAR's classes, an MSI's tables) is left out.
-- **Not every container.** Browser extensions, npm packages and MSIX /
-  APPX do not list their files: their scripts and binaries are the
-  software, and the per-file checks (built for files delivered on their
-  own) rate ordinary library code high or critical. Measure a new
-  container on real, benign samples before listing its members
-  (`scripts/misc/verdict_corpus_browser.js` prints what the scan
-  flagged inside each file).
+- **Packages.** Browser extensions, MSIX / APPX and npm packages list
+  every file but the ones their own analysis reads (manifest, signature,
+  block map), ordered by
+  `InnerFiles.codeFirst` (scripts, pages and binaries, then other text,
+  then images, fonts and media) so their code is analysed when the
+  package has more files than `INNER_MAX_FILES`. Their scripts and
+  binaries are ordinary library code, so the per-file checks must not
+  rate library code high: measure a rule or a container change on real,
+  benign packages (`scripts/misc/verdict_corpus_browser.js` prints what
+  the scan flagged inside each file).
 - **Analysis without a view.** `_innerAnalyze` runs `RenderRoute.run` on
   a shadow of the App whose `_headless` flag makes the dispatch handler
   return after `analyzeForSecurity`; then YARA and the decoder pass run

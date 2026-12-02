@@ -34,6 +34,12 @@
 // Depends on: constants.js (IOC, escHtml), JSZip (vendor), DOMParser
 // ════════════════════════════════════════════════════════════════════════════
 class BrowserExtRenderer {
+  // The files the package's own analysis reads (the manifest and the
+  // signature), left out of the contents scan's list.
+  static ownFile(path) {
+    return /^(?:manifest\.json|install\.rdf|chrome\.manifest|META-INF\/.*|_metadata\/verified_contents\.json)$/i.test(path);
+  }
+
 
   // ── Permissions that meaningfully escalate the extension's reach ────
   // High-tier: control over the browser that an ordinary extension has
@@ -908,6 +914,7 @@ class BrowserExtRenderer {
         }
       },
       expandAll: 'auto',
+      verdicts: true,
     });
     sec.appendChild(tree);
     return sec;
@@ -958,6 +965,9 @@ class BrowserExtRenderer {
       parsed.hasMozillaSig = !!zip.file('META-INF/mozilla.rsa') || !!zip.file('META-INF/mozilla.sf');
       parsed.hasCoseSig = !!zip.file('META-INF/cose.sig') || !!zip.file('META-INF/cose.manifest');
       parsed.hasChromeManifest = !!zip.file('chrome.manifest');
+      // The package's files, for the contents scan: its scripts, pages,
+      // images and binaries are what it runs.
+      if (typeof InnerFiles !== 'undefined') f._innerFiles = InnerFiles.fromZip(zip, BrowserExtRenderer.ownFile, { codeFirst: true });
     } catch (e) {
       parsed = this._emptyParsed();
     }
