@@ -52,7 +52,7 @@ test('MSI: carried files are listed; the embedded cabinet is the payload, not re
   assert.equal(list[1].skip, 'payload');
   assert.equal(list[1].read(), null);
   // The table names decode, so the renderer sees the Binary table.
-  assert.ok(f.externalRefs.some(x => /^Binary table present/.test(x.url || x.value || '')));
+  assert.ok(f.externalRefs.some(x => /^Binary table — /.test(x.url || x.value || '')));
 });
 
 test('OneNote: each FileDataStoreObject is a member under its stored name', async () => {

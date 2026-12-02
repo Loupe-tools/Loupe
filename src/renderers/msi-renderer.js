@@ -8,43 +8,54 @@
 
 const MSI_SIZE_LIMIT = 50 * 1024 * 1024; // 50MB - show simplified view above this
 
-// ── MSI CustomAction type code classification ───────────────────────────────
-// The CustomAction.Type column is a bit-field. The low 6 bits (mask 0x3F)
-// identify the action source/target. Upper bits control scheduling, impersonation,
-// synchronisation, etc. See:
-//   https://learn.microsoft.com/en-us/windows/win32/msi/custom-action-reference
+// ── MSI CustomAction types ──────────────────────────────────────────────────
+// The CustomAction.Type column is a bit-field. The low three bits say what
+// runs (DLL, EXE, text, JScript, VBScript, nested install), the next two
+// where it comes from (Binary table, an installed file, a directory or
+// formatted text, a property). See
+//   https://learn.microsoft.com/en-us/windows/win32/msi/summary-list-of-all-custom-action-types
+// `run`: what the action does, which `_assessCustomAction` rates.
 const MSI_CA_TYPES = Object.freeze({
-  0x01: { label: 'DLL stored in Binary table',             sev: 'high' },
-  0x02: { label: 'EXE stored in Binary table',             sev: 'critical' },
-  0x05: { label: 'JScript stored in Binary table',         sev: 'critical' },
-  0x06: { label: 'VBScript stored in Binary table',        sev: 'critical' },
-  0x11: { label: 'DLL installed with product',             sev: 'high' },
-  0x12: { label: 'EXE installed with product',             sev: 'high' },
-  0x15: { label: 'JScript referenced by installed file',   sev: 'critical' },
-  0x16: { label: 'VBScript referenced by installed file',  sev: 'critical' },
-  0x22: { label: 'EXE with command-line (existing file)',  sev: 'critical' },
-  0x23: { label: 'Directory set by formatted text',        sev: 'info' },
-  0x25: { label: 'JScript from property',                  sev: 'critical' },
-  0x26: { label: 'VBScript from property',                 sev: 'critical' },
-  0x32: { label: 'EXE command-line via Directory',         sev: 'critical' },
-  0x33: { label: 'Property set from formatted text',       sev: 'info' },
-  0x35: { label: 'JScript with formatted source+target',   sev: 'critical' },
-  0x36: { label: 'VBScript with formatted source+target',  sev: 'critical' },
-  0x37: { label: 'JScript from nested CA source',          sev: 'critical' },
-  0x38: { label: 'VBScript from nested CA source',         sev: 'critical' },
-  0x3E: { label: 'Concurrent advertisement (nested)',      sev: 'medium' },
+  0x01: { label: 'DLL stored in Binary table',              run: 'dll' },
+  0x02: { label: 'EXE stored in Binary table',              run: 'exe' },
+  0x05: { label: 'JScript stored in Binary table',          run: 'script' },
+  0x06: { label: 'VBScript stored in Binary table',         run: 'script' },
+  0x07: { label: 'Nested install (substorage)',             run: 'install' },
+  0x11: { label: 'DLL installed with product',              run: 'dll-file' },
+  0x12: { label: 'EXE installed with product',              run: 'exe' },
+  0x13: { label: 'Error message',                           run: 'none' },
+  0x15: { label: 'JScript in an installed file',            run: 'script' },
+  0x16: { label: 'VBScript in an installed file',           run: 'script' },
+  0x17: { label: 'Nested install (source tree)',            run: 'install' },
+  0x22: { label: 'EXE with command line (working directory)', run: 'exe' },
+  0x23: { label: 'Directory set from formatted text',       run: 'none' },
+  0x25: { label: 'JScript text in Target',                  run: 'script-inline' },
+  0x26: { label: 'VBScript text in Target',                 run: 'script-inline' },
+  0x27: { label: 'Nested install (advertised product)',     run: 'install' },
+  0x32: { label: 'EXE named by a property',                 run: 'exe' },
+  0x33: { label: 'Property set from formatted text',        run: 'none' },
+  0x35: { label: 'JScript text in a property',              run: 'script-property' },
+  0x36: { label: 'VBScript text in a property',             run: 'script-property' },
 });
+// Execution options (the bits above the low six). In-script actions use
+// 0x100 / 0x200 for rollback / commit instead of first-sequence / once.
 const MSI_CA_FLAGS = Object.freeze([
-  { mask: 0x0040, label: 'Continue-on-error' },
-  { mask: 0x0080, label: 'Async (no wait)' },
-  { mask: 0x0100, label: 'Return-code ignored' },
-  { mask: 0x0400, label: 'First-sequence' },
-  { mask: 0x0800, label: 'Once-per-process' },
-  { mask: 0x1000, label: 'Commit-phase' },
-  { mask: 0x2000, label: 'Rollback-phase' },
-  { mask: 0x4000, label: 'Deferred execution' },
-  { mask: 0x3000, label: 'In-script (deferred)' },
+  { mask: 0x0040, label: 'Continue on error' },
+  { mask: 0x0080, label: 'Async' },
+  { mask: 0x0400, label: 'Deferred' },
+  { mask: 0x0800, label: 'No impersonation (runs as SYSTEM)', inScript: true },
+  { mask: 0x0100, label: 'Rollback', inScript: true },
+  { mask: 0x0200, label: 'Commit', inScript: true },
+  { mask: 0x0100, label: 'First sequence', inScript: false },
+  { mask: 0x0200, label: 'Once per process', inScript: false },
+  { mask: 0x1000, label: '64-bit script' },
+  { mask: 0x2000, label: 'Hide target' },
 ]);
+// WiX's QuietExec family runs the command line held in a property: the
+// one named after the action (deferred), or a fixed one (immediate).
+const MSI_QUIET_EXEC = /^(?:CA|Wix)(?:Quiet|Silent)Exec(?:64)?$/i;
+const MSI_QUIET_EXEC_PROPS = ['QtExecCmdLine', 'QtExec64CmdLine', 'WixQuietExecCmdLine', 'WixQuietExec64CmdLine',
+  'WixSilentExecCmdLine', 'WixSilentExec64CmdLine'];
 
 class MsiRenderer {
 
@@ -271,9 +282,11 @@ class MsiRenderer {
 
   analyzeForSecurity(buffer, fileName) {
     const f = {
-      // Start 'low'; the monotonic `bumpRisk()` helper below is driven by
-      // real evidence (CustomActions, scripts, suspicious commands, signature
-      // verdict) — so a clean MSI stays 'low'.
+      // Start 'low'. Being an installer (elevated install, a CustomAction
+      // or Binary table, services, registry writes, WiX's own helper DLLs)
+      // is what an MSI is; the tier comes from what its custom actions
+      // run (`_assessCustomAction`) and from the files it carries, which
+      // the contents scan analyses one by one.
       risk: 'low', hasMacros: false, macroSize: 0, macroHash: '',
       autoExec: [], modules: [], externalRefs: [], metadata: {},
       signatureMatches: []
@@ -283,11 +296,9 @@ class MsiRenderer {
 
     pushIOC(f, {
       type: IOC.INFO,
-      url: 'Windows Installer Package (.msi) — executes with elevated privileges during installation',
-      severity: 'high',
+      url: 'Windows Installer Package (.msi) — installs with elevated privileges when the user consents',
+      severity: 'info',
     bucket: 'externalRefs' });
-
-    const bumpRisk = (s) => escalateRisk(f, s);
 
     try {
       // Use metadata-only parsing for security analysis too
@@ -318,176 +329,98 @@ class MsiRenderer {
         ? InnerFiles.skipped(st.path, st.size, 'payload')
         : InnerFiles.entry(st.path, st.size, () => ole.getStream(st.rawName))));
 
-      // ── T2.11: _Validation table absence flag ─────────────────────────
+      // How the package was built: shown, not rated.
       if (!tables.includes('_Validation')) {
         pushIOC(f, {
           type: IOC.PATTERN,
-          url: 'MSI lacks _Validation table — common in repackaged/trojanized installers',
-          severity: 'medium',
-        bucket: 'externalRefs' });
-        bumpRisk('medium');
-      }
-
-      // Check for dangerous tables
-      const hasCustomAction = tables.includes('CustomAction');
-      const hasBinary = tables.includes('Binary');
-      const hasServiceInstall = tables.includes('ServiceInstall');
-      const hasRegistry = tables.includes('Registry');
-
-      if (hasCustomAction) {
-        pushIOC(f, {
-          type: IOC.PATTERN,
-          url: 'CustomAction table present — installer can execute arbitrary code',
-          severity: 'high',
-        bucket: 'externalRefs' });
-        bumpRisk('high');
-      }
-
-      if (hasBinary) {
-        pushIOC(f, {
-          type: IOC.PATTERN,
-          url: 'Binary table present — contains embedded executables, DLLs, or scripts',
-          severity: 'medium',
+          url: 'MSI has no _Validation table (some authoring tools leave it out)',
+          severity: 'low',
         bucket: 'externalRefs' });
       }
-
-      if (hasServiceInstall) {
-        pushIOC(f, {
-          type: IOC.PATTERN,
-          url: 'ServiceInstall table — MSI will install Windows service(s)',
-          severity: 'high',
-        bucket: 'externalRefs' });
-        bumpRisk('high');
+      const TABLE_NOTES = {
+        CustomAction: 'CustomAction table — the installer runs custom actions (each is listed below)',
+        Binary: 'Binary table — files the installer uses while it runs (custom-action DLLs, scripts, bitmaps)',
+        ServiceInstall: 'ServiceInstall table — installs Windows service(s)',
+        Registry: 'Registry table — writes registry values',
+      };
+      for (const t of Object.keys(TABLE_NOTES)) {
+        if (!tables.includes(t)) continue;
+        pushIOC(f, { type: IOC.PATTERN, url: TABLE_NOTES[t], severity: t === 'ServiceInstall' ? 'low' : 'info', bucket: 'externalRefs' });
       }
 
-      if (hasRegistry) {
-        pushIOC(f, {
-          type: IOC.PATTERN,
-          url: 'Registry table — MSI modifies Windows registry',
-          severity: 'medium',
-        bucket: 'externalRefs' });
-      }
-
-      // Escalate to high if multiple concerning tables
-      const concernCount = [hasCustomAction, hasBinary, hasServiceInstall].filter(Boolean).length;
-      if (concernCount >= 2) bumpRisk('high');
-
-      // ── Deep decode: string pool + CustomAction rows + Binary streams ───
-      const stringPool = this._parseStringPool(ole);
-      if (stringPool) {
-        f.metadata.stringPoolEntries = stringPool.length;
-
-        // CustomAction rows — per-row type classification
-        if (hasCustomAction) {
-          const rows = this._parseCustomActionRows(ole, stringPool);
-          if (rows && rows.length) {
-            f.metadata.customActionCount = rows.length;
-            const typeSummary = new Map();
-            for (const row of rows) {
-              const lowType = row.type & 0x3F;
-              const info = MSI_CA_TYPES[lowType];
-              const flagBits = [];
-              for (const fl of MSI_CA_FLAGS) {
-                if ((row.type & fl.mask) === fl.mask) flagBits.push(fl.label);
-              }
-              const typeLabel = info ? info.label : `unknown CA type 0x${lowType.toString(16)}`;
-              const sev = info ? info.sev : 'medium';
-              const key = `${lowType}:${row.source || ''}`;
-              if (!typeSummary.has(key)) typeSummary.set(key, 0);
-              typeSummary.set(key, typeSummary.get(key) + 1);
-              const noteParts = [
-                `CustomAction "${row.action}"`,
-                `type 0x${row.type.toString(16).padStart(4, '0')} (${typeLabel})`,
-              ];
-              if (row.source) noteParts.push(`source="${this._truncateStr(row.source, 48)}"`);
-              if (row.target) noteParts.push(`target="${this._truncateStr(row.target, 96)}"`);
-              if (flagBits.length) noteParts.push(`flags=[${flagBits.join(', ')}]`);
-              const isInScript = (row.type & 0x3000) !== 0;
-              const finalSev = isInScript && sev === 'high' ? 'critical' : sev;
-              // The row as the report shows it (src/report-facts.js). Types
-              // 0x25 / 0x26 keep the script text itself in Target; that
-              // becomes a script node.
-              const isJs = lowType === 0x25;
-              const isVbs = lowType === 0x26;
-              (f.msiCustomActions || (f.msiCustomActions = [])).push({
-                action: row.action, type: '0x' + row.type.toString(16).padStart(4, '0'), kind: typeLabel,
-                source: row.source || null, target: row.target || null,
-                flags: flagBits.length ? flagBits.join(', ') : null, severity: finalSev,
-                script: row.target && (isJs || isVbs) ? (isJs ? 'JScript' : 'VBScript') : null,
-              });
-              pushIOC(f, {
-                type: IOC.COMMAND_LINE,
-                url: noteParts.join(' · '),
-                severity: finalSev,
-              bucket: 'externalRefs' });
-              bumpRisk(finalSev);
-
-              // Surface likely command-line payloads as raw IOCs too
-              if (row.target && [0x02, 0x12, 0x22, 0x32].includes(lowType)) {
-                pushIOC(f, {
-                  type: IOC.COMMAND_LINE,
-                  url: row.target,
-                  severity: 'critical',
-                bucket: 'externalRefs' });
-                bumpRisk('critical');
-              }
-              // JScript/VBScript payload body
-              if (row.target && [0x05, 0x06, 0x15, 0x16, 0x25, 0x26, 0x35, 0x36, 0x37, 0x38].includes(lowType)) {
-                pushIOC(f, {
-                  type: IOC.PATTERN,
-                  url: `Inline script body (${lowType === 0x05 || lowType === 0x15 || lowType === 0x25 || lowType === 0x35 || lowType === 0x37 ? 'JScript' : 'VBScript'}): ${this._truncateStr(row.target, 160)}`,
-                  severity: 'critical',
-                bucket: 'externalRefs' });
-                bumpRisk('critical');
-              }
-            }
+      // ── Deep decode: the database's tables ─────────────────────────────
+      const db = this._openDatabase(ole);
+      if (db) {
+        f.metadata.stringPoolEntries = db.strings.length;
+        const caRows = tables.includes('CustomAction') ? this._readTable(ole, db, 'CustomAction') : [];
+        if (caRows.length) {
+          f.metadata.customActionCount = caRows.length;
+          const props = new Map();
+          for (const r of this._readTable(ole, db, 'Property')) {
+            if (r.Property) props.set(String(r.Property), r.Value == null ? '' : String(r.Value));
           }
-        }
-
-        // Binary stream enumeration — sniff magic bytes of each Binary.{name}
-        if (hasBinary) {
-          const binStreams = this._enumerateBinaryStreams(ole);
-          if (binStreams.length) {
-            f.metadata.binaryStreamCount = binStreams.length;
-            const sniffTypes = [];
-            let cabCount = 0;
-            for (const bs of binStreams) {
-              sniffTypes.push(`${bs.name}(${bs.magic.type})`);
-              if (bs.magic.isCab) cabCount++;
-              const sevMap = {
-                'PE Executable': 'high',
-                'DLL': 'high',
-                'Microsoft Cabinet': 'high',
-                'JScript/VBScript': 'critical',
-                'Batch/Shell Script': 'high',
-                'PowerShell Script': 'critical',
-                'ZIP Archive': 'medium',
-                '7z Archive': 'medium',
-                'Unknown/Data': 'info',
-              };
-              const sev = sevMap[bs.magic.type] || 'medium';
-              pushIOC(f, {
-                type: IOC.PATTERN,
-                url: `Binary stream "${bs.name}" (${this._fmtBytes(bs.size)}) — magic: ${bs.magic.type}`,
-                severity: sev,
-              bucket: 'externalRefs' });
-              if (sev === 'high' || sev === 'critical') bumpRisk(sev);
-            }
-            if (cabCount) {
-              f.metadata.embeddedCabs = cabCount;
-              pushIOC(f, {
-                type: IOC.PATTERN,
-                url: `${cabCount} embedded Microsoft Cabinet (CAB) archive(s) in Binary table — payloads inside are not recursively unpacked`,
-                severity: 'high',
-              bucket: 'externalRefs' });
-              bumpRisk('high');
-            }
-            if (sniffTypes.length <= 20) f.metadata.binaryStreamSniff = sniffTypes;
+          const binaries = new Map();
+          for (const st of this._innerStreams(ole)) {
+            const m = /^Binary\.(.+)$/.exec(st.name);
+            if (m) binaries.set(m[1], st);
+          }
+          const ctx = { ole, props, binaries, rows: caRows, helperCache: new Map() };
+          const inlineScripts = [];
+          for (const row of caRows.slice(0, 500)) {
+            const a = this._assessCustomAction(row, ctx);
+            if (!a) continue;
+            (f.msiCustomActions || (f.msiCustomActions = [])).push(a.fact);
+            pushIOC(f, {
+              type: IOC.COMMAND_LINE,
+              url: a.note,
+              severity: a.severity,
+            bucket: 'externalRefs' });
+            if (a.severity !== 'info' && a.severity !== 'low') escalateRisk(f, a.severity, a.reason);
+            if (a.script) inlineScripts.push(a.script);
+          }
+          // A script kept in the database itself (Target or a property)
+          // is a file of its own for the contents scan, which runs the
+          // script rules over it.
+          const used = new Set((f._innerFiles || []).map(e => e.path));
+          for (const sc of inlineScripts.slice(0, 50)) {
+            let path = 'CustomAction.' + sc.action + sc.ext;
+            for (let n = 2; used.has(path); n++) path = 'CustomAction.' + sc.action + ' (' + n + ')' + sc.ext;
+            used.add(path);
+            const data = new TextEncoder().encode(sc.text);
+            f._innerFiles.push(InnerFiles.entry(path, data.length, () => data));
           }
         }
       }
 
-      // ── Authenticode signature verdict ────────────────────────────────
+      // Binary stream enumeration — what each Binary.{name} is.
+      if (tables.includes('Binary')) {
+        const binStreams = this._enumerateBinaryStreams(ole);
+        if (binStreams.length) {
+          f.metadata.binaryStreamCount = binStreams.length;
+          const sniffTypes = [];
+          let cabCount = 0;
+          for (const bs of binStreams) {
+            sniffTypes.push(`${bs.name}(${bs.magic.type})`);
+            if (bs.magic.isCab) cabCount++;
+            pushIOC(f, {
+              type: IOC.PATTERN,
+              url: `Binary stream "${bs.name}" (${this._fmtBytes(bs.size)}) — magic: ${bs.magic.type}`,
+              severity: 'info',
+            bucket: 'externalRefs' });
+          }
+          if (cabCount) {
+            f.metadata.embeddedCabs = cabCount;
+            pushIOC(f, {
+              type: IOC.PATTERN,
+              url: `${cabCount} Microsoft Cabinet (CAB) archive(s) in the Binary table — not unpacked here`,
+              severity: 'info',
+            bucket: 'externalRefs' });
+          }
+          if (sniffTypes.length <= 20) f.metadata.binaryStreamSniff = sniffTypes;
+        }
+      }
+
+      // ── Authenticode signature (presence; not verified offline) ────────
       const sigVerdict = this._checkAuthenticode(ole);
       if (sigVerdict) {
         f.metadata.authenticode = sigVerdict.summary;
@@ -496,7 +429,6 @@ class MsiRenderer {
           url: sigVerdict.note,
           severity: sigVerdict.severity,
         bucket: 'externalRefs' });
-        if (sigVerdict.severity === 'high') bumpRisk('high');
       }
 
     } catch (e) {
@@ -516,6 +448,273 @@ class MsiRenderer {
     });
 
     return f;
+  }
+
+  // ── Custom actions ───────────────────────────────────────────────────────
+  // What one CustomAction row does, rated for what it proves:
+  //   critical  a command line that downloads and runs, or encoded PowerShell
+  //   high      a system shell / script host (cmd, PowerShell, mshta,
+  //             wscript, rundll32, regsvr32, certutil, bitsadmin) given a
+  //             command, or a program started from a temp folder
+  //   medium    a JScript / VBScript custom action, or a custom-action DLL
+  //             that does not call Windows Installer (no msi.dll import:
+  //             not an installer helper)
+  //   low       anything else that runs (WiX helpers, the product's own
+  //             programs); setting a property or a directory is not listed
+  // Returns null for actions that run nothing, else
+  //   { severity, reason, note, fact, script? }.
+  _assessCustomAction(row, ctx) {
+    const type = Number(row.Type) || 0;
+    const base = type & 0x3F;
+    const info = MSI_CA_TYPES[base];
+    if (info && info.run === 'none') return null;
+    const action = String(row.Action || '');
+    const source = row.Source == null ? '' : String(row.Source);
+    const target = row.Target == null ? '' : String(row.Target);
+    const inScript = (type & 0x0400) !== 0;
+    const flags = [];
+    for (const fl of MSI_CA_FLAGS) {
+      if (fl.inScript === true && !inScript) continue;
+      if (fl.inScript === false && inScript) continue;
+      if ((type & fl.mask) === fl.mask) flags.push(fl.label);
+    }
+    const kind = info ? info.label : `unknown type 0x${base.toString(16)}`;
+    const run = info ? info.run : 'unknown';
+    let severity = 'low';
+    let why = '';
+    let cmd = '';
+    let script = null;
+
+    const scriptLang = (base & 0x07) === 5 ? 'JScript' : 'VBScript';
+    if (run === 'exe') {
+      // 0x22: Target is the whole command line. Otherwise Target holds
+      // the arguments and Source names the program.
+      if (base === 0x22) cmd = target;
+      else if (base === 0x32) cmd = (ctx.props.has(source) ? ctx.props.get(source) : '[' + source + ']') + ' ' + target;
+      else if (base === 0x12) cmd = '[#' + source + '] ' + target;
+      else cmd = 'Binary.' + source + ' ' + target;
+    } else if (run === 'dll' && MSI_QUIET_EXEC.test(target)) {
+      cmd = this._quietExecCommand(action, ctx);
+    } else if (run === 'dll') {
+      const st = ctx.binaries.get(source);
+      if (st && !this._isInstallerHelper(st, ctx)) {
+        severity = 'medium';
+        why = `custom action "${action}" calls ${target || 'a function'} in Binary.${source}, a DLL that does not import msi.dll (not an installer helper)`;
+      }
+    } else if (run === 'script' || run === 'script-inline' || run === 'script-property') {
+      severity = 'medium';
+      why = `custom action "${action}" runs ${scriptLang}`;
+      const text = run === 'script-inline' ? target
+        : run === 'script-property' ? (ctx.props.get(source) || this._propertySetBy(source, ctx) || '') : '';
+      if (text) script = { action: action.replace(/[^\w.-]+/g, '_').slice(0, 60) || 'script', ext: scriptLang === 'JScript' ? '.js' : '.vbs', text, lang: scriptLang };
+    } else if (run === 'unknown') {
+      severity = 'medium';
+      why = `custom action "${action}" has an unknown type 0x${base.toString(16)}`;
+    }
+
+    if (cmd) {
+      const c = this._assessCommandLine(cmd);
+      if (c) { severity = c.severity; why = `custom action "${action}" ${c.why}`; }
+    }
+
+    const noteParts = [`CustomAction "${action}"`, `type 0x${type.toString(16).padStart(4, '0')} (${kind})`];
+    if (source) noteParts.push(`source="${this._truncateStr(source, 48)}"`);
+    if (target) noteParts.push(`target="${this._truncateStr(target, 96)}"`);
+    if (cmd && cmd !== target) noteParts.push(`runs: ${this._truncateStr(cmd, 160)}`);
+    if (flags.length) noteParts.push(`flags=[${flags.join(', ')}]`);
+    if (why && severity !== 'low') noteParts.push(why.replace(/^custom action "[^"]*" /, ''));
+    return {
+      severity,
+      reason: why || null,
+      note: noteParts.join(' · '),
+      script,
+      fact: {
+        action, type: '0x' + type.toString(16).padStart(4, '0'), kind,
+        source: source || null, target: target || null,
+        flags: flags.length ? flags.join(', ') : null, severity,
+        script: script && run === 'script-inline' ? script.lang : null,
+      },
+    };
+  }
+
+  // The command line a QuietExec action runs: the value a set-property
+  // action gives the property named after it (deferred), or the fixed
+  // property (immediate).
+  _quietExecCommand(action, ctx) {
+    const set = this._propertySetBy(action, ctx);
+    if (set) return set;
+    for (const p of MSI_QUIET_EXEC_PROPS) if (ctx.props.get(p)) return ctx.props.get(p);
+    for (const p of MSI_QUIET_EXEC_PROPS) {
+      const v = this._propertySetBy(p, ctx);
+      if (v) return v;
+    }
+    return '';
+  }
+
+  // The value set-property actions (type 51) give `prop`, joined. The
+  // map is built once per table.
+  _propertySetBy(prop, ctx) {
+    if (!ctx.setBy) {
+      ctx.setBy = new Map();
+      for (const r of ctx.rows) {
+        if (((Number(r.Type) || 0) & 0x3F) !== 0x33 || !r.Source || !r.Target) continue;
+        const k = String(r.Source);
+        if (!ctx.setBy.has(k)) ctx.setBy.set(k, []);
+        ctx.setBy.get(k).push(String(r.Target));
+      }
+    }
+    return (ctx.setBy.get(String(prop)) || []).join(' | ');
+  }
+
+  // Does Binary.<name> look like an installer helper: a PE that calls
+  // Windows Installer (imports msi.dll, or names MsiGetProperty and
+  // friends, as a Go or .NET helper that loads it by name does)? WiX's and
+  // every vendor's custom-action DLLs read and write the session's
+  // properties. Anything that is not a PE is left to its own analysis.
+  _isInstallerHelper(st, ctx) {
+    if (ctx.helperCache.has(st.rawName)) return ctx.helperCache.get(st.rawName);
+    let ok = true;
+    try {
+      const data = ctx.ole.getStream(st.rawName);
+      if (data && data.length > 64 && data[0] === 0x4D && data[1] === 0x5A) {
+        const text = new TextDecoder('latin1').decode(data.subarray(0, 32 * 1024 * 1024));
+        ok = /msi\.dll|Msi(?:GetProperty|SetProperty|ProcessMessage|GetMode|CreateRecord|DoAction|GetActiveDatabase)/i.test(text);
+      }
+    } catch (_) {   // an unreadable stream says nothing either way
+      ok = true;
+    }
+    ctx.helperCache.set(st.rawName, ok);
+    return ok;
+  }
+
+  // Rate a command line a custom action runs. Returns
+  // { severity, why } or null when it is unremarkable: the product's own
+  // programs, a cmd.exe that deletes or writes a file, a URL opened in the
+  // browser.
+  _assessCommandLine(raw) {
+    // A command line is a few hundred characters; a longer Target is read
+    // as far as one goes, so the patterns below stay linear.
+    const cmd = String(raw || '').slice(0, 8192);
+    if (!cmd.trim()) return null;
+    const lc = cmd.toLowerCase();
+    if (/\b(?:powershell|pwsh)(?:\.exe)?\b/i.test(cmd)
+        && /\s-(?:e|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\s+[A-Za-z0-9+/=]{20,}/i.test(cmd)) {
+      return { severity: 'critical', why: 'runs encoded PowerShell' };
+    }
+    // Every program the line starts: the first, and what cmd /c, start or
+    // a shell's -c runs.
+    const HOSTS = /^(?:cmd|powershell|pwsh|mshta|wscript|cscript|rundll32|regsvr32|certutil|bitsadmin|msiexec|curl|wget|bash|sh|conhost|forfiles|schtasks)$/;
+    const progOf = (tok) => tok.replace(/^\[[^\]]*\]/, '').split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
+    const firstTok = (/^\s*"([^"]+)"/.exec(cmd) || /^\s*(\S+)/.exec(cmd) || [])[1] || '';
+    // A system program: by bare name, or from the Windows folders. The
+    // product's own pwsh.exe in [INSTALLDIR] is the product.
+    const fromSystem = (tok) => !/[\\/\]]/.test(tok)
+      || /^\[(?:System|System64|Windows|SystemFolder|System64Folder|WindowsFolder)\b|%(?:windir|systemroot|comspec)%|^[a-z]:\\windows\\/i.test(tok);
+    const hosts = [];
+    if (HOSTS.test(progOf(firstTok)) && fromSystem(firstTok)) hosts.push(progOf(firstTok));
+    const nested = /(?:\/c|\/k|\bstart(?:\s+\/\w+){0,8}|-c|-command)\s+"?((?:\[[^\]]{0,128}\])?[\w.\\/:%-]+)/gi;
+    let m;
+    while ((m = nested.exec(cmd)) !== null) {
+      const p = progOf(m[1]);
+      if (HOSTS.test(p) && p !== 'cmd') hosts.push(p);
+    }
+    const url = /\b(?:https?|ftp):\/\/|\\\\[\w.-]+\\/i.test(cmd);
+    const fetches = /downloadstring|downloadfile|downloaddata|invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|net\.webclient|start-bitstransfer|-urlcache|\/transfer\b|\bcurl\b|\bwget\b/.test(lc);
+    const runsRemote = hosts.some(h => /^(?:mshta|regsvr32|rundll32|msiexec|wscript|cscript)$/.test(h));
+    if (url && (fetches || runsRemote)) {
+      return { severity: 'critical', why: `downloads and runs: ${hosts[0] || progOf(firstTok)} with a URL` };
+    }
+    if (/\[TempFolder\]|%te?mp%|\\appdata\\local\\temp\\|\\windows\\temp\\|\[LocalAppDataFolder\]temp\\/i.test(cmd)) {
+      return { severity: 'high', why: 'starts a program from a temp folder' };
+    }
+    // A shell or script host that runs something other than cmd's own
+    // file housekeeping (del, echo >, copy, mkdir…). Inline code (a
+    // PowerShell command, mshta, a Unix shell, a fetching LOLBin) is what a
+    // dropper runs; a script file or a DLL entry point through its host is
+    // what installers also do, and the file is the thing to look at;
+    // msiexec removing or repairing a product is routine.
+    const inner = hosts.filter(h => h !== 'cmd' && h !== 'msiexec');
+    const psFile = /(?:^|\s)-f(?:ile)?\s/i.test(cmd) && !/(?:^|\s)-(?:c|command|e|ec|enc\w*)\s/i.test(cmd);
+    const high = inner.find(h => /^(?:mshta|certutil|bitsadmin|curl|wget|bash|sh|conhost|forfiles)$/.test(h)
+      || (/^(?:powershell|pwsh)$/.test(h) && !psFile));
+    if (high) return { severity: 'high', why: `runs a command line through ${high}` };
+    if (inner.length) return { severity: 'medium', why: `runs ${inner[0]} (a script file or DLL through its host)` };
+    if (hosts.includes('cmd')) {
+      const body = (/\s\/[ck]\s+"?(\S+)/i.exec(cmd) || [])[1] || '';
+      const BUILTIN = /^(?:del|erase|echo|copy|move|md|mkdir|rd|rmdir|ren|rename|type|attrib|set|if|exit|cd|pushd|popd|ver|cls|title|start|taskkill|timeout|ping)$/i;
+      if (body && !BUILTIN.test(progOf(body))) return { severity: 'medium', why: `runs ${progOf(body)} through cmd` };
+    }
+    return null;
+  }
+
+  // ── The MSI database ─────────────────────────────────────────────────────
+  // String pool, then each table's columns from _Columns. Tables are
+  // stored column by column; a string cell is an index into the pool (2
+  // bytes, or 3 when the pool header's high bit is set), an integer cell
+  // is stored with its sign bit flipped (0 is null). Returns null when the
+  // pool or _Columns is missing.
+  _openDatabase(ole) {
+    const pool = this._parseStringPool(ole);
+    if (!pool) return null;
+    const colStream = this._findMsiStream(ole, '_Columns');
+    if (!colStream) return null;
+    const ref = pool.longRefs ? 3 : 2;
+    const rowSize = 2 * ref + 4;
+    const n = Math.floor(colStream.length / rowSize);
+    const columns = new Map();
+    const str = (b, off) => {
+      const id = b[off] | (b[off + 1] << 8) | (ref === 3 ? (b[off + 2] << 16) : 0);
+      return id > 0 && id < pool.length ? pool[id] : null;
+    };
+    const i2 = (b, off) => { const v = b[off] | (b[off + 1] << 8); return v ? (v ^ 0x8000) : null; };
+    for (let r = 0; r < n && r < 20000; r++) {
+      const table = str(colStream, r * ref);
+      const number = i2(colStream, n * ref + r * 2);
+      const name = str(colStream, n * (ref + 2) + r * ref);
+      const type = i2(colStream, n * (2 * ref + 2) + r * 2);
+      if (!table || !name || number == null || type == null) continue;
+      if (!columns.has(table)) columns.set(table, []);
+      columns.get(table).push({ number, name, type });
+    }
+    for (const cols of columns.values()) cols.sort((x, y) => x.number - y.number);
+    return { strings: pool, ref, columns, str, i2 };
+  }
+
+  // Rows of one table as objects keyed by column name (at most 5000).
+  _readTable(ole, db, name) {
+    const cols = (db.columns.get(name) || []).filter(c => !(c.type & 0x4000));   // temporary columns are not stored
+    if (!cols.length) return [];
+    const stream = this._findMsiStream(ole, name);
+    if (!stream) return [];
+    const width = (t) => {
+      if ((t & ~0x1000) === 0x0900) return 2;          // binary-stream column
+      if (t & 0x0800) return db.ref;                  // string
+      return (t & 0xFF) <= 2 ? 2 : 4;
+    };
+    const rowSize = cols.reduce((n, c) => n + width(c.type), 0);
+    const n = Math.floor(stream.length / rowSize);
+    if (!n || n * rowSize !== stream.length) return [];
+    const rows = [];
+    const limit = Math.min(n, 5000);
+    for (let r = 0; r < limit; r++) rows.push({});
+    let off = 0;
+    for (const c of cols) {
+      const w = width(c.type);
+      const isStr = (c.type & 0x0800) && w === db.ref && (c.type & ~0x1000) !== 0x0900;
+      for (let r = 0; r < limit; r++) {
+        const o = off + r * w;
+        let v;
+        if (isStr) v = db.str(stream, o);
+        else if (w === 2) v = db.i2(stream, o);
+        else {
+          const u = (stream[o] | (stream[o + 1] << 8) | (stream[o + 2] << 16) | (stream[o + 3] << 24)) >>> 0;
+          v = u ? ((u ^ 0x80000000) >>> 0) : null;
+        }
+        rows[r][c.name] = v;
+      }
+      off += w * n;
+    }
+    return rows;
   }
 
   // ── Files carried in the package ─────────────────────────────────────────
@@ -572,8 +771,8 @@ class MsiRenderer {
 
         if (isSuspicious) {
           result.warnings.push({
-            label: `Suspicious MSI table: ${tableName}`,
-            sev: 'medium'
+            label: `Table that changes the system or runs code: ${tableName}`,
+            sev: 'low'
           });
         }
       }
@@ -582,16 +781,16 @@ class MsiRenderer {
     // Detect CustomAction table presence
     if (result.tables.some(t => t.name === 'CustomAction')) {
       result.customActions.push({
-        label: 'CustomAction table present — installer can execute arbitrary code',
-        sev: 'high'
+        label: 'CustomAction table — the installer runs custom actions (the sidebar rates each one)',
+        sev: 'info'
       });
     }
 
     // Detect Binary table
     if (result.tables.some(t => t.name === 'Binary')) {
       result.customActions.push({
-        label: 'Binary table present — contains embedded executables, DLLs, or scripts',
-        sev: 'medium'
+        label: 'Binary table — files the installer uses while it runs (custom-action DLLs, scripts, bitmaps)',
+        sev: 'info'
       });
     }
 
@@ -599,19 +798,19 @@ class MsiRenderer {
     if (result.tables.some(t => t.name === 'ServiceInstall')) {
       result.warnings.push({
         label: 'Service installation: MSI will install Windows service(s)',
-        sev: 'high'
+        sev: 'low'
       });
     }
     if (result.tables.some(t => t.name === 'ServiceControl')) {
       result.warnings.push({
         label: 'Service control: MSI modifies Windows service state',
-        sev: 'medium'
+        sev: 'low'
       });
     }
     if (result.tables.some(t => t.name === 'Registry')) {
       result.warnings.push({
         label: 'Registry modification: MSI writes to Windows registry',
-        sev: 'medium'
+        sev: 'info'
       });
     }
     if (result.tables.some(t => t.name === 'LaunchCondition')) {
@@ -868,7 +1067,9 @@ class MsiRenderer {
     try {
       const dv = new DataView(pool.buffer, pool.byteOffset, pool.byteLength);
       const dec = new TextDecoder('utf-8', { fatal: false });
-      // First record is the codepage/header at offset 0 (u32). Skip it.
+      // First record is the codepage at offset 0 (u32); its high bit says
+      // string indexes in the tables take 3 bytes instead of 2.
+      strings.longRefs = (dv.getUint32(0, true) & 0x80000000) !== 0;
       let p = 4;
       let d = 0;
       const dataLen = data.length;
@@ -897,62 +1098,6 @@ class MsiRenderer {
       }
     } catch (_) { return null; }
     return strings;
-  }
-
-  /**
-   * Parse the CustomAction table. The MSI table format stores columns as
-   * parallel arrays: the stream contains column 0's values for all rows,
-   * then column 1's values, etc. Strings are stored as string-pool IDs
-   * (u16 or u32 depending on pool size). CustomAction has 4 columns:
-   *   Action (Identifier, string), Type (Integer, u16), Source (string?),
-   *   Target (string?). An optional 5th ExtendedType column exists on
-   *   newer MSIs but isn't critical here.
-   */
-  _parseCustomActionRows(ole, pool) {
-    const stream = this._findMsiStream(ole, 'CustomAction');
-    if (!stream) return null;
-    const wide = pool.length >= 0x10000; // use u32 string IDs if pool is huge
-    const strSize = wide ? 4 : 2;
-    const rowSize = strSize + 2 + strSize + strSize; // Action+Type+Source+Target
-    const nRows = Math.floor(stream.length / rowSize);
-    if (!nRows) return null;
-    const dv = new DataView(stream.buffer, stream.byteOffset, stream.byteLength);
-    const readStr = (off) => {
-      if (off + strSize > stream.length) return '';
-      const id = wide ? dv.getUint32(off, true) : dv.getUint16(off, true);
-      if (id === 0 || id >= pool.length) return '';
-      return pool[id] || '';
-    };
-    // Column offsets (each column stores nRows entries contiguously)
-    const col0 = 0;                   // Action
-    const col1 = col0 + strSize * nRows; // Type
-    const col2 = col1 + 2 * nRows;    // Source
-    const col3 = col2 + strSize * nRows; // Target
-    if (col3 + strSize * nRows > stream.length) {
-      // Fall back: treat the stream as row-major if column-major decode
-      // would overrun. Extremely rare, but keeps us resilient.
-      const rows = [];
-      for (let r = 0; r < nRows && rows.length < 200; r++) {
-        const base = r * rowSize;
-        rows.push({
-          action: readStr(base),
-          type:   dv.getUint16(base + strSize, true),
-          source: readStr(base + strSize + 2),
-          target: readStr(base + strSize + 2 + strSize),
-        });
-      }
-      return rows;
-    }
-    const rows = [];
-    for (let r = 0; r < nRows && rows.length < 200; r++) {
-      rows.push({
-        action: readStr(col0 + r * strSize),
-        type:   dv.getUint16(col1 + r * 2, true),
-        source: readStr(col2 + r * strSize),
-        target: readStr(col3 + r * strSize),
-      });
-    }
-    return rows;
   }
 
   /**
@@ -1061,7 +1206,7 @@ class MsiRenderer {
       return {
         summary: 'unsigned',
         note: 'Unsigned MSI — no Authenticode \x05DigitalSignature stream present',
-        severity: 'medium',
+        severity: 'low',
       };
     }
     // Sniff the signature bytes — PKCS#7 SignedData starts with a SEQUENCE

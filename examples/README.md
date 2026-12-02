@@ -44,6 +44,7 @@ Headline samples are listed below; each subdirectory contains more.
 - [`windows-scripts/example.xsl`](windows-scripts/example.xsl) — XSLT stylesheet with an `msxsl:script` block and a remote import, the SquiblyTwo shape (T1220, inert)
 - [`windows-installers/example.msi`](windows-installers/example.msi) — Windows Installer (CustomActions, embedded CAB, Authenticode)
 - [`windows-installers/custom-action.msi`](windows-installers/custom-action.msi) — MSI whose Binary table holds a batch script, plus an embedded cabinet listed as the payload (inert)
+- [`windows-installers/script-custom-action.msi`](windows-installers/script-custom-action.msi) — MSI whose custom actions run a PowerShell download cradle through WiX's QuietExec as SYSTEM, start a program from the temp folder and carry VBScript in the table (inert; `.invalid` hosts)
 - [`windows-installers/malicious-example.application`](windows-installers/malicious-example.application) — ClickOnce deployment manifest with hijack indicators
 
 ## Forensics & native binaries
