@@ -120,6 +120,15 @@ If a new test needs a public symbol not in `DEFAULT_EXPOSE` (in
 no-op for any names not actually declared by the loaded files, so
 keep the list permissive.
 
+A test that needs a whole analysis can run the built `dist/loupe-mcp.js`
+as well. `pdf-risk.test.js` builds small PDFs (an auto-run
+`eval(unescape(…))`, a heap spray, the Acrobat exploit calls, `/Launch`
+of `cmd.exe`, `/GoToR` to a UNC path, `exportDataObject` of an attached
+`.exe`, `#xx`-escaped names, scripts in Flate and ASCIIHex streams and
+split over object streams, and the ordinary shapes that stay low) and
+checks each tier twice: through the build (pdf.js, YARA, the verdict)
+and through the renderer loaded with `loadModules` and no pdf.js.
+
 ### The Node build — `tests/unit/node-*.test.js`
 
 These run the built `dist/loupe-mcp.js` (`scripts/run_tests_unit.py`

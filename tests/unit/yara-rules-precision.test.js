@@ -42,6 +42,34 @@ test('PDF_AutoOpen_Action: needs an active action, not just an initial view', ()
   assert.ok(fired(launch, 'pdf').has('PDF_AutoOpen_Action'));
 });
 
+test('PDF_Launch_Program: a Launch that runs a program, not one that opens a document', () => {
+  const cmd = '%PDF-1.4\n5 0 obj << /S /Launch /Win << /F (cmd.exe) /P (/c calc) >> >> endobj\n';
+  assert.ok(fired(cmd, 'pdf').has('PDF_Launch_Program'));
+  const after = '%PDF-1.4\n5 0 obj << /F (C:\\\\Users\\\\Public\\\\run.bat) /S /Launch >> endobj\n';
+  assert.ok(fired(after, 'pdf').has('PDF_Launch_Program'));
+  const doc = '%PDF-1.4\n5 0 obj << /S /Launch /F (appendix.pdf) >> endobj\n';
+  assert.ok(!fired(doc, 'pdf').has('PDF_Launch_Program'));
+  assert.ok(fired(doc, 'pdf').has('PDF_Launch_Action'));
+});
+
+test('PDF_GoToR_Remote_Link: a remote or UNC target, not a sibling file or a GoToE', () => {
+  assert.ok(fired('%PDF-1.4\n<< /S /GoToR /F (\\\\\\\\host\\\\share\\\\a.pdf) /D [0 /Fit] >>', 'pdf').has('PDF_GoToR_Remote_Link'));
+  assert.ok(fired('%PDF-1.4\n<< /S /GoToR /F << /FS /URL /F (https://x.example/a.pdf) >> >>', 'pdf').has('PDF_GoToR_Remote_Link'));
+  assert.ok(!fired('%PDF-1.4\n<< /S /GoToR /F (other.pdf) /D [0 /Fit] >>', 'pdf').has('PDF_GoToR_Remote_Link'));
+  assert.ok(!fired('%PDF-1.4\n<< /S /GoToE /T << /R /C /N (man.pdf) >> /D [0 /Fit] >>', 'pdf').has('PDF_GoToR_Remote_Link'));
+});
+
+test('PDF_Obfuscated_Stream: a chain of three filters or a repeated one, not ASCII85 over LZW', () => {
+  assert.ok(fired('%PDF-1.4\n<< /Filter [/ASCIIHexDecode /ASCII85Decode /FlateDecode] >>', 'pdf').has('PDF_Obfuscated_Stream'));
+  assert.ok(fired('%PDF-1.4\n<< /Filter [/FlateDecode /FlateDecode] >>', 'pdf').has('PDF_Obfuscated_Stream'));
+  assert.ok(!fired('%PDF-1.2\n<< /Filter [/ASCII85Decode /LZWDecode] >> << /Filter /ASCIIHexDecode >> << /Filter /RunLengthDecode >>', 'pdf').has('PDF_Obfuscated_Stream'));
+});
+
+test('PDF_Eval_Obfuscation: eval called with a decoder, not the words', () => {
+  assert.ok(fired('%PDF-1.4\n<< /S /JavaScript /JS (eval\\(unescape\\(x\\)\\)) >>', 'pdf').has('PDF_Eval_Obfuscation'));
+  assert.ok(!fired('%PDF-1.4\n<< /S /JavaScript /JS (app.alert\\("evaluation: atob and unescape are not used"\\)) >>', 'pdf').has('PDF_Eval_Obfuscation'));
+});
+
 test('Space_Delimited_Hex_Payload: hex bytes, not a run of decimal numbers', () => {
   const decimal = Array.from({ length: 60 }, (_, i) => String(10 + (i * 7) % 89)).join(' ');
   assert.ok(!fired('%PDF-1.4\n[' + decimal + ']\n', 'pdf').has('Space_Delimited_Hex_Payload'));
