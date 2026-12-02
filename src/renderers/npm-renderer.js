@@ -45,16 +45,22 @@ class NpmRenderer {
     'prepublish', 'prepublishOnly', 'prepack', 'postpack',
     'prepare', 'preuninstall', 'postuninstall',
   ];
+  // The hooks npm runs when someone installs the package from the
+  // registry. The others run for its author (pack, publish), for a git or
+  // local install (prepare), or no longer at all (uninstall, npm 7+).
+  static INSTALL_HOOKS = new Set(['preinstall', 'install', 'postinstall']);
 
   // ── Commands that are effectively "download and run". A hook whose body
   //    matches any of these patterns gets escalated to critical severity.
   //    Case-insensitive. Expanded from common supply-chain-malware reports.
-  static CRITICAL_CMD_RE = /(?:\bcurl\s+[^|&;]*(?:https?:|\|)|\bwget\s+[^|&;]*https?:|\bnode\s+-e\b|\beval\s*\(|\bnew\s+Function\s*\(|\bbash\s+-c\b|\bsh\s+-c\b|\bpowershell\s|\bpwsh\s|\binvoke-expression\b|\biex\s*\(|\biwr\s+|\binvoke-webrequest\b|\bbase64\s+-d\b|\batob\s*\(|\bchild_process\b|\bspawn\s*\(|\bexec\s*\(|\brequire\s*\(\s*['"]child_process|\bBuffer\.from\s*\([^)]*['"]base64)/i;
+  // `node -e` alone is how a package runs a one-liner that requires its own
+  // script (core-js); what the inline code does is what the rest matches.
+  static CRITICAL_CMD_RE = /(?:\bcurl\s+[^|&;]*(?:https?:|\|)|\bwget\s+[^|&;]*https?:|\beval\s*\(|\bnew\s+Function\s*\(|\bbash\s+-c\b|\bsh\s+-c\b|\bpowershell\s|\bpwsh\s|\binvoke-expression\b|\biex\s*\(|\biwr\s+|\binvoke-webrequest\b|\bbase64\s+-d\b|\batob\s*\(|\bchild_process\b|\bspawn\s*\(|\bexec\s*\(|\brequire\s*\(\s*['"]child_process|\bBuffer\.from\s*\([^)]*['"]base64)/i;
 
   // Commands that *download* / *write* something but aren't yet eval. Still
   // worth flagging as high — supply-chain droppers often stage first, eval
   // second.
-  static HIGH_CMD_RE = /(?:\bcurl\b|\bwget\b|\bfetch\b|\bhttps?:\/\/|\bnpm\s+install\s+https?|\bgit\s+clone\b|\bpip\s+install\b|\bwget\s|\bdownload\b|\bwriteFile\b|\bwriteFileSync\b|\bchmod\s+\+x)/i;
+  static HIGH_CMD_RE = /(?:\bcurl\b|\bwget\b|\bfetch\b|\brequire\s*\(\s*['"](?:node:)?(?:https?|net|tls|dgram)['"]|\bhttps?:\/\/|\bnpm\s+install\s+https?|\bgit\s+clone\b|\bpip\s+install\b|\bwget\s|\bdownload\b|\bwriteFile\b|\bwriteFileSync\b|\bchmod\s+\+x)/i;
 
   // "Benign-ish" — presence of *any* hook bumps risk at least to medium
   // because hook-scripts run with the user's shell on `npm install`, and
@@ -567,7 +573,9 @@ class NpmRenderer {
       } else if (h.sev === 'medium') {
         risks.push({
           sev: 'medium',
-          msg: `${h.name} hook present — runs on every install of this package`,
+          msg: h.onInstall
+            ? `${h.name} hook present — runs on every install of this package`
+            : `${h.name} hook reaches the network or runs code — it runs when the package is packed, published or installed from git, not on install from the registry: ${this._truncate(h.cmd, 120)}`,
           highlight: `"${h.name}"`,
         });
       }
@@ -651,7 +659,8 @@ class NpmRenderer {
     //    classic danger paths.
     if (parsed.kind === 'tarball') {
       const hasFiles = Array.isArray(m.files) && m.files.length > 0;
-      const dangerPaths = (parsed.tarEntries || []).filter(e => !e.dir && /(?:^|\/)(?:\.env$|\.env\.|\.git\/|\.npmrc$|id_rsa$|id_ed25519$|\.ssh\/|test\/|tests?\/fixtures?\/)/i.test(e.path));
+      // Secrets, not tests: a published test/ folder is ordinary.
+      const dangerPaths = (parsed.tarEntries || []).filter(e => !e.dir && /(?:^|\/)(?:\.env$|\.env\.(?!example$|sample$|template$|defaults?$)|\.git\/|\.npmrc$|id_rsa$|id_ed25519$|\.ssh\/)/i.test(e.path));
       if (!hasFiles && dangerPaths.length) {
         risks.push({
           sev: 'high',
@@ -1141,7 +1150,11 @@ class NpmRenderer {
     for (const name of NpmRenderer.LIFECYCLE_HOOKS) {
       const cmd = m.scripts[name];
       if (typeof cmd === 'string' && cmd.trim()) {
-        hooks.push({ name, cmd, sev: this._classifyCommand(cmd) });
+        const sev = this._classifyCommand(cmd);
+        const onInstall = NpmRenderer.INSTALL_HOOKS.has(name);
+        // A hook that does not run on install is shown; a download in it
+        // is still worth a look, not a verdict.
+        hooks.push({ name, cmd, onInstall, sev: onInstall ? sev : (sev === 'critical' || sev === 'high' ? 'medium' : 'low') });
       }
     }
     return hooks;

@@ -51,7 +51,9 @@ class SvgRenderer {
     { pattern: /document\.cookie/gi, label: 'document.cookie' },
     { pattern: /window\.location/gi, label: 'window.location' },
     { pattern: /document\.location/gi, label: 'document.location' },
-    { pattern: /location\s*[.=]/gi, label: 'location redirect' },
+    // `location.href`, `location = …`: not an attribute such as
+    // xsi:schemaLocation="…".
+    { pattern: /\blocation\s*(?:\.\s*(?:href|replace|assign)\b|=(?!=))/g, label: 'location redirect' },
     { pattern: /\.innerHTML\s*=/gi, label: 'innerHTML assignment' },
     { pattern: /\.outerHTML\s*=/gi, label: 'outerHTML assignment' },
     { pattern: /XMLHttpRequest/gi, label: 'XMLHttpRequest' },
@@ -60,7 +62,7 @@ class SvgRenderer {
     { pattern: /localStorage|sessionStorage/gi, label: 'Web Storage access' }, // loupe-allow:safe-storage
     { pattern: /\.submit\s*\(/gi, label: 'form.submit()' },
     { pattern: /\.execCommand/gi, label: 'execCommand()' },
-    { pattern: /Function\s*\(/gi, label: 'Function constructor' },
+    { pattern: /(?<![\w.$])Function\s*\(/g, label: 'Function constructor' },
     { pattern: /setTimeout\s*\(\s*['"`]/gi, label: 'setTimeout with string' },
     { pattern: /setInterval\s*\(\s*['"`]/gi, label: 'setInterval with string' },
   ];
@@ -398,15 +400,22 @@ class SvgRenderer {
       const src = script.getAttribute('href') || script.getAttribute('xlink:href') || '';
       const range = findScriptRange(content);
       if (content) {
+        // What the script does decides: one that reaches the network,
+        // navigates, evaluates strings or reads cookies and storage is the
+        // SVG-smuggling / phishing shape; one that only draws the image
+        // (Inkscape's mesh-gradient polyfill) is a script, worth a look.
+        const sinks = this._jsSinks(content);
         pushExternalRef(findingsRef,{
           type: IOC.PATTERN,
-          url: `Embedded <script> element (${content.length} chars): ${this._truncate(content, 120)}`,
-          severity: 'critical',
+          url: sinks.length
+            ? `Embedded <script> element (${content.length} chars): ${this._truncate(content, 120)}`
+            : `Embedded <script> element (${content.length} chars) with no network, navigation, eval, cookie or storage use: ${this._truncate(content, 100)}`,
+          severity: sinks.length ? 'critical' : 'medium',
           _highlightText: range ? range.text : '<script',
           _sourceOffset: range ? range.offset : undefined,
           _sourceLength: range ? range.length : undefined,
         });
-        setRisk('critical');
+        setRisk(sinks.length ? 'critical' : 'medium');
         // Check for obfuscation in script content
         this._checkJsSuspicious(content, findingsRef, setRisk, false, text);
       }
@@ -1006,6 +1015,16 @@ class SvgRenderer {
   // ═══════════════════════════════════════════════════════════════════════════
   // Internal helpers
   // ═══════════════════════════════════════════════════════════════════════════
+
+  /** The JS_SUSPICIOUS labels that match `content`. */
+  _jsSinks(content) {
+    const out = [];
+    for (const { pattern, label } of SvgRenderer.JS_SUSPICIOUS) {
+      pattern.lastIndex = 0;
+      if (pattern.test(content)) out.push(label);
+    }
+    return out;
+  }
 
   /** Check JS content for suspicious patterns and push findings.
    *  When `rawText` is provided, we also try to pin the finding to an offset

@@ -252,9 +252,12 @@ class HtmlRenderer {
           url: isCrossOrigin
             ? `Cross-origin form with password field → action="${action.slice(0, 120)}" — likely credential phishing`
             : `Form with password field → action="${action || '(same page)'}"`,
-          severity: isCrossOrigin ? 'critical' : 'high',
+          // A login or settings form that posts to its own page is what
+          // most sites have; one that sends the password elsewhere is the
+          // phishing shape.
+          severity: isCrossOrigin ? 'critical' : 'medium',
         });
-        escalateRisk(f, isCrossOrigin ? 'critical' : 'high');
+        escalateRisk(f, isCrossOrigin ? 'critical' : 'medium');
       }
     }
 

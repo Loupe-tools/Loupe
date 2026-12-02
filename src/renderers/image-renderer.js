@@ -233,14 +233,24 @@ class ImageRenderer {
         for (const [tName, tBytes] of Object.entries(PNG_TEXT_TYPES)) {
           if (typeBytes[0] === tBytes[0] && typeBytes[1] === tBytes[1] &&
               typeBytes[2] === tBytes[2] && typeBytes[3] === tBytes[3]) {
-            // Large chunk flag
+            // Large chunk flag. XMP (`XML:com.adobe.xmp`) and the raw
+            // EXIF / IPTC / XMP / ICC profiles ImageMagick writes
+            // (`Raw profile type …`) are how editors store metadata, and
+            // they are kilobytes long: their size is shown, not rated.
+            // What they carry is still scanned below.
             if (chunkLen > 1024) {
+              let kwEnd = dataStart;
+              while (kwEnd < dataEnd && kwEnd - dataStart < 80 && bytes[kwEnd] !== 0) kwEnd++;
+              const kw = String.fromCharCode(...bytes.subarray(dataStart, kwEnd));
+              const metadata = kw === 'XML:com.adobe.xmp' || /^Raw profile type (?:exif|iptc|xmp|icc|icm|8bim|APP1)$/i.test(kw);
               pushIOC(f, {
                 type: IOC.PATTERN,
-                url: `Large PNG ${tName} chunk (${this._fmtBytes(chunkLen)}) — potential data-hiding channel`,
-                severity: 'medium',
+                url: metadata
+                  ? `PNG ${tName} chunk "${kw}" (${this._fmtBytes(chunkLen)}) — image metadata`
+                  : `Large PNG ${tName} chunk (${this._fmtBytes(chunkLen)}) — potential data-hiding channel`,
+                severity: metadata ? 'info' : 'medium',
               bucket: 'externalRefs' });
-              if (f.risk === 'low') escalateRisk(f, 'medium');
+              if (!metadata && f.risk === 'low') escalateRisk(f, 'medium');
             }
             // Extract text content for payload scanning
             if (chunkLen > 0 && chunkLen <= 65536) {
