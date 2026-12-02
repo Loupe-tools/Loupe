@@ -788,7 +788,9 @@ class RendererRegistry {
       textSniff: (ctx) => {
         const h = ctx.head500;
         if (/#pragma\s+namespace/i.test(h)) return true;
-        if (/\binstance\s+of\s+[A-Za-z_]/i.test(h)) return true;
+        // `instance of Class {` opens a line; "an instance of Date" in a
+        // comment is prose.
+        if (/^\s*instance\s+of\s+[A-Za-z_]\w*(?:\s+as\s+\$\w+)?\s*(?:\{|$)/im.test(h)) return true;
         return false;
       },
       description: 'Managed Object Format (.mof) — WMI Schema',
@@ -858,9 +860,11 @@ class RendererRegistry {
         // WSF root elements:  <job>, <package>, <?job ...?>
         // WSC (scriptlet):    <component>, <scriptlet> (shared with .sct)
         // WSH (settings ini): [ScriptFile]  — pure INI, low risk
-        if (/<job\b/i.test(h) || /<package\b/i.test(h)) return true;
+        // A WSF <package> holds <job>s; an AppX / MSIX manifest's
+        // <Package xmlns=…> and other namespaced XML roots do not.
+        if (/<job\b/i.test(h) || (/<package\b/i.test(h) && /<job\b/i.test(ctx.head500))) return true;
         if (/<\?job\b/i.test(h) || /<\?component\b/i.test(h)) return true;
-        if (/<component\b/i.test(ctx.head500)) return true;
+        if (/<component\b(?![^>]*\bxmlns\s*=)/i.test(ctx.head500)) return true;
         if (/^\s*\[ScriptFile\]/im.test(h)) return true;
         if (/<WSHSettings[\s>]/.test(h)) return true;
         return false;
@@ -1194,6 +1198,10 @@ class RendererRegistry {
     // with `do shell script` in real-world droppers.
     if (/\bquoted\s+form\s+of\b/i.test(head4k)) score += 2;
     if (/\bActiveXObject\b/.test(head4k)) score -= 3; // JScript, not JXA
+    // A JavaScript module that lists AppleScript words (a syntax
+    // highlighter's grammar) is JavaScript; JXA names its Application.
+    if (/\bfunction\s+[\w$]+\s*\([^)]*\)\s*\{|\b(?:const|let)\s+[\w$]+\s*=/.test(head4k)
+        && !/\bApplication\s*\(|\bObjC\.|\$\.NS\w+/.test(head4k)) score -= 6;
     if (/^\s*#!/m.test(head4k) && !/osascript/i.test(head4k)) score -= 2;
     // Apache / Nginx CLF access-log shape: `host - - [date] "GET …"`.
     // One matching line is enough to veto the AppleScript claim — the
@@ -1241,8 +1249,19 @@ class RendererRegistry {
       // than ~1 MB, cap the gzip slice we feed pako to avoid paying the
       // full inflate cost during detection. For smaller inputs we pass the
       // whole buffer; pako handles it synchronously in microseconds.
-      const slice = (b.length > 1024 * 1024) ? b.subarray(0, 256 * 1024) : b;
-      const out = Decompressor.inflateSync(slice, 'gzip');
+      // A truncated gzip does not inflate in one call, so a large tarball
+      // is read as a stream: the first 64 KB of deflate data fill pako's
+      // first output chunk, which holds the first header.
+      let out = null;
+      if (b.length > 1024 * 1024 && typeof Decompressor._inflateRawStream === 'function' && Decompressor._hasPako) {
+        const h = Decompressor.embeddedHeaderLength(b, 0, 'gzip');
+        if (h < 0) return (ctx._npmTarPeek = false);
+        const r = Decompressor._inflateRawStream(b, h, h + 65536, 1024 * 1024);
+        if (r.status !== null && r.status !== 0) return (ctx._npmTarPeek = false);
+        out = r.chunks.length ? r.chunks[0] : null;
+      } else {
+        out = Decompressor.inflateSync(b, 'gzip');
+      }
       if (!out || out.length < 100) return (ctx._npmTarPeek = false);
       // First TAR header name lives at bytes 0..99, NUL-terminated.
       let name = '';
@@ -1367,6 +1386,18 @@ class RendererRegistry {
    * @param {object} ctx  RendererRegistry.makeContext output
    * @returns {string|null}
    */
+  static _looksFilterList(h) {
+    if (!/^\s*(?:\[(?:Adblock|uBlock|AdGuard)[^\]\r\n]{0,40}\]|!\s*Title:)/i.test(h)) return false;
+    const lines = h.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    lines.pop();   // the head may end mid-line
+    if (lines.length < 5) return false;
+    // A comment, a network filter (no spaces), a cosmetic or scriptlet
+    // filter (`##`, `#@#`, `#?#`, `#$#`, `#%#`), or a hosts-file line.
+    const FILTER = /^(?:!|\[|\S+$|[^\s#]*#[@?$%]?#|(?:0\.0\.0\.0|127\.0\.0\.1)\s+\S+$)/;
+    const n = lines.filter(l => FILTER.test(l)).length;
+    return n >= lines.length * 0.9;
+  }
+
   static _sniffScriptKind(ctx) {
     const head = ctx && ctx.head4k;
     if (!head || head.length < 8) return null;
@@ -1395,6 +1426,15 @@ class RendererRegistry {
       if (cmd === 'lua' || /^lua\d?$/.test(cmd)) return 'lua';
       if (cmd === 'osascript') return null; // routed to scpt by registry
     }
+
+    // ── Ad-blocker filter list ──────────────────────────────────────────
+    // `[Adblock Plus 2.0]` / `! Title: …` and then filter rules
+    // (`||host^`, `##selector`, `@@exception`, `! comment`). A filter list
+    // names what it blocks (miner hosts, malware URLs, the scriptlets a
+    // ClickFix page injects), so the script rules and decoders would read
+    // it as the threat. Only a text whose lines are nearly all filter
+    // syntax is one: a script with such a header still fails.
+    if (RendererRegistry._looksFilterList(h)) return 'filterlist';
 
     // ── PHP open-tag fast-path ──────────────────────────────────────────
     // `<?php` (or its short-tag variant `<?=`) at file start is as
@@ -1452,6 +1492,24 @@ class RendererRegistry {
     if (/\bexport\s+(?:default\s+)?(?:function|class|const|let|var)\b/.test(h)) scores.js += 2;
     if (/\b(?:const|let)\s+\w+\s*=\s*(?:\([^)]*\)|\w+)\s*=>/.test(h)) scores.js += 1;
     if (/\basync\s+function\s+\w+/.test(h)) scores.js += 1;
+    // Browser code and bundles, which have no require / import: a strict
+    // directive, an IIFE, prototype and Object.* plumbing, typeof checks,
+    // the bundler runtime. `$1`, `export ` and template literals also
+    // score for the shell, so these keep a minified bundle JavaScript.
+    if (/^\s*(?:\/\*[\s\S]*?\*\/\s*)?["']use strict["']/.test(h) || /[;{(]\s*["']use strict["']\s*[;,]/.test(h)) scores.js += 2;
+    if (/(?:^|[;(,!=])\s*(?:\(\s*function\s*\(|!function\s*\(|\(\s*\(\s*\)\s*=>)/m.test(h)) scores.js += 2;
+    if (/\.prototype\.[\w$]+\s*=/.test(h)) scores.js += 2;
+    if (/\btypeof\s+[\w$.]+\s*[!=]==?\s*["'](?:undefined|function|object|string|number)["']/.test(h)) scores.js += 2;
+    if (/\bObject\.(?:defineProperty|assign|create|keys|freeze)\s*\(/.test(h)) scores.js += 2;
+    if (/__webpack_require__|webpackChunk|webpackJsonp|\bdefine\.amd\b/.test(h)) scores.js += 2;
+    if (/\bfunction\s*\(\s*[\w$]*(?:\s*,\s*[\w$]+)*\s*\)\s*\{/.test(h)) scores.js += 1;
+    if (/\b(?:document|window|navigator|console)\.[\w$]+/.test(h)) scores.js += 1;
+    if (/\bvar\s+[\w$]+\s*=/.test(h) && /[!=]==/.test(h)) scores.js += 1;
+    if (/\([\w$,\s]*\)\s*=>/.test(h)) scores.js += 2;
+    if (/\bclass\s+[\w$]+\s*(?:extends\s+[\w$.]+\s*)?\{/.test(h)) scores.js += 2;
+    if (/\b(?:const|let)\s+[\w${[]/.test(h)) scores.js += 1;
+    if (/^\s*(?:\/\/|\/\*)/.test(h)) scores.js += 1;
+    if (/\bfunction\s+[\w$]+\s*\([\w$,\s]*\)\s*\{\s*(?:var|let|const|return|if)\b/.test(h)) scores.js += 1;
 
     // Python — `def name(`, `import x`/`from x import`, `if __name__`,
     // common `print(...)` (3.x) with a `def`, decorator `@\w+`.
@@ -1522,6 +1580,11 @@ class RendererRegistry {
     }
     if (bestScore < 2) return null;
     if (bestScore - runnerUp < 1) return null;
+    // JavaScript has many weak markers; a text where two other languages
+    // show too (a page of samples in several languages) is not tagged by
+    // them unless JavaScript clearly dominates.
+    if (bestKind === 'js' && bestScore - runnerUp < 4
+        && Object.keys(scores).filter(k => k !== 'js' && scores[k] > 0).length >= 2) return null;
     return bestKind;
   }
 

@@ -77,6 +77,21 @@ extendApp({
     }
   },
 
+  // Do the first lines of a text read as program source (JavaScript, C,
+  // and the like)? At least a third of them open with a keyword or a
+  // closing bracket, start a comment, or end a statement or a block.
+  _timelineHeadIsSource(lines) {
+    const CODE = /^\s*(?:(?:var|let|const|function|class|import|export|return|if|else|for|while|switch|case|try|catch|async|await|module\.exports|require\s*\(|'use strict'|"use strict")\b|[}\])]|\/[/*]|\*\/?|\(\s*(?:function\b|\(\s*\)\s*=>|async\b)|!function\b|(?:[\w$]+|"[^"]*"|'[^']*')\s*:\s*.+,\s*(?:\/\/.*)?$)|[{;]\s*$|=>\s*[{(]?\s*$/;
+    // A minified bundle: a long line of functions and statements.
+    const PACKED = /function\s*\(|=>|\)\s*\{|;\s*(?:var|let|const|return|if|for)\b/g;
+    let n = 0;
+    for (const l of lines) {
+      if (CODE.test(l.length > 400 ? l.slice(0, 200) + l.slice(-200) : l)) n++;
+      else if (l.length > 200 && (l.slice(0, 2000).match(PACKED) || []).length >= 3) n++;
+    }
+    return n * 3 >= lines.length;
+  },
+
   // Content sniff for extensionless (or mis-named) timeline files. Returns
   // the ext to use (`'evtx'`, `'csv'`, `'tsv'`, `'log'`) or null.
   //
@@ -239,6 +254,11 @@ extendApp({
 
     const lines = text.split(/\r\n|\r|\n/).map(l => l).filter(l => l.length > 0).slice(0, 20);
     if (lines.length < 2) return null;
+    // Program source is not a log. Statements end in `;` or `{`, object
+    // literals in `,`, and `key=value` assignments read as logfmt; a
+    // script whose head lines up so is still a script, and a Timeline
+    // would leave it unanalysed.
+    if (this._timelineHeadIsSource(lines)) return null;
     // Apache / Nginx CLF sniff. The bracketed `[DD/Mon/YYYY:HH:MM:SS ±ZZZZ]`
     // token is essentially a magic signature — when ≥ 60 % of the first
     // 5 non-empty lines carry it the file is a web access log. Runs
@@ -460,10 +480,13 @@ extendApp({
     const candidates = [',', '\t', ';', '|'];
     let best = { delim: null, cols: 0, confidence: 0 };
     for (const d of candidates) {
-      const counts = lines.map(l => l.split(d).length);
+      const rows = lines.map(l => l.split(d));
+      const counts = rows.map(r => r.length);
       const maxC = Math.max(...counts);
       if (maxC < 2) continue;
-      const consistent = counts.filter(n => n === maxC).length;
+      // A row with one value and a trailing delimiter (`"in",`) is a
+      // list, not a table: a consistent row has two cells with text.
+      const consistent = rows.filter(r => r.length === maxC && r.filter(c => c.trim()).length >= 2).length;
       const confidence = consistent / counts.length;
       if (confidence >= 0.8 && maxC > best.cols) {
         best = { delim: d, cols: maxC, confidence };

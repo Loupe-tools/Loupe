@@ -42,7 +42,7 @@ Object.assign(EncodedContentDetector.prototype, {
     // hash is still a container.
     const containerFormats = [
       'zip', 'rar', 'sevenz', 'cab', 'iso',
-      'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp', 'jar', 'browserext', 'msix',
+      'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp', 'jar', 'browserext', 'msix', 'npm',
     ];
     const format = context.formatTag || '';
     if (zipContainers.includes(fileType) || containerFormats.includes(format)) return [];
@@ -62,8 +62,12 @@ Object.assign(EncodedContentDetector.prototype, {
       { bytes: [0x78, 0x5E], format: 'zlib', label: 'Zlib (fast)' },
       { bytes: [0x50, 0x4B, 0x03, 0x04], format: 'zip', label: 'Embedded ZIP' },
     ];
+    // Legacy Office, Outlook and OneNote files keep embedded objects and
+    // attachments (often OOXML packages) as ZIPs; their renderers list
+    // them and the contents scan analyses each. A ZIP there is structure.
+    const zipIsStructure = ['doc', 'xls', 'ppt', 'msg', 'msi', 'onenote'].includes(format);
     const lead = new Uint8Array(256);
-    for (const m of magics) lead[m.bytes[0]] = 1;
+    for (const m of magics) if (!(zipIsStructure && m.format === 'zip')) lead[m.bytes[0]] = 1;
     const canProbe = typeof Decompressor !== 'undefined'
       && typeof Decompressor.probeEmbedded === 'function' && Decompressor._hasPako;
 
@@ -72,6 +76,7 @@ Object.assign(EncodedContentDetector.prototype, {
       if (!lead[bytes[i]]) continue;
       if ((i & 0xFFFFF) === 0 && i) throwIfAborted();
       for (const sig of magics) {
+        if (zipIsStructure && sig.format === 'zip') continue;
         let match = true;
         for (let j = 0; j < sig.bytes.length; j++) {
           if (bytes[i + j] !== sig.bytes[j]) { match = false; break; }

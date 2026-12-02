@@ -67,7 +67,7 @@ EncodedContentDetector.unwrapSafeLink = function unwrapSafeLink(url) {
       if (data) {
         let dataDecoded = data;
         try { dataDecoded = decodeURIComponent(data); } catch (_) {}
-        const emailRe = /\b[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}\b/g;
+        const emailRe = /\b[a-zA-Z0-9._%+\-]{1,64}@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}\b/g;
         let em;
         while ((em = emailRe.exec(dataDecoded)) !== null) {
           if (!emails.includes(em[0])) emails.push(em[0]);

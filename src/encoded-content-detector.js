@@ -217,6 +217,10 @@ class EncodedContentDetector {
   }
 
   // ── Magic byte signatures for decoded binary identification ──────────────
+  // Format tags that name a script language (`RendererRegistry.
+  // _sniffScriptKind`, plus the formats that are one language).
+  static SCRIPT_TAGS = new Set(['ps1', 'bash', 'bat', 'vbs', 'js', 'py', 'perl', 'php', 'ruby', 'lua', 'scpt']);
+
   static MAGIC_BYTES = [
     { magic: [0x4D, 0x5A],                     ext: '.exe',  type: 'PE Executable' },
     { magic: [0x50, 0x4B, 0x03, 0x04],         ext: '.zip',  type: 'ZIP Archive' },
@@ -384,9 +388,31 @@ class EncodedContentDetector {
     // blobs are still found, and what they decode to is scanned with
     // every finder. A selection-driven decode runs everything.
     const fmt = context && context.formatTag;
-    const skipScriptFinders = (fmt === 'pe' || fmt === 'elf' || fmt === 'macho')
+    const skipScriptFinders = (fmt === 'pe' || fmt === 'elf' || fmt === 'macho' || fmt === 'filterlist')
       && !this._aggressive && !this._bruteforce;
     const _runScriptFinder = (fn) => (skipScriptFinders ? [] : _runFinder(fn));
+    // A finder for one language's syntax (PowerShell variables, bash
+    // quoting, Python aliases, PHP backticks, AppleScript) reads another
+    // language's ordinary code as that obfuscation: a JavaScript template
+    // literal is a PHP backtick, a `$'…'` in a JSON message is ANSI-C
+    // quoting. When the host knows the file is a script in some language
+    // (`formatTag` from `RendererRegistry._sniffScriptKind`), only that
+    // language's finders run, unless the script starts the other
+    // language's interpreter (a JScript dropper that runs PowerShell);
+    // untagged text (`plaintext`) gets them all.
+    const SCRIPT_TAGS = EncodedContentDetector.SCRIPT_TAGS;
+    const _text = typeof textContent === 'string' ? textContent : '';
+    const _runLangFinder = (fn, langs, launches) => {
+      if (fmt && SCRIPT_TAGS.has(fmt) && !langs.includes(fmt) && !this._aggressive && !this._bruteforce
+          && !(launches && launches.test(_text))) return [];
+      return _runScriptFinder(fn);
+    };
+    // PHP runs only between its open tags, so untagged text (Markdown's
+    // inline `code`, a source map's template literals) without one is not
+    // read as PHP. A decoded payload is still scanned for it: the PHP
+    // rules see it through the decoded-payload YARA pass.
+    const phpText = fmt === 'php' || /<\?(?:php\b|=)/i.test(textContent || '');
+    const _runPhpFinder = (fn) => ((phpText || this._aggressive || this._bruteforce) ? _runLangFinder(fn, ['php']) : []);
 
     const urlEncCandidates       = _runFinder(this._findUrlEncodedCandidates);
     const htmlEntCandidates      = _runFinder(this._findHtmlEntityCandidates);
@@ -403,7 +429,7 @@ class EncodedContentDetector {
     const spacedTokenCandidates  = _runScriptFinder(this._findSpacedTokenCandidates);
     const commentObfCandidates   = _runScriptFinder(this._findCommentObfuscationCandidates);
     const cmdObfCandidates       = _runScriptFinder(this._findCommandObfuscationCandidates);
-    const psVarResCandidates     = _runScriptFinder(this._findPsVariableResolutionCandidates);
+    const psVarResCandidates     = _runLangFinder(this._findPsVariableResolutionCandidates, ['ps1', 'bat', 'vbs', 'wsf', 'hta'], /\b(?:powershell|pwsh)(?:\.exe)?\b/i);
     // JS string-array obfuscation resolver (obfuscator.io shape).
     // Defensively guarded so a missing prototype method doesn't blow up
     // the bundle if the mixin order regresses.
@@ -417,7 +443,7 @@ class EncodedContentDetector {
     // is reused unchanged. Defensively guarded against mixin-order
     // regressions.
     const bashObfCandidates       = (typeof this._findBashObfuscationCandidates === 'function')
-      ? _runScriptFinder(this._findBashObfuscationCandidates)
+      ? _runLangFinder(this._findBashObfuscationCandidates, ['bash'], /\b(?:ba|z)?sh\s+-c\b|\/bin\/(?:ba|z)?sh\b/)
       : [];
     // Python obfuscation finder. Emits the same `cmd-obfuscation`
     // candidate shape (six branches: P1 zlib+base64 carrier, P2 marshal
@@ -425,7 +451,7 @@ class EncodedContentDetector {
     // string-concat, P6 subprocess/os.system/socket sinks). Defensively
     // guarded against mixin-order regressions.
     const pyObfCandidates         = (typeof this._findPythonObfuscationCandidates === 'function')
-      ? _runScriptFinder(this._findPythonObfuscationCandidates)
+      ? _runLangFinder(this._findPythonObfuscationCandidates, ['py'], /\bpython[23w]?(?:\.exe)?\s+-c\b/i)
       : [];
     // PHP webshell / dropper finder. Emits the same `cmd-obfuscation`
     // candidate shape (six branches: PHP1 eval(decoder-onion), PHP2
@@ -433,7 +459,7 @@ class EncodedContentDetector {
     // /e modifier, PHP5 superglobal eval, PHP6 data:/php:// stream
     // wrapper include). Defensively guarded.
     const phpObfCandidates        = (typeof this._findPhpObfuscationCandidates === 'function')
-      ? _runScriptFinder(this._findPhpObfuscationCandidates)
+      ? _runPhpFinder(this._findPhpObfuscationCandidates)
       : [];
     // AppleScript / JXA char-code reassembly finder. Emits the same
     // `cmd-obfuscation` candidate shape as the rest of the decoder
@@ -445,7 +471,7 @@ class EncodedContentDetector {
     // into bash-obfuscation.js on sidebar "Load for analysis".
     // Defensively guarded against mixin-order regressions.
     const appleScriptObfCandidates = (typeof this._findAppleScriptObfuscationCandidates === 'function')
-      ? _runScriptFinder(this._findAppleScriptObfuscationCandidates)
+      ? _runLangFinder(this._findAppleScriptObfuscationCandidates, ['scpt'], /\bosascript\b/)
       : [];
     // JS additional obfuscator shapes — packer.js (Dean Edwards),
     // aaencode/jjencode (Hasegawa pure-symbol encoders), and
