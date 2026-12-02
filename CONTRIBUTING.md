@@ -1132,6 +1132,23 @@ packages, published ClickOnce manifests and `/etc/ssl/certs` make a
 good benign set. `tests/unit/package-risk-tiers.test.js` and
 `tests/unit/crypto-risk-tiers.test.js` pin the rules and fixtures.
 
+**Installers and the files packages are made of.** An MSI is rated by
+what its custom actions run (`_assessCustomAction` in
+`src/renderers/msi-renderer.js`), not by having a CustomAction or Binary
+table, services or no signature: those are shown at `info` / `low`. The
+scripts, pages, images and DLLs inside browser extensions, npm packages
+and Store packages are what library code looks like, and the contents
+scan analyses them; a rule or a renderer row that fires on them needs the
+construct's real shape (a WSH object that runs something, a command put
+on the clipboard, a sink that is called rather than quoted), not a
+lower severity. A file is read in its own language: a script tagged by
+`RendererRegistry._sniffScriptKind` gets that language's deobfuscators
+(and another's when it starts that interpreter); a filter list gets
+none. Before changing one of these, run the Node build over real
+installers, packages and their unpacked files and compare tiers with
+`main` (`node dist/loupe-mcp.js analyse FILE`, or a script around
+`LoupeAnalyser` for a list); a benign file that rises needs a reason.
+
 ### IOC Push Helpers & Checklist
 
 Two helpers in `src/constants.js`:
