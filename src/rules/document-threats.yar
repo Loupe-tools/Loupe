@@ -1,8 +1,8 @@
 rule PDF_JavaScript_Execution
 {
     meta:
-        description = "PDF contains JavaScript — common in interactive forms; see PDF_JavaScript_Suspicious_API for the calls exploits use"
-        severity    = "medium"
+        description = "PDF contains JavaScript — forms use it for formatting and calculation; Loupe rates each script by what it calls and when it runs"
+        severity    = "info"
         category    = "execution"
         mitre       = "T1059.007"
         applies_to  = "pdf"
@@ -44,8 +44,8 @@ rule PDF_JavaScript_Suspicious_API
 rule PDF_AutoOpen_Action
 {
     meta:
-        description = "PDF runs an action when it opens (document OpenAction, page-open or page-visible trigger) and carries JavaScript, Launch, SubmitForm, ImportData or a remote GoTo"
-        severity    = "high"
+        description = "PDF has an open trigger (document OpenAction, page-open or page-visible) and carries JavaScript, Launch, SubmitForm, ImportData or a remote GoTo — Loupe rates what the action does"
+        severity    = "low"
         category    = "execution"
         mitre       = "T1204.002"
         applies_to  = "pdf"
@@ -67,25 +67,43 @@ rule PDF_AutoOpen_Action
 rule PDF_Launch_Action
 {
     meta:
-        description = "PDF uses /Launch to execute external programs"
-        severity    = "critical"
+        description = "PDF has a /Launch action, which opens a file or runs a program — Loupe rates it by its target"
+        severity    = "medium"
         category    = "execution"
         mitre       = "T1204.002"
         applies_to  = "pdf"
 
     strings:
         $pdf = { 25 50 44 46 }
-        $a = "/Launch"
+        $a = /\/S\s*\/Launch\b/
 
     condition:
         $pdf at 0 and $a
 }
 
+rule PDF_Launch_Program
+{
+    meta:
+        description = "PDF /Launch action runs a program or a script (cmd, PowerShell, an .exe, .bat, .vbs, .js …)"
+        severity    = "critical"
+        category    = "execution"
+        mitre       = "T1204.002"
+        applies_to  = "pdf"
+
+    strings:
+        $pdf    = { 25 50 44 46 }
+        $before = /\/Launch\b[^>]{0,400}\((?:[^)\\]|\\.){0,200}(\.(exe|com|bat|cmd|scr|pif|ps1|vbs|vbe|jse?|wsf|hta|lnk|msi|cpl|jar)\b|\b(cmd|powershell|pwsh|mshta|rundll32|regsvr32|wscript|cscript)\b)/ nocase
+        $after  = /\((?:[^)\\]|\\.){0,200}(\.(exe|com|bat|cmd|scr|pif|ps1|vbs|vbe|jse?|wsf|hta|lnk|msi|cpl|jar)\b|\b(cmd|powershell|pwsh|mshta|rundll32|regsvr32|wscript|cscript)\b)[^<]{0,400}\/S\s*\/Launch\b/ nocase
+
+    condition:
+        $pdf at 0 and ($before or $after)
+}
+
 rule PDF_Embedded_File_Attachment
 {
     meta:
-        description = "PDF contains embedded file attachments — potential payload delivery"
-        severity    = "medium"
+        description = "PDF contains embedded file attachments — each one is analysed on its own"
+        severity    = "low"
         category    = "delivery"
         mitre       = "T1566.001"
         applies_to  = "pdf"
@@ -102,28 +120,26 @@ rule PDF_Embedded_File_Attachment
 rule PDF_Obfuscated_Stream
 {
     meta:
-        description = "PDF uses multiple unusual encoding filters — may hide malicious content"
+        description = "PDF stream passes through a chain of three or more filters, or the same filter twice — layered encoding that hides content from scanners (two, such as ASCII85 over LZW, is how older writers save)"
         severity    = "medium"
         category    = "defense-evasion"
         mitre       = "T1027"
         applies_to  = "pdf"
 
     strings:
-        $pdf = { 25 50 44 46 }
-        $a = "/ASCIIHexDecode"
-        $b = "/ASCII85Decode"
-        $c = "/LZWDecode"
-        $d = "/RunLengthDecode"
+        $pdf    = { 25 50 44 46 }
+        $chain  = /\/Filter\s*\[\s*(\/[A-Za-z0-9#]+\s*){3,}\]/
+        $repeat = /\/Filter\s*\[[^\]]{0,80}\/(ASCIIHexDecode|ASCII85Decode|LZWDecode|RunLengthDecode|FlateDecode|AHx|A85|LZW|RL|Fl)\b[^\]]{0,80}\/\1\b/
 
     condition:
-        $pdf at 0 and 2 of ($a, $b, $c, $d)
+        $pdf at 0 and ($chain or $repeat)
 }
 
 rule PDF_SubmitForm_Action
 {
     meta:
-        description = "PDF uses /SubmitForm — can exfiltrate form data to external URL"
-        severity    = "high"
+        description = "PDF uses /SubmitForm — a form that sends its fields somewhere; Loupe rates it by target and trigger"
+        severity    = "low"
         category    = "exfiltration"
         mitre       = "T1048"
         applies_to  = "pdf"
@@ -157,7 +173,7 @@ rule PDF_URI_Link
 rule PDF_GoToR_Remote_Link
 {
     meta:
-        description = "PDF jumps to a document on a remote server (/GoToR) or into an embedded PDF (/GoToE) — can chain to an exploit"
+        description = "PDF jumps to a document on a remote server or file share (/GoToR to a URL or UNC path) — opening it can leak Windows credentials or chain to an exploit"
         severity    = "high"
         category    = "initial-access"
         mitre       = "T1566.002"
@@ -165,18 +181,17 @@ rule PDF_GoToR_Remote_Link
 
     strings:
         $pdf    = { 25 50 44 46 }
-        $remote = /\/GoToR\b[^>]{0,400}(https?:|ftp:|smb:|\\\\)/
-        $goe    = /\/S\s*\/GoToE\b/
+        $remote = /\/GoToR\b[^>]{0,400}\((https?:|ftp:|smb:|\\\\)/
 
     condition:
-        $pdf at 0 and ($remote or $goe)
+        $pdf at 0 and $remote
 }
 
 rule PDF_XFA_Form
 {
     meta:
-        description = "PDF contains an XFA form — used by government and enterprise forms; a large, historically exploited attack surface"
-        severity    = "medium"
+        description = "PDF contains an XFA form — used by government and enterprise forms; its scripts are rated by what they call"
+        severity    = "info"
         category    = "execution"
         mitre       = "T1203"
         applies_to  = "pdf"
@@ -658,7 +673,7 @@ rule PDF_RichMedia_Content
 {
     meta:
         description = "PDF contains RichMedia (Flash/multimedia) — historically exploited attack surface"
-        severity    = "high"
+        severity    = "medium"
         category    = "execution"
         mitre       = "T1203"
         applies_to  = "pdf"
@@ -674,8 +689,8 @@ rule PDF_RichMedia_Content
 rule PDF_Eval_Obfuscation
 {
     meta:
-        description = "PDF contains JavaScript eval or encoding functions — obfuscated exploit code"
-        severity    = "critical"
+        description = "PDF JavaScript calls eval alongside decoding functions (String.fromCharCode, unescape, atob) — how obfuscated exploit code unpacks itself"
+        severity    = "high"
         category    = "execution"
         mitre       = "T1059.007"
         applies_to  = "pdf"
@@ -683,13 +698,13 @@ rule PDF_Eval_Obfuscation
     strings:
         $pdf   = { 25 50 44 46 }
         $js    = "/JavaScript"
-        $a     = "eval" nocase
-        $b     = "String.fromCharCode" nocase
-        $c     = "unescape" nocase
-        $d     = "atob" nocase
+        $a     = /\beval\s*\\?\(/
+        $b     = /String\.fromCharCode\s*\\?\(/
+        $c     = /\bunescape\s*\\?\(/
+        $d     = /\batob\s*\\?\(/
 
     condition:
-        $pdf at 0 and $js and 2 of ($a, $b, $c, $d)
+        $pdf at 0 and $js and $a and any of ($b, $c, $d)
 }
 
 rule HTML_Entity_Obfuscated_Script

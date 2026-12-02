@@ -6,7 +6,8 @@
 //   1. Plain PDF carries an embedded compressed stream and surfaces
 //      one or more URLs.
 //   2. JS-bearing PDF fires both `PDF_AutoOpen_Action` and
-//      `PDF_JavaScript_Execution` and escalates to high.
+//      `PDF_JavaScript_Execution`; its open-action script is rated for
+//      what it does (a message box naming a URL: medium).
 //   3. QR-bearing PDF: the PDF page renderer rasterises the page and
 //      runs the QR decoder over the bitmap; the decoded URL surfaces
 //      via `pushIOC` with its `Domain` sibling.
@@ -35,7 +36,10 @@ test.describe('PDF renderer', () => {
     const rules = ruleNames(findings);
     expect(rules).toContain('PDF_AutoOpen_Action');
     expect(rules).toContain('PDF_JavaScript_Execution');
-    expect(isRiskAtLeast(findings.risk, 'high')).toBe(true);
+    // The script shows a message box and names a URL in a comment: it runs
+    // on open, so it is listed and rated, but it opens nothing.
+    expect(findings.iocs.some(i => /runs when the document opens: names http:\/\/evil\.example\.com/.test(i.value))).toBe(true);
+    expect(findings.risk).toBe('medium');
   });
 
   test('QR-bearing PDF decodes the embedded URL', async () => {
@@ -55,16 +59,17 @@ test.describe('PDF renderer', () => {
     for (const r of ['PDF_AutoOpen_Action', 'PDF_JavaScript_Execution', 'PDF_JavaScript_Suspicious_API']) {
       expect.soft(rules, r).toContain(r);
     }
-    expect(findings.iocs.some(i => /OpenAction present/.test(i.value))).toBe(true);
+    expect(findings.iocs.some(i => /runs when the document opens: launches an attachment/.test(i.value))).toBe(true);
     expect(isRiskAtLeast(findings.risk, 'high')).toBe(true);
   });
 
+  // Needing a password is a limit of the analysis, not evidence: medium.
   test('password-protected PDF keeps the PDF view and is flagged', async () => {
     const findings = await loadFixture(ctx.page, 'examples/pdf/password-protected.pdf');
     const result = await dumpResult(ctx.page);
     expect(result?.formatTag).toBe('pdf');
     expect(findings.iocs.some(i => /Password-protected PDF/.test(i.value))).toBe(true);
-    expect(findings.risk).toBe('high');
+    expect(findings.risk).toBe('medium');
     expect(await ctx.page.locator('.pdf-locked').count()).toBe(1);
   });
 });

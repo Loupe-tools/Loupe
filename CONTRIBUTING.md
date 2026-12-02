@@ -1158,6 +1158,21 @@ packages, published ClickOnce manifests and `/etc/ssl/certs` make a
 good benign set. `tests/unit/package-risk-tiers.test.js` and
 `tests/unit/crypto-risk-tiers.test.js` pin the rules and fixtures.
 
+**PDFs.** A PDF is rated by what its actions do and what triggers
+them (`_actionGraph`, `_rateActions`, `PdfRenderer.classifyScript` in
+`src/renderers/pdf-renderer.js`), not by the names it contains. Links,
+form scripts, attachments, XFA, a view `/OpenAction`, JBIG2 / CCITT
+pages and object streams are listed at `info` / `low`, and the `PDF_*`
+rules for them are `info` / `low` too, since a rule hit sets the verdict
+directly. A script is judged by its text: the exploit-era calls and
+shapes are high anywhere; reaching past the document is rated only when
+the script runs on open; a script that cannot be read says why. The
+`PDF_*` rules that rate name a construct (a Launch of a program, a
+GoToR to a remote host, a chain of three filters), not a word anywhere in
+the file. Measure a change on pdf.js's test PDFs, which hold every odd
+action type, and pin the malicious shapes in `tests/unit/pdf-risk.test.js`
+(it builds them, and runs each with and without pdf.js).
+
 **Installers and the files packages are made of.** An MSI is rated by
 what its custom actions run (`_assessCustomAction` in
 `src/renderers/msi-renderer.js`), not by having a CustomAction or Binary
