@@ -194,7 +194,7 @@ for (const [call, re] of [
 ]) {
   def(`an Acrobat exploit call is high even on a click: ${call.split('(')[0]}`, async (analyse) => {
     const r = await analyse(pdf(Object.assign({ 1: catalog('/AcroForm << /Fields [9 0 R] >>') },
-      withAnnot('Widget', `<< /S /JavaScript /JS (${call.replace(/[()]/g, '\\$&')}) >>`))));
+      withAnnot('Widget', `<< /S /JavaScript /JS (${call.replace(/[\\()]/g, '\\$&')}) >>`))));
     atLeast(r, 'high', re);
   });
 }
@@ -219,13 +219,13 @@ def('/OpenAction to a /URI is high', async (analyse) => {
   const r = await analyse(pdf({
     1: catalog('/OpenAction << /S /URI /URI (https://login.example.net/verify) >>'),
   }));
-  atLeast(r, 'high', /login\.example\.net/);
+  atLeast(r, 'high', /^high https:\/\/login\.example\.net\/verify /);
 });
 
 def('/GoToR to a UNC path is high', async (analyse) => {
   const r = await analyse(pdf(Object.assign({ 1: catalog() },
     withAnnot('Link', '<< /S /GoToR /F (\\\\\\\\attacker.example\\\\share\\\\doc.pdf) /D [0 /Fit] >>'))));
-  atLeast(r, 'high', /attacker\.example/);
+  atLeast(r, 'high', /\\\\attacker\.example\\share\\doc\.pdf/);
 });
 
 def('exportDataObject launching an attached .exe is critical', async (analyse) => {
