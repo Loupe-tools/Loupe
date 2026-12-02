@@ -91,7 +91,13 @@ Run **one heavy job at a time, in the foreground**: an e2e run, a fuzz
 run and a corpus scan each take hundreds of MB, and Chromium more. Never
 leave one in the background (`&`, `nohup`) while starting another; on a
 small box the kernel kills the whole session. Cap one-off Node scripts
-with `node --max-old-space-size=1024`.
+with `node --max-old-space-size=1024`. That flag caps the JS heap only,
+not buffers, so run a corpus scan, or any job on files you have not seen,
+in a memory-capped scope: the kernel then kills that job, not the session.
+
+```bash
+systemd-run --user --scope -q -p MemoryMax=2G -p MemorySwapMax=0 <command>   # exit 137 = it hit the cap
+```
 
 CI (`.github/workflows/ci.yml`) runs the gates, build, ESLint, YARA lint,
 unit, and e2e on every PR (`.md`-only PRs skip it). It does not run on
