@@ -735,28 +735,39 @@ class CsvRenderer {
   //  escalate to critical, because the cell is actively weaponised, not
   //  just suspicious. Both are read per cell: a negative number, a phone
   //  number, a `-` placeholder or a `--flag` is not a formula, and a
-  //  command line in one cell does not arm a number in the next.
+  //  command line in one cell does not arm a number in the next. Every
+  //  line is read, so rows of padding do not hide a payload; a DDE payload
+  //  carries a `|` of its own, so a formula cell cut at one is read to the
+  //  end of its line.
   // ═══════════════════════════════════════════════════════════════════════
   analyzeForSecurity(text) {
     const f = { risk: 'low', hasMacros: false, macroSize: 0, macroHash: '', autoExec: [], modules: [], externalRefs: [], metadata: {} };
-    const lines = text.split('\n').slice(0, 5000);
-    const delim = CsvRenderer._formulaDelimiter(lines);
+    const delim = CsvRenderer._formulaDelimiter(text.slice(0, 65536).split('\n'));
     let anyFormula = false;
     let dangerHit = null;
     const DANGER_RE = /(cmd(?:\.exe)?\s*[|/]|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|\bDDE(?:AUTO)?\b|MSEXCEL\|['"]|MSExcel\|['"]|\b(?:HYPERLINK|WEBSERVICE|IMPORTXML|IMPORTDATA|IMPORTHTML)\s*\()/i;
+    // A line worth splitting into cells: one of the four characters at
+    // the start of a cell, whichever delimiter the file uses.
+    const CELL_START_RE = /(?:^|[,;\t|])[ \t]*["']?[ \t]*[=+\-@]/;
 
-    for (let i = 0; i < lines.length && !dangerHit; i++) {
-      const l = lines[i];
-      if (!l.trim() || !/[=+\-@]/.test(l)) continue;
-      for (const cell of CsvRenderer._formulaCells(l, delim)) {
-        if (!CsvRenderer._isFormula(cell)) continue;
+    let pos = 0;
+    for (let lineNo = 1; pos < text.length && !dangerHit; lineNo++) {
+      let end = text.indexOf('\n', pos);
+      if (end < 0) end = text.length;
+      const l = text.slice(pos, end);
+      pos = end + 1;
+      if (!CELL_START_RE.test(l)) continue;
+      const cells = CsvRenderer._formulaCells(l, delim);
+      for (let c = 0; c < cells.length; c++) {
+        if (!CsvRenderer._isFormula(cells[c])) continue;
         anyFormula = true;
-        const m = cell.match(DANGER_RE);
+        const rest = delim === '|' ? cells.slice(c).join('|') : cells[c];
+        const m = rest.match(DANGER_RE);
         if (m) {
           const idx = m.index || 0;
           dangerHit = {
-            line: i + 1,
-            snippet: cell.substring(Math.max(0, idx - 8), Math.min(cell.length, idx + 80)).trim(),
+            line: lineNo,
+            snippet: rest.substring(Math.max(0, idx - 8), Math.min(rest.length, idx + 80)).trim(),
           };
           break;
         }
