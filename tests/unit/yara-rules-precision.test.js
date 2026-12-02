@@ -621,3 +621,11 @@ test('Discovery_Cluster_Windows: recon commands, not identifiers that contain th
   assert.ok(fired('@echo off\nhostname\nwhoami /all\ntasklist /v > %TEMP%\\t.txt\nnet view\n', 'bat').has('Discovery_Cluster_Windows'));
   assert.ok(fired('systeminfo & ipconfig /all & klist', 'bat').has('Discovery_Cluster_Windows'));
 });
+
+test('JS_Obfuscated_Payload: the sink, not a blocker\'s quoted copy of it', () => {
+  // uBlock Origin Lite's badware scriptlet lists what it neutralises as strings.
+  assert.ok(!fired('const argsList=[["fullscreenEnabled","tigervip2","atob","new Function(atob(","String.prototype.includes"]];', 'js').has('JS_Obfuscated_Payload'));
+  assert.ok(fired('new Function(atob("ZG9jdW1lbnQubG9jYXRpb249Imh0dHBzOi8veC5pbnZhbGlkLyI="))()', 'js').has('JS_Obfuscated_Payload'));
+  assert.ok(fired('eval(unescape(p))', 'js').has('JS_Obfuscated_Payload'));
+  assert.ok(fired('setTimeout(String.fromCharCode.apply(null, a))', 'js').has('JS_Obfuscated_Payload'));
+});

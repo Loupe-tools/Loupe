@@ -77,13 +77,13 @@ rule JS_WSH_Dropper
 rule JS_Obfuscated_Payload
 {
     meta:
-        description = "Obfuscated JavaScript — decoded or escaped text fed straight to eval / Function, char-code strings, or a p,a,c,k,e,d packer"
+        description = "Obfuscated JavaScript — decoded or escaped text fed straight to eval / Function, char-code strings, or a p,a,c,k,e,d packer (not the shape quoted as a string, as a blocker's filter lists it)"
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1027"
         applies_to  = "js, html, hta, svg, plaintext, decoded-payload"
     strings:
-        $sink_dec = /\b(eval|Function|setTimeout|setInterval|document\.write)\s*\(\s*(window\.)?(atob|unescape|decodeURIComponent|String\.fromCharCode)\s*[.(]/
+        $sink_dec = /\b(eval|Function|setTimeout|setInterval|document\.write)\s*\(\s*(window\.)?(atob|unescape|decodeURIComponent|String\.fromCharCode)\s*[.(](?!["'`]\s*[,;\]})])/
         $sink_esc = /\b(eval|Function)\s*\(\s*["'](\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}){8,}/
         $cc_args  = /String\.fromCharCode\s*\(\s*\d{2,3}(\s*,\s*\d{2,3}){7,}/
         $cc_apply = /String\.fromCharCode\.apply\s*\(\s*\w+\s*,\s*\[\d{2,3}(\s*,\s*\d{2,3}){7,}/
@@ -155,7 +155,7 @@ rule JS_Deobfuscation_Heavy
         mitre       = "T1140"
         applies_to  = "js, html, hta, svg, plaintext, decoded-payload"
     strings:
-        $sink_dec = /\b(eval|Function|setTimeout|setInterval|document\.write)\s*\(\s*(window\.)?(atob|unescape|decodeURIComponent|String\.fromCharCode)\s*[.(]/
+        $sink_dec = /\b(eval|Function|setTimeout|setInterval|document\.write)\s*\(\s*(window\.)?(atob|unescape|decodeURIComponent|String\.fromCharCode)\s*[.(](?!["'`]\s*[,;\]})])/
         $sink_esc = /\b(eval|Function)\s*\(\s*["'](\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}){8,}/
         $cc_args  = /String\.fromCharCode\s*\(\s*\d{2,3}(\s*,\s*\d{2,3}){7,}/
         $cc_apply = /String\.fromCharCode\.apply\s*\(\s*\w+\s*,\s*\[\d{2,3}(\s*,\s*\d{2,3}){7,}/
