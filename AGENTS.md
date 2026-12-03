@@ -52,6 +52,8 @@ src/
   render-route.js      Dispatch wrapper, watchdog, epoch fence, plaintext fallback.
   renderer-registry.js Probe → renderer-class map.
   inner-files.js       InnerFiles.entry(): how a container lists the files it holds.
+  zip-recover.js       ZipRecover: a ZIP as its readers see it (damaged, prefixed,
+                       concatenated, hidden entries); render-route.js reads it first.
   report-model.js      LoupeReport: an analysed file as one tree of artifacts (pure).
   report-schema.js     The report's JSON Schema (whose words each string is) + validator.
   report-facts.js      ReportFacts: a format's facts on its report node (pure).
@@ -277,6 +279,11 @@ Wire-up: renderer file; probe + class in `renderer-registry.js`; entry in
 ## Common mistakes
 
 - Missing `await Promise.all(...)` around `QrDecoder.decodeBlob()` → empty sidebar.
+- A `catch` that returns the findings it has when the format's structure
+  would not read → the file looks clean ("nothing found"). Call
+  `analysisIncomplete(f, what, why, severity)` (constants.js): the
+  verdict, headline, Summary, report and container row then say what was
+  not read. Do not `escalateRisk` for it too.
 - `datetime.now()`, `os.walk` order, random IDs, or unsorted sets in the
   build → non-reproducible output.
 - Reordering `JS_FILES` / `CSS_FILES` / `YARA_FILES` without reading the
