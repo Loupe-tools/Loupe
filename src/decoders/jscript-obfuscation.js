@@ -25,12 +25,13 @@
 // The output is the script with every string it resolved written as a
 // literal and each eval replaced by the code it runs, plus those layers
 // (see script-eval.js). Bounds: PARSER_LIMITS.SCRIPT_EVAL_*, per file.
-// A regular expression the script builds goes through `safeRegex`, its
-// subject capped.
+// A regular expression the script builds runs only when the worst its
+// shape can cost on the text it is given is small (`regexShape`).
 // ════════════════════════════════════════════════════════════════════════════
 
 const JsEval = (() => {
   const BudgetError = ScriptEval.BudgetError;
+  const { sizeOf, own, isStackError, SLOT_BYTES, OBJECT_BYTES, TOKEN_BYTES, TREE_BYTES, MAX_NEST } = ScriptEval;
 
   // ── Values ──────────────────────────────────────────────────────────────
   // undefined / null / boolean / number / string are themselves. Objects:
@@ -89,12 +90,25 @@ const JsEval = (() => {
     return [c === undefined ? '' : c, i + 1];
   }
 
-  function lex(src, budget) {
+  // The tokens of `src`; positions are offset by `base` (a template's
+  // `${…}` read on its own). The token list is counted against the
+  // budget's memory as it grows (`toks.held`), given back by the caller
+  // when the parse is done.
+  function lex(src, budget, base) {
     const toks = [];
     const n = src.length;
+    const off = base || 0;
     let i = 0;
     let nl = false;
-    const push = (k, v, s, e, extra) => { const t = { k, v, s, e, nl }; if (extra) Object.assign(t, extra); toks.push(t); nl = false; };
+    toks.held = 0;
+    budget.work(n);
+    const push = (k, v, s, e, extra) => {
+      const t = { k, v, s: s + off, e: e + off, nl };
+      if (extra) Object.assign(t, extra);
+      toks.push(t);
+      nl = false;
+      if ((toks.length & 63) === 0) { budget.tick(64); budget.hold(64 * (TOKEN_BYTES + TREE_BYTES)); toks.held += 64 * TOKEN_BYTES; }
+    };
     const regexAllowed = () => {
       const t = toks[toks.length - 1];
       if (!t) return true;
@@ -104,7 +118,6 @@ const JsEval = (() => {
       return true;
     };
     while (i < n) {
-      if ((toks.length & 511) === 0) budget.tick(1);
       const c = src.charCodeAt(i);
       if (c === 10 || c === 13 || c === 0x2028 || c === 0x2029) { nl = true; i++; continue; }
       if (c === 32 || c === 9 || c === 0x0B || c === 0x0C || c === 0xA0 || c === 0xFEFF || (c >= 0x2000 && c <= 0x200A) || c === 0x3000) { i++; continue; }
@@ -148,7 +161,7 @@ const JsEval = (() => {
             parts.push(cur); cur = '';
             let depth = 1, k = j + 2;
             while (k < n && depth) { const e = src.charCodeAt(k); if (e === 123) depth++; else if (e === 125) depth--; else if (e === 96 || e === 34 || e === 39) { const q = e; k++; while (k < n && src.charCodeAt(k) !== q) { if (src.charCodeAt(k) === 92) k++; k++; } } k++; }
-            exprs.push({ s: j + 2, e: k - 1 });
+            exprs.push({ s: j + 2 + off, e: k - 1 + off });
             j = k; seg = j;
             continue;
           }
@@ -491,13 +504,16 @@ const JsEval = (() => {
 
     findClose(at) {
       let depth = 0;
-      for (let i = at; i < this.t.length && i < at + 4096; i++) {
-        const t = this.t[i];
-        if (t.k !== 'p') continue;
-        if (t.v === '(' || t.v === '[' || t.v === '{') depth++;
-        else if (t.v === ')' || t.v === ']' || t.v === '}') { depth--; if (depth === 0) return i; }
-      }
-      return -1;
+      let i = at;
+      try {
+        for (; i < this.t.length && i < at + 4096; i++) {
+          const t = this.t[i];
+          if (t.k !== 'p') continue;
+          if (t.v === '(' || t.v === '[' || t.v === '{') depth++;
+          else if (t.v === ')' || t.v === ']' || t.v === '}') { depth--; if (depth === 0) return i; }
+        }
+        return -1;
+      } finally { this.b.work(i - at); }
     }
 
     arrow(params, s, skip) {
@@ -505,10 +521,10 @@ const JsEval = (() => {
       this.expect('=>');
       if (this.isP('{')) {
         const body = this.block();
-        return { k: 'fn', params, body, name: null, arrow: true, s, e: body.e };
+        return { k: 'fn', params, body, name: null, arrow: true, s, e: body.e, src: this.src };
       }
       const ex = this.assign();
-      return { k: 'fn', params, body: { k: 'block', body: [{ k: 'return', x: ex, s: ex.s, e: ex.e }], s: ex.s, e: ex.e }, name: null, arrow: true, s, e: ex.e };
+      return { k: 'fn', params, body: { k: 'block', body: [{ k: 'return', x: ex, s: ex.s, e: ex.e }], s: ex.s, e: ex.e }, name: null, arrow: true, s, e: ex.e, src: this.src };
     }
 
     conditional() {
@@ -547,6 +563,7 @@ const JsEval = (() => {
           continue;
         }
         const right = this.binary(prec + 1);
+        this.b.tick(1);
         if (left.k === 'nary' && left.op === op && !left.closed) { left.items.push(right); left.e = right.e; if (left.items.length > 200000) throw new ParseError('chain'); }
         else left = { k: 'nary', op, items: [left, right], s: left.s, e: right.e };
       }
@@ -626,6 +643,7 @@ const JsEval = (() => {
       while (!this.isP(')')) {
         if (this.isP('...')) { const s = this.eat().s; const a = this.assign(); out.push({ k: 'spread', x: a, s, e: a.e }); }
         else out.push(this.assign());
+        this.b.tick(1);
         if (this.isP(',')) { this.p++; continue; }
         break;
       }
@@ -637,11 +655,15 @@ const JsEval = (() => {
     template(t) {
       const exprs = [];
       for (const r of t.exprs) {
-        const sub = this.src.slice(r.s, r.e);
-        const toks = lex(sub, this.b).map(x => Object.assign({}, x, { s: x.s + r.s, e: x.e + r.s }));
-        const p = new Parser(this.src, toks, this.b);
-        p.depth = this.depth;
-        exprs.push(p.expression());
+        const toks = lex(this.src.slice(r.s, r.e), this.b, r.s);
+        try {
+          const p = new Parser(this.src, toks, this.b);
+          p.depth = this.depth;
+          exprs.push(p.expression());
+        } finally {
+          this.b.release(toks.held);
+          this.b.hold((toks.length & 63) * TREE_BYTES);
+        }
       }
       return { k: 'tpl', parts: t.v, exprs, s: t.s, e: t.e };
     }
@@ -666,7 +688,7 @@ const JsEval = (() => {
       }
       this.expect(')');
       const body = this.block();
-      return { k: 'fn', params, body, name, arrow: false, s: kw.s, e: body.e };
+      return { k: 'fn', params, body, name, arrow: false, s: kw.s, e: body.e, src: this.src };
     }
 
     primary() {
@@ -702,6 +724,7 @@ const JsEval = (() => {
           const items = [];
           while (!this.isP(']')) {
             if (this.isP(',')) { this.p++; items.push(null); continue; }
+            this.b.tick(1);
             if (this.isP('...')) { const s = this.eat().s; const a = this.assign(); items.push({ k: 'spread', x: a, s, e: a.e }); }
             else items.push(this.assign());
             if (this.isP(',')) { this.p++; continue; }
@@ -728,6 +751,7 @@ const JsEval = (() => {
             else if (kt.k === 'id') value = { k: 'id', name: kt.v, s: kt.s, e: kt.e };
             else throw new ParseError('object value');
             props.push({ key, value });
+            this.b.tick(1);
             if (this.isP(',')) { this.p++; continue; }
             break;
           }
@@ -745,16 +769,52 @@ const JsEval = (() => {
       while (!this.isP(')')) { const id = this.eat(); if (!id || id.k !== 'id') throw new ParseError('params'); params.push(id.v); if (this.isP(',')) { this.p++; continue; } break; }
       this.expect(')');
       const body = this.block();
-      return { k: 'fn', params, body, name: nameTok.v, arrow: false, s: nameTok.s, e: body.e };
+      return { k: 'fn', params, body, name: nameTok.v, arrow: false, s: nameTok.s, e: body.e, src: this.src };
     }
   }
 
+  // A program, counted against the budget's memory: its text (a layer's
+  // code is a string the script built and the layer keeps), the token
+  // list while it is read, then its tree.
   function parseProgram(src, budget) {
-    const p = new Parser(src, lex(src, budget), budget);
-    return p.program();
+    budget.hold(src.length * 2);
+    const toks = lex(src, budget);
+    try {
+      return new Parser(src, toks, budget).program();
+    } finally {
+      budget.release(toks.held);
+      budget.hold((toks.length & 63) * TREE_BYTES);
+    }
   }
 
   // ── Conversions ─────────────────────────────────────────────────────────
+
+  // The budget of the run in progress (`run` sets it): the conversions
+  // below are plain functions, and an array turned into text is work.
+  let RUN_BUDGET = null;
+  const joining = new Set();
+
+  // An array as text, `sep` between its items, as `join` writes it: an
+  // array inside itself is written as nothing, as the engine does; one
+  // nested past 64 levels, or text past the longest string, is unknown.
+  function joinArr(v, sep) {
+    if (joining.has(v)) return '';
+    if (joining.size >= 64) fail();
+    const b = RUN_BUDGET;
+    joining.add(v);
+    try {
+      const parts = [];
+      let len = 0;
+      for (const x of v.a) {
+        const s = (x === undefined || x === null) ? '' : toStr(x);
+        len += s.length + sep.length;
+        if (b && len > b.maxString + sep.length) fail();
+        parts.push(s);
+      }
+      if (b) b.work(len + parts.length);
+      return parts.join(sep);
+    } finally { joining.delete(v); }
+  }
 
   function toStr(v) {
     if (typeof v === 'string') return v;
@@ -762,7 +822,7 @@ const JsEval = (() => {
     if (typeof v === 'boolean') return v ? 'true' : 'false';
     if (v === undefined) return 'undefined';
     if (v === null) return 'null';
-    if (isT(v, 'arr')) return v.a.map(x => (x === undefined || x === null ? '' : toStr(x))).join(',');
+    if (isT(v, 'arr')) return joinArr(v, ',');
     if (isT(v, 'obj')) return '[object Object]';
     if (isT(v, 're')) return '/' + v.src + '/' + v.flags;
     fail();
@@ -791,10 +851,190 @@ const JsEval = (() => {
 
   // ── The interpreter ─────────────────────────────────────────────────────
 
+  // ── Regular expressions the script builds ──
+  //
+  // The engine backtracks: on a subject of n characters a call may try
+  // every start position, and from each, every way the pattern can match
+  // there. `regexShape` reads the pattern for what bounds that:
+  //
+  //   ways   — the ways one start can be matched, without the unbounded
+  //            quantifier: the product over the pattern of its choice
+  //            points (`{a,b}` gives b − a + 1, `?` two, a group or the
+  //            pattern its alternatives, summed);
+  //   width  — the most characters one way reads: the pattern's atoms,
+  //            with fixed and bounded counts (`a{9999}` is 9 999);
+  //   one unbounded quantifier at most (`*`, `+`, `{n,}`), on one
+  //            character or class, which can take up to n characters and
+  //            give each back.
+  //
+  // A quantified group, a back-reference and look-around are refused
+  // (their cost has no such bound). `regexCost` is then the worst for a
+  // subject of n characters:
+  //
+  //   starts × ways × (width + 1) × ((n + 1) / 4 when there is an
+  //   unbounded quantifier that may have to give characters back)
+  //
+  // (giving a character back and trying the rest costs the engine about a
+  // quarter of reading one with a counted repeat, `\S{900}`, measured)
+  // where starts is n + 1, or one for a pattern anchored at `^` (without
+  // the `m` flag) or sticky. An unbounded quantifier that never gives
+  // back is one at the end of the pattern (`/=+/`), or `\w+` followed by
+  // `\b` (`/\b\w+\b/`, the packer's): once it has taken all it can,
+  // the rest matches; it costs the run it reads, once (a global search
+  // goes on after the match).
+  function regexShape(src, flags) {
+    const n = src.length;
+    const unicode = flags.includes('u');
+    const CAP = 1e18;
+    let i = 0;
+    const digits = () => {
+      const s = i;
+      while (i < n && src.charCodeAt(i) >= 48 && src.charCodeAt(i) <= 57) i++;
+      if (i === s || i - s > 7) return -1;
+      return +src.slice(s, i);
+    };
+    // `{a}`, `{a,}`, `{a,b}` at i, or null (then `{` is a character).
+    const brace = () => {
+      const save = i;
+      i++;
+      const a = digits();
+      if (a < 0) { i = save; return null; }
+      let b = a;
+      if (src[i] === ',') {
+        i++;
+        if (src[i] === '}') b = Infinity;
+        else { b = digits(); if (b < 0) { i = save; return null; } }
+      }
+      if (src[i] !== '}') { i = save; return null; }
+      i++;
+      return [a, b];
+    };
+    const ONE = { kind: 'char', w: 1, ways: 1, unb: 0 };
+    const atom = (depth) => {
+      const c = src[i];
+      if (c === '(') {
+        i++;
+        if (src[i] === '?') { if (src[i + 1] !== ':') return null; i += 2; }
+        if (depth >= 16) return null;
+        const g = alt(depth + 1);
+        if (!g || src[i] !== ')') return null;
+        i++;
+        return { kind: 'group', w: g.w, ways: g.ways, unb: g.unb };
+      }
+      if (c === '[') {
+        i++;
+        while (i < n && src[i] !== ']') i += src[i] === '\\' ? 2 : 1;
+        if (i >= n) return null;
+        i++;
+        return ONE;
+      }
+      if (c === '\\') {
+        const d = src[i + 1];
+        if (d === undefined) return null;
+        if (/[1-9k]/.test(d)) return null;
+        i += 2;
+        if (d === 'b' || d === 'B') return { kind: 'assert', w: 0, ways: 1, unb: 0, ch: d };
+        if (d === 'w') return { kind: 'class', w: 1, ways: 1, unb: 0, word: true };
+        if (d === 'u' && src[i] === '{' && unicode) { const e = src.indexOf('}', i); if (e < 0) return null; i = e + 1; }
+        // A Unicode property (`\p{L}`) is read character by character
+        // through tables, many times slower than a class: refused.
+        else if ((d === 'p' || d === 'P') && unicode) return null;
+        return ONE;
+      }
+      if (c === '^' || c === '$') { i++; return { kind: 'assert', w: 0, ways: 1, unb: 0, ch: c }; }
+      if (c === '*' || c === '+' || c === '?') return null;
+      if (c === '{' && brace()) return null;
+      i++;
+      return ONE;
+    };
+    const seq = (depth) => {
+      let ways = 1, w = 0, unb = 0;
+      const terms = [];
+      while (i < n && src[i] !== '|' && src[i] !== ')') {
+        const a = atom(depth);
+        if (!a) return null;
+        let q = null;
+        const c = src[i];
+        if (c === '*') { q = [0, Infinity]; i++; } else if (c === '+') { q = [1, Infinity]; i++; } else if (c === '?') { q = [0, 1]; i++; } else if (c === '{') q = brace();
+        let lazy = false;
+        if (q) {
+          if (src[i] === '?') { lazy = true; i++; }
+          if (a.kind === 'group' || a.kind === 'assert' || q[1] < q[0]) return null;
+          if (q[1] === Infinity) { unb++; w += q[0]; } else { ways = Math.min(CAP, ways * (q[1] - q[0] + 1)); w += q[1]; }
+        } else {
+          ways = Math.min(CAP, ways * a.ways);
+          w += a.w;
+          unb += a.unb;
+        }
+        terms.push({ a, q, lazy });
+      }
+      return { ways, w, unb, terms };
+    };
+    const alt = (depth) => {
+      const alts = [];
+      for (;;) {
+        const sq = seq(depth);
+        if (!sq) return null;
+        alts.push(sq);
+        if (src[i] !== '|') break;
+        i++;
+      }
+      let ways = 0, w = 0, unb = 0;
+      for (const sq of alts) { ways = Math.min(CAP, ways + sq.ways); w = Math.max(w, sq.w); unb += sq.unb; }
+      return { ways, w, unb, alts };
+    };
+    const top = alt(0);
+    if (!top || i !== n || top.unb > 1) return null;
+    const anchored = flags.includes('y') || (!flags.includes('m') && top.alts.every(sq => sq.terms.length && sq.terms[0].a.kind === 'assert' && sq.terms[0].a.ch === '^'));
+    let tail = false;
+    if (top.unb === 1 && top.alts.length === 1) {
+      const terms = top.alts[0].terms;
+      const k = terms.findIndex(t => t.q && t.q[1] === Infinity);
+      if (k >= 0 && !terms[k].lazy) {
+        const rest = terms.slice(k + 1);
+        tail = rest.length === 0 || (rest.length === 1 && !rest[0].q && rest[0].a.kind === 'assert' && rest[0].a.ch === 'b' && terms[k].a.word === true);
+      }
+    }
+    return { ways: top.ways, w: top.w, unb: top.unb, anchored, tail };
+  }
+
+  function regexCost(sh, n) {
+    const starts = sh.anchored ? 1 : n + 1;
+    const per = sh.ways * (sh.w + 1) * (sh.unb && !sh.tail ? (n + 1) / 4 : 1);
+    return starts * per + (sh.unb ? n : 0);
+  }
+
+  // A replacement string's `$` patterns for one match (`$$`, `$&`, `$``,
+  // `$'`, `$1`…`$99`), as `String.prototype.replace` reads them; the
+  // caller keeps the result under the longest string.
+  function expandReplacement(r, m, s, b) {
+    let out = '';
+    for (let i = 0; i < r.length; i++) {
+      const c = r[i];
+      if (c !== '$' || i + 1 >= r.length) { out += c; continue; }
+      const d = r[i + 1];
+      let piece = null;
+      if (d === '$') piece = '$';
+      else if (d === '&') piece = m[0];
+      else if (d === '`') piece = s.slice(0, m.index);
+      else if (d === "'") piece = s.slice(m.index + m[0].length);
+      else if (d >= '0' && d <= '9') {
+        const two = r[i + 2] >= '0' && r[i + 2] <= '9' ? +(d + r[i + 2]) : -1;
+        if (two > 0 && two < m.length) { piece = m[two] || ''; i++; } else if (+d > 0 && +d < m.length) piece = m[+d] || '';
+      }
+      if (piece === null) { out += c; continue; }
+      if (out.length + piece.length > b.maxString) fail();
+      out += piece;
+      i++;
+    }
+    b.work(out.length);
+    return out;
+  }
+
   // A copy-on-write view of a scope's variables for a branch that may not
   // run.
   class ValueOverlay {
-    constructor(base) { this.base = base; this.own = new Map(); }
+    constructor(base) { this.base = base; this.own = new Map(); this.held = 0; }
     get(k) { return this.own.has(k) ? this.own.get(k) : this.base.get(k); }
     has(k) { return this.own.has(k) || this.base.has(k); }
     set(k, v) { this.own.set(k, v); return this; }
@@ -814,8 +1054,113 @@ const JsEval = (() => {
       this.specDepth = 0;
       this.frame = { maybeRet: false };
       this.made = [];             // function values the script made, for the visit pass
+      this.depth = 0;             // the evaluator's own nesting (MAX_NEST)
       this.global = { vars: new Map(), parent: null, fnScope: true };
       this.installGlobals();
+    }
+
+    // ── Memory (see script-eval.js) ──
+    // A location (a variable, an array slot, a property) that goes from
+    // `old` to `v` holds more by the difference; that growth is counted.
+    // A variable's growth is noted on its scope's map (`held`), given back
+    // when the scope ends unless a function that outlives it keeps it.
+
+    grow(old, v) {
+      const d = sizeOf(v) - sizeOf(old);
+      if (d > 0) { this.b.hold(d); return d; }
+      return 0;
+    }
+
+    put(vars, k, v) {
+      if (v && (typeof v === 'string' || typeof v === 'object')) {
+        const d = this.grow(vars.get(k), v);
+        if (d) vars.held = (vars.held || 0) + d;
+        if (typeof v === 'object' && (v.t === 'fn' || v.t === 'native')) this.escape(v, vars);
+      }
+      vars.set(k, v);
+    }
+
+    slots(n) { if (n > 0) this.b.hold(n * SLOT_BYTES); }
+
+    // A new array of `a`: its slots and what they hold.
+    newArr(a) {
+      this.b.work(a.length);
+      this.slots(a.length + 8);
+      let n = 0;
+      for (const x of a) {
+        if (x && typeof x === 'object') { n += sizeOf(x); if (x.t === 'fn' || x.t === 'native') this.escape(x, null); } else if (typeof x === 'string') n += x.length * 2;
+      }
+      if (n) this.b.hold(n);
+      return { t: 'arr', a };
+    }
+
+    // A value written into a container (an array slot, a property).
+    store(old, v) {
+      this.grow(old, v);
+      if (v && typeof v === 'object' && (v.t === 'fn' || v.t === 'native')) this.escape(v, null);
+    }
+
+    // A function stored outside the scope that made it keeps that scope
+    // (and the scopes around it) alive: they are no longer given back,
+    // and one that was is counted again.
+    escape(f, home) {
+      // A method or a bound function: what it wraps (once; a chain of
+      // `bind`s is walked, not recursed).
+      while (f && f.t === 'native') {
+        if (f.escaped) return;
+        f.escaped = true;
+        f = f.of;
+      }
+      if (!f || f.t !== 'fn') return;
+      if (home && f.scope && home === f.scope.vars) return;
+      for (let s = f.scope; s && !s.captured; s = s.parent) {
+        s.captured = true;
+        this.b.hold(OBJECT_BYTES + (s.refunded || 0));
+        s.refunded = 0;
+      }
+    }
+
+    endScope(scope) {
+      const h = scope.vars.held;
+      if (!h || scope.captured) return;
+      this.b.release(h);
+      scope.vars.held = 0;
+      scope.refunded = (scope.refunded || 0) + h;
+    }
+
+    // A value an expression holds while it evaluates the next part (the
+    // left side of `+` while the right side runs a function): counted
+    // while it is held.
+    tmp(v) {
+      if (typeof v === 'string' ? v.length < 1024 : !(v && typeof v === 'object' && v.t === 'part')) return 0;
+      const n = sizeOf(v);
+      if (n < 2048) return 0;
+      this.b.hold(n);
+      return n;
+    }
+    untmp(n) { if (n) this.b.release(n); }
+
+    // Evaluate `node` while `h` bytes (a value taken with `tmp`) are held.
+    evHolding(h, node, scope) {
+      try { return this.ev(node, scope); } finally { this.untmp(h); }
+    }
+
+    // What the evaluation remembers of a node for the rewrite.
+    keepVal(v) {
+      const n = sizeOf(v);
+      if (n) this.b.hold(n);
+      if (v && typeof v === 'object' && (v.t === 'fn' || v.t === 'native')) this.escape(v, null);
+    }
+
+    // An expression evaluated again: is its value the same? Long strings
+    // of the same length are compared as work.
+    same(a, v) {
+      if (typeof a === 'string' && typeof v === 'string') {
+        if (a.length !== v.length) return false;
+        if (a.length > 256) this.b.work(a.length);
+        return a === v;
+      }
+      return a === v || (isUnk(a) && isUnk(v));
     }
 
     // ── Scopes ──
@@ -838,21 +1183,37 @@ const JsEval = (() => {
 
     setVar(name, v, scope) {
       const s = this.lookup(name, scope);
-      (s || this.global).vars.set(name, v);
+      this.put((s || this.global).vars, name, v);
     }
 
     declare(name, v, scope) {
       let s = scope;
       while (!s.fnScope && s.parent) s = s.parent;
-      if (!s.vars.has(name) || v !== undefined) s.vars.set(name, v);
+      if (!s.vars.has(name) || v !== undefined) this.put(s.vars, name, v);
+    }
+
+    // What a body declares at its top (function declarations, `var`
+    // names), read once per body and kept on it: a function called a
+    // million times does not walk its statements a million times.
+    hoistList(stmts) {
+      if (stmts.hoisted) return stmts.hoisted;
+      const fns = [], vars = [];
+      for (const st of stmts) {
+        if (!st) continue;
+        if (st.k === 'fdecl') fns.push(st);
+        else if (st.k === 'var' && st.kind === 'var') for (const d of st.decls) vars.push(d.name);
+      }
+      this.b.work(stmts.length);
+      stmts.hoisted = { fns, vars };
+      return stmts.hoisted;
     }
 
     hoist(stmts, scope) {
-      for (const st of stmts) {
-        if (!st) continue;
-        if (st.k === 'fdecl') scope.vars.set(st.name, this.makeFn(st.fn, scope));
-        else if (st.k === 'var' && st.kind === 'var') for (const d of st.decls) if (!this.lookupFn(scope).vars.has(d.name)) this.lookupFn(scope).vars.set(d.name, undefined);
-      }
+      const h = this.hoistList(stmts);
+      this.b.tick(1 + h.fns.length + h.vars.length);
+      const fs = this.lookupFn(scope);
+      for (const name of h.vars) if (!fs.vars.has(name)) fs.vars.set(name, undefined);
+      for (const st of h.fns) this.put(scope.vars, st.name, this.makeFn(st.fn, scope));
     }
 
     lookupFn(scope) { let s = scope; while (!s.fnScope && s.parent) s = s.parent; return s; }
@@ -878,6 +1239,11 @@ const JsEval = (() => {
       return null;
     }
 
+    // (The nesting count is not unwound by `finally` on the hot paths:
+    // whoever catches an exception and goes on puts it back to what it was
+    // on entry, `ev` first among them.)
+    // A statement. Those that hold other statements count towards
+    // MAX_NEST (an expression's count is `ev`'s).
     exec(st, scope) {
       this.b.tick(1);
       switch (st.k) {
@@ -886,15 +1252,33 @@ const JsEval = (() => {
           for (const d of st.decls) {
             const v = d.init ? this.ev(d.init, scope) : undefined;
             if (st.kind === 'var') { if (d.init) this.setVarDecl(d.name, v, scope); else this.declare(d.name, undefined, scope); }
-            else scope.vars.set(d.name, v);
+            else this.put(scope.vars, d.name, v);
           }
           return null;
         case 'fdecl': return null;
         case 'return': return { ret: st.x ? this.ev(st.x, scope) : undefined };
+        case 'break': return { brk: true };
+        case 'continue': return { cont: true };
+        default: {
+          if (this.depth >= MAX_NEST) fail();
+          this.depth++;
+          const r = this.exec0(st, scope);
+          this.depth--;
+          return r;
+        }
+      }
+    }
+
+    // (A scope is given back when its block ends normally; one an
+    // exception leaves stays counted, which only over-counts.)
+    exec0(st, scope) {
+      switch (st.k) {
         case 'block': {
           const inner = { vars: new Map(), parent: scope, fnScope: false };
           this.hoistBlock(st.body, inner);
-          return this.execList(st.body, inner);
+          const r = this.execList(st.body, inner);
+          this.endScope(inner);
+          return r;
         }
         case 'if': {
           const c = truthy(this.ev(st.cond, scope));
@@ -906,8 +1290,6 @@ const JsEval = (() => {
         case 'while': return this.execWhile(st, scope, false);
         case 'dowhile': return this.execWhile(st, scope, true);
         case 'forin': case 'forof': return this.execForIn(st, scope);
-        case 'break': return { brk: true };
-        case 'continue': return { cont: true };
         case 'throw': throw new Thrown(this.ev(st.x, scope));
         case 'try': return this.execTry(st, scope);
         case 'switch': return this.execSwitch(st, scope);
@@ -917,11 +1299,14 @@ const JsEval = (() => {
 
     setVarDecl(name, v, scope) {
       const s = this.lookup(name, scope);
-      if (s) s.vars.set(name, v); else this.lookupFn(scope).vars.set(name, v);
+      this.put((s || this.lookupFn(scope)).vars, name, v);
     }
 
     hoistBlock(stmts, scope) {
-      for (const st of stmts) if (st && st.k === 'fdecl') scope.vars.set(st.name, this.makeFn(st.fn, scope));
+      const h = this.hoistList(stmts);
+      if (!h.fns.length) return;
+      this.b.tick(h.fns.length);
+      for (const st of h.fns) this.put(scope.vars, st.name, this.makeFn(st.fn, scope));
     }
 
     loopBody(st, scope) {
@@ -937,6 +1322,12 @@ const JsEval = (() => {
 
     execFor(st, scope) {
       const inner = { vars: new Map(), parent: scope, fnScope: false };
+      const r = this.execFor0(st, inner);
+      this.endScope(inner);
+      return r;
+    }
+
+    execFor0(st, inner) {
       if (st.init) this.exec(st.init.k === 'var' ? st.init : { k: 'expr', x: st.init.x }, inner);
       for (;;) {
         this.b.tick(1);
@@ -971,35 +1362,49 @@ const JsEval = (() => {
     execForIn(st, scope) {
       const o = this.ev(st.obj, scope);
       let keys = null;
-      if (st.k === 'forof') {
-        if (isT(o, 'arr')) keys = o.a.slice();
-        else if (typeof o === 'string') keys = Array.from(o);
-      } else if (isT(o, 'arr')) keys = o.a.map((_, i) => String(i));
-      else if (isT(o, 'obj')) keys = Array.from(o.p.keys());
-      else if (typeof o === 'string') keys = Array.from(o).map((_, i) => String(i));
-      if (!keys) return this.loopUnknown(st, scope);
-      const inner = { vars: new Map(), parent: scope, fnScope: false };
-      for (const k of keys) {
-        this.b.tick(1);
-        if (st.decl === 'var' || !st.decl) this.setVarDecl(st.name, k, scope); else inner.vars.set(st.name, k);
-        const r = this.loopBody(st, inner);
-        if (r === 'break') break;
-        if (r) return r;
-      }
-      return null;
+      // The keys or items, as the loop starts: a copy, counted while the
+      // loop runs (its items are already counted where they are).
+      const n = isT(o, 'arr') ? o.a.length : typeof o === 'string' ? o.length : isT(o, 'obj') ? o.p.size : 0;
+      this.b.work(n);
+      const held = n * SLOT_BYTES;
+      this.b.hold(held);
+      try {
+        if (st.k === 'forof') {
+          if (isT(o, 'arr')) keys = o.a.slice();
+          else if (typeof o === 'string') keys = Array.from(o);
+        } else if (isT(o, 'arr')) keys = o.a.map((_, i) => String(i));
+        else if (isT(o, 'obj')) keys = Array.from(o.p.keys());
+        else if (typeof o === 'string') keys = Array.from(o).map((_, i) => String(i));
+        if (!keys) return this.loopUnknown(st, scope);
+        const inner = { vars: new Map(), parent: scope, fnScope: false };
+        try {
+          for (const k of keys) {
+            this.b.tick(1);
+            if (st.decl === 'var' || !st.decl) this.setVarDecl(st.name, k, scope); else this.put(inner.vars, st.name, k);
+            const r = this.loopBody(st, inner);
+            if (r === 'break') break;
+            if (r) return r;
+          }
+          return null;
+        } finally { this.endScope(inner); }
+      } finally { this.b.release(held); }
     }
 
     execTry(st, scope) {
       let r = null;
+      const d0 = this.depth;
       try {
         r = this.exec(st.block, scope);
       } catch (e) {
-        if (e instanceof BudgetError || e instanceof RangeError) throw e;
+        this.depth = d0;
+        if (e instanceof BudgetError || isStackError(e)) throw e;
         if (!(e instanceof Thrown || e === FAIL)) throw e;
         if (st.handler) {
           const inner = { vars: new Map(), parent: scope, fnScope: false };
-          if (st.param) inner.vars.set(st.param, e instanceof Thrown ? e.value : { t: 'obj', p: new Map([['message', 'error']]) });
-          r = this.exec(st.handler, inner);
+          try {
+            if (st.param) this.put(inner.vars, st.param, e instanceof Thrown ? e.value : { t: 'obj', p: new Map([['message', 'error']]) });
+            r = this.exec(st.handler, inner);
+          } finally { this.endScope(inner); }
         }
       }
       if (st.fin) { const f = this.exec(st.fin, scope); if (f) return f; }
@@ -1020,11 +1425,13 @@ const JsEval = (() => {
       if (hit < 0) hit = st.cases.findIndex(c => !c.test);
       if (hit < 0) return null;
       const inner = { vars: new Map(), parent: scope, fnScope: false };
-      for (let i = hit; i < st.cases.length; i++) {
-        const r = this.execList(st.cases[i].body, inner);
-        if (r) { if (r.brk) return null; return r; }
-      }
-      return null;
+      try {
+        for (let i = hit; i < st.cases.length; i++) {
+          const r = this.execList(st.cases[i].body, inner);
+          if (r) { if (r.brk) return null; return r; }
+        }
+        return null;
+      } finally { this.endScope(inner); }
     }
 
     // A branch whose condition is not known: each arm runs on copy-on-write
@@ -1041,40 +1448,52 @@ const JsEval = (() => {
       const chain = [];
       for (let s = scope; s; s = s.parent) chain.push(s);
       let exits = false;
-      const views = arms.map(arm => {
-        const ov = chain.map(s => new ValueOverlay(s.vars));
-        this.b.tick(1);
-        const saved = chain.map(s => s.vars);
-        chain.forEach((s, i) => { s.vars = ov[i]; });
-        this.specDepth++;
-        try {
-          const r = this.exec(arm, scope);
-          // A `return` in an arm: the function may have returned here; the
-          // rest still runs (its result is unknown). A `break` / `continue`:
-          // the loop's course is unknown.
-          if (r && ('ret' in r || r.maybeRet)) this.frame.maybeRet = true;
-          else if (r) exits = true;
-        } catch (e) {
-          if (e instanceof BudgetError || e instanceof RangeError) throw e;
-          this.frame.maybeRet = true;
-        } finally {
-          this.specDepth--;
-          chain.forEach((s, i) => { s.vars = saved[i]; });
-        }
-        return ov;
-      });
-      chain.forEach((s, i) => {
-        const keys = new Set();
-        for (const v of views) for (const k of v[i].own.keys()) keys.add(k);
-        this.b.tick(1 + keys.size);
-        for (const k of keys) {
-          const vals = views.map(v => v[i].get(k));
-          if (fallThrough) vals.push(s.vars.get(k));
-          const same = vals.every(v => v === vals[0]);
-          s.vars.set(k, same ? vals[0] : unk({ k: 'id', name: k, s: 0, e: 0 }));
-        }
-      });
+      this.b.tick(chain.length * arms.length);
+      const views = [];
+      try {
+        for (const arm of arms) views.push(this.runArm(arm, chain, scope, (x) => { if (x) exits = true; }));
+        chain.forEach((s, i) => {
+          const keys = new Set();
+          for (const v of views) for (const k of v[i].own.keys()) keys.add(k);
+          this.b.tick(1 + keys.size);
+          for (const k of keys) {
+            const vals = views.map(v => v[i].get(k));
+            if (fallThrough) vals.push(s.vars.get(k));
+            const same = vals.every(v => this.same(vals[0], v));
+            this.put(s.vars, k, same ? vals[0] : unk({ k: 'id', name: k, s: 0, e: 0 }));
+          }
+        });
+      } finally {
+        // The arms' views die here; what they held is given back (what
+        // was merged is counted again where it now lives).
+        for (const v of views) for (const o of v) if (o.held) this.b.release(o.held);
+      }
       return exits ? { unknown: true } : null;
+    }
+
+    // One arm of `branchUnknown`, on copy-on-write views of `chain`.
+    runArm(arm, chain, scope, exited) {
+      const d0 = this.depth;
+      const ov = chain.map(s => new ValueOverlay(s.vars));
+      const saved = chain.map(s => s.vars);
+      chain.forEach((s, i) => { s.vars = ov[i]; });
+      this.specDepth++;
+      try {
+        const r = this.exec(arm, scope);
+        // A `return` in an arm: the function may have returned here; the
+        // rest still runs (its result is unknown). A `break` / `continue`:
+        // the loop's course is unknown.
+        if (r && ('ret' in r || r.maybeRet)) this.frame.maybeRet = true;
+        else if (r) exited(true);
+      } catch (e) {
+        this.depth = d0;
+        if (e instanceof BudgetError || isStackError(e)) { for (const o of ov) if (o.held) this.b.release(o.held); throw e; }
+        this.frame.maybeRet = true;
+      } finally {
+        this.specDepth--;
+        chain.forEach((s, i) => { s.vars = saved[i]; });
+      }
+      return ov;
     }
 
     // The names a statement assigns, made unknown where they live.
@@ -1095,7 +1514,7 @@ const JsEval = (() => {
       this.b.tick(1 + (n >>> 4));
       for (const name of names) {
         const s = this.lookup(name, scope);
-        if (s) s.vars.set(name, unk({ k: 'id', name, s: 0, e: 0 }));
+        if (s) this.put(s.vars, name, unk({ k: 'id', name, s: 0, e: 0 }));
       }
     }
 
@@ -1112,6 +1531,7 @@ const JsEval = (() => {
       const parent = this.layerStack.length ? this.layerStack[this.layerStack.length - 1].layers : this.rootLayers;
       if (!this.layerStack.length) layer.prog0 = this.currentProg;
       if (!node.layers) node.layers = [];
+      this.b.work(code.length);
       const seen = node.layers.find(l => l.code === code);
       if (this.layerDepth >= this.b.maxLayers) { if (!this.stopped) this.stopped = 'eval nesting deeper than ' + this.b.maxLayers; return undefined; }
       let prog = this.codeCache.get(code);
@@ -1121,7 +1541,7 @@ const JsEval = (() => {
         if (this.codeCache.size < 64) this.codeCache.set(code, prog);
       }
       layer.prog = prog;
-      if (!seen && node.layers.length < 8) { node.layers.push(layer); parent.push(layer); }
+      if (!seen && node.layers.length < 8) { this.b.hold(OBJECT_BYTES + sizeOf(code)); node.layers.push(layer); parent.push(layer); }
       if (kind === 'document.write') return undefined;
       this.layerDepth++;
       this.layerStack.push(seen || layer);
@@ -1142,48 +1562,91 @@ const JsEval = (() => {
 
     // ── Functions ──
 
+    // A call. The host's stack running out inside it (a RangeError: deep
+    // recursion of the script's functions through deep expressions)
+    // makes its value unknown, as any value the evaluator cannot follow;
+    // it is not an exception of the script's.
     call(fn, thisV, args, node) {
-      if (isT(fn, 'native')) return fn.fn.call(this, thisV, args, node);
+      if (isT(fn, 'native')) {
+        const d0 = this.depth;
+        if (d0 >= MAX_NEST) fail();
+        this.depth = d0 + 1;
+        try { return fn.fn.call(this, thisV, args, node); } catch (e) { this.depth = d0; if (isStackError(e)) return unk(node); throw e; } finally { this.depth = d0; }
+      }
       if (!isT(fn, 'fn')) return unk(node);
       if (this.callDepth >= MAX_CALL_DEPTH) fail();
       fn.calls++;
       const scope = { vars: new Map(), parent: fn.scope, fnScope: true };
-      fn.params.forEach((p, i) => {
-        let v = args[i];
-        if (v === undefined && fn.params.defaults && fn.params.defaults[p]) v = this.ev(fn.params.defaults[p], scope);
-        scope.vars.set(p, v);
-      });
-      if (!fn.arrow) {
-        scope.vars.set('arguments', { t: 'arr', a: args.slice() });
-        scope.thisV = thisV;
-      }
-      this.hoist(fn.body.body, scope);
-      this.callDepth++;
       const savedFrame = this.frame;
-      const frame = { maybeRet: false };
-      this.frame = frame;
+      const d0 = this.depth;
+      let entered = false;
       try {
+        fn.params.forEach((p, i) => {
+          let v = args[i];
+          if (v === undefined && fn.params.defaults && fn.params.defaults[p]) v = this.ev(fn.params.defaults[p], scope);
+          this.put(scope.vars, p, v);
+        });
+        if (!fn.arrow) {
+          // `arguments`, when the body reads it (or may, through eval).
+          if (usesArguments(fn.node, this.b)) this.put(scope.vars, 'arguments', this.newArr(args.slice()));
+          scope.thisV = thisV;
+        }
+        this.hoist(fn.body.body, scope);
+        this.callDepth++;
+        entered = true;
+        const frame = { maybeRet: false };
+        this.frame = frame;
         const r = this.execList(fn.body.body, scope);
         if ((r && r.unknown) || frame.maybeRet) return unk(node);
-        return r && 'ret' in r ? r.ret : undefined;
-      } finally { this.callDepth--; this.frame = savedFrame; }
+        const ret = r && 'ret' in r ? r.ret : undefined;
+        // A function returned out of the call keeps this scope.
+        if (ret && typeof ret === 'object' && (ret.t === 'fn' || ret.t === 'native')) this.escape(ret, null);
+        return ret;
+      } catch (e) {
+        this.depth = d0;
+        if (isStackError(e)) return unk(node);
+        throw e;
+      } finally {
+        if (entered) this.callDepth--;
+        this.frame = savedFrame;
+        this.endScope(scope);
+      }
     }
 
     // ── Expressions ──
 
+    // A call nests more of the evaluator's own frames than other
+    // expressions: it counts twice towards MAX_NEST.
     ev(node, scope) {
       let v;
-      try {
-        v = this.ev0(node, scope);
-      } catch (e) {
-        if (!(e === FAIL)) throw e;
-        v = unk(node);
+      const k = node.k;
+      const d0 = this.depth;
+      const w = (k === 'call' || k === 'new') ? 2 : 1;
+      // A literal or a name: nothing below it, nothing to fail.
+      if (k === 'lit') { this.b.tick(1); v = node.v; }
+      else if (k === 'id') { this.b.tick(1); v = this.getVar(node.name, scope, node); }
+      else if (d0 + w > MAX_NEST) v = unk(node);
+      else {
+        this.depth = d0 + w;
+        try {
+          v = this.ev0(node, scope);
+        } catch (e) {
+          this.depth = d0;
+          if (!(e === FAIL)) throw e;
+          v = unk(node);
+        }
+        this.depth = d0;
       }
-      if (node.vn === undefined) { node.vn = 1; node.val = v; }
-      else if (!node.variant) {
+      // The first value is remembered for the rewrite (and counted); a
+      // string too long to be written back as a literal is not kept.
+      if (node.vn === undefined) {
+        node.vn = 1;
+        if ((typeof v === 'string' && v.length > MAX_LITERAL) || (isT(v, 'part') && sizeOf(v) > 2 * MAX_LITERAL)) node.variant = true;
+        else { node.val = v; if (v && (typeof v === 'object' || typeof v === 'string')) this.keepVal(v); }
+      } else if (!node.variant) {
         node.vn++;
         const a = node.val;
-        if (!(a === v || (isUnk(a) && isUnk(v)))) node.variant = true;
+        if ((typeof a === 'string' || a !== v) && !this.same(a, v)) node.variant = true;
       }
       // Code inside a loop is loop code, even when this run went round
       // once: it keeps its text.
@@ -1198,10 +1661,12 @@ const JsEval = (() => {
         case 'tpl': {
           let s = node.parts[0];
           for (let i = 0; i < node.exprs.length; i++) {
-            const v = this.ev(node.exprs[i], scope);
+            const h = this.tmp(s);
+            const v = h ? this.evHolding(h, node.exprs[i], scope) : this.ev(node.exprs[i], scope);
             if (isUnk(v) || !isPrim(v) && !isT(v, 'arr')) fail();
-            s += toStr(v) + node.parts[i + 1];
-            if (s.length > this.b.maxString) fail();
+            const t = toStr(v);
+            if (s.length + t.length + node.parts[i + 1].length > this.b.maxString) fail();
+            s += t + node.parts[i + 1];
           }
           return s;
         }
@@ -1211,22 +1676,37 @@ const JsEval = (() => {
         case 'paren': return this.ev(node.x, scope);
         case 'seq': { let v; for (const x of node.items) v = this.ev(x, scope); return v; }
         case 'array': {
+          // Counted item by item as it is built: what it holds is held
+          // from the moment it is in it.
           const a = [];
+          this.slots(8);
+          const add = (x) => {
+            if (a.length >= MAX_ARRAY) fail();
+            a.push(x);
+            this.slots(1);
+            this.store(undefined, x);
+          };
           for (const it of node.items) {
-            if (it === null) { a.push(undefined); continue; }
-            if (it.k === 'spread') { const v = this.ev(it.x, scope); if (isT(v, 'arr')) a.push(...v.a); else if (typeof v === 'string') a.push(...Array.from(v)); else fail(); continue; }
-            a.push(this.ev(it, scope));
+            if (it === null) { add(undefined); continue; }
+            if (it.k === 'spread') {
+              const v = this.ev(it.x, scope);
+              if (isT(v, 'arr')) { this.b.work(v.a.length); for (const x of v.a) add(x); }
+              else if (typeof v === 'string') { this.b.work(v.length); for (const x of v) add(x); }
+              else fail();
+              continue;
+            }
+            add(this.ev(it, scope));
           }
           return { t: 'arr', a };
         }
         case 'object': {
-          const p = new Map();
+          const o = { t: 'obj', p: new Map() };
           for (const pr of node.props) {
             const k = pr.key.k === 'lit' ? String(pr.key.v) : this.ev(pr.key, scope);
             if (isUnk(k)) continue;
-            p.set(toStr(k), pr.value.k === 'fn' ? this.makeFn(pr.value, scope) : this.ev(pr.value, scope));
+            this.setProp(o, k, pr.value.k === 'fn' ? this.makeFn(pr.value, scope) : this.ev(pr.value, scope), true);
           }
-          return { t: 'obj', p };
+          return o;
         }
         case 'fn': {
           const f = this.makeFn(node, scope);
@@ -1239,7 +1719,9 @@ const JsEval = (() => {
         case 'un': return this.evUnary(node, scope);
         case 'update': return this.evUpdate(node, scope);
         case 'bin': {
-          const a = this.ev(node.a, scope), b = this.ev(node.b, scope);
+          const a = this.ev(node.a, scope);
+          const h = this.tmp(a);
+          const b = h ? this.evHolding(h, node.b, scope) : this.ev(node.b, scope);
           return this.binop(node.op, a, b);
         }
         case 'nary': return this.evNary(node, scope);
@@ -1251,7 +1733,8 @@ const JsEval = (() => {
         case 'assign': return this.evAssign(node, scope);
         case 'member': {
           const o = this.ev(node.obj, scope);
-          const k = node.computed ? this.ev(node.prop, scope) : node.prop.v;
+          let k = node.prop.v;
+          if (node.computed) { const h = this.tmp(o); k = h ? this.evHolding(h, node.prop, scope) : this.ev(node.prop, scope); }
           return this.getProp(o, k, node);
         }
         case 'call': return this.evCall(node, scope);
@@ -1306,7 +1789,8 @@ const JsEval = (() => {
         else v = this.ev(node.x, scope);
       } else {
         const cur = this.ev(node.target, scope);
-        const r = this.ev(node.x, scope);
+        const h = this.tmp(cur);
+        const r = h ? this.evHolding(h, node.x, scope) : this.ev(node.x, scope);
         v = this.binop(node.op.slice(0, -1), cur, r);
       }
       this.assignTo(node.target, v, scope);
@@ -1316,8 +1800,17 @@ const JsEval = (() => {
     assignTo(target, v, scope) {
       if (target.k === 'id') { this.setVar(target.name, v, scope); return; }
       if (target.k === 'member') {
-        const o = this.ev(target.obj, scope);
-        const k = target.computed ? this.ev(target.prop, scope) : target.prop.v;
+        const h = this.tmp(v);
+        let o, k;
+        if (h) {
+          try {
+            o = this.ev(target.obj, scope);
+            k = target.computed ? this.ev(target.prop, scope) : target.prop.v;
+          } finally { this.untmp(h); }
+        } else {
+          o = this.ev(target.obj, scope);
+          k = target.computed ? this.ev(target.prop, scope) : target.prop.v;
+        }
         if (isUnk(k)) { if (isT(o, 'arr') || isT(o, 'obj')) { /* an unknown key: the container is unknown now */ this.taint(target.obj, scope); } return; }
         this.setProp(o, k, v);
       }
@@ -1327,16 +1820,36 @@ const JsEval = (() => {
       if (objNode.k === 'id') this.setVar(objNode.name, unk(objNode), scope);
     }
 
-    setProp(o, k, v) {
+    // A property or an array item written. An object takes up to 4 096
+    // properties (an object literal any number); what each holds is
+    // counted (see `store`).
+    setProp(o, k, v, literal) {
       if (isT(o, 'arr')) {
         const key = toStr(k);
-        if (key === 'length') { const n = toNum(v); if (n >= 0 && n <= MAX_ARRAY && Number.isInteger(n)) { this.b.work(Math.abs(n - o.a.length)); o.a.length = n; } return; }
-        if (/^(?:0|[1-9]\d{0,7})$/.test(key)) { const i = +key; if (i > MAX_ARRAY) fail(); if (i >= o.a.length) this.b.work(i - o.a.length); o.a[i] = v; return; }
+        if (key === 'length') {
+          const n = toNum(v);
+          if (n >= 0 && n <= MAX_ARRAY && Number.isInteger(n)) { this.b.work(Math.abs(n - o.a.length)); this.slots(n - o.a.length); o.a.length = n; }
+          return;
+        }
+        if (/^(?:0|[1-9]\d{0,7})$/.test(key)) {
+          const i = +key;
+          if (i > MAX_ARRAY) fail();
+          if (i >= o.a.length) { this.b.work(i - o.a.length); this.slots(i + 1 - o.a.length); }
+          this.store(o.a[i], v);
+          o.a[i] = v;
+          return;
+        }
         return;
       }
       if (isT(o, 'obj') || isT(o, 'fn') || isT(o, 'native') || isT(o, 'host')) {
-        if (o.p.size < 4096) o.p.set(toStr(k), v);
-        if (isT(o, 'host')) this.hostSet(o, toStr(k), v);
+        const key = toStr(k);
+        const has = o.p.has(key);
+        if (has || literal || o.p.size < 4096) {
+          if (!has) this.slots(4);
+          this.store(o.p.get(key), v);
+          o.p.set(key, v);
+        }
+        if (isT(o, 'host')) this.hostSet(o, key, v);
       }
     }
 
@@ -1356,7 +1869,10 @@ const JsEval = (() => {
       }
       let acc = this.ev(node.items[0], scope);
       for (let i = 1; i < node.items.length; i++) {
-        const b = this.ev(node.items[i], scope);
+        const it = node.items[i];
+        let b;
+        const h = it.k === 'lit' ? 0 : this.tmp(acc);
+        b = h ? this.evHolding(h, it, scope) : this.ev(it, scope);
         acc = this.binop(op, acc, b, node);
       }
       return acc;
@@ -1370,9 +1886,11 @@ const JsEval = (() => {
       return null;
     }
 
+    // A function's text: the source it was read from (the file's, or an
+    // eval layer's code).
     fnSource(f) {
       const n = f.node;
-      return n && this.srcOf ? this.srcOf(n) : 'function () { [native code] }';
+      return n && typeof n.src === 'string' ? n.src.slice(n.s, n.e) : 'function () { [native code] }';
     }
 
     binop(op, a, b) {
@@ -1381,6 +1899,8 @@ const JsEval = (() => {
         fail();
       }
       if (isT(a, 'part') || isT(b, 'part')) { if (op === '+') return this.partial(a, b); fail(); }
+      // Comparing two long strings reads them.
+      if (typeof a === 'string' && typeof b === 'string' && op !== '+' && a.length > 256 && b.length > 256) this.b.work(Math.min(a.length, b.length));
       switch (op) {
         case '+': {
           const x = this.toPrim(a), y = this.toPrim(b);
@@ -1438,94 +1958,152 @@ const JsEval = (() => {
         else out.push(x);
       }
       if (out.length > 64) fail();
+      let len = 0;
+      for (const x of out) if (typeof x === 'string') len += x.length;
+      if (len > this.b.maxString) fail();
       return { t: 'part', p: out };
     }
 
     // A regular expression the script builds runs on the page's thread
-    // against text the script controls, and a JavaScript regex cannot be
-    // stopped once it runs. Only the plain shapes deobfuscation needs are
-    // run: no quantified group, no back-reference or look-around, at most
-    // one unbounded quantifier (and then on at most 16 KiB of text: one
-    // `+` that fails backtracks over the whole subject from every start).
+    // (or the worker's) against text the script controls, and a
+    // JavaScript regex cannot be stopped once it runs. It is read first
+    // (`regexShape`): what cannot be bounded is refused (a quantified
+    // group, a back-reference, look-around, more than one unbounded
+    // quantifier), and each call then runs only when the worst its shape
+    // can cost on that text is under the budget's `maxRegexCost`
+    // (`regexCall`).
     makeRegex(body, flags) {
       if (typeof safeRegex !== 'function') fail();
       const src = String(body);
       const f = String(flags || '').replace(/[^gimsuy]/g, '');
       if (src.length > 512) fail();
-      let unbounded = 0;
-      for (let i = 0, inClass = false; i < src.length; i++) {
-        const c = src[i];
-        if (c === '\\') {
-          const n = src[i + 1] || '';
-          if (/[1-9k]/.test(n)) fail();
-          i++;
-          continue;
-        }
-        if (inClass) { if (c === ']') inClass = false; continue; }
-        if (c === '[') { inClass = true; continue; }
-        if (c === '(' && src[i + 1] === '?' && /[=!<]/.test(src[i + 2] || '')) fail();
-        if (c === ')' && /[*+?{]/.test(src[i + 1] || '')) fail();
-        if (c === '*' || c === '+') unbounded++;
-        if (c === '{' && /^\{\d+,\}/.test(src.slice(i))) unbounded++;
-      }
-      if (unbounded > 1) fail();
+      this.b.work(src.length * 8);
+      const shape = regexShape(src, f);
+      if (!shape) fail();
       const r = safeRegex(src, f);
       if (!r || !r.ok || r.warning) fail();
-      return { t: 're', re: r.regex, src, flags: f, maxSubject: unbounded ? 16 * 1024 : 256 * 1024 };
+      return { t: 're', re: r.regex, src, flags: f, shape };
+    }
+
+    // Run `fn` (one call of the engine on `subject` with `re`) when its
+    // worst case is within the budget, else the value is unknown. The
+    // clock is read after it.
+    regexCall(re, subject, fn) {
+      if (subject.length > this.b.maxString) fail();
+      if (regexCost(re.shape, subject.length) > this.b.maxRegexCost) fail();
+      this.b.work(subject.length * 2);
+      const out = fn();
+      this.b.check();
+      return out;
     }
 
     // ── Calls ──
 
+    // A call's arguments, evaluated; the long ones are counted while the
+    // call holds them (`args.held`, given back by the caller).
+    argList(list, scope, spreadUnknown) {
+      const out = [];
+      let held = 0;
+      try {
+        for (const a of list) {
+          if (a.k === 'spread') {
+            if (spreadUnknown) { out.push(unk(a)); continue; }
+            const v = this.ev(a.x, scope);
+            if (!isT(v, 'arr') || out.length + v.a.length > MAX_ARRAY) fail();
+            this.b.work(v.a.length);
+            const h = v.a.length * SLOT_BYTES;
+            this.b.hold(h);
+            held += h;
+            for (const x of v.a) out.push(x);
+            continue;
+          }
+          const v = this.ev(a, scope);
+          out.push(v);
+          if (typeof v === 'string' ? v.length >= 1024 : (v && typeof v === 'object' && v.t === 'part')) held += this.tmp(v);
+        }
+      } catch (e) {
+        this.b.release(held);
+        throw e;
+      }
+      // Rare: only a call holding something long carries the count.
+      if (held) out.held = held;
+      return out;
+    }
+
     evCall(node, scope) {
       const callee = node.callee;
-      const argv = () => {
-        const out = [];
-        for (const a of node.args) {
-          if (a.k === 'spread') { const v = this.ev(a.x, scope); if (isT(v, 'arr')) out.push(...v.a); else fail(); }
-          else out.push(this.ev(a, scope));
-        }
-        return out;
-      };
       if (callee.k === 'id' && (callee.name === 'eval' || callee.name === 'execScript') && !this.lookup(callee.name, scope)) {
-        const args = argv();
-        const code = args[0];
-        if (typeof code !== 'string') return isUnk(code) ? unk(node) : code;
-        const r = this.runLayer(node, code, 'eval', scope, node.args[0] && node.args[0].k !== 'lit');
-        return r === undefined ? undefined : r;
+        const args = this.argList(node.args, scope);
+        const d0 = this.depth;
+        try {
+          const code = args[0];
+          if (typeof code !== 'string') return isUnk(code) ? unk(node) : code;
+          const r = this.runLayer(node, code, 'eval', scope, node.args[0] && node.args[0].k !== 'lit');
+          return r === undefined ? undefined : r;
+        } catch (e) {
+          this.depth = d0;
+          if (isStackError(e)) return unk(node);
+          throw e;
+        } finally { if (args.held) this.b.release(args.held); }
       }
       if (callee.k === 'member') {
         const o = this.ev(callee.obj, scope);
-        const k = callee.computed ? this.ev(callee.prop, scope) : callee.prop.v;
-        const args = argv();
-        if (isUnk(o) || isUnk(k)) return unk(node);
-        const key = toStr(k);
-        // `document.write(html)`: a layer of the page.
-        if (isT(o, 'host') && o.name === 'document' && (key === 'write' || key === 'writeln') && typeof args[0] === 'string') {
-          this.runLayer(node, args.map(x => (typeof x === 'string' ? x : '')).join(''), 'document.write', scope, true);
-          return undefined;
-        }
-        if (isPrim(o) || isT(o, 'arr') || isT(o, 're')) return this.primMethod(o, key, args, node);
-        const f = this.getProp(o, key, node);
-        if (isT(f, 'fn') || isT(f, 'native')) return this.call(f, o, args, node);
-        if (isT(o, 'host')) return this.hostCall(o, key, args, node);
-        return unk(node);
+        const ho = this.tmp(o);
+        if (!ho) return this.methodCall(node, callee, o, scope);
+        try { return this.methodCall(node, callee, o, scope); } finally { this.untmp(ho); }
       }
       const f = this.ev(callee, scope);
-      const args = argv();
-      if (isT(f, 'fn') || isT(f, 'native')) return this.call(f, undefined, args, node);
+      const args = this.argList(node.args, scope);
+      if (!args.held) return (isT(f, 'fn') || isT(f, 'native')) ? this.call(f, undefined, args, node) : unk(node);
+      try {
+        if (isT(f, 'fn') || isT(f, 'native')) return this.call(f, undefined, args, node);
+        return unk(node);
+      } finally { this.b.release(args.held); }
+    }
+
+    // `o.m(args)` / `o[k](args)`, `o` evaluated.
+    methodCall(node, callee, o, scope) {
+      const k = callee.computed ? this.ev(callee.prop, scope) : callee.prop.v;
+      const args = this.argList(node.args, scope);
+      if (!args.held) return this.method(node, o, k, args, scope);
+      try { return this.method(node, o, k, args, scope); } finally { this.b.release(args.held); }
+    }
+
+    method(node, o, k, args, scope) {
+      if (isUnk(o) || isUnk(k)) return unk(node);
+      const key = toStr(k);
+      // `document.write(html)`: a layer of the page.
+      if (isT(o, 'host') && o.name === 'document' && (key === 'write' || key === 'writeln') && typeof args[0] === 'string') {
+        let len = 0;
+        for (const x of args) if (typeof x === 'string') len += x.length;
+        if (len > this.b.maxString) return undefined;
+        this.runLayer(node, args.map(x => (typeof x === 'string' ? x : '')).join(''), 'document.write', scope, true);
+        return undefined;
+      }
+      if (isPrim(o) || isT(o, 'arr') || isT(o, 're')) return this.primMethod(o, key, args, node);
+      const f = this.getProp(o, key, node);
+      if (isT(f, 'fn') || isT(f, 'native')) return this.call(f, o, args, node);
+      if (isT(o, 'host')) return this.hostCall(o, key, args, node);
       return unk(node);
     }
 
     evNew(node, scope) {
       const c = this.ev(node.callee, scope);
-      const args = node.args.map(a => (a.k === 'spread' ? unk(a) : this.ev(a, scope)));
-      if (isT(c, 'native') && c.ctor) return c.ctor.call(this, args, node);
-      if (isT(c, 'fn')) {
-        const o = { t: 'obj', p: new Map() };
-        const r = this.call(c, o, args, node);
-        return (isT(r, 'obj') || isT(r, 'arr')) ? r : o;
-      }
-      return unk(node);
+      const args = this.argList(node.args, scope, true);
+      const d0 = this.depth;
+      try {
+        if (isT(c, 'native') && c.ctor) return c.ctor.call(this, args, node);
+        if (isT(c, 'fn')) {
+          const o = { t: 'obj', p: new Map() };
+          const r = this.call(c, o, args, node);
+          return (isT(r, 'obj') || isT(r, 'arr')) ? r : o;
+        }
+        return unk(node);
+      } catch (e) {
+        this.depth = d0;
+        if (isStackError(e)) return unk(node);
+        throw e;
+      } finally { if (args.held) this.b.release(args.held); }
     }
 
     getProp(o, k, node) {
@@ -1534,7 +2112,7 @@ const JsEval = (() => {
       if (typeof o === 'string') {
         if (key === 'length') return o.length;
         if (/^\d+$/.test(key)) return o[+key];
-        if (STRING_METHODS.has(key)) return { t: 'native', name: key, fn: (t, a, n) => this.primMethod(o, key, a, n), p: new Map() };
+        if (STRING_METHODS.has(key)) return { t: 'native', name: key, fn: (t, a, n) => this.primMethod(o, key, a, n), p: new Map(), extra: sizeOf(o) };
         return undefined;
       }
       if (isT(o, 'arr')) {
@@ -1549,12 +2127,21 @@ const JsEval = (() => {
       }
       if (isT(o, 'fn') || isT(o, 'native')) {
         if (o.p.has(key)) return o.p.get(key);
-        if (key === 'call') return { t: 'native', name: 'call', fn: (t, a, n) => this.call(o, a[0], a.slice(1), n), p: new Map() };
-        if (key === 'apply') return { t: 'native', name: 'apply', fn: (t, a, n) => this.call(o, a[0], isT(a[1], 'arr') ? a[1].a : [], n), p: new Map() };
-        if (key === 'bind') return { t: 'native', name: 'bind', fn: (t, a) => ({ t: 'native', name: 'bound', fn: (t2, a2, n2) => this.call(o, a[0], a.slice(1).concat(a2), n2), p: new Map() }), p: new Map() };
+        if (key === 'call') return { t: 'native', name: 'call', fn: (t, a, n) => this.call(o, a[0], a.slice(1), n), p: new Map(), of: o };
+        if (key === 'apply') return { t: 'native', name: 'apply', fn: (t, a, n) => this.call(o, a[0], isT(a[1], 'arr') ? a[1].a : [], n), p: new Map(), of: o };
+        if (key === 'bind') {
+          return {
+            t: 'native', name: 'bind', p: new Map(), of: o,
+            fn: (t, a) => {
+              let extra = 0;
+              for (const x of a) { extra += sizeOf(x); if (x && typeof x === 'object' && (x.t === 'fn' || x.t === 'native')) this.escape(x, null); }
+              return { t: 'native', name: 'bound', fn: (t2, a2, n2) => this.call(o, a[0], a.slice(1).concat(a2), n2), p: new Map(), of: o, extra };
+            },
+          };
+        }
         if (key === 'length') return isT(o, 'fn') ? o.params.length : 0;
         if (key === 'name') return o.name || '';
-        if (key === 'toString') return { t: 'native', name: 'toString', fn: () => this.toPrim(o), p: new Map() };
+        if (key === 'toString') return { t: 'native', name: 'toString', fn: () => this.toPrim(o), p: new Map(), of: o };
         return undefined;
       }
       if (isT(o, 'obj')) {
@@ -1572,6 +2159,19 @@ const JsEval = (() => {
 
     primMethod(o, key, a, node) {
       for (const x of a) if (isUnk(x) || isT(x, 'part')) return unk(node);
+      let r;
+      const d0 = this.depth;
+      try { r = this.prim0(o, key, a, node); } catch (e) { this.depth = d0; if (isStackError(e)) return unk(node); throw e; }
+      // A method on a long string or array may have taken a while (the
+      // engine flattens a string built by `+` the first time it is read):
+      // the clock is read after it.
+      let len = typeof o === 'string' ? o.length : isT(o, 'arr') ? o.a.length : 0;
+      for (const x of a) if (typeof x === 'string' && x.length > len) len = x.length;
+      if (len >= 4096) this.b.check();
+      return r;
+    }
+
+    prim0(o, key, a, node) {
       const b = this.b;
       if (typeof o === 'number') {
         if (key === 'toString') { const r = a[0] === undefined ? 10 : toNum(a[0]); if (!(r >= 2 && r <= 36)) fail(); return o.toString(r); }
@@ -1579,46 +2179,57 @@ const JsEval = (() => {
         fail();
       }
       if (typeof o === 'string') {
+        const L = o.length;
+        const cut = (r) => { b.work(r.length); return own(r, L); };
         switch (key) {
           case 'charAt': return o.charAt(toNum(a[0]) || 0);
           case 'charCodeAt': return o.charCodeAt(a[0] === undefined ? 0 : toNum(a[0]));
           case 'codePointAt': { const v = o.codePointAt(toNum(a[0]) || 0); return v === undefined ? undefined : v; }
-          case 'substr': b.work(o.length); return o.substr(toNum(a[0]) || 0, a[1] === undefined ? undefined : toNum(a[1]));
-          case 'substring': b.work(o.length); return o.substring(toNum(a[0]) || 0, a[1] === undefined ? undefined : toNum(a[1]));
-          case 'slice': b.work(o.length); return o.slice(toNum(a[0]) || 0, a[1] === undefined ? undefined : toNum(a[1]));
-          case 'indexOf': return o.indexOf(toStr(a[0]), toNum(a[1]) || 0);
-          case 'lastIndexOf': return a[1] === undefined ? o.lastIndexOf(toStr(a[0])) : o.lastIndexOf(toStr(a[0]), toNum(a[1]));
-          case 'includes': return o.includes(toStr(a[0]));
-          case 'startsWith': return o.startsWith(toStr(a[0]));
-          case 'endsWith': return o.endsWith(toStr(a[0]));
-          case 'toUpperCase': case 'toLocaleUpperCase': b.work(o.length); return o.toUpperCase();
-          case 'toLowerCase': case 'toLocaleLowerCase': b.work(o.length); return o.toLowerCase();
-          case 'trim': return o.trim();
-          case 'trimStart': case 'trimLeft': return o.replace(/^\s+/, '');
-          case 'trimEnd': case 'trimRight': return o.replace(/\s+$/, '');
+          case 'substr': return cut(o.substr(toNum(a[0]) || 0, a[1] === undefined ? undefined : toNum(a[1])));
+          case 'substring': return cut(o.substring(toNum(a[0]) || 0, a[1] === undefined ? undefined : toNum(a[1])));
+          case 'slice': return cut(o.slice(toNum(a[0]) || 0, a[1] === undefined ? undefined : toNum(a[1])));
+          case 'indexOf': case 'includes': {
+            const p = toStr(a[0]);
+            const from = Math.max(0, Math.min(L, key === 'indexOf' ? (toNum(a[1]) || 0) : 0));
+            const at = o.indexOf(p, from);
+            b.work((at < 0 ? L : at) - from + p.length);
+            return key === 'indexOf' ? at : at >= 0;
+          }
+          case 'lastIndexOf': { const p = toStr(a[0]); b.work(L + p.length); return ScriptEval.lastIndex(o, p, a[1] === undefined ? undefined : toNum(a[1])); }
+          case 'startsWith': case 'endsWith': { const p = toStr(a[0]); b.work(p.length); return key === 'startsWith' ? o.startsWith(p) : o.endsWith(p); }
+          case 'toUpperCase': case 'toLocaleUpperCase': b.work(L); return o.toUpperCase();
+          case 'toLowerCase': case 'toLocaleLowerCase': b.work(L); return o.toLowerCase();
+          case 'trim': return cut(o.trim());
+          case 'trimStart': case 'trimLeft': return cut(o.trimStart());
+          case 'trimEnd': case 'trimRight': return cut(o.trimEnd());
           case 'toString': case 'valueOf': return o;
-          case 'concat': { let s = o; for (const x of a) { s += toStr(this.toPrim(x)); if (s.length > b.maxString) fail(); } return s; }
-          case 'repeat': { const n = toNum(a[0]); if (!(n >= 0) || o.length * n > b.maxString) fail(); b.work(o.length * n); return o.repeat(n); }
-          case 'padStart': case 'padEnd': { const n = toNum(a[0]); if (!(n >= 0) || n > b.maxString) fail(); b.work(n); return key === 'padStart' ? o.padStart(n, a[1] === undefined ? ' ' : toStr(a[1])) : o.padEnd(n, a[1] === undefined ? ' ' : toStr(a[1])); }
+          case 'concat': { let s = o; for (const x of a) { const t = toStr(this.toPrim(x)); if (s.length + t.length > b.maxString) fail(); s += t; } return s; }
+          case 'repeat': { const n = toNum(a[0]); if (!(n >= 0) || L * n > b.maxString) fail(); b.work(L * n); return o.repeat(n); }
+          case 'padStart': case 'padEnd': {
+            const n = toNum(a[0]);
+            if (!(n >= 0) || n > b.maxString) fail();
+            const f = a[1] === undefined ? ' ' : toStr(a[1]);
+            b.work(n + f.length);
+            return key === 'padStart' ? o.padStart(n, f) : o.padEnd(n, f);
+          }
           case 'split': {
-            b.work(o.length);
+            b.work(L);
+            const lim = a[1] === undefined ? undefined : toNum(a[1]) >>> 0;
             let parts;
-            if (a[0] === undefined) parts = [o];
-            else if (isT(a[0], 're')) parts = this.reSplit(o, a[0]);
-            else parts = o.split(toStr(a[0]));
-            if (a[1] !== undefined) parts = parts.slice(0, toNum(a[1]));
+            if (a[0] === undefined) parts = lim === 0 ? [] : [o];
+            else if (isT(a[0], 're')) parts = this.reSplit(o, a[0], lim);
+            else parts = o.split(toStr(a[0]), lim);
             if (parts.length > MAX_ARRAY) fail();
-            return { t: 'arr', a: parts };
+            return this.newArr(L > 1024 ? parts.map(x => (typeof x === 'string' ? own(x, L) : x)) : parts);
           }
           case 'replace': case 'replaceAll': return this.strReplace(o, a[0], a[1], key === 'replaceAll', node);
           case 'match': {
             if (!isT(a[0], 're')) fail();
-            if (o.length > a[0].maxSubject) fail();
-            b.work(o.length * 4);
-            const subject = o;
-            const m = subject.match(a[0].re);
+            const re = a[0];
+            const m = this.regexCall(re, o, () => { re.re.lastIndex = 0; return o.match(re.re); });
             if (!m) return null;
-            return { t: 'arr', a: Array.from(m) };
+            if (m.length > MAX_ARRAY) fail();
+            return this.newArr(Array.from(m, x => (typeof x === 'string' ? own(x, L) : x)));
           }
           default: fail();
         }
@@ -1626,41 +2237,70 @@ const JsEval = (() => {
       if (isT(o, 'arr')) {
         const arr = o.a;
         switch (key) {
-          case 'join': {
-            const d = a[0] === undefined ? ',' : toStr(a[0]);
-            let len = 0;
-            const parts = arr.map(x => { if (isUnk(x) || isT(x, 'part')) fail(); const s = (x === undefined || x === null) ? '' : toStr(this.toPrim(x)); len += s.length + d.length; return s; });
-            if (len > b.maxString) fail();
-            b.work(len);
-            return parts.join(d);
-          }
+          case 'join': return joinArr(o, a[0] === undefined ? ',' : toStr(a[0]));
           case 'reverse': b.work(arr.length); arr.reverse(); return o;
-          case 'push': for (const x of a) { if (arr.length >= MAX_ARRAY) fail(); arr.push(x); } return arr.length;
+          case 'push': for (const x of a) { if (arr.length >= MAX_ARRAY) fail(); this.slots(1); this.store(undefined, x); arr.push(x); } return arr.length;
           case 'pop': return arr.pop();
           case 'shift': b.work(arr.length >>> 4); return arr.shift();
-          case 'unshift': if (arr.length + a.length > MAX_ARRAY) fail(); b.work(arr.length >>> 4); arr.unshift(...a); return arr.length;
-          case 'slice': b.work(arr.length); return { t: 'arr', a: arr.slice(a[0] === undefined ? 0 : toNum(a[0]), a[1] === undefined ? undefined : toNum(a[1])) };
-          case 'splice': { b.work(arr.length); const rem = arr.splice(toNum(a[0]) || 0, a[1] === undefined ? arr.length : toNum(a[1]), ...a.slice(2)); return { t: 'arr', a: rem }; }
-          case 'concat': { const out = arr.slice(); for (const x of a) { if (isT(x, 'arr')) out.push(...x.a); else out.push(x); if (out.length > MAX_ARRAY) fail(); } b.work(out.length); return { t: 'arr', a: out }; }
-          case 'indexOf': return arr.indexOf(a[0]);
-          case 'includes': return arr.includes(a[0]);
-          case 'toString': return this.primMethod(o, 'join', [], node);
+          case 'unshift': {
+            if (arr.length + a.length > MAX_ARRAY) fail();
+            b.work(arr.length + a.length);
+            this.slots(a.length);
+            for (const x of a) this.store(undefined, x);
+            const tail = arr.splice(0, arr.length);
+            for (const x of a) arr.push(x);
+            for (const x of tail) arr.push(x);
+            return arr.length;
+          }
+          case 'slice': b.work(arr.length); return this.newArr(arr.slice(a[0] === undefined ? 0 : toNum(a[0]), a[1] === undefined ? undefined : toNum(a[1])));
+          case 'splice': {
+            b.work(arr.length + a.length);
+            const ins = a.slice(2);
+            if (ins.length > 4096 || arr.length + ins.length > MAX_ARRAY) fail();
+            this.slots(ins.length);
+            for (const x of ins) this.store(undefined, x);
+            const rem = arr.splice.apply(arr, [toNum(a[0]) || 0, a[1] === undefined ? arr.length : toNum(a[1])].concat(ins));
+            return this.newArr(rem);
+          }
+          case 'concat': {
+            const out = arr.slice();
+            for (const x of a) {
+              if (isT(x, 'arr')) { if (out.length + x.a.length > MAX_ARRAY) fail(); for (const y of x.a) out.push(y); } else out.push(x);
+              if (out.length > MAX_ARRAY) fail();
+            }
+            return this.newArr(out);
+          }
+          case 'indexOf': case 'includes': {
+            // Each item compared; a long string the same length as the one
+            // looked for is read to the end.
+            let w = arr.length;
+            const t = a[0];
+            if (typeof t === 'string' && t.length > 256) for (const x of arr) if (typeof x === 'string' && x.length === t.length) w += t.length;
+            b.work(w);
+            return key === 'indexOf' ? arr.indexOf(t) : arr.includes(t);
+          }
+          case 'toString': return joinArr(o, ',');
           case 'map': case 'forEach': case 'filter': case 'reduce': case 'some': case 'every': case 'find': {
             const f = a[0];
             if (!isT(f, 'fn') && !isT(f, 'native')) fail();
+            // What `map` and `filter` collect is counted as it comes.
             const out = [];
             let acc = key === 'reduce' ? (a.length > 1 ? a[1] : arr[0]) : undefined;
             for (let i = key === 'reduce' && a.length < 2 ? 1 : 0; i < arr.length; i++) {
               b.tick(1);
               if (key === 'reduce') { acc = this.call(f, undefined, [acc, arr[i], i, o], node); continue; }
               const r = this.call(f, undefined, [arr[i], i, o], node);
-              if (key === 'map') out.push(r);
-              else if (key === 'filter') { if (truthy(r)) out.push(arr[i]); }
-              else if (key === 'some' && truthy(r)) return true;
+              if (key === 'map' || (key === 'filter' && truthy(r))) {
+                const x = key === 'map' ? r : arr[i];
+                if (out.length >= MAX_ARRAY) fail();
+                this.slots(1);
+                this.store(undefined, x);
+                out.push(x);
+              } else if (key === 'some' && truthy(r)) return true;
               else if (key === 'every' && !truthy(r)) return false;
               else if (key === 'find' && truthy(r)) return arr[i];
             }
-            if (key === 'map' || key === 'filter') return { t: 'arr', a: out };
+            if (key === 'map' || key === 'filter') { this.slots(8); return { t: 'arr', a: out }; }
             if (key === 'reduce') return acc;
             if (key === 'some') return false;
             if (key === 'every') return true;
@@ -1670,65 +2310,76 @@ const JsEval = (() => {
         }
       }
       if (isT(o, 're')) {
-        if (key === 'test') { const s = toStr(a[0]); if (s.length > o.maxSubject) fail(); b.work(s.length * 4); o.re.lastIndex = 0; return o.re.test(s); }
-        if (key === 'exec') { const s = toStr(a[0]); if (s.length > o.maxSubject) fail(); b.work(s.length * 4); const m = o.re.exec(s); return m ? { t: 'arr', a: Array.from(m) } : null; }
+        if (key === 'test') { const s = toStr(a[0]); return this.regexCall(o, s, () => { o.re.lastIndex = 0; return o.re.test(s); }); }
+        if (key === 'exec') {
+          const s = toStr(a[0]);
+          const m = this.regexCall(o, s, () => o.re.exec(s));
+          return m ? this.newArr(Array.from(m, x => (typeof x === 'string' ? own(x, s.length) : x))) : null;
+        }
         fail();
       }
       fail();
       return null;
     }
 
-    reSplit(s, r) {
-      if (s.length > r.maxSubject) fail();
-      this.b.work(s.length * 4);
-      return s.split(r.re);
+    reSplit(s, r, lim) {
+      const parts = this.regexCall(r, s, () => s.split(r.re, lim));
+      if (parts.length > MAX_ARRAY) fail();
+      return parts;
     }
 
+    // `replace` / `replaceAll`. With a regular expression the matches are
+    // walked here (one global pass of the engine, its cost checked first),
+    // and the text is built here, so it never grows past the longest
+    // string: a replacement such as "$'$'" repeats the rest of the subject
+    // for every match.
     strReplace(s, pat, rep, all, node) {
-      this.b.work(s.length);
-      if (isT(rep, 'fn') || isT(rep, 'native')) {
-        // A replacer function: run it per match, as the script would.
-        if (!isT(pat, 're')) {
-          const p = toStr(pat);
+      const b = this.b;
+      b.work(s.length);
+      const fnRep = isT(rep, 'fn') || isT(rep, 'native');
+      if (!isT(pat, 're')) {
+        const p = toStr(pat);
+        if (fnRep) {
+          // A replacer function, on the first match.
           const at = s.indexOf(p);
           if (at < 0) return s;
           const r = toStr(this.toPrim(this.call(rep, undefined, [p, at, s], node)));
+          if (s.length - p.length + r.length > b.maxString) fail();
           return s.slice(0, at) + r + s.slice(at + p.length);
         }
-        if (s.length > pat.maxSubject) fail();
-        let out = '', last = 0, n = 0;
-        const re = pat.re;
-        re.lastIndex = 0;
-        const global = pat.flags.includes('g') || all;
-        let m;
-        const lr = safeRegex(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g');
-        if (!lr || !lr.ok) fail();
-        const local = lr.regex;
-        while ((m = local.exec(s)) !== null) {
-          this.b.tick(1);
-          const r = toStr(this.toPrim(this.call(rep, undefined, Array.from(m).concat([m.index, s]), node)));
-          out += s.slice(last, m.index) + r;
-          if (out.length > this.b.maxString) fail();
-          last = m.index + m[0].length;
-          if (m[0] === '') local.lastIndex++;
-          if (!global || ++n > 1e6) break;
-        }
-        return out + s.slice(last);
+        const r = toStr(this.toPrim(rep));
+        if (!all) { const at = s.indexOf(p); if (at < 0) return s; if (s.length - p.length + r.length > b.maxString) fail(); return s.slice(0, at) + r + s.slice(at + p.length); }
+        const parts = s.split(p);
+        if (s.length + (parts.length - 1) * (r.length - p.length) > b.maxString) fail();
+        b.work(s.length + (parts.length - 1) * r.length);
+        return parts.join(r);
       }
-      const r = toStr(this.toPrim(rep));
-      let out;
-      if (isT(pat, 're')) {
-        if (s.length > pat.maxSubject) fail();
-        this.b.work(s.length * 4);
-        const re = all && !pat.flags.includes('g') ? null : pat.re;
-        if (!re) fail();
-        re.lastIndex = 0;
-        out = s.replace(re, r);
-      } else {
-        const p = toStr(pat);
-        out = all ? s.split(p).join(r) : s.replace(p, () => r);
+      if (all && !pat.flags.includes('g')) fail();
+      const r = fnRep ? null : toStr(this.toPrim(rep));
+      const global = pat.flags.includes('g') || all;
+      // A plain replacement that cannot outgrow the longest string: the
+      // engine's own replace.
+      if (!fnRep && r.indexOf('$') < 0 && s.length + (s.length + 1) * r.length <= b.maxString) {
+        return this.regexCall(pat, s, () => { pat.re.lastIndex = 0; return s.replace(pat.re, r); });
       }
-      if (out.length > this.b.maxString) fail();
+      if (regexCost(pat.shape, s.length) > b.maxRegexCost) fail();
+      const lr = safeRegex(pat.re.source, pat.re.flags.includes('g') ? pat.re.flags : pat.re.flags + 'g');
+      if (!lr || !lr.ok) fail();
+      const local = lr.regex;
+      local.lastIndex = 0;
+      let out = '', last = 0, n = 0, m;
+      const add = (t) => { if (out.length + t.length > b.maxString) fail(); out += t; };
+      while ((m = local.exec(s)) !== null) {
+        b.tick(1 + (m[0].length >>> 6));
+        add(s.slice(last, m.index));
+        if (fnRep) add(toStr(this.toPrim(this.call(rep, undefined, Array.from(m).concat([m.index, s]), node))));
+        else add(expandReplacement(r, m, s, b));
+        last = m.index + m[0].length;
+        if (m[0] === '') local.lastIndex++;
+        if (!global || ++n > 1e6) break;
+      }
+      b.check();
+      add(s.slice(last));
       return out;
     }
 
@@ -1772,18 +2423,22 @@ const JsEval = (() => {
       let buf = o.p.get('_buf') || new Uint8Array(0);
       if (key === 'Open' || key === 'Close') return undefined;
       if (key === 'Write' && isT(args[0], 'bytes')) {
+        // Each write copies what the stream holds: work, and the stream's
+        // buffer grows where it is kept.
+        if (buf.length + args[0].b.length > this.b.maxString) fail();
+        this.b.work(buf.length + args[0].b.length);
         const nb = new Uint8Array(buf.length + args[0].b.length); nb.set(buf); nb.set(args[0].b, buf.length);
-        if (nb.length > this.b.maxString) fail();
-        o.p.set('_buf', nb);
+        this.setProp(o, '_buf', nb);
         return undefined;
       }
       if (key === 'ReadText') {
         const pos = Number(o.p.get('Position') || 0);
         const bytes = buf.subarray(pos);
+        this.b.work(bytes.length);
         const cs = String(o.p.get('Charset') || 'unicode').toLowerCase();
         if (/^(?:unicode|utf-16|utf-16le)$/.test(cs)) return new TextDecoder('utf-16le').decode(bytes.length & 1 ? bytes.subarray(0, bytes.length - 1) : bytes);
         if (cs === 'utf-8') return new TextDecoder('utf-8').decode(bytes);
-        let s = ''; for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]); return s;
+        return latin1(bytes);
       }
       return unk(node);
     }
@@ -1805,30 +2460,63 @@ const JsEval = (() => {
       }));
       String_.p.set('fromCodePoint', nat('fromCodePoint', (t, a, node) => {
         if (a.some(x => isUnk(x) || isT(x, 'part'))) return unk(node);
+        if (a.length > self.b.maxString) fail();
         self.b.work(a.length);
-        try { return String.fromCodePoint(...a.slice(0, 65536).map(x => toNum(x))); } catch (_) { fail(); return null; }
+        let s = '';
+        try { for (let i = 0; i < a.length; i += 8192) s += String.fromCodePoint.apply(null, a.slice(i, i + 8192).map(x => toNum(x))); } catch (_) { fail(); }
+        if (s.length > self.b.maxString) fail();
+        return s;
       }));
       g.set('String', String_);
-      const Array_ = nat('Array', (t, a) => ({ t: 'arr', a: a.length === 1 && typeof a[0] === 'number' ? (a[0] <= MAX_ARRAY ? new Array(a[0]).fill(undefined) : fail()) : a.slice() }));
+      const Array_ = nat('Array', (t, a) => {
+        if (a.length === 1 && typeof a[0] === 'number') {
+          if (!(a[0] >= 0 && a[0] <= MAX_ARRAY && Number.isInteger(a[0]))) fail();
+          return self.newArr(new Array(a[0]).fill(undefined));
+        }
+        return self.newArr(a.slice());
+      });
       Array_.ctor = (a) => Array_.fn(null, a);
       Array_.p.set('isArray', nat('isArray', (t, a) => isT(a[0], 'arr')));
-      Array_.p.set('from', nat('from', (t, a) => { if (typeof a[0] === 'string') return { t: 'arr', a: Array.from(a[0]) }; if (isT(a[0], 'arr')) return { t: 'arr', a: a[0].a.slice() }; fail(); return null; }));
+      Array_.p.set('from', nat('from', (t, a) => {
+        if (typeof a[0] === 'string') { if (a[0].length > MAX_ARRAY) fail(); return self.newArr(Array.from(a[0])); }
+        if (isT(a[0], 'arr')) return self.newArr(a[0].a.slice());
+        fail();
+        return null;
+      }));
       g.set('Array', Array_);
       const Math_ = { t: 'obj', p: new Map() };
-      for (const k of ['floor', 'ceil', 'round', 'abs', 'min', 'max', 'pow', 'sqrt', 'trunc', 'sign']) Math_.p.set(k, nat(k, (t, a, node) => { if (a.some(isUnk)) return unk(node); return Math[k](...a.map(x => toNum(x))); }));
+      for (const k of ['floor', 'ceil', 'round', 'abs', 'min', 'max', 'pow', 'sqrt', 'trunc', 'sign']) {
+        Math_.p.set(k, nat(k, (t, a, node) => {
+          if (a.some(isUnk)) return unk(node);
+          if (k === 'min' || k === 'max') {
+            self.b.work(a.length);
+            let r = k === 'min' ? Infinity : -Infinity;
+            for (const x of a) r = Math[k](r, toNum(x));
+            return r;
+          }
+          return Math[k](toNum(a[0]), toNum(a[1]));
+        }));
+      }
       Math_.p.set('random', nat('random', (t, a, node) => unk(node)));
       Math_.p.set('PI', Math.PI);
       g.set('Math', Math_);
-      g.set('parseInt', nat('parseInt', (t, a, node) => { if (a.some(isUnk)) return unk(node); return parseInt(toStr(self.toPrim(a[0])), a[1] === undefined ? undefined : toNum(a[1])); }));
-      g.set('parseFloat', nat('parseFloat', (t, a, node) => { if (a.some(isUnk)) return unk(node); return parseFloat(toStr(self.toPrim(a[0]))); }));
-      g.set('isNaN', nat('isNaN', (t, a, node) => (isUnk(a[0]) ? unk(node) : isNaN(toNum(a[0])))));
-      g.set('Number', nat('Number', (t, a, node) => (isUnk(a[0]) ? unk(node) : toNum(self.toPrim(a[0])))));
+      const text = (v) => { const x = toStr(self.toPrim(v)); self.b.work(x.length); return x; };
+      g.set('parseInt', nat('parseInt', (t, a, node) => { if (a.some(isUnk)) return unk(node); return parseInt(text(a[0]), a[1] === undefined ? undefined : toNum(a[1])); }));
+      g.set('parseFloat', nat('parseFloat', (t, a, node) => { if (a.some(isUnk)) return unk(node); return parseFloat(text(a[0])); }));
+      g.set('isNaN', nat('isNaN', (t, a, node) => (isUnk(a[0]) ? unk(node) : isNaN(toNum(typeof a[0] === 'string' ? text(a[0]) : a[0])))));
+      g.set('Number', nat('Number', (t, a, node) => (isUnk(a[0]) ? unk(node) : toNum(text(a[0])))));
       g.set('Boolean', nat('Boolean', (t, a, node) => (isUnk(a[0]) ? unk(node) : !!truthy(a[0]))));
+      // A function of one string; what it returns may be several times
+      // longer (`escape`, `encodeURI`: up to nine characters for one).
       const strFn = (name, f) => nat(name, (t, a, node) => {
         if (a.some(x => isUnk(x) || isT(x, 'part'))) return unk(node);
         const s = toStr(self.toPrim(a[0]));
-        self.b.work(s.length);
-        try { return f(s); } catch (_) { fail(); return null; }
+        self.b.work(s.length * 2);
+        let r;
+        try { r = f(s); } catch (e) { if (e === FAIL) throw e; fail(); }
+        if (r.length > self.b.maxString) fail();
+        self.b.work(r.length);
+        return r;
       });
       g.set('unescape', strFn('unescape', s => s.replace(/%u([0-9a-fA-F]{4})|%([0-9a-fA-F]{2})/g, (m, u, h) => String.fromCharCode(parseInt(u || h, 16)))));
       g.set('escape', strFn('escape', s => escape(s)));
@@ -1836,8 +2524,8 @@ const JsEval = (() => {
       g.set('decodeURI', strFn('decodeURI', s => decodeURI(s)));
       g.set('encodeURIComponent', strFn('encodeURIComponent', s => encodeURIComponent(s)));
       g.set('encodeURI', strFn('encodeURI', s => encodeURI(s)));
-      g.set('atob', strFn('atob', s => { const b = b64decode(s); if (!b) throw new Error('b64'); let t = ''; for (let i = 0; i < b.length; i++) t += String.fromCharCode(b[i]); return t; }));
-      g.set('btoa', strFn('btoa', s => { if (/[^\x00-\xff]/.test(s)) throw new Error('latin1'); return b64encode(s); }));
+      g.set('atob', strFn('atob', s => { const b = b64decode(s); if (!b) throw new Error('b64'); return latin1(b); }));
+      g.set('btoa', strFn('btoa', s => { if (/[^\x00-\xff]/.test(s)) throw new Error('latin1'); if (s.length / 3 * 4 > self.b.maxString) fail(); return b64encode(s); }));
       const Fn = nat('Function', (t, a, node) => self.makeFunctionFromStrings(a, node));
       Fn.ctor = (a, node) => self.makeFunctionFromStrings(a, node);
       g.set('Function', Fn);
@@ -1866,7 +2554,12 @@ const JsEval = (() => {
       g.set('RegExp', RegExp_);
       const Obj = nat('Object', (t, a) => ({ t: 'obj', p: new Map() }));
       Obj.ctor = () => ({ t: 'obj', p: new Map() });
-      Obj.p.set('keys', nat('keys', (t, a) => { if (isT(a[0], 'obj')) return { t: 'arr', a: Array.from(a[0].p.keys()) }; if (isT(a[0], 'arr')) return { t: 'arr', a: a[0].a.map((_, i) => String(i)) }; fail(); return null; }));
+      Obj.p.set('keys', nat('keys', (t, a) => {
+        if (isT(a[0], 'obj')) return self.newArr(Array.from(a[0].p.keys()));
+        if (isT(a[0], 'arr')) return self.newArr(a[0].a.map((_, i) => String(i)));
+        fail();
+        return null;
+      }));
       g.set('Object', Obj);
     }
 
@@ -1875,9 +2568,13 @@ const JsEval = (() => {
     makeFunctionFromStrings(a, node) {
       if (a.some(x => typeof x !== 'string')) return unk(node);
       const body = a.length ? a[a.length - 1] : '';
+      let plen = 0;
+      for (let i = 0; i < a.length - 1; i++) plen += a[i].length;
+      if (plen > 4096) return unk(node);
       const params = a.slice(0, -1).join(',').split(',').map(x => x.trim()).filter(Boolean);
       const code = body;
       if (!node.layers) node.layers = [];
+      this.b.work(code.length);
       let layer = node.layers.find(l => l.code === code);
       if (!layer) {
         if (this.layerDepth >= this.b.maxLayers) return unk(node);
@@ -1886,6 +2583,8 @@ const JsEval = (() => {
         if (this.codeCache.size < 64) this.codeCache.set(code, prog);
         layer = { kind: 'Function', code, built: true, prog, layers: [], text: null };
         if (!this.layerStack.length) layer.prog0 = this.currentProg;
+        // The layer, and the function and the wrapper made below.
+        this.b.hold(4 * OBJECT_BYTES + sizeOf(code));
         if (node.layers.length < 8) node.layers.push(layer);
         (this.layerStack.length ? this.layerStack[this.layerStack.length - 1].layers : this.rootLayers).push(layer);
       }
@@ -1907,6 +2606,13 @@ const JsEval = (() => {
     'toUpperCase', 'toLowerCase', 'toLocaleUpperCase', 'toLocaleLowerCase', 'trim', 'trimStart', 'trimEnd', 'trimLeft', 'trimRight', 'toString', 'valueOf', 'concat', 'repeat',
     'padStart', 'padEnd', 'split', 'replace', 'replaceAll', 'match']);
   const ARRAY_METHODS = new Set(['join', 'reverse', 'push', 'pop', 'shift', 'unshift', 'slice', 'splice', 'concat', 'indexOf', 'includes', 'toString', 'map', 'forEach', 'filter', 'reduce', 'some', 'every', 'find']);
+
+  // Bytes as text, one character a byte.
+  function latin1(bytes) {
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+    return s;
+  }
 
   const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   function b64decode(s) {
@@ -1962,7 +2668,7 @@ const JsEval = (() => {
       case 'call': return [n.callee].concat(n.args);
       case 'new': return [n.callee].concat(n.args);
       case 'array': return n.items.filter(Boolean);
-      case 'object': return [].concat(...n.props.map(p => (p.key.k === 'lit' ? [p.value] : [p.key, p.value])));
+      case 'object': { const out = []; for (const p of n.props) { if (p.key.k !== 'lit') out.push(p.key); out.push(p.value); } return out; }
       case 'tpl': return n.exprs;
       case 'fn': return [n.body];
       case 'prog': case 'block': return n.body;
@@ -1975,21 +2681,66 @@ const JsEval = (() => {
       case 'while': case 'dowhile': return [n.cond, n.body];
       case 'forin': case 'forof': return [n.obj, n.body];
       case 'try': return [n.block].concat(n.handler ? [n.handler] : [], n.fin ? [n.fin] : []);
-      case 'switch': return [n.disc].concat(...n.cases.map(c => (c.test ? [c.test] : []).concat(c.body)));
+      case 'switch': { const out = [n.disc]; for (const c of n.cases) { if (c.test) out.push(c.test); for (const st of c.body) out.push(st); } return out; }
       default: return [];
     }
   }
 
+  // Does a function read `arguments` (itself, through an arrow function
+  // inside, or perhaps through `eval`)? Read once per function.
+  function usesArguments(fn, budget) {
+    if (fn.usesArgs !== undefined) return fn.usesArgs;
+    let found = false, n = 0;
+    const walk = (x) => {
+      if (found || !x || typeof x !== 'object') return;
+      n++;
+      if (x.k === 'id' && (x.name === 'arguments' || x.name === 'eval')) { found = true; return; }
+      if (x.k === 'fn' && x !== fn && !x.arrow) return;
+      if (x.k === 'fdecl') return;
+      for (const c of childrenOf(x)) walk(c);
+      if (x.k === 'for' && x.init && x.init.k === 'var') walk(x.init);
+    };
+    walk(fn.body);
+    budget.work(n);
+    fn.usesArgs = found;
+    return found;
+  }
+
+  // What the rewrite writes and remembers, at most: the literals it
+  // writes in place of expressions (beyond, expressions keep their
+  // text), and the strings it hands on as resolved.
+  const REWRITE_OUT = 1024 * 1024;
+  const RESOLVED_MAX = 8192;
+  const RESOLVED_CHARS = 4 * 1024 * 1024;
+
   class Rewriter {
-    constructor(budget) { this.b = budget; this.resolved = []; this.depth = 0; this.keys = 0; }
+    constructor(budget, room) { this.b = budget; this.room = room; this.resolved = []; this.depth = 0; this.keys = 0; }
+
+    // A literal for `v`, while the rewrite has room for it.
+    lit(v) {
+      if (this.room.out + v.length > REWRITE_OUT) return null;
+      this.b.work(v.length);
+      const t = jsLiteral(v);
+      this.room.out += t.length;
+      return t;
+    }
+
+    remember(r) {
+      const len = typeof r === 'string' ? r.length : r.v.length;
+      if (this.resolved.length >= RESOLVED_MAX || this.room.noted + len > RESOLVED_CHARS) return;
+      this.room.noted += len;
+      this.resolved.push(r);
+    }
 
     replacement(n, src) {
       // A string literal written in escapes (`'\x57\x53…'`) reads as text.
       if (n.k === 'lit' && n.str && !n.name) {
         const raw = src.slice(n.s, n.e);
+        this.b.work(raw.length);
         if (!/\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F{]|[0-7])/.test(raw)) return null;
-        this.resolved.push({ v: n.v, lits: [] });
-        return jsLiteral(n.v);
+        const t = this.lit(n.v);
+        if (t !== null) this.remember({ v: n.v, lits: [] });
+        return t;
       }
       if (n.vn === undefined || n.variant || n.inLoop) return null;
       if (n.k === 'lit' || n.k === 'id' || n.k === 'fn' || n.k === 'this' || n.k === 'array' || n.k === 'object' || n.k === 'spread' || n.k === 'seq') return null;
@@ -1998,11 +2749,19 @@ const JsEval = (() => {
       const v = n.val;
       if (typeof v === 'string') {
         if (v.length > MAX_LITERAL) return null;
-        this.note(v, n, src);
-        return jsLiteral(v);
+        const t = this.lit(v);
+        if (t !== null) this.note(v, n, src);
+        return t;
       }
       if (isT(v, 'part')) {
-        const text = v.p.map(x => (typeof x === 'string' ? jsLiteral(x) : this.text(x.node, src))).join(' + ');
+        const parts = [];
+        for (const x of v.p) {
+          const t = typeof x === 'string' ? this.lit(x) : this.text(x.node, src);
+          if (t === null) return null;
+          parts.push(t);
+        }
+        const text = parts.join(' + ');
+        this.b.work(text.length + (n.e - n.s));
         if (text.replace(/\s+/g, '') === src.slice(n.s, n.e).replace(/\s+/g, '')) return null;
         for (const x of v.p) if (typeof x === 'string' && x.length >= 3) this.note(x, n, src);
         return '(' + text + ')';
@@ -2014,17 +2773,19 @@ const JsEval = (() => {
     // is new against its literals as written (escapes and all), one that
     // reads variables against the whole source.
     note(v, n, src) {
+      if (this.resolved.length >= RESOLVED_MAX) return;
       const lits = [];
       let pure = true, seen = 0;
       const walk = (x) => {
         if (!x || !pure || ++seen > 4096) { pure = false; return; }
         if (x.k === 'lit') { if (typeof x.v === 'string' && !x.name) lits.push(src.slice(x.s, x.e)); return; }
-        if (x.k === 'tpl') lits.push(...x.parts);
+        if (x.k === 'tpl') for (const p of x.parts) lits.push(p);
         if (x.k === 'id' && !/^(?:String|unescape|atob|decodeURIComponent|decodeURI|parseInt|Math|undefined)$/.test(x.name)) { pure = false; return; }
         for (const c of childrenOf(x)) walk(c);
       };
       walk(n);
-      this.resolved.push(pure ? { v, lits } : v);
+      this.b.work(seen * 8);
+      this.remember(pure ? { v, lits } : v);
     }
 
     text(n, src) {
@@ -2077,15 +2838,21 @@ const JsEval = (() => {
     inline(layer) {
       if (!layer.prog) return null;
       const t = this.layerText(layer);
-      this.resolved.push(layer.code);
-      return '/* ' + layer.kind + ' runs this code (decoded by Loupe): */\n' + t.replace(/\s+$/, '') + '\n/* end of ' + layer.kind + ' */';
+      if (this.room.out + t.length > REWRITE_OUT) return null;
+      this.room.out += t.length;
+      this.b.work(t.length);
+      this.remember(layer.code);
+      return '/* ' + layer.kind + ' runs this code (decoded by Loupe): */\n' + t.trimEnd() + '\n/* end of ' + layer.kind + ' */';
     }
 
+    // A layer's code, rewritten while the run's rewrites have room (else
+    // as it was run).
     layerText(layer) {
       if (layer.text !== null) return layer.text;
       layer.text = layer.code;
-      if (layer.kind === 'document.write') { layer.text = layer.code; return layer.text; }
+      if (layer.kind === 'document.write' || this.room.out + layer.code.length > REWRITE_OUT) return layer.text;
       const t = this.text(layer.prog, layer.prog.src);
+      this.room.out += t.length;
       layer.text = t;
       return t;
     }
@@ -2093,7 +2860,16 @@ const JsEval = (() => {
 
   // ── Running a script ────────────────────────────────────────────────────
 
+  // Layers a run reports, at most (depth first; the rest are left out).
+  const MAX_LAYER_RECORDS = 64;
+
   function run(sources, budget) {
+    const savedBudget = RUN_BUDGET;
+    RUN_BUDGET = budget;
+    try { return run0(sources, budget); } finally { RUN_BUDGET = savedBudget; }
+  }
+
+  function run0(sources, budget) {
     const vm = new Vm(budget);
     const progs = [];
     let stopped = null;
@@ -2105,8 +2881,8 @@ const JsEval = (() => {
       }
       for (const prog of progs) {
         vm.currentProg = prog;
-        vm.srcOf = (node) => prog.src.slice(node.s, node.e);
-        try { vm.runProgram(prog, vm.global); } catch (e) { if (e instanceof Thrown || e === FAIL) continue; throw e; }
+        vm.depth = 0;
+        try { vm.runProgram(prog, vm.global); } catch (e) { vm.depth = 0; if (e instanceof Thrown || e === FAIL) continue; throw e; }
       }
       budget.capped(ScriptEval.VISIT_STEPS, () => {
         // Functions the script defined and never called: once, arguments
@@ -2119,7 +2895,7 @@ const JsEval = (() => {
           for (const st of fns) {
             const f = vm.global.vars.get(st.name);
             if (!isT(f, 'fn') || f.calls > 0) continue;
-            try { vm.call(f, undefined, f.params.map(p => unk({ k: 'id', name: p, s: 0, e: 0 })), st); } catch (e) { if (e instanceof BudgetError || e instanceof RangeError) throw e; }
+            try { vm.call(f, undefined, f.params.map(p => unk({ k: 'id', name: p, s: 0, e: 0 })), st); } catch (e) { vm.depth = 0; if (e instanceof BudgetError || isStackError(e)) throw e; }
           }
         }
         // Callbacks handed to something unknown (`fetch(…).then(function…)`)
@@ -2127,40 +2903,53 @@ const JsEval = (() => {
         for (let i = 0; i < vm.made.length; i++) {
           const f = vm.made[i];
           if (f.calls > 0 || f.node.k !== 'fn') continue;
-          try { vm.call(f, undefined, f.params.map(p => unk({ k: 'id', name: p, s: 0, e: 0 })), f.node); } catch (e) { if (e instanceof BudgetError || e instanceof RangeError) throw e; }
+          try { vm.call(f, undefined, f.params.map(p => unk({ k: 'id', name: p, s: 0, e: 0 })), f.node); } catch (e) { vm.depth = 0; if (e instanceof BudgetError || isStackError(e)) throw e; }
         }
       });
     } catch (e) {
       if (e instanceof BudgetError) stopped = e.reason;
-      else if (e instanceof RangeError) stopped = 'the script nests too deep';
+      else if (isStackError(e)) stopped = 'the script nests too deep';
       else if (!(e instanceof Thrown || e === FAIL)) throw e;
     }
     stopped = stopped || vm.stopped;
-    const rb = ScriptEval.makeBudget({ maxSteps: 2_000_000, ms: 500 });
-    return progs.map(prog => {
-      const rw = new Rewriter(rb);
-      let text;
-      try { text = rw.text(prog, prog.src); } catch (e) { if (e instanceof BudgetError || e instanceof RangeError) text = prog.src; else throw e; }
-      const layers = [];
-      const conv = (l) => {
-        let t;
-        try { t = l.text !== null ? l.text : (l.prog ? rw.layerText(l) : l.code); } catch (e) { if (e instanceof BudgetError || e instanceof RangeError) t = l.code; else throw e; }
-        return { kind: l.kind, code: l.code, built: l.built, text: t, layers: [] };
-      };
-      const walk = (list, into) => { for (const l of list) { const c = conv(l); into.push(c); walk(l.layers, c.layers); } };
-      walk(vm.rootLayers.filter(l => l.prog0 === prog), layers);
-      const codes = [];
-      const cw = (list) => { for (const l of list) { codes.push(l.code); cw(l.layers); } };
-      cw(layers);
-      // Property names the script computes (`window[_0x1a(0x3)]`): a string
-      // table, read through code. Enough of them is obfuscation in itself.
-      return { text, layers, resolved: rw.resolved.concat(codes), stopped, computedKeys: rw.keys };
-    });
+    const rb = budget.startRewrite();
+    // What the rewrites of this run write and remember, together.
+    const room = { out: 0, noted: 0 };
+    try {
+      return progs.map(prog => {
+        const rw = new Rewriter(rb, room);
+        let text;
+        try { text = rw.text(prog, prog.src); } catch (e) { if (e instanceof BudgetError || isStackError(e)) text = prog.src; else throw e; }
+        const layers = [];
+        let records = 0;
+        const conv = (l) => {
+          let t;
+          try { t = l.text !== null ? l.text : (l.prog ? rw.layerText(l) : l.code); } catch (e) { if (e instanceof BudgetError || isStackError(e)) t = l.code; else throw e; }
+          return { kind: l.kind, code: l.code, built: l.built, text: t, layers: [] };
+        };
+        const walk = (list, into, depth) => {
+          for (const l of list) {
+            if (records >= MAX_LAYER_RECORDS || depth > 16) return;
+            records++;
+            const c = conv(l);
+            into.push(c);
+            walk(l.layers, c.layers, depth + 1);
+          }
+        };
+        walk(vm.rootLayers.filter(l => l.prog0 === prog), layers, 0);
+        const codes = [];
+        const cw = (list) => { for (const l of list) { codes.push(l.code); cw(l.layers); } };
+        cw(layers);
+        // Property names the script computes (`window[_0x1a(0x3)]`): a string
+        // table, read through code. Enough of them is obfuscation in itself.
+        return { text, layers, resolved: rw.resolved.concat(codes), stopped, computedKeys: rw.keys };
+      });
+    } finally { budget.endRewrite(rb); }
   }
 
   // ── Telling JavaScript from other text ──────────────────────────────────
 
-  const JS_SIGNS = /\b(?:var|let|const)\s+[\w$]+\s*=|\bfunction\s*[\w$]*\s*\(|;\s*$|\bnew\s+ActiveXObject\b|String\.fromCharCode|\.(?:split|join|reverse|replace|charCodeAt|substr|substring|slice)\s*\(|\beval\s*\(|\bWScript\.|\bdocument\.write\b|=>|\b(?:unescape|atob|require)\s*\(|['"]\s*\+\s*['"]|\b(?:window|document|navigator|location)\.[A-Za-z]|\\x[0-9a-fA-F]{2}\\x|\\u[0-9a-fA-F]{4}\\u/gm; /* safeRegex: builtin */
+  const JS_SIGNS = /\b(?:var|let|const)\s+[\w$]+\s*=|\bfunction\b[\s\w$]*\(|;\s*$|\bnew\s+ActiveXObject\b|String\.fromCharCode|\.(?:split|join|reverse|replace|charCodeAt|substr|substring|slice)\s*\(|\beval\s*\(|\bWScript\.|\bdocument\.write\b|=>|\b(?:unescape|atob|require)\s*\(|['"]\s*\+\s*['"]|\b(?:window|document|navigator|location)\.[A-Za-z]|\\x[0-9a-fA-F]{2}\\x|\\u[0-9a-fA-F]{4}\\u/gm; /* safeRegex: builtin */
   const VBS_SIGNS = /^[ \t]*(?:dim|set\s+\w+\s*=|sub|end\s+(?:sub|function|if)|option\s+explicit|on\s+error|execute(?:global)?\s)\b|"\s*&\s*"|\bchrw?\$?\s*\(/gim; /* safeRegex: builtin */
   const OTHER_SIGNS = /^\s*(?:import\s+\w+|from\s+\w[\w.]*\s+import|def\s+\w+\s*\(|<\?php|#!\/)|\$\{?\w+\}?\s*=|\[Convert\]|-join\b|\bIEX\b/gim; /* safeRegex: builtin */
 
@@ -2178,7 +2967,7 @@ const JsEval = (() => {
     return j > count(VBS_SIGNS, head, 50) && j > count(OTHER_SIGNS, head, 50);
   }
 
-  return { run, lex, parseProgram, looksJs, jsLiteral };
+  return { run, lex, parseProgram, looksJs, jsLiteral, regexShape, regexCost };
 })();
 
 Object.assign(EncodedContentDetector.prototype, {
@@ -2200,11 +2989,12 @@ Object.assign(EncodedContentDetector.prototype, {
     if (/<script\b/i.test(text) && (fmt === 'hta' || fmt === 'html' || fmt === 'wsf' || fmt === 'svg' || fmt === 'xml' || /^\s*</.test(text))) {
       regions = [];
       const re = /<script\b([^>]{0,512})>/gi;
+      const lower = text.toLowerCase();
       let m;
       while ((m = re.exec(text)) !== null && regions.length < 64) {
         const attrs = m[1] || '';
         const start = m.index + m[0].length;
-        const end = text.toLowerCase().indexOf('</script', start);
+        const end = lower.indexOf('</script', start);
         const stop = end < 0 ? text.length : end;
         re.lastIndex = stop;
         if (/\bvbs(?:cript)?\b|\.encode\b|\bsrc\s*=/i.test(attrs)) continue;

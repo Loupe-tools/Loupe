@@ -82,6 +82,8 @@ MIRRORS = [
             "SCRIPT_EVAL_MAX_STRING",
             "SCRIPT_EVAL_MAX_LAYERS",
             "SCRIPT_EVAL_MAX_OUTPUT",
+            "SCRIPT_EVAL_MAX_MEMORY",
+            "SCRIPT_EVAL_REGEX_COST",
         ],
     },
     {

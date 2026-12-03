@@ -28,7 +28,27 @@
 //
 // Bounds (PARSER_LIMITS.SCRIPT_EVAL_*) are per file: one budget object
 // rides on the root scan's `_finderBudget` and every layer and every
-// nested detector draws on it.
+// nested detector draws on it. It counts three things:
+//
+//   steps   — work: a statement, an expression, a token read, a pass of a
+//             loop is one; work over data one per 64 characters or slots.
+//             The clock is read whenever the count crosses a multiple of
+//             1024 and after anything that may take long (a regular
+//             expression), so no stretch between two readings is long.
+//   time    — the wall clock, read as above.
+//   memory  — an estimate, in bytes, of what the evaluation keeps alive:
+//             the parsed program (tokens while it is read, then its
+//             tree), strings held by variables, array slots, object
+//             properties and the values the rewrite remembers (two bytes
+//             a character), array slots and objects. A string the script
+//             builds and drops is not counted: the engine reclaims it.
+//             What a location holds is counted by its growth (a variable
+//             that goes from 1 MB to 1 MB + 1 character costs one), and
+//             what a function call or a branch held is given back when
+//             it ends.
+//
+// Running out of any of them stops the evaluation where it is, with what
+// it resolved so far, and the finding says which one ran out.
 // ════════════════════════════════════════════════════════════════════════════
 
 const ScriptEval = (() => {
@@ -40,38 +60,73 @@ const ScriptEval = (() => {
   const now = () => ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now());
 
   // One budget per file. `tick(n)` charges n steps and throws a
-  // BudgetError once the steps or the time are spent; the evaluator stops
-  // where it is and keeps what it resolved.
+  // BudgetError once the steps or the time are spent; `hold(bytes)` the
+  // same for memory. The evaluator stops where it is and keeps what it
+  // resolved.
   function makeBudget(overrides) {
     const o = overrides || {};
     const b = {
       steps: 0,
       maxSteps: o.maxSteps || L('SCRIPT_EVAL_STEPS', 5_000_000),
-      deadline: now() + (o.ms || L('SCRIPT_EVAL_MS', 2_000)),
+      ms: o.ms || L('SCRIPT_EVAL_MS', 2_000),
+      deadline: 0,
       maxString: o.maxString || L('SCRIPT_EVAL_MAX_STRING', 1024 * 1024),
       maxLayers: o.maxLayers || L('SCRIPT_EVAL_MAX_LAYERS', 8),
       maxOutput: o.maxOutput || L('SCRIPT_EVAL_MAX_OUTPUT', 512 * 1024),
       maxSource: o.maxSource || L('SCRIPT_EVAL_MAX_SOURCE', 1024 * 1024),
+      mem: 0,
+      maxMem: o.maxMem || L('SCRIPT_EVAL_MAX_MEMORY', 80 * 1024 * 1024),
+      // The cost a regular expression may have on one call (see
+      // jscript-obfuscation.js, `regexShape`).
+      maxRegexCost: o.maxRegexCost || L('SCRIPT_EVAL_REGEX_COST', 40_000_000),
       spent: null,
+      kind: null,
+      rewrite: null,
+      stop(kind, reason) {
+        this.spent = reason;
+        this.kind = kind;
+        throw new BudgetError(reason);
+      },
+      // The clock is read whenever the count reaches the next multiple of
+      // 1024 (`nextCheck`): a large charge never steps over the reading.
+      nextCheck: 1024,
       tick(n) {
         this.steps += n || 1;
         if (this.spent) throw new BudgetError(this.spent);
-        if (this.steps > this.maxSteps) { this.spent = 'step budget of ' + this.maxSteps.toLocaleString() + ' spent'; throw new BudgetError(this.spent); }
-        if ((this.steps & 1023) === 0 && now() > this.deadline) { this.spent = 'time budget spent'; throw new BudgetError(this.spent); }
+        if (this.steps > this.maxSteps) this.stop('steps', 'step budget of ' + this.maxSteps.toLocaleString() + ' spent');
+        if (this.steps >= this.nextCheck) {
+          this.nextCheck = (this.steps | 1023) + 1;
+          if (now() > this.deadline) this.stop('time', 'time budget spent');
+        }
       },
-      // Work proportional to a string's length: one step per 64 characters.
+      // Work proportional to a length (characters, slots): one step per 64.
       work(len) { this.tick(1 + (len >>> 6)); },
+      // Read the clock now: after a call that may have taken long.
+      check() {
+        if (this.spent) throw new BudgetError(this.spent);
+        if (now() > this.deadline) this.stop('time', 'time budget spent');
+      },
+      // Memory the evaluation keeps (an estimate in bytes), and memory it
+      // gives back (a call or a branch that ended).
+      hold(bytes) {
+        if (this.spent) throw new BudgetError(this.spent);
+        if (this.mem + bytes > this.maxMem) this.stop('memory', 'memory budget of ' + Math.round(this.maxMem / 1048576) + ' MiB spent');
+        this.mem += bytes;
+      },
+      release(bytes) { this.mem -= bytes; },
       // Run `fn` on at most `steps` more steps: the visit pass of the
       // evaluators (functions the script never called), which in a library
-      // is most of the work and finds little. Running out there is not
-      // running out for the file.
+      // is most of the work and finds little. Running out of those steps
+      // is not running out for the file; running out of time or memory is.
       capped(steps, fn) {
         const saved = this.maxSteps;
         this.maxSteps = Math.min(saved, this.steps + steps);
+        const capping = this.maxSteps !== saved;
         try { fn(); } catch (e) {
-          if (!(e instanceof BudgetError) || this.steps < this.maxSteps || this.maxSteps === saved) throw e;
+          if (!(e instanceof BudgetError) || !capping || this.kind !== 'steps' || this.steps > saved) throw e;
+          this.spent = null;
+          this.kind = null;
         } finally {
-          if (this.spent && this.steps <= saved && this.maxSteps !== saved && now() <= this.deadline) this.spent = null;
           this.maxSteps = saved;
         }
       },
@@ -81,9 +136,109 @@ const ScriptEval = (() => {
         this.maxSteps = Math.min(this.maxSteps, this.steps + Math.floor((this.maxSteps - this.steps) / 4));
         this.deadline = Math.min(this.deadline, now() + Math.max(0, this.deadline - now()) / 4);
       },
+      // The rewrite (writing the script back with what was resolved) has
+      // a budget of its own, so a script that spent this one still comes
+      // out; it is per file too, shared by every run's rewrite.
+      startRewrite() {
+        if (!this.rewrite) this.rewrite = { steps: REWRITE_STEPS, ms: REWRITE_MS };
+        const r = this.rewrite;
+        const rb = makeBudget({ maxSteps: Math.max(1, r.steps), ms: Math.max(1, r.ms), maxMem: this.maxMem, maxOutput: this.maxOutput });
+        rb.t0 = now();
+        return rb;
+      },
+      endRewrite(rb) {
+        const r = this.rewrite;
+        r.steps -= rb.steps;
+        r.ms -= now() - rb.t0;
+      },
     };
+    b.deadline = now() + b.ms;
     return b;
   }
+
+  // The rewrite's budget per file.
+  const REWRITE_STEPS = 2_000_000;
+  const REWRITE_MS = 400;
+
+  // What a value keeps alive where it is stored, in bytes: a string two
+  // a character (the worst case: a string with a character past U+00FF is
+  // two bytes a character), a partly known string its pieces, bytes their
+  // length, an unknown value or a function wrapper a small object. Arrays
+  // and objects are counted where they are made and as they grow.
+  function sizeOf(v) {
+    if (typeof v === 'string') return v.length * 2;
+    if (!v || typeof v !== 'object') return 0;
+    switch (v.t) {
+      // Bytes (a stream's buffer).
+      case undefined: return typeof v.byteLength === 'number' ? 64 + v.byteLength : 0;
+      case 'part': { let n = 64; for (const x of v.p) if (typeof x === 'string') n += x.length * 2; return n; }
+      case 'bytes': return 64 + v.b.length;
+      case 'unk': return 32;
+      // A function the evaluator makes for a method keeps what it was
+      // taken from (`s.indexOf`, `f.bind(null, x)`).
+      case 'native': return 128 + (v.extra || 0);
+      case 'obj': case 'fn': case 'host': return OBJECT_BYTES;
+      case 're': return 1024;
+      default: return 0;
+    }
+  }
+
+  // The host's stack running out (or a built-in refusing an argument):
+  // V8 throws a RangeError, SpiderMonkey an InternalError; one made in
+  // another realm (a test harness's sandbox) is not `instanceof` this
+  // realm's.
+  function isStackError(e) {
+    return e instanceof RangeError || (!!e && typeof e === 'object' && (e.name === 'RangeError' || e.name === 'InternalError'));
+  }
+
+  // `s.lastIndexOf(p, from)`. The engine's own is a plain search, a
+  // pattern's length times the text's in the worst case; a long pattern
+  // is looked for in the reversed text instead.
+  function lastIndex(s, p, from) {
+    const n = s.length, m = p.length;
+    let f = (from === undefined || Number.isNaN(from)) ? n : Math.max(0, Math.min(Math.trunc(from), n));
+    if (m <= 16 || n <= 4096) return s.lastIndexOf(p, f);
+    if (m > n) return -1;
+    f = Math.min(f, n - m);
+    const rev = (x) => x.split('').reverse().join('');
+    const j = rev(s).indexOf(rev(p), n - f - m);
+    return j < 0 ? -1 : n - j - m;
+  }
+
+  // A piece of a longer string. The engine keeps a long piece (13
+  // characters or more) as a view of the string it was cut from, which
+  // stays alive as long as the piece does: a short piece kept from a
+  // megabyte keeps the megabyte. A piece that drops more than a few
+  // characters is copied, so what is counted for it is what it holds.
+  // (Dropping a few, `Mid(s, 3)` in a loop that eats a string from the
+  // front, keeps the view: it holds little more than it is.)
+  function own(piece, whole) {
+    if (piece.length >= 13 && whole - piece.length > 8) return (piece + '\u0000').slice(0, -1);
+    return piece;
+  }
+
+  // Bytes counted per token while a program is read: the token list
+  // (given back when the parse ends) and the tree built from it (kept),
+  // both counted as the tokens are read, since both are alive while the
+  // parser runs. Measured: 67 to 75 bytes a token for the list, up to 72
+  // for the tree.
+  const TOKEN_BYTES = 80;
+  const TREE_BYTES = 72;
+  // An array slot (an array is counted eight more: the engine's object,
+  // and the room a growing array keeps); an object, a function or a scope
+  // a function keeps (the engine's object and its property map).
+  const SLOT_BYTES = 16;
+  const OBJECT_BYTES = 256;
+
+  // The host stack: expressions inside calls inside expressions nest
+  // the evaluator's own calls. Each expression, each call (twice) and
+  // each statement that holds statements counts one; past MAX_NEST a
+  // value is unknown. V8 with its default stack (about 1 MB, the page's
+  // thread and Node's) runs out at 1 000 to 3 000 by the heaviest
+  // nestings measured (a Select Case in Select Case inside recursion is
+  // the worst): half of that. Should a smaller stack run out first, the
+  // call it ran out in is unknown (`isStackError`).
+  const MAX_NEST = 500;
 
   // Names of the things a dropper hides: shells and LOLBins, the COM
   // objects scripts download, write and run with, download cradles. One
@@ -123,6 +278,27 @@ const ScriptEval = (() => {
     return bad <= n * 0.05;
   }
 
+  // A test for "may `t` be in `src`" (lower-cased both) by its pieces of
+  // eight characters: a piece of `t` that is nowhere in `src` says it is
+  // not; all of them there says it may be. Null for a short source, where
+  // a search is as cheap. Two megabytes of bits, made once per call.
+  function gramFilter(src) {
+    if (src.length < 65536) return null;
+    const BITS = 1 << 24, MASK = BITS - 1;
+    const set = new Uint8Array(BITS >>> 3);
+    const hash = (x, i) => {
+      let h = 7;
+      for (let k = 0; k < 8; k++) h = ((h << 5) - h + x.charCodeAt(i + k)) | 0;
+      h ^= h >>> 13;
+      return (h >>> 0) & MASK;
+    };
+    for (let i = 0; i + 8 <= src.length; i++) { const x = hash(src, i); set[x >>> 3] |= 1 << (x & 7); }
+    return (t) => {
+      for (let i = 0; i + 8 <= t.length; i++) { const x = hash(t, i); if (!(set[x >>> 3] & (1 << (x & 7)))) return false; }
+      return true;
+    };
+  }
+
   // Strong keywords, or two weak ones.
   function telling(kws) {
     let weak = 0;
@@ -134,8 +310,18 @@ const ScriptEval = (() => {
   const LARGE = 64 * 1024;
   // Steps the visit pass may take.
   const VISIT_STEPS = 1_000_000;
+  // What is read of a candidate after the evaluation: the resolved
+  // strings, for what is new (their length twice and an eighth of the
+  // source's each, in all); the new text handed to the other decoders;
+  // the layers' text, per file.
+  const NOVELTY_WORK = 64 * 1024 * 1024;
+  const NOVEL_TEXT = 256 * 1024;
+  const LAYER_TEXT = 2 * 1024 * 1024;
 
-  return { BudgetError, makeBudget, keywordsIn, iocCore, isText, telling, now, LARGE, VISIT_STEPS };
+  return {
+    BudgetError, makeBudget, sizeOf, own, lastIndex, isStackError, gramFilter, keywordsIn, iocCore, isText, telling, now, LARGE, VISIT_STEPS,
+    TOKEN_BYTES, TREE_BYTES, SLOT_BYTES, OBJECT_BYTES, MAX_NEST, NOVELTY_WORK, NOVEL_TEXT, LAYER_TEXT,
+  };
 })();
 
 Object.assign(EncodedContentDetector.prototype, {
@@ -158,38 +344,70 @@ Object.assign(EncodedContentDetector.prototype, {
   // `cand.resolved` holds strings (new against the whole source) and
   // `{ v, lits }` entries (a string an expression of literals and functions
   // built: new against those literals).
+  //
+  // The strings are the script's: what is read of them is bounded (a
+  // script can resolve thousands of long strings). Each one costs its
+  // length and a search of the source; past NOVELTY_WORK characters of
+  // that, the rest are not read.
   _scriptEvalNovelty(cand, sourceText) {
     const src = String(sourceText || '').toLowerCase();
     const srcKw = ScriptEval.keywordsIn(src);
     const texts = [];
+    let textLen = 0;
     const keywords = new Set();
     const iocs = [];
     const seenIoc = new Set();
+    const seen = new Set();
     let budget = 262144;
+    let work = ScriptEval.NOVELTY_WORK;
+    // Is `t` in the source? A search of the source each time, unless the
+    // source's 8-character pieces show it is not (most of what a script
+    // builds is not in its source).
+    const grams = ScriptEval.gramFilter(src);
+    const inSrc = (t) => {
+      if (grams && t.length >= 8 && !grams(t)) { work -= t.length; return false; }
+      work -= t.length + src.length / 8;
+      return src.includes(t);
+    };
     for (const r of (cand.resolved || [])) {
       const v = typeof r === 'string' ? r : (r && typeof r.v === 'string' ? r.v : '');
       if (!v || budget <= 0) continue;
+      const lits = (typeof r === 'string') ? null : r.lits;
+      let litLen = 0;
+      if (lits) for (const l of lits) litLen += l.length;
+      work -= v.length * 2 + litLen;
+      if (work < 0) break;
+      // The same string resolved again from the same literals (a decoder
+      // called in a loop) is read once.
+      if (v.length + litLen <= 4096) { const key = lits ? 'l' + v + '\u0000' + lits.join('\u0001') : 's' + v; if (seen.has(key)) continue; seen.add(key); }
       // Built binary data (a cabinet, an icon) holds any three letters
       // by chance: only text is read for words and indicators.
       if (!ScriptEval.isText(v)) continue;
       const low = v.toLowerCase();
-      if (src.includes(low)) continue;
-      const hay = (typeof r === 'string') ? src : r.lits.join('\n').toLowerCase();
+      if (inSrc(low)) continue;
+      const hay = !lits ? src : lits.join('\n').toLowerCase();
       const kwHere = (typeof r === 'string') ? srcKw : ScriptEval.keywordsIn(hay);
       let novel = false;
       for (const k of ScriptEval.keywordsIn(low)) if (!kwHere.has(k)) { keywords.add(k); novel = true; }
       const chunk = v.length > budget ? v.slice(0, budget) : v;
       budget -= chunk.length;
+      // Every indicator the extractor reads (a URL, an address, a path, an
+      // e-mail) has one of these characters: a string without any is not
+      // read for them.
+      if (!/[.:/\\@]/.test(chunk)) { if (novel || lits) { if (textLen + v.length <= ScriptEval.NOVEL_TEXT) { texts.push(v); textLen += v.length + 1; } } continue; }
+      work -= chunk.length * 8 + 4096;
       for (const i of (this._extractIOCsFromDecoded(new TextEncoder().encode(chunk)) || [])) {
         if (!i || !i.url || hasUnresolvedSentinel(i.url)) continue;
         // A path glued from a folder variable and a name is what scripts
         // do; a path only counts when literals and functions alone hid it.
         if (typeof r === 'string' && i.type !== IOC.URL && i.type !== IOC.IP && i.type !== IOC.UNC_PATH && i.type !== IOC.EMAIL) continue;
-        if (hay.includes(ScriptEval.iocCore(i.url)) || src.includes(i.url.toLowerCase())) continue;
+        if (work < 0) break;
+        const core = ScriptEval.iocCore(i.url);
+        if ((lits ? hay.includes(core) : inSrc(core)) || inSrc(i.url.toLowerCase())) continue;
         novel = true;
         if (!seenIoc.has(i.type + '\u0000' + i.url)) { seenIoc.add(i.type + '\u0000' + i.url); iocs.push(i); }
       }
-      if (novel || typeof r !== 'string') texts.push(v);
+      if ((novel || typeof r !== 'string') && textLen + v.length <= ScriptEval.NOVEL_TEXT) { texts.push(v); textLen += v.length + 1; }
     }
     return { keywords: Array.from(keywords), iocs, text: texts.join('\n') };
   },
@@ -223,12 +441,17 @@ Object.assign(EncodedContentDetector.prototype, {
     const langName = isVbs ? 'VBScript' : 'JScript';
     const cls = { type: langName, ext: isVbs ? '.vbs' : '.js' };
     const max = this._scriptEvalBudget().maxOutput;
-    const clip = (s) => (s.length > max ? s.slice(0, max) + '\n' + (isVbs ? "'" : '//') + ' … [truncated]' : s);
-    const text = clip(cand.deobfuscated);
+    const clip = (s, m) => (s.length > m ? s.slice(0, m) + '\n' + (isVbs ? "'" : '//') + ' … [truncated]' : s);
+    const text = clip(cand.deobfuscated, max);
     const bytesOf = (s) => new TextEncoder().encode(s);
 
+    // The layers' text, together, at most LAYER_TEXT characters a file:
+    // each layer is read for indicators and kept on its finding.
+    const eb = this._scriptEvalBudget();
+    if (eb.layerRoom === undefined) eb.layerRoom = ScriptEval.LAYER_TEXT;
     const layerFinding = (l, depth) => {
-      const t = clip(l.text || l.code || '');
+      const t = clip(l.text || l.code || '', Math.max(256, Math.min(max, eb.layerRoom)));
+      eb.layerRoom -= t.length;
       const b = bytesOf(t);
       const iocs = (this._extractIOCsFromDecoded(b) || []).filter(i => i && i.url && !hasUnresolvedSentinel(i.url));
       const kids = depth < 12 ? (l.layers || []).map(c => layerFinding(c, depth + 1)).filter(Boolean) : [];
