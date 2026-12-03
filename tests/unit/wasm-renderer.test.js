@@ -360,11 +360,24 @@ test('wasm: sourceMappingURL surfaces as URL IOC', async () => {
   assert.ok(urlIoc, `expected URL IOC for sourceMappingURL, got: ${JSON.stringify(f.interestingStrings)}`);
 });
 
-test('wasm: parse-error path emits info IOC, no crash', async () => {
+test('wasm: a module that does not parse is an incomplete analysis, no crash', async () => {
   const r = new WasmRenderer();
   const f = await r.analyzeForSecurity(new Uint8Array([0xde, 0xad]).buffer, 'bad.wasm');
   assert.equal(f.risk, 'low');
-  assert.ok(f.externalRefs.some((x) => x.type === IOC.INFO && /parse error/i.test(x.url)));
+  assert.ok(f.incomplete.some((x) => /WebAssembly module could not be read/.test(x.what) && x.severity === 'medium'), JSON.stringify(f.incomplete));
+});
+
+test('wasm: a module cut short still has what was read analysed, and says the rest was not', async () => {
+  const bytes = [
+    ...HEADER,
+    ...typeSection([], []),
+    ...importSection({ module: 'wasi_snapshot_preview1', field: 'proc_exec', kind: 0, typeIdx: 0 }),
+    // A section whose size runs past the end of the file.
+    0x07, 0x40, 0x01,
+  ];
+  const f = await new WasmRenderer().analyzeForSecurity(bufFrom(bytes), 'cut.wasm');
+  assert.ok(f.incomplete.some((x) => /Truncated section payload/.test(x.why)), JSON.stringify(f.incomplete));
+  assert.ok(f.externalRefs.some((x) => /proc_exec/.test(x.url || x.value || '')), JSON.stringify(f.externalRefs.map(x => x.url || x.value)));
 });
 
 test('wasm: modulehash is deterministic for same import set', async () => {

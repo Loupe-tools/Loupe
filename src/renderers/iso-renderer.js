@@ -135,6 +135,14 @@ class IsoRenderer {
 
     const bytes = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer);
     const entries = this._parseISO9660(bytes);
+    if (!entries) {
+      // No ISO 9660 volume to read: the image is cut short before it, or
+      // is another file system (UDF only, a raw disk) Loupe does not list.
+      analysisIncomplete(f, 'the disk image\'s file system could not be read, so the files in it were not analysed',
+        bytes.length < 16 * 2048 + 2048 ? 'the file ends before its volume descriptor (byte 32,768)' : 'no ISO 9660 volume descriptor', 'medium');
+    } else if (entries._vol && entries._vol.size) {
+      fileCutShort(f, 'the disk image', bytes.length, entries._vol.size, 'medium', 64 * 1024);
+    }
 
     if (entries && entries.files) {
       const files = entries.files.filter(e => !e.dir);

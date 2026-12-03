@@ -35,6 +35,13 @@ class EvtxDetector {
         ? prebuiltEvents
         : new EvtxRenderer()._parse(bytes);
       f.metadata.eventCount = events.length;
+      // Chunks the header counts that the file does not hold: cut short.
+      // (A log is a record of events, not a program: a note.)
+      if (bytes.length >= 0x2C && bytes[0] === 0x45 && bytes[1] === 0x6C && bytes[2] === 0x66 && bytes[3] === 0x46) {
+        const hdr = bytes[0x28] | (bytes[0x29] << 8);
+        const chunks = bytes[0x2A] | (bytes[0x2B] << 8);
+        if (hdr === 4096 && chunks > 0) fileCutShort(f, 'the event log', bytes.length, 4096 + chunks * 65536, incompleteSeverity('evtx'), 0);
+      }
       if (events.length) {
         const first = events[0], last = events[events.length - 1];
         if (first.timestamp) f.metadata.firstEvent = first.timestamp;
@@ -105,12 +112,7 @@ class EvtxDetector {
       // ── Extract IOCs from event data fields ─────────────────────────
       EvtxDetector._extractEvtxIOCs(events, f);
     } catch (e) {
-      pushIOC(f, {
-        type: IOC.INFO,
-        value: 'EVTX parse warning: ' + e.message,
-        severity: 'info',
-        bucket: 'externalRefs',
-      });
+      analysisIncomplete(f, 'the event log could not be read in full', e.message, incompleteSeverity('evtx'));
     }
     return f;
   }

@@ -966,6 +966,8 @@ class PlistRenderer {
     } catch (e) {
       findings.metadata.format = 'Property List (parse error)';
       findings.metadata.parseError = e.message;
+      // Its keys (a launch agent's program, its arguments) were not read.
+      analysisIncomplete(findings, 'the property list could not be read', e.message, 'medium');
       return findings;
     }
 

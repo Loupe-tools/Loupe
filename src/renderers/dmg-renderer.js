@@ -225,7 +225,12 @@ class DmgRenderer {
     }
 
     let udif;
-    try { udif = this._parseKoly(bytes); } catch (e) { return f; }
+    try { udif = this._parseKoly(bytes); } catch (e) {
+      // No UDIF trailer (it is the last 512 bytes): the image is cut short,
+      // or is not one Loupe reads. Its partitions were not listed.
+      analysisIncomplete(f, 'the disk image\'s partition map could not be read', (e && e.message) || String(e), 'medium');
+      return f;
+    }
 
     const parts = this._parsePartitions(bytes, udif);
     const strings = this._scanStrings(bytes);

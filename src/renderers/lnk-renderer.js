@@ -309,7 +309,13 @@ class LnkRenderer {
         bucket: 'externalRefs' });
       }
 
-    } catch (_) { /* parse failed — non-fatal */ }
+      // A shortcut whose strings or extra data run past the end of the
+      // file: its target or arguments may be among what is missing.
+      if (info.cut) analysisIncomplete(f, 'the shortcut is cut short: part of its target, arguments or extra data is past the end of the file', '', 'medium');
+
+    } catch (e) {
+      analysisIncomplete(f, 'the shortcut could not be read', (e && e.message) || String(e), 'medium');
+    }
 
     return f;
   }
@@ -358,7 +364,7 @@ class LnkRenderer {
       const idListSize = dv.getUint16(off, true);
       if (idListSize > 0 && off + 2 + idListSize <= bytes.length) {
         info.shellItems = this._walkIdList(bytes, off + 2, idListSize);
-      }
+      } else if (off + 2 + idListSize > bytes.length) info.cut = true;
       off += 2 + idListSize;
     }
 
@@ -366,6 +372,7 @@ class LnkRenderer {
     if (info.hasLinkInfo && off + 4 <= bytes.length) {
       const liSize = dv.getUint32(off, true);
       const liEnd = off + liSize;
+      if (liEnd > bytes.length) info.cut = true;
       if (off + 8 <= bytes.length) {
         const liHeaderSize = dv.getUint32(off + 4, true);
         const liFlags = dv.getUint32(off + 8, true);
@@ -402,6 +409,7 @@ class LnkRenderer {
     const stringFields = ['name', 'relativePath', 'workingDir', 'arguments', 'iconLocation'];
     const fieldFlags = [info.hasName, info.hasRelativePath, info.hasWorkingDir, info.hasArguments, info.hasIconLocation];
     for (let i = 0; i < stringFields.length; i++) {
+      if (fieldFlags[i] && off + 2 > bytes.length) info.cut = true;
       if (fieldFlags[i] && off + 2 <= bytes.length) {
         const charCount = dv.getUint16(off, true);
         off += 2;
@@ -410,12 +418,12 @@ class LnkRenderer {
           if (off + strBytes <= bytes.length) {
             info[stringFields[i]] = this._decodeUTF16(bytes, off, charCount);
             off += strBytes;
-          }
+          } else info.cut = true;
         } else {
           if (off + charCount <= bytes.length) {
             info[stringFields[i]] = this._decodeAnsi(bytes, off, charCount);
             off += charCount;
-          }
+          } else info.cut = true;
         }
       }
     }
@@ -434,7 +442,7 @@ class LnkRenderer {
     while (off + 8 <= bytes.length) {
       const blockSize = dv.getUint32(off, true);
       if (blockSize < 4 || blockSize === 0) break;
-      if (off + blockSize > bytes.length) break;
+      if (off + blockSize > bytes.length) { info.cut = true; break; }
       const sig = dv.getUint32(off + 4, true);
       const label = this._extraBlockLabel(sig);
       let detail = '';

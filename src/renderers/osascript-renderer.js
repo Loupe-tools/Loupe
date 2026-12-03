@@ -574,6 +574,13 @@ class OsascriptRenderer {
             }
             findings.metadata.format = parsedScpt.format;
             findings.metadata.hasEmbeddedSource = parsedScpt.hasSource;
+            /* A compiled script (FasdUAS) ends with the marker FA DE DE AD:
+               without it the file is cut short. */
+            const n = bytes.length;
+            if (n >= 16 && String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6]) === 'FasdUAS'
+                && !(bytes[n - 4] === 0xFA && bytes[n - 3] === 0xDE && bytes[n - 2] === 0xDE && bytes[n - 1] === 0xAD)) {
+                analysisIncomplete(findings, 'the compiled script is cut short (its end marker is missing)', 'what was past the cut was not analysed', 'medium');
+            }
             findings.metadata.extractedStringCount = parsedScpt.strings.length;
         } else {
             analysisText = this._decode(bytes);

@@ -162,7 +162,17 @@ class PkgRenderer {
     bucket: 'externalRefs' });
 
     let pkg;
-    try { pkg = await this._parse(bytes); } catch (e) { return f; }
+    try { pkg = await this._parse(bytes); } catch (e) {
+      // No table of contents: the scripts and files it lists are unknown.
+      analysisIncomplete(f, 'the installer package\'s table of contents could not be read, so its scripts and files were not analysed', (e && e.message) || String(e), 'medium');
+      return f;
+    }
+    // Files whose data the heap does not hold in full: cut short.
+    {
+      let need = 0;
+      for (const e of pkg.files) if (!e.dir && e.compSize > 0) need = Math.max(need, pkg.heapOffset + (e.offset || 0) + e.compSize);
+      fileCutShort(f, 'the installer package', bytes.length, need, 'medium', 0);
+    }
 
     // The files in the package, for the contents scan. A component's
     // Payload is the program the package installs, packed as one cpio
@@ -251,6 +261,9 @@ class PkgRenderer {
     for (const s of scripts.slice(0, 16)) {
       try {
         const body = await this._readScriptBody(bytes, pkg, s);
+        if (!body && s.compSize && s.uncompSize <= 256 * 1024) {
+          analysisIncomplete(f, 'an install script could not be read: `' + String(s.path || s.name).replace(/`/g, "'").slice(0, 120) + '`', 'its data would not decompress', 'medium');
+        }
         if (!body) continue;
         if (/\b(curl|wget)\b[^\n|]*\|\s*(ba)?sh\b/i.test(body)) {
           pushIOC(f, {
@@ -268,7 +281,10 @@ class PkgRenderer {
           pushIOC(f, { type: IOC.URL, url: u, severity: 'medium' , bucket: 'externalRefs' });
           if (f.externalRefs.length > 200) break;
         }
-      } catch (e) { /* keep going — one failed script shouldn't kill the analysis */ }
+      } catch (e) {
+        // Keep going: one failed script does not stop the others.
+        analysisIncomplete(f, 'an install script could not be read: `' + String(s.path || s.name).replace(/`/g, "'").slice(0, 120) + '`', (e && e.message) || String(e), 'medium');
+      }
       if (f.externalRefs.length > 200) break;
     }
 

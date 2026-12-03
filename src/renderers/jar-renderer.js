@@ -418,6 +418,12 @@ class JarRenderer {
   // its severity, and the renderer's tier is the highest of them.
   _applyBehaviour(f, result, units) {
     for (const r of result.rows) {
+      // Classes that were not read: the analysis is incomplete (what they
+      // do is unknown), not a finding about the archive.
+      if (r.id === 'not-analysed') {
+        analysisIncomplete(f, r.label, 'what they do is unknown', r.severity === 'medium' ? 'medium' : 'info');
+        continue;
+      }
       const where = r.unit ? ` (${r.unit})` : '';
       const ev = r.evidence.length ? ' — ' + r.evidence.join(' · ') : '';
       pushIOC(f, { type: IOC.PATTERN, value: r.label + where + ev, severity: r.severity, bucket: 'externalRefs' });

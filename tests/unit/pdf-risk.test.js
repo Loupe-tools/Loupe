@@ -215,7 +215,11 @@ async function analyseRaw(bytes) {
   const u8 = new Uint8Array(bytes);
   const f = await new Raw.PdfRenderer().analyzeForSecurity(u8.buffer, 'case.pdf');
   const drivers = f.externalRefs.filter(x => x.severity !== 'info').map(x => `${x.severity} ${x.url || x.value} ${x.note || ''}`);
-  return { tier: f.risk, drivers, rows: [], raw: true };
+  // A medium "Analysis incomplete" entry lifts the tier in the verdict
+  // (verdict.js), not in the renderer's own `risk`.
+  const lost = (f.incomplete || []).some(x => x.severity === 'medium');
+  const tier = lost && !(RANK[f.risk] >= RANK.medium) ? 'medium' : f.risk;
+  return { tier, drivers, rows: [], raw: true };
 }
 
 // Each case runs twice: through the Node build (pdf.js, YARA and the

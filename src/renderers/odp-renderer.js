@@ -81,7 +81,9 @@ class OdpRenderer {
             f.macroSize += src.length;
             const pats = autoExecPatterns(src);
             if (pats.length) { f.autoExec.push({ module: path, patterns: pats }); escalateRisk(f, 'high'); }
-          } catch (e) { }
+          } catch (e) {
+            analysisIncomplete(f, 'a Basic macro module could not be read: `' + path.replace(/`/g, "'").slice(0, 120) + '`', (e && e.message) || String(e), 'medium');
+          }
         }
       }
 
