@@ -649,6 +649,11 @@ APP_JS_FILES = [
     'src/renderers/macho-renderer.js',
     'src/renderers/x509-renderer.js',
     'src/renderers/pgp-renderer.js',
+    # java-class.js — Java class-file reader (constant pool, calls, literal
+    # strings, strings built from byte arrays); java-behaviour.js — rates
+    # what a JAR's classes do. Both before jar-renderer.js.
+    'src/renderers/java-class.js',
+    'src/renderers/java-behaviour.js',
     'src/renderers/jar-renderer.js',
     'src/renderers/svg-renderer.js',
     'src/renderers/osascript-renderer.js',

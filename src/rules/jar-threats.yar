@@ -23,24 +23,17 @@ rule Java_Deserialization_CommonsCollections {
 
 rule Java_Deserialization_Gadgets {
     meta:
-        description = "Code references known deserialization gadget classes — a bundled vulnerable library, a blocklist, or an exploit tool"
-        severity = "medium"
+        description = "Builds a deserialization gadget chain (ysoserial CommonsCollections shape): one class constructs the transformer and the map or comparator that triggers it"
+        severity = "high"
         category = "execution"
         mitre = "T1203"
         applies_to = "jar, plaintext"
     strings:
-        $cc1 = "InvokerTransformer" ascii
-        $cc2 = "ChainedTransformer" ascii
-        $cc3 = "InstantiateTransformer" ascii
-        $g1 = "TemplatesImpl" ascii
-        $g2 = "BeanComparator" ascii
-        $g3 = "ConvertedClosure" ascii
-        $g4 = "bsh/Interpreter" ascii
-        $g5 = "WrapperConnectionPoolDataSource" ascii
-        $g6 = "DiskFileItem" ascii
-        $g7 = "NativeJavaObject" ascii
+        $cp = /\x1e\n(?=[^\x1e]*\/(InvokerTransformer|InstantiateTransformer)\.<init>\x1f)(?=[^\x1e]*\/(ChainedTransformer\.<init>|LazyMap\.decorate|LazyMap\.lazyMap|TransformingComparator\.<init>|TiedMapEntry\.<init>)\x1f)/
+        $src1 = /new\s+(InvokerTransformer|InstantiateTransformer)\s*\(/
+        $src2 = /new\s+(ChainedTransformer|TransformingComparator|TiedMapEntry)\s*\(|LazyMap\.(decorate|lazyMap)\s*\(/
     condition:
-        2 of ($cc*, $g*)
+        $cp or ($src1 and $src2)
 }
 
 rule Java_JNDI_Injection {
@@ -67,65 +60,56 @@ rule Java_JNDI_Injection {
 
 rule Java_Remote_ClassLoader {
     meta:
-        description = "Loads classes from a hard-coded remote URL, or defines classes from Base64-decoded bytes"
+        description = "Loads classes from a hard-coded remote URL, or defines classes from Base64-decoded or decrypted bytes, in one class"
         severity = "high"
         category = "execution"
         mitre = "T1105"
         applies_to = "jar, plaintext"
     strings:
-        $def  = "defineClass" ascii
-        $url  = /URLClassLoader[\s\S]{0,2000}https?:\/\/[^\s"'<>]{4,200}\.(jar|class)\b|https?:\/\/[^\s"'<>]{4,200}\.(jar|class)\b[\s\S]{0,2000}URLClassLoader/
-        $b64a = "java/util/Base64" ascii
-        $b64b = "decodeBuffer" ascii
-        $b64c = "parseBase64Binary" ascii
+        $cp_url = /\x1e\n(?=[^\x1e]*\njava\/net\/URLClassLoader\.(<init>|newInstance)\x1f)(?=[^\x1e]*\nhttps?:\/\/[^\x1f\s\/]{4,100}\/[^\x1f\s]{0,200}\.(jar|class)\x1f)/
+        $cp_def = /\x1e\n(?=[^\x1e]*\.defineClass\x1f)(?=[^\x1e]*\n(java\/util\/Base64\$Decoder\.decode|javax\/crypto\/Cipher\.doFinal)\x1f)/
+        $src_url = /new\s+URLClassLoader\s*\([\s\S]{0,2000}https?:\/\/[^\s"'<>]{4,200}\.(jar|class)\b|https?:\/\/[^\s"'<>]{4,200}\.(jar|class)\b[\s\S]{0,2000}new\s+URLClassLoader\s*\(/
+        $src_def = /defineClass\s*\([\s\S]{0,1000}(getDecoder\(\)\.decode|\.doFinal)\s*\(|(getDecoder\(\)\.decode|\.doFinal)\s*\([\s\S]{0,1000}defineClass\s*\(/
     condition:
-        $url or ($def and any of ($b64a, $b64b, $b64c) and filesize < 2MB)
+        any of them
 }
 
 rule Java_Command_Execution {
     meta:
-        description = "Runs a shell through Runtime.exec or ProcessBuilder"
-        severity = "medium"
+        description = "Runs a shell (cmd /c, sh -c, PowerShell) through Runtime.exec or ProcessBuilder in one class: what build tools and launchers do, listed"
+        severity = "low"
         category = "execution"
         mitre = "T1059"
         applies_to = "jar, plaintext"
     strings:
-        $rt   = "getRuntime" ascii
-        $exec = "exec" ascii
-        $pb   = "ProcessBuilder" ascii
-        $sh   = /\/bin\/(ba)?sh\b|cmd(\.exe)?\s+\/c\b|powershell(\.exe)?\s+-/ nocase
+        $cp = /\x1e\n(?=[^\x1e]*\njava\/lang\/(Runtime\.exec|ProcessBuilder\.start)\x1f)(?=[^\x1e]*\n(cmd(\.exe)?( \/c)?|\/bin\/(ba)?sh( -c)?|powershell(\.exe)?( -[^\x1f\n]*)?)\x1f)/
+        $src_exec = /getRuntime\(\)\s*\.exec\s*\(|new\s+ProcessBuilder\s*\(/
+        $src_sh = /"(cmd(\.exe)?|\/bin\/(ba)?sh|powershell(\.exe)?)"|"(cmd(\.exe)?\s+\/c|\/bin\/(ba)?sh\s+-c|powershell(\.exe)?\s+-)/
     condition:
-        (($rt and $exec) or $pb) and $sh
+        $cp or ($src_exec and $src_sh)
 }
 
 rule Java_Reverse_Shell {
     meta:
-        description = "Java reverse shell pattern (Socket + exec + IO streams)"
+        description = "Java reverse shell: one class opens a socket, runs a shell and reads and writes the streams of both"
         severity = "critical"
         category = "command-and-control"
         mitre = "T1059"
         applies_to = "jar, plaintext"
     strings:
-        $sock = "Socket" ascii
-        $exec1 = "Runtime" ascii
-        $exec2 = "getRuntime" ascii
-        $exec3 = "exec" ascii
-        $exec4 = "ProcessBuilder" ascii
-        $io1 = "getInputStream" ascii
-        $io2 = "getOutputStream" ascii
-        $io3 = "InputStream" ascii
-        $io4 = "OutputStream" ascii
-        $shell1 = "/bin/sh" ascii
-        $shell2 = "/bin/bash" ascii
-        $shell3 = "cmd.exe" ascii
+        $cp = /\x1e\n(?=[^\x1e]*\njava\/net\/(Socket\.<init>|Socket\.connect|ServerSocket\.accept)\x1f)(?=[^\x1e]*\njava\/lang\/(Runtime\.exec|ProcessBuilder\.start)\x1f)(?=[^\x1e]*\njava\/lang\/Process\.get(Input|Output)Stream\x1f)(?=[^\x1e]*\njava\/net\/Socket\.get(Input|Output)Stream\x1f)(?=[^\x1e]*\n(cmd(\.exe)?|\/bin\/(ba)?sh|powershell(\.exe)?)\x1f)/
+        $src_sock = /new\s+Socket\s*\(/
+        $src_exec = /getRuntime\(\)\s*\.exec\s*\(|new\s+ProcessBuilder\s*\(/
+        $src_io = /\.getInputStream\s*\(\)/
+        $src_sh = /"(cmd(\.exe)?|\/bin\/(ba)?sh|powershell(\.exe)?)"/
     condition:
-        $sock and any of ($exec1, $exec4) and any of ($io1, $io2, $io3, $io4) and any of ($shell1, $shell2, $shell3)
+        $cp or all of ($src_*)
 }
 
 rule Java_Script_Engine {
     meta:
-        description = "Uses a Java script engine (Nashorn / javax.script) — can run code built at runtime"
-        severity = "medium"
+        description = "Uses a Java script engine (Nashorn / javax.script) to evaluate code: ordinary in templating and rule engines, listed"
+        severity = "low"
         category = "execution"
         mitre = "T1059.007"
         applies_to = "jar, plaintext"
@@ -141,8 +125,8 @@ rule Java_Script_Engine {
 
 rule Java_Agent_Instrumentation {
     meta:
-        description = "Java agent / bytecode instrumentation capabilities"
-        severity = "high"
+        description = "Java agent: a premain or agentmain entry point with bytecode instrumentation, how APM, coverage and mocking tools ship"
+        severity = "info"
         category = "defense-evasion"
         mitre = "T1055"
         applies_to = "jar, plaintext"
@@ -180,25 +164,17 @@ rule Java_Native_Library_Loading {
 
 rule Java_Network_RAT {
     meta:
-        description = "Remote access trojan patterns in Java (AWT Robot screen capture, global key hooks, clipboard, webcam) with a java.net socket — by the Java class names, which a script mentioning Robot or Socket does not have"
-        severity = "critical"
+        description = "Remote access trojan pattern: one class captures the screen, keys, webcam or microphone and writes to a socket or an HTTP upload"
+        severity = "high"
         category = "collection"
         mitre = "T1219"
         applies_to = "jar, plaintext"
     strings:
-        $rat1 = /java[.\/]awt[.\/]Robot\b/ ascii
-        $rat2 = "createScreenCapture" ascii
-        $rat3 = /java[.\/]awt[.\/]event[.\/]KeyListener\b/ ascii
-        $rat4 = "NativeKeyListener" ascii
-        $rat5 = "nativeKeyPressed" ascii
-        $rat6 = "getDefaultToolkit" ascii
-        $rat7 = "getSystemClipboard" ascii
-        $rat8 = /com[.\/]github[.\/]sarxos[.\/]webcam/ ascii
-        $net1 = /java[.\/]net[.\/]ServerSocket\b/ ascii
-        $net2 = /java[.\/]net[.\/]Socket\b/ ascii
-        $net3 = /java[.\/]net[.\/]DatagramSocket\b/ ascii
+        $cp = /\x1e\n(?=[^\x1e]*\n(java\/awt\/Robot\.createScreenCapture|[\w\/]*jnativehook\/GlobalScreen\.addNativeKeyListener|com\/github\/sarxos\/webcam\/Webcam\.getImage|javax\/sound\/sampled\/AudioSystem\.getTargetDataLine)\x1f)(?=[^\x1e]*\n(java\/net\/Socket\.getOutputStream|java\/net\/(Http)?URLConnection\.getOutputStream|javax\/net\/ssl\/HttpsURLConnection\.getOutputStream|java\/net\/DatagramSocket\.send)\x1f)/
+        $src_spy = /\.createScreenCapture\s*\(|addNativeKeyListener\s*\(|Webcam\.getDefault\s*\(|getTargetDataLine\s*\(/
+        $src_net = /new\s+Socket\s*\(|\.getOutputStream\s*\(\)|import\s+java\.net\.(Server)?Socket\s*;/
     condition:
-        2 of ($rat1, $rat2, $rat3, $rat4, $rat5, $rat6, $rat7, $rat8) and any of ($net1, $net2, $net3)
+        $cp or ($src_spy and $src_net)
 }
 
 rule Java_Cryptominer {
@@ -233,7 +209,7 @@ rule Java_Obfuscation_Allatori {
         mitre = "T1027"
         applies_to = "jar, plaintext"
     strings:
-        $a1 = "Allatori" ascii nocase
+        $a1 = "Allatori" ascii nocase fullword
         $a2 = "ALLATORIxDEMO" ascii
         $a3 = "com/allatori" ascii nocase
     condition:
@@ -249,7 +225,7 @@ rule Java_Obfuscation_ZKM {
         applies_to = "jar, plaintext"
     strings:
         $z1 = "ZKM" ascii
-        $z2 = "zelix" ascii nocase
+        $z2 = "zelix" ascii nocase fullword
         $z3 = "KlassMaster" ascii
     condition:
         any of ($z2, $z3)
@@ -270,7 +246,7 @@ rule Java_Security_Manager_Bypass {
 
 rule Java_Credential_Theft {
     meta:
-        description = "Reads the files Java stealers target — browser password and cookie stores, Discord tokens, crypto wallets, Minecraft sessions"
+        description = "Names the files Java stealers read: browser password and cookie stores, Discord tokens, crypto wallets beside another store, Minecraft sessions"
         severity = "high"
         category = "credential-access"
         mitre = "T1555.003"
@@ -287,7 +263,7 @@ rule Java_Credential_Theft {
         $w1 = /wallet\.dat|Exodus[\/\\]exodus\.wallet|Electrum[\/\\]wallets/ nocase
         $m1 = /launcher_accounts\.json|\.minecraft[\/\\]session/ nocase
     condition:
-        2 of ($b*) or $d1 or ($d2 and any of ($b*)) or $w1 or ($m1 and any of ($b*, $d1))
+        2 of ($b*) or $d1 or ($d2 and any of ($b*)) or ($w1 and any of ($b*, $d2, $m1)) or ($m1 and any of ($b*, $d1))
 }
 
 rule Java_File_Encryption_Ransomware {

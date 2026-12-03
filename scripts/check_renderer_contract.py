@@ -69,6 +69,8 @@ HELPER_FILES = {
     'virtual-text-view.js',# virtual-scroll line-numbered text view used by plaintext renderer
     'ole-cfb-parser.js',   # Compound File Binary parser used by office binaries
     'protobuf-reader.js',  # protobuf wire-format reader used by clickonce et al.
+    'java-class.js',       # Java class-file reader used by the JAR renderer
+    'java-behaviour.js',   # what a JAR's classes do, rated per class
 }
 
 # ── Regexes (each mirrors a build-time gate from scripts/build.py) ────────

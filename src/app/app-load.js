@@ -1268,7 +1268,7 @@ extendApp({
       this.findings = await r.analyzeForSecurity(buffer, file.name);
       // YARA also sees class constant pools and text resources.
       if (this.findings.augmentedBuffer) this.currentResult.yaraBuffer = this.findings.augmentedBuffer;
-      const docEl = await r.render(buffer, file.name);
+      const docEl = await r.render(buffer, file.name, this.findings);
       this._wireInnerFileListener(docEl, file.name);
       return { docEl };
     },
@@ -2182,7 +2182,7 @@ extendApp({
     try {
       const r = new JarRenderer();
       const buf = state.currentResult && state.currentResult.buffer;
-      const docEl = await r.render(buf, state.parentName);
+      const docEl = await r.render(buf, state.parentName, state.findings);
       this._wireInnerFileListener(docEl, state.parentName);
       pc.innerHTML = '';
       pc.appendChild(docEl);

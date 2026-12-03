@@ -364,23 +364,25 @@ const ReportFacts = (() => {
   function jar(out, f) {
     const j = f.jarInfo;
     if (!j) return;
+    const read = j.classesTotal != null && j.classesRead != null && j.classesRead < j.classesTotal
+      ? `${j.classesRead} of ${j.classesTotal}` : null;
     out.fields('jar', 'JAR', [
-      ['Main-Class', j.manifest && j.manifest.mainClass], ['Entries', j.entryCount != null ? j.entryCount : null],
-      ['Classes', arr(j.classes).length || null],
+      ['Main-Class', j.mainClass || (j.manifest && j.manifest.mainClass)], ['Entries', j.entryCount != null ? j.entryCount : null],
+      ['Classes', arr(j.classes).length || null], ['Classes analysed', read],
+      ['Native libraries', arr(j.nativeLibraries).length || null], ['Nested JARs', arr(j.nestedJars).length || null],
     ]);
     if (j.manifest && j.manifest.attrs) {
       out.fields('jar.manifest', 'MANIFEST.MF', Object.keys(j.manifest.attrs).map(k => [k, str(j.manifest.attrs[k])]), { keys: 'file' });
     }
-    const seen = new Set();
-    const apis = [];
-    for (const s of arr(j.suspiciousAPIs)) {
-      if (!s || seen.has(s.api)) continue;
-      seen.add(s.api);
-      apis.push([str(s.api), s.severity || 'medium', str(s.desc), s.mitre || null]);
-    }
-    out.table('jar.apis', 'Suspicious APIs', ['API', 'Severity', 'What', 'MITRE'], apis);
+    // What the code does, rated per class (JavaBehaviour.assess).
+    out.table('jar.behaviour', 'What the code does', ['Finding', 'Severity', 'Class', 'Evidence'],
+      arr(j.behaviour).map(r => [str(r.label), r.severity || 'info', str(r.unit) || null, join(r.evidence, ' · ')]));
+    // What it uses: listed, not rated.
+    out.table('jar.capabilities', 'APIs the code uses', ['Capability', 'Classes'],
+      arr(j.capabilities).map(c => [str(c.name), c.classes != null ? c.classes : null]));
     out.list('jar.obfuscation', 'Obfuscation indicators', arr(j.obfuscation).map(String), { keys: 'loupe' });
-    out.list('jar.embedded', 'Embedded JARs', arr(j.embeddedJars).map(e => (typeof e === 'string' ? e : (e && (e.name || e.path)) || '?')));
+    out.list('jar.native', 'Native libraries', arr(j.nativeLibraries).map(String));
+    out.list('jar.embedded', 'Embedded JARs', arr(j.nestedJars || j.embeddedJars).map(e => (typeof e === 'string' ? e : (e && (e.name || e.path)) || '?')));
     out.table('jar.certificates', 'Signing certificates', ['Subject', 'Issuer', 'SHA-256'],
       arr(j.signingCerts).map(c => [str((c.subject && c.subject.CN) || c.subjectStr), str(c.issuerStr), str(c.sha256)]));
     out.list('jar.config', 'Config files', arr(j.configFiles).map(String));
