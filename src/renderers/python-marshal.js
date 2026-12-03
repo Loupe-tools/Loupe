@@ -345,11 +345,21 @@ const PyMarshal = (() => {
       if (x === null) return [];
       throw new MarshalError('a code object\'s ' + what + ' is not a tuple');
     };
-    const names = (x, what) => tupleOf(x, what).map((n) => {
-      if (typeof n === 'string') return n;
-      if (n instanceof PyBytes) return asText(n);
-      throw new MarshalError('a code object\'s ' + what + ' holds something other than a name');
-    });
+    // One array per tuple in the data: code objects that share a names
+    // tuple by reference share its array, so 20,000 code objects naming
+    // one large tuple cost one array, not 20,000.
+    const namesOf = new Map();
+    const names = (x, what) => {
+      const shared = x && typeof x === 'object' ? namesOf.get(x) : undefined;
+      if (shared) return shared;
+      const out = tupleOf(x, what).map((n) => {
+        if (typeof n === 'string') return n;
+        if (n instanceof PyBytes) return asText(n);
+        throw new MarshalError('a code object\'s ' + what + ' holds something other than a name');
+      });
+      if (x && typeof x === 'object') namesOf.set(x, out);
+      return out;
+    };
     const textOf = (x, what) => {
       if (typeof x === 'string') return x;
       if (x instanceof PyBytes) return asText(x);
@@ -435,18 +445,29 @@ const PyMarshal = (() => {
     if (!parent) return 'module';
     if (n === '<lambda>') return 'lambda';
     if (/^<(listcomp|dictcomp|setcomp|genexpr)>$/.test(n)) return 'comprehension';
-    // A class body takes no arguments and stores __module__ / __qualname__.
-    if (c.argcount === 0 && c.names.includes('__module__') && c.names.includes('__qualname__')) return 'class';
-    if (c.argcount === 0 && c.names[0] === '__name__' && c.names.includes('__module__')) return 'class';
+    // A class body takes no arguments and starts by storing __module__ and
+    // __qualname__: its first names (a names tuple can be any length, and
+    // shared by any number of code objects).
+    const first = c.names.length > 16 ? c.names.slice(0, 16) : c.names;
+    if (c.argcount === 0 && first.includes('__module__') && first.includes('__qualname__')) return 'class';
+    if (c.argcount === 0 && first[0] === '__name__' && first.includes('__module__')) return 'class';
     if (c.flags & CO_COROUTINE) return 'coroutine';
     if (c.flags & CO_GENERATOR) return 'generator';
     return 'function';
   }
 
-  function importsOf(c, ops) {
-    if (!ops) return { modules: [], from: [] };
+  // The modules a code object imports, each once, in order. `budget.code`
+  // is the bytecode left to walk for the whole file: bytecode shared by
+  // reference between code objects is walked once per code object, so
+  // without it a small file could ask for hours of walking.
+  function importsOf(c, ops, budget) {
+    const modules = new Set(), from = new Set();
+    if (!ops) return { modules, from };
     const b = c.code.view;
-    const modules = [], from = [];
+    if (budget) {
+      if (b.length > budget.code) { budget.codeCut = true; return { modules, from }; }
+      budget.code -= b.length;
+    }
     let ext = 0;
     for (let i = 0; i < b.length;) {
       const op = b[i];
@@ -456,8 +477,8 @@ const PyMarshal = (() => {
       else { i += 1; }
       if (op === ops.ext) { ext = ops.word ? arg << 8 : arg; continue; }
       ext = 0;
-      if (op === ops.imp) { const k = ops.impShift ? arg >> ops.impShift : arg; if (k < c.names.length) modules.push(c.names[k]); }
-      else if (op === ops.from && arg < c.names.length) from.push(c.names[arg]);
+      if (op === ops.imp) { const k = ops.impShift ? arg >> ops.impShift : arg; if (k < c.names.length) modules.add(c.names[k]); }
+      else if (op === ops.from && arg < c.names.length) from.add(c.names[arg]);
     }
     return { modules, from };
   }
@@ -515,8 +536,22 @@ const PyMarshal = (() => {
     return null;
   }
 
-  function summarise(root, version, layout, opts) {
+  // The data is a graph, not a tree: from Python 3.4 an object can be named
+  // again by reference, any number of times, so a few kilobytes can spell
+  // out a tree of billions of constants or code objects (a tuple of a
+  // hundred references to a tuple of a hundred references to …). What is
+  // walked and kept here is therefore budgeted for the whole file, not per
+  // object: constants visited and names kept (PY_MAX_OBJECTS), code objects
+  // (PY_MAX_CODE_OBJECTS), bytecode walked for imports (twice the data's
+  // length), bytes constants tested for hidden code (each once).
+  function summarise(root, version, layout, opts, dataLen) {
     const o = opts || {};
+    const maxWalk = o.maxObjects || lim('PY_MAX_OBJECTS', 2_000_000);
+    const maxCodes = o.maxCodes || lim('PY_MAX_CODE_OBJECTS', 20_000);
+    const budget = { walk: maxWalk, code: 2 * (dataLen || 0) + 4096, codeCut: false };
+    let walkCut = false, codesCut = false;
+    const sniffed = new Map();                                 // bytes constant → the code in it, or null
+    const SNIFF_MAX = 20_000;
     const maxStrings = o.maxStrings || lim('PY_MAX_STRINGS', 100_000);
     const maxNodeList = o.maxListed || lim('PY_MAX_LISTED', 2_000);
     const payloadMin = lim('PY_PAYLOAD_MIN_BYTES', 4096);
@@ -531,6 +566,7 @@ const PyMarshal = (() => {
       const stack = list.slice().reverse();
       while (stack.length) {
         const x = stack.pop();
+        if (--budget.walk < 0) { walkCut = true; return; }
         if (typeof x === 'string' || (x instanceof PyBytes && x.str8)) {
           const s = typeof x === 'string' ? x : decode(x.view);
           counts.strings++;
@@ -542,11 +578,15 @@ const PyMarshal = (() => {
         } else if (x instanceof PyBytes) {
           counts.bytes++;
           const e = { size: x.length, head: hex(x.view, 16), offset: x.offset };
-          if (x.length >= 32) {
-            const code = sniffCode(x.view, layout);
-            if (code) { e.code = code.how; payloads.push({ where: path, offset: x.offset, size: x.length, kind: code.how, version }); }
-          }
-          if (!e.code && x.length >= payloadMin) payloads.push({ where: path, offset: x.offset, size: x.length, kind: 'bytes', head: e.head });
+          // Tested for code, and listed as a payload, once: the same
+          // constant met again by reference is the same file.
+          const again = sniffed.has(x);
+          if (!again && x.length >= 32 && sniffed.size < SNIFF_MAX) sniffed.set(x, sniffCode(x.view, layout));
+          else if (!again && x.length >= payloadMin) sniffed.set(x, null);
+          const code = sniffed.get(x);
+          if (code) e.code = code.how;
+          if (!again && code) payloads.push({ where: path, offset: x.offset, size: x.length, kind: code.how, version });
+          else if (!again && x.length >= payloadMin) payloads.push({ where: path, offset: x.offset, size: x.length, kind: 'bytes', head: e.head });
           if (node.bytes.length < maxNodeList) node.bytes.push(e);
         } else if (x && x.t === 'code') {
           node._kids.push(x);
@@ -562,6 +602,15 @@ const PyMarshal = (() => {
     }
 
     // Walk without recursion: the tree can be as deep as PY_MAX_DEPTH.
+    // Names kept on a node count against the walk budget too: a names
+    // tuple shared by reference is listed under every code object.
+    const keep = (list) => {
+      const want = Math.min(list.length, maxNodeList);
+      const n = Math.min(want, Math.max(budget.walk, 0));
+      budget.walk -= n;
+      if (n < want) walkCut = true;
+      return list.slice(0, n);
+    };
     const mk = (c, parent, path) => {
       counts.code++;
       const qual = c.qualname || (parent && parent.kind !== 'module' && parent.kind !== 'list' ? parent.qualname + '.' + c.name : c.name);
@@ -570,17 +619,17 @@ const PyMarshal = (() => {
         kind: c.list ? 'list' : (parent && parent.kind === 'list') ? 'module' : kindOf(c, parent),
         args: { count: c.argcount, posonly: c.posonly, kwonly: c.kwonly, varargs: !!(c.flags & CO_VARARGS), varkw: !!(c.flags & CO_VARKEYWORDS) },
         flags: c.flags, codeSize: c.code.length,
-        names: c.names.slice(0, maxNodeList), vars: c.varnames.slice(0, maxNodeList),
+        names: keep(c.names), vars: keep(c.varnames),
         strings: [], bytes: [], numbers: [], imports: [], children: [], _kids: [],
       };
       counts.names += c.names.length;
-      const im = importsOf(c, ops);
+      const im = importsOf(c, ops, budget);
       for (const m of im.modules) {
         if (!m) continue;
-        if (!n.imports.includes(m)) n.imports.push(m);
-        allImports.add(m);
+        if (n.imports.length < maxNodeList) n.imports.push(m);
+        if (allImports.size < maxStrings) allImports.add(m);
       }
-      n.from = Array.from(new Set(im.from)).slice(0, maxNodeList);
+      n.from = Array.from(im.from).slice(0, maxNodeList);
       constants(c.consts, n, path ? path + '/' + c.name : c.name);
       if (parent && (n.kind === 'function' || n.kind === 'class' || n.kind === 'coroutine' || n.kind === 'generator')) {
         if (functions.length < maxNodeList) functions.push((n.kind === 'class' ? 'class ' : '') + qual);
@@ -595,6 +644,7 @@ const PyMarshal = (() => {
       delete n._kids;
       const here = path ? path + '/' + n.name : n.name;
       for (const k of kids) {
+        if (counts.code >= maxCodes) { codesCut = true; break; }
         const child = mk(k, n, here);
         if (n.children.length < maxNodeList) n.children.push(child);
         stack.push([child, here]);
@@ -602,6 +652,10 @@ const PyMarshal = (() => {
     }
     counts.imports = allImports.size;
     if (stringCut) limits.push('strings past the first ' + maxStrings.toLocaleString('en-US') + ' distinct ones were not kept');
+    if (walkCut) limits.push('its constants and names, counted each time one is used by reference, are more than ' + maxWalk.toLocaleString('en-US') + '; the rest were not listed');
+    if (codesCut) limits.push('its code objects, counted each time one is used by reference, are more than ' + maxCodes.toLocaleString('en-US') + '; the rest were not listed');
+    if (budget.codeCut) limits.push('its bytecode, counted each time it is used by reference, is more than twice the size of the data; imports were not read from the rest');
+    if (sniffed.size >= SNIFF_MAX) limits.push('bytes constants past the first ' + SNIFF_MAX.toLocaleString('en-US') + ' were not tested for hidden code');
     return { root: top, counts, imports: Array.from(allImports), functions, payloads, limits, opsKnown: !!ops };
   }
 
@@ -651,7 +705,7 @@ const PyMarshal = (() => {
         consts: value.v, names: [], varnames: [], freevars: [], cellvars: [], filename: '', name: '<' + value.v.length + ' code objects>', qualname: null, firstlineno: 0, list: true };
     }
     if (!value || value.t !== 'code') { out.problems.push('the marshalled object is not a code object'); return out; }
-    const s = summarise(value, out.version, layout, o);
+    const s = summarise(value, out.version, layout, o, end - pos);
     out.ok = true;
     out.root = s.root; out.counts = s.counts; out.imports = s.imports; out.functions = s.functions; out.payloads = s.payloads;
     out.limits.push(...s.limits);

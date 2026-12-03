@@ -295,3 +295,30 @@ test('Nuitka onefile is named and said not to be unpacked', () => {
   assert.equal(m.payload.compressed, true);
   assert.ok(JSON.stringify(f).includes('was not unpacked'));
 });
+
+test('a table of contents that points many scripts or modules at one compression bomb is not inflated for each', () => {
+  const bomb = new Uint8Array(30 * 1024 * 1024);
+  const N = 20_000;
+  const build = (type, name) => {
+    const entries = [{ name: 'bomb', type: 'x', data: bomb, compress: true }];
+    const probe = B.carchive(entries);
+    const stored = new DataView(probe.buffer).getUint32(probe.length - 88 - 32 + 8, false);
+    for (let i = 0; i < N; i++) entries.push({ name: name(i), type, data: new Uint8Array(0), compress: true, lie: { pos: 0, stored, size: bomb.length } });
+    return B.concat([BOOT, B.carchive(entries)]);
+  };
+  for (const [type, name, said] of [['s', i => 'script' + i, /entry scripts; the imports of the first/], ['m', i => 'pyimod01_x' + i, null]]) {
+    const b = build(type, name);
+    const t0 = Date.now();
+    const m = PythonPacked.analyse(b, { format: 'pe' });
+    assert.ok(Date.now() - t0 < 5000, type + ': analysed in ' + (Date.now() - t0) + ' ms');
+    assert.equal(m.entries.length, N + 1);
+    if (said) {
+      assert.equal(m.scripts.length, N);
+      assert.match(m.limits.join(';'), said);
+    }
+    const t1 = Date.now();
+    const list = PythonPacked.innerFiles(m, b);
+    assert.ok(Date.now() - t1 < 5000, type + ': listed in ' + (Date.now() - t1) + ' ms');
+    assert.equal(list.length, 2000);
+  }
+});
