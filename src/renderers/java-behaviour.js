@@ -200,10 +200,11 @@ const JavaBehaviour = (() => {
   ];
   // Minecraft's session token, read through the game's own API: the
   // getter names in Mojang, Fabric (intermediary) and Forge (SRG) mappings.
-  const MC_TOKEN_CALLS = ['net/minecraft/client/User.getAccessToken', 'net/minecraft/client/Minecraft.getUser',
+  const MC_TOKEN_CALLS = ['net/minecraft/client/User.getAccessToken',
     'net/minecraft/client/util/Session.getAccessToken', 'net/minecraft/class_320.method_1674', 'net/minecraft/util/Session.func_148254_d',
     'net/minecraft/client/User.m_92547_', 'net/minecraft/util/Session.getToken'];
-  const SINK_RE = /discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/|api\.telegram\.org\/bot|pastebin\.com\/api|hooks\.slack\.com\/services\//i;
+  // A webhook or bot API a stealer posts to, as the literal starts.
+  const SINK_RE = /^https?:\/\/(?:[\w-]+\.)?(?:discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/|api\.telegram\.org\/bot|pastebin\.com\/api|hooks\.slack\.com\/services\/)/i;
   const RANSOM_RE = /\byour (?:files|documents|data|photos|computer)\b[^.]{0,60}\b(?:encrypted|locked)\b|\b(?:pay|send)\b[^.]{0,40}\b(?:bitcoin|btc|monero|xmr)\b|\bdecrypt(?:or|ion)? (?:key|tool|software)\b[^.]{0,60}\b(?:pay|purchase|buy)\b/i;
   const LOCKED_EXT_RE = /^\.(?:locked|crypt|crypted|encrypted|enc|crypto|lck|pay2?decrypt)$/i;
   const JNDI_STR_RE = /\$\{jndi:(?:ldaps?|rmi|dns|iiop|corba|nis|nds|http):/i;
@@ -304,7 +305,7 @@ const JavaBehaviour = (() => {
           if (re.test(s)) { if (!str.creds.has(what)) str.creds.set(what, { strong, s }); break; }
         }
       }
-      if (SINK_RE.test(s)) str.sinks.push(s);
+      if (SINK_RE.test(s.trim())) str.sinks.push(s);
       if (s.length >= 30 && RANSOM_RE.test(s)) str.ransom.push(s);
       if (LOCKED_EXT_RE.test(s)) str.lockedExt.push(s);
       if (JNDI_STR_RE.test(s)) str.jndi.push(s);
