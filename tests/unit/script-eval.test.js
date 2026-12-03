@@ -269,6 +269,206 @@ for (const [name, src] of Object.entries(HOSTILE_JS)) {
   });
 }
 
+// ── Hostile scripts: time, memory, the host's stack ──────────────────────
+// Each runs through the finder with a budget of its own: the real one for
+// what stops on memory or steps, a short clock (`ms`) for what runs until
+// time is up, so a pass shows the clock is read in time (the evaluation
+// ends within the budget's time and one operation). What is counted as
+// held never passes the memory budget.
+
+const SE = L.ScriptEval;
+const nest = (n, inner) => '('.repeat(n) + inner + ')'.repeat(n);
+
+function bounded(lang, src, opts) {
+  const d = new Det();
+  const b = SE.makeBudget(opts || {});
+  d._ownScriptEvalBudget = b;
+  const t0 = Date.now();
+  const c = lang === 'js'
+    ? d._findJScriptObfuscationCandidates(src, { formatTag: 'js' })
+    : d._findVbsObfuscationCandidates(src, { formatTag: 'vbs' });
+  return { c, b, ms: Date.now() - t0 };
+}
+
+// [name, language, script, what stops it (a pattern for `stopped`, or
+// null when it finishes), budget overrides]
+const SHORT = { ms: 400 };
+const HOSTILE = [
+  ['an array of a million slices', 'js', 'var a=[]; for (var i=0;i<1000000;i++) a.push(i); var b=[]; eval("1"); for (var j=0;j<100000;j++) b.push(a.slice());', /memory|step|time/, SHORT],
+  ['fresh megabyte strings kept', 'js', 'var s="a".repeat(1000000); var b=[]; eval("1"); for (var j=0;j<100000;j++) b.push(s.toUpperCase().toLowerCase());', /memory/],
+  ['a megabyte split into kept arrays', 'js', 'var s="a".repeat(1000000); var b=[]; eval("1"); for (var j=0;j<100000;j++) b.push(s.split(""));', /memory/],
+  ['arrays doubled by concat', 'js', 'var a=[1,2,3,4,5,6,7,8]; eval("1"); var b=[]; while(true){ a=a.concat(a); b.push(a.concat([1])); }', /memory|step|time/, SHORT],
+  ['map making arrays', 'js', 'var a=[]; for (var i=0;i<100000;i++) a.push(i); eval("1"); var b=[]; for (var j=0;j<1000;j++) b.push(a.map(function(x){return [x,x,x,x]}));', /memory|step|time/, SHORT],
+  ['replace of a megabyte kept', 'js', 'var s="ab".repeat(500000); var b=[]; eval("1"); for (var j=0;j<100000;j++) b.push(s.replace(/a/g, "c"+j));', /memory|step|time/, SHORT],
+  ['an array indexOf in a loop', 'js', 'var a=[]; for (var i=0;i<500000;i++) a.push(i); eval("1"); for (var j=0;j<10000000;j++) a.indexOf(-1);', /memory|step|time/, SHORT],
+  ['/a+b/ on 16 KiB in a loop', 'js', 'var s = "a".repeat(16000); var r = /a+b/; eval("1"); for (var i = 0; i < 1000000; i++) { r.test(s); }', /step|time/, SHORT],
+  ['/a{0,300}a{0,300}a{0,300}b/ on 200 KB', 'js', 'var s = "a".repeat(200000); var r = /a{0,300}a{0,300}a{0,300}b/; eval("1"); r.test(s);', null],
+  ['sixty a{9999} on 250 KB', 'js', 'var s = "a".repeat(250000); var r = /' + 'a{9999}'.repeat(60) + 'b/; eval("1"); for (var i=0;i<1000;i++) r.test(s);', null],
+  ['thirty alternation groups', 'js', 'var s = "a".repeat(40) + "!"; eval("1"); /^' + '(a|aa|aaa|aaaa)'.repeat(30) + '$/.test(s);', null],
+  ['/a+b/ at its limit in a loop', 'js', 'var s = "a".repeat(7300); var r = /a+b/; eval("1"); for (;;) r.test(s);', /time/, SHORT],
+  ['/\\S{900}!/ at its limit in a loop', 'js', 'var s = "q".repeat(44000); var r = /\\S{900}!/; eval("1"); for (;;) r.test(s);', /time/, SHORT],
+  ['eval of a growing program a million times', 'js', 'var c = "1+1"; for (var i=0;i<1000000;i++) eval(c + ";" + i);', /memory|step|time/, SHORT],
+  ['trimEnd of a long run of spaces', 'js', 'var s = " ".repeat(1000000) + "x"; eval("1"); for (;;) s.trimEnd();', /step|time/, SHORT],
+  ['lastIndexOf at its worst', 'js', 'var s = "a".repeat(1000000); var p = "a".repeat(500000) + "b"; eval("1"); for (;;) s.lastIndexOf(p);', /step|time/, SHORT],
+  ['copies of a string built by +, kept and read', 'js', 'var t = "a".repeat(1000000); var b = []; eval("1"); for (var j = 0; j < 100000; j++) { t = t + "y"; b.push(t); b[j].indexOf("z"); }', /memory/],
+  ['copies in variables eval makes', 'js', 'var t = "a".repeat(1000000); eval("1"); for (var j = 0; j < 100000; j++) { t = t + "y"; eval("v" + j + " = t; v" + j + ".indexOf(\'z\')"); }', /memory/],
+  ['copies held up the stack', 'js', 'var t = "a".repeat(1000000); function f(n){ t = t + "y"; t.indexOf("z"); var u = t; return n > 0 ? u + f(n-1).charAt(0) : u; } eval("1"); for (;;) f(60);', /memory|step|time/, SHORT],
+  ['short pieces of long strings', 'js', 'var t = "a".repeat(1000000); var b = []; eval("1"); for (var j = 0; j < 100000; j++) { t = t + "y"; b.push(t.substr(5, 20)); }', /memory|step|time/, SHORT],
+  ['closures keeping their scopes', 'js', 'var t = "a".repeat(1000000); function mk(){ var big = t + "x"; big.indexOf("z"); return function(){ return big; }; } var fs = []; eval("1"); for (var i = 0; i < 100000; i++) { t = t + "y"; fs.push(mk()); }', /memory/],
+  ['methods keeping their strings', 'js', 'var s = "a".repeat(1000000); var fs = []; eval("1"); for (var i = 0; i < 100000; i++) { s = s + "y"; s.indexOf("z"); fs.push(s.charAt); }', /memory/],
+  ['a megabyte of statements', 'js', 'x=1;'.repeat(249000) + 'eval("1");', /memory|time/],
+  ['a million Function()s', 'js', 'var fs = []; eval("1"); for (var i = 0; i < 1000000; i++) fs.push(new Function("return " + i));', /memory|step|time/, SHORT],
+  ['a "$\'" replacement per match', 'js', 'var s = "a".repeat(10000); eval("1"); var r = s.replace(/a/g, "$\'$\'");', null],
+  ['an array inside itself as text', 'js', 'var a = [1]; a.push(a); eval("1"); for (;;) { var s = a + ""; }', /step|time/, SHORT],
+  ['arrays nested 100 000 deep as text', 'js', 'var a = []; for (var i = 0; i < 100000; i++) a = [a]; eval("1"); var s = "" + a;', /memory|step|time|^$/, SHORT],
+  ['a 300 000-item spread', 'js', 'var a = []; for (var i = 0; i < 300000; i++) a.push(i); eval("1"); var m = Math.max.apply(null, a); var b = [].concat(a); function f(){ return arguments.length; } var n = f(...a); var c = [...a, ...a]; String.fromCodePoint(...a);', /memory|step|time|^$/, SHORT],
+  ['new Array(1e6) in a loop', 'js', 'var b = []; eval("1"); for (;;) b.push(new Array(1000000));', /memory/],
+  ['a bind chain 100 000 long', 'js', 'var g = function(x){ return x; }; for (var i = 0; i < 100000; i++) g = g.bind(null); eval("1"); var r = g("a");', /memory|step|time|^$/, SHORT],
+  ['recursion times nesting', 'js', 'function f(n){ return n > 0 ? [1].map(function(){ return ' + nest(90, 'f(n-1)') + '; }).join("") + "a" : "b"; } eval("1"); var r = f(31);', null],
+  ['an array of fresh strings (VBScript)', 'vbs', 'Dim b(100000)\ns = String(1000000, "a")\nFor j = 0 To 100000\n b(j) = UCase(s) & j\nNext\nExecute "x=1"', /memory/],
+  ['Split of a megabyte, kept', 'vbs', 's = String(1000000, "a")\nDim b(100000)\nFor j = 0 To 100000\n b(j) = Split(s, "a")\nNext\nExecute "x=1"', /memory|step|time/, SHORT],
+  ['Join into kept strings', 'vbs', 'a = Split(String(100000, "a"), "a")\nDim b(100000)\nFor j = 0 To 100000\n b(j) = Join(a, "xxxxxxxxxx")\nNext\nExecute "x=1"', /memory/],
+  ['long strings compared in a loop', 'vbs', 's = String(1000000, "a")\nt = String(1000000, "a")\nDo\n If s = t Then n = n + 1\n If StrComp(s, t, 1) = 0 Then n = n + 1\n u = LCase(s)\nLoop\nExecute "x=1"', /step|time/, SHORT],
+  ['RTrim and Trim of a long run', 'vbs', 's = Space(1000000) & "x"\nDo\n t = RTrim(s)\n t = Trim(s)\nLoop\nExecute "x=1"', /memory|step|time/, SHORT],
+  ['a long number-like string compared', 'vbs', 's = String(1000000, "1") & "x"\nDo\n If s = 5 Then x = 1\n If s Then x = 2\nLoop\nExecute "x=1"', /step|time/, SHORT],
+  ['InStrRev at its worst', 'vbs', 's = String(1000000, "a")\np = String(500000, "a") & "b"\nDo\n n = InStrRev(s, p)\nLoop\nExecute "x=1"', /step|time/, SHORT],
+  ['copies of a string built by &, kept and read', 'vbs', 't = String(1000000, "a")\nDim b(100000)\nFor j = 0 To 100000\n t = t & "y"\n b(j) = t\n n = InStr(b(j), "z")\nNext\nExecute "x=1"', /memory/],
+  ['short pieces of long strings (VBScript)', 'vbs', 't = String(1000000, "a")\nDim b(100000)\nFor j = 0 To 100000\n t = t & "y"\n b(j) = Mid(t, 5, 20)\nNext\nExecute "x=1"', /memory|step|time/, SHORT],
+  ['WriteText a megabyte at a time', 'vbs', 'Set st = CreateObject("ADODB.Stream")\ns = String(1000000, "a")\nFor j = 0 To 100000\n st.WriteText s\nNext\nExecute "x=1"', null],
+  ['copies held up the stack (VBScript)', 'vbs', 'Function F(n)\n t = t & "y"\n m = InStr(t, "z")\n If n > 0 Then F = t & F(n-1) Else F = t\nEnd Function\nt = String(1000000, "a")\nDo\n x = F(45)\nLoop\nExecute "x=1"', /memory|step|time/, SHORT],
+  ['Execute of a large new program in a loop', 'vbs', 'c = String(500000, ":")\nFor i = 1 To 1000\n Execute c & "x" & i & "=1"\nNext', /memory/],
+  ['nested Ifs in recursion', 'vbs', 'Function F(n)\n' + 'If n >= 0 Then\n'.repeat(60) + 'If n > 0 Then F = F(n-1) & "a" Else F = "b"\n' + 'End If\n'.repeat(60) + 'End Function\nr = F(47)\nExecute r', null],
+  ['a megabyte of statements (VBScript)', 'vbs', 'x=1:'.repeat(249000) + 'Execute "x=1"', /memory|step|time/],
+  ['ReDim of a million, kept', 'vbs', 'For j = 0 To 100000\n ReDim a(999999)\n b = a\nNext\nExecute "x=1"', /memory/],
+  ['an unknown branch growing a string', 'vbs', 't = String(1000000, "a")\nFor i = 0 To 1000000\n If Rnd > 0.5 Then t = t & "y" : n = InStr(t, "z")\nNext\nExecute "x=1"', /memory|step|time/, SHORT],
+];
+
+for (const [name, lang, src, stops, opts] of HOSTILE) {
+  test('hostile, bounded: ' + name, () => {
+    const { c, b, ms } = bounded(lang, src, opts);
+    // The clock is read at least every 1 024 steps and after anything
+    // long (a regular expression's worst is about 0.15 s), and the
+    // rewrite has 0.4 s of its own: generous room for a slow CI box.
+    assert.ok(ms < b.ms + 3000, name + ' took ' + ms + ' ms on a ' + b.ms + ' ms budget');
+    assert.ok(b.mem <= b.maxMem, name + ' held ' + b.mem + ' bytes');
+    const stopped = (c[0] && c[0].stopped) || b.spent || '';
+    if (stops) assert.match(stopped, stops, name + ': ' + stopped);
+    for (const x of c) assert.ok(x.deobfuscated.length <= 2 * 1024 * 1024 + 4 * src.length, 'output bounded');
+  });
+}
+
+test('hostile, whole scan: the reviewed cases finish inside the budget', async () => {
+  const cases = [
+    ['js', 'var a = [' + '"x",'.repeat(300000) + '"y"]; eval("1"); for (var i=0;i<100;i++) a = a.concat(a);'],
+    ['js', 'var s = "a".repeat(200000); var r = /a{0,300}a{0,300}a{0,300}b/; eval("1"); r.test(s);'],
+    ['js', 'var s="a".repeat(1000000); var b=[]; eval("1"); for (var j=0;j<100000;j++) b.push(s.split(""));'],
+    ['vbs', 'Dim b(100000)\ns = String(1000000, "a")\nFor j = 0 To 100000\n b(j) = UCase(s) & j\nNext\nExecute "x=1"'],
+  ];
+  for (const [tag, src] of cases) {
+    const t0 = Date.now();
+    await scan(src, tag);
+    assert.ok(Date.now() - t0 < 6000, tag + ' scan took ' + (Date.now() - t0) + ' ms');
+  }
+});
+
+test('the clock is read whenever the step count crosses a multiple of 1 024', () => {
+  const b = SE.makeBudget({ ms: 1 });
+  const until = Date.now() + 5;
+  while (Date.now() < until) { /* let the deadline pass */ }
+  b.tick(1);                                 // 1: no crossing yet
+  assert.throws(() => b.tick(5000), (e) => e instanceof SE.BudgetError && /time/.test(e.reason));
+  assert.equal(b.kind, 'time');
+});
+
+test('the memory budget stops, and the visit pass cap is not mistaken for it', () => {
+  const b = SE.makeBudget({ maxMem: 1000 });
+  b.hold(900);
+  assert.throws(() => b.hold(200), (e) => e instanceof SE.BudgetError && /memory/.test(e.reason));
+  const c = SE.makeBudget({ maxMem: 1000 });
+  assert.throws(() => c.capped(10, () => { c.hold(5000); }), (e) => /memory/.test(e.reason));
+  const d = SE.makeBudget();
+  d.capped(10, () => { for (;;) d.tick(1); });
+  assert.equal(d.spent, null, 'running out of the visit pass\'s steps is not running out');
+});
+
+test('regular expressions: what is refused, and the cost of what runs', () => {
+  const shape = (s, f) => L.JsEval.regexShape(s, f || '');
+  for (const p of ['(a+)+$', '(a|a)*b', '(a)\\1', '(?=a)b', '(?<=a)b', '(?<n>a)', 'a+b+', 'a*.*', '\\p{L}+', 'a{2,1}']) {
+    assert.equal(shape(p, p.includes('\\p') ? 'u' : ''), null, p + ' is refused');
+  }
+  const cost = (s, n, f) => L.JsEval.regexCost(shape(s, f), n);
+  const MAX = SE.makeBudget().maxRegexCost;
+  // What deobfuscation needs runs on a megabyte.
+  assert.ok(cost('\\b\\w+\\b', 1 << 20, 'g') <= MAX, 'the packer\'s word pattern');
+  assert.ok(cost('[^A-Za-z0-9+/=]', 1 << 20, 'g') <= MAX);
+  assert.ok(cost('\\bk3\\b', 1 << 20, 'g') <= MAX, 'the old packer\'s per-word pattern');
+  assert.ok(cost('=+', 1 << 20) <= MAX);
+  assert.ok(cost('^a{0,3000}b', 1 << 20) <= MAX, 'anchored');
+  // The reviewed shapes, at their sizes, do not.
+  assert.ok(cost('a{0,300}a{0,300}a{0,300}b', 200000) > MAX);
+  assert.ok(cost('a{9999}'.repeat(60) + 'b', 250000) > MAX);
+  assert.ok(cost('^' + '(a|aa|aaa|aaaa)'.repeat(30) + '$', 41) > MAX);
+  assert.ok(cost('a+b', 16000) > MAX);
+  assert.ok(cost('a?'.repeat(30) + 'a'.repeat(30), 30) > MAX);
+});
+
+test('regular expressions: a call at the cost limit takes a fraction of a second', () => {
+  const MAX = SE.makeBudget().maxRegexCost;
+  for (const [src, flags, unit] of [['a+b', '', 'a'], ['\\S{900}!', '', 'q'], ['[^x]+x', 'iu', '\u017f'], ['a?a?a?a?a?a?a?a?a?a?a?a?aaaaaaaaaaaab', '', 'a']]) {
+    const sh = L.JsEval.regexShape(src, flags);
+    let lo = 0, hi = 1 << 20;
+    while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (L.JsEval.regexCost(sh, mid) <= MAX) lo = mid; else hi = mid - 1; }
+    const s = unit.repeat(lo);
+    const t0 = Date.now();
+    new RegExp(src, flags).test(s);
+    assert.ok(Date.now() - t0 < 1500, src + ' on ' + lo + ' took ' + (Date.now() - t0) + ' ms');
+  }
+});
+
+test('a piece of a long string is a copy; the helpers agree with the engine', () => {
+  const big = 'x'.repeat(100000) + 'abcdefghijklmnopqrstuvwxyz';
+  assert.equal(SE.own(big.slice(100000, 100020), big.length), big.slice(100000, 100020));
+  for (const [s, p, f] of [['abcabcabc', 'abc', undefined], ['abcabcabc', 'abc', 4], ['a'.repeat(5000), 'a'.repeat(20), 100], ['a'.repeat(5000) + 'b', 'a'.repeat(20) + 'b', undefined], ['xyz', '', 1], ['x'.repeat(5000), 'y'.repeat(30), undefined]]) {
+    assert.equal(SE.lastIndex(s, p, f), s.lastIndexOf(p, f), JSON.stringify([s.length, p.length, f]));
+  }
+  assert.equal(SE.isStackError(new RangeError('x')), true);
+  assert.equal(SE.isStackError({ name: 'InternalError' }), true);
+  assert.equal(SE.isStackError(new Error('x')), false);
+});
+
+test('JScript built-ins rewritten for bounds keep their results', () => {
+  const run = (src) => L.JsEval.run([src], SE.makeBudget())[0].text;
+  const t = run([
+    'var a = "  x  ".trimEnd(), b = "  x  ".trimStart(), c = "" + "' + 'ab'.repeat(3000) + 'c".lastIndexOf("' + 'ab'.repeat(20) + '");',
+    'var d = "a-b-c".replace(/-/g, "[$&$$]"), e = "abc".replace(/b/, "$\'$`"), f = "a1b2".replace(/(\\d)/g, "<$1>");',
+    'var g = "a,b,c,d".split(",", 2).join("+"), h = Math.max(3, 9, 4) + "", i = String.fromCodePoint(72, 105);',
+    'var q = [3, 4]; q.unshift(1, 2); var j = q.join(""); var r = [1, 2, 3, 4]; r.splice(1, 2, "x", "y", "z"); var k = r.join("");',
+    'var z = [1]; z.push(z); var l = z + "";',
+    'function m() { return arguments.length + ""; } var n = m(1, 2, 3);',
+  ].join('\n'));
+  for (const want of ["a = '  x'", "b = 'x  '", "c = '5960'", "d = 'a[-$]b[-$]c'", "e = 'acac'", "f = 'a<1>b<2>'", "g = 'a+b'", "h = '9'", "i = 'Hi'", "j = '1234'", "k = '1xyz4'", "l = '1,'", "n = '3'"]) {
+    assert.ok(t.includes(want), want + ' in ' + t);
+  }
+});
+
+test('VBScript built-ins rewritten for bounds keep their results', () => {
+  const run = (src) => L.VbsEval.run([src], SE.makeBudget())[0].text;
+  const t = run([
+    'a = Trim("  x  ") & "|" & LTrim("  x  ") & "|" & RTrim("  x  ")',
+    'b = CStr(InStrRev("' + 'ab'.repeat(3000) + 'c", "' + 'ab'.repeat(20) + '"))',
+    'c = CStr(CDbl("12") + CDbl(" 1.5e1 ") + CDbl("&H10"))',
+    'Sub Fill(arr)',
+    '  arr(0) = "filled"',
+    'End Sub',
+    'Dim d(2)',
+    'Fill d',
+    'e = d(0)',
+  ].join('\n'));
+  for (const want of ['a = "x|x  |  x"', 'b = "5961"', 'c = "43"', 'e = "filled"']) {
+    assert.ok(t.includes(want), want + ' in ' + t);
+  }
+});
+
 test('the budget is per file: one scan shares it across both evaluators and every layer', async () => {
   const d = new Det();
   const src = 'Do\n    s = Chr(65)\nLoop\n';

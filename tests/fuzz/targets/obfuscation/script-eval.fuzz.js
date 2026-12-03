@@ -98,6 +98,13 @@ seeds.push(
   seed('var c = "eval(c)"; eval(c);'),
   seed('var s = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!"; s.replace(/(a+)+$/, ""); s.split(/(a|a)*b/); s.replace(/a+b/g, "");'),
   seed('function f(x) { return f(x + String.fromCharCode(97)); } f("");'),
+  // Shapes whose cost the budget bounds (tests/unit/script-eval.test.js
+  // runs them at full size): regular expressions read before they run, a
+  // string built by + and kept, trims and searches of a long run, nesting.
+  seed('var s = "a".repeat(3000); /a{0,30}a{0,30}b/.test(s); /^(a|aa|aaa)(a|aa|aaa)(a|aa|aaa)$/.test(s); s.replace(/a/g, "$\'$`"); /\\b\\w+\\b/g.test(s);'),
+  seed('var t = "x".repeat(5000), b = []; for (var j = 0; j < 50; j++) { t = t + "y"; b.push(t.substr(3, 20)); b.push(t); } var u = (" ".repeat(4000) + "x").trimEnd() + t.lastIndexOf("y" + "x".repeat(40));'),
+  seed('s = Space(4000) & "x"\nt = RTrim(s) & InStrRev(s, String(30, " ") & "x")\nIf String(500, "1") & "x" = 5 Then u = 1\nExecute t'),
+  seed('function f(n){ return n > 0 ? [1].map(function(){ return ' + '('.repeat(60) + 'f(n-1)' + ')'.repeat(60) + '; }).join("") : "b"; } eval(f(20));'),
   ...syntheticTextSeeds(4),
 );
 
