@@ -84,6 +84,9 @@ function mapLiterals(src, re, read, fn, rng, ctx) {
 const VB_LIT = /"(?:[^"\n]|"")*"/g;
 const vbRead = (lit) => lit.slice(1, -1).replace(/""/g, '"');
 const vbQuote = (s) => '"' + s.replace(/"/g, '""') + '"';
+// A VBScript string literal cannot hold a line break: write one as a
+// `vbCrLf` / `vbLf` / `vbCr` piece.
+const vbLit = (s) => s.split(/(\r\n|\n|\r)/).map((p, i) => (i % 2 ? (p === '\r\n' ? 'vbCrLf' : p === '\n' ? 'vbLf' : 'vbCr') : (p ? vbQuote(p) : null))).filter(Boolean).join(' & ') || '""';
 
 // Glue many operands with `&`, breaking the line every 16 with ` _`.
 function vbJoin(parts) {
@@ -158,7 +161,7 @@ function vbStringTransforms(vba) {
     's-chrw-hex': lit((v) => v.length ? vbJoin(codes(v).map(c => 'ChrW(&H' + c.toString(16).toUpperCase() + ')')) : '""'),
     's-strreverse': lit((v) => 'StrReverse(' + vbQuote(Array.from(v).reverse().join('')) + ')'),
     's-replace-junk': lit((v, rng) => { const j = rng.junk(); return 'Replace(' + vbQuote(insertJunk(v, j, rng)) + ', ' + vbQuote(j) + ', "")'; }),
-    's-split-join': lit((v, rng) => 'Join(Split(' + vbQuote(pieces(v, rng, 5).join('|')) + ', "|"), "")'),
+    's-split-join': lit((v, rng) => { const d = ['|', '~', '#', '^', '`'].find(x => !v.includes(x)) || '\u00a6'; return 'Join(Split(' + vbQuote(pieces(v, rng, 5).join(d)) + ', ' + vbQuote(d) + '), "")'; }),
     's-concat': lit((v, rng) => pieces(v, rng, 5).map(vbQuote).join(' & ')),
     's-mid-pool': lit((v, rng, ctx) => {
       const pool = Array.from(new Set(Array.from(v))).sort(() => rng.next() - 0.5).join('');
@@ -197,7 +200,7 @@ function vbStringTransforms(vba) {
 function vbsWhole() {
   const asChr = (s) => vbJoin(codes(s).map(c => 'Chr(' + c + ')'));
   const execChr = (s, rng) => rng.pick(['Execute ', 'ExecuteGlobal ']) + asChr(s);
-  const execRev = (s) => 'Execute StrReverse(' + vbQuote(Array.from(s).reverse().join('')) + ')';
+  const execRev = (s) => 'Execute StrReverse(' + vbLit(Array.from(s).reverse().join('')) + ')';
   return {
     'w-execute-chr': execChr,
     'w-execute-strreverse': execRev,
@@ -216,7 +219,7 @@ function vbsWhole() {
     'w-eval-replace': (s, rng) => {
       const j = rng.junk();
       const v = rng.ident();
-      return v + ' = ' + vbQuote(insertJunk(s, j, rng)) + '\n' + v + ' = Replace(' + v + ', ' + vbQuote(j) + ', "")\nExecute ' + v;
+      return v + ' = ' + vbLit(insertJunk(s, j, rng)) + '\n' + v + ' = Replace(' + v + ', ' + vbQuote(j) + ', "")\nExecute ' + v;
     },
     'w-vbe': (s) => scriptEncode(s),
   };
