@@ -551,6 +551,7 @@ class App {
     document.getElementById('btn-settings').addEventListener('click', () => this._openSettingsDialog('settings'));
     document.getElementById('btn-copy-analysis').addEventListener('click', () => this._copyAnalysis());
     document.getElementById('btn-export').addEventListener('click', () => this._toggleExportMenu());
+    document.getElementById('btn-scratchpad').addEventListener('click', () => this._scratchFromFile());
     document.getElementById('btn-zoom-out').addEventListener('click', () => this._setZoom(this.zoom - 10));
     document.getElementById('btn-zoom-in').addEventListener('click', () => this._setZoom(this.zoom + 10));
 
@@ -568,6 +569,11 @@ class App {
       // can make an informed choice.
       if (this._timelineCurrent) {
         this._confirmTimelinePaste(e.clipboardData);
+        return;
+      }
+      // The scratchpad takes text pasted on it.
+      if (this._scratchCurrent) {
+        this._scratchPaste(e.clipboardData);
         return;
       }
       this._handlePasteEvent(e);

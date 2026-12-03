@@ -119,6 +119,10 @@ window.WorkerManager = (function () {
     yaraInner:    _slot(true),
     yaraDecodedInner: _slot(true),
     encodedInner: _slot(true),
+    // The scratchpad's Auto and "decode every span in place" steps
+    // (src/app/app-scratchpad.js): their own channel, so working a script
+    // by hand neither cancels nor waits for a file's analysis.
+    encodedScratch: _slot(true),
     iocExtractInner: _slot(false),
     iocExtract: _slot(false),
     hash:       _slot(false),
@@ -746,10 +750,11 @@ window.WorkerManager = (function () {
   }
   function cancelIocExtract() { _cancelChannel('iocExtract'); }
 
-  // `inner: true` runs the job on the contents scan's own channel.
+  // `inner: true` runs the job on the contents scan's own channel,
+  // `inner: 'scratch'` on the scratchpad's.
   function runEncoded(buffer, textContent, options, inner) {
     return _runWorkerJob({
-      channel:   inner ? 'encodedInner' : 'encoded',
+      channel:   inner === 'scratch' ? 'encodedScratch' : inner ? 'encodedInner' : 'encoded',
       bundleSrc: typeof __ENCODED_WORKER_BUNDLE_SRC !== 'undefined' ? __ENCODED_WORKER_BUNDLE_SRC : '',
       payload: {
         textContent: typeof textContent === 'string' ? textContent : '',
@@ -764,6 +769,7 @@ window.WorkerManager = (function () {
     });
   }
   function cancelEncoded() { _cancelChannel('encoded'); }
+  function cancelEncodedScratch() { _cancelChannel('encodedScratch'); }
   /** Stop the contents scan's worker jobs and release its workers. */
   function cancelInner() {
     _cancelChannel('yaraInner', true);
@@ -821,6 +827,7 @@ window.WorkerManager = (function () {
     cancelTimeline,
     runEncoded,
     cancelEncoded,
+    cancelEncodedScratch,
     cancelInner,
     runIocExtract,
     cancelIocExtract,

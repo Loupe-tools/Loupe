@@ -221,6 +221,13 @@ extendApp({
     const e = LoupeWorkspace.active(ws);
     if (!e) return;
     this._workspaceViewClosed = true;
+    // A scratchpad keeps its session on the entry; nothing else to save.
+    if (this._scratchCurrent) {
+      this._scratchHide();
+      LoupeWorkspace.stash(ws, e, { kind: 'scratchpad', navStack: [] });
+      this._renderWorkspaceBar();
+      return;
+    }
     // Any Timeline mount still parsing belongs to the view going away.
     this._timelineLoadGen = (this._timelineLoadGen || 0) + 1;
     const mounting = !this._timelineCurrent && this._timelineMounting;
@@ -388,6 +395,8 @@ extendApp({
       this._renderWorkspaceBar();
       return;
     }
+    // A scratchpad, or a file opened from one whose view was dropped.
+    if (e.kind === 'scratchpad') { this._scratchSwitchTo(e); return; }
     if (view && view.live) {
       if (view.navStack && view.navStack.length) this._navStack = view.navStack;
       else this._resetNavStack();
@@ -547,6 +556,10 @@ extendApp({
   // Tile badge: the file extension on a tinted square, or a chart icon
   // for a Timeline. `tone` picks the tint (see .ws-tone-* in core.css).
   _workspaceTileFace(e) {
+    if (e.kind === 'scratchpad') {
+      const n = e.scratch ? e.scratch.recipe.steps.length : 0;
+      return { icon: 'scratchpad', label: 'Scratchpad · ' + n + ' step' + (n === 1 ? '' : 's'), tone: 'script' };
+    }
     const entries = e.file && e.file._loupeFolderEntries;
     if (entries) {
       const n = entries.filter(x => !x.dir).length;

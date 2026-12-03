@@ -977,6 +977,12 @@ APP_JS_FILES = [
     # App.prototype. Must load AFTER app-ui.js because the Settings tab's
     # theme picker references the THEMES registry + _setTheme defined there.
     'src/app/app-settings.js',
+    # app-scratchpad.js — the scratchpad view: a workspace entry of its own
+    # kind, shown in #scratch-root; sends text in, opens outputs in the
+    # analyser as a drill-down. Needs extendApp (app-core.js) and
+    # scratch-recipe.js; called by name from app-workspace.js,
+    # app-load.js, app-ui.js, app-sidebar.js and app-selection-decode.js.
+    'src/app/app-scratchpad.js',
     # app-selection-decode.js — the floating "🔍 Decode selection" chip that
     # spawns when the analyst click-drags a selection inside a supported text
     # viewer (`.plaintext-scroll`, `.html-source-pane`, `.hta-source-pane`,

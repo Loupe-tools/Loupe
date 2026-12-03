@@ -214,6 +214,9 @@ extendApp({
       if (tlHost) tlHost.innerHTML = '';
       document.body.classList.remove('has-timeline');
     }
+    // Same for a scratchpad still on screen (its session stays with its
+    // workspace entry or nav frame).
+    if (this._scratchCurrent) this._scratchHide();
 
     // Warn (non-blocking) for very large files so the analyst knows to
     // expect a longer load. Only show when this is a fresh load (not a
@@ -1777,6 +1780,8 @@ extendApp({
     // A Timeline whose source was opened in the analyser
     // (src/app/app-timeline-verdict.js).
     if (state && state.timeline) { this._timelineRestoreFrame(state); return; }
+    // A scratchpad whose step output was opened (src/app/app-scratchpad.js).
+    if (state && state.scratch) { this._scratchRestoreFrame(state); return; }
     // Tear down any active Timeline view — the frame being restored is a
     // regular analyser view that renders into #page-container inside #viewer,
     // which is hidden while body.has-timeline is set.
@@ -2330,7 +2335,7 @@ extendApp({
       const name = s.crumbName || (s.fileMeta && s.fileMeta.name) || s.parentName || 'file';
       return { name, depth: i, current: false, icon: s.crumbIcon || null };
     });
-    crumbs.push({ name: this._fileMeta.name, depth: stack.length, current: true });
+    crumbs.push({ name: this._fileMeta.name, depth: stack.length, current: true, icon: this._fileMeta.crumbIcon || null });
 
     // Reflect loaded file (and any archive drill-down path) in the tab
     // title. Centralised here because _renderBreadcrumbs is invoked on
