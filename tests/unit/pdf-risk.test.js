@@ -208,7 +208,7 @@ let Raw;
 async function analyseRaw(bytes) {
   if (!Raw) {
     const { loadModules } = require('../helpers/load-bundle.js');
-    Raw = loadModules(['src/constants.js', 'src/util/bytes.js', 'src/hashes.js', 'src/decompressor.js', 'src/container-yara.js',
+    Raw = loadModules(['src/constants.js', 'src/util/bytes.js', 'src/util/cipher.js', 'src/hashes.js', 'src/decompressor.js', 'src/container-yara.js',
       'src/inner-files.js', 'src/renderers/pdf-renderer.js'],
     { expose: ['PdfRenderer'], shims: { DecompressionStream, Blob, Response, crypto: globalThis.crypto, atob } });
   }

@@ -2630,22 +2630,8 @@ PdfRenderer._linkKind = function _linkKind(uri) {
 // way to keep scripts and targets from a scanner. They are read here as
 // a reader reads them (RC4, AES-128 and AES-256; PDF 1.7 § 7.6).
 
-PdfRenderer._rc4 = function _rc4(key, data) {
-  const S = new Uint8Array(256);
-  for (let i = 0; i < 256; i++) S[i] = i;
-  for (let i = 0, j = 0; i < 256; i++) {
-    j = (j + S[i] + key[i % key.length]) & 255;
-    const t = S[i]; S[i] = S[j]; S[j] = t;
-  }
-  const out = new Uint8Array(data.length);
-  for (let k = 0, i = 0, j = 0; k < data.length; k++) {
-    i = (i + 1) & 255;
-    j = (j + S[i]) & 255;
-    const t = S[i]; S[i] = S[j]; S[j] = t;
-    out[k] = data[k] ^ S[(S[i] + S[j]) & 255];
-  }
-  return out;
-};
+// RC4 and AES are src/util/cipher.js (`LoupeCipher`).
+PdfRenderer._rc4 = (key, data) => LoupeCipher.rc4(key, data);
 
 PdfRenderer._md5 = function _md5(...parts) {
   let n = 0;
@@ -2659,113 +2645,9 @@ PdfRenderer._md5 = function _md5(...parts) {
   return out;
 };
 
-// AES (FIPS-197), byte at a time: the few strings and streams of a PDF's
-// actions, not its pages.
-PdfRenderer._aesT = null;
-PdfRenderer._aesTables = function _aesTables() {
-  if (PdfRenderer._aesT) return PdfRenderer._aesT;
-  const exp = new Uint8Array(256), log = new Uint8Array(256);
-  for (let i = 0, x = 1; i < 255; i++) { exp[i] = x; log[x] = i; x ^= ((x << 1) ^ (x & 0x80 ? 0x1b : 0)) & 0xFF; }
-  const mul = (a, b) => (a && b) ? exp[(log[a] + log[b]) % 255] : 0;
-  const sbox = new Uint8Array(256), inv = new Uint8Array(256);
-  for (let i = 0; i < 256; i++) {
-    const b = i ? exp[(255 - log[i]) % 255] : 0;
-    let s = b;
-    for (let r = 1; r <= 4; r++) s ^= ((b << r) | (b >> (8 - r))) & 0xFF;
-    s ^= 0x63;
-    sbox[i] = s;
-    inv[s] = i;
-  }
-  const m = (k) => Uint8Array.from({ length: 256 }, (_, a) => mul(a, k));
-  PdfRenderer._aesT = { sbox, inv, m2: m(2), m3: m(3), m9: m(9), m11: m(11), m13: m(13), m14: m(14) };
-  return PdfRenderer._aesT;
-};
-PdfRenderer._aesKey = function _aesKey(key) {
-  const T = PdfRenderer._aesTables();
-  const nk = key.length / 4, nr = nk + 6;
-  const w = new Uint8Array(16 * (nr + 1));
-  w.set(key);
-  let rcon = 1;
-  for (let i = nk; i < 4 * (nr + 1); i++) {
-    let t = w.slice(4 * (i - 1), 4 * i);
-    if (i % nk === 0) {
-      t = Uint8Array.of(T.sbox[t[1]] ^ rcon, T.sbox[t[2]], T.sbox[t[3]], T.sbox[t[0]]);
-      rcon = ((rcon << 1) ^ (rcon & 0x80 ? 0x1b : 0)) & 0xFF;
-    } else if (nk > 6 && i % nk === 4) {
-      t = t.map(b => T.sbox[b]);
-    }
-    for (let j = 0; j < 4; j++) w[4 * i + j] = w[4 * (i - nk) + j] ^ t[j];
-  }
-  return { w, nr };
-};
-// One block in place (`st`, 16 bytes), with `t` as scratch.
-PdfRenderer._aesBlock = function _aesBlock(ks, st, t, decrypt) {
-  const T = PdfRenderer._aesTables();
-  const { w, nr } = ks;
-  const sb = decrypt ? T.inv : T.sbox;
-  const add = (r) => { const o = 16 * r; for (let i = 0; i < 16; i++) st[i] ^= w[o + i]; };
-  if (!decrypt) {
-    add(0);
-    for (let r = 1; r <= nr; r++) {
-      for (let c = 0; c < 4; c++) for (let row = 0; row < 4; row++) t[4 * c + row] = sb[st[4 * ((c + row) & 3) + row]];
-      if (r < nr) {
-        for (let c = 0; c < 16; c += 4) {
-          const a0 = t[c], a1 = t[c + 1], a2 = t[c + 2], a3 = t[c + 3];
-          st[c] = T.m2[a0] ^ T.m3[a1] ^ a2 ^ a3;
-          st[c + 1] = a0 ^ T.m2[a1] ^ T.m3[a2] ^ a3;
-          st[c + 2] = a0 ^ a1 ^ T.m2[a2] ^ T.m3[a3];
-          st[c + 3] = T.m3[a0] ^ a1 ^ a2 ^ T.m2[a3];
-        }
-      } else st.set(t);
-      add(r);
-    }
-    return st;
-  }
-  add(nr);
-  for (let r = nr - 1; r >= 0; r--) {
-    for (let c = 0; c < 4; c++) for (let row = 0; row < 4; row++) t[4 * ((c + row) & 3) + row] = sb[st[4 * c + row]];
-    st.set(t);
-    add(r);
-    if (r > 0) {
-      for (let c = 0; c < 16; c += 4) {
-        const a0 = st[c], a1 = st[c + 1], a2 = st[c + 2], a3 = st[c + 3];
-        st[c] = T.m14[a0] ^ T.m11[a1] ^ T.m13[a2] ^ T.m9[a3];
-        st[c + 1] = T.m9[a0] ^ T.m14[a1] ^ T.m11[a2] ^ T.m13[a3];
-        st[c + 2] = T.m13[a0] ^ T.m9[a1] ^ T.m14[a2] ^ T.m11[a3];
-        st[c + 3] = T.m11[a0] ^ T.m13[a1] ^ T.m9[a2] ^ T.m14[a3];
-      }
-    }
-  }
-  return st;
-};
 // CBC. Decrypting, the IV is the data's first block unless one is given,
-// and PKCS#5 padding is removed when it is well formed (unless `bare`);
-// encrypting adds none.
-PdfRenderer._aesCbc = function _aesCbc(key, data, decrypt, iv, bare) {
-  const ks = PdfRenderer._aesKey(key);
-  const prev = Uint8Array.from(iv || data.subarray(0, 16));
-  const body = decrypt && !iv ? data.subarray(16) : data;
-  const n = body.length - (body.length % 16);
-  const out = new Uint8Array(n);
-  const st = new Uint8Array(16), t = new Uint8Array(16);
-  for (let o = 0; o < n; o += 16) {
-    if (decrypt) {
-      for (let i = 0; i < 16; i++) st[i] = body[o + i];
-      PdfRenderer._aesBlock(ks, st, t, true);
-      for (let i = 0; i < 16; i++) { out[o + i] = st[i] ^ prev[i]; prev[i] = body[o + i]; }
-    } else {
-      for (let i = 0; i < 16; i++) st[i] = body[o + i] ^ prev[i];
-      PdfRenderer._aesBlock(ks, st, t, false);
-      out.set(st, o);
-      prev.set(st);
-    }
-  }
-  if (decrypt && n && !bare) {
-    const pad = out[n - 1];
-    if (pad >= 1 && pad <= 16 && out.subarray(n - pad).every(b => b === pad)) return out.subarray(0, n - pad);
-  }
-  return out;
-};
+// and PKCS#5 padding is removed when it is well formed (unless `bare`).
+PdfRenderer._aesCbc = (key, data, decrypt, iv, bare) => LoupeCipher.aesCbc(key, data, decrypt, iv, bare);
 
 PdfRenderer.PW_PAD = Uint8Array.of(0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41, 0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA,
   0x01, 0x08, 0x2E, 0x2E, 0x00, 0xB6, 0xD0, 0x68, 0x3E, 0x80, 0x2F, 0x0C, 0xA9, 0xFE, 0x64, 0x53, 0x69, 0x7A);
