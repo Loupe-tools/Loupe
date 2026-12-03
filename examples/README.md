@@ -10,6 +10,7 @@ Headline samples are listed below; each subdirectory contains more.
 - [`encoded-zlib-base64.txt`](encoded-payloads/encoded-zlib-base64.txt) — nested encoded content with compressed payloads
 - [`mixed-obfuscations.txt`](encoded-payloads/mixed-obfuscations.txt) — combined obfuscation techniques
 - [`shellcode-loader.py`](encoded-payloads/shellcode-loader.py) — inert Python shellcode loader (hex-escaped bytes with shellcode markers)
+- [`ps-xor-key-loop.ps1`](encoded-payloads/ps-xor-key-loop.ps1), [`ps-aes-stage.ps1`](encoded-payloads/ps-aes-stage.ps1) — PowerShell stages XOR-ed with a five-byte key and AES-encrypted, the key in the script: for the scratchpad's XOR and AES steps (inert, `.invalid` hosts)
 
 ## Office, PDF & email
 
@@ -40,6 +41,7 @@ Headline samples are listed below; each subdirectory contains more.
 - [`windows-scripts/example.lnk`](windows-scripts/example.lnk) — Windows shortcut with suspicious target path
 - [`windows-scripts/example.hta`](windows-scripts/example.hta) — HTML Application with embedded scripts
 - [`windows-scripts/ps-obfuscation.ps1`](windows-scripts/ps-obfuscation.ps1), [`encoded-powershell.bat`](windows-scripts/encoded-powershell.bat) — obfuscated PowerShell / cmd
+- [`windows-scripts/vbs-chr-strreverse.vbs`](windows-scripts/vbs-chr-strreverse.vbs) — VBScript downloader built from `Chr()` codes, `StrReverse` and `Replace()`, which no decoder reads: peel it in the scratchpad (inert, `.invalid` host)
 - [`windows-scripts/example.scf`](windows-scripts/example.scf), [`example.library-ms`](windows-scripts/example.library-ms) — Explorer command and Library files whose icon / location is a UNC path: forced NTLM authentication (T1187, inert)
 - [`windows-scripts/example.mof`](windows-scripts/example.mof) — WMI event-subscription persistence triad (T1546.003, inert)
 - [`windows-scripts/example.xsl`](windows-scripts/example.xsl) — XSLT stylesheet with an `msxsl:script` block and a remote import, the SquiblyTwo shape (T1220, inert)
