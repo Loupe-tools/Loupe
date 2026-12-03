@@ -67,6 +67,12 @@ const fuzz = defineFuzzTarget({
     'src/renderers/dotnet-metadata.js',
     'src/renderers/dotnet-resources.js',
     'src/renderers/dotnet-assembly.js',
+    'src/util/bytes.js',
+    'src/util/cipher.js',
+    'vendor/pako.min.js',
+    'src/decompressor.js',
+    'src/renderers/python-marshal.js',
+    'src/renderers/python-packed.js',
     'src/renderers/pe-renderer.js',
   ],
   expose: [
