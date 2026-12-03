@@ -1346,6 +1346,18 @@ extendApp({
       if (this._headless) return { docEl: null };
       return { docEl: r.render(buffer, file.name) };
     },
+    // ── Python bytecode ─────────────────────────────────────────────────
+    // YARA reads the file's bytes: marshal keeps the code's strings and
+    // names as they are. The renderer's `_rawText` is the strings.
+    pyc(file, buffer) {
+      const r = new PycRenderer();
+      this.findings = r.analyzeForSecurity(buffer, file.name);
+      this.currentResult.yaraBuffer = buffer;
+      if (this._headless) return { docEl: null };
+      const docEl = r.render(buffer, file.name);
+      this._wireInnerFileListener(docEl, file.name);
+      return { docEl };
+    },
     pcap(file, buffer) {
       const r = new PcapRenderer();
       this.findings = r.analyzeForSecurity(buffer, file.name);

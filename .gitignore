@@ -1,6 +1,8 @@
 # Python
 __pycache__/
 *.py[cod]
+# Python bytecode samples are examples, not build output.
+!examples/**/*.pyc
 *.pyo
 *.pyd
 

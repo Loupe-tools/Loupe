@@ -72,7 +72,7 @@ const RendererDispatchFactory = {
   /** Ids with bespoke handlers in app-load.js — factory must not emit these. */
   OVERRIDE_IDS: Object.freeze(new Set([
     'folder', 'docx', 'csv', 'json', 'jar', 'pdf', 'html', 'svg',
-    'wasm', 'pcap', 'pe', 'elf', 'macho', 'plaintext',
+    'wasm', 'pcap', 'pe', 'elf', 'macho', 'pyc', 'plaintext',
     'xls', 'ods',
   ])),
 

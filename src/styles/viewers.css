@@ -6383,6 +6383,26 @@ body.dark .pe-rich-info {
   border-bottom-color: var(--hairline-soft);
 }
 
+/* Python bytecode (.pyc): the code objects and the strings, as text. */
+.pyc-text {
+  margin: 0;
+  padding: 8px 12px;
+  max-height: 70vh;
+  overflow: auto;
+  font-family: 'Fira Code', 'Consolas', monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #333;
+  background: rgba(0, 0, 0, .02);
+}
+
+body.dark .pyc-text {
+  color: var(--text);
+  background: var(--panel-bg-inset);
+}
+
 /* ── Strings ────────────────────────────────────────── */
 .pe-strings {
   padding: 4px 8px;

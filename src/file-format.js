@@ -72,7 +72,7 @@ const FileFormat = (() => {
     inf: 'INF / Scriptlet File', iqyslk: 'Internet Query / SYLK File',
     scf: 'Shell Command File', libraryms: 'Windows Library File',
     mof: 'Managed Object Format', xslt: 'XSLT Stylesheet',
-    wasm: 'WebAssembly Module', pcap: 'Packet Capture',
+    wasm: 'WebAssembly Module', pcap: 'Packet Capture', pyc: 'Python Bytecode',
     wsf: 'Windows Script File', clickonce: 'ClickOnce Deployment',
     csv: 'Delimited Text', json: 'JSON Document', plaintext: 'Text',
   });

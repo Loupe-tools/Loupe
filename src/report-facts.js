@@ -366,6 +366,26 @@ const ReportFacts = (() => {
       arr(m.entries).map(e => [str(e.name), str(e.typeName), e.stored, e.size, e.compressed ? true : null, str(e.group)]), { detail: true, keys: 'file' });
   }
 
+  // Python bytecode (`pycInfo`, src/renderers/pyc-renderer.js).
+  function pyc(out, f) {
+    const p = f.pycInfo;
+    if (!p) return;
+    out.skipMetadata.push('Python Version', 'Source Hash', 'Source Modified', 'Source File', 'Code Objects', 'String Constants', 'Imports');
+    const h = p.header || {};
+    const c = p.counts || {};
+    out.fields('pyc', 'Python bytecode', [
+      ['Python', p.version], ['Magic', p.magic], ['Source file', p.file],
+      ['Source modified', h.mtime ? new Date(h.mtime * 1000).toISOString().replace('.000Z', 'Z') : null], ['Source hash', h.hash],
+      ['Source size', h.sourceSize || null],
+      ['Code objects', c.code], ['String constants', c.strings], ['Bytes constants', c.bytes], ['Names', c.names],
+      ['Imports', join(p.imports)],
+      ['Not read', arr(p.problems).concat(arr(p.limits)).join('; ') || null],
+    ]);
+    out.list('pyc.functions', 'Functions and classes', arr(p.functions), { detail: true, keys: 'file' });
+    out.table('pyc.payloads', 'Code and data in bytes constants', ['In', 'What', 'Size', 'Offset'],
+      arr(p.payloads).map(x => [str(x.where), str(x.kind), x.size, hx(x.offset)]));
+  }
+
   function elf(out, f) {
     const e = f.elfInfo;
     if (!e) return;
@@ -774,7 +794,7 @@ const ReportFacts = (() => {
   }
 
   const PRODUCERS = Object.freeze([
-    triage, pe, dotnet, elf, macho, pythonPacked, mitre, autoExec, x509, jar, clickOnce, msix, browserExt, msi, html, hta,
+    triage, pe, dotnet, elf, macho, pythonPacked, pyc, mitre, autoExec, x509, jar, clickOnce, msix, browserExt, msi, html, hta,
     relabel, mof, xslt, scf, libraryMs, wasm, pcap, recorded,
   ]);
 

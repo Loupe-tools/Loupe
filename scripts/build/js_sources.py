@@ -681,14 +681,15 @@ APP_JS_FILES = [
     # PYZ, --key decryption), py2exe's script resource, Nuitka named
     # (needs python-marshal.js, inner-files.js, decompressor.js,
     # util/cipher.js, util/bytes.js); python-view.js — the Python cards of
-    # the PE / ELF / Mach-O views. All three before pe / elf / macho,
-    # which call them.
+    # the PE / ELF / Mach-O views and the .pyc view's outline. All three
+    # before pe / elf / macho, which call them, and pyc-renderer.js.
     'src/renderers/python-marshal.js',
     'src/renderers/python-packed.js',
     'src/renderers/python-view.js',
     'src/renderers/pe-renderer.js',
     'src/renderers/elf-renderer.js',
     'src/renderers/macho-renderer.js',
+    'src/renderers/pyc-renderer.js',
     'src/renderers/x509-renderer.js',
     'src/renderers/pgp-renderer.js',
     # java-class.js — Java class-file reader (constant pool, calls, literal
