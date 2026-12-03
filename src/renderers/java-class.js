@@ -222,7 +222,7 @@ const JavaClass = {
       const mt = out.methods[m];
       // A method that turns a string or ints into a string by XOR-ing
       // characters: how string encryption decodes.
-      if (mt && shape.xor && shape.chars && /^\((?:Ljava\/lang\/String;|\[C|\[B|I|II|III|J)+\)Ljava\/lang\/String;$/.test(mt.desc)) mt.decodes = true;
+      if (mt && shape.xor && shape.chars && /^\((?:Ljava\/lang\/String;|\[C|\[B|I|J)+\)Ljava\/lang\/String;$/.test(mt.desc)) mt.decodes = true;
       if (mt && shape.owners.size > 1) mt.owners = [...shape.owners];
     }
     return out;
