@@ -156,6 +156,9 @@ function _clipDeobfToAmpBudget(deobf, raw) {
 // binaries abused for AWL bypass / payload-fetch in modern ClickFix kits.
 const SENSITIVE_CMD_KEYWORDS = /(?:powershell|pwsh|cmd\.exe|wscript|cscript|mshta|certutil|bitsadmin|regsvr32|rundll32|schtasks|wmic|forfiles|reg(?:\.exe)?\s+add|net(?:\.exe)?\s+(?:user|localgroup)|netstat|tasklist|whoami|nltest|systeminfo|invoke-expression|invoke-webrequest|downloadstring|downloadfile|new-object|frombase64string|encodedcommand|iex|iwr|irm|finger|tftp|ssh|curl|winrs|installutil|msbuild|pip)/i;
 
+// The same keywords at the start of a token.
+const SENSITIVE_CMD_HEAD = new RegExp('^' + SENSITIVE_CMD_KEYWORDS.source, 'i'); /* safeRegex: builtin */
+
 // English-language ClickFix / fake-captcha social-engineering cues. Lifted
 // verbatim from the HTML-side detector at
 // `src/renderers/html-renderer.js:242` so the cue list has a single
@@ -1305,7 +1308,10 @@ Object.assign(EncodedContentDetector.prototype, {
       // count collapsed to a known LOLBin / cmdlet is the evidence we
       // want to surface; any other benign hits (e.g. SQL-ish tokens
       // with `''` escapes) drop silently.
-      if (!SENSITIVE_CMD_KEYWORDS.test(stripped)) continue;
+      // The token must spell the command from its first letter: an
+      // escaped apostrophe in prose (Catalan `L''afirmació`, SQL `O''Brien`)
+      // leaves a word that merely contains `irm` or `ssh`.
+      if (!SENSITIVE_CMD_KEYWORDS.test(stripped) || !SENSITIVE_CMD_HEAD.test(stripped)) continue;
       const clipped = _clipDeobfToAmpBudget(stripped, raw);
       candidates.push({
         type: 'cmd-obfuscation',
