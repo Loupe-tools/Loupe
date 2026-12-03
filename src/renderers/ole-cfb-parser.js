@@ -88,7 +88,11 @@ class OleCfbParser {
     this._dir = this._readDir(this.dv.getUint32(0x30, true));
     if (!this._dir.length) throw new Error('OLE: empty directory');
     const root = this._dir[0];
+    // The first entry is the root storage: without it the tree of streams
+    // (and the mini stream the small ones live in) cannot be found.
+    if (!root || root.type !== 5) throw new Error('OLE: the root entry is damaged');
     this.rootClsid = root.clsid || '';
+    this._cut = this._cutoff(root);
     this._mini = this._chain(root.start, root.size, false);
     if (this._lastShort) this.short.push(root.name || 'Root Entry');
     if (root.child < 0xFFFFFFF0) this._walk(root.child, '', 0);
@@ -112,6 +116,7 @@ class OleCfbParser {
     if (!this._dir.length) throw new Error('OLE: empty directory');
     const root = this._dir[0];
     this.rootClsid = root.clsid || '';
+    this._cut = this._cutoff(root);
     // Store root info for potential mini-stream loading later
     this._rootStart = root.start;
     this._rootSize = root.size;
@@ -167,7 +172,14 @@ class OleCfbParser {
     const path = prefix ? prefix + '/' + e.name : e.name;
     if (e.type === 2) {
       const isMini = e.size > 0 && e.size < this._cut && e.start < 0xFFFFFFF0;
-      this.streams.set(path.toLowerCase(), this._chain(e.start, e.size, isMini));
+      let data = this._chain(e.start, e.size, isMini);
+      // Short where a cutoff other than MS-CFB's 4,096 put it: read it
+      // from the other store before calling it short.
+      if (this._lastShort && this._cutUnsure && e.size > 0 && e.size < 4096 * 16) {
+        const other = this._chain(e.start, e.size, !isMini);
+        if (!this._lastShort) data = other; else this._lastShort = true;
+      }
+      this.streams.set(path.toLowerCase(), data);
       if (this._lastShort && this.short.length < 1000) this.short.push(path);
     } else if (e.type === 1 && e.clsid) {
       this.storageClsids.set(path.toLowerCase(), e.clsid);
@@ -192,15 +204,29 @@ class OleCfbParser {
     if (e.rsib < 0xFFFFFFF0) this._walkMetaOnly(e.rsib, prefix, depth + 1, seen);
   }
 
+  // The mini-stream cutoff. MS-CFB fixes it at 4,096 bytes; a header that
+  // says otherwise is damaged or forged. With no mini stream (an empty
+  // root entry or no mini FAT) every stream is in regular sectors.
+  _cutoff(root) {
+    const h = this.dv.getUint32(0x38, true);
+    this._cutUnsure = h !== 4096;
+    if (h === 4096) return h;
+    const mini = root && root.size > 0 && root.start < 0xFFFFFFF0 && this._mfat && this._mfat.length > 0;
+    return mini ? 4096 : 0;
+  }
+
   // MS-CFB spec: for sector size > 512, header occupies first full sector
   _so(sec) { return this._ss > 512 ? (sec + 1) * this._ss : 512 + sec * this._ss; }
 
   _buildFAT(n) {
     const fat = []; let done = 0;
     const bufLen = this.buf.length;
+    const declared = n;
     const addSec = s => {
       if (s >= 0xFFFFFFF0) return;
       const off = this._so(s);
+      // Past the count the header gives, only sectors that are there.
+      if (done >= declared && off + this._ss > bufLen) { done = n; return; }
       // A FAT sector past the end of the file: its chains are lost. Its
       // slots stay, as free sectors, so later sectors keep their numbers.
       if (off + this._ss > bufLen) {
@@ -212,6 +238,11 @@ class OleCfbParser {
       for (let i = 0; i < this._ss / 4 && off + i * 4 + 4 <= bufLen; i++) fat.push(this.dv.getUint32(off + i * 4, true));
       done++;
     };
+    // The header's count of FAT sectors (`n`) may disagree with the DIFAT
+    // it lists: the DIFAT is read to its end (a free or end marker), no
+    // further than a file this size could need.
+    const most = Math.max(n, Math.ceil(bufLen / this._ss / (this._ss / 4)) + 1);
+    n = most;
     for (let i = 0; i < 109 && done < n && 0x4C + i * 4 + 4 <= bufLen; i++) { const s = this.dv.getUint32(0x4C + i * 4, true); if (s >= 0xFFFFFFF0) break; addSec(s); }
     if (0x48 > bufLen) return fat;
     let dif = this.dv.getUint32(0x44, true);

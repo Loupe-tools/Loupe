@@ -125,6 +125,14 @@ class DocBinaryRenderer {
       if (si) f.metadata = Object.assign(this._si(si), f.metadata);
       OleCfbParser.noteDamage(f, buffer, null, cfb);
     } catch (e) {
+      const h = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer, 0, 2);
+      if ((h[1] === 0xA5 && (h[0] === 0xDB || h[0] === 0x9B)) || (h[1] === 0xBE && (h[0] === 0x31 || h[0] === 0x32))) {
+        // A Word document from before Word 97 (Word for Windows 1 / 2,
+        // Word for DOS): its own format, not a compound file, and it
+        // cannot hold VBA macros.
+        analysisIncomplete(f, 'Loupe does not read Word documents from before Word 97 (Word for Windows 1 or 2, Word for DOS); its text was scanned as it is', 'it cannot hold VBA macros', 'info');
+        return f;
+      }
       // The document could not be read: its macros and objects were not
       // analysed. A VBA project is carved from the bytes instead.
       OleCfbParser.noteDamage(f, buffer, e);
