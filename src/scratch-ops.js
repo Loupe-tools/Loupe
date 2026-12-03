@@ -874,13 +874,14 @@ const ScratchOps = (() => {
   const DEOB_FINDERS = {
     cmd: ['_findCommandObfuscationCandidates'],
     ps: ['_findPsVariableResolutionCandidates', '_findCommandObfuscationCandidates'],
-    js: ['_findJsStringArrayCandidates', '_findJsPackerCandidates', '_findJsAaJjEncodeCandidates', '_findJsFunctionWrapperCandidates'],
+    js: ['_findJScriptObfuscationCandidates', '_findJsStringArrayCandidates', '_findJsPackerCandidates', '_findJsAaJjEncodeCandidates', '_findJsFunctionWrapperCandidates'],
+    vbs: ['_findVbsObfuscationCandidates'],
     bash: ['_findBashObfuscationCandidates'],
     py: ['_findPythonObfuscationCandidates'],
     php: ['_findPhpObfuscationCandidates'],
     applescript: ['_findAppleScriptObfuscationCandidates'],
   };
-  const DEOB_NAMES = { cmd: 'cmd.exe', ps: 'PowerShell', js: 'JavaScript', bash: 'Bash', py: 'Python', php: 'PHP', applescript: 'AppleScript' };
+  const DEOB_NAMES = { cmd: 'cmd.exe', ps: 'PowerShell', js: 'JavaScript / JScript', vbs: 'VBScript / VBA', bash: 'Bash', py: 'Python', php: 'PHP', applescript: 'AppleScript' };
 
   // A deobfuscator's text that stands for the code rather than being it:
   // the envelopes of python-obfuscation.js / php-obfuscation.js, and
@@ -896,7 +897,7 @@ const ScratchOps = (() => {
     for (const fn of DEOB_FINDERS[lang] || []) {
       if (typeof det[fn] !== 'function') continue;
       let found = [];
-      try { found = det[fn](s, { fileType: lang, formatTag: lang === 'applescript' ? 'scpt' : lang }) || []; }
+      try { found = det[fn](s, { fileType: lang, formatTag: lang === 'applescript' ? 'scpt' : lang === 'vbs' && /^\s*Attribute\s+VB_/im.test(s) ? 'vba' : lang }) || []; }
       catch (e) { if (e && e.name === 'AbortError') throw e; found = []; }
       for (const c of found) {
         if (!c || typeof c.deobfuscated !== 'string' || typeof c.offset !== 'number' || typeof c.length !== 'number') continue;
@@ -932,6 +933,73 @@ const ScratchOps = (() => {
     out += s.slice(cur);
     const techniques = Array.from(new Set(kept.map(c => c.technique).filter(Boolean)));
     return { text: out, count: kept.length, techniques };
+  }
+
+  // ── Unwrapping a call ─────────────────────────────────────────────────
+
+  // Where the parenthesis that opens at `open` closes, skipping string
+  // literals ("…" with "" or \", '…' with \'), or -1.
+  function closeParen(s, open) {
+    let depth = 0;
+    for (let i = open; i < s.length; i++) {
+      const c = s[i];
+      if (c === '"' || c === "'") {
+        const q = c;
+        for (i++; i < s.length; i++) {
+          if (s[i] === '\\' && q === "'") { i++; continue; }
+          if (s[i] === q) { if (q === '"' && s[i + 1] === '"') { i++; continue; } break; }
+          if (s[i] === '\n') break;
+        }
+        continue;
+      }
+      if (c === '(') depth++;
+      else if (c === ')' && --depth === 0) return i;
+    }
+    return -1;
+  }
+
+  // The first top-level argument of the call whose parentheses span
+  // [open, close].
+  function firstArg(s, open, close) {
+    let depth = 0;
+    for (let i = open + 1; i < close; i++) {
+      const c = s[i];
+      if (c === '"' || c === "'") {
+        const q = c;
+        for (i++; i < close; i++) {
+          if (s[i] === '\\' && q === "'") { i++; continue; }
+          if (s[i] === q) { if (q === '"' && s[i + 1] === '"') { i++; continue; } break; }
+        }
+        continue;
+      }
+      if (c === '(' || c === '[' || c === '{') depth++;
+      else if (c === ')' || c === ']' || c === '}') depth--;
+      else if (c === ',' && depth === 0) return s.slice(open + 1, i).trim();
+    }
+    return s.slice(open + 1, close).trim();
+  }
+
+  // Each call of `name` (any function when `name` is blank: the outermost
+  // calls) replaced by its first argument: `StrReverse(x)` → `x`, after
+  // the argument has been decoded in place. Returns { text, count }.
+  function unwrapCalls(s, name) {
+    const want = String(name || '').trim().replace(/\$$/, '');
+    const re = /[A-Za-z_$][\w$.]*\$?\s*\(/g; /* safeRegex: builtin */
+    let out = '', cur = 0, count = 0, m;
+    while ((m = re.exec(s)) !== null) {
+      const fn = m[0].replace(/\s*\($/, '').replace(/\$$/, '');
+      const open = m.index + m[0].length - 1;
+      const close = closeParen(s, open);
+      if (close < 0) continue;
+      const base = fn.split('.').pop();
+      if (want && base.toLowerCase() !== want.toLowerCase()) continue;
+      out += s.slice(cur, m.index) + firstArg(s, open, close);
+      cur = close + 1;
+      re.lastIndex = close + 1;
+      count++;
+      if (count >= 100000) break;
+    }
+    return { text: out + s.slice(cur), count };
   }
 
   // ── Extraction ────────────────────────────────────────────────────────
@@ -1205,6 +1273,17 @@ const ScratchOps = (() => {
         if (!r.count) return text(s, { note: 'No concatenated literals here (read as ' + r.lang + ').' });
         return text(r.text, { note: r.count + ' concatenation' + (r.count === 1 ? '' : 's') + ' folded (read as ' + r.lang + ').' });
       },
+    },
+    {
+      id: 'unwrap-call', label: 'Unwrap a call', group: 'Text', input: 'text',
+      help: 'StrReverse(x) → x: each call of the function is replaced by its first argument, once that argument has been decoded. Leave the name empty to unwrap the outermost calls of the selection.',
+      params: [{ key: 'name', label: 'Function', type: 'text', value: '' }],
+      run(s, p) {
+        const r = unwrapCalls(s, p.name);
+        if (!r.count) fail(p.name ? 'There is no call of ' + String(p.name).slice(0, 40) + '( here.' : 'There is no call here.');
+        return text(r.text, { note: r.count + ' call' + (r.count === 1 ? '' : 's') + ' unwrapped.' });
+      },
+      summary: (p) => p.name ? String(p.name).slice(0, 32) + '(…)' : '',
     },
     {
       id: 'replace', label: 'Find and replace', group: 'Text', input: 'text',
@@ -1575,7 +1654,7 @@ const ScratchOps = (() => {
     // Exposed for the recipe engine and the tests.
     _base64Decode: base64Decode, _base64Encode: base64Encode, _hexDecode: hexDecode, _hexEncode: hexEncode,
     _foldConcat: foldConcat, _intExpr: intExpr, _replaceCharCodeCalls: replaceCharCodeCalls,
-    _xorCandidates: xorCandidates, _xorBytes: xorBytes, _keyHex: keyHex, _spliceSpans: spliceSpans,
+    _xorCandidates: xorCandidates, _xorBytes: xorBytes, _keyHex: keyHex, _spliceSpans: spliceSpans, _unwrapCalls: unwrapCalls,
     _latin1Decode: latin1Decode, _utf8Strict: utf8Strict, _inflate: inflate, _preview: preview,
   };
 })();

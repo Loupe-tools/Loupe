@@ -181,6 +181,18 @@ test.describe('scratchpad', () => {
     await expect(page.locator('#scratch-root .sp-step').nth(1).locator('.sp-step-status')).toContainText('Off');
   });
 
+  test('Auto on a VBScript dropper: one step, Loupe\'s VBScript evaluator', async ({ page }) => {
+    await drop(page, 'examples/windows-scripts/vbs-chr-strreverse.vbs');
+    await page.click('#btn-scratchpad');
+    await settle(page);
+    await page.click('#scratch-root .sp-auto');
+    await settle(page);
+    const ops = await page.evaluate(() => Array.from(document.querySelectorAll('#scratch-root .sp-step')).map(e => (e as HTMLElement).dataset.op));
+    expect(ops).toEqual(['deob-vbs']);
+    expect(await stepText(page, 1)).toContain('u = "https://downloads.example.invalid/stage2.ps1"');
+    expect(await stepText(page, 1)).toContain('Set sh = CreateObject("WScript.Shell")');
+  });
+
   test('a selection decoded in place, a hand edit, and the next step runs on the edit', async ({ page }) => {
     await drop(page, 'examples/windows-scripts/vbs-chr-strreverse.vbs');
     await page.click('#btn-scratchpad');
