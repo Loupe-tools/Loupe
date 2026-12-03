@@ -1395,8 +1395,9 @@ extendApp({
       // without this pin the entire PE rule pack is silently inert
       // (the auto-yara path at `app-load.js:635` would otherwise
       // UTF-8-encode `_rawText` into the YARA buffer and lose the
-      // magic gate). Same rationale as `wasm()` / `pcap()` below.
-      this.currentResult.yaraBuffer = buffer;
+      // magic gate). Same rationale as `wasm()` / `pcap()` below. A .NET
+      // program's string literals follow its bytes (`augmentedBuffer`).
+      this.currentResult.yaraBuffer = this.findings.augmentedBuffer || buffer;
       if (this._headless) return { docEl: null };
       const docEl = r.render(buffer, file.name);
       // Overlay card may emit `open-inner-file` when the user clicks the
