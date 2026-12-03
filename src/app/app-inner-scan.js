@@ -613,11 +613,12 @@ extendApp({
           formatTag: format || null,
           mimeAttachments: cf._mimeAttachments || null,
         }, true);
-        cf.encodedContent = (out.findings || []).filter(Boolean);
+        cf.encodedContent = (out.findings || []).filter(Boolean)
+          .concat(await this._decodeMacros(cf, null, wm, true));
         // As `_loadFile` does: the decoded-payload rules over each
         // payload, then the spans stitched back into one script.
         await this._decodedYaraPass(cf.encodedContent, false, decodedWm);
-        cf.reconstructedScript = this._reassemblyBuild(text, cf.encodedContent, 'auto');
+        cf.reconstructedScript = this._reassemblyBuild(text, cf.encodedContent.filter(ef => !ef._source), 'auto');
       } catch (e) {
         if (e && e.message === 'superseded') throw e;
         if (!(e && e.message === 'workers-unavailable')) {
