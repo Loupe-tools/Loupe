@@ -1845,7 +1845,9 @@ const JsEval = (() => {
         const key = toStr(k);
         const has = o.p.has(key);
         if (has || literal || o.p.size < 4096) {
-          if (!has) this.slots(4);
+          // A new property keeps its name too (`o[s + i] = 1` with `s` a
+          // megabyte long).
+          if (!has) { this.slots(4); if (key.length > 64) { this.b.work(key.length); this.b.hold(key.length * 2); } }
           this.store(o.p.get(key), v);
           o.p.set(key, v);
         }
