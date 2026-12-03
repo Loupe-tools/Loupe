@@ -471,6 +471,13 @@ APP_JS_FILES = [
     # `src/app/app-load.js` (the host integration site). No worker
     # bundle duplication — reassembly is main-thread only.
     'src/encoded-reassembler.js',
+    # scratch-ops.js / scratch-recipe.js — the scratchpad's operations and
+    # its recipe engine (steps in, outputs out). Pure; they need
+    # constants.js, util/cipher.js, decompressor.js, ioc-extract.js and
+    # the detector with its decoders (all above). The view is
+    # src/app/app-scratchpad.js.
+    'src/scratch-ops.js',
+    'src/scratch-recipe.js',
     'src/qr-decoder.js',
 
     'src/docx-parser.js',
