@@ -68,7 +68,7 @@ test.describe('PDF renderer', () => {
     const findings = await loadFixture(ctx.page, 'examples/pdf/password-protected.pdf');
     const result = await dumpResult(ctx.page);
     expect(result?.formatTag).toBe('pdf');
-    expect(findings.iocs.some(i => /Password-protected PDF/.test(i.value))).toBe(true);
+    expect(findings.iocs.some(i => /Analysis incomplete: the PDF needs a password to open/.test(i.value))).toBe(true);
     expect(findings.risk).toBe('medium');
     expect(await ctx.page.locator('.pdf-locked').count()).toBe(1);
   });
