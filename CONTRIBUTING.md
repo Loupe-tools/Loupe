@@ -868,7 +868,7 @@ owns dedup, click-to-focus stamping, `_rawBytes` re-attachment).
 
 To add an encoding family: drop a helper under `src/decoders/`,
 extend the prototype via the trailing `Object.assign(...)` block,
-append to `_DETECTOR_FILES` in `scripts/build.py`. Helpers must not
+append to `_DETECTOR_FILES` in `scripts/build/js_sources.py`. Helpers must not
 depend on each other's load order beyond "root first, helpers after".
 
 ### JS string-array obfuscation resolver
@@ -880,6 +880,54 @@ recovered payload as a `cmd-obfuscation` candidate. Loads **after**
 `cmd-obfuscation.js` in `_DETECTOR_FILES`. Out of scope: multiple
 arrays, runtime shuffles, `Function.prototype.constructor`,
 bracket-property access on indexer returns.
+
+### Script evaluators (VBScript / VBA, JScript)
+
+`src/decoders/vbs-obfuscation.js` and `jscript-obfuscation.js` each lex,
+parse and run a script's string expressions in a sandbox of their own
+(never the host's `eval` / `Function`); `src/decoders/script-eval.js`
+holds what they share. A finder returns one `script-eval` candidate per
+script (the file, or each script block of an HTA / HTML / WSF page, the
+blocks sharing one scope); `scan()` sends it to
+`_processScriptEvalCandidate`, not `_processCommandObfuscation`. Rules a
+change must keep:
+
+- **Unknown stays unknown.** A value the evaluator cannot know (a host
+  object's answer, `Environ`, a file read) is an `unk` value, written
+  back as the script's own text; never a guess. A branch on an unknown
+  condition runs each arm on copy-on-write variables and makes what they
+  disagree on unknown; an unknown exit from a loop stops the loop.
+- **The rewrite only replaces what one value explains.** An expression
+  is written as a literal when it was evaluated, always to the same
+  value, outside any loop; a bare variable and code that ran with
+  different values (a decoder function's body) keep their text. Each
+  Execute / eval with one code is replaced by that code, deobfuscated.
+- **A finding needs news.** `_scriptEvalNovelty` reports only an
+  indicator whose host is not in the source, or a keyword (a shell, a
+  LOLBin, a COM object; the weak ones in pairs) that the script built
+  and its text does not contain. An expression of literals and functions
+  only is new against its own literals (`"pow" & "ershell"`); one that
+  reads variables, against the whole source, so a URL glued from a
+  constant host is not news. A string table read through code
+  (`obj[_0x1a(0x3)]`, five or more) is kept at `info`.
+- **Bounds are per file** (`PARSER_LIMITS.SCRIPT_EVAL_*`, mirrored into
+  the encoded worker shim): one budget rides on the root scan's
+  `_finderBudget`. Control-flow throws (`FAIL`, `ParseError`, `Thrown`)
+  are plain objects: an `Error` would capture a stack trace on every
+  unknown value.
+
+A document's macros (`findings.modules` with `hasMacros`) are scanned as
+one more text by `App._decodeMacros` (`src/app/app-load.js`), in
+`_loadFile` and in the contents scan; those findings carry `_source:
+'macros'` (offsets into the macro text: the sidebar does not locate them
+in the view, the reassembled script leaves them out, the report says
+"Found in: the macros").
+
+The measure for all of this, and for every other decoder, is
+`node scripts/misc/deobf_depth.js` (`tests/deobf-depth/README.md`);
+`tests/unit/deobf-depth.test.js` holds its floor. Before changing a
+decoder's gate, also run it over benign scripts and documents and compare
+with `main` (see "A file is read in its own language" below).
 
 ### Script finders and native binaries
 
