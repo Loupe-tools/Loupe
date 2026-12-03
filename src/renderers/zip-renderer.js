@@ -1085,7 +1085,24 @@ class ZipRenderer {
 
       // Try to decompress and analyze contents
       try {
-        const decompressed = await Decompressor.inflate(bytes, 'gzip');
+        let decompressed = await Decompressor.inflate(bytes, 'gzip');
+        let partial = null;
+        if (!decompressed) {
+          // Damaged or cut short: what decompresses before the damage, as
+          // `gzip -d` and 7-Zip still write out.
+          const h = Decompressor.embeddedHeaderLength(bytes, 0, 'gzip');
+          partial = (h > 0 && typeof ZipRecover !== 'undefined')
+            ? ZipRecover.inflatePart(bytes.subarray(h), InnerFiles.maxBytes()) : null;
+          if (partial) {
+            // A stream that ends cleanly was refused for what follows it
+            // (padding, another member): nothing is missing.
+            if (partial.capped) analysisIncomplete(f, 'the gzip stream decompresses to more than Loupe unpacks', 'Loupe analysed the first ' + partial.length.toLocaleString('en-US') + ' bytes', 'medium');
+            else if (!partial.complete) analysisIncomplete(f, 'the gzip stream is damaged or cut short', 'Loupe analysed the ' + partial.length.toLocaleString('en-US') + ' bytes before the damage', 'medium');
+            decompressed = partial;
+          } else {
+            analysisIncomplete(f, 'the gzip stream could not be decompressed', '', 'medium');
+          }
+        }
         if (decompressed) {
           f.metadata.compressedSize = bytes.length;
           f.metadata.decompressedSize = decompressed.length;
@@ -1102,10 +1119,10 @@ class ZipRenderer {
           f._innerFiles = [InnerFiles.entry(
             this._gzInnerName(this._parseGzipHeader(bytes), decompressed, fileName),
             decompressed.length,
-            () => Decompressor.inflate(bytes, 'gzip'))];
+            partial ? () => partial : () => Decompressor.inflate(bytes, 'gzip'))];
         }
       } catch (e) {
-        pushIOC(f, { type: IOC.INFO, url: 'Gzip decompression failed — file may be corrupted', severity: 'medium' , bucket: 'externalRefs' });
+        analysisIncomplete(f, 'the gzip stream could not be decompressed', (e && e.message) || String(e), 'medium');
       }
       return f;
     }
@@ -1153,7 +1170,8 @@ class ZipRenderer {
       } else if (bytes[0] === 0x4D && bytes[1] === 0x53 && bytes[2] === 0x43 && bytes[3] === 0x46) {
         pushIOC(f, { type: IOC.INFO, url: 'CAB archive — extraction not supported in-browser', severity: 'info' , bucket: 'externalRefs' });
       } else {
-        pushIOC(f, { type: IOC.INFO, url: 'Archive format not fully parseable', severity: 'info' , bucket: 'externalRefs' });
+        // Not even a repaired archive opens (src/zip-recover.js runs first).
+        analysisIncomplete(f, 'the ZIP archive could not be opened', (e && e.message) || String(e), 'medium');
       }
       return f;
     }

@@ -239,7 +239,7 @@ test('run() does NOT bump _renderEpoch on the happy path (caller owns the bump)'
 
 // ── 4. run() fallback on renderer exception ────────────────────────────
 
-test('run() falls back to plaintext on a thrown renderer error and pushes IOC.INFO', async () => {
+test('run() falls back to plaintext on a thrown renderer error and marks the analysis incomplete', async () => {
   const ctx = makeCtx({
     RendererRegistry: {
       makeContext: () => ({}),
@@ -266,13 +266,17 @@ test('run() falls back to plaintext on a thrown renderer error and pushes IOC.IN
   assert.notEqual(result._superseded, true);
   assert.equal(result.dispatchId, 'plaintext',
     'dispatchId must be rewritten to plaintext after fallback');
-  // A visible IOC.INFO row must have been pushed.
-  const infoRows = app.findings.interestingStrings.filter(r => r.type === IOC.INFO);
-  assert.equal(infoRows.length, 1, 'exactly one IOC.INFO row should be pushed on fallback');
-  assert.match(infoRows[0].url || infoRows[0].value || '', /pe/i,
-    'fallback IOC.INFO must mention the failed dispatch id');
-  assert.match(infoRows[0].url || infoRows[0].value || '', /plain-text/i,
-    'fallback IOC.INFO must explain the fallback to plain-text');
+  // One visible "Analysis incomplete" row, rated: a PE can carry active
+  // content, so a PE Loupe could not read is not cleared.
+  const infoRows = app.findings.externalRefs.filter(r => r.type === IOC.INFO && r._incomplete);
+  assert.equal(infoRows.length, 1, 'exactly one incomplete row should be pushed on fallback');
+  assert.match(infoRows[0].url, /^Analysis incomplete: /);
+  assert.match(infoRows[0].url, /\bPE\b/, 'the row names the format that could not be read');
+  assert.match(infoRows[0].url, /as text/, 'the row says the file is shown as text');
+  assert.match(infoRows[0].url, /truncated PE header/, 'the row carries the error');
+  assert.equal(infoRows[0].severity, 'medium');
+  assert.equal(app.findings.incomplete.length, 1);
+  assert.equal(app.findings.incomplete[0].severity, 'medium');
 });
 
 test('run() re-raises when plaintext itself throws (degenerate case)', async () => {
@@ -331,10 +335,10 @@ test('run() falls back to plaintext when the file exceeds MAX_FILE_BYTES_BY_DISP
     'over-cap files must bypass the structured renderer');
   assert.equal(result.dispatchId, 'plaintext');
   assert.equal(app._renderEpoch, 1, 'size-cap fallback must not bump epoch');
-  const infoRows = app.findings.interestingStrings.filter(r => r.type === IOC.INFO);
+  const infoRows = app.findings.externalRefs.filter(r => r.type === IOC.INFO && r._incomplete);
   assert.equal(infoRows.length, 1);
-  assert.match(infoRows[0].url || infoRows[0].value || '', /cap|MiB/i,
-    'size-cap IOC.INFO must mention the cap or MiB unit');
+  assert.match(infoRows[0].url, /MiB limit/, 'the size-cap row names the limit');
+  assert.equal(infoRows[0].severity, 'medium', 'a PDF past the cap is not cleared');
 });
 
 // ── 6. run() happy-path normalisation ──────────────────────────────────

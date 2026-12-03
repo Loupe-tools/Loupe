@@ -6,15 +6,17 @@
 // `RenderRoute.run(file, buffer, app, rctx?)` is the single entry point that
 // connects `RendererRegistry.detect()` to the per-id handlers in
 // `App.prototype._rendererDispatch` (defined in `src/app/app-load.js`). It
-// owns six concerns that previously lived inline in `App._loadFile`:
+// owns seven concerns that previously lived inline in `App._loadFile`:
 //
 //   1. **Parser-watchdog wrap.** Every renderer is invoked under
 //      `ParserWatchdog.run(..., { timeout: PARSER_LIMITS.RENDERER_TIMEOUT_MS,
 //      name: dispatchId })`. On a watchdog timeout we reset the partial
 //      state the hung renderer may have written (`app.findings`,
 //      `app.currentResult.binary`, `app.currentResult.yaraBuffer`), hand
-//      the buffer to the `plaintext` handler, and surface a single
-//      `IOC.INFO` row explaining why the structured viewer didn't load.
+//      the buffer to the `plaintext` handler, and mark the analysis
+//      incomplete (`analysisIncomplete`, constants.js): one row naming the
+//      format that could not be read and why, medium for a format that
+//      can carry active content, so the file never reads as clean.
 //      Genuine parser exceptions ALSO route through the same plaintext
 //      fallback: a tool whose job is to survive corrupt input should
 //      show what it can, not a bare "Failed to open file" toast.
@@ -65,11 +67,12 @@
 //      `currentResult.yaraBuffer = …`) have a live target the moment
 //      execution enters their body.
 //
-//   5. **Post-fallback IOC.INFO row.** Whichever path triggers the
-//      fallback (watchdog timeout, size-cap, or any thrown error), a
-//      single visible `IOC.INFO` row is pushed onto the now-`plaintext`
-//      findings explaining what just happened so the analyst is never
-//      left wondering why a structured viewer didn't load.
+//   5. **Post-fallback "Analysis incomplete" row.** Whichever path
+//      triggers the fallback (watchdog timeout, size-cap, or any thrown
+//      error), `analysisIncomplete` is called on the now-`plaintext`
+//      findings: the verdict, the headline, the report and the Summary
+//      say which format could not be read and why (an Office document
+//      saved with a password is named as encrypted).
 //
 //   6. **Render-epoch fence.** The caller (`App._loadFile`,
 //      `App._restoreNavFrame`, `App._clearFile`) owns the epoch — it
@@ -95,6 +98,19 @@
 //      instead of painting the plaintext view. The only legitimate
 //      epoch bump is the caller's `_setRenderResult` call.
 
+//
+//   7. **ZIP readers.** Before dispatch, `_readZip` reads the bytes the
+//      ways ZIP readers do (`ZipRecover.read`, src/zip-recover.js). A
+//      ZIP-family file that cannot be read as it is (no or a broken
+//      central directory, an entry cut short, a method Loupe does not
+//      unpack) or that has data in front of it is handed to its analyser
+//      rebuilt, detected again from what it holds; `currentResult.buffer`
+//      stays the file's own bytes. An archive appended to a program or a
+//      document, and what only another reader shows (another archive,
+//      unlisted entries, other copies of a name), become files inside
+//      (`findings._innerFiles`) for the contents scan. The findings (each a
+//      thing ordinary writers do not produce) are pushed after the
+//      renderer (`_applyZip`).
 //
 // What `RenderRoute.run` deliberately does NOT do:
 //
@@ -144,6 +160,137 @@ const RenderRoute = {
     return { risk: 'low', externalRefs: [], interestingStrings: [], metadata: {} };
   },
 
+  /** A dispatch id as the format's name, for a row that says it was lost. */
+  _formatLabel(id) {
+    const L = (typeof FileFormat !== 'undefined' && FileFormat.FORMAT_LABEL) || {};
+    return L[id] || String(id || 'file').toUpperCase();
+  },
+
+  // Formats that are a ZIP: a damaged one is rebuilt before its analyser
+  // reads it. (A CRX carries its ZIP behind a header its renderer reads.)
+  ZIP_FAMILY: Object.freeze(new Set(['zip', 'docx', 'xlsx', 'pptx', 'odt', 'odp', 'ods', 'jar', 'msix', 'browserext'])),
+
+  /**
+   * Read `buffer` the ways ZIP readers do (`ZipRecover.read`), before
+   * dispatch. Null when it holds no archive or nothing about it needs
+   * saying. Otherwise `{ buffer?, rows, members, incomplete }`:
+   *   buffer     the archive to analyse instead of the file's bytes: rebuilt
+   *              when the file starts as a ZIP but cannot be read as it is,
+   *              or when something that is not a format Loupe knows (a
+   *              script, junk) sits before it.
+   *   rows       named findings (`ZipRecover` issues).
+   *   members    files inside this one for the contents scan: the archive
+   *              itself when it rides on a program or another document,
+   *              the bytes before it, and what other readers show (another
+   *              archive, unlisted entries, other copies of a name).
+   */
+  _readZip(app, buffer, decision) {
+    if (typeof ZipRecover === 'undefined' || !buffer || !buffer.byteLength) return null;
+    const bytes = new Uint8Array(buffer);
+    if (!ZipRecover.mayHold(bytes)) return null;
+    const pk0 = bytes[0] === 0x50 && bytes[1] === 0x4B;
+    // A CRX: its renderer reads the ZIP behind its header.
+    if (decision && decision.id === 'browserext' && !pk0) return null;
+    const viaMagic = !!(decision && decision.via === 'magic');
+    let onTop = false;
+    if (!pk0 && viaMagic) {
+      // Another format first. Only a program or a document with an
+      // archive appended is both (a container with a ZIP as its last
+      // member already lists it).
+      const kind = ZipRecover.prefixKind(bytes, Math.min(bytes.length, 4096)).kind;
+      if (kind !== 'program' && kind !== 'polyglot') return null;
+      onTop = true;
+    }
+    const peEnd = onTop ? RenderRoute._peImageEnd(bytes) : 0;
+    let res;
+    try {
+      res = ZipRecover.read(bytes);
+    } catch (e) {
+      if (typeof app._reportNonFatal === 'function') app._reportNonFatal('zip-recover', e, { silent: true });
+      return null;
+    }
+    if (!res) return null;
+    // Appended, the archive ends where the file does (a signed program's
+    // certificate may follow it). A ZIP inside the other format's body is
+    // that format's business.
+    if (onTop && (!res.entries.length || res.damaged.length
+        || (res.trailing && !(res.prefix && res.prefix.kind === 'program' && res.trailing <= 65536)))) return null;
+    // Inside a program's image (a resource): the program's own analysis.
+    if (onTop && peEnd && res.start < peEnd) return null;
+    // After a program's archive: its signature, which the program's own
+    // analysis reads.
+    const out = { buffer: null, rows: res.issues.filter(r => !(onTop && r.key === 'trailing')), members: [], incomplete: [] };
+    const used = new Set();
+    const member = (label, size, read) => {
+      let path = '[' + label + ']';
+      for (let n = 2; used.has(path); n++) path = '[' + label + ' ' + n + ']';
+      used.add(path);
+      out.members.push(InnerFiles.entry(path, size, read));
+    };
+    const archive = (entries) => () => ZipRecover.build(bytes, entries);
+    const sizeOf = (entries) => entries.reduce((n, x) => n + (x.usize || 0), 0);
+    if (onTop) {
+      member('ZIP archive at byte ' + res.start, sizeOf(res.entries), archive(res.entries));
+    } else if (res.rebuilt || res.prefix) {
+      if (res.entries.length) {
+        const rebuilt = ZipRecover.build(bytes, res.entries);
+        if (rebuilt) out.buffer = rebuilt.buffer;
+      }
+      const p = res.prefix;
+      if (p && p.len >= 16 && (p.kind === 'script' || p.kind === 'data' || p.kind === 'program' || p.kind === 'polyglot')) {
+        member('data before the archive', p.len, () => bytes.slice(0, p.len));
+      }
+    }
+    // A file's worth of bytes after the archive: analysed for what it is.
+    if (!onTop && res.trailing >= 1024 && res.trailingAt) {
+      const at = res.trailingAt;
+      member('data after the archive', res.trailing, () => bytes.slice(at));
+    }
+    for (const v of res.views) member(v.label, sizeOf(v.entries), archive(v.entries));
+    // Members in a method Loupe does not unpack: listed, not analysed.
+    for (const x of res.unsupported) {
+      const m = InnerFiles.skipped(x.name, x.usize, 'unsupported');
+      m.method = ZipRecover.METHODS[x.method] || ('method ' + x.method);
+      out.members.push(m);
+    }
+    if (res.damaged.length && !res.entries.length) {
+      out.incomplete.push({ what: 'the ZIP archive could not be opened', why: res.damaged.join('; ') });
+      out.rows = out.rows.filter(r => r.key !== 'unreadable');
+    }
+    if (!out.buffer && !out.rows.length && !out.members.length && !out.incomplete.length) return null;
+    return out;
+  },
+
+  /** Where a PE's sections end in the file (0 when it is not a PE). */
+  _peImageEnd(b) {
+    if (b.length < 0x40 || b[0] !== 0x4D || b[1] !== 0x5A) return 0;
+    const u16 = (p) => b[p] | (b[p + 1] << 8);
+    const u32 = (p) => (b[p] | (b[p + 1] << 8) | (b[p + 2] << 16) | (b[p + 3] << 24)) >>> 0;
+    const pe = u32(0x3C);
+    if (pe + 24 > b.length || u32(pe) !== 0x00004550) return 0;
+    const n = Math.min(u16(pe + 6), 96);
+    let p = pe + 24 + u16(pe + 20);
+    let end = 0;
+    for (let i = 0; i < n && p + 40 <= b.length; i++, p += 40) end = Math.max(end, u32(p + 20) + u32(p + 16));
+    return end;
+  },
+
+  /** Put what `_readZip` found on the analysed file's findings. */
+  _applyZip(findings, z) {
+    if (!findings || !z) return;
+    const rank = { info: 0, low: 1, medium: 2, high: 3, critical: 4 };
+    for (const r of z.rows) {
+      pushIOC(findings, { type: IOC.PATTERN, value: r.text, severity: r.severity, note: 'how ZIP readers see this file', bucket: 'externalRefs' });
+      if ((rank[r.severity] || 0) >= rank.medium) escalateRisk(findings, r.severity);
+    }
+    for (const x of z.incomplete) analysisIncomplete(findings, x.what, x.why, 'medium');
+    if (z.members.length) {
+      const have = Array.isArray(findings._innerFiles) ? findings._innerFiles : [];
+      const paths = new Set(have.map(e => e && e.path));
+      findings._innerFiles = have.concat(z.members.filter(m => !paths.has(m.path)));
+    }
+  },
+
   /** Orphan the hung/failed renderer's write targets so its late writes
    *  can never reach the live UI. Called from `_fallbackToPlaintext`
    *  *within the same `run()` invocation* — the epoch was already
@@ -183,7 +330,7 @@ const RenderRoute = {
    *  generic renderer exception) so they produce identical sidebar
    *  state. Returns the plaintext renderer's raw return value
    *  (HTMLElement or `{docEl, analyzer?}`). */
-  async _fallbackToPlaintext(app, file, buffer, rctx, infoMessage) {
+  async _fallbackToPlaintext(app, file, buffer, rctx, infoMessage, lost) {
     // Orphan the hung/failed renderer's write targets BEFORE invoking
     // the plaintext handler. This freezes the previous findings (so any
     // late `.push(...)` throws and is caught upstream rather than
@@ -199,15 +346,16 @@ const RenderRoute = {
 
     const raw = await app._rendererDispatch.plaintext.call(app, file, buffer, rctx);
 
-    // Surface the fallback as a visible IOC.INFO row. Pushed after the
-    // plaintext handler runs so the row lands in the post-render
-    // `app.findings` and is preserved by the post-render IOC sweep.
-    if (infoMessage) {
-      pushIOC(app.findings, {
-        type: IOC.INFO,
-        value: infoMessage,
-        severity: 'medium',
-      });
+    // Surface the fallback. Pushed after the plaintext handler runs so the
+    // row lands in the post-render `app.findings` and is preserved by the
+    // post-render IOC sweep. The format's analysis is lost, so the file's
+    // analysis is incomplete (`analysisIncomplete`, constants.js): medium
+    // for a format that can carry active content, so a file Loupe failed
+    // to read never rates lower than one it read.
+    if (lost) {
+      analysisIncomplete(app.findings, lost.what, lost.why, incompleteSeverity(lost.id));
+    } else if (infoMessage) {
+      pushIOC(app.findings, { type: IOC.INFO, value: infoMessage, severity: 'info' });
     }
 
     return raw;
@@ -244,7 +392,18 @@ const RenderRoute = {
     // are a flag check. Timeline bypasses RenderRoute entirely.
     if (typeof LoupeLazy !== 'undefined') LoupeLazy.ensure('hljs');
     rctx = rctx || RendererRegistry.makeContext(file, buffer);
-    const decision = RendererRegistry.detect(rctx);
+    let decision = RendererRegistry.detect(rctx);
+    // What ZIP readers see in these bytes (src/zip-recover.js). A damaged
+    // or prefixed archive is handed to its analyser rebuilt, and detected
+    // again from what it holds; content some reader shows that the archive
+    // does not hold becomes files inside this one.
+    const zipRead = RenderRoute._readZip(app, buffer, decision);
+    let dispatchBuffer = buffer;
+    if (zipRead && zipRead.buffer) {
+      dispatchBuffer = zipRead.buffer;
+      rctx = RendererRegistry.makeContext(file, dispatchBuffer);
+      decision = RendererRegistry.detect(rctx);
+    }
     let dispatchId = decision.id;
     let handler = app._rendererDispatch[dispatchId] || app._rendererDispatch.plaintext;
 
@@ -285,7 +444,7 @@ const RenderRoute = {
       const cap = caps
         ? (caps[dispatchId] != null ? caps[dispatchId] : caps._DEFAULT)
         : Number.POSITIVE_INFINITY;
-      const size = (buffer && buffer.byteLength) || 0;
+      const size = (dispatchBuffer && dispatchBuffer.byteLength) || 0;
       if (Number.isFinite(cap) && size > cap) {
         const originalDispatchId = dispatchId;
         const mibCap  = (cap   / (1024 * 1024)).toFixed(0);
@@ -297,12 +456,12 @@ const RenderRoute = {
         if (typeof app._breadcrumb === 'function') {
           app._breadcrumb('size-cap', originalDispatchId, { size, cap });
         }
-        const message =
-          `${originalDispatchId.toUpperCase()} file (${mibSize} MiB) exceeds the ` +
-          `${mibCap} MiB structured-parse cap — falling back to plain-text view. ` +
-          `Open the YARA tab for a manual deep scan.`;
         dispatchId = 'plaintext';
-        raw = await RenderRoute._fallbackToPlaintext(app, file, buffer, rctx, message);
+        raw = await RenderRoute._fallbackToPlaintext(app, file, buffer, rctx, null, {
+          id: originalDispatchId,
+          what: 'the ' + RenderRoute._formatLabel(originalDispatchId) + ' structure was not parsed; Loupe shows the file as text',
+          why: `${mibSize} MiB is over the ${mibCap} MiB limit for this format`,
+        });
       }
     }
 
@@ -325,7 +484,7 @@ const RenderRoute = {
             const prevSignal = ParserWatchdog._activeSignal;
             ParserWatchdog._activeSignal = signal || null;
             try {
-              const out = handler.call(app, file, buffer, rctx);
+              const out = handler.call(app, file, dispatchBuffer, rctx);
               if (out && typeof out.then === 'function') {
                 return out.finally(() => {
                   ParserWatchdog._activeSignal = prevSignal;
@@ -361,7 +520,7 @@ const RenderRoute = {
         }
 
         const isTimeout = !!(renderErr && renderErr._watchdogTimeout);
-        let message;
+        let why;
         if (isTimeout) {
           const secs = (PARSER_LIMITS.RENDERER_TIMEOUT_MS / 1000) | 0;
           console.warn(
@@ -370,9 +529,7 @@ const RenderRoute = {
           if (typeof app._breadcrumb === 'function') {
             app._breadcrumb('watchdog', dispatchId, { timeoutMs: PARSER_LIMITS.RENDERER_TIMEOUT_MS });
           }
-          message =
-            `Parser "${dispatchId}" timed out after ${secs}s — falling back to ` +
-            `plain-text view. Open the YARA tab for a manual deep scan.`;
+          why = `its parser timed out after ${secs} s`;
         } else {
           const errMsg = (renderErr && renderErr.message) ? renderErr.message : String(renderErr);
           console.warn(
@@ -381,14 +538,24 @@ const RenderRoute = {
           if (typeof app._breadcrumb === 'function') {
             app._breadcrumb('renderer-error', dispatchId, { message: errMsg });
           }
-          message =
-            `Parser "${dispatchId}" failed (${errMsg}) — falling back to plain-text view. ` +
-            `The file may be truncated or malformed. Open the YARA tab for a manual deep scan.`;
+          why = `its parser failed: ${(renderErr && renderErr.name && renderErr.name !== 'Error') ? renderErr.name + ': ' : ''}${errMsg}`;
         }
 
         const failedId = dispatchId;
         dispatchId = 'plaintext';
-        raw = await RenderRoute._fallbackToPlaintext(app, file, buffer, rctx, message);
+        // An Office document saved with a password is a compound file
+        // holding the encrypted package: say that, not "damaged".
+        let encrypted = false;
+        try { encrypted = !!(rctx && rctx.oleStreams && rctx.oleStreams.has('encryptedpackage')); } catch (_) { encrypted = false; } // loupe-allow:silent-catch — the sniff is a wording choice
+        raw = await RenderRoute._fallbackToPlaintext(app, file, buffer, rctx, null, encrypted ? {
+          id: failedId,
+          what: 'the document is encrypted (saved with a password), so its content was not analysed',
+          why: '',
+        } : {
+          id: failedId,
+          what: 'the ' + RenderRoute._formatLabel(failedId) + ' structure could not be read; Loupe shows the file as text',
+          why,
+        });
         analyzer = null;
         // Surface the failed renderer name for downstream telemetry
         // (e.g. dev-mode breadcrumb display).
@@ -396,6 +563,9 @@ const RenderRoute = {
         rctx._failedDispatchId   = isTimeout ? null     : failedId;
       }
     }
+
+    // What ZIP readers see, on whatever findings the analysis left.
+    if (zipRead) RenderRoute._applyZip(app.findings, zipRead);
 
     // Normalise the renderer return into a RenderResult.
     let docEl;
