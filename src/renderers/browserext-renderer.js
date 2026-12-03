@@ -970,6 +970,8 @@ class BrowserExtRenderer {
       if (typeof InnerFiles !== 'undefined') f._innerFiles = InnerFiles.fromZip(zip, BrowserExtRenderer.ownFile, { codeFirst: true });
     } catch (e) {
       parsed = this._emptyParsed();
+      // Its manifest and code were not read.
+      analysisIncomplete(f, 'the extension package could not be opened', (e && e.message) || String(e), 'medium');
     }
 
     if (crxInfo) {

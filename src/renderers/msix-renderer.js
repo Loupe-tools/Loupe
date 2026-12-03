@@ -733,6 +733,8 @@ class MsixRenderer {
         }
       } catch (e) {
         parsed = { containerKind: 'package', capabilities: [], applications: [] };
+        // Its manifest and files were not read.
+        analysisIncomplete(f, 'the package could not be opened', (e && e.message) || String(e), 'medium');
       }
 
     } else {
