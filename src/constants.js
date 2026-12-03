@@ -112,6 +112,38 @@ const PARSER_LIMITS = Object.freeze({
   JAR_MAX_CLASS_BYTES:             128 * 1024 * 1024,
   JAR_CLASS_TIME_MS:               12_000,
 
+  // ── .NET assemblies (src/renderers/dotnet-*.js) ──────────
+  // The metadata of a managed PE is read in full: tables, heaps, method
+  // bodies, resources. Past any of these the rest is not read and the
+  // findings say so.
+  //   DOTNET_TIME_MS          wall-clock budget for the string heap walk
+  //                           and the IL scan.
+  //   DOTNET_MAX_IL_BYTES     method-body bytes walked for the tokens they
+  //                           name (calls, string loads).
+  //   DOTNET_MAX_STRINGS      string literals (#US entries) read.
+  //   DOTNET_TEXT_BYTES       characters of literals and resource strings
+  //                           handed to the indicator sweep, the decoders
+  //                           and YARA.
+  //   DOTNET_MAX_LISTED       types / API types / P/Invokes / resources kept
+  //                           in the analysis (the counts stay exact).
+  //   DOTNET_MAX_RESOURCE_ENTRIES  entries read per `.resources` container.
+  //   DOTNET_MAX_MEMBERS      files it carries listed for the contents scan
+  //                           (which analyses at most INNER_MAX_FILES).
+  //   DOTNET_ARRAY_MIN_BYTES  an array initialiser this large is a file it
+  //                           carries (smaller ones with a file's magic too).
+  //   DOTNET_MAX_REACH        methods followed from the entry point.
+  //   DOTNET_MAX_ROWS_READ    custom attribute rows read for markers.
+  DOTNET_TIME_MS:                  12_000,
+  DOTNET_MAX_IL_BYTES:             64 * 1024 * 1024,
+  DOTNET_MAX_STRINGS:              100_000,
+  DOTNET_TEXT_BYTES:               4 * 1024 * 1024,
+  DOTNET_MAX_LISTED:               2_000,
+  DOTNET_MAX_RESOURCE_ENTRIES:     10_000,
+  DOTNET_MAX_MEMBERS:              1_000,
+  DOTNET_ARRAY_MIN_BYTES:          4_096,
+  DOTNET_MAX_REACH:                20_000,
+  DOTNET_MAX_ROWS_READ:            2_000_000,
+
   // ── Report model (src/report-model.js) ───────────────────
   // The report of a file is a tree of what Loupe found in it. The
   // contents scan keeps a report node for each file it analyses (not

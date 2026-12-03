@@ -71,6 +71,10 @@ HELPER_FILES = {
     'protobuf-reader.js',  # protobuf wire-format reader used by clickonce et al.
     'java-class.js',       # Java class-file reader used by the JAR renderer
     'java-behaviour.js',   # what a JAR's classes do, rated per class
+    'dotnet-metadata.js',  # ECMA-335 metadata reader used by the PE renderer
+    'dotnet-resources.js', # .resources / Costura / single-file bundle containers
+    'dotnet-assembly.js',  # what a .NET assembly is, does and carries
+    'dotnet-view.js',      # the .NET cards of the PE view
 }
 
 # ── Regexes (each mirrors a build-time gate from scripts/build.py) ────────
