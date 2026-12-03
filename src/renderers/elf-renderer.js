@@ -2451,7 +2451,7 @@ class ElfRenderer {
       escalateRisk(findings, BinaryClass.tierFromEvidence(findings.riskReasons).tier);
 
     } catch (e) {
-      escalateRisk(findings, 'medium');
+      analysisIncomplete(findings, 'the ELF structure could not be read in full', e.message, 'medium');
       findings.autoExec = ['ELF parsing partially failed: ' + e.message];
     }
 

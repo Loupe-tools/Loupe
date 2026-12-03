@@ -4395,7 +4395,8 @@ class PeRenderer {
       escalateRisk(findings, BinaryClass.tierFromEvidence(findings.riskReasons).tier);
 
     } catch (e) {
-      escalateRisk(findings, 'medium');
+      // The analysis stopped part way: what it had not reached is unknown.
+      analysisIncomplete(findings, 'the PE structure could not be read in full', e.message, 'medium');
       findings.autoExec = ['PE parsing partially failed: ' + e.message];
     }
 
