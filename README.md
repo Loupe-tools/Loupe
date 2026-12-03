@@ -76,7 +76,7 @@ The full list, with what Loupe extracts from each format, is in [FEATURES.md](FE
 - **Indicators.** URLs, domains, IP addresses, email addresses, hashes, file paths, registry keys, crypto wallets, and leaked secrets such as AWS, GitHub, Slack and Stripe keys. Defanged indicators (`hxxp://`, `1[.]2[.]3[.]4`) are refanged first, and IP addresses get an offline country lookup.
 - **Detections.** Nearly 600 built-in YARA rules run on every file, and again on every layer Loupe decodes. Browse them in the app, or drop in your own `.yar` files.
 - **What's inside.** An email is rated by its worst attachment, an archive by its worst member, a PDF, a document or an installer by the worst file it carries, and a browser extension or an npm or MSIX package by its code as well as its manifest. Logs and tables inside are analysed too, so a payload named `.log` or `.csv` still counts. Drop a folder of samples and every file gets its own verdict on its row, so you can see at a glance which ones to open.
-- **Obfuscation, peeled back.** Base64, hex, gzip / zlib, XOR, character-code chains, and PowerShell, JavaScript, Bash, Python and PHP tricks are unwrapped layer by layer, and every indicator found inside is traced back to the layer it came from.
+- **Obfuscation, peeled back.** Base64, hex, gzip / zlib, XOR, character-code chains, and PowerShell, JavaScript, Bash, Python and PHP tricks are unwrapped layer by layer, and every indicator found inside is traced back to the layer it came from. Where that stops short, the [scratchpad](#scratchpad) takes over by hand.
 - **Office attacks.** VBA macros are decompressed and shown in full, auto-run handlers are flagged, and stomped modules (source swapped for a decoy while the compiled code stays) are caught. DDE fields, remote templates, Excel 4.0 macros and formula droppers are flagged too, and embedded OLE objects in RTF and Office files are decoded and classified (Equation Editor exploits, OLE2Link, packaged scripts), with their contents one click away.
 - **PDF attacks.** Every action is followed to what it does and what triggers it: a script that runs on open, `/Launch`, a jump to a remote file, the exploit-era JavaScript calls, an attachment that launches. The links, form scripts and scanned pages every PDF has are listed, not rated.
 - **Java archives.** Every class of a JAR is read for what its code does, alone and with the classes it calls: a reverse shell, a download that is run, classes loaded from a remote URL or decrypted in memory, shellcode through JNA, a miner, a RAT's command loop, a stealer, persistence, a JNDI exploit, strings hidden behind a decoder. The APIs every Java library uses (process execution, sockets, reflection, JNI, Java agents) are listed, not rated. The archive is read as the JVM reads it, and classes Loupe could not read are said, not cleared.
@@ -99,6 +99,10 @@ Filter with a small query language such as `EventID=4624 AND User NOT IN (svc_ba
 <p align="center">
 <img src="screenshots/timeline.png" alt="Timeline view of a Windows security event log" width="900">
 </p>
+
+## Scratchpad
+
+When the automatic deobfuscation stops short, carry on by hand. Select text in any viewer (or a decoded layer, a macro module, the whole file) and send it to a scratchpad: apply steps such as From Base64, hex, character codes, fold concatenation, XOR / RC4 / AES with a key, decompress, or one of Loupe's own deobfuscators, and see each step's output with the indicators it contains beside it. Edit any output by hand and the next steps run on your edit; select part of an output to decode just that part in place. **Auto** lays Loupe's own layers down as steps you can change, and any step's output opens in the analyser as a file, with the breadcrumb leading back to the chain. Nothing in it runs the script. See [FEATURES.md](FEATURES.md#-scratchpad).
 
 ## A closer look
 
