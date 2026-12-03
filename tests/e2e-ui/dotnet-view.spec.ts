@@ -112,7 +112,10 @@ test.describe('.NET assembly view', () => {
     const inner = await dumpFindings(page);
     expect(inner.metadata['Assembly']).toBe('helper 0.0.1.0');
     await expect(card(page, /^🔷 \.NET Strings/)).toContainText('http://gate.stage2.example.invalid/panel/gate.php');
-    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'dotnet-member.png'), fullPage: false });
+    if (SHOTS) {
+      await card(page, /^🔷 \.NET Assembly$/).scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(SHOTS, 'dotnet-member.png'), fullPage: false });
+    }
 
     await page.evaluate(() => (window as any).app._navJumpTo(0));
     await settle(page);
