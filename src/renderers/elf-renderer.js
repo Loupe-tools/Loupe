@@ -1231,6 +1231,15 @@ class ElfRenderer {
         ));
       }
 
+      // ── Python packed into it (src/renderers/python-view.js) ───────
+      {
+        const py = this._findings && this._findings.pythonInfo;
+        if (py && typeof PythonView !== 'undefined') {
+          const pyMembers = (this._findings._innerFiles || []).filter(e => e && e._py);
+          for (const c of PythonView.sections(py, this, { members: pyMembers })) wrap.appendChild(c);
+        }
+      }
+
       // ── Overlay (appended payload past end-of-image) ───────────────
       try {
         const oStart = this._computeOverlayStart(elf);
@@ -2455,6 +2464,17 @@ class ElfRenderer {
     } catch (e) {
       analysisIncomplete(findings, 'the ELF structure could not be read in full', e.message, 'medium');
       findings.autoExec = ['ELF parsing partially failed: ' + e.message];
+    }
+
+    // ── Python packed into the program (src/renderers/python-packed.js) ─
+    // A PyInstaller archive (or py2exe's script resource): its entry
+    // scripts, modules and bundled files are members the contents scan
+    // analyses; what it is goes on the report node (`pythonInfo`).
+    try {
+      if (typeof PythonPacked !== 'undefined') PythonPacked.apply(findings, bytes, { format: 'elf' });
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw e;
+      analysisIncomplete(findings, 'the Python program packed into it could not be read', e.message, 'medium');
     }
 
     // Stash the completed findings on the instance so render() — which

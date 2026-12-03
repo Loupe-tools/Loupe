@@ -2311,7 +2311,7 @@ class PeRenderer {
       // The analysis (findings.peInfo) carries the metadata model; this
       // parse does not repeat it.
       const ape = (this._findings && this._findings.peInfo) || pe;
-      const dnMembers = (this._findings && Array.isArray(this._findings._innerFiles)) ? this._findings._innerFiles : [];
+      const dnMembers = (this._findings && Array.isArray(this._findings._innerFiles)) ? this._findings._innerFiles.filter(e => e && !e._py) : [];
       const dnCards = (ape.dotnet && ape.dotnet.assembly && ape.dotnet.assembly.ok && typeof DotnetView !== 'undefined')
         ? DotnetView.sections(ape, this, { members: dnMembers }) : [];
       if (dnCards.length) {
@@ -2328,6 +2328,15 @@ class PeRenderer {
       if (ape.dotnetHost && typeof DotnetView !== 'undefined') {
         const hostCard = DotnetView.hostSection(ape, this, { members: dnMembers });
         if (hostCard) wrap.appendChild(hostCard);
+      }
+
+      // ── Python packed into it (src/renderers/python-view.js) ───────
+      {
+        const py = this._findings && this._findings.pythonInfo;
+        if (py && typeof PythonView !== 'undefined') {
+          const pyMembers = (this._findings._innerFiles || []).filter(e => e && e._py);
+          for (const c of PythonView.sections(py, this, { members: pyMembers })) wrap.appendChild(c);
+        }
       }
 
       // ── Authenticode Certificates ──────────────────────────────────
@@ -4485,6 +4494,17 @@ class PeRenderer {
     } catch (e) {
       if (e && e.name === 'AbortError') throw e;
       analysisIncomplete(findings, 'the files the .NET program carries were not listed', e.message, 'medium');
+    }
+
+    // ── Python packed into the program (src/renderers/python-packed.js) ─
+    // A PyInstaller archive (or py2exe's script resource): its entry
+    // scripts, modules and bundled files are members the contents scan
+    // analyses; what it is goes on the report node (`pythonInfo`).
+    try {
+      if (typeof PythonPacked !== 'undefined') PythonPacked.apply(findings, bytes, { format: 'pe', pe: findings.peInfo });
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw e;
+      analysisIncomplete(findings, 'the Python program packed into it could not be read', e.message, 'medium');
     }
 
     // Stash for render(): the shared _loadFile path calls analyzeForSecurity()

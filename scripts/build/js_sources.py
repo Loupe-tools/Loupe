@@ -676,6 +676,16 @@ APP_JS_FILES = [
     'src/renderers/dotnet-resources.js',
     'src/renderers/dotnet-assembly.js',
     'src/renderers/dotnet-view.js',
+    # python-marshal.js — Python's marshal format, code objects and the
+    # .pyc header; python-packed.js — PyInstaller's archive (CArchive,
+    # PYZ, --key decryption), py2exe's script resource, Nuitka named
+    # (needs python-marshal.js, inner-files.js, decompressor.js,
+    # util/cipher.js, util/bytes.js); python-view.js — the Python cards of
+    # the PE / ELF / Mach-O views. All three before pe / elf / macho,
+    # which call them.
+    'src/renderers/python-marshal.js',
+    'src/renderers/python-packed.js',
+    'src/renderers/python-view.js',
     'src/renderers/pe-renderer.js',
     'src/renderers/elf-renderer.js',
     'src/renderers/macho-renderer.js',
