@@ -381,6 +381,18 @@ const ScratchRecipe = (() => {
     const eligible = (findings || []).filter(f => f && f.encoding !== 'finder-budget' && !f._detectionOnly
       && typeof f.offset === 'number' && f.length > 0 && f.offset + f.length <= s.length && expectedBytes(f));
     if (!eligible.length) return { steps: [], message: 'Loupe\'s decoders found nothing more to decode here.' };
+    // A script the VBScript / JScript evaluator resolved: its own step,
+    // which rewrites the script with what it resolved and puts in the code
+    // each Execute / eval runs. What is still encoded in the result is for
+    // the next Auto.
+    const evald = eligible.find(f => f._scriptEval === 'vbs' || f._scriptEval === 'js');
+    if (evald) {
+      const lang = evald._scriptEval === 'vbs' ? 'vbs' : 'js';
+      return {
+        steps: [{ op: 'deob-' + lang, params: {} }],
+        message: (lang === 'vbs' ? 'VBScript' : 'JScript') + ' resolved by Loupe\'s evaluator; run Auto again on the result to go further.',
+      };
+    }
     // Findings that overlap are readings of one span.
     const sorted = eligible.slice().sort((x, y) => x.offset - y.offset);
     const groups = [];
@@ -524,7 +536,9 @@ const ScratchRecipe = (() => {
     // The script's language: its deobfuscator.
     if (/\$\w+\s*=|-join\b|\biex\b|Invoke-Expression|FromBase64String|-bxor\b|\[Convert\]/i.test(sample)) add('deob-ps', {}, 'PowerShell');
     if (/%[A-Za-z_]\w*:~-?\d|\bset\s+\w+=|^@echo off/im.test(sample)) add('deob-cmd', {}, 'cmd.exe batch');
-    if (/\b_0x[0-9a-f]{4,}\b|eval\(function\(p,a,c,k,e|\bvar\s+\w+\s*=\s*\[/.test(sample)) add('deob-js', {}, 'JavaScript');
+    if (/\b_0x[0-9a-f]{4,}\b|eval\(function\(p,a,c,k,e|\bvar\s+\w+\s*=\s*\[|String\.fromCharCode\s*\(|\.split\(\s*['"]['"]\s*\)\.reverse\(\)|\bActiveXObject\b/.test(sample)) add('deob-js', {}, 'JavaScript / JScript');
+    if (/\bChrW?\$?\s*\(|\bStrReverse\s*\(|^\s*Execute(?:Global)?\s|\bCreateObject\s*\(|^\s*Attribute\s+VB_/im.test(sample)) add('deob-vbs', {}, 'VBScript / VBA');
+    if (/\b(?:StrReverse|Replace|unescape|atob)\s*\(\s*["']/i.test(sample)) add('unwrap-call', {}, 'a decoding call around a literal: decode the literal, then unwrap the call');
     if (/<\?php|\beval\s*\(\s*(?:gzinflate|base64_decode|str_rot13)/i.test(sample)) add('deob-php', {}, 'PHP');
     if (/\bexec\s*\(|\bimport\s+(?:base64|zlib|marshal)\b|\bcodecs\.decode/.test(sample)) add('deob-py', {}, 'Python');
     if (/\$\{\w+:\d+:\d+\}|\$'\\x|\bbase64\s+-d\b|\|\s*(?:ba)?sh\b/.test(sample)) add('deob-bash', {}, 'Bash');
