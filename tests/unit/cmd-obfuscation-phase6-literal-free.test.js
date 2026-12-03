@@ -205,6 +205,15 @@ test('ps quote interruption: non-sensitive post-strip token is suppressed', () =
   assert.equal(hits.length, 0);
 });
 
+test('ps quote interruption: an escaped apostrophe in prose is not a command', () => {
+  // xalan's Catalan messages (MessageFormat doubles the apostrophe):
+  // `Lafirmaci` contains `irm`, `Ossh` contains `ssh`; neither spells one.
+  for (const text of ["L''afirmació del programador", "S''esperava {0}", "O''sshea"]) {
+    const cands = d._findCommandObfuscationCandidates(text, {});
+    assert.equal(pick(cands, c => c.technique === 'PowerShell Quote Interruption (single-token)').length, 0, text);
+  }
+});
+
 test('ps quote interruption: amp budget respected', () => {
   // A run of empty-quote-pairs cannot blow deobfuscated beyond raw
   // (strip only removes chars). Sanity-assert anyway because future
