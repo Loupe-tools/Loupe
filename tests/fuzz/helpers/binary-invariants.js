@@ -37,8 +37,10 @@ const BUG_RE = new RegExp([
 function failureMessage(findings) {
   const first = findings && Array.isArray(findings.autoExec) ? findings.autoExec[0] : null;
   if (typeof first === 'string' && FAILED_RE.test(first)) return first;
-  // Any analyser: the first lost part that carries an error message.
-  const lost = findings && Array.isArray(findings.incomplete) ? findings.incomplete.find(x => x && x.why) : null;
+  // Any analyser: the first lost part that carries an error message. A
+  // file that ends before its structure does (`fileCutShort`, a seed the
+  // harness capped) was read to its end.
+  const lost = findings && Array.isArray(findings.incomplete) ? findings.incomplete.find(x => x && x.why && !/ is cut short: /.test(x.what)) : null;
   return lost ? 'analysis incomplete: ' + lost.what + ': ' + lost.why : null;
 }
 

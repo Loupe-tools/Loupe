@@ -662,7 +662,13 @@ class EmlRenderer {
         to:        IOC.EMAIL,
       });
 
-    } catch (_) { /* parse failed — non-fatal */ }
+      if (email.unterminated) {
+        analysisIncomplete(f, 'the message is cut short: its last part has no closing boundary', 'an attachment in it may be incomplete', 'medium');
+      }
+
+    } catch (e) {
+      analysisIncomplete(f, 'the message could not be read in full', (e && e.message) || String(e), 'medium');
+    }
 
     return f;
   }
@@ -728,6 +734,9 @@ class EmlRenderer {
   _parseMultipart(body, boundary, email, parentHeaders) {
     const delim = '--' + boundary;
     const parts = body.split(delim);
+    // A multipart body without its closing delimiter: the message is cut
+    // short, and its last part with it.
+    if (parts.length > 1 && !parts.slice(1).some(p => p.startsWith('--'))) email.unterminated = true;
 
     for (let i = 1; i < parts.length; i++) {
       let part = parts[i];

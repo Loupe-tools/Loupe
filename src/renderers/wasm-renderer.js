@@ -443,13 +443,10 @@ class WasmRenderer {
     };
 
     if (parsed.error) {
-      pushIOC(f, {
-        type: IOC.INFO,
-        value: `WASM parse error: ${parsed.error}`,
-        severity: 'info',
-        bucket: 'externalRefs',
-      });
-      return f;
+      // What was read before the error (imports, exports) is still
+      // analysed below; what follows it is not.
+      analysisIncomplete(f, 'the WebAssembly module could not be read in full', parsed.error, 'medium');
+      if (!parsed.sections.length) return f;
     }
 
     // ── Module-shape hash (modulehash) ───────────────────────────────────

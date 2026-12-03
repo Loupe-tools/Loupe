@@ -373,20 +373,23 @@ class PdfRenderer {
       // and a way to keep a scanner out (phishing mails give the password
       // in the body), not proof of anything.
       f.metadata.passwordProtected = true;
-      pushIOC(f, {
-        type: IOC.PATTERN, url: 'Password-protected PDF — needs a password to open, so its pages, scripts and attachments could not be analysed',
-        severity: 'medium', note: 'Phishing mails often give the password in the message body',
-        bucket: 'externalRefs' });
-      escalateRisk(f, 'medium');
+      analysisIncomplete(f, 'the PDF needs a password to open, so its pages, scripts and attachments were not analysed',
+        'phishing mails often give the password in the message body', 'medium');
+    }
+    // Cut short: no end-of-file marker after the last object (a download
+    // or copy that stopped, or an update whose end was removed).
+    {
+      const eof = raw.lastIndexOf('%%EOF');
+      if (eof < 0 || eof < raw.lastIndexOf('endobj')) {
+        analysisIncomplete(f, 'the PDF is cut short: no end-of-file marker follows its last object', 'what was past the cut was not analysed', 'medium');
+      }
     }
 
     // A file with more than Loupe reads (objects, actions, text): what lies
     // past the limit is unknown, and could be anything.
     if (graph.incomplete) {
-      pushIOC(f, {
-        type: IOC.PATTERN, url: `Loupe stopped reading this PDF's ${graph.incomplete} at a limit; actions past it were not seen`,
-        severity: 'medium', note: 'A file built to be larger than a scanner reads', bucket: 'externalRefs' });
-      escalateRisk(f, 'medium');
+      analysisIncomplete(f, `Loupe stopped reading this PDF's ${graph.incomplete} at a limit; actions past it were not seen`,
+        'a file built to be larger than a scanner reads', 'medium');
     }
     // Object streams hold the dictionaries of actions and annotations: one
     // that could not be read may hide them. When pdf.js could not open the
@@ -394,12 +397,22 @@ class PdfRenderer {
     if (objStm.unread.length) {
       // A filter no reader knows hides nothing a reader would run.
       const blind = !ctx.pdfJsOpened && !ctx.passwordNeeded && objStm.unread.some(w => !/^the \w+ filter$/.test(w));
-      pushIOC(f, {
-        type: IOC.PATTERN, url: `${objStm.unread.length} object stream(s) could not be read (${[...new Set(objStm.unread)].slice(0, 3).join(', ')})`,
-        severity: blind ? 'medium' : 'info',
-        note: blind ? 'pdf.js could not open the file either: the actions packed in them are unknown' : 'Actions packed in them are seen through pdf.js only',
-        bucket: 'externalRefs' });
-      if (blind) escalateRisk(f, 'medium');
+      analysisIncomplete(f, `${objStm.unread.length} object stream(s) could not be read (${[...new Set(objStm.unread)].slice(0, 3).join(', ')})`,
+        blind ? 'pdf.js could not open the file either: the actions packed in them are unknown' : 'the actions packed in them are seen through pdf.js only',
+        blind ? 'medium' : 'info');
+    }
+    // Neither pdf.js nor Loupe's own reading found the document catalog
+    // (the root every reader starts from): the structure is damaged, and
+    // what hangs from it (the open action, the pages' actions) is unknown.
+    if (!ctx.pdfJsOpened && !ctx.passwordNeeded && !encryptedFile && /\d+\s+\d+\s+obj\b/.test(raw)
+        && !new RegExp(PdfRenderer._nameRe('Type') + '[\\s\\x00]*' + PdfRenderer._nameRe('Catalog')).test(scan)) { /* safeRegex: builtin */
+      analysisIncomplete(f, 'the PDF\'s document catalog could not be found, so what it opens with was not read', 'neither pdf.js nor Loupe could read the structure', 'medium');
+    }
+    // Object streams that inflate only past a bad checksum or a broken
+    // end: their bytes were changed or cut, and what they held may be lost.
+    if (objStm.damaged) {
+      analysisIncomplete(f, `${objStm.damaged} object stream(s) are damaged (their compressed data does not check out); Loupe read what inflates`,
+        'the objects past the damage may be lost', 'info');
     }
     this._rateActions(f, graph, ctx, listUri);
     this._attachJavaScripts(f, graph, ctx, rawScripts, encryptedFile);
@@ -883,7 +896,9 @@ class PdfRenderer {
     const texts = [];
     let total = 0;
     /* safeRegex: builtin */
-    const typeRe = new RegExp(PdfRenderer._nameRe('Type') + '\\s*' + PdfRenderer._nameRe('ObjStm'), 'g');
+    // NUL is white space to PDF readers (`_isWs`), as it is between these
+    // two names.
+    const typeRe = new RegExp(PdfRenderer._nameRe('Type') + '[\\s\\x00]*' + PdfRenderer._nameRe('ObjStm'), 'g');
     const streamRe = /stream\r?\n/g;
     let nextEndstream = null;
     let m;
@@ -934,6 +949,7 @@ class PdfRenderer {
       const r = await this._decodeStream(st, (v) => v, rawBytes);
       const dec = r.bytes;
       if (!dec || !dec.length) { out.unread.push(r.why || 'empty'); continue; }
+      if (r.damaged) out.damaged = (out.damaged || 0) + 1;
       if (total + dec.length > budget) break;
       total += dec.length;
       out.bytes.push(dec);
@@ -1350,12 +1366,14 @@ class PdfRenderer {
     const m = st.dict.map;
     const filters = list(m.get('Filter')).filter(x => x && x.t === 'name').map(x => x.n);
     const parms = list(m.get('DecodeParms'));
+    let damaged = false;
     for (let k = 0; k < Math.min(filters.length, 8); k++) {
       const name = filters[k];
       const p = parms[k] && parms[k].t === 'dict' ? parms[k] : null;
       if (name === 'FlateDecode' || name === 'Fl') {
         const out = await PdfRenderer._inflate(bytes);
         if (!out) return { bytes: null, why: 'Flate data that does not inflate' };
+        if (out.lenient) damaged = true;
         bytes = out;
       } else if (name === 'LZWDecode' || name === 'LZW') {
         const ec = p && p.map.get('EarlyChange');
@@ -1377,7 +1395,7 @@ class PdfRenderer {
         if (!bytes) return { bytes: null, why: 'a predictor Loupe does not read' };
       }
     }
-    return { bytes };
+    return { bytes, damaged };
   }
 
   /** Rate and list the scripts: pdf.js's (decrypted, with triggers), the
@@ -1434,10 +1452,7 @@ class PdfRenderer {
       const pdfJsAuto = new Set(ctx.pdfJsScripts.filter(x => x.auto).map(x => this._shortHash(norm(x.source)))).size;
       const coveredAuto = ctx.pdfJsOpened && pdfJsAuto - graphRead >= unreadAuto.length;
       if (unreadAuto.length && !coveredAuto) {
-        pushIOC(f, {
-          type: IOC.PATTERN, url: `JavaScript that runs when the document opens could not be read (${why})`,
-          severity: 'medium', note: 'What the script does is unknown', bucket: 'externalRefs' });
-        escalateRisk(f, 'medium');
+        analysisIncomplete(f, `JavaScript that runs when the document opens could not be read (${why})`, 'what the script does is unknown', 'medium');
       } else if (!(ctx.pdfJsOpened && list.length)) {
         pushIOC(f, {
           type: IOC.PATTERN, url: `${unread.length} JavaScript action(s) could not be read (${why})`,
@@ -2884,7 +2899,7 @@ PdfRenderer.KEY_NAMES = new Set(['JavaScript', 'JS', 'OpenAction', 'AA', 'A', 'S
 
 PdfRenderer._normalizeNames = function _normalizeNames(s) {
   if (s.indexOf('#') < 0) return s;
-  return s.replace(/\/([^\s/<>[\]()%{}]*#[0-9A-Fa-f]{2}[^\s/<>[\]()%{}]*)/g, (all, name) => {
+  return s.replace(/\/([^\s\x00/<>[\]()%{}]*#[0-9A-Fa-f]{2}[^\s\x00/<>[\]()%{}]*)/g, (all, name) => {
     const dec = name.replace(/#([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
     return PdfRenderer.KEY_NAMES.has(dec) ? '/' + dec : all;
   });
@@ -2933,7 +2948,7 @@ PdfRenderer._nameRe = function _nameRe(name) {
   return '/' + Array.from(name, ch => {
     const h = ch.charCodeAt(0).toString(16).padStart(2, '0');
     return `(?:${ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|#${h[0]}[${h[1].toLowerCase()}${h[1].toUpperCase()}])`;
-  }).join('') + '(?![^\\s/<>\\[\\]()%{}])';
+  }).join('') + '(?![^\\s\\x00/<>\\[\\]()%{}])';
 };
 
 PdfRenderer._isWs = function _isWs(c) {
@@ -3259,6 +3274,9 @@ PdfRenderer._inflate = async function _inflate(bytes) {
   const out = new Uint8Array(Math.min(n, cap));
   let o = 0;
   for (const c of chunks) { if (o >= out.length) break; out.set(c.subarray(0, out.length - o), o); o += c.length; }
+  // Read past a bad checksum or a broken end: the bytes are not what was
+  // written (readers show the same damaged text).
+  out.lenient = true;
   return out;
 };
 

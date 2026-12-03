@@ -3505,6 +3505,15 @@ class PeRenderer {
     try {
       const pe = this._parse(bytes);
       findings.peInfo = pe;
+      // Sections (and the signature) past the end of the file: a program
+      // cut short.
+      {
+        let need = this._computeOverlayStart(pe) || 0;
+        const cert = pe.dataDirectories && pe.dataDirectories[4];
+        if (cert && cert.rva > 0 && cert.size > 0) need = Math.max(need, (cert.rva >>> 0) + (cert.size >>> 0));
+        const align = (pe.optional && pe.optional.fileAlignment) || 512;
+        fileCutShort(findings, 'the program', bytes.length, need, 'medium', Math.max(512, Math.min(align, 65536)));
+      }
 
       const issues = [];
       let riskScore = 0;

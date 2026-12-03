@@ -2228,6 +2228,12 @@ class MachoRenderer {
       }
 
       findings.machoInfo = mo;
+      // Segments (or slices) past the end of the file: cut short.
+      {
+        let need = fat ? 0 : (this._computeOverlayStart(mo) || 0);
+        if (fat) for (const a of fat.arches) need = Math.max(need, (a.offset || 0) + (a.size || 0));
+        fileCutShort(findings, 'the program', bytes.length, need, 'medium', 4096);
+      }
 
       const issues = [];
       let riskScore = 0;

@@ -151,10 +151,12 @@ class ImageRenderer {
     if (ext === 'png' || ext === 'PNG') {
       // PNG ends with IEND chunk: 49 45 4E 44 AE 42 60 82
       const iend = [0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82];
+      let sawEnd = false;
       for (let i = bytes.length - 8; i >= 8; i--) {
         let match = true;
         for (let j = 0; j < 8; j++) { if (bytes[i + j] !== iend[j]) { match = false; break; } }
         if (match) {
+          sawEnd = true;
           const endPos = i + 8;
           if (endPos < bytes.length) {
             const extra = bytes.length - endPos;
@@ -168,6 +170,9 @@ class ImageRenderer {
           break;
         }
       }
+      // No IEND: the image is cut short. An image runs nothing, so this
+      // is a note, not a rating.
+      if (!sawEnd) analysisIncomplete(f, 'the image is cut short (it has no end chunk)', '', incompleteSeverity('image'));
     }
 
     if (['jpg', 'jpeg'].includes(ext)) {
@@ -176,6 +181,7 @@ class ImageRenderer {
       for (let i = bytes.length - 2; i >= 2; i--) {
         if (bytes[i] === 0xFF && bytes[i + 1] === 0xD9) { lastFFD9 = i; break; }
       }
+      if (lastFFD9 < 0) analysisIncomplete(f, 'the image is cut short (it has no end marker)', '', incompleteSeverity('image'));
       if (lastFFD9 >= 0 && lastFFD9 + 2 < bytes.length) {
         const extra = bytes.length - lastFFD9 - 2;
         if (extra > 0) {
@@ -223,12 +229,22 @@ class ImageRenderer {
         'Software', 'Disclaimer', 'Warning', 'Source', 'Comment',
       ]);
       let off = 8; // skip PNG signature
+      let badCrc = 0;
       while (off + 12 <= bytes.length) {
         const chunkLen = (bytes[off] << 24) | (bytes[off + 1] << 16) | (bytes[off + 2] << 8) | bytes[off + 3];
         if (chunkLen < 0 || chunkLen > 0x7FFFFFFF || off + 12 + chunkLen > bytes.length) break;
         const typeBytes = [bytes[off + 4], bytes[off + 5], bytes[off + 6], bytes[off + 7]];
         const dataStart = off + 8;
         const dataEnd = dataStart + chunkLen;
+        // Each chunk's CRC covers its type and data: one that does not
+        // match is a chunk whose bytes were changed.
+        if (typeof Decompressor !== 'undefined' && Decompressor._crc32 && badCrc < 1 && bytes.length <= 32 * 1024 * 1024) {
+          const want = ((bytes[dataEnd] << 24) | (bytes[dataEnd + 1] << 16) | (bytes[dataEnd + 2] << 8) | bytes[dataEnd + 3]) >>> 0;
+          if (Decompressor._crc32(bytes.subarray(off + 4, dataEnd)) !== want) {
+            badCrc++;
+            analysisIncomplete(f, 'the image is damaged (a chunk\'s checksum does not match its bytes)', '', incompleteSeverity('image'));
+          }
+        }
 
         for (const [tName, tBytes] of Object.entries(PNG_TEXT_TYPES)) {
           if (typeBytes[0] === tBytes[0] && typeBytes[1] === tBytes[1] &&

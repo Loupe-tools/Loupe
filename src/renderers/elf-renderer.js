@@ -1939,6 +1939,8 @@ class ElfRenderer {
     try {
       const elf = this._parse(bytes);
       findings.elfInfo = elf;
+      // Segments or section headers past the end of the file: cut short.
+      fileCutShort(findings, 'the program', bytes.length, this._computeOverlayStart(elf) || 0, 'medium', 4096);
 
       const issues = [];
       let riskScore = 0;

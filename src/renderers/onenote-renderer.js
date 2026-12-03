@@ -216,6 +216,19 @@ class OneNoteRenderer {
 
     const bytes = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer);
     const objects = this._findEmbeddedObjects(bytes);
+    // Cut short: the 1,024-byte header, the length it gives
+    // (cbExpectedFileLength, MS-ONESTORE 2.3.1), or an embedded file.
+    if (bytes.length < 1024) {
+      analysisIncomplete(f, 'the OneNote file is cut short: it ends inside its 1,024-byte header', '', 'medium');
+    } else {
+      const want = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(196, true)
+        + new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(200, true) * 0x100000000;
+      if (want > 0 && want < 2 ** 40) fileCutShort(f, 'the OneNote file', bytes.length, want, 'medium', 0);
+    }
+    const cutObjects = objects.filter(o => o.cut).length;
+    if (cutObjects) {
+      analysisIncomplete(f, (cutObjects === 1 ? 'an embedded file runs' : cutObjects + ' embedded files run') + ' past the end of the file', 'what is missing of ' + (cutObjects === 1 ? 'it' : 'them') + ' was not analysed', 'medium');
+    }
 
     if (objects.length) {
       pushIOC(f, {
@@ -414,13 +427,15 @@ class OneNoteRenderer {
       const dataOff = i + 0x24;
 
       if (cbLength === 0 || dataOff + cbLength > bytes.length) {
-        // Malformed entry — record header only
+        // Malformed entry — record header only (`cut`: it runs past the
+        // end of the file)
         objects.push({
           storeGuid: this._guidStr(bytes, i),
           size: 0,
           offset: i,
           sniffedType: null,
           name: null,
+          cut: cbLength > 0,
         });
         continue;
       }

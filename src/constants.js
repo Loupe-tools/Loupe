@@ -949,6 +949,22 @@ function analysisIncomplete(findings, what, why, severity) {
   });
 }
 
+// A file that ends before its own structure says it does: a download or a
+// copy cut short, or bytes removed on purpose. `need` is where the
+// structure ends (its last section, segment, record or stream), `have` the
+// file's length; past `slack` bytes short (an alignment pad some writers
+// leave off), what is missing was not analysed and the analysis says so.
+// `label` names the structure ("the program", "the disk image").
+function fileCutShort(findings, label, have, need, severity, slack) {
+  if (!findings || !(need > have + (slack || 0)) || !(have >= 0)) return false;
+  const pct = need > 0 ? Math.max(0, Math.min(99, Math.floor(have * 100 / need))) : 0;
+  analysisIncomplete(findings,
+    label + ' is cut short: it runs to byte ' + need.toLocaleString('en-US') + ' but the file ends at byte ' + have.toLocaleString('en-US'),
+    pct + '% of it is here; the rest was not analysed',
+    severity === 'info' ? 'info' : 'medium');
+  return true;
+}
+
 // ── Line-ending normaliser ────────────────────────────────────────────────────
 // Every renderer that builds a `container._rawText` string for the sidebar's
 // click-to-focus engine MUST route the text through `lfNormalize()` first.
