@@ -2193,7 +2193,7 @@ Object.assign(EncodedContentDetector.prototype, {
         // A CDATA wrapper or an HTML comment around the code.
         const lead = /^\s*(?:<!\[CDATA\[|<!--)/.exec(body);
         if (lead) s += lead[0].length;
-        const tail = /(?:\]\]>|-->)\s*$/.exec(text.slice(s, e));
+        const tail = /(?:\]\]>|--!?>)\s*$/.exec(text.slice(s, e));
         if (tail) e -= tail[0].length;
         if (e - s >= 8) regions.push({ s, e });
       }
