@@ -194,7 +194,7 @@ async function open(page: Page, rel: string, alsoHashed: boolean): Promise<{ nam
           && (n.parent === '/' || /^\/@object:[^/]+$/.test(n.parent)));
         const row = it.status === 'done' ? it.tier : 'skipped';
         if (!node && row === 'skipped' && cut > 0) { cut--; continue; }
-        const got = !node ? 'missing' : node.analysis.status === 'analysed' ? node.severity : 'skipped';
+        const got = !node ? 'missing' : (node.analysis.status === 'analysed' || node.analysis.status === 'incomplete') ? node.severity : 'skipped';
         if (row !== got) members.push(`${it.path}: ${row} ≠ ${got}`);
       }
       const norm = JSON.parse(json);
@@ -287,8 +287,10 @@ function errorKeys(view: View, pageErrors: string[]): string[] {
   for (const w of view.nonFatal) keys.add('non-fatal: ' + w);
   if (view.errorBox) keys.add('view: ' + view.errorBox.replace(/\s+/g, ' ').slice(0, 60));
   // Rows a renderer leaves when it gives up part-way: "PE parsing
-  // partially failed: …", "CAB parse failed: …", "Parser "x" timed out".
-  const failed = /pars(e|ing)\b.{0,24}\b(failed|error)|failed to parse|could not be parsed|^Parser "[^"]+" (failed|timed out)/i;
+  // partially failed: …", "CAB parse failed: …", and the "Analysis
+  // incomplete" rows of a parser that threw or timed out (the file shown
+  // as text) or stopped part-way through a binary.
+  const failed = /pars(e|ing)\b.{0,24}\b(failed|error)|failed to parse|could not be parsed|^Parser "[^"]+" (failed|timed out)|^Analysis incomplete: .*(Loupe shows the file as text|could not be read in full)/i;
   for (const i of view.findings.iocs || []) {
     const v = String(i.value || '');
     if (/^Parser warning at /.test(v)) continue; // the non-fatal report above, as a row
@@ -491,7 +493,7 @@ test.describe('corpus', () => {
     const rep = await page.evaluate(() => {
       const r = (window as any).__loupeTest.dumpReport();
       const tiers: Record<string, string | null> = {};
-      for (const c of r.root.children) tiers[c.path] = c.analysis.status === 'analysed' ? c.severity : null;
+      for (const c of r.root.children) tiers[c.path] = (c.analysis.status === 'analysed' || c.analysis.status === 'incomplete') ? c.severity : null;
       const app = (window as any).app;
       const budget = app._getSummaryCharBudget();
       const md = String(app._buildAnalysisText(budget));
