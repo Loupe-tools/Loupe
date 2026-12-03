@@ -41,7 +41,14 @@ Headline samples are listed below; each subdirectory contains more.
 - [`windows-scripts/example.lnk`](windows-scripts/example.lnk) — Windows shortcut with suspicious target path
 - [`windows-scripts/example.hta`](windows-scripts/example.hta) — HTML Application with embedded scripts
 - [`windows-scripts/ps-obfuscation.ps1`](windows-scripts/ps-obfuscation.ps1), [`encoded-powershell.bat`](windows-scripts/encoded-powershell.bat) — obfuscated PowerShell / cmd
-- [`windows-scripts/vbs-chr-strreverse.vbs`](windows-scripts/vbs-chr-strreverse.vbs) — VBScript downloader built from `Chr()` codes, `StrReverse` and `Replace()`, which no decoder reads: peel it in the scratchpad (inert, `.invalid` host)
+- [`windows-scripts/vbs-chr-strreverse.vbs`](windows-scripts/vbs-chr-strreverse.vbs) — VBScript downloader built from `Chr()` codes, `StrReverse` and `Replace()`: the VBScript deobfuscator writes it back as plain strings, and the scratchpad's worked example peels it by hand (inert, `.invalid` host)
+- [`windows-scripts/execute-onion.vbe`](windows-scripts/execute-onion.vbe) — Script Encoder (`.vbe`) VBScript whose XOR decoder function `Execute`s a reversed layer that downloads and saves a file: three layers down (inert, documentation addresses)
+- [`windows-scripts/wsh-dropper.js`](windows-scripts/wsh-dropper.js) — JScript for Windows Script Host: character codes with a key, a reversed `eval` layer, `WScript.Shell` built from pieces (inert, `.invalid` host)
+- [`web/obfuscated-loader.hta`](web/obfuscated-loader.hta) — HTA whose VBScript block builds `WScript.Shell` from `Chr()` codes and its `mshta` command from a `Replace()` of junk (inert, documentation address)
+- [`office/obfuscated-macro.docm`](office/obfuscated-macro.docm) — macro whose strings come from a hex-and-XOR decoder function in a second module, `StrReverse` and `Chr()` arithmetic, as macro_pack writes them (inert, `.invalid` host)
+- [`archives/vbs-dropper.zip`](archives/vbs-dropper.zip) — ZIP whose `.vbs` `ExecuteGlobal`s a `Chr()`-encoded certutil download: deobfuscated inside the archive (inert, `.invalid` host)
+
+The script-deobfuscation examples above are built by `scripts/misc/generate_script_obfuscation_examples.py`.
 - [`windows-scripts/example.scf`](windows-scripts/example.scf), [`example.library-ms`](windows-scripts/example.library-ms) — Explorer command and Library files whose icon / location is a UNC path: forced NTLM authentication (T1187, inert)
 - [`windows-scripts/example.mof`](windows-scripts/example.mof) — WMI event-subscription persistence triad (T1546.003, inert)
 - [`windows-scripts/example.xsl`](windows-scripts/example.xsl) — XSLT stylesheet with an `msxsl:script` block and a remote import, the SquiblyTwo shape (T1220, inert)

