@@ -156,6 +156,29 @@ the examples: row counts that lie, heaps out of range, a `#US` heap larger
 than the file, nested-class cycles, a `#-` stream, no metadata root, cut
 and flipped bytes.
 
+### Python code against CPython
+
+`python-marshal.test.js` holds the marshal reader to CPython on every code
+file inside the Python examples: per code object (depth first) its name,
+file, first line, names, string constants, bytes constant sizes, imports
+and nested code objects, as recorded in
+`tests/fixtures/python-reference.json`. To re-record it after rebuilding
+the examples (`scripts/misc/generate_python_examples.py`, with Python
+3.14), run `scripts/misc/python-reference/record.sh` (it needs
+`python3.14`). The same scripts compare a corpus: `extract.js <program>
+<dir>` writes out what Loupe lists inside a packed program,
+`dump.py <dir>/members` (run with each interpreter you have; it reads the
+`.pyc` files compiled by its own version, or every one with `--xdis` and
+`pip install xdis`, for Python 2.7 and 3.4) writes CPython's reading, and
+`compare.js <dir> <dump.jsonl>…` prints per field how many files agree and
+the first differences. `python-packed.test.js` reads the examples (the
+PyInstaller 6 layout in a PE, the `--key` PYZ in an ELF) and archives
+built by `tests/helpers/python-builder.js` whose cookie, table of contents,
+member offsets, PYZ or key lie, a cookie with its magic changed, the 2.0
+cookie, AES-CFB-8 (PyInstaller 3), py2exe's script resource and Nuitka's
+markers. The fuzz target `tests/fuzz/targets/binary/python-packed.fuzz.js`
+covers both readers and every member's read.
+
 ### The Node build — `tests/unit/node-*.test.js`
 
 These run the built `dist/loupe-mcp.js` (`scripts/run_tests_unit.py`

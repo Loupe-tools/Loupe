@@ -114,6 +114,7 @@ tests/fuzz/targets/
 │   ├── pdf-renderer.fuzz.js     ← PdfRenderer.analyzeForSecurity without pdf.js (reader, decryption, scripts)
 │   ├── pe-renderer.fuzz.js      ← PeRenderer.analyzeForSecurity
 │   ├── plist-renderer.fuzz.js   ← PlistRenderer.analyzeForSecurity (binary + XML)
+│   ├── python-packed.fuzz.js    ← PyMarshal.read (.pyc, marshal) + PythonPacked.apply (PyInstaller, py2exe), every member read
 │   ├── sqlite-renderer.fuzz.js  ← SqliteRenderer.analyzeForSecurity
 │   ├── wasm-renderer.fuzz.js    ← WasmRenderer.analyzeForSecurity (async)
 │   └── x509-renderer.fuzz.js    ← X509Renderer.analyzeForSecurity (DER/PEM/CMS)
