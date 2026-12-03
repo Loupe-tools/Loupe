@@ -27,14 +27,17 @@
 // it — never guessed.
 //
 // Bounds: PARSER_LIMITS.SCRIPT_EVAL_* (constants.js), per file and shared
-// by every layer: steps, time, the longest string, Execute nesting, the
-// call depth of the script's own functions, and the size of the source.
-// Long `&` / `+` chains are evaluated without recursion; parenthesis and
-// call nesting deeper than 200 is not parsed.
+// by every layer: steps, time, memory (what the script's variables,
+// arrays and objects hold; see script-eval.js), the longest string,
+// Execute nesting, the call depth of the script's own functions, the
+// evaluator's own nesting (MAX_NEST), and the size of the source. Long
+// `&` / `+` chains are evaluated without recursion; parenthesis and call
+// nesting deeper than 200 is not parsed.
 // ════════════════════════════════════════════════════════════════════════════
 
 const VbsEval = (() => {
   const BudgetError = ScriptEval.BudgetError;
+  const { sizeOf, own, isStackError, SLOT_BYTES, OBJECT_BYTES, TOKEN_BYTES, TREE_BYTES, MAX_NEST } = ScriptEval;
 
   // ── Values ──────────────────────────────────────────────────────────────
   // string / number / boolean are themselves; the rest are tagged objects.
@@ -65,14 +68,21 @@ const VbsEval = (() => {
   const isDigit = (c) => c >= 48 && c <= 57;
   const isHex = (c) => isDigit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
 
+  // The token list is counted against the budget's memory as it grows
+  // (`toks.held`), given back by the caller when the parse is done.
   function lex(src, budget) {
     const toks = [];
     const n = src.length;
     let i = 0;
     let lineStart = true;
-    const push = (k, v, s, e) => { toks.push({ k, v, s, e }); lineStart = (k === 'nl'); };
+    toks.held = 0;
+    budget.work(n);
+    const push = (k, v, s, e) => {
+      toks.push({ k, v, s, e });
+      lineStart = (k === 'nl');
+      if ((toks.length & 63) === 0) { budget.tick(64); budget.hold(64 * (TOKEN_BYTES + TREE_BYTES)); toks.held += 64 * TOKEN_BYTES; }
+    };
     while (i < n) {
-      if ((toks.length & 511) === 0) budget.tick(1);
       const c = src.charCodeAt(i);
       if (c === 32 || c === 9 || c === 0xA0 || c === 0xFEFF || c === 0x0B || c === 0x0C) { i++; continue; }
       if (c === 10 || c === 13) {
@@ -405,6 +415,7 @@ const VbsEval = (() => {
           a = this.expr();
         }
         args.push(a);
+        this.b.tick(1);
         if (this.isOp(',')) { this.p++; if ((close && this.isOp(close)) || (!close && this.atEnd())) args.push({ k: 'missing', s: this.lastEnd(), e: this.lastEnd() }); continue; }
         break;
       }
@@ -745,6 +756,7 @@ const VbsEval = (() => {
         if (!items) { items = [first]; opl = []; }
         opl.push(op);
         items.push(next());
+        this.b.tick(1);
         if (items.length > 100000) throw new ParseError('chain');
       }
       return items ? { k: 'nary', ops: opl, items, s: first.s, e: items[items.length - 1].e } : first;
@@ -846,13 +858,22 @@ const VbsEval = (() => {
     }
   }
 
+  // A program, counted against the budget's memory: its text (a layer's
+  // code is a string the script built and the layer keeps), the token
+  // list while it is read, then its tree.
   function parseProgram(src, budget) {
+    budget.hold(src.length * 2);
     const toks = lex(src, budget);
-    const p = new Parser(src, toks, budget);
-    return p.program();
+    try {
+      return new Parser(src, toks, budget).program();
+    } finally {
+      budget.release(toks.held);
+      budget.hold((toks.length & 63) * TREE_BYTES);
+    }
   }
 
   function parseExpression(src, budget) {
+    budget.hold(src.length * 2);
     const toks = lex(src, budget);
     const p = new Parser(src, toks, budget);
     try {
@@ -863,6 +884,9 @@ const VbsEval = (() => {
     } catch (e) {
       if (e instanceof ParseError) return null;
       throw e;
+    } finally {
+      budget.release(toks.held);
+      budget.hold((toks.length & 63) * TREE_BYTES);
     }
   }
 
@@ -884,14 +908,18 @@ const VbsEval = (() => {
     return s;
   }
 
+  // A string read as a number (`"12"`, `"&H1F"`, `" 1.5e3 "`), or null.
+  // The patterns cannot backtrack (a digit run belongs to one part), and
+  // a string longer than any number is not one.
   function parseVbNumber(s) {
+    if (s.length > 400) return null;
     const t = String(s).trim();
     if (!t) return null;
     let m = /^&h([0-9a-f]{1,8})&?$/i.exec(t);
     if (m) { let v = parseInt(m[1], 16); if (m[1].length <= 4 && v > 0x7FFF && !/&$/.test(t)) v -= 0x10000; else if (v > 0x7FFFFFFF) v -= 0x100000000; return v; }
     m = /^&o([0-7]{1,11})&?$/i.exec(t);
     if (m) return parseInt(m[1], 8);
-    if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(t)) return parseFloat(t);
+    if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(t)) return parseFloat(t);
     return null;
   }
 
@@ -922,7 +950,7 @@ const VbsEval = (() => {
       if (c) return c;
       const b = this.base.get(k);
       if (!b) return undefined;
-      c = { v: b.v, isConst: b.isConst };
+      c = { v: b.v, isConst: b.isConst, held: 0 };
       this.own.set(k, c);
       return c;
     }
@@ -945,11 +973,73 @@ const VbsEval = (() => {
       this.codeCache = new Map();
       this.stopped = null;
       this.objSeq = 0;
+      this.depth = 0;            // the evaluator's own nesting (MAX_NEST)
+    }
+
+    // ── Memory (see script-eval.js) ──
+    // A variable is a cell; what it holds is counted by its growth and
+    // noted on the cell (`held`), given back when the procedure call or
+    // the branch it belongs to ends. Array items and object properties
+    // are counted by their growth too, and kept.
+
+    grow(old, v) {
+      const d = sizeOf(v) - sizeOf(old);
+      if (d > 0) { this.b.hold(d); return d; }
+      return 0;
+    }
+
+    newCell(v, isConst) {
+      const held = this.grow(undefined, v);
+      return isConst ? { v, isConst: true, held } : { v, held };
+    }
+
+    setCell(c, v) {
+      if (v && (typeof v === 'string' || typeof v === 'object')) c.held = (c.held || 0) + this.grow(c.v, v);
+      c.v = v;
+    }
+
+    // Cells that end (a call's variables, a branch's copies): what they
+    // held is given back.
+    release(cells) {
+      let n = 0;
+      for (const c of cells.values()) { n += c.held || 0; c.held = 0; }
+      if (n) this.b.release(n);
+    }
+
+    slots(n) { if (n > 0) this.b.hold(n * SLOT_BYTES); }
+
+    newArr(a) {
+      this.b.work(a.length);
+      this.slots(a.length + 8);
+      let n = 0;
+      for (const x of a) n += sizeOf(x);
+      if (n) this.b.hold(n);
+      return { t: 'arr', a };
+    }
+
+    // A value an expression holds while it evaluates the next part.
+    tmp(v) {
+      if (typeof v === 'string' ? v.length < 1024 : !(v && typeof v === 'object' && v.t === 'part')) return 0;
+      const n = sizeOf(v);
+      if (n < 2048) return 0;
+      this.b.hold(n);
+      return n;
+    }
+    untmp(n) { if (n) this.b.release(n); }
+
+    same(a, v) {
+      if (typeof a === 'string' && typeof v === 'string') {
+        if (a.length !== v.length) return false;
+        if (a.length > 256) this.b.work(a.length);
+        return a === v;
+      }
+      return a === v || (isUnkish(a) && isUnkish(v));
     }
 
     // ── Programs and layers ──
 
     load(prog) {
+      this.b.work(prog.procs.length + prog.names.size);
       for (const p of prog.procs) if (!this.procs.has(p.lname)) this.procs.set(p.lname, p);
       for (const n of prog.names) this.known.add(n);
     }
@@ -964,6 +1054,7 @@ const VbsEval = (() => {
     // rest, so constant strings inside them resolve too.
     visitProcs(prog) {
       const AUTO = /^(?:auto_?open|autoexec|autonew|autoclose|auto_close|document_open|document_close|document_new|workbook_open|workbook_activate|workbook_beforeclose|main|.*_(?:click|change|layout|painting|initialize|load|navigatecomplete2?))$/i;
+      this.b.work(prog.procs.length * 4);
       const order = prog.procs.slice().sort((a, b) => (AUTO.test(b.name) ? 1 : 0) - (AUTO.test(a.name) ? 1 : 0));
       for (const p of order) {
         if (p.calls > 0) continue;
@@ -985,10 +1076,10 @@ const VbsEval = (() => {
     }
 
     setVar(lname, v, scope) {
-      if (scope && scope.fn && lname === scope.proc.lname) { scope.fn.v = v; return; }
+      if (scope && scope.fn && lname === scope.proc.lname) { this.setCell(scope.fn, v); return; }
       const c = this.lookupCell(lname, scope);
-      if (c) { if (!c.isConst) c.v = v; return; }
-      (scope && !scope.global ? scope.vars : this.globals).set(lname, { v });
+      if (c) { if (!c.isConst) this.setCell(c, v); return; }
+      (scope && !scope.global ? scope.vars : this.globals).set(lname, this.newCell(v));
     }
 
     // ── Statements ──
@@ -1001,8 +1092,21 @@ const VbsEval = (() => {
       return null;
     }
 
+    // A statement. Those that hold other statements count towards
+    // MAX_NEST (an expression's count is `ev`'s, a call's `callProc`'s).
     exec(st, scope) {
       this.b.tick(1);
+      switch (st.k) {
+        case 'exec': case 'if': case 'for': case 'foreach': case 'do': case 'select': case 'with':
+          if (this.depth >= MAX_NEST) fail();
+          this.depth++;
+          try { return this.exec0(st, scope); } finally { this.depth--; }
+        default:
+          return this.exec0(st, scope);
+      }
+    }
+
+    exec0(st, scope) {
       switch (st.k) {
         case 'nop': case 'proc': return null;
         case 'exit': return { exit: st.what };
@@ -1011,7 +1115,9 @@ const VbsEval = (() => {
           for (const it of st.items) {
             const v = this.ev(it.x, scope);
             const cells = scope.global ? this.globals : scope.vars;
-            cells.set(it.name.toLowerCase(), { v, isConst: true });
+            const old = cells.get(it.name.toLowerCase());
+            if (old) this.b.release(old.held || 0);
+            cells.set(it.name.toLowerCase(), this.newCell(v, true));
           }
           return null;
         case 'enum': {
@@ -1019,13 +1125,16 @@ const VbsEval = (() => {
           for (const it of st.items) {
             let v = next;
             if (it.x) { const x = this.ev(it.x, scope); v = typeof x === 'number' ? x : next; }
-            this.globals.set(it.name.toLowerCase(), { v, isConst: true });
+            this.globals.set(it.name.toLowerCase(), { v, isConst: true, held: 0 });
             next = (typeof v === 'number' ? v : next) + 1;
           }
           return null;
         }
         case 'assign': return this.execAssign(st, scope);
-        case 'cstmt': this.execCall(st, scope); return null;
+        case 'cstmt':
+          // A call whose value cannot be followed (too deep) is skipped.
+          try { this.execCall(st, scope); } catch (e) { if (e !== FAIL) throw e; }
+          return null;
         case 'exec': {
           const v = this.ev(st.x, scope);
           if (typeof v === 'string') this.runLayer(st, v, st.global ? 'ExecuteGlobal' : 'Execute', st.global ? this.globalScope() : scope, st.x.k !== 'lit');
@@ -1039,8 +1148,11 @@ const VbsEval = (() => {
         case 'with': {
           const o = this.ev(st.x, scope);
           const inner = Object.assign({}, scope, { withObj: o });
-          const r = this.execBlock(st.body, inner);
-          return r && r.exit === 'with' ? null : r;
+          const h = this.tmp(o);
+          try {
+            const r = this.execBlock(st.body, inner);
+            return r && r.exit === 'with' ? null : r;
+          } finally { this.untmp(h); }
         }
         default: return null;
       }
@@ -1057,12 +1169,12 @@ const VbsEval = (() => {
             const old = st.preserve ? this.lookupCell(lname, scope) : null;
             const a = new Array(Math.floor(n) + 1).fill(EMPTY);
             if (old && isObjOf(old.v, 'arr')) for (let i = 0; i < a.length && i < old.v.a.length; i++) a[i] = old.v.a[i];
-            v = { t: 'arr', a };
+            v = this.newArr(a);
           } else if (it.dims.length) v = unk(it);
-        } else if (it.dims) v = { t: 'arr', a: [] };
+        } else if (it.dims) v = this.newArr([]);
         if (st.redim) { this.setVar(lname, v, scope); continue; }
         const cells = (scope.global ? this.globals : scope.vars);
-        if (!cells.has(lname)) cells.set(lname, { v });
+        if (!cells.has(lname)) cells.set(lname, this.newCell(v));
       }
       return null;
     }
@@ -1071,14 +1183,19 @@ const VbsEval = (() => {
       const v = this.ev(st.x, scope);
       const t = st.target;
       if (t.k === 'name') { this.setVar(t.lname, v, scope); return null; }
+      const h = this.tmp(v);
+      try { return this.assignTo(t, v, scope); } finally { this.untmp(h); }
+    }
+
+    assignTo(t, v, scope) {
       if (t.k === 'call' && t.callee.k === 'name') {
         const cell = this.lookupCell(t.callee.lname, scope);
         const args = t.args.map(a => (a.k === 'missing' ? EMPTY : this.ev(a, scope)));
         if (cell && isObjOf(cell.v, 'arr') && args.length === 1 && typeof args[0] === 'number') {
           const i = bankers(args[0]);
-          if (i >= 0 && i < cell.v.a.length) cell.v.a[i] = v;
+          if (i >= 0 && i < cell.v.a.length) { this.grow(cell.v.a[i], v); cell.v.a[i] = v; }
         } else if (cell && isObjOf(cell.v, 'arr')) {
-          cell.v = unk(t);
+          this.setCell(cell, unk(t));
         }
         return null;
       }
@@ -1142,38 +1259,44 @@ const VbsEval = (() => {
       const local = scope.global ? null : scope.vars;
       const runs = [];
       let exits = false;
-      for (const body of bodies) {
-        const g = new CellOverlay(this.globals);
-        const l = local ? new CellOverlay(local) : null;
-        this.b.tick(1);
-        const savedG = this.globals;
-        this.globals = g;
-        const s2 = Object.assign({}, scope, { vars: l || g });
-        let r = null;
-        this.specDepth++;
-        try { r = this.execBlock(body, s2); } finally { this.globals = savedG; this.specDepth--; }
-        // `Exit Function` / `Exit Sub` in an arm: the procedure may have
-        // ended here; the rest still runs (its result is unknown). `Exit
-        // For` / `Exit Do`: the loop's course is unknown.
-        if (r && (r.maybeRet || /^(?:function|sub|property)$/.test(r.exit || ''))) this.frame.maybeRet = true;
-        else if (r) exits = true;
-        runs.push({ g, l });
-      }
-      const merge = (orig, overlays) => {
-        const keys = new Set();
-        for (const o of overlays) for (const k of o.own.keys()) keys.add(k);
-        this.b.tick(1 + keys.size);
-        for (const k of keys) {
-          const vals = overlays.map(o => { const c = o.own.get(k) || o.base.get(k); return c ? c.v : EMPTY; });
-          if (fallThrough) { const c = orig.get(k); vals.push(c ? c.v : EMPTY); }
-          const same = vals.every(v => v === vals[0] || (typeof v === 'string' && v === vals[0]));
-          const c = orig.get(k);
-          const v = same ? vals[0] : unk({ k: 'name', name: k, s: 0, e: 0 });
-          if (c) { if (!c.isConst) c.v = v; } else orig.set(k, { v });
+      try {
+        for (const body of bodies) {
+          const g = new CellOverlay(this.globals);
+          const l = local ? new CellOverlay(local) : null;
+          runs.push({ g, l });
+          this.b.tick(1);
+          const savedG = this.globals;
+          this.globals = g;
+          const s2 = Object.assign({}, scope, { vars: l || g });
+          let r = null;
+          this.specDepth++;
+          try { r = this.execBlock(body, s2); } finally { this.globals = savedG; this.specDepth--; }
+          // `Exit Function` / `Exit Sub` in an arm: the procedure may have
+          // ended here; the rest still runs (its result is unknown). `Exit
+          // For` / `Exit Do`: the loop's course is unknown.
+          if (r && (r.maybeRet || /^(?:function|sub|property)$/.test(r.exit || ''))) this.frame.maybeRet = true;
+          else if (r) exits = true;
         }
-      };
-      merge(this.globals, runs.map(r => r.g));
-      if (local) merge(local, runs.map(r => r.l));
+        const merge = (orig, overlays) => {
+          const keys = new Set();
+          for (const o of overlays) for (const k of o.own.keys()) keys.add(k);
+          this.b.tick(1 + keys.size);
+          for (const k of keys) {
+            const vals = overlays.map(o => { const c = o.own.get(k) || o.base.get(k); return c ? c.v : EMPTY; });
+            if (fallThrough) { const c = orig.get(k); vals.push(c ? c.v : EMPTY); }
+            const same = vals.every(v => this.same(vals[0], v));
+            const c = orig.get(k);
+            const v = same ? vals[0] : unk({ k: 'name', name: k, s: 0, e: 0 });
+            if (c) { if (!c.isConst) this.setCell(c, v); } else orig.set(k, this.newCell(v));
+          }
+        };
+        merge(this.globals, runs.map(r => r.g));
+        if (local) merge(local, runs.map(r => r.l));
+      } finally {
+        // The arms' copies end here; what they held is given back (what
+        // was merged is counted again where it now lives).
+        for (const r of runs) { this.release(r.g.own); if (r.l) this.release(r.l.own); }
+      }
       return exits ? { unknown: true } : null;
     }
 
@@ -1183,15 +1306,17 @@ const VbsEval = (() => {
     loopUnknown(st, scope) {
       this.branchUnknown([st.body], true, scope);
       this.forget(st.body, scope);
-      if (st.name) { const c = this.lookupCell(st.name.toLowerCase(), scope); if (c && !c.isConst) c.v = unk({ k: 'name', name: st.name, s: 0, e: 0 }); }
+      if (st.name) { const c = this.lookupCell(st.name.toLowerCase(), scope); if (c && !c.isConst) this.setCell(c, unk({ k: 'name', name: st.name, s: 0, e: 0 })); }
       return null;
     }
 
     // The variables a block assigns, made unknown.
     forget(body, scope) {
       const names = new Set();
+      let seen = 0;
       const walk = (list) => {
         for (const s of list || []) {
+          seen++;
           if (s.k === 'assign') { let t = s.target; while (t && t.k === 'call') t = t.callee; if (t && t.k === 'name') names.add(t.lname); }
           if (s.k === 'for' || s.k === 'foreach') names.add(s.name.toLowerCase());
           if (s.body) walk(s.body);
@@ -1201,10 +1326,10 @@ const VbsEval = (() => {
         }
       };
       walk(body);
-      this.b.tick(1 + names.size);
+      this.b.tick(1 + names.size + (seen >>> 4));
       for (const n of names) {
         const c = this.lookupCell(n, scope);
-        if (c && !c.isConst) c.v = unk({ k: 'name', name: n, s: 0, e: 0 });
+        if (c && !c.isConst) this.setCell(c, unk({ k: 'name', name: n, s: 0, e: 0 }));
       }
     }
 
@@ -1242,18 +1367,25 @@ const VbsEval = (() => {
     execForEach(st, scope) {
       const c = this.ev(st.x, scope);
       let items = null;
-      if (isObjOf(c, 'arr')) items = c.a.slice();
-      else if (isObjOf(c, 'bytes')) items = Array.from(c.b);
-      if (!items) return this.loopUnknown(st, scope);
-      const lname = st.name.toLowerCase();
-      for (const v of items) {
-        this.b.tick(1);
-        this.setVar(lname, v, scope);
-        const r = this.loopSignal(this.execBlock(st.body, scope), st, scope, 'for');
-        if (r === 'stop') break;
-        if (r) return r;
-      }
-      return null;
+      // The items, as the loop starts: a copy, counted while it runs.
+      const n = isObjOf(c, 'arr') ? c.a.length : isObjOf(c, 'bytes') ? c.b.length : 0;
+      this.b.work(n);
+      const held = n * SLOT_BYTES;
+      this.b.hold(held);
+      try {
+        if (isObjOf(c, 'arr')) items = c.a.slice();
+        else if (isObjOf(c, 'bytes')) items = Array.from(c.b);
+        if (!items) return this.loopUnknown(st, scope);
+        const lname = st.name.toLowerCase();
+        for (const v of items) {
+          this.b.tick(1);
+          this.setVar(lname, v, scope);
+          const r = this.loopSignal(this.execBlock(st.body, scope), st, scope, 'for');
+          if (r === 'stop') break;
+          if (r) return r;
+        }
+        return null;
+      } finally { this.b.release(held); }
     }
 
     execDo(st, scope) {
@@ -1305,6 +1437,7 @@ const VbsEval = (() => {
       const parent = this.layerStack.length ? this.layerStack[this.layerStack.length - 1].layers : this.rootLayers;
       if (!this.layerStack.length) layer.prog0 = this.currentProg;
       if (!node.layers) node.layers = [];
+      this.b.work(code.length);
       const seen = node.layers.find(l => l.code === code);
       if (this.layerDepth >= this.b.maxLayers) {
         if (!this.stopped) this.stopped = 'Execute nesting deeper than ' + this.b.maxLayers;
@@ -1318,7 +1451,7 @@ const VbsEval = (() => {
         if (this.codeCache.size < 64) this.codeCache.set(code, prog);
       }
       layer.prog = prog;
-      if (!seen && node.layers.length < 8) { node.layers.push(layer); parent.push(layer); }
+      if (!seen && node.layers.length < 8) { this.b.hold(OBJECT_BYTES + sizeOf(code)); node.layers.push(layer); parent.push(layer); }
       this.layerDepth++;
       this.layerStack.push(seen || layer);
       try {
@@ -1337,42 +1470,58 @@ const VbsEval = (() => {
 
     // ── Procedures ──
 
+    // A call of the script's own procedure. Its variables end with it:
+    // what they held is given back. The host's stack running out inside
+    // it makes its value unknown.
     callProc(p, args, argNodes, callerScope) {
-      if (this.callDepth >= MAX_CALL_DEPTH) fail();
+      if (this.callDepth >= MAX_CALL_DEPTH || this.depth >= MAX_NEST) fail();
       p.calls++;
       const vars = new Map();
       const scope = { vars, proc: p, fn: null, withObj: null, global: false };
-      if (p.kind === 'function' || p.kind === 'property') { scope.fn = { v: EMPTY }; }
-      p.params.forEach((q, i) => {
-        let v = i < args.length ? args[i] : undefined;
-        if (q.paramArray) v = { t: 'arr', a: args.slice(i) };
-        if (v === undefined || v === MISSING) v = q.def ? this.ev(q.def, this.globalScope()) : EMPTY;
-        vars.set(q.name.toLowerCase(), { v: isObjOf(v, 'arr') ? { t: 'arr', a: v.a.slice() } : v });
-      });
+      if (p.kind === 'function' || p.kind === 'property') { scope.fn = this.newCell(EMPTY); }
       this.callDepth++;
+      this.depth++;
       const savedFrame = this.frame;
       const frame = { maybeRet: false };
       this.frame = frame;
       let r;
       try {
-        r = this.execBlock(p.body, scope);
+        try {
+          p.params.forEach((q, i) => {
+            let v = i < args.length ? args[i] : undefined;
+            if (q.paramArray) v = this.newArr(args.slice(i));
+            if (v === undefined || v === MISSING) v = q.def ? this.ev(q.def, this.globalScope()) : EMPTY;
+            // An array passed ByVal is a copy; ByRef (the default), the
+            // array itself.
+            if (q.byval && isObjOf(v, 'arr')) v = this.newArr(v.a.slice());
+            vars.set(q.name.toLowerCase(), this.newCell(v));
+          });
+          r = this.execBlock(p.body, scope);
+        } catch (e) {
+          if (!isStackError(e)) throw e;
+          r = { unknown: true };
+        } finally {
+          this.callDepth--;
+          this.depth--;
+          this.frame = savedFrame;
+        }
+        if (((r && r.unknown) || frame.maybeRet) && scope.fn) this.setCell(scope.fn, unk({ k: 'name', name: p.name, s: 0, e: 0 }));
+        // ByRef (the default): a plain variable passed in gets the
+        // parameter's final value.
+        if (argNodes && callerScope) {
+          p.params.forEach((q, i) => {
+            const n = argNodes[i];
+            if (!q.byval && n && n.k === 'name') {
+              const c = vars.get(q.name.toLowerCase());
+              if (c) this.setVar(n.lname, c.v, callerScope);
+            }
+          });
+        }
+        return scope.fn ? scope.fn.v : EMPTY;
       } finally {
-        this.callDepth--;
-        this.frame = savedFrame;
+        this.release(vars);
+        if (scope.fn) { this.b.release(scope.fn.held || 0); scope.fn.held = 0; }
       }
-      if (((r && r.unknown) || frame.maybeRet) && scope.fn) scope.fn.v = unk({ k: 'name', name: p.name, s: 0, e: 0 });
-      // ByRef (the default): a plain variable passed in gets the
-      // parameter's final value.
-      if (argNodes && callerScope) {
-        p.params.forEach((q, i) => {
-          const n = argNodes[i];
-          if (!q.byval && n && n.k === 'name') {
-            const c = vars.get(q.name.toLowerCase());
-            if (c) this.setVar(n.lname, c.v, callerScope);
-          }
-        });
-      }
-      return scope.fn ? scope.fn.v : EMPTY;
     }
 
     // ── Expressions ──
@@ -1382,17 +1531,28 @@ const VbsEval = (() => {
     // `variant` and keeps its source text.
     ev(node, scope) {
       let v;
-      try {
-        v = this.ev0(node, scope);
-      } catch (e) {
-        if (!(e === FAIL)) throw e;
-        v = unk(node);
+      // A literal: nothing below it, nothing to fail.
+      if (node.k === 'lit') { this.b.tick(1); v = node.v; }
+      else if (this.depth >= MAX_NEST) v = unk(node);
+      else {
+        this.depth++;
+        try {
+          v = this.ev0(node, scope);
+        } catch (e) {
+          if (!(e === FAIL)) throw e;
+          v = unk(node);
+        } finally { this.depth--; }
       }
-      if (node.vn === undefined) { node.vn = 1; node.val = v; }
-      else if (!node.variant) {
+      // The first value is remembered for the rewrite (and counted); a
+      // string too long to be written back as a literal is not kept.
+      if (node.vn === undefined) {
+        node.vn = 1;
+        if ((typeof v === 'string' && v.length > MAX_LITERAL) || (isObjOf(v, 'part') && sizeOf(v) > 2 * MAX_LITERAL)) node.variant = true;
+        else { node.val = v; if (v && (typeof v === 'object' || typeof v === 'string')) { const n = sizeOf(v); if (n) this.b.hold(n); } }
+      } else if (!node.variant) {
         node.vn++;
         const a = node.val;
-        if (!(a === v || (typeof a === 'string' && a === v) || (isUnkish(a) && isUnkish(v)))) node.variant = true;
+        if ((typeof a === 'string' || a !== v) && !this.same(a, v)) node.variant = true;
       }
       return v;
     }
@@ -1441,10 +1601,17 @@ const VbsEval = (() => {
       if (first === '&' || first === '+' || first === '-') return this.evAdditive(node, scope);
       let acc = this.ev(node.items[0], scope);
       for (let i = 0; i < ops.length; i++) {
-        const b = this.ev(node.items[i + 1], scope);
+        const b = this.evHolding(acc, node.items[i + 1], scope);
         acc = this.binop(ops[i], acc, b, node);
       }
       return acc;
+    }
+
+    // Evaluate `item` while `held` (the left side so far) is held.
+    evHolding(held, item, scope) {
+      if (item.k === 'lit') return this.ev(item, scope);
+      const h = this.tmp(held);
+      try { return this.ev(item, scope); } finally { this.untmp(h); }
     }
 
     // `&` / `+` / `-` chains, left to right, without recursion: a script
@@ -1454,7 +1621,7 @@ const VbsEval = (() => {
       for (let i = 0; i < node.ops.length; i++) {
         const op = node.ops[i];
         const item = node.items[i + 1];
-        const b = this.ev(item, scope);
+        const b = this.evHolding(acc, item, scope);
         if (op === '&' || (op === '+' && (typeof acc === 'string' || isObjOf(acc, 'part')) && (typeof b === 'string' || isUnkish(b)))
             || (op === '+' && isUnkish(acc) && typeof b === 'string')) {
           acc = this.concat(acc, b, node.items[i], item);
@@ -1492,6 +1659,9 @@ const VbsEval = (() => {
         else out.push(x);
       }
       if (out.length > MAX_PIECES) return unk(null);
+      let len = 0;
+      for (const x of out) if (typeof x === 'string') len += x.length;
+      if (len > this.b.maxString) fail();
       return { t: 'part', p: out };
     }
 
@@ -1555,8 +1725,10 @@ const VbsEval = (() => {
     compare(op, a, b) {
       if (isUnkish(a) || isUnkish(b)) return null;
       let x, y;
-      if (typeof a === 'string' && typeof b === 'string') { x = a; y = b; }
-      else {
+      if (typeof a === 'string' && typeof b === 'string') {
+        x = a; y = b;
+        if (a.length > 256 && b.length > 256) this.b.work(Math.min(a.length, b.length));
+      } else {
         x = this.num(a); y = this.num(b);
         if (x === null || y === null) { if (a === NULLV || b === NULLV) return null; x = this.str(a); y = this.str(b); }
       }
@@ -1571,12 +1743,49 @@ const VbsEval = (() => {
       }
     }
 
+    // A call's arguments, evaluated; the long ones are counted while the
+    // call holds them (`args.held`, given back by `evCall`).
     evArgs(node, scope) {
-      return node.args.map(a => (a.k === 'missing' ? MISSING : this.ev(a, scope)));
+      const out = [];
+      let held = 0;
+      try {
+        for (const a of node.args) {
+          const v = a.k === 'missing' ? MISSING : this.ev(a, scope);
+          out.push(v);
+          held += this.tmp(v);
+        }
+      } catch (e) {
+        this.b.release(held);
+        throw e;
+      }
+      // Rare: only a call holding something long carries the count.
+      if (held) out.held = held;
+      return out;
     }
 
+    // A call nests more of the evaluator's own frames than other
+    // expressions: it counts twice towards MAX_NEST.
     evCall(node, scope) {
+      if (this.depth >= MAX_NEST) fail();
+      this.depth++;
+      const held = [];
+      try { return this.evCall0(node, scope, held); } finally { this.depth--; for (const a of held) if (a.held) this.b.release(a.held); }
+    }
+
+    // A built-in on its arguments. One that met a long string may have
+    // taken a while (the engine flattens a string built by `&` the first
+    // time it is read): the clock is read after it. The host's stack
+    // running out inside one makes its value unknown.
+    builtin(b, args, node, scope) {
+      let r;
+      try { r = b.fn.call(this, args, node, scope); } catch (e) { if (isStackError(e)) return unk(node); throw e; }
+      for (const x of args) if (typeof x === 'string' && x.length >= 4096) { this.b.check(); break; }
+      return r;
+    }
+
+    evCall0(node, scope, held) {
       const callee = node.callee;
+      const evArgs = () => { const a = this.evArgs(node, scope); held.push(a); return a; };
       if (callee.k === 'name') {
         const n = callee.lname;
         if (n === 'execute' || n === 'executeglobal') {
@@ -1592,28 +1801,31 @@ const VbsEval = (() => {
         }
         const c = this.lookupCell(n, scope);
         if (c && !(scope.fn && scope.proc && n === scope.proc.lname)) {
-          const args = this.evArgs(node, scope);
+          const args = evArgs();
           return this.index(c.v, args);
         }
         const p = this.procs.get(n);
         if (p) {
-          const args = this.evArgs(node, scope);
+          const args = evArgs();
           return this.callProc(p, args, node.args, scope);
         }
         const b = BUILTINS[n];
-        const args = this.evArgs(node, scope);
-        if (b) return b.fn.call(this, args, node, scope);
+        const args = evArgs();
+        if (b) return this.builtin(b, args, node, scope);
         if (scope.fn && scope.proc && n === scope.proc.lname) return this.index(scope.fn.v, args);
         return unk(node);
       }
       if (callee.k === 'member') {
-        const args = this.evArgs(node, scope);
+        const args = evArgs();
         return this.evMember(callee, scope, args, node);
       }
       // `x(1)(2)` and the like.
       const base = this.ev(callee, scope);
-      const args = this.evArgs(node, scope);
-      return this.index(base, args);
+      const h = this.tmp(base);
+      try {
+        const args = evArgs();
+        return this.index(base, args);
+      } finally { this.untmp(h); }
     }
 
     index(base, args) {
@@ -1636,8 +1848,15 @@ const VbsEval = (() => {
       return { t: 'obj', prog: String(prog || '').toLowerCase(), props: new Map(), id: ++this.objSeq };
     }
 
+    // A property written (up to 256 an object); what it holds is counted
+    // by its growth.
     setProp(o, name, v) {
-      if (o.props.size < 256) o.props.set(name, v);
+      const has = o.props.has(name);
+      if (has || o.props.size < 256) {
+        if (!has) this.slots(4);
+        this.grow(o.props.get(name), v);
+        o.props.set(name, v);
+      }
       if (o.prog === 'dom-element' && (name === 'text' || name === 'datatype' || name === 'nodetypedvalue')) o.props.delete('_decoded');
       if (o.prog === 'adodb.stream' && name === 'position' && v === 0) o.props.set('_pos', 0);
     }
@@ -1652,7 +1871,7 @@ const VbsEval = (() => {
       // `VBA.Chr(65)`, `Strings.StrReverse(…)`: the library's functions.
       if (node.obj && node.obj.k === 'name' && ['vba', 'strings', 'conversion', 'interaction'].includes(node.obj.lname)) {
         const b = BUILTINS[name];
-        if (b) return b.fn.call(this, args || [], callNode || node, scope);
+        if (b) return this.builtin(b, args || [], callNode || node, scope);
       }
       return unk(callNode || node);
     }
@@ -1660,7 +1879,7 @@ const VbsEval = (() => {
     callMethod(o, name, args, node) {
       const p = o.prog;
       if (p === 'wscript' && name === 'createobject' && typeof args[0] === 'string') return this.newObj(args[0]);
-      if ((p === 'vba' || p === 'strings' || p === 'conversion' || p === 'interaction') && BUILTINS[name]) return BUILTINS[name].fn.call(this, args, node, null);
+      if ((p === 'vba' || p === 'strings' || p === 'conversion' || p === 'interaction') && BUILTINS[name]) return this.builtin(BUILTINS[name], args, node, null);
       if (/^(?:msxml2\.domdocument(?:\.\d\.0)?|microsoft\.xmldom|msxml\.domdocument)$/.test(p) && name === 'createelement') return this.newObj('dom-element');
       if (p === 'dom-element') {
         if (name === 'nodetypedvalue') return this.domValue(o);
@@ -1680,15 +1899,15 @@ const VbsEval = (() => {
       if (dt === 'bin.base64') {
         const clean = t.replace(/[^A-Za-z0-9+/]/g, '');
         if (clean.length > this.b.maxString) fail();
-        const out = [];
-        let buf = 0, bits = 0;
+        const out = new Uint8Array(Math.floor(clean.length * 3 / 4));
+        let buf = 0, bits = 0, k = 0;
         const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
         for (let i = 0; i < clean.length; i++) {
           buf = (buf << 6) | A.indexOf(clean[i]);
           bits += 6;
-          if (bits >= 8) { bits -= 8; out.push((buf >> bits) & 255); }
+          if (bits >= 8) { bits -= 8; out[k++] = (buf >> bits) & 255; }
         }
-        return { t: 'bytes', b: Uint8Array.from(out) };
+        return { t: 'bytes', b: out.subarray(0, k) };
       }
       if (dt === 'bin.hex') {
         const clean = t.replace(/[^0-9a-fA-F]/g, '');
@@ -1705,22 +1924,27 @@ const VbsEval = (() => {
     streamMethod(o, name, args, node) {
       let buf = o.props.get('_buf') || [];
       if (name === 'open' || name === 'close' || name === 'flush' || name === 'settextpos') return EMPTY;
+      // Each write copies what the stream holds: work, and the stream's
+      // buffer grows where it is kept.
       if (name === 'write') {
         const v = args[0];
-        if (!isObjOf(v, 'bytes')) { o.props.set('_buf', null); return EMPTY; }
+        if (!isObjOf(v, 'bytes')) { this.setProp(o, '_buf', null); return EMPTY; }
         if (!o.props.get('_buf') && o.props.has('_buf')) return EMPTY;
+        if (buf.length + v.b.length > this.b.maxString) fail();
+        this.b.work(buf.length + v.b.length);
         const nb = new Uint8Array(buf.length + v.b.length);
         nb.set(buf, 0); nb.set(v.b, buf.length);
-        if (nb.length > this.b.maxString) fail();
-        o.props.set('_buf', nb);
+        this.setProp(o, '_buf', nb);
         return EMPTY;
       }
       if (name === 'writetext') {
-        if (typeof args[0] !== 'string') { o.props.set('_buf', null); return EMPTY; }
+        if (typeof args[0] !== 'string') { this.setProp(o, '_buf', null); return EMPTY; }
+        if (buf.length + args[0].length * 3 > this.b.maxString) fail();
+        this.b.work(buf.length + args[0].length * 3);
         const enc = new TextEncoder().encode(args[0]);
         const nb = new Uint8Array(buf.length + enc.length);
         nb.set(buf, 0); nb.set(enc, buf.length);
-        o.props.set('_buf', nb);
+        this.setProp(o, '_buf', nb);
         return EMPTY;
       }
       if (name === 'readtext' || name === 'read') {
@@ -1753,6 +1977,19 @@ const VbsEval = (() => {
   }
   const opt = (a, d) => (a === undefined || a === MISSING ? d : a);
 
+  // A piece of `s` as a built-in returns it (see ScriptEval.own): work in
+  // its length, a copy when it would keep much more of `s` alive.
+  const cut = (vm, s, piece) => { vm.b.work(piece.length); return own(piece, s.length); };
+
+  // `s` without its leading and / or trailing spaces (VBScript's Trim
+  // removes spaces only).
+  function spaces(s, lead, trail) {
+    let i = 0, j = s.length;
+    if (lead) while (i < j && s.charCodeAt(i) === 32) i++;
+    if (trail) while (j > i && s.charCodeAt(j - 1) === 32) j--;
+    return (i === 0 && j === s.length) ? s : s.slice(i, j);
+  }
+
   function strFn(fn) {
     return {
       fn(args, node) {
@@ -1774,27 +2011,27 @@ const VbsEval = (() => {
     strreverse: strFn(function (a) { const s = this.str(a[0]); this.b.work(s.length); let r = ''; for (let i = s.length - 1; i >= 0; i--) r += s[i]; return r; }),
     lcase: strFn(function (a) { const s = this.str(a[0]); this.b.work(s.length); return s.toLowerCase(); }),
     ucase: strFn(function (a) { const s = this.str(a[0]); this.b.work(s.length); return s.toUpperCase(); }),
-    trim: strFn(function (a) { return this.str(a[0]).replace(/^ +| +$/g, ''); }),
-    ltrim: strFn(function (a) { return this.str(a[0]).replace(/^ +/, ''); }),
-    rtrim: strFn(function (a) { return this.str(a[0]).replace(/ +$/, ''); }),
+    trim: strFn(function (a) { const s = this.str(a[0]); this.b.work(s.length); return cut(this, s, spaces(s, true, true)); }),
+    ltrim: strFn(function (a) { const s = this.str(a[0]); this.b.work(s.length); return cut(this, s, spaces(s, true, false)); }),
+    rtrim: strFn(function (a) { const s = this.str(a[0]); this.b.work(s.length); return cut(this, s, spaces(s, false, true)); }),
     mid: strFn(function (a) {
       const s = this.str(a[0]);
       const st = this.num(a[1]); if (st === null) fail();
       const k = bankers(st); if (k < 1) fail();
       const ln = a.length > 2 && a[2] !== MISSING ? this.num(a[2]) : s.length;
       if (ln === null || ln < 0) fail();
-      return s.substr(k - 1, bankers(ln));
+      return cut(this, s, s.substr(k - 1, bankers(ln)));
     }),
-    left: strFn(function (a) { const s = this.str(a[0]); const n = this.num(a[1]); if (n === null || n < 0) fail(); return s.slice(0, bankers(n)); }),
-    right: strFn(function (a) { const s = this.str(a[0]); const n = this.num(a[1]); if (n === null || n < 0) fail(); const k = bankers(n); return k ? s.slice(-k) : ''; }),
+    left: strFn(function (a) { const s = this.str(a[0]); const n = this.num(a[1]); if (n === null || n < 0) fail(); return cut(this, s, s.slice(0, bankers(n))); }),
+    right: strFn(function (a) { const s = this.str(a[0]); const n = this.num(a[1]); if (n === null || n < 0) fail(); const k = bankers(n); return k ? cut(this, s, s.slice(-k)) : ''; }),
     replace: strFn(function (a) {
       const s = this.str(a[0]), find = this.str(a[1]), rep = this.str(a[2]);
       const start = bankers(this.num(opt(a[3], 1)) || 1);
       let count = this.num(opt(a[4], -1)); if (count === null) fail();
       const textCmp = this.num(opt(a[5], 0)) === 1;
       if (start < 1) fail();
-      let src = s.slice(start - 1);
-      this.b.work(src.length);
+      const src = start > 1 ? own(s.slice(start - 1), s.length) : s;
+      this.b.work(src.length * (textCmp ? 2 : 1));
       if (!find) return src;
       const hay = textCmp ? src.toLowerCase() : src;
       const needle = textCmp ? find.toLowerCase() : find;
@@ -1803,12 +2040,13 @@ const VbsEval = (() => {
         if (count >= 0 && n >= count) break;
         const at = hay.indexOf(needle, cur);
         if (at < 0) break;
+        if (out.length + (at - cur) + rep.length > this.b.maxString) fail();
         out += src.slice(cur, at) + rep;
-        if (out.length > this.b.maxString) fail();
         cur = at + find.length;
         n++;
-        if ((n & 255) === 0) this.b.tick(1);
+        if ((n & 255) === 0) this.b.work(256 + rep.length * 256);
       }
+      if (!n) return src;
       return out + src.slice(cur);
     }),
     instr: strFn(function (a) {
@@ -1816,14 +2054,18 @@ const VbsEval = (() => {
       if (a.length >= 3 && typeof a[0] === 'number') { start = bankers(a[0]); s1 = this.str(a[1]); s2 = this.str(a[2]); cmp = this.num(opt(a[3], 0)); }
       else { s1 = this.str(a[0]); s2 = this.str(a[1]); }
       if (start < 1) fail();
-      if (cmp === 1) { s1 = s1.toLowerCase(); s2 = s2.toLowerCase(); }
-      return s1.indexOf(s2, start - 1) + 1;
+      if (cmp === 1) { this.b.work(s1.length + s2.length); s1 = s1.toLowerCase(); s2 = s2.toLowerCase(); }
+      const from = Math.min(start - 1, s1.length);
+      const at = s1.indexOf(s2, from);
+      this.b.work((at < 0 ? s1.length : at) - from + s2.length);
+      return at + 1;
     }),
     instrrev: strFn(function (a) {
       const s1 = this.str(a[0]), s2 = this.str(a[1]);
       const start = bankers(this.num(opt(a[2], -1)));
       const from = start === -1 ? s1.length : start - 1;
-      return s1.lastIndexOf(s2, from) + 1;
+      this.b.work(s1.length + s2.length);
+      return ScriptEval.lastIndex(s1, s2, from) + 1;
     }),
     space: strFn(function (a) { const n = this.num(a[0]); if (n === null || n < 0 || n > this.b.maxString) fail(); this.b.work(n); return ' '.repeat(bankers(n)); }),
     string: strFn(function (a) {
@@ -1839,28 +2081,36 @@ const VbsEval = (() => {
       const d = a.length > 1 && a[1] !== MISSING ? this.str(a[1]) : ' ';
       const limit = bankers(this.num(opt(a[2], -1)));
       this.b.work(s.length);
-      if (s === '') return { t: 'arr', a: [] };
+      if (s === '') return this.newArr([]);
       let parts = d === '' ? [s] : s.split(d);
-      if (limit > 0 && parts.length > limit) parts = parts.slice(0, limit - 1).concat([parts.slice(limit - 1).join(d)]);
       if (parts.length > 1e6) fail();
-      return { t: 'arr', a: parts };
+      if (limit > 0 && parts.length > limit) parts = parts.slice(0, limit - 1).concat([parts.slice(limit - 1).join(d)]);
+      return this.newArr(s.length > 1024 ? parts.map(x => own(x, s.length)) : parts);
     }),
     join: strFn(function (a) {
       if (!isObjOf(a[0], 'arr')) fail();
       const d = a.length > 1 && a[1] !== MISSING ? this.str(a[1]) : ' ';
       let len = 0;
-      const parts = a[0].a.map(x => { const s = this.str(x); len += s.length + d.length; return s; });
-      if (len > this.b.maxString) fail();
-      this.b.work(len);
+      const parts = [];
+      for (const x of a[0].a) {
+        const s = this.str(x);
+        len += s.length + d.length;
+        if (len > this.b.maxString + d.length) fail();
+        parts.push(s);
+      }
+      this.b.work(len + parts.length);
       return parts.join(d);
     }),
     filter: strFn(function (a) {
       if (!isObjOf(a[0], 'arr')) fail();
       const m = this.str(a[1]);
       const inc = opt(a[2], true);
-      return { t: 'arr', a: a[0].a.filter(x => (this.str(x).includes(m)) === !!this.truth(inc)) };
+      let w = a[0].a.length;
+      for (const x of a[0].a) if (typeof x === 'string') w += x.length;
+      this.b.work(w);
+      return this.newArr(a[0].a.filter(x => (this.str(x).includes(m)) === !!this.truth(inc)));
     }),
-    array: { fn(args) { if (args.length > 1e6) fail(); return { t: 'arr', a: args.map(x => (x === MISSING ? EMPTY : x)) }; } },
+    array: { fn(args) { if (args.length > 1e6) fail(); return this.newArr(args.map(x => (x === MISSING ? EMPTY : x))); } },
     ubound: { fn(args, node) { const v = args[0]; if (isObjOf(v, 'arr')) return v.a.length - 1; if (isObjOf(v, 'bytes')) return v.b.length - 1; return unk(node); } },
     lbound: { fn(args, node) { const v = args[0]; if (isObjOf(v, 'arr') || isObjOf(v, 'bytes')) return 0; return unk(node); } },
     isarray: { fn(args, node) { return isUnkish(args[0]) ? unk(node) : isObjOf(args[0], 'arr'); } },
@@ -1893,9 +2143,15 @@ const VbsEval = (() => {
       m = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/i.exec(s);
       return m ? parseFloat(m[0]) : 0;
     }),
-    strcomp: strFn(function (a) { let x = this.str(a[0]), y = this.str(a[1]); if (this.num(opt(a[2], 0)) === 1) { x = x.toLowerCase(); y = y.toLowerCase(); } return x < y ? -1 : x > y ? 1 : 0; }),
+    strcomp: strFn(function (a) {
+      let x = this.str(a[0]), y = this.str(a[1]);
+      this.b.work(Math.min(x.length, y.length));
+      if (this.num(opt(a[2], 0)) === 1) { this.b.work(x.length + y.length); x = x.toLowerCase(); y = y.toLowerCase(); }
+      return x < y ? -1 : x > y ? 1 : 0;
+    }),
     escape: strFn(function (a) {
-      const s = this.str(a[0]); this.b.work(s.length);
+      const s = this.str(a[0]); this.b.work(s.length * 4);
+      if (s.length * 6 > this.b.maxString) fail();
       let out = '';
       for (const ch of s) {
         const c = ch.charCodeAt(0);
@@ -1913,11 +2169,14 @@ const VbsEval = (() => {
       const mode = this.num(a[1]);
       if (mode === 64) { // vbUnicode: ANSI bytes to a string
         if (isObjOf(a[0], 'bytes')) { const b = a[0].b; this.b.work(b.length); let t = ''; for (let i = 0; i < b.length; i++) t += String.fromCharCode(b[i]); return t; }
-        const s = this.str(a[0]); let t = ''; for (let i = 0; i < s.length; i++) t += String.fromCharCode(s.charCodeAt(i) & 255, s.charCodeAt(i) >> 8); return t;
+        const s = this.str(a[0]);
+        if (s.length * 2 > this.b.maxString) fail();
+        this.b.work(s.length * 2);
+        let t = ''; for (let i = 0; i < s.length; i++) t += String.fromCharCode(s.charCodeAt(i) & 255, s.charCodeAt(i) >> 8); return t;
       }
       if (mode === 128) { const s = this.str(a[0]); this.b.work(s.length); const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i) & 255; return { t: 'bytes', b }; }
-      if (mode === 1) return this.str(a[0]).toUpperCase();
-      if (mode === 2) return this.str(a[0]).toLowerCase();
+      if (mode === 1) { const s = this.str(a[0]); this.b.work(s.length); return s.toUpperCase(); }
+      if (mode === 2) { const s = this.str(a[0]); this.b.work(s.length); return s.toLowerCase(); }
       fail();
       return null;
     }),
@@ -1964,7 +2223,7 @@ const VbsEval = (() => {
       case 'assign': {
         const t = n.target;
         const kids = [];
-        if (t.k === 'call') kids.push(...t.args.filter(a => a.k !== 'missing'));
+        if (t.k === 'call') for (const a of t.args) if (a.k !== 'missing') kids.push(a);
         if (t.k === 'member' && t.obj) kids.push(t.obj);
         kids.push(n.x);
         return kids;
@@ -1974,28 +2233,54 @@ const VbsEval = (() => {
       case 'const': return n.items.map(i => i.x);
       case 'if': {
         const out = [];
-        for (const a of n.arms) { out.push(a.cond); out.push(...a.body); }
-        if (n.elseBody) out.push(...n.elseBody);
+        for (const a of n.arms) { out.push(a.cond); for (const st of a.body) out.push(st); }
+        if (n.elseBody) for (const st of n.elseBody) out.push(st);
         return out;
       }
-      case 'for': return [...n.body];
-      case 'foreach': return [n.x, ...n.body];
+      case 'for': return n.body.slice();
+      case 'foreach': return [n.x].concat(n.body);
       case 'do': return (n.pre ? [n.pre.x] : []).concat(n.body, n.post ? [n.post.x] : []);
       case 'select': {
         const out = [n.x];
-        for (const c of n.cases) { for (const t of c.tests) { if (t.x) out.push(t.x); if (t.from) out.push(t.from, t.to); } out.push(...c.body); }
-        if (n.elseBody) out.push(...n.elseBody);
+        for (const c of n.cases) { for (const t of c.tests) { if (t.x) out.push(t.x); if (t.from) out.push(t.from, t.to); } for (const st of c.body) out.push(st); }
+        if (n.elseBody) for (const st of n.elseBody) out.push(st);
         return out;
       }
-      case 'with': return [n.x, ...n.body];
+      case 'with': return [n.x].concat(n.body);
       case 'proc': return n.body;
       case 'prog': return n.body;
       default: return [];
     }
   }
 
+  // What the rewrite writes and remembers, at most: the literals it
+  // writes in place of expressions (beyond, expressions keep their
+  // text), and the strings it hands on as resolved.
+  const REWRITE_OUT = 1024 * 1024;
+  const RESOLVED_MAX = 8192;
+  const RESOLVED_CHARS = 4 * 1024 * 1024;
+  // Layers a run reports, at most (depth first; the rest are left out).
+  const MAX_LAYER_RECORDS = 64;
+
   class Rewriter {
-    constructor(vm, budget) { this.vm = vm; this.b = budget; this.resolved = []; this.depth = 0; }
+    constructor(vm, budget, room) { this.vm = vm; this.b = budget; this.room = room; this.resolved = []; this.depth = 0; }
+
+    // A literal for `v`, while the rewrite has room for it.
+    lit(v) {
+      if (this.room.out + v.length > REWRITE_OUT) return null;
+      this.b.work(v.length * 2);
+      const t = vbLiteral(v);
+      if (this.room.out + t.length > REWRITE_OUT) return null;
+      this.room.out += t.length;
+      return t;
+    }
+
+    remember(r) {
+      const len = typeof r === 'string' ? r.length : r.v.length;
+      if (this.resolved.length >= RESOLVED_MAX || this.room.noted + len > RESOLVED_CHARS) return;
+      this.room.noted += len;
+      this.resolved.push(r);
+    }
 
     replacement(n, src) {
       if (n.vn === undefined || n.variant) return null;
@@ -2004,12 +2289,20 @@ const VbsEval = (() => {
       const v = n.val;
       if (typeof v === 'string') {
         if (v.length > MAX_LITERAL) return null;
-        this.note(v, n);
-        return vbLiteral(v);
+        const t = this.lit(v);
+        if (t !== null) this.note(v, n);
+        return t;
       }
       if (isObjOf(v, 'part')) {
-        const text = v.p.map(x => (typeof x === 'string' ? vbLiteral(x) : this.text(x.node, src))).join(' & ');
+        const parts = [];
+        for (const x of v.p) {
+          const t = typeof x === 'string' ? this.lit(x) : this.text(x.node, src);
+          if (t === null) return null;
+          parts.push(t);
+        }
+        const text = parts.join(' & ');
         const orig = src.slice(n.s, n.e);
+        this.b.work(text.length + orig.length);
         if (text.replace(/\s+/g, '') === orig.replace(/\s+/g, '')) return null;
         for (const x of v.p) if (typeof x === 'string' && x.length >= 3) this.note(x, n);
         return text;
@@ -2023,6 +2316,7 @@ const VbsEval = (() => {
     // reads variables, against the whole source (a URL glued from a
     // constant host is not news).
     note(v, n) {
+      if (this.resolved.length >= RESOLVED_MAX) return;
       const lits = [];
       let pure = true;
       let seen = 0;
@@ -2034,7 +2328,8 @@ const VbsEval = (() => {
         for (const c of childrenOf(x)) walk(c);
       };
       walk(n);
-      this.resolved.push(pure ? { v, lits } : v);
+      this.b.work(seen * 8);
+      this.remember(pure ? { v, lits } : v);
     }
 
     text(n, src) {
@@ -2067,16 +2362,23 @@ const VbsEval = (() => {
     inlineLayer(layer) {
       if (layer.kind === 'Eval' || !layer.prog) return null;
       const t = this.layerText(layer);
-      this.resolved.push(layer.code);
+      if (this.room.out + t.length > REWRITE_OUT) return null;
+      this.room.out += t.length;
+      this.b.work(t.length);
+      this.remember(layer.code);
       const kw = layer.kind;
-      return "' " + kw + ' runs this code (decoded by Loupe):\n' + t.replace(/\s+$/, '') + "\n' end of " + kw;
+      return "' " + kw + ' runs this code (decoded by Loupe):\n' + t.trimEnd() + "\n' end of " + kw;
     }
 
+    // A layer's code, rewritten while the run's rewrites have room (else
+    // as it was run).
     layerText(layer) {
       if (layer.text !== null) return layer.text;
       layer.text = layer.code; // while it is being written (a layer that runs itself)
+      if (this.room.out + layer.code.length > REWRITE_OUT) return layer.text;
       const p = layer.prog;
       const t = p.exprRoot ? this.text(p.exprRoot, p.src) : this.text(p, p.src);
+      this.room.out += t.length;
       layer.text = t;
       return t;
     }
@@ -2105,25 +2407,43 @@ const VbsEval = (() => {
     } catch (e) {
       if (e instanceof BudgetError) stopped = e.reason;
       else if (e === FAIL) stopped = null;
-      else if (e instanceof RangeError) stopped = 'the script nests too deep';
+      else if (isStackError(e)) stopped = 'the script nests too deep';
       else throw e;
     }
     stopped = stopped || vm.stopped;
-    // The rewrite reads what was resolved; it gets its own small budget so
-    // a script that spent the evaluation budget still comes out.
-    const rb = ScriptEval.makeBudget({ maxSteps: 2_000_000, ms: 500 });
+    // The rewrite reads what was resolved; it has a budget of its own (per
+    // file) so a script that spent the evaluation budget still comes out.
+    const rb = budget.startRewrite();
+    // What the rewrites of this run write and remember, together.
+    const room = { out: 0, noted: 0 };
     const out = [];
-    for (const prog of progs) {
-      const rw = new Rewriter(vm, rb);
-      let text;
-      try { text = rw.text(prog, prog.src); } catch (e) { if (e instanceof BudgetError) text = prog.src; else throw e; }
-      const layers = [];
-      const conv = (l) => ({ kind: l.kind, code: l.code, built: l.built, text: l.text !== null ? l.text : (() => { try { return rw.layerText(l); } catch (e) { if (e instanceof BudgetError) return l.code; throw e; } })(), layers: [] });
-      const walk = (list, into) => { for (const l of list) { const c = conv(l); into.push(c); walk(l.layers, c.layers); } };
-      // A program's layers are the root layers its statements started.
-      walk(vm.rootLayers.filter(l => l.prog0 === prog), layers);
-      out.push({ text, layers, resolved: rw.resolved.concat(collectCodes(layers)), stopped });
-    }
+    const fallback = (e, text) => { if (e instanceof BudgetError || isStackError(e)) return text; throw e; };
+    try {
+      for (const prog of progs) {
+        const rw = new Rewriter(vm, rb, room);
+        let text;
+        try { text = rw.text(prog, prog.src); } catch (e) { text = fallback(e, prog.src); }
+        const layers = [];
+        let records = 0;
+        const conv = (l) => {
+          let t;
+          try { t = l.text !== null ? l.text : rw.layerText(l); } catch (e) { t = fallback(e, l.code); }
+          return { kind: l.kind, code: l.code, built: l.built, text: t, layers: [] };
+        };
+        const walk = (list, into, depth) => {
+          for (const l of list) {
+            if (records >= MAX_LAYER_RECORDS || depth > 16) return;
+            records++;
+            const c = conv(l);
+            into.push(c);
+            walk(l.layers, c.layers, depth + 1);
+          }
+        };
+        // A program's layers are the root layers its statements started.
+        walk(vm.rootLayers.filter(l => l.prog0 === prog), layers, 0);
+        out.push({ text, layers, resolved: rw.resolved.concat(collectCodes(layers)), stopped });
+      }
+    } finally { budget.endRewrite(rb); }
     return out;
   }
 
@@ -2140,7 +2460,7 @@ const VbsEval = (() => {
   // language): statement shapes, and the calls droppers are made of.
   const VBS_SIGNS = /^[ \t]*(?:(?:dim|sub|function|const|option\s+explicit|on\s+error|end\s+(?:sub|function|if)|private\s+(?:sub|function|const)|public\s+(?:sub|function|const)|attribute\s+vb_)\b|set\s+\w+\s*=)|\b(?:chrw?\$?\s*\(|createobject\s*\(|wscript\.|then\s*$)/gim; /* safeRegex: builtin */
   const VBS_STRONG = /^[ \t]*execute(?:global)?[ \t]+\S|\bstrreverse\s*\(|\bchrw?\$?\s*\(\s*(?:&h)?[0-9a-f]+\s*\)\s*&|"\s*&\s*(?:"|chrw?\$?\s*\(|vbcrlf\b)/gim; /* safeRegex: builtin */
-  const JS_SIGNS = /\b(?:var|let|const)\s+[\w$]+\s*=|\bfunction\s*[\w$]*\s*\(|[;{}]\s*$|===|!==|\bnew\s+ActiveXObject\b|String\.fromCharCode|\.split\(|=>/gm; /* safeRegex: builtin */
+  const JS_SIGNS = /\b(?:var|let|const)\s+[\w$]+\s*=|\bfunction\b[\s\w$]*\(|[;{}]\s*$|===|!==|\bnew\s+ActiveXObject\b|String\.fromCharCode|\.split\(|=>/gm; /* safeRegex: builtin */
 
   function count(re, s, cap) {
     re.lastIndex = 0;
@@ -2180,11 +2500,12 @@ Object.assign(EncodedContentDetector.prototype, {
     if (/<script\b/i.test(text) && (fmt === 'hta' || fmt === 'html' || fmt === 'wsf' || fmt === 'svg' || fmt === 'xml' || fmt === 'plaintext' || !fmt || /^\s*</.test(text))) {
       regions = [];
       const re = /<script\b([^>]{0,512})>/gi;
+      const lower = text.toLowerCase();
       let m;
       while ((m = re.exec(text)) !== null && regions.length < 64) {
         const attrs = m[1] || '';
         const start = m.index + m[0].length;
-        const end = text.toLowerCase().indexOf('</script', start);
+        const end = lower.indexOf('</script', start);
         const stop = end < 0 ? text.length : end;
         re.lastIndex = stop;
         if (!/\bvbs(?:cript)?\b/i.test(attrs) || /\.encode\b/i.test(attrs)) continue;

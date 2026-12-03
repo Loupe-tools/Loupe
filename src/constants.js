@@ -288,15 +288,26 @@ const PARSER_LIMITS = Object.freeze({
   //                             longer one is left unresolved.
   //   SCRIPT_EVAL_MAX_LAYERS  — Execute / eval nesting followed.
   //   SCRIPT_EVAL_MAX_OUTPUT  — characters kept of one decoded layer.
+  //   SCRIPT_EVAL_MAX_MEMORY  — bytes (an estimate) the evaluation may
+  //                             keep alive: the parsed program, what its
+  //                             variables, arrays and objects hold, the
+  //                             values remembered for the rewrite
+  //                             (script-eval.js says what is counted).
+  //   SCRIPT_EVAL_REGEX_COST  — the worst-case cost one call of a regular
+  //                             expression the script builds may have on
+  //                             the text it is given (jscript-obfuscation.js,
+  //                             `regexShape`): about 0.15 s at most.
   //
-  // Out of steps or time, what was resolved so far is kept and the
-  // finding says the evaluation stopped.
+  // Out of steps, time or memory, what was resolved so far is kept and
+  // the finding says the evaluation stopped.
   SCRIPT_EVAL_MAX_SOURCE: 1024 * 1024,
   SCRIPT_EVAL_STEPS:      5_000_000,
   SCRIPT_EVAL_MS:         2_000,
   SCRIPT_EVAL_MAX_STRING: 1024 * 1024,
   SCRIPT_EVAL_MAX_LAYERS: 8,
   SCRIPT_EVAL_MAX_OUTPUT: 512 * 1024,
+  SCRIPT_EVAL_MAX_MEMORY: 80 * 1024 * 1024,
+  SCRIPT_EVAL_REGEX_COST: 40_000_000,
 
   // ── Whole-file reassembly budgets ────────────────────────
   // `EncodedReassembler.build` stitches N decoded spans back into the
