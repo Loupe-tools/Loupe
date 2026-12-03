@@ -840,6 +840,65 @@ _block_srcs[0] = (
     + _block_srcs[0]
 )
 
+# The HTML tokenizer reads a script's text in states of its own: `<!--`
+# enters "escaped", `-->` leaves it, and `<script` followed by a space, `/`
+# or `>` while escaped enters "double escaped", where `</script>` no longer
+# ends the element. A block that a `<!--` with no `-->` after it leaves
+# escaped, and that then names `<script ` (a string, a regex), swallows the
+# rest of the page into one script. Walk each block as the tokenizer does
+# and refuse such a bundle; write `<!-` + `-` (or `<!-{2}` in a regex).
+def _script_data_problem(src: str):
+    low = src.lower()
+    i, n, state = 0, len(low), 'data'
+    ends = ' \t\n\f\r/>'
+    while i < n:
+        if state == 'data':
+            j = low.find('<', i)
+            if j < 0:
+                return None
+            if low.startswith('<!--', j):
+                state, i = 'escaped', j + 4
+                continue
+            if low.startswith('</script', j) and j + 8 < n and low[j + 8] in ends:
+                return (j, '</script> ends the block early')
+            i = j + 1
+        elif state == 'escaped':
+            a, b = low.find('-->', i), low.find('<script', i)
+            c = low.find('</script', i)
+            nxt = min(x for x in (a, b, c, n) if x >= 0)
+            if nxt == n:
+                return None
+            if nxt == a:
+                state, i = 'data', a + 3
+            elif nxt == c:
+                if c + 8 < n and low[c + 8] in ends:
+                    return (c, '</script> ends the block early')
+                i = c + 8
+            else:
+                if b + 7 < n and low[b + 7] in ends:
+                    state, i = 'double', b + 7
+                else:
+                    i = b + 7
+        else:
+            c = low.find('</script', i)
+            if c < 0:
+                return (i, 'a <!-- without --> then <script leaves the block "double escaped": its </script> would not end it')
+            if c + 8 < n and low[c + 8] in ends:
+                state, i = 'escaped', c + 8
+            else:
+                i = c + 8
+    return None
+
+
+for _bi, _bsrc in enumerate(_block_srcs):
+    _prob = _script_data_problem(_bsrc)
+    if _prob:
+        _at, _why = _prob
+        raise SystemExit(
+            'build: app script block ' + str(_bi + 1) + ': ' + _why + ' (near: '
+            + repr(_bsrc[max(0, _at - 80):_at + 40]) + ')'
+        )
+
 # Emit one `<script>` tag per block. The `\n` padding around each block's
 # content keeps the rendered HTML legible without affecting JS semantics.
 app_blocks_html = '\n'.join(f'  <script>\n{src}\n  </script>' for src in _block_srcs)

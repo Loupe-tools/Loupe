@@ -69,6 +69,13 @@ order): `verify`, `regex`, `shim-codegen`, `parity`, `yara-lint`,
 gitignored, produced locally for smoke-testing or by CI for Pages /
 release signing.
 
+The source becomes inline `<script>` blocks, which HTML reads in states of
+its own: `<!--` with no `-->` after it, then `<script` followed by a space,
+`/` or `>`, leaves a block where its `</script>` no longer ends it, and the
+rest of the page is swallowed. `build.py` walks each block as the
+tokenizer does and refuses such a bundle; write `'<!-' + '-'` in a string
+and `<!-{2}` in a regular expression.
+
 **Dispatch manifest:** after editing `RendererRegistry.ENTRIES`,
 `RendererDispatchFactory.SPEC`, or bespoke handlers in `app-load.js`,
 run `python scripts/gen_dispatch_manifest.py` and commit
