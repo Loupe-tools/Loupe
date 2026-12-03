@@ -14,6 +14,67 @@ class OleCfbParser {
     this.streams = new Map();
     this.storageClsids = new Map(); // storage path (lower case) → CLSID
     this.streamMeta = new Map(); // Metadata-only: {size, start, isMini} without loading content
+    // What could not be read as declared: streams whose sector chain ends
+    // (or runs past the end of the file) before their size, and FAT sectors
+    // the file does not have. `damageText()` says it in a sentence.
+    this.short = [];
+    this.fatMissing = 0;
+  }
+
+  // The damage this parse met, as one sentence, or '' when there was none.
+  damageText() {
+    const bits = [];
+    if (this.fatMissing) bits.push(this.fatMissing + ' sector' + (this.fatMissing === 1 ? '' : 's') + ' of its allocation table ' + (this.fatMissing === 1 ? 'is' : 'are') + ' missing');
+    if (this.short.length) {
+      const names = this.short.slice(0, 3).map(s => '`' + String(s).replace(/[`\x00-\x1f]/g, '') + '`').join(', ');
+      bits.push(this.short.length + ' stream' + (this.short.length === 1 ? ' is' : 's are') + ' cut short (' + names + (this.short.length > 3 ? ' and ' + (this.short.length - 3) + ' more' : '') + ')');
+    }
+    return bits.join('; ');
+  }
+
+  /**
+   * Note on findings `f` that a compound file (.doc, .xls, .ppt, .msg,
+   * .msi) could not be read, or was read only in part, and recover what is
+   * cheap to recover. `err` is what `parse()` threw (null when it parsed);
+   * `parser` the parser when it parsed. With no directory to find it by, a
+   * VBA project is carved from the bytes (`VbaProject.carve`): Office does
+   * not run it from a file it cannot open, but it is what the document was
+   * made to carry. Returns the carved modules, if any.
+   */
+  static noteDamage(f, bytes, err, parser, what) {
+    const label = what || 'the compound-file (OLE) structure';
+    if (err) {
+      const msg = (err && err.message) ? err.message : String(err);
+      if (typeof analysisIncomplete === 'function') analysisIncomplete(f, label + ' could not be read', msg, 'medium');
+      if (typeof VbaProject !== 'undefined' && VbaProject.carve && bytes) {
+        const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+        const mods = VbaProject.carve(u8);
+        if (mods.length) {
+          f.modules = mods;
+          f.hasMacros = true;
+          escalateRisk(f, 'medium');
+          if (!Array.isArray(f.autoExec)) f.autoExec = [];
+          for (const m of mods) {
+            const pats = (typeof autoExecPatterns === 'function') ? autoExecPatterns(m.source) : [];
+            if (pats.length) { f.autoExec.push({ module: m.name, patterns: pats }); escalateRisk(f, 'high'); }
+          }
+          pushIOC(f, {
+            type: IOC.PATTERN,
+            value: 'VBA macro source carved from a damaged compound file: ' + mods.length + ' module' + (mods.length === 1 ? '' : 's') + ' (' + mods.slice(0, 5).map(m => m.name).join(', ') + ')',
+            severity: 'medium', bucket: 'externalRefs',
+          });
+        }
+        return mods;
+      }
+      return [];
+    }
+    const text = parser && parser.damageText ? parser.damageText() : '';
+    // Property sets (summary information) are metadata: a cut-short one
+    // loses no content.
+    const contentLost = !!(parser && (parser.fatMissing
+      || parser.short.some(s => !/^\x05/.test(String(s).split('/').pop()))));
+    if (text && typeof analysisIncomplete === 'function') analysisIncomplete(f, label + ' is damaged', text, contentLost ? 'medium' : 'info');
+    return [];
   }
 
   parse() {
@@ -29,6 +90,7 @@ class OleCfbParser {
     const root = this._dir[0];
     this.rootClsid = root.clsid || '';
     this._mini = this._chain(root.start, root.size, false);
+    if (this._lastShort) this.short.push(root.name || 'Root Entry');
     if (root.child < 0xFFFFFFF0) this._walk(root.child, '', 0);
     return this;
   }
@@ -74,6 +136,7 @@ class OleCfbParser {
       this._mini = this._chain(this._rootStart, this._rootSize, false);
     }
     const data = this._chain(meta.start, meta.size, meta.isMini);
+    if (this._lastShort && this.short.length < 1000) this.short.push(name);
     this.streams.set(name, data); // Cache for future access
     return data;
   }
@@ -105,6 +168,7 @@ class OleCfbParser {
     if (e.type === 2) {
       const isMini = e.size > 0 && e.size < this._cut && e.start < 0xFFFFFFF0;
       this.streams.set(path.toLowerCase(), this._chain(e.start, e.size, isMini));
+      if (this._lastShort && this.short.length < 1000) this.short.push(path);
     } else if (e.type === 1 && e.clsid) {
       this.storageClsids.set(path.toLowerCase(), e.clsid);
     }
@@ -137,6 +201,14 @@ class OleCfbParser {
     const addSec = s => {
       if (s >= 0xFFFFFFF0) return;
       const off = this._so(s);
+      // A FAT sector past the end of the file: its chains are lost. Its
+      // slots stay, as free sectors, so later sectors keep their numbers.
+      if (off + this._ss > bufLen) {
+        this.fatMissing++;
+        for (let i = 0; i < this._ss / 4; i++) fat.push(0xFFFFFFFF);
+        done++;
+        return;
+      }
       for (let i = 0; i < this._ss / 4 && off + i * 4 + 4 <= bufLen; i++) fat.push(this.dv.getUint32(off + i * 4, true));
       done++;
     };
@@ -171,23 +243,31 @@ class OleCfbParser {
   }
 
   _chain(start, size, mini) {
-    if (size === 0 || start >= 0xFFFFFFF0) return new Uint8Array(0);
+    this._lastShort = false;
+    if (size === 0) return new Uint8Array(0);
+    if (start >= 0xFFFFFFF0) { this._lastShort = true; return new Uint8Array(0); }
     // A stream cannot hold more than the file: a directory entry claiming
     // 4 GB gets what the file has.
     size = Math.min(size < 0 ? 0 : size, this.buf.length);
     const res = new Uint8Array(size);
     const sz = mini ? this._ms : this._ss;
     const fat = mini ? this._mfat : this._fat;
-    let sec = start, pos = 0;
+    let sec = start, pos = 0, got = 0;
     const visited = new Set(); // Cycle detection
     while (sec < 0xFFFFFFF0 && pos < size) {
       if (visited.has(sec)) break; // Prevent infinite loop on FAT cycle
       visited.add(sec);
       const take = Math.min(sz, size - pos);
-      if (mini) { const off = sec * this._ms; res.set(this._mini.slice(off, off + take), pos); }
-      else { const off = this._so(sec); res.set(this.buf.slice(off, off + take), pos); }
+      let part;
+      if (mini) { const off = sec * this._ms; part = this._mini ? this._mini.slice(off, off + take) : new Uint8Array(0); }
+      else { const off = this._so(sec); part = this.buf.slice(off, off + take); }
+      res.set(part, pos);
+      got += part.length;
       pos += take; sec = fat[sec] ?? 0xFFFFFFFE;
     }
+    // Fewer bytes than the directory says: the chain broke off or ran past
+    // the end of the file. The rest of `res` is zeros.
+    this._lastShort = got < size;
     return res;
   }
 

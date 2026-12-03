@@ -123,7 +123,16 @@ class DocBinaryRenderer {
       if (aug) f.augmentedBuffer = aug;
       const si = cfb.streams.get('\x05summaryinformation');
       if (si) f.metadata = Object.assign(this._si(si), f.metadata);
-    } catch (e) { }
+      OleCfbParser.noteDamage(f, buffer, null, cfb);
+    } catch (e) {
+      // The document could not be read: its macros and objects were not
+      // analysed. A VBA project is carved from the bytes instead.
+      OleCfbParser.noteDamage(f, buffer, e);
+      if (f.modules.length) {
+        const aug = ContainerYara.buffer(buffer, f.modules.map(m => m.source));
+        if (aug) f.augmentedBuffer = aug;
+      }
+    }
     return f;
   }
 

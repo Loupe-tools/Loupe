@@ -190,6 +190,8 @@ class SecurityAnalyzer {
       f.hasMacros = true;
       f.macroSize = parsed.macros.size || 0;
       f.macroHash = parsed.macros.sha256;
+      // The project's bytes would not come out of the package.
+      if (parsed.macros.error) analysisIncomplete(f, 'the VBA project could not be decompressed, so its macros were not analysed', parsed.macros.error, 'medium');
       if (parsed.macros.rawBin) {
         f.rawBin = parsed.macros.rawBin;
         analyzeVba(f, parsed.macros.rawBin);

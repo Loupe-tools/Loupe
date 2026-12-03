@@ -50,6 +50,10 @@ function analyzeVba(f, input) {
     ? VbaProject.analyze(input) : null;
   if (project) f.modules = project.modules.map(m => ({ name: m.name, source: m.source }));
   else if (input instanceof Uint8Array) f.modules = _parseVBATextFallback(input);
+  // A project that is there but cannot be read: its code was not analysed.
+  if (!project && !(f.modules || []).some(m => m && m.source) && typeof analysisIncomplete === 'function') {
+    analysisIncomplete(f, 'the VBA project could not be read, so its macros were not analysed', '', 'medium');
+  }
   for (const m of f.modules || []) {
     if (!m.source) continue;
     const pats = autoExecPatterns(m.source);

@@ -33,7 +33,9 @@ const VbaProject = {
   // MS-OVBA §2.4.1.3.1 — decompress a CompressedContainer starting at
   // `start` (signature byte 0x01). Output stops at `limit` bytes
   // (default MAX_OUTPUT). Returns null when it isn't a container.
-  decompress(buf, start, limit) {
+  // `strict`: stop at the first chunk header without the chunk signature
+  // (0b011): carved from raw bytes, the container ends where its chunks do.
+  decompress(buf, start, limit, strict) {
     let pos = start | 0;
     if (pos >= buf.length || buf[pos] !== 0x01) return null;
     pos++;
@@ -50,6 +52,7 @@ const VbaProject = {
     };
     while (pos + 2 <= buf.length) {
       const header = buf[pos] | (buf[pos + 1] << 8);
+      if (strict && (header & 0x7000) !== 0x3000) break;
       pos += 2;
       const chunkEnd = Math.min(buf.length, pos + (header & 0x0FFF) + 1);
       const chunkStart = n;
@@ -166,6 +169,39 @@ const VbaProject = {
     }
     const stompedModules = VbaProject._stompedModules(out);
     return { codePage, modules: out, stomped: stompedModules.length > 0, stompedModules };
+  },
+
+  // Module source carved from raw bytes, for a compound file whose
+  // directory cannot be read (a damaged .doc / .xls / .ppt): each MS-OVBA
+  // compressed container whose text starts `Attribute VB_Name`. Compressed,
+  // that text starts with the container's signature byte 0x01, a chunk
+  // header with the chunk signature, a flag byte 0x00 and the literals
+  // `Attribut`. A module whose sectors are not in a row in the file comes
+  // out with other bytes after its first sector; it is still what the
+  // document was made to run. [{ name, source }]
+  carve(bytes, maxModules) {
+    const out = [];
+    if (!bytes || bytes.length < 16) return out;
+    const want = [0x74, 0x74, 0x72, 0x69, 0x62, 0x75, 0x74]; // 'ttribut'
+    let budget = VbaProject.MAX_OUTPUT;
+    const dec = new TextDecoder('windows-1252');
+    const cap = maxModules || 64;
+    for (let i = bytes.indexOf(0x41, 4); i >= 0 && out.length < cap && budget > 0; i = bytes.indexOf(0x41, i + 1)) {
+      if (bytes[i - 1] !== 0x00 || bytes[i - 4] !== 0x01) continue;
+      let ok = i + 8 <= bytes.length;
+      for (let k = 0; ok && k < want.length; k++) if (bytes[i + 1 + k] !== want[k]) ok = false;
+      if (!ok) continue;
+      const header = bytes[i - 3] | (bytes[i - 2] << 8);
+      if ((header & 0x7000) !== 0x3000) continue;
+      const raw = VbaProject.decompress(bytes, i - 4, Math.min(budget, 1024 * 1024), true);
+      if (!raw || raw.length < 20) continue;
+      const source = dec.decode(raw);
+      const m = /^Attribute VB_Name = "([^"\r\n]{1,64})"/.exec(source);
+      if (!m) continue;
+      budget -= raw.length;
+      out.push({ name: m[1], source });
+    }
+    return out;
   },
 
   fromBin(bytes) {

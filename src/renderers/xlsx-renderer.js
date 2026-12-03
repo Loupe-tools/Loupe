@@ -18,13 +18,34 @@ function xlsxDate(v) {
 }
 
 class XlsxRenderer {
+  // The bytes SheetJS may read. SheetJS inflates a ZIP workbook with code
+  // of its own, which loops forever on some broken deflate streams (an
+  // invalid block type): a 6-byte [Content_Types].xml stalls the page.
+  // Each deflated part is checked first (`ZipRecover.forOwnInflater`) and a
+  // broken one replaced by what inflates of it. { bytes, broken, unchecked }
+  // once per instance (analysis and view share it); `bytes` is null when
+  // SheetJS must not read the file at all.
+  _sheetInput(buffer) {
+    if (this._sheet) return this._sheet;
+    const u8 = new Uint8Array(buffer);
+    let out = { bytes: u8, broken: [], unchecked: false };
+    if (u8[0] === 0x50 && u8[1] === 0x4B && typeof ZipRecover !== 'undefined') {
+      const s = ZipRecover.forOwnInflater(u8);
+      if (s) out = { bytes: s.unchecked && !s.broken.length ? null : (s.bytes || u8), broken: s.broken, unchecked: s.unchecked };
+    }
+    this._sheet = out;
+    return out;
+  }
+
   render(buffer, fileName) {
     if (typeof LoupeLazy !== 'undefined') LoupeLazy.ensure('xlsx');
     const wrap = document.createElement('div');
     wrap.className = 'xlsx-view';
     let wb;
+    const sheet = this._sheetInput(buffer);
+    if (!sheet.bytes) return this._err(wrap, 'Spreadsheet not read', 'It decompresses to more than Loupe checks before reading a workbook.');
     try {
-      wb = XLSX.read(new Uint8Array(buffer), {
+      wb = XLSX.read(sheet.bytes, {
         type: 'array',
         cellStyles: true,
         cellDates: true,
@@ -243,8 +264,15 @@ class XlsxRenderer {
     if (typeof LoupeLazy !== 'undefined') LoupeLazy.ensure('xlsx');
     const ext = (fileName || '').split('.').pop().toLowerCase();
     const f = { risk: 'low', hasMacros: false, macroSize: 0, autoExec: [], modules: [], externalRefs: [], metadata: {} };
+    let wbError = null;
+    const sheet = this._sheetInput(buffer);
+    if (sheet.broken.length) {
+      analysisIncomplete(f, (sheet.broken.length === 1 ? '1 part of the workbook package does' : sheet.broken.length + ' parts of the workbook package do') + ' not decompress; Loupe read what does',
+        sheet.broken.slice(0, 3).join(', ') + (sheet.broken.length > 3 ? ' and ' + (sheet.broken.length - 3) + ' more' : ''), 'medium');
+    }
     try {
-      const wb = XLSX.read(new Uint8Array(buffer), { type: 'array', bookVBA: true });
+      if (!sheet.bytes) throw new Error('it decompresses to more than Loupe checks before reading a workbook');
+      const wb = XLSX.read(sheet.bytes, { type: 'array', bookVBA: true });
       if (wb.Props) {
         f.metadata = {
           title: wb.Props.Title || '',
@@ -301,7 +329,12 @@ class XlsxRenderer {
             else if (r.severity === 'high') escalateRisk(f, 'high');
             else if (r.severity === 'medium' && f.risk === 'low') escalateRisk(f, 'medium');
           }
-        } catch (e) { /* ignore */ }
+        } catch (e) {
+          // A ZIP package whose links, connections and queries could not
+          // be read. (A workbook that is not a ZIP has none.)
+          const h = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength));
+          if (h[0] === 0x50 && h[1] === 0x4B) analysisIncomplete(f, 'the workbook package could not be read', (e && e.message) || String(e), 'medium');
+        }
       }
 
       const HIGH_RISK_FNS = new Set(['WEBSERVICE', 'IMPORTDATA', 'CALL', 'REGISTER', 'REGISTER.ID', 'EXEC', 'FORMULA', 'FWRITELN', 'FWRITE']);
@@ -426,23 +459,39 @@ class XlsxRenderer {
       }
     } catch (e) {
       f.metadata.parseError = e.message || 'Unknown parse error';
-      if (typeof pushIOC === 'function') {
-        pushIOC(f, {
-          type: (typeof IOC !== 'undefined' && IOC.INFO) || 'info',
-          value: 'Failed to parse: ' + (e.message || 'unknown error'),
-          severity: 'medium',
-          note: 'The spreadsheet could not be fully parsed — results may be incomplete',
-          bucket: 'externalRefs',
-        });
-      }
+      wbError = e;
     }
     // Embedded OLE objects: MBD* storages (.xls) or xl/embeddings/ (OOXML).
     this._ole = [];
+    const head = new Uint8Array(buffer, 0, Math.min(4, buffer.byteLength));
+    const isCfb = head.join() === '208,207,17,224';
+    let cfb = null;
     try {
-      const head = new Uint8Array(buffer, 0, Math.min(4, buffer.byteLength));
-      if (head.join() === '208,207,17,224') this._ole = OleObjects.fromCfb(new OleCfbParser(buffer).parse());
-      else if (head[0] === 0x50 && head[1] === 0x4B) this._ole = await OleObjects.fromZip(await JSZip.loadAsync(buffer));
-    } catch (e) { this._ole = []; } // loupe-allow:silent-catch — unreadable container; the sheet view reports parse errors
+      if (isCfb) {
+        cfb = new OleCfbParser(buffer).parse();
+        this._ole = OleObjects.fromCfb(cfb);
+      } else if (head[0] === 0x50 && head[1] === 0x4B) this._ole = await OleObjects.fromZip(await JSZip.loadAsync(buffer));
+    } catch (e) {
+      this._ole = [];
+      // A compound file that will not open: the VBA project, if any, is
+      // carved from its bytes.
+      if (isCfb && !cfb) { OleCfbParser.noteDamage(f, buffer, e); wbError = null; }
+    }
+    if (cfb) OleCfbParser.noteDamage(f, buffer, null, cfb);
+    if (wbError) {
+      // SheetJS could not read the workbook (encrypted, a BIFF version it
+      // does not know, damage): its sheets, formulas and names were not
+      // analysed. A .xls keeps its VBA project in a storage of its own,
+      // in the clear even when the workbook is encrypted: read it there.
+      const vbaDir = cfb && [...cfb.streams.keys()].some(k => /(^|\/)vba\/dir$/.test(k));
+      if (vbaDir && !f.modules.length) {
+        f.hasMacros = true; escalateRisk(f, 'medium');
+        analyzeVba(f, cfb);
+      }
+      const msg = wbError.message || 'unknown error';
+      if (/password|encrypt/i.test(msg)) analysisIncomplete(f, 'the workbook is encrypted (saved with a password), so its sheets and formulas were not analysed', '', 'medium');
+      else analysisIncomplete(f, 'the workbook could not be read', msg, 'medium');
+    }
     const olePieces = OleObjects.apply(f, this._ole);
     // YARA input: file bytes + decompressed XML parts (OOXML / ODS) +
     // macro source + embedded object data.

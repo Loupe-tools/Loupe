@@ -430,13 +430,13 @@ class MsiRenderer {
           severity: sigVerdict.severity,
         bucket: 'externalRefs' });
       }
+      // Streams the analysis read that the file cuts short.
+      OleCfbParser.noteDamage(f, bytes, null, ole, 'the installer database (OLE)');
 
     } catch (e) {
-      pushIOC(f, {
-        type: IOC.PATTERN,
-        url: `MSI parse error: ${e.message}`,
-        severity: 'info',
-      bucket: 'externalRefs' });
+      // The database could not be read: its custom actions, scripts and
+      // files were not analysed.
+      OleCfbParser.noteDamage(f, null, e, null, 'the installer database (OLE)');
     }
 
     // Mirror classic-pivot metadata into the IOC table. MSI Summary

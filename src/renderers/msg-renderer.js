@@ -457,9 +457,14 @@ class MsgRenderer {
 
   async analyzeForSecurity(buffer) {
     let f = { risk: 'low', hasMacros: false, macroSize: 0, macroHash: '', autoExec: [], modules: [], externalRefs: [], metadata: {} };
-    let msg;
-    try { msg = this._extract(new OleCfbParser(buffer).parse()); }
-    catch (e) { return f; } // loupe-allow:silent-catch — not a readable .msg; the view shows the parse error
+    let msg, cfb;
+    try { cfb = new OleCfbParser(buffer).parse(); msg = this._extract(cfb); }
+    catch (e) {
+      // Not a readable .msg: its headers, body and attachments were not
+      // analysed.
+      OleCfbParser.noteDamage(f, null, e, null, 'the Outlook message (OLE)');
+      return f;
+    }
     // Header, authentication, spoofing and body checks: the same as .eml.
     const eml = this._asEml(msg);
     if (typeof EmlRenderer !== 'undefined') {
@@ -482,6 +487,8 @@ class MsgRenderer {
     // (in the compound file they're UTF-16 or code-page text).
     const aug = ContainerYara.buffer(buffer, [eml]);
     if (aug) f.augmentedBuffer = aug;
+    // Streams the file cuts short: part of a body or an attachment is lost.
+    OleCfbParser.noteDamage(f, null, null, cfb, 'the Outlook message (OLE)');
     return f;
   }
 }

@@ -145,10 +145,19 @@ class PptBinaryRenderer {
       if (summaryInfo) {
         try {
           f.metadata = Object.assign(this._parseSummaryInfo(summaryInfo), f.metadata);
-        } catch (e) { }
+        } catch (e) { } // loupe-allow:silent-catch — metadata only
       }
+      OleCfbParser.noteDamage(f, buffer, null, cfb);
 
-    } catch (e) { }
+    } catch (e) {
+      // The presentation could not be read: its macros and objects were
+      // not analysed. A VBA project is carved from the bytes instead.
+      OleCfbParser.noteDamage(f, buffer, e);
+      if (f.modules.length) {
+        const aug = ContainerYara.buffer(buffer, f.modules.map(m => m.source));
+        if (aug) f.augmentedBuffer = aug;
+      }
+    }
 
     // Pattern detection is handled entirely by YARA (auto-scan on file load)
     return f;
