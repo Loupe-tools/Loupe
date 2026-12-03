@@ -89,6 +89,9 @@ class RendererRegistry {
         for (const n of names) if (n.startsWith('__substg1.0_')) return true;
         return false;
       },
+      // Named so, but text (an RTF, an MHT or HTML page, Word XML saved
+      // as .msg): detected by what it is.
+      extDisambiguator: (ctx) => !RendererRegistry._looksText(ctx.bytes),
       description: 'Outlook Email Message (OLE)',
     },
     {
@@ -113,6 +116,9 @@ class RendererRegistry {
       className: 'DocBinaryRenderer',
       exts: ['doc'],
       magic: (ctx) => ctx.oleStreams && ctx.oleStreams.has('worddocument'),
+      // Named so, but text (an RTF, an MHT or HTML page, Word XML saved
+      // as .doc): detected by what it is.
+      extDisambiguator: (ctx) => !RendererRegistry._looksText(ctx.bytes),
       description: 'Word 97-2003 Binary Document',
     },
     {
@@ -124,6 +130,9 @@ class RendererRegistry {
       // plaintext fallback.
       exts: ['xlsx', 'xlsm', 'xls', 'xlsb', 'ods'],
       magic: (ctx) => ctx.oleStreams && ctx.oleStreams.has('workbook'),
+      // Named so, but text (an RTF, an MHT or HTML page, Word XML saved
+      // as .xls): detected by what it is.
+      extDisambiguator: (ctx) => !RendererRegistry._looksText(ctx.bytes),
       description: 'Legacy Excel Binary Workbook (OLE path)',
     },
     {
@@ -133,6 +142,9 @@ class RendererRegistry {
       magic: (ctx) => ctx.oleStreams &&
         (ctx.oleStreams.has('powerpoint document') ||
           ctx.oleStreams.has('current user')),
+      // Named so, but text (an RTF, an MHT or HTML page, Word XML saved
+      // as .ppt): detected by what it is.
+      extDisambiguator: (ctx) => !RendererRegistry._looksText(ctx.bytes),
       description: 'Legacy PowerPoint Binary Presentation',
     },
 
@@ -240,11 +252,12 @@ class RendererRegistry {
     {
       id: 'xlsx',
       className: 'XlsxRenderer',
-      exts: ['xlsx', 'xlsm', 'ods'],
+      exts: ['xlsx', 'xlsm', 'xlsb', 'ods'],
+      // A binary workbook (.xlsb) is the same package with `workbook.bin`.
       magic: (ctx) => {
         const entries = ctx.zipEntries;
         if (!entries) return false;
-        for (const n of entries) if (n === 'xl/workbook.xml') return true;
+        for (const n of entries) if (n === 'xl/workbook.xml' || n === 'xl/workbook.bin') return true;
         return false;
       },
       description: 'Excel OOXML Workbook',
@@ -1087,6 +1100,21 @@ class RendererRegistry {
    * overloaded .key / .pem / .crt / .cer / .der extensions to decide
    * between X509Renderer and PgpRenderer.
    */
+  // Text, not a binary format: no NUL and few control bytes in the first
+  // 4 KiB (UTF-8 or a single-byte code page; a UTF-16 BOM counts).
+  static _looksText(bytes) {
+    if (!bytes || !bytes.length) return false;
+    if ((bytes[0] === 0xFF && bytes[1] === 0xFE) || (bytes[0] === 0xFE && bytes[1] === 0xFF)) return true;
+    const n = Math.min(bytes.length, 4096);
+    let ctl = 0;
+    for (let i = 0; i < n; i++) {
+      const c = bytes[i];
+      if (c === 0) return false;
+      if (c < 0x09 || (c > 0x0D && c < 0x20)) ctl++;
+    }
+    return ctl * 50 < n;
+  }
+
   static _looksLikePgp(bytes) {
     if (!bytes || bytes.length < 4) return false;
     // ASCII-armored

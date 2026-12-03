@@ -262,7 +262,10 @@ class XlsxRenderer {
   // ── Security analysis ──────────────────────────────────────────────────
   async analyzeForSecurity(buffer, fileName) {
     if (typeof LoupeLazy !== 'undefined') LoupeLazy.ensure('xlsx');
-    const ext = (fileName || '').split('.').pop().toLowerCase();
+    // What the bytes are, not the name: an OOXML package (.xlsx, .xlsm,
+    // .xlsb, a template or an add-in) starts as a ZIP.
+    const pk = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength));
+    const isPackage = pk[0] === 0x50 && pk[1] === 0x4B;
     const f = { risk: 'low', hasMacros: false, macroSize: 0, autoExec: [], modules: [], externalRefs: [], metadata: {} };
     let wbError = null;
     const sheet = this._sheetInput(buffer);
@@ -285,7 +288,11 @@ class XlsxRenderer {
           modified: xlsxDate(wb.Props.ModifiedDate),
         };
       }
-      if (wb.vbaraw || ['xlsm', 'xltm', 'xlam'].includes(ext)) {
+      let vbaPart = null;
+      if (isPackage) {
+        try { vbaPart = (await JSZip.loadAsync(buffer)).file('xl/vbaProject.bin'); } catch (_) { vbaPart = null; } // loupe-allow:silent-catch — the package scan below says when it cannot be read
+      }
+      if (wb.vbaraw || vbaPart) {
         f.hasMacros = true; escalateRisk(f, 'medium');
         if (wb.vbaraw) f.macroSize = wb.vbaraw.byteLength || wb.vbaraw.length || 0;
         try {
@@ -309,7 +316,7 @@ class XlsxRenderer {
           analyzeVba(f, new Uint8Array(buffer));
         }
       }
-      if (['xlsx', 'xlsm', 'xltx', 'xltm', 'xlam', 'xlsb'].includes(ext)) {
+      if (isPackage) {
         try {
           const zip = await JSZip.loadAsync(buffer);
           const relRefs = await OoxmlRelScanner.scan(zip);
@@ -487,6 +494,22 @@ class XlsxRenderer {
       if (vbaDir && !f.modules.length) {
         f.hasMacros = true; escalateRisk(f, 'medium');
         analyzeVba(f, cfb);
+      }
+      // A package keeps it as a part (xl/vbaProject.bin), which reads
+      // whether or not the workbook does.
+      if (isPackage && !f.modules.length) {
+        let vba = null;
+        try {
+          const part = (await JSZip.loadAsync(buffer)).file('xl/vbaProject.bin');
+          if (part) vba = await part.async('uint8array');
+        } catch (e) {
+          analysisIncomplete(f, 'the VBA project could not be read', (e && e.message) || String(e), 'medium');
+        }
+        if (vba) {
+          f.hasMacros = true; escalateRisk(f, 'medium');
+          f.macroSize = vba.length; f.rawBin = vba;
+          analyzeVba(f, vba);
+        }
       }
       const msg = wbError.message || 'unknown error';
       if (/password|encrypt/i.test(msg)) analysisIncomplete(f, 'the workbook is encrypted (saved with a password), so its sheets and formulas were not analysed', '', 'medium');
