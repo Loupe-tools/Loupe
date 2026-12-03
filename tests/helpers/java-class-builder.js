@@ -12,8 +12,15 @@
 //
 //   classFile({ name, superName, interfaces, major, methods: [{ name, desc,
 //     strings, calls: [[owner, name, desc, 'virtual'|'static'|'special'|
-//     'interface']], arrays: ['text built from a byte[]'] }] }) → Buffer
-//   zip([[path, Buffer|string], …]) → Buffer   (deflated, fixed dates)
+//     'interface']], arrays: ['text built from a byte[]'],
+//     code: (h) => [bytes…] }], pool: (h) => {} }) → Buffer
+//     `code` writes instructions of its own after the others, with `h`
+//     the pool: h.str(s), h.cls(n), h.mref(o, n, d, iface), h.fref(o, n, d),
+//     h.int(n), h.long(n), h.mh(kind, o, n, d, iface), h.indy(name, desc,
+//     bsm, args) (bsm = h.mh(…); args = pool indexes; it writes the
+//     BootstrapMethods attribute), h.u16(n) → [hi, lo].
+//   zip([[path, Buffer|string], …], opts) → Buffer   (deflated, fixed dates;
+//     opts.flags / opts.store / opts.centralName per entry: (name, i) → …)
 //   jar(classes, { manifest: {…}, files: [[path, data]] }) → Buffer
 // ════════════════════════════════════════════════════════════════════════════
 
@@ -38,6 +45,30 @@ function classFile(spec) {
     const c = cls(o), t = nat(n, d);
     return add((iface ? 'i:' : 'm:') + o + '.' + n + d, Buffer.concat([Buffer.from([iface ? 11 : 10]), u16(c), u16(t)]));
   };
+
+  const fref = (o, n, d) => {
+    const c = cls(o), t = nat(n, d);
+    return add('f:' + o + '.' + n + d, Buffer.concat([Buffer.from([9]), u16(c), u16(t)]));
+  };
+  const int = (v) => { const b = Buffer.alloc(5); b[0] = 3; b.writeInt32BE(v, 1); return add('I:' + v, b); };
+  const long = (v) => {
+    const b = Buffer.alloc(9); b[0] = 5; b.writeBigInt64BE(BigInt(v), 1);
+    const i = add('J:' + v, b);
+    pool.push(Buffer.alloc(0));   // a long takes two pool slots
+    return i;
+  };
+  const mh = (kind, o, n, d, iface) => {
+    const r = kind <= 4 ? fref(o, n, d) : mref(o, n, d, iface);
+    return add('h:' + kind + o + n + d, Buffer.concat([Buffer.from([15, kind]), u16(r)]));
+  };
+  const bsms = [];
+  const indy = (n, d, bsm, args) => {
+    bsms.push(Buffer.concat([u16(bsm), u16((args || []).length), ...(args || []).map(u16)]));
+    const t = nat(n, d);
+    return add('y:' + bsms.length + n + d, Buffer.concat([Buffer.from([18]), u16(bsms.length - 1), u16(t)]));
+  };
+  const h = { str, cls, mref, fref, int, long, mh, indy, utf8, u16: (n) => [(n >> 8) & 0xff, n & 0xff] };
+  if (spec.pool) spec.pool(h);
 
   const thisIdx = cls(spec.name);
   const superIdx = cls(spec.superName || 'java/lang/Object');
@@ -65,12 +96,19 @@ function classFile(spec) {
       if (iface) op(0xb9, ...u16(r), 1, 0);
       else op(kind === 'static' ? 0xb8 : kind === 'special' ? 0xb7 : 0xb6, ...u16(r));
     }
+    if (m.code) op(...m.code(h));
     op(0xb1);
     const body = Buffer.concat([u16(8), u16(4), Buffer.from([0, 0, (code.length >> 8) & 0xff, code.length & 0xff]), Buffer.from(code), u16(0), u16(0)]);
     const len = Buffer.alloc(4); len.writeUInt32BE(body.length);
     methods.push(Buffer.concat([u16(m.access == null ? 0x0009 : m.access), u16(utf8(m.name)), u16(utf8(m.desc || '()V')), u16(1), u16(codeName), len, body]));
   }
   for (const s of spec.extraUtf8 || []) utf8(s);
+  const classAttrs = [];
+  if (bsms.length) {
+    const body = Buffer.concat([u16(bsms.length), ...bsms]);
+    const len = Buffer.alloc(4); len.writeUInt32BE(body.length);
+    classAttrs.push(Buffer.concat([u16(utf8('BootstrapMethods')), len, body]));
+  }
 
   const head = Buffer.alloc(10);
   head.writeUInt32BE(0xCAFEBABE, 0);
@@ -80,31 +118,38 @@ function classFile(spec) {
   return Buffer.concat([
     head, ...pool,
     u16(spec.access == null ? 0x0021 : spec.access), u16(thisIdx), u16(superIdx), u16(ifaces.length), ...ifaces.map(u16),
-    u16(0), u16(methods.length), ...methods, u16(0),
+    u16(0), u16(methods.length), ...methods, u16(classAttrs.length), ...classAttrs,
   ]);
 }
 
-function zip(entries) {
+// opts (each a function of (name, index), all optional): flags → extra
+// general-purpose bits in both headers (1 = "encrypted"); store → stored,
+// not deflated; centralName → the name the central directory gives.
+function zip(entries, opts) {
+  const o = opts || {};
   const locals = [];
   const central = [];
   let off = 0;
-  for (const [name, data] of entries) {
+  entries.forEach(([name, data], i) => {
     const raw = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
-    const comp = zlib.deflateRawSync(raw, { level: 9 });
+    const store = !!(o.store && o.store(name, i));
+    const comp = store ? raw : zlib.deflateRawSync(raw, { level: 9 });
     const nameB = Buffer.from(name, 'utf8');
+    const cName = Buffer.from(o.centralName ? o.centralName(name, i) : name, 'utf8');
+    const flags = 0x0800 | ((o.flags && o.flags(name, i)) || 0);
     const crc = zlib.crc32(raw);
     const lh = Buffer.alloc(30);
-    lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(0x0800, 6); lh.writeUInt16LE(8, 8);
+    lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(flags, 6); lh.writeUInt16LE(store ? 0 : 8, 8);
     lh.writeUInt16LE(0, 10); lh.writeUInt16LE(0x21, 12); lh.writeUInt32LE(crc, 14);
     lh.writeUInt32LE(comp.length, 18); lh.writeUInt32LE(raw.length, 22); lh.writeUInt16LE(nameB.length, 26); lh.writeUInt16LE(0, 28);
     const ch = Buffer.alloc(46);
-    ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(0x0800, 8); ch.writeUInt16LE(8, 10);
+    ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(flags, 8); ch.writeUInt16LE(store ? 0 : 8, 10);
     ch.writeUInt16LE(0, 12); ch.writeUInt16LE(0x21, 14); ch.writeUInt32LE(crc, 16); ch.writeUInt32LE(comp.length, 20);
-    ch.writeUInt32LE(raw.length, 24); ch.writeUInt16LE(nameB.length, 28); ch.writeUInt32LE(off, 42);
+    ch.writeUInt32LE(raw.length, 24); ch.writeUInt16LE(cName.length, 28); ch.writeUInt32LE(off, 42);
     locals.push(lh, nameB, comp);
-    central.push(ch, nameB);
+    central.push(ch, cName);
     off += 30 + nameB.length + comp.length;
-  }
+  });
   const cd = Buffer.concat(central);
   const end = Buffer.alloc(22);
   end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10);
@@ -127,7 +172,7 @@ function jar(classes, opts) {
     else entries.push([c.name + '.class', classFile(c)]);
   }
   for (const f of o.files || []) entries.push(f);
-  return zip(entries);
+  return zip(entries, o.zip);
 }
 
 module.exports = { classFile, zip, jar, manifest };

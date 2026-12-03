@@ -212,11 +212,15 @@ class RendererRegistry {
         // JAR / WAR / EAR: ZIP with META-INF/MANIFEST.MF and Java code: a
         // .class, or JARs inside (a Fabric mod's META-INF/jars/, a WAR's
         // WEB-INF/lib/), including past the central-directory peek.
+        // Without a manifest, class files are still Java code: a plugin or
+        // mod loader, or `java -cp`, runs them from any ZIP.
         const entries = ctx.zipEntries;
         if (!entries) return false;
-        if (!entries.has('META-INF/MANIFEST.MF')) return false;
-        if (entries.javaPastCap) return true;
-        for (const n of entries) if (n.endsWith('.class') || n.endsWith('.jar')) return true;
+        const manifest = entries.has('META-INF/MANIFEST.MF');
+        if (manifest && entries.javaPastCap) return true;
+        // A class may be stored under a directory name (`a/B.class/`): the
+        // JVM loads it (JarRenderer.repair).
+        for (const n of entries) if (n.endsWith('.class') || n.endsWith('.class/') || (manifest && n.endsWith('.jar'))) return true;
         return false;
       },
       description: 'Java JAR / WAR / EAR / Class',

@@ -1202,22 +1202,34 @@ installers, packages and their unpacked files and compare tiers with
 
 **Java archives.** A JAR or class file is rated for what its code does,
 not for the APIs it uses (`src/renderers/java-class.js` reads each class:
-its method references, literal strings and strings built from byte arrays;
+its method references, literal strings, strings built from arrays,
+characters and literal pieces, constants passed to decoding methods;
 `JavaBehaviour.assess` in `src/renderers/java-behaviour.js` rates). The unit
 is a class with its nested classes (`a/B`, `a/B$1`): a rated construct needs
-all its pieces there (a socket, a shell and both streams; a download, a
-write and an exec; a URLClassLoader on a URL the class builds and a class
-run by name; `defineClass` beside a cipher or Base64). What one class calls
-on its own is listed in the "Uses" row; Java agents, native libraries,
-scripts and nested JARs are listed, and the contents scan rates each bundled
-file on its own. Add a pattern only with the benign twin that differs from
-it, and pin both in `tests/helpers/java-samples.js` (built by
+its pieces there (a socket, a program and both streams; a download, a write
+and an exec; a URLClassLoader on a URL the class builds and a class run by
+name; `defineClass` beside a cipher or Base64), or in units that call each
+other: each unit is judged again with what it reaches in `REACH_DEPTH` (3)
+calls, at most `REACH_UNITS` (24) units, not through a unit `HUB_IN` (8) or
+more others call, and only where the pieces meet (`tog` / `chain` in
+`judge`: one unit has both, one calls the other, or one method calls both).
+An API shape split over units (`LOWER_ACROSS`) is one level lower unless an
+executable's URL, a public address or a built URL is named. A call into a
+library is matched by owner (`CALLS`), never inside the library's own
+package (`_libRoot`). What one class calls on its own is listed in the
+"Uses" row; Java agents, native libraries, scripts and nested JARs are
+listed, and the contents scan rates each bundled file on its own. Classes
+that were not read (limits, unreadable, read in part) rate medium. Add a
+pattern only with the benign twin that differs from it, and pin both in
+`tests/helpers/java-samples.js` or, for a way of hiding one,
+`tests/helpers/java-evasions.js` (built by
 `tests/helpers/java-class-builder.js`, checked in
 `tests/unit/jar-behaviour.test.js`). The `Java_*` rules see each class as a
 block of lines (`JarRenderer.yaraLines`): a rule that needs two things in
 one class looks for them between `\x1e` separators. Measure a change on real
 JARs from Maven Central, Fabric / Forge mods and agents with the Node build,
-as for installers.
+as for installers: one pass of `JavaClass.read` over a corpus can be cached
+and `JavaBehaviour.assess` rerun on it in seconds.
 
 ### IOC Push Helpers & Checklist
 

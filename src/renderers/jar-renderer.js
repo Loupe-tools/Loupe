@@ -123,6 +123,77 @@ class JarRenderer {
   }
 
   // ═════════════════════════════════════════════════════════════════════════
+  //  Reading the archive as the JVM does
+  // ═════════════════════════════════════════════════════════════════════════
+  // The JVM reads a JAR by its central directory and ignores what tools
+  // trip on: an entry flagged encrypted that is stored in the clear (JSZip
+  // refuses the whole archive), a class stored under a directory name
+  // (`a/B.class/`: `ZipFile.getEntry("a/B.class")` finds it, JSZip drops
+  // its data). `repair(bytes)` returns a copy with those undone and what
+  // it undid, or null when there is nothing to undo. A class renamed from
+  // `a/B.class/` ends in DIR_CLASS (one byte, so no offset moves).
+  static DIR_CLASS = '\u0001';
+
+  static repair(bytes) {
+    const b = bytes;
+    const n = b.length;
+    const rd16 = (p) => b[p] | (b[p + 1] << 8);
+    const rd32 = (p) => (b[p] | (b[p + 1] << 8) | (b[p + 2] << 16) | (b[p + 3] << 24)) >>> 0;
+    let eocd = -1;
+    for (let p = n - 22; p >= 0 && p >= n - 22 - 65535; p--) {
+      if (b[p] === 0x50 && b[p + 1] === 0x4B && b[p + 2] === 0x05 && b[p + 3] === 0x06) { eocd = p; break; }
+    }
+    if (eocd < 0) return null;
+    const count = rd16(eocd + 10), cdSize = rd32(eocd + 12), cdOff = rd32(eocd + 16);
+    // Data before the archive shifts every offset (a launcher stub).
+    const shift = eocd - cdSize - cdOff > 0 ? eocd - cdSize - cdOff : 0;
+    let out = null;
+    let encrypted = 0, dirClasses = 0;
+    let p = cdOff + shift;
+    for (let i = 0; i < count && p + 46 <= n && rd32(p) === 0x02014b50; i++) {
+      const flags = rd16(p + 8), csize = rd32(p + 20), nameLen = rd16(p + 28), extra = rd16(p + 30), comment = rd16(p + 32);
+      const local = rd32(p + 42) + shift;
+      const okLocal = local + 30 <= n && rd32(local) === 0x04034b50;
+      if (flags & 1) {
+        out = out || new Uint8Array(b);
+        out[p + 8] &= 0xFE;
+        if (okLocal) out[local + 6] &= 0xFE;
+        encrypted++;
+      }
+      const nameEnd = p + 46 + nameLen;
+      // `….class/` with data: rename the trailing slash in both headers.
+      if (csize > 0 && nameLen > 7 && nameEnd <= n && b[nameEnd - 1] === 0x2F && b[nameEnd - 2] === 0x73 && b[nameEnd - 3] === 0x73
+          && b[nameEnd - 4] === 0x61 && b[nameEnd - 5] === 0x6C && b[nameEnd - 6] === 0x63 && b[nameEnd - 7] === 0x2E) {
+        out = out || new Uint8Array(b);
+        out[nameEnd - 1] = 1;
+        if (okLocal) { const ln = rd16(local + 26); if (local + 30 + ln <= n && b[local + 30 + ln - 1] === 0x2F) out[local + 30 + ln - 1] = 1; }
+        dirClasses++;
+      }
+      p = nameEnd + extra + comment;
+    }
+    if (!out) return null;
+    const tricks = [];
+    if (encrypted) tricks.push(`${encrypted} ${encrypted === 1 ? 'entry is' : 'entries are'} flagged encrypted but stored in the clear (the JVM ignores the flag; tools that honour it read nothing)`);
+    if (dirClasses) tricks.push(`${dirClasses} ${dirClasses === 1 ? 'class is' : 'classes are'} stored under a directory name (\`….class/\`): the JVM loads ${dirClasses === 1 ? 'it' : 'them'}, tools list a folder`);
+    return { bytes: out, tricks };
+  }
+
+  // The archive as JSZip reads it, repaired first when JSZip cannot read
+  // it or would drop classes: { zip, tricks }. Throws what JSZip throws.
+  static async loadZip(buffer) {
+    const bytes = new Uint8Array(buffer);
+    const fixed = JarRenderer.repair(bytes);
+    if (fixed) {
+      try { return { zip: await JSZip.loadAsync(fixed.bytes.buffer), tricks: fixed.tricks }; } catch (_) { /* read it as it is below */ } // loupe-allow:silent-catch — the unrepaired archive is read next and its error reported
+    }
+    return { zip: await JSZip.loadAsync(buffer), tricks: [] };
+  }
+
+  // A class entry's path as the JVM looks it up.
+  static classPath(path) { return path.endsWith(JarRenderer.DIR_CLASS) ? path.slice(0, -1) + '/' : path; }
+  static isClassEntry(path) { return /\.class(?:\u0001)?$/i.test(path); }
+
+  // ═════════════════════════════════════════════════════════════════════════
   //  Security analysis
   // ═════════════════════════════════════════════════════════════════════════
   async analyzeForSecurity(buffer, fileName) {
@@ -134,15 +205,18 @@ class JarRenderer {
     const bytes = new Uint8Array(buffer);
     // The bytes say what it is: a class file starts CAFEBABE, a JAR is a ZIP.
     if (JarRenderer.isJavaClass(bytes)) return this._analyzeClassFile(f, bytes, fileName);
-    let zip;
+    let loaded;
     try {
-      zip = await JSZip.loadAsync(buffer);
+      loaded = await JarRenderer.loadZip(buffer);
     } catch (e) {
+      // A JAR the JVM may still run (it reads less than JSZip demands) is
+      // not cleared because Loupe could not read it.
       f.metadata['Format'] = 'Invalid JAR/ZIP';
-      pushIOC(f, { type: IOC.INFO, value: 'The archive could not be read: ' + ((e && e.message) || String(e)), severity: 'info', bucket: 'externalRefs' });
+      pushIOC(f, { type: IOC.PATTERN, value: 'The archive could not be read, so its code was not analysed: ' + ((e && e.message) || String(e)), severity: 'medium', bucket: 'externalRefs' });
+      escalateRisk(f, 'medium');
       return f;
     }
-    return this._analyzeJar(f, zip, bytes, fileName);
+    return this._analyzeJar(f, loaded.zip, bytes, fileName, loaded.tricks);
   }
 
   // YARA input for the classes: per class and its nested classes, the
@@ -216,7 +290,8 @@ class JarRenderer {
     f.metadata['Constant Pool'] = `${p.cpCount} entries`;
     const units = new Map();
     JavaBehaviour.addClass(units, p, fileName);
-    const result = JavaBehaviour.assess(units, {});
+    // A class read only in part is not cleared by what was read.
+    const result = JavaBehaviour.assess(units, p.partial ? { unread: { read: 0, total: 1, why: 'read only in part' } } : {});
     this._applyBehaviour(f, result, units);
     const aug = ContainerYara.buffer(bytes, [JarRenderer.yaraLines(units, ContainerYara.MAX_TOTAL)]);
     if (aug) f.augmentedBuffer = aug;
@@ -233,25 +308,33 @@ class JarRenderer {
   }
 
   // The order classes are read in when an archive has more than the
-  // limits allow: the classes the manifest starts first, then classes in
-  // small packages (code added to a library sits apart from it), then the
-  // rest in archive order.
-  _classOrder(classEntries, attrs) {
+  // limits allow: the classes a launcher starts first (`entries`: the
+  // manifest's, a mod's or plugin's, see JavaBehaviour.entryClasses), then
+  // classes in small packages (code added to a library sits apart from
+  // it), then the rest in archive order. `_readClasses` reads what a class
+  // calls before going on down this list.
+  _classOrder(classEntries, attrs, entries) {
     const named = new Set();
     for (const k of JarRenderer.ENTRY_ATTRS) {
       const v = attrs && attrs[k];
       if (v) named.add(String(v).trim().replace(/\./g, '/') + '.class');
     }
+    for (const e of entries || []) named.add(e + '.class');
     const pkgOf = (p) => { const i = p.lastIndexOf('/'); return i < 0 ? '' : p.slice(0, i); };
     const pkgCount = new Map();
     for (const e of classEntries) { const k = pkgOf(e.path); pkgCount.set(k, (pkgCount.get(k) || 0) + 1); }
-    const unitOf = (p) => JavaBehaviour.unitOf(p.replace(/\.class$/i, '').replace(/^(?:BOOT-INF|WEB-INF)\/classes\//, ''));
+    const unitOf = (p) => JavaBehaviour.unitOf(JarRenderer.className(p));
     const namedUnits = new Set([...named].map(unitOf));
     return classEntries.map((e, i) => [e, i]).sort((a, b) => {
       const na = namedUnits.has(unitOf(a[0].path)) ? 0 : 1;
       const nb = namedUnits.has(unitOf(b[0].path)) ? 0 : 1;
       return na - nb || (pkgCount.get(pkgOf(a[0].path)) - pkgCount.get(pkgOf(b[0].path))) || a[1] - b[1];
     }).map(x => x[0]);
+  }
+
+  // The class name a path holds (`BOOT-INF/classes/a/B.class` → `a/B`).
+  static className(path) {
+    return String(path || '').replace(/\.class(?:\u0001)?$/i, '').replace(/^(?:BOOT-INF\/classes|WEB-INF\/classes|META-INF\/versions\/\d+)\//, '');
   }
 
   async _readClasses(zip, order) {
@@ -264,28 +347,60 @@ class JarRenderer {
     const rows = [];
     let read = 0, bytes = 0, unreadable = 0, partial = 0, stopped = '';
     let highest = 0;
-    for (let i = 0; i < order.length; i++) {
+    // What a class calls is read next: the code a launcher runs is read
+    // first, however many decoy classes come before it in the archive.
+    const byName = new Map();
+    for (const e of order) { const k = JarRenderer.className(e.path); if (!byName.has(k)) byName.set(k, []); byName.get(k).push(e); }
+    const done = new Set();
+    const next = [];
+    let pos = 0;
+    const follow = (p) => {
+      if (next.length > 200000) return;
+      const add = (cls) => { const list = byName.get(cls); if (list) for (const e of list) if (!done.has(e)) next.push(e); };
+      for (const set of [p.calls, p.fields]) for (const c of set) add(c.slice(0, c.lastIndexOf('.')));
+      for (const c of p.classes) add(c);
+    };
+    for (let i = 0; ; i++) {
+      let e = null;
+      while (next.length && !e) { const x = next.pop(); if (!done.has(x)) e = x; }
+      while (!e && pos < order.length) { const x = order[pos++]; if (!done.has(x)) e = x; }
+      if (!e) break;
       if ((i & 63) === 0) {
         throwIfAborted();
         if (Date.now() - t0 > maxMs) { stopped = 'time'; break; }
       }
       if (read >= maxClasses) { stopped = 'count'; break; }
-      const e = order[i];
+      done.add(e);
       const entry = zip.file(e.path);
-      if (!entry) continue;
+      if (!entry) { unreadable++; continue; }
       if (bytes + (e.size || 0) > maxBytes) { stopped = 'bytes'; break; }
-      let u8;
-      try { u8 = await entry.async('uint8array'); } catch (_) { unreadable++; continue; } // loupe-allow:silent-catch — counted and reported as unreadable
+      // A header can declare any size: an entry that could inflate past
+      // what is left of the budget (deflate expands at most ~1,030 times)
+      // is streamed and dropped once it passes it.
+      const cap = Math.min(maxBytes - bytes, 32 * 1024 * 1024);
+      const comp = entry._data ? (entry._data.compressedSize || 0) : 0;
+      let u8 = null;
+      if (comp * 1100 <= cap) {
+        try { u8 = await entry.async('uint8array'); } catch (_) { u8 = null; } // loupe-allow:silent-catch — counted and reported as unreadable
+      } else u8 = await InnerFiles.readZipEntry(entry, cap);
+      if (!u8) { unreadable++; continue; }
       bytes += u8.length;
       const p = JavaClass.read(u8);
       if (!p) { unreadable++; continue; }
       if (p.partial) partial++;
       read++;
       if (p.major > highest) highest = p.major;
-      JavaBehaviour.addClass(units, p, e.path);
-      if (rows.length < 1000) rows.push(JarRenderer._classRow(p, e.path, u8.length));
+      JavaBehaviour.addClass(units, p, JarRenderer.className(e.path));
+      if (rows.length < 1000) rows.push(JarRenderer._classRow(p, JarRenderer.classPath(e.path), u8.length));
+      follow(p);
     }
-    return { units, rows, read, bytes, unreadable, partial, stopped, highest, ms: Date.now() - t0 };
+    // The units in the list's order, not the order calls led to them: the
+    // view's text and the YARA input take the first of them within their
+    // budgets, as they did before calls were followed.
+    const rank = new Map(order.map((e, i) => [JarRenderer.className(e.path), i]));
+    const pos0 = (u) => Math.min(...u.classes.map(c => (rank.has(c) ? rank.get(c) : Infinity)));
+    const sorted = new Map([...units.entries()].map(([k, u]) => [k, u, pos0(u)]).sort((a, b) => a[2] - b[2]).map(([k, u]) => [k, u]));
+    return { units: sorted, rows, read, bytes, unreadable, partial, stopped, highest, ms: Date.now() - t0 };
   }
 
   _dependencies(units) {
@@ -327,7 +442,7 @@ class JarRenderer {
     for (const ip of ips) pushIOC(f, { type: IOC.IP, value: ip, severity: 'info' });
   }
 
-  async _analyzeJar(f, zip, bytes, fileName) {
+  async _analyzeJar(f, zip, bytes, fileName, tricks) {
     const entries = [];
     const classEntries = [];
     let totalSize = 0;
@@ -341,10 +456,10 @@ class JarRenderer {
     zip.forEach((path, entry) => {
       const sz = entry._data ? (entry._data.uncompressedSize || 0) : 0;
       if (aggBudget && !aggBudget.consume(1, sz)) { aggExhausted = true; return; }
-      entries.push({ path, dir: entry.dir, size: sz });
+      entries.push({ path: JarRenderer.classPath(path), dir: entry.dir, size: sz });
       if (!entry.dir) {
         totalSize += sz;
-        if (/\.class$/i.test(path)) classEntries.push({ path, size: sz });
+        if (JarRenderer.isClassEntry(path)) classEntries.push({ path, size: sz });
       }
     });
     if (aggExhausted && aggBudget && aggBudget.exhausted) {
@@ -379,16 +494,34 @@ class JarRenderer {
       }
     }
 
+    // The classes a launcher starts: the manifest's, and the descriptors
+    // of mod and plugin loaders and service providers.
+    const texts = {};
+    let textBytes = 0;
+    for (const e of entries) {
+      if (e.dir || !/^(?:fabric\.mod\.json|quilt\.mod\.json|plugin\.yml|paper-plugin\.yml|bungee\.yml|META-INF\/services\/[^/]+)$/.test(e.path)) continue;
+      if (e.size > 65536 || textBytes > 1024 * 1024) continue;
+      const te = zip.file(e.path);
+      if (!te) continue;
+      try { texts[e.path] = await te.async('string'); textBytes += e.size; } catch (_) { /* names no entry class */ } // loupe-allow:silent-catch — a descriptor that cannot be read names no entry class
+    }
+    const launched = JavaBehaviour.entryClasses(attrs, texts);
+
     // Classes: all of them, within PARSER_LIMITS.JAR_*.
-    const order = this._classOrder(classEntries, attrs);
+    const order = this._classOrder(classEntries, attrs, launched);
     const rc = await this._readClasses(zip, order);
     if (rc.highest) f.metadata['Java Version'] = `Java ${JarRenderer.JAVA_VERSIONS[rc.highest] || rc.highest}+ (class ${rc.highest})`;
-    if (rc.read < classEntries.length) {
-      const why = { time: 'the time allowed', count: 'the class limit', bytes: 'the size limit' }[rc.stopped] || 'unreadable entries';
-      pushIOC(f, { type: IOC.INFO, value: `Read ${rc.read} of ${classEntries.length} classes (stopped at ${why}); the rest were not analysed`, severity: 'info', bucket: 'externalRefs' });
+    let unread = null;
+    if (rc.read < classEntries.length || rc.partial) {
+      const why = [];
+      if (rc.stopped) why.push('stopped at ' + { time: 'the time allowed', count: 'the class limit', bytes: 'the size limit' }[rc.stopped]);
+      if (rc.unreadable) why.push(`${rc.unreadable} could not be read`);
+      if (rc.partial) why.push(`${rc.partial} read only in part`);
+      unread = { read: rc.read - rc.partial, total: classEntries.length, why: why.join('; ') };
     }
 
-    const result = JavaBehaviour.assess(rc.units, { manifest: attrs, mainClass: attrs['Main-Class'] || null, classCount: classEntries.length });
+    const result = JavaBehaviour.assess(rc.units, { manifest: attrs, mainClass: attrs['Main-Class'] || null, classCount: classEntries.length,
+      entries: launched, tricks: tricks || [], unread });
     this._applyBehaviour(f, result, rc.units);
 
     // YARA input: the archive's bytes, one line per class (see yaraLines),
@@ -401,7 +534,7 @@ class JarRenderer {
 
     // The files inside, for the contents scan. Classes are left out: they
     // are analysed above as one body of code.
-    f._innerFiles = InnerFiles.fromZip(zip, p => /\.class$/i.test(p));
+    f._innerFiles = InnerFiles.fromZip(zip, p => JarRenderer.isClassEntry(p));
 
     const files = entries.filter(e => !e.dir);
     const nativeLibs = files.filter(e => JarRenderer.NATIVE_RE.test(e.path)).map(e => e.path);
@@ -413,10 +546,10 @@ class JarRenderer {
 
     f.jarInfo = {
       manifest, mainClass: attrs['Main-Class'] || null, entryCount: entries.length,
-      classes: classEntries.map(c => c.path), classesRead: rc.read, classesTotal: classEntries.length,
+      classes: classEntries.map(c => JarRenderer.classPath(c.path)), classesRead: rc.read, classesTotal: classEntries.length,
       dependencies: this._dependencies(rc.units), behaviour: result.rows, capabilities: result.capabilities,
       obfuscation: result.rows.filter(r => /^obfusc/.test(r.id)).map(r => r.label),
-      resources: files.filter(e => !/\.class$/i.test(e.path)).map(e => e.path),
+      resources: files.filter(e => !/\.class\/?$/i.test(e.path)).map(e => e.path),
       configFiles: files.filter(e => JarRenderer.CONFIG_FILES.some(p => e.path.includes(p))).map(e => e.path),
       nativeLibraries: nativeLibs, scripts, nestedJars,
     };
@@ -442,7 +575,7 @@ class JarRenderer {
     const f = (findings && findings.jarInfo) ? findings : await this.analyzeForSecurity(buffer, fileName);
     if (JarRenderer.isJavaClass(bytes)) return this._renderClassFile(wrap, bytes, fileName, f);
     try {
-      const zip = await JSZip.loadAsync(buffer);
+      const { zip } = await JarRenderer.loadZip(buffer);
       return await this._renderJarContents(wrap, zip, fileName, f);
     } catch (e) {
       if (e && e.name === 'AbortError') throw e;
@@ -543,13 +676,13 @@ class JarRenderer {
     let classCount = 0;
     const aggBudget = (typeof window !== 'undefined' && window.app) ? window.app._archiveBudget : null;
     zip.forEach((path, entry) => {
-      const e = { path, dir: entry.dir, size: entry._data ? (entry._data.uncompressedSize || 0) : 0, date: entry.date, compressedSize: entry._data ? (entry._data.compressedSize || 0) : 0 };
+      const e = { path: path.replace(JarRenderer.DIR_CLASS, ''), dir: entry.dir, size: entry._data ? (entry._data.uncompressedSize || 0) : 0, date: entry.date, compressedSize: entry._data ? (entry._data.compressedSize || 0) : 0 };
       if (aggBudget && !aggBudget.consume(1, e.size)) return;
       entries.push(e);
       if (entry.dir) return;
       totalSize += e.size;
       const lower = path.toLowerCase();
-      if (lower.endsWith('.class')) classCount++;
+      if (JarRenderer.isClassEntry(path)) classCount++;
       else if (JarRenderer.CONFIG_FILES.some(c => lower.includes(c.toLowerCase()))) configEntries.push(e);
       else resourceEntries.push(e);
     });
@@ -627,7 +760,7 @@ class JarRenderer {
     treeHeader.innerHTML = `📁 Archive Contents <span class="jar-pane-count">${entries.filter(e => !e.dir).length}</span>`;
     treeSection.appendChild(treeHeader);
     const openEntry = async (path) => {
-      const zipEntry = zip.file(path);
+      const zipEntry = zip.file(path) || zip.file(path + JarRenderer.DIR_CLASS);
       if (!zipEntry) return;
       try {
         const ab = await zipEntry.async('arraybuffer');
