@@ -2191,9 +2191,9 @@ Object.assign(EncodedContentDetector.prototype, {
         let s = start, e = stop;
         const body = text.slice(s, e);
         // A CDATA wrapper or an HTML comment around the code.
-        const lead = /^\s*(?:<!\[CDATA\[|<!--)/.exec(body);
+        const lead = /^\s*(?:<!\[CDATA\[|<!-{2})/.exec(body);
         if (lead) s += lead[0].length;
-        const tail = /(?:\]\]>|--!?>)\s*$/.exec(text.slice(s, e));
+        const tail = /(?:\]\]>|-{2}!?>)\s*$/.exec(text.slice(s, e));
         if (tail) e -= tail[0].length;
         if (e - s >= 8) regions.push({ s, e });
       }
