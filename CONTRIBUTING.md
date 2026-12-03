@@ -922,6 +922,22 @@ change must keep:
   `_finderBudget`. Control-flow throws (`FAIL`, `ParseError`, `Thrown`)
   are plain objects: an `Error` would capture a stack trace on every
   unknown value.
+- **A built-in pays for what it does and what it keeps.** The script is
+  hostile and has read the code. A new built-in charges `b.work(n)` for
+  every character or slot it reads or writes (not just its input: a
+  `$'` replacement repeats the subject per match), checks a result's
+  length against `maxString` *before* building it, and never spreads an
+  array of the script's into a call (`f(...a)` fails past ~100 K items:
+  loop instead). What it returns into a location is counted by the
+  location: variables through `put` / `setCell`, array slots and
+  properties through `store` / `setProp`, new arrays through `newArr`;
+  a piece cut from a string goes through `ScriptEval.own` (the engine
+  keeps a long piece as a view of the whole string). A regular
+  expression the script built runs only through `regexCall`, which
+  checks `regexCost` first. `script-eval.js` says what the memory
+  estimate counts; `tests/unit/script-eval.test.js` has the hostile
+  cases (each a script that hung, ran out of memory or overflowed the
+  stack before).
 
 A document's macros (`findings.modules` with `hasMacros`) are scanned as
 one more text by `App._decodeMacros` (`src/app/app-load.js`), in
