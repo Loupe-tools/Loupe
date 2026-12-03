@@ -144,6 +144,45 @@ const PARSER_LIMITS = Object.freeze({
   DOTNET_MAX_REACH:                20_000,
   DOTNET_MAX_ROWS_READ:            2_000_000,
 
+  // ── Python code and packed programs (src/renderers/python-*.js) ──
+  // A `.pyc` (or a code object a packer keeps) is read whole: every code
+  // object, its names and constants. Past any of these the rest is not
+  // read and the findings say so.
+  //   PY_MAX_OBJECTS        marshal objects read from one piece of data.
+  //   PY_MAX_CODE_OBJECTS   code objects (functions, classes, lambdas) read.
+  //   PY_MAX_DEPTH          objects nested inside each other.
+  //   PY_MAX_STRINGS        distinct string constants kept.
+  //   PY_MAX_LISTED         names / strings / children kept per code object
+  //                         (the counts stay exact).
+  //   PY_TEXT_BYTES         characters of strings handed to the indicator
+  //                         sweep, the decoders and YARA.
+  //   PY_PAYLOAD_MIN_BYTES  a bytes constant this large is a file it holds
+  //                         (code hidden in a bytes constant is one at any
+  //                         size).
+  //   PY_MAX_PAYLOADS       such files listed per code file.
+  //   PY_NESTED_BYTES       largest zlib-compressed code inflated from a
+  //                         bytes constant.
+  // PyInstaller's archive (CArchive) and module archive (PYZ):
+  //   PYI_MAX_ENTRIES       archive members read from the table of contents.
+  //   PYI_MAX_PYZ_MODULES   modules read from the PYZ's table of contents.
+  //   PYI_MAX_PYZ_BYTES     largest PYZ inflated when it is stored compressed.
+  //   PYI_MAX_MEMBERS       files and modules listed for the contents scan
+  //                         (which analyses at most INNER_MAX_FILES; the
+  //                         standard library is not listed).
+  PY_MAX_OBJECTS:                  2_000_000,
+  PY_MAX_CODE_OBJECTS:             20_000,
+  PY_MAX_DEPTH:                    200,
+  PY_MAX_STRINGS:                  100_000,
+  PY_MAX_LISTED:                   2_000,
+  PY_TEXT_BYTES:                   4 * 1024 * 1024,
+  PY_PAYLOAD_MIN_BYTES:            4_096,
+  PY_MAX_PAYLOADS:                 200,
+  PY_NESTED_BYTES:                 8 * 1024 * 1024,
+  PYI_MAX_ENTRIES:                 100_000,
+  PYI_MAX_PYZ_MODULES:             100_000,
+  PYI_MAX_PYZ_BYTES:               256 * 1024 * 1024,
+  PYI_MAX_MEMBERS:                 2_000,
+
   // ── Report model (src/report-model.js) ───────────────────
   // The report of a file is a tree of what Loupe found in it. The
   // contents scan keeps a report node for each file it analyses (not

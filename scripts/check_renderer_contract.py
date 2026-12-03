@@ -75,6 +75,9 @@ HELPER_FILES = {
     'dotnet-resources.js', # .resources / Costura / single-file bundle containers
     'dotnet-assembly.js',  # what a .NET assembly is, does and carries
     'dotnet-view.js',      # the .NET cards of the PE view
+    'python-marshal.js',   # Python marshal / code objects / .pyc header
+    'python-packed.js',    # PyInstaller / py2exe / Nuitka in a PE, ELF or Mach-O
+    'python-view.js',      # the Python cards of the binary views, the .pyc outline
 }
 
 # ── Regexes (each mirrors a build-time gate from scripts/build.py) ────────
