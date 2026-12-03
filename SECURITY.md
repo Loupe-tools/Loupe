@@ -196,7 +196,13 @@ in the file. A damaged archive is rebuilt from its local headers and the
 rebuilt copy is what the analysers read. The walk is one forward pass
 (an entry's data is skipped, never searched again), stops at
 `MAX_AGGREGATE_ENTRIES` entries, and copies each byte of the file at most
-once: overlapping entries are not copied twice, so a quoted-overlap zip
+once. Where a deflate entry ends when no header gives its size (a damaged
+archive, an entry with a data descriptor, the walk a streaming reader
+makes) is found by inflating it, as those readers do: output is counted,
+not kept, and at most `MAX_AGGREGATE_DECOMPRESSED_BYTES` is inflated over
+one read; an intact archive's entries are inflated only when their bytes
+hold what looks like another local header. Overlapping entries are not
+copied twice, overlapping entries are not copied twice, so a quoted-overlap zip
 bomb rebuilds to the size of the file. What is inflated of entries the
 file cuts short or whose deflate stream breaks is held in memory up to
 `INNER_MAX_FILE_BYTES` in all. Before SheetJS reads a workbook, every
@@ -204,8 +210,12 @@ deflate stream in it is checked with pako (at most
 `MAX_AGGREGATE_DECOMPRESSED_BYTES` inflated, nothing kept; a workbook of
 more than `MAX_ENTRIES` parts is not read): SheetJS's own inflater loops
 forever on some broken streams, which no watchdog can interrupt. Content
-only another reader shows (another archive, unlisted entries) is handed to
-the contents scan and its limits. A compound file (`.doc`, `.xls`,
+only another reader shows (another archive, unlisted entries, what a
+streaming reader reads, another central directory) is handed to the
+contents scan and its limits. The parts of an Office document saved as
+text (flat OPC, Word 2003 XML, MHT; `src/office-flat.js`) are found with
+linear string searches, at most 256 parts, each decoded only up to
+`INNER_MAX_FILE_BYTES`. A compound file (`.doc`, `.xls`,
 `.ppt`, `.msg`, `.msi`) whose directory cannot be read has its VBA
 project carved from its bytes within `MAX_VBA_SOURCE` (1 MiB per module).
 

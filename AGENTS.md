@@ -53,7 +53,10 @@ src/
   renderer-registry.js Probe → renderer-class map.
   inner-files.js       InnerFiles.entry(): how a container lists the files it holds.
   zip-recover.js       ZipRecover: a ZIP as its readers see it (damaged, prefixed,
-                       concatenated, hidden entries); render-route.js reads it first.
+                       concatenated, hidden entries, streaming readers);
+                       render-route.js reads it first.
+  office-flat.js       OfficeFlat: the parts of an Office document saved as text
+                       (flat OPC, Word 2003 XML, MHT); render-route.js lists them.
   report-model.js      LoupeReport: an analysed file as one tree of artifacts (pure).
   report-schema.js     The report's JSON Schema (whose words each string is) + validator.
   report-facts.js      ReportFacts: a format's facts on its report node (pure).

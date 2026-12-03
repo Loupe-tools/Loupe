@@ -435,9 +435,14 @@ reads. Nested containers are followed `INNER_MAX_DEPTH` levels.
   JAR's classes, an MSI's tables) is left out.
 - **ZIP views.** `RenderRoute` adds to `_innerFiles` what only another
   ZIP reader shows (`src/zip-recover.js`): another archive in the file,
-  entries the central directory does not list, the other copies of a
-  duplicated name, the archive appended to a program or document, the
-  bytes before or after an archive. Their paths are bracketed
+  entries the central directory does not list (found in the gaps between
+  listed entries, or by the walk a streaming reader makes), entries a
+  streaming reader reads as other bytes, the entries of a second central
+  directory, the other copies of a duplicated name (as JSZip files names:
+  `./a` is `a`), the archive appended to a file of any other format, the
+  bytes before or after an archive. It also adds the binary parts of an
+  Office document saved as text (`src/office-flat.js`: flat OPC, Word 2003
+  XML, MHT) to a text renderer's findings. Their paths are bracketed
   (`[archive at byte 0]`); no tree row names them, so they show in the
   sidebar, the report and the Summary.
 - **Packages.** Browser extensions, MSIX / APPX and npm packages list
@@ -1081,6 +1086,9 @@ on `verdict.incomplete`, so the headline says "Analysis incomplete"
 rather than "No threats detected", the report marks the node
 `analysis.status: 'incomplete'`, the Summary says what could not be read
 instead of "nothing found", and a container's row says "not fully read".
+A file that ends before its own structure says it does (a download cut
+short) calls `fileCutShort(findings, label, have, need, severity, slack)`
+(`src/constants.js`), which words it the same way for every format.
 `RenderRoute` does it for a renderer that throws, times out or is past
 its size cap; `OleCfbParser.noteDamage` for a compound file;
 `src/zip-recover.js` reads damaged ZIPs before dispatch. A member the
@@ -1088,6 +1096,12 @@ contents scan could not read (`unreadable`, `error`) makes its container
 medium; one in a form Loupe does not unpack (`unsupported`, `encrypted`)
 or that ran out of time is noted. Use it where a whole analysis, container,
 stream or section is lost, not for every caught exception.
+`tests/unit/damage-invariant.test.js` holds every analyser to it: each
+binary fixture cut short (30 %, 70 %, 97 %, one byte short) must keep its
+verdict or say the analysis is incomplete, and three single-bit flips may
+not turn a flagged fixture "low" without saying so. A new binary fixture
+is in it automatically; a new format whose analyser swallows damage fails
+it.
 
 **The renderer's tier.**
 `findings.risk ∈ {'low', 'medium', 'high', 'critical'}` — never

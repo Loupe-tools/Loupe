@@ -145,6 +145,8 @@ through `tests/helpers/mcp-client.js` or `require()`d:
 | `node-mcp-protocol.test.js` | handshake and version negotiation, `tools/list` schemas, ping, every JSON-RPC error path, batches, an over-long line, cancellation, exit on EOF |
 | `node-mcp-tools.test.js` | root scoping (`..`, symlinks, FIFOs, folders, size, NUL), each tool, answer sizes, fencing on hostile files, determinism, changed and deleted files, the analysis thread's time and memory bounds |
 | `node-mcp-contract.test.js` | the modules a full session loads and the sockets it opens (none); two builds give the same bytes |
+| `damage-invariant.test.js` | every binary fixture cut short at 30 %, 70 %, 97 % and one byte short keeps its verdict or the report says the analysis is incomplete (or names the ZIP damage); three single-bit flips per fixture never turn a medium-or-above fixture "low" without saying so. Offsets come from a generator seeded by the fixture's path. About 40 s. |
+| `damaged-files.test.js` | damaged and ambiguous containers read as their openers read them: cut, rebuilt, prefixed, concatenated, hidden and streaming-only entries, a ZIP appended to other formats, `.xlsb`, Office documents saved as text, compound-file headers Office reads past |
 
 ## End-to-end tests — `tests/e2e-fixtures/` + `tests/e2e-ui/`
 
