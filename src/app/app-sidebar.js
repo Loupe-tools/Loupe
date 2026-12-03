@@ -1577,7 +1577,9 @@ extendApp({
       // clicking anywhere on the card does the scroll-and-flash, matching
       // how IOC rows already behave, so there is nothing to duplicate.
       let _canLocate = false;
-      if (_isPlaintextView && _sourceText && finding.length) {
+      // A finding from the document's macros (`_source: 'macros'`) has an
+      // offset into the macro code, which this view does not show.
+      if (_isPlaintextView && _sourceText && finding.length && !finding._source) {
         const beforeText = _sourceText.substring(0, finding.offset);
         const startLine = (beforeText.match(/\n/g) || []).length + 1;
         const encodedSpan = _sourceText.substring(finding.offset, finding.offset + finding.length);
@@ -1660,7 +1662,7 @@ extendApp({
       //
       // Truncated through the shared `truncate(maxLen)` helper so the grey,
       // green, and purple blocks all obey the same hard character cap.
-      const _rawSnippet = finding.snippet || (_sourceText && finding.length
+      const _rawSnippet = finding.snippet || (_sourceText && finding.length && !finding._source
         ? _sourceText.substring(finding.offset, finding.offset + finding.length)
         : null);
       if (_rawSnippet) {
@@ -2044,6 +2046,9 @@ extendApp({
           ? `line ${finding._startLine}`
           : `lines ${finding._startLine}\u2013${finding._endLine}`;
         locChip.title = `${this._fmtBytes(_encLen || 0) || 'encoded content'} starting at line ${finding._startLine}`;
+      } else if (finding._source === 'macros') {
+        locChip.textContent = 'in the macros';
+        locChip.title = 'Found in the code of the document\'s macros (the Macros section), not in its text';
       } else {
         locChip.textContent = `offset ${finding.offset.toLocaleString()}`;
         locChip.title = `Encoded content at byte offset ${finding.offset.toLocaleString()} (no line mapping available for this view)`;

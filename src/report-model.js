@@ -481,6 +481,7 @@ const LoupeReport = (() => {
         const cls = ef.classification || {};
         const g = fieldsGroup(ctx, 'decoded', 'Decoding', [
           ['Encoding', ef.encoding], ['Chain', chain], ['Technique', ef.technique],
+          ['Found in', ef._source === 'macros' ? 'the macros' : null],
           ['Offset', num(ef.offset)], ['Length', num(ef.length)], ['Decoded size', num(ef.decodedSize)],
           ['Entropy', num(ef.entropy) != null ? Math.round(ef.entropy * 1000) / 1000 : null],
           ['Hint', typeof ef.hint === 'string' ? ef.hint : null],

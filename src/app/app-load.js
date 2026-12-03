@@ -556,6 +556,11 @@ extendApp({
               .map(ef => detector.lazyDecode(ef))
           );
         }
+        // The document's macros, which the view does not show, through
+        // the same decoders (VBA deobfuscation above all).
+        encodedFindings = encodedFindings.concat(
+          await this._decodeMacros(this.findings, { aggressive, bruteforce, maxRecursionDepth }, WorkerManager, false));
+
         // ── Phase 1 — YARA-gated retention (additive evidence pass) ──────
         // Stamp `_yaraHits` on every retained decoded payload that matches
         // the curated `applies_to = "decoded-payload"` rule subset. The
@@ -602,7 +607,7 @@ extendApp({
             && encodedFindings.length > 0) {
           try {
             const reassemblyMode = bruteforce ? 'bruteforce' : (aggressive ? 'aggressive' : 'auto');
-            this.findings.reconstructedScript = this._reassemblyBuild(analysisText, encodedFindings, reassemblyMode);
+            this.findings.reconstructedScript = this._reassemblyBuild(analysisText, encodedFindings.filter(ef => ef && !ef._source), reassemblyMode);
           } catch (reassemblyErr) {
             this._reportNonFatal('encoded-reassembler', reassemblyErr, { silent: true });
           }
@@ -874,7 +879,7 @@ extendApp({
             existing._decodedFrom = ef.chain.join(' → ');
           }
         }
-        if (ef.offset !== undefined && ef.length
+        if (ef.offset !== undefined && ef.length && !ef._source
             && typeof existing._sourceOffset !== 'number') {
           existing._sourceOffset = ef.offset;
           existing._sourceLength = ef.length;
@@ -891,8 +896,11 @@ extendApp({
       // `pushIOC()` so the wire shape is validated and URL→DOMAIN
       // siblings auto-emit. We intentionally DO want the sibling for
       // decoded-payload URLs (same as plaintext URLs).
+      // A finding from the macros (`_source`) has offsets into their code,
+      // not into the text the view shows: no source location.
+      const inView = !ef._source;
       const highlightText = ef.snippet
-        || (ef.offset !== undefined && ef.length && analysisText
+        || (inView && ef.offset !== undefined && ef.length && analysisText
              ? analysisText.substring(ef.offset, ef.offset + Math.min(ef.length, 200))
              : null);
       const at = this.findings[bucket].length;
@@ -902,8 +910,8 @@ extendApp({
         severity: ioc.severity,
         note: ioc.note || chainNote || null,
         highlightText,
-        sourceOffset: (ef.offset !== undefined) ? ef.offset : undefined,
-        sourceLength: ef.length,
+        sourceOffset: (inView && ef.offset !== undefined) ? ef.offset : undefined,
+        sourceLength: inView ? ef.length : undefined,
         bucket,
       });
       // `pushIOC` doesn't carry cross-flash back-refs (those are a
@@ -921,6 +929,62 @@ extendApp({
         }
       }
     }
+  },
+
+  // ── A document's macros through the decoders ──────────────────────────
+  // The view of an Office / OpenDocument file shows its text; its macros'
+  // code (`findings.modules`) is not part of it. That code is one text for
+  // the decoder pass: the modules in order, each opening with its
+  // `Attribute VB_Name` line, so a decoder function in one module serves a
+  // call in another as it does in the project. Returns '' when there are
+  // no macros with source.
+  _macroText(findings) {
+    if (!findings || !findings.hasMacros) return '';
+    const mods = (Array.isArray(findings.modules) ? findings.modules : [])
+      .filter(m => m && typeof m.source === 'string' && m.source.trim());
+    if (!mods.length) return '';
+    const text = mods.map(m => (/^\s*Attribute\s+VB_Name\b/i.test(m.source)
+      ? m.source
+      : 'Attribute VB_Name = "' + String(m.name || 'Module').replace(/["\r\n]/g, '') + '"\n' + m.source)).join('\n');
+    return lfNormalize(text);
+  },
+
+  // The decoder pass over `_macroText(findings)`, as VBA (`formatTag:
+  // 'vba'`). Its findings carry `_source: 'macros'`: their offsets are into
+  // the macro code, so the sidebar does not point into the view with them
+  // and the reassembled script leaves them out. `opts` are the main
+  // pass's options; `inner` puts the job on the contents scan's channel.
+  // Without workers the contents scan skips it, as it skips its own
+  // decoder pass.
+  async _decodeMacros(findings, opts, wm, inner) {
+    const text = this._macroText(findings);
+    if (!text) return [];
+    const o = Object.assign({ fileType: 'bas', formatTag: 'vba', mimeAttachments: null }, opts || {});
+    if (wm && wm.workersAvailable && wm.workersAvailable()) {
+      try {
+        const r = await wm.runEncoded(new TextEncoder().encode(text).buffer, text, o, inner);
+        return this._tagMacroFindings((r && r.findings) || []);
+      } catch (e) {
+        if (e && e.message === 'superseded') throw e;
+        if (!(e && e.message === 'workers-unavailable')) { this._reportNonFatal('macro-decode', e, { silent: true }); return []; }
+      }
+    }
+    if (inner) return [];
+    let out;
+    const detector = new EncodedContentDetector({ aggressive: !!o.aggressive, bruteforce: !!o.bruteforce, maxRecursionDepth: o.maxRecursionDepth });
+    out = await detector.scan(text, new TextEncoder().encode(text), o);
+    await Promise.all(out.filter(ef => ef && ef.rawCandidate && !ef.decodedBytes).map(ef => detector.lazyDecode(ef)));
+    return this._tagMacroFindings(out);
+  },
+
+  _tagMacroFindings(list) {
+    const out = [];
+    for (const ef of list) {
+      if (!ef || ef.encoding === 'finder-budget') continue;
+      ef._source = 'macros';
+      out.push(ef);
+    }
+    return out;
   },
 
   // ── Decoded payloads: the YARA pass and the reassembled script ────────
