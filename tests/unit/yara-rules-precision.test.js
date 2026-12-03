@@ -725,3 +725,14 @@ test('Java agents, script engines and obfuscator words are listed, not rated', (
   assert.ok(!fired('Questo funziona anche con gli imballatori.', 'jar').has('Java_Obfuscation_Allatori'));
   assert.ok(fired(jarText(['a/a', 'ALLATORIxDEMO']), 'jar').has('Java_Obfuscation_Allatori'));
 });
+
+test('a JAR: key parsers and i18n escapes are not findings, a whole key is', () => {
+  // jsch, sshj and spring-security name the PEM header to parse keys.
+  assert.ok(!fired(jarText(['k/Pem', '-----BEGIN RSA PRIVATE KEY-----']), 'jar').has('SSH_Private_Key_Reference'));
+  const key = '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj\n';
+  assert.ok(fired(jarText(['k/Self', key]), 'jar').has('Private_Key_Embedded_In_Binary'));
+  // A .properties file's \u escapes and an eval somewhere else in the archive.
+  const esc = '\\u4e2d'.repeat(20);
+  assert.ok(!fired(jarText(['m/Msg', esc], ['s/Js', 'eval(']), 'jar').has('Unicode_Escape_Obfuscation'));
+  assert.ok(fired(esc + ' eval(x)', 'js').has('Unicode_Escape_Obfuscation'));
+});
