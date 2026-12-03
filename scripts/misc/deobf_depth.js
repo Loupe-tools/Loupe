@@ -69,7 +69,8 @@ function loadLoupe(opts) {
   if (opts && opts.auto) files.push('src/scratch-ops.js', 'src/scratch-recipe.js');
   return loadModules(files, {
     expose: ['EncodedContentDetector', 'EncodedReassembler', 'RendererRegistry', 'lfNormalize',
-      'PARSER_LIMITS', 'ScratchOps', 'ScratchRecipe', 'extractInterestingStringsCore'],
+      'PARSER_LIMITS', 'ScratchOps', 'ScratchRecipe', 'extractInterestingStringsCore',
+      'ScriptEval', 'JsEval', 'VbsEval'],
   });
 }
 
