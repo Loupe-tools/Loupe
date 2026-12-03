@@ -83,7 +83,6 @@ const NAME_ONLY = new Set([
 // named and the hashed load (a renderer reads the extension). May only
 // shrink.
 const REPORT_NAME_DEPENDENT = new Set([
-  'examples/office/xlm-macro.xlsm',       // `hasMacros` is set by extension
   'examples/windows-scripts/example.wsh', // the row names the extension
 ]);
 
