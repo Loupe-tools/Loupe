@@ -548,14 +548,18 @@ extendApp({
     ctx._wireInnerFileListener = () => {};
 
     // Archive rows listed while analysing count against the scan's own
-    // budget. Renderers read the budget off the App, so swap it for the call.
-    const shownBudget = this._archiveBudget;
-    if (scan.budget) this._archiveBudget = scan.budget;
+    // budget. Renderers read the budget off `window.app`, so swap it there
+    // for the call: `this` is a shadow of the App when the Node build
+    // analyses a file (`_analyseFile`), and a budget set on the shadow
+    // would leave every analysis drawing on the one App's budget.
+    const host = (typeof window !== 'undefined' && window.app) || this;
+    const shownBudget = host._archiveBudget;
+    if (scan.budget) host._archiveBudget = scan.budget;
     let result;
     try {
       result = await RenderRoute.run(file, buffer, ctx, null, 0);
     } finally {
-      this._archiveBudget = shownBudget;
+      host._archiveBudget = shownBudget;
     }
     abandoned();
     const cf = ctx.findings || RenderRoute._emptyFindings();
