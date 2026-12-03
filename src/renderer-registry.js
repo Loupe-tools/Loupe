@@ -209,15 +209,14 @@ class RendererRegistry {
           if (typeof JarRenderer !== 'undefined' && JarRenderer.isJavaClass(b)) return true;
           // If it's CAFEBABE but not a class file, fall through (Mach-O Fat).
         }
-        // JAR / WAR / EAR: ZIP with META-INF/MANIFEST.MF and at least one .class.
+        // JAR / WAR / EAR: ZIP with META-INF/MANIFEST.MF and Java code: a
+        // .class, or JARs inside (a Fabric mod's META-INF/jars/, a WAR's
+        // WEB-INF/lib/), including past the central-directory peek.
         const entries = ctx.zipEntries;
         if (!entries) return false;
-        let hasManifest = false, hasClass = false;
-        for (const n of entries) {
-          if (n === 'META-INF/MANIFEST.MF') hasManifest = true;
-          else if (n.endsWith('.class')) hasClass = true;
-          if (hasManifest && hasClass) return true;
-        }
+        if (!entries.has('META-INF/MANIFEST.MF')) return false;
+        if (entries.javaPastCap) return true;
+        for (const n of entries) if (n.endsWith('.class') || n.endsWith('.jar')) return true;
         return false;
       },
       description: 'Java JAR / WAR / EAR / Class',
@@ -1654,6 +1653,21 @@ class RendererRegistry {
       const name = dec.decode(bytes.subarray(p + 46, p + 46 + nameLen));
       names.add(name);
       p += 46 + nameLen + extraLen + commentLen;
+    }
+    // Past the cap, only note whether Java code follows (`.class` or a
+    // nested `.jar`): a mod's thousands of assets can come before it.
+    // Names are compared as bytes; nothing more is kept.
+    const javaEnd = (q, n) => {
+      const e = q + 46 + n;
+      const ends = (sfx) => n > sfx.length && sfx.every((c, k) => bytes[e - sfx.length + k] === c);
+      return ends([0x2E, 0x63, 0x6C, 0x61, 0x73, 0x73]) || ends([0x2E, 0x6A, 0x61, 0x72]);
+    };
+    for (let i = cap; i < totalEntries && i < cap + 200000 && p + 46 <= bytes.length; i++) {
+      if (dv.getUint32(p, true) !== 0x02014b50) break;
+      const nameLen = dv.getUint16(p + 28, true);
+      if (p + 46 + nameLen > bytes.length) break;
+      if (javaEnd(p, nameLen)) { names.javaPastCap = true; break; }
+      p += 46 + nameLen + dv.getUint16(p + 30, true) + dv.getUint16(p + 32, true);
     }
     return names.size ? names : null;
   }
