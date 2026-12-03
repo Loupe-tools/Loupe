@@ -24,6 +24,7 @@ Headline samples are listed below; each subdirectory contains more.
 - [`office/ole-objects.docx`](office/ole-objects.docx) — `word/embeddings/` with a packaged `.hta`, an Equation Editor object and an OLE2Link URL moniker (inert)
 - [`office/ole-objects.ppt`](office/ole-objects.ppt) — PowerPoint 97-2003 whose VBA project and packaged `.js` sit in compressed `ExOleObjStg` records (inert)
 - [`office/vba-stomped.docm`](office/vba-stomped.docm) — VBA stomping: the module's source is a decoy, its compiled p-code holds a PowerShell download
+- [`office/damaged-macro.docm`](office/damaged-macro.docm) — `example.docm` with its end cut off (no central directory): read from its local headers as Word's repair does, rated by its macro (built by `scripts/misc/generate_damaged_examples.js`)
 - [`pdf/javascript-example.pdf`](pdf/javascript-example.pdf) — PDF with `/OpenAction` triggering embedded JavaScript
 - [`pdf/objstm-javascript.pdf`](pdf/objstm-javascript.pdf) — the same idea hidden in a compressed object stream (inert)
 - [`pdf/password-protected.pdf`](pdf/password-protected.pdf) — needs the password `invoice2024` to open, as phishing PDFs do
@@ -89,5 +90,6 @@ Headline samples are listed below; each subdirectory contains more.
 - [`npm/malicious-postinstall.tgz`](npm/malicious-postinstall.tgz) — inert typosquat whose install hooks pipe curl to sh, harvest secrets and wallets, and beacon to a webhook
 - [`archives/recursive-example.zip`](archives/recursive-example.zip) — nested-archive ZIP (drill-down depth)
 - [`archives/encrypted-example.zip`](archives/encrypted-example.zip) — ZipCrypto-encrypted entries
+- [`archives/concatenated.zip`](archives/concatenated.zip) — two ZIP archives one after another: 7-Zip shows the first (a macro document), most other readers the last (a text file); Loupe analyses both (built by `scripts/misc/generate_damaged_examples.js`)
 - [`archives/log-named-payloads.zip`](archives/log-named-payloads.zip) — payloads under log and table names: a DDE formula CSV, a shell dropper named `.log`, an HTML page named `.csv`; each member is rated by what it holds (inert)
 - [`archives/example.iso`](archives/example.iso) — ISO 9660 with clickable filesystem drill-down
