@@ -62,7 +62,11 @@ const fuzz = defineFuzzTarget({
     'src/binary-overlay.js',
     'src/binary-strings.js',
     'src/binary-exports.js',
+    'src/inner-files.js',
     'src/renderers/x509-renderer.js',
+    'src/renderers/dotnet-metadata.js',
+    'src/renderers/dotnet-resources.js',
+    'src/renderers/dotnet-assembly.js',
     'src/renderers/pe-renderer.js',
   ],
   expose: [
