@@ -254,6 +254,18 @@ const PARSER_LIMITS = Object.freeze({
   REASSEMBLY_MIN_COVERAGE:       0.05,
   REASSEMBLY_MIN_FINDINGS_USED:  2,
 
+  // ── Scratchpad (src/scratch-recipe.js) ────────────────────────
+  //   SCRATCH_MAX_BYTES  the largest value one step may produce (its
+  //                      output as UTF-8 or bytes); over it the step
+  //                      fails and the steps after it wait.
+  //   SCRATCH_MAX_STEPS  steps in one recipe.
+  //   SCRATCH_AUTO_BYTES text Auto, a hint or the "decode every span in
+  //                      place" step hands to the decoders; above it they
+  //                      say so instead of running.
+  SCRATCH_MAX_BYTES:  32 * 1024 * 1024,
+  SCRATCH_MAX_STEPS:  100,
+  SCRATCH_AUTO_BYTES: 4 * 1024 * 1024,
+
   WORKER_TIMEOUT_MS:    300_000,             // 5 min — preemptive deadline on
 
                                              // any `WorkerManager.run*` job
