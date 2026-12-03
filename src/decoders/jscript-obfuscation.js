@@ -110,7 +110,9 @@ const JsEval = (() => {
       if (c === 32 || c === 9 || c === 0x0B || c === 0x0C || c === 0xA0 || c === 0xFEFF || (c >= 0x2000 && c <= 0x200A) || c === 0x3000) { i++; continue; }
       if (c === 47 && src.charCodeAt(i + 1) === 47) { while (i < n && src.charCodeAt(i) !== 10 && src.charCodeAt(i) !== 13) i++; continue; }
       if (c === 47 && src.charCodeAt(i + 1) === 42) { const e = src.indexOf('*/', i + 2); const end = e < 0 ? n : e + 2; if (/[\r\n]/.test(src.slice(i, end))) nl = true; i = end; continue; }
-      if (c === 60 && src.startsWith('<!--', i)) { while (i < n && src.charCodeAt(i) !== 10) i++; continue; }
+      // `<!--` opens a line comment in script (written in two pieces: the
+      // sequence would change how the page's HTML reads this file).
+      if (c === 60 && src.startsWith('<!-' + '-', i)) { while (i < n && src.charCodeAt(i) !== 10) i++; continue; }
       if (c === 34 || c === 39) {
         const s = i;
         let out = '';
@@ -2208,9 +2210,9 @@ Object.assign(EncodedContentDetector.prototype, {
         if (/\bvbs(?:cript)?\b|\.encode\b|\bsrc\s*=/i.test(attrs)) continue;
         if (/\btype\s*=\s*["']?(?!text\/javascript|application\/javascript|module|text\/jscript|["'])/i.test(attrs)) continue;
         let s = start, e = stop;
-        const lead = /^\s*(?:<!\[CDATA\[|<!--)/.exec(text.slice(s, e));
+        const lead = /^\s*(?:<!\[CDATA\[|<!-{2})/.exec(text.slice(s, e));
         if (lead) s += lead[0].length;
-        const tail = /(?:\]\]>|--!?>)\s*$/.exec(text.slice(s, e));
+        const tail = /(?:\]\]>|-{2}!?>)\s*$/.exec(text.slice(s, e));
         if (tail) e -= tail[0].length;
         if (e - s >= 8) regions.push({ s, e });
       }
