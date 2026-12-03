@@ -1,6 +1,6 @@
 ' === Loupe Test File: VBScript downloader hidden in Chr(), StrReverse and Replace ===
 ' HARMLESS test file: the host is on the reserved .invalid domain and nothing runs.
-' VBScript string tricks Loupe has no decoder for: the URL is assembled from
+' VBScript string tricks: the URL is assembled from
 ' character codes, a reversed literal and a Replace() that strips junk.
 
 Option Explicit
