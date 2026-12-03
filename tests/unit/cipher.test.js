@@ -95,3 +95,24 @@ test('bad keys and IVs say what is wrong', () => {
   assert.throws(() => LoupeCipher.rc4(new Uint8Array(0), new Uint8Array(4)), /key/);
   assert.throws(() => LoupeCipher.aesCtr(new Uint8Array(16), new Uint8Array(4), new Uint8Array(4)), /16-byte counter/);
 });
+
+test('AES-CFB-8 and CFB-128 agree with OpenSSL both ways, and with SP 800-38A F.3.7', () => {
+  // NIST SP 800-38A F.3.7 CFB8-AES128.Encrypt, the first block.
+  const k = hex('2b7e151628aed2a6abf7158809cf4f3c');
+  const iv = hex('000102030405060708090a0b0c0d0e0f');
+  const pt = hex('6bc1bee22e409f96e93d7e117393172aae2d');
+  assert.equal(toHex(LoupeCipher.aesCfb(k, pt, iv, false, 8)), '3b79424c9c0dd436bace9e0ed4586a4f32b9');
+  for (const bits of [128, 192, 256]) {
+    const key = rnd(bits / 8, bits + 7);
+    const v = rnd(16, bits + 8);
+    const data = rnd(777, bits + 9);
+    for (const seg of [8, 128]) {
+      const c = crypto.createCipheriv(`aes-${bits}-cfb${seg === 8 ? '8' : ''}`, key, v);
+      const ct = Buffer.concat([c.update(data), c.final()]);
+      assert.equal(toHex(LoupeCipher.aesCfb(key, data, v, false, seg)), ct.toString('hex'), `CFB-${seg} encrypt ${bits}`);
+      assert.equal(toHex(LoupeCipher.aesCfb(key, ct, v, true, seg)), toHex(data), `CFB-${seg} decrypt ${bits}`);
+    }
+  }
+  assert.throws(() => LoupeCipher.aesCfb(k, pt, iv.subarray(0, 8), true, 8), /16-byte IV/);
+  assert.throws(() => LoupeCipher.aesCfb(k, pt, iv, true, 64), /8 or 128/);
+});

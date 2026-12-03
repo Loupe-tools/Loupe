@@ -13,6 +13,7 @@
 //   aesCbc(key, data, decrypt, iv, bare)   → Uint8Array (see below)
 //   aesEcb(key, data, decrypt, bare)       → Uint8Array
 //   aesCtr(key, data, counter)             → Uint8Array (both directions)
+//   aesCfb(key, data, iv, decrypt, bits)   → Uint8Array (CFB-8 or CFB-128)
 //   aesGcmDecrypt(key, data, iv, opts)     → { bytes, tagOk }
 //
 // Keys are 16, 24 or 32 bytes. Pure, no dependencies.
@@ -179,6 +180,28 @@ const LoupeCipher = {
     const ks = LoupeCipher.aesKey(key);
     if (!counter || counter.length !== 16) throw new Error('AES-CTR needs a 16-byte counter block (nonce and counter)');
     return LoupeCipher._ctr(ks, data, Uint8Array.from(counter), 128);
+  },
+
+  // CFB (NIST SP 800-38A § 6.3) with an `bits`-bit segment: 8 (PyCrypto's
+  // and PyCryptodome's default, one block operation per byte) or 128. The
+  // IV is 16 bytes.
+  aesCfb(key, data, iv, decrypt, bits) {
+    const ks = LoupeCipher.aesKey(key);
+    if (!iv || iv.length !== 16) throw new Error('AES-CFB needs a 16-byte IV (this one is ' + (iv ? iv.length : 0) + ')');
+    const seg = bits === 128 ? 16 : bits === 8 || bits === undefined ? 1 : 0;
+    if (!seg) throw new Error('AES-CFB segment size must be 8 or 128 bits');
+    const reg = Uint8Array.from(iv);
+    const out = new Uint8Array(data.length);
+    const st = new Uint8Array(16), t = new Uint8Array(16);
+    for (let o = 0; o < data.length; o += seg) {
+      st.set(reg);
+      LoupeCipher.aesBlock(ks, st, t, false);
+      const n = Math.min(seg, data.length - o);
+      for (let i = 0; i < n; i++) out[o + i] = data[o + i] ^ st[i];
+      const fed = decrypt ? data.subarray(o, o + n) : out.subarray(o, o + n);
+      if (seg === 16) { reg.set(fed); if (n < 16) break; } else { reg.copyWithin(0, 1); reg[15] = fed[0]; }
+    }
+    return out;
   },
 
   // Counter mode over `ctr` (copied by the caller); `bits` is how much of
