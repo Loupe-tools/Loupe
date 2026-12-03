@@ -212,8 +212,7 @@ class JarRenderer {
       // A JAR the JVM may still run (it reads less than JSZip demands) is
       // not cleared because Loupe could not read it.
       f.metadata['Format'] = 'Invalid JAR/ZIP';
-      pushIOC(f, { type: IOC.PATTERN, value: 'The archive could not be read, so its code was not analysed: ' + ((e && e.message) || String(e)), severity: 'medium', bucket: 'externalRefs' });
-      escalateRisk(f, 'medium');
+      analysisIncomplete(f, 'the archive could not be read, so its code was not analysed', (e && e.message) || String(e), 'medium');
       return f;
     }
     return this._analyzeJar(f, loaded.zip, bytes, fileName, loaded.tricks);

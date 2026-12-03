@@ -508,6 +508,11 @@ APP_JS_FILES = [
     # iso / cab / rar / sevenz / jar / pdf / onenote / msi / pkg / eml /
     # msg / folder). ole-objects.js, above, calls it only while analysing.
     'src/inner-files.js',
+    # zip-recover.js — `ZipRecover.read()` / `build()`: a ZIP as the
+    # programs that open it read it (prefixed, concatenated, damaged,
+    # hidden or duplicated entries). Pure; needs constants.js, pako and
+    # decompressor.js (above). Read by render-route.js before dispatch.
+    'src/zip-recover.js',
     # report-schema.js / report-model.js — the report of a file as one tree
     # of artifacts (`LoupeReport.build`) and its JSON Schema with a small
     # validator (`LoupeReportSchema`). Pure; report-model.js needs
