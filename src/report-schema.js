@@ -40,7 +40,7 @@ const LoupeReportSchema = (() => {
   const ref = (name) => ({ $ref: '#/$defs/' + name });
   const nullable = (schema) => ({ anyOfNull: schema });
 
-  const WHY = ['size', 'unreadable', 'empty', 'limit', 'depth', 'error', 'payload', 'time'];
+  const WHY = ['size', 'unreadable', 'unsupported', 'encrypted', 'empty', 'limit', 'depth', 'error', 'payload', 'time'];
 
   const SCHEMA = {
     $schema: 'https://json-schema.org/draft/2020-12/schema',
@@ -80,7 +80,7 @@ const LoupeReportSchema = (() => {
         size: INTN,
         hashes: nullable(obj({ md5: S('loupe'), sha1: S('loupe'), sha256: S('loupe') }, [])),
         analysis: obj({
-          status: { enum: ['analysed', 'part', 'skipped', 'pending'] },
+          status: { enum: ['analysed', 'incomplete', 'part', 'skipped', 'pending'], description: '`incomplete`: analysed, but Loupe could not read part of it (its detections with category `incomplete` say what).' },
           why: { enum: WHY.concat([null]) },
           text: SN('loupe'),
         }),
@@ -92,7 +92,7 @@ const LoupeReportSchema = (() => {
           rendererExplained: { type: ['boolean', 'null'] },
           driverCount: INT,
           drivers: { type: 'array', items: obj({
-            source: { enum: ['finding', 'reason', 'yara', 'decoded', 'inner'] },
+            source: { enum: ['finding', 'reason', 'yara', 'decoded', 'inner', 'incomplete'] },
             severity: SEV,
             label: S('mixed'),
             detail: SN('mixed'),
@@ -231,7 +231,7 @@ const LoupeReportSchema = (() => {
         if (b.kept && typeof t !== 'string') errs.push(b.id + ': body text missing');
         if (typeof t === 'string' && t.length !== b.kept) errs.push(b.id + ': kept length differs');
       }
-      if (n.analysis && n.analysis.status === 'analysed' && n.kind === 'file' && !n.verdict) errs.push(n.id + ': analysed file without a verdict');
+      if (n.analysis && (n.analysis.status === 'analysed' || n.analysis.status === 'incomplete') && n.kind === 'file' && !n.verdict) errs.push(n.id + ': analysed file without a verdict');
       for (const c of (n.children || [])) walk(c, n);
     };
     walk(report.root, null);

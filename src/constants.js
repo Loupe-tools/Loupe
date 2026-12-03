@@ -894,6 +894,61 @@ function pushRiskReason(findings, row) {
   });
 }
 
+// ── Analysis incomplete ───────────────────────────────────────────────────────────
+// A file whose analysis failed must never look cleaner than one whose
+// analysis succeeded. When an analyser recognised a format and then lost a
+// whole part of it (the structure would not parse, a container would not
+// open, a stream or section could not be read, a parser threw, timed out
+// or hit a size cap), it says so here instead of returning what it has as
+// if that were all:
+//
+//   analysisIncomplete(findings, what, why, severity)
+//
+//   what      what could not be read, in Loupe's words ("the VBA project",
+//             "the PDF structure"); a name from the file goes in `code`
+//             quotes by the caller.
+//   why       why: the error message, "timed out after 30 s", …
+//   severity  'medium' when the format can carry active content (what was
+//             lost could have been a macro, a script, a program), 'info'
+//             when it cannot (an image, a table). `incompleteSeverity(id)`
+//             answers it for a dispatch id.
+//
+// It records `{ what, why, severity }` on `findings.incomplete` and pushes
+// one `externalRefs` row ("Analysis incomplete: …", flagged `_incomplete`).
+// `Verdict.compute` reads `findings.incomplete`: a medium entry lifts the
+// tier to medium and is its driver; an info entry changes no tier but the
+// headline then says "Analysis incomplete" instead of "No threats
+// detected". The report marks the file `analysis.status: 'incomplete'`, the
+// Summary says what could not be read, and a member's row in a container
+// says so too. Use it where a whole analysis or a whole container / stream
+// / section is lost, not for every caught exception.
+const INCOMPLETE_PASSIVE_FORMATS = Object.freeze(new Set([
+  'image', 'plaintext', 'csv', 'json', 'sqlite', 'evtx', 'pcap', 'x509', 'pgp', 'ics', 'folder',
+]));
+
+/** The severity an incomplete analysis of dispatch id `id` carries. */
+function incompleteSeverity(id) {
+  return INCOMPLETE_PASSIVE_FORMATS.has(String(id || '')) ? 'info' : 'medium';
+}
+
+function analysisIncomplete(findings, what, why, severity) {
+  if (!findings || !what) return;
+  const sev = severity === 'medium' ? 'medium' : 'info';
+  const w = String(what).trim();
+  const y = why ? String(why).replace(/\s+/g, ' ').trim().slice(0, 300) : '';
+  if (!Array.isArray(findings.incomplete)) findings.incomplete = [];
+  if (findings.incomplete.some(x => x && x.what === w)) return;
+  findings.incomplete.push({ what: w, why: y, severity: sev });
+  pushIOC(findings, {
+    type: IOC.INFO,
+    value: 'Analysis incomplete: ' + w + (y ? ' (' + y + ')' : ''),
+    severity: sev,
+    note: 'Not analysed: Loupe could not read this part',
+    bucket: 'externalRefs',
+    extras: { _incomplete: true },
+  });
+}
+
 // ── Line-ending normaliser ────────────────────────────────────────────────────
 // Every renderer that builds a `container._rawText` string for the sidebar's
 // click-to-focus engine MUST route the text through `lfNormalize()` first.
@@ -1041,6 +1096,8 @@ const PUSH_IOC_EXTRAS_ALLOWED = Object.freeze([
   // A file inside this one, from the contents scan (app-inner-scan.js)
   '_inner',
   '_innerPath',
+  // A part of the file Loupe could not read (`analysisIncomplete`)
+  '_incomplete',
 ]);
 function pushIOC(findings, opts) {
   if (!findings || !opts || !opts.type) return;

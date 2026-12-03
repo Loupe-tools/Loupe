@@ -334,3 +334,32 @@ test('what the program that built the report could not check is said on the firs
   const head = md.slice(0, md.indexOf('**Why**'));
   assert.match(head, /\*\*Not checked here:\*\* QR codes were not looked for\. Concerns `\/INV\.zip`\./);
 });
+
+test('a file Loupe could not read all of: marked incomplete in the report, never "nothing found" in the Summary', () => {
+  const { analysisIncomplete } = loadModules(['src/constants.js'], { expose: ['analysisIncomplete'] });
+  // Passive format: low, but not "nothing found".
+  const img = { risk: 'low', externalRefs: [], interestingStrings: [] };
+  analysisIncomplete(img, 'the image could not be decoded', 'cut short', 'info');
+  const r1 = LoupeReport.build({ findings: img, name: 'a.png', format: { id: 'image' } });
+  assert.deepEqual(host(ctx.LoupeReportSchema.validate(r1)), []);
+  assert.equal(r1.root.analysis.status, 'incomplete');
+  assert.ok(r1.root.detections.some(d => d.category === 'incomplete'));
+  const md1 = MD.render(r1, {});
+  assert.doesNotMatch(md1, /nothing Loupe checks for was found\./);
+  assert.doesNotMatch(md1, /LOW \(nothing found\)/);
+  assert.match(md1, /in what it could read, but it could not read all of this file/);
+  assert.match(md1, /Analysis incomplete: the image could not be decoded \(cut short\)/);
+  // Active format: medium, and the reason is the driver.
+  const doc = { risk: 'low', externalRefs: [], interestingStrings: [] };
+  analysisIncomplete(doc, 'the VBA project could not be read', '', 'medium');
+  const r2 = LoupeReport.build({ findings: doc, name: 'a.doc', format: { id: 'doc' } });
+  assert.equal(r2.root.severity, 'medium');
+  assert.equal(r2.root.verdict.drivers[0].source, 'incomplete');
+  assert.deepEqual(host(ctx.LoupeReportSchema.validate(r2)), []);
+  // A member that could not be read: its container says so.
+  const zip = Object.assign({ risk: 'low', externalRefs: [], interestingStrings: [] }, inner([
+    { path: 'x.docm', name: 'x.docm', size: 5, status: 'skipped', why: 'unreadable', tier: 'low', reason: '', drivers: [] }]));
+  const r3 = LoupeReport.build({ findings: zip, name: 'a.zip', format: { id: 'zip' } });
+  assert.equal(r3.root.severity, 'medium');
+  assert.match(MD.render(r3, {}), /a file inside could not be read/);
+});

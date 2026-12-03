@@ -19,8 +19,16 @@
 //                            archive member, a dropped file) lifts the
 //                            tier to its own verdict. Filled in by the
 //                            contents scan (`src/app/app-inner-scan.js`).
+//   incomplete               a part Loupe could not read
+//                            (`analysisIncomplete()`, constants.js), and a
+//                            file inside that could not be read or whose
+//                            analysis failed: a medium entry lifts the tier
+//                            to medium. Every entry, info ones too, is on
+//                            `verdict.incomplete`, so no surface says
+//                            "nothing found" about a file Loupe could not
+//                            read.
 //
-//   tier = the highest of the four.
+//   tier = the highest of the five.
 //
 // `App._updateVerdict()` stores the result on `findings.verdict` whenever
 // evidence changes; every surface that names the tier (sidebar banner,
@@ -31,9 +39,10 @@
 //
 // Drivers
 // -------
-// `drivers` lists the evidence at or above the tier, most severe first:
+// `drivers` lists the evidence at or above the tier, most severe first
+// (for a low file Loupe could not read all of, what it could not read):
 //
-//   { source: 'finding' | 'reason' | 'yara' | 'decoded' | 'inner',
+//   { source: 'finding' | 'reason' | 'yara' | 'decoded' | 'inner' | 'incomplete',
 //     severity, label, detail? }
 //
 // A renderer that raises the tier must leave a row that says why: an
@@ -50,7 +59,15 @@ const Verdict = (() => {
   const MAX_DRIVERS = 8;
   // Within one severity: what the renderer found, then rule hits, then
   // decoded payloads, then files inside.
-  const SOURCE_ORDER = Object.freeze({ reason: 0, finding: 0, yara: 1, decoded: 2, inner: 3 });
+  const SOURCE_ORDER = Object.freeze({ reason: 0, finding: 0, yara: 1, decoded: 2, inner: 3, incomplete: 4 });
+  // A file inside that was not analysed: whether that leaves the
+  // container's analysis incomplete, and how much it matters. Its bytes
+  // would not come out or its analysis failed: what it holds is unknown
+  // (medium). Its compression or encryption is one Loupe does not undo, or
+  // its analysis ran out of time: noted, not rated. Past a size or count
+  // limit, too deep, empty, or an installer's payload: the scan's own
+  // choice, shown on the row only.
+  const INNER_INCOMPLETE = Object.freeze({ unreadable: 'medium', error: 'medium', unsupported: 'info', encrypted: 'info', time: 'info' });
 
   const rank = (sev) => RANK[sev] || 0;
   const tierName = (sev) => (RANK[sev] ? sev : 'low');
@@ -99,8 +116,40 @@ const Verdict = (() => {
     const out = [];
     const items = findings.inner && Array.isArray(findings.inner.items) ? findings.inner.items : [];
     for (const it of items) {
-      if (!it || rank(it.tier) < RANK.medium) continue;
+      if (!it || it.status !== 'done' || rank(it.tier) < RANK.medium) continue;
       out.push({ source: 'inner', severity: it.tier, label: innerLabel(it), detail: it.format || '' });
+    }
+    return out;
+  }
+
+  // What could not be read: the analyser's own entries, then the files
+  // inside that were not analysed for a reason that leaves this one's
+  // analysis incomplete (INNER_INCOMPLETE).
+  function _incompleteRows(findings) {
+    const out = [];
+    for (const x of (Array.isArray(findings.incomplete) ? findings.incomplete : [])) {
+      if (!x || !x.what) continue;
+      out.push({
+        source: 'incomplete', severity: x.severity === 'medium' ? 'medium' : 'info',
+        label: 'Analysis incomplete: ' + x.what + (x.why ? ' (' + x.why + ')' : ''), detail: '',
+      });
+    }
+    const items = findings.inner && Array.isArray(findings.inner.items) ? findings.inner.items : [];
+    const by = { medium: [], info: [] };
+    for (const it of items) {
+      if (!it || it.status === 'done' || it.status === 'pending') continue;
+      const sev = INNER_INCOMPLETE[it.why];
+      if (sev) by[sev].push(it);
+    }
+    for (const sev of ['medium', 'info']) {
+      const list = by[sev];
+      if (!list.length) continue;
+      const names = list.slice(0, 3).map(it => String(it.path || it.name || '')).join(', ')
+        + (list.length > 3 ? ' and ' + (list.length - 3) + ' more' : '');
+      const what = sev === 'medium'
+        ? (list.length === 1 ? 'a file inside could not be read: ' : list.length + ' files inside could not be read: ')
+        : (list.length === 1 ? 'a file inside was not analysed: ' : list.length + ' files inside were not analysed: ');
+      out.push({ source: 'incomplete', severity: sev, label: 'Analysis incomplete: ' + what + names, detail: '' });
     }
     return out;
   }
@@ -114,8 +163,9 @@ const Verdict = (() => {
     const out = [];
     const yaraType = (typeof IOC !== 'undefined') ? IOC.YARA : 'YARA Match';
     for (const r of (findings.externalRefs || [])) {
-      // `_inner` rows mirror `inner.items` for the sidebar and exports.
-      if (!r || r.type === yaraType || r._inner || !rank(r.severity)) continue;
+      // `_inner` rows mirror `inner.items` for the sidebar and exports;
+      // `_incomplete` rows are read from `findings.incomplete`.
+      if (!r || r.type === yaraType || r._inner || r._incomplete || !rank(r.severity)) continue;
       const label = String(r.url || r.value || r.note || '').trim();
       if (!label) continue;
       out.push({ source: 'finding', severity: r.severity, label, detail: r.note || '' });
@@ -184,7 +234,8 @@ const Verdict = (() => {
    *             drivers: Array<{source:string, severity:string, label:string, detail?:string}>,
    *             driverCount: number,
    *             explained: boolean,
-   *             rendererExplained: boolean }}
+   *             rendererExplained: boolean,
+   *             incomplete: Array<{source:'incomplete', severity:string, label:string}> }}
    */
   function compute(findings) {
     const f = findings || {};
@@ -192,11 +243,14 @@ const Verdict = (() => {
     const yara = _yaraRows(f);
     const decoded = _decodedRows(f);
     const inner = _innerRows(f);
+    const incomplete = _incompleteRows(f);
+    const missing = incomplete.filter(r => rank(r.severity) >= RANK.medium);
 
     let tier = rendererTier;
     for (const r of yara) tier = higher(tier, r.severity);
     for (const r of decoded) tier = higher(tier, r.severity);
     for (const r of inner) tier = higher(tier, r.severity);
+    for (const r of missing) tier = higher(tier, r.severity);
 
     // Did the renderer leave a row at its own tier? Independent of what
     // YARA or a decode added on top.
@@ -205,12 +259,15 @@ const Verdict = (() => {
       || rows.some(r => rank(r.severity) >= rank(rendererTier));
 
     if (tier === 'low') {
-      return { tier, rendererTier, drivers: [], driverCount: 0, explained: true, rendererExplained };
+      // Nothing above low, but not all of the file was read: what was not
+      // read is why the verdict is no more than a guess.
+      const gaps = incomplete.slice(0, MAX_DRIVERS);
+      return { tier, rendererTier, drivers: gaps, driverCount: incomplete.length, explained: true, rendererExplained, incomplete };
     }
 
     const need = rank(tier);
     const atTier = (r) => rank(r.severity) >= need;
-    let drivers = yara.filter(atTier).concat(decoded.filter(atTier), inner.filter(atTier));
+    let drivers = yara.filter(atTier).concat(decoded.filter(atTier), inner.filter(atTier), missing.filter(atTier));
     let explained = drivers.length > 0;
 
     if (rank(rendererTier) === need) {
@@ -234,11 +291,12 @@ const Verdict = (() => {
       driverCount: drivers.length,
       explained,
       rendererExplained,
+      incomplete,
     };
   }
 
   const _PREFIX = Object.freeze({ critical: 'CRITICAL', high: 'HIGH RISK', medium: 'MEDIUM RISK' });
-  const _SOURCE_LABEL = Object.freeze({ yara: 'YARA', decoded: 'Decoded', finding: 'Finding', reason: 'Finding', inner: 'Inside' });
+  const _SOURCE_LABEL = Object.freeze({ yara: 'YARA', decoded: 'Decoded', finding: 'Finding', reason: 'Finding', inner: 'Inside', incomplete: 'Not read' });
 
   function _clip(text, max) {
     const t = String(text || '').replace(/\s+/g, ' ').trim();
@@ -258,7 +316,17 @@ const Verdict = (() => {
    */
   function headline(verdict, findings) {
     const v = verdict || compute(findings);
-    if (v.tier === 'low') return { text: 'No threats detected', lines: [] };
+    if (v.tier === 'low') {
+      // Nothing found in what Loupe could read is not "no threats".
+      const gaps = Array.isArray(v.incomplete) ? v.incomplete : [];
+      if (gaps.length) {
+        return {
+          text: _clip(gaps[0].label, 100) + (gaps.length > 1 ? ' (+' + (gaps.length - 1) + ' more)' : ''),
+          lines: gaps.map(d => d.severity + ' · ' + _SOURCE_LABEL.incomplete + ' · ' + _clip(d.label, 200)),
+        };
+      }
+      return { text: 'No threats detected', lines: [] };
+    }
     const prefix = _PREFIX[v.tier];
     const lines = v.drivers.map(d =>
       d.severity + ' · ' + _SOURCE_LABEL[d.source] + ' · ' + _clip(_driverText(d), 200));

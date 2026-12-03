@@ -220,3 +220,47 @@ test('the rows that mirror inner items for the sidebar are not counted twice', (
   const orphan = Verdict.compute({ risk: 'medium', externalRefs: [mirrored] });
   assert.equal(orphan.rendererExplained, false);
 });
+
+// ── What could not be read (`analysisIncomplete`, constants.js) ────────────
+const { analysisIncomplete, incompleteSeverity } = loadModules(['src/constants.js'], { expose: ['analysisIncomplete', 'incompleteSeverity'] });
+
+test('a lost analysis of a format that can carry active content is medium, and says what was lost', () => {
+  const f = { risk: 'low', externalRefs: [] };
+  analysisIncomplete(f, 'the VBA project could not be read', 'bad sector chain', incompleteSeverity('doc'));
+  analysisIncomplete(f, 'the VBA project could not be read', 'again');   // once per thing
+  const v = Verdict.compute(f);
+  assert.equal(v.tier, 'medium');
+  assert.equal(v.rendererTier, 'low');
+  assert.equal(v.explained, true);
+  assert.equal(labels(v), 'incomplete:Analysis incomplete: the VBA project could not be read (bad sector chain)');
+  assert.equal(f.externalRefs.filter(r => r._incomplete).length, 1);
+  assert.match(Verdict.headline(v, f).text, /^MEDIUM RISK — Analysis incomplete: the VBA project/);
+});
+
+test('a lost analysis of a passive format is noted, not rated; the headline does not say "no threats"', () => {
+  const f = { risk: 'low', externalRefs: [] };
+  analysisIncomplete(f, 'the image could not be decoded', 'truncated', incompleteSeverity('image'));
+  const v = Verdict.compute(f);
+  assert.equal(v.tier, 'low');
+  assert.equal(v.incomplete.length, 1);
+  assert.equal(v.drivers[0].source, 'incomplete');
+  assert.equal(v.drivers[0].severity, 'info');
+  assert.match(Verdict.headline(v, f).text, /^Analysis incomplete: the image/);
+});
+
+test('a file inside that could not be read lifts the container to medium; one past a limit does not', () => {
+  const skipped = (path, why) => ({ path, name: path, status: 'skipped', why, tier: 'low', reason: '' });
+  const v = Verdict.compute({ risk: 'low', externalRefs: [], inner: inner([item('a.txt', 'low'), skipped('payload.exe', 'unreadable')]) });
+  assert.equal(v.tier, 'medium');
+  assert.match(labels(v), /^incomplete:Analysis incomplete: a file inside could not be read: payload\.exe$/);
+  const crashed = Verdict.compute({ risk: 'low', externalRefs: [], inner: inner([skipped('x.doc', 'error')]) });
+  assert.equal(crashed.tier, 'medium');
+  const packed = Verdict.compute({ risk: 'low', externalRefs: [], inner: inner([skipped('a.bin', 'unsupported'), skipped('b.bin', 'encrypted')]) });
+  assert.equal(packed.tier, 'low');
+  assert.match(Verdict.headline(packed).text, /^Analysis incomplete: 2 files inside were not analysed/);
+  for (const why of ['size', 'limit', 'depth', 'empty', 'payload']) {
+    const v2 = Verdict.compute({ risk: 'low', externalRefs: [], inner: inner([skipped('x', why)]) });
+    assert.equal(v2.tier, 'low', why);
+    assert.equal(v2.incomplete.length, 0, why);
+  }
+});

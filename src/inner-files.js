@@ -37,7 +37,9 @@ const InnerFiles = {
   // say. `skipped(path, size, why)` takes one of these keys.
   WHY: Object.freeze({
     size: 'Too large to analyse here. Open it to analyse it.',
-    unreadable: 'Could not be read (encrypted, or a compression method Loupe does not unpack).',
+    unreadable: 'Could not be read: its data is damaged or would not unpack.',
+    unsupported: 'In a form Loupe does not unpack: a compression method, or an attachment it does not extract.',
+    encrypted: 'Encrypted: Loupe cannot read it without the password.',
     empty: 'Empty file.',
     limit: 'Not reached: the contents scan hit its limit. Open it to analyse it.',
     depth: 'Nested too deep to analyse here. Open it to analyse it.',
@@ -54,8 +56,10 @@ const InnerFiles = {
     };
   },
 
-  // A member that is listed but cannot be extracted (encrypted, or a
-  // compression method Loupe does not unpack).
+  // A member that is listed but cannot be extracted: its data is damaged.
+  // One that is encrypted, or packed with a method Loupe does not unpack, is
+  // `skipped(path, size, 'encrypted' | 'unsupported')`: the container's
+  // analysis is then noted as incomplete without being rated for it.
   unreadable(path, size) {
     return InnerFiles.entry(path, size, () => null);
   },

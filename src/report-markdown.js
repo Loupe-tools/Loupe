@@ -180,6 +180,7 @@ const LoupeReportMarkdown = (() => {
     if (st === 'pending') return 'not analysed yet';
     const t = tierOf(n);
     if (!t) return '';
+    if (st === 'incomplete' && t === 'low') return 'LOW (not fully read)';
     if (n.kind === 'file' && t === 'low' && !n.detections.some(d => rankOf(d.severity) >= RANK.low)) return 'LOW (nothing found)';
     return WORD[t] || t;
   }
@@ -663,7 +664,10 @@ const LoupeReportMarkdown = (() => {
     if (!drivers.length) {
       out.push('**Why:** nothing Loupe checks for was found' + (tier === 'low' ? '' : ' that it can name') + '.');
     } else {
-      out.push('**Why**');
+      // A low file Loupe could not read all of: its drivers are what it
+      // could not read.
+      if (tier === 'low') out.push('**Why:** nothing Loupe checks for was found in what it could read, but it could not read all of this file:');
+      else out.push('**Why**');
       out.push('');
       const seen = new Set();
       let shown = 0;
@@ -718,7 +722,10 @@ const LoupeReportMarkdown = (() => {
       }
     }
     if (!report.root.children.length) {
-      out.push('Nothing: Loupe found no files, scripts or decoded layers inside this file.');
+      const st = report.root.analysis ? report.root.analysis.status : '';
+      out.push(st === 'incomplete'
+        ? 'Nothing Loupe could read: it found no files, scripts or decoded layers in the part of this file it could read.'
+        : 'Nothing: Loupe found no files, scripts or decoded layers inside this file.');
       return out.join('\n') + '\n\n';
     }
     let used = 0;

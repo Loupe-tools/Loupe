@@ -900,7 +900,8 @@ class SevenZRenderer {
     let parsed;
     try { parsed = this._parse(bytes); }
     catch (e) {
-      pushIOC(f, { type: IOC.INFO, value: `7z parse failed: ${e.message}`, severity: 'info', bucket: 'externalRefs' });
+      // Its listing could not be read: nothing inside was analysed.
+      analysisIncomplete(f, 'the 7-Zip archive could not be read', e.message, 'medium');
       return f;
     }
 
@@ -951,7 +952,7 @@ class SevenZRenderer {
     // members, so each row says it was not analysed rather than showing
     // nothing.
     f._innerFiles = parsed.files.filter(e => e && !e.isDir && !e.isEmpty).map(e =>
-      InnerFiles.unreadable(e.path, e.size));
+      InnerFiles.skipped(e.path, e.size, 'unsupported'));
 
     // Warnings → externalRefs + risk
     const warnings = this._checkWarnings(parsed);

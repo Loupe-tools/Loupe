@@ -95,10 +95,10 @@ test('OLE payloads with one name get distinct paths, in table order', () => {
   assert.deepEqual(JSON.parse(JSON.stringify(paths)), [['object.bin'], ['object.bin (2)', 'x.vbs']]);
 });
 
-test('7z: members are listed as unreadable, so their rows say "not analysed"', async () => {
+test('7z: members are listed as not unpacked, so their rows say "not analysed" and why', async () => {
   const bytes = read('archives/nested-example.7z');
   const f = await new ctx.SevenZRenderer().analyzeForSecurity(ab(bytes), 'nested-example.7z');
   assert.ok(f._innerFiles.length >= 4);
-  assert.ok(f._innerFiles.every(e => e.read() === null && !e.skip));
+  assert.ok(f._innerFiles.every(e => e.read() === null && e.skip === 'unsupported'));
   assert.ok(!f._innerFiles.some(e => e.path === 'sample-1'));   // the folder
 });

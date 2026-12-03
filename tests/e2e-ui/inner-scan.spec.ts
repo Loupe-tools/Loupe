@@ -266,7 +266,7 @@ test.describe('contents scan', () => {
     await drop(page, ['examples/archives/nested-example.7z']);
     const f = await dumpFindings(page);
     expect(f.inner!.items.length).toBeGreaterThan(0);
-    expect(f.inner!.items.every(i => i.status === 'skipped' && i.why === 'unreadable')).toBe(true);
+    expect(f.inner!.items.every(i => i.status === 'skipped' && i.why === 'unsupported')).toBe(true);
     await expect(page.locator('#page-container .arch-pane-tree .inner-chip-none').first()).toHaveText('not analysed');
     await expect(page.locator('#page-container .inner-status')).toContainText('Contents analysed: 0 files');
   });
