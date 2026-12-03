@@ -192,15 +192,12 @@ const RenderRoute = {
     // A CRX: its renderer reads the ZIP behind its header.
     if (decision && decision.id === 'browserext' && !pk0) return null;
     const viaMagic = !!(decision && decision.via === 'magic');
-    let onTop = false;
-    if (!pk0 && viaMagic) {
-      // Another format first. Only a program or a document with an
-      // archive appended is both (a container with a ZIP as its last
-      // member already lists it).
-      const kind = ZipRecover.prefixKind(bytes, Math.min(bytes.length, 4096)).kind;
-      if (kind !== 'program' && kind !== 'polyglot') return null;
-      onTop = true;
-    }
+    // Another format first: a program or a document with an archive
+    // appended, or any other format the bytes are (a RAR, a 7-Zip or
+    // CAB archive, a disk image, a shortcut): readers from the end
+    // (Explorer, Python, Java, unzip) open the archive when the file is
+    // named .zip, whatever is in front of it.
+    const onTop = !pk0 && viaMagic;
     const peEnd = onTop ? RenderRoute._peImageEnd(bytes) : 0;
     let res;
     try {
@@ -220,6 +217,16 @@ const RenderRoute = {
     // After a program's archive: its signature, which the program's own
     // analysis reads.
     const out = { buffer: null, rows: res.issues.filter(r => !(onTop && r.key === 'trailing')), members: [], incomplete: [] };
+    // In front of the archive is a format Loupe detected but the prefix
+    // check does not name (a RAR, a disk image, a shortcut): name it, and
+    // rate it as the polyglot it is.
+    if (onTop && res.prefix && (res.prefix.kind === 'data' || res.prefix.kind === 'script' || res.prefix.kind === 'padding')) {
+      const fmt = RenderRoute._formatLabel(decision.id);
+      const label = (/^[aeiou]/i.test(fmt) ? 'an ' : 'a ') + fmt + ' file';
+      out.rows = out.rows.map(r => (r.key === 'prefix'
+        ? { key: r.key, severity: 'medium', text: r.text.replace(res.prefix.label, label) }
+        : r));
+    }
     const used = new Set();
     const member = (label, size, read) => {
       let path = '[' + label + ']';
@@ -273,6 +280,29 @@ const RenderRoute = {
     let end = 0;
     for (let i = 0; i < n && p + 40 <= b.length; i++, p += 40) end = Math.max(end, u32(p + 20) + u32(p + 16));
     return end;
+  },
+
+  // Text renderers whose file may be an Office document saved as text.
+  TEXT_IDS: Object.freeze(new Set(['plaintext', 'html', 'eml'])),
+
+  /** The parts of an Office document saved as text (`OfficeFlat.read`),
+   *  as files inside this one for the contents scan. */
+  _applyOfficeFlat(app, findings, buffer) {
+    if (typeof OfficeFlat === 'undefined' || !findings || !buffer || !buffer.byteLength) return;
+    let r = null;
+    try { r = OfficeFlat.read(new Uint8Array(buffer)); } catch (e) {
+      if (typeof app._reportNonFatal === 'function') app._reportNonFatal('office-flat', e, { silent: true });
+      return;
+    }
+    if (!r || !r.members.length) return;
+    pushIOC(findings, {
+      type: IOC.INFO, severity: 'info', bucket: 'externalRefs',
+      value: 'This file is ' + r.label + ': Word opens it as a document and runs the macros it carries. Loupe analysed the '
+        + (r.members.length === 1 ? 'file' : r.members.length + ' files') + ' inside it',
+    });
+    const have = Array.isArray(findings._innerFiles) ? findings._innerFiles : [];
+    const paths = new Set(have.map(e => e && e.path));
+    findings._innerFiles = have.concat(r.members.filter(m => !paths.has(m.path)));
   },
 
   /** Put what `_readZip` found on the analysed file's findings. */
@@ -353,7 +383,7 @@ const RenderRoute = {
     // for a format that can carry active content, so a file Loupe failed
     // to read never rates lower than one it read.
     if (lost) {
-      analysisIncomplete(app.findings, lost.what, lost.why, incompleteSeverity(lost.id));
+      analysisIncomplete(app.findings, lost.what, lost.why, lost.severity || incompleteSeverity(lost.id));
     } else if (infoMessage) {
       pushIOC(app.findings, { type: IOC.INFO, value: infoMessage, severity: 'info' });
     }
@@ -547,7 +577,16 @@ const RenderRoute = {
         // holding the encrypted package: say that, not "damaged".
         let encrypted = false;
         try { encrypted = !!(rctx && rctx.oleStreams && rctx.oleStreams.has('encryptedpackage')); } catch (_) { encrypted = false; } // loupe-allow:silent-catch — the sniff is a wording choice
-        raw = await RenderRoute._fallbackToPlaintext(app, file, buffer, rctx, null, encrypted ? {
+        // A Word document from before Word 97 (Word for Windows 1 / 2, Word
+        // for DOS) is not a compound file and cannot hold VBA: a note, as
+        // its analyser says (doc-renderer.js).
+        const h = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength));
+        const oldWord = failedId === 'doc' && ((h[1] === 0xA5 && (h[0] === 0xDB || h[0] === 0x9B)) || (h[1] === 0xBE && (h[0] === 0x31 || h[0] === 0x32)));
+        raw = await RenderRoute._fallbackToPlaintext(app, file, buffer, rctx, null, oldWord ? {
+          id: failedId, severity: 'info',
+          what: 'Loupe does not read Word documents from before Word 97 (Word for Windows 1 or 2, Word for DOS); its text was scanned as it is',
+          why: 'it cannot hold VBA macros',
+        } : encrypted ? {
           id: failedId,
           what: 'the document is encrypted (saved with a password), so its content was not analysed',
           why: '',
@@ -566,6 +605,8 @@ const RenderRoute = {
 
     // What ZIP readers see, on whatever findings the analysis left.
     if (zipRead) RenderRoute._applyZip(app.findings, zipRead);
+    // An Office document saved as text: the files inside it.
+    if (RenderRoute.TEXT_IDS.has(dispatchId)) RenderRoute._applyOfficeFlat(app, app.findings, dispatchBuffer);
 
     // Normalise the renderer return into a RenderResult.
     let docEl;

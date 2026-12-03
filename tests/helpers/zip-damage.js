@@ -32,6 +32,15 @@
 //   breakDeflate(buf, name)     the entry's first deflate block given an
 //                          invalid block type
 //   entries(buf)           [[name, Buffer]] of a well-formed archive
+//   forge([entry, …], { comment, prefix })  an archive whose local and
+//                          central headers say what each entry asks:
+//     { name, data, method = 8, flags = 0, store, body (the compressed
+//       bytes as they are), lname / lflags / lmethod / lcsize (the local
+//       header's), cname / cflags / cmethod / ccsize / cusize (the central
+//       one's), lextra / cextra, after (bytes written after the entry's
+//       data), localOnly (no central record), extAttr }
+//   unicodePath(raw, name) the Info-ZIP Unicode Path extra field naming
+//                          the entry `name` (its header says `raw`)
 // ════════════════════════════════════════════════════════════════════════════
 
 const zlib = require('node:zlib');
@@ -208,4 +217,52 @@ function entries(buf) {
   });
 }
 
-module.exports = { zip, entries, central, cut, zeroCentral, dropEnd, prepend, hideEntry, renameLocal, breakDeflate, crc32 };
+const u16 = (v) => { const b = Buffer.alloc(2); b.writeUInt16LE(v & 0xFFFF); return b; };
+const u32 = (v) => { const b = Buffer.alloc(4); b.writeUInt32LE(v >>> 0); return b; };
+
+function forgeLocal(e) {
+  const data = Buffer.isBuffer(e.data) ? e.data : Buffer.from(String(e.data || ''), 'utf8');
+  const method = e.lmethod ?? e.method ?? (e.store ? 0 : 8);
+  const body = e.body || (method === 8 ? zlib.deflateRawSync(data) : data);
+  const crc = crc32(data);
+  const flags = e.lflags ?? e.flags ?? 0;
+  const nm = Buffer.isBuffer(e.lname) ? e.lname : Buffer.from(e.lname ?? e.name, 'utf8');
+  const lx = e.lextra || Buffer.alloc(0);
+  const desc = !!(flags & 8);
+  const head = Buffer.concat([u32(0x04034b50), u16(20), u16(flags), u16(method), u16(0), u16(0x5A21),
+    u32(desc ? 0 : crc), u32(desc ? 0 : (e.lcsize ?? body.length)), u32(desc ? 0 : data.length), u16(nm.length), u16(lx.length), nm, lx]);
+  const tail = desc ? Buffer.concat([u32(0x08074b50), u32(crc), u32(body.length), u32(data.length)]) : Buffer.alloc(0);
+  return { bytes: Buffer.concat([head, body, tail, e.after || Buffer.alloc(0)]), body, crc, data, method, flags };
+}
+
+function forge(list, opts) {
+  const o = opts || {};
+  const prefix = o.prefix || Buffer.alloc(0);
+  const parts = [prefix];
+  let off = prefix.length;
+  const cds = [];
+  for (const e of list) {
+    const L = forgeLocal(e);
+    const at = off;
+    parts.push(L.bytes);
+    off += L.bytes.length;
+    if (e.localOnly) continue;
+    const nm = Buffer.isBuffer(e.cname) ? e.cname : Buffer.from(e.cname ?? e.name, 'utf8');
+    const cx = e.cextra || Buffer.alloc(0);
+    cds.push(Buffer.concat([u32(0x02014b50), u16(0x0314), u16(20), u16(e.cflags ?? e.flags ?? 0), u16(e.cmethod ?? L.method), u16(0), u16(0x5A21),
+      u32(L.crc), u32(e.ccsize ?? L.body.length), u32(e.cusize ?? L.data.length), u16(nm.length), u16(cx.length), u16(0), u16(0), u16(0),
+      u32(e.extAttr ?? ((0o100644 << 16) >>> 0)), u32(at - prefix.length), nm, cx]));
+  }
+  const cd = Buffer.concat(cds);
+  const comment = Buffer.from(o.comment || '', 'latin1');
+  const end = Buffer.concat([u32(0x06054b50), u16(0), u16(0), u16(cds.length), u16(cds.length), u32(cd.length), u32(off - prefix.length), u16(comment.length)]);
+  return Buffer.concat([...parts, cd, end, comment]);
+}
+
+function unicodePath(raw, name) {
+  const n = Buffer.from(name, 'utf8');
+  const b = Buffer.concat([Buffer.from([1]), u32(crc32(Buffer.from(raw, 'latin1'))), n]);
+  return Buffer.concat([u16(0x7075), u16(b.length), b]);
+}
+
+module.exports = { zip, entries, central, cut, zeroCentral, dropEnd, prepend, hideEntry, renameLocal, breakDeflate, crc32, forge, forgeLocal, unicodePath };

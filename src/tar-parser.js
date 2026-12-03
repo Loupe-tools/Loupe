@@ -40,7 +40,7 @@ const TarParser = {
       const header = bytes.subarray(offset, offset + 512);
 
       // End-of-archive: two consecutive 512-byte zero blocks
-      if (this._isNullBlock(header)) break;
+      if (this._isNullBlock(header)) { entries.endMarker = true; break; }
 
       // ── Parse standard header fields ────────────────────────────────
       const rawName  = this._readString(header, 0, 100);
@@ -130,6 +130,8 @@ const TarParser = {
       pendingName = null;
       pendingLink = null;
     }
+    // Stopped at the entry cap: the end marker was not looked for.
+    if (entries.length >= cap) entries.endMarker = true;
 
     return entries;
   },
