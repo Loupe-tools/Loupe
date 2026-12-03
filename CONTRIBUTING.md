@@ -325,6 +325,32 @@ counts against the cap, and switching back reopens it as a drill with
 the same breadcrumbs. `_clearFile()` empties the workspace unless called
 with `{ keepWorkspace: true }` (✕ and failed loads).
 
+### Scratchpad
+
+The scratchpad is three files. `src/scratch-ops.js` (`ScratchOps`) holds
+the operations: pure functions from text or bytes to text or bytes.
+`src/scratch-recipe.js` (`ScratchRecipe`) is the recipe engine, pure as
+well: `run(recipe, prev)` applies the steps in order (an unchanged step
+on an unchanged input reuses its last result), applies a step's `scope`
+(the selection it works on, found again by its text if it moved) and its
+`edit` (the analyst's hand edits, as splices that find their place again
+by the text they replaced), and `auto(value)` turns the decoder pass's
+findings into steps. Neither touches the DOM, so both are unit-tested
+and could back an MCP tool. `src/app/app-scratchpad.js` is the view.
+
+A scratchpad is a workspace entry of kind `'scratchpad'` with its
+session on `entry.scratch`, shown in `#scratch-root` while
+`body.has-scratchpad` hides the viewer and sidebar (the Timeline's
+arrangement). `_stashShownEntry` and `_switchWorkspaceEntry` know it.
+**Open in analyser** pushes the scratchpad as a nav frame
+(`state.scratch`) and loads the output with
+`{ drill: true, analyse: true }`; `_restoreNavFrame` hands that frame to
+`_scratchRestoreFrame`. Auto's decoder pass runs in the encoded worker
+on its own channel (`WorkerManager.runEncoded(…, 'scratch')`), so it
+neither cancels nor waits for a file's analysis; the test API's idle
+wait waits for the chain (`_scratchRunP`) and pending debounce timers
+(`_scratchTimers`).
+
 ### Render-epoch contract
 
 `app._renderEpoch` is a monotonic counter fencing each renderer
@@ -1800,6 +1826,29 @@ edits.
    the true positive to `tests/unit/yara-rules-precision.test.js`.
 6. **Docs:** add a row to `FEATURES.md`'s security-analysis table only
    if the rule flags a **new class** of threat.
+
+### Scratchpad operation
+
+1. Add an entry to `OPS` in `src/scratch-ops.js`: `{ id, label, group,
+   input: 'text' | 'bytes' | 'value', params: [...], run(input, params,
+   ctx), help?, summary? }`. `params` are `{ key, label, type: 'text' |
+   'select' | 'number' | 'check', value, options? }`; the view builds the
+   controls from them. `run` returns a string, a `Uint8Array`, or
+   `ScratchOps.text(s, { note })` / `ScratchOps.bytes(b, { note, info })`;
+   it may be `async`.
+2. Bad input throws `ScratchOps.fail('…')` with a message the analyst can
+   act on (what is wrong and where), never a bare exception.
+3. Static only: transform the text, never evaluate it. A regular
+   expression from a parameter goes through `userRegex` (it calls
+   `safeRegex`); a regex of your own over the text must not backtrack
+   (a single character class repeated, no nested quantifiers).
+4. Tests in `tests/unit/scratch-ops.test.js`: a round trip where there
+   is an inverse, the tolerant inputs analysts paste, bad input → the
+   message, a large input. If the operation reads a layer the decoders
+   produce, map that encoding in `ENCODING_OPS` (`src/scratch-recipe.js`)
+   so Auto lays it down as this step; if a shape of text calls for it,
+   add a hint in `hints()`.
+5. **Docs:** the operations table in `FEATURES.md § Scratchpad`.
 
 ### Export format
 

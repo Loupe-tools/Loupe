@@ -62,6 +62,9 @@ src/
   report-facts.js      ReportFacts: a format's facts on its report node (pure).
   report-markdown.js   The Summary: a report as Markdown, file text fenced (pure).
   workspace.js         Open-file list (data only); UI in app/app-workspace.js.
+  scratch-ops.js       ScratchOps: the scratchpad's operations (pure).
+  scratch-recipe.js    ScratchRecipe: steps in, outputs out; Auto (pure).
+                       View: app/app-scratchpad.js.
   icons.json           UI icon set; build.py inlines it, icons.js reads LOUPE_ICONS.
   lazy-vendors.js      Compiles SheetJS / pdf.js / highlight.js on first use.
   worker-manager.js    Sole Worker(blob:) spawner.
@@ -184,6 +187,11 @@ CI on `main`, then signs, releases, and deploys. Actions are pinned by SHA.
   text that `TextShape.notRows` calls markup / a script / program source
   goes to the analyser, and the registry's `csv` / `json` entries refuse
   the same text, so it is detected by its content.
+- Scratchpad (`app/app-scratchpad.js`): a workspace entry of kind
+  `'scratchpad'` (session on `entry.scratch`), shown in `#scratch-root`
+  like a Timeline; a step's output opens in the analyser as a drill-down
+  with the scratchpad as a nav frame (`state.scratch`). Operations are
+  fixed transformations: never evaluate the text.
 - Renderers mutate `app.findings` / `app.currentResult` in place, fenced by
   the render epoch.
 
