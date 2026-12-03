@@ -14,14 +14,33 @@
 //   calls     the methods the class calls, as `owner.name`
 //             (`java/lang/Runtime.exec`), from its Methodref and
 //             InterfaceMethodref entries, de-duplicated. javac writes an
-//             entry only for a method the code invokes or takes a handle to.
+//             entry only for a method the code invokes or takes a handle to
+//             (a method reference `Runtime::exec` is a MethodHandle to one).
+//   fields    the fields it reads or writes, as `owner.name`.
 //   descs     `owner.name` → descriptors seen for it.
 //   classes   the classes it names (CONSTANT_Class), arrays left out.
-//   methods   [{ name, desc, access }] it declares.
-//   built     strings the code builds from a literal array
-//             (`new String(new byte[]{104, 116, …})`): read from the Code
-//             attributes only when the class constructs a String from a
-//             byte or char array, which is how such strings are hidden.
+//   methods   [{ name, desc, access, decodes, owners }] it declares;
+//             `decodes` marks a method that returns a string it builds by
+//             XOR-ing characters (a string decryptor's shape); `owners`
+//             lists the classes outside the platform whose methods its
+//             code calls, when there are two or more.
+//   built     strings the code builds from constants character by
+//             character, read from its Code attributes: `new String(new
+//             byte[]{104, 116, …})` (a byte or char array initialiser),
+//             `sb.append('h').append('t')…`, and a literal reversed by
+//             `new StringBuilder("hs/nib/").reverse()`.
+//   joined    strings the code joins from literal pieces:
+//             `"/bin/".concat("sh")`, `"/bi" + "n/sh"` (StringBuilder or an
+//             invokedynamic concatenation recipe). Ordinary code joins
+//             messages and test vectors this way, so these feed the
+//             behaviour rules only, not the view's text or YARA.
+//   decoders  static methods outside the platform libraries that turn
+//             constants into a string (`(String)String`, `(II)String`,
+//             …), as `owner.name(desc)` → { n, args }: how many times the
+//             code passes constants straight to one (`ldc; invokestatic`)
+//             and a few of the strings. That is how string encryption
+//             looks.
+//   ldcStrings how many times the code pushes a literal string.
 //   utf8      every Utf8 entry as { index, value } (only with
 //             `opts.utf8`, for the view's string list).
 //
@@ -74,8 +93,8 @@ const JavaClass = {
     const u32 = (p) => ((b[p] << 24) >>> 0) + (b[p + 1] << 16) + (b[p + 2] << 8) + b[p + 3];
     const out = {
       minor: u16(4), major: u16(6), access: 0, name: '', superName: '', interfaces: [],
-      cpCount: 0, strings: [], calls: [], descs: Object.create(null), classes: [], methods: [], built: [],
-      partial: false,
+      cpCount: 0, strings: [], calls: [], fields: [], descs: Object.create(null), classes: [], methods: [], built: [], joined: [],
+      decoders: Object.create(null), ldcStrings: 0, partial: false,
     };
     const cpCount = u16(8);
     out.cpCount = Math.max(0, cpCount - 1);
@@ -110,18 +129,20 @@ const JavaClass = {
     const seenS = new Set();
     const seenC = new Set();
     const seenK = new Set();
+    const seenF = new Set();
     for (let i = 1; i < cpCount; i++) {
       const t = tag[i];
       if (t === 8) {
         const s = str(a[i]);
         if (s != null && !seenS.has(s)) { seenS.add(s); out.strings.push(s); }
-      } else if (t === 10 || t === 11) {
+      } else if (t === 9 || t === 10 || t === 11) {
         const owner = className(a[i]);
         const nt = c2[i];
         if (owner == null || !(nt > 0 && nt < cpCount && tag[nt] === 12)) continue;
         const name = str(a[nt]);
         if (name == null) continue;
         const key = owner + '.' + name;
+        if (t === 9) { if (!seenF.has(key)) { seenF.add(key); out.fields.push(key); } continue; }
         if (!seenC.has(key)) { seenC.add(key); out.calls.push(key); }
         const d = str(c2[nt]);
         if (d != null) (out.descs[key] || (out.descs[key] = [])).includes(d) || out.descs[key].push(d);
@@ -145,9 +166,8 @@ const JavaClass = {
       const nm = className(u16(p));
       if (nm) out.interfaces.push(nm);
     }
-    // Fields, then methods; a method's Code range is kept when the code
-    // has to be read for built strings.
-    const wantCode = (out.descs['java/lang/String.<init>'] || []).some(d => d.startsWith('([B') || d.startsWith('([C'));
+    // Fields, then methods (each method's Code range is kept), then the
+    // class attributes (BootstrapMethods, for concatenation recipes).
     const codes = [];
     for (let pass = 0; pass < 2; pass++) {
       if (p + 2 > n) { out.partial = true; return out; }
@@ -161,10 +181,10 @@ const JavaClass = {
           if (p + 6 > n) { out.partial = true; return out; }
           const an = str(u16(p));
           const len = u32(p + 2);
-          if (pass === 1 && wantCode && an === 'Code' && p + 14 <= n) {
+          if (pass === 1 && an === 'Code' && p + 14 <= n) {
             const codeLen = u32(p + 10);
             const start = p + 14;
-            if (start + codeLen <= n) codes.push([start, start + codeLen]);
+            if (start + codeLen <= n) codes.push([start, start + codeLen, out.methods.length]);
           }
           p += 6 + len;
         }
@@ -172,7 +192,39 @@ const JavaClass = {
       }
     }
     if (p > n) out.partial = true;
-    for (const [s, e] of codes) JavaClass._arrayLiterals(b, s, e, tag, a, c2, out.built);
+    const bsms = [];
+    if (p + 2 <= n) {
+      const count = u16(p); p += 2;
+      for (let k = 0; k < count && p + 6 <= n; k++) {
+        const an = str(u16(p));
+        const len = u32(p + 2);
+        if (an === 'BootstrapMethods' && p + 8 <= n) {
+          const nb = u16(p + 6);
+          let q = p + 8;
+          for (let j = 0; j < nb && q + 4 <= n; j++) {
+            const mh = u16(q), na = u16(q + 2);
+            const args = [];
+            for (let x = 0; x < na && q + 6 + x * 2 <= n; x++) args.push(u16(q + 4 + x * 2));
+            bsms.push({ mh, args });
+            q += 4 + na * 2;
+          }
+        }
+        p += 6 + len;
+      }
+    }
+    // Byte and char arrays are strings only where the class makes strings
+    // of them (otherwise they are data: tables, keys, test vectors).
+    const arrays = ['java/lang/String.<init>', 'java/lang/String.valueOf', 'java/lang/String.copyValueOf']
+      .some(k => (out.descs[k] || []).some(d => d.startsWith('([B') || d.startsWith('([C')));
+    const pool = { tag, a, c2, str, className, bsms, cpCount, arrays };
+    for (const [s, e, m] of codes) {
+      const shape = JavaClass._scanCode(b, s, e, pool, out);
+      const mt = out.methods[m];
+      // A method that turns a string or ints into a string by XOR-ing
+      // characters: how string encryption decodes.
+      if (mt && shape.xor && shape.chars && /^\((?:Ljava\/lang\/String;|\[C|\[B|I|II|III|J)+\)Ljava\/lang\/String;$/.test(mt.desc)) mt.decodes = true;
+      if (mt && shape.owners.size > 1) mt.owners = [...shape.owners];
+    }
     return out;
   },
 
@@ -222,7 +274,7 @@ const JavaClass = {
   },
 
   // An int constant pushed at `i`: [value, length] or null.
-  _push(b, i, tag, a) {
+  _push(b, i) {
     const op = b[i];
     if (op >= 0x02 && op <= 0x08) return [op - 0x03, 1];
     if (op === 0x10) return [(b[i + 1] << 24) >> 24, 2];
@@ -230,23 +282,65 @@ const JavaClass = {
     return null;
   },
 
-  // Strings the code writes into a new byte[] or char[] element by element
-  // (`newarray T_BYTE|T_CHAR`, then `dup, index, value, bastore|castore`
-  // for each element, as javac compiles an array initialiser).
-  _arrayLiterals(b, start, end, tag, a, c2, out) {
+  // Owners whose static `(String)String` methods are library code, not a
+  // class decoding its own strings.
+  _PLATFORM_RE: /^(?:java|javax|jdk|sun|com\/sun|kotlin|scala|groovy|org\/codehaus\/groovy|clojure)\//,
+
+  // Walks one method's code for the strings it builds from constants and
+  // for constants passed straight to a decoding method (see `read`). Each
+  // instruction is decoded once; the walk keeps the last few constants it
+  // pushed and the StringBuilder it is filling, nothing else.
+  _scanCode(b, start, end, pool, out) {
+    const P = pool;
+    const keep = (s, joined) => {
+      const list = joined ? out.joined : out.built;
+      if (typeof s === 'string' && s.length >= 3 && s.length <= 4096 && list.length < 256 && !list.includes(s)) list.push(s);
+    };
+    const u16 = (x) => (b[x] << 8) | b[x + 1];
+    const memo = new Map();
+    // The method a Methodref / InterfaceMethodref names: { owner, name, desc }.
+    const member = (i) => {
+      if (!P || !(i > 0 && i < P.cpCount)) return null;
+      if (memo.has(i)) return memo.get(i);
+      let r = null;
+      if (P.tag[i] === 10 || P.tag[i] === 11) {
+        const nt = P.c2[i];
+        const owner = P.className(P.a[i]);
+        if (owner != null && nt > 0 && nt < P.cpCount && P.tag[nt] === 12) r = { owner, name: P.str(P.a[nt]), desc: P.str(P.c2[nt]) || '' };
+      }
+      memo.set(i, r);
+      return r;
+    };
+    const constStr = (i) => (P && i > 0 && i < P.cpCount && P.tag[i] === 8 ? P.str(P.a[i]) : null);
+    const ring = [];             // the last instructions: { s } a string constant, { n } an int one, {} other
+    const last = (k) => ring[ring.length - 1 - k] || {};
+    let acc = null;              // the constant text of the StringBuilder being filled
+    let parts = 0;
+    let pieces = false;          // a piece of it was a string (joined), not a character
+    const flush = () => { if (acc != null && parts >= 2) keep(acc, pieces); acc = null; parts = 0; pieces = false; };
+    const decoder = (m, args) => {
+      const key = m.owner + '.' + m.name + m.desc;
+      const d = out.decoders[key] || (out.decoders[key] = { n: 0, args: [] });
+      d.n++;
+      for (const x of args) if (typeof x === 'string' && d.args.length < 8) d.args.push(x);
+    };
+    const shape = { xor: false, chars: false, owners: new Set() };
     let i = start;
     let guard = 0;
     while (i < end && guard++ < 1_000_000) {
       const op = b[i];
-      if (op === 0xbc && (b[i + 1] === 8 || b[i + 1] === 5)) {
+      if (op === 0x82 || op === 0x83) shape.xor = true;
+      // An array initialiser: `newarray T_BYTE|T_CHAR`, then `dup, index,
+      // value, bastore|castore` for each element, as javac compiles it.
+      if (op === 0xbc && (b[i + 1] === 8 || b[i + 1] === 5) && (!P || P.arrays)) {
         const store = b[i + 1] === 8 ? 0x54 : 0x55;
         const vals = [];
         let j = i + 2;
         for (;;) {
           if (j >= end || b[j] !== 0x59) break;
-          const ix = JavaClass._push(b, j + 1, tag, a);
+          const ix = JavaClass._push(b, j + 1);
           if (!ix) break;
-          const v = JavaClass._push(b, j + 1 + ix[1], tag, a);
+          const v = JavaClass._push(b, j + 1 + ix[1]);
           if (!v) break;
           const k = j + 1 + ix[1] + v[1];
           if (b[k] !== store || ix[0] !== vals.length) break;
@@ -259,14 +353,73 @@ const JavaClass = {
           if (printable / vals.length >= 0.9) {
             let s = '';
             for (const v of vals) s += String.fromCharCode(v);
-            if (out.length < 256 && !out.includes(s)) out.push(s);
+            keep(s);
           }
         }
-        if (j > i + 2) { i = j; continue; }
+        if (j > i + 2) { ring.length = 0; i = j; continue; }
       }
       const len = JavaClass._insnLength(b, i, start);
-      if (!len) return;
+      if (!len) break;
+      const cur = {};
+      const push = JavaClass._push(b, i);
+      if (push) cur.n = push[0];
+      else if (op === 0x12 || op === 0x13) {
+        const s = constStr(op === 0x12 ? b[i + 1] : u16(i + 1));
+        if (s != null) { cur.s = s; out.ldcStrings++; }
+      } else if (op === 0xbb && P) {
+        const c = P.className(u16(i + 1));
+        if (c === 'java/lang/StringBuilder' || c === 'java/lang/StringBuffer') { flush(); acc = ''; }
+      } else if (op >= 0xb6 && op <= 0xb9) {
+        const m = member(u16(i + 1));
+        if (m) {
+          if (shape.owners.size < 200 && !JavaClass._PLATFORM_RE.test(m.owner)) shape.owners.add(m.owner);
+          if ((m.owner === 'java/lang/String' && /^(?:charAt|toCharArray|getBytes|<init>|valueOf)$/.test(m.name)) || (m.name === 'append' && m.desc.startsWith('(C)'))) shape.chars = true;
+          const sb = m.owner === 'java/lang/StringBuilder' || m.owner === 'java/lang/StringBuffer';
+          if (sb && m.name === '<init>') {
+            if (m.desc.startsWith('(Ljava/lang/String;)') && last(0).s != null) { acc = last(0).s; parts = 1; pieces = true; } else if (m.desc === '()V' || m.desc === '(I)V') { acc = ''; parts = 0; pieces = false; } else acc = null;
+          } else if (sb && m.name === 'append' && acc != null) {
+            if (m.desc.startsWith('(C)') && last(0).n != null) { acc += String.fromCharCode(last(0).n & 0xffff); parts++; } else if (m.desc.startsWith('(Ljava/lang/String;)') && last(0).s != null) { acc += last(0).s; parts++; pieces = true; } else { flush(); acc = ''; }
+          } else if (sb && m.name === 'reverse' && acc) {
+            acc = acc.split('').reverse().join(''); parts = 2; pieces = false;
+          } else if (sb && m.name === 'toString') {
+            if (acc != null && parts >= 2) cur.s = acc;
+            flush();
+          } else if (sb && m.name !== 'length') {
+            acc = null; parts = 0;
+          } else if (m.owner === 'java/lang/String' && m.name === 'concat' && last(0).s != null && last(1).s != null) {
+            cur.s = last(1).s + last(0).s;
+            keep(cur.s, true);
+          } else if (op === 0xb8 && m.desc.endsWith(')Ljava/lang/String;') && !JavaClass._PLATFORM_RE.test(m.owner)) {
+            const args = m.desc.slice(1, m.desc.indexOf(')'));
+            if (args === 'Ljava/lang/String;' && last(0).s != null) decoder(m, [last(0).s]);
+            else if ((args === 'Ljava/lang/String;I' || args === 'Ljava/lang/String;C') && last(0).n != null && last(1).s != null) decoder(m, [last(1).s]);
+            else if ((args === 'ILjava/lang/String;' || args === 'CLjava/lang/String;') && last(0).s != null && last(1).n != null) decoder(m, [last(0).s]);
+            else if ((args === 'II' || args === 'III') && last(0).n != null && last(1).n != null) decoder(m, []);
+            else if (args === 'I' && last(0).n != null) decoder(m, []);
+          }
+        }
+      } else if (op === 0xba && P) {
+        // A concatenation recipe: `\u0001` marks an argument; the last
+        // constants pushed fill them.
+        const y = u16(i + 1);
+        const bsm = y > 0 && y < P.cpCount && P.tag[y] === 18 ? P.bsms[P.a[y]] : null;
+        const mh = bsm && bsm.mh > 0 && bsm.mh < P.cpCount && P.tag[bsm.mh] === 15 ? member(P.c2[bsm.mh]) : null;
+        if (mh && mh.owner === 'java/lang/invoke/StringConcatFactory' && mh.name === 'makeConcatWithConstants') {
+          const recipe = constStr(bsm.args[0]);
+          if (recipe != null) {
+            const k = recipe.split('\u0001').length - 1;
+            let n = k;
+            const s = recipe.replace(/\u0001/g, () => { const x = last(--n).s; return x != null ? x : ''; });
+            if (k > 0 && s !== recipe.replace(/\u0001/g, '')) cur.s = s;
+            keep(s.replace(/\u0002/g, ''), true);
+          }
+        }
+      }
+      ring.push(cur);
+      if (ring.length > 8) ring.shift();
       i += len;
     }
+    flush();
+    return shape;
   },
 };

@@ -6,7 +6,10 @@
 //
 // The samples (tests/helpers/java-samples.js) are inert look-alikes of
 // documented malware and the benign programs that differ from each in the
-// one thing that makes it malicious. Each is analysed by the Node build
+// one thing that makes it malicious; tests/helpers/java-evasions.js does the
+// same things in the ways an author hides them (split across classes, no
+// telling string, a library instead of the JDK, an archive built for tools
+// to misread). Each is analysed by the Node build
 // (dist/loupe-mcp.js: the JAR analyser, YARA and the verdict, as an analyst
 // sees them). The reader and the rules are also tested on their own.
 // ════════════════════════════════════════════════════════════════════════════
@@ -19,6 +22,7 @@ const path = require('node:path');
 const { loadModules, host } = require('../helpers/load-bundle.js');
 const { classFile, jar } = require('../helpers/java-class-builder.js');
 const { SAMPLES } = require('../helpers/java-samples.js');
+const { EVASIONS } = require('../helpers/java-evasions.js');
 
 const REPO = path.resolve(__dirname, '..', '..');
 const BUNDLE = path.join(REPO, 'dist', 'loupe-mcp.js');
@@ -50,7 +54,7 @@ async function analyse(bytes, name) {
   return { tier: root.severity, rendererTier: root.verdict && root.verdict.rendererTier, drivers, root };
 }
 
-for (const [name, s] of Object.entries(SAMPLES)) {
+for (const [name, s] of [...Object.entries(SAMPLES), ...Object.entries(EVASIONS)]) {
   test(`${name}${s.twinOf ? ` (benign twin of ${s.twinOf})` : ''}: ${s.expect}`, async () => {
     const r = await analyse(s.build(), s.file || name + '.jar');
     assert.equal(r.tier, s.expect, `${name}: ${r.drivers.join(' | ')}`);
@@ -127,9 +131,81 @@ test('JavaClass.read: truncated and hostile input reads as far as it goes', () =
   // Code with a switch: the walker steps over it and still finds the array.
   const code = [0x10, 1, 0xaa, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0x11, 0, 4, 0xbc, 8, 0x59, 3, 0x10, 0x68, 0x54, 0x59, 4, 0x10, 0x74, 0x54, 0x59, 5, 0x10, 0x74, 0x54, 0x59, 6, 0x10, 0x70, 0x54, 0xb1];
-  const out = [];
-  JavaClass._arrayLiterals(Uint8Array.from(code), 0, code.length, null, null, null, out);
-  assert.deepEqual(host(out), ['http']);
+  const out = { built: [], joined: [], decoders: {}, ldcStrings: 0 };
+  JavaClass._scanCode(Uint8Array.from(code), 0, code.length, null, out);
+  assert.deepEqual(host(out.built), ['http']);
+});
+
+test('JavaClass.read: strings built from characters, pieces, recipes and reversals; decoders and their shape', () => {
+  const SB = 'java/lang/StringBuilder';
+  const p = JavaClass.read(classFile({ name: 'a/B', methods: [
+    { name: 'm', desc: '()V', code: (h) => {
+      const sb = (...ops) => [0xbb, ...h.u16(h.cls(SB)), 0x59, ...ops, 0xb6, ...h.u16(h.mref(SB, 'toString', '()Ljava/lang/String;')), 0x57];
+      const app = (t) => [0xb6, ...h.u16(h.mref(SB, 'append', t))];
+      const bsm = h.mh(6, 'java/lang/invoke/StringConcatFactory', 'makeConcatWithConstants', '()V');
+      return [
+        ...sb(0xb7, ...h.u16(h.mref(SB, '<init>', '()V')), ...[...'cmd.exe'].flatMap(c => [0x10, c.charCodeAt(0), ...app('(C)Ljava/lang/StringBuilder;')])),
+        ...sb(0xb7, ...h.u16(h.mref(SB, '<init>', '()V')), 0x13, ...h.u16(h.str('/bi')), ...app('(Ljava/lang/String;)Ljava/lang/StringBuilder;'),
+          0x13, ...h.u16(h.str('n/sh')), ...app('(Ljava/lang/String;)Ljava/lang/StringBuilder;')),
+        ...sb(0x13, ...h.u16(h.str('exe.llehsrewop')), 0xb7, ...h.u16(h.mref(SB, '<init>', '(Ljava/lang/String;)V')), 0xb6, ...h.u16(h.mref(SB, 'reverse', '()Ljava/lang/StringBuilder;'))),
+        0x13, ...h.u16(h.str('wscr')), 0x13, ...h.u16(h.str('ipt.exe')), 0xb6, ...h.u16(h.mref('java/lang/String', 'concat', '(Ljava/lang/String;)Ljava/lang/String;')), 0x57,
+        0x13, ...h.u16(h.str('203.0.')), 0xba, ...h.u16(h.indy('makeConcatWithConstants', '(Ljava/lang/String;)Ljava/lang/String;', bsm, [h.str('\u0001113.9')])), 0, 0, 0x57,
+        ...['q~~z', 'x|r'].flatMap(t => [0x13, ...h.u16(h.str(t)), 0xb8, ...h.u16(h.mref('a/B', 'd', '(Ljava/lang/String;)Ljava/lang/String;'))]),
+      ];
+    } },
+    { name: 'd', desc: '(Ljava/lang/String;)Ljava/lang/String;', access: 0x0008, calls: [['java/lang/String', 'toCharArray', '()[C']], code: () => [0x1b, 0x10, 7, 0x82, 0x92, 0x55] },
+  ] }));
+  for (const s of ['cmd.exe', 'powershell.exe']) assert.ok(p.built.includes(s), s + ' in ' + JSON.stringify(p.built));
+  for (const s of ['/bin/sh', 'wscript.exe', '203.0.113.9']) assert.ok(p.joined.includes(s), s + ' in ' + JSON.stringify(p.joined));
+  assert.deepEqual(host(p.decoders['a/B.d(Ljava/lang/String;)Ljava/lang/String;']), { n: 2, args: ['q~~z', 'x|r'] });
+  assert.equal(p.methods.find(x => x.name === 'd').decodes, true);
+  assert.equal(p.methods.find(x => x.name === 'm').decodes, undefined);
+});
+
+test('JarRenderer.repair: entries flagged encrypted and classes under directory names are read as the JVM reads them', async () => {
+  const cls = classFile({ name: 'a/B', methods: [] });
+  const z = jar([], { files: [['a/B.class/', cls], ['x.txt', 'x']], zip: { flags: (n) => (n === 'x.txt' ? 1 : 0) } });
+  const fixed = JarRenderer.repair(new Uint8Array(z));
+  assert.equal(fixed.tricks.length, 2, fixed.tricks.join(' | '));
+  assert.match(fixed.tricks[0], /flagged encrypted/);
+  assert.match(fixed.tricks[1], /directory name/);
+  assert.equal(JarRenderer.repair(new Uint8Array(jar([{ name: 'a/B', methods: [] }]))), null, 'an ordinary JAR needs nothing');
+  assert.equal(JarRenderer.className('BOOT-INF/classes/a/B.class'), 'a/B');
+  assert.equal(JarRenderer.className('META-INF/versions/11/a/B.class'), 'a/B');
+  assert.equal(JarRenderer.classPath('a/B.class' + JarRenderer.DIR_CLASS), 'a/B.class/');
+});
+
+test('the classes a launcher starts: manifest, Fabric / Quilt entrypoints, plugin.yml, service providers', () => {
+  assert.deepEqual(host(JavaBehaviour.entryClasses({ 'Main-Class': 'a.Main', 'Agent-Class': 'a.Agent' }, {
+    'fabric.mod.json': '{"entrypoints":{"main":["b.Mod"],"client":[{"value":"b.Client::init"}]},"mixins":["b.mixins.json"]}',
+    'plugin.yml': "name: X\nmain: 'c.Plugin'\nversion: 1\n",
+    'META-INF/services/java.sql.Driver': '# drivers\nd.Driver\n',
+  }).sort()), ['a/Agent', 'a/Main', 'b/Client', 'b/Mod', 'c/Plugin', 'd/Driver']);
+});
+
+test('what a class calls is read before the rest when the archive is past its limits', async () => {
+  const r = new JarRenderer();
+  const files = { 'lib/A.class': classFile({ name: 'lib/A', methods: [] }), 'lib/B.class': classFile({ name: 'lib/B', methods: [] }),
+    'app/Main.class': classFile({ name: 'app/Main', methods: [{ name: 'main', calls: [['z/Payload', 'run', '()V']] }] }),
+    'z/Payload.class': classFile({ name: 'z/Payload', methods: [] }) };
+  const zipLike = { file: (p) => (files[p] ? { _data: { compressedSize: 10 }, async: async () => new Uint8Array(files[p]) } : null) };
+  const order = r._classOrder(Object.keys(files).map(p => ({ path: p, size: files[p].length })), { 'Main-Class': 'app.Main' }, []);
+  const rc = await r._readClasses(zipLike, order);
+  assert.deepEqual(host(rc.rows.map(x => x.name)), ['app/Main', 'z/Payload', 'lib/A', 'lib/B']);
+});
+
+test('classes that were not read are not cleared', () => {
+  const res = JavaBehaviour.assess(new Map(), { unread: { read: 2, total: 5, why: 'stopped at the class limit' } });
+  assert.deepEqual(host(res.rows.map(r => [r.id, r.severity])), [['not-analysed', 'medium']]);
+});
+
+test('the string rules stay linear on strings built to make them backtrack', () => {
+  const strings = [];
+  for (const w of ['wmic shadowcopy ', 'netsh firewall ', 'certutil ', 'schtasks ', 'Set-MpPreference ', 'curl ', 'osascript ', 'discord/'])
+    for (let i = 0; i < 60; i++) strings.push(w.repeat(Math.floor(3990 / w.length)) + i);
+  const t0 = Date.now();
+  JavaBehaviour.assess(unitsOf({ name: 'a/Adv', methods: [{ name: 'm', strings, calls: [['java/lang/Runtime', 'exec', '()V']] }] }), {});
+  assert.ok(Date.now() - t0 < 3000, `${Date.now() - t0} ms`);
 });
 
 // ── Units and rules ─────────────────────────────────────────────────────────

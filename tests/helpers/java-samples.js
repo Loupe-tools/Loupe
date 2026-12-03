@@ -86,9 +86,10 @@ const SAMPLES = {
     expect: 'high', why: /Downloads a file, writes it to disk and runs a program/,
   },
   // An updater: downloads its new version, checks the SHA-256 it was told
-  // to expect, and starts it (Xaero's mods ship one).
-  'twin-updater': {
-    twinOf: 'dropper',
+  // to expect, and starts it. The check is one call a dropper can make too,
+  // so it lowers the row to medium; only a package repository's download
+  // that is checked is listed (jar-behaviour.test.js).
+  'verified-updater': {
     build: () => jar([{ name: 'org/example/app/Updater', methods: [m('update', `(${STR})V`, {
       strings: ['https://updates.acme-tools.dev/app/app-2.1.jar', 'SHA-256', 'java', '-jar', 'Update checksum mismatch'],
       calls: [['java/net/URL', '<init>', `(${STR})V`, SP], ['java/net/URL', 'openConnection', '()Ljava/net/URLConnection;', V],
@@ -98,7 +99,7 @@ const SAMPLES = {
         ['java/nio/file/Files', 'write', '(Ljava/nio/file/Path;[B[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;', S],
         ['java/lang/ProcessBuilder', '<init>', '([Ljava/lang/String;)V', SP], ['java/lang/ProcessBuilder', 'start', '()Ljava/lang/Process;', V]],
     })] }]),
-    expect: 'low',
+    expect: 'medium', why: /checks a digest or signature/,
   },
   // A build tool that runs git.
   'twin-build-git': {
