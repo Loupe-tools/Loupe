@@ -26,6 +26,7 @@
 // Card ids are short kebab-case strings agreed with the renderer:
 //   PE:      headers, sections, imports, exports, resources, rich, tls,
 //            dotnet, certificates, data-dirs, overlay, strings
+//   all three: python (a packed Python program, python-view.js)
 //   ELF:     header, segments, sections, dynamic, symbols, notes, overlay, strings
 //   Mach-O:  header, segments, load-commands, dylibs, symbols, codesig,
 //            entitlements, overlay, strings
@@ -272,6 +273,15 @@
     if (format === 'PE') r = _detectPe(parsed, findings);
     else if (format === 'ELF') r = _detectElf(parsed, findings);
     else if (format === 'Mach-O') r = _detectMacho(parsed, findings);
+
+    // A Python program packed into it (src/renderers/python-packed.js):
+    // named, and its card opened. Not rated: packing says nothing on its own.
+    const py = findings.pythonInfo;
+    if (py && py.packer) {
+      const pre = format === 'PE' ? 'pe' : format === 'ELF' ? 'elf' : 'macho';
+      r.ribbon.push(_chip(py.packer + (py.python ? ' · Python ' + py.python : ''), 'low', pre + '-python', 'T1027.002'));
+      _openAll(r.open, ['python']);
+    }
 
     // Sort ribbon: critical > high > medium > low > info, then by label.
     const SEV_ORDER = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };

@@ -1390,6 +1390,15 @@ class MachoRenderer {
         wrap.appendChild(this._renderSection('🔐 Code Signature', this._renderCodeSignature(mo), 0, { cardId: 'codesig' }));
       }
 
+      // ── Python packed into it (src/renderers/python-view.js) ───────
+      {
+        const py = this._findings && this._findings.pythonInfo;
+        if (py && typeof PythonView !== 'undefined') {
+          const pyMembers = (this._findings._innerFiles || []).filter(e => e && e._py);
+          for (const c of PythonView.sections(py, this, { members: pyMembers })) wrap.appendChild(c);
+        }
+      }
+
 
       // ── Overlay (appended payload past end-of-image) ──────────────
       // Thin: bytes past max(seg.fileoff + seg.filesize) are the
@@ -2911,6 +2920,17 @@ class MachoRenderer {
     } catch (e) {
       analysisIncomplete(findings, 'the Mach-O structure could not be read in full', e.message, 'medium');
       findings.autoExec = ['Mach-O parsing partially failed: ' + e.message];
+    }
+
+    // ── Python packed into the program (src/renderers/python-packed.js) ─
+    // A PyInstaller archive (or py2exe's script resource): its entry
+    // scripts, modules and bundled files are members the contents scan
+    // analyses; what it is goes on the report node (`pythonInfo`).
+    try {
+      if (typeof PythonPacked !== 'undefined') PythonPacked.apply(findings, bytes, { format: 'macho' });
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw e;
+      analysisIncomplete(findings, 'the Python program packed into it could not be read', e.message, 'medium');
     }
 
     // Stash the completed findings on the instance so render() — which

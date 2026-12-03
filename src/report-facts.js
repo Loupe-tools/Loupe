@@ -327,6 +327,45 @@ const ReportFacts = (() => {
       arr(dn.types).map(t => [str(t.name), str(t.kind), str(t.base), t.methods, t.fields]), { detail: true });
   }
 
+  // A Python program packed into a PE / ELF / Mach-O (`pythonInfo`,
+  // src/renderers/python-packed.js).
+  function pythonPacked(out, f) {
+    const m = f.pythonInfo;
+    if (!m) return;
+    out.skipMetadata.push('Packer', 'Python Version', 'Python Entry Script', 'Python Entry Scripts', 'Python Modules');
+    const g = m.groups || {};
+    const pyz = m.pyz;
+    const a = m.archive;
+    const scripts = arr(m.scripts);
+    out.fields('python', 'Python program (' + m.packer + ')', [
+      ['Packer', m.packer + (m.version ? ' ' + m.version : '')], ['Packer version from', join(m.versionEvidence, '; ')],
+      ['Python', m.python], ['Python version from', m.pythonFrom], ['Python library', m.pythonLibrary],
+      ['Archive offset', a ? hx(a.offset) : null], ['Archive size', a ? a.size : null], ['Cookie offset', a ? hx(a.cookieOffset) : null],
+      ['Cookie magic', a && a.magic === 'modified' ? 'changed: ' + a.magicBytes : null],
+      ['Entry scripts', join(scripts.filter(s => s.own).map(s => s.name))],
+      [m.packer + ' scripts', join(scripts.filter(s => !s.own).map(s => s.name))],
+      ['Archive members', a ? arr(m.entries).length : null],
+      ['PYZ', pyz ? pyz.name : null], ['Modules', pyz ? arr(pyz.modules).length : null],
+      ['The program\'s modules', pyz ? g.program : null], ['Dependency modules', pyz ? g.dependency : null],
+      ['Standard library modules', pyz ? g.stdlib : null], ['PyInstaller modules', pyz ? g.pyinstaller : null],
+      ['The program\'s packages', join(m.program)], ['Runtime options', join(m.options, '; ')],
+      ['PYZ encrypted', pyz ? yes(pyz.encrypted) : null], ['Cipher', pyz && pyz.cipher], ['Key', pyz && pyz.key], ['Key from', pyz && pyz.keyFrom],
+      ['Module zip', m.packer === 'py2exe' ? (m.zipPath || '(appended to the program)') : null],
+      ['Payload', m.payload ? m.payload.size + ' bytes at ' + hx(m.payload.offset) + (m.payload.compressed ? ' (zstd, not unpacked)' : '') : null],
+      ['Notes', join(m.notes, '; ')],
+      ['Not read', arr(m.problems).concat(pyz ? arr(pyz.problems) : [], arr(m.limits)).join('; ') || null],
+    ]);
+    out.table('python.scripts', 'Entry scripts', ['Script', 'Whose', 'Source file', 'Imports', 'Strings'],
+      scripts.map(s => [str(s.name), s.own ? 'the program' : m.packer, str(s.file), join(s.imports), s.own ? s.strings : null]));
+    const mods = pyz ? arr(pyz.modules) : [];
+    out.table('python.program', 'The program\'s modules', ['Module', 'Kind', 'Stored'],
+      mods.filter(x => x.group === 'program').map(x => [str(x.name), str(x.kind), x.length]));
+    out.table('python.dependencies', 'Dependency modules', ['Module', 'Kind', 'Stored'],
+      mods.filter(x => x.group === 'dependency').map(x => [str(x.name), str(x.kind), x.length]), { detail: true });
+    out.table('python.members', 'Archive members', ['Name', 'Type', 'Stored', 'Size', 'Compressed', 'Whose'],
+      arr(m.entries).map(e => [str(e.name), str(e.typeName), e.stored, e.size, e.compressed ? true : null, str(e.group)]), { detail: true, keys: 'file' });
+  }
+
   function elf(out, f) {
     const e = f.elfInfo;
     if (!e) return;
@@ -735,7 +774,7 @@ const ReportFacts = (() => {
   }
 
   const PRODUCERS = Object.freeze([
-    triage, pe, dotnet, elf, macho, mitre, autoExec, x509, jar, clickOnce, msix, browserExt, msi, html, hta,
+    triage, pe, dotnet, elf, macho, pythonPacked, mitre, autoExec, x509, jar, clickOnce, msix, browserExt, msi, html, hta,
     relabel, mof, xslt, scf, libraryMs, wasm, pcap, recorded,
   ]);
 
