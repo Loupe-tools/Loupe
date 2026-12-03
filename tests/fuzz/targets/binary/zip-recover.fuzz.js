@@ -6,7 +6,8 @@
 // central directory, local headers, data descriptors, the gap scan for
 // unlisted entries, the split into other archives), `build` (the rebuilt
 // archive, with the readable part of a cut entry inflated) and
-// `forOwnInflater` (every deflate stream checked). Every count, size and
+// `forOwnInflater` (every deflate stream checked), the walk a streaming
+// reader makes and a second central directory. Every count, size and
 // offset comes from the file. Invariants: a rebuilt archive is never much
 // larger than the file (overlapping entries are copied once; what is
 // inflated is capped), every finding is a known key at a known severity,
@@ -17,7 +18,7 @@ const { defineFuzzTarget } = require('../../helpers/harness.js');
 const { loadSeeds } = require('../../helpers/seed-corpus.js');
 
 const KEYS = new Set(['damaged', 'unreadable', 'prefix', 'trailing', 'concatenated', 'hidden', 'name-mismatch',
-  'header-mismatch', 'duplicate', 'duplicate-same', 'overlap']);
+  'header-mismatch', 'duplicate', 'duplicate-same', 'overlap', 'stream', 'directory', 'unicode-name']);
 const SEV = new Set(['info', 'medium']);
 
 const fuzz = defineFuzzTarget({
@@ -69,7 +70,11 @@ const seeds = loadSeeds({ dirs: ['archives', 'office', 'java'], extensions: ['zi
   const a = Z.zip([['readme.txt', 'hello'], ['b/c.txt', 'x'.repeat(3000), { descriptor: true }]]);
   seeds.push(Z.cut(a, a.length - 40), Z.zeroCentral(a), Z.dropEnd(a), Buffer.concat([a, a]),
     Z.prepend(a, Buffer.from('#!/bin/sh\nexit 0\n')), Z.hideEntry(a, 'hidden.txt', 'h'),
-    Z.breakDeflate(a, 'b/c.txt'), Z.zip([['z.txt', 'z']], { zip64: true }));
+    Z.breakDeflate(a, 'b/c.txt'), Z.zip([['z.txt', 'z']], { zip64: true }),
+    // An entry whose deflate stream ends inside the size the directory
+    // gives, with an unlisted one behind it (what streaming readers read).
+    Z.forge([{ name: 'r.txt', data: 'notes', flags: 8, after: Z.forgeLocal({ name: 'h.txt', data: 'hidden' }).bytes, ccsize: 200 }]),
+    Z.forge([{ name: './a.txt', data: 'one' }, { name: 'a.txt', data: 'two', cextra: Z.unicodePath('a.txt', 'a.vbs') }]));
 }
 
 module.exports = { fuzz, seeds, name: 'zip-recover' };

@@ -360,6 +360,19 @@ class ZipRenderer {
     return TarParser.parse(bytes);
   }
 
+  // A tar whose last file's data runs past the end: cut short.
+  _tarCut(f, bytes, entries) {
+    let need = 0;
+    for (const e of entries || []) {
+      if (e && !e.dir && !e.sparseMap && e.size > 0 && e.offset >= 0) need = Math.max(need, e.offset + e.size);
+    }
+    if (!fileCutShort(f, 'the tar archive', bytes.length, need, 'medium', 0) && entries && entries.length && !entries.endMarker) {
+      // Every tar writer ends the archive with zero blocks: without them
+      // the archive may have been cut between two files.
+      analysisIncomplete(f, 'the tar archive has no end marker, so it may be cut short between two files', '', 'medium');
+    }
+  }
+
   _extractTarEntry(bytes, entry, wrap) {
     if (entry.dir || !entry.size) return;
 
@@ -1093,6 +1106,16 @@ class ZipRenderer {
           const h = Decompressor.embeddedHeaderLength(bytes, 0, 'gzip');
           partial = (h > 0 && typeof ZipRecover !== 'undefined')
             ? ZipRecover.inflatePart(bytes.subarray(h), InnerFiles.maxBytes()) : null;
+          if (partial && partial.complete && !partial.capped && h > 0 && typeof ZipRecover !== 'undefined') {
+            // A stream that ends cleanly but whose checksum does not match
+            // what it inflates to: its bytes were changed.
+            const end = ZipRecover.deflateEnd(bytes, h, bytes.length, { left: InnerFiles.maxBytes() + 1 });
+            const at = end ? end.end : -1;
+            if (at > 0 && at + 8 <= bytes.length) {
+              const crc = (bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16) | (bytes[at + 3] << 24)) >>> 0;
+              if (Decompressor._crc32(partial) !== crc) analysisIncomplete(f, 'the gzip stream is damaged: its checksum does not match what it decompresses to', 'Loupe analysed what it decompresses to', 'medium');
+            }
+          }
           if (partial) {
             // A stream that ends cleanly was refused for what follows it
             // (padding, another member): nothing is missing.
@@ -1111,6 +1134,7 @@ class ZipRenderer {
           // Check if it's a tar archive
           if (this._isTar(decompressed)) {
             const entries = this._parseTar(decompressed);
+            this._tarCut(f, decompressed, entries);
             f._innerFiles = this._tarInner(decompressed, entries);
             return this._analyzeArchiveEntries(f, entries);
           }
@@ -1131,6 +1155,7 @@ class ZipRenderer {
     if (this._isTar(bytes)) {
       pushIOC(f, { type: IOC.INFO, url: 'TAR archive', severity: 'info' , bucket: 'externalRefs' });
       const entries = this._parseTar(bytes);
+      this._tarCut(f, bytes, entries);
       f._innerFiles = this._tarInner(bytes, entries);
       return this._analyzeArchiveEntries(f, entries);
     }
@@ -1177,7 +1202,21 @@ class ZipRenderer {
     }
 
     const entries = [];
-    zip.forEach((path, entry) => entries.push({ path, dir: entry.dir }));
+    const links = [];
+    zip.forEach((path, entry) => {
+      const e = { path, dir: entry.dir };
+      entries.push(e);
+      // A symbolic link (Unix file type in the mode): unzip and macOS's
+      // Archive Utility create it, so its target is where a later entry
+      // under its name is written.
+      if (typeof entry.unixPermissions === 'number' && (entry.unixPermissions & 0o170000) === 0o120000 && links.length < 1000) links.push([e, entry]);
+    });
+    for (const [e, entry] of links) {
+      try {
+        const t = await entry.async('string');
+        if (t && t.length <= 4096) e.linkName = t;
+      } catch (_) { /* a link whose target will not come out names nothing */ } // loupe-allow:silent-catch
+    }
 
     f._innerFiles = this._zipInner(zip);
 
@@ -1328,7 +1367,7 @@ class ZipRenderer {
       const cap = 40;
       for (const t of traversalEntries.slice(0, cap)) {
         const note = t.kind === 'symlink-traversal'
-          ? `tar symlink target escapes archive root → ${t.target}`
+          ? `symbolic link target escapes archive root → ${t.target}`
           : (t.kind === 'absolute-path' ? 'absolute path inside archive' : 'parent-dir traversal in entry name');
         pushIOC(f, {
           type: IOC.FILE_PATH,

@@ -106,6 +106,59 @@ const ZipRecover = (() => {
     return null;
   }
 
+  // The name JSZip (behind every ZIP-family analyser here) files an entry
+  // under: `.` and empty parts dropped, `..` resolved. Two entries with one
+  // such name are one file to JSZip, which keeps the last.
+  function resolveName(name) {
+    const parts = String(name).split('/');
+    const out = [];
+    for (let i = 0; i < parts.length; i++) {
+      const s = parts[i];
+      if (s === '.' || (s === '' && i !== 0 && i !== parts.length - 1)) continue;
+      if (s === '..') out.pop(); else out.push(s);
+    }
+    return out.join('/');
+  }
+
+  // Where raw deflate data starting at `ds` ends, as a streaming reader
+  // finds it (Java's ZipInputStream, 7-Zip and repair tools inflate until
+  // the stream says it is done). `budget.left` bounds the bytes inflated
+  // over one read (output is counted, not kept). Null when the stream
+  // breaks, runs out, or the budget is spent.
+  // { end, out } (out: the bytes it inflates to).
+  function deflateEnd(b, ds, limit, budget) {
+    if (typeof pako === 'undefined' || !pako.Inflate || !budget || budget.left <= 0) return null;
+    const inf = new pako.Inflate({ raw: true, chunkSize: 65536 });
+    let out = 0, status = null;
+    inf.onData = (c) => { out += c.length; };
+    inf.onEnd = (st) => { status = st; };
+    const STEP = 65536;
+    const to = Math.min(limit, b.length);
+    for (let i = ds; i < to && !inf.ended && out <= budget.left; i += STEP) {
+      poll();
+      inf.push(b.subarray(i, Math.min(i + STEP, to)), false);
+    }
+    budget.left -= out;
+    if (status !== 0 || !inf.strm) return null;
+    return { end: ds + inf.strm.total_in, out: inf.strm.total_out };
+  }
+
+  // The data descriptor at `q` after an entry of `csize` bytes that
+  // inflates to `usize` (-1: not known): its length, with or without its
+  // signature, 32- or 64-bit sizes; 0 when none fits.
+  function descriptorAt(r, q, csize, usize) {
+    const fits32 = (p) => r.u32(p) === csize && (usize < 0 || r.u32(p + 4) === (usize % 0x100000000));
+    const fits64 = (p) => r.u64(p) === csize && (usize < 0 || r.u64(p + 8) === usize);
+    if (r.u32(q) === SIG.DD) {
+      if (fits32(q + 8)) return 16;
+      if (fits64(q + 8)) return 24;
+      return 16;
+    }
+    if (fits32(q + 4)) return 12;
+    if (fits64(q + 4)) return 20;
+    return 0;
+  }
+
   function nameOf(b, off, len) {
     try { return new TextDecoder('utf-8', { fatal: false }).decode(b.subarray(off, off + len)); } catch (_) { return ''; } // loupe-allow:silent-catch — a name that does not decode is shown empty
   }
@@ -139,7 +192,7 @@ const ZipRecover = (() => {
   // its declared size when that lands on the next structure, else the next
   // signature, recognising a data descriptor before it. Searches no
   // further than `to`. { end, desc, crc?, csize?, usize?, truncated }
-  function dataEnd(b, r, h, to) {
+  function dataEnd(b, r, h, to, budget) {
     const limit = Math.min(to, r.n);
     const ds = h.dataStart;
     const atStructure = (q) => {
@@ -152,6 +205,21 @@ const ZipRecover = (() => {
     }
     if (h.flags & 8 && h.csize > 0 && ds + h.csize <= limit && r.u32(ds + h.csize) === SIG.DD) {
       return { end: ds + h.csize, desc: 16, truncated: false };
+    }
+    // Deflate whose size the header does not give: where the stream ends,
+    // as the programs that read such entries find it. A signature search
+    // would stop at `PK` bytes inside the stream (a forged header there
+    // would cut the entry short and hide the rest of it).
+    if (h.method === 8 && !(h.flags & 1)) {
+      const s = deflateEnd(b, ds, limit, budget);
+      if (s) {
+        const csize = s.end - ds;
+        const desc = (h.flags & 8) ? descriptorAt(r, s.end, csize, s.out) : 0;
+        const d = { end: s.end, desc, csize, usize: s.out, truncated: false };
+        if (desc === 16 || desc === 24) d.crc = r.u32(s.end + 4);
+        else if (desc === 12 || desc === 20) d.crc = r.u32(s.end);
+        return d;
+      }
     }
     for (let i = ds < limit ? b.indexOf(0x50, ds) : -1; i >= 0 && i + 4 <= limit; i = b.indexOf(0x50, i + 1)) {
       if (b[i + 1] !== 0x4B) continue;
@@ -179,16 +247,17 @@ const ZipRecover = (() => {
 
   // Local entries in [from, to), in file order. Forward only: after an
   // entry the walk resumes where its data ends.
-  function scanLocal(b, r, from, to, cap, out) {
+  function scanLocal(b, r, from, to, cap, out, budget) {
     let p = from;
     let k = 0;
+    const bud = budget || { left: limits().inflated };
     while (p < to && out.length < cap) {
       if ((++k & 0xFF) === 0) poll();
       const i = nextSig(b, SIG.LH, p, to);
       if (i < 0) break;
       const h = localAt(b, r, i);
       if (!h) { p = i + 4; continue; }
-      const d = dataEnd(b, r, h, to);
+      const d = dataEnd(b, r, h, to, bud);
       const e = {
         name: nameOf(b, h.nameOff, h.nameLen), nameOff: h.nameOff, nameLen: h.nameLen,
         at: i, flags: h.flags, method: h.method, time: h.time, date: h.date,
@@ -256,8 +325,26 @@ const ZipRecover = (() => {
     let p = cdOff + out.shift;
     if (r.u32(p) !== SIG.CD && extra > 0 && r.u32(cdOff) === SIG.CD) { out.shift = 0; p = cdOff; }
     out.cdStart = p;
-    let k = 0;
-    for (; k < count && k < cap; k++) {
+    out.cdEnd = records(b, r, p, count, cap, out.shift, out.entries);
+    out.cdOff = cdOff;
+    out.cdSize = cdSize;
+    out.count = count;
+    // What the 32-bit record says, when a Zip64 record was used instead
+    // (Java and JSZip use the 32-bit one when the two disagree).
+    if (out.zip64 && !saturated) out.plain = { cdOff: r.u32(e + 16), cdSize: r.u32(e + 12), count: r.u16(e + 10) };
+    if (out.entries.length < Math.min(count, cap)) {
+      out.problems.push(out.entries.length
+        ? 'the central directory lists ' + count + ' files but only ' + out.entries.length + ' records can be read'
+        : 'the central directory cannot be read');
+    }
+    return out;
+  }
+
+  // The central-directory records from `p`: at most `count` (and `cap`),
+  // their local-header offsets moved by `shift`. Appends to `into`;
+  // returns where the records end.
+  function records(b, r, p, count, cap, shift, into) {
+    for (let k = 0; k < count && into.length < cap; k++) {
       if ((k & 0xFF) === 0xFF) poll();
       if (r.u32(p) !== SIG.CD || p + 46 > r.n) break;
       const flags = r.u16(p + 8), method = r.u16(p + 10);
@@ -277,17 +364,33 @@ const ZipRecover = (() => {
         const z = zip64Extra(r, p + 46 + nl, xl, want);
         if (z) for (const key of want) if (z[key] >= 0) ent[key] = z[key];
       }
-      ent.at = ent.lho + out.shift;
-      out.entries.push(ent);
+      const u = unicodePath(b, r, p + 46 + nl, xl, p + 46, nl);
+      if (u !== null) ent.unicodeName = u;
+      ent.at = ent.lho + shift;
+      into.push(ent);
       p += 46 + nl + xl + cl;
     }
-    out.cdEnd = p;
-    if (out.entries.length < Math.min(count, cap)) {
-      out.problems.push(out.entries.length
-        ? 'the central directory lists ' + count + ' files but only ' + out.entries.length + ' records can be read'
-        : 'the central directory cannot be read');
+    return p;
+  }
+
+  // The Info-ZIP Unicode Path extra field (0x7075): the name 7-Zip, WinRAR
+  // and Info-ZIP's unzip extract the entry as, when its CRC matches the
+  // header's name. Windows Explorer and Java use the header's name. Null
+  // when there is none, or when it names the entry as its header does.
+  function unicodePath(b, r, start, len, nameOff, nameLen) {
+    const end = start + len;
+    for (let p = start; p + 4 <= end;) {
+      const id = r.u16(p), sz = r.u16(p + 2);
+      if (id < 0 || sz < 0) break;
+      if (id === 0x7075 && sz >= 5 && p + 4 + sz <= end && b[p + 4] === 1) {
+        if (typeof Decompressor === 'undefined' || !Decompressor._crc32) return null;
+        if (Decompressor._crc32(b.subarray(nameOff, nameOff + nameLen)) !== r.u32(p + 5)) return null;
+        const u = nameOf(b, p + 9, sz - 5);
+        return u && u !== nameOf(b, nameOff, nameLen) ? u : null;
+      }
+      p += 4 + sz;
     }
-    return out;
+    return null;
   }
 
   // Tie each central-directory entry to its local header: where its data
@@ -313,6 +416,7 @@ const ZipRecover = (() => {
 
   // ── Issues ──────────────────────────────────────────────────────────────
 
+  function extOf(name) { const m = /\.([^./\\]*)$/.exec(String(name)); return m ? m[1].toLowerCase() : ''; }
   function plural(n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); }
   function quoteList(names, max) {
     const m = max || 3;
@@ -373,6 +477,8 @@ const ZipRecover = (() => {
     const res = {
       start: 0, prefix: null, trailing: 0, entries: [], rebuilt: false, damaged: [],
       unsupported: [], truncated: [], views: [], issues: [], zip64: false, sizeOk: true,
+      // Bytes inflated to find where deflate streams end, over this read.
+      budget: { left: L.inflated },
     };
 
     // The archive a reader from the end opens.
@@ -402,7 +508,7 @@ const ZipRecover = (() => {
       // Repair: every local header, in file order (what Word, 7-Zip,
       // WinRAR and `zip -FF` rebuild from).
       res.rebuilt = true;
-      scanLocal(b, r, 0, r.n, L.entries, res.entries);
+      scanLocal(b, r, 0, r.n, L.entries, res.entries, res.budget);
       if (!res.entries.length) {
         res.issues.push({ key: 'unreadable', severity: 'medium', text: 'Damaged archive: ' + res.damaged.join('; ') + '. No file in it could be read.' });
         return res;
@@ -411,7 +517,8 @@ const ZipRecover = (() => {
       // view of their own (an unzip that overwrites keeps the last).
       const seen = new Set(), keep = [], again = [];
       for (const x of res.entries) {
-        if (x.name.endsWith('/') || !seen.has(x.name)) { seen.add(x.name); keep.push(x); } else again.push(x);
+        const key = resolveName(x.name);
+        if (x.name.endsWith('/') || !seen.has(key)) { seen.add(key); keep.push(x); } else again.push(x);
       }
       if (again.length) {
         res.entries = keep;
@@ -428,7 +535,22 @@ const ZipRecover = (() => {
 
     if (!res.rebuilt) {
       checkHeaders(b, r, res, cd);
-      findHidden(b, r, res, cd, L);
+      // A streaming reader reads a file that starts with an archive.
+      const st = pk0 ? streamRead(b, r, cd, L, res.budget) : { only: [], other: [] };
+      findHidden(b, r, res, cd, L, st.only);
+      if (st.other.length) {
+        res.views.push({ key: 'stream', label: 'files as streaming readers read them', entries: st.other, kind: 'shadowed' });
+        res.issues.push({ key: 'stream', severity: 'medium', text: plural(st.other.length, 'file') + ' in the archive ' + (st.other.length === 1 ? 'reads' : 'read') + ' as different bytes to streaming readers (Java\'s ZipInputStream, many unpackers and mail gateways take an entry\'s size from its local header or its deflate stream) than to readers of the central directory (' + quoteList(st.other.map(x => x.name)) + '). Loupe analysed both' });
+      }
+      // Entries another directory lists that are not already read (an
+      // archive before this one, found by its own end record, is).
+      const have = new Set(res.entries.map(x => x.at + ':' + x.dataEnd));
+      for (const v of res.views) for (const x of v.entries) have.add(x.at + ':' + x.dataEnd);
+      const od = otherDirectories(b, r, cd, L).filter(x => !have.has(x.at + ':' + x.dataEnd));
+      if (od.length) {
+        res.views.push({ key: 'directory', label: 'files another central directory lists', entries: od, kind: 'shadowed' });
+        res.issues.push({ key: 'directory', severity: 'medium', text: 'The file holds a second central directory that other readers use (Java and JSZip when the Zip64 end record disagrees with the plain one; Go and .NET, which trust the end record\'s offset): it lists ' + plural(od.length, 'file') + ' the first does not (' + quoteList(od.map(x => x.name)) + '). Loupe analysed them' });
+      }
     }
     // Before the archive (and before any other archive found in it).
     const lead = res.views.length ? Math.min(first, ...res.views.map(v => v.entries[0].at)) : first;
@@ -452,7 +574,7 @@ const ZipRecover = (() => {
     }
     // Read as it is, JSZip would refuse it: an entry in a method it does
     // not unpack, or a Zip64 record it does not look for.
-    if ((res.unsupported.length || (cd && cd.jszipMisreads)) && !res.rebuilt) res.rebuilt = true;
+    if ((res.unsupported.length || (cd && cd.jszipMisreads) || res.renamed) && !res.rebuilt) res.rebuilt = true;
     describe(res);
     return res;
   }
@@ -460,12 +582,15 @@ const ZipRecover = (() => {
   // Local and central headers that disagree, names given twice, entries
   // that share bytes.
   function checkHeaders(b, r, res, cd) {
-    const nameDiff = [], fieldDiff = [];
+    const nameDiff = [], fieldDiff = [], localNamed = [];
     for (const x of cd.entries) {
       const h = x.local;
       if (!h) continue;
       if (h.nameLen !== x.nameLen || !sameBytes(b, h.nameOff, x.nameOff, x.nameLen)) {
         nameDiff.push(nameOf(b, h.nameOff, h.nameLen) + '` / `' + x.name);
+        // The same bytes under the local header's name: what JSZip (it
+        // takes the local name) and streaming readers file it under.
+        localNamed.push(Object.assign({}, x, { name: nameOf(b, h.nameOff, h.nameLen), nameOff: h.nameOff, nameLen: h.nameLen }));
         continue;
       }
       const sizesKnown = !(h.flags & 8) && (h.csize || h.usize);
@@ -474,22 +599,37 @@ const ZipRecover = (() => {
           || (!(h.flags & 8) && h.crc && h.crc !== x.crc)) fieldDiff.push(x.name);
     }
     if (nameDiff.length) {
-      res.issues.push({ key: 'name-mismatch', severity: 'medium', text: 'Archive headers disagree on ' + plural(nameDiff.length, 'file name') + ' (local / central: ' + quoteList(nameDiff) + '): streaming readers (Java\'s ZipInputStream, many unpackers) use the first name, readers of the central directory the second' });
+      // Readers of the central directory (Word, Explorer, 7-Zip, unzip)
+      // use its names; JSZip takes the local ones. The archive is rebuilt
+      // under the central names, and the local names are a view.
+      res.renamed = true;
+      res.views.push({ key: 'local-names', label: 'files under the names their local headers give', entries: localNamed, kind: 'shadowed' });
+      res.issues.push({ key: 'name-mismatch', severity: 'medium', text: 'Archive headers disagree on ' + plural(nameDiff.length, 'file name') + ' (local / central: ' + quoteList(nameDiff) + '): streaming readers (Java\'s ZipInputStream, many unpackers) use the first name, readers of the central directory the second. Loupe analysed the files under both' });
     }
     if (fieldDiff.length) {
       res.issues.push({ key: 'header-mismatch', severity: 'medium', text: 'Archive headers disagree on the size, method or encryption of ' + plural(fieldDiff.length, 'file') + ' (' + quoteList(fieldDiff) + '): readers that trust the local header read different bytes from those that trust the central directory' });
     }
-    // The same name twice: readers disagree on which copy they extract.
+    // A name the Unicode Path field replaces: 7-Zip, WinRAR and unzip
+    // extract the file under a name Explorer and Java do not show. A
+    // non-ASCII name carries one to say the same name in UTF-8; an ASCII
+    // name needs none, and a different extension is a different file type.
+    const renamed = cd.entries.filter(x => x.unicodeName && (/^[\x20-\x7e]*$/.test(x.name) || extOf(x.name) !== extOf(x.unicodeName)));
+    if (renamed.length) {
+      res.issues.push({ key: 'unicode-name', severity: 'medium', text: 'Archive entries carry a second name (the Unicode Path field) that 7-Zip, WinRAR and unzip extract them under, while Windows Explorer and Java use the first (' + quoteList(renamed.map(x => x.name + '` → `' + x.unicodeName)) + ')' });
+    }
+    // The same name twice (as JSZip files names: `./a` is `a`): readers
+    // disagree on which copy they extract.
     const byName = new Map();
     for (const x of cd.entries) {
-      if (!byName.has(x.name)) byName.set(x.name, []);
-      byName.get(x.name).push(x);
+      const key = resolveName(x.name);
+      if (!byName.has(key)) byName.set(key, []);
+      byName.get(key).push(x);
     }
     const dupDiff = [], dupSame = [];
     const shadowed = [];
     for (const [name, list] of byName) {
       if (list.length < 2 || name.endsWith('/')) continue;
-      const differ = list.some(x => x.crc !== list[0].crc || x.usize !== list[0].usize);
+      const differ = list.some(x => x.crc !== list[0].crc || x.usize !== list[0].usize || x.method !== list[0].method || x.csize !== list[0].csize);
       (differ ? dupDiff : dupSame).push(name);
       // JSZip (and so every analyser here) keeps the last copy; the
       // others are analysed as a view of their own.
@@ -514,9 +654,104 @@ const ZipRecover = (() => {
     }
   }
 
+  // The archive as a streaming reader reads it (Java's ZipInputStream,
+  // and the unpackers and mail gateways that read a ZIP as it arrives):
+  // header after header from the start of the file, each entry's end taken
+  // from its local header (stored, or deflate with sizes) or from where
+  // its deflate stream ends (a data descriptor follows), never from the
+  // central directory. It stops at the first thing that is not a local
+  // header, or at an entry it would refuse (encrypted, stored with a
+  // descriptor, a method it does not know).
+  // Returns { only: entries the central directory does not have,
+  //           other: entries it has, read as different bytes }.
+  function streamRead(b, r, cd, L, budget) {
+    const byAt = new Map();
+    for (const x of cd.entries) if (x.local) byAt.set(x.at, x);
+    const only = [], other = [];
+    // A central entry whose bytes hold what looks like another local
+    // header: is that where a streaming reader goes next?
+    const forged = (x) => {
+      for (let i = nextSig(b, SIG.LH, x.dataStart + 1, x.dataEnd); i >= 0; i = nextSig(b, SIG.LH, i + 4, x.dataEnd)) {
+        if (localAt(b, r, i)) return true;
+      }
+      return false;
+    };
+    let p = 0, k = 0;
+    while (p < r.n && k < L.entries * 2) {
+      if ((++k & 0xFF) === 0) poll();
+      const h = localAt(b, r, p);
+      if (!h || (h.flags & 1)) break;
+      const c = byAt.get(p);
+      let end, desc = 0, usize = h.usize, crc = h.crc;
+      if (h.method === 0) {
+        if (h.flags & 8) break;
+        end = h.dataStart + h.csize;
+      } else if (h.method === 8) {
+        if (!(h.flags & 8)) end = h.dataStart + h.csize;
+        else if (c && !c.cut && !forged(c)) { end = c.dataEnd; usize = c.usize; crc = c.crc; }
+        else {
+          const s = deflateEnd(b, h.dataStart, r.n, budget);
+          if (!s) break;
+          end = s.end; usize = s.out;
+        }
+        if (h.flags & 8) {
+          desc = descriptorAt(r, end, end - h.dataStart, usize) || 12;
+          if (!c || c.dataEnd !== end) crc = desc === 16 || desc === 24 ? r.u32(end + 4) : r.u32(end);
+        }
+      } else break;
+      if (end > r.n || end < h.dataStart) break;
+      const differs = !c || c.dataEnd !== end || c.method !== h.method || ((c.flags ^ h.flags) & 1)
+        || c.nameLen !== h.nameLen || !sameBytes(b, c.nameOff, h.nameOff, h.nameLen);
+      if (differs) {
+        const e = {
+          name: nameOf(b, h.nameOff, h.nameLen), nameOff: h.nameOff, nameLen: h.nameLen,
+          at: p, flags: h.flags, method: h.method, time: h.time, date: h.date, crc, usize,
+          csize: end - h.dataStart, dataStart: h.dataStart, dataEnd: end, truncated: false,
+          madeBy: 20, extAttr: 0, source: 'stream',
+        };
+        // The same bytes under another name: the names differ, nothing
+        // else does (`name-mismatch` says so).
+        if (!c) only.push(e);
+        else if (c.dataEnd !== end || c.method !== h.method || ((c.flags ^ h.flags) & 1)) other.push(e);
+      }
+      p = end + desc;
+    }
+    return { only, other };
+  }
+
+  // A central directory other readers find in this file: the 32-bit end
+  // record's, when a Zip64 record was used (Java and JSZip use the 32-bit
+  // one when they disagree), and the one at the offset the end record
+  // gives, when the directory was found by its size (Go and .NET trust the
+  // offset). Entries that are not in the directory Loupe read, tied to
+  // their local headers.
+  function otherDirectories(b, r, cd, L) {
+    const found = [];
+    const tried = new Set([cd.cdStart]);
+    const known = new Set(cd.entries.map(x => x.at + '\u0000' + x.name + '\u0000' + x.csize + '\u0000' + x.method));
+    const tryAt = (start, count, shift) => {
+      if (start < 0 || tried.has(start) || r.u32(start) !== SIG.CD) return;
+      tried.add(start);
+      const list = [];
+      records(b, r, start, count, L.entries, shift, list);
+      const fresh = list.filter(x => !known.has(x.at + '\u0000' + x.name + '\u0000' + x.csize + '\u0000' + x.method));
+      if (!fresh.length) return;
+      attachLocal(b, r, { entries: fresh, zip64: false });
+      for (const x of fresh) if (x.local && !x.cut) found.push(x);
+    };
+    if (cd.plain) {
+      const p = cd.plain;
+      const extra = cd.eocd - (p.cdOff + p.cdSize);
+      if (extra >= 0) tryAt(p.cdOff + extra, p.count, extra);
+      tryAt(p.cdOff, p.count, 0);
+    }
+    if (cd.shift > 0) tryAt(cd.cdOff, cd.count, 0);
+    return found;
+  }
+
   // Local headers the central directory does not list: entries hidden from
   // readers of the directory, or whole archives before this one.
-  function findHidden(b, r, res, cd, L) {
+  function findHidden(b, r, res, cd, L, also) {
     const spans = cd.entries.filter(x => x.span).map(x => x.span).sort((a, c) => a[0] - c[0]);
     // The regions no listed entry, central directory or end record covers.
     const covered = spans.slice();
@@ -532,11 +767,17 @@ const ZipRecover = (() => {
       p = Math.max(p, s[1]);
     }
     if (p < r.n) gaps.push([p, r.n]);
-    const hidden = [];
+    let hidden = [];
     for (const g of gaps) {
       if (g[1] - g[0] < 30) continue;
-      scanLocal(b, r, g[0], g[1], L.entries, hidden);
+      scanLocal(b, r, g[0], g[1], L.entries, hidden, res.budget);
       if (hidden.length >= L.entries) break;
+    }
+    // What only a streaming reader reaches (inside the bytes the directory
+    // gives another entry).
+    if (also && also.length) {
+      const at = new Set(hidden.map(x => x.at));
+      hidden = hidden.concat(also.filter(x => !at.has(x.at))).sort((a, c) => a.at - c.at);
     }
     if (!hidden.length) return;
     // Split them into whole archives (closed by an end record of their own)
@@ -805,7 +1046,7 @@ const ZipRecover = (() => {
     return new Set(res.entries.map(x => x.name));
   }
 
-  return Object.freeze({ read, build, mayHold, names, prefixKind, inflatePart, forOwnInflater, METHODS, _scanLocal: scanLocal, _reader: reader });
+  return Object.freeze({ read, build, mayHold, names, prefixKind, inflatePart, deflateEnd, forOwnInflater, METHODS, _scanLocal: scanLocal, _reader: reader });
 })();
 
 if (typeof window !== 'undefined') window.ZipRecover = ZipRecover;
