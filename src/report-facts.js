@@ -255,6 +255,78 @@ const ReportFacts = (() => {
     goBuild(out, p);
   }
 
+  // A .NET assembly's metadata (pe.dotnet.assembly, dotnet-assembly.js),
+  // and an apphost's bundle (pe.dotnetHost).
+  function dotnet(out, f) {
+    const p = f.peInfo;
+    const dn = p && p.dotnet && p.dotnet.assembly;
+    const h = p && p.dotnetHost;
+    if (h) {
+      out.fields('dotnet.host', '.NET apphost', [
+        ['Starts', h.target], ['Single-file bundle', h.bundle ? 'version ' + h.bundle.major + '.' + h.bundle.minor + ', ' + h.bundle.files.length + ' files' : null],
+        ['Bundle ID', h.bundle && h.bundle.id],
+      ]);
+      if (h.bundle) out.table('dotnet.bundle', 'Bundled files', ['Path', 'Type', 'Size', 'Compressed'],
+        arr(h.bundle.files).map(x => [str(x.path), str(x.type), x.size, x.compressedSize || null]));
+    }
+    if (!dn) return;
+    if (!dn.ok) {
+      out.fields('dotnet', '.NET assembly', [['Metadata', 'not read: ' + arr(dn.problems).join('; ')]]);
+      return;
+    }
+    out.skipMetadata.push('Assembly', 'Public Key Token', 'MVID', 'Target Framework', 'Managed Entry Point', '.NET Application',
+      '.NET Types / Methods', 'String Literals', 'P/Invoke Imports', 'Managed Resources');
+    const id = dn.identity || {};
+    const c = dn.counts || {};
+    const ep = dn.entryPoint || {};
+    out.fields('dotnet', '.NET assembly', [
+      ['Assembly', id.name], ['Version', id.version], ['Culture', id.culture], ['Public key token', id.publicKeyToken],
+      ['Module', id.module], ['MVID', id.mvid], ['Target framework', id.targetFramework],
+      ['Application', join(dn.shape, '; ')],
+      ['Entry point', ep.name || (ep.native ? 'native entry point' : ep.file ? 'in module ' + ep.file : null)],
+      ['Types', c.types], ['Methods', c.methods], ['Fields', c.fields], ['String literals', c.strings],
+      ['Members referenced', c.memberRefs], ['P/Invoke imports', c.pinvoke || null], ['Resources', c.resources || null],
+      ['Metadata version', dn.metadata && dn.metadata.version], ['Table stream', dn.metadata && dn.metadata.tablesStream],
+      ['Not read', arr(dn.problems).concat(arr(dn.limits)).join('; ') || null],
+    ]);
+    out.table('dotnet.attributes', 'Assembly attributes', ['Attribute', 'Value'], arr(id.attributes).map(a => [str(a[0]), str(a[1])]));
+    out.table('dotnet.protection', 'Obfuscation and protection', ['What', 'Evidence'], arr(dn.obfuscation).map(o => [str(o.name), str(o.evidence)]));
+    out.table('dotnet.notable', 'Framework members an analyst looks for first', ['What', 'Member', 'Called from'],
+      arr(dn.notable).map(n => [str(n.group), str(n.api), join(n.callers)]));
+    out.table('dotnet.pinvoke', 'Native imports (P/Invoke)', ['DLL', 'Function', 'Declared as', 'Called from'],
+      arr(dn.pinvoke).map(x => [str(x.dll), str(x.name), str(x.method), join(x.callers)]));
+    if (dn.reach) {
+      const r = dn.reach;
+      out.fields('dotnet.reach', 'What the entry point reaches', [
+        ['From', join(r.from)], ['Methods reached', r.methods],
+        ['Native imports', join(r.pinvoke)], ['Framework members', join(r.apis.slice(0, 80))],
+      ], { keys: 'loupe' });
+    }
+    out.table('dotnet.resources', 'Managed resources', ['Resource', 'Size', 'Holds', 'Visibility'],
+      arr(dn.resources).map(x => [str(x.name), x.where ? null : x.size,
+        x.where || (x.format === '.resources' ? '.resources, ' + arr(x.entries).length + ' entries'
+          : x.format === 'costura' ? 'Costura: ' + x.costura.name + (x.costura.compressed ? ' (deflate)' : '') : x.magic || null),
+        x.public ? 'public' : 'private']));
+    const entries = [];
+    for (const x of arr(dn.resources)) {
+      for (const e of arr(x.entries)) {
+        entries.push([str(x.name), str(e.name), str(e.type).replace(/^ResourceTypeCode\./, '').split(',')[0],
+          e.value !== undefined && e.value !== null ? str(e.value) : (e.carved ? e.carved.size + ' bytes (' + (e.magic || 'data') + ') inside the serialized object' : e.size + ' bytes' + (e.magic ? ' (' + e.magic + ')' : ''))]);
+      }
+    }
+    out.table('dotnet.resourceEntries', '.resources entries', ['Resource', 'Name', 'Type', 'Value'], entries, { detail: entries.length > 40 });
+    out.table('dotnet.arrays', 'Array initialisers (static data)', ['Field', 'Size', 'Entropy', 'First bytes', 'Used by'],
+      arr(dn.arrays).map(a => [str(a.field), a.size, a.entropy, str(a.head), join(a.users)]));
+    out.table('dotnet.strings', 'String literals and the methods that load them', ['String', 'Loaded by'],
+      arr(dn.strings).map(x => [str(x.value), join(x.users)]), { detail: true });
+    out.table('dotnet.references', 'Referenced assemblies', ['Assembly', 'Version', 'Public key token'],
+      arr(dn.references).map(x => [str(x.name), str(x.version), str(x.token)]), { detail: true });
+    out.table('dotnet.apis', 'Members it references, by type', ['Type', 'Members', 'Call sites'],
+      arr(dn.apis).map(a => [str(a.type), join(a.members), a.callers || null]), { detail: true });
+    out.table('dotnet.types', 'Types', ['Type', 'Kind', 'Base', 'Methods', 'Fields'],
+      arr(dn.types).map(t => [str(t.name), str(t.kind), str(t.base), t.methods, t.fields]), { detail: true });
+  }
+
   function elf(out, f) {
     const e = f.elfInfo;
     if (!e) return;
@@ -663,7 +735,7 @@ const ReportFacts = (() => {
   }
 
   const PRODUCERS = Object.freeze([
-    triage, pe, elf, macho, mitre, autoExec, x509, jar, clickOnce, msix, browserExt, msi, html, hta,
+    triage, pe, dotnet, elf, macho, mitre, autoExec, x509, jar, clickOnce, msix, browserExt, msi, html, hta,
     relabel, mof, xslt, scf, libraryMs, wasm, pcap, recorded,
   ]);
 

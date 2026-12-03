@@ -654,6 +654,16 @@ APP_JS_FILES = [
     # that pass `this._le`. Must load BEFORE pe / elf / macho
     # renderers below.
     'src/binary-reader.js',
+    # dotnet-metadata.js — ECMA-335 metadata reader (tables, heaps,
+    # signatures, IL tokens); dotnet-resources.js — `.resources`, Costura
+    # and single-file bundle containers; dotnet-assembly.js — what a .NET
+    # assembly is, does and carries (needs the two above, inner-files.js,
+    # binary-overlay.js, decompressor.js); dotnet-view.js — its cards in
+    # the PE view. All four before pe-renderer.js, which calls them.
+    'src/renderers/dotnet-metadata.js',
+    'src/renderers/dotnet-resources.js',
+    'src/renderers/dotnet-assembly.js',
+    'src/renderers/dotnet-view.js',
     'src/renderers/pe-renderer.js',
     'src/renderers/elf-renderer.js',
     'src/renderers/macho-renderer.js',

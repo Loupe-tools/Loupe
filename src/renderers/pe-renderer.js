@@ -1704,11 +1704,12 @@ class PeRenderer {
       const strongNameRva    = this._u32(bytes, clrOff + 32);
       const strongNameSize   = this._u32(bytes, clrOff + 36);
 
-      // Sanity check: cb should be 72 on any real CLR header
-      if (cb !== 72 && cb !== 0x48) {
-        // Be permissive — some tooling writes slightly different sizes.
-        // Only reject obviously bogus values.
-        if (cb < 48 || cb > 256) return null;
+      // Compilers write 72. The CLR does not insist, and protectors
+      // change it: an odd size is still a CLR header when its metadata
+      // root is there (`BSJB`); without one it is not taken for one.
+      if (cb < 48 || cb > 256) {
+        const md = metadataRva > 0 ? this._rvaToOffset(metadataRva, sections) : -1;
+        if (!(md >= 0 && md + 4 <= bytes.length && this._u32(bytes, md) === 0x424A5342)) return null;
       }
 
       const isILOnly         = !!(flags & 0x00000001);
@@ -2307,13 +2308,26 @@ class PeRenderer {
       // populated; _parseClrHeader() surfaces the runtime version and
       // the IL-only / strong-name flags — the three pivots an analyst
       // cares about when triaging a managed sample.
-      if (pe.dotnet) {
+      // The analysis (findings.peInfo) carries the metadata model; this
+      // parse does not repeat it.
+      const ape = (this._findings && this._findings.peInfo) || pe;
+      const dnMembers = (this._findings && Array.isArray(this._findings._innerFiles)) ? this._findings._innerFiles : [];
+      const dnCards = (ape.dotnet && ape.dotnet.assembly && ape.dotnet.assembly.ok && typeof DotnetView !== 'undefined')
+        ? DotnetView.sections(ape, this, { members: dnMembers }) : [];
+      if (dnCards.length) {
+        for (const c of dnCards) wrap.appendChild(c);
+        wrap.appendChild(this._renderSection('🔷 .NET CLR Header', this._renderDotnet(pe), 0, { cardId: 'dotnet-clr' }));
+      } else if (pe.dotnet) {
         wrap.appendChild(this._renderSection(
           '🔷 .NET CLR Header',
           this._renderDotnet(pe),
           0,
           { cardId: 'dotnet' }
         ));
+      }
+      if (ape.dotnetHost && typeof DotnetView !== 'undefined') {
+        const hostCard = DotnetView.hostSection(ape, this, { members: dnMembers });
+        if (hostCard) wrap.appendChild(hostCard);
       }
 
       // ── Authenticode Certificates ──────────────────────────────────
@@ -2392,7 +2406,14 @@ class PeRenderer {
     const _filterVi = arr => _viSuppress.size
       ? arr.filter(s => !_viSuppress.has(s))
       : arr;
-    if (this._lastStrings) {
+    // A .NET program's text (its string literals and resource strings,
+    // `findings._viewText`) comes first; raw strings that are one of those
+    // literals are not repeated.
+    const dnText = (this._findings && typeof this._findings._viewText === 'string') ? this._findings._viewText : '';
+    if (this._lastStrings && dnText) {
+      const lits = new Set(dnText.split('\n'));
+      wrap._rawText = lfNormalize(dnText + '\n' + _filterVi(this._lastStrings.filter(x => !lits.has(x))).join('\n'));
+    } else if (this._lastStrings) {
       wrap._rawText = lfNormalize(_filterVi(this._lastStrings).join('\n'));
     } else if (wrap._fallbackStrings) {
       wrap._rawText = lfNormalize(_filterVi(wrap._fallbackStrings).join('\n'));
@@ -3515,6 +3536,14 @@ class PeRenderer {
         fileCutShort(findings, 'the program', bytes.length, need, 'medium', Math.max(512, Math.min(align, 65536)));
       }
 
+      // ── .NET: the metadata, and the files a managed program carries ─
+      // (src/renderers/dotnet-assembly.js). An apphost (the native
+      // launcher `dotnet publish` writes) names the DLL it starts and may
+      // carry a single-file bundle.
+      const dn = pe.dotnet ? this._analyseDotnet(bytes, pe) : null;
+      const dnHost = (!pe.dotnet && typeof DotnetAssembly !== 'undefined') ? DotnetAssembly.host(bytes) : null;
+      if (dnHost) pe.dotnetHost = dnHost;
+
       const issues = [];
       let riskScore = 0;
       findings.riskReasons = [];
@@ -3616,7 +3645,9 @@ class PeRenderer {
           // run inside the same process.
           _bumpRisk('.NET mixed-mode assembly — embeds native (non-IL) code paths alongside managed IL', 0.5, 'low', 'dotnet');
         }
+        if (dn) this._dotnetFindings(findings, dn);
       }
+      if (dnHost) this._dotnetHostFindings(findings, dnHost);
 
 
       // ── Security feature checks ────────────────────────────────────
@@ -3662,13 +3693,17 @@ class PeRenderer {
       // Drives `_weight()` below — ubiquitous-API capability bumps are
       // scaled down on large signed-trusted media-SDK / system-utility
       // binaries, where those APIs are normal infrastructure usage.
+      // A managed program's native imports are its P/Invoke declarations:
+      // the import rules below read them as they read the import table.
+      const pinvokeImports = this._pinvokeImports(dn);
+      const allImports = (pe.imports || []).concat(pinvokeImports);
       const _capImportsForClass = [];
-      for (const imp of (pe.imports || [])) {
+      for (const imp of allImports) {
         for (const fn of (imp.functions || [])) {
           if (fn && fn.name) _capImportsForClass.push(String(fn.name).toLowerCase());
         }
       }
-      const _capDylibsForClass = (pe.imports || []).map(i => String(i.dllName || '').toLowerCase());
+      const _capDylibsForClass = allImports.map(i => String(i.dllName || '').toLowerCase());
       const binaryClass = (typeof BinaryClass !== 'undefined' && BinaryClass.classify)
         ? BinaryClass.classify({
             sizeBytes: bytes.length,
@@ -3759,7 +3794,7 @@ class PeRenderer {
 
       // ── Suspicious imports ─────────────────────────────────────────
       const suspiciousImports = [];
-      for (const imp of pe.imports) {
+      for (const imp of allImports) {
         for (const fn of imp.functions) {
           if (fn.isSuspicious) {
             suspiciousImports.push({ dll: imp.dllName, func: fn.name, info: fn.suspiciousInfo });
@@ -3865,7 +3900,8 @@ class PeRenderer {
       // the joined synthetic buffer, not PE file bytes — so we carry only
       // _highlightText (the raw match) and let the sidebar's text-search
       // click-to-focus locate the string in the rendered strings pane.
-      const allStrings = [...pe.strings.ascii, ...pe.strings.unicode].join('\n');
+      const dnLiterals = (dn && dn.ok) ? dn.strings.map(x => x.value) : [];
+      const allStrings = [...pe.strings.ascii, ...pe.strings.unicode, ...dnLiterals].join('\n');
       const _urlRx = /https?:\/\/[^\s"'<>()\[\]{}\u0000-\u001F]{6,}/g;
       // ReDoS-hardened: server name ≤255, segments ≤255, depth ≤32.
       const _uncRx = /\\\\[\w.\-]{2,255}(?:\\[\w.\-]{1,255}){1,32}/g;
@@ -3875,10 +3911,26 @@ class PeRenderer {
       // `stripDerTail` (constants.js) is the shared cleaner — see there
       // for the full rationale and the `{1,3}` floor that keeps URLs
       // ending in `<non-digit>0` (e.g. `…/v1.0`, `…/foo0`) intact.
+      // A URL in a .NET string literal first, with the method that loads it.
+      const dnUrls = new Set();
+      if (dn && dn.ok) {
+        for (const lit of dn.strings) {
+          if (dnUrls.size >= URL_CAP) break;
+          for (const m of lit.value.matchAll(_urlRx)) {
+            const url = m[0];
+            if (dnUrls.has(url) || dnUrls.size >= URL_CAP) continue;
+            dnUrls.add(url);
+            pushIOC(findings, {
+              type: IOC.URL, value: url, severity: 'info', highlightText: url,
+              note: lit.users.length ? 'string literal in ' + lit.users[0] : 'string literal',
+            });
+          }
+        }
+      }
       const urlMatches = [...new Set(
         [...allStrings.matchAll(_urlRx)].map(m => stripDerTail(m[0])),
-      )];
-      for (const url of urlMatches.slice(0, URL_CAP)) {
+      )].filter(u => !dnUrls.has(u));
+      for (const url of urlMatches.slice(0, Math.max(0, URL_CAP - dnUrls.size))) {
         // Skip URLs that match a cert URL already pushed from parsed
         // certificates above (clean cert version has better metadata).
         let isCertUrl = false;
@@ -3890,10 +3942,10 @@ class PeRenderer {
           type: IOC.URL, value: url, severity: 'info', highlightText: url,
         });
       }
-      if (urlMatches.length > URL_CAP) {
+      if (urlMatches.length + dnUrls.size > URL_CAP) {
         pushIOC(findings, {
           type: IOC.INFO,
-          value: `URL extraction truncated at ${URL_CAP} — binary contains ${urlMatches.length} unique URLs`,
+          value: `URL extraction truncated at ${URL_CAP} — binary contains ${urlMatches.length + dnUrls.size} unique URLs`,
           severity: 'info',
         });
       }
@@ -4258,13 +4310,13 @@ class PeRenderer {
       // imports / strings pane. Severity contributes to the risk score.
       try {
         const capImports = [];
-        for (const imp of (pe.imports || [])) {
+        for (const imp of allImports) {
           for (const fn of (imp.functions || [])) {
             if (fn && fn.name) capImports.push(String(fn.name).toLowerCase());
           }
         }
-        const capDylibs = (pe.imports || []).map(i => String(i.dllName || '').toLowerCase());
-        const capStrings = [...pe.strings.ascii, ...pe.strings.unicode];
+        const capDylibs = allImports.map(i => String(i.dllName || '').toLowerCase());
+        const capStrings = [...pe.strings.ascii, ...pe.strings.unicode, ...dnLiterals];
         const caps = (typeof Capabilities !== 'undefined' && Capabilities && Capabilities.detect)
           ? Capabilities.detect({ format: 'pe', imports: capImports, dylibs: capDylibs, strings: capStrings })
           : [];
@@ -4409,10 +4461,153 @@ class PeRenderer {
       findings.autoExec = ['PE parsing partially failed: ' + e.message];
     }
 
+    // ── .NET: the files it carries, and its text ──────────────────────
+    // Each resource, `.resources` entry, Costura assembly, large array
+    // initialiser and bundled file is a member the contents scan analyses
+    // by its bytes. The string literals (and resource strings) are the
+    // text the indicator sweep and the decoders read (`_viewText`), and
+    // follow the file's bytes in the YARA input.
+    try {
+      const pe = findings.peInfo;
+      const dn = pe && pe.dotnet && pe.dotnet.assembly;
+      const members = [];
+      if (dn && dn.ok && typeof DotnetAssembly !== 'undefined') members.push(...DotnetAssembly.innerFiles(dn, bytes));
+      if (pe && pe.dotnetHost && typeof DotnetAssembly !== 'undefined') members.push(...DotnetAssembly.hostInnerFiles(pe.dotnetHost, bytes));
+      if (members.length) findings._innerFiles = members;
+      const text = (dn && dn.ok && typeof DotnetAssembly !== 'undefined') ? DotnetAssembly.text(dn) : '';
+      if (text) {
+        findings._viewText = text;
+        findings.augmentedBuffer = PeRenderer.yaraInput(bytes, text);
+        // The report's text of a managed program is this, by its name.
+        findings.reportBodies = (findings.reportBodies || []).concat([{ key: 'strings', label: 'String literals and resource strings', lang: 'text', text }]);
+        findings.reportFileText = false;
+      }
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw e;
+      analysisIncomplete(findings, 'the files the .NET program carries were not listed', e.message, 'medium');
+    }
+
     // Stash for render(): the shared _loadFile path calls analyzeForSecurity()
     // on this same instance before render(), so render() can reach the
     // completed findings for the Tier-A triage band without a second pass.
     this._findings = findings;
     return findings;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════
+  //  .NET (src/renderers/dotnet-assembly.js does the reading)
+  // ═══════════════════════════════════════════════════════════════════════
+
+  // The file offset of an RVA as the loader maps it: inside a section's
+  // raw data, or in the headers. -1 when the bytes are not in the file.
+  _dotnetOffset(rva, pe) {
+    const r = rva >>> 0;
+    for (const s of pe.sections) {
+      const size = s.virtualSize || s.rawDataSize;
+      if (r >= s.virtualAddress && r < s.virtualAddress + size) {
+        const d = r - s.virtualAddress;
+        return d < s.rawDataSize ? s.rawDataOffset + d : -1;
+      }
+    }
+    const hdr = (pe.optional && pe.optional.sizeOfHeaders) || 0;
+    return r < hdr ? r : -1;
+  }
+
+  _dotnetSectionEnd(rva, pe) {
+    const r = rva >>> 0;
+    for (const s of pe.sections) {
+      const size = s.virtualSize || s.rawDataSize;
+      if (r >= s.virtualAddress && r < s.virtualAddress + size) return s.rawDataOffset + Math.min(s.rawDataSize, size);
+    }
+    return (pe.optional && pe.optional.sizeOfHeaders) || 0;
+  }
+
+  _analyseDotnet(bytes, pe) {
+    if (typeof DotnetAssembly === 'undefined') return null;
+    let dn;
+    try {
+      dn = DotnetAssembly.analyse(bytes, pe.dotnet, (rva) => this._dotnetOffset(rva, pe), { sectionEnd: (rva) => this._dotnetSectionEnd(rva, pe) });
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw e;
+      dn = { ok: false, problems: ['the metadata reader stopped: ' + e.message], limits: [], oddities: [] };
+    }
+    pe.dotnet.assembly = dn;
+    return dn;
+  }
+
+  // P/Invoke declarations as import-table entries ({ dllName, functions }),
+  // flagged as the import table's functions are.
+  _pinvokeImports(dn) {
+    if (!dn || !dn.ok || !dn.pinvoke || !dn.pinvoke.length) return [];
+    const byDll = new Map();
+    for (const p of dn.pinvoke) {
+      let dll = String(p.dll || '').trim();
+      if (dll && !/\.[a-z0-9]{2,4}$/i.test(dll)) dll += '.dll';
+      dll = dll || '(no module)';
+      let e = byDll.get(dll.toLowerCase());
+      if (!e) { e = { dllName: dll, functions: [], pinvoke: true }; byDll.set(dll.toLowerCase(), e); }
+      if (e.functions.some(f => f.name === p.name)) continue;
+      const info = PeRenderer.SUSPICIOUS_APIS[p.name] || null;
+      e.functions.push({ name: p.name, isSuspicious: !!info, suspiciousInfo: info, pinvoke: true });
+    }
+    return Array.from(byDll.values());
+  }
+
+  // The YARA input of a managed program: its bytes, then its string
+  // literals and resource strings as UTF-8, so rules that look for text
+  // see the code's strings whole (the bytes hold them as UTF-16).
+  static yaraInput(bytes, text) {
+    const t = new TextEncoder().encode('\n' + text);
+    const out = new Uint8Array(bytes.length + t.length);
+    out.set(bytes, 0);
+    out.set(t, bytes.length);
+    return out.buffer;
+  }
+
+  _dotnetFindings(findings, dn) {
+    if (!dn.ok) {
+      analysisIncomplete(findings, 'the .NET metadata could not be read', (dn.problems || []).join('; '), 'medium');
+      return;
+    }
+    const id = dn.identity || {};
+    const m = findings.metadata;
+    if (id.name) m['Assembly'] = id.name + (id.version ? ' ' + id.version : '') + (id.culture ? ' (' + id.culture + ')' : '');
+    if (id.publicKeyToken) m['Public Key Token'] = id.publicKeyToken;
+    if (id.mvid) m['MVID'] = id.mvid;
+    if (id.targetFramework) m['Target Framework'] = id.targetFramework;
+    if (dn.entryPoint && dn.entryPoint.name) m['Managed Entry Point'] = dn.entryPoint.name;
+    if (dn.shape && dn.shape.length) m['.NET Application'] = dn.shape.join('; ');
+    const c = dn.counts || {};
+    m['.NET Types / Methods'] = (c.types || 0).toLocaleString('en-US') + ' / ' + (c.methods || 0).toLocaleString('en-US');
+    if (c.strings) m['String Literals'] = c.strings.toLocaleString('en-US');
+    if (c.pinvoke) m['P/Invoke Imports'] = c.pinvoke.toLocaleString('en-US');
+    if (c.resources) m['Managed Resources'] = c.resources.toLocaleString('en-US');
+    if (dn.problems.length) {
+      analysisIncomplete(findings, 'parts of the .NET metadata could not be read', dn.problems.slice(0, 4).join('; '), 'medium');
+    }
+    if (dn.limits && dn.limits.length) {
+      analysisIncomplete(findings, 'the .NET metadata was read only in part', dn.limits.join('; '), 'info');
+    }
+    // Protectors and the signs of one: facts, listed at info.
+    for (const o of dn.obfuscation || []) {
+      pushIOC(findings, {
+        type: IOC.PATTERN,
+        value: '.NET protection: ' + o.name,
+        severity: 'info',
+        note: o.evidence,
+        _noDomainSibling: true,
+      });
+    }
+  }
+
+  _dotnetHostFindings(findings, h) {
+    const m = findings.metadata;
+    if (h.target) m['.NET Apphost Starts'] = h.target;
+    if (h.bundle) {
+      m['Format'] = '.NET single-file bundle';
+      m['Bundle Files'] = String(h.bundle.files.length);
+      if (h.bundle.id) m['Bundle ID'] = h.bundle.id;
+    }
+    if (h.problems.length) analysisIncomplete(findings, 'the .NET single-file bundle could not be read in full', h.problems.slice(0, 3).join('; '), 'medium');
   }
 }
