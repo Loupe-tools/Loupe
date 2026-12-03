@@ -84,8 +84,15 @@ Object.assign(EncodedContentDetector.prototype, {
     // separator byte. The separator is fixed across the whole run; we
     // accept the longest run we can grow from each starting position.
     const seenSpans = new Set();
+    // The end of the last run read, per stride and phase: a start inside
+    // it, on its stride, is the same run without its head (it ends where
+    // that one ended and was judged with it). Without this a long run
+    // that is not a candidate is read again from each of its blocks.
+    const readTo = new Array(40).fill(0);
     const tryStride = (i, stride) => {
       if (i + stride * 4 > text.length) return null;
+      const phase = stride * 8 + (i % stride);
+      if (i < readTo[phase]) return null;
       const sep = text.charCodeAt(i + stride - 1);
       // Reject if separator is an alnum or doesn't repeat at the
       // expected positions early on.
@@ -100,6 +107,7 @@ Object.assign(EncodedContentDetector.prototype, {
       // Need at least 4 strides (≥ 4 real chars decoded).
       if (runs < 4) return null;
       const endExclusive = j;  // last stride didn't include separator past end
+      readTo[phase] = endExclusive;
       const key = `${i}:${endExclusive}:${stride}`;
       if (seenSpans.has(key)) return null;
       // Build the collapsed string by taking (stride - 1) chars from
@@ -228,7 +236,9 @@ Object.assign(EncodedContentDetector.prototype, {
           if (candidates.length >= this.maxCandidatesPerType) return candidates;
           searchFrom = end;
         } else {
-          searchFrom = first + lit.length;
+          // Past the run just read: a later separator in it starts the
+          // same run without its head.
+          searchFrom = Math.max(first + lit.length, pos);
         }
       }
     }
