@@ -27,14 +27,19 @@ test.describe('Java renderer', () => {
     expect(ruleNames(findings)).toContain('Info_Contains_Java_Class');
   });
 
-  // example.jar is the open-source Wurst Minecraft client: library-level
-  // capabilities (reflection, crypto, networking) only, so medium.
+  // example.jar is the open-source Wurst Minecraft client: it uses
+  // reflection, ciphers, HTTP and Minecraft's session API, as clients do,
+  // and nothing in one class does what malware does, so low. The view
+  // lists what the analyser found.
   test('plain .jar enumerates entries + URL strings', async () => {
     const findings = await loadFixture(ctx.page, 'examples/java/example.jar');
     expect(findings.iocTypes).toContain('URL');
     expect(findings.iocTypes).toContain('Domain');
-    expect(findings.risk).toBe('medium');
+    expect(findings.risk).toBe('low');
     expect(ruleNames(findings)).toContain('Info_Contains_Java_JAR');
+    expect(findings.iocs.some(i => /^Uses: /.test(i.value))).toBe(true);
+    const pane = await ctx.page.locator('.jar-findings-pane').innerText();
+    expect(pane).toMatch(/Uses \(listed, not rated/i);
   });
 
   test('.war routes via archive viewer', async () => {
@@ -47,8 +52,25 @@ test.describe('Java renderer', () => {
     expect(ruleNames(findings)).toContain('Info_Contains_Java_JAR');
   });
 
-  // Class files are deflated; the Java rules see their constant pools
-  // through the JAR's augmented YARA input.
+  // A mod with fractureiser's stage-0 shape, and its benign twin: the
+  // verdict and the view's findings pane say the same thing.
+  test('mod-stage-loader.jar: remote class loading, shown in the view', async () => {
+    const findings = await loadFixture(ctx.page, 'examples/java/mod-stage-loader.jar');
+    expect(findings.risk).toBe('high');
+    const why = (findings.verdict?.drivers || []).map(d => d.label).join(' | ');
+    expect(why).toMatch(/Loads classes from a remote URL and runs them \(com\.example\.coolmod\.CoolMod\)/);
+    const pane = await ctx.page.locator('.jar-findings-pane').innerText();
+    expect(pane).toContain('Loads classes from a remote URL and runs them');
+    expect(pane).toContain('com.example.coolmod.CoolMod');
+  });
+
+  test('plugin-loader.jar: a URLClassLoader over a local folder is low', async () => {
+    const findings = await loadFixture(ctx.page, 'examples/java/plugin-loader.jar');
+    expect(findings.risk).toBe('low');
+  });
+
+  // Class files are deflated; the Java rules see each class's calls and
+  // strings through the JAR's augmented YARA input.
   test('stealer-loader.jar: stealer paths, remote class loading, shell', async () => {
     const findings = await loadFixture(ctx.page, 'examples/java/stealer-loader.jar');
     const rules = ruleNames(findings);
@@ -56,5 +78,8 @@ test.describe('Java renderer', () => {
       expect.soft(rules, r).toContain(r);
     }
     expect(isRiskAtLeast(findings.risk, 'high')).toBe(true);
+    const why = (findings.verdict?.drivers || []).map(d => d.label).join(' | ');
+    expect(why).toMatch(/Reads credential stores/);
+    expect(why).toMatch(/Loads classes from a remote URL/);
   });
 });

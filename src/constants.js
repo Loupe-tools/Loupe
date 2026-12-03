@@ -102,6 +102,16 @@ const PARSER_LIMITS = Object.freeze({
   INNER_FILE_MS:                   30_000,
   INNER_TEXT_BYTES:                2 * 1024 * 1024,
 
+  // ── Java archives (src/renderers/jar-renderer.js) ────────
+  // Every class of a JAR is read for what its code does. Past any of
+  // these the rest are not analysed and the findings say how many.
+  //   JAR_MAX_CLASSES      class files read per archive.
+  //   JAR_MAX_CLASS_BYTES  inflated class bytes read per archive.
+  //   JAR_CLASS_TIME_MS    wall-clock budget for reading them.
+  JAR_MAX_CLASSES:                 30_000,
+  JAR_MAX_CLASS_BYTES:             128 * 1024 * 1024,
+  JAR_CLASS_TIME_MS:               12_000,
+
   // ── Report model (src/report-model.js) ───────────────────
   // The report of a file is a tree of what Loupe found in it. The
   // contents scan keeps a report node for each file it analyses (not

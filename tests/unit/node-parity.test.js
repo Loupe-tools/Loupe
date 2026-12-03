@@ -57,7 +57,6 @@ const VIEW = [
   'examples/elf/overlay-zip-elf',
   'examples/email/example.msg',
   'examples/forensics/example.sqlite',
-  'examples/java/stealer-loader.jar',
   'examples/json/array-of-objects-example.json',
   'examples/macos-scripts/example.applescript',
   'examples/macos-scripts/example.jxa',

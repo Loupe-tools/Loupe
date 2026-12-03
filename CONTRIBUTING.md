@@ -1200,6 +1200,25 @@ installers, packages and their unpacked files and compare tiers with
 `main` (`node dist/loupe-mcp.js analyse FILE`, or a script around
 `LoupeAnalyser` for a list); a benign file that rises needs a reason.
 
+**Java archives.** A JAR or class file is rated for what its code does,
+not for the APIs it uses (`src/renderers/java-class.js` reads each class:
+its method references, literal strings and strings built from byte arrays;
+`JavaBehaviour.assess` in `src/renderers/java-behaviour.js` rates). The unit
+is a class with its nested classes (`a/B`, `a/B$1`): a rated construct needs
+all its pieces there (a socket, a shell and both streams; a download, a
+write and an exec; a URLClassLoader on a URL the class builds and a class
+run by name; `defineClass` beside a cipher or Base64). What one class calls
+on its own is listed in the "Uses" row; Java agents, native libraries,
+scripts and nested JARs are listed, and the contents scan rates each bundled
+file on its own. Add a pattern only with the benign twin that differs from
+it, and pin both in `tests/helpers/java-samples.js` (built by
+`tests/helpers/java-class-builder.js`, checked in
+`tests/unit/jar-behaviour.test.js`). The `Java_*` rules see each class as a
+block of lines (`JarRenderer.yaraLines`): a rule that needs two things in
+one class looks for them between `\x1e` separators. Measure a change on real
+JARs from Maven Central, Fabric / Forge mods and agents with the Node build,
+as for installers.
+
 ### IOC Push Helpers & Checklist
 
 Two helpers in `src/constants.js`:

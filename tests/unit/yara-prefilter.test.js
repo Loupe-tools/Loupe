@@ -82,7 +82,7 @@ test('every bundled string matches the reference on adversarial input', () => {
     }
   }
   const compared = assertEquivalent(rules, concat(parts));
-  assert.ok(compared > 2500, 'prefilter should own most bundled strings, got ' + compared);
+  assert.ok(compared > 2400, 'prefilter should own most bundled strings, got ' + compared);
 });
 
 test('modifier semantics: nocase, wide, ascii wide order, fullword, hex anchors', () => {

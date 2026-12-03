@@ -1,6 +1,14 @@
-// jar-renderer.js — JAR/WAR/EAR/CLASS file analyzer for Java security analysis
-// Parses Java archives (ZIP-based) and standalone .class files.
-// Extracts MANIFEST.MF, class file metadata, constant pool strings, dependencies.
+// jar-renderer.js — Java archives (JAR / WAR / EAR) and standalone class files.
+//
+// The analyser reads every class (within PARSER_LIMITS.JAR_*) with
+// JavaClass.read and rates what the code does with JavaBehaviour.assess:
+// a construct malware needs, in one class and its nested classes (a
+// reverse shell, a download that is run, classes defined from decrypted
+// bytes…). The APIs a class calls on their own are listed, not rated:
+// every large library has them all. What the archive bundles besides its
+// classes (native libraries, scripts, nested JARs) is analysed on its own
+// by the contents scan. The view shows what the analyser found
+// (`findings.jarInfo`, `findings._jarView`).
 
 class JarRenderer {
 
@@ -9,7 +17,8 @@ class JarRenderer {
     45: '1.1', 46: '1.2', 47: '1.3', 48: '1.4', 49: '5', 50: '6',
     51: '7', 52: '8', 53: '9', 54: '10', 55: '11', 56: '12',
     57: '13', 58: '14', 59: '15', 60: '16', 61: '17', 62: '18',
-    63: '19', 64: '20', 65: '21', 66: '22', 67: '23', 68: '24'
+    63: '19', 64: '20', 65: '21', 66: '22', 67: '23', 68: '24',
+    69: '25', 70: '26', 71: '27', 72: '28'
   };
 
   // ── Class access flags ──────────────────────────────────────────────────
@@ -18,99 +27,6 @@ class JarRenderer {
     0x0400: 'ABSTRACT', 0x1000: 'SYNTHETIC', 0x2000: 'ANNOTATION', 0x4000: 'ENUM',
     0x8000: 'MODULE'
   };
-
-  // ── Suspicious Java APIs / classes (for constant pool string scanning) ──
-  // High is kept for calls that act on the system or fetch code (exec,
-  // URLClassLoader, setSecurityManager, agents). Capabilities every large
-  // library has (serialization, JNDI, script engines, JNI) are medium.
-  static SUSPICIOUS_APIS = {
-    // Command execution
-    'Runtime.exec': { desc: 'OS command execution', severity: 'high', mitre: 'T1059' },
-    'ProcessBuilder': { desc: 'Process creation', severity: 'high', mitre: 'T1059' },
-    'Runtime.getRuntime': { desc: 'Runtime access for command execution', severity: 'high', mitre: 'T1059' },
-    // Reflection / classloading
-    'ClassLoader': { desc: 'Dynamic class loading', severity: 'medium', mitre: 'T1620' },
-    'URLClassLoader': { desc: 'Remote class loading', severity: 'high', mitre: 'T1105' },
-    'defineClass': { desc: 'Runtime class definition', severity: 'medium', mitre: 'T1620' },
-    'java.lang.reflect': { desc: 'Reflection API usage', severity: 'medium', mitre: 'T1620' },
-    'Method.invoke': { desc: 'Reflective method invocation', severity: 'medium', mitre: 'T1620' },
-    'forName': { desc: 'Dynamic class loading by name', severity: 'medium', mitre: 'T1620' },
-    // Serialization (deserialization attacks)
-    'ObjectInputStream': { desc: 'Java deserialization', severity: 'medium', mitre: 'T1059' },
-    'readObject': { desc: 'Deserialization entry point', severity: 'medium', mitre: 'T1059' },
-    'readResolve': { desc: 'Deserialization hook', severity: 'medium', mitre: 'T1059' },
-    'Serializable': { desc: 'Serializable interface', severity: 'low', mitre: 'T1059' },
-    // JNDI / Naming (Log4Shell family)
-    'InitialContext': { desc: 'JNDI context creation', severity: 'medium', mitre: 'T1190' },
-    'jndi:': { desc: 'JNDI lookup string', severity: 'critical', mitre: 'T1190' },
-    'javax.naming': { desc: 'JNDI naming API', severity: 'medium', mitre: 'T1190' },
-    'NamingManager': { desc: 'JNDI naming manager', severity: 'medium', mitre: 'T1190' },
-    // Network
-    'Socket': { desc: 'Network socket', severity: 'medium', mitre: 'T1071' },
-    'ServerSocket': { desc: 'Server socket (listener)', severity: 'medium', mitre: 'T1571' },
-    'HttpURLConnection': { desc: 'HTTP connection', severity: 'medium', mitre: 'T1071.001' },
-    'URL.openConnection': { desc: 'URL connection', severity: 'medium', mitre: 'T1071' },
-    'DatagramSocket': { desc: 'UDP socket', severity: 'medium', mitre: 'T1071' },
-    // Crypto
-    'javax.crypto': { desc: 'Cryptographic operations', severity: 'medium', mitre: 'T1486' },
-    'Cipher': { desc: 'Encryption/decryption', severity: 'medium', mitre: 'T1486' },
-    'SecretKey': { desc: 'Secret key handling', severity: 'medium', mitre: 'T1552' },
-    'KeyGenerator': { desc: 'Key generation', severity: 'medium', mitre: 'T1486' },
-    // File system
-    'FileOutputStream': { desc: 'File write operations', severity: 'low', mitre: 'T1005' },
-    'RandomAccessFile': { desc: 'Random file access', severity: 'low', mitre: 'T1005' },
-    'Files.write': { desc: 'File write (NIO)', severity: 'low', mitre: 'T1005' },
-    // Native code
-    'System.loadLibrary': { desc: 'Native library loading', severity: 'medium', mitre: 'T1055' },
-    'System.load': { desc: 'Native library loading (path)', severity: 'medium', mitre: 'T1055' },
-    'JNI': { desc: 'Java Native Interface', severity: 'medium', mitre: 'T1055' },
-    // Script engines
-    'ScriptEngine': { desc: 'Script engine (eval)', severity: 'medium', mitre: 'T1059' },
-    'ScriptEngineManager': { desc: 'Script engine factory', severity: 'medium', mitre: 'T1059' },
-    'Nashorn': { desc: 'JavaScript engine', severity: 'medium', mitre: 'T1059.007' },
-    // Java agent / instrumentation
-    'java.lang.instrument': { desc: 'Java instrumentation API', severity: 'high', mitre: 'T1055' },
-    'Instrumentation': { desc: 'Bytecode instrumentation', severity: 'medium', mitre: 'T1055' },
-    'agentmain': { desc: 'Dynamic agent entry point', severity: 'high', mitre: 'T1055' },
-    'premain': { desc: 'Static agent entry point', severity: 'high', mitre: 'T1055' },
-    // Privilege / security
-    'SecurityManager': { desc: 'Security manager manipulation', severity: 'medium', mitre: 'T1562' },
-    'AccessController': { desc: 'Access control operations', severity: 'medium', mitre: 'T1562' },
-    'setSecurityManager': { desc: 'Security manager override', severity: 'high', mitre: 'T1562' },
-    'ProtectionDomain': { desc: 'Protection domain access', severity: 'medium', mitre: 'T1562' },
-    // Credential / keystore
-    'KeyStore': { desc: 'Keystore access', severity: 'medium', mitre: 'T1552.004' },
-    'PasswordCallback': { desc: 'Password callback handler', severity: 'medium', mitre: 'T1056' },
-  };
-
-  // ── Known obfuscator signatures ─────────────────────────────────────────
-  static OBFUSCATOR_SIGNATURES = [
-    { pattern: /^[a-z]{1,2}\/[a-z]{1,2}\/[a-z]{1,2}$/, name: 'ProGuard (aggressive)' },
-    { pattern: /Allatori/i, name: 'Allatori Obfuscator' },
-    { pattern: /zelix|ZKM/i, name: 'Zelix KlassMaster' },
-    { pattern: /DashO/i, name: 'DashO Obfuscator' },
-    { pattern: /yguard/i, name: 'yGuard Obfuscator' },
-    { pattern: /stringer/i, name: 'Stringer (string encryptor)' },
-  ];
-
-  // ── Deserialization gadget classes ──────────────────────────────────────
-  static GADGET_CLASSES = [
-    'org.apache.commons.collections.functors.InvokerTransformer',
-    'org.apache.commons.collections.functors.ChainedTransformer',
-    'org.apache.commons.collections.functors.ConstantTransformer',
-    'org.apache.commons.collections4.functors.InvokerTransformer',
-    'org.apache.commons.beanutils.BeanComparator',
-    'com.sun.org.apache.xalan.internal.xsltc.trax.TemplatesImpl',
-    'org.springframework.beans.factory.ObjectFactory',
-    'org.codehaus.groovy.runtime.ConvertedClosure',
-    'bsh.Interpreter',
-    'org.mozilla.javascript.NativeJavaObject',
-    'com.mchange.v2.c3p0.WrapperConnectionPoolDataSource',
-    'org.hibernate.property.BasicPropertyAccessor',
-    'com.alibaba.fastjson.JSON',
-    'org.apache.wicket.util.upload.DiskFileItem',
-    'org.jboss.interceptor.proxy.InterceptorMethodHandler',
-  ];
 
   // ── WAR / EAR config files ─────────────────────────────────────────────
   static CONFIG_FILES = [
@@ -123,13 +39,14 @@ class JarRenderer {
     'META-INF/spring.factories', 'META-INF/spring/', 'spring.xml',
   ];
 
-  // ── Constant pool tag types ────────────────────────────────────────────
-  static CP_TAGS = {
-    1: 'Utf8', 3: 'Integer', 4: 'Float', 5: 'Long', 6: 'Double',
-    7: 'Class', 8: 'String', 9: 'Fieldref', 10: 'Methodref',
-    11: 'InterfaceMethodref', 12: 'NameAndType', 15: 'MethodHandle',
-    16: 'MethodType', 17: 'Dynamic', 18: 'InvokeDynamic', 19: 'Module', 20: 'Package'
-  };
+  // Manifest attributes that name a class the JVM starts.
+  static ENTRY_ATTRS = ['Main-Class', 'Premain-Class', 'Agent-Class', 'Launcher-Agent-Class', 'Start-Class'];
+
+  // Bundled files that hold native code or scripts: listed (the contents
+  // scan analyses each), never rated for their extension.
+  static NATIVE_RE = /\.(?:dll|so|dylib|jnilib|exe|sys)$/i;
+  static SCRIPT_RE = /\.(?:sh|bat|cmd|ps1|vbs|js|py)$/i;
+
 
   // ═════════════════════════════════════════════════════════════════════════
   //  Static helpers
@@ -149,162 +66,12 @@ class JarRenderer {
     if (bytes.length < 10) return false;
     // CA FE BA BE magic
     if (bytes[0] !== 0xCA || bytes[1] !== 0xFE || bytes[2] !== 0xBA || bytes[3] !== 0xBE) return false;
-    // Major version at bytes 6-7 (big-endian): Java 1.1=45 through Java 24=68
+    // Major version at bytes 6-7 (big-endian): Java 1.1=45 through Java 28=72.
+    // A Mach-O fat binary shares the magic; its next word is a small arch count.
     const major = (bytes[6] << 8) | bytes[7];
-    return major >= 45 && major <= 68;
+    return major >= 45 && major <= 72;
   }
 
-  // ═════════════════════════════════════════════════════════════════════════
-  //  Parse a single .class file constant pool
-  // ═════════════════════════════════════════════════════════════════════════
-  _parseClassFile(bytes, offset = 0) {
-    if (bytes.length < offset + 10) return null;
-    const dv = new DataView(bytes.buffer, bytes.byteOffset + offset, bytes.length - offset);
-    let pos = 0;
-
-    // Magic
-    const magic = dv.getUint32(pos); pos += 4;
-    if (magic !== 0xCAFEBABE) return null;
-
-    const minorVersion = dv.getUint16(pos); pos += 2;
-    const majorVersion = dv.getUint16(pos); pos += 2;
-    const javaVersion = JarRenderer.JAVA_VERSIONS[majorVersion] || `Unknown (${majorVersion})`;
-
-    // Constant pool
-    const cpCount = dv.getUint16(pos); pos += 2;
-    const constants = [null]; // index 0 is unused
-    const strings = [];
-    const classRefs = [];
-    const methodRefs = [];
-    const fieldRefs = [];
-    const nameAndTypes = [];
-
-    for (let i = 1; i < cpCount; i++) {
-      if (pos >= dv.byteLength) break;
-      const tag = dv.getUint8(pos); pos += 1;
-
-      switch (tag) {
-        case 1: { // Utf8
-          const len = dv.getUint16(pos); pos += 2;
-          const strBytes = new Uint8Array(bytes.buffer, bytes.byteOffset + offset + pos, Math.min(len, dv.byteLength - pos));
-          let str;
-          try { str = new TextDecoder('utf-8', { fatal: false }).decode(strBytes); }
-          catch { str = ''; }
-          pos += len;
-          constants.push({ tag, value: str });
-          strings.push({ index: i, value: str });
-          break;
-        }
-        case 3: // Integer
-          constants.push({ tag, value: dv.getInt32(pos) }); pos += 4; break;
-        case 4: // Float
-          constants.push({ tag, value: dv.getFloat32(pos) }); pos += 4; break;
-        case 5: // Long
-          constants.push({ tag, value: null }); pos += 8; i++; constants.push(null); break;
-        case 6: // Double
-          constants.push({ tag, value: null }); pos += 8; i++; constants.push(null); break;
-        case 7: // Class
-          constants.push({ tag, nameIndex: dv.getUint16(pos) }); pos += 2;
-          classRefs.push(i);
-          break;
-        case 8: // String
-          constants.push({ tag, stringIndex: dv.getUint16(pos) }); pos += 2; break;
-        case 9: // Fieldref
-          constants.push({ tag, classIndex: dv.getUint16(pos), natIndex: dv.getUint16(pos + 2) }); pos += 4;
-          fieldRefs.push(i);
-          break;
-        case 10: // Methodref
-          constants.push({ tag, classIndex: dv.getUint16(pos), natIndex: dv.getUint16(pos + 2) }); pos += 4;
-          methodRefs.push(i);
-          break;
-        case 11: // InterfaceMethodref
-          constants.push({ tag, classIndex: dv.getUint16(pos), natIndex: dv.getUint16(pos + 2) }); pos += 4;
-          methodRefs.push(i);
-          break;
-        case 12: // NameAndType
-          constants.push({ tag, nameIndex: dv.getUint16(pos), descIndex: dv.getUint16(pos + 2) }); pos += 4;
-          nameAndTypes.push(i);
-          break;
-        case 15: // MethodHandle
-          constants.push({ tag }); pos += 3; break;
-        case 16: // MethodType
-          constants.push({ tag }); pos += 2; break;
-        case 17: case 18: // Dynamic / InvokeDynamic
-          constants.push({ tag }); pos += 4; break;
-        case 19: case 20: // Module / Package
-          constants.push({ tag, nameIndex: dv.getUint16(pos) }); pos += 2; break;
-        default:
-          constants.push({ tag: 0 });
-          break;
-      }
-    }
-
-    // Access flags, this_class, super_class
-    let accessFlags = 0, thisClassIdx = 0, superClassIdx = 0, interfaceCount = 0;
-    if (pos + 8 <= dv.byteLength) {
-      accessFlags = dv.getUint16(pos); pos += 2;
-      thisClassIdx = dv.getUint16(pos); pos += 2;
-      superClassIdx = dv.getUint16(pos); pos += 2;
-      interfaceCount = dv.getUint16(pos); pos += 2;
-    }
-
-    // Resolve class names
-    const resolveName = (idx) => {
-      if (!idx || !constants[idx]) return '?';
-      const c = constants[idx];
-      if (c.tag === 7 && c.nameIndex && constants[c.nameIndex]) return constants[c.nameIndex].value || '?';
-      if (c.tag === 1) return c.value || '?';
-      return '?';
-    };
-
-    const thisClass = resolveName(thisClassIdx);
-    const superClass = resolveName(superClassIdx);
-
-    // Resolve interfaces
-    const interfaces = [];
-    for (let j = 0; j < interfaceCount && pos + 2 <= dv.byteLength; j++) {
-      const ifIdx = dv.getUint16(pos); pos += 2;
-      interfaces.push(resolveName(ifIdx));
-    }
-
-    // Count fields and methods
-    let fieldsCount = 0, methodsCount = 0;
-    if (pos + 2 <= dv.byteLength) {
-      fieldsCount = dv.getUint16(pos); pos += 2;
-      // Skip field entries
-      for (let j = 0; j < fieldsCount && pos + 8 <= dv.byteLength; j++) {
-        pos += 6; // access, name, desc
-        const attrCount = dv.getUint16(pos); pos += 2;
-        for (let a = 0; a < attrCount && pos + 6 <= dv.byteLength; a++) {
-          pos += 2; // name index
-          const attrLen = dv.getUint32(pos); pos += 4;
-          pos += attrLen;
-        }
-      }
-    }
-    if (pos + 2 <= dv.byteLength) {
-      methodsCount = dv.getUint16(pos); pos += 2;
-    }
-
-    // Resolve class references
-    const resolvedClasses = classRefs.map(i => resolveName(i)).filter(n => n !== '?');
-
-    // Resolve access flag names
-    const flagNames = [];
-    for (const [bit, name] of Object.entries(JarRenderer.ACCESS_FLAGS)) {
-      if (accessFlags & parseInt(bit)) flagNames.push(name);
-    }
-
-    return {
-      majorVersion, minorVersion, javaVersion,
-      accessFlags, flagNames,
-      thisClass, superClass, interfaces,
-      fieldsCount, methodsCount,
-      cpCount: cpCount - 1,
-      constants, strings, classRefs: resolvedClasses,
-      methodRefs, fieldRefs, nameAndTypes
-    };
-  }
 
   // ═════════════════════════════════════════════════════════════════════════
   //  Parse MANIFEST.MF
@@ -350,120 +117,335 @@ class JarRenderer {
     return { attrs, sections };
   }
 
-  // ═════════════════════════════════════════════════════════════════════════
-  //  Analyze string constants for suspicious patterns
-  // ═════════════════════════════════════════════════════════════════════════
-  _analyzeStrings(strings) {
-    const suspicious = [];
-    const imports = new Set();
-    const urls = [];
-    const ips = [];
 
-    for (const s of strings) {
-      const v = s.value || s;
-      if (typeof v !== 'string' || v.length < 3) continue;
-
-      // Track imports (class references with /)
-      if (/^[a-zA-Z_$][\w$]*(?:\/[a-zA-Z_$][\w$]*){1,10}$/.test(v)) {
-        const pkg = v.replace(/\//g, '.').replace(/\.[A-Z][^.]*$/, '');
-        if (pkg.includes('.')) imports.add(pkg);
-      }
-
-      // Check suspicious APIs
-      for (const [api, info] of Object.entries(JarRenderer.SUSPICIOUS_APIS)) {
-        if (v.includes(api)) {
-          suspicious.push({ value: v, api, ...info, source: s.index !== undefined ? `CP#${s.index}` : 'string' });
-          break;
-        }
-      }
-
-      // Check deserialization gadgets
-      for (const gadget of JarRenderer.GADGET_CLASSES) {
-        const dotted = v.replace(/\//g, '.');
-        if (dotted.includes(gadget)) {
-          // Medium: libraries bundle or blocklist these classes; a serialized
-          // gadget payload is what YARA's Java_Deserialization_CommonsCollections
-          // flags as critical.
-          suspicious.push({ value: v, api: gadget.split('.').pop(), desc: 'Deserialization gadget class (bundled library, blocklist, or exploit tool)', severity: 'medium', mitre: 'T1059', source: s.index !== undefined ? `CP#${s.index}` : 'string' });
-          break;
-        }
-      }
-
-      // Extract URLs
-      if (/https?:\/\/[^\s"'<>]{4,}/.test(v)) urls.push(v);
-      if (/^ldaps?:\/\//.test(v) || /^rmi:\/\//.test(v)) {
-        urls.push(v);
-        suspicious.push({ value: v, api: 'JNDI URI', desc: 'JNDI remote lookup URI', severity: 'critical', mitre: 'T1190', source: s.index !== undefined ? `CP#${s.index}` : 'string' });
-      }
-
-      // Extract IPs
-      const ipMatch = v.match(/\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b/);
-      if (ipMatch && !/^(127\.0\.0\.|0\.0\.0\.|255\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ipMatch[1])
-          && ipMatch[1].replace(/\D/g, '').length >= 5) {
-        ips.push(ipMatch[1]);
-      }
-    }
-
-    return { suspicious, imports: [...imports].sort(), urls, ips };
+  _isZip(bytes) {
+    return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4B && bytes[2] === 0x03 && bytes[3] === 0x04;
   }
 
   // ═════════════════════════════════════════════════════════════════════════
-  //  Detect obfuscation indicators
+  //  Security analysis
   // ═════════════════════════════════════════════════════════════════════════
-  _detectObfuscation(classEntries, allStrings) {
-    const indicators = [];
-    let shortNames = 0;
-    const totalClasses = classEntries.length;
-
-    for (const entry of classEntries) {
-      const name = entry.path || entry;
-      const simpleName = typeof name === 'string' ? name.replace(/.*\//, '').replace('.class', '') : '';
-      if (/^[a-z]{1,2}$/.test(simpleName)) shortNames++;
-      // Check obfuscator signatures in path
-      for (const sig of JarRenderer.OBFUSCATOR_SIGNATURES) {
-        if (sig.pattern.test(name)) {
-          indicators.push(`${sig.name} detected (${name})`);
-        }
-      }
+  async analyzeForSecurity(buffer, fileName) {
+    const f = {
+      risk: 'low', hasMacros: false, macroCode: '', macroSize: 0, macroHash: '',
+      autoExec: false, modules: [], externalRefs: [], metadata: {}, signatureMatches: [],
+      interestingStrings: []
+    };
+    const bytes = new Uint8Array(buffer);
+    // The bytes say what it is: a class file starts CAFEBABE, a JAR is a ZIP.
+    if (JarRenderer.isJavaClass(bytes)) return this._analyzeClassFile(f, bytes, fileName);
+    let zip;
+    try {
+      zip = await JSZip.loadAsync(buffer);
+    } catch (e) {
+      f.metadata['Format'] = 'Invalid JAR/ZIP';
+      pushIOC(f, { type: IOC.INFO, value: 'The archive could not be read: ' + ((e && e.message) || String(e)), severity: 'info', bucket: 'externalRefs' });
+      return f;
     }
-
-    if (totalClasses > 5 && shortNames / totalClasses > 0.5) {
-      indicators.push(`High ratio of short class names (${shortNames}/${totalClasses}) — likely obfuscated`);
-    }
-
-    // Check string constants for obfuscator markers
-    for (const s of allStrings) {
-      const v = typeof s === 'string' ? s : s.value;
-      if (!v) continue;
-      for (const sig of JarRenderer.OBFUSCATOR_SIGNATURES) {
-        if (sig.pattern.test(v)) {
-          indicators.push(`${sig.name} marker in string constant: "${v.substring(0, 60)}"`);
-        }
-      }
-    }
-
-    return indicators;
+    return this._analyzeJar(f, zip, bytes, fileName);
   }
 
+  // YARA input for the classes: per class and its nested classes, the
+  // class name, the methods it calls (`java/lang/Runtime.exec`), the
+  // methods it declares (`a/B.main`), then its literal strings. Each class
+  // starts with a U+001E line and each item is a line ending in U+001F: a
+  // rule finds a class at `\x1e\n`, an item as `\nITEM\x1f`, and keeps to
+  // one class with `[^\x1e]`. Neither separator is whitespace, so a
+  // pattern with `\s` does not run from one string into the next.
+  static yaraLines(units, max) {
+    const out = [];
+    let total = 0;
+    for (const u of units.values()) {
+      const items = [u.key];
+      for (const c of u.calls) items.push(c);
+      for (const mth of u.methods) items.push(u.key + '.' + mth);
+      for (const s of u.strings) items.push(s);
+      for (const s of u.built) items.push(s);
+      let block = '\x1e\n' + items.map(x => String(x).replace(/[\x1e\x1f]/g, ' ') + '\x1f\n').join('');
+      if (block.length > 262144) block = block.slice(0, 262144) + '\x1f\n';
+      if (total + block.length + 2 > max) break;
+      out.push(block);
+      total += block.length;
+    }
+    return out.length ? out.join('') + '\x1e\n' : '';
+  }
+
+  // The text the view shows and the page sweeps for indicators and
+  // encoded payloads: every literal string the classes hold, one per line,
+  // within the contents scan's text budget. The contents scan and the Node
+  // build read the same text (`findings._viewText`).
+  static viewText(units) {
+    const max = (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS.INNER_TEXT_BYTES) || 2 * 1024 * 1024;
+    const seen = new Set();
+    const out = [];
+    let total = 0;
+    for (const u of units.values()) {
+      for (const set of [u.strings, u.built]) {
+        for (const s of set) {
+          if (seen.has(s) || !s) continue;
+          seen.add(s);
+          if (total + s.length + 1 > max) return lfNormalize(out.join('\n'));
+          out.push(s);
+          total += s.length + 1;
+        }
+      }
+    }
+    return lfNormalize(out.join('\n'));
+  }
+
+  // A light row per class for the view's Classes tab.
+  static _classRow(p, path, size) {
+    const flags = [];
+    for (const [bit, name] of Object.entries(JarRenderer.ACCESS_FLAGS)) if (p.access & parseInt(bit, 10)) flags.push(name);
+    return {
+      name: p.name || String(path || '').replace(/\.class$/i, ''), superName: p.superName || '', interfaces: p.interfaces.slice(0, 20),
+      major: p.major, minor: p.minor, java: JarRenderer.JAVA_VERSIONS[p.major] || `class ${p.major}`, flags,
+      methods: p.methods.length, cp: p.cpCount, size: size || 0, path: path || '',
+    };
+  }
+
+  _analyzeClassFile(f, bytes, fileName) {
+    f.metadata['Format'] = 'Java Class File';
+    f.metadata['Size'] = this._fmtBytes(bytes.length);
+    const p = JavaClass.read(bytes, { utf8: true });
+    if (!p) return f;
+    f.metadata['Java Version'] = `Java ${JarRenderer.JAVA_VERSIONS[p.major] || p.major} (class ${p.major}.${p.minor})`;
+    f.metadata['Class'] = (p.name || '?').replace(/\//g, '.');
+    f.metadata['Super Class'] = (p.superName || '?').replace(/\//g, '.');
+    f.metadata['Methods'] = String(p.methods.length);
+    f.metadata['Constant Pool'] = `${p.cpCount} entries`;
+    const units = new Map();
+    JavaBehaviour.addClass(units, p, fileName);
+    const result = JavaBehaviour.assess(units, {});
+    this._applyBehaviour(f, result, units);
+    const aug = ContainerYara.buffer(bytes, [JarRenderer.yaraLines(units, ContainerYara.MAX_TOTAL)]);
+    if (aug) f.augmentedBuffer = aug;
+    const row = JarRenderer._classRow(p, fileName, bytes.length);
+    f.jarInfo = {
+      manifest: null, mainClass: null, classes: [row.name], classesRead: 1, classesTotal: 1,
+      dependencies: this._dependencies(units), behaviour: result.rows, capabilities: result.capabilities,
+      obfuscation: result.rows.filter(r => /^obfusc/.test(r.id)).map(r => r.label),
+      resources: [], configFiles: [], nativeLibraries: [], nestedJars: [],
+    };
+    f._viewText = JarRenderer.viewText(units);
+    f._jarView = { classTable: [row], strings: p.strings.slice(0, 2000), utf8: p.utf8 ? p.utf8.slice(0, 5000) : [], classRefs: p.classes.slice(0, 2000), partial: !!p.partial };
+    return f;
+  }
+
+  // The order classes are read in when an archive has more than the
+  // limits allow: the classes the manifest starts first, then classes in
+  // small packages (code added to a library sits apart from it), then the
+  // rest in archive order.
+  _classOrder(classEntries, attrs) {
+    const named = new Set();
+    for (const k of JarRenderer.ENTRY_ATTRS) {
+      const v = attrs && attrs[k];
+      if (v) named.add(String(v).trim().replace(/\./g, '/') + '.class');
+    }
+    const pkgOf = (p) => { const i = p.lastIndexOf('/'); return i < 0 ? '' : p.slice(0, i); };
+    const pkgCount = new Map();
+    for (const e of classEntries) { const k = pkgOf(e.path); pkgCount.set(k, (pkgCount.get(k) || 0) + 1); }
+    const unitOf = (p) => JavaBehaviour.unitOf(p.replace(/\.class$/i, '').replace(/^(?:BOOT-INF|WEB-INF)\/classes\//, ''));
+    const namedUnits = new Set([...named].map(unitOf));
+    return classEntries.map((e, i) => [e, i]).sort((a, b) => {
+      const na = namedUnits.has(unitOf(a[0].path)) ? 0 : 1;
+      const nb = namedUnits.has(unitOf(b[0].path)) ? 0 : 1;
+      return na - nb || (pkgCount.get(pkgOf(a[0].path)) - pkgCount.get(pkgOf(b[0].path))) || a[1] - b[1];
+    }).map(x => x[0]);
+  }
+
+  async _readClasses(zip, order) {
+    const L = (typeof PARSER_LIMITS !== 'undefined') ? PARSER_LIMITS : {};
+    const maxClasses = L.JAR_MAX_CLASSES || 30000;
+    const maxBytes = L.JAR_MAX_CLASS_BYTES || 128 * 1024 * 1024;
+    const maxMs = L.JAR_CLASS_TIME_MS || 12000;
+    const t0 = Date.now();
+    const units = new Map();
+    const rows = [];
+    let read = 0, bytes = 0, unreadable = 0, partial = 0, stopped = '';
+    let highest = 0;
+    for (let i = 0; i < order.length; i++) {
+      if ((i & 63) === 0) {
+        throwIfAborted();
+        if (Date.now() - t0 > maxMs) { stopped = 'time'; break; }
+      }
+      if (read >= maxClasses) { stopped = 'count'; break; }
+      const e = order[i];
+      const entry = zip.file(e.path);
+      if (!entry) continue;
+      if (bytes + (e.size || 0) > maxBytes) { stopped = 'bytes'; break; }
+      let u8;
+      try { u8 = await entry.async('uint8array'); } catch (_) { unreadable++; continue; } // loupe-allow:silent-catch — counted and reported as unreadable
+      bytes += u8.length;
+      const p = JavaClass.read(u8);
+      if (!p) { unreadable++; continue; }
+      if (p.partial) partial++;
+      read++;
+      if (p.major > highest) highest = p.major;
+      JavaBehaviour.addClass(units, p, e.path);
+      if (rows.length < 1000) rows.push(JarRenderer._classRow(p, e.path, u8.length));
+    }
+    return { units, rows, read, bytes, unreadable, partial, stopped, highest, ms: Date.now() - t0 };
+  }
+
+  _dependencies(units) {
+    const pk = new Set();
+    for (const u of units.values()) {
+      for (const c of u.classRefs) {
+        const i = c.lastIndexOf('/');
+        if (i > 0) pk.add(c.slice(0, i).replace(/\//g, '.'));
+        if (pk.size >= 5000) break;
+      }
+    }
+    return [...pk].sort();
+  }
+
+  // Behaviour rows → findings. Each row is a detection in externalRefs at
+  // its severity, and the renderer's tier is the highest of them.
+  _applyBehaviour(f, result, units) {
+    for (const r of result.rows) {
+      const where = r.unit ? ` (${r.unit})` : '';
+      const ev = r.evidence.length ? ' — ' + r.evidence.join(' · ') : '';
+      pushIOC(f, { type: IOC.PATTERN, value: r.label + where + ev, severity: r.severity, bucket: 'externalRefs' });
+      if (r.severity === 'medium' || r.severity === 'high' || r.severity === 'critical') escalateRisk(f, r.severity);
+    }
+    if (result.capabilities.length) {
+      const uses = result.capabilities.slice(0, 12).map(c => `${c.name} (${c.classes} ${c.classes === 1 ? 'class' : 'classes'})`).join(', ');
+      pushIOC(f, { type: IOC.INFO, value: 'Uses: ' + uses, severity: 'info', bucket: 'externalRefs' });
+    }
+    // Remote URLs and public IPs in the code's literal strings: listed.
+    const urls = new Set();
+    const ips = new Set();
+    for (const u of units.values()) {
+      const fa = u._facts;
+      if (!fa) continue;
+      for (const s of fa.str.urls) if (urls.size < 500) urls.add(s);
+      for (const s of fa.str.jndiUrls) if (urls.size < 500) urls.add(s);
+      for (const s of fa.str.ips) if (ips.size < 200) ips.add(s);
+    }
+    for (const url of urls) pushIOC(f, { type: IOC.URL, value: url, severity: 'info' });
+    for (const ip of ips) pushIOC(f, { type: IOC.IP, value: ip, severity: 'info' });
+  }
+
+  async _analyzeJar(f, zip, bytes, fileName) {
+    const entries = [];
+    const classEntries = [];
+    let totalSize = 0;
+    let manifestText = null;
+
+    // Aggregate archive-expansion budget (H5).
+    const aggBudget = (typeof window !== 'undefined' && window.app)
+      ? window.app._archiveBudget
+      : null;
+    let aggExhausted = false;
+    zip.forEach((path, entry) => {
+      const sz = entry._data ? (entry._data.uncompressedSize || 0) : 0;
+      if (aggBudget && !aggBudget.consume(1, sz)) { aggExhausted = true; return; }
+      entries.push({ path, dir: entry.dir, size: sz });
+      if (!entry.dir) {
+        totalSize += sz;
+        if (/\.class$/i.test(path)) classEntries.push({ path, size: sz });
+      }
+    });
+    if (aggExhausted && aggBudget && aggBudget.exhausted) {
+      pushIOC(f, { type: IOC.INFO, value: aggBudget.reason, severity: 'info', bucket: 'externalRefs' });
+    }
+
+    const hasWebInf = entries.some(e => e.path.startsWith('WEB-INF/'));
+    const hasMetaApp = entries.some(e => e.path === 'META-INF/application.xml');
+    const detectedType = hasMetaApp ? 'EAR' : hasWebInf ? 'WAR' : 'JAR';
+    f.metadata['Format'] = `Java ${detectedType}`;
+    f.metadata['Size'] = this._fmtBytes(bytes.length);
+    f.metadata['Entries'] = `${entries.length} (${classEntries.length} classes)`;
+    f.metadata['Uncompressed Size'] = this._fmtBytes(totalSize);
+
+    // Data before the archive (a launcher script or an executable stub).
+    const firstLocal = bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4B ? 0 : -1;
+    if (firstLocal < 0) f.metadata['Data before the archive'] = 'yes (a launcher stub or another format)';
+
+    const manifestEntry = zip.file('META-INF/MANIFEST.MF') || zip.file('meta-inf/manifest.mf');
+    if (manifestEntry) {
+      try { manifestText = await manifestEntry.async('string'); } catch (e) { f.metadata['MANIFEST.MF'] = 'unreadable: ' + ((e && e.message) || e); }
+    }
+    const manifest = manifestText ? this._parseManifest(manifestText) : null;
+    const attrs = (manifest && manifest.attrs) || {};
+    if (attrs['Main-Class']) f.metadata['Main-Class'] = attrs['Main-Class'];
+    if (attrs['Class-Path']) f.metadata['Class-Path'] = attrs['Class-Path'];
+    // A Java agent is how APM, coverage and mocking tools ship: listed.
+    for (const k of ['Premain-Class', 'Agent-Class', 'Launcher-Agent-Class']) {
+      if (attrs[k]) {
+        f.metadata[k] = attrs[k];
+        pushIOC(f, { type: IOC.PATTERN, value: `Java agent entry point (${k}): ${attrs[k]}`, severity: 'info', bucket: 'externalRefs' });
+      }
+    }
+
+    // Classes: all of them, within PARSER_LIMITS.JAR_*.
+    const order = this._classOrder(classEntries, attrs);
+    const rc = await this._readClasses(zip, order);
+    if (rc.highest) f.metadata['Java Version'] = `Java ${JarRenderer.JAVA_VERSIONS[rc.highest] || rc.highest}+ (class ${rc.highest})`;
+    if (rc.read < classEntries.length) {
+      const why = { time: 'the time allowed', count: 'the class limit', bytes: 'the size limit' }[rc.stopped] || 'unreadable entries';
+      pushIOC(f, { type: IOC.INFO, value: `Read ${rc.read} of ${classEntries.length} classes (stopped at ${why}); the rest were not analysed`, severity: 'info', bucket: 'externalRefs' });
+    }
+
+    const result = JavaBehaviour.assess(rc.units, { manifest: attrs, mainClass: attrs['Main-Class'] || null, classCount: classEntries.length });
+    this._applyBehaviour(f, result, rc.units);
+
+    // YARA input: the archive's bytes, one line per class (see yaraLines),
+    // then the text resources. Class files are deflated, so the Java rules
+    // would otherwise see nothing of the code.
+    const cpText = JarRenderer.yaraLines(rc.units, ContainerYara.MAX_TOTAL);
+    const textParts = await ContainerYara.textParts(zip, ContainerYara.JAR_TEXT_PART);
+    const aug = ContainerYara.buffer(bytes, [cpText].concat(textParts));
+    if (aug) f.augmentedBuffer = aug;
+
+    // The files inside, for the contents scan. Classes are left out: they
+    // are analysed above as one body of code.
+    f._innerFiles = InnerFiles.fromZip(zip, p => /\.class$/i.test(p));
+
+    const files = entries.filter(e => !e.dir);
+    const nativeLibs = files.filter(e => JarRenderer.NATIVE_RE.test(e.path)).map(e => e.path);
+    const scripts = files.filter(e => JarRenderer.SCRIPT_RE.test(e.path)).map(e => e.path);
+    const nestedJars = files.filter(e => /\.(?:jar|war)$/i.test(e.path)).map(e => e.path);
+    if (nativeLibs.length) f.metadata['Native libraries'] = String(nativeLibs.length);
+    if (scripts.length) f.metadata['Scripts'] = String(scripts.length);
+    if (nestedJars.length) f.metadata['Nested JARs'] = String(nestedJars.length);
+
+    f.jarInfo = {
+      manifest, mainClass: attrs['Main-Class'] || null, entryCount: entries.length,
+      classes: classEntries.map(c => c.path), classesRead: rc.read, classesTotal: classEntries.length,
+      dependencies: this._dependencies(rc.units), behaviour: result.rows, capabilities: result.capabilities,
+      obfuscation: result.rows.filter(r => /^obfusc/.test(r.id)).map(r => r.label),
+      resources: files.filter(e => !/\.class$/i.test(e.path)).map(e => e.path),
+      configFiles: files.filter(e => JarRenderer.CONFIG_FILES.some(p => e.path.includes(p))).map(e => e.path),
+      nativeLibraries: nativeLibs, scripts, nestedJars,
+    };
+    // Literal strings for the view, a sample per class.
+    const strings = [];
+    for (const u of rc.units.values()) {
+      for (const s of u.strings) { if (strings.length >= 2000) break; if (s.length >= 4 && s.length <= 500) strings.push({ value: s, unit: u.key }); }
+      if (strings.length >= 2000) break;
+    }
+    f._viewText = JarRenderer.viewText(rc.units);
+    f._jarView = { classTable: rc.rows, strings, classesRead: rc.read, classesTotal: classEntries.length, stopped: rc.stopped };
+    return f;
+  }
+
+
   // ═════════════════════════════════════════════════════════════════════════
-  //  Render (main entry point)
+  //  View: what the analyser found (`findings.jarInfo`, `findings._jarView`)
   // ═════════════════════════════════════════════════════════════════════════
-  async render(buffer, fileName) {
+  async render(buffer, fileName, findings) {
     const wrap = document.createElement('div');
     wrap.className = 'jar-view';
     const bytes = new Uint8Array(buffer);
-    const ext = (fileName || '').split('.').pop().toLowerCase();
-
-    // ── Standalone .class file ──────────────────────────────────────────
-    if (ext === 'class' || (JarRenderer.isJavaClass(bytes) && !this._isZip(bytes))) {
-      return this._renderClassFile(wrap, bytes, fileName);
-    }
-
-    // ── JAR / WAR / EAR (ZIP-based) ────────────────────────────────────
+    const f = (findings && findings.jarInfo) ? findings : await this.analyzeForSecurity(buffer, fileName);
+    if (JarRenderer.isJavaClass(bytes)) return this._renderClassFile(wrap, bytes, fileName, f);
     try {
       const zip = await JSZip.loadAsync(buffer);
-      return await this._renderJarContents(wrap, zip, buffer, fileName, ext);
+      return await this._renderJarContents(wrap, zip, fileName, f);
     } catch (e) {
+      if (e && e.name === 'AbortError') throw e;
       wrap.innerHTML = `<div class="jar-banner jar-banner-error">
         <span class="jar-banner-icon">❌</span>
         <div><strong>Failed to parse JAR/ZIP structure</strong><br>
@@ -473,242 +455,154 @@ class JarRenderer {
     }
   }
 
-  _isZip(bytes) {
-    return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4B && bytes[2] === 0x03 && bytes[3] === 0x04;
+  // The findings pane: what the code does (rated rows), then what it uses.
+  _buildFindingsHTML(info) {
+    const rows = (info && info.behaviour) || [];
+    const caps = (info && info.capabilities) || [];
+    let html = '';
+    if (rows.length) {
+      html += '<div class="jar-suspicious-list">';
+      const order = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
+      for (const r of rows.slice().sort((a, b) => (order[a.severity] ?? 5) - (order[b.severity] ?? 5))) {
+        const level = r.severity === 'info' ? 'low' : r.severity;
+        html += `<div class="jar-suspicious-item jar-sev-${level}">
+          <span class="jar-sev-badge jar-sev-badge-${level}">${this._esc(r.severity.toUpperCase())}</span>
+          <strong>${this._esc(r.label)}</strong>${r.unit ? ` — <code>${this._esc(r.unit)}</code>` : ''}
+          ${r.mitre ? `<span class="jar-mitre">${this._esc(r.mitre)}</span>` : ''}
+          ${r.evidence.length ? `<div class="jar-suspicious-value">${r.evidence.map(v => `<code>${this._esc(v)}</code>`).join(' · ')}</div>` : ''}
+        </div>`;
+      }
+      html += '</div>';
+    }
+    if (caps.length) {
+      html += '<h4 class="jar-findings-subhead">Uses (listed, not rated: ordinary Java software uses these)</h4><ul class="jar-obfuscation-list">';
+      for (const c of caps) html += `<li>${this._esc(c.name)} — ${c.classes} ${c.classes === 1 ? 'class' : 'classes'}</li>`;
+      html += '</ul>';
+    }
+    if (!html) html = '<div class="jar-findings-empty">✓ Nothing the code does was rated.</div>';
+    const count = rows.filter(r => r.severity !== 'info').length;
+    return { html, count };
   }
 
-  // ═════════════════════════════════════════════════════════════════════════
-  //  Render standalone .class file
-  // ═════════════════════════════════════════════════════════════════════════
-  _renderClassFile(wrap, bytes, fileName) {
-    const parsed = this._parseClassFile(bytes);
-    if (!parsed) {
+  _renderClassFile(wrap, bytes, fileName, f) {
+    const info = f.jarInfo || {};
+    const view = f._jarView || {};
+    const row = (view.classTable || [])[0];
+    if (!row) {
       wrap.innerHTML = `<div class="jar-banner jar-banner-error">
         <span class="jar-banner-icon">❌</span>
         <div><strong>Invalid Java class file</strong></div>
       </div>`;
       return wrap;
     }
-
-    const analysis = this._analyzeStrings(parsed.strings);
-
-    // Banner
-    const simpleName = parsed.thisClass.replace(/\//g, '.').replace(/.*\./, '');
+    const simpleName = row.name.replace(/\//g, '.').replace(/.*\./, '');
     const bannerHTML = `<div class="jar-banner">
       <span class="jar-banner-icon">☕</span>
       <div>
         <strong>${this._esc(simpleName)}</strong>
-        <span class="jar-badge jar-badge-java">Java ${this._esc(parsed.javaVersion)}</span>
-        ${parsed.flagNames.map(f => `<span class="jar-badge">${f}</span>`).join(' ')}
-        <br><span style="opacity:0.7">${this._esc(fileName || 'class file')} · ${this._fmtBytes(bytes.length)} · ${parsed.cpCount} constant pool entries</span>
+        <span class="jar-badge jar-badge-java">Java ${this._esc(row.java)}</span>
+        ${row.flags.map(x => `<span class="jar-badge">${x}</span>`).join(' ')}
+        <br><span style="opacity:0.7">${this._esc(fileName || 'class file')} · ${this._fmtBytes(bytes.length)} · ${row.cp} constant pool entries</span>
       </div>
     </div>`;
-
-    // Header grid: Class Info (left) + Findings (right, or empty-state)
-    const findingsHTML = analysis.suspicious.length > 0
-      ? this._buildSuspiciousHTML(analysis.suspicious)
-      : `<div class="jar-findings-empty">✓ No suspicious API usage detected in constant pool.</div>`;
+    const fh = this._buildFindingsHTML(info);
     const headerGridHTML = `<div class="jar-header-grid">
       <section class="jar-pane jar-manifest-pane" aria-label="Class Information">
         <header class="jar-pane-header">📋 Class Information</header>
-        <div class="jar-pane-body">${this._buildClassInfoHTML(parsed)}</div>
+        <div class="jar-pane-body">${this._buildClassInfoHTML(row)}</div>
       </section>
       <section class="jar-pane jar-findings-pane" aria-label="Security Findings">
-        <header class="jar-pane-header">⚠️ Security Findings${analysis.suspicious.length ? ` <span class="jar-pane-count">${analysis.suspicious.length}</span>` : ''}</header>
-        <div class="jar-pane-body">${findingsHTML}</div>
+        <header class="jar-pane-header">⚠️ Security Findings${fh.count ? ` <span class="jar-pane-count">${fh.count}</span>` : ''}</header>
+        <div class="jar-pane-body">${fh.html}</div>
       </section>
     </div>`;
-
-    // Tabs: Strings + (optional) Class References
     const tabs = [];
-    tabs.push({
-      key: 'strings',
-      label: `🔤 Strings`,
-      count: parsed.strings.length,
-      html: this._buildStringConstantsHTML(parsed.strings, analysis)
-    });
-    if (parsed.classRefs.length > 0) {
-      tabs.push({
-        key: 'refs',
-        label: '🔗 Class References',
-        count: parsed.classRefs.length,
-        html: this._buildClassRefsHTML(parsed.classRefs)
-      });
+    const lits = (view.strings || []).map(s => ({ value: s }));
+    tabs.push({ key: 'strings', label: '🔤 Strings', count: lits.length, html: this._buildStringConstantsHTML(lits) });
+    if ((view.utf8 || []).length) {
+      tabs.push({ key: 'pool', label: '🧩 Constant Pool (UTF-8)', count: view.utf8.length, html: this._buildStringConstantsHTML(view.utf8) });
     }
-    const tabsHTML = this._buildTabsHTML(tabs);
-
-    wrap.innerHTML = bannerHTML + headerGridHTML + tabsHTML;
-
+    if ((view.classRefs || []).length) {
+      tabs.push({ key: 'refs', label: '🔗 Class References', count: view.classRefs.length, html: this._buildClassRefsHTML(view.classRefs) });
+    }
+    wrap.innerHTML = bannerHTML + headerGridHTML + this._buildTabsHTML(tabs);
+    // The page sweeps what the analyser read, not the view's layout.
+    wrap._rawText = lfNormalize(f._viewText || '\n');
     this._addSearchBar(wrap);
     this._wireTabs(wrap);
     return wrap;
   }
 
-
-  // ═════════════════════════════════════════════════════════════════════════
-  //  Render JAR/WAR/EAR contents
-  // ═════════════════════════════════════════════════════════════════════════
-  async _renderJarContents(wrap, zip, buffer, fileName, ext) {
+  async _renderJarContents(wrap, zip, fileName, f) {
+    const info = f.jarInfo || {};
+    const view = f._jarView || {};
     const entries = [];
-    const classEntries = [];
-    const resourceEntries = [];
     const configEntries = [];
-    let manifestText = null;
+    const resourceEntries = [];
     let totalSize = 0;
-    // Aggregate archive-expansion budget (H5) — shared with every other
-    // renderer in the drill-down chain. Once exhausted we stop appending
-    // rows; the analyse pass surfaces an IOC.INFO with the cap reason.
-    const aggBudget = (typeof window !== 'undefined' && window.app)
-      ? window.app._archiveBudget
-      : null;
-
-    // Collect all entries
+    let classCount = 0;
+    const aggBudget = (typeof window !== 'undefined' && window.app) ? window.app._archiveBudget : null;
     zip.forEach((path, entry) => {
-      const info = { path, dir: entry.dir, size: entry._data ? (entry._data.uncompressedSize || 0) : 0, date: entry.date, compressedSize: entry._data ? (entry._data.compressedSize || 0) : 0 };
-      if (aggBudget && !aggBudget.consume(1, info.size)) return;
-      entries.push(info);
-      if (!entry.dir) {
-        totalSize += info.size;
-        const lower = path.toLowerCase();
-        if (lower.endsWith('.class')) classEntries.push(info);
-        else if (JarRenderer.CONFIG_FILES.some(c => lower.includes(c.toLowerCase()) || lower === c.toLowerCase())) configEntries.push(info);
-        else resourceEntries.push(info);
-      }
+      const e = { path, dir: entry.dir, size: entry._data ? (entry._data.uncompressedSize || 0) : 0, date: entry.date, compressedSize: entry._data ? (entry._data.compressedSize || 0) : 0 };
+      if (aggBudget && !aggBudget.consume(1, e.size)) return;
+      entries.push(e);
+      if (entry.dir) return;
+      totalSize += e.size;
+      const lower = path.toLowerCase();
+      if (lower.endsWith('.class')) classCount++;
+      else if (JarRenderer.CONFIG_FILES.some(c => lower.includes(c.toLowerCase()))) configEntries.push(e);
+      else resourceEntries.push(e);
     });
-
-    // Read MANIFEST.MF
-    const manifestEntry = zip.file('META-INF/MANIFEST.MF') || zip.file('meta-inf/manifest.mf');
-    if (manifestEntry) {
-      try { manifestText = await manifestEntry.async('string'); } catch {}
-    }
-    const manifest = manifestText ? this._parseManifest(manifestText) : null;
-
-    // Parse class files (up to 1000 to avoid performance issues on huge JARs)
-    const classLimit = Math.min(classEntries.length, 1000);
-    const parsedClasses = [];
-    const allStrings = [];
-    for (let i = 0; i < classLimit; i++) {
-      try {
-        const classFile = zip.file(classEntries[i].path);
-        if (!classFile) continue;
-        const classBytes = new Uint8Array(await classFile.async('arraybuffer'));
-        const parsed = this._parseClassFile(classBytes);
-        if (parsed) {
-          parsedClasses.push({ ...parsed, path: classEntries[i].path, size: classEntries[i].size });
-          allStrings.push(...parsed.strings);
-        }
-      } catch {}
-    }
-
-    // Read web.xml / application.xml for WAR/EAR
     let webXmlContent = null;
     const webXmlEntry = zip.file('WEB-INF/web.xml');
     if (webXmlEntry) {
-      try { webXmlContent = await webXmlEntry.async('string'); } catch {}
+      try { webXmlContent = await webXmlEntry.async('string'); } catch (e) { webXmlContent = `(web.xml could not be read: ${(e && e.message) || e})`; }
     }
+    const manifest = info.manifest || null;
+    const obfuscated = (info.obfuscation || []).length > 0;
+    const javaRow = (view.classTable || []).reduce((a, r) => (r.major > (a ? a.major : 0) ? r : a), null);
+    const detectedType = String(f.metadata && f.metadata.Format || 'Java JAR').replace(/^Java /, '');
 
-    // Analyze strings from all parsed classes
-    const stringAnalysis = this._analyzeStrings(allStrings);
-    const obfuscation = this._detectObfuscation(classEntries, allStrings);
-
-    // Detect archive type
-    const archiveType = ext === 'war' ? 'WAR' : ext === 'ear' ? 'EAR' : 'JAR';
-    const hasWebInf = entries.some(e => e.path.startsWith('WEB-INF/'));
-    const hasMetaApp = entries.some(e => e.path === 'META-INF/application.xml');
-    const detectedType = hasMetaApp ? 'EAR' : hasWebInf ? 'WAR' : archiveType;
-
-    // Java version summary
-    const javaVersions = new Map();
-    for (const c of parsedClasses) {
-      const v = c.javaVersion;
-      javaVersions.set(v, (javaVersions.get(v) || 0) + 1);
-    }
-    const primaryJavaVersion = [...javaVersions.entries()].sort((a, b) => b[1] - a[1])[0];
-
-    // ── Banner ──────────────────────────────────────────────────────────
     let bannerHTML = `<div class="jar-banner">
       <span class="jar-banner-icon">☕</span>
       <div>
         <strong>${this._esc(fileName || 'Java Archive')}</strong>
-        <span class="jar-badge jar-badge-type">${detectedType}</span>`;
-    if (primaryJavaVersion) bannerHTML += ` <span class="jar-badge jar-badge-java">Java ${this._esc(primaryJavaVersion[0])}</span>`;
-    if (manifest && manifest.attrs['Main-Class']) bannerHTML += ` <span class="jar-badge jar-badge-main">Main: ${this._esc(manifest.attrs['Main-Class'])}</span>`;
-    if (obfuscation.length > 0) bannerHTML += ` <span class="jar-badge jar-badge-warn">⚠ Obfuscated</span>`;
-    bannerHTML += `<br><span style="opacity:0.7">${classEntries.length} classes · ${resourceEntries.length + configEntries.length} resources · ${entries.filter(e => e.dir).length} directories · ${this._fmtBytes(totalSize)} uncompressed</span>`;
-    if (classEntries.length > classLimit) bannerHTML += `<br><span style="opacity:0.6; font-size:0.85em">⚡ Analyzed first ${classLimit} of ${classEntries.length} class files</span>`;
+        <span class="jar-badge jar-badge-type">${this._esc(detectedType)}</span>`;
+    if (javaRow) bannerHTML += ` <span class="jar-badge jar-badge-java">Java ${this._esc(javaRow.java)}</span>`;
+    if (info.mainClass) bannerHTML += ` <span class="jar-badge jar-badge-main">Main: ${this._esc(info.mainClass)}</span>`;
+    if (obfuscated) bannerHTML += ` <span class="jar-badge jar-badge-warn">⚠ Obfuscated</span>`;
+    bannerHTML += `<br><span style="opacity:0.7">${classCount} classes · ${resourceEntries.length + configEntries.length} resources · ${entries.filter(e => e.dir).length} directories · ${this._fmtBytes(totalSize)} uncompressed</span>`;
+    if (info.classesTotal != null && info.classesRead < info.classesTotal) {
+      bannerHTML += `<br><span style="opacity:0.6; font-size:0.85em">⚡ Analysed ${info.classesRead} of ${info.classesTotal} class files</span>`;
+    }
     bannerHTML += `</div></div>`;
 
-    // ── Header grid: Manifest (left) + Security Findings (right) ────────
-    const manifestHTML = manifest
-      ? this._buildManifestHTML(manifest)
-      : `<div class="jar-findings-empty">No MANIFEST.MF found.</div>`;
-
-    let findingsBodyHTML = '';
-    const findingsCount = stringAnalysis.suspicious.length + obfuscation.length;
-    if (stringAnalysis.suspicious.length > 0) findingsBodyHTML += this._buildSuspiciousHTML(stringAnalysis.suspicious);
-    if (obfuscation.length > 0) {
-      findingsBodyHTML += '<h4 class="jar-findings-subhead">🔒 Obfuscation Indicators</h4><ul class="jar-obfuscation-list">';
-      for (const o of obfuscation) findingsBodyHTML += `<li>${this._esc(o)}</li>`;
-      findingsBodyHTML += '</ul>';
-    }
-    if (findingsCount === 0) findingsBodyHTML = `<div class="jar-findings-empty">✓ No suspicious API usage, obfuscation, or gadget classes detected.</div>`;
-
+    const manifestHTML = manifest ? this._buildManifestHTML(manifest) : `<div class="jar-findings-empty">No MANIFEST.MF found.</div>`;
+    const fh = this._buildFindingsHTML(info);
     const headerGridHTML = `<div class="jar-header-grid">
       <section class="jar-pane jar-manifest-pane" aria-label="MANIFEST.MF">
         <header class="jar-pane-header">📄 MANIFEST.MF</header>
         <div class="jar-pane-body">${manifestHTML}</div>
       </section>
       <section class="jar-pane jar-findings-pane" aria-label="Security Findings">
-        <header class="jar-pane-header">⚠️ Security Findings${findingsCount ? ` <span class="jar-pane-count">${findingsCount}</span>` : ''}</header>
-        <div class="jar-pane-body">${findingsBodyHTML}</div>
+        <header class="jar-pane-header">⚠️ Security Findings${fh.count ? ` <span class="jar-pane-count">${fh.count}</span>` : ''}</header>
+        <div class="jar-pane-body">${fh.html}</div>
       </section>
     </div>`;
 
-    // ── Tabs: Classes / Dependencies / Strings / Resources / web.xml ────
-    const interestingStrings = allStrings.filter(s => {
-      const v = s.value;
-      if (!v || v.length < 4 || v.length > 500) return false;
-      if (/^\([A-Z\[;/()]*\)[A-Z\[;/()VIJFDLBCSZa-z]*$/.test(v)) return false;
-      if (/^<(init|clinit)>$/.test(v)) return false;
-      if (/^(Code|LineNumberTable|SourceFile|StackMapTable|InnerClasses|Exceptions|Signature|Deprecated|ConstantValue|LocalVariableTable|LocalVariableTypeTable|BootstrapMethods|RuntimeVisibleAnnotations|RuntimeInvisibleAnnotations|EnclosingMethod|NestMembers|NestHost|PermittedSubclasses|Record)$/.test(v)) return false;
-      return true;
-    });
-
     const tabs = [];
-    if (parsedClasses.length > 0) {
-      tabs.push({
-        key: 'classes',
-        label: '☕ Classes',
-        count: classEntries.length,
-        html: this._buildClassListHTML(parsedClasses, classEntries.length > classLimit)
-      });
+    const table = view.classTable || [];
+    if (table.length) {
+      tabs.push({ key: 'classes', label: '☕ Classes', count: classCount, html: this._buildClassListHTML(table, classCount > table.length) });
     }
-    if (stringAnalysis.imports.length > 0) {
-      tabs.push({
-        key: 'deps',
-        label: '📦 Dependencies',
-        count: stringAnalysis.imports.length,
-        html: this._buildDependenciesHTML(stringAnalysis.imports)
-      });
-    }
-    if (interestingStrings.length > 0) {
-      tabs.push({
-        key: 'strings',
-        label: '🔤 Strings',
-        count: interestingStrings.length,
-        html: this._buildStringConstantsHTML(interestingStrings.slice(0, 1000), stringAnalysis)
-      });
-    }
-    if (configEntries.length > 0 || resourceEntries.length > 0) {
-      tabs.push({
-        key: 'resources',
-        label: '🗂 Resources',
-        count: configEntries.length + resourceEntries.length,
-        html: this._buildResourcesHTML(configEntries, resourceEntries)
-      });
+    const deps = info.dependencies || [];
+    if (deps.length) tabs.push({ key: 'deps', label: '📦 Dependencies', count: deps.length, html: this._buildDependenciesHTML(deps) });
+    const lits = view.strings || [];
+    if (lits.length) tabs.push({ key: 'strings', label: '🔤 Strings', count: lits.length, html: this._buildStringConstantsHTML(lits) });
+    if (configEntries.length || resourceEntries.length) {
+      tabs.push({ key: 'resources', label: '🗂 Resources', count: configEntries.length + resourceEntries.length, html: this._buildResourcesHTML(configEntries, resourceEntries) });
     }
     if (webXmlContent) {
-      // hljs highlighting for web.xml — 200 KB cap mirrors other renderers.
       let webXmlHTML;
       if (typeof hljs !== 'undefined' && webXmlContent.length <= 200000) {
         try {
@@ -720,22 +614,11 @@ class JarRenderer {
       } else {
         webXmlHTML = `<pre class="jar-xml-source">${this._esc(webXmlContent)}</pre>`;
       }
-      tabs.push({
-        key: 'webxml',
-        label: '🌐 web.xml',
-        count: null,
-        html: webXmlHTML
-      });
+      tabs.push({ key: 'webxml', label: '🌐 web.xml', count: null, html: webXmlHTML });
     }
-    const tabsHTML = this._buildTabsHTML(tabs);
-
-    wrap.innerHTML = bannerHTML + headerGridHTML + tabsHTML;
+    wrap.innerHTML = bannerHTML + headerGridHTML + this._buildTabsHTML(tabs);
 
     // ── Archive Contents — shared ArchiveTree component ─────────────────
-    // Dropped the hand-rolled `.jar-tree*` markup in favour of the shared
-    // browser (tree + flat + search + sort). The section wrapper is kept
-    // so the on-screen "Archive Contents" heading+count remains, but the
-    // Expand / Collapse buttons now live inside ArchiveTree's toolbar.
     const treeSection = document.createElement('section');
     treeSection.className = 'jar-pane jar-tree-pane';
     treeSection.setAttribute('aria-label', 'File tree');
@@ -743,81 +626,90 @@ class JarRenderer {
     treeHeader.className = 'jar-pane-header';
     treeHeader.innerHTML = `📁 Archive Contents <span class="jar-pane-count">${entries.filter(e => !e.dir).length}</span>`;
     treeSection.appendChild(treeHeader);
-    const archEntries = entries.map(e => ({
-      path: e.path,
-      dir: !!e.dir,
-      size: e.size || 0,
-      compressed: e.compressedSize || 0,
-      date: e.date || null,
-    }));
+    const openEntry = async (path) => {
+      const zipEntry = zip.file(path);
+      if (!zipEntry) return;
+      try {
+        const ab = await zipEntry.async('arraybuffer');
+        const innerFile = new File([ab], path.split('/').pop());
+        wrap.dispatchEvent(new CustomEvent('open-inner-file', { bubbles: true, detail: innerFile }));
+      } catch (e) {
+        if (typeof window !== 'undefined' && window.app && window.app._reportNonFatal) window.app._reportNonFatal('jar-open-entry', e);
+      }
+    };
     const archTree = ArchiveTree.render({
-      entries: archEntries,
+      entries: entries.map(e => ({ path: e.path, dir: !!e.dir, size: e.size || 0, compressed: e.compressedSize || 0, date: e.date || null })),
       showCompressed: true,
       showDate: true,
-      onOpen: async (entry) => {
-        const zipEntry = zip.file(entry.path);
-        if (!zipEntry) return;
-        try {
-          const ab = await zipEntry.async('arraybuffer');
-          const name = entry.path.split('/').pop();
-          const innerFile = new File([ab], name);
-          wrap.dispatchEvent(new CustomEvent('open-inner-file', { bubbles: true, detail: innerFile }));
-        } catch {}
-      },
+      onOpen: (entry) => openEntry(entry.path),
       expandAll: 'auto',
       verdicts: true,
     });
     treeSection.appendChild(archTree);
     wrap.appendChild(treeSection);
-
-    // Inner-file open listener for the [data-jar-open] buttons that still
-    // live in the Config / Resource tab tables. (The Archive Contents tree
-    // is handled by ArchiveTree's own onOpen callback above.)
-    wrap.addEventListener('click', async (e) => {
+    wrap.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-jar-open]');
       if (!btn) return;
       e.preventDefault();
       e.stopPropagation();
-      const path = btn.getAttribute('data-jar-open');
-      const entry = zip.file(path);
-      if (!entry) return;
-      try {
-        const ab = await entry.async('arraybuffer');
-        const name = path.split('/').pop();
-        const innerFile = new File([ab], name);
-        wrap.dispatchEvent(new CustomEvent('open-inner-file', { bubbles: true, detail: innerFile }));
-      } catch {}
+      openEntry(btn.getAttribute('data-jar-open'));
     });
-
+    wrap._rawText = lfNormalize(f._viewText || '\n');
     this._wireTabs(wrap);
     this._addSearchBar(wrap);
     return wrap;
   }
 
-
   // ═════════════════════════════════════════════════════════════════════════
   //  HTML building helpers
   // ═════════════════════════════════════════════════════════════════════════
-
-  _renderSection(title, content, open = false) {
-    return `<details class="jar-section"${open ? ' open' : ''}>
-      <summary>${title}</summary>
-      <div class="jar-section-body">${content}</div>
-    </details>`;
-  }
-
-  _buildClassInfoHTML(parsed) {
+  _buildClassInfoHTML(row) {
     return `<table class="jar-table">
-      <tr><th>Class Name</th><td>${this._esc(parsed.thisClass.replace(/\//g, '.'))}</td></tr>
-      <tr><th>Super Class</th><td>${this._esc(parsed.superClass.replace(/\//g, '.'))}</td></tr>
-      ${parsed.interfaces.length ? `<tr><th>Interfaces</th><td>${parsed.interfaces.map(i => this._esc(i.replace(/\//g, '.'))).join(', ')}</td></tr>` : ''}
-      <tr><th>Java Version</th><td>Java ${this._esc(parsed.javaVersion)} (class file ${parsed.majorVersion}.${parsed.minorVersion})</td></tr>
-      <tr><th>Access Flags</th><td>${parsed.flagNames.join(', ') || 'none'} (0x${parsed.accessFlags.toString(16).padStart(4, '0')})</td></tr>
-      <tr><th>Fields</th><td>${parsed.fieldsCount}</td></tr>
-      <tr><th>Methods</th><td>${parsed.methodsCount}</td></tr>
-      <tr><th>Constant Pool</th><td>${parsed.cpCount} entries</td></tr>
+      <tr><th>Class Name</th><td>${this._esc(row.name.replace(/\//g, '.'))}</td></tr>
+      <tr><th>Super Class</th><td>${this._esc(row.superName.replace(/\//g, '.'))}</td></tr>
+      ${row.interfaces.length ? `<tr><th>Interfaces</th><td>${row.interfaces.map(i => this._esc(i.replace(/\//g, '.'))).join(', ')}</td></tr>` : ''}
+      <tr><th>Java Version</th><td>Java ${this._esc(row.java)} (class file ${row.major}.${row.minor})</td></tr>
+      <tr><th>Access Flags</th><td>${row.flags.join(', ') || 'none'}</td></tr>
+      <tr><th>Methods</th><td>${row.methods}</td></tr>
+      <tr><th>Constant Pool</th><td>${row.cp} entries</td></tr>
     </table>`;
   }
+
+  _buildClassListHTML(rows, truncated) {
+    let html = `<table class="jar-table jar-class-table">
+      <thead><tr><th>Class</th><th>Java</th><th>Super</th><th>Flags</th><th>Methods</th><th>CP</th><th>Size</th></tr></thead><tbody>`;
+    for (const c of rows) {
+      const name = c.name.replace(/\//g, '.');
+      html += `<tr>
+        <td title="${this._esc(name)}">${this._esc(name.length > 60 ? '...' + name.slice(-57) : name)}</td>
+        <td>${this._esc(c.java)}</td>
+        <td title="${this._esc(c.superName.replace(/\//g, '.'))}">${this._esc(c.superName.replace(/.*\//, ''))}</td>
+        <td>${c.flags.join(', ')}</td>
+        <td>${c.methods}</td>
+        <td>${c.cp}</td>
+        <td>${this._fmtBytes(c.size || 0)}</td>
+      </tr>`;
+    }
+    html += '</tbody></table>';
+    if (truncated) html += `<div class="jar-truncated">⚡ Showing the first ${rows.length} classes read</div>`;
+    return html;
+  }
+
+  // Literal strings ({ value, unit? } or { index, value } for a pool).
+  _buildStringConstantsHTML(strings) {
+    let html = '<div class="jar-string-list">';
+    for (const s of strings) {
+      const v = s.value;
+      if (typeof v !== 'string') continue;
+      const isUrl = /^(https?|ldaps?|rmi|ftp):\/\//.test(v);
+      const prefix = s.index !== undefined ? `<span class="jar-cp-index">#${s.index}</span> `
+        : s.unit ? `<span class="jar-cp-index">${this._esc(s.unit.replace(/.*\//, ''))}</span> ` : '';
+      html += `<div class="jar-string-entry${isUrl ? ' jar-string-url' : ''}">${prefix}<code>${this._esc(v.length > 200 ? v.substring(0, 200) + '…' : v)}</code></div>`;
+    }
+    html += '</div>';
+    return html;
+  }
+
 
   _buildManifestHTML(manifest) {
     // Highlight security-relevant keys
@@ -838,44 +730,6 @@ class JarRenderer {
     return html;
   }
 
-  _buildClassListHTML(parsedClasses, truncated) {
-    let html = `<table class="jar-table jar-class-table">
-      <thead><tr><th>Class</th><th>Java</th><th>Super</th><th>Flags</th><th>Fields</th><th>Methods</th><th>CP</th><th>Size</th></tr></thead><tbody>`;
-    for (const c of parsedClasses) {
-      const name = c.thisClass.replace(/\//g, '.');
-      html += `<tr>
-        <td title="${this._esc(name)}">${this._esc(name.length > 60 ? '...' + name.slice(-57) : name)}</td>
-        <td>${this._esc(c.javaVersion)}</td>
-        <td title="${this._esc(c.superClass.replace(/\//g, '.'))}">${this._esc(c.superClass.replace(/.*\//, ''))}</td>
-        <td>${c.flagNames.join(', ')}</td>
-        <td>${c.fieldsCount}</td>
-        <td>${c.methodsCount}</td>
-        <td>${c.cpCount}</td>
-        <td>${this._fmtBytes(c.size || 0)}</td>
-      </tr>`;
-    }
-    html += '</tbody></table>';
-    if (truncated) html += `<div class="jar-truncated">⚡ Showing first 1,000 classes only</div>`;
-    return html;
-  }
-
-  _buildStringConstantsHTML(strings, analysis) {
-    const suspiciousValues = new Set(analysis.suspicious.map(s => s.value));
-    const urlValues = new Set(analysis.urls);
-
-    let html = '<div class="jar-string-list">';
-    for (const s of strings) {
-      const v = s.value || s;
-      if (typeof v !== 'string') continue;
-      const isSusp = suspiciousValues.has(v);
-      const isUrl = urlValues.has(v) || /^(https?|ldaps?|rmi|ftp):\/\//.test(v);
-      const cls = isSusp ? 'jar-string-suspicious' : isUrl ? 'jar-string-url' : '';
-      const prefix = s.index !== undefined ? `<span class="jar-cp-index">#${s.index}</span> ` : '';
-      html += `<div class="jar-string-entry${cls ? ' ' + cls : ''}">${prefix}<code>${this._esc(v.length > 200 ? v.substring(0, 200) + '…' : v)}</code></div>`;
-    }
-    html += '</div>';
-    return html;
-  }
 
   _buildClassRefsHTML(classRefs) {
     const grouped = {};
@@ -898,31 +752,6 @@ class JarRenderer {
     return html;
   }
 
-  _buildSuspiciousHTML(suspicious) {
-    // Group by severity
-    const bySeverity = { critical: [], high: [], medium: [], low: [] };
-    const seen = new Set();
-    for (const s of suspicious) {
-      const key = s.api + ':' + s.value;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      (bySeverity[s.severity] || bySeverity.medium).push(s);
-    }
-
-    let html = '<div class="jar-suspicious-list">';
-    for (const level of ['critical', 'high', 'medium', 'low']) {
-      for (const s of bySeverity[level]) {
-        html += `<div class="jar-suspicious-item jar-sev-${level}">
-          <span class="jar-sev-badge jar-sev-badge-${level}">${level.toUpperCase()}</span>
-          <strong>${this._esc(s.api)}</strong> — ${this._esc(s.desc)}
-          ${s.mitre ? `<span class="jar-mitre">${this._esc(s.mitre)}</span>` : ''}
-          <div class="jar-suspicious-value"><code>${this._esc(s.value.length > 120 ? s.value.substring(0, 120) + '…' : s.value)}</code></div>
-        </div>`;
-      }
-    }
-    html += '</div>';
-    return html;
-  }
 
   _buildDependenciesHTML(imports) {
     // Categorize
@@ -1105,253 +934,4 @@ class JarRenderer {
   }
 
 
-  // ═════════════════════════════════════════════════════════════════════════
-  //  Security analysis (for sidebar)
-  // ═════════════════════════════════════════════════════════════════════════
-  async analyzeForSecurity(buffer, fileName) {
-    const f = {
-      // Start 'low'; score-based calibration at the end (critical/high/
-      // medium/low ladder driven by criticalCount + highCount + mediumCount
-      // + obfuscation.length) will raise this whenever evidence warrants.
-      // 'info' was non-standard — see cross-renderer-sanity-check audit.
-      risk: 'low', hasMacros: false, macroCode: '', macroSize: 0, macroHash: '',
-      autoExec: false, modules: [], externalRefs: [], metadata: {}, signatureMatches: [],
-      interestingStrings: []
-    };
-
-    const bytes = new Uint8Array(buffer);
-    const ext = (fileName || '').split('.').pop().toLowerCase();
-
-    // ── Standalone .class file ──────────────────────────────────────────
-    if (ext === 'class' || (JarRenderer.isJavaClass(bytes) && !this._isZip(bytes))) {
-      return this._analyzeClassFile(f, bytes, fileName);
-    }
-
-    // ── JAR / WAR / EAR ────────────────────────────────────────────────
-    try {
-      const zip = await JSZip.loadAsync(buffer);
-      return await this._analyzeJar(f, zip, bytes, fileName, ext);
-    } catch {
-      f.metadata['Format'] = 'Invalid JAR/ZIP';
-      return f;
-    }
-  }
-
-  // ── Analyze standalone class file ────────────────────────────────────
-  _analyzeClassFile(f, bytes, fileName) {
-    f.metadata['Format'] = 'Java Class File';
-    f.metadata['Size'] = this._fmtBytes(bytes.length);
-
-    const parsed = this._parseClassFile(bytes);
-    if (!parsed) return f;
-
-    f.metadata['Java Version'] = `Java ${parsed.javaVersion} (class ${parsed.majorVersion}.${parsed.minorVersion})`;
-    f.metadata['Class'] = parsed.thisClass.replace(/\//g, '.');
-    f.metadata['Super Class'] = parsed.superClass.replace(/\//g, '.');
-    f.metadata['Access Flags'] = parsed.flagNames.join(', ') || 'none';
-    f.metadata['Fields'] = String(parsed.fieldsCount);
-    f.metadata['Methods'] = String(parsed.methodsCount);
-    f.metadata['Constant Pool'] = `${parsed.cpCount} entries`;
-
-    const analysis = this._analyzeStrings(parsed.strings);
-    this._applyAnalysisToFindings(f, analysis, this._detectObfuscation([{ path: fileName }], parsed.strings));
-
-    return f;
-  }
-
-  // ── Analyze JAR/WAR/EAR ──────────────────────────────────────────────
-  async _analyzeJar(f, zip, bytes, fileName, ext) {
-    const entries = [];
-    const classEntries = [];
-    let totalSize = 0;
-    let manifestText = null;
-
-    // Aggregate archive-expansion budget (H5). Mirrors `_renderJarContents`.
-    const aggBudget = (typeof window !== 'undefined' && window.app)
-      ? window.app._archiveBudget
-      : null;
-    let aggExhausted = false;
-    zip.forEach((path, entry) => {
-      const sz = entry._data ? (entry._data.uncompressedSize || 0) : 0;
-      if (aggBudget && !aggBudget.consume(1, sz)) { aggExhausted = true; return; }
-      entries.push({ path, dir: entry.dir, size: sz });
-      if (!entry.dir) {
-        totalSize += sz;
-        if (path.toLowerCase().endsWith('.class')) classEntries.push({ path });
-      }
-    });
-    if (aggExhausted && aggBudget && aggBudget.exhausted) {
-      pushIOC(f, { type: IOC.INFO, value: aggBudget.reason, severity: 'info', bucket: 'externalRefs' });
-    }
-
-    // Detect type
-    const hasWebInf = entries.some(e => e.path.startsWith('WEB-INF/'));
-    const hasMetaApp = entries.some(e => e.path === 'META-INF/application.xml');
-    const detectedType = hasMetaApp ? 'EAR' : hasWebInf ? 'WAR' : 'JAR';
-
-    f.metadata['Format'] = `Java ${detectedType}`;
-    f.metadata['Size'] = this._fmtBytes(bytes.length);
-    f.metadata['Entries'] = `${entries.length} (${classEntries.length} classes)`;
-    f.metadata['Uncompressed Size'] = this._fmtBytes(totalSize);
-
-    // Read MANIFEST
-    const manifestEntry = zip.file('META-INF/MANIFEST.MF') || zip.file('meta-inf/manifest.mf');
-    if (manifestEntry) {
-      try { manifestText = await manifestEntry.async('string'); } catch {}
-    }
-    if (manifestText) {
-      const manifest = this._parseManifest(manifestText);
-      if (manifest.attrs['Main-Class']) f.metadata['Main-Class'] = manifest.attrs['Main-Class'];
-      if (manifest.attrs['Class-Path']) f.metadata['Class-Path'] = manifest.attrs['Class-Path'];
-      if (manifest.attrs['Premain-Class']) {
-        f.metadata['⚠ Premain-Class'] = manifest.attrs['Premain-Class'];
-        pushIOC(f, { type: IOC.PATTERN, url: `Java Agent: ${manifest.attrs['Premain-Class']}`, severity: 'high' , bucket: 'interestingStrings' });
-      }
-      if (manifest.attrs['Agent-Class']) {
-        f.metadata['⚠ Agent-Class'] = manifest.attrs['Agent-Class'];
-        pushIOC(f, { type: IOC.PATTERN, url: `Dynamic Agent: ${manifest.attrs['Agent-Class']}`, severity: 'high' , bucket: 'interestingStrings' });
-      }
-    }
-
-    // Parse class files
-    const classLimit = Math.min(classEntries.length, 1000);
-    const allStrings = [];
-    const parsedClasses = [];
-    let highestJava = 0;
-    for (let i = 0; i < classLimit; i++) {
-      try {
-        const classFile = zip.file(classEntries[i].path);
-        if (!classFile) continue;
-        const classBytes = new Uint8Array(await classFile.async('arraybuffer'));
-        const parsed = this._parseClassFile(classBytes);
-        if (parsed) {
-          parsedClasses.push(parsed);
-          allStrings.push(...parsed.strings);
-          if (parsed.majorVersion > highestJava) highestJava = parsed.majorVersion;
-        }
-      } catch {}
-    }
-
-    if (highestJava > 0) {
-      f.metadata['Java Version'] = `Java ${JarRenderer.JAVA_VERSIONS[highestJava] || highestJava}+ (class ${highestJava})`;
-    }
-
-    const analysis = this._analyzeStrings(allStrings);
-    const obfuscation = this._detectObfuscation(classEntries, allStrings);
-    this._applyAnalysisToFindings(f, analysis, obfuscation);
-
-    // YARA input: the archive's bytes, then every parsed class's constant-
-    // pool strings (one per line) and the text resources. Class files are
-    // deflated, so the Java rules otherwise only match plain source.
-    const cpText = parsedClasses.map(p => p.strings.map(s => s.value).join('\n')).join('\n');
-    const textParts = await ContainerYara.textParts(zip, ContainerYara.JAR_TEXT_PART);
-    const aug = ContainerYara.buffer(bytes, [cpText.slice(0, ContainerYara.MAX_TOTAL)].concat(textParts));
-    if (aug) f.augmentedBuffer = aug;
-
-    // The files inside, for the contents scan. Classes are left out: they
-    // are analysed above as one body of code (APIs, obfuscation, YARA over
-    // the constant pools), which is how a JAR runs; one at a time a class
-    // says little and its short name reads as obfuscation.
-    f._innerFiles = InnerFiles.fromZip(zip, p => /\.class$/i.test(p));
-
-    // Check for dangerous file types inside JAR
-    const dangerousExts = new Set(['exe', 'dll', 'bat', 'cmd', 'ps1', 'vbs', 'sh', 'so', 'dylib']);
-    for (const e of entries) {
-      if (e.dir) continue;
-      const eExt = e.path.split('.').pop().toLowerCase();
-      if (dangerousExts.has(eExt)) {
-        pushIOC(f, { type: IOC.FILE_PATH, url: e.path, severity: 'medium', note: 'Suspicious resource inside JAR' , bucket: 'interestingStrings' });
-        if (f.risk === 'low') escalateRisk(f, 'medium');
-      }
-    }
-
-    // Check for nested JARs (dependency JARs)
-    const nestedJars = entries.filter(e => !e.dir && e.path.toLowerCase().endsWith('.jar'));
-    if (nestedJars.length > 0) {
-      f.metadata['Nested JARs'] = String(nestedJars.length);
-    }
-
-    // Store detailed data for analysis copy
-    const manifest = manifestText ? this._parseManifest(manifestText) : null;
-    f.jarInfo = {
-      manifest,
-      classes: classEntries.map(c => c.path),
-      dependencies: analysis.imports || [],
-      suspiciousAPIs: analysis.suspicious || [],
-      obfuscation,
-      resources: entries.filter(e => !e.dir && !e.path.toLowerCase().endsWith('.class')).map(e => e.path),
-      configFiles: entries.filter(e => !e.dir && JarRenderer.CONFIG_FILES.some(p => e.path.match(p))).map(e => e.path),
-    };
-
-    return f;
-  }
-
-  // ── Apply string analysis results to findings ────────────────────────
-  _applyAnalysisToFindings(f, analysis, obfuscation) {
-    // Suspicious APIs → interestingStrings (deduped by api name with occurrence count)
-    // Constant-pool strings are collected across every .class file, so the same
-    // symbol (e.g. javax/crypto/Cipher) routinely matches many times — once per
-    // class that references it, and often several times per class (raw name,
-    // field descriptor, method signature). Collapse into one row per api.
-    const apiGroups = new Map();
-    for (const s of analysis.suspicious) {
-      const key = s.api;
-      const g = apiGroups.get(key);
-      if (g) {
-        g.count++;
-      } else {
-        apiGroups.set(key, { api: s.api, desc: s.desc, severity: s.severity || 'medium', count: 1 });
-      }
-    }
-    for (const g of apiGroups.values()) {
-      const suffix = g.count > 1 ? ` (×${g.count})` : '';
-      pushIOC(f, {
-        type: IOC.PATTERN,
-        url: `${g.api}: ${g.desc}${suffix}`,
-        severity: g.severity,
-      bucket: 'interestingStrings' });
-    }
-
-    // URLs (deduped — the same URL can appear in many constant pools).
-    // Route through `pushIOC()` so the auto-emitted IOC.DOMAIN sibling
-    // (and IOC.PATTERN punycode/abuse-suffix siblings) fire — without it
-    // the sidebar's domain filter silently drops legitimate JAR-embedded
-    // C2 hosts (M11).
-    const seenUrls = new Set();
-    const uniqueUrls = [];
-    for (const url of analysis.urls) {
-      if (seenUrls.has(url)) continue;
-      seenUrls.add(url);
-      uniqueUrls.push(url);
-      pushIOC(f, { type: IOC.URL, value: url, severity: 'info' });
-    }
-
-    // IPs (deduped)
-    const seenIps = new Set();
-    for (const ip of analysis.ips) {
-      if (seenIps.has(ip)) continue;
-      seenIps.add(ip);
-      pushIOC(f, { type: IOC.IP, url: ip, severity: 'medium' , bucket: 'interestingStrings' });
-    }
-
-    // Obfuscation
-    for (const o of obfuscation) {
-      pushIOC(f, { type: IOC.PATTERN, url: `Obfuscation: ${o}`, severity: 'high' , bucket: 'interestingStrings' });
-    }
-
-    // Risk assessment — count distinct APIs, not raw match occurrences, so six
-    // references to Cipher don't inflate mediumCount to 6.
-    let criticalCount = 0, highCount = 0, mediumCount = 0;
-    for (const g of apiGroups.values()) {
-      if (g.severity === 'critical') criticalCount++;
-      else if (g.severity === 'high') highCount++;
-      else if (g.severity === 'medium') mediumCount++;
-    }
-
-    if (criticalCount > 0) escalateRisk(f, 'critical');
-    else if (highCount >= 3 || obfuscation.length > 0) escalateRisk(f, 'high');
-    else if (highCount > 0 || mediumCount >= 3) escalateRisk(f, 'medium');
-    else if (mediumCount > 0) escalateRisk(f, 'low');
-    else escalateRisk(f, 'low');
-  }
 }

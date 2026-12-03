@@ -151,12 +151,15 @@ test('X.509, JAR, ClickOnce, MSIX and browser extensions', () => {
   assert.equal(pairs(x['x509.cert1']).Version, 'v3');
   assert.equal(x['x509.cert1.extensions'].rows[0][2], 'DNS:a.example');
 
-  const j = groups({ jarInfo: { manifest: { mainClass: 'a.Main', attrs: { 'Main-Class': 'a.Main' } },
-    suspiciousAPIs: [{ api: 'Runtime.exec', severity: 'high', desc: 'runs a process' }, { api: 'Runtime.exec' }],
-    classes: ['a/Main.class'], obfuscation: ['short names'] } });
+  const j = groups({ jarInfo: { mainClass: 'a.Main', manifest: { attrs: { 'Main-Class': 'a.Main' } },
+    behaviour: [{ id: 'reverse-shell', severity: 'critical', label: 'Reverse shell', unit: 'a.Main', evidence: ['java/net/Socket.<init>', 'cmd.exe'] }],
+    capabilities: [{ id: 'exec', name: 'process execution', classes: 2 }],
+    classes: ['a/Main.class'], classesRead: 1, classesTotal: 3, obfuscation: ['short names'] } });
   assert.equal(pairs(j.jar)['Main-Class'], 'a.Main');
+  assert.equal(pairs(j.jar)['Classes analysed'], '1 of 3');
   assert.equal(j['jar.manifest'].keys, 'file');
-  assert.equal(j['jar.apis'].rows.length, 1, 'one row per API');
+  assert.deepEqual(host(j['jar.behaviour'].rows), [['Reverse shell', 'critical', 'a.Main', 'java/net/Socket.<init> · cmd.exe']]);
+  assert.deepEqual(host(j['jar.capabilities'].rows), [['process execution', 2]]);
 
   const c = groups({ clickOnceInfo: { kind: 'deployment', deployment: { codebase: 'http://x.example/app.application', install: true },
     trust: { fullTrust: true }, signature: { hasSignature: false } } });

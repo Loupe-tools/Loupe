@@ -75,7 +75,9 @@ Headline samples are listed below; each subdirectory contains more.
 - [`web/example-malicious.svg`](web/example-malicious.svg) — SVG with embedded scripts, `<foreignObject>` phishing form
 - [`web/example.wasm`](web/example.wasm) — WebAssembly module with network/eval-bridge and WASI process-spawn imports
 - [`java/example.jar`](java/example.jar) — Java archive with class files and constant pool analysis
-- [`java/stealer-loader.jar`](java/stealer-loader.jar) — inert JAR shaped like a stealer / loader (browser credential stores, remote URLClassLoader, shell)
+- [`java/stealer-loader.jar`](java/stealer-loader.jar) — inert JAR shaped like a stealer / loader: browser and Discord stores posted over HTTP, a URLClassLoader on a remote JAR, a shell runner (built by `scripts/misc/generate_java_examples.js`)
+- [`java/mod-stage-loader.jar`](java/mod-stage-loader.jar) — inert Fabric mod with fractureiser's stage-0 shape: a URL built from byte arrays, a URLClassLoader opened by reflection, a class run by name (same generator)
+- [`java/plugin-loader.jar`](java/plugin-loader.jar) — its benign twin: a URLClassLoader over the JARs in a local folder, low (same generator)
 - [`java/bundled-script.jar`](java/bundled-script.jar) — JAR that ships a PowerShell script beside its class; the script sets the JAR's verdict (inert)
 - [`images/polyglot-example.png`](images/polyglot-example.png) — PNG with a ZIP appended past the IEND marker
 
