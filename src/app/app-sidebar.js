@@ -662,11 +662,31 @@ extendApp({
       this._drillDownToStitched(recon, fileName);
     });
     actions.appendChild(btn);
+    actions.appendChild(this._scratchSendButton('Work on the deobfuscated script by hand in a scratchpad', () => {
+      const text = (window.EncodedReassembler && typeof window.EncodedReassembler.stripSentinels === 'function')
+        ? window.EncodedReassembler.stripSentinels(recon.text) : recon.text;
+      this._scratchFromData(text, (fileName || 'file') + ' · deobfuscated', 'layer');
+    }));
     card.appendChild(actions);
 
     body.appendChild(card);
   },
 
+
+  // A small "Scratchpad" button that sends something to a new scratchpad
+  // (src/app/app-scratchpad.js).
+  _scratchSendButton(title, onClick) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'tb-btn enc-btn-scratch';
+    b.title = title;
+    b.appendChild(loupeIcon('scratchpad'));
+    const l = document.createElement('span');
+    l.textContent = 'Scratchpad';
+    b.appendChild(l);
+    b.addEventListener('click', (e) => { e.stopPropagation(); onClick(); });
+    return b;
+  },
 
   // Truncate a string shown inside a match toast to keep the notification
   // compact. IOCs extracted from decoded blobs can be kilobytes long.
@@ -1177,6 +1197,11 @@ extendApp({
           modSum.appendChild(b);
         }
         modDet.appendChild(modSum);
+        const send = this._scratchSendButton('Work on ' + mod.name + ' by hand in a scratchpad', () => {
+          this._scratchFromData(mod.source, ((this._fileMeta && this._fileMeta.name) || 'file') + ' · ' + mod.name, 'macro');
+        });
+        send.classList.add('vba-scratch');
+        modDet.appendChild(send);
         const pre = document.createElement('pre'); pre.className = 'vba-code';
         pre.innerHTML = hi.highlightVBA(mod.source);
         modDet.appendChild(pre); body.appendChild(modDet);
@@ -2154,6 +2179,15 @@ extendApp({
         });
         actions.appendChild(loadBtn);
 
+      }
+
+      // This layer, to work on by hand.
+      if (finding.decodedBytes || finding._deobfuscatedText) {
+        actions.appendChild(this._scratchSendButton('Work on this decoded layer by hand in a scratchpad', () => {
+          const data = typeof finding._deobfuscatedText === 'string' && finding._deobfuscatedText
+            ? finding._deobfuscatedText : finding.decodedBytes;
+          this._scratchFromData(data, (fileName || 'file') + ' · ' + (finding.encoding || 'decoded'), 'layer');
+        }));
       }
 
       // "Load for analysis" for embedded ZIP (extract from raw bytes)

@@ -204,7 +204,7 @@ extendApp({
     const o = opts || {};
     const timeoutMs = typeof o.timeoutMs === 'number' ? o.timeoutMs : 15000;
     const t0 = Date.now();
-    while (!this.currentResult && !this._timelineCurrent) {
+    while (!this.currentResult && !this._timelineCurrent && !this._scratchCurrent) {
       if (Date.now() - t0 > timeoutMs) {
         throw new Error(
           `__loupeTest.waitForIdle: no currentResult/_timelineCurrent after ${timeoutMs}ms`);
@@ -250,6 +250,14 @@ extendApp({
       if (this._openInnerFileInFlight) {
         waited = true;
         await drain(this._openInnerFileInFlight);
+      }
+      // The scratchpad's chain (src/app/app-scratchpad.js): a run, Auto,
+      // or a pause in typing before one.
+      while ((this._scratchTimers && this._scratchTimers.size) || this._scratchRunP) {
+        waited = true;
+        deadline('scratchpad still running');
+        if (this._scratchRunP) await drain(this._scratchRunP);
+        else await new Promise(r => setTimeout(r, 10));
       }
       // The contents scan of a container (src/app/app-inner-scan.js) adds
       // to its findings and verdict as it goes. A Timeline's files are

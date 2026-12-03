@@ -1005,6 +1005,7 @@ HTML = f"""<!DOCTYPE html>
             <button class="tb-btn" id="btn-export" aria-haspopup="menu" aria-expanded="false" title="Export analysis in various formats">{icon('share')}<span>Export</span>{icon('chevron-down', 'tb-caret')}</button>
             <div class="tb-menu hidden" id="export-menu" role="menu"></div>
           </div>
+          <button class="tb-btn" id="btn-scratchpad" title="Work on this file's text by hand in a scratchpad">{icon('scratchpad')}<span>Scratchpad</span></button>
         </div>
         <div class="vt-search">
           {icon('search', 'vt-search-icon')}
@@ -1049,6 +1050,9 @@ HTML = f"""<!DOCTYPE html>
 
     <!-- Timeline. -->
     <div id="timeline-root"></div>
+
+    <!-- Scratchpad (src/app/app-scratchpad.js). -->
+    <div id="scratch-root"></div>
 
   </div><!-- /#main-area -->
 

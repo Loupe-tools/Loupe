@@ -3346,10 +3346,22 @@ body.dark .enc-finding-iocs[data-clickable]:hover {
 }
 
 .enc-btn-decode,
-.enc-btn-load {
+.enc-btn-load,
+.enc-btn-scratch {
   font-size: 10px !important;
   padding: 4px 10px !important;
 }
+
+.enc-btn-scratch { gap: 4px; }
+.enc-btn-scratch .icon { width: 12px; height: 12px; }
+.vba-scratch {
+  height: 24px;
+  margin: 2px 0 6px;
+  padding: 0 8px;
+  font-size: 11px;
+  gap: 4px;
+}
+.vba-scratch .icon { width: 12px; height: 12px; }
 
 .enc-btn-load {
   background: rgba(16, 185, 129, .1) !important;
@@ -5648,6 +5660,29 @@ body.has-timeline #btn-security {
   display: none;
 }
 
+/* Scratchpad (src/app/app-scratchpad.js) — the same arrangement as the
+   Timeline: `body.has-scratchpad` hides the viewer and the sidebar and
+   `#scratch-root` takes the row. */
+#scratch-root {
+  display: none;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+body.has-scratchpad #viewer,
+body.has-scratchpad #sidebar,
+body.has-scratchpad #sidebar-resize,
+body.has-scratchpad #btn-security {
+  display: none !important;
+}
+
+body.has-scratchpad #scratch-root {
+  display: flex;
+  flex-direction: column;
+}
+
 /* ════════════════════════════════════════════════════════════════════════
    dev-mode debug breadcrumbs overlay
    ────────────────────────────────────────────────────────────────────────
@@ -5756,9 +5791,17 @@ body.has-timeline #btn-security {
    thresholds enabled. Position is set via inline style by the JS at show
    time; height MUST stay in sync with the `chipH = 28` constant in
    `_showDecodeChip`. */
-.loupe-decode-chip {
+.loupe-decode-chips {
   position: fixed;
   z-index: 100000;
+  display: flex;
+  gap: 6px;
+}
+.loupe-decode-chips.hidden { display: none; }
+.loupe-decode-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   height: 28px;
   padding: 0 10px;
   font: 600 12px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -5781,4 +5824,9 @@ body.has-timeline #btn-security {
   transform: translateY(0);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
 }
-.loupe-decode-chip.hidden { display: none; }
+.loupe-scratch-chip {
+  background: var(--surface);
+  color: var(--text-strong);
+  border-color: var(--border-strong);
+}
+.loupe-scratch-chip .icon { width: 14px; height: 14px; }

@@ -344,6 +344,7 @@ extendApp({
 
   // ── Clear file ────────────────────────────────────────────────────────────
   _clearFile(opts) {
+    if (this._scratchCurrent) this._scratchHide();
     // Reset viewer
     document.getElementById('page-container').innerHTML = '';
     // Restore drop zone
@@ -967,6 +968,7 @@ extendApp({
         const fi = document.getElementById('folder-input');
         if (fi) fi.click();
       }},
+      { id: 'open-scratchpad', icon: 'scratchpad', label: 'Scratchpad', action: () => this._scratchOpen(null, null) },
     ];
   },
 

@@ -147,11 +147,16 @@ extendApp({
     }, true);
   },
 
+  // Two chips side by side: "Decode selection" (the analyser, every
+  // decoder at once) and "Scratchpad" (work the selection by hand,
+  // src/app/app-scratchpad.js).
   _ensureDecodeChip() {
     if (this._decodeChipEl) return this._decodeChipEl;
+    const wrap = document.createElement('div');
+    wrap.className = 'loupe-decode-chips hidden';
     const chip = document.createElement('button');
     chip.type = 'button';
-    chip.className = 'loupe-decode-chip hidden';
+    chip.className = 'loupe-decode-chip';
     chip.setAttribute('aria-label', 'Decode selection');
     chip.title = 'Decode selection — pipe highlighted bytes through the encoded-content analyser';
     chip.textContent = '🔍 Decode selection';
@@ -162,9 +167,24 @@ extendApp({
       e.stopPropagation();
       try { this._decodeCurrentSelection(); } finally { this._hideDecodeChip(); }
     });
-    document.body.appendChild(chip);
-    this._decodeChipEl = chip;
-    return chip;
+    const scratch = document.createElement('button');
+    scratch.type = 'button';
+    scratch.className = 'loupe-decode-chip loupe-scratch-chip';
+    scratch.setAttribute('aria-label', 'Send selection to a scratchpad');
+    scratch.title = 'Work on the selection by hand in a scratchpad: steps, edits, decoding part of it in place';
+    scratch.appendChild(loupeIcon('scratchpad'));
+    scratch.appendChild(document.createTextNode('Scratchpad'));
+    scratch.addEventListener('mousedown', e => e.preventDefault());
+    scratch.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      try { this._scratchFromSelection(); } finally { this._hideDecodeChip(); }
+    });
+    wrap.appendChild(chip);
+    wrap.appendChild(scratch);
+    document.body.appendChild(wrap);
+    this._decodeChipEl = wrap;
+    return wrap;
   },
 
   _showDecodeChip(rect, _selectionText) {
@@ -199,8 +219,8 @@ extendApp({
     // wide; subtract half to center). Final clamp keeps the chip fully
     // in-viewport with an 8px margin on the left and 180px reserve on the
     // right (chip width + margin).
-    let left = visibleCenterX - 80;
-    left = Math.max(8, Math.min(left, viewportWidth - 180));
+    let left = visibleCenterX - 140;
+    left = Math.max(8, Math.min(left, viewportWidth - 300));
 
     chip.style.top = `${Math.round(top)}px`;
     chip.style.left = `${Math.round(left)}px`;
