@@ -132,6 +132,30 @@ ordinary shapes that stay low) and
 checks each tier twice: through the build (pdf.js, YARA, the verdict)
 and through the renderer loaded with `loadModules` and no pdf.js.
 
+### .NET metadata against a reference reader
+
+`dotnet-metadata.test.js` holds the .NET reader to
+System.Reflection.Metadata on the example assemblies: row counts, heaps,
+identity, references, types, methods, fields, member and type references,
+P/Invoke, the entry point, custom attribute values, every `#US` string,
+the methods and strings each method body names, manifest resources and
+`.resources` entries, as recorded in `tests/fixtures/dotnet-reference.json`
+(`tests/helpers/dotnet-dump.js` reads the same facts with Loupe). The
+reference reader is a small C# program over System.Reflection.Metadata
+(`scripts/misc/dotnet-reference/RefReader.cs`; `build.sh` there builds it
+with the .NET runtime and the Roslyn compiler from NuGet, which CI does not
+have). `scripts/misc/dotnet-reference/compare.js` reads the reference
+reader's JSON lines for any list of assemblies, reads the same files with
+`tests/helpers/dotnet-dump.js`, and prints per fact kind how many are
+identical and the first differences. To re-record the reference after
+rebuilding the examples (`scripts/misc/generate_dotnet_examples.sh`), run
+the reference reader over the three files and write its output, keyed by
+repo path and without the `file` field, to that JSON. The same test
+builds hostile metadata (`tests/helpers/dotnet-builder.js`) and patches
+the examples: row counts that lie, heaps out of range, a `#US` heap larger
+than the file, nested-class cycles, a `#-` stream, no metadata root, cut
+and flipped bytes.
+
 ### The Node build — `tests/unit/node-*.test.js`
 
 These run the built `dist/loupe-mcp.js` (`scripts/run_tests_unit.py`
