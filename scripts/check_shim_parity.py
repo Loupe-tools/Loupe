@@ -69,11 +69,20 @@ MIRRORS = [
         # silently emits `undefined` for that type. (See M1.2 / M1.3
         # post-mortem.)
         "ioc_table": True,
-        # Numeric scalar parity: a single PARSER_LIMITS member the
-        # decompressor inside the worker reads at module load. The
+        # Numeric scalar parity: the PARSER_LIMITS members the worker
+        # reads — the decompressor's cap at module load, and the script
+        # evaluators' per-file bounds (src/decoders/script-eval.js). The
         # shim's standalone `PARSER_LIMITS` literal must match the
-        # canonical value exactly.
-        "parser_limits": ["MAX_UNCOMPRESSED"],
+        # canonical values exactly.
+        "parser_limits": [
+            "MAX_UNCOMPRESSED",
+            "SCRIPT_EVAL_MAX_SOURCE",
+            "SCRIPT_EVAL_STEPS",
+            "SCRIPT_EVAL_MS",
+            "SCRIPT_EVAL_MAX_STRING",
+            "SCRIPT_EVAL_MAX_LAYERS",
+            "SCRIPT_EVAL_MAX_OUTPUT",
+        ],
     },
     {
         "path": ROOT / "src" / "workers" / "timeline-worker-shim.js",

@@ -219,7 +219,7 @@ class EncodedContentDetector {
   // ── Magic byte signatures for decoded binary identification ──────────────
   // Format tags that name a script language (`RendererRegistry.
   // _sniffScriptKind`, plus the formats that are one language).
-  static SCRIPT_TAGS = new Set(['ps1', 'bash', 'bat', 'vbs', 'js', 'py', 'perl', 'php', 'ruby', 'lua', 'scpt']);
+  static SCRIPT_TAGS = new Set(['ps1', 'bash', 'bat', 'vbs', 'vba', 'js', 'py', 'perl', 'php', 'ruby', 'lua', 'scpt']);
 
   static MAGIC_BYTES = [
     { magic: [0x4D, 0x5A],                     ext: '.exe',  type: 'PE Executable' },
@@ -263,6 +263,22 @@ class EncodedContentDetector {
     { pattern: /^<!DOCTYPE\s|^<html/i,              ext: '.html', type: 'HTML Document' },
     { pattern: /^\{\\rtf/,                          ext: '.rtf',  type: 'RTF Document' },
   ];
+
+  // ── Microsoft Script Encoder tables (decoders/encoding-decoders.js) ────
+  // For an encoded character code (9, 32..127), the three plain characters
+  // it stands for; which one applies is SCRIPT_ENCODER_PICK[position % 64].
+  static SCRIPT_ENCODER_PICK = [0, 1, 2, 0, 1, 2, 1, 2, 2, 1, 2, 1, 0, 2, 1, 2, 0, 2, 1, 2, 0, 0, 1, 2, 2, 1, 0, 2, 1, 2, 2, 1,
+    0, 0, 2, 1, 2, 1, 2, 0, 2, 0, 0, 1, 2, 0, 2, 1, 0, 2, 1, 2, 0, 0, 1, 2, 2, 0, 0, 1, 2, 0, 2, 1];
+  static SCRIPT_ENCODER_TABLE = (() => {
+    const rows = '9:576E7B 32:2E2D32 33:477530 34:7A5221 35:566029 36:42715B 37:6A5E38 38:2F4933 39:265C3D 40:496258 41:417D3A 42:342935 43:323665 44:5B2039 45:767C5C 46:727A56 47:437F73 48:386B66 49:39634E 50:703345 51:452B6B 52:686862 53:715159 54:4F6678 55:09765E 56:62317D 57:44644A 58:23546D 59:754371 61:7E3A60 63:5E7E53 65:774542 66:4A2C27 67:612A48 68:5D7472 69:222775 70:4B3731 71:6F4437 72:4E794D 73:3B5952 74:4C2F22 75:506F54 76:67266A 77:2A7247 78:7D6A64 79:74392D 80:547B20 81:2B3F7F 82:2D382E 83:2C774C 84:30675D 85:6E537E 86:6B476C 87:66346F 88:357879 89:255D74 90:213043 91:642326 92:4D5A76 93:525B25 94:636C24 95:3F482B 96:7B5528 97:787023 98:296941 99:282E34 100:734C09 101:59212A 102:332444 103:7F4E3F 104:6D5077 105:55093B 106:535655 107:7C7369 108:3A3561 109:5F6163 110:654B50 111:465867 112:583B51 113:315749 114:69224F 115:6C6D46 116:5A4D68 117:48257C 118:272836 119:5C4670 120:3D4A6E 121:24327A 122:79412F 123:373D5F 124:605F4B 125:514F5A 126:20422C 127:366557';
+    const t = [];
+    for (const r of rows.split(' ')) {
+      const k = r.indexOf(':');
+      const v = r.slice(k + 1);
+      t[+r.slice(0, k)] = [parseInt(v.slice(0, 2), 16), parseInt(v.slice(2, 4), 16), parseInt(v.slice(4, 6), 16)];
+    }
+    return t;
+  })();
 
   // ── High-confidence Base64 prefixes (known magic bytes when B64-encoded) ─
   static HIGH_CONFIDENCE_B64 = [
@@ -487,6 +503,19 @@ class EncodedContentDetector {
     const jsFnWrapperCandidates   = (typeof this._findJsFunctionWrapperCandidates === 'function')
       ? _runScriptFinder(this._findJsFunctionWrapperCandidates)
       : [];
+    // VBScript / VBA evaluator (vbs-obfuscation.js): the script's string
+    // expressions resolved, Execute / Eval layers followed. HTA / WSF /
+    // HTML pages give it their VBScript blocks. Its candidates go through
+    // `_processScriptEvalCandidate` (script-eval.js), which keeps one only
+    // when it reveals something the source does not say.
+    const vbsEvalCandidates = (typeof this._findVbsObfuscationCandidates === 'function')
+      ? _runLangFinder(this._findVbsObfuscationCandidates, ['vbs', 'vba'], /\b(?:wscript|cscript|mshta)(?:\.exe)?\b|\bvbscript:/i)
+      : [];
+    // JScript / JavaScript evaluator (jscript-obfuscation.js), the same
+    // contract.
+    const jsEvalCandidates = (typeof this._findJScriptObfuscationCandidates === 'function')
+      ? _runLangFinder(this._findJScriptObfuscationCandidates, ['js'], /\b(?:wscript|cscript)(?:\.exe)?\b|\bjavascript:/i)
+      : [];
     // Interleaved-separator finder (`$\x00W\x00C\x00=…`, `a.b.c.d…`,
     // `&#0;A&#0;B…`). Defensively guarded so a missing prototype method
     // doesn't blow up the bundle if the mixin order regresses.
@@ -691,6 +720,10 @@ class EncodedContentDetector {
     }
     for (const cand of jsFnWrapperCandidates) {
       const result = await this._processCommandObfuscation(cand);
+      if (result) findings.push(result);
+    }
+    for (const cand of vbsEvalCandidates.concat(jsEvalCandidates)) {
+      const result = await this._processScriptEvalCandidate(cand, textContent);
       if (result) findings.push(result);
     }
     for (const cand of compressedCandidates) {

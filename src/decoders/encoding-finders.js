@@ -394,27 +394,40 @@ Object.assign(EncodedContentDetector.prototype, {
   },
 
   /**
-   * JScript.Encode / VBScript.Encode: #@~^ marker
+   * JScript.Encode / VBScript.Encode (Microsoft Script Encoder, screnc.exe,
+   * `.vbe` / `.jse`): `#@~^` + a six-character Base64 length + `==`, the
+   * encoded text, a six-character Base64 checksum + `==`, `^#~@`. The
+   * encoded text is any printable character (line breaks are written
+   * `@&` / `@#`), so the span is found by its markers, not a character
+   * class.
    */
   _findScriptEncodedCandidates(text, context) {
-    if (!text || text.length < 12) return [];
+    if (!text || text.length < 24) return [];
     const candidates = [];
-    // The Microsoft Script Encoder format: #@~^XXXXXX==^#~@
-    const re = /#@~\^[A-Za-z0-9+\/=]{6,}[=]*\^#~@/g;
-    let m;
-    while ((m = re.exec(text)) !== null) {
+    const MAX = (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS.SCRIPT_EVAL_MAX_SOURCE) || 1024 * 1024;
+    let from = 0;
+    for (;;) {
       throwIfAborted();
       if (candidates.length >= this.maxCandidatesPerType) break;
+      const at = text.indexOf('#@~^', from);
+      if (at < 0) break;
+      from = at + 4;
+      if (!/^[A-Za-z0-9+/]{6}==/.test(text.substr(at + 4, 8))) continue;
+      const end = text.indexOf('^#~@', at + 12);
+      if (end < 0 || end - at > MAX) continue;
+      if (!/^[A-Za-z0-9+/]{6}==$/.test(text.slice(end - 8, end)) || end - 8 < at + 12) continue;
+      const raw = text.slice(at, end + 4);
       candidates.push({
         type: 'Script.Encode',
-        raw: m[0],
-        offset: m.index,
-        length: m[0].length,
+        raw,
+        offset: at,
+        length: raw.length,
         entropy: 0,
         confidence: 'high',
         hint: 'Microsoft Script Encoder (JSE/VBE)',
         autoDecoded: true,
       });
+      from = end + 4;
     }
     return candidates;
   },
