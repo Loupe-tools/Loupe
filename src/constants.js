@@ -412,6 +412,7 @@ const PARSER_LIMITS = Object.freeze({
     mof:        64 * 1024 * 1024,
     xslt:       64 * 1024 * 1024,
     wasm:       64 * 1024 * 1024,
+    pyc:        64 * 1024 * 1024,
     plist:      64 * 1024 * 1024,
     scpt:       64 * 1024 * 1024,
     lnk:        16 * 1024 * 1024,

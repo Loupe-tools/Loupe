@@ -828,6 +828,18 @@ class RendererRegistry {
       description: 'XSLT Stylesheet (.xsl / .xslt)',
     },
     {
+      // Python bytecode — a .pyc by its header: a magic number Loupe knows
+      // (one per interpreter version), sound flags, and a code object
+      // where the header ends (PyMarshal.isPyc). A file named .pyc that
+      // is not one is detected by what it is.
+      id: 'pyc',
+      className: 'PycRenderer',
+      exts: ['pyc', 'pyo'],
+      magic: (ctx) => typeof PyMarshal !== 'undefined' && PyMarshal.isPyc(ctx.bytes),
+      extDisambiguator: (ctx) => typeof PyMarshal !== 'undefined' && PyMarshal.isPyc(ctx.bytes),
+      description: 'Python Bytecode (.pyc)',
+    },
+    {
       // WebAssembly binary module — magic-first dispatch on the canonical
       // 0x00 'a' 's' 'm' header. WASM is platform-agnostic; the .wasm
       // extension is also commonly present so we accept either signal.

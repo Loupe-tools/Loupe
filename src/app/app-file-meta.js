@@ -73,6 +73,8 @@ extendApp({
       return { hex: h(3), label: 'JPEG Image' };
     if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46)
       return { hex: h(3), label: 'GIF Image' };
+    if (typeof PyMarshal !== 'undefined' && PyMarshal.isPyc(bytes))
+      return { hex: h(4), label: 'Python Bytecode (Python ' + PyMarshal.header(bytes).version + ')' };
     // Text-based detection
     const head = String.fromCharCode(...bytes.subarray(0, Math.min(20, bytes.length)));
     if (head.startsWith('{\\rtf')) return { hex: h(5), label: 'Rich Text Format (RTF)' };

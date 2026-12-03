@@ -330,6 +330,13 @@ max_bytes = 67108864
 dispatch_override = true
 
 [[dispatch]]
+id = "pyc"
+class = "PycRenderer"
+module = ""
+max_bytes = 67108864
+dispatch_override = true
+
+[[dispatch]]
 id = "wasm"
 class = "WasmRenderer"
 module = "src/renderers/wasm-renderer.js"
