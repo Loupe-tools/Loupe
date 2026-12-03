@@ -221,3 +221,68 @@ test('the object and code-object caps stop a reader that would run away', () => 
   assert.match(m.limits.join(';'), /more than 20,000 code objects/);
   assert.ok(Date.now() - t0 < 5000);
 });
+
+// From Python 3.4 an object can be named again by reference ('r'), so the
+// data is a graph: a few kilobytes spell out a tree of any size.
+test('objects that name each other by reference are listed within the caps, not walked for hours', () => {
+  const ref = (i) => B.concat([B.u8(0x72), B.i32(i)]);
+  const flagged = (raw) => { const r = raw.slice(); r[0] |= 0x80; return { raw: r }; };
+  const timed = (bytes, opts) => {
+    const t0 = Date.now();
+    const m = PyMarshal.read(bytes, opts);
+    assert.ok(Date.now() - t0 < 5000, 'read in ' + (Date.now() - t0) + ' ms');
+    PyMarshal.text(m);
+    return m;
+  };
+
+  // Six tuples of 100 items, each item a reference to the tuple before:
+  // 100^6 strings in 3 KB.
+  const tuples = [{ raw: B.concat([B.u8(0xA8), B.i32(100), ...Array.from({ length: 100 }, (_, j) => B.marshal('s' + j))]) }];
+  for (let L = 1; L < 6; L++) tuples.push({ raw: B.concat([B.u8(0xA8), B.i32(100), ...Array.from({ length: 100 }, () => ref(L - 1))]) });
+  let m = timed(B.pyc('3.12', B.marshal(B.code({ consts: tuples }), 'py311')));
+  assert.equal(m.ok, true);
+  assert.ok(m.counts.strings <= 2_000_000);
+  assert.deepEqual(plain(m.root.strings.slice(0, 2)), ['s0', 's1']);
+  assert.match(m.limits.join(';'), /constants and names, counted each time one is used by reference/);
+
+  // Six code objects, each holding 60 references to the one before: 60^5
+  // code objects in 2 KB.
+  const codes = [flagged(B.marshal(B.code({ name: 'f0', consts: ['x'] }), 'py311'))];
+  for (let L = 1; L < 6; L++) codes.push(flagged(B.marshal(B.code({ name: 'f' + L, consts: Array.from({ length: 60 }, () => ({ raw: ref(L - 1) })) }), 'py311')));
+  m = timed(B.pyc('3.12', B.marshal(B.code({ consts: codes }), 'py311')));
+  assert.equal(m.ok, true);
+  assert.equal(m.counts.code, 20_000);
+  assert.match(m.limits.join(';'), /code objects, counted each time one is used by reference, are more than 20,000/);
+
+  // One tuple of 2,000 names shared by 15,000 code objects: listed until
+  // the budget is spent, then said.
+  const names = { raw: B.concat([B.u8(0xA8), B.i32(2000), ...Array.from({ length: 2000 }, (_, j) => B.marshal('name' + j))]) };
+  const user = B.marshal(B.code({ name: 'g', names: [], consts: [] }), 'py311');
+  // The names tuple of `user` is its third object: swap the empty tuple
+  // (0x28, four zero bytes) for a reference to the shared one.
+  const at = (() => { let seen = 0; for (let i = 21; i < user.length; i++) if (user[i] === 0x28 && ++seen === 2) return i; return -1; })();
+  const sharing = B.concat([user.subarray(0, at), ref(0), user.subarray(at + 5)]);
+  const holder = B.marshal(B.code({ consts: [{ raw: B.concat([B.u8(0x28), B.i32(15_001), names.raw, ...Array.from({ length: 15_000 }, () => sharing)]) }] }), 'py311');
+  m = timed(B.pyc('3.12', holder));
+  assert.equal(m.ok, true);
+  assert.equal(m.counts.code, 15_001);
+  assert.equal(m.counts.names, 30_000_000);
+  const kept = (function sum(n) { return n.names.length + n.children.reduce((a, c) => a + sum(c), 0); })(m.root);
+  assert.ok(kept <= 2_000_000, kept + ' names kept');
+  assert.match(m.limits.join(';'), /constants and names, counted each time/);
+
+  // One code object importing 200,000 different modules, each many times.
+  const N = 200_000;
+  const modNames = Array.from({ length: N }, (_, j) => 'm' + j);
+  const bc = new Uint8Array(N * 2 * 6);
+  let p = 0;
+  for (let rep = 0; rep < 2; rep++) {
+    for (let k = 0; k < N; k++) {
+      bc[p++] = 144; bc[p++] = (k >> 16) & 0xFF; bc[p++] = 144; bc[p++] = (k >> 8) & 0xFF; bc[p++] = 108; bc[p++] = k & 0xFF;
+    }
+  }
+  m = timed(B.pyc('3.12', B.marshal(B.code({ names: modNames, bytecode: bc }), 'py311')));
+  assert.equal(m.ok, true);
+  assert.equal(m.counts.imports, 100_000);
+  assert.equal(m.root.imports.length, 2000);
+});

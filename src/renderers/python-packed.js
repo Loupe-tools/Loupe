@@ -120,6 +120,12 @@ cffi _cffi_backend pycparser greenlet gevent eventlet tornado flask werkzeug its
   ];
 
   const PROGRAM_FILES_FIRST = 64;
+  // Entry scripts read while the file is analysed (for their imports),
+  // and the bytes inflated for it. A real program has a handful; the table
+  // of contents can name a hundred thousand, all pointing at one
+  // compression bomb. The rest are still listed as files.
+  const SCRIPTS_READ = 64;
+  const SCRIPTS_READ_BYTES = 64 * 1024 * 1024;
 
   const TYPE_NAMES = Object.freeze({
     b: 'binary', d: 'dependency', z: 'PYZ', Z: 'zip', M: 'package', m: 'module', s: 'script', x: 'data',
@@ -283,7 +289,7 @@ cffi _cffi_backend pycparser greenlet gevent eventlet tornado flask werkzeug its
   function readPyz(b, e, ver, out) {
     const pyz = { name: e.name, offset: e.offset, size: e.size, stored: e.stored, compressed: e.compressed, magic: null, version: null,
       modules: [], encrypted: false, cipher: null, key: null, keyFrom: null, problems: [] };
-    const data = entryData(b, e, lim('PYI_MAX_PYZ_BYTES', 256 * 1024 * 1024));
+    const data = entryData(b, e, lim('PYI_MAX_PYZ_BYTES', 128 * 1024 * 1024));
     if (!data) { pyz.problems.push(e.bad || 'the PYZ would not inflate'); return pyz; }
     if (data.length < 12 || data[0] !== 0x50 || data[1] !== 0x59 || data[2] !== 0x5A || data[3] !== 0) {
       pyz.problems.push('the PYZ does not start with its magic ("PYZ\\0")');
@@ -447,8 +453,11 @@ cffi _cffi_backend pycparser greenlet gevent eventlet tornado flask werkzeug its
 
     const z = entries.find(e => e.type === 'z');
     // Whether PyInstaller's own modules kept their .pyc header (before 5.3).
+    // A real archive has four of them.
+    let probed = 0;
     for (const e of entries) {
       if ((e.type !== 'm' && e.type !== 'M') || !/^pyimod0\d_/.test(e.name)) continue;
+      if (++probed > 8) break;
       const d = entryData(b, e, 4 * 1024 * 1024);
       e._bare = !(d && d.length >= 4 && d[2] === 0x0D && d[3] === 0x0A);
     }
@@ -461,11 +470,15 @@ cffi _cffi_backend pycparser greenlet gevent eventlet tornado flask werkzeug its
     }
 
     // Entry scripts: PyInstaller's runtime hooks, then the program's own.
+    let scriptsRead = 0, scriptBytes = 0, scriptsUnread = 0;
     for (const e of entries.filter(x => x.type === 's')) {
       const own = !PYI_RUNTIME.test(e.name);
       const s = { name: e.name, own, size: e.size, kind: 'code', imports: [], strings: 0, functions: 0, problems: [] };
+      if (scriptsRead >= SCRIPTS_READ || scriptBytes >= SCRIPTS_READ_BYTES) { scriptsUnread++; out.scripts.push(s); continue; }
+      scriptsRead++;
       const data = entryData(b, e, InnerFiles.maxBytes());
       if (!data) { s.problems.push(e.bad || 'its data would not inflate'); out.scripts.push(s); continue; }
+      scriptBytes += data.length;
       const bc = bareCode(data);
       if (bc.data.length && bc.data[0] !== 0x63 && bc.data[0] !== 0xE3) {
         s.kind = 'source';
@@ -483,6 +496,8 @@ cffi _cffi_backend pycparser greenlet gevent eventlet tornado flask werkzeug its
       }
       out.scripts.push(s);
     }
+
+    if (scriptsUnread) out.limits.push('the archive lists ' + fmt(out.scripts.length) + ' entry scripts; the imports of the first ' + fmt(scriptsRead) + ' were read (each is still listed as a file)');
 
     // The program's own packages: what its entry scripts import that is
     // not the standard library, PyInstaller or a well-known distribution.
@@ -658,11 +673,13 @@ cffi _cffi_backend pycparser greenlet gevent eventlet tornado flask werkzeug its
     if (model.packer !== 'PyInstaller' || !model.archive) return list;
     const ver = model.python, magic = model.pyz && model.pyz.magic;
     const buckets = { entry: [], programFiles: [], program: [], pyinstaller: [], dependency: [], dependencyFiles: [], runtime: [] };
+    const scriptOf = new Map();
+    for (const s of model.scripts) if (!scriptOf.has(s.name)) scriptOf.set(s.name, s);
     for (const e of model.entries) {
       if (e.type === 'o' || e.type === 'd' || e.type === 'n' || e.type === 'z') continue;
       const isCode = e.type === 's' || e.type === 'm' || e.type === 'M';
       let path = cleanPath(e.name);
-      const sc = e.type === 's' ? model.scripts.find(x => x.name === e.name) : null;
+      const sc = e.type === 's' ? scriptOf.get(e.name) || null : null;
       if (isCode) path = path.replace(/\./g, e.type === 's' ? '.' : '/') + (e.type === 'M' ? '/__init__' : '') + (sc && sc.kind === 'source' ? '.py' : '.pyc');
       let entry;
       if (e.bad) entry = InnerFiles.unreadable(path, e.size);

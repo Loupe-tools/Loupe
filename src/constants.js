@@ -148,8 +148,12 @@ const PARSER_LIMITS = Object.freeze({
   // A `.pyc` (or a code object a packer keeps) is read whole: every code
   // object, its names and constants. Past any of these the rest is not
   // read and the findings say so.
-  //   PY_MAX_OBJECTS        marshal objects read from one piece of data.
-  //   PY_MAX_CODE_OBJECTS   code objects (functions, classes, lambdas) read.
+  //   PY_MAX_OBJECTS        marshal objects read from one piece of data; also
+  //                         the constants and names listed from it, counted
+  //                         each time one is used by reference (a few
+  //                         kilobytes of references can name billions).
+  //   PY_MAX_CODE_OBJECTS   code objects (functions, classes, lambdas) read,
+  //                         and listed, counted the same way.
   //   PY_MAX_DEPTH          objects nested inside each other.
   //   PY_MAX_STRINGS        distinct string constants kept.
   //   PY_MAX_LISTED         names / strings / children kept per code object
@@ -180,7 +184,7 @@ const PARSER_LIMITS = Object.freeze({
   PY_NESTED_BYTES:                 8 * 1024 * 1024,
   PYI_MAX_ENTRIES:                 100_000,
   PYI_MAX_PYZ_MODULES:             100_000,
-  PYI_MAX_PYZ_BYTES:               256 * 1024 * 1024,
+  PYI_MAX_PYZ_BYTES:               128 * 1024 * 1024,
   PYI_MAX_MEMBERS:                 2_000,
 
   // ── Report model (src/report-model.js) ───────────────────
