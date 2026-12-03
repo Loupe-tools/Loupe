@@ -190,3 +190,19 @@ test('MSIX: Zip64 central directories are read, and a bundle\'s manifest is unde
   const bundle = zip64With('AppxMetadata/AppxBundleManifest.xml');
   assert.equal(RendererRegistry.detect(RendererRegistry.makeContext({ name: HASH }, ab(bundle))).id, 'msix');
 });
+
+test('a JAR is found by its Java code past the central-directory peek, or by the JARs it holds', () => {
+  const { jar } = require('../helpers/java-class-builder.js');
+  const many = [];
+  for (let i = 0; i < 4200; i++) many.push([`assets/mod/lang/x${i}.json`, '{}']);
+  const late = new Uint8Array(jar([...many, ['com/example/Mod.class', Buffer.from([0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 52])]]));
+  const names = RendererRegistry._scanZipCentralDir(late);
+  assert.ok(!names.has('com/example/Mod.class') && names.javaPastCap, 'a class past the peek is noted');
+  assert.equal(RendererRegistry.detect(RendererRegistry.makeContext({ name: 'mod.zip' }, ab(Buffer.from(late)))).id, 'jar');
+  // A Fabric mod that only bundles JARs (fabric-api), a WAR of libraries.
+  const jij = new Uint8Array(jar([['META-INF/jars/api-base.jar', 'PK'], ['fabric.mod.json', '{}']]));
+  assert.equal(RendererRegistry.detect(RendererRegistry.makeContext({ name: 'fabric-api.zip' }, ab(Buffer.from(jij)))).id, 'jar');
+  // A ZIP with a manifest and nothing Java in it stays a ZIP.
+  const plain = new Uint8Array(jar([['index.html', '<p>x</p>']]));
+  assert.equal(RendererRegistry.detect(RendererRegistry.makeContext({ name: 'site.zip' }, ab(Buffer.from(plain)))).id, 'zip');
+});
