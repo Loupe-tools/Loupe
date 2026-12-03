@@ -208,6 +208,13 @@ const InnerScan = {
       el.title = InnerScan.WHY[item.innerSkipped] || InnerScan.WHY.depth;
       return el;
     }
+    if (tier === 'low' && item.incomplete) {
+      // Nothing found in what could be read is not "nothing found".
+      el.className = 'inner-chip inner-chip-none';
+      el.textContent = 'not fully read';
+      el.title = item.reason || 'Loupe could not read all of this file.';
+      return el;
+    }
     if (tier === 'low') {
       el.textContent = 'nothing found';
       el.title = 'No threats detected' + (item.format ? ' (' + item.format + ')' : '');
@@ -463,6 +470,11 @@ extendApp({
       if (v.drivers.length) {
         item.reason = InnerScan.reason(v.drivers[0]);
         item.reasonIsInner = v.drivers[0].source === 'inner';
+      }
+      // Analysed, but not all of it could be read: the row says so.
+      if (v.incomplete && v.incomplete.length) {
+        item.incomplete = v.incomplete.length;
+        if (!item.reason) item.reason = v.incomplete[0].label;
       }
       item.dispatchId = res.dispatchId || '';
       // What the report keeps of this file: its node, not its findings.

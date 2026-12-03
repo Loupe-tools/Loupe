@@ -139,13 +139,13 @@ class PdfRenderer {
     if (aug) f.augmentedBuffer = aug;
     this._objStmBytes = [];
     // The attachments, for the contents scan. One whose bytes pdf.js did
-    // not hand over (encrypted, or only named in the raw scan) is listed
-    // as unreadable.
+    // not hand over is listed as not analysed: encrypted, or only named in
+    // the raw scan (an attachment kind pdf.js does not extract).
     const files = PdfRenderer.attachments(f);
     if (files.length) {
       const paths = PdfRenderer.attachmentPaths(files);
       f._innerFiles = files.map((e, i) => {
-        if (!e.data || !e.data.length) return InnerFiles.unreadable(paths[i], e.size || 0);
+        if (!e.data || !e.data.length) return InnerFiles.skipped(paths[i], e.size || 0, f.metadata.passwordProtected ? 'encrypted' : 'unsupported');
         const entry = InnerFiles.entry(paths[i], e.data.length, () => e.data);
         entry.name = e.name || 'embedded';
         return entry;

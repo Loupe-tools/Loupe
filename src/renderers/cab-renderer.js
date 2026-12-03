@@ -430,7 +430,8 @@ class CabRenderer {
     let parsed;
     try { parsed = this._parse(bytes); }
     catch (e) {
-      pushIOC(f, { type: IOC.INFO, value: `CAB parse failed: ${e.message}`, severity: 'info', bucket: 'externalRefs' });
+      // Its listing could not be read: nothing inside was analysed.
+      analysisIncomplete(f, 'the cabinet could not be read', e.message, 'medium');
       return f;
     }
 
@@ -451,10 +452,10 @@ class CabRenderer {
     if (parsed.header.nextCabinet) f.metadata['Next Cabinet'] = parsed.header.nextCabinet;
 
     // Members for the contents scan: stored and MSZIP folders are read;
-    // LZX / Quantum ones are listed as unreadable, so their rows say "not
-    // analysed" rather than showing nothing.
+    // LZX / Quantum ones are listed as not analysed, so their rows say so
+    // rather than showing nothing.
     f._innerFiles = parsed.files.filter(e => e && e.size > 0).map(e => (e._extractionBlocked
-      ? InnerFiles.unreadable(e.path, e.size)
+      ? InnerFiles.skipped(e.path, e.size, 'unsupported')
       : InnerFiles.entry(e.path, e.size, () => {
         const payload = this._ensureFolderDecompressed(e.folder);
         const end = e.uoffFolderStart + e.size;

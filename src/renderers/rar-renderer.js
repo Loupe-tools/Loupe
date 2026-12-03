@@ -615,7 +615,8 @@ class RarRenderer {
     let parsed;
     try { parsed = this._parse(bytes); }
     catch (e) {
-      pushIOC(f, { type: IOC.INFO, value: `RAR parse failed: ${e.message}`, severity: 'info', bucket: 'externalRefs' });
+      // Its listing could not be read: nothing inside was analysed.
+      analysisIncomplete(f, 'the RAR archive could not be read', e.message, 'medium');
       return f;
     }
 
@@ -629,10 +630,11 @@ class RarRenderer {
     };
 
     // Members for the contents scan: stored, unencrypted entries are read;
-    // compressed or encrypted ones are listed as unreadable, so their rows
-    // say "not analysed" rather than showing nothing.
+    // encrypted or compressed ones are listed as not analysed and why, so
+    // their rows say so rather than showing nothing.
     f._innerFiles = parsed.files.filter(e => e && !e.isDir && e.size > 0).map(e =>
-      (!e.encrypted && e.data ? InnerFiles.entry(e.path, e.size, () => e.data) : InnerFiles.unreadable(e.path, e.size)));
+      (!e.encrypted && e.data ? InnerFiles.entry(e.path, e.size, () => e.data)
+        : InnerFiles.skipped(e.path, e.size, e.encrypted ? 'encrypted' : 'unsupported')));
 
     if (parsed.encryptedHeaders) {
       pushIOC(f, {

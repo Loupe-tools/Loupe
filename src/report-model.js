@@ -70,6 +70,7 @@ const LoupeReport = (() => {
   ]);
   const MAX_COLUMNS = 32;
   const MIXED_KEY = Object.freeze({ keys: 'mixed' });
+  const INCOMPLETE_TEXT = 'Loupe could not read all of this file: what it could not read was not checked. Its detections in category incomplete say what.';
   const MIXED_DETAIL = Object.freeze({ keys: 'mixed', detail: true });
 
   function limits(opts) {
@@ -254,7 +255,7 @@ const LoupeReport = (() => {
       type: r.type,
       severity: sev(r.severity),
       rule: yara ? clip(ctx, r._yaraRuleName || r.ruleName || null) : null,
-      category: yara ? clip(ctx, r._yaraCategory || null) : null,
+      category: yara ? clip(ctx, r._yaraCategory || null) : (r._incomplete ? 'incomplete' : null),
       // A rule hit reads as the rule's description (its author's words);
       // the matched strings stay in the row, out of the report.
       text: clip(ctx, yara ? (r.description || r._yaraRuleName || r.ruleName || value || '') : (value || '')),
@@ -534,7 +535,7 @@ const LoupeReport = (() => {
     d.path = clip(ctx, it.path);
     d.size = num(it.size) || null;
     if (it.status === 'done') {
-      d.status = 'analysed';
+      d.status = it.incomplete ? 'incomplete' : 'analysed';
       d.format = formatOf(it.name, it.dispatchId || null, it.format || null);
       if (d.format) d.label = d.format.label;
       d.severity = RANK[it.tier] ? it.tier : 'low';
@@ -743,6 +744,9 @@ const LoupeReport = (() => {
       })),
     };
     d.reason = v.drivers.length ? clip(ctx, driverReason(v.drivers[0])) : null;
+    // Analysed, but not all of it could be read (`analysisIncomplete`, a
+    // file inside that could not be read): the rows say what.
+    if (Array.isArray(v.incomplete) && v.incomplete.length) d.status = 'incomplete';
 
     // Facts.
     const facts = [];
@@ -911,7 +915,8 @@ const LoupeReport = (() => {
       node.analysis = {
         status: dr.status,
         why: dr.why || null,
-        text: dr.why && typeof InnerFiles !== 'undefined' && InnerFiles.WHY[dr.why] ? InnerFiles.WHY[dr.why] : null,
+        text: dr.why && typeof InnerFiles !== 'undefined' && InnerFiles.WHY[dr.why] ? InnerFiles.WHY[dr.why]
+          : dr.status === 'incomplete' ? INCOMPLETE_TEXT : null,
       };
       node.severity = dr.severity;
       node.verdict = dr.verdict ? Object.assign({}, dr.verdict, { drivers: dr.verdict.drivers.map(x => Object.assign({}, x)) }) : null;
