@@ -604,7 +604,7 @@ Summary). The consumers are **Summarize** (`App._buildAnalysisText`),
 |---|---|
 | `externalRefs` / `interestingStrings` | the node's `detections` (YARA / Pattern / Info) and `indicators` (the rest), as the Summary splits them; `_inner` rows are left out (they are the children) |
 | `metadata` | `facts`: scalars in one `fields` group, an array of scalars a `list`, an array of objects a `table`, an object its own `fields` group; bytes are left out. Their names may be the file's (`keys: 'mixed'`) |
-| the format's parse data and structured lists (`peInfo`, `elfInfo`, `machoInfo`, `x509Certs`, `jarInfo`, `clickOnceInfo`, `msixInfo`, `browserExtInfo`, `wasmInfo`, `pcapInfo`, `msiCustomActions`, `htmlForms`, `htaScripts`, `mofInfo`, `xsltInfo`, `scfInfo`, `libraryMsLocations`) | `facts` groups from the producers in `src/report-facts.js`; scripts a format carries (an AutoHotkey script, an MSI custom action's inline script) become `script` nodes |
+| the format's parse data and structured lists (`peInfo`, `elfInfo`, `machoInfo`, `x509Certs`, `jarInfo`, `clickOnceInfo`, `msixInfo`, `browserExtInfo`, `wasmInfo`, `pythonInfo`, `pycInfo`, `pcapInfo`, `msiCustomActions`, `htmlForms`, `htaScripts`, `mofInfo`, `xsltInfo`, `scfInfo`, `libraryMsLocations`) | `facts` groups from the producers in `src/report-facts.js`; scripts a format carries (an AutoHotkey script, an MSI custom action's inline script) become `script` nodes |
 | `reportBodies` (`[{ key, label, lang, text }]`) | text bodies of the file's node before its `text` (an email's headers and decoded message, a Word document's text). `reportFileText = false` says they stand in for the file's raw text, which is then left out (an email's raw MIME repeats the message and its attachments in Base64) |
 | `riskReasons`, the macro facts (`hasMacros`, `macroSize`, `macroHash`), `lnkTarget` / `lnkArgs` / `lnkWorkingDir`, `authResults` / `spf` / `dkim` / `dmarc` | `facts` groups of their own |
 | `modules` (+ `autoExec` `{ module, patterns }`) | `macro` nodes with the source as a body |
@@ -1331,6 +1331,26 @@ the example assemblies to `tests/fixtures/dotnet-reference.json`, and
 `tests/README.md` says how to run the reference reader over a corpus.
 The examples are built by `scripts/misc/generate_dotnet_examples.sh`;
 hostile metadata for tests comes from `tests/helpers/dotnet-builder.js`.
+
+**Python code and packed programs.** `src/renderers/python-marshal.js`
+reads marshal data, code objects and the `.pyc` header (a reader: no
+rating); `python-packed.js` finds what a PE, ELF or Mach-O carries
+(PyInstaller's CArchive and PYZ, the `--key` decryption, py2exe's
+`PYTHONSCRIPT`, Nuitka by name) and lists it for the contents scan;
+`python-view.js` draws both. Each binary renderer calls
+`PythonPacked.apply(findings, bytes, host)` at the end of
+`analyzeForSecurity`, which puts the model on `findings.pythonInfo` and
+the members on `findings._innerFiles` (marked `_py`, so the PE view's .NET
+card leaves them out). Entry scripts and modules become `.pyc` members
+(the header PyInstaller dropped is put back), so `PycRenderer` reads them
+as it reads a dropped `.pyc`: strings to `_viewText`, the file's bytes to
+YARA, facts on `findings.pycInfo`. The facts producers are `pythonPacked`
+and `pyc` in `src/report-facts.js`. A change to the marshal reader is
+checked against CPython: `tests/unit/python-marshal.test.js` holds every
+code file in the Python examples to `tests/fixtures/python-reference.json`,
+and `tests/README.md` says how to compare a corpus. The examples are built
+by `scripts/misc/generate_python_examples.py`; hostile archives and marshal
+data for tests come from `tests/helpers/python-builder.js`.
 
 ### IOC Push Helpers & Checklist
 

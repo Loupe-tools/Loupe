@@ -64,6 +64,11 @@ Headline samples are listed below; each subdirectory contains more.
 - [`pe/dotnet-lure.exe`](pe/dotnet-lure.exe) — .NET WinForms lure packed Costura-style: the form's `.resources` carries text, images, a serialized `Bitmap` and a library; the same library rides along compressed as a Costura resource (inert)
 
 The three .NET examples are built by `scripts/misc/generate_dotnet_examples.sh`.
+- [`pe/pyinstaller-lure.exe`](pe/pyinstaller-lure.exe) — a PyInstaller 6 program in miniature: an entry script, a PYZ whose `viewer` package holds the paths a stealer reads, a C2 gate, a Telegram bot URL, an encoded PowerShell stage and code hidden as zlib + marshal in a bytes constant; stand-ins for standard-library and dependency modules, a bundled DLL and a config file (inert: a stub host that cannot run Python; TEST-NET hosts)
+- [`elf/pyinstaller-encrypted`](elf/pyinstaller-encrypted) — the same in an ELF `pydata` section, PyInstaller 5 layout, its PYZ encrypted with `--key` (AES-CTR, the key in `pyimod00_crypto_key`) (inert)
+- [`python/stage-loader.pyc`](python/stage-loader.pyc) — a standalone `.pyc` with an encoded PowerShell stage and code hidden in a bytes constant (inert)
+
+The Python examples are built by `scripts/misc/generate_python_examples.py` (with Python 3.14).
 - [`elf/example`](elf/example) — Linux ELF with symbols, segments, security checks
 - [`macos-system/example.dylib`](macos-system/example.dylib) — Mach-O with load commands and code signature
 
