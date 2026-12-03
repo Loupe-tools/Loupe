@@ -57,6 +57,11 @@ Headline samples are listed below; each subdirectory contains more.
 - [`pe/tls-callback.exe`](pe/tls-callback.exe) — minimal PE32 with a TLS callback (T1546.009)
 - [`pe/rcdata-dropper.exe`](pe/rcdata-dropper.exe) — PE with a second PE embedded as a resource (T1027.009)
 - [`pe/overlay-post-authenticode.exe`](pe/overlay-post-authenticode.exe) — signed PE with bytes appended *past* the Authenticode blob — flags **T1553.002 (critical)**
+- [`pe/dotnet-loader.exe`](pe/dotnet-loader.exe) — .NET downloader / loader shape: a URL, mutex, Run key and a Base64 PowerShell cradle as string literals, and a Base64 resource holding a second-stage library it `Assembly.Load`s (inert; `.invalid` and TEST-NET hosts)
+- [`pe/dotnet-runner.exe`](pe/dotnet-runner.exe) — .NET P/Invoke runner shape: `VirtualAlloc` + `CreateThread` over a static array of `0xCC` bytes, an injection set it declares, ConfuserEx and SuppressIldasm markers, members renamed to control characters (inert)
+- [`pe/dotnet-lure.exe`](pe/dotnet-lure.exe) — .NET WinForms lure packed Costura-style: the form's `.resources` carries text, images, a serialized `Bitmap` and a library; the same library rides along compressed as a Costura resource (inert)
+
+The three .NET examples are built by `scripts/misc/generate_dotnet_examples.sh`.
 - [`elf/example`](elf/example) — Linux ELF with symbols, segments, security checks
 - [`macos-system/example.dylib`](macos-system/example.dylib) — Mach-O with load commands and code signature
 

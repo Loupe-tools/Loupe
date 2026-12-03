@@ -1288,6 +1288,24 @@ JARs from Maven Central, Fabric / Forge mods and agents with the Node build,
 as for installers: one pass of `JavaClass.read` over a corpus can be cached
 and `JavaBehaviour.assess` rerun on it in seconds.
 
+**.NET assemblies.** A managed PE's metadata is read by
+`src/renderers/dotnet-metadata.js` (a reader: tables, heaps, signatures,
+IL tokens; no rating), what it is, does and carries is put together by
+`dotnet-assembly.js` (with `dotnet-resources.js` for `.resources`,
+Costura and single-file bundles), and `PeRenderer.analyzeForSecurity`
+hands the results to the machinery that already rates: P/Invoke goes
+through the import and capability rules as import-table entries, the
+string literals are `findings._viewText` (the indicator sweep and the
+decoders) and follow the bytes in the YARA input, and the files it
+carries are `findings._innerFiles` for the contents scan. The metadata
+facts themselves (APIs, obfuscation markers, odd metadata) are listed,
+not rated. A change to the reader is checked against
+System.Reflection.Metadata: `tests/unit/dotnet-metadata.test.js` holds
+the example assemblies to `tests/fixtures/dotnet-reference.json`, and
+`tests/README.md` says how to run the reference reader over a corpus.
+The examples are built by `scripts/misc/generate_dotnet_examples.sh`;
+hostile metadata for tests comes from `tests/helpers/dotnet-builder.js`.
+
 ### IOC Push Helpers & Checklist
 
 Two helpers in `src/constants.js`:
