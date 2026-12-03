@@ -27,13 +27,14 @@ before opening a PR.**
 11. **Workers spawn through `WorkerManager`** (`src/worker-manager.js`) only. A build gate rejects any `new Worker(` outside the allow-listed spawner / worker modules.
 12. **File downloads through `FileDownload.*`** (`src/file-download.js`) only. Never call `URL.createObjectURL` directly.
 13. **Per-dispatch size caps live in `PARSER_LIMITS.MAX_FILE_BYTES_BY_DISPATCH`.** When adding a new dispatch id, add a matching entry — falling back to `_DEFAULT` (128 MiB) silently is almost never what you want for archives, disk images, or executables.
-14. **No silent `catch (...) {}`** in the load chain (`src/app/app-load.js`, `src/app/app-yara.js`). Use `App._reportNonFatal(where, err, opts?)` from `src/app/app-core.js`. Build gate enforces.
-15. **Render-epoch supersession via `App._setRenderResult`** is the only path that mutates `_renderEpoch` and `currentResult`. See [Render-epoch contract](#render-epoch-contract) — the single most subtle invariant in the load chain.
-16. **Hot-path renderers must finish under `PARSER_LIMITS.RENDERER_TIMEOUT_MS` (30 s).** Wrap user-gated heavy work behind a click instead of running it in `static render()`.
-17. **Worker buffers cross as transferable `ArrayBuffer`.** The worker takes ownership; the main thread loses access. Re-read from the original `File` if needed.
-18. **Build determinism:** no `datetime.now()` (one gated `SOURCE_DATE_EPOCH` exception), no FS iteration order, no random IDs / UUIDs / nonces, no machine-local paths, no dict/set ordering that relies on hash randomisation.
-19. **`_DETECTOR_FILES` order in `scripts/build.py` is load-bearing:** class root first, helpers afterwards. Helpers attach via `Object.assign(EncodedContentDetector.prototype, {...})` and must not depend on each other's load order.
-20. **Merged Timelines: `_sources` is the contract.** A Timeline view holds either `_sources=null` (single-file path) OR a `SourceRecord[]` registry with matching `_sourceOfRow` / `_sourceEnabledBitmap` of `length === store.rowCount`. Touching one without the others silently desyncs the filter pipeline. `TimelineView.fromSources(sources)` is the only constructor that wires all three; `_timelineAddFile(file)` + `_timelineRemountFromSources(sources, opts)` are the only mutators. Per-format canonical column projection lives in `src/app/timeline/timeline-mapper.js`; composite RowStore + time merge + bitmap in `src/app/timeline/timeline-composite.js`. Canonical schema is the 9-entry `TIMELINE_CANONICAL_COLS` (`__source`, `Timestamp`, `Host`, `User`, `EventID`, `Severity`, `Category`, `SourceIP`, `DestIP`) — short identifier-shape values only. Format identity is NOT canonical: the source filename in `__source` plus the per-chip format badge in the source-bar already convey it without burning grid width on a near-constant column. Wide-narrative columns (process command lines, message bodies, EVTX Event Data blobs, user-agent strings) stay on each source's native column plane where the original column name preserves the semantic. Per-source colour (chip swatch, breadcrumb popover dot, `__source` cell tint) is NOT a stored `SourceRecord` field — it is derived at render time from the source's CURRENT position in `view._sources` via `timelineSourceColor(idx)`, so chips and rows always share a hue and reshuffle in lockstep when a source is added or removed. Adding a new Timeline format needs: (a) tokeniser + column list in `timeline-parser-helpers.js`, (b) mapper entry in `timeline-mapper.js` (project ONLY short identifier-shape fields into canonicals; let everything else flow through as native columns), (c) register in `TIMELINE_MERGE_ELIGIBLE_KINDS` if merge-capable.
+14. **A lost analysis is said, not swallowed.** When an analyser cannot read the structure it recognised, call `analysisIncomplete(findings, what, why, severity)` (`src/constants.js`, see [Risk Tier Calibration](#risk-tier-calibration)); an empty findings object reads as "nothing found".
+15. **No silent `catch (...) {}`** in the load chain (`src/app/app-load.js`, `src/app/app-yara.js`). Use `App._reportNonFatal(where, err, opts?)` from `src/app/app-core.js`. Build gate enforces.
+16. **Render-epoch supersession via `App._setRenderResult`** is the only path that mutates `_renderEpoch` and `currentResult`. See [Render-epoch contract](#render-epoch-contract) — the single most subtle invariant in the load chain.
+17. **Hot-path renderers must finish under `PARSER_LIMITS.RENDERER_TIMEOUT_MS` (30 s).** Wrap user-gated heavy work behind a click instead of running it in `static render()`.
+18. **Worker buffers cross as transferable `ArrayBuffer`.** The worker takes ownership; the main thread loses access. Re-read from the original `File` if needed.
+19. **Build determinism:** no `datetime.now()` (one gated `SOURCE_DATE_EPOCH` exception), no FS iteration order, no random IDs / UUIDs / nonces, no machine-local paths, no dict/set ordering that relies on hash randomisation.
+20. **`_DETECTOR_FILES` order in `scripts/build.py` is load-bearing:** class root first, helpers afterwards. Helpers attach via `Object.assign(EncodedContentDetector.prototype, {...})` and must not depend on each other's load order.
+21. **Merged Timelines: `_sources` is the contract.** A Timeline view holds either `_sources=null` (single-file path) OR a `SourceRecord[]` registry with matching `_sourceOfRow` / `_sourceEnabledBitmap` of `length === store.rowCount`. Touching one without the others silently desyncs the filter pipeline. `TimelineView.fromSources(sources)` is the only constructor that wires all three; `_timelineAddFile(file)` + `_timelineRemountFromSources(sources, opts)` are the only mutators. Per-format canonical column projection lives in `src/app/timeline/timeline-mapper.js`; composite RowStore + time merge + bitmap in `src/app/timeline/timeline-composite.js`. Canonical schema is the 9-entry `TIMELINE_CANONICAL_COLS` (`__source`, `Timestamp`, `Host`, `User`, `EventID`, `Severity`, `Category`, `SourceIP`, `DestIP`) — short identifier-shape values only. Format identity is NOT canonical: the source filename in `__source` plus the per-chip format badge in the source-bar already convey it without burning grid width on a near-constant column. Wide-narrative columns (process command lines, message bodies, EVTX Event Data blobs, user-agent strings) stay on each source's native column plane where the original column name preserves the semantic. Per-source colour (chip swatch, breadcrumb popover dot, `__source` cell tint) is NOT a stored `SourceRecord` field — it is derived at render time from the source's CURRENT position in `view._sources` via `timelineSourceColor(idx)`, so chips and rows always share a hue and reshuffle in lockstep when a source is added or removed. Adding a new Timeline format needs: (a) tokeniser + column list in `timeline-parser-helpers.js`, (b) mapper entry in `timeline-mapper.js` (project ONLY short identifier-shape fields into canonicals; let everything else flow through as native columns), (c) register in `TIMELINE_MERGE_ELIGIBLE_KINDS` if merge-capable.
 
 ---
 
@@ -423,13 +424,22 @@ reads. Nested containers are followed `INNER_MAX_DEPTH` levels.
   skip?)` lists a JSZip archive; `InnerFiles.uniquePaths(names)` numbers
   repeated names.
 - **What to list.** Every member the view shows as a file. One Loupe
-  cannot extract (a 7z member, an LZX folder, an encrypted attachment)
-  is listed with `InnerFiles.unreadable(path, size)`, so its row says
-  "not analysed" instead of showing nothing. One deliberately not
-  analysed on its own is listed with `InnerFiles.skipped(path, size,
-  why)`, `why` a key of `InnerScan.WHY` (`payload`: the program an
-  installer installs). A member the container's own analysis reads as
-  part of the whole (a JAR's classes, an MSI's tables) is left out.
+  cannot unpack is listed with `InnerFiles.skipped(path, size, why)`:
+  `unsupported` (a 7z member, an LZX folder, a compression method Loupe
+  does not unpack), `encrypted`, or `payload` (the program an installer
+  installs), so its row says "not analysed" and why instead of showing
+  nothing. One whose bytes should come out but do not (damaged data) is
+  `InnerFiles.unreadable(path, size)`: that makes the container medium
+  (its analysis is incomplete), as does a member whose analysis failed.
+  A member the container's own analysis reads as part of the whole (a
+  JAR's classes, an MSI's tables) is left out.
+- **ZIP views.** `RenderRoute` adds to `_innerFiles` what only another
+  ZIP reader shows (`src/zip-recover.js`): another archive in the file,
+  entries the central directory does not list, the other copies of a
+  duplicated name, the archive appended to a program or document, the
+  bytes before or after an archive. Their paths are bracketed
+  (`[archive at byte 0]`); no tree row names them, so they show in the
+  sidebar, the report and the Summary.
 - **Packages.** Browser extensions, MSIX / APPX and npm packages list
   every file but the ones their own analysis reads (manifest, signature,
   block map), ordered by
@@ -520,7 +530,9 @@ Summary). The consumers are **Summarize** (`App._buildAnalysisText`),
   `Verdict.compute` over its findings, the call the scan makes for its
   row; a part (`analysis.status: 'part'`) has no verdict of its own and
   its `severity` is the rating Loupe gave it (a decoded layer's, an OLE
-  object's worst verdict), if any.
+  object's worst verdict), if any. A file Loupe could not read all of is
+  `analysis.status: 'incomplete'` (its detections in category
+  `incomplete` say what), one it did not analyse `skipped` with `why`.
 - **Ids.** `/` is the root; each level adds one segment: a member's path
   inside its parent, or `@kind:key` (`@macro:ThisDocument`,
   `@decoded:2`, `@object:1`, `@script:1`, `@stitched`). `%`, `/`, `#`,
@@ -1027,8 +1039,9 @@ analyst sees is `findings.verdict`, computed by `Verdict.compute(findings)`
 | a YARA hit (`externalRefs`, `IOC.YARA`) | the rule's severity |
 | a decoded payload (`encodedContent`) | the finding's severity |
 | a file inside (`inner.items`, from [the contents scan](#the-contents-scan)) | that file's own verdict |
+| a part Loupe could not read (`findings.incomplete`, see below), or a file inside whose bytes would not come out or whose analysis failed | medium (an info entry changes no tier) |
 
-The verdict is the highest of the four, plus `drivers`: the rows at or
+The verdict is the highest of the five, plus `drivers`: the rows at or
 above the tier, which the sidebar banner, the binary verdict band and
 the Summary report quote. `App._updateVerdict()` recomputes it whenever
 evidence changes and `_renderSidebar` calls it first, so code that adds
@@ -1045,6 +1058,36 @@ evidence (a YARA rescan without a rule) lowers it. Read the tier with
 fixture whose renderer tier has no such row;
 `tests/e2e-fixtures/verdict-unexplained.json` lists known gaps (it is
 empty) and may only shrink.
+
+**Analysis incomplete.** A file whose analysis failed must never look
+cleaner than one whose analysis succeeded. When an analyser recognised
+its format and then lost a whole part of it (the structure will not
+parse, a container or a stream will not open, a parser threw), call
+
+```js
+analysisIncomplete(findings, 'the VBA project could not be read', err.message, incompleteSeverity(dispatchId));
+```
+
+(`src/constants.js`) instead of returning what is left as if it were all.
+`what` is Loupe's words for what was lost, `why` the error;
+`incompleteSeverity(id)` is `'medium'` for a format that can carry active
+content and `'info'` for one that cannot (images, tables, logs:
+`INCOMPLETE_PASSIVE_FORMATS`). It records `{ what, why, severity }` on
+`findings.incomplete` and pushes one `externalRefs` row ("Analysis
+incomplete: …", `_incomplete: true`, category `incomplete` in the
+report). `Verdict.compute` reads `findings.incomplete` (do not also call
+`escalateRisk`): a medium entry is a driver at medium, and every entry is
+on `verdict.incomplete`, so the headline says "Analysis incomplete"
+rather than "No threats detected", the report marks the node
+`analysis.status: 'incomplete'`, the Summary says what could not be read
+instead of "nothing found", and a container's row says "not fully read".
+`RenderRoute` does it for a renderer that throws, times out or is past
+its size cap; `OleCfbParser.noteDamage` for a compound file;
+`src/zip-recover.js` reads damaged ZIPs before dispatch. A member the
+contents scan could not read (`unreadable`, `error`) makes its container
+medium; one in a form Loupe does not unpack (`unsupported`, `encrypted`)
+or that ran out of time is noted. Use it where a whole analysis, container,
+stream or section is lost, not for every caught exception.
 
 **The renderer's tier.**
 `findings.risk ∈ {'low', 'medium', 'high', 'critical'}` — never

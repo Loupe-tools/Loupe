@@ -80,6 +80,7 @@ The full list, with what Loupe extracts from each format, is in [FEATURES.md](FE
 - **Office attacks.** VBA macros are decompressed and shown in full, auto-run handlers are flagged, and stomped modules (source swapped for a decoy while the compiled code stays) are caught. DDE fields, remote templates, Excel 4.0 macros and formula droppers are flagged too, and embedded OLE objects in RTF and Office files are decoded and classified (Equation Editor exploits, OLE2Link, packaged scripts), with their contents one click away.
 - **PDF attacks.** Every action is followed to what it does and what triggers it: a script that runs on open, `/Launch`, a jump to a remote file, the exploit-era JavaScript calls, an attachment that launches. The links, form scripts and scanned pages every PDF has are listed, not rated.
 - **Java archives.** Every class of a JAR is read for what its code does, alone and with the classes it calls: a reverse shell, a download that is run, classes loaded from a remote URL or decrypted in memory, shellcode through JNA, a miner, a RAT's command loop, a stealer, persistence, a JNDI exploit, strings hidden behind a decoder. The APIs every Java library uses (process execution, sockets, reflection, JNI, Java agents) are listed, not rated. The archive is read as the JVM reads it, and classes Loupe could not read are said, not cleared.
+- **Damaged and disguised files.** A file Loupe could not read is never rated cleaner than one it read: it says what could not be read, and a document, archive or program it could not read is medium, not clean. A damaged Office document or archive is read the way Word's repair or 7-Zip reads it and rated by what it holds; a ZIP with a script or image in front of it, two archives glued together, or entries hidden from the archive's directory are analysed for everything any reader would show, and named for the trick they are.
 - **Phishing.** Spoofed senders, failed authentication, look-alike domains, credential-harvesting forms, ClickFix fake CAPTCHAs, and QR codes hidden in images, PDFs and emails.
 - **Binaries.** PE, ELF and Mach-O files get a one-line verdict: signer, packer, suspicious imports, overlays, capabilities mapped to MITRE ATT&CK, and pivot hashes (imphash, RichHash, telfhash, SymHash).
 
@@ -198,7 +199,7 @@ The threat model, parser limits and vulnerability reporting are in [SECURITY.md]
 ## Good to know
 
 - **Loupe is not a sandbox.** It never runs a file, so anything that only appears at runtime, such as unpacked code or network traffic, won't show up. Use it to triage, then detonate in a sandbox if you need to.
-- **A clean result isn't a clean bill of health.** Loupe shows you what it found; it can't prove a file is safe.
+- **A clean result isn't a clean bill of health.** Loupe shows you what it found; it can't prove a file is safe. When it could not read part of a file it says **Analysis incomplete** and what was missed.
 - **Big files have limits.** Each format has a size cap that keeps the tab responsive; see [Parser Limits](SECURITY.md#parser-limits).
 - **Browsers.** The test suite runs in Chromium, so Chrome and Edge get the most coverage. Firefox and Safari work too. Firefox blocks background workers for pages opened from disk, so large scans there run more slowly.
 
