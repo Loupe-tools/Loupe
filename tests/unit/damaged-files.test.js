@@ -145,7 +145,11 @@ test('a corrupted macro document inside a ZIP inside an email reaches the same v
 });
 
 test('a workbook whose content-types part does not inflate is read in bounded time (SheetJS would loop)', async () => {
-  const r = await analyse(Z.breakDeflate(read('office/example.xlsx'), '[Content_Types].xml'), 'book.xlsx');
+  // Six bytes of deflate with an invalid block type: SheetJS's own inflater
+  // never returns on them.
+  const parts = Z.entries(read('office/example.xlsx')).map(([n, d]) =>
+    (n === '[Content_Types].xml' ? [n, d, { raw: Buffer.from('9772ec656c73', 'hex') }] : [n, d]));
+  const r = await analyse(Z.zip(parts), 'book.xlsx');
   assert.ok(r.ms < 20000, r.ms + ' ms');
   assert.ok(RANK[r.tier] >= RANK.medium);
   assert.ok(said(r, /does not decompress/), r.rows.join(' | '));

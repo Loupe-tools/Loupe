@@ -9,9 +9,11 @@
 // bytes of a well-formed archive (an example fixture, or `zip()` below)
 // and returns new bytes; none of them looks at what the entries hold.
 //
-//   zip([[name, Buffer|string, { store, flags, descriptor }], …],
+//   zip([[name, Buffer|string, { store, flags, descriptor, raw }], …],
 //       { comment, zip64, base }) → Buffer
-//     deflated unless `store`; fixed dates; `descriptor` writes sizes in a
+//     deflated unless `store`; `raw` is the deflated body as is (a broken
+//     stream; the content is still what the headers' CRC and size say);
+//     fixed dates; `descriptor` writes sizes in a
 //     data descriptor after the data (bit 3); `zip64` writes Zip64 extra
 //     fields, a Zip64 end record and locator; `base` is added to every
 //     offset (an archive meant to sit after `base` bytes of something).
@@ -29,6 +31,7 @@
 //   renameLocal(buf, name, to)  a local header's name changed (same length)
 //   breakDeflate(buf, name)     the entry's first deflate block given an
 //                          invalid block type
+//   entries(buf)           [[name, Buffer]] of a well-formed archive
 // ════════════════════════════════════════════════════════════════════════════
 
 const zlib = require('node:zlib');
@@ -59,7 +62,7 @@ function zip(files, opts) {
     const data = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
     const nameB = Buffer.from(name, 'utf8');
     const store = !!e.store;
-    const body = store ? data : zlib.deflateRawSync(data);
+    const body = e.raw ? Buffer.from(e.raw) : store ? data : zlib.deflateRawSync(data);
     const crc = crc32(data);
     const flags = (e.flags || 0) | (e.descriptor ? 8 : 0) | 0x800;
     const z64 = !!o.zip64;
@@ -196,4 +199,13 @@ function breakDeflate(buf, name) {
   return b;
 }
 
-module.exports = { zip, central, cut, zeroCentral, dropEnd, prepend, hideEntry, renameLocal, breakDeflate, crc32 };
+function entries(buf) {
+  const b = Buffer.from(buf);
+  return central(b).map((x) => {
+    const ds = x.at + 30 + b.readUInt16LE(x.at + 26) + b.readUInt16LE(x.at + 28);
+    const body = b.subarray(ds, ds + x.csize);
+    return [x.name, x.method === 8 ? zlib.inflateRawSync(body) : Buffer.from(body)];
+  });
+}
+
+module.exports = { zip, entries, central, cut, zeroCentral, dropEnd, prepend, hideEntry, renameLocal, breakDeflate, crc32 };
