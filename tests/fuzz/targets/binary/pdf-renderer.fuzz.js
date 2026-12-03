@@ -20,6 +20,7 @@ const fuzz = defineFuzzTarget({
   modules: [
     'src/constants.js',
     'src/util/bytes.js',
+    'src/util/cipher.js',
     'src/hashes.js',
     'src/decompressor.js',
     'src/container-yara.js',

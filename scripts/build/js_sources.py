@@ -260,6 +260,11 @@ APP_JS_FILES = [
     # renderers that scan whole binaries (PE / ELF / DMG).
     'src/util/bytes.js',
 
+    # util/cipher.js — `LoupeCipher`: RC4 and AES (CBC / ECB / CTR / GCM),
+    # synchronous. Pure, no dependencies; must load BEFORE pdf-renderer.js
+    # (encrypted PDFs) and scratch-ops.js (the scratchpad's cipher steps).
+    'src/util/cipher.js',
+
     # nicelist.js — known-good global infrastructure (NICELIST) used by the
     # sidebar IOC table to demote / hide benign cloud / registry / CA /
     # XML-namespace surfaces. Pure data + string helpers, no dependencies,
