@@ -69,18 +69,15 @@ def render_mirror_block(manifest: dict) -> str:
             raise RuntimeError(f'failed to parse IOC table from {canon_path}')
         chunks.append(_render_ioc_table(table, _ioc_key_order(canon_src)))
 
-    for name in manifest.get('parser_limits', []):
-        expr = _extract_parser_limit(canon_src, name)
-        if expr is None:
-            raise RuntimeError(f'missing PARSER_LIMITS.{name} in {canon_path}')
-        if name == 'MAX_UNCOMPRESSED' and len(manifest.get('parser_limits', [])) == 1:
-            chunks.append(
-                'const PARSER_LIMITS = Object.freeze({\n'
-                f'  {name}: {expr},  // generated from constants.js\n'
-                '});'
-            )
-        else:
-            chunks.append(f'// PARSER_LIMITS.{name} = {expr}')
+    limits = manifest.get('parser_limits', [])
+    if limits:
+        rows = []
+        for name in limits:
+            expr = _extract_parser_limit(canon_src, name)
+            if expr is None:
+                raise RuntimeError(f'missing PARSER_LIMITS.{name} in {canon_path}')
+            rows.append(f'  {name}: {expr},  // generated from constants.js')
+        chunks.append('const PARSER_LIMITS = Object.freeze({\n' + '\n'.join(rows) + '\n});')
 
     for name in manifest.get('consts', []):
         body = _extract_const(canon_src, name)

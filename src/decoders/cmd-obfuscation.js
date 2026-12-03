@@ -2177,15 +2177,11 @@ Object.assign(EncodedContentDetector.prototype, {
   },
 
   /**
-   * Process a command obfuscation candidate into a finding.
+   * Severity of a deobfuscated command or script from the dangerous
+   * vocabulary it holds: medium, high at two patterns, critical at three.
+   * Shared with the script evaluators (script-eval.js).
    */
-  async _processCommandObfuscation(candidate) {
-    const deobf = candidate.deobfuscated;
-    if (!deobf || deobf.length < 3) return null;
-
-    const deobfBytes = new TextEncoder().encode(deobf);
-    const iocs = this._extractIOCsFromDecoded(deobfBytes);
-
+  _cmdDangerSeverity(deobf) {
     // Check for dangerous patterns in deobfuscated output. LOLBAS
     // additions (finger / tftp / nltest / ssh / curl / winrs /
     // installutil / msbuild / pip) align with SENSITIVE_CMD_KEYWORDS
@@ -2227,10 +2223,21 @@ Object.assign(EncodedContentDetector.prototype, {
       /\$_(?:GET|POST|REQUEST|COOKIE)\s*\[/i,
       /\bdata:\/\/|php:\/\//i,
     ];
-    const matchedPatterns = dangerousPatterns.filter(p => p.test(deobf));
-    let severity = 'medium';
-    if (matchedPatterns.length >= 2) severity = 'high';
-    if (matchedPatterns.length >= 3) severity = 'critical';
+    const matched = dangerousPatterns.filter(p => p.test(deobf)).length;
+    return matched >= 3 ? 'critical' : matched >= 2 ? 'high' : 'medium';
+  },
+
+  /**
+   * Process a command obfuscation candidate into a finding.
+   */
+  async _processCommandObfuscation(candidate) {
+    const deobf = candidate.deobfuscated;
+    if (!deobf || deobf.length < 3) return null;
+
+    const deobfBytes = new TextEncoder().encode(deobf);
+    const iocs = this._extractIOCsFromDecoded(deobfBytes);
+
+    let severity = this._cmdDangerSeverity(deobf);
     if (iocs.length > 0) severity = severity === 'critical' ? 'critical' : 'high';
 
     // Behavioural-tell escalation: `_executeOutput` is a generic

@@ -92,6 +92,23 @@ _DETECTOR_FILES = [
     # `curl …` / `/bin/sh -c …` string is re-mined for URL / host /
     # User-Agent by bash-obfuscation.js at sidebar "Load for analysis".
     'src/decoders/applescript-obfuscation.js',
+    # script-eval.js — what the script evaluators share: the per-file
+    # budget (PARSER_LIMITS.SCRIPT_EVAL_*), the test for whether evaluating
+    # revealed anything the source does not say, and the finding (with
+    # its Execute / eval layers) a deobfuscated script becomes. Uses
+    # `_cmdDangerSeverity` from cmd-obfuscation.js; must load before the
+    # evaluators below.
+    'src/decoders/script-eval.js',
+    # vbs-obfuscation.js — VBScript / VBA: a bounded evaluator of the
+    # script's string expressions (Chr, StrReverse, Replace, Mid, Split /
+    # Join, decoder functions with a key, MSXML bin.base64 / ADODB.Stream,
+    # Execute / ExecuteGlobal / Eval layers). Never runs the script.
+    'src/decoders/vbs-obfuscation.js',
+    # jscript-obfuscation.js — JScript / JavaScript: the same evaluator
+    # shape for String.fromCharCode, split/reverse/join, replace, escapes,
+    # unescape / atob, decoder functions, and eval / Function / setTimeout
+    # / document.write layers. Never runs the script.
+    'src/decoders/jscript-obfuscation.js',
     # interleaved-separator.js — finds + decodes interleaved-separator
     # obfuscation (`$\x00W\x00C\x00=\x00…` → `$WC=…`). Two-pass finder:
     # (1) single-character separator at strides 2/3/4 (e.g. `a.b.c.d`),

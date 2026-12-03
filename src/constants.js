@@ -270,6 +270,34 @@ const PARSER_LIMITS = Object.freeze({
   FINDER_MAX_INPUT_BYTES: 4 * 1024 * 1024,
   FINDER_BUDGET_MS:       2_500,
 
+  // ── Script evaluators (VBScript / VBA, JScript) ─────────
+  // `src/decoders/vbs-obfuscation.js` and `jscript-obfuscation.js` run
+  // a script's string expressions (never the script): Chr / StrReverse
+  // / Replace / fromCharCode, a decoder function with a key, the code an
+  // Execute / eval runs. A small script can ask for an enormous string
+  // (`String(1e8, "A")`, a loop that doubles) or an enormous amount of
+  // work, so every bound is per file, shared by all of its layers:
+  //
+  //   SCRIPT_EVAL_MAX_SOURCE  — a script (or a VBA project's text) longer
+  //                             than this is not evaluated.
+  //   SCRIPT_EVAL_STEPS       — evaluation steps per file: each
+  //                             expression, statement and loop pass is
+  //                             one, string work one per 64 characters.
+  //   SCRIPT_EVAL_MS          — wall-clock per file.
+  //   SCRIPT_EVAL_MAX_STRING  — the longest string a script may build; a
+  //                             longer one is left unresolved.
+  //   SCRIPT_EVAL_MAX_LAYERS  — Execute / eval nesting followed.
+  //   SCRIPT_EVAL_MAX_OUTPUT  — characters kept of one decoded layer.
+  //
+  // Out of steps or time, what was resolved so far is kept and the
+  // finding says the evaluation stopped.
+  SCRIPT_EVAL_MAX_SOURCE: 1024 * 1024,
+  SCRIPT_EVAL_STEPS:      5_000_000,
+  SCRIPT_EVAL_MS:         2_000,
+  SCRIPT_EVAL_MAX_STRING: 1024 * 1024,
+  SCRIPT_EVAL_MAX_LAYERS: 8,
+  SCRIPT_EVAL_MAX_OUTPUT: 512 * 1024,
+
   // ── Whole-file reassembly budgets ────────────────────────
   // `EncodedReassembler.build` stitches N decoded spans back into the
   // original source text to produce a single "reconstructed script"
