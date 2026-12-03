@@ -1,10 +1,12 @@
 'use strict';
-// binary-invariants.js — invariants shared by the PE / ELF / Mach-O targets.
+// binary-invariants.js — invariants shared by the binary targets.
 //
 // `analyzeForSecurity` wraps its whole body in try / catch: a parse error
-// becomes a `<format> parsing partially failed: <message>` row and a
-// `medium` verdict, so the analyst still gets a view. For a fuzzer that
-// catch hides everything. Two checks see through it:
+// becomes a `<format> parsing partially failed: <message>` row, or any
+// analyser's "Analysis incomplete" entry (`findings.incomplete`,
+// `analysisIncomplete()` in constants.js), and a `medium` verdict, so the
+// analyst still gets a view. For a fuzzer that catch hides everything. Two
+// checks see through it:
 //
 //   assertNoSwallowedBug  a mutated input may fail to parse ("Invalid PE
 //                         signature"), but the message must not be the
@@ -34,7 +36,10 @@ const BUG_RE = new RegExp([
 
 function failureMessage(findings) {
   const first = findings && Array.isArray(findings.autoExec) ? findings.autoExec[0] : null;
-  return (typeof first === 'string' && FAILED_RE.test(first)) ? first : null;
+  if (typeof first === 'string' && FAILED_RE.test(first)) return first;
+  // Any analyser: the first lost part that carries an error message.
+  const lost = findings && Array.isArray(findings.incomplete) ? findings.incomplete.find(x => x && x.why) : null;
+  return lost ? 'analysis incomplete: ' + lost.what + ': ' + lost.why : null;
 }
 
 function parsedCleanly(findings) {

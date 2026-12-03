@@ -112,7 +112,11 @@ class OdtRenderer {
       const aug = ContainerYara.buffer(buffer, await ContainerYara.textParts(zip));
       if (aug) f.augmentedBuffer = aug;
 
-    } catch (e) { }
+    } catch (e) {
+      // The package could not be read: its macros and content were not
+      // analysed.
+      analysisIncomplete(f, 'the OpenDocument package could not be read' , (e && e.message) || String(e), 'medium');
+    }
     return f;
   }
 

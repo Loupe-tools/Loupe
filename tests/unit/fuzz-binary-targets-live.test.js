@@ -52,4 +52,7 @@ test('a swallowed programming error is reported, a parse error is not', () => {
   assertNoSwallowedBug({ autoExec: ['PE parsing partially failed: Invalid PE signature (expected PE\\0\\0)'] });
   assertNoSwallowedBug({ autoExec: ['No ASLR', 'Imports VirtualAlloc'] });
   assertNoSwallowedBug({ autoExec: [] });
+  // Any analyser's "Analysis incomplete" entry is checked the same way.
+  assert.throws(() => assertNoSwallowedBug({ incomplete: [{ what: 'the workbook could not be read', why: "Cannot read properties of undefined (reading 'L')" }] }), /swallowed/);
+  assertNoSwallowedBug({ incomplete: [{ what: 'the compound-file (OLE) structure could not be read', why: 'OLE: empty directory' }] });
 });

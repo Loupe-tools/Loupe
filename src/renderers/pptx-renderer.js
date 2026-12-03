@@ -212,7 +212,11 @@ class PptxRenderer {
       const aug = ContainerYara.buffer(buffer, (await ContainerYara.textParts(zip)).concat(f.modules.map(m => m.source), olePieces));
       if (aug) f.augmentedBuffer = aug;
 
-    } catch (e) { }
+    } catch (e) {
+      // The package could not be read: its macros, links and objects were
+      // not analysed.
+      analysisIncomplete(f, 'the presentation package could not be read', (e && e.message) || String(e), 'medium');
+    }
     return f;
   }
 

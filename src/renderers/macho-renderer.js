@@ -2903,7 +2903,7 @@ class MachoRenderer {
 
 
     } catch (e) {
-      escalateRisk(findings, 'medium');
+      analysisIncomplete(findings, 'the Mach-O structure could not be read in full', e.message, 'medium');
       findings.autoExec = ['Mach-O parsing partially failed: ' + e.message];
     }
 
