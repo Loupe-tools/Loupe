@@ -86,7 +86,7 @@ const DotnetAssembly = (() => {
     ['sockets', ['System.Net.Sockets.TcpClient::*', 'System.Net.Sockets.Socket::Connect', 'System.Net.Sockets.UdpClient::*', 'System.Net.Sockets.TcpListener::*']],
     ['load code', ['System.Reflection.Assembly::Load', 'System.Reflection.Assembly::LoadFile', 'System.Reflection.Assembly::LoadFrom', 'System.Reflection.Assembly::UnsafeLoadFrom',
       'System.AppDomain::Load', 'System.Reflection.MethodBase::Invoke', 'System.Reflection.MethodInfo::Invoke', 'System.Reflection.Assembly::get_EntryPoint',
-      'System.Activator::CreateInstance', 'System.Reflection.Emit.*', 'System.Runtime.InteropServices.Marshal::GetDelegateForFunctionPointer',
+      'System.Activator::CreateInstance', 'System.Reflection.Emit.*::*', 'System.Runtime.InteropServices.Marshal::GetDelegateForFunctionPointer',
       'Microsoft.CSharp.CSharpCodeProvider::*', 'System.CodeDom.Compiler.CodeDomProvider::CompileAssemblyFrom*']],
     ['run processes', ['System.Diagnostics.Process::Start', 'System.Diagnostics.ProcessStartInfo::set_FileName', 'System.Diagnostics.ProcessStartInfo::set_Arguments',
       'System.Diagnostics.ProcessStartInfo::set_CreateNoWindow', 'System.Management.Automation.PowerShell::*']],
@@ -101,10 +101,28 @@ const DotnetAssembly = (() => {
     ['host and user', ['System.Environment::get_UserName', 'System.Environment::get_MachineName', 'System.Security.Principal.WindowsIdentity::GetCurrent',
       'System.Security.Principal.WindowsPrincipal::IsInRole', 'System.Net.Dns::GetHostName']],
     ['screen and input', ['System.Windows.Forms.Clipboard::*', 'System.Drawing.Graphics::CopyFromScreen', 'System.Windows.Forms.Screen::get_PrimaryScreen']],
-    ['services and tasks', ['System.ServiceProcess.ServiceController::*', 'System.Configuration.Install.*']],
+    ['services and tasks', ['System.ServiceProcess.ServiceController::*', 'System.Configuration.Install.*::*']],
     ['debugger checks', ['System.Diagnostics.Debugger::get_IsAttached', 'System.Diagnostics.Debugger::IsLogging']],
   ];
-  const NOTABLE_RX = NOTABLE.map(([group, pats]) => [group, new RegExp('^(?:' + pats.map(p => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^:]*')).join('|') + ')$')]); /* safeRegex: builtin */
+  // A pattern matches the whole "Type::Member"; `*` stands for any run of
+  // characters without a `::`.
+  function glob(pat, s) {
+    const parts = pat.split('*');
+    if (!s.startsWith(parts[0])) return false;
+    let at = parts[0].length;
+    for (let i = 1; i < parts.length; i++) {
+      const last = i === parts.length - 1;
+      const next = last ? s.length - parts[i].length : s.indexOf(parts[i], at);
+      if (next < at || (last && !s.endsWith(parts[i]))) return false;
+      if (s.slice(at, next).includes('::')) return false;
+      at = next + parts[i].length;
+    }
+    return at === s.length;
+  }
+  const notableGroup = (full) => {
+    for (const [group, pats] of NOTABLE) if (pats.some(p => glob(p, full))) return group;
+    return null;
+  };
 
   // Marker type / attribute names → the protector they name.
   const MARKERS = [
@@ -382,13 +400,11 @@ const DotnetAssembly = (() => {
     const notableAt = new Map();
     for (let r = 1; r <= mrRows && dn.notable.length < 300; r++) {
       const full = mrName[r];
-      for (const [group, rx] of NOTABLE_RX) {
-        if (!rx.test(full)) continue;
-        let e = notableAt.get(full);
-        if (!e) { e = { group, api: full, callers: [] }; notableAt.set(full, e); dn.notable.push(e); }
-        for (const c of names(mrCallers.get(r) || [])) if (e.callers.length < 4 && !e.callers.includes(c)) e.callers.push(c);
-        break;
-      }
+      const group = notableGroup(full);
+      if (!group) continue;
+      let e = notableAt.get(full);
+      if (!e) { e = { group, api: full, callers: [] }; notableAt.set(full, e); dn.notable.push(e); }
+      for (const c of names(mrCallers.get(r) || [])) if (e.callers.length < 4 && !e.callers.includes(c)) e.callers.push(c);
     }
 
     // ── Strings (#US) ───────────────────────────────────────────────────
