@@ -166,6 +166,38 @@ class EncodedContentDetector {
     return null;
   }
 
+  // The most the next inflate of the scan may produce: a stream at most
+  // PARSER_LIMITS.ENCODED_INFLATE_MAX, and the file's streams together
+  // ENCODED_INFLATE_TOTAL (shared by its layers through the finder
+  // budget). Each inflated layer is read again as text and kept on its
+  // finding, so a file of many small bombs is bounded as a whole. 0 once
+  // the total is spent.
+  _inflateCap() {
+    const fb = this._finderBudget || this;
+    const total = (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS.ENCODED_INFLATE_TOTAL) || 32 * 1024 * 1024;
+    const max = (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS.ENCODED_INFLATE_MAX) || 16 * 1024 * 1024;
+    const left = total - (fb.inflated || 0);
+    if (left <= 0) { this._inflateRefused(); return 0; }
+    return Math.min(max, left);
+  }
+
+  // After an inflate with `cap`: what it produced is spent; a stream not
+  // read when the file's total, not the stream's own cap, was the bound
+  // is said on the scan's budget stub.
+  _inflateDone(cap, result) {
+    const fb = this._finderBudget || this;
+    const n = result && result.data ? result.data.length : 0;
+    fb.inflated = (fb.inflated || 0) + n;
+    const max = (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS.ENCODED_INFLATE_MAX) || 16 * 1024 * 1024;
+    if (!n && cap && cap < max) this._inflateRefused();
+  }
+
+  _inflateRefused() {
+    const fb = this._finderBudget;
+    const total = (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS.ENCODED_INFLATE_TOTAL) || 32 * 1024 * 1024;
+    if (fb && !fb.inflateRefused) fb.inflateRefused = 'Encoded-content scan: compressed layers past ' + Math.round(total / 1048576) + ' MiB in all were not inflated';
+  }
+
   // ── Helper: recursively prepend a chain prefix to a finding subtree ──
   //
   // `_processCandidate` builds an `innerFindings` array via a child
@@ -540,26 +572,25 @@ class EncodedContentDetector {
     // (root) detector emits this stub — child detectors share the same
     // budget object and would otherwise duplicate the breadcrumb at
     // every recursion depth.
-    if (isRootScan && budget.reason) {
-      findings.push({
-        type: 'encoded-content',
-        severity: 'info',
-        encoding: 'finder-budget',
-        offset: 0,
-        length: 0,
-        decodedSize: 0,
-        decodedBytes: null,
-        chain: ['finder-budget'],
-        classification: { type: null, ext: null },
-        entropy: 0,
-        hint: budget.reason,
-        iocs: [],
-        innerFindings: [],
-        autoDecoded: false,
-        canLoad: false,
-        snippet: '',
-      });
-    }
+    const budgetStub = () => ({
+      type: 'encoded-content',
+      severity: 'info',
+      encoding: 'finder-budget',
+      offset: 0,
+      length: 0,
+      decodedSize: 0,
+      decodedBytes: null,
+      chain: ['finder-budget'],
+      classification: { type: null, ext: null },
+      entropy: 0,
+      hint: budget.reason,
+      iocs: [],
+      innerFindings: [],
+      autoDecoded: false,
+      canLoad: false,
+      snippet: '',
+    });
+    if (isRootScan && budget.reason) findings.push(budgetStub());
 
 
     // Find compressed-blob candidates in the raw bytes (zlib / gzip / etc.).
@@ -740,6 +771,14 @@ class EncodedContentDetector {
       if (result) findings.push(result);
     }
 
+    // The file's inflate total (`_inflateCap`), reached while
+    // the candidates were decoded, is said the same way.
+    if (isRootScan && budget.inflateRefused) {
+      const stub = budgetStub();
+      stub.hint = budget.inflateRefused;
+      findings.push(stub);
+    }
+
     // ── FP-suppression post-scan filter (strict-default mode) ───────────
     // In bruteforce / kitchen-sink mode the analyst has explicitly
     // selected a region they suspect is encoded — they want EVERY hit
@@ -912,7 +951,9 @@ class EncodedContentDetector {
     const cType = (classification.type || '').toLowerCase();
     if (cType.includes('gzip') || cType.includes('zlib') || classification.ext === '.gz' || classification.ext === '.zlib') {
       try {
-        const decompResult = await Decompressor.tryAll(decoded, 0, PARSER_LIMITS.ENCODED_INFLATE_MAX);
+        const cap = this._inflateCap();
+        const decompResult = cap ? await Decompressor.tryAll(decoded, 0, cap) : null;
+        this._inflateDone(cap, decompResult);
         if (decompResult && decompResult.data && decompResult.data.length > 0) {
           const decompData = decompResult.data;
           const innerClass = this._classify(decompData);

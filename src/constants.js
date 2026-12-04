@@ -316,6 +316,11 @@ const PARSER_LIMITS = Object.freeze({
   // megabytes, scanned again as text). The input is fed a kilobyte at a
   // time, so the work done past the cap is a megabyte at most.
   ENCODED_INFLATE_MAX:    16 * 1024 * 1024,
+  // All of a file's inflated layers together (its nested layers too):
+  // past it a stream is not inflated and the scan says so. Each layer is
+  // scanned again as text and kept on its finding, so forty small bombs
+  // in a megabyte of text would otherwise make 640 MiB of layers.
+  ENCODED_INFLATE_TOTAL:  32 * 1024 * 1024,
 
   // ── Whole-file reassembly budgets ────────────────────────
   // `EncodedReassembler.build` stitches N decoded spans back into the
