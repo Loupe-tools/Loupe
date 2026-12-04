@@ -104,6 +104,28 @@ const PS = {
   'a million numbers joined in a loop': () => '$a = 1..1000000; while ($true) { $t = $a -join ","; $u = [string]$a; $v = "$a" }',
   'GetString of four megabytes in a loop': () => '$b = New-Object byte[] 4000000; while ($true) { $t = [Text.Encoding]::Unicode.GetString($b); $u = [Text.Encoding]::UTF8.GetString($b) }',
   'many functions defined in unknown branches': () => "$u = Get-Random; foreach ($i in 1..100000) { if ($u) { function f$i { 'x' } }; f1 }",
+  // ── What an operation makes while it runs, kept by the script ──
+  // (a result built a piece at a time is a chain of a million pieces
+  // until it is read: ScriptEval.TextBuf)
+  '-replace of a megabyte, results kept': () => "$s = 'a' * 1000000; iex 'x'; $k = @(); while ($true) { $t = $s -replace 'a', 'b'; $k += ,$t }",
+  '[regex]::Replace of a megabyte, results kept': () => "$s = 'a' * 1000000; iex 'x'; $k = @(); while ($true) { $k += ,[regex]::Replace($s, 'a', 'b') }",
+  '-f of a megabyte format string, kept': () => "$f = 'a' * 1000000; $k = @(); while ($true) { $k += ,($f -f 1) }; iex 'x'",
+  'ToBase64String of four megabytes, kept': () => "$b = New-Object byte[] 700000; $k = @(); while ($true) { $k += ,[Convert]::ToBase64String($b) }; iex 'x'",
+  "ToUpper of a megabyte of 'ß', kept": () => "$s = ([string][char]0xDF) * 1000000; $k = @(); while ($true) { $k += ,$s.ToUpper() }; iex 'x'",
+  'a [char[]] of a megabyte through a pipeline, kept': () => "$s = 'a' * 1000000; iex 'x'; $k = @(); $h = @{}; $i = 0; while ($true) { $t = $s.ToCharArray() | % { $_ }; $k += ,$t; $h[$i++] = $t }",
+  'a gzip bomb read to the end in a loop, kept': () => "$z = '" + b64(zlib.gzipSync(Buffer.alloc(6 * 1024 * 1024, 97))) + "'; $k = @(); while ($true) { $k += (New-Object IO.StreamReader(New-Object IO.Compression.GzipStream([IO.MemoryStream][Convert]::FromBase64String($z), [IO.Compression.CompressionMode]::Decompress))).ReadToEnd() }",
+  'a deflate of UTF-8 text read to the end in a loop, kept': () => "$z = '" + b64(zlib.deflateRawSync(Buffer.from('\u4e00'.repeat(2 * 1024 * 1024), 'utf8'))) + "'; $k = @(); while ($true) { $k += (New-Object IO.StreamReader(New-Object IO.Compression.DeflateStream([IO.MemoryStream][Convert]::FromBase64String($z), [IO.Compression.CompressionMode]::Decompress))).ReadToEnd() }",
+  'a SecureString of 800 KB in a loop': () => "$k = [byte[]](1..32); $s = '76492d1116743f0423413b16050a5345' + ('MgB8AEgA' * 100000); $keep = @(); while ($true) { $p = ConvertTo-SecureString $s -Key $k; $keep += $p }",
+  // ── Text that is hard to read (the tree it makes) ──
+  'a pipeline of ninety thousand stages': () => "iex 'x'; $a = 1" + ' | % { $_ }'.repeat(90000) + '; iex "x"',
+  'an array literal of 200 000 strings': () => "iex 'x'; $a = " + '"x",'.repeat(200000) + '"y"',
+  'unclosed here-strings on every line': () => "iex 'x'\n" + "@'\nx\n".repeat(150000),
+  'unclosed strings on every line': () => "iex 'x'\n" + "x 'a\n".repeat(150000),
+  // ── From the review's families ──
+  'a megabyte joined with a megabyte separator': () => "$sep = 'x' * 1000000; $t = (1..100000) -join $sep; iex $t",
+  'format repeats a megabyte': () => "$t = ('{0}' * 100000) -f ('x' * 1000000); iex $t",
+  'a hashtable literal of 100 000 entries': () => '$h = @{' + Array.from({ length: 100000 }, (_, i) => 'k' + i + '=1').join(';') + '}; while ($true) { $s = "$h"; $k = $h.Keys; $h2 = $h + $h; $h.Clone() }',
+  'many resolved urls': () => Array.from({ length: 12000 }, (_, i) => "$u" + i + " = 'ht' + 'tp://h" + i + ".example' + '.invalid/p" + i + "'; iwr $u" + i).join('\n') + "\niex 'x'",
 };
 
 const CMD = {
@@ -133,6 +155,44 @@ const CMD = {
   'set /a of a megabyte in a loop': () => '@echo off\nset e=' + '1+'.repeat(500000) + '1\nfor /l %%i in (1,1,1000000) do set /a x=%e%\n',
   'call of a megabyte line in a loop': () => '@echo off\nset e=' + 'x'.repeat(1000000) + '\nfor /l %%i in (1,1,1000000) do call echo %%e%%\n',
   'pipes in a loop with many variables': () => '@echo off\nfor /l %%i in (1,1,4000) do set v%%i=x\nfor /l %%i in (1,1,100000) do echo x | cmd\n',
+  // ── One enormous logical line (a caret at every line's end) ──
+  'a set continued over 300 000 lines': () => '@echo off\nset a=1' + '^\n2'.repeat(300000) + '\necho %a%\necho %comspec:~0,1%\n',
+  'an echo continued over 100 000 lines': () => '@echo off\n' + 'echo x ^\n'.repeat(100000) + 'echo %comspec:~0,1%\n',
+  'one line of 4 000 commands, many times': () => '@echo off\n' + ('echo x&'.repeat(4000) + 'echo y\n').repeat(25),
+  // ── setlocal copies the variables ──
+  'setlocal in a loop with 4 000 variables': () => '@echo off\nfor /l %%i in (1,1,4000) do set v%%i=x\nfor /l %%i in (1,1,1000000) do setlocal\n',
+  // ── From the review's families ──
+  'substitution with a megabyte search': () => '@echo off\nsetlocal enabledelayedexpansion\nset a=' + 'x'.repeat(1000000) + '\n:l\nset b=!a:' + 'x'.repeat(4000) + 'y=z!\nset c=!a:*y=!\nset d=%a:x=%\ngoto l\n',
+  'call prefixes a megabyte long': () => '@echo off\nset a=1\n' + 'call '.repeat(200000) + 'echo %%a%%\n',
+  'percent halving chain': () => '@echo off\nset a=b\ncall call call call call call call call call call echo ' + '%'.repeat(900000) + 'a\n',
+  'for /f tokens over a megabyte': () => '@echo off\nset a=' + 'x '.repeat(400000) + '\n:l\nfor /f "tokens=1-31* delims= " %%a in ("%a%") do set b=%%a%%b%%c%%z\nfor /f "tokens=1,2,3*" %%a in ("%a%") do set c=%%d\ngoto l\n',
+  'cmd /v /c with a megabyte and delayed expansion': () => '@echo off\nset a=' + 'x'.repeat(1000000) + '\n:l\ncmd /v:on /c "set b=!a!!a!& echo !b!"\ncmd /c "%a%"\necho %a% | cmd /v /q\ngoto l\n',
+  'a chain of delayed sets that doubles': () => '@echo off\nsetlocal enabledelayedexpansion\nset a0=x\n' + Array.from({ length: 35000 }, (_, i) => 'set a' + (i + 1) + '=!a' + i + '!!a' + i + '!').join('\n') + '\n',
 };
 
-module.exports = { PS, CMD };
+// Whole-scan cases for the pattern decoders that read the same files as
+// the evaluators (cmd-obfuscation.js, ps-mini-evaluator.js,
+// bash-obfuscation.js, the Base64 / zlib path): a variable of a megabyte
+// expanded many times in one candidate, times the candidate cap; what the
+// findings keep (PARSER_LIMITS.DEOBF_*, ENCODED_INFLATE_TOTAL). `tag` is
+// the format tag the scan is given.
+const X = 'x'.repeat(1000000);
+let bombB64 = null;
+const bomb16 = () => bombB64 || (bombB64 = b64(zlib.gzipSync(Buffer.concat([Buffer.from('iwr http://x.example.invalid/a '), Buffer.alloc(16 * 1024 * 1024 - 64, 97)]))));
+const SCAN = {
+  'a megabyte variable, 300 references a line, 60 lines': { tag: 'bat', src: () => '@echo off\nset a=' + X + '\n' + ('echo ' + '%a%'.repeat(300) + '\n').repeat(60) },
+  'a megabyte variable, three references a line, 1 000 lines': { tag: 'bat', src: () => '@echo off\nset a=' + X + '\n' + 'echo %a%%a%%a%\n'.repeat(1000) + 'echo %comspec:~0,1%\n' },
+  'a megabyte variable through !%a%! 200 times a line': { tag: 'bat', src: () => '@echo off\nsetlocal enabledelayedexpansion\nset a=' + X + '\n' + ('echo ' + '!%a%!'.repeat(200) + '\n').repeat(60) },
+  'a megabyte variable in for /f commands': { tag: 'bat', src: () => '@echo off\nset a=' + X + '\n' + ("for /f %%i in ('" + '%a%'.repeat(130) + "') do call %%i\n").repeat(60) },
+  'megabyte slices of a variable, 60 a line': { tag: 'bat', src: () => '@echo off\nset a=' + X + '\n' + ('echo ' + '%a:~0,1000000%'.repeat(60) + '\n').repeat(60) },
+  ".replace() chain that multiplies": { tag: 'ps1', src: () => "$x = '" + 'x'.repeat(80) + "'.replace('x','" + 'y'.repeat(400000) + "').replace('y','" + 'z'.repeat(400000) + "')" },
+  '-f repeating a long literal, 50 times': { tag: 'ps1', src: () => Array.from({ length: 50 }, () => "$x = '" + '{0}'.repeat(20) + "' -f '" + 'iex '.repeat(5000) + "'").join('\n') },
+  'variables doubled by + three times': { tag: 'ps1', src: () => "$a = '" + 'x'.repeat(390) + "'\n$b = " + Array(130).fill('$a').join('+') + '\n$c = ' + Array(130).fill('$b').join('+') + '\n$d = ' + Array(130).fill('$c').join('+') + '\n&($d)\niex $d' },
+  '-join with a long separator': { tag: 'ps1', src: () => "$a = '" + 'x'.repeat(390) + "'\n$b = " + Array(130).fill('$a').join('+') + "\n$c = 1..1000 -join $b\n$d = $c + $c\n&($d)" },
+  '-split with a pattern that backtracks': { tag: 'ps1', src: () => "$a = '" + 'a'.repeat(390) + "'\n$b = $a + $a + $a\n$c = $b -split '(a|aa)+b'\n$d = $a -split '(a+)+b'\niex $c" },
+  'Get-Command with sixty stars': { tag: 'ps1', src: () => '&(gcm i' + '*'.repeat(62) + 'q) x' },
+  'bash slices of a long value, 500 a line': { tag: 'bash', src: () => "a='" + 'curl '.repeat(60) + "'\n" + Array.from({ length: 60 }, () => 'echo ' + '${a:0:300}'.repeat(500)).join('\n') },
+  'forty-five gzip bombs in Base64': { tag: 'ps1', src: () => Array.from({ length: 45 }, (_, i) => '$z' + i + " = '" + bomb16() + "'").join('\n') },
+};
+
+module.exports = { PS, CMD, SCAN };

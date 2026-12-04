@@ -10,7 +10,7 @@ const zlib = require('node:zlib');
 const crypto = require('node:crypto');
 
 const D = require('../../scripts/misc/deobf_depth.js');
-const { PS: HOSTILE_PS, CMD: HOSTILE_CMD } = require('../helpers/hostile-scripts.js');
+const { PS: HOSTILE_PS, CMD: HOSTILE_CMD, SCAN: HOSTILE_SCAN } = require('../helpers/hostile-scripts.js');
 
 const L = D.loadLoupe({});
 const Det = L.EncodedContentDetector;
@@ -269,6 +269,32 @@ test('hostile, whole scan: a bomb in Base64 and a megabyte of tokens finish', as
     assert.ok(Date.now() - t0 < 8000, name + ' scan took ' + (Date.now() - t0) + ' ms');
   }
 });
+
+// The pattern decoders on the same files: each case's whole scan finishes,
+// and what its findings keep (decoded text, the source pieces they quote)
+// stays within the file's bounds (PARSER_LIMITS.DEOBF_*, the inflate
+// total) whatever the script asks to be expanded.
+for (const [name, { tag, src: make }] of Object.entries(HOSTILE_SCAN)) {
+  test('hostile, whole scan: ' + name, async () => {
+    const src = make();
+    const t0 = Date.now();
+    const f = await scan(src, tag);
+    const ms = Date.now() - t0;
+    assert.ok(ms < 8000, name + ' scan took ' + ms + ' ms');
+    let chars = 0, bytes = 0;
+    const walk = (list) => {
+      for (const x of list || []) {
+        for (const k of ['_deobfuscatedText', '_obfuscatedText', 'snippet']) if (typeof x[k] === 'string') chars += x[k].length;
+        if (x.decodedBytes && x.decodedBytes.length) bytes += x.decodedBytes.length;
+        walk(x.innerFindings);
+      }
+    };
+    walk(f);
+    const P = L.PARSER_LIMITS;
+    assert.ok(chars <= 4 * P.DEOBF_KEEP_MAX + 2 * src.length, name + ' kept ' + chars + ' characters of text');
+    assert.ok(bytes <= P.ENCODED_INFLATE_TOTAL + 4 * P.DEOBF_KEEP_MAX + 2 * src.length, name + ' kept ' + bytes + ' decoded bytes');
+  });
+}
 
 test('the budget is per file: PowerShell and cmd.exe draw on the same one', async () => {
   const d = new Det();

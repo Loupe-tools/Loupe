@@ -2,7 +2,8 @@
 'use strict';
 // hostile_scripts.js — the hostile PowerShell and cmd.exe cases
 // (tests/helpers/hostile-scripts.js) through the whole decoder pass, one
-// case per process, with the time it took and the peak memory.
+// case per process, with the time it took and the peak memory. `scan`
+// cases are the ones for the pattern decoders, each with its format tag.
 //
 //   node scripts/misc/hostile_scripts.js ps 'a range of a billion'   # one case
 //   node scripts/misc/hostile_scripts.js --all                        # every case, a table
@@ -18,7 +19,7 @@ const path = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
 
 const REPO = path.resolve(__dirname, '..', '..');
-const { PS, CMD } = require(path.join(REPO, 'tests', 'helpers', 'hostile-scripts.js'));
+const { PS, CMD, SCAN } = require(path.join(REPO, 'tests', 'helpers', 'hostile-scripts.js'));
 
 async function one(lang, name) {
   const D = require(path.join(REPO, 'scripts', 'misc', 'deobf_depth.js'));
@@ -27,13 +28,13 @@ async function one(lang, name) {
     process.stdout.write(JSON.stringify({ ms: 0 }) + '\n');
     return;
   }
-  const table = lang === 'ps' ? PS : CMD;
-  const src = table[name]();
+  const o = lang === 'scan' ? SCAN[name] : null;
+  const src = o ? o.src() : (lang === 'ps' ? PS : CMD)[name]();
   const det = new L.EncodedContentDetector();
   const t0 = Date.now();
   let r = '';
   try {
-    const f = await det.scan(src, new TextEncoder().encode(src), { fileType: '', formatTag: lang === 'ps' ? 'ps1' : 'bat' });
+    const f = await det.scan(src, new TextEncoder().encode(src), { fileType: '', formatTag: o ? o.tag : (lang === 'ps' ? 'ps1' : 'bat') });
     r = (f || []).length + ' findings';
   } catch (e) { r = 'THREW ' + (e && e.name) + ': ' + String(e && e.message).slice(0, 80); }
   const ms = Date.now() - t0;
@@ -58,7 +59,7 @@ function all() {
   const base = run('baseline', '');
   console.log('baseline peak ' + Math.round(base.peakKB / 1024) + ' MB');
   const rows = [];
-  for (const [lang, table] of [['ps', PS], ['cmd', CMD]]) {
+  for (const [lang, table] of [['ps', PS], ['cmd', CMD], ['scan', SCAN]]) {
     for (const name of Object.keys(table)) {
       const r = run(lang, name);
       const over = r.peakKB ? Math.round((r.peakKB - base.peakKB) / 1024) : null;
