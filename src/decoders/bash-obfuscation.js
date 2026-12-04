@@ -574,11 +574,11 @@ Object.assign(EncodedContentDetector.prototype, {
     // The observable pattern is `IFS=…<value>…; … eval $V` or `IFS=…;
     // V=…; $V`. Detect the IFS reassignment + an `eval $VAR` / bare
     // `$VAR` execution within ~1 KB downstream and flag.
-    const ifsExecRe = /\bIFS\s*=\s*(?:\$'(?:[^'\\]|\\.){1,40}'|'[^'\r\n]{1,40}'|"[^"\r\n]{1,40}")\s*[;\n][\s\S]{0,800}?\b(?:eval|exec)\s+\$\{?(\w+)\}?/g;
+    const ifsExecRe = /\bIFS\s*=\s*(?:\$'(?:[^'\\]|\\.){1,40}'|'[^'\r\n]{1,40}'|"[^"\r\n]{1,40}")(?=(\s*[;\n]))\1[\s\S]{0,800}?\b(?:eval|exec)\s+\$\{?(\w+)\}?/g;
     while ((m = ifsExecRe.exec(text)) !== null) {
       throwIfAborted();
       if (candidates.length >= this.maxCandidatesPerType) break;
-      const varName = m[1];
+      const varName = m[2];
       const value = vars[varName];
       const raw = m[0];
       if (raw.length > 1500) continue;
@@ -700,7 +700,7 @@ Object.assign(EncodedContentDetector.prototype, {
     // the same literal. Decoded payload is gated against
     // SENSITIVE_BASH_KEYWORDS to suppress cases like
     // `echo -e 'hello\nworld'` which are ubiquitous in build scripts.
-    const echoERe = /\becho\s+(?:-[eE]+|-[neE]+e[neE]*)\s+(['"])((?:\\x[0-9A-Fa-f]{2}|\\[0-7]{1,3}|[^'"\\\r\n]){4,2048})\1/g;
+    const echoERe = /\becho\s+(?:-[eE]+|-[neE][nE]*e[neE]*)\s+(['"])((?:\\x[0-9A-Fa-f]{2}|\\[0-7]{1,3}|[^'"\\\r\n]){4,2048})\1/g;
     while ((m = echoERe.exec(text)) !== null) {
       throwIfAborted();
       if (candidates.length >= this.maxCandidatesPerType) break;
@@ -799,7 +799,7 @@ Object.assign(EncodedContentDetector.prototype, {
     // flags: `-e` (perl/ruby/node/awk), `-c` (python{,3}/bash), `-r`
     // (php), or bare (awk invokes its script as the first positional
     // arg without a flag).
-    const interpRe = /\b(awk|perl|python3?|ruby|node|php)(?:\s+-[ercR]|\s+)\s*(['"])((?:\\.|(?!\2).){3,4096})\2/gi;
+    const interpRe = /\b(awk|perl|python3?|ruby|node|php)\s+(?:-[ercR]\s*)?(['"])((?:\\.|(?!\2).){3}(?:\\.|(?!\2)[^\\\n\r\u2028\u2029]|\\(?=\2)){0,4093})\2/gi;
     while ((m = interpRe.exec(text)) !== null) {
       throwIfAborted();
       if (candidates.length >= this.maxCandidatesPerType) break;

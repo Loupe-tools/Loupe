@@ -2460,7 +2460,7 @@ const VbsEval = (() => {
   // language): statement shapes, and the calls droppers are made of.
   const VBS_SIGNS = /^[ \t]*(?:(?:dim|sub|function|const|option\s+explicit|on\s+error|end\s+(?:sub|function|if)|private\s+(?:sub|function|const)|public\s+(?:sub|function|const)|attribute\s+vb_)\b|set\s+\w+\s*=)|\b(?:chrw?\$?\s*\(|createobject\s*\(|wscript\.|then\s*$)/gim; /* safeRegex: builtin */
   const VBS_STRONG = /^[ \t]*execute(?:global)?[ \t]+\S|\bstrreverse\s*\(|\bchrw?\$?\s*\(\s*(?:&h)?[0-9a-f]+\s*\)\s*&|"\s*&\s*(?:"|chrw?\$?\s*\(|vbcrlf\b)/gim; /* safeRegex: builtin */
-  const JS_SIGNS = /\b(?:var|let|const)\s+[\w$]+\s*=|\bfunction\b[\s\w$]*\(|[;{}]\s*$|===|!==|\bnew\s+ActiveXObject\b|String\.fromCharCode|\.split\(|=>/gm; /* safeRegex: builtin */
+  const JS_SIGNS = /\b(?:var|let|const)\s+[\w$]+\s*=|\((?<=\bfunction\b[\s\w$]*\()|[;{}]\s*$|===|!==|\bnew\s+ActiveXObject\b|String\.fromCharCode|\.split\(|=>/gm; /* safeRegex: builtin */
 
   function count(re, s, cap) {
     re.lastIndex = 0;

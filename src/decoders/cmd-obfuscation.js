@@ -210,7 +210,7 @@ const SENSITIVE_CMD_HEAD = new RegExp('^' + SENSITIVE_CMD_KEYWORDS.source, 'i');
 // the buffer is the page itself; this module's command-string detector
 // (see the ClickFix Wrapper branch below) fires when the buffer is the
 // pasted Run-dialog payload, the next link in the same chain.
-const CLICKFIX_CUES = /press\s+win\s*\+\s*r|win\+r|ctrl\s*\+\s*v|paste|verify\s+you\s+are\s+human|captcha|i\s*'?\s*m\s+not\s+a\s+robot|click\s+to\s+verify/i;
+const CLICKFIX_CUES = /press\s+win\s*\+\s*r|win\+r|ctrl\s*\+\s*v|paste|verify\s+you\s+are\s+human|captcha|i\s*(?:'\s*)?m\s+not\s+a\s+robot|click\s+to\s+verify/i;
 
 // ── Curated PowerShell sensitive-cmdlet table ─────────────────────────────
 // Feeds the Get-Command wildcard resolver (see
@@ -331,7 +331,7 @@ Object.assign(EncodedContentDetector.prototype, {
     // `echo ^^^p^o^w^e^r^s^h^e^l^l^^^ args` shape (echo-wrapped
     // cmd-line insertion) and the `r^u^n^d^l^l^3^2` numeric-suffix
     // LOLBin form both flowing through.
-    const caretRe = /(?<![\w^])\^*[a-zA-Z]+(?:\^+[a-zA-Z0-9]+){2,}\^*(?!\w)/g;
+    const caretRe = /(?<![\w^])\^*[a-zA-Z]+\^+[a-zA-Z0-9]+\^+[a-zA-Z0-9][a-zA-Z0-9^]*(?!\w)/g;
     let m;
     while ((m = caretRe.exec(text)) !== null) {
       throwIfAborted();
@@ -391,7 +391,7 @@ Object.assign(EncodedContentDetector.prototype, {
       const rawVal = (m[4] || '').trim();
       // Strip a trailing `"` if the LHS came from `set "VAR=val"`-style
       // quoting where our boundary character ate the opening quote.
-      const value = _stripCarets(rawVal.replace(/"+\s*$/, '').trim());
+      const value = _stripCarets(rawVal.replace(/(?<!")"+\s*$/, '').trim());
       if (!value) continue;
       vars[name.toLowerCase()] = { value, offset: m.index };
     }
@@ -697,7 +697,7 @@ Object.assign(EncodedContentDetector.prototype, {
       // Require some additional command shape to fire — bare
       // "C:\Windows\System32\cmd.exe" with no args is a documentation
       // line, not an attack.
-      if (!/\s+(?:\/[a-z]|-[a-z])/i.test(tail)) continue;
+      if (!/(?<!\s)\s+(?:\/[a-z]|-[a-z])/i.test(tail)) continue;
       candidates.push({
         type: 'cmd-obfuscation',
         technique: 'CMD Env Var (argv0)',
@@ -1010,7 +1010,7 @@ Object.assign(EncodedContentDetector.prototype, {
       // position is the scroll-bait signal (leading-spaces for the
       // "Verification complete" cue; trailing-spaces for the
       // "Loading captcha …   " form).
-      const trailingEchoRe = /\becho\s+['"](?:\s{3,}[^'"\r\n]*|[^'"\r\n]*?\s{3,})['"]/i;
+      const trailingEchoRe = /\becho\s+['"](?:\s{3,}(?:[^'"\s][^'"\r\n]*)?|(?:[^'"\r\n]*[^'"\s])?\s{3,})['"]/i;
       const trailMatch = trailingEchoRe.exec(text);
       if (hasDeliveryVector && cueMatch && trailMatch && candidates.length < this.maxCandidatesPerType) {
         // Pick the most-relevant inner payload: prefer a for /f inner
@@ -1259,7 +1259,7 @@ Object.assign(EncodedContentDetector.prototype, {
     // like `'{0}iex{1}' -f '',''` are accepted. The empty-arg form is
     // a genuine obfuscator — e.g. a template whose sentinel positions
     // end up as no-ops, leaving a LOLBin name embedded between them.
-    const fmtRe = /'(\{[0-9]\}[^']{0,60})'\s*-f\s*'([^']*)'(?:\s*,\s*'([^']*)')*/gi;
+    const fmtRe = /'(\{[0-9]\}[^']{0,60})'\s*-f\s*'([^']*)'(?:\s*,\s*'([^']*)'){0,4095}/gi;
     while ((m = fmtRe.exec(text)) !== null) {
       throwIfAborted();
       if (candidates.length >= this.maxCandidatesPerType) break;
@@ -1651,7 +1651,7 @@ Object.assign(EncodedContentDetector.prototype, {
     // variants. Min 3 chars joined so random `[char]65 + [char]66` noise
     // (e.g. a unit-test assertion string) doesn't fire without an
     // exec-intent gate.
-    const charArrRe = /(?:\[(?:System\.)?[Cc]har\]\s*(?:0x[0-9a-fA-F]{1,4}|\d{1,5})\s*\+?\s*){3,60}/g;
+    const charArrRe = /(?:\[(?:System\.)?[Cc]har\]\s*(?:0x[0-9a-fA-F]{1,4}|\d{1,5})\s*(?:\+\s*)?){3,60}/g;
     while ((m = charArrRe.exec(text)) !== null) {
       throwIfAborted();
       if (candidates.length >= this.maxCandidatesPerType) break;
@@ -1885,7 +1885,8 @@ Object.assign(EncodedContentDetector.prototype, {
       }
       if (!Number.isFinite(key) || key < 0 || key > 255) continue;
       const arrSrc = m[1];
-      const nums = arrSrc.split(/\s*,\s*/).map(t => {
+      const nums = arrSrc.split(',').map(t => {
+        t = t.trim();
         return t.toLowerCase().startsWith('0x') ? parseInt(t, 16) : parseInt(t, 10);
       });
       if (nums.length < 8 || nums.length > 8192) continue;
@@ -1933,7 +1934,7 @@ Object.assign(EncodedContentDetector.prototype, {
     //
     // We statically resolve only the literal-string form; the
     // `$var`-argument form falls through to `_findPsVariableResolutionCandidates`.
-    const sbCreateRe = /\[\s*(?:System\.Management\.Automation\.)?[Ss]cript[Bb]lock\s*\]\s*::\s*Create\s*\(\s*(['"])((?:\\.|(?!\1).){3,2048})\1\s*\)\s*(?:\.\s*Invoke\s*\(\s*\))?/g;
+    const sbCreateRe = /\[\s*(?:System\.Management\.Automation\.)?[Ss]cript[Bb]lock\s*\]\s*::\s*Create\s*\(\s*(['"])((?:\\.|(?!\1).){3}(?:\\.|(?!\1)[^\\\n\r\u2028\u2029]|\\(?=\1)){0,2045})\1\s*\)\s*(?:\.\s*Invoke\s*\(\s*\))?/g;
     while ((m = sbCreateRe.exec(text)) !== null) {
       throwIfAborted();
       if (candidates.length >= this.maxCandidatesPerType) break;
@@ -2001,7 +2002,7 @@ Object.assign(EncodedContentDetector.prototype, {
     // The regex keeps a bounded `[\s\S]{0,200}` window between GetMethod
     // and the Invoke so an unrelated .Invoke(...) later in the file
     // can't be mis-attributed.
-    const sbReflectRe = /\[\s*(?:System\.Management\.Automation\.)?[Ss]cript[Bb]lock\s*\]\s*\.\s*GetMethod\s*\(\s*['"]Create['"][\s\S]{0,300}?\.\s*Invoke\s*\(\s*\$null\s*,\s*@\s*\(\s*(['"])((?:\\.|(?!\1).){3,2048})\1\s*\)\s*\)/g;
+    const sbReflectRe = /\[\s*(?:System\.Management\.Automation\.)?[Ss]cript[Bb]lock\s*\]\s*\.\s*GetMethod\s*\(\s*['"]Create['"][\s\S]{0,300}?\.\s*Invoke\s*\(\s*\$null\s*,\s*@\s*\(\s*(['"])((?:\\.|(?!\1).){3}(?:\\.|(?!\1)[^\\\n\r\u2028\u2029]|\\(?=\1)){0,2045})\1\s*\)\s*\)/g;
     let sbReflectM;
     while ((sbReflectM = sbReflectRe.exec(text)) !== null) {
       throwIfAborted();
@@ -2045,7 +2046,7 @@ Object.assign(EncodedContentDetector.prototype, {
       //   (d) FromBase64String($var) … GzipStream
       // Real samples use (d) most often (assign bytes first, then pipe
       // into the stream), but (a)..(c) all show up too.
-      const gzStreamRe = /IO\.Compression\.(Gzip|Deflate)Stream[\s\S]{0,400}?FromBase64String\s*\(\s*(['"])((?:\\.|(?!\2).){8,32768})\2\s*\)|FromBase64String\s*\(\s*(['"])((?:\\.|(?!\4).){8,32768})\4\s*\)[\s\S]{0,400}?IO\.Compression\.(Gzip|Deflate)Stream|IO\.Compression\.(Gzip|Deflate)Stream[\s\S]{0,400}?FromBase64String\s*\(\s*(\$\{?[A-Za-z_][\w]*\}?|\$env:[A-Za-z_][\w]*|\$\{env:[A-Za-z_][\w]*\})\s*\)|FromBase64String\s*\(\s*(\$\{?[A-Za-z_][\w]*\}?|\$env:[A-Za-z_][\w]*|\$\{env:[A-Za-z_][\w]*\})\s*\)[\s\S]{0,400}?IO\.Compression\.(Gzip|Deflate)Stream/g;
+      const gzStreamRe = /IO\.Compression\.(Gzip|Deflate)Stream[\s\S]{0,400}?FromBase64String\s*\(\s*(['"])((?:\\.|(?!\2).){8}(?:\\.|(?!\2)[^\\\n\r\u2028\u2029]|\\(?=\2)){0,32760})\2\s*\)|FromBase64String\s*\(\s*(['"])((?:\\.|(?!\4).){8}(?:\\.|(?!\4)[^\\\n\r\u2028\u2029]|\\(?=\4)){0,32760})\4\s*\)[\s\S]{0,400}?IO\.Compression\.(Gzip|Deflate)Stream|IO\.Compression\.(Gzip|Deflate)Stream[\s\S]{0,400}?FromBase64String\s*\(\s*(\$\{?[A-Za-z_][\w]*\}?|\$env:[A-Za-z_][\w]*|\$\{env:[A-Za-z_][\w]*\})\s*\)|FromBase64String\s*\(\s*(\$\{?[A-Za-z_][\w]*\}?|\$env:[A-Za-z_][\w]*|\$\{env:[A-Za-z_][\w]*\})\s*\)[\s\S]{0,400}?IO\.Compression\.(Gzip|Deflate)Stream/g;
       let gzM;
       while ((gzM = gzStreamRe.exec(text)) !== null) {
         throwIfAborted();
@@ -2155,7 +2156,7 @@ Object.assign(EncodedContentDetector.prototype, {
       if (setAMatches.length >= 4 && candidates.length < this.maxCandidatesPerType) {
         throwIfAborted();
         const assigns = [];
-        const assignRe = /set\s+\/a\s+(?:"\s*([A-Za-z_]\w*)\s*=\s*([^"\r\n]+?)\s*"|([A-Za-z_]\w*)\s*=\s*([^\s&|;\r\n]+))/gi;
+        const assignRe = /set\s+\/a\s+(?:"\s*([A-Za-z_]\w*)\s*=\s*([^"\s](?:[^"\r\n]*[^"\s])?)\s*"|([A-Za-z_]\w*)\s*=\s*([^\s&|;\r\n]+))/gi;
         let am;
         while ((am = assignRe.exec(text)) !== null) {
           const name = am[1] || am[3];

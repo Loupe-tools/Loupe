@@ -461,7 +461,7 @@ function _asTokeniseExpression(raw) {
       const slice = raw.slice(i);
       let mm;
       if ((mm = /^string\s+id\s*\{[^}]{1,32768}\}/i.exec(slice))) {
-        const body = /\{([^}]{1,32768})\}/.exec(mm[0])[1];
+        const body = mm[0].slice(mm[0].indexOf('{') + 1, -1);
         const codes = _asParseCodepointList(body);
         if (!codes) return null;
         try {
@@ -1257,9 +1257,15 @@ Object.assign(EncodedContentDetector.prototype, {
     const norm = text.replace(/[\u00AC\\][ \t]*\r?\n[ \t]*/g, ' ');
     /* safeRegex: builtin */
     const loopRe =
-      /\brepeat\s+with\s+([_A-Za-z][A-Za-z0-9_]{0,63})\s+in\s+([_A-Za-z][A-Za-z0-9_]{0,63})\b([\s\S]{1,32768}?)^\s*end\s+repeat\b/gim;
+      /\brepeat\s+with\s+([_A-Za-z][A-Za-z0-9_]{0,63})\s+in\s+([_A-Za-z][A-Za-z0-9_]{0,63})\b([\s\S]{1,32768}?)^(?<=\S[^\S\r\n\u2028\u2029]*[\r\n\u2028\u2029])\s*end\s+repeat\b/gim;
+    // Only up to the last `end repeat`: a loop opened after it has no end,
+    // and each would scan the rest of the text.
+    const endRepeat = /end\s+repeat\b/gi;
+    let loopUpTo = 0;
     let m;
-    while ((m = loopRe.exec(norm)) !== null) {
+    while ((m = endRepeat.exec(norm)) !== null) loopUpTo = m.index + m[0].length;
+    const loopText = norm.slice(0, loopUpTo);
+    while ((m = loopRe.exec(loopText)) !== null) {
       const iterName = m[1];
       const listName = m[2];
       const bodyStart = m.index + m[0].indexOf(m[3]);
@@ -1447,7 +1453,7 @@ Object.assign(EncodedContentDetector.prototype, {
     // ending at whitespace+modifier or line-boundary. We accept capture
     // lengths from 1 char (a bare `_X` identifier ref) up to 4096.
     /* safeRegex: builtin */
-    const sinkRe = /\bdo\s+shell\s+script\s+(.{1,4096}?)(?:\s+(?=with\s+administrator\s+privileges\b|password\b|as\s+\w+|without\b|returning\b)|(?=[\r\n])|$)/gi;
+    const sinkRe = /\bdo\s+shell\s+script\s+(.{1,4096}?)(?:(?<!\s)\s+(?=with\s+administrator\s+privileges\b|password\b|as\s+\w+|without\b|returning\b)|(?=[\r\n])|$)/gi;
     let m;
     while ((m = sinkRe.exec(text)) !== null) {
       if (results.length >= _AS_MAX_SHELL_SINKS) break;
@@ -1691,7 +1697,10 @@ Object.assign(EncodedContentDetector.prototype, {
       return false;
     };
 
-    // AS1: `&`-concatenation chain.
+    // AS1: `&`-concatenation chain. The white space after a `string id
+    // {…}` is taken whole (`(?=(\s*))\1`): the next node's `\s*&` would
+    // otherwise retry every split of a long run of it. A leading run of
+    // white space is entered at its start only, and a list holds no `{`.
     /* safeRegex: builtin */
     const chainRe = new RegExp(
       '(?:'
@@ -1699,7 +1708,7 @@ Object.assign(EncodedContentDetector.prototype, {
       + '|'
         + '\\(\\s*character\\s+id\\s+\\d{1,6}\\s*\\)'
       + '|'
-        + '\\(?\\s*string\\s+id\\s*\\{[^}]{1,32768}\\}\\s*\\)?'
+        + '(?:\\(\\s*|(?<![\\s(])\\s*)string\\s+id\\s*\\{[^{}]{1,32768}\\}(?=(\\s*))\\1\\)?'
       + '|'
         + '"(?:[^"\\\\\\r\\n]|\\\\.){0,512}"'
       + ')'
@@ -1709,7 +1718,7 @@ Object.assign(EncodedContentDetector.prototype, {
       + '|'
         + '\\(\\s*character\\s+id\\s+\\d{1,6}\\s*\\)'
       + '|'
-        + '\\(?\\s*string\\s+id\\s*\\{[^}]{1,32768}\\}\\s*\\)?'
+        + '(?:\\(\\s*)?string\\s+id\\s*\\{[^{}]{1,32768}\\}(?=(\\s*))\\2\\)?'
       + '|'
         + '"(?:[^"\\\\\\r\\n]|\\\\.){0,512}"'
       + ')'
@@ -1752,7 +1761,8 @@ Object.assign(EncodedContentDetector.prototype, {
     // AS2: standalone `string id {…}` literal-array.
     /* safeRegex: builtin */
     const stridRe = /\bstring\s+id\s*\{([^}]{1,32768})\}/gi;
-    while ((m = stridRe.exec(text)) !== null) {
+    const stridUpTo = text.slice(0, text.lastIndexOf('}') + 1);
+    while ((m = stridRe.exec(stridUpTo)) !== null) {
       throwIfAborted();
       if (candidates.length >= this.maxCandidatesPerType) break;
       const raw = m[0];

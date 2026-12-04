@@ -424,7 +424,7 @@ Object.assign(EncodedContentDetector.prototype, {
     // The literal-tuple form is the one that matters — the decoder
     // can resolve the codepoint list statically. A generator iterating
     // a variable is undecodable without interpreting.
-    const p4ChrCompRe = /(?:''|""|b'')\.join\s*\(\s*\[?\s*chr\s*\(\s*\w+\s*\)\s+for\s+\w+\s+in\s+[\[\(]\s*(\d{1,4}(?:\s*,\s*\d{1,4}){2,511})\s*[\]\)]\s*\]?\s*\)/g;
+    const p4ChrCompRe = /(?:''|""|b'')\.join\s*\((?:\s*\[)?\s*chr\s*\(\s*\w+\s*\)\s+for\s+\w+\s+in\s+[\[\(]\s*(\d{1,4}(?:\s*,\s*\d{1,4}){2,511})\s*[\]\)](?:\s*\])?\s*\)/g;
     while ((m = p4ChrCompRe.exec(text)) !== null) {
       throwIfAborted();
       if (candidates.length >= this.maxCandidatesPerType) break;
@@ -508,7 +508,7 @@ Object.assign(EncodedContentDetector.prototype, {
       'eval', 'exec', 'compile', '__import__', 'getattr', 'globals',
       'locals', 'open', 'input', 'breakpoint',
     ]);
-    const p5ConcatRe = /(?:getattr\s*\(\s*[^,)]{1,80}\s*,\s*|\[\s*)\s*(['"])((?:[A-Za-z_]\w*)?)\1(\s*\+\s*(['"])([A-Za-z_]\w{0,40})\4){1,8}/g;
+    const p5ConcatRe = /(?:getattr\s*\(\s*(?:[^,)\s](?:[^,)]{0,78}[^,)\s])?\s*|(?<=\s)),|\[)\s*(['"])((?:[A-Za-z_]\w*)?)\1(\s*\+\s*(['"])([A-Za-z_]\w{0,40})\4){1,8}/g;
     while ((m = p5ConcatRe.exec(text)) !== null) {
       throwIfAborted();
       if (candidates.length >= this.maxCandidatesPerType) break;
@@ -562,7 +562,7 @@ Object.assign(EncodedContentDetector.prototype, {
     // wider. Also accept the cPickle alias for Python 2 payloads
     // that still ship in legacy droppers, and the `_pickle`
     // internal-C-impl alias occasionally seen in packed stagers.
-    const p7Re = /\b(?:exec|eval)?\s*\(?\s*(?:pickle|cPickle|_pickle)\s*\.\s*loads\s*\(\s*(?:base64\s*\.\s*b64decode\s*\(\s*)?(b?['"][A-Za-z0-9+/=\s]{8,65536}['"])/g;
+    const p7Re = /\b(?:exec|eval)?\s*(?:\(\s*)?(?:pickle|cPickle|_pickle)\s*\.\s*loads\s*\(\s*(?:base64\s*\.\s*b64decode\s*\(\s*)?(b?['"][A-Za-z0-9+/=\s]{8,65536}['"])/g;
     while ((m = p7Re.exec(text)) !== null) {
       throwIfAborted();
       if (candidates.length >= this.maxCandidatesPerType) break;
@@ -717,7 +717,7 @@ Object.assign(EncodedContentDetector.prototype, {
     // quote capture group so the back-ref \2 references ONLY the
     // quote character (otherwise `(b?['"])\2` would demand a
     // matching `b'` at the end instead of a bare `'`).
-    const p9Re = /\b(?:bytes|bytearray)\s*\(\s*\[?\s*(?:[A-Za-z_]\w{0,15})\s*\^\s*(0x[0-9A-Fa-f]{1,2}|\d{1,3})\s+for\s+(?:[A-Za-z_]\w{0,15})\s+in\s+b?(['"])((?:\\x[0-9A-Fa-f]{2}|\\[0-7]{1,3}|[^\\'"\r\n]){4,4096})\2\s*\]?\s*\)/g;
+    const p9Re = /\b(?:bytes|bytearray)\s*\((?:\s*\[)?\s*(?:[A-Za-z_]\w{0,15})\s*\^\s*(0x[0-9A-Fa-f]{1,2}|\d{1,3})\s+for\s+(?:[A-Za-z_]\w{0,15})\s+in\s+b?(['"])((?:\\x[0-9A-Fa-f]{2}|\\[0-7]{1,3}|[^\\'"\r\n]){4,4096})\2(?:\s*\])?\s*\)/g;
     while ((m = p9Re.exec(text)) !== null) {
       throwIfAborted();
       if (candidates.length >= this.maxCandidatesPerType) break;

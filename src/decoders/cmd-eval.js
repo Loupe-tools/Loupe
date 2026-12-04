@@ -126,7 +126,7 @@ const CmdEval = (() => {
       if (typeof v !== 'string' && colon < 0) return UNKNOWN;
       if (colon < 0) return v;
       const op = body.slice(colon + 1);
-      const m = /^~\s*([+-]?)\s*(\d{1,9})\s*(?:,\s*([+-]?)\s*(\d{1,9})\s*)?$/.exec(op);
+      const m = /^~\s*([+-]?)(?:(?<=[+-])\s*)?(\d{1,9})\s*(?:,\s*([+-]?)(?:(?<=[+-])\s*)?(\d{1,9})\s*)?$/.exec(op);
       if (m && typeof v !== 'string') { const r = partialSubstring(v, Number(m[1] + m[2]), m[4] === undefined ? null : Number(m[3] + m[4])); return r === null ? UNKNOWN : r; }
       if (typeof v !== 'string') return UNKNOWN;
       if (m) return substring(v, Number(m[1] + m[2]), m[4] === undefined ? null : Number(m[3] + m[4]));
@@ -632,7 +632,7 @@ const CmdEval = (() => {
       let t = rest.replace(/^[\s,;]+/, '');
       if (/^\/a\b/i.test(t)) { this.setArith(t.slice(2), ctx); return null; }
       if (/^\/p\b/i.test(t)) {
-        const m = /^\/p\s*"?([^=]+)=/i.exec(t);
+        const m = /^\/p(?=[^=]*=)\s*"?([^=]+)=/i.exec(t);
         if (m) ctx.env.set(m[1].trim().toLowerCase(), UNKNOWN);
         return null;
       }
@@ -959,7 +959,7 @@ const CmdEval = (() => {
   function parseForOpts(s) {
     if (s.length > 512) return null;
     const o = { tokens: [1], star: false, delims: ' \t', skip: 0, eol: ';', usebackq: false };
-    const m = /delims=([^"]*?)(?=\s+(?:tokens|skip|eol|usebackq)\b|$)/i.exec(s);
+    const m = /delims=([^"]*?)(?=(?<!\s)\s+(?:tokens|skip|eol|usebackq)\b|$)/i.exec(s);
     if (m) o.delims = m[1];
     const t = /tokens=([0-9,*-]+)/i.exec(s);
     if (t) {
@@ -1047,7 +1047,7 @@ const CmdEval = (() => {
 
   // Does this text read as cmd.exe (a batch file, or a command line that
   // starts cmd or PowerShell)?
-  const CMD_SIGNS = /^\s*@?echo\s+(?:off|on)\b|^\s*setlocal\b|%[A-Za-z_][\w()]*:~[\s+-]*\d|%[A-Za-z_]\w*%|![A-Za-z_]\w*!|^\s*set\s+"?\w+=|\bcmd(?:\.exe)?["\s,;]+\/[ckrv]|^\s*(?:call|goto)\s|\bfor\s+\/[fl]\b|\^[A-Za-z]\^/gim; /* safeRegex: builtin */
+  const CMD_SIGNS = /^[^\S\r\n\u2028\u2029]*@?echo\s+(?:off|on)\b|^[^\S\r\n\u2028\u2029]*setlocal\b|%[A-Za-z_][\w()]*:~[\s+-]*\d|%[A-Za-z_]\w*%|![A-Za-z_]\w*!|^[^\S\r\n\u2028\u2029]*set\s+"?\w+=|\bcmd(?:\.exe)?["\s,;]+\/[ckrv]|^[^\S\r\n\u2028\u2029]*(?:call|goto)\s|\bfor\s+\/[fl]\b|\^[A-Za-z]\^/gim; /* safeRegex: builtin */
   const LAUNCHER = /^\s*["']?(?:[A-Za-z]:\\[^\r\n"]*\\)?(?:cmd|powershell|pwsh|conhost)(?:\.exe)?["']?(?=[\s,;/"^]|$)/i; /* safeRegex: builtin */
 
   function looksCmd(text) {
@@ -1083,14 +1083,14 @@ Object.assign(EncodedContentDetector.prototype, {
     if (fmt !== 'bat' && fmt !== 'cmd' && !launcher && !CmdEval.looksCmd(text)) return this._findEmbeddedCommandLines(text);
     if (!/[%!^"]|\b(?:set|for|call|cmd|powershell|pwsh)\b/i.test(text)) return [];
     if (text.length > ScriptEval.LARGE) {
-      if (!/%[^%\r\n]{1,64}:[~*\w]|![^!\r\n]{1,64}:|\b(?:powershell|pwsh)\b[^\r\n]*-e|\^.\^.\^/i.test(text)) return [];
+      if (!/%[^%\r\n]{1,64}:[~*\w]|![^!\r\n]{1,64}:|^(?=([^\r\n]*?\b(?:powershell|pwsh)\b))\1[^\r\n]*-e|\^.\^.\^/im.test(text)) return [];
       budget.shrink();
     }
     // One line is a command line (a process's, the Run dialog's):
     // cmd.exe keeps a variable that is not defined as it was written
     // there, where a batch file drops it. Obfuscators write for the
     // command line.
-    const oneLine = !/[\r\n]\s*\S/.test(text.trim());
+    const oneLine = !/[\r\n]/.test(text.trim());
     const c = this._cmdEvalCandidate(text, 0, text.length, oneLine || (launcher && fmt !== 'bat' && fmt !== 'cmd'));
     return c ? [c] : [];
   },

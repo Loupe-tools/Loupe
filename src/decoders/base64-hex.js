@@ -870,7 +870,7 @@ Object.assign(EncodedContentDetector.prototype, {
       const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
       // Strip interior whitespace for parity with _decodeHex / _decodeBase64
       // — RFC 4648 Base32 samples are commonly wrapped at 80 chars.
-      const clean = ((typeof str === 'string') ? str.replace(/\s+/g, '') : str).replace(/=+$/, '');
+      const clean = ((typeof str === 'string') ? str.replace(/\s+/g, '') : str).replace(/(?<!=)=+$/, '');
       const bits = [];
       for (const ch of clean) {
         const val = alphabet.indexOf(ch.toUpperCase());
