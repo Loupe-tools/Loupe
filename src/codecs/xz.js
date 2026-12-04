@@ -215,7 +215,15 @@ const Xz = (() => {
             this.produced += c.length;
             return c;
           }
-          if (blk.top.error) return this._failWith(blk.top.error);
+          if (blk.top.error) {
+            // Out of input inside the size the header declares, with the
+            // file going on: the header lies, the file is not cut short.
+            const e = blk.top.error;
+            if (e.code === ERR.TRUNCATED && blk.comp >= 0 && blk.dataStart + blk.comp < this._b.length) {
+              return this._fail(ERR.CORRUPT, 'an xz block\'s data runs past the compressed size its header declares');
+            }
+            return this._failWith(e);
+          }
           if (!this._finishBlock()) return null;
           continue;
         }

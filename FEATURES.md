@@ -235,7 +235,7 @@ ZIP listings additionally surface per-entry risk signals classic archive viewers
 |---|---|
 | **CAB** | Cabinet listing, including split cabinets. Uncompressed and MSZIP entries can be opened. LZX and Quantum entries are listed but locked, and their rows say "not analysed". |
 | **RAR** | Listing only: names, sizes, timestamps, and encryption or multi-volume flags. Compressed entries stay locked, and their rows say "not analysed". |
-| **7-Zip** | Full file-listing extraction with AES-256 encryption detection. Listing-only — per-file content decompression is not attempted, so every row says "not analysed". |
+| **7-Zip** | Full file-listing extraction with AES-256 encryption detection. A compressed file list (an encoded header: LZMA, LZMA2, BCJ, BCJ2, Delta, ARM and the other branch filters) is decoded by Loupe's own bounded decoders; one that cannot be (encrypted, another method, damaged or cut short) says the analysis is incomplete and why. Listing-only — per-file content decompression is not attempted, so every row says "not analysed". |
 | **Folder** | Drop a directory, drop several files, or use 📁. Loupe shows the same tree as a ZIP (up to 4 096 entries). Click any file to analyse it. The folder itself flags disguised names (right-to-left override, double extensions) and clusters of executables or archives. A truncation note appears in the sidebar if the cap is hit. |
 
 ---

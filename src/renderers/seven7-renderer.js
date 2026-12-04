@@ -281,7 +281,7 @@ class SevenZRenderer {
           const inner = p.readByte();
           if (inner === PROP.kEnd) break;
           if (inner === PROP.kSize) {
-            for (let i = 0; i < numPackStreams; i++) p.readVarNum();
+            for (let i = 0; i < numPackStreams && !p.done(); i++) p.readVarNum();
           } else if (inner === PROP.kCRC) {
             // All-Are-Defined flag + optional bitmap + CRC32s.
             this._skipDigests(p, numPackStreams);
@@ -299,7 +299,8 @@ class SevenZRenderer {
         //                                     folder-level CRC from CodersInfo)
         //   kEnd
         // Default when kNumUnPackStream is absent: 1 substream per folder.
-        const numFolders = out.numFolders || 0;
+        // Counts come from the file: never more than the bytes left.
+        const numFolders = Math.min(out.numFolders || 0, p.bytes.length - p.pos);
         let numSubstreamsPerFolder = new Array(numFolders).fill(1);
         while (!p.done()) {
           const inner = p.readByte();
@@ -312,7 +313,7 @@ class SevenZRenderer {
           } else if (inner === PROP.kSize) {
             // For each folder with N>1 substreams, (N−1) sizes.
             for (const n of numSubstreamsPerFolder) {
-              for (let i = 0; i < Math.max(0, n - 1); i++) p.readVarNum();
+              for (let i = 0; i < Math.max(0, n - 1) && !p.done(); i++) p.readVarNum();
             }
           } else if (inner === PROP.kCRC) {
             // Per the 7z spec: one digest per substream that is NOT already
@@ -349,11 +350,12 @@ class SevenZRenderer {
       const id = p.readByte();
       if (id === PROP.kEnd) return;
       if (id === PROP.kFolder) {
-        numFolders = p.readVarNum();
+        // A folder takes at least a byte: never more than the bytes left.
+        numFolders = Math.min(p.readVarNum(), p.bytes.length - p.pos);
         out.numFolders = numFolders;
         const external = p.readByte();
         if (external === 0) {
-          for (let i = 0; i < numFolders; i++) {
+          for (let i = 0; i < numFolders && !p.done(); i++) {
             const nOut = this._parseFolder(p, out);
             totalOutStreams += (nOut || 1);
           }
@@ -367,7 +369,7 @@ class SevenZRenderer {
         // assume one output stream per folder — correct for every real
         // archive with a single-output-stream coder chain.
         const n = totalOutStreams || numFolders || 1;
-        for (let i = 0; i < n; i++) p.readVarNum();
+        for (let i = 0; i < n && !p.done(); i++) p.readVarNum();
       } else if (id === PROP.kCRC) {
         // One CRC entry per folder.
         out._codersCrcPresent = true;
@@ -386,7 +388,7 @@ class SevenZRenderer {
     const numCoders = p.readVarNum();
     let numInStreamsTotal = 0;
     let numOutStreamsTotal = 0;
-    for (let i = 0; i < numCoders; i++) {
+    for (let i = 0; i < numCoders && !p.done(); i++) {
       const flags = p.readByte();
       const idSize = flags & 0x0F;
       const isComplex = !!(flags & 0x10);
@@ -412,7 +414,7 @@ class SevenZRenderer {
     }
     // BindPairs: (numOutStreams − 1) × 2 varnums (inIdx, outIdx).
     const numBindPairs = Math.max(0, numOutStreamsTotal - 1);
-    for (let i = 0; i < numBindPairs; i++) {
+    for (let i = 0; i < numBindPairs && !p.done(); i++) {
       p.readVarNum(); // inIndex
       p.readVarNum(); // outIndex
     }
@@ -420,7 +422,7 @@ class SevenZRenderer {
     // written when that count is > 1 (a single packed stream is implicit).
     const numPackedStreams = numInStreamsTotal - numBindPairs;
     if (numPackedStreams > 1) {
-      for (let i = 0; i < numPackedStreams; i++) p.readVarNum();
+      for (let i = 0; i < numPackedStreams && !p.done(); i++) p.readVarNum();
     }
     return numOutStreamsTotal;
   }
@@ -472,7 +474,7 @@ class SevenZRenderer {
       if (id === PROP.kEnd) break;
       const size = p.readVarNum();
       const end = p.pos + size;
-      if (end > p.bytes.length) break;
+      if (!(size >= 0) || end > p.bytes.length) break;
       const sub = new _SevenZHeaderParser(p.bytes.subarray(p.pos, end));
 
       if (id === PROP.kEmptyStream) {
@@ -1013,14 +1015,16 @@ class _SevenZHeaderParser {
     const first = this.bytes[this.pos++];
     let mask = 0x80;
     let value = 0;
+    // Sums, not ORs: `|=` truncates to 32 bits and turns a large number
+    // negative, which sent a length walk backwards forever.
     for (let i = 0; i < 8; i++) {
       if ((first & mask) === 0) {
         const highPart = first & (mask - 1);
-        value |= highPart * Math.pow(2, i * 8);
+        value += highPart * Math.pow(2, i * 8);
         return value;
       }
       if (this.pos >= this.bytes.length) return value;
-      value |= this.bytes[this.pos++] * Math.pow(2, i * 8);
+      value += this.bytes[this.pos++] * Math.pow(2, i * 8);
       mask >>>= 1;
     }
     return value;

@@ -232,9 +232,11 @@ const Filters = (() => {
           return out;
         }
         if (this._eof) {
-          // The bytes the filter could not finish pass through unchanged.
-          if (this._have > this._final) { this._final = this._have; continue; }
+          // A stop below: the held bytes may be half an instruction whose
+          // rest never came, so they are not handed out.
           if (this._src.error) return this._failWith(this._src.error);
+          // The end: the bytes the filter could not finish pass through.
+          if (this._have > this._final) { this._final = this._have; continue; }
           return this._end();
         }
         const c = this._src.read(Math.max(65536, Number.isFinite(max) ? max : 0));
