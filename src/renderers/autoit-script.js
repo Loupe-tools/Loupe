@@ -688,9 +688,11 @@ const AutoItScript = (() => {
             sc.lines = lines.length;
             const dirs = new Set();
             for (const L of lines) {
-              const mm = /^[ \t]*(#[A-Za-z][\w-]*.*)$/.exec(L);
-              if (mm && dirs.size < lim('AUTOIT_MAX_LISTED', 2_000)) dirs.add(mm[1].trim().slice(0, 300));
-              const fm = /^[ \t]*Func[ \t]+([A-Za-z_]\w*)/i.exec(L);
+              let i = 0;
+              while (L.charCodeAt(i) === 0x20 || L.charCodeAt(i) === 0x09) i++;
+              const rest = L.slice(i, i + 400);
+              if (rest[0] === '#' && /^#[A-Za-z]/.test(rest)) { if (dirs.size < lim('AUTOIT_MAX_LISTED', 2_000)) dirs.add(rest.trim().slice(0, 300)); continue; }
+              const fm = /^Func[ \t]+([A-Za-z_]\w*)/i.exec(rest);
               if (fm) { m.functionCount++; if (m.functions.length < lim('AUTOIT_MAX_LISTED', 2_000)) m.functions.push(fm[1]); }
             }
             m.directives = Array.from(dirs);
