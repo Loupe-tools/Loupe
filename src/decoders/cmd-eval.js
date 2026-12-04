@@ -175,6 +175,7 @@ const CmdEval = (() => {
         } else { out += '%' + body; i = k; }
         if (out.length > this.b.maxString) fail();
       }
+      if (out.length >= 65536) this.b.churn(out.length * 2);
       return out;
     }
 
@@ -213,6 +214,7 @@ const CmdEval = (() => {
         else { if (!ctx.batch) out += '!' + body + '!'; i = k + 1; }
         if (out.length > this.b.maxString) fail();
       }
+      if (out.length >= 65536) this.b.churn(out.length * 2);
       return out;
     }
 
