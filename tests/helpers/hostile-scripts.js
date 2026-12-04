@@ -5,7 +5,8 @@
 // shared and self-referencing data, and text that is hard to read. Each
 // must finish inside the per-file budget (PARSER_LIMITS.SCRIPT_EVAL_*)
 // without holding much memory. Used by tests/unit/ps-eval.test.js (all in
-// one process, loose assertions) and by scripts/misc/hostile_scripts.js
+// one process, loose assertions), the JavaScript ones by
+// tests/unit/script-eval.test.js, and all by scripts/misc/hostile_scripts.js
 // (each case in a process of its own, with its time and peak memory).
 //
 // Every script is inert: nothing here names a real host.
@@ -196,4 +197,30 @@ const SCAN = {
   'forty-five gzip bombs in Base64': { tag: 'ps1', src: () => Array.from({ length: 45 }, (_, i) => '$z' + i + " = '" + bomb16() + "'").join('\n') },
 };
 
-module.exports = { PS, CMD, SCAN };
+// JavaScript the evaluator now reads whatever the file is tagged (the
+// gate is the parser's), with loops cut short and the rest of a list run
+// as an arm: text that is hard to read, loops that never end, writes too
+// many to follow. Each with the tag it is scanned under.
+const JS = {
+  // ── Text read as JavaScript to decide whether it is ──
+  'four megabytes of open parentheses': { tag: 'plaintext', src: () => '('.repeat(4000000) },
+  'a list of 400 000 lines that never closes': { tag: 'bash', src: () => 'var a = [\n' + "'x',\n".repeat(400000) },
+  'a statement that fails on every one of 300 000 lines': { tag: 'plaintext', src: () => 'eval("1")\n' + 'a b\n'.repeat(300000) },
+  'four megabytes of slashes': { tag: 'plaintext', src: () => 'a/'.repeat(2000000) },
+  'regular expressions that look like comments': { tag: 'js', src: () => 'eval("1"); ' + 'x = /\\/\\/*/g; '.repeat(150000) },
+  'template literals nested a million deep': { tag: 'plaintext', src: () => '`${'.repeat(1000000) },
+  'template literals nested 300 deep, each long': { tag: 'js', src: () => 'eval("1"); var t = ' + '`${'.repeat(300) + 'x'.repeat(10000) + '}`'.repeat(300) },
+  'a payload of four megabytes in a literal': { tag: 'plaintext', src: () => 'var s = "' + 'A'.repeat(4000000) + '"; eval(s.slice(0, 10));' },
+  'a megabyte of comments around a loop': { tag: 'plaintext', src: () => '/*' + ' '.repeat(1000000) + '*/ eval("1"); for (;;) { x = "a" + "b"; }' },
+  'PowerShell that reads as JavaScript': { tag: 'ps1', src: () => "$a = 'po' + 'wer' + 'shell'; " + "$b = $a + 'x';\n".repeat(100000) },
+  // ── Loops ──
+  'a loop writing to five thousand arrays': { tag: 'js', src: () => 'var a = []; for (var i = 0; i < 5000; i++) a.push([]); eval("1"); for (;;) { for (var j = 0; j < 5000; j++) a[j].push(1); }' },
+  'a loop writing five thousand variables by eval': { tag: 'js', src: () => 'eval("1"); for (var i = 0; ; i++) { eval("v" + (i % 6000) + " = i"); }' },
+  'a cut loop in every one of 200 functions': { tag: 'js', src: () => Array.from({ length: 200 }, (_, i) => 'function f' + i + '() { var s = ""; for (;;) { s += "a"; } }').join('\n') + '\n' + Array.from({ length: 200 }, (_, i) => 'f' + i + '();').join('') },
+  'loops nested twenty deep, each endless': { tag: 'js', src: () => 'eval("1"); ' + 'for (;;) { '.repeat(20) + 'x = 1;' + ' }'.repeat(20) },
+  'two thousand unknown continues in a loop': { tag: 'js', src: () => 'var n = 0; eval("1"); for (var i = 0; i < 1000000; i++) {\n' + 'if (Math.random() < 0.5) continue; n = n + 1;\n'.repeat(2000) + '}' },
+  'unknown breaks in a switch in a loop': { tag: 'js', src: () => 'eval("1"); for (var i = 0; ; i++) { switch (Math.random()) {' + ' case 1: x = "a"; break;'.repeat(3000) + ' } }' },
+  'a fixed loop that returns on every unknown': { tag: 'js', src: () => 'function f() { for (;;) {' + ' if (Math.random()) return 1;'.repeat(3000) + ' } } eval("1"); for (var i = 0; i < 100000; i++) f();' },
+};
+
+module.exports = { PS, CMD, SCAN, JS };

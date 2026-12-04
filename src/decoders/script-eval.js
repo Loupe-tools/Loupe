@@ -786,10 +786,11 @@ Object.assign(EncodedContentDetector.prototype, {
   },
 
   // A candidate that stopped, or cut a loop short, and is not worth a
-  // finding: noted when its script shows what libraries do not.
+  // finding: noted when its script shows what libraries do not, or its
+  // run did (member names glued from literal pieces, two or more).
   _scriptEvalStopNote(cand) {
     const c = cand.counts || {};
-    if (!cand.hides) return;
+    if (!cand.hides && !((c.builtKeys || 0) >= 2)) return;
     if (cand.stopped) this._scriptEvalNote(cand.lang, 'stopped before the end', cand.stopped + '; what it had built by then revealed nothing');
     else if (c.loopsCut) this._scriptEvalNote(cand.lang, 'cut a loop short', 'a loop ran on past the steps it was given; what it builds is not known');
   },

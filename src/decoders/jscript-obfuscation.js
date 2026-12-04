@@ -983,6 +983,7 @@ const JsEval = (() => {
       this.armExits = 0;          // arms that returned or threw (`runArm`)
       this.notModeled = new Map(); // calls the model could not follow, by name
       this.loopsCut = 0;
+      this.builtKeys = 0;         // member names glued from literals (`builtKey`)
       this.global = this.scope(null, true);
       this.installGlobals();
     }
@@ -1008,6 +1009,17 @@ const JsEval = (() => {
       else if (m.size < NOT_MODELED_MAX) m.set(k, 1);
     }
 
+    // A member name glued from literal pieces (`s["sp" + "lit"]`,
+    // `a['l'+'e'+'ngth']`): code that hides its own names, which libraries
+    // seldom do. Counted once a node.
+    builtKey(p) {
+      if (p.builtKey !== undefined) return;
+      let x = p;
+      while (x.k === 'paren') x = x.x;
+      p.builtKey = x.k === 'nary' && x.op === '+' && x.items.length >= 2 && x.items.length <= 64 && x.items.every(y => y.k === 'lit' && typeof y.v === 'string');
+      if (p.builtKey) this.builtKeys++;
+    }
+
     // What a run lost, for its candidate: the statements the parser
     // dropped (and why), the calls not followed, the loops cut short.
     counts(prog) {
@@ -1020,6 +1032,7 @@ const JsEval = (() => {
         droppedWhy: top(d.why, 16),
         notModeled: top(this.notModeled, 64),
         loopsCut: this.loopsCut,
+        builtKeys: this.builtKeys,
       };
     }
 
@@ -1286,8 +1299,8 @@ const JsEval = (() => {
       this.execList(prog.body, scope);
     }
 
-    execList(list, scope) {
-      for (let i = 0; i < list.length; i++) {
+    execList(list, scope, from) {
+      for (let i = from || 0; i < list.length; i++) {
         const r = this.exec(list[i], scope);
         if (r) {
           // A branch on an unknown value may have left this list (a
@@ -1302,16 +1315,17 @@ const JsEval = (() => {
       return null;
     }
 
+    // The rest of a list from `from`, as an arm: a statement of its own
+    // (`rest`), made once per place and kept on the list.
     restArm(list, from, scope) {
       const rests = list.rests || (list.rests = new Map());
-      let blk = rests.get(from);
-      if (!blk) {
-        this.b.work(list.length - from);
+      let st = rests.get(from);
+      if (!st) {
         this.b.hold(OBJECT_BYTES);
-        blk = { k: 'block', body: list.slice(from) };
-        rests.set(from, blk);
+        st = { k: 'rest', list, from };
+        rests.set(from, st);
       }
-      this.branchUnknown([blk], true, scope);
+      this.branchUnknown([st], true, scope);
     }
 
     // (The nesting count is not unwound by `finally` on the hot paths:
@@ -1368,6 +1382,7 @@ const JsEval = (() => {
         case 'throw': throw new Thrown(this.ev(st.x, scope));
         case 'try': return this.execTry(st, scope);
         case 'switch': return this.execSwitch(st, scope);
+        case 'rest': return this.execList(st.list, scope, st.from);
         default: return null;
       }
     }
@@ -1823,6 +1838,7 @@ const JsEval = (() => {
         }
         case 'assign': return this.evAssign(node, scope);
         case 'member': {
+          if (node.computed) this.builtKey(node.prop);
           const o = this.ev(node.obj, scope);
           let k = node.prop.v;
           if (node.computed) { const h = this.tmp(o); k = h ? this.evHolding(h, node.prop, scope) : this.ev(node.prop, scope); }
@@ -2159,6 +2175,7 @@ const JsEval = (() => {
 
     // `o.m(args)` / `o[k](args)`, `o` evaluated.
     methodCall(node, callee, o, scope) {
+      if (callee.computed) this.builtKey(callee.prop);
       const k = callee.computed ? this.ev(callee.prop, scope) : callee.prop.v;
       const args = this.argList(node.args, scope);
       if (!args.held) return this.method(node, o, k, args, scope);
@@ -2775,6 +2792,7 @@ const JsEval = (() => {
       case 'tpl': return n.exprs;
       case 'fn': return [n.body];
       case 'prog': case 'block': return n.body;
+      case 'rest': return n.list.slice(n.from);
       case 'expr': return [n.x];
       case 'var': return n.decls.map(d => d.init).filter(Boolean);
       case 'fdecl': return [n.fn];
