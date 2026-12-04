@@ -410,8 +410,10 @@ const ScriptEval = (() => {
     const out = new Set();
     if (!s) return out;
     KEYWORDS.lastIndex = 0;
+    // Every match is read (a source with thousands of `New-Object` still
+    // has its `PowerShell` counted); the scan is linear.
     let m, n = 0;
-    while ((m = KEYWORDS.exec(s)) !== null && n++ < 4096) out.add(m[0].toLowerCase().replace(/\s+/g, ' '));
+    while ((m = KEYWORDS.exec(s)) !== null && n++ < 1 << 20) out.add(m[0].toLowerCase().replace(/\s+/g, ' '));
     return out;
   }
 
@@ -592,21 +594,22 @@ Object.assign(EncodedContentDetector.prototype, {
     const nov = this._scriptEvalNovelty(cand, sourceText);
     const built = (cand.layers || []).filter(l => l && l.built).length;
     // A script that reads its property names out of a string table
-    // (`window[_0x1a(0x3)]`) is obfuscated even when nothing it hides is
-    // dangerous: its readable text is kept, at `info`, which no verdict
-    // counts.
+    // (`window[_0x1a(0x3)]`), or builds its command and member names out
+    // of literals (`&("{1}{0}" -f 'm','Item')`, `."V`AlUe"`), is obfuscated
+    // even when nothing it hides is dangerous: its readable text is kept,
+    // at `info`, which no verdict counts.
     //
     // An Execute / eval of a string the script built is not news on its
     // own (game and installer scripts generate their event handlers that
     // way): its code is, when it says something the source does not.
     const revealed = nov.iocs.length > 0 || ScriptEval.telling(nov.keywords);
-    const tableOnly = !revealed && (cand.computedKeys || 0) >= 5;
+    const tableOnly = !revealed && ((cand.computedKeys || 0) >= 5 || (cand.builtNames || 0) >= 1);
     if (!revealed && !tableOnly) return null;
-    const isVbs = cand.lang === 'vbs';
-    const langName = isVbs ? 'VBScript' : 'JScript';
-    const cls = { type: langName, ext: isVbs ? '.vbs' : '.js' };
+    const L = SCRIPT_LANGS[cand.lang] || SCRIPT_LANGS.js;
+    const langName = L.name;
+    const cls = { type: langName, ext: L.ext };
     const max = this._scriptEvalBudget().maxOutput;
-    const clip = (s, m) => (s.length > m ? s.slice(0, m) + '\n' + (isVbs ? "'" : '//') + ' … [truncated]' : s);
+    const clip = (s, m) => (s.length > m ? s.slice(0, m) + '\n' + L.comment + ' … [truncated]' : s);
     const text = clip(cand.deobfuscated, max);
     const bytesOf = (s) => new TextEncoder().encode(s);
 
@@ -615,6 +618,7 @@ Object.assign(EncodedContentDetector.prototype, {
     const eb = this._scriptEvalBudget();
     if (eb.layerRoom === undefined) eb.layerRoom = ScriptEval.LAYER_TEXT;
     const layerFinding = (l, depth) => {
+      const LL = (l.lang && SCRIPT_LANGS[l.lang]) || L;
       const t = clip(l.text || l.code || '', Math.max(256, Math.min(max, eb.layerRoom)));
       eb.layerRoom -= t.length;
       const b = bytesOf(t);
@@ -633,14 +637,14 @@ Object.assign(EncodedContentDetector.prototype, {
         length: cand.length,
         decodedSize: t.length,
         decodedBytes: b,
-        chain: [langName + ' ' + l.kind, langName],
-        classification: cls,
+        chain: [langName + ' ' + l.kind, LL.name],
+        classification: { type: LL.name, ext: LL.ext },
         entropy: this._shannonEntropyBytes(b),
         iocs,
         innerFindings: kids,
         autoDecoded: true,
         canLoad: true,
-        ext: cls.ext,
+        ext: LL.ext,
         snippet: (cand.raw || '').substring(0, 120),
         _deobfuscatedText: t,
         _scriptEval: cand.lang,
