@@ -30,8 +30,8 @@ sniff, the decoder pass, the lazy decodes, the reassembled script.
   Replace junk, a decoder function with a key, pieces in variables), `t-`
   techniques rewrite tokens (carets, quotes, backticks, `%VAR:~n,1%`),
   `w-` techniques wrap the whole script in a stage that decodes and runs it
-  (Base64, compression, XOR, Execute / eval / IEX, Script Encoder, two
-  layers).
+  (Base64, compression, XOR, RC4, AES, SecureString, Execute / eval / IEX
+  / InvokeScript, Script Encoder, a batch launcher, two layers).
 - `samples/`: outputs of real obfuscators, checked in because the tools do
   not run here: Invoke-Obfuscation and Invoke-DOSfuscation (PowerShell 7),
   Bashfuscator, macro_pack, javascript-obfuscator and JSFuck.

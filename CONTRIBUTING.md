@@ -888,16 +888,22 @@ recovered payload as a `cmd-obfuscation` candidate. Loads **after**
 arrays, runtime shuffles, `Function.prototype.constructor`,
 bracket-property access on indexer returns.
 
-### Script evaluators (VBScript / VBA, JScript)
+### Script evaluators (VBScript / VBA, JScript, PowerShell, cmd.exe)
 
-`src/decoders/vbs-obfuscation.js` and `jscript-obfuscation.js` each lex,
-parse and run a script's string expressions in a sandbox of their own
-(never the host's `eval` / `Function`); `src/decoders/script-eval.js`
-holds what they share. A finder returns one `script-eval` candidate per
-script (the file, or each script block of an HTA / HTML / WSF page, the
-blocks sharing one scope); `scan()` sends it to
-`_processScriptEvalCandidate`, not `_processCommandObfuscation`. Rules a
-change must keep:
+`src/decoders/vbs-obfuscation.js`, `jscript-obfuscation.js` and
+`ps-obfuscation.js` each lex, parse and run a script's expressions in a
+sandbox of their own (never the host's `eval` / `Function`);
+`cmd-eval.js` reads a batch file or a command line the way cmd.exe does
+and hands the PowerShell it starts to `ps-obfuscation.js` (and that one
+hands `cmd /c` back). `src/decoders/script-eval.js` holds what they
+share. A finder returns one `script-eval` candidate per script (the
+file, or each script block of an HTA / HTML / WSF page, the blocks
+sharing one scope; for cmd.exe also each command line that starts
+PowerShell inside other text); `scan()` sends it to
+`_processScriptEvalCandidate`, not `_processCommandObfuscation`. A
+command line a VBScript or JScript built that starts PowerShell or
+cmd.exe is handed on there (`_scriptEvalLaunches`). Rules a change must
+keep:
 
 - **Unknown stays unknown.** A value the evaluator cannot know (a host
   object's answer, `Environ`, a file read) is an `unk` value, written
@@ -935,9 +941,24 @@ change must keep:
   keeps a long piece as a view of the whole string). A regular
   expression the script built runs only through `regexCall`, which
   checks `regexCost` first. `script-eval.js` says what the memory
-  estimate counts; `tests/unit/script-eval.test.js` has the hostile
-  cases (each a script that hung, ran out of memory or overflowed the
-  stack before).
+  estimate counts; `tests/unit/script-eval.test.js` and
+  `tests/unit/ps-eval.test.js` (with `tests/helpers/hostile-scripts.js`)
+  have the hostile cases (each a script that hung, ran out of memory or
+  overflowed the stack before). `node scripts/misc/hostile_scripts.js
+  --all` runs the PowerShell and cmd.exe ones a process each, under a
+  memory cap, with their time and peak memory.
+- **PowerShell's patterns are .NET's.** A pattern is translated
+  (`Vm.translateRegex`) only where JavaScript reads it the same, and is
+  refused otherwise; a `-split` / `-replace` / `[regex]::` walks its
+  matches with `eachMatch` (an empty match moves one character on, as
+  .NET's `Matches` does). Semantics are Windows PowerShell 5.1's
+  (`String.Split('ab')` splits on each character; `` `e `` is `e`); check
+  a new built-in against `pwsh` where the two agree.
+- **A variable the script never sets is unknown; one it sets later is
+  `$null` until then** (`$J = ($J + …)` on an RC4 loop's first pass),
+  unless code the evaluator could not read ran first (an opaque
+  statement, `Invoke-Expression` of an unknown string, dot-sourcing):
+  then everything not yet set is unknown (`Vm.tainted`).
 
 A document's macros (`findings.modules` with `hasMacros`) are scanned as
 one more text by `App._decodeMacros` (`src/app/app-load.js`), in
