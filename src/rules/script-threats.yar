@@ -1907,3 +1907,54 @@ rule PowerShell_SecureString_Inline_Key
     condition:
         any of them
 }
+
+rule AutoIt_Download_Execute
+{
+    meta:
+        description = "AutoIt script fetches remote content (InetGet / InetRead / URLDownloadToFile / an HTTP object) and starts a program (Run / ShellExecute)"
+        severity    = "medium"
+        category    = "execution"
+        mitre       = "T1105"
+        applies_to  = "au3"
+    strings:
+        $dl1 = /\bInet(?:Get|Read)\s*\(/ nocase
+        $dl2 = "URLDownloadToFile" nocase
+        $dl3 = /\bObjCreate\s*\(\s*["'](?:WinHttp\.WinHttpRequest|MSXML2\.(?:Server)?XMLHTTP|Microsoft\.XMLHTTP)/ nocase
+        $run = /\b(?:Run|RunWait|RunAs|RunAsWait|ShellExecute|ShellExecuteWait)\s*\(/ nocase
+
+    condition:
+        any of ($dl*) and $run
+}
+
+rule AutoIt_Download_To_UserDir_Execute
+{
+    meta:
+        description = "AutoIt script downloads a file into the temp, AppData or Public folder (or names a program there) and starts a program: a dropper"
+        severity    = "high"
+        category    = "execution"
+        mitre       = "T1105"
+        applies_to  = "au3"
+    strings:
+        $inet = /\bInetGet\s*\(/ nocase
+        $get = /\bInetGet\s*\([^\r\n]{0,400}(?:@(?:TempDir|AppDataDir|AppDataCommonDir)|\\Users\\Public|%(?:TEMP|TMP|APPDATA|PUBLIC)%)/ nocase
+        $exe = /@(?:TempDir|AppDataDir|AppDataCommonDir)\s*&\s*["'][^"'\r\n]{0,200}\.(?:exe|scr|com|pif|bat|cmd|vbs|vbe|js|jse|wsf|hta|ps1|dll|a3x|au3)["']/ nocase
+        $run = /\b(?:Run|RunWait|RunAs|RunAsWait|ShellExecute|ShellExecuteWait)\s*\([^\r\n]{0,400}(?:@(?:TempDir|AppDataDir|AppDataCommonDir)|\\Users\\Public|%(?:TEMP|TMP|APPDATA|PUBLIC)%|\$\w+\s*[,)])/ nocase
+
+    condition:
+        ($get or ($inet and $exe)) and $run
+}
+
+rule AutoIt_Registry_Run_Persistence
+{
+    meta:
+        description = "AutoIt script writes a registry Run / RunOnce key with RegWrite (starts at logon)"
+        severity    = "high"
+        category    = "persistence"
+        mitre       = "T1547.001"
+        applies_to  = "au3"
+    strings:
+        $reg = /\bRegWrite\s*\(\s*["'][^"'\r\n]{0,120}\\CurrentVersion\\Run(?:Once)?["'\\]/ nocase
+
+    condition:
+        $reg
+}

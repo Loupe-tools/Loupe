@@ -1654,7 +1654,8 @@ class RendererRegistry {
     if (/^[^\S\r\n\u2028\u2029]*#(?:NoTrayIcon|RequireAdmin|AutoIt3Wrapper_\w+|OnAutoItStartRegister|NoAutoIt3Execute)\b/im.test(h)) scores.au3 += 2;
     if (/^[^\S\r\n\u2028\u2029]*EndFunc\b/im.test(h) && /^[^\S\r\n\u2028\u2029]*Func\s+\w+\s*\(/im.test(h)) scores.au3 += 2;
     if (/@(?:ScriptDir|ScriptFullPath|ScriptName|AutoItExe|AutoItPID|TempDir|AppDataDir|ComSpec|CRLF|SW_HIDE|SystemDir|WindowsDir|UserProfileDir|DesktopDir)\b/i.test(h)) scores.au3 += 2;
-    if (/\b(?:Local|Global)\s+(?:Const\s+|Static\s+)?\$\w+/i.test(h)) scores.au3 += 1;
+    const au3Decl = (h.match(/^[^\S\r\n\u2028\u2029]*(?:Global|Local|Dim)[^\S\r\n\u2028\u2029]+(?:(?:Const|Static|Enum)[^\S\r\n\u2028\u2029]+)?\$\w+/gim) || []).length;
+    if (au3Decl >= 3) scores.au3 += 2; else if (au3Decl) scores.au3 += 1;
     if (/^[^\S\r\n\u2028\u2029]*(?:EndIf|EndSwitch|EndSelect|ContinueLoop|ExitLoop)\b/im.test(h)) scores.au3 += 1;
     if (/\b(?:DllCall|DllStructCreate|GUICreate|GUICtrlCreate\w+|ConsoleWrite|FileInstall|ShellExecute|InetGet|StringRegExp)\s*\(/.test(h)) scores.au3 += 1;
 
