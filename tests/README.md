@@ -180,6 +180,23 @@ cookie, AES-CFB-8 (PyInstaller 3), py2exe's script resource and Nuitka's
 markers. The fuzz target `tests/fuzz/targets/binary/python-packed.fuzz.js`
 covers both readers and every member's read.
 
+### Script evaluators — `tests/unit/script-eval.test.js`, `ps-eval.test.js`
+
+What the VBScript / VBA, JScript, PowerShell and cmd.exe evaluators
+(`src/decoders/*-obfuscation.js`, `cmd-eval.js`, `script-eval.js`)
+resolve, what they leave as written, when they make a finding, and
+hostile scripts against their per-file budget. The PowerShell and cmd.exe
+hostile cases live in `tests/helpers/hostile-scripts.js`: the unit test
+runs them in one process with loose bounds, and
+
+```bash
+node scripts/misc/hostile_scripts.js --all
+```
+
+runs each through the whole decoder pass in a process of its own, under
+a memory cap (`systemd-run` when there is one), and reports its time and
+peak memory against 2.5 s and 150 MB above a process that scans nothing.
+
 ### The Node build — `tests/unit/node-*.test.js`
 
 These run the built `dist/loupe-mcp.js` (`scripts/run_tests_unit.py`

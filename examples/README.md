@@ -47,6 +47,8 @@ Headline samples are listed below; each subdirectory contains more.
 - [`web/obfuscated-loader.hta`](web/obfuscated-loader.hta) — HTA whose VBScript block builds `WScript.Shell` from `Chr()` codes and its `mshta` command from a `Replace()` of junk (inert, documentation address)
 - [`office/obfuscated-macro.docm`](office/obfuscated-macro.docm) — macro whose strings come from a hex-and-XOR decoder function in a second module, `StrReverse` and `Chr()` arithmetic, as macro_pack writes them (inert, `.invalid` host)
 - [`archives/vbs-dropper.zip`](archives/vbs-dropper.zip) — ZIP whose `.vbs` `ExecuteGlobal`s a `Chr()`-encoded certutil download: deobfuscated inside the archive (inert, `.invalid` host)
+- [`windows-scripts/ps-invoke-obfuscation.ps1`](windows-scripts/ps-invoke-obfuscation.ps1) — PowerShell in Invoke-Obfuscation's shapes: XOR-ed character codes split on junk, run by the letters of `$PSHome`; inside, command names built with `-f` and `$ShellId` around a download cradle; [`archives/ps-dropper.zip`](archives/ps-dropper.zip) holds it (inert, `.invalid` host)
+- [`windows-scripts/cmd-dosfuscation.bat`](windows-scripts/cmd-dosfuscation.bat) — a batch file in Invoke-DOSfuscation's reversed shape: the command, backwards, read a character at a time with delayed expansion; the PowerShell it starts reorders its pieces with `-f` (inert, `.invalid` host)
 
 The script-deobfuscation examples above are built by `scripts/misc/generate_script_obfuscation_examples.py`.
 - [`windows-scripts/example.scf`](windows-scripts/example.scf), [`example.library-ms`](windows-scripts/example.library-ms) — Explorer command and Library files whose icon / location is a UNC path: forced NTLM authentication (T1187, inert)
