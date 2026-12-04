@@ -163,7 +163,7 @@ rule JS_Deobfuscation_Heavy
         $arr      = /\[\d{2,3}(\s*,\s*\d{2,3}){20,}\][\s\S]{0,200}fromCharCode/
         $chain    = /\b(eval|Function|document\.write)\s*\(\s*(atob|unescape|decodeURIComponent|escape)\s*\(\s*(atob|unescape|decodeURIComponent|escape)\s*\(/
         $dbl      = /\batob\s*\(\s*atob\s*\(/
-        $xor_cc   = /fromCharCode\s*\(\s*[\w.]+(\.charCodeAt\s*\(\s*\w*\s*\))?\s*\^\s*[\w.]+/
+        $xor_cc   = /fromCharCode\s*\(\s*[\w.]+(\.charCodeAt\s*\(\s*(?:\w+\s*)?\))?\s*\^\s*[\w.]+/
     condition:
         $chain or $dbl or 2 of ($sink_dec, $sink_esc, $cc_args, $cc_apply, $packer, $xor_cc)
 }
@@ -639,7 +639,7 @@ rule CMD_Caret_Obfuscation
         $c6 = /[mM]\^[sS]\^[hH]\^[tT]\^[aA]/ ascii
         $c7 = /[bB]\^[iI]\^[tT]\^[sS]\^[aA]\^[dD]\^[mM]\^[iI]\^[nN]/ ascii
         $c8 = /[cC]\^[eE]\^[rR]\^[tT]\^[uU]\^[tT]\^[iI]\^[lL]/ ascii
-        $generic = /(^|[\s"'=(&|])[A-Za-z]\^[A-Za-z]\^[A-Za-z]\^[A-Za-z]\^[A-Za-z]\^[A-Za-z](\^?[A-Za-z])*([\s"'.)&|]|$)/ ascii
+        $generic = /(^|[\s"'=(&|])[A-Za-z]\^[A-Za-z]\^[A-Za-z]\^[A-Za-z]\^[A-Za-z]\^[A-Za-z](\^?[A-Za-z]){0,4096}([\s"'.)&|]|$)/ ascii
 
     condition:
         any of them
@@ -742,7 +742,7 @@ rule PS_String_Reversal_Obfuscation
         applies_to  = "ps1, plaintext, decoded-payload"
     strings:
         $rev1 = /\[array\]::reverse\s*\(/ nocase
-        $rev2 = /-join\s*\[regex\]::matches\([^)]+,\s*'\.'\s*,\s*'RightToLeft'\)/ nocase
+        $rev2 = /-join\s*\[regex\]::matches\([^)]{1,512},\s*'\.'\s*,\s*'RightToLeft'\)/ nocase
         $rev3 = /\$[a-zA-Z]+\[-1\.\.-?\d+\]/ ascii
 
     condition:
@@ -909,7 +909,7 @@ rule Python_Char_Construction
         applies_to  = "py, plaintext, decoded-payload"
     strings:
         $chr_chain = /chr\(\d+\)\s*\+\s*chr\(\d+\)\s*\+\s*chr\(\d+\)/
-        $chr_join = /join\s*\(\s*\[?\s*chr\s*\(\s*\d+\s*\)/ nocase
+        $chr_join = /join\s*\((?:\s*\[)?\s*chr\s*\(\s*\d+\s*\)/ nocase
         $chr_map = /map\s*\(\s*chr\s*,\s*\[/ nocase
         $exec = "exec(" nocase
         $eval = "eval(" nocase
@@ -927,12 +927,12 @@ rule JS_ROT13_Cipher_Implementation
         mitre       = "T1027"
         applies_to  = "js, html, hta, plaintext, decoded-payload"
     strings:
-        $charcode_13 = /charCodeAt\s*\(\s*\w*\s*\)\s*[\+\-]\s*13/ nocase
+        $charcode_13 = /charCodeAt\s*\(\s*(?:\w+\s*)?\)\s*[\+\-]\s*13/ nocase
         $replace_alpha = /replace\s*\(\s*\/\[a-zA-Z\]\// nocase
-        $fromcharcode_shift = /String\.fromCharCode\s*\([^)]*[\+\-]\s*13\s*\)/ nocase
+        $fromcharcode_shift = /String\.fromCharCode\s*\([^)]{0,512}[\+\-]\s*13\s*\)/ nocase
         $rot13_func = /function\s+rot13\s*\(/ nocase
         $rot13_name = "rot13" nocase
-        $caesar_shift = /charCodeAt\s*\([^)]*\)\s*[\+\-]\s*\d{1,2}\s*\)\s*%\s*26/ nocase
+        $caesar_shift = /charCodeAt\s*\([^)]{0,256}\)\s*[\+\-]\s*\d{1,2}\s*\)\s*%\s*26/ nocase
 
     condition:
         ($charcode_13 and $replace_alpha) or $fromcharcode_shift or ($rot13_func) or $caesar_shift
@@ -965,9 +965,9 @@ rule PS_EnvVar_Payload_Execution
         mitre       = "T1027"
         applies_to  = "ps1, plaintext, decoded-payload"
     strings:
-        $env_iex_combo = /iex\s*\(?\s*\$env:\w+/ nocase
-        $env_iex_combo2 = /Invoke-Expression\s*\(?\s*\$env:\w+/ nocase
-        $env_call = /&\s*\(?\s*\$env:\w+\s*\)?\s*['"(]/ nocase
+        $env_iex_combo = /iex\s*(?:\(\s*)?\$env:\w+/ nocase
+        $env_iex_combo2 = /Invoke-Expression\s*(?:\(\s*)?\$env:\w+/ nocase
+        $env_call = /&\s*(?:\(\s*)?\$env:\w+\s*(?:\)\s*)?['"(]/ nocase
         $env_holds_iex = /\$env:\w+\s*=\s*['"](iex|Invoke-Expression)['"]/ nocase
     condition:
         any of ($env_iex_combo*) or $env_call or $env_holds_iex
@@ -985,9 +985,9 @@ rule PS_Split_Join_Reassembly
         $split_join_1 = /\-split\s*['"][^'"]+['"]\s*\-join\s*['"][^'"]*['"]/ nocase
         $split_join_2 = /\.Split\s*\(\s*['"][^'"]+['"]\s*\)\s*[-\.]join/ nocase
         $string_join = /\[string\]::Join\s*\(/ nocase
-        $split_iex = /\-split\s*['"][^'"]+['"].*iex/ nocase
-        $join_iex = /\-join\s*['"][^'"]*['"].*iex/ nocase
-        $split_invoke = /\-split\s*['"][^'"]+['"].*Invoke-Expression/ nocase
+        $split_iex = /\-split\s*['"][^'"]{1,256}['"].{0,2048}iex/ nocase
+        $join_iex = /\-join\s*['"][^'"]{0,256}['"].{0,2048}iex/ nocase
+        $split_invoke = /\-split\s*['"][^'"]{1,256}['"].{0,2048}Invoke-Expression/ nocase
         $iex = /\b[iI][eE][xX]\b/
         $invoke_expr = "Invoke-Expression" nocase
 
@@ -1005,9 +1005,9 @@ rule PS_Hashtable_Command_Construction
         applies_to  = "ps1, plaintext, decoded-payload"
     strings:
         $hashtable = /\$\w+\s*=\s*@\{/ nocase
-        $call_key = /&\s*\(?\s*\$\w+\.\w+\s*\)?/ nocase
-        $call_index = /&\s*\(?\s*\$\w+\[\s*['"]/ nocase
-        $dot_key = /\.\s*\(?\s*\$\w+\.\w+\s*\)?/ nocase
+        $call_key = /&\s*(?:\(\s*)?\$\w+\.\w+\s*\)?/ nocase
+        $call_index = /&\s*(?:\(\s*)?\$\w+\[\s*['"]/ nocase
+        $dot_key = /\.\s*(?:\(\s*)?\$\w+\.\w+\s*\)?/ nocase
 
     condition:
         $hashtable and any of ($call_key, $call_index, $dot_key)
@@ -1043,8 +1043,8 @@ rule JS_Proxy_Function_Hiding
         applies_to  = "js, html, hta, plaintext, decoded-payload"
     strings:
         $proxy = "new Proxy(" nocase
-        $handler_apply = /handler\s*[=:]\s*\{[^}]*apply\s*:/ nocase
-        $handler_get = /handler\s*[=:]\s*\{[^}]*get\s*:/ nocase
+        $handler_apply = /handler\s*[=:]\s*\{[^}]{0,4096}apply\s*:/ nocase
+        $handler_get = /handler\s*[=:]\s*\{[^}]{0,4096}get\s*:/ nocase
         $inline_get = /\{\s*get\s*\(\s*\w+\s*,\s*\w+\s*\)\s*\{/ nocase
         $inline_apply = /\{\s*apply\s*\(\s*\w+/ nocase
 
@@ -1083,9 +1083,9 @@ rule Bash_Base64_Execution
     strings:
         $eval_b64_1 = /eval\s+\$\(\s*echo\s+[A-Za-z0-9\+\/=]+\s*\|\s*base64\s+-(d|decode)\s*\)/ nocase
         $eval_b64_2 = /eval\s+['"`]\$\(\s*base64\s+-(d|decode)/ nocase
-        $bash_b64_1 = /bash\s+-(c|i)\s+['"]*\$\(\s*echo\s+[^\)]*base64\s+-(d|decode)/ nocase
+        $bash_b64_1 = /bash\s+-(c|i)\s+['"]*\$\(\s*echo\s[^\)]{0,2048}base64\s+-(d|decode)/ nocase
         $bash_b64_2 = /bash\s+-(c|i)\s+['"]*\$\(\s*base64\s+-(d|decode)/ nocase
-        $sh_b64 = /\/bin\/sh\s+-(c|i)\s+['"]*\$\(\s*.*base64\s+-(d|decode)/ nocase
+        $sh_b64 = /\/bin\/sh\s+-(c|i)\s+['"]*\$\((?:\s*[\n\r\u2028\u2029])?.{0,2048}base64\s+-(d|decode)/ nocase
         $pipe_b64_bash = /base64\s+-(d|decode)\s*\|\s*(ba)?sh/ nocase
         $printf_eval = /eval\s+\$\(\s*printf\s+/ nocase
 
@@ -1105,9 +1105,9 @@ rule Bash_Variable_Obfuscation
         $ifs_manip = /IFS\s*=\s*['"][^'"]*['"]\s*;/ nocase
         $var_concat = /\$\{?\w+\}?\$\{?\w+\}?\$\{?\w+\}?/ nocase
         $eval_var = /eval\s+['"]*\$\{?\w+\}?/ nocase
-        $heredoc_exec = /<<\s*['"]*\w+['"]*\s*\n.*\n\s*\w+/
+        $heredoc_exec = /<<\s*['"]*\w+['"]*[^\S\n]*\n.*\n\s*\w+/
         $rev_pipe = /rev\s*<<<\s*['"]/ nocase
-        $xxd_pipe = /xxd\s+-(r|revert)\s*.*\|\s*(ba)?sh/ nocase
+        $xxd_pipe = /xxd\s+-(r|revert)(?:\s*[\n\r\u2028\u2029])?.{0,512}\|\s*(ba)?sh/ nocase
         $printf_slash = /\$\(printf\s+['"]\\[0-9x]/ nocase
         $bracket_cmd = /\$\{\w+:[\d]+:[\d]+\}/ nocase
 
@@ -1194,7 +1194,7 @@ rule ReverseShell_Ruby_OneLiner
         $req   = "require 'socket'" nocase
         $req2  = "require \"socket\"" nocase
         $tcps  = "TCPSocket.new" nocase
-        $exec  = /exec\s*\(?\s*['"]\/bin\/(ba)?sh/ nocase
+        $exec  = /exec\s*(?:\(\s*)?['"]\/bin\/(ba)?sh/ nocase
         $popen = "IO.popen" nocase
         $pct_x = /%x\s*\{[^}]{0,80}\/bin\/(ba)?sh/ nocase
         $ruby_e = /\bruby\s+-rsocket\b/ nocase
@@ -1344,7 +1344,7 @@ rule GTFOBin_Exec_Primitive
         $man_bang    = /\bman\s+[^\r\n]{0,40}!\/?(bin\/)?(ba)?sh/ nocase
         $sed_e       = /\bsed\s+-e\s+['"]\d*e\b/ nocase
         $nice_sh     = /\bnice\s+\/?(bin\/)?(ba)?sh\b/ nocase
-        $stdbuf_sh   = /\bstdbuf\s+-[ioe]\s*0?\s+\/?(bin\/)?(ba)?sh/ nocase
+        $stdbuf_sh   = /\bstdbuf\s+-[ioe](?:\s*0)?\s+\/?(bin\/)?(ba)?sh/ nocase
         $timeout_sh  = /\btimeout\s+--preserve-status\s+\d+\s+\/?(bin\/)?(ba)?sh/ nocase
 
     condition:
@@ -1496,8 +1496,8 @@ rule Bash_DevTcp_Reverse_Shell
         mitre = "T1059.004"
         applies_to = "bash, plaintext, decoded-payload"
     strings:
-        $devtcp_redirect_1 = /bash\s+-i\b[^\r\n]{0,200}>\s*&?\s*\/dev\/tcp\// nocase
-        $devtcp_redirect_2 = /sh\s+-i\b[^\r\n]{0,200}>\s*&?\s*\/dev\/tcp\// nocase
+        $devtcp_redirect_1 = /bash\s+-i\b[^\r\n]{0,200}>\s*(?:&\s*)?\/dev\/tcp\// nocase
+        $devtcp_redirect_2 = /sh\s+-i\b[^\r\n]{0,200}>\s*(?:&\s*)?\/dev\/tcp\// nocase
         $devtcp_dup_1 = /\/dev\/tcp\/[\w.\-]+\/\d{1,5}\b[^\r\n]{0,200}\b0<&\d/ nocase
         $devtcp_dup_2 = /\/dev\/tcp\/[\w.\-]+\/\d{1,5}\b[^\r\n]{0,200}\b>&\d/ nocase
         $exec_devtcp = /exec\s+\d+<>\s*\/dev\/tcp\// nocase
@@ -1602,10 +1602,10 @@ rule Bash_Heredoc_Exec
         mitre = "T1059.004"
         applies_to = "bash, plaintext, decoded-payload"
     strings:
-        $heredoc_sh = /<<-?\s*['"]?\w+['"]?[\s\S]{20,4096}?\b\w+\s*\|\s*(?:ba)?sh\b/ nocase
-        $heredoc_python = /<<-?\s*['"]?\w+['"]?[\s\S]{20,4096}?\bpython\d?\s+-/ nocase
-        $heredoc_perl = /<<-?\s*['"]?\w+['"]?[\s\S]{20,4096}?\bperl\s+-e\s+/ nocase
-        $heredoc_curl = /<<-?\s*['"]?\w+['"]?[\s\S]{20,4096}?\bcurl\s+-d\s+@-/ nocase
+        $heredoc_sh = /<<-?\s*['"]?\w+(?!\w)['"]?[\s\S]{20,4096}?\b\w+\s*\|\s*(?:ba)?sh\b/ nocase
+        $heredoc_python = /<<-?\s*['"]?\w+(?!\w)['"]?[\s\S]{20,4096}?\bpython\d?\s+-/ nocase
+        $heredoc_perl = /<<-?\s*['"]?\w+(?!\w)['"]?[\s\S]{20,4096}?\bperl\s+-e\s+/ nocase
+        $heredoc_curl = /<<-?\s*['"]?\w+(?!\w)['"]?[\s\S]{20,4096}?\bcurl\s+-d\s+@-/ nocase
     condition:
         any of them
 }
@@ -1829,7 +1829,7 @@ rule JS_Jjencode_Symbol_Carrier
     strings:
         $jj_opener = /[A-Za-z_$][A-Za-z0-9_$]{0,40}\s*=\s*~\s*\[\s*\]\s*;\s*[A-Za-z_$][A-Za-z0-9_$]{0,40}\s*=\s*\{/
         $jj_toString = "\"constructor\"][\"constructor\"]" ascii
-        $jj_alphabet = /[\$_]{3,}(?:\+[\$_]{1,}){8,}/
+        $jj_alphabet = /(?<![\$_])[\$_]{3,}(?:\+[\$_]{1,}){8,4096}/
     condition:
         $jj_opener and ($jj_toString or $jj_alphabet)
 }

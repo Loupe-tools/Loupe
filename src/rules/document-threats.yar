@@ -128,7 +128,7 @@ rule PDF_Obfuscated_Stream
 
     strings:
         $pdf    = { 25 50 44 46 }
-        $chain  = /\/Filter\s*\[\s*(\/[A-Za-z0-9#]+\s*){3,}\]/
+        $chain  = /\/Filter\s*\[\s*(\/[A-Za-z0-9#]+\s*){3,64}\]/
         $repeat = /\/Filter\s*\[[^\]]{0,80}\/(ASCIIHexDecode|ASCII85Decode|LZWDecode|RunLengthDecode|FlateDecode|AHx|A85|LZW|RL|Fl)\b[^\]]{0,80}\/\1\b/
 
     condition:
@@ -475,8 +475,8 @@ rule HTML_Meta_Redirect_Phish
         applies_to  = "is_html, svg, eml, msg"
 
     strings:
-        $refresh = /<meta[^>]{0,200}http-equiv\s*=\s*["']?refresh["']?[^>]{0,200}url\s*=\s*["']?\s*https?:\/\// nocase
-        $refresh2 = /<meta[^>]{0,200}url\s*=\s*["']?\s*https?:\/\/[^>]{0,300}http-equiv\s*=\s*["']?refresh/ nocase
+        $refresh = /<meta[^>]{0,200}http-equiv\s*=\s*["']?refresh["']?[^>]{0,200}url\s*=\s*(?:["']\s*)?https?:\/\// nocase
+        $refresh2 = /<meta[^>]{0,200}url\s*=\s*(?:["']\s*)?https?:\/\/[^>]{0,300}http-equiv\s*=\s*["']?refresh/ nocase
 
     condition:
         any of them
@@ -840,9 +840,9 @@ rule OOXML_DDE_Field_Code
         applies_to  = "is_office_ooxml"
 
     strings:
-        $dde_run    = /<w:instrText[^>]*>\s*DDE(AUTO)?\b/ nocase
+        $dde_run    = /<w:instrText[^<>]*>\s*DDE(AUTO)?\b/ nocase
         $dde_simple = /w:instr\s*=\s*"\s*DDE(AUTO)?\b/ nocase
-        $include    = /INCLUDE(PICTURE|TEXT)\s+"?\s*(https?:|\\\\|file:\/\/(?!localhost\/)[^\/"])/ nocase
+        $include    = /INCLUDE(PICTURE|TEXT)\s+(?:"\s*)?(https?:|\\\\|file:\/\/(?!localhost\/)[^\/"])/ nocase
 
     condition:
         any of them

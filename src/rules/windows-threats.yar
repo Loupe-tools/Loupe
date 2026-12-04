@@ -1079,7 +1079,7 @@ rule Info_Unique_Token_In_URL
         applies_to  = "text_like, decoded-payload"
 
     strings:
-        $a = /https?:\/\/[^\s]{10,}[?&][a-zA-Z]+=[-a-zA-Z0-9_]{20,}/
+        $a = /https?:\/\/[^\s]{10,2048}[?&][a-zA-Z]+=[-a-zA-Z0-9_]{20,}/
 
     condition:
         $a
@@ -2368,9 +2368,9 @@ rule Suspicious_Finger_LOLBin
 
     strings:
         $bare      = /\bfinger\s+[\w.+\-]+@[\w.\-]+\.[a-z]{2,}/ nocase
-        $caret     = /\^+f\^*i\^*n\^*g\^*e\^*r/ nocase
-        $forf_call = /for\s*\/f[^()\r\n]{0,200}\([^)\r\n]*finger[^)\r\n]*\)\s*do\s+(call\s+)?%/ nocase
-        $forf_wide = /for\s*\/f[^()\r\n]{0,200}\([^)\r\n]*finger[^)\r\n]*\)\s*do\s+(call\s+)?%/ nocase wide
+        $caret     = /(?<!\^)\^+f\^*i\^*n\^*g\^*e\^*r/ nocase
+        $forf_call = /for\s*\/f[^()\r\n]{0,200}\([^)\r\n]{0,1024}finger[^)\r\n]{0,1024}\)\s*do\s+(call\s+)?%/ nocase
+        $forf_wide = /for\s*\/f[^()\r\n]{0,200}\([^)\r\n]{0,1024}finger[^)\r\n]{0,1024}\)\s*do\s+(call\s+)?%/ nocase wide
 
     condition:
         any of them
@@ -2386,7 +2386,7 @@ rule Suspicious_ClickFix_RunDialog
         applies_to  = "text_like, decoded-payload"
 
     strings:
-        $forf_call = /for\s*\/f[^()\r\n]{0,200}\([^)\r\n]+\)\s*do\s+(call\s+)?%/ nocase
+        $forf_call = /for\s*\/f[^()\r\n]{0,200}\([^)\r\n]{1,1024}\)\s*do\s+(call\s+)?%/ nocase
         $cue_human    = "verify you are human" nocase
         $cue_robot    = "i'm not a robot" nocase
         $cue_robot2   = "i am not a robot" nocase
@@ -2465,7 +2465,7 @@ rule LOLBAS_LongTail_CodeExec
         $inf_default     = /\binfdefaultinstall(\.exe)?\s+[^\r\n]{0,200}\.inf/ nocase
         $presentationhost = /\bpresentationhost(\.exe)?\s+[\-\/]debug\b/ nocase
         $ldifde          = /\bldifde(\.exe)?\s+[\-\/]i\b/ nocase
-        $msxsl           = /\bmsxsl(\.exe)?\s+[^\r\n]+\.xsl/ nocase
+        $msxsl           = /\bmsxsl(\.exe)?(?:\s*[\r\n]|\s)[^\r\n]{1,2048}\.xsl/ nocase
         $regcim          = "register-cimprovider.exe" nocase
         $regcim2         = /Register-CimProvider\s+\-Path\b/ nocase
         $agentexecutor   = "AgentExecutor.exe" nocase
@@ -2664,7 +2664,7 @@ rule PostEx_Tool_Reference
 
     strings:
         $a = "Rubeus" ascii wide
-        $b = /SharpHound(?![\w-]*\.(com|net|org|io|xyz|top|ru)\b)/ nocase
+        $b = /SharpHound(?![\w-]{0,253}\.(com|net|org|io|xyz|top|ru)\b)/ nocase
         $b_w = "SharpHound" wide nocase
         $c = "BloodHound" ascii wide
         $d = /Seatbelt(\.exe)?\s+(-group|-full|AntiVirus|TokenPrivileges|InterestingProcesses)/
@@ -2682,7 +2682,7 @@ rule PostEx_Tool_Reference
         $o = "Havoc framework" ascii wide nocase
         $p = "BruteRatel" ascii wide nocase
         $q = "BadRatel" ascii wide nocase
-        $r = /CobaltStrike(?![\w-]*\.(com|net|org|io|xyz|top|ru)\b)/ nocase
+        $r = /CobaltStrike(?![\w-]{0,253}\.(com|net|org|io|xyz|top|ru)\b)/ nocase
         $r_w = "CobaltStrike" wide nocase
         $s = "beacon.dll" ascii wide nocase
         $t = "ReflectiveLoader" ascii wide

@@ -115,7 +115,7 @@ rule Crypto_Miner_Indicators
         $miner1 = /\b(xmrig|cpuminer|cgminer|bfgminer|ccminer|minerd)(\.exe)?["']?\s+[^\r\n]{0,120}(\s-o\s|--url[\s=]|--donate-level|--coin[\s=]|-a\s+(cryptonight|rx\/0|randomx))/ nocase
         $miner2 = /\bCoinHive\.(Anonymous|User|Token)\s*\(/
         $miner3 = /["']donate-level["']\s*:\s*\d/ nocase
-        $miner4 = /xmrig-\d+\.\d+\.\d+-(linux|freebsd|macos|msvc|gcc|win(32|64))[\w.-]*\.(tar\.gz|tgz|zip)\b/ nocase
+        $miner4 = /xmrig-\d+\.\d+\.\d+-(linux|freebsd|macos|msvc|gcc|win(32|64))[\w.-]{0,256}\.(tar\.gz|tgz|zip)\b/ nocase
 
     condition:
         any of ($pool*) or any of ($miner*)
