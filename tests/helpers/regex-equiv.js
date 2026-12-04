@@ -1,7 +1,8 @@
 'use strict';
 // regex-equiv.js — does a rewritten regex match what the original matched?
 //
-//   node tests/helpers/regex-equiv.js '<old source>' '<new source>' [flags] [all|first|test] [count]
+//   node -e "require('./tests/helpers/regex-equiv.js').check(String.raw\`<old>\`, String.raw\`<new>\`, 'g')"
+//   check(old, new, flags, mode = 'all' | 'first' | 'test', count = 20000)
 //
 // Builds random strings from both patterns (a random walk over each
 // pattern's tree: an alternative, a repeat count, a character each
@@ -104,8 +105,3 @@ function check(oldSrc, newSrc, flags, mode, iters, log) {
 }
 
 module.exports = { check };
-
-if (require.main === module) {
-  const a = process.argv.slice(2);
-  check(a[0], a[1], a[2] || '', a[3], +a[4] || 20000);
-}

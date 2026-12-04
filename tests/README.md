@@ -221,7 +221,7 @@ than 8× growth or a case still running after 10 s.
 node scripts/misc/hostile_runs.js                      # untagged, a megabyte each, ~10 min
 node scripts/misc/hostile_runs.js --tags all --filter 'then'
 node scripts/misc/hostile_runs.js --node --filter 'run of U+000a'   # the whole analysis (dist/loupe-mcp.js)
-node tests/helpers/regex-equiv.js '<old>' '<new>' [flags]          # a rewrite matches what the original did
+node -e "require('./tests/helpers/regex-equiv.js').check(String.raw\`a+\`, String.raw\`(?<!a)a+\`, 'g')"   # a rewrite matches what the original did
 ```
 
 CONTRIBUTING.md § Regular expressions on file text has the shapes and

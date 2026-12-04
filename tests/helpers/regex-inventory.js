@@ -291,4 +291,4 @@ function yaraInventory(YaraEngine) {
   return out;
 }
 
-module.exports = { tokenize, regexesOf, jsInventory, yaraInventory, REPO };
+module.exports = { tokenize, stringValue, regexesOf, jsInventory, yaraInventory, REPO };

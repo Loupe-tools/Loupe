@@ -322,13 +322,10 @@ class HtmlRenderer {
     // ── 4. Metadata extraction ───────────────────────────────────────────
     const titleMatch = text.slice(0, lastCloseTagEnd(text, 'title')).match(/<title[^>]*>([\s\S]*?)<\/title\b[^>]*>/i);
     if (titleMatch) {
-      // Fixed-point tag strip — a single pass can be bypassed by fragments
-      // like "<img" with no closing ">" because the regex is greedy up to
-      // the next ">" (js/incomplete-multi-character-sanitization #52).
-      let stripped = titleMatch[1];
-      let prev;
-      // (Only up to the last `>`: a `<` after it has no tag to end.)
-      do { prev = stripped; const gt = stripped.lastIndexOf('>') + 1; stripped = stripped.slice(0, gt).replace(/<[^>]*>/g, '') + stripped.slice(gt); } while (stripped !== prev);
+      // Every tag stripped, to the fixed point (`stripTagsText`: what
+      // `.replace(/<[^>]*>/g, '')` repeated until nothing changes leaves,
+      // in one linear pass; js/incomplete-multi-character-sanitization #52).
+      const stripped = stripTagsText(titleMatch[1]);
       f.metadata.title = stripped.trim().slice(0, 200);
     }
 
