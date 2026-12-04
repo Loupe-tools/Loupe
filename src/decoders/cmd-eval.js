@@ -1086,6 +1086,12 @@ Object.assign(EncodedContentDetector.prototype, {
     }
     if (!r.records.length && !r.layers.length) return null;
     if (layersOnly && !r.layers.length) return null;
+    // A batch file that hides nothing and only starts `powershell -enc`:
+    // the Base64 decoder already shows that layer (and the PowerShell
+    // evaluator reads it there).
+    const src = text.toLowerCase().replace(/\s+/g, ' ');
+    const plain = !r.builtNames && r.records.every(x => src.includes(x.text.toLowerCase().replace(/\s+/g, ' ')));
+    if (plain && r.layers.length && startedPowerShell(r.layers).every(k => k === 'powershell -EncodedCommand')) return null;
     // What runs, in order, at every level; after a command that starts
     // PowerShell, the code it runs (rewritten), between REM lines.
     const lines = [];
@@ -1112,6 +1118,18 @@ Object.assign(EncodedContentDetector.prototype, {
     };
   },
 });
+
+// How the PowerShell the cmd.exe layers start was started (through any
+// depth of cmd /c and | cmd).
+function startedPowerShell(list, depth, out) {
+  const acc = out || [];
+  for (const l of list || []) {
+    if (acc.length > 256 || (depth || 0) > 16) break;
+    if (l.lang === 'cmd') startedPowerShell(l.layers, (depth || 0) + 1, acc);
+    else acc.push(l.kind);
+  }
+  return acc;
+}
 
 // The cmd runner's layers as the evaluators' layers: a `cmd /c` layer's
 // text is the commands it runs.
