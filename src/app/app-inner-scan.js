@@ -426,6 +426,9 @@ extendApp({
       top.spent.bytes += buffer.byteLength;
 
       const file = InnerScan.fileLike(name, buffer);
+      // The language a container knows its member is in (an extracted
+      // AutoIt script): the format tag of text the bytes leave untagged.
+      if (entry.scriptKind) file._loupeScriptKind = entry.scriptKind;
       // The report node's hashes, computed off the main thread while the
       // file is analysed (WebCrypto copies the bytes when it is called).
       const digests = InnerScan.digests(new Uint8Array(buffer)).catch((e) => {

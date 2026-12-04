@@ -106,6 +106,7 @@ const PythonView = (() => {
         if (!data) return;
         const name = a.path.split('/').pop() || 'member';
         const file = new File([data], name, { type: 'application/octet-stream' });
+        if (e.scriptKind) file._loupeScriptKind = e.scriptKind;
         const host = anchorRef() || document.body;
         host.dispatchEvent(new CustomEvent('open-inner-file', { bubbles: true, detail: file }));
       },

@@ -12,7 +12,9 @@
 // usually the same as `RendererRegistry.detect()`'s `dispatchId` ("pe", "lnk",
 // "rtf", "svg", "plist", etc.) but for files Loupe routes to `plaintext` it
 // can be a script-language hint produced by `RendererRegistry._sniffScriptKind`
-// ("ps1", "bash", "bat", "vbs", "js", "py", "perl"). Rules consume it two ways:
+// ("ps1", "bash", "bat", "vbs", "js", "py", "perl", "au3"), or the language a
+// container knows its member is in (an extracted AutoIt script, "au3").
+// Rules consume it two ways:
 //
 //   1. `is_*` boolean keywords inside `condition:`. The full keyword set is
 //      `YaraEngine.FORMAT_PREDICATES` below; each maps to a list of allowed
@@ -124,10 +126,15 @@ class YaraEngine {
     is_php:             ['php'],
     is_ruby:            ['ruby'],
     is_lua:             ['lua'],
+    // AutoIt source: a compiled script's text (`script.au3`, tagged by the
+    // reader that extracted it) or text the sniff calls AutoIt. Rules for
+    // other languages that list `plaintext` do not read it; rules for any
+    // text (`is_text_like`, `is_script`, `any`) do.
+    is_autoit:          ['au3'],
     is_wsf:             ['wsf'],
     is_clickonce:       ['clickonce'],
     is_script:          ['ps1', 'bash', 'bat', 'vbs', 'js', 'py', 'perl',
-                         'php', 'ruby', 'lua', 'scpt', 'wsf', 'hta', 'inf'],
+                         'php', 'ruby', 'lua', 'scpt', 'wsf', 'hta', 'inf', 'au3'],
 
     // ── Email / certs / DBs ─────────────────────────────────────────────
     is_eml:             ['eml'],
@@ -161,7 +168,7 @@ class YaraEngine {
     // designed for shell context but would false-positive on the literal
     // bytes of system utilities like /usr/bin/bash.
     is_text_like:       ['plaintext', 'html', 'hta', 'eml', 'msg',
-                         'ps1', 'bash', 'bat', 'vbs', 'js', 'py', 'perl',
+                         'ps1', 'bash', 'bat', 'vbs', 'js', 'py', 'perl', 'au3',
                          'scpt', 'wsf', 'inf', 'lnk', 'url', 'reg',
                          'rtf', 'pdf', 'svg', 'plist', 'clickonce',
                          'doc', 'xls', 'ppt', 'docx', 'xlsx', 'pptx',
