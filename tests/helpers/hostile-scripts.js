@@ -97,6 +97,7 @@ const PS = {
   '[regex]::Escape of a megabyte in a loop': () => "$s = '.' * 500000; while ($true) { $e = [regex]::Escape($s); $u = [regex]::Unescape($e) }",
   '[int] of a megabyte string in a loop': () => "$s = ' ' * 1000000; while ($true) { $x = $s -as [int]; $y = $s -lt 'b' }",
   'an unknown branch that starts cmd': () => "$u = Get-Random; foreach ($i in 1..2000) { if ($u) { cmd /c \"set a$i=1&& echo %a$i%\"; $env:x = $i } }",
+  'streams over streams a hundred thousand deep': () => "$s = [IO.MemoryStream][Convert]::FromBase64String('" + b64(zlib.deflateRawSync(Buffer.from('x'))) + "'); for ($i = 0; $i -lt 100000; $i++) { $s = New-Object IO.Compression.DeflateStream($s, [IO.Compression.CompressionMode]::Decompress) }; iex (New-Object IO.StreamReader($s)).ReadToEnd()",
   'many functions defined in unknown branches': () => "$u = Get-Random; foreach ($i in 1..100000) { if ($u) { function f$i { 'x' } }; f1 }",
 };
 
