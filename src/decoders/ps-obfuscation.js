@@ -4593,12 +4593,16 @@ const PsEval = (() => {
           const src = a[0];
           if (!isT(src, 'obj') || src.cls !== 'stream') fail();
           if (lower(this.str(a[1])) !== 'decompress' && a[1] !== 0) return undefined;
-          return { t: 'obj', cls: 'stream', kind: t.endsWith('gzipstream') ? 'gzip' : 'deflate', src, pos: 0, str: t.endsWith('gzipstream') ? 'System.IO.Compression.GZipStream' : 'System.IO.Compression.DeflateStream' };
+          // Streams over streams: a few deep at most (each is read by
+          // reading the one under it).
+          if ((src.depth || 0) >= 8) fail();
+          return { t: 'obj', cls: 'stream', kind: t.endsWith('gzipstream') ? 'gzip' : 'deflate', src, depth: (src.depth || 0) + 1, pos: 0, str: t.endsWith('gzipstream') ? 'System.IO.Compression.GZipStream' : 'System.IO.Compression.DeflateStream' };
         }
         case 'security.cryptography.cryptostream': {
           const src = a[0], xf = a[1];
           if (!isT(src, 'obj') || src.cls !== 'stream' || !isT(xf, 'obj') || xf.cls !== 'transform') return undefined;
-          return { t: 'obj', cls: 'stream', kind: 'crypto', src, xf, pos: 0, str: 'System.Security.Cryptography.CryptoStream' };
+          if ((src.depth || 0) >= 8) fail();
+          return { t: 'obj', cls: 'stream', kind: 'crypto', src, xf, depth: (src.depth || 0) + 1, pos: 0, str: 'System.Security.Cryptography.CryptoStream' };
         }
         case 'io.streamreader': {
           const src = a[0];
