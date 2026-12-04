@@ -805,6 +805,10 @@ const AutoItScript = (() => {
         // first NUL; the text after it is shown but may never run.
         const nul = text.indexOf('\u0000');
         if (nul >= 0) sc.anomalies.push('the source text holds a NUL character at character ' + fmt(nul) + ' (an interpreter reading it as a C string stops there)');
+        // Characters other readers take for a line break, AutoIt not: the
+        // lines a reader sees may not be the interpreter's.
+        const odd = /[\u000B\u000C\u0085\u2028\u2029]/.exec(text);
+        if (odd) sc.notes.push('the source text holds U+' + odd[0].charCodeAt(0).toString(16).toUpperCase().padStart(4, '0') + ' at character ' + fmt(odd.index) + ', which some readers take for a line break and AutoIt does not');
         let lines = 0, at = 0;
         const maxListed = lim('AUTOIT_MAX_LISTED', 2_000);
         const dirs = new Set();

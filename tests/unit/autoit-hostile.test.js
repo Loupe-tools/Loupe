@@ -358,3 +358,25 @@ test('strings: the expression has the string\'s value, and stays within the budg
   assert.ok(s.length < 1100);
   assert.match(s, /«…»\)$/);
 });
+
+// ── EA05: the source text as written ────────────────────────────────────────
+
+test('EA05 source text: line endings, a NUL, characters other readers break lines at, a byte order mark', () => {
+  const ea05 = (src, enc) => {
+    const data = enc === 'utf16' ? B.concat([Uint8Array.of(0xFF, 0xFE), B.wide(src)]) : B.ascii(src);
+    const key = new Uint8Array(16).fill(3);
+    return B.script('EA05', [B.entry('EA05', { name: '>AUTOIT SCRIPT<', data, keySum: 3 * 16 })], { key });
+  };
+  const m = run(ea05('#NoTrayIcon\rFunc A()\rEndFunc\r\nRun("x")\n'));
+  assert.equal(m.script.kind, 'source');
+  assert.equal(m.script.lines, 5);
+  assert.deepEqual(m.functions.join(), 'A');
+  assert.deepEqual(m.directives.join(), '#NoTrayIcon');
+  const f = findings();
+  const n = A.apply(f, ea05('Run("a")\u0000Run("hidden")\r\n'), { format: 'a3x' });
+  assert.match(n.anomalies.join(' '), /NUL character at character 8/);
+  assert.equal(f.risk, 'medium');
+  const u = run(ea05('$x = "a\u2028b"\r\n', 'utf16'));
+  assert.match(u.script.text, /\u2028/);
+  assert.match(u.notes.join(' '), /U\+2028 at character 7, which some readers take for a line break/);
+});
