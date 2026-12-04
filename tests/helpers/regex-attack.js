@@ -20,11 +20,16 @@
 // Each attack runs the pattern as a global search over the whole string
 // (`replace` with the `g` flag, `y` dropped), which is how the finders use
 // it and the worst case of a single `test`. Its cost is measured at
-// growing sizes; once it is measurable, the time at 2n against the time at
-// n says whether it grows faster than linearly. That ratio does not depend
-// on how fast the machine is. A pattern whose time at a few dozen
-// characters is already measurable is exponential and is reported as such
-// without growing it further.
+// growing sizes (16 characters to 32 K); once it is measurable, the time
+// at n against the time at n/2 says whether it grows faster than linearly
+// (that ratio does not depend on how fast the machine is), and a pattern
+// quadratic up to a bound (a window of 4096 scanned from every start) is
+// followed to the largest size, where its cost a character is set
+// against a yardstick timed on the same machine. A pattern whose time at a
+// few dozen characters is already measurable is exponential and is
+// reported as such without growing it further. Separately, a quantifier
+// V8 may keep a backtracking entry for at every repetition is run once on
+// 4.5 M characters for a `RangeError`.
 
 // ── The pattern as a tree ─────────────────────────────────────────────────
 //   { t: 'alt', alts: [seq] }    { t: 'seq', items: [node] }
