@@ -109,6 +109,17 @@ _DETECTOR_FILES = [
     # unescape / atob, decoder functions, and eval / Function / setTimeout
     # / document.write layers. Never runs the script.
     'src/decoders/jscript-obfuscation.js',
+    # ps-obfuscation.js — PowerShell: the same evaluator shape for -f,
+    # -join / -split / -replace, [char] codes in any base, -bxor, ticks and
+    # case, the invocation operators, Base64, deflate / gzip / AES /
+    # SecureString stages, and Invoke-Expression / script block /
+    # powershell -EncodedCommand / cmd /c layers. Never runs the script.
+    'src/decoders/ps-obfuscation.js',
+    # cmd-eval.js — cmd.exe: the commands a batch file or a command line
+    # runs, through percent and delayed expansion, carets and quotes,
+    # set / call / for / if, `cmd /c` and `| cmd`; PowerShell it starts is
+    # read by ps-obfuscation.js. Never runs anything.
+    'src/decoders/cmd-eval.js',
     # interleaved-separator.js — finds + decodes interleaved-separator
     # obfuscation (`$\x00W\x00C\x00=\x00…` → `$WC=…`). Two-pass finder:
     # (1) single-character separator at strides 2/3/4 (e.g. `a.b.c.d`),
@@ -170,6 +181,9 @@ WORKER_BUNDLES = {
         'vendor/jszip.min.js',
         'src/decompressor.js',
         'src/util/url-normalize.js',
+        # cipher.js: the PowerShell evaluator decrypts AES stages and
+        # ConvertTo-SecureString -Key with the script's own key.
+        'src/util/cipher.js',
         *_DETECTOR_FILES,
         'src/workers/encoded.worker.js',
     ],

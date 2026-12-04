@@ -70,7 +70,7 @@ function loadLoupe(opts) {
   return loadModules(files, {
     expose: ['EncodedContentDetector', 'EncodedReassembler', 'RendererRegistry', 'lfNormalize',
       'PARSER_LIMITS', 'ScratchOps', 'ScratchRecipe', 'extractInterestingStringsCore',
-      'ScriptEval', 'JsEval', 'VbsEval'],
+      'ScriptEval', 'JsEval', 'VbsEval', 'PsEval', 'CmdEval'],
   });
 }
 

@@ -516,6 +516,15 @@ class EncodedContentDetector {
     const jsEvalCandidates = (typeof this._findJScriptObfuscationCandidates === 'function')
       ? _runLangFinder(this._findJScriptObfuscationCandidates, ['js'], /\b(?:wscript|cscript)(?:\.exe)?\b|\bjavascript:/i)
       : [];
+    // PowerShell evaluator (ps-obfuscation.js), the same contract.
+    const psEvalCandidates = (typeof this._findPowerShellObfuscationCandidates === 'function')
+      ? _runLangFinder(this._findPowerShellObfuscationCandidates, ['ps1'], /\b(?:powershell|pwsh)(?:\.exe)?\b/i)
+      : [];
+    // cmd.exe reader (cmd-eval.js), the same contract. A command line that
+    // starts cmd.exe or PowerShell is cmd.exe's, whatever it is tagged.
+    const cmdEvalCandidates = (typeof this._findCmdEvalCandidates === 'function')
+      ? _runLangFinder(this._findCmdEvalCandidates, ['bat'], /^\s*["']?(?:[A-Za-z]:\\[^\r\n"]*\\)?(?:cmd|powershell|pwsh)(?:\.exe)?["']?(?=[\s,;/"^]|$)/i)
+      : [];
     // Interleaved-separator finder (`$\x00W\x00C\x00=…`, `a.b.c.d…`,
     // `&#0;A&#0;B…`). Defensively guarded so a missing prototype method
     // doesn't blow up the bundle if the mixin order regresses.
@@ -722,7 +731,7 @@ class EncodedContentDetector {
       const result = await this._processCommandObfuscation(cand);
       if (result) findings.push(result);
     }
-    for (const cand of vbsEvalCandidates.concat(jsEvalCandidates)) {
+    for (const cand of vbsEvalCandidates.concat(jsEvalCandidates, psEvalCandidates, cmdEvalCandidates)) {
       const result = await this._processScriptEvalCandidate(cand, textContent);
       if (result) findings.push(result);
     }
