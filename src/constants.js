@@ -208,7 +208,7 @@ const PARSER_LIMITS = Object.freeze({
   AUTOIT_MAX_CANDIDATES:           64,
   AUTOIT_MAX_ENTRIES:              10_000,
   AUTOIT_MAX_NAME_CHARS:           4_096,
-  AUTOIT_MAX_SCRIPT_BYTES:         64 * 1024 * 1024,
+  AUTOIT_MAX_SCRIPT_BYTES:         32 * 1024 * 1024,
   AUTOIT_MAX_CHECK_BYTES:          256 * 1024 * 1024,
   AUTOIT_MAX_LISTED:               2_000,
   AUTOIT_MAX_MEMBERS:              2_000,

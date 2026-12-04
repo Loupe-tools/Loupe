@@ -177,8 +177,18 @@ const AutoItScript = (() => {
     if (literal < 0) { r.problem = 'the data is compressed with a method Loupe does not know (header ' + JSON.stringify(r.magic.replace(/[^\x20-\x7e]/g, '.')) + ')'; return r; }
     let n = r.declared;
     if (n > maxOut) { n = maxOut; r.limit = 'unpacks to ' + fmt(r.declared) + ' bytes; the first ' + fmt(maxOut) + ' were read'; }
-    const out = new Uint8Array(n);
     let p = 8, acc = 0, nb = 0, o = 0;
+    // The output grows as it is written: a declared size is a claim, and
+    // a few bytes of input claiming gigabytes must not allocate them.
+    let out = new Uint8Array(Math.min(n, Math.max(65536, src.length * 8)));
+    const room = (k) => {
+      if (o + k <= out.length) return;
+      let size = out.length;
+      while (size < o + k) size = Math.min(n, size * 2);
+      const next = new Uint8Array(size);
+      next.set(out.subarray(0, o));
+      out = next;
+    };
     const end = src.length;
     let eof = false;
     const bits = (k) => {
@@ -198,6 +208,7 @@ const AutoItScript = (() => {
       if (flag === literal) {
         const v = bits(8);
         if (eof) break;
+        room(1);
         out[o++] = v;
         continue;
       }
@@ -220,6 +231,7 @@ const AutoItScript = (() => {
       len += 3 + add;
       if (dist === 0 || dist > o) { r.problem = 'the compressed data points ' + dist + ' bytes back from byte ' + o + ' of its output, before its start'; r.data = out.subarray(0, o); return r; }
       const m = Math.min(len, n - o);
+      room(m);
       for (let i = 0; i < m; i++, o++) out[o] = out[o - dist];
     }
     if (o < n) r.problem = 'the compressed data ends after ' + fmt(o) + ' of the ' + fmt(r.declared) + ' bytes it unpacks to';
@@ -243,12 +255,14 @@ const AutoItScript = (() => {
   const CLOSE_BLOCK = new Set(['ENDFUNC', 'WEND', 'NEXT', 'UNTIL', 'ENDWITH', 'ENDIF']);
   const quoteStr = (s) => (s.includes('"') && !s.includes('\'') ? '\'' + s + '\'' : '"' + s.replace(/"/g, '""') + '"');
 
-  // One line of tokens as source text.
-  function lineText(toks) {
-    let out = '';
-    let prev = null;
-    for (let i = 0; i < toks.length; i++) {
+  // Tokens as source text: `toks[0 .. upto)`, with `toks[upto]` there to
+  // look ahead at. `st` carries the token before and whether the line has
+  // text yet, so a long line is written in pieces.
+  function lineText(toks, upto, st) {
+    const out = [];
+    for (let i = 0; i < upto; i++) {
       const t = toks[i];
+      const prev = st.prev;
       let s = t.s;
       // The compiler writes `x - 1` as `x + -1`, and `-1` alone as `+ -1`:
       // the sign goes back where the source had it.
@@ -259,7 +273,7 @@ const AutoItScript = (() => {
         toks[i + 1] = { k: 'num', s: n.s.slice(1), neg: false };
         s = '-';
       }
-      let space = out.length > 0;
+      let space = st.any;
       if (prev) {
         if (prev.k === 'op' && (prev.s === '(' || prev.s === '[')) space = false;
         if (t.k === 'op' && (s === ')' || s === ']' || s === ',')) space = false;
@@ -268,10 +282,13 @@ const AutoItScript = (() => {
         if (t.k === 'prop') space = false;
       }
       if (t.k === 'prop') s = '.' + s;
-      out += (space ? ' ' : '') + s;
-      prev = t;
+      out.push(space ? ' ' + s : s);
+      st.prev = t;
+      st.any = true;
     }
-    return out;
+    // A flat string: thousands of `+=` pieces kept as a rope cost tens of
+    // bytes each until something reads them.
+    return out.join('');
   }
 
   // The script's tokens as source text, and what it holds. `truncated`: the
@@ -280,30 +297,54 @@ const AutoItScript = (() => {
     const res = { ok: false, text: '', lines: 0, declaredLines: 0, tokens: 0, functions: [], functionCount: 0, directives: [], calls: {}, problems: [], limits: [] };
     if (d.length < 4) { res.problems.push('the tokenised script is shorter than its line count'); return res; }
     const maxListed = lim('AUTOIT_MAX_LISTED', 2_000);
+    // The text written: the tokens' own bytes at most twice over (a number
+    // token is five bytes and at most eleven characters).
+    const maxChars = 2 * lim('AUTOIT_MAX_SCRIPT_BYTES', 32 * 1024 * 1024);
     const declared = u32le(d, 0);
     res.declaredLines = declared;
     const dv = new DataView(d.buffer, d.byteOffset, d.byteLength);
     const lines = [];
-    let p = 4, cur = [], depth = 0, tick = 0;
+    let p = 4, cur = [], depth = 0, tick = 0, chars = 0;
     const seenDir = new Set();
-    let bad = null;
-    const emit = () => {
-      // Indent by block: the line's first keyword says where it sits.
-      const first = cur.length && cur[0].k === 'kw' ? cur[0].u : '';
-      const last = cur.length && cur[cur.length - 1].k === 'kw' ? cur[cur.length - 1].u : '';
+    let bad = null, full = false;
+    // The line being written: its pieces, its first two tokens, where it
+    // is indented to.
+    let line = null;
+    const begin = () => {
+      const first = cur[0] && cur[0].k === 'kw' ? cur[0].u : '';
       let at = depth;
       if (CLOSE_BLOCK.has(first)) { depth = Math.max(0, depth - 1); at = depth; } else if (first === 'ENDSWITCH' || first === 'ENDSELECT') { depth = Math.max(0, depth - 2); at = depth; } else if (first === 'ELSE' || first === 'ELSEIF' || first === 'CASE') at = Math.max(0, depth - 1);
-      lines.push('\t'.repeat(Math.min(at, 32)) + lineText(cur));
+      line = { first, second: cur[1] || null, parts: ['\t'.repeat(Math.min(at, 32))], st: { prev: null, any: false } };
+    };
+    const flush = () => {
+      if (!line) begin();
+      const piece = lineText(cur, cur.length - 1, line.st);
+      line.parts.push(piece);
+      chars += piece.length;
+      cur = cur.slice(cur.length - 1);
+      if (chars > maxChars) full = true;
+    };
+    const emit = () => {
+      if (!line) begin();
+      const last = cur.length && cur[cur.length - 1].k === 'kw' ? cur[cur.length - 1].u : '';
+      const piece = lineText(cur, cur.length, line.st);
+      line.parts.push(piece);
+      chars += piece.length + 1;
+      lines.push(line.parts.join(''));
+      const first = line.first;
       if (OPEN_BLOCK.has(first) || (first === 'IF' && last === 'THEN')) depth++;
       else if (first === 'SWITCH' || first === 'SELECT') depth += 2;
-      if (first === 'FUNC' && cur.length > 1 && cur[1].k === 'ufn') {
+      if (first === 'FUNC' && line.second && line.second.k === 'ufn') {
         res.functionCount++;
-        if (res.functions.length < maxListed) res.functions.push(cur[1].s);
+        if (res.functions.length < maxListed) res.functions.push(line.second.s);
       }
       cur = [];
+      line = null;
+      if (chars > maxChars) full = true;
     };
-    while (p < d.length && lines.length < declared) {
+    while (p < d.length && lines.length < declared && !full) {
       if (++tick === 0x10000) { tick = 0; poll(); }
+      if (cur.length >= 4096) flush();
       const op = d[p++];
       res.tokens++;
       if (op === 0x7F) { emit(); continue; }
@@ -353,13 +394,15 @@ const AutoItScript = (() => {
         break;
       }
     }
-    if (cur.length) emit();
+    const badLine = lines.length + 1;
+    if (cur.length || line) emit();
     res.lines = lines.length;
+    if (full) res.limits.push('the script\'s text was written to ' + fmt(maxChars) + ' characters, ' + fmt(lines.length) + ' of its ' + fmt(declared) + ' lines');
     res.text = lines.join('\n') + (lines.length ? '\n' : '');
     if (bad) {
       if (truncated && /^ends inside|more than the script has left/.test(bad)) res.limits.push('the script was read to its cap, ' + fmt(lines.length) + ' of its ' + fmt(declared) + ' lines');
-      else res.problems.push('the tokenised script could not be read past line ' + fmt(lines.length + 1) + ' of ' + fmt(declared) + ': ' + bad);
-    } else if (lines.length < declared) {
+      else res.problems.push('the tokenised script could not be read past line ' + fmt(badLine) + ' of ' + fmt(declared) + ': ' + bad);
+    } else if (lines.length < declared && !full) {
       if (truncated) res.limits.push('the script was read to its cap, ' + fmt(lines.length) + ' of its ' + fmt(declared) + ' lines');
       else res.problems.push('the tokenised script ends after ' + fmt(lines.length) + ' of the ' + fmt(declared) + ' lines it declares');
     }
@@ -376,18 +419,28 @@ const AutoItScript = (() => {
   }
 
   // ── Locating the script ─────────────────────────────────────────────────
-  // Every "AU3!" followed by a generation whose first entry decrypts; with
-  // `deep`, also the encrypted "FILE" alone (a header whose magic or
-  // generation a modified compiler changed).
-  function locate(b, deep) {
+  // Every "AU3!EA0x" whose first entry decrypts; with `deep`, also the
+  // encrypted "FILE" of an entry that reads, alone (a header whose magic a
+  // modified compiler changed). The stub runs the script in its SCRIPT
+  // resource, or the one appended to it: those come first (`rank`), then
+  // the rest by offset, so a decoy earlier in the file is not taken for it.
+  function locate(b, deep, rank) {
     const max = lim('AUTOIT_MAX_CANDIDATES', 64);
-    const found = [];
-    const au3 = [0x41, 0x55, 0x33, 0x21];
-    let k = -1, tries = 0;
-    while (tries < max * 16) {
-      k = LoupeBytes.indexOf(b, au3, k + 1);
+    let found = [];
+    let total = 0;
+    const keep = (c) => {
+      total++;
+      c.rank = rank(c.header);
+      found.push(c);
+      if (found.length > max * 2) found = order(found).slice(0, max);
+    };
+    const order = (list) => list.sort((x, y) => (x.rank - y.rank) || (x.first - y.first));
+    const needle = [0x41, 0x55, 0x33, 0x21, 0x45, 0x41, 0x30];         // "AU3!EA0"
+    let k = -1, n = 0;
+    for (;;) {
+      k = LoupeBytes.indexOf(b, needle, k + 1);
       if (k < 0) break;
-      tries++;
+      if ((++n & 0xFFF) === 0) poll();
       const sub = ascii(b, k + 4, k + 8);
       const g = genOf(sub);
       if (!g) continue;
@@ -399,22 +452,25 @@ const AutoItScript = (() => {
         sig = 'standard';
         for (let i = 0; i < 16; i++) if (b[sigAt + i] !== SIG[i]) { sig = 'changed'; break; }
       }
-      found.push({ header: sig === 'missing' ? k : sigAt, marker: k, first, g, subtype: sub, sig, sigBytes: sigAt >= 0 ? hex(b, sigAt, k) : null, keyAt: k + 8 });
-      if (found.length >= max) break;
+      keep({ header: sig === 'missing' ? k : sigAt, marker: k, first, g, subtype: sub, sig, sigBytes: sigAt >= 0 ? hex(b, sigAt, k) : null, keyAt: k + 8 });
     }
-    if (found.length || !deep) return found;
-    for (const id of ['EA06', 'EA05']) {
-      const g = GEN[id];
-      let i = -1;
-      for (let n = 0; n < max; n++) {
-        i = LoupeBytes.indexOf(b, FILE_ENC[id], i + 1);
-        if (i < 0) break;
-        // The first of a run of entries: the one with no header of its
-        // own reading as a script entry before it is the start.
-        found.push({ header: Math.max(0, i - 40), marker: Math.max(0, i - 24), first: i, g, subtype: null, sig: 'changed', sigBytes: i >= 40 ? hex(b, i - 40, i - 24) : null, keyAt: Math.max(0, i - 16), magicChanged: true });
+    if (!total && deep) {
+      for (const id of ['EA06', 'EA05']) {
+        const g = GEN[id];
+        let i = -1;
+        n = 0;
+        for (;;) {
+          i = LoupeBytes.indexOf(b, FILE_ENC[id], i + 1);
+          if (i < 0) break;
+          if ((++n & 0xFF) === 0) poll();
+          if (!readEntry(b, i, g, { why: '' })) continue;
+          keep({ header: Math.max(0, i - 40), marker: Math.max(0, i - 24), first: i, g, subtype: null, sig: 'changed', sigBytes: i >= 40 ? hex(b, i - 40, i - 24) : null, keyAt: Math.max(0, i - 16), magicChanged: true });
+        }
       }
     }
-    return found.sort((x, y) => x.first - y.first);
+    found = order(found).slice(0, max);
+    found.total = total;
+    return found;
   }
 
   // One entry at `p`: its fields, or null with `why`.
@@ -522,7 +578,8 @@ const AutoItScript = (() => {
     if (!b || b.length < 48) return null;
     const h = host || {};
     const stub = h.format === 'pe' ? stubOf(b, h.pe) : null;
-    const cands = locate(b, !!(stub && stub.interpreter) || h.format === 'a3x');
+    const rank = (at) => { const w = whereOf(at, 0, h); return w.kind === 'resource' && /^SCRIPT$/i.test(w.resourceName) ? 0 : (w.kind === 'overlay' || w.kind === 'file') ? 1 : 2; };
+    const cands = locate(b, !!(stub && stub.interpreter) || h.format === 'a3x', rank);
     const m = {
       format: null, generation: null, host: h.format || null, where: null, signature: null, signatureBytes: null, subtype: null,
       keyMaterial: null, stub, entries: [], script: null, files: 0, options: [], directives: [], functions: [], functionCount: 0,
@@ -536,7 +593,7 @@ const AutoItScript = (() => {
       return m;
     }
     const maxEntries = lim('AUTOIT_MAX_ENTRIES', 10_000);
-    const maxScript = lim('AUTOIT_MAX_SCRIPT_BYTES', 64 * 1024 * 1024);
+    const maxScript = lim('AUTOIT_MAX_SCRIPT_BYTES', 32 * 1024 * 1024);
     const checkBudget = lim('AUTOIT_MAX_CHECK_BYTES', 256 * 1024 * 1024);
     // The first candidate whose entries read; the others are noted.
     let c = null, entries = [], end = 0, why = '';
@@ -583,7 +640,14 @@ const AutoItScript = (() => {
     m.where.trailer = /^AU3!EA0\d$/.test(trailer) ? trailer : null;
     if (why) m.problems.push(why);
     if (!m.where.trailer && !why && !entries.some(e => e.bad)) m.notes.push('no "AU3!' + g.id + '" marker after the last entry');
-    if (cands.length > 1) m.notes.push(fmt(cands.length) + ' AutoIt script headers are in the file; the first one that reads (at byte ' + fmt(c.header) + ') is the one read');
+    // Other script data in the file (outside the entries read): a second
+    // script is not analysed, and the analysis says so.
+    const others = cands.filter(x => x !== c && (x.first < c.first || x.first >= end));
+    if (others.length) {
+      m.others = others.slice(0, 16).map(x => x.header);
+      const more = fmt(others.length) + (cands.total > cands.length ? ' or more' : '');
+      m.limits.push(more + ' other AutoIt script header' + (others.length === 1 && cands.total <= cands.length ? ' is' : 's are') + ' in the file (at byte ' + others.slice(0, 3).map(x => fmt(x.header)).join(', ') + (others.length > 3 ? ', …' : '') + '); the one ' + (c.rank === 0 ? 'in the SCRIPT resource' : c.rank === 1 ? 'appended to the program' : 'first in the file') + ' was read, the others were not');
+    }
 
     // Each entry: checked against its Adler-32 while the budget lasts; the
     // script read whole (to its cap).
@@ -600,7 +664,7 @@ const AutoItScript = (() => {
         m.files++;
         if (e.path) m.compiledPaths.push(e.path);
       }
-      if (e.bad) continue;
+      if (e.bad) { m.problems.push((e.kind === 'script' ? 'the script' : 'the carried file ' + e.name.slice(0, 200)) + ': ' + e.bad); continue; }
       if (e.kind === 'script' && !m.script) {
         const r = entryData(b, e, g, keySum, maxScript);
         spent += e.stored;
@@ -631,11 +695,13 @@ const AutoItScript = (() => {
             }
             m.directives = Array.from(dirs);
           }
+          if (!text && !sc.problems.length && !sc.limits.length) sc.problems.push('the script holds no lines');
           sc.ok = !!text && !sc.problems.length;
           if (!item.crcOk) sc.problems.unshift('its stored data does not match its Adler-32 (0x' + e.crc.toString(16).padStart(8, '0') + ')');
           Object.defineProperty(sc, 'text', { value: text, enumerable: false, writable: true });
           sc.chars = text.length;
         }
+        if (!(r.data && r.data.length) && !sc.problems.length) sc.problems.push('the script is empty');
         m.script = sc;
         continue;
       }

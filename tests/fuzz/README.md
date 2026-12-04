@@ -115,6 +115,7 @@ tests/fuzz/targets/
 │   ├── pe-renderer.fuzz.js      ← PeRenderer.analyzeForSecurity
 │   ├── plist-renderer.fuzz.js   ← PlistRenderer.analyzeForSecurity (binary + XML)
 │   ├── python-packed.fuzz.js    ← PyMarshal.read (.pyc, marshal) + PythonPacked.apply (PyInstaller, py2exe), every member read
+│   ├── autoit-script.fuzz.js    ← AutoItScript.apply (compiled AutoIt in a PE, .a3x), decompress, detokenise, every member read
 │   ├── sqlite-renderer.fuzz.js  ← SqliteRenderer.analyzeForSecurity
 │   ├── wasm-renderer.fuzz.js    ← WasmRenderer.analyzeForSecurity (async)
 │   └── x509-renderer.fuzz.js    ← X509Renderer.analyzeForSecurity (DER/PEM/CMS)
