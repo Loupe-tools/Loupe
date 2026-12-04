@@ -3,15 +3,16 @@
 // seven7-renderer.js — 7-Zip (.7z) archive analyser
 //
 // Parses the 7-Zip container format (SignatureHeader + StartHeader +
-// kHeader / kEncodedHeader). LZMA-encoded headers are handled via the
-// vendored lzma-d-min decoder.
+// kHeader / kEncodedHeader). A compressed (encoded) header is decoded
+// with the codecs in src/codecs/ (SevenZFolder: LZMA, LZMA2, BCJ, BCJ2,
+// Delta, …), charged to the load's decode budget.
 //
 // Store (uncompressed / identity-coder) entries are exposed for
 // drill-down where detectable. Compressed entries (LZMA etc.) remain
 // listing-only.
 //
 // Depends on: constants.js (IOC, PARSER_LIMITS, fmtBytes, pushIOC),
-//             ArchiveTree (archive-tree.js)
+//             ArchiveTree (archive-tree.js), src/codecs/ (Codecs, SevenZFolder)
 // ════════════════════════════════════════════════════════════════════════════
 class SevenZRenderer {
 
@@ -83,7 +84,7 @@ class SevenZRenderer {
     const summ = document.createElement('div');
     summ.className = 'zip-summary';
     const bits = [`7z v${parsed.version.major}.${parsed.version.minor}`];
-    if (parsed.encodedHeader) bits.push('<span style="color:var(--risk-med)">encoded header (LZMA)</span>');
+    if (parsed.encodedHeader) bits.push(`<span style="color:var(--risk-med)">encoded header (${escHtml(parsed.encodedHeaderMethods || 'compressed')})</span>`);
     if (parsed.hasEncryption) bits.push('<span style="color:var(--risk-high)">encrypted</span>');
     if (files.length) {
       summ.innerHTML = `${files.length} file${files.length !== 1 ? 's' : ''} — ${fmtBytes(totalSize)} uncompressed · ${bits.join(' · ')}`;
@@ -204,13 +205,12 @@ class SevenZRenderer {
 
     const firstByte = headerBytes[0];
     if (firstByte === SevenZRenderer.PROP.kEncodedHeader) {
-      // Header is LZMA-compressed. Try to decode it with the vendored
-      // LZMA-JS decoder. If decoding succeeds we recurse into the
-      // uncompressed header and list files normally; if not, we fall
-      // back to a metadata-only walk so AES / size / offset signals
-      // still reach the UI.
+      // The header is compressed. Decode it and list files normally; if
+      // that fails, fall back to a metadata-only walk so AES / size /
+      // offset signals still reach the UI.
       out.encodedHeader = true;
       const decoded = this._decodeEncodedHeader(headerBytes, bytes, out);
+      out.encodedHeaderDecoded = decoded;
       if (decoded) return out;
       try {
         this._scanEncodedHeaderMetadata(headerBytes, out);
@@ -607,253 +607,199 @@ class SevenZRenderer {
     this._skipStreamsInfo(p, out);
   }
 
-  // ── LZMA-encoded header decoder ───────────────────────────────────────
+  // ── Encoded (compressed) header ───────────────────────────────────────
   //
-  // Walks the outer StreamsInfo inside a kEncodedHeader record to collect
-  // PackPos / PackSize / LZMA coder props / UnPackSize, synthesizes a
-  // `.lzma` container header (5-byte props + 8-byte uncompressed-size LE),
-  // and hands the result to the vendored LZMA-JS decoder. On success the
-  // decoded buffer is re-parsed as a plain kHeader and `out.files` /
-  // `out.hasEncryption` are filled in. Returns true on success, false
-  // when the coder chain is unsupported or the decode blows up.
-  //
-  // The info object returned by `_parseEncodedStreamsInfo` has:
-  //   packPos        — offset (bytes from end of SignatureHeader, i.e. 32)
-  //   packSize       — compressed size of the LZMA stream
-  //   unpackSize     — decompressed size (= size of the inner kHeader blob)
-  //   coderId        — 4-byte ID (LZMA = 03 01 01)
-  //   coderProps     — 5-byte LZMA properties (lc/lp/pb byte + 4-byte dict)
-  //   numCoders      — sanity check; we only support single-coder folders
+  // A kEncodedHeader record is a StreamsInfo describing one folder whose
+  // output is the real kHeader. It is read in full (packed streams, coders,
+  // bind pairs, unpack sizes, CRC) and decoded with the codecs
+  // (src/codecs/sevenz-folder.js: LZMA, LZMA2, the BCJ family, BCJ2,
+  // Delta), charged to the load's decode budget. On success the decoded
+  // header is parsed like a plain one and true is returned; otherwise
+  // `out.encodedHeaderDecodeError` says why and `out.encodedHeaderStop`
+  // holds the codec's stop code ('unsupported', 'corrupt', …).
   _decodeEncodedHeader(headerBytes, archiveBytes, out) {
     let info;
     try {
-      info = this._parseEncodedStreamsInfo(headerBytes, out);
+      info = this._readEncodedStreams(headerBytes);
     } catch (e) {
-      out.encodedHeaderDecodeError = `StreamsInfo parse failed: ${e.message}`;
+      out.encodedHeaderDecodeError = `its description could not be read (${e.message})`;
+      out.encodedHeaderStop = 'corrupt';
       return false;
     }
-    if (!info) return false;
+    const folder = info.folders[0];
+    if (!folder) {
+      out.encodedHeaderDecodeError = 'it names no folder';
+      out.encodedHeaderStop = 'corrupt';
+      return false;
+    }
+    out.numFolders = info.folders.length;
+    const names = folder.coders.map(c => SevenZFolder.methodName(c.id));
+    out.encodedHeaderMethods = names.join(' + ');
+    if (names.includes('AES')) out.hasEncryption = true;
 
-    // Single-coder LZMA only. LZMA-JS can't do LZMA2 / BCJ / delta / PPMd.
-    if (info.numCoders !== 1) {
-      out.encodedHeaderDecodeError = `${info.numCoders}-coder chain not supported`;
-      return false;
-    }
-    // LZMA classic coder ID is 03 01 01 (length 3).
-    const id = info.coderId;
-    const isLzma = id && id.length === 3 && id[0] === 0x03 && id[1] === 0x01 && id[2] === 0x01;
-    if (!isLzma) {
-      const hex = id ? Array.from(id).map(b => b.toString(16).padStart(2, '0')).join('') : '(none)';
-      out.encodedHeaderDecodeError = `coder ${hex} not supported (only LZMA 030101)`;
-      return false;
-    }
-    if (!info.coderProps || info.coderProps.length !== 5) {
-      out.encodedHeaderDecodeError = 'LZMA properties missing or wrong size';
-      return false;
-    }
-
-    // Pull the LZMA payload out of the archive body. PackPos is relative
-    // to the end of the 32-byte SignatureHeader.
-    const packStart = 32 + info.packPos;
-    if (packStart + info.packSize > archiveBytes.length) {
-      out.encodedHeaderDecodeError = 'packed header out of bounds';
-      return false;
-    }
-    const packed = archiveBytes.subarray(packStart, packStart + info.packSize);
-
-    // Guard against headers large enough to OOM the decoder. Real 7z
-    // end-headers are typically a few KB; `PARSER_LIMITS.MAX_UNCOMPRESSED`
-    // (50 MB) is a deliberately generous sanity cap.
-    if (info.unpackSize > PARSER_LIMITS.MAX_UNCOMPRESSED || info.unpackSize <= 0) {
-      out.encodedHeaderDecodeError = `unpack size ${info.unpackSize} outside limits`;
-      return false;
-    }
-
-    // LZMA-JS expects the `.lzma` single-file container format:
-    //   5 B  props (1 byte lc/lp/pb + 4 byte dict size LE)
-    //   8 B  uncompressed size (LE, u64; 0xFFFF_FFFF_FFFF_FFFF = unknown)
-    //   …    compressed stream
-    // 7z stores the same 5 props in the folder's coder attributes and the
-    // unpack size separately. Synthesize the container prefix.
-    const container = new Uint8Array(13 + packed.length);
-    container.set(info.coderProps, 0);
-    const lo = info.unpackSize >>> 0;
-    const hi = Math.floor(info.unpackSize / 0x100000000) >>> 0;
-    const cv = new DataView(container.buffer, container.byteOffset + 5, 8);
-    cv.setUint32(0, lo, true);
-    cv.setUint32(4, hi, true);
-    container.set(packed, 13);
-
-    if (typeof LZMA === 'undefined' || !LZMA || typeof LZMA.decompress !== 'function') {
-      out.encodedHeaderDecodeError = 'LZMA decoder not available in this build';
-      return false;
-    }
-
-    let decoded;
-    try {
-      // LZMA-JS sync mode (`LZMA.decompress(bytes)`) can return EITHER a
-      // Uint8Array-like Array of signed bytes OR a UTF-8 decoded string,
-      // depending on whether the internal string reconstruction path hits
-      // a null byte (which it does for 7z headers — they contain NULs in
-      // the first few bytes). We handle both shapes defensively so the
-      // decoder works regardless of which internal path was taken.
-      const raw = LZMA.decompress(container);
-      if (raw == null) {
-        out.encodedHeaderDecodeError = 'LZMA decode returned null';
+    // Packed streams sit after the 32-byte signature header, at PackPos.
+    const packs = [];
+    let at = 32 + info.packPos;
+    for (let i = 0; i < folder.packed.length; i++) {
+      const size = info.packSizes[i];
+      if (!(size >= 0) || at + size > archiveBytes.length) {
+        out.encodedHeaderDecodeError = 'its packed data runs past the end of the file';
+        out.encodedHeaderStop = 'truncated';
         return false;
       }
-      if (typeof raw === 'string') {
-        decoded = new Uint8Array(raw.length);
-        for (let i = 0; i < raw.length; i++) decoded[i] = raw.charCodeAt(i) & 0xFF;
-      } else if (raw.length !== undefined) {
-        decoded = new Uint8Array(raw.length);
-        for (let i = 0; i < raw.length; i++) decoded[i] = raw[i] & 0xFF;
-      } else {
-        out.encodedHeaderDecodeError = `LZMA decode returned unexpected shape: ${typeof raw}`;
-        return false;
-      }
-    } catch (e) {
-      out.encodedHeaderDecodeError = `LZMA decode threw: ${e && e.message || e}`;
+      packs.push(archiveBytes.subarray(at, at + size));
+      at += size;
+    }
+    const unpack = folder.mainSize;
+    if (!(unpack > 0) || unpack > PARSER_LIMITS.MAX_UNCOMPRESSED) {
+      out.encodedHeaderDecodeError = `its declared size (${unpack} bytes) is outside the limits`;
+      out.encodedHeaderStop = 'corrupt';
       return false;
     }
-
-    if (decoded.length === 0) {
-      out.encodedHeaderDecodeError = 'LZMA decode produced empty output';
+    const app = (typeof window !== 'undefined' && window.app) ? window.app : null;
+    const stream = SevenZFolder.open(folder, packs, {
+      budget: app && app._decodeBudget ? app._decodeBudget : null,
+      deadline: Date.now() + PARSER_LIMITS.RENDERER_TIMEOUT_MS,
+    });
+    const r = Codecs.readAll(stream, unpack);
+    if (r.error) {
+      out.encodedHeaderDecodeError = r.error.message;
+      out.encodedHeaderStop = r.error.method === 'AES' ? 'encrypted' : r.error.code;
       return false;
     }
-
+    const decoded = r.bytes;
+    if (decoded.length !== unpack) {
+      out.encodedHeaderDecodeError = `it decoded to ${decoded.length} of the ${unpack} bytes it declares`;
+      out.encodedHeaderStop = 'corrupt';
+      return false;
+    }
+    if (folder.crc !== null && Codecs.crc32(decoded) !== folder.crc) {
+      out.encodedHeaderDecodeError = 'its decoded bytes do not match their CRC';
+      out.encodedHeaderStop = 'corrupt';
+      return false;
+    }
+    out._headerBytes = decoded;
     // The decoded buffer IS the inner end-header. Byte 0 must be kHeader.
     if (decoded[0] !== SevenZRenderer.PROP.kHeader) {
-      out.encodedHeaderDecodeError = `decoded header has bad marker 0x${decoded[0].toString(16)}`;
+      out.encodedHeaderDecodeError = `the decoded header starts with 0x${decoded[0].toString(16)}, not a header`;
+      out.encodedHeaderStop = 'corrupt';
       return false;
     }
-
     try {
       const parser = new _SevenZHeaderParser(decoded);
       parser.skip(1); // kHeader
       this._parseHeaderBody(parser, out);
     } catch (e) {
-      out.encodedHeaderDecodeError = `inner header parse failed: ${e.message}`;
+      out.encodedHeaderDecodeError = `the decoded header could not be read (${e.message})`;
+      out.encodedHeaderStop = 'corrupt';
       return false;
     }
     return true;
   }
 
-  // Walks an outer kEncodedHeader's StreamsInfo and returns
-  //   { packPos, packSize, unpackSize, coderId, coderProps, numCoders }
-  // We still call the existing _skipStreamsInfo helper as well so
-  // `out.hasEncryption` / `out.numFolders` stay consistent, but because
-  // that helper is lossy we do a dedicated surgical walk here.
-  _parseEncodedStreamsInfo(headerBytes, out) {
+  // The StreamsInfo of a kEncodedHeader, read strictly (every count and
+  // offset checked against the record; a short record throws):
+  //   { packPos, packSizes[], folders: [{ coders: [{ id, props, nIn, nOut }],
+  //     bindPairs, packed, unpackSizes, mainSize, crc }] }
+  _readEncodedStreams(headerBytes) {
     const PROP = SevenZRenderer.PROP;
-    const p = new _SevenZHeaderParser(headerBytes);
-    p.skip(1); // kEncodedHeader
-
-    let packPos = 0, packSize = 0;
-    let numFolders = 0;
-    let coderId = null, coderProps = null, numCoders = 0;
-    let unpackSize = 0;
-
-    while (!p.done()) {
-      const id = p.readByte();
+    const c = new _SevenZStrictCursor(headerBytes);
+    c.byte(); // kEncodedHeader
+    const info = { packPos: 0, packSizes: [], folders: [] };
+    // Counts are bounded by the bytes left: each item takes at least one.
+    const count = (what) => {
+      const n = c.num();
+      if (n > c.left()) throw new Error(`${what} count ${n} is larger than the record`);
+      return n;
+    };
+    for (;;) {
+      const id = c.byte();
       if (id === PROP.kEnd) break;
       if (id === PROP.kPackInfo) {
-        packPos = p.readVarNum();
-        const numPackStreams = p.readVarNum();
-        // inner records until kEnd
-        while (!p.done()) {
-          const inner = p.readByte();
-          if (inner === PROP.kEnd) break;
-          if (inner === PROP.kSize) {
-            // First pack stream's size is the one we want; record it.
-            for (let i = 0; i < numPackStreams; i++) {
-              const v = p.readVarNum();
-              if (i === 0) packSize = v;
-            }
-          } else if (inner === PROP.kCRC) {
-            this._skipDigests(p, numPackStreams);
-          } else {
-            // Unknown inner record — bail; we have what we need.
-            break;
-          }
+        info.packPos = c.num();
+        const n = count('pack stream');
+        info.packSizes = new Array(n).fill(0);
+        for (;;) {
+          const t = c.byte();
+          if (t === PROP.kEnd) break;
+          if (t === PROP.kSize) for (let i = 0; i < n; i++) info.packSizes[i] = c.num();
+          else if (t === PROP.kCRC) c.digests(n);
+          else throw new Error(`unexpected record 0x${t.toString(16)} in PackInfo`);
         }
       } else if (id === PROP.kUnPackInfo) {
-        // CodersInfo
-        while (!p.done()) {
-          const inner = p.readByte();
-          if (inner === PROP.kEnd) break;
-          if (inner === PROP.kFolder) {
-            numFolders = p.readVarNum();
-            const external = p.readByte();
-            if (external !== 0) {
-              // DataStreamIndex; we can't follow that.
-              p.readVarNum();
-              break;
-            }
-            // Single folder expected for the encoded-header stream.
-            if (numFolders !== 1) {
-              // Walk through folders but only remember the first one.
-            }
-            for (let fi = 0; fi < numFolders; fi++) {
-              const nc = p.readVarNum();
-              if (fi === 0) numCoders = nc;
-              for (let ci = 0; ci < nc; ci++) {
-                const flags = p.readByte();
-                const idSize = flags & 0x0F;
-                const isComplex = !!(flags & 0x10);
-                const hasAttrs  = !!(flags & 0x20);
-                const id2 = p.readBytes(idSize);
-                if (fi === 0 && ci === 0) coderId = new Uint8Array(id2);
-                // AES coder → flag encryption even during encoded-header walk
-                if (id2.length === 4
-                  && id2[0] === 0x06 && id2[1] === 0xF1
-                  && id2[2] === 0x07 && id2[3] === 0x01) {
-                  out.hasEncryption = true;
-                }
-                if (isComplex) {
-                  p.readVarNum();
-                  p.readVarNum();
-                }
-                if (hasAttrs) {
-                  const propsSize = p.readVarNum();
-                  const props = p.readBytes(propsSize);
-                  if (fi === 0 && ci === 0) coderProps = new Uint8Array(props);
-                }
-              }
-              // BindPairs — for a single-coder folder there are 0 bind pairs
-              // and 0 packed-stream indices. For multi-coder folders we just
-              // give up below anyway.
-            }
-          } else if (inner === PROP.kCodersUnPackSize) {
-            // One varnum per output stream across all folders. For a
-            // single-folder single-coder LZMA chain that's exactly one
-            // value, which is the unpack size we need.
-            // To be safe read up to numCoders * numFolders values; we
-            // only keep the first.
-            const n = Math.max(1, numCoders * Math.max(1, numFolders));
-            for (let i = 0; i < n; i++) {
-              const v = p.readVarNum();
-              if (i === 0) unpackSize = v;
-            }
-          } else if (inner === PROP.kCRC) {
-            this._skipDigests(p, numFolders);
-          } else {
-            break;
-          }
+        if (c.byte() !== PROP.kFolder) throw new Error('no folder list');
+        const nf = count('folder');
+        if (c.byte() !== 0) throw new Error('folders stored elsewhere are not supported');
+        const folders = [];
+        for (let i = 0; i < nf; i++) folders.push(this._readFolderStrict(c));
+        if (c.byte() !== PROP.kCodersUnPackSize) throw new Error('no unpack sizes');
+        for (const f of folders) {
+          f.unpackSizes = [];
+          for (let k = 0; k < f.nOut; k++) f.unpackSizes.push(c.num());
+          const bound = new Set(f.bindPairs.map(b => b[1]));
+          let main = 0;
+          while (bound.has(main)) main++;
+          f.mainSize = f.unpackSizes[main];
+          f.crc = null;
         }
+        let t = c.byte();
+        if (t === PROP.kCRC) {
+          const crcs = c.digests(nf);
+          folders.forEach((f, k) => { f.crc = crcs[k]; });
+          t = c.byte();
+        }
+        if (t !== PROP.kEnd) throw new Error(`unexpected record 0x${t.toString(16)} in CodersInfo`);
+        info.folders = folders;
       } else if (id === PROP.kSubStreamsInfo) {
-        // Outer encoded-header doesn't normally carry SubStreamsInfo; bail.
-        break;
+        break; // not needed to decode the header
       } else {
-        break;
+        throw new Error(`unexpected record 0x${id.toString(16)}`);
       }
     }
-
-    out.numFolders = numFolders;
-    if (!packSize || !unpackSize || !coderProps || !coderId) return null;
-    return { packPos, packSize, unpackSize, coderId, coderProps, numCoders };
+    return info;
   }
 
+  _readFolderStrict(c) {
+    const nc = c.num();
+    if (nc < 1 || nc > 64) throw new Error(`a folder with ${nc} coders`);
+    const coders = [];
+    let nIn = 0, nOut = 0;
+    for (let i = 0; i < nc; i++) {
+      const flags = c.byte();
+      if (flags & 0x80) throw new Error('alternative coder methods are not supported');
+      const id = c.bytes(flags & 0x0F);
+      let ni = 1, no = 1;
+      if (flags & 0x10) {
+        ni = c.num(); no = c.num();
+        if (ni < 1 || ni > 64 || no < 1 || no > 64) throw new Error('a coder with a bad stream count');
+      }
+      const props = (flags & 0x20) ? c.bytes(c.num()) : new Uint8Array(0);
+      coders.push({ id: SevenZFolder.hex(id), props, nIn: ni, nOut: no });
+      nIn += ni; nOut += no;
+    }
+    const bindPairs = [];
+    for (let i = 0; i < nOut - 1; i++) {
+      const a = c.num(), b = c.num();
+      if (a >= nIn || b >= nOut) throw new Error('a bind pair names a stream that does not exist');
+      bindPairs.push([a, b]);
+    }
+    const np = nIn - bindPairs.length;
+    if (np < 1) throw new Error('a folder with no packed stream');
+    let packed;
+    if (np === 1) {
+      const boundIn = new Set(bindPairs.map(b => b[0]));
+      packed = [];
+      for (let i = 0; i < nIn; i++) if (!boundIn.has(i)) { packed.push(i); break; }
+    } else {
+      packed = [];
+      for (let i = 0; i < np; i++) {
+        const v = c.num();
+        if (v >= nIn) throw new Error('a packed stream index out of range');
+        packed.push(v);
+      }
+    }
+    return { coders, bindPairs, packed, nOut };
+  }
 
   // ── Warnings ──────────────────────────────────────────────────────────
 
@@ -908,7 +854,7 @@ class SevenZRenderer {
     f.metadata = {
       '7z Version': `${parsed.version.major}.${parsed.version.minor}`,
       'Files Listed': parsed.files.length,
-      'Encoded Header': parsed.encodedHeader ? 'yes (LZMA)' : 'no',
+      'Encoded Header': parsed.encodedHeader ? `yes (${parsed.encodedHeaderMethods || 'compressed'})` : 'no',
       'Encryption': parsed.hasEncryption ? 'AES-256' : 'none',
       'End-header Offset': parsed.nextHeaderOffset,
       'End-header Size': fmtBytes(parsed.nextHeaderSize),
@@ -925,16 +871,26 @@ class SevenZRenderer {
     }
 
     if (parsed.encodedHeader) {
-      const decoded = parsed.files.length > 0 && !parsed.encodedHeaderDecodeError;
-      const msg = decoded
-        ? 'End-header is LZMA-compressed — decoded successfully via vendored LZMA-JS'
-        : `End-header is LZMA-compressed — could not decode (${parsed.encodedHeaderDecodeError || 'unsupported coder chain'})`;
+      const how = parsed.encodedHeaderMethods || 'compressed';
+      const msg = parsed.encodedHeaderDecoded
+        ? `End-header is compressed (${how}) — decoded`
+        : `End-header is compressed (${how}) — could not decode (${parsed.encodedHeaderDecodeError || 'unsupported coder chain'})`;
       pushIOC(f, {
         type: IOC.INFO,
         value: msg,
         severity: 'info',
         bucket: 'externalRefs',
       });
+      if (!parsed.encodedHeaderDecoded) {
+        // Its file list was not read. A broken or cut-short header is not
+        // "nothing inside"; an encrypted one, a method Loupe lacks or a
+        // spent budget is said, without raising the verdict.
+        const stop = parsed.encodedHeaderStop || 'unsupported';
+        const what = stop === 'encrypted' ? 'the 7-Zip archive\'s file list is encrypted'
+          : 'the 7-Zip archive\'s compressed file list could not be decoded';
+        analysisIncomplete(f, what, parsed.encodedHeaderDecodeError || '',
+          (stop === 'corrupt' || stop === 'truncated') ? 'medium' : 'info');
+      }
     }
 
     if (parsed.aggExhausted) {
@@ -997,6 +953,51 @@ class SevenZRenderer {
 // in section 3.3 of the spec. The first byte indicates how many additional
 // bytes follow (0 = no more, 0b10xxxxxx = 1 more, 0b110xxxxx = 2 more, …),
 // and the low bits of the first byte extend the value.
+// The strict cursor for the encoded header: throws instead of reading past
+// the record; numbers are read exactly up to 2^53.
+class _SevenZStrictCursor {
+  constructor(bytes) { this.b = bytes; this.p = 0; }
+  left() { return this.b.length - this.p; }
+  byte() {
+    if (this.p >= this.b.length) throw new Error('the record ends early');
+    return this.b[this.p++];
+  }
+  bytes(n) {
+    if (!(n >= 0) || this.p + n > this.b.length) throw new Error('the record ends early');
+    const out = this.b.subarray(this.p, this.p + n);
+    this.p += n;
+    return out;
+  }
+  num() {
+    const first = this.byte();
+    let mask = 0x80, value = 0;
+    for (let i = 0; i < 8; i++) {
+      if ((first & mask) === 0) return value + (first & (mask - 1)) * Math.pow(2, 8 * i);
+      value += this.byte() * Math.pow(2, 8 * i);
+      mask >>>= 1;
+    }
+    if (value > Number.MAX_SAFE_INTEGER) throw new Error('a number too large');
+    return value;
+  }
+  digests(n) {
+    const all = this.byte();
+    const defined = [];
+    if (all) for (let i = 0; i < n; i++) defined.push(true);
+    else {
+      let cur = 0;
+      for (let i = 0; i < n; i++) {
+        if ((i & 7) === 0) cur = this.byte();
+        defined.push(!!(cur & (0x80 >> (i & 7))));
+      }
+    }
+    return defined.map(d => {
+      if (!d) return null;
+      const x = this.bytes(4);
+      return (x[0] | (x[1] << 8) | (x[2] << 16) | (x[3] << 24)) >>> 0;
+    });
+  }
+}
+
 class _SevenZHeaderParser {
   constructor(bytes) { this.bytes = bytes; this.pos = 0; }
   done() { return this.pos >= this.bytes.length; }

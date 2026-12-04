@@ -4,7 +4,7 @@
 // src/ into one inline <script>. Because the architecture intentionally
 // relies on cross-file globals (`App` extended across five app-*.js
 // files, every renderer class referenced by name from
-// renderer-registry.js, ten vendored libraries exposed as globals),
+// renderer-registry.js, nine vendored libraries exposed as globals),
 // this config is deliberately *minimal*: we run ESLint as a foot-gun
 // catcher, not a style enforcer.
 //
@@ -88,7 +88,7 @@ const PLATFORM = readonly([
 
 // Vendored libraries (vendor/, see VENDORED.md).
 const VENDORED = readonly([
-  'JSZip', 'pako', 'XLSX', 'pdfjsLib', 'hljs', 'tldts', 'UTIF', 'jsQR', 'exifr', 'LZMA',
+  'JSZip', 'pako', 'XLSX', 'pdfjsLib', 'hljs', 'tldts', 'UTIF', 'jsQR', 'exifr',
 ]);
 
 // Constants scripts/build.py prepends to the bundle.

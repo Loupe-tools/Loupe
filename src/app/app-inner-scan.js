@@ -287,6 +287,7 @@ extendApp({
       stopped: false,
       t0: (typeof performance !== 'undefined') ? performance.now() : Date.now(),
       budget: (typeof ArchiveBudget !== 'undefined') ? new ArchiveBudget() : null,
+      decodeBudget: (typeof CodecBudget !== 'undefined') ? new CodecBudget() : null,
       rules: null,
       lastSig: null,
       lastSidebar: 0,
@@ -569,12 +570,15 @@ extendApp({
     // would leave every analysis drawing on the one App's budget.
     const host = (typeof window !== 'undefined' && window.app) || this;
     const shownBudget = host._archiveBudget;
+    const shownDecode = host._decodeBudget;
     if (scan.budget) host._archiveBudget = scan.budget;
+    if (scan.decodeBudget) host._decodeBudget = scan.decodeBudget;
     let result;
     try {
       result = await RenderRoute.run(file, buffer, ctx, null, 0);
     } finally {
       host._archiveBudget = shownBudget;
+      host._decodeBudget = shownDecode;
     }
     abandoned();
     const cf = ctx.findings || RenderRoute._emptyFindings();
@@ -739,10 +743,11 @@ extendApp({
     ctx._navStack = [];
     ctx._innerScan = null;
     ctx._archiveBudget = new ArchiveBudget();
+    ctx._decodeBudget = new CodecBudget();
     const file = InnerScan.fileLike(name, buffer);
     const scan = {
       findings: null, stopped: false, t0: (typeof performance !== 'undefined') ? performance.now() : Date.now(),
-      budget: new ArchiveBudget(), rules: null, lastSig: null, lastSidebar: 0,
+      budget: new ArchiveBudget(), decodeBudget: new CodecBudget(), rules: null, lastSig: null, lastSidebar: 0,
     };
     const res = await ctx._innerAnalyze(scan, file, buffer, Object.assign(InnerScan.limits(), { textBytes: Infinity }));
     const cf = res.findings;

@@ -220,8 +220,8 @@ extendApp({
 // Putting the kick-off at the END of the bundle preserves the Tier 3
 // property — the App `<script>` block still parses *before* the heavy
 // renderer vendors below it in the HTML template, so `App._setupDrop()`
-// still wires drag/drop ahead of JSZip / SheetJS / pdf.js / pako / LZMA
-// / jsQR / tldts / utif / exifr / hljs compiling — while guaranteeing
+// still wires drag/drop ahead of JSZip / SheetJS / pdf.js / pako /
+// jsQR / tldts / utif / exifr / hljs compiling — while guaranteeing
 // every `Object.assign(App.prototype, …)` mixin has executed first.
 //
 // Synchronous call (no `DOMContentLoaded` wrapper) by design — see the

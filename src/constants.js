@@ -63,6 +63,18 @@ const PARSER_LIMITS = Object.freeze({
   MAX_AGGREGATE_ENTRIES:           50_000,
   MAX_AGGREGATE_DECOMPRESSED_BYTES: 256 * 1024 * 1024,
 
+  // ── Codecs (src/codecs/) ─────────────────────────────────
+  //   DECODE_MAX_WINDOW   largest dictionary / window a decoder allocates.
+  //                       A stream that declares more is decoded with this
+  //                       window and stops ('window') at the first match
+  //                       that reaches past it.
+  //   DECODE_LOAD_BYTES   decoded output per top-level load, shared by every
+  //                       codec call in it (kept or skipped through):
+  //                       `App._decodeBudget`, reset where `_archiveBudget`
+  //                       is, one per contents scan.
+  DECODE_MAX_WINDOW:               128 * 1024 * 1024,
+  DECODE_LOAD_BYTES:               1024 * 1024 * 1024,
+
   // ── Folder-ingest cap ────────────────────────────────────
   // Loose-multi-file drops and `webkitGetAsEntry()`-walked directory
   // drops are synthesised as a `FolderFile` (see `src/folder-file.js`)
