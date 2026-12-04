@@ -130,6 +130,15 @@ const PS = {
   'many resolved urls': () => Array.from({ length: 12000 }, (_, i) => "$u" + i + " = 'ht' + 'tp://h" + i + ".example' + '.invalid/p" + i + "'; iwr $u" + i).join('\n') + "\niex 'x'",
 };
 
+// PowerShell loops cut short: every write to a scope seen, what the
+// scopes reach made unknown.
+Object.assign(PS, {
+  'a cut loop over a hundred thousand objects': () => "$l = @(); for ($j = 0; $j -lt 100000; $j++) { $l += @{ n = $j } }; for (;;) { $x++ }",
+  'a cut loop writing ten thousand variables by iex': () => "for ($i = 0; ; $i++) { iex ('$v' + ($i % 10000) + ' = 1') }",
+  'branches past four deep that call': () => 'function g { $script:x++ }; $x = 0; ' + 'if ($env:NOPE_A) { g; '.repeat(40) + '}'.repeat(40),
+  'a loop on unknowns passing a value down a chain': () => '$a0 = 0; while ($env:NOPE_B) { ' + Array.from({ length: 300 }, (_, i) => '$a' + (i + 1) + ' = $a' + i + ';').join(' ') + ' $a0 = $env:NOPE_C }',
+});
+
 const CMD = {
   'a variable doubled in a goto loop': () => '@echo off\nset a=xy\n:l\nset a=%a%%a%\ngoto l\n',
   'for /l of a billion': () => '@echo off\nfor /l %%i in (1,1,1000000000) do set x=%%i\n',
@@ -221,6 +230,16 @@ const JS = {
   'two thousand unknown continues in a loop': { tag: 'js', src: () => 'var n = 0; eval("1"); for (var i = 0; i < 1000000; i++) {\n' + 'if (Math.random() < 0.5) continue; n = n + 1;\n'.repeat(2000) + '}' },
   'unknown breaks in a switch in a loop': { tag: 'js', src: () => 'eval("1"); for (var i = 0; ; i++) { switch (Math.random()) {' + ' case 1: x = "a"; break;'.repeat(3000) + ' } }' },
   'a fixed loop that returns on every unknown': { tag: 'js', src: () => 'function f() { for (;;) {' + ' if (Math.random()) return 1;'.repeat(3000) + ' } } eval("1"); for (var i = 0; i < 100000; i++) f();' },
+  // Arms that copy what they change, passes that settle, catches on what
+  // a try block may have left, returns followed to the end of a call.
+  'a big array changed in an arm on every pass': { tag: 'js', src: () => 'var a = []; for (var j = 0; j < 500000; j++) a.push(j); eval("1"); for (var i = 0; i < 1000000; i++) { if (Math.random()) a[i % 7] = i; }' },
+  'ten thousand objects changed in one arm': { tag: 'js', src: () => 'var o = []; for (var j = 0; j < 10000; j++) o.push({ k: j }); eval("1"); if (Math.random()) { for (var j = 0; j < 10000; j++) o[j].k = 0; }' },
+  'branches nested two hundred deep, each calling': { tag: 'js', src: () => 'function g() { x = x + 1; } var x = 0; eval("1"); ' + 'if (Math.random()) { g(); '.repeat(200) + '}'.repeat(200) },
+  'a deep arm over a large object graph': { tag: 'js', src: () => 'var r = {}; var c = r; for (var j = 0; j < 150000; j++) { c.n = { v: j }; c = c.n; } function g() { r.v = 1; } eval("1"); ' + 'if (Math.random()) { '.repeat(20) + 'g();' + '}'.repeat(20) },
+  'a loop on unknowns passing a value down a chain': { tag: 'js', src: () => 'var ' + Array.from({ length: 400 }, (_, i) => 'a' + i + ' = 0').join(', ') + '; eval("1"); while (Math.random()) { ' + Array.from({ length: 399 }, (_, i) => 'a' + (i + 1) + ' = a' + i + ';').join(' ') + ' a0 = Math.random(); }' },
+  'a try block that writes a thousand variables, then may throw': { tag: 'js', src: () => 'eval("1"); for (var k = 0; k < 2000; k++) { try { ' + Array.from({ length: 1000 }, (_, i) => 'v' + i + ' = k;').join(' ') + ' Math.foo(); } catch (e) { } }' },
+  'a function that may return early, writing a thousand globals': { tag: 'js', src: () => 'function f() { if (Math.random()) return; ' + Array.from({ length: 1000 }, (_, i) => 'g' + i + ' = 1;').join(' ') + ' } eval("1"); for (var k = 0; k < 3000; k++) f();' },
+  'unknown switches nested in passes of unknown loops': { tag: 'js', src: () => 'eval("1"); ' + 'while (Math.random()) { switch (Math.random()) { case 1: x = 1; break; default: '.repeat(30) + 'x = 2;' + ' } }'.repeat(30) },
 };
 
 module.exports = { PS, CMD, SCAN, JS };

@@ -1175,20 +1175,27 @@ const JsEval = (() => {
       };
     }
 
+    // (A state: its record, its array's slots, its map's entries.)
+    static stateBytes(o) {
+      return OBJECT_BYTES + (Array.isArray(o.a) ? o.a.length * SLOT_BYTES : 0) + (o.p instanceof Map ? 2 * OBJECT_BYTES + o.p.size * 4 * SLOT_BYTES : 0);
+    }
+
     charge(s) {
       const n = 1 + (s.a ? s.a.length : 0) + (s.p ? s.p.size : 0);
+      const bytes = Vm.stateBytes(s);
       this.b.work(n);
-      this.b.hold(n * SLOT_BYTES);
-      s.held = n * SLOT_BYTES;
+      this.b.hold(bytes);
+      s.held = bytes;
       return s;
     }
 
     snap(o) {
       const n = 1 + (Array.isArray(o.a) ? o.a.length : 0) + (o.p instanceof Map ? o.p.size : 0);
+      const bytes = Vm.stateBytes(o);
       this.b.work(n);
-      this.b.hold(n * SLOT_BYTES);
+      this.b.hold(bytes);
       const s = this.stateOf(o);
-      s.held = n * SLOT_BYTES;
+      s.held = bytes;
       return s;
     }
 
@@ -1979,11 +1986,14 @@ const JsEval = (() => {
           this.put(s.vars, k, unk(LOST));
         }
       }
-      // (A function's own properties are unknown.)
+      // (A function's own properties are unknown.) In place, past any arm
+      // running now: an arm that copied one before sees it unknown at
+      // its end (`runArm`), so its branch makes it unknown too.
       for (const o of objs) {
+        if (this.writes) this.wroteObj(o);
         if (o.t === 'fn') {
-          if (o.p && o.p.size) { this.touch(o); for (const k of Array.from(o.p.keys())) { if (!isUnk(o.p.get(k))) changed = true; o.p.set(k, unk(LOST)); } }
-        } else { changed = true; this.lose(o); }
+          if (o.p && o.p.size) for (const k of Array.from(o.p.keys())) { if (!isUnk(o.p.get(k))) changed = true; o.p.set(k, unk(LOST)); }
+        } else { changed = true; o.t = 'unk'; o.node = LOST; }
       }
       return changed;
     }
