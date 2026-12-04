@@ -236,6 +236,17 @@ function _nicelistHostFromUrl(url) {
   return host.toLowerCase();
 }
 
+// `s.replace(/[^a-z0-9.-].*$/, '')` without retrying every non-host
+// character of a long run: cut at the leftmost such character that has
+// no line break after it, which is the last line break when there is
+// one after the first such character.
+function _nicelistCutAtNonHost(s) {
+  const i = s.search(/[^a-z0-9.-]/);
+  if (i < 0) return s;
+  const lb = Math.max(s.lastIndexOf('\n'), s.lastIndexOf('\r'), s.lastIndexOf('\u2028'), s.lastIndexOf('\u2029'));
+  return s.slice(0, lb > i ? lb : i);
+}
+
 /**
  * Returns true when `host` equals a nicelist entry OR is a subdomain of
  * one (label-boundary match, so `malicious-amazonaws.com` does NOT match
@@ -320,7 +331,7 @@ function isNicelisted(value, type) {
       if (at < 0) return false;
       // Strip anything after the first non-host character (stray `>`,
       // trailing `)`, whitespace, …) so the matcher only sees the domain.
-      const host = addr.slice(at + 1).toLowerCase().replace(/[^a-z0-9.-].*$/, '');
+      const host = _nicelistCutAtNonHost(addr.slice(at + 1).toLowerCase());
       return _nicelistHostMatches(host);
     }
     default:

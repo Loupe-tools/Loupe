@@ -823,7 +823,7 @@ class PeRenderer {
       if (mod && mod.length > 32) {
         // mod is framed by 16 padding bytes each side in the official layout;
         // strip when present.
-        const trimmed = mod.replace(/^\x00+|[\x00\xff]+$/g, '');
+        const trimmed = mod.replace(/^\x00+/, '').replace(/(?<![\x00\xff])[\x00\xff]+$/, '');
         info.mod = trimmed;
         // Parse key=value build settings from mod (Go 1.18+)
         const settingLines = trimmed.split('\n');

@@ -263,7 +263,7 @@ const JavaBehaviour = (() => {
   const LOCKED_EXT_RE = /^\.(?:locked|crypt|crypted|encrypted|enc|crypto|lck|pay2?decrypt)$/i;
   const JNDI_STR_RE = /\$\{jndi:(?:ldaps?|rmi|dns|iiop|corba|nis|nds|http):/i;
   const JNDI_URL_RE = /^(?:ldaps?|rmi|iiop|corba):\/\/([^/:\s?#]+)/i;
-  const URL_RE = /^(?:https?|ftp):\/\/([^/:\s?#"'<>]+)[^\s"'<>]*$/i;
+  const URL_RE = /^(?:https?|ftp):\/\/(?=[^\s"'<>]*$)([^/:\s?#"'<>]+)[^\s"'<>]*$/i;
   const EXE_URL_RE = /\.(?:jar|exe|dll|scr|msi|ps1|bat|cmd|vbs|hta|sh|class|bin|so|dylib)(?:[?#].*)?$/i;
   const IP_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
   // Package repositories, where build tools and launchers fetch libraries.
@@ -835,7 +835,7 @@ const JavaBehaviour = (() => {
         };
         walk(json, false, 0);
       } else if (/(?:^|\/)(?:plugin|paper-plugin|bungee)\.yml$/.test(p)) {
-        for (const m of text.matchAll(/^\s*(?:main|bootstrapper|loader)\s*:\s*['"]?([\w$.]+)/gm)) add(m[1]);
+        for (const m of text.matchAll(/^[^\S\r\n\u2028\u2029]*(?:main|bootstrapper|loader)\s*:\s*['"]?([\w$.]+)/gm)) add(m[1]);
       } else if (/^META-INF\/services\//.test(p)) {
         for (const line of text.split(/\r?\n/)) add(line.replace(/#.*/, ''));
       }

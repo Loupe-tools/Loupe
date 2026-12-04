@@ -76,7 +76,7 @@ class EvtxDetector {
         const prov = ev.provider || '';
         if (sysmonEids.has(eid) ? !/sysmon/i.test(prov) : (p[4] && prov && !p[4].test(prov))) continue;
         counts.set(eid, (counts.get(eid) || 0) + 1);
-        if (eid === 10 && /TargetImage=[^|]*\\lsass\.exe\b/i.test(ev.eventData || '')) lsass++;
+        if (eid === 10 && /(?:^|\|)(?=([^|]*?TargetImage=))\1[^|]*\\lsass\.exe\b/i.test(ev.eventData || '')) lsass++;
       }
 
       for (const [eid, desc, severity, riskEsc] of EvtxDetector._SUSPICIOUS_PATTERNS) {
@@ -307,7 +307,7 @@ class EvtxDetector {
 
         // ── Process paths ──
         if (processKeys.has(key)) {
-          const lower = val.toLowerCase().replace(/\0+$/, '');
+          const lower = val.toLowerCase().replace(/(?<!\0)\0+$/, '');
           if (lower && !boringPaths.has(lower) && /^[a-z]:\\/i.test(val)) {
             add(IOC.PROCESS, val, 'medium');
           }
@@ -316,7 +316,7 @@ class EvtxDetector {
 
         // ── Command lines ──
         if (cmdLineKeys.has(key)) {
-          const trimmed = val.replace(/\0+$/, '').trim();
+          const trimmed = val.replace(/(?<!\0)\0+$/, '').trim();
           // Skip very short or boring command lines
           if (trimmed.length > 5 && !/^"?[A-Z]:\\Windows\\System32\\svchost\.exe"?\s*-k\s/i.test(trimmed)) {
             add(IOC.COMMAND_LINE, trimmed, 'medium');
@@ -352,12 +352,12 @@ class EvtxDetector {
 
         // ── Usernames ──
         if (usernameKeys.has(key)) {
-          const user = val.trim().replace(/\0+$/, '');
+          const user = val.trim().replace(/(?<!\0)\0+$/, '');
           if (!user || isBoringUser(user)) continue;
 
           // Try to pair with a domain field from the same event
           const domainKey = userDomainPairs[key];
-          const domain = domainKey && kvMap[domainKey] ? kvMap[domainKey].trim().replace(/\0+$/, '') : '';
+          const domain = domainKey && kvMap[domainKey] ? kvMap[domainKey].trim().replace(/(?<!\0)\0+$/, '') : '';
 
           if (domain && !isBoringDomain(domain)) {
             add(IOC.USERNAME, domain + '\\' + user, 'medium');
@@ -377,7 +377,7 @@ class EvtxDetector {
 
       // ── Scan entire eventData for URLs ──
       for (const m of ev.eventData.matchAll(/https?:\/\/[^\s"'<>()\[\]{}\x00-\x1F|]{6,}/g)) {
-        add(IOC.URL, m[0].replace(/[.,;:!?)\]>]+$/, ''), 'medium');
+        add(IOC.URL, m[0].replace(/(?<![.,;:!?)\]>])[.,;:!?)\]>]+$/, ''), 'medium');
       }
 
       // ── Scan for file paths not caught by key matching ──

@@ -122,7 +122,7 @@ const LoupeReportMarkdown = (() => {
     }
     // GFM splits a table row at any `|` not preceded by an odd number of
     // backslashes (it pairs them up first), code span or not.
-    if (o.table) t = t.replace(/(\\*)\|/g, (m, bs) => bs + (bs.length % 2 ? '\\' : '') + '\\|');
+    if (o.table) t = t.replace(/(?<!\\)(\\*)\|/g, (m, bs) => bs + (bs.length % 2 ? '\\' : '') + '\\|');
     const ticks = '`'.repeat(longestRun(t, '`') + 1);
     const pad = (t[0] === '`' || t[t.length - 1] === '`' || (t[0] === ' ' && t[t.length - 1] === ' ')) ? ' ' : '';
     return ticks + pad + t + pad + ticks + more;

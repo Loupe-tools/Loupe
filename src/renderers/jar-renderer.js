@@ -633,7 +633,7 @@ class JarRenderer {
       </div>`;
       return wrap;
     }
-    const simpleName = row.name.replace(/\//g, '.').replace(/.*\./, '');
+    const simpleName = row.name.replace(/\//g, '.').replace(/(?<![^\n\r\u2028\u2029]).*\./, '');
     const bannerHTML = `<div class="jar-banner">
       <span class="jar-banner-icon">☕</span>
       <div>
@@ -821,7 +821,7 @@ class JarRenderer {
       html += `<tr>
         <td title="${this._esc(name)}">${this._esc(name.length > 60 ? '...' + name.slice(-57) : name)}</td>
         <td>${this._esc(c.java)}</td>
-        <td title="${this._esc(c.superName.replace(/\//g, '.'))}">${this._esc(c.superName.replace(/.*\//, ''))}</td>
+        <td title="${this._esc(c.superName.replace(/\//g, '.'))}">${this._esc(c.superName.replace(/(?<![^\n\r\u2028\u2029]).*\//, ''))}</td>
         <td>${c.flags.join(', ')}</td>
         <td>${c.methods}</td>
         <td>${c.cp}</td>
@@ -841,7 +841,7 @@ class JarRenderer {
       if (typeof v !== 'string') continue;
       const isUrl = /^(https?|ldaps?|rmi|ftp):\/\//.test(v);
       const prefix = s.index !== undefined ? `<span class="jar-cp-index">#${s.index}</span> `
-        : s.unit ? `<span class="jar-cp-index">${this._esc(s.unit.replace(/.*\//, ''))}</span> ` : '';
+        : s.unit ? `<span class="jar-cp-index">${this._esc(s.unit.replace(/(?<![^\n\r\u2028\u2029]).*\//, ''))}</span> ` : '';
       html += `<div class="jar-string-entry${isUrl ? ' jar-string-url' : ''}">${prefix}<code>${this._esc(v.length > 200 ? v.substring(0, 200) + '…' : v)}</code></div>`;
     }
     html += '</div>';
@@ -881,7 +881,7 @@ class JarRenderer {
     for (const [pkg, classes] of Object.entries(grouped).sort((a, b) => a[0].localeCompare(b[0]))) {
       html += `<div class="jar-ref-group"><strong>${this._esc(pkg)}</strong>`;
       for (const c of classes.sort()) {
-        const simple = c.replace(/.*\./, '');
+        const simple = c.replace(/(?<![^\n\r\u2028\u2029]).*\./, '');
         html += `<span class="jar-ref-class">${this._esc(simple)}</span>`;
       }
       html += '</div>';

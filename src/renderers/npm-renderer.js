@@ -55,7 +55,7 @@ class NpmRenderer {
   //    Case-insensitive. Expanded from common supply-chain-malware reports.
   // `node -e` alone is how a package runs a one-liner that requires its own
   // script (core-js); what the inline code does is what the rest matches.
-  static CRITICAL_CMD_RE = /(?:\bcurl\s+[^|&;]*(?:https?:|\|)|\bwget\s+[^|&;]*https?:|\beval\s*\(|\bnew\s+Function\s*\(|\bbash\s+-c\b|\bsh\s+-c\b|\bpowershell\s|\bpwsh\s|\binvoke-expression\b|\biex\s*\(|\biwr\s+|\binvoke-webrequest\b|\bbase64\s+-d\b|\batob\s*\(|\bchild_process\b|\bspawn\s*\(|\bexec\s*\(|\brequire\s*\(\s*['"]child_process|\bBuffer\.from\s*\([^)]*['"]base64)/i;
+  static CRITICAL_CMD_RE = /(?:(?:^|[|&;])(?=([^|&;]*?\bcurl\s))\1[^|&;]*(?:https?:|\|)|(?:^|[|&;])(?=([^|&;]*?\bwget\s))\2[^|&;]*https?:|\beval\s*\(|\bnew\s+Function\s*\(|\bbash\s+-c\b|\bsh\s+-c\b|\bpowershell\s|\bpwsh\s|\binvoke-expression\b|\biex\s*\(|\biwr\s+|\binvoke-webrequest\b|\bbase64\s+-d\b|\batob\s*\(|\bchild_process\b|\bspawn\s*\(|\bexec\s*\(|\brequire\s*\(\s*['"]child_process|\bBuffer\.from\s*\([^)]{0,1024}['"]base64)/i;
 
   // Commands that *download* / *write* something but aren't yet eval. Still
   // worth flagging as high — supply-chain droppers often stage first, eval
@@ -1025,7 +1025,7 @@ class NpmRenderer {
     const m = parsed.manifest || {};
     const a = m.author;
     if (typeof a === 'string') {
-      const r = a.match(/^([^<]+?)(?:\s+<([^>]+)>)?(?:\s+\(([^)]+)\))?\s*$/);
+      const r = a.match(/^([^<]*?[^<\s]|\s)(?:\s+<([^>]+)>)?(?:\s+\(([^()]+)\))?\s*$/);
       if (r) { parsed.authorName = (r[1] || '').trim() || null; parsed.authorEmail = r[2] || null; }
       else { parsed.authorName = a; }
     } else if (a && typeof a === 'object') {

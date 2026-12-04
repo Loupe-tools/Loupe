@@ -110,7 +110,7 @@ class XsltRenderer {
     // `'…'` (XML allows either) so `<msxsl:script language='JScript'>`
     // does not evade detection. Greedy `[^"]+` / `[^']+` are bounded by
     // their own delimiter; the trailing `[^>]*` is bounded by `>`.
-    const scriptRe = /<msxsl:script\b[^>]*\blanguage\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>/gi;
+    const scriptRe = /<msxsl:script\b(?:[^<>]|<(?!msxsl:script))*\blanguage\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>/gi;
     for (const m of normalized.matchAll(scriptRe)) {
       const lang = m[1] || m[2];
       pushIOC(f, {
@@ -130,7 +130,7 @@ class XsltRenderer {
     // SAFETY: bounded — quoted-attr alternation accepts both `"…"` and
     // `'…'` to match XML attribute syntax; greedy charclass bounded by
     // its own delimiter.
-    const includeRe = /<xsl:(include|import)\b[^>]*\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/gi;
+    const includeRe = /<xsl:(include|import)\b(?:[^<>]|<(?!xsl:(?:include|import)))*\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/gi;
     for (const m of normalized.matchAll(includeRe)) {
       const tag = m[1];
       const href = m[2] || m[3];
@@ -235,10 +235,10 @@ class XsltRenderer {
 
     // Mirror the analyzer's `language=…` gate so the UI script-block
     // count agrees with the IOC count.
-    const scriptRe = /<msxsl:script\b[^>]*\blanguage\s*=\s*(?:"[^"]+"|'[^']+')[^>]*>/gi;
+    const scriptRe = /<msxsl:script\b(?:[^<>]|<(?!msxsl:script))*\blanguage\s*=\s*(?:"[^"]+"|'[^']+')[^>]*>/gi;
     for (const _m of text.matchAll(scriptRe)) scripts++;
 
-    const includeRe = /<xsl:(include|import)\b[^>]*\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/gi;
+    const includeRe = /<xsl:(include|import)\b(?:[^<>]|<(?!xsl:(?:include|import)))*\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/gi;
     let m;
     while ((m = includeRe.exec(text)) !== null) {
       const href = m[2] || m[3];

@@ -104,7 +104,7 @@ const TextShape = (() => {
   // epoch seconds or milliseconds, a bare time; bracketed or after a
   // syslog `<PRI>`.
   function timestamped(ls) {
-    const TS = /^\s*(?:<\d{1,3}>\s*\d?\s*)?[[(]?(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.](?:\d{1,2}|[A-Za-z]{3})[-/.]\d{2,4}|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,?\s|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2}\b|\d{10}(?:\d{3})?\b|\d{1,2}:\d{2}:\d{2})/i;
+    const TS = /^\s*(?:<\d{1,3}>\s*(?:\d\s*)?)?[[(]?(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.](?:\d{1,2}|[A-Za-z]{3})[-/.]\d{2,4}|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,?\s|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2}\b|\d{10}(?:\d{3})?\b|\d{1,2}:\d{2}:\d{2})/i;
     let n = 0;
     for (const l of ls) if (TS.test(l)) n++;
     return n * 2 > ls.length;

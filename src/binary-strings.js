@@ -113,11 +113,14 @@ const BinaryStrings = (() => {
   //
   // INVARIANT: the *inner* character class (used inside the `(?:…SEP)+`
   // group) MUST exclude the path separator. PDB_WIN_RX already excludes
-  // both `\` and `/`; PDB_NIX_RX excludes `/`. See the ReDoS audit
-  // comment above the regex block — relaxing this makes the pattern
-  // catastrophically-backtracking on path-rich corpora.
+  // both `\` and `/`. See the ReDoS audit comment above the regex block —
+  // relaxing this makes the pattern catastrophically-backtracking on
+  // path-rich corpora. PDB_NIX_RX is one directory and then a tail that
+  // may hold more (the same paths, with nothing for a loop to retry);
+  // the tail stops at `:`, which also starts a match, so a run of
+  // `/x:` costs one pass.
   const PDB_WIN_RX = /\b[A-Za-z]:\\(?:[^\\\/<>:"|?*\r\n\x00]+\\)+[^\\\/<>:"|?*\r\n\x00]+\.pdb\b/g;
-  const PDB_NIX_RX = /(?:^|[\s"'>:])(\/(?:[^\s"'<>|?*\r\n\x00\/]+\/)+[^\s"'<>|?*\r\n\x00]+\.pdb)\b/g;
+  const PDB_NIX_RX = /(?:^|[\s"'>:])(\/[^\s"'<>|?*\r\n\x00\/]+\/[^\s"'<>|?*\r\n\x00:]+\.pdb)\b/g;
 
   // User-home / build-host Windows paths — strong attribution signal.
   // The PDB rx picks up `*.pdb`; this one picks up everything else in the
@@ -192,7 +195,7 @@ const BinaryStrings = (() => {
       v = v.trim();
       // Strip trailing punctuation that commonly attaches to paths in
       // binary strings (`"`, `'`, `)`, `:`, `,`, `;`).
-      v = v.replace(/[)\]}>"'`,;:]+$/, '');
+      v = v.replace(/(?<![)\]}>"'`,;:])[)\]}>"'`,;:]+$/, '');
       if (!v) continue;
       // Reject clearly-UI strings — anything without at least one letter
       // + one digit/separator is usually a format-string fragment.

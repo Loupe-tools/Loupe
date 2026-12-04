@@ -19,11 +19,11 @@ class PlistRenderer {
     { re: /(?:LaunchAgents|LaunchDaemons)\/\./i, label: 'Hidden LaunchAgent/Daemon Path', desc: 'Path references a dot-prefixed (hidden) file in LaunchAgents/LaunchDaemons', mitre: 'T1543.004', sev: 'high' },
     { re: /base64/i, label: 'Base64 Reference', desc: 'References to base64 encoding/decoding — potential obfuscation', mitre: 'T1140', sev: 'medium' },
     { re: /chmod\s+[+0-7]*x/i, label: 'chmod Executable', desc: 'Makes a file executable — potential payload staging', mitre: 'T1222.002', sev: 'medium' },
-    { re: /(?:open\s+-a|\/Applications\/.*\.app)/i, label: 'Application Launch', desc: 'Launches an application — could be used for execution or masquerading', mitre: 'T1204.002', sev: 'low' },
+    { re: /(?:open\s+-a|\/Applications\/.{0,1024}\.app)/i, label: 'Application Launch', desc: 'Launches an application — could be used for execution or masquerading', mitre: 'T1204.002', sev: 'low' },
     { re: /(?:defaults\s+write|PlistBuddy)/i, label: 'Plist Modification Command', desc: 'Modifies property lists via command line — potential persistence or config manipulation', mitre: 'T1647', sev: 'medium' },
     { re: /(?:security\s+(?:add-trusted-cert|delete-certificate|authorizationdb))/i, label: 'Certificate/Auth Manipulation', desc: 'Manipulates system certificates or authorization database', mitre: 'T1553.004', sev: 'high' },
     { re: /(?:pkill|killall|kill\s+-9)/i, label: 'Process Termination', desc: 'Kills processes — could disable security tools', mitre: 'T1489', sev: 'medium' },
-    { re: /(?:networksetup|scutil|ifconfig).*(?:proxy|dns)/i, label: 'Network Configuration Change', desc: 'Modifies network settings — potential traffic interception', mitre: 'T1090', sev: 'high' },
+    { re: /(?:networksetup|scutil|ifconfig).{0,1024}(?:proxy|dns)/i, label: 'Network Configuration Change', desc: 'Modifies network settings — potential traffic interception', mitre: 'T1090', sev: 'high' },
   ];
 
   // ── Security-relevant plist keys ────────────────────────────────────────

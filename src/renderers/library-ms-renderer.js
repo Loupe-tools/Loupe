@@ -179,13 +179,19 @@ class LibraryMsRenderer {
   static _extractLocations(text) {
     const out = [];
     const tagRe = /<(url|simpleLocation)[^>]*>([\s\S]*?)<\/\1>/gi;
+    // Only up to the last closing tag: an opener after it has none to
+    // reach, and would scan the rest of the text.
+    const closeRe = /<\/(?:url|simpleLocation)>/gi;
+    let upTo = 0;
     let m;
-    while ((m = tagRe.exec(text)) !== null) {
+    while ((m = closeRe.exec(text)) !== null) upTo = m.index + m[0].length;
+    const head = text.slice(0, upTo);
+    while ((m = tagRe.exec(head)) !== null) {
       const tag = m[1];
       const inner = m[2];
       // <simpleLocation> wraps a <url> child — extract that, otherwise
       // use the inner text directly.
-      const urlChild = inner.match(/<url[^>]*>([\s\S]*?)<\/url>/i);
+      const urlChild = /<\/url>/i.test(inner) ? inner.match(/<url[^>]*>([\s\S]*?)<\/url>/i) : null;
       const value = (urlChild ? urlChild[1] : inner).trim();
       if (!value) continue;
       const kind = LibraryMsRenderer._classifyLocation(value);

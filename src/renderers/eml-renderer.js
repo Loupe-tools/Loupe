@@ -258,7 +258,7 @@ class EmlRenderer {
       const pushUrl = (url, note, severity, raw) => {
         if (!url) return;
         // Strip common trailing punctuation that is usually not part of the URL
-        const clean = url.replace(/[.,;:!?)\]>'"]+$/, '');
+        const clean = url.replace(/(?<![.,;:!?)\]>'"])[.,;:!?)\]>'"]+$/, '');
         const key = clean.toLowerCase();
         if (seenUrls.has(key)) return;
         seenUrls.add(key);
@@ -288,7 +288,7 @@ class EmlRenderer {
           // SafeLink has bypassed the vendor's click-time check by the
           // time an analyst is reading the message, so it warrants a
           // closer look than a bare in-body URL.
-          const innerClean = (unwrapped.originalUrl || '').replace(/[.,;:!?)\]>'"]+$/, '');
+          const innerClean = (unwrapped.originalUrl || '').replace(/(?<![.,;:!?)\]>'"])[.,;:!?)\]>'"]+$/, '');
           const innerKey = innerClean.toLowerCase();
           if (innerClean && !seenUrls.has(innerKey)) {
             seenUrls.add(innerKey);
@@ -328,7 +328,7 @@ class EmlRenderer {
       };
 
 
-      const EMAIL_RE  = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+      const EMAIL_RE  = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
       const URL_RE    = /https?:\/\/[^\s"'<>()]+/gi;
       const IPV4_RE   = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g;
 
@@ -394,7 +394,8 @@ class EmlRenderer {
         // but defence in depth is cheap.)
         let dn = email.from;
         let prev;
-        do { prev = dn; dn = dn.replace(/<[^>]*>/g, ''); } while (dn !== prev);
+        // (Only up to the last `>`: a `<` after it has no tag to end.)
+        do { prev = dn; const gt = dn.lastIndexOf('>') + 1; dn = dn.slice(0, gt).replace(/<[^>]*>/g, '') + dn.slice(gt); } while (dn !== prev);
         const displayName = dn.replace(/["']/g, '').trim().toLowerCase();
         const authorityWords = /\b(ceo|cfo|cto|coo|ciso|director|president|vp|admin|administrator|support|helpdesk|hr|payroll|it department|security|finance|accounting|legal)\b/i;
         const freemailDomains = /^(gmail\.com|yahoo\.com|outlook\.com|hotmail\.com|protonmail\.com|aol\.com|mail\.com|yandex\.com|gmx\.com|icloud\.com|zoho\.com|live\.com)$/i;
@@ -593,14 +594,14 @@ class EmlRenderer {
       // Emitted as IOC.URL (not PATTERN) so they land in the IOCs pane with
       // the same click-to-copy / navigate behaviour as every other URL.
       if (email.bodyHtml) {
-        const imgMatches = email.bodyHtml.match(/<img[^>]+>/gi) || [];
+        const imgMatches = email.bodyHtml.slice(0, email.bodyHtml.lastIndexOf('>') + 1).match(/<img[^>]+>/gi) || [];
         for (const img of imgMatches) {
           if (/width\s*[=:]\s*["']?[01](?:px)?["']?/i.test(img) &&
               /height\s*[=:]\s*["']?[01](?:px)?["']?/i.test(img)) {
             const srcM = img.match(/src\s*=\s*["']?([^"'\s>]+)/i);
             if (srcM && /^https?:\/\//i.test(srcM[1])) {
               // Override any earlier in-body push with the richer note
-              const clean = srcM[1].replace(/[.,;:!?)\]>'"]+$/, '');
+              const clean = srcM[1].replace(/(?<![.,;:!?)\]>'"])[.,;:!?)\]>'"]+$/, '');
               const existing = f.externalRefs.find(r => r.type === IOC.URL && r.url === clean);
               if (existing) {
                 existing.note = 'Tracking pixel (1x1 image)';
@@ -768,7 +769,7 @@ class EmlRenderer {
       // gated) are attached as metadata on the container row, not synthetic rows.
       const ctRaw = partHeaders['content-type'] || '';
       const fnGuess = this._extractFilename(cd) || this._extractFilename(ctRaw) || '';
-      if (pct.includes('ms-tnef') || /winmail\.dat/i.test(fnGuess) || /name=.*winmail/i.test(ctRaw)) {
+      if (pct.includes('ms-tnef') || /winmail\.dat/i.test(fnGuess) || /^(?=(.*?name=))\1.*winmail/im.test(ctRaw)) {
         const decoded = this._decodeBodyBinary(partBody, cte);
         const innerNames = this._extractTnefInnerNames(decoded);
         const container = {
@@ -810,7 +811,7 @@ class EmlRenderer {
 
   _extractFilename(headerVal) {
     // Try filename*= (RFC 5987) first, then filename=
-    let m = headerVal.match(/filename\*\s*=\s*[^']*'[^']*'([^;\s"]+)/i);
+    let m = headerVal.match(/filename\*\s*=[^']{0,64}'[^']{0,64}'([^;\s"]+)/i);
     if (m) return decodeURIComponent(m[1]);
     m = headerVal.match(/filename\s*=\s*"?([^";\n]+)"?/i);
     if (m) return m[1].trim();
@@ -936,13 +937,16 @@ class EmlRenderer {
           if (name === 'style') {
 
             // Comprehensive CSS XSS sanitization
-            const cleanStyle = attr.value
+            // (`url(…)` only up to the last `)`: one after it has none to reach,
+            // and would scan the rest of the value.)
+            const preStyle = attr.value
               .replace(/expression\s*\(/gi, '')
               .replace(/javascript\s*:/gi, '')
               .replace(/vbscript\s*:/gi, '')
               .replace(/-moz-binding\s*:/gi, '')
-              .replace(/behavior\s*:/gi, '')
-              .replace(/url\s*\([^)]*\)/gi, '')  // Remove all url() to prevent data: exploits
+              .replace(/behavior\s*:/gi, '');
+            const rp = preStyle.lastIndexOf(')') + 1;
+            const cleanStyle = (preStyle.slice(0, rp).replace(/url\s*\([^)]*\)/gi, '') + preStyle.slice(rp))  // Remove all url() to prevent data: exploits
               .replace(/\\[0-9a-f]{1,6}/gi, ''); // Remove unicode escapes that could spell javascript
             el.setAttribute(name, cleanStyle);
           } else {

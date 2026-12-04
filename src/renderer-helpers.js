@@ -18,6 +18,58 @@ function pushExternalRef(findings, ref) {
 }
 
 /**
+ * Where the last `</name …>` closing tag of a text ends, or 0 when it has
+ * none. A pattern that runs from an opening tag to its closing tag
+ * (`<script…>[\s\S]*?<\/script\b[^>]*>`) scans from every opener to
+ * the end of the text when no closer follows, so many openers and no
+ * closer cost the text's length squared; searching only up to here
+ * gives every opener it tries a closer, and finds the same matches (none
+ * can end after the last closer).
+ * @param {string} text
+ * @param {string} name  tag name (letters, digits, `:`)
+ * @returns {number}
+ */
+function lastCloseTagEnd(text, name) {
+  const gt = text.lastIndexOf('>');
+  if (gt < 0) return 0;
+  /* safeRegex: builtin */
+  const re = new RegExp('<\\/' + name + '\\b', 'gi');
+  let last = -1;
+  let m;
+  while ((m = re.exec(text)) !== null) { if (m.index < gt) last = m.index; else break; }
+  return last < 0 ? 0 : text.indexOf('>', last) + 1;
+}
+
+/**
+ * The `<script … language=X …>…</script>` blocks of a text, as
+ * `/<script[^>]*language\s*=\s*["']?([^"'\s>]+)["']?[^>]*>([\s\S]*?)<\/script>/gi`
+ * finds them, a tag at a time: that regex tried each `<script` against the
+ * rest of the file, so many tags with no `</script>` after them cost the
+ * file's length squared.
+ * @param {string} text
+ * @returns {Array<{language: string, code: string}>}  code untrimmed
+ */
+function scriptBlocksWithLanguage(text) {
+  const out = [];
+  const open = /<script/gi;
+  const close = /<\/script>/gi;
+  const tag = /^<script[^>]*language\s*=\s*["']?([^"'\s>]+)["']?[^>]*>$/i;
+  let m;
+  while ((m = open.exec(text)) !== null) {
+    const gt = text.indexOf('>', m.index);
+    if (gt < 0) break;
+    const t = tag.exec(text.slice(m.index, gt + 1));
+    if (!t) continue;
+    close.lastIndex = gt + 1;
+    const c = close.exec(text);
+    if (!c) break;
+    out.push({ language: t[1], code: text.slice(gt + 1, c.index) });
+    open.lastIndex = c.index + c[0].length;
+  }
+  return out;
+}
+
+/**
  * Mirror `findings.detections[]` into `externalRefs` as `IOC.PATTERN` rows.
  * Appends — does not overwrite existing externalRefs.
  * @param {object} findings

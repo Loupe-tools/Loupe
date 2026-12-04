@@ -458,7 +458,9 @@ class SqliteRenderer {
   _parseColumns(sql) {
     if (!sql) return [];
     // Match CREATE TABLE ... ( col1 type, col2 type, ... )
-    const m = sql.match(/\(\s*([\s\S]+?)\s*\)\s*$/);
+    // (From the first `(`: the leftmost match. A body of white space only
+    // gives no columns, as no match does.)
+    const m = sql.match(/^[^(]*\(\s*(\S(?:[\s\S]*?\S)?)\s*\)\s*$/);
     if (!m) return [];
     const body = m[1];
     const cols = [];

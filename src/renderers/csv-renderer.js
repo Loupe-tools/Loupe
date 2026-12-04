@@ -748,7 +748,7 @@ class CsvRenderer {
     const DANGER_RE = /(cmd(?:\.exe)?\s*[|/]|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|\bDDE(?:AUTO)?\b|MSEXCEL\|['"]|MSExcel\|['"]|\b(?:HYPERLINK|WEBSERVICE|IMPORTXML|IMPORTDATA|IMPORTHTML)\s*\()/i;
     // A line worth splitting into cells: one of the four characters at
     // the start of a cell, whichever delimiter the file uses.
-    const CELL_START_RE = /(?:^|[,;\t|])[ \t]*["']?[ \t]*[=+\-@]/;
+    const CELL_START_RE = /[=+\-@](?<=(?:^|[,;\t|])[ \t]*(?:["'][ \t]*)?.)/;
 
     let pos = 0;
     for (let lineNo = 1; pos < text.length && !dangerHit; lineNo++) {
@@ -856,6 +856,6 @@ class CsvRenderer {
     if (ch === '@') return /^@[A-Za-z_][\w.]*\(|\|/.test(c);
     if (ch !== '+' && ch !== '-') return false;
     if (/^[+-][\d\s.,:/()%+*^-]*$/.test(c)) return false;
-    return /[A-Za-z_][\w.]*\(|\||![$]?[A-Za-z]{1,3}[$]?\d/.test(c);
+    return /\((?<=[A-Za-z_][\w.]*\()|\||![$]?[A-Za-z]{1,3}[$]?\d/.test(c);
   }
 }

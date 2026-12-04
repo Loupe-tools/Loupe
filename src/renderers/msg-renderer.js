@@ -436,13 +436,16 @@ class MsgRenderer {
           const n = a.name.toLowerCase(); if (!ATTR.has(n)) continue;
           if (n === 'style') {
             // Comprehensive CSS XSS sanitization
-            const cleanStyle = a.value
+            // (`url(…)` only up to the last `)`: one after it has none to reach,
+            // and would scan the rest of the value.)
+            const preStyle = a.value
               .replace(/expression\s*\(/gi, '')
               .replace(/javascript\s*:/gi, '')
               .replace(/vbscript\s*:/gi, '')
               .replace(/-moz-binding\s*:/gi, '')
-              .replace(/behavior\s*:/gi, '')
-              .replace(/url\s*\([^)]*\)/gi, '')  // Remove all url() to prevent data: exploits
+              .replace(/behavior\s*:/gi, '');
+            const rp = preStyle.lastIndexOf(')') + 1;
+            const cleanStyle = (preStyle.slice(0, rp).replace(/url\s*\([^)]*\)/gi, '') + preStyle.slice(rp))  // Remove all url() to prevent data: exploits
               .replace(/\\[0-9a-f]{1,6}/gi, ''); // Remove unicode escapes that could spell javascript
             el.setAttribute(n, cleanStyle);
           }

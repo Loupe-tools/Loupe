@@ -208,7 +208,7 @@ class CodeFormatter {
         const last = out[out.length - 1];
         if (last === ' ') { out.pop(); outLen -= 1; continue; }
         // Trim trailing spaces inside a concatenated chunk.
-        const trimmed = last.replace(/[ \t]+$/, '');
+        const trimmed = last.replace(/(?<![ \t])[ \t]+$/, '');
         if (trimmed !== last) {
           outLen -= (last.length - trimmed.length);
           if (trimmed.length === 0) out.pop();
@@ -531,7 +531,7 @@ class CodeFormatter {
       // Trim trailing whitespace on the tail piece, if any.
       if (out.length > 0) {
         const last = out[out.length - 1];
-        const trimmed = last.replace(/[ \t]+$/, '');
+        const trimmed = last.replace(/(?<![ \t])[ \t]+$/, '');
         if (trimmed !== last) {
           outLen -= (last.length - trimmed.length);
           if (trimmed.length === 0) out.pop();
@@ -724,7 +724,7 @@ class CodeFormatter {
       while (out.length > 0) {
         const last = out[out.length - 1];
         if (last === ' ' || last === '\t') { out.pop(); outLen -= last.length; continue; }
-        const trimmed = last.replace(/[ \t]+$/, '');
+        const trimmed = last.replace(/(?<![ \t])[ \t]+$/, '');
         if (trimmed !== last) {
           outLen -= (last.length - trimmed.length);
           if (trimmed.length === 0) out.pop();
@@ -1001,7 +1001,7 @@ class CodeFormatter {
       while (out.length > 0) {
         const last = out[out.length - 1];
         if (last === ' ' || last === '\t') { out.pop(); outLen -= last.length; continue; }
-        const trimmed = last.replace(/[ \t]+$/, '');
+        const trimmed = last.replace(/(?<![ \t])[ \t]+$/, '');
         if (trimmed !== last) {
           outLen -= (last.length - trimmed.length);
           if (trimmed.length === 0) out.pop();

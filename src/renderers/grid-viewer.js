@@ -919,7 +919,7 @@ class GridViewer {
    *  a known kind string is accepted verbatim and the sniffer skipped. */
   _isIdentityColumnName(name) {
     const s = String(name || '').toLowerCase();
-    const norm = s.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    const norm = s.replace(/[^a-z0-9]+/g, '_').replace(/^_+/, '').replace(/(?<!_)_+$/, '');
     if (/^(?:user|userid|user_id|username|user_name|userprincipalname|upn|principal|email|mail)$/.test(norm)) return true;
     if (/^(?:account|actor|owner)(?:id|name|user|email|upn)$/.test(norm)) return true;
     if (/^(?:account|actor|owner)(?:_|$)/.test(norm) && /(?:^|_)(?:id|name|user|email|upn)$/.test(norm)) return true;
@@ -965,7 +965,7 @@ class GridViewer {
     const TS_RE = /^(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)$/;
     const NUM_RE = /^-?\d+(?:\.\d+)?$/;
     const HEX_RE = /^[0-9a-fA-F]+$/;
-    const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+    const EMAIL_RE = /^[^\s@<>]+@(?=[^\s@<>]+$)[^\s@<>]+\.[^\s@<>]+$/;
 
     for (const r of sampleIdxs) {
       const row = this._rowAt(r);

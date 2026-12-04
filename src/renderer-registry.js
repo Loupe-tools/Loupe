@@ -736,7 +736,7 @@ class RendererRegistry {
         const h = ctx.head200;
         // .inf: starts with [Version] (case-insensitive)
         // Comment lines (`;`) may come first.
-        if (/^\s*\[version\]/im.test(ctx.head500)) return true;
+        if (/^[^\S\r\n\u2028\u2029]*\[version\]/im.test(ctx.head500)) return true;
         // .sct: XML scriptlet — <scriptlet>, <registration>, or <?XML version=…?>
         //       followed shortly by <script language=...>
         //       A <component> root is a .wsc and belongs to WsfRenderer.
@@ -806,7 +806,7 @@ class RendererRegistry {
         if (/#pragma\s+namespace/i.test(h)) return true;
         // `instance of Class {` opens a line; "an instance of Date" in a
         // comment is prose.
-        if (/^\s*instance\s+of\s+[A-Za-z_]\w*(?:\s+as\s+\$\w+)?\s*(?:\{|$)/im.test(h)) return true;
+        if (/^[^\S\r\n\u2028\u2029]*instance\s+of\s+[A-Za-z_]\w*(?:\s+as\s+\$\w+)?\s*(?:\{|$)/im.test(h)) return true;
         return false;
       },
       description: 'Managed Object Format (.mof) — WMI Schema',
@@ -893,7 +893,7 @@ class RendererRegistry {
         if (/<job\b/i.test(h) || (/<package\b/i.test(h) && /<job\b/i.test(ctx.head500))) return true;
         if (/<\?job\b/i.test(h) || /<\?component\b/i.test(h)) return true;
         if (/<component\b(?![^>]*\bxmlns\s*=)/i.test(ctx.head500)) return true;
-        if (/^\s*\[ScriptFile\]/im.test(h)) return true;
+        if (/^[^\S\r\n\u2028\u2029]*\[ScriptFile\]/im.test(h)) return true;
         if (/<WSHSettings[\s>]/.test(h)) return true;
         return false;
       },
@@ -1227,7 +1227,7 @@ class RendererRegistry {
     else if (/\bdo\s+shell\s+script\b/i.test(head4k)) score += 3;
     if (/\bend\s+tell\b/i.test(head4k)) score += 2;
     if (/\bon\s+run\b|\bon\s+open\b|\bon\s+idle\b/i.test(head4k)) score += 2;
-    if (/\bset\s+\w[\w ]*\s+to\s+/i.test(head4k)) score += 1;
+    if (/\bset\s+\w(?:[\w ]*\w)?\s+to\s+/i.test(head4k)) score += 1;
     if (/\bwith\s+administrator\s+privileges\b/i.test(head4k)) score += 2;
     if (/\bthe\s+clipboard\b/i.test(head4k)) score += 1;
     if (/\bproperty\s+\w+\s*:/i.test(head4k)) score += 1;
@@ -1246,7 +1246,7 @@ class RendererRegistry {
     // highlighter's grammar) is JavaScript; JXA names its Application.
     if (/\bfunction\s+[\w$]+\s*\([^)]*\)\s*\{|\b(?:const|let)\s+[\w$]+\s*=/.test(head4k)
         && !/\bApplication\s*\(|\bObjC\.|\$\.NS\w+/.test(head4k)) score -= 6;
-    if (/^\s*#!/m.test(head4k) && !/osascript/i.test(head4k)) score -= 2;
+    if (/^[^\S\r\n\u2028\u2029]*#!/m.test(head4k) && !/osascript/i.test(head4k)) score -= 2;
     // Apache / Nginx CLF access-log shape: `host - - [date] "GET …"`.
     // One matching line is enough to veto the AppleScript claim — the
     // score drops below the cutoff regardless of any positive matches.
@@ -1524,7 +1524,7 @@ class RendererRegistry {
 
     // Bash / POSIX shell — `set -e`/`set -u`, `function name() {`,
     // `$1`/`$@` parameters, common builtins, `[[ … ]]`.
-    if (/^\s*set\s+-[eu]+\b/m.test(h)) scores.bash += 2;
+    if (/^[^\S\r\n\u2028\u2029]*set\s+-[eu]+\b/m.test(h)) scores.bash += 2;
     if (/\bfunction\s+\w+\s*\(\s*\)\s*\{/.test(h)) scores.bash += 2;
     if (/\b(?:if|while|for)\s+\[\[?[^\n]+\]\]?\s*;\s*then\b/.test(h)) scores.bash += 2;
     if (/\$\{?(?:[1-9]|@|\*|#|\?)\}?/.test(h)) scores.bash += 1;
@@ -1533,16 +1533,16 @@ class RendererRegistry {
 
     // Windows BAT/CMD — `@echo off`, `goto :label`, `%~dp0`,
     // `setlocal enabledelayedexpansion`, `%var%`, `:label` lines.
-    if (/^\s*@echo\s+(?:off|on)\b/im.test(h)) scores.bat += 2;
+    if (/^[^\S\r\n\u2028\u2029]*@echo\s+(?:off|on)\b/im.test(h)) scores.bat += 2;
     if (/\bsetlocal\b/i.test(h)) scores.bat += 2;
     if (/%~[dpnxfsa01-9]+\d*/i.test(h)) scores.bat += 2;
     if (/\bgoto\s+:?\w+/i.test(h)) scores.bat += 1;
-    if (/^\s*:\w+\s*$/m.test(h)) scores.bat += 1;
+    if (/^[^\S\r\n\u2028\u2029]*:\w+\s*$/m.test(h)) scores.bat += 1;
     if (/%\w+%/.test(h) && /\b(?:set|if|for|call)\b/i.test(h)) scores.bat += 1;
 
     // VBScript — `Option Explicit`, `Set obj = CreateObject(`,
     // `Sub … End Sub`, `Function … End Function`, `Wscript.`/`MsgBox`.
-    if (/^\s*Option\s+Explicit\b/im.test(h)) scores.vbs += 2;
+    if (/^[^\S\r\n\u2028\u2029]*Option\s+Explicit\b/im.test(h)) scores.vbs += 2;
     if (/\bSet\s+\w+\s*=\s*CreateObject\s*\(/i.test(h)) scores.vbs += 2;
     if (/\bDim\s+\w+(?:\s*,\s*\w+)*\s*$/im.test(h)) scores.vbs += 1;
     if (/\b(?:Sub|Function)\s+\w+[\s\S]{0,400}?\bEnd\s+(?:Sub|Function)\b/i.test(h)) scores.vbs += 2;
@@ -1553,7 +1553,7 @@ class RendererRegistry {
     // arrow `=>` paired with `const/let`, `=>`/`async function`, JSDoc.
     if (/\brequire\s*\(\s*['"]/.test(h)) scores.js += 2;
     if (/\bmodule\.exports\b|\bexports\.\w+\s*=/.test(h)) scores.js += 2;
-    if (/\bimport\s+[^\n;]+\s+from\s+['"]/.test(h)) scores.js += 2;
+    if (/\bimport\s+[^\n;\s](?:[^\n;]*?[^\n;\s])?\s+from\s+['"]/.test(h)) scores.js += 2;
     if (/\bexport\s+(?:default\s+)?(?:function|class|const|let|var)\b/.test(h)) scores.js += 2;
     if (/\b(?:const|let)\s+\w+\s*=\s*(?:\([^)]*\)|\w+)\s*=>/.test(h)) scores.js += 1;
     if (/\basync\s+function\s+\w+/.test(h)) scores.js += 1;
@@ -1562,12 +1562,12 @@ class RendererRegistry {
     // the bundler runtime. `$1`, `export ` and template literals also
     // score for the shell, so these keep a minified bundle JavaScript.
     if (/^\s*(?:\/\*[\s\S]*?\*\/\s*)?["']use strict["']/.test(h) || /[;{(]\s*["']use strict["']\s*[;,]/.test(h)) scores.js += 2;
-    if (/(?:^|[;(,!=])\s*(?:\(\s*function\s*\(|!function\s*\(|\(\s*\(\s*\)\s*=>)/m.test(h)) scores.js += 2;
+    if (/(?:^|[;(,!=])[^\S\r\n\u2028\u2029]*(?:\(\s*function\s*\(|!function\s*\(|\(\s*\(\s*\)\s*=>)/m.test(h)) scores.js += 2;
     if (/\.prototype\.[\w$]+\s*=/.test(h)) scores.js += 2;
     if (/\btypeof\s+[\w$.]+\s*[!=]==?\s*["'](?:undefined|function|object|string|number)["']/.test(h)) scores.js += 2;
     if (/\bObject\.(?:defineProperty|assign|create|keys|freeze)\s*\(/.test(h)) scores.js += 2;
     if (/__webpack_require__|webpackChunk|webpackJsonp|\bdefine\.amd\b/.test(h)) scores.js += 2;
-    if (/\bfunction\s*\(\s*[\w$]*(?:\s*,\s*[\w$]+)*\s*\)\s*\{/.test(h)) scores.js += 1;
+    if (/\bfunction\s*\(\s*(?:[\w$]+\s*)?(?:,\s*[\w$]+\s*)*\)\s*\{/.test(h)) scores.js += 1;
     if (/\b(?:document|window|navigator|console)\.[\w$]+/.test(h)) scores.js += 1;
     if (/\bvar\s+[\w$]+\s*=/.test(h) && /[!=]==/.test(h)) scores.js += 1;
     if (/\([\w$,\s]*\)\s*=>/.test(h)) scores.js += 2;
@@ -1578,17 +1578,17 @@ class RendererRegistry {
 
     // Python — `def name(`, `import x`/`from x import`, `if __name__`,
     // common `print(...)` (3.x) with a `def`, decorator `@\w+`.
-    if (/^\s*def\s+\w+\s*\(/m.test(h)) scores.py += 2;
-    if (/^\s*(?:from\s+\w[\w.]*\s+import\b|import\s+\w[\w.,\s]*$)/m.test(h)) scores.py += 2;
+    if (/^[^\S\r\n\u2028\u2029]*def\s+\w+\s*\(/m.test(h)) scores.py += 2;
+    if (/^[^\S\r\n\u2028\u2029]*(?:from\s+\w[\w.]*\s+import\b|import\s+\w[\w.,\s]*$)/m.test(h)) scores.py += 2;
     if (/\bif\s+__name__\s*==\s*['"]__main__['"]\s*:/.test(h)) scores.py += 2;
-    if (/^\s*@\w[\w.]*(?:\s*\([^)]*\))?\s*$/m.test(h)) scores.py += 1;
-    if (/^\s*class\s+\w+\s*(?:\([^)]*\))?\s*:/m.test(h)) scores.py += 1;
+    if (/^[^\S\r\n\u2028\u2029]*@\w[\w.]*(?:\s*\([^)]*\))?\s*$/m.test(h)) scores.py += 1;
+    if (/^[^\S\r\n\u2028\u2029]*class\s+\w+\s*(?:\([^)]*\))?\s*:/m.test(h)) scores.py += 1;
 
     // Perl — `use strict`, `my $`/`our @`, sigil-heavy variables,
     // `package Foo;`, `sub name {`.
     if (/\buse\s+(?:strict|warnings|utf8)\b/.test(h)) scores.perl += 2;
     if (/\b(?:my|our|local)\s+[\$@%]\w+/.test(h)) scores.perl += 2;
-    if (/^\s*package\s+\w[\w:]*\s*;/m.test(h)) scores.perl += 2;
+    if (/^[^\S\r\n\u2028\u2029]*package\s+\w[\w:]*\s*;/m.test(h)) scores.perl += 2;
     if (/\bsub\s+\w+\s*\{/.test(h)) scores.perl += 1;
 
     // PHP — `<?php` is handled by the open-tag fast-path above. The
@@ -1609,25 +1609,25 @@ class RendererRegistry {
     // sigil variables (`@var`, `@@cvar`, `$gvar`), `puts`/`p`, `do … end`
     // blocks. The end-keyword is the strongest single Ruby signature —
     // no other mainstream language uses it as a block terminator.
-    if (/^\s*require(?:_relative)?\s+['"]/m.test(h)) scores.ruby += 2;
-    if (/^\s*def\s+\w[\w?!=]*[\s\S]{0,400}?^\s*end\s*$/m.test(h)) scores.ruby += 2;
-    if (/^\s*class\s+\w+(?:\s*<\s*\w+)?\s*$/m.test(h)) scores.ruby += 2;
+    if (/^[^\S\r\n\u2028\u2029]*require(?:_relative)?\s+['"]/m.test(h)) scores.ruby += 2;
+    if (/^[^\S\r\n\u2028\u2029]*def\s+\w[\w?!=]*[\s\S]{0,400}?^(?<=\S[^\S\r\n\u2028\u2029]*[\r\n\u2028\u2029])\s*end\s*$/m.test(h)) scores.ruby += 2;
+    if (/^[^\S\r\n\u2028\u2029]*class\s+\w+(?:\s*<\s*\w+)?\s*$/m.test(h)) scores.ruby += 2;
     if (/@@?\w+\b/.test(h) && /\bend\b/.test(h)) scores.ruby += 2;
-    if (/\bputs\s+(?:["']|[a-z_])/.test(h) || /\bdo\s*(?:\|[\w,\s]+\|)?\s*$/m.test(h)) scores.ruby += 1;
-    if (/^\s*module\s+\w+\s*$/m.test(h)) scores.ruby += 1;
+    if (/\bputs\s+(?:["']|[a-z_])/.test(h) || /\bdo\s*(?:\|[\w,\s]+\|\s*)?$/m.test(h)) scores.ruby += 1;
+    if (/^[^\S\r\n\u2028\u2029]*module\s+\w+\s*$/m.test(h)) scores.ruby += 1;
 
     // Lua — `local x = …`, `function name(…)` paired with `end`,
     // `require '…'`, `--` line comments, `nil`/`true`/`false`,
     // `string.format`/`io.open`/`table.insert`. Lua's `end` keyword
     // (like Ruby's) is the strongest signal.
-    if (/^\s*local\s+\w+\s*=/m.test(h)) scores.lua += 2;
-    if (/^\s*function\s+\w[\w.]*\s*\([\s\S]{0,200}?^\s*end\s*$/m.test(h)) scores.lua += 2;
+    if (/^[^\S\r\n\u2028\u2029]*local\s+\w+\s*=/m.test(h)) scores.lua += 2;
+    if (/^[^\S\r\n\u2028\u2029]*function\s+\w[\w.]*\s*\([\s\S]{0,200}?^(?<=\S[^\S\r\n\u2028\u2029]*[\r\n\u2028\u2029])\s*end\s*$/m.test(h)) scores.lua += 2;
     // (`IO.StreamReader(` in random case is PowerShell's: Lua never
     // writes a .NET static member, `[Type]::Name`.)
     if (/\b(?:string|table|io|os|math|coroutine)\.\w+\s*\(/.test(h) && !/\]::[A-Za-z]/.test(h)) scores.lua += 2;
     if (/\bnil\b/.test(h) && /\bend\b/.test(h)) scores.lua += 1;
-    if (/^\s*require\s*['"(]/m.test(h)) scores.lua += 1;
-    if (/--\[\[[\s\S]*?\]\]/.test(h) || /^\s*--[^-\n].*$/m.test(h)) scores.lua += 1;
+    if (/^[^\S\r\n\u2028\u2029]*require\s*['"(]/m.test(h)) scores.lua += 1;
+    if (/--\[\[[\s\S]*?\]\]/.test(h) || /^[^\S\r\n\u2028\u2029]*--[^-\n].*$/m.test(h)) scores.lua += 1;
 
     // Penalty: `<html`, `<svg`, `<?xml`, JSON-style heads — these are
     // markup and shouldn't be tagged as scripts even if some incidental

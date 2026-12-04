@@ -686,14 +686,14 @@ class PgpRenderer {
   /** Very small User ID parser. RFC 4880 is loose here — commonly "Name (Comment) <email>". */
   _parseUserId(text) {
     const out = { name: null, comment: null, email: null };
-    const m = text.match(/^\s*(.*?)\s*(?:\(([^)]*)\))?\s*<([^>]+)>\s*$/);
+    const m = text.match(/^\s*(?:(\S(?:.*?\S)??)\s*)??(?:\(([^()]*)\)\s*)?<([^<>]+)>\s*$/);
     if (m) {
       out.name = (m[1] || '').trim() || null;
       out.comment = (m[2] || '').trim() || null;
       out.email = (m[3] || '').trim() || null;
     } else {
       // Fallback: just try to pull an email
-      const e = text.match(/[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/);
+      const e = text.match(/(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/);
       if (e) out.email = e[0];
       out.name = text.trim();
     }

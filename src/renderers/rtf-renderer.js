@@ -166,7 +166,7 @@ class RtfRenderer {
     }
 
     // Structural: external template references
-    const templateMatch = text.match(/\{\\[*]?\\template\s+([^\}]+)\}/g);
+    const templateMatch = text.slice(0, text.lastIndexOf('}') + 1).match(/\{\\[*]?\\template\s[^\}]+\}/g);
     if (templateMatch) {
       for (const t of templateMatch) {
         const url = t.replace(/\{\\[*]?\\template\s+/, '').replace(/\}$/, '').trim();
@@ -180,13 +180,14 @@ class RtfRenderer {
     // Pattern detection is handled entirely by YARA (auto-scan on file load)
 
     // Extract metadata from RTF info group
-    const infoMatch = text.match(/\{\\info\b([\s\S]*?)\}/);
+    const infoMatch = text.slice(0, text.lastIndexOf('}') + 1).match(/\{\\info\b([\s\S]*?)\}/);
     if (infoMatch) {
       const info = infoMatch[1];
       const meta = {};
       const _kwRx = /\{\\(title|subject|author|operator|creatim|revtim)\s+([^}]*)\}/gi;
       let _kwM;
-      while ((_kwM = _kwRx.exec(info)) !== null) {
+      const infoUpTo = info.slice(0, info.lastIndexOf('}') + 1);
+      while ((_kwM = _kwRx.exec(infoUpTo)) !== null) {
         const k = _kwM[1].toLowerCase();
         if (!meta[k]) meta[k] = (_kwM[2] || '').trim();
       }

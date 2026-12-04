@@ -808,7 +808,7 @@ class ImageRenderer {
         if (typeof v === 'string') strVal = v;
         else if (Array.isArray(v)) {
           // ASCII arrays come through as arrays of char codes or single-char strings
-          strVal = v.map(x => typeof x === 'string' ? x : String.fromCharCode(x & 0xff)).join('').replace(/\0+$/, '');
+          strVal = v.map(x => typeof x === 'string' ? x : String.fromCharCode(x & 0xff)).join('').replace(/(?<!\0)\0+$/, '');
         } else {
           strVal = String(v);
         }

@@ -109,7 +109,7 @@ class ScfRenderer {
     // Key=Value scan for IconFile / Command. We intentionally don't
     // require the keys to live under [Shell]: malformed SCFs with the
     // keys at top-level still trigger Explorer's icon resolver.
-    const keyRe = /^[ \t]*(IconFile|Command|IconIndex|Author)[ \t]*=[ \t]*(.+?)[ \t]*$/gim;
+    const keyRe = /^[ \t]*(IconFile|Command|IconIndex|Author)[ \t]*=[ \t]*([^ \t\r\n\u2028\u2029](?:.*?[^ \t\r\n\u2028\u2029])?|[ \t])[ \t]*$/gim;
     let m;
     while ((m = keyRe.exec(normalized)) !== null) {
       const key = m[1];
@@ -189,7 +189,7 @@ class ScfRenderer {
         if (!out[cur]) out[cur] = {};
         continue;
       }
-      const kv = line.match(/^([^=]+?)\s*=\s*(.*)$/);
+      const kv = line.match(/^([^=]*?[^=\s]|\s)\s*=\s*(.*)$/);
       if (kv) out[cur][kv[1].trim()] = kv[2];
     }
     // Drop the implicit pre-section bucket if it's empty.
