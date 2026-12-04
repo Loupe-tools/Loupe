@@ -87,15 +87,17 @@ const LoupeMain = (() => {
     const fail = (e) => wt.parentPort.postMessage({ __loupeWorkerError: (e && e.message) || String(e) });
     process.on('unhandledRejection', fail);
     process.on('uncaughtException', fail);
-    const scope = {
+    // The thread's global object is the worker's `self`, as in a page's
+    // worker: a vendored library's wrapper (pako, JSZip) defines its
+    // global through `self` or `this`, and the decoders look for it there.
+    const scope = globalThis;
+    Object.assign(scope, {
       onmessage: null,
       postMessage(data, transfer) { wt.parentPort.postMessage(data, Array.isArray(transfer) ? transfer : []); },
       close() { process.exit(0); },
       addEventListener(type, fn) { if (type === 'message') scope.onmessage = fn; },
       removeEventListener() {},
-    };
-    // `this` is the global object, as a worker script's is: a vendored
-    // library's UMD wrapper (pako, JSZip) defines its global there.
+    });
     __LOUPE_NODE_WORKERS[name].call(globalThis, scope);
     wt.parentPort.on('message', (data) => {
       try {
