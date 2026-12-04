@@ -367,7 +367,12 @@ const ReportFacts = (() => {
   }
 
   // A compiled AutoIt script, in a PE or a bare .a3x (`autoitInfo`,
-  // src/renderers/autoit-script.js).
+  // src/renderers/autoit-script.js). `scs`: what each script entry says,
+  // numbered when there are several.
+  function scs(m, k) {
+    const list = arr(m.scripts).length ? arr(m.scripts) : (m.script ? [m.script] : []);
+    return [].concat(...list.map((x, i) => arr(x && x[k]).map(y => (list.length > 1 ? 'script entry ' + (i + 1) + ': ' : '') + y)));
+  }
   function autoit(out, f) {
     const m = f.autoitInfo;
     if (!m) return;
@@ -384,7 +389,8 @@ const ReportFacts = (() => {
       ['Carried files', m.format ? m.files : null],
       ['Functions defined', m.format ? m.functionCount : null],
       ['Compile options', join(m.options, '; ')],
-      ['Not read', arr(m.problems).concat(sc ? arr(sc.problems) : [], arr(m.limits), sc ? arr(sc.limits) : []).join('; ') || null],
+      ['Not read', arr(m.problems).concat(scs(m, 'problems'), arr(m.limits), scs(m, 'limits')).join('; ') || null],
+      ['Not what the compiler writes', join(m.anomalies, '; ')],
       ['Notes', join(m.notes, '; ')],
       ['Stub', stub || null], ['CompiledScript version string', s ? s.compiledScript : null],
       ['Generation', m.format], ['Offset', m.format ? hx(w.offset) : null], ['Size', m.format ? w.size : null],

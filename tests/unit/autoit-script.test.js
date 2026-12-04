@@ -172,6 +172,19 @@ test('tokens: blocks are indented, the depth is capped', () => {
 // ── Hostile data ────────────────────────────────────────────────────────────
 
 const analyseStub = (data) => A.analyse(B.stub(data), { format: 'pe' });
+// A host for a stand-in PE as the PE reader would describe it: resource
+// leaves (`leaves`: [{ at, size, name }]), where the overlay starts, an
+// Authenticode signature (`cert`: [offset, size]).
+const peHost = (b, o) => {
+  const opt = o || {};
+  return {
+    format: 'pe', overlayStart: opt.overlay === undefined ? b.length : opt.overlay,
+    pe: {
+      resources: { leaves: (opt.leaves || []).map(x => ({ typeId: 10, nameStr: x.name || 'SCRIPT', fileOffset: x.at, size: x.size })) },
+      dataDirectories: [{}, {}, {}, {}, opt.cert ? { rva: opt.cert[0], size: opt.cert[1] } : { rva: 0, size: 0 }],
+    },
+  };
+};
 
 test('a line count that lies: read to the end of the tokens, said', () => {
   const t = A.detokenise(B.tokens([[{ kw: 'EXIT' }]], 1_000_000_000), false);
@@ -263,7 +276,7 @@ test('more entries than the cap: the rest counted, not read', () => {
   const m = analyseStub(B.script('EA06', parts));
   assert.ok(Date.now() - t0 < 15000);
   assert.equal(m.entries.length, L.AUTOIT_MAX_ENTRIES);
-  assert.match(m.limits[0], /more than 10,000 entries; 6 more were not read/);
+  assert.match(m.limits[0], /more than 10,000 entries; the ones after the first 10,000 were not read/);
 });
 
 test('a changed signature is read and said; a changed magic is found by the entries when the stub is there', () => {
@@ -290,8 +303,11 @@ test('a stub with changed keys, a stub without its script, the bare interpreter'
   assert.match(m.problems[0], /compiled-script stub, but no compiled script was found/);
   assert.equal(f.incomplete[0].severity, 'medium');
 
+  // The bare interpreter: a parsed PE with no SCRIPT resource and nothing
+  // appended (the positive evidence the claim needs).
+  const bare = B.stub(new Uint8Array(0), { strings: 'nothing to see' });
   const g = findings();
-  const mi = A.apply(g, B.stub(new Uint8Array(0), { strings: 'nothing to see' }), { format: 'pe' });
+  const mi = A.apply(g, bare, peHost(bare));
   assert.ok(mi.interpreterOnly);
   assert.equal(g.incomplete, undefined);
   assert.match(g.metadata['AutoIt'], /interpreter/);
@@ -320,5 +336,9 @@ test('many headers: the first that reads is used, the others noted; the search i
   const many = [];
   for (let i = 0; i < 100; i++) many.push(one);
   const m2 = analyseStub(B.concat(many));
-  assert.match(m2.limits.join(' '), /63 or more other AutoIt script headers are in the file \(at byte [\d,]+, [\d,]+, [\d,]+, …\); the one first in the file was read/);
+  assert.match(m2.problems.join(' '), /at least 16 other compiled scripts are in the file \(at byte [\d,]+, [\d,]+, [\d,]+, …\) and were not analysed; the one first in the file was read/);
+  // Headers whose entries are not a script: noted, not rated.
+  const files = B.script('EA06', [B.entry('EA06', { name: 'a.txt', data: B.ascii('x') })]);
+  const m3 = analyseStub(B.concat([one, files, files]));
+  assert.match(m3.limits.join(' '), /2 other AutoIt script headers are in the file/);
 });

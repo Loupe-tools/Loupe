@@ -14,6 +14,10 @@
 //       writes (put(value, bits)); `declared` is the size it claims
 //   B.bomb(gen, declared, steps)  one literal, then `steps` matches of
 //       distance 1, each 255 bytes longer than the last code can say
+//   B.fill(gen, prefix, n, o)     `prefix` as literals, then `n` bytes
+//       copied from `o.dist` (default 1) back: a few kilobytes that unpack
+//       to megabytes of the prefix's last `dist` bytes repeated
+//       (`o.declared`: the size it claims; `o.tail`: literals after)
 //   B.tokens(lines, count)        a tokenised script: lines of tokens
 //       ({ kw | fn | mac | v | ufn | prop | s | dir: text }, { n: int },
 //       { op: byte }, { raw: bytes }); `count` the line count it declares
@@ -74,6 +78,40 @@ module.exports = function builder(A) {
         for (let i = 0; i < 64; i++) put(255, 8);
         put(0, 8);
       }
+    });
+  }
+
+  // One match of `len` (>= 3) bytes from `dist` back, its length in the
+  // 2 / 3 / 5 / 8-bit steps and then repeated 8-bit steps.
+  function match(put, lit, dist, len) {
+    put(1 - lit, 1); put(dist, 15);
+    let v = len - 3;
+    if (v < 3) { put(v, 2); return; }
+    put(3, 2); v -= 3;
+    if (v < 7) { put(v, 3); return; }
+    put(7, 3); v -= 7;
+    if (v < 31) { put(v, 5); return; }
+    put(31, 5); v -= 31;
+    if (v < 255) { put(v, 8); return; }
+    put(255, 8); v -= 255;
+    while (v >= 255) { put(255, 8); v -= 255; }
+    put(v, 8);
+  }
+  function fill(gen, prefix, n, o) {
+    const opt = o || {};
+    const lit = gen === 'EA06' ? 1 : 0;
+    const dist = opt.dist || 1;
+    const tail = opt.tail || new Uint8Array(0);
+    return stream(gen, opt.declared === undefined ? prefix.length + n + tail.length : opt.declared, (put) => {
+      for (const x of prefix) { put(lit, 1); put(x, 8); }
+      let left = n;
+      while (left > 0) {
+        let len = Math.min(left, 1_000_000);
+        if (left - len > 0 && left - len < 3) len -= 3;
+        match(put, lit, dist, len);
+        left -= len;
+      }
+      for (const x of tail) { put(lit, 1); put(x, 8); }
     });
   }
 
@@ -146,5 +184,5 @@ module.exports = function builder(A) {
     return concat([head, data || new Uint8Array(0)]);
   }
 
-  return { concat, u32, ascii, wide, crypt, stream, literals, bomb, tokens, entry, script, stub, name };
+  return { concat, u32, ascii, wide, crypt, stream, literals, bomb, fill, tokens, entry, script, stub, name };
 };

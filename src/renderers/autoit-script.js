@@ -42,6 +42,17 @@
 // functions, macros and keywords in their documented case; comments and
 // formatting are not stored and do not come back.
 //
+// The text shown is the program's lines, one per line the script declares.
+// A token is data, and the compiler writes only what source can say, so a
+// token that source cannot say is written so that it cannot be read as
+// code: a string holding line breaks or other control characters is
+// written as the expression that has its value (`("a" & @CRLF & "b")`); a
+// name, keyword, macro or directive that is not one (a line break in a
+// name, `#cs` as a directive), and a number source cannot write (NaN, an
+// infinity), between « and », its control characters as \u{…}. Those are
+// anomalies, said as such. Lines past the count the script declares are
+// shown after it as comments.
+//
 // The format as described here was worked out from public descriptions of
 // it (write-ups of compiled AutoIt scripts and their extraction) and
 // checked against real compiled programs and their published source.
@@ -49,14 +60,19 @@
 //   AutoItScript.analyse(bytes, host)   → model | null. host: { format:
 //       'pe' | 'a3x', pe (the PE reader's parse), overlayStart }
 //   AutoItScript.innerFiles(model, bytes)  the script (as `script.au3`,
-//       source text) and the files it carries (InnerFiles entries).
+//       source text), any further script entries (`script-2.au3` …) and
+//       the files it carries (InnerFiles entries, `scriptKind: 'au3'` on
+//       the scripts).
 //   AutoItScript.apply(findings, bytes, host)  analyse + findings rows +
 //       members; returns the model (also `findings.autoitInfo`).
-//   AutoItScript.isA3x(bytes)  a bare compiled script, by its header.
+//   AutoItScript.isA3x(bytes)  a bare compiled script, by its header
+//       (`a3xHeader` says where it starts and what was changed).
 //
-// Limits: PARSER_LIMITS.AUTOIT_* (constants.js, SECURITY.md). Pure: no
-// DOM. Needs InnerFiles, LoupeBytes (util/bytes.js), analysisIncomplete
-// and throwIfAborted (constants.js).
+// The reader runs on the page's thread, where no timer can stop it: every
+// loop is bounded by a cap or a budget of its own (PARSER_LIMITS.AUTOIT_*,
+// constants.js, SECURITY.md), and what a cap stops is said. Pure: no DOM.
+// Needs InnerFiles, LoupeBytes (util/bytes.js), analysisIncomplete and
+// throwIfAborted (constants.js).
 // ════════════════════════════════════════════════════════════════════════════
 
 const AutoItScript = (() => {
@@ -64,22 +80,27 @@ const AutoItScript = (() => {
   const u32le = (b, o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
   const u32be = (b, o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
   const ascii = (b, s, e) => { let o = ''; for (let i = s; i < e && i < b.length; i++) o += String.fromCharCode(b[i]); return o; };
-  const hex = (b, s, e) => Array.from(b.subarray(s, e), x => x.toString(16).padStart(2, '0')).join(' ');
+  const hex = (b, s, e) => Array.from(b.subarray(Math.max(0, s), e), x => x.toString(16).padStart(2, '0')).join(' ');
   const fmt = (n) => Number(n || 0).toLocaleString('en-US');
   const poll = () => { if (typeof throwIfAborted === 'function') throwIfAborted(); };
+  const printable = (s) => JSON.stringify(String(s).replace(/[^\x20-\x7e]/g, '.'));
   const utf16 = new TextDecoder('utf-16le', { fatal: false });
   const utf8 = new TextDecoder('utf-8', { fatal: true });
   const ansi = (() => {
     try { return new TextDecoder('windows-1252'); } catch (_) { return new TextDecoder('latin1'); } // loupe-allow:silent-catch — a runtime without the Windows code page decodes names as Latin-1
   })();
+  const maxInner = () => ((typeof InnerFiles !== 'undefined' && InnerFiles.maxBytes) ? InnerFiles.maxBytes() : lim('INNER_MAX_FILE_BYTES', 32 * 1024 * 1024));
 
   const SIG = Object.freeze([0xA3, 0x48, 0x4B, 0xBE, 0x98, 0x6C, 0x4A, 0xA9, 0x99, 0x4C, 0x53, 0x0A, 0x86, 0xD6, 0x48, 0x7D]);
   const SIG_HEX = hex(Uint8Array.from(SIG), 0, 16);
+  const sigAt = (b, o) => { if (o < 0 || o + 16 > b.length) return false; for (let i = 0; i < 16; i++) if (b[o + i] !== SIG[i]) return false; return true; };
 
   // ── Keystreams ──────────────────────────────────────────────────────────
   // EA06: a lagged additive generator; a byte is the top byte of every
-  // second output.
-  function lameStream(seed) {
+  // second output. EA05 / EA04: the Mersenne Twister (MT19937); a byte is
+  // the low byte of the tempered output shifted right by one. Both are
+  // written out in the loop: this runs over megabytes.
+  function decryptLame(b, start, len, seed, out) {
     const g = new Uint32Array(17);
     let s = seed >>> 0;
     for (let i = 0; i < 17; i++) { s = (1 - Math.imul(s, 0x53A9B4FB)) >>> 0; g[i] = s; }
@@ -93,41 +114,45 @@ const AutoItScript = (() => {
       return x;
     };
     for (let i = 0; i < 9; i++) step();
-    return () => { step(); return step() >>> 24; };
+    for (let i = 0; i < len; i++) {
+      // Two steps; the byte is the top byte of the second.
+      let a = g[c0], c = g[c1];
+      g[c0] = (((a << 9) | (a >>> 23)) + ((c << 13) | (c >>> 19))) >>> 0;
+      c0 = c0 === 0 ? 16 : c0 - 1; c1 = c1 === 0 ? 16 : c1 - 1;
+      a = g[c0]; c = g[c1];
+      const x = (((a << 9) | (a >>> 23)) + ((c << 13) | (c >>> 19))) >>> 0;
+      g[c0] = x;
+      c0 = c0 === 0 ? 16 : c0 - 1; c1 = c1 === 0 ? 16 : c1 - 1;
+      out[i] = b[start + i] ^ (x >>> 24);
+      if ((i & 0xFFFFF) === 0xFFFFF) poll();
+    }
   }
-
-  // EA05 / EA04: the Mersenne Twister (MT19937); a byte is the low byte of
-  // the tempered output shifted right by one.
-  function mtStream(seed) {
+  function decryptMt(b, start, len, seed, out) {
     const s = new Uint32Array(624);
     s[0] = seed >>> 0;
     for (let i = 1; i < 624; i++) { const p = s[i - 1] ^ (s[i - 1] >>> 30); s[i] = (Math.imul(p, 0x6C078965) + i) >>> 0; }
     let idx = 624;
-    const regen = () => {
-      for (let k = 0; k < 624; k++) {
-        const y = (s[k] & 0x80000000) | (s[(k + 1) % 624] & 0x7FFFFFFF);
-        s[k] = s[(k + 397) % 624] ^ (y >>> 1) ^ ((y & 1) ? 0x9908B0DF : 0);
+    for (let i = 0; i < len; i++) {
+      if (idx >= 624) {
+        let k = 0, y;
+        for (; k < 227; k++) { y = (s[k] & 0x80000000) | (s[k + 1] & 0x7FFFFFFF); s[k] = s[k + 397] ^ (y >>> 1) ^ ((y & 1) ? 0x9908B0DF : 0); }
+        for (; k < 623; k++) { y = (s[k] & 0x80000000) | (s[k + 1] & 0x7FFFFFFF); s[k] = s[k - 227] ^ (y >>> 1) ^ ((y & 1) ? 0x9908B0DF : 0); }
+        y = (s[623] & 0x80000000) | (s[0] & 0x7FFFFFFF); s[623] = s[396] ^ (y >>> 1) ^ ((y & 1) ? 0x9908B0DF : 0);
+        idx = 0;
       }
-      idx = 0;
-    };
-    return () => {
-      if (idx >= 624) regen();
       let y = s[idx++];
       y ^= y >>> 11;
       y ^= (y << 7) & 0x9D2C5680;
       y ^= (y << 15) & 0xEFC60000;
       y ^= y >>> 18;
-      return (y >>> 1) & 0xFF;
-    };
-  }
-
-  function decrypt(b, start, len, seed, cipher) {
-    const out = new Uint8Array(len);
-    const next = cipher === 'mt' ? mtStream(seed) : lameStream(seed);
-    for (let i = 0; i < len; i++) {
-      out[i] = b[start + i] ^ next();
+      out[i] = b[start + i] ^ ((y >>> 1) & 0xFF);
       if ((i & 0xFFFFF) === 0xFFFFF) poll();
     }
+  }
+  function decrypt(b, start, len, seed, cipher) {
+    const n = Math.max(0, Math.min(len, b.length - start));
+    const out = new Uint8Array(n);
+    if (cipher === 'mt') decryptMt(b, start, n, seed, out); else decryptLame(b, start, n, seed, out);
     return out;
   }
 
@@ -165,22 +190,23 @@ const AutoItScript = (() => {
   const NO_EXECUTE = '>>>AUTOIT NO CMDEXECUTE<<<';
 
   // ── Decompression ───────────────────────────────────────────────────────
-  // Returns { data, magic, declared, problem, limit }. The output stops at
-  // `maxOut`; a stream that ends, or points back before its start, is
-  // damaged.
-  function decompress(src, maxOut) {
-    const r = { data: null, magic: null, declared: 0, problem: null, limit: null };
+  // Returns { data, magic, declared, produced, problem, limit }. The output
+  // stops at `maxOut`; a stream that ends, or points back before its
+  // start, is damaged. `count`: walk the stream without writing it (its
+  // length and its damage, in time linear in the input).
+  function decompress(src, maxOut, count) {
+    const r = { data: null, magic: null, declared: 0, produced: 0, problem: null, limit: null };
     if (src.length < 8) { r.problem = 'the compressed data is shorter than its header'; return r; }
     r.magic = ascii(src, 0, 4);
     r.declared = u32be(src, 4);
     const literal = r.magic === 'EA06' ? 1 : (r.magic === 'EA05' || r.magic === 'EA04') ? 0 : -1;
-    if (literal < 0) { r.problem = 'the data is compressed with a method Loupe does not know (header ' + JSON.stringify(r.magic.replace(/[^\x20-\x7e]/g, '.')) + ')'; return r; }
+    if (literal < 0) { r.problem = 'the data is compressed with a method Loupe does not know (header ' + printable(r.magic) + ')'; return r; }
     let n = r.declared;
     if (n > maxOut) { n = maxOut; r.limit = 'unpacks to ' + fmt(r.declared) + ' bytes; the first ' + fmt(maxOut) + ' were read'; }
     let p = 8, acc = 0, nb = 0, o = 0;
     // The output grows as it is written: a declared size is a claim, and
     // a few bytes of input claiming gigabytes must not allocate them.
-    let out = new Uint8Array(Math.min(n, Math.max(65536, src.length * 8)));
+    let out = count ? null : new Uint8Array(Math.min(n, Math.max(65536, src.length * 8)));
     const room = (k) => {
       if (o + k <= out.length) return;
       let size = out.length;
@@ -208,8 +234,8 @@ const AutoItScript = (() => {
       if (flag === literal) {
         const v = bits(8);
         if (eof) break;
-        room(1);
-        out[o++] = v;
+        if (!count) { room(1); out[o] = v; }
+        o++;
         continue;
       }
       const dist = bits(15);
@@ -229,13 +255,20 @@ const AutoItScript = (() => {
       }
       if (eof) break;
       len += 3 + add;
-      if (dist === 0 || dist > o) { r.problem = 'the compressed data points ' + dist + ' bytes back from byte ' + o + ' of its output, before its start'; r.data = out.subarray(0, o); return r; }
+      if (dist === 0 || dist > o) {
+        r.problem = 'the compressed data points ' + dist + ' bytes back from byte ' + fmt(o) + ' of its output, before its start';
+        r.produced = o;
+        r.data = count ? null : out.subarray(0, o);
+        return r;
+      }
       const m = Math.min(len, n - o);
+      if (count) { o += m; continue; }
       room(m);
       for (let i = 0; i < m; i++, o++) out[o] = out[o - dist];
     }
     if (o < n) r.problem = 'the compressed data ends after ' + fmt(o) + ' of the ' + fmt(r.declared) + ' bytes it unpacks to';
-    r.data = out.subarray(0, o);
+    r.produced = o;
+    r.data = count ? null : out.subarray(0, o);
     return r;
   }
 
@@ -246,18 +279,80 @@ const AutoItScript = (() => {
   const caseMap = (list) => { const m = new Map(); for (const w of list.trim().split(/\s+/)) m.set(w.toUpperCase(), w); return m; };
   const KW = caseMap(KEYWORDS), FN = caseMap(BUILTINS), MAC = caseMap(MACROS);
 
+  // Operators, one shared token each (a token is never changed in place).
   const OPS = Object.freeze({
     0x40: ',', 0x41: '=', 0x42: '>', 0x43: '<', 0x44: '<>', 0x45: '>=', 0x46: '<=', 0x47: '(', 0x48: ')', 0x49: '+',
     0x4A: '-', 0x4B: '/', 0x4C: '*', 0x4D: '&', 0x4E: '[', 0x4F: ']', 0x50: '==', 0x51: '^', 0x52: '+=', 0x53: '-=',
     0x54: '/=', 0x55: '*=', 0x56: '&=', 0x57: '?', 0x58: ':',
   });
+  const OP_TOK = (() => { const m = new Map(); for (const k of Object.keys(OPS)) m.set(+k, Object.freeze({ k: 'op', s: OPS[k] })); return m; })();
   const OPEN_BLOCK = new Set(['FUNC', 'WHILE', 'FOR', 'DO', 'WITH']);
   const CLOSE_BLOCK = new Set(['ENDFUNC', 'WEND', 'NEXT', 'UNTIL', 'ENDWITH', 'ENDIF']);
-  const quoteStr = (s) => (s.includes('"') && !s.includes('\'') ? '\'' + s + '\'' : '"' + s.replace(/"/g, '""') + '"');
+  // Keywords that are values: an operand before `+ -n`.
+  const VALUE_KW = new Set(['TRUE', 'FALSE', 'DEFAULT', 'NULL']);
 
-  // Tokens as source text: `toks[0 .. upto)`, with `toks[upto]` there to
-  // look ahead at. `st` carries the token before and whether the line has
-  // text yet, so a long line is written in pieces.
+  // ── What source can say ─────────────────────────────────────────────────
+  // A name in AutoIt source is letters, digits and underscores; a
+  // directive is `#` and text on one line. UNSAFE: characters that end a
+  // line, in AutoIt or in what reads the text (a regular expression's
+  // `^` / `$` and `.` stop at U+2028 / U+2029; some readers split at VT,
+  // FF, NEL and the separators U+001C-1E), NUL, characters that reorder
+  // what is shown (bidi controls), and those that do not survive UTF-8
+  // (a lone surrogate).
+  // In a string only those are written as ChrW(n): other control
+  // characters are data a literal holds as they are.
+  const NAME_OK = /^[A-Za-z0-9_]+$/;
+  const UNSAFE = /[\x00\x0A-\x0D\x1C-\x1E\x85\u061C\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069\uFEFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  const UNSAFE_G = /[\x00\x0A-\x0D\x1C-\x1E\x85\u061C\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069\uFEFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+  // A directive: `#` and printable text.
+  const DIR_BAD = /[\x00-\x1F\x7F-\x9F\u061C\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069\uFEFF\uD800-\uDFFF]/;
+  // A directive that opens or closes a comment block would hide the lines
+  // between from a reader; the interpreter runs them.
+  const COMMENT_DIR = /^#(?:cs|ce|comments?-start|comments?-end)(?![A-Za-z0-9_-])/i;
+  // `«…»`: not AutoIt. Inside, `\`, `«`, `»` and every unsafe character
+  // as \u{…}, so the text has one reading and no line breaks.
+  // A marked name shows its first MARK_MAX characters and its length.
+  const MARK_G = /[\\«»\x00-\x1F\x7F-\x9F\u061C\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069\uFEFF\uD800-\uDFFF]/g;
+  const MARK_MAX = 4096;
+  const marked = (s) => '«' + s.slice(0, MARK_MAX).replace(MARK_G, c => '\\u{' + c.charCodeAt(0).toString(16).toUpperCase() + '}')
+    + (s.length > MARK_MAX ? '… (' + fmt(s.length) + ' characters)' : '') + '»';
+
+  const quoteStr = (s) => (s.includes('"') && !s.includes('\'') ? '\'' + s + '\'' : '"' + s.replace(/"/g, '""') + '"');
+  // A string literal as source: as it is, or, when it holds characters a
+  // literal cannot, the expression that has its value — the literal parts
+  // joined by @CRLF / @CR / @LF / ChrW(n) — in parentheses. `max`: the
+  // characters left to write; past them the expression ends in «…».
+  function strText(s, max) {
+    if (!UNSAFE.test(s)) return quoteStr(s);
+    const parts = [];
+    let last = 0, m, len = 0;
+    const add = (x) => { parts.push(x); len += x.length + 3; return !(max && len > max); };
+    UNSAFE_G.lastIndex = 0;
+    while ((m = UNSAFE_G.exec(s)) !== null) {
+      if (m.index > last && !add(quoteStr(s.slice(last, m.index)))) { last = s.length; parts.push('«…»'); break; }
+      const c = m[0].charCodeAt(0);
+      let piece;
+      if (c === 0x0D && s.charCodeAt(m.index + 1) === 0x0A) { piece = '@CRLF'; UNSAFE_G.lastIndex = m.index + 2; } else piece = c === 0x0D ? '@CR' : c === 0x0A ? '@LF' : 'ChrW(' + c + ')';
+      last = UNSAFE_G.lastIndex;
+      if (!add(piece)) { last = s.length; parts.push('«…»'); break; }
+    }
+    if (last < s.length) parts.push(quoteStr(s.slice(last)));
+    return parts.length === 1 ? parts[0] : '(' + parts.join(' & ') + ')';
+  }
+  // A double as source: what source cannot write is marked.
+  function dblText(v) {
+    if (Number.isNaN(v)) return { s: '«NaN»', bad: true };
+    if (!Number.isFinite(v)) return { s: v > 0 ? '«+Infinity»' : '«-Infinity»', bad: true };
+    if (Object.is(v, -0)) return { s: '-0.0', neg: true };
+    let s = String(v);
+    if (Number.isInteger(v) && !/e/i.test(s)) s += '.0';
+    return { s, neg: v < 0 };
+  }
+
+  // Tokens as source text: `toks[0 .. upto)`, with `toks[upto]` and
+  // `toks[upto + 1]` there to look ahead at. `st` carries the token before
+  // and whether the line has text yet, so a long line is written in
+  // pieces.
   function lineText(toks, upto, st) {
     const out = [];
     for (let i = 0; i < upto; i++) {
@@ -265,14 +360,22 @@ const AutoItScript = (() => {
       const prev = st.prev;
       let s = t.s;
       // The compiler writes `x - 1` as `x + -1`, and `-1` alone as `+ -1`:
-      // the sign goes back where the source had it.
+      // the sign goes back where the source had it — unless `^` follows,
+      // which binds tighter than the sign (`x + (-2) ^ 2` is not
+      // `x - 2 ^ 2`).
       if (t.k === 'op' && s === '+' && i + 1 < toks.length && toks[i + 1].k === 'num' && toks[i + 1].neg) {
-        const operand = prev && (prev.k !== 'op' || prev.s === ')' || prev.s === ']') && prev.k !== 'kw';
+        const pow = i + 2 < toks.length && toks[i + 2].k === 'op' && toks[i + 2].s === '^';
+        const operand = prev && (prev.k === 'kw' ? VALUE_KW.has(prev.u) : (prev.k !== 'op' || prev.s === ')' || prev.s === ']'));
         if (!operand) continue;
-        const n = toks[i + 1];
-        toks[i + 1] = { k: 'num', s: n.s.slice(1), neg: false };
-        s = '-';
+        if (!pow) {
+          const n = toks[i + 1];
+          toks[i + 1] = { k: 'num', s: n.s.slice(1), neg: false };
+          s = '-';
+        }
       }
+      // A negative number under `^`: in parentheses, so the sign is the
+      // number's.
+      if (t.k === 'num' && t.neg && i + 1 < toks.length && toks[i + 1].k === 'op' && toks[i + 1].s === '^') s = '(' + s + ')';
       let space = st.any;
       if (prev) {
         if (prev.k === 'op' && (prev.s === '(' || prev.s === '[')) space = false;
@@ -293,62 +396,91 @@ const AutoItScript = (() => {
 
   // The script's tokens as source text, and what it holds. `truncated`: the
   // data was cut at a cap, so a line cut short is a limit, not damage.
-  function detokenise(d, truncated) {
-    const res = { ok: false, text: '', lines: 0, declaredLines: 0, tokens: 0, functions: [], functionCount: 0, directives: [], calls: {}, problems: [], limits: [] };
+  // `opts.maxChars`: the text written, every character counted (the
+  // indentation and the line breaks too).
+  function detokenise(d, truncated, opts) {
+    const res = {
+      ok: false, text: '', lines: 0, declaredLines: 0, extraLines: 0, tokens: 0, functions: [], functionCount: 0, directives: [],
+      calls: new Map(), anomalies: [], problems: [], limits: [],
+    };
     if (d.length < 4) { res.problems.push('the tokenised script is shorter than its line count'); return res; }
     const maxListed = lim('AUTOIT_MAX_LISTED', 2_000);
-    // The text written: the tokens' own bytes at most twice over (a number
-    // token is five bytes and at most eleven characters).
-    const maxChars = 2 * lim('AUTOIT_MAX_SCRIPT_BYTES', 32 * 1024 * 1024);
+    const maxChars = (opts && opts.maxChars) || maxInner();
+    const maxLines = lim('AUTOIT_MAX_LINES', 4_000_000);
     const declared = u32le(d, 0);
     res.declaredLines = declared;
     const dv = new DataView(d.buffer, d.byteOffset, d.byteLength);
-    const lines = [];
-    let p = 4, cur = [], depth = 0, tick = 0, chars = 0;
+    // The text: finished pieces, joined every few thousand (a line kept
+    // as its own string costs more than its characters).
+    const done = [];
+    let chunk = [];
+    let chars = 0, lines = 0, full = false;
+    const put = (s) => {
+      chunk.push(s);
+      chars += s.length;
+      if (chunk.length >= 4096) { done.push(chunk.join('')); chunk = []; }
+      if (chars >= maxChars) full = true;
+    };
+    // Anomalies: tokens source cannot say, counted by kind.
+    const odd = new Map();
+    const anomaly = (kind, s) => {
+      const a = odd.get(kind);
+      if (a) a.n++; else odd.set(kind, { n: 1, sample: s.slice(0, 80) });
+    };
+    let p = 4, cur = [], depth = 0, tick = 0;
     const seenDir = new Set();
     // `cut`: the data ended inside a token (a script cut at a cap ends so).
-    let bad = null, full = false, cut = false;
-    // The line being written: its pieces, its first two tokens, where it
-    // is indented to.
+    let bad = null, cut = false;
+    // Past the lines the script declares: shown as comments.
+    let extra = false;
+    // The line being written: its first two tokens, where it is indented
+    // to, and the state lineText carries.
     let line = null;
     const begin = () => {
       const first = cur[0] && cur[0].k === 'kw' ? cur[0].u : '';
       let at = depth;
       if (CLOSE_BLOCK.has(first)) { depth = Math.max(0, depth - 1); at = depth; } else if (first === 'ENDSWITCH' || first === 'ENDSELECT') { depth = Math.max(0, depth - 2); at = depth; } else if (first === 'ELSE' || first === 'ELSEIF' || first === 'CASE') at = Math.max(0, depth - 1);
-      line = { first, second: cur[1] || null, parts: ['\t'.repeat(Math.min(at, 32))], st: { prev: null, any: false } };
+      line = { first, second: cur[1] || null, st: { prev: null, any: false } };
+      put((extra ? '; ' : '') + '\t'.repeat(Math.min(at, 32)));
     };
     const flush = () => {
       if (!line) begin();
-      const piece = lineText(cur, cur.length - 1, line.st);
-      line.parts.push(piece);
-      chars += piece.length;
-      cur = cur.slice(cur.length - 1);
-      if (chars > maxChars) full = true;
+      put(lineText(cur, cur.length - 2, line.st));
+      cur = cur.slice(cur.length - 2);
     };
     const emit = () => {
+      if (!cur.length && !line) { put(extra ? ';\n' : '\n'); lines++; return; }
       if (!line) begin();
-      const last = cur.length && cur[cur.length - 1].k === 'kw' ? cur[cur.length - 1].u : '';
-      const piece = lineText(cur, cur.length, line.st);
-      line.parts.push(piece);
-      chars += piece.length + 1;
-      lines.push(line.parts.join(''));
+      const lastTok = cur.length ? cur[cur.length - 1] : null;
+      // A name `_` ending a line reads as a line continuation.
+      if (lastTok && (lastTok.k === 'ufn' || lastTok.k === 'fn' || lastTok.k === 'kw') && lastTok.s === '_') {
+        cur[cur.length - 1] = { k: lastTok.k, s: marked('_'), u: '_' };
+        anomaly('a name "_" that ends a line (it would read as a line continuation)', '_');
+      }
+      const last = lastTok && lastTok.k === 'kw' ? lastTok.u : '';
+      put(lineText(cur, cur.length, line.st) + '\n');
+      lines++;
       const first = line.first;
       if (OPEN_BLOCK.has(first) || (first === 'IF' && last === 'THEN')) depth++;
       else if (first === 'SWITCH' || first === 'SELECT') depth += 2;
-      if (first === 'FUNC' && line.second && line.second.k === 'ufn') {
+      if (!extra && first === 'FUNC' && line.second && line.second.k === 'ufn') {
         res.functionCount++;
         if (res.functions.length < maxListed) res.functions.push(line.second.s);
       }
       cur = [];
       line = null;
-      if (chars > maxChars) full = true;
     };
-    while (p < d.length && lines.length < declared && !full) {
+    const name = (k, s, u, ok) => { if (ok) return { k, s, u }; anomaly(k === 'kw' ? 'keywords' : k === 'dir' ? 'directives' : 'names', s); return { k, s: marked(s), u }; };
+    while (p < d.length && !full && lines < maxLines) {
       if (++tick === 0x10000) { tick = 0; poll(); }
+      if (!extra && lines >= declared) {
+        extra = true;
+        put('; [Loupe] the script declares ' + fmt(declared) + ' line' + (declared === 1 ? '' : 's') + '; the data after them follows, as comments\n');
+      }
       if (cur.length >= 4096) flush();
       const op = d[p++];
       res.tokens++;
-      if (op === 0x7F) { emit(); continue; }
+      if (op === 0x7F) { emit(); if (extra) res.extraLines++; continue; }
       if (op === 0x05) {
         if (p + 4 > d.length) { bad = 'ends inside a number'; cut = true; break; }
         const v = dv.getInt32(p, true); p += 4;
@@ -359,55 +491,75 @@ const AutoItScript = (() => {
         cur.push({ k: 'num', s: v.toString(), neg: v < 0n });
       } else if (op === 0x20) {
         if (p + 8 > d.length) { bad = 'ends inside a number'; cut = true; break; }
-        const v = dv.getFloat64(p, true); p += 8;
-        let s = String(v);
-        if (Number.isFinite(v) && Number.isInteger(v) && !/e/i.test(s)) s += '.0';
-        cur.push({ k: 'num', s, neg: v < 0 });
+        const n = dblText(dv.getFloat64(p, true)); p += 8;
+        if (n.bad) anomaly('numbers', n.s);
+        cur.push({ k: 'num', s: n.s, neg: !!n.neg });
       } else if (op >= 0x30 && op <= 0x37) {
         if (p + 4 > d.length) { bad = 'ends inside a name'; cut = true; break; }
         const n = u32le(d, p); p += 4;
         if (n > (d.length - p) / 2) { bad = 'a name or string claims ' + fmt(n) + ' characters, more than the script has left'; cut = true; break; }
         const k = n & 0xFFFF;
-        const cu = new Uint16Array(n);
-        for (let i = 0; i < n; i++, p += 2) cu[i] = (d[p] | (d[p + 1] << 8)) ^ k;
         let s = '';
-        for (let i = 0; i < n; i += 8192) s += String.fromCharCode.apply(null, cu.subarray(i, i + 8192));
-        const u = s.toUpperCase();
-        if (op === 0x30) cur.push({ k: 'kw', s: KW.get(u) || s, u });
-        else if (op === 0x31) {
-          const name = FN.get(u) || s;
-          cur.push({ k: 'fn', s: name, u });
-          if (Object.prototype.hasOwnProperty.call(res.calls, name) || Object.keys(res.calls).length < maxListed) res.calls[name] = (res.calls[name] || 0) + 1;
-        } else if (op === 0x32) cur.push({ k: 'macro', s: '@' + (MAC.get(u) || s), u });
-        else if (op === 0x33) cur.push({ k: 'var', s: '$' + s, u });
-        else if (op === 0x34) cur.push({ k: 'ufn', s, u });
-        else if (op === 0x35) cur.push({ k: 'prop', s, u });
-        else if (op === 0x36) cur.push({ k: 'str', s: quoteStr(s), u: '' });
-        else {
-          cur.push({ k: 'dir', s, u });
-          const key = s.slice(0, 300);
-          if (!seenDir.has(key) && res.directives.length < maxListed) { seenDir.add(key); res.directives.push(key); }
+        if (n <= 32) {
+          // Most names are short: no array for them.
+          for (let i = 0; i < n; i++, p += 2) s += String.fromCharCode((d[p] | (d[p + 1] << 8)) ^ k);
+        } else {
+          const cu = new Uint16Array(n);
+          for (let i = 0; i < n; i++, p += 2) cu[i] = (d[p] | (d[p + 1] << 8)) ^ k;
+          for (let i = 0; i < n; i += 8192) s += String.fromCharCode.apply(null, cu.subarray(i, i + 8192));
         }
-      } else if (Object.prototype.hasOwnProperty.call(OPS, op)) {
-        cur.push({ k: 'op', s: OPS[op] });
+        // Never more than the characters left to write.
+        const room = Math.max(0, maxChars - chars);
+        if (s.length > room) { s = s.slice(0, room); full = true; }
+        if (op === 0x36) { cur.push({ k: 'str', s: strText(s, room), u: '' }); continue; }
+        const u = s.toUpperCase();
+        if (op === 0x30) cur.push(name('kw', KW.get(u) || s, u, KW.has(u)));
+        else if (op === 0x31) {
+          const fn = FN.get(u) || s;
+          const t = name('fn', fn, u, NAME_OK.test(s) && !KW.has(u));
+          cur.push(t);
+          if (!extra && (res.calls.has(t.s) || res.calls.size < maxListed)) res.calls.set(t.s, (res.calls.get(t.s) || 0) + 1);
+        } else if (op === 0x32) { const t = name('macro', MAC.get(u) || s, u, NAME_OK.test(s)); t.s = '@' + t.s; cur.push(t); }
+        else if (op === 0x33) { const t = name('var', s, u, NAME_OK.test(s)); t.s = '$' + t.s; cur.push(t); }
+        else if (op === 0x34) cur.push(name('ufn', s, u, NAME_OK.test(s) && !KW.has(u)));
+        else if (op === 0x35) cur.push(name('prop', s, u, NAME_OK.test(s)));
+        else {
+          const t = name('dir', s, u, s[0] === '#' && !DIR_BAD.test(s) && !COMMENT_DIR.test(s));
+          cur.push(t);
+          const key = t.s.slice(0, 300);
+          if (!extra && !seenDir.has(key) && res.directives.length < maxListed) { seenDir.add(key); res.directives.push(key); }
+        }
+      } else if (OP_TOK.has(op)) {
+        cur.push(OP_TOK.get(op));
       } else {
         bad = 'an unknown token 0x' + op.toString(16).padStart(2, '0') + ' at byte ' + fmt(p - 1);
         break;
       }
     }
-    const badLine = lines.length + 1;
-    if (cur.length || line) emit();
-    res.lines = lines.length;
-    if (full) res.limits.push('the script\'s text was written to ' + fmt(maxChars) + ' characters, ' + fmt(lines.length) + ' of its ' + fmt(declared) + ' lines');
-    res.text = lines.join('\n') + (lines.length ? '\n' : '');
-    if (bad) {
-      if (truncated && cut) res.limits.push('the script was read to its cap, ' + fmt(lines.length) + ' of its ' + fmt(declared) + ' lines');
-      else res.problems.push('the tokenised script could not be read past line ' + fmt(badLine) + ' of ' + fmt(declared) + ': ' + bad);
-    } else if (lines.length < declared && !full) {
-      if (truncated) res.limits.push('the script was read to its cap, ' + fmt(lines.length) + ' of its ' + fmt(declared) + ' lines');
-      else res.problems.push('the tokenised script ends after ' + fmt(lines.length) + ' of the ' + fmt(declared) + ' lines it declares');
+    const badLine = lines + 1;
+    if ((cur.length || line) && !full) { emit(); if (extra) res.extraLines++; }
+    if (chunk.length) done.push(chunk.join(''));
+    res.text = done.length === 1 ? done[0] : done.join('');
+    // The last piece may pass the cap: the text ends at the last whole
+    // line within it.
+    if (res.text.length > maxChars) {
+      const k = res.text.lastIndexOf('\n', maxChars - 1);
+      res.text = res.text.slice(0, k + 1);
     }
-    res.ok = lines.length > 0 && !res.problems.length;
+    res.lines = Math.min(lines, declared);
+    const stopped = full || lines >= maxLines;
+    if (full) res.limits.push('the script\'s text was written to ' + fmt(maxChars) + ' characters, ' + fmt(res.lines) + ' of its ' + fmt(declared) + ' lines');
+    else if (lines >= maxLines && p < d.length) res.limits.push('the script\'s text was written to ' + fmt(maxLines) + ' lines, the most Loupe writes');
+    if (bad) {
+      if (truncated && cut) res.limits.push('the script was read to its cap, ' + fmt(res.lines) + ' of its ' + fmt(declared) + ' lines');
+      else res.problems.push('the tokenised script could not be read past line ' + fmt(badLine) + ' of ' + fmt(declared) + ': ' + bad);
+    } else if (lines < declared && !stopped) {
+      if (truncated) res.limits.push('the script was read to its cap, ' + fmt(res.lines) + ' of its ' + fmt(declared) + ' lines');
+      else res.problems.push('the tokenised script ends after ' + fmt(lines) + ' of the ' + fmt(declared) + ' lines it declares');
+    }
+    if (extra) res.problems.push('data follows the ' + fmt(declared) + ' line' + (declared === 1 ? '' : 's') + ' the script declares (' + fmt(res.extraLines) + ' more line' + (res.extraLines === 1 ? '' : 's') + ' of tokens, shown after them as comments)');
+    for (const [kind, a] of odd) res.anomalies.push(fmt(a.n) + ' ' + (kind.startsWith('a name') ? kind : kind + ' source cannot write') + ' (e.g. ' + JSON.stringify(a.sample) + '), shown between « »');
+    res.ok = lines > 0 && !res.problems.length;
     return res;
   }
 
@@ -419,23 +571,84 @@ const AutoItScript = (() => {
     try { return utf8.decode(d); } catch (_) { return ansi.decode(d); } // loupe-allow:silent-catch — text that is not UTF-8 is the Windows code page
   }
 
+  // ── The stub and its layout ─────────────────────────────────────────────
+  // The interpreter's registry key, as UTF-16: in every AutoIt v3
+  // interpreter and compiled-script stub.
+  const INTERP_KEY = (() => {
+    const t = 'Software\\AutoIt v3\\AutoIt';
+    const o = new Uint8Array(t.length * 2);
+    for (let i = 0; i < t.length; i++) o[i * 2] = t.charCodeAt(i);
+    return o;
+  })();
+  function stubOf(b, pe) {
+    const compiledStub = LoupeBytes.indexOf(b, 'compiled AutoIt script') >= 0;
+    const interp = compiledStub || LoupeBytes.indexOf(b, INTERP_KEY) >= 0;
+    const s = { compiledStub, interpreter: interp, arch: null, upx: false, console: false, compiledScript: null };
+    if (pe) {
+      const m = pe.coff && pe.coff.machine;
+      s.arch = m === 0x8664 ? 'x64' : m === 0x14C ? 'x86' : m === 0xAA64 ? 'ARM64' : null;
+      s.upx = Array.isArray(pe.sections) && pe.sections.some(x => /^UPX\d$/.test(String(x && x.name || '')));
+      const sub = pe.optional && pe.optional.subsystem;
+      s.console = sub === 3;
+      const vi = pe.versionInfo || {};
+      if (typeof vi.CompiledScript === 'string') s.compiledScript = vi.CompiledScript.slice(0, 200);
+    }
+    return s;
+  }
+
+  // Where a stub reads its script: the resources named SCRIPT, and the
+  // overlay (past the image; without the Authenticode signature at its
+  // end and the zeros before it). `known`: the PE was parsed.
+  function layoutOf(b, h) {
+    const L = { known: !!(h && h.pe), scriptLeaves: [], overlay: null };
+    if (!L.known) return L;
+    const pe = h.pe;
+    for (const leaf of (pe.resources && pe.resources.leaves) || []) {
+      if (!leaf || !/^SCRIPT$/i.test(String(leaf.nameStr || ''))) continue;
+      const at = leaf.fileOffset >>> 0, size = leaf.size >>> 0;
+      if (size > 0 && at < b.length) L.scriptLeaves.push({ at, end: Math.min(b.length, at + size), size });
+    }
+    const os = h.overlayStart > 0 ? h.overlayStart : 0;
+    if (os && os < b.length) {
+      let end = b.length;
+      const cert = Array.isArray(pe.dataDirectories) ? pe.dataDirectories[4] : null;
+      if (cert && cert.rva >= os && cert.size > 0 && cert.rva + cert.size >= end - 8) end = cert.rva;
+      let z = end;
+      while (z > os && b[z - 1] === 0) { z--; if ((z & 0xFFFFF) === 0) poll(); }
+      if (z - os >= 48) L.overlay = { at: os, end, size: end - os };
+    }
+    return L;
+  }
+
+  // Where the data sits: a resource, the overlay, inside the image.
+  const RES_TYPE = Object.freeze({ 3: 'ICON', 6: 'STRING', 10: 'RCDATA', 16: 'VERSION', 23: 'HTML', 24: 'MANIFEST' });
+  function whereOf(at, size, host) {
+    if (!host || host.format !== 'pe') return { kind: host && host.format === 'a3x' ? 'file' : 'data', offset: at, size, label: host && host.format === 'a3x' ? (at ? 'the file, after ' + fmt(at) + ' bytes that are not part of it' : 'the whole file (a bare compiled script)') : 'at byte ' + fmt(at) };
+    const pe = host.pe || {};
+    const leaves = (pe.resources && pe.resources.leaves) || [];
+    for (const L of leaves) {
+      if (L && at >= L.fileOffset && at < L.fileOffset + L.size) {
+        const type = L.typeIsNamed ? String(L.typeName) : (RES_TYPE[L.typeId] || 'type ' + L.typeId);
+        const name = L.nameStr ? String(L.nameStr) : (L.nameId !== undefined && L.nameId !== null ? '#' + L.nameId : '?');
+        return { kind: 'resource', offset: at, size, resourceType: type, resourceName: name, label: 'resource ' + type + ' / ' + name };
+      }
+    }
+    if (host.overlayStart && at >= host.overlayStart) return { kind: 'overlay', offset: at, size, label: 'the overlay (appended after the image)' };
+    return { kind: 'image', offset: at, size, label: 'inside the program image, at byte ' + fmt(at) };
+  }
+
   // ── Locating the script ─────────────────────────────────────────────────
-  // Every "AU3!EA0x" whose first entry decrypts; with `deep`, also the
-  // encrypted "FILE" of an entry that reads, alone (a header whose magic a
-  // modified compiler changed). The stub runs the script in its SCRIPT
-  // resource, or the one appended to it: those come first (`rank`), then
-  // the rest by offset, so a decoy earlier in the file is not taken for it.
-  function locate(b, deep, rank) {
+  // A budget for the keystream spent on entries' names and paths: `bytes`
+  // decrypted of `max`; `cut` once it ran out.
+  const budget = (max) => ({ bytes: 0, max, cut: false });
+
+  // Every "AU3!EA0x" whose first entry starts with the encrypted "FILE".
+  // The stub runs the script in its SCRIPT resource, or the one appended
+  // to it: those come first (`rank`), then the rest by offset, so a decoy
+  // earlier in the file is not taken for it. Each header costs a compare.
+  function locate(b, rank) {
     const max = lim('AUTOIT_MAX_CANDIDATES', 64);
-    let found = [];
-    let total = 0;
-    const keep = (c) => {
-      total++;
-      c.rank = rank(c.header);
-      found.push(c);
-      if (found.length > max * 2) found = order(found).slice(0, max);
-    };
-    const order = (list) => list.sort((x, y) => (x.rank - y.rank) || (x.first - y.first));
+    const st = { found: [], total: 0 };
     const needle = [0x41, 0x55, 0x33, 0x21, 0x45, 0x41, 0x30];         // "AU3!EA0"
     let k = -1, n = 0;
     for (;;) {
@@ -447,54 +660,74 @@ const AutoItScript = (() => {
       if (!g) continue;
       const first = k + 8 + 16;
       if (!isFileAt(b, first, g)) continue;
-      const sigAt = k - 16;
       let sig = 'missing';
-      if (sigAt >= 0) {
-        sig = 'standard';
-        for (let i = 0; i < 16; i++) if (b[sigAt + i] !== SIG[i]) { sig = 'changed'; break; }
-      }
-      keep({ header: sig === 'missing' ? k : sigAt, marker: k, first, g, subtype: sub, sig, sigBytes: sigAt >= 0 ? hex(b, sigAt, k) : null, keyAt: k + 8 });
+      if (k >= 16) sig = sigAt(b, k - 16) ? 'standard' : 'changed';
+      keep(st, max, rank, { header: sig === 'missing' ? k : k - 16, marker: k, first, g, subtype: sub, sig, sigBytes: k >= 16 ? hex(b, k - 16, k) : null, keyAt: k + 8 });
     }
-    if (!total && deep) {
-      for (const id of ['EA06', 'EA05']) {
-        const g = GEN[id];
-        let i = -1;
-        n = 0;
-        for (;;) {
-          i = LoupeBytes.indexOf(b, FILE_ENC[id], i + 1);
-          if (i < 0) break;
-          if ((++n & 0xFF) === 0) poll();
-          if (!readEntry(b, i, g, { why: '' })) continue;
-          keep({ header: Math.max(0, i - 40), marker: Math.max(0, i - 24), first: i, g, subtype: null, sig: 'changed', sigBytes: i >= 40 ? hex(b, i - 40, i - 24) : null, keyAt: Math.max(0, i - 16), magicChanged: true });
-        }
+    return st;
+  }
+  function keep(st, max, rank, c) {
+    st.total++;
+    c.rank = rank(c.header);
+    st.found.push(c);
+    if (st.found.length > max * 2) st.found = order(st.found).slice(0, max);
+  }
+  const order = (list) => list.sort((x, y) => (x.rank - y.rank) || (x.first - y.first));
+
+  // The encrypted "FILE" of an entry that reads, alone, in `[from, to)`:
+  // a header whose magic a modified compiler changed. Each place costs
+  // the entry's fields; the places tried and the keystream spent on names
+  // are capped (`probe`), and `probe.cut` says the cap ended the search.
+  function deepSearch(b, from, to, st, rank, probe) {
+    const max = lim('AUTOIT_MAX_CANDIDATES', 64);
+    for (const id of ['EA06', 'EA05']) {
+      const g = GEN[id];
+      let i = from - 1;
+      for (;;) {
+        i = LoupeBytes.indexOf(b, FILE_ENC[id], i + 1, Math.min(b.length, to + 4));
+        if (i < 0) break;
+        if (probe.tried >= probe.max) { probe.cut = true; return; }
+        if ((++probe.tried & 0xFF) === 0) poll();
+        const e = readEntry(b, i, g, { why: '' }, probe.names);
+        if (probe.names.cut) { probe.cut = true; return; }
+        if (!e) continue;
+        keep(st, max, rank, { header: Math.max(0, i - 40), marker: Math.max(0, i - 24), first: i, g, subtype: null, sig: 'changed', sigBytes: i >= 40 ? hex(b, i - 40, i - 24) : null, keyAt: Math.max(0, i - 16), magicChanged: true });
       }
     }
-    found = order(found).slice(0, max);
-    found.total = total;
-    return found;
   }
 
-  // One entry at `p`: its fields, or null with `why`.
-  function readEntry(b, p, g, out) {
+  // One entry at `p`: its fields, or null with `why`. Its lengths and
+  // sizes are checked before anything is decrypted; the names and paths
+  // decrypted are charged to `names` (a budget), when given.
+  function readEntry(b, p, g, out, names) {
     const maxName = lim('AUTOIT_MAX_NAME_CHARS', 4_096);
     const w = g.wide ? 2 : 1;
     if (!isFileAt(b, p, g)) return null;
-    const e = { at: p, kind: 'file', name: '', path: '', compressed: false, stored: 0, size: 0, crc: 0, crcOk: null, created: null, modified: null, offset: 0, bad: null };
+    const at = (q) => 'the entry at byte ' + fmt(p) + ' ends inside its ' + q;
     let q = p + 4;
-    const need = (n, what) => { if (q + n > b.length) { out.why = 'the entry at byte ' + fmt(p) + ' ends inside its ' + what; return false; } return true; };
-    if (!need(4, 'name length')) return null;
+    if (q + 4 > b.length) { out.why = at('name length'); return null; }
     const nl = (u32le(b, q) ^ g.nameLen) >>> 0; q += 4;
     if (nl > maxName) { out.why = 'the entry at byte ' + fmt(p) + ' claims a name of ' + fmt(nl) + ' characters'; return null; }
-    if (!need(nl * w, 'name')) return null;
-    const nm = decrypt(b, q, nl * w, g.name + nl, g.cipher); q += nl * w;
-    e.name = g.wide ? utf16.decode(nm) : ansi.decode(nm);
-    if (!need(4, 'path length')) return null;
+    const nameAt = q;
+    q += nl * w;
+    if (q > b.length) { out.why = at('name'); return null; }
+    if (q + 4 > b.length) { out.why = at('path length'); return null; }
     const pl = (u32le(b, q) ^ g.pathLen) >>> 0; q += 4;
     if (pl > maxName) { out.why = 'the entry at byte ' + fmt(p) + ' claims a path of ' + fmt(pl) + ' characters'; return null; }
-    if (!need(pl * w, 'path')) return null;
-    const pa = decrypt(b, q, pl * w, g.path + pl, g.cipher); q += pl * w;
+    const pathAt = q;
+    q += pl * w;
+    if (q > b.length) { out.why = at('path'); return null; }
+    if (q + 1 + 12 + 16 > b.length) { out.why = at('sizes and times'); return null; }
+    if (names) {
+      const cost = (nl + pl) * w;
+      if (names.bytes + cost > names.max) { names.cut = true; out.why = 'the names and paths of the entries read reached ' + fmt(names.max) + ' bytes, the most Loupe decrypts'; return null; }
+      names.bytes += cost;
+    }
+    const e = { at: p, kind: 'file', name: '', path: '', compressed: false, stored: 0, size: 0, crc: 0, crcOk: null, created: null, modified: null, offset: 0, bad: null };
+    const nm = decrypt(b, nameAt, nl * w, g.name + nl, g.cipher);
+    e.name = g.wide ? utf16.decode(nm) : ansi.decode(nm);
+    const pa = decrypt(b, pathAt, pl * w, g.path + pl, g.cipher);
     e.path = g.wide ? utf16.decode(pa) : ansi.decode(pa);
-    if (!need(1 + 12 + 16, 'sizes and times')) return null;
     const cf = b[q]; q += 1;
     e.compressed = cf === 1;
     e.stored = (u32le(b, q) ^ g.size) >>> 0;
@@ -523,105 +756,178 @@ const AutoItScript = (() => {
     return new Date(Math.round(ms)).toISOString().replace('.000Z', 'Z');
   }
 
-  // The bytes of an entry: decrypted, unpacked if it is compressed.
+  // The bytes of an entry: decrypted, unpacked if it is compressed, at
+  // most `maxOut` of them. Only the stored bytes those need are decrypted
+  // (a literal is 9 bits of the stream, so `maxOut` bytes need at most
+  // 9/8 of them); `whole`: all of it was, so its Adler-32 can be checked.
   function entryData(b, e, g, keySum, maxOut) {
     if (e.bad) return { data: null, problem: e.bad };
-    const raw = decrypt(b, e.offset, e.stored, (g.data + keySum) >>> 0, g.cipher);
-    if (!e.compressed) return { data: raw.length > maxOut ? raw.subarray(0, maxOut) : raw, raw, limit: raw.length > maxOut ? 'stored ' + fmt(raw.length) + ' bytes; the first ' + fmt(maxOut) + ' were read' : null };
+    const need = e.compressed ? Math.ceil(maxOut * 9 / 8) + 16 : maxOut;
+    const take = Math.min(e.stored, need);
+    const raw = decrypt(b, e.offset, take, (g.data + keySum) >>> 0, g.cipher);
+    const whole = take === e.stored;
+    if (!e.compressed) return { data: raw, raw, whole, produced: e.stored, limit: e.stored > maxOut ? 'stored ' + fmt(e.stored) + ' bytes; the first ' + fmt(maxOut) + ' were read' : null };
     const r = decompress(raw, maxOut);
-    return { data: r.data, raw, problem: r.problem, limit: r.limit, magic: r.magic, declared: r.declared };
+    // A stream cut where Loupe stopped decrypting is the cap, not damage.
+    const capped = !whole && r.problem && /ends after/.test(r.problem);
+    return { data: r.data, raw, whole, produced: r.produced, problem: capped ? null : r.problem, limit: r.limit || (capped ? 'the first ' + fmt(r.produced) + ' bytes were read' : null), magic: r.magic, declared: r.declared };
   }
 
-  // ── The stub ────────────────────────────────────────────────────────────
-  // The interpreter's registry key, as UTF-16: in every AutoIt v3
-  // interpreter and compiled-script stub.
-  const INTERP_KEY = (() => {
-    const t = 'Software\\AutoIt v3\\AutoIt';
-    const o = new Uint8Array(t.length * 2);
-    for (let i = 0; i < t.length; i++) o[i * 2] = t.charCodeAt(i);
-    return o;
-  })();
-  function stubOf(b, pe) {
-    const compiledStub = LoupeBytes.indexOf(b, 'compiled AutoIt script') >= 0;
-    const interp = compiledStub || LoupeBytes.indexOf(b, INTERP_KEY) >= 0;
-    const s = { compiledStub, interpreter: interp, arch: null, upx: false, console: false, compiledScript: null };
-    if (pe) {
-      const m = pe.coff && pe.coff.machine;
-      s.arch = m === 0x8664 ? 'x64' : m === 0x14C ? 'x86' : m === 0xAA64 ? 'ARM64' : null;
-      s.upx = Array.isArray(pe.sections) && pe.sections.some(x => /^UPX\d$/.test(String(x && x.name || '')));
-      const sub = pe.optional && pe.optional.subsystem;
-      s.console = sub === 3;
-      const vi = pe.versionInfo || {};
-      if (typeof vi.CompiledScript === 'string') s.compiledScript = vi.CompiledScript.slice(0, 200);
-    }
-    return s;
-  }
-
-  // Where the data sits: a resource, the overlay, inside the image.
-  const RES_TYPE = Object.freeze({ 3: 'ICON', 6: 'STRING', 10: 'RCDATA', 16: 'VERSION', 23: 'HTML', 24: 'MANIFEST' });
-  function whereOf(at, size, host) {
-    if (!host || host.format !== 'pe') return { kind: host && host.format === 'a3x' ? 'file' : 'data', offset: at, size, label: host && host.format === 'a3x' ? 'the whole file (a bare compiled script)' : 'at byte ' + fmt(at) };
-    const pe = host.pe || {};
-    const leaves = (pe.resources && pe.resources.leaves) || [];
-    for (const L of leaves) {
-      if (L && at >= L.fileOffset && at < L.fileOffset + L.size) {
-        const type = L.typeIsNamed ? String(L.typeName) : (RES_TYPE[L.typeId] || 'type ' + L.typeId);
-        const name = L.nameStr ? String(L.nameStr) : (L.nameId !== undefined && L.nameId !== null ? '#' + L.nameId : '?');
-        return { kind: 'resource', offset: at, size, resourceType: type, resourceName: name, label: 'resource ' + type + ' / ' + name };
+  // A script entry read: its text (not enumerable: it is a member's
+  // bytes, not part of the model's JSON) and what it holds.
+  function readScript(b, e, g, keySum, maxOut, maxChars, item) {
+    const r = entryData(b, e, g, keySum, maxOut);
+    if (r.whole) item.crcOk = adler32(r.raw) === e.crc;
+    const sc = { entry: -1, kind: g.id === 'EA06' ? 'tokenised' : 'source', bytes: r.data ? r.data.length : 0, lines: 0, tokens: 0, ok: false, problems: [], limits: [], anomalies: [], notes: [] };
+    if (r.problem) sc.problems.push(r.problem);
+    if (r.limit) sc.limits.push('the script ' + r.limit);
+    if (!r.whole) sc.limits.push('its Adler-32 was not checked (its stored data is past what Loupe decrypts)');
+    if (r.declared && e.compressed && r.declared !== e.size) sc.notes.push('the script\'s entry says ' + fmt(e.size) + ' bytes unpacked, its compressed data ' + fmt(r.declared));
+    let text = '';
+    const facts = { functions: [], functionCount: 0, directives: [], calls: [] };
+    if (r.data && r.data.length) {
+      if (sc.kind === 'tokenised') {
+        const t = detokenise(r.data, !!r.limit || !!r.problem || !r.whole, { maxChars });
+        sc.lines = t.lines; sc.declaredLines = t.declaredLines; sc.tokens = t.tokens;
+        if (t.extraLines) sc.extraLines = t.extraLines;
+        sc.problems.push(...t.problems); sc.limits.push(...t.limits); sc.anomalies.push(...t.anomalies);
+        facts.functions = t.functions; facts.functionCount = t.functionCount; facts.directives = t.directives;
+        facts.calls = Array.from(t.calls).sort((x, y) => (y[1] - x[1]) || (x[0] < y[0] ? -1 : 1));
+        text = t.text;
+      } else {
+        text = sourceText(r.data);
+        if (text.length > maxChars) {
+          const cutAt = text.lastIndexOf('\n', maxChars);
+          text = text.slice(0, cutAt > 0 ? cutAt + 1 : maxChars);
+          sc.limits.push('the script\'s text was read to ' + fmt(text.length) + ' characters');
+        }
+        // An interpreter that reads the source as a C string stops at its
+        // first NUL; the text after it is shown but may never run.
+        const nul = text.indexOf('\u0000');
+        if (nul >= 0) sc.anomalies.push('the source text holds a NUL character at character ' + fmt(nul) + ' (an interpreter reading it as a C string stops there)');
+        let lines = 0, at = 0;
+        const maxListed = lim('AUTOIT_MAX_LISTED', 2_000);
+        const dirs = new Set();
+        // One line at a time, by position: no array of lines.
+        while (at <= text.length) {
+          if ((lines & 0xFFFF) === 0xFFFF) poll();
+          let nl = text.indexOf('\n', at);
+          let cr = text.indexOf('\r', at);
+          if (nl < 0) nl = text.length;
+          if (cr < 0 || cr > nl) cr = nl;
+          const end = cr;
+          lines++;
+          let i = at;
+          while (text.charCodeAt(i) === 0x20 || text.charCodeAt(i) === 0x09) i++;
+          if (i < end) {
+            const rest = text.slice(i, Math.min(end, i + 400));
+            if (rest[0] === '#' && /^#[A-Za-z]/.test(rest)) { if (dirs.size < maxListed) dirs.add(rest.trim().slice(0, 300)); } else {
+              const fm = /^Func[ \t]+([A-Za-z_]\w*)/i.exec(rest);
+              if (fm) { facts.functionCount++; if (facts.functions.length < maxListed) facts.functions.push(fm[1]); }
+            }
+          }
+          if (end >= text.length) break;
+          at = end + (text.charCodeAt(end) === 0x0D && text.charCodeAt(end + 1) === 0x0A ? 2 : 1);
+        }
+        sc.lines = lines;
+        facts.directives = Array.from(dirs);
       }
+      if (!text && !sc.problems.length && !sc.limits.length) sc.problems.push('the script holds no lines');
+      sc.ok = !!text && !sc.problems.length;
+      if (item.crcOk === false) sc.problems.unshift('its stored data does not match its Adler-32 (0x' + e.crc.toString(16).padStart(8, '0') + ')');
     }
-    if (host.overlayStart && at >= host.overlayStart) return { kind: 'overlay', offset: at, size, label: 'the overlay (appended after the image)' };
-    return { kind: 'image', offset: at, size, label: 'inside the program image, at byte ' + fmt(at) };
+    if (!(r.data && r.data.length) && !sc.problems.length) sc.problems.push('the script is empty');
+    Object.defineProperty(sc, 'text', { value: text, enumerable: false, writable: true });
+    sc.chars = text.length;
+    return { sc, facts, spent: r.raw ? r.raw.length : 0, unpacked: r.data ? r.data.length : 0 };
+  }
+
+  // The UTF-8 length of `s`, counted only when it could pass `max`.
+  function utf8Length(s, max) {
+    if (s.length * 3 <= max) return -1;
+    let n = 0;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      n += c < 0x80 ? 1 : c < 0x800 ? 2 : (c >= 0xD800 && c <= 0xDBFF) ? (i++, 4) : 3;
+    }
+    return n;
   }
 
   // ── Analysis ────────────────────────────────────────────────────────────
   function analyse(b, host) {
     if (!b || b.length < 48) return null;
     const h = host || {};
-    const stub = h.format === 'pe' ? stubOf(b, h.pe) : null;
-    const rank = (at) => { const w = whereOf(at, 0, h); return w.kind === 'resource' && /^SCRIPT$/i.test(w.resourceName) ? 0 : (w.kind === 'overlay' || w.kind === 'file') ? 1 : 2; };
-    const cands = locate(b, !!(stub && stub.interpreter) || h.format === 'a3x', rank);
+    const isPe = h.format === 'pe';
+    const stub = isPe ? stubOf(b, h.pe) : null;
+    const layout = isPe ? layoutOf(b, h) : null;
+    const leaves = layout ? layout.scriptLeaves : [];
+    const inLeaf = (at) => leaves.some(L => at >= L.at && at < L.end);
+    const inOverlay = (at) => !!(layout && layout.overlay && at >= layout.overlay.at && at < layout.overlay.end);
+    const rank = (at) => (inLeaf(at) ? 0 : (inOverlay(at) || (isPe && h.overlayStart && at >= h.overlayStart) || h.format === 'a3x') ? 1 : 2);
+    // The place the stub reads its script: its SCRIPT resource, else
+    // (an interpreter's) the overlay.
+    const place = leaves.length ? Object.assign({ kind: 'resource' }, leaves[0])
+      : (layout && layout.overlay && stub && stub.interpreter) ? Object.assign({ kind: 'overlay' }, layout.overlay) : null;
+    const inPlace = (at) => !!place && at >= place.at && at < place.end;
+    const placeLabel = place ? (place.kind === 'resource' ? 'the SCRIPT resource (' + fmt(place.size) + ' bytes at byte ' + fmt(place.at) + ')' : 'the overlay (' + fmt(place.size) + ' bytes appended at byte ' + fmt(place.at) + ')') : '';
+
+    const st = locate(b, rank);
+    // The search for entries without their header: in the SCRIPT resource
+    // when no header is there; in the overlay of an interpreter that has
+    // no SCRIPT resource, likewise; in the whole file when nothing was
+    // found and the stub's strings, or a .a3x's header, say it is AutoIt.
+    const probe = { tried: 0, max: lim('AUTOIT_MAX_PROBES', 65_536), cut: false, names: budget(lim('AUTOIT_MAX_NAME_BYTES', 16 * 1024 * 1024)) };
+    const regions = [];
+    if (!st.total && ((stub && stub.interpreter) || h.format === 'a3x')) regions.push([0, b.length]);
+    else if (place && !st.found.some(c => inPlace(c.header) || inPlace(c.first))) regions.push([place.at, place.end]);
+    for (const [from, to] of regions) deepSearch(b, from, to, st, rank, probe);
+    const cands = order(st.found).slice(0, lim('AUTOIT_MAX_CANDIDATES', 64));
+
     const m = {
       format: null, generation: null, host: h.format || null, where: null, signature: null, signatureBytes: null, subtype: null,
-      keyMaterial: null, stub, entries: [], script: null, files: 0, options: [], directives: [], functions: [], functionCount: 0,
-      calls: [], compiledPaths: [], problems: [], limits: [], notes: [],
+      keyMaterial: null, stub, entries: [], script: null, scripts: [], files: 0, options: [], directives: [], functions: [], functionCount: 0,
+      calls: [], compiledPaths: [], anomalies: [], problems: [], limits: [], notes: [],
     };
+    const searchCut = probe.cut ? ' (the search for entries whose header was changed stopped after ' + fmt(probe.tried) + ' places, its cap)' : '';
     if (!cands.length) {
-      if (!stub || !stub.interpreter) return null;
-      if (stub.compiledStub) m.problems.push('the program is an AutoIt compiled-script stub, but no compiled script was found in it in a form Loupe reads (removed, or written by a modified compiler with changed keys or magic)');
-      else m.notes.push('the AutoIt v3 interpreter, with no compiled script inside: it runs the scripts it is given');
-      m.interpreterOnly = !stub.compiledStub;
+      const sigInPlace = place && place.kind === 'resource' && sigAt(b, place.at);
+      if (!(stub && stub.interpreter) && !sigInPlace) return null;
+      if (stub && stub.compiledStub) m.problems.push('the program is an AutoIt compiled-script stub, but no compiled script was found in it in a form Loupe reads (removed, or written by a modified compiler with changed keys or magic)' + (place ? '; ' + placeLabel + ' does not read as one' : '') + searchCut);
+      else if (place) m.problems.push((stub && stub.interpreter ? 'the AutoIt v3 interpreter with ' : 'a program with ') + placeLabel + (sigInPlace ? ', which starts with the compiled-AutoIt signature,' : '') + ' that does not read as a compiled script (written by a modified compiler with changed keys, or damaged)' + searchCut);
+      else if (!layout || !layout.known) m.limits.push('the AutoIt v3 interpreter; whether a compiled script is inside could not be checked (the program\'s resources and overlay were not read)');
+      else m.notes.push('the AutoIt v3 interpreter, with no compiled script inside (no SCRIPT resource, nothing appended): it runs the scripts it is given');
+      m.interpreterOnly = !!(stub && stub.interpreter && !stub.compiledStub && !place && layout && layout.known);
       return m;
     }
     const maxEntries = lim('AUTOIT_MAX_ENTRIES', 10_000);
     const maxScript = lim('AUTOIT_MAX_SCRIPT_BYTES', 32 * 1024 * 1024);
-    const checkBudget = lim('AUTOIT_MAX_CHECK_BYTES', 256 * 1024 * 1024);
-    // The first candidate whose entries read; the others are noted.
-    let c = null, entries = [], end = 0, why = '';
+    const checkBudget = lim('AUTOIT_MAX_CHECK_BYTES', 64 * 1024 * 1024);
+    const names = budget(lim('AUTOIT_MAX_NAME_BYTES', 16 * 1024 * 1024));
+    // The first candidate whose entries read; the others are noted. The
+    // list stops at the cap: what is past it is not read.
+    let c = null, entries = [], end = 0, why = '', more = false;
     for (const cand of cands) {
-      const st = { why: '' };
+      const s = { why: '' };
       const list = [];
       let p = cand.first;
-      let dropped = 0;
       while (p < b.length) {
         if ((list.length & 0xFF) === 0xFF) poll();
-        const e = readEntry(b, p, cand.g, st);
+        if (list.length >= maxEntries) { more = isFileAt(b, p, cand.g); break; }
+        const e = readEntry(b, p, cand.g, s, names);
         if (!e) break;
-        if (list.length >= maxEntries) dropped++;
-        else list.push(e);
+        list.push(e);
         p = e.next;
         if (e.bad) break;
       }
-      if (list.length) {
-        c = cand; entries = list; end = p; why = st.why;
-        if (dropped) m.limits.push('the script lists more than ' + fmt(maxEntries) + ' entries; ' + fmt(dropped) + ' more were not read');
-        break;
-      }
+      if (list.length) { c = cand; entries = list; end = p; why = s.why; break; }
+      if (names.cut) break;
     }
     if (!c) {
-      m.problems.push('an AutoIt script header was found at byte ' + fmt(cands[0].header) + ' but its entries do not read');
+      m.problems.push('an AutoIt script header was found at byte ' + fmt(cands[0].header) + ' but its entries do not read' + searchCut);
+      if (place && !cands.some(x => inPlace(x.header))) m.problems.push(placeLabel + ', where the stub reads its script, was not read as a compiled script');
       return m;
     }
+    if (more) m.limits.push('the script lists more than ' + fmt(maxEntries) + ' entries; the ones after the first ' + fmt(maxEntries) + ' were not read');
     const g = c.g;
     m.format = c.subtype || g.id;
     m.subtype = c.subtype;
@@ -629,9 +935,10 @@ const AutoItScript = (() => {
     m.signature = c.sig;
     m.signatureBytes = c.sigBytes;
     if (c.magicChanged) {
-      m.notes.push('the header\'s magic was changed (' + (c.sigBytes || '?') + ' then ' + JSON.stringify(ascii(b, c.marker, c.marker + 8).replace(/[^\x20-\x7e]/g, '.')) + '); the entries were found by their own marker');
+      m.notes.push('the header\'s magic was changed (' + (c.sigBytes || '?') + ' then ' + printable(ascii(b, c.marker, c.marker + 8)) + '); the entries were found by their own marker');
       m.signature = 'changed';
     } else if (c.sig === 'changed') m.notes.push('the 16-byte signature before "AU3!" was changed (' + c.sigBytes + ' instead of ' + SIG_HEX + ')');
+    if (h.format === 'a3x' && c.header > 0) m.notes.push('the file starts with ' + fmt(c.header) + ' bytes before the script\'s header');
     const keyBytes = c.keyAt + 16 <= b.length ? b.subarray(c.keyAt, c.keyAt + 16) : new Uint8Array(0);
     m.keyMaterial = hex(b, c.keyAt, Math.min(b.length, c.keyAt + 16));
     let keySum = 0;
@@ -639,20 +946,36 @@ const AutoItScript = (() => {
     const trailer = ascii(b, end, end + 8);
     m.where = whereOf(c.header, end + (/^AU3!EA0\d$/.test(trailer) ? 8 : 0) - c.header, h);
     m.where.trailer = /^AU3!EA0\d$/.test(trailer) ? trailer : null;
-    if (why) m.problems.push(why);
-    if (!m.where.trailer && !why && !entries.some(e => e.bad)) m.notes.push('no "AU3!' + g.id + '" marker after the last entry');
-    // Other script data in the file (outside the entries read): a second
+    if (why) (names.cut ? m.limits : m.problems).push(why);
+    if (!m.where.trailer && !why && !more && !entries.some(e => e.bad)) m.notes.push('no "AU3!' + g.id + '" marker after the last entry');
+    // The place the stub reads its script, not read as one: the script
+    // read is not the one the program runs.
+    if (place && !inPlace(c.header) && !inPlace(c.first)) m.problems.push(placeLabel + ', where the stub reads its script, was not read as a compiled script; the script read is ' + m.where.label + searchCut);
+    else if (probe.cut) m.limits.push(searchCut.slice(2, -1));
+    // Other script data in the file (outside the entries read): another
     // script is not analysed, and the analysis says so.
     const others = cands.filter(x => x !== c && (x.first < c.first || x.first >= end));
     if (others.length) {
       m.others = others.slice(0, 16).map(x => x.header);
-      const more = fmt(others.length) + (cands.total > cands.length ? ' or more' : '');
-      m.limits.push(more + ' other AutoIt script header' + (others.length === 1 && cands.total <= cands.length ? ' is' : 's are') + ' in the file (at byte ' + others.slice(0, 3).map(x => fmt(x.header)).join(', ') + (others.length > 3 ? ', …' : '') + '); the one ' + (c.rank === 0 ? 'in the SCRIPT resource' : c.rank === 1 ? 'appended to the program' : 'first in the file') + ' was read, the others were not');
+      const scripts = [];
+      for (const x of others.slice(0, 16)) {
+        const e = readEntry(b, x.first, x.g, { why: '' }, names);
+        if (e && e.kind === 'script') scripts.push(x);
+      }
+      const many = st.total > cands.length;
+      const count = fmt(others.length) + (many ? ' or more' : '');
+      const at = (list) => '(at byte ' + list.slice(0, 3).map(x => fmt(x.header)).join(', ') + (list.length > 3 ? ', …' : '') + ')';
+      const which = 'the one ' + (c.rank === 0 ? 'in the SCRIPT resource' : c.rank === 1 ? (h.format === 'a3x' ? 'first in the file' : 'appended to the program') : 'first in the file') + ' was read';
+      const atLeast = many || others.length > 16;
+      if (scripts.length) m.problems.push((atLeast ? 'at least ' : '') + fmt(scripts.length) + ' other compiled script' + (scripts.length === 1 && !atLeast ? ' is' : 's are') + ' in the file ' + at(scripts) + ' and ' + (scripts.length === 1 && !atLeast ? 'was' : 'were') + ' not analysed; ' + which);
+      else m.limits.push(count + ' other AutoIt script header' + (others.length === 1 && !many ? ' is' : 's are') + ' in the file ' + at(others) + '; ' + which + ', the others were not');
     }
 
     // Each entry: checked against its Adler-32 while the budget lasts; the
-    // script read whole (to its cap).
-    let spent = 0, unchecked = 0;
+    // scripts read whole (to their caps, which they share).
+    const maxOut = maxInner();
+    let spent = 0, unchecked = 0, scriptLeft = maxScript, charsLeft = maxOut;
+    const damaged = [], big = [], sizeLies = [];
     for (const e of entries) {
       poll();
       const item = {
@@ -666,60 +989,51 @@ const AutoItScript = (() => {
         if (e.path) m.compiledPaths.push(e.path);
       }
       if (e.bad) { m.problems.push((e.kind === 'script' ? 'the script' : 'the carried file ' + e.name.slice(0, 200)) + ': ' + e.bad); continue; }
-      if (e.kind === 'script' && !m.script) {
-        const r = entryData(b, e, g, keySum, maxScript);
-        spent += e.stored;
-        item.crcOk = adler32(r.raw) === e.crc;
-        const sc = { entry: m.entries.length - 1, kind: g.id === 'EA06' ? 'tokenised' : 'source', bytes: r.data ? r.data.length : 0, lines: 0, tokens: 0, ok: false, problems: [], limits: [] };
-        if (r.problem) sc.problems.push(r.problem);
-        if (r.limit) sc.limits.push('the script ' + r.limit);
-        if (r.declared && e.compressed && r.declared !== e.size) m.notes.push('the script\'s entry says ' + fmt(e.size) + ' bytes unpacked, its compressed data ' + fmt(r.declared));
-        if (r.data && r.data.length) {
-          let text = '';
-          if (sc.kind === 'tokenised') {
-            const t = detokenise(r.data, !!r.limit || !!r.problem);
-            sc.lines = t.lines; sc.declaredLines = t.declaredLines; sc.tokens = t.tokens;
-            sc.problems.push(...t.problems); sc.limits.push(...t.limits);
-            m.functions = t.functions; m.functionCount = t.functionCount; m.directives = t.directives;
-            m.calls = Object.keys(t.calls).map(k => [k, t.calls[k]]).sort((x, y) => (y[1] - x[1]) || (x[0] < y[0] ? -1 : 1));
-            text = t.text;
-          } else {
-            text = sourceText(r.data);
-            const lines = text.split(/\r\n|\r|\n/);
-            sc.lines = lines.length;
-            const dirs = new Set();
-            for (const L of lines) {
-              let i = 0;
-              while (L.charCodeAt(i) === 0x20 || L.charCodeAt(i) === 0x09) i++;
-              const rest = L.slice(i, i + 400);
-              if (rest[0] === '#' && /^#[A-Za-z]/.test(rest)) { if (dirs.size < lim('AUTOIT_MAX_LISTED', 2_000)) dirs.add(rest.trim().slice(0, 300)); continue; }
-              const fm = /^Func[ \t]+([A-Za-z_]\w*)/i.exec(rest);
-              if (fm) { m.functionCount++; if (m.functions.length < lim('AUTOIT_MAX_LISTED', 2_000)) m.functions.push(fm[1]); }
-            }
-            m.directives = Array.from(dirs);
-          }
-          if (!text && !sc.problems.length && !sc.limits.length) sc.problems.push('the script holds no lines');
-          sc.ok = !!text && !sc.problems.length;
-          if (!item.crcOk) sc.problems.unshift('its stored data does not match its Adler-32 (0x' + e.crc.toString(16).padStart(8, '0') + ')');
-          Object.defineProperty(sc, 'text', { value: text, enumerable: false, writable: true });
-          sc.chars = text.length;
+      if (e.kind === 'script') {
+        const nth = m.scripts.length + 1;
+        if (scriptLeft <= 0 || charsLeft <= 0) { m.problems.push('script entry ' + nth + ' was not read: the scripts before it used the reader\'s caps'); continue; }
+        const r = readScript(b, e, g, keySum, Math.min(scriptLeft, maxScript), charsLeft, item);
+        scriptLeft -= r.unpacked; charsLeft -= r.sc.chars; spent += r.spent;
+        r.sc.entry = m.entries.length - 1;
+        m.scripts.push(r.sc);
+        if (nth === 1) {
+          m.script = r.sc;
+          Object.assign(m, { functions: r.facts.functions, functionCount: r.facts.functionCount, directives: r.facts.directives, calls: r.facts.calls });
         }
-        if (!(r.data && r.data.length) && !sc.problems.length) sc.problems.push('the script is empty');
-        m.script = sc;
+        // The contents scan analyses a file up to INNER_MAX_FILE_BYTES:
+        // text past it is said, and its head is what is analysed.
+        const bytes = utf8Length(r.sc.text, maxOut);
+        if (bytes > maxOut) r.sc.limits.push('the script\'s text is ' + fmt(bytes) + ' bytes as UTF-8; the first ' + fmt(maxOut) + ' (whole lines) are analysed as the file inside');
         continue;
       }
+      // A carried file: its checksum, and, compressed, its stream walked
+      // without writing it (its real length and its damage), while the
+      // budget lasts.
       if (spent + e.stored > checkBudget) { unchecked++; continue; }
       spent += e.stored;
       const raw = decrypt(b, e.offset, e.stored, (g.data + keySum) >>> 0, g.cipher);
       item.crcOk = adler32(raw) === e.crc;
-      if (e.compressed && raw.length >= 8) {
-        const mg = ascii(raw, 0, 4);
-        if (!/^EA0[456]$/.test(mg)) item.bad = 'compressed with a method Loupe does not know (header ' + JSON.stringify(mg.replace(/[^\x20-\x7e]/g, '.')) + ')';
-      }
+      let real = e.stored;
+      if (e.compressed) {
+        const r = decompress(raw, 0xFFFFFFFF, true);
+        real = r.produced;
+        if (r.problem) { item.damage = r.problem; damaged.push(item); }
+        else if (r.declared !== e.size) sizeLies.push(item);
+      } else if (e.stored !== e.size) sizeLies.push(item);
+      item.unpacked = real;
+      item.checked = true;
+      if (real > maxOut) big.push(item);
     }
     if (unchecked) m.limits.push(fmt(unchecked) + ' carried files were not checked against their Adler-32 (the check reads ' + fmt(checkBudget) + ' bytes at most); they are still listed and read when opened');
+    const names3 = (list) => list.slice(0, 3).map(x => x.name.slice(0, 120)).join(', ') + (list.length > 3 ? ', …' : '');
     const badCrc = m.entries.filter(x => x.crcOk === false && x.kind !== 'script');
-    if (badCrc.length) m.problems.push(fmt(badCrc.length) + ' carried file' + (badCrc.length === 1 ? '' : 's') + ' do not match their Adler-32 (' + badCrc.slice(0, 3).map(x => x.name).join(', ') + '): damaged or changed after compiling');
+    if (badCrc.length) m.problems.push(fmt(badCrc.length) + ' carried file' + (badCrc.length === 1 ? '' : 's') + ' do not match their Adler-32 (' + names3(badCrc) + '): damaged or changed after compiling');
+    if (damaged.length) m.problems.push(fmt(damaged.length) + ' carried file' + (damaged.length === 1 ? '' : 's') + ' do not unpack in full (' + names3(damaged) + ': ' + damaged[0].damage + '); what they give is analysed');
+    if (big.length) m.limits.push(fmt(big.length) + ' carried file' + (big.length === 1 ? '' : 's') + ' unpack to more than ' + fmt(maxOut) + ' bytes (' + big.slice(0, 3).map(x => x.name.slice(0, 120) + ': ' + fmt(x.unpacked)).join(', ') + '), more than the contents scan reads: not analysed here');
+    if (sizeLies.length) m.notes.push(fmt(sizeLies.length) + ' carried file' + (sizeLies.length === 1 ? '\'s entry gives' : 's\' entries give') + ' a size that is not its data\'s (' + sizeLies.slice(0, 3).map(x => x.name.slice(0, 120) + ': says ' + fmt(x.size) + ', is ' + fmt(x.unpacked)).join(', ') + ')');
+    if (m.scripts.length > 1) m.notes.push('the data holds ' + fmt(m.scripts.length) + ' script entries; the first is shown as the script, each is analysed (script.au3, script-2.au3 …)');
+    for (const sc of m.scripts) m.notes.push(...sc.notes);
+    for (const sc of m.scripts) m.anomalies.push(...sc.anomalies.map(x => (m.scripts.length > 1 ? 'script entry ' + (m.scripts.indexOf(sc) + 1) + ': ' : '') + x));
     if (!m.script && !entries.some(e => e.kind === 'script')) m.problems.push('no script entry: the compiled data holds ' + fmt(entries.length) + ' entr' + (entries.length === 1 ? 'y' : 'ies') + ' but none is the script');
     return m;
   }
@@ -728,39 +1042,59 @@ const AutoItScript = (() => {
   // relative, with forward slashes and no `..`.
   const cleanPath = (s) => String(s || '').replace(/\\/g, '/').replace(/^[A-Za-z]:/, '').replace(/[\u0000-\u001F]+/g, '_')
     .split('/').filter(x => x && x !== '.' && x !== '..').join('/').slice(0, 400) || 'file';
+  // The scripts' names inside the program; a carried file is never given
+  // one of them.
+  const scriptPath = (i) => (i === 0 ? 'script.au3' : 'script-' + (i + 1) + '.au3');
+  const RESERVED = /^script(?:-\d+)?\.au3$/i;
 
-  // The script (as `script.au3`) and the files it carries.
+  // The scripts (first, as `script.au3`, `script-2.au3` …: AutoIt source,
+  // `scriptKind: 'au3'`), then the files the script carries, programs and
+  // scripts first. A carried file is read up to one byte past what the
+  // contents scan reads, so one that is larger is said to be.
   function innerFiles(model, b) {
     if (!model || typeof InnerFiles === 'undefined' || !model.entries.length) return [];
     const max = lim('AUTOIT_MAX_MEMBERS', 2_000);
     const g = genOf(model.format) || GEN.EA06;
     const keySum = g.keySum ? (model.keyMaterial || '').split(' ').filter(Boolean).reduce((s, x) => s + parseInt(x, 16), 0) : 0;
     const maxOut = InnerFiles.maxBytes();
-    const list = [];
-    const paths = [];
-    model.entries.forEach((e) => {
+    const scripts = [];
+    const files = [];
+    const byEntry = new Map((model.scripts || []).map(sc => [sc.entry, sc]));
+    model.entries.forEach((e, i) => {
       if (e.kind === 'option') return;
       if (e.kind === 'script') {
-        const sc = model.script;
+        const path = scriptPath(scripts.length);
+        const sc = byEntry.get(i);
+        let entry;
         if (sc && sc.text) {
           const text = sc.text;
-          list.push(InnerFiles.entry('script.au3', 0, () => new TextEncoder().encode(text)));
-        } else list.push(InnerFiles.unreadable('script.au3', e.size));
-        paths.push('script.au3');
+          entry = InnerFiles.entry(path, 0, () => {
+            const u = new TextEncoder().encode(text);
+            if (u.length <= maxOut) return u;
+            // Whole lines, up to what the contents scan reads (said on the
+            // model).
+            let k = maxOut;
+            while (k > 0 && u[k - 1] !== 0x0A) k--;
+            return u.subarray(0, k || maxOut);
+          });
+        } else entry = InnerFiles.unreadable(path, e.size);
+        entry.scriptKind = 'au3';
+        scripts.push(entry);
         return;
       }
-      const path = cleanPath(e.name);
-      paths.push(path);
-      if (e.bad) { list.push(InnerFiles.unreadable(path, e.size)); return; }
-      list.push(InnerFiles.entry(path, e.size, () => {
-        const r = entryData(b, e, g, keySum, maxOut);
-        return r.problem && !(r.data && r.data.length) ? null : r.data;
+      let path = cleanPath(e.name);
+      if (RESERVED.test(path.replace(/^.*\//, '')) && !path.includes('/')) path = 'carried/' + path;
+      if (e.bad) { files.push(InnerFiles.unreadable(path, e.size)); return; }
+      const size = e.checked ? e.unpacked : e.size;
+      files.push(InnerFiles.entry(path, size, () => {
+        const r = entryData(b, e, g, keySum, maxOut + 1);
+        // Damage checked when the file was analysed is said there: what
+        // unpacks is analysed. Damage found only now: not read.
+        if (r.problem && !(e.checked && r.data && r.data.length)) return null;
+        return r.data;
       }));
     });
-    // The script first, then the programs and scripts it carries.
-    const script = list.filter((x, i) => paths[i] === 'script.au3' && i === paths.indexOf('script.au3'));
-    const rest = list.filter(x => !script.includes(x));
-    const ordered = script.concat(InnerFiles.codeFirst ? InnerFiles.codeFirst(rest) : rest);
+    const ordered = scripts.concat(InnerFiles.codeFirst ? InnerFiles.codeFirst(files) : files);
     if (ordered.length > max) {
       model.limits.push(fmt(ordered.length) + ' files; the first ' + fmt(max) + ' are listed for the contents scan');
       ordered.length = max;
@@ -783,26 +1117,50 @@ const AutoItScript = (() => {
     const members = innerFiles(m, b);
     for (const e of members) e._au3 = true;
     if (members.length) findings._innerFiles = (Array.isArray(findings._innerFiles) ? findings._innerFiles : []).concat(members);
-    const sc = m.script;
-    const probs = m.problems.concat(sc ? sc.problems : []);
+    const scs = m.scripts.length ? m.scripts : (m.script ? [m.script] : []);
+    const tag = (sc, x) => (scs.length > 1 ? 'script entry ' + (scs.indexOf(sc) + 1) + ': ' : '') + x;
+    const probs = m.problems.concat(...scs.map(sc => sc.problems.map(x => tag(sc, x))));
     if (probs.length) analysisIncomplete(findings, 'the compiled AutoIt script could not be read in full', probs.slice(0, 4).join('; '), 'medium');
-    const limits = m.limits.concat(sc ? sc.limits : []);
+    const limits = m.limits.concat(...scs.map(sc => sc.limits.map(x => tag(sc, x))));
     if (limits.length) analysisIncomplete(findings, 'the compiled AutoIt script was read only in part', limits.join('; '), 'info');
+    // What the compiler does not write: the script was made or changed by
+    // something else.
+    if (m.anomalies.length) {
+      const what = 'Compiled AutoIt script holds what the compiler does not write';
+      pushIOC(findings, {
+        type: IOC.PATTERN, value: what, severity: 'medium', bucket: 'externalRefs',
+        note: m.anomalies.slice(0, 4).join('; ').slice(0, 600), _noDomainSibling: true,
+      });
+      escalateRisk(findings, 'medium', what);
+    }
     findings.autoitInfo = m;
     return m;
   }
 
-  // A bare compiled script (`.a3x`): the header and a first entry that
-  // decrypts, at the start of the file.
-  function isA3x(b) {
-    if (!b || b.length < 48) return false;
-    for (let i = 0; i < 16; i++) if (b[i] !== SIG[i]) return false;
-    if (b[16] !== 0x41 || b[17] !== 0x55 || b[18] !== 0x33 || b[19] !== 0x21) return false;
-    const g = genOf(ascii(b, 20, 24));
-    return !!g && isFileAt(b, 40, g);
+  // A bare compiled script (`.a3x`): its header and a first entry that
+  // starts with the encrypted "FILE", within the first bytes of the file —
+  // the signature may be changed, or the magic (then the signature must be
+  // there), or a few bytes put before it. A program (MZ) is not one.
+  // Returns { at, gen, sig, magic } or null.
+  function a3xHeader(b) {
+    if (!b || b.length < 48) return null;
+    if (b[0] === 0x4D && b[1] === 0x5A) return null;
+    const last = Math.min(b.length - 44, 512);
+    for (let at = -16; at <= last; at++) {
+      const k = at + 16;
+      if (b[k] === 0x41 && b[k + 1] === 0x55 && b[k + 2] === 0x33 && b[k + 3] === 0x21) {
+        const g = genOf(ascii(b, k + 4, k + 8));
+        if (g && isFileAt(b, k + 24, g)) return { at: Math.max(0, at), gen: ascii(b, k + 4, k + 8), sig: at < 0 ? 'missing' : sigAt(b, at) ? 'standard' : 'changed', magic: 'standard' };
+      }
+      if (at >= 0 && sigAt(b, at)) {
+        for (const id of ['EA06', 'EA05']) if (isFileAt(b, at + 40, GEN[id])) return { at, gen: id, sig: 'standard', magic: 'changed' };
+      }
+    }
+    return null;
   }
+  const isA3x = (b) => !!a3xHeader(b);
 
-  return Object.freeze({ analyse, innerFiles, apply, isA3x, decompress, detokenise, decrypt, adler32, SIG, GEN, FILE_ENC });
+  return Object.freeze({ analyse, innerFiles, apply, isA3x, a3xHeader, decompress, detokenise, decrypt, adler32, SIG, GEN, FILE_ENC, strText });
 })();
 
 if (typeof window !== 'undefined') window.AutoItScript = AutoItScript;

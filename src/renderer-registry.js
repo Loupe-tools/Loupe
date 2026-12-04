@@ -840,18 +840,6 @@ class RendererRegistry {
       description: 'Python Bytecode (.pyc)',
     },
     {
-      // A compiled AutoIt script on its own (.a3x) — by its header: the
-      // 16-byte signature, "AU3!" and a generation (EA04 / EA05 / EA06),
-      // and a first entry that decrypts (AutoItScript.isA3x). A file named
-      // .a3x that is not one is detected by what it is.
-      id: 'a3x',
-      className: 'A3xRenderer',
-      exts: ['a3x'],
-      magic: (ctx) => typeof AutoItScript !== 'undefined' && AutoItScript.isA3x(ctx.bytes),
-      extDisambiguator: (ctx) => typeof AutoItScript !== 'undefined' && AutoItScript.isA3x(ctx.bytes),
-      description: 'Compiled AutoIt Script (.a3x)',
-    },
-    {
       // WebAssembly binary module — magic-first dispatch on the canonical
       // 0x00 'a' 's' 'm' header. WASM is platform-agnostic; the .wasm
       // extension is also commonly present so we accept either signal.
@@ -890,6 +878,21 @@ class RendererRegistry {
         return false;
       },
       description: 'Packet capture (.pcap / .pcapng / .cap)',
+    },
+    {
+      // A compiled AutoIt script on its own (.a3x) — by its header: the
+      // 16-byte signature, "AU3!" and a generation (EA04 / EA05 / EA06),
+      // and a first entry that starts with the encrypted "FILE"
+      // (AutoItScript.isA3x), within the first 512 bytes, the signature or
+      // the magic changed. After the formats with a magic at offset 0, so
+      // none of them is taken for one. A file named .a3x that is not one
+      // is detected by what it is.
+      id: 'a3x',
+      className: 'A3xRenderer',
+      exts: ['a3x'],
+      magic: (ctx) => typeof AutoItScript !== 'undefined' && AutoItScript.isA3x(ctx.bytes),
+      extDisambiguator: (ctx) => typeof AutoItScript !== 'undefined' && AutoItScript.isA3x(ctx.bytes),
+      description: 'Compiled AutoIt Script (.a3x)',
     },
     {
       id: 'wsf',
@@ -1507,7 +1510,7 @@ class RendererRegistry {
     // Each language has a cheap regex bag; the highest-scoring language
     // with a score ≥ 2 wins. Ties resolve to `null` (ambiguous → don't
     // tag).
-    const scores = { ps1: 0, bash: 0, bat: 0, vbs: 0, js: 0, py: 0, perl: 0, php: 0, ruby: 0, lua: 0 };
+    const scores = { ps1: 0, bash: 0, bat: 0, vbs: 0, js: 0, py: 0, perl: 0, php: 0, ruby: 0, lua: 0, au3: 0 };
 
     // PowerShell — strong markers: `<#`/`#>` block comments,
     // `[CmdletBinding()]`, `param(` paired with `[Parameter`, well-known
@@ -1640,6 +1643,20 @@ class RendererRegistry {
     if (/\bnil\b/.test(h) && /\bend\b/.test(h)) scores.lua += 1;
     if (/^[^\S\r\n\u2028\u2029]*require\s*['"(]/m.test(h)) scores.lua += 1;
     if (/--\[\[[\s\S]*?\]\]/.test(h) || /^[^\S\r\n\u2028\u2029]*--[^-\n].*$/m.test(h)) scores.lua += 1;
+
+    // AutoIt — `#include <x.au3>`, `#include-once`, `#NoTrayIcon` /
+    // `#RequireAdmin` / `#AutoIt3Wrapper_…`, `Func … EndFunc`, its macros
+    // (`@ScriptDir`, `@CRLF`, `@SW_HIDE` …), `Local / Global $var`, its
+    // block ends (`EndIf`, `WEnd`, `EndSwitch`) and built-ins. A compiled
+    // script's text is tagged by the reader that extracts it; this tags a
+    // `.au3` opened on its own.
+    if (/^[^\S\r\n\u2028\u2029]*#include(?:-once\b|\s*[<"'][^>"'\r\n]{1,200}\.au3[>"'])/im.test(h)) scores.au3 += 2;
+    if (/^[^\S\r\n\u2028\u2029]*#(?:NoTrayIcon|RequireAdmin|AutoIt3Wrapper_\w+|OnAutoItStartRegister|NoAutoIt3Execute)\b/im.test(h)) scores.au3 += 2;
+    if (/^[^\S\r\n\u2028\u2029]*EndFunc\b/im.test(h) && /^[^\S\r\n\u2028\u2029]*Func\s+\w+\s*\(/im.test(h)) scores.au3 += 2;
+    if (/@(?:ScriptDir|ScriptFullPath|ScriptName|AutoItExe|AutoItPID|TempDir|AppDataDir|ComSpec|CRLF|SW_HIDE|SystemDir|WindowsDir|UserProfileDir|DesktopDir)\b/i.test(h)) scores.au3 += 2;
+    if (/\b(?:Local|Global)\s+(?:Const\s+|Static\s+)?\$\w+/i.test(h)) scores.au3 += 1;
+    if (/^[^\S\r\n\u2028\u2029]*(?:EndIf|EndSwitch|EndSelect|ContinueLoop|ExitLoop)\b/im.test(h)) scores.au3 += 1;
+    if (/\b(?:DllCall|DllStructCreate|GUICreate|GUICtrlCreate\w+|ConsoleWrite|FileInstall|ShellExecute|InetGet|StringRegExp)\s*\(/.test(h)) scores.au3 += 1;
 
     // Penalty: `<html`, `<svg`, `<?xml`, JSON-style heads — these are
     // markup and shouldn't be tagged as scripts even if some incidental

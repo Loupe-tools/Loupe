@@ -64,7 +64,9 @@ const AutoItView = (() => {
     }
     if (m.calls.length) rows.push(['Built-in functions called', m.calls.slice(0, 30).map(([k, n]) => k + ' ×' + fmt(n)).join(', ') + (m.calls.length > 30 ? ', …' : '')]);
     div.appendChild(r._buildTable(['Field', 'Value'], rows));
-    const said = (m.notes || []).concat(m.problems || [], m.script ? m.script.problems : [], m.limits || [], m.script ? m.script.limits : []);
+    const scs = (m.scripts && m.scripts.length) ? m.scripts : (m.script ? [m.script] : []);
+    const each = (k) => [].concat(...scs.map((sc, i) => (sc[k] || []).map(x => (scs.length > 1 ? 'script entry ' + (i + 1) + ': ' : '') + x)));
+    const said = (m.anomalies || []).concat(m.notes || [], m.problems || [], each('problems'), m.limits || [], each('limits'));
     if (said.length) {
       div.appendChild(sub('Notes and what was not read'));
       div.appendChild(r._buildTable(['What'], said.map(x => [x])));
@@ -87,14 +89,18 @@ const AutoItView = (() => {
   function scriptPreview(m) {
     const text = (m.script && m.script.text) || '';
     const box = document.createElement('div');
-    const lines = text.split('\n');
-    const shown = lines.length > PREVIEW_LINES ? lines.slice(0, PREVIEW_LINES).join('\n') : text;
-    box.appendChild(note('The script as source text, rebuilt from its tokens: names come back upper-cased, built-in functions, macros and keywords in their documented case; comments and layout are not stored. Open script.au3 in the files inside to analyse it on its own.'));
+    // The first PREVIEW_LINES lines, found by position: a script can hold
+    // millions of lines, and an array of them costs more than the text.
+    let at = 0, n = 0;
+    while (n < PREVIEW_LINES) { const k = text.indexOf('\n', at); if (k < 0) { at = text.length; break; } at = k + 1; n++; }
+    const more = at < text.length;
+    const shown = more ? text.slice(0, at) : text;
+    box.appendChild(note('The script as source text, rebuilt from its tokens: names come back upper-cased, built-in functions, macros and keywords in their documented case; comments and layout are not stored. A token source cannot write is shown between « » (a string holding line breaks as the expression of its value). Open script.au3 in the files inside to analyse it on its own.'));
     const pre = document.createElement('pre');
     pre.className = 'pyc-text autoit-script';
     pre.textContent = shown;
     box.appendChild(pre);
-    if (lines.length > PREVIEW_LINES) box.appendChild(note('Showing the first ' + fmt(PREVIEW_LINES) + ' of ' + fmt(lines.length) + ' lines.'));
+    if (more) box.appendChild(note('Showing the first ' + fmt(PREVIEW_LINES) + ' lines' + (m.script.lines ? ' of ' + fmt(m.script.lines) : '') + '.'));
     return box;
   }
 
@@ -110,7 +116,7 @@ const AutoItView = (() => {
       const tree = PythonView.members(list, () => anchor);
       if (tree) {
         const box = document.createElement('div');
-        box.appendChild(note(plural(list.length, 'file') + ' inside it: the script (script.au3) and the files it carries for FileInstall. Each is analysed by its bytes; click one to open it.'));
+        box.appendChild(note(plural(list.length, 'file') + ' inside it: the script (script.au3) and the files it carries for FileInstall. Each is analysed by its bytes (the script as AutoIt); click one to open it.'));
         box.appendChild(tree);
         anchor = r._renderSection('⚙️ Files inside (' + fmt(list.length) + ')', box, 0, { cardId: 'autoit' });
         out.push(anchor);
