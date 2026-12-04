@@ -280,8 +280,9 @@ const PARSER_LIMITS = Object.freeze({
   //
   //   SCRIPT_EVAL_MAX_SOURCE  — a script (or a VBA project's text) with
   //                             more code than this (its characters
-  //                             outside string literals and comments,
-  //                             white space left out) is not evaluated.
+  //                             outside string literals and comments, a
+  //                             run of white space as one) is not
+  //                             evaluated.
   //   SCRIPT_EVAL_MAX_TEXT    — nor is one longer than this, literals and
   //                             all.
   //   SCRIPT_EVAL_STEPS       — evaluation steps per file: each

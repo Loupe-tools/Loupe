@@ -2535,7 +2535,7 @@ Object.assign(EncodedContentDetector.prototype, {
     // SCRIPT_EVAL_MAX_SOURCE of it is skipped, and a large one (a game's
     // table script, an installer's library) gets a quarter of the budget.
     const size = ScriptEval.codeSize(text, 'vbs');
-    const hides = ScriptEval.hides(text, 'vbs', size);
+    const hides = ScriptEval.hides(text, 'vbs');
     if (size.code > budget.maxSource) {
       if (hides) this._scriptEvalNote('vbs', 'skipped this script', Math.round(size.code / 1024) + ' KiB of code, past the ' + Math.round(budget.maxSource / 1024) + ' KiB the evaluation reads');
       return [];

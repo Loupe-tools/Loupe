@@ -261,7 +261,21 @@ const JsEval = (() => {
   class Parser {
     constructor(src, toks, budget) {
       this.src = src; this.t = toks; this.p = 0; this.b = budget; this.depth = 0; this.noIn = false;
-      this.drops = { n: 0, toks: 0, why: new Map() };
+      this.drops = { n: 0, toks: 0, jsToks: 0, why: new Map() };
+    }
+
+    // Is the statement at token `i` a module or class statement written as
+    // JavaScript writes it (read in a later version of this parser):
+    // `import x from '…'`, `import { … }`, `export default …`, `class A
+    // extends B {`? Python's `import os` and `class A(B):` are not.
+    jsOnly(i) {
+      const x = this.t[i], y = this.t[i + 1], z = this.t[i + 2];
+      if (!x || x.k !== 'id' || !y) return false;
+      const p = (t, v) => !!t && t.k === 'p' && t.v === v;
+      if (x.v === 'import') return y.k === 'str' || p(y, '{') || p(y, '*') || (y.k === 'id' && !!z && ((z.k === 'id' && z.v === 'from') || p(z, ',')));
+      if (x.v === 'export') return (y.k === 'id' && /^(?:default|const|let|var|function|class|async)$/.test(y.v)) || p(y, '{') || p(y, '*');
+      if (x.v === 'class') return y.k === 'id' && (p(z, '{') || (!!z && z.k === 'id' && z.v === 'extends'));
+      return false;
     }
 
     // A statement from token `from` to `to` dropped, reading having stopped
@@ -270,6 +284,7 @@ const JsEval = (() => {
       const d = this.drops;
       d.n++;
       d.toks += Math.max(1, to - from);
+      if (this.jsOnly(from)) d.jsToks += Math.max(1, to - from);
       const x = this.t[Math.min(at, this.t.length - 1)];
       let why = e.why;
       if (why === 'unsupported' && x && x.k === 'id') why = x.v;
@@ -996,7 +1011,7 @@ const JsEval = (() => {
     // What a run lost, for its candidate: the statements the parser
     // dropped (and why), the calls not followed, the loops cut short.
     counts(prog) {
-      const d = prog.drops || { n: 0, toks: 0, why: new Map() };
+      const d = prog.drops || { n: 0, toks: 0, jsToks: 0, why: new Map() };
       const top = (m, k) => Array.from(m).sort((a, b) => b[1] - a[1]).slice(0, k);
       return {
         tokens: prog.tokens || 0,
@@ -3106,7 +3121,8 @@ const JsEval = (() => {
   }
 
   // Does a program read as JavaScript? The share of its tokens in the
-  // statements the parser kept: any for a file tagged JavaScript, nine in
+  // statements the parser kept, or dropped as JavaScript it does not read
+  // yet (`Parser.jsOnly`): any for a file tagged JavaScript, nine in
   // ten for text the sniff left untagged, nineteen in twenty for text it
   // called another language (PowerShell's `$a = 'x' + 'y'` reads as
   // JavaScript too; a WSH dropper tagged bash or VBScript by its first
@@ -3119,7 +3135,7 @@ const JsEval = (() => {
       || (x.k === 'un' && isData(x.x)) || x.k === 'array' || x.k === 'object' || (x.k === 'paren' && isData(x.x)));
     if (!prog.body.some(st => !(st.k === 'expr' && isData(st.x)) && !(st.k === 'block' && !st.body.length))) return false;
     if (tag === 'js') return true;
-    const kept = 1 - prog.drops.toks / prog.tokens;
+    const kept = 1 - (prog.drops.toks - prog.drops.jsToks) / prog.tokens;
     return kept >= (SCRIPT_TAGS.has(tag) ? 0.95 : 0.9);
   }
 
@@ -3130,7 +3146,11 @@ const JsEval = (() => {
     return j > count(VBS_SIGNS, head, 50) && j > count(OTHER_SIGNS, head, 50);
   }
 
-  return { run, lex, parseProgram, looksJs, readsAsJs, jsLiteral, regexShape, regexCost };
+  // Tokens of string building and running: text without any of them runs
+  // on a quarter of the budget (`_findJScriptObfuscationCandidates`).
+  const HINTS = /fromCharCode|\.reverse\s*\(|\.replace\s*\(|\.split\s*\(|\beval\b|\bFunction\s*\(|unescape|atob|decodeURI|\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}|ActiveXObject|WScript|setTimeout\s*\(\s*['"\w]|document\.write|charCodeAt|['"]\s*\+\s*['"]|\[\s*['"][^'"]*['"]\s*(?:,\s*['"][^'"]*['"]\s*){4,}\]/;
+
+  return { run, lex, parseProgram, looksJs, readsAsJs, jsLiteral, regexShape, regexCost, HINTS };
 })();
 
 Object.assign(EncodedContentDetector.prototype, {
@@ -3188,7 +3208,7 @@ Object.assign(EncodedContentDetector.prototype, {
     const srcs = regions.map(r => (page ? text.slice(r.s, r.e) : text));
     // Its size: code, not characters.
     if (text.length > budget.maxText) {
-      if (ScriptEval.hides(text.length > 4 * budget.maxText ? text.slice(0, 4 * budget.maxText) : text, 'js', null)) this._scriptEvalNote('js', 'skipped this script', Math.round(text.length / 1048576) + ' MiB of text, past the ' + Math.round(budget.maxText / 1048576) + ' MiB the evaluation reads');
+      if (ScriptEval.hides(text, 'js')) this._scriptEvalNote('js', 'skipped this script', Math.round(text.length / 1048576) + ' MiB of text, past the ' + Math.round(budget.maxText / 1048576) + ' MiB the evaluation reads');
       return [];
     }
     const size = { code: 0, literal: 0, longest: 0 };
@@ -3196,21 +3216,24 @@ Object.assign(EncodedContentDetector.prototype, {
       const z = ScriptEval.codeSize(src, 'js');
       size.code += z.code; size.literal += z.literal; size.longest = Math.max(size.longest, z.longest);
     }
-    const hides = ScriptEval.hides(text, 'js', size);
+    const hides = ScriptEval.hides(text, 'js');
     if (size.code > budget.maxSource) {
       if (hides) this._scriptEvalNote('js', 'skipped this script', Math.round(size.code / 1024) + ' KiB of code, past the ' + Math.round(budget.maxSource / 1024) + ' KiB the evaluation reads');
       return [];
     }
     // A large program runs only when it shows the shapes droppers and
     // packers have, and then on a quarter of the budget: a library or a
-    // bundle is code to run for seconds and hides nothing.
+    // bundle is code to run for seconds and hides nothing. A program
+    // without any of the tokens string building takes (`JsEval.HINTS`) runs on a
+    // quarter too: plain code, which seldom hides anything, still gets read
+    // (a beacon that glues its host and port, a decoder by permutation).
     if (size.code > ScriptEval.LARGE) {
       if (!ScriptEval.SHAPES.js.test(text)) {
-        if (hides) this._scriptEvalNote('js', 'skipped this script', Math.round(size.code / 1024) + ' KiB of code with a ' + Math.round(size.longest / 1024) + ' KiB string, a library\'s size');
+        if (hides) this._scriptEvalNote('js', 'skipped this script', Math.round(size.code / 1024) + ' KiB of code, a library\'s size, without eval, Function or obfuscator names');
         return [];
       }
       budget.shrink();
-    }
+    } else if (!JsEval.HINTS.test(text)) budget.shrink();
     // Read it. Text that is not a page runs when it reads as JavaScript.
     const progs = [];
     try {

@@ -2150,6 +2150,11 @@ const PsEval = (() => {
   // (PowerShell's scopes are dynamic: a function sees its caller's).
   const newScope = (parent) => ({ vars: new Map(), fns: null, parent, root: !parent });
 
+  // A loop is cut short only while this many steps are left (`loop`), and
+  // leaves the rest of the script this many.
+  const LOOP_MIN_STEPS = 20_000;
+  const LOOP_RESERVE = 500_000;
+
   class Vm {
     constructor(budget) {
       this.b = budget;
@@ -2163,6 +2168,7 @@ const PsEval = (() => {
       this.stopped = null;
       this.loopDepth = 0;
       this.specDepth = 0;
+      this.loopsCut = 0;
       this.global = newScope(null);
       this.env = new Map(Object.entries(ENV_DEFAULTS));
       this.envUnknown = new Set();  // environment variables set to something unknown
@@ -2427,9 +2433,9 @@ const PsEval = (() => {
         case 'block': return this.execList(st.body, scope, out);
         case 'named': return this.execList(st.body.body, scope, out);
         case 'if': return this.execIf(st, scope, out);
-        case 'for': return this.execFor(st, scope, out);
-        case 'foreach': return this.execForeach(st, scope, out);
-        case 'while': case 'do': return this.execWhile(st, scope, out);
+        case 'for': return this.loop(st, scope, () => this.execFor(st, scope, out));
+        case 'foreach': return this.loop(st, scope, () => this.execForeach(st, scope, out));
+        case 'while': case 'do': return this.loop(st, scope, () => this.execWhile(st, scope, out));
         case 'switch': return this.execSwitch(st, scope, out);
         case 'try': return this.execTry(st, scope, out);
         case 'trap': return null;
@@ -2461,6 +2467,27 @@ const PsEval = (() => {
         }
       }
       return st.alt ? this.exec(st.alt, scope, out) : null;
+    }
+
+    // Run a loop (`run`) on the steps left but a reserve (LOOP_RESERVE, or
+    // a quarter of what is left if less). A loop that needs more (a
+    // stager's `for (;;) { Start-Sleep 60 }`, a loop waiting on something
+    // the model does not have) is cut short: what it assigns, and the
+    // variables whose methods it calls, are unknown, and the script goes
+    // on after it.
+    loop(st, scope, run) {
+      const b = this.b;
+      const left = b.maxSteps - b.steps;
+      if (left < LOOP_MIN_STEPS) return run();
+      const d0 = this.depth, ld0 = this.loopDepth;
+      let r = null;
+      const cut = b.capped(left - Math.min(LOOP_RESERVE, Math.floor(left / 4)), () => { r = run(); });
+      if (!cut) return r;
+      this.depth = d0;
+      this.loopDepth = ld0;
+      this.loopsCut++;
+      this.forget(st, scope, true);
+      return null;
     }
 
     // A loop body's result: null to go on, 'break' to stop, or what ends
@@ -2654,8 +2681,9 @@ const PsEval = (() => {
       return ov;
     }
 
-    // The variables a statement assigns, made unknown where they live.
-    forget(st, scope) {
+    // The variables a statement assigns, made unknown where they live
+    // (with `calls`, also those it calls a method of: `$list.Add(…)`).
+    forget(st, scope, calls) {
       const names = [];
       let n = 0;
       const walk = (x) => {
@@ -2668,6 +2696,7 @@ const PsEval = (() => {
           else if (v && (v.k === 'index' || v.k === 'member') && v.obj.k === 'var') names.push(v.obj);
         }
         if (x.k === 'foreach') names.push(x.v);
+        if (calls && x.k === 'invoke' && x.obj && x.obj.k === 'var') names.push(x.obj);
         if (x.k === 'cmd') this.forgetCommand(x, names);
         if (x.k === 'sb' || x.k === 'fn') return;
         for (const key in x) {
@@ -6013,7 +6042,7 @@ const PsEval = (() => {
         let text;
         try { text = rw.text(prog, prog.src); } catch (e) { if (e instanceof BudgetError || isStackError(e)) text = prog.src; else throw e; }
         const layers = convertLayers(rw, vm.rootLayers.filter(l => l.prog0 === prog));
-        return { text, layers, resolved: rw.resolved.concat(vm.resolved, layerCodes(layers)), stopped, builtNames: rw.built };
+        return { text, layers, resolved: rw.resolved.concat(vm.resolved, layerCodes(layers)), stopped, builtNames: rw.built, counts: { loopsCut: vm.loopsCut } };
       });
     } finally { budget.endRewrite(rb); }
   }
@@ -6127,14 +6156,14 @@ Object.assign(EncodedContentDetector.prototype, {
     // a quarter of the budget: a module is code to run for seconds and
     // hides nothing.
     const size = ScriptEval.codeSize(text, 'ps');
-    const hides = ScriptEval.hides(text, 'ps', size);
+    const hides = ScriptEval.hides(text, 'ps');
     if (size.code > budget.maxSource) {
       if (hides) this._scriptEvalNote('ps', 'skipped this script', Math.round(size.code / 1024) + ' KiB of code, past the ' + Math.round(budget.maxSource / 1024) + ' KiB the evaluation reads');
       return [];
     }
     if (size.code > ScriptEval.LARGE) {
       if (!ScriptEval.SHAPES.ps.test(text)) {
-        if (hides) this._scriptEvalNote('ps', 'skipped this script', Math.round(size.code / 1024) + ' KiB of code with a ' + Math.round(size.longest / 1024) + ' KiB string, a module\'s size');
+        if (hides) this._scriptEvalNote('ps', 'skipped this script', Math.round(size.code / 1024) + ' KiB of code, a module\'s size');
         return [];
       }
       budget.shrink();
@@ -6147,12 +6176,12 @@ Object.assign(EncodedContentDetector.prototype, {
       return [];
     }
     const r = results[0];
-    if (!r || (r.text === text && !r.layers.length && !r.stopped)) return [];
+    if (!r || (r.text === text && !r.layers.length && !r.stopped && !(r.counts && r.counts.loopsCut))) return [];
     return [{
       type: 'script-eval', lang: 'ps', technique: 'PowerShell deobfuscation',
       raw: text, offset: 0, length: text.length,
       deobfuscated: r.text, layers: r.layers, resolved: r.resolved, stopped: r.stopped,
-      builtNames: r.builtNames, hides,
+      builtNames: r.builtNames, hides, counts: r.counts,
     }];
   },
 });

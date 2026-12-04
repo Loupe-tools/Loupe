@@ -510,13 +510,15 @@ const ScriptEval = (() => {
   }
 
   // How much of a script is code: its characters outside string literals
-  // and comments, white space left out (`code`), and how much sits in
+  // and comments, a run of white space counted as one (`code`, about the
+  // size of the script minified), and how much sits in
   // string literals (`literal`, the longest `longest`). A small decoder
   // over a large literal, or a dropper padded with comments or blank
   // lines, is not a large program; the size rules count code. The quotes
   // and comments are read simply (`lang`: 'js', 'ps' or 'vbs'; a regular
   // expression literal counts as code), which is enough for a size.
   function codeSize(text, lang) {
+    if (lang === 'js') return jsCodeSize(text);
     const n = text.length;
     let code = 0, literal = 0, longest = 0, i = 0;
     const lit = (len) => { literal += len; if (len > longest) longest = len; };
@@ -524,25 +526,8 @@ const ScriptEval = (() => {
     const eol = (from) => { const e = text.indexOf('\n', from); return e < 0 ? n : e; };
     while (i < n) {
       const c = text.charCodeAt(i);
-      if (c <= 32) { i++; continue; }
-      if (lang === 'js') {
-        if (c === 47 && text.charCodeAt(i + 1) === 47) { i = eol(i); continue; }
-        if (c === 47 && text.charCodeAt(i + 1) === 42) { const e = text.indexOf('*/', i + 2); i = e < 0 ? n : e + 2; continue; }
-        if (c === 34 || c === 39 || c === 96) {
-          let j = i + 1;
-          while (j < n) {
-            const d = text.charCodeAt(j);
-            if (d === c) break;
-            if (d === 92) { j += 2; continue; }
-            if (d === 10 && c !== 96) break;
-            j++;
-          }
-          lit(j - i - 1);
-          code++;
-          i = j + 1;
-          continue;
-        }
-      } else if (lang === 'ps') {
+      if (c <= 32) { if (i > 0 && text.charCodeAt(i - 1) > 32) code++; i++; continue; }
+      if (lang === 'ps') {
         if (c === 35) { i = eol(i); continue; }
         if (c === 60 && text.charCodeAt(i + 1) === 35) { const e = text.indexOf('#>', i + 2); i = e < 0 ? n : e + 2; continue; }
         if (c === 64 && (text.charCodeAt(i + 1) === 34 || text.charCodeAt(i + 1) === 39) && (text.charCodeAt(i + 2) === 10 || text.charCodeAt(i + 2) === 13)) {
@@ -589,20 +574,132 @@ const ScriptEval = (() => {
     return { code, literal, longest };
   }
 
-  // The shapes of a script that hides something: running a string, the
-  // host objects droppers use, obfuscator names, decoders. A script over
-  // LARGE runs only with one of them (and on a quarter of the budget); a
-  // script stopped or skipped says so when it has one, or a string literal
-  // of LONG_LITERAL characters or more (a payload). A library without
-  // them is quiet.
+  // JavaScript's, read as its lexer reads it: a `/` after a value is
+  // division, elsewhere a regular expression (code) or a comment; a
+  // template's `${…}` is code again, to its matching brace.
+  const JS_REGEX_AFTER = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await']);
+  function jsCodeSize(text) {
+    const n = text.length;
+    let code = 0, literal = 0, longest = 0, i = 0;
+    // What came last: a value (a `/` after it divides), or not.
+    let value = false;
+    // Open `${`: the brace depth each one started at.
+    const tpl = [];
+    let depth = 0;
+    const lit = (len) => { literal += len; if (len > longest) longest = len; };
+    // A template's text from `from` (after a backtick or a `}` that closed
+    // its `${`): to its end, or into a `${`.
+    const template = (from) => {
+      let j = from;
+      while (j < n) {
+        const d = text.charCodeAt(j);
+        if (d === 96) { lit(j - from); value = true; return j + 1; }
+        if (d === 92) { j += 2; continue; }
+        if (d === 36 && text.charCodeAt(j + 1) === 123) { lit(j - from); tpl.push(depth); depth++; value = false; return j + 2; }
+        j++;
+      }
+      lit(n - from);
+      return n;
+    };
+    while (i < n) {
+      const c = text.charCodeAt(i);
+      if (c <= 32) { if (i > 0 && text.charCodeAt(i - 1) > 32) code++; i++; continue; }
+      if (c === 47) {
+        const d = text.charCodeAt(i + 1);
+        if (d === 47) { const e = text.indexOf('\n', i); i = e < 0 ? n : e; continue; }
+        if (d === 42) { const e = text.indexOf('*/', i + 2); i = e < 0 ? n : e + 2; continue; }
+        if (!value) {
+          // A regular expression literal: code, to its closing slash.
+          let j = i + 1, cls = false;
+          while (j < n) {
+            const e = text.charCodeAt(j);
+            if (e === 10) break;
+            if (e === 92) { j += 2; continue; }
+            if (e === 91) cls = true;
+            else if (e === 93) cls = false;
+            else if (e === 47 && !cls) break;
+            j++;
+          }
+          code += j + 1 - i;
+          i = j + 1;
+          value = true;
+          continue;
+        }
+        code++; i++; value = false;
+        continue;
+      }
+      if (c === 34 || c === 39) {
+        let j = i + 1;
+        while (j < n) {
+          const d = text.charCodeAt(j);
+          if (d === c || d === 10) break;
+          if (d === 92) { j += 2; continue; }
+          j++;
+        }
+        lit(j - i - 1);
+        code++;
+        i = j + 1;
+        value = true;
+        continue;
+      }
+      if (c === 96) { code++; i = template(i + 1); continue; }
+      if (c === 123) { depth++; code++; i++; value = false; continue; }
+      if (c === 125) {
+        if (tpl.length && tpl[tpl.length - 1] === depth - 1) { tpl.pop(); depth--; code++; i = template(i + 1); continue; }
+        depth = Math.max(0, depth - 1);
+        code++; i++; value = true;
+        continue;
+      }
+      if (c === 41 || c === 93) { code++; i++; value = true; continue; }
+      // A word or a number: a value, unless it is a keyword after which an
+      // expression starts.
+      if ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 36 || c === 95 || c >= 128) {
+        let j = i + 1;
+        while (j < n) {
+          const d = text.charCodeAt(j);
+          if ((d >= 48 && d <= 57) || (d >= 65 && d <= 90) || (d >= 97 && d <= 122) || d === 36 || d === 95 || d >= 128 || d === 46 && c >= 48 && c <= 57) j++;
+          else break;
+        }
+        code += j - i;
+        value = !(j - i <= 10 && JS_REGEX_AFTER.has(text.slice(i, j)));
+        i = j;
+        continue;
+      }
+      code++; i++; value = false;
+    }
+    return { code, literal, longest };
+  }
+
+  // The shapes of a script that may hide something: running a string,
+  // the host objects droppers use, obfuscator names. A script over LARGE
+  // runs only with one of them, and on a quarter of the budget.
   const SHAPES = {
     js: /\beval\s*\(|\bFunction\s*\(|\bActiveXObject\b|\bWScript\.|\bdocument\.write\s*\(|\bexecScript\b|\b_0x[0-9a-f]{4,}\b/,
     ps: /\b(?:iex|invoke-expression|frombase64string|scriptblock\]::create|invokescript|-bxor|-encodedcommand|set-alias|new-alias)\b|\[char\]\s*[\d$]|`[a-z]`[a-z]|&\s*\(\s*(?:\(\s*)?-join\b|&\s*\(\s*\$|\.\s*\(\s*\$/i,
     vbs: /\b(?:execute|executeglobal|eval)\b|\bchrw?\$?\s*\(\s*\d|\bcreateobject\b/i,
   };
-  const LONG_LITERAL = 16 * 1024;
-  function hides(text, lang, size) {
-    return !!((size && size.longest >= LONG_LITERAL) || (SHAPES[lang] || SHAPES.js).test(text));
+  // A script stopped or skipped says so (`_scriptEvalNote`) when it shows
+  // what libraries do not: Windows Script Host objects or obfuscator.io's
+  // names (JavaScript; `eval`, `Function`, an XMLHTTP fallback, templates
+  // compiled with `new Function` and long literals are all common in
+  // libraries), running a built string or decoding Base64 (PowerShell),
+  // Execute in a script that is VBScript (SQL has EXECUTE too). A library
+  // stopped or skipped is quiet.
+  const TELLS = {
+    js: /\bWScript\.|\bADODB\.Stream\b|\bScripting\.FileSystemObject\b/i,
+    ps: /\b(?:iex|invoke-expression|frombase64string|scriptblock\]::create|invokescript|-bxor|-encodedcommand)\b|\[char\]\s*[\d$]|&\s*\(\s*(?:\(\s*)?-join\b/i,
+    vbs: /\bexecute(?:global)?\b/i,
+  };
+  const VBS_WORDS = /\b(?:dim|wscript|createobject|end\s+sub|end\s+function)\b/i;
+  const OBFUSCATOR_NAME = /\b_0x[0-9a-f]{4,}\b/g; /* safeRegex: builtin */
+  function hides(text, lang) {
+    const t = text.length > 4194304 ? text.slice(0, 4194304) : text;
+    if ((TELLS[lang] || TELLS.js).test(t)) return lang !== 'vbs' || VBS_WORDS.test(t);
+    if (lang !== 'js') return false;
+    OBFUSCATOR_NAME.lastIndex = 0;
+    let n = 0;
+    while (OBFUSCATOR_NAME.exec(t) && ++n < 5);
+    return n >= 5;
   }
 
   // A script over this much code gets a quarter of the budget (see shrink).
@@ -689,10 +786,10 @@ Object.assign(EncodedContentDetector.prototype, {
   },
 
   // A candidate that stopped, or cut a loop short, and is not worth a
-  // finding: noted when its script hides something.
+  // finding: noted when its script shows what libraries do not.
   _scriptEvalStopNote(cand) {
     const c = cand.counts || {};
-    if (!cand.hides && !(cand.layers && cand.layers.length) && !((cand.computedKeys || 0) >= 5)) return;
+    if (!cand.hides) return;
     if (cand.stopped) this._scriptEvalNote(cand.lang, 'stopped before the end', cand.stopped + '; what it had built by then revealed nothing');
     else if (c.loopsCut) this._scriptEvalNote(cand.lang, 'cut a loop short', 'a loop ran on past the steps it was given; what it builds is not known');
   },
