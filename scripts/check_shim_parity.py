@@ -70,8 +70,9 @@ MIRRORS = [
         # post-mortem.)
         "ioc_table": True,
         # Numeric scalar parity: the PARSER_LIMITS members the worker
-        # reads — the decompressor's cap at module load, and the script
-        # evaluators' per-file bounds (src/decoders/script-eval.js). The
+        # reads — the decompressor's caps (at module load, and for a
+        # stream the scan finds), and the script evaluators' per-file
+        # bounds (src/decoders/script-eval.js). The
         # shim's standalone `PARSER_LIMITS` literal must match the
         # canonical values exactly.
         "parser_limits": [
@@ -84,6 +85,7 @@ MIRRORS = [
             "SCRIPT_EVAL_MAX_OUTPUT",
             "SCRIPT_EVAL_MAX_MEMORY",
             "SCRIPT_EVAL_REGEX_COST",
+            "ENCODED_INFLATE_MAX",
         ],
     },
     {
