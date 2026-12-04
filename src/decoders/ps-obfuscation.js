@@ -2433,9 +2433,9 @@ const PsEval = (() => {
         case 'block': return this.execList(st.body, scope, out);
         case 'named': return this.execList(st.body.body, scope, out);
         case 'if': return this.execIf(st, scope, out);
-        case 'for': return this.loop(st, scope, () => this.execFor(st, scope, out));
-        case 'foreach': return this.loop(st, scope, () => this.execForeach(st, scope, out));
-        case 'while': case 'do': return this.loop(st, scope, () => this.execWhile(st, scope, out));
+        case 'for': return this.loop(st, scope, out, () => this.execFor(st, scope, out));
+        case 'foreach': return this.loop(st, scope, out, () => this.execForeach(st, scope, out));
+        case 'while': case 'do': return this.loop(st, scope, out, () => this.execWhile(st, scope, out));
         case 'switch': return this.execSwitch(st, scope, out);
         case 'try': return this.execTry(st, scope, out);
         case 'trap': return null;
@@ -2474,8 +2474,8 @@ const PsEval = (() => {
     // stager's `for (;;) { Start-Sleep 60 }`, a loop waiting on something
     // the model does not have) is cut short: what it assigns, and the
     // variables whose methods it calls, are unknown, and the script goes
-    // on after it.
-    loop(st, scope, run) {
+    // on after it; what it wrote to the output is unknown.
+    loop(st, scope, out, run) {
       const b = this.b;
       const left = b.maxSteps - b.steps;
       if (left < LOOP_MIN_STEPS) return run();
@@ -2487,6 +2487,8 @@ const PsEval = (() => {
       this.loopDepth = ld0;
       this.loopsCut++;
       this.forget(st, scope, true);
+      // What the loop wrote to the output is not all it would have.
+      if (out) out.unk = true;
       return null;
     }
 

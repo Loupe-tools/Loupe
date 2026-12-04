@@ -671,3 +671,18 @@ test('parser: a label at the end of the text (a URL\'s scheme on its own) is not
     assert.doesNotThrow(() => jsWith(src + '\n'.repeat(20), 'plaintext'));
   }
 });
+
+test('loops: a function whose loop was cut short returns an unknown value, not undefined', () => {
+  const src = 'var g = false; function f() { for (;;) { if (g) return "x"; } } eval("1"); var r = f() + "-tail"; var q = "q" + "q";';
+  const { c } = jsWith(src, 'js');
+  assert.equal(c[0].counts.loopsCut, 1);
+  assert.ok(!resolvedOf(c).includes('undefined-tail'), JSON.stringify(resolvedOf(c)));
+  assert.ok(resolvedOf(c).includes('qq'));
+});
+
+test('loops: a return inside a function called from a fixed loop does not end the loop', () => {
+  // The loop ends by its own break; the unknown return is the callee's.
+  const src = 'function h(v) { if (WScript.Arguments.length) return 0; return v; }\nvar i = 0, s = ""; for (;;) { i++; h(i); s += "ab"; if (i >= 3) break; }\nvar out = s + "!";';
+  const { c } = jsWith(src, 'js');
+  assert.ok(resolvedOf(c).includes('ababab!'), JSON.stringify(resolvedOf(c)));
+});

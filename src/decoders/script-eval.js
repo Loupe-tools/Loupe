@@ -1036,7 +1036,8 @@ Object.assign(EncodedContentDetector.prototype, {
       chain: [technique, langName],
       classification: cls,
       entropy: this._shannonEntropyBytes(bytes),
-      hint: cand.stopped ? 'Evaluation stopped early (' + cand.stopped + '): what was resolved before it is shown' : undefined,
+      hint: cand.stopped ? 'Evaluation stopped early (' + cand.stopped + '): what was resolved before it is shown'
+        : (cand.counts && cand.counts.loopsCut) ? 'A loop was cut short: what it builds is not shown' : undefined,
       iocs,
       innerFindings: inner,
       autoDecoded: true,

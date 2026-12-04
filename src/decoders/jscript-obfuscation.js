@@ -982,7 +982,6 @@ const JsEval = (() => {
       this.depth = 0;             // the evaluator's own nesting (MAX_NEST)
       this.serial = 0;            // scopes, arrays and objects are numbered as they are made
       this.writes = null;         // what the loop running now writes (`loop`)
-      this.armExits = 0;          // arms that returned or threw (`runArm`)
       this.notModeled = new Map(); // calls the model could not follow, by name
       this.loopsCut = 0;
       this.builtKeys = 0;         // member names glued from literals (`builtKey`)
@@ -1146,6 +1145,9 @@ const JsEval = (() => {
       if (w.over) b.stop('steps', 'step budget of ' + b.maxSteps.toLocaleString() + ' spent');
       this.loopsCut++;
       this.forgetWrites(w);
+      // A function the loop was in may have returned from it: its value
+      // is unknown.
+      this.frame.maybeRet = true;
       this.loopUnknown(st, scope);
       return null;
     }
@@ -1403,14 +1405,14 @@ const JsEval = (() => {
 
     loopBody(st, scope) {
       this.loopDepth++;
-      const exits = this.armExits;
+      const fr = this.frame, exits = fr.exits || 0;
       let r;
       try { r = this.exec(st.body, scope); } finally { this.loopDepth--; }
       // A loop whose condition never changes (`for (;;)`, `while (!![])`)
       // ends only by a `return` or a `throw`: one taken in an arm (on an
       // unknown condition) may have ended it, and with the condition
       // unknown nothing else would. It ends as a loop on an unknown.
-      if (exits !== this.armExits && fixedCond(st) && !(r && ('ret' in r || r.brk))) { this.loopUnknown(st, scope); return 'break'; }
+      if ((fr.exits || 0) !== exits && fixedCond(st) && !(r && ('ret' in r || r.brk))) { this.loopUnknown(st, scope); return 'break'; }
       if (!r) return null;
       if (r.unknown) { this.loopUnknown(st, scope); return 'break'; }
       if (r.brk) return 'break';
@@ -1584,12 +1586,13 @@ const JsEval = (() => {
         // A `return` in an arm: the function may have returned here; the
         // rest still runs (its result is unknown). A `break` / `continue`:
         // the loop's course is unknown.
-        if (r && ('ret' in r || r.maybeRet)) { this.frame.maybeRet = true; this.armExits++; } else if (r) exited(r);
+        // (`exits` counts them on the function's frame: `loopBody` reads it.)
+        if (r && ('ret' in r || r.maybeRet)) { this.frame.maybeRet = true; this.frame.exits = (this.frame.exits || 0) + 1; } else if (r) exited(r);
       } catch (e) {
         this.depth = d0;
         if (e instanceof BudgetError || isStackError(e)) { for (const o of ov) if (o.held) this.b.release(o.held); throw e; }
         this.frame.maybeRet = true;
-        this.armExits++;
+        this.frame.exits = (this.frame.exits || 0) + 1;
       } finally {
         this.specDepth--;
         chain.forEach((s, i) => { s.vars = saved[i]; });
