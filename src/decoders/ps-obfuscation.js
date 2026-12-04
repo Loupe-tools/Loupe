@@ -1705,6 +1705,10 @@ const PsEval = (() => {
   // launcher indexes into them for the PtrToString* methods).
   const MARSHAL_MEMBERS = ['PtrToStringAnsi', 'PtrToStringAnsi', 'PtrToStringUni', 'PtrToStringAuto', 'PtrToStringUni', 'PtrToStringAuto'];
 
+  // Common parameters that store a command's output, errors or input in a
+  // variable (by unambiguous prefix).
+  const OUT_VARIABLE_PARAMS = /^(?:outv(?:a(?:r(?:i(?:a(?:b(?:le?)?)?)?)?)?)?|ov|errorv(?:a(?:r(?:i(?:a(?:b(?:le?)?)?)?)?)?)?|ev|warningv(?:a(?:r(?:i(?:a(?:b(?:le?)?)?)?)?)?)?|wv|informationv(?:a(?:r(?:i(?:a(?:b(?:le?)?)?)?)?)?)?|iv|pipelinev(?:a(?:r(?:i(?:a(?:b(?:le?)?)?)?)?)?)?|pv)$/; /* safeRegex: builtin */
+
   // Static methods a script may take without calling (`[Marshal]::
   // ([Marshal].GetMembers()[2].Name).Invoke(…)`).
   const STATIC_METHODS = new Set(['runtime.interopservices.marshal::ptrtostringauto', 'runtime.interopservices.marshal::ptrtostringuni',
@@ -2767,7 +2771,12 @@ const PsEval = (() => {
         case 'un': return this.evUnary(node, scope);
         case 'post': return this.evUpdate(node, scope, false);
         case 'bin': return this.evBinary(node, scope);
-        case 'cast': return this.cast(node.type, this.ev(node.x, scope), node);
+        case 'cast': {
+          const v = this.cast(node.type, this.ev(node.x, scope), node);
+          // `[ref]$x` handed to a method may be set by it.
+          if (normType(node.type) === 'ref' && node.x.k === 'var') this.setVar(node.x.id, unk(node.x), scope, node.x.scope);
+          return v;
+        }
         case 'type': return { t: 'type', name: normType(node.name), disp: node.name };
         case 'member': return this.evMember(node, scope);
         case 'invoke': return this.evInvoke(node, scope);
@@ -4763,6 +4772,15 @@ const PsEval = (() => {
       // The name, remembered for the rewrite.
       if (name !== null) this.noteName(node, name);
       const args = this.cmdArgs(node.elems, scope);
+      // The common parameters that set a variable (-OutVariable, -ev, …):
+      // what they set is not known.
+      for (let i = 0; i < args.length; i++) {
+        const p = args[i].param;
+        if (p === undefined || !OUT_VARIABLE_PARAMS.test(p)) continue;
+        const v = args[i].colon ? args[i].v : (args[i + 1] && args[i + 1].param === undefined ? args[i + 1].v : null);
+        if (typeof v === 'string') this.setVar(lower(v.replace(/^\+/, '')), unk(node), scope, null);
+        else this.tainted = true;
+      }
       if (target) { this.invokeSb(target, args, input, scope, out, node, node.invoke === '.'); return; }
       // A name longer than any command's is not one.
       if (name !== null && name.length > 1024) { this.b.work(name.length); name = null; }
