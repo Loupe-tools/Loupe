@@ -5891,7 +5891,7 @@ const PsEval = (() => {
     try {
       const rw = new Rewriter(rb, { out: 0, noted: 0 });
       const layers = convertLayers(rw, vm.rootLayers);
-      return { layers, resolved: rw.resolved.concat(vm.resolved, layerCodes(layers)), stopped: vm.stopped };
+      return { layers, resolved: rw.resolved.concat(vm.resolved, layerCodes(layers)), stopped: vm.stopped, builtNames: rw.built };
     } finally { budget.endRewrite(rb); }
   }
 
