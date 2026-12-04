@@ -257,7 +257,17 @@ extendTimelineView({
       const captured = (gp < m.length) ? (m[gp] == null ? '' : m[gp]) : m[0];
       let out = String(captured);
       if (doTrim && out) {
-        out = out.replace(/^\s+|\s+$/g, '').replace(/[ \t]*\n[ \t]*/g, '\n');
+        // Trimmed, and each line's spaces and tabs at a line break gone
+        // (`.replace(/[ \t]*\n[ \t]*/g, '\n')` retried every start of a
+        // long run of them).
+        const lines = out.trim().split('\n');
+        for (let k = 0; k < lines.length; k++) {
+          let l = lines[k];
+          if (k > 0) l = l.replace(/^[ \t]+/, '');
+          if (k < lines.length - 1) l = l.replace(/(?<![ \t])[ \t]+$/, '');
+          lines[k] = l;
+        }
+        out = lines.join('\n');
       }
       values[i] = out;
     }

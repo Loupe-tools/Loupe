@@ -441,7 +441,7 @@ const TIMELINE_MAPPERS = {
     if (row[6]) out.Severity = String(row[6]);
     const vendor = row[1] ? String(row[1]) : '';
     const product = row[2] ? String(row[2]) : '';
-    if (vendor || product) out.Category = (vendor + ' / ' + product).replace(/^\s*\/\s*|\s*\/\s*$/g, '');
+    if (vendor || product) out.Category = (vendor + ' / ' + product).replace(/^\s*\/\s*|(?<!\s)\s*\/\s*$|\/(?<=^\s*\/\s*\/)\s*$/g, '');
     const host = _tlmFirst(source, row, ['shost', 'dhost', 'dvchost']);
     if (host) out.Host = host;
     const user = _tlmFirst(source, row, ['suser', 'duser']);
@@ -468,7 +468,7 @@ const TIMELINE_MAPPERS = {
     if (row[4]) out.EventID = String(row[4]);
     const vendor = row[1] ? String(row[1]) : '';
     const product = row[2] ? String(row[2]) : '';
-    if (vendor || product) out.Category = (vendor + ' / ' + product).replace(/^\s*\/\s*|\s*\/\s*$/g, '');
+    if (vendor || product) out.Category = (vendor + ' / ' + product).replace(/^\s*\/\s*|(?<!\s)\s*\/\s*$|\/(?<=^\s*\/\s*\/)\s*$/g, '');
     const host = _tlmFirst(source, row, ['devtime', 'srcHost', 'identhostname', 'host', 'shost', 'dhost']);
     if (host) out.Host = host;
     const user = _tlmFirst(source, row, ['usrname', 'suser', 'duser', 'user']);

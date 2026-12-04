@@ -699,7 +699,7 @@
         decoratedDetections.push({
           eid,
           rule: r.ruleName || '',
-          desc: String(r.url || '').replace(/\s*\((\d+)\s+(?:match(?:es)?|event(?:s)?|hit(?:s)?)\)\s*$/i, ''),
+          desc: String(r.url || '').replace(/(?<!\s)\s*\((\d+)\s+(?:match(?:es)?|event(?:s)?|hit(?:s)?)\)\s*$/i, ''),
           severity: r.severity || 'info',
           sevRank: _SEV_RANK[r.severity] || 0,
           count: r.count || dCount || 0,

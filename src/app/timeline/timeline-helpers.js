@@ -776,7 +776,7 @@ function _tlMakeCEFTokenizer() {
   // we look ahead for the next ` <ident>=` boundary). Backslash
   // escapes (`\=`, `\\`, `\n`, `\r`) are honoured inside values.
   // Returns an object map.
-  const _RE_EXT_KEY_BOUNDARY = /\s+([A-Za-z_][A-Za-z0-9_.]*)=/g;
+  const _RE_EXT_KEY_BOUNDARY = /(?<!\s)\s+([A-Za-z_][A-Za-z0-9_.]*)=/g;
   const parseExt = (s) => {
     const out = Object.create(null);
     if (!s) return out;
@@ -1280,9 +1280,11 @@ function _tlMakeW3CTokenizer() {
     // parse.
     if (s.charCodeAt(0) === 0x23 /* '#' */) {
       // `#Fields:` — schema definition / reset.
-      const fm = /^#Fields:\s*(.+)$/i.exec(s);
+      // (`^#Fields:\s*(.+)$`, without retrying the white space once
+      // per character when the line holds a line separator.)
+      const fm = /^#Fields:(?:(?=(\s*))\1(.+)|\s*(.))$/i.exec(s);
       if (fm) {
-        const raw = fm[1].trim();
+        const raw = (fm[2] !== undefined ? fm[2] : fm[3]).trim();
         // Fields are whitespace-separated in the directive.
         const fields = raw.split(/\s+/).slice(0, _TL_W3C_MAX_COLUMNS);
         schema = fields;
@@ -1298,9 +1300,9 @@ function _tlMakeW3CTokenizer() {
         return null;
       }
       // `#Software:` — used for IIS label detection.
-      const sm = /^#Software:\s*(.+)$/i.exec(s);
+      const sm = /^#Software:(?:(?=(\s*))\1(.+)|\s*(.))$/i.exec(s);
       if (sm) {
-        if (/Microsoft\s+Internet\s+Information\s+Services/i.test(sm[1])) {
+        if (/Microsoft\s+Internet\s+Information\s+Services/i.test(sm[2] !== undefined ? sm[2] : sm[3])) {
           label = 'IIS W3C';
           softwareLineSeen = true;
         }
@@ -1771,7 +1773,7 @@ function _tlNormaliseIsoSuffix(str) {
   //    steps below can see them.
   let s = str.replace(' ', 'T');
   // 2. Bracketed / parenthesised tz names at end-of-string → Z.
-  s = s.replace(/\s*[[(](?:UTC|GMT)[\])]\s*$/i, 'Z');
+  s = s.replace(/(?<!\s)\s*[[(](?:UTC|GMT)[\])]\s*$/i, 'Z');
   // 3. Trailing `UTC` / `GMT` with space / hyphen / underscore / no
   //    separator → Z. Character class is intentional: inside `[]`,
   //    `-` is literal when it's at the end of the class. Strict `$`
@@ -1779,9 +1781,9 @@ function _tlNormaliseIsoSuffix(str) {
   s = s.replace(/[ _-]?(?:UTC|GMT)$/i, 'Z');
   // 4. Space before a numeric tz offset: `… 12:12:40 +0000` →
   //    `… 12:12:40+0000`. Covers `±HHMM` and `±HH:MM`.
-  s = s.replace(/\s+([+-]\d{2}:?\d{2})$/, '$1');
+  s = s.replace(/(?<!\s)\s+([+-]\d{2}:?\d{2})$/, '$1');
   // 5. Space before trailing `Z`: `… 12:12:40 Z` → `… 12:12:40Z`.
-  s = s.replace(/\s+Z$/, 'Z');
+  s = s.replace(/(?<!\s)\s+Z$/, 'Z');
   return s;
 }
 
