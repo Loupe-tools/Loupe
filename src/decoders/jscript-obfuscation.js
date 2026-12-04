@@ -3607,15 +3607,55 @@ const JsEval = (() => {
   // JavaScript too; a WSH dropper tagged bash or VBScript by its first
   // lines reads whole). A program of data alone (JSON, a table) has
   // nothing to evaluate.
+  //
+  // Reading whole is not enough for text not tagged JavaScript: Python's
+  // `d = 'ev' * 2` and PowerShell's `$a = 'x' + 'y'` read as JavaScript
+  // and mean something else in it. Such text runs only when it also
+  // holds what only JavaScript writes (`jsOnly`).
   const SCRIPT_TAGS = new Set(['ps1', 'bash', 'bat', 'vbs', 'vba', 'py', 'perl', 'php', 'ruby', 'lua', 'scpt']);
   function readsAsJs(prog, tag) {
     if (!prog || !prog.tokens) return false;
     const isData = (x) => !!x && (x.k === 'lit' || x.k === 'tpl' && !x.exprs.length
-      || (x.k === 'un' && isData(x.x)) || x.k === 'array' || x.k === 'object' || (x.k === 'paren' && isData(x.x)));
+      || (x.k === 'un' && isData(x.x)) || x.k === 'array' || x.k === 'object' || (x.k === 'paren' && isData(x.x))
+      || (x.k === 'seq' && x.items.every(isData)));
     if (!prog.body.some(st => !(st.k === 'expr' && isData(st.x)) && !(st.k === 'block' && !st.body.length))) return false;
     if (tag === 'js') return true;
-    const kept = 1 - (prog.drops.toks - prog.drops.jsToks) / prog.tokens;
-    return kept >= (SCRIPT_TAGS.has(tag) ? 0.95 : 0.9);
+    return keptShare(prog) >= (SCRIPT_TAGS.has(tag) ? 0.95 : 0.9) && jsOnly(prog);
+  }
+
+  // The share of a program's tokens in statements the parser kept (or
+  // dropped as JavaScript it does not read yet).
+  function keptShare(prog) {
+    return prog && prog.tokens ? 1 - (prog.drops.toks - prog.drops.jsToks) / prog.tokens : 0;
+  }
+
+  // Does a program hold something only JavaScript writes: a `var`,
+  // `let` or `const` declaration, a function (`function`, `=>`), `new`,
+  // `this`, `typeof` / `instanceof` / `void` / `delete`, `===` / `!==`,
+  // a regular expression literal, `do … while`, a `for (…; …; …)`, or a
+  // name of the JavaScript hosts (WScript, ActiveXObject, document,
+  // window)? Python, Ruby and PowerShell assignments and calls are not.
+  // Read up to 50 000 nodes, once per program.
+  const JS_HOSTS = new Set(['WScript', 'ActiveXObject', 'document', 'window', 'GetObject']);
+  function jsOnly(prog) {
+    if (prog.jsOnly !== undefined) return prog.jsOnly;
+    let n = 0, found = false;
+    const stack = prog.body.slice();
+    while (stack.length && !found && ++n < 50000) {
+      const x = stack.pop();
+      if (!x || typeof x !== 'object') continue;
+      switch (x.k) {
+        case 'var': case 'fdecl': case 'fn': case 'new': case 'this': case 'relit': case 'dowhile': found = true; break;
+        case 'for': if (x.test || x.update || (x.init && x.init.k === 'var')) found = true; break;
+        case 'un': if (x.op === 'typeof' || x.op === 'void' || x.op === 'delete') found = true; break;
+        case 'bin': if (x.op === '===' || x.op === '!==' || x.op === 'instanceof') found = true; break;
+        case 'id': if (JS_HOSTS.has(x.name)) found = true; break;
+        default: break;
+      }
+      if (!found) for (const c of childrenOf(x)) stack.push(c);
+    }
+    prog.jsOnly = found;
+    return found;
   }
 
   function looksJs(text) {
@@ -3629,7 +3669,7 @@ const JsEval = (() => {
   // on a quarter of the budget (`_findJScriptObfuscationCandidates`).
   const HINTS = /fromCharCode|\.reverse\s*\(|\.replace\s*\(|\.split\s*\(|\beval\b|\bFunction\s*\(|unescape|atob|decodeURI|\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}|ActiveXObject|WScript|setTimeout\s*\(\s*['"\w]|document\.write|charCodeAt|['"]\s*\+\s*['"]|\[\s*['"][^'"]*['"]\s*(?:,\s*['"][^'"]*['"]\s*){4,}\]/;
 
-  return { run, lex, parseProgram, looksJs, readsAsJs, jsLiteral, regexShape, regexCost, HINTS };
+  return { run, lex, parseProgram, looksJs, readsAsJs, keptShare, jsOnly, jsLiteral, regexShape, regexCost, HINTS };
 })();
 
 Object.assign(EncodedContentDetector.prototype, {
@@ -3716,10 +3756,19 @@ Object.assign(EncodedContentDetector.prototype, {
       }
       quarter = true;
     } else if (!JsEval.HINTS.test(text)) quarter = true;
+    // Text that the earlier gate let in runs whatever the parser says of
+    // it (a short dropper under a line of prose or a batch header): its
+    // tokens of string building, and either the JavaScript tag or more
+    // of JavaScript's signs than of another language's (`looksJs`); in
+    // text tagged another script language, the name of WSH's hosts.
+    const SCRIPT_TAGS = EncodedContentDetector.SCRIPT_TAGS;
+    const known = !page && text.length <= budget.maxSource && JsEval.HINTS.test(text)
+      && (!(SCRIPT_TAGS.has(fmt) && fmt !== 'js') || this._aggressive || this._bruteforce || /\b(?:wscript|cscript)(?:\.exe)?\b|\bjavascript:/i.test(text))
+      && (fmt === 'js' || JsEval.looksJs(text));
     // PowerShell reads as JavaScript as often as not (`$a = 'x' + 'y'`): in
     // text the sniff called PowerShell, JavaScript has to show more of its
     // own signs than PowerShell's (`JsEval.looksJs`).
-    if ((fmt === 'ps1' || fmt === 'bat') && !page && !JsEval.looksJs(text)) return [];
+    if ((fmt === 'ps1' || fmt === 'bat') && !page && !known && !JsEval.looksJs(text)) return [];
     const go = () => {
       // Read it. Text that is not a page runs when it reads as JavaScript.
       const progs = [];
@@ -3735,7 +3784,15 @@ Object.assign(EncodedContentDetector.prototype, {
         if (budget.kind === 'memory') { budget.spent = null; budget.kind = null; }
         return null;
       }
-      if (!page && !JsEval.readsAsJs(progs[0], fmt)) {
+      if (!page && !known && !JsEval.readsAsJs(progs[0], fmt)) {
+        // A script with WSH's objects that does not read as JavaScript
+        // (most of it does, and it does not read as VBScript or
+        // PowerShell) is noted: it may be a dropper the parser could not
+        // read.
+        if (hides && (fmt === 'js' || !SCRIPT_TAGS.has(fmt)) && JsEval.keptShare(progs[0]) >= 0.7 && JsEval.jsOnly(progs[0])
+            && !(typeof VbsEval !== 'undefined' && VbsEval.looksVbs(text)) && !(typeof PsEval !== 'undefined' && PsEval.looksPs(text))) {
+          this._scriptEvalNote('js', 'did not run on this script', 'it does not read as JavaScript (' + Math.round(100 * JsEval.keptShare(progs[0])) + '% of its tokens read)');
+        }
         budget.release(progs[0].held);
         return null;
       }
