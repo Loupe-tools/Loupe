@@ -2148,6 +2148,30 @@ const PsEval = (() => {
     return out;
   }
 
+  // Does an arm only assign names (no command, no method call, no script
+  // block, no write into an object)? Read once per arm, 4 096 nodes at
+  // most.
+  function plainPs(arm) {
+    if (arm.plain !== undefined) return arm.plain;
+    let ok = true, n = 0;
+    const walk = (x) => {
+      if (!ok || !x || typeof x !== 'object') return;
+      if (++n > 4096) { ok = false; return; }
+      if (Array.isArray(x)) { for (const y of x) walk(y); return; }
+      if (x.k === 'cmd' || x.k === 'invoke' || x.k === 'sb' || x.k === 'fn' || x.k === 'catcharm') { ok = false; return; }
+      if (x.k === 'assign') { const t = x.target && x.target.k === 'cast' ? x.target.x : x.target; if (!t || t.k !== 'var') { ok = false; return; } }
+      if (x.k === 'post' || (x.k === 'un' && (x.op === '++' || x.op === '--'))) { if (!x.x || x.x.k !== 'var') { ok = false; return; } }
+      for (const key in x) {
+        if (key === 'val' || key === 'layers' || key === 'cache' || key === 'passArms' || key === 'armKinds' || key === 'plain') continue;
+        const c = x[key];
+        if (c && typeof c === 'object') walk(c);
+      }
+    };
+    walk(arm);
+    arm.plain = ok;
+    return ok;
+  }
+
   // How an arm not run (`branchUnknown` past its depth) may leave the
   // list it is in, read from its text: a `break` / `continue`, a `return`
   // or `exit`, a `throw` or a label (`kindOf`). Read once per arm.
@@ -2650,6 +2674,18 @@ const PsEval = (() => {
       return u || (k ? { unknown: true, kinds: k } : null);
     }
 
+    // Every variable `scope` and the scopes around it see, unknown, and
+    // what they reach (`havoc`).
+    forgetAll(scope) {
+      this.havoc(scope);
+      for (let s = scope; s; s = s.parent) {
+        const ks = Array.from(s.vars.keys());
+        this.b.work(ks.length);
+        for (const k of ks) s.vars.set(k, unk({ k: 'var', id: k, s: 0, e: 0 }));
+      }
+      for (const k of this.env.keys()) this.envUnknown.add(k);
+    }
+
     // Every array, hashtable, byte array and object the variables of
     // `scope` and the scopes around it reach, unknown in place: whoever
     // holds one sees an unknown value.
@@ -2869,6 +2905,10 @@ const PsEval = (() => {
           // are unknown here, past the arm.)
           if (arm.k === 'catcharm') { this.forgetCatchArm(arm, scope, null); changed = true; }
           if (this.forget(arm, scope)) changed = true;
+          // One that may do more than assign names (a command, a method
+          // call, a write into an object): every variable, and what it
+          // reaches.
+          if (!plainPs(arm)) { this.forgetAll(scope); changed = true; }
         }
         this.lastChanged = changed;
         let kinds = 0;
@@ -3018,7 +3058,9 @@ const PsEval = (() => {
           const r = this.branchUnknown(mid ? st.passArms : [st.passArms[0]], true, scope, out);
           if (r && (r.kinds & K_LEAVE)) res = { unknown: true, kinds: (res ? res.kinds : 0) | (r.kinds & K_LEAVE) };
           if (!this.lastChanged) break;
-          if (n >= LOOP_PASSES) this.b.stop('model', 'a loop on unknown values did not settle in ' + LOOP_PASSES + ' passes');
+          // Not settled: every variable its scopes see, and what they
+          // reach, is unknown.
+          if (n >= LOOP_PASSES) { this.forgetAll(scope); break; }
         }
         return res;
       } finally { this.loopDepth--; }

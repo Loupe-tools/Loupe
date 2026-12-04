@@ -707,18 +707,24 @@ const ScriptEval = (() => {
   };
   const VBS_WORDS = /\b(?:dim|wscript|createobject|end\s+sub|end\s+function)\b/i;
   const OBFUSCATOR_NAME = /\b_0x[0-9a-f]{4,}\b/g; /* safeRegex: builtin */
-  // What runs or fetches what a script built: `eval`, `Function`,
-  // `document.write` of something not written as a literal, the WSH
-  // objects that run commands or fetch (JavaScript). A loop cut short
-  // (or a stop) is noted for these, and for code that hides its own
-  // names: a script that only prints, counts or reads files is not.
-  const SINKS = {
-    js: /\b(?:eval|execScript|setTimeout|setInterval)\s*\(\s*(?![\s'"`)])|\bFunction\s*\(\s*(?![\s'"`)])|\bdocument\.write(?:ln)?\s*\(\s*(?![\s'"`)])|\bWScript\.Shell\b|\bShell\.Application\b|XMLHTTP|\bWinHttp|\bADODB\.Stream\b|\.(?:Run|Exec|ShellExecute)\s*\(/i,
-  };
+  // What runs or fetches what a script built (JavaScript): the WSH
+  // objects that run commands or fetch, `.Run(` / `.Exec(`, or
+  // obfuscator.io names (`sinks`); and in a page, `eval`, `Function` or
+  // `document.write` of something not written as a literal
+  // (`pageSinks`, which libraries that compile templates have too). A
+  // stop is noted for either, a loop cut short only for the first: a
+  // script that only prints, counts or reads files is not noted. (The
+  // code is read case-sensitively, the ProgIDs are not.)
+  const SINKS_JS_CODE = /\.(?:Run|Exec|ShellExecute)\s*\(/;
+  const SINKS_JS_PROGID = /\bWScript\.Shell\b|\bShell\.Application\b|\b(?:MSXML2|Microsoft)\.(?:Server)?XMLHTTP\b|\bWinHttp\.WinHttpRequest\b|\bADODB\.Stream\b/i;
+  const PAGE_SINKS = /\b(?:eval|execScript|Function|document\.write(?:ln)?)\s*\(\s*(?:[^\s'"`)]|'[^'\n]{0,4096}'\s*\+|"[^"\n]{0,4096}"\s*\+)/;
+  function pageSinks(text) {
+    return PAGE_SINKS.test(text.length > 4194304 ? text.slice(0, 4194304) : text);
+  }
   function sinks(text, lang) {
     if (lang !== 'js') return hides(text, lang);
     const t = text.length > 4194304 ? text.slice(0, 4194304) : text;
-    if (SINKS.js.test(t)) return true;
+    if (SINKS_JS_CODE.test(t) || SINKS_JS_PROGID.test(t)) return true;
     OBFUSCATOR_NAME.lastIndex = 0;
     let n = 0;
     while (OBFUSCATOR_NAME.exec(t) && ++n < 5);
@@ -749,7 +755,7 @@ const ScriptEval = (() => {
 
   return {
     BudgetError, makeBudget, sizeOf, own, lastIndex, TextBuf, isStackError, regexShape, regexCost, gramFilter, keywordsIn, iocCore, isText, telling, now, LARGE, VISIT_STEPS,
-    codeSize, hides, sinks, SHAPES,
+    codeSize, hides, sinks, pageSinks, SHAPES,
     TOKEN_BYTES, TREE_BYTES, SLOT_BYTES, OBJECT_BYTES, MAX_NEST, NOVELTY_WORK, NOVEL_TEXT, LAYER_TEXT,
   };
 })();
@@ -822,13 +828,14 @@ Object.assign(EncodedContentDetector.prototype, {
   // finding: noted when its script shows what libraries do not, or its
   // run did (member names glued from literal pieces, two or more).
   // A stop is noted for a script that shows a host's objects, runs or
-  // fetches what it builds (`ScriptEval.sinks`) or hides its names; a loop
-  // cut short only for the last two (a WSH script that counts and prints
-  // is not noted).
+  // fetches what it builds (`ScriptEval.sinks`, `pageSinks`) or hides its
+  // names; a loop cut short only for `sinks` and hidden names (a WSH
+  // script that counts and prints is not noted, nor a library that
+  // compiles templates).
   _scriptEvalStopNote(cand) {
     const c = cand.counts || {};
     const strong = cand.sinks || (c.builtKeys || 0) >= 2;
-    if (cand.stopped && (strong || cand.hides)) this._scriptEvalNote(cand.lang, 'stopped before the end', cand.stopped + '; what it had built by then revealed nothing');
+    if (cand.stopped && (strong || cand.hides || cand.pageSinks)) this._scriptEvalNote(cand.lang, 'stopped before the end', cand.stopped + '; what it had built by then revealed nothing');
     else if (!cand.stopped && c.loopsCut && strong) this._scriptEvalNote(cand.lang, 'cut a loop short', 'a loop ran on past the steps it was given; what it builds is not known');
   },
 
