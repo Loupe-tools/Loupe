@@ -273,19 +273,29 @@ const PsEval = (() => {
     let ctl = false;
     for (let i = 0; i < s.length && !ctl; i++) { const c = s.charCodeAt(i); if ((c < 32 && c !== 9 && c !== 10 && c !== 13) || c === 127) ctl = true; }
     if (!ctl) return "'" + s.replace(/['\u2018\u2019\u201A\u201B]/g, (q) => q + q) + "'";
-    let out = '"';
+    // Plain runs are copied whole, escapes added between them (see
+    // ScriptEval.TextBuf).
+    const out = new ScriptEval.TextBuf();
+    out.add('"');
+    let from = 0;
     for (let i = 0; i < s.length; i++) {
       const c = s.charCodeAt(i);
       const x = s[i];
-      if (c === 0) out += '`0';
-      else if (c === 10) out += '`n';
-      else if (c === 13) out += '`r';
-      else if (c === 9) out += '`t';
-      else if (c < 32 || c === 127) out += '$([char]' + c + ')';
-      else if (x === '`' || x === '$' || isDQ(c)) out += '`' + x;
-      else out += x;
+      let e = null;
+      if (c === 0) e = '`0';
+      else if (c === 10) e = '`n';
+      else if (c === 13) e = '`r';
+      else if (c === 9) e = '`t';
+      else if (c < 32 || c === 127) e = '$([char]' + c + ')';
+      else if (x === '`' || x === '$' || isDQ(c)) e = '`' + x;
+      if (e === null) continue;
+      out.add(s.slice(from, i));
+      out.add(e);
+      from = i + 1;
     }
-    return out + '"';
+    out.add(s.slice(from));
+    out.add('"');
+    return out.text();
   }
 
   // A name the rewrite can write bare (a command, a member, an argument).
@@ -351,7 +361,18 @@ const PsEval = (() => {
 
     node(k, s, props) {
       this.b.tick(1);
-      this.b.hold(NODE_BYTES);
+      let bytes = NODE_BYTES;
+      // A list the node keeps (statements, arguments, items, pieces of a
+      // string) was grown by `push`, which leaves room for 17 or more:
+      // a copy holds only what it has (a one-item list costs 40 bytes
+      // instead of 200), and is counted with the node.
+      if (props) {
+        for (const key in props) {
+          const v = props[key];
+          if (Array.isArray(v) && v.length) { props[key] = v.slice(); bytes += 16 + 8 * v.length; }
+        }
+      }
+      this.b.hold(bytes);
       const n = props || {};
       n.k = k;
       n.s = s;
@@ -1870,13 +1891,22 @@ const PsEval = (() => {
     return out.subarray(0, o);
   }
 
+  // Written a chunk of character codes at a time, not four characters
+  // at a time (a string piece each: see ScriptEval.TextBuf).
   function toBase64(b) {
-    let out = '';
+    const out = new ScriptEval.TextBuf();
+    const codes = new Uint16Array(8192);
+    let k = 0;
+    const put = (c) => { codes[k++] = c; if (k === codes.length) { out.add(String.fromCharCode.apply(null, codes)); k = 0; } };
     for (let i = 0; i < b.length; i += 3) {
       const x = b[i], y = b[i + 1], z = b[i + 2];
-      out += B64[x >> 2] + B64[((x & 3) << 4) | ((y || 0) >> 4)] + (i + 1 < b.length ? B64[((y & 15) << 2) | ((z || 0) >> 6)] : '=') + (i + 2 < b.length ? B64[z & 63] : '=');
+      put(B64.charCodeAt(x >> 2));
+      put(B64.charCodeAt(((x & 3) << 4) | ((y || 0) >> 4)));
+      put(i + 1 < b.length ? B64.charCodeAt(((y & 15) << 2) | ((z || 0) >> 6)) : 61);
+      put(i + 2 < b.length ? B64.charCodeAt(z & 63) : 61);
     }
-    return out;
+    if (k) out.add(String.fromCharCode.apply(null, codes.subarray(0, k)));
+    return out.text();
   }
 
   // Windows-1252 at 0x80..0x9F (the rest is Latin-1): Encoding.Default on
@@ -1901,11 +1931,15 @@ const PsEval = (() => {
         return (b.length & 1) ? s + '\uFFFD' : s;
       }
       case 'utf32': {
+        // Code points a chunk at a time, not a string per character.
         let s = '';
+        const cps = [];
         for (let i = 0; i + 3 < b.length; i += 4) {
           const cp = (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24)) >>> 0;
-          s += cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF) ? String.fromCodePoint(cp) : '\uFFFD';
+          cps.push(cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF) ? cp : 0xFFFD);
+          if (cps.length === 8192) { s += String.fromCodePoint.apply(null, cps); cps.length = 0; }
         }
+        if (cps.length) s += String.fromCodePoint.apply(null, cps);
         return s;
       }
       default: throw FAIL;
@@ -1959,9 +1993,30 @@ const PsEval = (() => {
   }
 
   // Deflate (raw) or gzip, at most `cap` bytes out: the input goes in
-  // 1 KiB at a time, so a bomb stops within a megabyte of the cap.
+  // 1 KiB at a time, so a bomb stops within a megabyte of the cap. What
+  // each piece of input produces is charged as it is produced: its work,
+  // the memory it holds until the inflate ends, and as churn (a script
+  // that inflates a bomb in a loop drops megabytes a pass); the clock is
+  // read after every piece.
+  //
+  // Input that failed once (past the cap, or not a stream) fails again
+  // without being inflated: a loop that inflates the same bomb on every
+  // pass would otherwise make and drop megabytes a pass.
   function inflate(bytes, gzip, cap, budget) {
     if (typeof pako === 'undefined' || !pako.Inflate) throw FAIL;
+    budget.work(bytes.length);
+    let h1 = 0x811c9dc5, h2 = 7;
+    for (let i = 0; i < bytes.length; i++) { h1 = Math.imul(h1 ^ bytes[i], 16777619); h2 = (Math.imul(h2, 31) + bytes[i]) | 0; }
+    const key = (gzip ? 'g' : 'd') + bytes.length + ':' + (h1 >>> 0) + ':' + (h2 >>> 0) + ':' + cap;
+    if (!budget.inflateFailed) budget.inflateFailed = new Set();
+    if (budget.inflateFailed.has(key)) throw FAIL;
+    try { return inflateOnce(bytes, gzip, cap, budget); } catch (e) {
+      if (e === FAIL && budget.inflateFailed.size < 4096) budget.inflateFailed.add(key);
+      throw e;
+    }
+  }
+
+  function inflateOnce(bytes, gzip, cap, budget) {
     const inf = new pako.Inflate(gzip ? {} : { raw: true });
     const chunks = [];
     let n = 0, over = false;
@@ -1969,18 +2024,27 @@ const PsEval = (() => {
     let ended = false;
     inf.onEnd = () => { ended = true; };
     const STEP = 1024;
-    for (let i = 0; i < bytes.length && !ended && !over; i += STEP) {
-      inf.push(bytes.subarray(i, Math.min(i + STEP, bytes.length)), false);
-      budget.work(STEP * 4);
-      if (inf.err) break;
+    let held = 0;
+    try {
+      for (let i = 0; i < bytes.length && !ended && !over; i += STEP) {
+        const before = n;
+        inf.push(bytes.subarray(i, Math.min(i + STEP, bytes.length)), false);
+        const made = n - before;
+        budget.work(STEP * 4 + made);
+        budget.churn(made);
+        budget.hold(made);
+        held += made;
+        budget.check();
+        if (inf.err) break;
+      }
+      if (over || inf.err) throw FAIL;
+      const out = new Uint8Array(n);
+      let o = 0;
+      for (const c of chunks) { out.set(c, o); o += c.length; }
+      return out;
+    } finally {
+      budget.release(held);
     }
-    if (over || inf.err) throw FAIL;
-    budget.work(n);
-    const out = new Uint8Array(n);
-    let o = 0;
-    for (const c of chunks) { out.set(c, o); o += c.length; }
-    budget.check();
-    return out;
   }
 
   // AES decryption with the script's key and IV (CBC unless the script
@@ -2010,6 +2074,9 @@ const PsEval = (() => {
   // AES-CBC ciphertext>"; the plain text is UTF-16.
   function secureStringPlain(s, keyBytes, budget) {
     const t = s.trim();
+    // Base64, then UTF-16, then hexadecimal: the text read three times
+    // over, charged before it is read.
+    budget.work(t.length * 4);
     const head = '76492d1116743f0423413b16050a5345';
     if (!t.toLowerCase().startsWith(head)) throw FAIL;
     const inner = fromBase64(t.slice(head.length));
@@ -2019,6 +2086,7 @@ const PsEval = (() => {
     const iv = fromBase64(parts[1]);
     if (!iv || !/^[0-9a-fA-F]*$/.test(parts[2]) || parts[2].length % 2) throw FAIL;
     const ct = new Uint8Array(parts[2].length / 2);
+    budget.work(parts[2].length * 4);
     for (let i = 0; i < ct.length; i++) ct[i] = parseInt(parts[2].substr(2 * i, 2), 16);
     return decodeBytes(aesDecrypt(keyBytes, iv, ct, 'cbc', 'pkcs7', budget), 'unicode');
   }
@@ -3235,13 +3303,23 @@ const PsEval = (() => {
     format(fmt, args) {
       const f = this.str(fmt);
       const list = items(args) || [args];
-      let out = '';
+      // The text between the braces is copied a run at a time (see
+      // ScriptEval.TextBuf).
+      const out = new ScriptEval.TextBuf();
       const n = f.length;
       this.b.work(n);
       for (let i = 0; i < n; i++) {
         const c = f[i];
+        if (c !== '{' && c !== '}') {
+          let j = i + 1;
+          while (j < n && f[j] !== '{' && f[j] !== '}') j++;
+          out.add(f.slice(i, j));
+          if (out.length > this.b.maxString) fail();
+          i = j - 1;
+          continue;
+        }
         if (c === '{') {
-          if (f[i + 1] === '{') { out += '{'; i++; continue; }
+          if (f[i + 1] === '{') { out.add('{'); i++; continue; }
           const e = f.indexOf('}', i);
           if (e < 0 || e - i > 64) fail();
           const m = /^\s*(\d+)\s*(?:,\s*(-?\d+)\s*)?(?::([^}]*))?$/.exec(f.slice(i + 1, e));
@@ -3255,15 +3333,15 @@ const PsEval = (() => {
             if (Math.abs(w) > t.length) t = w < 0 ? t.padEnd(-w) : t.padStart(w);
           }
           if (out.length + t.length > this.b.maxString) fail();
-          out += t;
+          out.add(t);
           i = e;
           continue;
         }
-        if (c === '}') { if (f[i + 1] === '}') i++; else fail(); }
-        out += c;
+        if (f[i + 1] === '}') i++; else fail();
+        out.add('}');
         if (out.length > this.b.maxString) fail();
       }
-      return out;
+      return out.text();
     }
 
     formatItem(v, spec) {
@@ -3555,19 +3633,19 @@ const PsEval = (() => {
     }
 
     regexReplace(r, s, repl) {
-      let out = '';
+      const out = new ScriptEval.TextBuf();
       let prev = 0;
       const n = this.eachMatch(r, s, 0, (m) => {
-        out += s.slice(prev, m.index);
-        out += expandNetReplacement(repl, m, s, this.b, r.groups);
+        out.add(s.slice(prev, m.index));
+        out.add(expandNetReplacement(repl, m, s, this.b, r.groups));
         prev = m.index + m[0].length;
         if (out.length > this.b.maxString) fail();
       });
       if (!n) return s;
-      out += s.slice(prev);
+      out.add(s.slice(prev));
       if (out.length > this.b.maxString) fail();
       this.b.work(out.length);
-      return out;
+      return out.text();
     }
 
     // ── Conversions to a type ──
@@ -4220,8 +4298,15 @@ const PsEval = (() => {
         case 'reader': {
           if (n === 'readtoend') {
             const b = this.streamRest(o.stream);
+            // Bytes that cannot make a string short enough (a character
+            // takes at most four) are not decoded; text decoded and then
+            // found too long is dropped, and counted as churn (a longer
+            // one returned is counted where it is used, as every large
+            // result).
+            if (b.length > this.b.maxString * 4) fail();
+            this.b.work(b.length);
             const t = readerText(b, o.enc);
-            if (t.length > this.b.maxString) fail();
+            if (t.length > this.b.maxString) { this.b.churn(t.length * 2); fail(); }
             return t;
           }
           if (n === 'close' || n === 'dispose') return VOID;
@@ -5118,12 +5203,12 @@ const PsEval = (() => {
     budget.work(s.length);
     const all = upper ? s.toUpperCase() : s.toLowerCase();
     if (all.length === s.length) return all;
-    let out = '';
+    const out = new ScriptEval.TextBuf();
     for (const c of s) {
       const m = upper ? c.toUpperCase() : c.toLowerCase();
-      out += m.length === c.length ? m : c;
+      out.add(m.length === c.length ? m : c);
     }
-    return out;
+    return out.text();
   }
 
   // powershell.exe's options (Windows PowerShell 5.1): name, aliases,
