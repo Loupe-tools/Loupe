@@ -1506,6 +1506,21 @@ class RendererRegistry {
     if (/\bparam\s*\(\s*\[/i.test(h)) scores.ps1 += 1;
     if (/\b(?:Get|Set|New|Remove|Invoke|Start|Stop|Test|Add|Out|Write|Read|Import|Export|Select|Where|ForEach)-[A-Z]\w+/.test(h)) scores.ps1 += 1;
     if (/\$(?:PSScriptRoot|PSCommandPath|MyInvocation|ErrorActionPreference|VerbosePreference)\b/i.test(h)) scores.ps1 += 2;
+    // Obfuscated PowerShell rarely has those: its names are built, its
+    // case is random. What it keeps: static members of .NET types
+    // (`[Convert]::FromBase64String`), the operators only PowerShell has
+    // applied to literals, the automatic variables obfuscators index into,
+    // a hashtable or `$?` turned into text, a pipeline into `%` / `iex`.
+    // These count once the other languages are scored, and only when
+    // none of them has two signs of its own (a page of samples in several
+    // languages stays untagged).
+    let psObf = 0;
+    if (/\[[A-Za-z][\w.]*(?:\[\])?\]::[A-Za-z]/.test(h)) psObf += 2;
+    if (/\$\{?(?:shellid|pshome|verbosepreference|env:(?:comspec|public|temp|appdata|windir))\b/i.test(h)) psObf += 2;
+    if (/['")\]]\s*-(?:join|split|replace|creplace|bxor|f)\s*['"(\[$]/i.test(h)) psObf += 2;
+    if (/"\$\(\s*@\{\s*\}\s*\)\s*"|"\$\?\s*"/.test(h)) psObf += 2;
+    if (/\b(?:iex|invoke-expression|new-object|foreach-object|set-variable|get-variable|convertto-securestring)\b/i.test(h)) psObf += 1;
+    if (/\|\s*(?:%|\?|foreach|where|iex)\s*(?:[{(]|$)/im.test(h)) psObf += 1;
 
     // Bash / POSIX shell — `set -e`/`set -u`, `function name() {`,
     // `$1`/`$@` parameters, common builtins, `[[ … ]]`.
@@ -1607,7 +1622,9 @@ class RendererRegistry {
     // (like Ruby's) is the strongest signal.
     if (/^\s*local\s+\w+\s*=/m.test(h)) scores.lua += 2;
     if (/^\s*function\s+\w[\w.]*\s*\([\s\S]{0,200}?^\s*end\s*$/m.test(h)) scores.lua += 2;
-    if (/\b(?:string|table|io|os|math|coroutine)\.\w+\s*\(/.test(h)) scores.lua += 2;
+    // (`IO.StreamReader(` in random case is PowerShell's: Lua never
+    // writes a .NET static member, `[Type]::Name`.)
+    if (/\b(?:string|table|io|os|math|coroutine)\.\w+\s*\(/.test(h) && !/\]::[A-Za-z]/.test(h)) scores.lua += 2;
     if (/\bnil\b/.test(h) && /\bend\b/.test(h)) scores.lua += 1;
     if (/^\s*require\s*['"(]/m.test(h)) scores.lua += 1;
     if (/--\[\[[\s\S]*?\]\]/.test(h) || /^\s*--[^-\n].*$/m.test(h)) scores.lua += 1;
@@ -1620,6 +1637,11 @@ class RendererRegistry {
       // Strong negative — wipe all script scores. Markup is markup.
       for (const k of Object.keys(scores)) scores[k] = 0;
     }
+
+    // An assignment to a braced variable (`${@}=++${$}`) or a hashtable
+    // turned into text is not shell, whatever `${@}` and `$(…)` scored.
+    if (/\$\{[^}\n]{1,32}\}\s*=[^=~]|"\$\(\s*@\{\s*\}\s*\)\s*"/.test(h)) scores.bash = Math.max(0, scores.bash - 2);
+    if (psObf && Object.keys(scores).every(k => k === 'ps1' || scores[k] < 2)) scores.ps1 += psObf;
 
     // Pick the winner — must score ≥2 and beat the runner-up by ≥1
     // (otherwise it's ambiguous; safer to leave as plaintext).
