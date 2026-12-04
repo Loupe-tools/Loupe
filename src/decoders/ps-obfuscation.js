@@ -2674,15 +2674,12 @@ const PsEval = (() => {
       return u || (k ? { unknown: true, kinds: k } : null);
     }
 
-    // Every variable `scope` and the scopes around it see, unknown, and
-    // what they reach (`havoc`).
-    forgetAll(scope) {
+    // Everything code running in `scope` may change, unknown: what the
+    // variables reach (`havoc`), the variables (`forgetAll`), the
+    // environment.
+    havocAll(scope) {
       this.havoc(scope);
-      for (let s = scope; s; s = s.parent) {
-        const ks = Array.from(s.vars.keys());
-        this.b.work(ks.length);
-        for (const k of ks) s.vars.set(k, unk({ k: 'var', id: k, s: 0, e: 0 }));
-      }
+      this.forgetAll(scope);
       for (const k of this.env.keys()) this.envUnknown.add(k);
     }
 
@@ -2908,7 +2905,7 @@ const PsEval = (() => {
           // One that may do more than assign names (a command, a method
           // call, a write into an object): every variable, and what it
           // reaches.
-          if (!plainPs(arm)) { this.forgetAll(scope); changed = true; }
+          if (!plainPs(arm)) { this.havocAll(scope); changed = true; }
         }
         this.lastChanged = changed;
         let kinds = 0;
@@ -3060,7 +3057,7 @@ const PsEval = (() => {
           if (!this.lastChanged) break;
           // Not settled: every variable its scopes see, and what they
           // reach, is unknown.
-          if (n >= LOOP_PASSES) { this.forgetAll(scope); break; }
+          if (n >= LOOP_PASSES) { this.havocAll(scope); break; }
         }
         return res;
       } finally { this.loopDepth--; }
