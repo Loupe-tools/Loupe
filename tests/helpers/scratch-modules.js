@@ -31,6 +31,8 @@ const SCRATCH_MODULES = [
   'src/decoders/script-eval.js',
   'src/decoders/vbs-obfuscation.js',
   'src/decoders/jscript-obfuscation.js',
+  'src/decoders/ps-obfuscation.js',
+  'src/decoders/cmd-eval.js',
   'src/decoders/interleaved-separator.js',
   'src/scratch-ops.js',
   'src/scratch-recipe.js',
