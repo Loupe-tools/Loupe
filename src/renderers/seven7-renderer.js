@@ -890,8 +890,8 @@ class SevenZRenderer {
         const stop = parsed.encodedHeaderStop || 'unsupported';
         const what = stop === 'encrypted' ? 'the 7-Zip archive\'s file list is encrypted'
           : 'the 7-Zip archive\'s compressed file list could not be decoded';
-        analysisIncomplete(f, what, parsed.encodedHeaderDecodeError || '',
-          (stop === 'corrupt' || stop === 'truncated') ? 'medium' : 'info');
+        const why = stop === 'encrypted' ? 'AES-256; no password' : (parsed.encodedHeaderDecodeError || '');
+        analysisIncomplete(f, what, why, (stop === 'corrupt' || stop === 'truncated') ? 'medium' : 'info');
       }
     }
 
