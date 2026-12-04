@@ -840,6 +840,18 @@ class RendererRegistry {
       description: 'Python Bytecode (.pyc)',
     },
     {
+      // A compiled AutoIt script on its own (.a3x) — by its header: the
+      // 16-byte signature, "AU3!" and a generation (EA04 / EA05 / EA06),
+      // and a first entry that decrypts (AutoItScript.isA3x). A file named
+      // .a3x that is not one is detected by what it is.
+      id: 'a3x',
+      className: 'A3xRenderer',
+      exts: ['a3x'],
+      magic: (ctx) => typeof AutoItScript !== 'undefined' && AutoItScript.isA3x(ctx.bytes),
+      extDisambiguator: (ctx) => typeof AutoItScript !== 'undefined' && AutoItScript.isA3x(ctx.bytes),
+      description: 'Compiled AutoIt Script (.a3x)',
+    },
+    {
       // WebAssembly binary module — magic-first dispatch on the canonical
       // 0x00 'a' 's' 'm' header. WASM is platform-agnostic; the .wasm
       // extension is also commonly present so we accept either signal.

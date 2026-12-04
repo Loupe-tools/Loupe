@@ -27,6 +27,7 @@
 //   PE:      headers, sections, imports, exports, resources, rich, tls,
 //            dotnet, certificates, data-dirs, overlay, strings
 //   all three: python (a packed Python program, python-view.js)
+//   PE:      autoit (a compiled AutoIt script, autoit-view.js)
 //   ELF:     header, segments, sections, dynamic, symbols, notes, overlay, strings
 //   Mach-O:  header, segments, load-commands, dylibs, symbols, codesig,
 //            entitlements, overlay, strings
@@ -281,6 +282,15 @@
       const pre = format === 'PE' ? 'pe' : format === 'ELF' ? 'elf' : 'macho';
       r.ribbon.push(_chip(py.packer + (py.python ? ' · Python ' + py.python : ''), 'low', pre + '-python', 'T1027.002'));
       _openAll(r.open, ['python']);
+    }
+
+    // A compiled AutoIt script (src/renderers/autoit-script.js): named, and
+    // its card opened. Not rated: what the script does is analysed as the
+    // script, a file inside this one.
+    const au = findings.autoitInfo;
+    if (au && au.format && format === 'PE') {
+      r.ribbon.push(_chip('AutoIt script · ' + au.format + (au.script ? ' · ' + au.script.lines.toLocaleString('en-US') + ' lines' : ''), 'low', 'pe-autoit', 'T1059.010'));
+      _openAll(r.open, ['autoit']);
     }
 
     // Sort ribbon: critical > high > medium > low > info, then by label.

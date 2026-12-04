@@ -67,6 +67,7 @@ const RendererDispatchFactory = {
     { id: 'pgp', Class: PgpRenderer },
     { id: 'x509', Class: X509Renderer },
     { id: 'image', Class: ImageRenderer, awaitAnalyze: true },
+    { id: 'a3x', Class: A3xRenderer, wireInner: true, pinYaraRaw: true },
   ],
 
   /** Ids with bespoke handlers in app-load.js — factory must not emit these. */

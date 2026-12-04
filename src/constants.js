@@ -187,6 +187,32 @@ const PARSER_LIMITS = Object.freeze({
   PYI_MAX_PYZ_BYTES:               128 * 1024 * 1024,
   PYI_MAX_MEMBERS:                 2_000,
 
+  // ── Compiled AutoIt scripts (src/renderers/autoit-script.js) ──
+  // A script compiled by Aut2Exe (in a PE's resources or overlay, or a
+  // bare `.a3x`) is a list of encrypted, compressed entries: the script
+  // and the files it carries for FileInstall.
+  //   AUTOIT_MAX_CANDIDATES   places that look like a script header tried.
+  //   AUTOIT_MAX_ENTRIES      entries read from the list.
+  //   AUTOIT_MAX_NAME_CHARS   characters an entry's name or path may claim
+  //                           (Aut2Exe writes Windows paths).
+  //   AUTOIT_MAX_SCRIPT_BYTES the script unpacked; past it the script is
+  //                           read as far as the cap.
+  //   AUTOIT_MAX_CHECK_BYTES  stored bytes decrypted while the file is
+  //                           analysed, to check each entry's Adler-32
+  //                           (the carried files are unpacked only when
+  //                           the contents scan reads them, each up to
+  //                           INNER_MAX_FILE_BYTES).
+  //   AUTOIT_MAX_LISTED       functions, directives and built-in calls kept
+  //                           (the counts stay exact).
+  //   AUTOIT_MAX_MEMBERS      files listed for the contents scan.
+  AUTOIT_MAX_CANDIDATES:           64,
+  AUTOIT_MAX_ENTRIES:              10_000,
+  AUTOIT_MAX_NAME_CHARS:           4_096,
+  AUTOIT_MAX_SCRIPT_BYTES:         64 * 1024 * 1024,
+  AUTOIT_MAX_CHECK_BYTES:          256 * 1024 * 1024,
+  AUTOIT_MAX_LISTED:               2_000,
+  AUTOIT_MAX_MEMBERS:              2_000,
+
   // ── Report model (src/report-model.js) ───────────────────
   // The report of a file is a tree of what Loupe found in it. The
   // contents scan keeps a report node for each file it analyses (not
@@ -503,6 +529,7 @@ const PARSER_LIMITS = Object.freeze({
     xslt:       64 * 1024 * 1024,
     wasm:       64 * 1024 * 1024,
     pyc:        64 * 1024 * 1024,
+    a3x:        128 * 1024 * 1024,
     plist:      64 * 1024 * 1024,
     scpt:       64 * 1024 * 1024,
     lnk:        16 * 1024 * 1024,

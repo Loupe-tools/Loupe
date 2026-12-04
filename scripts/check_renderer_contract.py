@@ -78,6 +78,8 @@ HELPER_FILES = {
     'python-marshal.js',   # Python marshal / code objects / .pyc header
     'python-packed.js',    # PyInstaller / py2exe / Nuitka in a PE, ELF or Mach-O
     'python-view.js',      # the Python cards of the binary views, the .pyc outline
+    'autoit-script.js',    # compiled AutoIt scripts in a PE or a bare .a3x
+    'autoit-view.js',      # the AutoIt cards of the PE and .a3x views
 }
 
 # ── Regexes (each mirrors a build-time gate from scripts/build.py) ────────

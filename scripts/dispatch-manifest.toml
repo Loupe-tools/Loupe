@@ -337,6 +337,12 @@ max_bytes = 67108864
 dispatch_override = true
 
 [[dispatch]]
+id = "a3x"
+class = "A3xRenderer"
+module = ""
+max_bytes = 134217728
+
+[[dispatch]]
 id = "wasm"
 class = "WasmRenderer"
 module = "src/renderers/wasm-renderer.js"

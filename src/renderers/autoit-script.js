@@ -1,0 +1,739 @@
+'use strict';
+// ════════════════════════════════════════════════════════════════════════════
+// autoit-script.js — a compiled AutoIt script: the script and the files it
+// carries, out of a program built by Aut2Exe or a bare `.a3x` file.
+//
+// Aut2Exe copies the AutoIt interpreter (a PE stub) and adds the script to
+// it: as an RCDATA resource named SCRIPT (AutoIt 3.3.10 and later), or
+// appended to the end of the file (earlier releases). A `.a3x` file is the
+// same data alone. It is a header and a list of entries:
+//
+//   16 bytes   a3 48 4b be 98 6c 4a a9 99 4c 53 0a 86 d6 48 7d
+//   "AU3!" and the generation: "EA06" (AutoIt 3.2.6 and later: Unicode
+//              names, the script tokenised), "EA05" (3.2.0 to 3.2.5:
+//              ANSI names, the script as source text), "EA04" (3.0 / 3.1)
+//   16 bytes   key material (EA05 adds their sum to the data key)
+//   entries    each: "FILE" (encrypted), the entry's name and a second path
+//              (each a length XORed with a constant, then the characters,
+//              encrypted with a key that depends on the length), a
+//              compressed flag, the stored and the unpacked size, an Adler-32
+//              of the stored data, two FILETIMEs (created, modified), and
+//              the stored data (encrypted, then compressed if flagged)
+//   "AU3!EA06" (or EA05) after the last entry
+//
+// The entry named ">>>AUTOIT SCRIPT<<<" (">AUTOIT SCRIPT<" before 3.2.6) is
+// the script; ">>>AUTOIT NO CMDEXECUTE<<<" marks a script compiled to
+// refuse /AutoIt3ExecuteScript and /AutoIt3ExecuteLine; every other entry
+// is a file the script carries for FileInstall, named by the source path
+// the script gave and the full path it had when the script was compiled.
+//
+// The encryption is an XOR with a keystream: EA06 uses a lagged additive
+// generator (17 words, taps 0 and 10, rotations by 9 and 13, seeded by
+// x = 1 - x * 0x53A9B4FB; each byte is the top byte of every second
+// output), EA05 / EA04 the Mersenne Twister (each byte the low byte of the
+// output shifted right by one). The compression is LZSS over a bit stream
+// ("EA06" / "EA05" and the unpacked size, big-endian, then per item a flag
+// bit, a literal byte or a 15-bit distance and a length coded in 2, 3, 5,
+// 8 and then repeated 8-bit steps). An EA06 script is tokenised: a line
+// count, then per line typed tokens (numbers; keywords, functions, macros,
+// variables, strings and directives as UTF-16 text XORed with its length;
+// operators) ending in 0x7F. Loupe turns the tokens back into source text:
+// identifiers come back upper-cased (the compiler keeps no case), built-in
+// functions, macros and keywords in their documented case; comments and
+// formatting are not stored and do not come back.
+//
+// The format as described here was worked out from public descriptions of
+// it (write-ups of compiled AutoIt scripts and their extraction) and
+// checked against real compiled programs and their published source.
+//
+//   AutoItScript.analyse(bytes, host)   → model | null. host: { format:
+//       'pe' | 'a3x', pe (the PE reader's parse), overlayStart }
+//   AutoItScript.innerFiles(model, bytes)  the script (as `script.au3`,
+//       source text) and the files it carries (InnerFiles entries).
+//   AutoItScript.apply(findings, bytes, host)  analyse + findings rows +
+//       members; returns the model (also `findings.autoitInfo`).
+//   AutoItScript.isA3x(bytes)  a bare compiled script, by its header.
+//
+// Limits: PARSER_LIMITS.AUTOIT_* (constants.js, SECURITY.md). Pure: no
+// DOM. Needs InnerFiles, LoupeBytes (util/bytes.js), analysisIncomplete
+// and throwIfAborted (constants.js).
+// ════════════════════════════════════════════════════════════════════════════
+
+const AutoItScript = (() => {
+  const lim = (k, d) => ((typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS[k]) || d);
+  const u32le = (b, o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
+  const u32be = (b, o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+  const ascii = (b, s, e) => { let o = ''; for (let i = s; i < e && i < b.length; i++) o += String.fromCharCode(b[i]); return o; };
+  const hex = (b, s, e) => Array.from(b.subarray(s, e), x => x.toString(16).padStart(2, '0')).join(' ');
+  const fmt = (n) => Number(n || 0).toLocaleString('en-US');
+  const poll = () => { if (typeof throwIfAborted === 'function') throwIfAborted(); };
+  const utf16 = new TextDecoder('utf-16le', { fatal: false });
+  const utf8 = new TextDecoder('utf-8', { fatal: true });
+  const ansi = (() => {
+    try { return new TextDecoder('windows-1252'); } catch (_) { return new TextDecoder('latin1'); } // loupe-allow:silent-catch — a runtime without the Windows code page decodes names as Latin-1
+  })();
+
+  const SIG = Object.freeze([0xA3, 0x48, 0x4B, 0xBE, 0x98, 0x6C, 0x4A, 0xA9, 0x99, 0x4C, 0x53, 0x0A, 0x86, 0xD6, 0x48, 0x7D]);
+  const SIG_HEX = hex(Uint8Array.from(SIG), 0, 16);
+
+  // ── Keystreams ──────────────────────────────────────────────────────────
+  // EA06: a lagged additive generator; a byte is the top byte of every
+  // second output.
+  function lameStream(seed) {
+    const g = new Uint32Array(17);
+    let s = seed >>> 0;
+    for (let i = 0; i < 17; i++) { s = (1 - Math.imul(s, 0x53A9B4FB)) >>> 0; g[i] = s; }
+    let c0 = 0, c1 = 10;
+    const step = () => {
+      const a = g[c0], c = g[c1];
+      const x = (((a << 9) | (a >>> 23)) + ((c << 13) | (c >>> 19))) >>> 0;
+      g[c0] = x;
+      c0 = c0 === 0 ? 16 : c0 - 1;
+      c1 = c1 === 0 ? 16 : c1 - 1;
+      return x;
+    };
+    for (let i = 0; i < 9; i++) step();
+    return () => { step(); return step() >>> 24; };
+  }
+
+  // EA05 / EA04: the Mersenne Twister (MT19937); a byte is the low byte of
+  // the tempered output shifted right by one.
+  function mtStream(seed) {
+    const s = new Uint32Array(624);
+    s[0] = seed >>> 0;
+    for (let i = 1; i < 624; i++) { const p = s[i - 1] ^ (s[i - 1] >>> 30); s[i] = (Math.imul(p, 0x6C078965) + i) >>> 0; }
+    let idx = 624;
+    const regen = () => {
+      for (let k = 0; k < 624; k++) {
+        const y = (s[k] & 0x80000000) | (s[(k + 1) % 624] & 0x7FFFFFFF);
+        s[k] = s[(k + 397) % 624] ^ (y >>> 1) ^ ((y & 1) ? 0x9908B0DF : 0);
+      }
+      idx = 0;
+    };
+    return () => {
+      if (idx >= 624) regen();
+      let y = s[idx++];
+      y ^= y >>> 11;
+      y ^= (y << 7) & 0x9D2C5680;
+      y ^= (y << 15) & 0xEFC60000;
+      y ^= y >>> 18;
+      return (y >>> 1) & 0xFF;
+    };
+  }
+
+  function decrypt(b, start, len, seed, cipher) {
+    const out = new Uint8Array(len);
+    const next = cipher === 'mt' ? mtStream(seed) : lameStream(seed);
+    for (let i = 0; i < len; i++) {
+      out[i] = b[start + i] ^ next();
+      if ((i & 0xFFFFF) === 0xFFFFF) poll();
+    }
+    return out;
+  }
+
+  function adler32(d) {
+    let a = 1, c = 0;
+    for (let i = 0; i < d.length;) {
+      const n = Math.min(d.length - i, 3800);
+      for (const e = i + n; i < e; i++) { a += d[i]; c += a; }
+      a %= 65521; c %= 65521;
+    }
+    return ((c << 16) | a) >>> 0;
+  }
+
+  // ── Generations ─────────────────────────────────────────────────────────
+  // The XOR constants of each field and the seeds of each keystream.
+  const GEN = Object.freeze({
+    EA06: Object.freeze({ id: 'EA06', cipher: 'lame', wide: true, file: 0x18EE, nameLen: 0xADBC, name: 0xB33F, pathLen: 0xF820, path: 0xF479, size: 0x87BC, crc: 0xA685, data: 0x2477, keySum: false,
+      label: 'AutoIt 3.2.6 or later (EA06: Unicode, tokenised script)' }),
+    EA05: Object.freeze({ id: 'EA05', cipher: 'mt', wide: false, file: 0x16FA, nameLen: 0x29BC, name: 0xA25E, pathLen: 0x29AC, path: 0xF25E, size: 0x45AA, crc: 0xC3D2, data: 0x22AF, keySum: true,
+      label: 'AutoIt 3.2.0 to 3.2.5 (EA05: ANSI, script as source text)' }),
+  });
+  const genOf = (sub) => (sub === 'EA06' ? GEN.EA06 : (sub === 'EA05' || sub === 'EA04') ? GEN.EA05 : null);
+  // "FILE" as each generation writes it.
+  const FILE_ENC = Object.freeze({
+    EA06: decrypt(Uint8Array.from([0x46, 0x49, 0x4C, 0x45]), 0, 4, GEN.EA06.file, 'lame'),
+    EA05: decrypt(Uint8Array.from([0x46, 0x49, 0x4C, 0x45]), 0, 4, GEN.EA05.file, 'mt'),
+  });
+  const isFileAt = (b, o, g) => {
+    if (o < 0 || o + 4 > b.length) return false;
+    const enc = FILE_ENC[g.id];
+    return b[o] === enc[0] && b[o + 1] === enc[1] && b[o + 2] === enc[2] && b[o + 3] === enc[3];
+  };
+
+  const SCRIPT_NAMES = new Set(['>>>AUTOIT SCRIPT<<<', '>AUTOIT SCRIPT<', '>AUTOIT UNICODE SCRIPT<']);
+  const NO_EXECUTE = '>>>AUTOIT NO CMDEXECUTE<<<';
+
+  // ── Decompression ───────────────────────────────────────────────────────
+  // Returns { data, magic, declared, problem, limit }. The output stops at
+  // `maxOut`; a stream that ends, or points back before its start, is
+  // damaged.
+  function decompress(src, maxOut) {
+    const r = { data: null, magic: null, declared: 0, problem: null, limit: null };
+    if (src.length < 8) { r.problem = 'the compressed data is shorter than its header'; return r; }
+    r.magic = ascii(src, 0, 4);
+    r.declared = u32be(src, 4);
+    const literal = r.magic === 'EA06' ? 1 : (r.magic === 'EA05' || r.magic === 'EA04') ? 0 : -1;
+    if (literal < 0) { r.problem = 'the data is compressed with a method Loupe does not know (header ' + JSON.stringify(r.magic.replace(/[^\x20-\x7e]/g, '.')) + ')'; return r; }
+    let n = r.declared;
+    if (n > maxOut) { n = maxOut; r.limit = 'unpacks to ' + fmt(r.declared) + ' bytes; the first ' + fmt(maxOut) + ' were read'; }
+    const out = new Uint8Array(n);
+    let p = 8, acc = 0, nb = 0, o = 0;
+    const end = src.length;
+    let eof = false;
+    const bits = (k) => {
+      while (nb < k) {
+        if (p >= end) { eof = true; return 0; }
+        acc = ((acc << 8) | src[p++]) >>> 0;
+        nb += 8;
+      }
+      nb -= k;
+      return (acc >>> nb) & ((1 << k) - 1);
+    };
+    let tick = 0;
+    while (o < n) {
+      if (++tick === 0x40000) { tick = 0; poll(); }
+      const flag = bits(1);
+      if (eof) break;
+      if (flag === literal) {
+        const v = bits(8);
+        if (eof) break;
+        out[o++] = v;
+        continue;
+      }
+      const dist = bits(15);
+      let len = bits(2), add = 0;
+      if (len === 3) {
+        add = 3; len = bits(3);
+        if (len === 7) {
+          add = 10; len = bits(5);
+          if (len === 31) {
+            add = 41; len = bits(8);
+            if (len === 255) {
+              add = 296;
+              for (;;) { len = bits(8); if (eof || len !== 255) break; add += 255; }
+            }
+          }
+        }
+      }
+      if (eof) break;
+      len += 3 + add;
+      if (dist === 0 || dist > o) { r.problem = 'the compressed data points ' + dist + ' bytes back from byte ' + o + ' of its output, before its start'; r.data = out.subarray(0, o); return r; }
+      const m = Math.min(len, n - o);
+      for (let i = 0; i < m; i++, o++) out[o] = out[o - dist];
+    }
+    if (o < n) r.problem = 'the compressed data ends after ' + fmt(o) + ' of the ' + fmt(r.declared) + ' bytes it unpacks to';
+    r.data = out.subarray(0, o);
+    return r;
+  }
+
+  // ── Detokenising (EA06) ─────────────────────────────────────────────────
+  const KEYWORDS = 'And ByRef Case Const ContinueCase ContinueLoop Default Dim Do Else ElseIf EndFunc EndIf EndSelect EndSwitch EndWith Enum Exit ExitLoop False For Func Global If In Local Next Not Null Or ReDim Return Select Static Step Switch Then To True Until Volatile WEnd While With';
+  const BUILTINS = `Abs ACos AdlibRegister AdlibUnRegister Asc AscW ASin Assign ATan AutoItSetOption AutoItWinGetTitle AutoItWinSetTitle Beep Binary BinaryLen BinaryMid BinaryToString BitAND BitNOT BitOR BitRotate BitShift BitXOR BlockInput Break Call CDTray Ceiling Chr ChrW ClipGet ClipPut ConsoleRead ConsoleWrite ConsoleWriteError ControlClick ControlCommand ControlDisable ControlEnable ControlFocus ControlGetFocus ControlGetHandle ControlGetPos ControlGetText ControlHide ControlListView ControlMove ControlSend ControlSetText ControlShow ControlTreeView Cos Dec DirCopy DirCreate DirGetSize DirMove DirRemove DllCall DllCallAddress DllCallbackFree DllCallbackGetPtr DllCallbackRegister DllClose DllOpen DllStructCreate DllStructGetData DllStructGetPtr DllStructGetSize DllStructSetData DriveGetDrive DriveGetFileSystem DriveGetLabel DriveGetSerial DriveGetType DriveMapAdd DriveMapDel DriveMapGet DriveSetLabel DriveSpaceFree DriveSpaceTotal DriveStatus EnvGet EnvSet EnvUpdate Eval Execute Exp FileChangeDir FileClose FileCopy FileCreateNTFSLink FileCreateShortcut FileDelete FileExists FileFindFirstFile FileFindNextFile FileFlush FileGetAttrib FileGetEncoding FileGetLongName FileGetPos FileGetShortcut FileGetShortName FileGetSize FileGetTime FileGetVersion FileInstall FileMove FileOpen FileOpenDialog FileRead FileReadLine FileReadToArray FileRecycle FileRecycleEmpty FileSaveDialog FileSelectFolder FileSetAttrib FileSetEnd FileSetPos FileSetTime FileWrite FileWriteLine Floor FtpSetProxy FuncName GUICreate GUICtrlCreateAvi GUICtrlCreateButton GUICtrlCreateCheckbox GUICtrlCreateCombo GUICtrlCreateContextMenu GUICtrlCreateDate GUICtrlCreateDummy GUICtrlCreateEdit GUICtrlCreateGraphic GUICtrlCreateGroup GUICtrlCreateIcon GUICtrlCreateInput GUICtrlCreateLabel GUICtrlCreateList GUICtrlCreateListView GUICtrlCreateListViewItem GUICtrlCreateMenu GUICtrlCreateMenuItem GUICtrlCreateMonthCal GUICtrlCreateObj GUICtrlCreatePic GUICtrlCreateProgress GUICtrlCreateRadio GUICtrlCreateSlider GUICtrlCreateTab GUICtrlCreateTabItem GUICtrlCreateTreeView GUICtrlCreateTreeViewItem GUICtrlCreateUpdown GUICtrlDelete GUICtrlGetHandle GUICtrlGetState GUICtrlRead GUICtrlRecvMsg GUICtrlRegisterListViewSort GUICtrlSendMsg GUICtrlSendToDummy GUICtrlSetBkColor GUICtrlSetColor GUICtrlSetCursor GUICtrlSetData GUICtrlSetDefBkColor GUICtrlSetDefColor GUICtrlSetFont GUICtrlSetGraphic GUICtrlSetImage GUICtrlSetLimit GUICtrlSetOnEvent GUICtrlSetPos GUICtrlSetResizing GUICtrlSetState GUICtrlSetStyle GUICtrlSetTip GUIDelete GUIGetCursorInfo GUIGetMsg GUIGetStyle GUIRegisterMsg GUISetAccelerators GUISetBkColor GUISetCoord GUISetCursor GUISetFont GUISetHelp GUISetIcon GUISetOnEvent GUISetState GUISetStyle GUIStartGroup GUISwitch Hex HotKeySet HttpSetProxy HttpSetUserAgent HWnd InetClose InetGet InetGetInfo InetGetSize InetRead IniDelete IniRead IniReadSection IniReadSectionNames IniRenameSection IniWrite IniWriteSection InputBox Int IsAdmin IsArray IsBinary IsBool IsDeclared IsDllStruct IsFloat IsFunc IsHWnd IsInt IsKeyword IsMap IsNumber IsObj IsPtr IsString Log MapAppend MapExists MapKeys MapRemove MemGetStats Mod MouseClick MouseClickDrag MouseDown MouseGetCursor MouseGetPos MouseMove MouseUp MouseWheel MsgBox Number ObjCreate ObjCreateInterface ObjEvent ObjGet ObjName OnAutoItExitRegister OnAutoItExitUnRegister Opt Ping PixelChecksum PixelGetColor PixelSearch ProcessClose ProcessExists ProcessGetStats ProcessList ProcessSetPriority ProcessWait ProcessWaitClose ProgressOff ProgressOn ProgressSet Ptr Random RegDelete RegEnumKey RegEnumVal RegRead RegWrite Round Run RunAs RunAsWait RunWait Send SendKeepActive SetError SetExtended ShellExecute ShellExecuteWait Shutdown Sin Sleep SoundPlay SoundSetWaveVolume SplashImageOn SplashOff SplashTextOn Sqrt SRandom StatusbarGetText StderrRead StdinWrite StdioClose StdoutRead String StringAddCR StringCompare StringFormat StringFromASCIIArray StringInStr StringIsAlNum StringIsAlpha StringIsASCII StringIsDigit StringIsFloat StringIsInt StringIsLower StringIsSpace StringIsUpper StringIsXDigit StringLeft StringLen StringLower StringMid StringRegExp StringRegExpReplace StringReplace StringReverse StringRight StringSplit StringStripCR StringStripWS StringToASCIIArray StringToBinary StringTrimLeft StringTrimRight StringUpper Tan TCPAccept TCPCloseSocket TCPConnect TCPListen TCPNameToIP TCPRecv TCPSend TCPShutdown TCPStartup TimerDiff TimerInit ToolTip TrayCreateItem TrayCreateMenu TrayGetMsg TrayItemDelete TrayItemGetHandle TrayItemGetState TrayItemGetText TrayItemSetOnEvent TrayItemSetState TrayItemSetText TraySetClick TraySetIcon TraySetOnEvent TraySetPauseIcon TraySetState TraySetToolTip TrayTip UBound UDPBind UDPCloseSocket UDPOpen UDPRecv UDPSend UDPShutdown UDPStartup VarGetType WinActivate WinActive WinClose WinExists WinFlash WinGetCaretPos WinGetClassList WinGetClientSize WinGetHandle WinGetPos WinGetProcess WinGetState WinGetText WinGetTitle WinKill WinList WinMenuSelectItem WinMinimizeAll WinMinimizeAllUndo WinMove WinSetOnTop WinSetState WinSetTitle WinSetTrans WinWait WinWaitActive WinWaitClose WinWaitNotActive`;
+  const MACROS = 'AppDataCommonDir AppDataDir AutoItExe AutoItPID AutoItVersion AutoItX64 COM_EventObj CommonFilesDir Compiled ComputerName ComSpec CPUArch CR CRLF DesktopCommonDir DesktopDepth DesktopDir DesktopHeight DesktopRefresh DesktopWidth DocumentsCommonDir error exitCode exitMethod extended FavoritesCommonDir FavoritesDir GUI_CtrlHandle GUI_CtrlId GUI_DragFile GUI_DragId GUI_DropId GUI_WinHandle HomeDrive HomePath HomeShare HotKeyPressed HOUR IPAddress1 IPAddress2 IPAddress3 IPAddress4 KBLayout LF LocalAppDataDir LogonDNSDomain LogonDomain LogonServer MDAY MIN MON MSEC MUILang MyDocumentsDir NumParams OSArch OSBuild OSLang OSServicePack OSType OSVersion ProgramFilesDir ProgramsCommonDir ProgramsDir ScriptDir ScriptFullPath ScriptLineNumber ScriptName SEC StartMenuCommonDir StartMenuDir StartupCommonDir StartupDir SW_DISABLE SW_ENABLE SW_HIDE SW_LOCK SW_MAXIMIZE SW_MINIMIZE SW_RESTORE SW_SHOW SW_SHOWDEFAULT SW_SHOWMAXIMIZED SW_SHOWMINIMIZED SW_SHOWMINNOACTIVE SW_SHOWNA SW_SHOWNOACTIVATE SW_SHOWNORMAL SW_UNLOCK SystemDir TAB TempDir TRAY_ID TrayIconFlashing TrayIconVisible UserName UserProfileDir WDAY WindowsDir WorkingDir YDAY YEAR';
+  const caseMap = (list) => { const m = new Map(); for (const w of list.trim().split(/\s+/)) m.set(w.toUpperCase(), w); return m; };
+  const KW = caseMap(KEYWORDS), FN = caseMap(BUILTINS), MAC = caseMap(MACROS);
+
+  const OPS = Object.freeze({
+    0x40: ',', 0x41: '=', 0x42: '>', 0x43: '<', 0x44: '<>', 0x45: '>=', 0x46: '<=', 0x47: '(', 0x48: ')', 0x49: '+',
+    0x4A: '-', 0x4B: '/', 0x4C: '*', 0x4D: '&', 0x4E: '[', 0x4F: ']', 0x50: '==', 0x51: '^', 0x52: '+=', 0x53: '-=',
+    0x54: '/=', 0x55: '*=', 0x56: '&=', 0x57: '?', 0x58: ':',
+  });
+  const OPEN_BLOCK = new Set(['FUNC', 'WHILE', 'FOR', 'DO', 'WITH']);
+  const CLOSE_BLOCK = new Set(['ENDFUNC', 'WEND', 'NEXT', 'UNTIL', 'ENDWITH', 'ENDIF']);
+  const quoteStr = (s) => (s.includes('"') && !s.includes('\'') ? '\'' + s + '\'' : '"' + s.replace(/"/g, '""') + '"');
+
+  // One line of tokens as source text.
+  function lineText(toks) {
+    let out = '';
+    let prev = null;
+    for (let i = 0; i < toks.length; i++) {
+      const t = toks[i];
+      let s = t.s;
+      // The compiler writes `x - 1` as `x + -1`, and `-1` alone as `+ -1`:
+      // the sign goes back where the source had it.
+      if (t.k === 'op' && s === '+' && i + 1 < toks.length && toks[i + 1].k === 'num' && toks[i + 1].neg) {
+        const operand = prev && (prev.k !== 'op' || prev.s === ')' || prev.s === ']') && prev.k !== 'kw';
+        if (!operand) continue;
+        const n = toks[i + 1];
+        toks[i + 1] = { k: 'num', s: n.s.slice(1), neg: false };
+        s = '-';
+      }
+      let space = out.length > 0;
+      if (prev) {
+        if (prev.k === 'op' && (prev.s === '(' || prev.s === '[')) space = false;
+        if (t.k === 'op' && (s === ')' || s === ']' || s === ',')) space = false;
+        if (t.k === 'op' && s === '(' && (prev.k === 'fn' || prev.k === 'ufn' || prev.k === 'prop' || prev.k === 'var')) space = false;
+        if (t.k === 'op' && s === '[' && (prev.k === 'var' || prev.k === 'macro' || prev.k === 'prop' || (prev.k === 'op' && (prev.s === ']' || prev.s === ')')))) space = false;
+        if (t.k === 'prop') space = false;
+      }
+      if (t.k === 'prop') s = '.' + s;
+      out += (space ? ' ' : '') + s;
+      prev = t;
+    }
+    return out;
+  }
+
+  // The script's tokens as source text, and what it holds. `truncated`: the
+  // data was cut at a cap, so a line cut short is a limit, not damage.
+  function detokenise(d, truncated) {
+    const res = { ok: false, text: '', lines: 0, declaredLines: 0, tokens: 0, functions: [], functionCount: 0, directives: [], calls: {}, problems: [], limits: [] };
+    if (d.length < 4) { res.problems.push('the tokenised script is shorter than its line count'); return res; }
+    const maxListed = lim('AUTOIT_MAX_LISTED', 2_000);
+    const declared = u32le(d, 0);
+    res.declaredLines = declared;
+    const dv = new DataView(d.buffer, d.byteOffset, d.byteLength);
+    const lines = [];
+    let p = 4, cur = [], depth = 0, tick = 0;
+    const seenDir = new Set();
+    let bad = null;
+    const emit = () => {
+      // Indent by block: the line's first keyword says where it sits.
+      const first = cur.length && cur[0].k === 'kw' ? cur[0].u : '';
+      const last = cur.length && cur[cur.length - 1].k === 'kw' ? cur[cur.length - 1].u : '';
+      let at = depth;
+      if (CLOSE_BLOCK.has(first)) { depth = Math.max(0, depth - 1); at = depth; } else if (first === 'ENDSWITCH' || first === 'ENDSELECT') { depth = Math.max(0, depth - 2); at = depth; } else if (first === 'ELSE' || first === 'ELSEIF' || first === 'CASE') at = Math.max(0, depth - 1);
+      lines.push('\t'.repeat(Math.min(at, 32)) + lineText(cur));
+      if (OPEN_BLOCK.has(first) || (first === 'IF' && last === 'THEN')) depth++;
+      else if (first === 'SWITCH' || first === 'SELECT') depth += 2;
+      if (first === 'FUNC' && cur.length > 1 && cur[1].k === 'ufn') {
+        res.functionCount++;
+        if (res.functions.length < maxListed) res.functions.push(cur[1].s);
+      }
+      cur = [];
+    };
+    while (p < d.length && lines.length < declared) {
+      if (++tick === 0x10000) { tick = 0; poll(); }
+      const op = d[p++];
+      res.tokens++;
+      if (op === 0x7F) { emit(); continue; }
+      if (op === 0x05) {
+        if (p + 4 > d.length) { bad = 'ends inside a number'; break; }
+        const v = dv.getInt32(p, true); p += 4;
+        cur.push({ k: 'num', s: String(v), neg: v < 0 });
+      } else if (op === 0x10) {
+        if (p + 8 > d.length) { bad = 'ends inside a number'; break; }
+        const v = dv.getBigInt64(p, true); p += 8;
+        cur.push({ k: 'num', s: v.toString(), neg: v < 0n });
+      } else if (op === 0x20) {
+        if (p + 8 > d.length) { bad = 'ends inside a number'; break; }
+        const v = dv.getFloat64(p, true); p += 8;
+        let s = String(v);
+        if (Number.isFinite(v) && Number.isInteger(v) && !/e/i.test(s)) s += '.0';
+        cur.push({ k: 'num', s, neg: v < 0 });
+      } else if (op >= 0x30 && op <= 0x37) {
+        if (p + 4 > d.length) { bad = 'ends inside a name'; break; }
+        const n = u32le(d, p); p += 4;
+        if (n > (d.length - p) / 2) { bad = 'a name or string claims ' + fmt(n) + ' characters, more than the script has left'; break; }
+        const k = n & 0xFFFF;
+        const cu = new Uint16Array(n);
+        for (let i = 0; i < n; i++, p += 2) cu[i] = (d[p] | (d[p + 1] << 8)) ^ k;
+        let s = '';
+        for (let i = 0; i < n; i += 8192) s += String.fromCharCode.apply(null, cu.subarray(i, i + 8192));
+        const u = s.toUpperCase();
+        if (op === 0x30) cur.push({ k: 'kw', s: KW.get(u) || s, u });
+        else if (op === 0x31) {
+          const name = FN.get(u) || s;
+          cur.push({ k: 'fn', s: name, u });
+          if (Object.prototype.hasOwnProperty.call(res.calls, name) || Object.keys(res.calls).length < maxListed) res.calls[name] = (res.calls[name] || 0) + 1;
+        } else if (op === 0x32) cur.push({ k: 'macro', s: '@' + (MAC.get(u) || s), u });
+        else if (op === 0x33) cur.push({ k: 'var', s: '$' + s, u });
+        else if (op === 0x34) cur.push({ k: 'ufn', s, u });
+        else if (op === 0x35) cur.push({ k: 'prop', s, u });
+        else if (op === 0x36) cur.push({ k: 'str', s: quoteStr(s), u: '' });
+        else {
+          cur.push({ k: 'dir', s, u });
+          const key = s.slice(0, 300);
+          if (!seenDir.has(key) && res.directives.length < maxListed) { seenDir.add(key); res.directives.push(key); }
+        }
+      } else if (Object.prototype.hasOwnProperty.call(OPS, op)) {
+        cur.push({ k: 'op', s: OPS[op] });
+      } else {
+        bad = 'an unknown token 0x' + op.toString(16).padStart(2, '0') + ' at byte ' + fmt(p - 1);
+        break;
+      }
+    }
+    if (cur.length) emit();
+    res.lines = lines.length;
+    res.text = lines.join('\n') + (lines.length ? '\n' : '');
+    if (bad) {
+      if (truncated && /^ends inside|more than the script has left/.test(bad)) res.limits.push('the script was read to its cap, ' + fmt(lines.length) + ' of its ' + fmt(declared) + ' lines');
+      else res.problems.push('the tokenised script could not be read past line ' + fmt(lines.length + 1) + ' of ' + fmt(declared) + ': ' + bad);
+    } else if (lines.length < declared) {
+      if (truncated) res.limits.push('the script was read to its cap, ' + fmt(lines.length) + ' of its ' + fmt(declared) + ' lines');
+      else res.problems.push('the tokenised script ends after ' + fmt(lines.length) + ' of the ' + fmt(declared) + ' lines it declares');
+    }
+    res.ok = lines.length > 0 && !res.problems.length;
+    return res;
+  }
+
+  // Source text (EA05 / EA04): UTF-16 or UTF-8 with a byte order mark,
+  // else UTF-8, else the Windows code page.
+  function sourceText(d) {
+    if (d.length >= 2 && d[0] === 0xFF && d[1] === 0xFE) return utf16.decode(d.subarray(2));
+    if (d.length >= 3 && d[0] === 0xEF && d[1] === 0xBB && d[2] === 0xBF) return new TextDecoder('utf-8').decode(d.subarray(3));
+    try { return utf8.decode(d); } catch (_) { return ansi.decode(d); } // loupe-allow:silent-catch — text that is not UTF-8 is the Windows code page
+  }
+
+  // ── Locating the script ─────────────────────────────────────────────────
+  // Every "AU3!" followed by a generation whose first entry decrypts; with
+  // `deep`, also the encrypted "FILE" alone (a header whose magic or
+  // generation a modified compiler changed).
+  function locate(b, deep) {
+    const max = lim('AUTOIT_MAX_CANDIDATES', 64);
+    const found = [];
+    const au3 = [0x41, 0x55, 0x33, 0x21];
+    let k = -1, tries = 0;
+    while (tries < max * 16) {
+      k = LoupeBytes.indexOf(b, au3, k + 1);
+      if (k < 0) break;
+      tries++;
+      const sub = ascii(b, k + 4, k + 8);
+      const g = genOf(sub);
+      if (!g) continue;
+      const first = k + 8 + 16;
+      if (!isFileAt(b, first, g)) continue;
+      const sigAt = k - 16;
+      let sig = 'missing';
+      if (sigAt >= 0) {
+        sig = 'standard';
+        for (let i = 0; i < 16; i++) if (b[sigAt + i] !== SIG[i]) { sig = 'changed'; break; }
+      }
+      found.push({ header: sig === 'missing' ? k : sigAt, marker: k, first, g, subtype: sub, sig, sigBytes: sigAt >= 0 ? hex(b, sigAt, k) : null, keyAt: k + 8 });
+      if (found.length >= max) break;
+    }
+    if (found.length || !deep) return found;
+    for (const id of ['EA06', 'EA05']) {
+      const g = GEN[id];
+      let i = -1;
+      for (let n = 0; n < max; n++) {
+        i = LoupeBytes.indexOf(b, FILE_ENC[id], i + 1);
+        if (i < 0) break;
+        // The first of a run of entries: the one with no header of its
+        // own reading as a script entry before it is the start.
+        found.push({ header: Math.max(0, i - 40), marker: Math.max(0, i - 24), first: i, g, subtype: null, sig: 'changed', sigBytes: i >= 40 ? hex(b, i - 40, i - 24) : null, keyAt: Math.max(0, i - 16), magicChanged: true });
+      }
+    }
+    return found.sort((x, y) => x.first - y.first);
+  }
+
+  // One entry at `p`: its fields, or null with `why`.
+  function readEntry(b, p, g, out) {
+    const maxName = lim('AUTOIT_MAX_NAME_CHARS', 4_096);
+    const w = g.wide ? 2 : 1;
+    if (!isFileAt(b, p, g)) return null;
+    const e = { at: p, kind: 'file', name: '', path: '', compressed: false, stored: 0, size: 0, crc: 0, crcOk: null, created: null, modified: null, offset: 0, bad: null };
+    let q = p + 4;
+    const need = (n, what) => { if (q + n > b.length) { out.why = 'the entry at byte ' + fmt(p) + ' ends inside its ' + what; return false; } return true; };
+    if (!need(4, 'name length')) return null;
+    const nl = (u32le(b, q) ^ g.nameLen) >>> 0; q += 4;
+    if (nl > maxName) { out.why = 'the entry at byte ' + fmt(p) + ' claims a name of ' + fmt(nl) + ' characters'; return null; }
+    if (!need(nl * w, 'name')) return null;
+    const nm = decrypt(b, q, nl * w, g.name + nl, g.cipher); q += nl * w;
+    e.name = g.wide ? utf16.decode(nm) : ansi.decode(nm);
+    if (!need(4, 'path length')) return null;
+    const pl = (u32le(b, q) ^ g.pathLen) >>> 0; q += 4;
+    if (pl > maxName) { out.why = 'the entry at byte ' + fmt(p) + ' claims a path of ' + fmt(pl) + ' characters'; return null; }
+    if (!need(pl * w, 'path')) return null;
+    const pa = decrypt(b, q, pl * w, g.path + pl, g.cipher); q += pl * w;
+    e.path = g.wide ? utf16.decode(pa) : ansi.decode(pa);
+    if (!need(1 + 12 + 16, 'sizes and times')) return null;
+    const cf = b[q]; q += 1;
+    e.compressed = cf === 1;
+    e.stored = (u32le(b, q) ^ g.size) >>> 0;
+    e.size = (u32le(b, q + 4) ^ g.size) >>> 0;
+    e.crc = (u32le(b, q + 8) ^ g.crc) >>> 0;
+    q += 12;
+    e.created = filetime(u32le(b, q), u32le(b, q + 4));
+    e.modified = filetime(u32le(b, q + 8), u32le(b, q + 12));
+    q += 16;
+    e.offset = q;
+    if (q + e.stored > b.length) {
+      e.bad = 'its data (' + fmt(e.stored) + ' bytes at byte ' + fmt(q) + ') runs past the end of the file';
+      e.next = b.length;
+    } else e.next = q + e.stored;
+    if (SCRIPT_NAMES.has(e.name)) e.kind = 'script';
+    else if (e.name === NO_EXECUTE) e.kind = 'option';
+    else if (/^>.*<$/.test(e.name)) e.kind = 'marker';
+    return e;
+  }
+
+  // A FILETIME (high, low) as an ISO date, or null.
+  function filetime(hi, lo) {
+    if (!hi && !lo) return null;
+    const ms = (hi * 4294967296 + lo) / 10000 - 11644473600000;
+    if (!Number.isFinite(ms) || ms < -11644473600000 || ms > 32503680000000) return null;
+    return new Date(Math.round(ms)).toISOString().replace('.000Z', 'Z');
+  }
+
+  // The bytes of an entry: decrypted, unpacked if it is compressed.
+  function entryData(b, e, g, keySum, maxOut) {
+    if (e.bad) return { data: null, problem: e.bad };
+    const raw = decrypt(b, e.offset, e.stored, (g.data + keySum) >>> 0, g.cipher);
+    if (!e.compressed) return { data: raw.length > maxOut ? raw.subarray(0, maxOut) : raw, raw, limit: raw.length > maxOut ? 'stored ' + fmt(raw.length) + ' bytes; the first ' + fmt(maxOut) + ' were read' : null };
+    const r = decompress(raw, maxOut);
+    return { data: r.data, raw, problem: r.problem, limit: r.limit, magic: r.magic, declared: r.declared };
+  }
+
+  // ── The stub ────────────────────────────────────────────────────────────
+  // The interpreter's registry key, as UTF-16: in every AutoIt v3
+  // interpreter and compiled-script stub.
+  const INTERP_KEY = (() => {
+    const t = 'Software\\AutoIt v3\\AutoIt';
+    const o = new Uint8Array(t.length * 2);
+    for (let i = 0; i < t.length; i++) o[i * 2] = t.charCodeAt(i);
+    return o;
+  })();
+  function stubOf(b, pe) {
+    const compiledStub = LoupeBytes.indexOf(b, 'compiled AutoIt script') >= 0;
+    const interp = compiledStub || LoupeBytes.indexOf(b, INTERP_KEY) >= 0;
+    const s = { compiledStub, interpreter: interp, arch: null, upx: false, console: false, compiledScript: null };
+    if (pe) {
+      const m = pe.coff && pe.coff.machine;
+      s.arch = m === 0x8664 ? 'x64' : m === 0x14C ? 'x86' : m === 0xAA64 ? 'ARM64' : null;
+      s.upx = Array.isArray(pe.sections) && pe.sections.some(x => /^UPX\d$/.test(String(x && x.name || '')));
+      const sub = pe.optional && pe.optional.subsystem;
+      s.console = sub === 3;
+      const vi = pe.versionInfo || {};
+      if (typeof vi.CompiledScript === 'string') s.compiledScript = vi.CompiledScript.slice(0, 200);
+    }
+    return s;
+  }
+
+  // Where the data sits: a resource, the overlay, inside the image.
+  const RES_TYPE = Object.freeze({ 3: 'ICON', 6: 'STRING', 10: 'RCDATA', 16: 'VERSION', 23: 'HTML', 24: 'MANIFEST' });
+  function whereOf(at, size, host) {
+    if (!host || host.format !== 'pe') return { kind: host && host.format === 'a3x' ? 'file' : 'data', offset: at, size, label: host && host.format === 'a3x' ? 'the whole file (a bare compiled script)' : 'at byte ' + fmt(at) };
+    const pe = host.pe || {};
+    const leaves = (pe.resources && pe.resources.leaves) || [];
+    for (const L of leaves) {
+      if (L && at >= L.fileOffset && at < L.fileOffset + L.size) {
+        const type = L.typeIsNamed ? String(L.typeName) : (RES_TYPE[L.typeId] || 'type ' + L.typeId);
+        const name = L.nameStr ? String(L.nameStr) : (L.nameId !== undefined && L.nameId !== null ? '#' + L.nameId : '?');
+        return { kind: 'resource', offset: at, size, resourceType: type, resourceName: name, label: 'resource ' + type + ' / ' + name };
+      }
+    }
+    if (host.overlayStart && at >= host.overlayStart) return { kind: 'overlay', offset: at, size, label: 'the overlay (appended after the image)' };
+    return { kind: 'image', offset: at, size, label: 'inside the program image, at byte ' + fmt(at) };
+  }
+
+  // ── Analysis ────────────────────────────────────────────────────────────
+  function analyse(b, host) {
+    if (!b || b.length < 48) return null;
+    const h = host || {};
+    const stub = h.format === 'pe' ? stubOf(b, h.pe) : null;
+    const cands = locate(b, !!(stub && stub.interpreter) || h.format === 'a3x');
+    const m = {
+      format: null, generation: null, host: h.format || null, where: null, signature: null, signatureBytes: null, subtype: null,
+      keyMaterial: null, stub, entries: [], script: null, files: 0, options: [], directives: [], functions: [], functionCount: 0,
+      calls: [], compiledPaths: [], problems: [], limits: [], notes: [],
+    };
+    if (!cands.length) {
+      if (!stub || !stub.interpreter) return null;
+      if (stub.compiledStub) m.problems.push('the program is an AutoIt compiled-script stub, but no compiled script was found in it in a form Loupe reads (removed, or written by a modified compiler with changed keys or magic)');
+      else m.notes.push('the AutoIt v3 interpreter, with no compiled script inside: it runs the scripts it is given');
+      m.interpreterOnly = !stub.compiledStub;
+      return m;
+    }
+    const maxEntries = lim('AUTOIT_MAX_ENTRIES', 10_000);
+    const maxScript = lim('AUTOIT_MAX_SCRIPT_BYTES', 64 * 1024 * 1024);
+    const checkBudget = lim('AUTOIT_MAX_CHECK_BYTES', 256 * 1024 * 1024);
+    // The first candidate whose entries read; the others are noted.
+    let c = null, entries = [], end = 0, why = '';
+    for (const cand of cands) {
+      const st = { why: '' };
+      const list = [];
+      let p = cand.first;
+      let dropped = 0;
+      while (p < b.length) {
+        if ((list.length & 0xFF) === 0xFF) poll();
+        const e = readEntry(b, p, cand.g, st);
+        if (!e) break;
+        if (list.length >= maxEntries) dropped++;
+        else list.push(e);
+        p = e.next;
+        if (e.bad) break;
+      }
+      if (list.length) {
+        c = cand; entries = list; end = p; why = st.why;
+        if (dropped) m.limits.push('the script lists more than ' + fmt(maxEntries) + ' entries; ' + fmt(dropped) + ' more were not read');
+        break;
+      }
+    }
+    if (!c) {
+      m.problems.push('an AutoIt script header was found at byte ' + fmt(cands[0].header) + ' but its entries do not read');
+      return m;
+    }
+    const g = c.g;
+    m.format = c.subtype || g.id;
+    m.subtype = c.subtype;
+    m.generation = c.subtype === 'EA04' ? 'AutoIt 3.0 / 3.1 (EA04, read as EA05)' : g.label;
+    m.signature = c.sig;
+    m.signatureBytes = c.sigBytes;
+    if (c.magicChanged) {
+      m.notes.push('the header\'s magic was changed (' + (c.sigBytes || '?') + ' then ' + JSON.stringify(ascii(b, c.marker, c.marker + 8).replace(/[^\x20-\x7e]/g, '.')) + '); the entries were found by their own marker');
+      m.signature = 'changed';
+    } else if (c.sig === 'changed') m.notes.push('the 16-byte signature before "AU3!" was changed (' + c.sigBytes + ' instead of ' + SIG_HEX + ')');
+    const keyBytes = c.keyAt + 16 <= b.length ? b.subarray(c.keyAt, c.keyAt + 16) : new Uint8Array(0);
+    m.keyMaterial = hex(b, c.keyAt, Math.min(b.length, c.keyAt + 16));
+    let keySum = 0;
+    if (g.keySum) for (const x of keyBytes) keySum += x;
+    const trailer = ascii(b, end, end + 8);
+    m.where = whereOf(c.header, end + (/^AU3!EA0\d$/.test(trailer) ? 8 : 0) - c.header, h);
+    m.where.trailer = /^AU3!EA0\d$/.test(trailer) ? trailer : null;
+    if (why) m.problems.push(why);
+    if (!m.where.trailer && !why && !entries.some(e => e.bad)) m.notes.push('no "AU3!' + g.id + '" marker after the last entry');
+    if (cands.length > 1) m.notes.push(fmt(cands.length) + ' AutoIt script headers are in the file; the first one that reads (at byte ' + fmt(c.header) + ') is the one read');
+
+    // Each entry: checked against its Adler-32 while the budget lasts; the
+    // script read whole (to its cap).
+    let spent = 0, unchecked = 0;
+    for (const e of entries) {
+      poll();
+      const item = {
+        kind: e.kind, name: e.name, path: e.path, compressed: e.compressed, stored: e.stored, size: e.size,
+        crc: e.crc, crcOk: null, created: e.created, modified: e.modified, offset: e.offset, bad: e.bad,
+      };
+      m.entries.push(item);
+      if (e.kind === 'option') { if (e.name === NO_EXECUTE) m.options.push('the script refuses /AutoIt3ExecuteScript and /AutoIt3ExecuteLine (#NoAutoIt3Execute)'); continue; }
+      if (e.kind === 'script') { if (e.path) m.compiledPaths.push(e.path); } else if (e.kind === 'file') {
+        m.files++;
+        if (e.path) m.compiledPaths.push(e.path);
+      }
+      if (e.bad) continue;
+      if (e.kind === 'script' && !m.script) {
+        const r = entryData(b, e, g, keySum, maxScript);
+        spent += e.stored;
+        item.crcOk = adler32(r.raw) === e.crc;
+        const sc = { entry: m.entries.length - 1, kind: g.id === 'EA06' ? 'tokenised' : 'source', bytes: r.data ? r.data.length : 0, lines: 0, tokens: 0, ok: false, problems: [], limits: [] };
+        if (r.problem) sc.problems.push(r.problem);
+        if (r.limit) sc.limits.push('the script ' + r.limit);
+        if (r.declared && e.compressed && r.declared !== e.size) m.notes.push('the script\'s entry says ' + fmt(e.size) + ' bytes unpacked, its compressed data ' + fmt(r.declared));
+        if (r.data && r.data.length) {
+          let text = '';
+          if (sc.kind === 'tokenised') {
+            const t = detokenise(r.data, !!r.limit || !!r.problem);
+            sc.lines = t.lines; sc.declaredLines = t.declaredLines; sc.tokens = t.tokens;
+            sc.problems.push(...t.problems); sc.limits.push(...t.limits);
+            m.functions = t.functions; m.functionCount = t.functionCount; m.directives = t.directives;
+            m.calls = Object.keys(t.calls).map(k => [k, t.calls[k]]).sort((x, y) => (y[1] - x[1]) || (x[0] < y[0] ? -1 : 1));
+            text = t.text;
+          } else {
+            text = sourceText(r.data);
+            const lines = text.split(/\r\n|\r|\n/);
+            sc.lines = lines.length;
+            const dirs = new Set();
+            for (const L of lines) {
+              const mm = /^[ \t]*(#[A-Za-z][\w-]*.*)$/.exec(L);
+              if (mm && dirs.size < lim('AUTOIT_MAX_LISTED', 2_000)) dirs.add(mm[1].trim().slice(0, 300));
+              const fm = /^[ \t]*Func[ \t]+([A-Za-z_]\w*)/i.exec(L);
+              if (fm) { m.functionCount++; if (m.functions.length < lim('AUTOIT_MAX_LISTED', 2_000)) m.functions.push(fm[1]); }
+            }
+            m.directives = Array.from(dirs);
+          }
+          sc.ok = !!text && !sc.problems.length;
+          if (!item.crcOk) sc.problems.unshift('its stored data does not match its Adler-32 (0x' + e.crc.toString(16).padStart(8, '0') + ')');
+          Object.defineProperty(sc, 'text', { value: text, enumerable: false, writable: true });
+          sc.chars = text.length;
+        }
+        m.script = sc;
+        continue;
+      }
+      if (spent + e.stored > checkBudget) { unchecked++; continue; }
+      spent += e.stored;
+      const raw = decrypt(b, e.offset, e.stored, (g.data + keySum) >>> 0, g.cipher);
+      item.crcOk = adler32(raw) === e.crc;
+      if (e.compressed && raw.length >= 8) {
+        const mg = ascii(raw, 0, 4);
+        if (!/^EA0[456]$/.test(mg)) item.bad = 'compressed with a method Loupe does not know (header ' + JSON.stringify(mg.replace(/[^\x20-\x7e]/g, '.')) + ')';
+      }
+    }
+    if (unchecked) m.limits.push(fmt(unchecked) + ' carried files were not checked against their Adler-32 (the check reads ' + fmt(checkBudget) + ' bytes at most); they are still listed and read when opened');
+    const badCrc = m.entries.filter(x => x.crcOk === false && x.kind !== 'script');
+    if (badCrc.length) m.problems.push(fmt(badCrc.length) + ' carried file' + (badCrc.length === 1 ? '' : 's') + ' do not match their Adler-32 (' + badCrc.slice(0, 3).map(x => x.name).join(', ') + '): damaged or changed after compiling');
+    if (!m.script && !entries.some(e => e.kind === 'script')) m.problems.push('no script entry: the compiled data holds ' + fmt(entries.length) + ' entr' + (entries.length === 1 ? 'y' : 'ies') + ' but none is the script');
+    return m;
+  }
+
+  // A carried file's path inside the program: its FileInstall source path,
+  // relative, with forward slashes and no `..`.
+  const cleanPath = (s) => String(s || '').replace(/\\/g, '/').replace(/^[A-Za-z]:/, '').replace(/[\u0000-\u001F]+/g, '_')
+    .split('/').filter(x => x && x !== '.' && x !== '..').join('/').slice(0, 400) || 'file';
+
+  // The script (as `script.au3`) and the files it carries.
+  function innerFiles(model, b) {
+    if (!model || typeof InnerFiles === 'undefined' || !model.entries.length) return [];
+    const max = lim('AUTOIT_MAX_MEMBERS', 2_000);
+    const g = genOf(model.format) || GEN.EA06;
+    const keySum = g.keySum ? (model.keyMaterial || '').split(' ').filter(Boolean).reduce((s, x) => s + parseInt(x, 16), 0) : 0;
+    const maxOut = InnerFiles.maxBytes();
+    const list = [];
+    const paths = [];
+    model.entries.forEach((e) => {
+      if (e.kind === 'option') return;
+      if (e.kind === 'script') {
+        const sc = model.script;
+        if (sc && sc.text) {
+          const text = sc.text;
+          list.push(InnerFiles.entry('script.au3', 0, () => new TextEncoder().encode(text)));
+        } else list.push(InnerFiles.unreadable('script.au3', e.size));
+        paths.push('script.au3');
+        return;
+      }
+      const path = cleanPath(e.name);
+      paths.push(path);
+      if (e.bad) { list.push(InnerFiles.unreadable(path, e.size)); return; }
+      list.push(InnerFiles.entry(path, e.size, () => {
+        const r = entryData(b, e, g, keySum, maxOut);
+        return r.problem && !(r.data && r.data.length) ? null : r.data;
+      }));
+    });
+    // The script first, then the programs and scripts it carries.
+    const script = list.filter((x, i) => paths[i] === 'script.au3' && i === paths.indexOf('script.au3'));
+    const rest = list.filter(x => !script.includes(x));
+    const ordered = script.concat(InnerFiles.codeFirst ? InnerFiles.codeFirst(rest) : rest);
+    if (ordered.length > max) {
+      model.limits.push(fmt(ordered.length) + ' files; the first ' + fmt(max) + ' are listed for the contents scan');
+      ordered.length = max;
+    }
+    const unique = InnerFiles.uniquePaths(ordered.map(e => e.path));
+    ordered.forEach((e, i) => { e.path = unique[i]; });
+    return ordered;
+  }
+
+  // Analyse, record what was found on `findings`, and list the members.
+  function apply(findings, b, host) {
+    const m = analyse(b, host);
+    if (!m) return null;
+    const md = findings.metadata || (findings.metadata = {});
+    if (m.format) {
+      md['AutoIt Script'] = m.generation + ', in ' + m.where.label;
+      if (m.script) md['AutoIt Script Lines'] = fmt(m.script.lines);
+      if (m.files) md['AutoIt Carried Files'] = fmt(m.files);
+    } else if (m.interpreterOnly) md['AutoIt'] = 'AutoIt v3 interpreter (no compiled script inside)';
+    const members = innerFiles(m, b);
+    for (const e of members) e._au3 = true;
+    if (members.length) findings._innerFiles = (Array.isArray(findings._innerFiles) ? findings._innerFiles : []).concat(members);
+    const sc = m.script;
+    const probs = m.problems.concat(sc ? sc.problems : []);
+    if (probs.length) analysisIncomplete(findings, 'the compiled AutoIt script could not be read in full', probs.slice(0, 4).join('; '), 'medium');
+    const limits = m.limits.concat(sc ? sc.limits : []);
+    if (limits.length) analysisIncomplete(findings, 'the compiled AutoIt script was read only in part', limits.join('; '), 'info');
+    findings.autoitInfo = m;
+    return m;
+  }
+
+  // A bare compiled script (`.a3x`): the header and a first entry that
+  // decrypts, at the start of the file.
+  function isA3x(b) {
+    if (!b || b.length < 48) return false;
+    for (let i = 0; i < 16; i++) if (b[i] !== SIG[i]) return false;
+    if (b[16] !== 0x41 || b[17] !== 0x55 || b[18] !== 0x33 || b[19] !== 0x21) return false;
+    const g = genOf(ascii(b, 20, 24));
+    return !!g && isFileAt(b, 40, g);
+  }
+
+  return Object.freeze({ analyse, innerFiles, apply, isA3x, decompress, detokenise, decrypt, adler32, SIG, GEN, FILE_ENC });
+})();
+
+if (typeof window !== 'undefined') window.AutoItScript = AutoItScript;

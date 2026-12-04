@@ -61,6 +61,7 @@ class YaraEngine {
     is_native_binary:   ['pe', 'elf', 'macho'],
     is_wasm:            ['wasm'],
     is_pyc:             ['pyc'],
+    is_a3x:             ['a3x'],
 
     // ── Documents / Office ──────────────────────────────────────────────
     is_pdf:             ['pdf'],
