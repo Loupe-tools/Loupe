@@ -306,7 +306,8 @@ const AutoItScript = (() => {
     const lines = [];
     let p = 4, cur = [], depth = 0, tick = 0, chars = 0;
     const seenDir = new Set();
-    let bad = null, full = false;
+    // `cut`: the data ended inside a token (a script cut at a cap ends so).
+    let bad = null, full = false, cut = false;
     // The line being written: its pieces, its first two tokens, where it
     // is indented to.
     let line = null;
@@ -349,23 +350,23 @@ const AutoItScript = (() => {
       res.tokens++;
       if (op === 0x7F) { emit(); continue; }
       if (op === 0x05) {
-        if (p + 4 > d.length) { bad = 'ends inside a number'; break; }
+        if (p + 4 > d.length) { bad = 'ends inside a number'; cut = true; break; }
         const v = dv.getInt32(p, true); p += 4;
         cur.push({ k: 'num', s: String(v), neg: v < 0 });
       } else if (op === 0x10) {
-        if (p + 8 > d.length) { bad = 'ends inside a number'; break; }
+        if (p + 8 > d.length) { bad = 'ends inside a number'; cut = true; break; }
         const v = dv.getBigInt64(p, true); p += 8;
         cur.push({ k: 'num', s: v.toString(), neg: v < 0n });
       } else if (op === 0x20) {
-        if (p + 8 > d.length) { bad = 'ends inside a number'; break; }
+        if (p + 8 > d.length) { bad = 'ends inside a number'; cut = true; break; }
         const v = dv.getFloat64(p, true); p += 8;
         let s = String(v);
         if (Number.isFinite(v) && Number.isInteger(v) && !/e/i.test(s)) s += '.0';
         cur.push({ k: 'num', s, neg: v < 0 });
       } else if (op >= 0x30 && op <= 0x37) {
-        if (p + 4 > d.length) { bad = 'ends inside a name'; break; }
+        if (p + 4 > d.length) { bad = 'ends inside a name'; cut = true; break; }
         const n = u32le(d, p); p += 4;
-        if (n > (d.length - p) / 2) { bad = 'a name or string claims ' + fmt(n) + ' characters, more than the script has left'; break; }
+        if (n > (d.length - p) / 2) { bad = 'a name or string claims ' + fmt(n) + ' characters, more than the script has left'; cut = true; break; }
         const k = n & 0xFFFF;
         const cu = new Uint16Array(n);
         for (let i = 0; i < n; i++, p += 2) cu[i] = (d[p] | (d[p + 1] << 8)) ^ k;
@@ -400,7 +401,7 @@ const AutoItScript = (() => {
     if (full) res.limits.push('the script\'s text was written to ' + fmt(maxChars) + ' characters, ' + fmt(lines.length) + ' of its ' + fmt(declared) + ' lines');
     res.text = lines.join('\n') + (lines.length ? '\n' : '');
     if (bad) {
-      if (truncated && /^ends inside|more than the script has left/.test(bad)) res.limits.push('the script was read to its cap, ' + fmt(lines.length) + ' of its ' + fmt(declared) + ' lines');
+      if (truncated && cut) res.limits.push('the script was read to its cap, ' + fmt(lines.length) + ' of its ' + fmt(declared) + ' lines');
       else res.problems.push('the tokenised script could not be read past line ' + fmt(badLine) + ' of ' + fmt(declared) + ': ' + bad);
     } else if (lines.length < declared && !full) {
       if (truncated) res.limits.push('the script was read to its cap, ' + fmt(lines.length) + ' of its ' + fmt(declared) + ' lines');
