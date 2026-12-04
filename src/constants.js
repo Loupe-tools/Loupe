@@ -309,6 +309,14 @@ const PARSER_LIMITS = Object.freeze({
   SCRIPT_EVAL_MAX_MEMORY: 80 * 1024 * 1024,
   SCRIPT_EVAL_REGEX_COST: 40_000_000,
 
+  // A zlib / gzip / deflate stream the encoded-content scan finds (in a
+  // file's bytes, or decoded from Base64 in its text) is inflated to at
+  // most this much to be read as the next layer. Past it the stream is not
+  // read (a bomb: a kilobyte of Base64 that inflates to hundreds of
+  // megabytes, scanned again as text). The input is fed a kilobyte at a
+  // time, so the work done past the cap is a megabyte at most.
+  ENCODED_INFLATE_MAX:    16 * 1024 * 1024,
+
   // ── Whole-file reassembly budgets ────────────────────────
   // `EncodedReassembler.build` stitches N decoded spans back into the
   // original source text to produce a single "reconstructed script"

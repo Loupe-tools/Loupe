@@ -5,14 +5,17 @@
 //
 // Surface area:
 //   • tryDecompress(bytes, offset, format)   → async, preferred path
-//   • tryAll(bytes, offset)                  → async, magic-byte sniff + try
+//   • tryAll(bytes, offset[, cap])           → async, magic-byte sniff + try
+//                                              (with a cap: inflateBounded)
+//   • inflateBounded(bytes, offset, format, cap) → sync pako, at most cap
+//                                              bytes out, null past it
 //   • inflate(bytes, format)                 → async wrapper around tryDecompress
 //   • inflateSync(bytes, format)             → NEW sync pako-only path for
 //                                              renderers that run inside
 //                                              analyzeForSecurity (which must
 //                                              return synchronously).
 //   • embeddedHeaderLength / probeEmbedded /
-//     inflateEmbedded(bytes, offset, format) → sync pako paths for a zlib or
+//     inflateEmbedded(bytes, offset, format[, cap]) → sync pako paths for a zlib or
 //                                              gzip stream found inside a
 //                                              larger file (see below).
 // ════════════════════════════════════════════════════════════════════════════
@@ -125,7 +128,48 @@ const Decompressor = {
    * @param {number}     offset
    * @returns {Promise<{data:Uint8Array, format:string}|null>}
    */
-  async tryAll(bytes, offset) {
+  // Inflate `bytes` (from `offset`) as `format` ('gzip' | 'deflate' (zlib)
+  // | 'deflate-raw') to at most `cap` bytes, synchronously: the input goes
+  // in a kilobyte at a time and the decoder stops once the output passes
+  // the cap. { data } on a clean end of stream, { over: true } past the
+  // cap, null on an error or without pako.
+  inflateBounded(bytes, offset, format, cap) {
+    if (!Decompressor._hasPako) return null;
+    const src = bytes.subarray(offset);
+    let inf;
+    try { inf = new pako.Inflate(format === 'deflate-raw' ? { raw: true } : {}); } catch (_) { return null; }
+    const chunks = [];
+    let n = 0, over = false, ended = false, status = null;
+    inf.onData = (c) => { n += c.length; if (n > cap) over = true; else chunks.push(c); };
+    inf.onEnd = (st) => { ended = true; status = st; };
+    try {
+      for (let i = 0; i < src.length && !ended && !over && !inf.err; i += 1024) {
+        inf.push(src.subarray(i, Math.min(i + 1024, src.length)), false);
+      }
+    } catch (_) { return null; }
+    if (over) return { over: true, data: null };
+    if (inf.err || (ended && status !== 0) || !n) return null;
+    const data = new Uint8Array(n);
+    let pos = 0;
+    for (const c of chunks) { data.set(c, pos); pos += c.length; }
+    return { data };
+  },
+
+  // With `cap`, the pako path above (bounded) when pako is there.
+  async tryAll(bytes, offset, cap) {
+    if (cap && Decompressor._hasPako) {
+      const b0 = bytes[offset], b1 = bytes[offset + 1] || 0;
+      const order = [];
+      if (b0 === 0x1F && b1 === 0x8B) order.push(['gzip', 'gzip']);
+      if (b0 === 0x78 && (b1 === 0x01 || b1 === 0x5E || b1 === 0x9C || b1 === 0xDA)) order.push(['deflate', 'zlib']);
+      order.push(['deflate-raw', 'raw deflate']);
+      for (const [fmt, label] of order) {
+        const r = Decompressor.inflateBounded(bytes, offset, fmt, cap);
+        if (r && r.over) return null;
+        if (r && r.data && (fmt !== 'deflate-raw' || r.data.length > 8)) return { data: r.data, format: label };
+      }
+      return null;
+    }
     // Detect format from magic bytes
     const b0 = bytes[offset], b1 = bytes[offset + 1] || 0;
 
@@ -274,14 +318,14 @@ const Decompressor = {
   // Full decode with the trailer checked. Returns
   // { data, format, consumed } (consumed = stream bytes incl. header and
   // trailer), or null.
-  inflateEmbedded(bytes, offset, format) {
+  inflateEmbedded(bytes, offset, format, cap) {
     if (!Decompressor._hasPako) return null;
     const h = Decompressor.embeddedHeaderLength(bytes, offset, format);
     if (h < 0) return null;
     const start = offset + h;
     let r;
     try {
-      r = Decompressor._inflateRawStream(bytes, start, bytes.length, Decompressor.MAX_OUTPUT);
+      r = Decompressor._inflateRawStream(bytes, start, bytes.length, cap || Decompressor.MAX_OUTPUT);
     } catch (_) {
       return null;
     }

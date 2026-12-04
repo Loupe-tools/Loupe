@@ -561,6 +561,7 @@ Object.assign(EncodedContentDetector.prototype, {
     // a word, not flanked by whitespace), which is itself a strong
     // obfuscation signal.
     const inlineSubRe = /(?<![ \t\r\n])(%([\w^]+):~(-?\d+)(?:,(-?\d+))?%|!([\w^]+):~(-?\d+)(?:,(-?\d+))?!)(?![ \t\r\n])/g;
+    let wordLo = -1, wordHi = -1, wordLong = false;
     while ((m = inlineSubRe.exec(text)) !== null) {
       throwIfAborted();
       if (candidates.length >= this.maxCandidatesPerType) break;
@@ -576,11 +577,27 @@ Object.assign(EncodedContentDetector.prototype, {
 
       // Locate the surrounding "word" so we have a coherent raw/decoded
       // pair. Stop at whitespace, statement separators, or quote chars.
+      // The walk is bounded: a run of a megabyte of tokens with no
+      // separator is not a word, and walking it for every token in it
+      // was quadratic.
+      // A token in the same word as the last one has the same word.
       const stopBefore = /[\s"&|()<>]/;
-      let lo = m.index;
-      while (lo > 0 && !stopBefore.test(text[lo - 1])) lo--;
-      let hi = m.index + m[0].length;
-      while (hi < text.length && !stopBefore.test(text[hi])) hi++;
+      let lo, hi;
+      if (m.index >= wordLo && m.index + m[0].length <= wordHi) { lo = wordLo; hi = wordHi; }
+      else {
+        lo = m.index;
+        while (lo > 0 && m.index - lo < 512 && !stopBefore.test(text[lo - 1])) lo--;
+        hi = m.index + m[0].length;
+        while (hi < text.length && hi - m.index < 512 && !stopBefore.test(text[hi])) hi++;
+        if ((lo > 0 && !stopBefore.test(text[lo - 1])) || (hi < text.length && !stopBefore.test(text[hi]))) {
+          // Too long to be a word: skip to its end.
+          while (hi < text.length && !stopBefore.test(text[hi])) hi++;
+          wordLo = m.index; wordHi = hi; wordLong = true;
+          continue;
+        }
+        wordLo = lo; wordHi = hi; wordLong = false;
+      }
+      if (wordLong) continue;
       const wordRaw = text.substring(lo, hi);
       const wordResolved = wordRaw.substring(0, m.index - lo)
         + sliced
@@ -2003,7 +2020,9 @@ Object.assign(EncodedContentDetector.prototype, {
         const dcFormat = (fmt === 'gzip') ? 'gzip' : 'deflate-raw';
         let inflated;
         try {
-          inflated = Decompressor.inflateSync(bytes, dcFormat);
+          // Bounded: a bomb in the literal stops at the cap.
+          const r = Decompressor.inflateBounded(bytes, 0, dcFormat, PARSER_LIMITS.ENCODED_INFLATE_MAX);
+          inflated = r && r.data;
         } catch (_) { continue; }
         if (!inflated || inflated.length < 4) continue;
         let decoded;

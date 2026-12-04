@@ -162,8 +162,8 @@ Object.assign(EncodedContentDetector.prototype, {
       eagerAttempted = true;
       try {
         const result = (Decompressor._hasPako && typeof Decompressor.inflateEmbedded === 'function')
-          ? Decompressor.inflateEmbedded(rawBytes, candidate.offset, candidate.format)
-          : await Decompressor.tryAll(rawBytes, candidate.offset);
+          ? Decompressor.inflateEmbedded(rawBytes, candidate.offset, candidate.format, PARSER_LIMITS.ENCODED_INFLATE_MAX)
+          : await Decompressor.tryAll(rawBytes, candidate.offset, PARSER_LIMITS.ENCODED_INFLATE_MAX);
         if (result && result.data && result.data.length > 0) {
           const decoded = result.data;
           const classification = this._classify(decoded);

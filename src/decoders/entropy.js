@@ -119,12 +119,15 @@ Object.assign(EncodedContentDetector.prototype, {
   _tryDecodeUTF8(bytes) {
     try {
       const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-      // Reject if too many control characters (likely binary)
-      const controlCount = [...text].filter(c => {
-        const cp = c.codePointAt(0);
-        return cp < 32 && cp !== 9 && cp !== 10 && cp !== 13; // allow tab, LF, CR
-      }).length;
-      if (controlCount > text.length * 0.1) return null;
+      // Reject if too many control characters (likely binary). Counted
+      // without copying the text: a decompressed blob can be tens of
+      // megabytes, and an array of its characters takes gigabytes.
+      const limit = text.length * 0.1;
+      let controlCount = 0;
+      for (let i = 0; i < text.length; i++) {
+        const cp = text.charCodeAt(i);
+        if (cp < 32 && cp !== 9 && cp !== 10 && cp !== 13 && ++controlCount > limit) return null; // allow tab, LF, CR
+      }
       return text;
     } catch (_) {
       return null;
@@ -151,12 +154,13 @@ Object.assign(EncodedContentDetector.prototype, {
       // Skip BOM if present
       const start = (bytes[0] === 0xFF && bytes[1] === 0xFE) ? 2 : 0;
       const text = new TextDecoder('utf-16le').decode(bytes.subarray(start));
-      // Reject if too many control characters
-      const controlCount = [...text].filter(c => {
-        const cp = c.codePointAt(0);
-        return cp < 32 && cp !== 9 && cp !== 10 && cp !== 13;
-      }).length;
-      if (controlCount > text.length * 0.1) return null;
+      // Reject if too many control characters (counted as for UTF-8).
+      const limit = text.length * 0.1;
+      let controlCount = 0;
+      for (let i = 0; i < text.length; i++) {
+        const cp = text.charCodeAt(i);
+        if (cp < 32 && cp !== 9 && cp !== 10 && cp !== 13 && ++controlCount > limit) return null;
+      }
       return text;
     } catch (_) {
       return null;

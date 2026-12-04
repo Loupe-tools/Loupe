@@ -46,6 +46,17 @@ ctx.Decompressor = {
       return null;
     } catch (_) { return null; }
   },
+  // The stager branch inflates with a cap (Decompressor.inflateBounded).
+  inflateBounded(bytes, offset, format, cap) {
+    try {
+      const buf = Buffer.from(bytes.buffer || bytes, (bytes.byteOffset || 0) + offset, (bytes.byteLength || bytes.length) - offset);
+      const opts = { maxOutputLength: cap };
+      if (format === 'gzip') return { data: new Uint8Array(zlib.gunzipSync(buf, opts)) };
+      if (format === 'deflate-raw') return { data: new Uint8Array(zlib.inflateRawSync(buf, opts)) };
+      if (format === 'deflate' || format === 'zlib') return { data: new Uint8Array(zlib.inflateSync(buf, opts)) };
+      return null;
+    } catch (e) { return e && e.code === 'ERR_BUFFER_TOO_LARGE' ? { over: true } : null; }
+  },
 };
 
 const { EncodedContentDetector } = ctx;

@@ -903,7 +903,7 @@ class EncodedContentDetector {
     const cType = (classification.type || '').toLowerCase();
     if (cType.includes('gzip') || cType.includes('zlib') || classification.ext === '.gz' || classification.ext === '.zlib') {
       try {
-        const decompResult = await Decompressor.tryAll(decoded, 0);
+        const decompResult = await Decompressor.tryAll(decoded, 0, PARSER_LIMITS.ENCODED_INFLATE_MAX);
         if (decompResult && decompResult.data && decompResult.data.length > 0) {
           const decompData = decompResult.data;
           const innerClass = this._classify(decompData);
