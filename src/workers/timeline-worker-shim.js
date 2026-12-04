@@ -488,7 +488,7 @@ function _tlMakeCEFTokenizer() {
     const ext = cefBody.slice(i);
     return { fields, ext };
   };
-  const _RE_EXT_KEY_BOUNDARY = /\s+([A-Za-z_][A-Za-z0-9_.]*)=/g;
+  const _RE_EXT_KEY_BOUNDARY = /(?<!\s)\s+([A-Za-z_][A-Za-z0-9_.]*)=/g;
   const unescapeExtValue = (s) => {
     if (s.indexOf('\\') < 0) return s;
     let out = '';
@@ -890,9 +890,11 @@ function _tlMakeW3CTokenizer() {
     if (s.charCodeAt(0) === 0xFEFF) s = s.slice(1);
     if (!s.length) return null;
     if (s.charCodeAt(0) === 0x23) {
-      const fm = /^#Fields:\s*(.+)$/i.exec(s);
+      // (`^#Fields:\s*(.+)$`, without retrying the white space once
+      // per character when the line holds a line separator.)
+      const fm = /^#Fields:(?:(?=(\s*))\1(.+)|\s*(.))$/i.exec(s);
       if (fm) {
-        const raw = fm[1].trim();
+        const raw = (fm[2] !== undefined ? fm[2] : fm[3]).trim();
         const fields = raw.split(/\s+/).slice(0, _TL_W3C_MAX_COLUMNS);
         schema = fields;
         schemaIndex = Object.create(null);
@@ -904,9 +906,9 @@ function _tlMakeW3CTokenizer() {
         refineLabel();
         return null;
       }
-      const sm = /^#Software:\s*(.+)$/i.exec(s);
+      const sm = /^#Software:(?:(?=(\s*))\1(.+)|\s*(.))$/i.exec(s);
       if (sm) {
-        if (/Microsoft\s+Internet\s+Information\s+Services/i.test(sm[1])) {
+        if (/Microsoft\s+Internet\s+Information\s+Services/i.test(sm[2] !== undefined ? sm[2] : sm[3])) {
           label = 'IIS W3C';
           softwareLineSeen = true;
         }

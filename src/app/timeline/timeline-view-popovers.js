@@ -1668,7 +1668,7 @@ extendTimelineView({
       const rightWsEnd = right.search(/\s/);
       if (rightWsEnd > 0) right = right.slice(0, rightWsEnd);
       left = left.replace(/^\s+/, '');
-      right = right.replace(/\s+$/, '');
+      right = right.trimEnd();
 
       const cls = _classifyPick(picked);
       const col = parseInt(colSel.value, 10);

@@ -190,7 +190,7 @@ extendTimelineView({
       // "<description> (N events)" / "(N hit(s))" depending on which
       // detector populated it — strip every trailing-count variant so
       // the count never repeats next to the dedicated Hits column.
-      const desc = raw.replace(/\s*\((\d+)\s+(?:match(?:es)?|event(?:s)?|hit(?:s)?)\)\s*$/i, '');
+      const desc = raw.replace(/(?<!\s)\s*\((\d+)\s+(?:match(?:es)?|event(?:s)?|hit(?:s)?)\)\s*$/i, '');
       let rec = null;
       if (Reg && eid) { try { rec = Reg.lookup(eid, ''); } catch (_) { rec = null; } }
       const mitre = rec && Array.isArray(rec.mitre) ? rec.mitre : [];

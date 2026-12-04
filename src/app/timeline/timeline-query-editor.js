@@ -523,7 +523,7 @@ class TimelineQueryEditor {
       // so `foo AND bar` → Ctrl-Backspace → `foo ` (not `foo`) when the
       // caret was at the end of `bar`. Simple rule: if there's no content
       // after delEnd (trailing clause), collapse all; otherwise keep one.
-      const tailIsEmpty = text.slice(delEnd).replace(/\s+$/, '') === '';
+      const tailIsEmpty = text.slice(delEnd).trim() === '';
       if (!tailIsEmpty && ws < delStart) ws = Math.max(ws, delStart - 0);
       delStart = tailIsEmpty ? ws : delStart;
       return this._applyEdit(delStart, delEnd, '', delStart);
