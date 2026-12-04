@@ -53,6 +53,23 @@ const _PS_MAX_FIXED_POINT_PASSES = 3;
 // / `-1..-$s.Length` which are comfortably under the cap.
 const _PS_RANGE_MAX_ELEMENTS = 1024;
 
+// The longest value this evaluator builds (PARSER_LIMITS.DEOBF_RESOLVE_MAX):
+// an expression whose value would be longer is not resolved. A right-hand
+// side is at most 400 characters, but `$b = $a+$a+…` of a long `$a`, then
+// `$c = $b+$b+…`, multiplies at every step; every operation that may
+// (`+`, `-join`, `[string]::Join`, interpolation, `.Replace`, arguments)
+// checks the length before it builds anything.
+const _psMaxValue = () => (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS.DEOBF_RESOLVE_MAX) || 64 * 1024;
+
+// `arr.join(sep)`, or null when it would be longer than `_psMaxValue()`.
+function _psJoin(arr, sep) {
+  const max = _psMaxValue();
+  let n = String(sep).length * Math.max(0, arr.length - 1);
+  if (n > max) return null;
+  for (const x of arr) { n += String(x).length; if (n > max) return null; }
+  return arr.join(sep);
+}
+
 // Default values of well-known PowerShell *automatic* variables — the
 // engine-managed `$Foo` symbols that exist before any user assignment.
 // Attackers obfuscate cmdlets by indexing into the well-known string
@@ -267,14 +284,14 @@ Object.assign(EncodedContentDetector.prototype, {
     if (t[0] === "'" || t[0] === '"' || t[0] === '(' || t[0] === '@') {
       const v = this._psResolveExpression(t, vars, envVars);
       if (typeof v === 'string') return v;
-      if (Array.isArray(v)) return v.join('');
+      if (Array.isArray(v)) return _psJoin(v, '');
       return null;
     }
     // $name / ${name} / $env:NAME / ${env:NAME}, possibly with accessors.
     if (t[0] === '$') {
       const v = this._psResolvePrimary(t, vars, envVars);
       if (typeof v === 'string') return v;
-      if (Array.isArray(v)) return v.join('');
+      if (Array.isArray(v)) return _psJoin(v, '');
       return null;
     }
     return null;
@@ -939,6 +956,7 @@ Object.assign(EncodedContentDetector.prototype, {
     const concatParts = this._psSplitTopLevel(src, '+');
     if (concatParts.length > 1) {
       const out = [];
+      let len = 0;
       for (const p of concatParts) {
         const trimmed = p.trim();
         // Empty-operand short-circuit: `'a' + '' + 'b'` would otherwise
@@ -947,8 +965,9 @@ Object.assign(EncodedContentDetector.prototype, {
         if (trimmed === "''" || trimmed === '""') { out.push(''); continue; }
         const v = this._psResolveExpression(trimmed, vars, envVars);
         if (v === null) return null;
-        if (Array.isArray(v)) out.push(v.join(''));
-        else out.push(String(v));
+        const t = Array.isArray(v) ? _psJoin(v, '') : String(v);
+        if (t === null || (len += t.length) > _psMaxValue()) return null;
+        out.push(t);
       }
       return out.join('');
     }
@@ -960,7 +979,7 @@ Object.assign(EncodedContentDetector.prototype, {
       const sep  = this._psResolveExpression(joinM[2].trim(), vars, envVars);
       if (left === null || sep === null) return null;
       const arr = Array.isArray(left) ? left : [String(left)];
-      return arr.join(typeof sep === 'string' ? sep : '');
+      return _psJoin(arr, typeof sep === 'string' ? sep : '');
     }
 
     // ── -split 'sep' ──
@@ -969,19 +988,29 @@ Object.assign(EncodedContentDetector.prototype, {
       const left = this._psResolveExpression(splitM[1].trim(), vars, envVars);
       const sep  = this._psResolveExpression(splitM[2].trim(), vars, envVars);
       if (left === null || sep === null) return null;
-      const s = Array.isArray(left) ? left.join('') : String(left);
+      const s = Array.isArray(left) ? _psJoin(left, '') : String(left);
+      if (s === null) return null;
       // PowerShell's `-split` interprets the RHS as a regex by default.
       // We honour that for the simple meta-character set the obfuscation
       // patterns use; on regex compilation failure we fall back to a
-      // literal split.
-      let parts;
+      // literal split. The pattern is the script's: one that may
+      // backtrack without bound (`(a+)+b`, `(a|aa)+b` on 400 `a`s) runs
+      // only when its worst case on this text is bounded (script-eval.js,
+      // `regexShape`); otherwise the value is not resolved.
+      const pat = typeof sep === 'string' ? sep : '';
+      let re = null;
       try {
         /* safeRegex: builtin */
-        parts = s.split(new RegExp(typeof sep === 'string' ? sep : ''));
+        re = new RegExp(pat);
       } catch (_) {
-        parts = s.split(typeof sep === 'string' ? sep : '');
+        return s.split(pat);
       }
-      return parts;
+      if (/[\\^$.|?*+()[\]{}]/.test(pat)) {
+        const sh = typeof ScriptEval !== 'undefined' ? ScriptEval.regexShape(pat, '') : null;
+        const maxCost = (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS.SCRIPT_EVAL_REGEX_COST) || 40_000_000;
+        if (!sh || ScriptEval.regexCost(sh, s.length) > maxCost) return null;
+      }
+      return s.split(re);
     }
 
     // ── range: N..M  /  $var..$var  (integer endpoints only) ──
@@ -1081,7 +1110,7 @@ Object.assign(EncodedContentDetector.prototype, {
         // from a plain string too. Joining here keeps the contract
         // simple and avoids distinguishing array-kind from string-kind
         // for this single primary.
-        return out.join('');
+        return _psJoin(out, '');
       }
       return null;
     }
@@ -1101,18 +1130,18 @@ Object.assign(EncodedContentDetector.prototype, {
       // Single array arg — resolve and join.
       if (argParts.length === 2) {
         const v = this._psResolveExpression(argParts[1], vars, envVars);
-        if (Array.isArray(v)) return v.join(sep);
+        if (Array.isArray(v)) return _psJoin(v, sep);
         if (typeof v === 'string') return v; // degenerate: Join(sep, 'str') just returns the str
       }
       // Params-style: every remaining arg resolves to a string.
       const out = [];
       for (let i = 1; i < argParts.length; i++) {
         const v = this._psResolveExpression(argParts[i], vars, envVars);
-        if (typeof v === 'string') out.push(v);
-        else if (Array.isArray(v)) out.push(v.join(''));
-        else return null;
+        const t = typeof v === 'string' ? v : Array.isArray(v) ? _psJoin(v, '') : null;
+        if (t === null) return null;
+        out.push(t);
       }
-      return out.join(sep);
+      return _psJoin(out, sep);
     }
 
     // Verbatim here-string: @'…\n…\n'@ — no interpolation, preserves
@@ -1240,21 +1269,28 @@ Object.assign(EncodedContentDetector.prototype, {
    * Returns a plain string (possibly empty).
    */
   _psInterpolate(inner, vars, envVars) {
+    // What the references add is counted as it is added: past
+    // `_psMaxValue()` characters the rest add nothing and the string is
+    // not resolved.
+    let added = 0;
+    const max = _psMaxValue();
+    const add = (t) => { added += t.length; return added > max ? '' : t; };
     // Handle the four variable shapes in priority order so `${env:X}`
     // isn't mistakenly consumed by the `${…}` or `$env:…` handlers.
     let out = inner.replace(/\$\{env:([A-Za-z_][\w]*)\}/gi, (_full, name) => {
       const v = envVars.get(name);
-      return v ? String(v.value) : '';
+      return add(v ? String(v.value) : '');
     });
     out = out.replace(/\$env:([A-Za-z_][\w]*)/gi, (_full, name) => {
       const v = envVars.get(name);
-      return v ? String(v.value) : '';
+      return add(v ? String(v.value) : '');
     });
-    const lookupVar = (name) => {
+    const lookupVar = (name) => add(lookupVar0(name));
+    const lookupVar0 = (name) => {
       const v = vars.get(name);
       if (v) {
         if (v.kind === 'string') return String(v.value);
-        if (v.kind === 'array')  return v.value.join(' ');
+        if (v.kind === 'array') { const j = _psJoin(v.value, ' '); if (j === null) added = max + 1; return j || ''; }
         return '';
       }
       const auto = KNOWN_PS_AUTO_VARS[name.toLowerCase()];
@@ -1270,7 +1306,7 @@ Object.assign(EncodedContentDetector.prototype, {
     // Strip PS backtick escapes (`n → newline, `t → tab, … — for the
     // obfuscation use case we just drop the backtick).
     out = out.replace(/`([\s\S])/g, '$1');
-    return out;
+    return added > max ? null : out;
   },
 
 
@@ -1342,7 +1378,9 @@ Object.assign(EncodedContentDetector.prototype, {
         rest = tsM[1].trim();
         if (!cur) return null;
         if (cur.kind === 'array') {
-          cur = { kind: 'string', value: cur.value.join('') };
+          const j = _psJoin(cur.value, '');
+          if (j === null) return null;
+          cur = { kind: 'string', value: j };
         }
         // string-kind passes through unchanged.
         continue;
@@ -1386,8 +1424,11 @@ Object.assign(EncodedContentDetector.prototype, {
         const find = this._psResolveExpression(parts[0], vars, envVars);
         const repl = this._psResolveExpression(parts[1], vars, envVars);
         if (typeof find !== 'string' || (typeof repl !== 'string' && !Array.isArray(repl))) return null;
-        const replStr = Array.isArray(repl) ? repl.join('') : repl;
-        cur = { kind: 'string', value: cur.value.split(find).join(replStr) };
+        const replStr = Array.isArray(repl) ? _psJoin(repl, '') : repl;
+        if (replStr === null) return null;
+        const pieces = cur.value.split(find);
+        if (cur.value.length + (pieces.length - 1) * (replStr.length - find.length) > _psMaxValue()) return null;
+        cur = { kind: 'string', value: pieces.join(replStr) };
         rest = replM[2].trim();
         continue;
       }
@@ -1755,10 +1796,12 @@ Object.assign(EncodedContentDetector.prototype, {
     const out = [];
     for (const a of atoms) {
       const v = this._psResolveExpression(a, vars, envVars);
-      if (v === null) return src.trim();
-      out.push(Array.isArray(v) ? v.join(' ') : String(v));
+      const t = v === null ? null : Array.isArray(v) ? _psJoin(v, ' ') : String(v);
+      if (t === null) return src.trim();
+      out.push(t);
     }
-    return out.join(' ');
+    const joined = _psJoin(out, ' ');
+    return joined === null ? src.trim() : joined;
   },
 
   /**

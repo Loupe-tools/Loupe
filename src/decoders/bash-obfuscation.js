@@ -340,7 +340,9 @@ Object.assign(EncodedContentDetector.prototype, {
           raw: line,
           offset: m.index,
           length: line.length,
-          deobfuscated: decoded,
+          // Each fragment may be a whole 300-character value: clipped to
+          // the shared amplification budget like the other branches.
+          deobfuscated: _clipDeobfToAmpBudget(decoded, line),
         });
       }
     }

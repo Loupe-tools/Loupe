@@ -309,6 +309,23 @@ const PARSER_LIMITS = Object.freeze({
   SCRIPT_EVAL_MAX_MEMORY: 80 * 1024 * 1024,
   SCRIPT_EVAL_REGEX_COST: 40_000_000,
 
+  // ── Pattern decoders ────────────────────────────────────
+  // The older decoders that resolve a script's variables by pattern
+  // (`src/decoders/cmd-obfuscation.js`, `ps-mini-evaluator.js`,
+  // `bash-obfuscation.js`, …) run on the same files as the evaluators.
+  // A line of `%a%%a%…` after `set a=` a megabyte asks them for hundreds
+  // of megabytes:
+  //
+  //   DEOBF_RESOLVE_MAX  — the longest string one candidate resolves to,
+  //                        and one variable holds (a longer value is not
+  //                        resolved); an expansion is cut there as it is
+  //                        built.
+  //   DEOBF_KEEP_MAX     — characters of decoded text a file's pattern-
+  //                        decoder findings keep in all; past it each
+  //                        keeps a 256-character head.
+  DEOBF_RESOLVE_MAX:      64 * 1024,
+  DEOBF_KEEP_MAX:         1024 * 1024,
+
   // A zlib / gzip / deflate stream the encoded-content scan finds (in a
   // file's bytes, or decoded from Base64 in its text) is inflated to at
   // most this much to be read as the next layer. Past it the stream is not
