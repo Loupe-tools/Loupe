@@ -77,6 +77,9 @@
 
 const AutoItScript = (() => {
   const lim = (k, d) => ((typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS[k]) || d);
+  // Read once: a global looked up in a hot loop is slow where globals are
+  // intercepted (a Node vm context, as in the tests).
+  const imul = Math.imul;
   const u32le = (b, o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
   const u32be = (b, o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
   const ascii = (b, s, e) => { let o = ''; for (let i = s; i < e && i < b.length; i++) o += String.fromCharCode(b[i]); return o; };
@@ -101,9 +104,10 @@ const AutoItScript = (() => {
   // the low byte of the tempered output shifted right by one. Both are
   // written out in the loop: this runs over megabytes.
   function decryptLame(b, start, len, seed, out) {
+    if (len <= 0) return;
     const g = new Uint32Array(17);
     let s = seed >>> 0;
-    for (let i = 0; i < 17; i++) { s = (1 - Math.imul(s, 0x53A9B4FB)) >>> 0; g[i] = s; }
+    for (let i = 0; i < 17; i++) { s = (1 - imul(s, 0x53A9B4FB)) >>> 0; g[i] = s; }
     let c0 = 0, c1 = 10;
     const step = () => {
       const a = g[c0], c = g[c1];
@@ -127,10 +131,14 @@ const AutoItScript = (() => {
       if ((i & 0xFFFFF) === 0xFFFFF) poll();
     }
   }
+  // One state, reused: a 2.5 KB typed array per call is memory outside
+  // the heap, and a name or path is decrypted twice per entry.
+  const MT = new Uint32Array(624);
   function decryptMt(b, start, len, seed, out) {
-    const s = new Uint32Array(624);
+    if (len <= 0) return;
+    const s = MT;
     s[0] = seed >>> 0;
-    for (let i = 1; i < 624; i++) { const p = s[i - 1] ^ (s[i - 1] >>> 30); s[i] = (Math.imul(p, 0x6C078965) + i) >>> 0; }
+    for (let i = 1; i < 624; i++) { const p = s[i - 1] ^ (s[i - 1] >>> 30); s[i] = (imul(p, 0x6C078965) + i) >>> 0; }
     let idx = 624;
     for (let i = 0; i < len; i++) {
       if (idx >= 624) {
@@ -509,7 +517,7 @@ const AutoItScript = (() => {
           for (let i = 0; i < n; i += 8192) s += String.fromCharCode.apply(null, cu.subarray(i, i + 8192));
         }
         // Never more than the characters left to write.
-        const room = Math.max(0, maxChars - chars);
+        const room = maxChars > chars ? maxChars - chars : 0;
         if (s.length > room) { s = s.slice(0, room); full = true; }
         if (op === 0x36) { cur.push({ k: 'str', s: strText(s, room), u: '' }); continue; }
         const u = s.toUpperCase();
