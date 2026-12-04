@@ -918,7 +918,29 @@ keep:
   object's answer, `Environ`, a file read) is an `unk` value, written
   back as the script's own text; never a guess. A branch on an unknown
   condition runs each arm on copy-on-write variables and makes what they
-  disagree on unknown; an unknown exit from a loop stops the loop.
+  disagree on unknown; an unknown exit from a loop stops the loop, and
+  what follows that exit in its list runs as an arm (JavaScript).
+- **A loop ends.** One loop runs on the steps left but a reserve
+  (`loop` in jscript-obfuscation.js and ps-obfuscation.js); past it,
+  the loop is cut short, what it wrote becomes unknown (JavaScript: the
+  variables, arrays and objects it changed, through any call, noted as
+  they happen by `wroteVar` / `wroteObj`; a new place a script's value
+  is written must note it there; PowerShell: what it assigns), and the
+  script goes on. Never leave a half-built value behind a cut.
+- **The parser decides what is JavaScript.** The JavaScript finder reads
+  any text that is not a binary (`JsEval.readsAsJs`: the share of tokens
+  in statements it kept), and its size rules count code
+  (`ScriptEval.codeSize`), not characters. A statement it cannot read is
+  dropped alone and counted with the construct where reading stopped.
+- **A stop says so.** A candidate carries `stopped` (and, for
+  JavaScript, `counts`: statements dropped and why, calls not followed
+  by name, loops cut). One that is not worth a finding, and a skip for
+  size, becomes an `analysisIncomplete` row (a `script-eval-incomplete`
+  stub from the root scan, `_scriptEvalNote`) when the script shows what
+  libraries do not (`ScriptEval.hides`, or member names glued from
+  literal pieces); a library stays quiet.
+  `node scripts/misc/script_eval_counts.js list.txt` prints the counts
+  over a list of files, which is how what to model next is chosen.
 - **The rewrite only replaces what one value explains.** An expression
   is written as a literal when it was evaluated, always to the same
   value, outside any loop; a bare variable and code that ran with
@@ -958,8 +980,8 @@ keep:
   `tests/unit/ps-eval.test.js` (with `tests/helpers/hostile-scripts.js`)
   have the hostile cases (each a script that hung, ran out of memory or
   overflowed the stack before). `node scripts/misc/hostile_scripts.js
-  --all` runs the PowerShell and cmd.exe ones a process each, under a
-  memory cap, with their time and peak memory.
+  --all` runs the PowerShell, cmd.exe and JavaScript ones a process
+  each, under a memory cap, with their time and peak memory.
 - **PowerShell's patterns are .NET's.** A pattern is translated
   (`Vm.translateRegex`) only where JavaScript reads it the same, and is
   refused otherwise; a `-split` / `-replace` / `[regex]::` walks its
