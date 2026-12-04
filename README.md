@@ -204,7 +204,7 @@ The threat model, parser limits and vulnerability reporting are in [SECURITY.md]
 ## Good to know
 
 - **Loupe is not a sandbox.** It never runs a file, so anything that only appears at runtime, such as unpacked code or network traffic, won't show up. Use it to triage, then detonate in a sandbox if you need to.
-- **A clean result isn't a clean bill of health.** Loupe shows you what it found; it can't prove a file is safe. When it could not read part of a file it says **Analysis incomplete** and what was missed.
+- **A clean result isn't a clean bill of health.** Loupe shows you what it found; it can't prove a file is safe. When it could not read part of a file, or a pass ran past its deadline on a file built to make it slow, it says **Analysis incomplete** and what was missed.
 - **Big files have limits.** Each format has a size cap that keeps the tab responsive; see [Parser Limits](SECURITY.md#parser-limits).
 - **Browsers.** The test suite runs in Chromium, so Chrome and Edge get the most coverage. Firefox and Safari work too. Firefox blocks background workers for pages opened from disk, so large scans there run more slowly.
 
