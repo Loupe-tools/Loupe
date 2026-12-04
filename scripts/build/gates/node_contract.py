@@ -69,9 +69,12 @@ def check_node_contract(bundle_path: str | None = None) -> list[str]:
     m = re.search(r"const __LOUPE_NODE_WORKERS = \{\n  '[a-z-]+': function \(([^)]*)\)", head)
     if not m or any(p not in [x.strip() for x in m.group(1).split(',')] for p in _HIDDEN):
         out.append('worker bundles: the function does not hide the CommonJS / Node names')
+    # The worker bundles, and the threads the decoder pass runs in (a
+    # function the host builds); never a Node name in a hidden position.
     for call in re.finditer(r'__loupeAnalysisRealm\(([^)]*)\)', host):
-        if call.group(1).count(',') > 0:
-            out.append('host: calls __loupeAnalysisRealm with more than the worker bundles')
+        args = [a.strip() for a in call.group(1).split(',')]
+        if len(args) > 2 or any(a in _HIDDEN or a in ('__filename', '__dirname') for a in args):
+            out.append('host: calls __loupeAnalysisRealm with more than the worker bundles and threads')
     for call in re.finditer(r'__loupeReportRealm\(([^)]*)\)', host):
         if call.group(1).count(',') > 1:
             out.append('host: passes Node names to __loupeReportRealm')

@@ -14,11 +14,11 @@ from build.gates.node_contract import check_node_contract  # noqa: E402
 HIDE = 'module, exports, define, require, global, process, Buffer, __filename, __dirname'
 GOOD = (
     "const __LOUPE_NODE_WORKERS = {\n  'yara': function (self, window, document, globalThis, " + HIDE + ") {\n  },\n};\n"
-    'function __loupeAnalysisRealm(__workers, ' + HIDE + ') { require("http"); }\n'
+    'function __loupeAnalysisRealm(__workers, __threads, ' + HIDE + ') { require("http"); }\n'
     'function __loupeReportRealm(window, document, ' + HIDE + ') {}\n'
     '/* @loupe-node:host */\n'
     "(function () { const fs = require('node:fs'); const wt = require('node:worker_threads');\n"
-    "  __loupeAnalysisRealm(__LOUPE_NODE_WORKERS); __loupeReportRealm({}, undefined); })();\n"
+    "  __loupeAnalysisRealm(__LOUPE_NODE_WORKERS, threads); __loupeReportRealm({}, undefined); })();\n"
 )
 
 
@@ -48,11 +48,13 @@ class NodeContractTest(unittest.TestCase):
             self.assertTrue(check(GOOD.replace('})();', bad + ' })();')), bad)
 
     def test_realm_must_hide_node_names(self):
-        out = check(GOOD.replace('function __loupeAnalysisRealm(__workers, ' + HIDE, 'function __loupeAnalysisRealm(__workers, module, exports'))
+        out = check(GOOD.replace('function __loupeAnalysisRealm(__workers, __threads, ' + HIDE, 'function __loupeAnalysisRealm(__workers, __threads, module, exports'))
         self.assertTrue(any('does not hide' in v for v in out))
 
     def test_host_must_not_pass_node_names_in(self):
-        out = check(GOOD.replace('__loupeAnalysisRealm(__LOUPE_NODE_WORKERS)', '__loupeAnalysisRealm(__LOUPE_NODE_WORKERS, module, exports, null, require)'))
+        out = check(GOOD.replace('__loupeAnalysisRealm(__LOUPE_NODE_WORKERS, threads)', '__loupeAnalysisRealm(__LOUPE_NODE_WORKERS, threads, module, exports, null, require)'))
+        self.assertTrue(any('more than the worker bundles' in v for v in out))
+        out = check(GOOD.replace('__loupeAnalysisRealm(__LOUPE_NODE_WORKERS, threads)', '__loupeAnalysisRealm(__LOUPE_NODE_WORKERS, require)'))
         self.assertTrue(any('more than the worker bundles' in v for v in out))
 
     def test_one_marker(self):

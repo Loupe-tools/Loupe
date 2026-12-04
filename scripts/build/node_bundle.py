@@ -96,13 +96,13 @@ def node_bundle_source(*, read, version: str, default_yara_js: str, geoip_js: st
     parts.append('};\n')
 
     # The analysis realm.
-    parts.append('function __loupeAnalysisRealm(__workers, ' + ', '.join(_HIDDEN) + ') {\n')
+    parts.append('function __loupeAnalysisRealm(__workers, __threads, ' + ', '.join(_HIDDEN) + ') {\n')
     # A plain first statement: the realm body is not strict, like the
     # page's first block.
     parts.append('void 0;\n')
     for f in NODE_PRELUDE_FILES:
         parts.append(read(f) + '\n')
-    parts.append('NodeRealm.install(__workers);\n')
+    parts.append('NodeRealm.install(__workers, __threads);\n')
     parts.append(default_yara_js)
     parts.append(geoip_js)
     for name in sorted(WORKER_BUNDLES):
