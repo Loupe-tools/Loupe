@@ -153,7 +153,7 @@ rule Standalone_LOLBin_Indicators
         $wscript    = "wscript" nocase fullword
         $msiexec    = "msiexec" nocase fullword
         $cmd_c      = /\bcmd\s*\/[ck]\b/ nocase
-        $ps_enc     = /powershell\s.{0,2048}-[Ee]nc/ nocase
+        $ps_enc     = /powershell(?<!powershell\s[^\n\r\u2028\u2029]*?powershell)(?:\s*[\n\r\u2028\u2029]|[^\S\n\r\u2028\u2029]).*-[Ee]nc/ nocase
 
     condition:
         any of them
