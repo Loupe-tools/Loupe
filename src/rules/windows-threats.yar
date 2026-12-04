@@ -1079,7 +1079,7 @@ rule Info_Unique_Token_In_URL
         applies_to  = "text_like, decoded-payload"
 
     strings:
-        $a = /https?:\/\/[^\s]{10,2048}[?&][a-zA-Z]+=[-a-zA-Z0-9_]{20,}/
+        $a = /https?:\/\/(?<!https?:\/\/[^\s]*?https?:\/\/)[^\s]{10,}[?&][a-zA-Z]+=[-a-zA-Z0-9_]{20,}/
 
     condition:
         $a
