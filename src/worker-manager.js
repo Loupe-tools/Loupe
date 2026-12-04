@@ -36,7 +36,8 @@
 //      (no sync fallback, no error UI) the same way they recognise
 //      `'workers-unavailable'`.
 //   4. **Timeout.** Every job is bracketed by a
-//      `PARSER_LIMITS.WORKER_TIMEOUT_MS` (5 min) deadline. On expiry the
+//      `PARSER_LIMITS.WORKER_TIMEOUT_MS` (5 min) deadline (the decoder
+//      pass: `ENCODED_WORKER_TIMEOUT_MS`, 1 min). On expiry the
 //      worker is `terminate()`-d (real preemption — the worker's JS
 //      engine is killed mid-iteration, unlike the post-hoc main-thread
 //      `ParserWatchdog`) and the promise rejects with a watchdog-shaped
@@ -44,9 +45,11 @@
 //      uses (`_watchdogTimeout`, `_watchdogName`, `_watchdogTimeoutMs`)
 //      so callers that already branch on `err._watchdogTimeout` continue
 //      to work without modification. Callers fall back to the synchronous
-//      in-tree path on **any** rejection — workers-unavailable, worker-
-//      reported error, or watchdog timeout — so adding the timeout does
-//      not change the host-side recovery shape.
+//      in-tree path when workers are unavailable or the worker reported
+//      an error, never after a timeout: the job is too slow for this
+//      file, and the same work on the main thread would freeze the page.
+//      They say what did not finish (`App._workerTimedOut`, which calls
+//      `analysisIncomplete`).
 //
 // Buffer ownership
 // ----------------
@@ -690,7 +693,9 @@ window.WorkerManager = (function () {
    *  `Error('superseded')` when a newer load supersedes us,
    *  `Error(...)` with `_watchdogTimeout=true` on timeout, or the worker's
    *  reported error otherwise. Callers fall back to the synchronous
-   *  in-tree `_extractInterestingStrings` shim on any rejection.
+   *  in-tree `_extractInterestingStrings` shim when workers are
+   *  unavailable or the worker failed; after a timeout they say the
+   *  extraction did not finish.
    *
    *  Unlike the other channels this one does NOT take an ArrayBuffer —
    *  the IOC pass operates on `_rawText` (already decoded host-side) and
@@ -766,6 +771,9 @@ window.WorkerManager = (function () {
         findings: m.findings || [],
         parseMs:  m.parseMs  || 0,
       }),
+      // The decoder pass has a deadline of its own, well under the
+      // general one (see PARSER_LIMITS.ENCODED_WORKER_TIMEOUT_MS).
+      timeoutMs: PARSER_LIMITS.ENCODED_WORKER_TIMEOUT_MS,
     });
   }
   function cancelEncoded() { _cancelChannel('encoded'); }

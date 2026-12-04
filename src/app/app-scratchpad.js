@@ -275,6 +275,9 @@ extendApp({
       return out.findings || [];
     } catch (err) {
       if (err && err.message === 'superseded') throw err;
+      // Stopped at its deadline: not run again on this thread, which
+      // would freeze on it.
+      if (err && err._watchdogTimeout) { this._reportNonFatal('scratchpad-decoders', err); return []; }
       if (err && err.message !== 'workers-unavailable') this._reportNonFatal('scratchpad-worker', err, { silent: true });
       const det = new EncodedContentDetector({ aggressive: true });
       return det.scan(text, bytes, { fileType: 'plaintext' });

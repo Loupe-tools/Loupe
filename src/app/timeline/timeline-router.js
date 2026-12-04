@@ -709,9 +709,11 @@ extendApp({
       // parse-only — EVTX threat-detection and CSV obvious-malware
       // sweeps stay on the main thread (this method runs them after
       // the worker `done`). On `Error('workers-unavailable')` (Firefox
-      // file:// or any spawn refusal) or any other failure we fall
-      // through to the legacy synchronous TimelineView factories so
-      // every load path stays usable. See `src/workers/timeline.worker.js`.
+      // file:// or any spawn refusal) or a worker error we fall through
+      // to the legacy synchronous TimelineView factories so every load
+      // path stays usable; a parse stopped at its deadline is reported
+      // instead (it would freeze the page here). See
+      // `src/workers/timeline.worker.js`.
       let view = null;
       const workerKind = this._timelineWorkerKind(ext);
       try {
@@ -1171,6 +1173,12 @@ extendApp({
       }
     } catch (e) {
       if (e && e.message === 'superseded') throw e;
+      // Stopped at its deadline: the same parse on this thread would
+      // freeze the page on it. Say so instead.
+      if (e && e._watchdogTimeout) {
+        const s = Math.round((e._watchdogTimeoutMs || PARSER_LIMITS.WORKER_TIMEOUT_MS) / 1000);
+        throw new Error('The Timeline parse of this file ran for ' + s + ' s and was stopped. Split or pre-process the file before loading it.');
+      }
       if (!e || e.message !== 'workers-unavailable') {
         console.warn('[timeline] worker parse failed; falling back to main-thread parse:', e);
       }

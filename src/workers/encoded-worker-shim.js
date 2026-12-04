@@ -74,6 +74,8 @@ const PARSER_LIMITS = Object.freeze({
   DEOBF_KEEP_MAX: 1024 * 1024,  // generated from constants.js
   ENCODED_INFLATE_MAX: 16 * 1024 * 1024,  // generated from constants.js
   ENCODED_INFLATE_TOTAL: 32 * 1024 * 1024,  // generated from constants.js
+  FINDER_MAX_INPUT_BYTES: 4 * 1024 * 1024,  // generated from constants.js
+  FINDER_BUDGET_MS: 2_500,  // generated from constants.js
 });
 
 const SAFE_REGEX_MAX_PATTERN_LEN = 2048;
