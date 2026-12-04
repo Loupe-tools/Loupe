@@ -838,6 +838,13 @@ extendApp({
   // stamped when the row doesn't already carry its own — plaintext
   // extractor has its own source metadata and MUST NOT be overwritten.
   _mergeEncodedFindingIocs(ef, analysisText) {
+    // A script evaluator's stop or skip that no finding shows (a stub,
+    // `_detectionOnly`, dropped from the list after this merge): the
+    // analysis says that part was not read.
+    if (ef && ef._incomplete && this.findings) {
+      analysisIncomplete(this.findings, ef._incomplete.what, ef._incomplete.why, 'info');
+      return;
+    }
     if (!ef || !Array.isArray(ef.iocs) || ef.iocs.length === 0) return;
     const _SEV_RANK = { info: 1, low: 1, medium: 2, high: 3, critical: 4 };
     const _DETECTION_TYPES = new Set([IOC.PATTERN, IOC.YARA, IOC.INFO]);

@@ -308,7 +308,7 @@ const HOSTILE = [
   ['/a+b/ at its limit in a loop', 'js', 'var s = "a".repeat(7300); var r = /a+b/; eval("1"); for (;;) r.test(s);', /time/, SHORT],
   ['/\\S{900}!/ at its limit in a loop', 'js', 'var s = "q".repeat(44000); var r = /\\S{900}!/; eval("1"); for (;;) r.test(s);', /time/, SHORT],
   ['eval of a growing program a million times', 'js', 'var c = "1+1"; for (var i=0;i<1000000;i++) eval(c + ";" + i);', /memory|step|time/, SHORT],
-  ['trimEnd of a long run of spaces', 'js', 'var s = " ".repeat(1000000) + "x"; eval("1"); for (;;) s.trimEnd();', /step|time/, SHORT],
+  ['trimEnd of a long run of spaces', 'js', 'var s = " ".repeat(1000000) + "x"; eval("1"); for (;;) s.trimEnd();', /step|time|loop cut/, SHORT],
   ['lastIndexOf at its worst', 'js', 'var s = "a".repeat(1000000); var p = "a".repeat(500000) + "b"; eval("1"); for (;;) s.lastIndexOf(p);', /step|time/, SHORT],
   ['copies of a string built by +, kept and read', 'js', 'var t = "a".repeat(1000000); var b = []; eval("1"); for (var j = 0; j < 100000; j++) { t = t + "y"; b.push(t); b[j].indexOf("z"); }', /memory/],
   ['copies in variables eval makes', 'js', 'var t = "a".repeat(1000000); eval("1"); for (var j = 0; j < 100000; j++) { t = t + "y"; eval("v" + j + " = t; v" + j + ".indexOf(\'z\')"); }', /memory/],
@@ -356,7 +356,9 @@ for (const [name, lang, src, stops, opts] of HOSTILE) {
     // rewrite has 0.4 s of its own: generous room for a slow CI box.
     assert.ok(ms < b.ms + 3000, name + ' took ' + ms + ' ms on a ' + b.ms + ' ms budget');
     assert.ok(b.mem <= b.maxMem, name + ' held ' + b.mem + ' bytes');
-    const stopped = (c[0] && c[0].stopped) || b.spent || '';
+    // A loop that would run for ever is cut short (`loop` in
+    // jscript-obfuscation.js), or the budget stops it.
+    const stopped = (c[0] && (c[0].stopped || (c[0].counts && c[0].counts.loopsCut ? 'loop cut short' : ''))) || b.spent || '';
     if (stops) assert.match(stopped, stops, name + ': ' + stopped);
     for (const x of c) assert.ok(x.deobfuscated.length <= 2 * 1024 * 1024 + 4 * src.length, 'output bounded');
   });

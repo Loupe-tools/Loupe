@@ -544,9 +544,11 @@ class EncodedContentDetector {
       ? _runLangFinder(this._findVbsObfuscationCandidates, ['vbs', 'vba'], /\b(?:wscript|cscript|mshta)(?:\.exe)?\b|\bvbscript:/i)
       : [];
     // JScript / JavaScript evaluator (jscript-obfuscation.js), the same
-    // contract.
+    // contract, whatever the sniff called the text: the evaluator reads it
+    // and runs only when it reads as JavaScript (a WSH dropper is often
+    // tagged plain text, bash or VBScript by its first lines).
     const jsEvalCandidates = (typeof this._findJScriptObfuscationCandidates === 'function')
-      ? _runLangFinder(this._findJScriptObfuscationCandidates, ['js'], /\b(?:wscript|cscript)(?:\.exe)?\b|\bjavascript:/i)
+      ? _runScriptFinder(this._findJScriptObfuscationCandidates)
       : [];
     // PowerShell evaluator (ps-obfuscation.js), the same contract.
     const psEvalCandidates = (typeof this._findPowerShellObfuscationCandidates === 'function')
@@ -766,6 +768,10 @@ class EncodedContentDetector {
       const result = await this._processScriptEvalCandidate(cand, textContent);
       if (result) findings.push(result);
     }
+    // The evaluators' stops and skips that no finding shows (script-eval.js).
+    if (isRootScan && typeof this._scriptEvalIncomplete === 'function') {
+      for (const stub of this._scriptEvalIncomplete()) findings.push(stub);
+    }
     for (const cand of compressedCandidates) {
       const result = await this._processCompressedCandidate(cand, rawBytes);
       if (result) findings.push(result);
@@ -818,8 +824,9 @@ class EncodedContentDetector {
     const kept = [];
     for (const f of findings) {
       if (!f || typeof f !== 'object') continue;
-      // Always retain the secondary-scan diagnostic stub.
-      if (f.encoding === 'finder-budget') {
+      // Always retain the secondary-scan diagnostic stub, and the script
+      // evaluators' notes of what they did not finish.
+      if (f.encoding === 'finder-budget' || f._incomplete) {
         kept.push(f);
         continue;
       }

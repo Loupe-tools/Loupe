@@ -2814,9 +2814,17 @@ const PsEval = (() => {
           if (typeof v === 'string' || isT(v, 'part')) this.keepVal(v);
         } else node.val = UNKNOWN;
       } else if (!node.variant) {
-        node.vn++;
-        const a = node.val;
-        if ((typeof a === 'string' || a !== v) && !this.same(a, v)) node.variant = true;
+        // Code read inside a loop is never written back as a literal
+        // (`stable`), nor is a variable holding a long string: their later
+        // values are not compared with their first, which for a long
+        // string read on every pass of a decoder loop would cost the
+        // string's length each time.
+        if (this.loopDepth > 0 || (k === 'var' && typeof v === 'string' && v.length > 256)) node.variant = true;
+        else {
+          node.vn++;
+          const a = node.val;
+          if ((typeof a === 'string' || a !== v) && !this.same(a, v)) node.variant = true;
+        }
       }
       if (this.loopDepth > 0) node.inLoop = true;
       return v;
@@ -6105,18 +6113,30 @@ Object.assign(EncodedContentDetector.prototype, {
     if (!text || text.length < 12) return [];
     if (this._scriptEvalNested) return [];
     const budget = this._scriptEvalBudget();
-    if (text.length > budget.maxSource) return [];
+    if (text.length > budget.maxText) return [];
     const fmt = (context && context.formatTag) || '';
     if (fmt === 'bat') return [];
     // A command line that starts cmd.exe or PowerShell is cmd.exe's to
     // read (cmd-eval.js), with this evaluator for the PowerShell it starts.
     if (typeof CmdEval !== 'undefined' && CmdEval.LAUNCHER.test(text)) return [];
     if (fmt !== 'ps1' && fmt !== 'ps' && !PsEval.looksPs(text)) return [];
-    // A large script runs only when it shows a dropper's shapes, and then
-    // on a quarter of the budget: a module is code to run for seconds and
+    // Its size is its code (`ScriptEval.codeSize`): one with more than
+    // SCRIPT_EVAL_MAX_SOURCE of it is skipped; a large one runs only when
+    // it shows a dropper's shapes (`ScriptEval.SHAPES.ps`: running a
+    // string, `& ((-join …))`, an alias, `[char]` arithmetic), and then on
+    // a quarter of the budget: a module is code to run for seconds and
     // hides nothing.
-    if (text.length > ScriptEval.LARGE) {
-      if (!/\b(?:iex|invoke-expression|frombase64string|scriptblock\]::create|invokescript|-bxor|-encodedcommand)\b|\[char\]\s*\d|`[a-z]`[a-z]/i.test(text)) return [];
+    const size = ScriptEval.codeSize(text, 'ps');
+    const hides = ScriptEval.hides(text, 'ps', size);
+    if (size.code > budget.maxSource) {
+      if (hides) this._scriptEvalNote('ps', 'skipped this script', Math.round(size.code / 1024) + ' KiB of code, past the ' + Math.round(budget.maxSource / 1024) + ' KiB the evaluation reads');
+      return [];
+    }
+    if (size.code > ScriptEval.LARGE) {
+      if (!ScriptEval.SHAPES.ps.test(text)) {
+        if (hides) this._scriptEvalNote('ps', 'skipped this script', Math.round(size.code / 1024) + ' KiB of code with a ' + Math.round(size.longest / 1024) + ' KiB string, a module\'s size');
+        return [];
+      }
       budget.shrink();
     }
     let results;
@@ -6127,12 +6147,12 @@ Object.assign(EncodedContentDetector.prototype, {
       return [];
     }
     const r = results[0];
-    if (!r || (r.text === text && !r.layers.length)) return [];
+    if (!r || (r.text === text && !r.layers.length && !r.stopped)) return [];
     return [{
       type: 'script-eval', lang: 'ps', technique: 'PowerShell deobfuscation',
       raw: text, offset: 0, length: text.length,
       deobfuscated: r.text, layers: r.layers, resolved: r.resolved, stopped: r.stopped,
-      builtNames: r.builtNames,
+      builtNames: r.builtNames, hides,
     }];
   },
 });

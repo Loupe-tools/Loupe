@@ -78,6 +78,7 @@ MIRRORS = [
         "parser_limits": [
             "MAX_UNCOMPRESSED",
             "SCRIPT_EVAL_MAX_SOURCE",
+            "SCRIPT_EVAL_MAX_TEXT",
             "SCRIPT_EVAL_STEPS",
             "SCRIPT_EVAL_MS",
             "SCRIPT_EVAL_MAX_STRING",

@@ -63,6 +63,7 @@ const IOC = Object.freeze({
 const PARSER_LIMITS = Object.freeze({
   MAX_UNCOMPRESSED: 256 * 1024 * 1024,  // generated from constants.js
   SCRIPT_EVAL_MAX_SOURCE: 1024 * 1024,  // generated from constants.js
+  SCRIPT_EVAL_MAX_TEXT: 4 * 1024 * 1024,  // generated from constants.js
   SCRIPT_EVAL_STEPS: 5_000_000,  // generated from constants.js
   SCRIPT_EVAL_MS: 2_000,  // generated from constants.js
   SCRIPT_EVAL_MAX_STRING: 1024 * 1024,  // generated from constants.js

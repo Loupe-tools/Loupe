@@ -278,8 +278,12 @@ const PARSER_LIMITS = Object.freeze({
   // (`String(1e8, "A")`, a loop that doubles) or an enormous amount of
   // work, so every bound is per file, shared by all of its layers:
   //
-  //   SCRIPT_EVAL_MAX_SOURCE  — a script (or a VBA project's text) longer
-  //                             than this is not evaluated.
+  //   SCRIPT_EVAL_MAX_SOURCE  — a script (or a VBA project's text) with
+  //                             more code than this (its characters
+  //                             outside string literals and comments,
+  //                             white space left out) is not evaluated.
+  //   SCRIPT_EVAL_MAX_TEXT    — nor is one longer than this, literals and
+  //                             all.
   //   SCRIPT_EVAL_STEPS       — evaluation steps per file: each
   //                             expression, statement and loop pass is
   //                             one, string work one per 64 characters.
@@ -301,6 +305,7 @@ const PARSER_LIMITS = Object.freeze({
   // Out of steps, time or memory, what was resolved so far is kept and
   // the finding says the evaluation stopped.
   SCRIPT_EVAL_MAX_SOURCE: 1024 * 1024,
+  SCRIPT_EVAL_MAX_TEXT:   4 * 1024 * 1024,
   SCRIPT_EVAL_STEPS:      5_000_000,
   SCRIPT_EVAL_MS:         2_000,
   SCRIPT_EVAL_MAX_STRING: 1024 * 1024,

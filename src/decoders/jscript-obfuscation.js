@@ -55,6 +55,16 @@ const JsEval = (() => {
 
   const MAX_DEPTH = 200;
   const MAX_CALL_DEPTH = 64;
+  // A loop is cut short only while this many steps are left (`loop`); what
+  // it leaves for the rest of the script; at most this many of its writes
+  // are followed.
+  const LOOP_MIN_STEPS = 20_000;
+  const LOOP_RESERVE = 500_000;
+  const WRITES_MAX = 4096;
+  // Array methods that change the array.
+  const MUTATING = new Set(['reverse', 'push', 'pop', 'shift', 'unshift', 'splice']);
+  // Where a value a loop cut short wrote came from: nowhere in the text.
+  const LOST = Object.freeze({ k: 'id', name: '', s: 0, e: 0 });
   const MAX_LITERAL = 64 * 1024;
   const MAX_ARRAY = 1 << 20;
 
@@ -242,8 +252,32 @@ const JsEval = (() => {
   };
   const ASSIGN = new Set(['=', '+=', '-=', '*=', '/=', '%=', '**=', '<<=', '>>=', '>>>=', '&=', '|=', '^=', '&&=', '||=', '??=']);
 
+  // Statements the parser could not read are dropped one at a time and
+  // counted: how many, how many of the program's tokens they held, and why
+  // (the construct where reading stopped). At most this many reasons are
+  // kept a program.
+  const DROP_REASONS = 32;
+
   class Parser {
-    constructor(src, toks, budget) { this.src = src; this.t = toks; this.p = 0; this.b = budget; this.depth = 0; this.noIn = false; }
+    constructor(src, toks, budget) {
+      this.src = src; this.t = toks; this.p = 0; this.b = budget; this.depth = 0; this.noIn = false;
+      this.drops = { n: 0, toks: 0, why: new Map() };
+    }
+
+    // A statement from token `from` to `to` dropped, reading having stopped
+    // at token `at` with ParseError `e`.
+    dropped(from, to, at, e) {
+      const d = this.drops;
+      d.n++;
+      d.toks += Math.max(1, to - from);
+      const x = this.t[Math.min(at, this.t.length - 1)];
+      let why = e.why;
+      if (why === 'unsupported' && x && x.k === 'id') why = x.v;
+      else if (x) why += ' at ' + (x.k === 'p' ? x.v : x.k === 'id' ? (/^(?:class|import|export|async|await|yield|get|set|static|of|let|const|function)$/.test(x.v) ? x.v : 'a name') : x.k === 'str' ? 'a string' : x.k === 'num' ? 'a number' : x.k);
+      else why += ' at the end';
+      if (d.why.has(why)) d.why.set(why, d.why.get(why) + 1);
+      else if (d.why.size < DROP_REASONS) d.why.set(why, 1);
+    }
     peek(o) { return this.t[this.p + (o || 0)]; }
     is(v, o) { const x = this.t[this.p + (o || 0)]; return !!x && (x.k === 'p' || x.k === 'id') && x.v === v; }
     isP(v, o) { const x = this.t[this.p + (o || 0)]; return !!x && x.k === 'p' && x.v === v; }
@@ -261,6 +295,12 @@ const JsEval = (() => {
 
     statements(stop) {
       const out = [];
+      // Where statements of this list failed. A statement that fails where
+      // an earlier one did is the rest of that one (a list of a thousand
+      // lines that never closes, read again from each line): it is skipped
+      // to that point, so a list is read about twice at most, not once
+      // per line.
+      let fails = null;
       while (this.p < this.t.length && !stop()) {
         const before = this.p;
         try {
@@ -268,9 +308,17 @@ const JsEval = (() => {
           if (st) out.push(st);
         } catch (e) {
           if (!(e instanceof ParseError)) throw e;
-          // Recover: skip to the end of the statement.
-          this.p = before;
+          // Recover: skip to the end of the statement. What was read in
+          // vain is work (reading it the first time was paid by the lexer).
+          const at = Math.max(this.p, before);
+          this.b.tick(1 + (at - before));
+          if (!fails) fails = new Set();
+          const again = at > before && fails.has(at);
+          if (fails.size < 4096) fails.add(at);
+          this.p = again ? at : before;
           this.recover();
+          if (this.p === before) this.p++;
+          this.dropped(before, this.p, at, e);
         }
         if (this.p === before) this.p++;
         this.b.tick(1);
@@ -776,11 +824,20 @@ const JsEval = (() => {
   // A program, counted against the budget's memory: its text (a layer's
   // code is a string the script built and the layer keeps), the token
   // list while it is read, then its tree.
+  // The program keeps what was read of it: its token count, the statements
+  // dropped (`drops`), and the memory it holds (`held`, given back by a
+  // caller that throws the program away).
   function parseProgram(src, budget) {
     budget.hold(src.length * 2);
     const toks = lex(src, budget);
     try {
-      return new Parser(src, toks, budget).program();
+      const p = new Parser(src, toks, budget);
+      const prog = p.program();
+      prog.src = src;
+      prog.tokens = toks.length;
+      prog.drops = p.drops;
+      prog.held = src.length * 2 + toks.length * TREE_BYTES;
+      return prog;
     } finally {
       budget.release(toks.held);
       budget.hold((toks.length & 63) * TREE_BYTES);
@@ -906,8 +963,49 @@ const JsEval = (() => {
       this.frame = { maybeRet: false };
       this.made = [];             // function values the script made, for the visit pass
       this.depth = 0;             // the evaluator's own nesting (MAX_NEST)
-      this.global = { vars: new Map(), parent: null, fnScope: true };
+      this.serial = 0;            // scopes, arrays and objects are numbered as they are made
+      this.writes = null;         // what the loop running now writes (`loop`)
+      this.armExits = 0;          // arms that returned or threw (`runArm`)
+      this.notModeled = new Map(); // calls the model could not follow, by name
+      this.loopsCut = 0;
+      this.global = this.scope(null, true);
       this.installGlobals();
+    }
+
+    // A scope; its variables' map carries its number (`born`).
+    scope(parent, fnScope, vars) {
+      const m = vars || new Map();
+      m.born = ++this.serial;
+      return { vars: m, parent, fnScope };
+    }
+
+    // An array or an object, numbered.
+    stamp(o) { o.born = ++this.serial; return o; }
+
+    // A call the model could not follow (an unknown function or object, a
+    // host call or a built-in method it does not have), counted by name:
+    // what to model next is read from these counts over many files.
+    miss(node, name) {
+      const m = this.notModeled;
+      const k = name || callName(node);
+      const n = m.get(k);
+      if (n !== undefined) m.set(k, n + 1);
+      else if (m.size < NOT_MODELED_MAX) m.set(k, 1);
+    }
+
+    // What a run lost, for its candidate: the statements the parser
+    // dropped (and why), the calls not followed, the loops cut short.
+    counts(prog) {
+      const d = prog.drops || { n: 0, toks: 0, why: new Map() };
+      const top = (m, k) => Array.from(m).sort((a, b) => b[1] - a[1]).slice(0, k);
+      return {
+        tokens: prog.tokens || 0,
+        dropped: d.n,
+        droppedTokens: d.toks,
+        droppedWhy: top(d.why, 16),
+        notModeled: top(this.notModeled, 64),
+        loopsCut: this.loopsCut,
+      };
     }
 
     // ── Memory (see script-eval.js) ──
@@ -928,7 +1026,98 @@ const JsEval = (() => {
         if (d) vars.held = (vars.held || 0) + d;
         if (typeof v === 'object' && (v.t === 'fn' || v.t === 'native')) this.escape(v, vars);
       }
+      if (this.writes) this.wroteVar(vars, k);
       vars.set(k, v);
+    }
+
+    // ── What a loop writes ──
+    // While a loop runs (`loop`), every variable it sets and every array
+    // or object it changes is noted, unless it was made after the loop
+    // started (a call's own variables, an array built on this pass): the
+    // loop's writes as they happened, through any function it calls. A
+    // loop cut short makes each of them unknown. Past WRITES_MAX of them
+    // the loop cannot be cut short safely, and running out of steps in it
+    // ends the evaluation, as it did before loops were cut.
+    wroteVar(vars, k) {
+      const w = this.writes;
+      if (w.over || (vars.born || 0) > w.start) return;
+      let names = w.vars.get(vars);
+      if (!names) { names = new Set(); w.vars.set(vars, names); }
+      if (names.has(k)) return;
+      if (++w.n > WRITES_MAX) { w.over = true; return; }
+      names.add(k);
+    }
+
+    wroteObj(o) {
+      const w = this.writes;
+      if (!w || w.over || (o.born || 0) > w.start || w.objs.has(o)) return;
+      if (++w.n > WRITES_MAX) { w.over = true; return; }
+      w.objs.add(o);
+    }
+
+    // A loop's writes handed on to the loop around it.
+    mergeWrites(w, into) {
+      if (into.over) return;
+      if (w.over) { into.over = true; return; }
+      this.b.work(w.n);
+      for (const [vars, names] of w.vars) {
+        if ((vars.born || 0) > into.start) continue;
+        for (const k of names) {
+          let set = into.vars.get(vars);
+          if (!set) { set = new Set(); into.vars.set(vars, set); }
+          if (set.has(k)) continue;
+          if (++into.n > WRITES_MAX) { into.over = true; return; }
+          set.add(k);
+        }
+      }
+      for (const o of w.objs) {
+        if ((o.born || 0) > into.start || into.objs.has(o)) continue;
+        if (++into.n > WRITES_MAX) { into.over = true; return; }
+        into.objs.add(o);
+      }
+    }
+
+    // What a loop cut short wrote, unknown now: its variables, and its
+    // arrays and objects themselves (whoever holds them sees an unknown
+    // value).
+    forgetWrites(w) {
+      this.b.work(w.n);
+      for (const [vars, names] of w.vars) for (const k of names) vars.set(k, unk(LOST));
+      for (const o of w.objs) { o.t = 'unk'; o.node = LOST; }
+    }
+
+    // Run a loop (`run`) on the steps left but a reserve (LOOP_RESERVE, or
+    // a quarter of what is left if less). A loop that needs more is cut
+    // short: what it wrote is unknown, its body
+    // runs once more as an arm on those unknown values (code a busy loop
+    // stands in front of), and the script goes on after it. A loop waiting
+    // for something the model does not have (a download's status, a call
+    // it does not know) would otherwise spend the file's budget.
+    loop(st, scope, run) {
+      const b = this.b;
+      const left = b.maxSteps - b.steps;
+      const outer = this.writes;
+      if (left < LOOP_MIN_STEPS) return run();
+      const w = { vars: new Map(), objs: new Set(), n: 0, over: false, start: this.serial };
+      const d0 = this.depth, ld0 = this.loopDepth;
+      let r = null, cut = false;
+      this.writes = w;
+      try {
+        cut = b.capped(left - Math.min(LOOP_RESERVE, Math.floor(left / 4)), () => { r = run(); });
+      } finally {
+        this.writes = outer;
+        if (outer) this.mergeWrites(w, outer);
+      }
+      if (!cut) return r;
+      this.depth = d0;
+      this.loopDepth = ld0;
+      // Writes too many to follow: the evaluation ends here, as it would
+      // have without the cut.
+      if (w.over) b.stop('steps', 'step budget of ' + b.maxSteps.toLocaleString() + ' spent');
+      this.loopsCut++;
+      this.forgetWrites(w);
+      this.loopUnknown(st, scope);
+      return null;
     }
 
     slots(n) { if (n > 0) this.b.hold(n * SLOT_BYTES); }
@@ -942,7 +1131,7 @@ const JsEval = (() => {
         if (x && typeof x === 'object') { n += sizeOf(x); if (x.t === 'fn' || x.t === 'native') this.escape(x, null); } else if (typeof x === 'string') n += x.length * 2;
       }
       if (n) this.b.hold(n);
-      return { t: 'arr', a };
+      return this.stamp({ t: 'arr', a });
     }
 
     // A value written into a container (an array slot, a property).
@@ -1063,7 +1252,7 @@ const JsEval = (() => {
       const h = this.hoistList(stmts);
       this.b.tick(1 + h.fns.length + h.vars.length);
       const fs = this.lookupFn(scope);
-      for (const name of h.vars) if (!fs.vars.has(name)) fs.vars.set(name, undefined);
+      for (const name of h.vars) if (!fs.vars.has(name)) { if (this.writes) this.wroteVar(fs.vars, name); fs.vars.set(name, undefined); }
       for (const st of h.fns) this.put(scope.vars, st.name, this.makeFn(st.fn, scope));
     }
 
@@ -1083,11 +1272,31 @@ const JsEval = (() => {
     }
 
     execList(list, scope) {
-      for (const st of list) {
-        const r = this.exec(st, scope);
-        if (r) return r;
+      for (let i = 0; i < list.length; i++) {
+        const r = this.exec(list[i], scope);
+        if (r) {
+          // A branch on an unknown value may have left this list (a
+          // `break`, a `continue`): what follows may run or not. It runs as
+          // an arm, so what it builds is still read and what it assigns is
+          // unknown after it (a loop that polls a download's status sets
+          // its exit flag there).
+          if (r.unknown && i + 1 < list.length) this.restArm(list, i + 1, scope);
+          return r;
+        }
       }
       return null;
+    }
+
+    restArm(list, from, scope) {
+      const rests = list.rests || (list.rests = new Map());
+      let blk = rests.get(from);
+      if (!blk) {
+        this.b.work(list.length - from);
+        this.b.hold(OBJECT_BYTES);
+        blk = { k: 'block', body: list.slice(from) };
+        rests.set(from, blk);
+      }
+      this.branchUnknown([blk], true, scope);
     }
 
     // (The nesting count is not unwound by `finally` on the hot paths:
@@ -1125,7 +1334,7 @@ const JsEval = (() => {
     exec0(st, scope) {
       switch (st.k) {
         case 'block': {
-          const inner = { vars: new Map(), parent: scope, fnScope: false };
+          const inner = this.scope(scope, false);
           this.hoistBlock(st.body, inner);
           const r = this.execList(st.body, inner);
           this.endScope(inner);
@@ -1138,8 +1347,8 @@ const JsEval = (() => {
           return this.branchUnknown([st.then].concat(st.alt ? [st.alt] : []), !st.alt, scope);
         }
         case 'for': return this.execFor(st, scope);
-        case 'while': return this.execWhile(st, scope, false);
-        case 'dowhile': return this.execWhile(st, scope, true);
+        case 'while': return this.loop(st, scope, () => this.execWhile(st, scope, false));
+        case 'dowhile': return this.loop(st, scope, () => this.execWhile(st, scope, true));
         case 'forin': case 'forof': return this.execForIn(st, scope);
         case 'throw': throw new Thrown(this.ev(st.x, scope));
         case 'try': return this.execTry(st, scope);
@@ -1162,8 +1371,14 @@ const JsEval = (() => {
 
     loopBody(st, scope) {
       this.loopDepth++;
+      const exits = this.armExits;
       let r;
       try { r = this.exec(st.body, scope); } finally { this.loopDepth--; }
+      // A loop whose condition never changes (`for (;;)`, `while (!![])`)
+      // ends only by a `return` or a `throw`: one taken in an arm (on an
+      // unknown condition) may have ended it, and with the condition
+      // unknown nothing else would. It ends as a loop on an unknown.
+      if (exits !== this.armExits && fixedCond(st) && !(r && ('ret' in r || r.brk))) { this.loopUnknown(st, scope); return 'break'; }
       if (!r) return null;
       if (r.unknown) { this.loopUnknown(st, scope); return 'break'; }
       if (r.brk) return 'break';
@@ -1172,8 +1387,8 @@ const JsEval = (() => {
     }
 
     execFor(st, scope) {
-      const inner = { vars: new Map(), parent: scope, fnScope: false };
-      const r = this.execFor0(st, inner);
+      const inner = this.scope(scope, false);
+      const r = this.loop(st, inner, () => this.execFor0(st, inner));
       this.endScope(inner);
       return r;
     }
@@ -1227,16 +1442,18 @@ const JsEval = (() => {
         else if (isT(o, 'obj')) keys = Array.from(o.p.keys());
         else if (typeof o === 'string') keys = Array.from(o).map((_, i) => String(i));
         if (!keys) return this.loopUnknown(st, scope);
-        const inner = { vars: new Map(), parent: scope, fnScope: false };
+        const inner = this.scope(scope, false);
         try {
-          for (const k of keys) {
-            this.b.tick(1);
-            if (st.decl === 'var' || !st.decl) this.setVarDecl(st.name, k, scope); else this.put(inner.vars, st.name, k);
-            const r = this.loopBody(st, inner);
-            if (r === 'break') break;
-            if (r) return r;
-          }
-          return null;
+          return this.loop(st, inner, () => {
+            for (const k of keys) {
+              this.b.tick(1);
+              if (st.decl === 'var' || !st.decl) this.setVarDecl(st.name, k, scope); else this.put(inner.vars, st.name, k);
+              const r = this.loopBody(st, inner);
+              if (r === 'break') break;
+              if (r) return r;
+            }
+            return null;
+          });
         } finally { this.endScope(inner); }
       } finally { this.b.release(held); }
     }
@@ -1251,9 +1468,9 @@ const JsEval = (() => {
         if (e instanceof BudgetError || isStackError(e)) throw e;
         if (!(e instanceof Thrown || e === FAIL)) throw e;
         if (st.handler) {
-          const inner = { vars: new Map(), parent: scope, fnScope: false };
+          const inner = this.scope(scope, false);
           try {
-            if (st.param) this.put(inner.vars, st.param, e instanceof Thrown ? e.value : { t: 'obj', p: new Map([['message', 'error']]) });
+            if (st.param) this.put(inner.vars, st.param, e instanceof Thrown ? e.value : this.stamp({ t: 'obj', p: new Map([['message', 'error']]) }));
             r = this.exec(st.handler, inner);
           } finally { this.endScope(inner); }
         }
@@ -1275,7 +1492,7 @@ const JsEval = (() => {
       }
       if (hit < 0) hit = st.cases.findIndex(c => !c.test);
       if (hit < 0) return null;
-      const inner = { vars: new Map(), parent: scope, fnScope: false };
+      const inner = this.scope(scope, false);
       try {
         for (let i = hit; i < st.cases.length; i++) {
           const r = this.execList(st.cases[i].body, inner);
@@ -1288,8 +1505,9 @@ const JsEval = (() => {
     // A branch whose condition is not known: each arm runs on copy-on-write
     // views of the scopes it can see; a variable the arms leave different
     // becomes unknown. An arm that breaks, continues, returns or throws
-    // makes what follows unknown: the caller gets `{ unknown: true }`.
-    branchUnknown(arms, fallThrough, scope) {
+    // makes what follows unknown: the caller gets `{ unknown: true }`. In
+    // a `switch` (`brkEnds`) a `break` only ends the arm.
+    branchUnknown(arms, fallThrough, scope, brkEnds) {
       // Branches inside branches past a few levels are not followed: what
       // they assign is forgotten.
       if (this.specDepth >= 4) {
@@ -1302,7 +1520,7 @@ const JsEval = (() => {
       this.b.tick(chain.length * arms.length);
       const views = [];
       try {
-        for (const arm of arms) views.push(this.runArm(arm, chain, scope, (x) => { if (x) exits = true; }));
+        for (const arm of arms) views.push(this.runArm(arm, chain, scope, (x) => { if (x && !(brkEnds && x.brk)) exits = true; }));
         chain.forEach((s, i) => {
           const keys = new Set();
           for (const v of views) for (const k of v[i].own.keys()) keys.add(k);
@@ -1325,7 +1543,7 @@ const JsEval = (() => {
     // One arm of `branchUnknown`, on copy-on-write views of `chain`.
     runArm(arm, chain, scope, exited) {
       const d0 = this.depth;
-      const ov = chain.map(s => new ValueOverlay(s.vars));
+      const ov = chain.map(s => { const o = new ValueOverlay(s.vars); o.born = ++this.serial; return o; });
       const saved = chain.map(s => s.vars);
       chain.forEach((s, i) => { s.vars = ov[i]; });
       this.specDepth++;
@@ -1334,12 +1552,12 @@ const JsEval = (() => {
         // A `return` in an arm: the function may have returned here; the
         // rest still runs (its result is unknown). A `break` / `continue`:
         // the loop's course is unknown.
-        if (r && ('ret' in r || r.maybeRet)) this.frame.maybeRet = true;
-        else if (r) exited(true);
+        if (r && ('ret' in r || r.maybeRet)) { this.frame.maybeRet = true; this.armExits++; } else if (r) exited(r);
       } catch (e) {
         this.depth = d0;
         if (e instanceof BudgetError || isStackError(e)) { for (const o of ov) if (o.held) this.b.release(o.held); throw e; }
         this.frame.maybeRet = true;
+        this.armExits++;
       } finally {
         this.specDepth--;
         chain.forEach((s, i) => { s.vars = saved[i]; });
@@ -1427,7 +1645,7 @@ const JsEval = (() => {
       if (!isT(fn, 'fn')) return unk(node);
       if (this.callDepth >= MAX_CALL_DEPTH) fail();
       fn.calls++;
-      const scope = { vars: new Map(), parent: fn.scope, fnScope: true };
+      const scope = this.scope(fn.scope, true);
       const savedFrame = this.frame;
       const d0 = this.depth;
       let entered = false;
@@ -1495,9 +1713,16 @@ const JsEval = (() => {
         if ((typeof v === 'string' && v.length > MAX_LITERAL) || (isT(v, 'part') && sizeOf(v) > 2 * MAX_LITERAL)) node.variant = true;
         else { node.val = v; if (v && (typeof v === 'object' || typeof v === 'string')) this.keepVal(v); }
       } else if (!node.variant) {
-        node.vn++;
+        // A name, or code read inside a loop, is never written back as a
+        // literal (`replacement`): a name's later values are not compared
+        // with its first, nor a long string's in a loop, which on every
+        // pass of a decoder loop would cost the string's length each time.
         const a = node.val;
-        if ((typeof a === 'string' || a !== v) && !this.same(a, v)) node.variant = true;
+        if (k === 'id' || (this.loopDepth > 0 && ((typeof a === 'string' && a.length > 256) || (typeof v === 'string' && v.length > 256)))) node.variant = true;
+        else {
+          node.vn++;
+          if ((typeof a === 'string' || a !== v) && !this.same(a, v)) node.variant = true;
+        }
       }
       // Code inside a loop is loop code, even when this run went round
       // once: it keeps its text.
@@ -1548,10 +1773,10 @@ const JsEval = (() => {
             }
             add(this.ev(it, scope));
           }
-          return { t: 'arr', a };
+          return this.stamp({ t: 'arr', a });
         }
         case 'object': {
-          const o = { t: 'obj', p: new Map() };
+          const o = this.stamp({ t: 'obj', p: new Map() });
           for (const pr of node.props) {
             const k = pr.key.k === 'lit' ? String(pr.key.v) : this.ev(pr.key, scope);
             if (isUnk(k)) continue;
@@ -1562,7 +1787,7 @@ const JsEval = (() => {
         case 'fn': {
           const f = this.makeFn(node, scope);
           if (node.name && !node.arrow) {
-            const s2 = { vars: new Map([[node.name, f]]), parent: scope, fnScope: false };
+            const s2 = this.scope(scope, false, new Map([[node.name, f]]));
             f.scope = s2;
           }
           return f;
@@ -1604,7 +1829,7 @@ const JsEval = (() => {
         return (isT(v, 'fn') || isT(v, 'native')) ? 'function' : 'object';
       }
       if (node.op === 'delete') {
-        if (node.x.k === 'member') { const o = this.ev(node.x.obj, scope); const k = node.x.computed ? this.ev(node.x.prop, scope) : node.x.prop.v; if ((isT(o, 'obj') || isT(o, 'fn')) && !isUnk(k)) o.p.delete(toStr(k)); }
+        if (node.x.k === 'member') { const o = this.ev(node.x.obj, scope); const k = node.x.computed ? this.ev(node.x.prop, scope) : node.x.prop.v; if ((isT(o, 'obj') || isT(o, 'fn')) && !isUnk(k)) { this.wroteObj(o); o.p.delete(toStr(k)); } }
         return true;
       }
       const v = this.ev(node.x, scope);
@@ -1675,6 +1900,7 @@ const JsEval = (() => {
     // properties (an object literal any number); what each holds is
     // counted (see `store`).
     setProp(o, k, v, literal) {
+      if (this.writes && o && typeof o === 'object') this.wroteObj(o);
       if (isT(o, 'arr')) {
         const key = toStr(k);
         if (key === 'length') {
@@ -1907,9 +2133,11 @@ const JsEval = (() => {
       }
       const f = this.ev(callee, scope);
       const args = this.argList(node.args, scope);
-      if (!args.held) return (isT(f, 'fn') || isT(f, 'native')) ? this.call(f, undefined, args, node) : unk(node);
+      const known = isT(f, 'fn') || isT(f, 'native');
+      if (!known) this.miss(node);
+      if (!args.held) return known ? this.call(f, undefined, args, node) : unk(node);
       try {
-        if (isT(f, 'fn') || isT(f, 'native')) return this.call(f, undefined, args, node);
+        if (known) return this.call(f, undefined, args, node);
         return unk(node);
       } finally { this.b.release(args.held); }
     }
@@ -1923,7 +2151,7 @@ const JsEval = (() => {
     }
 
     method(node, o, k, args, scope) {
-      if (isUnk(o) || isUnk(k)) return unk(node);
+      if (isUnk(o) || isUnk(k)) { this.miss(node); return unk(node); }
       const key = toStr(k);
       // `document.write(html)`: a layer of the page.
       if (isT(o, 'host') && o.name === 'document' && (key === 'write' || key === 'writeln') && typeof args[0] === 'string') {
@@ -1936,7 +2164,12 @@ const JsEval = (() => {
       if (isPrim(o) || isT(o, 'arr') || isT(o, 're')) return this.primMethod(o, key, args, node);
       const f = this.getProp(o, key, node);
       if (isT(f, 'fn') || isT(f, 'native')) return this.call(f, o, args, node);
-      if (isT(o, 'host')) return this.hostCall(o, key, args, node);
+      if (isT(o, 'host')) {
+        const r = this.hostCall(o, key, args, node);
+        if (isUnk(r)) this.miss(node, 'host:' + o.name.slice(0, 48) + '.' + key.slice(0, 32));
+        return r;
+      }
+      this.miss(node);
       return unk(node);
     }
 
@@ -1947,10 +2180,11 @@ const JsEval = (() => {
       try {
         if (isT(c, 'native') && c.ctor) return c.ctor.call(this, args, node);
         if (isT(c, 'fn')) {
-          const o = { t: 'obj', p: new Map() };
+          const o = this.stamp({ t: 'obj', p: new Map() });
           const r = this.call(c, o, args, node);
           return (isT(r, 'obj') || isT(r, 'arr')) ? r : o;
         }
+        this.miss(node);
         return unk(node);
       } catch (e) {
         this.depth = d0;
@@ -2084,11 +2318,12 @@ const JsEval = (() => {
             if (m.length > MAX_ARRAY) fail();
             return this.newArr(Array.from(m, x => (typeof x === 'string' ? own(x, L) : x)));
           }
-          default: fail();
+          default: this.miss(node, 'String#' + key.slice(0, 32)); fail();
         }
       }
       if (isT(o, 'arr')) {
         const arr = o.a;
+        if (this.writes && MUTATING.has(key)) this.wroteObj(o);
         switch (key) {
           case 'join': return joinArr(o, a[0] === undefined ? ',' : toStr(a[0]));
           case 'reverse': b.work(arr.length); arr.reverse(); return o;
@@ -2153,13 +2388,13 @@ const JsEval = (() => {
               else if (key === 'every' && !truthy(r)) return false;
               else if (key === 'find' && truthy(r)) return arr[i];
             }
-            if (key === 'map' || key === 'filter') { this.slots(8); return { t: 'arr', a: out }; }
+            if (key === 'map' || key === 'filter') { this.slots(8); return this.stamp({ t: 'arr', a: out }); }
             if (key === 'reduce') return acc;
             if (key === 'some') return false;
             if (key === 'every') return true;
             return undefined;
           }
-          default: fail();
+          default: this.miss(node, 'Array#' + key.slice(0, 32)); fail();
         }
       }
       if (isT(o, 're')) {
@@ -2539,6 +2774,51 @@ const JsEval = (() => {
     }
   }
 
+  // A callee as a short name: `os.hostname`, `crypto.createHash().update`,
+  // `x[…]`; obfuscator.io names as `_0x…`. Read once per node.
+  const NOT_MODELED_MAX = 256;
+  function callName(node) {
+    if (node.callName !== undefined) return node.callName;
+    const nm = (s) => (/^_0x[0-9a-f]+$/i.test(s) ? '_0x…' : s.length > 40 ? s.slice(0, 40) + '…' : s);
+    const d = (n, depth) => {
+      if (!n || depth > 5) return '…';
+      switch (n.k) {
+        case 'id': return nm(n.name);
+        case 'this': return 'this';
+        case 'paren': return d(n.x, depth + 1);
+        case 'member': return d(n.obj, depth + 1) + (n.computed ? (n.prop.k === 'lit' && typeof n.prop.v === 'string' ? '.' + nm(n.prop.v) : '[…]') : '.' + nm(n.prop.v));
+        case 'call': return d(n.callee, depth + 1) + '()';
+        case 'new': return 'new ' + d(n.callee, depth + 1);
+        case 'lit': return typeof n.v === 'string' ? '\'…\'' : String(n.v).slice(0, 12);
+        default: return '(' + n.k + ')';
+      }
+    };
+    const c = node.k === 'call' || node.k === 'new' ? node.callee : node;
+    node.callName = (node.k === 'new' ? 'new ' : '') + d(c, 0).slice(0, 80);
+    return node.callName;
+  }
+
+  // Is a loop's condition the same on every pass: none (`for (;;)`), or
+  // made of literals and operators only (`while (!![])`, `while (1)`)?
+  // Read once per loop.
+  function fixedCond(st) {
+    if (st.fixed !== undefined) return st.fixed;
+    const c = st.k === 'for' ? st.test : (st.k === 'while' || st.k === 'dowhile') ? st.cond : undefined;
+    if (c === undefined) { st.fixed = false; return false; }
+    let ok = true, n = 0;
+    const walk = (x) => {
+      if (!ok || !x) return;
+      if (++n > 64) { ok = false; return; }
+      if (x.k === 'lit') return;
+      if (x.k !== 'un' && x.k !== 'bin' && x.k !== 'nary' && x.k !== 'paren' && x.k !== 'array') { ok = false; return; }
+      if (x.k === 'un' && (x.op === 'typeof' || x.op === 'delete' || x.op === 'await')) { ok = false; return; }
+      for (const y of childrenOf(x)) walk(y);
+    };
+    walk(c);
+    st.fixed = ok;
+    return ok;
+  }
+
   // Does a function read `arguments` (itself, through an arrow function
   // inside, or perhaps through `eval`)? Read once per function.
   function usesArguments(fn, budget) {
@@ -2595,11 +2875,18 @@ const JsEval = (() => {
         if (t !== null) this.remember({ v: n.v, lits: [] });
         return t;
       }
-      if (n.vn === undefined || n.variant || n.inLoop) return null;
+      if (n.vn === undefined || n.variant) return null;
       if (n.k === 'lit' || n.k === 'id' || n.k === 'fn' || n.k === 'this' || n.k === 'array' || n.k === 'object' || n.k === 'spread' || n.k === 'seq') return null;
       if (n.k === 'paren' && (n.x.k === 'lit' || n.x.k === 'seq' || n.x.k === 'assign')) return null;
       if (n.k === 'assign' || n.k === 'update') return null;
       const v = n.val;
+      // Code inside a loop keeps its text; a string it built with the same
+      // value every time it ran (a command a polling loop builds once) is
+      // still read for what it reveals.
+      if (n.inLoop) {
+        if (typeof v === 'string' && v.length <= MAX_LITERAL) { this.b.work(v.length); this.note(v, n, src); }
+        return null;
+      }
       if (typeof v === 'string') {
         if (v.length > MAX_LITERAL) return null;
         const t = this.lit(v);
@@ -2716,22 +3003,24 @@ const JsEval = (() => {
   // Layers a run reports, at most (depth first; the rest are left out).
   const MAX_LAYER_RECORDS = 64;
 
-  function run(sources, budget) {
+  // Run `sources` (one program each, read already when `parsed` holds
+  // it) as one script.
+  function run(sources, budget, parsed) {
     const savedBudget = RUN_BUDGET;
     RUN_BUDGET = budget;
-    try { return run0(sources, budget); } finally { RUN_BUDGET = savedBudget; }
+    try { return run0(sources, budget, parsed); } finally { RUN_BUDGET = savedBudget; }
   }
 
-  function run0(sources, budget) {
+  function run0(sources, budget, parsed) {
     const vm = new Vm(budget);
     const progs = [];
     let stopped = null;
     try {
-      for (const src of sources) {
-        const prog = parseProgram(src, budget);
+      sources.forEach((src, i) => {
+        const prog = (parsed && parsed[i]) || parseProgram(src, budget);
         prog.src = src;
         progs.push(prog);
-      }
+      });
       for (const prog of progs) {
         vm.currentProg = prog;
         vm.depth = 0;
@@ -2795,7 +3084,7 @@ const JsEval = (() => {
         cw(layers);
         // Property names the script computes (`window[_0x1a(0x3)]`): a string
         // table, read through code. Enough of them is obfuscation in itself.
-        return { text, layers, resolved: rw.resolved.concat(codes), stopped, computedKeys: rw.keys };
+        return { text, layers, resolved: rw.resolved.concat(codes), stopped, computedKeys: rw.keys, counts: vm.counts(prog) };
       });
     } finally { budget.endRewrite(rb); }
   }
@@ -2816,6 +3105,24 @@ const JsEval = (() => {
     return n;
   }
 
+  // Does a program read as JavaScript? The share of its tokens in the
+  // statements the parser kept: any for a file tagged JavaScript, nine in
+  // ten for text the sniff left untagged, nineteen in twenty for text it
+  // called another language (PowerShell's `$a = 'x' + 'y'` reads as
+  // JavaScript too; a WSH dropper tagged bash or VBScript by its first
+  // lines reads whole). A program of data alone (JSON, a table) has
+  // nothing to evaluate.
+  const SCRIPT_TAGS = new Set(['ps1', 'bash', 'bat', 'vbs', 'vba', 'py', 'perl', 'php', 'ruby', 'lua', 'scpt']);
+  function readsAsJs(prog, tag) {
+    if (!prog || !prog.tokens) return false;
+    const isData = (x) => !!x && (x.k === 'lit' || x.k === 'tpl' && !x.exprs.length
+      || (x.k === 'un' && isData(x.x)) || x.k === 'array' || x.k === 'object' || (x.k === 'paren' && isData(x.x)));
+    if (!prog.body.some(st => !(st.k === 'expr' && isData(st.x)) && !(st.k === 'block' && !st.body.length))) return false;
+    if (tag === 'js') return true;
+    const kept = 1 - prog.drops.toks / prog.tokens;
+    return kept >= (SCRIPT_TAGS.has(tag) ? 0.95 : 0.9);
+  }
+
   function looksJs(text) {
     const head = text.length > 65536 ? text.slice(0, 65536) : text;
     const j = count(JS_SIGNS, head, 50);
@@ -2823,7 +3130,7 @@ const JsEval = (() => {
     return j > count(VBS_SIGNS, head, 50) && j > count(OTHER_SIGNS, head, 50);
   }
 
-  return { run, lex, parseProgram, looksJs, jsLiteral, regexShape, regexCost };
+  return { run, lex, parseProgram, looksJs, readsAsJs, jsLiteral, regexShape, regexCost };
 })();
 
 Object.assign(EncodedContentDetector.prototype, {
@@ -2833,16 +3140,30 @@ Object.assign(EncodedContentDetector.prototype, {
    * file, or each script block of an HTA / HTML / WSF page), resolved by
    * `JsEval`; `_processScriptEvalCandidate` (script-eval.js) decides
    * whether it is worth a finding.
+   *
+   * Whether text is JavaScript is the parser's answer, not the file's
+   * tag or a list of tokens: text that is not a page is read, and runs
+   * when it reads as JavaScript (`JsEval.readsAsJs`). Its size is its
+   * code (`ScriptEval.codeSize`): a script with more than
+   * SCRIPT_EVAL_MAX_SOURCE of code, or more than SCRIPT_EVAL_MAX_TEXT of
+   * text, is skipped; one with more than LARGE runs on a quarter of the
+   * budget when it has a dropper's shapes, and is skipped otherwise. A
+   * skip or a stop that no finding shows is noted when the script has
+   * those shapes (`_scriptEvalNote`).
+   *
+   * `context.keepAll` keeps every candidate, changed or not (the counts
+   * script, scripts/misc/script_eval_counts.js).
    */
   _findJScriptObfuscationCandidates(text, context) {
     if (!text || text.length < 16) return [];
     if (this._scriptEvalNested) return [];
     const budget = this._scriptEvalBudget();
-    if (text.length > budget.maxSource) return [];
     const fmt = (context && context.formatTag) || '';
-    if (!/fromCharCode|\.reverse\s*\(|\.replace\s*\(|\.split\s*\(|\beval\b|\bFunction\s*\(|unescape|atob|decodeURI|\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}|ActiveXObject|WScript|setTimeout\s*\(\s*['"\w]|document\.write|charCodeAt|['"]\s*\+\s*['"]|\[\s*['"][^'"]*['"]\s*(?:,\s*['"][^'"]*['"]\s*){4,}\]/.test(text)) return [];
+    const keepAll = !!(context && context.keepAll);
     let regions;
+    let page = false;
     if (/<script\b/i.test(text) && (fmt === 'hta' || fmt === 'html' || fmt === 'wsf' || fmt === 'svg' || fmt === 'xml' || /^\s*</.test(text))) {
+      page = true;
       regions = [];
       const re = /<script\b([^>]{0,512})>/gi;
       const lower = text.toLowerCase();
@@ -2863,21 +3184,50 @@ Object.assign(EncodedContentDetector.prototype, {
         if (e - s >= 8) regions.push({ s, e });
       }
       if (!regions.length) return [];
-    } else {
-      const tagged = fmt === 'js';
-      if (!tagged && !JsEval.looksJs(text)) return [];
-      regions = [{ s: 0, e: text.length }];
+    } else regions = [{ s: 0, e: text.length }];
+    const srcs = regions.map(r => (page ? text.slice(r.s, r.e) : text));
+    // Its size: code, not characters.
+    if (text.length > budget.maxText) {
+      if (ScriptEval.hides(text.length > 4 * budget.maxText ? text.slice(0, 4 * budget.maxText) : text, 'js', null)) this._scriptEvalNote('js', 'skipped this script', Math.round(text.length / 1048576) + ' MiB of text, past the ' + Math.round(budget.maxText / 1048576) + ' MiB the evaluation reads');
+      return [];
     }
-    // A large script runs only when it shows the shapes droppers and
+    const size = { code: 0, literal: 0, longest: 0 };
+    for (const src of srcs) {
+      const z = ScriptEval.codeSize(src, 'js');
+      size.code += z.code; size.literal += z.literal; size.longest = Math.max(size.longest, z.longest);
+    }
+    const hides = ScriptEval.hides(text, 'js', size);
+    if (size.code > budget.maxSource) {
+      if (hides) this._scriptEvalNote('js', 'skipped this script', Math.round(size.code / 1024) + ' KiB of code, past the ' + Math.round(budget.maxSource / 1024) + ' KiB the evaluation reads');
+      return [];
+    }
+    // A large program runs only when it shows the shapes droppers and
     // packers have, and then on a quarter of the budget: a library or a
     // bundle is code to run for seconds and hides nothing.
-    if (text.length > ScriptEval.LARGE) {
-      if (!/\beval\s*\(|\bFunction\s*\(|\bActiveXObject\b|\bWScript\.|\bdocument\.write\s*\(|\bexecScript\b|\b_0x[0-9a-f]{4,}\b/.test(text)) return [];
+    if (size.code > ScriptEval.LARGE) {
+      if (!ScriptEval.SHAPES.js.test(text)) {
+        if (hides) this._scriptEvalNote('js', 'skipped this script', Math.round(size.code / 1024) + ' KiB of code with a ' + Math.round(size.longest / 1024) + ' KiB string, a library\'s size');
+        return [];
+      }
       budget.shrink();
+    }
+    // Read it. Text that is not a page runs when it reads as JavaScript.
+    const progs = [];
+    try {
+      for (const src of srcs) progs.push(JsEval.parseProgram(src, budget));
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw e;
+      if (!(e instanceof ScriptEval.BudgetError)) throw e;
+      if (hides) this._scriptEvalNote('js', 'could not read this script', e.reason);
+      return [];
+    }
+    if (!page && !JsEval.readsAsJs(progs[0], fmt)) {
+      budget.release(progs[0].held);
+      return [];
     }
     let results;
     try {
-      results = JsEval.run(regions.map(r => text.slice(r.s, r.e)), budget);
+      results = JsEval.run(srcs, budget, progs);
     } catch (e) {
       if (e && e.name === 'AbortError') throw e;
       return [];
@@ -2885,13 +3235,13 @@ Object.assign(EncodedContentDetector.prototype, {
     const out = [];
     results.forEach((r, i) => {
       const reg = regions[i];
-      const raw = text.slice(reg.s, reg.e);
-      if (r.text === raw && !r.layers.length) return;
+      const raw = srcs[i];
+      if (r.text === raw && !r.layers.length && !r.stopped && !r.counts.loopsCut && !keepAll) return;
       out.push({
         type: 'script-eval', lang: 'js', technique: 'JScript deobfuscation',
         raw, offset: reg.s, length: reg.e - reg.s,
         deobfuscated: r.text, layers: r.layers, resolved: r.resolved, stopped: r.stopped,
-        computedKeys: r.computedKeys,
+        computedKeys: r.computedKeys, counts: r.counts, hides,
       });
     });
     return out;
