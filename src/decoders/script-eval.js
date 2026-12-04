@@ -114,6 +114,18 @@ const ScriptEval = (() => {
         this.mem += bytes;
       },
       release(bytes) { this.mem -= bytes; },
+      // Large strings built and dropped (the PowerShell and cmd.exe
+      // evaluators count every result of 64 K characters or more). The
+      // engine reclaims them, but a megabyte string lives in its own
+      // space until a full collection: a loop that builds one per pass
+      // could hold hundreds of megabytes of them at once. Past `maxChurn`
+      // in a file the evaluation stops, as for memory.
+      churned: 0,
+      maxChurn: o.maxChurn || 192 * 1024 * 1024,
+      churn(bytes) {
+        this.churned += bytes;
+        if (this.churned > this.maxChurn) this.stop('memory', 'large strings built and dropped past ' + Math.round(this.maxChurn / 1048576) + ' MiB');
+      },
       // Run `fn` on at most `steps` more steps: the visit pass of the
       // evaluators (functions the script never called), which in a library
       // is most of the work and finds little. Running out of those steps

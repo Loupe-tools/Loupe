@@ -98,6 +98,11 @@ const PS = {
   '[int] of a megabyte string in a loop': () => "$s = ' ' * 1000000; while ($true) { $x = $s -as [int]; $y = $s -lt 'b' }",
   'an unknown branch that starts cmd': () => "$u = Get-Random; foreach ($i in 1..2000) { if ($u) { cmd /c \"set a$i=1&& echo %a$i%\"; $env:x = $i } }",
   'streams over streams a hundred thousand deep': () => "$s = [IO.MemoryStream][Convert]::FromBase64String('" + b64(zlib.deflateRawSync(Buffer.from('x'))) + "'); for ($i = 0; $i -lt 100000; $i++) { $s = New-Object IO.Compression.DeflateStream($s, [IO.Compression.CompressionMode]::Decompress) }; iex (New-Object IO.StreamReader($s)).ReadToEnd()",
+  // ── Large strings built and dropped (see `churn` in script-eval.js) ──
+  'two-byte megabyte strings upper-cased in a loop': () => "$s = ([string][char]0x4e00) * 1000000; while ($true) { $t = $s + 'x'; $u = $t.ToUpper() }",
+  'a [char[]] of a megabyte joined in a loop': () => "$s = ([string][char]0x4e00) * 1000000; while ($true) { $a = [char[]]$s; $t = $a -join ','; $u = \"$a\" }",
+  'a million numbers joined in a loop': () => '$a = 1..1000000; while ($true) { $t = $a -join ","; $u = [string]$a; $v = "$a" }',
+  'GetString of four megabytes in a loop': () => '$b = New-Object byte[] 4000000; while ($true) { $t = [Text.Encoding]::Unicode.GetString($b); $u = [Text.Encoding]::UTF8.GetString($b) }',
   'many functions defined in unknown branches': () => "$u = Get-Random; foreach ($i in 1..100000) { if ($u) { function f$i { 'x' } }; f1 }",
 };
 

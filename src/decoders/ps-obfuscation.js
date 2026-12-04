@@ -2712,6 +2712,8 @@ const PsEval = (() => {
         }
         this.depth = d0;
       }
+      // A large string built here is counted as churn (see script-eval.js).
+      if (typeof v === 'string' && v.length >= 65536 && k !== 'var' && k !== 'paren') this.b.churn(v.length * 2);
       // The first value is remembered for the rewrite; one that changes
       // when the node runs again is not written back.
       if (node.vn === undefined) {
@@ -3187,8 +3189,23 @@ const PsEval = (() => {
     // Items joined with a separator (`-join`, `[string]::Join`).
     joinItems(list, sep) {
       let len = 0;
-      const parts = new Array(list.length);
       this.b.work(list.length);
+      // Characters (a [char[]] joined back): their codes, a chunk at a
+      // time, rather than a string per character.
+      if (!sep && list.length > 4096 && list.every(x => isT(x, 'char'))) {
+        if (list.length > this.b.maxString) fail();
+        let out = '';
+        const codes = new Uint16Array(Math.min(8192, list.length));
+        for (let i = 0; i < list.length; i += 8192) {
+          const n = Math.min(8192, list.length - i);
+          for (let j = 0; j < n; j++) codes[j] = list[i + j].c;
+          out += String.fromCharCode.apply(null, n === codes.length ? codes : codes.subarray(0, n));
+        }
+        this.b.work(out.length);
+        return out;
+      }
+      if (list.length > 65536) this.b.churn(list.length * 24);
+      const parts = new Array(list.length);
       for (let i = 0; i < list.length; i++) {
         const x = list[i];
         if (isUnk(x) || isT(x, 'part')) fail();
@@ -4183,6 +4200,9 @@ const PsEval = (() => {
             let b = this.bytesOf(a[0]);
             if (a.length === 3) { const i = toInt(a[1]), c = toInt(a[2]); if (i < 0 || c < 0 || i + c > b.length) fail(); b = b.subarray(i, i + c); }
             if (b.length > this.maxBytes()) fail();
+            // Text past the longest string is not decoded at all.
+            const per = o.enc === 'unicode' || o.enc === 'bigendianunicode' ? 2 : o.enc === 'utf32' ? 4 : 1;
+            if (b.length / per > this.b.maxString * (per === 1 ? 4 : 1)) fail();
             this.b.work(b.length);
             const t = decodeBytes(b, o.enc);
             if (t.length > this.b.maxString) fail();
@@ -5096,7 +5116,8 @@ const PsEval = (() => {
   // string's length: 'ß' stays 'ß').
   function caseMap(s, upper, budget) {
     budget.work(s.length);
-    if (!/[^\x00-\x7f]/.test(s)) return upper ? s.toUpperCase() : s.toLowerCase();
+    const all = upper ? s.toUpperCase() : s.toLowerCase();
+    if (all.length === s.length) return all;
     let out = '';
     for (const c of s) {
       const m = upper ? c.toUpperCase() : c.toLowerCase();
