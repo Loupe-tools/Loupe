@@ -1468,7 +1468,9 @@ const PsEval = (() => {
         let v = '';
         let from = this.i;
         for (;;) {
-          if (this.i >= this.n) this.err('unclosed string');
+          // (A string that never closes read the rest of the text: that
+          // is charged too, or a line of them each is a megabyte unclocked.)
+          if (this.i >= this.n) { this.b.work(this.i - s); this.err('unclosed string'); }
           const t = src.charCodeAt(this.i);
           if (isSQ(t)) {
             v += src.slice(from, this.i);
@@ -1496,7 +1498,7 @@ const PsEval = (() => {
       const cut = () => { lit += src.slice(from, this.i); };
       const flush = () => { cut(); if (lit) { parts.push(lit); lit = ''; } };
       for (;;) {
-        if (this.i >= this.n) this.err('unclosed string');
+        if (this.i >= this.n) { this.b.work(this.i - i0); this.err('unclosed string'); }
         const t = src.charCodeAt(this.i);
         if (isEnd(t, this.i)) {
           if (dq && isDQ(src.charCodeAt(this.i + 1))) { cut(); lit += src[this.i]; this.i += 2; from = this.i; continue; }
@@ -1546,8 +1548,12 @@ const PsEval = (() => {
       })();
       if (isSQ(q)) {
         const from = this.i;
+        // No closing line after a point where a search found none: an
+        // opener on every line would otherwise read the rest of the text
+        // once a line.
+        if (this.sqHereNone !== undefined && from >= this.sqHereNone) this.err('unclosed here-string');
         for (;;) {
-          if (this.i >= this.n) this.err('unclosed here-string');
+          if (this.i >= this.n) { this.b.work(this.i - s); this.sqHereNone = from; this.err('unclosed here-string'); }
           if (atEnd(src.charCodeAt(this.i), this.i)) break;
           this.i++;
         }

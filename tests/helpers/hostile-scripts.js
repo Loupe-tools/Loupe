@@ -121,6 +121,7 @@ const PS = {
   'an array literal of 200 000 strings': () => "iex 'x'; $a = " + '"x",'.repeat(200000) + '"y"',
   'unclosed here-strings on every line': () => "iex 'x'\n" + "@'\nx\n".repeat(150000),
   'unclosed strings on every line': () => "iex 'x'\n" + "x 'a\n".repeat(150000),
+  'unclosed here-strings after code on every line': () => "iex 'x'\n" + "$a = @'\n".repeat(110000),
   // ── From the review's families ──
   'a megabyte joined with a megabyte separator': () => "$sep = 'x' * 1000000; $t = (1..100000) -join $sep; iex $t",
   'format repeats a megabyte': () => "$t = ('{0}' * 100000) -f ('x' * 1000000); iex $t",
