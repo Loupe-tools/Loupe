@@ -77,7 +77,7 @@ const ScriptEval = (() => {
       mem: 0,
       maxMem: o.maxMem || L('SCRIPT_EVAL_MAX_MEMORY', 80 * 1024 * 1024),
       // The cost a regular expression may have on one call (see
-      // jscript-obfuscation.js, `regexShape`).
+      // `regexShape` below).
       maxRegexCost: o.maxRegexCost || L('SCRIPT_EVAL_REGEX_COST', 40_000_000),
       spent: null,
       kind: null,
@@ -240,6 +240,162 @@ const ScriptEval = (() => {
   // call it ran out in is unknown (`isStackError`).
   const MAX_NEST = 500;
 
+  // ── Regular expressions a script supplies ──
+  //
+  // Shared by the evaluators (JScript's RegExp, PowerShell's -replace /
+  // -split / -match / [regex]::, translated from .NET first).
+  //
+  // The engine backtracks: on a subject of n characters a call may try
+  // every start position, and from each, every way the pattern can match
+  // there. `regexShape` reads the pattern for what bounds that:
+  //
+  //   ways   — the ways one start can be matched, without the unbounded
+  //            quantifier: the product over the pattern of its choice
+  //            points (`{a,b}` gives b − a + 1, `?` two, a group or the
+  //            pattern its alternatives, summed);
+  //   width  — the most characters one way reads: the pattern's atoms,
+  //            with fixed and bounded counts (`a{9999}` is 9 999);
+  //   one unbounded quantifier at most (`*`, `+`, `{n,}`), on one
+  //            character or class, which can take up to n characters and
+  //            give each back.
+  //
+  // A quantified group, a back-reference and look-around are refused
+  // (their cost has no such bound). `regexCost` is then the worst for a
+  // subject of n characters:
+  //
+  //   starts × ways × (width + 1) × ((n + 1) / 4 when there is an
+  //   unbounded quantifier that may have to give characters back)
+  //
+  // (giving a character back and trying the rest costs the engine about a
+  // quarter of reading one with a counted repeat, `\S{900}`, measured)
+  // where starts is n + 1, or one for a pattern anchored at `^` (without
+  // the `m` flag) or sticky. An unbounded quantifier that never gives
+  // back is one at the end of the pattern (`/=+/`), or `\w+` followed by
+  // `\b` (`/\b\w+\b/`, the packer's): once it has taken all it can,
+  // the rest matches; it costs the run it reads, once (a global search
+  // goes on after the match).
+  function regexShape(src, flags) {
+    const n = src.length;
+    const unicode = flags.includes('u');
+    const CAP = 1e18;
+    let i = 0;
+    const digits = () => {
+      const s = i;
+      while (i < n && src.charCodeAt(i) >= 48 && src.charCodeAt(i) <= 57) i++;
+      if (i === s || i - s > 7) return -1;
+      return +src.slice(s, i);
+    };
+    // `{a}`, `{a,}`, `{a,b}` at i, or null (then `{` is a character).
+    const brace = () => {
+      const save = i;
+      i++;
+      const a = digits();
+      if (a < 0) { i = save; return null; }
+      let b = a;
+      if (src[i] === ',') {
+        i++;
+        if (src[i] === '}') b = Infinity;
+        else { b = digits(); if (b < 0) { i = save; return null; } }
+      }
+      if (src[i] !== '}') { i = save; return null; }
+      i++;
+      return [a, b];
+    };
+    const ONE = { kind: 'char', w: 1, ways: 1, unb: 0 };
+    const atom = (depth) => {
+      const c = src[i];
+      if (c === '(') {
+        i++;
+        if (src[i] === '?') { if (src[i + 1] !== ':') return null; i += 2; }
+        if (depth >= 16) return null;
+        const g = alt(depth + 1);
+        if (!g || src[i] !== ')') return null;
+        i++;
+        return { kind: 'group', w: g.w, ways: g.ways, unb: g.unb };
+      }
+      if (c === '[') {
+        i++;
+        while (i < n && src[i] !== ']') i += src[i] === '\\' ? 2 : 1;
+        if (i >= n) return null;
+        i++;
+        return ONE;
+      }
+      if (c === '\\') {
+        const d = src[i + 1];
+        if (d === undefined) return null;
+        if (/[1-9k]/.test(d)) return null;
+        i += 2;
+        if (d === 'b' || d === 'B') return { kind: 'assert', w: 0, ways: 1, unb: 0, ch: d };
+        if (d === 'w') return { kind: 'class', w: 1, ways: 1, unb: 0, word: true };
+        if (d === 'u' && src[i] === '{' && unicode) { const e = src.indexOf('}', i); if (e < 0) return null; i = e + 1; }
+        // A Unicode property (`\p{L}`) is read character by character
+        // through tables, many times slower than a class: refused.
+        else if ((d === 'p' || d === 'P') && unicode) return null;
+        return ONE;
+      }
+      if (c === '^' || c === '$') { i++; return { kind: 'assert', w: 0, ways: 1, unb: 0, ch: c }; }
+      if (c === '*' || c === '+' || c === '?') return null;
+      if (c === '{' && brace()) return null;
+      i++;
+      return ONE;
+    };
+    const seq = (depth) => {
+      let ways = 1, w = 0, unb = 0;
+      const terms = [];
+      while (i < n && src[i] !== '|' && src[i] !== ')') {
+        const a = atom(depth);
+        if (!a) return null;
+        let q = null;
+        const c = src[i];
+        if (c === '*') { q = [0, Infinity]; i++; } else if (c === '+') { q = [1, Infinity]; i++; } else if (c === '?') { q = [0, 1]; i++; } else if (c === '{') q = brace();
+        let lazy = false;
+        if (q) {
+          if (src[i] === '?') { lazy = true; i++; }
+          if (a.kind === 'group' || a.kind === 'assert' || q[1] < q[0]) return null;
+          if (q[1] === Infinity) { unb++; w += q[0]; } else { ways = Math.min(CAP, ways * (q[1] - q[0] + 1)); w += q[1]; }
+        } else {
+          ways = Math.min(CAP, ways * a.ways);
+          w += a.w;
+          unb += a.unb;
+        }
+        terms.push({ a, q, lazy });
+      }
+      return { ways, w, unb, terms };
+    };
+    const alt = (depth) => {
+      const alts = [];
+      for (;;) {
+        const sq = seq(depth);
+        if (!sq) return null;
+        alts.push(sq);
+        if (src[i] !== '|') break;
+        i++;
+      }
+      let ways = 0, w = 0, unb = 0;
+      for (const sq of alts) { ways = Math.min(CAP, ways + sq.ways); w = Math.max(w, sq.w); unb += sq.unb; }
+      return { ways, w, unb, alts };
+    };
+    const top = alt(0);
+    if (!top || i !== n || top.unb > 1) return null;
+    const anchored = flags.includes('y') || (!flags.includes('m') && top.alts.every(sq => sq.terms.length && sq.terms[0].a.kind === 'assert' && sq.terms[0].a.ch === '^'));
+    let tail = false;
+    if (top.unb === 1 && top.alts.length === 1) {
+      const terms = top.alts[0].terms;
+      const k = terms.findIndex(t => t.q && t.q[1] === Infinity);
+      if (k >= 0 && !terms[k].lazy) {
+        const rest = terms.slice(k + 1);
+        tail = rest.length === 0 || (rest.length === 1 && !rest[0].q && rest[0].a.kind === 'assert' && rest[0].a.ch === 'b' && terms[k].a.word === true);
+      }
+    }
+    return { ways: top.ways, w: top.w, unb: top.unb, anchored, tail };
+  }
+
+  function regexCost(sh, n) {
+    const starts = sh.anchored ? 1 : n + 1;
+    const per = sh.ways * (sh.w + 1) * (sh.unb && !sh.tail ? (n + 1) / 4 : 1);
+    return starts * per + (sh.unb ? n : 0);
+  }
+
   // Names of the things a dropper hides: shells and LOLBins, the COM
   // objects scripts download, write and run with, download cradles. One
   // that appears in what the script built and nowhere in its source is
@@ -319,10 +475,19 @@ const ScriptEval = (() => {
   const LAYER_TEXT = 2 * 1024 * 1024;
 
   return {
-    BudgetError, makeBudget, sizeOf, own, lastIndex, isStackError, gramFilter, keywordsIn, iocCore, isText, telling, now, LARGE, VISIT_STEPS,
+    BudgetError, makeBudget, sizeOf, own, lastIndex, isStackError, regexShape, regexCost, gramFilter, keywordsIn, iocCore, isText, telling, now, LARGE, VISIT_STEPS,
     TOKEN_BYTES, TREE_BYTES, SLOT_BYTES, OBJECT_BYTES, MAX_NEST, NOVELTY_WORK, NOVEL_TEXT, LAYER_TEXT,
   };
 })();
+
+// Each evaluator's language: its name in findings, a file name extension
+// for a layer, and how a line comment starts.
+const SCRIPT_LANGS = {
+  vbs: { name: 'VBScript', ext: '.vbs', comment: "'" },
+  js: { name: 'JScript', ext: '.js', comment: '//' },
+  ps: { name: 'PowerShell', ext: '.ps1', comment: '#' },
+  cmd: { name: 'cmd.exe', ext: '.bat', comment: 'REM' },
+};
 
 Object.assign(EncodedContentDetector.prototype, {
 
