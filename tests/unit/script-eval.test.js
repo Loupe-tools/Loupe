@@ -663,3 +663,11 @@ test('counts: dropped statements and calls not followed are on the candidate', (
   const names = new Map(k.notModeled);
   for (const n of ['require', 'require().hostname', 'host:wscript.Sleep', 'String#search']) assert.ok(names.has(n), n + ' in ' + JSON.stringify(k.notModeled));
 });
+
+test('parser: a label at the end of the text (a URL\'s scheme on its own) is not an error', () => {
+  for (const src of ['see https:', 'x = 1; a:', 'a: b: c:', 'https://example.invalid/path\nfoo:']) {
+    const p = L.JsEval.parseProgram(src, SE.makeBudget());
+    assert.ok(p && Array.isArray(p.body), src);
+    assert.doesNotThrow(() => jsWith(src + '\n'.repeat(20), 'plaintext'));
+  }
+});

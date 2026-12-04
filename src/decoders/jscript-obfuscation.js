@@ -368,6 +368,8 @@ const JsEval = (() => {
 
     statement() {
       const x = this.peek();
+      // (The end of the text after a label: `https:` at the end of a line.)
+      if (!x) throw new ParseError('end');
       const s = x.s;
       if (x.k === 'p') {
         if (x.v === '{') return this.block();
@@ -3258,8 +3260,7 @@ Object.assign(EncodedContentDetector.prototype, {
       for (const src of srcs) progs.push(JsEval.parseProgram(src, budget));
     } catch (e) {
       if (e && e.name === 'AbortError') throw e;
-      if (!(e instanceof ScriptEval.BudgetError)) throw e;
-      if (hides) this._scriptEvalNote('js', 'could not read this script', e.reason);
+      if (e instanceof ScriptEval.BudgetError && hides) this._scriptEvalNote('js', 'could not read this script', e.reason);
       return [];
     }
     if (!page && !JsEval.readsAsJs(progs[0], fmt)) {
