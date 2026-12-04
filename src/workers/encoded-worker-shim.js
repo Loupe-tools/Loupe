@@ -70,6 +70,8 @@ const PARSER_LIMITS = Object.freeze({
   SCRIPT_EVAL_MAX_OUTPUT: 512 * 1024,  // generated from constants.js
   SCRIPT_EVAL_MAX_MEMORY: 80 * 1024 * 1024,  // generated from constants.js
   SCRIPT_EVAL_REGEX_COST: 40_000_000,  // generated from constants.js
+  DEOBF_RESOLVE_MAX: 64 * 1024,  // generated from constants.js
+  DEOBF_KEEP_MAX: 1024 * 1024,  // generated from constants.js
   ENCODED_INFLATE_MAX: 16 * 1024 * 1024,  // generated from constants.js
   ENCODED_INFLATE_TOTAL: 32 * 1024 * 1024,  // generated from constants.js
 });

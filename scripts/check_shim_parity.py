@@ -85,6 +85,8 @@ MIRRORS = [
             "SCRIPT_EVAL_MAX_OUTPUT",
             "SCRIPT_EVAL_MAX_MEMORY",
             "SCRIPT_EVAL_REGEX_COST",
+            "DEOBF_RESOLVE_MAX",
+            "DEOBF_KEEP_MAX",
             "ENCODED_INFLATE_MAX",
             "ENCODED_INFLATE_TOTAL",
         ],

@@ -136,8 +136,52 @@ function _clipDeobfToAmpBudget(deobf, raw) {
   // already handled by `Math.max(1, rawLen)`), fall back to a hard
   // truncate without marker.
   const bodyLen = Math.max(0, cap - _DEOBF_TRUNC_MARK.length);
-  if (bodyLen === 0) return deobf.slice(0, cap);
-  return deobf.slice(0, bodyLen) + _DEOBF_TRUNC_MARK;
+  if (bodyLen === 0) return _deobfOwn(deobf.slice(0, cap));
+  return _deobfOwn(deobf.slice(0, bodyLen) + _DEOBF_TRUNC_MARK);
+}
+
+// A string of its own. The engine keeps a piece cut from a longer string
+// (13 characters or more) as a view that keeps the whole one alive: eight
+// kilobytes cut from a megabyte expansion would hold the megabyte for as
+// long as the candidate lives.
+function _deobfOwn(s) {
+  return (typeof s === 'string' && s.length >= 13) ? (s + '\u0000').slice(0, -1) : s;
+}
+
+// The longest string one candidate of the pattern decoders (this file,
+// ps-mini-evaluator.js, bash-obfuscation.js, …) resolves to, and the most
+// one variable they resolve may hold: PARSER_LIMITS.DEOBF_RESOLVE_MAX.
+function _deobfResolveMax() {
+  return (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS.DEOBF_RESOLVE_MAX) || 64 * 1024;
+}
+
+// `s.replace(re, fn)` (`re` global) that builds at most `cap` characters:
+// once the output reaches it, nothing more is replaced or kept. A line of
+// `%a%%a%…` with `set a=` a megabyte would otherwise be built in full (a
+// few hundred megabytes) only to be cut to a few kilobytes.
+function _deobfReplaceCapped(s, re, fn, cap) {
+  let out = '';
+  let last = 0;
+  let m;
+  re.lastIndex = 0;
+  while ((m = re.exec(s)) !== null) {
+    if (m.index > last) out += s.slice(last, m.index);
+    last = m.index + m[0].length;
+    if (out.length >= cap) return _deobfOwn(out.slice(0, cap));
+    const r = String(fn(...m, m.index, s));
+    out += r.length > cap - out.length ? r.slice(0, cap - out.length) : r;
+    if (out.length >= cap) return _deobfOwn(out);
+    if (!m[0].length) re.lastIndex++;
+  }
+  out += s.slice(last);
+  return out.length > cap ? _deobfOwn(out.slice(0, cap)) : out;
+}
+
+// `parts.join(sep)` at most `cap` characters long.
+function _deobfJoinCapped(parts, sep, cap) {
+  let out = '';
+  for (let i = 0; i < parts.length && out.length < cap; i++) out += (i ? sep : '') + parts[i];
+  return out.length > cap ? _deobfOwn(out.slice(0, cap)) : out;
 }
 
 /**
@@ -377,6 +421,10 @@ Object.assign(EncodedContentDetector.prototype, {
         if (candidates.length >= this.maxCandidatesPerType) break;
         let resolved = m[0];
         let anyResolved = false;
+        // What is built is bounded as it is built (`_deobfReplaceCapped`),
+        // with room past the cap below for a reference cut at the end.
+        const _cap = Math.min(_DEOBF_ABS_CAP, _DEOBF_AMP_RATIO * Math.max(1, m[0].length));
+        const _room = _cap + 4096;
         // Resolve %var:~N,M% (substring) before bare %var% so the bare
         // form doesn't greedily eat the inner colon-anchored variant.
         const subResolver = (full, vname, startStr, lenStr) => {
@@ -389,21 +437,21 @@ Object.assign(EncodedContentDetector.prototype, {
           anyResolved = true;
           return sliced;
         };
-        resolved = resolved.replace(/%([\w^]+):~(-?\d+)(?:,(-?\d+))?%/g, subResolver);
-        resolved = resolved.replace(/!([\w^]+):~(-?\d+)(?:,(-?\d+))?!/g, subResolver);
+        resolved = _deobfReplaceCapped(resolved, /%([\w^]+):~(-?\d+)(?:,(-?\d+))?%/g, subResolver, _room);
+        resolved = _deobfReplaceCapped(resolved, /!([\w^]+):~(-?\d+)(?:,(-?\d+))?!/g, subResolver, _room);
         // Resolve bare %var% / !var! references against user-defined vars
         // only — substituting in KNOWN_ENV_VARS for plain %COMSPEC% etc.
         // would replace far too much (every legitimate `%PATH%` echo, …).
-        resolved = resolved.replace(/%([\w^]+)%/g, (full, vname) => {
+        resolved = _deobfReplaceCapped(resolved, /%([\w^]+)%/g, (full, vname) => {
           const v = vars[_stripCarets(vname).toLowerCase()];
           if (v) { anyResolved = true; return v.value; }
           return full;
-        });
+        }, _room);
         // Delayed-expansion indirection: `!%X%!` first resolves the inner
         // `%X%` to a value, then the outer `!…!` re-looks-up that value
         // as a variable name. We approximate this with a single round of
         // re-lookup against the now-expanded string.
-        resolved = resolved.replace(/!([\w^]+)!/g, (full, vname) => {
+        resolved = _deobfReplaceCapped(resolved, /!([\w^]+)!/g, (full, vname) => {
           const cleaned = _stripCarets(vname);
           const v = vars[cleaned.toLowerCase()];
           if (v) { anyResolved = true; return v.value; }
@@ -413,7 +461,7 @@ Object.assign(EncodedContentDetector.prototype, {
           // "binkOHOTJcSMBkQ" coming through after the %…% expansion
           // would already be the var name we want).
           return full;
-        });
+        }, _room);
         if (anyResolved && resolved !== m[0] && resolved.length >= 3) {
           // Amplification guard. `%X%%Y%` with a user-defined `set X=…`
           // holding a multi-KB value would explode the candidate's
@@ -422,10 +470,7 @@ Object.assign(EncodedContentDetector.prototype, {
           // 64×-raw-length invariant). In practice CMD Variable
           // Concatenation on legitimately-obfuscated samples stays
           // under ~8× raw; 32× is a generous headroom.
-          const _AMP_RATIO = 32;
-          const _ABS_CAP = 8 * 1024;
-          const _cap = Math.min(_ABS_CAP, _AMP_RATIO * Math.max(1, m[0].length));
-          if (resolved.length > _cap) resolved = resolved.slice(0, _cap);
+          if (resolved.length > _cap) resolved = _deobfOwn(resolved.slice(0, _cap));
           candidates.push({
             type: 'cmd-obfuscation',
             technique: 'CMD Variable Concatenation',
@@ -469,10 +514,11 @@ Object.assign(EncodedContentDetector.prototype, {
         let anyResolved = false;
         const inner = /!%([\w^]+)%!/g;
         let im;
-        while ((im = inner.exec(m[0])) !== null) {
+        const _cap = Math.min(_DEOBF_ABS_CAP, _DEOBF_AMP_RATIO * Math.max(1, m[0].length));
+        while ((im = inner.exec(m[0])) !== null && resolved.length < _cap) {
           const cleaned = _stripCarets(im[1]);
           const v = vars[cleaned.toLowerCase()];
-          if (v) { resolved += v.value; anyResolved = true; }
+          if (v) { resolved += v.value.length > _cap ? v.value.slice(0, _cap) : v.value; anyResolved = true; }
           else { resolved += `⟨!${cleaned}!⟩`; }
         }
         if (anyResolved && resolved.length >= 3) {
@@ -480,10 +526,7 @@ Object.assign(EncodedContentDetector.prototype, {
           // branch above: cap resolved length at 32× raw or 8 KiB,
           // whichever is smaller, so a big user-defined `set X=…` value
           // can't explode the sidebar / trigger the fuzz 64×-invariant.
-          const _AMP_RATIO = 32;
-          const _ABS_CAP = 8 * 1024;
-          const _cap = Math.min(_ABS_CAP, _AMP_RATIO * Math.max(1, m[0].length));
-          if (resolved.length > _cap) resolved = resolved.slice(0, _cap);
+          if (resolved.length > _cap) resolved = _deobfOwn(resolved.slice(0, _cap));
           candidates.push({
             type: 'cmd-obfuscation',
             technique: 'CMD Delayed-Expansion Indirection',
@@ -534,10 +577,8 @@ Object.assign(EncodedContentDetector.prototype, {
           // value can trivially exceed the fuzz-harness 64×-raw
           // invariant; Jazzer found a raw=5 → deobf=507 blowup in
           // the coverage-guided run that motivated this cap.
-          const _AMP_RATIO = 32;
-          const _ABS_CAP = 8 * 1024;
-          const _cap = Math.min(_ABS_CAP, _AMP_RATIO * Math.max(1, m[0].length));
-          if (resolved.length > _cap) resolved = resolved.slice(0, _cap);
+          const _cap = Math.min(_DEOBF_ABS_CAP, _DEOBF_AMP_RATIO * Math.max(1, m[0].length));
+          if (resolved.length > _cap) resolved = _deobfOwn(resolved.slice(0, _cap));
           candidates.push({
             type: 'cmd-obfuscation',
             technique: 'CMD Delayed-Expansion Indirection',
@@ -700,7 +741,8 @@ Object.assign(EncodedContentDetector.prototype, {
       let inner = _stripCarets(innerRaw);
       let resolvedCount = 0;
       let unresolvedCount = 0;
-      inner = inner.replace(/%([\w^]+)%/g, (full, vname) => {
+      const _cap = Math.min(_DEOBF_ABS_CAP, _DEOBF_AMP_RATIO * Math.max(1, m[0].length));
+      inner = _deobfReplaceCapped(inner, /%([\w^]+)%/g, (full, vname) => {
         const val = _lookupVar(vname);
         if (val !== null) { resolvedCount++; return val; }
         // Variables that aren't %X% lookups (e.g. %A — the for-variable
@@ -708,7 +750,7 @@ Object.assign(EncodedContentDetector.prototype, {
         if (/^[A-Za-z]$/.test(vname)) return full;
         unresolvedCount++;
         return `\u27e8${vname}\u27e9`;
-      });
+      }, _cap + 4096);
       const cleaned = inner.trim();
       if (cleaned.length < 3) continue;
 
@@ -718,10 +760,7 @@ Object.assign(EncodedContentDetector.prototype, {
       // the fuzz-harness 64×-raw invariant (raw is the outer `for /f`
       // scaffolding, deobf is the expanded inner command). Cap at
       // 32× raw or 8 KiB, whichever is smaller.
-      const _AMP_RATIO = 32;
-      const _ABS_CAP = 8 * 1024;
-      const _cap = Math.min(_ABS_CAP, _AMP_RATIO * Math.max(1, m[0].length));
-      const cleanedCapped = cleaned.length > _cap ? cleaned.slice(0, _cap) : cleaned;
+      const cleanedCapped = cleaned.length > _cap ? _deobfOwn(cleaned.slice(0, _cap)) : cleaned;
 
       let technique;
       // Tightened: the structural-only tier (zero env-vars resolved) is
@@ -872,12 +911,17 @@ Object.assign(EncodedContentDetector.prototype, {
         throwIfAborted();
         if (candidates.length >= this.maxCandidatesPerType) break;
         const line = m[0];
-        const tokens = [...line.matchAll(/%(\w+):~(-?\d+)(?:,(-?\d+))?%/g)];
-        if (tokens.length < 3) continue;
+        const tokRe = /%(\w+):~(-?\d+)(?:,(-?\d+))?%/g;
+        let tokens = 0;
+        while (tokens < 3 && tokRe.exec(line)) tokens++;
+        if (tokens < 3) continue;
 
         let resolvedCount = 0;
         let unresolvedCount = 0;
-        const decoded = line.replace(
+        // A user variable's slice may be a megabyte: what is built is
+        // bounded (`_deobfReplaceCapped`), then clipped like every branch.
+        const decodedFull = _deobfReplaceCapped(
+          line,
           /%(\w+):~(-?\d+)(?:,(-?\d+))?%/g,
           (_full, vname, startStr, lenStr) => {
             const val = _lookupVar(vname);
@@ -892,8 +936,10 @@ Object.assign(EncodedContentDetector.prototype, {
             }
             unresolvedCount++;
             return _formatUnresolvedSub(vname, start, len);
-          }
+          },
+          _DEOBF_ABS_CAP + 4096,
         );
+        const decoded = _clipDeobfToAmpBudget(decodedFull, line);
 
         let technique;
         // Tightened: structural-only tier dropped (see for /f branch
@@ -1092,9 +1138,17 @@ Object.assign(EncodedContentDetector.prototype, {
       if (candidates.length >= this.maxCandidatesPerType) break;
       let result = m[0].match(/^'([^']*)'/)[1];
       const replacements = [...m[0].matchAll(/\.replace\s*\(\s*'([^']*)'\s*,\s*'([^']*)'\s*\)/gi)];
+      // Each replacement may multiply the length (80 characters, each
+      // replaced by a long literal, then each of those again): what is
+      // built is cut at the amplification budget.
+      const _room = Math.min(_DEOBF_ABS_CAP, _DEOBF_AMP_RATIO * Math.max(1, m[0].length)) + 4096;
       for (const rep of replacements) {
-        result = result.split(rep[1]).join(rep[2]);
+        const parts = result.split(rep[1]);
+        result = (result.length + (parts.length - 1) * (rep[2].length - rep[1].length) > _room)
+          ? _deobfJoinCapped(parts, rep[2], _room)
+          : parts.join(rep[2]);
       }
+      result = _clipDeobfToAmpBudget(result, m[0]);
       // Tightened: the post-replace string must match `_EXEC_INTENT_RE`
       // — a generic 3+-char output of an unrelated `.replace()` chain
       // (e.g. an HTML sanitiser pipeline) is otherwise indistinguishable
@@ -1216,10 +1270,20 @@ Object.assign(EncodedContentDetector.prototype, {
       if (!args.length) continue;
       const argValues = [...args[0][1].matchAll(/'([^']*)'/g)].map(a => a[1]);
       let result = template;
+      // At most ten placeholders of a 60-character template, each an
+      // argument that may be long: what is built is cut at the
+      // amplification budget.
+      const _room = Math.min(_DEOBF_ABS_CAP, _DEOBF_AMP_RATIO * Math.max(1, fullExpr.length)) + 4096;
       for (let i = 0; i < argValues.length; i++) {
         /* safeRegex: builtin */
-        result = result.replace(new RegExp('\\{' + i + '\\}', 'g'), argValues[i]);
+        const re = new RegExp('\\{' + i + '\\}', 'g');
+        const n = result.split('{' + i + '}').length - 1;
+        if (!n) continue;
+        result = (result.length + n * argValues[i].length > _room)
+          ? _deobfReplaceCapped(result, re, () => argValues[i], _room)
+          : result.replace(re, argValues[i]);
       }
+      result = _clipDeobfToAmpBudget(result, fullExpr);
       // Tightened: post-format string must match `_EXEC_INTENT_RE` to
       // distinguish a real obfuscated cmdline from generic format-string
       // output (logging templates, error formatters, etc.). Bruteforce
@@ -1376,7 +1440,10 @@ Object.assign(EncodedContentDetector.prototype, {
       // is literal (only `[A-Za-z0-9\-]` can appear per the outer
       // regex, so there is nothing to escape). `safeRegex: builtin`
       // because the input alphabet is bounded by the outer regex.
+      // A run of `*` is one `*` (the same glob); left as it is, `i**…*q`
+      // gives the engine every way to share a name among the stars.
       const globRe = '^' + glob.toLowerCase()
+        .replace(/\*+/g, '*')
         .replace(/\*/g, '.*')
         .replace(/\?/g, '.') + '$';
       /* safeRegex: builtin */
@@ -2252,8 +2319,24 @@ Object.assign(EncodedContentDetector.prototype, {
    * Process a command obfuscation candidate into a finding.
    */
   async _processCommandObfuscation(candidate) {
-    const deobf = candidate.deobfuscated;
+    let deobf = candidate.deobfuscated;
     if (!deobf || deobf.length < 3) return null;
+    const detectionOnly = deobf === candidate.raw;
+
+    // What the pattern decoders' findings keep is bounded per file: one
+    // candidate at most PARSER_LIMITS.DEOBF_RESOLVE_MAX characters, all of
+    // a file's together (its layers' too, through the shared finder
+    // budget) PARSER_LIMITS.DEOBF_KEEP_MAX; past that a candidate keeps
+    // the head it is rated by. Each finding is copied again on its way out
+    // of the worker and into the report.
+    const keep = this._finderBudget || this;
+    if (typeof keep.deobfKept !== 'number') keep.deobfKept = 0;
+    const keepMax = (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS.DEOBF_KEEP_MAX) || 1024 * 1024;
+    const cap = Math.max(256, Math.min(_deobfResolveMax(), keepMax - keep.deobfKept));
+    if (deobf.length > cap) deobf = _deobfOwn(deobf.slice(0, cap - _DEOBF_TRUNC_MARK.length) + _DEOBF_TRUNC_MARK);
+    const raw = typeof candidate.raw === 'string' && candidate.raw.length > _deobfResolveMax()
+      ? _deobfOwn(candidate.raw.slice(0, _deobfResolveMax())) : candidate.raw;
+    keep.deobfKept += deobf.length;
 
     const deobfBytes = new TextEncoder().encode(deobf);
     const iocs = this._extractIOCsFromDecoded(deobfBytes);
@@ -2329,7 +2412,7 @@ Object.assign(EncodedContentDetector.prototype, {
     // bash-obfuscation.js B4 comment). Emit a sentinel instead; the
     // host (`app-load.js`) routes the IOCs to `externalRefs` and skips
     // the encoded-content card entirely.
-    if (deobf === candidate.raw) {
+    if (detectionOnly) {
       return {
         _detectionOnly: true,
         severity,
@@ -2337,7 +2420,7 @@ Object.assign(EncodedContentDetector.prototype, {
         offset: candidate.offset,
         length: candidate.length,
         technique: candidate.technique,
-        raw: candidate.raw,
+        raw,
       };
     }
 
@@ -2376,7 +2459,7 @@ Object.assign(EncodedContentDetector.prototype, {
       ext: '.txt',
       snippet: candidate.raw.substring(0, 120),
       _deobfuscatedText: deobf,
-      _obfuscatedText: candidate.raw,
+      _obfuscatedText: raw,
     };
   },
 });
