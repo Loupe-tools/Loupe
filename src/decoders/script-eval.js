@@ -707,6 +707,24 @@ const ScriptEval = (() => {
   };
   const VBS_WORDS = /\b(?:dim|wscript|createobject|end\s+sub|end\s+function)\b/i;
   const OBFUSCATOR_NAME = /\b_0x[0-9a-f]{4,}\b/g; /* safeRegex: builtin */
+  // What runs or fetches what a script built: `eval`, `Function`,
+  // `document.write` of something not written as a literal, the WSH
+  // objects that run commands or fetch (JavaScript). A loop cut short
+  // (or a stop) is noted for these, and for code that hides its own
+  // names: a script that only prints, counts or reads files is not.
+  const SINKS = {
+    js: /\b(?:eval|execScript|setTimeout|setInterval)\s*\(\s*(?![\s'"`)])|\bFunction\s*\(\s*(?![\s'"`)])|\bdocument\.write(?:ln)?\s*\(\s*(?![\s'"`)])|\bWScript\.Shell\b|\bShell\.Application\b|XMLHTTP|\bWinHttp|\bADODB\.Stream\b|\.(?:Run|Exec|ShellExecute)\s*\(/i,
+  };
+  function sinks(text, lang) {
+    if (lang !== 'js') return hides(text, lang);
+    const t = text.length > 4194304 ? text.slice(0, 4194304) : text;
+    if (SINKS.js.test(t)) return true;
+    OBFUSCATOR_NAME.lastIndex = 0;
+    let n = 0;
+    while (OBFUSCATOR_NAME.exec(t) && ++n < 5);
+    return n >= 5;
+  }
+
   function hides(text, lang) {
     const t = text.length > 4194304 ? text.slice(0, 4194304) : text;
     if ((TELLS[lang] || TELLS.js).test(t)) return lang !== 'vbs' || VBS_WORDS.test(t);
@@ -731,7 +749,7 @@ const ScriptEval = (() => {
 
   return {
     BudgetError, makeBudget, sizeOf, own, lastIndex, TextBuf, isStackError, regexShape, regexCost, gramFilter, keywordsIn, iocCore, isText, telling, now, LARGE, VISIT_STEPS,
-    codeSize, hides, SHAPES,
+    codeSize, hides, sinks, SHAPES,
     TOKEN_BYTES, TREE_BYTES, SLOT_BYTES, OBJECT_BYTES, MAX_NEST, NOVELTY_WORK, NOVEL_TEXT, LAYER_TEXT,
   };
 })();
@@ -803,11 +821,15 @@ Object.assign(EncodedContentDetector.prototype, {
   // A candidate that stopped, or cut a loop short, and is not worth a
   // finding: noted when its script shows what libraries do not, or its
   // run did (member names glued from literal pieces, two or more).
+  // A stop is noted for a script that shows a host's objects, runs or
+  // fetches what it builds (`ScriptEval.sinks`) or hides its names; a loop
+  // cut short only for the last two (a WSH script that counts and prints
+  // is not noted).
   _scriptEvalStopNote(cand) {
     const c = cand.counts || {};
-    if (!cand.hides && !((c.builtKeys || 0) >= 2)) return;
-    if (cand.stopped) this._scriptEvalNote(cand.lang, 'stopped before the end', cand.stopped + '; what it had built by then revealed nothing');
-    else if (c.loopsCut) this._scriptEvalNote(cand.lang, 'cut a loop short', 'a loop ran on past the steps it was given; what it builds is not known');
+    const strong = cand.sinks || (c.builtKeys || 0) >= 2;
+    if (cand.stopped && (strong || cand.hides)) this._scriptEvalNote(cand.lang, 'stopped before the end', cand.stopped + '; what it had built by then revealed nothing');
+    else if (!cand.stopped && c.loopsCut && strong) this._scriptEvalNote(cand.lang, 'cut a loop short', 'a loop ran on past the steps it was given; what it builds is not known');
   },
 
   // What evaluating revealed that the source does not say: indicators

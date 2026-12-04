@@ -56,6 +56,8 @@ const JsEval = (() => {
   const MAX_DEPTH = 200;
   const MAX_CALL_DEPTH = 64;
   const LOOPS = new Set(['for', 'while', 'dowhile', 'forin', 'forof']);
+  // What a template literal holds besides its token (`lex`), measured.
+  const TPL_BYTES = 160;
   // Branches on unknown values nested this deep stop the evaluation when
   // they cannot be forgotten (`branchUnknown`).
   const SPEC_MAX = 12;
@@ -195,6 +197,9 @@ const JsEval = (() => {
         }
         if (!ok) cur += src.slice(seg, j);
         parts.push(cur);
+        // A template keeps its parts and its expressions' places in the
+        // tree, and each expression is read on its own: counted here.
+        budget.hold(TPL_BYTES * (1 + exprs.length));
         push('tpl', parts, s, j, { exprs });
         i = j;
         continue;
@@ -3851,7 +3856,7 @@ Object.assign(EncodedContentDetector.prototype, {
         type: 'script-eval', lang: 'js', technique: 'JScript deobfuscation',
         raw, offset: reg.s, length: reg.e - reg.s,
         deobfuscated: r.text, layers: r.layers, resolved: r.resolved, stopped: r.stopped,
-        computedKeys: r.computedKeys, counts: r.counts, hides,
+        computedKeys: r.computedKeys, counts: r.counts, hides, sinks: ScriptEval.sinks(text, 'js'),
       });
     });
     return out;

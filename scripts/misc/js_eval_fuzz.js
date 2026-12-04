@@ -33,19 +33,7 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const REPO = process.env.REPO || path.resolve(__dirname, '..', '..');
-const { loadLoupe } = require(path.join(REPO, 'scripts', 'misc', 'deobf_depth.js'));
-const L = loadLoupe({});
-
-const argv = process.argv.slice(2);
-const flag = (n) => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : null; };
-const nums = argv.filter((a, i) => /^\d+$/.test(a) && !/^--/.test(argv[i - 1] || ''));
-const SEEDS = +(nums[0] || 400), START = +(nums[1] || 1);
-const BIG = argv.includes('--big');
-const LABELS = argv.includes('--labels');
-const JSON_OUT = flag('--json');
-const KEEP = flag('--keep');
-const SHOW = argv.includes('--show');
+let BIG = false, LABELS = false;
 
 let rnd;
 function rng(seed) {
@@ -120,9 +108,16 @@ function unlit(s) {
   return m[1].replace(/\\(.)/g, (x, c) => ({ n: '\n', t: '\t', r: '\r' }[c] || c));
 }
 
-let wrong = 0, unsound = 0, resolved = 0, total = 0, slow = 0;
-const seeds = {};
-for (let seed = START; seed < START + SEEDS; seed++) {
+// Seeds `start` to `start + seeds - 1` through `L` (a loadLoupe()):
+// the counts, and each seed's outcome. `log` gets a line per finding.
+function fuzz(L, opts) {
+  const o = opts || {};
+  const START = o.start || 1, SEEDS = o.seeds || 400, KEEP = o.keep || null, SHOW = !!o.show;
+  const log = o.log || (() => {});
+  BIG = !!o.big; LABELS = !!o.labels;
+  let wrong = 0, unsound = 0, resolved = 0, total = 0, slow = 0;
+  const seeds = {};
+  for (let seed = START; seed < START + SEEDS; seed++) {
   rnd = rng(seed * 7919);
   const src = prog();
   // Node's line with no argument (`out`), and with one (`out1`).
@@ -140,23 +135,39 @@ for (let seed = START; seed < START + SEEDS; seed++) {
   const b = L.ScriptEval.makeBudget({ ms: 20000 });
   const t0 = Date.now();
   let r;
-  try { r = L.JsEval.run([src], b)[0]; } catch (e) { console.log('THROW seed', seed, e && e.message); seeds[seed] = 'throw'; continue; }
+  try { r = L.JsEval.run([src], b)[0]; } catch (e) { log('THROW seed ' + seed + ' ' + (e && e.message)); seeds[seed] = 'throw'; continue; }
   const ms = Date.now() - t0;
-  if (ms > 3000) { slow++; console.log('SLOW seed', seed, ms + ' ms'); }
+  if (ms > 3000) { slow++; log('SLOW seed ' + seed + ' ' + ms + ' ms'); }
   const v = unlit(r.text.trim().split('\n').pop());
-  if (SHOW) console.log('--- seed ' + seed + '\n' + src + 'node: ' + out + '\neval: ' + r.text.trim().split('\n').pop() + (r.stopped ? '  (stopped: ' + r.stopped + ')' : ''));
+  if (SHOW) log('--- seed ' + seed + '\n' + src + 'node: ' + out + '\neval: ' + r.text.trim().split('\n').pop() + (r.stopped ? '  (stopped: ' + r.stopped + ')' : ''));
   if (v === null) { seeds[seed] = 'unresolved'; continue; }
   resolved++;
   // Right for no argument, but not for one: the value depends on what
   // the evaluator does not know, and it claimed to know it.
-  if (v === out && out1 !== out) { unsound++; seeds[seed] = 'unsound'; console.log('UNSOUND seed', seed, 'node(0)=', JSON.stringify(out), 'node(1)=', JSON.stringify(out1), 'eval=', JSON.stringify(v)); continue; }
+  if (v === out && out1 !== out) { unsound++; seeds[seed] = 'unsound'; log('UNSOUND seed ' + seed + ' node(0)=' + JSON.stringify(out) + ' node(1)=' + JSON.stringify(out1) + ' eval=' + JSON.stringify(v)); continue; }
   if (v === out) { seeds[seed] = 'right'; continue; }
   wrong++;
   seeds[seed] = 'wrong';
   if (KEEP) { fs.mkdirSync(KEEP, { recursive: true }); fs.writeFileSync(path.join(KEEP, 'wrong-' + seed + '.js'), src); }
-  console.log('WRONG seed', seed, 'node=', JSON.stringify(out), 'eval=', JSON.stringify(v), 'stopped=', r.stopped, 'cut=', r.counts && r.counts.loopsCut);
+  log('WRONG seed ' + seed + ' node=' + JSON.stringify(out) + ' eval=' + JSON.stringify(v) + ' stopped=' + r.stopped + ' cut=' + (r.counts && r.counts.loopsCut));
+  }
+  return { summary: { start: START, seeds: SEEDS, big: BIG, labels: LABELS, total, resolved, wrong, unsound, slow }, seeds };
 }
-const summary = { start: START, seeds: SEEDS, big: BIG, labels: LABELS, total, resolved, wrong, unsound, slow };
-console.log(JSON.stringify(summary));
-if (JSON_OUT) fs.writeFileSync(JSON_OUT, JSON.stringify({ summary, seeds }, null, 1));
-process.exitCode = wrong || unsound ? 1 : 0;
+
+module.exports = { fuzz };
+
+if (require.main === module) {
+  const argv = process.argv.slice(2);
+  const flag = (n) => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : null; };
+  const nums = argv.filter((a, i) => /^\d+$/.test(a) && !/^--/.test(argv[i - 1] || ''));
+  const REPO = process.env.REPO || path.resolve(__dirname, '..', '..');
+  const { loadLoupe } = require(path.join(REPO, 'scripts', 'misc', 'deobf_depth.js'));
+  const res = fuzz(loadLoupe({}), {
+    seeds: +(nums[0] || 400), start: +(nums[1] || 1), big: argv.includes('--big'), labels: argv.includes('--labels'),
+    keep: flag('--keep'), show: argv.includes('--show'), log: (l) => console.log(l),
+  });
+  console.log(JSON.stringify(res.summary));
+  const out = flag('--json');
+  if (out) fs.writeFileSync(out, JSON.stringify(res, null, 1));
+  process.exitCode = res.summary.wrong || res.summary.unsound ? 1 : 0;
+}

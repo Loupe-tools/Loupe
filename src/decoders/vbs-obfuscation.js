@@ -2556,7 +2556,7 @@ Object.assign(EncodedContentDetector.prototype, {
       out.push({
         type: 'script-eval', lang: 'vbs', technique: 'VBScript deobfuscation',
         raw, offset: reg.s, length: reg.e - reg.s,
-        deobfuscated: r.text, layers: r.layers, resolved: r.resolved, stopped: r.stopped, hides,
+        deobfuscated: r.text, layers: r.layers, resolved: r.resolved, stopped: r.stopped, hides, sinks: hides,
       });
     });
     return out;

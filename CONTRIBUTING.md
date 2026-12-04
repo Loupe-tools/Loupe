@@ -917,28 +917,47 @@ keep:
 - **Unknown stays unknown.** A value the evaluator cannot know (a host
   object's answer, `Environ`, a file read) is an `unk` value, written
   back as the script's own text; never a guess. A branch on an unknown
-  condition runs each arm on copy-on-write variables and makes what they
-  disagree on unknown; an unknown exit from a loop stops the loop, and
-  what follows that exit in its list runs as an arm (JavaScript).
+  condition runs each arm on copy-on-write variables (and, in
+  JavaScript, copy-on-write arrays and objects: `touch` before any change
+  in place) and makes what they disagree on unknown (an array or object
+  item by item when the arms leave it the same shape). A loop on unknown
+  values runs its passes as arms until a pass changes nothing; what
+  follows an unknown exit in its list runs as an arm (JavaScript). A
+  place that may have thrown without the evaluator following it (a call
+  it does not know, a value it read as unknown, a cut loop) runs the
+  `catch` around it as an arm, on what the `try` block may have left.
+  `node scripts/misc/js_eval_fuzz.js` checks JavaScript against Node on
+  random programs: a value the evaluator gives must be Node's.
 - **A loop ends.** One loop runs on the steps left but a reserve
   (`loop` in jscript-obfuscation.js and ps-obfuscation.js); past it,
   the loop is cut short, what it wrote becomes unknown (JavaScript: the
-  variables, arrays and objects it changed, through any call, noted as
-  they happen by `wroteVar` / `wroteObj`; a new place a script's value
-  is written must note it there; PowerShell: what it assigns), and the
-  script goes on. Never leave a half-built value behind a cut.
+  variables, arrays, objects and regular expressions it changed, through
+  any call, noted as they happen by `wroteVar` / `touch`; a new place a
+  script's value is written must note it there; PowerShell: every write
+  to a scope's variables (`VarMap`), the environment variables and
+  functions it set, and every array, hashtable and object its scopes
+  reach), its remaining passes run as arms, and the script goes on; a
+  loop holding a `return` or a `break` to an outer label leaves what
+  follows it unknown. Never leave a half-built value behind a cut.
 - **The parser decides what is JavaScript.** The JavaScript finder reads
   any text that is not a binary (`JsEval.readsAsJs`: the share of tokens
-  in statements it kept), and its size rules count code
-  (`ScriptEval.codeSize`), not characters. A statement it cannot read is
-  dropped alone and counted with the construct where reading stopped.
+  in statements it kept; text not tagged JavaScript must also hold what
+  only JavaScript writes, `JsEval.jsOnly`, since Python's and
+  PowerShell's assignments read as JavaScript too), and its size rules
+  count code (`ScriptEval.codeSize`), not characters. Text the earlier
+  token gate let in (string-building tokens, and the JavaScript tag or
+  JavaScript's signs) runs whatever the parser says. A statement it
+  cannot read is dropped alone and counted with the construct where
+  reading stopped.
 - **A stop says so.** A candidate carries `stopped` (and, for
   JavaScript, `counts`: statements dropped and why, calls not followed
   by name, loops cut). One that is not worth a finding, and a skip for
   size, becomes an `analysisIncomplete` row (a `script-eval-incomplete`
   stub from the root scan, `_scriptEvalNote`) when the script shows what
   libraries do not (`ScriptEval.hides`, or member names glued from
-  literal pieces); a library stays quiet.
+  literal pieces); a library stays quiet. A loop cut short is noted only
+  for a script that runs or fetches what it builds (`ScriptEval.sinks`)
+  or hides its names: a WSH script that counts and prints is not.
   `node scripts/misc/script_eval_counts.js list.txt` prints the counts
   over a list of files, which is how what to model next is chosen.
 - **The rewrite only replaces what one value explains.** An expression

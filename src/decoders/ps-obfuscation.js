@@ -6497,7 +6497,7 @@ Object.assign(EncodedContentDetector.prototype, {
       type: 'script-eval', lang: 'ps', technique: 'PowerShell deobfuscation',
       raw: text, offset: 0, length: text.length,
       deobfuscated: r.text, layers: r.layers, resolved: r.resolved, stopped: r.stopped,
-      builtNames: r.builtNames, hides, counts: r.counts,
+      builtNames: r.builtNames, hides, sinks: hides, counts: r.counts,
     }];
   },
 });
