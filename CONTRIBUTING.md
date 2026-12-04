@@ -938,7 +938,11 @@ keep:
   location: variables through `put` / `setCell`, array slots and
   properties through `store` / `setProp`, new arrays through `newArr`;
   a piece cut from a string goes through `ScriptEval.own` (the engine
-  keeps a long piece as a view of the whole string). A regular
+  keeps a long piece as a view of the whole string), and text built a
+  piece at a time (per match, per character, per run) through
+  `ScriptEval.TextBuf` (`s += piece` keeps every piece as a node of its
+  own until the string is read, and a string the script keeps may never
+  be). A regular
   expression the script built runs only through `regexCall`, which
   checks `regexCost` first. `script-eval.js` says what the memory
   estimate counts; `tests/unit/script-eval.test.js` and
