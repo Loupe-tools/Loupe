@@ -336,10 +336,14 @@ const PsEval = (() => {
     'notcontains', 'in', 'notin', 'split', 'join', 'is', 'isnot', 'as', 'shl', 'shr']);
   const KEYWORDS = new Set(['if', 'foreach', 'for', 'while', 'do', 'switch', 'function', 'filter', 'workflow', 'try', 'trap',
     'return', 'break', 'continue', 'throw', 'exit', 'param', 'class', 'enum', 'using', 'data', 'configuration']);
- // What a node of the tree keeps alive, measured: its object, the
-  // properties the evaluation adds to it (`val`, `vn`), the pieces of text
-  // it holds.
-  const NODE_BYTES = 128;
+  // What a node of the tree costs: its object, the properties the
+  // evaluation adds to it (`val`, `vn`), the pieces of text it holds
+  // (about 128 bytes, measured), and as much again for what parsing it
+  // leaves behind until the next collection. A megabyte of one-character
+  // statements is half a million commands: counted at 128 the memory
+  // budget stopped it at about 190 MB over an idle process, at 208 at
+  // about 170 MB.
+  const NODE_BYTES = 208;
   // Arguments one command may have.
   const MAX_ELEMS = 8192;
   const NUM_RE = /0[xX][0-9a-fA-F]+(?:[lLuU]|kb|mb|gb|tb|pb)?|0[bB][01]+|(?:\d+(?:\.(?!\.)\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?:[dDlL]|[kmgtpKMGTP][bB])?/y; /* safeRegex: builtin */
