@@ -69,6 +69,7 @@ const CmdEval = (() => {
 
   const MAX_LINES = 1 << 16;
   const MAX_CALL = 32;
+  const MAX_SETLOCAL = 32;
   const MAX_RECORDS = 4096;
   // Delimiters between a command's words.
   const isDelim = (c) => c === ' ' || c === '\t' || c === ',' || c === ';' || c === '=' || c === '\u00a0' || c === '\x0b' || c === '\x0c';
@@ -188,9 +189,12 @@ const CmdEval = (() => {
       let i = 0;
       const n = text.length;
       while (i < n) {
+        // The run up to the next caret or `!`, in one piece.
+        let j = i;
+        while (j < n) { const x = text.charCodeAt(j); if (x === 94 || x === 33) break; j++; }
+        if (j > i) { out += text.slice(i, j); i = j; if (out.length > this.b.maxString) fail(); if (i >= n) break; }
         const c = text[i];
         if (c === '^') { if (i + 1 < n) out += text[i + 1]; i += 2; continue; }
-        if (c !== '!') { out += c; i++; continue; }
         let k = text.indexOf('!', i + 1);
         if (k < 0) { i++; continue; }
         // `!VAR:str=repl!`: the string to replace runs to the `=` and may
@@ -252,6 +256,10 @@ const CmdEval = (() => {
         if (inBlock && p.s[p.i] === ')') break;
         const pipe = this.parsePipe(p, inBlock);
         if (pipe) items.push({ op, pipe });
+        // However they are separated (`&`, `&&`, a line break inside a
+        // block or after a caret): a logical line of a megabyte of
+        // continued lines is hundreds of thousands of commands.
+        if (items.length > MAX_LINES) fail();
         const c = p.s[p.i], d = p.s[p.i + 1];
         if (c === '&' && d === '&') { op = '&&'; p.i += 2; continue; }
         if (c === '|' && d === '|') { op = '||'; p.i += 2; continue; }
@@ -273,6 +281,7 @@ const CmdEval = (() => {
       for (;;) {
         const c = this.parseCmd(p, inBlock);
         if (c) cmds.push(c);
+        if (cmds.length > MAX_LINES) fail();
         if (p.s[p.i] === '|' && p.s[p.i + 1] !== '|') { p.i++; continue; }
         break;
       }
@@ -298,27 +307,32 @@ const CmdEval = (() => {
       const lw = w.toLowerCase();
       if (lw === 'rem' || lw.startsWith('::')) { while (p.i < p.n && p.s[p.i] !== '\n') p.i++; return null; }
       if (lw === 'if' || lw === 'for') return this.parseControl(p, lw, inBlock);
+      // The command's text is taken in runs between the characters that
+      // change it (a caret, a redirection), not a character at a time: a
+      // megabyte command would otherwise be a million string pieces.
       let text = '';
       let q = false;
+      let from = p.i;
+      const flush = (to) => { if (to > from) { text += p.s.slice(from, to); if (text.length > this.b.maxString) fail(); } };
       const isEcho = /^echo/.test(lw);
       while (p.i < p.n) {
         const c = p.s[p.i];
-        if (c === '"') { q = !q; text += c; p.i++; continue; }
-        if (q) { if (c === '\n') break; text += c; p.i++; continue; }
+        if (c === '"') { q = !q; p.i++; continue; }
+        if (q) { if (c === '\n') break; p.i++; continue; }
         if (c === '^') {
+          flush(p.i);
           const d = p.s[p.i + 1];
-          if (d === '\n') { p.i += 2; continue; }
-          if (d !== undefined) text += d;
+          // The character after a caret is kept, a line break dropped.
+          from = d === '\n' ? p.i + 2 : p.i + 1;
           p.i += 2;
           continue;
         }
         if (c === '&' || c === '|' || c === '\n') break;
         if (c === ')' && inBlock && !isEcho) break;
-        if (c === '<' || c === '>' || ((c === '1' || c === '2') && p.s[p.i + 1] === '>' && (p.i === start || isDelim(p.s[p.i - 1])))) { this.skipRedirect(p); continue; }
-        text += c;
+        if (c === '<' || c === '>' || ((c === '1' || c === '2') && p.s[p.i + 1] === '>' && (p.i === start || isDelim(p.s[p.i - 1])))) { flush(p.i); this.skipRedirect(p); from = p.i; continue; }
         p.i++;
       }
-      if (text.length > this.b.maxString) fail();
+      flush(Math.min(p.i, p.n));
       return { k: 'cmd', text };
     }
 
@@ -468,6 +482,9 @@ const CmdEval = (() => {
         const expanded = this.percent(line, ctx);
         let seq;
         this.nest = 0;
+        // A line of more separators than a line may have commands is
+        // not read (parseSeq would fail once it had built them all).
+        if (separators(expanded) > MAX_LINES) continue;
         try { seq = this.parseLine(expanded); } catch (e) { if (e === FAIL) continue; throw e; }
         const r = this.runSeq(seq, ctx, depth, null);
         if (r && r.exit) return r;
@@ -564,12 +581,19 @@ const CmdEval = (() => {
           return this.runCmd({ k: 'cmd', text: t }, ctx, depth, out, input);
         }
         case 'setlocal': {
-          ctx.stack.push({ env: new Map(ctx.env), delayed: ctx.delayed });
+          // cmd.exe refuses a 33rd level ("Maximum setlocal recursion
+          // level reached"). Each level is a copy of the variables,
+          // charged as such and given back at `endlocal`.
+          if (ctx.stack.length >= MAX_SETLOCAL) return null;
+          const held = ctx.env.size * 64 + 64;
+          this.b.work(ctx.env.size * 4);
+          this.b.hold(held);
+          ctx.stack.push({ env: new Map(ctx.env), delayed: ctx.delayed, held });
           if (/enabledelayedexpansion/i.test(rest)) ctx.delayed = true;
           if (/disabledelayedexpansion/i.test(rest)) ctx.delayed = false;
           return null;
         }
-        case 'endlocal': { const s = ctx.stack.pop(); if (s) { ctx.env = s.env; ctx.delayed = s.delayed; } return null; }
+        case 'endlocal': { const s = ctx.stack.pop(); if (s) { ctx.env = s.env; ctx.delayed = s.delayed; this.b.release(s.held); } return null; }
         case 'goto': { const l = rest.replace(/^[\s,;=]+:?/, '').split(/[\s,;=]/)[0].toLowerCase(); return { goto: l === 'eof' ? ':eof' : l }; }
         case 'exit': return { exit: true };
         case 'rem': case 'title': case 'color': case 'cls': case 'pause': case 'chcp': case 'ver': case 'cd': case 'chdir': case 'pushd': case 'popd': case 'prompt':
@@ -845,6 +869,14 @@ const CmdEval = (() => {
     }
   }
 
+  // Characters that may end a command (`&`, `|`, a line break), counted
+  // up to a little past MAX_LINES.
+  function separators(t) {
+    let n = 0;
+    for (let i = 0; i < t.length && n <= MAX_LINES; i++) { const c = t.charCodeAt(i); if (c === 38 || c === 124 || c === 10) n++; }
+    return n;
+  }
+
   // Empty quotes inside a word outside quotes (`ce""rtutil`) go, as the
   // program receives the word; `""` inside quotes is a quote and stays.
   function dropEmptyQuotes(t) {
@@ -881,22 +913,32 @@ const CmdEval = (() => {
 
   // Lines, with a caret at the end joining the next one and a block's
   // lines kept together until it closes.
+  //
+  // A logical line is gathered as a list of its pieces and joined once:
+  // cutting the caret off a growing string (`cur.slice(0, -1)`) copies
+  // all of it each time, and a megabyte of `^` lines is one logical line.
   function splitLines(text, budget) {
     budget.work(text.length);
     const raw = text.replace(/\r\n?/g, '\n').split('\n');
     const out = [];
-    let cur = '';
+    let parts = [];
+    let len = 0;
     let depth = 0;
     for (const l of raw) {
-      cur += (cur ? '\n' : '') + l;
-      if (/\^$/.test(l) && !/\^\^$/.test(l)) { cur = cur.slice(0, -1); continue; }
+      if (len) { parts.push('\n'); len++; }
+      const cont = l.charCodeAt(l.length - 1) === 94 && !/\^\^$/.test(l);
+      const piece = cont ? l.slice(0, -1) : l;
+      parts.push(piece);
+      len += piece.length;
+      if (cont) continue;
       depth += openParens(l);
       if (depth > 0 && depth < 64) continue;
       depth = 0;
-      out.push(cur);
-      cur = '';
+      out.push(parts.join(''));
+      parts = [];
+      len = 0;
     }
-    if (cur) out.push(cur);
+    if (len) out.push(parts.join(''));
     return out;
   }
 
