@@ -89,13 +89,33 @@ Object.assign(EncodedContentDetector.prototype, {
     // alert js/remote-property-injection. (Single-character keys make
     // exploitation impossible in practice, but Map is also marginally faster
     // for high-cardinality alphabets.)
-    const freq = new Map();
-    for (const ch of str) freq.set(ch, (freq.get(ch) || 0) + 1);
+    // Characters below U+0100 are counted in a table (a run of megabytes
+    // costs a few milliseconds, not a map lookup per character); the rest,
+    // by code point, in the Map.
+    const low = new Uint32Array(256);
+    let freq = null;
+    for (let i = 0; i < str.length; i++) {
+      let c = str.charCodeAt(i);
+      if (c < 256) { low[c]++; continue; }
+      if (c >= 0xD800 && c <= 0xDBFF && i + 1 < str.length) {
+        const d = str.charCodeAt(i + 1);
+        if (d >= 0xDC00 && d <= 0xDFFF) { c = 0x10000 + ((c - 0xD800) << 10) + (d - 0xDC00); i++; }
+      }
+      if (!freq) freq = new Map();
+      freq.set(c, (freq.get(c) || 0) + 1);
+    }
     const len = str.length;
     let entropy = 0;
-    for (const f of freq.values()) {
-      const p = f / len;
+    for (let i = 0; i < 256; i++) {
+      if (!low[i]) continue;
+      const p = low[i] / len;
       entropy -= p * Math.log2(p);
+    }
+    if (freq) {
+      for (const f of freq.values()) {
+        const p = f / len;
+        entropy -= p * Math.log2(p);
+      }
     }
     return entropy;
   },
@@ -117,6 +137,22 @@ Object.assign(EncodedContentDetector.prototype, {
   // ── Text decoders ─────────────────────────────────────────────────────────
 
   _tryDecodeUTF8(bytes) {
+    // A large decoded layer is read as text several times over (its
+    // class, its indicators, the next layer's text): it is decoded once,
+    // the text remembered while the bytes live. Each decode of a 16 MiB
+    // inflated layer is a 16 MB string.
+    if (bytes instanceof Uint8Array && bytes.length >= 65536) {
+      const seen = this._utf8Seen || (this._utf8Seen = new WeakMap());
+      const hit = seen.get(bytes);
+      if (hit !== undefined && hit.n === bytes.length) return hit.t;
+      const t = this._tryDecodeUTF8Once(bytes);
+      seen.set(bytes, { n: bytes.length, t });
+      return t;
+    }
+    return this._tryDecodeUTF8Once(bytes);
+  },
+
+  _tryDecodeUTF8Once(bytes) {
     try {
       const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
       // Reject if too many control characters (likely binary). Counted

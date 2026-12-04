@@ -2021,7 +2021,9 @@ Object.assign(EncodedContentDetector.prototype, {
         let inflated;
         try {
           // Bounded: a bomb in the literal stops at the cap.
-          const r = Decompressor.inflateBounded(bytes, 0, dcFormat, PARSER_LIMITS.ENCODED_INFLATE_MAX);
+          const cap = this._inflateCap();
+          const r = cap ? Decompressor.inflateBounded(bytes, 0, dcFormat, cap) : null;
+          this._inflateDone(cap, r);
           inflated = r && r.data;
         } catch (_) { continue; }
         if (!inflated || inflated.length < 4) continue;

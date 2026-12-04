@@ -332,11 +332,17 @@ Object.assign(EncodedContentDetector.prototype, {
     for (const c of wrappedResult.candidates) candidates.push(c);
     const wrappedRanges = wrappedResult.blockRanges;
 
-    // Standard Base64 (including URL-safe variant). The {N,} length
+    // Standard Base64 (including URL-safe variant). The {N} length
     // floor is interpolated so bruteforce mode catches `aGk=` (4 chars
     // → "hi") that the default 40-char gate would silently drop.
+    //
+    // The run is written `X{N}X*`, not `X{N,}`: the engine keeps a
+    // backtracking entry per character of a `{N,}` loop, some 17 bytes
+    // each, and a run of eight million characters (an inflated layer of
+    // 16 MiB) overflows its stack; `X*` after a fixed count reads the run
+    // in place. The same for every run below.
     /* safeRegex: builtin */
-    const b64Re = new RegExp(`[A-Za-z0-9+\\/\\-_]{${minLen},}={0,2}`, 'g');
+    const b64Re = new RegExp(`[A-Za-z0-9+\\/\\-_]{${minLen}}[A-Za-z0-9+\\/\\-_]*={0,2}`, 'g');
     let m;
     while ((m = b64Re.exec(text)) !== null) {
       if (candidates.length >= this.maxCandidatesPerType) break;
@@ -448,7 +454,7 @@ Object.assign(EncodedContentDetector.prototype, {
     if (!this._bruteforce && !this._aggressive && minLen > 24) {
       const seenOffsets = new Set(candidates.map(c => c.offset));
       /* safeRegex: builtin */
-      const rescueRe = new RegExp(`[A-Za-z0-9+\\/\\-_]{24,}={0,2}`, 'g');
+      const rescueRe = new RegExp(`[A-Za-z0-9+\\/\\-_]{24}[A-Za-z0-9+\\/\\-_]*={0,2}`, 'g');
       let rm;
       while ((rm = rescueRe.exec(text)) !== null) {
         if (candidates.length >= this.maxCandidatesPerType) break;
@@ -630,7 +636,7 @@ Object.assign(EncodedContentDetector.prototype, {
 
     // Continuous hex strings
     /* safeRegex: builtin */
-    const hexContRe = new RegExp(`(?:0x)?([0-9a-fA-F]{${minLen},})`, 'g');
+    const hexContRe = new RegExp(`(?:0x)?([0-9a-fA-F]{${minLen}}[0-9a-fA-F]*)`, 'g');
     let m;
     while ((m = hexContRe.exec(text)) !== null) {
       if (candidates.length >= this.maxCandidatesPerType) break;
@@ -712,7 +718,7 @@ Object.assign(EncodedContentDetector.prototype, {
     // ("Hi") is a perfectly valid candidate.
     const hexEscMin = this._bruteforce ? 2 : (this._aggressive ? 8 : 16);
     /* safeRegex: builtin */
-    const hexEscRe = new RegExp(`(?:\\\\x[0-9a-fA-F]{2}){${hexEscMin},}`, 'g');
+    const hexEscRe = new RegExp(`(?:\\\\x[0-9a-fA-F]{2}){${hexEscMin}}(?:\\\\x[0-9a-fA-F]{2})*`, 'g');
     while ((m = hexEscRe.exec(text)) !== null) {
       if (candidates.length >= this.maxCandidatesPerType) break;
       const raw = m[0];
@@ -788,7 +794,7 @@ Object.assign(EncodedContentDetector.prototype, {
     for (const c of wrappedB32Result.candidates) candidates.push(c);
     const wrappedB32Ranges = wrappedB32Result.blockRanges;
 
-    const b32Re = /[A-Z2-7]{40,}={0,6}/g;
+    const b32Re = /[A-Z2-7]{40}[A-Z2-7]*={0,6}/g;
     let m;
     while ((m = b32Re.exec(text)) !== null) {
       if (candidates.length >= this.maxCandidatesPerType) break;

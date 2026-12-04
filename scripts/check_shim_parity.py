@@ -86,6 +86,7 @@ MIRRORS = [
             "SCRIPT_EVAL_MAX_MEMORY",
             "SCRIPT_EVAL_REGEX_COST",
             "ENCODED_INFLATE_MAX",
+            "ENCODED_INFLATE_TOTAL",
         ],
     },
     {
