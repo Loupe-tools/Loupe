@@ -116,10 +116,10 @@ class SvgRenderer {
     },
     { key: 'xor', label: 'Per-byte XOR loop',
       patterns: [
-        /\.charCodeAt\s*\([^)]*\)\s*\^/,
-        /String\.fromCharCode\s*\([^)]*\^[^)]*\)/,
+        /\.charCodeAt\s*\([^()]*\)\s*\^/,
+        /String\.fromCharCode\s*\((?:[^)S]|S(?!tring\.fromCharCode))*\^(?:[^)S]|S(?!tring\.fromCharCode))*\)/,
         /\^\s*0x[0-9a-f]{2}\b/i,
-        /\bfor\b[^{]*\{[^}]*\^=\s*[^;]*;[^}]*charCodeAt/,
+        /\{(?<=\bfor\b[^{]*\{)[^{}]*\^=[^;]*;[^}]*charCodeAt/,
       ]
     },
     { key: 'reverse', label: 'String reversal chain',
@@ -136,7 +136,7 @@ class SvgRenderer {
     },
     { key: 'chararr', label: 'String.fromCharCode with large numeric array',
       patterns: [
-        /String\.fromCharCode\s*\(\s*(?:\d{1,3}\s*,\s*){8,}\d{1,3}\s*\)/,
+        /String\.fromCharCode\s*\(\s*(?:\d{1,3}\s*,\s*){8,65536}\d{1,3}\s*\)/,
         /String\.fromCharCode\.apply\s*\(\s*(?:null|this)\s*,\s*\[/,
       ]
     },
@@ -211,7 +211,12 @@ class SvgRenderer {
     previewPane.className = 'svg-preview-pane';
 
     // Strip DOCTYPE (with optional internal subset) before injection.
-    const previewText = text.replace(/<!DOCTYPE[^[>]*\[[^\]]*\]>/gi, '').replace(/<!DOCTYPE[^>]*>/gi, '');
+    // (Each only up to its last closer: an opener after it has none to
+    // reach, and would scan the rest of the text.)
+    const subsetEnd = text.lastIndexOf(']>') + 2;
+    const noSubset = text.slice(0, subsetEnd).replace(/<!DOCTYPE[^[>]*\[[^\]]*\]>/gi, '') + text.slice(subsetEnd);
+    const gtEnd = noSubset.lastIndexOf('>') + 1;
+    const previewText = noSubset.slice(0, gtEnd).replace(/<!DOCTYPE[^>]*>/gi, '') + noSubset.slice(gtEnd);
 
     const wrapStyle =
       'html,body{margin:0;padding:16px;display:flex;justify-content:center;align-items:center;min-height:100vh;box-sizing:border-box;' +
@@ -371,8 +376,9 @@ class SvgRenderer {
       // concatenated inline into docs/index.html's inline script bundle,
       // terminating it early.
       const re = /<script[\s>][\s\S]*?<\/script\b[^>]*>/gi;
+      const upTo = text.slice(0, lastCloseTagEnd(text, 'script'));
       let mm;
-      while ((mm = re.exec(text)) !== null) {
+      while ((mm = re.exec(upTo)) !== null) {
         scriptRanges.push({ offset: mm.index, length: mm[0].length, text: mm[0], taken: false });
       }
     }
@@ -439,8 +445,9 @@ class SvgRenderer {
     // Regex fallback for scripts in CDATA or entity-encoded.
     // Closing `<\/script\b[^>]*>` mirrors the HTML parser (js/bad-tag-filter #58).
     const scriptRegex = /<script[\s>][\s\S]*?<\/script\b[^>]*>/gi;
+    const scriptUpTo = text.slice(0, lastCloseTagEnd(text, 'script'));
     let scriptMatch;
-    while ((scriptMatch = scriptRegex.exec(text)) !== null) {
+    while ((scriptMatch = scriptRegex.exec(scriptUpTo)) !== null) {
       if (scriptEls.length === 0) {
         pushExternalRef(findingsRef,{
           type: IOC.PATTERN,
@@ -527,7 +534,7 @@ class SvgRenderer {
     for (const fo of foreignObjects) {
       const html = fo.innerHTML || '';
       const hasForm = /<form[\s>]/i.test(html);
-      const hasPassword = /<input[^>]+type\s*=\s*["']?password/i.test(html);
+      const hasPassword = /<input(?:[^<>]|<(?!input))+type\s*=\s*["']?password/i.test(html);
       const hasIframe = /<iframe[\s>]/i.test(html);
       const hasEmbed = /<(?:embed|object)[\s>]/i.test(html);
       const hasScript = /<script[\s>]/i.test(html);
@@ -605,7 +612,7 @@ class SvgRenderer {
     const sniffedBlobTypes = [];
     const seenBlobPrefix = new Set();
 
-    const dataUriRegex = /data:\s*([^;,\s]+)(?:;([^,\s]+))?\s*,\s*([A-Za-z0-9+/=]{20,})/g;
+    const dataUriRegex = /data:\s*([^;,\s:]+)(?:;([^,\s:]+))?\s*,\s*([A-Za-z0-9+/=]{20,})/g;
     let dataMatch;
     while ((dataMatch = dataUriRegex.exec(text)) !== null) {
       const mimeType = dataMatch[1].toLowerCase();
@@ -741,7 +748,7 @@ class SvgRenderer {
       // Check inline styles for url()
       const style = el.getAttribute('style');
       if (style) {
-        const urlMatches = style.matchAll(/url\s*\(\s*['"]?([^'")\s]+)['"]?\s*\)/gi);
+        const urlMatches = style.matchAll(/url\s*\(\s*['"]?([^'"()\s]+)['"]?\s*\)/gi);
         for (const m of urlMatches) {
           const u = m[1].trim();
           if (u && /^(?:https?:|\/\/|ftp:|data:)/i.test(u)) urls.add(u);
@@ -752,7 +759,7 @@ class SvgRenderer {
     const styleEls = parseError ? [] : doc.querySelectorAll('style');
     for (const sty of styleEls) {
       const cssText = sty.textContent || '';
-      const urlMatches = cssText.matchAll(/url\s*\(\s*['"]?([^'")\s]+)['"]?\s*\)/gi);
+      const urlMatches = cssText.matchAll(/url\s*\(\s*['"]?([^'"()\s]+)['"]?\s*\)/gi);
       for (const m of urlMatches) {
         const u = m[1].trim();
         if (u && /^(?:https?:|\/\/|ftp:|data:)/i.test(u)) urls.add(u);
@@ -850,7 +857,7 @@ class SvgRenderer {
     }
 
     // ── 7. Entity/DTD references in raw text ─────────────────────────────
-    const entityMatch = text.match(/<!ENTITY\s[^>]*>/i);
+    const entityMatch = text.slice(0, text.lastIndexOf('>') + 1).match(/<!ENTITY\s[^>]*>/i);
     if (entityMatch) {
       pushExternalRef(findingsRef,{
         type: IOC.PATTERN,
@@ -862,7 +869,7 @@ class SvgRenderer {
       });
       setRisk('high');
     }
-    const dtdMatch = text.match(/<!DOCTYPE[^>]+SYSTEM\s[^>]*>/i);
+    const dtdMatch = text.match(/<!DOCTYPE[^<>]+SYSTEM\s[^>]*>/i);
     if (dtdMatch) {
       pushExternalRef(findingsRef,{
         type: IOC.PATTERN,
@@ -886,7 +893,8 @@ class SvgRenderer {
     let prevScriptStrip;
     do {
       prevScriptStrip = textWithoutScripts;
-      textWithoutScripts = textWithoutScripts.replace(stripScriptRe, '');
+      const upTo = lastCloseTagEnd(textWithoutScripts, 'script');
+      textWithoutScripts = textWithoutScripts.slice(0, upTo).replace(stripScriptRe, '') + textWithoutScripts.slice(upTo);
     } while (textWithoutScripts !== prevScriptStrip);
     this._checkJsSuspicious(textWithoutScripts, findingsRef, setRisk, true);
 
@@ -925,7 +933,7 @@ class SvgRenderer {
     }
 
     // ── 9. Meta refresh / redirect in foreignObject ──────────────────────
-    const metaRefreshRegex = /<meta[^>]+http-equiv\s*=\s*["']?refresh[^>]+content\s*=\s*["']?\d+;\s*url\s*=\s*([^"'\s>]+)/gi;
+    const metaRefreshRegex = /<meta(?:[^<>]|<(?!meta))+http-equiv\s*=\s*["']?refresh(?:[^<>]|<(?!meta))+content\s*=\s*["']?\d+;\s*url\s*=\s*([^"'\s>]+)/gi;
     let metaMatch;
     while ((metaMatch = metaRefreshRegex.exec(text)) !== null) {
       pushExternalRef(findingsRef,{

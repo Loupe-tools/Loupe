@@ -706,7 +706,7 @@ class ElfRenderer {
       info.version = readVarintStr();
       const mod = readVarintStr();
       if (mod && mod.length > 32) {
-        const trimmed = mod.replace(/^\x00+|[\x00\xff]+$/g, '');
+        const trimmed = mod.replace(/^\x00+/, '').replace(/(?<![\x00\xff])[\x00\xff]+$/, '');
         info.mod = trimmed;
         const settingLines = trimmed.split('\n');
         for (const line of settingLines) {

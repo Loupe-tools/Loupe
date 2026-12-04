@@ -265,7 +265,7 @@ class PkgRenderer {
           analysisIncomplete(f, 'an install script could not be read: `' + String(s.path || s.name).replace(/`/g, "'").slice(0, 120) + '`', 'its data would not decompress', 'medium');
         }
         if (!body) continue;
-        if (/\b(curl|wget)\b[^\n|]*\|\s*(ba)?sh\b/i.test(body)) {
+        if (/(?:^|[\n|])(?=([^\n|]*?\b(?:curl|wget)\b))\1[^\n|]*\|\s*(?:ba)?sh\b/i.test(body)) {
           pushIOC(f, {
             type: IOC.PATTERN,
             url: `Install script "${s.name}" uses curl|bash / wget|sh download-and-execute`,

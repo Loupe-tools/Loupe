@@ -236,7 +236,7 @@ class RegRenderer {
         add(IOC.UNC_PATH, data, 'high');
       } else if (exeRe.test(data)) {
         // Bare executable reference with no drive letter
-        const m = data.match(/[\w.\-]+\.(?:exe|dll|bat|cmd|vbs|js|ps1|hta|scr|com|pif|sys|ocx|cpl)\b/i);
+        const m = data.match(/(?<![\w.\-])[\w.\-]+\.(?:exe|dll|bat|cmd|vbs|js|ps1|hta|scr|com|pif|sys|ocx|cpl)\b/i);
         if (m) add(IOC.PROCESS, m[0], v.isSuspicious ? 'high' : 'medium');
       }
     }

@@ -52,7 +52,7 @@ class DocBinaryRenderer {
     if (!text && ccpText > 0) text = this._direct(wd, dv, ccpText);
     if (!text) text = this._scan(wd, dv);
     return text.split(/[\r\x07]/)
-      .map(s => s.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').replace(/\x13[^\x15]*\x15/g, '').trim())
+      .map(s => { s = s.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, ''); const e = s.lastIndexOf('\x15') + 1; return (s.slice(0, e).replace(/\x13[^\x15]*\x15/g, '') + s.slice(e)).trim(); })
       .filter((s, i) => s.length > 0 || i > 0);
   }
 

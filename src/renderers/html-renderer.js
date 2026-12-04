@@ -265,7 +265,7 @@ class HtmlRenderer {
     {
       const hasClipboard = /navigator\.clipboard\.writetext|document\.execcommand\s*\(\s*['"]copy|clipboarddata/i.test(scanText);
       const hasPayload = /powershell|mshta|cmd\s*\/c|cmd\.exe|regsvr32|certutil|bitsadmin|wscript|cscript/i.test(scanText);
-      const hasInstruction = /press\s+win\s*\+\s*r|win\+r|ctrl\s*\+\s*v|paste|verify\s+you\s+are\s+human|captcha|i\s*'?\s*m\s+not\s+a\s+robot|click\s+to\s+verify/i.test(scanText);
+      const hasInstruction = /press\s+win\s*\+\s*r|win\+r|ctrl\s*\+\s*v|paste|verify\s+you\s+are\s+human|captcha|i\s*(?:'\s*)?m\s+not\s+a\s+robot|click\s+to\s+verify/i.test(scanText);
       if (hasClipboard && (hasPayload || hasInstruction)) {
         pushExternalRef(f, {
           type: IOC.PATTERN,
@@ -288,7 +288,7 @@ class HtmlRenderer {
     // `matchAll` passes. The capture groups disambiguate which branch
     // hit so we can report the right tag in the finding.
     {
-      const dataUriRE = /<(iframe|embed|object)\b[^>]+src\s*=\s*["']?\s*data:(?!image\/)|<(img)\b[^>]+src\s*=\s*["']?\s*data:text\/html/gi;
+      const dataUriRE = /<(iframe|embed|object)\b(?:[^<>]|<(?!(?:iframe|embed|object|img)))+src\s*=\s*["']?\s*data:(?!image\/)|<(img)\b(?:[^<>]|<(?!(?:iframe|embed|object|img)))+src\s*=\s*["']?\s*data:text\/html/gi;
       for (const m of scanText.matchAll(dataUriRE)) {
         const tag = m[1] || m[2];
         const isImg = tag === 'img';
@@ -320,14 +320,15 @@ class HtmlRenderer {
     // Pattern detection is handled entirely by YARA (auto-scan on file load)
 
     // ── 4. Metadata extraction ───────────────────────────────────────────
-    const titleMatch = text.match(/<title[^>]*>([\s\S]*?)<\/title\b[^>]*>/i);
+    const titleMatch = text.slice(0, lastCloseTagEnd(text, 'title')).match(/<title[^>]*>([\s\S]*?)<\/title\b[^>]*>/i);
     if (titleMatch) {
       // Fixed-point tag strip — a single pass can be bypassed by fragments
       // like "<img" with no closing ">" because the regex is greedy up to
       // the next ">" (js/incomplete-multi-character-sanitization #52).
       let stripped = titleMatch[1];
       let prev;
-      do { prev = stripped; stripped = stripped.replace(/<[^>]*>/g, ''); } while (stripped !== prev);
+      // (Only up to the last `>`: a `<` after it has no tag to end.)
+      do { prev = stripped; const gt = stripped.lastIndexOf('>') + 1; stripped = stripped.slice(0, gt).replace(/<[^>]*>/g, '') + stripped.slice(gt); } while (stripped !== prev);
       f.metadata.title = stripped.trim().slice(0, 200);
     }
 
@@ -357,7 +358,7 @@ class HtmlRenderer {
       // Check inline style for url()
       const style = el.getAttribute('style');
       if (style) {
-        const urlMatches = style.matchAll(/url\s*\(\s*['"]?([^'")\s]+)['"]?\s*\)/gi);
+        const urlMatches = style.matchAll(/url\s*\(\s*['"]?([^'"()\s]+)['"]?\s*\)/gi);
         for (const m of urlMatches) {
           const u = m[1].trim();
           if (u && !seen.has(u)) { seen.add(u); urls.push(u); }

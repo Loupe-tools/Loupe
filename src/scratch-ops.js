@@ -642,7 +642,7 @@ const ScratchOps = (() => {
     if (/"\s*&\s*"|\bDim\b|\bChr\(|\bWScript\./i.test(sample) && !/;\s*$/m.test(sample.slice(0, 2000))) return 'vbs';
     if (/\$[A-Za-z_][\w]*\s*=|-join|\[char\]|Invoke-|\bIEX\b/i.test(sample)) return 'ps';
     if (/<\?php|\$\w+\s*\.\s*['"]/.test(sample)) return 'php';
-    if (/^\s*(?:import|from|def)\s/m.test(sample)) return 'py';
+    if (/^[^\S\r\n\u2028\u2029]*(?:import|from|def)\s/m.test(sample)) return 'py';
     return 'js';
   }
 
@@ -897,7 +897,7 @@ const ScratchOps = (() => {
     for (const fn of DEOB_FINDERS[lang] || []) {
       if (typeof det[fn] !== 'function') continue;
       let found = [];
-      try { found = det[fn](s, { fileType: lang, formatTag: lang === 'applescript' ? 'scpt' : lang === 'vbs' && /^\s*Attribute\s+VB_/im.test(s) ? 'vba' : lang }) || []; }
+      try { found = det[fn](s, { fileType: lang, formatTag: lang === 'applescript' ? 'scpt' : lang === 'vbs' && /^[^\S\r\n\u2028\u2029]*Attribute\s+VB_/im.test(s) ? 'vba' : lang }) || []; }
       catch (e) { if (e && e.name === 'AbortError') throw e; found = []; }
       for (const c of found) {
         if (!c || typeof c.deobfuscated !== 'string' || typeof c.offset !== 'number' || typeof c.length !== 'number') continue;
@@ -984,10 +984,10 @@ const ScratchOps = (() => {
   // the argument has been decoded in place. Returns { text, count }.
   function unwrapCalls(s, name) {
     const want = String(name || '').trim().replace(/\$$/, '');
-    const re = /[A-Za-z_$][\w$.]*\$?\s*\(/g; /* safeRegex: builtin */
+    const re = /[A-Za-z_$][\w$.]{0,255}\$?\s*\(/g; /* safeRegex: builtin */
     let out = '', cur = 0, count = 0, m;
     while ((m = re.exec(s)) !== null) {
-      const fn = m[0].replace(/\s*\($/, '').replace(/\$$/, '');
+      const fn = m[0].replace(/(?<!\s)\s*\($/, '').replace(/\$$/, '');
       const open = m.index + m[0].length - 1;
       const close = closeParen(s, open);
       if (close < 0) continue;
@@ -1035,7 +1035,7 @@ const ScratchOps = (() => {
         const re = /[0-9a-fA-FxX\\,: ]{8,}/g;
         let m;
         while ((m = re.exec(s)) !== null) {
-          const v = m[0].trim().replace(/[,:]+$/, '');
+          const v = m[0].trim().replace(/(?<![,:])[,:]+$/, '');
           if ((v.match(/[0-9a-fA-F]/g) || []).length < 8) continue;
           try { hexDecode(v, false); } catch (_) { continue; }
           push(v);

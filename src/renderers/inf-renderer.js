@@ -14,7 +14,7 @@ class InfSctRenderer {
   static kindOf(text, fileName) {
     const head = String(text || '').slice(0, 4096);
     if (/<\s*(scriptlet|component)[\s>]/i.test(head)) return 'sct';
-    if (/^\s*\[\s*version\s*\]/im.test(head)) return 'inf';
+    if (/^[^\S\r\n\u2028\u2029]*\[\s*version\s*\]/im.test(head)) return 'inf';
     return FileFormat.ext(fileName) === 'sct' ? 'sct' : 'inf';
   }
 
@@ -309,7 +309,7 @@ class InfSctRenderer {
             continue;
           }
           // Embedded exe reference (e.g. ServiceBinary=foo\loupe.exe,bar)
-          const m = val.match(/[\w.\-]+\.(?:exe|dll|bat|cmd|vbs|js|ps1|hta|scr|com|pif|sys|ocx|cpl)\b/i);
+          const m = val.match(/(?<![\w.\-])[\w.\-]+\.(?:exe|dll|bat|cmd|vbs|js|ps1|hta|scr|com|pif|sys|ocx|cpl)\b/i);
           if (m) add(IOC.PROCESS, m[0], 'medium');
         } else if (entry.line) {
           // Bare-line entries (e.g. "loupe.exe,,,0x00000004" in [CopyFiles])
@@ -360,7 +360,7 @@ class InfSctRenderer {
       }
 
       if (currentSection) {
-        const kvMatch = trimmed.match(/^([^=]+?)\s*=\s*(.*)$/);
+        const kvMatch = trimmed.match(/^([^=]*?[^=\s]|\s)\s*=\s*(.*)$/);
         if (kvMatch) {
           const key = kvMatch[1].trim();
           const value = kvMatch[2].trim();
@@ -511,10 +511,8 @@ class InfSctRenderer {
 
     // Fallback regex for scripts
     if (result.scripts.length === 0) {
-      const rx = /<script[^>]*language\s*=\s*["']?([^"'\s>]+)["']?[^>]*>([\s\S]*?)<\/script>/gi;
-      let m;
-      while ((m = rx.exec(text)) !== null) {
-        result.scripts.push({ language: m[1], code: m[2].trim() });
+      for (const b of scriptBlocksWithLanguage(text)) {
+        result.scripts.push({ language: b.language, code: b.code.trim() });
       }
     }
 

@@ -11,7 +11,7 @@ class UrlShortcutRenderer {
     const head = String(text || '').slice(0, 2048);
     if (/<plist[\s>]|<!DOCTYPE\s+plist/i.test(head)) return 'webloc';
     const ext = FileFormat.ext(fileName);
-    if (/^\s*\[/m.test(head)) return ext === 'website' ? 'website' : 'url';
+    if (/^[^\S\r\n\u2028\u2029]*\[/m.test(head)) return ext === 'website' ? 'website' : 'url';
     return (ext === 'webloc' || ext === 'website') ? ext : 'url';
   }
 
@@ -225,7 +225,7 @@ class UrlShortcutRenderer {
     const result = {};
     const lines = text.split(/\r?\n/);
     for (const line of lines) {
-      const m = line.match(/^\s*(\w+)\s*=\s*(.*?)\s*$/);
+      const m = line.match(/^\s*(\w+)\s*=\s*((?:\S(?:.*?\S)?)?)\s*$/);
       if (!m) continue;
       const key = m[1].toLowerCase(), val = m[2];
       if (key === 'url') result.url = val;

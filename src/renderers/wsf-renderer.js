@@ -13,7 +13,7 @@ class WsfRenderer {
     const head = String(text || '').slice(0, 4096);
     if (/<\s*(component|scriptlet)[\s>]/i.test(head)) return 'wsc';
     if (/<\s*(job|package)[\s>]/i.test(head)) return 'wsf';
-    if (/^\s*\[\s*scriptfile\s*\]/im.test(head)) return 'wsh';
+    if (/^[^\S\r\n\u2028\u2029]*\[\s*scriptfile\s*\]/im.test(head)) return 'wsh';
     const ext = FileFormat.ext(fileName);
     return (ext === 'wsc' || ext === 'wsh') ? ext : 'wsf';
   }
@@ -249,10 +249,8 @@ class WsfRenderer {
 
     // Fallback: regex extraction for script blocks
     if (result.scripts.length === 0) {
-      const scriptRx = /<script[^>]*language\s*=\s*["']?([^"'\s>]+)["']?[^>]*>([\s\S]*?)<\/script>/gi;
-      let m;
-      while ((m = scriptRx.exec(text)) !== null) {
-        result.scripts.push({ language: m[1], src: '', code: m[2].trim() });
+      for (const b of scriptBlocksWithLanguage(text)) {
+        result.scripts.push({ language: b.language, src: '', code: b.code.trim() });
       }
     }
 
@@ -260,7 +258,7 @@ class WsfRenderer {
     if (ext === 'wsh') {
       const lines = text.split(/\r?\n/);
       for (const line of lines) {
-        const kv = line.match(/^\s*(\w+)\s*=\s*(.*?)\s*$/);
+        const kv = line.match(/^\s*(\w+)\s*=\s*((?:\S(?:.*?\S)?)?)\s*$/);
         if (kv) {
           result.references.push({ type: kv[1], value: kv[2] });
         }

@@ -1021,8 +1021,8 @@ class EvtxRenderer {
     try {
       switch (type) {
         case 0x00: return ''; // Null
-        case 0x01: return this._readUtf16(bytes, off, size / 2).replace(/\0+$/, ''); // UnicodeString
-        case 0x02: return String.fromCharCode(...bytes.subarray(off, off + size)).replace(/\0+$/, ''); // AnsiString
+        case 0x01: return this._readUtf16(bytes, off, size / 2).replace(/(?<!\0)\0+$/, ''); // UnicodeString
+        case 0x02: return String.fromCharCode(...bytes.subarray(off, off + size)).replace(/(?<!\0)\0+$/, ''); // AnsiString
         case 0x03: return String((bytes[off] << 24) >> 24); // Int8
         case 0x04: return String(bytes[off]); // UInt8
         case 0x05: return String(dv.getInt16(off, true)); // Int16

@@ -19,7 +19,7 @@ class HtaRenderer {
     wrap.appendChild(ban);
 
     // HTA:APPLICATION attributes
-    const htaTag = normalizedText.match(/<HTA:APPLICATION([^>]*)>/i);
+    const htaTag = normalizedText.slice(0, normalizedText.lastIndexOf('>') + 1).match(/<HTA:APPLICATION([^>]*)>/i);
     if (htaTag) {
       const attrs = this._parseAttributes(htaTag[1]);
       if (attrs.length) {
@@ -209,8 +209,9 @@ class HtaRenderer {
     // concatenated inline into docs/index.html's inline script bundle,
     // terminating the whole bundle early.
     const rx = /<script([^>]*)>([\s\S]*?)<\/script\b[^>]*>/gi;
+    const upTo = text.slice(0, lastCloseTagEnd(text, 'script'));
     let m;
-    while ((m = rx.exec(text)) !== null) {
+    while ((m = rx.exec(upTo)) !== null) {
       const attrs = m[1] || '';
       const source = m[2].trim();
       const langMatch = attrs.match(/language\s*=\s*["']?(\w+)/i);
@@ -226,13 +227,13 @@ class HtaRenderer {
 
   _parseAttributes(attrStr) {
     const result = [];
-    const rx = /(\w+)\s*=\s*"([^"]*)"/gi;
+    const rx = /(?<!\w)(\w+)\s*=\s*"([^"]*)"/gi;
     let m;
     while ((m = rx.exec(attrStr)) !== null) {
       result.push([m[1], m[2]]);
     }
     // Also try unquoted
-    const rx2 = /(\w+)\s*=\s*([^\s"]+)/gi;
+    const rx2 = /(?<!\w)(\w+)\s*=\s*([^\s"]+)/gi;
     const seen = new Set(result.map(r => r[0].toLowerCase()));
     while ((m = rx2.exec(attrStr)) !== null) {
       if (!seen.has(m[1].toLowerCase())) {

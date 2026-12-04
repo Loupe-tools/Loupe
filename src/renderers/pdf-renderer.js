@@ -404,7 +404,7 @@ class PdfRenderer {
     // Neither pdf.js nor Loupe's own reading found the document catalog
     // (the root every reader starts from): the structure is damaged, and
     // what hangs from it (the open action, the pages' actions) is unknown.
-    if (!ctx.pdfJsOpened && !ctx.passwordNeeded && !encryptedFile && /\d+\s+\d+\s+obj\b/.test(raw)
+    if (!ctx.pdfJsOpened && !ctx.passwordNeeded && !encryptedFile && /(?<!\d)\d+\s+\d+\s+obj\b/.test(raw)
         && !new RegExp(PdfRenderer._nameRe('Type') + '[\\s\\x00]*' + PdfRenderer._nameRe('Catalog')).test(scan)) { /* safeRegex: builtin */
       analysisIncomplete(f, 'the PDF\'s document catalog could not be found, so what it opens with was not read', 'neither pdf.js nor Loupe could read the structure', 'medium');
     }
@@ -943,7 +943,7 @@ class PdfRenderer {
       }
       // Any filter chain a reader accepts (Flate, LZW, ASCII85…), and in
       // an encrypted file the stream's own key.
-      const hdr = near ? /(\d+)\s+(\d+)\s*$/.exec(raw.slice(Math.max(0, objStart - 24), objStart)) : null;
+      const hdr = near ? /(?<!\d)(\d+)\s+(\d+)\s*$/.exec(raw.slice(Math.max(0, objStart - 24), objStart)) : null;
       const st = { t: 'stream', dict: dv.v, start, end: stop };
       if (hdr && this._crypt) st.crypt = { num: +hdr[1], gen: +hdr[2] };
       const r = await this._decodeStream(st, (v) => v, rawBytes);
@@ -988,7 +988,7 @@ class PdfRenderer {
 
     // 1. Literal and hex strings, read with the PDF lexer ----------------
     for (const v of PdfRenderer._keyStrings(scan, 'JS')) {
-      const src = PdfRenderer._textString(v).replace(/\u0000+$/, '');
+      const src = PdfRenderer._textString(v).replace(/(?<!\u0000)\u0000+$/, '');
       if (src.trim()) out.push({ trigger: '/JS string', source: src });
     }
 
@@ -1031,7 +1031,7 @@ class PdfRenderer {
       // We can reuse `raw` offsets because `_decodeRaw` produces a 1:1
       // latin-1 mapping (each char code ≡ one byte).
       const sAbs = bodyStart + streamM.index + streamM[0].length;
-      const eAbs = endIdx - ((/\r?\n\s*$/.test(raw.slice(0, endIdx))) ? 1 : 0);
+      const eAbs = endIdx - ((/\n[^\S\n]*$/.test(raw.slice(0, endIdx))) ? 1 : 0);
       // More precise: find the "endstream" preceding endobj.
       const endStreamIdx = raw.lastIndexOf('endstream', endIdx);
       const streamEnd = endStreamIdx > sAbs ? endStreamIdx : eAbs;
@@ -1050,7 +1050,7 @@ class PdfRenderer {
 
     // Case B: inline literal — some rare producers emit "<< /JS (src) >>"
     // directly inside the referenced object. We recover the paren-string.
-    const litM = body.match(/\(([\s\S]{1,65536}?)\)/);
+    const litM = body.slice(0, body.lastIndexOf(')') + 1).match(/\(([\s\S]{1,65536}?)\)/);
     if (litM) {
       const src = this._unescapePdfString(litM[1]);
       if (src && src.trim()) return src;
@@ -1061,7 +1061,7 @@ class PdfRenderer {
       try {
         const hex = hexM[1].replace(/\s+/g, '');
         const bytes = hex.match(/.{2}/g).map(h => parseInt(h, 16));
-        return String.fromCharCode(...bytes).replace(/\u0000+$/, '').trim();
+        return String.fromCharCode(...bytes).replace(/(?<!\u0000)\u0000+$/, '').trim();
       } catch (_) { /* skip */ }
     }
     return null;
@@ -1525,7 +1525,7 @@ class PdfRenderer {
     if (!xfaRef) return { present: false, dynamic: false, bodySize: 0, urls: [], scripts: '', scriptList: [], names: [], autoSubmit: [], images: [], packets: [] };
 
     // Dynamic XFA = packet array containing at least the "xdp:xdp" / "config" / "template" pairs
-    const dynamic = /\/XFA\s*\[[^\]]{10,4096}\]/.test(raw) ||
+    const dynamic = /\/XFA\s*\[[^\[\]]{10,4096}\]/.test(raw) ||
                     /<xdp:xdp[\s>]|<config[\s>]|<template[\s>]|<xfa:datasets[\s>]/i.test(raw);
 
     // Pull out any XFA XML bodies (inside stream ... endstream blocks).
@@ -1587,9 +1587,9 @@ class PdfRenderer {
       .replace(/&#(\d+);/g, (_, d) => String.fromCharCode(+d & 0xFFFF)).replace(/&amp;/g, '&');
     const scripts = [];
     const context = PdfRenderer._xfaContexts(raw);
-    const openRe = /<script\b([^>]*)>/gi;
+    const openRe = /<script\b([^<>]*)>/gi;
     let total = 0;
-    const closeRe = /<\/script\b[^>]*>/gi;
+    const closeRe = /<\/script\b[^<>]*>/gi;
     let close = null;
     while ((m = openRe.exec(raw)) !== null && total < 4 * 1024 * 1024 && scripts.length < 5000) {
       const start = m.index + m[0].length;
@@ -1648,6 +1648,18 @@ class PdfRenderer {
       if (!mm) return null;
       return mm[1].replace(/\s+/g, ' ').trim();
     };
+    // `<open>[\s\S]*?<rdf:li…>(…)<close>`, searched after the first `<open>`
+    // and only up to the last `<close>`: each `<rdf:li` tried then has a
+    // closer to reach, where the one regex retried every `<rdf:li` (and
+    // every `<open>`) against the rest of the packet.
+    const pickIn = (open, close, re) => {
+      const i = xmp.indexOf(open);
+      const j = xmp.lastIndexOf(close);
+      if (i < 0 || j < i) return null;
+      const mm = xmp.slice(i + open.length, j + close.length).match(re);
+      if (!mm) return null;
+      return mm[1].replace(/\s+/g, ' ').trim();
+    };
     return {
       creatorTool: pick(/<xmp:CreatorTool>([\s\S]*?)<\/xmp:CreatorTool>/) ||
                    pick(/xmp:CreatorTool="([^"]+)"/),
@@ -1661,9 +1673,9 @@ class PdfRenderer {
                    pick(/xmpMM:DocumentID="([^"]+)"/),
       instanceId:  pick(/<xmpMM:InstanceID>([\s\S]*?)<\/xmpMM:InstanceID>/) ||
                    pick(/xmpMM:InstanceID="([^"]+)"/),
-      creator:     pick(/<dc:creator>[\s\S]*?<rdf:li[^>]*>([\s\S]*?)<\/rdf:li>/),
-      title:       pick(/<dc:title>[\s\S]*?<rdf:li[^>]*>([\s\S]*?)<\/rdf:title>/) ||
-                   pick(/<dc:title>[\s\S]*?<rdf:li[^>]*>([\s\S]*?)<\/rdf:li>/),
+      creator:     pickIn('<dc:creator>', '</rdf:li>', /<rdf:li[^>]*>([\s\S]*?)<\/rdf:li>/),
+      title:       pickIn('<dc:title>', '</rdf:title>', /<rdf:li[^>]*>([\s\S]*?)<\/rdf:title>/) ||
+                   pickIn('<dc:title>', '</rdf:li>', /<rdf:li[^>]*>([\s\S]*?)<\/rdf:li>/),
     };
   }
 
@@ -1987,7 +1999,7 @@ PdfRenderer.JS_EXPLOIT_SHAPE = [
 ];
 // Obfuscation: rated high when the script runs on open, medium otherwise.
 PdfRenderer.JS_OBFUSCATION = [
-  [/fromCharCode\s*\(\s*(?:(?:0x[0-9a-f]+|\d+)\s*,\s*){15,}/i, 'long String.fromCharCode list'],
+  [/fromCharCode\s*\(\s*(?:(?:0x[0-9a-f]+|\d+)\s*,\s*){15}/i, 'long String.fromCharCode list'],
   [/(?:\\x[0-9a-f]{2}|%[0-9a-f]{2}){128}/i, 'long hex-escaped string'],
   [/\[\s*(["'])[\w.]{1,16}\1\s*\+\s*(["'])[\w.]{1,16}\2/, 'member names built by concatenation'],
   [/\beval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e/, 'packed with eval(function(p,a,c,k,e…))'],
@@ -2593,10 +2605,10 @@ PdfRenderer._launchRunsProgram = function _launchRunsProgram(target, params) {
   const R = PdfRenderer;
   if (params && String(params).trim()) return true;
   const t = String(target || '').trim().toLowerCase().replace(/["']/g, '');
-  const baseOf = (x) => x.split(/[\\/]/).pop().replace(/[. ]+$/, '').replace(/::\$data$/, '');
+  const baseOf = (x) => x.split(/[\\/]/).pop().replace(/(?<![. ])[. ]+$/, '').replace(/::\$data$/, '');
   const base = baseOf(t);
   if (!base) return false;
-  const runs = (b) => R.LAUNCH_PROGRAMS.test(b) || b.split(':').some(part => R.LAUNCH_EXT.test(part.replace(/[. ]+$/, '')));
+  const runs = (b) => R.LAUNCH_PROGRAMS.test(b) || b.split(':').some(part => R.LAUNCH_EXT.test(part.replace(/(?<![. ])[. ]+$/, '')));
   if (runs(base)) return true;
   // `cmd.exe /c calc`: the program is the first word.
   const first = t.split(/\s+/)[0];
@@ -2928,7 +2940,7 @@ PdfRenderer._readValue = function _readValue(s, i, end, depth) {
     }
     return { v: { t: 'num', n: +tok }, i: j };
   }
-  if (/^[+-]?(\d+\.?\d*|\.\d+)$/.test(tok)) return { v: { t: 'num', n: +tok }, i: j };
+  if (/^[+-]?(\d+(?:\.\d*)?|\.\d+)$/.test(tok)) return { v: { t: 'num', n: +tok }, i: j };
   return { v: { t: 'kw', k: tok }, i: j };
 };
 

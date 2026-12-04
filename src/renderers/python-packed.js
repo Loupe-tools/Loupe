@@ -387,7 +387,7 @@ cffi _cffi_backend pycparser greenlet gevent eventlet tornado flask werkzeug its
     if (RUNTIME_FILE.some(rx => rx.test(n) || rx.test(base))) return 'runtime';
     // An extension module of the standard library (`_ssl.pyd`,
     // `lib-dynload/_ssl.cpython-311-x86_64-linux-gnu.so`).
-    const ext = /^([A-Za-z_][\w.]*?)(?:\.(?:cpython-\d+[^.]*|abi3|cp\d+-[^.]+|pypy[^.]*))?\.(?:pyd|so)$/.exec(base);
+    const ext = /^([A-Za-z_][\w.]*?)(?:\.(?:cpython-\d[^.]*|abi3|cp\d+-[^.]+|pypy[^.]*))?\.(?:pyd|so)$/.exec(base);
     if (ext && n.split('/').length <= 2 && isStdlib(ext[1].split('.')[0])) return 'runtime';
     if (/\.(?:dist|egg)-info\//.test(n)) return 'dependency';
     const top = n.includes('/') ? n.split('/')[0] : (ext ? ext[1].split('.')[0] : null);

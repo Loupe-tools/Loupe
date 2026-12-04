@@ -379,14 +379,14 @@ class YaraEngine {
     const hasStringsColon = /\bstrings\s*:/i.test(body);
     const hasCondColon    = /\bcondition\s*:/i.test(body);
 
-    if (!hasMetaColon && /^\s*meta\s*$/im.test(body)) {
+    if (!hasMetaColon && /^[^\S\r\n\u2028\u2029]*meta\s*$/im.test(body)) {
       errors.push(p + 'missing colon after "meta" \u2014 should be "meta:"');
     }
-    if (!hasStringsColon && /^\s*strings\s*$/im.test(body)) {
+    if (!hasStringsColon && /^[^\S\r\n\u2028\u2029]*strings\s*$/im.test(body)) {
       errors.push(p + 'missing colon after "strings" \u2014 should be "strings:"');
     }
     if (!hasCondColon) {
-      if (/^\s*condition\s*$/im.test(body)) {
+      if (/^[^\S\r\n\u2028\u2029]*condition\s*$/im.test(body)) {
         errors.push(p + 'missing colon after "condition" \u2014 should be "condition:"');
       } else {
         errors.push(p + 'missing required "condition:" section');
@@ -1684,7 +1684,7 @@ class YaraEngine {
           if (tok && tok.startsWith('$')) {
             const tokLower = tok.toLowerCase();
             if (tok.includes('*')) {
-              const prefix = tokLower.replace(/\*+$/, '');
+              const prefix = tokLower.replace(/(?<!\*)\*+$/, '');
               for (const id of allIds) { if (id.startsWith(prefix)) ids.push(id); }
             } else {
               ids.push(tokLower);

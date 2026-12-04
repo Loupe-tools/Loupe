@@ -141,7 +141,7 @@ class EmailSpoof {
     // as the displayed text) that disagrees with the actual sender
     // domain. Strong signal even when the brand list misses, since the
     // attacker's intent is explicit.
-    const literalRe = /\b((?:[a-z0-9-]+\.)+[a-z]{2,})\b/gi;
+    const literalRe = /\b((?:[a-z0-9-]{1,63}\.){1,16}[a-z]{2,})\b/gi;
     let m;
     const seen = new Set();
     while ((m = literalRe.exec(dnLower)) !== null) {
@@ -181,15 +181,20 @@ class EmailSpoof {
     let s = String(raw).trim();
     // Address: prefer `<…>` group, else any e-mail-shaped substring.
     let addr = '';
-    const angle = s.match(/<\s*([^>\s]+@[^>\s]+)\s*>/);
+    const angle = s.match(/<\s*([^<>\s]+@[^<>\s]+)\s*>/);
     if (angle) addr = angle[1];
     else {
-      const bare = s.match(/[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/);
+      const bare = s.match(/(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/);
       if (bare) addr = bare[0];
     }
     const addrDomain = addr.includes('@') ? addr.split('@')[1].toLowerCase() : '';
     // Display name: strip angle group, RFC822 (comment), and quotes.
-    let dn = s.replace(/<[^>]*>/g, ' ').replace(/\([^)]*\)/g, ' ');
+    // (Each pattern runs only up to its last closer: an opener after it
+    // has nothing to match, and would scan the rest of the text.)
+    const gt = s.lastIndexOf('>') + 1;
+    let dn = s.slice(0, gt).replace(/<[^>]*>/g, ' ') + s.slice(gt);
+    const rp = dn.lastIndexOf(')') + 1;
+    dn = dn.slice(0, rp).replace(/\([^)]*\)/g, ' ') + dn.slice(rp);
     dn = dn.replace(/["']/g, ' ').trim();
     // If the only thing left IS the address (bare-address form), drop it
     // from the display-name so we don't compare "a@b.c" against itself.

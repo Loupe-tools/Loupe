@@ -1526,7 +1526,7 @@ class MsixRenderer {
     }
     if (buf) parts.push(buf);
     for (const p of parts) {
-      const m = p.trim().match(/^([A-Za-z]+)\s*=\s*(.+)$/);
+      const m = p.trim().match(/^([A-Za-z]+)\s*=\s*(\S.*)$/);
       if (!m) continue;
       const key = m[1].toLowerCase();
       let val = m[2].trim();

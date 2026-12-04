@@ -998,7 +998,7 @@ class OsascriptRenderer {
             + '|'
               + '\\(\\s*character\\s+id\\s+\\d{1,6}\\s*\\)'
             + '|'
-              + '\\(?\\s*string\\s+id\\s*\\{[^}]{1,32768}\\}\\s*\\)?'
+              + '(?:\\(\\s*|(?<![\\s(])\\s*)string\\s+id\\s*\\{[^{}]{1,32768}\\}(?=(\\s*))\\1\\)?'
             + '|'
               + '"(?:[^"\\\\\\r\\n]|\\\\.){0,512}"'
             + ')'
@@ -1008,7 +1008,7 @@ class OsascriptRenderer {
             + '|'
               + '\\(\\s*character\\s+id\\s+\\d{1,6}\\s*\\)'
             + '|'
-              + '\\(?\\s*string\\s+id\\s*\\{[^}]{1,32768}\\}\\s*\\)?'
+              + '(?:\\(\\s*)?string\\s+id\\s*\\{[^{}]{1,32768}\\}(?=(\\s*))\\2\\)?'
             + '|'
               + '"(?:[^"\\\\\\r\\n]|\\\\.){0,512}"'
             + ')'
@@ -1105,7 +1105,8 @@ class OsascriptRenderer {
         // the Set already holds.
         /* safeRegex: builtin */
         const stridRe = /\bstring\s+id\s*\{([^}]{1,32768})\}/gi;
-        while ((m = stridRe.exec(text)) !== null) {
+        const stridUpTo = text.slice(0, text.lastIndexOf('}') + 1);
+        while ((m = stridRe.exec(stridUpTo)) !== null) {
             if (out.length >= MAX_CHAINS) break;
             const codes = parseCodeList(m[1]);
             if (!codes || codes.length < 3) continue;
@@ -1371,7 +1372,7 @@ class OsascriptRenderer {
                     }
                     let mm;
                     if ((mm = /^string\s+id\s*\{[^}]{1,32768}\}/i.exec(slice))) {
-                        const body = /\{([^}]{1,32768})\}/.exec(mm[0])[1];
+                        const body = mm[0].slice(mm[0].indexOf('{') + 1, -1);
                         const codes = parseCodeList(body);
                         if (!codes) return null;
                         try { operands.push({ kind: 'primitive', value: String.fromCodePoint(...codes) }); }
@@ -1643,7 +1644,7 @@ class OsascriptRenderer {
 
         // Walk `do shell script <expr>` sinks.
         /* safeRegex: builtin */
-        const sinkRe = /\bdo\s+shell\s+script\s+(.{1,4096}?)(?:\s+(?=with\s+administrator\s+privileges\b|password\b|as\s+\w+|without\b|returning\b)|(?=[\r\n])|$)/gi;
+        const sinkRe = /\bdo\s+shell\s+script\s+(.{1,4096}?)(?:(?<!\s)\s+(?=with\s+administrator\s+privileges\b|password\b|as\s+\w+|without\b|returning\b)|(?=[\r\n])|$)/gi;
         let sinks = 0;
         while ((m = sinkRe.exec(text)) !== null) {
             if (sinks++ >= MAX_SINKS) break;

@@ -378,7 +378,7 @@ class XlsxRenderer {
               const cell = ws[XLSX.utils.encode_cell({ r, c })];
               if (!cell || !cell.f) continue;
               const fml = String(cell.f);
-              const fnMatches = fml.match(/(?:_xl(?:fn|ws)\.)?[A-Z][A-Z0-9_.]*(?=\s*\()/gi) || [];
+              const fnMatches = fml.match(/(?:_xl(?:fn|ws)\.)?[A-Z][A-Z0-9_.]{0,255}(?=\s*\()/gi) || [];
               for (const raw of fnMatches) {
                 const fn = raw.replace(/^_xl(?:fn|ws)\./i, '').toUpperCase();
                 if (HIGH_RISK_FNS.has(fn)) {

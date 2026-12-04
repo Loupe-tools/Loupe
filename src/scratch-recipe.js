@@ -539,7 +539,7 @@ const ScratchRecipe = (() => {
     if (/\$\w+\s*=|-join\b|\biex\b|Invoke-Expression|FromBase64String|-bxor\b|\[Convert\]/i.test(sample)) add('deob-ps', {}, 'PowerShell');
     if (/%[A-Za-z_]\w*:~-?\d|\bset\s+\w+=|^@echo off/im.test(sample)) add('deob-cmd', {}, 'cmd.exe batch');
     if (/\b_0x[0-9a-f]{4,}\b|eval\(function\(p,a,c,k,e|\bvar\s+\w+\s*=\s*\[|String\.fromCharCode\s*\(|\.split\(\s*['"]['"]\s*\)\.reverse\(\)|\bActiveXObject\b/.test(sample)) add('deob-js', {}, 'JavaScript / JScript');
-    if (/\bChrW?\$?\s*\(|\bStrReverse\s*\(|^\s*Execute(?:Global)?\s|\bCreateObject\s*\(|^\s*Attribute\s+VB_/im.test(sample)) add('deob-vbs', {}, 'VBScript / VBA');
+    if (/\bChrW?\$?\s*\(|\bStrReverse\s*\(|^[^\S\r\n\u2028\u2029]*Execute(?:Global)?\s|\bCreateObject\s*\(|^[^\S\r\n\u2028\u2029]*Attribute\s+VB_/im.test(sample)) add('deob-vbs', {}, 'VBScript / VBA');
     if (/\b(?:StrReverse|Replace|unescape|atob)\s*\(\s*["']/i.test(sample)) add('unwrap-call', {}, 'a decoding call around a literal: decode the literal, then unwrap the call');
     if (/<\?php|\beval\s*\(\s*(?:gzinflate|base64_decode|str_rot13)/i.test(sample)) add('deob-php', {}, 'PHP');
     if (/\bexec\s*\(|\bimport\s+(?:base64|zlib|marshal)\b|\bcodecs\.decode/.test(sample)) add('deob-py', {}, 'Python');

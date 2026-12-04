@@ -55,7 +55,12 @@
     if (low.indexOf('appxdeployment') >= 0) return 'appx';
     if (low.indexOf('bits-client') >= 0) return 'bits';
     if (low.indexOf('windows firewall') >= 0 || low.indexOf('firewall-with-advanced') >= 0) return 'firewall';
-    return low.replace(/^microsoft-windows-/, '').replace(/\/.*$/, '');
+    // `.replace(/\/.*$/, '')`, without retrying each `/` of a long run: the
+    // first `/` with no line break after it.
+    const rest = low.replace(/^microsoft-windows-/, '');
+    const lb = Math.max(rest.lastIndexOf('\n'), rest.lastIndexOf('\r'), rest.lastIndexOf('\u2028'), rest.lastIndexOf('\u2029'));
+    const slash = rest.indexOf('/', lb + 1);
+    return slash < 0 ? rest : rest.slice(0, slash);
   }
 
   // ── Event registry ────────────────────────────────────────────────────

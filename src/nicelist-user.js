@@ -348,7 +348,7 @@
     if (at < 0) return false;
     // Strip any trailing junk off the host (quoted-printable artefacts,
     // stray punctuation) before comparing.
-    const domain = e.slice(at + 1).replace(/[^a-z0-9.-].*$/, '');
+    const domain = _nicelistCutAtNonHost(e.slice(at + 1));
     for (const entry of entries) {
       if (!entry) continue;
       // Full-address match

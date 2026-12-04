@@ -38,7 +38,7 @@ const OfficeFlat = (() => {
     if (!clean || /[^A-Za-z0-9+/=]/.test(clean)) return null;
     if (clean.length * 3 / 4 > maxBytes()) return null;
     let bin;
-    try { bin = atob(clean.replace(/=+$/, '').padEnd(Math.ceil(clean.replace(/=+$/, '').length / 4) * 4, '=')); } catch (_) { return null; } // loupe-allow:silent-catch — not base64: not a part
+    try { bin = atob(clean.replace(/(?<!=)=+$/, '').padEnd(Math.ceil(clean.replace(/(?<!=)=+$/, '').length / 4) * 4, '=')); } catch (_) { return null; } // loupe-allow:silent-catch — not base64: not a part
     const out = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
     return out;
