@@ -587,7 +587,7 @@ const CmdEval = (() => {
         const w = commandKey(text.replace(/^[\s,;=@]+/, '').split(/[\s,;=]/)[0].replace(/"/g, ''));
         if (this.lineObf || (w.length >= 3 && /^[a-z][\w.-]*$/.test(w) && this.srcLower && !this.srcLower.includes(w))) this.built++;
       }
-      const t = text.replace(/(\S)""(?=\S)/g, '$1').replace(/^""(?=\S)/, '').trim();
+      const t = dropEmptyQuotes(text).trim();
       this.b.hold(t.length * 2 + 64);
       this.records.push({ text: t, depth, layer: this.layerStack.length ? this.layerStack[this.layerStack.length - 1] : null });
       if (this.chars < 1 << 20) { this.chars += t.length; this.resolved.push(t); }
@@ -830,6 +830,7 @@ const CmdEval = (() => {
       if (!argv) return;
       const res = PsEval.runCommandLine(argv, this.b, ctx.env, input ? input.join('\n') : null);
       if (!res || !res.layers.length) return;
+      this.built += res.builtNames || 0;
       // The command that started it shows the code it runs.
       const rec = this.records[this.records.length - 1];
       if (rec && !rec.layers) rec.layers = res.layers;
@@ -837,6 +838,21 @@ const CmdEval = (() => {
       for (const l of res.layers) if (parent.length < 16) parent.push(l);
       for (const r of res.resolved) if (this.chars < 1 << 20 && typeof r === 'string') { this.chars += r.length; this.resolved.push(r); }
     }
+  }
+
+  // Empty quotes inside a word outside quotes (`ce""rtutil`) go, as the
+  // program receives the word; `""` inside quotes is a quote and stays.
+  function dropEmptyQuotes(t) {
+    if (t.indexOf('""') < 0) return t;
+    let out = '';
+    let q = false;
+    for (let i = 0; i < t.length; i++) {
+      const c = t[i];
+      if (c === '"' && !q && t[i + 1] === '"' && i > 0 && !/\s/.test(t[i - 1]) && i + 2 < t.length && !/\s/.test(t[i + 2])) { i++; continue; }
+      if (c === '"') q = !q;
+      out += c;
+    }
+    return out;
   }
 
   // `%VAR:~s,l%` as cmd.exe cuts it.
@@ -1008,30 +1024,64 @@ Object.assign(EncodedContentDetector.prototype, {
    */
   _findCmdEvalCandidates(text, context) {
     if (!text || text.length < 8) return [];
+    // An evaluator's new text is not read again by an evaluator (the
+    // command lines a VBScript or JScript built are handed over in
+    // script-eval.js, `_scriptEvalLaunches`).
     if (this._scriptEvalNested) return [];
     const budget = this._scriptEvalBudget();
     if (text.length > budget.maxSource) return [];
     const fmt = (context && context.formatTag) || '';
     const launcher = CmdEval.LAUNCHER.test(text);
-    if (fmt !== 'bat' && fmt !== 'cmd' && !launcher && !CmdEval.looksCmd(text)) return [];
+    if (fmt !== 'bat' && fmt !== 'cmd' && !launcher && !CmdEval.looksCmd(text)) return this._findEmbeddedCommandLines(text);
     if (!/[%!^"]|\b(?:set|for|call|cmd|powershell|pwsh)\b/i.test(text)) return [];
     if (text.length > ScriptEval.LARGE) {
       if (!/%[^%\r\n]{1,64}:[~*\w]|![^!\r\n]{1,64}:|\b(?:powershell|pwsh)\b[^\r\n]*-e|\^.\^.\^/i.test(text)) return [];
       budget.shrink();
     }
+    // One line is a command line (a process's, the Run dialog's):
+    // cmd.exe keeps a variable that is not defined as it was written
+    // there, where a batch file drops it. Obfuscators write for the
+    // command line.
+    const oneLine = !/[\r\n]\s*\S/.test(text.trim());
+    const c = this._cmdEvalCandidate(text, 0, text.length, oneLine || (launcher && fmt !== 'bat' && fmt !== 'cmd'));
+    return c ? [c] : [];
+  },
+
+  // Command lines that start PowerShell or cmd.exe inside other text (a
+  // shortcut's arguments, a string a macro built, a log line): each read
+  // as a command line, at most a few a file.
+  _findEmbeddedCommandLines(text) {
+    if (!/\b(?:powershell|pwsh|cmd)(?:\.exe)?\b/i.test(text)) return [];
+    const out = [];
+    const re = /(?:^|[\s"'=(>|&])((?:[A-Za-z]:\\[^\r\n"'|&<>]{0,200}\\)?(?:powershell|pwsh|cmd)(?:\.exe)?[ \t,;]+[-/][^\r\n]{3,})/gim; /* safeRegex: builtin */
+    let m, n = 0;
+    while ((m = re.exec(text)) !== null && n++ < 64 && out.length < 8) {
+      const s = m.index + m[0].length - m[1].length;
+      let line = m[1];
+      if (line.length > 65536) line = line.slice(0, 65536);
+      // The command line ends where its quotes close (a string in a
+      // longer line of code).
+      const c = this._cmdEvalCandidate(line, s, line.length, true, true);
+      if (c) out.push(c);
+      re.lastIndex = s + line.length;
+    }
+    return out;
+  },
+
+  // A candidate for `text` (at `offset` in the file): the commands it
+  // runs, and the PowerShell it starts as layers. `layersOnly`: kept only
+  // when it starts something.
+  _cmdEvalCandidate(text, offset, length, commandLine, layersOnly) {
+    const budget = this._scriptEvalBudget();
     let r;
     try {
-      // One line is a command line (a process's, the Run dialog's):
-      // cmd.exe keeps a variable that is not defined as it was written
-      // there, where a batch file drops it. Obfuscators write for the
-      // command line.
-      const oneLine = !/[\r\n]\s*\S/.test(text.trim());
-      r = CmdEval.run(text, budget, { commandLine: oneLine || (launcher && fmt !== 'bat' && fmt !== 'cmd'), ps: true });
+      r = CmdEval.run(text, budget, { commandLine, ps: true });
     } catch (e) {
       if (e && e.name === 'AbortError') throw e;
-      return [];
+      return null;
     }
-    if (!r.records.length && !r.layers.length) return [];
+    if (!r.records.length && !r.layers.length) return null;
+    if (layersOnly && !r.layers.length) return null;
     // What runs, in order, at every level; after a command that starts
     // PowerShell, the code it runs (rewritten), between REM lines.
     const lines = [];
@@ -1049,13 +1099,13 @@ Object.assign(EncodedContentDetector.prototype, {
     }
     const text2 = lines.join('\n');
     const layers = convertCmdLayers(r.layers, r.records);
-    if (text2.replace(/\s+/g, ' ').trim() === text.replace(/\s+/g, ' ').trim() && !layers.length) return [];
-    return [{
+    if (text2.replace(/\s+/g, ' ').trim() === text.replace(/\s+/g, ' ').trim() && !layers.length) return null;
+    return {
       type: 'script-eval', lang: 'cmd', technique: 'cmd.exe deobfuscation',
-      raw: text, offset: 0, length: text.length,
+      raw: text, offset, length,
       deobfuscated: text2 || text, layers, resolved: r.resolved, stopped: r.stopped,
       builtNames: r.builtNames,
-    }];
+    };
   },
 });
 

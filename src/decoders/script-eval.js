@@ -579,6 +579,31 @@ Object.assign(EncodedContentDetector.prototype, {
     return { keywords: Array.from(keywords), iocs, text: texts.join('\n') };
   },
 
+  // The command lines a VBScript / JScript candidate built that start
+  // PowerShell or cmd.exe, as findings of their own (cmd-eval.js reads
+  // each; the PowerShell it starts is evaluated). At most four a file.
+  async _scriptEvalLaunches(cand, sourceText) {
+    if ((cand.lang !== 'vbs' && cand.lang !== 'js') || this._scriptEvalNested || typeof this._findEmbeddedCommandLines !== 'function') return [];
+    const out = [];
+    let seen = 0;
+    for (const r of (cand.resolved || [])) {
+      const v = typeof r === 'string' ? r : (r && typeof r.v === 'string' ? r.v : '');
+      if (!v || v.length > 65536 || ++seen > 4096) continue;
+      if (!/\b(?:powershell|pwsh|cmd)(?:\.exe)?\b/i.test(v)) continue;
+      for (const c of this._findEmbeddedCommandLines(v)) {
+        c.offset = cand.offset;
+        c.length = cand.length;
+        const prev = this._scriptEvalNested;
+        this._scriptEvalNested = cand.lang;
+        let f;
+        try { f = await this._processScriptEvalCandidate(c, sourceText); } finally { this._scriptEvalNested = prev; }
+        if (f) out.push(f);
+        if (out.length >= 4) return out;
+      }
+    }
+    return out;
+  },
+
   // Severity of a deobfuscated payload's text, as `_processCommandObfuscation`
   // scores a resolved command.
   _scriptEvalSeverity(text, iocs, layered) {
@@ -602,8 +627,14 @@ Object.assign(EncodedContentDetector.prototype, {
     // An Execute / eval of a string the script built is not news on its
     // own (game and installer scripts generate their event handlers that
     // way): its code is, when it says something the source does not.
-    const revealed = nov.iocs.length > 0 || ScriptEval.telling(nov.keywords);
-    const tableOnly = !revealed && ((cand.computedKeys || 0) >= 5 || (cand.builtNames || 0) >= 1);
+    //
+    // A command line a VBScript / JScript built that starts PowerShell or
+    // cmd.exe (`Run "powershell -c …"`) is the next layer: read by the
+    // cmd.exe reader and the PowerShell evaluator, its finding under this
+    // one; what it reveals counts as this script's.
+    const launched = await this._scriptEvalLaunches(cand, sourceText);
+    const revealed = nov.iocs.length > 0 || ScriptEval.telling(nov.keywords) || launched.some(f => f.severity !== 'info');
+    const tableOnly = !revealed && ((cand.computedKeys || 0) >= 5 || (cand.builtNames || 0) >= 1 || launched.length > 0);
     if (!revealed && !tableOnly) return null;
     const L = SCRIPT_LANGS[cand.lang] || SCRIPT_LANGS.js;
     const langName = L.name;
@@ -617,13 +648,16 @@ Object.assign(EncodedContentDetector.prototype, {
     // each layer is read for indicators and kept on its finding.
     const eb = this._scriptEvalBudget();
     if (eb.layerRoom === undefined) eb.layerRoom = ScriptEval.LAYER_TEXT;
-    const layerFinding = (l, depth) => {
+    // A layer is named by the language that ran it (`cmd.exe powershell
+    // -Command`, then `PowerShell Invoke-Expression` inside it).
+    const layerFinding = (l, depth, by) => {
       const LL = (l.lang && SCRIPT_LANGS[l.lang]) || L;
+      const runBy = by || L;
       const t = clip(l.text || l.code || '', Math.max(256, Math.min(max, eb.layerRoom)));
       eb.layerRoom -= t.length;
       const b = bytesOf(t);
       const iocs = (this._extractIOCsFromDecoded(b) || []).filter(i => i && i.url && !hasUnresolvedSentinel(i.url));
-      const kids = depth < 12 ? (l.layers || []).map(c => layerFinding(c, depth + 1)).filter(Boolean) : [];
+      const kids = depth < 12 ? (l.layers || []).map(c => layerFinding(c, depth + 1, LL)).filter(Boolean) : [];
       // A layer is rated by what it says: nothing telling, `info`.
       let severity = (iocs.length || ScriptEval.telling(ScriptEval.keywordsIn(t))) ? this._scriptEvalSeverity(t, iocs, true) : 'info';
       severity = EncodedContentDetector._propagateInnerFindings(severity, iocs, kids);
@@ -631,13 +665,13 @@ Object.assign(EncodedContentDetector.prototype, {
         type: 'encoded-content',
         findingKind: 'technique',
         severity,
-        encoding: langName + ' ' + l.kind,
-        technique: langName + ' ' + l.kind,
+        encoding: runBy.name + ' ' + l.kind,
+        technique: runBy.name + ' ' + l.kind,
         offset: cand.offset,
         length: cand.length,
         decodedSize: t.length,
         decodedBytes: b,
-        chain: [langName + ' ' + l.kind, LL.name],
+        chain: [runBy.name + ' ' + l.kind, LL.name],
         classification: { type: LL.name, ext: LL.ext },
         entropy: this._shannonEntropyBytes(b),
         iocs,
@@ -665,7 +699,10 @@ Object.assign(EncodedContentDetector.prototype, {
           bruteforce: this._bruteforce,
           _finderBudget: this._finderBudget,
         });
-        det._scriptEvalNested = true;
+        // The language whose new text this is: its own evaluator does not
+        // read it again; another language's does (a macro's string that
+        // starts PowerShell).
+        det._scriptEvalNested = cand.lang || true;
         nested = await det.scan(nov.text, bytesOf(nov.text), { fileType: '' });
         nested = (nested || []).filter(f => f && f.encoding !== 'finder-budget' && !f._detectionOnly);
         for (const f of nested) this._prependChainRecursive(f, [langName + ' deobfuscation']);
@@ -678,7 +715,7 @@ Object.assign(EncodedContentDetector.prototype, {
     const bytes = bytesOf(text);
     const iocs = nov.iocs.slice();
     let severity = tableOnly ? 'info' : this._scriptEvalSeverity(nov.text, iocs, built > 0);
-    const inner = layers.concat(nested);
+    const inner = layers.concat(launched, nested);
     severity = EncodedContentDetector._propagateInnerFindings(severity, iocs, inner);
     const technique = langName + ' deobfuscation';
     return {
