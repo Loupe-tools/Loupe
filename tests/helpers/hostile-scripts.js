@@ -91,6 +91,13 @@ const PS = {
   'a megabyte of typographic quotes and dashes': () => '\u2018\u2013\u201c'.repeat(330000),
   'a megabyte of format strings': () => "$x = '" + '{0}'.repeat(300000) + "' -f 'a'; iex $x",
   'a megabyte of [char] casts': () => '$x = ' + '[char]'.repeat(160000) + '65',
+  // ── Paths that read a long string again and again ──
+  'a megabyte command name in a loop': () => "$n = 'a' * 1000000; while ($true) { & $n; . $n }",
+  'hashtable lookups by a megabyte key': () => "$k = 'K' * 1000000; $h = @{ a = 1 }; while ($true) { $x = $h[$k]; $y = $h.ContainsKey($k) }",
+  '[regex]::Escape of a megabyte in a loop': () => "$s = '.' * 500000; while ($true) { $e = [regex]::Escape($s); $u = [regex]::Unescape($e) }",
+  '[int] of a megabyte string in a loop': () => "$s = ' ' * 1000000; while ($true) { $x = $s -as [int]; $y = $s -lt 'b' }",
+  'an unknown branch that starts cmd': () => "$u = Get-Random; foreach ($i in 1..2000) { if ($u) { cmd /c \"set a$i=1&& echo %a$i%\"; $env:x = $i } }",
+  'many functions defined in unknown branches': () => "$u = Get-Random; foreach ($i in 1..100000) { if ($u) { function f$i { 'x' } }; f1 }",
 };
 
 const CMD = {
@@ -116,6 +123,10 @@ const CMD = {
   'a megabyte of COMSPEC substrings': () => 'echo ' + '%COMSPEC:~0,1%'.repeat(70000),
   'powershell started a thousand times': () => '@echo off\nfor /l %%i in (1,1,100000) do powershell -enc ' + Buffer.from("iex 'iex ''x'''", 'utf16le').toString('base64') + '\n',
   'a launcher whose PowerShell loops': () => 'cmd /c powershell -c "while ($true) { $x = 1 }"',
+  'for /f with a megabyte of delims': () => '@echo off\nfor /f "delims=' + ' '.repeat(1000000) + 'tokens=1" %%a in ("x") do echo %%a\n',
+  'set /a of a megabyte in a loop': () => '@echo off\nset e=' + '1+'.repeat(500000) + '1\nfor /l %%i in (1,1,1000000) do set /a x=%e%\n',
+  'call of a megabyte line in a loop': () => '@echo off\nset e=' + 'x'.repeat(1000000) + '\nfor /l %%i in (1,1,1000000) do call echo %%e%%\n',
+  'pipes in a loop with many variables': () => '@echo off\nfor /l %%i in (1,1,4000) do set v%%i=x\nfor /l %%i in (1,1,100000) do echo x | cmd\n',
 };
 
 module.exports = { PS, CMD };

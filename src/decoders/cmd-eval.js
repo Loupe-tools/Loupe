@@ -81,7 +81,8 @@ const CmdEval = (() => {
       this.forVars = null;      // Map: letter → value, inside a for loop
       this.stack = [];          // setlocal
     }
-    child(delayed) {
+    child(delayed, budget) {
+      if (budget) budget.work(this.env.size * 4);
       const c = new Ctx(new Map(this.env), delayed === undefined ? this.delayed : delayed, false);
       return c;
     }
@@ -234,6 +235,7 @@ const CmdEval = (() => {
     // line.
 
     parseLine(s) {
+      this.b.work(s.length);
       const p = { s, i: 0, n: s.length };
       const seq = this.parseSeq(p, false);
       return seq;
@@ -499,7 +501,7 @@ const CmdEval = (() => {
       for (let k = 0; k < pipe.cmds.length; k++) {
         const last = k === pipe.cmds.length - 1;
         const sink = last ? out : [];
-        const child = ctx.child();
+        const child = ctx.child(undefined, this.b);
         child.batch = false;
         const c = pipe.cmds[k];
         const again = c.k === 'cmd' ? { k: 'cmd', text: this.percent(c.text, child) } : c;
@@ -519,7 +521,7 @@ const CmdEval = (() => {
       text = text.replace(/^[\s,;=@]+/, '');
       if (!text) return null;
       const m = /^("?)([^\s,;="/(]+)\1/.exec(text) || /^"([^"]*)"/.exec(text);
-      const word = m ? (m[2] !== undefined ? m[2] : m[1]).replace(/"/g, '') : text.split(/[\s,;=]/)[0];
+      const word = m ? (m[2] !== undefined ? m[2] : m[1]).replace(/"/g, '') : (/^[^\s,;=]*/.exec(text) || [''])[0];
       const name = commandKey(word);
       const rest = m ? text.slice(m[0].length) : text.slice(word.length);
       switch (name) {
@@ -584,7 +586,7 @@ const CmdEval = (() => {
       // A command whose name the file never writes (`c^ert^util`,
       // `%a:~3,4%…`), or written in a line built to hide it.
       if (external) {
-        const w = commandKey(text.replace(/^[\s,;=@]+/, '').split(/[\s,;=]/)[0].replace(/"/g, ''));
+        const w = commandKey((/^[\s,;=@]*([^\s,;=]{0,256})/.exec(text) || ['', ''])[1].replace(/"/g, ''));
         if (this.lineObf || (w.length >= 3 && /^[a-z][\w.-]*$/.test(w) && this.srcLower && !this.srcLower.includes(w))) this.built++;
       }
       const t = dropEmptyQuotes(text).trim();
@@ -623,6 +625,7 @@ const CmdEval = (() => {
     // `set /a` with integers, variables by name, + - * / % and
     // parentheses, `x=…`, `x+=…`, commas.
     setArith(expr, ctx) {
+      this.b.work(expr.length);
       const t = expr.replace(/"/g, '');
       for (const part of t.split(',')) {
         const m = /^\s*([A-Za-z_][\w]*)\s*([-+*/%]?)=(.*)$/.exec(part);
@@ -739,7 +742,7 @@ const CmdEval = (() => {
         const strQ = o.usebackq ? "'" : '"';
         if (t[0] === cmdQ && t[t.length - 1] === cmdQ) {
           const sink = [];
-          const child = ctx.child();
+          const child = ctx.child(undefined, this.b);
           child.batch = false;
           const inner = this.percent(t.slice(1, -1), child);
           this.nest = 0;
@@ -782,7 +785,7 @@ const CmdEval = (() => {
         if (k === 'v') delayed = !/^off$/i.test(o[2] || '');
         else if (k === 'c' || k === 'k' || k === 'r') { run = t; break; }
       }
-      const child = ctx.child(delayed);
+      const child = ctx.child(delayed, this.b);
       child.batch = false;
       if (run === null) {
         if (!input) { this.record(text, depth); return null; }
@@ -910,6 +913,7 @@ const CmdEval = (() => {
   }
 
   function parseForOpts(s) {
+    if (s.length > 512) return null;
     const o = { tokens: [1], star: false, delims: ' \t', skip: 0, eol: ';', usebackq: false };
     const m = /delims=([^"]*?)(?=\s+(?:tokens|skip|eol|usebackq)\b|$)/i.exec(s);
     if (m) o.delims = m[1];
