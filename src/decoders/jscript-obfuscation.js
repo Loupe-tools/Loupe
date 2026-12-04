@@ -3244,36 +3244,47 @@ Object.assign(EncodedContentDetector.prototype, {
     // A large program runs only when it shows the shapes droppers and
     // packers have, and then on a quarter of the budget: a library or a
     // bundle is code to run for seconds and hides nothing. A program
-    // without any of the tokens string building takes (`JsEval.HINTS`) runs on a
-    // quarter too: plain code, which seldom hides anything, still gets read
-    // (a beacon that glues its host and port, a decoder by permutation).
+    // without any of the tokens string building takes (`JsEval.HINTS`) runs
+    // on a quarter too: plain code, which seldom hides anything, still gets
+    // read (a beacon that glues its host and port, a decoder by
+    // permutation). The quarter is this script's: what it leaves is the
+    // file's again (`budget.quarter`).
+    let quarter = false;
     if (size.code > ScriptEval.LARGE) {
       if (!ScriptEval.SHAPES.js.test(text)) {
         if (hides) this._scriptEvalNote('js', 'skipped this script', Math.round(size.code / 1024) + ' KiB of code, a library\'s size, without eval, Function or obfuscator names');
         return [];
       }
-      budget.shrink();
-    } else if (!JsEval.HINTS.test(text)) budget.shrink();
-    // Read it. Text that is not a page runs when it reads as JavaScript.
-    const progs = [];
-    try {
-      for (const src of srcs) progs.push(JsEval.parseProgram(src, budget));
-    } catch (e) {
-      if (e && e.name === 'AbortError') throw e;
-      if (e instanceof ScriptEval.BudgetError && hides) this._scriptEvalNote('js', 'could not read this script', e.reason);
-      return [];
-    }
-    if (!page && !JsEval.readsAsJs(progs[0], fmt)) {
-      budget.release(progs[0].held);
-      return [];
-    }
+      quarter = true;
+    } else if (!JsEval.HINTS.test(text)) quarter = true;
+    // PowerShell reads as JavaScript as often as not (`$a = 'x' + 'y'`): in
+    // text the sniff called PowerShell, JavaScript has to show more of its
+    // own signs than PowerShell's (`JsEval.looksJs`).
+    if ((fmt === 'ps1' || fmt === 'bat') && !page && !JsEval.looksJs(text)) return [];
+    const go = () => {
+      // Read it. Text that is not a page runs when it reads as JavaScript.
+      const progs = [];
+      try {
+        for (const src of srcs) progs.push(JsEval.parseProgram(src, budget));
+      } catch (e) {
+        if (e && e.name === 'AbortError') throw e;
+        if (e instanceof ScriptEval.BudgetError && hides) this._scriptEvalNote('js', 'could not read this script', e.reason);
+        return null;
+      }
+      if (!page && !JsEval.readsAsJs(progs[0], fmt)) {
+        budget.release(progs[0].held);
+        return null;
+      }
+      return JsEval.run(srcs, budget, progs);
+    };
     let results;
     try {
-      results = JsEval.run(srcs, budget, progs);
+      results = quarter ? budget.quarter(go) : go();
     } catch (e) {
       if (e && e.name === 'AbortError') throw e;
       return [];
     }
+    if (!results) return [];
     const out = [];
     results.forEach((r, i) => {
       const reg = regions[i];

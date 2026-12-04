@@ -152,6 +152,21 @@ const ScriptEval = (() => {
         this.maxSteps = Math.min(this.maxSteps, this.steps + Math.floor((this.maxSteps - this.steps) / 4));
         this.deadline = Math.min(this.deadline, now() + Math.max(0, this.deadline - now()) / 4);
       },
+      // Run `fn` on a quarter of what is left (`shrink`), and give the
+      // rest back after it: the file's other scripts and evaluators still
+      // have it. Running out of the quarter is running out for `fn` only.
+      quarter(fn) {
+        const maxSteps = this.maxSteps, deadline = this.deadline;
+        this.shrink();
+        try { return fn(); } finally {
+          this.maxSteps = maxSteps;
+          this.deadline = deadline;
+          if (this.spent && (this.kind === 'steps' || this.kind === 'time') && this.steps <= maxSteps && now() <= deadline) {
+            this.spent = null;
+            this.kind = null;
+          }
+        }
+      },
       // The rewrite (writing the script back with what was resolved) has
       // a budget of its own, so a script that spent this one still comes
       // out; it is per file too, shared by every run's rewrite.
