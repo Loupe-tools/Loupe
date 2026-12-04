@@ -612,7 +612,7 @@ Summary). The consumers are **Summarize** (`App._buildAnalysisText`),
 |---|---|
 | `externalRefs` / `interestingStrings` | the node's `detections` (YARA / Pattern / Info) and `indicators` (the rest), as the Summary splits them; `_inner` rows are left out (they are the children) |
 | `metadata` | `facts`: scalars in one `fields` group, an array of scalars a `list`, an array of objects a `table`, an object its own `fields` group; bytes are left out. Their names may be the file's (`keys: 'mixed'`) |
-| the format's parse data and structured lists (`peInfo`, `elfInfo`, `machoInfo`, `x509Certs`, `jarInfo`, `clickOnceInfo`, `msixInfo`, `browserExtInfo`, `wasmInfo`, `pythonInfo`, `pycInfo`, `pcapInfo`, `msiCustomActions`, `htmlForms`, `htaScripts`, `mofInfo`, `xsltInfo`, `scfInfo`, `libraryMsLocations`) | `facts` groups from the producers in `src/report-facts.js`; scripts a format carries (an AutoHotkey script, an MSI custom action's inline script) become `script` nodes |
+| the format's parse data and structured lists (`peInfo`, `elfInfo`, `machoInfo`, `x509Certs`, `jarInfo`, `clickOnceInfo`, `msixInfo`, `browserExtInfo`, `wasmInfo`, `pythonInfo`, `pycInfo`, `autoitInfo`, `pcapInfo`, `msiCustomActions`, `htmlForms`, `htaScripts`, `mofInfo`, `xsltInfo`, `scfInfo`, `libraryMsLocations`) | `facts` groups from the producers in `src/report-facts.js`; scripts a format carries (an AutoHotkey script, an MSI custom action's inline script) become `script` nodes |
 | `reportBodies` (`[{ key, label, lang, text }]`) | text bodies of the file's node before its `text` (an email's headers and decoded message, a Word document's text). `reportFileText = false` says they stand in for the file's raw text, which is then left out (an email's raw MIME repeats the message and its attachments in Base64) |
 | `riskReasons`, the macro facts (`hasMacros`, `macroSize`, `macroHash`), `lnkTarget` / `lnkArgs` / `lnkWorkingDir`, `authResults` / `spf` / `dkim` / `dmarc` | `facts` groups of their own |
 | `modules` (+ `autoExec` `{ module, patterns }`) | `macro` nodes with the source as a body |
@@ -1520,6 +1520,26 @@ code file in the Python examples to `tests/fixtures/python-reference.json`,
 and `tests/README.md` says how to compare a corpus. The examples are built
 by `scripts/misc/generate_python_examples.py`; hostile archives and marshal
 data for tests come from `tests/helpers/python-builder.js`.
+
+**Compiled AutoIt scripts.** `src/renderers/autoit-script.js` reads what
+Aut2Exe adds to its interpreter stub (the `SCRIPT` resource, the overlay,
+or a whole `.a3x`): the header, the entries, the two keystreams, the
+LZSS bit stream and the EA06 tokens (a reader: no rating);
+`autoit-view.js` draws its cards (the PE view's and `A3xRenderer`'s).
+`PeRenderer.analyzeForSecurity` calls `AutoItScript.apply(findings,
+bytes, { format: 'pe', pe, overlayStart })` after the Python reader; it
+puts the model on `findings.autoitInfo` and the script (`script.au3`,
+source text) and the carried files on `findings._innerFiles` (marked
+`_au3`). The script is analysed as a file inside the program, so the
+indicator sweep, the decoders and YARA read it there, in the page, the
+contents scan and the Node build alike; neither view sweeps it
+(`A3xRenderer`'s `_rawText` names the file, not the script). The facts
+producer is `autoit` in `src/report-facts.js`. The examples are built by
+`scripts/misc/generate_autoit_examples.py`, a writer independent of the
+reader; hostile script data for tests comes from
+`tests/helpers/autoit-builder.js`; `scripts/misc/autoit-reference/`
+compares the reader with real programs and their published source
+(`tests/README.md`).
 
 ### IOC Push Helpers & Checklist
 
