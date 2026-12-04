@@ -55,7 +55,16 @@ const LoupeMain = (() => {
     // the thread. Do as the page does.
     process.on('unhandledRejection', (e) => { console.warn('[loupe] unhandled rejection:', e && e.message); });
     process.on('uncaughtException', (e) => { console.warn('[loupe] uncaught exception:', e && e.message); });
-    const analysis = __loupeAnalysisRealm(__LOUPE_NODE_WORKERS);
+    // The decoder pass runs in a thread of its own (src/node/realm.js),
+    // bounded like this one.
+    const limits = wt.resourceLimits;
+    const threads = {
+      encoded: () => new wt.Worker(__filename, {
+        workerData: { loupe: 'worker', bundle: 'encoded' },
+        resourceLimits: limits && limits.maxOldGenerationSizeMb ? limits : undefined,
+      }),
+    };
+    const analysis = __loupeAnalysisRealm(__LOUPE_NODE_WORKERS, threads);
     wt.parentPort.on('message', async (m) => {
       try {
         let result;
@@ -67,6 +76,31 @@ const LoupeMain = (() => {
       }
     });
     wt.parentPort.postMessage({ ready: true });
+  }
+
+  // A worker bundle in a thread of its own (see `threads` above): the
+  // bundle's code with a `self` that talks to the analysis thread.
+  function workerThread(name) {
+    for (const k of ['fetch', 'WebSocket', 'XMLHttpRequest', 'EventSource', 'Request', 'Response']) {
+      try { globalThis[k] = undefined; } catch (_) { /* not writable: leave it */ }
+    }
+    const fail = (e) => wt.parentPort.postMessage({ __loupeWorkerError: (e && e.message) || String(e) });
+    process.on('unhandledRejection', fail);
+    process.on('uncaughtException', fail);
+    const scope = {
+      onmessage: null,
+      postMessage(data, transfer) { wt.parentPort.postMessage(data, Array.isArray(transfer) ? transfer : []); },
+      close() { process.exit(0); },
+      addEventListener(type, fn) { if (type === 'message') scope.onmessage = fn; },
+      removeEventListener() {},
+    };
+    __LOUPE_NODE_WORKERS[name](scope);
+    wt.parentPort.on('message', (data) => {
+      try {
+        const r = typeof scope.onmessage === 'function' ? scope.onmessage({ data }) : null;
+        if (r && typeof r.then === 'function') r.then(null, fail);
+      } catch (e) { fail(e); }
+    });
   }
 
   // ── Arguments ──────────────────────────────────────────────────────────
@@ -186,6 +220,9 @@ const LoupeMain = (() => {
 
   if (!wt.isMainThread && wt.workerData && wt.workerData.loupe === 'analysis') {
     analysisThread();
+  } else if (!wt.isMainThread && wt.workerData && wt.workerData.loupe === 'worker'
+      && Object.prototype.hasOwnProperty.call(__LOUPE_NODE_WORKERS, wt.workerData.bundle)) {
+    workerThread(wt.workerData.bundle);
   } else if (require.main === module) {
     main(process.argv.slice(2));
   } else {

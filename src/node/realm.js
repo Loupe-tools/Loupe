@@ -12,13 +12,19 @@
 //                      detached elements in; nothing is ever shown.
 //   DOMParser, Node …  from src/node/dom.js.
 //   localStorage       in memory, empty: built-in defaults, no user lists.
-//   Worker             runs a worker bundle (YARA, decoder, indicator
-//                      sweep, hashes) in this thread, behind the same
-//                      message interface: `WorkerManager` spawns it from a
-//                      blob: URL as in the page, messages are structured
-//                      clones (transfers detach as they would), replies
-//                      arrive on a later turn. The analysis thread as a
-//                      whole is what the server isolates and bounds.
+//   Worker             runs a worker bundle (YARA, indicator sweep,
+//                      hashes) in this thread, behind the same message
+//                      interface: `WorkerManager` spawns it from a blob:
+//                      URL as in the page, messages are structured clones
+//                      (transfers detach as they would), replies arrive on
+//                      a later turn. The analysis thread as a whole is
+//                      what the server isolates and bounds. The decoder
+//                      pass runs in a thread of its own (`threads`, which
+//                      main.js gives): a scan stuck in a regex blocks its
+//                      thread, so `WorkerManager`'s deadline can only stop
+//                      it there, and the report comes back with the rest
+//                      of the analysis and a note that the decoders did
+//                      not finish.
 //   Blob / URL.createObjectURL   enough for `WorkerManager` to name a bundle.
 //
 //   Image / canvas     an `Image` that decodes PNG (src/node/png.js) and a
@@ -30,8 +36,10 @@
 //                      not decoded here; src/node/analyse.js declares that
 //                      in the report it returns.
 //
-// `NodeRealm.install(workers)` takes the worker bundles the build compiled
-// (one function each, see scripts/build/node_bundle.py).
+// `NodeRealm.install(workers, threads)` takes the worker bundles the build
+// compiled (one function each, see scripts/build/node_bundle.py), and the
+// bundles that run in a thread of their own (`threads[name]()` starts one:
+// a node:worker_threads Worker this realm cannot make itself).
 // ════════════════════════════════════════════════════════════════════════════
 
 const NodeRealm = (() => {
@@ -52,7 +60,7 @@ const NodeRealm = (() => {
   // A worker bundle running on this thread. `factory(scope)` is the
   // bundle's code; it sets `scope.onmessage` and answers through
   // `scope.postMessage`.
-  function workerClass(workers, blobs) {
+  function workerClass(workers, blobs, threads) {
     return class LoupeNodeWorker {
       constructor(url) {
         const blob = blobs.get(String(url));
@@ -61,6 +69,22 @@ const NodeRealm = (() => {
         this.onmessage = null;
         this.onerror = null;
         this._dead = false;
+        this._thread = null;
+        const named = /^\/\*loupe-worker:([a-z-]+)\*\/$/.exec(src);
+        if (named && threads && typeof threads[named[1]] === 'function') {
+          // A thread of its own: messages cross as structured clones,
+          // `terminate()` stops it wherever it is.
+          const t = threads[named[1]]();
+          this._thread = t;
+          t.on('message', (data) => {
+            if (this._dead) return;
+            if (data && data.__loupeWorkerError !== undefined) {
+              if (typeof this.onerror === 'function') this.onerror({ message: String(data.__loupeWorkerError) });
+            } else if (typeof this.onmessage === 'function') this.onmessage({ data });
+          });
+          t.on('error', (e) => { if (!this._dead && typeof this.onerror === 'function') this.onerror({ message: (e && e.message) || String(e), error: e }); });
+          return;
+        }
         const host = this;
         const scope = {
           onmessage: null,
@@ -86,6 +110,7 @@ const NodeRealm = (() => {
       }
       postMessage(data, transfer) {
         if (this._dead) return;
+        if (this._thread) { this._thread.postMessage(data, Array.isArray(transfer) ? transfer : []); return; }
         const copy = structuredClone(data, { transfer: Array.isArray(transfer) ? transfer : [] });
         setImmediate(() => {
           if (this._dead) return;
@@ -98,7 +123,10 @@ const NodeRealm = (() => {
           } catch (e) { fail(e); }
         });
       }
-      terminate() { this._dead = true; }
+      terminate() {
+        this._dead = true;
+        if (this._thread) { const t = this._thread; this._thread = null; t.terminate(); }
+      }
       addEventListener(type, fn) { if (type === 'message') this.onmessage = fn; else if (type === 'error') this.onerror = fn; }
       removeEventListener() {}
     };
@@ -177,7 +205,7 @@ const NodeRealm = (() => {
     return out;
   }
 
-  function install(workers) {
+  function install(workers, threads) {
     const blobs = new Map();
     let nextUrl = 0;
 
@@ -260,7 +288,7 @@ const NodeRealm = (() => {
       return url;
     };
     g.URL.revokeObjectURL = (url) => { blobs.delete(String(url)); };
-    g.Worker = workerClass(workers || {}, blobs);
+    g.Worker = workerClass(workers || {}, blobs, threads || null);
 
     // FileReader over Blob's own readers.
     g.FileReader = class FileReader {
