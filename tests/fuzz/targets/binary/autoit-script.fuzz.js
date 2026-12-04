@@ -35,10 +35,22 @@ const fuzz = defineFuzzTarget({
     if (!A) throw new Error('harness: AutoItScript not exposed');
     if (!B) B = require('../../../helpers/autoit-builder.js')(A);
     const b = data instanceof Uint8Array ? data : new Uint8Array(data);
+    // The text shown has the program's lines: nothing in it ends a line
+    // but its own line breaks, and it is never longer than the scan reads.
+    const LINE_ENDS = /[\r\u0000\u000B\u000C\u001C-\u001E\u0085\u2028\u2029]/;
+    const checkText = (t, where) => {
+      if (typeof t !== 'string') throw new Error('invariant: ' + where + ' text is not a string');
+      if (t.length > 32 * 1024 * 1024) throw new Error('invariant: ' + where + ' text passed its cap');
+    };
     const check = (m) => {
       if (m === null) return;
       if (!Array.isArray(m.problems) || !Array.isArray(m.limits) || !Array.isArray(m.entries)) throw new Error('invariant: model malformed');
       if (m.script && !m.script.ok && !m.script.problems.length && !m.script.limits.length && !m.problems.length) throw new Error('invariant: a script not read says nothing about why');
+      for (const sc of m.scripts || []) {
+        checkText(sc.text, 'script');
+        if (sc.kind === 'tokenised' && LINE_ENDS.test(sc.text)) throw new Error('invariant: a token wrote a line break into the shown script');
+      }
+      if (m.format && !m.script && !m.problems.length && !m.entries.some(e => e.kind === 'script')) throw new Error('invariant: no script and nothing said');
     };
     const readAll = (m, bytes) => {
       for (const e of A.innerFiles(m, bytes)) {
@@ -46,7 +58,11 @@ const fuzz = defineFuzzTarget({
         if (d !== null && !(d instanceof Uint8Array || ArrayBuffer.isView(d))) throw new Error('invariant: a member read returned ' + typeof d);
       }
     };
-    for (const host of [{ format: 'pe' }, { format: 'a3x' }]) {
+    // As a program whose SCRIPT resource is the second half of the input
+    // (searched for entries without a header), and as a bare script.
+    const half = b.length >> 1;
+    const pe = { resources: { leaves: [{ typeId: 10, nameStr: 'SCRIPT', fileOffset: half, size: b.length - half }] }, dataDirectories: [] };
+    for (const host of [{ format: 'pe' }, { format: 'a3x' }, { format: 'pe', pe, overlayStart: half }]) {
       const f = { risk: 'low', externalRefs: [], interestingStrings: [], metadata: {} };
       const m = A.apply(f, b, host);
       check(m);
@@ -59,6 +75,8 @@ const fuzz = defineFuzzTarget({
     }
     const t = A.detokenise(b, false);
     if (typeof t.text !== 'string') throw new Error('invariant: detokenise text is not a string');
+    if (LINE_ENDS.test(t.text)) throw new Error('invariant: a token wrote a line break into the text');
+    A.a3xHeader(b);
     if (t.lines > 0 && !t.ok && !t.problems.length && !t.limits.length) throw new Error('invariant: a script not read in full says nothing');
     // The input as an entry's stored data, encrypted as Aut2Exe would.
     const ent = B.entry('EA06', { data: b.subarray(0, 8), stored: B.concat([B.ascii('EA06'), b]), size: b.length });
