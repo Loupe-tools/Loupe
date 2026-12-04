@@ -7,7 +7,7 @@
 // evaluator's, each with its format tag.
 //
 //   node scripts/misc/hostile_scripts.js ps 'a range of a billion'   # one case
-//   node scripts/misc/hostile_scripts.js js 'four megabytes of slashes'
+//   node scripts/misc/hostile_scripts.js js 'a megabyte of slashes'
 //   node scripts/misc/hostile_scripts.js --all                        # every case, a table
 //
 // With --all each case runs in a process of its own under a memory cap

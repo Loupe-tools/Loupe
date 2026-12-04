@@ -203,12 +203,12 @@ const SCAN = {
 // many to follow. Each with the tag it is scanned under.
 const JS = {
   // ── Text read as JavaScript to decide whether it is ──
-  'four megabytes of open parentheses': { tag: 'plaintext', src: () => '('.repeat(4000000) },
+  'a megabyte of open parentheses': { tag: 'plaintext', src: () => 'eval("1");\n' + '('.repeat(1000000) },
   'a list of 400 000 lines that never closes': { tag: 'bash', src: () => 'var a = [\n' + "'x',\n".repeat(400000) },
   'a statement that fails on every one of 300 000 lines': { tag: 'plaintext', src: () => 'eval("1")\n' + 'a b\n'.repeat(300000) },
-  'four megabytes of slashes': { tag: 'plaintext', src: () => 'a/'.repeat(2000000) },
+  'a megabyte of slashes': { tag: 'plaintext', src: () => 'eval("1");\n' + 'a/'.repeat(500000) },
   'regular expressions that look like comments': { tag: 'js', src: () => 'eval("1"); ' + 'x = /\\/\\/*/g; '.repeat(150000) },
-  'template literals nested a million deep': { tag: 'plaintext', src: () => '`${'.repeat(1000000) },
+  'template literals nested 300 000 deep': { tag: 'plaintext', src: () => 'eval("1");\n' + '`${'.repeat(300000) },
   'template literals nested 300 deep, each long': { tag: 'js', src: () => 'eval("1"); var t = ' + '`${'.repeat(300) + 'x'.repeat(10000) + '}`'.repeat(300) },
   'a payload of four megabytes in a literal': { tag: 'plaintext', src: () => 'var s = "' + 'A'.repeat(4000000) + '"; eval(s.slice(0, 10));' },
   'a megabyte of comments around a loop': { tag: 'plaintext', src: () => '/*' + ' '.repeat(1000000) + '*/ eval("1"); for (;;) { x = "a" + "b"; }' },

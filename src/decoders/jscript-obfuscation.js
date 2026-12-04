@@ -845,8 +845,17 @@ const JsEval = (() => {
   // dropped (`drops`), and the memory it holds (`held`, given back by a
   // caller that throws the program away).
   function parseProgram(src, budget) {
-    budget.hold(src.length * 2);
-    const toks = lex(src, budget);
+    // A parse that fails (out of steps, time or memory) keeps nothing:
+    // what it held is given back.
+    const m0 = budget.mem;
+    let toks;
+    try {
+      budget.hold(src.length * 2);
+      toks = lex(src, budget);
+    } catch (e) {
+      if (budget.mem > m0) budget.release(budget.mem - m0);
+      throw e;
+    }
     try {
       const p = new Parser(src, toks, budget);
       const prog = p.program();
@@ -854,10 +863,12 @@ const JsEval = (() => {
       prog.tokens = toks.length;
       prog.drops = p.drops;
       prog.held = src.length * 2 + toks.length * TREE_BYTES;
-      return prog;
-    } finally {
       budget.release(toks.held);
       budget.hold((toks.length & 63) * TREE_BYTES);
+      return prog;
+    } catch (e) {
+      if (budget.mem > m0) budget.release(budget.mem - m0);
+      throw e;
     }
   }
 
@@ -3272,6 +3283,9 @@ Object.assign(EncodedContentDetector.prototype, {
       } catch (e) {
         if (e && e.name === 'AbortError') throw e;
         if (e instanceof ScriptEval.BudgetError && hides) this._scriptEvalNote('js', 'could not read this script', e.reason);
+        // Text too dense to read in the memory budget holds nothing once
+        // the reading failed: the file's other evaluators still run.
+        if (budget.kind === 'memory') { budget.spent = null; budget.kind = null; }
         return null;
       }
       if (!page && !JsEval.readsAsJs(progs[0], fmt)) {
