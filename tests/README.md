@@ -187,7 +187,11 @@ What the VBScript / VBA, JScript, PowerShell and cmd.exe evaluators
 resolve, what they leave as written, when they make a finding, and
 hostile scripts against their per-file budget. The PowerShell and cmd.exe
 hostile cases live in `tests/helpers/hostile-scripts.js`: the unit test
-runs them in one process with loose bounds, and
+runs them in one process with loose bounds; its `SCAN` cases are whole
+scans for the pattern decoders that read the same files
+(`cmd-obfuscation.js`, `ps-mini-evaluator.js`, `bash-obfuscation.js`, the
+Base64 / zlib path), checked for time and for what their findings keep;
+and
 
 ```bash
 node scripts/misc/hostile_scripts.js --all
