@@ -176,6 +176,7 @@ python make.py fuzz          # Fuzz harness under tests/fuzz/
 | `tests/e2e-fixtures/` | Playwright + `docs/index.test.html` | Real fixtures driven through `__loupeTest.loadBytes` → real `App._loadFile` → asserted findings shape. |
 | `tests/e2e-ui/` | Playwright | Ingress paths — file picker (`setInputFiles`), drag-drop (synthetic `DragEvent`), paste. |
 | `tests/fuzz/` | Jazzer.js + replay harness | Opt-in malformed-input fuzzing for parsers, decoders, and regex consumers. |
+| `tests/unit/regex-linear.test.js` | Node `node:test` | Every regex in `src/` and the YARA rules, attacked on long runs ([§ Regular expressions on file text](#regular-expressions-on-file-text)). About a minute on two cores. |
 | `tests/perf/` | Playwright | Opt-in performance harness (`LOUPE_PERF=1`): Timeline load / merge, and any file via `run_perf.py --mode file`. |
 
 `python make.py fuzz` runs every discovered `tests/fuzz/targets/**/*.fuzz.js`
@@ -834,8 +835,16 @@ probe failure the spawner caches "workers unavailable" and falls back
 to a sync main-thread path. Buffers transfer as `ArrayBuffer` (worker
 takes ownership). Each load bumps a cancellation token; stale
 `onmessage` from a terminated worker drops silently. `run*` brackets
-calls with `WORKER_TIMEOUT_MS` (5 min; Timeline 30 min); on expiry
-`terminate()` real-preempts the JS engine.
+calls with `WORKER_TIMEOUT_MS` (5 min; Timeline 30 min; the decoder pass
+`ENCODED_WORKER_TIMEOUT_MS`, 1 min); on expiry `terminate()`
+real-preempts the JS engine. A caller falls back to the main thread
+when workers are unavailable or the worker failed, **never after a
+timeout** (`err._watchdogTimeout`): the job is too slow for this file
+and would freeze the page. It calls `App._workerTimedOut(findings, err,
+what)`, which records the pass that did not finish with
+`analysisIncomplete`. The Node build runs the decoder bundle in a
+`worker_threads` thread (`src/node/realm.js`, `threads` from
+`main.js`), so its deadline stops it there too.
 
 **Keep-alive.** Starting a worker compiles its bundle and, for YARA,
 parses the rules: about 100 ms per job on two cores, and every opened
@@ -1784,6 +1793,53 @@ User-regex compile sites (must route through `safeRegex`):
 | Timeline drawer highlighter | `safeRegex` compile | Silent disable for that drawer |
 | YARA editor rule import | 2 KB pattern length cap | Validation error |
 
+### Regular expressions on file text
+
+A JavaScript regular expression cannot be interrupted once it runs: the
+finder budget, the worker deadline and the render watchdog act only
+between two calls. So every pattern Loupe's own code runs over a file's
+text must take (near-)linear time on long runs of what it accepts, and a
+bounded amount of V8's backtracking stack. The shapes that do not:
+
+| Shape | On | Linear equivalent |
+|---|---|---|
+| Two runs that accept the same character with something optional between: `\s*\(?\s*`, `\s+.*`, `[^,)]{1,80}\s*,` | a word then a megabyte of spaces | Make the parts unambiguous: `\s*(?:\(\s*)?`; a lazy capture that ends on a non-space: `\s*(\S(?:[\s\S]*?\S)?)\s*` |
+| A run tried from every start: `\s+$`, `[.,;]+$`, `\s*,\s*` (in `split`), `^\s*X` with the `m` flag | a line of blanks, a megabyte of blank lines | Enter the run at its start: `(?<!\s)\s+$`; `^[^\S\r\n\u2028\u2029]*X` (for `test`, or where the match start is not used); `split(',')` and trim |
+| An opener scanned to its closer: `<[^>]*>`, `/\*[\s\S]*?\*\/`, `X.*Y` | a megabyte of `<`, of `x` | Search only up to the last closer (`lastCloseTagEnd` in `renderer-helpers.js`, or `slice(0, lastIndexOf(c) + 1)`); exclude the opener from the run; a test reads the first `X` of a line: `X(?<!X[^\n]*?X).*Y` |
+| `(?:\\.|(?!\1).)` repeated | a run of backslashes | `(?:\\.|(?!\1)[^\\\n]|\\(?=\1))` |
+| A repeated group (`(?:\s*,\s*\d+){9,}`), `X{n,}` with n > 1 followed by more | a list of millions of items | A run of the characters, checked after (`_charCodeList`); bound the repetition |
+
+Check a rewrite against the original on random strings built from the
+pattern (`node tests/helpers/regex-equiv.js <old> <new> <flags>`: same
+matches, same groups), and keep
+what it matches: a rewrite that changes matches needs a reason in its
+commit.
+
+`tests/unit/regex-linear.test.js` holds this. It lists every regex in
+`src/` (`tests/helpers/regex-inventory.js`: the literals, read with the
+build's tokenizer; `new RegExp` of constant strings; the decoders'
+run-time `new RegExp`, captured while they scan hostile text) and the
+regex strings of the bundled YARA rules, and attacks each with inputs
+derived from the pattern (`tests/helpers/regex-attack.js`): for every
+quantifier, runs of what it accepts after the shortest text that leads
+the pattern to it, with and without a character that makes the match
+fail at the end, and repeated. It fails on time that grows faster than
+the size (time at n against n/2, so a slow machine does not fail it),
+on a linear cost over 1000 times a yardstick pattern timed on the same
+machine, and on a `RangeError` from the backtracking stack on 4.5 M
+characters. `tests/unit/hostile-runs.test.js` holds the decoder pass as a
+whole to linear growth on runs, pairs, lines and each language's
+prefixes; `node scripts/misc/hostile_runs.js` runs the same at a
+megabyte (`--node` through the Node build).
+
+A flagged regex is fixed, or listed in the test's `EXEMPT` under the
+reason it may stay: the text it sees is bounded (`maxLen`, checked: the
+regex must be fast at that length), not the file's (rule source, a
+number, a label from Loupe's tables, the analyst's own pattern), or the
+call site gives every opener a closer. A `new RegExp(...)` built at run
+time goes in the test's `DYNAMIC` table: captured, written out as
+samples, or exempt with its reason. Keep both lists short.
+
 ### Renderer conventions
 
 - **Wide renderer roots must opt in.** `#viewer` is a flex column with
@@ -1940,6 +1996,9 @@ edits.
 
    `list.txt` is one path per line. Add the benign shape that fired and
    the true positive to `tests/unit/yara-rules-precision.test.js`.
+   A regex string runs over every file's text: it must not retry a long
+   run (`tests/unit/regex-linear.test.js` attacks it; see [§ Regular
+   expressions on file text](#regular-expressions-on-file-text)).
 6. **Docs:** add a row to `FEATURES.md`'s security-analysis table only
    if the rule flags a **new class** of threat.
 

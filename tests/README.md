@@ -201,6 +201,32 @@ runs each through the whole decoder pass in a process of its own, under
 a memory cap (`systemd-run` when there is one), and reports its time and
 peak memory against 2.5 s and 150 MB above a process that scans nothing.
 
+### Regular expressions on long runs — `regex-linear.test.js`, `hostile-runs.test.js`
+
+`regex-linear.test.js` lists every regular expression in `src/`
+(`tests/helpers/regex-inventory.js`) and in the bundled YARA rules, and
+attacks each with long runs derived from the pattern
+(`tests/helpers/regex-attack.js`), in two worker threads, a pattern that
+hangs stopped after 10 s: it fails on time that grows faster than the
+size, a linear cost over 1000 times a yardstick timed on the same
+machine, or a backtracking-stack overflow on 4.5 M characters, unless the
+regex is in its `EXEMPT` list with a reason. A `new RegExp` built at run
+time is in its `DYNAMIC` list (the decoders' are captured while they
+scan hostile text). About a minute. `hostile-runs.test.js` runs the
+decoder pass on 32 K and 128 K characters of runs, pairs, lines and each
+language's prefixes (`tests/helpers/hostile-runs.js`) and fails on more
+than 8× growth or a case still running after 10 s.
+
+```bash
+node scripts/misc/hostile_runs.js                      # untagged, a megabyte each, ~10 min
+node scripts/misc/hostile_runs.js --tags all --filter 'then'
+node scripts/misc/hostile_runs.js --node --filter 'run of U+000a'   # the whole analysis (dist/loupe-mcp.js)
+node tests/helpers/regex-equiv.js '<old>' '<new>' [flags]          # a rewrite matches what the original did
+```
+
+CONTRIBUTING.md § Regular expressions on file text has the shapes and
+how to exempt a regex.
+
 ### The Node build — `tests/unit/node-*.test.js`
 
 These run the built `dist/loupe-mcp.js` (`scripts/run_tests_unit.py`
@@ -376,8 +402,12 @@ PKCS#12 surfaces a Pattern row, Timeline route is taken for EVTX).
 
 Cross-thread parity for `WorkerManager.runIocExtract` against the
 synchronous `extractInterestingStringsCore` shim. The host falls
-back to the shim on any worker rejection — a divergence between the
-two paths means the IOC set silently changes on a heisen-fault. The
+back to the shim when workers are unavailable or the worker failed — a
+divergence between the two paths means the IOC set silently changes on
+a heisen-fault. (After a timeout it does not fall back: the analysis
+says the pass did not finish; `tests/e2e-ui/worker-timeout.spec.ts`
+stubs the worker channels to reject as a timeout and checks that no
+main-thread decoder or YARA run follows.) The
 spec runs three anchor texts through both code paths and
 JSON-compares the canonicalised findings.
 

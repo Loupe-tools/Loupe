@@ -261,6 +261,9 @@ Wire-up: renderer file; probe + class in `renderer-registry.js`; entry in
 ## Workers and limits
 
 - Wrap `new Worker(blob:)` in try/catch with a sync fallback (Firefox `file://`).
+  Never fall back after a timeout (`err._watchdogTimeout`): the job is too
+  slow for this file and would freeze the page. Call
+  `this._workerTimedOut(findings, err, what)` (`analysisIncomplete`).
 - Transferred `ArrayBuffer`s belong to the worker; re-read the `File` if needed.
 - Worker shims mirror constants from `constants.js`; the `parity` and
   `shim-codegen` gates check it.
@@ -323,3 +326,8 @@ Wire-up: renderer file; probe + class in `renderer-registry.js`; entry in
   placeholders; gate with `hasUnresolvedSentinel(value)`.
 - Treating Timeline auto-extracted columns as persistent; only Regex-tab
   extracts persist.
+- A regex over file text that retries a long run (`\s*\(?\s*`, `\s+$`,
+  `^\s*X` with `m`, `<[^>]*>` on many `<`) → a megabyte of blanks hangs
+  the tab, and no budget can stop one regex call. `regex-linear.test.js`
+  fails; rewrite it (CONTRIBUTING.md § Regular expressions on file text)
+  or list it in its `EXEMPT` with the reason it may stay.
