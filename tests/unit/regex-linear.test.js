@@ -150,8 +150,6 @@ const EXEMPT = [
       ['src/decoders/encoding-finders.js', String.raw`\/\*[\s\S]*?\*\/`],
       ['src/decoders/js-assembly.js', String.raw`\b(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*\[([^\]]{0,131072})\]\s*;?`],
       ['src/email-spoof.js', String.raw`<[^>]*>`],
-      ['src/renderers/eml-renderer.js', String.raw`<[^>]*>`],
-      ['src/renderers/html-renderer.js', String.raw`<[^>]*>`],
       ['src/email-spoof.js', String.raw`\([^)]*\)`],
       ['src/renderer-helpers.js', String.raw`^<script[^>]*language\s*=\s*["']?([^"'\s>]+)["']?[^>]*>$`],
       ['src/renderers/doc-renderer.js', String.raw`\x13[^\x15]*\x15`],
@@ -246,10 +244,10 @@ function samples(name, ctx) {
   switch (name) {
     case 'timelineApache': {
       const src = fs.readFileSync(path.join(REPO, 'src/app/timeline/timeline-helpers.js'), 'utf8');
-      const m = /const _TL_APACHE_ERR_LINE_RE = new RegExp\(([\s\S]*?)\);/.exec(src);
-      const parts = m[1].split('\n').map((l) => l.replace(/\/\/.*$/, '').trim()).join('');
-      const strs = [...parts.matchAll(/'((?:\\.|[^'\\])*)'/g)].map((x) => JSON.parse('"' + x[1].replace(/"/g, '\\"') + '"'));
-      return [[strs.join(''), '']];
+      // The string literals of its `new RegExp(...)`, joined.
+      const at = src.indexOf('const _TL_APACHE_ERR_LINE_RE = new RegExp(');
+      const toks = INV.tokenize(src.slice(at, src.indexOf(');', at) + 2));
+      return [[toks.filter((t) => t.t === 'string').map((t) => INV.stringValue(t)).join(''), '']];
     }
     case 'phpSink': return [[String.raw`\b(eval|assert|system|shell_exec|exec|passthru|popen|proc_open)\s*\(\s*(?:(?:escapeshellarg|escapeshellcmd|trim|urldecode|rawurldecode|stripslashes|strtolower|strtoupper|base64_decode|hex2bin|gzinflate|gzdecode|str_rot13)\s*\(\s*){0,3}\$(cmd|a_b)\b`, 'g']];
     case 'pdfName': {

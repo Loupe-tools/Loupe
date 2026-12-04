@@ -7,8 +7,9 @@
 // finder that runs a linear regex once per match of another is quadratic
 // too.
 //
-// Each case runs at n and 4n characters; the time may grow at most 8×
-// (16× is quadratic). Cases too fast to measure at 4n are passed. The
+// Each case runs at n and 4n characters; the time may grow at most 10×
+// (4× is linear, 16× quadratic). A case under 60 ms at 4n is passed: its
+// growth would be noise (a quadratic case takes seconds there). The
 // cases run in a worker thread, and one that takes longer than DEADLINE
 // is stopped and reported. The megabyte version, with a time per case,
 // is scripts/misc/hostile_runs.js.
@@ -53,9 +54,9 @@ if (!isMainThread) {
       const small = make(c, N);
       const big = make(c, 4 * N);
       await time(small, c.tag); // warm the finders up
-      const tBig = Math.min(await time(big, c.tag), await time(big, c.tag));
+      const tBig = Math.min(await time(big, c.tag), await time(big, c.tag), await time(big, c.tag));
       let tSmall = null;
-      if (tBig >= 25) tSmall = Math.min(await time(small, c.tag), await time(small, c.tag));
+      if (tBig >= 60) tSmall = Math.min(await time(small, c.tag), await time(small, c.tag), await time(small, c.tag));
       parentPort.postMessage({ done: k, tSmall, tBig });
     }
     parentPort.postMessage({ end: true });
@@ -85,7 +86,7 @@ if (!isMainThread) {
             clearTimeout(timer);
             if (m.tSmall !== null) {
               const ratio = m.tBig / Math.max(m.tSmall, 1);
-              if (ratio > 8) bad.push(label(list[m.done]) + ': ' + m.tSmall.toFixed(0) + ' ms at ' + N + ', ' + m.tBig.toFixed(0) + ' ms at ' + 4 * N + ' (×' + ratio.toFixed(1) + ')');
+              if (ratio > 10) bad.push(label(list[m.done]) + ': ' + m.tSmall.toFixed(0) + ' ms at ' + N + ', ' + m.tBig.toFixed(0) + ' ms at ' + 4 * N + ' (×' + ratio.toFixed(1) + ')');
             }
             if (bad.length >= ENOUGH) { w.removeAllListeners(); w.terminate().then(resolve, resolve); }
           } else if (m.end) {

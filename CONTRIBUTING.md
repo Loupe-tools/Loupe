@@ -1810,8 +1810,8 @@ bounded amount of V8's backtracking stack. The shapes that do not:
 | A repeated group (`(?:\s*,\s*\d+){9,}`), `X{n,}` with n > 1 followed by more | a list of millions of items | A run of the characters, checked after (`_charCodeList`); bound the repetition |
 
 Check a rewrite against the original on random strings built from the
-pattern (`node tests/helpers/regex-equiv.js <old> <new> <flags>`: same
-matches, same groups), and keep
+pattern (`require('./tests/helpers/regex-equiv.js').check(old, new,
+flags)`: same matches, same groups), and keep
 what it matches: a rewrite that changes matches needs a reason in its
 commit.
 

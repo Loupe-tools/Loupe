@@ -18,6 +18,29 @@ function pushExternalRef(findings, ref) {
 }
 
 /**
+ * `s` without its tags: what `s.replace(/<[^>]*>/g, '')` repeated until
+ * nothing changes leaves (each `<` up to the next `>` goes), in one pass
+ * and linear time. The regex retried every `<` after the last `>`
+ * against the rest of the text; after one pass no `<` has a `>` after
+ * it, so one pass is also the fixed point.
+ * @param {string} s
+ * @returns {string}
+ */
+function stripTagsText(s) {
+  let out = '';
+  let i = 0;
+  for (;;) {
+    const lt = s.indexOf('<', i);
+    if (lt < 0) break;
+    const gt = s.indexOf('>', lt + 1);
+    if (gt < 0) break;
+    out += s.slice(i, lt);
+    i = gt + 1;
+  }
+  return out + s.slice(i);
+}
+
+/**
  * Where the last `</name …>` closing tag of a text ends, or 0 when it has
  * none. A pattern that runs from an opening tag to its closing tag
  * (`<script…>[\s\S]*?<\/script\b[^>]*>`) scans from every opener to

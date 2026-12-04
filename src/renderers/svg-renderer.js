@@ -893,8 +893,19 @@ class SvgRenderer {
     let prevScriptStrip;
     do {
       prevScriptStrip = textWithoutScripts;
-      const upTo = lastCloseTagEnd(textWithoutScripts, 'script');
-      textWithoutScripts = textWithoutScripts.slice(0, upTo).replace(stripScriptRe, '') + textWithoutScripts.slice(upTo);
+      // Each block found, searching only up to the last closing tag (an
+      // opener after it has none to reach), is cut out.
+      const t = textWithoutScripts;
+      const head = t.slice(0, lastCloseTagEnd(t, 'script'));
+      let kept = '';
+      let from = 0;
+      let sm;
+      stripScriptRe.lastIndex = 0;
+      while ((sm = stripScriptRe.exec(head)) !== null) {
+        kept += t.slice(from, sm.index);
+        from = sm.index + sm[0].length;
+      }
+      textWithoutScripts = kept + t.slice(from);
     } while (textWithoutScripts !== prevScriptStrip);
     this._checkJsSuspicious(textWithoutScripts, findingsRef, setRisk, true);
 
