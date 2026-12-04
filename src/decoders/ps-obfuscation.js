@@ -2612,11 +2612,13 @@ const PsEval = (() => {
       return null;
     }
 
+    // (A function defined on a branch that may not run is there but not
+    // known: a call to it is unknown.)
     defineFn(st, scope) {
       if (!scope.fns) scope.fns = new Map();
       if (scope.fns.size >= 4096 && !scope.fns.has(st.name)) return;
       this.slots(4);
-      scope.fns.set(st.name, { name: st.name, params: st.params, body: st.body, filter: st.filter, calls: 0 });
+      scope.fns.set(st.name, { name: st.name, params: st.params, body: st.body, filter: st.filter, calls: 0, maybe: this.specDepth > 0 });
     }
 
     lookupFn(name, scope) {
@@ -4779,6 +4781,7 @@ const PsEval = (() => {
 
     callFn(fn, args, input, scope, out, node) {
       fn.calls++;
+      if (fn.maybe) { if (out) out.unk = true; return; }
       const body = fn.body;
       const params = fn.params || body.params || [];
       this.invokeBody(body.body, params, args, input, scope, out, node, false, fn.filter, null);
