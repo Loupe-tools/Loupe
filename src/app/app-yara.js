@@ -1895,6 +1895,13 @@ extendApp({
    *  thin per-call-site method so future call-site-specific instrumentation
    *  (timing, sampling, etc.) has a single seam to widen. */
   _reportAutoYaraError(err) {
+    // Stopped at its deadline: the rules are not run again on this
+    // thread; the analysis says they did not finish.
+    if (err && err._watchdogTimeout && this.findings) {
+      this._workerTimedOut(this.findings, err, 'the YARA rules');
+      if (typeof this._updateVerdict === 'function') this._updateVerdict();
+      return;
+    }
     this._reportNonFatal('auto-yara', err);
   },
 

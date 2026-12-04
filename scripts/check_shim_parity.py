@@ -89,6 +89,11 @@ MIRRORS = [
             "DEOBF_KEEP_MAX",
             "ENCODED_INFLATE_MAX",
             "ENCODED_INFLATE_TOTAL",
+            # The finders' input cap and time budget
+            # (encoded-content-detector.js): without them the worker ran
+            # every finder on any size, for as long as it took.
+            "FINDER_MAX_INPUT_BYTES",
+            "FINDER_BUDGET_MS",
         ],
     },
     {

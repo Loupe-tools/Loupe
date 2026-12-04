@@ -398,12 +398,23 @@ const PARSER_LIMITS = Object.freeze({
                                              // large-file YARA / encoded /
                                              // timeline scans should not be
                                              // false-positively killed at
-                                             // 30 s. Callers fall back to the
-                                             // synchronous in-tree path on
-                                             // any rejection (workers-
-                                             // unavailable, worker error, or
-                                             // watchdog timeout) — same
-                                             // contract as before C5.
+                                             // 30 s. A caller falls back to
+                                             // the synchronous in-tree path
+                                             // when workers are unavailable
+                                             // or the worker failed; never
+                                             // after a watchdog timeout: the
+                                             // work is too slow for this
+                                             // file, and the main thread
+                                             // would freeze on it. It says
+                                             // so (`analysisIncomplete`).
+  // The decoder pass (`WorkerManager.runEncoded`: the file, its macros,
+  // a contents-scan member, the scratchpad). Its own budgets (finders
+  // 2.5 s, the script evaluators' steps and milliseconds, the inflate
+  // totals) add up to seconds; a pass still running after a minute is
+  // stuck in something no budget reaches, and the file's report says the
+  // decoders did not finish. Under the Node build's 120 s analysis limit,
+  // so the report comes back with what the rest of the analysis found.
+  ENCODED_WORKER_TIMEOUT_MS: 60_000,
 
   // ── Per-dispatch file-size caps ──────────────────────────
   // Maximum file size the structured renderer for each dispatch id will

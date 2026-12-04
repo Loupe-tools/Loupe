@@ -621,7 +621,8 @@ extendApp({
         cf.reconstructedScript = this._reassemblyBuild(text, cf.encodedContent.filter(ef => !ef._source), 'auto');
       } catch (e) {
         if (e && e.message === 'superseded') throw e;
-        if (!(e && e.message === 'workers-unavailable')) {
+        if (e && e._watchdogTimeout) this._decodersTimedOut(cf, e);
+        else if (!(e && e.message === 'workers-unavailable')) {
           this._reportNonFatal('inner-scan:decode', e, { silent: true });
         }
         cf.encodedContent = [];
@@ -648,6 +649,7 @@ extendApp({
         } catch (e) {
           if (e && e.message === 'superseded') throw e;
           if (e && e.message === 'workers-unavailable' && yaraBuf.byteLength) sync = true;
+          else if (e && e._watchdogTimeout) this._workerTimedOut(cf, e, 'the YARA rules');
           else this._reportNonFatal('inner-scan:yara', e, { silent: true });
         }
       }
@@ -672,6 +674,7 @@ extendApp({
           return { rows: out.findings || [], dropped: out.droppedByType, seen: out.totalSeenByType };
         } catch (e) {
           if (e && e.message === 'superseded') throw e;
+          if (e && e._watchdogTimeout) { this._workerTimedOut(cf, e, 'the indicator extraction'); return null; }
           this._reportNonFatal('inner-scan:sweep', e, { silent: true });
         }
       }

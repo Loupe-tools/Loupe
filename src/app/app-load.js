@@ -528,6 +528,10 @@ extendApp({
           // CPU on a buffer the new load already replaced) and without
           // overwriting `this.findings.encodedContent` mid-flight.
           if (workerErr && workerErr.message === 'superseded') throw workerErr;
+          // Stopped at its deadline: too slow for this file. Running the
+          // same scan on this thread would freeze the page on it; the
+          // analysis says the decoders did not finish instead.
+          if (workerErr && workerErr._watchdogTimeout) throw workerErr;
           if (workerErr && workerErr.message !== 'workers-unavailable') {
             // Worker path failed but the synchronous fallback below still
             // succeeds — silent:true keeps the IOC list clean while the
@@ -636,7 +640,10 @@ extendApp({
         // flight and owns `this.findings.encodedContent`. Leaving the
         // field untouched lets the new load populate it without a
         // window where it briefly reads `[]`.
-        if (encErr && encErr.message === 'superseded') {
+        if (encErr && encErr._watchdogTimeout) {
+          this._decodersTimedOut(this.findings, encErr);
+          this.findings.encodedContent = [];
+        } else if (encErr && encErr.message === 'superseded') {
           // intentional no-op
         } else {
           this._reportNonFatal('encoded-content', encErr);
@@ -949,6 +956,20 @@ extendApp({
     return lfNormalize(text);
   },
 
+  // A worker job stopped at its deadline (`err._watchdogTimeout`): the
+  // work is too slow for this file. It is not run again on this thread,
+  // which would freeze on it; the analysis says what did not finish
+  // (`analysisIncomplete`, so the verdict, headline, Summary and report
+  // carry it). `what` names the pass.
+  _workerTimedOut(findings, err, what) {
+    const s = Math.round(((err && err._watchdogTimeoutMs) || PARSER_LIMITS.WORKER_TIMEOUT_MS) / 1000);
+    analysisIncomplete(findings, what + ' did not finish', 'it ran for ' + s + ' s on this file and was stopped', 'medium');
+  },
+
+  _decodersTimedOut(findings, err) {
+    this._workerTimedOut(findings, err, 'the decoders (encoded and obfuscated content)');
+  },
+
   // The decoder pass over `_macroText(findings)`, as VBA (`formatTag:
   // 'vba'`). Its findings carry `_source: 'macros'`: their offsets are into
   // the macro code, so the sidebar does not point into the view with them
@@ -966,6 +987,7 @@ extendApp({
         return this._tagMacroFindings((r && r.findings) || []);
       } catch (e) {
         if (e && e.message === 'superseded') throw e;
+        if (e && e._watchdogTimeout) { this._workerTimedOut(findings, e, 'the decoders over the macros'); return []; }
         if (!(e && e.message === 'workers-unavailable')) { this._reportNonFatal('macro-decode', e, { silent: true }); return []; }
       }
     }
@@ -2678,8 +2700,16 @@ extendApp({
       // load's render pass. Same posture as the encoded-content path.
       if (err && err.message === 'superseded') return;
       if (epoch !== this._renderEpoch) return;
-      // Worker probe failed, watchdog timeout, or worker reported error —
-      // fall back to the synchronous shim so the analyst still sees IOCs.
+      // Stopped at its deadline: say so, and do not run it here.
+      if (err && err._watchdogTimeout) {
+        this._removeIocPlaceholder();
+        this._workerTimedOut(this.findings, err, 'the indicator extraction');
+        if (typeof this._updateVerdict === 'function') this._updateVerdict();
+        if (this._sidebarPainted) this._renderSidebar((this._fileMeta && this._fileMeta.name) || fileName || '', this._currentAnalyzer || null);
+        return;
+      }
+      // Worker probe failed, or the worker reported an error — fall back
+      // to the synchronous shim so the analyst still sees IOCs.
       // `silent:true` keeps the IOC list clean while the breadcrumb
       // console.warn inside `_reportNonFatal` preserves the diagnostic
       // for devs (matches the encoded-content fallback posture).
