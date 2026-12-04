@@ -3591,6 +3591,12 @@ const PsEval = (() => {
         case 'void': return null;
         case 'array': return isT(v, 'arr') ? v : this.newArr(items(v) || [v]);
         case 'collections.hashtable': if (isT(v, 'hash')) return v; fail(); return null;
+        case 'ordered': case 'collections.specialized.ordereddictionary': {
+          if (!isT(v, 'hash')) fail();
+          const h = { t: 'hash', m: new Map(v.m), ordered: true };
+          this.slots(8 + v.m.size * 4);
+          return h;
+        }
         case 'management.automation.pscustomobject': if (isT(v, 'hash')) return v; return undefined;
         case 'text.regularexpressions.regex': return { t: 'obj', cls: 'regex', pat: this.str(v), str: this.str(v) };
         case 'io.memorystream': {
@@ -3694,7 +3700,9 @@ const PsEval = (() => {
 
     getMember(o, name, node) {
       const n = lower(name);
-      if (o === null || o === undefined) return null;
+      // Every value has a Count and a Length (PowerShell 3): $null's are 0,
+      // a scalar's 1.
+      if (o === null || o === undefined) return n === 'count' || n === 'length' ? 0 : null;
       if (typeof o === 'string') {
         if (n === 'length') return o.length;
         if (n === 'count') return 1;
@@ -3724,11 +3732,14 @@ const PsEval = (() => {
         const e = o.m.get('s' + n);
         if (e) return e.v;
         if (n === 'count') return o.m.size;
+        // A Hashtable lists its keys in the order of their hash codes, not
+        // of their insertion: known for one entry, or for [ordered].
+        if ((n === 'keys' || n === 'values') && o.m.size > 1 && !o.ordered) return undefined;
         if (n === 'keys') return this.newArr(Array.from(o.m.values(), x => x.k));
         if (n === 'values') return this.newArr(Array.from(o.m.values(), x => x.v));
         return null;
       }
-      if (typeof o === 'number' || typeof o === 'boolean' || isT(o, 'char')) return null;
+      if (typeof o === 'number' || typeof o === 'boolean' || isT(o, 'char')) return n === 'count' || n === 'length' ? 1 : null;
       if (isT(o, 'sb')) return undefined;
       if (isT(o, 'type')) {
         if (n === 'name') return (o.disp || o.name).split('.').pop();
@@ -5590,6 +5601,9 @@ const PsEval = (() => {
         case 'cmd': case 'pipe': case 'word': case 'type': case 'arrsub': return null;
         case 'xstr': return null;
         case 'paren': if (n.x && n.x.k === 'pipe' && n.x.items.length === 1 && (n.x.items[0].k === 'str' || n.x.items[0].k === 'num')) return null; break;
+        // `[IO.Compression.CompressionMode]::Decompress` reads better than
+        // its value.
+        case 'member': if (n.stat && n.obj.k === 'type' && n.name.k === 'mname' && !HIDING_TICK.test(src.slice(n.name.s, n.name.e))) return null; break;
         default: break;
       }
       const v = n.val;
