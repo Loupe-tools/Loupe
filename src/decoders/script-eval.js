@@ -229,6 +229,35 @@ const ScriptEval = (() => {
     return piece;
   }
 
+  // Text built a piece at a time (a replacement per match, a format
+  // string's runs). `s += piece` keeps every piece as a node of its own
+  // until the string is read, 32 bytes or more each, and a string a
+  // script keeps may never be read: a megabyte built from a million
+  // pieces holds 50 MB or more. Here the pieces gather in a short string
+  // that is copied flat every 8 K characters or 256 pieces, and the whole
+  // is joined flat at the end. `length` is the text's so far.
+  class TextBuf {
+    constructor() { this.done = []; this.cur = ''; this.k = 0; this.length = 0; }
+    add(s) {
+      if (!s) return;
+      this.cur += s;
+      this.length += s.length;
+      if (++this.k >= 256 || this.cur.length >= 8192) this.cut();
+    }
+    cut() {
+      if (!this.cur) return;
+      this.done.push(this.cur.length >= 13 ? (this.cur + '\u0000').slice(0, -1) : this.cur);
+      this.cur = '';
+      this.k = 0;
+    }
+    text() {
+      this.cut();
+      const t = this.done.length === 1 ? this.done[0] : this.done.join('');
+      this.done = [t];
+      return t;
+    }
+  }
+
   // Bytes counted per token while a program is read: the token list
   // (given back when the parse ends) and the tree built from it (kept),
   // both counted as the tokens are read, since both are alive while the
@@ -489,7 +518,7 @@ const ScriptEval = (() => {
   const LAYER_TEXT = 2 * 1024 * 1024;
 
   return {
-    BudgetError, makeBudget, sizeOf, own, lastIndex, isStackError, regexShape, regexCost, gramFilter, keywordsIn, iocCore, isText, telling, now, LARGE, VISIT_STEPS,
+    BudgetError, makeBudget, sizeOf, own, lastIndex, TextBuf, isStackError, regexShape, regexCost, gramFilter, keywordsIn, iocCore, isText, telling, now, LARGE, VISIT_STEPS,
     TOKEN_BYTES, TREE_BYTES, SLOT_BYTES, OBJECT_BYTES, MAX_NEST, NOVELTY_WORK, NOVEL_TEXT, LAYER_TEXT,
   };
 })();
