@@ -1751,10 +1751,9 @@ const JsEval = (() => {
         if (outer) this.mergeWrites(w, outer);
       }
       const may = this.thrown !== t0;
-      if (may && w.over && (st.handler || st.fin)) this.b.stop('model', 'a try block that may have thrown wrote too much to follow');
       if (caught) {
         // Thrown here, or earlier where the evaluation did not follow it.
-        if (may) this.forgetWrites(w);
+        if (may) { if (w.over) this.havoc(scope); else this.forgetWrites(w); }
         if (st.handler) {
           const v = may ? unk(LOST) : caught instanceof Thrown ? caught.value : this.stamp({ t: 'obj', p: new Map([['message', 'error']]) });
           this.thrown = t0;
@@ -1783,6 +1782,8 @@ const JsEval = (() => {
     // may have thrown; what the block wrote (`w`) is unknown in the arm.
     execCatchArm(arm, scope) {
       const w = arm.w;
+      // (Writes too many to follow: anything it can reach.)
+      if (w.over) { this.havoc(scope); return arm.fin ? this.exec(arm.st.fin, scope) : this.execCatch(arm.st, unk(LOST), scope); }
       const views = new Map();
       for (let s = scope; s; s = s.parent) if (s.vars instanceof ValueOverlay) views.set(s.vars.base, s.vars);
       this.b.work(w.n);

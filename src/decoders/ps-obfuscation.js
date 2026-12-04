@@ -2851,7 +2851,6 @@ const PsEval = (() => {
         if (outer) this.mergeWrites(w, outer);
       }
       const may = this.thrown !== t0;
-      if (may && w.over && (st.catches.length || st.fin)) this.b.stop('model', 'a try block that may have thrown wrote too much to follow');
       if (caught || (may && st.catches.length)) {
         this.thrown = t0;
         if (st.catches.length) {
@@ -2875,6 +2874,8 @@ const PsEval = (() => {
 
     forgetCatchArm(arm, scope) {
       const w = arm.w;
+      // (Writes too many to follow: everything the scopes see.)
+      if (w.over) { this.havocAll(scope); return; }
       const views = new Map();
       for (let s = scope; s; s = s.parent) if (s.vars instanceof ValueOverlay) views.set(s.vars.base, s.vars);
       this.b.work(w.n);

@@ -238,6 +238,7 @@ const JS = {
   'a deep arm over a large object graph': { tag: 'js', src: () => 'var r = {}; var c = r; for (var j = 0; j < 150000; j++) { c.n = { v: j }; c = c.n; } function g() { r.v = 1; } eval("1"); ' + 'if (Math.random()) { '.repeat(20) + 'g();' + '}'.repeat(20) },
   'a loop on unknowns passing a value down a chain': { tag: 'js', src: () => 'var ' + Array.from({ length: 400 }, (_, i) => 'a' + i + ' = 0').join(', ') + '; eval("1"); while (Math.random()) { ' + Array.from({ length: 399 }, (_, i) => 'a' + (i + 1) + ' = a' + i + ';').join(' ') + ' a0 = Math.random(); }' },
   'a try block that writes a thousand variables, then may throw': { tag: 'js', src: () => 'eval("1"); for (var k = 0; k < 2000; k++) { try { ' + Array.from({ length: 1000 }, (_, i) => 'v' + i + ' = k;').join(' ') + ' Math.foo(); } catch (e) { } }' },
+  'a try block writing five thousand variables, then may throw': { tag: 'js', src: () => 'eval("1"); for (var k = 0; k < 200; k++) { try { ' + Array.from({ length: 5000 }, (_, i) => 'v' + i + ' = k;').join(' ') + ' Math.foo(); } catch (e) { } }' },
   'a function that may return early, writing a thousand globals': { tag: 'js', src: () => 'function f() { if (Math.random()) return; ' + Array.from({ length: 1000 }, (_, i) => 'g' + i + ' = 1;').join(' ') + ' } eval("1"); for (var k = 0; k < 3000; k++) f();' },
   'unknown switches nested in passes of unknown loops': { tag: 'js', src: () => 'eval("1"); ' + 'while (Math.random()) { switch (Math.random()) { case 1: x = 1; break; default: '.repeat(30) + 'x = 2;' + ' } }'.repeat(30) },
 };
