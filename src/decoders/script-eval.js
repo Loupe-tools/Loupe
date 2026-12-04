@@ -709,15 +709,16 @@ const ScriptEval = (() => {
   const OBFUSCATOR_NAME = /\b_0x[0-9a-f]{4,}\b/g; /* safeRegex: builtin */
   // What runs or fetches what a script built (JavaScript): the WSH
   // objects that run commands or fetch, `.Run(` / `.Exec(`, or
-  // obfuscator.io names (`sinks`); and in a page, `eval`, `Function` or
-  // `document.write` of something not written as a literal
-  // (`pageSinks`, which libraries that compile templates have too). A
+  // obfuscator.io names (`sinks`); and in a page, `eval` or
+  // `document.write` of a string glued from a literal and something else
+  // (`pageSinks`; libraries' `new Function(code)` template compilers
+  // are left out). A
   // stop is noted for either, a loop cut short only for the first: a
   // script that only prints, counts or reads files is not noted. (The
   // code is read case-sensitively, the ProgIDs are not.)
   const SINKS_JS_CODE = /\.(?:Run|Exec|ShellExecute)\s*\(/;
   const SINKS_JS_PROGID = /\bWScript\.Shell\b|\bShell\.Application\b|\b(?:MSXML2|Microsoft)\.(?:Server)?XMLHTTP\b|\bWinHttp\.WinHttpRequest\b|\bADODB\.Stream\b/i;
-  const PAGE_SINKS = /\b(?:eval|execScript|Function|document\.write(?:ln)?)\s*\(\s*(?:[^\s'"`)]|'[^'\n]{0,4096}'\s*\+|"[^"\n]{0,4096}"\s*\+)/;
+  const PAGE_SINKS = /\b(?:eval|execScript|document\.write(?:ln)?)\s*\(\s*(?:'[^'\n]{0,4096}'|"[^"\n]{0,4096}")\s*\+/;
   function pageSinks(text) {
     return PAGE_SINKS.test(text.length > 4194304 ? text.slice(0, 4194304) : text);
   }
