@@ -3284,7 +3284,9 @@ Object.assign(EncodedContentDetector.prototype, {
         if (e && e.name === 'AbortError') throw e;
         if (e instanceof ScriptEval.BudgetError && hides) this._scriptEvalNote('js', 'could not read this script', e.reason);
         // Text too dense to read in the memory budget holds nothing once
-        // the reading failed: the file's other evaluators still run.
+        // the reading failed: the file's other evaluators still run. (The
+        // reason stays on the budget, `unread`, for whoever measures.)
+        if (e instanceof ScriptEval.BudgetError) budget.unread = e.reason;
         if (budget.kind === 'memory') { budget.spent = null; budget.kind = null; }
         return null;
       }

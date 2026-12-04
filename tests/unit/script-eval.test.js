@@ -358,7 +358,9 @@ for (const [name, lang, src, stops, opts] of HOSTILE) {
     assert.ok(b.mem <= b.maxMem, name + ' held ' + b.mem + ' bytes');
     // A loop that would run for ever is cut short (`loop` in
     // jscript-obfuscation.js), or the budget stops it.
-    const stopped = (c[0] && (c[0].stopped || (c[0].counts && c[0].counts.loopsCut ? 'a loop cut short on steps' : ''))) || b.spent || '';
+    // A script too dense to read leaves its reason on the budget
+    // (`unread`).
+    const stopped = (c[0] && (c[0].stopped || (c[0].counts && c[0].counts.loopsCut ? 'a loop cut short on steps' : ''))) || b.spent || b.unread || '';
     if (stops) assert.match(stopped, stops, name + ': ' + stopped);
     for (const x of c) assert.ok(x.deobfuscated.length <= 2 * 1024 * 1024 + 4 * src.length, 'output bounded');
   });
