@@ -54,8 +54,9 @@ const fuzz = defineFuzzTarget({
     'src/decoders/ps-obfuscation.js',
     'src/decoders/cmd-eval.js',
   ],
+  expose: ['EncodedContentDetector', 'PARSER_LIMITS', 'PsEval', 'CmdEval', 'ScriptEval'],
   maxBytes: 64 * 1024,
-  perIterBudgetMs: 4_000,
+  perIterBudgetMs: 6_000,
 
   isExpectedError(err) {
     if (!err || typeof err.message !== 'string') return false;
@@ -63,10 +64,17 @@ const fuzz = defineFuzzTarget({
   },
 
   onIteration(ctx, data) {
-    const { EncodedContentDetector, PARSER_LIMITS } = ctx;
+    const { EncodedContentDetector, PARSER_LIMITS, PsEval, CmdEval, ScriptEval } = ctx;
     if (!EncodedContentDetector) throw new Error('harness: EncodedContentDetector not exposed');
     const text = td.decode(data);
     if (!text) return;
+    // The PowerShell and cmd.exe evaluators called directly as well: their
+    // finders keep a scan going past an error of the evaluator's own, which
+    // would hide it here.
+    if (PsEval && CmdEval && ScriptEval) {
+      PsEval.run([text], ScriptEval.makeBudget({ ms: 1500 }));
+      CmdEval.run(text, ScriptEval.makeBudget({ ms: 1500 }), { commandLine: text.length % 2 === 0, ps: true });
+    }
     const maxOut = (PARSER_LIMITS && PARSER_LIMITS.SCRIPT_EVAL_MAX_OUTPUT) || 512 * 1024;
     for (const [fn, tag] of [['_findVbsObfuscationCandidates', 'vbs'], ['_findJScriptObfuscationCandidates', 'js'], ['_findPowerShellObfuscationCandidates', 'ps1'], ['_findCmdEvalCandidates', 'bat']]) {
       const det = new EncodedContentDetector();

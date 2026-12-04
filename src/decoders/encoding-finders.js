@@ -864,7 +864,9 @@ Object.assign(EncodedContentDetector.prototype, {
       // sentinels for "real" spaces in the cleartext. A double-space
       // between two single-char tokens becomes one space; a single-space
       // becomes nothing.
-      const trimmed = line.replace(/^\s+|\s+$/g, '');
+      // trim(), not a regex: `\s+$` tried at every position of a long
+      // run of spaces inside the line is quadratic.
+      const trimmed = line.trim();
       if (trimmed.length < minTokens * 2) continue;
 
       // Quick reject: if the trimmed line has any sequence of 4+

@@ -177,6 +177,7 @@ const PsEval = (() => {
   // decimal, hexadecimal (`0x41`), an exponent, the kb..pb multipliers.
   // Null when the text is not a number.
   function parseNumText(s) {
+    if (s.length > 4096) return null;
     const t = s.trim();
     if (t === '') return 0;
     if (t.length > 64) return null;
@@ -2532,9 +2533,11 @@ const PsEval = (() => {
       const ov = chain.map(s => new ValueOverlay(s.vars));
       const saved = chain.map(s => s.vars);
       chain.forEach((s, i) => { s.vars = ov[i]; });
-      // The environment: what an arm sets is not known after it.
+      // The environment: what an arm sets is not known after it (the arm
+      // runs on a copy; what differs after it is unknown).
       const env = this.env;
-      this.env = new ValueOverlay(env);
+      this.b.work(env.size);
+      this.env = new Map(env);
       this.specDepth++;
       const sink = new Out();
       try {
@@ -2547,7 +2550,9 @@ const PsEval = (() => {
         exited(true);
       } finally {
         this.specDepth--;
-        for (const k of this.env.own.keys()) this.envUnknown.add(k);
+        this.b.work(this.env.size);
+        for (const [k, v] of this.env) if (env.get(k) !== v) this.envUnknown.add(k);
+        for (const k of env.keys()) if (!this.env.has(k)) this.envUnknown.add(k);
         this.env = env;
         chain.forEach((s, i) => { s.vars = saved[i]; });
         this.drop(sink);
@@ -2859,6 +2864,7 @@ const PsEval = (() => {
     }
 
     hashGet(h, k) {
+      if (typeof k === 'string' && k.length > 64) this.b.work(k.length);
       const e = h.m.get(this.hashKey(k));
       return e ? e.v : null;
     }
@@ -3287,6 +3293,7 @@ const PsEval = (() => {
         if (t === null) return null;
         // Ordered as the culture orders them: exactly so only for
         // letters and digits (punctuation sorts differently).
+        if (s.length + t.length > 256) this.b.work(s.length + t.length);
         if (!/^[A-Za-z0-9]*$/.test(s) || !/^[A-Za-z0-9]*$/.test(t)) return null;
         const x = cs ? s : s.toLowerCase(), y = cs ? t : t.toLowerCase();
         if (cs && x.toLowerCase() !== y.toLowerCase()) c = x.toLowerCase() < y.toLowerCase() ? -1 : 1;
@@ -4002,7 +4009,7 @@ const PsEval = (() => {
           return s.slice(0, i) + s.slice(i + len);
         }
         case 'clone': return s;
-        case 'normalize': if (/[^\x00-\x7f]/.test(s)) fail(); return s;
+        case 'normalize': this.b.work(s.length); if (/[^\x00-\x7f]/.test(s)) fail(); return s;
         case 'equals': return a.length === 1 && typeof a[0] === 'string' && a[0] === s;
         case 'getbytes': return undefined;
         default: return undefined;
@@ -4503,6 +4510,7 @@ const PsEval = (() => {
 
     regexStatic(n, a, node) {
       const S = (v) => this.str(v);
+      if (n === 'escape' || n === 'unescape') this.b.work(S(a[0]).length * 2);
       if (n === 'escape') return S(a[0]).replace(/[\\*+?|{[()^$.#\s]/g, (c) => ({ '\n': '\\n', '\r': '\\r', '\t': '\\t', '\f': '\\f', ' ': '\\ ' }[c] || '\\' + c));
       if (n === 'unescape') return S(a[0]).replace(/\\(.)/g, (m, c) => ({ n: '\n', r: '\r', t: '\t', f: '\f' }[c] || c));
       const s = S(a[0]), pat = S(a[1]);
@@ -4743,6 +4751,8 @@ const PsEval = (() => {
       if (name !== null) this.noteName(node, name);
       const args = this.cmdArgs(node.elems, scope);
       if (target) { this.invokeSb(target, args, input, scope, out, node, node.invoke === '.'); return; }
+      // A name longer than any command's is not one.
+      if (name !== null && name.length > 1024) { this.b.work(name.length); name = null; }
       // Code from outside the script dot-sourced into it (`. $x`,
       // `. .\lib.ps1`) or a module imported may set any variable.
       if (name === null) { out.unk = true; if (node.invoke === '.') this.tainted = true; return; }
