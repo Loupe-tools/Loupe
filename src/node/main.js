@@ -94,7 +94,9 @@ const LoupeMain = (() => {
       addEventListener(type, fn) { if (type === 'message') scope.onmessage = fn; },
       removeEventListener() {},
     };
-    __LOUPE_NODE_WORKERS[name](scope);
+    // `this` is the global object, as a worker script's is: a vendored
+    // library's UMD wrapper (pako, JSZip) defines its global there.
+    __LOUPE_NODE_WORKERS[name].call(globalThis, scope);
     wt.parentPort.on('message', (data) => {
       try {
         const r = typeof scope.onmessage === 'function' ? scope.onmessage({ data }) : null;
