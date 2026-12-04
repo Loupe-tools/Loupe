@@ -153,7 +153,7 @@ rule Standalone_LOLBin_Indicators
         $wscript    = "wscript" nocase fullword
         $msiexec    = "msiexec" nocase fullword
         $cmd_c      = /\bcmd\s*\/[ck]\b/ nocase
-        $ps_enc     = /powershell\s+.*-[Ee]nc/ nocase
+        $ps_enc     = /powershell\s.{0,2048}-[Ee]nc/ nocase
 
     condition:
         any of them
@@ -193,7 +193,7 @@ rule Standalone_HTML_Credential_Indicators
         $password_input = /type\s*=\s*["']?password/ nocase
         $doc_cookie     = "document.cookie" nocase
         $form_submit    = /\.submit\s*\(/ nocase
-        $meta_refresh   = /<meta[^>]+refresh/ nocase
+        $meta_refresh   = /<meta[^<>]+refresh/ nocase
         $base_href      = /<base\s+href/ nocase
 
     condition:
@@ -233,7 +233,7 @@ rule Standalone_HTA_VBScript_Indicators
         applies_to  = "hta, vbs, html, plaintext, decoded-payload"
 
     strings:
-        $hta_tag        = /<HTA:APPLICATION[^>]*>/ nocase
+        $hta_tag        = /<HTA:APPLICATION[^<>]*>/ nocase
         $exec_global    = "ExecuteGlobal" nocase
         $exec_statement = "ExecuteStatement" nocase
         $execute_call   = /\bExecute\s*\(/ nocase
@@ -261,7 +261,7 @@ rule Standalone_WSF_Script_Indicators
 
     strings:
         $wsf_job       = /<job\b/ nocase
-        $wsf_script    = /<script\s[^>]*language\s*=\s*["']?(VBScript|JScript|VBS|JS)\b/ nocase
+        $wsf_script    = /<script\s[^<>]*language\s*=\s*["']?(VBScript|JScript|VBS|JS)\b/ nocase
         $wsf_package   = "<package" nocase
         $wsf_component = "<component" nocase
 
@@ -311,14 +311,14 @@ rule Standalone_RTF_Exploit_Patterns
 
     strings:
         $rtf           = "{\\rtf"
-        $equation_obj  = /\{\\object\b[^}]*\\objclass\s+Equation/ nocase
+        $equation_obj  = /\{\\object\b[^}]{0,4096}\\objclass\s+Equation/ nocase
         $equation3     = "Equation.3" nocase
         $eq3_clsid     = "0002CE02-0000-0000-C000-000000000046" nocase
         $datafield     = "\\datafield"
         $ddeauto_rtf   = "\\ddeauto"
-        $ddeauto_field = /\\field\s*\{[^}]*\\fldinst\s+[^}]*DDEAUTO/ nocase
-        $import_field  = /\\field\s*\{[^}]*\\fldinst\s+[^}]*IMPORT/ nocase
-        $include_field = /\\field\s*\{[^}]*\\fldinst\s+[^}]*INCLUDETEXT/ nocase
+        $ddeauto_field = /\\field\s*\{[^}]{0,4096}\\fldinst\s+[^}]{0,4096}DDEAUTO/ nocase
+        $import_field  = /\\field\s*\{[^}]{0,4096}\\fldinst\s+[^}]{0,4096}IMPORT/ nocase
+        $include_field = /\\field\s*\{[^}]{0,4096}\\fldinst\s+[^}]{0,4096}INCLUDETEXT/ nocase
 
     condition:
         $rtf at 0 and any of ($equation_obj, $equation3, $eq3_clsid, $datafield, $ddeauto_rtf, $ddeauto_field, $import_field, $include_field)

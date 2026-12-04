@@ -89,7 +89,7 @@ rule PCAP_DNS_Tunneling_Long_Subdomain {
     strings:
         $tun_marker = "dnscat" ascii nocase
         $iodine     = ".iodine." ascii nocase
-        $long_b32   = /[A-Z2-7]{40,}\.[a-z0-9.-]+/ ascii nocase
+        $long_b32   = /(?<![A-Z2-7])[A-Z2-7]{40,}\.[a-z0-9.-]+/ ascii nocase
     condition:
         any of them
 }
