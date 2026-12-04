@@ -57,7 +57,9 @@ const U = () => pick(['WScript.Arguments.length == 0', 'WScript.Arguments.length
 let fnN = 0, lblN = 0;
 
 // The statements, as first written (`--labels` adds labelled loops and
-// blocks, and `break label`, with other odds: other programs per seed).
+// blocks, `break label`, and a call the evaluator does not know that
+// throws in Node, `WScript.Probe()`, with other odds: other programs
+// per seed).
 function stmt(d, inLoop, inFn, labels) {
   if (LABELS) return stmtL(d, inLoop, inFn, labels);
   const opts = ["a += '" + pick('xyz') + "';", "arr.push('" + pick('pq') + "');", "o.k = '" + pick('mn') + "';", "b = a + '" + pick('12') + "';", "o.k += 'r';", 'arr.pop();', 'arr.reverse();', 'delete o.k;'];
@@ -76,7 +78,7 @@ function stmt(d, inLoop, inFn, labels) {
 }
 
 function stmtL(d, inLoop, inFn, labels) {
-  const opts = ["a += '" + pick('xyz') + "';", "arr.push('" + pick('pq') + "');", "o.k = '" + pick('mn') + "';", "b = a + '" + pick('12') + "';", "o.k += 'r';", 'arr.pop();', 'arr.reverse();', 'delete o.k;'];
+  const opts = ["a += '" + pick('xyz') + "';", "arr.push('" + pick('pq') + "');", "o.k = '" + pick('mn') + "';", "b = a + '" + pick('12') + "';", "o.k += 'r';", 'arr.pop();', 'arr.reverse();', 'delete o.k;', 'WScript.Probe();'];
   const r = rnd();
   if (d > 3 || r < 0.42) return pick(opts);
   if (r < 0.52) return 'if (' + U() + ') { ' + block(d + 1, inLoop, inFn, labels) + ' } else { ' + block(d + 1, inLoop, inFn, labels) + ' }';

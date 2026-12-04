@@ -64,7 +64,7 @@ const JsEval = (() => {
   // How an arm may leave the list it is in (`{ unknown: true, kinds }`):
   // a `break` or a `continue` without a label, a `return`, or another way
   // (a label, a way not known).
-  const K_BRK = 1, K_CONT = 2, K_RET = 4, K_OTHER = 8, K_ALL = 15;
+  const K_BRK = 1, K_CONT = 2, K_RET = 4, K_OTHER = 8, K_ALL = 15, K_LEAVE = K_RET | K_OTHER;
   const kindOf = (r) => (r.unknown ? (r.kinds || K_ALL) : r.label ? K_OTHER : r.brk ? K_BRK : r.cont ? K_CONT : 'ret' in r ? K_RET : K_OTHER);
   // Passes of a loop on unknown values run as arms (`loopUnknown`), at most.
   const LOOP_PASSES = 16;
@@ -1289,7 +1289,8 @@ const JsEval = (() => {
       this.frame.maybeRet = true;
       this.frame.exits = (this.frame.exits || 0) + 1;
       const u = this.loopUnknown(st, scope, true);
-      return u || (leavesByLabel(st) ? { unknown: true, kinds: K_OTHER } : null);
+      const k = leavesEarly(st);
+      return u || (k ? { unknown: true, kinds: k } : null);
     }
 
     slots(n) { if (n > 0) this.b.hold(n * SLOT_BYTES); }
@@ -1536,7 +1537,7 @@ const JsEval = (() => {
         }
         case 'cases': return this.execCases(st.sw, st.from, scope);
         case 'pass': return this.execPass(st.st, st.tail, scope);
-        case 'catch': return this.execCatch(st.st, unk(LOST), scope);
+        case 'catch': return this.execCatchArm(st, scope);
         default: return null;
       }
     }
@@ -1571,7 +1572,7 @@ const JsEval = (() => {
         // way out: what follows the loop is an arm too.
         if (!(r.kinds & ~K_CONT)) return null;
         const u = this.loopUnknown(st, scope, true);
-        return (r.kinds & K_OTHER) ? { unknown: true, kinds: K_OTHER } : u || 'break';
+        return (r.kinds & K_LEAVE) ? { unknown: true, kinds: r.kinds & K_LEAVE } : u || 'break';
       }
       // A `break` / `continue` with a label ends this loop or its pass
       // when the label is this loop's, else the statement it names.
@@ -1652,41 +1653,73 @@ const JsEval = (() => {
       } finally { this.b.release(held); }
     }
 
-    // A `try`. A `throw` the evaluation follows runs the `catch`; a place
+    // A `try`. A `throw` the evaluation follows runs the `catch`. A place
     // in the block that may have thrown without the evaluation following
-    // it (`mayThrow`) runs the `catch` as an arm, its parameter unknown.
-    // A `try` without a `catch` throws again after its `finally`.
+    // it (`mayThrow`) runs the `catch` as an arm, its parameter unknown,
+    // on what the block may have left when it threw: what it wrote (seen
+    // as a loop's writes are, `loop`) is unknown there. The same for a
+    // `finally` with no `catch`. A `try` without a `catch` throws again
+    // after its `finally`.
     execTry(st, scope) {
       let r = null;
       const d0 = this.depth;
       const t0 = this.thrown;
-      let rethrow = null;
+      let rethrow = null, caught = null;
+      const outer = this.writes;
+      const w = { vars: new Map(), objs: new Set(), n: 0, over: false, start: this.serial };
+      this.writes = w;
       try {
         r = this.exec(st.block, scope);
       } catch (e) {
         this.depth = d0;
         if (e instanceof BudgetError || isStackError(e)) throw e;
         if (!(e instanceof Thrown || e === FAIL)) throw e;
+        caught = e;
+      } finally {
+        this.writes = outer;
+        if (outer) this.mergeWrites(w, outer);
+      }
+      const may = this.thrown !== t0;
+      if (may && w.over && (st.handler || st.fin)) this.b.stop('model', 'a try block that may have thrown wrote too much to follow');
+      if (caught) {
+        // Thrown here, or earlier where the evaluation did not follow it.
+        if (may) this.forgetWrites(w);
         if (st.handler) {
-          // What reaches the `catch` is what was thrown, unless something
-          // before it may have thrown first.
-          const v = this.thrown !== t0 ? unk(LOST) : e instanceof Thrown ? e.value : this.stamp({ t: 'obj', p: new Map([['message', 'error']]) });
+          const v = may ? unk(LOST) : caught instanceof Thrown ? caught.value : this.stamp({ t: 'obj', p: new Map([['message', 'error']]) });
           this.thrown = t0;
           r = this.execCatch(st, v, scope);
-        } else rethrow = e;
-      }
-      if (st.handler && this.thrown !== t0) {
+        } else rethrow = caught;
+      } else if (may && st.handler) {
         this.thrown = t0;
-        if (!st.catchArm) st.catchArm = { k: 'catch', st };
-        const c = this.branchUnknown([st.catchArm], true, scope);
+        const c = this.branchUnknown([{ k: 'catch', st, w, fin: false }], true, scope);
         // The block's own way out (a `return`, a `break`) may not have
         // been taken: what follows is an arm.
         if (r && 'ret' in r) { this.frame.maybeRet = true; this.frame.exits = (this.frame.exits || 0) + 1; }
-        if (r || c) r = { unknown: true, kinds: (r ? kindOf(r) : 0) | (c ? c.kinds : 0) };
+        const k = (r ? kindOf(r) : 0) | (c ? c.kinds : 0);
+        r = k ? { unknown: true, kinds: k } : null;
+      } else if (may && st.fin) {
+        // The `finally` runs on what the block left, or on what it may
+        // have left when it threw (then the exception goes on).
+        this.branchUnknown([{ k: 'catch', st, w, fin: true }], true, scope);
       }
       if (st.fin) { const f = this.exec(st.fin, scope); if (f) return f; }
       if (rethrow) throw rethrow;
       return r;
+    }
+
+    // An arm of `execTry`: its `catch` (or its `finally`) where the block
+    // may have thrown; what the block wrote (`w`) is unknown in the arm.
+    execCatchArm(arm, scope) {
+      const w = arm.w;
+      const views = new Map();
+      for (let s = scope; s; s = s.parent) if (s.vars instanceof ValueOverlay) views.set(s.vars.base, s.vars);
+      this.b.work(w.n);
+      for (const [vars, names] of w.vars) {
+        const m = views.get(vars) || vars;
+        for (const k of names) m.set(k, unk(LOST));
+      }
+      for (const o of w.objs) this.lose(o);
+      return arm.fin ? this.exec(arm.st.fin, scope) : this.execCatch(arm.st, unk(LOST), scope);
     }
 
     // The `catch` of `st`, its parameter `v`.
@@ -1853,7 +1886,8 @@ const JsEval = (() => {
         // rest still runs (its result is unknown). A `break` / `continue`:
         // the loop's course is unknown.
         // (`exits` counts them on the function's frame: `loopBody` reads it.)
-        if (r && ('ret' in r || r.maybeRet)) { this.frame.maybeRet = true; this.frame.exits = (this.frame.exits || 0) + 1; } else if (r) exited(r);
+        // (What follows it is an arm: the function may have returned.)
+        if (r && ('ret' in r || r.maybeRet)) { this.frame.maybeRet = true; this.frame.exits = (this.frame.exits || 0) + 1; exited({ ret: true }); } else if (r) exited(r);
         ok = true;
       } catch (e) {
         this.depth = d0;
@@ -1923,7 +1957,7 @@ const JsEval = (() => {
         let out = null;
         for (let n = 0; ; n++) {
           const r = this.branchUnknown(mid ? st.passArms : [st.passArms[0]], true, scope);
-          if (r && (r.kinds & K_OTHER)) out = { unknown: true, kinds: K_OTHER };
+          if (r && (r.kinds & K_LEAVE)) out = { unknown: true, kinds: (out ? out.kinds : 0) | (r.kinds & K_LEAVE) };
           if (!this.lastChanged) break;
           if (n >= LOOP_PASSES) this.b.stop('model', 'a loop on unknown values did not settle in ' + LOOP_PASSES + ' passes');
         }
@@ -1943,7 +1977,7 @@ const JsEval = (() => {
         if (r) {
           const own = !r.label || (st.labels && st.labels.includes(r.label));
           if (r.brk && own) return null;
-          if (!(r.cont && own) && !(r.unknown && !(r.kinds & K_OTHER))) return r;
+          if (!(r.cont && own) && !(r.unknown && !(r.kinds & K_LEAVE))) return r;
         }
       }
       if (st.k === 'for') { if (st.update) this.ev(st.update, scope); if (st.test) this.ev(st.test, scope); }
@@ -3175,7 +3209,7 @@ const JsEval = (() => {
       case 'prog': case 'block': return n.body;
       case 'rest': return n.list.slice(n.from);
       case 'cases': { const out = []; for (let i = n.from; i < n.sw.cases.length; i++) for (const st of n.sw.cases[i].body) out.push(st); return out; }
-      case 'catch': return [n.st.handler];
+      case 'catch': return [n.fin ? n.st.fin : n.st.handler];
       case 'pass': {
         const l = n.st, out = n.tail ? [] : [l.body];
         if (l.k === 'for') { if (l.update) out.push(l.update); if (l.test) out.push(l.test); } else if (l.k === 'while' || l.k === 'dowhile') out.push(l.cond);
@@ -3231,7 +3265,7 @@ const JsEval = (() => {
       if (!ok || !x || typeof x !== 'object') return;
       if (++n > 4096) { ok = false; return; }
       switch (x.k) {
-        case 'call': case 'new': case 'tagged': case 'throw': case 'fdecl': case 'delete': ok = false; return;
+        case 'call': case 'new': case 'tagged': case 'throw': case 'fdecl': case 'delete': case 'catch': ok = false; return;
         case 'fn': return;
         case 'assign': if (x.target.k !== 'id') { ok = false; return; } break;
         case 'update': if (x.x.k !== 'id') { ok = false; return; } break;
@@ -3266,17 +3300,19 @@ const JsEval = (() => {
     return out;
   }
 
-  // Does a loop hold a `break` or `continue` to a label that is not its
-  // own (`break outer`)? Read once per loop.
-  function leavesByLabel(st) {
+  // May a loop be left otherwise than at its own end or by a `throw`: a
+  // `return` (K_RET), a `break` or `continue` to a label that is not its
+  // own (`break outer`, K_OTHER)? 0 when not. Read once per loop.
+  function leavesEarly(st) {
     if (st.leaves !== undefined) return st.leaves;
-    let out = false, n = 0;
+    let out = 0, n = 0;
     const own = st.labels || [];
     const walk = (x) => {
-      if (out || !x || typeof x !== 'object') return;
-      if (++n > 20000) { out = true; return; }
+      if (!x || typeof x !== 'object') return;
+      if (++n > 20000) { out |= K_RET | K_OTHER; return; }
       if (x.k === 'fn') return;
-      if ((x.k === 'break' || x.k === 'continue') && x.label && !own.includes(x.label)) { out = true; return; }
+      if (x.k === 'return') out |= K_RET;
+      if ((x.k === 'break' || x.k === 'continue') && x.label && !own.includes(x.label)) out |= K_OTHER;
       for (const c of childrenOf(x)) walk(c);
     };
     walk(st.body);

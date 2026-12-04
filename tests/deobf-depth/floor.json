@@ -135,7 +135,7 @@
   "ps / w-unicode-scriptblock": [6, 6],
   "ps / w-xor-multi": [6, 6],
   "ps / w-xor1": [6, 6],
-  "py / s-concat": [2, 6],
+  "py / s-concat": [0, 6],
   "py / w-dunder-import": [6, 6],
   "py / w-exec-b64": [6, 6],
   "py / w-exec-chr-join": [6, 6],
