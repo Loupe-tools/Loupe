@@ -778,12 +778,15 @@ window.WorkerManager = (function () {
   }
   function cancelEncoded() { _cancelChannel('encoded'); }
   function cancelEncodedScratch() { _cancelChannel('encodedScratch'); }
-  /** Stop the contents scan's worker jobs and release its workers. */
-  function cancelInner() {
-    _cancelChannel('yaraInner', true);
-    _cancelChannel('yaraDecodedInner', true);
-    _cancelChannel('encodedInner', true);
-    _cancelChannel('iocExtractInner', true);
+  /** Stop the contents scan's worker jobs and release its workers.
+   *  `keepIdle`: keep the idle ones for the next job (the Node build,
+   *  which analyses file after file on these channels). */
+  function cancelInner(keepIdle) {
+    const release = !keepIdle;
+    _cancelChannel('yaraInner', release);
+    _cancelChannel('yaraDecodedInner', release);
+    _cancelChannel('encodedInner', release);
+    _cancelChannel('iocExtractInner', release);
   }
 
   /** File digests in the hash worker (see src/workers/hash.worker.js).

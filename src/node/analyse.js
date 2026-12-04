@@ -72,7 +72,10 @@ const LoupeNodeAnalysis = (() => {
       version: typeof LOUPE_VERSION !== 'undefined' ? LOUPE_VERSION : null,
       unavailable,
     });
-    if (typeof WorkerManager !== 'undefined' && WorkerManager.cancelInner) WorkerManager.cancelInner();
+    // Stop what is still running, but keep the idle workers: the decoder
+    // pass's thread and YARA's parsed rules serve the next file
+    // (WorkerManager drops them after half a minute without work).
+    if (typeof WorkerManager !== 'undefined' && WorkerManager.cancelInner) WorkerManager.cancelInner(true);
     out.ms = Math.round(performance.now() - t0);
     return out;
   }
