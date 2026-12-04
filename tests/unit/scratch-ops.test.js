@@ -334,7 +334,7 @@ test('Loupe deobfuscators replace what they resolve, in place', async () => {
   const cmd = await run('deob-cmd', T('echo p^o^w^e^r^s^h^e^l^l -c x\nset a=1'));
   assert.match(O.asText(cmd), /^echo powershell -c x/);
   assert.match(cmd.note, /resolved/);
-  const ps = await runText('deob-ps', T("$a='Down'+'loadString'; $b=\"In`v`o`k`e-Ex`pr`es`si`on\"; & $b"));
+  const ps = await runText('deob-ps', T("$a='Down'+'loadString'; $b=\"Invo`k`e-Ex`pr`es`si`on\"; & $b"));
   assert.match(ps, /Invoke-Expression/);
   const none = await run('deob-bash', T('echo hello'));
   assert.equal(O.asText(none), 'echo hello');

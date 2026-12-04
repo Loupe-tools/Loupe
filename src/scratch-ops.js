@@ -872,8 +872,8 @@ const ScratchOps = (() => {
   // The finders of one language, run on `s`; every span they resolve is
   // replaced by what it resolves to. Spans that overlap keep the longest.
   const DEOB_FINDERS = {
-    cmd: ['_findCommandObfuscationCandidates'],
-    ps: ['_findPsVariableResolutionCandidates', '_findCommandObfuscationCandidates'],
+    cmd: ['_findCmdEvalCandidates', '_findCommandObfuscationCandidates'],
+    ps: ['_findPowerShellObfuscationCandidates', '_findPsVariableResolutionCandidates', '_findCommandObfuscationCandidates'],
     js: ['_findJScriptObfuscationCandidates', '_findJsStringArrayCandidates', '_findJsPackerCandidates', '_findJsAaJjEncodeCandidates', '_findJsFunctionWrapperCandidates'],
     vbs: ['_findVbsObfuscationCandidates'],
     bash: ['_findBashObfuscationCandidates'],
@@ -1575,7 +1575,10 @@ const ScratchOps = (() => {
         for (const f of findings) {
           if (!f || f.encoding === 'finder-budget' || typeof f.offset !== 'number' || !(f.length > 0)) continue;
           if (f.offset + f.length > s.length) continue;
-          const t = deepestText(f);
+          // A script an evaluator rewrote is its own text (the code each
+          // layer runs is already in its place); other findings their
+          // deepest layer.
+          const t = f._scriptEval ? decodedText(f) : deepestText(f);
           if (t == null) continue;
           spans.push({ offset: f.offset, length: f.length, text: t, technique: f.encoding });
         }

@@ -381,16 +381,18 @@ const ScratchRecipe = (() => {
     const eligible = (findings || []).filter(f => f && f.encoding !== 'finder-budget' && !f._detectionOnly
       && typeof f.offset === 'number' && f.length > 0 && f.offset + f.length <= s.length && expectedBytes(f));
     if (!eligible.length) return { steps: [], message: 'Loupe\'s decoders found nothing more to decode here.' };
-    // A script the VBScript / JScript evaluator resolved: its own step,
-    // which rewrites the script with what it resolved and puts in the code
-    // each Execute / eval runs. What is still encoded in the result is for
+    // A script one of the evaluators resolved (VBScript, JScript,
+    // PowerShell, cmd.exe): its own step, which rewrites the script with
+    // what it resolved and puts in the code each Execute / eval /
+    // Invoke-Expression runs. What is still encoded in the result is for
     // the next Auto.
-    const evald = eligible.find(f => f._scriptEval === 'vbs' || f._scriptEval === 'js');
+    const EVAL_STEPS = { vbs: ['deob-vbs', 'VBScript'], js: ['deob-js', 'JScript'], ps: ['deob-ps', 'PowerShell'], cmd: ['deob-cmd', 'cmd.exe'] };
+    const evald = eligible.find(f => EVAL_STEPS[f._scriptEval]);
     if (evald) {
-      const lang = evald._scriptEval === 'vbs' ? 'vbs' : 'js';
+      const [op, name] = EVAL_STEPS[evald._scriptEval];
       return {
-        steps: [{ op: 'deob-' + lang, params: {} }],
-        message: (lang === 'vbs' ? 'VBScript' : 'JScript') + ' resolved by Loupe\'s evaluator; run Auto again on the result to go further.',
+        steps: [{ op, params: {} }],
+        message: name + ' resolved by Loupe\'s evaluator; run Auto again on the result to go further.',
       };
     }
     // Findings that overlap are readings of one span.
