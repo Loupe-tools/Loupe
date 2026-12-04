@@ -541,10 +541,10 @@ const AutoItScript = (() => {
     if (chunk.length) done.push(chunk.join(''));
     res.text = done.length === 1 ? done[0] : done.join('');
     // The last piece may pass the cap: the text ends at the last whole
-    // line within it.
+    // line within it, or, a single line longer than the cap, at the cap.
     if (res.text.length > maxChars) {
       const k = res.text.lastIndexOf('\n', maxChars - 1);
-      res.text = res.text.slice(0, k + 1);
+      res.text = res.text.slice(0, k >= 0 ? k + 1 : maxChars);
     }
     res.lines = Math.min(lines, declared);
     const stopped = full || lines >= maxLines;

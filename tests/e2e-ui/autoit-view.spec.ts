@@ -5,7 +5,7 @@
 // generation, where the script sits, the compile option, the functions),
 // the script as source text, and its files inside: the script
 // (script.au3) and the files it carries, which the contents scan puts a
-// verdict on; a click opens the script as text, Back returns. A bare .a3x
+// verdict on; a click opens the script as AutoIt text, Back returns. A bare .a3x
 // opens by its content, whatever it is called.
 // ════════════════════════════════════════════════════════════════════════════
 
@@ -74,6 +74,9 @@ test.describe('Compiled AutoIt script view', () => {
     const paths = f.inner!.items.map(i => i.path);
     expect(paths).toEqual(['script.au3', 'payload/svc-helper.bat', 'payload/readme.txt']);
     expect(f.inner!.items[0].tier).toBe('high');
+    // The script is analysed as AutoIt (its own script kind), not as text
+    // the rules for other languages read.
+    expect((f.inner!.items[0] as any).format).toBe('au3');
 
     const files = card(page, /^⚙️ Files inside \(3\)$/);
     await expect(files).toHaveAttribute('open', '');
@@ -89,6 +92,7 @@ test.describe('Compiled AutoIt script view', () => {
       return !!(r && typeof r.rawText === 'string' && r.rawText.includes('Func _BEACON($SURL)'));
     });
     await settle(page);
+    expect(await page.evaluate(() => (window as any).app.currentResult.formatTag)).toBe('au3');
     await page.evaluate(() => (window as any).app._navJumpTo(0));
     await settle(page);
     expect((await dumpFindings(page)).metadata['AutoIt Script']).toMatch(/^AutoIt 3\.2\.6/);
