@@ -407,6 +407,28 @@ function psWhole() {
       return "$aes = [Security.Cryptography.Aes]::Create()\n$aes.Key = [Convert]::FromBase64String('" + key.toString('base64') + "')\n$aes.IV = [Convert]::FromBase64String('" + iv.toString('base64') + "')\n$enc = '" + enc.toString('base64') + "'\n$d = $aes.CreateDecryptor().TransformFinalBlock([Convert]::FromBase64String($enc), 0, " + enc.length + ")\niex ([Text.Encoding]::Unicode.GetString($d))";
     },
     'w-onion2': (s) => 'powershell -enc ' + utf16b64('iex (-join [char[]](' + codes(s).join(',') + '))'),
+    // Empire's stager: RC4 with the key in the script, the state shuffled
+    // by a pipeline and swapped by multiple assignment.
+    'w-rc4': (s, rng) => {
+      const key = rng.ident(8, 8);
+      const kb = Buffer.from(key);
+      const S = Array.from({ length: 256 }, (_, i) => i);
+      for (let i = 0, j = 0; i < 256; i++) { j = (j + S[i] + kb[i % kb.length]) % 256; [S[i], S[j]] = [S[j], S[i]]; }
+      let i = 0, j = 0;
+      const enc = Buffer.from(Buffer.from(s).map(b => { i = (i + 1) % 256; j = (j + S[i]) % 256; [S[i], S[j]] = [S[j], S[i]]; return b ^ S[(S[i] + S[j]) % 256]; }));
+      return "$K = [Text.Encoding]::ASCII.GetBytes('" + key + "')\n$R = { $D, $K = $Args; $S = 0..255; 0..255 | % { $J = ($J + $S[$_] + $K[$_ % $K.Count]) % 256; $S[$_], $S[$J] = $S[$J], $S[$_] }; $D | % { $I = ($I + 1) % 256; $H = ($H + $S[$I]) % 256; $S[$I], $S[$H] = $S[$H], $S[$I]; $_ -bxor $S[($S[$I] + $S[$H]) % 256] } }\n$data = [Convert]::FromBase64String('" + enc.toString('base64') + "')\n-join [char[]](& $R $data $K) | iex";
+    },
+    'w-invokescript': (s) => "$ExecutionContext.InvokeCommand.InvokeScript([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('" + utf16b64(s) + "')))",
+    'w-start-process-enc': (s) => "Start-Process powershell -WindowStyle Hidden -ArgumentList ('-nop -enc ' + '" + utf16b64(s) + "')",
+    // ConvertTo-SecureString -Key, read back through Marshal.
+    'w-securestring': (s, rng) => {
+      const key = Buffer.from(Array.from({ length: 16 }, () => rng.range(1, 250)));
+      const iv = crypto.createHash('md5').update('i' + rng.next()).digest();
+      const c = crypto.createCipheriv('aes-128-cbc', key, iv);
+      const ct = Buffer.concat([c.update(Buffer.from(s, 'utf16le')), c.final()]);
+      const blob = '76492d1116743f0423413b16050a5345' + Buffer.from('2|' + iv.toString('base64') + '|' + ct.toString('hex'), 'utf16le').toString('base64');
+      return "$ss = '" + blob + "' | ConvertTo-SecureString -Key (" + Array.from(key).join(',') + ")\n$p = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($ss))\niex $p";
+    },
   };
 }
 
@@ -441,6 +463,12 @@ function cmdTransforms() {
     't-for-f': (s, rng) => {
       const p = pieces(s, rng, 3);
       return '@echo off\nfor /f "tokens=*" %%a in (\'echo ' + p[0] + '\') do call %%a' + p.slice(1).join('');
+    },
+    // A launcher: the command line built from pieces in variables, the
+    // PowerShell it starts given as an -EncodedCommand.
+    'w-ps-encoded': (s, rng) => {
+      const v1 = rng.ident(3, 5), v2 = rng.ident(3, 5);
+      return '@echo off\nset ' + v1 + '=pow^ersh\nset ' + v2 + '=ell -nop -w hidden -enc\ncall %' + v1 + '%%' + v2 + '% ' + utf16b64(s.replace(/%(\w+)%/g, '$env:$1')) + '\n';
     },
     't-comspec-substring': (s) => {
       // %COMSPEC% is C:\Windows\system32\cmd.exe on every Windows install.
