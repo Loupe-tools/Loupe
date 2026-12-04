@@ -816,9 +816,9 @@ Object.assign(EncodedContentDetector.prototype, {
    * or `null` on any deviation from the accepted shape.
    */
   _psParseHashtableLiteral(rhs) {
-    const m = /^@\{\s*([\s\S]*?)\s*\}\s*$/.exec(rhs);
+    const m = /^@\{\s*(?:(\S(?:[\s\S]*?\S)?)\s*)?\}\s*$/.exec(rhs);
     if (!m) return null;
-    const body = m[1];
+    const body = m[1] || '';
     if (body.length > 400) return null;
     const out = new Map();
     // Split on `;` or newline at top level. The body is small, so a quick
@@ -870,8 +870,8 @@ Object.assign(EncodedContentDetector.prototype, {
    */
   _psParseArrayLiteral(rhs, vars, envVars) {
     let body;
-    const wrapped = /^@\(\s*([\s\S]*?)\s*\)\s*$/.exec(rhs);
-    if (wrapped) body = wrapped[1];
+    const wrapped = /^@\(\s*(?:(\S(?:[\s\S]*?\S)?)\s*)?\)\s*$/.exec(rhs);
+    if (wrapped) body = wrapped[1] || '';
     else if (rhs.indexOf(',') !== -1) body = rhs;
     else return null;
     if (body.length > 400) return null;
@@ -1441,7 +1441,7 @@ Object.assign(EncodedContentDetector.prototype, {
         const s = cur.value;
         const v = which === 'trim' ? s.trim()
                 : which === 'trimstart' ? s.replace(/^\s+/, '')
-                : s.replace(/\s+$/, '');
+                : s.trimEnd();
         cur = { kind: 'string', value: v };
         rest = trimM[2].trim();
         continue;

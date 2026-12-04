@@ -2802,12 +2802,12 @@ const JsEval = (() => {
 
   // ── Telling JavaScript from other text ──────────────────────────────────
 
-  const JS_SIGNS = /\b(?:var|let|const)\s+[\w$]+\s*=|\bfunction\b[\s\w$]*\(|;\s*$|\bnew\s+ActiveXObject\b|String\.fromCharCode|\.(?:split|join|reverse|replace|charCodeAt|substr|substring|slice)\s*\(|\beval\s*\(|\bWScript\.|\bdocument\.write\b|=>|\b(?:unescape|atob|require)\s*\(|['"]\s*\+\s*['"]|\b(?:window|document|navigator|location)\.[A-Za-z]|\\x[0-9a-fA-F]{2}\\x|\\u[0-9a-fA-F]{4}\\u/gm; /* safeRegex: builtin */
+  const JS_SIGNS = /\b(?:var|let|const)\s+[\w$]+\s*=|\((?<=\bfunction\b[\s\w$]*\()|;\s*$|\bnew\s+ActiveXObject\b|String\.fromCharCode|\.(?:split|join|reverse|replace|charCodeAt|substr|substring|slice)\s*\(|\beval\s*\(|\bWScript\.|\bdocument\.write\b|=>|\b(?:unescape|atob|require)\s*\(|['"]\s*\+\s*['"]|\b(?:window|document|navigator|location)\.[A-Za-z]|\\x[0-9a-fA-F]{2}\\x|\\u[0-9a-fA-F]{4}\\u/gm; /* safeRegex: builtin */
   const VBS_SIGNS = /^[ \t]*(?:dim|set\s+\w+\s*=|sub|end\s+(?:sub|function|if)|option\s+explicit|on\s+error|execute(?:global)?\s)\b|"\s*&\s*"|\bchrw?\$?\s*\(/gim; /* safeRegex: builtin */
   // (PowerShell's own shapes count against JavaScript: `$a='ht'+'tp'`
   // and `&('i'+'ex')` concatenate strings as JavaScript does, and an
   // obfuscated PowerShell script decoded from Base64 has no format tag.)
-  const OTHER_SIGNS = /^\s*(?:import\s+\w+|from\s+\w[\w.]*\s+import|def\s+\w+\s*\(|<\?php|#!\/)|\$\{?\w+\}?\s*=|\[Convert\]|-join\b|\bIEX\b|\$(?:env|script|global):\w|[&.]\s*\(\s*['"(]|\b(?:New-Object|Invoke-\w+|ForEach-Object|Where-Object|Set-Variable|Get-Variable|Start-Process)\b|\[(?:char|string|int|byte|scriptblock|text\.encoding)(?:\[\])?\]|-(?:split|replace|bxor|f)\s*['"(\[$]/gim; /* safeRegex: builtin */
+  const OTHER_SIGNS = /^[^\S\r\n\u2028\u2029]*(?:import\s+\w+|from\s+\w[\w.]*\s+import|def\s+\w+\s*\(|<\?php|#!\/)|\$\{?\w+\}?\s*=|\[Convert\]|-join\b|\bIEX\b|\$(?:env|script|global):\w|[&.]\s*\(\s*['"(]|\b(?:New-Object|Invoke-\w+|ForEach-Object|Where-Object|Set-Variable|Get-Variable|Start-Process)\b|\[(?:char|string|int|byte|scriptblock|text\.encoding)(?:\[\])?\]|-(?:split|replace|bxor|f)\s*['"(\[$]/gim; /* safeRegex: builtin */
 
   function count(re, s, cap) {
     re.lastIndex = 0;

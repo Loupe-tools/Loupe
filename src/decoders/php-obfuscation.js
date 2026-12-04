@@ -357,7 +357,7 @@ Object.assign(EncodedContentDetector.prototype, {
     // $$VAR(...) — variable-variables call. The lookup uses the
     // captured symbol-table entry; if the name resolves into
     // PHP_DANGEROUS_FNS, emit.
-    const phpDoubleVarCallRe = /\$\$([A-Za-z_]\w{0,63})\s*\(\s*([^)]{0,400})\)/g;
+    const phpDoubleVarCallRe = /\$\$([A-Za-z_]\w{0,63})\s*\(\s*([^)\s][^)]{0,399}|)\)/g;
     while ((m = phpDoubleVarCallRe.exec(text)) !== null) {
       throwIfAborted();
       if (candidates.length >= this.maxCandidatesPerType) break;
@@ -378,7 +378,7 @@ Object.assign(EncodedContentDetector.prototype, {
     }
 
     // ${'a'.'b'.'c'}(...) — anonymous (no symbol-table) form.
-    const phpAnonVarRe = /\$\{((?:['"][^'"\r\n]{0,80}['"](?:\s*\.\s*['"][^'"\r\n]{0,80}['"]){1,12}))\}\s*\(\s*([^)]{0,400})\)/g;
+    const phpAnonVarRe = /\$\{((?:['"][^'"\r\n]{0,80}['"](?:\s*\.\s*['"][^'"\r\n]{0,80}['"]){1,12}))\}\s*\(\s*([^)\s][^)]{0,399}|)\)/g;
     while ((m = phpAnonVarRe.exec(text)) !== null) {
       throwIfAborted();
       if (candidates.length >= this.maxCandidatesPerType) break;
@@ -730,7 +730,7 @@ Object.assign(EncodedContentDetector.prototype, {
     // Distinct from PHP5 (`$_GET[...]()`, `eval($_POST[...])`): PHP5
     // matches bare-superglobal call sites; this branch matches only
     // `$GLOBALS[...]`-keyed lookups, which the PHP5 regexes don't cover.
-    const phpGlobalsCallRe = /\$GLOBALS\s*\[\s*(['"])([A-Za-z_]\w{0,63})\1\s*\](?:\s*\[\s*[^\]]{0,80}\])?\s*\(\s*([^)]{0,400})\)/g;
+    const phpGlobalsCallRe = /\$GLOBALS\s*\[\s*(['"])([A-Za-z_]\w{0,63})\1\s*\](?:\s*\[\s*[^\]]{0,80}\])?\s*\(\s*([^)\s][^)]{0,399}|)\)/g;
     while ((m = phpGlobalsCallRe.exec(text)) !== null) {
       throwIfAborted();
       if (candidates.length >= this.maxCandidatesPerType) break;
@@ -757,7 +757,7 @@ Object.assign(EncodedContentDetector.prototype, {
     // We accept up to 8 concatenated fragments (each a single/double
     // quoted \w+ run), resolve by concatenation, then reuse the same
     // dangerous-fn / superglobal gate as the direct form above.
-    const phpGlobalsConcatRe = /\$GLOBALS\s*\[\s*(['"][A-Za-z_]\w{0,63}['"](?:\s*\.\s*['"]\w{1,64}['"]){1,7})\s*\](?:\s*\[\s*[^\]]{0,80}\])?\s*\(\s*([^)]{0,400})\)/g;
+    const phpGlobalsConcatRe = /\$GLOBALS\s*\[\s*(['"][A-Za-z_]\w{0,63}['"](?:\s*\.\s*['"]\w{1,64}['"]){1,7})\s*\](?:\s*\[\s*[^\]]{0,80}\])?\s*\(\s*([^)\s][^)]{0,399}|)\)/g;
     while ((m = phpGlobalsConcatRe.exec(text)) !== null) {
       throwIfAborted();
       if (candidates.length >= this.maxCandidatesPerType) break;

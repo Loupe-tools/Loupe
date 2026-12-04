@@ -187,7 +187,7 @@ const PsEval = (() => {
       if (m[2].length === 8 && n > 0x7FFFFFFF) n -= 0x100000000;
       return (m[1] === '-' ? -n : n) * mult(m[3]);
     }
-    m = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(kb|mb|gb|tb|pb)?$/i.exec(t);
+    m = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(kb|mb|gb|tb|pb)?$/i.exec(t);
     if (m) return Number(m[1]) * mult(m[2]);
     return null;
   }
@@ -266,6 +266,18 @@ const PsEval = (() => {
   }
 
   const lower = (s) => s.toLowerCase();
+
+  // `s.split(/\s*,\s*/)` without the regex, which retries every start
+  // of a long run of white space: the white space on each side of a comma
+  // goes.
+  function splitList(s) {
+    const parts = s.split(',');
+    const last = parts.length - 1;
+    return parts.map((p, i) => {
+      if (i > 0) p = p.trimStart();
+      return i < last ? p.trimEnd() : p;
+    });
+  }
 
   // A string literal as the rewrite writes it: single-quoted, or
   // double-quoted with escapes when it holds control characters.
@@ -3574,7 +3586,7 @@ const PsEval = (() => {
       const opts = items(b);
       const pat = opts ? opts[0] : b;
       const max = opts && opts.length > 1 ? toInt(opts[1]) : 0;
-      const flags = opts && opts.length > 2 ? lower(this.str(opts[2])).split(/\s*,\s*/) : [];
+      const flags = opts && opts.length > 2 ? splitList(lower(this.str(opts[2]))) : [];
       if (isT(pat, 'sb') || max < 0) fail();
       for (const f of flags) if (f && !/^(?:simplematch|regexmatch|ignorecase|cultureinvariant|none)$/.test(f)) fail();
       const simple = flags.includes('simplematch');
@@ -4652,7 +4664,7 @@ const PsEval = (() => {
       if (n === 'unescape') return S(a[0]).replace(/\\(.)/g, (m, c) => ({ n: '\n', r: '\r', t: '\t', f: '\f' }[c] || c));
       const s = S(a[0]), pat = S(a[1]);
       const optIx = n === 'replace' ? 3 : 2;
-      const opts = a.length > optIx ? lower(S(a[optIx])).split(/\s*,\s*/) : [];
+      const opts = a.length > optIx ? splitList(lower(S(a[optIx]))) : [];
       let icase = false, rtl = false;
       for (const o of opts) {
         if (o === 'ignorecase' || o === '1') icase = true;
@@ -6063,7 +6075,7 @@ const PsEval = (() => {
   // ── Telling PowerShell from other text ──────────────────────────────────
 
   const PS_SIGNS = /\$[A-Za-z_][\w]*\s*=|\$(?:env|script|global):\w|\$\{[^}\n]{1,64}\}|-(?:join|split|replace|bxor|creplace|isplit|csplit|f)\s*['"(\[$]|\[(?:char|string|convert|text\.encoding|scriptblock|regex|int|byte)(?:\[\])?\]|\b(?:iex|invoke-expression|new-object|foreach-object|set-variable|get-variable|frombase64string|tochararray)\b|\|\s*(?:%|\?|iex)\s*[{(]?|[A-Za-z]`[A-Za-z]|\b(?:Get|Set|New|Invoke|Start|Write|Out|ConvertTo|ConvertFrom)-[A-Z][a-z]+/gim; /* safeRegex: builtin */
-  const OTHER_SIGNS = /\b(?:var|let|const)\s+[\w$]+\s*=|\bfunction\s*\(|;\s*$|^\s*(?:dim|set\s+\w+\s*=|sub|end\s+(?:sub|function|if))\b|"\s*&\s*"|\bdef\s+\w+\(|<\?php|=>|^\s*(?:import|from)\s+\w|\bchr\(/gim; /* safeRegex: builtin */
+  const OTHER_SIGNS = /\b(?:var|let|const)\s+[\w$]+\s*=|\bfunction\s*\(|;\s*$|^[^\S\r\n\u2028\u2029]*(?:dim|set\s+\w+\s*=|sub|end\s+(?:sub|function|if))\b|"\s*&\s*"|\bdef\s+\w+\(|<\?php|=>|^[^\S\r\n\u2028\u2029]*(?:import|from)\s+\w|\bchr\(/gim; /* safeRegex: builtin */
 
   function count(re, s, cap) {
     re.lastIndex = 0;

@@ -127,12 +127,12 @@
   // because the indexer's `i` is the OBFUSCATOR'S synthetic index, and
   // the real array index is `i - offset`. Many obfuscators use a non-zero
   // offset purely to make hand-deobfuscation harder.
-  const INDEXER_RE = /\bfunction\s+([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{[\s\S]{0,512}?return\s+([A-Za-z_$][\w$]*)\s*\[\s*([^[\]]{0,64})\s*\]\s*;?\s*\}/g;
+  const INDEXER_RE = /\bfunction\s+([A-Za-z_$][\w$]*)\s*\([^()]*\)\s*\{[\s\S]{0,512}?return\s+([A-Za-z_$][\w$]*)\s*\[(?=(\s*))\3([^[\]]{0,64})\s*\]\s*(?:;\s*)?\}/g;
 
   // String-array assignment. Group 1 = name, group 2 = body. The body
   // is bounded ([\s\S]{0,...}) so a missing `]` doesn't backtrack
   // catastrophically.
-  const ARRAY_ASSIGN_RE = /\b(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*\[([\s\S]{0,131072}?)\]\s*;?/g;
+  const ARRAY_ASSIGN_RE = /\b(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*\[([^\]]{0,131072})\]\s*;?/g;
 
   // ── Helpers ──────────────────────────────────────────────────────────
 
@@ -380,7 +380,7 @@
     if (!text || text.length < 50) return false;
     // Must contain at least one array-assign + one indexer-shaped function.
     if (!/\b(?:var|let|const)\s+[A-Za-z_$][\w$]*\s*=\s*\[/.test(text)) return false;
-    if (!/\bfunction\s+[A-Za-z_$][\w$]*\s*\([^)]*\)\s*\{[\s\S]{0,512}?return\s+[A-Za-z_$][\w$]*\s*\[/.test(text)) return false;
+    if (!/\bfunction\s+[A-Za-z_$][\w$]*\s*\([^()]*\)\s*\{[\s\S]{0,512}?return\s+[A-Za-z_$][\w$]*\s*\[/.test(text)) return false;
     // Must contain at least one sink call.
     SINK_RE.lastIndex = 0;
     if (!SINK_RE.test(text)) return false;
@@ -412,8 +412,11 @@
       // file is left unresolved; supporting multi-array shapes requires
       // proper scope tracking which is well beyond this pure tokeniser.
       ARRAY_ASSIGN_RE.lastIndex = 0;
+      // Only up to the last `]`: an array opened after it has no end, and
+      // each would scan the rest of the text.
+      const arrUpTo = text.slice(0, text.lastIndexOf(']') + 1);
       let am;
-      while ((am = ARRAY_ASSIGN_RE.exec(text)) !== null) {
+      while ((am = ARRAY_ASSIGN_RE.exec(arrUpTo)) !== null) {
         throwIfAborted();
         const name = am[1];
         const body = am[2];
@@ -442,7 +445,7 @@
         throwIfAborted();
         const fnName = im[1];
         const refArr = im[2];
-        const expr   = im[3];
+        const expr   = im[4];
         if (refArr !== arrayName) continue;
         const parsed = _parseIndexerExpr(expr);
         if (!parsed) continue;

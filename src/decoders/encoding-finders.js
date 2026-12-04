@@ -169,17 +169,35 @@ Object.assign(EncodedContentDetector.prototype, {
    * Decimal character arrays: [112,111,119,101,114] or Chr(112)&Chr(111)&...
    * Also matches: String.fromCharCode(72,101,108,...) and [char]72+[char]101+...
    */
+  // The numbers of a list the char-array finders matched: ten (or five)
+  // `\d{1,3}` items separated by `\s*,\s*`, then a run of digits, commas
+  // and white space ending in a digit, which this reads as the rest of the
+  // list. (A repeated group would cost V8 a backtracking entry per item
+  // and overflow its stack on a list of a few million.) Null when the run
+  // is not such a list, where the repeated group would not have matched.
+  _charCodeList(body) {
+    const parts = body.split(',');
+    const out = new Array(parts.length);
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i].trim();
+      if (!/^\d{1,3}$/.test(p)) return null;
+      out[i] = parseInt(p, 10);
+    }
+    return out;
+  },
+
   _findCharArrayCandidates(text, context) {
     if (!text || text.length < 20) return [];
     const candidates = [];
     let m;
 
     // JavaScript-style: [NNN,NNN,...] with 10+ entries of printable ASCII range
-    const jsArrayRe = /\[(\d{1,3}(?:\s*,\s*\d{1,3}){9,})\]/g;
+    const jsArrayRe = /\[(\d{1,3}(?:\s*,\s*\d{1,3}){9}(?:[\d\s,]*\d)?)\]/g;
     while ((m = jsArrayRe.exec(text)) !== null) {
       throwIfAborted();
       if (candidates.length >= this.maxCandidatesPerType) break;
-      const nums = m[1].split(',').map(s => parseInt(s.trim(), 10));
+      const nums = this._charCodeList(m[1]);
+      if (!nums) continue;
       // Verify most values are in printable ASCII range. Default-mode
       // ratio raised 60%→80% — RGB pixel arrays / image lookup tables
       // routinely cleared the 60% gate (most pixel values land in 32-126
@@ -201,10 +219,11 @@ Object.assign(EncodedContentDetector.prototype, {
     }
 
     // String.fromCharCode(N,N,N,...)
-    const sfccRe = /String\.fromCharCode\s*\(\s*(\d{1,3}(?:\s*,\s*\d{1,3}){4,})\s*\)/gi;
+    const sfccRe = /String\.fromCharCode\s*\(\s*(\d{1,3}(?:\s*,\s*\d{1,3}){4}(?:[\d\s,]*\d)?)\s*\)/gi;
     while ((m = sfccRe.exec(text)) !== null) {
       throwIfAborted();
       if (candidates.length >= this.maxCandidatesPerType) break;
+      if (!this._charCodeList(m[1])) continue;
       candidates.push({
         type: 'Char Array',
         raw: m[1],
@@ -255,11 +274,12 @@ Object.assign(EncodedContentDetector.prototype, {
     }
 
     // PowerShell @(N,N,N,...) array syntax with 10+ entries
-    const psArrayRe = /@\((\d{1,3}(?:\s*,\s*\d{1,3}){9,})\)/g;
+    const psArrayRe = /@\((\d{1,3}(?:\s*,\s*\d{1,3}){9}(?:[\d\s,]*\d)?)\)/g;
     while ((m = psArrayRe.exec(text)) !== null) {
       throwIfAborted();
       if (candidates.length >= this.maxCandidatesPerType) break;
-      const nums = m[1].split(',').map(s => parseInt(s.trim(), 10));
+      const nums = this._charCodeList(m[1]);
+      if (!nums) continue;
       const printable = nums.filter(n => n >= 32 && n <= 126).length;
       const psRatio = this._aggressive ? 0.6 : 0.8;
       if (printable < nums.length * psRatio) continue;
@@ -284,11 +304,12 @@ Object.assign(EncodedContentDetector.prototype, {
     //   $chars = 87,114,105,…,100; iex ([string]::Join('', [char[]]$chars))
     // because the `; iex …` after the array meant the run never reached EOL.
     // Allow any non-digit terminator (`;`, `)`, `]`, whitespace, EOL).
-    const bareArrayRe = /=\s*(\d{1,3}(?:\s*,\s*\d{1,3}){9,})(?=\s*(?:[;)\]\r\n]|$))/g;
+    const bareArrayRe = /=\s*(\d{1,3}(?:\s*,\s*\d{1,3}){9}(?:[\d\s,]*\d)?)(?=\s*(?:[;)\]\r\n]|$))/g;
     while ((m = bareArrayRe.exec(text)) !== null) {
       throwIfAborted();
       if (candidates.length >= this.maxCandidatesPerType) break;
-      const nums = m[1].split(',').map(s => parseInt(s.trim(), 10));
+      const nums = this._charCodeList(m[1]);
+      if (!nums) continue;
       const printable = nums.filter(n => n >= 32 && n <= 126).length;
       if (printable < nums.length * 0.6) continue;
       candidates.push({
@@ -341,10 +362,11 @@ Object.assign(EncodedContentDetector.prototype, {
     }
 
     // Python bytes([N,N,N,...]) constructor
-    const pyBytesRe = /bytes\s*\(\s*\[(\d{1,3}(?:\s*,\s*\d{1,3}){9,})\]\s*\)/gi;
+    const pyBytesRe = /bytes\s*\(\s*\[(\d{1,3}(?:\s*,\s*\d{1,3}){9}(?:[\d\s,]*\d)?)\]\s*\)/gi;
     while ((m = pyBytesRe.exec(text)) !== null) {
       throwIfAborted();
       if (candidates.length >= this.maxCandidatesPerType) break;
+      if (!this._charCodeList(m[1])) continue;
       candidates.push({
         type: 'Char Array',
         raw: m[1],
@@ -524,9 +546,9 @@ Object.assign(EncodedContentDetector.prototype, {
 
       // Check if nearby context mentions ROT13 or charCodeAt+13
       const region = text.substring(Math.max(0, offset - 200), Math.min(text.length, offset + raw.length + 200));
-      const hasRot13Context = /charCodeAt\s*\(\s*0?\s*\)\s*\+\s*13/i.test(region) ||
+      const hasRot13Context = /charCodeAt\s*\((?:\s*0)?\s*\)\s*\+\s*13/i.test(region) ||
                               /rot13/i.test(region) ||
-                              /charCode.*\+\s*13/i.test(region);
+                              /^(?=(.*?charCode))\1.*\+\s*13/im.test(region);
       if (!hasRot13Context) continue;
       // Verify the ROT13-decoded result contains recognizable words
       const decoded = raw.replace(/[a-zA-Z]/g, c => {
@@ -680,7 +702,7 @@ Object.assign(EncodedContentDetector.prototype, {
     // Trigger patterns — any of these in the surrounding context flags
     // a quoted string nearby as a reverse-decode candidate.
     const reverseMarkers = [
-      /\[-1\.\.-(?:\$?[a-zA-Z_][\w]*\.Length|\d+|\([^)]*\))\]\s*-join/i, // PS: $s[-1..-$s.Length] -join
+      /\[-1\.\.-(?:\$?[a-zA-Z_][\w]*\.Length|\d+|\([^)]{0,256}\))\]\s*-join/i, // PS: $s[-1..-$s.Length] -join
       /\.reverse\s*\(\s*\)\s*\.\s*join\s*\(/i,                            // JS: .reverse().join(
       /\.split\s*\(\s*['"]['"]\s*\)\s*\.\s*reverse\s*\(/i,                 // JS: .split('').reverse(
       /\[\s*::\s*-\s*1\s*\]/,                                               // Py: s[::-1]
@@ -992,9 +1014,11 @@ Object.assign(EncodedContentDetector.prototype, {
     if (text.indexOf(_OPEN, _firstC + 2) < 0) return [];
     const candidates = [];
     // ≥ 2 comment-separated `<op> <ident>` alternations, optional
-    // trailing comment + open paren / bracket. Length-capped at 240 to
-    // bound backtracking on adversarial inputs.
-    const re = /\b[a-zA-Z_$][\w$]{0,40}\s*(?:\/\*[^*]{0,200}?\*\/\s*[.\[(]\s*[a-zA-Z_$][\w$]{0,40}\s*){2,}(?:\/\*[^*]{0,200}?\*\/\s*)?[(\[]/g;
+    // trailing comment + open paren / bracket. At most 64 links: every
+    // identifier of a long chain starts a match that runs to its end, so
+    // without a cap a chain with no paren after it costs its length
+    // squared.
+    const re = /\b[a-zA-Z_$][\w$]{0,40}\s*(?:\/\*[^*]{0,200}?\*\/\s*[.\[(]\s*[a-zA-Z_$][\w$]{0,40}\s*){2,64}(?:\/\*[^*]{0,200}?\*\/\s*)?[(\[]/g;
     let m;
     while ((m = re.exec(text)) !== null) {
       throwIfAborted();
