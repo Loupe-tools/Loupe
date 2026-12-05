@@ -15,7 +15,8 @@
 //   encoded(header, opts)  a 7z archive whose header is LZMA-coded: header is
 //                          parts as for lzma(); opts.crc false drops the CRC,
 //                          opts.size overrides the declared size.
-//   filesHeader(names)     a plain header (kHeader … kEnd) listing names.
+//   filesHeader(names)     a plain header (kHeader … kEnd) listing names,
+//                          each an empty file (a header 7-Zip opens).
 //   folderRecord / num     from codec-vectors.js.
 //   xz(blocks)             an xz stream of blocks { data, unc, dictProp }.
 //   xzStoredBlocks(n)      n blocks each holding one stored byte, sizes not
@@ -84,7 +85,13 @@ function encoded(parts, o) {
 function filesHeader(names) {
   const nm = [0];
   for (const n of names) { for (const ch of Buffer.from(n, 'utf16le')) nm.push(ch); nm.push(0, 0); }
-  return u8([0x01, 0x05, ...V.num(names.length), 0x11, ...V.num(nm.length), ...nm, 0x00, 0x00]);
+  // Every file an empty file (no streams), as 7-Zip writes one: an empty
+  // stream bit and an empty file bit each.
+  const bits = new Array((names.length + 7) >> 3).fill(0);
+  for (let i = 0; i < names.length; i++) bits[i >> 3] |= 0x80 >> (i & 7);
+  return u8([0x01, 0x05, ...V.num(names.length),
+    0x0E, ...V.num(bits.length), ...bits, 0x0F, ...V.num(bits.length), ...bits,
+    0x11, ...V.num(nm.length), ...nm, 0x00, 0x00]);
 }
 
 // ── xz ───────────────────────────────────────────────────────────────────

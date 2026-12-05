@@ -53,8 +53,14 @@ const SevenZFolder = (() => {
     '04f71105': 'LZ5', '04f71106': 'Lizard',
   });
 
-  const hex = (id) => (typeof id === 'string' ? id.toLowerCase()
-    : Array.from(id || [], (b) => b.toString(16).padStart(2, '0')).join(''));
+  // A method id as 7-Zip reads it: a number, so leading zero bytes do not
+  // change it ('0021' is LZMA2, no bytes at all is Copy).
+  const hex = (id) => {
+    let h = typeof id === 'string' ? id.toLowerCase()
+      : Array.from(id || [], (b) => b.toString(16).padStart(2, '0')).join('');
+    while (h.length > 2 && h.startsWith('00')) h = h.slice(2);
+    return h || '00';
+  };
 
   function methodName(id) {
     const h = hex(id);

@@ -27,35 +27,6 @@ class SevenZRenderer {
   static EXEC_EXTS = ArchiveAnalysis.EXEC_EXTS;
   static DECOY_EXTS = ArchiveAnalysis.DECOY_EXTS;
 
-  // FilesInfo property IDs (7z spec)
-  static PROP = {
-    kEnd:              0x00,
-    kHeader:           0x01,
-    kArchiveProperties:0x02,
-    kAdditionalStreamsInfo: 0x03,
-    kMainStreamsInfo:  0x04,
-    kFilesInfo:        0x05,
-    kPackInfo:         0x06,
-    kUnPackInfo:       0x07,
-    kSubStreamsInfo:   0x08,
-    kSize:             0x09,
-    kCRC:              0x0A,
-    kFolder:           0x0B,
-    kCodersUnPackSize: 0x0C,
-    kNumUnPackStream:  0x0D,
-    kEmptyStream:      0x0E,
-    kEmptyFile:        0x0F,
-    kAnti:             0x10,
-    kName:             0x11,
-    kCTime:            0x12,
-    kATime:            0x13,
-    kMTime:            0x14,
-    kWinAttributes:    0x15,
-    kComment:          0x16,
-    kEncodedHeader:    0x17,
-    kStartPos:         0x18,
-    kDummy:            0x19,
-  };
 
   // ── Render ────────────────────────────────────────────────────────────
 
@@ -73,6 +44,7 @@ class SevenZRenderer {
     let parsed;
     try {
       parsed = this._parseShared(bytes);
+      this._defaultNames(parsed, fileName);
     } catch (e) {
       const err = document.createElement('div');
       err.style.cssText = 'padding:12px 20px;color:var(--risk-high);';
@@ -119,12 +91,14 @@ class SevenZRenderer {
         : `ℹ Encoded header could not be decoded — ${why}. Archive-level signals (encryption presence, overall size) are still surfaced.`;
       note.appendChild(d);
       wrap.appendChild(note);
-    } else if (parsed.headerDamage) {
+    } else if (parsed.headerStopped) {
       const note = document.createElement('div');
       note.className = 'zip-warnings';
       const d = document.createElement('div');
       d.className = 'zip-warning zip-warning-medium';
-      d.textContent = `ℹ The file list could not be read in full — ${parsed.headerDamage}.`;
+      d.textContent = parsed.headerDamageKind === 'refused'
+        ? `ℹ The file list is damaged, and 7-Zip would not open this archive — ${parsed.headerDamage}. The files below are the ones read before the damage.`
+        : `ℹ The file list could not be read in full — ${parsed.headerDamage}.`;
       note.appendChild(d);
       wrap.appendChild(note);
     }
@@ -146,7 +120,7 @@ class SevenZRenderer {
 
     // File browser — only rendered when we could actually enumerate files
     if (files.length) {
-      const archEntries = files.map(f => ({
+      const archEntries = files.filter(f => f.path).map(f => ({
         path: f.path,
         dir: !!f.isDir,
         size: f.size,
@@ -186,6 +160,14 @@ class SevenZRenderer {
     return entry.parsed;
   }
 
+  // The archive as 7-Zip opens it (its 7z reader: the start header and its
+  // recovery, the end header, encoded headers, additional streams, every
+  // record of the header with numbers, optional records and defined-ness
+  // vectors as it reads them, and the checks it makes). Where 7-Zip would
+  // not open the archive, or opens it with a header error, `out.headerDamage`
+  // says why and `out.headerDamageKind` is 'refused' or 'warning'; where
+  // Loupe stops and 7-Zip would go on (a cap, a method), it is 'unread'.
+  // The files read before a stop are listed.
   _parse(bytes) {
     if (bytes.length < 32) throw new Error('Buffer too small for 7z SignatureHeader');
     if (!(bytes[0] === 0x37 && bytes[1] === 0x7A && bytes[2] === 0xBC && bytes[3] === 0xAF
@@ -195,655 +177,245 @@ class SevenZRenderer {
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const major = bytes[6];
     const minor = bytes[7];
-    // SignatureHeader: StartHeaderCRC at offset 8 (u32), then StartHeader
-    //   nextHeaderOffset u64 @ 12
-    //   nextHeaderSize   u64 @ 20
-    //   nextHeaderCRC    u32 @ 28
-    // JS numbers are 64-bit floats — safe for values up to 2^53 which is
-    // far beyond any realistic 7z archive, so we can treat the u64s as
-    // regular numbers via two 32-bit reads.
-    const nextHeaderOffsetLow  = dv.getUint32(12, true);
-    const nextHeaderOffsetHigh = dv.getUint32(16, true);
-    const nextHeaderSizeLow    = dv.getUint32(20, true);
-    const nextHeaderSizeHigh   = dv.getUint32(24, true);
-    const nextHeaderOffset = nextHeaderOffsetLow + nextHeaderOffsetHigh * 0x100000000;
-    const nextHeaderSize   = nextHeaderSizeLow   + nextHeaderSizeHigh   * 0x100000000;
-
-    const headerStart = 32 + nextHeaderOffset;
+    // StartHeader: CRC (u32 @ 8) of nextHeaderOffset (u64 @ 12),
+    // nextHeaderSize (u64 @ 20), nextHeaderCRC (u32 @ 28).
+    let nextHeaderOffset = dv.getUint32(12, true) + dv.getUint32(16, true) * 0x100000000;
+    let nextHeaderSize = dv.getUint32(20, true) + dv.getUint32(24, true) * 0x100000000;
+    let nextHeaderCrc = dv.getUint32(28, true);
     const out = {
       version: { major, minor },
       nextHeaderOffset,
       nextHeaderSize,
-      headerStart,
+      headerStart: 32 + nextHeaderOffset,
       files: [],
       encodedHeader: false,
       hasEncryption: false,
       numFolders: 0,
     };
+    const R = _SevenZReader;
+    const damage = (kind, why) => this._damage(out, why, kind);
 
-    if (nextHeaderSize === 0) {
-      // Empty archive — nothing further to parse.
+    let blank = true;
+    for (let i = 8; i < 32; i++) if (bytes[i] !== 0) { blank = false; break; }
+    const startCrcOk = Codecs.crc32(bytes, 12, 32) === dv.getUint32(8, true);
+    if (blank && (major !== 0 || minor !== 0)) {
+      // 7-Zip finds the end header of an archive whose start header is
+      // blank (an archive that was being written, or one wiped on purpose)
+      // by its first bytes, in the last 512 bytes of the file.
+      const rec = R.recoverHeader(bytes);
+      out.startHeaderBlank = true;
+      if (!rec) {
+        damage('refused', 'its start header is blank, and no file list was found at the end of the file');
+        return out;
+      }
+      nextHeaderOffset = rec.offset; nextHeaderSize = rec.size; nextHeaderCrc = Codecs.crc32(bytes, 32 + rec.offset, 32 + rec.offset + rec.size);
+      out.nextHeaderOffset = nextHeaderOffset; out.nextHeaderSize = nextHeaderSize; out.headerStart = 32 + nextHeaderOffset;
+      out.startHeaderRecovered = true;
+      damage('warning', 'its start header is blank; its file list was found by scanning the end of the file, as 7-Zip does');
+    } else if (!startCrcOk) {
+      damage('refused', 'its start header does not match its CRC');
+    }
+    if (major !== 0) damage('refused', `it declares format version ${major}.${minor}, which 7-Zip does not open`);
+    if (nextHeaderOffset >= Math.pow(2, 62) || nextHeaderSize > Math.pow(2, 48)) {
+      damage('refused', 'its start header points outside any file');
       return out;
     }
+    if (nextHeaderSize === 0) {
+      // An empty archive, when the rest of the start header is zero too.
+      if (nextHeaderOffset !== 0 || nextHeaderCrc !== 0) damage('refused', 'its start header declares an empty file list at an offset');
+      return out;
+    }
+    const headerStart = 32 + nextHeaderOffset;
     if (headerStart + nextHeaderSize > bytes.length) {
       throw new Error(`End-header out of bounds (offset ${headerStart}, size ${nextHeaderSize}, buffer ${bytes.length})`);
     }
-
     const headerBytes = bytes.subarray(headerStart, headerStart + nextHeaderSize);
-    if (headerBytes.length === 0) return out;
+    if (Codecs.crc32(headerBytes) !== nextHeaderCrc) damage('refused', 'its file list does not match its CRC');
 
-    const firstByte = headerBytes[0];
-    if (firstByte === SevenZRenderer.PROP.kEncodedHeader) {
-      // The header is compressed. Decode it and list files normally; if
-      // that fails, fall back to a metadata-only walk so AES / size /
-      // offset signals still reach the UI.
-      out.encodedHeader = true;
-      const decoded = this._decodeEncodedHeader(headerBytes, bytes, out);
-      out.encodedHeaderDecoded = decoded;
-      if (decoded || out.files.length) return out;
-      try {
-        this._scanEncodedHeaderMetadata(headerBytes, out);
-      } catch (_) { /* best-effort */ }
-      return out;
+    const CAP = PARSER_LIMITS.SEVENZ_HEADER_BYTES;
+    const reader = new R({
+      archive: bytes, rangeLimit: nextHeaderOffset, cap: this._entryCap(out),
+      decode: (si, i) => this._decodeFolder(si, i, bytes, out),
+    });
+    // A plain file list over the cap is read as far as the cap.
+    const c = new _SevenZCursor(headerBytes, 0, Math.min(headerBytes.length, CAP));
+    if (headerBytes.length > CAP) damage('unread', `its file list is ${headerBytes.length.toLocaleString('en-US')} bytes, over the ${Codecs.fmtSize(CAP)} Loupe reads`);
+    try {
+      let id = c.id();
+      if (id === R.ID.kEncodedHeader) {
+        out.encodedHeader = true;
+        const dec = this._readEncodedHeader(c, reader, out, bytes);
+        out.encodedHeaderDecoded = !out.encodedHeaderStop;
+        if (!dec) return out;
+        if (c.rem() !== 0) reader.warning('bytes follow the description of its compressed file list');
+        const c2 = new _SevenZCursor(dec, 0, dec.length);
+        if (!dec.length) throw R.refused('its compressed file list is empty');
+        id = c2.id();
+        if (id !== R.ID.kHeader) throw R.refused(`its compressed file list starts with 0x${id.toString(16)}, not a header`);
+        reader.readHeader(c2);
+      } else if (id === R.ID.kHeader) {
+        reader.readHeader(c);
+      } else {
+        throw R.refused(`its file list starts with 0x${id.toString(16)}, not a header`);
+      }
+    } catch (e) {
+      if (!(e instanceof _SevenZError)) throw e;
+      out.headerStopped = true;
+      if (out.encodedHeader && out.encodedHeaderDecoded === undefined) {
+        // The description of the compressed list did not read.
+        out.encodedHeaderDecoded = false;
+        out.encodedHeaderStop = e.kind === 'unread' ? 'unsupported' : 'corrupt';
+        out.encodedHeaderDecodeError = `its description could not be read (${e.message})`;
+      }
+      // A list cut short by the cap, or by a decode that stopped, ends early
+      // because of that, which is said already.
+      const cut = (out.headerDamageKind === 'unread' && headerBytes.length > CAP) || out.encodedHeaderStop;
+      if (!(cut && e.ended)) damage(e.kind, e.message);
     }
-
-    if (firstByte !== SevenZRenderer.PROP.kHeader) {
-      throw new Error(`Unexpected header byte 0x${firstByte.toString(16)}`);
+    if (reader.warn) damage('warning', reader.warn);
+    out.files = reader.files();
+    if (reader.numFolders > out.numFolders) out.numFolders = reader.numFolders;
+    if (reader.hasEncryption) out.hasEncryption = true;
+    out.filesDeclared = reader.numFiles;
+    if (reader.capped) out.entriesCapped = true;
+    const agg = (typeof window !== 'undefined' && window.app) ? window.app._archiveBudget : null;
+    if (agg) {
+      if (out._capByBudget && reader.capped) out.aggExhausted = true;
+      if (out.files.length) agg.consume(out.files.length, 0);
     }
-
-    // Plain kHeader — parse it fully.
-    const parser = new _SevenZHeaderParser(headerBytes);
-    parser.skip(1); // kHeader byte
-    this._parseHeaderBody(parser, out);
     return out;
   }
 
-  // ── Plain-header body walker ──────────────────────────────────────────
-  //
-  // The body is a sequence of property records:
-  //   kArchiveProperties       (optional)
-  //   kAdditionalStreamsInfo   (optional)
-  //   kMainStreamsInfo         (optional)
-  //   kFilesInfo               (optional)
-  //   kEnd
-  //
-  // A header that is not this shape (an unknown record, one that runs past
-  // the end, no end marker) is listed as far as it reads and noted in
-  // `out.headerDamage`: what follows was not read.
-  _parseHeaderBody(p, out) {
-    const PROP = SevenZRenderer.PROP;
-    let closed = false, filesSeen = false;
-    while (!p.done()) {
-      const id = p.readByte();
-      if (id === PROP.kEnd) { closed = true; break; }
-      if (id === PROP.kArchiveProperties) {
-        this._skipArchiveProperties(p);
-      } else if (id === PROP.kAdditionalStreamsInfo) {
-        this._skipStreamsInfo(p, out);
-      } else if (id === PROP.kMainStreamsInfo) {
-        this._skipStreamsInfo(p, out);
-      } else if (id === PROP.kFilesInfo && !filesSeen) {
-        // Once: a header of a million file lists would cost a million
-        // allocations of the entry cap.
-        filesSeen = true;
-        this._parseFilesInfo(p, out);
-      } else {
-        // Unknown top-level id — bail rather than risk drifting.
-        this._damage(out, `the header has an unexpected record (0x${id.toString(16)}) at byte ${p.pos - 1}`);
-        return;
-      }
-    }
-    if (!closed) this._damage(out, 'the header ends before its end marker');
+  /** A file with an empty name is extracted by 7-Zip under the archive's
+   *  own name: without its .7z, or with a ~ added. Named so here too (once
+   *  per parse), so its extension is what is checked. A directory with an
+   *  empty name stays nameless, as 7-Zip lists it. */
+  _defaultNames(parsed, fileName) {
+    if (parsed._named) return;
+    parsed._named = true;
+    const base = String(fileName || 'archive').split(/[\\/]/).pop() || 'archive';
+    const name = /\.7z$/i.test(base) && base.length > 3 ? base.slice(0, -3) : base + '~';
+    for (const f of parsed.files) if (!f.path && !f.isDir) { f.path = name; f.defaultName = true; }
   }
 
-  _damage(out, why) {
-    if (!out.headerDamage) out.headerDamage = why;
+  /** How many entries to make: the per-archive cap, within what the load's
+   *  archive budget has left. */
+  _entryCap(out) {
+    const agg = (typeof window !== 'undefined' && window.app) ? window.app._archiveBudget : null;
+    let cap = PARSER_LIMITS.MAX_ENTRIES;
+    if (agg) {
+      const room = Math.max(0, PARSER_LIMITS.MAX_AGGREGATE_ENTRIES - agg.entries);
+      if (room < cap) { cap = room; out._capByBudget = true; }
+    }
+    return cap;
   }
 
-  _skipArchiveProperties(p) {
-    // Sequence of (id, size, data) property records terminated by kEnd.
-    while (!p.done()) {
-      const id = p.readByte();
-      if (id === SevenZRenderer.PROP.kEnd) return;
-      const size = p.readVarNum();
-      p.skip(size);
-    }
-  }
-
-  _skipStreamsInfo(p, out) {
-    const PROP = SevenZRenderer.PROP;
-    // StreamsInfo = PackInfo? UnPackInfo? SubStreamsInfo? kEnd
-    while (!p.done()) {
-      const id = p.readByte();
-      if (id === PROP.kEnd) return;
-      if (id === PROP.kPackInfo) {
-        p.readVarNum(); // PackPos
-        const numPackStreams = p.readVarNum();
-        // Inner loop with its own kEnd.
-        while (!p.done()) {
-          const inner = p.readByte();
-          if (inner === PROP.kEnd) break;
-          if (inner === PROP.kSize) {
-            for (let i = 0; i < numPackStreams && !p.done(); i++) p.readVarNum();
-          } else if (inner === PROP.kCRC) {
-            // All-Are-Defined flag + optional bitmap + CRC32s.
-            this._skipDigests(p, numPackStreams);
-          } else {
-            this._damage(out, `the header has an unexpected record (0x${inner.toString(16)}) in its pack information`);
-            break;
-          }
-        }
-      } else if (id === PROP.kUnPackInfo) {
-        this._skipCodersInfo(p, out);
-      } else if (id === PROP.kSubStreamsInfo) {
-        // SubStreamsInfo layout:
-        //   [kNumUnPackStream NumUnPackStreamsInFolders[numFolders]]
-        //   [kSize            UnPackSizes[]]  (per folder, N−1 sizes where N>1)
-        //   [kCRC             Digests[]]     (substreams not covered by a
-        //                                     folder-level CRC from CodersInfo)
-        //   kEnd
-        // Default when kNumUnPackStream is absent: 1 substream per folder.
-        // Counts come from the file: only their sums are kept (no array per
-        // folder), and every loop reads a byte per step or ends.
-        const numFolders = out.numFolders || 0;
-        let total = numFolders, ones = numFolders, sizes = 0;
-        while (!p.done()) {
-          const inner = p.readByte();
-          if (inner === PROP.kEnd) break;
-          if (inner === PROP.kNumUnPackStream) {
-            total = 0; ones = 0; sizes = 0;
-            for (let i = 0; i < numFolders && !p.done(); i++) {
-              const n = p.readVarNum();
-              total += n;
-              if (n === 1) ones++;
-              else if (n > 1) sizes += n - 1;
-            }
-          } else if (inner === PROP.kSize) {
-            // For each folder with N>1 substreams, (N−1) sizes.
-            for (let i = 0; i < sizes && !p.done(); i++) p.readVarNum();
-          } else if (inner === PROP.kCRC) {
-            // Per the 7z spec: one digest per substream that is NOT already
-            // covered by its folder's CRC (set in CodersInfo.kCRC).
-            // A folder covers its single substream with its own CRC; folders
-            // with >1 substreams always contribute per-substream CRCs here.
-            const coveredByFolder = out._codersCrcPresent ? ones : 0;
-            this._skipDigests(p, Math.max(0, total - coveredByFolder));
-          } else {
-            // Unknown inner id — bail rather than drift.
-            this._damage(out, `the header has an unexpected record (0x${inner.toString(16)}) in its substream information`);
-            break;
-          }
-        }
-      } else {
-        this._damage(out, `the header has an unexpected record (0x${id.toString(16)}) in its stream information`);
-        break;
-      }
-    }
-  }
-
-  _skipCodersInfo(p, out) {
-    const PROP = SevenZRenderer.PROP;
-    // CodersInfo layout:
-    //   kFolder  (numFolders + External + Folders[])
-    //   kCodersUnPackSize (UnPackSize[] per folder-output-stream)
-    //   [kCRC]
-    //   kEnd
-    let totalOutStreams = 0;
-    let numFolders = 0;
-    while (!p.done()) {
-      const id = p.readByte();
-      if (id === PROP.kEnd) return;
-      if (id === PROP.kFolder) {
-        // A folder takes at least a byte: never more than the bytes left.
-        numFolders = Math.min(p.readVarNum(), p.bytes.length - p.pos);
-        out.numFolders = numFolders;
-        const external = p.readByte();
-        if (external === 0) {
-          for (let i = 0; i < numFolders && !p.done(); i++) {
-            const nOut = this._parseFolder(p, out);
-            totalOutStreams += (nOut || 1);
-          }
-        } else {
-          // DataStreamIndex (VarNum) — points into additional streams.
-          p.readVarNum();
-        }
-      } else if (id === PROP.kCodersUnPackSize) {
-        // One varnum per output stream summed across all folders.
-        // When the folder walk couldn't compute it (fallback path above)
-        // assume one output stream per folder — correct for every real
-        // archive with a single-output-stream coder chain.
-        const n = totalOutStreams || numFolders || 1;
-        for (let i = 0; i < n && !p.done(); i++) p.readVarNum();
-      } else if (id === PROP.kCRC) {
-        // One CRC entry per folder.
-        out._codersCrcPresent = true;
-        this._skipDigests(p, numFolders || 1);
-      } else {
-        // Unknown id — bail rather than drift the cursor.
-        this._damage(out, `the header has an unexpected record (0x${id.toString(16)}) in its coder information`);
-        break;
-      }
-    }
-  }
-
-  // Parses a single Folder record and returns the total number of output
-  // streams it declares (always ≥ 1 for a well-formed folder). Callers
-  // use the return value to size the subsequent kCodersUnPackSize array.
-  _parseFolder(p, out) {
-    const numCoders = p.readVarNum();
-    let numInStreamsTotal = 0;
-    let numOutStreamsTotal = 0;
-    for (let i = 0; i < numCoders && !p.done(); i++) {
-      const flags = p.readByte();
-      const idSize = flags & 0x0F;
-      const isComplex = !!(flags & 0x10);
-      const hasAttrs  = !!(flags & 0x20);
-      const coderId = p.readBytes(idSize);
-      // Detect AES encryption coder: 06F10701 — the canonical 7zAES ID.
-      if (coderId.length === 4
-        && coderId[0] === 0x06 && coderId[1] === 0xF1
-        && coderId[2] === 0x07 && coderId[3] === 0x01) {
-        out.hasEncryption = true;
-      }
-      let nIn = 1, nOut = 1;
-      if (isComplex) {
-        nIn  = p.readVarNum();
-        nOut = p.readVarNum();
-      }
-      numInStreamsTotal  += nIn;
-      numOutStreamsTotal += nOut;
-      if (hasAttrs) {
-        const propsSize = p.readVarNum();
-        p.skip(propsSize);
-      }
-    }
-    // BindPairs: (numOutStreams − 1) × 2 varnums (inIdx, outIdx).
-    const numBindPairs = Math.max(0, numOutStreamsTotal - 1);
-    for (let i = 0; i < numBindPairs && !p.done(); i++) {
-      p.readVarNum(); // inIndex
-      p.readVarNum(); // outIndex
-    }
-    // PackedStreams: (numInStreams − numBindPairs) indices, but only
-    // written when that count is > 1 (a single packed stream is implicit).
-    const numPackedStreams = numInStreamsTotal - numBindPairs;
-    if (numPackedStreams > 1) {
-      for (let i = 0; i < numPackedStreams && !p.done(); i++) p.readVarNum();
-    }
-    return numOutStreamsTotal;
-  }
-
-  _skipDigests(p, count) {
-    const allDefined = p.readByte();
-    let definedCount = count;
-    if (allDefined === 0) {
-      // Bitmap of (count) bits, rounded up to whole bytes.
-      const bitmapBytes = Math.ceil(count / 8);
-      p.skip(bitmapBytes);
-      // definedCount can't be computed without reading the bitmap; worst
-      // case we over-read CRC bytes, so just trust `count`.
-    }
-    p.skip(definedCount * 4);
-  }
-
-  _parseFilesInfo(p, out) {
-    const PROP = SevenZRenderer.PROP;
-    const numFiles = p.readVarNum();
-    // Aggregate archive-expansion budget shared across the recursive
-    // drill-down chain (H5). We pre-clip `cap` against the remaining
-    // entry budget so a hostile 7z that nests inside a deeper chain can't
-    // inflate the aggregate count past the cross-renderer ceiling.
-    const aggBudget = (typeof window !== 'undefined' && window.app)
-      ? window.app._archiveBudget
-      : null;
-    let cap = Math.min(numFiles, PARSER_LIMITS.MAX_ENTRIES);
-    if (aggBudget) {
-      const entryRoom = Math.max(0, PARSER_LIMITS.MAX_AGGREGATE_ENTRIES - aggBudget.entries);
-      cap = Math.min(cap, entryRoom);
-      if (cap < numFiles) out.aggExhausted = true;
-    }
-
-    // The property records, the last of each kind kept and read once
-    // below: a header of many small records costs its length, not the
-    // number of records times the number of files.
-    const recs = new Map();
-    while (!p.done()) {
-      const id = p.readByte();
-      if (id === PROP.kEnd) break;
-      const size = p.readVarNum();
-      const end = p.pos + size;
-      if (!(size >= 0) || end > p.bytes.length) {
-        this._damage(out, `a file property record (0x${id.toString(16)}) runs past the end of the header`);
-        p.pos = p.bytes.length;
-        break;
-      }
-      recs.set(id, p.bytes.subarray(p.pos, end));
-      p.pos = end;
-    }
-
-    // Names first: an entry is made for each name found, at most `cap`,
-    // whatever the header says the count is. Byte 0 is the External flag
-    // (names stored in another stream: not read).
-    const names = [];
-    const nameRec = recs.get(PROP.kName);
-    if (nameRec && nameRec.length && nameRec[0] === 0) this._readNames(nameRec, cap, names);
-    else if (nameRec && numFiles > 0) this._damage(out, 'its file names are stored in another stream, which Loupe does not read');
-    const n = names.length;
-    // Entries are charged as they are made (per-entry bytes are not known
-    // without unpacking: 7z's solid blocks).
-    if (aggBudget && n > 0) aggBudget.consume(n, 0);
-    const files = new Array(n);
-    for (let i = 0; i < n; i++) {
-      files[i] = { path: names[i].replace(/\\/g, '/'), size: 0, mtime: null, isDir: false, isEmpty: false };
-    }
-    const bit = (b, i, at) => (at + (i >> 3) < b.length) && (b[at + (i >> 3)] & (0x80 >> (i & 7))) !== 0;
-
-    // Empty streams, then which of them are empty files: an empty stream
-    // that is not an empty file is a directory. Missing bits are 0.
-    const es = recs.get(PROP.kEmptyStream);
-    const ef = recs.get(PROP.kEmptyFile);
-    if (es) {
-      let e = 0;
-      for (let i = 0; i < n && (i >> 3) < es.length; i++) {
-        if (!bit(es, i, 0)) continue;
-        files[i].isEmpty = true;
-        if (ef && !bit(ef, e, 0)) files[i].isDir = true;
-        e++;
-      }
-    }
-
-    // Times and attributes: AllAreDefined, [a bit per file in the
-    // archive], External, then a value per defined file.
-    const defined = (b, size, each) => {
-      if (!b.length) return;
-      let pos = 1;
-      const all = b[0] !== 0;
-      if (!all) pos += Math.ceil(numFiles / 8);
-      if (!(pos < b.length) || b[pos] !== 0) return;     // missing, or External
-      pos++;
-      for (let i = 0; i < n; i++) {
-        if (!all && !bit(b, i, 1)) continue;
-        if (pos + size > b.length) break;
-        each(i, pos);
-        pos += size;
-      }
-    };
-    const u32 = (b, at) => (b[at] | (b[at + 1] << 8) | (b[at + 2] << 16) | (b[at + 3] << 24)) >>> 0;
-    const mt = recs.get(PROP.kMTime);
-    if (mt) {
-      defined(mt, 8, (i, at) => {
-        // FILETIME: 100-ns intervals since 1601-01-01 UTC.
-        const filetime = u32(mt, at) + u32(mt, at + 4) * 0x100000000;
-        const unixMs = filetime / 10000 - 11644473600000;
-        if (unixMs > 0 && unixMs < 4102444800000) { // 1970 – 2100
-          const t = new Date(unixMs);
-          if (!isNaN(t.getTime())) files[i].mtime = t;
-        }
-      });
-    }
-    const wa = recs.get(PROP.kWinAttributes);
-    if (wa) {
-      // FILE_ATTRIBUTE_DIRECTORY = 0x10
-      defined(wa, 4, (i, at) => { if (u32(wa, at) & 0x10) files[i].isDir = true; });
-    }
-
-    // For file sizes, we'd need to walk StreamsInfo UnPackSize and map
-    // substreams back to files. That's quite complex; for now sizes
-    // default to 0 and we surface uncompressed totals from PackInfo
-    // elsewhere if available. Listing + names + dir-flag + mtime is
-    // already the bulk of the forensic value.
-
-    out.files = files.filter(f => f.path);
-  }
-
-  // UTF-16LE names from b[1], each ended by a 0 unit; at most `cap`. A last
-  // name without its end is kept; an odd last byte is not.
-  _readNames(b, cap, names) {
-    let from = 1;
-    for (let i = 1; i + 1 < b.length && names.length < cap; i += 2) {
-      if (b[i] === 0 && b[i + 1] === 0) {
-        names.push(this._utf16le(b, from, i));
-        from = i + 2;
-      }
-    }
-    if (names.length < cap) {
-      const end = from + ((b.length - from) & ~1);
-      if (end > from) names.push(this._utf16le(b, from, end));
-    }
-  }
-
-  // Code units of b[from, to) as a string, a slice at a time.
-  _utf16le(b, from, to) {
-    let s = '';
-    const units = [];
-    for (let i = from; i < to; i += 2) {
-      units.push(b[i] | (b[i + 1] << 8));
-      if (units.length === 4096) { s += String.fromCharCode.apply(null, units); units.length = 0; }
-    }
-    if (units.length) s += String.fromCharCode.apply(null, units);
-    return s;
-  }
-
-  // ── Encoded-header metadata scan (best-effort) ────────────────────────
-  //
-  // When the end-header is kEncodedHeader we walk its StreamsInfo block
-  // to detect the AES coder ID, which flags the archive as encrypted
-  // without needing to actually decode anything.
-  _scanEncodedHeaderMetadata(headerBytes, out) {
-    const p = new _SevenZHeaderParser(headerBytes);
-    p.skip(1); // kEncodedHeader marker
-    // Into a scratch result: this is the encoded record, not the file list,
-    // and its oddities are already said by the decode's stop.
-    const scratch = { numFolders: 0, hasEncryption: false };
-    this._skipStreamsInfo(p, scratch);
-    if (scratch.hasEncryption) out.hasEncryption = true;
-    if (!out.numFolders) out.numFolders = scratch.numFolders;
+  /** The first stop of each kind wins; 'refused' outranks the others in
+   *  `headerDamageKind` (what the verdict says). */
+  _damage(out, why, kind) {
+    const k = kind || 'refused';
+    if (!out.headerDamage) { out.headerDamage = why; out.headerDamageKind = k; return; }
+    if (k === 'refused' && out.headerDamageKind !== 'refused') { out.headerDamage = why; out.headerDamageKind = k; }
   }
 
   // ── Encoded (compressed) header ───────────────────────────────────────
   //
-  // A kEncodedHeader record is a StreamsInfo describing one folder whose
-  // output is the real kHeader. It is read in full (packed streams, coders,
-  // bind pairs, unpack sizes, CRC) and decoded with the codecs
-  // (src/codecs/sevenz-folder.js: LZMA, LZMA2, the BCJ family, BCJ2,
-  // Delta) within the file list's own cap (PARSER_LIMITS.SEVENZ_HEADER_*):
-  // decoded bytes with every stage counted, coders, the decoders' windows,
-  // what they hold at once, and time. The decode is charged to the load's
-  // budget as well. The folder is checked before anything is decoded.
+  // A kEncodedHeader record is a StreamsInfo whose folders decode to the
+  // real header. 7-Zip decodes each folder and needs exactly one (none: an
+  // empty archive). It is decoded with the codecs (src/codecs/
+  // sevenz-folder.js: LZMA, LZMA2, the BCJ family, BCJ2, Delta) within the
+  // file list's own cap (PARSER_LIMITS.SEVENZ_HEADER_*): decoded bytes with
+  // every stage counted, coders, the decoders' windows, what they hold at
+  // once, and time. The decode is charged to the load's budget as well.
   //
-  // Returns true when the whole list decoded and checked. Otherwise
-  // `out.encodedHeaderDecodeError` says why and `out.encodedHeaderStop`
-  // holds the stop ('encrypted', 'unsupported', 'corrupt', 'truncated',
-  // 'budget', 'time', 'window'); whatever did decode is still parsed, so
-  // `out.files` lists the files in the part that was read.
-  _decodeEncodedHeader(headerBytes, archiveBytes, out) {
+  // Returns the decoded bytes (all, or the part that decoded), or null when
+  // there is nothing to read. `out.encodedHeaderStop` / `…DecodeError` say
+  // why a decode stopped ('encrypted', 'unsupported', 'corrupt',
+  // 'truncated', 'budget', 'time', 'window').
+  _readEncodedHeader(c, reader, out, bytes) {
+    const si = reader.readStreamsInfo(c, null, 2);
+    out.numFolders = si.numFolders;
+    if (si.numFolders === 0) return null;          // 7-Zip: an empty archive
+    const f0 = si.folders[0];
+    out.encodedHeaderMethods = f0.coders.map(k => SevenZFolder.methodName(k.id)).join(' + ');
+    if (si.numFolders > 1) throw _SevenZReader.refused(`its compressed file list is in ${si.numFolders} folders, not one`);
+    const r = this._decodeFolder(si, 0, bytes, out);
+    if (r.stop) {
+      out.encodedHeaderStop = r.stop;
+      out.encodedHeaderDecodeError = r.why;
+      if (r.stop === 'encrypted') out.hasEncryption = true;
+    }
+    return r.bytes && r.bytes.length ? r.bytes : null;
+  }
+
+  /** Decodes folder `i` of a StreamsInfo (an encoded header's, or the
+   *  additional streams'), within the file list's budget (one per parse).
+   *  { bytes, stop?, why? }: `stop` set when it did not decode whole and
+   *  intact; `bytes` is then what did decode. */
+  _decodeFolder(si, i, bytes, out) {
     const L = PARSER_LIMITS;
     const CAP = L.SEVENZ_HEADER_BYTES;
-    const stopWith = (code, why) => {
-      out.encodedHeaderDecodeError = why;
-      out.encodedHeaderStop = code;
-      return false;
-    };
-    let info;
-    try {
-      info = this._readEncodedStreams(headerBytes);
-    } catch (e) {
-      return stopWith('corrupt', `its description could not be read (${e.message})`);
-    }
-    const folder = info.folder;
-    out.numFolders = 1;
-    const names = folder.coders.map(c => SevenZFolder.methodName(c.id));
-    out.encodedHeaderMethods = names.join(' + ');
+    const f = si.folders[i];
+    const res = (stop, why, b) => ({ stop, why, bytes: b || null });
+    if (!f) return res('unsupported', `it uses more than ${si.folders.length} folders for its file list, which Loupe does not decode`);
+    const names = f.coders.map(k => SevenZFolder.methodName(k.id));
     if (names.includes('AES')) out.hasEncryption = true;
-
-    const app = (typeof window !== 'undefined' && window.app) ? window.app : null;
-    const load = app && app._decodeBudget ? app._decodeBudget : null;
-    const budget = new CodecBudget(CAP, { parent: load, label: 'the file list' });
+    if (!this._headerBudget) {
+      const app = (typeof window !== 'undefined' && window.app) ? window.app : null;
+      const load = app && app._decodeBudget ? app._decodeBudget : null;
+      this._headerBudget = {
+        load,
+        budget: new CodecBudget(CAP, { parent: load, label: 'the file list' }),
+        deadline: Date.now() + L.SEVENZ_HEADER_MS,
+      };
+    }
+    const hb = this._headerBudget;
     const opts = {
-      budget,
-      deadline: Date.now() + L.SEVENZ_HEADER_MS,
+      budget: hb.budget, deadline: hb.deadline,
       maxWindow: CAP, windowTotal: CAP, holdCap: CAP,
       maxCoders: L.SEVENZ_HEADER_CODERS,
     };
+    const unpack = f.mainSize;
+    const folder = {
+      coders: f.coders, bindPairs: f.bindPairs, packed: f.packed,
+      unpackSizes: f.unpackSizes.map(v => (typeof v === 'bigint' ? -1 : v)),
+    };
     const bad = SevenZFolder.check(folder, opts);
-    if (bad) return stopWith(bad.method === 'AES' ? 'encrypted' : bad.code, bad.message);
-
+    if (bad) return res(bad.method === 'AES' ? 'encrypted' : bad.code, bad.message);
+    if (unpack === 0) return { bytes: new Uint8Array(0) };
     // Packed streams sit after the 32-byte signature header, at PackPos.
+    if (f.packStart + f.packed.length > si.packSizes.length) return res('unsupported', 'its packed streams are past the ones Loupe keeps');
+    let at = 32 + si.dataOffset;
+    for (let k = 0; k < f.packStart; k++) at += si.packSizes[k];
     const packs = [];
-    let at = 32 + info.packPos;
-    for (let i = 0; i < folder.packed.length; i++) {
-      const size = info.packSizes[i];
-      if (!(size >= 0) || at + size > archiveBytes.length) return stopWith('truncated', 'its packed data runs past the end of the file');
-      packs.push(archiveBytes.subarray(at, at + size));
+    for (let k = 0; k < f.packed.length; k++) {
+      const size = si.packSizes[f.packStart + k];
+      if (!(size >= 0) || at + size > bytes.length) return res('truncated', 'its packed data runs past the end of the file');
+      packs.push(bytes.subarray(at, at + size));
       at += size;
     }
-    const unpack = folder.mainSize;
-    if (!(unpack > 0)) return stopWith('corrupt', 'it declares an empty file list');
-
+    const big = typeof unpack !== 'number';
     // Past the cap, the first CAP bytes are decoded and listed.
-    const want = Math.min(unpack, CAP);
-    const loadBefore = load ? load.used : 0;
+    const want = big ? CAP : Math.min(unpack, CAP);
+    const loadBefore = hb.load ? hb.load.used : 0;
     const r = Codecs.readAll(SevenZFolder.open(folder, packs, opts), want);
     const decoded = r.bytes;
     const overCap = `it declares ${unpack.toLocaleString('en-US')} bytes, over the ${Codecs.fmtSize(CAP)} Loupe decodes for a file list`;
     if (r.error) {
-      let why = r.error.message;
-      if (r.error.code === 'budget' && budget.spentBy === 'parent') {
+      let why = r.error.message, code = r.error.code;
+      if (code === 'budget' && hb.budget.spentBy === 'parent') {
         // Whose budget ran out: the load's, spent by the files beside this one.
-        why = `${load.reason}: other files in it used ${fmtBytes(loadBefore)} before this archive's file list`;
-      } else if (r.error.code === 'budget' && unpack > CAP) why = overCap;
-      stopWith(r.error.method === 'AES' ? 'encrypted' : r.error.code, why);
-    } else if (unpack > CAP) {
-      stopWith('budget', overCap);
-    } else if (decoded.length !== unpack) {
-      stopWith('corrupt', `it decoded to ${decoded.length} of the ${unpack} bytes it declares`);
-    } else if (folder.crc !== null && Codecs.crc32(decoded) !== folder.crc) {
-      stopWith('corrupt', 'its decoded bytes do not match their CRC');
+        why = `${hb.load.reason}: other files in it used ${fmtBytes(loadBefore)} before this archive's file list`;
+      } else if (r.over && !big && unpack <= CAP) {
+        code = 'corrupt';
+        why = `it decodes to more than the ${unpack} bytes it declares`;
+      } else if (code === 'budget' && (big || unpack > CAP)) why = overCap;
+      return res(r.error.method === 'AES' ? 'encrypted' : code, why, decoded);
     }
-    out._headerBytes = decoded;
-    // The decoded buffer IS the inner end-header. Byte 0 must be kHeader.
-    if (!decoded.length) return false;
-    if (decoded[0] !== SevenZRenderer.PROP.kHeader) {
-      if (!out.encodedHeaderStop) stopWith('corrupt', `the decoded header starts with 0x${decoded[0].toString(16)}, not a header`);
-      return false;
-    }
-    // What decoded is parsed, whole or not: a list cut short, damaged or
-    // over the cap still names the files it reached.
-    try {
-      const parser = new _SevenZHeaderParser(decoded);
-      parser.skip(1); // kHeader
-      this._parseHeaderBody(parser, out);
-    } catch (e) {
-      if (!out.encodedHeaderStop) stopWith('corrupt', `the decoded header could not be read (${e.message})`);
-      return false;
-    }
-    return !out.encodedHeaderStop;
-  }
-
-  // The StreamsInfo of a kEncodedHeader, read strictly (every count and
-  // offset checked against the record; a short record throws). It
-  // describes exactly one folder (7-Zip rejects any other count); pack
-  // stream sizes past the first 64 and digests are read through, not kept:
-  //   { packPos, packSizes[≤ 64], folder: { coders: [{ id, props, nIn, nOut }],
-  //     bindPairs, packed, unpackSizes, mainSize, crc } }
-  _readEncodedStreams(headerBytes) {
-    const PROP = SevenZRenderer.PROP;
-    const KEEP = 64;  // a folder has at most 64 packed streams
-    const c = new _SevenZStrictCursor(headerBytes);
-    c.byte(); // kEncodedHeader
-    const info = { packPos: 0, packSizes: [], folder: null };
-    // Counts are bounded by the bytes left: each item takes at least one.
-    const count = (what) => {
-      const n = c.num();
-      if (n > c.left()) throw new Error(`${what} count ${n} is larger than the record`);
-      return n;
-    };
-    for (;;) {
-      const id = c.byte();
-      if (id === PROP.kEnd) break;
-      if (id === PROP.kPackInfo) {
-        info.packPos = c.num();
-        const n = count('pack stream');
-        info.packSizes = [];
-        for (;;) {
-          const t = c.byte();
-          if (t === PROP.kEnd) break;
-          if (t === PROP.kSize) {
-            info.packSizes = [];
-            for (let i = 0; i < n; i++) { const v = c.num(); if (i < KEEP) info.packSizes.push(v); }
-          } else if (t === PROP.kCRC) c.digests(n, 0);
-          else throw new Error(`unexpected record 0x${t.toString(16)} in PackInfo`);
-        }
-      } else if (id === PROP.kUnPackInfo) {
-        if (c.byte() !== PROP.kFolder) throw new Error('no folder list');
-        const nf = c.num();
-        if (nf !== 1) throw new Error(`it describes ${nf} folders, not the one a file list is`);
-        if (c.byte() !== 0) throw new Error('folders stored elsewhere are not supported');
-        const f = this._readFolderStrict(c);
-        if (c.byte() !== PROP.kCodersUnPackSize) throw new Error('no unpack sizes');
-        f.unpackSizes = [];
-        for (let k = 0; k < f.nOut; k++) f.unpackSizes.push(c.num());
-        const bound = new Set(f.bindPairs.map(b => b[1]));
-        let main = 0;
-        while (bound.has(main)) main++;
-        f.mainSize = f.unpackSizes[main];
-        f.crc = null;
-        let t = c.byte();
-        if (t === PROP.kCRC) {
-          f.crc = c.digests(1, 1)[0];
-          t = c.byte();
-        }
-        if (t !== PROP.kEnd) throw new Error(`unexpected record 0x${t.toString(16)} in CodersInfo`);
-        info.folder = f;
-      } else if (id === PROP.kSubStreamsInfo) {
-        break; // not needed to decode the header
-      } else {
-        throw new Error(`unexpected record 0x${id.toString(16)}`);
-      }
-    }
-    if (!info.folder) throw new Error('it names no folder');
-    return info;
-  }
-
-  _readFolderStrict(c) {
-    const nc = c.num();
-    if (nc < 1 || nc > 64) throw new Error(`a folder with ${nc} coders`);
-    const coders = [];
-    let nIn = 0, nOut = 0;
-    for (let i = 0; i < nc; i++) {
-      const flags = c.byte();
-      if (flags & 0x80) throw new Error('alternative coder methods are not supported');
-      const id = c.bytes(flags & 0x0F);
-      let ni = 1, no = 1;
-      if (flags & 0x10) {
-        ni = c.num(); no = c.num();
-        if (ni < 1 || ni > 64 || no < 1 || no > 64) throw new Error('a coder with a bad stream count');
-      }
-      const props = (flags & 0x20) ? c.bytes(c.num()) : new Uint8Array(0);
-      coders.push({ id: SevenZFolder.hex(id), props, nIn: ni, nOut: no });
-      nIn += ni; nOut += no;
-    }
-    const bindPairs = [];
-    for (let i = 0; i < nOut - 1; i++) {
-      const a = c.num(), b = c.num();
-      if (a >= nIn || b >= nOut) throw new Error('a bind pair names a stream that does not exist');
-      bindPairs.push([a, b]);
-    }
-    const np = nIn - bindPairs.length;
-    if (np < 1) throw new Error('a folder with no packed stream');
-    let packed;
-    if (np === 1) {
-      const boundIn = new Set(bindPairs.map(b => b[0]));
-      packed = [];
-      for (let i = 0; i < nIn; i++) if (!boundIn.has(i)) { packed.push(i); break; }
-    } else {
-      packed = [];
-      for (let i = 0; i < np; i++) {
-        const v = c.num();
-        if (v >= nIn) throw new Error('a packed stream index out of range');
-        packed.push(v);
-      }
-    }
-    return { coders, bindPairs, packed, nOut };
+    if (big || unpack > CAP) return res('budget', overCap, decoded);
+    if (decoded.length !== unpack) return res('corrupt', `it decoded to ${decoded.length} of the ${unpack} bytes it declares`, decoded);
+    if (f.crc !== null && Codecs.crc32(decoded) !== f.crc) return res('corrupt', 'its decoded bytes do not match their CRC', decoded);
+    return { bytes: decoded };
   }
 
   // ── Warnings ──────────────────────────────────────────────────────────
@@ -860,6 +432,16 @@ class SevenZRenderer {
       const aggBudget = (typeof window !== 'undefined' && window.app)
         ? window.app._archiveBudget : null;
       w.push({ sev: 'high', msg: `⚠ ${aggBudget && aggBudget.reason ? aggBudget.reason : 'Aggregate archive-expansion budget exhausted — entry listing was truncated'}` });
+    }
+
+    // A list read whole that 7-Zip would refuse, or opens with a header
+    // error: said, at medium (what is listed is what was read).
+    if (parsed.headerDamage && !parsed.headerStopped) {
+      w.push({ sev: 'medium', msg: parsed.headerDamageKind === 'refused'
+        ? `⚠ 7-Zip would not open this archive — ${parsed.headerDamage}`
+        : parsed.headerDamageKind === 'warning'
+          ? `⚠ 7-Zip reports a header error for this archive — ${parsed.headerDamage}`
+          : `⚠ The file list was not read in full — ${parsed.headerDamage}` });
     }
 
     // Shared archive-family warnings (executables, double extensions,
@@ -889,7 +471,7 @@ class SevenZRenderer {
     const bytes = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer);
 
     let parsed;
-    try { parsed = this._parseShared(bytes); }
+    try { parsed = this._parseShared(bytes); this._defaultNames(parsed, fileName); }
     catch (e) {
       // Its listing could not be read: nothing inside was analysed.
       analysisIncomplete(f, 'the 7-Zip archive could not be read', e.message, 'medium');
@@ -945,10 +527,18 @@ class SevenZRenderer {
         analysisIncomplete(f, what, detail, stop === 'encrypted' ? 'info' : 'medium');
       }
     }
-    if (parsed.headerDamage && !(parsed.encodedHeader && !parsed.encodedHeaderDecoded)) {
-      // The header read, but not to its end: files after the damage are
-      // not listed.
-      analysisIncomplete(f, 'the 7-Zip archive\'s file list could not be read in full', parsed.headerDamage, 'medium');
+    if (parsed.headerStopped && !(parsed.encodedHeader && !parsed.encodedHeaderDecoded)) {
+      // The header did not read to its end: files after the stop are not
+      // listed. 'refused': 7-Zip would not open it either.
+      const n = parsed.files.length;
+      const listed = n ? `; ${n} file${n === 1 ? '' : 's'} listed from what was read` : '';
+      analysisIncomplete(f, parsed.headerDamageKind === 'refused'
+        ? 'the 7-Zip archive\'s file list is damaged (7-Zip would not open it)'
+        : 'the 7-Zip archive\'s file list could not be read in full', parsed.headerDamage + listed, 'medium');
+    }
+    if (parsed.entriesCapped && !parsed.aggExhausted) {
+      analysisIncomplete(f, 'the 7-Zip archive lists more files than Loupe reads',
+        `${Number(parsed.filesDeclared).toLocaleString('en-US')} files; the first ${parsed.files.length.toLocaleString('en-US')} are listed`, 'medium');
     }
 
     if (parsed.aggExhausted) {
@@ -1005,89 +595,658 @@ class SevenZRenderer {
   // intentionally a no-op and entries are marked encrypted for the tree.
 }
 
-// ── Shared parser cursor ────────────────────────────────────────────────
+// ── The 7z header as 7-Zip reads it ─────────────────────────────────────
 //
-// 7z uses a custom VarNum encoding for most sizes and counts — described
-// in section 3.3 of the spec. The first byte indicates how many additional
-// bytes follow (0 = no more, 0b10xxxxxx = 1 more, 0b110xxxxx = 2 more, …),
-// and the low bits of the first byte extend the value.
-// The strict cursor for the encoded header: throws instead of reading past
-// the record; numbers are read exactly up to 2^53.
-class _SevenZStrictCursor {
-  constructor(bytes) { this.b = bytes; this.p = 0; }
-  left() { return this.b.length - this.p; }
+// A 7z header is a tree of records, each opened by an id. 7-Zip reads ids,
+// counts and sizes all as the same variable-length NUMBER (first byte: how
+// many bytes follow, in its leading one bits; `80 12` is 0x12 as much as
+// `12` is), reads a defined-ness vector as AllAreDefined then a bit per
+// item, then a value per *defined* item, and skips a record it does not
+// know by its size. This reader does the same, in the same order, with the
+// same checks: a header 7-Zip would not open throws a _SevenZError of kind
+// 'refused'; one it opens with a header error sets `warn`; one Loupe stops
+// on where 7-Zip goes on (a cap, a method) throws kind 'unread'.
+//
+// Bounds: every count is checked against the bytes that must hold its
+// items before anything is sized by it; what is kept is at most `cap`
+// entries, the first 4096 pack sizes and the first 64 folders' coders; a
+// folder costs two bytes of state. Everything else is read through. A
+// header costs its length.
+
+class _SevenZError extends Error {
+  constructor(message, kind, ended) { super(message); this.kind = kind; this.ended = !!ended; }
+}
+
+// Bytes [p, end) of `b`, read as 7-Zip's header stream: reading past the
+// end throws (kind 'refused', `ended` set).
+class _SevenZCursor {
+  constructor(b, p, end) { this.b = b; this.p = p || 0; this.end = end === undefined ? b.length : end; }
+  rem() { return this.end - this.p; }
+  _short() { return new _SevenZError('the file list ends early', 'refused', true); }
   byte() {
-    if (this.p >= this.b.length) throw new Error('the record ends early');
+    if (this.p >= this.end) throw this._short();
     return this.b[this.p++];
   }
   bytes(n) {
-    if (!(n >= 0) || this.p + n > this.b.length) throw new Error('the record ends early');
+    if (!(typeof n === 'number' && n <= this.end - this.p)) throw this._short();
     const out = this.b.subarray(this.p, this.p + n);
     this.p += n;
     return out;
   }
-  num() {
-    const first = this.byte();
-    let mask = 0x80, value = 0;
-    for (let i = 0; i < 8; i++) {
-      if ((first & mask) === 0) return value + (first & (mask - 1)) * Math.pow(2, 8 * i);
-      value += this.byte() * Math.pow(2, 8 * i);
-      mask >>>= 1;
-    }
-    if (value > Number.MAX_SAFE_INTEGER) throw new Error('a number too large');
-    return value;
+  skip(n) {
+    if (!(typeof n === 'number' && n <= this.end - this.p)) throw this._short();
+    this.p += n;
   }
-  /** A digest list for `n` streams: AllAreDefined, [a bit each], then a
-   *  CRC per defined stream. Returns the first `keep` (null: undefined);
-   *  the others are read through. */
-  digests(n, keep) {
-    const all = this.byte();
-    let bits = null, defined = n;
-    if (!all) {
-      bits = this.bytes(Math.ceil(n / 8));
-      defined = 0;
-      for (let i = 0; i < n; i++) if (bits[i >> 3] & (0x80 >> (i & 7))) defined++;
+  /** A NUMBER: a Number when it is at most 2^53 - 1, a BigInt above. */
+  number() {
+    const first = this.byte();
+    if (first < 0x80) return first;
+    let k = 1;
+    while (k < 8 && (first & (0x80 >> k))) k++;
+    // k bytes follow (8 when the first byte is 0xFF); the first byte's low
+    // bits are the value's top.
+    if (this.end - this.p < k) throw this._short();
+    const b = this.b, p = this.p;
+    this.p += k;
+    const high = k < 8 ? first & ((0x80 >> k) - 1) : 0;
+    if (k <= 6) {
+      let v = 0;
+      for (let i = k - 1; i >= 0; i--) v = v * 256 + b[p + i];
+      return v + high * Math.pow(2, 8 * k);
     }
+    let v = BigInt(high);
+    for (let i = k - 1; i >= 0; i--) v = (v << 8n) | BigInt(b[p + i]);
+    return v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : v;
+  }
+  /** A count (7-Zip's CNum): over 0x7FFFFFFF is a feature 7-Zip lacks. */
+  num() {
+    const v = this.number();
+    if (typeof v !== 'number' || v > 0x7FFFFFFF) throw new _SevenZError('a count is larger than 7-Zip reads', 'refused');
+    return v;
+  }
+  id() { return this.number(); }
+  /** A record 7-Zip skips: its size, then that many bytes. */
+  skipData() { this.skip(this.number()); }
+}
+
+class _SevenZReader {
+  static ID = Object.freeze({
+    kEnd: 0x00, kHeader: 0x01, kArchiveProperties: 0x02, kAdditionalStreamsInfo: 0x03,
+    kMainStreamsInfo: 0x04, kFilesInfo: 0x05, kPackInfo: 0x06, kUnpackInfo: 0x07,
+    kSubStreamsInfo: 0x08, kSize: 0x09, kCRC: 0x0A, kFolder: 0x0B, kCodersUnpackSize: 0x0C,
+    kNumUnpackStream: 0x0D, kEmptyStream: 0x0E, kEmptyFile: 0x0F, kAnti: 0x10, kName: 0x11,
+    kCTime: 0x12, kATime: 0x13, kMTime: 0x14, kWinAttrib: 0x15, kComment: 0x16,
+    kEncodedHeader: 0x17, kStartPos: 0x18, kDummy: 0x19,
+  });
+  static KEEP_FOLDERS = 64;
+  static KEEP_PACKS = 4096;
+
+  static refused(why) { return new _SevenZError(why, 'refused'); }
+  static unread(why) { return new _SevenZError(why, 'unread'); }
+
+  /** The end header of an archive whose start header is blank, found as
+   *  7-Zip finds it: in the last 512 bytes (fewer in a small file), the
+   *  last place that starts kEncodedHeader kPackInfo or kHeader
+   *  kMainStreamsInfo, the file ending in a zero byte. { offset, size }
+   *  (offset from byte 32) or null. */
+  static recoverHeader(bytes) {
+    const rem = bytes.length - 32;
+    const n = Math.min(512, rem);
+    if (n < 3) return null;
+    const base = bytes.length - n;
+    if (bytes[bytes.length - 1] !== 0) return null;
+    for (let i = n - 2; i >= 0; i--) {
+      const a = bytes[base + i], b = bytes[base + i + 1];
+      if ((a === 0x17 && b === 0x06) || (a === 0x01 && b === 0x04)) {
+        const size = n - i;
+        return { offset: rem - size, size };
+      }
+    }
+    return null;
+  }
+
+  constructor(o) {
+    this.o = o;
+    this.cap = Math.max(0, o.cap | 0);
+    this.warn = '';
+    this.hasEncryption = false;
+    this.numFolders = 0;
+    this.capped = false;
+    this.numFiles = 0;
+    this._files = null;          // the entries made (first `cap`)
+    this._names = null;          // names read (first `cap`) when the list stopped before entries
+  }
+
+  warning(why) { if (!this.warn) this.warn = why; }
+
+  /** The entries: the files made, or, when the list stopped first, one per
+   *  name read. */
+  files() {
+    if (this._files) return this._files;
+    if (!this._names) return [];
+    return this._names.map(n => ({ path: n, size: 0, mtime: null, isDir: false, isEmpty: false }));
+  }
+
+  // ── Bit vectors ────────────────────────────────────────────────────────
+  // A vector of n bits is kept as the view of its bytes (MSB first) or
+  // null for "all defined".
+
+  static bit(v, i) { return v === null || ((v[i >> 3] >> (7 - (i & 7))) & 1) === 1; }
+
+  /** Set bits among the first n of v. */
+  static count(v, n) {
+    if (v === null) return n;
+    let s = 0;
+    const full = n >> 3;
+    for (let i = 0; i < full; i++) s += POPCOUNT8[v[i]];
+    const r = n & 7;
+    if (r) s += POPCOUNT8[v[full] & (0xFF << (8 - r)) & 0xFF];
+    return s;
+  }
+
+  _boolVector(c, n) { return c.bytes((n + 7) >> 3); }
+  _boolVector2(c, n) { return c.byte() === 0 ? this._boolVector(c, n) : null; }
+
+  /** A digest list for n items: the defined-ness vector, then a CRC per
+   *  defined item. { defs, at, cur }: CRC values from `at` in `cur`. */
+  _digests(c, n) {
+    const defs = this._boolVector2(c, n);
+    const at = c.p;
+    c.skip(4 * _SevenZReader.count(defs, n));
+    return { defs, at, b: c.b };
+  }
+
+  /** 7-Zip's CStreamSwitch over `dataVector`: an External byte, then (when
+   *  set) the index of an additional stream the values are read from. */
+  _switch(c, dataVector) {
+    const external = c.byte();
+    if (external === 0) return c;
+    if (!dataVector) throw _SevenZReader.refused('a record points into additional streams where there are none');
+    const idx = c.num();
+    if (idx >= dataVector.length) throw _SevenZReader.refused('a record points to an additional stream that does not exist');
+    const d = dataVector[idx];
+    return new _SevenZCursor(d, 0, d.length);
+  }
+  _unswitch(c, from) {
+    if (c !== from && c.rem() !== 0) this.warning('an additional stream holds more than its record reads');
+  }
+
+  _waitId(c, id) {
+    for (;;) {
+      const t = c.id();
+      if (t === id) return;
+      if (t === _SevenZReader.ID.kEnd) throw _SevenZReader.refused('a record the file list needs is missing');
+      c.skipData();
+    }
+  }
+
+  // ── StreamsInfo ────────────────────────────────────────────────────────
+  //   { dataOffset, numPackStreams, packSizes[≤ KEEP_PACKS], numFolders,
+  //     folders[≤ keep]: { coders, bindPairs, packed, packStart,
+  //       unpackSizes, mainSize, crc }, unpackCount, sizes[≤ cap] }
+  readStreamsInfo(c, dataVector, keep) {
+    const ID = _SevenZReader.ID;
+    const si = {
+      dataOffset: 0, numPackStreams: 0, packSizes: [], numFolders: 0, folders: [],
+      unpackCount: 0, sizes: [], _crc: null, _nc: null, _main: null, _sizesAt: null,
+    };
+    let type = c.id();
+    if (type === ID.kPackInfo) {
+      const off = c.number();
+      if (typeof off !== 'number' || off > this.o.rangeLimit) throw _SevenZReader.refused('its packed streams start past the file list');
+      si.dataOffset = off;
+      const sum = this._readPackInfo(c, si);
+      if (sum > this.o.rangeLimit - off) throw _SevenZReader.refused('its packed streams run past the file list');
+      type = c.id();
+    }
+    if (type === ID.kUnpackInfo) {
+      this._readUnpackInfo(c, dataVector, si, keep);
+      type = c.id();
+    }
+    if (type === ID.kSubStreamsInfo) {
+      this._readSubStreamsInfo(c, si);
+      type = c.id();
+    } else {
+      si.unpackCount = si.numFolders;
+      const it = this._mainSizes(si);
+      for (let i = 0; i < si.numFolders && si.sizes.length < this.cap; i++) si.sizes.push(it());
+    }
+    if (type !== ID.kEnd) throw _SevenZReader.refused(`its stream information has an unexpected record (0x${type.toString(16)})`);
+    return si;
+  }
+
+  _readPackInfo(c, si) {
+    const n = c.num();
+    this._waitId(c, _SevenZReader.ID.kSize);
+    si.numPackStreams = n;
+    let sum = 0;
+    for (let i = 0; i < n; i++) {
+      const v = c.number();
+      // Over 2^53 is past any file (and 7-Zip's 64-bit sum checks it).
+      if (typeof v !== 'number') throw _SevenZReader.refused('a packed stream is larger than any file');
+      sum += v;
+      if (i < _SevenZReader.KEEP_PACKS) si.packSizes.push(v);
+    }
+    let seen = false;
+    for (;;) {
+      const t = c.id();
+      if (t === _SevenZReader.ID.kEnd) break;
+      if (t === _SevenZReader.ID.kCRC && !seen) { seen = true; this._digests(c, n); continue; }
+      if (t === _SevenZReader.ID.kCRC) throw _SevenZReader.refused('its packed streams have two CRC records');
+      c.skipData();
+    }
+    return sum;
+  }
+
+  _readUnpackInfo(c, dataVector, si, keep) {
+    const ID = _SevenZReader.ID;
+    this._waitId(c, ID.kFolder);
+    const nf = c.num();
+    const fc = this._switch(c, dataVector);
+    // A folder takes at least two bytes (its coder count, a coder's flags):
+    // a count the bytes cannot hold is a list 7-Zip cannot read either.
+    if (nf > fc.rem() / 2) throw new _SevenZError('the file list ends early', 'refused', true);
+    si.numFolders = nf;
+    this.numFolders = Math.max(this.numFolders, nf);
+    const nCoders = new Uint8Array(nf), mainIdx = new Uint8Array(nf);
+    let packIndex = 0;
+    for (let fo = 0; fo < nf; fo++) {
+      const f = this._readFolder(fc, fo < keep);
+      nCoders[fo] = f.numCoders;
+      mainIdx[fo] = f.main;
+      if (f.numPack > si.numPackStreams - packIndex) throw _SevenZReader.refused('its folders use more packed streams than it has');
+      if (fo < keep) { f.packStart = packIndex; si.folders.push(f); }
+      packIndex += f.numPack;
+    }
+    this._unswitch(fc, c);
+    this._waitId(c, ID.kCodersUnpackSize);
+    // One size per coder (7-Zip: each coder has one output), in order.
+    si._sizesAt = { b: c.b, p: c.p, end: c.end };
+    si._nc = nCoders; si._main = mainIdx;
+    for (let fo = 0; fo < nf; fo++) {
+      const f = fo < keep ? si.folders[fo] : null;
+      if (f) f.unpackSizes = [];
+      for (let k = 0; k < nCoders[fo]; k++) {
+        const v = c.number();
+        if (f) f.unpackSizes.push(v);
+      }
+      if (f) f.mainSize = f.unpackSizes[f.main];
+    }
+    let seen = false;
+    for (;;) {
+      const t = c.id();
+      if (t === ID.kEnd) break;
+      if (t === ID.kCRC && !seen) {
+        seen = true;
+        const d = this._digests(c, nf);
+        si._crc = d;
+        let k = 0;
+        for (let fo = 0; fo < si.folders.length; fo++) {
+          if (_SevenZReader.bit(d.defs, fo)) {
+            const at = d.at + 4 * k++;
+            si.folders[fo].crc = (d.b[at] | (d.b[at + 1] << 8) | (d.b[at + 2] << 16) | (d.b[at + 3] << 24)) >>> 0;
+          }
+        }
+        continue;
+      }
+      if (t === ID.kCRC) throw _SevenZReader.refused('its folders have two CRC records');
+      c.skipData();
+    }
+    for (const f of si.folders) if (f.crc === undefined) f.crc = null;
+  }
+
+  /** One folder record. Coders with other than one output, flags 7-Zip
+   *  does not know, more than 64 coders or streams: refused, as 7-Zip does. */
+  _readFolder(c, keepIt) {
+    const R = _SevenZReader;
+    const numCoders = c.num();
+    if (numCoders === 0 || numCoders > 64) throw R.refused(`a folder has ${numCoders} coders`);
+    const coders = keepIt ? [] : null;
+    let numIn = 0;
+    for (let i = 0; i < numCoders; i++) {
+      const flags = c.byte();
+      if (flags & 0xC0) throw R.refused('a coder uses flags 7-Zip does not know');
+      const idSize = flags & 0x0F;
+      if (idSize > 8) throw R.refused('a coder id is longer than 8 bytes');
+      const id = c.bytes(idSize);
+      // 06F10701: 7zAES (as a number: leading zero bytes do not count).
+      const hex = SevenZFolder.hex(id);
+      if (hex === '06f10701') this.hasEncryption = true;
+      let nIn = 1;
+      if (flags & 0x10) {
+        nIn = c.num();
+        if (nIn > 64) throw R.refused('a coder has more than 64 inputs');
+        if (c.num() !== 1) throw R.refused('a coder has other than one output');
+      }
+      numIn += nIn;
+      if (numIn > 64) throw R.refused('a folder has more than 64 input streams');
+      let props = new Uint8Array(0);
+      if (flags & 0x20) {
+        const ps = c.num();
+        props = c.bytes(ps);
+      }
+      if (coders) coders.push({ id: hex, props, nIn, nOut: 1 });
+    }
+    let main = 0, numPack = 1;
+    const bindPairs = [], packed = [];
+    if (numCoders === 1 && numIn === 1) {
+      packed.push(0);
+    } else {
+      const bonds = numCoders - 1;
+      if (numIn < bonds) throw R.refused('a folder has fewer inputs than bonds');
+      const inUsed = new Uint8Array(numIn), coderUsed = new Uint8Array(numCoders);
+      for (let i = 0; i < bonds; i++) {
+        const a = c.num();
+        if (a >= numIn || inUsed[a]) throw R.refused('a folder binds an input twice or one that does not exist');
+        inUsed[a] = 1;
+        const b = c.num();
+        if (b >= numCoders || coderUsed[b]) throw R.refused('a folder binds a coder twice or one that does not exist');
+        coderUsed[b] = 1;
+        bindPairs.push([a, b]);
+      }
+      numPack = numIn - bonds;
+      if (numPack !== 1) {
+        for (let i = 0; i < numPack; i++) {
+          const k = c.num();
+          if (k >= numIn || inUsed[k]) throw R.refused('a folder names a packed stream twice or one that does not exist');
+          inUsed[k] = 1;
+          packed.push(k);
+        }
+      } else {
+        for (let i = 0; i < numIn; i++) if (!inUsed[i]) { packed.push(i); break; }
+      }
+      main = -1;
+      for (let i = 0; i < numCoders; i++) if (!coderUsed[i]) { main = i; break; }
+      if (main < 0) throw R.refused('a folder has no output');
+    }
+    return { numCoders, main, numPack, coders, bindPairs, packed, packStart: 0, unpackSizes: null, mainSize: 0, crc: undefined };
+  }
+
+  /** Each folder's main unpack size in turn, read again from the sizes
+   *  record (a folder keeps two bytes, not its sizes). */
+  _mainSizes(si) {
+    if (!si._sizesAt) return () => 0;
+    const c = new _SevenZCursor(si._sizesAt.b, si._sizesAt.p, si._sizesAt.end);
+    let fo = 0;
+    return () => {
+      let v = 0;
+      for (let k = 0; k < si._nc[fo]; k++) {
+        const x = c.number();
+        if (k === si._main[fo]) v = x;
+      }
+      fo++;
+      return v;
+    };
+  }
+
+  _readSubStreamsInfo(c, si) {
+    const R = _SevenZReader, ID = R.ID;
+    const nf = si.numFolders;
+    const crcDefined = (i) => si._crc !== null && R.bit(si._crc.defs, i);
+    let nusAt = null, total = nf, numDigests = 0;
+    let type;
+    for (;;) {
+      type = c.id();
+      if (type === ID.kNumUnpackStream) {
+        if (nusAt) throw R.refused('its substream counts are given twice');
+        nusAt = { b: c.b, p: c.p, end: c.end };
+        total = 0;
+        for (let i = 0; i < nf; i++) {
+          const n = c.num();
+          total += n;
+          if (total > 0xFFFFFFFF) throw R.refused('it declares more substreams than 7-Zip reads');
+        }
+        continue;
+      }
+      if (type === ID.kCRC || type === ID.kSize || type === ID.kEnd) break;
+      c.skipData();
+    }
+    // Each folder's substream count in turn, read again.
+    const counts = () => {
+      if (!nusAt) return () => 1;
+      const r = new _SevenZCursor(nusAt.b, nusAt.p, nusAt.end);
+      return () => r.num();
+    };
+    const keep = this.cap;
+    const mainOf = this._mainSizes(si);
+    const nus = counts();
+    if (type === ID.kSize) {
+      for (let i = 0; i < nf; i++) {
+        const n = nus();
+        const folderSize = mainOf();
+        if (n === 0) continue;
+        let sum = 0;
+        for (let j = 1; j < n; j++) {
+          const v = c.number();
+          if (si.sizes.length < keep) si.sizes.push(v);
+          sum = _SevenZReader.add(sum, v);
+          if (sum === null) throw R.refused('its substream sizes add up past 2^64');
+        }
+        if (_SevenZReader.less(folderSize, sum)) throw R.refused('its substream sizes add up to more than their folder');
+        if (si.sizes.length < keep) si.sizes.push(_SevenZReader.sub(folderSize, sum));
+      }
+      type = c.id();
+    } else {
+      for (let i = 0; i < nf; i++) {
+        const n = nus();
+        const folderSize = mainOf();
+        if (n > 1) throw R.refused('a folder has several substreams and no sizes for them');
+        if (n === 1 && si.sizes.length < keep) si.sizes.push(folderSize);
+      }
+    }
+    si.unpackCount = total;
+    const nus2 = counts();
+    for (let i = 0; i < nf; i++) {
+      const n = nus2();
+      if (n !== 1 || !crcDefined(i)) numDigests += n;
+    }
+    let seen = false;
+    for (;;) {
+      if (type === ID.kEnd) break;
+      if (type === ID.kCRC) {
+        if (seen) throw R.refused('its substreams have two CRC records');
+        seen = true;
+        const defs = this._boolVector2(c, numDigests);
+        c.skip(4 * R.count(defs, numDigests));
+      } else c.skipData();
+      type = c.id();
+    }
+  }
+
+  // Sizes are Numbers up to 2^53 - 1 and BigInts above; 7-Zip's sums are
+  // 64-bit and checked for overflow (null here).
+  static add(a, b) {
+    if (typeof a === 'number' && typeof b === 'number' && a + b <= Number.MAX_SAFE_INTEGER) return a + b;
+    const s = BigInt(a) + BigInt(b);
+    if (s >= (1n << 64n)) return null;
+    return s <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(s) : s;
+  }
+  static less(a, b) {
+    if (typeof a === 'number' && typeof b === 'number') return a < b;
+    return BigInt(a) < BigInt(b);
+  }
+  static sub(a, b) {
+    if (typeof a === 'number' && typeof b === 'number') return a - b;
+    const s = BigInt(a) - BigInt(b);
+    return s <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(s) : s;
+  }
+
+  // ── The header ─────────────────────────────────────────────────────────
+  // kHeader has been read. Records in 7-Zip's order, each optional:
+  // ArchiveProperties, AdditionalStreamsInfo, MainStreamsInfo, FilesInfo,
+  // then kEnd (anything else there: 7-Zip opens the archive and warns).
+  readHeader(c) {
+    const R = _SevenZReader, ID = R.ID;
+    let type = c.id();
+    if (type === ID.kArchiveProperties) {
+      for (;;) {
+        if (c.id() === ID.kEnd) break;
+        c.skipData();
+      }
+      type = c.id();
+    }
+    let dataVector = [];
+    if (type === ID.kAdditionalStreamsInfo) {
+      dataVector = this._readAdditional(c);
+      type = c.id();
+    }
+    let si = null;
+    if (type === ID.kMainStreamsInfo) {
+      si = this.readStreamsInfo(c, dataVector, 0);
+      type = c.id();
+    }
+    if (type === ID.kFilesInfo) {
+      this._readFilesInfo(c, dataVector, si);
+      type = c.id();
+    }
+    // Something other than the end marker: 7-Zip warns of a feature it
+    // does not know and lists what it read. Bytes after the list: a
+    // header error.
+    if (c.rem() !== 0) this.warning('its file list goes on past its end');
+    void type;
+  }
+
+  _readAdditional(c) {
+    const si = this.readStreamsInfo(c, null, _SevenZReader.KEEP_FOLDERS);
     const out = [];
-    let read = 0;
-    for (let i = 0; i < Math.min(n, keep); i++) {
-      if (bits && !(bits[i >> 3] & (0x80 >> (i & 7)))) { out.push(null); continue; }
-      const x = this.bytes(4);
-      out.push((x[0] | (x[1] << 8) | (x[2] << 16) | (x[3] << 24)) >>> 0);
-      read++;
+    for (let i = 0; i < si.numFolders; i++) {
+      const r = this.o.decode(si, i);
+      if (r.stop) {
+        const why = `an additional stream of its file list did not decode (${r.why})`;
+        throw (r.stop === 'corrupt' || r.stop === 'truncated') ? _SevenZReader.refused(why) : _SevenZReader.unread(why);
+      }
+      out.push(r.bytes);
     }
-    this.bytes(4 * (defined - read));
     return out;
+  }
+
+  _readFilesInfo(c, dataVector, si) {
+    const R = _SevenZReader, ID = R.ID;
+    const numFiles = c.num();
+    this.numFiles = numFiles;
+    const cap = Math.min(numFiles, this.cap);
+    if (cap < numFiles) this.capped = true;
+    let names = null;                 // first `cap` names
+    let es = undefined, numEmpty = 0, ef = undefined;
+    let mtime = null;                 // { defs, cur }
+    for (;;) {
+      const t = c.id();
+      if (t === ID.kEnd) break;
+      const size = c.number();
+      if (typeof size !== 'number' || size > c.rem()) throw R.refused(`a file property record (0x${t.toString(16)}) runs past the end of the file list`);
+      const rc = new _SevenZCursor(c.b, c.p, c.p + size);
+      c.p += size;
+      switch (typeof t === 'number' && t <= 0x40000000 ? t : -1) {
+        case ID.kName: {
+          const nc = this._switch(rc, dataVector);
+          names = this._readNames(nc, numFiles, cap);
+          this._names = names;
+          this._unswitch(nc, rc);
+          break;
+        }
+        case ID.kWinAttrib: {
+          const defs = this._boolVector2(rc, numFiles);
+          const vc = this._switch(rc, dataVector);
+          vc.skip(4 * R.count(defs, numFiles));
+          this._unswitch(vc, rc);
+          break;
+        }
+        case ID.kEmptyStream:
+          es = this._boolVector(rc, numFiles);
+          numEmpty = R.count(es, numFiles);
+          ef = undefined;
+          break;
+        case ID.kEmptyFile: ef = this._boolVector(rc, numEmpty); break;
+        case ID.kAnti: this._boolVector(rc, numEmpty); break;
+        case ID.kStartPos: case ID.kCTime: case ID.kATime: case ID.kMTime: {
+          const defs = this._boolVector2(rc, numFiles);
+          const vc = this._switch(rc, dataVector);
+          const at = vc.p;
+          vc.skip(8 * R.count(defs, numFiles));
+          if (t === ID.kMTime) mtime = { defs, b: vc.b, at };
+          this._unswitch(vc, rc);
+          break;
+        }
+        case ID.kDummy:
+          while (rc.rem()) if (rc.byte() !== 0) this.warning('its padding record holds data');
+          break;
+        default:
+          // A property 7-Zip does not know: skipped (it says so as a warning).
+          rc.p = rc.end;
+      }
+      if (rc.rem() !== 0) throw R.refused(`a file property record (0x${t.toString(16)}) holds more than its values`);
+    }
+    const unpackCount = si ? si.unpackCount : 0;
+    if (numFiles - numEmpty !== unpackCount) {
+      throw R.refused(`${numFiles - numEmpty} of its files have data, but it describes ${unpackCount} streams`);
+    }
+    // The entries: an empty stream is a directory unless it is an empty
+    // file; a stream with data is a file, whatever its attributes say.
+    const files = new Array(cap);
+    let sizeIndex = 0, emptyIndex = 0, mtIndex = 0;
+    for (let i = 0; i < cap; i++) {
+      const empty = es !== undefined && i < numFiles && R.bit(es, i);
+      const f = { path: names && i < names.length ? names[i].replace(/\\/g, '/') : '', size: 0, mtime: null, isDir: false, isEmpty: empty };
+      if (!names || i >= names.length) f.noName = true;
+      if (!empty) {
+        const v = si && sizeIndex < si.sizes.length ? si.sizes[sizeIndex] : 0;
+        f.size = typeof v === 'bigint' ? Number(v) : v;
+        sizeIndex++;
+      } else {
+        f.isDir = !(ef !== undefined && emptyIndex < numEmpty && R.bit(ef, emptyIndex));
+        emptyIndex++;
+      }
+      if (mtime && R.bit(mtime.defs, i)) {
+        const at = mtime.at + 8 * mtIndex++;
+        const b = mtime.b;
+        const lo = (b[at] | (b[at + 1] << 8) | (b[at + 2] << 16) | (b[at + 3] << 24)) >>> 0;
+        const hi = (b[at + 4] | (b[at + 5] << 8) | (b[at + 6] << 16) | (b[at + 7] << 24)) >>> 0;
+        // FILETIME: 100-ns intervals since 1601-01-01 UTC.
+        const unixMs = (lo + hi * 0x100000000) / 10000 - 11644473600000;
+        if (unixMs > 0 && unixMs < 4102444800000) { // 1970 – 2100
+          const d = new Date(unixMs);
+          if (!isNaN(d.getTime())) f.mtime = d;
+        }
+      }
+      files[i] = f;
+    }
+    this._files = files;
+  }
+
+  /** numFiles UTF-16LE names, each ended by a 0 unit, filling the stream
+   *  (7-Zip: a name without its end is an error, bytes after the last one
+   *  a header error). The first `cap` are kept. */
+  _readNames(c, numFiles, cap) {
+    const b = c.b, end = c.end;
+    const names = [];
+    let pos = c.p;
+    for (let i = 0; i < numFiles; i++) {
+      const lim = pos + 2 * (((end - pos) >> 1));
+      let q = pos;
+      while (q < lim && (b[q] | b[q + 1]) !== 0) q += 2;
+      if (q >= lim) throw _SevenZReader.refused(`its file names stop after ${i} of its ${numFiles} files`);
+      if (i < cap) names.push(_SevenZReader.utf16(b, pos, q));
+      pos = q + 2;
+    }
+    if (pos !== end) this.warning('its file names are followed by bytes no file uses');
+    c.p = end;
+    return names;
+  }
+
+  static utf16(b, from, to) {
+    let s = '';
+    const units = [];
+    for (let i = from; i < to; i += 2) {
+      units.push(b[i] | (b[i + 1] << 8));
+      if (units.length === 4096) { s += String.fromCharCode.apply(null, units); units.length = 0; }
+    }
+    if (units.length) s += String.fromCharCode.apply(null, units);
+    return s;
   }
 }
 
-class _SevenZHeaderParser {
-  constructor(bytes) { this.bytes = bytes; this.pos = 0; }
-  done() { return this.pos >= this.bytes.length; }
-  readByte() { return this.bytes[this.pos++]; }
-  readBytes(n) {
-    const out = this.bytes.subarray(this.pos, this.pos + n);
-    this.pos += n;
-    return out;
-  }
-  skip(n) { this.pos += n; }
-  readVarNum() {
-    if (this.pos >= this.bytes.length) return 0;
-    const first = this.bytes[this.pos++];
-    let mask = 0x80;
-    let value = 0;
-    // Sums, not ORs: `|=` truncates to 32 bits and turns a large number
-    // negative, which sent a length walk backwards forever.
-    for (let i = 0; i < 8; i++) {
-      if ((first & mask) === 0) {
-        const highPart = first & (mask - 1);
-        value += highPart * Math.pow(2, i * 8);
-        return value;
-      }
-      if (this.pos >= this.bytes.length) return value;
-      value += this.bytes[this.pos++] * Math.pow(2, i * 8);
-      mask >>>= 1;
-    }
-    return value;
-  }
-}
+const POPCOUNT8 = (() => {
+  const t = new Uint8Array(256);
+  for (let i = 1; i < 256; i++) t[i] = (i & 1) + t[i >> 1];
+  return t;
+})();
