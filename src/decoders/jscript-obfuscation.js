@@ -137,6 +137,13 @@ const JsEval = (() => {
   // these names, whose value is not known, may be the built-in's).
   const MODEL_GLOBALS = new Set(['Object', 'Array', 'String', 'Number', 'Math', 'RegExp', 'Function', 'Boolean']);
   const CALLS_BACK = new Set(['map', 'forEach', 'filter', 'reduce', 'some', 'every', 'find', 'replace', 'replaceAll']);
+  // Built-ins the model does not have that write nothing they are handed
+  // (they may call the functions among them: `Vm.unmodelledBuiltin`).
+  const BUILTIN_READS = new Set(['Object.keys', 'Object.values', 'Object.entries', 'Object.getOwnPropertyNames', 'Object.getOwnPropertyDescriptor',
+    'Object.getOwnPropertyDescriptors', 'Object.getOwnPropertySymbols', 'Object.getPrototypeOf', 'Object.is', 'Object.isFrozen', 'Object.isSealed',
+    'Object.isExtensible', 'Object.hasOwn', 'Object.fromEntries', 'Reflect.ownKeys', 'Reflect.has', 'Reflect.getPrototypeOf', 'Reflect.getOwnPropertyDescriptor',
+    'Reflect.isExtensible', 'JSON.parse', 'JSON.stringify', 'Array.isArray', 'Array.of', 'Array.from', 'Number.isInteger', 'Number.isFinite', 'Number.isNaN',
+    'Number.isSafeInteger', 'Number.parseFloat', 'Number.parseInt', 'String.raw', 'Math.max', 'Math.min']);
   // Where a value a loop cut short wrote came from: nowhere in the text.
   const LOST = Object.freeze({ k: 'id', name: '', s: 0, e: 0 });
   const LOST_STATE = Object.freeze({ t: 'unk', node: LOST, a: null, p: null, li: 0 });
@@ -2910,11 +2917,16 @@ const JsEval = (() => {
         if (!fn.arrow) {
           // `arguments`, when the body reads it (or may, through eval).
           if (usesArguments(fn.node, this.b)) {
-            const av = this.newArr(args.slice());
-            // (Not in strict code: `arguments[i]` and the i-th parameter
-            // are one place, `aliasWrite`.)
-            if (!isStrict(fn.node) && !fn.params.notSimple && fn.params.length && args.length) { av.alias = { vars: scope.vars, params: fn.params, n: Math.min(args.length, fn.params.length) }; scope.vars.argsArr = av; }
-            this.put(scope.vars, 'arguments', av);
+            // (Called by the engine with arguments not known: `arguments`
+            // not known either, its length too, `maybeCalls`.)
+            if (args.anyLen) this.put(scope.vars, 'arguments', unk(LOST));
+            else {
+              const av = this.newArr(args.slice());
+              // (Not in strict code: `arguments[i]` and the i-th parameter
+              // are one place, `aliasWrite`.)
+              if (!isStrict(fn.node) && !fn.params.notSimple && fn.params.length && args.length) { av.alias = { vars: scope.vars, params: fn.params, n: Math.min(args.length, fn.params.length) }; scope.vars.argsArr = av; }
+              this.put(scope.vars, 'arguments', av);
+            }
           }
           scope.thisV = thisV;
         }
@@ -3136,6 +3148,9 @@ const JsEval = (() => {
           let key;
           try { key = this.keyOf(k); } catch (e) { if (e === FAIL) this.anyKey(o); throw e; }
           if (o === this.globalObj) { this.setVar(key, unk(node), this.global); return unk(node); }
+          // (One the engine may refuse to delete: not followed.)
+          if ((isT(o, 'obj') || isT(o, 'fn')) && o.fixed && o.fixed.has(key)) { this.unfollowed++; this.lose(o); return unk(node); }
+          if (o && o.frozen) fail();
           if (isT(o, 'obj') || isT(o, 'fn') || isT(o, 'native') || isT(o, 'host')) {
             this.touch(o); o.p.delete(key); keysChanged(o.p);
             if (isT(o, 'host') && o.proto) this.loseBuiltins(key, o.proto);
@@ -3253,6 +3268,15 @@ const JsEval = (() => {
       let key;
       try { key = this.keyOf(k); } catch (e) { if (e === FAIL) this.anyKey(o); throw e; }
       k = key;
+      // (A property not writable: the engine leaves it, or throws. An
+      // accessor: its setter runs, not followed: the object not known.)
+      if ((isT(o, 'obj') || isT(o, 'fn')) && (o.fixed || o.proto || o.noExt)) {
+        const fx = this.fixedAt(o, key);
+        // (Its setter, or none: the engine leaves it, or throws.)
+        if (fx && typeof fx === 'object') { if (fx.set === undefined) fail(); this.accessorRun(fx.set, o, [v], this.engineNode); return; }
+        if (fx === 'data' || (o.noExt && !o.p.has(key))) fail();
+      }
+      if (o && o.frozen) fail();
       // The global object's properties are the global variables.
       if (o === this.globalObj) { this.put(this.global.vars, key, v); return; }
       // (`arguments[i]`: the write is followed to the parameter below.)
@@ -3368,12 +3392,13 @@ const JsEval = (() => {
     convHavoc() {
       if (this.convFns.size > 16) return this.havoc(this.global, false);
       let changed = false;
+      const run = [];
       for (const f of this.convFns) {
         let g = f;
         while (g && g.t === 'native' && g.of) g = g.of;
-        if (!g || g.t !== 'fn' || !g.body) { if (this.havoc(this.global, false)) changed = true; continue; }
-        if (plainArm(g.body, this.b)) { if (this.forget(g.body, g.scope)) changed = true; } else if (this.havoc(g.scope || this.global, false)) changed = true;
+        if (g && g.t === 'fn' && g.body && plainArm(g.body, this.b)) { if (this.forget(g.body, g.scope)) changed = true; } else run.push(f);
       }
+      if (this.maybeCalls(run, 0)) changed = true;
       return changed;
     }
 
@@ -3392,13 +3417,15 @@ const JsEval = (() => {
       if ((isT(v, 'obj') || isT(v, 'fn')) && customPrim(v)) {
         for (const n of ['Symbol.toPrimitive', 'valueOf', 'toString']) {
           const f = this.ownOrInherited(v, n);
-          if (isUnk(f)) { this.havoc(this.global, false); return; }
+          // (Not known: a call of a function not known, not followed, as
+          // `toPrim` has it.)
+          if (isUnk(f)) { this.unfollowed++; return; }
           if (isT(f, 'fn') || isT(f, 'native')) fns.push(f);
         }
       } else if (isT(v, 'arr') && ownPrim(v)) {
         for (const n of ['Symbol.toPrimitive', 'valueOf', 'toString', 'join']) {
           const f = v.p.get(n);
-          if (isUnk(f)) { this.havoc(this.global, false); return; }
+          if (isUnk(f)) { this.unfollowed++; return; }
           if (isT(f, 'fn') || isT(f, 'native')) fns.push(f);
         }
       }
@@ -3765,7 +3792,10 @@ const JsEval = (() => {
         // likely still is may write what it is handed.)
         let base = node.callee && node.callee.obj;
         while (base && base.k === 'member') base = base.obj;
-        if (base && base.k === 'id' && ((ES_GLOBALS.has(base.name) && !this.lookup(base.name, scope)) || MODEL_GLOBALS.has(base.name))) { this.unmodelledBuiltin(args); return unk(node); }
+        if (base && base.k === 'id' && ((ES_GLOBALS.has(base.name) && !this.lookup(base.name, scope)) || MODEL_GLOBALS.has(base.name))) {
+          this.unmodelledBuiltin(args, node.callee.obj === base && !unkKey(k) ? base.name + '.' + toStr(k) : null);
+          return unk(node);
+        }
         // (The name, and the arguments a string's or an array's method
         // would convert: maybe.)
         if (!unkKey(k)) this.convMaybe(k);
@@ -3808,24 +3838,158 @@ const JsEval = (() => {
       if (isUnk(f)) this.unfollowedCall(args);
       // (A built-in's method the model does not have: `Object.assign`,
       // `Object.defineProperty`.)
-      else if (f === undefined && isT(o, 'native')) this.unmodelledBuiltin(args);
+      else if (f === undefined && isT(o, 'native')) this.unmodelledBuiltin(args, MODEL_GLOBALS.has(o.name) ? o.name + '.' + key : null);
       return unk(node);
     }
 
-    // A built-in the model does not have, handed the script's objects or
-    // functions: it may write the objects (`Object.assign(o, …)`) and call
-    // the functions, any number of times (a reviver): each object is not
-    // known after, nor what each function can reach.
-    unmodelledBuiltin(args) {
-      this.unfollowed++;
-      for (const x of args) {
-        if (!x || typeof x !== 'object') continue;
-        if (x.t === 'arr' || x.t === 'obj' || x.t === 're') { this.lose(x); continue; }
-        let f = x;
-        while (f && f.t === 'native' && f.of) f = f.of;
-        if (f && f.t === 'fn') this.havoc(f.scope, false);
-        else this.unfollowedCall([x]);
+    // A built-in the model does not have (`name`, 'Object.assign', when
+    // the call is written so), handed the script's objects or functions.
+    // What it writes is what its specification has it write:
+    // Object.defineProperty, defineProperties and Reflect.defineProperty
+    // the properties they name (`defineOwn`); Object.assign the target's
+    // properties its sources hold, Reflect.set the one it names; those
+    // that only read (BUILTIN_READS) nothing. Where that cannot be made
+    // out (a source or a name not known), and for any other, each object
+    // it is handed is not known after. The functions it is handed it may
+    // call, any number of times (a reviver, a replacer): `maybeCalls`.
+    unmodelledBuiltin(args, name) {
+      const fns = [];
+      for (const x of args) if (isT(x, 'fn') || isT(x, 'native')) fns.push(x);
+      let done = false;
+      if (name === 'Object.defineProperty' || name === 'Reflect.defineProperty') done = this.defineOwn(args[0], args[1], args[2]);
+      else if (name === 'Object.defineProperties') done = this.defineAll(args[0], args[1]);
+      else if (name === 'Object.assign') done = this.assignAll(args[0], args.slice(1));
+      else if (name === 'Reflect.set' && args.length === 3 && (isT(args[0], 'obj') || isT(args[0], 'fn')) && !unkKey(args[1])) { this.setProp(args[0], args[1], args[2]); done = true; }
+      else if (name === 'Object.freeze' || name === 'Object.seal' || name === 'Object.preventExtensions' || name === 'Reflect.preventExtensions') done = this.restrict(args[0], name.slice(name.indexOf('.') + 1));
+      else if (name && BUILTIN_READS.has(name)) done = true;
+      if (!done) {
+        this.unfollowed++;
+        for (const x of args) {
+          if (!x || typeof x !== 'object') continue;
+          if (x.t === 'arr' || x.t === 'obj' || x.t === 're') this.lose(x);
+          else if (!(isT(x, 'fn') || isT(x, 'native'))) this.unfollowedCall([x]);
+        }
       }
+      this.maybeCalls(fns, 4);
+    }
+
+    // Functions the engine may call here by itself, any number of times
+    // (a built-in's callback, the script's own conversions of a value it
+    // does not see): each runs as an arm, on arguments not known (`n`
+    // of them, and `arguments` not known), with `this` not known, until a
+    // pass changes nothing; past LOOP_PASSES, what they can reach is not
+    // known. True when anything known became unknown.
+    maybeCalls(fns, n) {
+      const arms = [];
+      for (const f of fns) {
+        if (!(isT(f, 'fn') || isT(f, 'native')) || arms.some(a => a.f === f)) continue;
+        const args = [];
+        for (let i = 0; i < Math.max(n, isT(f, 'fn') ? f.params.length : 0); i++) args.push(unk(LOST));
+        if (n) args.anyLen = true;
+        arms.push({ k: 'xcall', f, o: unk(LOST), args, node: this.engineNode });
+      }
+      if (!arms.length) return false;
+      let changed = false;
+      for (let i = 0; ; i++) {
+        this.branchUnknown(arms, true, this.global);
+        if (!this.lastChanged) return changed;
+        changed = true;
+        if (i >= LOOP_PASSES) {
+          for (const a of arms) { let g = a.f; while (g && g.t === 'native' && g.of) g = g.of; this.havoc((g && g.scope) || this.global, true); }
+          return true;
+        }
+      }
+    }
+
+    // Object.defineProperty(o, k, d) on an object of the script's: the
+    // one property. A data descriptor sets its value; an accessor leaves
+    // the property not known, and its getter runs as an arm where the
+    // property is read, its setter where it is written (`accessorRun`).
+    // A property not writable is not written (`setProp`); one not
+    // configurable not deleted; one not enumerable leaves the object's
+    // names not listed (`ko`). (`fixed`: what each such property is.)
+    // False when it cannot be made out: the object is lost instead.
+    defineOwn(o, k, d) {
+      if (!(isT(o, 'obj') || isT(o, 'fn')) || unkKey(k)) return false;
+      if (!isT(d, 'obj') || d.proto !== undefined || hasMissing(d)) return false;
+      const key = this.keyOf(k);
+      if (key === '__proto__' || (o.fixed && o.fixed.has(key))) return false;
+      const dp = d.p;
+      const acc = dp.has('get') || dp.has('set');
+      if (acc && (dp.has('value') || dp.has('writable'))) fail();
+      const had = o.p.has(key);
+      if (o.noExt && !had) fail();
+      const flag = (n, dflt) => (dp.has(n) ? truthy(dp.get(n)) : dflt);
+      const en = flag('enumerable', had), co = flag('configurable', had);
+      const wr = acc ? false : flag('writable', had);
+      this.setProp(o, key, acc ? unk(LOST) : dp.has('value') ? dp.get('value') : had ? o.p.get(key) : undefined);
+      if (acc || wr !== true || co !== true) {
+        if (!o.fixed) o.fixed = new Map();
+        this.slots(2);
+        o.fixed.set(key, acc ? { get: dp.get('get'), set: dp.get('set') } : wr !== true ? 'data' : 'cfg');
+      }
+      if (en !== true) { this.touch(o); o.p.ko = true; }
+      return true;
+    }
+
+    // Object.freeze / seal / preventExtensions: an object's properties
+    // not written (freeze) nor deleted (both), and none added (all
+    // three); an array not changed at all (`frozen`: what would change it
+    // is not followed).
+    restrict(o, how) {
+      if (isT(o, 'arr')) { o.frozen = true; return true; }
+      if (!(isT(o, 'obj') || isT(o, 'fn'))) return isPrim(o);
+      if (how !== 'preventExtensions') {
+        if (!o.fixed) o.fixed = new Map();
+        this.slots(o.p.size);
+        for (const key of o.p.keys()) {
+          const was = o.fixed.get(key);
+          if (was === undefined || (was === 'cfg' && how === 'freeze')) o.fixed.set(key, how === 'freeze' ? 'data' : 'cfg');
+        }
+      }
+      o.noExt = true;
+      return true;
+    }
+
+    // A property made by `defineOwn` with a getter or a setter, read or
+    // written: the function runs as an arm (on `recv`), and what it gives
+    // is not known. One not known: what it does is not followed.
+    accessorRun(f, recv, args, node) {
+      if (f === undefined) return;
+      if (!(isT(f, 'fn') || isT(f, 'native'))) { this.unfollowedCall(args); if (isT(recv, 'obj') || isT(recv, 'fn')) this.lose(recv); return; }
+      this.branchUnknown([{ k: 'xcall', f, o: recv, args, node }], true, this.global);
+    }
+
+    // Object.defineProperties(o, props): each of its own names, in order.
+    defineAll(o, props) {
+      if (!(isT(o, 'obj') || isT(o, 'fn')) || !isT(props, 'obj') || props.proto !== undefined || hasMissing(props)) return false;
+      for (const k of ownKeys(props.p)) if (!this.defineOwn(o, k, props.p.get(k))) { this.lose(o); return true; }
+      return true;
+    }
+
+    // Object.assign(target, …sources): each source's own names, in order,
+    // written to the target (`setProp`). A source not known, or one that
+    // is not a plain object: the target is lost.
+    assignAll(o, srcs) {
+      if (!(isT(o, 'obj') || isT(o, 'fn'))) return false;
+      for (const x of srcs) {
+        if (x === null || x === undefined || x === '') continue;
+        if (!isT(x, 'obj') || hasMissing(x)) { this.lose(o); return true; }
+        for (const k of ownKeys(x.p)) this.setProp(o, k, x.p.get(k));
+      }
+      return true;
+    }
+
+    // A property the engine does not write as a plain one (`defineOwn`),
+    // on `o` or what it inherits: 'data' (not writable), 'cfg' (not
+    // configurable), `{ get, set }` (an accessor), or null.
+    fixedAt(o, key) {
+      let i = 0;
+      for (let q = o; q && typeof q === 'object' && i < 64; q = q.proto, i++) {
+        if (q.fixed && q.fixed.has(key)) return q.fixed.get(key);
+        if (q.p instanceof Map && q.p.has(key)) return null;
+      }
+      return null;
     }
 
     evNew(node, scope) {
@@ -3894,7 +4058,7 @@ const JsEval = (() => {
         return undefined;
       }
       if (isT(o, 'fn') || isT(o, 'native')) {
-        if (o.p.has(key)) return this.maybeRead(o, key, node);
+        if (o.p.has(key)) { if (o.fixed && typeof o.fixed.get(key) === 'object') { this.accessorRun(o.fixed.get(key).get, o, [], this.engineNode); return unk(node); } return this.maybeRead(o, key, node); }
         if (key === 'prototype' && isT(o, 'native') && this.builtins.get(o.name) === o) return this.protoOf(o.name);
         if (key === 'prototype' && isT(o, 'fn') && !o.arrow) return this.fnProto(o);
         if (key === 'call') return { t: 'native', name: 'call', fn: (t, a, n) => this.call(o, a[0], a.slice(1), n), p: new Map(), of: o };
@@ -3915,14 +4079,17 @@ const JsEval = (() => {
         return undefined;
       }
       if (isT(o, 'obj')) {
-        if (o.p.has(key)) return this.maybeRead(o, key, node);
+        if (o.p.has(key)) { if (o.fixed && typeof o.fixed.get(key) === 'object') { this.accessorRun(o.fixed.get(key).get, o, [], this.engineNode); return unk(node); } return this.maybeRead(o, key, node); }
         // Inherited from the prototype `new` gave it (and from that one's).
         if (o.proto !== undefined) {
           let q = o.proto;
           for (let i = 0; q !== undefined; i++, q = q.proto) {
             if (!isT(q, 'obj') || i > 64) return unk(node);
             // (One the prototype may not have: it, or what is further up.)
-            if (q.p.has(key)) { const v = q.p.get(key); if (maybeMissing(v)) return unk(node); return v; }
+            if (q.p.has(key)) {
+              if (q.fixed && typeof q.fixed.get(key) === 'object') { this.accessorRun(q.fixed.get(key).get, o, [], this.engineNode); return unk(node); }
+              const v = q.p.get(key); if (maybeMissing(v)) return unk(node); return v;
+            }
             if (key === 'constructor' && q.ctorOf) return q.ctorOf;
           }
           if (key === 'constructor') return this.builtins.get('Object');
@@ -4094,6 +4261,8 @@ const JsEval = (() => {
       }
       if (isT(o, 'arr')) {
         const arr = o.a;
+        // (A frozen array, changed: the engine throws, or leaves it.)
+        if (o.frozen && MUTATING.has(key)) fail();
         if ((this.writes || this.journal || this.retJs.length) && MUTATING.has(key)) this.touch(o);
         // (`arguments` changed in bulk: the parameters it aliases.)
         if (o.alias && MUTATING.has(key)) this.aliasWrite(o, -1);
@@ -4463,8 +4632,10 @@ const JsEval = (() => {
       const RegExp_ = nat('RegExp', (t, a, node) => { if (a.some(isUnk)) return unk(node); return self.makeRegex(toStr(a[0]), a[1] === undefined ? '' : toStr(a[1])); });
       RegExp_.ctor = (a, node) => RegExp_.fn(null, a, node);
       g.set('RegExp', RegExp_);
-      const Obj = nat('Object', (t, a) => ({ t: 'obj', p: new Map() }));
-      Obj.ctor = () => ({ t: 'obj', p: new Map() });
+      // (`Object(o)` is `o` itself; a primitive's wrapper is not modelled.)
+      const objOf = (a, node) => (a[0] === null || a[0] === undefined ? { t: 'obj', p: new Map() } : a[0] && typeof a[0] === 'object' && a[0].t !== 'part' ? a[0] : unk(node));
+      const Obj = nat('Object', (t, a, node) => objOf(a, node));
+      Obj.ctor = (a, node) => objOf(a, node);
       Obj.p.set('keys', nat('keys', (t, a) => {
         if (isT(a[0], 'obj')) { if (hasMissing(a[0])) fail(); return self.newArr(ownKeys(a[0].p)); }
         if (isT(a[0], 'arr')) {
