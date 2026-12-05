@@ -546,7 +546,7 @@ class SevenZRenderer {
         ? 'the 7-Zip archive\'s file list is damaged (7-Zip would not open it)'
         : 'the 7-Zip archive\'s file list could not be read in full', parsed.headerDamage + listed, 'medium');
     }
-    if (parsed.entriesCapped && !parsed.aggExhausted) {
+    if (parsed.entriesCapped && !parsed.aggExhausted && !(parsed.headerStopped && parsed.headerDamageKind === 'refused')) {
       analysisIncomplete(f, 'the 7-Zip archive lists more files than Loupe reads',
         `${Number(parsed.filesDeclared).toLocaleString('en-US')} files; the first ${parsed.files.length.toLocaleString('en-US')} are listed`, 'medium');
     }
