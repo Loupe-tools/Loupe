@@ -316,6 +316,15 @@ test('PS: $x += in a function where $x is not its own; [void] and $i++ write not
   psIs("$l = New-Object System.Collections.ArrayList\nfunction f1 { [void]$l.Add('a'); $w = 0; $w++; return 'x' }\n$r = f1\nWrite-Output ('A:' + $r + '|' + $r.Count)", 'A:x|1');
 });
 
+test('PS: InvokeReturnAsIs stops at an error; StringBuilder.Length cuts; a property not followed loses its object (pwsh: a+after, a,b,c, http://b.example/y)', () => {
+  psIs("$t = 'z'\n$sb2 = { $script:t = 'a'; $null = 'abc'.Substring(5); $script:t = 'b' }\n$sb2.InvokeReturnAsIs()\n$t += '+after'\nWrite-Output ('OUT:' + $t)", 'OUT:a+after');
+  psIs("$sb = New-Object Text.StringBuilder\nforeach ($p in 'a','b','c') { [void]$sb.Append($p + ',') }\n$sb.Length = $sb.Length - 1\nWrite-Output ('OUT:' + $sb.ToString())", 'OUT:a,b,c');
+  psIs("$sb3 = New-Object Text.StringBuilder\n[void]$sb3.Append('http://b.example/yy')\n$sb3.Length = $sb3.Length - 1\nWrite-Output ('OUT:' + $sb3.ToString())", 'OUT:http://b.example/y');
+  psIs("$sb2 = [Text.StringBuilder]::new('ab')\nif ($args.Count) { $sb2.Length = 1 }\nWrite-Output ('OUT:' + $sb2.ToString())", null);
+  // A new key size makes a new key (pwsh: False, the old key gone).
+  psIs("$b = [Security.Cryptography.Aes]::Create()\n$b.Key = [byte[]](1..32)\n$b.KeySize = 256\nWrite-Output ('OUT:' + ($b.Key.Length -eq 32 -and $b.Key[0] -eq 1))", null);
+});
+
 test('PS: functions set through function:, and trap (pwsh: decoy; the run stops where a trap may run)', () => {
   psIs("function G { 'real' }\nSet-Item -Path function:G -Value { 'decoy' }\nWrite-Output ('OUT:' + (G))", 'OUT:decoy');
   psIs("function G { 'real' }\n$function:G = { 'decoy' }\nWrite-Output ('OUT:' + (G))", 'OUT:decoy');

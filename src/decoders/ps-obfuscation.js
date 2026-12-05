@@ -2087,11 +2087,13 @@ const PsEval = (() => {
     budget.work(data.length * 8);
     let out;
     if (mode === 'ecb') out = LoupeCipher.aesEcb(key, data, true, true);
+    else if (mode !== 'cbc') throw FAIL;
     else {
       if (!iv || iv.length !== 16) throw FAIL;
       out = LoupeCipher.aesCbc(key, data, true, iv, true);
     }
     budget.check();
+    if (!['pkcs7', 'ansix923', 'iso10126', 'zeros', 'none'].includes(padding)) throw FAIL;
     if (padding === 'pkcs7' || padding === 'ansix923' || padding === 'iso10126') {
       const p = out[out.length - 1];
       if (!out.length || p < 1 || p > 16) throw FAIL;
@@ -4685,10 +4687,10 @@ const PsEval = (() => {
         case 'aes': {
           if (n === 'key') return o.key ? { t: 'bytes', b: o.key } : undefined;
           if (n === 'iv') return o.iv ? { t: 'bytes', b: o.iv } : undefined;
-          if (n === 'mode') return o.mode.toUpperCase();
+          if (n === 'mode') return o.mode ? o.mode.toUpperCase() : undefined;
           if (n === 'padding') return { pkcs7: 'PKCS7', zeros: 'Zeros', none: 'None', ansix923: 'ANSIX923', iso10126: 'ISO10126' }[o.padding];
           if (n === 'blocksize') return 128;
-          if (n === 'keysize') return o.key ? o.key.length * 8 : 256;
+          if (n === 'keysize') return o.key ? o.key.length * 8 : o.keySize === undefined ? 256 : o.keySize === null ? undefined : o.keySize;
           return undefined;
         }
         case 'securestring': if (n === 'length') return o.plain.length; return undefined;
@@ -4709,15 +4711,35 @@ const PsEval = (() => {
       this.touch(o);
       if (isT(o, 'obj')) {
         if (o.cls === 'aes') {
-          if (isUnk(v)) { if (n === 'key') o.key = null; if (n === 'iv') o.iv = null; return; }
-          if (n === 'key') { o.key = this.bytesOf(v); return; }
-          if (n === 'iv') { o.iv = this.bytesOf(v); return; }
-          if (n === 'mode') { o.mode = lower(this.castTo('security.cryptography.ciphermode', v)); return; }
-          if (n === 'padding') { o.padding = lower(this.castTo('security.cryptography.paddingmode', v)); return; }
+          // (A value not known: what it sets is not known. Setting the key
+          // or block size makes a new key or IV, as .NET does.)
+          if (n === 'key') { o.key = isUnk(v) ? null : this.bytesOf(v); return; }
+          if (n === 'iv') { o.iv = isUnk(v) ? null : this.bytesOf(v); return; }
+          if (n === 'mode') { o.mode = isUnk(v) ? null : lower(this.castTo('security.cryptography.ciphermode', v)); return; }
+          if (n === 'padding') { o.padding = isUnk(v) ? null : lower(this.castTo('security.cryptography.paddingmode', v)); return; }
+          if (n === 'keysize') { o.key = null; o.keySize = isUnk(v) ? null : toInt(v); this.mayThrow(); return; }
+          if (n === 'blocksize') { o.iv = null; if (isUnk(v) || toInt(v) !== 128) { o.mode = null; this.mayThrow(); } return; }
+          if (n === 'feedbacksize') { this.mayThrow(); return; }
+          this.loseObj(o, true);
           return;
         }
-        if (o.cls === 'stream' && n === 'position') { if (!isUnk(v)) o.pos = toInt(v); return; }
-        if (o.cls === 'variable' && n === 'value') { this.setVar(o.id, v, o.scope || this.global, null); o.value = v; }
+        if (o.cls === 'stream' && n === 'position') { if (!isUnk(v)) o.pos = toInt(v); else this.loseObj(o, true); return; }
+        if (o.cls === 'variable' && n === 'value') { this.setVar(o.id, v, o.scope || this.global, null); o.value = v; return; }
+        // (`$sb.Length = $sb.Length - 1`: the trailing separator cut; a
+        // longer length pads with NUL.)
+        if (o.cls === 'stringbuilder' && (n === 'length' || n === 'capacity')) {
+          if (isUnk(v)) { this.loseObj(o, true); return; }
+          const len = toInt(v);
+          if (n === 'capacity') { if (len < o.s.length) netError('StringBuilder.Capacity: less than the current length'); return; }
+          if (len < 0) netError('StringBuilder.Length: less than zero');
+          if (len > this.b.maxString) fail();
+          const t = len <= o.s.length ? o.s.slice(0, len) : o.s + '\0'.repeat(len - o.s.length);
+          this.grow(o.s, t);
+          o.s = t;
+          return;
+        }
+        // (Any other property written: the object is not followed after.)
+        this.loseObj(o, true);
       }
     }
 
@@ -4846,10 +4868,9 @@ const PsEval = (() => {
         return undefined;
       }
       if (isT(o, 'sb')) {
-        // (`.Invoke()` ends the block at its first error and throws it to
-        // the caller, as a `try` would; `.InvokeReturnAsIs()` goes on.)
-        if (n === 'invoke') return this.invokeGuarded(o, args, scope, node);
-        if (n === 'invokereturnasis') return this.callSbValue(o, args, scope, node);
+        // (`.Invoke()` and `.InvokeReturnAsIs()` end the block at its first
+        // error and throw it to the caller, as a `try` would.)
+        if (n === 'invoke' || n === 'invokereturnasis') return this.invokeGuarded(o, args, scope, node);
         if (n === 'getnewclosure') return o;
         return undefined;
       }
