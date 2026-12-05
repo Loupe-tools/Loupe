@@ -1,0 +1,574 @@
+'use strict';
+// ════════════════════════════════════════════════════════════════════════════
+// bzip2.js — the bzip2 format, bounded and incremental.
+//
+// Written from the format as Julian Seward's bzip2 manual and the public
+// descriptions of it lay it out (stream header, block and end markers,
+// the run-length, Burrows-Wheeler, move-to-front and Huffman stages), and
+// from NSIS's documentation of its own framing; no code from bzip2,
+// 7-Zip or NSIS.
+//
+//   Bzip2.decoder(bytes, opts)        a .bz2 file: one or more streams
+//       ('BZh1' to 'BZh9', each followed by its blocks, an end marker and
+//       the stream's CRC). Concatenated streams are followed as bzip2
+//       itself follows them: the next stream starts at the byte after the
+//       last one's CRC. Bytes there that are not a stream's magic end the
+//       output (`trailing` counts them), as bzip2 calls them "trailing
+//       garbage" and ignores them; the start of a magic cut short
+//       ('B', 'BZ', 'BZh') is a stream cut short ('truncated').
+//   Bzip2.blocks(bytes, { framing, level }, opts)   a stream that starts at
+//       its first block, with no 'BZh' header:
+//       framing 'nsis'   NSIS's bzip2: each block starts with the byte 0x31,
+//                        the stream ends with the byte 0x17 (both read
+//                        from the bit stream, not aligned), no block or
+//                        stream CRC, no randomised bit; level 9 (NSIS
+//                        builds its decoder with a fixed 900 KB block).
+//       framing 'bzip2'  the blocks of a standard stream from its first
+//                        block marker to the end marker and CRC.
+//       `level` 1..9: the block size in 100 KB (default 9).
+//   Bzip2.nsis(bytes, opts)           Bzip2.blocks(bytes, { framing: 'nsis' }).
+//   Bzip2.isBzip2(bytes)              'BZh' + '1'..'9' and a block or end marker.
+//
+// Each returns a stream (contract in codec-budget.js), with `streams` and
+// `blocks` (how many were started), `trailing` (bytes after the last
+// stream that are not one) and `consumed` (the input up to the end of the
+// last stream read: where a caller's next structure starts).
+//
+// What is checked: every marker, the block CRC and the stream CRC (as
+// bzip2 computes them: CRC-32, most significant bit first), the table and
+// selector counts (2..6 tables, at least one selector; past 18,002
+// selectors the rest are read and ignored, as libbzip2 1.0.8 does), code
+// lengths 1..20, run lengths (a run past 2^21 or the block size is
+// corrupt), the block size the stream's header declares, the origin
+// pointer against the block. The Huffman tables are decoded as canonical
+// codes, as libbzip2 decodes them: an incomplete or oversubscribed table
+// decodes what its codes reach, a bit pattern no code has is corrupt.
+// A block of no bytes is corrupt (bzip2 never writes one, and libbzip2
+// refuses it). A randomised block (a flag only bzip2 0.9.0 and older
+// set; no encoder since writes it) stops with 'unsupported'.
+//
+// The bytes of a block are handed out as they are produced and its CRC is
+// checked once the block is out, as libbzip2 does: a block whose CRC does
+// not match has already given its bytes when the stream stops.
+// Everything a block holds before it gives a byte (its Huffman data) is
+// read first: a block cut short gives nothing.
+//
+// Bounds. Memory, per stream, whatever the input: the block's vector
+// (4 bytes per byte of the block: 3.6 MB at level 9, grown from 64 KiB
+// as a block needs it), the selectors (18 KB), six tables (7 KB) and an
+// output buffer of at most 1 MiB: under 5 MiB of heap. Time: a block's
+// symbols are bounded by its size (each symbol adds a byte, and a run
+// past the block is corrupt) and by its selectors (50 symbols each);
+// the clock is read per unit of work (output, plus a fixed cost and the
+// bytes of each block, stream header and end marker), so a file of a
+// million tiny blocks or empty streams reaches it as one of a million
+// output bytes does. Output is charged to the budget as it is produced:
+// a block of 900 KB whose runs expand it to 46 MB costs its output, read
+// by read, never more than a read's `max` at once.
+// ════════════════════════════════════════════════════════════════════════════
+
+const Bzip2 = (() => {
+  const ERR = Codecs.ERR;
+  const MAX_GROUPS = 6;
+  const MAX_ALPHA = 258;
+  const MAX_SELECTORS = 18002;
+  const MAX_LEN = 20;
+  const GROUP_SIZE = 50;
+  const RUN_LIMIT = 2 * 1024 * 1024;
+  const OUT_BUF = 1 << 20;
+  const TT_START = 16384;
+  // The first symbol of each 50 after a table change: room for the 21
+  // entries 0..20 of limit / base per table.
+  const LSTRIDE = 22;
+
+  // bzip2's CRC-32: polynomial 0x04C11DB7, most significant bit first.
+  const CRC = (() => {
+    const t = new Int32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n << 24;
+      for (let k = 0; k < 8; k++) c = (c & 0x80000000) ? ((c << 1) ^ 0x04C11DB7) : (c << 1);
+      t[n] = c;
+    }
+    return t;
+  })();
+
+  function crcOf(bytes) {
+    let c = -1;
+    for (let i = 0; i < bytes.length; i++) c = (c << 8) ^ CRC[((c >>> 24) ^ bytes[i]) & 0xFF];
+    return (~c) >>> 0;
+  }
+
+  function isMagic(b, p) {
+    return p + 4 <= b.length && b[p] === 0x42 && b[p + 1] === 0x5A && b[p + 2] === 0x68 && b[p + 3] >= 0x31 && b[p + 3] <= 0x39;
+  }
+
+  function isBzip2(b) {
+    if (!b || b.length < 10 || !isMagic(b, 0)) return false;
+    const m = [b[4], b[5], b[6], b[7], b[8], b[9]];
+    const blk = [0x31, 0x41, 0x59, 0x26, 0x53, 0x59], end = [0x17, 0x72, 0x45, 0x38, 0x50, 0x90];
+    return m.every((x, i) => x === blk[i]) || m.every((x, i) => x === end[i]);
+  }
+
+  const PH_HEADER = 0, PH_MARKER = 1, PH_OUTPUT = 2, PH_AFTER = 3;
+
+  class Bzip2Stream extends Codecs.Stream {
+    constructor(bytes, params, opts) {
+      super(opts);
+      const pr = params || {};
+      this._in = bytes instanceof Uint8Array ? bytes : new Uint8Array(0);
+      this._nsis = pr.framing === 'nsis';
+      this._whole = !pr.framing;            // from a 'BZh' header, streams concatenated
+      this.level = Number.isInteger(pr.level) && pr.level >= 1 && pr.level <= 9 ? pr.level : 9;
+      this.streams = 0;
+      this.blocks = 0;
+      this.trailing = 0;
+      this.consumed = 0;
+      // Bit reader: `_bb` holds `_bc` unread bits (low bits), `_p` the next
+      // byte to load. Past the input, zero bytes are loaded and counted: a
+      // symbol that used one is a stream cut short.
+      this._p = 0; this._bb = 0; this._bc = 0;
+      this._phase = this._whole ? PH_HEADER : PH_MARKER;
+      this._combined = 0;
+      if (!this._whole) this.streams = 1;
+      // Block state.
+      this._tt = null;
+      this._sel = new Uint8Array(MAX_SELECTORS);
+      this._lens = new Uint8Array(MAX_GROUPS * MAX_ALPHA);
+      this._limit = new Int32Array(MAX_GROUPS * LSTRIDE);
+      this._base = new Int32Array(MAX_GROUPS * LSTRIDE);
+      this._perm = new Uint16Array(MAX_GROUPS * MAX_ALPHA);
+      this._minLen = new Int32Array(MAX_GROUPS);
+      this._seq = new Uint8Array(256);
+      this._mtf = new Uint8Array(256);
+      this._count = new Int32Array(257);
+      this._lcount = new Int32Array(LSTRIDE);
+      this._lstart = new Int32Array(LSTRIDE);
+      this._lfill = new Int32Array(LSTRIDE);
+      this._out = null;
+      // Output of the block in hand.
+      this._storedCrc = 0;
+      this._crc = -1;
+      this._tPos = 0;
+      this._left = 0;           // bytes of the block still to fetch
+      this._prev = -1;          // the last byte fetched (not a run length)
+      this._same = 0;           // how many equal bytes end at _prev (1..4)
+      this._runLeft = 0;        // copies of _runCh still to give
+      this._runCh = 0;
+      this._badEnd = false;     // the block ended where a run length was due
+    }
+
+    // ── Bits ──────────────────────────────────────────────────────────────
+    /** n (1..24) bits, or -1 when the input ends first. */
+    _bits(n) {
+      while (this._bc < n) {
+        if (this._p >= this._in.length) return -1;
+        this._bb = (this._bb << 8) | this._in[this._p++];
+        this._bc += 8;
+      }
+      this._bc -= n;
+      return (this._bb >>> this._bc) & ((1 << n) - 1);
+    }
+
+    _bytePos() { return this._p - (this._bc >> 3); }
+
+    /** Drops the bits left in the current byte. */
+    _align() { this._bc &= ~7; }
+
+    _truncated(what) { return this._fail(ERR.TRUNCATED, `the bzip2 ${what} is cut short`); }
+    _corrupt(why) { return this._fail(ERR.CORRUPT, `the bzip2 data is corrupt: ${why}`); }
+
+    // ── The contract's step ───────────────────────────────────────────────
+    _read(max) {
+      const want = this._allow(max, true);
+      if (!want) return null;
+      if (!this._out || this._out.length < Math.min(want, OUT_BUF)) this._out = new Uint8Array(Math.min(want, OUT_BUF));
+      const out = this._out;
+      const cap = Math.min(want, out.length);
+      let got = 0;
+      const give = () => (got > 0 ? out.slice(0, got) : null);
+      for (;;) {
+        if (got >= cap) return give();
+        if (!this._poll()) return give();
+        if (this._phase === PH_OUTPUT) {
+          const n = this._emit(out, got, cap);
+          if (n > 0) { got += n; this._took(n, true); }
+          if (this._left === 0 && this._runLeft === 0) { if (!this._endBlock()) return give(); }
+          continue;
+        }
+        if (this._phase === PH_HEADER) { if (!this._header()) return give(); continue; }
+        if (this._phase === PH_MARKER) { if (!this._marker()) return give(); continue; }
+        if (!this._after()) return give();
+      }
+    }
+
+    /** 'BZh' and the block size, at a byte boundary. */
+    _header() {
+      if (!this._work(Codecs.WORK_UNIT)) return false;
+      const b = this._in, p = this._bytePos();
+      if (p + 4 > b.length) {
+        const rest = b.length - p;
+        if (rest <= 0 || (b[p] === 0x42 && (rest < 2 || b[p + 1] === 0x5A) && (rest < 3 || b[p + 2] === 0x68))) return this._truncated('stream header');
+        return this._fail(ERR.CORRUPT, 'not a bzip2 stream (no \'BZh\' header with a block size)');
+      }
+      if (!isMagic(b, p)) return this._fail(ERR.CORRUPT, 'not a bzip2 stream (no \'BZh\' header with a block size)');
+      this.level = b[p + 3] - 0x30;
+      this._p = p + 4; this._bb = 0; this._bc = 0;
+      this._combined = 0;
+      this.streams++;
+      this._phase = PH_MARKER;
+      return true;
+    }
+
+    /** A block marker (then the block), or the stream's end. */
+    _marker() {
+      if (!this._work(Codecs.WORK_UNIT)) return false;
+      if (this._nsis) {
+        const m = this._bits(8);
+        if (m < 0) return this._truncated('stream');
+        if (m === 0x17) { this.consumed = this._p - (this._bc >> 3); this._phase = PH_AFTER; return true; }
+        if (m !== 0x31) return this._corrupt(`block marker 0x${m.toString(16)} is neither a block (0x31) nor the end (0x17)`);
+        return this._block();
+      }
+      const hi = this._bits(24), lo = hi < 0 ? -1 : this._bits(24);
+      if (lo < 0) return this._truncated('stream');
+      if (hi === 0x177245 && lo === 0x385090) {
+        const c = this._bits(16), d = c < 0 ? -1 : this._bits(16);
+        if (d < 0) return this._truncated('stream CRC');
+        const stored = ((c << 16) | d) >>> 0;
+        if (stored !== (this._combined >>> 0)) return this._fail(ERR.CORRUPT, 'the bzip2 stream CRC does not match its blocks');
+        this._align();
+        this.consumed = this._bytePos();
+        this._phase = PH_AFTER;
+        return true;
+      }
+      if (hi !== 0x314159 || lo !== 0x265359) return this._corrupt('a block does not start with the block marker');
+      const c = this._bits(16), d = c < 0 ? -1 : this._bits(16);
+      if (d < 0) return this._truncated('block header');
+      this._storedCrc = ((c << 16) | d) >>> 0;
+      const rnd = this._bits(1);
+      if (rnd < 0) return this._truncated('block header');
+      if (rnd === 1) return this._fail(ERR.UNSUPPORTED, 'a bzip2 block is randomised (a deprecated form only bzip2 0.9.0 and older wrote), which Loupe does not decode');
+      return this._block();
+    }
+
+    /** After a stream: another stream, trailing bytes, or the end. */
+    _after() {
+      if (!this._whole) return this._end();
+      const b = this._in, p = this.consumed;
+      if (p >= b.length) return this._end();
+      if (isMagic(b, p)) { this._p = p; this._bb = 0; this._bc = 0; this._phase = PH_HEADER; return true; }
+      // The start of a magic, then the end of the input: a stream cut short.
+      const rest = b.length - p;
+      if (rest < 4 && b[p] === 0x42 && (rest < 2 || b[p + 1] === 0x5A) && (rest < 3 || b[p + 2] === 0x68)) return this._truncated('stream header');
+      this.trailing = rest;
+      return this._end();
+    }
+
+    // ── A block: header, tables, symbols, then the vector to walk ─────────
+    _block() {
+      const startByte = this._bytePos();
+      const nblockMax = this.level * 100000;
+      const op = this._bits(24);
+      if (op < 0) return this._truncated('block header');
+      const origPtr = op;
+      // The map of bytes in use: 16 bits, then 16 for each set bit.
+      const used16 = this._bits(16);
+      if (used16 < 0) return this._truncated('block header');
+      const seq = this._seq;
+      let nInUse = 0;
+      for (let i = 0; i < 16; i++) {
+        if (!(used16 & (0x8000 >>> i))) continue;
+        const u = this._bits(16);
+        if (u < 0) return this._truncated('block header');
+        for (let j = 0; j < 16; j++) if (u & (0x8000 >>> j)) seq[nInUse++] = i * 16 + j;
+      }
+      if (nInUse === 0) return this._corrupt('a block uses no byte values');
+      const alpha = nInUse + 2;
+      const nGroups = this._bits(3);
+      if (nGroups < 0) return this._truncated('block header');
+      if (nGroups < 2 || nGroups > MAX_GROUPS) return this._corrupt(`a block has ${nGroups} Huffman tables (2 to 6 are allowed)`);
+      let nSel = this._bits(15);
+      if (nSel < 0) return this._truncated('block header');
+      if (nSel < 1) return this._corrupt('a block has no selectors');
+      // Selectors, move-to-front coded in unary; past 18,002 read and dropped.
+      const sel = this._sel;
+      let m0 = 0, m1 = 1, m2 = 2, m3 = 3, m4 = 4, m5 = 5;
+      for (let i = 0; i < nSel; i++) {
+        let j = 0;
+        for (;;) {
+          const bit = this._bits(1);
+          if (bit < 0) return this._truncated('selectors');
+          if (bit === 0) break;
+          if (++j >= nGroups) return this._corrupt('a selector names a table the block does not have');
+        }
+        let v;
+        switch (j) {
+          case 0: v = m0; break;
+          case 1: v = m1; m1 = m0; break;
+          case 2: v = m2; m2 = m1; m1 = m0; break;
+          case 3: v = m3; m3 = m2; m2 = m1; m1 = m0; break;
+          case 4: v = m4; m4 = m3; m3 = m2; m2 = m1; m1 = m0; break;
+          default: v = m5; m5 = m4; m4 = m3; m3 = m2; m2 = m1; m1 = m0; break;
+        }
+        m0 = v;
+        if (i < MAX_SELECTORS) sel[i] = v;
+      }
+      if (nSel > MAX_SELECTORS) nSel = MAX_SELECTORS;
+      // Code lengths: a 5-bit start, then a delta per symbol.
+      const lens = this._lens;
+      for (let t = 0; t < nGroups; t++) {
+        let cur = this._bits(5);
+        if (cur < 0) return this._truncated('Huffman tables');
+        const o = t * MAX_ALPHA;
+        for (let i = 0; i < alpha; i++) {
+          for (;;) {
+            if (cur < 1 || cur > MAX_LEN) return this._corrupt(`a Huffman code length is ${cur} (1 to 20 are allowed)`);
+            const bit = this._bits(1);
+            if (bit < 0) return this._truncated('Huffman tables');
+            if (bit === 0) break;
+            const dir = this._bits(1);
+            if (dir < 0) return this._truncated('Huffman tables');
+            cur += dir === 0 ? 1 : -1;
+          }
+          lens[o + i] = cur;
+        }
+        this._tables(t, alpha);
+      }
+      const r = this._symbols(nInUse, nSel, nblockMax);
+      if (r < 0) return false;
+      const nblock = r;
+      if (nblock === 0) return this._corrupt('a block holds no bytes');
+      if (origPtr >= nblock) return this._corrupt('the origin pointer is past the end of the block');
+      // Symbols decoded: the work of the block is its input and its bytes.
+      this._spent += nblock + (this._bytePos() - startByte);
+      this._invert(nblock, origPtr);
+      this.blocks++;
+      this._phase = PH_OUTPUT;
+      return true;
+    }
+
+    /** Canonical decoding tables for table t: limit[len] (the last code of
+     *  each length, as a number of that many bits), base[len] (what to
+     *  subtract from a code to index perm), perm (symbols in code order). */
+    _tables(t, alpha) {
+      const lens = this._lens, o = t * MAX_ALPHA, lo = t * LSTRIDE;
+      const cnt = this._lcount;
+      cnt.fill(0);
+      let minLen = 32, maxLen = 0;
+      for (let i = 0; i < alpha; i++) {
+        const l = lens[o + i];
+        cnt[l]++;
+        if (l < minLen) minLen = l;
+        if (l > maxLen) maxLen = l;
+      }
+      // perm: symbols sorted by (length, symbol); start[len] where each length begins.
+      const limit = this._limit, base = this._base, perm = this._perm;
+      let at = 0;
+      const start = this._lstart, fill = this._lfill;
+      for (let l = 1; l <= MAX_LEN; l++) { start[l] = at; fill[l] = at; at += cnt[l]; }
+      for (let i = 0; i < alpha; i++) perm[o + fill[lens[o + i]]++] = i;
+      // Codes of one length are consecutive, starting at twice one past
+      // the last code of the length before. With an oversubscribed table
+      // a length's codes can run past what that many bits hold: the
+      // shorter codes then take every pattern, as in libbzip2.
+      let code = 0;
+      for (let l = 1; l <= MAX_LEN + 1; l++) { limit[lo + l] = -1; base[lo + l] = 0; }
+      for (let l = minLen; l <= maxLen; l++) {
+        // The first code of this length is `code`; its symbols start at start[l].
+        base[lo + l] = code - start[l];
+        code += cnt[l];
+        limit[lo + l] = code - 1;
+        code *= 2;
+      }
+      // Lengths past the longest: no code ends there (limit -1 < any code).
+      this._minLen[t] = minLen;
+    }
+
+    /** The block's symbols into the vector. Returns the block size, or -1
+     *  after a stop. */
+    _symbols(nInUse, nSel, nblockMax) {
+      const inp = this._in, end = inp.length;
+      const sel = this._sel, limit = this._limit, base = this._base, perm = this._perm, minLens = this._minLen;
+      const seq = this._seq, mtf = this._mtf, cnt = this._count;
+      for (let i = 0; i < 256; i++) mtf[i] = i;
+      cnt.fill(0, 0, 256);
+      let tt = this._tt;
+      if (!tt) tt = this._tt = new Uint32Array(Math.min(TT_START, nblockMax));
+      const EOB = nInUse + 1;
+      let bb = this._bb, bc = this._bc, p = this._p;
+      let nblock = 0, groupNo = -1, groupPos = 0;
+      let lo = 0, po = 0, minLen = 0;
+      let es = 0, N = 0;          // a run of RUNA / RUNB in progress: its sum and weight
+      let bad = '';
+      for (;;) {
+        if (groupPos === 0) {
+          if (++groupNo >= nSel) { bad = 'the block has more symbols than its selectors cover'; break; }
+          groupPos = GROUP_SIZE;
+          const g = sel[groupNo];
+          lo = g * LSTRIDE; po = g * MAX_ALPHA; minLen = minLens[g];
+        }
+        groupPos--;
+        while (bc <= 24) { bb = (bb << 8) | (p < end ? inp[p] : 0); p++; bc += 8; }
+        let zn = minLen;
+        let zv = (bb >>> (bc - zn)) & ((1 << zn) - 1);
+        while (zv > limit[lo + zn]) {
+          if (++zn > MAX_LEN) { bad = 'a Huffman code is not in its table'; break; }
+          zv = (bb >>> (bc - zn)) & ((1 << zn) - 1);
+        }
+        if (bad) break;
+        bc -= zn;
+        if (p > end && (p - end) * 8 > bc) { this._bb = bb; this._bc = bc; this._p = p; return this._truncSym(); }
+        const sym = perm[po + zv - base[lo + zn]];
+        if (sym <= 1) {
+          // RUNA (1 × weight) or RUNB (2 × weight): a run of the front byte.
+          if (N === 0) { N = 1; es = 0; }
+          if (N >= RUN_LIMIT) { bad = 'a run length overflows'; break; }
+          es += (sym + 1) * N;
+          N *= 2;
+          continue;
+        }
+        if (N !== 0) {
+          // The run ends: es copies of the byte at the front.
+          const uc = seq[mtf[0]];
+          if (es > nblockMax - nblock) { bad = 'a run goes past the block size'; break; }
+          if (nblock + es > tt.length) tt = this._grow(nblock + es, nblockMax);
+          tt.fill(uc, nblock, nblock + es);
+          cnt[uc] += es;
+          nblock += es;
+          N = 0;
+        }
+        if (sym === EOB) break;
+        if (nblock >= nblockMax) { bad = 'the block is larger than the stream\'s block size'; break; }
+        // Move to front: symbol s is position s - 1 of the list.
+        const j = sym - 1;
+        const v = mtf[j];
+        if (j < 16) { for (let k = j; k > 0; k--) mtf[k] = mtf[k - 1]; } else mtf.copyWithin(1, 0, j);
+        mtf[0] = v;
+        const uc = seq[v];
+        if (nblock >= tt.length) tt = this._grow(nblock + 1, nblockMax);
+        tt[nblock++] = uc;
+        cnt[uc]++;
+      }
+      this._bb = bb; this._bc = bc; this._p = p;
+      if (bad) {
+        if (p > end && (p - end) * 8 > bc) return this._truncSym();
+        this._corrupt(bad);
+        return -1;
+      }
+      this._unload();
+      return nblock;
+    }
+
+    /** Gives back the zero bytes loaded past the input (unread bits). */
+    _unload() {
+      const end = this._in.length;
+      if (this._p <= end) return;
+      const fake = (this._p - end) * 8;
+      this._bb = this._bb >>> fake;
+      this._bc -= fake;
+      this._p = end;
+    }
+
+    _truncSym() { this._truncated('block'); return -1; }
+
+    _grow(need, nblockMax) {
+      let n = this._tt.length;
+      while (n < need) n *= 2;
+      const w = new Uint32Array(Math.min(nblockMax, n));
+      w.set(this._tt);
+      this._tt = w;
+      return w;
+    }
+
+    /** The inverse Burrows-Wheeler transform: each entry's high bits get
+     *  the position that follows it. */
+    _invert(nblock, origPtr) {
+      const tt = this._tt, cnt = this._count;
+      let sum = 0;
+      for (let i = 0; i < 256; i++) { const c = cnt[i]; cnt[i] = sum; sum += c; }
+      for (let i = 0; i < nblock; i++) {
+        const uc = tt[i] & 0xFF;
+        tt[cnt[uc]++] |= i << 8;
+      }
+      this._tPos = tt[origPtr] >>> 8;
+      this._left = nblock;
+      this._prev = -1; this._same = 0;
+      this._runLeft = 0; this._badEnd = false;
+      this._crc = -1;
+    }
+
+    /** Gives the block's bytes into out[pos, cap): the vector walked, its
+     *  runs (four equal bytes, then a count of more) expanded. */
+    _emit(out, pos, cap) {
+      const tt = this._tt;
+      let p = pos;
+      let crc = this._crc, tPos = this._tPos, left = this._left;
+      let prev = this._prev, same = this._same, runLeft = this._runLeft;
+      while (p < cap) {
+        if (runLeft > 0) {
+          const n = Math.min(runLeft, cap - p), ch = this._runCh;
+          out.fill(ch, p, p + n);
+          for (let k = 0; k < n; k++) crc = (crc << 8) ^ CRC[((crc >>> 24) ^ ch) & 0xFF];
+          p += n; runLeft -= n;
+          continue;
+        }
+        if (left === 0) {
+          if (same === 4 && !this._badEnd) {
+            // Four equal bytes end the block where their count is due:
+            // libbzip2 takes the next byte of the walk as the count, gives
+            // the run and calls the block corrupt. The same here.
+            const x = tt[tPos];
+            runLeft = x & 0xFF;
+            this._runCh = prev;
+            same = 0;
+            this._badEnd = true;
+            continue;
+          }
+          break;
+        }
+        const x = tt[tPos];
+        const b = x & 0xFF;
+        tPos = x >>> 8;
+        left--;
+        if (same === 4) {
+          runLeft = b; this._runCh = prev;
+          same = 0; prev = -1;
+          continue;
+        }
+        if (b === prev) same++; else { prev = b; same = 1; }
+        out[p++] = b;
+        crc = (crc << 8) ^ CRC[((crc >>> 24) ^ b) & 0xFF];
+      }
+      this._crc = crc; this._tPos = tPos; this._left = left;
+      this._prev = prev; this._same = same; this._runLeft = runLeft;
+      return p - pos;
+    }
+
+    /** The block is out: its CRC, then the next marker. */
+    _endBlock() {
+      if (this._left !== 0 || this._runLeft !== 0) return true;
+      if (this._badEnd) return this._corrupt('a block ends after four equal bytes, where their run length is due');
+      if (this._same === 4) return true;    // _emit takes the run length next
+      this._phase = PH_MARKER;
+      if (this._nsis) return true;
+      const crc = (~this._crc) >>> 0;
+      if (crc !== this._storedCrc) return this._fail(ERR.CORRUPT, 'a bzip2 block\'s CRC does not match its data');
+      this._combined = (((this._combined << 1) | (this._combined >>> 31)) ^ crc) >>> 0;
+      return true;
+    }
+  }
+
+  function decoder(bytes, opts) { return new Bzip2Stream(bytes, null, opts); }
+
+  function blocks(bytes, params, opts) {
+    const pr = params || {};
+    const framing = pr.framing === 'bzip2' ? 'bzip2' : 'nsis';
+    return new Bzip2Stream(bytes, { framing, level: pr.level }, opts);
+  }
+
+  function nsis(bytes, opts) { return blocks(bytes, { framing: 'nsis', level: 9 }, opts); }
+
+  return Object.freeze({ decoder, blocks, nsis, isBzip2, crc: crcOf });
+})();
+
+if (typeof window !== 'undefined') window.Bzip2 = Bzip2;

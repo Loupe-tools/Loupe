@@ -61,7 +61,7 @@ if (!opt.z) { console.error('usage: sevenz_compare.js --7za PATH [--cases] [--mu
 globalThis.window = globalThis;
 vm.runInThisContext(['src/constants.js', 'src/archive-budget.js', 'src/inner-files.js', 'src/archive-analysis.js',
   'src/codecs/codec-budget.js', 'src/codecs/lzma.js', 'src/codecs/filters.js', 'src/codecs/xz.js',
-  'src/codecs/sevenz-folder.js', 'src/renderers/seven7-renderer.js']
+  'src/codecs/bzip2.js', 'src/codecs/sevenz-folder.js', 'src/renderers/seven7-renderer.js']
   .map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n;\n')
   + '\n;Object.assign(globalThis, { SevenZRenderer, CodecBudget });', { filename: 'loupe-7z.js' });
 

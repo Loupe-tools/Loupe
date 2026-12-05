@@ -76,6 +76,7 @@ const fuzz = defineFuzzTarget({
     'src/codecs/lzma.js',
     'src/codecs/filters.js',
     'src/codecs/xz.js',
+    'src/codecs/bzip2.js',
     'src/codecs/sevenz-folder.js',
     'src/archive-budget.js',
     'src/inner-files.js',
