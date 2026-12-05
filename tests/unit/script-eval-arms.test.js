@@ -72,6 +72,66 @@ test('JS regex: the ways counted are never fewer than a match needs (random patt
   }
 });
 
+test('regex reader against V8: braces it does not read as V8 does are refused (node)', () => {
+  // V8 reads `{0,10000000}` as a quantifier: read as text, three of them
+  // cost seconds on 300 characters in one call nothing can interrupt.
+  for (const p of ['a{0,10000000}a{0,10000000}a{0,10000000}b', '[^]{0,99999999}x', 'a{,5}b', 'a{ 1}', 'a{1 ,2}', 'a{}', 'a{1,2,3}', 'a{3,1}', 'a*{2}', 'a{2}{3}', '{2}']) {
+    assert.equal(SE.regexShape(p, ''), null, p);
+    assert.equal(SE.regexTree(p, ''), null, p);
+  }
+  jsIs('WScript.Echo("R:" + /a{0,10000000}a{0,10000000}a{0,10000000}b/.test(new Array(300).join("a")));', null);
+  // What is read exactly still runs: a brace that is no quantifier is a character.
+  for (const p of ['a{', 'a{1', '{', 'x{a}', 'a{2,5}b', 'a{01}']) assert.ok(SE.regexShape(p, ''), p);
+  jsIs('WScript.Echo("R:" + /x{a}/.test("x{a}") + /a{2,5}b/.test("aaab"));', 'R:truetrue');
+});
+
+test('regex reader against V8: what it lets run, V8 runs fast on the worst subjects of its estimate (random patterns, node)', () => {
+  // For each random pattern the reader accepts: a match V8 finds is never
+  // wider than the reader's widest way (for a pattern with no unbounded
+  // quantifier), and V8 on subjects the estimate lets run (the longest
+  // within the cost cap, of each character the pattern names, with and
+  // without a character that fails at the end) takes under a bound.
+  let seed = 11;
+  const rnd = () => { seed ^= seed << 13; seed >>>= 0; seed ^= seed >>> 17; seed ^= seed << 5; seed >>>= 0; return seed / 4294967296; };
+  const pick = (a) => a[Math.floor(rnd() * a.length)];
+  const digits = () => { const k = 1 + Math.floor(rnd() * 10); let s = String(1 + Math.floor(rnd() * 9)); while (s.length < k) s += Math.floor(rnd() * 10); return s; };
+  const atoms = ['a', 'b', '.', '[ab]', '[^b]', '\\w', '\\s', '(?:a|ab)', '(?:a|b)', 'x', '{', '}', ',', '1'];
+  const quant = () => pick(['', '', '*', '+', '?', '*?', '{2}', '{1,3}', '{2,}', '{,3}', '{ 2}', '{2 ,3}', '{3,1}', '{}', '{0,' + digits() + '}', '{' + digits() + '}', '{' + digits() + ',}', '{1,2}{2}', '*{2}']);
+  const MAX = SE.makeBudget().maxRegexCost;
+  const BOUND = 1000;
+  let accepted = 0, timed = 0;
+  for (let i = 0; i < 350; i++) {
+    let p = '';
+    const k = 1 + Math.floor(rnd() * 5);
+    for (let j = 0; j < k; j++) p += pick(atoms) + quant();
+    const flags = rnd() < 0.2 ? 'i' : '';
+    let re;
+    try { re = new RegExp(p, flags); /* safeRegex: builtin (test patterns) */ } catch (e) { continue; }
+    const sh = SE.regexShape(p, flags);
+    const tree = sh ? null : SE.regexTree(p, flags);
+    if (!sh && !tree) continue;
+    accepted++;
+    const chars = Array.from(new Set(p.replace(/\\./g, '').split('').concat(['a', 'b', ' ']))).filter((c) => !/[()[\]^?:*+|]/.test(c));
+    const subjects = [];
+    for (const c of chars) for (const n of [64, 512, 4096, 32768]) { subjects.push(c.repeat(n), c.repeat(n) + '!'); }
+    for (const s of subjects) {
+      if (sh ? SE.regexCost(sh, s.length) > MAX : SE.regexWays(tree, s, MAX / 40) === Infinity) continue;
+      if (sh && sh.unb === 0) {
+        const m = new RegExp(p, flags + 'g'); /* safeRegex: builtin (test patterns) */
+        let x, guard = 0;
+        while ((x = m.exec(s)) && guard++ < 50) { assert.ok(x[0].length <= sh.w, p + ' matched ' + x[0].length + ' > ' + sh.w); if (!x[0].length) m.lastIndex++; }
+      }
+      const t0 = Date.now();
+      re.test(s);
+      s.replace(new RegExp(p, flags + 'g'), ''); /* safeRegex: builtin (test patterns) */
+      const ms = Date.now() - t0;
+      timed++;
+      assert.ok(ms < BOUND, p + ' on ' + s.length + ' × ' + JSON.stringify(s[0]) + ' took ' + ms + ' ms');
+    }
+  }
+  assert.ok(accepted > 60 && timed > 1000, accepted + ' accepted, ' + timed + ' timed');
+});
+
 test("JS: a bound function's text is V8's (node: function () { [native code] })", () => {
   jsIs("var f = function () { return 1; }.bind(null);\nWScript.Echo('R:' + f.toString().indexOf('\\n') + f);", 'R:-1function () { [native code] }');
 });

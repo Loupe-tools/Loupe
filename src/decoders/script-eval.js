@@ -334,32 +334,39 @@ const ScriptEval = (() => {
   // `\b` (`/\b\w+\b/`, the packer's): once it has taken all it can,
   // the rest matches; it costs the run it reads, once (a global search
   // goes on after the match).
+  // A `{` at `at`, read as V8 reads it: `{a}`, `{a,}` or `{a,b}` with no
+  // space is a quantifier (any digit count; anywhere but after an atom it
+  // is a syntax error), and anything else is the character `{`. Only the
+  // forms read exactly here come back as `{ q: [a, b], end }`: a count of
+  // more than seven digits, `{,b}`, `{}`, a space or a second comma
+  // inside, would be read differently by one engine or the other (.NET's
+  // translation passes braces through), so they come back as `BRACE_BAD`
+  // and the pattern is refused. Otherwise null: the character `{`.
+  const BRACE_BAD = { bad: true };
+  function braceAt(src, at) {
+    let j = at + 1;
+    const n = src.length;
+    while (j < n && /[\d\s,]/.test(src[j])) j++; /* safeRegex: builtin */
+    if (src[j] !== '}') return null;
+    const m = /^\{(\d{1,7})(,(\d{0,7}))?\}$/.exec(src.slice(at, j + 1)); /* safeRegex: builtin */
+    if (!m) return BRACE_BAD;
+    const a = +m[1], b = m[2] === undefined ? a : m[3] === '' ? Infinity : +m[3];
+    if (b < a) return BRACE_BAD;
+    return { q: [a, b], end: j + 1 };
+  }
+
   function regexShape(src, flags) {
     const n = src.length;
     const unicode = flags.includes('u');
     const CAP = 1e18;
     let i = 0;
-    const digits = () => {
-      const s = i;
-      while (i < n && src.charCodeAt(i) >= 48 && src.charCodeAt(i) <= 57) i++;
-      if (i === s || i - s > 7) return -1;
-      return +src.slice(s, i);
-    };
-    // `{a}`, `{a,}`, `{a,b}` at i, or null (then `{` is a character).
+    // A quantifier `{…}` at i: [a, b], BRACE_BAD, or null (then `{` is a
+    // character).
     const brace = () => {
-      const save = i;
-      i++;
-      const a = digits();
-      if (a < 0) { i = save; return null; }
-      let b = a;
-      if (src[i] === ',') {
-        i++;
-        if (src[i] === '}') b = Infinity;
-        else { b = digits(); if (b < 0) { i = save; return null; } }
-      }
-      if (src[i] !== '}') { i = save; return null; }
-      i++;
-      return [a, b];
+      const r = braceAt(src, i);
+      if (!r || r === BRACE_BAD) return r;
+      i = r.end;
+      return r.q;
     };
     const ONE = { kind: 'char', w: 1, ways: 1, unb: 0 };
     const atom = (depth) => {
@@ -395,7 +402,7 @@ const ScriptEval = (() => {
       }
       if (c === '^' || c === '$') { i++; return { kind: 'assert', w: 0, ways: 1, unb: 0, ch: c }; }
       if (c === '*' || c === '+' || c === '?') return null;
-      if (c === '{' && brace()) return null;
+      if (c === '{' && braceAt(src, i)) return null;
       i++;
       return ONE;
     };
@@ -408,6 +415,7 @@ const ScriptEval = (() => {
         let q = null;
         const c = src[i];
         if (c === '*') { q = [0, Infinity]; i++; } else if (c === '+') { q = [1, Infinity]; i++; } else if (c === '?') { q = [0, 1]; i++; } else if (c === '{') q = brace();
+        if (q === BRACE_BAD) return null;
         let lazy = false;
         if (q) {
           if (src[i] === '?') { lazy = true; i++; }
@@ -557,11 +565,10 @@ const ScriptEval = (() => {
       return ic ? (c) => c > 127 || test(c) !== neg : (c) => test(c) !== neg;
     };
     const brace = () => {
-      const m = /^\{(\d{1,7})(,(\d{0,7}))?\}/.exec(src.slice(i, i + 20)); /* safeRegex: builtin */
-      if (!m) return null;
-      const a = +m[1], b = m[2] === undefined ? a : m[3] === '' ? Infinity : +m[3];
-      i += m[0].length;
-      return [a, b];
+      const r = braceAt(src, i);
+      if (!r || r === BRACE_BAD) return r;
+      i = r.end;
+      return r.q;
     };
     const atom = (depth) => {
       const c = src[i];
@@ -594,7 +601,7 @@ const ScriptEval = (() => {
         return { k: 'ch', f: one(x) };
       }
       if (c === '*' || c === '+' || c === '?' || c === ')' || c === '|') return null;
-      if (c === '{' && brace()) return null;
+      if (c === '{' && braceAt(src, i)) return null;
       i++;
       return { k: 'ch', f: one(c.charCodeAt(0)) };
     };
@@ -606,6 +613,7 @@ const ScriptEval = (() => {
         let q = null;
         const c = src[i];
         if (c === '*') { q = [0, Infinity]; i++; } else if (c === '+') { q = [1, Infinity]; i++; } else if (c === '?') { q = [0, 1]; i++; } else if (c === '{') q = brace();
+        if (q === BRACE_BAD) return null;
         if (q) {
           if (src[i] === '?') i++;
           if (a.k !== 'ch' || q[1] < q[0]) return null;
