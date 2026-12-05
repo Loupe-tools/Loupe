@@ -1214,6 +1214,7 @@ const JsEval = (() => {
       this.notModeled = new Map(); // calls the model could not follow, by name
       this.loopsCut = 0;
       this.armsSkipped = 0;       // arms past the depth arms run to, not run (`branchUnknown`)
+      this.convFns = new Set();   // the script's own toString / valueOf / join functions (`forgetConversions`)
       this.builtKeys = 0;         // member names glued from literals (`builtKey`)
       this.thrown = 0;            // places that may have thrown (`mayThrow`)
       this.journal = null;        // the arm running now: what it changed in place (`touch`, `setv`)
@@ -2246,6 +2247,13 @@ const JsEval = (() => {
           return this.loop(st, inner, () => {
             for (const k of keys) {
               this.b.tick(1);
+              // (A name the body removed before it came to it is passed
+              // over, as the engine does; the object no longer known, or
+              // the name maybe there: the passes left run as arms.)
+              if (st.k === 'forin' && typeof o === 'object') {
+                if (isUnk(o) || maybeMissing(isT(o, 'arr') && isIndex(k) ? undefined : o.p && o.p.get(k))) return this.loopUnknown(st, inner) || null;
+                if (isT(o, 'arr') && isIndex(k) ? !(+k in o.a) : !(o.p && o.p.has(k))) continue;
+              }
               if (st.decl === 'var' || !st.decl) this.setVarDecl(st.name, k, scope); else this.put(inner.vars, st.name, k);
               const r = this.loopBody(st, inner);
               if (r === 'break') break;
@@ -2427,6 +2435,7 @@ const JsEval = (() => {
         if (arms.every(a => plainArm(a, this.b))) {
           let changed = false;
           for (const arm of arms) if (this.forget(arm, scope)) changed = true;
+          if (this.forgetConversions(arms)) changed = true;
           this.mayThrow();
           this.lastChanged = changed;
           if (!arms.some(a => armExits(a, brkEnds))) return null;
@@ -2793,7 +2802,7 @@ const JsEval = (() => {
           // Not settled: anything it can reach may change (`havoc`).
           if (n >= LOOP_PASSES) {
             const arms = mid ? st.passArms : [st.passArms[0]];
-            if (arms.every(a => plainArm(a, this.b))) for (const a of arms) this.forget(a, scope);
+            if (arms.every(a => plainArm(a, this.b))) { for (const a of arms) this.forget(a, scope); this.forgetConversions(arms); }
             else this.havoc(scope, true);
             break;
           }
@@ -3264,6 +3273,7 @@ const JsEval = (() => {
           return;
         }
         // Any other name: a property of the array (a match's `index`).
+        if (CONV_KEYS.has(key) && (isT(v, 'fn') || isT(v, 'native')) && this.convFns.size <= 16) this.convFns.add(v);
         if (!o.p) o.p = new Map();
         // (As an object's: up to 4 096 names; past them the array is not
         // known.)
@@ -3275,6 +3285,7 @@ const JsEval = (() => {
         else this.anyKey(o);
         return;
       }
+      if (CONV_KEYS.has(key) && (isT(v, 'fn') || isT(v, 'native')) && this.convFns.size <= 16) this.convFns.add(v);
       if (isT(o, 'obj') || isT(o, 'fn') || isT(o, 'native') || isT(o, 'host')) {
         // (Its prototype replaced: what it inherits is not followed.)
         if (key === '__proto__' && (isT(o, 'obj') || isT(o, 'fn'))) { this.lose(o); return; }
@@ -3328,6 +3339,23 @@ const JsEval = (() => {
         acc = this.binop(op, acc, b, node);
       }
       return acc;
+    }
+
+    // Arms not run (`plainArm`: they only assign names) whose code converts
+    // values (a computed name, an operator, a template): a conversion may
+    // call the script's own toString / valueOf, any number of times, so
+    // what each of those can reach is not known after. True when anything
+    // known became unknown.
+    forgetConversions(arms) {
+      if (!this.convFns.size || !arms.some(a => convSites(a, this.b))) return false;
+      let changed = false;
+      if (this.convFns.size > 16) return this.havoc(this.global, false);
+      for (const f of this.convFns) {
+        let g = f;
+        while (g && g.t === 'native' && g.of) g = g.of;
+        if (this.havoc((g && g.scope) || this.global, false)) changed = true;
+      }
+      return changed;
     }
 
     // A conversion the engine may or may not make (what is on the other
@@ -4653,6 +4681,37 @@ const JsEval = (() => {
   // `new`, no change to an object, no `throw`, no function it declares?
   // Such an arm can be forgotten (`Vm.forget`) instead of run. Read once
   // per statement, at most 4 096 nodes; a larger one is not plain.
+  // Names under which a script's function converts its object.
+  const CONV_KEYS = new Set(['toString', 'valueOf', 'join', 'Symbol.toPrimitive']);
+  // Does `st` convert a value the engine may hand to the script's own
+  // toString / valueOf: a computed name, `in`, an operator other than
+  // `===` / `!==`, a template, unary `+` / `-` / `~`, `++` / `--`, a
+  // compound assignment? Read once per statement.
+  function convSites(st, budget) {
+    if (st.convs !== undefined) return st.convs;
+    let found = false, n = 0;
+    const walk = (x) => {
+      if (found || !x || typeof x !== 'object') return;
+      if (++n > 4096) { found = true; return; }
+      switch (x.k) {
+        case 'fn': return;
+        case 'member': if (x.computed && x.prop.k !== 'lit') found = true; break;
+        case 'bin': case 'nary': if (x.op !== '===' && x.op !== '!==' && x.op !== '&&' && x.op !== '||' && x.op !== '??' && x.op !== ',') found = true; break;
+        case 'tpl': if (x.exprs.length) found = true; break;
+        case 'un': if (x.op === '+' || x.op === '-' || x.op === '~') found = true; break;
+        case 'update': found = true; break;
+        case 'assign': if (x.op !== '=' && x.op !== '&&=' && x.op !== '||=' && x.op !== '??=') found = true; break;
+        default: break;
+      }
+      for (const c of childrenOf(x)) walk(c);
+      if (x.k === 'for' && x.init) walk(x.init);
+    };
+    walk(st);
+    budget.tick(1 + (n >>> 4));
+    st.convs = found;
+    return found;
+  }
+
   function plainArm(st, budget) {
     if (st.plain !== undefined) return st.plain;
     let ok = true, n = 0;
@@ -4660,7 +4719,7 @@ const JsEval = (() => {
       if (!ok || !x || typeof x !== 'object') return;
       if (++n > 4096) { ok = false; return; }
       switch (x.k) {
-        case 'call': case 'new': case 'tagged': case 'throw': case 'fdecl': case 'delete': case 'catch': case 'dropped': case 'with': ok = false; return;
+        case 'call': case 'new': case 'tagged': case 'throw': case 'fdecl': case 'delete': case 'catch': case 'dropped': case 'with': case 'xcall': ok = false; return;
         case 'fn': return;
         case 'assign': if (x.target.k !== 'id') { ok = false; return; } break;
         case 'update': if (x.x.k !== 'id') { ok = false; return; } break;

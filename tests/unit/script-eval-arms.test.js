@@ -195,6 +195,12 @@ test('JS: a compound assignment whose value is not known still writes its target
   jsIs('var u = ' + U + "; var i = u ? 1 : 0; i += 2;\nWScript.Echo('' + (i < 3 ? 'lt' : 'ge'));", null);
 });
 
+test('JS: conversions in arms not run still count; for…in passes over names the body removed (node: 2, 2, ab)', () => {
+  jsIs("var cnt = 0, o = { k: 'v' }, b, t = " + U + ";\nvar kq = { toString: function () { cnt++; } };\nif (!t) { if (" + U + " < 1) if (" + U + " > 0) ; else { o['k' + " + U + "] = 'p'; if (" + U + " < 1) { b = o[kq] + (kq in o) + cnt; } } }\nWScript.Echo('R10:' + cnt);", null);
+  jsIs("var cnt = 0, o = { k: 'v' };\nvar kq = { toString: function () { cnt++; return 'kq'; } };\no[kq] = 'K'; for (var k0 in o) { delete o[kq]; }\nWScript.Echo('R10:' + cnt);", 'R10:2');
+  jsIs("var o = { a: 1, b: 2, c: 3 }, s = '';\nfor (var k in o) { s += k; if (k === 'a') delete o.c; o.d = 4; }\nWScript.Echo('R0:' + s);", 'R0:ab');
+});
+
 test('JS arrays: holes are not items (node: 0,2 / 0,2|1--3|3 / 0,2 / 8,,12|3 / 5)', () => {
   jsIs('var a = [1, , 3];\nWScript.Echo(Object.keys(a).join());', '0,2');
   jsIs("var b = [1, 2, 3]; delete b[1];\nWScript.Echo(Object.keys(b).join() + '|' + b.join('-') + '|' + b.length);", '0,2|1--3|3');
