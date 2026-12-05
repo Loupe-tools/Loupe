@@ -67,7 +67,10 @@ const JsEval = (() => {
   const MAY_MAX = 6;
   const MAY_CHARS = 4096;
   const mayVals = (v) => (isUnk(v) ? v.may || null : (v === null || v === undefined || typeof v !== 'object' || v === MISSING) ? [v] : null);
-  const maybeMissing = (v) => isUnk(v) && !!v.may && v.may.includes(MISSING);
+  // (A property that may be missing: one of a few values with MISSING
+  // among them, or, where the others cannot be listed, a value not known
+  // that may be missing too, `miss`.)
+  const maybeMissing = (v) => isUnk(v) && (!!v.miss || (!!v.may && v.may.includes(MISSING)));
   // (A property map a merge may have given such a value is marked, `mm`;
   // one never marked has none, and is not read.)
   const hasMissing = (o) => {
@@ -1457,7 +1460,7 @@ const JsEval = (() => {
         for (const [k, v] of vals) {
           // (A prototype's name: what values of that kind have.)
           if (o.t === 'host' && o.proto) this.loseBuiltins(k, o.proto);
-          if (o.t === 'arr') o.a[+k] = v; else if (maybeMissing(v) && !v.may.some(x => x !== MISSING)) { o.p.delete(k); keysChanged(o.p); } else { o.p.set(k, v); markMissing(o.p, v); }
+          if (o.t === 'arr') o.a[+k] = v; else if (maybeMissing(v) && v.may && !v.may.some(x => x !== MISSING)) { o.p.delete(k); keysChanged(o.p); } else { o.p.set(k, v); markMissing(o.p, v); }
         }
       }
     }
@@ -1922,7 +1925,7 @@ const JsEval = (() => {
         if (a.length > 256) this.b.work(a.length);
         return a === v;
       }
-      return Object.is(a, v) || (isUnk(a) && isUnk(v) && sameMay(a.may, v.may));
+      return Object.is(a, v) || (isUnk(a) && isUnk(v) && !!a.miss === !!v.miss && sameMay(a.may, v.may));
     }
 
     // Values arms left (`vals`, not all the same): one of them each time,
@@ -1933,17 +1936,20 @@ const JsEval = (() => {
     join(vals, loose) {
       const out = [];
       let chars = 0;
+      // (Past what can be listed: not known, and, when one of them may be
+      // a property that is missing, said so, `miss`.)
+      const none = () => (vals.some(v => v === MISSING || maybeMissing(v)) ? { t: 'unk', node: LOST, miss: true } : unk(LOST));
       for (const v of vals) {
         const m = mayVals(v);
-        if (!m) return unk(LOST);
+        if (!m) return none();
         for (const x of m) {
           if (out.some(y => Object.is(x, y))) continue;
-          if (typeof x === 'string') { chars += x.length; if (chars > MAY_CHARS) return unk(LOST); }
+          if (typeof x === 'string') { chars += x.length; if (chars > MAY_CHARS) return none(); }
           out.push(x);
-          if (out.length > MAY_MAX) return unk(LOST);
+          if (out.length > MAY_MAX) return none();
         }
       }
-      if (loose && out.filter(x => x !== MISSING).length > 1) return unk(LOST);
+      if (loose && out.filter(x => x !== MISSING).length > 1) return none();
       this.b.tick(out.length);
       if (out.length === 1 && out[0] !== MISSING) return out[0];
       return { t: 'unk', node: LOST, may: out };
@@ -2511,7 +2517,7 @@ const JsEval = (() => {
         if (x.a && x.a.length !== s0.a.length) return null;
         if (x.p && x.p.size !== s0.p.size && !keysMay) return null;
       }
-      const vary = (vals) => (strict ? unk(LOST) : this.join(vals, loose));
+      const vary = (vals) => (strict ? (vals.some(v => v === MISSING || maybeMissing(v)) ? { t: 'unk', node: LOST, miss: true } : unk(LOST)) : this.join(vals, loose));
       const out = { t: s0.t, node: s0.node, a: s0.a && s0.a.slice(), p: s0.p && new Map(s0.p), li: s0.li, held: 0 };
       if (out.p) {
         out.p.mm = states.some(x => x.p && x.p.mm);
@@ -3252,7 +3258,9 @@ const JsEval = (() => {
         }
         // Any other name: a property of the array (a match's `index`).
         if (!o.p) o.p = new Map();
-        if (o.p.has(key) || o.p.size < 64) { this.store(o.p.get(key), v); o.p.set(key, v); markMissing(o.p, v); } else this.anyKey(o);
+        // (As an object's: up to 4 096 names; past them the array is not
+        // known.)
+        if (o.p.has(key) || o.p.size < 4096) { if (!o.p.has(key)) this.slots(4); this.store(o.p.get(key), v); o.p.set(key, v); markMissing(o.p, v); } else this.anyKey(o);
         return;
       }
       if (isT(o, 're')) {
@@ -3877,6 +3885,7 @@ const JsEval = (() => {
       const kind = isT(o, 'obj') ? 'Object' : 'Function';
       if (INHERITED.has(key) || (kind === 'Function' && FN_OWN.has(key)) || (this.platform && this.builtinChanged(key, kind))
         || (isT(o, 'obj') && o.proto !== undefined && inheritsNames(o))) return unk(node);
+      if (!v.may) return unk(node);
       const out = [];
       for (const x of v.may) { const y = x === MISSING ? undefined : x; if (!out.some(z => Object.is(z, y))) out.push(y); }
       return out.length === 1 ? out[0] : { t: 'unk', node, may: out };
