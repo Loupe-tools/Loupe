@@ -4566,11 +4566,17 @@ const JsEval = (() => {
       });
       Array_.ctor = (a) => Array_.fn(null, a);
       Array_.p.set('isArray', nat('isArray', (t, a) => isT(a[0], 'arr')));
-      Array_.p.set('from', nat('from', (t, a) => {
-        if (typeof a[0] === 'string') { if (a[0].length > MAX_ARRAY) fail(); return self.newArr(Array.from(a[0])); }
-        if (isT(a[0], 'arr')) return self.newArr(a[0].a.slice());
-        fail();
-        return null;
+      // (A hole becomes undefined; a function given is called on each.)
+      Array_.p.set('from', nat('from', (t, a, node) => {
+        if (typeof a[0] === 'string' && a[0].length > MAX_ARRAY) fail();
+        const src = typeof a[0] === 'string' ? Array.from(a[0]) : isT(a[0], 'arr') ? Array.from(a[0].a) : null;
+        if (!src) fail();
+        self.b.work(src.length);
+        if (a.length < 2 || a[1] === undefined) return self.newArr(src);
+        if (!(isT(a[1], 'fn') || isT(a[1], 'native'))) fail();
+        const out = [];
+        for (let i = 0; i < src.length; i++) out.push(self.call(a[1], a[2], [src[i], i], node));
+        return self.newArr(out);
       }));
       g.set('Array', Array_);
       const Math_ = { t: 'obj', p: new Map() };

@@ -5289,7 +5289,7 @@ const PsEval = (() => {
           this.slots(1);
           this.store(undefined, a[0]);
           o.a.push(a[0]);
-          return o.a.length - 1;
+          return o.generic ? VOID : o.a.length - 1;
         }
         case 'addrange': {
           if (!isT(o, 'arr') || !o.list) fail();
@@ -5826,6 +5826,8 @@ const PsEval = (() => {
         case 'collections.arraylist': case 'collections.generic.list[string]': case 'collections.generic.list[object]': case 'collections.generic.list[char]': case 'collections.generic.list[byte]': case 'collections.generic.list[int]': {
           const r = this.newArr([]);
           r.list = true;
+          // (A List<T>'s Add returns nothing; an ArrayList's, the index.)
+          if (t !== 'collections.arraylist') r.generic = true;
           return r;
         }
         case 'collections.hashtable': { this.slots(8); return born({ t: 'hash', m: new Map() }); }
