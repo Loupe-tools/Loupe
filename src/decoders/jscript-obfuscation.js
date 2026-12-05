@@ -3923,7 +3923,7 @@ const JsEval = (() => {
     // False when it cannot be made out: the object is lost instead.
     defineOwn(o, k, d) {
       if (!(isT(o, 'obj') || isT(o, 'fn')) || unkKey(k)) return false;
-      if (!isT(d, 'obj') || d.proto !== undefined || hasMissing(d)) return false;
+      if (!isT(d, 'obj') || d.proto !== undefined || d.fixed || hasMissing(d)) return false;
       const key = this.keyOf(k);
       if (key === '__proto__' || (o.fixed && o.fixed.has(key))) return false;
       const dp = d.p;
@@ -3975,7 +3975,7 @@ const JsEval = (() => {
 
     // Object.defineProperties(o, props): each of its own names, in order.
     defineAll(o, props) {
-      if (!(isT(o, 'obj') || isT(o, 'fn')) || !isT(props, 'obj') || props.proto !== undefined || hasMissing(props)) return false;
+      if (!(isT(o, 'obj') || isT(o, 'fn')) || !isT(props, 'obj') || props.proto !== undefined || props.fixed || hasMissing(props)) return false;
       for (const k of ownKeys(props.p)) if (!this.defineOwn(o, k, props.p.get(k))) { this.lose(o); return true; }
       return true;
     }
@@ -3988,7 +3988,8 @@ const JsEval = (() => {
       for (const x of srcs) {
         if (x === null || x === undefined || x === '') continue;
         if (!isT(x, 'obj') || hasMissing(x)) { this.lose(o); return true; }
-        for (const k of ownKeys(x.p)) this.setProp(o, k, x.p.get(k));
+        // (Read as the engine reads them: an accessor's getter runs.)
+        for (const k of ownKeys(x.p)) this.setProp(o, k, x.fixed ? this.getProp(x, k, this.engineNode) : x.p.get(k));
       }
       return true;
     }
