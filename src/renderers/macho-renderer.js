@@ -472,7 +472,7 @@ class MachoRenderer {
   //  Core Mach-O parser
   // ═══════════════════════════════════════════════════════════════════════
 
-  _parse(bytes, baseOffset) {
+  _parse(bytes, baseOffset, sliceEnd) {
     baseOffset = baseOffset || 0;
     const b = bytes;
 
@@ -732,6 +732,16 @@ class MachoRenderer {
     // sections; either name is high-confidence.
     mo.isGoBinary = mo.sections.some(sec =>
       sec.sectname === '__gopclntab' || sec.sectname === '__go_buildinfo' || sec.sectname === '__gosymtab');
+    // Its build info, read where Go's reader reads it (go-binary.js,
+    // MachoRenderer._goExe), within this slice.
+    mo.goBuildInfo = null;
+    {
+      const end = Math.min(b.length, sliceEnd == null ? b.length : sliceEnd);
+      if (LoupeBytes.indexOf(b, GoBinary.MAGIC, baseOffset, end) >= 0) {
+        mo.isGoBinary = true;
+        mo.goBuildInfo = GoBinary.read(b, MachoRenderer._goExe(mo, baseOffset, end));
+      }
+    }
 
     // ── Parse symbol table ──────────────────────────────────────────
     mo.symbols = [];
@@ -752,6 +762,36 @@ class MachoRenderer {
     mo.strings = this._extractStrings(b, mo, baseOffset);
 
     return mo;
+  }
+
+  // Where Go's reader (debug/buildinfo) looks for the build info in a
+  // Mach-O, for GoBinary.read: the `__go_buildinfo` section (by address,
+  // whatever its file offset field says), or for Go 1.26 and earlier, with
+  // no such section, the first segment mapped read-write (initial and
+  // maximum protection both 3) at a non-zero address. Each read goes through
+  // the segment holding its address (not __PAGEZERO), within the slice
+  // [base, end) of a fat file.
+  static _goExe(mo, base, end) {
+    const sec = (mo.sections || []).find(s => s.sectname === '__go_buildinfo');
+    const seg = (mo.segments || []).find(s => s.vmaddr !== 0 && s.filesize !== 0 && s.initprot === 3 && s.maxprot === 3);
+    const segs = mo.segments || [];
+    return {
+      section: sec ? { addr: sec.addr, size: sec.size, name: 'its __go_buildinfo section' } : null,
+      segment: seg ? { addr: seg.vmaddr, size: seg.vmsize, name: 'its first read-write segment (' + (seg.segname || '?') + ')' } : null,
+      where: '__go_buildinfo section or read-write segment',
+      start: base, end,
+      reader: (addr) => {
+        for (const s of segs) {
+          const hi = s.filesize > 0 ? s.vmaddr + s.filesize - 1 : (s.vmaddr === 0 ? Infinity : -1);
+          if (s.vmaddr <= addr && addr <= hi) {
+            if (s.segname === '__PAGEZERO') continue;
+            const rel = addr - s.vmaddr, off = base + s.fileoff + rel;
+            return { off, len: Math.max(0, Math.min(s.filesize - rel, end - off)) };
+          }
+        }
+        return null;
+      },
+    };
   }
 
   // ═══════════════════════════════════════════════════════════════════════
@@ -1093,7 +1133,7 @@ class MachoRenderer {
           const preferred = fat.arches.find(a =>
             a.cputype === 0x01000007 || a.cputype === 0x0100000C
           ) || fat.arches[0];
-          mo = this._parse(bytes, preferred.offset);
+          mo = this._parse(bytes, preferred.offset, preferred.offset + preferred.size);
         } else {
           throw new Error('Fat binary has no architecture slices');
         }
@@ -1388,6 +1428,11 @@ class MachoRenderer {
       // ── Code Signature ────────────────────────────────────────────
       if (mo.codeSignatureInfo) {
         wrap.appendChild(this._renderSection('🔐 Code Signature', this._renderCodeSignature(mo), 0, { cardId: 'codesig' }));
+      }
+
+      // ── Go build info (src/renderers/go-view.js) ──────────────────
+      if (mo.goBuildInfo) {
+        for (const c of GoView.sections(mo.goBuildInfo, this)) wrap.appendChild(c);
       }
 
       // ── Python packed into it (src/renderers/python-view.js) ───────
@@ -2227,7 +2272,7 @@ class MachoRenderer {
           const preferred = fat.arches.find(a =>
             a.cputype === 0x01000007 || a.cputype === 0x0100000C
           ) || fat.arches[0];
-          mo = this._parse(bytes, preferred.offset);
+          mo = this._parse(bytes, preferred.offset, preferred.offset + preferred.size);
         } else {
           throw new Error('Fat binary has no architecture slices');
         }
@@ -2285,6 +2330,7 @@ class MachoRenderer {
       else if (mo.minVersion) findings.metadata['Platform'] = `${mo.minVersion.platform} ${mo.minVersion.version}`;
       if (mo.idDylib) findings.metadata['Library ID'] = mo.idDylib;
       if (mo.sourceVersion) findings.metadata['Source Version'] = mo.sourceVersion;
+      if (mo.isGoBinary) GoBinary.apply(findings, mo.goBuildInfo);
 
       // ── SymHash (Mach-O symbol-import hash) ────────────────────────
       // Anchalysis / symhash-style cross-sample pivot: MD5 of the

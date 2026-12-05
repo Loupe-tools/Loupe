@@ -725,6 +725,11 @@ APP_JS_FILES = [
     # which calls them, and a3x-renderer.js.
     'src/renderers/autoit-script.js',
     'src/renderers/autoit-view.js',
+    # go-binary.js — a Go program's build info (version, modules, build
+    # settings; needs util/bytes.js); go-view.js — its cards in the PE /
+    # ELF / Mach-O views. Both before pe / elf / macho, which call them.
+    'src/renderers/go-binary.js',
+    'src/renderers/go-view.js',
     'src/renderers/pe-renderer.js',
     'src/renderers/elf-renderer.js',
     'src/renderers/macho-renderer.js',

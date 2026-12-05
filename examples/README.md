@@ -83,6 +83,7 @@ The Python examples are built by `scripts/misc/generate_python_examples.py` (wit
 - [`autoit/launcher.a3x`](autoit/launcher.a3x) — a bare compiled script (`.a3x`) that fetches a second script and runs it with `/AutoIt3ExecuteScript` (inert)
 
 The AutoIt examples are built by `scripts/misc/generate_autoit_examples.py`.
+- [`pe/go-buildinfo.exe`](pe/go-buildinfo.exe), [`elf/go-buildinfo`](elf/go-buildinfo), [`macos-system/go-buildinfo`](macos-system/go-buildinfo) — a Go program's build info (Go version, main module, four dependencies one of them replaced, build settings) in the smallest PE, ELF and Mach-O, where the Go linker puts it; module paths under `example.invalid` (inert: the programs run nothing). Built by `scripts/misc/generate_go_examples.js`.
 - [`elf/example`](elf/example) — Linux ELF with symbols, segments, security checks
 - [`macos-system/example.dylib`](macos-system/example.dylib) — Mach-O with load commands and code signature
 
@@ -119,3 +120,30 @@ The AutoIt examples are built by `scripts/misc/generate_autoit_examples.py`.
 - [`archives/concatenated.zip`](archives/concatenated.zip) — two ZIP archives one after another: 7-Zip shows the first (a macro document), most other readers the last (a text file); Loupe analyses both (built by `scripts/misc/generate_damaged_examples.js`)
 - [`archives/log-named-payloads.zip`](archives/log-named-payloads.zip) — payloads under log and table names: a DDE formula CSV, a shell dropper named `.log`, an HTML page named `.csv`; each member is rated by what it holds (inert)
 - [`archives/example.iso`](archives/example.iso) — ISO 9660 with clickable filesystem drill-down
+- [`archives/rar5-stored.rar`](archives/rar5-stored.rar) — a RAR5 archive with one stored (uncompressed) text file, which the contents scan reads; libarchive's test archive `test_read_format_rar5_stored.rar` (BSD-2-Clause, notice below)
+
+## Third-party files
+
+[`archives/rar5-stored.rar`](archives/rar5-stored.rar) is `libarchive/test/test_read_format_rar5_stored.rar` from [libarchive](https://github.com/libarchive/libarchive) (commit `d8f47bcb67378c00ec2000e5f2fd092dcd52351d`, uudecoded), unchanged. libarchive is Copyright by Tim Kientzle and its contributors; its RAR5 support and test archives are Copyright (c) 2018 Grzegorz Antoniak. It is distributed under these terms:
+
+```text
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR(S) ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE AUTHOR(S) BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
