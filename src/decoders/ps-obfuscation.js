@@ -2352,6 +2352,7 @@ const PsEval = (() => {
       this.assigned = new Set();    // variables the programs read so far set somewhere
       this.tainted = false;         // code the evaluator could not read ran (it may have set anything)
       this.voided = null;           // the node whose method returned nothing, last (`runPipe`)
+      this.brkTargets = 0;          // loops and switches running now (`escapes`)
       this.unfollowed = 0;          // writes it could not follow (`opaque`, `assignTo`): a loop cut short stops on one
       this.resolvedChars = 0;
       this.currentProg = null;
@@ -2806,7 +2807,7 @@ const PsEval = (() => {
         case 'for': return this.loop(st, scope, out, () => this.execFor(st, scope, out));
         case 'foreach': return this.loop(st, scope, out, () => this.execForeach(st, scope, out));
         case 'while': case 'do': return this.loop(st, scope, out, () => this.execWhile(st, scope, out));
-        case 'switch': return this.execSwitch(st, scope, out);
+        case 'switch': this.brkTargets++; try { return this.execSwitch(st, scope, out); } finally { this.brkTargets--; }
         case 'try': return this.execTry(st, scope, out);
         case 'pass': return this.execPass(st.st, st.tail, scope, out);
         case 'swpass': return this.execSwitchPass(st.st, scope, out);
@@ -2942,6 +2943,11 @@ const PsEval = (() => {
     // label outside it leaves what follows unknown. Its writes too many to
     // follow, the evaluation stops.
     loop(st, scope, out, run) {
+      this.brkTargets++;
+      try { return this.loop0(st, scope, out, run); } finally { this.brkTargets--; }
+    }
+
+    loop0(st, scope, out, run) {
       const b = this.b;
       const left = b.maxSteps - b.steps;
       if (left < LOOP_MIN_STEPS) return run();
@@ -6022,7 +6028,7 @@ const PsEval = (() => {
         if (!dot && args.some(x => x.param !== undefined && EA_PARAM.test(x.param))) this.setVar('erroractionpreference', unk(node), inner, null);
         const named = {};
         for (const st of stmts) if (st.k === 'named') named[st.name] = st.body.body;
-        const runAll = (s) => { const r = this.execList(s, inner, out); if (r && r.unknown && out) out.unk = true; return r; };
+        const runAll = (s) => { const r = this.execList(s, inner, out); if (r && r.unknown && out) out.unk = true; this.escapes(r); return r; };
         if (named.begin || named.process || named.end) {
           if (named.begin) runAll(named.begin);
           if (named.process) {
@@ -6057,6 +6063,15 @@ const PsEval = (() => {
       }
     }
 
+    // A `break` or `continue` that may leave a function or a script block
+    // (ForEach-Object's too) goes on to the loop or switch around its
+    // call, in its caller: not followed, the evaluation stops there. (With
+    // none around it, it ends the script, as `exit` does.)
+    escapes(r) {
+      if (!r || !this.brkTargets) return;
+      if (kindOf(r) & (K_BRK | K_CONT | K_OTHER)) this.b.stop('model', 'a break or continue leaves a function or script block for a loop around its call, which is not followed');
+    }
+
     endScope(s) {
       const h = s.vars.held;
       if (h) { this.b.release(h); s.vars.held = 0; }
@@ -6074,6 +6089,7 @@ const PsEval = (() => {
         this.put(scope.vars, '_', item);
         const r = this.execList(sb.body, scope, out);
         if (r && r.unknown && out) out.unk = true;
+        this.escapes(r);
         return r;
       } finally {
         this.currentProg = savedProg;
