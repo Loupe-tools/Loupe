@@ -205,6 +205,9 @@ function jsTools() {
     'string-array-rc4': { compact: true, stringArray: true, stringArrayEncoding: ['rc4'], stringArrayThreshold: 1, stringArrayRotate: true, stringArrayShuffle: true },
     'control-flow': { compact: true, controlFlowFlattening: true, controlFlowFlatteningThreshold: 1, stringArray: true, stringArrayThreshold: 1, deadCodeInjection: true, deadCodeInjectionThreshold: 0.5 },
     'unicode-escape': { compact: true, stringArray: false, unicodeEscapeSequence: true, transformObjectKeys: true },
+    // The medium preset: self-defending code that checks its own text with
+    // regular expressions before the string table decodes.
+    'self-defending': { optionsPreset: 'medium-obfuscation' },
   };
   for (const lang of ['js', 'jscript']) {
     for (const p of ofLang(lang)) {

@@ -137,6 +137,16 @@ Object.assign(PS, {
   'a cut loop writing ten thousand variables by iex': () => "for ($i = 0; ; $i++) { iex ('$v' + ($i % 10000) + ' = 1') }",
   'branches past four deep that call': () => 'function g { $script:x++ }; $x = 0; ' + 'if ($env:NOPE_A) { g; '.repeat(40) + '}'.repeat(40),
   'a loop on unknowns passing a value down a chain': () => '$a0 = 0; while ($env:NOPE_B) { ' + Array.from({ length: 300 }, (_, i) => '$a' + (i + 1) + ' = $a' + i + ';').join(' ') + ' $a0 = $env:NOPE_C }',
+  // Arms that put objects back, catches on errors PowerShell raises,
+  // functions arms define.
+  'an arm changing a hashtable of a hundred thousand keys, often': () => "$h = @{}; for ($i = 0; $i -lt 100000; $i++) { $h['k' + $i] = $i }; for ($j = 0; $j -lt 3000; $j++) { if ((Get-Random) -gt 5) { $h.k1 = $j } }; iex 'x'",
+  'an arm filling an ArrayList, in a loop on unknowns': () => "$l = New-Object System.Collections.ArrayList; for ($i = 0; $i -lt 50000; $i++) { [void]$l.Add($i) }; while ((Get-Random) -gt 5) { if ((Get-Random) -gt 3) { [void]$l.Add('x') } else { $l.RemoveAt(0) } }; iex 'x'",
+  'catch arms nested sixty deep': () => { let b = "$s += 'x'"; for (let l = 0; l < 60; l++) b = 'try { ' + b + "; $null = 'abc'.Substring(" + (l % 5) + ") } catch { $s += 'c' }"; return "$s = 'a'; " + b + '; iex $s'; },
+  'a try block in a function called a hundred thousand times': () => "$h = @{ k = 1 }; function f { try { $h.k = $h.k + 1; $x = [int]'q' } catch { $h.j = 1 } }; for ($i = 0; $i -lt 100000; $i++) { f }; iex 'x'",
+  'a function defined in arms, called in a loop': () => "for ($i = 0; $i -lt 30000; $i++) { if ((Get-Random) -gt 5) { function g { 'a' } } else { function g { 'b' } }; $x = g }; iex 'x'",
+  'functions redefined in nested arms a hundred deep': () => "function g { 'z' }; " + "if ((Get-Random) -gt 5) { function g { 'a' }; ".repeat(100) + '}'.repeat(100) + "; for ($i = 0; $i -lt 10000; $i++) { $x = g }; iex 'x'",
+  '.Invoke() of a block that may throw, a hundred thousand times': () => "$h = @{ k = 1 }; $sb = { $h.k = 2; $y = [int]$args[0]; $h.j = 3 }; for ($i = 0; $i -lt 100000; $i++) { $null = $sb.Invoke('q') }; iex 'x'",
+  'an object journal growing in one arm': () => "$a = @(); for ($i = 0; $i -lt 20000; $i++) { $a += ,(New-Object System.Collections.ArrayList) }; if ((Get-Random) -gt 5) { foreach ($x in $a) { [void]$x.Add(1) } }; iex 'x'",
 });
 
 const CMD = {
@@ -255,6 +265,22 @@ const JS = {
   'a cut loop writing through an unknown on every pass': { tag: 'js', src: () => 'var o = { inner: { x: 1 } }; eval("1"); for (;;) { o.n = 1; o.inner.x = 2; Math.random().y = 3; }' },
   'a megabyte of C# written with var': { tag: 'plaintext', src: () => 'using System.Net;\n' + 'var a = "x" + 1;\n'.repeat(60000) },
   'void f( with ten thousand parentheses': { tag: 'plaintext', src: () => 'eval("1");\n' + 'void f('.repeat(10000) + ')'.repeat(10000) },
+  // Values arms leave kept as one of a few; properties that may be
+  // missing; a try block followed value by value; regular expressions
+  // counted on their subject; expression arms; early returns.
+  'a cache an arm fills, read a million times': { tag: 'js', src: () => 'var c = {}; function d(i) { var v = c[i]; if (v === undefined) { v = String.fromCharCode(65 + i % 26); c[i] = v; } return v; } eval("1"); if (Math.random()) d(1); var s = ""; for (var i = 0; i < 1000000; i++) s = d(i % 5000);' },
+  'a hundred thousand keys one arm adds': { tag: 'js', src: () => 'var o = {}; eval("1"); if (Math.random()) { for (var i = 0; i < 100000; i++) o["k" + i] = i; } for (var j = 0; j < 1000; j++) { if (Math.random()) o.k1 = j; }' },
+  'values that grow one by one in a loop on unknowns': { tag: 'js', src: () => 'var x = 0, y = "a"; eval("1"); while (Math.random()) { x = Math.random() ? x + 1 : x; y = Math.random() ? y + "b" : "c" + y; if (x === 3) y = "d"; }' },
+  'a try block writing one property a million times, then may throw': { tag: 'js', src: () => 'var o = { k: 0 }; eval("1"); try { for (var i = 0; i < 1000000; i++) o.k = i; Math.foo(); } catch (e) { o.k; }' },
+  'a try block filling a big array by index, then may throw, in a loop': { tag: 'js', src: () => 'var a = []; for (var j = 0; j < 100000; j++) a.push(j); eval("1"); for (var k = 0; k < 300; k++) { try { for (var j = 0; j < 300; j++) a[j] = k; Math.foo(); } catch (e) { } }' },
+  'a regular expression with nine unbounded quantifiers on long text': { tag: 'js', src: () => 'var s = "' + 'a'.repeat(5000) + '"; eval("1"); var re = /a*a*a*a*a*a*a*a*a*b/; for (var i = 0; i < 1000; i++) re.test(s);' },
+  'a regular expression with many unbounded quantifiers on short texts, often': { tag: 'js', src: () => 'eval("1"); var re = /\\w+ *\\(\\) *{\\w+ *.+;? *}/; for (var i = 0; i < 200000; i++) re.test("function(){return x;}" + i);' },
+  'ternaries nested three hundred deep with calls': { tag: 'js', src: () => 'function g() { x++; return x; } var x = 0; eval("1"); var y = ' + 'Math.random() ? g() : '.repeat(300) + '0;' },
+  'a function returning early in a million places': { tag: 'js', src: () => 'var o = { k: 0 }; function f(i) { if (Math.random()) return i; o.k = i; if (Math.random()) return o; o.j = i; return null; } eval("1"); for (var i = 0; i < 300000; i++) f(i);' },
+  'a call through a key not known on an array of a thousand functions': { tag: 'js', src: () => 'var t = []; for (var j = 0; j < 1000; j++) t.push(function () { x++; }); var x = 0; eval("1"); for (var k = 0; k < 1000; k++) t[Math.random()]();' },
+  'sort with a comparator on a big array in a loop': { tag: 'js', src: () => 'var a = []; for (var j = 0; j < 200000; j++) a.push(j); eval("1"); for (var k = 0; k < 1000; k++) a.sort(function (p, q) { return q - p; });' },
+  'sort of half a million strings': { tag: 'js', src: () => 'var a = []; for (var j = 0; j < 500000; j++) a.push("s" + (j * 7919 % 500000)); eval("1"); a.sort(); a.sort(); a.sort();' },
+  'arguments written in a loop in a function called often': { tag: 'js', src: () => 'function f(a, b, c) { for (var i = 0; i < 100; i++) { arguments[i % 3] = i; a = b; } return a; } eval("1"); for (var k = 0; k < 30000; k++) f(1, 2, 3);' },
 };
 
 module.exports = { PS, CMD, SCAN, JS };

@@ -1461,19 +1461,20 @@ const JsEval = (() => {
       return OBJECT_BYTES + (Array.isArray(o.a) ? o.a.length * SLOT_BYTES : 0) + (o.p instanceof Map ? 2 * OBJECT_BYTES + o.p.size * 4 * SLOT_BYTES : 0);
     }
 
+    // (A property copied costs about a step; an item, a 64th of one.)
+    copyCost(a, p) { this.b.tick(1 + ((a ? a.length : 0) >>> 6) + (p ? p.size >>> 1 : 0)); }
+
     charge(s) {
-      const n = 1 + (s.a ? s.a.length : 0) + (s.p ? s.p.size : 0);
       const bytes = Vm.stateBytes(s);
-      this.b.work(n);
+      this.copyCost(s.a, s.p);
       this.b.hold(bytes);
       s.held = bytes;
       return s;
     }
 
     snap(o) {
-      const n = 1 + (Array.isArray(o.a) ? o.a.length : 0) + (o.p instanceof Map ? o.p.size : 0);
       const bytes = Vm.stateBytes(o);
-      this.b.work(n);
+      this.copyCost(Array.isArray(o.a) ? o.a : null, o.p instanceof Map ? o.p : null);
       this.b.hold(bytes);
       const s = this.stateOf(o);
       s.held = bytes;
@@ -1501,7 +1502,7 @@ const JsEval = (() => {
       }
       if (x.p) {
         if (x.p.size !== y.p.size) return false;
-        this.b.work(x.p.size);
+        this.b.tick(1 + (x.p.size >>> 1));
         for (const [k, v] of x.p) if (!y.p.has(k) || !this.same(v, y.p.get(k))) return false;
       }
       return true;
@@ -2452,7 +2453,7 @@ const JsEval = (() => {
       if (out.p) {
         let n = 0;
         for (const x of states) n += x.p.size;
-        this.b.work(n);
+        this.b.tick(1 + n);
         for (const x of states) for (const k of x.p.keys()) if (!out.p.has(k)) out.p.set(k, undefined);
         for (const k of out.p.keys()) {
           const vals = states.map(x => (x.p.has(k) ? x.p.get(k) : MISSING));
@@ -3213,7 +3214,7 @@ const JsEval = (() => {
       if ((isT(v, 'obj') || isT(v, 'fn')) && customPrim(v)) {
         const order = hint === 'string' ? ['toString', 'valueOf'] : ['valueOf', 'toString'];
         for (const name of order) {
-          const f = this.getProp(v, name, LOST);
+          const f = this.ownOrInherited(v, name);
           if (isUnk(f)) fail();
           if (f === undefined && name === 'toString') return isT(v, 'obj') ? '[object Object]' : this.fnSource(v);
           if (!(isT(f, 'fn') || isT(f, 'native'))) continue;
@@ -3228,6 +3229,19 @@ const JsEval = (() => {
       if (isT(v, 'native') && v.bound) return 'function () { [native code] }';
       fail();
       return null;
+    }
+
+    // `name` on an object, its own or from what `new` gave it (one may be
+    // missing, `maybeRead`); undefined when neither has it (the engine's
+    // own then), unknown when what it inherits is not known.
+    ownOrInherited(v, name) {
+      let i = 0;
+      for (let q = v; q !== undefined && q !== null; q = q.proto, i++) {
+        if (!(isT(q, 'obj') || isT(q, 'fn')) || i > 64) return unk(LOST);
+        if (q.p.has(name)) return this.maybeRead(q, name, LOST);
+        if (isT(q, 'fn')) return undefined;
+      }
+      return undefined;
     }
 
     // A function's text: the source it was read from (the file's, or an
@@ -3533,6 +3547,8 @@ const JsEval = (() => {
     }
 
     getProp(o, k, node) {
+      // (One of a few strings: a length they all have.)
+      if (isUnk(o) && o.may && k === 'length' && o.may.every(x => typeof x === 'string' && x.length === o.may[0].length)) return o.may[0].length;
       // (Reading a property of a value not known may throw: it may be
       // null.)
       if (isUnk(o)) { this.mayThrow(); return unk(node); }
@@ -3602,6 +3618,8 @@ const JsEval = (() => {
           if (key === 'constructor') return this.builtins.get('Object');
         }
         if (key === 'hasOwnProperty') return { t: 'native', name: key, fn: (t, a) => { const k2 = toStr(a[0]); if (maybeMissing(o.p.get(k2))) fail(); return o.p.has(k2); }, p: new Map() };
+        // (What every object inherits: there, but not followed here.)
+        if (INHERITED.has(key)) return unk(node);
         return undefined;
       }
       if (isT(o, 'host')) return o.p.has(key) ? o.p.get(key) : this.hostGet(o, key, node);
