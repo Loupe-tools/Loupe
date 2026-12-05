@@ -57,7 +57,7 @@
 //   info: { offset (file offset of the header read, or -1), addr, rule,
 //     layout ('inline' | 'pointer'), ptrSize, version, path, main, deps,
 //     depCount, replaced, settings ([[key, value]]), settingCount, vcs,
-//     revision, buildTime, modified, ignored (lines Go skips), cut (module
+//     revision, buildTime, modified, ignored (non-empty lines Go skips), cut (module
 //     text past GO_MODINFO_MAX_BYTES), problem (why Go's reader returns
 //     no build info, or what of it was not read), parseError, modText,
 //     dataOnly (markers, none a header), others ([{ offset, version, path,
@@ -417,8 +417,8 @@ const GoBinary = (() => {
         else if (k === 'vcs.modified') bi.modified = field(v);
         bi.settingCount++;
         if (bi.settings.length < maxSettings) bi.settings.push([field(k), field(v)]);
-      } else {
-        ignored++;
+      } else if (line.length) {
+        ignored++;                       // Go skips it too; an empty line is not counted
       }
       lineNum++;
     }
@@ -606,7 +606,7 @@ const GoBinary = (() => {
       ['Dependencies', g.depCount ? (g.deps.length < g.depCount ? g.depCount + ' (first ' + g.deps.length + ' listed)' : g.depCount) : null],
       ['Build settings', g.settingCount > g.settings.length ? g.settingCount + ' (first ' + g.settings.length + ' listed)' : null],
       ['VCS', g.vcs], ['Revision', g.revision], ['Build time', g.buildTime], ['Modified', g.modified],
-      ['Read from', g.rule === 'segment' ? 'the first writable data segment, where Go 1.26 and earlier look when there is no build-info section (Go 1.27 finds none)' : null],
+      ['Read from', g.rule === 'segment' && g.version ? 'the first writable data segment, where Go 1.26 and earlier look when there is no build-info section (Go 1.27 finds none)' : null],
     ].filter(([, v]) => v !== null && v !== undefined && v !== '');
   }
 
