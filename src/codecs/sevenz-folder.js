@@ -32,9 +32,10 @@
 // past either the folder stops ('budget' / 'window') before decoding.
 // `opts.maxCoders` lowers the coder limit (64).
 //
-// Memory held while a folder decodes, then, is at most holdCap +
-// windowTotal + the probability tables (≤ 6 MiB per LZMA coder) + one
-// slice per stream, whatever the folder declares.
+// Memory held while a folder decodes, then, is at most twice holdCap (a
+// stage's slices and their join, at the moment it is joined) + windowTotal
+// + the probability tables (≤ 6 MiB per LZMA coder) + one slice per
+// stream, whatever the folder declares.
 // ════════════════════════════════════════════════════════════════════════════
 
 const SevenZFolder = (() => {
@@ -230,7 +231,7 @@ const SevenZFolder = (() => {
   // exactly its declared size (check() has bounded the sum).
   function bytesOf(input) {
     if (input instanceof Uint8Array) return { bytes: input };
-    const r = Codecs.readAll(input.stream, input.size + 1, input.size);
+    const r = Codecs.readAll(input.stream, input.size + 1);
     if (r.error) return { error: r.error };
     if (r.bytes.length > input.size) return { error: { code: ERR.CORRUPT, message: 'a 7z coder gives more than its declared size' } };
     return { bytes: r.bytes };

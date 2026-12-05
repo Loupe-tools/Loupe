@@ -42,8 +42,9 @@
 // is bounded by `max` and the structure in hand.
 //
 // Memory a stream holds: its window (min(declared dictionary, declared
-// output, maxWindow), allocated at the declared output or grown from 4 KiB
-// when the output size is unknown), its probability tables (≤ 28 KiB for
+// output, maxWindow), grown from 4 KiB as output is produced, doubling to
+// 2 MiB, then its full size: never allocated ahead of output it has not
+// produced, beyond that), its probability tables (≤ 28 KiB for
 // LZMA2, ≤ 6 MiB for LZMA at lc + lp = 12), and the slice it hands out.
 // A 7z folder (sevenz-folder.js) adds the coder outputs an LZMA coder
 // reads whole, bounded across the folder by `holdCap`.
@@ -265,22 +266,16 @@ const Codecs = (() => {
 
   /** Reads a whole stream, at most `cap` bytes. `{ bytes, error }`: error is
    *  null when the stream ended within the cap; over it, `bytes` holds the
-   *  first `cap` bytes and error is a 'budget' stop. `expect`: the size the
-   *  caller expects (a declared size); the output is written into one
-   *  buffer of that size, so the whole output is not held twice. */
-  function readAll(stream, cap, expect) {
+   *  first `cap` bytes and error is a 'budget' stop. Holds at most twice
+   *  what it returns (the slices, then one copy), never more than read. */
+  function readAll(stream, cap) {
     const limit = Number.isFinite(cap) && cap >= 0 ? cap : Infinity;
-    let buf = Number.isFinite(expect) && expect >= 0 && expect <= limit ? new Uint8Array(expect) : null;
     const parts = [];
     let total = 0;
     while (total < limit) {
       const c = stream.read(Math.min(1 << 20, limit - total));
       if (c === null) break;
-      if (buf && total + c.length <= buf.length) buf.set(c, total);
-      else {
-        if (buf) { parts.push(buf.subarray(0, total)); buf = null; }
-        parts.push(c);
-      }
+      parts.push(c);
       total += c.length;
     }
     let error = stream.error;
@@ -291,8 +286,7 @@ const Codecs = (() => {
       else error = stream.error;
     }
     let bytes;
-    if (buf) bytes = total === buf.length ? buf : buf.subarray(0, total);
-    else if (parts.length === 1) bytes = parts[0];
+    if (parts.length === 1) bytes = parts[0];
     else {
       bytes = new Uint8Array(total);
       let o = 0;

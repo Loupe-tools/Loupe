@@ -18,9 +18,9 @@
 // input bytes the stream has used: after an LZMA2 stream ends it is where the
 // next structure starts (xz blocks rely on it).
 //
-// Bounds: the window is min(dictionary, output size, DECODE_MAX_WINDOW) and
-// grows as output is produced (allocated at once when the output size is
-// declared); a match reaching past it stops with 'window'. Output is charged
+// Bounds: the window is min(dictionary, output size, DECODE_MAX_WINDOW); it
+// starts at 4 KiB and doubles as output is produced up to 2 MiB, then takes
+// its full size; a match reaching past it stops with 'window'. Output is charged
 // to `opts.budget` and the clock checked every 256 KiB. Input is never read
 // past its end: a symbol that needs bytes the input lacks stops the stream
 // with 'truncated' before it is emitted.
@@ -117,14 +117,12 @@ const Lzma = (() => {
     }
 
     /** Makes room to write at least one byte at `wpos`. */
-    room(outLeft) {
+    room() {
       if (!this.win) {
-        // Output size unknown: start at 4 KiB and grow, so a stream that
-        // ends after a few bytes (an xz block of one byte) costs that.
-        let n = this.winSize;
-        if (!this.outKnown) n = Math.min(n, 4096);
-        else if (Number.isFinite(outLeft) && outLeft < n) n = Math.max(4096, outLeft);
-        this.win = new Uint8Array(n);
+        // 4 KiB first, grown as output comes, whatever the stream declares:
+        // a stream that ends after a few bytes (an xz block of one byte, a
+        // header that says 16 MiB and holds 100 bytes) costs that.
+        this.win = new Uint8Array(Math.min(this.winSize, 4096));
         return;
       }
       if (this.wpos < this.win.length) return;
@@ -462,7 +460,7 @@ const Lzma = (() => {
       let n = this._allow(max, true);
       if (!n) return null;
       const outLeft = this.outSize >= 0 ? this.outSize - this.produced : Infinity;
-      core.room(outLeft);
+      core.room();
       if (n > outLeft) n = outLeft;
       if (n > core.win.length - core.wpos) n = core.win.length - core.wpos;
       const start = core.wpos;
@@ -561,7 +559,7 @@ const Lzma = (() => {
         if (!n) return null;
         const outLeft = this.outSize >= 0 ? this.outSize - this.produced
           : (this.maxOut >= 0 ? this.maxOut - this.produced : Infinity);
-        core.room(outLeft);
+        core.room();
         if (n > outLeft) n = outLeft;
         if (n > this._left) n = this._left;
         if (n > core.win.length - core.wpos) n = core.win.length - core.wpos;

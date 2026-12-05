@@ -701,7 +701,7 @@ class SevenZRenderer {
     // Past the cap, the first CAP bytes are decoded and listed.
     const want = Math.min(unpack, CAP);
     const loadBefore = load ? load.used : 0;
-    const r = Codecs.readAll(SevenZFolder.open(folder, packs, opts), want, want);
+    const r = Codecs.readAll(SevenZFolder.open(folder, packs, opts), want);
     const decoded = r.bytes;
     const overCap = `it declares ${unpack.toLocaleString('en-US')} bytes, over the ${Codecs.fmtSize(CAP)} Loupe decodes for a file list`;
     if (r.error) {
