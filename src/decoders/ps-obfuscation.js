@@ -72,6 +72,14 @@ const PsEval = (() => {
   class ParseError { constructor(why, at) { this.why = why; this.at = at; } }
   class Thrown { constructor(v) { this.value = v; } }   // the script's `throw`
   const fail = () => { throw FAIL; };
+  // An error PowerShell raises here, and ends the statement with (a .NET
+  // method's exception, a conversion that cannot be made, an index past
+  // an array's end): the model is sure of it. A `try` around it, in this
+  // function or a caller, takes it (`execTry`); with none, the statement
+  // ends and the script goes on (`exec`), unless $ErrorActionPreference
+  // is Stop.
+  class NetError { constructor(why) { this.why = why; } }
+  const netError = (why) => { throw new NetError(why); };
 
   const MAX_DEPTH = 200;          // the parser's nesting
   const MAX_CALL_DEPTH = 64;      // functions and script blocks calling
@@ -494,6 +502,7 @@ const PsEval = (() => {
       if (e <= start) e = Math.min(this.n, start + 1);
       this.b.work(e - start);
       this.i = e;
+      this.opaques = (this.opaques || 0) + 1;
       if (e > this.far) this.far = e;
       return this.node('opaque', start);
     }
@@ -1631,6 +1640,7 @@ const PsEval = (() => {
       throw e;
     }
     prog.src = src;
+    prog.opaques = p.opaques || 0;
     return prog;
   }
 
@@ -2172,6 +2182,24 @@ const PsEval = (() => {
     return ok;
   }
 
+  // Does a scope's statement list hold a `trap` (PowerShell takes it for
+  // the whole scope, wherever it is written)? Read once per list.
+  function hasTrap(list) {
+    if (!Array.isArray(list)) return false;
+    if (list.hasTrap !== undefined) return list.hasTrap;
+    let t = false;
+    const walk = (x, d) => {
+      if (t || !x || typeof x !== 'object' || d > 64) return;
+      if (Array.isArray(x)) { for (const y of x) walk(y, d + 1); return; }
+      if (x.k === 'trap') { t = true; return; }
+      if (x.k === 'sb' || x.k === 'fn' || x.k === 'pipe' || x.k === 'assign') return;
+      for (const key of ['body', 'arms', 'alt', 'catches', 'fin', 'clauses', 'dflt']) if (x[key]) walk(x[key], d + 1);
+    };
+    walk(list, 0);
+    list.hasTrap = t;
+    return t;
+  }
+
   // How an arm not run (`branchUnknown` past its depth) may leave the
   // list it is in, read from its text: a `break` / `continue`, a `return`
   // or `exit`, a `throw` or a label (`kindOf`). Read once per arm.
@@ -2233,6 +2261,7 @@ const PsEval = (() => {
 
   // Control flow out of a statement list.
   const BREAK = Object.freeze({ brk: true });
+  const EMPTY_BLOCK = { k: 'block', body: [] };
   const CONTINUE = Object.freeze({ cont: true });
 
   // A scope: variables, functions, and the scope it was entered from
@@ -2249,6 +2278,12 @@ const PsEval = (() => {
   const HAVOC_MAX = 200_000;
   const HAVOC_KINDS = new Set(['arr', 'hash', 'obj', 'bytes']);
   const HAVOC_NODE = Object.freeze({ k: 'var', id: '', s: 0, e: 0 });
+  // Methods that do not change what they are called on (`callMethod`
+  // notes the others for the arm running now, `touch`).
+  const PURE_METHODS = new Set(['contains', 'containskey', 'containsvalue', 'indexof', 'lastindexof', 'item', 'tostring', 'getstring', 'getbytes', 'getchars', 'clone',
+    'toarray', 'getvalue', 'equals', 'gethashcode', 'gettype', 'getbuffer', 'invoke', 'invokereturnasis', 'getnewclosure', 'foreach', 'where', 'getenumerator',
+    'invokescript', 'newscriptblock', 'expandstring', 'getcommand', 'getcmdlet', 'getcommandname', 'get', 'createdecryptor', 'transformfinalblock', 'getnetworkcredential',
+    'matches', 'match', 'ismatch', 'split']);
   // Passes of a loop on unknown values run as arms (`loopUnknown`), at most.
   const LOOP_PASSES = 16;
   // How an arm may leave the list it is in (`{ unknown: true, kinds }`):
@@ -2274,6 +2309,9 @@ const PsEval = (() => {
       this.serial = 0;              // scopes' variables, numbered as they are made
       this.track = null;            // what the loop running now writes (`loop`)
       this.thrown = 0;              // places that may have thrown (`mayThrow`)
+      this.journal = null;          // the arm running now: the objects it changed in place (`touch`)
+      this.tryDepth = 0;            // `try` blocks running now, in any function (`NetError`)
+      this.traps = 0;               // scopes running now that hold a `trap` (`trapCheck`)
       this.global = newScope(null, this);
       this.env = new Map(Object.entries(ENV_DEFAULTS));
       this.envUnknown = new Set();  // environment variables set to something unknown
@@ -2400,6 +2438,114 @@ const PsEval = (() => {
       return { t: 'arr', a: out.a };
     }
 
+    // ── Objects an arm changes in place ──
+    // An array, hashtable, byte array or .NET object about to change in
+    // place: each arm running now (`runArm`) that it is older than notes
+    // what it held, puts it back when the arm ends, and hands what it left
+    // to the merge (`branchUnknown`), whoever made the change (the arm's
+    // own statements, a function or a script block it called). Objects
+    // are numbered as they are made where that is cheap (`stamp`); one
+    // with no number is taken as older than any arm.
+    stamp(o) { o.born = ++this.serial; return o; }
+
+    touch(o) {
+      if (!o || typeof o !== 'object' || Object.isFrozen(o)) return;
+      // (For the loop or `try` running now: the objects it changed.)
+      const w = this.track;
+      if (w && !w.over && (o.born || 0) <= w.start && !w.objs.has(o)) { if (++w.n > WRITES_MAX) w.over = true; else w.objs.add(o); }
+      if (!this.journal) return;
+      for (let j = this.journal; j && (o.born || 0) <= j.start; j = j.parent) {
+        if (j.saved.has(o)) break;
+        j.saved.set(o, this.snapObj(o));
+      }
+    }
+
+    // What an object holds now: its fields, and copies of its items, its
+    // entries, its bytes (counted until the arm that keeps it ends).
+    snapObj(o) {
+      const s = { f: Object.assign({}, o), a: Array.isArray(o.a) ? o.a.slice() : null, m: o.m instanceof Map ? new Map(o.m) : null,
+        b: o.b instanceof Uint8Array ? o.b.slice() : null, data: o.data instanceof Uint8Array ? o.data.slice() : null, held: 0 };
+      const n = 1 + (s.a ? s.a.length : 0) + (s.m ? s.m.size : 0) + ((s.b ? s.b.length : 0) + (s.data ? s.data.length : 0)) / 16;
+      this.b.work(n);
+      s.held = OBJECT_BYTES + Math.ceil(n) * SLOT_BYTES;
+      this.b.hold(s.held);
+      return s;
+    }
+
+    // Put a state (`snapObj`) back into `o`, in place.
+    unsnapObj(o, s) {
+      const shared = o.shared;
+      for (const k of Object.keys(o)) if (!(k in s.f)) delete o[k];
+      Object.assign(o, s.f);
+      // (An array a second place may hold now stays shared: `+=` copies it.)
+      if (shared) o.shared = true;
+      if (s.a) { const a = s.f.a; a.length = 0; for (let i = 0; i < s.a.length; i++) a.push(s.a[i]); }
+      if (s.m) { const m = s.f.m; m.clear(); for (const [k, v] of s.m) m.set(k, v); }
+      if (s.b) { if (s.f.b.length === s.b.length) s.f.b.set(s.b); else o.b = s.b.slice(); }
+      if (s.data) { if (s.f.data.length === s.data.length) s.f.data.set(s.data); else o.data = s.data.slice(); }
+    }
+
+    // Two states of one object the same?
+    sameObj(x, y) {
+      if (x === y) return true;
+      const kx = Object.keys(x.f), ky = Object.keys(y.f);
+      if (kx.length !== ky.length) return false;
+      for (const k of kx) {
+        if (k === 'a' || k === 'm' || k === 'b' || k === 'data' || k === 'held') continue;
+        if (!(k in y.f) || !this.same(x.f[k], y.f[k])) return false;
+      }
+      if (!x.a !== !y.a || !x.m !== !y.m || !x.b !== !y.b || !x.data !== !y.data) return false;
+      if (x.a) { if (x.a.length !== y.a.length) return false; this.b.work(x.a.length); for (let i = 0; i < x.a.length; i++) if (!this.same(x.a[i], y.a[i])) return false; }
+      if (x.m) {
+        if (x.m.size !== y.m.size) return false;
+        this.b.work(x.m.size);
+        for (const [k, e] of x.m) { const f = y.m.get(k); if (!f || !this.same(e.k, f.k) || !this.same(e.v, f.v)) return false; }
+      }
+      for (const key of ['b', 'data']) {
+        const p = x[key], q = y[key];
+        if (!p) continue;
+        if (p.length !== q.length) return false;
+        this.b.work(p.length >>> 4);
+        for (let i = 0; i < p.length; i++) if (p[i] !== q[i]) return false;
+      }
+      return true;
+    }
+
+    // States arms left of one object: the one they agree on; else, for an
+    // array of the same length or a hashtable of the same keys, the
+    // items or entries they agree on, the others not known; else null
+    // (the object is not known).
+    mergeObj(states) {
+      const s0 = states[0];
+      if (states.every(x => this.sameObj(s0, x))) return s0;
+      const kind = s0.f.t;
+      if ((kind !== 'arr' && kind !== 'hash') || states.some(x => x.f.t !== kind)) return null;
+      for (const x of states) {
+        for (const k of Object.keys(s0.f)) {
+          if (k === 'a' || k === 'm' || k === 'held' || k === 'home' || k === 'key' || k === 'shared') continue;
+          if (!this.same(s0.f[k], x.f[k])) return null;
+        }
+        if (Object.keys(x.f).length !== Object.keys(s0.f).length) return null;
+      }
+      const out = { f: Object.assign({}, s0.f), a: null, m: null, b: null, data: null, held: 0 };
+      if (kind === 'arr') {
+        if (states.some(x => x.a.length !== s0.a.length)) return null;
+        this.b.work(s0.a.length * states.length);
+        out.a = s0.a.map((v, i) => (states.every(x => this.same(x.a[i], v)) ? v : unk(HAVOC_NODE)));
+        if (states.some(x => x.f.shared)) out.f.shared = true;
+      } else {
+        if (states.some(x => x.m.size !== s0.m.size)) return null;
+        this.b.work(s0.m.size * states.length);
+        out.m = new Map();
+        for (const [k, e] of s0.m) {
+          const es = states.map(x => x.m.get(k));
+          if (es.some(f => !f || !this.same(f.k, e.k))) return null;
+          out.m.set(k, es.every(f => this.same(f.v, e.v)) ? e : { k: e.k, v: unk(HAVOC_NODE) });
+        }
+      }
+      return out;
+    }
+
     // ── Variables ──
 
     scopeOf(scope, q) {
@@ -2486,7 +2632,8 @@ const PsEval = (() => {
 
     setVar(id, v, scope, q) {
       if (q === 'env') { this.setEnv(id, v); return; }
-      if (q === 'function' || q === 'alias') return;
+      if (q === 'function') { this.setFunction(id, v, scope, true, null); return; }
+      if (q === 'alias') { this.unfollowed++; return; }
       const s = this.scopeOf(scope, q);
       if (s.vars.size >= 65536 && !s.vars.has(id)) fail();
       if (!s.vars.has(id)) { this.slots(4); if (id.length > 64) { this.b.work(id.length); this.b.hold(id.length * 2); } }
@@ -2495,10 +2642,21 @@ const PsEval = (() => {
 
     // ── Statements ──
 
-    execList(list, scope, out) {
-      for (const st of list) {
-        const r = this.exec(st, scope, out);
-        if (r) return r;
+    execList(list, scope, out, from) {
+      for (let i = from || 0; i < list.length; i++) {
+        const r = this.exec(list[i], scope, out);
+        if (r) {
+          // An arm may have left the list (a `break`, a `return`): what
+          // follows runs as an arm, made once per place.
+          if (r.unknown && i + 1 < list.length) {
+            const rests = list.rests || (list.rests = new Map());
+            let st = rests.get(i + 1);
+            if (!st) { this.slots(8); st = { k: 'rest', list, from: i + 1 }; rests.set(i + 1, st); }
+            const r2 = this.branchUnknown([st], true, scope, out);
+            return { unknown: true, kinds: (r.kinds || K_ALL) | (r2 ? r2.kinds : 0) };
+          }
+          return r;
+        }
       }
       return null;
     }
@@ -2512,7 +2670,7 @@ const PsEval = (() => {
         switch (st.k) {
           case 'pipe': this.runPipe(st, scope, out); return null;
           case 'assign': this.evAssign(st, scope); return null;
-          case 'opaque': this.opaque(); return null;
+          case 'opaque': this.opaque(); if (out) out.unk = true; return null;
           case 'fn': this.defineFn(st, scope); return null;
           case 'params': return null;
           case 'flow': return this.execFlow(st, scope, out);
@@ -2522,6 +2680,19 @@ const PsEval = (() => {
             return this.exec0(st, scope, out);
         }
       } catch (e) {
+        if (e instanceof NetError) {
+          this.depth = d0;
+          this.trapCheck();
+          // (In a `try`, here or in a caller: it takes it.)
+          if (this.tryDepth > 0) throw e;
+          const eap = this.eapStop(scope);
+          if (eap === true) throw new Thrown(null);
+          // (The statement ends; what it did before the error stays.
+          // Whether the script goes on is not known: what follows runs as
+          // though it did.)
+          if (eap === null) this.mayThrow();
+          return null;
+        }
         if (e !== FAIL) throw e;
         this.depth = d0;
         this.forget(st, scope);
@@ -2530,6 +2701,21 @@ const PsEval = (() => {
         return null;
       } finally { this.depth = d0; }
     }
+
+    // $ErrorActionPreference as it reads here: Stop (true), another value
+    // (false), not known (null).
+    eapStop(scope) {
+      const s = this.lookup('erroractionpreference', scope);
+      const v = s ? s.vars.get('erroractionpreference') : 'Continue';
+      if (typeof v === 'number') return v === 1;
+      if (typeof v === 'string') { const l = lower(v.trim()); return l === 'stop' || l === '1'; }
+      return null;
+    }
+
+    // A `trap` in a scope running now takes any error, however far down,
+    // and decides where the script goes on: not followed, so the
+    // evaluation stops where one may run.
+    trapCheck() { if (this.traps > 0) this.b.stop('model', 'an error here would run a trap handler, which is not followed'); }
 
     exec0(st, scope, out) {
       switch (st.k) {
@@ -2548,6 +2734,8 @@ const PsEval = (() => {
         case 'try': return this.execTry(st, scope, out);
         case 'pass': return this.execPass(st.st, st.tail, scope, out);
         case 'catcharm': return this.execCatchArm(st, scope, out);
+        case 'rest': return this.execList(st.list, scope, out, st.from);
+        case 'callfn': this.callFn(st.fn, st.args, st.input, scope, out, st.node); return null;
         case 'trap': return null;
         default: return null;
       }
@@ -2604,12 +2792,13 @@ const PsEval = (() => {
     // Code the evaluation could not read ran, or a command it does not
     // know was called by a name it could not read: it may have set
     // anything.
-    opaque() { this.tainted = true; this.unfollowed++; }
+    opaque() { this.tainted = true; this.unfollowed++; this.mayThrow(); }
 
     // An array, hashtable or object whose state is not known now, for
     // whoever holds it (as `havoc` makes them).
-    loseObj(o) {
-      if (!o || typeof o !== 'object' || Object.isFrozen(o) || !HAVOC_KINDS.has(o.t)) return;
+    loseObj(o, any) {
+      if (!o || typeof o !== 'object' || Object.isFrozen(o) || !(HAVOC_KINDS.has(o.t) || (any && o.t !== 'unk'))) return;
+      this.touch(o);
       o.was = o.t; o.t = 'unk'; o.node = HAVOC_NODE;
     }
 
@@ -2640,12 +2829,17 @@ const PsEval = (() => {
       }
       for (const id of w.env) into.env.add(id);
       for (const fn of w.fns) { if (into.fns.length >= WRITES_MAX) { into.over = true; return; } into.fns.push(fn); }
+      for (const o of w.objs) {
+        if ((o.born || 0) > into.start || into.objs.has(o)) continue;
+        if (++into.n > WRITES_MAX) { into.over = true; return; }
+        into.objs.add(o);
+      }
     }
 
     // Something may have thrown here that the evaluation does not follow
     // as a throw (a statement that failed part way, an arm that threw, a
     // loop cut short): a `try` around it runs its `catch` as an arm.
-    mayThrow() { this.thrown++; }
+    mayThrow() { this.thrown++; if (this.traps > 0) this.trapCheck(); }
 
     // Run a loop (`run`) on the steps left but a reserve (LOOP_RESERVE, or
     // a quarter of what is left if less). A loop that needs more (a
@@ -2665,7 +2859,7 @@ const PsEval = (() => {
       const left = b.maxSteps - b.steps;
       if (left < LOOP_MIN_STEPS) return run();
       const outer = this.track;
-      const w = { vars: new Map(), env: new Set(), fns: [], n: 0, over: false, start: this.serial };
+      const w = { vars: new Map(), env: new Set(), fns: [], objs: new Set(), n: 0, over: false, start: this.serial };
       const d0 = this.depth, ld0 = this.loopDepth, sd0 = this.specDepth, u0 = this.unfollowed;
       let r = null, cut = false;
       this.track = w;
@@ -2735,7 +2929,7 @@ const PsEval = (() => {
         }
       }
       this.b.work(seen.size);
-      for (const o of mark) { o.was = o.t; o.t = 'unk'; o.node = HAVOC_NODE; }
+      for (const o of mark) { this.touch(o); o.was = o.t; o.t = 'unk'; o.node = HAVOC_NODE; }
     }
 
     // A loop body's result: null to go on, 'break' to stop, or what ends
@@ -2864,16 +3058,19 @@ const PsEval = (() => {
       const d0 = this.depth;
       const t0 = this.thrown;
       const outer = this.track;
-      const w = { vars: new Map(), env: new Set(), fns: [], n: 0, over: false, start: this.serial };
-      let caught = false;
+      const w = { vars: new Map(), env: new Set(), fns: [], objs: new Set(), n: 0, over: false, start: this.serial };
+      let caught = false, err = null;
       this.track = w;
+      this.tryDepth++;
       try {
         r = this.exec(st.body, scope, out);
       } catch (e) {
         this.depth = d0;
-        if (!(e instanceof Thrown)) throw e;
+        if (!(e instanceof Thrown || e instanceof NetError)) throw e;
         caught = true;
+        err = e;
       } finally {
+        this.tryDepth--;
         this.track = outer;
         if (outer) this.mergeWrites(w, outer);
       }
@@ -2881,14 +3078,20 @@ const PsEval = (() => {
       if (caught || (may && st.catches.length)) {
         this.thrown = t0;
         if (st.catches.length) {
-          const arms = st.catches.map(c => (may ? { k: 'catcharm', w, body: c } : c));
+          // (`$_` in a catch is the error, not known; it is put back after.)
+          const arms = st.catches.map(c => ({ k: 'catcharm', w: may ? w : null, body: c, err: true }));
           const c = this.branchUnknown(arms, !caught, scope, out);
           // The block's own way out may not have been taken.
           if (!caught && may && r) r = { unknown: true, kinds: kindOf(r) | (c ? c.kinds : 0) };
           else r = c;
-        } else if (caught) r = null;
+        }
       } else if (may && st.fin) this.branchUnknown([{ k: 'catcharm', w, body: st.fin }], true, scope, out);
+      // (No catch, an error taken, and an earlier place that may have
+      // thrown: the block may have ended there.)
+      if (caught && may && !st.catches.length) this.branchUnknown([{ k: 'catcharm', w, body: EMPTY_BLOCK }], true, scope, null);
       if (st.fin) { const f = this.exec(st.fin, scope, out); if (f) return f; }
+      // (No catch: after the `finally`, the error goes on.)
+      if (caught && !st.catches.length) throw err;
       return r;
     }
 
@@ -2896,11 +3099,15 @@ const PsEval = (() => {
     // wrote): those writes unknown, then `body` (a catch, the finally).
     execCatchArm(arm, scope, out) {
       this.forgetCatchArm(arm, scope);
-      return this.exec(arm.body, scope, out);
+      if (!arm.err) return this.exec(arm.body, scope, out);
+      const had = scope.vars.has('_'), saved = scope.vars.get('_');
+      this.put(scope.vars, '_', unk(HAVOC_NODE));
+      try { return this.exec(arm.body, scope, out); } finally { if (had) scope.vars.set('_', saved); else scope.vars.delete('_'); }
     }
 
     forgetCatchArm(arm, scope) {
       const w = arm.w;
+      if (!w) return;
       // (Writes too many to follow: everything the scopes see.)
       if (w.over) { this.havocAll(scope); return; }
       const views = new Map();
@@ -2912,7 +3119,8 @@ const PsEval = (() => {
       }
       for (const id of w.env) this.envUnknown.add(id);
       for (const fn of w.fns) fn.maybe = true;
-      this.havoc(scope);
+      // (The objects the block changed in place: not known where it threw.)
+      for (const o of w.objs) this.loseObj(o, true);
     }
 
     // A branch whose condition is not known: each arm runs on copy-on-write
@@ -2928,7 +3136,7 @@ const PsEval = (() => {
         for (const arm of arms) {
           // (A catch where the block may have thrown: the block's writes
           // are unknown here, past the arm.)
-          if (arm.k === 'catcharm') { this.forgetCatchArm(arm, scope, null); changed = true; }
+          if (arm.k === 'catcharm') { this.forgetCatchArm(arm, scope, null); changed = true; if (this.forget(arm.body, scope)) changed = true; if (!plainPs(arm.body)) { this.havocAll(scope); changed = true; } }
           if (this.forget(arm, scope)) changed = true;
           // One that may do more than assign names (a command, a method
           // call, a write into an object): every variable, and what it
@@ -2963,9 +3171,42 @@ const PsEval = (() => {
             this.put(s.vars, k, nv);
           }
         });
+        // The objects the arms changed in place: what each arm left, or
+        // what it is now where an arm (or no arm) left it alone.
+        const objs = new Set();
+        for (const v of views) for (const o of v.objs.keys()) objs.add(o);
+        for (const o of objs) {
+          const now = this.snapObj(o);
+          const states = views.map(v => v.objs.get(o) || now);
+          if (fallThrough) states.push(now);
+          const m = this.mergeObj(states);
+          if (!m || !this.sameObj(m, now)) {
+            changed = true;
+            this.touch(o);
+            if (m) this.unsnapObj(o, m); else this.loseObj(o, true);
+          }
+          this.b.release(now.held);
+        }
+        // The functions the arms defined: the one they agree on, or each
+        // of theirs as one an arm may run (`alts`).
+        chain.forEach((s, i) => {
+          const names = new Set();
+          for (const v of views) { const m = v.fns[i]; if (m && m !== s.fns) for (const [k, f] of m) if (!s.fns || s.fns.get(k) !== f) names.add(k); }
+          if (!names.size) return;
+          this.b.tick(names.size);
+          for (const k of names) {
+            const vals = views.map(v => (v.fns[i] && v.fns[i].get(k)) || null);
+            if (fallThrough) vals.push((s.fns && s.fns.get(k)) || null);
+            const alts = [];
+            for (const f of vals) for (const g of (f && f.alts ? f.alts : [f])) if (!alts.includes(g)) alts.push(g);
+            if (!s.fns) s.fns = new Map();
+            changed = true;
+            s.fns.set(k, alts.length === 1 && alts[0] ? alts[0] : { name: k, alts, calls: 0 });
+          }
+        });
       } finally {
         this.env = envSaved;
-        for (const v of views) for (const o of v) if (o.held) this.b.release(o.held);
+        for (const v of views) { for (const o of v) if (o.held) this.b.release(o.held); if (v.objs) for (const x of v.objs.values()) this.b.release(x.held); }
       }
       if (this.envUnknown.size !== envUnk) changed = true;
       this.lastChanged = changed;
@@ -2984,13 +3225,20 @@ const PsEval = (() => {
       this.env = new Map(env);
       this.specDepth++;
       const sink = new Out();
+      const journal = { start: this.serial, saved: new Map(), parent: this.journal };
+      this.journal = journal;
+      const objs = new Map();
+      ov.objs = objs;
+      // (The functions each scope has: the arm's own, put back after it.)
+      const fnsSaved = chain.map(s => s.fns);
+      chain.forEach(s => { if (s.fns) s.fns = new Map(s.fns); });
       try {
         const r = this.exec(arm, scope, sink);
         if (r) exited(r);
       } catch (e) {
         this.depth = d0;
         if (e instanceof BudgetError || isStackError(e)) { for (const o of ov) if (o.held) this.b.release(o.held); throw e; }
-        if (!(e instanceof Thrown) && e !== FAIL) throw e;
+        if (!(e instanceof Thrown) && !(e instanceof NetError) && e !== FAIL) throw e;
         // A `throw` in an arm: a `try` around it may catch it.
         this.mayThrow();
         exited({ exit: true });
@@ -3001,7 +3249,17 @@ const PsEval = (() => {
         for (const k of env.keys()) if (!this.env.has(k)) this.envUnknown.add(k);
         this.env = env;
         chain.forEach((s, i) => { s.vars = saved[i]; });
+        ov.fns = chain.map(s => s.fns);
+        chain.forEach((s, i) => { s.fns = fnsSaved[i]; });
         this.drop(sink);
+        // (What the arm left in each object it changed, for the merge;
+        // the object as it was before the arm.)
+        this.journal = journal.parent;
+        for (const [o, was] of journal.saved) {
+          objs.set(o, this.snapObj(o));
+          this.unsnapObj(o, was);
+          this.b.release(was.held);
+        }
       }
       return ov;
     }
@@ -3113,8 +3371,35 @@ const PsEval = (() => {
       if (!scope.fns) scope.fns = new Map();
       if (scope.fns.size >= 4096 && !scope.fns.has(st.name)) return;
       this.slots(4);
-      const fn = { name: st.name, params: st.params, body: st.body, filter: st.filter, calls: 0, maybe: this.specDepth > 0 };
+      // (In an arm, the arm's own world has it: arms are merged, `fnsMerge`.)
+      const fn = { name: st.name, params: st.params, body: st.body, filter: st.filter, calls: 0, maybe: false, prev: scope.fns.get(st.name) || this.lookupFn(st.name, scope.parent) || null };
       scope.fns.set(st.name, fn);
+      if (this.track && this.track.fns.length < WRITES_MAX) this.track.fns.push(fn); else if (this.track) this.track.over = true;
+    }
+
+    // A function set through the `function:` drive (`$function:f = {…}`,
+    // Set-Item / New-Item function:f): a script block, or code in a
+    // string, is its body; anything else, or a name not known (`null`),
+    // leaves the functions it may be not known (`maybe`). New-Item on one
+    // that exists, without -Force, changes nothing (and writes an error).
+    setFunction(name, v, scope, force, node) {
+      if (typeof name !== 'string' || hasWild(name)) {
+        for (let s = scope; s; s = s.parent) if (s.fns) for (const fn of s.fns.values()) fn.maybe = true;
+        this.unfollowed++;
+        return;
+      }
+      const id = lower(name);
+      if (!force && this.lookupFn(id, scope)) { this.mayThrow(); return; }
+      let sb = v;
+      if (typeof v === 'string') sb = this.scriptBlockFrom(v, node || HAVOC_NODE, 'function:') || null;
+      if (!scope.fns) scope.fns = new Map();
+      if (scope.fns.size >= 4096 && !scope.fns.has(id)) return;
+      this.slots(4);
+      const prev = scope.fns.get(id) || this.lookupFn(id, scope.parent) || null;
+      const fn = isT(sb, 'sb')
+        ? { name: id, params: sb.params || [], body: { body: sb.body, params: sb.params }, filter: false, calls: 0, maybe: false, prev, sb: sb.layer ? sb : null }
+        : { name: id, params: [], body: { body: [], params: [] }, filter: false, calls: 0, alts: [null], prev };
+      scope.fns.set(id, fn);
       if (this.track && this.track.fns.length < WRITES_MAX) this.track.fns.push(fn); else if (this.track) this.track.over = true;
     }
 
@@ -3130,7 +3415,9 @@ const PsEval = (() => {
       const list = pipe.items;
       if (list.length === 1 && list[0].k !== 'cmd') {
         const v = this.ev(list[0], scope);
-        if (out) this.emit(out, v);
+        // (`$i++` and `[void]…` as a statement write nothing.)
+        const x = list[0];
+        if (out && !(x.k === 'post' || (x.k === 'un' && (x.op === '++' || x.op === '--')) || (x.k === 'cast' && normType(x.type) === 'void'))) this.emit(out, v);
         return;
       }
       let input = null;
@@ -3204,6 +3491,9 @@ const PsEval = (() => {
           v = unk(node);
         }
         this.depth = d0;
+        // (What made a value not known may have thrown: a `try` around it
+        // runs its catch as an arm.)
+        if (isUnk(v) && k !== 'var' && k !== 'paren' && k !== 'sb') this.mayThrow();
       }
       // A large string built here is counted as churn (see script-eval.js).
       if (typeof v === 'string' && v.length >= 65536 && k !== 'var' && k !== 'paren') this.b.churn(v.length * 2);
@@ -3367,6 +3657,7 @@ const PsEval = (() => {
 
     hashSet(h, k, v) {
       const key = this.hashKey(k);
+      this.touch(h);
       const old = h.m.get(key);
       if (!old) {
         if (h.m.size >= 65536) fail();
@@ -3390,7 +3681,12 @@ const PsEval = (() => {
       let v;
       if (node.op === '=') v = (x.k === 'pipe' || x.k === 'chain' || x.k === 'assign') ? this.pipeValue(x, scope) : this.pipeValue(x, scope);
       else {
-        const cur = this.ev(node.target, scope);
+        // (`$x += …` in a function or a script block, where `$x` is not
+        // its own: PowerShell does not read the caller's `$x`, and what
+        // it starts from is not followed here.)
+        const t0 = node.target.k === 'cast' ? node.target.x : node.target;
+        const nonLocal = t0.k === 'var' && !t0.scope && !scope.root && !scope.vars.has(t0.id);
+        const cur = nonLocal ? unk(t0) : this.ev(node.target, scope);
         const h = this.tmp(cur);
         let r;
         try { r = this.pipeValue(x, scope); } finally { this.untmp(h); }
@@ -3403,6 +3699,7 @@ const PsEval = (() => {
           if (cur.a.length + add.length > MAX_ARRAY) fail();
           this.b.work(add.length);
           this.slots(add.length);
+          this.touch(cur);
           for (const y of add) { this.store(undefined, y); cur.a.push(y); }
           return;
         } else v = this.arith(node.op.slice(0, -1), cur, r, node);
@@ -3458,11 +3755,13 @@ const PsEval = (() => {
 
     setIndex(o, ix, v, node, scope) {
       if (isT(o, 'hash')) { this.hashSet(o, ix, v); return; }
+      this.touch(o);
       if (isT(o, 'arr') || isT(o, 'bytes')) {
         let i = toInt(ix);
         const n = isT(o, 'arr') ? o.a.length : o.b.length;
         if (i < 0) i += n;
-        if (i < 0 || i >= n) return;
+        // (Past the end: PowerShell's error, the array as it was.)
+        if (i < 0 || i >= n) netError('Index was outside the bounds of the array');
         if (isT(o, 'bytes')) {
           if (isUnk(v)) { this.taint(node.obj, scope); return; }
           o.b[i] = toInt(v, 'byte');
@@ -4111,8 +4410,8 @@ const PsEval = (() => {
         case 'string': return v === null ? '' : this.str(v);
         case 'char': {
           if (isT(v, 'char')) return v;
-          if (typeof v === 'string') { if (v.length !== 1) fail(); return ch(v.charCodeAt(0)); }
-          if (typeof v === 'number') { if (!Number.isInteger(v) || v < 0 || v > 65535) fail(); return ch(v); }
+          if (typeof v === 'string') { if (v.length !== 1) netError('Cannot convert to System.Char'); return ch(v.charCodeAt(0)); }
+          if (typeof v === 'number') { if (!Number.isInteger(v)) fail(); if (v < 0 || v > 65535) netError('Cannot convert to System.Char'); return ch(v); }
           if (isT(v, 'arr') && v.a.length === 1 && !isT(v.a[0], 'arr')) return this.castTo(t, v.a[0]);
           fail();
           return null;
@@ -4348,6 +4647,7 @@ const PsEval = (() => {
     setMember(o, name, v, node) {
       const n = lower(name);
       if (isT(o, 'hash')) { this.hashSet(o, name, v); return; }
+      this.touch(o);
       if (isT(o, 'obj')) {
         if (o.cls === 'aes') {
           if (isUnk(v)) { if (n === 'key') o.key = null; if (n === 'iv') o.iv = null; return; }
@@ -4373,7 +4673,7 @@ const PsEval = (() => {
     }
 
     index(o, ix) {
-      if (o === null) return null;
+      if (o === null) netError('Cannot index into a null array');
       // Reading a long string built by `+` makes the engine flatten it:
       // the clock is read after.
       if (typeof o === 'string' && o.length >= 4096) { this.b.work(64); try { return this.index0(o, ix); } finally { this.b.check(); } }
@@ -4432,8 +4732,13 @@ const PsEval = (() => {
         name = this.memberNameOf(node.name, scope);
         args = this.argValues(node.args, scope);
       } finally { this.untmp(h); }
+      if (name === null && (isT(o, 'arr') || isT(o, 'bytes') || isT(o, 'hash') || isT(o, 'obj'))) this.loseObj(o, true);
       if (name === null || isUnk(o) || isT(o, 'part')) return unk(node);
-      const r = this.callMethod(o, lower(name), args, node, scope);
+      if (o === null) netError('You cannot call a method on a null-valued expression');
+      const n = lower(name);
+      const r = this.callMethod(o, n, args, node, scope);
+      // (A method not followed, which may change what it is called on.)
+      if (r === undefined && (isT(o, 'arr') || isT(o, 'bytes') || isT(o, 'hash') || isT(o, 'obj')) && !PURE_METHODS.has(n)) this.loseObj(o, true);
       return r === undefined ? unk(node) : r;
     }
 
@@ -4457,6 +4762,9 @@ const PsEval = (() => {
       if (!this.known(args)) {
         // The code a script block or InvokeScript would run is still read.
         if (isT(o, 'obj') && o.cls === 'invokecmd') return undefined;
+        // (A method that may change what it is called on, given what is
+        // not known: what it holds is not known now.)
+        if ((isT(o, 'arr') || isT(o, 'bytes') || isT(o, 'hash') || isT(o, 'obj')) && !PURE_METHODS.has(n)) this.loseObj(o, true);
         return undefined;
       }
       if (typeof o === 'string') {
@@ -4468,16 +4776,21 @@ const PsEval = (() => {
         return undefined;
       }
       if (isT(o, 'char')) return undefined;
+      // (A method that may change what it is called on.)
+      if ((isT(o, 'arr') || isT(o, 'bytes') || isT(o, 'hash') || isT(o, 'obj')) && !PURE_METHODS.has(n)) this.touch(o);
       if (isT(o, 'arr') || isT(o, 'bytes')) return this.arrayMethod(o, n, args, node, scope);
       if (isT(o, 'hash')) {
-        if (n === 'add' && args.length === 2) { if (o.m.has(this.hashKey(args[0]))) fail(); this.hashSet(o, args[0], args[1]); return VOID; }
+        if (n === 'add' && args.length === 2) { if (o.m.has(this.hashKey(args[0]))) netError('Hashtable.Add: item has already been added'); this.hashSet(o, args[0], args[1]); return VOID; }
         if (n === 'containskey' && args.length === 1) return o.m.has(this.hashKey(args[0]));
         if (n === 'remove' && args.length === 1) { o.m.delete(this.hashKey(args[0])); return VOID; }
         if (n === 'item' && args.length === 1) return this.hashGet(o, args[0]);
         return undefined;
       }
       if (isT(o, 'sb')) {
-        if (n === 'invoke' || n === 'invokereturnasis') return this.callSbValue(o, args, scope, node);
+        // (`.Invoke()` ends the block at its first error and throws it to
+        // the caller, as a `try` would; `.InvokeReturnAsIs()` goes on.)
+        if (n === 'invoke') return this.invokeGuarded(o, args, scope, node);
+        if (n === 'invokereturnasis') return this.callSbValue(o, args, scope, node);
         if (n === 'getnewclosure') return o;
         return undefined;
       }
@@ -4497,14 +4810,16 @@ const PsEval = (() => {
       switch (n) {
         case 'tochararray': {
           const st = a.length ? I(a[0]) : 0, len = a.length > 1 ? I(a[1]) : s.length - st;
-          if (st < 0 || len < 0 || st + len > s.length) fail();
+          if (a.length === 1) fail();
+          if (st < 0 || len < 0 || st + len > s.length) netError('ToCharArray: argument out of range');
           return this.castArray('char', s.substr(st, len));
         }
-        case 'chars': case 'get_chars': { const i = I(a[0]); if (i < 0 || i >= s.length) fail(); return ch(s.charCodeAt(i)); }
+        case 'chars': case 'get_chars': { const i = I(a[0]); if (i < 0 || i >= s.length) netError('Chars: index out of range'); return ch(s.charCodeAt(i)); }
         case 'substring': {
+          if (a.length < 1 || a.length > 2) fail();
           const st = I(a[0]);
           const len = a.length > 1 ? I(a[1]) : s.length - st;
-          if (st < 0 || len < 0 || st + len > s.length) fail();
+          if (st < 0 || len < 0 || st + len > s.length) netError('Substring: argument out of range');
           return s.substr(st, len);
         }
         case 'replace': {
@@ -4533,7 +4848,8 @@ const PsEval = (() => {
         case 'padleft': case 'padright': {
           const w = I(a[0]);
           const c = a.length > 1 ? S(a[1]) : ' ';
-          if (w < 0 || c.length !== 1) fail();
+          if (c.length !== 1) fail();
+          if (w < 0) netError('PadLeft: totalWidth is negative');
           if (w > max) fail();
           this.b.work(w);
           return n === 'padleft' ? s.padStart(w, c) : s.padEnd(w, c);
@@ -4541,6 +4857,9 @@ const PsEval = (() => {
         case 'indexof': case 'lastindexof': {
           const x = S(a[0]);
           if (/[^\x00-\x7f]/.test(x) && !isT(a[0], 'char')) fail();
+          // (A start or a count past the string: .NET throws.)
+          if (a.length > 2 || (n === 'lastindexof' && a.length > 1)) fail();
+          if (a.length > 1) { const st = I(a[1]); if (st < 0 || st > s.length) netError('IndexOf: startIndex out of range'); }
           this.b.work(s.length);
           if (n === 'indexof') return s.indexOf(x, a.length > 1 ? I(a[1]) : 0);
           return a.length > 1 ? ScriptEval.lastIndex(s, x, I(a[1])) : ScriptEval.lastIndex(s, x);
@@ -4550,14 +4869,14 @@ const PsEval = (() => {
         case 'endswith': return s.endsWith(S(a[0]));
         case 'insert': {
           const i = I(a[0]), x = S(a[1]);
-          if (i < 0 || i > s.length) fail();
+          if (i < 0 || i > s.length) netError('Insert: startIndex out of range');
           if (s.length + x.length > max) fail();
           return s.slice(0, i) + x + s.slice(i);
         }
         case 'remove': {
           const i = I(a[0]);
           const len = a.length > 1 ? I(a[1]) : s.length - i;
-          if (i < 0 || len < 0 || i + len > s.length) fail();
+          if (i < 0 || len < 0 || i + len > s.length) netError('Remove: argument out of range');
           return s.slice(0, i) + s.slice(i + len);
         }
         case 'clone': return s;
@@ -4667,13 +4986,14 @@ const PsEval = (() => {
         case 'insert': {
           if (!isT(o, 'arr') || !o.list) fail();
           const i = toInt(a[0]);
-          if (i < 0 || i > o.a.length || o.a.length >= MAX_ARRAY) fail();
+          if (o.a.length >= MAX_ARRAY) fail();
+          if (i < 0 || i > o.a.length) netError('Insert: index out of range');
           this.b.work(o.a.length);
           this.slots(1);
           o.a.splice(i, 0, a[1]);
           return VOID;
         }
-        case 'removeat': if (isT(o, 'arr') && o.list) { const i = toInt(a[0]); if (i < 0 || i >= o.a.length) fail(); this.b.work(o.a.length); o.a.splice(i, 1); return VOID; } return undefined;
+        case 'removeat': if (isT(o, 'arr') && o.list) { const i = toInt(a[0]); if (i < 0 || i >= o.a.length) netError('RemoveAt: index out of range'); this.b.work(o.a.length); o.a.splice(i, 1); return VOID; } return undefined;
         case 'clear': if (isT(o, 'arr') && o.list) { o.a.length = 0; return VOID; } return undefined;
         default: return undefined;
       }
@@ -4814,6 +5134,7 @@ const PsEval = (() => {
       if (!isT(o, 'obj') || o.cls !== 'stream') fail();
       const b = this.streamBytes(o);
       const rest = b.subarray(Math.min(o.pos, b.length));
+      this.touch(o);
       o.pos = b.length;
       return rest;
     }
@@ -4835,6 +5156,7 @@ const PsEval = (() => {
           if (off < 0 || cnt < 0 || off + cnt > buf.b.length) fail();
           const b = this.streamBytes(o);
           const k = Math.max(0, Math.min(cnt, b.length - o.pos));
+          this.touch(buf);
           buf.b.set(b.subarray(o.pos, o.pos + k), off);
           o.pos += k;
           this.b.work(k);
@@ -4855,6 +5177,7 @@ const PsEval = (() => {
     }
 
     writeStream(d, b) {
+      this.touch(d);
       const need = d.pos + b.length;
       if (need > this.maxBytes()) fail();
       if (need > d.data.length) {
@@ -4934,8 +5257,8 @@ const PsEval = (() => {
         case 'text.regularexpressions.regex': return this.regexStatic(n, a, node);
         case 'array':
           if (n === 'reverse' && a.length === 1) {
-            if (isT(a[0], 'arr')) { this.b.work(a[0].a.length); a[0].a.reverse(); return VOID; }
-            if (isT(a[0], 'bytes')) { this.b.work(a[0].b.length); a[0].b.reverse(); return VOID; }
+            if (isT(a[0], 'arr')) { this.touch(a[0]); this.b.work(a[0].a.length); a[0].a.reverse(); return VOID; }
+            if (isT(a[0], 'bytes')) { this.touch(a[0]); this.b.work(a[0].b.length); a[0].b.reverse(); return VOID; }
             fail();
           }
           if (n === 'indexof' && a.length === 2) return this.arrayMethod(a[0], 'indexof', [a[1]], node, scope);
@@ -5196,7 +5519,8 @@ const PsEval = (() => {
     // script (read when it is made, run when it is called).
     scriptBlockFrom(code, node, kind) {
       const prog = this.parseLayer(code);
-      if (!prog) return undefined;
+      // (Code part of which did not read: Create may throw.)
+      if (!prog || prog.opaques) { this.mayThrow(); return undefined; }
       this.noteAssigned(prog);
       const layer = this.recordLayer(node, code, kind, true, prog);
       return { t: 'sb', body: prog.body, params: null, code, layer, prog, src: code };
@@ -5330,12 +5654,13 @@ const PsEval = (() => {
       if (name !== null && name.length > 1024) { this.b.work(name.length); name = null; }
       // Code from outside the script dot-sourced into it (`. $x`,
       // `. .\lib.ps1`) or a module imported may set any variable.
-      if (name === null) { out.unk = true; if (node.invoke === '.') this.opaque(); else this.unfollowed++; return; }
+      if (name === null) { out.unk = true; this.mayThrow(); if (node.invoke === '.') this.opaque(); else this.unfollowed++; return; }
       const r = this.resolveName(name, scope);
       if (r.fn) { this.callFn(r.fn, args, input, scope, out, node); return; }
       const impl = CMDLET_IMPL.get(r.key) || NATIVE.get(r.key);
       if (!impl) {
         out.unk = true;
+        this.mayThrow();
         if (node.invoke === '.' || /\.ps[md]?1$/i.test(name) || r.key === 'import-module') this.opaque();
         return;
       }
@@ -5354,14 +5679,56 @@ const PsEval = (() => {
 
     callFn(fn, args, input, scope, out, node) {
       fn.calls++;
-      if (fn.maybe) { if (out) out.unk = true; return; }
+      // (One of several functions, or none, arms left under the name: each
+      // runs as an arm; none is a command not found, an error.)
+      if (fn.alts) {
+        if (out) out.unk = true;
+        if (fn.alts.includes(null)) this.mayThrow();
+        const arms = fn.alts.filter(Boolean).map(f => ({ k: 'callfn', fn: f, args, input, node }));
+        if (arms.length) this.branchUnknown(arms, fn.alts.includes(null), scope, out);
+        return;
+      }
+      if (fn.maybe) {
+        // (A function a loop cut short may have defined: it, or the one
+        // before it, ran.)
+        if (out) out.unk = true;
+        this.branchUnknown([{ k: 'callfn', fn: Object.assign({}, fn, { maybe: false }), args, input, node }].concat(fn.prev ? [{ k: 'callfn', fn: fn.prev, args, input, node }] : []), !fn.prev, scope, out);
+        return;
+      }
       const body = fn.body;
       const params = fn.params || body.params || [];
-      this.invokeBody(body.body, params, args, input, scope, out, node, false, fn.filter, null);
+      this.invokeBody(body.body, params, args, input, scope, out, node, false, fn.filter, fn.sb || null);
     }
 
     invokeSb(sb, args, input, scope, out, node, dot) {
       this.invokeBody(sb.body, sb.params || [], args, input, scope, out, node, dot, false, sb);
+    }
+
+    // `$sb.Invoke(…)`: the block ends at its first error, which the
+    // caller's statement then has (NetError). Where it may have thrown
+    // without the evaluation following it, it may have ended there: what
+    // it changed is not known on that way (`forgetCatchArm`), and its
+    // value is not known.
+    invokeGuarded(sb, args, scope, node) {
+      const t0 = this.thrown, outer = this.track;
+      const w = { vars: new Map(), env: new Set(), fns: [], objs: new Set(), n: 0, over: false, start: this.serial };
+      let v, err = null;
+      this.track = w;
+      this.tryDepth++;
+      try { v = this.callSbValue(sb, args, scope, node); } catch (e) {
+        if (!(e instanceof NetError || e instanceof Thrown)) throw e;
+        err = e;
+      } finally {
+        this.tryDepth--;
+        this.track = outer;
+        if (outer) this.mergeWrites(w, outer);
+      }
+      const may = this.thrown !== t0;
+      // (It may have ended earlier, where the evaluation did not follow a
+      // throw: on that way what it changed is not known.)
+      if (may) this.branchUnknown([{ k: 'catcharm', w, body: EMPTY_BLOCK }], true, scope, null);
+      if (err) throw err instanceof NetError ? err : new NetError('Invoke: the script block threw');
+      return may ? unk(node) : v;
     }
 
     // A script block's value when called with `args` (`$sb.Invoke(…)`).
@@ -5384,6 +5751,8 @@ const PsEval = (() => {
       if (sb && sb.prog) this.currentProg = sb.prog;
       if (sb && sb.layer) { this.layerDepth++; this.layerStack.push(sb.layer); }
       this.callDepth++;
+      const trap = hasTrap(stmts);
+      if (trap) this.traps++;
       try {
         // Parameters: by name, then by position; the rest are $args.
         const names = params.map(p => p.name);
@@ -5436,6 +5805,7 @@ const PsEval = (() => {
         if (e === FAIL || e instanceof Thrown) { this.mayThrow(); if (out) out.unk = true; return; }
         throw e;
       } finally {
+        if (trap) this.traps--;
         this.callDepth--;
         this.depth = d0;
         this.currentProg = savedProg;
@@ -5509,7 +5879,9 @@ const PsEval = (() => {
         return;
       }
       const prog = this.parseLayer(code);
-      if (!prog) { if (out) out.unk = true; this.opaque(); return; }
+      // (Code the parser could not read: PowerShell may not read it either,
+      // and Invoke-Expression throws.)
+      if (!prog) { if (out) out.unk = true; this.opaque(); this.mayThrow(); return; }
       this.noteAssigned(prog);
       const layer = this.recordLayer(node, code, kind, built, prog);
       const savedProg = this.currentProg;
@@ -5520,14 +5892,20 @@ const PsEval = (() => {
       let sc = scope;
       if (fresh) { if (this.track) this.track.over = true; this.global = newScope(null, this); sc = this.global; }
       const d0 = this.depth;
+      const trap = hasTrap(prog.body);
+      if (trap) this.traps++;
       try {
+        // (Code part of which did not read: PowerShell may refuse all of
+        // it, and run none. It runs as an arm.)
+        if (prog.opaques) { this.mayThrow(); if (out) out.unk = true; this.branchUnknown([{ k: 'block', body: prog.body }], true, sc, out); return; }
         const r = this.execList(prog.body, sc, out);
         if (r && r.unknown && out) out.unk = true;
       } catch (e) {
         this.depth = d0;
-        if (isStackError(e) || e === FAIL || e instanceof Thrown) { if (out) out.unk = true; return; }
+        if (isStackError(e) || e === FAIL || e instanceof Thrown) { if (out) out.unk = true; if (!isStackError(e)) this.mayThrow(); return; }
         throw e;
       } finally {
+        if (trap) this.traps--;
         this.layerStack.pop();
         this.layerDepth--;
         this.currentProg = savedProg;
@@ -5842,7 +6220,7 @@ const PsEval = (() => {
     'get-childitem'(c) { itemCmd.call(this, c, 'get'); },
     'get-content'(c) { itemCmd.call(this, c, 'content'); },
     'set-item'(c) { itemCmd.call(this, c, 'set'); },
-    'new-item'(c) { itemCmd.call(this, c, 'set'); },
+    'new-item'(c) { itemCmd.call(this, c, 'set', true); },
     'set-content'(c) { itemCmd.call(this, c, 'set'); },
 
     'set-alias'(c) { aliasCmd.call(this, c); },
@@ -5973,17 +6351,27 @@ const PsEval = (() => {
 
   // `variable:` / `env:` paths for Get-Item, Get-ChildItem, Get-Content,
   // Set-Item, New-Item, Set-Content. Anything else is a file: unknown.
-  function itemCmd(c, how) {
+  function itemCmd(c, how, isNew) {
     const b = this.bind(c.args, { params: ['path', 'literalpath', 'value', 'name', 'itemtype', 'filter', 'include', 'exclude'], switches: ['force', 'recurse', 'name', 'passthru'], pos: ['path', 'value'] });
     let p = b.get('path');
     if (p === undefined) p = b.get('literalpath');
     // (A path not known, or a function or alias written through the
     // provider: not followed. A file is outside the evaluation.)
-    if (typeof p !== 'string') { if (how !== 'set') c.out.unk = true; else this.unfollowed++; return; }
+    if (typeof p !== 'string') { if (how !== 'set') c.out.unk = true; else { this.unfollowed++; this.setFunction(null, null, c.scope, true, c.node); } return; }
+    const fm = /^function:\\?(.*)$/i.exec(p);
+    if (fm && how === 'set') {
+      let name = fm[1];
+      if (b.named.has('name')) { const nm = b.get('name'); name = typeof nm === 'string' ? (name ? name + '\\' : '') + nm : null; }
+      let v = b.named.has('value') ? b.get('value') : null;
+      if (!b.named.has('value') && c.input) v = c.input.unk ? unk(c.node) : c.input.a[0];
+      const force = b.get('force');
+      this.setFunction(name || null, v, c.scope, !isNew || (force !== undefined && truthy(force) !== false), c.node);
+      return;
+    }
     const m = /^(variable|env):\\?(.*)$/i.exec(p);
     if (!m) {
       if (how !== 'set') c.out.unk = true;
-      else if (/^(?:function|alias):/i.test(p)) this.unfollowed++;
+      else if (/^alias:/i.test(p)) this.unfollowed++;
       return;
     }
     const drive = lower(m[1]);
@@ -6398,14 +6786,16 @@ const PsEval = (() => {
         if (!prog) continue;
         vm.currentProg = prog;
         vm.depth = 0;
-        try { vm.execList(prog.body, vm.global, null); } catch (e) { vm.depth = 0; if (e instanceof Thrown || e === FAIL) continue; throw e; }
+        const trap = hasTrap(prog.body);
+        if (trap) vm.traps++;
+        try { vm.execList(prog.body, vm.global, null); } catch (e) { vm.depth = 0; if (e instanceof Thrown || e === FAIL || e instanceof NetError) continue; throw e; } finally { if (trap) vm.traps--; }
       }
       // Functions the script defined and never called: once, with unknown
       // arguments, so what is constant inside them still resolves.
       budget.capped(ScriptEval.VISIT_STEPS, () => {
         if (!vm.global.fns) return;
         for (const fn of vm.global.fns.values()) {
-          if (fn.calls > 0) continue;
+          if (fn.calls > 0 || fn.alts) continue;
           const params = fn.params || fn.body.params || [];
           const sink = new Out();
           try { vm.invokeBody(fn.body.body, params, params.map(() => ({ v: unk(null) })), null, vm.global, sink, fn.body, false, false, null); } catch (e) { vm.depth = 0; if (e instanceof BudgetError || isStackError(e)) throw e; }

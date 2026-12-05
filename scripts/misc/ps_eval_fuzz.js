@@ -1,0 +1,247 @@
+#!/usr/bin/env node
+'use strict';
+// ps_eval_fuzz.js — differential fuzzing of the PowerShell evaluator
+// (PsEval, src/decoders/ps-obfuscation.js) against pwsh 7.
+//
+//   node scripts/misc/ps_eval_fuzz.js                  # seeds 1..400
+//   node scripts/misc/ps_eval_fuzz.js 1000 1           # 1000 seeds from 1
+//   node scripts/misc/ps_eval_fuzz.js 400 1 --vs /path/to/main   # and another tree, seed by seed
+//   node scripts/misc/ps_eval_fuzz.js 400 1 --json out.json      # each seed's outcome
+//   node scripts/misc/ps_eval_fuzz.js 1 18 --show      # one seed: the program, pwsh's line, the evaluator's
+//   node scripts/misc/ps_eval_fuzz.js 400 1 --keep dir # write each wrong program there
+//   PWSH=/path/to/pwsh REPO=/path/to/tree node scripts/misc/ps_eval_fuzz.js
+//
+// Each seed makes a small inert program: strings, hashtables, arrays, an
+// ArrayList and a [pscustomobject] built and changed in place; .NET string
+// methods given arguments that may be out of range, conversions that may
+// fail, a duplicate Hashtable.Add, an index past an array's end; branches,
+// `switch`, loops, functions, script blocks (called and dot-sourced),
+// `try` / `catch` / `finally` and `throw`, on `$args.Count`, which the
+// evaluator does not know. pwsh runs it (each program in a runspace of
+// its own, with no argument, then with one) and the last `OUT:` line it
+// writes is the value; the evaluator runs it and writes the script back.
+// When the final `Write-Output` comes back as one literal, the evaluator
+// claims to know the value: it must be pwsh's with no argument
+// ("wrong" when not), and with one ("unsound" when only that differs:
+// the value depends on what the evaluator does not know). A value it
+// leaves unresolved is neither.
+//
+// pwsh runs with -NoProfile -NonInteractive; the programs touch nothing
+// outside themselves (no file, network, process or registry) and write
+// with Write-Output only. Without pwsh the run says so and does nothing.
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const cp = require('node:child_process');
+
+const PWSH = process.env.PWSH || path.join(os.homedir(), 'tools', 'loupe', 'deobf', 'pwsh', 'pwsh');
+function havePwsh() { try { return fs.statSync(PWSH).isFile(); } catch (e) { return false; } }
+
+let rnd;
+function rng(seed) {
+  let s = seed >>> 0 || 1;
+  return () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; };
+}
+const pick = (a) => a[Math.floor(rnd() * a.length)];
+const U = () => pick(['$args.Count -eq 0', '$args.Count -gt 0', '$n -lt 1', '$n -ge 1', '($args.Count % 2) -eq 1']);
+const L = () => "'" + pick(['x', 'y', 'z', 'q', 'xy', 'p', '']) + "'";
+let fnN = 0;
+
+// What a statement does, by kind. All of it is inert.
+function simple(d) {
+  const i = Math.floor(rnd() * 5);
+  const opts = [
+    '$a += ' + L(), '$b = $a + ' + L(), '$h.k = ' + L(), "$h['k'] = " + L(), '$h.k += ' + L(), "$h.Remove('k')", "$h.Add('j', " + L() + ')',
+    "$h['j'] = $a", '[void]$l.Add(' + L() + ')', '$l.Insert(0, ' + L() + ')', '$l.RemoveAt(0)', '$l.Reverse()', '[void]$l.Add($a)', '$l[0] = ' + L(),
+    '$arr += ' + L(), '$arr[0] = ' + L(), '$arr[' + i + '] = ' + L(), '$o.k = ' + L(), '$o.k += $b',
+    '$b = $a.Substring(' + i + ')', '$b = $a.Substring(1, ' + i + ')', '$b = $a.Insert(' + i + ", 'i')", '$b = $a.Remove(0, ' + i + ')',
+    "$b = $a.PadLeft(" + (i + 2) + ", '.')", '$b = $a.ToUpper()', "$b = [string]$a.IndexOf('x')", "$b = [string]$a.IndexOf('y', " + i + ')',
+    "$b = $a.Replace('x', 'Y')", "$b = $a -replace 'x', 'Y'", "$b = ($a -split 'x') -join '-'", '$b = [string]$a[' + (i - 2) + ']',
+    "$b = '{0}-{1}' -f $a, $b", '$b = "[$a]"', '$c = [char](65 + $a.Length)', '$b = [string][char](' + pick(['66', '70000', '-1', "'q'", "'qq'"]) + ')',
+    "$b = [string]$h.ContainsKey('k')", '$b = $h.k + $o.k', '$b = $z.Trim()', '$b = [string]($l.Count)', '$b = [string](10 / ' + pick(['2', '0', '$l.Count', '$arr.Count']) + ')',
+    '$a = $a.Trim(' + L() + ')', '$b = $a * 2',
+    // String building a dropper uses: -f, -join, -split, -replace with a
+    // pattern, char codes and -bxor, Base64, encodings, iex of built code.
+    "$b = (([char[]]$a) | ForEach-Object { [char]([int]$_ -bxor " + (1 + i) + ") }) -join ''", "$b = -join ($a.ToCharArray() | ForEach-Object { $_ })",
+    "$b = ($a.ToCharArray() | Where-Object { $_ -ne 'q' }) -join ''", "$b = [string]::Join('+', @($a, $b))", "$b = $a -replace '[xy]+', '_'",
+    "$b = $a -replace '^(.)', '$1$1'", "$b = @($a -split '') -join '.'", "$b = ($a -split 's', 2) -join ','", "$b = $a -creplace 'S', 'x'",
+    "$b = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($a))", "$b = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(" + pick(["'c3A='", "'@@@'", "'c3'", "'c3A'"]) + '))',
+    "$b = [Text.Encoding]::ASCII.GetString([byte[]](115, " + (100 + i) + '))', "$b = iex \"'$a' + 'e'\"", "$b = Invoke-Expression " + pick(["'1+'", "'2+3'", "'$a.Length'"]),
+    "$b = $a.Split('s')[0]", "$b = '{0}{1}' -f $a", "$b = ($l | ForEach-Object { $_ + 'm' }) -join ''", "$b = $l.ForEach({ $_ }) -join ''",
+    "$b = [string]($a -match 'x')", "$b = [string]$a.Contains('q')", "$h[$a] = 'w'", "$b = [string]$h.Count", "$b = $h['missing']", '$b = $a.Length.ToString()',
+    "$b = [string]([int]'" + pick(['12', 'x', '0x1f', ' 7 ']) + "' + 1)", "$b = [string]$arr[" + pick(['-1', '0', '9']) + ']',
+    "$function:fz = { 'F' }; $b = fz", "Set-Item -Path function:fz -Value { 'G' }; $b = fz", "$b = & { param($p) $p + 'k' } $a",
+  ];
+  return pick(opts);
+}
+
+function stmt(d, inLoop, inFn) {
+  const r = rnd();
+  if (d > 3 || r < 0.40) return simple(d);
+  if (r < 0.50) return 'if (' + U() + ') { ' + block(d + 1, inLoop, inFn) + ' } ' + (rnd() < 0.3 ? 'elseif (' + U() + ') { ' + block(d + 1, inLoop, inFn) + ' } ' : '') + 'else { ' + block(d + 1, inLoop, inFn) + ' }';
+  if (r < 0.53) return 'if (' + U() + ') { ' + block(d + 1, inLoop, inFn) + ' }';
+  if (r < 0.57 && inLoop) return 'if (' + U() + ') { ' + pick(['break', 'continue']) + ' }';
+  if (r < 0.59 && inFn) return 'if (' + U() + ') { return $a }';
+  if (r < 0.63) { const v = '$i' + d; return 'for (' + v + ' = 0; ' + v + ' -lt ' + (1 + Math.floor(rnd() * 3)) + '; ' + v + '++) { ' + block(d + 1, true, inFn) + ' }'; }
+  if (r < 0.66) { const v = '$w' + d; return v + ' = 0; while (' + v + ' -lt ' + (1 + Math.floor(rnd() * 2)) + ') { ' + v + '++; ' + block(d + 1, true, inFn) + ' }'; }
+  if (r < 0.69) return "foreach ($e" + d + " in @('p', 'q')) { $a += $e" + d + '; ' + block(d + 1, true, inFn) + ' }';
+  if (r < 0.73) return 'switch (' + pick(['$args.Count', '$n', "'lit'", '1']) + ') { 0 { ' + block(d + 1, inLoop, inFn) + ' } 1 { ' + block(d + 1, inLoop, inFn) + " } 'lit' { " + block(d + 1, inLoop, inFn) + ' } default { ' + block(d + 1, inLoop, inFn) + ' } }';
+  if (r < 0.80) return 'try { ' + block(d + 1, inLoop, inFn) + (rnd() < 0.4 ? '; if (' + U() + ") { throw 'e' }" : '') + " } catch { $a += 'c' }" + (rnd() < 0.3 ? ' finally { ' + block(d + 1, false, false) + ' }' : '');
+  if (r < 0.83) return 'try { ' + block(d + 1, inLoop, inFn) + ' } finally { ' + block(d + 1, false, false) + ' }';
+  if (r < 0.88 && !inFn) { const f = 'f' + (fnN++); return 'function ' + f + ' { ' + block(d + 1, false, true) + ' ; return $a }; $a = ' + f; }
+  if (r < 0.92) return '$sb = { ' + block(d + 1, false, false) + ' }; ' + pick(['& $sb', '. $sb', '$null = $sb.Invoke()']);
+  if (r < 0.95) return '$e = ' + pick(['$a', '$h.k', "'k'"]) + '; if ($e -eq ' + L() + ') { ' + block(d + 1, inLoop, inFn) + ' }';
+  if (r < 0.96) return 'switch (@(' + pick(["'x', 'y'", '$a, $b', '1, $n']) + ')) { ' + pick(["'x'", '1', "'s'"]) + ' { ' + block(d + 1, inLoop, inFn) + ' } default { ' + block(d + 1, inLoop, inFn) + ' } }';
+  if (r < 0.97) return '$v = if (' + U() + ") { 'Y' } else { $a }; $a += $v";
+  if (r < 0.98) return '$a = ' + pick(['$a', '$h.k']) + ' + $(if (' + U() + ") { 'T' } else { 'F' })";
+  return simple(d);
+}
+
+function block(d, inLoop, inFn) {
+  const n = 1 + Math.floor(rnd() * 3);
+  const out = [];
+  for (let i = 0; i < n; i++) out.push(stmt(d, inLoop, inFn));
+  return out.join('; ');
+}
+
+function prog() {
+  fnN = 0;
+  const head = "$n = $args.Count; $a = 's'; $b = ''; $h = @{ k = 'v' }; $l = New-Object System.Collections.ArrayList; [void]$l.Add('h'); $arr = @('h', 'i'); $o = [pscustomobject]@{ k = 'v' }\n"
+    + (rnd() < 0.15 ? "$ErrorActionPreference = '" + pick(['Stop', 'SilentlyContinue', 'Continue']) + "'\n" : '');
+  return head + block(0, false, false) + '\n' + block(0, false, false)
+    + "\nWrite-Output ('OUT:' + $a + '|' + $b + '|' + $h.k + '|' + $h.j + '|' + ($l -join ',') + '|' + ($arr -join ',') + '|' + $o.k)\n";
+}
+
+// The final statement written back as one literal: the value.
+function unlit(s) {
+  const t = s.trim();
+  let m = /^Write-Output\s+'((?:[^']|'')*)'$/.exec(t);
+  let v = m ? m[1].replace(/''/g, "'") : null;
+  if (!m) { m = /^Write-Output\s+([^\s'"`$(){}@,;|&<>#]+)$/.exec(t); v = m ? m[1] : null; }
+  return v !== null && v.startsWith('OUT:') ? v.slice(4) : null;
+}
+
+// pwsh on each program, no argument then one: the last OUT: line of each
+// ('!THROW' when the program ended on an error, '!NOOUT', '!TIMEOUT').
+// (Each program runs in a runspace of its own, as a script: an error
+// ends its statement and the script goes on; a `throw` not caught, or an
+// error under $ErrorActionPreference = 'Stop', ends it.)
+const DRIVER = `param([string]$In, [string]$Out)
+$res = New-Object System.Collections.Generic.List[string]
+foreach ($line in [IO.File]::ReadAllLines($In)) {
+  $code = ($line | ConvertFrom-Json).code
+  $r = @()
+  foreach ($argc in 0, 1) {
+    $rs = [runspacefactory]::CreateRunspace(); $rs.Open()
+    $ps = [powershell]::Create(); $ps.Runspace = $rs
+    [void]$ps.AddScript($code)
+    if ($argc -eq 1) { [void]$ps.AddArgument('a1') }
+    $h = $ps.BeginInvoke()
+    $v = $null
+    if (-not $h.AsyncWaitHandle.WaitOne(10000)) { $ps.Stop(); $v = '!TIMEOUT' }
+    else { try { $o = $ps.EndInvoke($h); $last = $null; foreach ($x in $o) { $s = [string]$x; if ($s.StartsWith('OUT:')) { $last = $s.Substring(4) } }; if ($null -eq $last) { $v = '!NOOUT' } else { $v = $last } } catch { $v = '!THROW ' + $_.Exception.Message } }
+    $ps.Dispose(); $rs.Dispose()
+    $r += ,$v
+  }
+  $res.Add((ConvertTo-Json -Compress -InputObject @($r[0], $r[1])))
+}
+[IO.File]::WriteAllLines($Out, $res)
+`;
+
+function runPwsh(srcs) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'psfuzz-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'drv.ps1'), DRIVER);
+    fs.writeFileSync(path.join(dir, 'in.jsonl'), srcs.map(code => JSON.stringify({ code })).join('\n') + '\n');
+    const p = cp.spawnSync(PWSH, ['-NoProfile', '-NonInteractive', '-File', path.join(dir, 'drv.ps1'), '-In', path.join(dir, 'in.jsonl'), '-Out', path.join(dir, 'out.jsonl')],
+      { encoding: 'utf8', timeout: 60000 + srcs.length * 25000, maxBuffer: 64 * 1048576, env: Object.assign({}, process.env, { POWERSHELL_TELEMETRY_OPTOUT: '1', POWERSHELL_UPDATECHECK: 'Off' }) });
+    if (p.status !== 0) throw new Error('pwsh failed: ' + (p.stderr || p.error || '').toString().slice(0, 400));
+    return fs.readFileSync(path.join(dir, 'out.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+function judge(Lp, src, out, out1, log, seed) {
+  const b = Lp.ScriptEval.makeBudget({ ms: 20000 });
+  const t0 = Date.now();
+  let r;
+  try { r = Lp.PsEval.run([src], b)[0]; } catch (e) { log('THROW seed ' + seed + ' ' + (e && e.message)); return { k: 'throw' }; }
+  const ms = Date.now() - t0;
+  const line = r.text.trim().split('\n').pop();
+  const v = unlit(line);
+  const o = { ms, v, r, line };
+  if (v === null) o.k = 'unresolved';
+  else if (v === out && out1 !== out) o.k = 'unsound';
+  else if (v === out) o.k = 'right';
+  else o.k = 'wrong';
+  return o;
+}
+
+function fuzz(Lp, opts) {
+  const o = opts || {};
+  const START = o.start || 1, SEEDS = o.seeds || 400, KEEP = o.keep || null, SHOW = !!o.show, VS = o.vs || null;
+  const log = o.log || (() => {});
+  let wrong = 0, unsound = 0, resolved = 0, total = 0, slow = 0, skipped = 0;
+  const other = { wrong: 0, unsound: 0, resolved: 0, worse: 0, better: 0 };
+  const seeds = {};
+  const BATCH = 500;
+  for (let base = START; base < START + SEEDS; base += BATCH) {
+    const n = Math.min(BATCH, START + SEEDS - base);
+    const srcs = [];
+    for (let seed = base; seed < base + n; seed++) { rnd = rng(seed * 7919 + 17); srcs.push(prog()); }
+    const outs = runPwsh(srcs);
+    for (let k = 0; k < n; k++) {
+      const seed = base + k, src = srcs[k];
+      const [out, out1] = outs[k] || ['!MISSING', '!MISSING'];
+      // (A program pwsh did not finish, or whose last line it did not
+      // write: no value to compare with.)
+      if (/^!/.test(out) || /^!/.test(out1)) { seeds[seed] = 'pwsh:' + out; skipped++; if (SHOW) log('--- seed ' + seed + ' (pwsh ' + out + ' / ' + out1 + ')\n' + src); continue; }
+      total++;
+      const j = judge(Lp, src, out, out1, log, seed);
+      if (j.k === 'throw') { seeds[seed] = 'throw'; continue; }
+      if (j.ms > 3000) { slow++; log('SLOW seed ' + seed + ' ' + j.ms + ' ms'); }
+      if (SHOW) log('--- seed ' + seed + '\n' + src + 'pwsh: ' + out + ' / ' + out1 + '\neval: ' + j.line + (j.r.stopped ? '  (stopped: ' + j.r.stopped + ')' : ''));
+      seeds[seed] = j.k;
+      if (j.k !== 'unresolved') resolved++;
+      if (j.k === 'unsound') { unsound++; log('UNSOUND seed ' + seed + ' pwsh(0)=' + JSON.stringify(out) + ' pwsh(1)=' + JSON.stringify(out1) + ' eval=' + JSON.stringify(j.v)); }
+      if (j.k === 'wrong') {
+        wrong++;
+        if (KEEP) { fs.mkdirSync(KEEP, { recursive: true }); fs.writeFileSync(path.join(KEEP, 'wrong-' + seed + '.ps1'), src); }
+        log('WRONG seed ' + seed + ' pwsh=' + JSON.stringify(out) + ' eval=' + JSON.stringify(j.v) + ' stopped=' + j.r.stopped);
+      }
+      if (VS) {
+        const m = judge(VS, src, out, out1, () => {}, seed);
+        if (m.k !== 'unresolved' && m.k !== 'throw') other.resolved++;
+        if (m.k === 'wrong') other.wrong++;
+        if (m.k === 'unsound') other.unsound++;
+        const bad = (x) => x === 'wrong' || x === 'unsound';
+        if (bad(j.k) && !bad(m.k)) { other.worse++; log('WORSE seed ' + seed + ' (other tree: ' + m.k + ')'); }
+        if (!bad(j.k) && bad(m.k)) other.better++;
+        seeds[seed] += '/' + m.k;
+      }
+    }
+  }
+  const summary = { start: START, seeds: SEEDS, total, skipped, resolved, wrong, unsound, slow };
+  if (VS) summary.vs = other;
+  return { summary, seeds };
+}
+
+module.exports = { fuzz, havePwsh, prog: (seed) => { rnd = rng(seed * 7919 + 17); return prog(); } };
+
+if (require.main === module) {
+  const argv = process.argv.slice(2);
+  const flag = (n) => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : null; };
+  const nums = argv.filter((a, i) => /^\d+$/.test(a) && !/^--(?:json|keep|vs)$/.test(argv[i - 1] || ''));
+  if (!havePwsh()) { console.log('pwsh not found at ' + PWSH + ' (set PWSH): nothing run'); process.exit(0); }
+  const REPO = process.env.REPO || path.resolve(__dirname, '..', '..');
+  const { loadLoupe } = require(path.join(REPO, 'scripts', 'misc', 'deobf_depth.js'));
+  const vsTree = flag('--vs');
+  const vs = vsTree ? require(path.join(path.resolve(vsTree), 'scripts', 'misc', 'deobf_depth.js')).loadLoupe({}) : null;
+  const res = fuzz(loadLoupe({}), {
+    seeds: +(nums[0] || 400), start: +(nums[1] || 1), vs, keep: flag('--keep'), show: argv.includes('--show'), log: (l) => console.log(l),
+  });
+  console.log(JSON.stringify(res.summary));
+  const out = flag('--json');
+  if (out) fs.writeFileSync(out, JSON.stringify(res, null, 1));
+  process.exitCode = res.summary.wrong || res.summary.unsound || (res.summary.vs && res.summary.vs.worse) ? 1 : 0;
+}
