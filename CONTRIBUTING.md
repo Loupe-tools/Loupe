@@ -925,8 +925,11 @@ keep:
   leave it the same shape). Code that could have written anything and
   was not run (an arm too deep to run, a loop that does not settle:
   `havoc`) leaves what it can reach unknown, built-ins and what bound
-  functions keep included (`loseBuiltins`); a script that writes a
-  prototype makes that method of the built-ins unknown. A loop on unknown
+  functions keep included (`loseBuiltins`). A name a script writes on a
+  built-in prototype is that prototype's (`String.prototype.x`: strings
+  only; `Object.prototype.x`: every value): the built-in of that name is
+  no longer used, the script's own method is called, and an object made
+  by `new F()` inherits from `F.prototype`. A loop on unknown
   values runs its passes as arms until a pass changes nothing; what
   follows an unknown exit in its list runs as an arm (JavaScript). A
   place that may have thrown without the evaluator following it (a call
