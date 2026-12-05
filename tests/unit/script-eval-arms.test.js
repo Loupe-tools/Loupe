@@ -182,6 +182,13 @@ test('JS: built-ins the model does not have leave what they are handed not known
   jsIs("function m(a) { if (" + U + ") delete arguments[0]; arguments[0] = 'n'; return a; }\nWScript.Echo(m('p'));", null);
 });
 
+test('JS arms: names added in different orders on two arms: their order is not known (node: y,x with no argument, x,y with one)', () => {
+  jsIs('var u = ' + U + ";\nvar o = {};\nif (u) { o.x = 1; o.y = 2; } else { o.y = 2; o.x = 1; }\nWScript.Echo(Object.keys(o).join());", null);
+  jsIs('var u = ' + U + ";\nvar o = {};\nif (u) { o.x = 1; o.y = 2; } else { o.y = 2; o.x = 1; }\nvar s = ''; for (var k in o) { s += k; }\nWScript.Echo(s);", null);
+  // The same order on both: known (node: x,y,3).
+  jsIs('var u = ' + U + ";\nvar o = {};\nif (u) { o.x = 1; o.y = 2; } else { o.x = 3; o.y = 4; }\no[3] = 0;\nWScript.Echo(Object.keys(o).join());", '3,x,y');
+});
+
 test('JS arrays: holes are not items (node: 0,2 / 0,2|1--3|3 / 0,2 / 8,,12|3 / 5)', () => {
   jsIs('var a = [1, , 3];\nWScript.Echo(Object.keys(a).join());', '0,2');
   jsIs("var b = [1, 2, 3]; delete b[1];\nWScript.Echo(Object.keys(b).join() + '|' + b.join('-') + '|' + b.length);", '0,2|1--3|3');

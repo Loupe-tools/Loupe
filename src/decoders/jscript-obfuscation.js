@@ -71,6 +71,9 @@ const JsEval = (() => {
   // (A property map a merge may have given such a value is marked, `mm`;
   // one never marked has none, and is not read.)
   const hasMissing = (o) => {
+    // (Or its names' order not known, `ko`: arms that added them in
+    // different orders.)
+    if (o.p instanceof Map && o.p.ko) return true;
     if (!(o.p instanceof Map) || !o.p.mm) return false;
     for (const v of o.p.values()) if (maybeMissing(v)) return true;
     o.p.mm = false;
@@ -1497,7 +1500,7 @@ const JsEval = (() => {
       return {
         t: o.t, node: o.node,
         a: Array.isArray(o.a) ? o.a.slice() : null,
-        p: o.p instanceof Map ? ((m) => { m.mm = !!o.p.mm; return m; })(new Map(o.p)) : null,
+        p: o.p instanceof Map ? ((m) => { m.mm = !!o.p.mm; m.ko = !!o.p.ko; return m; })(new Map(o.p)) : null,
         li: o.re ? o.re.lastIndex : 0,
         held: 0,
       };
@@ -1534,7 +1537,7 @@ const JsEval = (() => {
       o.t = s.t;
       o.node = s.node;
       if (s.a) { o.a.length = 0; o.a.length = s.a.length; for (let i = 0; i < s.a.length; i++) if (i in s.a) o.a[i] = s.a[i]; }
-      if (s.p) { o.p.clear(); keysChanged(o.p); for (const [k, v] of s.p) o.p.set(k, v); o.p.mm = !!s.p.mm; }
+      if (s.p) { o.p.clear(); keysChanged(o.p); for (const [k, v] of s.p) o.p.set(k, v); o.p.mm = !!s.p.mm; o.p.ko = !!s.p.ko; }
       if (o.re) o.re.lastIndex = s.li;
     }
 
@@ -1551,6 +1554,10 @@ const JsEval = (() => {
         if (x.p.size !== y.p.size) return false;
         this.b.tick(1 + (x.p.size >>> 1));
         for (const [k, v] of x.p) if (!y.p.has(k) || !this.same(v, y.p.get(k))) return false;
+        // (The same names in another order: another state, `Object.keys`.)
+        if (!!x.p.ko !== !!y.p.ko) return false;
+        const yk = y.p.keys();
+        for (const k of x.p.keys()) if (yk.next().value !== k) return false;
       }
       return true;
     }
@@ -2506,7 +2513,15 @@ const JsEval = (() => {
       }
       const vary = (vals) => (strict ? unk(LOST) : this.join(vals, loose));
       const out = { t: s0.t, node: s0.node, a: s0.a && s0.a.slice(), p: s0.p && new Map(s0.p), li: s0.li, held: 0 };
-      if (out.p) out.p.mm = states.some(x => x.p && x.p.mm);
+      if (out.p) {
+        out.p.mm = states.some(x => x.p && x.p.mm);
+        // (Names the states hold in different orders: their order is not
+        // known. Integer names are listed in order whatever the order.)
+        const order = (p) => Array.from(p.keys()).filter(k => !isIndex(k));
+        const o0 = order(s0.p);
+        this.b.work(o0.length * states.length);
+        out.p.ko = states.some(x => x.p && (x.p.ko || ((a) => { const common = a.filter(k => s0.p.has(k)); const c0 = o0.filter(k => x.p.has(k)); return common.some((k, i) => k !== c0[i]); })(order(x.p))));
+      }
       if (out.a) {
         this.b.work(out.a.length * states.length);
         for (let i = 0; i < out.a.length; i++) {
