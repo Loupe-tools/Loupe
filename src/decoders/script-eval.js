@@ -460,9 +460,10 @@ const ScriptEval = (() => {
   //
   // `regexShape` refuses it: how its quantifiers share the subject has no
   // small bound in general (`a*a*a*b` on n `a`s tries about n³ / 6
-  // ways). On a given subject it may still be cheap: a check of a
-  // function's own text (`\w+ *\(\) *{\w+ *['|"].+['|"];? *}`) tries a
-  // few hundred. `regexTree` reads such a pattern (the same subset as
+  // ways). On a given subject it may still be cheap: a check that a
+  // function's own text is still one line (a word, spaces, parentheses, a
+  // brace, a quoted string: seven unbounded quantifiers) tries a few
+  // hundred. `regexTree` reads such a pattern (the same subset as
   // `regexShape`: no quantified group, back-reference, look-around or
   // `u` flag) and `regexWays` counts, on the subject, every step the
   // backtracking engine could take: from every start, every count of
@@ -488,7 +489,7 @@ const ScriptEval = (() => {
     // One character `k`; case-insensitive: its other case, and anything
     // past ASCII (not read here: taken to match).
     const one = (k) => (ic ? (c) => c === k || c > 127 || k > 127 || lower(c) === lower(k) : (c) => c === k);
-    const hex = (at, len) => (new RegExp('^[0-9a-fA-F]{' + len + '}$').test(src.substr(at, len)) ? parseInt(src.substr(at, len), 16) : -1); /* safeRegex: builtin */
+    const hex = (at, len) => { const t = src.substr(at, len); return t.length === len && /^[0-9a-fA-F]+$/.test(t) ? parseInt(t, 16) : -1; };
     // An escape at `i` (past the backslash) that stands for one character
     // in a class or out of one: its code, or -1.
     const escChar = (inClass) => {

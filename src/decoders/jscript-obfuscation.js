@@ -4198,7 +4198,18 @@ const JsEval = (() => {
     if (fn.strict !== undefined) return fn.strict;
     const dir = (list) => { for (const st of list || []) { if (!st || st.k !== 'expr' || st.x.k !== 'lit' || typeof st.x.v !== 'string') return false; if (st.x.v === 'use strict') return true; } return false; };
     let strict = dir(fn.body && fn.body.body);
-    if (!strict && typeof fn.src === 'string') strict = /^(?:\s|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*['"]use strict['"]/.test(fn.src.slice(0, 4096));
+    if (!strict && typeof fn.src === 'string') {
+      // (The text's first statement, past white space and comments.)
+      const t = fn.src.slice(0, 4096);
+      let i = 0;
+      for (;;) {
+        while (i < t.length && /\s/.test(t[i])) i++;
+        if (t.startsWith('//', i)) { const e = t.indexOf('\n', i); if (e < 0) break; i = e + 1; continue; }
+        if (t.startsWith('/*', i)) { const e = t.indexOf('*/', i + 2); if (e < 0) break; i = e + 2; continue; }
+        break;
+      }
+      strict = t.startsWith("'use strict'", i) || t.startsWith('"use strict"', i);
+    }
     fn.strict = strict;
     return strict;
   }
