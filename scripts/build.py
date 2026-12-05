@@ -114,7 +114,6 @@ tldts_js     = read('vendor/tldts.min.js')
 import re as _re
 tldts_js = _re.sub(r'\n?//[#@]\s*sourceMappingURL=\S+', '', tldts_js)
 pako_js      = read('vendor/pako.min.js')
-lzma_js      = read('vendor/lzma-d-min.js')
 jsqr_js      = read('vendor/jsqr.min.js')
 
 # HTML ends a <script> at the first </script>, including type=text/plain
@@ -124,7 +123,7 @@ for _slot_name, _slot_src in (
     ('jszip', jszip), ('xlsx', xlsx_js), ('pdf', pdf_js),
     ('pdf-worker', pdf_wrk_js), ('hljs', highlight_js),
     ('utif', utif_js), ('exifr', exifr_js), ('tldts', tldts_js),
-    ('pako', pako_js), ('lzma', lzma_js), ('jsqr', jsqr_js),
+    ('pako', pako_js), ('jsqr', jsqr_js),
 ):
     if _slot_src and '</script' in _slot_src.lower():
         raise SystemExit(
@@ -514,8 +513,8 @@ from build.js_sources import _DETECTOR_FILES, WORKER_BUNDLES  # noqa: E402
 #                        `Object.assign(App.prototype, …)` mixin has
 #                        landed its methods on the prototype.
 #   • Group C — heavy renderer-only vendors (JSZip / SheetJS / pdf.js /
-#                        highlight.js / UTIF / exifr / tldts / pako / LZMA
-#                        / jsQR). Emitted *after* the App `<script>` so
+#                        highlight.js / UTIF / exifr / tldts / pako /
+#                        jsQR). Emitted *after* the App `<script>` so
 #                        their compile cost no longer blocks
 #                        `App._setupDrop()` from binding listeners. They
 #                        live as plain `read()` constants in this file —
@@ -915,8 +914,7 @@ if NODE_BUILD:
         'vendor/pdf.min.js': pdf_js, 'vendor/pdf.worker.min.js': pdf_wrk_js,
         'vendor/highlight.min.js': highlight_js, 'vendor/utif.min.js': utif_js,
         'vendor/exifr.min.js': exifr_js, 'vendor/tldts.min.js': tldts_js,
-        'vendor/pako.min.js': pako_js, 'vendor/lzma-d-min.js': lzma_js,
-        'vendor/jsqr.min.js': jsqr_js,
+        'vendor/pako.min.js': pako_js, 'vendor/jsqr.min.js': jsqr_js,
     }
     _node_src = node_bundle_source(
         read=read, version=VERSION, default_yara_js=default_yara_js,
@@ -1279,11 +1277,6 @@ HTML = f"""<!DOCTYPE html>
   <!-- pako — zlib / gzip. -->
   <script>
 {pako_js}
-  </script>
-
-  <!-- LZMA — 7-Zip headers. -->
-  <script>
-{lzma_js}
   </script>
 
   <!-- jsQR — QR codes in images, PDFs, and email. -->

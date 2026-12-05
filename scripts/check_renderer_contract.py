@@ -80,6 +80,8 @@ HELPER_FILES = {
     'python-view.js',      # the Python cards of the binary views, the .pyc outline
     'autoit-script.js',    # compiled AutoIt scripts in a PE or a bare .a3x
     'autoit-view.js',      # the AutoIt cards of the PE and .a3x views
+    'go-binary.js',        # a Go program's build info in a PE, ELF or Mach-O
+    'go-view.js',          # the Go cards of the binary views
 }
 
 # ── Regexes (each mirrors a build-time gate from scripts/build.py) ────────

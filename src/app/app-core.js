@@ -65,6 +65,13 @@ class App {
     this._archiveBudget = (typeof ArchiveBudget !== 'undefined')
       ? new ArchiveBudget()
       : null;
+    // What the codecs (src/codecs/) may decode in one top-level load:
+    // PARSER_LIMITS.DECODE_LOAD_BYTES, shared by every decode call in it.
+    // Same lifetime as `_archiveBudget` (reset beside it, one per contents
+    // scan). See `src/codecs/codec-budget.js`.
+    this._decodeBudget = (typeof CodecBudget !== 'undefined')
+      ? new CodecBudget()
+      : null;
     // ── Single global App handle ───────────────────────────────────────
     // A handful of long-lived async tasks (PE/ELF/Mach-O overlay-hash
     // post-paint, worker-manager timeout breadcrumbs) need to reach back
@@ -1541,6 +1548,9 @@ class App {
     // `src/archive-budget.js` (H5).
     if (this._archiveBudget && typeof this._archiveBudget.reset === 'function') {
       this._archiveBudget.reset();
+    }
+    if (this._decodeBudget && typeof this._decodeBudget.reset === 'function') {
+      this._decodeBudget.reset();
     }
     // Repaint breadcrumbs so the trail can't visually outlive the
     // frames it was describing. `_renderBreadcrumbs` is mixed in by

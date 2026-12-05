@@ -449,6 +449,18 @@ APP_JS_FILES = [
     'src/worker-manager.js',
 
     'src/decompressor.js',
+    # src/codecs/ — the decoders other than inflate: pure, bounded,
+    # incremental pull streams (contract in codec-budget.js, which must
+    # come first: Codecs, CodecBudget). lzma.js (LZMA, LZMA2), filters.js
+    # (BCJ family, Delta, BCJ2), xz.js (the .xz container) and
+    # sevenz-folder.js (a 7z folder's coder graph) build on it, in this
+    # order. Constants only (PARSER_LIMITS.DECODE_*); load before every
+    # renderer that decodes (seven7-renderer.js reads encoded headers).
+    'src/codecs/codec-budget.js',
+    'src/codecs/lzma.js',
+    'src/codecs/filters.js',
+    'src/codecs/xz.js',
+    'src/codecs/sevenz-folder.js',
     # ── GeoIP providers — bundled IPv4-country (offline, public-domain RIR
     #    derivation) + user-uploaded MMDB override (IndexedDB-backed). Both
     #    expose the same provider contract — `lookupIPv4(ipStr) → {country,
@@ -725,6 +737,11 @@ APP_JS_FILES = [
     # which calls them, and a3x-renderer.js.
     'src/renderers/autoit-script.js',
     'src/renderers/autoit-view.js',
+    # go-binary.js — a Go program's build info (version, modules, build
+    # settings; needs util/bytes.js); go-view.js — its cards in the PE /
+    # ELF / Mach-O views. Both before pe / elf / macho, which call them.
+    'src/renderers/go-binary.js',
+    'src/renderers/go-view.js',
     'src/renderers/pe-renderer.js',
     'src/renderers/elf-renderer.js',
     'src/renderers/macho-renderer.js',
@@ -1100,7 +1117,6 @@ NODE_VENDORS = [
     ('vendor/exifr.min.js', []),
     ('vendor/tldts.min.js', []),
     ('vendor/pako.min.js', []),
-    ('vendor/lzma-d-min.js', []),
     ('vendor/jsqr.min.js', []),
 ]
 

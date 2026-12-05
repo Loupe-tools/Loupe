@@ -22,7 +22,6 @@ tooling (Dependency-Track, Trivy, etc.).
 | `vendor/highlight.min.js` | Highlight.js **v11.9.0** (core + 35 common languages + `powershell` / `dos` / `vbscript` / `dockerfile` / `nginx` / `apache` / `x86asm` / `properties`) | BSD-3-Clause | `9edbbbabfb0d0c0c9bd1273cb4620e6181a581728234534b4a552296b2716ae3` | https://github.com/highlightjs/highlight.js |
 | `vendor/jsqr.min.js` | jsQR **v1.4.0** | Apache-2.0 | `bc40c8a15196236b2314db0856f72ca0b49980cd5413b8c852a7349f5fee0859` | https://github.com/cozmo/jsQR |
 | `vendor/jszip.min.js` | JSZip **v3.10.1** | MIT **or** GPL-3.0 (dual) | `acc7e41455a80765b5fd9c7ee1b8078a6d160bbbca455aeae854de65c947d59e` | https://github.com/Stuk/jszip |
-| `vendor/lzma-d-min.js` | LZMA-JS (decoder-only) **v2.3.x** (nmrugg) | MIT | `850305b783d09b71731f6f293d1f1ed58180892ff0e68c73475873b510f753a3` | https://github.com/nmrugg/LZMA-JS |
 | `vendor/pako.min.js` | pako **v2.1.0** | MIT | `ede2693a4a6a5126b9d35669062b358ecab6ae7b9b86a1cf302feb45a8514907` | https://github.com/nodeca/pako |
 | `vendor/pdf.min.js` | pdf.js (Mozilla) **v3.11.174** | Apache-2.0 | `5b5799e6f8c680663207ac5b42ee14eed2a406fa7af48f50c154f0c0b1566946` | https://github.com/mozilla/pdf.js |
 | `vendor/pdf.worker.min.js` | pdf.js worker **v3.11.174** | Apache-2.0 | `feabdf309770ed24bba31a5467836cdc8cf639c705af27d52b585b041bb8527b` | https://github.com/mozilla/pdf.js |

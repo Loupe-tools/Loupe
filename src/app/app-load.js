@@ -1930,6 +1930,7 @@ extendApp({
         && this._archiveBudget
         && typeof this._archiveBudget.reset === 'function') {
       this._archiveBudget.reset();
+      if (this._decodeBudget && typeof this._decodeBudget.reset === 'function') this._decodeBudget.reset();
     }
 
     const pc = document.getElementById('page-container');

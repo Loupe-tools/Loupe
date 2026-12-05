@@ -722,15 +722,14 @@ class PeRenderer {
     }
 
     // ── Go binary ──────────────────────────────────────────────────
-    //   Two high-confidence signals:
-    //     1. Go build info magic: "\xff Go buildinf:" followed by
-    //        pointer size, endianness, and the module path + build settings.
-    //     2. Presence of runtime.main / go:itab strings in pclntab.
+    //   The build-info marker anywhere, or Go's sections. The build info
+    //   (version, modules, settings) is read where Go's reader reads it
+    //   (PeRenderer._goExe, GoBinary in go-binary.js).
     pe.isGoBinary = false;
     pe.goBuildInfo = null;
     if (goIdx >= 0) {
       pe.isGoBinary = true;
-      pe.goBuildInfo = this._parseGoBuildInfo(bytes, goIdx);
+      pe.goBuildInfo = GoBinary.read(bytes, PeRenderer._goExe(pe, bytes));
     } else {
       // Section-name fallback: .gopclntab is the runtime function table;
       // .go.buildinfo carries module/version metadata on newer toolchains.
@@ -781,86 +780,38 @@ class PeRenderer {
     }
   }
 
-  // Parse the Go build-info header at offset `off`. Returns a summary
-  // object or null if the layout isn't recognised.
-  //   Layout (since Go 1.18):
-  //     [0..13]  "\xff Go buildinf:"
-  //     [14]     ptrSize (usually 8)
-  //     [15]     flags (bit 1 = little-endian varint table)
-  //     [16..]   Go version string (varint-prefixed) + mod info (varint)
-  //   Older pre-1.18 binaries use fixed ptrs at [16..] — we detect those
-  //   and fall through to the pclntab signal.
-  _parseGoBuildInfo(bytes, off) {
-    const info = { version: null, path: null, mod: null, vcs: null, revision: null, buildTime: null, settings: {} };
-    if (off + 32 > bytes.length) return info;
-    const flags = bytes[off + 15];
-    const varintMode = !!(flags & 0x02);
-    let cursor = off + 16;
-    const readVarintStr = () => {
-      if (cursor >= bytes.length) return null;
-      // NOTE: accumulate into a plain Number with `* 2**shift` — the obvious
-      // `len |= (b & 0x7f) << shift` is unsafe here because JS `<<` coerces
-      // to signed-32-bit, so any `shift >= 28` silently produces a negative
-      // intermediate and corrupts the length check below. We cap the decoded
-      // length at 65536 regardless, so any shift >= 24 is rejected outright.
-      let len = 0, shift = 0;
-      for (let i = 0; i < 10; i++) {
-        if (cursor >= bytes.length) return null;
-        const b = bytes[cursor++];
-        if (shift >= 24) return null; // varint cannot encode a length > 64 KiB
-        len += (b & 0x7f) * (2 ** shift);
-        if ((b & 0x80) === 0) break;
-        shift += 7;
-      }
-      if (len <= 0 || len > 65536 || cursor + len > bytes.length) return null;
-      const s = new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(cursor, cursor + len));
-      cursor += len;
-      return s;
+  // Where Go's reader (debug/buildinfo) looks for the build info in a PE,
+  // for GoBinary.read: the first section whose flags are exactly
+  // initialised data + read + write (alignment bits aside), searched from
+  // its address over its virtual size; each read through the section
+  // holding its address (VirtualAddress .. + SizeOfRawData, in 32 bits as
+  // Go computes it).
+  static _goExe(pe, bytes) {
+    const imageBase = (pe.optional && pe.optional.imageBase) || 0;
+    const secs = pe.sections || [];
+    const ds = secs.find(s => s.virtualAddress !== 0 && s.rawDataSize !== 0 &&
+      ((s.characteristics & ~0x600000) >>> 0) === 0xC0000040);
+    return {
+      section: ds ? { addr: imageBase + ds.virtualAddress, size: ds.virtualSize, name: 'its first writable data section (' + (ds.name || '?') + ')' } : null,
+      segment: null,
+      where: 'writable data section',
+      reader: (addr) => {
+        const a = addr - imageBase;
+        if (!(a >= 0)) return null;
+        for (const s of secs) {
+          const lo = s.virtualAddress;
+          const hi = (s.virtualAddress + s.rawDataSize - 1) >>> 0;
+          if (lo <= a && a <= hi) {
+            const rel = a - lo, off = s.rawDataOffset + rel;
+            const top = (s.virtualAddress + s.rawDataSize) >>> 0;
+            const rem = top >= a ? top - a : Infinity;
+            return { off, len: Math.max(0, Math.min(rem, s.rawDataSize - rel, bytes.length - off)) };
+          }
+        }
+        return null;
+      },
     };
-    if (varintMode) {
-      info.version = readVarintStr();
-      const mod = readVarintStr();
-      if (mod && mod.length > 32) {
-        // mod is framed by 16 padding bytes each side in the official layout;
-        // strip when present.
-        const trimmed = mod.replace(/^\x00+/, '').replace(/(?<![\x00\xff])[\x00\xff]+$/, '');
-        info.mod = trimmed;
-        // Parse key=value build settings from mod (Go 1.18+)
-        const settingLines = trimmed.split('\n');
-        for (const line of settingLines) {
-          if (line.startsWith('path\t')) info.path = line.slice(5);
-          else if (line.startsWith('mod\t')) {
-            const parts = line.split('\t');
-            if (parts.length >= 3) info.settings['module'] = parts[1] + ' ' + parts[2];
-          }
-          else if (line.startsWith('build\t')) {
-            const parts = line.slice(6).split('=');
-            if (parts.length === 2) {
-              info.settings[parts[0]] = parts[1];
-              if (parts[0] === 'vcs') info.vcs = parts[1];
-              if (parts[0] === 'vcs.revision') info.revision = parts[1];
-              if (parts[0] === 'vcs.time') info.buildTime = parts[1];
-            }
-          }
-        }
-      }
-    } else {
-      // Legacy (pre-1.18) layout: pointers to version string and mod info
-      // table. Skip for now — just grab the version via a nearby ASCII scan.
-      const scanEnd = Math.min(off + 4096, bytes.length);
-      for (let i = off + 16; i < scanEnd - 4; i++) {
-        // "go1." followed by a digit is a reliable Go-version anchor
-        if (bytes[i] === 0x67 && bytes[i + 1] === 0x6f && bytes[i + 2] === 0x31 && bytes[i + 3] === 0x2e) {
-          let end = i;
-          while (end < scanEnd && bytes[end] >= 0x20 && bytes[end] < 0x7f) end++;
-          info.version = this._str(bytes, i, end - i);
-          break;
-        }
-      }
-    }
-    return info;
   }
-
 
   // ═══════════════════════════════════════════════════════════════════════
   //  Rich Header parser
@@ -2084,11 +2035,7 @@ class PeRenderer {
           parts.push(`<div>📦 <strong>${this._esc(pe.installerType)}${v} installer</strong> — payload archive embedded as PE overlay (list-only)</div>`);
         }
         if (pe.isGoBinary) {
-          const g = pe.goBuildInfo || {};
-          const bits = [];
-          if (g.version) bits.push(`<span class="doc-meta-tag">${this._esc(g.version)}</span>`);
-          if (g.path) bits.push(`<span class="doc-meta-tag">path: ${this._esc(g.path)}</span>`);
-          if (g.vcs && g.revision) bits.push(`<span class="doc-meta-tag">${this._esc(g.vcs)}: ${this._esc(g.revision.slice(0, 12))}</span>`);
+          const bits = GoView.badge(pe.goBuildInfo).map(b => `<span class="doc-meta-tag">${this._esc(b)}</span>`);
           parts.push(`<div>🐹 <strong>Go binary</strong> ${bits.join(' ')}</div>`);
         }
         fmt.innerHTML = parts.join('');
@@ -2116,20 +2063,7 @@ class PeRenderer {
 
       // ── Go build-info viewer ───────────────────────────────────────
       if (pe.isGoBinary && pe.goBuildInfo) {
-        const g = pe.goBuildInfo;
-        const rows = [];
-        if (g.version) rows.push(['Go Version', g.version]);
-        if (g.path) rows.push(['Main Package', g.path]);
-        if (g.vcs) rows.push(['VCS', g.vcs]);
-        if (g.revision) rows.push(['Revision', g.revision]);
-        if (g.buildTime) rows.push(['Build Time', g.buildTime]);
-        for (const [k, v] of Object.entries(g.settings || {})) {
-          if (k === 'vcs' || k === 'vcs.revision' || k === 'vcs.time') continue;
-          rows.push([k, String(v)]);
-        }
-        if (rows.length) {
-          wrap.appendChild(this._renderSection('🐹 Go Build Info', this._buildTable(['Field', 'Value'], rows)));
-        }
+        for (const c of GoView.sections(pe.goBuildInfo, this)) wrap.appendChild(c);
       }
 
 
@@ -4081,14 +4015,7 @@ class PeRenderer {
 
       if (pe.isGoBinary) {
         findings.metadata['Format'] = 'Go Binary';
-        if (pe.goBuildInfo) {
-          if (pe.goBuildInfo.version) findings.metadata['Go Version'] = pe.goBuildInfo.version;
-          if (pe.goBuildInfo.path) findings.metadata['Go Module Path'] = pe.goBuildInfo.path;
-          if (pe.goBuildInfo.vcs && pe.goBuildInfo.revision) {
-            findings.metadata['Go VCS'] = `${pe.goBuildInfo.vcs} ${pe.goBuildInfo.revision.slice(0, 12)}`;
-          }
-          if (pe.goBuildInfo.buildTime) findings.metadata['Go Build Time'] = pe.goBuildInfo.buildTime;
-        }
+        GoBinary.apply(findings, pe.goBuildInfo);
         // Go binaries bundle their full runtime — the tiny imports-table
         // heuristic for "packed" fires on almost every Go EXE. Explicitly
         // note the type so the sidebar reader doesn't over-index on that.

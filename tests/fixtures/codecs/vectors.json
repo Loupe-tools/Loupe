@@ -1,0 +1,300 @@
+[
+ {
+  "file": "alone-text.lzma",
+  "kind": "alone",
+  "sha256": "4118fe535be6aac49465b1c66db04872638ed709d920a78a3c93c882e1790764",
+  "size": 24576
+ },
+ {
+  "file": "alone-known-size.lzma",
+  "kind": "alone",
+  "note": "declared size, end marker after it",
+  "sha256": "4118fe535be6aac49465b1c66db04872638ed709d920a78a3c93c882e1790764",
+  "size": 24576
+ },
+ {
+  "file": "raw-lc3lp0pb2.lzma1",
+  "kind": "lzma1",
+  "note": "ends with an end marker",
+  "props": "5d00001000",
+  "sha256": "ba69c0ab7be1da3fc43626f62454bca499b33d29ba2ee80f03d545604c43b8cb",
+  "size": 13000
+ },
+ {
+  "file": "raw-lc0lp2pb0.lzma1",
+  "kind": "lzma1",
+  "note": "ends with an end marker",
+  "props": "1200100000",
+  "sha256": "ba69c0ab7be1da3fc43626f62454bca499b33d29ba2ee80f03d545604c43b8cb",
+  "size": 13000
+ },
+ {
+  "file": "raw-lc4lp0pb4.lzma1",
+  "kind": "lzma1",
+  "note": "ends with an end marker",
+  "props": "b800000100",
+  "sha256": "ba69c0ab7be1da3fc43626f62454bca499b33d29ba2ee80f03d545604c43b8cb",
+  "size": 13000
+ },
+ {
+  "file": "raw-lc0lp4pb4.lzma1",
+  "kind": "lzma1",
+  "note": "ends with an end marker",
+  "props": "d800000100",
+  "sha256": "ba69c0ab7be1da3fc43626f62454bca499b33d29ba2ee80f03d545604c43b8cb",
+  "size": 13000
+ },
+ {
+  "file": "raw-lc1lp3pb1.lzma1",
+  "kind": "lzma1",
+  "note": "ends with an end marker",
+  "props": "4900000400",
+  "sha256": "ba69c0ab7be1da3fc43626f62454bca499b33d29ba2ee80f03d545604c43b8cb",
+  "size": 13000
+ },
+ {
+  "dictSize": 8388608,
+  "file": "raw-multichunk.lzma2",
+  "kind": "lzma2",
+  "sha256": "2002a663628a106a8260f6eaa2f337a46159a2e89c209c89ad4e2680ef990713",
+  "size": 2678520
+ },
+ {
+  "file": "xz-check-none.xz",
+  "kind": "xz",
+  "sha256": "4118fe535be6aac49465b1c66db04872638ed709d920a78a3c93c882e1790764",
+  "size": 24576
+ },
+ {
+  "file": "xz-check-crc32.xz",
+  "kind": "xz",
+  "sha256": "4118fe535be6aac49465b1c66db04872638ed709d920a78a3c93c882e1790764",
+  "size": 24576
+ },
+ {
+  "file": "xz-check-crc64.xz",
+  "kind": "xz",
+  "sha256": "4118fe535be6aac49465b1c66db04872638ed709d920a78a3c93c882e1790764",
+  "size": 24576
+ },
+ {
+  "file": "xz-check-sha256.xz",
+  "kind": "xz",
+  "sha256": "4118fe535be6aac49465b1c66db04872638ed709d920a78a3c93c882e1790764",
+  "size": 24576
+ },
+ {
+  "file": "xz-x86.xz",
+  "kind": "xz",
+  "sha256": "b714c5d97b9e6f522ddd8e3db7fae2db43e468abf2f7529dde498f1194f685c0",
+  "size": 12288
+ },
+ {
+  "file": "xz-powerpc.xz",
+  "kind": "xz",
+  "sha256": "b714c5d97b9e6f522ddd8e3db7fae2db43e468abf2f7529dde498f1194f685c0",
+  "size": 12288
+ },
+ {
+  "file": "xz-ia64.xz",
+  "kind": "xz",
+  "sha256": "b714c5d97b9e6f522ddd8e3db7fae2db43e468abf2f7529dde498f1194f685c0",
+  "size": 12288
+ },
+ {
+  "file": "xz-arm.xz",
+  "kind": "xz",
+  "sha256": "b714c5d97b9e6f522ddd8e3db7fae2db43e468abf2f7529dde498f1194f685c0",
+  "size": 12288
+ },
+ {
+  "file": "xz-armthumb.xz",
+  "kind": "xz",
+  "sha256": "b714c5d97b9e6f522ddd8e3db7fae2db43e468abf2f7529dde498f1194f685c0",
+  "size": 12288
+ },
+ {
+  "file": "xz-sparc.xz",
+  "kind": "xz",
+  "sha256": "b714c5d97b9e6f522ddd8e3db7fae2db43e468abf2f7529dde498f1194f685c0",
+  "size": 12288
+ },
+ {
+  "file": "xz-x86-start.xz",
+  "kind": "xz",
+  "sha256": "b714c5d97b9e6f522ddd8e3db7fae2db43e468abf2f7529dde498f1194f685c0",
+  "size": 12288
+ },
+ {
+  "file": "xz-delta4.xz",
+  "kind": "xz",
+  "sha256": "56b48bfbfbba102a5e3d1e0f70c07fc383bac551cd8c0cb8ffd5e2dd1aacaea1",
+  "size": 16384
+ },
+ {
+  "file": "xz-arm64.xz",
+  "kind": "xz",
+  "note": "xz --arm64",
+  "sha256": "b714c5d97b9e6f522ddd8e3db7fae2db43e468abf2f7529dde498f1194f685c0",
+  "size": 12288
+ },
+ {
+  "file": "xz-blocks.xz",
+  "kind": "xz",
+  "note": "xz --block-size=4KiB",
+  "sha256": "4118fe535be6aac49465b1c66db04872638ed709d920a78a3c93c882e1790764",
+  "size": 24576
+ },
+ {
+  "file": "xz-concat.xz",
+  "kind": "xz",
+  "note": "two streams, four bytes of padding",
+  "sha256": "405f4e99e7f6f99226cf1dc0e542da208127b4e9a98a5818c67f666e1e1a65d0",
+  "size": 5000
+ },
+ {
+  "coders": [
+   {
+    "id": "030101",
+    "props": "5d00000100"
+   }
+  ],
+  "file": "7z-hdr.lzma1",
+  "kind": "7z-header",
+  "sha256": "b6ad141bc179d89997a90b27a613dcd2413de041a84eb3b92785f876e8559651",
+  "size": 87
+ },
+ {
+  "coders": [
+   {
+    "id": "21",
+    "props": "10"
+   }
+  ],
+  "file": "7z-hdr.lzma2",
+  "kind": "7z-header",
+  "sha256": "b6ad141bc179d89997a90b27a613dcd2413de041a84eb3b92785f876e8559651",
+  "size": 87
+ },
+ {
+  "coders": [
+   {
+    "id": "03030103",
+    "props": ""
+   },
+   {
+    "id": "21",
+    "props": "10"
+   }
+  ],
+  "file": "7z-hdr-bcj.lzma2",
+  "kind": "7z-header",
+  "sha256": "b6ad141bc179d89997a90b27a613dcd2413de041a84eb3b92785f876e8559651",
+  "size": 87
+ },
+ {
+  "coders": [
+   {
+    "id": "03",
+    "props": "01"
+   },
+   {
+    "id": "030101",
+    "props": "5d00000100"
+   }
+  ],
+  "file": "7z-hdr-delta.lzma1",
+  "kind": "7z-header",
+  "sha256": "b6ad141bc179d89997a90b27a613dcd2413de041a84eb3b92785f876e8559651",
+  "size": 87
+ },
+ {
+  "file": "bomb-1gib.lzma1x2",
+  "kind": "bomb",
+  "props": "0000001000",
+  "size": 1073741824,
+  "stage1Sha256": "219cc067c4840520e2d4df1866e8cdceeb49aa3fbc331ae0d2c2209484c4df36",
+  "stage1Size": 151521
+ },
+ {
+  "bindPairs": [
+   [
+    5,
+    0
+   ],
+   [
+    4,
+    1
+   ],
+   [
+    3,
+    2
+   ]
+  ],
+  "coders": [
+   {
+    "id": "030101",
+    "nIn": 1,
+    "nOut": 1,
+    "props": "6c00000100"
+   },
+   {
+    "id": "030101",
+    "nIn": 1,
+    "nOut": 1,
+    "props": "6c00000100"
+   },
+   {
+    "id": "030101",
+    "nIn": 1,
+    "nOut": 1,
+    "props": "5d00000100"
+   },
+   {
+    "id": "0303011b",
+    "nIn": 4,
+    "nOut": 1,
+    "props": ""
+   }
+  ],
+  "file": "libarchive-7zip-bcj2-lzma1.7z",
+  "kind": "7z-folder",
+  "packed": [
+   2,
+   6,
+   1,
+   0
+  ],
+  "packs": [
+   [
+    32,
+    9457
+   ],
+   [
+    9489,
+    39
+   ],
+   [
+    9528,
+    366
+   ],
+   [
+    9894,
+    628
+   ]
+  ],
+  "size": 27328,
+  "subs": [
+   [
+    27328,
+    2509405501
+   ]
+  ],
+  "unpackSizes": [
+   1976,
+   1132,
+   24220,
+   27328
+  ]
+ }
+]

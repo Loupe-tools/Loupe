@@ -38,6 +38,9 @@ src/
                        (app/app-timeline-verdict.js analyses the files it shows).
   renderers/           Static `render(file, buf, app)` classes plus helpers.
   decoders/            EncodedContentDetector mixins.
+  codecs/              Decompressors other than inflate (LZMA, LZMA2, BCJ / BCJ2 /
+                       Delta filters, xz, 7z folders): pure, bounded pull streams;
+                       contract and the per-load budget in codec-budget.js.
   workers/             YARA / encoded / timeline / IOC-extract bodies + shims.
   node/                The Node build (dist/loupe-mcp.js): DOM + browser shims
                        for the analysis thread, MCP server, tools, file scoping.
