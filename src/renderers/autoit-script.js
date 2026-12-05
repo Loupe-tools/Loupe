@@ -809,7 +809,8 @@ const AutoItScript = (() => {
   // before it. Each place costs the entry's fields; the places tried and
   // the keystream spent on names are capped (`probe`, shared by every
   // search of the file), and `probe.cut` says the cap ended the search.
-  function deepSearch(b, from, to, st, rank, probe, first) {
+  // `skip`: the entries already read (their markers are not tried again).
+  function deepSearch(b, from, to, st, rank, probe, first, skip) {
     const max = lim('AUTOIT_MAX_CANDIDATES', 64);
     const ids = first === 'EA05' || first === 'EA04' ? ['EA05', 'EA06'] : ['EA06', 'EA05'];
     const end = Math.min(b.length, to + 3);
@@ -820,6 +821,7 @@ const AutoItScript = (() => {
       if (j < 0) return;
       const i = next[j];
       next[j] = LoupeBytes.indexOf(b, FILE_ENC[ids[j]], i + 1, end);
+      if (skip && skip.has(i)) continue;
       if (probe.tried >= probe.max) { probe.cut = true; return; }
       if ((++probe.tried & 0xFF) === 0) poll();
       const g = GEN[ids[j]];
@@ -1014,7 +1016,10 @@ const AutoItScript = (() => {
     const stub = isPe ? stubOf(b, h.pe) : null;
     const interp = !!(stub && stub.interpreter);
     const layout = isPe ? layoutOf(b, h) : null;
-    const leaves = layout ? layout.scriptLeaves : [];
+    const maxGroups = lim('AUTOIT_MAX_SCRIPT_DATA', 16);
+    // The resources named SCRIPT accounted for: as many as lists are read.
+    const allLeaves = layout ? layout.scriptLeaves : [];
+    const leaves = allLeaves.slice(0, maxGroups);
     const places = [];
     leaves.forEach((L, i) => places.push({ kind: 'resource', at: L.at, end: L.end, size: L.size, primary: i === 0,
       label: (i === 0 ? 'the SCRIPT resource' : 'another resource named SCRIPT') + ' (' + L.type + ', ' + fmt(L.size) + ' bytes at byte ' + fmt(L.at) + ')' }));
@@ -1037,17 +1042,18 @@ const AutoItScript = (() => {
     const all = !st.total && (interp || isA3x);
     if (all) deepSearch(b, 0, b.length, st, rank, probe, hinted);
 
-    const maxGroups = lim('AUTOIT_MAX_SCRIPT_DATA', 16);
     const maxEntries = lim('AUTOIT_MAX_ENTRIES', 10_000);
     const names = budget(lim('AUTOIT_MAX_NAME_BYTES', 16 * 1024 * 1024));
     // Each list of entries read: where it starts and ends (`from`, `to`,
     // its trailer included), its candidate, its entries.
     const groups = [];
     let entriesLeft = maxEntries, more = false, groupsCut = false;
-    const covered = (at) => groups.some(G => at >= G.from && at < G.to);
+    // The entries read, by where each starts: a marker there is not a new
+    // list (a list inside another's data is).
+    const starts = new Set();
     const readFrom = (list) => {
       for (const cand of order(list.slice()).slice(0, lim('AUTOIT_MAX_CANDIDATES', 64))) {
-        if (covered(cand.first)) continue;
+        if (starts.has(cand.first)) continue;
         if (groups.length >= maxGroups) { groupsCut = true; break; }
         if (entriesLeft <= 0) { more = more || isFileAt(b, cand.first, cand.g); break; }
         const s = { why: '' };
@@ -1066,6 +1072,7 @@ const AutoItScript = (() => {
           const trailer = ascii(b, p, p + 8);
           const tr = /^AU3!EA0\d$/.test(trailer) ? trailer : null;
           entriesLeft -= es.length;
+          for (const e of es) starts.add(e.at);
           groups.push({ cand, entries: es, end: p, from: Math.min(cand.header, cand.first), to: p + (tr ? 8 : 0), why: s.why, trailer: tr });
         }
         if (names.cut) break;
@@ -1092,11 +1099,16 @@ const AutoItScript = (() => {
       }
       return kept;
     };
-    if (!all && !names.cut) {
+    // Then each place whole (the whole file when it was searched so), for
+    // entries without a header that are not the entries read: in the
+    // stretches no list covers, and inside a list's data (a script hidden
+    // in a decoy's carried file).
+    if (!names.cut && !probe.cut) {
       const st2 = { found: [], total: 0 };
-      for (const P of places) for (const [x, y] of stretches(P)) {
+      const regions = all ? [[0, b.length]] : places.map(P => [P.at, P.end]);
+      for (const [x, y] of regions) {
         if (probe.cut) break;
-        deepSearch(b, x, y, st2, rank, probe, hinted || (groups[0] && groups[0].cand.g.id));
+        deepSearch(b, x, y, st2, rank, probe, hinted || (groups[0] && groups[0].cand.g.id), starts);
       }
       if (st2.found.length) readFrom(st2.found);
     }
@@ -1124,6 +1136,7 @@ const AutoItScript = (() => {
       return m;
     }
     if (more) m.limits.push('the script data lists more than ' + fmt(maxEntries) + ' entries; the ones after the first ' + fmt(maxEntries) + ' were not read');
+    if (allLeaves.length > leaves.length) m.limits.push(fmt(allLeaves.length) + ' resources are named SCRIPT; the first ' + fmt(leaves.length) + ' were accounted for');
     if (groupsCut) m.limits.push('the file holds more than ' + fmt(maxGroups) + ' lists of compiled script data; the first ' + fmt(maxGroups) + ' were read');
     const G0 = groups[0];
     const c = G0.cand, g = c.g;
@@ -1175,7 +1188,7 @@ const AutoItScript = (() => {
     else if (probe.cut) m.limits.push(searchCut.slice(2, -1));
     if (isA3x && c.header > 0 && c.header < SLACK) m.notes.push('the file starts with ' + fmt(c.header) + ' bytes before the script\'s header');
     // Headers elsewhere whose entries do not read: noted.
-    const stray = order(st.found.slice()).filter(x => !covered(x.first) && !placeOf(x.header));
+    const stray = order(st.found.slice()).filter(x => !starts.has(x.first) && !placeOf(x.header));
     if (stray.length) m.limits.push(fmt(stray.length) + (st.total > st.found.length ? ' or more' : '') + ' other AutoIt script header' + (stray.length === 1 ? ' is' : 's are') + ' in the file (at byte ' + stray.slice(0, 3).map(x => fmt(x.header)).join(', ') + (stray.length > 3 ? ', …' : '') + ') whose entries do not read');
 
     // Each entry: checked against its Adler-32 while the budget lasts; the

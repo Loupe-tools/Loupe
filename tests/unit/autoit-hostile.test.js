@@ -248,6 +248,31 @@ test('decoys in a program: every place the stub can read is accounted for', () =
   }
 });
 
+test('a script hidden in a decoy\'s carried file is found; thousands of resources named SCRIPT are capped', () => {
+  // The decoy's carried file is the real script's bytes (its magic
+  // changed): every byte of the place is covered by the decoy, yet the
+  // entries inside are found and read.
+  const head = B.stub(null);
+  const hidden = evilMagic();
+  // (Stored so that, as the file holds it, the carried file's bytes are
+  // the hidden list: the keystream is an XOR.)
+  const stored = B.crypt(hidden, A.GEN.EA06.data, 'EA06');
+  const leaf = a3x([B.entry('EA06', { data: B.tokens([HELLO]) }), B.entry('EA06', { name: 'blob.bin', stored, compressed: false, data: stored })]);
+  assert.ok(B.concat([leaf]).join(',').includes(hidden.subarray(40, 60).join(',')));
+  const d = B.concat([head, leaf]);
+  const m = run(d, peHost(d, { leaves: [{ at: head.length, size: leaf.length }] }));
+  assert.ok(realRead(m));
+  assert.equal(m.scriptCount, 2);
+  // 10,000 leaves named SCRIPT, each a copy of one decoy: bounded, said.
+  const one = decoyOf();
+  const many = [];
+  for (let i = 0; i < 10_000; i++) many.push({ at: head.length, size: one.length });
+  const d2 = B.concat([head, one]);
+  const [m2, ms] = timed(() => run(d2, peHost(d2, { leaves: many })));
+  assert.ok(ms < 2000, ms + ' ms');
+  assert.match(m2.limits.join(' '), /10,000 resources are named SCRIPT; the first 16 were accounted for/);
+});
+
 test('padding, a signature and the trailer are not unread bytes; one script is not said twice', () => {
   const head = B.stub(null);
   const one = a3x([B.entry('EA06', { data: B.tokens(DROPPER) })]);
