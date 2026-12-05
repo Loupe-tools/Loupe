@@ -3849,6 +3849,18 @@ const PsEval = (() => {
         }
         case 'arrsub': {
           const out = new Out();
+          // (`@(x)` of one expression is x, in the statement around it:
+          // an error in it ends that statement, as pwsh has it.)
+          const one = node.body.length === 1 && node.body[0].k === 'pipe' && node.body[0].items.length === 1 ? node.body[0].items[0] : null;
+          if (one && one.k !== 'cmd' && one.k !== 'post' && !(one.k === 'un' && (one.op === '++' || one.op === '--')) && !(one.k === 'cast' && normType(one.type) === 'void')) {
+            this.voided = null;
+            const v = this.ev(one, scope);
+            if (!(v === null && this.voided === one)) this.emit(out, v);
+            if (out.unk) { this.drop(out); return unk(node); }
+            out.held = 0;
+            this.slots(8);
+            return born({ t: 'arr', a: out.a });
+          }
           const r = this.execList(node.body, scope, out);
           if (r && r.unknown) out.unk = true;
           if (out.unk) { this.drop(out); return unk(node); }
