@@ -325,6 +325,21 @@ test('PS: InvokeReturnAsIs stops at an error; StringBuilder.Length cuts; a prope
   psIs("$b = [Security.Cryptography.Aes]::Create()\n$b.Key = [byte[]](1..32)\n$b.KeySize = 256\nWrite-Output ('OUT:' + ($b.Key.Length -eq 32 -and $b.Key[0] -eq 1))", null);
 });
 
+test('PS: a prologue of guards: what follows is read, and after it what may not have run is not known (pwsh: the URL, b; a, b where reached)', () => {
+  const G = (kw, n) => Array.from({ length: n }, (_, i) => (i === 7 ? 'if ($args.Count -gt 0) { ' : "if (Test-Path 'C:\\a" + i + "') { ") + kw + ' }').join('\n');
+  const T = "$x = 'http://p.example/' + 's2.ps1'\nWrite-Output ('OUT:' + $x)";
+  psIs(G('exit', 20) + '\n' + T, 'OUT:http://p.example/s2.ps1');
+  psIs(G('throw "x"', 20) + '\n' + T, 'OUT:http://p.example/s2.ps1');
+  assert.ok(lastLine(L.PsEval, 'function Main {\n' + G('return', 20) + '\n' + T + '\n}\nMain').r.text.includes("$x = 'http://p.example/s2.ps1'"));
+  // After a function that may have returned early: its writes may not have happened.
+  psIs("$y = 'a'\nfunction Main {\nif ($env:NOPE_Q) { return }\n$script:y = 'b'\n}\nMain\nWrite-Output ('OUT:' + $y)", null);
+  // After one that may have exited: the script goes on only where it did not.
+  psIs("$y = 'a'\nfunction F {\n" + G('exit', 5) + "\n$script:y = 'b'\n}\nF\nWrite-Output ('OUT:' + $y)", 'OUT:b');
+  psIs("$y = 0\nforeach ($i in 1..3) {\nif ($args.Count -gt 0 -and $i -eq 2) { exit }\n$y += $i\n}\nWrite-Output ('OUT:' + $y)", 'OUT:6');
+  // A finally sees the script where it exited.
+  psIs("$y = 'a'\ntry {\n" + G('exit', 5) + "\n$y = 'b'\n} finally { Write-Output ('OUT:' + $y) }", null);
+});
+
 test('PS: functions set through function:, and trap (pwsh: decoy; the run stops where a trap may run)', () => {
   psIs("function G { 'real' }\nSet-Item -Path function:G -Value { 'decoy' }\nWrite-Output ('OUT:' + (G))", 'OUT:decoy');
   psIs("function G { 'real' }\n$function:G = { 'decoy' }\nWrite-Output ('OUT:' + (G))", 'OUT:decoy');
@@ -365,4 +380,15 @@ test('fuzz: PowerShell, a slice, against pwsh (no wrong value; skipped without p
   if (!F.havePwsh()) { t.skip('pwsh not installed'); return; }
   const r = F.fuzz(L, { seeds: 40, start: 1 });
   assert.equal(r.summary.wrong + r.summary.unsound, 0, JSON.stringify(r.summary));
+});
+
+test('cost: nested loops on unknowns around a call that may throw, and long prologues of guards, stay linear (hostile-scripts.js COST)', () => {
+  const { COST } = require(path.join(REPO, 'tests', 'helpers', 'hostile-scripts.js'));
+  for (const [name, c] of Object.entries(COST)) {
+    const b = SE.makeBudget({ ms: 20000 });
+    const r = (c.lang === 'ps' ? L.PsEval : L.JsEval).run([c.src()], b)[0];
+    assert.equal(r.stopped, null, name + ': ' + r.stopped);
+    assert.ok(b.steps <= c.maxSteps, name + ': ' + b.steps + ' steps, more than ' + c.maxSteps);
+    assert.ok(r.text.includes(c.want), name + ': ' + c.want + ' not resolved');
+  }
 });

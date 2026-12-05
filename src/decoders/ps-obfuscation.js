@@ -2661,30 +2661,48 @@ const PsEval = (() => {
 
     // ── Statements ──
 
-    execList(list, scope, out, from) {
-      for (let i = from || 0; i < list.length; i++) {
-        const r = this.exec(list[i], scope, out);
-        if (r) {
-          // An arm may have ended the script (an `exit`, a `throw` no `try`
-          // takes): what follows runs only where it did not, as it is.
-          // (Not where a `finally` or a trap would see the script as it was
-          // there, nor in a new session, whose end its caller outlives.)
-          if (r.unknown && i + 1 < list.length && r.kinds && !(r.kinds & ~(K_EXIT | (this.tryDepth === 0 ? K_THROW : 0)))
-            && !this.finDepth && !this.freshDepth && !this.traps) continue;
-          // An arm may have left the list (a `break`, a `return`): what
-          // follows runs as an arm, made once per place (it runs once:
-          // it does not count as a level of arms, `specDepth`).
+    // A statement that may have left the list (an arm that breaks,
+    // returns, exits or throws) does not end it: what follows runs where
+    // it did not leave.
+    //   - Where it may only have ended the script (an `exit`, a `throw` no
+    //     `try` takes), what follows runs as it is: nothing runs after it
+    //     where the script ended. (Not where a `finally` or a trap would
+    //     see the script as it was there, nor in a new session, whose end
+    //     its caller outlives.)
+    //   - Otherwise it runs too, its writes followed (as a `try` block's,
+    //     `track`); when the list ends, what it wrote is not known (it may
+    //     not have run), as a `catch` sees a block that may have thrown
+    //     (`forgetCatchArm`). However many such statements a list has,
+    //     what follows runs once: a prologue of guards costs what it
+    //     reads.
+    execList(list, scope, out) {
+      let w = null, outer = null, kinds = 0;
+      try {
+        for (let i = 0; i < list.length; i++) {
+          const r = this.exec(list[i], scope, out);
+          if (!r) continue;
           if (r.unknown && i + 1 < list.length) {
-            const rests = list.rests || (list.rests = new Map());
-            let st = rests.get(i + 1);
-            if (!st) { this.slots(8); st = { k: 'rest', list, from: i + 1 }; rests.set(i + 1, st); }
-            const r2 = this.branchUnknown([st], true, scope, out);
-            return { unknown: true, kinds: (r.kinds || K_ALL) | (r2 ? r2.kinds : 0) };
+            const k = r.kinds || K_ALL;
+            if (!(k & ~(K_EXIT | (this.tryDepth === 0 ? K_THROW : 0))) && !this.finDepth && !this.freshDepth && !this.traps) continue;
+            kinds |= k;
+            if (out) out.unk = true;
+            if (!w) {
+              outer = this.track;
+              w = { vars: new Map(), env: new Set(), fns: new Set(), objs: new Set(), n: 0, over: false, start: SERIAL };
+              this.track = w;
+            }
+            continue;
           }
-          return r;
+          return w ? { unknown: true, kinds: kinds | kindOf(r) } : r;
+        }
+        return w ? { unknown: true, kinds } : null;
+      } finally {
+        if (w) {
+          this.track = outer;
+          if (outer) this.mergeWrites(w, outer);
+          this.forgetCatchArm({ w }, scope);
         }
       }
-      return null;
     }
 
     // A statement that fails part way (a value it needed was not known)
@@ -2760,7 +2778,6 @@ const PsEval = (() => {
         case 'try': return this.execTry(st, scope, out);
         case 'pass': return this.execPass(st.st, st.tail, scope, out);
         case 'catcharm': return this.execCatchArm(st, scope, out);
-        case 'rest': return this.execList(st.list, scope, out, st.from);
         case 'callfn': this.callFn(st.fn, st.args, st.input, scope, out, st.node); return null;
         case 'trap': return null;
         default: return null;
@@ -3196,9 +3213,7 @@ const PsEval = (() => {
     // (`lastChanged`: whether a variable known before is unknown after.)
     branchUnknown(arms, fallThrough, scope, out) {
       if (out) out.unk = true;
-      // (The rest of a list: run whatever the depth, `execList`.)
-      const rest = arms.length === 1 && arms[0].k === 'rest';
-      if (this.specDepth >= 4 && !rest) {
+      if (this.specDepth >= 4) {
         // (Not run: said, `armsSkipped`.)
         this.armsSkipped++;
         let changed = false;
@@ -3297,8 +3312,7 @@ const PsEval = (() => {
       const env = this.env;
       this.b.work(env.size);
       this.env = new Map(env);
-      const level = arm.k === 'rest' ? 0 : 1;
-      this.specDepth += level;
+      this.specDepth++;
       const sink = new Out();
       const journal = { start: SERIAL, saved: new Map(), parent: this.journal };
       this.journal = journal;
@@ -3318,7 +3332,7 @@ const PsEval = (() => {
         this.mayThrow();
         exited(e === FAIL ? { other: true } : { thrown: true });
       } finally {
-        this.specDepth -= level;
+        this.specDepth--;
         this.b.work(this.env.size);
         for (const [k, v] of this.env) if (env.get(k) !== v) this.envUnknown.add(k);
         for (const k of env.keys()) if (!this.env.has(k)) this.envUnknown.add(k);
