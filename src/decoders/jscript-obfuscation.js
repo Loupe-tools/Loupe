@@ -1925,7 +1925,10 @@ const JsEval = (() => {
         if (a.length > 256) this.b.work(a.length);
         return a === v;
       }
-      return Object.is(a, v) || (isUnk(a) && isUnk(v) && !!a.miss === !!v.miss && sameMay(a.may, v.may));
+      // (`Object.is`, written out: this runs on every write an arm follows.)
+      if (a === v) return a !== 0 || 1 / a === 1 / v;
+      if (a !== a && v !== v) return true;
+      return isUnk(a) && isUnk(v) && !!a.miss === !!v.miss && sameMay(a.may, v.may);
     }
 
     // Values arms left (`vals`, not all the same): one of them each time,
@@ -3148,7 +3151,9 @@ const JsEval = (() => {
     evUpdate(node, scope) {
       const old = this.ev(node.x, scope);
       if (isUnk(old)) { this.assignTo(node.x, unk(node), scope); return unk(node); }
-      const n = toNum(old);
+      // (A conversion that fails here: the target is still written.)
+      let n;
+      try { n = toNum(old); } catch (e) { if (e !== FAIL) throw e; this.mayThrow(); this.assignTo(node.x, unk(node), scope); return unk(node); }
       const nv = node.op === '++' ? n + 1 : n - 1;
       this.assignTo(node.x, nv, scope);
       return node.prefix ? nv : n;
@@ -3170,7 +3175,9 @@ const JsEval = (() => {
         const cur = this.ev(node.target, scope);
         const h = this.tmp(cur);
         const r = h ? this.evHolding(h, node.x, scope) : this.ev(node.x, scope);
-        v = this.binop(node.op.slice(0, -1), cur, r);
+        // (What it gives not known: the target is written all the same, a
+        // value not known.)
+        try { v = this.binop(node.op.slice(0, -1), cur, r); } catch (e) { if (e !== FAIL) throw e; this.mayThrow(); v = unk(node); }
       }
       this.assignTo(node.target, v, scope);
       return v;

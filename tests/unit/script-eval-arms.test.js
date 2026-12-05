@@ -189,6 +189,12 @@ test('JS arms: names added in different orders on two arms: their order is not k
   jsIs('var u = ' + U + ";\nvar o = {};\nif (u) { o.x = 1; o.y = 2; } else { o.x = 3; o.y = 4; }\no[3] = 0;\nWScript.Echo(Object.keys(o).join());", '3,x,y');
 });
 
+test('JS: a compound assignment whose value is not known still writes its target (node: n5 / n4, k0 / k5)', () => {
+  jsIs('var n = 5; n -= ' + U + ";\nWScript.Echo('n' + n);", null);
+  jsIs('var o = {k: 5}; o.k *= ' + U + ";\nWScript.Echo('k' + o.k);", null);
+  jsIs('var u = ' + U + "; var i = u ? 1 : 0; i += 2;\nWScript.Echo('' + (i < 3 ? 'lt' : 'ge'));", null);
+});
+
 test('JS arrays: holes are not items (node: 0,2 / 0,2|1--3|3 / 0,2 / 8,,12|3 / 5)', () => {
   jsIs('var a = [1, , 3];\nWScript.Echo(Object.keys(a).join());', '0,2');
   jsIs("var b = [1, 2, 3]; delete b[1];\nWScript.Echo(Object.keys(b).join() + '|' + b.join('-') + '|' + b.length);", '0,2|1--3|3');

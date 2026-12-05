@@ -172,6 +172,7 @@ function stmtA(d, inLoop, inFn, labels) {
     "b = pg();", "a = pr(a);",
     "var hh = [1, , 3]; b = Object.keys(hh).join() + (1 in hh);", "var dd = [1, 2, 3]; if (t) delete dd[1]; b = Object.keys(dd).join();",
     "var ap = ['h', 't']; Array.prototype.push.apply(ap, ['t', 'p']); b = ap.join('');", "var oa = { u: 'x' }; Object.assign(oa, { u: 'y' }); b = oa.u;",
+    "var nn = 5; nn -= t; b = 'n' + nn;", "var ii = t ? 1 : 0; ii += 2; b = ii < 3 ? 'lt' : 'ge';", "o.c = 4; o.c *= t; b = '' + o.c;", "var jj = t2 ? 1 : 0; jj++; b = jj > 1 ? 'G' : 'L';",
   ];
   if (rnd() < 0.35) {
     const r0 = rnd();
