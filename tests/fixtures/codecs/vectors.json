@@ -209,6 +209,120 @@
   "size": 87
  },
  {
+  "file": "bz2-level9-text.bz2",
+  "kind": "bz2",
+  "sha256": "4118fe535be6aac49465b1c66db04872638ed709d920a78a3c93c882e1790764",
+  "size": 24576
+ },
+ {
+  "file": "bz2-level1-blocks.bz2",
+  "kind": "bz2",
+  "note": "level 1: four blocks",
+  "sha256": "ce0f6ae9f29ff96e3d0af5aa675fe730042628ec31f1b8b60621d7f8019ee673",
+  "size": 337920
+ },
+ {
+  "file": "bz2-runs.bz2",
+  "kind": "bz2",
+  "sha256": "9803681dcde216d1f96c28d66b350ad8a454000932bdf621bc03f131186c9bdc",
+  "size": 20198
+ },
+ {
+  "file": "bz2-noise.bz2",
+  "kind": "bz2",
+  "note": "every byte value",
+  "sha256": "4b7fcaf741a74752db06dfc002640dd96caa5d592ae945d1a70ffc2522d31bcc",
+  "size": 5120
+ },
+ {
+  "file": "bz2-empty.bz2",
+  "kind": "bz2",
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "size": 0
+ },
+ {
+  "file": "bz2-concat.bz2",
+  "kind": "bz2",
+  "note": "two streams, levels 1 and 9",
+  "sha256": "405f4e99e7f6f99226cf1dc0e542da208127b4e9a98a5818c67f666e1e1a65d0",
+  "size": 5000
+ },
+ {
+  "file": "bz2-trailing.bz2",
+  "kind": "bz2",
+  "note": "ten bytes after the stream that are not one",
+  "sha256": "75f49906fafe71717a07301ddcee4bd1e999e6f1f4b595680ddad886070f8061",
+  "size": 2000,
+  "trailing": 10
+ },
+ {
+  "file": "bz2-tool.bz2",
+  "kind": "bz2",
+  "note": "bzip2 -3",
+  "sha256": "b714c5d97b9e6f522ddd8e3db7fae2db43e468abf2f7529dde498f1194f685c0",
+  "size": 12288
+ },
+ {
+  "coders": [
+   {
+    "id": "040202",
+    "props": ""
+   }
+  ],
+  "file": "7z-hdr.bzip2",
+  "kind": "7z-header",
+  "sha256": "b6ad141bc179d89997a90b27a613dcd2413de041a84eb3b92785f876e8559651",
+  "size": 87
+ },
+ {
+  "coders": [
+   {
+    "id": "03030103",
+    "props": ""
+   },
+   {
+    "id": "040202",
+    "props": ""
+   }
+  ],
+  "file": "7z-hdr-bcj.bzip2",
+  "kind": "7z-header",
+  "sha256": "b6ad141bc179d89997a90b27a613dcd2413de041a84eb3b92785f876e8559651",
+  "size": 87
+ },
+ {
+  "file": "nsis-solid.bzip2",
+  "files": [
+   {
+    "sha256": "bf40dde2cfff6a160f84f868881508d2fbe9d0905e414856f0818cab1f365a40",
+    "size": 3000
+   },
+   {
+    "sha256": "59afc568c4454a753c0b6c90e7503dc60ad21239891341508047d77a9400d46c",
+    "size": 1500
+   }
+  ],
+  "headerSize": 3924,
+  "kind": "nsis-solid",
+  "note": "makensis v3.10-2, bzip2 /SOLID: the data after the first header"
+ },
+ {
+  "file": "nsis-blocks.bzip2",
+  "files": [
+   {
+    "sha256": "bf40dde2cfff6a160f84f868881508d2fbe9d0905e414856f0818cab1f365a40",
+    "size": 3000
+   },
+   {
+    "sha256": "59afc568c4454a753c0b6c90e7503dc60ad21239891341508047d77a9400d46c",
+    "size": 1500
+   }
+  ],
+  "headerSize": 3924,
+  "kind": "nsis-blocks",
+  "note": "makensis v3.10-2, bzip2: the data after the first header"
+ },
+ {
   "file": "bomb-1gib.lzma1x2",
   "kind": "bomb",
   "props": "0000001000",

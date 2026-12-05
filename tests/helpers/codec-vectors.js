@@ -3,6 +3,8 @@
 // context, the vectors in tests/fixtures/codecs/ (made with Python's lzma
 // by scripts/misc/generate_codec_vectors.py), a reader that drains a
 // stream, and a builder for 7-Zip archives with an encoded header.
+// The bzip2 vectors come from Python's bz2 and the bzip2 command, the NSIS
+// ones from makensis (the same script).
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -15,7 +17,7 @@ const CODECS = ['src/constants.js', 'src/codecs/codec-budget.js', 'src/codecs/lz
 
 function loadCodecs(extra) {
   return loadModules(CODECS.concat(extra || []), {
-    expose: ['Codecs', 'CodecBudget', 'Lzma', 'Filters', 'Xz', 'SevenZFolder', 'PARSER_LIMITS', 'SevenZRenderer'],
+    expose: ['Codecs', 'CodecBudget', 'Lzma', 'Filters', 'Xz', 'Bzip2', 'SevenZFolder', 'PARSER_LIMITS', 'SevenZRenderer'],
   });
 }
 
