@@ -2632,9 +2632,11 @@ const PsEval = (() => {
       }
     }
 
-    setVar(id, v, scope, q) {
+    // (`node`: the variable written, where code in a string set on the
+    // `function:` drive is recorded as a layer.)
+    setVar(id, v, scope, q, node) {
       if (q === 'env') { this.setEnv(id, v); return; }
-      if (q === 'function') { this.setFunction(id, v, scope, true, null); return; }
+      if (q === 'function') { this.setFunction(id, v, scope, true, node || null); return; }
       if (q === 'alias') { this.unfollowed++; return; }
       const s = this.scopeOf(scope, q);
       if (s.vars.size >= 65536 && !s.vars.has(id)) fail();
@@ -3024,7 +3026,7 @@ const PsEval = (() => {
       try {
         for (let i = 0; i < n; i++) {
           this.b.tick(1);
-          this.setVar(st.v.id, list[i], scope, st.v.scope);
+          this.setVar(st.v.id, list[i], scope, st.v.scope, st.v);
           const r = this.loopBody(st, scope, out);
           if (r === 'break') break;
           if (r) return r;
@@ -3439,7 +3441,9 @@ const PsEval = (() => {
       const id = lower(name);
       if (!force && this.lookupFn(id, scope)) { this.mayThrow(); return; }
       let sb = v;
-      if (typeof v === 'string') sb = this.scriptBlockFrom(v, node || HAVOC_NODE, 'function:') || null;
+      // (Code in a string with no place to record it as a layer: a
+      // function not known.)
+      if (typeof v === 'string') sb = node ? this.scriptBlockFrom(v, node, 'function:') || null : null;
       if (!scope.fns) scope.fns = new Map();
       if (scope.fns.size >= 4096 && !scope.fns.has(id)) return;
       this.slots(4);
@@ -3768,8 +3772,8 @@ const PsEval = (() => {
       if (t.k === 'cast') { v = isUnk(v) ? v : this.castOrUnknown(t.type, v, t); t = t.x; }
       if (t.k === 'var') {
         if (t.scope === 'variable') { this.setVar(t.id, v, scope, null); return; }
-        if (isT(v, 'arr')) { const fresh = v.home === undefined; this.setVar(t.id, v, scope, t.scope); if (!fresh) v.shared = true; return; }
-        this.setVar(t.id, v, scope, t.scope);
+        if (isT(v, 'arr')) { const fresh = v.home === undefined; this.setVar(t.id, v, scope, t.scope, t); if (!fresh) v.shared = true; return; }
+        this.setVar(t.id, v, scope, t.scope, t);
         return;
       }
       if (t.k === 'arr') {
@@ -5935,6 +5939,9 @@ const PsEval = (() => {
     // The layer `code` is, under the layer running now; one per node and
     // code (a loop running the same code is one layer).
     recordLayer(node, code, kind, built, prog, lang) {
+      // (A node the parser did not make, shared and frozen: its layers are
+      // kept in one place of their own.)
+      if (!Object.isExtensible(node)) node = this.sharedHome || (this.sharedHome = {});
       if (!node.layers) node.layers = [];
       const seen = node.layers.find(l => l.code.length === code.length && l.code === code);
       if (seen) return seen;
@@ -7042,7 +7049,7 @@ Object.assign(EncodedContentDetector.prototype, {
     try {
       results = PsEval.run([text], budget);
     } catch (e) {
-      if (e && e.name === 'AbortError') throw e;
+      this._scriptEvalFault('ps', e, hides);
       return [];
     }
     const r = results[0];

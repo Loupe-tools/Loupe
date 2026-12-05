@@ -1018,6 +1018,19 @@ Object.assign(EncodedContentDetector.prototype, {
     notes.push({ what: w, why: why || '' });
   },
 
+  // An exception out of an evaluator's run. An abort goes on up; the
+  // budget's own error is a stop, said when the script hides something
+  // (as any stop); anything else is a fault in the evaluator, and the
+  // file says its script was not read whatever its shapes.
+  _scriptEvalFault(lang, e, hides) {
+    if (e && e.name === 'AbortError') throw e;
+    if (e instanceof ScriptEval.BudgetError) {
+      if (hides) this._scriptEvalNote(lang, 'stopped before the end', e.reason);
+      return;
+    }
+    this._scriptEvalNote(lang, 'failed on this script', 'an error in the evaluator: ' + String((e && e.message) || e).slice(0, 160));
+  },
+
   // The root scan's stubs for those notes.
   _scriptEvalIncomplete() {
     const fb = this._finderBudget;

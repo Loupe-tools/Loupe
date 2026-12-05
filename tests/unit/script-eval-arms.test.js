@@ -259,6 +259,10 @@ test('PS: functions set through function:, and trap (pwsh: decoy; the run stops 
   psIs("function G { 'real' }\nSet-Item -Path function:G -Value { 'decoy' }\nWrite-Output ('OUT:' + (G))", 'OUT:decoy');
   psIs("function G { 'real' }\n$function:G = { 'decoy' }\nWrite-Output ('OUT:' + (G))", 'OUT:decoy');
   psIs("function G { 'real' }\nif ($args.Count) { Set-Item -Path function:G -Value { 'decoy' } }\nWrite-Output ('OUT:' + (G))", null);
+  // Code in a string set on the drive (pwsh: code, y).
+  psIs("$function:k2 = 'return ''code'''\nWrite-Output ('OUT:' + (k2))", 'OUT:code');
+  psIs("foreach ($n in 'k4') { ${function:k4} = \"return 'y'\" }\nWrite-Output ('OUT:' + (k4))", 'OUT:y');
+  psIs("if ($args.Count -eq 0) { $function:k3 = 'return 1' }\n$u = 'http://p.example/' + 's2.ps1'\nWrite-Output ('OUT:' + $u)", 'OUT:http://p.example/s2.ps1');
   const { r } = lastLine(L.PsEval, "trap { $script:s = 'trapped'; continue }\n$s = 'none'\n$y = 'abc'.Substring(5)\nWrite-Output ('OUT:' + $s)");
   assert.ok(/trap/.test(r.stopped || ''), 'stopped: ' + r.stopped);
 });

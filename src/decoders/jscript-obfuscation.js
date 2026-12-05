@@ -4976,7 +4976,7 @@ Object.assign(EncodedContentDetector.prototype, {
     try {
       results = quarter ? budget.quarter(go) : go();
     } catch (e) {
-      if (e && e.name === 'AbortError') throw e;
+      this._scriptEvalFault('js', e, hides);
       return [];
     }
     if (!results) return [];

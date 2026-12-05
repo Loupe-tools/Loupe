@@ -660,6 +660,22 @@ test('notes: a stop in a WSH script says so; one in a library is quiet', async (
   assert.match(n2[0], /skipped this script/);
 });
 
+test('notes: an error out of an evaluator is said, whatever the script looks like', async () => {
+  const notes = async (src, tag) => (await scan(src, tag)).filter(f => f && f._incomplete).map(f => f._incomplete.what);
+  for (const [E, src, tag, re] of [
+    [L.PsEval, '$a = "x" + "y"\n$b = $a', 'ps1', /PowerShell evaluation failed on this script/],
+    [L.JsEval, 'var a = "x" + "y"; var b = a;', 'js', /JScript evaluation failed on this script/],
+    [L.VbsEval, 'a = "x" & "y"\nb = a', 'vbs', /VBScript evaluation failed on this script/],
+  ]) {
+    const run = E.run;
+    E.run = () => { throw new TypeError('injected'); };
+    try {
+      const n = await notes(src, tag);
+      assert.ok(n.some(w => re.test(w)), JSON.stringify(n));
+    } finally { E.run = run; }
+  }
+});
+
 test('counts: dropped statements and calls not followed are on the candidate', () => {
   const src = 'class A {}\nconst { x } = require("os");\nvar h = require("os").hostname();\nWScript.Sleep(1); "abc".search(/b/);\nvar s = "a" + "b";';
   const { c } = jsWith(src, 'js');

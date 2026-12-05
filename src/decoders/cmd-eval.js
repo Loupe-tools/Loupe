@@ -1125,7 +1125,7 @@ Object.assign(EncodedContentDetector.prototype, {
     try {
       r = CmdEval.run(text, budget, { commandLine, ps: true });
     } catch (e) {
-      if (e && e.name === 'AbortError') throw e;
+      this._scriptEvalFault('cmd', e, false);
       return null;
     }
     if (!r.records.length && !r.layers.length) return null;
