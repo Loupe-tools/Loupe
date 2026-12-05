@@ -359,11 +359,11 @@ class RarRenderer {
       if (headerSize === 0 || off + headerSize > bytes.length) break;
       v = readVuint(off); const headerType = v.value; off = v.pos;
       v = readVuint(off); const headerFlags = v.value; off = v.pos;
-      // RAR5 header flags 0x0001 / 0x0002 carry extra-area-size and
-      // data-size vuints that we read structurally to advance `off`
-      // but don't otherwise use here.
-      let dataSize = 0;
-      if (headerFlags & 0x0001) { v = readVuint(off); off = v.pos; }
+      // RAR5 header flags 0x0001 / 0x0002 carry the extra area's size (the
+      // extra area is the last that many bytes of the header) and the
+      // data size (the data follows the header).
+      let dataSize = 0, extraSize = 0;
+      if (headerFlags & 0x0001) { v = readVuint(off); extraSize = v.value; off = v.pos; }
       if (headerFlags & 0x0002) { v = readVuint(off); dataSize = v.value; off = v.pos; }
 
       if (headerType === 1) {
@@ -375,8 +375,10 @@ class RarRenderer {
         if (archFlags & 0x0004) solid = true;
         if (archFlags & 0x0008) recoveryRecord = true;
       } else if (headerType === 4) {
-        // Encryption header — all subsequent headers are encrypted.
+        // Archive encryption header: every header after it is encrypted,
+        // so nothing more of the listing can be read.
         encryptedHeaders = true;
+        break;
       } else if (headerType === 2 || headerType === 3) {
         // File or service header — both share the same layout. Services
         // carry things like STM (data stream), CMT (comment), RR, QO etc.
@@ -395,7 +397,10 @@ class RarRenderer {
           mtime = dv.getUint32(off, true);
           off += 4;
         }
-        if (fileFlags & 0x0004) off += 4; // CRC32 present
+        if (fileFlags & 0x0004) off += 4; // data CRC32 present (not encryption)
+        // Compression information: bits 0-5 the algorithm version, bit 6
+        // solid (uses the dictionary of the files before it), bits 7-9 the
+        // method (0 = stored), bits 10-14 the dictionary size.
         v = readVuint(off); const compressionInfo = v.value; off = v.pos;
         v = readVuint(off); /* host OS        */ off = v.pos;
         v = readVuint(off); const nameLength = v.value; off = v.pos;
@@ -404,11 +409,12 @@ class RarRenderer {
         off += nameLength;
 
         const headerEnd = headerStart + headerSize;
-        const extraStart = off;
-        const extraEnd = headerEnd;
-        let fileEncrypted = encryptedHeaders || !!(fileFlags & 0x0004);
-        if (extraEnd > extraStart) {
-          fileEncrypted = fileEncrypted || RarRenderer._rar5ExtraHasCrypt(bytes, extraStart, extraEnd, readVuint);
+        // The file's data is encrypted only when its extra area holds a
+        // file encryption record (type 0x01).
+        let fileEncrypted = false;
+        if (extraSize > 0) {
+          const extraStart = extraSize <= headerEnd - off ? headerEnd - extraSize : off;
+          fileEncrypted = RarRenderer._rar5ExtraHasCrypt(bytes, extraStart, headerEnd, readVuint);
         }
 
         if (headerType === 2) {
@@ -435,9 +441,11 @@ class RarRenderer {
             compressionInfo,
             dataSize,
           };
-          // Store (algorithm 0) candidates record payload offset; solid blocks
-          // and encryption are resolved in _attachRar5StorePayloads.
-          if ((compressionInfo & 0x7) === 0 && !fileEncrypted && !isDir && dataSize > 0 && dataSize === unpSize) {
+          // A stored member's data is the file itself; it is read in
+          // _attachRar5StorePayloads unless it is encrypted or split
+          // across volumes (header flags 0x0008 / 0x0010).
+          if (RarRenderer._rar5Method(compressionInfo) === 0 && !fileEncrypted && !isDir && dataSize > 0
+              && !(headerFlags & 0x0018)) {
             fileRec.dataStart = headerEnd;
           }
           files.push(fileRec);
@@ -454,7 +462,7 @@ class RarRenderer {
       if (off <= 0 || off > bytes.length) break;
     }
 
-    this._attachRar5StorePayloads(files, bytes, solid);
+    this._attachRar5StorePayloads(files, bytes);
 
     return {
       version: '5',
@@ -497,56 +505,41 @@ class RarRenderer {
     }
   }
 
-  _attachRar5StorePayloads(files, bytes, solid) {
-    for (let i = 0; i < files.length; i++) {
-      const f = files[i];
-      if (f.dataStart == null || f.encrypted || f.isDir || !f.dataSize) {
-        delete f.compressionInfo;
-        delete f.dataStart;
-        delete f.dataSize;
-        continue;
+  // Stored members carry their bytes as they are: the solid flag only
+  // matters to compressed ones, so a stored member of a solid archive is
+  // read too. One whose data would run past the end of the archive, or
+  // whose packed size differs from its size, is damaged.
+  _attachRar5StorePayloads(files, bytes) {
+    for (const f of files) {
+      if (f.dataStart != null) {
+        if (f.dataSize !== f.size || f.dataStart + f.dataSize > bytes.length) f.damaged = true;
+        else f.data = bytes.subarray(f.dataStart, f.dataStart + f.dataSize);
       }
-      if ((f.compressionInfo & 0x7) !== 0 || f.dataSize !== f.size) {
-        delete f.compressionInfo;
-        delete f.dataStart;
-        delete f.dataSize;
-        continue;
-      }
-      if (solid) {
-        const nextContinuesSolid = i + 1 < files.length && !!(files[i + 1].compressionInfo & 0x8);
-        if (nextContinuesSolid) {
-          delete f.compressionInfo;
-          delete f.dataStart;
-          delete f.dataSize;
-          continue;
-        }
-      }
-      const dataStart = f.dataStart;
-      const dataSize = f.dataSize;
-      if (dataStart + dataSize > bytes.length) {
-        delete f.compressionInfo;
-        delete f.dataStart;
-        delete f.dataSize;
-        continue;
-      }
-      f.data = bytes.subarray(dataStart, dataStart + dataSize);
       delete f.compressionInfo;
       delete f.dataStart;
       delete f.dataSize;
     }
   }
 
+  static _rar5Method(compressionInfo) {
+    return Math.floor(compressionInfo / 128) & 0x7;
+  }
+
+  // Whether an extra area [start, end) holds a file encryption record.
+  // Each record is `vuint size` (of the rest of the record, from its type
+  // on), `vuint type`, data. A record whose size runs past the area still
+  // counts when its type says encryption: the data is not plain text.
   static _rar5ExtraHasCrypt(bytes, start, end, readVuint) {
     let p = start;
     while (p < end) {
-      const recordStart = p;
       const v = readVuint(p);
-      const totalSize = v.value;
-      p = v.pos;
-      if (totalSize < 1 || recordStart + totalSize > end) break;
-      const v2 = readVuint(p);
-      if (v2.value === 0x01) return true;
-      p = recordStart + totalSize;
+      if (v.pos > end) break;
+      const size = v.value;
+      if (size < 1) break;
+      const t = readVuint(v.pos);
+      if (t.pos <= end && t.value === 0x01) return true;
+      if (v.pos + size > end) break;
+      p = v.pos + size;
     }
     return false;
   }
@@ -634,7 +627,8 @@ class RarRenderer {
     // their rows say so rather than showing nothing.
     f._innerFiles = parsed.files.filter(e => e && !e.isDir && e.size > 0).map(e =>
       (!e.encrypted && e.data ? InnerFiles.entry(e.path, e.size, () => e.data)
-        : InnerFiles.skipped(e.path, e.size, e.encrypted ? 'encrypted' : 'unsupported')));
+        : e.damaged ? InnerFiles.unreadable(e.path, e.size)
+          : InnerFiles.skipped(e.path, e.size, e.encrypted ? 'encrypted' : 'unsupported')));
 
     if (parsed.encryptedHeaders) {
       pushIOC(f, {
