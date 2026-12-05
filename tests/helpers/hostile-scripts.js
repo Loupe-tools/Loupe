@@ -241,6 +241,19 @@ const JS = {
   'a try block writing five thousand variables, then may throw': { tag: 'js', src: () => 'eval("1"); for (var k = 0; k < 200; k++) { try { ' + Array.from({ length: 5000 }, (_, i) => 'v' + i + ' = k;').join(' ') + ' Math.foo(); } catch (e) { } }' },
   'a function that may return early, writing a thousand globals': { tag: 'js', src: () => 'function f() { if (Math.random()) return; ' + Array.from({ length: 1000 }, (_, i) => 'g' + i + ' = 1;').join(' ') + ' } eval("1"); for (var k = 0; k < 3000; k++) f();' },
   'unknown switches nested in passes of unknown loops': { tag: 'js', src: () => 'eval("1"); ' + 'while (Math.random()) { switch (Math.random()) { case 1: x = 1; break; default: '.repeat(30) + 'x = 2;' + ' } }'.repeat(30) },
+  // A `finally` on an exception's way out, nested in `finally`s; arms
+  // that write through what they call, built-ins and prototypes; text of
+  // another language read to decide it is not JavaScript.
+  'try/finally nested sixty deep in finally': { tag: 'js', src: () => { let b = 't += "x";'; for (let l = 0; l < 60; l++) b = 'try { WScript.Sleep(' + l + '); } finally { ' + b + ' }'; return 'var t = "a"; eval("1");\n' + b; } },
+  'try/finally nested sixty deep in a try/catch, in a function called in a loop': { tag: 'js', src: () => { let b = 't += "x";'; for (let l = 0; l < 60; l++) b = 'try { WScript.Sleep(' + l + '); } finally { ' + b + ' }'; return 'var t = "a"; eval("1");\nfunction g() { try { ' + b + ' } catch (e) { t += "c"; } }\nfor (var i = 0; i < 100000; i++) g();'; } },
+  'finally blocks that return, nested twenty deep': { tag: 'js', src: () => { let b = 'return t;'; for (let l = 0; l < 20; l++) b = 'try { WScript.Sleep(' + l + '); } finally { if (Math.random()) { ' + b + ' } }'; return 'var t = "a"; eval("1");\nfunction g() { try { ' + b + ' } catch (e) { t += "c"; } }\nfor (var i = 0; i < 1000; i++) g();'; } },
+  'an arm calling five thousand closures': { tag: 'js', src: () => 'var cs = []; for (var j = 0; j < 5000; j++) cs.push((function () { var s = 0; return function () { s++; }; })()); eval("1"); for (var k = 0; k < 200; k++) { if (Math.random()) { for (var j = 0; j < 5000; j++) cs[j](); } }' },
+  'arms twelve deep, each writing a closure, in a loop': { tag: 'js', src: () => 'var c = (function () { var s = 0; return function () { s++; }; })(); eval("1"); for (var k = 0; k < 100000; k++) { ' + 'if (Math.random()) { c(); '.repeat(12) + '}'.repeat(12) + ' }' },
+  'prototypes given ten thousand names': { tag: 'js', src: () => 'eval("1"); for (var i = 0; i < 10000; i++) { String.prototype["m" + i] = 1; Array.prototype["n" + i] = 2; } var s = "a".split("").join("");' },
+  'a thousand bound functions under an arm too deep to run': { tag: 'js', src: () => 'var bs = []; for (var j = 0; j < 1000; j++) bs.push((function () { var s = [j]; return function () { return s; }; })().bind(null, bs)); eval("1"); ' + 'if (Math.random()) { bs[0](); '.repeat(14) + '}'.repeat(14) },
+  'a cut loop writing through an unknown on every pass': { tag: 'js', src: () => 'var o = { inner: { x: 1 } }; eval("1"); for (;;) { o.n = 1; o.inner.x = 2; Math.random().y = 3; }' },
+  'a megabyte of C# written with var': { tag: 'plaintext', src: () => 'using System.Net;\n' + 'var a = "x" + 1;\n'.repeat(60000) },
+  'void f( with ten thousand parentheses': { tag: 'plaintext', src: () => 'eval("1");\n' + 'void f('.repeat(10000) + ')'.repeat(10000) },
 };
 
 module.exports = { PS, CMD, SCAN, JS };

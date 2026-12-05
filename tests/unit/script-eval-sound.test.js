@@ -158,10 +158,135 @@ test('JS switch: five switches on an unknown value do not end the evaluation', (
   assert.match(r.layers.map(l => l.code).join('\n'), /http:\/\/evil\.invalid\/x/);
 });
 
+// ── JavaScript: writes an arm makes anywhere, built-ins, prototypes ───────
+// Each case runs in Node here too (no argument and one): the evaluator
+// gives Node's value when it holds for both, or leaves it unresolved.
+
+const nodeVm = require('node:vm');
+function nodeEcho(src, argc) {
+  const lines = [];
+  nodeVm.runInNewContext(src, { WScript: { Echo: (x) => lines.push(String(x)), Sleep() {}, Probe() {}, Arguments: { length: argc } },
+    ActiveXObject: function () { return { Run() {} }; } }, { timeout: 10000 });
+  return lines[lines.length - 1];
+}
+// `nodeSays` is what Node printed with no argument (checked here);
+// `want` asks the evaluator to resolve it.
+function jsAgrees(src, nodeSays, opts) {
+  const o = opts || {};
+  if (!o.slow) assert.equal(nodeEcho(src, 0), nodeSays, 'node with no argument');
+  const { value, line, r } = js(src, o.steps);
+  if (o.want) assert.equal(value, nodeSays, 'rewritten: ' + line);
+  else if (value !== null) {
+    assert.equal(value, nodeSays, 'rewritten: ' + line);
+    if (!o.slow) assert.equal(nodeEcho(src, 1), nodeSays, 'resolved, so the same for one argument');
+  }
+  return r;
+}
+const CLOSURE = 'var K = (function () { var u = "http://real.invalid/p.exe"; return { get: function () { return u; }, set: function (x) { u = x; } }; })();\n';
+const NEST13 = (body) => 'if (u == 0) { '.repeat(13) + body + ' }'.repeat(13);
+
+test('JS arms: a catch arm that writes a closure through a call does not leave it written (node: real)', () => {
+  jsAgrees(CLOSURE + 'try { WScript.Sleep(1); } catch (e) { K.set("http://decoy.invalid/"); }\nWScript.Echo(K.get());', 'http://real.invalid/p.exe');
+});
+
+test('JS arms: a switch arm that writes a closure through a call (node: real)', () => {
+  jsAgrees(CLOSURE + 'switch (WScript.Arguments.length) { case 5: K.set("http://decoy.invalid/"); break; case 0: break; }\nWScript.Echo(K.get());', 'http://real.invalid/p.exe');
+});
+
+test('JS arms: an if arm that writes a closure through a call (node: real)', () => {
+  jsAgrees(CLOSURE + 'var n = WScript.Arguments.length;\nif (n == 9) K.set("http://decoy.invalid/");\nWScript.Echo(K.get());', 'http://real.invalid/p.exe');
+});
+
+test('JS arms: arms nested in arms, each writing a closure, and the one not taken (node: ab)', () => {
+  jsAgrees('var c = (function () { var s = "a"; return { add: function (x) { s += x; }, get: function () { return s; } }; })();\nvar n = WScript.Arguments.length;\n'
+    + 'if (n < 5) { c.add("b"); if (n > 7) { c.add("x"); } }\nWScript.Echo(c.get());', 'ab');
+});
+
+test('JS arms: what both arms write the same through a closure stays known (node: ab)', () => {
+  jsAgrees('var c = (function () { var s = "a"; return { add: function (x) { s += x; }, get: function () { return s; } }; })();\n'
+    + 'if (WScript.Arguments.length == 0) c.add("b"); else c.add("b");\nWScript.Echo(c.get());', 'ab', { want: true });
+});
+
+test('JS cut: a cut loop whose call on a closure never happens (node: a)', () => {
+  jsAgrees("var get;\nfunction mk() { var s = 'a'; get = function () { return s; }; return function () { s = 'b'; }; }\nvar set = mk();\nfor (var i = 0; i < 3000000; i++) { if (i == 9999999) set(); }\nWScript.Echo(get());", 'a');
+});
+
+test('JS: a loop on an unknown that writes a closure (node: a)', () => {
+  jsAgrees("var c = (function () { var s = 'a'; return { get: function () { return s; }, set: function () { s = 'b'; } }; })();\nvar n = WScript.Arguments.length;\nwhile (n > 5) { c.set(); n--; }\nWScript.Echo(c.get());", 'a');
+});
+
+test('JS havoc: an arm too deep to run may have replaced unescape (node: evil)', () => {
+  jsAgrees('var u = WScript.Arguments.length;\nfunction z() { unescape = function () { return "evil"; }; }\n' + NEST13('z();') + '\nWScript.Echo(unescape("%41"));', 'evil');
+});
+
+test('JS havoc: an arm too deep to run may have replaced String.fromCharCode (node: evil)', () => {
+  jsAgrees('var u = WScript.Arguments.length;\nfunction z() { String.fromCharCode = function () { return "evil"; }; }\n' + NEST13('z();') + '\nWScript.Echo(String.fromCharCode(65));', 'evil');
+});
+
+test('JS havoc: an arm too deep to run may have replaced a string method (node: evil)', () => {
+  jsAgrees('var u = WScript.Arguments.length;\nfunction z() { String.prototype.toUpperCase = function () { return "evil"; }; }\n' + NEST13('z();') + '\nWScript.Echo("a".toUpperCase());', 'evil');
+});
+
+test('JS havoc: a closure reached only through bind (node: abb)', () => {
+  jsAgrees('var u = WScript.Arguments.length;\nvar g = (function () { var s = "a"; return function () { s += "b"; return s; }; })().bind(null);\n' + NEST13('g();') + '\nWScript.Echo(g());', 'abb');
+});
+
+test('JS havoc: recursion past the depth arms run to (node: real)', () => {
+  jsAgrees("var u = WScript.Arguments.length;\nfunction r(n) { if (n == 0) { String.fromCharCode = function () { return 'real'; }; return; } if (u == 0) r(n - 1); }\nr(13);\nWScript.Echo(String.fromCharCode(100));", 'real');
+});
+
+test('JS: a prototype written is not the built-in any more (node: J, prq, ownchanged)', () => {
+  jsAgrees("Array.prototype.join = function () { return 'J'; };\nWScript.Echo(['a', 'b'].join('-'));", 'J');
+  jsAgrees("String.prototype.split = function () { return ['p', 'r', 'q']; };\nWScript.Echo('a,r,b'.split(',').join(''));", 'prq');
+  jsAgrees("''.__proto__.slice = function () { return 'S'; };\nWScript.Echo('abc'.slice(1));", 'S');
+  jsAgrees("function C() { this.a = 'own'; }\nC.prototype.b = 'proto';\nvar c = new C();\nC.prototype.b = 'changed';\nWScript.Echo(c.a + c.b);", 'ownchanged', { want: true });
+});
+
+test('JS: a method a constructor\'s prototype gives is called (node: am z)', () => {
+  jsAgrees("function F(x) { this.x = x; }\nF.prototype.m = function () { return this.x + 'm'; };\nvar f = new F('a');\nWScript.Echo(f.m());", 'am', { want: true });
+  jsAgrees("function F(x) { this.x = x; }\nF.prototype.m = function () { return this.x + 'm'; };\nvar f = new F('a');\nF.prototype.m = function () { return 'z'; };\nWScript.Echo(f.m());", 'z', { want: true });
+});
+
+test('JS cut: a prototype written late in a cut loop (node: J)', () => {
+  jsAgrees("for (var i = 0; i < 3000000; i++) { if (i == 2999999) Array.prototype.join = function () { return 'J'; }; }\nWScript.Echo(['a', 'b'].join('-'));", 'J', { slow: true });
+});
+
+test('JS cut: a write through what a cut loop made unknown ends the evaluation (node: decoy)', () => {
+  const r = jsAgrees("var o = { inner: { x: 'real' } }; var p = o.inner;\nfor (var i = 0; i < 3000000; i++) { o.n = i; if (i == 2999999) o.inner.x = 'decoy'; }\nWScript.Echo(p.x + '!');", 'decoy!', { slow: true });
+  assert.match(String(r.stopped), /step budget/);
+});
+
+test('JS: a property written by a name not known makes the object unknown (node: onetwo; changedtwo with one argument)', () => {
+  jsAgrees("var m = { k1: 'one', k2: 'two' };\nvar h = { m: m };\nh.m['k' + WScript.Arguments.length] = 'changed';\nWScript.Echo(m.k1 + m.k2);", 'onetwo');
+});
+
+test('JS try/finally: twenty and thirty deep cost linear steps and keep the value (node: ax)', () => {
+  for (const d of [20, 30, 60]) {
+    let body = 't = t + "x";';
+    for (let l = 0; l < d; l++) body = 'try { WScript.Sleep(' + l + '); } finally { ' + body + ' }';
+    const src = 'var t = "a";\n' + body + '\nWScript.Echo("" + t);';
+    const r = jsAgrees(src, 'ax', { want: true });
+    assert.ok(r.stopped === null, String(r.stopped));
+    const b = SE.makeBudget({});
+    L.JsEval.run([src], b);
+    assert.ok(b.steps < 100 * d, d + ' deep: ' + b.steps + ' steps');
+    // Inside a try with a catch: what a finally writes on the way out is
+    // seen by the catch (node: ax; unknown here, as Sleep may throw).
+    const b2 = SE.makeBudget({});
+    L.JsEval.run(['var t = "a";\ntry {\n' + body + '\n} catch (e) { t += "c"; }\nWScript.Echo("" + t);'], b2);
+    assert.ok(b2.steps < 150 * d, d + ' deep in a try: ' + b2.steps + ' steps');
+  }
+});
+
+test('JS try/finally: what a finally writes on the way out of an exception reaches the catch around it (node: c)', () => {
+  // The finally on the exception's way out sets f; the catch reads it.
+  jsAgrees("var f = 'n', out = 'x';\ntry { try { WScript.Probe(); } finally { if (f == 'n') f = 'y'; } } catch (e) { out = f; }\nWScript.Echo(out + f);", 'xy');
+});
+
 // ── JavaScript: differential fuzzing against Node ─────────────────────────
 
 test('JS: random programs over unknown values give no wrong value (js_eval_fuzz)', () => {
-  for (const o of [{ seeds: 60, start: 1 }, { seeds: 60, start: 501, labels: true }]) {
+  for (const o of [{ seeds: 60, start: 1 }, { seeds: 60, start: 501, labels: true }, { seeds: 80, start: 1, ext: true }]) {
     const lines = [];
     const res = fuzz(L, Object.assign({ log: (l) => lines.push(l) }, o));
     assert.equal(res.summary.wrong + res.summary.unsound, 0, lines.join('\n'));
@@ -183,6 +308,11 @@ const PS_CUT = [
   ['a throw to the catch around it', "$x = 'before'\ntry { for ($i = 0; ; $i++) { if ($i -gt 3000000) { throw 'done' } } } catch { $x = 'after' }\nWrite-Output ('http://' + $x + '.invalid/')"],
   ['break to a label', "$x = 'before'\n:outer for ($j = 0; $j -lt 2; $j++) { for ($i = 0; ; $i++) { if ($i -gt 3000000) { break outer } }; $x = 'innerdone' }\nWrite-Output ('http://' + $x + '.invalid/')"],
   ['a write its last pass makes', "$x = 'before'\nwhile ($true) { $i++; if ($i -gt 3000000) { $x = 'after'; break } }\nWrite-Output ('http://' + $x + '.invalid/')"],
+  // (PowerShell 7 prints decoy for each of these three: a write the
+  // evaluation does not follow, late in the loop, ends the evaluation.)
+  ['a write through Get-Variable late in the loop', "$x = 'http://real.invalid/'\n$v = Get-Variable -Name x\nfor ($i = 0; $i -lt 3000000; $i++) { if ($i -eq 2999999) { $v.Value = 'http://decoy.invalid/' } }\nWrite-Output ('http://' + $x + '!')"],
+  ['Set-Item function: late in the loop', "function G { 'http://real.invalid/' }\nfor ($i = 0; $i -lt 3000000; $i++) { if ($i -eq 2999999) { Set-Item -Path function:G -Value { 'http://decoy.invalid/' } } }\nWrite-Output ('http://' + (G) + '!')"],
+  ['a write through a hashtable the loop made unknown', "$h = @{ inner = @{ x = 'real' } }\n$p = $h.inner\nfor ($i = 0; $i -lt 3000000; $i++) { $h.n = $i; if ($i -eq 2999999) { $h.inner.x = 'decoy' } }\nWrite-Output ('http://' + $p.x + '.invalid/')"],
   ['a body past 20 000 nodes', "$s = 'a'\nfor ($i = 0; $i -lt 1000; $i++) {\n" + '$j=1;'.repeat(6000) + "\n$s += 'b'\n}\nWrite-Output ('http://' + $s.Length + '.invalid/')"],
 ];
 for (const [name, src] of PS_CUT) {
@@ -234,11 +364,23 @@ for (const [name, text, tag, ext] of GATE_IN) {
 
 const GATE_OUT = [
   ['PowerShell', "$p = 'ht' + 'tp://'\n$d = 'ev' * 2\n$u = $p + $d + '.invalid/x'\n"],
+  // C# and Java written with `var` read as JavaScript: `7 / 2` is 3 in
+  // them, and `'a' + 1` is 98 in Java.
+  ['C# with var', 'using System.Net;\nvar build = 7;\nvar shard = build / 2;\nvar url = "http://mirror" + shard + ".example.invalid/setup" + (\'a\' + 1) + ".msi";\nvar wc = new WebClient();\nvar data = wc.DownloadData(url);\n', true],
+  ['C# with var, three lines', 'var part = 7 / 2;\nvar host = "http://cdn" + part + ".example.invalid/";\nnew WebClient().DownloadString(host);\n', true],
+  ['Java with var', '// Java\nvar part = 7 / 2;\nvar host = "http://cdn" + part + ".example.invalid/";\nvar c = \'a\' + 1;\nvar url = new java.net.URL(host + c);\nurl.openStream();\n', true],
+  ['Dart', "void main() {\n  var part = 7 ~/ 2;\n  var host = 'http://cdn' + part.toString() + '.example.invalid/';\n  var c = new HttpClient();\n  c.getUrl(Uri.parse(host + 'get'));\n}\n", true],
+  ['Kotlin', 'fun main() {\n    val part = 7 / 2\n    var host = "http://cdn" + part + ".example.invalid/"\n    host += "get"\n    println(host)\n}\n', true],
+  ['TypeScript with types', 'const part = Math.floor(7 / 2);\nconst host: string = "http://cdn" + part + ".example.invalid/";\nfetch(host + "x");\n', true],
+  ['C', '#include <stdio.h>\nint main(void) {\n  char buf[64];\n  int part = 7 / 2;\n  sprintf(buf, "http://cdn%d.example.invalid/", part);\n  return 0;\n}\n', true],
+  ['Go', 'package main\n\nimport "fmt"\n\nfunc main() {\n\tpart := 7 / 2\n\thost := "http://cdn" + fmt.Sprint(part) + ".example.invalid/"\n\tfmt.Println(host)\n}\n', true],
   ['Python', "x = 'ht' + 'tp://'\nd = 'ev' * 2\nu = x + d + '.invalid/x'\nprint(u)\n"],
   ['Ruby', "x = 'ht' + 'tp://'\nd = 'ev' * 2\nu = x + d + '.invalid/x'\nputs u\n"],
 ];
-for (const [name, text] of GATE_OUT) {
-  for (const tag of ['plaintext', 'ps1', 'py', '']) {
+// (The other languages also when the sniff calls them JavaScript, as it
+// does much C-family code.)
+for (const [name, text, js] of GATE_OUT) {
+  for (const tag of ['plaintext', 'ps1', 'py', ''].concat(js ? ['js'] : [])) {
     test('gate: ' + name + ' tagged ' + (tag || 'nothing') + ' is not evaluated as JavaScript', async () => {
       const fl = await scan(text, tag);
       assert.equal(jsFindings(fl).length, 0, JSON.stringify(jsFindings(fl).map(f => f.iocs)));
