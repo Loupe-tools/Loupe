@@ -2416,7 +2416,8 @@ const PsEval = (() => {
         if (a.length > 256) this.b.work(a.length);
         return a === v;
       }
-      return Object.is(a, v) || (isUnk(a) && isUnk(v));
+      if (a === v) return a !== 0 || 1 / a === 1 / v;
+      return (a !== a && v !== v) || (isUnk(a) && isUnk(v));
     }
 
     emit(out, v) {

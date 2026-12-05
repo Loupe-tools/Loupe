@@ -2992,7 +2992,7 @@ const JsEval = (() => {
         if (k === 'id' || (this.loopDepth > 0 && ((typeof a === 'string' && a.length > 256) || (typeof v === 'string' && v.length > 256)))) node.variant = true;
         else {
           node.vn++;
-          if ((typeof a === 'string' || !Object.is(a, v)) && !this.same(a, v)) node.variant = true;
+          if ((typeof a === 'string' || a !== v || (a === 0 && 1 / a !== 1 / v)) && !this.same(a, v)) node.variant = true;
         }
       }
       // Code inside a loop is loop code, even when this run went round
