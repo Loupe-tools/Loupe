@@ -63,6 +63,31 @@ const PARSER_LIMITS = Object.freeze({
   MAX_AGGREGATE_ENTRIES:           50_000,
   MAX_AGGREGATE_DECOMPRESSED_BYTES: 256 * 1024 * 1024,
 
+  // ── Codecs (src/codecs/) ─────────────────────────────────
+  //   DECODE_MAX_WINDOW   largest dictionary / window a decoder allocates.
+  //                       A stream that declares more is decoded with this
+  //                       window and stops ('window') at the first match
+  //                       that reaches past it.
+  //   DECODE_LOAD_BYTES   decoded output per top-level load, shared by every
+  //                       codec call in it (kept or skipped through):
+  //                       `App._decodeBudget`, reset where `_archiveBudget`
+  //                       is, one per contents scan.
+  DECODE_MAX_WINDOW:               128 * 1024 * 1024,
+  DECODE_LOAD_BYTES:               1024 * 1024 * 1024,
+  //   SEVENZ_HEADER_*     a 7z file list stored compressed (an encoded
+  //                       header): decoded bytes, every coder stage
+  //                       included (also the window of each decoder and
+  //                       what its coders hold at once); coders in its
+  //                       folder; time. Charged to the load's budget too,
+  //                       so one archive spends at most this of what the
+  //                       files beside it need. A plain list is read to the
+  //                       same number of bytes. Real lists are KBs to ~1 MB
+  //                       (9,554 files: 0.9 MB); past the cap the part
+  //                       read is listed and the rest said.
+  SEVENZ_HEADER_BYTES:             16 * 1024 * 1024,
+  SEVENZ_HEADER_CODERS:            4,
+  SEVENZ_HEADER_MS:                5_000,
+
   // ── Folder-ingest cap ────────────────────────────────────
   // Loose-multi-file drops and `webkitGetAsEntry()`-walked directory
   // drops are synthesised as a `FolderFile` (see `src/folder-file.js`)

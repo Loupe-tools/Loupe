@@ -11,7 +11,8 @@ const path = require('node:path');
 const { loadModules } = require('../helpers/load-bundle.js');
 
 const ctx = loadModules(
-  ['vendor/pako.min.js', 'vendor/lzma-d-min.js', 'src/constants.js', 'src/decompressor.js', 'src/inner-files.js',
+  ['vendor/pako.min.js', 'src/constants.js', 'src/decompressor.js', 'src/codecs/codec-budget.js', 'src/codecs/lzma.js',
+    'src/codecs/filters.js', 'src/codecs/xz.js', 'src/codecs/sevenz-folder.js', 'src/inner-files.js',
     'src/archive-analysis.js', 'src/renderers/ole-cfb-parser.js', 'src/container-yara.js',
     'src/ole-objects.js', 'src/renderers/rtf-renderer.js', 'src/renderers/msi-renderer.js',
     'src/renderers/onenote-renderer.js', 'src/renderers/seven7-renderer.js'],

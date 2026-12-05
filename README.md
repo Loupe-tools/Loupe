@@ -226,4 +226,4 @@ Bug reports, format requests, YARA rules and new parsers are all welcome. Start 
 
 ## Credits and licence
 
-Loupe is licensed under [MPL-2.0](LICENSE). It builds on pdf.js, SheetJS, JSZip, highlight.js, pako, exifr, jsQR, tldts, UTIF.js and LZMA-JS, and its IP-to-country data comes from the five regional internet registries. Versions, licences and pinned hashes are in [VENDORED.md](VENDORED.md).
+Loupe is licensed under [MPL-2.0](LICENSE). It builds on pdf.js, SheetJS, JSZip, highlight.js, pako, exifr, jsQR, tldts and UTIF.js, and its IP-to-country data comes from the five regional internet registries. Versions, licences and pinned hashes are in [VENDORED.md](VENDORED.md).
