@@ -80,6 +80,13 @@ const Bzip2 = (() => {
   // The first symbol of each 50 after a table change: room for the 21
   // entries 0..20 of limit / base per table.
   const LSTRIDE = 22;
+  // Codes up to 10 bits are read through a table of 1,024 entries per
+  // Huffman table (symbol << 5 | length; 0: longer, or no code), built for
+  // a block with at least FAST_MIN_SEL selectors (1,000 symbols): a block
+  // smaller than that reads bit by bit, so a tiny block costs its bits.
+  const FAST_BITS = 10;
+  const FAST_MASK = (1 << FAST_BITS) - 1;
+  const FAST_MIN_SEL = 20;
 
   // bzip2's CRC-32: polynomial 0x04C11DB7, most significant bit first.
   const CRC = (() => {
@@ -141,6 +148,8 @@ const Bzip2 = (() => {
       this._base = new Int32Array(MAX_GROUPS * LSTRIDE);
       this._perm = new Uint16Array(MAX_GROUPS * MAX_ALPHA);
       this._minLen = new Int32Array(MAX_GROUPS);
+      this._fast = new Int32Array(MAX_GROUPS << FAST_BITS);
+      this._fastBuilt = new Uint8Array(MAX_GROUPS);
       this._seq = new Uint8Array(256);
       this._mtf = new Uint8Array(256);
       this._count = new Int32Array(257);
@@ -394,6 +403,29 @@ const Bzip2 = (() => {
       }
       // Lengths past the longest: no code ends there (limit -1 < any code).
       this._minLen[t] = minLen;
+      this._fastBuilt[t] = 0;
+    }
+
+    /** The 10-bit table of table g: each pattern whose first code (the
+     *  shortest length at which it is at most that length's limit, as the
+     *  bit-by-bit reading finds it) is 10 bits or less. */
+    _buildFast(g) {
+      const f = this._fast, fo = g << FAST_BITS, lo = g * LSTRIDE, po = g * MAX_ALPHA;
+      const limit = this._limit, base = this._base, perm = this._perm;
+      f.fill(0, fo, fo + (1 << FAST_BITS));
+      for (let l = this._minLen[g]; l <= FAST_BITS; l++) {
+        const lim = limit[lo + l];
+        if (lim < 0) continue;
+        // Patterns below `first` stopped at a shorter length.
+        const first = 2 * (limit[lo + l - 1] + 1);
+        const hi = Math.min(lim, (1 << l) - 1);
+        const span = 1 << (FAST_BITS - l);
+        for (let c = first; c <= hi; c++) {
+          const at = fo + c * span;
+          f.fill((perm[po + c - base[lo + l]] << 5) | l, at, at + span);
+        }
+      }
+      this._fastBuilt[g] = 1;
     }
 
     /** The block's symbols into the vector. Returns the block size, or -1
@@ -402,6 +434,8 @@ const Bzip2 = (() => {
       const inp = this._in, end = inp.length;
       const sel = this._sel, limit = this._limit, base = this._base, perm = this._perm, minLens = this._minLen;
       const seq = this._seq, mtf = this._mtf, cnt = this._count;
+      const fast = this._fast, useFast = nSel >= FAST_MIN_SEL;
+      let fo = 0;
       for (let i = 0; i < 256; i++) mtf[i] = i;
       cnt.fill(0, 0, 256);
       let tt = this._tt;
@@ -418,19 +452,27 @@ const Bzip2 = (() => {
           groupPos = GROUP_SIZE;
           const g = sel[groupNo];
           lo = g * LSTRIDE; po = g * MAX_ALPHA; minLen = minLens[g];
+          if (useFast) { if (!this._fastBuilt[g]) this._buildFast(g); fo = g << FAST_BITS; }
         }
         groupPos--;
         while (bc <= 24) { bb = (bb << 8) | (p < end ? inp[p] : 0); p++; bc += 8; }
-        let zn = minLen;
-        let zv = (bb >>> (bc - zn)) & ((1 << zn) - 1);
-        while (zv > limit[lo + zn]) {
-          if (++zn > MAX_LEN) { bad = 'a Huffman code is not in its table'; break; }
-          zv = (bb >>> (bc - zn)) & ((1 << zn) - 1);
+        let sym;
+        const e = useFast ? fast[fo + ((bb >>> (bc - FAST_BITS)) & FAST_MASK)] : 0;
+        if (e !== 0) {
+          bc -= e & 31;
+          sym = e >>> 5;
+        } else {
+          let zn = minLen;
+          let zv = (bb >>> (bc - zn)) & ((1 << zn) - 1);
+          while (zv > limit[lo + zn]) {
+            if (++zn > MAX_LEN) { bad = 'a Huffman code is not in its table'; break; }
+            zv = (bb >>> (bc - zn)) & ((1 << zn) - 1);
+          }
+          if (bad) break;
+          bc -= zn;
+          sym = perm[po + zv - base[lo + zn]];
         }
-        if (bad) break;
-        bc -= zn;
         if (p > end && (p - end) * 8 > bc) { this._bb = bb; this._bc = bc; this._p = p; return this._truncSym(); }
-        const sym = perm[po + zv - base[lo + zn]];
         if (sym <= 1) {
           // RUNA (1 × weight) or RUNB (2 × weight): a run of the front byte.
           if (N === 0) { N = 1; es = 0; }
