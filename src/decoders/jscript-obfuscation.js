@@ -1139,6 +1139,7 @@ const JsEval = (() => {
       this.unfollowed = 0;        // effects not followed (`unfollowedCall`)
       this.excArm = 0;            // an exception's way out, followed (`excPath`)
       this.excSeen = null;
+      this.finDepth = 0;          // `finally` blocks running now
       this.platform = null;       // built-ins that may have changed (`loseBuiltins`)
       this.protos = new Map();    // String.prototype … (`protoOf`)
       this.global = this.scope(null, true);
@@ -1945,13 +1946,17 @@ const JsEval = (() => {
         // `this.writes`): it runs as an arm thrown away (`excPath`), once
         // for a `finally` and every `finally` nested in it. One that may
         // leave by itself (a `return`, a `break`) ends the exception:
-        // what follows sees it, as an arm.
-        if (this.excArm) {
-          // (On such an arm already: the block's writes are unknown, and
-          // the `finally` runs once, below.)
+        // what follows sees it, as an arm (and the `finally`s nested in
+        // it run once each, on what their blocks may have left).
+        const exits = armExits(st.fin, false);
+        if (this.excArm || (exits && this.finDepth)) {
+          // (On such an arm already, or in a `finally` that is: the
+          // block's writes are unknown, and the `finally` runs once, below.)
           if (w.over) this.havoc(scope, false); else this.forgetWrites(w);
-        } else if (armExits(st.fin, false)) this.branchUnknown([{ k: 'catch', st, w, fin: true }], true, scope);
-        else if (this.writes && this.writes !== this.excSeen) { this.excPath(st, w, scope); seen = this.writes; }
+        } else if (exits) {
+          this.excArm++;
+          try { this.branchUnknown([{ k: 'catch', st, w, fin: true }], true, scope); } finally { this.excArm--; }
+        } else if (this.writes && this.writes !== this.excSeen) { this.excPath(st, w, scope); seen = this.writes; }
       }
       if (st.fin) {
         // (A `finally` whose way out was followed: the `finally`s nested
@@ -1959,7 +1964,8 @@ const JsEval = (() => {
         const s0 = this.excSeen;
         if (seen) this.excSeen = seen;
         let f;
-        try { f = this.exec(st.fin, scope); } finally { this.excSeen = s0; }
+        this.finDepth++;
+        try { f = this.exec(st.fin, scope); } finally { this.excSeen = s0; this.finDepth--; }
         if (f) return f;
       }
       if (rethrow) throw rethrow;

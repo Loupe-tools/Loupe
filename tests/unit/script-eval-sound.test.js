@@ -278,6 +278,17 @@ test('JS try/finally: twenty and thirty deep cost linear steps and keep the valu
   }
 });
 
+test('JS try/finally: finally blocks that return, nested eighty deep, cost linear steps (node: axxx…)', () => {
+  let body = 'return t;';
+  for (let l = 0; l < 80; l++) body = 'try { WScript.Sleep(' + l + '); } finally { t += "x"; ' + body + ' }';
+  const src = 'var t = "a";\nfunction g() { try { ' + body + ' } catch (e) { t += "c"; } return t; }\nvar r = g();\nWScript.Echo("" + r);';
+  const r = jsAgrees(src, 'a' + 'x'.repeat(80));
+  assert.equal(r.stopped, null);
+  const b = SE.makeBudget({});
+  L.JsEval.run([src], b);
+  assert.ok(b.steps < 10000, b.steps + ' steps');
+});
+
 test('JS try/finally: what a finally writes on the way out of an exception reaches the catch around it (node: c)', () => {
   // The finally on the exception's way out sets f; the catch reads it.
   jsAgrees("var f = 'n', out = 'x';\ntry { try { WScript.Probe(); } finally { if (f == 'n') f = 'y'; } } catch (e) { out = f; }\nWScript.Echo(out + f);", 'xy');
