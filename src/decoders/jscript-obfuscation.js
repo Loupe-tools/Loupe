@@ -966,7 +966,7 @@ const JsEval = (() => {
         if (v === 'new' && I(u) && NET_CLASSES.test(u.v) && !P(q, '.')) { (made || (made = [])).push(u); continue; }
         if ((v === 'class' || v === 'function' || v === 'var' || v === 'let' || v === 'const') && I(u) && NET_CLASSES.test(u.v)) (own || (own = new Set())).add(u.v);
         // (`void main() {`: a method, not JavaScript's `void`.)
-        if (v === 'void' && I(u) && P(w, '(') && start) {
+        if (v === 'void' && I(u) && !/^(?:function|async|class|new|typeof|this|await|yield|delete|void|super)$/.test(u.v) && P(w, '(') && start) {
           let d = 0, j = i + 2;
           for (; j < toks.length && j < i + 66; j++) { if (P(toks[j], '(')) d++; else if (P(toks[j], ')') && --d === 0) break; }
           if (P(toks[j + 1], '{') && same(toks[j + 1])) { hit(t); continue; }
