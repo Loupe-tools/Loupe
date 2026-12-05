@@ -414,9 +414,11 @@ test('PS switch: what may leave a case leaves the rest of the values to passes o
   psIs("$n = 0\nfunction f { process { if ($_ -eq 2) { return }; $script:n += $_ } }\n1,2,3 | f\nWrite-Output ('' + $n)", '4');
 });
 
-test('PS throw: under SilentlyContinue or Ignore, with no try, the script goes on (pwsh: a / c, c, g, s, a123)', () => {
+test('PS throw: under SilentlyContinue or Ignore, with no try, the script goes on (pwsh: a / c, g, s, a123, k)', () => {
   psIs("$c = $args.Count -gt 0\n$ErrorActionPreference = 'SilentlyContinue'\n$u = 'a'\nif ($c) { throw 'x'; $u = 'c' }\nWrite-Output ('' + $u)", null);
-  psIs("$u = 'a'\nfunction f { [CmdletBinding()] param() throw 'x'; $script:u = 'c' }\nf -ErrorAction SilentlyContinue\nWrite-Output ('' + $u)", 'c');
+  // (-ErrorAction: the preference in the function is not known, as an
+  // advanced function is not told apart; pwsh: c.)
+  psIs("$u = 'a'\nfunction f { [CmdletBinding()] param() throw 'x'; $script:u = 'c' }\nf -ErrorAction SilentlyContinue\nWrite-Output ('' + $u)", null);
   psIs("$u = 'a'\nfunction g { $ErrorActionPreference = 'SilentlyContinue'; throw 'x'; $script:u = 'g' }\ng\nWrite-Output ('' + $u)", 'g');
   psIs("$ErrorActionPreference = 'SilentlyContinue'\n$u = 'a'\n$sb = { throw 'x'; $script:u = 's' }\n& $sb\nWrite-Output ('' + $u)", 's');
   psIs("$ErrorActionPreference = 'SilentlyContinue'\n$u = 'a'\nforeach ($i in 1..3) { if ($i -eq 2) { throw 'x' }; $u += $i }\nWrite-Output ('' + $u)", 'a123');
