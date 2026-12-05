@@ -13,6 +13,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const A = require('./codec-attack.js');
 const S = require('./sevenz-craft.js');
+const B = require('./bzip2-craft.js');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const FILES = ['src/constants.js', 'src/archive-budget.js', 'src/inner-files.js', 'src/archive-analysis.js',
@@ -20,8 +21,8 @@ const FILES = ['src/constants.js', 'src/archive-budget.js', 'src/inner-files.js'
   'src/codecs/bzip2.js', 'src/codecs/sevenz-folder.js', 'src/renderers/seven7-renderer.js'];
 globalThis.window = globalThis;
 vm.runInThisContext(FILES.map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n;\n')
-  + '\n;Object.assign(globalThis, { SevenZRenderer, CodecBudget, Codecs, Lzma, Filters, Xz, SevenZFolder, PARSER_LIMITS });', { filename: 'loupe-codecs.js' });
-const { SevenZRenderer, CodecBudget, Codecs, Lzma, Filters, Xz, SevenZFolder } = globalThis;
+  + '\n;Object.assign(globalThis, { SevenZRenderer, CodecBudget, Codecs, Lzma, Filters, Xz, Bzip2, SevenZFolder, PARSER_LIMITS });', { filename: 'loupe-codecs.js' });
+const { SevenZRenderer, CodecBudget, Codecs, Lzma, Filters, Xz, Bzip2, SevenZFolder } = globalThis;
 
 const MiB = 1024 * 1024;
 const peak = () => process.resourceUsage().maxRSS * 1024;
@@ -35,7 +36,11 @@ const held = () => { const m = process.memoryUsage(); return m.heapUsed + m.arra
 function watchHeld(period) {
   const mask = period || 0xFFFF;
   const gc = typeof global.gc === 'function' ? global.gc : () => {};
-  gc();
+  // Twice: V8 frees a dead ArrayBuffer's memory after the collection that
+  // finds it, on another thread; a second collection waits for that, or
+  // the setup's garbage still counts in the base and hides what the run
+  // holds.
+  gc(); gc();
   const base = held();
   let top = 0, calls = 0;
   const proto = Codecs.Stream.prototype;
@@ -159,6 +164,12 @@ const SCENARIOS = {
     for (let i = 0; i < n; i++) { l2[4 * i] = i ? 2 : 1; l2[4 * i + 3] = i % 200; }
     const xz = A.xzStoredBlocks(2000000);
     const lz2 = () => Lzma.lzma2(l2, { dictProp: 16 });
+    // bzip2 cut as finely as it goes: 2 million one-byte blocks in one
+    // stream, a million one-byte streams; and a run-length bomb (one byte
+    // of input gives a million) read to a 64 MiB budget.
+    const bzBlocks = process.env.HEAP_CASE === 'bz2-1byte-blocks' ? B.repeatBlocks({ data: [65] }, 2000000, { level: 1 }) : null;
+    const bzStreams = process.env.HEAP_CASE === 'bz2-1byte-streams' ? B.repeat(B.stream({ blocks: [{ data: [66] }] }), 1000000) : null;
+    const bzBomb = B.stream({ blocks: Array.from({ length: 2 }, () => ({ periodic: { unit: [97, 97, 97, 97, 255], times: 180000 } })) });
     const cases = {
       'lzma2-1byte-chunks': lz2,
       'xz-1byte-blocks': () => Xz.decoder(xz),
@@ -167,6 +178,9 @@ const SCENARIOS = {
       'folder-stage-chunks': () => SevenZFolder.open({ coders: [{ id: '00', props: new Uint8Array(0), nIn: 1, nOut: 1 },
         { id: '21', props: Uint8Array.of(16), nIn: 1, nOut: 1 }], bindPairs: [[0, 1]], packed: [1], unpackSizes: [n, n] }, [l2], {}),
       'bcj2-over-chunks': () => Filters.bcj2(lz2(), new Uint8Array(0), new Uint8Array(0), new Uint8Array(5), { outSize: n }),
+      'bz2-1byte-blocks': () => Bzip2.decoder(bzBlocks),
+      'bz2-1byte-streams': () => Bzip2.decoder(bzStreams),
+      'bz2-bomb': () => Bzip2.decoder(bzBomb, { budget: new CodecBudget(64 * MiB) }),
     };
     const make = cases[process.env.HEAP_CASE];
     if (!make) throw new Error('HEAP_CASE: ' + Object.keys(cases).join(', '));
@@ -186,6 +200,42 @@ const SCENARIOS = {
   'xz-200k': () => {
     const b = A.xzStoredBlocks(200000);
     return () => drain(Xz.decoder(b, { budget: new CodecBudget() }));
+  },
+  // bzip2: a million one-byte blocks (23 MB), and a million empty streams
+  // (14 MB), each under a deadline 300 ms away; 200,000 blocks with none.
+  'bz2-1m-blocks-deadline': () => {
+    const b = B.repeatBlocks({ data: [65] }, 1000000, { level: 1 });
+    return () => Object.assign(drain(Bzip2.decoder(b, { deadline: Date.now() + 300, budget: new CodecBudget() })), { inMb: Math.round(b.length / MiB) });
+  },
+  'bz2-1m-streams-deadline': () => {
+    const b = B.repeat(B.stream({ blocks: [] }), 1000000);
+    return () => Object.assign(drain(Bzip2.decoder(b, { deadline: Date.now() + 300, budget: new CodecBudget() })), { inMb: Math.round(b.length / MiB) });
+  },
+  'bz2-200k-blocks': () => {
+    const b = B.repeatBlocks({ data: [65] }, 200000, { level: 1 });
+    return () => drain(Bzip2.decoder(b, { budget: new CodecBudget() }));
+  },
+  // The costliest block per input byte found: 900,000 symbols that each
+  // move the 256th byte to the front, in 115 KB; ten of them as streams.
+  'bz2-mtf-worst': () => {
+    const last = new Uint8Array(900000);
+    for (let i = 0; i < last.length; i++) last[i] = i & 255;
+    const one = B.stream({ blocks: [{ last, origPtr: 0 }] });
+    const b = B.repeat(one, 10);
+    return () => {
+      const top = watchHeld(0xFFF);
+      const r = drain(Bzip2.decoder(b, { budget: new CodecBudget() }));
+      return Object.assign(r, { inKb: Math.round(b.length / 1024), peakHeldMb: +(top() / MiB).toFixed(1) });
+    };
+  },
+  // A run-length bomb: 79 bytes, 93 MB, to a 64 MiB budget, read by read.
+  'bz2-bomb': () => {
+    const b = B.stream({ blocks: Array.from({ length: 2 }, () => ({ periodic: { unit: [97, 97, 97, 97, 255], times: 180000 } })) });
+    return () => {
+      const top = watchHeld(0xFFF);
+      const r = drain(Bzip2.decoder(b, { budget: new CodecBudget(64 * MiB) }));
+      return Object.assign(r, { inBytes: b.length, peakHeldMb: +(top() / MiB).toFixed(1) });
+    };
   },
 };
 
