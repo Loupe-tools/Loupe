@@ -133,6 +133,9 @@ const JsEval = (() => {
   const ES_GLOBALS = new Set(['Reflect', 'JSON', 'Proxy', 'Atomics', 'Promise', 'Map', 'Set', 'WeakMap', 'WeakSet', 'WeakRef', 'Symbol', 'Intl', 'Date', 'BigInt',
     'Error', 'ArrayBuffer', 'SharedArrayBuffer', 'DataView', 'Uint8Array', 'Int8Array', 'Uint16Array', 'Int16Array', 'Uint32Array', 'Int32Array', 'Float32Array',
     'Float64Array', 'Uint8ClampedArray', 'BigInt64Array', 'BigUint64Array', 'FinalizationRegistry', 'Iterator', 'AggregateError']);
+  // The language's globals the model has (a method reached from one of
+  // these names, whose value is not known, may be the built-in's).
+  const MODEL_GLOBALS = new Set(['Object', 'Array', 'String', 'Number', 'Math', 'RegExp', 'Function', 'Boolean']);
   const CALLS_BACK = new Set(['map', 'forEach', 'filter', 'reduce', 'some', 'every', 'find', 'replace', 'replaceAll']);
   // Where a value a loop cut short wrote came from: nowhere in the text.
   const LOST = Object.freeze({ k: 'id', name: '', s: 0, e: 0 });
@@ -1555,13 +1558,12 @@ const JsEval = (() => {
         for (let i = 0; i < x.a.length; i++) if (!this.same(x.a[i], y.a[i]) || (i in x.a) !== (i in y.a)) return false;
       }
       if (x.p) {
-        if (x.p.size !== y.p.size) return false;
+        // (The same names in another order: another state, `Object.keys`.
+        // One pass, in order.)
+        if (x.p.size !== y.p.size || !!x.p.ko !== !!y.p.ko) return false;
         this.b.tick(1 + (x.p.size >>> 1));
-        for (const [k, v] of x.p) if (!y.p.has(k) || !this.same(v, y.p.get(k))) return false;
-        // (The same names in another order: another state, `Object.keys`.)
-        if (!!x.p.ko !== !!y.p.ko) return false;
-        const yk = y.p.keys();
-        for (const k of x.p.keys()) if (yk.next().value !== k) return false;
+        const ye = y.p.entries();
+        for (const [k, v] of x.p) { const e = ye.next().value; if (e[0] !== k || !this.same(v, e[1])) return false; }
       }
       return true;
     }
@@ -3206,7 +3208,7 @@ const JsEval = (() => {
           o = this.ev(target.obj, scope);
           k = target.computed ? this.ev(target.prop, scope) : target.prop.v;
         }
-        if (unkKey(k)) { this.anyKey(o); return; }
+        if (unkKey(k)) { if (lostObj(k)) this.convLost(); this.anyKey(o); return; }
         // (A write through a value not known: not followed.)
         if (isUnk(o)) { if (!lostObj(o)) this.unfollowed++; this.convMaybe(k); return; }
         this.setProp(o, k, v);
@@ -3366,6 +3368,9 @@ const JsEval = (() => {
     // nothing.
     convMaybe(v) {
       if (!v || typeof v !== 'object') return;
+      // (An object no longer known: which of the script's conversions it
+      // has is not known either.)
+      if (lostObj(v)) { this.convLost(); return; }
       const fns = [];
       if ((isT(v, 'obj') || isT(v, 'fn')) && customPrim(v)) {
         for (const n of ['Symbol.toPrimitive', 'valueOf', 'toString']) {
@@ -3385,6 +3390,20 @@ const JsEval = (() => {
         while (g && g.t === 'native' && g.of) g = g.of;
         this.branchUnknown([{ k: 'xcall', f, o: v, args: [], node: LOST }], true, (g && g.scope) || this.global);
       }
+    }
+
+    // A conversion of an object no longer known (`lostObj`): any of the
+    // script's own conversions may run, any number of times.
+    convLost() {
+      if (!this.convFns.size) return false;
+      if (this.convFns.size > 16) return this.havoc(this.global, false);
+      let changed = false;
+      for (const f of this.convFns) {
+        let g = f;
+        while (g && g.t === 'native' && g.of) g = g.of;
+        if (this.havoc((g && g.scope) || this.global, false)) changed = true;
+      }
+      return changed;
     }
 
     // A property's name from `k` (the engine's ToPropertyKey).
@@ -3471,7 +3490,9 @@ const JsEval = (() => {
         // (The other side's conversion, maybe: `in` converts the name when
         // what it looks in is an object; `===` and `instanceof` convert
         // nothing.)
-        if (op !== '===' && op !== '!==' && op !== 'instanceof') { if (op === 'in') { if (isUnk(b)) this.convMaybe(a); } else this.convMaybe(isUnk(a) ? b : a); }
+        if (op !== '===' && op !== '!==' && op !== 'instanceof') {
+          if (op === 'in') { if (isUnk(b)) this.convMaybe(a); else if (lostObj(a)) this.convLost(); } else { this.convMaybe(isUnk(a) ? b : a); if (lostObj(a) || lostObj(b)) this.convLost(); }
+        }
         // (A comparison true, or false, for every value each side may be.)
         if (CMP_OPS.has(op) && (a && a.may || b && b.may)) {
           const xs = mayVals(a), ys = mayVals(b);
@@ -3716,8 +3737,13 @@ const JsEval = (() => {
         if (lostObj(o) && o.was === 'arr' && !unkKey(k) && ARRAY_METHODS.has(toStr(k)) && !args.some(x => isUnk(x) || isT(x, 'fn') || isT(x, 'native'))) return unk(node);
         // (A method of a built-in the model does not have: `Reflect.set`,
         // `JSON.parse` with a reviver.)
-        const base = node.callee && node.callee.obj;
-        if (base && base.k === 'id' && ES_GLOBALS.has(base.name) && !this.lookup(base.name, scope)) { this.unmodelledBuiltin(args); return unk(node); }
+        // (Or a method reached from a built-in's name whose value is not
+        // known here, `Object.assign`, `Array.prototype.push.apply`, after
+        // code that could have changed anything: the built-in it most
+        // likely still is may write what it is handed.)
+        let base = node.callee && node.callee.obj;
+        while (base && base.k === 'member') base = base.obj;
+        if (base && base.k === 'id' && ((ES_GLOBALS.has(base.name) && !this.lookup(base.name, scope)) || MODEL_GLOBALS.has(base.name))) { this.unmodelledBuiltin(args); return unk(node); }
         // (The name, and the arguments a string's or an array's method
         // would convert: maybe.)
         if (!unkKey(k)) this.convMaybe(k);
@@ -3813,7 +3839,7 @@ const JsEval = (() => {
       // (Reading a property of a value not known may throw: it may be
       // null.)
       if (isUnk(o)) { this.mayThrow(); this.convMaybe(k); return unk(node); }
-      if (unkKey(k)) return unk(node);
+      if (unkKey(k)) { if (lostObj(k)) this.convLost(); return unk(node); }
       const key = this.keyOf(k);
       // What a value inherits: its prototype, its constructor; a name a
       // prototype may have been given.
