@@ -1218,6 +1218,10 @@ const JsEval = (() => {
       this.loopsCut = 0;
       this.armsSkipped = 0;       // arms past the depth arms run to, not run (`branchUnknown`)
       this.convFns = new Set();   // the script's own toString / valueOf / join functions (`forgetConversions`)
+      // (The place a call the engine makes by itself is made from: a
+      // conversion, a built-in's callback. Its own, as a call node is
+      // written to: a layer made there, its name.)
+      this.engineNode = { k: 'id', name: '', s: 0, e: 0 };
       this.builtKeys = 0;         // member names glued from literals (`builtKey`)
       this.thrown = 0;            // places that may have thrown (`mayThrow`)
       this.journal = null;        // the arm running now: what it changed in place (`touch`, `setv`)
@@ -2839,6 +2843,7 @@ const JsEval = (() => {
       const layer = { kind, code, built, prog: null, layers: [], text: null };
       const parent = this.layerStack.length ? this.layerStack[this.layerStack.length - 1].layers : this.rootLayers;
       if (!this.layerStack.length) layer.prog0 = this.currentProg;
+      if (!Object.isExtensible(node)) node = this.engineNode;
       if (!node.layers) node.layers = [];
       this.b.work(code.length);
       const seen = node.layers.find(l => l.code === code);
@@ -3396,7 +3401,7 @@ const JsEval = (() => {
       for (const f of fns) {
         let g = f;
         while (g && g.t === 'native' && g.of) g = g.of;
-        this.branchUnknown([{ k: 'xcall', f, o: v, args: [], node: LOST }], true, (g && g.scope) || this.global);
+        this.branchUnknown([{ k: 'xcall', f, o: v, args: [], node: this.engineNode }], true, (g && g.scope) || this.global);
       }
     }
 
@@ -3434,7 +3439,7 @@ const JsEval = (() => {
           if (isUnk(f)) fail();
           if (f === undefined && name === 'toString') return isT(v, 'obj') ? '[object Object]' : this.fnSource(v);
           if (!(isT(f, 'fn') || isT(f, 'native'))) continue;
-          const r = this.call(f, v, [], LOST);
+          const r = this.call(f, v, [], this.engineNode);
           if (isUnk(r) || isT(r, 'part')) fail();
           if (isPrim(r)) return r;
         }
@@ -3453,7 +3458,7 @@ const JsEval = (() => {
             f = own('join');
             if (!(isT(f, 'fn') || isT(f, 'native'))) return '[object Array]';
           } else if (!(isT(f, 'fn') || isT(f, 'native'))) continue;
-          const r = this.call(f, v, [], LOST);
+          const r = this.call(f, v, [], this.engineNode);
           if (isUnk(r) || isT(r, 'part')) fail();
           if (isPrim(r)) return r;
         }
@@ -4464,13 +4469,16 @@ const JsEval = (() => {
     // `Function(a, b, body)` / `new Function(body)`: the body is a layer;
     // the function runs it when called.
     makeFunctionFromStrings(a, node) {
-      if (a.some(x => typeof x !== 'string')) return unk(node);
+      // (Not text: converted, and the code it makes may not read; the
+      // call may throw.)
+      if (a.some(x => typeof x !== 'string')) fail();
       const body = a.length ? a[a.length - 1] : '';
       let plen = 0;
       for (let i = 0; i < a.length - 1; i++) plen += a[i].length;
       if (plen > 4096) return unk(node);
       const params = a.slice(0, -1).join(',').split(',').map(x => x.trim()).filter(Boolean);
       const code = body;
+      if (!Object.isExtensible(node)) node = this.engineNode;
       if (!node.layers) node.layers = [];
       this.b.work(code.length);
       let layer = node.layers.find(l => l.code === code);
@@ -4685,6 +4693,7 @@ const JsEval = (() => {
   const NOT_MODELED_MAX = 256;
   function callName(node) {
     if (node.callName !== undefined) return node.callName;
+    if (!Object.isExtensible(node)) return '(engine)';
     const nm = (s) => (/^_0x[0-9a-f]+$/i.test(s) ? '_0x…' : s.length > 40 ? s.slice(0, 40) + '…' : s);
     const d = (n, depth) => {
       if (!n || depth > 5) return '…';
