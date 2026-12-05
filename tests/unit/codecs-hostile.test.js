@@ -336,28 +336,32 @@ test('hostile: 7z encoded headers with loops, huge counts, lies and encryption a
   const stopOf = (arc) => { const p = parse(arc); assert.equal(p.files.length, 0); return p; };
 
   // A coder that feeds itself, reached from the folder's output: bind
-  // pairs may name one output twice.
+  // pairs that name one output twice (the only way to a loop).
   const loop = { coders: [lz, lz, lz], bindPairs: [[0, 1], [1, 1]], packed: [2], unpackSizes: [v.size, v.size, v.size] };
   let p = stopOf(V.build7z([hdr], loop));
-  assert.match(p.encodedHeaderDecodeError, /loop/);
+  assert.match(p.encodedHeaderDecodeError, /loop|twice/);
   assert.equal(p.encodedHeaderStop, 'corrupt');
-  // A folder count of a billion in a 60-byte record.
+  // A folder count of a billion in a 60-byte record: a file list is one
+  // folder, and the fallback walk does not follow the count either.
   const rec = [0x17, 0x06, 0x00, 0x01, 0x09, ...V.num(hdr.length), 0x00, 0x07, 0x0B, ...V.num(1e9), 0x00, 0x01, 0x23];
-  const t0 = Date.now();
   p = stopOf(V.build7z([hdr], null, { record: rec }));
-  assert.ok(Date.now() - t0 < 2000, 'the fallback walk does not follow the count either');
-  assert.match(p.encodedHeaderDecodeError, /larger than the record/);
+  assert.match(p.encodedHeaderDecodeError, /1000000000 folders/);
   assert.equal(p.encodedHeaderStop, 'corrupt');
   // Packed data past the end of the file.
   const lie = [0x17, 0x06, 0x00, 0x01, 0x09, ...V.num(1e6), 0x00, 0x07, 0x0B, 0x01, 0x00, ...V.folderRecord(V.chain([lz], [v.size])), 0x0C, ...V.num(v.size), 0x00, 0x00];
   p = stopOf(V.build7z([hdr], null, { record: lie }));
   assert.equal(p.encodedHeaderStop, 'truncated');
-  // A declared header of 2^40 bytes.
-  p = stopOf(V.build7z([hdr], V.chain([lz], [Math.pow(2, 40)])));
-  assert.match(p.encodedHeaderDecodeError, /outside the limits/);
-  // A CRC that does not match.
-  p = stopOf(V.build7z([hdr], V.chain([lz], [v.size]), { crc: 12345 }));
+  // A declared header of 2^40 bytes: what decodes is listed (the stream
+  // ends long before), and the stop is said.
+  p = parse(V.build7z([hdr], V.chain([lz], [Math.pow(2, 40)])));
+  assert.equal(p.encodedHeaderDecoded, false);
+  assert.ok(['truncated', 'corrupt', 'budget'].includes(p.encodedHeaderStop), p.encodedHeaderStop);
+  assert.deepEqual(p.files.map((x) => x.path), ['readme.txt', 'bin/tool.exe', 'docs/notes.md']);
+  // A CRC that does not match: listed, said as damaged.
+  p = parse(V.build7z([hdr], V.chain([lz], [v.size]), { crc: 12345 }));
   assert.match(p.encodedHeaderDecodeError, /CRC/);
+  assert.equal(p.encodedHeaderStop, 'corrupt');
+  assert.equal(p.files.length, 3);
   // AES: encrypted, named.
   p = stopOf(V.build7z([hdr], V.chain([{ id: '06f10701', props: '' }, lz], [v.size, v.size])));
   assert.equal(p.encodedHeaderStop, 'encrypted');
@@ -437,8 +441,11 @@ test('hostile: 339 bytes that expand to 1 GiB stop at the load\'s decode budget'
   const r = Codecs.readAll(SevenZFolder.open(folder, packs, { budget: new CodecBudget() }), 1 << 20);
   assert.equal(r.bytes.length, 1 << 20);
   assert.equal(r.error.code, 'budget');
-  // The intermediate stage is read whole only up to chainCap.
-  expectStop(V.drain(SevenZFolder.open(folder, packs, { chainCap: 1000 })), ['budget'], 'chain cap');
+  // An intermediate stage over what a folder may hold is refused before
+  // anything is decoded.
+  const held = new CodecBudget();
+  expectStop(V.drain(SevenZFolder.open(folder, packs, { budget: held, holdCap: 1000 })), ['budget'], 'hold cap');
+  assert.equal(held.used, 0, 'nothing decoded');
 });
 
 test('hostile: a deadline or a cancelled signal stops the stream as "time"', () => {

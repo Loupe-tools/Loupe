@@ -28,6 +28,11 @@ const Xz = (() => {
   const CHECK_NAME = { 0: 'None', 1: 'CRC32', 4: 'CRC64', 10: 'SHA-256' };
   const FILTERS = { 0x03: 'Delta', 0x04: 'x86', 0x05: 'PowerPC', 0x06: 'IA64', 0x07: 'ARM', 0x08: 'ARM-Thumb', 0x09: 'SPARC', 0x0A: 'ARM64', 0x0B: 'RISC-V', 0x21: 'LZMA2' };
 
+  function isMagicPrefix(b, at) {
+    for (let i = at; i < b.length; i++) if (b[i] !== MAGIC[i - at]) return false;
+    return true;
+  }
+
   function isXz(b) {
     if (!b || b.length < 6) return false;
     for (let i = 0; i < 6; i++) if (b[i] !== MAGIC[i]) return false;
@@ -205,6 +210,10 @@ const Xz = (() => {
     read(max) {
       if (this.ended) return null;
       for (;;) {
+        // Each block is a new LZMA2 stream with a clock of its own: this
+        // one reads the clock across them (output plus a unit per block,
+        // index and stream header).
+        if (!this._poll()) return null;
         if (this._block) {
           const blk = this._block;
           const c = blk.top.read(max);
@@ -212,7 +221,7 @@ const Xz = (() => {
             blk.out += c.length;
             if (blk.uncomp >= 0 && blk.out > blk.uncomp) return this._fail(ERR.CORRUPT, 'an xz block holds more than its header declares');
             if (blk.check) blk.check.update(c);
-            this.produced += c.length;
+            this._took(c.length, false);
             return c;
           }
           if (blk.top.error) {
@@ -229,6 +238,7 @@ const Xz = (() => {
         }
         if (this._phase === 'start') { if (!this._streamHeader()) return null; continue; }
         if (this._phase === 'blocks') {
+          this._spent += Codecs.WORK_UNIT;
           if (this._p >= this._b.length) return this._err('truncated', 'stream');
           if (this._b[this._p] === 0) { if (!this._index()) return null; continue; }
           if (!this._blockHeader()) return null;
@@ -243,6 +253,11 @@ const Xz = (() => {
           return this._end();
         }
         if ((q - this._p) % 4 === 0 && isXz(b.subarray(q))) { this._p = q; this._phase = 'start'; continue; }
+        // The start of another stream's magic, cut short: as xz and
+        // liblzma say, the file ends inside a stream.
+        if ((q - this._p) % 4 === 0 && b.length - q < MAGIC.length && isMagicPrefix(b, q)) {
+          return this._err('truncated', 'stream header');
+        }
         this.trailing = b.length - this._p;
         return this._end();
       }

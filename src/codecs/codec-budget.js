@@ -23,6 +23,7 @@
 //   time        the caller's deadline passed, or its signal aborted
 //   unsupported a method, filter, check or option the codecs do not have
 //
+// `max` omitted: 64 KiB. Otherwise it is floored; below 1 (or NaN) it is 1.
 // A stop is final: every later read() returns null with the same error. The
 // bytes already returned are good (a symbol whose input ran out is never
 // emitted).
@@ -30,40 +31,74 @@
 // Options every codec takes (all optional):
 //   budget    a CodecBudget: output bytes are charged as they are produced
 //             (decompressors charge, filters that only transform do not).
-//   deadline  a Date.now() value; checked every 256 KiB of output.
-//   signal    an AbortSignal, checked at the same points.
+//   deadline  a Date.now() value; signal: an AbortSignal.
 //   maxWindow the largest window allocated (default DECODE_MAX_WINDOW).
+//
+// Time is checked per unit of work, not only per output: every 256 KiB of
+// work, where work is output produced plus a fixed cost for each structure
+// read (an xz stream, block or index; an LZMA2 chunk). A file of a million
+// empty blocks, or of a million one-byte blocks, reaches the clock as
+// often as one of 256 MiB of output does. Inside one read() the work done
+// is bounded by `max` and the structure in hand.
+//
+// Memory a stream holds: its window (min(declared dictionary, declared
+// output, maxWindow), allocated at the declared output or grown from 4 KiB
+// when the output size is unknown), its probability tables (≤ 28 KiB for
+// LZMA2, ≤ 6 MiB for LZMA at lc + lp = 12), and the slice it hands out.
+// A 7z folder (sevenz-folder.js) adds the coder outputs an LZMA coder
+// reads whole, bounded across the folder by `holdCap`.
 //
 // The per-load budget is `App._decodeBudget` (reset where `_archiveBudget`
 // is: top-level loads only; one per contents scan). DECODE_LOAD_BYTES of
-// decoded output per load, kept or skipped through.
+// decoded output per load, kept or skipped through. A caller that must not
+// spend what other files in the load need gives its decode a budget of its
+// own with the load's as parent (`new CodecBudget(cap, { parent })`): it
+// stops at whichever runs out first and charges both.
 //
 // Pure: no DOM, no eval, no WebAssembly. Loaded in the page and the Node
 // build; usable in a worker bundle with constants.js before it.
 // ════════════════════════════════════════════════════════════════════════════
 
 class CodecBudget {
-  constructor(limit) {
+  /** `limit`: decoded bytes (default DECODE_LOAD_BYTES). `o.parent`: a
+   *  budget charged too, and checked; `o.label`: what this budget is for,
+   *  in its stop message ("the file list"). */
+  constructor(limit, o) {
     const lim = (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS && PARSER_LIMITS.DECODE_LOAD_BYTES) || (1024 * 1024 * 1024);
     this.limit = Number.isFinite(limit) && limit >= 0 ? limit : lim;
     this.used = 0;
+    this.parent = (o && o.parent) || null;
+    this.label = (o && o.label) || '';
   }
 
   reset() { this.used = 0; }
 
-  get remaining() { return this.used >= this.limit ? 0 : this.limit - this.used; }
-  get exhausted() { return this.used >= this.limit; }
+  get own() { return this.used >= this.limit ? 0 : this.limit - this.used; }
+  get remaining() {
+    const own = this.own;
+    return this.parent ? Math.min(own, this.parent.remaining) : own;
+  }
+  get exhausted() { return this.remaining <= 0; }
+  /** Which budget ran out: 'own', 'parent' or '' (none). */
+  get spentBy() {
+    if (this.parent && this.parent.remaining <= 0) return 'parent';
+    return this.own <= 0 ? 'own' : '';
+  }
 
-  /** Charges `n` decoded bytes. False once the budget is spent. */
+  /** Charges `n` decoded bytes (to the parent too). False once spent. */
   charge(n) {
     if (n > 0) this.used += n;
-    return this.used <= this.limit;
+    const ok = this.parent ? this.parent.charge(n) : true;
+    return ok && this.used <= this.limit;
   }
 
   get reason() {
-    return this.exhausted
-      ? `the decode budget of ${Codecs.fmtSize(this.limit)} for this file is spent`
-      : '';
+    const by = this.spentBy;
+    if (by === 'parent') return this.parent.reason;
+    if (by !== 'own') return '';
+    return this.label
+      ? `${this.label} is over the ${Codecs.fmtSize(this.limit)} Loupe decodes for it`
+      : `the decode budget of ${Codecs.fmtSize(this.limit)} for the opened file and everything in it is spent`;
   }
 }
 
@@ -73,6 +108,10 @@ const Codecs = (() => {
     BUDGET: 'budget', TIME: 'time', UNSUPPORTED: 'unsupported',
   });
   const CHECK_EVERY = 256 * 1024;
+  // What reading one structure (a block, a chunk, a stream header) costs
+  // against CHECK_EVERY: the clock is read at least every 256 of them.
+  const WORK_UNIT = 1024;
+  const MAX_READ = 64 * 1024 * 1024;
 
   function fmtSize(n) {
     if (!Number.isFinite(n)) return String(n);
@@ -106,6 +145,7 @@ const Codecs = (() => {
       this._budget = o.budget || null;
       this._deadline = Number.isFinite(o.deadline) && o.deadline > 0 ? o.deadline : 0;
       this._signal = o.signal || null;
+      this._spent = 0;            // work done: output plus WORK_UNIT per structure
       this._nextCheck = CHECK_EVERY;
     }
 
@@ -124,16 +164,29 @@ const Codecs = (() => {
 
     _end() { this.ended = true; return null; }
 
+    /** The clock, when enough work has been done since it was last read.
+     *  False, with the error set, once the deadline or the signal stops it. */
+    _poll() {
+      if (this._spent < this._nextCheck) return true;
+      this._nextCheck = this._spent + CHECK_EVERY;
+      if (this._signal && this._signal.aborted) { this._fail(ERR.TIME, 'stopped: the analysis was cancelled'); return false; }
+      if (this._deadline && Date.now() > this._deadline) { this._fail(ERR.TIME, 'stopped: out of time for this file'); return false; }
+      return true;
+    }
+
+    /** Records `n` units of work that produced no output (a structure
+     *  read); false, with the error set, when the clock stops the stream. */
+    _work(n) {
+      this._spent += n;
+      return this._poll();
+    }
+
     /** How many bytes this read may produce; 0 with the error set when the
      *  budget is spent or the clock has run out. `charges`: false for a
      *  stream that only transforms bytes another stream produced. */
     _allow(max, charges) {
-      if (this.produced >= this._nextCheck) {
-        this._nextCheck = this.produced + CHECK_EVERY;
-        if (this._signal && this._signal.aborted) { this._fail(ERR.TIME, 'stopped: the analysis was cancelled'); return 0; }
-        if (this._deadline && Date.now() > this._deadline) { this._fail(ERR.TIME, 'stopped: out of time for this file'); return 0; }
-      }
-      let n = Number.isFinite(max) && max >= 1 ? Math.floor(max) : 65536;
+      if (!this._poll()) return 0;
+      let n = readSize(max);
       if (charges && this._budget) {
         const left = this._budget.remaining;
         if (left <= 0) { this._fail(ERR.BUDGET, this._budget.reason || 'the decode budget is spent'); return 0; }
@@ -145,8 +198,16 @@ const Codecs = (() => {
     /** Records `n` bytes produced by this read. */
     _took(n, charges) {
       this.produced += n;
+      this._spent += n;
       if (charges && this._budget) this._budget.charge(n);
     }
+  }
+
+  /** `read(max)`'s size: 64 KiB when omitted, else floor(max) in 1..64 MiB. */
+  function readSize(max) {
+    if (max === undefined) return 65536;
+    if (!(max >= 1)) return 1;
+    return max >= MAX_READ ? MAX_READ : Math.floor(max);
   }
 
   /** Bytes already in memory, as a stream (the Copy coder, stored data). */
@@ -204,15 +265,22 @@ const Codecs = (() => {
 
   /** Reads a whole stream, at most `cap` bytes. `{ bytes, error }`: error is
    *  null when the stream ended within the cap; over it, `bytes` holds the
-   *  first `cap` bytes and error is a 'budget' stop. */
-  function readAll(stream, cap) {
+   *  first `cap` bytes and error is a 'budget' stop. `expect`: the size the
+   *  caller expects (a declared size); the output is written into one
+   *  buffer of that size, so the whole output is not held twice. */
+  function readAll(stream, cap, expect) {
     const limit = Number.isFinite(cap) && cap >= 0 ? cap : Infinity;
+    let buf = Number.isFinite(expect) && expect >= 0 && expect <= limit ? new Uint8Array(expect) : null;
     const parts = [];
     let total = 0;
     while (total < limit) {
       const c = stream.read(Math.min(1 << 20, limit - total));
       if (c === null) break;
-      parts.push(c);
+      if (buf && total + c.length <= buf.length) buf.set(c, total);
+      else {
+        if (buf) { parts.push(buf.subarray(0, total)); buf = null; }
+        parts.push(c);
+      }
       total += c.length;
     }
     let error = stream.error;
@@ -223,7 +291,8 @@ const Codecs = (() => {
       else error = stream.error;
     }
     let bytes;
-    if (parts.length === 1) bytes = parts[0];
+    if (buf) bytes = total === buf.length ? buf : buf.subarray(0, total);
+    else if (parts.length === 1) bytes = parts[0];
     else {
       bytes = new Uint8Array(total);
       let o = 0;
@@ -251,7 +320,7 @@ const Codecs = (() => {
     return (~c) >>> 0;
   }
 
-  return Object.freeze({ ERR, Stream, BytesStream, Pull, readAll, failed, crc32, windowFor, maxWindow, fmtSize });
+  return Object.freeze({ ERR, Stream, BytesStream, Pull, readAll, failed, crc32, windowFor, maxWindow, fmtSize, readSize, WORK_UNIT, CHECK_EVERY });
 })();
 
 if (typeof window !== 'undefined') {

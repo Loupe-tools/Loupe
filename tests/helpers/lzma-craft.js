@@ -11,6 +11,8 @@
 //   const bytes = c.finish();               // range-coded stream
 //   c.props(dictSize)                       // the 5 property bytes
 //   c.output                                // what a decoder must produce
+//   c.run(dist, n)                          // n bytes copied from dist + 1 back,
+//                                           // as a match and rep0s of ≤ 273
 //   RangeEncoder is exported for BCJ2's bit stream.
 
 const IS_MATCH = 0, IS_REP = 192, IS_REP_G0 = 204, IS_REP_G1 = 216, IS_REP_G2 = 228, IS_REP0_LONG = 240;
@@ -72,13 +74,24 @@ class LzmaCraft {
     this.rc = new RangeEncoder();
     this.state = 0;
     this.reps = [0, 0, 0, 0];
-    this.output = [];
+    this._out = new Uint8Array(4096);
+    this._n = 0;
+  }
+  /** What a decoder must produce. */
+  get output() { return this._out.subarray(0, this._n); }
+  _push(b) {
+    if (this._n === this._out.length) {
+      const w = new Uint8Array(this._out.length * 2);
+      w.set(this._out);
+      this._out = w;
+    }
+    this._out[this._n++] = b;
   }
   props(dictSize) {
     const d = dictSize >>> 0;
     return Uint8Array.of((this.pb * 5 + this.lp) * 9 + this.lc, d & 0xFF, (d >>> 8) & 0xFF, (d >>> 16) & 0xFF, (d >>> 24) & 0xFF);
   }
-  _posState() { return this.output.length & ((1 << this.pb) - 1); }
+  _posState() { return this._n & ((1 << this.pb) - 1); }
   _tree(base, nbits, v) {
     let m = 1;
     for (let k = nbits - 1; k >= 0; k--) {
@@ -121,18 +134,18 @@ class LzmaCraft {
   }
   _copy(dist, n) {
     for (let k = 0; k < n; k++) {
-      const at = this.output.length - dist - 1;
-      this.output.push(at >= 0 ? this.output[at] : 0);
+      const at = this._n - dist - 1;
+      this._push(at >= 0 ? this._out[at] : 0);
     }
   }
   lit(byte) {
     const ps = this._posState();
     this.rc.bit(this.p, IS_MATCH + (this.state << 4) + ps, 0);
-    const pos = this.output.length;
-    const prev = pos ? this.output[pos - 1] : 0;
+    const pos = this._n;
+    const prev = pos ? this._out[pos - 1] : 0;
     const base = LITERAL + 0x300 * (((pos & ((1 << this.lp) - 1)) << this.lc) + (prev >>> (8 - this.lc)));
     let sym = 1, same = this.state >= 7;
-    const mb = same ? (this.output[pos - this.reps[0] - 1] || 0) : 0;
+    const mb = same ? (this._out[pos - this.reps[0] - 1] || 0) : 0;
     for (let k = 7; k >= 0; k--) {
       const b = (byte >>> k) & 1;
       if (same) {
@@ -142,7 +155,7 @@ class LzmaCraft {
       } else this.rc.bit(this.p, base + sym, b);
       sym = (sym << 1) | b;
     }
-    this.output.push(byte & 0xFF);
+    this._push(byte & 0xFF);
     this.state = this.state < 4 ? 0 : (this.state < 10 ? this.state - 3 : this.state - 6);
     return this;
   }
@@ -177,6 +190,18 @@ class LzmaCraft {
     this.rc.bit(this.p, IS_REP0_LONG + (this.state << 4) + ps, 0);
     this.state = this.state < 7 ? 9 : 11;
     this._copy(this.reps[0], 1);
+    return this;
+  }
+  /** `n` bytes copied from `dist + 1` back: one match, then rep0s. */
+  run(dist, n) {
+    let left = n, first = true;
+    while (left >= 2) {
+      const k = Math.min(273, left - (left - 273 === 1 ? 2 : 0));
+      if (first) this.match(dist, k); else this.rep0(k);
+      first = false;
+      left -= k;
+    }
+    if (left === 1) { if (first) this.lit(this._out[this._n - dist - 1] || 0); else this.shortRep(); }
     return this;
   }
   end() {

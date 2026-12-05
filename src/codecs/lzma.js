@@ -119,8 +119,10 @@ const Lzma = (() => {
     /** Makes room to write at least one byte at `wpos`. */
     room(outLeft) {
       if (!this.win) {
+        // Output size unknown: start at 4 KiB and grow, so a stream that
+        // ends after a few bytes (an xz block of one byte) costs that.
         let n = this.winSize;
-        if (!this.outKnown) n = Math.min(n, 1 << 20);
+        if (!this.outKnown) n = Math.min(n, 4096);
         else if (Number.isFinite(outLeft) && outLeft < n) n = Math.max(4096, outLeft);
         this.win = new Uint8Array(n);
         return;
@@ -540,6 +542,8 @@ const Lzma = (() => {
         // A declared size ends the stream there, as 7-Zip and liblzma do.
         if (this.outSize >= 0 && this.produced >= this.outSize) return this._end();
         if (this._left === 0) {
+          // A chunk header is work even when the chunk is one byte.
+          if (!this._work(Codecs.WORK_UNIT)) return null;
           const r = this._nextChunk();
           if (r === 'end') {
             if (this.outSize >= 0 && this.produced < this.outSize) {
