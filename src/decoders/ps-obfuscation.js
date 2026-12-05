@@ -2291,6 +2291,8 @@ const PsEval = (() => {
   const EMPTY_BLOCK = { k: 'block', body: [] };
   // A function not known (too many an arm may have left: `branchUnknown`).
   const UNKNOWN_FN = Object.freeze({ name: '', unknownFn: true, calls: 0 });
+  // An alias not known (`Vm.aliasOf`).
+  const ALIAS_UNKNOWN = Object.freeze({ aliasUnknown: true });
   const CONTINUE = Object.freeze({ cont: true });
 
   // A scope: variables, functions, and the scope it was entered from
@@ -2347,7 +2349,7 @@ const PsEval = (() => {
       this.global = newScope(null, this);
       this.env = new Map(Object.entries(ENV_DEFAULTS));
       this.envUnknown = new Set();  // environment variables set to something unknown
-      this.aliases = new Map();
+      this.aliasKeys = new Map();   // alias name → its key in a scope's `fns` (`setAlias`)
       this.resolved = [];           // names the evaluator resolved (de-ticked commands, members) for the novelty test
       this.assigned = new Set();    // variables the programs read so far set somewhere
       this.tainted = false;         // code the evaluator could not read ran (it may have set anything)
@@ -2669,7 +2671,7 @@ const PsEval = (() => {
     setVar(id, v, scope, q, node) {
       if (q === 'env') { this.setEnv(id, v); return; }
       if (q === 'function') { this.setFunction(id, v, scope, true, node || null); return; }
-      if (q === 'alias') { this.unfollowed++; return; }
+      if (q === 'alias') { aliasSet.call(this, { scope }, id, v, false, undefined); return; }
       const s = this.scopeOf(scope, q);
       if (s.vars.size >= 65536 && !s.vars.has(id)) fail();
       if (!s.vars.has(id)) { this.slots(4); if (id.length > 64) { this.b.work(id.length); this.b.hold(id.length * 2); } }
@@ -3457,6 +3459,8 @@ const PsEval = (() => {
         if (x.k === 'foreach') names.push(x.v);
         if (calls && x.k === 'invoke' && x.obj && x.obj.k === 'var') names.push(x.obj);
         if (x.k === 'cmd') this.forgetCommand(x, names);
+        // (A function it defines: not known by that name.)
+        if (x.k === 'fn') names.push({ k: 'fnname', id: x.name });
         if (x.k === 'sb' || x.k === 'fn') return;
         for (const key in x) {
           if (key === 'val' || key === 'layers' || key === 'cache' || key === 'passArms') continue;
@@ -3479,6 +3483,16 @@ const PsEval = (() => {
       let changed = false;
       for (const v of names) {
         if (v.scope === 'env') { if (!this.envUnknown.has(v.id)) changed = true; this.envUnknown.add(v.id); continue; }
+        // (A function or an alias it may set or remove, `function:` and
+        // `alias:` too: not known in the scope it would be in, and those
+        // above, which `-Scope` or Remove-Item may reach.)
+        if (v.k === 'fnname' || v.scope === 'function') { if (this.forgetFn(v.id, scope)) changed = true; continue; }
+        if (v.k === 'alname' || v.scope === 'alias') {
+          if (v.id === null) { this.b.stop('model', 'an alias whose name is not known may have been set, which is not followed'); continue; }
+          if (this.aliasOf(v.id, scope) !== ALIAS_UNKNOWN) changed = true;
+          for (let s = scope; s; s = s.parent) this.setAlias(v.id, ALIAS_UNKNOWN, s);
+          continue;
+        }
         const s = this.lookup(v.id, (v.scope === 'global' || v.scope === 'script') ? this.global : scope);
         if (!s) continue;
         if (!isUnk(s.vars.get(v.id))) changed = true;
@@ -3487,15 +3501,49 @@ const PsEval = (() => {
       return changed;
     }
 
+    // A function not known by name `id` where the scope sees it: one of
+    // several, any of them not known (`UNKNOWN_FN`).
+    forgetFn(id, scope) {
+      const s = this.fnScope(id, scope);
+      const had = s.fns && s.fns.get(id);
+      if (had && had.alts && had.alts.length === 1 && had.alts[0] === UNKNOWN_FN) return false;
+      if (!s.fns) s.fns = new Map();
+      const fn = { name: id, alts: [UNKNOWN_FN], calls: 0 };
+      s.fns.set(id, fn);
+      this.trackFn(fn);
+      return true;
+    }
+
     // Set-Variable / New-Variable / Set-Item variable:… in code that did
-    // not run: the variable they name, when it is written as a word.
+    // not run: the variable they name, when it is written as a word. An
+    // alias set or removed (Set-Alias, New-Alias, Remove-Alias, alias:…),
+    // a function removed (function:…): that name.
     forgetCommand(x, names) {
       const nm = x.name && x.name.k === 'word' && x.name.parts.length === 1 && typeof x.name.parts[0] === 'string' ? lower(x.name.parts[0]) : '';
       const c = ALIASES.get(nm) || nm;
-      if (c !== 'set-variable' && c !== 'new-variable' && c !== 'set-item' && c !== 'new-item') return;
+      if (c === 'set-alias' || c === 'new-alias' || c === 'remove-alias') {
+        // (The name: after -Name, or the first word; one not written as a
+        // word is not known.)
+        let el = null;
+        for (let i = 0; i < x.elems.length; i++) {
+          const e = x.elems[i];
+          if (e.k === 'param') { if ('name'.startsWith(e.name) && e.name) { el = e.arg || x.elems[i + 1] || null; break; } if (!e.arg) i++; continue; }
+          el = e;
+          break;
+        }
+        const w = !el ? null : el.k === 'str' ? el.v : (el.k === 'word' && el.parts.length === 1 && typeof el.parts[0] === 'string') ? el.parts[0] : null;
+        names.push({ k: 'alname', id: w === null ? null : lower(w) });
+        return;
+      }
+      if (c !== 'set-variable' && c !== 'new-variable' && c !== 'set-item' && c !== 'new-item' && c !== 'remove-item') return;
       for (const el of x.elems) {
         const w = el.k === 'str' ? el.v : (el.k === 'word' && el.parts.length === 1 && typeof el.parts[0] === 'string') ? el.parts[0] : null;
-        if (w) { const id = lower(w).replace(/^variable:\\?/, ''); names.push({ k: 'var', id, scope: null, s: 0, e: 0 }); }
+        if (!w) continue;
+        const am = /^(alias|function):\\?(.+)$/i.exec(w);
+        if (am) { names.push(lower(am[1]) === 'alias' ? { k: 'alname', id: hasWild(am[2]) ? null : lower(am[2]) } : { k: 'fnname', id: lower(am[2]) }); continue; }
+        if (c === 'remove-item') continue;
+        const id = lower(w).replace(/^variable:\\?/, '');
+        names.push({ k: 'var', id, scope: null, s: 0, e: 0 });
       }
     }
 
@@ -3597,6 +3645,57 @@ const PsEval = (() => {
     lookupFn(name, scope) {
       for (let s = scope; s; s = s.parent) if (s.fns && s.fns.has(name)) return s.fns.get(name);
       return null;
+    }
+
+    // The scope whose function `name` the caller sees (its own if none).
+    fnScope(name, scope) {
+      for (let s = scope; s; s = s.parent) if (s.fns && s.fns.has(name)) return s;
+      return scope;
+    }
+
+    // An alias, in scope `s`: a command's name (`target`), none there
+    // (null: removed), or not known (ALIAS_UNKNOWN). Kept among the
+    // scope's functions under a key of its own, so arms, loops and `try`
+    // blocks put back and merge it as they do functions (`branchUnknown`,
+    // `trackFn`, `forgetCatchArm`, `loop`).
+    setAlias(id, target, s) {
+      let key = this.aliasKeys.get(id);
+      if (!key) {
+        if (this.aliasKeys.size >= 4096) { this.b.stop('model', 'more aliases than the evaluation follows'); return; }
+        key = Object.freeze({ alias: id });
+        this.aliasKeys.set(id, key);
+      }
+      if (!s.fns) s.fns = new Map();
+      this.slots(4);
+      const prev = s.fns.get(key) || null;
+      const e = target === ALIAS_UNKNOWN
+        ? { name: key, isAlias: true, alts: [UNKNOWN_FN], calls: 0, prev }
+        : { name: key, isAlias: true, alias: target, body: 'alias:' + (target === null ? '' : target), calls: 0, maybe: false, prev };
+      s.fns.set(key, e);
+      this.trackFn(e);
+    }
+
+    // What alias `n` stands for from `scope`: a name, null (none), or
+    // ALIAS_UNKNOWN. (One arms, a loop cut short or a `try` left as one of
+    // several: the one they all give, or not known.)
+    aliasOf(n, scope) {
+      const key = this.aliasKeys.get(n);
+      if (key) {
+        for (let s = scope; s; s = s.parent) {
+          const e = s.fns && s.fns.get(key);
+          if (!e) continue;
+          if (!e.alts && !e.maybe) { if (e.alias === null) continue; return e.alias; }
+          const cands = e.alts ? e.alts : [Object.assign({}, e, { maybe: false }), e.prev];
+          let r;
+          for (let i = 0; i < cands.length; i++) {
+            const x = cands[i];
+            const v = x === UNKNOWN_FN || (x && (x.alts || x.maybe)) ? ALIAS_UNKNOWN : !x || x.alias === null ? this.aliasOf(n, s.parent) : x.alias;
+            if (i === 0) r = v; else if (v !== r) return ALIAS_UNKNOWN;
+          }
+          return r;
+        }
+      }
+      return ALIASES.get(n) || null;
     }
 
     // ── Pipelines ──
@@ -5837,8 +5936,13 @@ const PsEval = (() => {
     // is Format-Table), a function of the script's, a cmdlet, a program.
     resolveName(name, scope) {
       let n = lower(name);
-      for (let hop = 0; hop < 8; hop++) {
-        const a = this.aliases.get(n) || ALIASES.get(n);
+      for (let hop = 0; ; hop++) {
+        const a = this.aliasOf(n, scope);
+        // (An alias arms, a loop or a `try` may have set or removed: what
+        // the name runs is not known.)
+        if (a === ALIAS_UNKNOWN) return { fn: UNKNOWN_FN };
+        // (Aliases that come back to one already met: no command.)
+        if (a && (a === lower(name) || hop >= 8)) return { key: '' };
         if (a && a !== n) { n = a; continue; }
         const fn = this.lookupFn(n, scope);
         if (fn) return { fn };
@@ -6226,8 +6330,8 @@ const PsEval = (() => {
       const hits = new Set();
       for (const c of CMDLETS) if (wildMatch(lower(c), p, true, this.b)) hits.add(c);
       for (const a of ALIASES.keys()) if (wildMatch(a, p, true, this.b)) hits.add(a);
-      for (const a of this.aliases.keys()) if (wildMatch(a, p, true, this.b)) hits.add(a);
-      for (let s = this.global; s; s = null) if (s.fns) for (const f of s.fns.keys()) if (wildMatch(f, p, true, this.b)) hits.add(f);
+      for (const a of this.aliasKeys.keys()) if (wildMatch(a, p, true, this.b)) hits.add(a);
+      for (let s = this.global; s; s = null) if (s.fns) for (const f of s.fns.keys()) if (typeof f === 'string' && wildMatch(f, p, true, this.b)) hits.add(f);
       return hits.size === 1 ? Array.from(hits) : null;
     }
 
@@ -6493,8 +6597,28 @@ const PsEval = (() => {
     'new-item'(c) { itemCmd.call(this, c, 'set', true); },
     'set-content'(c) { itemCmd.call(this, c, 'set'); },
 
-    'set-alias'(c) { aliasCmd.call(this, c); },
-    'new-alias'(c) { aliasCmd.call(this, c); },
+    'set-alias'(c) { aliasCmd.call(this, c, false); },
+    'new-alias'(c) { aliasCmd.call(this, c, true); },
+    'remove-alias'(c) {
+      const b = this.bind(c.args, { params: ['name', 'scope'], switches: ['force'], pos: ['name'] });
+      aliasRemove.call(this, c, b.get('name'), false, b.named.has('scope') ? b.get('scope') : undefined);
+    },
+    'remove-item'(c) {
+      const b = this.bind(c.args, { params: ['path', 'literalpath', 'filter', 'include', 'exclude'], switches: ['force', 'recurse'], pos: ['path'] });
+      let p = b.get('path');
+      if (p === undefined) p = b.get('literalpath');
+      const am = typeof p === 'string' && /^alias:\\?(.*)$/i.exec(p);
+      if (am) { aliasRemove.call(this, c, am[1], false, undefined); return; }
+      // (A function removed: the name, from the scope that has it, not
+      // known. Anything else is outside the evaluation.)
+      const fm = typeof p === 'string' && /^function:\\?(.*)$/i.exec(p);
+      if (fm) {
+        const id = lower(fm[1]), s = this.fnScope(id, c.scope);
+        // (One in a scope above it too: that one is seen after.)
+        const above = !hasWild(id) && this.lookupFn(id, s.parent);
+        this.setFunction(hasWild(id) || above ? null : id, null, s, true, null);
+      }
+    },
 
     'get-command'(c) {
       const b = this.bind(c.args, { params: ['name', 'commandtype', 'module', 'noun', 'verb'], switches: ['all'], pos: ['name'] });
@@ -6643,12 +6767,16 @@ const PsEval = (() => {
       this.setFunction(name || null, v, c.scope, !isNew || (force !== undefined && truthy(force) !== false), c.node);
       return;
     }
-    const m = /^(variable|env):\\?(.*)$/i.exec(p);
-    if (!m) {
-      if (how !== 'set') c.out.unk = true;
-      else if (/^alias:/i.test(p)) this.unfollowed++;
+    const am = /^alias:\\?(.*)$/i.exec(p);
+    if (am && how === 'set') {
+      let name = am[1];
+      if (b.named.has('name')) { const nm = b.get('name'); name = typeof nm === 'string' ? nm : null; }
+      const v = b.named.has('value') ? b.get('value') : c.input ? (c.input.unk ? null : c.input.a[0]) : null;
+      aliasSet.call(this, c, name, v, isNew && b.get('force') === undefined, undefined);
       return;
     }
+    const m = /^(variable|env):\\?(.*)$/i.exec(p);
+    if (!m) { if (how !== 'set') c.out.unk = true; return; }
     const drive = lower(m[1]);
     let rest = m[2];
     if (how === 'set') {
@@ -6679,16 +6807,56 @@ const PsEval = (() => {
     }
   }
 
-  function aliasCmd(c) {
+  // Set-Alias / New-Alias: in the caller's own scope (PowerShell's: a
+  // function's alias is gone when it returns), or the one -Scope names;
+  // a number of scopes up, or a scope not known, is not followed (the
+  // name not known in any scope it may be). New-Alias on one there, or a
+  // name PowerShell has (read-only in pwsh 7, not in 5.1): not known.
+  function aliasCmd(c, isNew) {
     const b = this.bind(c.args, { params: ['name', 'value', 'scope', 'option', 'description'], switches: ['force', 'passthru'], pos: ['name', 'value'] });
-    const n = b.get('name'), v = b.get('value');
-    if (typeof n === 'string' && typeof v === 'string') {
-      if (this.track) this.track.over = true;
-      if (this.aliases.size < 4096) this.aliases.set(lower(n), lower(v));
+    aliasSet.call(this, c, b.get('name'), b.get('value'), isNew && b.get('force') === undefined, b.named.has('scope') ? b.get('scope') : undefined);
+  }
+
+  function aliasSet(c, n, v, failIfThere, q) {
+    if (typeof n !== 'string' || hasWild(n)) { this.b.stop('model', 'an alias whose name is not known was set, which is not followed'); return; }
+    const id = lower(n);
+    const target = typeof v === 'string' && !ALIASES.has(id) ? lower(v) : ALIAS_UNKNOWN;
+    const qs = q === undefined ? 'local' : typeof q === 'string' || typeof q === 'number' ? lower(String(q)).trim() : null;
+    const scopes = qs === 'local' || qs === '0' ? [c.scope] : qs === 'global' || qs === 'script' ? [this.global] : null;
+    if (!scopes) { for (let s = c.scope; s; s = s.parent) this.setAlias(id, ALIAS_UNKNOWN, s); return; }
+    const s = scopes[0];
+    if (failIfThere) {
+      const key = this.aliasKeys.get(id);
+      const e = key && s.fns && s.fns.get(key);
+      if (e && !(e.alias === null && !e.alts && !e.maybe)) { this.setAlias(id, ALIAS_UNKNOWN, s); return; }
+    }
+    this.setAlias(id, target, s);
+  }
+
+  // Remove-Item alias:x / Remove-Alias x: the one the caller sees (or the
+  // one in -Scope's scope); one PowerShell has, or one not known, leaves
+  // the name not known.
+  function aliasRemove(c, n, own, q) {
+    if (typeof n !== 'string' || hasWild(n)) { this.b.stop('model', 'an alias whose name is not known was removed, which is not followed'); return; }
+    const id = lower(n);
+    const unknownAll = () => { for (let s = c.scope; s; s = s.parent) this.setAlias(id, ALIAS_UNKNOWN, s); };
+    let scopes;
+    if (q !== undefined) {
+      const qs = typeof q === 'string' || typeof q === 'number' ? lower(String(q)).trim() : null;
+      if (qs === 'local' || qs === '0') scopes = [c.scope]; else if (qs === 'global' || qs === 'script') scopes = [this.global]; else { unknownAll(); return; }
+    } else if (own) scopes = [c.scope];
+    else { scopes = []; for (let s = c.scope; s; s = s.parent) scopes.push(s); }
+    const key = this.aliasKeys.get(id);
+    for (const s of scopes) {
+      const e = key && s.fns && s.fns.get(key);
+      if (!e || (e.alias === null && !e.alts && !e.maybe)) continue;
+      if (e.alts || e.maybe) { unknownAll(); return; }
+      this.setAlias(id, null, s);
       return;
     }
-    if (this.track) this.track.over = true;
-    if (typeof n === 'string') this.aliases.delete(lower(n));
+    if (ALIASES.has(id)) { unknownAll(); return; }
+    // (None there: an error.)
+    this.mayThrow();
   }
 
   // Programs: powershell.exe and cmd.exe start the next layer.
@@ -7078,7 +7246,7 @@ const PsEval = (() => {
       budget.capped(ScriptEval.VISIT_STEPS, () => {
         if (!vm.global.fns) return;
         for (const fn of vm.global.fns.values()) {
-          if (fn.calls > 0 || fn.alts || !fn.body) continue;
+          if (fn.calls > 0 || fn.alts || !fn.body || fn.isAlias) continue;
           const params = fn.params || fn.body.params || [];
           const sink = new Out();
           try { vm.invokeBody(fn.body.body, params, params.map(() => ({ v: unk(null) })), null, vm.global, sink, fn.body, false, false, null); } catch (e) { vm.depth = 0; if (e instanceof BudgetError || isStackError(e)) throw e; }
