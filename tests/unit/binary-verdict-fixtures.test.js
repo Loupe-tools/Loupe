@@ -31,6 +31,8 @@ const ctx = loadModules([
   'src/binary-strings.js',
   'src/binary-exports.js',
   'src/renderers/x509-renderer.js',
+  'src/util/bytes.js',
+  'src/renderers/go-binary.js',
   'src/renderers/pe-renderer.js',
   'src/renderers/elf-renderer.js',
   'src/renderers/macho-renderer.js',

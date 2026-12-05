@@ -84,16 +84,24 @@ const ReportFacts = (() => {
   }
   const CERT_COLS = ['Subject', 'Issuer', 'Serial', 'Not before', 'Not after', 'Public key', 'Signature', 'Self-signed', 'CA'];
 
+  // A Go program's build info (src/renderers/go-binary.js): the version,
+  // the main module, the dependencies and the build settings.
   function goBuild(out, parsed) {
     if (!parsed || !parsed.isGoBinary) return;
-    const g = parsed.goBuildInfo || {};
-    const pairs = [['Go version', g.version], ['Main package', g.path], ['VCS', g.vcs], ['Revision', g.revision], ['Build time', g.buildTime]];
-    if (!g.version && !g.path) pairs.push(['Note', 'Go binary recognised by its sections; the build info header could not be read']);
+    const g = parsed.goBuildInfo;
+    const pairs = typeof GoBinary !== 'undefined' ? GoBinary.summary(g) : [];
+    if (g && g.unread) pairs.push(['Lines not read', g.unread]);
+    if (!g) pairs.push(['Note', 'Go binary recognised by its sections; no build info header was found']);
+    else if (g.dataOnly) pairs.push(['Note', 'the build-info marker appears only inside other data, not as a header; the build info was not read']);
+    else if (g.problem) pairs.push(['Not read', g.problem]);
     out.fields('go', 'Go build info', pairs);
-    if (g.settings && typeof g.settings === 'object') {
-      const extra = Object.keys(g.settings).filter(k => k !== 'vcs' && k !== 'vcs.revision' && k !== 'vcs.time');
-      out.fields('go.settings', 'Go build settings', extra.map(k => [k, str(g.settings[k])]), { detail: true, keys: 'file' });
-    }
+    out.skipMetadata.push('Go Version', 'Go Module Path', 'Go VCS', 'Go Build Time');
+    if (!g) return;
+    const mod = (m) => (m ? m.path + (m.version ? ' ' + m.version : '') : null);
+    out.table('go.deps', 'Go dependencies', ['Module', 'Version', 'Sum', 'Replaced by'],
+      arr(g.deps).map(d => [str(d.path), str(d.version), str(d.sum), d.replace ? mod(d.replace) : null]));
+    const extra = arr(g.settings).filter(([k]) => k !== 'vcs' && k !== 'vcs.revision' && k !== 'vcs.time' && k !== 'vcs.modified');
+    out.fields('go.settings', 'Go build settings', extra.map(([k, v]) => [str(k), str(v)]), { detail: true, keys: 'file' });
   }
 
   // ── Every format ────────────────────────────────────────────────────────
@@ -513,6 +521,7 @@ const ReportFacts = (() => {
     if (m.exportsTrie && m.exportsTrie.length) out.fields('macho.exports', 'Exports', [['Exports trie symbols', m.exportsTrie.length]]);
     out.list('macho.linker', 'Linker options', arr(m.linkerOpts).map(String), { detail: true });
     if (typeof m.entitlements === 'string' && m.entitlements) out.body('entitlements', 'Entitlements', 'xml', m.entitlements);
+    goBuild(out, m);
   }
 
   // ── Certificates, Java, manifests ───────────────────────────────────────

@@ -732,6 +732,30 @@ class MachoRenderer {
     // sections; either name is high-confidence.
     mo.isGoBinary = mo.sections.some(sec =>
       sec.sectname === '__gopclntab' || sec.sectname === '__go_buildinfo' || sec.sectname === '__gosymtab');
+    // Its build info (go-binary.js): in __go_buildinfo when the section is
+    // there, else anywhere in the slice. Offsets in a slice are relative to
+    // its header; pre-1.18 headers hold addresses, mapped through the
+    // segments.
+    mo.goBuildInfo = null;
+    {
+      const bi = mo.sections.find(sec => sec.sectname === '__go_buildinfo');
+      const inSec = bi && bi.size > 0 && baseOffset + bi.offset + Math.min(bi.size, 32) <= b.length;
+      const start = inSec ? baseOffset + bi.offset : baseOffset;
+      const end = inSec ? Math.min(b.length, start + bi.size) : b.length;
+      const from = LoupeBytes.indexOf(b, GoBinary.MAGIC, start, end);
+      if (from >= 0) {
+        mo.isGoBinary = true;
+        mo.goBuildInfo = GoBinary.read(b, {
+          from, start, end,
+          vaToOff: (va) => {
+            for (const seg of mo.segments) {
+              if (seg.filesize > 0 && va >= seg.vmaddr && va < seg.vmaddr + seg.filesize) return baseOffset + seg.fileoff + (va - seg.vmaddr);
+            }
+            return -1;
+          },
+        });
+      }
+    }
 
     // ── Parse symbol table ──────────────────────────────────────────
     mo.symbols = [];
@@ -1388,6 +1412,11 @@ class MachoRenderer {
       // ── Code Signature ────────────────────────────────────────────
       if (mo.codeSignatureInfo) {
         wrap.appendChild(this._renderSection('🔐 Code Signature', this._renderCodeSignature(mo), 0, { cardId: 'codesig' }));
+      }
+
+      // ── Go build info (src/renderers/go-view.js) ──────────────────
+      if (mo.goBuildInfo) {
+        for (const c of GoView.sections(mo.goBuildInfo, this)) wrap.appendChild(c);
       }
 
       // ── Python packed into it (src/renderers/python-view.js) ───────
@@ -2285,6 +2314,7 @@ class MachoRenderer {
       else if (mo.minVersion) findings.metadata['Platform'] = `${mo.minVersion.platform} ${mo.minVersion.version}`;
       if (mo.idDylib) findings.metadata['Library ID'] = mo.idDylib;
       if (mo.sourceVersion) findings.metadata['Source Version'] = mo.sourceVersion;
+      if (mo.isGoBinary) GoBinary.apply(findings, mo.goBuildInfo);
 
       // ── SymHash (Mach-O symbol-import hash) ────────────────────────
       // Anchalysis / symhash-style cross-sample pivot: MD5 of the
