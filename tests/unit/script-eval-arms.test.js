@@ -398,6 +398,119 @@ test('found by trying: cmdlet errors under Stop; objects handed to a cmdlet not 
 
 // ── The differential fuzzers, a slice each ──
 
+// ── Review round 2: each case pinned against the engines ──
+
+test('PS switch: what may leave a case leaves the rest of the values to passes on unknowns; exit only ends the script (pwsh)', () => {
+  // A guard that may only end the script: the values after it run (pwsh: the URL).
+  psIs("$parts = @('http://', 'payload.example', '/stage2.ps1'); $u = ''\nswitch ($parts) { 'http://' { $u += $_; if (Test-Path 'C:\\sandbox') { exit } } default { $u += $_ } }\n$full = $u + '?id=1'\nWrite-Output ('' + $full)", 'http://payload.example/stage2.ps1?id=1');
+  // break, continue, throw, -Regex, return: the value depends on the argument (pwsh: xyq / xy, aq / a, …).
+  psIs("$n = $args.Count\n$s = 'xy'\nswitch (@('x', 'y')) { 'x' { if ($n) { break } } default { $s += 'q' } }\nWrite-Output ('' + $s)", null);
+  psIs("$n = $args.Count\n$s = 'a'\nswitch -Regex (@('x1', 'y2')) { '^x' { if ($n) { break } } '^y' { $s += 'q' } }\nWrite-Output ('' + $s)", null);
+  psIs("$n = $args.Count\n$s = 'a'\ntry { switch (@('x', 'y')) { 'x' { if ($n) { throw 'e' } } 'y' { $s += 'q' } } } catch { $s += 'c' }\nWrite-Output ('' + $s)", null);
+  psIs("$n = $args.Count\n$h = @{ k = 'xy' }\nfunction f0 { switch (@('x', 'y')) { 'x' { if ($n) { return 'r' } } default { $h.k += 'q' } }; 'end' }\n$a = f0\nWrite-Output ('' + $h.k)", null);
+  // A test not known: every clause may run for each value, the default too (pwsh: 2 / 0).
+  psIs("$n = $args.Count\n$k = 0\nswitch ('a', 'b') { { $n } { } default { $k++ } }\nWrite-Output ('' + $k)", null);
+  // A process block's return ends that item only (pwsh: 4).
+  psIs("$n = 0\nfunction f { process { if ($_ -eq 2) { return }; $script:n += $_ } }\n1,2,3 | f\nWrite-Output ('' + $n)", '4');
+});
+
+test('PS throw: under SilentlyContinue or Ignore, with no try, the script goes on (pwsh: a / c, c, g, s, a123)', () => {
+  psIs("$c = $args.Count -gt 0\n$ErrorActionPreference = 'SilentlyContinue'\n$u = 'a'\nif ($c) { throw 'x'; $u = 'c' }\nWrite-Output ('' + $u)", null);
+  psIs("$u = 'a'\nfunction f { [CmdletBinding()] param() throw 'x'; $script:u = 'c' }\nf -ErrorAction SilentlyContinue\nWrite-Output ('' + $u)", 'c');
+  psIs("$u = 'a'\nfunction g { $ErrorActionPreference = 'SilentlyContinue'; throw 'x'; $script:u = 'g' }\ng\nWrite-Output ('' + $u)", 'g');
+  psIs("$ErrorActionPreference = 'SilentlyContinue'\n$u = 'a'\n$sb = { throw 'x'; $script:u = 's' }\n& $sb\nWrite-Output ('' + $u)", 's');
+  psIs("$ErrorActionPreference = 'SilentlyContinue'\n$u = 'a'\nforeach ($i in 1..3) { if ($i -eq 2) { throw 'x' }; $u += $i }\nWrite-Output ('' + $u)", 'a123');
+  // In a try, a throw is taken whatever the preference (pwsh: k).
+  psIs("$ErrorActionPreference = 'SilentlyContinue'\n$u = 'a'\ntry { throw 'x'; $u = 'b' } catch { $u = 'k' }\nWrite-Output ('' + $u)", 'k');
+});
+
+test('PS: a method that returns nothing writes nothing; a method on an object not known, any number of items (pwsh: 0, 3, True; 3)', () => {
+  psIs("$l = New-Object System.Collections.ArrayList\n[void]$l.Add('h'); [void]$l.Add('i')\n$l.RemoveAt(0)\n$a = @($l.RemoveAt(0))\nWrite-Output ('' + $a.Count)", '0');
+  psIs("$l = New-Object System.Collections.ArrayList\n[void]$l.Add('h')\nfunction f1 { $l.Clear(); 'abc' }\n$b = f1\nWrite-Output ('' + $b.Length)", '3');
+  psIs("$l = New-Object System.Collections.ArrayList\n$c = $l.Clear()\nWrite-Output ('' + ($c -eq $null))", 'True');
+  // (The list not known after an arm: the count not known; pwsh: 3.)
+  psIs("$n = $args.Count\n$l = New-Object System.Collections.ArrayList\n[void]$l.Add('h')\nif ($n) { [void]$l.Add('x') }\nfunction f1 { $l.RemoveAt(0); return 'abc' }\n$a = f1\nWrite-Output ('' + $a.Length)", null);
+});
+
+test('PS: break or continue that may leave a function for a loop around its call stops the run; one consumed inside does not (pwsh: arr, a13)', () => {
+  const b = SE.makeBudget({ maxSteps: 2000000, ms: 20000 });
+  const r = L.PsEval.run(["$c = $args.Count -gt 0\nfunction f { if ($c) { break } }\n$u = 'a'\nforeach ($i in 1..2) { f; $u += 'x' }\nWrite-Output ('' + $u)"], b)[0];
+  assert.match(String(r.stopped), /break or continue leaves a function/);
+  psIs("$u = 'a'\nfunction f { foreach ($j in 1,2) { break }; 'r' }\nforeach ($i in 1..2) { $r = f; $u += $r }\nWrite-Output ('' + $u)", 'arr');
+  psIs("$u = 'a'\n(1..3).ForEach({ if ($_ -eq 2) { return }; $script:u += $_ })\nWrite-Output ('' + $u)", 'a13');
+});
+
+test('PS aliases follow scopes; one an arm or a loop on unknowns sets is not known (pwsh: F, F, F, F, G, F; not known where it differs)', () => {
+  const head = "$c = $args.Count -gt 0\nfunction f { 'F' }\nfunction g { 'G' }\n";
+  psIs(head + "function setup { Set-Alias f g }\nsetup\nWrite-Output ('' + (f))", 'F');
+  psIs(head + "& { Set-Alias f g }\nWrite-Output ('' + (f))", 'F');
+  psIs(head + "Set-Alias f g\nRemove-Item alias:f\nWrite-Output ('' + (f))", 'F');
+  psIs(head + "Set-Alias f g\n& { Remove-Alias f }\nWrite-Output ('' + (f))", 'F');
+  psIs(head + "$alias:f = 'g'\nWrite-Output ('' + (f))", 'G');
+  psIs(head + "Set-Alias f g\nfunction s1 { Set-Alias f f2; Remove-Item alias:f; f }\nfunction f2 { 'F2' }\n$z = s1\nWrite-Output ('' + (f))", 'G');
+  psIs(head + "if ($c) { Set-Alias f g }\nWrite-Output ('' + (f))", null);
+  psIs(head + "foreach ($i in $args) { Set-Alias f g }\nWrite-Output ('' + (f))", null);
+  psIs(head + "if ($c) { if ($c) { if ($c) { if ($c) { if ($c) { Set-Alias f g } } } } }\nWrite-Output ('' + (f))", null);
+  // A function code not run may define (past the depth arms run to): not known (pwsh: F / G).
+  psIs(head + "if ($c) { if ($c) { if ($c) { if ($c) { if ($c) { function f { 'X' } } } } } }\nWrite-Output ('' + (f))", null);
+});
+
+test('JS: a conversion calls Function, eval or a callback on a place of its own: no fault (node: the URL)', () => {
+  for (const hook of ['toString: Function', 'valueOf: Function', 'toString: eval', 'toString: Function.prototype.bind']) {
+    const b = SE.makeBudget({ maxSteps: 2000000, ms: 20000 });
+    const r = L.JsEval.run(["var u = 'http://payload.example/' + 'stage2.ps1';\nvar o = { " + hook + " };\ntry { var s = '' + o; } catch (e) { }\nvar a = [1]; a.join = Function;\ntry { s = a + ''; } catch (e) { }\nWScript.Echo('' + u);"], b)[0];
+    assert.ok(r.text.includes("WScript.Echo('http://payload.example/stage2.ps1')") || r.text.includes("var u = 'http://payload.example/stage2.ps1'"), hook + ': ' + r.text);
+  }
+  // Function with arguments that are not text may throw (node: SyntaxError).
+  jsIs("var r = 'a';\ntry { r += [1,2].map(Function).length; } catch (e) { r += 'E'; }\nWScript.Echo(r);", null);
+});
+
+test('JS: == with null or undefined converts nothing; a tag gets its values unconverted; RegExp with an unknown flag may throw (node)', () => {
+  jsIs("var u = 'http://real.example/p';\nvar cfg = { toString: function () { u = 'http://decoy.example/d'; return 'c'; } };\nif (cfg != null) { var x = 1; }\nWScript.Echo('' + u);", 'http://real.example/p');
+  jsIs("var n = 0;\nvar a = { valueOf: function () { n++; return 1; } };\nvar r = (a == null) || (a != undefined) || (null == a);\nWScript.Echo('=' + n);", '=0');
+  jsIs("var n = 0;\nvar a = { valueOf: function () { n++; return 1; } };\nvar r = (a == true) + '' + (a == '1');\nWScript.Echo(r + n);", 'truetrue2');
+  jsIs("var t = function () { return 'T'; };\nvar q = 0;\nvar o = { toString: function () { q++; return 'x'; } };\nvar w = t`a${o}b`;\nWScript.Echo('=' + q + w);", '=0T');
+  jsIs("var g = function (s, v) { return typeof v; };\nWScript.Echo(g`a${{}}b`);", 'object');
+  jsIs("var n = 0;\ntry { var r = new RegExp('a', 'zz'); n = 5; } catch (e) { n = -1; }\nWScript.Echo('=' + n);", null);
+});
+
+test('JS defineProperty, assign, freeze: the property they name; refused writes not followed (node)', () => {
+  const tail = "\nWScript.Echo('=' + r);";
+  const cases = [
+    ["var o = {}; Object.defineProperty(o, 'x', { value: 1 }); o.x = 2; r += o.x;", '=1'],
+    ["var o = {}; Object.defineProperty(o, 'x', { value: 1, writable: true, enumerable: true, configurable: true }); o.x = 2; r += o.x + Object.keys(o).join();", '=2x'],
+    ["var P = {}; Object.defineProperty(P, 'x', { value: 'p' }); function C() {} C.prototype = P; var c = new C(); c.x = 'q'; r += c.x;", '=p'],
+    ["var t = {k: 0}; Object.assign(t, {a: 'x'}, null, {b: 'y', a: 'z'}); r += t.a + t.b + t.k + Object.keys(t);", '=zy0k,a,b'],
+    ["var o = {}; Object.defineProperty(o, 'toString', { value: function () { r += 'T'; return 's'; } }); r += o + '';", '=s'],
+    ["var o = {}; Reflect.defineProperty(o, 'x', { value: 'R', enumerable: true }); r += o.x + Object.keys(o);", '=Rx'],
+    ["var o = {}; Reflect.set(o, 'x', 'S'); r += o.x;", '=S'],
+    ["var o = {a: 'h'}; Object.freeze(o); o.a = 'x'; o.b = 'y'; r += o.a + o.b;", '=hundefined'],
+    ["var a = ['h', 't']; Object.freeze(a); a[0] = 'q'; r += a.join();", '=h,t'],
+    ["var o = {}; var d = {}; d.value = 'A'; d.enumerable = true; Object.defineProperty(o, 'x', d); r += o.x + Object.keys(o);", '=Ax'],
+    // An accessor: the property not known, its getter and setter run as arms.
+    ["var n = 0; var o = {}; Object.defineProperty(o, 'x', { set: function (v) { n = v; } }); o.x = 5; r += n;", null],
+    ["var n = 0; var o = {}; Object.defineProperty(o, 'x', { get: function () { n++; return 'g'; } }); var a = o.x; r += n;", null],
+    // Not enumerable: the names not listed (node: 0{}); in an arm: not known.
+    ["var o = {}; Object.defineProperty(o, 'x', { value: 1 }); r += Object.keys(o).length + JSON.stringify(o);", null],
+    ["var u = WScript.Arguments.length; var o = {}; if (u) Object.defineProperty(o, 'x', { value: 1 }); o.x = 2; r += o.x;", null],
+    // A reviver and a replacer run as arms; arguments not known (node: 9, 3, 3).
+    ["var o = {x: 1}; JSON.parse('{\"a\":[1,2]}', function (k, v) { if (k === 'a') o.x = 9; return v; }); r += o.x;", null],
+    ["var c = 0; JSON.parse('{\"a\":1}', function () { c = arguments.length; return 1; }); r += c;", null],
+  ];
+  for (const [src, want] of cases) jsIs("var r = '';\n" + src + tail, want);
+});
+
+test('JS: what the script converts no longer reaches every global; Object(o) is o (node: http, =100)', () => {
+  const dec = "var k = [107,119,119,115,61,50,50,115,100,124,111,114,100,103,49,104,123,100,112,115,111,104,50,118,119,100,106,104,53,49,115,118,52], c = '';\nfor (var i = 0; i < k.length; i++) c += String.fromCharCode(k[i] - 3);\nWScript.Echo('' + c);";
+  jsIs("function Url(parts) { this.parts = parts; }\nUrl.prototype.toString = function () { return this.parts.join(''); };\nvar u = WScript.Arguments.length;\nvar junk = [];\nif (u) junk.push('a');\nvar j = junk + '';\n" + dec, 'http://payload.example/stage2.ps1');
+  jsIs("var u = WScript.Arguments.length;\nvar o = {};\no.toString = u ? function () { return 'a'; } : function () { return 'b'; };\nvar y = u + o;\nWScript.Echo(String.fromCharCode(104, 116, 116, 112));", 'http');
+  jsIs("var cfg = JSON.parse('{\"a\":1}', function (k, v) { return v; });\nWScript.Echo(String.fromCharCode(104, 116, 116, 112));", 'http');
+  jsIs("var s = JSON.stringify({a: 1}, function (k, v) { return v; });\nWScript.Echo(String.fromCharCode(104, 116, 116, 112));", 'http');
+  // A conversion that writes, of an array no longer known: what it writes, not known (node: a / ab).
+  jsIs("var n = 'a';\nfunction T() {} T.prototype.toString = function () { n += 'b'; return 'x'; };\nvar j = []; if (WScript.Arguments.length) j.push(new T());\nvar s = j + '';\nWScript.Echo('' + n);", null);
+  jsIs("var n = 0;\nvar o = { valueOf: function () { n++; return 100; } };\nWScript.Echo('=' + (Object(o) * 1 + n - 1));", '=100');
+});
+
 test('fuzz: JavaScript arms grammar, a slice, against Node (no wrong value)', () => {
   const { fuzz } = require(path.join(REPO, 'scripts', 'misc', 'js_eval_fuzz.js'));
   const r = fuzz(L, { seeds: 60, start: 1, arms: true });
