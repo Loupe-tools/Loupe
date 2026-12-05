@@ -24,6 +24,14 @@
 // block up to 200,000 times under a 300 ms deadline; '7zchunks' stores a
 // header made from the input (up to 4 MiB) as one-byte LZMA2 chunks, the
 // shape that once held an array per chunk.
+//
+// bzip2: 'bz2' reads the input as a .bz2 file, 'bz2blocks' as a stream
+// that starts at a block (NSIS's framing or bzip2's); 'bz2rep' repeats a
+// block made from the input up to 100,000 times (or the input itself as
+// streams) under a 300 ms deadline; 'bz2craft' builds a block from the
+// input with the test encoder (tests/helpers/bzip2-craft.js), its tables,
+// selectors, origin pointer, runs and level taken from the input, so the
+// structure is valid far enough to reach the stage the input breaks.
 // ════════════════════════════════════════════════════════════════════════════
 
 const fs = require('node:fs');
@@ -32,7 +40,9 @@ const { defineFuzzTarget } = require('../../helpers/harness.js');
 
 const CODES = new Set(['corrupt', 'truncated', 'window', 'budget', 'time', 'unsupported']);
 const BUDGET = 4 * 1024 * 1024;
-const MODES = ['alone', 'raw', 'lzma2', 'xz', 'filter', 'bcj2', '7z', 'delta', '7zrep', '7zgraph', 'xzrep', '7zchunks'];
+const MODES = ['alone', 'raw', 'lzma2', 'xz', 'filter', 'bcj2', '7z', 'delta', '7zrep', '7zgraph', 'xzrep', '7zchunks',
+  'bz2', 'bz2blocks', 'bz2rep', 'bz2craft'];
+const B = require('../../../helpers/bzip2-craft.js');
 const MEMORY_MB = 768;
 const DEADLINE_MS = 2000;
 const SLACK_MS = 1500;
@@ -76,13 +86,14 @@ const fuzz = defineFuzzTarget({
     'src/codecs/lzma.js',
     'src/codecs/filters.js',
     'src/codecs/xz.js',
+    'src/codecs/bzip2.js',
     'src/codecs/sevenz-folder.js',
     'src/archive-budget.js',
     'src/inner-files.js',
     'src/archive-analysis.js',
     'src/renderers/seven7-renderer.js',
   ],
-  expose: ['Codecs', 'CodecBudget', 'Lzma', 'Filters', 'Xz', 'SevenZFolder', 'SevenZRenderer'],
+  expose: ['Codecs', 'CodecBudget', 'Lzma', 'Filters', 'Xz', 'Bzip2', 'SevenZFolder', 'SevenZRenderer'],
 
   maxBytes: 512 * 1024,
   perIterBudgetMs: 5_000,
@@ -122,7 +133,7 @@ const fuzz = defineFuzzTarget({
   },
 
   _iteration(ctx, b, it) {
-    const { Codecs, CodecBudget, Lzma, Filters, Xz, SevenZRenderer, SevenZFolder } = ctx;
+    const { Codecs, CodecBudget, Lzma, Filters, Xz, Bzip2, SevenZRenderer, SevenZFolder } = ctx;
     const { mode, rest, budget, t0, opts, intime, slices } = it;
 
     const drain = (s) => {
@@ -238,7 +249,57 @@ const fuzz = defineFuzzTarget({
       intime('an xz of repeated blocks', ms);
       return;
     }
-    if (mode === 'alone') drain(Lzma.alone(rest, opts));
+    if (mode === 'bz2rep') {
+      if (rest.length < 4) return;
+      const count = Math.min(100000, 1 + ((rest[0] << 8) | rest[1]) * 2);
+      const ms = 300;
+      let bytes;
+      if (rest[2] & 1) {
+        // A block from the input, repeated in one stream.
+        const blk = B.alignedBlock({ data: rest.subarray(3, 3 + Math.min(64, rest.length - 3)) }, 'bzip2');
+        bytes = new Uint8Array(4 + Math.min(4 << 20, blk.bytes.length * count));
+        bytes.set([0x42, 0x5A, 0x68, 0x31 + (rest[2] >> 1) % 9]);
+        for (let o = 4; o + blk.bytes.length <= bytes.length; o += blk.bytes.length) bytes.set(blk.bytes, o);
+      } else {
+        // The input itself, repeated (streams, if it is one).
+        const unit = rest.subarray(3);
+        bytes = new Uint8Array(Math.min(4 << 20, unit.length * count));
+        for (let o = 0; o + unit.length <= bytes.length; o += unit.length) bytes.set(unit, o);
+      }
+      const s = Bzip2.decoder(bytes, { budget, deadline: t0 + ms });
+      let c;
+      while ((c = s.read(1 << 20)) !== null) { /* drain */ }
+      if (budget.used > BUDGET) throw new Error('invariant: budget overspent');
+      intime('a bzip2 of repeated blocks', ms);
+      return;
+    }
+    if (mode === 'bz2craft') {
+      if (rest.length < 12) return;
+      const k = rest.subarray(0, 12), data = rest.subarray(12, 12 + 2048);
+      const spec = { data: data.length ? data : Uint8Array.of(k[0]) };
+      if (k[1] & 1) spec.nGroups = k[2] % 8;
+      if (k[1] & 2) spec.origPtr = (k[3] << 8) | k[4];
+      if (k[1] & 4) spec.nSelectors = (k[5] << 7) | (k[6] & 0x7F);
+      if (k[1] & 8) {
+        const alpha = new Set(spec.data).size + 2;
+        spec.lens = [0, 1].map((g) => Array.from({ length: alpha }, (_, i) => 1 + ((k[7 + g] + i * k[9]) % 20)));
+      }
+      if (k[1] & 16) spec.rand = 1;
+      if (k[1] & 32) spec.crc = (k[10] << 8) | k[11];
+      if (k[1] & 64) spec.pre = data;
+      const framing = ['bzip2', 'nsis', 'blocks'][k[0] % 3];
+      let bytes;
+      try { bytes = B.stream({ framing, level: 1 + (k[2] % 9), blocks: [spec, { data: data.subarray(0, 16) }], end: !(k[1] & 128) }); } catch (_) { return; }
+      const s = framing === 'bzip2' ? Bzip2.decoder(bytes, opts) : Bzip2.blocks(bytes, { framing: framing === 'nsis' ? 'nsis' : 'bzip2' }, opts);
+      drain(s);
+      intime('a crafted bzip2 block', DEADLINE_MS);
+      return;
+    }
+    if (mode === 'bz2') drain(Bzip2.decoder(rest, opts));
+    else if (mode === 'bz2blocks') {
+      if (rest.length < 1) return;
+      drain(Bzip2.blocks(rest.subarray(1), { framing: rest[0] & 1 ? 'bzip2' : 'nsis', level: 1 + ((rest[0] >> 1) % 9) }, opts));
+    } else if (mode === 'alone') drain(Lzma.alone(rest, opts));
     else if (mode === 'raw') {
       if (rest.length < 7) return;
       const outSize = rest[5] & 1 ? -1 : (rest[6] << 8) | rest[5];
@@ -284,6 +345,8 @@ for (const name of fs.readdirSync(DIR).sort()) {
   else if (name.endsWith('.lzma')) add('alone', buf);
   else if (name.endsWith('.lzma2')) add('lzma2', Buffer.concat([Buffer.from([24]), buf]));
   else if (name.endsWith('.7z')) add('7z', buf);
+  else if (name.endsWith('.bz2')) add('bz2', buf);
+  else if (name.startsWith('nsis-')) add('bz2blocks', Buffer.concat([Buffer.from([0]), buf]));
 }
 {
   // Amplifying modes: a million empty-stream records; a run of Copy
@@ -293,6 +356,15 @@ for (const name of fs.readdirSync(DIR).sort()) {
   add('7zgraph', Buffer.from([2, 1, 1, 0x20, 0, 1, 0x7F, 0x0F, 0, 0, 1, 26, 1, 26, 1, 26, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 0, 0, 0, 0, 0, 0, 0, 0]));
   add('xzrep', Buffer.from([0xFF, 0xFF, 0, 0x01, 0x00, 0x00, 0x41, 0x00]));
   add('7zchunks', Buffer.from([0xFF, 0xFF, 0x04, 0x06, 0x00, 0x01, 0x09, 0x01, 0x00]));
+  // bzip2: one-byte blocks repeated; an empty stream repeated; crafted
+  // blocks with lying tables, selectors and origin pointers.
+  add('bz2rep', Buffer.from([0xFF, 0xFF, 0x01, 0x41]));
+  add('bz2rep', Buffer.concat([Buffer.from([0xFF, 0xFF, 0x00]), Buffer.from(B.stream({ blocks: [] }))]));
+  add('bz2rep', Buffer.concat([Buffer.from([0x10, 0x00, 0x00]), Buffer.from(B.stream({ blocks: [{ data: [66] }] }))]));
+  for (const flags of [0, 1, 2, 4, 8, 16, 32, 64, 128, 0x0F]) {
+    add('bz2craft', Buffer.concat([Buffer.from([flags % 3, flags, 7, 0x12, 0x34, 0x40, 0x10, 3, 5, 7, 0xAB, 0xCD]), Buffer.from('bzip2 block of words, words, words')]));
+  }
+  add('bz2', Buffer.from(B.stream({ blocks: [{ periodic: { unit: [97, 97, 97, 97, 255], times: 180000 }, crc: 0 }] })));
 }
 {
   const code = fs.readFileSync(path.join(DIR, 'xz-x86.xz')).subarray(0, 4096);

@@ -1,0 +1,273 @@
+'use strict';
+// codecs-bzip2-hostile.test.js — every hostile bzip2 stream stops with a
+// reason, inside its budget, with the same bytes and the same stop in any
+// read size; what it gave before stopping is what libbzip2 gives.
+//
+// Cases: truncation at every byte (bzip2 and NSIS framing), every bit
+// flipped, each structure that can lie (markers, the map of byte values,
+// table and selector counts, selectors, code lengths, Huffman codes no
+// table has, the origin pointer, runs that overflow or pass the block
+// size, a block larger than its level, no end of block, an empty block,
+// four equal bytes with no count, block and stream CRCs, the randomised
+// flag), concatenated streams with bytes between them, a 79-byte stream of
+// 93 MB under a budget, a deadline and a cancelled signal over thousands of
+// tiny blocks and empty streams, and BZip2 in a 7z folder that gives more
+// or less than it declares. Outcomes were checked against Python's bz2
+// (libbzip2 1.0.8) when the cases were written. What they cost in time and
+// heap is measured in codecs-cost.test.js.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const V = require('../helpers/codec-vectors.js');
+const C = require('../helpers/bzip2-craft.js');
+
+const ctx = V.loadCodecs(['src/archive-budget.js', 'src/inner-files.js', 'src/archive-analysis.js', 'src/renderers/seven7-renderer.js']);
+const { CodecBudget, Bzip2, SevenZFolder } = ctx;
+const CODES = new Set(['corrupt', 'truncated', 'window', 'budget', 'time', 'unsupported']);
+const PATTERNS = [[1 << 20], [1], [7], [3, 1000, 1, 65536, 2]];
+
+/** Drains a stream in every read pattern; all give the same bytes and stop. */
+function every(make, label) {
+  let first = null;
+  for (const p of PATTERNS) {
+    const got = V.drain(make(), p);
+    if (got.error) {
+      assert.ok(CODES.has(got.error.code), `${label}: code ${got.error.code}`);
+      assert.ok(typeof got.error.message === 'string' && got.error.message.length > 0);
+    }
+    if (!first) { first = got; continue; }
+    assert.ok(first.bytes.equals(got.bytes), `${label}: bytes depend on the read size (${JSON.stringify(p)})`);
+    assert.deepEqual(got.error, first.error, `${label}: the stop depends on the read size`);
+  }
+  return first;
+}
+
+function stops(make, code, re, label) {
+  const got = every(make, label);
+  assert.ok(got.error, `${label}: should stop`);
+  assert.equal(got.error.code, code, `${label}: ${got.error.code} (${got.error.message})`);
+  if (re) assert.match(got.error.message, re, label);
+  return got;
+}
+
+const bz = (o) => () => Bzip2.decoder(C.stream(o));
+
+test('hostile bzip2: cut at any byte, a stream stops as truncated after its whole blocks only', () => {
+  const a = C.sample('text', 2000, 1), b = C.sample('noise', 700, 2);
+  for (const framing of ['bzip2', 'nsis']) {
+    const full = C.stream({ framing, level: 1, blocks: [{ data: a }, { data: b }] });
+    const open = (x) => (framing === 'nsis' ? Bzip2.nsis(x) : Bzip2.decoder(x));
+    const whole = V.drain(open(full));
+    assert.equal(whole.error, null);
+    for (let n = 0; n < full.length; n++) {
+      const got = V.drain(open(full.subarray(0, n)), n % 2 ? [1, 7] : [1 << 20]);
+      assert.equal(got.error && got.error.code, 'truncated', `${framing} cut at ${n}: ${got.error && got.error.message}`);
+      // A block gives nothing until all its data is there: the output is
+      // the blocks before the cut, whole.
+      assert.ok([0, a.length, a.length + b.length].includes(got.bytes.length), `${framing} cut at ${n}: ${got.bytes.length} bytes`);
+      assert.ok(whole.bytes.subarray(0, got.bytes.length).equals(got.bytes), `${framing} cut at ${n}: not a prefix`);
+    }
+  }
+  // The makensis stream, cut inside: truncated.
+  const ns = V.bytesOf('nsis-solid.bzip2');
+  for (const n of [0, 1, 2, 100, ns.length >> 1, ns.length - 9]) {
+    assert.equal(V.drain(Bzip2.nsis(ns.subarray(0, n))).error.code, 'truncated', `nsis cut at ${n}`);
+  }
+});
+
+test('hostile bzip2: any bit flipped stops with a reason or gives the same bytes, in any read size', () => {
+  const data = C.sample('runs', 3000, 3);
+  const full = C.stream({ blocks: [{ data, nGroups: 3, selectors: Array.from({ length: 20 }, (_, k) => k % 3) }] });
+  for (let i = 0; i < full.length * 8; i++) {
+    const b = full.slice();
+    b[i >> 3] ^= 0x80 >> (i & 7);
+    const got = every(() => Bzip2.decoder(b), `bit ${i}`);
+    if (!got.error) assert.ok(Buffer.from(data).equals(got.bytes), `bit ${i}: decoded to other bytes with no stop`);
+    else assert.ok(got.bytes.length <= 50 * data.length);
+  }
+});
+
+test('hostile bzip2: each structure that lies stops as libbzip2 stops', () => {
+  const two = [65, 66];
+  const cases = [
+    ['no table', { blocks: [{ data: two, nGroups: 1 }] }, /1 Huffman tables/],
+    ['seven tables', { blocks: [{ data: two, nGroups: 7 }] }, /7 Huffman tables/],
+    ['no selectors', { blocks: [{ data: two, nSelectors: 0, selectors: [] }] }, /no selectors/],
+    ['selector past the tables', { blocks: [{ data: two, selectorsMtf: [2], nSelectors: 1 }] }, /names a table/],
+    ['too few selectors', { blocks: [{ data: C.sample('text', 3000, 2), nSelectors: 1, selectors: [0] }] }, /selectors cover/],
+    ['code length 0', { blocks: [{ data: two, lens: [[1, 0, 2, 3], [2, 2, 2, 2]] }] }, /length is 0/],
+    ['code length 21', { blocks: [{ data: two, lens: [[20, 21, 2, 3], [2, 2, 2, 2]] }] }, /length is 21/],
+    ['start length 0', { blocks: [{ data: two, startLen: 0 }] }, /length is 0/],
+    ['start length 31', { blocks: [{ data: two, startLen: 31 }] }, /length is 31/],
+    ['a code no table has', { blocks: [{ last: [65, 65, 65], origPtr: 0, used: [65, 66], lens: [[3, 3, 3, 3], [3, 3, 3, 3]], symbols: [0, 1], extraBits: { n: 24, v: 0xFFFFFF } }] }, /not in its table/],
+    ['a code past an oversubscribed table', { blocks: [{ data: [65, 66, 65, 66, 66], lens: [[2, 2, 2, 1], [2, 2, 2, 1]] }] }, /no bytes/],
+    ['no byte values', { blocks: [{ last: [65], origPtr: 0, used: [], symbols: [1] }] }, /no byte values/],
+    ['an empty block', { blocks: [{ last: [65], origPtr: 0, symbols: [3], crc: 0 }] }, /no bytes/],
+    ['origin pointer at the end', { blocks: [{ data: [65, 66, 67], origPtr: 3 }] }, /origin pointer/],
+    ['origin pointer 2^24 - 1', { blocks: [{ data: [65, 66, 67], origPtr: 0xFFFFFF }] }, /origin pointer/],
+    ['a run of 22 RUNB', { blocks: [{ last: [65], origPtr: 0, symbols: new Array(22).fill(1).concat([2]) }] }, /run length overflows/],
+    ['a run past a level-1 block', { level: 1, blocks: [{ periodic: { unit: [65], times: 100001 }, crc: 0 }] }, /past the block size/],
+    ['a level-1 block of 100,001 bytes', { level: 1, blocks: [{ last: C.sample('noise', 100001, 4), origPtr: 0, crc: 0 }] }, /larger than the stream's block size/],
+    ['bad block CRC', { blocks: [{ data: C.sample('text', 500, 3), crc: 12345 }] }, /block's CRC/],
+    ['bad stream CRC', { blocks: [{ data: C.sample('text', 500, 3) }], combined: 1 }, /stream CRC/],
+  ];
+  for (const [label, o, re] of cases) stops(bz(o), 'corrupt', re, label);
+  // A block marker that is neither: corrupt; the end marker missing: truncated.
+  const good = C.stream({ blocks: [{ data: two }] });
+  const badMark = good.slice(); badMark[4] ^= 1;
+  stops(() => Bzip2.decoder(badMark), 'corrupt', /block marker/, 'bad block marker');
+  stops(bz({ blocks: [{ data: two }], end: false }), 'truncated', null, 'no end marker');
+  // A block whose symbols never end: truncated where the input does.
+  stops(bz({ blocks: [{ last: [65, 66], origPtr: 0, symbols: [2, 0, 2, 1, 2, 0], nSelectors: 100, selectors: new Array(100).fill(0) }], end: false }), 'truncated', null, 'no end of block');
+  // At the level's size exactly: decodes.
+  const at = every(bz({ level: 1, blocks: [{ periodic: { unit: [65, 66, 67, 68, 69], times: 20000 } }] }), 'block at its level');
+  assert.equal(at.error, null);
+  assert.equal(at.bytes.length, 100000);
+  // More than 18,002 selectors: read, and the rest dropped (libbzip2 1.0.8).
+  const sel = every(bz({ blocks: [{ data: C.sample('text', 300, 1), nSelectors: 20000, selectors: new Array(20000).fill(0) }] }), '20,000 selectors');
+  assert.equal(sel.error, null);
+  assert.equal(sel.bytes.length, 300);
+});
+
+test('hostile bzip2: random code lengths (oversubscribed, incomplete) decode the same through the 10-bit table', () => {
+  // The table is built for blocks of 20 selectors or more; selectors past
+  // the symbols are unused. The same block with few and with many
+  // selectors must give the same bytes and the same stop.
+  let x = 7;
+  const rnd = (k) => { x = (Math.imul(x, 1103515245) + 12345) >>> 0; return (x >>> 8) % k; };
+  let fastOk = 0, longest = 0;
+  for (let i = 0; i < 300; i++) {
+    const data = C.sample(['text', 'runs', 'noise'][i % 3], 20 + rnd(300), i + 1);
+    const alpha = new Set(data).size + 2;
+    const kind = i % 3;
+    const lens = [0, 1].map(() => {
+      if (kind === 0) return Array.from({ length: alpha }, () => 1 + rnd(rnd(4) ? 6 : 20));   // mostly oversubscribed
+      // Complete codes from skewed counts (lengths up to 20), or made
+      // incomplete by lengthening some.
+      // Fibonacci weights, shuffled: codes up to 20 bits, past the table's 10.
+      const fib = [1, 1];
+      while (fib.length < alpha) fib.push(fib[fib.length - 1] + fib[fib.length - 2]);
+      for (let k = fib.length - 1; k > 0; k--) { const j = rnd(k + 1); [fib[k], fib[j]] = [fib[j], fib[k]]; }
+      const L = C.huffLens(fib, 20);
+      longest = Math.max(longest, ...L);
+      if (kind === 2) for (let k = 0; k < L.length; k++) if (L[k] < 20 && rnd(3) === 0) L[k]++;
+      return L;
+    });
+    const syms = Math.ceil((data.length + 2) / 50);
+    const run = (nsel) => V.drain(Bzip2.decoder(C.stream({ blocks: [{ data, lens, selectors: new Array(nsel).fill(0).map((_, k) => k % 2) }] })));
+    const slow = run(Math.min(19, syms + 1)), fast = run(40);
+    assert.ok(slow.bytes.equals(fast.bytes), `case ${i}: bytes differ (${slow.bytes.length} / ${fast.bytes.length})`);
+    // A decode gone astray runs out of the fewer selectors first.
+    if (!(slow.error && /selectors cover/.test(slow.error.message))) assert.deepEqual(slow.error, fast.error, `case ${i}`);
+    if (!fast.error) fastOk++;
+  }
+  assert.ok(fastOk > 50, `some decode whole (${fastOk})`);
+  assert.ok(longest > 10, `codes longer than the table (${longest} bits)`);
+});
+
+test('hostile bzip2: a block that ends on four equal bytes gives the run libbzip2 gives, then stops', () => {
+  for (const pre of [[65, 65, 65, 65], [66, 65, 65, 65, 65], [1, 2, 3, 3, 3, 3]]) {
+    const got = stops(bz({ blocks: [{ pre }] }), 'corrupt', /four equal bytes/, JSON.stringify(pre));
+    // The four bytes, then as many again as the next byte of the walk says.
+    assert.ok(got.bytes.subarray(0, pre.length).equals(Buffer.from(pre)));
+    assert.ok(got.bytes.length >= pre.length && got.bytes.length <= pre.length + 255);
+  }
+});
+
+test('hostile bzip2: a randomised block is refused as unsupported, with nothing given', () => {
+  const got = stops(bz({ blocks: [{ data: [65, 66], rand: 1 }] }), 'unsupported', /randomised/, 'randomised');
+  assert.equal(got.bytes.length, 0);
+  // After a good block: that block's bytes, then the stop.
+  const two = stops(bz({ blocks: [{ data: [67] }, { data: [65, 66], rand: 1 }] }), 'unsupported', /randomised/, 'second block randomised');
+  assert.equal(two.bytes.toString(), 'C');
+});
+
+test('hostile bzip2: what follows a stream: another, trailing bytes, a magic cut short, a bad stream', () => {
+  const s1 = C.stream({ blocks: [{ data: [65] }] }), s2 = C.stream({ level: 1, blocks: [{ data: [66] }] });
+  const cat = (...xs) => Uint8Array.from(Buffer.concat(xs.map((x) => Buffer.from(x))));
+  const run = (b) => { const s = Bzip2.decoder(b); const got = V.drain(s, [1, 1 << 20]); return { got, s }; };
+  let r = run(cat(s1, s2));
+  assert.equal(r.got.bytes.toString(), 'AB'); assert.equal(r.s.streams, 2); assert.equal(r.got.error, null);
+  // Bytes between streams that are not a magic end the output there.
+  for (const junk of [[0], [0, 0, 0, 0], Buffer.from('BZh0'), Buffer.from('BZx9'), Buffer.from('garbage')]) {
+    r = run(cat(s1, junk, s2));
+    assert.equal(r.got.error, null, JSON.stringify(junk));
+    assert.equal(r.got.bytes.toString(), 'A');
+    assert.equal(r.s.trailing, junk.length + s2.length);
+    assert.equal(r.s.consumed, s1.length);
+  }
+  // The start of a magic at the end: a stream cut short.
+  for (const tail of ['B', 'BZ', 'BZh', 'BZh9']) {
+    r = run(cat(s1, Buffer.from(tail)));
+    assert.equal(r.got.error && r.got.error.code, 'truncated', tail);
+    assert.equal(r.got.bytes.toString(), 'A');
+  }
+  // A second stream that does not decode stops the output with its reason.
+  const bad = C.stream({ blocks: [{ data: [66], crc: 7 }] });
+  r = run(cat(s1, bad));
+  assert.equal(r.got.error && r.got.error.code, 'corrupt');
+  // Not bzip2 at all, or nothing.
+  assert.equal(run(new Uint8Array(0)).got.error.code, 'truncated');
+  assert.equal(run(Uint8Array.from(Buffer.from('XYZ'))).got.error.code, 'corrupt');
+  assert.equal(run(Uint8Array.from(Buffer.from('BZh0rest'))).got.error.code, 'corrupt');
+  // NSIS framing: a marker that is neither block nor end.
+  const ns = C.stream({ framing: 'nsis', blocks: [{ data: [65] }] });
+  const nb = ns.slice(); nb[0] = 0x32;
+  assert.equal(V.drain(Bzip2.nsis(nb)).error.code, 'corrupt');
+  assert.equal(V.drain(Bzip2.nsis(C.stream({ framing: 'nsis', blocks: [{ data: [65] }], end: false }))).error.code, 'truncated');
+});
+
+test('hostile bzip2: 79 bytes of 93 MB stop at the budget, read by read', () => {
+  const bomb = C.stream({ blocks: [{ periodic: { unit: [97, 97, 97, 97, 255], times: 180000 }, crc: 0 }, { periodic: { unit: [98, 98, 98, 98, 255], times: 180000 }, crc: 0 }] });
+  assert.ok(bomb.length < 100, `${bomb.length} bytes`);
+  for (const p of [[1 << 20], [3, 65536]]) {
+    const budget = new CodecBudget(4 * 1024 * 1024);
+    const s = Bzip2.decoder(bomb, { budget });
+    const got = V.drain(s, p);
+    assert.equal(got.error && got.error.code, 'budget');
+    assert.equal(got.bytes.length, 4 * 1024 * 1024);
+    assert.equal(budget.used, 4 * 1024 * 1024);
+    assert.ok(got.bytes.every((x) => x === 97));
+  }
+});
+
+test('hostile bzip2: a deadline or a cancelled signal stops thousands of tiny blocks or empty streams', () => {
+  const tiny = C.stream({ level: 1, blocks: Array.from({ length: 3000 }, () => ({ data: [65] })) });
+  const ok = V.drain(Bzip2.decoder(tiny));
+  assert.equal(ok.error, null);
+  assert.equal(ok.bytes.length, 3000);
+  const empty = C.stream({ blocks: [] });
+  const many = new Uint8Array(empty.length * 5000);
+  for (let i = 0; i < 5000; i++) many.set(empty, i * empty.length);
+  const e = Bzip2.decoder(many);
+  assert.equal(V.drain(e).error, null);
+  assert.equal(e.streams, 5000);
+  for (const [label, b] of [['tiny blocks', tiny], ['empty streams', many]]) {
+    const d = Bzip2.decoder(b, { deadline: Date.now() - 1 });
+    const got = V.drain(d);
+    assert.equal(got.error && got.error.code, 'time', label);
+    assert.ok(d.blocks + d.streams < 3000, `${label}: stopped early (${d.blocks} blocks, ${d.streams} streams)`);
+    const ac = new AbortController(); ac.abort();
+    assert.equal(V.drain(Bzip2.decoder(b, { signal: ac.signal })).error.code, 'time', label);
+  }
+});
+
+test('hostile bzip2: in a 7z folder, BZip2 that gives more or less than declared is corrupt', () => {
+  const v = V.vec('7z-hdr.bzip2');
+  const inner = V.bytesOf('7z-inner-header.bin');
+  const coders = [{ id: '040202', props: '' }];
+  for (const [size, re] of [[v.size - 1, /more than/], [v.size + 1, /decoded to|of the/]]) {
+    const arc = V.build7z([V.bytesOf(v.file)], V.chain(coders, [size]), { crc: V.crc32(inner) });
+    const parsed = new ctx.SevenZRenderer()._parse(arc);
+    assert.equal(parsed.encodedHeaderStop, 'corrupt', `${size}: ${parsed.encodedHeaderDecodeError}`);
+    assert.match(parsed.encodedHeaderDecodeError, re);
+  }
+  // Behind a filter the declared size is held by the stage between them.
+  const f = V.chain([{ id: '03030103', props: '' }, { id: '040202', props: '' }], [v.size, v.size - 5]);
+  const folder = Object.assign({}, f, { coders: f.coders.map((c) => Object.assign({}, c, { props: V.hex(c.props) })) });
+  const got = V.drain(SevenZFolder.open(folder, [V.bytesOf(v.file)]));
+  assert.equal(got.error && got.error.code, 'corrupt');
+  // Cut short: truncated.
+  const cut = V.bytesOf(v.file).subarray(0, 50);
+  assert.equal(V.drain(SevenZFolder.open(V.chain(coders, [v.size]), [cut])).error.code, 'truncated');
+});

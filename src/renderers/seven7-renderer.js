@@ -7,7 +7,7 @@
 // files listed are the files 7-Zip would list and extract, and a header
 // 7-Zip would refuse or call damaged is said to be. A compressed (encoded)
 // header, and any additional stream, is decoded with the codecs in
-// src/codecs/ (SevenZFolder: LZMA, LZMA2, BCJ, BCJ2, Delta, …) within a
+// src/codecs/ (SevenZFolder: LZMA, LZMA2, BZip2, BCJ, BCJ2, Delta, …) within a
 // cap of its own (PARSER_LIMITS.SEVENZ_HEADER_*), charged to the load's
 // decode budget too. The archive is parsed once per renderer instance:
 // analyzeForSecurity and render share the result.
@@ -330,8 +330,8 @@ class SevenZRenderer {
   // A kEncodedHeader record is a StreamsInfo whose folders decode to the
   // real header. 7-Zip decodes each folder and needs exactly one (none: an
   // empty archive). It is decoded with the codecs (src/codecs/
-  // sevenz-folder.js: LZMA, LZMA2, the BCJ family, BCJ2, Delta) within the
-  // file list's own cap (PARSER_LIMITS.SEVENZ_HEADER_*): decoded bytes with
+  // sevenz-folder.js: LZMA, LZMA2, BZip2, the BCJ family, BCJ2, Delta)
+  // within the file list's own cap (PARSER_LIMITS.SEVENZ_HEADER_*): decoded bytes with
   // every stage counted, coders, the decoders' windows, what they hold at
   // once, and time. The decode is charged to the load's budget as well.
   //

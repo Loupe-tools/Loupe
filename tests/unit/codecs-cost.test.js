@@ -83,9 +83,10 @@ test('cost: heap held per decoded byte is bounded however finely the input is cu
   // most twice what it returns, plus a fixed amount (1 MiB of pieces, the
   // window, the tables, one read's array), whatever the chunks, blocks or
   // slices below it are.
-  for (const c of ['lzma2-1byte-chunks', 'xz-1byte-blocks', 'delta-over-chunks', 'bcj-over-chunks', 'folder-stage-chunks', 'bcj2-over-chunks']) {
+  for (const c of ['lzma2-1byte-chunks', 'xz-1byte-blocks', 'delta-over-chunks', 'bcj-over-chunks', 'folder-stage-chunks', 'bcj2-over-chunks',
+    'bz2-1byte-blocks', 'bz2-1byte-streams', 'bz2-bomb']) {
     const r = run('heap-per-byte', { HEAP_CASE: c });
-    assert.equal(r.error, null, c);
+    assert.equal(r.error, c === 'bz2-bomb' ? 'budget' : null, c);
     const bound = 2 * r.bytes + 8 * 1024 * 1024;
     assert.ok(r.peakMb * 1024 * 1024 <= bound, `${c}: ${r.peakMb} MB held for ${r.bytes} bytes (${r.heldPerByte} a byte)`);
   }
@@ -99,4 +100,36 @@ test('cost: a deadline stops an xz of a million one-byte blocks; 200,000 of them
   assert.equal(w.error, null);
   assert.equal(w.out, 200000);
   assert.ok(w.ms < 6000, `${w.ms} ms`);
+});
+
+test('cost: bzip2: a million one-byte blocks stop at a deadline; empty streams and 200,000 blocks end quickly', () => {
+  const r = run('bz2-1m-blocks-deadline');
+  assert.equal(r.error, 'time');
+  assert.ok(r.ms < 300 + 1500, `${r.ms} ms`);
+  const e = run('bz2-1m-streams-deadline');
+  assert.ok(e.error === null || e.error === 'time', e.error);
+  assert.ok(e.ms < 300 + 1500, `${e.ms} ms`);
+  const w = run('bz2-200k-blocks');
+  assert.equal(w.error, null);
+  assert.equal(w.out, 200000);
+  assert.ok(w.ms < 3000, `${w.ms} ms`);
+});
+
+test('cost: bzip2: 79 bytes of 93 MB stop at a 64 MiB budget, holding a block', () => {
+  const r = run('bz2-bomb');
+  assert.equal(r.error, 'budget');
+  assert.equal(r.out, 64 * 1024 * 1024);
+  assert.ok(r.inBytes < 100);
+  assert.ok(r.ms < 3000, `${r.ms} ms`);
+  // The block (900,000 entries of 4 bytes), the output buffer, one read.
+  assert.ok(r.peakHeldMb < 12, `${r.peakHeldMb} MB held`);
+});
+
+test('cost: bzip2: the costliest symbols (each moves the 256th byte to the front) cost their block', () => {
+  // Ten blocks of 900,000 such symbols in 115 KB each: measured 0.35 s
+  // here, so about 35 ms a block, a block being where the clock is read.
+  const r = run('bz2-mtf-worst');
+  assert.equal(r.error, null);
+  assert.ok(r.ms < 4000, `${r.ms} ms for ${r.inKb} KB`);
+  assert.ok(r.peakHeldMb < 12, `${r.peakHeldMb} MB held`);
 });

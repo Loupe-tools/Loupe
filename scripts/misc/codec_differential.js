@@ -12,7 +12,11 @@
 //                partial output over the length both have;
 //   slice        the output or the stop depends on the slice size;
 //   slow         a decode takes over 3 s.
-// `bothErr` (both stop, Loupe's output a prefix) is a pass. Prints the
+// `bothErr` (both stop, Loupe's output a prefix) is a pass. For bzip2 a
+// randomised block (which libbzip2 decodes and Loupe refuses as
+// 'unsupported') is counted as `randomised`, not as falseErr; NSIS-framed
+// crafted streams (no oracle) are checked against the data they were made
+// from when valid, and for slice independence always. Prints the
 // flagged cases and a count per class; exits 1 when any is WRONG,
 // WRONGPREFIX, falseErr or slice.
 //
@@ -25,19 +29,24 @@ const vm = require('vm');
 const crypto = require('crypto');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-vm.runInThisContext(['src/constants.js', 'src/codecs/codec-budget.js', 'src/codecs/lzma.js', 'src/codecs/filters.js', 'src/codecs/xz.js']
+vm.runInThisContext(['src/constants.js', 'src/codecs/codec-budget.js', 'src/codecs/lzma.js', 'src/codecs/filters.js', 'src/codecs/xz.js', 'src/codecs/bzip2.js']
   .map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n;\n')
-  + '\n;Object.assign(globalThis, { Lzma, Filters, Xz });', { filename: 'loupe-codecs.js' });
-const { Lzma, Filters, Xz } = globalThis;
+  + '\n;Object.assign(globalThis, { Lzma, Filters, Xz, Bzip2 });', { filename: 'loupe-codecs.js' });
+const { Lzma, Filters, Xz, Bzip2 } = globalThis;
 
 const PATS = [[1 << 20], [1], [7], [3, 1000, 1, 65536, 2], [1 << 30]];
 const b64 = (s) => Buffer.from(s, 'base64');
 
+// Output gathered in one growing buffer (a read of one byte is not an
+// object), at most CAP bytes: a mutated bzip2 block can give 46 MB.
+const CAP = 64 * 1024 * 1024;
 function drain(s, sizes) {
-  const parts = [];
-  let i = 0, c;
-  while ((c = s.read(sizes[i++ % sizes.length])) !== null) parts.push(Buffer.from(c));
-  return { out: Buffer.concat(parts), error: s.error };
+  let buf = Buffer.alloc(1 << 16), n = 0, i = 0, c;
+  while (n < CAP && (c = s.read(sizes[i++ % sizes.length])) !== null) {
+    if (n + c.length > buf.length) { const nb = Buffer.alloc(Math.max(buf.length * 2, n + c.length)); buf.copy(nb, 0, 0, n); buf = nb; }
+    buf.set(c, n); n += c.length;
+  }
+  return { out: buf.subarray(0, n), error: s.error };
 }
 
 function lzmaStream(c, inp) {
@@ -146,6 +155,65 @@ function checkLzenc(o) {
   flag(msgs.length ? 'WRONG' : 'ok', `lzenc lc${o.lc} lp${o.lp} pb${o.pb} dict ${o.dict} marker ${o.marker}`, msgs);
 }
 
+function checkBz(c) {
+  const inp = new Uint8Array(b64(c.inp));
+  const open = () => (c.framing === 'nsis' ? Bzip2.nsis(inp) : Bzip2.decoder(inp));
+  const results = PATS.map((p) => { const t0 = Date.now(); const r = drain(open(), p); r.ms = Date.now() - t0; return r; });
+  const msgs = [];
+  const r0 = results[0];
+  let cls;
+  for (let i = 1; i < results.length; i++) {
+    const r = results[i];
+    if (!r.out.equals(r0.out) || JSON.stringify(r.error) !== JSON.stringify(r0.error)) {
+      msgs.push(`slice-dependent (pattern ${i}): ${r.out.length} vs ${r0.out.length} bytes, ${JSON.stringify(r.error)} vs ${JSON.stringify(r0.error)}`);
+      cls = 'slice';
+    }
+  }
+  const label = `${c.suite} ${c.framing || 'bzip2'}${c.mutated ? ' mutated' : ''} in ${inp.length}`;
+  if (c.framing === 'nsis') {
+    if (c.data) {
+      const d = b64(c.data);
+      if (r0.error || !r0.out.equals(d)) { msgs.push(`NSIS: ${r0.out.length}/${d.length} bytes, ${JSON.stringify(r0.error)}`); cls = 'WRONG'; }
+      else cls = cls || 'ok';
+    } else cls = cls || (r0.error ? 'nsisStops' : 'nsisEnds');
+    flag(cls, label, msgs);
+    return;
+  }
+  const sha = crypto.createHash('sha256').update(r0.out).digest('hex');
+  const unsupported = r0.error && r0.error.code === 'unsupported';
+  if (c.eof) {
+    if (unsupported && c.rand) cls = cls || 'randomised';
+    else if (r0.error) { msgs.push(`Loupe stops where libbzip2 decodes: ${JSON.stringify(r0.error)} (${r0.out.length}/${c.outLen})`); cls = cls || 'falseErr'; }
+    else if (sha !== c.sha) { msgs.push(`WRONG OUTPUT: ${r0.out.length} bytes vs ${c.outLen}`); cls = 'WRONG'; }
+    else cls = cls || 'ok';
+  } else {
+    if (!r0.error) { msgs.push(`Loupe ends cleanly where libbzip2 stops: ${c.err} (${r0.out.length} vs ${c.outLen})`); cls = cls || 'silentOk'; }
+    else {
+      cls = cls || (unsupported && c.rand ? 'randomised' : 'bothErr');
+      const kind = String(c.err).split(':')[0];
+      if (!unsupported && kind !== r0.error.code) stats.stopKindDiffers = (stats.stopKindDiffers || 0) + 1;
+    }
+    const partials = [c.out, c.pyout].filter((x) => x != null).map(b64);
+    const agrees = (e) => { const m = Math.min(e.length, r0.out.length); return e.subarray(0, m).equals(r0.out.subarray(0, m)); };
+    if (partials.length && !partials.some(agrees)) {
+      const exp = partials[0];
+      let k = 0;
+      while (k < r0.out.length && r0.out[k] === exp[k]) k++;
+      msgs.push(`NOT A PREFIX of libbzip2's output: first difference at ${k}`);
+      cls = 'WRONGPREFIX';
+    }
+    // What Loupe gave past what libbzip2 handed out a byte at a time (the
+    // call that meets the stop keeps its output back).
+    if (c.pyout != null) {
+      const extra = r0.out.length - b64(c.pyout).length;
+      if (extra > 0) { stats.pastPrefix = (stats.pastPrefix || 0) + 1; stats.pastPrefixMax = Math.max(stats.pastPrefixMax || 0, extra); }
+    }
+  }
+  const slow = Math.max(...results.map((r) => r.ms));
+  if (slow > 3000) { msgs.push(`slow: ${slow} ms`); stats.slow = (stats.slow || 0) + 1; }
+  flag(cls, label, msgs);
+}
+
 const files = process.argv.slice(2);
 if (!files.length) { console.error('usage: codec_differential.js CASES.jsonl...'); process.exit(2); }
 for (const f of files) {
@@ -153,7 +221,8 @@ for (const f of files) {
     if (!line) continue;
     const c = JSON.parse(line);
     n++;
-    if (c.suite === 'filter' || 'U' in c) checkFilter(c);
+    if (c.suite === 'bzip2' || c.suite === 'bzcraft') checkBz(c);
+    else if (c.suite === 'filter' || 'U' in c) checkFilter(c);
     else if (c.suite === 'bcj2' || 'm' in c) checkBcj2(c);
     else if (c.suite === 'lzenc' || 'enc' in c) checkLzenc(c);
     else checkLzma(c);

@@ -19,12 +19,22 @@ Suites (every one deterministic for a seed):
            conversion choices (the decode must give the input back).
   lzenc    LZMA from a specification-level encoder in this file, lc up to 8,
            with and without an end marker (liblzma refuses lc + lp > 4).
+  bzip2    .bz2 from Python's bz2 at every level, sometimes two streams
+           with bytes between or after them, MUT in tenths mutated (bit
+           flips, cuts, insertions, CRC fields); oracle: libbzip2 under
+           bzip2's own rules for what follows a stream (`bz_oracle`), and
+           its output a byte at a time before a stop.
+  bzcraft  streams the test encoder writes with lying knobs (tables,
+           selectors, origin pointer, runs, CRCs, the randomised flag),
+           made by bzip2_craft_cases.js (needs node); same oracle.
 
 Needs Python 3.9+ and the `xz` tool (lzma, stitch, filters). Benign
 generated data only. Read-only apart from stdout.
 """
 import base64
+import bz2
 import hashlib
+import os
 import json
 import lzma
 import random
@@ -453,8 +463,124 @@ def lzenc_cases(rnd, N):
       emit(dict(suite='lzenc', lc=lc, lp=lp, pb=pb, dict=dict_size, marker=marker, data=b64(data), enc=b64(e)))
 
 
+# ── bzip2: libbzip2 as the oracle ─────────────────────────────────────────────
+def is_magic(b):
+    return len(b) >= 4 and b[:3] == b'BZh' and 0x31 <= b[3] <= 0x39
+
+
+def bz_oracle(inp, step):
+    """libbzip2 over a .bz2 as the bzip2 tool reads it: stream after
+    stream; after a stream, bytes that are not a magic are ignored and a
+    magic cut short is an error. step: hand out a byte at a time (what
+    libbzip2 gives before a stop). Returns (out, err)."""
+    out = bytearray()
+    rest = inp
+    first = True
+    while True:
+        if not first:
+            if not rest:
+                return bytes(out), None
+            if not is_magic(rest):
+                if len(rest) < 4 and b'BZh'.startswith(rest):
+                    return bytes(out), 'truncated: a stream header is cut short'
+                return bytes(out), None
+        first = False
+        d = bz2.BZ2Decompressor()
+        try:
+            if step:
+                # All the input at once (Python keeps what it has not
+                # used), then the output a byte a call until none comes.
+                out += d.decompress(rest, 1)
+                while not d.eof:
+                    o = d.decompress(b'', 1)
+                    if not o:
+                        return bytes(out), 'truncated'
+                    out += o
+                rest = d.unused_data
+            else:
+                out += d.decompress(rest)
+                if not d.eof:
+                    return bytes(out), 'truncated'
+                rest = d.unused_data
+        except OSError as e:
+            return bytes(out), 'corrupt: ' + str(e)
+
+
+def bz_row(c, inp):
+    out, err = bz_oracle(inp, False)
+    c['err'] = err
+    c['eof'] = err is None
+    c['outLen'] = len(out)
+    c['sha'] = hashlib.sha256(out).hexdigest()
+    c['out'] = base64.b64encode(out).decode() if len(out) < 400000 else None
+    if err is not None:
+        po, _ = bz_oracle(inp, True) if len(out) < 2000000 else (b'', None)
+        c['pyout'] = base64.b64encode(po).decode() if len(po) < 400000 else None
+    c['inp'] = base64.b64encode(inp).decode()
+    return c
+
+
+def bz_mutate(rnd, b):
+    b = bytearray(b)
+    if not b:
+        return bytes(b)
+    k = rnd.randrange(5)
+    if k == 0:
+        return mutate(rnd, bytes(b))
+    if k == 1:  # a cut at a random bit's byte
+        return bytes(b[:rnd.randrange(len(b))])
+    if k == 2:  # a block's CRC or the stream CRC
+        i = b.find(b'1AY&SY', 4)
+        j = i + 6 if i >= 0 and rnd.random() < .5 else max(4, len(b) - 4)
+        for t in range(4):
+            if j + t < len(b):
+                b[j + t] = rnd.randrange(256)
+        return bytes(b)
+    if k == 3:  # bits near a block's start: tables and selectors
+        i = b.find(b'1AY&SY', 4)
+        if i >= 0:
+            for _ in range(rnd.randrange(1, 3)):
+                p = min(len(b) - 1, i + 10 + rnd.randrange(60))
+                b[p] ^= 1 << rnd.randrange(8)
+        return bytes(b)
+    for _ in range(rnd.randrange(1, 6)):
+        i = rnd.randrange(len(b))
+        b[i] ^= 1 << rnd.randrange(8)
+    return bytes(b)
+
+
+def bzip2_cases(rnd, N, MUT):
+    for _ in range(N):
+        data = data_gen(rnd)
+        level = rnd.randrange(1, 10)
+        enc = bz2.compress(data, level)
+        shape = rnd.randrange(6)
+        if shape == 0:
+            enc += bz2.compress(data_gen(rnd)[:5000], rnd.randrange(1, 10))
+        elif shape == 1:
+            enc += rnd.choice([b'\0', b'\0\0\0\0', b'BZ', b'BZh', b'BZh9', b'BZh0', b'junk', rnd.randbytes(rnd.randrange(1, 20))])
+        elif shape == 2:
+            enc += rnd.choice([b'\0', b'x']) + bz2.compress(b'after', 9)
+        mutated = rnd.random() < MUT / 10
+        if mutated:
+            enc = bz_mutate(rnd, enc)
+        emit(bz_row({'suite': 'bzip2', 'kind': 'bz2', 'level': level, 'mutated': mutated, 'orig': len(data)}, enc))
+
+
+def bzcraft_cases(seed, N):
+    here = os.path.dirname(os.path.abspath(__file__))
+    out = subprocess.run(['node', os.path.join(here, 'bzip2_craft_cases.js'), str(seed), str(N)],
+                         capture_output=True, check=True, text=True).stdout
+    for line in out.splitlines():
+        c = json.loads(line)
+        inp = base64.b64decode(c['inp'])
+        if c['framing'] == 'bzip2':
+            bz_row(c, inp)
+        emit(c)
+
+
 def main():
-    if len(sys.argv) < 4 or sys.argv[1] not in ('lzma', 'stitch', 'filters', 'bcj2', 'lzenc'):
+    if len(sys.argv) < 4 or sys.argv[1] not in ('lzma', 'stitch', 'filters', 'bcj2', 'lzenc', 'bzip2', 'bzcraft'):
         print(__doc__, file=sys.stderr)
         sys.exit(2)
     suite, seed, n = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
@@ -471,6 +597,10 @@ def main():
         filter_cases(rnd, n)
     elif suite == 'bcj2':
         bcj2_cases(rnd, n)
+    elif suite == 'bzip2':
+        bzip2_cases(rnd, n, int(sys.argv[4]) if len(sys.argv) > 4 else 5)
+    elif suite == 'bzcraft':
+        bzcraft_cases(seed, n)
     else:
         lzenc_cases(rnd, n)
 
