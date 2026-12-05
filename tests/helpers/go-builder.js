@@ -13,9 +13,11 @@
 //   pointerHeader(versionVa, modVa, { ptrSize, bigEndian })  a pre-1.18
 //       header: the addresses of two Go string headers
 //   goString(dataVa, len, ptrSize, bigEndian)   a Go string header
-//   pe(data), elf(data), macho(data)   hosts whose data section holds
-//       `data` at a 16-byte boundary; each returns { bytes, dataOff,
-//       dataVa } (dataVa: the address the data section loads at)
+//   pe(data, opts), elf(data, opts), macho(data, opts)   hosts whose data
+//       section holds `data` at a 16-byte boundary; each returns { bytes,
+//       dataOff, dataVa } (dataVa: the address the data section loads at).
+//       opts place other bytes before it or elsewhere, or bend the
+//       format's own fields (see each).
 //
 // The hosts run nothing: the PE's entry point returns 0, the ELF's calls
 // exit(0), the Mach-O has no entry point.
@@ -90,10 +92,15 @@ function goString(dataVa, len, ptrSize = 8, bigEndian = false) {
 const pad = (b, n) => Buffer.concat([b, Buffer.alloc((n - (b.length % n)) % n)]);
 
 // PE32+ console program: .text (xor eax, eax; ret) and .data holding `data`.
-function pe(data) {
+// Options: `lead` bytes in .data before `data`, `textExtra` bytes in .text
+// at offset 16, `dataChars` the flags of .data.
+function pe(data, { lead, textExtra, dataChars = 0xc0000040 } = {}) {
   const fa = 0x200, sa = 0x1000, imageBase = 0x140000000;
-  const text = pad(Buffer.from([0x31, 0xc0, 0xc3]), fa);
-  const dat = pad(Buffer.from(data), fa);
+  const code = Buffer.from([0x31, 0xc0, 0xc3]);
+  const text = pad(textExtra ? Buffer.concat([code, Buffer.alloc(13), textExtra]) : code, fa);
+  const leadB = lead ? pad(Buffer.from(lead), 16) : Buffer.alloc(0);
+  const body = Buffer.concat([leadB, Buffer.from(data)]);
+  const dat = pad(body, fa);
   const dos = Buffer.alloc(64);
   dos.write('MZ', 0, 'latin1');
   dos.writeUInt32LE(0x40, 0x3c);
@@ -121,25 +128,32 @@ function pe(data) {
     return s;
   };
   const secs = Buffer.concat([
-    sec('.text', 3, sa, text.length, fa, 0x60000020),
-    sec('.data', data.length, dataRva, dat.length, fa + text.length, 0xc0000040),
+    sec('.text', textExtra ? 16 + textExtra.length : 3, sa, text.length, fa, 0x60000020),
+    sec('.data', body.length, dataRva, dat.length, fa + text.length, dataChars),
   ]);
   const hdr = pad(Buffer.concat([dos, Buffer.from('PE\0\0', 'latin1'), coff, opt, secs]), fa);
   const bytes = Buffer.concat([hdr, text, dat]);
-  return { bytes: new Uint8Array(bytes), dataOff: fa + text.length, dataVa: imageBase + dataRva };
+  return { bytes: new Uint8Array(bytes), dataOff: fa + text.length + leadB.length, dataVa: imageBase + dataRva + leadB.length, textOff: fa };
 }
 
 // ELF64 executable, statically linked as Go links: a read-execute PT_LOAD
 // (headers and .text, exit(0)), a read-write one (.go.buildinfo holding
-// `data`, a page above), and PT_GNU_STACK (not executable).
-function elf(data) {
+// `data`, a page above), and PT_GNU_STACK (not executable). Options:
+// `lead` bytes in the read-write segment before .go.buildinfo, `textExtra`
+// bytes after the code (16-aligned), `noSection` (the section renamed
+// .go.buildinfx), `stackFirst` (PT_GNU_STACK as the first program header).
+function elf(data, { lead, textExtra, noSection = false, stackFirst = false } = {}) {
   const base = 0x400000;
-  const text = Buffer.from('b83c00000031ff0f05', 'hex');
+  const code = Buffer.from('b83c00000031ff0f05', 'hex');
+  const text = textExtra ? Buffer.concat([code, Buffer.alloc((16 - ((64 + 56 * 3 + code.length) % 16)) % 16), textExtra]) : code;
   const phnum = 3;
   const textOff = 64 + 56 * phnum;
-  const dataOff = (textOff + text.length + 15) & ~15;
-  const dataVa = base + 0x1000 + dataOff;
-  const shstr = Buffer.from('\0.text\0.go.buildinfo\0.shstrtab\0', 'latin1');
+  const leadB = lead ? pad(Buffer.from(lead), 16) : Buffer.alloc(0);
+  const segOff = (textOff + text.length + 15) & ~15;
+  const dataOff = segOff + leadB.length;
+  const segVa = base + 0x1000 + segOff;
+  const dataVa = segVa + leadB.length;
+  const shstr = Buffer.from(noSection ? '\0.text\0.go.buildinfx\0.shstrtab\0' : '\0.text\0.go.buildinfo\0.shstrtab\0', 'latin1');
   const shstrOff = dataOff + data.length;
   const shOff = (shstrOff + shstr.length + 7) & ~7;
   const eh = Buffer.alloc(64);
@@ -155,11 +169,9 @@ function elf(data) {
     p.writeBigUInt64LE(BigInt(size), 32); p.writeBigUInt64LE(BigInt(size), 40); p.writeBigUInt64LE(BigInt(align), 48);
     return p;
   };
-  const phdrs = Buffer.concat([
-    ph(1, 5, 0, base, textOff + text.length, 0x1000),
-    ph(1, 6, dataOff, dataVa, data.length, 0x1000),
-    ph(0x6474e551, 6, 0, 0, 0, 16),
-  ]);
+  const loads = [ph(1, 5, 0, base, textOff + text.length, 0x1000), ph(1, 6, segOff, segVa, leadB.length + data.length, 0x1000)];
+  const stack = ph(0x6474e551, 6, 0, 0, 0, 16);
+  const phdrs = Buffer.concat(stackFirst ? [stack, ...loads] : [...loads, stack]);
   const sh = (name, type, flags, addr, off, size, align) => {
     const x = Buffer.alloc(64);
     x.writeUInt32LE(name, 0); x.writeUInt32LE(type, 4); x.writeBigUInt64LE(BigInt(flags), 8);
@@ -174,20 +186,24 @@ function elf(data) {
     sh(21, 3, 0, 0, shstrOff, shstr.length, 1),
   ]);
   const out = Buffer.alloc(shOff + shdrs.length);
-  eh.copy(out, 0); phdrs.copy(out, 64); text.copy(out, textOff); Buffer.from(data).copy(out, dataOff);
+  eh.copy(out, 0); phdrs.copy(out, 64); text.copy(out, textOff); leadB.copy(out, segOff); Buffer.from(data).copy(out, dataOff);
   shstr.copy(out, shstrOff); shdrs.copy(out, shOff);
-  return { bytes: new Uint8Array(out), dataOff, dataVa };
+  return { bytes: new Uint8Array(out), dataOff, dataVa, textOff };
 }
 
 // Mach-O 64 (arm64) executable: __TEXT (header and __text) and __DATA
-// (__go_buildinfo holding `data`).
-function macho(data) {
+// (__go_buildinfo holding `data`). Options: `lead` bytes in __DATA before
+// the section, `textExtra` bytes in __TEXT at 0x1000, `noSection` (the
+// section renamed __data), `secOffset` (the section's file offset field).
+function macho(data, { lead, textExtra, noSection = false, secOffset } = {}) {
   const vmBase = 0x100000000;
   const segText = 72 + 80, segData = 72 + 80;
   const cmds = segText + segData;
   const textOff = (32 + cmds + 15) & ~15;
   const code = Buffer.from('c0035fd6', 'hex');               // ret
-  const dataOff = 0x4000;
+  const segOff = 0x4000;
+  const leadB = lead ? pad(Buffer.from(lead), 16) : Buffer.alloc(0);
+  const dataOff = segOff + leadB.length;
   const end = dataOff + ((data.length + 15) & ~15);
   const b = Buffer.alloc(end);
   b.writeUInt32LE(0xfeedfacf, 0); b.writeUInt32LE(0x0100000c, 4); b.writeUInt32LE(2, 12);
@@ -202,11 +218,14 @@ function macho(data) {
     b.writeBigUInt64LE(BigInt(secAddr), s + 32); b.writeBigUInt64LE(BigInt(secSize), s + 40);
     b.writeUInt32LE(secOff, s + 48); b.writeUInt32LE(align, s + 52); b.writeUInt32LE(flags, s + 64);
   };
-  seg(32, '__TEXT', vmBase, dataOff, 0, dataOff, 5, '__text', vmBase + textOff, code.length, textOff, 2, 0x80000400);
-  seg(32 + segText, '__DATA', vmBase + dataOff, end - dataOff, dataOff, end - dataOff, 3, '__go_buildinfo', vmBase + dataOff, data.length, dataOff, 4, 0);
+  seg(32, '__TEXT', vmBase, segOff, 0, segOff, 5, '__text', vmBase + textOff, code.length, textOff, 2, 0x80000400);
+  seg(32 + segText, '__DATA', vmBase + segOff, end - segOff, segOff, end - segOff, 3, noSection ? '__data' : '__go_buildinfo', vmBase + dataOff, data.length,
+    secOffset === undefined ? dataOff : secOffset, 4, 0);
   code.copy(b, textOff);
+  if (textExtra) Buffer.from(textExtra).copy(b, 0x1000);
+  leadB.copy(b, segOff);
   Buffer.from(data).copy(b, dataOff);
-  return { bytes: new Uint8Array(b), dataOff, dataVa: vmBase + dataOff };
+  return { bytes: new Uint8Array(b), dataOff, dataVa: vmBase + dataOff, textOff: 0x1000 };
 }
 
 module.exports = { INFO_START, INFO_END, MAGIC, uvarint, modText, inlineHeader, pointerHeader, goString, pe, elf, macho };

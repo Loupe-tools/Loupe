@@ -84,16 +84,22 @@ const ReportFacts = (() => {
   }
   const CERT_COLS = ['Subject', 'Issuer', 'Serial', 'Not before', 'Not after', 'Public key', 'Signature', 'Self-signed', 'CA'];
 
-  // A Go program's build info (src/renderers/go-binary.js): the version,
-  // the main module, the dependencies and the build settings.
+  // A Go program's build info (src/renderers/go-binary.js), as Go's own
+  // reader reads it: the version, the main module, the dependencies and
+  // the build settings; why it did not read; headers Go does not read; the
+  // module text as it is when Go cannot parse it.
   function goBuild(out, parsed) {
     if (!parsed || !parsed.isGoBinary) return;
     const g = parsed.goBuildInfo;
     const pairs = typeof GoBinary !== 'undefined' ? GoBinary.summary(g) : [];
-    if (g && g.unread) pairs.push(['Lines not read', g.unread]);
+    if (g && g.ignored) pairs.push(['Lines Go ignores', g.ignored]);
     if (!g) pairs.push(['Note', 'Go binary recognised by its sections; no build info header was found']);
-    else if (g.dataOnly) pairs.push(['Note', 'the build-info marker appears only inside other data, not as a header; the build info was not read']);
+    else if (g.dataOnly) pairs.push(['Note', 'the build-info marker appears only inside other data, not as a header Go reads; the build info was not read']);
     else if (g.problem) pairs.push(['Not read', g.problem]);
+    if (g && g.othersCount && typeof GoBinary !== 'undefined') {
+      const lines = GoBinary.otherLines(g);
+      pairs.push(['Other headers', g.othersCount + ' that Go\'s reader does not read: ' + lines.join('; ') + (g.othersCount > lines.length ? '; …' : '')]);
+    }
     out.fields('go', 'Go build info', pairs);
     out.skipMetadata.push('Go Version', 'Go Module Path', 'Go VCS', 'Go Build Time');
     if (!g) return;
@@ -102,6 +108,7 @@ const ReportFacts = (() => {
       arr(g.deps).map(d => [str(d.path), str(d.version), str(d.sum), d.replace ? mod(d.replace) : null]));
     const extra = arr(g.settings).filter(([k]) => k !== 'vcs' && k !== 'vcs.revision' && k !== 'vcs.time' && k !== 'vcs.modified');
     out.fields('go.settings', 'Go build settings', extra.map(([k, v]) => [str(k), str(v)]), { detail: true, keys: 'file' });
+    if (typeof g.modText === 'string' && g.modText) out.body('go.modtext', 'Go module text (Go cannot parse it)', 'text', g.modText);
   }
 
   // ── Every format ────────────────────────────────────────────────────────

@@ -42,11 +42,24 @@ const GoView = (() => {
       if (k === 'vcs' || k === 'vcs.revision' || k === 'vcs.time' || k === 'vcs.modified') continue;
       rows.push([k, v]);
     }
-    if (g.unread) rows.push(['Lines not read', fmt(g.unread)]);
+    if (g.ignored) rows.push(['Lines Go ignores', fmt(g.ignored)]);
     const box = document.createElement('div');
     if (rows.length) box.appendChild(r._buildTable(['Field', 'Value'], rows));
-    if (g.problem) box.appendChild(note('Not read in full: ' + g.problem + '.'));
-    if (g.dataOnly) box.appendChild(note('The build-info marker appears only inside other data, not as a header: the build info was not read.'));
+    if (g.dataOnly) box.appendChild(note('The build-info marker appears only inside other data, not as a header Go reads: the build info was not read.'));
+    else if (g.problem) box.appendChild(note('Not read in full: ' + g.problem + '.'));
+    if (g.othersCount) {
+      const lines = GoBinary.otherLines(g);
+      box.appendChild(note('Go\'s reader (go version -m) does not read ' + (g.othersCount === 1 ? 'another build-info header' : fmt(g.othersCount) + ' other build-info headers') +
+        ' in this program: ' + lines.join('; ') + (g.othersCount > lines.length ? '; …' : '') + '.'));
+    }
+    if (g.settingCount > g.settings.length) box.appendChild(note('Showing the first ' + fmt(g.settings.length) + ' of ' + fmt(g.settingCount) + ' build settings.'));
+    if (g.modText) {
+      const pre = document.createElement('pre');
+      pre.className = 'pe-rich-info';
+      pre.textContent = g.modText;
+      box.appendChild(note('The module text, which Go cannot parse:'));
+      box.appendChild(pre);
+    }
     out.push(r._renderSection('🐹 Go Build Info', box, rows.length));
     if (g.deps.length) {
       const deps = g.deps.slice(0, maxRows()).map(d => [d.path, d.version, d.sum || '', d.replace ? mod(d.replace) : '']);

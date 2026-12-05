@@ -723,25 +723,13 @@ class PeRenderer {
 
     // ── Go binary ──────────────────────────────────────────────────
     //   The build-info marker anywhere, or Go's sections. The build info
-    //   (version, modules, settings) is read by GoBinary (go-binary.js);
-    //   pre-1.18 headers hold addresses, mapped through the sections.
+    //   (version, modules, settings) is read where Go's reader reads it
+    //   (PeRenderer._goExe, GoBinary in go-binary.js).
     pe.isGoBinary = false;
     pe.goBuildInfo = null;
     if (goIdx >= 0) {
       pe.isGoBinary = true;
-      const imageBase = (pe.optional && pe.optional.imageBase) || 0;
-      pe.goBuildInfo = GoBinary.read(bytes, {
-        from: goIdx,
-        vaToOff: (va) => {
-          const rva = va - imageBase;
-          for (const s of pe.sections) {
-            if (rva >= s.virtualAddress && rva < s.virtualAddress + Math.min(s.virtualSize || s.rawDataSize, s.rawDataSize)) {
-              return rva - s.virtualAddress + s.rawDataOffset;
-            }
-          }
-          return -1;
-        },
-      });
+      pe.goBuildInfo = GoBinary.read(bytes, PeRenderer._goExe(pe, bytes));
     } else {
       // Section-name fallback: .gopclntab is the runtime function table;
       // .go.buildinfo carries module/version metadata on newer toolchains.
@@ -790,6 +778,39 @@ class PeRenderer {
         }
       }
     }
+  }
+
+  // Where Go's reader (debug/buildinfo) looks for the build info in a PE,
+  // for GoBinary.read: the first section whose flags are exactly
+  // initialised data + read + write (alignment bits aside), searched from
+  // its address over its virtual size; each read through the section
+  // holding its address (VirtualAddress .. + SizeOfRawData, in 32 bits as
+  // Go computes it).
+  static _goExe(pe, bytes) {
+    const imageBase = (pe.optional && pe.optional.imageBase) || 0;
+    const secs = pe.sections || [];
+    const ds = secs.find(s => s.virtualAddress !== 0 && s.rawDataSize !== 0 &&
+      ((s.characteristics & ~0x600000) >>> 0) === 0xC0000040);
+    return {
+      section: ds ? { addr: imageBase + ds.virtualAddress, size: ds.virtualSize, name: 'its first writable data section (' + (ds.name || '?') + ')' } : null,
+      segment: null,
+      where: 'writable data section',
+      reader: (addr) => {
+        const a = addr - imageBase;
+        if (!(a >= 0)) return null;
+        for (const s of secs) {
+          const lo = s.virtualAddress;
+          const hi = (s.virtualAddress + s.rawDataSize - 1) >>> 0;
+          if (lo <= a && a <= hi) {
+            const rel = a - lo, off = s.rawDataOffset + rel;
+            const top = (s.virtualAddress + s.rawDataSize) >>> 0;
+            const rem = top >= a ? top - a : Infinity;
+            return { off, len: Math.max(0, Math.min(rem, s.rawDataSize - rel, bytes.length - off)) };
+          }
+        }
+        return null;
+      },
+    };
   }
 
   // ═══════════════════════════════════════════════════════════════════════

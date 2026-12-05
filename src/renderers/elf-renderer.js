@@ -648,22 +648,12 @@ class ElfRenderer {
     elf.isGoBinary = false;
     elf.goBuildInfo = null;
 
-    // Signal 1: the build-info marker ("\xff Go buildinf:"), read by
-    // GoBinary (go-binary.js). Pre-1.18 headers hold addresses, mapped
-    // through the loaded segments.
+    // Signal 1: the build-info marker ("\xff Go buildinf:") anywhere; the
+    // build info is read where Go's reader reads it (go-binary.js).
     const goIdx = this._findBytesInRange(bytes, GoBinary.MAGIC, 0, bytes.length);
     if (goIdx >= 0) {
       elf.isGoBinary = true;
-      const loads = (elf.segments || []).filter(s => s.type === 1);
-      elf.goBuildInfo = GoBinary.read(bytes, {
-        from: goIdx,
-        vaToOff: (va) => {
-          for (const s of loads) {
-            if (va >= s.vaddr && va < s.vaddr + s.filesz) return s.offset + (va - s.vaddr);
-          }
-          return -1;
-        },
-      });
+      elf.goBuildInfo = GoBinary.read(bytes, ElfRenderer._goExe(elf, bytes));
       return;
     }
 
@@ -677,6 +667,34 @@ class ElfRenderer {
         return;
       }
     }
+  }
+
+  // Where Go's reader (debug/buildinfo) looks for the build info in an
+  // ELF, for GoBinary.read: the `.go.buildinfo` section (by address), or
+  // for Go 1.26 and earlier, with no such section, the first loadable
+  // segment that is writable and not executable. Each read goes through the
+  // first program header (any type) whose [vaddr, vaddr + filesz - 1]
+  // holds its address, as Go walks them (filesz 0 at vaddr 0 wraps to
+  // every address and reads nothing).
+  static _goExe(elf, bytes) {
+    const sec = (elf.sections || []).find(s => s.name === '.go.buildinfo');
+    const seg = (elf.segments || []).find(p => p.type === 1 && (p.flags & 3) === 2);
+    const progs = elf.segments || [];
+    return {
+      section: sec ? { addr: sec.addr, size: sec.size, name: 'its .go.buildinfo section' } : null,
+      segment: seg ? { addr: seg.vaddr, size: seg.memsz, name: 'its first writable segment' } : null,
+      where: '.go.buildinfo section or writable data segment',
+      reader: (addr) => {
+        for (const p of progs) {
+          const hi = p.filesz > 0 ? p.vaddr + p.filesz - 1 : (p.vaddr === 0 ? Infinity : -1);
+          if (p.vaddr <= addr && addr <= hi) {
+            const rel = addr - p.vaddr, off = p.offset + rel;
+            return { off, len: Math.max(0, Math.min(p.filesz - rel, bytes.length - off)) };
+          }
+        }
+        return null;
+      },
+    };
   }
 
   // Byte-sequence search constrained to [start, end). Returns index or -1.
