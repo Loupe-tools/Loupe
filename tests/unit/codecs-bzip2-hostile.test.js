@@ -129,6 +129,42 @@ test('hostile bzip2: each structure that lies stops as libbzip2 stops', () => {
   assert.equal(sel.bytes.length, 300);
 });
 
+test('hostile bzip2: random code lengths (oversubscribed, incomplete) decode the same through the 10-bit table', () => {
+  // The table is built for blocks of 20 selectors or more; selectors past
+  // the symbols are unused. The same block with few and with many
+  // selectors must give the same bytes and the same stop.
+  let x = 7;
+  const rnd = (k) => { x = (Math.imul(x, 1103515245) + 12345) >>> 0; return (x >>> 8) % k; };
+  let fastOk = 0, longest = 0;
+  for (let i = 0; i < 300; i++) {
+    const data = C.sample(['text', 'runs', 'noise'][i % 3], 20 + rnd(300), i + 1);
+    const alpha = new Set(data).size + 2;
+    const kind = i % 3;
+    const lens = [0, 1].map(() => {
+      if (kind === 0) return Array.from({ length: alpha }, () => 1 + rnd(rnd(4) ? 6 : 20));   // mostly oversubscribed
+      // Complete codes from skewed counts (lengths up to 20), or made
+      // incomplete by lengthening some.
+      // Fibonacci weights, shuffled: codes up to 20 bits, past the table's 10.
+      const fib = [1, 1];
+      while (fib.length < alpha) fib.push(fib[fib.length - 1] + fib[fib.length - 2]);
+      for (let k = fib.length - 1; k > 0; k--) { const j = rnd(k + 1); [fib[k], fib[j]] = [fib[j], fib[k]]; }
+      const L = C.huffLens(fib, 20);
+      longest = Math.max(longest, ...L);
+      if (kind === 2) for (let k = 0; k < L.length; k++) if (L[k] < 20 && rnd(3) === 0) L[k]++;
+      return L;
+    });
+    const syms = Math.ceil((data.length + 2) / 50);
+    const run = (nsel) => V.drain(Bzip2.decoder(C.stream({ blocks: [{ data, lens, selectors: new Array(nsel).fill(0).map((_, k) => k % 2) }] })));
+    const slow = run(Math.min(19, syms + 1)), fast = run(40);
+    assert.ok(slow.bytes.equals(fast.bytes), `case ${i}: bytes differ (${slow.bytes.length} / ${fast.bytes.length})`);
+    // A decode gone astray runs out of the fewer selectors first.
+    if (!(slow.error && /selectors cover/.test(slow.error.message))) assert.deepEqual(slow.error, fast.error, `case ${i}`);
+    if (!fast.error) fastOk++;
+  }
+  assert.ok(fastOk > 50, `some decode whole (${fastOk})`);
+  assert.ok(longest > 10, `codes longer than the table (${longest} bits)`);
+});
+
 test('hostile bzip2: a block that ends on four equal bytes gives the run libbzip2 gives, then stops', () => {
   for (const pre of [[65, 65, 65, 65], [66, 65, 65, 65, 65], [1, 2, 3, 3, 3, 3]]) {
     const got = stops(bz({ blocks: [{ pre }] }), 'corrupt', /four equal bytes/, JSON.stringify(pre));
