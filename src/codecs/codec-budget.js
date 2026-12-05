@@ -24,6 +24,12 @@
 //   unsupported a method, filter, check or option the codecs do not have
 //
 // `max` omitted: 64 KiB. Otherwise it is floored; below 1 (or NaN) it is 1.
+// A read fills toward `max` across the codec's own units (LZMA2 chunks, xz
+// blocks, the slices of the stream under a filter): it returns fewer bytes
+// only at the end or at a stop. A stream of a million one-byte chunks gives
+// one array per read, not one per chunk. A stop met while filling is held
+// back: the read returns the bytes it has, with `error` still null, and the
+// next read returns null with the error.
 // A stop is final: every later read() returns null with the same error. The
 // bytes already returned are good (a symbol whose input ran out is never
 // emitted).
@@ -45,9 +51,12 @@
 // output, maxWindow), grown from 4 KiB as output is produced, doubling to
 // 2 MiB, then its full size: never allocated ahead of output it has not
 // produced, beyond that), its probability tables (≤ 28 KiB for
-// LZMA2, ≤ 6 MiB for LZMA at lc + lp = 12), and the slice it hands out.
-// A 7z folder (sevenz-folder.js) adds the coder outputs an LZMA coder
-// reads whole, bounded across the folder by `holdCap`.
+// LZMA2, ≤ 6 MiB for LZMA at lc + lp = 12), and, during a read, the array
+// it fills (≤ max) and one slice of the stream below. A 7z folder
+// (sevenz-folder.js) adds the coder outputs an LZMA coder reads whole,
+// bounded across the folder by `holdCap`. These are heap bytes, not counts
+// of output: how the input is cut (one-byte chunks or blocks) does not
+// change them.
 //
 // The per-load budget is `App._decodeBudget` (reset where `_archiveBudget`
 // is: top-level loads only; one per contents scan). DECODE_LOAD_BYTES of
@@ -148,6 +157,48 @@ const Codecs = (() => {
       this._signal = o.signal || null;
       this._spent = 0;            // work done: output plus WORK_UNIT per structure
       this._nextCheck = CHECK_EVERY;
+      this._held = null;          // a stop met while filling, said on the next read
+    }
+
+    /** The contract's read: fills toward `max` from `_read` (each codec's
+     *  one step, 1..max bytes or null), copying into one array. */
+    read(max) {
+      if (this._held) {
+        this.error = this._held;
+        this._held = null;
+        this.ended = true;
+        return null;
+      }
+      if (this.ended) return null;
+      const want = readSize(max);
+      const c = this._read(want);
+      if (c === null) return null;
+      if (c.length >= want || this.ended) return this._hold(c);
+      let buf = null, n = c.length;
+      for (;;) {
+        const d = this._read(want - n);
+        if (d === null) break;
+        if (!buf || buf.length < n + d.length) {
+          const nb = new Uint8Array(Math.min(want, Math.max(n + d.length, 2 * (n + d.length), 4096)));
+          nb.set(buf ? buf.subarray(0, n) : c, 0);
+          buf = nb;
+        }
+        buf.set(d, n);
+        n += d.length;
+        if (n >= want || this.ended) break;
+      }
+      if (!buf) return this._hold(c);
+      return this._hold(buf.length === n ? buf : buf.slice(0, n));
+    }
+
+    /** Returns `chunk`; a stop already set is held for the next read. */
+    _hold(chunk) {
+      if (this.error) {
+        this._held = this.error;
+        this.error = null;
+        this.ended = false;
+      }
+      return chunk;
     }
 
     _fail(code, message) {
@@ -218,8 +269,7 @@ const Codecs = (() => {
       this._b = bytes;
       this._p = 0;
     }
-    read(max) {
-      if (this.ended) return null;
+    _read(max) {
       if (this._p >= this._b.length) return this._end();
       const n = this._allow(max, false);
       if (!n) return null;
@@ -234,7 +284,7 @@ const Codecs = (() => {
   /** A stream that has already stopped (a header that could not be read). */
   class Failed extends Stream {
     constructor(code, message) { super(null); this._fail(code, message); }
-    read() { return null; }
+    _read() { return null; }
   }
   function failed(code, message) { return new Failed(code, message); }
 
@@ -266,24 +316,44 @@ const Codecs = (() => {
 
   /** Reads a whole stream, at most `cap` bytes. `{ bytes, error }`: error is
    *  null when the stream ended within the cap; over it, `bytes` holds the
-   *  first `cap` bytes and error is a 'budget' stop. Holds at most twice
-   *  what it returns (the slices, then one copy), never more than read. */
+   *  first `cap` bytes, error is a 'budget' stop and `over` is true (the
+   *  stream had more to give; a caller whose cap is a declared size calls
+   *  that corrupt). Heap held, beside the
+   *  stream's own: at most twice what it returns plus 1 MiB, at the moment
+   *  of the join. Reads of 1 MiB are kept as they come; a stream that gives
+   *  less per read is copied into 1 MiB pieces as it goes, so a stream of
+   *  tiny reads costs bytes, not an array per read. */
   function readAll(stream, cap) {
     const limit = Number.isFinite(cap) && cap >= 0 ? cap : Infinity;
+    const STEP = 1 << 20;
     const parts = [];
-    let total = 0;
+    let total = 0, stage = null, sn = 0;
+    const flush = () => {
+      if (stage && sn) parts.push(sn === stage.length ? stage : stage.slice(0, sn));
+      stage = null; sn = 0;
+    };
     while (total < limit) {
-      const c = stream.read(Math.min(1 << 20, limit - total));
+      const c = stream.read(Math.min(STEP, limit - total));
       if (c === null) break;
-      parts.push(c);
-      total += c.length;
+      if (c.length >= (STEP >> 4)) { flush(); parts.push(c); total += c.length; continue; }
+      let off = 0;
+      while (off < c.length) {
+        if (!stage) { stage = new Uint8Array(Math.min(STEP, limit - total)); sn = 0; }
+        const k = Math.min(stage.length - sn, c.length - off);
+        stage.set(k === c.length ? c : c.subarray(off, off + k), sn);
+        sn += k; off += k; total += k;
+        if (sn === stage.length) flush();
+      }
     }
-    let error = stream.error;
+    flush();
+    let error = stream.error, over = false;
     if (!error && total >= limit && !stream.ended) {
       // Over the cap only if the stream has more to give.
       const more = stream.read(1);
-      if (more !== null) error = { code: ERR.BUDGET, message: `output over the cap of ${fmtSize(limit)}` };
-      else error = stream.error;
+      if (more !== null) {
+        over = true;
+        error = { code: ERR.BUDGET, message: `output over the cap of ${fmtSize(limit)}` };
+      } else error = stream.error;
     }
     let bytes;
     if (parts.length === 1) bytes = parts[0];
@@ -292,7 +362,7 @@ const Codecs = (() => {
       let o = 0;
       for (const p of parts) { bytes.set(p, o); o += p.length; }
     }
-    return { bytes, error };
+    return { bytes, error, over };
   }
 
   // CRC-32 (IEEE 802.3, reflected 0xEDB88320), as xz, 7z and ZIP use it.

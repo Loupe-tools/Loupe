@@ -222,8 +222,7 @@ const Filters = (() => {
       this._eof = false;
     }
 
-    read(max) {
-      if (this.ended) return null;
+    _read(max) {
       for (;;) {
         if (this._final > this._off) {
           const n0 = this._allow(max, false);
@@ -280,8 +279,7 @@ const Filters = (() => {
       this._hp = 0;
       if (!(Number.isInteger(d) && d >= 1 && d <= 256)) this._fail(ERR.CORRUPT, 'Delta distance is not valid');
     }
-    read(max) {
-      if (this.ended) return null;
+    _read(max) {
       const n = this._allow(max, false);
       if (!n) return null;
       const c = this._src.read(n);
@@ -331,8 +329,7 @@ const Filters = (() => {
       return this._fail(ERR.CORRUPT, `the BCJ2 ${what} stream ends early`);
     }
 
-    read(max) {
-      if (this.ended) return null;
+    _read(max) {
       if (this._stopAfter) {
         const st = this._stopAfter;
         this._stopAfter = null;

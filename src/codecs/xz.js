@@ -166,6 +166,32 @@ const Xz = (() => {
     return null;
   }
 
+  /** The blocks of a stream, kept as a count and a CRC64 of their index
+   *  records (each a minimal variable-length integer pair, the only way the
+   *  index may write them), as liblzma keeps them: constant memory however
+   *  many blocks a stream has. */
+  class RecordHash {
+    constructor() { this.count = 0; this._h = new Crc64(); this._buf = new Uint8Array(18); }
+    add(unpadded, size) {
+      let n = putVli(this._buf, 0, unpadded);
+      n = putVli(this._buf, n, size);
+      this._h.update(this._buf.subarray(0, n));
+      this.count++;
+    }
+    matches(other) {
+      const a = this._h.digest(), b = other.digest();
+      for (let i = 0; i < 8; i++) if (a[i] !== b[i]) return false;
+      return true;
+    }
+  }
+
+  function putVli(buf, at, v) {
+    let n = at;
+    while (v >= 0x80) { buf[n++] = (v % 128) | 0x80; v = Math.floor(v / 128); }
+    buf[n++] = v;
+    return n;
+  }
+
   const u32 = (b, p) => (b[p] | (b[p + 1] << 8) | (b[p + 2] << 16) | (b[p + 3] << 24)) >>> 0;
 
   /** A variable-length integer: { v, n } or a string saying why not. */
@@ -192,7 +218,7 @@ const Xz = (() => {
       this._p = 0;
       this._phase = 'start';     // start | blocks | after
       this._flags = 0;
-      this._records = [];
+      this._records = null;      // RecordHash of the blocks read in this stream
       this._block = null;
       this.checkType = -1;
       this.checkName = '';
@@ -207,8 +233,7 @@ const Xz = (() => {
         : this._fail(ERR.CORRUPT, `the xz ${what} is corrupt`);
     }
 
-    read(max) {
-      if (this.ended) return null;
+    _read(max) {
       for (;;) {
         // Each block is a new LZMA2 stream with a clock of its own: this
         // one reads the clock across them (output plus a unit per block,
@@ -272,7 +297,7 @@ const Xz = (() => {
       this._flags = b[p + 7];
       this.checkType = this._flags & 0x0F;
       this.checkName = CHECK_NAME[this.checkType] || `check ${this.checkType} (not verified)`;
-      this._records = [];
+      this._records = new RecordHash();
       this._p = p + 12;
       this._phase = 'blocks';
       this.streams++;
@@ -360,7 +385,7 @@ const Xz = (() => {
           if (d[i] !== b[q + i]) return this._fail(ERR.CORRUPT, `the xz block's ${this.checkName} does not match its data`);
         }
       }
-      this._records.push([blk.headerSize + comp + cs, blk.out]);
+      this._records.add(blk.headerSize + comp + cs, blk.out);
       this._p = q + cs;
       return true;
     }
@@ -371,16 +396,21 @@ const Xz = (() => {
       const cnt = vli(b, q, b.length);
       if (typeof cnt === 'string') return this._err(cnt, 'index');
       q += cnt.n;
-      if (cnt.v !== this._records.length) return this._err('corrupt', 'index (record count differs from the blocks)');
+      if (cnt.v !== this._records.count) return this._err('corrupt', 'index (record count differs from the blocks)');
+      // The records as the index writes them, hashed as the blocks were.
+      const seen = new Crc64();
       for (let i = 0; i < cnt.v; i++) {
+        if ((i & 0xFFFF) === 0 && !this._work(Codecs.WORK_UNIT)) return false;
+        const at = q;
         const a = vli(b, q, b.length);
         if (typeof a === 'string') return this._err(a, 'index');
         q += a.n;
         const c = vli(b, q, b.length);
         if (typeof c === 'string') return this._err(c, 'index');
         q += c.n;
-        if (a.v !== this._records[i][0] || c.v !== this._records[i][1]) return this._err('corrupt', 'index (a record differs from its block)');
+        seen.update(b.subarray(at, q));
       }
+      if (!this._records.matches(seen)) return this._err('corrupt', 'index (its records differ from the blocks)');
       while ((q - start) % 4 !== 0) {
         if (q >= b.length) return this._err('truncated', 'index');
         if (b[q] !== 0) return this._err('corrupt', 'index padding');

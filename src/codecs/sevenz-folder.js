@@ -32,8 +32,9 @@
 // past either the folder stops ('budget' / 'window') before decoding.
 // `opts.maxCoders` lowers the coder limit (64).
 //
-// Memory held while a folder decodes, then, is at most twice holdCap (a
-// stage's slices and their join, at the moment it is joined) + windowTotal
+// Memory held while a folder decodes, then, is at most twice holdCap plus
+// 1 MiB (a stage's pieces and their join, at the moment it is joined: in
+// heap bytes, however the stage's input is cut) + windowTotal
 // + the probability tables (≤ 6 MiB per LZMA coder) + one slice per
 // stream, whatever the folder declares.
 // ════════════════════════════════════════════════════════════════════════════
@@ -231,13 +232,38 @@ const SevenZFolder = (() => {
   // exactly its declared size (check() has bounded the sum).
   function bytesOf(input) {
     if (input instanceof Uint8Array) return { bytes: input };
-    const r = Codecs.readAll(input.stream, input.size + 1);
+    const r = Codecs.readAll(input.stream, input.size);
+    if (r.over) return { error: { code: ERR.CORRUPT, message: 'a 7z coder gives more than its declared size' } };
     if (r.error) return { error: r.error };
-    if (r.bytes.length > input.size) return { error: { code: ERR.CORRUPT, message: 'a 7z coder gives more than its declared size' } };
+    if (r.bytes.length < input.size) return { error: { code: ERR.CORRUPT, message: `a 7z coder gives ${r.bytes.length} of the ${input.size} bytes it declares` } };
     return { bytes: r.bytes };
   }
 
-  const streamOf = (input) => (input instanceof Uint8Array ? input : input.stream);
+  /** Another coder's output read as a stream: exactly its declared size.
+   *  More, or less, is corrupt (7-Zip's decoder limits each coder to its
+   *  size and calls a short one an error). */
+  class Sized extends Codecs.Stream {
+    constructor(src, size) { super(null); this._src = src; this._size = size; }
+    _read(max) {
+      const left = this._size - this.produced;
+      if (left <= 0) {
+        if (this._src.read(1) !== null) return this._fail(ERR.CORRUPT, 'a 7z coder gives more than its declared size');
+        return this._src.error ? this._failWith(this._src.error) : this._end();
+      }
+      const c = this._src.read(Math.min(Codecs.readSize(max), left));
+      if (c === null) {
+        if (this._src.error) return this._failWith(this._src.error);
+        return this._fail(ERR.CORRUPT, `a 7z coder gives ${this.produced} of the ${this._size} bytes it declares`);
+      }
+      this._took(c.length, false);
+      return c;
+    }
+  }
+
+  const streamOf = (input) => {
+    if (input instanceof Uint8Array) return input;
+    return input.size >= 0 ? new Sized(input.stream, input.size) : input.stream;
+  };
 
   function coder(c, name, inputs, outSize, o) {
     const props = c.props instanceof Uint8Array ? c.props : new Uint8Array(0);

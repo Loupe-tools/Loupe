@@ -447,8 +447,7 @@ const Lzma = (() => {
       this._core.resetState();
     }
 
-    read(max) {
-      if (this.ended) return null;
+    _read(max) {
       if (this._pending) return this._flushPending();
       const core = this._core;
       if (this.outSize >= 0 && this.produced >= this.outSize) return this._end();
@@ -477,7 +476,26 @@ const Lzma = (() => {
       }
       if (got === 0) return this._flushPending();
       this._took(got, true);
-      return core.win.slice(start, core.wpos);
+      const out = core.win.slice(start, core.wpos);
+      if (st === ST_LIMIT && this.outSize >= 0 && this.produced >= this.outSize) this._pending = this._finish();
+      return out;
+    }
+
+    /** At the declared size: the stream must end there, as 7-Zip and
+     *  liblzma require. The range coder is at rest (code 0), or an end
+     *  marker follows; a match running past the size, or more data, is
+     *  corrupt. Runs after the last slice is taken: it may write into the
+     *  window. */
+    _finish() {
+      const core = this._core;
+      if (core.remLen !== 0) return { code: ERR.CORRUPT, message: 'the LZMA stream ends inside a match at its declared size' };
+      if (core.code === 0) return { done: true };
+      core.room();
+      const st = core.run(core.wpos + 1, true);
+      this.consumed = Math.min(core.ip, this._in.length);
+      if (st === ST_END && core.code === 0) return { done: true };
+      if (st === ST_TRUNC) return { code: ERR.TRUNCATED, message: 'the LZMA stream is cut short at its declared size' };
+      return { code: ERR.CORRUPT, message: 'the LZMA stream does not end at its declared size' };
     }
 
     _flushPending() {
@@ -532,38 +550,49 @@ const Lzma = (() => {
       this._propsSet = false;
     }
 
-    read(max) {
-      if (this.ended) return null;
+    /** One step: fills toward `max` across chunks inside the window, so
+     *  a run of small chunks is one slice. Stops filling where the window
+     *  would wrap (the next read goes on from there). */
+    _read(max) {
       if (this._pending) { const e = this._pending; this._pending = null; return this._fail(e.code, e.message); }
       const core = this._core;
+      const want = Codecs.readSize(max);
+      let start = -1, got = 0;
+      // After a stop or the end is set: the bytes so far (read() holds the stop).
+      const give = () => (got > 0 ? core.win.slice(start, start + got) : null);
       for (;;) {
+        if (got >= want) return give();
         // A declared size ends the stream there, as 7-Zip and liblzma do.
-        if (this.outSize >= 0 && this.produced >= this.outSize) return this._end();
+        if (this.outSize >= 0 && this.produced >= this.outSize) { this._end(); return give(); }
         if (this._left === 0) {
           // A chunk header is work even when the chunk is one byte.
-          if (!this._work(Codecs.WORK_UNIT)) return null;
+          if (!this._work(Codecs.WORK_UNIT)) return give();
           const r = this._nextChunk();
           if (r === 'end') {
             if (this.outSize >= 0 && this.produced < this.outSize) {
-              return this._fail(ERR.CORRUPT, `the LZMA2 stream ends after ${this.produced} of the ${this.outSize} bytes it declares`);
-            }
-            return this._end();
+              this._fail(ERR.CORRUPT, `the LZMA2 stream ends after ${this.produced} of the ${this.outSize} bytes it declares`);
+            } else this._end();
+            return give();
           }
-          if (r !== 'ok') return null;
+          if (r !== 'ok') return give();
           continue;
         }
         if (this.maxOut >= 0 && this.produced >= this.maxOut) {
-          return this._fail(ERR.CORRUPT, `the LZMA2 stream holds more than the ${this.maxOut} bytes declared for it`);
+          this._fail(ERR.CORRUPT, `the LZMA2 stream holds more than the ${this.maxOut} bytes declared for it`);
+          return give();
         }
-        let n = this._allow(max, true);
-        if (!n) return null;
+        // The window would wrap: what is gathered goes out first.
+        if (got > 0 && core.wpos >= core.win.length && core.win.length >= core.winSize) return give();
+        let n = this._allow(want - got, true);
+        if (!n) return give();
         const outLeft = this.outSize >= 0 ? this.outSize - this.produced
           : (this.maxOut >= 0 ? this.maxOut - this.produced : Infinity);
         core.room();
+        if (start < 0) start = core.wpos;
         if (n > outLeft) n = outLeft;
         if (n > this._left) n = this._left;
         if (n > core.win.length - core.wpos) n = core.win.length - core.wpos;
-        const start = core.wpos;
+        const s0 = core.wpos;
         if (this._kind === 1) {
           if (this._pos + n > this._in.length) {
             const have = Math.max(0, this._in.length - this._pos);
@@ -572,44 +601,38 @@ const Lzma = (() => {
               this._pos += have; this._left -= have;
               this.consumed = this._pos;
               this._took(have, true);
-              this._pending = { code: ERR.TRUNCATED, message: 'the LZMA2 stream is cut short' };
-              return core.win.slice(start, core.wpos);
+              got += have;
             }
-            return this._fail(ERR.TRUNCATED, 'the LZMA2 stream is cut short');
+            this._fail(ERR.TRUNCATED, 'the LZMA2 stream is cut short');
+            return give();
           }
           core.putStored(this._in, this._pos, n);
           this._pos += n;
           this._left -= n;
           this.consumed = this._pos;
           this._took(n, true);
-          return core.win.slice(start, core.wpos);
-        }
-        const st = core.run(start + n, false);
-        const got = core.wpos - start;
-        this._left -= got;
-        if (st !== ST_LIMIT) {
-          let e;
-          if (st === ST_TRUNC) {
-            e = this._chunkEnd > this._in.length
-              ? { code: ERR.TRUNCATED, message: 'the LZMA2 stream is cut short' }
-              : { code: ERR.CORRUPT, message: 'an LZMA2 chunk reads past its packed size' };
-          } else if (st === ST_WINDOW) e = { code: ERR.WINDOW, message: windowMessage(this.dictSize, core.winSize) };
-          else e = { code: ERR.CORRUPT, message: 'the LZMA2 data is corrupt: ' + (core.msg || 'bad data') };
-          if (got === 0) return this._fail(e.code, e.message);
-          this._pending = e;
-        } else if (this._left === 0) {
-          // The chunk is complete: all its packed bytes used, the coder at rest.
-          if (core.remLen !== 0) this._pending = { code: ERR.CORRUPT, message: 'an LZMA2 chunk ends inside a match' };
-          else if (this._chunkEnd > this._in.length) this._pending = { code: ERR.TRUNCATED, message: 'the LZMA2 stream is cut short' };
-          else if (core.ip !== this._chunkEnd || core.code !== 0) this._pending = { code: ERR.CORRUPT, message: 'an LZMA2 chunk\'s packed size does not match its data' };
-          else { this._pos = this._chunkEnd; this.consumed = this._pos; this._kind = 0; }
-        }
-        if (got === 0) {
-          if (this._pending) { const e = this._pending; this._pending = null; return this._fail(e.code, e.message); }
+          got += n;
           continue;
         }
-        this._took(got, true);
-        return core.win.slice(start, core.wpos);
+        const st = core.run(s0 + n, false);
+        const g = core.wpos - s0;
+        this._left -= g;
+        if (g > 0) { this._took(g, true); got += g; }
+        if (st !== ST_LIMIT) {
+          if (st === ST_TRUNC) {
+            if (this._chunkEnd > this._in.length) this._fail(ERR.TRUNCATED, 'the LZMA2 stream is cut short');
+            else this._fail(ERR.CORRUPT, 'an LZMA2 chunk reads past its packed size');
+          } else if (st === ST_WINDOW) this._fail(ERR.WINDOW, windowMessage(this.dictSize, core.winSize));
+          else this._fail(ERR.CORRUPT, 'the LZMA2 data is corrupt: ' + (core.msg || 'bad data'));
+          return give();
+        }
+        if (this._left === 0) {
+          // The chunk is complete: all its packed bytes used, the coder at rest.
+          if (core.remLen !== 0) { this._fail(ERR.CORRUPT, 'an LZMA2 chunk ends inside a match'); return give(); }
+          if (this._chunkEnd > this._in.length) { this._fail(ERR.TRUNCATED, 'the LZMA2 stream is cut short'); return give(); }
+          if (core.ip !== this._chunkEnd || core.code !== 0) { this._fail(ERR.CORRUPT, 'an LZMA2 chunk\'s packed size does not match its data'); return give(); }
+          this._pos = this._chunkEnd; this.consumed = this._pos; this._kind = 0;
+        }
       }
     }
 
