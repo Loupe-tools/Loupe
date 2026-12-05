@@ -933,8 +933,21 @@ keep:
   run their parts as arms; a `try` block's writes are noted value by
   value for its `catch` (`catchState`); a call that may have returned
   early follows what it made before and gives one of the values it
-  returned. PowerShell functions an arm defines are merged the same way
-  (`alts`). Code that could have written anything and
+  returned. Numbers are compared as `Object.is` (0 and -0 are two
+  values). A conversion takes the specification's hint (text calls the
+  script's `toString` first, a number its `valueOf`), a property name is
+  made once where the engine makes it, and one the engine may or may
+  not make (the other side not known) runs as an arm (`convMaybe`). A
+  write that cannot be carried out leaves its object not known; a
+  built-in the model does not have (`Object.assign`, `Reflect.set`)
+  leaves what it is handed not known. PowerShell functions an arm
+  defines are merged the same way (`alts`); PowerShell objects are
+  numbered as they are made (`born`), so what an arm makes and changes
+  leaves nothing to merge and a loop around it settles. In PowerShell the
+  rest of a list after a statement that may have left it runs once:
+  as it is after one that may only end the script (`exit`, a `throw` no
+  `try` takes), its writes not known after the list otherwise; a
+  prologue of guards costs what it reads. Code that could have written anything and
   was not run (an arm too deep to run, a loop that does not settle:
   `havoc`) leaves what it can reach unknown, built-ins and what bound
   functions keep included (`loseBuiltins`). A name a script writes on a
@@ -951,10 +964,14 @@ keep:
   (`NetError`, checked against pwsh): a `try` in the function or a
   caller takes it, else the statement ends and the script goes on
   ($ErrorActionPreference Stop ends it); `.Invoke()` ends its block at
-  the first error; a `trap` stops the run where an error may reach it.
+  the first error, and so does `.InvokeReturnAsIs()`; a `trap` stops the
+  run where an error may reach it.
   `node scripts/misc/ps_eval_fuzz.js` checks PowerShell against pwsh the
   same way (`--vs <tree>` too; it says so and does nothing without pwsh),
-  and `js_eval_fuzz.js --arms` adds what reviews of the arms found.
+  and `js_eval_fuzz.js --arms` adds what reviews of the arms found. Both
+  judge each value a program prints, and report values resolved against
+  values compared: a grammar whose programs come back unknown checks
+  little.
   `node scripts/misc/js_eval_fuzz.js` checks JavaScript against Node on
   random programs: a value the evaluator gives must be Node's (`--ext`
   adds closures, constructors, `try … finally`, recursion, deep nesting,
@@ -998,7 +1015,12 @@ keep:
   size, becomes an `analysisIncomplete` row (a `script-eval-incomplete`
   stub from the root scan, `_scriptEvalNote`) when the script shows what
   libraries do not (`ScriptEval.hides`, or member names glued from
-  literal pieces); a library stays quiet. A loop cut short is noted only
+  literal pieces); a library stays quiet. Arms not run for depth, and
+  statements past the nesting limit, are counted (`armsSkipped`) and
+  said the same way. An exception out of an evaluator's run that is not
+  the budget's is a fault in it: the file says the evaluation failed,
+  whatever the script looks like (`_scriptEvalFault`), for every
+  evaluator. A loop cut short is noted only
   for a script that runs or fetches what it builds (`ScriptEval.sinks`)
   or hides its names: a WSH script that counts and prints is not.
   `node scripts/misc/script_eval_counts.js list.txt` prints the counts
@@ -1050,9 +1072,17 @@ keep:
   (`Vm.translateRegex`) only where JavaScript reads it the same, and is
   refused otherwise; a `-split` / `-replace` / `[regex]::` walks its
   matches with `eachMatch` (an empty match moves one character on, as
-  .NET's `Matches` does). Semantics are Windows PowerShell 5.1's
-  (`String.Split('ab')` splits on each character; `` `e `` is `e`); check
-  a new built-in against `pwsh` where the two agree.
+  .NET's `Matches` does). A brace quantifier is run only in the forms
+  V8 and .NET both read as the reader does (`{a}`, `{a,}`, `{a,b}`, a ≤
+  b, at most seven digits each); any other brace that could be a
+  quantifier refuses the pattern (`braceAt`, script-eval.js).
+- **PowerShell is 5.1's where it differs from 7.** Where Windows
+  PowerShell 5.1 and pwsh 7 give different values, the model gives
+  5.1's, the version most droppers are written for: `String.Split('ab')`
+  splits on each character, `[Text.Encoding]::Default` is the ANSI code
+  page, `` `e `` is `e` and `` `u{…} `` a `u`. The values are checked
+  against pwsh 7 only where the two agree; `ps_eval_fuzz.js` keeps away
+  from the shapes where they do not.
 - **A variable the script never sets is unknown; one it sets later is
   `$null` until then** (`$J = ($J + …)` on an RC4 loop's first pass),
   unless code the evaluator could not read ran first (an opaque
