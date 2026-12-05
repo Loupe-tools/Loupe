@@ -5,7 +5,8 @@
 // shared and self-referencing data, and text that is hard to read. Each
 // must finish inside the per-file budget (PARSER_LIMITS.SCRIPT_EVAL_*)
 // without holding much memory. Used by tests/unit/ps-eval.test.js (all in
-// one process, loose assertions) and by scripts/misc/hostile_scripts.js
+// one process, loose assertions), the JavaScript ones by
+// tests/unit/script-eval.test.js, and all by scripts/misc/hostile_scripts.js
 // (each case in a process of its own, with its time and peak memory).
 //
 // Every script is inert: nothing here names a real host.
@@ -129,6 +130,15 @@ const PS = {
   'many resolved urls': () => Array.from({ length: 12000 }, (_, i) => "$u" + i + " = 'ht' + 'tp://h" + i + ".example' + '.invalid/p" + i + "'; iwr $u" + i).join('\n') + "\niex 'x'",
 };
 
+// PowerShell loops cut short: every write to a scope seen, what the
+// scopes reach made unknown.
+Object.assign(PS, {
+  'a cut loop over a hundred thousand objects': () => "$l = @(); for ($j = 0; $j -lt 100000; $j++) { $l += @{ n = $j } }; for (;;) { $x++ }",
+  'a cut loop writing ten thousand variables by iex': () => "for ($i = 0; ; $i++) { iex ('$v' + ($i % 10000) + ' = 1') }",
+  'branches past four deep that call': () => 'function g { $script:x++ }; $x = 0; ' + 'if ($env:NOPE_A) { g; '.repeat(40) + '}'.repeat(40),
+  'a loop on unknowns passing a value down a chain': () => '$a0 = 0; while ($env:NOPE_B) { ' + Array.from({ length: 300 }, (_, i) => '$a' + (i + 1) + ' = $a' + i + ';').join(' ') + ' $a0 = $env:NOPE_C }',
+});
+
 const CMD = {
   'a variable doubled in a goto loop': () => '@echo off\nset a=xy\n:l\nset a=%a%%a%\ngoto l\n',
   'for /l of a billion': () => '@echo off\nfor /l %%i in (1,1,1000000000) do set x=%%i\n',
@@ -196,4 +206,55 @@ const SCAN = {
   'forty-five gzip bombs in Base64': { tag: 'ps1', src: () => Array.from({ length: 45 }, (_, i) => '$z' + i + " = '" + bomb16() + "'").join('\n') },
 };
 
-module.exports = { PS, CMD, SCAN };
+// JavaScript the evaluator now reads whatever the file is tagged (the
+// gate is the parser's), with loops cut short and the rest of a list run
+// as an arm: text that is hard to read, loops that never end, writes too
+// many to follow. Each with the tag it is scanned under.
+const JS = {
+  // ── Text read as JavaScript to decide whether it is ──
+  'a megabyte of open parentheses': { tag: 'plaintext', src: () => 'eval("1");\n' + '('.repeat(1000000) },
+  'a list of 400 000 lines that never closes': { tag: 'bash', src: () => 'var a = [\n' + "'x',\n".repeat(400000) },
+  'a statement that fails on every one of 300 000 lines': { tag: 'plaintext', src: () => 'eval("1")\n' + 'a b\n'.repeat(300000) },
+  'a megabyte of slashes': { tag: 'plaintext', src: () => 'eval("1");\n' + 'a/'.repeat(500000) },
+  'regular expressions that look like comments': { tag: 'js', src: () => 'eval("1"); ' + 'x = /\\/\\/*/g; '.repeat(150000) },
+  'template literals nested 300 000 deep': { tag: 'plaintext', src: () => 'eval("1");\n' + '`${'.repeat(300000) },
+  'template literals nested 300 deep, each long': { tag: 'js', src: () => 'eval("1"); var t = ' + '`${'.repeat(300) + 'x'.repeat(10000) + '}`'.repeat(300) },
+  'a payload of four megabytes in a literal': { tag: 'plaintext', src: () => 'var s = "' + 'A'.repeat(4000000) + '"; eval(s.slice(0, 10));' },
+  'a megabyte of comments around a loop': { tag: 'plaintext', src: () => '/*' + ' '.repeat(1000000) + '*/ eval("1"); for (;;) { x = "a" + "b"; }' },
+  'PowerShell that reads as JavaScript': { tag: 'ps1', src: () => "$a = 'po' + 'wer' + 'shell'; " + "$b = $a + 'x';\n".repeat(100000) },
+  // ── Loops ──
+  'a loop writing to five thousand arrays': { tag: 'js', src: () => 'var a = []; for (var i = 0; i < 5000; i++) a.push([]); eval("1"); for (;;) { for (var j = 0; j < 5000; j++) a[j].push(1); }' },
+  'a loop writing five thousand variables by eval': { tag: 'js', src: () => 'eval("1"); for (var i = 0; ; i++) { eval("v" + (i % 6000) + " = i"); }' },
+  'a cut loop in every one of 200 functions': { tag: 'js', src: () => Array.from({ length: 200 }, (_, i) => 'function f' + i + '() { var s = ""; for (;;) { s += "a"; } }').join('\n') + '\n' + Array.from({ length: 200 }, (_, i) => 'f' + i + '();').join('') },
+  'loops nested twenty deep, each endless': { tag: 'js', src: () => 'eval("1"); ' + 'for (;;) { '.repeat(20) + 'x = 1;' + ' }'.repeat(20) },
+  'two thousand unknown continues in a loop': { tag: 'js', src: () => 'var n = 0; eval("1"); for (var i = 0; i < 1000000; i++) {\n' + 'if (Math.random() < 0.5) continue; n = n + 1;\n'.repeat(2000) + '}' },
+  'unknown breaks in a switch in a loop': { tag: 'js', src: () => 'eval("1"); for (var i = 0; ; i++) { switch (Math.random()) {' + ' case 1: x = "a"; break;'.repeat(3000) + ' } }' },
+  'a fixed loop that returns on every unknown': { tag: 'js', src: () => 'function f() { for (;;) {' + ' if (Math.random()) return 1;'.repeat(3000) + ' } } eval("1"); for (var i = 0; i < 100000; i++) f();' },
+  // Arms that copy what they change, passes that settle, catches on what
+  // a try block may have left, returns followed to the end of a call.
+  'a big array changed in an arm on every pass': { tag: 'js', src: () => 'var a = []; for (var j = 0; j < 500000; j++) a.push(j); eval("1"); for (var i = 0; i < 1000000; i++) { if (Math.random()) a[i % 7] = i; }' },
+  'ten thousand objects changed in one arm': { tag: 'js', src: () => 'var o = []; for (var j = 0; j < 10000; j++) o.push({ k: j }); eval("1"); if (Math.random()) { for (var j = 0; j < 10000; j++) o[j].k = 0; }' },
+  'branches nested two hundred deep, each calling': { tag: 'js', src: () => 'function g() { x = x + 1; } var x = 0; eval("1"); ' + 'if (Math.random()) { g(); '.repeat(200) + '}'.repeat(200) },
+  'a deep arm over a large object graph': { tag: 'js', src: () => 'var r = {}; var c = r; for (var j = 0; j < 150000; j++) { c.n = { v: j }; c = c.n; } function g() { r.v = 1; } eval("1"); ' + 'if (Math.random()) { '.repeat(20) + 'g();' + '}'.repeat(20) },
+  'a loop on unknowns passing a value down a chain': { tag: 'js', src: () => 'var ' + Array.from({ length: 400 }, (_, i) => 'a' + i + ' = 0').join(', ') + '; eval("1"); while (Math.random()) { ' + Array.from({ length: 399 }, (_, i) => 'a' + (i + 1) + ' = a' + i + ';').join(' ') + ' a0 = Math.random(); }' },
+  'a try block that writes a thousand variables, then may throw': { tag: 'js', src: () => 'eval("1"); for (var k = 0; k < 2000; k++) { try { ' + Array.from({ length: 1000 }, (_, i) => 'v' + i + ' = k;').join(' ') + ' Math.foo(); } catch (e) { } }' },
+  'a try block writing five thousand variables, then may throw': { tag: 'js', src: () => 'eval("1"); for (var k = 0; k < 200; k++) { try { ' + Array.from({ length: 5000 }, (_, i) => 'v' + i + ' = k;').join(' ') + ' Math.foo(); } catch (e) { } }' },
+  'a function that may return early, writing a thousand globals': { tag: 'js', src: () => 'function f() { if (Math.random()) return; ' + Array.from({ length: 1000 }, (_, i) => 'g' + i + ' = 1;').join(' ') + ' } eval("1"); for (var k = 0; k < 3000; k++) f();' },
+  'unknown switches nested in passes of unknown loops': { tag: 'js', src: () => 'eval("1"); ' + 'while (Math.random()) { switch (Math.random()) { case 1: x = 1; break; default: '.repeat(30) + 'x = 2;' + ' } }'.repeat(30) },
+  // A `finally` on an exception's way out, nested in `finally`s; arms
+  // that write through what they call, built-ins and prototypes; text of
+  // another language read to decide it is not JavaScript.
+  'try/finally nested sixty deep in finally': { tag: 'js', src: () => { let b = 't += "x";'; for (let l = 0; l < 60; l++) b = 'try { WScript.Sleep(' + l + '); } finally { ' + b + ' }'; return 'var t = "a"; eval("1");\n' + b; } },
+  'try/finally nested sixty deep in a try/catch, in a function called in a loop': { tag: 'js', src: () => { let b = 't += "x";'; for (let l = 0; l < 60; l++) b = 'try { WScript.Sleep(' + l + '); } finally { ' + b + ' }'; return 'var t = "a"; eval("1");\nfunction g() { try { ' + b + ' } catch (e) { t += "c"; } }\nfor (var i = 0; i < 100000; i++) g();'; } },
+  'finally blocks that return, nested twenty deep': { tag: 'js', src: () => { let b = 'return t;'; for (let l = 0; l < 20; l++) b = 'try { WScript.Sleep(' + l + '); } finally { if (Math.random()) { ' + b + ' } }'; return 'var t = "a"; eval("1");\nfunction g() { try { ' + b + ' } catch (e) { t += "c"; } }\nfor (var i = 0; i < 1000; i++) g();'; } },
+  'finally blocks nested eighty deep, the innermost returning': { tag: 'js', src: () => { let b = 'return t;'; for (let l = 0; l < 80; l++) b = 'try { WScript.Sleep(' + l + '); } finally { t += "x"; ' + b + ' }'; return 'var t = "a"; eval("1");\nfunction g() { try { ' + b + ' } catch (e) { t += "c"; } return t; }\nfor (var i = 0; i < 1000; i++) g();'; } },
+  'an arm calling five thousand closures': { tag: 'js', src: () => 'var cs = []; for (var j = 0; j < 5000; j++) cs.push((function () { var s = 0; return function () { s++; }; })()); eval("1"); for (var k = 0; k < 200; k++) { if (Math.random()) { for (var j = 0; j < 5000; j++) cs[j](); } }' },
+  'arms twelve deep, each writing a closure, in a loop': { tag: 'js', src: () => 'var c = (function () { var s = 0; return function () { s++; }; })(); eval("1"); for (var k = 0; k < 100000; k++) { ' + 'if (Math.random()) { c(); '.repeat(12) + '}'.repeat(12) + ' }' },
+  'prototypes given ten thousand names': { tag: 'js', src: () => 'eval("1"); for (var i = 0; i < 10000; i++) { String.prototype["m" + i] = 1; Array.prototype["n" + i] = 2; } var s = "a".split("").join("");' },
+  'a thousand bound functions under an arm too deep to run': { tag: 'js', src: () => 'var bs = []; for (var j = 0; j < 1000; j++) bs.push((function () { var s = [j]; return function () { return s; }; })().bind(null, bs)); eval("1"); ' + 'if (Math.random()) { bs[0](); '.repeat(14) + '}'.repeat(14) },
+  'a cut loop writing through an unknown on every pass': { tag: 'js', src: () => 'var o = { inner: { x: 1 } }; eval("1"); for (;;) { o.n = 1; o.inner.x = 2; Math.random().y = 3; }' },
+  'a megabyte of C# written with var': { tag: 'plaintext', src: () => 'using System.Net;\n' + 'var a = "x" + 1;\n'.repeat(60000) },
+  'void f( with ten thousand parentheses': { tag: 'plaintext', src: () => 'eval("1");\n' + 'void f('.repeat(10000) + ')'.repeat(10000) },
+};
+
+module.exports = { PS, CMD, SCAN, JS };

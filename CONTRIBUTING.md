@@ -917,8 +917,72 @@ keep:
 - **Unknown stays unknown.** A value the evaluator cannot know (a host
   object's answer, `Environ`, a file read) is an `unk` value, written
   back as the script's own text; never a guess. A branch on an unknown
-  condition runs each arm on copy-on-write variables and makes what they
-  disagree on unknown; an unknown exit from a loop stops the loop.
+  condition runs each arm on copy-on-write variables (in JavaScript an
+  arm journals every write it makes in place, to any scope's variables,
+  `setv`, a closure's reached through a call too, and to any array or
+  object, `touch`, and puts each back when it ends) and makes what they
+  disagree on unknown (an array or object item by item when the arms
+  leave it the same shape). Code that could have written anything and
+  was not run (an arm too deep to run, a loop that does not settle:
+  `havoc`) leaves what it can reach unknown, built-ins and what bound
+  functions keep included (`loseBuiltins`). A name a script writes on a
+  built-in prototype is that prototype's (`String.prototype.x`: strings
+  only; `Object.prototype.x`: every value): the built-in of that name is
+  no longer used, the script's own method is called, and an object made
+  by `new F()` inherits from `F.prototype`. A loop on unknown
+  values runs its passes as arms until a pass changes nothing; what
+  follows an unknown exit in its list runs as an arm (JavaScript). A
+  place that may have thrown without the evaluator following it (a call
+  it does not know, a value it read as unknown, a cut loop) runs the
+  `catch` around it as an arm, on what the `try` block may have left.
+  `node scripts/misc/js_eval_fuzz.js` checks JavaScript against Node on
+  random programs: a value the evaluator gives must be Node's (`--ext`
+  adds closures, constructors, `try … finally`, recursion, deep nesting,
+  built-ins replaced; `--vs <tree>` counts the seeds where another
+  tree's evaluator is right and this one is not).
+- **A loop ends.** One loop runs on the steps left but a reserve
+  (`loop` in jscript-obfuscation.js and ps-obfuscation.js); past it,
+  the loop is cut short, what it wrote becomes unknown (JavaScript: the
+  variables, arrays, objects and regular expressions it changed, through
+  any call, noted as they happen by `wroteVar` / `touch`; a new place a
+  script's value is written must note it there; PowerShell: every write
+  to a scope's variables (`VarMap`), the environment variables and
+  functions it set, and every array, hashtable and object its scopes
+  reach), its remaining passes run as arms, and the script goes on; a
+  loop holding a `return` or a `break` to an outer label leaves what
+  follows it unknown. A cut loop whose run or remaining passes saw a
+  write the evaluator does not follow (through a value not known, a
+  call of a function not known, a statement it could not read, a
+  PowerShell `function:` drive: `unfollowed`) ends the evaluation, as
+  it would have without the cut. Never leave a half-built value behind
+  a cut. A `finally` on an exception's way out runs as an arm whose
+  values are thrown away (only a `catch` around it sees where it wrote),
+  once for it and every `finally` nested in it.
+- **The parser decides what is JavaScript.** The JavaScript finder reads
+  any text that is not a binary (`JsEval.readsAsJs`: the share of tokens
+  in statements it kept; text not tagged JavaScript must also hold what
+  only JavaScript writes, `JsEval.jsOnly`, since Python's and
+  PowerShell's assignments read as JavaScript too), and its size rules
+  count code (`ScriptEval.codeSize`), not characters. Text the earlier
+  token gate let in (string-building tokens, and the JavaScript tag or
+  JavaScript's signs) runs whatever the parser says. Text that shows
+  what only another language writes (`otherSigns` on the tokens: C# and
+  Java declarations, `using A.B;`, `#include`, `::`, `:=`, a cast, a
+  type after a name, `java.` / `System.IO.`) never runs, whatever its
+  tag: C# and Java written with `var` read as JavaScript and mean
+  something else in it. A statement it cannot read is dropped alone and
+  counted with the construct where reading stopped.
+- **A stop says so.** A candidate carries `stopped` (and, for
+  JavaScript, `counts`: statements dropped and why, calls not followed
+  by name, loops cut). One that is not worth a finding, and a skip for
+  size, becomes an `analysisIncomplete` row (a `script-eval-incomplete`
+  stub from the root scan, `_scriptEvalNote`) when the script shows what
+  libraries do not (`ScriptEval.hides`, or member names glued from
+  literal pieces); a library stays quiet. A loop cut short is noted only
+  for a script that runs or fetches what it builds (`ScriptEval.sinks`)
+  or hides its names: a WSH script that counts and prints is not.
+  `node scripts/misc/script_eval_counts.js list.txt` prints the counts
+  over a list of files, which is how what to model next is chosen.
 - **The rewrite only replaces what one value explains.** An expression
   is written as a literal when it was evaluated, always to the same
   value, outside any loop; a bare variable and code that ran with
@@ -958,8 +1022,8 @@ keep:
   `tests/unit/ps-eval.test.js` (with `tests/helpers/hostile-scripts.js`)
   have the hostile cases (each a script that hung, ran out of memory or
   overflowed the stack before). `node scripts/misc/hostile_scripts.js
-  --all` runs the PowerShell and cmd.exe ones a process each, under a
-  memory cap, with their time and peak memory.
+  --all` runs the PowerShell, cmd.exe and JavaScript ones a process
+  each, under a memory cap, with their time and peak memory.
 - **PowerShell's patterns are .NET's.** A pattern is translated
   (`Vm.translateRegex`) only where JavaScript reads it the same, and is
   refused otherwise; a `-split` / `-replace` / `[regex]::` walks its

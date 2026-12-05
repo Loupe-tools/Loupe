@@ -73,7 +73,9 @@ const EXAMPLES = [
     style: 'JavaScript obfuscator.io string array',
     steps: [{ op: 'deob-js' }],
     handEdits: 0,
-    expect: /eval\("http:\/\/malicious\.example\/payload\.exe"\)/,
+    // The evaluator writes the code each sink runs in its place; the
+    // string-array reader writes the call with its argument resolved.
+    expect: /eval runs this code \(decoded by Loupe\): \*\/\s+http:\/\/malicious\.example\/payload\.exe|eval\("http:\/\/malicious\.example\/payload\.exe"\)/,
     indicator: 'http://malicious.example/payload.exe',
     autoReaches: true,
   },

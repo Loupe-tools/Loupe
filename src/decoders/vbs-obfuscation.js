@@ -1550,9 +1550,16 @@ const VbsEval = (() => {
         if ((typeof v === 'string' && v.length > MAX_LITERAL) || (isObjOf(v, 'part') && sizeOf(v) > 2 * MAX_LITERAL)) node.variant = true;
         else { node.val = v; if (v && (typeof v === 'object' || typeof v === 'string')) { const n = sizeOf(v); if (n) this.b.hold(n); } }
       } else if (!node.variant) {
-        node.vn++;
-        const a = node.val;
-        if ((typeof a === 'string' || a !== v) && !this.same(a, v)) node.variant = true;
+        // A name is never written back as a literal (`replacement`): its
+        // later values are not compared with its first, which for a long
+        // string read on every pass of a decoder loop would cost the
+        // string's length each time.
+        if (node.k === 'name') node.variant = true;
+        else {
+          node.vn++;
+          const a = node.val;
+          if ((typeof a === 'string' || a !== v) && !this.same(a, v)) node.variant = true;
+        }
       }
       return v;
     }
@@ -2492,7 +2499,7 @@ Object.assign(EncodedContentDetector.prototype, {
     if (!text || text.length < 16) return [];
     if (this._scriptEvalNested) return [];
     const budget = this._scriptEvalBudget();
-    if (text.length > budget.maxSource) return [];
+    if (text.length > budget.maxText) return [];
     const fmt = (context && context.formatTag) || '';
     // Something to resolve at all.
     if (!/\b(?:chrw?b?\$?\s*\(|strreverse|execute(?:global)?\b|eval\s*\(|replace\$?\s*\(|mid\$?\s*\(|split\s*\(|join\s*\(|array\s*\(|unescape|createobject|getobject|callbyname|nodetypedvalue|xor\b)|"\s*[&+]\s*"/i.test(text)) return [];
@@ -2524,9 +2531,16 @@ Object.assign(EncodedContentDetector.prototype, {
       if (!tagged && !VbsEval.looksVbs(text)) return [];
       regions = [{ s: 0, e: text.length }];
     }
-    // A large script (a game's table script, an installer's library) gets
-    // a quarter of the budget.
-    if (text.length > ScriptEval.LARGE) budget.shrink();
+    // Its size is its code (`ScriptEval.codeSize`): one with more than
+    // SCRIPT_EVAL_MAX_SOURCE of it is skipped, and a large one (a game's
+    // table script, an installer's library) gets a quarter of the budget.
+    const size = ScriptEval.codeSize(text, 'vbs');
+    const hides = ScriptEval.hides(text, 'vbs');
+    if (size.code > budget.maxSource) {
+      if (hides) this._scriptEvalNote('vbs', 'skipped this script', Math.round(size.code / 1024) + ' KiB of code, past the ' + Math.round(budget.maxSource / 1024) + ' KiB the evaluation reads');
+      return [];
+    }
+    if (size.code > ScriptEval.LARGE) budget.shrink();
     let results;
     try {
       results = VbsEval.run(regions.map(r => text.slice(r.s, r.e)), budget);
@@ -2538,11 +2552,11 @@ Object.assign(EncodedContentDetector.prototype, {
     results.forEach((r, i) => {
       const reg = regions[i];
       const raw = text.slice(reg.s, reg.e);
-      if (r.text === raw && !r.layers.length) return;
+      if (r.text === raw && !r.layers.length && !r.stopped) return;
       out.push({
         type: 'script-eval', lang: 'vbs', technique: 'VBScript deobfuscation',
         raw, offset: reg.s, length: reg.e - reg.s,
-        deobfuscated: r.text, layers: r.layers, resolved: r.resolved, stopped: r.stopped,
+        deobfuscated: r.text, layers: r.layers, resolved: r.resolved, stopped: r.stopped, hides, sinks: hides,
       });
     });
     return out;

@@ -2122,6 +2122,83 @@ const PsEval = (() => {
     return n.replace(/\.(?:exe|com|bat|cmd)$/, '');
   }
 
+  // May a loop be left otherwise than at its own end or by a `throw`: a
+  // `return` or `exit` (K_RET), a `break` or `continue` to a label not its
+  // own (K_OTHER)? 0 when not. Read once per loop.
+  function leavesEarly(st) {
+    if (st.leaves !== undefined) return st.leaves;
+    let out = 0, n = 0;
+    const walk = (x) => {
+      if (!x || typeof x !== 'object') return;
+      if (++n > 20000) { out |= K_RET | K_OTHER; return; }
+      if (Array.isArray(x)) { for (const y of x) walk(y); return; }
+      if (x.k === 'sb' || x.k === 'fn') return;
+      if (x.k === 'flow') {
+        if (x.kw === 'return' || x.kw === 'exit') out |= K_RET;
+        if ((x.kw === 'break' || x.kw === 'continue') && x.label && x.label !== st.label) out |= K_OTHER;
+      }
+      for (const key in x) {
+        if (key === 'val' || key === 'layers' || key === 'cache' || key === 'passArms') continue;
+        const c = x[key];
+        if (c && typeof c === 'object') walk(c);
+      }
+    };
+    walk(st.body);
+    st.leaves = out;
+    return out;
+  }
+
+  // Does an arm only assign names (no command, no method call, no script
+  // block, no write into an object)? Read once per arm, 4 096 nodes at
+  // most.
+  function plainPs(arm) {
+    if (arm.plain !== undefined) return arm.plain;
+    let ok = true, n = 0;
+    const walk = (x) => {
+      if (!ok || !x || typeof x !== 'object') return;
+      if (++n > 4096) { ok = false; return; }
+      if (Array.isArray(x)) { for (const y of x) walk(y); return; }
+      if (x.k === 'cmd' || x.k === 'invoke' || x.k === 'sb' || x.k === 'fn' || x.k === 'catcharm') { ok = false; return; }
+      if (x.k === 'assign') { const t = x.target && x.target.k === 'cast' ? x.target.x : x.target; if (!t || t.k !== 'var') { ok = false; return; } }
+      if (x.k === 'post' || (x.k === 'un' && (x.op === '++' || x.op === '--'))) { if (!x.x || x.x.k !== 'var') { ok = false; return; } }
+      for (const key in x) {
+        if (key === 'val' || key === 'layers' || key === 'cache' || key === 'passArms' || key === 'armKinds' || key === 'plain') continue;
+        const c = x[key];
+        if (c && typeof c === 'object') walk(c);
+      }
+    };
+    walk(arm);
+    arm.plain = ok;
+    return ok;
+  }
+
+  // How an arm not run (`branchUnknown` past its depth) may leave the
+  // list it is in, read from its text: a `break` / `continue`, a `return`
+  // or `exit`, a `throw` or a label (`kindOf`). Read once per arm.
+  function armKinds(arm) {
+    if (arm.armKinds !== undefined) return arm.armKinds;
+    let out = 0, n = 0;
+    const walk = (x) => {
+      if (!x || typeof x !== 'object') return;
+      if (++n > 20000) { out = K_ALL; return; }
+      if (Array.isArray(x)) { for (const y of x) walk(y); return; }
+      if (x.k === 'sb' || x.k === 'fn') return;
+      if (x.k === 'flow') {
+        if (x.kw === 'return' || x.kw === 'exit') out |= K_RET;
+        else if (x.kw === 'throw' || x.label) out |= K_OTHER;
+        else out |= x.kw === 'break' ? K_BRK : K_CONT;
+      }
+      for (const key in x) {
+        if (key === 'val' || key === 'layers' || key === 'cache' || key === 'passArms' || key === 'armKinds') continue;
+        const c = x[key];
+        if (c && typeof c === 'object') walk(c);
+      }
+    };
+    walk(arm);
+    arm.armKinds = out;
+    return out;
+  }
+
   // ── The evaluator ───────────────────────────────────────────────────────
 
   // What a statement, a pipeline or a command writes: its items in order,
@@ -2134,12 +2211,24 @@ const PsEval = (() => {
 
   // A copy-on-write view of a scope's variables, for a branch that may
   // not run (see `branchUnknown`).
+  // A write to one is a write to the scope it views, for the loop
+  // running now (`Vm.loop`).
   class ValueOverlay {
-    constructor(base) { this.base = base; this.own = new Map(); this.held = 0; }
+    constructor(base, vm) { this.base = base; this.own = new Map(); this.held = 0; this.vm = vm; this.born = vm ? ++vm.serial : 0; }
     get(k) { return this.own.has(k) ? this.own.get(k) : this.base.get(k); }
     has(k) { return this.own.has(k) || this.base.has(k); }
-    set(k, v) { this.own.set(k, v); return this; }
-    delete(k) { this.own.set(k, undefined); return true; }
+    set(k, v) { if (this.vm && this.vm.track) this.vm.trackVar(this, k); this.own.set(k, v); return this; }
+    delete(k) { if (this.vm && this.vm.track) this.vm.trackVar(this, k); this.own.set(k, undefined); return true; }
+    keys() { const ks = new Set(this.base.keys()); for (const k of this.own.keys()) ks.add(k); return ks.values(); }
+  }
+
+  // A scope's variables. Every write to them is seen by the loop running
+  // now (`Vm.loop`), whoever makes it: an assignment, a function, a script
+  // block, `iex`, Set-Variable. Numbered as they are made (`born`).
+  class VarMap extends Map {
+    constructor(vm) { super(); this.vm = vm || null; this.born = vm ? ++vm.serial : 0; }
+    set(k, v) { if (this.vm && this.vm.track) this.vm.trackVar(this, k); return super.set(k, v); }
+    delete(k) { if (this.vm && this.vm.track) this.vm.trackVar(this, k); return super.delete(k); }
   }
 
   // Control flow out of a statement list.
@@ -2148,7 +2237,25 @@ const PsEval = (() => {
 
   // A scope: variables, functions, and the scope it was entered from
   // (PowerShell's scopes are dynamic: a function sees its caller's).
-  const newScope = (parent) => ({ vars: new Map(), fns: null, parent, root: !parent });
+  const newScope = (parent, vm) => ({ vars: new VarMap(vm), fns: null, parent, root: !parent });
+
+  // A loop is cut short only while this many steps are left (`loop`), and
+  // leaves the rest of the script this many.
+  const LOOP_MIN_STEPS = 20_000;
+  const LOOP_RESERVE = 500_000;
+  // A loop cut short follows at most this many of its writes, and makes
+  // at most this many objects unknown (`Vm.loop`, `Vm.havoc`).
+  const WRITES_MAX = 4096;
+  const HAVOC_MAX = 200_000;
+  const HAVOC_KINDS = new Set(['arr', 'hash', 'obj', 'bytes']);
+  const HAVOC_NODE = Object.freeze({ k: 'var', id: '', s: 0, e: 0 });
+  // Passes of a loop on unknown values run as arms (`loopUnknown`), at most.
+  const LOOP_PASSES = 16;
+  // How an arm may leave the list it is in (`{ unknown: true, kinds }`):
+  // a `break` or `continue` without a label, a `return`, another way (a
+  // label, `exit`, a `throw`, a way not known).
+  const K_BRK = 1, K_CONT = 2, K_RET = 4, K_OTHER = 8, K_ALL = 15, K_LEAVE = K_RET | K_OTHER;
+  const kindOf = (r) => (r.unknown ? (r.kinds || K_ALL) : r.label ? K_OTHER : r.brk ? K_BRK : r.cont ? K_CONT : r.ret ? K_RET : K_OTHER);
 
   class Vm {
     constructor(budget) {
@@ -2163,13 +2270,18 @@ const PsEval = (() => {
       this.stopped = null;
       this.loopDepth = 0;
       this.specDepth = 0;
-      this.global = newScope(null);
+      this.loopsCut = 0;
+      this.serial = 0;              // scopes' variables, numbered as they are made
+      this.track = null;            // what the loop running now writes (`loop`)
+      this.thrown = 0;              // places that may have thrown (`mayThrow`)
+      this.global = newScope(null, this);
       this.env = new Map(Object.entries(ENV_DEFAULTS));
       this.envUnknown = new Set();  // environment variables set to something unknown
       this.aliases = new Map();
       this.resolved = [];           // names the evaluator resolved (de-ticked commands, members) for the novelty test
       this.assigned = new Set();    // variables the programs read so far set somewhere
       this.tainted = false;         // code the evaluator could not read ran (it may have set anything)
+      this.unfollowed = 0;          // writes it could not follow (`opaque`, `assignTo`): a loop cut short stops on one
       this.resolvedChars = 0;
       this.currentProg = null;
     }
@@ -2362,6 +2474,7 @@ const PsEval = (() => {
     }
 
     setEnv(id, v) {
+      if (this.track) this.track.env.add(id);
       if (isUnk(v) || isT(v, 'part')) { this.envUnknown.add(id); return; }
       const s = v === null ? '' : this.str(v);
       this.envUnknown.delete(id);
@@ -2399,7 +2512,7 @@ const PsEval = (() => {
         switch (st.k) {
           case 'pipe': this.runPipe(st, scope, out); return null;
           case 'assign': this.evAssign(st, scope); return null;
-          case 'opaque': this.tainted = true; return null;
+          case 'opaque': this.opaque(); return null;
           case 'fn': this.defineFn(st, scope); return null;
           case 'params': return null;
           case 'flow': return this.execFlow(st, scope, out);
@@ -2412,6 +2525,7 @@ const PsEval = (() => {
         if (e !== FAIL) throw e;
         this.depth = d0;
         this.forget(st, scope);
+        this.mayThrow();
         if (out) out.unk = true;
         return null;
       } finally { this.depth = d0; }
@@ -2427,11 +2541,13 @@ const PsEval = (() => {
         case 'block': return this.execList(st.body, scope, out);
         case 'named': return this.execList(st.body.body, scope, out);
         case 'if': return this.execIf(st, scope, out);
-        case 'for': return this.execFor(st, scope, out);
-        case 'foreach': return this.execForeach(st, scope, out);
-        case 'while': case 'do': return this.execWhile(st, scope, out);
+        case 'for': return this.loop(st, scope, out, () => this.execFor(st, scope, out));
+        case 'foreach': return this.loop(st, scope, out, () => this.execForeach(st, scope, out));
+        case 'while': case 'do': return this.loop(st, scope, out, () => this.execWhile(st, scope, out));
         case 'switch': return this.execSwitch(st, scope, out);
         case 'try': return this.execTry(st, scope, out);
+        case 'pass': return this.execPass(st.st, st.tail, scope, out);
+        case 'catcharm': return this.execCatchArm(st, scope, out);
         case 'trap': return null;
         default: return null;
       }
@@ -2463,6 +2579,165 @@ const PsEval = (() => {
       return st.alt ? this.exec(st.alt, scope, out) : null;
     }
 
+    // ── What a loop writes ──
+    // While a loop runs (`loop`), every variable written in a scope made
+    // before it started (`VarMap`, an arm's view of one), every
+    // environment variable set and every function defined is noted:
+    // the loop's writes as they happen, through functions, script blocks,
+    // dot-sourcing, `iex` and Set-Variable alike. Past WRITES_MAX of them
+    // (or an alias set, a new global scope) the loop cannot be cut short
+    // safely.
+    trackVar(map, k) {
+      const w = this.track;
+      if (w.over) return;
+      while ((map.born || 0) > w.start) {
+        if (!(map instanceof ValueOverlay)) return;
+        map = map.base;
+      }
+      let names = w.vars.get(map);
+      if (!names) { names = new Set(); w.vars.set(map, names); }
+      if (names.has(k)) return;
+      if (++w.n > WRITES_MAX) { w.over = true; return; }
+      names.add(k);
+    }
+
+    // Code the evaluation could not read ran, or a command it does not
+    // know was called by a name it could not read: it may have set
+    // anything.
+    opaque() { this.tainted = true; this.unfollowed++; }
+
+    // An array, hashtable or object whose state is not known now, for
+    // whoever holds it (as `havoc` makes them).
+    loseObj(o) {
+      if (!o || typeof o !== 'object' || Object.isFrozen(o) || !HAVOC_KINDS.has(o.t)) return;
+      o.was = o.t; o.t = 'unk'; o.node = HAVOC_NODE;
+    }
+
+    // A write through `o` the evaluation does not follow: `o` not known
+    // (it may be any object, a variable's PSVariable among them; an
+    // array or hashtable already unknown takes it as it is).
+    writeThrough(o) {
+      if (isUnk(o) && o.was && o.was !== 'obj') return;
+      this.unfollowed++;
+    }
+
+    // A loop's writes handed on to the loop around it.
+    mergeWrites(w, into) {
+      if (into.over) return;
+      if (w.over) { into.over = true; return; }
+      this.b.work(w.n + w.env.size + w.fns.length);
+      for (const [m0, names] of w.vars) {
+        let m = m0;
+        while (m && (m.born || 0) > into.start) m = m instanceof ValueOverlay ? m.base : null;
+        if (!m) continue;
+        for (const k of names) {
+          let set = into.vars.get(m);
+          if (!set) { set = new Set(); into.vars.set(m, set); }
+          if (set.has(k)) continue;
+          if (++into.n > WRITES_MAX) { into.over = true; return; }
+          set.add(k);
+        }
+      }
+      for (const id of w.env) into.env.add(id);
+      for (const fn of w.fns) { if (into.fns.length >= WRITES_MAX) { into.over = true; return; } into.fns.push(fn); }
+    }
+
+    // Something may have thrown here that the evaluation does not follow
+    // as a throw (a statement that failed part way, an arm that threw, a
+    // loop cut short): a `try` around it runs its `catch` as an arm.
+    mayThrow() { this.thrown++; }
+
+    // Run a loop (`run`) on the steps left but a reserve (LOOP_RESERVE, or
+    // a quarter of what is left if less). A loop that needs more (a
+    // stager's `for (;;) { Start-Sleep 60 }`, a loop waiting on something
+    // the model does not have) is cut short, and the script goes on after
+    // it with what the loop touched unknown: the variables, environment
+    // variables and functions it wrote (`trackVar`), and every array,
+    // hashtable and object the scopes it ran in can reach (what a method
+    // call or an index changed in them is not followed one by one). What it
+    // wrote to the output is unknown. How it ended is not known either: a
+    // `catch` around it runs as an arm, a function it was in returns
+    // something unknown, and one that holds a `break` / `continue` to a
+    // label outside it leaves what follows unknown. Its writes too many to
+    // follow, the evaluation stops.
+    loop(st, scope, out, run) {
+      const b = this.b;
+      const left = b.maxSteps - b.steps;
+      if (left < LOOP_MIN_STEPS) return run();
+      const outer = this.track;
+      const w = { vars: new Map(), env: new Set(), fns: [], n: 0, over: false, start: this.serial };
+      const d0 = this.depth, ld0 = this.loopDepth, sd0 = this.specDepth, u0 = this.unfollowed;
+      let r = null, cut = false;
+      this.track = w;
+      try {
+        cut = b.capped(left - Math.min(LOOP_RESERVE, Math.floor(left / 4)), () => { r = run(); });
+      } finally {
+        this.track = outer;
+        if (outer) this.mergeWrites(w, outer);
+      }
+      if (!cut) return r;
+      this.depth = d0;
+      this.loopDepth = ld0;
+      this.specDepth = sd0;
+      if (w.over) b.stop('model', 'a loop ran past the steps it was given, and what it changed is too much to follow');
+      // (A write it could not follow, in the passes it ran or in those
+      // that follow as arms: the evaluation ends, as it would have
+      // without the cut.)
+      const unfollowed = () => b.stop('model', 'a loop ran past the steps it was given, and it writes what the evaluation does not follow');
+      if (this.unfollowed !== u0) unfollowed();
+      this.loopsCut++;
+      b.work(w.n);
+      for (const [m, names] of w.vars) for (const k of names) m.set(k, unk({ k: 'var', id: k, s: 0, e: 0 }));
+      for (const id of w.env) this.envUnknown.add(id);
+      for (const fn of w.fns) fn.maybe = true;
+      this.havoc(scope);
+      this.mayThrow();
+      if (out) out.unk = true;
+      // What the rest of its passes would do, on those unknown values
+      // (a write its last pass makes).
+      const u = this.loopUnknown(st, scope, out, st.k === 'foreach' ? st.v : null, true);
+      if (this.unfollowed !== u0) unfollowed();
+      const k = leavesEarly(st);
+      return u || (k ? { unknown: true, kinds: k } : null);
+    }
+
+    // Everything code running in `scope` may change, unknown: what the
+    // variables reach (`havoc`), the variables (`forgetAll`), the
+    // environment.
+    havocAll(scope) {
+      this.havoc(scope);
+      this.forgetAll(scope);
+      for (const k of this.env.keys()) this.envUnknown.add(k);
+    }
+
+    // Every array, hashtable, byte array and object the variables of
+    // `scope` and the scopes around it reach, unknown in place: whoever
+    // holds one sees an unknown value.
+    havoc(scope) {
+      const stack = [];
+      for (let s = scope; s; s = s.parent) for (const k of s.vars.keys()) stack.push(s.vars.get(k));
+      const seen = new Set();
+      const mark = [];
+      while (stack.length) {
+        const v = stack.pop();
+        if (!v || typeof v !== 'object' || seen.has(v) || Object.isFrozen(v)) continue;
+        seen.add(v);
+        if (seen.size > HAVOC_MAX) this.b.stop('model', 'a loop ran past the steps it was given, and what it may have changed is too much to follow');
+        if (!HAVOC_KINDS.has(v.t)) continue;
+        mark.push(v);
+        if (Array.isArray(v.a)) for (const x of v.a) stack.push(x);
+        if (v.m instanceof Map) for (const e of v.m.values()) { if (e && typeof e === 'object') { stack.push(e.k); stack.push(e.v); } }
+        for (const key in v) {
+          if (key === 'a' || key === 'm' || key === 't') continue;
+          const x = v[key];
+          if (x && typeof x === 'object' && typeof x.t === 'string') stack.push(x);
+          else if (Array.isArray(x)) for (const y of x) stack.push(y);
+        }
+      }
+      this.b.work(seen.size);
+      for (const o of mark) { o.was = o.t; o.t = 'unk'; o.node = HAVOC_NODE; }
+    }
+
     // A loop body's result: null to go on, 'break' to stop, or what ends
     // the statement list around it.
     loopBody(st, scope, out) {
@@ -2470,7 +2745,13 @@ const PsEval = (() => {
       let r;
       try { r = this.exec(st.body, scope, out); } finally { this.loopDepth--; }
       if (!r) return null;
-      if (r.unknown) { this.loopUnknown(st, scope); return 'break'; }
+      // A way out not known: the passes run as arms; the loop ends, or
+      // (a `return`, a label, `exit`, a `throw`) what follows it is not
+      // known either.
+      if (r.unknown) {
+        const u = this.loopUnknown(st, scope, null, null, true);
+        return (r.kinds & K_LEAVE) ? { unknown: true, kinds: r.kinds & K_LEAVE } : u || 'break';
+      }
       if (r.brk && (!r.label || r.label === st.label)) return 'break';
       if (r.cont && (!r.label || r.label === st.label)) return null;
       return r;
@@ -2571,60 +2852,129 @@ const PsEval = (() => {
       return null;
     }
 
+    // A `try`. A `throw` the evaluation follows runs the catches as arms
+    // (which one takes it is not followed). A place in the block that may
+    // have thrown without the evaluation following it (`mayThrow`) runs
+    // them as arms too, and the `finally` as one when there is no catch,
+    // on what the block may have left when it threw: what it wrote is
+    // unknown there (the variables, environment variables and functions
+    // a loop's writes are, `loop`; and the objects its scopes reach).
     execTry(st, scope, out) {
       let r = null;
       const d0 = this.depth;
+      const t0 = this.thrown;
+      const outer = this.track;
+      const w = { vars: new Map(), env: new Set(), fns: [], n: 0, over: false, start: this.serial };
+      let caught = false;
+      this.track = w;
       try {
         r = this.exec(st.body, scope, out);
       } catch (e) {
         this.depth = d0;
         if (!(e instanceof Thrown)) throw e;
-        if (st.catches.length) r = this.branchUnknown(st.catches, true, scope, out);
+        caught = true;
+      } finally {
+        this.track = outer;
+        if (outer) this.mergeWrites(w, outer);
       }
+      const may = this.thrown !== t0;
+      if (caught || (may && st.catches.length)) {
+        this.thrown = t0;
+        if (st.catches.length) {
+          const arms = st.catches.map(c => (may ? { k: 'catcharm', w, body: c } : c));
+          const c = this.branchUnknown(arms, !caught, scope, out);
+          // The block's own way out may not have been taken.
+          if (!caught && may && r) r = { unknown: true, kinds: kindOf(r) | (c ? c.kinds : 0) };
+          else r = c;
+        } else if (caught) r = null;
+      } else if (may && st.fin) this.branchUnknown([{ k: 'catcharm', w, body: st.fin }], true, scope, out);
       if (st.fin) { const f = this.exec(st.fin, scope, out); if (f) return f; }
       return r;
+    }
+
+    // An arm of `execTry` where the block may have thrown (`w`: what it
+    // wrote): those writes unknown, then `body` (a catch, the finally).
+    execCatchArm(arm, scope, out) {
+      this.forgetCatchArm(arm, scope);
+      return this.exec(arm.body, scope, out);
+    }
+
+    forgetCatchArm(arm, scope) {
+      const w = arm.w;
+      // (Writes too many to follow: everything the scopes see.)
+      if (w.over) { this.havocAll(scope); return; }
+      const views = new Map();
+      for (let s = scope; s; s = s.parent) if (s.vars instanceof ValueOverlay) views.set(s.vars.base, s.vars);
+      this.b.work(w.n);
+      for (const [m, names] of w.vars) {
+        const v = views.get(m) || m;
+        for (const k of names) v.set(k, unk({ k: 'var', id: k, s: 0, e: 0 }));
+      }
+      for (const id of w.env) this.envUnknown.add(id);
+      for (const fn of w.fns) fn.maybe = true;
+      this.havoc(scope);
     }
 
     // A branch whose condition is not known: each arm runs on copy-on-write
     // views of the scopes it can see; a variable the arms leave different
     // becomes unknown. An arm that breaks, returns or throws makes what
-    // follows unknown: the caller gets `{ unknown: true }`. What an arm
-    // writes makes the output unknown.
+    // follows unknown: the caller gets `{ unknown: true, kinds }` (how it
+    // may be left, `kindOf`). What an arm writes makes the output unknown.
+    // (`lastChanged`: whether a variable known before is unknown after.)
     branchUnknown(arms, fallThrough, scope, out) {
       if (out) out.unk = true;
       if (this.specDepth >= 4) {
-        for (const arm of arms) this.forget(arm, scope);
-        return { unknown: true };
+        let changed = false;
+        for (const arm of arms) {
+          // (A catch where the block may have thrown: the block's writes
+          // are unknown here, past the arm.)
+          if (arm.k === 'catcharm') { this.forgetCatchArm(arm, scope, null); changed = true; }
+          if (this.forget(arm, scope)) changed = true;
+          // One that may do more than assign names (a command, a method
+          // call, a write into an object): every variable, and what it
+          // reaches.
+          if (!plainPs(arm)) { this.havocAll(scope); changed = true; }
+        }
+        this.lastChanged = changed;
+        let kinds = 0;
+        for (const arm of arms) kinds |= armKinds(arm);
+        return kinds ? { unknown: true, kinds } : null;
       }
       const chain = [];
       for (let s = scope; s; s = s.parent) chain.push(s);
-      let exits = false;
+      let kinds = 0, changed = false;
       this.b.tick(chain.length * arms.length);
       const views = [];
       const envSaved = this.env;
+      const envUnk = this.envUnknown.size;
       try {
-        for (const arm of arms) views.push(this.runArm(arm, chain, scope, (x) => { if (x) exits = true; }));
+        for (const arm of arms) views.push(this.runArm(arm, chain, scope, (x) => { if (x) kinds |= kindOf(x); }));
         chain.forEach((s, i) => {
           const keys = new Set();
           for (const v of views) for (const k of v[i].own.keys()) keys.add(k);
           this.b.tick(1 + keys.size);
           for (const k of keys) {
             const vals = views.map(v => v[i].get(k));
-            if (fallThrough) vals.push(s.vars.get(k));
+            const old = s.vars.get(k);
+            if (fallThrough) vals.push(old);
             const same = vals.every(v => this.same(vals[0], v));
-            this.put(s.vars, k, same ? vals[0] : unk({ k: 'var', id: k, s: 0, e: 0 }));
+            const nv = same ? vals[0] : unk({ k: 'var', id: k, s: 0, e: 0 });
+            if (!this.same(old, nv) || !s.vars.has(k)) changed = true;
+            this.put(s.vars, k, nv);
           }
         });
       } finally {
         this.env = envSaved;
         for (const v of views) for (const o of v) if (o.held) this.b.release(o.held);
       }
-      return exits ? { unknown: true } : null;
+      if (this.envUnknown.size !== envUnk) changed = true;
+      this.lastChanged = changed;
+      return kinds ? { unknown: true, kinds } : null;
     }
 
     runArm(arm, chain, scope, exited) {
       const d0 = this.depth;
-      const ov = chain.map(s => new ValueOverlay(s.vars));
+      const ov = chain.map(s => new ValueOverlay(s.vars, this));
       const saved = chain.map(s => s.vars);
       chain.forEach((s, i) => { s.vars = ov[i]; });
       // The environment: what an arm sets is not known after it (the arm
@@ -2636,12 +2986,14 @@ const PsEval = (() => {
       const sink = new Out();
       try {
         const r = this.exec(arm, scope, sink);
-        if (r) exited(true);
+        if (r) exited(r);
       } catch (e) {
         this.depth = d0;
         if (e instanceof BudgetError || isStackError(e)) { for (const o of ov) if (o.held) this.b.release(o.held); throw e; }
         if (!(e instanceof Thrown) && e !== FAIL) throw e;
-        exited(true);
+        // A `throw` in an arm: a `try` around it may catch it.
+        this.mayThrow();
+        exited({ exit: true });
       } finally {
         this.specDepth--;
         this.b.work(this.env.size);
@@ -2654,12 +3006,17 @@ const PsEval = (() => {
       return ov;
     }
 
-    // The variables a statement assigns, made unknown where they live.
-    forget(st, scope) {
+    // The variables a statement assigns, made unknown where they live
+    // (with `calls`, also those it calls a method of: `$list.Add(…)`).
+    // True when a variable known before is unknown after. A statement
+    // too large to read whole (20 000 nodes) leaves every variable the
+    // scopes see unknown.
+    forget(st, scope, calls) {
       const names = [];
       let n = 0;
       const walk = (x) => {
-        if (!x || typeof x !== 'object' || ++n > 20000) return;
+        if (!x || typeof x !== 'object' || n > 20000) return;
+        if (++n > 20000) return;
         if (Array.isArray(x)) { for (const y of x) walk(y); return; }
         if (x.k === 'assign' || (x.k === 'post' || (x.k === 'un' && (x.op === '++' || x.op === '--')))) {
           const t = x.k === 'assign' ? x.target : x.x;
@@ -2668,21 +3025,34 @@ const PsEval = (() => {
           else if (v && (v.k === 'index' || v.k === 'member') && v.obj.k === 'var') names.push(v.obj);
         }
         if (x.k === 'foreach') names.push(x.v);
+        if (calls && x.k === 'invoke' && x.obj && x.obj.k === 'var') names.push(x.obj);
         if (x.k === 'cmd') this.forgetCommand(x, names);
         if (x.k === 'sb' || x.k === 'fn') return;
         for (const key in x) {
-          if (key === 'val' || key === 'layers' || key === 'cache') continue;
+          if (key === 'val' || key === 'layers' || key === 'cache' || key === 'passArms') continue;
           const c = x[key];
           if (c && typeof c === 'object') walk(c);
         }
       };
       walk(st);
       this.b.tick(1 + (n >>> 4));
-      for (const v of names) {
-        if (v.scope === 'env') { this.envUnknown.add(v.id); continue; }
-        const s = this.lookup(v.id, (v.scope === 'global' || v.scope === 'script') ? this.global : scope);
-        if (s) this.put(s.vars, v.id, unk(v));
+      if (n > 20000) {
+        for (let s = scope; s; s = s.parent) {
+          const ks = Array.from(s.vars.keys());
+          this.b.work(ks.length);
+          for (const k of ks) names.push({ k: 'var', id: k, scope: null, s: 0, e: 0 });
+        }
+        this.havoc(scope);
       }
+      let changed = false;
+      for (const v of names) {
+        if (v.scope === 'env') { if (!this.envUnknown.has(v.id)) changed = true; this.envUnknown.add(v.id); continue; }
+        const s = this.lookup(v.id, (v.scope === 'global' || v.scope === 'script') ? this.global : scope);
+        if (!s) continue;
+        if (!isUnk(s.vars.get(v.id))) changed = true;
+        this.put(s.vars, v.id, unk(v));
+      }
+      return changed;
     }
 
     // Set-Variable / New-Variable / Set-Item variable:… in code that did
@@ -2697,12 +3067,43 @@ const PsEval = (() => {
       }
     }
 
-    loopUnknown(st, scope, out, v) {
+    // A loop whose course is not known: its passes run as arms
+    // (`execPass`: the body, the step, the condition; from the end of a
+    // body, `mid`, the step and the condition too) until a pass changes
+    // nothing the arms leave known; past LOOP_PASSES the evaluation stops.
+    // `{ unknown: true }` when a pass may leave it otherwise than at its
+    // end.
+    loopUnknown(st, scope, out, v, mid) {
       this.loopDepth++;
       try {
         if (v) this.forget({ k: 'assign', target: v }, scope);
-        this.branchUnknown([st.body], true, scope, out);
+        if (!st.passArms) st.passArms = [{ k: 'pass', st, tail: false }, { k: 'pass', st, tail: true }];
+        let res = null;
+        for (let n = 0; ; n++) {
+          const r = this.branchUnknown(mid ? st.passArms : [st.passArms[0]], true, scope, out);
+          if (r && (r.kinds & K_LEAVE)) res = { unknown: true, kinds: (res ? res.kinds : 0) | (r.kinds & K_LEAVE) };
+          if (!this.lastChanged) break;
+          // Not settled: every variable its scopes see, and what they
+          // reach, is unknown.
+          if (n >= LOOP_PASSES) { this.havocAll(scope); break; }
+        }
+        return res;
       } finally { this.loopDepth--; }
+    }
+
+    // One pass of loop `st` as an arm (`loopUnknown`).
+    execPass(st, tail, scope, out) {
+      if (!tail) {
+        if (st.k === 'foreach') this.setVar(st.v.id, unk(st.v), scope, st.v.scope);
+        const r = this.exec(st.body, scope, out);
+        if (r) {
+          const own = !r.label || r.label === st.label;
+          if (r.brk && own) return null;
+          if (!(r.cont && own)) return r;
+        }
+      }
+      if (st.k === 'for') { if (st.step) this.runPipe(st.step, scope, null); if (st.cond) this.pipeValue(st.cond, scope); }
+      else if ((st.k === 'while' || st.k === 'do') && st.cond) this.pipeValue(st.cond, scope);
       return null;
     }
 
@@ -2712,7 +3113,9 @@ const PsEval = (() => {
       if (!scope.fns) scope.fns = new Map();
       if (scope.fns.size >= 4096 && !scope.fns.has(st.name)) return;
       this.slots(4);
-      scope.fns.set(st.name, { name: st.name, params: st.params, body: st.body, filter: st.filter, calls: 0, maybe: this.specDepth > 0 });
+      const fn = { name: st.name, params: st.params, body: st.body, filter: st.filter, calls: 0, maybe: this.specDepth > 0 };
+      scope.fns.set(st.name, fn);
+      if (this.track && this.track.fns.length < WRITES_MAX) this.track.fns.push(fn); else if (this.track) this.track.over = true;
     }
 
     lookupFn(name, scope) {
@@ -2814,9 +3217,17 @@ const PsEval = (() => {
           if (typeof v === 'string' || isT(v, 'part')) this.keepVal(v);
         } else node.val = UNKNOWN;
       } else if (!node.variant) {
-        node.vn++;
-        const a = node.val;
-        if ((typeof a === 'string' || a !== v) && !this.same(a, v)) node.variant = true;
+        // Code read inside a loop is never written back as a literal
+        // (`stable`), nor is a variable holding a long string: their later
+        // values are not compared with their first, which for a long
+        // string read on every pass of a decoder loop would cost the
+        // string's length each time.
+        if (this.loopDepth > 0 || (k === 'var' && typeof v === 'string' && v.length > 256)) node.variant = true;
+        else {
+          node.vn++;
+          const a = node.val;
+          if ((typeof a === 'string' || a !== v) && !this.same(a, v)) node.variant = true;
+        }
       }
       if (this.loopDepth > 0) node.inLoop = true;
       return v;
@@ -3026,7 +3437,8 @@ const PsEval = (() => {
         const h = this.tmp(v);
         let o, ix;
         try { o = this.ev(t.obj, scope); ix = this.ev(t.x, scope); } finally { this.untmp(h); }
-        if (isUnk(ix) || isUnk(o)) { this.taint(t.obj, scope); return; }
+        if (isUnk(o)) { this.writeThrough(o); this.taint(t.obj, scope); return; }
+        if (isUnk(ix)) { this.loseObj(o); this.taint(t.obj, scope); return; }
         this.setIndex(o, ix, v, t, scope);
         return;
       }
@@ -3034,7 +3446,8 @@ const PsEval = (() => {
         const h = this.tmp(v);
         let o, name;
         try { o = this.ev(t.obj, scope); name = this.memberNameOf(t.name, scope); } finally { this.untmp(h); }
-        if (name === null || isUnk(o)) { this.taint(t.obj, scope); return; }
+        if (isUnk(o)) { this.writeThrough(o); this.taint(t.obj, scope); return; }
+        if (name === null) { if (isT(o, 'obj') && o.cls === 'variable') this.unfollowed++; this.loseObj(o); this.taint(t.obj, scope); return; }
         this.setMember(o, name, v, t);
       }
     }
@@ -4910,20 +5323,20 @@ const PsEval = (() => {
         if (p === undefined || !OUT_VARIABLE_PARAMS.test(p)) continue;
         const v = args[i].colon ? args[i].v : (args[i + 1] && args[i + 1].param === undefined ? args[i + 1].v : null);
         if (typeof v === 'string') this.setVar(lower(v.replace(/^\+/, '')), unk(node), scope, null);
-        else this.tainted = true;
+        else this.opaque();
       }
       if (target) { this.invokeSb(target, args, input, scope, out, node, node.invoke === '.'); return; }
       // A name longer than any command's is not one.
       if (name !== null && name.length > 1024) { this.b.work(name.length); name = null; }
       // Code from outside the script dot-sourced into it (`. $x`,
       // `. .\lib.ps1`) or a module imported may set any variable.
-      if (name === null) { out.unk = true; if (node.invoke === '.') this.tainted = true; return; }
+      if (name === null) { out.unk = true; if (node.invoke === '.') this.opaque(); else this.unfollowed++; return; }
       const r = this.resolveName(name, scope);
       if (r.fn) { this.callFn(r.fn, args, input, scope, out, node); return; }
       const impl = CMDLET_IMPL.get(r.key) || NATIVE.get(r.key);
       if (!impl) {
         out.unk = true;
-        if (node.invoke === '.' || /\.ps[md]?1$/i.test(name) || r.key === 'import-module') this.tainted = true;
+        if (node.invoke === '.' || /\.ps[md]?1$/i.test(name) || r.key === 'import-module') this.opaque();
         return;
       }
       impl.call(this, { node, scope, args, input, out, name: r.key });
@@ -4963,7 +5376,7 @@ const PsEval = (() => {
     // block, item by item, or to the body once as `$input`.
     invokeBody(stmts, params, args, input, scope, out, node, dot, filter, sb) {
       if (this.callDepth >= MAX_CALL_DEPTH || this.depth + 4 > MAX_NEST) { if (out) out.unk = true; return; }
-      const inner = dot ? scope : newScope(scope);
+      const inner = dot ? scope : newScope(scope, this);
       const d0 = this.depth;
       // A call nests more of the evaluator's own frames: it counts four.
       this.depth += 4;
@@ -5018,7 +5431,9 @@ const PsEval = (() => {
       } catch (e) {
         this.depth = d0;
         if (isStackError(e)) { if (out) out.unk = true; return; }
-        if (e === FAIL || e instanceof Thrown) { if (out) out.unk = true; return; }
+        // (A `throw` out of a function: what called it goes on, as
+        // though the call failed; a `try` around the call may catch it.)
+        if (e === FAIL || e instanceof Thrown) { this.mayThrow(); if (out) out.unk = true; return; }
         throw e;
       } finally {
         this.callDepth--;
@@ -5094,7 +5509,7 @@ const PsEval = (() => {
         return;
       }
       const prog = this.parseLayer(code);
-      if (!prog) { if (out) out.unk = true; this.tainted = true; return; }
+      if (!prog) { if (out) out.unk = true; this.opaque(); return; }
       this.noteAssigned(prog);
       const layer = this.recordLayer(node, code, kind, built, prog);
       const savedProg = this.currentProg;
@@ -5103,7 +5518,7 @@ const PsEval = (() => {
       this.layerStack.push(layer);
       this.currentProg = prog;
       let sc = scope;
-      if (fresh) { this.global = newScope(null); sc = this.global; }
+      if (fresh) { if (this.track) this.track.over = true; this.global = newScope(null, this); sc = this.global; }
       const d0 = this.depth;
       try {
         const r = this.execList(prog.body, sc, out);
@@ -5308,7 +5723,7 @@ const PsEval = (() => {
         for (const x of c.input.a) codes.push(x);
       }
       for (const v of codes) {
-        if (isUnk(v) || isT(v, 'part') || v === null) { c.out.unk = true; this.tainted = true; continue; }
+        if (isUnk(v) || isT(v, 'part') || v === null) { c.out.unk = true; this.opaque(); continue; }
         const code = isT(v, 'sb') ? v.code : this.str(v);
         this.runLayer(c.node, code, 'Invoke-Expression', c.scope, built, c.out, false);
       }
@@ -5457,7 +5872,9 @@ const PsEval = (() => {
       for (const x of b.rest) a.push(x.v);
       let r;
       try { r = this.construct(normType(t), a, c.node); } catch (e) { if (e !== FAIL) throw e; r = undefined; }
-      if (r === undefined) c.out.unk = true; else this.emit(c.out, r);
+      // (The object as it is: New-Object does not enumerate what it
+      // makes, an empty ArrayList included.)
+      if (r === undefined) c.out.unk = true; else this.emitOne(c.out, r);
     },
 
     'convertto-securestring'(c) {
@@ -5560,10 +5977,13 @@ const PsEval = (() => {
     const b = this.bind(c.args, { params: ['path', 'literalpath', 'value', 'name', 'itemtype', 'filter', 'include', 'exclude'], switches: ['force', 'recurse', 'name', 'passthru'], pos: ['path', 'value'] });
     let p = b.get('path');
     if (p === undefined) p = b.get('literalpath');
-    if (typeof p !== 'string') { if (how !== 'set') c.out.unk = true; return; }
+    // (A path not known, or a function or alias written through the
+    // provider: not followed. A file is outside the evaluation.)
+    if (typeof p !== 'string') { if (how !== 'set') c.out.unk = true; else this.unfollowed++; return; }
     const m = /^(variable|env):\\?(.*)$/i.exec(p);
     if (!m) {
       if (how !== 'set') c.out.unk = true;
+      else if (/^(?:function|alias):/i.test(p)) this.unfollowed++;
       return;
     }
     const drive = lower(m[1]);
@@ -5600,9 +6020,11 @@ const PsEval = (() => {
     const b = this.bind(c.args, { params: ['name', 'value', 'scope', 'option', 'description'], switches: ['force', 'passthru'], pos: ['name', 'value'] });
     const n = b.get('name'), v = b.get('value');
     if (typeof n === 'string' && typeof v === 'string') {
+      if (this.track) this.track.over = true;
       if (this.aliases.size < 4096) this.aliases.set(lower(n), lower(v));
       return;
     }
+    if (this.track) this.track.over = true;
     if (typeof n === 'string') this.aliases.delete(lower(n));
   }
 
@@ -5995,6 +6417,8 @@ const PsEval = (() => {
       else if (isStackError(e)) stopped = 'the script nests too deep';
       else if (!(e instanceof Thrown || e === FAIL)) throw e;
     }
+    // A stop for what this run could not follow (`model`) is this run's.
+    if (budget.kind === 'model') { budget.spent = null; budget.kind = null; }
     stopped = stopped || vm.stopped;
     const rb = budget.startRewrite();
     const room = { out: 0, noted: 0 };
@@ -6005,7 +6429,7 @@ const PsEval = (() => {
         let text;
         try { text = rw.text(prog, prog.src); } catch (e) { if (e instanceof BudgetError || isStackError(e)) text = prog.src; else throw e; }
         const layers = convertLayers(rw, vm.rootLayers.filter(l => l.prog0 === prog));
-        return { text, layers, resolved: rw.resolved.concat(vm.resolved, layerCodes(layers)), stopped, builtNames: rw.built };
+        return { text, layers, resolved: rw.resolved.concat(vm.resolved, layerCodes(layers)), stopped, builtNames: rw.built, counts: { loopsCut: vm.loopsCut } };
       });
     } finally { budget.endRewrite(rb); }
   }
@@ -6063,6 +6487,7 @@ const PsEval = (() => {
       if (!(e instanceof BudgetError || isStackError(e) || e === FAIL || e instanceof Thrown)) throw e;
       if (e instanceof BudgetError) vm.stopped = e.reason;
     }
+    if (budget.kind === 'model') { budget.spent = null; budget.kind = null; }
     vm.drop(out);
     const rb = budget.startRewrite();
     try {
@@ -6105,18 +6530,30 @@ Object.assign(EncodedContentDetector.prototype, {
     if (!text || text.length < 12) return [];
     if (this._scriptEvalNested) return [];
     const budget = this._scriptEvalBudget();
-    if (text.length > budget.maxSource) return [];
+    if (text.length > budget.maxText) return [];
     const fmt = (context && context.formatTag) || '';
     if (fmt === 'bat') return [];
     // A command line that starts cmd.exe or PowerShell is cmd.exe's to
     // read (cmd-eval.js), with this evaluator for the PowerShell it starts.
     if (typeof CmdEval !== 'undefined' && CmdEval.LAUNCHER.test(text)) return [];
     if (fmt !== 'ps1' && fmt !== 'ps' && !PsEval.looksPs(text)) return [];
-    // A large script runs only when it shows a dropper's shapes, and then
-    // on a quarter of the budget: a module is code to run for seconds and
+    // Its size is its code (`ScriptEval.codeSize`): one with more than
+    // SCRIPT_EVAL_MAX_SOURCE of it is skipped; a large one runs only when
+    // it shows a dropper's shapes (`ScriptEval.SHAPES.ps`: running a
+    // string, `& ((-join …))`, an alias, `[char]` arithmetic), and then on
+    // a quarter of the budget: a module is code to run for seconds and
     // hides nothing.
-    if (text.length > ScriptEval.LARGE) {
-      if (!/\b(?:iex|invoke-expression|frombase64string|scriptblock\]::create|invokescript|-bxor|-encodedcommand)\b|\[char\]\s*\d|`[a-z]`[a-z]/i.test(text)) return [];
+    const size = ScriptEval.codeSize(text, 'ps');
+    const hides = ScriptEval.hides(text, 'ps');
+    if (size.code > budget.maxSource) {
+      if (hides) this._scriptEvalNote('ps', 'skipped this script', Math.round(size.code / 1024) + ' KiB of code, past the ' + Math.round(budget.maxSource / 1024) + ' KiB the evaluation reads');
+      return [];
+    }
+    if (size.code > ScriptEval.LARGE) {
+      if (!ScriptEval.SHAPES.ps.test(text)) {
+        if (hides) this._scriptEvalNote('ps', 'skipped this script', Math.round(size.code / 1024) + ' KiB of code, a module\'s size');
+        return [];
+      }
       budget.shrink();
     }
     let results;
@@ -6127,12 +6564,12 @@ Object.assign(EncodedContentDetector.prototype, {
       return [];
     }
     const r = results[0];
-    if (!r || (r.text === text && !r.layers.length)) return [];
+    if (!r || (r.text === text && !r.layers.length && !r.stopped && !(r.counts && r.counts.loopsCut))) return [];
     return [{
       type: 'script-eval', lang: 'ps', technique: 'PowerShell deobfuscation',
       raw: text, offset: 0, length: text.length,
       deobfuscated: r.text, layers: r.layers, resolved: r.resolved, stopped: r.stopped,
-      builtNames: r.builtNames,
+      builtNames: r.builtNames, hides, sinks: hides, counts: r.counts,
     }];
   },
 });

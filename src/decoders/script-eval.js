@@ -74,6 +74,7 @@ const ScriptEval = (() => {
       maxLayers: o.maxLayers || L('SCRIPT_EVAL_MAX_LAYERS', 8),
       maxOutput: o.maxOutput || L('SCRIPT_EVAL_MAX_OUTPUT', 512 * 1024),
       maxSource: o.maxSource || L('SCRIPT_EVAL_MAX_SOURCE', 1024 * 1024),
+      maxText: o.maxText || L('SCRIPT_EVAL_MAX_TEXT', 4 * 1024 * 1024),
       mem: 0,
       maxMem: o.maxMem || L('SCRIPT_EVAL_MAX_MEMORY', 80 * 1024 * 1024),
       // The cost a regular expression may have on one call (see
@@ -130,6 +131,7 @@ const ScriptEval = (() => {
       // evaluators (functions the script never called), which in a library
       // is most of the work and finds little. Running out of those steps
       // is not running out for the file; running out of time or memory is.
+      // True when `fn` ran out of those steps.
       capped(steps, fn) {
         const saved = this.maxSteps;
         this.maxSteps = Math.min(saved, this.steps + steps);
@@ -138,15 +140,32 @@ const ScriptEval = (() => {
           if (!(e instanceof BudgetError) || !capping || this.kind !== 'steps' || this.steps > saved) throw e;
           this.spent = null;
           this.kind = null;
+          return true;
         } finally {
           this.maxSteps = saved;
         }
+        return false;
       },
       // A quarter of what is left, for a large script with little to
       // suggest it hides anything (a library, a game's table script).
       shrink() {
         this.maxSteps = Math.min(this.maxSteps, this.steps + Math.floor((this.maxSteps - this.steps) / 4));
         this.deadline = Math.min(this.deadline, now() + Math.max(0, this.deadline - now()) / 4);
+      },
+      // Run `fn` on a quarter of what is left (`shrink`), and give the
+      // rest back after it: the file's other scripts and evaluators still
+      // have it. Running out of the quarter is running out for `fn` only.
+      quarter(fn) {
+        const maxSteps = this.maxSteps, deadline = this.deadline;
+        this.shrink();
+        try { return fn(); } finally {
+          this.maxSteps = maxSteps;
+          this.deadline = deadline;
+          if (this.spent && (this.kind === 'steps' || this.kind === 'time') && this.steps <= maxSteps && now() <= deadline) {
+            this.spent = null;
+            this.kind = null;
+          }
+        }
       },
       // The rewrite (writing the script back with what was resolved) has
       // a budget of its own, so a script that spent this one still comes
@@ -505,7 +524,235 @@ const ScriptEval = (() => {
     return weak >= 2;
   }
 
-  // A script over this size gets a quarter of the budget (see shrink).
+  // How much of a script is code: its characters outside string literals
+  // and comments, a run of white space counted as one (`code`, about the
+  // size of the script minified), and how much sits in
+  // string literals (`literal`, the longest `longest`). A small decoder
+  // over a large literal, or a dropper padded with comments or blank
+  // lines, is not a large program; the size rules count code. The quotes
+  // and comments are read simply (`lang`: 'js', 'ps' or 'vbs'; a regular
+  // expression literal counts as code), which is enough for a size.
+  function codeSize(text, lang) {
+    if (lang === 'js') return jsCodeSize(text);
+    const n = text.length;
+    let code = 0, literal = 0, longest = 0, i = 0;
+    const lit = (len) => { literal += len; if (len > longest) longest = len; };
+    // To the end of the line.
+    const eol = (from) => { const e = text.indexOf('\n', from); return e < 0 ? n : e; };
+    while (i < n) {
+      const c = text.charCodeAt(i);
+      if (c <= 32) { if (i > 0 && text.charCodeAt(i - 1) > 32) code++; i++; continue; }
+      if (lang === 'ps') {
+        if (c === 35) { i = eol(i); continue; }
+        if (c === 60 && text.charCodeAt(i + 1) === 35) { const e = text.indexOf('#>', i + 2); i = e < 0 ? n : e + 2; continue; }
+        if (c === 64 && (text.charCodeAt(i + 1) === 34 || text.charCodeAt(i + 1) === 39) && (text.charCodeAt(i + 2) === 10 || text.charCodeAt(i + 2) === 13)) {
+          const q = text[i + 1];
+          const e = text.indexOf('\n' + q + '@', i + 2);
+          const end = e < 0 ? n : e + 3;
+          lit(end - i);
+          code++;
+          i = end;
+          continue;
+        }
+        if (c === 34 || c === 39) {
+          let j = i + 1;
+          while (j < n) {
+            const d = text.charCodeAt(j);
+            if (d === c) { if (text.charCodeAt(j + 1) === c) { j += 2; continue; } break; }
+            if (d === 96 && c === 34) { j += 2; continue; }
+            j++;
+          }
+          lit(j - i - 1);
+          code++;
+          i = j + 1;
+          continue;
+        }
+      } else {
+        if (c === 39) { i = eol(i); continue; }
+        if (c === 34) {
+          let j = i + 1;
+          while (j < n) {
+            const d = text.charCodeAt(j);
+            if (d === 34) { if (text.charCodeAt(j + 1) === 34) { j += 2; continue; } break; }
+            if (d === 10) break;
+            j++;
+          }
+          lit(j - i - 1);
+          code++;
+          i = j + 1;
+          continue;
+        }
+      }
+      code++;
+      i++;
+    }
+    return { code, literal, longest };
+  }
+
+  // JavaScript's, read as its lexer reads it: a `/` after a value is
+  // division, elsewhere a regular expression (code) or a comment; a
+  // template's `${…}` is code again, to its matching brace.
+  const JS_REGEX_AFTER = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await']);
+  function jsCodeSize(text) {
+    const n = text.length;
+    let code = 0, literal = 0, longest = 0, i = 0;
+    // What came last: a value (a `/` after it divides), or not.
+    let value = false;
+    // Open `${`: the brace depth each one started at.
+    const tpl = [];
+    let depth = 0;
+    const lit = (len) => { literal += len; if (len > longest) longest = len; };
+    // A template's text from `from` (after a backtick or a `}` that closed
+    // its `${`): to its end, or into a `${`.
+    const template = (from) => {
+      let j = from;
+      while (j < n) {
+        const d = text.charCodeAt(j);
+        if (d === 96) { lit(j - from); value = true; return j + 1; }
+        if (d === 92) { j += 2; continue; }
+        if (d === 36 && text.charCodeAt(j + 1) === 123) { lit(j - from); tpl.push(depth); depth++; value = false; return j + 2; }
+        j++;
+      }
+      lit(n - from);
+      return n;
+    };
+    while (i < n) {
+      const c = text.charCodeAt(i);
+      if (c <= 32) { if (i > 0 && text.charCodeAt(i - 1) > 32) code++; i++; continue; }
+      if (c === 47) {
+        const d = text.charCodeAt(i + 1);
+        if (d === 47) { const e = text.indexOf('\n', i); i = e < 0 ? n : e; continue; }
+        if (d === 42) { const e = text.indexOf('*/', i + 2); i = e < 0 ? n : e + 2; continue; }
+        if (!value) {
+          // A regular expression literal: code, to its closing slash.
+          let j = i + 1, cls = false;
+          while (j < n) {
+            const e = text.charCodeAt(j);
+            if (e === 10) break;
+            if (e === 92) { j += 2; continue; }
+            if (e === 91) cls = true;
+            else if (e === 93) cls = false;
+            else if (e === 47 && !cls) break;
+            j++;
+          }
+          code += j + 1 - i;
+          i = j + 1;
+          value = true;
+          continue;
+        }
+        code++; i++; value = false;
+        continue;
+      }
+      if (c === 34 || c === 39) {
+        let j = i + 1;
+        while (j < n) {
+          const d = text.charCodeAt(j);
+          if (d === c || d === 10) break;
+          if (d === 92) { j += 2; continue; }
+          j++;
+        }
+        lit(j - i - 1);
+        code++;
+        i = j + 1;
+        value = true;
+        continue;
+      }
+      if (c === 96) { code++; i = template(i + 1); continue; }
+      if (c === 123) { depth++; code++; i++; value = false; continue; }
+      if (c === 125) {
+        if (tpl.length && tpl[tpl.length - 1] === depth - 1) { tpl.pop(); depth--; code++; i = template(i + 1); continue; }
+        depth = Math.max(0, depth - 1);
+        code++; i++; value = true;
+        continue;
+      }
+      if (c === 41 || c === 93) { code++; i++; value = true; continue; }
+      // A word or a number: a value, unless it is a keyword after which an
+      // expression starts.
+      if ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 36 || c === 95 || c >= 128) {
+        let j = i + 1;
+        while (j < n) {
+          const d = text.charCodeAt(j);
+          if ((d >= 48 && d <= 57) || (d >= 65 && d <= 90) || (d >= 97 && d <= 122) || d === 36 || d === 95 || d >= 128 || d === 46 && c >= 48 && c <= 57) j++;
+          else break;
+        }
+        code += j - i;
+        value = !(j - i <= 10 && JS_REGEX_AFTER.has(text.slice(i, j)));
+        i = j;
+        continue;
+      }
+      code++; i++; value = false;
+    }
+    return { code, literal, longest };
+  }
+
+  // The shapes of a script that may hide something: running a string,
+  // the host objects droppers use, obfuscator names. A script over LARGE
+  // runs only with one of them, and on a quarter of the budget.
+  const SHAPES = {
+    js: /\beval\s*\(|\bFunction\s*\(|\bActiveXObject\b|\bWScript\.|\bdocument\.write\s*\(|\bexecScript\b|\b_0x[0-9a-f]{4,}\b/,
+    ps: /\b(?:iex|invoke-expression|frombase64string|scriptblock\]::create|invokescript|-bxor|-encodedcommand|set-alias|new-alias)\b|\[char\]\s*[\d$]|`[a-z]`[a-z]|&\s*\(\s*(?:\(\s*)?-join\b|&\s*\(\s*\$|\.\s*\(\s*\$/i,
+    vbs: /\b(?:execute|executeglobal|eval)\b|\bchrw?\$?\s*\(\s*\d|\bcreateobject\b/i,
+  };
+  // A script stopped or skipped says so (`_scriptEvalNote`) when it shows
+  // what libraries do not: Windows Script Host objects or obfuscator.io's
+  // names (JavaScript; `eval`, `Function`, an XMLHTTP fallback, templates
+  // compiled with `new Function` and long literals are all common in
+  // libraries), running a built string or decoding Base64 (PowerShell),
+  // Execute in a script that is VBScript (SQL has EXECUTE too). A library
+  // stopped or skipped is quiet.
+  const TELLS = {
+    js: /\bWScript\.|\bADODB\.Stream\b|\bScripting\.FileSystemObject\b/i,
+    ps: /\b(?:iex|invoke-expression|frombase64string|scriptblock\]::create|invokescript|-bxor|-encodedcommand)\b|\[char\]\s*[\d$]|&\s*\(\s*(?:\(\s*)?-join\b/i,
+    vbs: /\bexecute(?:global)?\b/i,
+  };
+  const VBS_WORDS = /\b(?:dim|wscript|createobject|end\s+sub|end\s+function)\b/i;
+  const OBFUSCATOR_NAME = /\b_0x[0-9a-f]{4,}\b/g; /* safeRegex: builtin */
+  // What runs or fetches what a script built (JavaScript): the WSH
+  // objects that run commands or fetch (XMLHTTP outside a page),
+  // `.Run(` / `.Exec(`, Node's
+  // `child_process` with one of its runners, or
+  // obfuscator.io names (`sinks`); and in a page, `eval` or
+  // `document.write` of a string glued from a literal and something else
+  // (`pageSinks`; libraries' `new Function(code)` template compilers
+  // are left out). A
+  // stop is noted for either, a loop cut short only for the first: a
+  // script that only prints, counts or reads files is not noted. (The
+  // code is read case-sensitively, the ProgIDs are not.)
+  const SINKS_JS_CODE = /\.(?:Run|Exec|ShellExecute)\s*\(/;
+  const SINKS_NODE = /\brequire\s*\(\s*['"](?:node:)?child_process['"]\s*\)/;
+  const SINKS_NODE_RUN = /\b(?:exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\(/;
+  const SINKS_JS_PROGID = /\bWScript\.Shell\b|\bShell\.Application\b|\bWinHttp\.WinHttpRequest\b|\bADODB\.Stream\b/i;
+  // (XMLHTTP in a page is a library's fallback for old browsers, jQuery
+  // 1.x's among them: a sink outside a page only.)
+  const SINKS_XMLHTTP = /\b(?:MSXML2|Microsoft)\.(?:Server)?XMLHTTP\b/i;
+  const PAGE_WORDS = /\b(?:document|window)\s*\./;
+  const PAGE_SINKS = /\b(?:eval|execScript|document\.write(?:ln)?)\s*\(\s*(?:'[^'\n]{0,4096}'|"[^"\n]{0,4096}")\s*\+/;
+  function pageSinks(text) {
+    return PAGE_SINKS.test(text.length > 4194304 ? text.slice(0, 4194304) : text);
+  }
+  function sinks(text, lang) {
+    if (lang !== 'js') return hides(text, lang);
+    const t = text.length > 4194304 ? text.slice(0, 4194304) : text;
+    if (SINKS_JS_CODE.test(t) || SINKS_JS_PROGID.test(t)) return true;
+    if (SINKS_XMLHTTP.test(t) && !PAGE_WORDS.test(t)) return true;
+    if (SINKS_NODE.test(t) && SINKS_NODE_RUN.test(t)) return true;
+    OBFUSCATOR_NAME.lastIndex = 0;
+    let n = 0;
+    while (OBFUSCATOR_NAME.exec(t) && ++n < 5);
+    return n >= 5;
+  }
+
+  function hides(text, lang) {
+    const t = text.length > 4194304 ? text.slice(0, 4194304) : text;
+    if ((TELLS[lang] || TELLS.js).test(t)) return lang !== 'vbs' || VBS_WORDS.test(t);
+    if (lang !== 'js') return false;
+    OBFUSCATOR_NAME.lastIndex = 0;
+    let n = 0;
+    while (OBFUSCATOR_NAME.exec(t) && ++n < 5);
+    return n >= 5;
+  }
+
+  // A script over this much code gets a quarter of the budget (see shrink).
   const LARGE = 64 * 1024;
   // Steps the visit pass may take.
   const VISIT_STEPS = 1_000_000;
@@ -519,6 +766,7 @@ const ScriptEval = (() => {
 
   return {
     BudgetError, makeBudget, sizeOf, own, lastIndex, TextBuf, isStackError, regexShape, regexCost, gramFilter, keywordsIn, iocCore, isText, telling, now, LARGE, VISIT_STEPS,
+    codeSize, hides, sinks, pageSinks, SHAPES,
     TOKEN_BYTES, TREE_BYTES, SLOT_BYTES, OBJECT_BYTES, MAX_NEST, NOVELTY_WORK, NOVEL_TEXT, LAYER_TEXT,
   };
 })();
@@ -544,6 +792,62 @@ Object.assign(EncodedContentDetector.prototype, {
     }
     if (!this._ownScriptEvalBudget) this._ownScriptEvalBudget = ScriptEval.makeBudget();
     return this._ownScriptEvalBudget;
+  },
+
+  // A stop or a skip the evaluation's findings do not show (it revealed
+  // nothing, or it never ran), noted on the file's budget when the script
+  // has the shapes of one that hides something (`ScriptEval.hides`): the
+  // root scan hands each on as a stub (`_scriptEvalIncomplete`), which the
+  // analysis reads as a part not read (`analysisIncomplete`, info: the
+  // verdict does not move, the report says the file was not fully read).
+  // A plain library stopped or skipped for its size is quiet.
+  _scriptEvalNote(lang, what, why) {
+    const eb = this._scriptEvalBudget();
+    const notes = eb.notes || (eb.notes = []);
+    const w = 'the ' + (SCRIPT_LANGS[lang] || SCRIPT_LANGS.js).name + ' evaluation ' + what;
+    if (notes.length >= 8 || notes.some(n => n.what === w)) return;
+    notes.push({ what: w, why: why || '' });
+  },
+
+  // The root scan's stubs for those notes.
+  _scriptEvalIncomplete() {
+    const fb = this._finderBudget;
+    const notes = (fb && fb.scriptEval && fb.scriptEval.notes) || [];
+    return notes.map(n => ({
+      type: 'encoded-content',
+      severity: 'info',
+      encoding: 'script-eval-incomplete',
+      offset: 0,
+      length: 0,
+      decodedSize: 0,
+      decodedBytes: null,
+      chain: ['script-eval-incomplete'],
+      classification: { type: null, ext: null },
+      entropy: 0,
+      hint: n.what + (n.why ? ' (' + n.why + ')' : ''),
+      iocs: [],
+      innerFindings: [],
+      autoDecoded: false,
+      canLoad: false,
+      snippet: '',
+      _detectionOnly: true,
+      _incomplete: { what: n.what, why: n.why },
+    }));
+  },
+
+  // A candidate that stopped, or cut a loop short, and is not worth a
+  // finding: noted when its script shows what libraries do not, or its
+  // run did (member names glued from literal pieces, two or more).
+  // A stop is noted for a script that shows a host's objects, runs or
+  // fetches what it builds (`ScriptEval.sinks`, `pageSinks`) or hides its
+  // names; a loop cut short only for `sinks` and hidden names (a WSH
+  // script that counts and prints is not noted, nor a library that
+  // compiles templates).
+  _scriptEvalStopNote(cand) {
+    const c = cand.counts || {};
+    const strong = cand.sinks || (c.builtKeys || 0) >= 2;
+    if (cand.stopped && (strong || cand.hides || cand.pageSinks)) this._scriptEvalNote(cand.lang, 'stopped before the end', cand.stopped + '; what it had built by then revealed nothing');
+    else if (!cand.stopped && c.loopsCut && strong) this._scriptEvalNote(cand.lang, 'cut a loop short', 'a loop ran on past the steps it was given; what it builds is not known');
   },
 
   // What evaluating revealed that the source does not say: indicators
@@ -676,7 +980,7 @@ Object.assign(EncodedContentDetector.prototype, {
     const launched = await this._scriptEvalLaunches(cand, sourceText);
     const revealed = nov.iocs.length > 0 || ScriptEval.telling(nov.keywords) || launched.some(f => f.severity !== 'info');
     const tableOnly = !revealed && ((cand.computedKeys || 0) >= 5 || (cand.builtNames || 0) >= 1 || launched.length > 0);
-    if (!revealed && !tableOnly) return null;
+    if (!revealed && !tableOnly) { this._scriptEvalStopNote(cand); return null; }
     const L = SCRIPT_LANGS[cand.lang] || SCRIPT_LANGS.js;
     const langName = L.name;
     const cls = { type: langName, ext: L.ext };
@@ -772,7 +1076,8 @@ Object.assign(EncodedContentDetector.prototype, {
       chain: [technique, langName],
       classification: cls,
       entropy: this._shannonEntropyBytes(bytes),
-      hint: cand.stopped ? 'Evaluation stopped early (' + cand.stopped + '): what was resolved before it is shown' : undefined,
+      hint: cand.stopped ? 'Evaluation stopped early (' + cand.stopped + '): what was resolved before it is shown'
+        : (cand.counts && cand.counts.loopsCut) ? 'A loop was cut short: what it builds is not shown' : undefined,
       iocs,
       innerFindings: inner,
       autoDecoded: true,

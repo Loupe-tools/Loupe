@@ -3,9 +3,11 @@
 // hostile_scripts.js — the hostile PowerShell and cmd.exe cases
 // (tests/helpers/hostile-scripts.js) through the whole decoder pass, one
 // case per process, with the time it took and the peak memory. `scan`
-// cases are the ones for the pattern decoders, each with its format tag.
+// cases are the ones for the pattern decoders, `js` the JavaScript
+// evaluator's, each with its format tag.
 //
 //   node scripts/misc/hostile_scripts.js ps 'a range of a billion'   # one case
+//   node scripts/misc/hostile_scripts.js js 'a megabyte of slashes'
 //   node scripts/misc/hostile_scripts.js --all                        # every case, a table
 //
 // With --all each case runs in a process of its own under a memory cap
@@ -19,7 +21,7 @@ const path = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
 
 const REPO = path.resolve(__dirname, '..', '..');
-const { PS, CMD, SCAN } = require(path.join(REPO, 'tests', 'helpers', 'hostile-scripts.js'));
+const { PS, CMD, SCAN, JS } = require(path.join(REPO, 'tests', 'helpers', 'hostile-scripts.js'));
 
 async function one(lang, name) {
   const D = require(path.join(REPO, 'scripts', 'misc', 'deobf_depth.js'));
@@ -28,7 +30,7 @@ async function one(lang, name) {
     process.stdout.write(JSON.stringify({ ms: 0 }) + '\n');
     return;
   }
-  const o = lang === 'scan' ? SCAN[name] : null;
+  const o = lang === 'scan' ? SCAN[name] : lang === 'js' ? JS[name] : null;
   const src = o ? o.src() : (lang === 'ps' ? PS : CMD)[name]();
   const det = new L.EncodedContentDetector();
   const t0 = Date.now();
@@ -59,7 +61,7 @@ function all() {
   const base = run('baseline', '');
   console.log('baseline peak ' + Math.round(base.peakKB / 1024) + ' MB');
   const rows = [];
-  for (const [lang, table] of [['ps', PS], ['cmd', CMD], ['scan', SCAN]]) {
+  for (const [lang, table] of [['ps', PS], ['cmd', CMD], ['scan', SCAN], ['js', JS]]) {
     for (const name of Object.keys(table)) {
       const r = run(lang, name);
       const over = r.peakKB ? Math.round((r.peakKB - base.peakKB) / 1024) : null;
