@@ -708,7 +708,8 @@ const ScriptEval = (() => {
   const VBS_WORDS = /\b(?:dim|wscript|createobject|end\s+sub|end\s+function)\b/i;
   const OBFUSCATOR_NAME = /\b_0x[0-9a-f]{4,}\b/g; /* safeRegex: builtin */
   // What runs or fetches what a script built (JavaScript): the WSH
-  // objects that run commands or fetch, `.Run(` / `.Exec(`, or
+  // objects that run commands or fetch, `.Run(` / `.Exec(`, Node's
+  // `child_process` with one of its runners, or
   // obfuscator.io names (`sinks`); and in a page, `eval` or
   // `document.write` of a string glued from a literal and something else
   // (`pageSinks`; libraries' `new Function(code)` template compilers
@@ -717,6 +718,8 @@ const ScriptEval = (() => {
   // script that only prints, counts or reads files is not noted. (The
   // code is read case-sensitively, the ProgIDs are not.)
   const SINKS_JS_CODE = /\.(?:Run|Exec|ShellExecute)\s*\(/;
+  const SINKS_NODE = /\brequire\s*\(\s*['"](?:node:)?child_process['"]\s*\)/;
+  const SINKS_NODE_RUN = /\b(?:exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\(/;
   const SINKS_JS_PROGID = /\bWScript\.Shell\b|\bShell\.Application\b|\b(?:MSXML2|Microsoft)\.(?:Server)?XMLHTTP\b|\bWinHttp\.WinHttpRequest\b|\bADODB\.Stream\b/i;
   const PAGE_SINKS = /\b(?:eval|execScript|document\.write(?:ln)?)\s*\(\s*(?:'[^'\n]{0,4096}'|"[^"\n]{0,4096}")\s*\+/;
   function pageSinks(text) {
@@ -726,6 +729,7 @@ const ScriptEval = (() => {
     if (lang !== 'js') return hides(text, lang);
     const t = text.length > 4194304 ? text.slice(0, 4194304) : text;
     if (SINKS_JS_CODE.test(t) || SINKS_JS_PROGID.test(t)) return true;
+    if (SINKS_NODE.test(t) && SINKS_NODE_RUN.test(t)) return true;
     OBFUSCATOR_NAME.lastIndex = 0;
     let n = 0;
     while (OBFUSCATOR_NAME.exec(t) && ++n < 5);
