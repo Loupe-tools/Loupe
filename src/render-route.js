@@ -238,6 +238,9 @@ const RenderRoute = {
     const sizeOf = (entries) => entries.reduce((n, x) => n + (x.usize || 0), 0);
     if (onTop) {
       member('ZIP archive at byte ' + res.start, sizeOf(res.entries), archive(res.entries));
+      // The program's own listing of what it carries leaves these bytes
+      // to this member (src/exe-contents.js).
+      out.claim = { start: res.start, end: bytes.length - (res.trailing || 0), by: 'zip', label: 'a ZIP archive, read as ZIP readers read it', path: '[ZIP archive at byte ' + res.start + ']' };
     } else if (res.rebuilt || res.prefix) {
       if (res.entries.length) {
         const rebuilt = ZipRecover.build(bytes, res.entries);
@@ -434,6 +437,8 @@ const RenderRoute = {
       rctx = RendererRegistry.makeContext(file, dispatchBuffer);
       decision = RendererRegistry.detect(rctx);
     }
+    // The region that archive covers, for an executable's own listing.
+    if (zipRead && zipRead.claim) rctx.exeClaims = [zipRead.claim];
     let dispatchId = decision.id;
     let handler = app._rendererDispatch[dispatchId] || app._rendererDispatch.plaintext;
 

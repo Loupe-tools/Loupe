@@ -424,6 +424,29 @@ const ReportFacts = (() => {
     out.table('autoit.calls', 'Built-in functions called', ['Function', 'Calls'], arr(m.calls).map(([k, n]) => [str(k), n]), { detail: true });
   }
 
+  // What a PE / ELF / Mach-O carries (`exeInfo.contents`,
+  // src/exe-contents.js): the files inside it by where they came from,
+  // the resources and overlay pieces listed, and what was not listed and
+  // why.
+  function exeContents(out, f) {
+    const c = f.exeInfo && f.exeInfo.contents;
+    if (!c) return;
+    const counts = c.counts || {};
+    const by = Object.keys(counts).filter(k => counts[k]).sort().map(k => k + ' ' + counts[k]);
+    const notListed = arr(c.notListed);
+    out.fields('exe.contents', 'What it carries', [
+      ['Files inside', c.total || 0],
+      ['By source', by.length ? by.join(', ') : null],
+      ['Not listed', notListed.length || null],
+      ['Read only in part', join(c.limits, '; ')],
+      ['Listed for the contents scan', c.cut ? c.cut.listed + ' of ' + c.cut.found : null],
+    ]);
+    out.table('exe.contents.listed', 'Resources and overlay listed as files', ['File', 'From', 'Offset', 'Size', 'What', 'Same bytes elsewhere'],
+      arr(c.listed).map(x => [str(x.path), str(x.source), hx(x.offset), x.size, str(x.what) + (x.note ? ' (' + x.note + ')' : ''), x.aliases || null]));
+    out.table('exe.contents.notListed', 'Carried, not listed as a file', ['What', 'Offset', 'Size', 'Why'],
+      notListed.map(x => [str(x.what), hx(x.offset), typeof x.size === 'number' ? x.size : null, str(x.why)]));
+  }
+
   // Python bytecode (`pycInfo`, src/renderers/pyc-renderer.js).
   function pyc(out, f) {
     const p = f.pycInfo;
@@ -853,7 +876,7 @@ const ReportFacts = (() => {
   }
 
   const PRODUCERS = Object.freeze([
-    triage, pe, dotnet, elf, macho, pythonPacked, autoit, pyc, mitre, autoExec, x509, jar, clickOnce, msix, browserExt, msi, html, hta,
+    triage, pe, dotnet, elf, macho, pythonPacked, autoit, exeContents, pyc, mitre, autoExec, x509, jar, clickOnce, msix, browserExt, msi, html, hta,
     relabel, mof, xslt, scf, libraryMs, wasm, pcap, recorded,
   ]);
 
