@@ -104,10 +104,13 @@ const Bzip2 = (() => {
 
   function isBzip2(b) {
     if (!b || b.length < 10 || !isMagic(b, 0)) return false;
-    const m = [b[4], b[5], b[6], b[7], b[8], b[9]];
-    const blk = [0x31, 0x41, 0x59, 0x26, 0x53, 0x59], end = [0x17, 0x72, 0x45, 0x38, 0x50, 0x90];
-    return m.every((x, i) => x === blk[i]) || m.every((x, i) => x === end[i]);
+    let blk = true, fin = true;
+    for (let i = 0; i < 6; i++) { blk = blk && b[4 + i] === BLOCK_MAGIC[i]; fin = fin && b[4 + i] === END_MAGIC[i]; }
+    return blk || fin;
   }
+
+  const BLOCK_MAGIC = [0x31, 0x41, 0x59, 0x26, 0x53, 0x59];   // the digits of pi
+  const END_MAGIC = [0x17, 0x72, 0x45, 0x38, 0x50, 0x90];     // of the square root of pi
 
   const PH_HEADER = 0, PH_MARKER = 1, PH_OUTPUT = 2, PH_AFTER = 3;
 
@@ -174,7 +177,7 @@ const Bzip2 = (() => {
     /** Drops the bits left in the current byte. */
     _align() { this._bc &= ~7; }
 
-    _truncated(what) { return this._fail(ERR.TRUNCATED, `the bzip2 ${what} is cut short`); }
+    _truncated(what) { return this._fail(ERR.TRUNCATED, `the bzip2 stream is cut short (in ${what})`); }
     _corrupt(why) { return this._fail(ERR.CORRUPT, `the bzip2 data is corrupt: ${why}`); }
 
     // ── The contract's step ───────────────────────────────────────────────
@@ -207,7 +210,7 @@ const Bzip2 = (() => {
       const b = this._in, p = this._bytePos();
       if (p + 4 > b.length) {
         const rest = b.length - p;
-        if (rest <= 0 || (b[p] === 0x42 && (rest < 2 || b[p + 1] === 0x5A) && (rest < 3 || b[p + 2] === 0x68))) return this._truncated('stream header');
+        if (rest <= 0 || (b[p] === 0x42 && (rest < 2 || b[p + 1] === 0x5A) && (rest < 3 || b[p + 2] === 0x68))) return this._truncated('its header');
         return this._fail(ERR.CORRUPT, 'not a bzip2 stream (no \'BZh\' header with a block size)');
       }
       if (!isMagic(b, p)) return this._fail(ERR.CORRUPT, 'not a bzip2 stream (no \'BZh\' header with a block size)');
@@ -224,16 +227,24 @@ const Bzip2 = (() => {
       if (!this._work(Codecs.WORK_UNIT)) return false;
       if (this._nsis) {
         const m = this._bits(8);
-        if (m < 0) return this._truncated('stream');
+        if (m < 0) return this._truncated('a block marker');
         if (m === 0x17) { this.consumed = this._p - (this._bc >> 3); this._phase = PH_AFTER; return true; }
         if (m !== 0x31) return this._corrupt(`block marker 0x${m.toString(16)} is neither a block (0x31) nor the end (0x17)`);
         return this._block();
       }
-      const hi = this._bits(24), lo = hi < 0 ? -1 : this._bits(24);
-      if (lo < 0) return this._truncated('stream');
-      if (hi === 0x177245 && lo === 0x385090) {
+      // Six bytes, each checked as it comes (as libbzip2 does): a wrong
+      // byte is corrupt even when the rest of the marker is missing.
+      let blk = true, fin = true;
+      for (let i = 0; i < 6; i++) {
+        const m = this._bits(8);
+        if (m < 0) return this._truncated('a block marker');
+        blk = blk && m === BLOCK_MAGIC[i];
+        fin = fin && m === END_MAGIC[i];
+        if (!blk && !fin) return this._corrupt('a block does not start with the block marker');
+      }
+      if (fin) {
         const c = this._bits(16), d = c < 0 ? -1 : this._bits(16);
-        if (d < 0) return this._truncated('stream CRC');
+        if (d < 0) return this._truncated('the stream CRC');
         const stored = ((c << 16) | d) >>> 0;
         if (stored !== (this._combined >>> 0)) return this._fail(ERR.CORRUPT, 'the bzip2 stream CRC does not match its blocks');
         this._align();
@@ -241,12 +252,11 @@ const Bzip2 = (() => {
         this._phase = PH_AFTER;
         return true;
       }
-      if (hi !== 0x314159 || lo !== 0x265359) return this._corrupt('a block does not start with the block marker');
       const c = this._bits(16), d = c < 0 ? -1 : this._bits(16);
-      if (d < 0) return this._truncated('block header');
+      if (d < 0) return this._truncated('a block header');
       this._storedCrc = ((c << 16) | d) >>> 0;
       const rnd = this._bits(1);
-      if (rnd < 0) return this._truncated('block header');
+      if (rnd < 0) return this._truncated('a block header');
       if (rnd === 1) return this._fail(ERR.UNSUPPORTED, 'a bzip2 block is randomised (a deprecated form only bzip2 0.9.0 and older wrote), which Loupe does not decode');
       return this._block();
     }
@@ -259,7 +269,7 @@ const Bzip2 = (() => {
       if (isMagic(b, p)) { this._p = p; this._bb = 0; this._bc = 0; this._phase = PH_HEADER; return true; }
       // The start of a magic, then the end of the input: a stream cut short.
       const rest = b.length - p;
-      if (rest < 4 && b[p] === 0x42 && (rest < 2 || b[p + 1] === 0x5A) && (rest < 3 || b[p + 2] === 0x68)) return this._truncated('stream header');
+      if (rest < 4 && b[p] === 0x42 && (rest < 2 || b[p + 1] === 0x5A) && (rest < 3 || b[p + 2] === 0x68)) return this._truncated('its header');
       this.trailing = rest;
       return this._end();
     }
@@ -269,26 +279,28 @@ const Bzip2 = (() => {
       const startByte = this._bytePos();
       const nblockMax = this.level * 100000;
       const op = this._bits(24);
-      if (op < 0) return this._truncated('block header');
+      if (op < 0) return this._truncated('a block header');
       const origPtr = op;
+      // As libbzip2 checks it here: no block of this level reaches it.
+      if (origPtr >= nblockMax) return this._corrupt('the origin pointer is past the largest block the stream\'s level allows');
       // The map of bytes in use: 16 bits, then 16 for each set bit.
       const used16 = this._bits(16);
-      if (used16 < 0) return this._truncated('block header');
+      if (used16 < 0) return this._truncated('a block header');
       const seq = this._seq;
       let nInUse = 0;
       for (let i = 0; i < 16; i++) {
         if (!(used16 & (0x8000 >>> i))) continue;
         const u = this._bits(16);
-        if (u < 0) return this._truncated('block header');
+        if (u < 0) return this._truncated('a block header');
         for (let j = 0; j < 16; j++) if (u & (0x8000 >>> j)) seq[nInUse++] = i * 16 + j;
       }
       if (nInUse === 0) return this._corrupt('a block uses no byte values');
       const alpha = nInUse + 2;
       const nGroups = this._bits(3);
-      if (nGroups < 0) return this._truncated('block header');
+      if (nGroups < 0) return this._truncated('a block header');
       if (nGroups < 2 || nGroups > MAX_GROUPS) return this._corrupt(`a block has ${nGroups} Huffman tables (2 to 6 are allowed)`);
       let nSel = this._bits(15);
-      if (nSel < 0) return this._truncated('block header');
+      if (nSel < 0) return this._truncated('a block header');
       if (nSel < 1) return this._corrupt('a block has no selectors');
       // Selectors, move-to-front coded in unary; past 18,002 read and dropped.
       const sel = this._sel;
@@ -297,7 +309,7 @@ const Bzip2 = (() => {
         let j = 0;
         for (;;) {
           const bit = this._bits(1);
-          if (bit < 0) return this._truncated('selectors');
+          if (bit < 0) return this._truncated('the selectors');
           if (bit === 0) break;
           if (++j >= nGroups) return this._corrupt('a selector names a table the block does not have');
         }
@@ -318,16 +330,16 @@ const Bzip2 = (() => {
       const lens = this._lens;
       for (let t = 0; t < nGroups; t++) {
         let cur = this._bits(5);
-        if (cur < 0) return this._truncated('Huffman tables');
+        if (cur < 0) return this._truncated('the Huffman tables');
         const o = t * MAX_ALPHA;
         for (let i = 0; i < alpha; i++) {
           for (;;) {
             if (cur < 1 || cur > MAX_LEN) return this._corrupt(`a Huffman code length is ${cur} (1 to 20 are allowed)`);
             const bit = this._bits(1);
-            if (bit < 0) return this._truncated('Huffman tables');
+            if (bit < 0) return this._truncated('the Huffman tables');
             if (bit === 0) break;
             const dir = this._bits(1);
-            if (dir < 0) return this._truncated('Huffman tables');
+            if (dir < 0) return this._truncated('the Huffman tables');
             cur += dir === 0 ? 1 : -1;
           }
           lens[o + i] = cur;
@@ -469,7 +481,7 @@ const Bzip2 = (() => {
       this._p = end;
     }
 
-    _truncSym() { this._truncated('block'); return -1; }
+    _truncSym() { this._truncated('a block\'s data'); return -1; }
 
     _grow(need, nblockMax) {
       let n = this._tt.length;
