@@ -1393,7 +1393,7 @@ const JsEval = (() => {
       if (isT(o, 'arr')) {
         if (!w.vals.lens.has(o)) w.vals.lens.set(o, o.a.length);
         if (key === 'length' || !/^(?:0|[1-9]\d{0,7})$/.test(key) || +key >= w.vals.lens.get(o)) { w.vals.bulk.add(o); return; }
-      } else if (!isT(o, 'obj') && !isT(o, 'fn')) { w.vals.bulk.add(o); return; }
+      } else if (!isT(o, 'obj') && !isT(o, 'fn') && !isT(o, 'native') && !isT(o, 'host')) { w.vals.bulk.add(o); return; }
       this.heldVal(w.vals.objs, o, key, old, v);
     }
 
@@ -1435,16 +1435,27 @@ const JsEval = (() => {
       for (const o of w.objs) {
         const m = w.vals.objs.get(o);
         if (w.vals.bulk.has(o) || !m) { this.lose(o); continue; }
-        if (o.t !== 'obj' && o.t !== 'fn' && o.t !== 'arr') { this.lose(o); continue; }
+        if (o.t !== 'obj' && o.t !== 'fn' && o.t !== 'arr' && o.t !== 'native' && o.t !== 'host') { this.lose(o); continue; }
         const vals = new Map();
         for (const [k, r] of m) {
-          const v = pick(r);
+          let v = pick(r);
           if (o.t === 'arr' && maybeMissing(v)) { vals.clear(); this.lose(o); break; }
+          // (A name it may not have had, no longer said to be missing:
+          // which names it has is not known. A built-in's or a
+          // prototype's: that name not known, `mergeStates`.)
+          if (!maybeMissing(v) && r.list.some(x => x === MISSING || maybeMissing(x))) {
+            if (o.t === 'native' || o.t === 'host') v = unk(LOST);
+            else { vals.clear(); this.lose(o); break; }
+          }
           vals.set(k, v);
         }
         if (o.t === 'unk') continue;
         this.touch(o);
-        for (const [k, v] of vals) { if (o.t === 'arr') o.a[+k] = v; else if (maybeMissing(v) && !v.may.some(x => x !== MISSING)) { o.p.delete(k); keysChanged(o.p); } else { o.p.set(k, v); markMissing(o.p, v); } }
+        for (const [k, v] of vals) {
+          // (A prototype's name: what values of that kind have.)
+          if (o.t === 'host' && o.proto) this.loseBuiltins(k, o.proto);
+          if (o.t === 'arr') o.a[+k] = v; else if (maybeMissing(v) && !v.may.some(x => x !== MISSING)) { o.p.delete(k); keysChanged(o.p); } else { o.p.set(k, v); markMissing(o.p, v); }
+        }
       }
     }
 
@@ -1547,6 +1558,13 @@ const JsEval = (() => {
     // An object whose state is not known: whoever holds it sees an
     // unknown value.
     lose(o) {
+      // (A built-in or a host object stays itself: what it holds is not
+      // known, `anyKey`. `String` lost would no longer be the constructor
+      // whose prototype strings have.)
+      // (A prototype: the names written to it are each marked as changed,
+      // `loseBuiltins`; what they hold is not known.)
+      if (o.t === 'host' && o.proto) { this.touch(o); for (const k of Array.from(o.p.keys())) o.p.set(k, unk(LOST)); return; }
+      if (o.t === 'native' || o.t === 'host') { this.anyKey(o); return; }
       this.touch(o);
       if (o.t !== 'unk') o.was = o.t;
       o.t = 'unk';
@@ -1600,7 +1618,8 @@ const JsEval = (() => {
       if (this.platform && this.platform.all) return unk(node);
       for (const k of [kind, 'Object']) {
         const pr = this.protos.get(k);
-        if (pr && pr.p.has(key)) return pr.p.get(key);
+        // (One an arm may not have written: not known.)
+        if (pr && pr.p.has(key)) { const v = pr.p.get(key); return maybeMissing(v) ? unk(node) : v; }
         if (k === 'Object') break;
       }
       return unk(node);
@@ -2355,9 +2374,11 @@ const JsEval = (() => {
       return r && r.brk && !r.label ? null : r;
     }
 
-    // The cases of `sw` from `from` on, in one block.
+    // The cases of `sw` from `from` on, in one block. (Its function
+    // declarations, in any case, are made as the block starts.)
     execCases(sw, from, scope) {
       const inner = this.scope(scope, false);
+      for (const c of sw.cases) this.hoistBlock(c.body, inner);
       try {
         for (let i = from; i < sw.cases.length; i++) {
           const r = this.execList(sw.cases[i].body, inner);
@@ -2477,7 +2498,7 @@ const JsEval = (() => {
       const s0 = states[0];
       if (states.every(x => this.sameSnap(s0, x))) return s0;
       if (s0.t === 'unk' || s0.t === 're') return null;
-      const keysMay = !strict && (s0.t === 'obj' || s0.t === 'fn');
+      const keysMay = !strict && (s0.t === 'obj' || s0.t === 'fn' || s0.t === 'native' || s0.t === 'host');
       for (const x of states) {
         if (x.t !== s0.t || x.node !== s0.node || !x.a !== !s0.a || !x.p !== !s0.p) return null;
         if (x.a && x.a.length !== s0.a.length) return null;
@@ -2502,8 +2523,13 @@ const JsEval = (() => {
         for (const k of out.p.keys()) {
           const vals = states.map(x => (x.p.has(k) ? x.p.get(k) : MISSING));
           if (vals.includes(MISSING) && !keysMay) return null;
-          out.p.set(k, vals.every(v => v !== MISSING && this.same(v, vals[0])) ? vals[0] : vary(vals));
-          markMissing(out.p, out.p.get(k));
+          let v = vals.every(x => x !== MISSING && this.same(x, vals[0])) ? vals[0] : vary(vals);
+          // (One that may be missing and is no longer said to be: which
+          // names the object has is not known. A built-in's or a
+          // prototype's: that name not known, what it reads is not.)
+          if (!maybeMissing(v) && vals.some(x => x === MISSING || maybeMissing(x))) { if (s0.t === 'native' || s0.t === 'host') v = unk(LOST); else return null; }
+          out.p.set(k, v);
+          markMissing(out.p, v);
         }
       }
       return out;
@@ -2945,15 +2971,20 @@ const JsEval = (() => {
       switch (node.k) {
         case 'lit': return node.v;
         case 'tpl': {
-          let s = node.parts[0];
+          // (A part not known: the parts after it still run, and are
+          // converted, as the engine does unless that part's conversion
+          // throws.)
+          let s = node.parts[0], lost = false;
           for (let i = 0; i < node.exprs.length; i++) {
-            const h = this.tmp(s);
+            const h = !lost && this.tmp(s);
             const v = h ? this.evHolding(h, node.exprs[i], scope) : this.ev(node.exprs[i], scope);
-            if (isUnk(v) || isT(v, 'part')) fail();
+            if (isUnk(v) || isT(v, 'part')) { if (!lost) { lost = true; this.mayThrow(); } continue; }
+            if (lost) { this.convMaybe(v); continue; }
             const t = toStr(this.toPrim(v, 'string'));
             if (s.length + t.length + node.parts[i + 1].length > this.b.maxString) fail();
             s += t + node.parts[i + 1];
           }
+          if (lost) fail();
           return s;
         }
         case 'relit': return this.makeRegex(node.body, node.flags);
@@ -3057,7 +3088,7 @@ const JsEval = (() => {
           const o = this.ev(node.x.obj, scope);
           const k = node.x.computed ? this.ev(node.x.prop, scope) : node.x.prop.v;
           if (unkKey(k)) { this.anyKey(o); return unk(node); }
-          if (isUnk(o)) { if (!lostObj(o)) this.unfollowed++; return unk(node); }
+          if (isUnk(o)) { if (!lostObj(o)) this.unfollowed++; this.convMaybe(k); return unk(node); }
           let key;
           try { key = this.keyOf(k); } catch (e) { if (e === FAIL) this.anyKey(o); throw e; }
           if (o === this.globalObj) { this.setVar(key, unk(node), this.global); return unk(node); }
@@ -3140,7 +3171,7 @@ const JsEval = (() => {
         }
         if (unkKey(k)) { this.anyKey(o); return; }
         // (A write through a value not known: not followed.)
-        if (isUnk(o)) { if (!lostObj(o)) this.unfollowed++; return; }
+        if (isUnk(o)) { if (!lostObj(o)) this.unfollowed++; this.convMaybe(k); return; }
         this.setProp(o, k, v);
       }
     }
@@ -3269,6 +3300,35 @@ const JsEval = (() => {
       return acc;
     }
 
+    // A conversion the engine may or may not make (what is on the other
+    // side is not known: an object that `null` or a string, `==` that
+    // compares objects without converting): the script's own
+    // `valueOf` / `toString` / `join` it would call run as arms, each
+    // once at most; a value whose conversion runs none of its code needs
+    // nothing.
+    convMaybe(v) {
+      if (!v || typeof v !== 'object') return;
+      const fns = [];
+      if ((isT(v, 'obj') || isT(v, 'fn')) && customPrim(v)) {
+        for (const n of ['Symbol.toPrimitive', 'valueOf', 'toString']) {
+          const f = this.ownOrInherited(v, n);
+          if (isUnk(f)) { this.havoc(this.global, false); return; }
+          if (isT(f, 'fn') || isT(f, 'native')) fns.push(f);
+        }
+      } else if (isT(v, 'arr') && ownPrim(v)) {
+        for (const n of ['Symbol.toPrimitive', 'valueOf', 'toString', 'join']) {
+          const f = v.p.get(n);
+          if (isUnk(f)) { this.havoc(this.global, false); return; }
+          if (isT(f, 'fn') || isT(f, 'native')) fns.push(f);
+        }
+      }
+      for (const f of fns) {
+        let g = f;
+        while (g && g.t === 'native' && g.of) g = g.of;
+        this.branchUnknown([{ k: 'xcall', f, o: v, args: [], node: LOST }], true, (g && g.scope) || this.global);
+      }
+    }
+
     // A property's name from `k` (the engine's ToPropertyKey).
     keyOf(k) {
       if (typeof k === 'string') return k;
@@ -3350,6 +3410,10 @@ const JsEval = (() => {
 
     binop(op, a, b) {
       if (isUnk(a) || isUnk(b)) {
+        // (The other side's conversion, maybe: `in` converts the name when
+        // what it looks in is an object; `===` and `instanceof` convert
+        // nothing.)
+        if (op !== '===' && op !== '!==' && op !== 'instanceof') { if (op === 'in') { if (isUnk(b)) this.convMaybe(a); } else this.convMaybe(isUnk(a) ? b : a); }
         // (A comparison true, or false, for every value each side may be.)
         if (CMP_OPS.has(op) && (a && a.may || b && b.may)) {
           const xs = mayVals(a), ys = mayVals(b);
@@ -3596,6 +3660,10 @@ const JsEval = (() => {
         // `JSON.parse` with a reviver.)
         const base = node.callee && node.callee.obj;
         if (base && base.k === 'id' && ES_GLOBALS.has(base.name) && !this.lookup(base.name, scope)) { this.unmodelledBuiltin(args); return unk(node); }
+        // (The name, and the arguments a string's or an array's method
+        // would convert: maybe.)
+        if (!unkKey(k)) this.convMaybe(k);
+        for (const x of args) this.convMaybe(x);
         this.unfollowedCall(args);
         return unk(node);
       }
@@ -3686,7 +3754,7 @@ const JsEval = (() => {
       if (isUnk(o) && o.may && k === 'length' && o.may.every(x => typeof x === 'string' && x.length === o.may[0].length)) return o.may[0].length;
       // (Reading a property of a value not known may throw: it may be
       // null.)
-      if (isUnk(o)) { this.mayThrow(); return unk(node); }
+      if (isUnk(o)) { this.mayThrow(); this.convMaybe(k); return unk(node); }
       if (unkKey(k)) return unk(node);
       const key = this.keyOf(k);
       // What a value inherits: its prototype, its constructor; a name a
@@ -3747,7 +3815,8 @@ const JsEval = (() => {
           let q = o.proto;
           for (let i = 0; q !== undefined; i++, q = q.proto) {
             if (!isT(q, 'obj') || i > 64) return unk(node);
-            if (q.p.has(key)) return q.p.get(key);
+            // (One the prototype may not have: it, or what is further up.)
+            if (q.p.has(key)) { const v = q.p.get(key); if (maybeMissing(v)) return unk(node); return v; }
             if (key === 'constructor' && q.ctorOf) return q.ctorOf;
           }
           if (key === 'constructor') return this.builtins.get('Object');
@@ -3757,7 +3826,7 @@ const JsEval = (() => {
         if (INHERITED.has(key)) return unk(node);
         return undefined;
       }
-      if (isT(o, 'host')) return o.p.has(key) ? o.p.get(key) : this.hostGet(o, key, node);
+      if (isT(o, 'host')) { if (!o.p.has(key)) return this.hostGet(o, key, node); const v = o.p.get(key); return maybeMissing(v) ? unk(node) : v; }
       if (isT(o, 're')) {
         if (key === 'source') return o.src;
         if (key === 'lastIndex') return o.re.lastIndex;
