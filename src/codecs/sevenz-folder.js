@@ -15,8 +15,8 @@
 //     packs:  Uint8Array per entry of `packed`, in that order.
 //   SevenZFolder.methodName(id) → 'LZMA', 'BCJ2', 'AES', … or the hex id.
 //
-// Coders: Copy, LZMA, LZMA2, BCJ (x86), BCJ2, PPC, IA64, ARM, ARMT, SPARC,
-// ARM64, Delta. Anything else stops the stream with 'unsupported' and
+// Coders: Copy, LZMA, LZMA2, BZip2, BCJ (x86), BCJ2, PPC, IA64, ARM, ARMT,
+// SPARC, ARM64, Delta. Anything else stops the stream with 'unsupported' and
 // `error.method` set to its name (AES: the archive is encrypted).
 // `opts.coders` ({ name: (inputs, props, outSize, opts) → stream }) adds or
 // replaces coders by method name.
@@ -24,9 +24,9 @@
 // The whole graph is checked before anything is decoded
 // (`SevenZFolder.check`): coder and stream counts, every method known,
 // each input and output bound once, no loop, and what decoding it would
-// hold. LZMA and LZMA2 read their input from bytes: when another coder
-// feeds one, that coder's output (its declared size, exactly) is read
-// whole first. The sum of those held outputs across the folder is at most
+// hold. LZMA, LZMA2 and BZip2 read their input from bytes: when another
+// coder feeds one, that coder's output (its declared size, exactly) is
+// read whole first. The sum of those held outputs across the folder is at most
 // `opts.holdCap` (default 64 MiB), and the windows of all its LZMA and
 // LZMA2 coders at most `opts.windowTotal` (default twice the window cap):
 // past either the folder stops ('budget' / 'window') before decoding.
@@ -35,8 +35,9 @@
 // Memory held while a folder decodes, then, is at most twice holdCap plus
 // 1 MiB (a stage's pieces and their join, at the moment it is joined: in
 // heap bytes, however the stage's input is cut) + windowTotal
-// + the probability tables (≤ 6 MiB per LZMA coder) + one slice per
-// stream, whatever the folder declares.
+// + the probability tables (≤ 6 MiB per LZMA coder) + under 5 MiB per
+// BZip2 coder (its block, bzip2.js) + one slice per stream, whatever the
+// folder declares.
 // ════════════════════════════════════════════════════════════════════════════
 
 const SevenZFolder = (() => {
@@ -75,8 +76,11 @@ const SevenZFolder = (() => {
 
   const u32le = (p) => (p && p.length >= 4 ? (p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24)) >>> 0 : 0);
 
-  const ONE_INPUT = new Set(['Copy', 'LZMA', 'LZMA2', 'BCJ', 'PPC', 'IA64', 'ARM', 'ARMT', 'SPARC', 'ARM64', 'Delta']);
-  const HOLDS_INPUT = new Set(['LZMA', 'LZMA2']);
+  const ONE_INPUT = new Set(['Copy', 'LZMA', 'LZMA2', 'BZip2', 'BCJ', 'PPC', 'IA64', 'ARM', 'ARMT', 'SPARC', 'ARM64', 'Delta']);
+  // Coders that read their input as bytes (held whole when another coder
+  // feeds them); the first two keep a window as well.
+  const HOLDS_INPUT = new Set(['LZMA', 'LZMA2', 'BZip2']);
+  const HAS_WINDOW = new Set(['LZMA', 'LZMA2']);
 
   /** The window an LZMA / LZMA2 coder would keep, from its properties and
    *  declared output; -1 when its properties are not valid. */
@@ -161,9 +165,11 @@ const SevenZFolder = (() => {
       state[k] = 1;
       const n = names[k], c = coders[k];
       if (HOLDS_INPUT.has(n) && !custom(n)) {
-        const w = windowOf(n, c.props instanceof Uint8Array ? c.props : new Uint8Array(0), sizeOf(j), o);
-        if (w < 0) return stop(ERR.CORRUPT, `the 7z ${n} coder's properties are not valid`, n);
-        windows += w;
+        if (HAS_WINDOW.has(n)) {
+          const w = windowOf(n, c.props instanceof Uint8Array ? c.props : new Uint8Array(0), sizeOf(j), o);
+          if (w < 0) return stop(ERR.CORRUPT, `the 7z ${n} coder's properties are not valid`, n);
+          windows += w;
+        }
         const f = feeder[inBase[k]];
         if (f >= 0) {
           const s = sizeOf(f);
@@ -289,6 +295,14 @@ const SevenZFolder = (() => {
         const r = bytesOf(inputs[0]);
         if (r.error) return failed(r.error.code, r.error.message, r.error.method);
         return Lzma.lzma2(r.bytes, { dictProp: props[0], outSize }, o);
+      }
+      case 'BZip2': {
+        // A whole bzip2 stream (7-Zip writes 'BZh' and its blocks; it
+        // decodes concatenated streams too). The declared size is held by
+        // the caller (Sized above, or the folder's reader).
+        const r = bytesOf(inputs[0]);
+        if (r.error) return failed(r.error.code, r.error.message, r.error.method);
+        return Bzip2.decoder(r.bytes, o);
       }
       case 'BCJ': return Filters.x86(one, { start: u32le(props) }, o);
       case 'PPC': return Filters.powerpc(one, { start: u32le(props) }, o);

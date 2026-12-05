@@ -19,7 +19,7 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const has = (p) => fs.existsSync(path.join(ROOT, p));
 const mods = ['src/constants.js'];
 if (has('vendor/lzma-d-min.js')) mods.push('vendor/lzma-d-min.js');
-for (const f of ['src/codecs/codec-budget.js', 'src/codecs/lzma.js', 'src/codecs/filters.js', 'src/codecs/xz.js', 'src/codecs/sevenz-folder.js']) {
+for (const f of ['src/codecs/codec-budget.js', 'src/codecs/lzma.js', 'src/codecs/filters.js', 'src/codecs/xz.js', 'src/codecs/bzip2.js', 'src/codecs/sevenz-folder.js']) {
   if (has(f)) mods.push(f);
 }
 mods.push('src/archive-budget.js', 'src/inner-files.js', 'src/archive-analysis.js', 'src/renderers/seven7-renderer.js');
