@@ -247,6 +247,11 @@ test('JS: a method the script writes on String.prototype is called; other values
   jsAgrees("Object.prototype.extra = 1;\nvar o = { k: 1 }, ks = [];\nfor (var x in o) ks.push(x);\nWScript.Echo(ks.join(','));", 'k,extra');
 });
 
+test('JS arms: a prototype written in an arm that may not run (node: function; undefined with one argument)', () => {
+  jsAgrees("var u = WScript.Arguments.length;\nif (u < 1) { String.prototype.twice = function () { return this + this; }; }\nWScript.Echo('' + (typeof ''.twice));", 'function');
+  jsAgrees("var u = WScript.Arguments.length;\nfunction F() {}\nif (u < 1) { F.prototype.m = 'x'; }\nWScript.Echo('' + new F().m);", 'x');
+});
+
 test('JS: a method a constructor\'s prototype gives is called (node: am z)', () => {
   jsAgrees("function F(x) { this.x = x; }\nF.prototype.m = function () { return this.x + 'm'; };\nvar f = new F('a');\nWScript.Echo(f.m());", 'am', { want: true });
   jsAgrees("function F(x) { this.x = x; }\nF.prototype.m = function () { return this.x + 'm'; };\nvar f = new F('a');\nF.prototype.m = function () { return 'z'; };\nWScript.Echo(f.m());", 'z', { want: true });

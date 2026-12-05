@@ -1408,7 +1408,7 @@ const JsEval = (() => {
     // function's).
     fnProto(f) {
       if (f.p.has('prototype')) return f.p.get('prototype');
-      if (!f.protoObj) { this.slots(8); f.protoObj = this.stamp({ t: 'obj', p: new Map(), ctorOf: f }); }
+      if (!f.protoObj) { this.slots(8); f.protoObj = { t: 'obj', p: new Map(), ctorOf: f, born: 0 }; }
       return f.protoObj;
     }
 
@@ -1416,7 +1416,9 @@ const JsEval = (() => {
     // whose writes are noted as built-ins changed (`setProp`).
     protoOf(name) {
       let o = this.protos.get(name);
-      if (!o) { o = this.stamp({ t: 'host', name: 'prototype:' + name, p: new Map(), proto: name }); this.protos.set(name, o); }
+      // (Made when first read, but there from the start: an arm that
+      // writes it puts it back, `touch`.)
+      if (!o) { o = { t: 'host', name: 'prototype:' + name, p: new Map(), proto: name, born: 0 }; this.protos.set(name, o); }
       return o;
     }
 
