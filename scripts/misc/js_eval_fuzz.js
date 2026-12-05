@@ -10,6 +10,9 @@
 //   node scripts/misc/js_eval_fuzz.js 400 1 --ext     # closures, constructors, try/finally, recursion,
 //                                                     # nesting past the arms' depth, built-ins replaced,
 //                                                     # `arguments`, aliases, string and regex methods
+//   node scripts/misc/js_eval_fuzz.js 400 1 --arms    # arrays changed in place in arms, primitives' `this`,
+//                                                     # `finally` by way out, early returns, `?:` / `&&` with
+//                                                     # writes, a memoising decoder, `with`, `arguments`, …
 //   node scripts/misc/js_eval_fuzz.js 400 1 --ext --vs /path/to/main   # and another tree, seed by seed
 //   node scripts/misc/js_eval_fuzz.js 400 1 --json out.json   # each seed's outcome
 //   node scripts/misc/js_eval_fuzz.js 1 18 --show    # one seed: the program, Node's line, the evaluator's
@@ -42,7 +45,7 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
 
-let BIG = false, LABELS = false, EXT = false;
+let BIG = false, LABELS = false, EXT = false, ARMS = false;
 
 let rnd;
 function rng(seed) {
@@ -58,6 +61,7 @@ let fnN = 0, lblN = 0;
 // throws in Node, `WScript.Probe()`, with other odds: other programs
 // per seed).
 function stmt(d, inLoop, inFn, labels) {
+  if (ARMS) return stmtA(d, inLoop, inFn, labels);
   if (EXT) return stmtX(d, inLoop, inFn, labels);
   if (LABELS) return stmtL(d, inLoop, inFn, labels);
   const opts = ["a += '" + pick('xyz') + "';", "arr.push('" + pick('pq') + "');", "o.k = '" + pick('mn') + "';", "b = a + '" + pick('12') + "';", "o.k += 'r';", 'arr.pop();', 'arr.reverse();', 'delete o.k;'];
@@ -138,6 +142,44 @@ function stmtX(d, inLoop, inFn, labels) {
   return pick(opts);
 }
 
+// The statements of `--arms`: what reviews of the arms found wrong past
+// the `--ext` grammar. Arrays changed in place in an arm (`sort`, with a
+// comparator, `reverse`, `splice`, `shift`); a prototype method on a
+// primitive's `this`; a `finally` whose writes differ by the way out; a
+// call that returns early after making an object or a closure (`mk`,
+// `mc`); `?:`, `&&`, `||` and `||=` with writes in their parts; a
+// memoising decoder (`cd`) called in arms; a `try` around a call not
+// known; an object's names in order; `arguments` aliasing a parameter;
+// `with`; `toString` / `valueOf` of the script's own; a prototype
+// written after `new`; a call through a key not known; a write by a key
+// known in part; a regular expression with several unbounded
+// quantifiers; a bound function's text.
+function stmtA(d, inLoop, inFn, labels) {
+  const opts = ["a += '" + pick('xyz') + "';", "arr.push('" + pick('pq') + "');", "o.k = '" + pick('mn') + "';", "b = a + '" + pick('12') + "';",
+    'arr.sort();', 'arr.sort(function (p, q) { return p < q ? 1 : -1; });', 'arr.reverse();', 'arr.splice(0, 1);', 'arr.shift();', "arr.unshift('u');",
+    'b = a.tw();', 'b = (5).inc() + "";', 'b = a.ty();', 'b = fz();', 'mk(); b = G.v;', 'mc(); b = getS();',
+    "b = " + U() + " ? (a += 'T') : (a += 'F');", "(" + U() + ") && (o.k = 'and');", "(" + U() + ") || arr.push('or');", "o.j ||= '" + pick('rs') + "';",
+    'b = cd(' + Math.floor(rnd() * 3) + ');', "a += cd(1) + cd(2);",
+    "try { o.k = 'x'; WScript.Probe(); o.k = 'y'; } catch (e) { b = o.k; }",
+    'o[2] = 1; o[1] = 1; b = Object.keys(o).join();', "b = al('q');", "with (o) { k = 'w'; }", "b = '' + tv + (pv + 1);",
+    "Pc.prototype.q = 'p2'; b = pi.q;", 'ft[WScript.Arguments.length]();', "o['k' + WScript.Arguments.length] = 'p'; b = o.k0 + '|' + o.k;",
+    "b = /\\w+ *x+ *y/.test(a + ' xx y') + '';", 'b = (function () {}).bind().toString();', "b = (o.k === 'v' ? 'V' : 'W') + (arr.length > 2 ? 'L' : 'S');",
+    'WScript.Probe();'];
+  const r = rnd();
+  if (d > 3 || r < 0.42) return pick(opts);
+  if (r < 0.54) return 'if (' + U() + ') { ' + block(d + 1, inLoop, inFn, labels) + ' } else { ' + block(d + 1, inLoop, inFn, labels) + ' }';
+  if (r < 0.60) return 'if (' + U() + ') { ' + block(d + 1, inLoop, inFn, labels) + ' }';
+  if (r < 0.63 && inLoop) return 'if (' + U() + ') ' + pick(['break;', 'continue;']);
+  if (r < 0.66 && inFn) return 'if (' + U() + ') return a;';
+  if (r < 0.71) { const v = 'i' + d; return 'for (var ' + v + ' = 0; ' + v + ' < ' + (1 + Math.floor(rnd() * 3)) + '; ' + v + '++) { ' + block(d + 1, true, inFn, labels) + ' }'; }
+  if (r < 0.75) return 'switch (WScript.Arguments.length) { case 0: ' + block(d + 1, inLoop, inFn, labels) + ' break; case 1: ' + block(d + 1, inLoop, inFn, labels) + ' default: ' + block(d + 1, inLoop, inFn, labels) + ' }';
+  if (r < 0.81) return 'try { ' + block(d + 1, inLoop, inFn, labels) + (rnd() < 0.5 ? ' if (' + U() + ") throw 'e';" : '') + " } catch (e) { a += 'c'; }";
+  if (r < 0.85) return 'try { ' + block(d + 1, inLoop, inFn, labels) + ' } finally { ' + block(d + 1, inLoop, inFn, labels) + ' }';
+  if (r < 0.90 && !inFn) { const f = 'f' + (fnN++); return 'function ' + f + '() { ' + block(d + 1, false, true, labels) + " return a; } a = " + f + "() + '';"; }
+  if (r < 0.94) return 'for (var k' + d + ' in o) { ' + block(d + 1, true, inFn, labels) + ' }';
+  return pick(opts);
+}
+
 function block(d, inLoop, inFn, labels) {
   const n = 1 + Math.floor(rnd() * 3);
   const out = [];
@@ -146,6 +188,20 @@ function block(d, inLoop, inFn, labels) {
 }
 function prog() {
   fnN = 0; lblN = 0;
+  if (ARMS) {
+    const head = "var a = 's', b = '', arr = ['h', 'c', 'm'], o = { k: 'v' }, G = null, getS = null;\n"
+      + "String.prototype.tw = function () { return this + this; }; Number.prototype.inc = function () { return this + 1; }; String.prototype.ty = function () { return typeof this; };\n"
+      + "function fz() { try { if (" + U() + ") return 'r'; a += 'n'; } finally { a += 'f'; } return 'e'; }\n"
+      + "function mk() { var r = { v: 'a' }; G = r; if (" + U() + ") return r; r.v = 'b'; return r; }\n"
+      + "function mc() { var s = 'a'; getS = function () { return s; }; if (" + U() + ") return; s = 'b'; }\n"
+      + "var cache = {}; function cd(i) { var v = cache[i]; if (v === undefined) { v = 'c' + i; cache[i] = v; } return v; }\n"
+      + "function al(p) { arguments[0] = 'Z'; return p; }\n"
+      + "var tv = { toString: function () { return 'TS'; } }, pv = { valueOf: function () { return 7; } };\n"
+      + "function Pc() { this.own = 1; } Pc.prototype.q = 'p1'; var pi = new Pc();\n"
+      + "var ft = [function () { a += 'A'; }, function () { a += 'B'; }];\n";
+    return head + block(0, false, false, []) + '\n' + block(0, false, false, [])
+      + "\nWScript.Echo('R:' + a + '|' + b + '|' + arr.join(',') + '|' + o.k + '|' + o.j + '|' + Object.keys(o).join() + '|' + cd(1) + '|' + (G ? G.v : '-') + '|' + (getS ? getS() : '-'));\n";
+  }
   if (EXT) {
     const head = "var a = 's', b = '', arr = ['h'], o = { k: 'v' }, keep = [], al = arr, ob = o;\n"
       + "var C = (function () { var s = 'c'; return { add: function (x) { s += x; }, get: function () { return s; } }; })();\n"
@@ -194,7 +250,7 @@ function fuzz(L, opts) {
   const o = opts || {};
   const START = o.start || 1, SEEDS = o.seeds || 400, KEEP = o.keep || null, SHOW = !!o.show, VS = o.vs || null;
   const log = o.log || (() => {});
-  BIG = !!o.big; LABELS = !!o.labels; EXT = !!o.ext;
+  BIG = !!o.big; LABELS = !!o.labels; EXT = !!o.ext; ARMS = !!o.arms;
   let wrong = 0, unsound = 0, resolved = 0, total = 0, slow = 0;
   const other = { wrong: 0, unsound: 0, resolved: 0, worse: 0, better: 0 };
   const seeds = {};
@@ -207,7 +263,7 @@ function fuzz(L, opts) {
       const run = (n) => {
         const lines = [];
         const ws = { Echo: (x) => lines.push(String(x)), Arguments: { length: n } };
-        if (EXT) ws.Probe = () => {};
+        if (EXT || ARMS) ws.Probe = () => {};
         vm.runInNewContext(src, { WScript: ws }, { timeout: 5000 });
         return lines[lines.length - 1];
       };
@@ -238,7 +294,7 @@ function fuzz(L, opts) {
       seeds[seed] += '/' + m.k;
     }
   }
-  const summary = { start: START, seeds: SEEDS, big: BIG, labels: LABELS, ext: EXT, total, resolved, wrong, unsound, slow };
+  const summary = { start: START, seeds: SEEDS, big: BIG, labels: LABELS, ext: EXT, arms: ARMS, total, resolved, wrong, unsound, slow };
   if (VS) summary.vs = other;
   return { summary, seeds };
 }
@@ -254,7 +310,7 @@ if (require.main === module) {
   const vsTree = flag('--vs');
   const vs = vsTree ? require(path.join(path.resolve(vsTree), 'scripts', 'misc', 'deobf_depth.js')).loadLoupe({}) : null;
   const res = fuzz(loadLoupe({}), {
-    seeds: +(nums[0] || 400), start: +(nums[1] || 1), big: argv.includes('--big'), labels: argv.includes('--labels'), ext: argv.includes('--ext'), vs,
+    seeds: +(nums[0] || 400), start: +(nums[1] || 1), big: argv.includes('--big'), labels: argv.includes('--labels'), ext: argv.includes('--ext'), arms: argv.includes('--arms'), vs,
     keep: flag('--keep'), show: argv.includes('--show'), log: (l) => console.log(l),
   });
   console.log(JSON.stringify(res.summary));
