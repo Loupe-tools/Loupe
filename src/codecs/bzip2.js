@@ -47,7 +47,9 @@
 // codes, as libbzip2 decodes them: an incomplete or oversubscribed table
 // decodes what its codes reach, a bit pattern no code has is corrupt.
 // A block of no bytes is corrupt (bzip2 never writes one, and libbzip2
-// refuses it). A randomised block (a flag only bzip2 0.9.0 and older
+// refuses it). A block that ends after four equal bytes, where their run
+// length is due, gives the run libbzip2 gives (the next byte of the walk
+// taken as the length) and is corrupt. A randomised block (a flag only bzip2 0.9.0 and older
 // set; no encoder since writes it) stops with 'unsupported'.
 //
 // The bytes of a block are handed out as they are produced and its CRC is
@@ -58,11 +60,16 @@
 //
 // Bounds. Memory, per stream, whatever the input: the block's vector
 // (4 bytes per byte of the block: 3.6 MB at level 9, grown from 64 KiB
-// as a block needs it), the selectors (18 KB), six tables (7 KB) and an
-// output buffer of at most 1 MiB: under 5 MiB of heap. Time: a block's
-// symbols are bounded by its size (each symbol adds a byte, and a run
-// past the block is corrupt) and by its selectors (50 symbols each);
-// the clock is read per unit of work (output, plus a fixed cost and the
+// as a block needs it), the selectors (18 KB), six tables and their
+// 10-bit lookups (31 KB) and an output buffer of at most 1 MiB: under
+// 5 MiB of heap (5.6 MB measured at the peak of a read, the read's own
+// array included). Time: a block's
+// symbols are bounded by its size (a symbol adds a byte, a run of k run
+// symbols at least k, and a run past the block is corrupt) and by its
+// selectors (50 symbols each); a block is decoded whole between two
+// reads of the clock (the costliest found, 900,000 symbols that each move
+// the 256th byte to the front, takes about 40 ms); the clock is read per
+// unit of work (output, plus a fixed cost and the
 // bytes of each block, stream header and end marker), so a file of a
 // million tiny blocks or empty streams reaches it as one of a million
 // output bytes does. Output is charged to the budget as it is produced:
@@ -80,8 +87,7 @@ const Bzip2 = (() => {
   const RUN_LIMIT = 2 * 1024 * 1024;
   const OUT_BUF = 1 << 20;
   const TT_START = 16384;
-  // The first symbol of each 50 after a table change: room for the 21
-  // entries 0..20 of limit / base per table.
+  // limit / base entries per table: code lengths 0..21.
   const LSTRIDE = 22;
   // Codes up to 10 bits are read through a table of 1,024 entries per
   // Huffman table (symbol << 5 | length; 0: longer, or no code), built for
