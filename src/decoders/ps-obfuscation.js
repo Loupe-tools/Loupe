@@ -2702,7 +2702,7 @@ const PsEval = (() => {
           if (!r) continue;
           if (r.unknown && i + 1 < list.length) {
             const k = r.kinds || K_ALL;
-            if (this.onlyEnds(k)) continue;
+            if (this.onlyEnds(k, scope)) continue;
             kinds |= k;
             if (out) out.unk = true;
             if (!w) {
@@ -2727,8 +2727,23 @@ const PsEval = (() => {
     // May a statement that may have left (`kinds`) only have ended the
     // script (an `exit`, a `throw` no `try` takes), where nothing would
     // see the script as it was there (a `finally`, a trap, a new session
-    // whose end its caller outlives)?
-    onlyEnds(kinds) { return !(kinds & ~(K_EXIT | (this.tryDepth === 0 ? K_THROW : 0))) && !this.finDepth && !this.freshDepth && !this.traps; }
+    // whose end its caller outlives)? (A `throw` out of a function whose
+    // caller, or one of its callers, has $ErrorActionPreference
+    // SilentlyContinue or Ignore, or one not known, does not end the
+    // script: the caller goes on.)
+    onlyEnds(kinds, scope) {
+      if (kinds & ~(K_EXIT | K_THROW) || this.finDepth || this.freshDepth || this.traps) return false;
+      return !(kinds & K_THROW) || (this.tryDepth === 0 && !this.anySilent(scope));
+    }
+
+    anySilent(scope) {
+      for (let s = scope; s; s = s.parent) {
+        if (!s.vars.has('erroractionpreference')) continue;
+        const v = s.vars.get('erroractionpreference');
+        if (typeof v === 'number' ? v === 0 || v === 4 : typeof v === 'string' ? /^\s*(?:silentlycontinue|ignore|0|4)\s*$/i.test(v) : true) return true;
+      }
+      return false;
+    }
 
     // A statement that fails part way (a value it needed was not known)
     // leaves what it assigns unknown, and what it writes.
@@ -3154,11 +3169,11 @@ const PsEval = (() => {
             if (!m) continue;
             hit = true;
             const r = this.exec(c.body, scope, out);
-            if (r) { if (r.unknown) { if (this.onlyEnds(r.kinds || K_ALL)) continue; return this.switchRest(st, scope, out, r); } if (r.brk && !r.label) return null; if (r.cont && !r.label) break; return r; }
+            if (r) { if (r.unknown) { if (this.onlyEnds(r.kinds || K_ALL, scope)) continue; return this.switchRest(st, scope, out, r); } if (r.brk && !r.label) return null; if (r.cont && !r.label) break; return r; }
           }
           if (!hit && st.dflt) {
             const r = this.exec(st.dflt, scope, out);
-            if (r) { if (r.unknown) { if (this.onlyEnds(r.kinds || K_ALL)) continue; return this.switchRest(st, scope, out, r); } if (r.brk && !r.label) return null; if (r.cont && !r.label) continue; return r; }
+            if (r) { if (r.unknown) { if (this.onlyEnds(r.kinds || K_ALL, scope)) continue; return this.switchRest(st, scope, out, r); } if (r.brk && !r.label) return null; if (r.cont && !r.label) continue; return r; }
           }
         }
       } finally { if (saved === undefined) scope.vars.delete('_'); else scope.vars.set('_', saved); }
