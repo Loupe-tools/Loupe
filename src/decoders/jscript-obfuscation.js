@@ -890,9 +890,6 @@ const JsEval = (() => {
   // A program, counted against the budget's memory: its text (a layer's
   // code is a string the script built and the layer keeps), the token
   // list while it is read, then its tree.
-  // The program keeps what was read of it: its token count, the statements
-  // dropped (`drops`), and the memory it holds (`held`, given back by a
-  // caller that throws the program away).
   // Shapes of code no JavaScript writes and C#, Java, Kotlin, Go, Rust,
   // Swift, Dart, C / C++, TypeScript, Python, Ruby, Perl or Lua do, read
   // on the tokens (not in strings or comments), counted up to 64: a
@@ -989,6 +986,10 @@ const JsEval = (() => {
     return Math.min(n, 64);
   }
 
+  // The program keeps what was read of it: its token count, the statements
+  // dropped (`drops`), the shapes of another language it shows (`other`),
+  // and the memory it holds (`held`, given back by a caller that throws
+  // the program away).
   function parseProgram(src, budget) {
     // A parse that fails (out of steps, time or memory) keeps nothing:
     // what it held is given back.
@@ -1134,7 +1135,7 @@ const JsEval = (() => {
       this.loopsCut = 0;
       this.builtKeys = 0;         // member names glued from literals (`builtKey`)
       this.thrown = 0;            // places that may have thrown (`mayThrow`)
-      this.journal = null;        // the arm running now: objects it changed (`touch`)
+      this.journal = null;        // the arm running now: what it changed in place (`touch`, `setv`)
       this.retJs = [];            // calls that may have returned already (`mayReturn`)
       this.unfollowed = 0;        // effects not followed (`unfollowedCall`)
       this.excArm = 0;            // an exception's way out, followed (`excPath`)
@@ -3803,7 +3804,7 @@ const JsEval = (() => {
       if (!ok || !x || typeof x !== 'object') return;
       if (++n > 4096) { ok = false; return; }
       switch (x.k) {
-        case 'call': case 'new': case 'tagged': case 'throw': case 'fdecl': case 'delete': case 'catch': ok = false; return;
+        case 'call': case 'new': case 'tagged': case 'throw': case 'fdecl': case 'delete': case 'catch': case 'dropped': ok = false; return;
         case 'fn': return;
         case 'assign': if (x.target.k !== 'id') { ok = false; return; } break;
         case 'update': if (x.x.k !== 'id') { ok = false; return; } break;
