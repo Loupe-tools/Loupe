@@ -180,6 +180,40 @@ cookie, AES-CFB-8 (PyInstaller 3), py2exe's script resource and Nuitka's
 markers. The fuzz target `tests/fuzz/targets/binary/python-packed.fuzz.js`
 covers both readers and every member's read.
 
+### Compiled AutoIt scripts against real programs
+
+`autoit-script.test.js` reads the AutoIt examples (written by
+`scripts/misc/generate_autoit_examples.py`, independently of the reader)
+back exactly, then data built by `tests/helpers/autoit-builder.js` that
+lies in every field (sizes, lengths, line counts, checksums, tokens,
+compression that points before its start or claims gigabytes, bombs
+past the caps, changed signatures, magics and keys, decoy headers).
+`autoit-hostile.test.js` holds the reader to time and memory on data
+built to exhaust it (a name repeated millions of times after 2 000
+distinct ones, millions of empty or one-token lines, a million encrypted
+markers, entries past the cap), to saying what it did not read (a decoy
+beside a `SCRIPT` resource whose magic was changed, decoys before and
+after the script in a resource, the overlay, an ICON named `SCRIPT` and
+a bare `.a3x`, a signature entry pointing at the script, an interpreter
+whose resource or overlay does not read, a flood of one generation's
+markers before the other's script, carried files cut or too large, extra
+script entries before a carried dropper, a line count smaller than the
+lines), to bounding one string of 16 Mi control characters, and to
+showing the program's lines (line breaks in strings and names, `#cs` /
+`#cs-` as a directive, a directive sharing its line with code, a property
+after a number, two numbers side by side, NaN, `^`);
+`tests/e2e-ui/autoit-hostile.spec.ts` loads the worst of them in the page
+and times the load (`LOUPE_AUTOIT_TIMES=1` prints the times and heap). A
+change to the reader is checked against real compiled programs:
+`node scripts/misc/autoit-reference/extract.js <dir> <program>…` writes
+what Loupe reads out of each (the script, the carried files, the model),
+and `python3 scripts/misc/autoit-reference/compare.py <dir>/<name>/script.au3
+<source.au3>…` prints how many of the published source's code lines are
+in the script Loupe gave back, and the first that are not. The fuzz
+target `tests/fuzz/targets/binary/autoit-script.fuzz.js` also hands its
+input to each plaintext layer (decompression, tokens), which flipped
+ciphertext rarely reaches.
+
 ### Script evaluators — `tests/unit/script-eval.test.js`, `ps-eval.test.js`
 
 What the VBScript / VBA, JScript, PowerShell and cmd.exe evaluators

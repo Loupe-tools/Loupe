@@ -612,7 +612,7 @@ Summary). The consumers are **Summarize** (`App._buildAnalysisText`),
 |---|---|
 | `externalRefs` / `interestingStrings` | the node's `detections` (YARA / Pattern / Info) and `indicators` (the rest), as the Summary splits them; `_inner` rows are left out (they are the children) |
 | `metadata` | `facts`: scalars in one `fields` group, an array of scalars a `list`, an array of objects a `table`, an object its own `fields` group; bytes are left out. Their names may be the file's (`keys: 'mixed'`) |
-| the format's parse data and structured lists (`peInfo`, `elfInfo`, `machoInfo`, `x509Certs`, `jarInfo`, `clickOnceInfo`, `msixInfo`, `browserExtInfo`, `wasmInfo`, `pythonInfo`, `pycInfo`, `pcapInfo`, `msiCustomActions`, `htmlForms`, `htaScripts`, `mofInfo`, `xsltInfo`, `scfInfo`, `libraryMsLocations`) | `facts` groups from the producers in `src/report-facts.js`; scripts a format carries (an AutoHotkey script, an MSI custom action's inline script) become `script` nodes |
+| the format's parse data and structured lists (`peInfo`, `elfInfo`, `machoInfo`, `x509Certs`, `jarInfo`, `clickOnceInfo`, `msixInfo`, `browserExtInfo`, `wasmInfo`, `pythonInfo`, `pycInfo`, `autoitInfo`, `pcapInfo`, `msiCustomActions`, `htmlForms`, `htaScripts`, `mofInfo`, `xsltInfo`, `scfInfo`, `libraryMsLocations`) | `facts` groups from the producers in `src/report-facts.js`; scripts a format carries (an AutoHotkey script, an MSI custom action's inline script) become `script` nodes |
 | `reportBodies` (`[{ key, label, lang, text }]`) | text bodies of the file's node before its `text` (an email's headers and decoded message, a Word document's text). `reportFileText = false` says they stand in for the file's raw text, which is then left out (an email's raw MIME repeats the message and its attachments in Base64) |
 | `riskReasons`, the macro facts (`hasMacros`, `macroSize`, `macroHash`), `lnkTarget` / `lnkArgs` / `lnkWorkingDir`, `authResults` / `spf` / `dkim` / `dmarc` | `facts` groups of their own |
 | `modules` (+ `autoExec` `{ module, patterns }`) | `macro` nodes with the source as a body |
@@ -1520,6 +1520,47 @@ code file in the Python examples to `tests/fixtures/python-reference.json`,
 and `tests/README.md` says how to compare a corpus. The examples are built
 by `scripts/misc/generate_python_examples.py`; hostile archives and marshal
 data for tests come from `tests/helpers/python-builder.js`.
+
+**Compiled AutoIt scripts.** `src/renderers/autoit-script.js` reads what
+Aut2Exe adds to its interpreter stub (the `SCRIPT` resource, the overlay,
+or a whole `.a3x`): the header, the entries, the two keystreams, the
+LZSS bit stream and the EA06 tokens (a reader: it rates only a script
+holding what the compiler does not write); `autoit-view.js` draws its
+cards (the PE view's and `A3xRenderer`'s).
+`PeRenderer.analyzeForSecurity` calls `AutoItScript.apply(findings,
+bytes, { format: 'pe', pe, overlayStart })` after the Python reader; it
+puts the model on `findings.autoitInfo` and the scripts (`script.au3`,
+`script-2.au3` …, source text, listed first) and the carried files on
+`findings._innerFiles` (marked `_au3`), with the values of the strings
+the text shows as expressions (`strings.txt`) after the first script. It
+accounts for every byte of each place a script can sit (the `SCRIPT`
+resources, an interpreter's overlay, a whole `.a3x`): a stretch no list
+read is searched without a header and, unexplained, said. It runs on the page's thread,
+where no watchdog can stop it: every loop it adds needs a cap or a
+budget of its own (`PARSER_LIMITS.AUTOIT_*`), and per-token work must not
+depend on how much was already listed. The text it writes must have the
+program's lines: a token that source cannot write is written by
+`strText` / `marked`, never raw. The script is analysed as a file inside
+the program, so the indicator sweep, the decoders and YARA read it there,
+in the page, the contents scan and the Node build alike; neither view
+sweeps it (`A3xRenderer`'s `_rawText` names the file, not the script).
+The script members carry `scriptKind: 'au3'`: the contents scan puts it
+on the file it analyses and the files-inside tree on the file it opens
+(`file._loupeScriptKind`), and `RenderRoute` makes it the format tag of
+text the bytes leave as `plaintext`. A container that knows its member's
+language uses the same field; the kind must be one of `is_script`'s
+tags. A tag that is added must never switch a rule off: `au3` is in
+`is_plaintext`, so every rule that reads plain text reads it, and a rule
+that misreads AutoIt syntax opts out with `!is_autoit` in its
+`applies_to` (`yara-format-tags.test.js` lists them). The rules for
+AutoIt text say `applies_to = "au3"`. The sniff never gives text the
+`au3` tag by its looks. The facts
+producer is `autoit` in `src/report-facts.js`. The examples are built by
+`scripts/misc/generate_autoit_examples.py`, a writer independent of the
+reader; hostile script data for tests comes from
+`tests/helpers/autoit-builder.js`; `scripts/misc/autoit-reference/`
+compares the reader with real programs and their published source
+(`tests/README.md`).
 
 ### IOC Push Helpers & Checklist
 

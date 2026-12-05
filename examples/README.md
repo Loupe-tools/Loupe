@@ -78,6 +78,11 @@ The three .NET examples are built by `scripts/misc/generate_dotnet_examples.sh`.
 - [`python/stage-loader.pyc`](python/stage-loader.pyc) — a standalone `.pyc` with an encoded PowerShell stage and code hidden in a bytes constant (inert)
 
 The Python examples are built by `scripts/misc/generate_python_examples.py` (with Python 3.14).
+- [`pe/autoit-dropper.exe`](pe/autoit-dropper.exe) — a compiled AutoIt script (EA06) in a stand-in stub's `SCRIPT` resource: installs and runs a batch file it carries, sets a Run key, posts to a gate, keeps a PowerShell download cradle as `BinaryToString("0x…")`; two carried files (inert: the stub runs nothing; `.invalid` and TEST-NET hosts)
+- [`pe/autoit-legacy.exe`](pe/autoit-legacy.exe) — an AutoIt 3.2.4-era script (EA05, source text) appended to the stub, carrying a VBScript (inert)
+- [`autoit/launcher.a3x`](autoit/launcher.a3x) — a bare compiled script (`.a3x`) that fetches a second script and runs it with `/AutoIt3ExecuteScript` (inert)
+
+The AutoIt examples are built by `scripts/misc/generate_autoit_examples.py`.
 - [`elf/example`](elf/example) — Linux ELF with symbols, segments, security checks
 - [`macos-system/example.dylib`](macos-system/example.dylib) — Mach-O with load commands and code signature
 

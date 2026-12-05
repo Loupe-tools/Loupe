@@ -880,6 +880,21 @@ class RendererRegistry {
       description: 'Packet capture (.pcap / .pcapng / .cap)',
     },
     {
+      // A compiled AutoIt script on its own (.a3x) — by its header: the
+      // 16-byte signature, "AU3!" and a generation (EA04 / EA05 / EA06),
+      // and a first entry that starts with the encrypted "FILE"
+      // (AutoItScript.isA3x), within the first 512 bytes, the signature or
+      // the magic changed. After the formats with a magic at offset 0, so
+      // none of them is taken for one. A file named .a3x that is not one
+      // is detected by what it is.
+      id: 'a3x',
+      className: 'A3xRenderer',
+      exts: ['a3x'],
+      magic: (ctx) => typeof AutoItScript !== 'undefined' && AutoItScript.isA3x(ctx.bytes),
+      extDisambiguator: (ctx) => typeof AutoItScript !== 'undefined' && AutoItScript.isA3x(ctx.bytes),
+      description: 'Compiled AutoIt Script (.a3x)',
+    },
+    {
       id: 'wsf',
       className: 'WsfRenderer',
       exts: ['wsf', 'wsc', 'wsh'],

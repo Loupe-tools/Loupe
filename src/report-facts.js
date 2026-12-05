@@ -366,6 +366,49 @@ const ReportFacts = (() => {
       arr(m.entries).map(e => [str(e.name), str(e.typeName), e.stored, e.size, e.compressed ? true : null, str(e.group)]), { detail: true, keys: 'file' });
   }
 
+  // A compiled AutoIt script, in a PE or a bare .a3x (`autoitInfo`,
+  // src/renderers/autoit-script.js). `scs`: what each script entry says,
+  // numbered when there are several.
+  function scs(m, k) {
+    const list = arr(m.scripts).length ? arr(m.scripts) : (m.script ? [m.script] : []);
+    return [].concat(...list.map((x, i) => arr(x && x[k]).map(y => (list.length > 1 ? 'script entry ' + (i + 1) + ': ' : '') + y)));
+  }
+  function autoit(out, f) {
+    const m = f.autoitInfo;
+    if (!m) return;
+    out.skipMetadata.push('AutoIt Script', 'AutoIt Script Lines', 'AutoIt Carried Files', 'AutoIt');
+    const w = m.where || {};
+    const sc = m.script;
+    const s = m.stub;
+    const stub = s ? [s.compiledStub ? 'compiled-script stub' : s.interpreter ? 'AutoIt v3 interpreter' : null, s.arch, s.console ? 'console' : null,
+      s.upx ? 'UPX-packed' : null].filter(Boolean).join(', ') : null;
+    out.fields('autoit', m.format ? 'Compiled AutoIt script' : 'AutoIt', [
+      ['Format', m.generation],
+      ['Where', m.format ? w.label : null],
+      ['Script', sc ? (sc.kind === 'tokenised' ? 'tokenised' : 'source text') + ', ' + sc.lines + ' lines' + (sc.ok ? '' : ', not read in full') : null],
+      ['Carried files', m.format ? m.files : null],
+      ['Script entries', m.scriptCount || null],
+      ['Lists of script data', m.groups ? arr(m.groups).map(g => str(g.format) + ' at byte ' + g.offset + ' (' + str(g.where) + ', ' + g.entries + ' entries)').join('; ') : null],
+      ['Strings beside the script', sc && sc.stringCount ? sc.stringCount + ' (strings.txt)' : null],
+      ['Functions defined', m.format ? m.functionCount : null],
+      ['Compile options', join(m.options, '; ')],
+      ['Not read', arr(m.problems).concat(scs(m, 'problems'), arr(m.limits), scs(m, 'limits')).join('; ') || null],
+      ['Not what the compiler writes', join(m.anomalies, '; ')],
+      ['Notes', join(m.notes, '; ')],
+      ['Stub', stub || null], ['CompiledScript version string', s ? s.compiledScript : null],
+      ['Generation', m.format], ['Offset', m.format ? hx(w.offset) : null], ['Size', m.format ? w.size : null],
+      ['Signature', m.signature ? (m.signature === 'standard' ? 'standard' : 'changed' + (m.signatureBytes ? ': ' + m.signatureBytes : '')) : null],
+      ['Key material', m.keyMaterial],
+      ['Script bytes unpacked', sc ? sc.bytes : null], ['Script tokens', sc && sc.kind === 'tokenised' ? sc.tokens : null],
+    ]);
+    out.table('autoit.entries', 'Entries', ['Entry', 'Name', 'Path when compiled', 'Compressed', 'Stored', 'Size', 'Adler-32', 'Created', 'Modified'],
+      arr(m.entries).map(e => [str(e.kind), str(e.name), str(e.path), yes(e.compressed), e.stored, e.size,
+        e.crcOk === null || e.crcOk === undefined ? null : (e.crcOk ? 'ok' : 'mismatch'), str(e.created), str(e.modified)]), { keys: 'file' });
+    out.list('autoit.directives', 'Directives', arr(m.directives), { keys: 'file' });
+    out.list('autoit.functions', 'Functions defined', arr(m.functions), { detail: true, keys: 'file' });
+    out.table('autoit.calls', 'Built-in functions called', ['Function', 'Calls'], arr(m.calls).map(([k, n]) => [str(k), n]), { detail: true });
+  }
+
   // Python bytecode (`pycInfo`, src/renderers/pyc-renderer.js).
   function pyc(out, f) {
     const p = f.pycInfo;
@@ -794,7 +837,7 @@ const ReportFacts = (() => {
   }
 
   const PRODUCERS = Object.freeze([
-    triage, pe, dotnet, elf, macho, pythonPacked, pyc, mitre, autoExec, x509, jar, clickOnce, msix, browserExt, msi, html, hta,
+    triage, pe, dotnet, elf, macho, pythonPacked, autoit, pyc, mitre, autoExec, x509, jar, clickOnce, msix, browserExt, msi, html, hta,
     relabel, mof, xslt, scf, libraryMs, wasm, pcap, recorded,
   ]);
 

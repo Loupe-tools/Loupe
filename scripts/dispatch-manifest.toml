@@ -351,6 +351,12 @@ max_bytes = 536870912
 dispatch_override = true
 
 [[dispatch]]
+id = "a3x"
+class = "A3xRenderer"
+module = ""
+max_bytes = 134217728
+
+[[dispatch]]
 id = "wsf"
 class = "WsfRenderer"
 module = "src/renderers/wsf-renderer.js"

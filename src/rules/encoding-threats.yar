@@ -230,7 +230,7 @@ rule Standalone_HTA_VBScript_Indicators
         severity    = "medium"
         category    = "execution"
         mitre       = "T1059.005"
-        applies_to  = "hta, vbs, html, plaintext, decoded-payload"
+        applies_to  = "hta, vbs, html, plaintext, decoded-payload, !is_autoit"
 
     strings:
         $hta_tag        = /<HTA:APPLICATION[^<>]*>/ nocase

@@ -73,6 +73,7 @@ const fuzz = defineFuzzTarget({
     'src/decompressor.js',
     'src/renderers/python-marshal.js',
     'src/renderers/python-packed.js',
+    'src/renderers/autoit-script.js',
     'src/renderers/pe-renderer.js',
   ],
   expose: [

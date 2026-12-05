@@ -2311,7 +2311,7 @@ class PeRenderer {
       // The analysis (findings.peInfo) carries the metadata model; this
       // parse does not repeat it.
       const ape = (this._findings && this._findings.peInfo) || pe;
-      const dnMembers = (this._findings && Array.isArray(this._findings._innerFiles)) ? this._findings._innerFiles.filter(e => e && !e._py) : [];
+      const dnMembers = (this._findings && Array.isArray(this._findings._innerFiles)) ? this._findings._innerFiles.filter(e => e && !e._py && !e._au3) : [];
       const dnCards = (ape.dotnet && ape.dotnet.assembly && ape.dotnet.assembly.ok && typeof DotnetView !== 'undefined')
         ? DotnetView.sections(ape, this, { members: dnMembers }) : [];
       if (dnCards.length) {
@@ -2336,6 +2336,15 @@ class PeRenderer {
         if (py && typeof PythonView !== 'undefined') {
           const pyMembers = (this._findings._innerFiles || []).filter(e => e && e._py);
           for (const c of PythonView.sections(py, this, { members: pyMembers })) wrap.appendChild(c);
+        }
+      }
+
+      // ── A compiled AutoIt script (src/renderers/autoit-view.js) ──────
+      {
+        const au = this._findings && this._findings.autoitInfo;
+        if (au && typeof AutoItView !== 'undefined') {
+          const auMembers = (this._findings._innerFiles || []).filter(e => e && e._au3);
+          for (const c of AutoItView.sections(au, this, { members: auMembers })) wrap.appendChild(c);
         }
       }
 
@@ -4505,6 +4514,21 @@ class PeRenderer {
     } catch (e) {
       if (e && e.name === 'AbortError') throw e;
       analysisIncomplete(findings, 'the Python program packed into it could not be read', e.message, 'medium');
+    }
+
+    // ── A compiled AutoIt script (src/renderers/autoit-script.js) ───────
+    // Aut2Exe's script in the SCRIPT resource or the overlay: the script
+    // (as source text) and the files it carries for FileInstall are
+    // members the contents scan analyses; what it is goes on the report
+    // node (`autoitInfo`).
+    try {
+      if (typeof AutoItScript !== 'undefined') {
+        const pe = findings.peInfo;
+        AutoItScript.apply(findings, bytes, { format: 'pe', pe, overlayStart: pe ? this._computeOverlayStart(pe) : 0 });
+      }
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw e;
+      analysisIncomplete(findings, 'the compiled AutoIt script in it could not be read', e.message, 'medium');
     }
 
     // Stash for render(): the shared _loadFile path calls analyzeForSecurity()

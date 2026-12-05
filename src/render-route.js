@@ -661,8 +661,16 @@ const RenderRoute = {
     // — it does NOT affect renderer dispatch (the file is still painted
     // by PlainTextRenderer). See `src/yara-engine.js`'s FORMAT_PREDICATES
     // doc block for the rule-author contract.
+    // A container that extracted the file may know its language
+    // (`file._loupeScriptKind`, from the member's `scriptKind`: an AutoIt
+    // script out of a compiled program): text the bytes call plain text
+    // is tagged with it, whatever the sniff would say.
     let formatTag = dispatchId;
-    if (dispatchId === 'plaintext'
+    const knownKind = file && typeof file._loupeScriptKind === 'string' ? file._loupeScriptKind : '';
+    if (dispatchId === 'plaintext' && knownKind && typeof YaraEngine !== 'undefined'
+        && YaraEngine.FORMAT_PREDICATES.is_script.includes(knownKind)) {
+      formatTag = knownKind;
+    } else if (dispatchId === 'plaintext'
         && typeof RendererRegistry._sniffScriptKind === 'function') {
       try {
         const kind = RendererRegistry._sniffScriptKind(rctx);

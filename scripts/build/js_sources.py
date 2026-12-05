@@ -717,10 +717,19 @@ APP_JS_FILES = [
     'src/renderers/python-marshal.js',
     'src/renderers/python-packed.js',
     'src/renderers/python-view.js',
+    # autoit-script.js — a compiled AutoIt script: Aut2Exe's entries in a
+    # PE's SCRIPT resource or overlay, or a bare .a3x (decryption,
+    # decompression, the tokenised script back to source text; needs
+    # inner-files.js, util/bytes.js); autoit-view.js — its cards in the PE
+    # and .a3x views (uses PythonView.members). Both before pe-renderer.js,
+    # which calls them, and a3x-renderer.js.
+    'src/renderers/autoit-script.js',
+    'src/renderers/autoit-view.js',
     'src/renderers/pe-renderer.js',
     'src/renderers/elf-renderer.js',
     'src/renderers/macho-renderer.js',
     'src/renderers/pyc-renderer.js',
+    'src/renderers/a3x-renderer.js',
     'src/renderers/x509-renderer.js',
     'src/renderers/pgp-renderer.js',
     # java-class.js — Java class-file reader (constant pool, calls, literal
