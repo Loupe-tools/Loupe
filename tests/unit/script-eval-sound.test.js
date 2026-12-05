@@ -242,6 +242,11 @@ test('JS: a prototype written is not the built-in any more (node: J, prq, owncha
   jsAgrees("function C() { this.a = 'own'; }\nC.prototype.b = 'proto';\nvar c = new C();\nC.prototype.b = 'changed';\nWScript.Echo(c.a + c.b);", 'ownchanged', { want: true });
 });
 
+test('JS: a method the script writes on String.prototype is called; other values do not inherit it (node: cba|k)', () => {
+  jsAgrees("String.prototype.rev = function () { return this.split('').reverse().join(''); };\nvar o = { k: 1 }, ks = [];\nfor (var x in o) ks.push(x);\nWScript.Echo('abc'.rev() + '|' + ks.join(','));", 'cba|k', { want: true });
+  jsAgrees("Object.prototype.extra = 1;\nvar o = { k: 1 }, ks = [];\nfor (var x in o) ks.push(x);\nWScript.Echo(ks.join(','));", 'k,extra');
+});
+
 test('JS: a method a constructor\'s prototype gives is called (node: am z)', () => {
   jsAgrees("function F(x) { this.x = x; }\nF.prototype.m = function () { return this.x + 'm'; };\nvar f = new F('a');\nWScript.Echo(f.m());", 'am', { want: true });
   jsAgrees("function F(x) { this.x = x; }\nF.prototype.m = function () { return this.x + 'm'; };\nvar f = new F('a');\nF.prototype.m = function () { return 'z'; };\nWScript.Echo(f.m());", 'z', { want: true });

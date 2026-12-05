@@ -1359,17 +1359,48 @@ const JsEval = (() => {
     // ── Built-ins the script may have changed ──
     // The model's built-ins (String and Array methods, `toString`, the
     // functions on the global object) are the engine's until the script
-    // writes a prototype (`String.prototype.split = …`: that name's), or
-    // code that could have written anything was not run (`havoc`: all of
-    // them). From then on what such a built-in gives is unknown.
-    loseBuiltins(key) {
-      const p = this.platform || (this.platform = { all: false, keys: new Set() });
-      if (key === undefined || p.keys.size >= 4096) p.all = true; else p.keys.add(key);
+    // writes a prototype (`String.prototype.split = …`: that name, for
+    // strings; `Object.prototype`'s, for every value), or code that could
+    // have written anything was not run (`havoc`: all of them). From then
+    // on such a name gives what the script wrote there (`protoValue`), or
+    // something unknown.
+    loseBuiltins(key, proto) {
+      const p = this.platform || (this.platform = { all: false, keys: new Map(), n: 0 });
+      if (key === undefined || p.n >= 4096) { p.all = true; return; }
+      let set = p.keys.get(proto);
+      if (!set) { set = new Set(); p.keys.set(proto, set); }
+      if (!set.has(key)) { set.add(key); p.n++; }
     }
 
-    builtinChanged(key) {
+    // Has a name of what values of `kind` inherit (String, Array, Object,
+    // Function, Number, Boolean, RegExp) been written, or may it have been?
+    builtinChanged(key, kind) {
       const p = this.platform;
-      return !!p && (p.all || p.keys.has(key));
+      if (!p) return false;
+      if (p.all) return true;
+      const a = p.keys.get(kind), o = p.keys.get('Object');
+      return (!!a && a.has(key)) || (!!o && o.has(key));
+    }
+
+    // Names written on what values of `kind` inherit, if any.
+    protoNamed(kind) {
+      const p = this.platform;
+      if (!p) return false;
+      if (p.all) return true;
+      const a = p.keys.get(kind), o = p.keys.get('Object');
+      return (!!a && a.size > 0) || (!!o && o.size > 0);
+    }
+
+    // What the script wrote under `key` on what values of `kind` inherit
+    // (a method of its own on String.prototype), or unknown.
+    protoValue(key, kind, node) {
+      if (this.platform && this.platform.all) return unk(node);
+      for (const k of [kind, 'Object']) {
+        const pr = this.protos.get(k);
+        if (pr && pr.p.has(key)) return pr.p.get(key);
+        if (k === 'Object') break;
+      }
+      return unk(node);
     }
 
     // A function's own `prototype` object, made when first read: the same
@@ -1385,7 +1416,7 @@ const JsEval = (() => {
     // whose writes are noted as built-ins changed (`setProp`).
     protoOf(name) {
       let o = this.protos.get(name);
-      if (!o) { o = this.stamp({ t: 'host', name: 'prototype:' + name, p: new Map(), proto: true }); this.protos.set(name, o); }
+      if (!o) { o = this.stamp({ t: 'host', name: 'prototype:' + name, p: new Map(), proto: name }); this.protos.set(name, o); }
       return o;
     }
 
@@ -1876,7 +1907,7 @@ const JsEval = (() => {
         else if (typeof o === 'string') keys = Array.from(o).map((_, i) => String(i));
         // (A prototype given a name lists it too; an iterator may have
         // been replaced.)
-        if (this.platform && (this.platform.all || (st.k === 'forin' && this.platform.keys.size))) keys = null;
+        if (this.platform && (this.platform.all || (st.k === 'forin' && this.protoNamed(protoKind(o))))) keys = null;
         if (!keys) return this.loopUnknown(st, scope);
         const inner = this.scope(scope, false);
         try {
@@ -2603,6 +2634,9 @@ const JsEval = (() => {
       if (node.op === 'typeof') {
         if (node.x.k === 'id' && !this.lookup(node.x.name, scope) && node.x.name !== 'undefined') return 'undefined';
         const v = this.ev(node.x, scope);
+        // (`this` a string or a number: an object in sloppy code, itself
+        // in strict code.)
+        if (node.x.k === 'this' && v !== null && v !== undefined && isPrim(v)) return unk(node);
         if (isUnk(v)) return unk(node);
         if (v === null) return 'object';
         if (typeof v !== 'object') return typeof v;
@@ -2618,7 +2652,7 @@ const JsEval = (() => {
           if (o === this.globalObj) { this.setVar(key, unk(node), this.global); return unk(node); }
           if (isT(o, 'obj') || isT(o, 'fn') || isT(o, 'native') || isT(o, 'host')) {
             this.touch(o); o.p.delete(key);
-            if (isT(o, 'host') && o.proto) this.loseBuiltins(key);
+            if (isT(o, 'host') && o.proto) this.loseBuiltins(key, o.proto);
           } else if (isT(o, 'arr')) {
             this.touch(o);
             if (/^(?:0|[1-9]\d{0,7})$/.test(key)) { if (+key < o.a.length) o.a[+key] = undefined; } else if (o.p) o.p.delete(key);
@@ -2753,7 +2787,7 @@ const JsEval = (() => {
       }
     }
 
-    hostSet(o, key) { if (o.proto) this.loseBuiltins(key); }
+    hostSet(o, key) { if (o.proto) this.loseBuiltins(key, o.proto); }
 
     evNary(node, scope) {
       const op = node.op;
@@ -2783,7 +2817,7 @@ const JsEval = (() => {
     toPrim(v) {
       if (isPrim(v)) return v;
       // (`toString` / `valueOf` / `join` of a prototype changed.)
-      if (this.platform && (this.builtinChanged('toString') || this.builtinChanged('valueOf') || this.builtinChanged('join') || this.builtinChanged('source'))) fail();
+      if (this.platform) { const kd = protoKind(v); if (this.builtinChanged('toString', kd) || this.builtinChanged('valueOf', kd) || this.builtinChanged('join', kd) || this.builtinChanged('source', kd)) fail(); }
       if (isT(v, 'arr') || isT(v, 'obj') || isT(v, 're')) return toStr(v);
       if (isT(v, 'fn')) return this.fnSource(v);
       fail();
@@ -2841,7 +2875,7 @@ const JsEval = (() => {
           const m = toNum(x), n = toNum(y);
           return op === '<' ? m < n : op === '>' ? m > n : op === '<=' ? m <= n : m >= n;
         }
-        case 'in': if (this.platform && this.builtinChanged(toStr(a))) fail(); if (isT(b, 'obj') && !b.p.has(toStr(a)) && inheritsNames(b)) fail(); if (isT(b, 'obj') || isT(b, 'fn')) return b.p.has(toStr(a)); if (isT(b, 'arr')) return toStr(a) === 'length' || (Number(a) >= 0 && Number(a) < b.a.length); fail(); return null;
+        case 'in': if (this.platform && this.builtinChanged(toStr(a), protoKind(b))) fail(); if (isT(b, 'obj') && !b.p.has(toStr(a)) && inheritsNames(b)) fail(); if (isT(b, 'obj') || isT(b, 'fn')) return b.p.has(toStr(a)); if (isT(b, 'arr')) return toStr(a) === 'length' || (Number(a) >= 0 && Number(a) < b.a.length); fail(); return null;
         case 'instanceof': fail(); return null;
         default: fail(); return null;
       }
@@ -2997,7 +3031,18 @@ const JsEval = (() => {
         this.runLayer(node, args.map(x => (typeof x === 'string' ? x : '')).join(''), 'document.write', scope, true);
         return undefined;
       }
-      if (isPrim(o) || isT(o, 'arr') || isT(o, 're')) return this.primMethod(o, key, args, node);
+      if (isPrim(o) || isT(o, 'arr') || isT(o, 're')) {
+        // (A method the script wrote on String.prototype or another: its
+        // own function, called on this value.)
+        if (this.platform && o !== null && o !== undefined && this.builtinChanged(key, protoKind(o)) && !(isT(o, 'arr') && o.p && o.p.has(key))) {
+          const pf = this.protoValue(key, protoKind(o), node);
+          if (isT(pf, 'fn') || isT(pf, 'native')) return this.call(pf, o, args, node);
+          this.miss(node, 'changed:' + key.slice(0, 32));
+          if (isUnk(pf)) this.unfollowedCall(args);
+          return unk(node);
+        }
+        return this.primMethod(o, key, args, node);
+      }
       const f = this.getProp(o, key, node);
       if (isT(f, 'fn') || isT(f, 'native')) return this.call(f, o, args, node);
       if (isT(o, 'host')) {
@@ -3055,9 +3100,9 @@ const JsEval = (() => {
         if (isT(o, 'obj') && !o.p.has(key) && o.proto === undefined) return key === '__proto__' ? this.protoOf('Object') : this.builtins.get('Object');
         if (isT(o, 'obj') && !o.p.has(key) && key === '__proto__') return isT(o.proto, 'obj') ? o.proto : unk(node);
       }
-      if (this.platform && this.builtinChanged(key) && key !== 'length' && !/^\d+$/.test(key)) {
+      if (this.platform && key !== 'length' && !/^\d+$/.test(key) && this.builtinChanged(key, protoKind(o))) {
         if (typeof o === 'string' || typeof o === 'number' || typeof o === 'boolean'
-          || ((isT(o, 'arr') || isT(o, 'obj') || isT(o, 'fn') || isT(o, 'native') || isT(o, 're')) && !(o.p && o.p.has(key)))) return unk(node);
+          || ((isT(o, 'arr') || isT(o, 'obj') || isT(o, 'fn') || isT(o, 'native') || isT(o, 're')) && !(o.p && o.p.has(key)))) return this.protoValue(key, protoKind(o), node);
       }
       if (typeof o === 'string') {
         if (key === 'length') return o.length;
@@ -3129,7 +3174,7 @@ const JsEval = (() => {
     // ── Built-in methods of strings, arrays, numbers ──
 
     primMethod(o, key, a, node) {
-      if (this.platform && this.builtinChanged(key)) { this.miss(node, 'changed:' + key.slice(0, 32)); return unk(node); }
+      if (this.platform && this.builtinChanged(key, protoKind(o))) { this.miss(node, 'changed:' + key.slice(0, 32)); return unk(node); }
       if (a.some(x => isUnk(x) || isT(x, 'part'))) {
         // An array it would change is not known now; a function not known
         // it would call is a call not followed.
@@ -3609,6 +3654,17 @@ const JsEval = (() => {
   const STRING_METHODS = new Set(['charAt', 'charCodeAt', 'codePointAt', 'substr', 'substring', 'slice', 'indexOf', 'lastIndexOf', 'includes', 'startsWith', 'endsWith',
     'toUpperCase', 'toLowerCase', 'toLocaleUpperCase', 'toLocaleLowerCase', 'trim', 'trimStart', 'trimEnd', 'trimLeft', 'trimRight', 'toString', 'valueOf', 'concat', 'repeat',
     'padStart', 'padEnd', 'split', 'replace', 'replaceAll', 'match']);
+  // What a value inherits from: String.prototype, Array.prototype …
+  function protoKind(v) {
+    if (typeof v === 'string') return 'String';
+    if (typeof v === 'number') return 'Number';
+    if (typeof v === 'boolean') return 'Boolean';
+    if (isT(v, 'arr')) return 'Array';
+    if (isT(v, 're')) return 'RegExp';
+    if (isT(v, 'fn') || isT(v, 'native')) return 'Function';
+    return 'Object';
+  }
+
   // Does an object made by `new` inherit names from its prototypes (or
   // may it: one not known)?
   function inheritsNames(o) {
