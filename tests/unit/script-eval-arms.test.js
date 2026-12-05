@@ -359,6 +359,11 @@ test('PS: a prologue of guards: what follows is read, and after it what may not 
   psIs("$y = 'a'\ntry {\n" + G('exit', 5) + "\n$y = 'b'\n} finally { Write-Output ('OUT:' + $y) }", null);
 });
 
+test('PS: an alias comes before a function of the same name (pwsh: False, q)', () => {
+  psIs('function ft { "mine" }\n$x = ft\nWrite-Output ("OUT:" + ($x -eq "mine"))', null);
+  psIs('function Get-Q { "q" }\nSet-Alias gq Get-Q\nWrite-Output ("OUT:" + (gq))', 'OUT:q');
+});
+
 test('PS: functions set through function:, and trap (pwsh: decoy; the run stops where a trap may run)', () => {
   psIs("function G { 'real' }\nSet-Item -Path function:G -Value { 'decoy' }\nWrite-Output ('OUT:' + (G))", 'OUT:decoy');
   psIs("function G { 'real' }\n$function:G = { 'decoy' }\nWrite-Output ('OUT:' + (G))", 'OUT:decoy');

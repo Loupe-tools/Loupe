@@ -2206,8 +2206,15 @@ const PsEval = (() => {
   // How an arm not run (`branchUnknown` past its depth) may leave the
   // list it is in, read from its text: a `break` / `continue`, a `return`
   // or `exit`, a `throw` or a label (`kindOf`). Read once per arm.
-  function armKinds(arm) {
-    if (arm.armKinds !== undefined) return arm.armKinds;
+  // (A `catch` arm, and a call of one of the functions arms left, are
+  // made each time they run: read on the code they run, which is the
+  // script's, `armCode`.)
+  const ARM_KINDS = new WeakMap();
+  const armCode = (arm) => (arm.k === 'catcharm' && arm.body ? arm.body : arm.k === 'callfn' && arm.fn && arm.fn.body ? arm.fn.body : arm);
+  function armKinds(arm0) {
+    const arm = armCode(arm0);
+    const had = ARM_KINDS.get(arm);
+    if (had !== undefined) return had;
     let out = 0, n = 0;
     const walk = (x) => {
       if (!x || typeof x !== 'object') return;
@@ -2228,9 +2235,11 @@ const PsEval = (() => {
       }
     };
     walk(arm);
-    arm.armKinds = out;
+    ARM_KINDS.set(arm, out);
     return out;
   }
+
+  const FORGET_NAMES = new WeakMap(), FORGET_NAMES_C = new WeakMap();
 
   // ── The evaluator ───────────────────────────────────────────────────────
 
@@ -3359,8 +3368,15 @@ const PsEval = (() => {
     // too large to read whole (20 000 nodes) leaves every variable the
     // scopes see unknown.
     forget(st, scope, calls) {
-      const names = [];
-      let n = 0;
+      // (What a statement assigns is read once per statement and kept,
+      // `FORGET_NAMES`; the charge is the read's, each time.)
+      const holder = armCode(st);
+      const cache = calls ? FORGET_NAMES_C : FORGET_NAMES;
+      const kept = cache.get(holder);
+      let names, n;
+      if (kept) { names = kept.names.slice(); n = kept.n; } else {
+      names = [];
+      n = 0;
       const walk = (x) => {
         if (!x || typeof x !== 'object' || n > 20000) return;
         if (++n > 20000) return;
@@ -3381,7 +3397,9 @@ const PsEval = (() => {
           if (c && typeof c === 'object') walk(c);
         }
       };
-      walk(st);
+      walk(holder);
+      cache.set(holder, { names: names.slice(), n });
+      }
       this.b.tick(1 + (n >>> 4));
       if (n > 20000) {
         for (let s = scope; s; s = s.parent) {
@@ -5737,15 +5755,16 @@ const PsEval = (() => {
       return { named, rest, unknownParam, get: (k) => (named.has(k) ? named.get(k).v : undefined), node: (k) => (named.has(k) ? named.get(k).node : null) };
     }
 
-    // The command a name stands for: a function of the script's, an alias
-    // (the script's or PowerShell's), a cmdlet, or a program.
+    // The command a name stands for, in PowerShell's order: an alias (the
+    // script's or PowerShell's: `function ft` is not called by `ft`, which
+    // is Format-Table), a function of the script's, a cmdlet, a program.
     resolveName(name, scope) {
       let n = lower(name);
       for (let hop = 0; hop < 8; hop++) {
+        const a = this.aliases.get(n) || ALIASES.get(n);
+        if (a && a !== n) { n = a; continue; }
         const fn = this.lookupFn(n, scope);
         if (fn) return { fn };
-        const a = this.aliases.get(n);
-        if (a) { n = a; continue; }
         break;
       }
       const key = ALIASES.get(n) || commandKey(n);

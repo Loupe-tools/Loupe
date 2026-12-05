@@ -78,7 +78,7 @@ function simple(d) {
     "$b = [string]([int]'" + pick(['12', 'x', '0x1f', ' 7 ']) + "' + 1)", "$b = [string]$arr[" + pick(['-1', '0', '9']) + ']',
     "$function:fz = { 'F' }; $b = fz", "Set-Item -Path function:fz -Value { 'G' }; $b = fz", "$b = & { param($p) $p + 'k' } $a",
     "$function:fs = 'return ''S'''; $b = fs", "${function:fs} = \"return '$a'\"; $b = fs", "if (" + U() + ") { $function:fs = 'return ''T''' }; $b = fs",
-    "foreach ($q in $args) { foreach ($q2 in $args) { $a = ft $a } }", "foreach ($q in $args) { foreach ($q2 in $args) { foreach ($q3 in $args) { $c2 = ft $a } } }",
+    "foreach ($q in $args) { foreach ($q2 in $args) { $a = fxt $a } }", "foreach ($q in $args) { foreach ($q2 in $args) { foreach ($q3 in $args) { $c2 = fxt $a } } }",
     "$b = pg", "$a = pr $a", "$sb2 = [Text.StringBuilder]::new($a); [void]$sb2.Append(','); $sb2.Length = $sb2.Length - 1; $b = $sb2.ToString()",
     "$t4 = { $script:a += 'I'; $null = 'abc'.Substring(" + pick(['1', '5']) + "); $script:a += 'J' }; $null = $t4.InvokeReturnAsIs()",
   ];
@@ -118,7 +118,7 @@ function prog() {
   fnN = 0;
   const guards = Array.from({ length: Math.floor(rnd() * 5) }, (_, i) => 'if ($n -gt ' + (i + 3) + ') { ' + pick(['exit', 'return', "throw 'g'"]) + ' }\n').join('');
   const head = "$n = $args.Count; $t2 = if ($n) { 'one' } else { '' }; $t3 = if ($n) { $null } else { 'x' }; $a = 's'; $b = ''; $h = @{ k = 'v' }; $l = New-Object System.Collections.ArrayList; [void]$l.Add('h'); $arr = @('h', 'i'); $o = [pscustomobject]@{ k = 'v' }\n"
-    + "function ft { param($p) try { $p + [string]$p.Substring(" + pick(['1', '9']) + ") } catch { $p + 'c' } }\n"
+    + "function fxt { param($p) try { $p + [string]$p.Substring(" + pick(['1', '9']) + ") } catch { $p + 'c' } }\n"
     + "function pg { if ($n -gt 3) { return 'r3' }; if ($t2 -eq 'zz') { return 'zz' }; if (-not $n -and $n -ne 0) { return 'nn' }; 'pg' + $t2.Length }\n"
     + 'function pr { param($p) ' + Array.from({ length: 5 }, (_, i) => 'if ($n -gt ' + (i + 2) + ") { return $p + '" + i + "' }; ").join('') + "$p + 'R' }\n"
     + guards
