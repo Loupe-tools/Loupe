@@ -471,11 +471,15 @@ A container's verdict includes what it holds. After a file that lists
 `findings._innerFiles` is shown, `src/app/app-inner-scan.js` analyses
 each member in the background and writes `findings.inner.items` (one
 `{ path, status, tier, reason, … }` per member), which `Verdict.compute`
-reads. Nested containers are followed `INNER_MAX_DEPTH` levels.
+reads. Nested containers are followed `INNER_MAX_DEPTH` levels; a member
+with the same bytes as a file above it (the shown file, the nav stack,
+its parent members) is listed and skipped (`depth`).
 
 - **Listing members.** In `analyzeForSecurity`, set
   `findings._innerFiles = [InnerFiles.entry(path, size, read), …]`
-  (`src/inner-files.js`). `read()` returns the member's bytes (or a
+  (`src/inner-files.js`); an executable's readers go through
+  `ExeContents.apply`, which appends and tags each member with its
+  `source`. `read()` returns the member's bytes (or a
   Promise, or null when it cannot be read). `path` must match the row:
   the `ArchiveTree` entry path, or a `data-inner-path` attribute on any
   other element that names the member. Pass `verdicts: true` to
@@ -1609,9 +1613,9 @@ rating); `python-packed.js` finds what a PE, ELF or Mach-O carries
 `PYTHONSCRIPT`, Nuitka by name) and lists it for the contents scan;
 `python-view.js` draws both. Each binary renderer calls
 `PythonPacked.apply(findings, bytes, host)` at the end of
-`analyzeForSecurity`, which puts the model on `findings.pythonInfo` and
-the members on `findings._innerFiles` (marked `_py`, so the PE view's .NET
-card leaves them out). Entry scripts and modules become `.pyc` members
+`analyzeForSecurity` (through `ExeContents.apply`, below), which puts the
+model on `findings.pythonInfo` and the members on `findings._innerFiles`
+(`source: 'python'`, so each card shows its own). Entry scripts and modules become `.pyc` members
 (the header PyInstaller dropped is put back), so `PycRenderer` reads them
 as it reads a dropped `.pyc`: strings to `_viewText`, the file's bytes to
 YARA, facts on `findings.pycInfo`. The facts producers are `pythonPacked`
@@ -1622,17 +1626,42 @@ and `tests/README.md` says how to compare a corpus. The examples are built
 by `scripts/misc/generate_python_examples.py`; hostile archives and marshal
 data for tests come from `tests/helpers/python-builder.js`.
 
+**What an executable carries.** `src/exe-contents.js` is the one hook
+the PE, ELF and Mach-O analysers call, at the end of
+`analyzeForSecurity`: `ExeContents.apply(findings, bytes, host)` with
+`host = { format, pe | elf | macho, overlay: [start, end], regions?,
+slices?, claims }` (`claims`: regions read before the analyser ran, a
+ZIP appended to the program, which `RenderRoute` passes in through the
+dispatch context's `exeClaims`). It runs the readers of what a program
+carries (the .NET program's files on a PE, `PythonPacked.apply`,
+`AutoItScript.apply` on a PE), sets `source` on each member they list,
+then lists the resource leaves and the bytes past the image that no
+reader claimed (`source: 'resource'` / `'overlay'`, listed first) and
+says what it did not list and why (`findings.exeInfo.contents`;
+`exeInfo.wrappers` is for the wrapper identification). A reader's
+claims are the regions its model says it read (`readerClaims`): a new
+reader of a payload in the overlay or a resource adds its model's region
+there, so the bytes are not listed again as an opaque blob, and says
+itself what it did not read there. Members never replace the list: the
+hook keeps every reader's, cuts all sources at `EXE_MAX_MEMBERS`, and
+charges its own entries to the archive budget. The view is
+`src/renderers/exe-contents-view.js` (the **📦 Files inside** card); the
+facts producer `exeContents` in `src/report-facts.js`. Hostile resource
+trees and overlays are built by `tests/helpers/pe-builder.js`
+(`tests/unit/exe-contents.test.js`; `scripts/misc/exe_hostile.js --filter
+exe:` runs them at full size, `--node` through the contents scan).
+
 **Compiled AutoIt scripts.** `src/renderers/autoit-script.js` reads what
 Aut2Exe adds to its interpreter stub (the `SCRIPT` resource, the overlay,
 or a whole `.a3x`): the header, the entries, the two keystreams, the
 LZSS bit stream and the EA06 tokens (a reader: it rates only a script
 holding what the compiler does not write); `autoit-view.js` draws its
 cards (the PE view's and `A3xRenderer`'s).
-`PeRenderer.analyzeForSecurity` calls `AutoItScript.apply(findings,
+`ExeContents.apply` calls `AutoItScript.apply(findings,
 bytes, { format: 'pe', pe, overlayStart })` after the Python reader; it
 puts the model on `findings.autoitInfo` and the scripts (`script.au3`,
 `script-2.au3` …, source text, listed first) and the carried files on
-`findings._innerFiles` (marked `_au3`), with the values of the strings
+`findings._innerFiles` (`source: 'autoit'`), with the values of the strings
 the text shows as expressions (`strings.txt`) after the first script. It
 accounts for every byte of each place a script can sit (the `SCRIPT`
 resources, an interpreter's overlay, a whole `.a3x`): a stretch no list
