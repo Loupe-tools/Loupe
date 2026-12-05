@@ -107,3 +107,32 @@ test('a PDF page is not drawn where nothing can draw it, so its images are not d
     await an.close();
   }
 });
+
+test('a 7z file list of millions of one-byte LZMA2 chunks costs its bytes: the ZIP holding it keeps its other member\'s finding', { timeout: 180000 }, async () => {
+  // b-list.7z: 30 MB, a 7.5 MB file list stored as 7.5 million one-byte
+  // chunks (7-Zip opens it), under the contents scan's 32 MiB. It once
+  // held about 220 bytes of heap per byte of the list, and the Node build
+  // stopped the whole ZIP for memory: a-control.7z's evil.exe went
+  // unreported. The analysis thread is one: an analysis stopped for memory
+  // loses every member, so the bound has to hold in each decoder.
+  const L = require(BUNDLE);
+  const S = require('../helpers/sevenz-craft.js');
+  const Z = require('../helpers/zip-damage.js');
+  const control = S.encode(S.plainArc([Buffer.from('hello\n'), S.MZ], [S.rec(0x11, S.namesBody(['a.txt', 'evil.exe']))], 2));
+  const chunks = S.encode(S.paddedList(7.5e6, ['notes.txt', 'data.bin']), { method: 'lzma2', chunk: 1 });
+  const file = path.join(tmp, 'pair.zip');
+  fs.writeFileSync(file, Z.zip([['a-control.7z', Buffer.from(control), { store: true }], ['b-list.7z', Buffer.from(chunks), { store: true }]]));
+  const roots = L.LoupeFiles.makeRoots([tmp]);
+  const an = L.LoupeAnalyser.create({ memoryMb: 512, timeoutMs: 120000 });
+  try {
+    const { entry } = await an.open(L.LoupeFiles.locate(roots, file), { roots });
+    const root = entry.report.root;
+    assert.equal(root.severity, 'high');
+    const kids = root.children || [];
+    const list = kids.find((k) => /b-list\.7z$/.test(k.id || ''));
+    assert.ok(list, 'b-list.7z is in the report');
+    assert.deepEqual((list.children || []).map((k) => k.name), ['notes.txt', 'data.bin']);
+  } finally {
+    await an.close();
+  }
+});

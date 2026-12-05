@@ -345,12 +345,13 @@ test('hostile: 7z encoded headers with loops, huge counts, lies and encryption a
   // folder, and the fallback walk does not follow the count either.
   const rec = [0x17, 0x06, 0x00, 0x01, 0x09, ...V.num(hdr.length), 0x00, 0x07, 0x0B, ...V.num(1e9), 0x00, 0x01, 0x23];
   p = stopOf(V.build7z([hdr], null, { record: rec }));
-  assert.match(p.encodedHeaderDecodeError, /1000000000 folders/);
+  assert.match(p.encodedHeaderDecodeError, /ends early/);
   assert.equal(p.encodedHeaderStop, 'corrupt');
   // Packed data past the end of the file.
   const lie = [0x17, 0x06, 0x00, 0x01, 0x09, ...V.num(1e6), 0x00, 0x07, 0x0B, 0x01, 0x00, ...V.folderRecord(V.chain([lz], [v.size])), 0x0C, ...V.num(v.size), 0x00, 0x00];
   p = stopOf(V.build7z([hdr], null, { record: lie }));
-  assert.equal(p.encodedHeaderStop, 'truncated');
+  assert.equal(p.encodedHeaderStop, 'corrupt');
+  assert.match(p.encodedHeaderDecodeError, /packed streams run past the file list/);
   // A declared header of 2^40 bytes: what decodes is listed (the stream
   // ends long before), and the stop is said.
   p = parse(V.build7z([hdr], V.chain([lz], [Math.pow(2, 40)])));

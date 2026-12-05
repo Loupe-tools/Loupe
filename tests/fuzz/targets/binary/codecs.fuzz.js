@@ -10,7 +10,10 @@
 // sizes also come from the input. Invariants: no throw; every chunk is
 // 1..max bytes; output never passes the decode budget; a stop has a known
 // code and a message, and the stream stays stopped with the same error;
-// a deadline is kept (the clock is read per unit of work).
+// a deadline is kept (the clock is read per unit of work); a read fills
+// toward its max (a short chunk is the last one); what the codecs hold
+// stays under MEMORY_MB over the iteration's start (sampled on the codecs'
+// clock: heap and array buffers).
 //
 // Modes that amplify the input, to reach the shapes that cost: '7zrep'
 // repeats a unit of the input into a header of up to 4 MiB (a million
@@ -18,7 +21,9 @@
 // reads a folder graph from the input (coders, bind pairs, sizes up to
 // 1 GiB, LZMA fed by LZMA) and decodes it with the real hold and window
 // limits — a graph check() refuses must decode nothing; 'xzrep' repeats a
-// block up to 200,000 times under a 300 ms deadline.
+// block up to 200,000 times under a 300 ms deadline; '7zchunks' stores a
+// header made from the input (up to 4 MiB) as one-byte LZMA2 chunks, the
+// shape that once held an array per chunk.
 // ════════════════════════════════════════════════════════════════════════════
 
 const fs = require('node:fs');
@@ -27,7 +32,8 @@ const { defineFuzzTarget } = require('../../helpers/harness.js');
 
 const CODES = new Set(['corrupt', 'truncated', 'window', 'budget', 'time', 'unsupported']);
 const BUDGET = 4 * 1024 * 1024;
-const MODES = ['alone', 'raw', 'lzma2', 'xz', 'filter', 'bcj2', '7z', 'delta', '7zrep', '7zgraph', 'xzrep'];
+const MODES = ['alone', 'raw', 'lzma2', 'xz', 'filter', 'bcj2', '7z', 'delta', '7zrep', '7zgraph', 'xzrep', '7zchunks'];
+const MEMORY_MB = 768;
 const DEADLINE_MS = 2000;
 const SLACK_MS = 1500;
 
@@ -82,7 +88,7 @@ const fuzz = defineFuzzTarget({
   perIterBudgetMs: 5_000,
 
   onIteration(ctx, data) {
-    const { Codecs, CodecBudget, Lzma, Filters, Xz, SevenZRenderer, SevenZFolder } = ctx;
+    const { Codecs, CodecBudget, Lzma, Filters, Xz } = ctx;
     if (!Lzma || !Xz || !Filters) throw new Error('harness: codecs not exposed');
     const b = data instanceof Uint8Array ? data : new Uint8Array(data);
     if (b.length < 2) return;
@@ -97,12 +103,36 @@ const fuzz = defineFuzzTarget({
     };
     const slices = [1 + (b[1] % 7), 4096, 1 << 20];
 
+    // Memory, sampled on every stream's clock (every 4,096 polls).
+    const held = () => { const m = process.memoryUsage(); return m.heapUsed + m.arrayBuffers; };
+    const base = held();
+    const proto = Codecs.Stream.prototype;
+    const poll = proto._poll;
+    let polls = 0, peak = 0;
+    proto._poll = function () {
+      if ((++polls & 0xFFF) === 0) peak = Math.max(peak, held() - base);
+      return poll.call(this);
+    };
+    try {
+      // The harness calls onIteration on this object.
+      this._iteration(ctx, b, { mode, rest, budget, t0, opts, intime, slices });
+    } finally { proto._poll = poll; }
+    peak = Math.max(peak, held() - base);
+    if (peak > MEMORY_MB * 1024 * 1024) throw new Error(`invariant: the codecs held ${Math.round(peak / 1048576)} MB in one iteration (${mode})`);
+  },
+
+  _iteration(ctx, b, it) {
+    const { Codecs, CodecBudget, Lzma, Filters, Xz, SevenZRenderer, SevenZFolder } = ctx;
+    const { mode, rest, budget, t0, opts, intime, slices } = it;
+
     const drain = (s) => {
-      let total = 0, k = 0, c;
+      let total = 0, k = 0, c, short = false;
       while ((c = s.read(slices[k % slices.length])) !== null) {
         const want = slices[k++ % slices.length];
         if (!(c instanceof Uint8Array) && !ArrayBuffer.isView(c)) throw new Error('invariant: read() returned ' + typeof c);
         if (c.length < 1 || c.length > want) throw new Error(`invariant: read(${want}) gave ${c.length} bytes`);
+        if (short) throw new Error('invariant: a short read was not the last (a read fills toward its max)');
+        if (c.length < want) short = true;
         total += c.length;
         if (total > BUDGET + (1 << 20)) throw new Error('invariant: output past the decode budget');
       }
@@ -169,6 +199,22 @@ const fuzz = defineFuzzTarget({
       if (refused && gb.used !== 0) throw new Error('invariant: a refused folder decoded ' + gb.used + ' bytes');
       if (gb.used > BUDGET) throw new Error('invariant: budget overspent');
       intime('a folder graph', DEADLINE_MS);
+      return;
+    }
+    if (mode === '7zchunks') {
+      if (rest.length < 3) return;
+      const size = Math.min(4 << 20, (1 + ((rest[0] << 8) | rest[1])) * 64);
+      const hdr = new Uint8Array(size);
+      hdr[0] = 0x01;
+      hdr.set(rest.subarray(2, 2 + size - 1), 1);
+      const l2 = new Uint8Array(4 * size + 1);
+      for (let i = 0; i < size; i++) { l2[4 * i] = i ? 2 : 1; l2[4 * i + 3] = hdr[i]; }
+      const rec = [0x17, 0x06, 0x00, 0x01, 0x09, ...num(l2.length), 0x00, 0x07, 0x0B, 0x01, 0x00, 0x21, 0x01, 24, 0x0C, ...num(size), 0x00, 0x00];
+      const R = new SevenZRenderer();
+      let parsed;
+      try { parsed = R._parse(archive7z(l2, Uint8Array.from(rec))); } catch (_) { return; }
+      if (!Array.isArray(parsed.files)) throw new Error('invariant: parse result malformed');
+      intime('a header of one-byte chunks', DEADLINE_MS);
       return;
     }
     if (mode === 'xzrep') {
@@ -246,6 +292,7 @@ for (const name of fs.readdirSync(DIR).sort()) {
   add('7zrep', Buffer.from([1, 0x40, 0x00, 11, 0x17, 0x06, 0x00, 0x01, 0x09, 0x01, 0x00, 0x07, 0x0B, 0xFF, 0x00, 0x01, 0x01, 0x00]));
   add('7zgraph', Buffer.from([2, 1, 1, 0x20, 0, 1, 0x7F, 0x0F, 0, 0, 1, 26, 1, 26, 1, 26, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 0, 0, 0, 0, 0, 0, 0, 0]));
   add('xzrep', Buffer.from([0xFF, 0xFF, 0, 0x01, 0x00, 0x00, 0x41, 0x00]));
+  add('7zchunks', Buffer.from([0xFF, 0xFF, 0x04, 0x06, 0x00, 0x01, 0x09, 0x01, 0x00]));
 }
 {
   const code = fs.readFileSync(path.join(DIR, 'xz-x86.xz')).subarray(0, 4096);

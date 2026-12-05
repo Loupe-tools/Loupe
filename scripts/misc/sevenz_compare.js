@@ -224,14 +224,20 @@ function main() {
     const known = d.length === 1 && d[0].startsWith('KNOWN');
     if (known) { count.AGREE++; }
     if ((d.length && !known) || !opt.quiet) console.log(`${d.length ? (known ? 'KNOWN' : 'DIFF ') : 'AGREE'} ${it.name}: 7-Zip ${z.state}${z.why ? ' (' + z.why + ')' : ''}, ${z.files.length} files; Loupe ${l.state}${d.length ? ' — ' + d.join('; ') : ''}`);
-    if (opt.record && it.gen && !it.name.startsWith('mut-')) record[it.name.replace(/\.7z$/, '')] = { state: z.state, files: z.files };
+    if (opt.record && it.gen && !it.name.startsWith('mut-')) {
+      // [path, directory (1, 0, or null: not extracted), size]; a long list
+      // as its count and first 20.
+      const rows = z.files.map((f) => [f.path, f.dir === null ? null : (f.dir ? 1 : 0), f.size]);
+      record[it.name.replace(/\.7z$/, '')] = rows.length > 100 ? { state: z.state, count: rows.length, head: rows.slice(0, 20) } : { state: z.state, files: rows };
+    }
     if (it.gen && !d.length) fs.rmSync(file, { force: true });
   }
   console.log(`\n${items.length} archives: ${count.AGREE} agree (${count.KNOWN} of them where 7-Zip versions differ); LIST ${count.LIST}, SILENT ${count.SILENT}, ALARM ${count.ALARM}`);
   console.log('7-Zip/Loupe states: ' + Object.entries(states).map(([k, v]) => `${k} ${v}`).join(', '));
   if (opt.record) {
     const v = (execFileSync(opt.z, [], { encoding: 'utf8' }).match(/7-Zip[^\n:]*\d+\.\d+/) || [''])[0];
-    fs.writeFileSync(opt.record, JSON.stringify({ reference: v.trim(), cases: record }, null, 1) + '\n');
+    const lines = Object.entries(record).map(([k, x]) => `  ${JSON.stringify(k)}: ${JSON.stringify(x)}`);
+    fs.writeFileSync(opt.record, `{\n "reference": ${JSON.stringify(v.trim())},\n "cases": {\n${lines.join(',\n')}\n }\n}\n`);
   }
   process.exit(count.LIST || count.SILENT ? 1 : 0);
 }

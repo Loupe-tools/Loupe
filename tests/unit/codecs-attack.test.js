@@ -48,19 +48,26 @@ function chain(k, stage, final, pack) {
 
 // ── 1. A record of a million folders ─────────────────────────────────────
 test('attack: an encoded-header record of a million folders is refused at its count', () => {
+  // A million Copy folders over a million empty packed streams: read as
+  // 7-Zip reads them (two bytes of state a folder), refused as it refuses
+  // them (a file list is one folder).
   const nf = 1000000;
-  const rec = A.cat([Uint8Array.of(0x17, 0x06, 0x00, 0x01, 0x09, 0x01, 0x00, 0x07, 0x0B, ...A.num(nf), 0x00),
+  const rec = A.cat([Uint8Array.of(0x17, 0x06, 0x00, ...A.num(nf), 0x09), new Uint8Array(nf), Uint8Array.of(0x00, 0x07, 0x0B, ...A.num(nf), 0x00),
     new Uint8Array(nf * 3).map((_, i) => [0x01, 0x01, 0x00][i % 3]), Uint8Array.of(0x0C), new Uint8Array(nf).fill(1), Uint8Array.of(0, 0)]);
-  const p = parse(A.archive([Uint8Array.of(1)], rec));
+  const p = parse(A.archive([], rec));
   assert.equal(p.encodedHeaderStop, 'corrupt');
   assert.match(p.encodedHeaderDecodeError, /1000000 folders/);
+  // The same count with one packed stream: the second folder has none.
+  const one = A.cat([Uint8Array.of(0x17, 0x06, 0x00, 0x01, 0x09, 0x01, 0x00, 0x07, 0x0B, ...A.num(nf), 0x00),
+    new Uint8Array(nf * 3).map((_, i) => [0x01, 0x01, 0x00][i % 3]), Uint8Array.of(0x0C), new Uint8Array(nf).fill(1), Uint8Array.of(0, 0)]);
+  assert.match(parse(A.archive([Uint8Array.of(1)], one)).encodedHeaderDecodeError, /more packed streams than it has/);
   // A million pack streams before one good folder: sizes read through, the
   // list decodes.
   const z = A.lzma([LIST]);
   const folder = { coders: [{ id: '030101', props: A.hexOf(z.props), nIn: 1, nOut: 1 }], bindPairs: [], packed: [0], unpackSizes: [z.size] };
   const n = 1000000;
   const head = Uint8Array.of(0x17, 0x06, 0x00, ...A.num(n), 0x09, ...A.num(z.bytes.length));
-  const r2 = A.cat([head, new Uint8Array(n - 1).fill(1), Uint8Array.of(0x00, 0x07, 0x0B, 0x01, 0x00, ...V.folderRecord(folder), 0x0C, ...A.num(z.size), 0x00, 0x00)]);
+  const r2 = A.cat([head, new Uint8Array(n - 1), Uint8Array.of(0x00, 0x07, 0x0B, 0x01, 0x00, ...V.folderRecord(folder), 0x0C, ...A.num(z.size), 0x00, 0x00)]);
   const q = parse(A.archive([z.bytes], r2));
   assert.equal(q.encodedHeaderDecoded, true, q.encodedHeaderDecodeError);
   assert.deepEqual(q.files.map((f) => f.path), ['a.txt', 'evil.exe']);
@@ -158,20 +165,31 @@ test('attack: an unknown coder with 31 LZMA-fed-by-LZMA inputs is refused before
 
 // ── 4 and 5. The lenient reader: counts, records ────────────────────────
 test('attack: the plain header reader allocates by bytes, not by the counts it reads', () => {
-  // kFolder count 2^40 (external), then kNumUnPackStream, zero-padded.
+  // A folder count of 2^40: over what 7-Zip reads as a count.
   const body = A.cat([Uint8Array.of(0x01, 0x04, 0x07, 0x0B, ...A.num(Math.pow(2, 40)), 0x01, 0x00, 0x00, 0x08, 0x0D), new Uint8Array(MiB)]);
   const p = parse(A.plain(body));
   assert.equal(p.files.length, 0);
-  assert.match(p.headerDamage, /ends before its end marker/);
-  // A million empty kEmptyStream records after a count of 10,000 files.
-  const recs = A.cat([Uint8Array.of(0x01, 0x05, ...A.num(10000)), new Uint8Array(2 * 1000000).map((_, i) => (i % 2 ? 0 : 0x0E)), Uint8Array.of(0, 0)]);
-  const q = parse(A.plain(recs));
-  assert.equal(q.files.length, 0);
-  assert.equal(q.headerDamage, undefined);
-  // A file count of 2^40 with two names: two entries, no more.
+  assert.equal(p.headerDamageKind, 'refused');
+  assert.match(p.headerDamage, /larger than 7-Zip reads/);
+  // 2^31 - 1 folders in a megabyte: refused at the count, before anything
+  // is sized by it.
+  const big = A.cat([Uint8Array.of(0x01, 0x04, 0x07, 0x0B, ...A.num(0x7FFFFFFF), 0x00), new Uint8Array(MiB)]);
+  assert.match(parse(A.plain(big)).headerDamage, /ends early/);
+  // A million empty padding records before two files' records: read once
+  // each, and the files listed.
   const two = A.filesHeader(['x', 'y']);
-  const lying = A.cat([Uint8Array.of(0x01, 0x05, ...A.num(Math.pow(2, 40))), two.subarray(3)]);
-  assert.deepEqual(parse(A.plain(lying)).files.map((f) => f.path), ['x', 'y']);
+  const recs = A.cat([two.subarray(0, 3), new Uint8Array(2 * 1000000).map((_, i) => (i % 2 ? 0 : 0x19)), two.subarray(3)]);
+  const q = parse(A.plain(recs));
+  assert.equal(q.files.length, 2);
+  assert.equal(q.headerDamage, undefined);
+  // A file count of 2^31 - 1 with two names: the names stop, the two are
+  // listed, no more, and the list is said to be damaged.
+  const nm = A.cat([[0x11], A.num(1 + 2 * 4), [0], Buffer.from('x\0y\0', 'utf16le')]);
+  const lying = A.cat([Uint8Array.of(0x01, 0x05, ...A.num(0x7FFFFFFF)), nm, Uint8Array.of(0, 0)]);
+  const l = parse(A.plain(lying));
+  assert.deepEqual([...l.files.map((f) => f.path)], ['x', 'y']);
+  assert.equal(l.headerDamageKind, 'refused');
+  assert.match(l.headerDamage, /names stop after 2/);
 });
 
 test('attack: file properties are read as 7-Zip writes them (empty streams, directories, times, attributes)', () => {
@@ -180,14 +198,16 @@ test('attack: file properties are read as 7-Zip writes them (empty streams, dire
   for (const n of names) nm.push(...Buffer.from(n, 'utf16le'), 0, 0);
   const ft = (ms) => { const v = BigInt(ms) * 10000n + 116444736000000000n; const b = Buffer.alloc(8); b.writeBigUInt64LE(v); return [...b]; };
   const t1 = Date.UTC(2020, 0, 2), t2 = Date.UTC(2021, 5, 6);
-  const body = [0x01, 0x05, 4,
+  const S = require('../helpers/sevenz-craft.js');
+  const s = S.copyStreams([Buffer.from('aaa'), S.MZ]);      // dir/a.txt and b.exe
+  const recs = [
     0x0E, 1, 0b10100000,                 // dir and empty.txt are empty streams
     0x0F, 1, 0b01000000,                 // … of which the second is an empty file
     0x11, ...A.num(nm.length), ...nm,
-    0x14, 2 + 1 + 1 + 16, 0, 0b01010000, 0, ...ft(t1), ...ft(t2),   // times for files 1 and 3
-    0x15, 2 + 1 + 4, 0, 0b00010000, 0, 0x20, 0, 0, 0,               // attributes for file 3 only
-    0x00, 0x00];
-  const p = parse(A.plain(Uint8Array.from(body)));
+    0x14, 1 + 1 + 1 + 16, 0, 0b01010000, 0, ...ft(t1), ...ft(t2),   // times for files 1 and 3
+    0x15, 1 + 1 + 1 + 4, 0, 0b00010000, 0, 0x20, 0, 0, 0,           // attributes for file 3 only
+  ];
+  const p = parse(S.archive([s.pack], S.header({ main: s.info, numFiles: 4, records: [Uint8Array.from(recs)] })));
   assert.equal(p.headerDamage, undefined);
   const by = Object.fromEntries(p.files.map((f) => [f.path, f]));
   assert.deepEqual(Object.keys(by), names);
@@ -197,6 +217,8 @@ test('attack: file properties are read as 7-Zip writes them (empty streams, dire
   assert.equal(by['dir/a.txt'].mtime.getTime(), t1);
   assert.equal(by['b.exe'].mtime.getTime(), t2);
   assert.equal(by['b.exe'].isDir, false);
+  assert.equal(by['dir/a.txt'].size, 3);
+  assert.equal(by['b.exe'].size, 64);
 });
 
 // ── 6. One parse per file ─────────────────────────────────────────────────
@@ -265,19 +287,20 @@ test('attack: a list with a bad CRC, or one that ends early, is listed and said 
   assert.equal(f.risk, 'high');
 });
 
-test('attack: a header that decodes to junk, or a plain one, is incomplete at medium, not "nothing found"', async () => {
+test('attack: a header that decodes to junk, or a plain one, is said at medium, not "nothing found"', async () => {
+  // 7-Zip reads FE as the first byte of an eight-byte number, an id it does
+  // not know; the bytes after it are a header error.
   const junk = Uint8Array.of(0x01, 0xFE, 0x05, 0x01, 0x11, ...Buffer.from('x'.repeat(20)));
   for (const arc of [A.encoded([junk]).bytes, A.plain(junk)]) {
     const f = await analyse(arc);
-    const row = (f.incomplete || []).find((x) => /could not be read in full/.test(x.what));
-    assert.ok(row, 'said');
-    assert.equal(row.severity, 'medium');
-    assert.match(row.why, /unexpected record \(0xfe\)/);
+    assert.equal(f.risk, 'medium');
+    assert.ok(f.externalRefs.some((x) => /7-Zip reports a header error/.test(x.url || x.value || '')), 'said');
   }
-  // Names stored elsewhere (External): not read, said.
+  // Names in an additional stream where there is none: 7-Zip refuses it.
   const ext = Uint8Array.of(0x01, 0x05, 0x02, 0x11, 0x02, 0x01, 0x00, 0x00, 0x00);
   const fe = await analyse(A.plain(ext));
-  assert.match(fe.incomplete[0].why, /stored in another stream/);
+  assert.match(fe.incomplete[0].what, /7-Zip would not open it/);
+  assert.match(fe.incomplete[0].why, /additional stream/);
   assert.equal(fe.incomplete[0].severity, 'medium');
   // Benign shapes are not junk.
   const ok = await analyse(A.encoded([LIST]).bytes);

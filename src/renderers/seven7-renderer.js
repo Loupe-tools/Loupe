@@ -206,6 +206,7 @@ class SevenZRenderer {
       out.startHeaderBlank = true;
       if (!rec) {
         damage('refused', 'its start header is blank, and no file list was found at the end of the file');
+        out.headerStopped = true;
         return out;
       }
       nextHeaderOffset = rec.offset; nextHeaderSize = rec.size; nextHeaderCrc = Codecs.crc32(bytes, 32 + rec.offset, 32 + rec.offset + rec.size);
@@ -218,6 +219,7 @@ class SevenZRenderer {
     if (major !== 0) damage('refused', `it declares format version ${major}.${minor}, which 7-Zip does not open`);
     if (nextHeaderOffset >= Math.pow(2, 62) || nextHeaderSize > Math.pow(2, 48)) {
       damage('refused', 'its start header points outside any file');
+      out.headerStopped = true;
       return out;
     }
     if (nextHeaderSize === 0) {
@@ -340,6 +342,7 @@ class SevenZRenderer {
     out.encodedHeaderMethods = f0.coders.map(k => SevenZFolder.methodName(k.id)).join(' + ');
     if (si.numFolders > 1) throw _SevenZReader.refused(`its compressed file list is in ${si.numFolders} folders, not one`);
     const r = this._decodeFolder(si, 0, bytes, out);
+    out._headerBytes = r.bytes;
     if (r.stop) {
       out.encodedHeaderStop = r.stop;
       out.encodedHeaderDecodeError = r.why;
@@ -723,8 +726,10 @@ class _SevenZReader {
    *  name read. */
   files() {
     if (this._files) return this._files;
-    if (!this._names) return [];
-    return this._names.map(n => ({ path: n, size: 0, mtime: null, isDir: false, isEmpty: false }));
+    const names = this._names || [];
+    const out = new Array(names.length);
+    for (let i = 0; i < names.length; i++) out[i] = { path: names[i].replace(/\\/g, '/'), size: 0, mtime: null, isDir: false, isEmpty: false };
+    return out;
   }
 
   // ── Bit vectors ────────────────────────────────────────────────────────
@@ -1140,7 +1145,6 @@ class _SevenZReader {
         case ID.kName: {
           const nc = this._switch(rc, dataVector);
           names = this._readNames(nc, numFiles, cap);
-          this._names = names;
           this._unswitch(nc, rc);
           break;
         }
@@ -1218,7 +1222,8 @@ class _SevenZReader {
    *  a header error). The first `cap` are kept. */
   _readNames(c, numFiles, cap) {
     const b = c.b, end = c.end;
-    const names = [];
+    // Kept as read: a list that stops lists the names before the stop.
+    const names = this._names = [];
     let pos = c.p;
     for (let i = 0; i < numFiles; i++) {
       const lim = pos + 2 * (((end - pos) >> 1));

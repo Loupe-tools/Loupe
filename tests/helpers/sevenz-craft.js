@@ -28,6 +28,8 @@
 //                          encoded header: o.method 'lzma' (literals),
 //                          'lzma2' (stored chunks of o.chunk bytes), 'copy';
 //                          o.coderId overrides the coder id (hex)
+//   paddedList(n, names)   two files with data (a.txt and evil.exe, or the
+//                          two names given), the header padded to n bytes
 //   cases()                the named cases [{ name, bytes, about }]
 //   crc32(bytes)
 
@@ -184,6 +186,12 @@ function lzmaOf(bytes) {
 
 function lzma2Stored(bytes, chunk) {
   const n = chunk || 65536;
+  if (n === 1) {
+    // One byte a chunk: 4 bytes of input per byte of output.
+    const out = new Uint8Array(4 * bytes.length + 1);
+    for (let i = 0; i < bytes.length; i++) { out[4 * i] = i ? 2 : 1; out[4 * i + 3] = bytes[i]; }
+    return out;
+  }
   const parts = [];
   for (let i = 0; i < bytes.length; i += n) {
     const k = Math.min(n, bytes.length - i);
@@ -230,6 +238,18 @@ function plainArc(datas, records, numFiles, o) {
   const s = datas.length ? copyStreams(datas, opt) : null;
   const hdr = header({ main: s && s.info, numFiles, records, tail: opt.tail, noEnd: opt.noEnd, numFilesBytes: opt.numFilesBytes });
   return archive(s ? [s.pack] : [], hdr, opt);
+}
+
+/** A plain archive of two files with data (a.txt, evil.exe, or `names2`)
+ *  whose header is padded to exactly `n` bytes with a kDummy record of zeros (7-Zip
+ *  opens it). */
+function paddedList(n, names2) {
+  const s = copyStreams([txt('hello\n'), MZ]);
+  const names = rec(0x11, namesBody(names2 || ['a.txt', 'evil.exe']));
+  const make = (pad) => header({ main: s.info, numFiles: 2, records: [names, rec(0x19, new Uint8Array(pad))] });
+  let pad = Math.max(0, n - make(0).length);
+  while (pad > 0 && make(pad).length > n) pad--;
+  return archive([s.pack], make(pad));
 }
 
 function cases() {
@@ -395,4 +415,4 @@ function cases() {
   return out;
 }
 
-module.exports = { crc32, num, numWide, rec, namesBody, bits, definedBody, copyStreams, header, archive, split, encode, lzma2Stored, plainArc, cases, cat, MZ };
+module.exports = { crc32, num, numWide, rec, namesBody, bits, definedBody, copyStreams, header, archive, split, encode, lzma2Stored, plainArc, paddedList, cases, cat, MZ };
