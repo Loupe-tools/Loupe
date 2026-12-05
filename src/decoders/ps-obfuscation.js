@@ -6513,8 +6513,12 @@ const PsEval = (() => {
     let v = b.named.has('value') ? b.get('value') : undefined;
     if (v === undefined && c.input) v = c.input.unk ? unk(c.node) : (c.input.a.length === 1 ? c.input.a[0] : this.newArr(c.input.a.slice()));
     if (v === undefined) v = null;
-    const q = b.get('scope');
-    const target = (typeof q === 'string' && /^(?:global|script|0)$/i.test(q)) ? this.global : c.scope;
+    // (-Scope: Local and 0 are the caller's own, Global and Script the
+    // script's; a number of scopes up, or one not known, is not followed:
+    // the name is not known in any scope it may be.)
+    const q = b.named.has('scope') ? b.get('scope') : 'local';
+    const qs = typeof q === 'string' || typeof q === 'number' ? String(q) : null;
+    const target = qs !== null && /^(?:global|script)$/i.test(qs) ? this.global : qs !== null && /^(?:local|0)$/i.test(qs) ? c.scope : null;
     if (nv === undefined || isUnk(nv) || isT(nv, 'part')) {
       // A name the evaluator cannot read: any variable may have changed.
       this.forgetAll(c.scope);
@@ -6523,6 +6527,7 @@ const PsEval = (() => {
     for (const x of (items(nv) || [nv])) {
       const id = lower(this.str(x));
       if (hasWild(id)) { this.forgetAll(c.scope); continue; }
+      if (!target) { for (let s = c.scope; s; s = s.parent) this.setVar(id, unk(c.node), s, null); continue; }
       this.setVar(id, v, target, null);
     }
     if (b.get('passthru')) c.out.unk = true;

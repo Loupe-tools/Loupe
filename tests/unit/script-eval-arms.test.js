@@ -364,6 +364,11 @@ test('PS: an alias comes before a function of the same name (pwsh: False, q)', (
   psIs('function Get-Q { "q" }\nSet-Alias gq Get-Q\nWrite-Output ("OUT:" + (gq))', 'OUT:q');
 });
 
+test('PS: Set-Variable -Scope a number of scopes up is not followed; Local is the caller own (pwsh: b, a)', () => {
+  psIs("$y = 'a'\nfunction g { Set-Variable -Name y -Value 'b' -Scope 1 }\ng\nWrite-Output ('OUT:' + $y)", null);
+  psIs("$y = 'a'\nfunction g { Set-Variable -Name y -Value 'b' -Scope 0; $script:q = $y }\ng\nWrite-Output ('OUT:' + $y + $q)", 'OUT:ab');
+});
+
 test('PS: functions set through function:, and trap (pwsh: decoy; the run stops where a trap may run)', () => {
   psIs("function G { 'real' }\nSet-Item -Path function:G -Value { 'decoy' }\nWrite-Output ('OUT:' + (G))", 'OUT:decoy');
   psIs("function G { 'real' }\n$function:G = { 'decoy' }\nWrite-Output ('OUT:' + (G))", 'OUT:decoy');
