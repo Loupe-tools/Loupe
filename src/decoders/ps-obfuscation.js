@@ -2013,7 +2013,7 @@ const PsEval = (() => {
     'utf-16le': 'unicode', unicode: 'unicode', 1201: 'bigendianunicode', 'utf-16be': 'bigendianunicode', 12000: 'utf32', 'utf-32': 'utf32',
     28591: 'latin1', 'iso-8859-1': 'latin1', latin1: 'latin1', 1252: 'cp1252', 'windows-1252': 'cp1252',
   }));
-  const encodingObj = (key) => { const e = ENCODINGS.get(key); return { t: 'obj', cls: 'encoding', enc: e[0], str: e[1] }; };
+  const encodingObj = (key) => { const e = ENCODINGS.get(key); return born({ t: 'obj', cls: 'encoding', enc: e[0], str: e[1] }); };
 
   // A stream reader's text: a byte-order mark picks the encoding and is
   // dropped (StreamReader's default), else the reader's encoding.
@@ -2135,8 +2135,8 @@ const PsEval = (() => {
   }
 
   // May a loop be left otherwise than at its own end or by a `throw`: a
-  // `return` or `exit` (K_RET), a `break` or `continue` to a label not its
-  // own (K_OTHER)? 0 when not. Read once per loop.
+  // `return` (K_RET), an `exit` (K_EXIT), a `break` or `continue` to a
+  // label not its own (K_OTHER)? 0 when not. Read once per loop.
   function leavesEarly(st) {
     if (st.leaves !== undefined) return st.leaves;
     let out = 0, n = 0;
@@ -2146,7 +2146,8 @@ const PsEval = (() => {
       if (Array.isArray(x)) { for (const y of x) walk(y); return; }
       if (x.k === 'sb' || x.k === 'fn') return;
       if (x.k === 'flow') {
-        if (x.kw === 'return' || x.kw === 'exit') out |= K_RET;
+        if (x.kw === 'return') out |= K_RET;
+        if (x.kw === 'exit') out |= K_EXIT;
         if ((x.kw === 'break' || x.kw === 'continue') && x.label && x.label !== st.label) out |= K_OTHER;
       }
       for (const key in x) {
@@ -2214,8 +2215,10 @@ const PsEval = (() => {
       if (Array.isArray(x)) { for (const y of x) walk(y); return; }
       if (x.k === 'sb' || x.k === 'fn') return;
       if (x.k === 'flow') {
-        if (x.kw === 'return' || x.kw === 'exit') out |= K_RET;
-        else if (x.kw === 'throw' || x.label) out |= K_OTHER;
+        if (x.kw === 'return') out |= K_RET;
+        else if (x.kw === 'exit') out |= K_EXIT;
+        else if (x.kw === 'throw') out |= K_THROW;
+        else if (x.label) out |= K_OTHER;
         else out |= x.kw === 'break' ? K_BRK : K_CONT;
       }
       for (const key in x) {
@@ -2239,12 +2242,20 @@ const PsEval = (() => {
     constructor() { this.a = []; this.unk = false; this.held = 0; }
   }
 
+  // Scopes' variables and the arrays, hashtables and objects the model
+  // makes, numbered as they are made (`born`): an arm puts back what it
+  // changed in place only of what is older than it (`Vm.touch`), so what
+  // an arm (a loop pass, a function call in one) makes and changes leaves
+  // nothing to merge.
+  let SERIAL = 0;
+  const born = (o) => { o.born = ++SERIAL; return o; };
+
   // A copy-on-write view of a scope's variables, for a branch that may
   // not run (see `branchUnknown`).
   // A write to one is a write to the scope it views, for the loop
   // running now (`Vm.loop`).
   class ValueOverlay {
-    constructor(base, vm) { this.base = base; this.own = new Map(); this.held = 0; this.vm = vm; this.born = vm ? ++vm.serial : 0; }
+    constructor(base, vm) { this.base = base; this.own = new Map(); this.held = 0; this.vm = vm; this.born = vm ? ++SERIAL : 0; }
     get(k) { return this.own.has(k) ? this.own.get(k) : this.base.get(k); }
     has(k) { return this.own.has(k) || this.base.has(k); }
     set(k, v) { if (this.vm && this.vm.track) this.vm.trackVar(this, k); this.own.set(k, v); return this; }
@@ -2256,7 +2267,7 @@ const PsEval = (() => {
   // now (`Vm.loop`), whoever makes it: an assignment, a function, a script
   // block, `iex`, Set-Variable. Numbered as they are made (`born`).
   class VarMap extends Map {
-    constructor(vm) { super(); this.vm = vm || null; this.born = vm ? ++vm.serial : 0; }
+    constructor(vm) { super(); this.vm = vm || null; this.born = vm ? ++SERIAL : 0; }
     set(k, v) { if (this.vm && this.vm.track) this.vm.trackVar(this, k); return super.set(k, v); }
     delete(k) { if (this.vm && this.vm.track) this.vm.trackVar(this, k); return super.delete(k); }
   }
@@ -2291,10 +2302,11 @@ const PsEval = (() => {
   // Passes of a loop on unknown values run as arms (`loopUnknown`), at most.
   const LOOP_PASSES = 16;
   // How an arm may leave the list it is in (`{ unknown: true, kinds }`):
-  // a `break` or `continue` without a label, a `return`, another way (a
-  // label, `exit`, a `throw`, a way not known).
-  const K_BRK = 1, K_CONT = 2, K_RET = 4, K_OTHER = 8, K_ALL = 15, K_LEAVE = K_RET | K_OTHER;
-  const kindOf = (r) => (r.unknown ? (r.kinds || K_ALL) : r.label ? K_OTHER : r.brk ? K_BRK : r.cont ? K_CONT : r.ret ? K_RET : K_OTHER);
+  // a `break` or `continue` without a label, a `return`, an `exit`, a
+  // `throw` (or an error that ends the statement in a `try`), another
+  // way (a label, a way not known).
+  const K_BRK = 1, K_CONT = 2, K_RET = 4, K_OTHER = 8, K_EXIT = 16, K_THROW = 32, K_ALL = 63, K_LEAVE = K_RET | K_OTHER | K_EXIT | K_THROW;
+  const kindOf = (r) => (r.unknown ? (r.kinds || K_ALL) : r.label ? K_OTHER : r.brk ? K_BRK : r.cont ? K_CONT : r.ret ? K_RET : r.exit ? K_EXIT : r.thrown ? K_THROW : K_OTHER);
 
   class Vm {
     constructor(budget) {
@@ -2310,7 +2322,9 @@ const PsEval = (() => {
       this.loopDepth = 0;
       this.specDepth = 0;
       this.loopsCut = 0;
-      this.serial = 0;              // scopes' variables, numbered as they are made
+      this.armsSkipped = 0;         // arms past the depth arms run to, not run (`branchUnknown`), and statements past MAX_NEST
+      this.finDepth = 0;            // `try` statements with a `finally` running now
+      this.freshDepth = 0;          // new sessions (`powershell -c`) running now
       this.track = null;            // what the loop running now writes (`loop`)
       this.thrown = 0;              // places that may have thrown (`mayThrow`)
       this.journal = null;          // the arm running now: the objects it changed in place (`touch`)
@@ -2361,14 +2375,14 @@ const PsEval = (() => {
       let n = 0;
       for (let i = 0; i < a.length; i++) { const x = a[i]; if (x && (typeof x === 'string' || typeof x === 'object')) n += sizeOf(x); }
       if (n) this.b.hold(n);
-      return { t: 'arr', a };
+      return born({ t: 'arr', a });
     }
 
     newBytes(b) {
       if (b.length > this.maxBytes()) fail();
       this.b.work(b.length >>> 2);
       this.b.hold(64 + b.length);
-      return { t: 'bytes', b };
+      return born({ t: 'bytes', b });
     }
 
     maxBytes() { return this.b.maxString * 4; }
@@ -2439,7 +2453,7 @@ const PsEval = (() => {
       out.held = 0;
       this.b.work(out.a.length);
       this.slots(8);
-      return { t: 'arr', a: out.a };
+      return born({ t: 'arr', a: out.a });
     }
 
     // ── Objects an arm changes in place ──
@@ -2450,7 +2464,6 @@ const PsEval = (() => {
     // own statements, a function or a script block it called). Objects
     // are numbered as they are made where that is cheap (`stamp`); one
     // with no number is taken as older than any arm.
-    stamp(o) { o.born = ++this.serial; return o; }
 
     touch(o) {
       if (!o || typeof o !== 'object' || Object.isFrozen(o)) return;
@@ -2573,7 +2586,7 @@ const PsEval = (() => {
     readVar(id, scope, node) {
       const s = this.lookup(id, scope);
       if (s) { const v = s.vars.get(id); return v === undefined ? unk(node) : v; }
-      if (id === 'executioncontext') return { t: 'obj', cls: 'execctx', str: 'System.Management.Automation.EngineIntrinsics' };
+      if (id === 'executioncontext') return born({ t: 'obj', cls: 'execctx', str: 'System.Management.Automation.EngineIntrinsics' });
       if (AUTO_VARS.has(id)) { const v = AUTO_VARS.get(id); return v === UNKNOWN ? unk(node) : v; }
       if (EXTRA_VARS.has(id)) return EXTRA_VARS.get(id);
       // A variable of the script's own that has not been set yet is $null
@@ -2652,8 +2665,15 @@ const PsEval = (() => {
       for (let i = from || 0; i < list.length; i++) {
         const r = this.exec(list[i], scope, out);
         if (r) {
+          // An arm may have ended the script (an `exit`, a `throw` no `try`
+          // takes): what follows runs only where it did not, as it is.
+          // (Not where a `finally` or a trap would see the script as it was
+          // there, nor in a new session, whose end its caller outlives.)
+          if (r.unknown && i + 1 < list.length && r.kinds && !(r.kinds & ~(K_EXIT | (this.tryDepth === 0 ? K_THROW : 0)))
+            && !this.finDepth && !this.freshDepth && !this.traps) continue;
           // An arm may have left the list (a `break`, a `return`): what
-          // follows runs as an arm, made once per place.
+          // follows runs as an arm, made once per place (it runs once:
+          // it does not count as a level of arms, `specDepth`).
           if (r.unknown && i + 1 < list.length) {
             const rests = list.rests || (list.rests = new Map());
             let st = rests.get(i + 1);
@@ -2681,7 +2701,7 @@ const PsEval = (() => {
           case 'params': return null;
           case 'flow': return this.execFlow(st, scope, out);
           default:
-            if (d0 >= MAX_NEST) { this.forget(st, scope); if (out) out.unk = true; return null; }
+            if (d0 >= MAX_NEST) { this.armsSkipped++; this.forget(st, scope); if (out) out.unk = true; return null; }
             this.depth = d0 + 1;
             return this.exec0(st, scope, out);
         }
@@ -2865,7 +2885,7 @@ const PsEval = (() => {
       const left = b.maxSteps - b.steps;
       if (left < LOOP_MIN_STEPS) return run();
       const outer = this.track;
-      const w = { vars: new Map(), env: new Set(), fns: new Set(), objs: new Set(), n: 0, over: false, start: this.serial };
+      const w = { vars: new Map(), env: new Set(), fns: new Set(), objs: new Set(), n: 0, over: false, start: SERIAL };
       const d0 = this.depth, ld0 = this.loopDepth, sd0 = this.specDepth, u0 = this.unfollowed;
       let r = null, cut = false;
       this.track = w;
@@ -3085,11 +3105,17 @@ const PsEval = (() => {
     // unknown there (the variables, environment variables and functions
     // a loop's writes are, `loop`; and the objects its scopes reach).
     execTry(st, scope, out) {
+      if (!st.fin) return this.execTry0(st, scope, out);
+      this.finDepth++;
+      try { return this.execTry0(st, scope, out); } finally { this.finDepth--; }
+    }
+
+    execTry0(st, scope, out) {
       let r = null;
       const d0 = this.depth;
       const t0 = this.thrown;
       const outer = this.track;
-      const w = { vars: new Map(), env: new Set(), fns: new Set(), objs: new Set(), n: 0, over: false, start: this.serial };
+      const w = { vars: new Map(), env: new Set(), fns: new Set(), objs: new Set(), n: 0, over: false, start: SERIAL };
       let caught = false, err = null;
       this.track = w;
       this.tryDepth++;
@@ -3170,7 +3196,11 @@ const PsEval = (() => {
     // (`lastChanged`: whether a variable known before is unknown after.)
     branchUnknown(arms, fallThrough, scope, out) {
       if (out) out.unk = true;
-      if (this.specDepth >= 4) {
+      // (The rest of a list: run whatever the depth, `execList`.)
+      const rest = arms.length === 1 && arms[0].k === 'rest';
+      if (this.specDepth >= 4 && !rest) {
+        // (Not run: said, `armsSkipped`.)
+        this.armsSkipped++;
         let changed = false;
         for (const arm of arms) {
           // (A catch where the block may have thrown: the block's writes
@@ -3267,9 +3297,10 @@ const PsEval = (() => {
       const env = this.env;
       this.b.work(env.size);
       this.env = new Map(env);
-      this.specDepth++;
+      const level = arm.k === 'rest' ? 0 : 1;
+      this.specDepth += level;
       const sink = new Out();
-      const journal = { start: this.serial, saved: new Map(), parent: this.journal };
+      const journal = { start: SERIAL, saved: new Map(), parent: this.journal };
       this.journal = journal;
       const objs = new Map();
       ov.objs = objs;
@@ -3285,9 +3316,9 @@ const PsEval = (() => {
         if (!(e instanceof Thrown) && !(e instanceof NetError) && e !== FAIL) throw e;
         // A `throw` in an arm: a `try` around it may catch it.
         this.mayThrow();
-        exited({ exit: true });
+        exited(e === FAIL ? { other: true } : { thrown: true });
       } finally {
-        this.specDepth--;
+        this.specDepth -= level;
         this.b.work(this.env.size);
         for (const [k, v] of this.env) if (env.get(k) !== v) this.envUnknown.add(k);
         for (const k of env.keys()) if (!this.env.has(k)) this.envUnknown.add(k);
@@ -3605,7 +3636,7 @@ const PsEval = (() => {
           if (out.unk) { this.drop(out); return unk(node); }
           out.held = 0;
           this.slots(8);
-          return { t: 'arr', a: out.a };
+          return born({ t: 'arr', a: out.a });
         }
         case 'paren': return node.x ? this.pipeValue(node.x, scope) : null;
         case 'hash': return this.makeHash(node, scope);
@@ -3620,7 +3651,7 @@ const PsEval = (() => {
             this.slots(1);
             this.store(undefined, v);
           }
-          return { t: 'arr', a };
+          return born({ t: 'arr', a });
         }
         case 'un': return this.evUnary(node, scope);
         case 'post': return this.evUpdate(node, scope, false);
@@ -3696,7 +3727,7 @@ const PsEval = (() => {
     }
 
     makeHash(node, scope) {
-      const h = { t: 'hash', m: new Map() };
+      const h = born({ t: 'hash', m: new Map() });
       this.slots(8);
       for (const it of node.items) {
         const k = this.ev(it.key, scope);
@@ -3851,7 +3882,7 @@ const PsEval = (() => {
       const op = node.op;
       if (op === '++' || op === '--') return this.evUpdate(node, scope, true);
       const v = this.ev(node.x, scope);
-      if (op === ',') { if (isUnk(v)) return unk(node); this.slots(9); this.store(undefined, v); return { t: 'arr', a: [v] }; }
+      if (op === ',') { if (isUnk(v)) return unk(node); this.slots(9); this.store(undefined, v); return born({ t: 'arr', a: [v] }); }
       if (isUnk(v) || isT(v, 'part')) return unk(node);
       switch (op) {
         case '!': case 'not': { const t = truthy(v); if (t === null) fail(); return !t; }
@@ -3991,7 +4022,7 @@ const PsEval = (() => {
         }
         if (isT(a, 'hash')) {
           if (!isT(b, 'hash')) fail();
-          const h = { t: 'hash', m: new Map() };
+          const h = born({ t: 'hash', m: new Map() });
           this.slots(8);
           for (const e of a.m.values()) this.hashSet(h, e.k, e.v);
           for (const e of b.m.values()) { if (h.m.has(this.hashKey(e.k))) fail(); this.hashSet(h, e.k, e.v); }
@@ -4345,7 +4376,7 @@ const PsEval = (() => {
       const m = this.regexCall(r, s, () => { r.re.lastIndex = 0; return r.re.exec(s); });
       if (setMatches && m) {
         // $Matches: the match and its groups.
-        const h = { t: 'hash', m: new Map() };
+        const h = born({ t: 'hash', m: new Map() });
         this.slots(8);
         for (let g = 0; g < m.length; g++) if (m[g] !== undefined) this.hashSet(h, g, m[g]);
         this.setVar('matches', h, this.scopeNow || this.global, null);
@@ -4492,12 +4523,12 @@ const PsEval = (() => {
         case 'collections.hashtable': if (isT(v, 'hash')) return v; fail(); return null;
         case 'ordered': case 'collections.specialized.ordereddictionary': {
           if (!isT(v, 'hash')) fail();
-          const h = { t: 'hash', m: new Map(v.m), ordered: true };
+          const h = born({ t: 'hash', m: new Map(v.m), ordered: true });
           this.slots(8 + v.m.size * 4);
           return h;
         }
         case 'management.automation.pscustomobject': if (isT(v, 'hash')) return v; return undefined;
-        case 'text.regularexpressions.regex': return { t: 'obj', cls: 'regex', pat: this.str(v), str: this.str(v) };
+        case 'text.regularexpressions.regex': return born({ t: 'obj', cls: 'regex', pat: this.str(v), str: this.str(v) });
         case 'io.memorystream': {
           const b = this.bytesOf(v);
           return this.memStream(b);
@@ -4561,7 +4592,7 @@ const PsEval = (() => {
 
     memStream(b) {
       const n = b ? b.length : 0;
-      return { t: 'obj', cls: 'stream', kind: 'memory', data: b || new Uint8Array(0), len: n, pos: 0, str: 'System.IO.MemoryStream', held: n };
+      return born({ t: 'obj', cls: 'stream', kind: 'memory', data: b || new Uint8Array(0), len: n, pos: 0, str: 'System.IO.MemoryStream', held: n });
     }
 
     // ── Members ──
@@ -4584,7 +4615,7 @@ const PsEval = (() => {
         if (r === undefined && STATIC_METHODS.has(t.name + '::' + lower(name))) {
           // A static method taken without calling it, to be called with
           // `.Invoke(…)`.
-          return { t: 'obj', cls: 'smethod', type: t.name, name: lower(name), str: name };
+          return born({ t: 'obj', cls: 'smethod', type: t.name, name: lower(name), str: name });
         }
         return r === undefined ? unk(node) : r;
       }
@@ -4605,13 +4636,13 @@ const PsEval = (() => {
       if (typeof o === 'string') {
         if (n === 'length') return o.length;
         if (n === 'count') return 1;
-        if (STRING_METHODS.has(n)) return { t: 'obj', cls: 'method', target: o, name: n, str: METHOD_TEXT.get(n) };
+        if (STRING_METHODS.has(n)) return born({ t: 'obj', cls: 'method', target: o, name: n, str: METHOD_TEXT.get(n) });
         return null;
       }
       if (isT(o, 'arr')) {
         if (n === 'length' || n === 'count' || n === 'longlength') return o.a.length;
         if (n === 'rank') return 1;
-        if (ARRAY_METHODS.has(n)) return { t: 'obj', cls: 'method', target: o, name: n };
+        if (ARRAY_METHODS.has(n)) return born({ t: 'obj', cls: 'method', target: o, name: n });
         // Member enumeration: the member of each item.
         this.b.work(o.a.length);
         const out = [];
@@ -4652,12 +4683,12 @@ const PsEval = (() => {
     objMember(o, n) {
       switch (o.cls) {
         case 'execctx':
-          if (n === 'invokecommand') return { t: 'obj', cls: 'invokecmd', str: 'System.Management.Automation.CommandInvocationIntrinsics' };
-          if (n === 'sessionstate') return { t: 'obj', cls: 'sessionstate', str: 'System.Management.Automation.SessionState' };
+          if (n === 'invokecommand') return born({ t: 'obj', cls: 'invokecmd', str: 'System.Management.Automation.CommandInvocationIntrinsics' });
+          if (n === 'sessionstate') return born({ t: 'obj', cls: 'sessionstate', str: 'System.Management.Automation.SessionState' });
           return undefined;
         case 'sessionstate':
-          if (n === 'invokecommand') return { t: 'obj', cls: 'invokecmd', str: 'System.Management.Automation.CommandInvocationIntrinsics' };
-          if (n === 'psvariable') return { t: 'obj', cls: 'psvariables', str: 'System.Management.Automation.PSVariableIntrinsics' };
+          if (n === 'invokecommand') return born({ t: 'obj', cls: 'invokecmd', str: 'System.Management.Automation.CommandInvocationIntrinsics' });
+          if (n === 'psvariable') return born({ t: 'obj', cls: 'psvariables', str: 'System.Management.Automation.PSVariableIntrinsics' });
           return undefined;
         case 'variable': if (n === 'name') return o.name; if (n === 'value') return o.value; return undefined;
         case 'entry': if (n === 'name' || n === 'key') return o.name; if (n === 'value') return o.value; return undefined;
@@ -4672,7 +4703,7 @@ const PsEval = (() => {
           if (n === 'index') return o.index;
           if (n === 'length') return o.value.length;
           if (n === 'success') return true;
-          if (n === 'groups' && o.cls === 'match') return this.newArr(o.groups.map((g, i) => ({ t: 'obj', cls: 'group', value: g === undefined ? '' : g, index: 0, name: String(i), str: g === undefined ? '' : g })));
+          if (n === 'groups' && o.cls === 'match') return this.newArr(o.groups.map((g, i) => (born({ t: 'obj', cls: 'group', value: g === undefined ? '' : g, index: 0, name: String(i), str: g === undefined ? '' : g }))));
           if (n === 'name') return o.name;
           return undefined;
         case 'encoding':
@@ -4685,8 +4716,8 @@ const PsEval = (() => {
           return undefined;
         case 'stringbuilder': if (n === 'length') return o.s.length; return undefined;
         case 'aes': {
-          if (n === 'key') return o.key ? { t: 'bytes', b: o.key } : undefined;
-          if (n === 'iv') return o.iv ? { t: 'bytes', b: o.iv } : undefined;
+          if (n === 'key') return o.key ? born({ t: 'bytes', b: o.key }) : undefined;
+          if (n === 'iv') return o.iv ? born({ t: 'bytes', b: o.iv }) : undefined;
           if (n === 'mode') return o.mode ? o.mode.toUpperCase() : undefined;
           if (n === 'padding') return { pkcs7: 'PKCS7', zeros: 'Zeros', none: 'None', ansix923: 'ANSIX923', iso10126: 'ISO10126' }[o.padding];
           if (n === 'blocksize') return 128;
@@ -4697,9 +4728,9 @@ const PsEval = (() => {
         case 'netcred':
           if (n === 'password') return o.plain;
           if (n === 'username') return o.user;
-          if (n === 'securepassword') return { t: 'obj', cls: 'securestring', plain: o.plain, str: 'System.Security.SecureString' };
+          if (n === 'securepassword') return born({ t: 'obj', cls: 'securestring', plain: o.plain, str: 'System.Security.SecureString' });
           return undefined;
-        case 'pscred': if (n === 'username') return o.user; if (n === 'password') return { t: 'obj', cls: 'securestring', plain: o.plain, str: 'System.Security.SecureString' }; return undefined;
+        case 'pscred': if (n === 'username') return o.user; if (n === 'password') return born({ t: 'obj', cls: 'securestring', plain: o.plain, str: 'System.Security.SecureString' }); return undefined;
         case 'regex': return undefined;
         default: return undefined;
       }
@@ -4781,7 +4812,7 @@ const PsEval = (() => {
       if (isT(o, 'obj') && o.cls === 'members') {
         const i = toInt(ix);
         if (!(i >= 0 && i < o.names.length)) fail();
-        return { t: 'obj', cls: 'member', name: o.names[i], str: o.names[i] };
+        return born({ t: 'obj', cls: 'member', name: o.names[i], str: o.names[i] });
       }
       if (isT(o, 'obj') || isT(o, 'sb')) fail();
       const list = items(ix);
@@ -4876,7 +4907,7 @@ const PsEval = (() => {
       }
       if (isT(o, 'obj')) return this.objMethod(o, n, args, node, scope);
       if (isT(o, 'type') && n === 'getmembers' && args.length === 0 && o.name === 'runtime.interopservices.marshal') {
-        return { t: 'obj', cls: 'members', names: MARSHAL_MEMBERS, str: 'System.Reflection.MemberInfo[]' };
+        return born({ t: 'obj', cls: 'members', names: MARSHAL_MEMBERS, str: 'System.Reflection.MemberInfo[]' });
       }
       return undefined;
     }
@@ -5091,14 +5122,14 @@ const PsEval = (() => {
           if ((n === 'getcommand' || n === 'getcmdlet' || n === 'getcommandname') && a.length >= 1) {
             const r = this.findCommands(S(a[0]));
             if (!r || r.length !== 1) return undefined;
-            return n === 'getcommandname' ? r[0] : { t: 'obj', cls: 'command', name: r[0], str: r[0] };
+            return n === 'getcommandname' ? r[0] : born({ t: 'obj', cls: 'command', name: r[0], str: r[0] });
           }
           return undefined;
         case 'psvariables':
           if ((n === 'get' || n === 'getvalue') && a.length === 1) {
             const id = lower(S(a[0]));
             const v = this.readVar(id, scope, node);
-            return n === 'getvalue' ? v : { t: 'obj', cls: 'variable', id, name: S(a[0]), value: v, str: 'System.Management.Automation.PSVariable' };
+            return n === 'getvalue' ? v : born({ t: 'obj', cls: 'variable', id, name: S(a[0]), value: v, str: 'System.Management.Automation.PSVariable' });
           }
           if (n === 'set' && a.length === 2) { this.setVar(lower(S(a[0])), a[1], scope, null); return VOID; }
           return undefined;
@@ -5167,7 +5198,7 @@ const PsEval = (() => {
           if (n === 'createdecryptor') {
             const key = a.length >= 1 ? this.bytesOf(a[0]) : o.key;
             const iv = a.length >= 2 ? this.bytesOf(a[1]) : o.iv;
-            return { t: 'obj', cls: 'transform', key, iv, mode: o.mode, padding: o.padding, str: 'System.Security.Cryptography.ICryptoTransform' };
+            return born({ t: 'obj', cls: 'transform', key, iv, mode: o.mode, padding: o.padding, str: 'System.Security.Cryptography.ICryptoTransform' });
           }
           if (n === 'dispose' || n === 'clear') return VOID;
           return undefined;
@@ -5182,9 +5213,9 @@ const PsEval = (() => {
           if (n === 'dispose') return VOID;
           return undefined;
         }
-        case 'pscred': if (n === 'getnetworkcredential') return { t: 'obj', cls: 'netcred', user: o.user, plain: o.plain, str: 'System.Net.NetworkCredential' }; return undefined;
+        case 'pscred': if (n === 'getnetworkcredential') return born({ t: 'obj', cls: 'netcred', user: o.user, plain: o.plain, str: 'System.Net.NetworkCredential' }); return undefined;
         case 'regex': {
-          const r = { t: 'obj', cls: 'regex', pat: o.pat };
+          const r = born({ t: 'obj', cls: 'regex', pat: o.pat });
           if (n === 'matches' || n === 'match' || n === 'replace' || n === 'split' || n === 'ismatch') return this.callStatic('text.regularexpressions.regex', n, [a[0], r.pat].concat(a.slice(1)), node, scope);
           return undefined;
         }
@@ -5379,7 +5410,7 @@ const PsEval = (() => {
           const p = a[0];
           if (/^securestringto/.test(n)) {
             if (!isT(p, 'obj') || p.cls !== 'securestring') fail();
-            return { t: 'obj', cls: 'pointer', plain: p.plain, str: 'System.IntPtr' };
+            return born({ t: 'obj', cls: 'pointer', plain: p.plain, str: 'System.IntPtr' });
           }
           if (/^ptrtostring/.test(n)) {
             if (!isT(p, 'obj') || p.cls !== 'pointer') return undefined;
@@ -5488,7 +5519,7 @@ const PsEval = (() => {
         else if (o !== 'none' && o !== '0' && o !== 'cultureinvariant') fail();
       }
       const r = this.regex(pat, !icase);
-      const asMatch = (m) => ({ t: 'obj', cls: 'match', value: m[0], index: m.index, groups: Array.from(m), str: m[0] });
+      const asMatch = (m) => (born({ t: 'obj', cls: 'match', value: m[0], index: m.index, groups: Array.from(m), str: m[0] }));
       if (n === 'ismatch') return this.regexCall(r, s, () => { r.re.lastIndex = 0; return r.re.test(s); });
       if (n === 'matches' || n === 'match') {
         let ms = [];
@@ -5503,7 +5534,7 @@ const PsEval = (() => {
           ms = ms.slice().reverse();
           if (n === 'match') ms = ms.slice(0, 1);
         }
-        if (n === 'match') return ms.length ? asMatch(ms[0]) : { t: 'obj', cls: 'match', value: '', index: 0, groups: [''], str: '' };
+        if (n === 'match') return ms.length ? asMatch(ms[0]) : born({ t: 'obj', cls: 'match', value: '', index: 0, groups: [''], str: '' });
         this.b.work(ms.length);
         this.slots(ms.length * 8);
         return this.newArr(ms.map(asMatch));
@@ -5526,7 +5557,7 @@ const PsEval = (() => {
       }
       if (!this.known(a)) return undefined;
       switch (t) {
-        case 'net.webclient': return { t: 'obj', cls: 'host', name: 'System.Net.WebClient' };
+        case 'net.webclient': return born({ t: 'obj', cls: 'host', name: 'System.Net.WebClient' });
         case 'io.memorystream': {
           if (!a.length) return this.memStream(null);
           const b = this.bytesOf(a[0]);
@@ -5539,13 +5570,13 @@ const PsEval = (() => {
           // Streams over streams: a few deep at most (each is read by
           // reading the one under it).
           if ((src.depth || 0) >= 8) fail();
-          return { t: 'obj', cls: 'stream', kind: t.endsWith('gzipstream') ? 'gzip' : 'deflate', src, depth: (src.depth || 0) + 1, pos: 0, str: t.endsWith('gzipstream') ? 'System.IO.Compression.GZipStream' : 'System.IO.Compression.DeflateStream' };
+          return born({ t: 'obj', cls: 'stream', kind: t.endsWith('gzipstream') ? 'gzip' : 'deflate', src, depth: (src.depth || 0) + 1, pos: 0, str: t.endsWith('gzipstream') ? 'System.IO.Compression.GZipStream' : 'System.IO.Compression.DeflateStream' });
         }
         case 'security.cryptography.cryptostream': {
           const src = a[0], xf = a[1];
           if (!isT(src, 'obj') || src.cls !== 'stream' || !isT(xf, 'obj') || xf.cls !== 'transform') return undefined;
           if ((src.depth || 0) >= 8) fail();
-          return { t: 'obj', cls: 'stream', kind: 'crypto', src, xf, depth: (src.depth || 0) + 1, pos: 0, str: 'System.Security.Cryptography.CryptoStream' };
+          return born({ t: 'obj', cls: 'stream', kind: 'crypto', src, xf, depth: (src.depth || 0) + 1, pos: 0, str: 'System.Security.Cryptography.CryptoStream' });
         }
         case 'io.streamreader': {
           const src = a[0];
@@ -5553,23 +5584,23 @@ const PsEval = (() => {
           let enc = null;
           if (a.length > 1 && isT(a[1], 'obj') && a[1].cls === 'encoding') enc = a[1].enc;
           else if (a.length > 1 && typeof a[1] !== 'boolean') return undefined;
-          return { t: 'obj', cls: 'reader', stream: src, enc, str: 'System.IO.StreamReader' };
+          return born({ t: 'obj', cls: 'reader', stream: src, enc, str: 'System.IO.StreamReader' });
         }
         case 'text.stringbuilder': {
           const s = a.length && typeof a[0] === 'string' ? a[0] : '';
-          return { t: 'obj', cls: 'stringbuilder', s, str: 'System.Text.StringBuilder' };
+          return born({ t: 'obj', cls: 'stringbuilder', s, str: 'System.Text.StringBuilder' });
         }
         case 'security.cryptography.aesmanaged': case 'security.cryptography.aescryptoserviceprovider': case 'security.cryptography.rijndaelmanaged': case 'security.cryptography.aescng':
-          return { t: 'obj', cls: 'aes', key: null, iv: null, mode: 'cbc', padding: 'pkcs7', str: 'System.Security.Cryptography.AesManaged' };
+          return born({ t: 'obj', cls: 'aes', key: null, iv: null, mode: 'cbc', padding: 'pkcs7', str: 'System.Security.Cryptography.AesManaged' });
         case 'net.networkcredential': {
           const ss = a[1];
-          if (a.length === 2 && isT(ss, 'obj') && ss.cls === 'securestring') return { t: 'obj', cls: 'netcred', user: this.str(a[0]), plain: ss.plain, str: 'System.Net.NetworkCredential' };
-          if (a.length === 2 && typeof ss === 'string') return { t: 'obj', cls: 'netcred', user: this.str(a[0]), plain: ss, str: 'System.Net.NetworkCredential' };
+          if (a.length === 2 && isT(ss, 'obj') && ss.cls === 'securestring') return born({ t: 'obj', cls: 'netcred', user: this.str(a[0]), plain: ss.plain, str: 'System.Net.NetworkCredential' });
+          if (a.length === 2 && typeof ss === 'string') return born({ t: 'obj', cls: 'netcred', user: this.str(a[0]), plain: ss, str: 'System.Net.NetworkCredential' });
           return undefined;
         }
         case 'management.automation.pscredential': {
           const ss = a[1];
-          if (a.length === 2 && isT(ss, 'obj') && ss.cls === 'securestring') return { t: 'obj', cls: 'pscred', user: this.str(a[0]), plain: ss.plain, str: 'System.Management.Automation.PSCredential' };
+          if (a.length === 2 && isT(ss, 'obj') && ss.cls === 'securestring') return born({ t: 'obj', cls: 'pscred', user: this.str(a[0]), plain: ss.plain, str: 'System.Management.Automation.PSCredential' });
           return undefined;
         }
         case 'string': {
@@ -5589,8 +5620,8 @@ const PsEval = (() => {
           r.list = true;
           return r;
         }
-        case 'collections.hashtable': { this.slots(8); return { t: 'hash', m: new Map() }; }
-        case 'text.regularexpressions.regex': return { t: 'obj', cls: 'regex', pat: this.str(a[0]), str: this.str(a[0]) };
+        case 'collections.hashtable': { this.slots(8); return born({ t: 'hash', m: new Map() }); }
+        case 'text.regularexpressions.regex': return born({ t: 'obj', cls: 'regex', pat: this.str(a[0]), str: this.str(a[0]) });
         default: return undefined;
       }
     }
@@ -5816,7 +5847,7 @@ const PsEval = (() => {
     // value is not known.
     invokeGuarded(sb, args, scope, node) {
       const t0 = this.thrown, outer = this.track;
-      const w = { vars: new Map(), env: new Set(), fns: new Set(), objs: new Set(), n: 0, over: false, start: this.serial };
+      const w = { vars: new Map(), env: new Set(), fns: new Set(), objs: new Set(), n: 0, over: false, start: SERIAL };
       let v, err = null;
       this.track = w;
       this.tryDepth++;
@@ -5998,7 +6029,7 @@ const PsEval = (() => {
       this.layerStack.push(layer);
       this.currentProg = prog;
       let sc = scope;
-      if (fresh) { if (this.track) this.track.over = true; this.global = newScope(null, this); sc = this.global; }
+      if (fresh) { if (this.track) this.track.over = true; this.global = newScope(null, this); sc = this.global; this.freshDepth++; }
       const d0 = this.depth;
       const trap = hasTrap(prog.body);
       if (trap) this.traps++;
@@ -6017,7 +6048,7 @@ const PsEval = (() => {
         this.layerStack.pop();
         this.layerDepth--;
         this.currentProg = savedProg;
-        if (fresh) { this.endScope(this.global); this.global = savedGlobal; }
+        if (fresh) { this.endScope(this.global); this.global = savedGlobal; this.freshDepth--; }
       }
     }
 
@@ -6313,7 +6344,7 @@ const PsEval = (() => {
         const list = hasWild(nm) ? variablesMatching(this, lower(nm), c.scope) : [{ name: nm, value: this.readVar(lower(nm), c.scope, c.node) }];
         for (const e of list) {
           if (b.get('valueonly')) this.emitOne(c.out, e.value === undefined ? unk(c.node) : e.value);
-          else this.emit(c.out, { t: 'obj', cls: 'variable', id: lower(e.name), name: e.name, value: e.value === undefined ? unk(c.node) : e.value, str: 'System.Management.Automation.PSVariable' });
+          else this.emit(c.out, born({ t: 'obj', cls: 'variable', id: lower(e.name), name: e.name, value: e.value === undefined ? unk(c.node) : e.value, str: 'System.Management.Automation.PSVariable' }));
         }
       }
     },
@@ -6346,14 +6377,14 @@ const PsEval = (() => {
       if (typeof nv !== 'string' || b.unknownParam) { c.out.unk = true; return; }
       const found = this.findCommands(nv);
       if (!found) { c.out.unk = true; return; }
-      for (const n of found) this.emit(c.out, { t: 'obj', cls: 'command', name: n, str: n });
+      for (const n of found) this.emit(c.out, born({ t: 'obj', cls: 'command', name: n, str: n }));
     },
 
     'new-object'(c) {
       const b = this.bind(c.args, { params: ['typename', 'argumentlist', 'comobject', 'property'], switches: ['strict'], pos: ['typename', 'argumentlist'] });
       if (b.named.has('comobject')) {
         const v = b.get('comobject');
-        if (typeof v === 'string') this.emit(c.out, { t: 'obj', cls: 'host', name: v });
+        if (typeof v === 'string') this.emit(c.out, born({ t: 'obj', cls: 'host', name: v }));
         else c.out.unk = true;
         return;
       }
@@ -6374,12 +6405,12 @@ const PsEval = (() => {
       let s = b.get('string');
       if (s === undefined && c.input && !c.input.unk && c.input.a.length === 1) s = c.input.a[0];
       if (typeof s !== 'string') { c.out.unk = true; return; }
-      if (b.get('asplaintext')) { this.emit(c.out, { t: 'obj', cls: 'securestring', plain: s, str: 'System.Security.SecureString' }); return; }
+      if (b.get('asplaintext')) { this.emit(c.out, born({ t: 'obj', cls: 'securestring', plain: s, str: 'System.Security.SecureString' })); return; }
       const k = b.get('key');
       if (k === undefined || isUnk(k)) { c.out.unk = true; return; }
       let plain;
       try { plain = secureStringPlain(s, this.bytesOf(k), this.b); } catch (e) { if (e !== FAIL) throw e; c.out.unk = true; return; }
-      this.emit(c.out, { t: 'obj', cls: 'securestring', plain, str: 'System.Security.SecureString' });
+      this.emit(c.out, born({ t: 'obj', cls: 'securestring', plain, str: 'System.Security.SecureString' }));
     },
 
     'invoke-command'(c) {
@@ -6513,8 +6544,8 @@ const PsEval = (() => {
     for (const e of list) {
       if (how === 'content') this.emit(c.out, e.value);
       else this.emit(c.out, drive === 'env'
-        ? { t: 'obj', cls: 'entry', name: e.name, value: e.value, str: 'System.Collections.DictionaryEntry' }
-        : { t: 'obj', cls: 'variable', id: lower(e.name), name: e.name, value: e.value, str: 'System.Management.Automation.PSVariable' });
+        ? born({ t: 'obj', cls: 'entry', name: e.name, value: e.value, str: 'System.Collections.DictionaryEntry' })
+        : born({ t: 'obj', cls: 'variable', id: lower(e.name), name: e.name, value: e.value, str: 'System.Management.Automation.PSVariable' }));
     }
   }
 
@@ -6939,7 +6970,7 @@ const PsEval = (() => {
         let text;
         try { text = rw.text(prog, prog.src); } catch (e) { if (e instanceof BudgetError || isStackError(e)) text = prog.src; else throw e; }
         const layers = convertLayers(rw, vm.rootLayers.filter(l => l.prog0 === prog));
-        return { text, layers, resolved: rw.resolved.concat(vm.resolved, layerCodes(layers)), stopped, builtNames: rw.built, counts: { loopsCut: vm.loopsCut } };
+        return { text, layers, resolved: rw.resolved.concat(vm.resolved, layerCodes(layers)), stopped, builtNames: rw.built, counts: { loopsCut: vm.loopsCut, armsSkipped: vm.armsSkipped } };
       });
     } finally { budget.endRewrite(rb); }
   }
@@ -7074,7 +7105,7 @@ Object.assign(EncodedContentDetector.prototype, {
       return [];
     }
     const r = results[0];
-    if (!r || (r.text === text && !r.layers.length && !r.stopped && !(r.counts && r.counts.loopsCut))) return [];
+    if (!r || (r.text === text && !r.layers.length && !r.stopped && !(r.counts && (r.counts.loopsCut || r.counts.armsSkipped)))) return [];
     return [{
       type: 'script-eval', lang: 'ps', technique: 'PowerShell deobfuscation',
       raw: text, offset: 0, length: text.length,

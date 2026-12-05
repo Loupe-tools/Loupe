@@ -1070,6 +1070,7 @@ Object.assign(EncodedContentDetector.prototype, {
     const strong = cand.sinks || (c.builtKeys || 0) >= 2;
     if (cand.stopped && (strong || cand.hides || cand.pageSinks)) this._scriptEvalNote(cand.lang, 'stopped before the end', cand.stopped + '; what it had built by then revealed nothing');
     else if (!cand.stopped && c.loopsCut && strong) this._scriptEvalNote(cand.lang, 'cut a loop short', 'a loop ran on past the steps it was given; what it builds is not known');
+    else if (!cand.stopped && c.armsSkipped && (strong || cand.hides)) this._scriptEvalNote(cand.lang, 'did not follow every branch', 'branches nested past the depth it follows were not run; what they build is not known');
   },
 
   // What evaluating revealed that the source does not say: indicators
@@ -1299,7 +1300,8 @@ Object.assign(EncodedContentDetector.prototype, {
       classification: cls,
       entropy: this._shannonEntropyBytes(bytes),
       hint: cand.stopped ? 'Evaluation stopped early (' + cand.stopped + '): what was resolved before it is shown'
-        : (cand.counts && cand.counts.loopsCut) ? 'A loop was cut short: what it builds is not shown' : undefined,
+        : (cand.counts && cand.counts.loopsCut) ? 'A loop was cut short: what it builds is not shown'
+          : (cand.counts && cand.counts.armsSkipped) ? 'Branches nested too deep were not followed: what they build is not shown' : undefined,
       iocs,
       innerFindings: inner,
       autoDecoded: true,

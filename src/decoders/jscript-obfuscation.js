@@ -68,7 +68,15 @@ const JsEval = (() => {
   const MAY_CHARS = 4096;
   const mayVals = (v) => (isUnk(v) ? v.may || null : (v === null || v === undefined || typeof v !== 'object' || v === MISSING) ? [v] : null);
   const maybeMissing = (v) => isUnk(v) && !!v.may && v.may.includes(MISSING);
-  const hasMissing = (o) => { if (o.p instanceof Map) for (const v of o.p.values()) if (maybeMissing(v)) return true; return false; };
+  // (A property map a merge may have given such a value is marked, `mm`;
+  // one never marked has none, and is not read.)
+  const hasMissing = (o) => {
+    if (!(o.p instanceof Map) || !o.p.mm) return false;
+    for (const v of o.p.values()) if (maybeMissing(v)) return true;
+    o.p.mm = false;
+    return false;
+  };
+  const markMissing = (p, v) => { if (maybeMissing(v)) p.mm = true; };
   // Two lists of values the same, in any order?
   const sameMay = (x, y) => (!x || !y ? x === y : x.length === y.length && x.every(a => y.some(b => Object.is(a, b))));
 
@@ -1199,6 +1207,7 @@ const JsEval = (() => {
       this.writes = null;         // what the loop running now writes (`loop`)
       this.notModeled = new Map(); // calls the model could not follow, by name
       this.loopsCut = 0;
+      this.armsSkipped = 0;       // arms past the depth arms run to, not run (`branchUnknown`)
       this.builtKeys = 0;         // member names glued from literals (`builtKey`)
       this.thrown = 0;            // places that may have thrown (`mayThrow`)
       this.journal = null;        // the arm running now: what it changed in place (`touch`, `setv`)
@@ -1261,6 +1270,7 @@ const JsEval = (() => {
         droppedWhy: top(d.why, 16),
         notModeled: top(this.notModeled, 64),
         loopsCut: this.loopsCut,
+        armsSkipped: this.armsSkipped,
         builtKeys: this.builtKeys,
       };
     }
@@ -1434,7 +1444,7 @@ const JsEval = (() => {
         }
         if (o.t === 'unk') continue;
         this.touch(o);
-        for (const [k, v] of vals) { if (o.t === 'arr') o.a[+k] = v; else if (maybeMissing(v) && !v.may.some(x => x !== MISSING)) o.p.delete(k); else o.p.set(k, v); }
+        for (const [k, v] of vals) { if (o.t === 'arr') o.a[+k] = v; else if (maybeMissing(v) && !v.may.some(x => x !== MISSING)) { o.p.delete(k); keysChanged(o.p); } else { o.p.set(k, v); markMissing(o.p, v); } }
       }
     }
 
@@ -1476,7 +1486,7 @@ const JsEval = (() => {
       return {
         t: o.t, node: o.node,
         a: Array.isArray(o.a) ? o.a.slice() : null,
-        p: o.p instanceof Map ? new Map(o.p) : null,
+        p: o.p instanceof Map ? ((m) => { m.mm = !!o.p.mm; return m; })(new Map(o.p)) : null,
         li: o.re ? o.re.lastIndex : 0,
         held: 0,
       };
@@ -1513,7 +1523,7 @@ const JsEval = (() => {
       o.t = s.t;
       o.node = s.node;
       if (s.a) { o.a.length = 0; o.a.length = s.a.length; for (let i = 0; i < s.a.length; i++) if (i in s.a) o.a[i] = s.a[i]; }
-      if (s.p) { o.p.clear(); for (const [k, v] of s.p) o.p.set(k, v); }
+      if (s.p) { o.p.clear(); keysChanged(o.p); for (const [k, v] of s.p) o.p.set(k, v); o.p.mm = !!s.p.mm; }
       if (o.re) o.re.lastIndex = s.li;
     }
 
@@ -2375,6 +2385,8 @@ const JsEval = (() => {
       // object) still runs, up to SPEC_MAX levels; past that the
       // evaluation stops.
       if (this.specDepth >= 4) {
+        // (Not run: said, `armsSkipped`.)
+        this.armsSkipped++;
         if (arms.every(a => plainArm(a, this.b))) {
           let changed = false;
           for (const arm of arms) if (this.forget(arm, scope)) changed = true;
@@ -2473,6 +2485,7 @@ const JsEval = (() => {
       }
       const vary = (vals) => (strict ? unk(LOST) : this.join(vals, loose));
       const out = { t: s0.t, node: s0.node, a: s0.a && s0.a.slice(), p: s0.p && new Map(s0.p), li: s0.li, held: 0 };
+      if (out.p) out.p.mm = states.some(x => x.p && x.p.mm);
       if (out.a) {
         this.b.work(out.a.length * states.length);
         for (let i = 0; i < out.a.length; i++) {
@@ -2490,6 +2503,7 @@ const JsEval = (() => {
           const vals = states.map(x => (x.p.has(k) ? x.p.get(k) : MISSING));
           if (vals.includes(MISSING) && !keysMay) return null;
           out.p.set(k, vals.every(v => v !== MISSING && this.same(v, vals[0])) ? vals[0] : vary(vals));
+          markMissing(out.p, out.p.get(k));
         }
       }
       return out;
@@ -3048,7 +3062,7 @@ const JsEval = (() => {
           try { key = this.keyOf(k); } catch (e) { if (e === FAIL) this.anyKey(o); throw e; }
           if (o === this.globalObj) { this.setVar(key, unk(node), this.global); return unk(node); }
           if (isT(o, 'obj') || isT(o, 'fn') || isT(o, 'native') || isT(o, 'host')) {
-            this.touch(o); o.p.delete(key);
+            this.touch(o); o.p.delete(key); keysChanged(o.p);
             if (isT(o, 'host') && o.proto) this.loseBuiltins(key, o.proto);
           } else if (isT(o, 'arr')) {
             const idx = /^(?:0|[1-9]\d{0,7})$/.test(key);
@@ -3060,7 +3074,7 @@ const JsEval = (() => {
               this.keyedArgs = true;
               try { this.touch(o); } finally { this.keyedArgs = false; }
             } else this.touch(o);
-            if (idx) { if (+key < o.a.length) delete o.a[+key]; } else if (o.p) o.p.delete(key);
+            if (idx) { if (+key < o.a.length) delete o.a[+key]; } else if (o.p) { o.p.delete(key); keysChanged(o.p); }
           } else if (o === null || o === undefined) fail();
         }
         return true;
@@ -3192,7 +3206,7 @@ const JsEval = (() => {
         }
         // Any other name: a property of the array (a match's `index`).
         if (!o.p) o.p = new Map();
-        if (o.p.has(key) || o.p.size < 64) { this.store(o.p.get(key), v); o.p.set(key, v); } else this.anyKey(o);
+        if (o.p.has(key) || o.p.size < 64) { this.store(o.p.get(key), v); o.p.set(key, v); markMissing(o.p, v); } else this.anyKey(o);
         return;
       }
       if (isT(o, 're')) {
@@ -3210,6 +3224,7 @@ const JsEval = (() => {
           if (!has) { this.slots(4); if (key.length > 64) { this.b.work(key.length); this.b.hold(key.length * 2); } }
           this.store(o.p.get(key), v);
           o.p.set(key, v);
+          markMissing(o.p, v);
         } else this.anyKey(o);
         if (isT(o, 'host')) this.hostSet(o, key, v);
       }
@@ -4370,11 +4385,32 @@ const JsEval = (() => {
 
   // An object's own names in the engine's order: integer indexes first,
   // ascending, then the others as they were made.
+  // (Kept on the map until a name is added or removed: a `for…in` run
+  // again and again on a big object reads it once. Removing a name drops
+  // it, `keysChanged`.)
   function ownKeys(p) {
+    const c = p.kc;
+    if (c && c.n === p.size) return c.keys.slice();
     const idx = [], rest = [];
-    for (const k of p.keys()) (/^(?:0|[1-9]\d*)$/.test(k) && +k < 4294967295 ? idx : rest).push(k);
-    idx.sort((x, y) => x - y);
-    return idx.concat(rest);
+    let sorted = true, last = -1;
+    for (const k of p.keys()) {
+      if (isIndex(k)) { const n = +k; if (n < last) sorted = false; last = n; idx.push(k); } else rest.push(k);
+    }
+    if (!sorted) idx.sort((x, y) => x - y);
+    const keys = idx.length ? (rest.length ? idx.concat(rest) : idx) : rest;
+    p.kc = { n: p.size, keys };
+    return keys.slice();
+  }
+  const keysChanged = (p) => { if (p) p.kc = null; };
+  // An array index as the engine reads one: 0, or digits not starting
+  // with 0, below 2^32 - 1.
+  function isIndex(k) {
+    const n = k.length;
+    if (n === 0 || n > 10) return false;
+    const c0 = k.charCodeAt(0);
+    if (c0 < 48 || c0 > 57 || (c0 === 48 && n > 1)) return false;
+    for (let i = 1; i < n; i++) { const c = k.charCodeAt(i); if (c < 48 || c > 57) return false; }
+    return n < 10 || +k < 4294967295;
   }
 
   function protoKind(v) {
