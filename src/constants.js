@@ -239,6 +239,16 @@ const PARSER_LIMITS = Object.freeze({
   AUTOIT_MAX_LISTED:               2_000,
   AUTOIT_MAX_MEMBERS:              2_000,
 
+  // ── RAR 5 listing (src/renderers/rar-renderer.js) ─────────
+  //   RAR5_NAME_MAX      bytes of one member name decoded (RAR 5's own
+  //                      limit is 2 048 characters; a longer one is cut
+  //                      and flagged).
+  //   RAR5_NAMES_TOTAL   bytes of member names decoded in one archive;
+  //                      past it names are cut to 64 bytes and the count
+  //                      is said.
+  RAR5_NAME_MAX:                   2_048,
+  RAR5_NAMES_TOTAL:                4 * 1024 * 1024,
+
   // ── Go build info (src/renderers/go-binary.js) ───────────
   // The version and module text the Go linker writes into a program.
   //   GO_MAX_MARKERS        build-info markers looked at for one at a
