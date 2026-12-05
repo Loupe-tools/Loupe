@@ -144,6 +144,8 @@ const JsEval = (() => {
     let nl = false;
     toks.held = 0;
     budget.work(n);
+    // A `#!` line at the start of a script (`#!/usr/bin/env node`).
+    if (!base && src.charCodeAt(0) === 35 && src.charCodeAt(1) === 33) { while (i < n && src.charCodeAt(i) !== 10 && src.charCodeAt(i) !== 13) i++; }
     const push = (k, v, s, e, extra) => {
       const t = { k, v, s: s + off, e: e + off, nl };
       if (extra) Object.assign(t, extra);
@@ -891,6 +893,102 @@ const JsEval = (() => {
   // The program keeps what was read of it: its token count, the statements
   // dropped (`drops`), and the memory it holds (`held`, given back by a
   // caller that throws the program away).
+  // Shapes of code no JavaScript writes and C#, Java, Kotlin, Go, Rust,
+  // Swift, Dart, C / C++, TypeScript, Python, Ruby, Perl or Lua do, read
+  // on the tokens (not in strings or comments), counted up to 64: a
+  // declaration by another language's words (`int x =`, `string s;`,
+  // `public static`, `void main() {`, `func f(`, `fn f(`, `fun f(`,
+  // `def f(`, `val x =`, `local x =`, `my $x`, `sub f {`, `struct S {`,
+  // `interface I {`, `type T =`, `declare const`), `using A.B;`,
+  // `import a.b`, `package a`, `namespace a`, `foreach (`, `#include`,
+  // `::`, `a->b`, `:=`, a cast (`(char)x`), a type after a declared name
+  // or a parameter list (`let x: string`, `): number {`), `x!(` / `x!.`,
+  // C#'s `@"…"` / `$"…"`, and the roots of the Java and .NET libraries
+  // (`java.net.`, `System.IO.`, `Console.WriteLine`, `new WebClient(`
+  // in a script that does not declare its own). C# and Java written with
+  // `var` read as JavaScript and mean something else in it (`7 / 2`,
+  // `'a' + 1`). Prose, a batch or shell header (`Run me.`, `@echo off`)
+  // is none of these: it is a statement the parser drops.
+  const C_TYPES = new Set(['int', 'long', 'short', 'char', 'bool', 'boolean', 'byte', 'sbyte', 'uint', 'ulong', 'ushort', 'double', 'float',
+    'decimal', 'string', 'object', 'unsigned', 'signed', 'size_t', 'wchar_t', 'auto', 'dynamic', 'final', 'u8', 'u16', 'u32', 'u64', 'i32', 'i64',
+    'usize', 'String', 'Int32', 'Int64', 'UInt32', 'Byte', 'Char', 'Integer', 'Boolean', 'Object']);
+  const MODIFIERS = new Set(['public', 'private', 'protected', 'internal', 'sealed', 'override', 'virtual', 'abstract', 'unsafe', 'extern',
+    'readonly', 'partial', 'synchronized', 'native', 'transient', 'volatile']);
+  const AFTER_MODIFIER = new Set(['static', 'class', 'void', 'interface', 'enum', 'struct', 'record', 'async', 'const', 'readonly', 'override',
+    'virtual', 'abstract', 'sealed', 'final', 'fun', 'func', 'fn', 'def', 'val', 'var', 'let', 'get', 'set', 'function', 'partial', 'unsafe', 'extern',
+    'new', 'event', 'delegate', 'operator', 'implicit', 'explicit', 'synchronized', 'native', 'transient', 'volatile', 'protected', 'internal', 'private', 'public']);
+  const CAST_TYPES = new Set(['char', 'int', 'byte', 'sbyte', 'short', 'ushort', 'uint', 'long', 'ulong', 'float', 'double', 'decimal', 'bool',
+    'string', 'object', 'unsigned', 'size_t', 'Int32', 'Int64', 'UInt32', 'Byte', 'Char', 'String']);
+  const LIB_ROOTS = /^(?:java|javax|android|kotlin|scala)$/;
+  const NET_CLASSES = /^(?:WebClient|StringBuilder|StreamReader|StreamWriter|MemoryStream|FileStream|ProcessStartInfo|TcpClient|BufferedReader|InputStreamReader|HttpURLConnection|ByteArrayOutputStream|FileOutputStream)$/;
+  const NET_SPACES = /^(?:IO|Net|Text|Console|Diagnostics|Collections|Threading|Reflection|Runtime|Security|Linq|Management|Environment|Convert|out|err)$/;
+  function otherSigns(toks, budget) {
+    let n = 0, at = -1, made = null, own = null;
+    const hit = (t) => { if (!n++) at = t.s; };
+    budget.work(toks.length >>> 2);
+    const P = (t, v) => !!t && t.k === 'p' && t.v === v;
+    const I = (t) => !!t && t.k === 'id';
+    const Pin = (t, set) => !!t && t.k === 'p' && set.includes(t.v);
+    const next = (a, b) => !!a && !!b && a.e === b.s;
+    for (let i = 0; i < toks.length && n < 64; i++) {
+      const t = toks[i], u = toks[i + 1], w = toks[i + 2], x = toks[i + 3];
+      if (!u) break;
+      const q = toks[i - 1];
+      const start = i === 0 || t.nl || P(q, ';') || P(q, '}') || P(q, '{');
+      const same = (a) => !!a && !a.nl;
+      if (t.k === 'id') {
+        const v = t.v;
+        // Declarations in another language's words.
+        if (C_TYPES.has(v) && I(u) && same(u) && start && Pin(w, ['=', ';', ',', '(', '[', ')']) && same(w)) { hit(t); continue; }
+        if (C_TYPES.has(v) && P(u, '[') && P(w, ']') && I(x) && same(x)) { hit(t); continue; }
+        if (MODIFIERS.has(v) && start && I(u) && same(u) && !/^(?:in|of|instanceof)$/.test(u.v) && (AFTER_MODIFIER.has(u.v) || C_TYPES.has(u.v) || (I(w) && same(w)))) { hit(t); continue; }
+        if ((v === 'func' || v === 'fn' || v === 'fun' || v === 'def') && I(u) && same(u) && Pin(w, ['(', '<', ':'])) { hit(t); continue; }
+        if ((v === 'val' || v === 'local' || v === 'mut') && I(u) && same(u) && Pin(w, ['=', ':', ','])) { hit(t); continue; }
+        if ((v === 'my' || v === 'our') && same(u) && start && ((I(u) && /^\$/.test(u.v)) || P(u, '@') || P(u, '%'))) { hit(t); continue; }
+        if (v === 'sub' && I(u) && same(u) && P(w, '{')) { hit(t); continue; }
+        if ((v === 'struct' || v === 'enum' || v === 'interface' || v === 'trait' || v === 'impl' || v === 'record' || v === 'union') && I(u) && same(u) && (Pin(w, ['{', '<', ':', ';']) || (I(w) && /^(?:extends|implements|for)$/.test(w.v)) || (w && w.nl))) { hit(t); continue; }
+        if ((v === 'namespace' || v === 'typedef' || v === 'declare') && start && I(u) && same(u) && !/^(?:in|of|instanceof)$/.test(u.v)) { hit(t); continue; }
+        if (v === 'type' && I(u) && same(u) && Pin(w, ['=', '<']) && start) { hit(t); continue; }
+        if (v === 'template' && P(u, '<')) { hit(t); continue; }
+        if (v === 'using' && I(u) && same(u)) {
+          let j = i + 2;
+          while (P(toks[j], '.') && I(toks[j + 1])) j += 2;
+          if (P(toks[j], ';') || (u.v === 'static' && I(toks[j])) || (P(toks[j], '=') && I(toks[j + 1]) && P(toks[j + 2], '.'))) { hit(t); continue; }
+        }
+        if (v === 'import' && I(u) && same(u) && (P(w, '.') || (start && (!w || w.nl || P(w, ';'))))) { hit(t); continue; }
+        if (v === 'package' && start && I(u) && same(u) && (!w || w.nl || P(w, ';') || P(w, '.'))) { hit(t); continue; }
+        if (v === 'foreach' && P(u, '(') && start) { hit(t); continue; }
+        if ((v === 'var' || v === 'let' || v === 'const' || v === 'val') && I(u) && P(w, ':') && same(w)) { hit(t); continue; }
+        if (LIB_ROOTS.test(v) && P(u, '.') && I(w) && !P(q, '.')) { hit(t); continue; }
+        if (v === 'System' && P(u, '.') && I(w) && NET_SPACES.test(w.v) && !P(q, '.')) { hit(t); continue; }
+        if (v === 'Console' && P(u, '.') && I(w) && /^(?:WriteLine|Write|ReadLine|ReadKey)$/.test(w.v)) { hit(t); continue; }
+        if ((v === '$' || v === '@') && u.k === 'str' && next(t, u)) { hit(t); continue; }
+        if (v === 'new' && I(u) && NET_CLASSES.test(u.v) && !P(q, '.')) { (made || (made = [])).push(u); continue; }
+        if ((v === 'class' || v === 'function' || v === 'var' || v === 'let' || v === 'const') && I(u) && NET_CLASSES.test(u.v)) (own || (own = new Set())).add(u.v);
+        // (`void main() {`: a method, not JavaScript's `void`.)
+        if (v === 'void' && I(u) && P(w, '(') && start) {
+          let d = 0, j = i + 2;
+          for (; j < toks.length && j < i + 66; j++) { if (P(toks[j], '(')) d++; else if (P(toks[j], ')') && --d === 0) break; }
+          if (P(toks[j + 1], '{') && same(toks[j + 1])) { hit(t); continue; }
+        }
+      }
+      if (t.k === 'p') {
+        if (t.v === '#' && (t.nl || i === 0) && I(u) && next(t, u) && /^(?:include|define|ifdef|ifndef|pragma|endif|undef|import|region|endregion)$/.test(u.v)) { hit(t); continue; }
+        if (t.v === ':' && P(u, ':') && next(t, u)) { hit(t); i++; continue; }
+        if (t.v === ':' && P(u, '=') && next(t, u)) { hit(t); i++; continue; }
+        if (t.v === '-' && P(u, '>') && next(t, u) && next(q, t) && next(u, w) && I(q) && I(w)) { hit(t); i++; continue; }
+        if (t.v === '@' && u.k === 'str' && next(t, u)) { hit(t); continue; }
+        if (t.v === '(' && I(u) && CAST_TYPES.has(u.v) && P(w, ')') && same(x) && (I(x) || x.k === 'num' || P(x, '('))) { hit(t); continue; }
+        if (t.v === ')' && P(u, ':') && same(u) && I(w) && P(x, '{') && same(x) && !/^(?:return|break|continue|throw|yield|await|new|typeof|void|delete|function|class|this|true|false|null)$/.test(w.v)) { hit(t); continue; }
+        if (t.v === '!' && same(t) && q && next(q, t) && ((I(q) && !/^(?:return|typeof|void|case|in|of|do|else|yield|await|throw|delete|instanceof|new)$/.test(q.v) && (P(u, '(') || P(u, '.'))) || ((P(q, ')') || P(q, ']')) && P(u, '.')))) { hit(t); continue; }
+      }
+    }
+    // (A class of .NET's or Java's the script does not declare itself.)
+    if (made) for (const u of made) if (!(own && own.has(u.v))) hit(u);
+    toks.otherAt = at;
+    return Math.min(n, 64);
+  }
+
   function parseProgram(src, budget) {
     // A parse that fails (out of steps, time or memory) keeps nothing:
     // what it held is given back.
@@ -909,6 +1007,8 @@ const JsEval = (() => {
       prog.src = src;
       prog.tokens = toks.length;
       prog.drops = p.drops;
+      prog.other = otherSigns(toks, budget);
+      prog.otherAt = toks.otherAt;
       prog.held = src.length * 2 + toks.length * TREE_BYTES;
       budget.release(toks.held);
       budget.hold((toks.length & 63) * TREE_BYTES);
@@ -4030,7 +4130,10 @@ const JsEval = (() => {
   // Reading whole is not enough for text not tagged JavaScript: Python's
   // `d = 'ev' * 2` and PowerShell's `$a = 'x' + 'y'` read as JavaScript
   // and mean something else in it. Such text runs only when it also
-  // holds what only JavaScript writes (`jsOnly`).
+  // holds what only JavaScript writes (`jsOnly`). Text that shows what
+  // only another language writes (`otherSigns`: C# or Java written with
+  // `var`, TypeScript, Go, C) does not run, whatever its tag: the sniff
+  // calls much C-family code JavaScript.
   const SCRIPT_TAGS = new Set(['ps1', 'bash', 'bat', 'vbs', 'vba', 'py', 'perl', 'php', 'ruby', 'lua', 'scpt']);
   function readsAsJs(prog, tag) {
     if (!prog || !prog.tokens) return false;
@@ -4038,6 +4141,7 @@ const JsEval = (() => {
       || (x.k === 'un' && isData(x.x)) || x.k === 'array' || x.k === 'object' || (x.k === 'paren' && isData(x.x))
       || (x.k === 'seq' && x.items.every(isData)));
     if (!prog.body.some(st => !(st.k === 'expr' && isData(st.x)) && !(st.k === 'block' && !st.body.length))) return false;
+    if (prog.other) return false;
     if (tag === 'js') return true;
     return keptShare(prog) >= (SCRIPT_TAGS.has(tag) ? 0.95 : 0.9) && jsOnly(prog);
   }
@@ -4203,6 +4307,10 @@ Object.assign(EncodedContentDetector.prototype, {
         if (budget.kind === 'memory') { budget.spent = null; budget.kind = null; }
         return null;
       }
+      // Text that shows another language's shapes (`otherSigns`) does not
+      // run, whatever let it in: C# and Java written with `var` read as
+      // JavaScript and mean something else in it.
+      if (!page && progs[0].other) { budget.release(progs[0].held); return null; }
       if (!page && !known && !JsEval.readsAsJs(progs[0], fmt)) {
         // A script with WSH's objects that does not read as JavaScript
         // (most of it does, and it does not read as VBScript or
