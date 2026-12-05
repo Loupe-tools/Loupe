@@ -2240,6 +2240,8 @@ const PsEval = (() => {
   }
 
   const FORGET_NAMES = new WeakMap(), FORGET_NAMES_C = new WeakMap();
+  // A switch's passes as a loop on unknowns (`switchRest`), made once.
+  const SWITCH_LOOPS = new WeakMap();
 
   // ── The evaluator ───────────────────────────────────────────────────────
 
@@ -2693,7 +2695,7 @@ const PsEval = (() => {
           if (!r) continue;
           if (r.unknown && i + 1 < list.length) {
             const k = r.kinds || K_ALL;
-            if (!(k & ~(K_EXIT | (this.tryDepth === 0 ? K_THROW : 0))) && !this.finDepth && !this.freshDepth && !this.traps) continue;
+            if (this.onlyEnds(k)) continue;
             kinds |= k;
             if (out) out.unk = true;
             if (!w) {
@@ -2714,6 +2716,12 @@ const PsEval = (() => {
         }
       }
     }
+
+    // May a statement that may have left (`kinds`) only have ended the
+    // script (an `exit`, a `throw` no `try` takes), where nothing would
+    // see the script as it was there (a `finally`, a trap, a new session
+    // whose end its caller outlives)?
+    onlyEnds(kinds) { return !(kinds & ~(K_EXIT | (this.tryDepth === 0 ? K_THROW : 0))) && !this.finDepth && !this.freshDepth && !this.traps; }
 
     // A statement that fails part way (a value it needed was not known)
     // leaves what it assigns unknown, and what it writes.
@@ -2787,6 +2795,7 @@ const PsEval = (() => {
         case 'switch': return this.execSwitch(st, scope, out);
         case 'try': return this.execTry(st, scope, out);
         case 'pass': return this.execPass(st.st, st.tail, scope, out);
+        case 'swpass': return this.execSwitchPass(st.st, scope, out);
         case 'catcharm': return this.execCatchArm(st, scope, out);
         case 'callfn': this.callFn(st.fn, st.args, st.input, scope, out, st.node); return null;
         case 'trap': return null;
@@ -3089,8 +3098,7 @@ const PsEval = (() => {
       const regex = st.opts.some(o => o.length >= 2 && 'regex'.startsWith(o));
       const wild = st.opts.some(o => o.length >= 1 && 'wildcard'.startsWith(o));
       const cs = st.opts.some(o => o.length >= 1 && 'casesensitive'.startsWith(o));
-      const arms = st.clauses.map(c => c.body).concat(st.dflt ? [st.dflt] : []);
-      if (isUnk(v) || isT(v, 'part')) return this.branchUnknown(arms, !st.dflt, scope, out);
+      if (isUnk(v) || isT(v, 'part')) return this.switchRest(st, scope, out, null);
       let list = items(v);
       if (!list) list = [v];
       const saved = scope.vars.get('_');
@@ -3109,19 +3117,46 @@ const PsEval = (() => {
               else if (wild) m = this.likeOp(x, t, cs);
               else m = this.eqOp(x, t, cs);
             }
-            if (m === null) return this.branchUnknown(arms, !st.dflt, scope, out);
+            if (m === null) return this.switchRest(st, scope, out, null);
             if (!m) continue;
             hit = true;
             const r = this.exec(c.body, scope, out);
-            if (r) { if (r.brk && !r.label) return null; if (r.cont && !r.label) break; return r; }
+            if (r) { if (r.unknown) { if (this.onlyEnds(r.kinds || K_ALL)) continue; return this.switchRest(st, scope, out, r); } if (r.brk && !r.label) return null; if (r.cont && !r.label) break; return r; }
           }
           if (!hit && st.dflt) {
             const r = this.exec(st.dflt, scope, out);
-            if (r) { if (r.brk && !r.label) return null; if (r.cont && !r.label) continue; return r; }
+            if (r) { if (r.unknown) { if (this.onlyEnds(r.kinds || K_ALL)) continue; return this.switchRest(st, scope, out, r); } if (r.brk && !r.label) return null; if (r.cont && !r.label) continue; return r; }
           }
         }
       } finally { if (saved === undefined) scope.vars.delete('_'); else scope.vars.set('_', saved); }
       return null;
+    }
+
+    // A switch whose course is not known from here (the value, a test, or
+    // how a clause ended: `r`): the rest of the value it was on and the
+    // values after it, each a pass of a loop on unknowns (`loopUnknown`),
+    // where every clause, then the default, may run (`execSwitchPass`).
+    // A `break` or `continue` of its own ends a pass; any other way out is
+    // the caller's.
+    switchRest(st, scope, out, r) {
+      let lp = SWITCH_LOOPS.get(st);
+      if (!lp) { lp = { k: 'swloop', body: { k: 'swpass', st }, label: null }; SWITCH_LOOPS.set(st, lp); }
+      const u = this.loopUnknown(lp, scope, out, null, false);
+      const k = ((r ? kindOf(r) : 0) & K_LEAVE) | (u ? u.kinds : 0);
+      return k ? { unknown: true, kinds: k } : null;
+    }
+
+    execSwitchPass(st, scope, out) {
+      this.put(scope.vars, '_', unk(st.x));
+      let kinds = 0;
+      for (const c of st.clauses) {
+        if (c.test.k === 'sb') this.runBlockValue(c.test, scope); else this.ev(c.test, scope);
+        const r = this.branchUnknown([c.body], true, scope, out);
+        if (r) kinds |= r.kinds;
+      }
+      if (st.dflt) { const r = this.branchUnknown([st.dflt], true, scope, out); if (r) kinds |= r.kinds; }
+      kinds &= ~(K_BRK | K_CONT);
+      return kinds ? { unknown: true, kinds } : null;
     }
 
     // A `try`. A `throw` the evaluation follows runs the catches as arms
@@ -5954,7 +5989,7 @@ const PsEval = (() => {
           if (named.begin) runAll(named.begin);
           if (named.process) {
             if (input && input.unk) this.branchUnknown([{ k: 'block', body: named.process }], true, inner, out);
-            else if (input) { for (const x of input.a) { this.b.tick(1); this.put(inner.vars, '_', x); const r = runAll(named.process); if (r && (r.ret || r.exit)) break; } }
+            else if (input) { for (const x of input.a) { this.b.tick(1); this.put(inner.vars, '_', x); const r = runAll(named.process); if (r && r.exit) break; } }
             else runAll(named.process);
           }
           if (named.end) runAll(named.end);
