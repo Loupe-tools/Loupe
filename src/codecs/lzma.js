@@ -562,8 +562,10 @@ const Lzma = (() => {
       const give = () => (got > 0 ? core.win.slice(start, start + got) : null);
       for (;;) {
         if (got >= want) return give();
-        // A declared size ends the stream there, as 7-Zip and liblzma do.
-        if (this.outSize >= 0 && this.produced >= this.outSize) { this._end(); return give(); }
+        // A declared size ends the stream there, and the stream must end
+        // there: its last chunk complete and its end marker next, as 7-Zip
+        // requires when it decodes to a declared size.
+        if (this.outSize >= 0 && this.produced >= this.outSize) { this._finish(); return give(); }
         if (this._left === 0) {
           // A chunk header is work even when the chunk is one byte.
           if (!this._work(Codecs.WORK_UNIT)) return give();
@@ -634,6 +636,17 @@ const Lzma = (() => {
           this._pos = this._chunkEnd; this.consumed = this._pos; this._kind = 0;
         }
       }
+    }
+
+    /** At the declared size: the end marker, or a stop. */
+    _finish() {
+      const p = this._pos;
+      if (this._left !== 0) return this._fail(ERR.CORRUPT, `the LZMA2 stream goes on past the ${this.outSize} bytes it declares`);
+      if (p >= this._in.length) return this._fail(ERR.TRUNCATED, 'the LZMA2 stream is cut short before its end marker');
+      if (this._in[p] !== 0) return this._fail(ERR.CORRUPT, `the LZMA2 stream goes on past the ${this.outSize} bytes it declares`);
+      this._pos = p + 1;
+      this.consumed = this._pos;
+      return this._end();
     }
 
     /** Reads the next chunk header. 'ok', 'end', or null after a stop. */

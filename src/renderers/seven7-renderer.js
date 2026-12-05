@@ -345,6 +345,7 @@ class SevenZRenderer {
     if (si.numFolders === 0) return null;          // 7-Zip: an empty archive
     const f0 = si.folders[0];
     out.encodedHeaderMethods = f0.coders.map(k => SevenZFolder.methodName(k.id)).join(' + ');
+    out.encodedHeaderIds = f0.coders.map(k => k.id);
     if (si.numFolders > 1) throw _SevenZReader.refused(`its compressed file list is in ${si.numFolders} folders, not one`);
     const r = this._decodeFolder(si, 0, bytes, out);
     out._headerBytes = r.bytes;
@@ -838,12 +839,10 @@ class _SevenZReader {
       sum += v;
       if (i < _SevenZReader.KEEP_PACKS) si.packSizes.push(v);
     }
-    let seen = false;
     for (;;) {
       const t = c.id();
       if (t === _SevenZReader.ID.kEnd) break;
-      if (t === _SevenZReader.ID.kCRC && !seen) { seen = true; this._digests(c, n); continue; }
-      if (t === _SevenZReader.ID.kCRC) throw _SevenZReader.refused('its packed streams have two CRC records');
+      if (t === _SevenZReader.ID.kCRC) { this._digests(c, n); continue; }
       c.skipData();
     }
     return sum;
@@ -1140,13 +1139,11 @@ class _SevenZReader {
     let names = null;                 // first `cap` names
     let es = undefined, numEmpty = 0, ef = undefined;
     let mtime = null;                 // { defs, cur }
-    for (;;) {
-      const t = c.id();
-      if (t === ID.kEnd) break;
-      const size = c.number();
-      if (typeof size !== 'number' || size > c.rem()) throw R.refused(`a file property record (0x${t.toString(16)}) runs past the end of the file list`);
-      const rc = new _SevenZCursor(c.b, c.p, c.p + size);
-      c.p += size;
+    // 7-Zip stops at a record it cannot read. So does the list, but the
+    // records after it are still looked through for names, so that a list
+    // refused for a bad bit vector still names its files (said damaged).
+    let stop = null;
+    const record = (t, rc) => {
       switch (typeof t === 'number' && t <= 0x40000000 ? t : -1) {
         case ID.kName: {
           const nc = this._switch(rc, dataVector);
@@ -1185,7 +1182,23 @@ class _SevenZReader {
           rc.p = rc.end;
       }
       if (rc.rem() !== 0) throw R.refused(`a file property record (0x${t.toString(16)}) holds more than its values`);
-    }
+    };
+    try {
+      for (;;) {
+        const t = c.id();
+        if (t === ID.kEnd) break;
+        const size = c.number();
+        if (typeof size !== 'number' || size > c.rem()) throw R.refused(`a file property record (0x${t.toString(16)}) runs past the end of the file list`);
+        const rc = new _SevenZCursor(c.b, c.p, c.p + size);
+        c.p += size;
+        if (stop && t !== ID.kName) continue;
+        try { record(t, rc); } catch (e) {
+          if (!(e instanceof _SevenZError) || stop) throw e;
+          stop = e;
+        }
+      }
+    } catch (e) { throw stop || e; }
+    if (stop) throw stop;
     const unpackCount = si ? si.unpackCount : 0;
     if (numFiles - numEmpty !== unpackCount) {
       throw R.refused(`${numFiles - numEmpty} of its files have data, but it describes ${unpackCount} streams`);

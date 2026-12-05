@@ -77,7 +77,7 @@ function loupe(bytes, name) {
   else if (p.headerDamageKind === 'unread' || stop) state = 'unread';
   else if (p.headerDamageKind === 'warning') state = 'warning';
   else if (p.entriesCapped) state = 'unread';
-  return { state, capped: !!p.entriesCapped, why: p.headerDamage || p.encodedHeaderDecodeError || (p.entriesCapped ? `${p.filesDeclared} files, ${p.files.length} listed` : ''), files: p.files.map((f) => ({ path: f.path, dir: !!f.isDir, size: f.size })) };
+  return { state, ids: p.encodedHeaderIds || [], capped: !!p.entriesCapped, why: p.headerDamage || p.encodedHeaderDecodeError || (p.entriesCapped ? `${p.filesDeclared} files, ${p.files.length} listed` : ''), files: p.files.map((f) => ({ path: f.path, dir: !!f.isDir, size: f.size })) };
 }
 
 // ── 7-Zip ────────────────────────────────────────────────────────────────
@@ -168,10 +168,12 @@ function norm(p, seven) {
 }
 
 // Where 7-Zip versions differ, Loupe follows the current one: p7zip 16.02
-// does not check that the packed streams end before the file list, nor
-// that an additional stream decodes to its declared size (7-Zip 18 and
-// later refuse such an archive).
-const KNOWN = [/its packed streams (start|run) past the file list/, /an additional stream of its file list did not decode \(it decoded to \d+ of the/];
+// does not check that the packed streams end before the file list, that an
+// additional stream decodes to its declared size, or that the folders'
+// CRCs, the substream counts and the substreams' CRCs are given once
+// (7-Zip 18 and later refuse such an archive).
+const KNOWN = [/its packed streams (start|run) past the file list/, /an additional stream of its file list did not decode \(it decoded to \d+ of the/,
+  /its folders have two CRC records/, /its substream counts are given twice/, /its substreams have two CRC records/];
 
 function compare(z, l) {
   const d = [];
@@ -191,6 +193,9 @@ function compare(z, l) {
   if ((z.state === 'refused' || z.state === 'error') && l.state === 'ok') d.push(`SILENT 7-Zip ${z.state} (${z.why}), Loupe ok`);
   if (z.state === 'ok' && (l.state === 'refused' || l.state === 'warning')) d.push(`ALARM Loupe ${l.state} (${l.why}), 7-Zip ok`);
   if (d.length && l.state === 'refused' && KNOWN.some((re) => re.test(l.why))) return [`KNOWN ${l.why} (7-Zip 18 and later refuse it too)`];
+  // The one-byte method ids of the branch filters (04 x86 … 0B RISC-V) are
+  // later than p7zip 16.02, which calls them an unsupported feature.
+  if (d.length && z.state === 'refused' && /Unsupported/.test(z.why) && l.ids.some((h) => /^0[4-9ab]$/.test(h))) return ['KNOWN a filter id p7zip 16.02 does not know'];
   return d;
 }
 
