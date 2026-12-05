@@ -321,6 +321,9 @@ const AutoItScript = (() => {
   // In a string only those are written as ChrW(n): other control
   // characters are data a literal holds as they are.
   const NAME_OK = /^[A-Za-z0-9_]+$/;
+  // A function's name does not start with a digit (`123()` reads as a
+  // number).
+  const FUNC_OK = /^[A-Za-z_][A-Za-z0-9_]*$/;
   const UNSAFE = /[\x00\x0A-\x0D\x1C-\x1E\x85\u061C\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069\uFEFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
   const UNSAFE_G = /[\x00\x0A-\x0D\x1C-\x1E\x85\u061C\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069\uFEFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
   // A directive: `#` and printable text.
@@ -334,7 +337,7 @@ const AutoItScript = (() => {
   // `«…»`: not AutoIt. Inside, `\`, `«`, `»` and every unsafe character
   // as \u{…}, so the text has one reading and no line breaks.
   // A marked name shows its first MARK_MAX characters and its length.
-  const MARK_G = /[\\«»\x00-\x1F\x7F-\x9F\u061C\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069\uFEFF\uD800-\uDFFF]/g;
+  const MARK_G = /[\\«»\x00-\x1F\x7F-\x9F\u00AD\u061C\u200B-\u200F\u2060\u2028\u2029\u202A-\u202E\u2066-\u2069\uFEFF\uD800-\uDFFF]/g;
   const MARK_MAX = 4096;
   const marked = (s) => '«' + s.slice(0, MARK_MAX).replace(MARK_G, c => '\\u{' + c.charCodeAt(0).toString(16).toUpperCase() + '}')
     + (s.length > MARK_MAX ? '… (' + fmt(s.length) + ' characters)' : '') + '»';
@@ -623,12 +626,12 @@ const AutoItScript = (() => {
         if (op === 0x30) push(name('kw', KW.get(u) || s, u, KW.has(u)));
         else if (op === 0x31) {
           const fn = FN.get(u) || s;
-          const t = name('fn', fn, u, NAME_OK.test(s) && !KW.has(u));
+          const t = name('fn', fn, u, FUNC_OK.test(s) && !KW.has(u));
           push(t);
           if (!extra && (res.calls.has(t.s) || res.calls.size < maxListed)) res.calls.set(t.s, (res.calls.get(t.s) || 0) + 1);
         } else if (op === 0x32) { const t = name('macro', MAC.get(u) || s, u, NAME_OK.test(s)); t.s = '@' + t.s; push(t); }
         else if (op === 0x33) { const t = name('var', s, u, NAME_OK.test(s)); t.s = '$' + t.s; push(t); }
-        else if (op === 0x34) push(name('ufn', s, u, NAME_OK.test(s) && !KW.has(u)));
+        else if (op === 0x34) push(name('ufn', s, u, FUNC_OK.test(s) && !KW.has(u)));
         else if (op === 0x35) push(name('prop', s, u, NAME_OK.test(s)));
         else {
           const t = name('dir', s, u, s[0] === '#' && !DIR_BAD.test(s) && !COMMENT_DIR.test(s) && !DIR_CONT.test(s));

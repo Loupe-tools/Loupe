@@ -479,6 +479,7 @@ test('tokens in an order source cannot write are marked, and tokens that would g
     [{ dir: '#cs-' }],
     [{ dir: '#csX' }],
     [{ dir: '#comments-start' }],
+    [{ ufn: '123' }, { op: '(' }, { op: ')' }],
     // What source writes is shown as it is.
     [{ dir: '#NoTrayIcon' }],
     [{ dir: '#forceref $a, $b' }],
@@ -502,6 +503,7 @@ test('tokens in an order source cannot write are marked, and tokens that would g
     '«#cs-»',
     '«#csX»',
     '«#comments-start»',
+    '«123»()',
     '#NoTrayIcon',
     '#forceref $a, $b',
     '$o.Name = 1',
@@ -511,6 +513,7 @@ test('tokens in an order source cannot write are marked, and tokens that would g
   ]);
   assert.match(m.anomalies.join(' '), /7 token sequences source cannot write/);
   assert.match(m.anomalies.join(' '), /4 directives source cannot write/);
+  assert.match(m.anomalies.join(' '), /1 names source cannot write \(e\.g\. "123"\)/);
   assert.ok(f.externalRefs.some(r => r.url === 'Compiled AutoIt script holds what the compiler does not write' && r.severity === 'medium'));
 });
 
