@@ -2281,6 +2281,7 @@ const PsEval = (() => {
       this.resolved = [];           // names the evaluator resolved (de-ticked commands, members) for the novelty test
       this.assigned = new Set();    // variables the programs read so far set somewhere
       this.tainted = false;         // code the evaluator could not read ran (it may have set anything)
+      this.unfollowed = 0;          // writes it could not follow (`opaque`, `assignTo`): a loop cut short stops on one
       this.resolvedChars = 0;
       this.currentProg = null;
     }
@@ -2511,7 +2512,7 @@ const PsEval = (() => {
         switch (st.k) {
           case 'pipe': this.runPipe(st, scope, out); return null;
           case 'assign': this.evAssign(st, scope); return null;
-          case 'opaque': this.tainted = true; return null;
+          case 'opaque': this.opaque(); return null;
           case 'fn': this.defineFn(st, scope); return null;
           case 'params': return null;
           case 'flow': return this.execFlow(st, scope, out);
@@ -2600,6 +2601,26 @@ const PsEval = (() => {
       names.add(k);
     }
 
+    // Code the evaluation could not read ran, or a command it does not
+    // know was called by a name it could not read: it may have set
+    // anything.
+    opaque() { this.tainted = true; this.unfollowed++; }
+
+    // An array, hashtable or object whose state is not known now, for
+    // whoever holds it (as `havoc` makes them).
+    loseObj(o) {
+      if (!o || typeof o !== 'object' || Object.isFrozen(o) || !HAVOC_KINDS.has(o.t)) return;
+      o.was = o.t; o.t = 'unk'; o.node = HAVOC_NODE;
+    }
+
+    // A write through `o` the evaluation does not follow: `o` not known
+    // (it may be any object, a variable's PSVariable among them; an
+    // array or hashtable already unknown takes it as it is).
+    writeThrough(o) {
+      if (isUnk(o) && o.was && o.was !== 'obj') return;
+      this.unfollowed++;
+    }
+
     // A loop's writes handed on to the loop around it.
     mergeWrites(w, into) {
       if (into.over) return;
@@ -2645,7 +2666,7 @@ const PsEval = (() => {
       if (left < LOOP_MIN_STEPS) return run();
       const outer = this.track;
       const w = { vars: new Map(), env: new Set(), fns: [], n: 0, over: false, start: this.serial };
-      const d0 = this.depth, ld0 = this.loopDepth, sd0 = this.specDepth;
+      const d0 = this.depth, ld0 = this.loopDepth, sd0 = this.specDepth, u0 = this.unfollowed;
       let r = null, cut = false;
       this.track = w;
       try {
@@ -2659,6 +2680,11 @@ const PsEval = (() => {
       this.loopDepth = ld0;
       this.specDepth = sd0;
       if (w.over) b.stop('model', 'a loop ran past the steps it was given, and what it changed is too much to follow');
+      // (A write it could not follow, in the passes it ran or in those
+      // that follow as arms: the evaluation ends, as it would have
+      // without the cut.)
+      const unfollowed = () => b.stop('model', 'a loop ran past the steps it was given, and it writes what the evaluation does not follow');
+      if (this.unfollowed !== u0) unfollowed();
       this.loopsCut++;
       b.work(w.n);
       for (const [m, names] of w.vars) for (const k of names) m.set(k, unk({ k: 'var', id: k, s: 0, e: 0 }));
@@ -2670,6 +2696,7 @@ const PsEval = (() => {
       // What the rest of its passes would do, on those unknown values
       // (a write its last pass makes).
       const u = this.loopUnknown(st, scope, out, st.k === 'foreach' ? st.v : null, true);
+      if (this.unfollowed !== u0) unfollowed();
       const k = leavesEarly(st);
       return u || (k ? { unknown: true, kinds: k } : null);
     }
@@ -2708,7 +2735,7 @@ const PsEval = (() => {
         }
       }
       this.b.work(seen.size);
-      for (const o of mark) { o.t = 'unk'; o.node = HAVOC_NODE; }
+      for (const o of mark) { o.was = o.t; o.t = 'unk'; o.node = HAVOC_NODE; }
     }
 
     // A loop body's result: null to go on, 'break' to stop, or what ends
@@ -3410,7 +3437,8 @@ const PsEval = (() => {
         const h = this.tmp(v);
         let o, ix;
         try { o = this.ev(t.obj, scope); ix = this.ev(t.x, scope); } finally { this.untmp(h); }
-        if (isUnk(ix) || isUnk(o)) { this.taint(t.obj, scope); return; }
+        if (isUnk(o)) { this.writeThrough(o); this.taint(t.obj, scope); return; }
+        if (isUnk(ix)) { this.loseObj(o); this.taint(t.obj, scope); return; }
         this.setIndex(o, ix, v, t, scope);
         return;
       }
@@ -3418,7 +3446,8 @@ const PsEval = (() => {
         const h = this.tmp(v);
         let o, name;
         try { o = this.ev(t.obj, scope); name = this.memberNameOf(t.name, scope); } finally { this.untmp(h); }
-        if (name === null || isUnk(o)) { this.taint(t.obj, scope); return; }
+        if (isUnk(o)) { this.writeThrough(o); this.taint(t.obj, scope); return; }
+        if (name === null) { if (isT(o, 'obj') && o.cls === 'variable') this.unfollowed++; this.loseObj(o); this.taint(t.obj, scope); return; }
         this.setMember(o, name, v, t);
       }
     }
@@ -5294,20 +5323,20 @@ const PsEval = (() => {
         if (p === undefined || !OUT_VARIABLE_PARAMS.test(p)) continue;
         const v = args[i].colon ? args[i].v : (args[i + 1] && args[i + 1].param === undefined ? args[i + 1].v : null);
         if (typeof v === 'string') this.setVar(lower(v.replace(/^\+/, '')), unk(node), scope, null);
-        else this.tainted = true;
+        else this.opaque();
       }
       if (target) { this.invokeSb(target, args, input, scope, out, node, node.invoke === '.'); return; }
       // A name longer than any command's is not one.
       if (name !== null && name.length > 1024) { this.b.work(name.length); name = null; }
       // Code from outside the script dot-sourced into it (`. $x`,
       // `. .\lib.ps1`) or a module imported may set any variable.
-      if (name === null) { out.unk = true; if (node.invoke === '.') this.tainted = true; return; }
+      if (name === null) { out.unk = true; if (node.invoke === '.') this.opaque(); else this.unfollowed++; return; }
       const r = this.resolveName(name, scope);
       if (r.fn) { this.callFn(r.fn, args, input, scope, out, node); return; }
       const impl = CMDLET_IMPL.get(r.key) || NATIVE.get(r.key);
       if (!impl) {
         out.unk = true;
-        if (node.invoke === '.' || /\.ps[md]?1$/i.test(name) || r.key === 'import-module') this.tainted = true;
+        if (node.invoke === '.' || /\.ps[md]?1$/i.test(name) || r.key === 'import-module') this.opaque();
         return;
       }
       impl.call(this, { node, scope, args, input, out, name: r.key });
@@ -5480,7 +5509,7 @@ const PsEval = (() => {
         return;
       }
       const prog = this.parseLayer(code);
-      if (!prog) { if (out) out.unk = true; this.tainted = true; return; }
+      if (!prog) { if (out) out.unk = true; this.opaque(); return; }
       this.noteAssigned(prog);
       const layer = this.recordLayer(node, code, kind, built, prog);
       const savedProg = this.currentProg;
@@ -5694,7 +5723,7 @@ const PsEval = (() => {
         for (const x of c.input.a) codes.push(x);
       }
       for (const v of codes) {
-        if (isUnk(v) || isT(v, 'part') || v === null) { c.out.unk = true; this.tainted = true; continue; }
+        if (isUnk(v) || isT(v, 'part') || v === null) { c.out.unk = true; this.opaque(); continue; }
         const code = isT(v, 'sb') ? v.code : this.str(v);
         this.runLayer(c.node, code, 'Invoke-Expression', c.scope, built, c.out, false);
       }
@@ -5948,10 +5977,13 @@ const PsEval = (() => {
     const b = this.bind(c.args, { params: ['path', 'literalpath', 'value', 'name', 'itemtype', 'filter', 'include', 'exclude'], switches: ['force', 'recurse', 'name', 'passthru'], pos: ['path', 'value'] });
     let p = b.get('path');
     if (p === undefined) p = b.get('literalpath');
-    if (typeof p !== 'string') { if (how !== 'set') c.out.unk = true; return; }
+    // (A path not known, or a function or alias written through the
+    // provider: not followed. A file is outside the evaluation.)
+    if (typeof p !== 'string') { if (how !== 'set') c.out.unk = true; else this.unfollowed++; return; }
     const m = /^(variable|env):\\?(.*)$/i.exec(p);
     if (!m) {
       if (how !== 'set') c.out.unk = true;
+      else if (/^(?:function|alias):/i.test(p)) this.unfollowed++;
       return;
     }
     const drive = lower(m[1]);
