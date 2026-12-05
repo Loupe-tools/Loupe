@@ -3287,7 +3287,7 @@ const PsEval = (() => {
             for (const f of vals) for (const g of (f && f.alts ? f.alts : [f])) if (!alts.some(x => x === g || (x && g && x.body === g.body && !x.maybe && !g.maybe && x.params === g.params))) alts.push(g);
             if (!s.fns) s.fns = new Map();
             const cur = s.fns.get(k);
-            const nf = alts.length === 1 && alts[0] ? alts[0] : { name: k, alts: alts.length > 8 ? [UNKNOWN_FN] : alts, calls: 0 };
+            const nf = alts.length === 1 && alts[0] && !alts[0].unknownFn ? alts[0] : { name: k, alts: alts.length > 8 ? [UNKNOWN_FN] : alts, calls: 0 };
             if (cur && cur.alts && nf.alts && cur.alts.length === nf.alts.length && cur.alts.every((x, j) => x === nf.alts[j])) continue;
             changed = true;
             s.fns.set(k, nf);
@@ -6960,7 +6960,7 @@ const PsEval = (() => {
       budget.capped(ScriptEval.VISIT_STEPS, () => {
         if (!vm.global.fns) return;
         for (const fn of vm.global.fns.values()) {
-          if (fn.calls > 0 || fn.alts) continue;
+          if (fn.calls > 0 || fn.alts || !fn.body) continue;
           const params = fn.params || fn.body.params || [];
           const sink = new Out();
           try { vm.invokeBody(fn.body.body, params, params.map(() => ({ v: unk(null) })), null, vm.global, sink, fn.body, false, false, null); } catch (e) { vm.depth = 0; if (e instanceof BudgetError || isStackError(e)) throw e; }
