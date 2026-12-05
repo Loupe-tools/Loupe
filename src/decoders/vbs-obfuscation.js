@@ -2545,7 +2545,7 @@ Object.assign(EncodedContentDetector.prototype, {
     try {
       results = VbsEval.run(regions.map(r => text.slice(r.s, r.e)), budget);
     } catch (e) {
-      if (e && e.name === 'AbortError') throw e;
+      this._scriptEvalFault('vbs', e, hides);
       return [];
     }
     const out = [];

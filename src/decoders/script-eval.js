@@ -329,37 +329,44 @@ const ScriptEval = (() => {
   // (giving a character back and trying the rest costs the engine about a
   // quarter of reading one with a counted repeat, `\S{900}`, measured)
   // where starts is n + 1, or one for a pattern anchored at `^` (without
-  // the `m` flag) or sticky. An unbounded quantifier that never gives
+  // the `m` flag) or sticky (one call at one place: not `split`). An unbounded quantifier that never gives
   // back is one at the end of the pattern (`/=+/`), or `\w+` followed by
   // `\b` (`/\b\w+\b/`, the packer's): once it has taken all it can,
   // the rest matches; it costs the run it reads, once (a global search
   // goes on after the match).
+  // A `{` at `at`, read as V8 reads it: `{a}`, `{a,}` or `{a,b}` with no
+  // space is a quantifier (any digit count; anywhere but after an atom it
+  // is a syntax error), and anything else is the character `{`. Only the
+  // forms read exactly here come back as `{ q: [a, b], end }`: a count of
+  // more than seven digits, `{,b}`, `{}`, a space or a second comma
+  // inside, would be read differently by one engine or the other (.NET's
+  // translation passes braces through), so they come back as `BRACE_BAD`
+  // and the pattern is refused. Otherwise null: the character `{`.
+  const BRACE_BAD = { bad: true };
+  function braceAt(src, at) {
+    let j = at + 1;
+    const n = src.length;
+    while (j < n && /[\d\s,]/.test(src[j])) j++; /* safeRegex: builtin */
+    if (src[j] !== '}') return null;
+    const m = /^\{(\d{1,7})(,(\d{0,7}))?\}$/.exec(src.slice(at, j + 1)); /* safeRegex: builtin */
+    if (!m) return BRACE_BAD;
+    const a = +m[1], b = m[2] === undefined ? a : m[3] === '' ? Infinity : +m[3];
+    if (b < a) return BRACE_BAD;
+    return { q: [a, b], end: j + 1 };
+  }
+
   function regexShape(src, flags) {
     const n = src.length;
     const unicode = flags.includes('u');
     const CAP = 1e18;
     let i = 0;
-    const digits = () => {
-      const s = i;
-      while (i < n && src.charCodeAt(i) >= 48 && src.charCodeAt(i) <= 57) i++;
-      if (i === s || i - s > 7) return -1;
-      return +src.slice(s, i);
-    };
-    // `{a}`, `{a,}`, `{a,b}` at i, or null (then `{` is a character).
+    // A quantifier `{…}` at i: [a, b], BRACE_BAD, or null (then `{` is a
+    // character).
     const brace = () => {
-      const save = i;
-      i++;
-      const a = digits();
-      if (a < 0) { i = save; return null; }
-      let b = a;
-      if (src[i] === ',') {
-        i++;
-        if (src[i] === '}') b = Infinity;
-        else { b = digits(); if (b < 0) { i = save; return null; } }
-      }
-      if (src[i] !== '}') { i = save; return null; }
-      i++;
-      return [a, b];
+      const r = braceAt(src, i);
+      if (!r || r === BRACE_BAD) return r;
+      i = r.end;
+      return r.q;
     };
     const ONE = { kind: 'char', w: 1, ways: 1, unb: 0 };
     const atom = (depth) => {
@@ -395,7 +402,7 @@ const ScriptEval = (() => {
       }
       if (c === '^' || c === '$') { i++; return { kind: 'assert', w: 0, ways: 1, unb: 0, ch: c }; }
       if (c === '*' || c === '+' || c === '?') return null;
-      if (c === '{' && brace()) return null;
+      if (c === '{' && braceAt(src, i)) return null;
       i++;
       return ONE;
     };
@@ -408,6 +415,7 @@ const ScriptEval = (() => {
         let q = null;
         const c = src[i];
         if (c === '*') { q = [0, Infinity]; i++; } else if (c === '+') { q = [1, Infinity]; i++; } else if (c === '?') { q = [0, 1]; i++; } else if (c === '{') q = brace();
+        if (q === BRACE_BAD) return null;
         let lazy = false;
         if (q) {
           if (src[i] === '?') { lazy = true; i++; }
@@ -437,7 +445,8 @@ const ScriptEval = (() => {
     };
     const top = alt(0);
     if (!top || i !== n || top.unb > 1) return null;
-    const anchored = flags.includes('y') || (!flags.includes('m') && top.alts.every(sq => sq.terms.length && sq.terms[0].a.kind === 'assert' && sq.terms[0].a.ch === '^'));
+    const caret = !flags.includes('m') && top.alts.every(sq => sq.terms.length && sq.terms[0].a.kind === 'assert' && sq.terms[0].a.ch === '^');
+    const anchored = flags.includes('y') || caret;
     let tail = false;
     if (top.unb === 1 && top.alts.length === 1) {
       const terms = top.alts[0].terms;
@@ -447,13 +456,217 @@ const ScriptEval = (() => {
         tail = rest.length === 0 || (rest.length === 1 && !rest[0].q && rest[0].a.kind === 'assert' && rest[0].a.ch === 'b' && terms[k].a.word === true);
       }
     }
-    return { ways: top.ways, w: top.w, unb: top.unb, anchored, tail };
+    return { ways: top.ways, w: top.w, unb: top.unb, anchored, caret, tail };
   }
 
-  function regexCost(sh, n) {
-    const starts = sh.anchored ? 1 : n + 1;
+  // (`many`: a call that tries every start itself, whatever the flags:
+  // `split` makes its own sticky copy and moves it along the subject;
+  // only `^` keeps each try short.)
+  function regexCost(sh, n, many) {
+    const starts = (many ? sh.caret : sh.anchored) ? 1 : n + 1;
     const per = sh.ways * (sh.w + 1) * (sh.unb && !sh.tail ? (n + 1) / 4 : 1);
     return starts * per + (sh.unb ? n : 0);
+  }
+
+  // ── A pattern with more than one unbounded quantifier ──
+  //
+  // `regexShape` refuses it: how its quantifiers share the subject has no
+  // small bound in general (`a*a*a*b` on n `a`s tries about n³ / 6
+  // ways). On a given subject it may still be cheap: a check that a
+  // function's own text is still one line (a word, spaces, parentheses, a
+  // brace, a quoted string: seven unbounded quantifiers) tries a few
+  // hundred. `regexTree` reads such a pattern (the same subset as
+  // `regexShape`: no quantified group, back-reference, look-around or
+  // `u` flag) and `regexWays` counts, on the subject, every step the
+  // backtracking engine could take: from every start, every count of
+  // every quantifier, every alternative, as if no match ever ended the
+  // search. The engine takes no more (it stops at a match, and skips
+  // starts a match covered), so a call runs only when that count is
+  // under a cap. Where a character's test is not read exactly here (a
+  // case-insensitive test on a character past ASCII, a class with an
+  // octal escape), it is taken to match: more ways counted, never fewer.
+  const RE_LINE = (c) => c === 10 || c === 13 || c === 0x2028 || c === 0x2029;
+  const RE_W = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
+  const RE_D = (c) => c >= 48 && c <= 57;
+  const RE_S = (c) => c === 9 || c === 10 || c === 11 || c === 12 || c === 13 || c === 32 || c === 0xa0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
+  const RE_ANY = () => true;
+  const RE_TERMS = 256;
+
+  function regexTree(src, flags) {
+    if (flags.includes('u') || src.length > 512) return null;
+    const ic = flags.includes('i'), dotAll = flags.includes('s'), multi = flags.includes('m');
+    const n = src.length;
+    let i = 0, terms = 0;
+    const lower = (x) => (x >= 65 && x <= 90 ? x + 32 : x);
+    // One character `k`; case-insensitive: its other case, and anything
+    // past ASCII (not read here: taken to match).
+    const one = (k) => (ic ? (c) => c === k || c > 127 || k > 127 || lower(c) === lower(k) : (c) => c === k);
+    const hex = (at, len) => { const t = src.substr(at, len); return t.length === len && /^[0-9a-fA-F]+$/.test(t) ? parseInt(t, 16) : -1; };
+    // An escape at `i` (past the backslash) that stands for one character
+    // in a class or out of one: its code, or -1.
+    const escChar = (inClass) => {
+      const d = src[i];
+      const simple = { n: 10, r: 13, t: 9, v: 11, f: 12 };
+      if (d in simple) { i++; return simple[d]; }
+      if (inClass && d === 'b') { i++; return 8; }
+      if (d === '0' && !RE_D(src.charCodeAt(i + 1))) { i++; return 0; }
+      if (d === 'x') { const h = hex(i + 1, 2); if (h >= 0) { i += 3; return h; } i++; return 120; }
+      if (d === 'u') { const h = hex(i + 1, 4); if (h >= 0) { i += 5; return h; } i++; return 117; }
+      if (d === 'c') {
+        const x = src.charCodeAt(i + 1);
+        if ((x >= 65 && x <= 90) || (x >= 97 && x <= 122)) { i += 2; return x % 32; }
+        return -1;
+      }
+      if (RE_D(src.charCodeAt(i))) return -1;
+      i++;
+      return d.charCodeAt(0);
+    };
+    const klass = () => {
+      // At `[`.
+      i++;
+      let neg = false;
+      if (src[i] === '^') { neg = true; i++; }
+      const items = [];
+      let loose = false;
+      const item = () => {
+        if (src[i] === '\\') {
+          const d = src[i + 1];
+          if (d === undefined) return null;
+          const k = { d: RE_D, w: RE_W, s: RE_S }[d.toLowerCase()];
+          if (k && 'dwsDWS'.includes(d)) { i += 2; return { f: d === d.toLowerCase() ? k : (c) => !k(c) }; }
+          i++;
+          const c = escChar(true);
+          if (c < 0) { loose = true; i++; return { c: -1 }; }
+          return { c };
+        }
+        return { c: src.charCodeAt(i++) };
+      };
+      while (i < n && src[i] !== ']') {
+        const a = item();
+        if (!a) return null;
+        if (src[i] === '-' && i + 1 < n && src[i + 1] !== ']') {
+          i++;
+          const b = item();
+          if (!b) return null;
+          if (a.f || b.f) { items.push(a, { c: 45 }, b); continue; }
+          if (a.c < 0 || b.c < 0) { loose = true; continue; }
+          if (a.c > b.c) return null;
+          items.push({ lo: a.c, hi: b.c });
+          continue;
+        }
+        items.push(a);
+      }
+      if (i >= n) return null;
+      i++;
+      if (loose) return RE_ANY;
+      const has = (c) => {
+        for (const x of items) {
+          if (x.f ? x.f(c) : x.lo !== undefined ? c >= x.lo && c <= x.hi : c === x.c) return true;
+        }
+        return false;
+      };
+      const test = ic ? (c) => has(c) || (c >= 65 && c <= 90 && has(c + 32)) || (c >= 97 && c <= 122 && has(c - 32)) : has;
+      return ic ? (c) => c > 127 || test(c) !== neg : (c) => test(c) !== neg;
+    };
+    const brace = () => {
+      const r = braceAt(src, i);
+      if (!r || r === BRACE_BAD) return r;
+      i = r.end;
+      return r.q;
+    };
+    const atom = (depth) => {
+      const c = src[i];
+      if (c === '(') {
+        i++;
+        if (src[i] === '?') { if (src[i + 1] !== ':') return null; i += 2; }
+        if (depth >= 16) return null;
+        const g = alt(depth + 1);
+        if (!g || src[i] !== ')') return null;
+        i++;
+        return { k: 'grp', alts: g };
+      }
+      if (c === '[') { const f = klass(); return f ? { k: 'ch', f } : null; }
+      if (c === '.') { i++; return { k: 'ch', f: dotAll ? RE_ANY : (x) => !RE_LINE(x) }; }
+      if (c === '^') { i++; return { k: 'as', f: (s, p) => p === 0 || (multi && RE_LINE(s.charCodeAt(p - 1))) }; }
+      if (c === '$') { i++; return { k: 'as', f: (s, p) => p === s.length || (multi && RE_LINE(s.charCodeAt(p))) }; }
+      if (c === '\\') {
+        const d = src[i + 1];
+        if (d === undefined || /[1-9k]/.test(d)) return null;
+        const k = { d: RE_D, w: RE_W, s: RE_S }[d.toLowerCase()];
+        if (k && 'dwsDWS'.includes(d)) { i += 2; return { k: 'ch', f: d === d.toLowerCase() ? k : (x) => !k(x) }; }
+        if (d === 'b' || d === 'B') {
+          i += 2;
+          const neg = d === 'B';
+          return { k: 'as', f: (s, p) => ((p > 0 && RE_W(s.charCodeAt(p - 1))) !== (p < s.length && RE_W(s.charCodeAt(p)))) !== neg };
+        }
+        i++;
+        const x = escChar(false);
+        if (x < 0) return null;
+        return { k: 'ch', f: one(x) };
+      }
+      if (c === '*' || c === '+' || c === '?' || c === ')' || c === '|') return null;
+      if (c === '{' && braceAt(src, i)) return null;
+      i++;
+      return { k: 'ch', f: one(c.charCodeAt(0)) };
+    };
+    const seq = (depth) => {
+      const out = [];
+      while (i < n && src[i] !== '|' && src[i] !== ')') {
+        const a = atom(depth);
+        if (!a || ++terms > RE_TERMS) return null;
+        let q = null;
+        const c = src[i];
+        if (c === '*') { q = [0, Infinity]; i++; } else if (c === '+') { q = [1, Infinity]; i++; } else if (c === '?') { q = [0, 1]; i++; } else if (c === '{') q = brace();
+        if (q === BRACE_BAD) return null;
+        if (q) {
+          if (src[i] === '?') i++;
+          if (a.k !== 'ch' || q[1] < q[0]) return null;
+        }
+        out.push({ a, q });
+      }
+      return out;
+    };
+    const alt = (depth) => {
+      const out = [];
+      for (;;) {
+        const sq = seq(depth);
+        if (!sq) return null;
+        out.push(sq);
+        if (src[i] !== '|') break;
+        i++;
+      }
+      return out;
+    };
+    const top = alt(0);
+    if (!top || i !== n) return null;
+    return { alts: top };
+  }
+
+  // The steps the engine could take on `s` (see `regexTree`), or Infinity
+  // past `cap`.
+  function regexWays(tree, s, cap) {
+    const n = s.length;
+    let count = 0;
+    const OVER = { over: true };
+    const walk = (terms, ti, p, k) => {
+      if (++count > cap) throw OVER;
+      if (ti === terms.length) { if (k) k(p); return; }
+      const { a, q } = terms[ti];
+      if (a.k === 'as') { if (a.f(s, p)) walk(terms, ti + 1, p, k); return; }
+      if (a.k === 'grp') { for (const sq of a.alts) walk(sq, 0, p, (p2) => walk(terms, ti + 1, p2, k)); return; }
+      if (!q) { if (p < n && a.f(s.charCodeAt(p))) walk(terms, ti + 1, p + 1, k); return; }
+      let run = 0;
+      while (run < q[1] && p + run < n && a.f(s.charCodeAt(p + run))) run++;
+      count += run;
+      for (let c = q[0]; c <= run; c++) walk(terms, ti + 1, p + c, k);
+    };
+    try {
+      for (let st = 0; st <= n; st++) for (const sq of tree.alts) walk(sq, 0, st, null);
+    } catch (e) {
+      // (Past the cap, or the host's stack: not counted, so not run.)
+      return Infinity;
+    }
+    return count;
   }
 
   // Names of the things a dropper hides: shells and LOLBins, the COM
@@ -765,7 +978,7 @@ const ScriptEval = (() => {
   const LAYER_TEXT = 2 * 1024 * 1024;
 
   return {
-    BudgetError, makeBudget, sizeOf, own, lastIndex, TextBuf, isStackError, regexShape, regexCost, gramFilter, keywordsIn, iocCore, isText, telling, now, LARGE, VISIT_STEPS,
+    BudgetError, makeBudget, sizeOf, own, lastIndex, TextBuf, isStackError, regexShape, regexCost, regexTree, regexWays, gramFilter, keywordsIn, iocCore, isText, telling, now, LARGE, VISIT_STEPS,
     codeSize, hides, sinks, pageSinks, SHAPES,
     TOKEN_BYTES, TREE_BYTES, SLOT_BYTES, OBJECT_BYTES, MAX_NEST, NOVELTY_WORK, NOVEL_TEXT, LAYER_TEXT,
   };
@@ -809,6 +1022,19 @@ Object.assign(EncodedContentDetector.prototype, {
     notes.push({ what: w, why: why || '' });
   },
 
+  // An exception out of an evaluator's run. An abort goes on up; the
+  // budget's own error is a stop, said when the script hides something
+  // (as any stop); anything else is a fault in the evaluator, and the
+  // file says its script was not read whatever its shapes.
+  _scriptEvalFault(lang, e, hides) {
+    if (e && e.name === 'AbortError') throw e;
+    if (e instanceof ScriptEval.BudgetError) {
+      if (hides) this._scriptEvalNote(lang, 'stopped before the end', e.reason);
+      return;
+    }
+    this._scriptEvalNote(lang, 'failed on this script', 'an error in the evaluator: ' + String((e && e.message) || e).slice(0, 160));
+  },
+
   // The root scan's stubs for those notes.
   _scriptEvalIncomplete() {
     const fb = this._finderBudget;
@@ -848,6 +1074,7 @@ Object.assign(EncodedContentDetector.prototype, {
     const strong = cand.sinks || (c.builtKeys || 0) >= 2;
     if (cand.stopped && (strong || cand.hides || cand.pageSinks)) this._scriptEvalNote(cand.lang, 'stopped before the end', cand.stopped + '; what it had built by then revealed nothing');
     else if (!cand.stopped && c.loopsCut && strong) this._scriptEvalNote(cand.lang, 'cut a loop short', 'a loop ran on past the steps it was given; what it builds is not known');
+    else if (!cand.stopped && c.armsSkipped && (strong || cand.hides)) this._scriptEvalNote(cand.lang, 'did not follow every branch', 'branches nested past the depth it follows were not run; what they build is not known');
   },
 
   // What evaluating revealed that the source does not say: indicators
@@ -1077,7 +1304,8 @@ Object.assign(EncodedContentDetector.prototype, {
       classification: cls,
       entropy: this._shannonEntropyBytes(bytes),
       hint: cand.stopped ? 'Evaluation stopped early (' + cand.stopped + '): what was resolved before it is shown'
-        : (cand.counts && cand.counts.loopsCut) ? 'A loop was cut short: what it builds is not shown' : undefined,
+        : (cand.counts && cand.counts.loopsCut) ? 'A loop was cut short: what it builds is not shown'
+          : (cand.counts && cand.counts.armsSkipped) ? 'Branches nested too deep were not followed: what they build is not shown' : undefined,
       iocs,
       innerFindings: inner,
       autoDecoded: true,

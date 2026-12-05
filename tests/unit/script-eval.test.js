@@ -507,9 +507,11 @@ for (const [name, { tag, src: make }] of Object.entries(HOSTILE_JS_GATE)) {
   });
 }
 
-const jsWith = (text, tag) => {
+// (`opts`: the budget's; a test of what the step count decides gives it
+// time enough that a slow machine's clock does not decide first.)
+const jsWith = (text, tag, opts) => {
   const d = new Det();
-  const b = SE.makeBudget();
+  const b = SE.makeBudget(opts);
   d._ownScriptEvalBudget = b;
   return { c: d._findJScriptObfuscationCandidates(text, { formatTag: tag, keepAll: true }), b, d };
 };
@@ -597,7 +599,7 @@ test('loops: a loop cut short leaves what it wrote unknown, not half-built', () 
     'for (;;) { s += "a"; add(); o.k = o.k + "c"; }',
     'eval(s); eval(a.join("")); eval(o.k); var after = "af" + "ter";',
   ].join('\n');
-  const { c } = jsWith(src, 'js');
+  const { c } = jsWith(src, 'js', { ms: 20000 });
   assert.equal(c[0].counts.loopsCut, 1);
   assert.equal(c[0].stopped, null, 'the script goes on after the loop');
   const layers = allLayerText(c);
@@ -656,6 +658,22 @@ test('notes: a stop in a WSH script says so; one in a library is quiet', async (
   const n2 = await notes(big);
   assert.equal(n2.length, 1, JSON.stringify(n2));
   assert.match(n2[0], /skipped this script/);
+});
+
+test('notes: an error out of an evaluator is said, whatever the script looks like', async () => {
+  const notes = async (src, tag) => (await scan(src, tag)).filter(f => f && f._incomplete).map(f => f._incomplete.what);
+  for (const [E, src, tag, re] of [
+    [L.PsEval, '$a = "x" + "y"\n$b = $a', 'ps1', /PowerShell evaluation failed on this script/],
+    [L.JsEval, 'var a = "x" + "y"; var b = a;', 'js', /JScript evaluation failed on this script/],
+    [L.VbsEval, 'a = "x" & "y"\nb = a', 'vbs', /VBScript evaluation failed on this script/],
+  ]) {
+    const run = E.run;
+    E.run = () => { throw new TypeError('injected'); };
+    try {
+      const n = await notes(src, tag);
+      assert.ok(n.some(w => re.test(w)), JSON.stringify(n));
+    } finally { E.run = run; }
+  }
 });
 
 test('counts: dropped statements and calls not followed are on the candidate', () => {

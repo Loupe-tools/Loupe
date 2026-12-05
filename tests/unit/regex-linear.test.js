@@ -375,10 +375,17 @@ test('regexes take near-linear time and bounded stack on long runs', { timeout: 
   // The run-time regexes: captured, and the written-out samples.
   const captured = await captureDynamic();
   const capSites = new Set();
+  // (A script's pattern with more than one unbounded quantifier, which
+  // `regexShape` refuses: JsEval runs it only on a subject the ways
+  // counted on are few, `ScriptEval.regexWays`, call by call. Not
+  // attacked on long runs it is never given.)
+  const SE = require('../../scripts/misc/deobf_depth.js').loadLoupe({}).ScriptEval;
+  const perCall = (c) => !SE.regexShape(c.source, c.flags || '') && !!SE.regexTree(c.source, c.flags || '');
   for (const c of captured) {
     const d = dynamic.find((x) => x.file === c.file && x.line === c.line);
     if (!d) continue;
     capSites.add(d.file + ':' + d.line);
+    if (perCall(c)) continue;
     list.push({ file: c.file, line: c.line, source: c.source, flags: c.flags, kind: 'captured' });
   }
   const missing = [];
