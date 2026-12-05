@@ -507,9 +507,11 @@ for (const [name, { tag, src: make }] of Object.entries(HOSTILE_JS_GATE)) {
   });
 }
 
-const jsWith = (text, tag) => {
+// (`opts`: the budget's; a test of what the step count decides gives it
+// time enough that a slow machine's clock does not decide first.)
+const jsWith = (text, tag, opts) => {
   const d = new Det();
-  const b = SE.makeBudget();
+  const b = SE.makeBudget(opts);
   d._ownScriptEvalBudget = b;
   return { c: d._findJScriptObfuscationCandidates(text, { formatTag: tag, keepAll: true }), b, d };
 };
@@ -597,7 +599,7 @@ test('loops: a loop cut short leaves what it wrote unknown, not half-built', () 
     'for (;;) { s += "a"; add(); o.k = o.k + "c"; }',
     'eval(s); eval(a.join("")); eval(o.k); var after = "af" + "ter";',
   ].join('\n');
-  const { c } = jsWith(src, 'js');
+  const { c } = jsWith(src, 'js', { ms: 20000 });
   assert.equal(c[0].counts.loopsCut, 1);
   assert.equal(c[0].stopped, null, 'the script goes on after the loop');
   const layers = allLayerText(c);
