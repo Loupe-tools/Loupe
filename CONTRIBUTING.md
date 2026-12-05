@@ -1776,8 +1776,9 @@ then `finalize()` (single-shot).
 The authoritative list of every wired renderer is
 `src/renderer-registry.js` (probe → renderer-class map). Don't duplicate
 it here — it goes stale immediately. `7z` / `rar` / `dmg` members are
-listed, not unpacked: `src/codecs/` has LZMA, LZMA2 and the 7z / xz
-filters (7z encoded headers use them), and no LZSS, PPMd or APFS reader.
+listed, not unpacked: `src/codecs/` has LZMA, LZMA2, bzip2 (and NSIS's
+bzip2) and the 7z / xz filters (7z encoded headers use them), and no
+LZSS, PPMd or APFS reader.
 
 ### Synthetic file roots (`FolderFile`)
 

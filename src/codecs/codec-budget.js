@@ -42,7 +42,8 @@
 //
 // Time is checked per unit of work, not only per output: every 256 KiB of
 // work, where work is output produced plus a fixed cost for each structure
-// read (an xz stream, block or index; an LZMA2 chunk). A file of a million
+// read (an xz stream, block or index; an LZMA2 chunk; a bzip2 stream or
+// block, which adds its bytes too). A file of a million
 // empty blocks, or of a million one-byte blocks, reaches the clock as
 // often as one of 256 MiB of output does. Inside one read() the work done
 // is bounded by `max` and the structure in hand.
@@ -54,7 +55,8 @@
 // LZMA2, ≤ 6 MiB for LZMA at lc + lp = 12), and, during a read, the array
 // it fills (≤ max) and one slice of the stream below. A 7z folder
 // (sevenz-folder.js) adds the coder outputs an LZMA coder reads whole,
-// bounded across the folder by `holdCap`. These are heap bytes, not counts
+// bounded across the folder by `holdCap`. bzip2 keeps no window: its block
+// (under 5 MiB, bzip2.js). These are heap bytes, not counts
 // of output: how the input is cut (one-byte chunks or blocks) does not
 // change them.
 //
