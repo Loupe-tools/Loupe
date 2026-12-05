@@ -80,7 +80,8 @@ const PARSER_LIMITS = Object.freeze({
   //                       what its coders hold at once); coders in its
   //                       folder; time. Charged to the load's budget too,
   //                       so one archive spends at most this of what the
-  //                       files beside it need. Real lists are KBs to ~1 MB
+  //                       files beside it need. A plain list is read to the
+  //                       same number of bytes. Real lists are KBs to ~1 MB
   //                       (9,554 files: 0.9 MB); past the cap the part
   //                       read is listed and the rest said.
   SEVENZ_HEADER_BYTES:             16 * 1024 * 1024,

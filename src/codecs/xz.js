@@ -7,7 +7,9 @@
 // (CRC32, flags, backward size), block headers (CRC32, sizes, filter
 // flags, padding), block padding, the check of each block (CRC32, CRC64
 // and SHA-256 computed; other check IDs skipped), the index (records equal
-// to the blocks read, CRC32). Concatenated streams and stream padding are
+// to the blocks read, CRC32). The blocks are kept as a count and a CRC64
+// of their records, as liblzma keeps a hash: constant memory per stream
+// whatever its number of blocks. Concatenated streams and stream padding are
 // followed; data after the last stream that is not an xz stream ends the
 // output (`trailing` counts it), as Python's lzma does.
 //

@@ -3,11 +3,15 @@
 // seven7-renderer.js — 7-Zip (.7z) archive analyser
 //
 // Parses the 7-Zip container format (SignatureHeader + StartHeader +
-// kHeader / kEncodedHeader). A compressed (encoded) header is decoded
-// with the codecs in src/codecs/ (SevenZFolder: LZMA, LZMA2, BCJ, BCJ2,
-// Delta, …) within a cap of its own (PARSER_LIMITS.SEVENZ_HEADER_*),
-// charged to the load's decode budget too. The archive is parsed once per
-// renderer instance: analyzeForSecurity and render share the result.
+// kHeader / kEncodedHeader) as 7-Zip reads it (_SevenZReader below): the
+// files listed are the files 7-Zip would list and extract, and a header
+// 7-Zip would refuse or call damaged is said to be. A compressed (encoded)
+// header, and any additional stream, is decoded with the codecs in
+// src/codecs/ (SevenZFolder: LZMA, LZMA2, BCJ, BCJ2, Delta, …) within a
+// cap of its own (PARSER_LIMITS.SEVENZ_HEADER_*), charged to the load's
+// decode budget too. The archive is parsed once per renderer instance:
+// analyzeForSecurity and render share the result.
+// scripts/misc/sevenz_compare.js compares the listing with a 7-Zip binary.
 //
 // Every count and size in a header comes from the file: none sizes an
 // allocation or a loop beyond the bytes that hold it, and each property
@@ -246,15 +250,16 @@ class SevenZRenderer {
       let id = c.id();
       if (id === R.ID.kEncodedHeader) {
         out.encodedHeader = true;
+        // Nothing decoded (no folder: an empty archive; or a stop): no list.
         const dec = this._readEncodedHeader(c, reader, out, bytes);
         out.encodedHeaderDecoded = !out.encodedHeaderStop;
-        if (!dec) return out;
-        if (c.rem() !== 0) reader.warning('bytes follow the description of its compressed file list');
-        const c2 = new _SevenZCursor(dec, 0, dec.length);
-        if (!dec.length) throw R.refused('its compressed file list is empty');
-        id = c2.id();
-        if (id !== R.ID.kHeader) throw R.refused(`its compressed file list starts with 0x${id.toString(16)}, not a header`);
-        reader.readHeader(c2);
+        if (dec) {
+          if (c.rem() !== 0) reader.warning('bytes follow the description of its compressed file list');
+          const c2 = new _SevenZCursor(dec, 0, dec.length);
+          id = c2.id();
+          if (id !== R.ID.kHeader) throw R.refused(`its compressed file list starts with 0x${id.toString(16)}, not a header`);
+          reader.readHeader(c2);
+        }
       } else if (id === R.ID.kHeader) {
         reader.readHeader(c);
       } else {
@@ -343,6 +348,7 @@ class SevenZRenderer {
     if (si.numFolders > 1) throw _SevenZReader.refused(`its compressed file list is in ${si.numFolders} folders, not one`);
     const r = this._decodeFolder(si, 0, bytes, out);
     out._headerBytes = r.bytes;
+    if (!r.stop && !(r.bytes && r.bytes.length)) throw _SevenZReader.refused('its compressed file list is empty');
     if (r.stop) {
       out.encodedHeaderStop = r.stop;
       out.encodedHeaderDecodeError = r.why;
