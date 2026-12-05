@@ -788,7 +788,11 @@ const JsEval = (() => {
             x = { k: 'call', callee: x, args, s: x.s, e: this.lastEnd() };
           } else if (this.peek() && this.peek().k === 'tpl') {
             const t = this.eat();
-            x = { k: 'call', callee: x, args: [this.template(t)], s: x.s, e: t.e, tagged: true };
+            const tp = this.template(t);
+            // (A tag is handed the strings and the values unconverted:
+            // `Vm.argList`.)
+            tp.tag = true;
+            x = { k: 'call', callee: x, args: [tp], s: x.s, e: t.e, tagged: true };
           } else break;
           this.b.tick(1);
         }
@@ -3546,6 +3550,8 @@ const JsEval = (() => {
           let r;
           if (isPrim(a) && isPrim(b)) r = (a == b);
           else if (!isPrim(a) && !isPrim(b)) r = a === b;
+          // (An object and null or undefined: unequal, nothing converted.)
+          else if (a === null || a === undefined || b === null || b === undefined) r = false;
           else r = (this.toPrim(a) == this.toPrim(b));
           return op === '==' ? r : !r;
         }
@@ -3606,7 +3612,10 @@ const JsEval = (() => {
     makeRegex(body, flags) {
       if (typeof safeRegex !== 'function') fail();
       const src = String(body);
-      const f = String(flags || '').replace(/[^gimsuy]/g, '');
+      const f = String(flags || '');
+      // (A flag it does not know, or twice: a SyntaxError, or `d` / `v`,
+      // not modelled.)
+      if (/[^gimsuy]/.test(f) || new Set(f).size !== f.length) fail();
       if (src.length > 512) fail();
       this.b.work(src.length * 8);
       // (More than one unbounded quantifier: counted on each subject,
@@ -3652,6 +3661,13 @@ const JsEval = (() => {
       let held = 0;
       try {
         for (const a of list) {
+          // (A tagged template: its strings, not known here, then each
+          // value as it is.)
+          if (a.k === 'tpl' && a.tag) {
+            out.push(unk(a));
+            for (const x of a.exprs) { const v = this.ev(x, scope); out.push(v); if (typeof v === 'string' ? v.length >= 1024 : (v && typeof v === 'object' && v.t === 'part')) held += this.tmp(v); }
+            continue;
+          }
           if (a.k === 'spread') {
             if (spreadUnknown) { out.push(unk(a)); continue; }
             const v = this.ev(a.x, scope);
