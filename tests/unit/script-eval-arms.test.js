@@ -168,13 +168,13 @@ test('JS conversions: text calls toString first, a number valueOf; a name is mad
   jsIs("var r = /a/; r.toString = function () { return 'R'; };\nWScript.Echo('' + r);", null);
 });
 
-test('JS: built-ins the model does not have leave what they are handed not known (node: http, wt, y, z, qq, y)', () => {
+test('JS: built-ins the model does not have write what their specification has them write (node: http, wt, y, y, z, y; a reviver: y)', () => {
   jsIs("var a = ['h','t'];\nArray.prototype.push.apply(a, ['t','p']);\nWScript.Echo(a.join(''));", 'http');
   jsIs("var b = ['h','t'];\nArray.prototype.splice.call(b, 0, 1, 'w');\nWScript.Echo(b.join(''));", 'wt');
   jsIs("var b = ['x'];\nArray.prototype.unshift.call(b, 'http://y.example/');\nWScript.Echo(b[0]);", 'http://y.example/');
-  jsIs("var o = {a: 'http://x.example/'};\nObject.assign(o, {a: 'http://y.example/'});\nWScript.Echo(o.a);", null);
-  jsIs("var p = {a: 'http://x.example/'};\nObject.defineProperty(p, 'a', {value: 'http://z.example/'});\nWScript.Echo(p.a);", null);
-  jsIs("var c = {u: 'http://x.example/'};\nReflect.set(c, 'u', 'http://y.example/');\nWScript.Echo(c.u);", null);
+  jsIs("var o = {a: 'http://x.example/'};\nObject.assign(o, {a: 'http://y.example/'});\nWScript.Echo(o.a);", 'http://y.example/');
+  jsIs("var p = {a: 'http://x.example/'};\nObject.defineProperty(p, 'a', {value: 'http://z.example/'});\nWScript.Echo(p.a);", 'http://z.example/');
+  jsIs("var c = {u: 'http://x.example/'};\nReflect.set(c, 'u', 'http://y.example/');\nWScript.Echo(c.u);", 'http://y.example/');
   jsIs("var e = ['a','b'];\nArray.prototype.fill.call(e, 'q');\nWScript.Echo(e.join(''));", null);
   jsIs("var h = {s: 'x'};\nJSON.parse('{}', function (k, v) { h.s = 'y'; return v; });\nWScript.Echo(h.s);", null);
   // `delete arguments[i]` ends the alias (node: p; with an argument, U in an arm: not known).

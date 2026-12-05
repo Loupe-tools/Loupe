@@ -329,7 +329,7 @@ const ScriptEval = (() => {
   // (giving a character back and trying the rest costs the engine about a
   // quarter of reading one with a counted repeat, `\S{900}`, measured)
   // where starts is n + 1, or one for a pattern anchored at `^` (without
-  // the `m` flag) or sticky. An unbounded quantifier that never gives
+  // the `m` flag) or sticky (one call at one place: not `split`). An unbounded quantifier that never gives
   // back is one at the end of the pattern (`/=+/`), or `\w+` followed by
   // `\b` (`/\b\w+\b/`, the packer's): once it has taken all it can,
   // the rest matches; it costs the run it reads, once (a global search
@@ -445,7 +445,8 @@ const ScriptEval = (() => {
     };
     const top = alt(0);
     if (!top || i !== n || top.unb > 1) return null;
-    const anchored = flags.includes('y') || (!flags.includes('m') && top.alts.every(sq => sq.terms.length && sq.terms[0].a.kind === 'assert' && sq.terms[0].a.ch === '^'));
+    const caret = !flags.includes('m') && top.alts.every(sq => sq.terms.length && sq.terms[0].a.kind === 'assert' && sq.terms[0].a.ch === '^');
+    const anchored = flags.includes('y') || caret;
     let tail = false;
     if (top.unb === 1 && top.alts.length === 1) {
       const terms = top.alts[0].terms;
@@ -455,11 +456,14 @@ const ScriptEval = (() => {
         tail = rest.length === 0 || (rest.length === 1 && !rest[0].q && rest[0].a.kind === 'assert' && rest[0].a.ch === 'b' && terms[k].a.word === true);
       }
     }
-    return { ways: top.ways, w: top.w, unb: top.unb, anchored, tail };
+    return { ways: top.ways, w: top.w, unb: top.unb, anchored, caret, tail };
   }
 
-  function regexCost(sh, n) {
-    const starts = sh.anchored ? 1 : n + 1;
+  // (`many`: a call that tries every start itself, whatever the flags:
+  // `split` makes its own sticky copy and moves it along the subject;
+  // only `^` keeps each try short.)
+  function regexCost(sh, n, many) {
+    const starts = (many ? sh.caret : sh.anchored) ? 1 : n + 1;
     const per = sh.ways * (sh.w + 1) * (sh.unb && !sh.tail ? (n + 1) / 4 : 1);
     return starts * per + (sh.unb ? n : 0);
   }

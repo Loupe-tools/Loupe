@@ -3657,9 +3657,9 @@ const JsEval = (() => {
     // Run `fn` (one call of the engine on `subject` with `re`) when its
     // worst case is within the budget, else the value is unknown. The
     // clock is read after it.
-    regexCall(re, subject, fn) {
+    regexCall(re, subject, fn, many) {
       if (subject.length > this.b.maxString) fail();
-      this.regexWithin(re, subject);
+      this.regexWithin(re, subject, many);
       this.b.work(subject.length * 2);
       const out = fn();
       this.b.check();
@@ -3670,8 +3670,9 @@ const JsEval = (() => {
     // within the budget: by its shape (`regexCost`), or, for a pattern
     // whose shape has no bound, by counting on the subject (`regexWays`,
     // charged as it is counted, a step for 16 of its ways).
-    regexWithin(re, subject) {
-      if (!re.shape.tree) { if (regexCost(re.shape, subject.length) > this.b.maxRegexCost) fail(); return; }
+    // (`many`: a call that tries every start itself, `regexCost`.)
+    regexWithin(re, subject, many) {
+      if (!re.shape.tree) { if (regexCost(re.shape, subject.length, many) > this.b.maxRegexCost) fail(); return; }
       const cap = Math.floor(this.b.maxRegexCost / 40);
       if (subject.length >= cap) fail();
       const w = regexWays(re.shape.tree, subject, cap);
@@ -4383,7 +4384,7 @@ const JsEval = (() => {
     }
 
     reSplit(s, r, lim) {
-      const parts = this.regexCall(r, s, () => s.split(r.re, lim));
+      const parts = this.regexCall(r, s, () => s.split(r.re, lim), true);
       if (parts.length > MAX_ARRAY) fail();
       return parts;
     }
