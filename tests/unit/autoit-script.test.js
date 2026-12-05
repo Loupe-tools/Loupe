@@ -139,7 +139,7 @@ test('apply: metadata, members tagged, autoitInfo; nothing incomplete', () => {
   assert.equal(f.autoitInfo, m);
   assert.match(f.metadata['AutoIt Script'], /^AutoIt 3\.2\.6 or later/);
   assert.equal(f._innerFiles.length, 1);
-  assert.ok(f._innerFiles.every(e => e._au3));
+  assert.ok(f._innerFiles.every(e => e.source === 'autoit'));
   assert.equal(f.incomplete, undefined);
 });
 

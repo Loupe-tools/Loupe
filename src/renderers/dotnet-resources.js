@@ -287,6 +287,10 @@ const DotnetResources = (() => {
       if (f.offset + stored > end) problems.push(f.path + ' runs past the end of the file');
       out.files.push(f);
     }
+    // Where the manifest read ends: the bundle is what lies from its first
+    // file to here.
+    out.headerOffset = headerOffset;
+    out.headerEnd = p;
     return out;
   }
 

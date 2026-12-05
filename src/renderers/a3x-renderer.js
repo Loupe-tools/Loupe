@@ -69,7 +69,7 @@ class A3xRenderer {
     const wrap = document.createElement('div');
     wrap.className = 'pe-view a3x-view';
     if (m) {
-      const members = (Array.isArray(f._innerFiles) ? f._innerFiles : []).filter(e => e && e._au3);
+      const members = (Array.isArray(f._innerFiles) ? f._innerFiles : []).filter(e => e && e.source === 'autoit');
       for (const c of AutoItView.sections(m, this, { members })) wrap.appendChild(c);
     } else {
       const p = document.createElement('div');

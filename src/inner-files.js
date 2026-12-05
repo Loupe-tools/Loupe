@@ -45,7 +45,7 @@ const InnerFiles = {
     encrypted: 'Encrypted: Loupe cannot read it without the password.',
     empty: 'Empty file.',
     limit: 'Not reached: the contents scan hit its limit. Open it to analyse it.',
-    depth: 'Nested too deep to analyse here. Open it to analyse it.',
+    depth: 'Nested too deep to analyse here, or the same bytes as a file it is inside. Open it to analyse it.',
     error: 'Analysis failed. Open it to see why.',
     time: 'Its analysis took longer than the contents scan allows for one file and was stopped. Open it to analyse it.',
     payload: 'The program this package installs: not analysed file by file here. Open it to analyse it.',
