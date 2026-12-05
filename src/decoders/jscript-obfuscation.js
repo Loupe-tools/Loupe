@@ -45,6 +45,13 @@ const JsEval = (() => {
   const unk = (node) => ({ t: 'unk', node });
   const isT = (v, t) => !!v && typeof v === 'object' && v.t === t;
   const isUnk = (v) => isT(v, 'unk');
+  // A property name not known (a string known only in part too).
+  const unkKey = (k) => isUnk(k) || isT(k, 'part');
+  // An array, object or regular expression whose state is not known
+  // (`Vm.lose`): what is written to it is written to it, whatever it held.
+  const lostObj = (v) => isUnk(v) && !!v.was;
+  // A value not known, written back as `node`; a lost object stays one.
+  const unkAs = (v, node) => (v.was ? { t: 'unk', node, was: v.was } : unk(node));
 
   // Control flow, not errors: these are thrown often (every value that
   // cannot be known), so they carry no stack trace.
@@ -81,8 +88,10 @@ const JsEval = (() => {
   const LOOP_MIN_STEPS = 20_000;
   const LOOP_RESERVE = 500_000;
   const WRITES_MAX = 4096;
-  // Array methods that change the array.
+  // Array methods that change the array; methods that may call what
+  // they are given.
   const MUTATING = new Set(['reverse', 'push', 'pop', 'shift', 'unshift', 'splice']);
+  const CALLS_BACK = new Set(['map', 'forEach', 'filter', 'reduce', 'some', 'every', 'find', 'replace', 'replaceAll']);
   // Where a value a loop cut short wrote came from: nowhere in the text.
   const LOST = Object.freeze({ k: 'id', name: '', s: 0, e: 0 });
   const LOST_STATE = Object.freeze({ t: 'unk', node: LOST, a: null, p: null, li: 0 });
@@ -360,6 +369,9 @@ const JsEval = (() => {
           this.recover();
           if (this.p === before) this.p++;
           this.dropped(before, this.p, at, e);
+          // What it would have done is not followed (`Vm.unfollowed`).
+          const a = this.t[before], z = this.t[this.p - 1];
+          if (a && z) out.push({ k: 'dropped', s: a.s, e: z.e });
         }
         if (this.p === before) this.p++;
         this.b.tick(1);
@@ -1002,23 +1014,6 @@ const JsEval = (() => {
     return out;
   }
 
-  // A copy-on-write view of a scope's variables for a branch that may not
-  // run.
-  // The names a scope's variables (a Map, or an arm's view of one) hold.
-  const varKeys = (m) => {
-    if (!(m instanceof ValueOverlay)) return m.keys();
-    const ks = new Set(varKeys(m.base));
-    for (const k of m.own.keys()) ks.add(k);
-    return ks.values();
-  };
-  class ValueOverlay {
-    constructor(base) { this.base = base; this.own = new Map(); this.held = 0; }
-    get(k) { return this.own.has(k) ? this.own.get(k) : this.base.get(k); }
-    has(k) { return this.own.has(k) || this.base.has(k); }
-    set(k, v) { this.own.set(k, v); return this; }
-    delete(k) { this.own.set(k, undefined); return true; }
-  }
-
   class Vm {
     constructor(budget) {
       this.b = budget;
@@ -1041,8 +1036,16 @@ const JsEval = (() => {
       this.thrown = 0;            // places that may have thrown (`mayThrow`)
       this.journal = null;        // the arm running now: objects it changed (`touch`)
       this.retJs = [];            // calls that may have returned already (`mayReturn`)
+      this.unfollowed = 0;        // effects not followed (`unfollowedCall`)
+      this.excArm = 0;            // an exception's way out, followed (`excPath`)
+      this.excSeen = null;
+      this.platform = null;       // built-ins that may have changed (`loseBuiltins`)
+      this.protos = new Map();    // String.prototype … (`protoOf`)
       this.global = this.scope(null, true);
       this.installGlobals();
+      // (The constructors as installed: what `''.constructor` is.)
+      this.builtins = new Map();
+      for (const k of BUILTIN_PROTOS) this.builtins.set(k, this.global.vars.get(k));
     }
 
     // A scope; its variables' map carries its number (`born`).
@@ -1114,6 +1117,23 @@ const JsEval = (() => {
       }
       if (this.writes) this.wroteVar(vars, k);
       if (this.retJs.length) this.retVar(vars, k);
+      this.setv(vars, k, v);
+    }
+
+    // A variable set in place. Each arm running now (`runArm`) that the
+    // scope is older than first notes what it held (or that it had no
+    // such variable): the arm puts it back when it ends, whichever scope
+    // it is (one on the arm's own chain, or the scope a closure it calls
+    // keeps), and hands its own value to the merge.
+    setv(vars, k, v) {
+      for (let j = this.journal; j && (vars.born || 0) <= j.start; j = j.parent) {
+        let m = j.vars.get(vars);
+        if (!m) { m = new Map(); j.vars.set(vars, m); } else if (m.has(k)) break;
+        m.set(k, vars.has(k) ? vars.get(k) : ABSENT);
+        j.n++;
+        this.b.tick(1);
+        this.slots(1);
+      }
       vars.set(k, v);
     }
 
@@ -1122,18 +1142,12 @@ const JsEval = (() => {
     // or object it changes is noted, unless it was made after the loop
     // started (a call's own variables, an array built on this pass): the
     // loop's writes as they happened, through any function it calls. A
-    // write to an arm's view of a scope (`runArm`) is a write to the scope
-    // the loop saw. A loop cut short makes each of them unknown. Past
-    // WRITES_MAX of them the loop cannot be cut short safely, and running
-    // out of steps in it ends the evaluation, as it did before loops were
-    // cut.
+    // loop cut short makes each of them unknown. Past WRITES_MAX of them
+    // the loop cannot be cut short safely, and running out of steps in it
+    // ends the evaluation, as it did before loops were cut.
     wroteVar(vars, k) {
       const w = this.writes;
-      if (w.over) return;
-      while ((vars.born || 0) > w.start) {
-        if (!(vars instanceof ValueOverlay)) return;
-        vars = vars.base;
-      }
+      if (w.over || (vars.born || 0) > w.start) return;
       let names = w.vars.get(vars);
       if (!names) { names = new Set(); w.vars.set(vars, names); }
       if (names.has(k)) return;
@@ -1230,6 +1244,7 @@ const JsEval = (() => {
     // unknown value.
     lose(o) {
       this.touch(o);
+      if (o.t !== 'unk') o.was = o.t;
       o.t = 'unk';
       o.node = LOST;
     }
@@ -1239,6 +1254,54 @@ const JsEval = (() => {
     // an unknown value, an arm that threw, a loop cut short. A `try`
     // around it runs its `catch` as an arm (`execTry`).
     mayThrow() { this.thrown++; }
+
+    // ── Built-ins the script may have changed ──
+    // The model's built-ins (String and Array methods, `toString`, the
+    // functions on the global object) are the engine's until the script
+    // writes a prototype (`String.prototype.split = …`: that name's), or
+    // code that could have written anything was not run (`havoc`: all of
+    // them). From then on what such a built-in gives is unknown.
+    loseBuiltins(key) {
+      const p = this.platform || (this.platform = { all: false, keys: new Set() });
+      if (key === undefined || p.keys.size >= 4096) p.all = true; else p.keys.add(key);
+    }
+
+    builtinChanged(key) {
+      const p = this.platform;
+      return !!p && (p.all || p.keys.has(key));
+    }
+
+    // A function's own `prototype` object, made when first read: the same
+    // one each time, however arms run (it is not a change of the
+    // function's).
+    fnProto(f) {
+      if (f.p.has('prototype')) return f.p.get('prototype');
+      if (!f.protoObj) { this.slots(8); f.protoObj = this.stamp({ t: 'obj', p: new Map(), ctorOf: f }); }
+      return f.protoObj;
+    }
+
+    // `String.prototype` and the others: an object of the host's kind
+    // whose writes are noted as built-ins changed (`setProp`).
+    protoOf(name) {
+      let o = this.protos.get(name);
+      if (!o) { o = this.stamp({ t: 'host', name: 'prototype:' + name, p: new Map(), proto: true }); this.protos.set(name, o); }
+      return o;
+    }
+
+    // A call the evaluation does not follow (a function not known, code
+    // it cannot read, a host's method handed the script's own objects):
+    // what it may have written is not followed either. A loop cut short
+    // whose run saw one ends the evaluation (`loop`). A built-in handed
+    // to it may come back changed.
+    unfollowedCall(args) {
+      this.unfollowed++;
+      if (!args) return;
+      for (const x of args) {
+        if (!x || typeof x !== 'object') continue;
+        if (x.t === 'host' && x.proto) this.loseBuiltins();
+        else if (x.t === 'native' && x.p && x.p.size) { this.touch(x); for (const k of Array.from(x.p.keys())) x.p.set(k, unk(LOST)); }
+      }
+    }
 
     // The function running now may have returned here (a `return` taken in
     // an arm, in a loop cut short, in a `try` block that may have thrown):
@@ -1289,10 +1352,8 @@ const JsEval = (() => {
       if (into.over) return;
       if (w.over) { into.over = true; return; }
       this.b.work(w.n);
-      for (const [vars0, names] of w.vars) {
-        let vars = vars0;
-        while (vars && (vars.born || 0) > into.start) vars = vars instanceof ValueOverlay ? vars.base : null;
-        if (!vars) continue;
+      for (const [vars, names] of w.vars) {
+        if ((vars.born || 0) > into.start) continue;
         for (const k of names) {
           let set = into.vars.get(vars);
           if (!set) { set = new Set(); into.vars.set(vars, set); }
@@ -1313,7 +1374,7 @@ const JsEval = (() => {
     // value).
     forgetWrites(w) {
       this.b.work(w.n);
-      for (const [vars, names] of w.vars) for (const k of names) vars.set(k, unk(LOST));
+      for (const [vars, names] of w.vars) for (const k of names) this.setv(vars, k, unk(LOST));
       for (const o of w.objs) this.lose(o);
     }
 
@@ -1335,7 +1396,7 @@ const JsEval = (() => {
       const outer = this.writes;
       if (left < LOOP_MIN_STEPS) return run();
       const w = { vars: new Map(), objs: new Set(), n: 0, over: false, start: this.serial };
-      const d0 = this.depth, ld0 = this.loopDepth, sd0 = this.specDepth, j0 = this.journal;
+      const d0 = this.depth, ld0 = this.loopDepth, sd0 = this.specDepth, j0 = this.journal, u0 = this.unfollowed;
       let r = null, cut = false;
       this.writes = w;
       try {
@@ -1349,9 +1410,11 @@ const JsEval = (() => {
       this.loopDepth = ld0;
       this.specDepth = sd0;
       this.journal = j0;
-      // Writes too many to follow: the evaluation ends here, as it would
-      // have without the cut.
-      if (w.over) b.stop('steps', 'step budget of ' + b.maxSteps.toLocaleString() + ' spent');
+      // Writes too many to follow, or some it could not follow (a call
+      // not followed, a write through a value not known, a statement not
+      // read): the evaluation ends here, as it would have without the cut.
+      const spent = () => b.stop('steps', 'step budget of ' + b.maxSteps.toLocaleString() + ' spent');
+      if (w.over || this.unfollowed !== u0) spent();
       this.loopsCut++;
       this.forgetWrites(w);
       this.mayThrow();
@@ -1361,6 +1424,8 @@ const JsEval = (() => {
       const k = leavesEarly(st);
       if (k & K_RET) this.mayReturn();
       const u = this.loopUnknown(st, scope, true);
+      // (Its passes as arms: the same.)
+      if (this.unfollowed !== u0) spent();
       return u || ((k & K_OTHER) ? { unknown: true, kinds: K_OTHER } : null);
     }
 
@@ -1496,7 +1561,7 @@ const JsEval = (() => {
       const h = this.hoistList(stmts);
       this.b.tick(1 + h.fns.length + h.vars.length);
       const fs = this.lookupFn(scope);
-      for (const name of h.vars) if (!fs.vars.has(name)) { if (this.writes) this.wroteVar(fs.vars, name); if (this.retJs.length) this.retVar(fs.vars, name); fs.vars.set(name, undefined); }
+      for (const name of h.vars) if (!fs.vars.has(name)) { if (this.writes) this.wroteVar(fs.vars, name); if (this.retJs.length) this.retVar(fs.vars, name); this.setv(fs.vars, name, undefined); }
       for (const st of h.fns) this.put(scope.vars, st.name, this.makeFn(st.fn, scope));
     }
 
@@ -1609,6 +1674,7 @@ const JsEval = (() => {
         case 'cases': return this.execCases(st.sw, st.from, scope);
         case 'pass': return this.execPass(st.st, st.tail, scope);
         case 'catch': return this.execCatchArm(st, scope);
+        case 'dropped': this.unfollowed++; return null;
         default: return null;
       }
     }
@@ -1705,8 +1771,11 @@ const JsEval = (() => {
           if (isT(o, 'arr')) keys = o.a.slice();
           else if (typeof o === 'string') keys = Array.from(o);
         } else if (isT(o, 'arr')) keys = o.a.map((_, i) => String(i));
-        else if (isT(o, 'obj')) keys = Array.from(o.p.keys());
+        else if (isT(o, 'obj') && !inheritsNames(o)) keys = Array.from(o.p.keys());
         else if (typeof o === 'string') keys = Array.from(o).map((_, i) => String(i));
+        // (A prototype given a name lists it too; an iterator may have
+        // been replaced.)
+        if (this.platform && (this.platform.all || (st.k === 'forin' && this.platform.keys.size))) keys = null;
         if (!keys) return this.loopUnknown(st, scope);
         const inner = this.scope(scope, false);
         try {
@@ -1735,7 +1804,7 @@ const JsEval = (() => {
       let r = null;
       const d0 = this.depth;
       const t0 = this.thrown;
-      let rethrow = null, caught = null;
+      let rethrow = null, caught = null, seen = null;
       const outer = this.writes;
       const w = { vars: new Map(), objs: new Set(), n: 0, over: false, start: this.serial };
       this.writes = w;
@@ -1753,7 +1822,7 @@ const JsEval = (() => {
       const may = this.thrown !== t0;
       if (caught) {
         // Thrown here, or earlier where the evaluation did not follow it.
-        if (may) { if (w.over) this.havoc(scope); else this.forgetWrites(w); }
+        if (may) { if (w.over) this.havoc(scope, false); else this.forgetWrites(w); }
         if (st.handler) {
           const v = may ? unk(LOST) : caught instanceof Thrown ? caught.value : this.stamp({ t: 'obj', p: new Map([['message', 'error']]) });
           this.thrown = t0;
@@ -1770,12 +1839,43 @@ const JsEval = (() => {
         r = k ? { unknown: true, kinds: k } : null;
       } else if (may && st.fin) {
         // The `finally` runs on what the block left, or on what it may
-        // have left when it threw (then the exception goes on).
-        this.branchUnknown([{ k: 'catch', st, w, fin: true }], true, scope);
+        // have left when it threw; then the exception goes on, and what
+        // follows the `try` does not run. Only a `catch` or a `finally`
+        // around it sees what it wrote on that way out (through
+        // `this.writes`): it runs as an arm thrown away (`excPath`), once
+        // for a `finally` and every `finally` nested in it. One that may
+        // leave by itself (a `return`, a `break`) ends the exception:
+        // what follows sees it, as an arm.
+        if (this.excArm) {
+          // (On such an arm already: the block's writes are unknown, and
+          // the `finally` runs once, below.)
+          if (w.over) this.havoc(scope, false); else this.forgetWrites(w);
+        } else if (armExits(st.fin, false)) this.branchUnknown([{ k: 'catch', st, w, fin: true }], true, scope);
+        else if (this.writes && this.writes !== this.excSeen) { this.excPath(st, w, scope); seen = this.writes; }
       }
-      if (st.fin) { const f = this.exec(st.fin, scope); if (f) return f; }
+      if (st.fin) {
+        // (A `finally` whose way out was followed: the `finally`s nested
+        // in it were followed with it, for the same `catch` around.)
+        const s0 = this.excSeen;
+        if (seen) this.excSeen = seen;
+        let f;
+        try { f = this.exec(st.fin, scope); } finally { this.excSeen = s0; }
+        if (f) return f;
+      }
       if (rethrow) throw rethrow;
       return r;
+    }
+
+    // The `finally` of `st` on an exception's way out, as an arm whose
+    // values are thrown away: where it writes is noted for the `catch`
+    // around it (`this.writes`), and nested `finally`s run once in it.
+    excPath(st, w, scope) {
+      this.excArm++;
+      try {
+        const v = this.runArm({ k: 'catch', st, w, fin: true }, scope, () => {});
+        this.b.release(v.n * SLOT_BYTES);
+        for (const x of v.objs.values()) this.b.release(x.held);
+      } finally { this.excArm--; }
     }
 
     // An arm of `execTry`: its `catch` (or its `finally`) where the block
@@ -1783,15 +1883,8 @@ const JsEval = (() => {
     execCatchArm(arm, scope) {
       const w = arm.w;
       // (Writes too many to follow: anything it can reach.)
-      if (w.over) { this.havoc(scope); return arm.fin ? this.exec(arm.st.fin, scope) : this.execCatch(arm.st, unk(LOST), scope); }
-      const views = new Map();
-      for (let s = scope; s; s = s.parent) if (s.vars instanceof ValueOverlay) views.set(s.vars.base, s.vars);
-      this.b.work(w.n);
-      for (const [vars, names] of w.vars) {
-        const m = views.get(vars) || vars;
-        for (const k of names) m.set(k, unk(LOST));
-      }
-      for (const o of w.objs) this.lose(o);
+      if (w.over) { this.havoc(scope, false); return arm.fin ? this.exec(arm.st.fin, scope) : this.execCatch(arm.st, unk(LOST), scope); }
+      this.forgetWrites(w);
       return arm.fin ? this.exec(arm.st.fin, scope) : this.execCatch(arm.st, unk(LOST), scope);
     }
 
@@ -1866,34 +1959,42 @@ const JsEval = (() => {
         // Past SPEC_MAX: not run either; anything it can reach may have
         // changed (`havoc`).
         if (this.specDepth >= SPEC_MAX) {
-          const changed = this.havoc(scope);
+          const changed = this.havoc(scope, true);
           this.mayThrow();
           this.mayReturn();
           this.lastChanged = changed;
           return { unknown: true, kinds: K_BRK | K_CONT | K_OTHER };
         }
       }
-      const chain = [];
-      for (let s = scope; s; s = s.parent) chain.push(s);
       let kinds = 0, changed = false;
-      this.b.tick(chain.length * arms.length);
+      this.b.tick(arms.length);
       const views = [];
       try {
-        for (const arm of arms) views.push(this.runArm(arm, chain, scope, (x) => { if (x && !(brkEnds && x.brk && !x.label)) kinds |= kindOf(x); }));
-        chain.forEach((s, i) => {
-          const keys = new Set();
-          for (const v of views) for (const k of v.ov[i].own.keys()) keys.add(k);
-          this.b.tick(1 + keys.size);
-          for (const k of keys) {
-            const vals = views.map(v => v.ov[i].get(k));
-            const old = s.vars.get(k);
-            if (fallThrough) vals.push(old);
-            const same = vals.every(v => this.same(vals[0], v));
-            const nv = same ? vals[0] : unk(LOST);
-            if (!this.same(old, nv) || !s.vars.has(k)) changed = true;
-            this.put(s.vars, k, nv);
+        for (const arm of arms) views.push(this.runArm(arm, scope, (x) => { if (x && !(brkEnds && x.brk && !x.label)) kinds |= kindOf(x); }));
+        // The variables the arms set, in any scope: each arm's value, or
+        // the one it found where an arm (or no arm) left it alone.
+        const sets = new Map();
+        for (const v of views) {
+          for (const [vars, m] of v.vars) {
+            let ks = sets.get(vars);
+            if (!ks) { ks = new Set(); sets.set(vars, ks); }
+            for (const k of m.keys()) ks.add(k);
           }
-        });
+        }
+        const sameVal = (a, b) => (a === ABSENT || b === ABSENT ? a === b : this.same(a, b));
+        for (const [vars, ks] of sets) {
+          this.b.tick(1 + ks.size);
+          for (const k of ks) {
+            const old = vars.has(k) ? vars.get(k) : ABSENT;
+            const vals = views.map(v => { const m = v.vars.get(vars); return m && m.has(k) ? m.get(k) : old; });
+            if (fallThrough) vals.push(old);
+            const same = vals.every(x => sameVal(vals[0], x));
+            if (same && vals[0] === ABSENT) continue;
+            const nv = same ? vals[0] : unk(LOST);
+            if (!sameVal(old, nv)) changed = true;
+            this.put(vars, k, nv);
+          }
+        }
         // The objects the arms changed: each arm's state of each, or as it
         // was where an arm (or no arm) left it alone.
         const objs = new Set();
@@ -1915,7 +2016,7 @@ const JsEval = (() => {
         // The arms' views die here; what they held is given back (what
         // was merged is counted again where it now lives).
         for (const v of views) {
-          for (const o of v.ov) if (o.held) this.b.release(o.held);
+          this.b.release(v.n * SLOT_BYTES);
           for (const x of v.objs.values()) this.b.release(x.held);
         }
       }
@@ -1951,66 +2052,79 @@ const JsEval = (() => {
     }
 
     // Everything code running in `scope` can reach, unknown: the variables
-    // of its scopes and of the scopes the functions it can reach keep,
-    // and the arrays and objects any of them hold. (Built-ins and host
-    // objects are kept: what a script adds to them is not followed here.)
-    // For an arm too deep to run (`branchUnknown`).
-    havoc(scope) {
+    // of its scopes and of the scopes the functions it can reach keep
+    // (through a bound function too, and what it was bound to), the
+    // arrays and objects any of them hold, and the properties of the
+    // functions, built-ins and host objects among them. When that code
+    // was not run at all (`unrun`: an arm too deep to run, a loop that
+    // did not settle), it may have replaced any built-in too
+    // (`loseBuiltins`). For code that ran but wrote too much to follow
+    // (a `try` block), and for an arm too deep to run.
+    havoc(scope, unrun) {
       const scopes = new Set(), objs = new Set(), stack = [];
       const addScope = (s0) => {
         for (let s = s0; s && !scopes.has(s); s = s.parent) {
           scopes.add(s);
-          for (const k of varKeys(s.vars)) stack.push(s.vars.get(k));
+          for (const v of s.vars.values()) stack.push(v);
         }
       };
       addScope(scope);
       addScope(this.global);
+      // (The prototypes, which a script reaches through any value.)
+      for (const o of this.protos.values()) stack.push(o);
       let n = 0;
       while (stack.length) {
         const v = stack.pop();
         if (!v || typeof v !== 'object' || objs.has(v)) continue;
         if (++n > HAVOC_MAX) this.b.stop('model', 'branches on unknown values nested too deep, with too much they could change');
-        if (v.t === 'fn') { objs.add(v); addScope(v.scope); if (v.p) for (const x of v.p.values()) stack.push(x); continue; }
+        if (v.t === 'fn') { objs.add(v); addScope(v.scope); if (v.p) for (const x of v.p.values()) stack.push(x); if (v.protoObj) stack.push(v.protoObj); continue; }
+        if (v.t === 'native' || v.t === 'host') {
+          objs.add(v);
+          if (v.of) stack.push(v.of);
+          if (v.args) for (const x of v.args) stack.push(x);
+          if (v.p) for (const x of v.p.values()) stack.push(x);
+          continue;
+        }
         if (v.t === 'arr' || v.t === 'obj' || v.t === 're') {
           objs.add(v);
           if (Array.isArray(v.a)) for (const x of v.a) stack.push(x);
           if (v.p instanceof Map) for (const x of v.p.values()) stack.push(x);
+          if (v.proto) stack.push(v.proto);
+          if (v.cls) stack.push(v.cls);
         }
       }
       this.b.work(n + scopes.size);
       let changed = false;
       for (const s of scopes) {
-        for (const k of Array.from(varKeys(s.vars))) {
-          const v = s.vars.get(k);
-          if (isT(v, 'native') || isUnk(v)) continue;
+        for (const k of Array.from(s.vars.keys())) {
+          if (isUnk(s.vars.get(k))) continue;
           changed = true;
           this.put(s.vars, k, unk(LOST));
         }
       }
-      // (A function's own properties are unknown.) In place, past any arm
-      // running now: an arm that copied one before sees it unknown at
-      // its end (`runArm`), so its branch makes it unknown too.
+      // In place, past any arm running now: an arm that copied one before
+      // sees it unknown at its end (`runArm`), so its branch makes it
+      // unknown too.
       for (const o of objs) {
         if (this.writes) this.wroteObj(o);
-        if (o.t === 'fn') {
+        if (o.t === 'fn' || o.t === 'native' || o.t === 'host') {
           if (o.p && o.p.size) for (const k of Array.from(o.p.keys())) { if (!isUnk(o.p.get(k))) changed = true; o.p.set(k, unk(LOST)); }
-        } else { changed = true; o.t = 'unk'; o.node = LOST; }
+        } else { changed = true; o.was = o.t; o.t = 'unk'; o.node = LOST; }
       }
+      if (unrun) { if (!(this.platform && this.platform.all)) changed = true; this.loseBuiltins(); }
       return changed;
     }
 
-    // One arm of `branchUnknown`, on copy-on-write views of `chain`, and
-    // of the objects it changes (`touch`): each is put back as it was
-    // when the arm ends, and the arm's state of it handed to the caller
-    // (`objs`).
-    runArm(arm, chain, scope, exited) {
+    // One arm of `branchUnknown`. What it changes in place, the variables
+    // of any scope (`setv`) and the objects (`touch`) that were there
+    // before it, is put back as it was when the arm ends, and the arm's
+    // value of each handed to the caller (`vars`, `objs`): however the
+    // arm reached it, through its own scopes or a function it called.
+    runArm(arm, scope, exited) {
       const d0 = this.depth;
-      const ov = chain.map(s => { const o = new ValueOverlay(s.vars); o.born = ++this.serial; return o; });
-      const saved = chain.map(s => s.vars);
-      chain.forEach((s, i) => { s.vars = ov[i]; });
-      const journal = { start: this.serial, saved: new Map(), parent: this.journal };
+      const journal = { start: this.serial, saved: new Map(), vars: new Map(), n: 0, parent: this.journal };
       this.journal = journal;
-      const objs = new Map();
+      const objs = new Map(), varsOut = new Map();
       let ok = false;
       this.specDepth++;
       try {
@@ -2024,7 +2138,7 @@ const JsEval = (() => {
         ok = true;
       } catch (e) {
         this.depth = d0;
-        if (e instanceof BudgetError || isStackError(e)) { for (const o of ov) if (o.held) this.b.release(o.held); throw e; }
+        if (e instanceof BudgetError || isStackError(e)) throw e;
         if (!(e instanceof Thrown) && e !== FAIL) throw e;
         // A `throw` in an arm: what follows may not run, and a `catch`
         // around it may.
@@ -2035,14 +2149,22 @@ const JsEval = (() => {
       } finally {
         this.specDepth--;
         this.journal = journal.parent;
-        chain.forEach((s, i) => { s.vars = saved[i]; });
+        for (const [vars, m] of journal.vars) {
+          const mine = ok ? new Map() : null;
+          for (const [k, was] of m) {
+            if (mine) mine.set(k, vars.has(k) ? vars.get(k) : ABSENT);
+            if (was === ABSENT) vars.delete(k); else vars.set(k, was);
+          }
+          if (mine) varsOut.set(vars, mine);
+        }
+        if (!ok) this.b.release(journal.n * SLOT_BYTES);
         for (const [o, was] of journal.saved) {
           if (ok) objs.set(o, this.stateOf(o));
           this.unsnap(o, was);
           this.b.release(was.held);
         }
       }
-      const view = { ov, objs };
+      const view = { vars: varsOut, n: journal.n, objs };
       for (const x of objs.values()) this.charge(x);
       return view;
     }
@@ -2093,7 +2215,12 @@ const JsEval = (() => {
           if (r && (r.kinds & K_LEAVE)) out = { unknown: true, kinds: (out ? out.kinds : 0) | (r.kinds & K_LEAVE) };
           if (!this.lastChanged) break;
           // Not settled: anything it can reach may change (`havoc`).
-          if (n >= LOOP_PASSES) { this.havoc(scope); break; }
+          if (n >= LOOP_PASSES) {
+            const arms = mid ? st.passArms : [st.passArms[0]];
+            if (arms.every(a => plainArm(a, this.b))) for (const a of arms) this.forget(a, scope);
+            else this.havoc(scope, true);
+            break;
+          }
         }
         return out;
       } finally { this.loopDepth--; }
@@ -2163,6 +2290,9 @@ const JsEval = (() => {
     // it is not an exception of the script's.
     call(fn, thisV, args, node) {
       if (isT(fn, 'native')) {
+        // (Built-ins that may have been replaced: a bound function or a
+        // function made of strings calls what it wraps.)
+        if (this.platform && this.platform.all && !fn.bound && !fn.layerFn) { this.miss(node, 'changed:' + String(fn.name).slice(0, 32)); return unk(node); }
         const d0 = this.depth;
         if (d0 >= MAX_NEST) fail();
         this.depth = d0 + 1;
@@ -2195,6 +2325,8 @@ const JsEval = (() => {
         if (frame.rj) this.endReturns(frame, true);
         if ((r && r.unknown) || frame.maybeRet) return unk(node);
         const ret = r && 'ret' in r ? r.ret : undefined;
+        // (Not known: written back as this call, not as a name inside it.)
+        if (isUnk(ret)) return unkAs(ret, node);
         // A function returned out of the call keeps this scope.
         if (ret && typeof ret === 'object' && (ret.t === 'fn' || ret.t === 'native')) this.escape(ret, null);
         return ret;
@@ -2229,7 +2361,7 @@ const JsEval = (() => {
         v = this.getVar(node.name, scope, node);
         // A value not known that came from nowhere in the text (a loop cut
         // short, arms that disagree) is known by this name from here on.
-        if (isUnk(v) && !(v.node && v.node.e > v.node.s)) v = unk(node);
+        if (isUnk(v) && !(v.node && v.node.e > v.node.s)) v = unkAs(v, node);
       }
       else if (d0 + w > MAX_NEST) v = unk(node);
       else {
@@ -2278,7 +2410,7 @@ const JsEval = (() => {
             const h = this.tmp(s);
             const v = h ? this.evHolding(h, node.exprs[i], scope) : this.ev(node.exprs[i], scope);
             if (isUnk(v) || !isPrim(v) && !isT(v, 'arr')) fail();
-            const t = toStr(v);
+            const t = toStr(this.toPrim(v));
             if (s.length + t.length + node.parts[i + 1].length > this.b.maxString) fail();
             s += t + node.parts[i + 1];
           }
@@ -2315,12 +2447,15 @@ const JsEval = (() => {
         }
         case 'object': {
           const o = this.stamp({ t: 'obj', p: new Map() });
+          let lost = false;
           for (const pr of node.props) {
             const k = pr.key.k === 'lit' ? String(pr.key.v) : this.ev(pr.key, scope);
-            if (isUnk(k)) continue;
-            this.setProp(o, k, pr.value.k === 'fn' ? this.makeFn(pr.value, scope) : this.ev(pr.value, scope), true);
+            const v = pr.value.k === 'fn' ? this.makeFn(pr.value, scope) : this.ev(pr.value, scope);
+            // (A name not known: which property it is, is not known.)
+            if (unkKey(k)) { lost = true; continue; }
+            this.setProp(o, k, v, true);
           }
-          return o;
+          return lost ? unk(node) : o;
         }
         case 'fn': {
           const f = this.makeFn(node, scope);
@@ -2368,7 +2503,21 @@ const JsEval = (() => {
         return (isT(v, 'fn') || isT(v, 'native')) ? 'function' : 'object';
       }
       if (node.op === 'delete') {
-        if (node.x.k === 'member') { const o = this.ev(node.x.obj, scope); const k = node.x.computed ? this.ev(node.x.prop, scope) : node.x.prop.v; if ((isT(o, 'obj') || isT(o, 'fn')) && !isUnk(k)) { this.touch(o); o.p.delete(toStr(k)); } }
+        if (node.x.k === 'member') {
+          const o = this.ev(node.x.obj, scope);
+          const k = node.x.computed ? this.ev(node.x.prop, scope) : node.x.prop.v;
+          if (unkKey(k)) { this.anyKey(o); return unk(node); }
+          if (isUnk(o)) { if (!lostObj(o)) this.unfollowed++; return unk(node); }
+          const key = toStr(k);
+          if (o === this.globalObj) { this.setVar(key, unk(node), this.global); return unk(node); }
+          if (isT(o, 'obj') || isT(o, 'fn') || isT(o, 'native') || isT(o, 'host')) {
+            this.touch(o); o.p.delete(key);
+            if (isT(o, 'host') && o.proto) this.loseBuiltins(key);
+          } else if (isT(o, 'arr')) {
+            this.touch(o);
+            if (/^(?:0|[1-9]\d{0,7})$/.test(key)) { if (+key < o.a.length) o.a[+key] = undefined; } else if (o.p) o.p.delete(key);
+          } else if (o === null || o === undefined) fail();
+        }
         return true;
       }
       const v = this.ev(node.x, scope);
@@ -2426,19 +2575,38 @@ const JsEval = (() => {
           o = this.ev(target.obj, scope);
           k = target.computed ? this.ev(target.prop, scope) : target.prop.v;
         }
-        if (isUnk(k)) { if (isT(o, 'arr') || isT(o, 'obj')) { /* an unknown key: the container is unknown now */ this.taint(target.obj, scope); } return; }
+        if (unkKey(k)) { this.anyKey(o); return; }
+        // (A write through a value not known: not followed.)
+        if (isUnk(o)) { if (!lostObj(o)) this.unfollowed++; return; }
         this.setProp(o, k, v);
       }
     }
 
-    taint(objNode, scope) {
-      if (objNode.k === 'id') this.setVar(objNode.name, unk(objNode), scope);
+    // A property of `o` whose name is not known written (or deleted): an
+    // array or an object is unknown now, for whoever holds it; a
+    // function's, a built-in's or a host object's properties are; a
+    // prototype's, any built-in.
+    anyKey(o) {
+      if (isT(o, 'arr') || isT(o, 'obj') || isT(o, 're')) { this.lose(o); return; }
+      if (isT(o, 'host') && o.proto) { this.loseBuiltins(); return; }
+      if (isT(o, 'fn') || isT(o, 'native') || isT(o, 'host')) {
+        this.touch(o);
+        for (const k of Array.from(o.p.keys())) o.p.set(k, unk(LOST));
+        if (o === this.globalObj) this.havoc(this.global, false);
+        this.unfollowed++;
+        return;
+      }
+      if (isUnk(o) && !lostObj(o)) this.unfollowed++;
     }
 
     // A property or an array item written. An object takes up to 4 096
     // properties (an object literal any number); what each holds is
     // counted (see `store`).
     setProp(o, k, v, literal) {
+      // (`undefined.x = 1` throws.)
+      if (o === null || o === undefined) fail();
+      // The global object's properties are the global variables.
+      if (o === this.globalObj) { this.put(this.global.vars, toStr(k), v); return; }
       if (o && typeof o === 'object' && (this.writes || this.journal || this.retJs.length)) this.touch(o);
       if (isT(o, 'arr')) {
         const key = toStr(k);
@@ -2479,6 +2647,8 @@ const JsEval = (() => {
       }
     }
 
+    hostSet(o, key) { if (o.proto) this.loseBuiltins(key); }
+
     evNary(node, scope) {
       const op = node.op;
       if (op === '&&' || op === '||' || op === '??') {
@@ -2506,6 +2676,8 @@ const JsEval = (() => {
 
     toPrim(v) {
       if (isPrim(v)) return v;
+      // (`toString` / `valueOf` / `join` of a prototype changed.)
+      if (this.platform && (this.builtinChanged('toString') || this.builtinChanged('valueOf') || this.builtinChanged('join') || this.builtinChanged('source'))) fail();
       if (isT(v, 'arr') || isT(v, 'obj') || isT(v, 're')) return toStr(v);
       if (isT(v, 'fn')) return this.fnSource(v);
       fail();
@@ -2563,7 +2735,7 @@ const JsEval = (() => {
           const m = toNum(x), n = toNum(y);
           return op === '<' ? m < n : op === '>' ? m > n : op === '<=' ? m <= n : m >= n;
         }
-        case 'in': if (isT(b, 'obj') || isT(b, 'fn')) return b.p.has(toStr(a)); if (isT(b, 'arr')) return toStr(a) === 'length' || (Number(a) >= 0 && Number(a) < b.a.length); fail(); return null;
+        case 'in': if (this.platform && this.builtinChanged(toStr(a))) fail(); if (isT(b, 'obj') && !b.p.has(toStr(a)) && inheritsNames(b)) fail(); if (isT(b, 'obj') || isT(b, 'fn')) return b.p.has(toStr(a)); if (isT(b, 'arr')) return toStr(a) === 'length' || (Number(a) >= 0 && Number(a) < b.a.length); fail(); return null;
         case 'instanceof': fail(); return null;
         default: fail(); return null;
       }
@@ -2663,7 +2835,10 @@ const JsEval = (() => {
         const d0 = this.depth;
         try {
           const code = args[0];
-          if (typeof code !== 'string') return isUnk(code) ? unk(node) : code;
+          // (Code not known, or an `eval` that may have been replaced: not
+          // followed.)
+          if (isUnk(code) || isT(code, 'part') || (this.platform && this.platform.all)) { this.unfollowedCall(args); return unk(node); }
+          if (typeof code !== 'string') return code;
           const r = this.runLayer(node, code, 'eval', scope, node.args[0] && node.args[0].k !== 'lit');
           return r === undefined ? undefined : r;
         } catch (e) {
@@ -2681,7 +2856,7 @@ const JsEval = (() => {
       const f = this.ev(callee, scope);
       const args = this.argList(node.args, scope);
       const known = isT(f, 'fn') || isT(f, 'native');
-      if (!known) this.miss(node);
+      if (!known) { this.miss(node); if (isUnk(f)) this.unfollowedCall(args); }
       if (!args.held) return known ? this.call(f, undefined, args, node) : unk(node);
       try {
         if (known) return this.call(f, undefined, args, node);
@@ -2699,7 +2874,14 @@ const JsEval = (() => {
     }
 
     method(node, o, k, args, scope) {
-      if (isUnk(o) || isUnk(k)) { this.miss(node); return unk(node); }
+      if (isUnk(o) || unkKey(k)) {
+        this.miss(node);
+        // (An array's own method on one whose items are not known changes
+        // that array only, unless it is handed a function.)
+        if (lostObj(o) && o.was === 'arr' && !unkKey(k) && ARRAY_METHODS.has(toStr(k)) && !args.some(x => isUnk(x) || isT(x, 'fn') || isT(x, 'native'))) return unk(node);
+        this.unfollowedCall(args);
+        return unk(node);
+      }
       const key = toStr(k);
       // `document.write(html)`: a layer of the page.
       if (isT(o, 'host') && o.name === 'document' && (key === 'write' || key === 'writeln') && typeof args[0] === 'string') {
@@ -2713,11 +2895,15 @@ const JsEval = (() => {
       const f = this.getProp(o, key, node);
       if (isT(f, 'fn') || isT(f, 'native')) return this.call(f, o, args, node);
       if (isT(o, 'host')) {
+        // (A host's method handed the script's objects or functions may
+        // change or call them.)
+        if (args.some(x => isT(x, 'obj') || isT(x, 'arr') || isT(x, 'fn') || isT(x, 'native') || (isT(x, 'host') && x.proto))) this.unfollowedCall(args);
         const r = this.hostCall(o, key, args, node);
         if (isUnk(r)) this.miss(node, 'host:' + o.name.slice(0, 48) + '.' + key.slice(0, 32));
         return r;
       }
       this.miss(node);
+      if (isUnk(f)) this.unfollowedCall(args);
       return unk(node);
     }
 
@@ -2726,13 +2912,20 @@ const JsEval = (() => {
       const args = this.argList(node.args, scope, true);
       const d0 = this.depth;
       try {
-        if (isT(c, 'native') && c.ctor) return c.ctor.call(this, args, node);
+        if (isT(c, 'native') && c.ctor) {
+          if (this.platform && this.platform.all) { this.miss(node); return unk(node); }
+          return c.ctor.call(this, args, node);
+        }
         if (isT(c, 'fn')) {
-          const o = this.stamp({ t: 'obj', p: new Map() });
+          // Its prototype: the constructor's `prototype` as it is now
+          // (one not known: what it inherits is not known).
+          const pr = c.p.has('prototype') ? c.p.get('prototype') : this.fnProto(c);
+          const o = this.stamp({ t: 'obj', p: new Map(), cls: c, proto: isT(pr, 'obj') ? pr : isUnk(pr) || isT(pr, 'arr') || isT(pr, 'fn') || isT(pr, 'native') || isT(pr, 'host') ? null : undefined });
           const r = this.call(c, o, args, node);
           return (isT(r, 'obj') || isT(r, 'arr')) ? r : o;
         }
         this.miss(node);
+        if (isUnk(c)) this.unfollowedCall(args);
         return unk(node);
       } catch (e) {
         this.depth = d0;
@@ -2745,8 +2938,21 @@ const JsEval = (() => {
       // (Reading a property of a value not known may throw: it may be
       // null.)
       if (isUnk(o)) { this.mayThrow(); return unk(node); }
-      if (isUnk(k)) return unk(node);
+      if (unkKey(k)) return unk(node);
       const key = toStr(k);
+      // What a value inherits: its prototype, its constructor; a name a
+      // prototype may have been given.
+      if (key === '__proto__' || key === 'constructor') {
+        const c = typeof o === 'string' ? 'String' : typeof o === 'number' ? 'Number' : typeof o === 'boolean' ? 'Boolean'
+          : isT(o, 'arr') ? 'Array' : isT(o, 're') ? 'RegExp' : (isT(o, 'fn') || isT(o, 'native')) && !o.p.has(key) ? 'Function' : null;
+        if (c) return key === '__proto__' ? this.protoOf(c) : this.builtins.get(c);
+        if (isT(o, 'obj') && !o.p.has(key) && o.proto === undefined) return key === '__proto__' ? this.protoOf('Object') : this.builtins.get('Object');
+        if (isT(o, 'obj') && !o.p.has(key) && key === '__proto__') return isT(o.proto, 'obj') ? o.proto : unk(node);
+      }
+      if (this.platform && this.builtinChanged(key) && key !== 'length' && !/^\d+$/.test(key)) {
+        if (typeof o === 'string' || typeof o === 'number' || typeof o === 'boolean'
+          || ((isT(o, 'arr') || isT(o, 'obj') || isT(o, 'fn') || isT(o, 'native') || isT(o, 're')) && !(o.p && o.p.has(key)))) return unk(node);
+      }
       if (typeof o === 'string') {
         if (key === 'length') return o.length;
         if (/^\d+$/.test(key)) return o[+key];
@@ -2766,6 +2972,8 @@ const JsEval = (() => {
       }
       if (isT(o, 'fn') || isT(o, 'native')) {
         if (o.p.has(key)) return o.p.get(key);
+        if (key === 'prototype' && isT(o, 'native') && this.builtins.get(o.name) === o) return this.protoOf(o.name);
+        if (key === 'prototype' && isT(o, 'fn') && !o.arrow) return this.fnProto(o);
         if (key === 'call') return { t: 'native', name: 'call', fn: (t, a, n) => this.call(o, a[0], a.slice(1), n), p: new Map(), of: o };
         if (key === 'apply') return { t: 'native', name: 'apply', fn: (t, a, n) => this.call(o, a[0], isT(a[1], 'arr') ? a[1].a : [], n), p: new Map(), of: o };
         if (key === 'bind') {
@@ -2774,7 +2982,7 @@ const JsEval = (() => {
             fn: (t, a) => {
               let extra = 0;
               for (const x of a) { extra += sizeOf(x); if (x && typeof x === 'object' && (x.t === 'fn' || x.t === 'native')) this.escape(x, null); }
-              return { t: 'native', name: 'bound', fn: (t2, a2, n2) => this.call(o, a[0], a.slice(1).concat(a2), n2), p: new Map(), of: o, extra };
+              return { t: 'native', name: 'bound', bound: true, fn: (t2, a2, n2) => this.call(o, a[0], a.slice(1).concat(a2), n2), p: new Map(), of: o, args: a, extra };
             },
           };
         }
@@ -2785,6 +2993,16 @@ const JsEval = (() => {
       }
       if (isT(o, 'obj')) {
         if (o.p.has(key)) return o.p.get(key);
+        // Inherited from the prototype `new` gave it (and from that one's).
+        if (o.proto !== undefined) {
+          let q = o.proto;
+          for (let i = 0; q !== undefined; i++, q = q.proto) {
+            if (!isT(q, 'obj') || i > 64) return unk(node);
+            if (q.p.has(key)) return q.p.get(key);
+            if (key === 'constructor' && q.ctorOf) return q.ctorOf;
+          }
+          if (key === 'constructor') return this.builtins.get('Object');
+        }
         if (key === 'hasOwnProperty') return { t: 'native', name: key, fn: (t, a) => o.p.has(toStr(a[0])), p: new Map() };
         return undefined;
       }
@@ -2805,7 +3023,14 @@ const JsEval = (() => {
     // ── Built-in methods of strings, arrays, numbers ──
 
     primMethod(o, key, a, node) {
-      for (const x of a) if (isUnk(x) || isT(x, 'part')) return unk(node);
+      if (this.platform && this.builtinChanged(key)) { this.miss(node, 'changed:' + key.slice(0, 32)); return unk(node); }
+      if (a.some(x => isUnk(x) || isT(x, 'part'))) {
+        // An array it would change is not known now; a function not known
+        // it would call is a call not followed.
+        if (isT(o, 'arr') && MUTATING.has(key)) this.lose(o);
+        if (CALLS_BACK.has(key)) this.unfollowedCall(a);
+        return unk(node);
+      }
       let r;
       const d0 = this.depth;
       try { r = this.prim0(o, key, a, node); } catch (e) { this.depth = d0; if (isStackError(e)) return unk(node); throw e; }
@@ -3056,7 +3281,6 @@ const JsEval = (() => {
       return unk(node);
     }
 
-    hostSet() { /* properties are kept on `p` */ }
 
     hostCall(o, key, args, node) {
       const n = o.name;
@@ -3204,7 +3428,8 @@ const JsEval = (() => {
       g.set('Function', Fn);
       const timer = (name) => nat(name, (t, a, node) => {
         if (typeof a[0] === 'string') self.runLayer(node, a[0], name, self.global, true);
-        else if (isT(a[0], 'fn')) self.call(a[0], undefined, a.slice(2), node);
+        else if (isT(a[0], 'fn') || isT(a[0], 'native')) self.call(a[0], undefined, a.slice(2), node);
+        else self.unfollowedCall(a);
         return 1;
       });
       g.set('setTimeout', timer('setTimeout'));
@@ -3278,6 +3503,16 @@ const JsEval = (() => {
   const STRING_METHODS = new Set(['charAt', 'charCodeAt', 'codePointAt', 'substr', 'substring', 'slice', 'indexOf', 'lastIndexOf', 'includes', 'startsWith', 'endsWith',
     'toUpperCase', 'toLowerCase', 'toLocaleUpperCase', 'toLocaleLowerCase', 'trim', 'trimStart', 'trimEnd', 'trimLeft', 'trimRight', 'toString', 'valueOf', 'concat', 'repeat',
     'padStart', 'padEnd', 'split', 'replace', 'replaceAll', 'match']);
+  // Does an object made by `new` inherit names from its prototypes (or
+  // may it: one not known)?
+  function inheritsNames(o) {
+    let i = 0;
+    for (let q = o.proto; q !== undefined; q = q.proto) { if (!isT(q, 'obj') || q.p.size || ++i > 64) return true; }
+    return false;
+  }
+
+  // Built-ins whose prototype the script can reach (`String.prototype`).
+  const BUILTIN_PROTOS = new Set(['String', 'Array', 'Object', 'Function', 'Number', 'Boolean', 'RegExp']);
   const RE_FLAGS = { global: 'g', ignoreCase: 'i', multiline: 'm', sticky: 'y', unicode: 'u', dotAll: 's' };
   const ARRAY_METHODS = new Set(['join', 'reverse', 'push', 'pop', 'shift', 'unshift', 'slice', 'splice', 'concat', 'indexOf', 'includes', 'toString', 'map', 'forEach', 'filter', 'reduce', 'some', 'every', 'find']);
 
