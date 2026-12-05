@@ -3350,12 +3350,20 @@ const JsEval = (() => {
     // known became unknown.
     forgetConversions(arms) {
       if (!this.convFns.size || !arms.some(a => convSites(a, this.b))) return false;
-      let changed = false;
+      return this.convHavoc();
+    }
+
+    // What the script's own conversions (`convFns`) may write, not known: a
+    // conversion that only assigns names, those names (it writes no object
+    // and calls nothing); any other, all its scopes can reach.
+    convHavoc() {
       if (this.convFns.size > 16) return this.havoc(this.global, false);
+      let changed = false;
       for (const f of this.convFns) {
         let g = f;
         while (g && g.t === 'native' && g.of) g = g.of;
-        if (this.havoc((g && g.scope) || this.global, false)) changed = true;
+        if (!g || g.t !== 'fn' || !g.body) { if (this.havoc(this.global, false)) changed = true; continue; }
+        if (plainArm(g.body, this.b)) { if (this.forget(g.body, g.scope)) changed = true; } else if (this.havoc(g.scope || this.global, false)) changed = true;
       }
       return changed;
     }
@@ -3396,14 +3404,7 @@ const JsEval = (() => {
     // script's own conversions may run, any number of times.
     convLost() {
       if (!this.convFns.size) return false;
-      if (this.convFns.size > 16) return this.havoc(this.global, false);
-      let changed = false;
-      for (const f of this.convFns) {
-        let g = f;
-        while (g && g.t === 'native' && g.of) g = g.of;
-        if (this.havoc((g && g.scope) || this.global, false)) changed = true;
-      }
-      return changed;
+      return this.convHavoc();
     }
 
     // A property's name from `k` (the engine's ToPropertyKey).
