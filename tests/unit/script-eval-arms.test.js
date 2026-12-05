@@ -144,6 +144,40 @@ test('JS arms: a memoising decoder an arm fills is still known (node: BA)', () =
   jsIs("var cache = {};\nif (" + U + " > 0) cache.k = 'A';\nWScript.Echo(Object.keys(cache).join());", null);
 });
 
+test('JS conversions: text calls toString first, a number valueOf; a name is made once (node)', () => {
+  const Q = "var q = { valueOf: function () { return 'http://v.example/'; }, toString: function () { return 'http://t.example/'; } };\n";
+  jsIs("var p = { valueOf: function () { return 5; } };\nWScript.Echo(String(p));", '[object Object]');
+  jsIs(Q + 'WScript.Echo(String(q));', 'http://t.example/');
+  jsIs(Q + "WScript.Echo('http://x.example/'.concat(q));", 'http://x.example/http://t.example/');
+  jsIs(Q + "WScript.Echo('a'.replace('a', q));", 'http://t.example/');
+  jsIs(Q + 'WScript.Echo(encodeURIComponent(q));', 'http%3A%2F%2Ft.example%2F');
+  jsIs(Q + 'WScript.Echo(`${q}`);', 'http://t.example/');
+  jsIs(Q + "WScript.Echo(q + '');", 'http://v.example/');
+  jsIs("var n = { valueOf: function () { return 2; } };\nWScript.Echo('abcdef'.charAt(n) + Number(n) + Number());", 'c20');
+  // A name: the script's toString, called as often as the engine calls it (node: T,z / 1true3 / z4 / 1,b).
+  const K = "var n = 0;\nvar q = { toString: function () { n++; return 'T'; } };\nvar m = {}; m[q] = 1; m.z = 2;\n";
+  jsIs(K + 'WScript.Echo(Object.keys(m).join());', 'T,z');
+  jsIs(K + "WScript.Echo('' + m[q] + (q in m) + n);", '1true3');
+  jsIs(K + "delete m[q];\nWScript.Echo(Object.keys(m).join() + n);", 'z2');
+  jsIs("var arr = [1, 2]; arr[{ toString: function () { return '1'; } }] = 'b';\nWScript.Echo(arr.join());", '1,b');
+  // A name that cannot be made: the object is not known after.
+  jsIs("var u = " + U + ";\nvar w = { toString: function () { return u ? 'A' : 'B'; } };\nvar o = { k: 'x' }; o[w] = 'y';\nWScript.Echo(Object.keys(o).join());", null);
+  // An array's or a regex's own methods (node: http://evil.example/, J; a regex: R).
+  jsIs("var a = ['http://a.example/']; a.toString = function () { return 'http://evil.example/'; };\nWScript.Echo('' + a);", 'http://evil.example/');
+  jsIs("var c = ['x']; c.join = function () { return 'J'; };\nWScript.Echo('' + c);", 'J');
+  jsIs("var r = /a/; r.toString = function () { return 'R'; };\nWScript.Echo('' + r);", null);
+});
+
+test('JS arrays: holes are not items (node: 0,2 / 0,2|1--3|3 / 0,2 / 8,,12|3 / 5)', () => {
+  jsIs('var a = [1, , 3];\nWScript.Echo(Object.keys(a).join());', '0,2');
+  jsIs("var b = [1, 2, 3]; delete b[1];\nWScript.Echo(Object.keys(b).join() + '|' + b.join('-') + '|' + b.length);", '0,2|1--3|3');
+  jsIs('var c = []; [4, , 6].forEach(function (x, i) { c.push(i); });\nWScript.Echo(c.join());', '0,2');
+  jsIs("WScript.Echo([4, , 6].map(function (x) { return x * 2; }).join() + '|' + [4, , 6].map(String).length);", '8,,12|3');
+  jsIs("WScript.Echo([, 5].reduce(function (s, x) { return s + x; }) + '');", '5');
+  jsIs("var d = [1, 2]; d.forEach(function (x) { d.push(x); });\nWScript.Echo(d.join());", '1,2,1,2');
+  jsIs("var u = " + U + "; var e = [1, 2, 3]; if (u) delete e[1]; else e[1] = undefined;\nWScript.Echo(Object.keys(e).join());", null);
+});
+
 test('JS arms: 0 and -0 from different arms are two values (node: bad / good with no argument, the other with one)', () => {
   const tail = "\nWScript.Echo('http://' + (1/x > 0 ? 'good' : 'bad') + '.example/');";
   jsIs('var u = ' + U + ';\nvar x = u ? 0 : -0;' + tail, null);
