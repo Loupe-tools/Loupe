@@ -2900,10 +2900,12 @@ const PsEval = (() => {
     // Everything code running in `scope` may change, unknown: what the
     // variables reach (`havoc`), the variables (`forgetAll`), the
     // environment.
+    // (True when something known before is not known now.)
     havocAll(scope) {
-      this.havoc(scope);
-      this.forgetAll(scope);
-      for (const k of this.env.keys()) this.envUnknown.add(k);
+      let changed = this.havoc(scope);
+      if (this.forgetAll(scope)) changed = true;
+      for (const k of this.env.keys()) if (!this.envUnknown.has(k)) { this.envUnknown.add(k); changed = true; }
+      return changed;
     }
 
     // Every array, hashtable, byte array and object the variables of
@@ -2912,6 +2914,8 @@ const PsEval = (() => {
     havoc(scope) {
       const stack = [];
       for (let s = scope; s; s = s.parent) for (const k of s.vars.keys()) stack.push(s.vars.get(k));
+      // (Each variable read through the arms' views: about a step.)
+      this.b.tick(stack.length);
       const seen = new Set();
       const mark = [];
       while (stack.length) {
@@ -2932,6 +2936,7 @@ const PsEval = (() => {
       }
       this.b.work(seen.size);
       for (const o of mark) { this.touch(o); o.was = o.t; o.t = 'unk'; o.node = HAVOC_NODE; }
+      return mark.length > 0;
     }
 
     // A loop body's result: null to go on, 'break' to stop, or what ends
@@ -3146,12 +3151,12 @@ const PsEval = (() => {
         for (const arm of arms) {
           // (A catch where the block may have thrown: the block's writes
           // are unknown here, past the arm.)
-          if (arm.k === 'catcharm') { this.forgetCatchArm(arm, scope, null); changed = true; if (this.forget(arm.body, scope)) changed = true; if (!plainPs(arm.body)) { this.havocAll(scope); changed = true; } }
+          if (arm.k === 'catcharm') { this.forgetCatchArm(arm, scope, null); if (this.forget(arm.body, scope)) changed = true; if (!plainPs(arm.body) && this.havocAll(scope)) changed = true; }
           if (this.forget(arm, scope)) changed = true;
           // One that may do more than assign names (a command, a method
           // call, a write into an object): every variable, and what it
           // reaches.
-          if (!plainPs(arm)) { this.havocAll(scope); changed = true; }
+          if (!plainPs(arm) && this.havocAll(scope)) changed = true;
         }
         this.lastChanged = changed;
         let kinds = 0;
@@ -3356,6 +3361,9 @@ const PsEval = (() => {
           const r = this.branchUnknown(mid ? st.passArms : [st.passArms[0]], true, scope, out);
           if (r && (r.kinds & K_LEAVE)) res = { unknown: true, kinds: (res ? res.kinds : 0) | (r.kinds & K_LEAVE) };
           if (!this.lastChanged) break;
+          // (Past the depth arms run to, a pass is not run: what it may
+          // change is already not known after one.)
+          if (this.specDepth >= 4) break;
           // Not settled: every variable its scopes see, and what they
           // reach, is unknown.
           if (n >= LOOP_PASSES) { this.havocAll(scope); break; }
@@ -6001,12 +6009,18 @@ const PsEval = (() => {
     // Every variable the script can see, unknown (a name the evaluator
     // could not read was set).
     forgetAll(scope) {
+      let changed = false;
       for (let s = scope; s; s = s.parent) {
         const keys = s.vars instanceof Map ? Array.from(s.vars.keys()) : Array.from(new Set([...s.vars.base.keys(), ...s.vars.own.keys()]));
-        this.b.work(keys.length);
-        for (const k of keys) this.put(s.vars, k, unk({ k: 'var', id: k, s: 0, e: 0 }));
+        this.b.tick(keys.length);
+        for (const k of keys) {
+          if (isUnk(s.vars.get(k))) continue;
+          changed = true;
+          this.put(s.vars, k, unk({ k: 'var', id: k, s: 0, e: 0 }));
+        }
       }
       this.tainted = true;
+      return changed;
     }
 
     // A cmd.exe command line PowerShell starts (`cmd /c …`): read by the
