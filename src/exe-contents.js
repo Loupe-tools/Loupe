@@ -91,6 +91,19 @@ const ExeContents = (() => {
   ]);
 
   const EXEC_IDS = new Set(['pe', 'elf', 'macho']);
+  // What a structured type (an icon, a version block) may carry that is
+  // not its own kind: programs, archives, documents, compiled scripts —
+  // formats with a strong magic. An image is an icon's own content; a
+  // weak magic (an OpenPGP packet tag, a DER sequence) is what a
+  // version block's length field can look like.
+  const CARRIER_IDS = new Set([
+    'pe', 'elf', 'macho', 'zip', 'jar', 'msix', 'browserext', 'npm', 'rar', 'sevenz', 'cab', 'msi', 'iso', 'dmg', 'pkg',
+    'doc', 'xls', 'ppt', 'docx', 'xlsx', 'pptx', 'odt', 'odp', 'ods', 'pdf', 'rtf', 'onenote', 'lnk', 'msg',
+    'a3x', 'pyc', 'wasm', 'sqlite', 'evtx', 'pcap', 'gzip', 'bzip2', 'xz', 'zstd', 'ole',
+  ]);
+  // Detections that a few header bytes make: in a resource without a type
+  // that says what it is, they count from EXE_RESOURCE_MIN_BYTES only.
+  const WEAK_IDS = new Set(['pgp', 'x509']);
   // Bytes of a member's head given to the registry's content detection.
   const HEAD = 64 * 1024;
   // Bytes compared, in all, to tell two resources with one fingerprint
@@ -345,7 +358,8 @@ const ExeContents = (() => {
         const isStructured = !L.typeIsNamed && STRUCTURED.has(L.typeId);
         const det = detect(bytes, off, size);
         let what = null, rank = 2;
-        if (det && !(isStructured && det.id === 'image')) {
+        const counts = det && (isStructured ? CARRIER_IDS.has(det.id) : !(WEAK_IDS.has(det.id) && size < minBlob));
+        if (counts) {
           what = det.label;
           rank = det.id && EXEC_IDS.has(det.id) ? 0 : 1;
         } else if (isStructured) {
@@ -564,7 +578,11 @@ const ExeContents = (() => {
         slices.push({ what: 'the ' + (a.cputypeStr || 'other') + ' slice', offset: s, size: e - s, why: 'another architecture\'s build of the program: Loupe analyses one slice' });
       }
     }
-    for (const [s, e] of subtract(0, length, covered)) regions.push([s, e, s >= Math.max(...covered.map(c => c[1])) ? 'after the last slice' : 'between slices']);
+    const lastEnd = Math.max(...covered.map(c => c[1]));
+    const firstStart = Math.min(...covered.slice(1).map(c => c[0]).concat([length]));
+    for (const [s, e] of subtract(0, length, covered)) {
+      regions.push([s, e, s >= lastEnd ? 'after the last slice' : e <= firstStart ? 'between the universal header and the first slice' : 'between slices']);
+    }
     regions.sort((a, b) => a[0] - b[0]);
     return { regions, slices };
   }
