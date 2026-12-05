@@ -12,8 +12,9 @@
 // usually the same as `RendererRegistry.detect()`'s `dispatchId` ("pe", "lnk",
 // "rtf", "svg", "plist", etc.) but for files Loupe routes to `plaintext` it
 // can be a script-language hint produced by `RendererRegistry._sniffScriptKind`
-// ("ps1", "bash", "bat", "vbs", "js", "py", "perl", "au3"), or the language a
-// container knows its member is in (an extracted AutoIt script, "au3").
+// ("ps1", "bash", "bat", "vbs", "js", "py", "perl"), or the language a
+// container knows its member is in (an AutoIt script Loupe took out of a
+// compiled program, "au3"; text is never given that tag by its looks).
 // Rules consume it two ways:
 //
 //   1. `is_*` boolean keywords inside `condition:`. The full keyword set is
@@ -126,10 +127,11 @@ class YaraEngine {
     is_php:             ['php'],
     is_ruby:            ['ruby'],
     is_lua:             ['lua'],
-    // AutoIt source: a compiled script's text (`script.au3`, tagged by the
-    // reader that extracted it) or text the sniff calls AutoIt. Rules for
-    // other languages that list `plaintext` do not read it; rules for any
-    // text (`is_text_like`, `is_script`, `any`) do.
+    // AutoIt source: the script Loupe took out of a compiled program
+    // (`script.au3`, tagged by the reader that extracted it). It is still
+    // plain text to the rules: every rule that reads `plaintext` reads it
+    // (`is_plaintext` below), so the tag never switches a rule off. A rule
+    // that misreads AutoIt syntax opts out with `!is_autoit`.
     is_autoit:          ['au3'],
     is_wsf:             ['wsf'],
     is_clickonce:       ['clickonce'],
@@ -155,7 +157,9 @@ class YaraEngine {
     is_filterlist:      ['filterlist'],
 
     // ── Plaintext / catch-alls ──────────────────────────────────────────
-    is_plaintext:       ['plaintext'],
+    // `au3`: text of a known language that has no rules of its own beyond
+    // a few; it stays plain text to every rule (see `is_autoit`).
+    is_plaintext:       ['plaintext', 'au3'],
 
     // ── Text-like superset (Loupe convenience) ──────────────────────────
     // Catch-all for "human-readable command-line shape" rules: anything

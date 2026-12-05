@@ -118,7 +118,7 @@ rule JS_WMI_Execution
         severity    = "critical"
         category    = "execution"
         mitre       = "T1047"
-        applies_to  = "js, html, hta, plaintext, decoded-payload"
+        applies_to  = "js, html, hta, plaintext, decoded-payload, !is_autoit"
     strings:
         $a = "GetObject" nocase
         $b = "winmgmts" nocase
@@ -231,7 +231,7 @@ rule VBS_Obfuscation_ChrW
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1027"
-        applies_to  = "vbs, hta, plaintext, decoded-payload"
+        applies_to  = "vbs, hta, plaintext, decoded-payload, !is_autoit"
     strings:
         $a = "ChrW(" nocase
         $b = "Chr(" nocase

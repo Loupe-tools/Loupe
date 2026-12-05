@@ -2504,7 +2504,7 @@ Object.assign(EncodedContentDetector.prototype, {
     // Something to resolve at all.
     if (!/\b(?:chrw?b?\$?\s*\(|strreverse|execute(?:global)?\b|eval\s*\(|replace\$?\s*\(|mid\$?\s*\(|split\s*\(|join\s*\(|array\s*\(|unescape|createobject|getobject|callbyname|nodetypedvalue|xor\b)|"\s*[&+]\s*"/i.test(text)) return [];
     let regions;
-    if (/<script\b/i.test(text) && (fmt === 'hta' || fmt === 'html' || fmt === 'wsf' || fmt === 'svg' || fmt === 'xml' || fmt === 'plaintext' || !fmt || /^\s*</.test(text))) {
+    if (/<script\b/i.test(text) && (fmt === 'hta' || fmt === 'html' || fmt === 'wsf' || fmt === 'svg' || fmt === 'xml' || fmt === 'plaintext' || fmt === 'au3' || !fmt || /^\s*</.test(text))) {
       regions = [];
       const re = /<script\b([^>]{0,512})>/gi;
       const lower = text.toLowerCase();

@@ -1510,7 +1510,7 @@ class RendererRegistry {
     // Each language has a cheap regex bag; the highest-scoring language
     // with a score ≥ 2 wins. Ties resolve to `null` (ambiguous → don't
     // tag).
-    const scores = { ps1: 0, bash: 0, bat: 0, vbs: 0, js: 0, py: 0, perl: 0, php: 0, ruby: 0, lua: 0, au3: 0 };
+    const scores = { ps1: 0, bash: 0, bat: 0, vbs: 0, js: 0, py: 0, perl: 0, php: 0, ruby: 0, lua: 0 };
 
     // PowerShell — strong markers: `<#`/`#>` block comments,
     // `[CmdletBinding()]`, `param(` paired with `[Parameter`, well-known
@@ -1643,21 +1643,6 @@ class RendererRegistry {
     if (/\bnil\b/.test(h) && /\bend\b/.test(h)) scores.lua += 1;
     if (/^[^\S\r\n\u2028\u2029]*require\s*['"(]/m.test(h)) scores.lua += 1;
     if (/--\[\[[\s\S]*?\]\]/.test(h) || /^[^\S\r\n\u2028\u2029]*--[^-\n].*$/m.test(h)) scores.lua += 1;
-
-    // AutoIt — `#include <x.au3>`, `#include-once`, `#NoTrayIcon` /
-    // `#RequireAdmin` / `#AutoIt3Wrapper_…`, `Func … EndFunc`, its macros
-    // (`@ScriptDir`, `@CRLF`, `@SW_HIDE` …), `Local / Global $var`, its
-    // block ends (`EndIf`, `WEnd`, `EndSwitch`) and built-ins. A compiled
-    // script's text is tagged by the reader that extracts it; this tags a
-    // `.au3` opened on its own.
-    if (/^[^\S\r\n\u2028\u2029]*#include(?:-once\b|\s*[<"'][^>"'\r\n]{1,200}\.au3[>"'])/im.test(h)) scores.au3 += 2;
-    if (/^[^\S\r\n\u2028\u2029]*#(?:NoTrayIcon|RequireAdmin|AutoIt3Wrapper_\w+|OnAutoItStartRegister|NoAutoIt3Execute)\b/im.test(h)) scores.au3 += 2;
-    if (/^[^\S\r\n\u2028\u2029]*EndFunc\b/im.test(h) && /^[^\S\r\n\u2028\u2029]*Func\s+\w+\s*\(/im.test(h)) scores.au3 += 2;
-    if (/@(?:ScriptDir|ScriptFullPath|ScriptName|AutoItExe|AutoItPID|TempDir|AppDataDir|ComSpec|CRLF|SW_HIDE|SystemDir|WindowsDir|UserProfileDir|DesktopDir)\b/i.test(h)) scores.au3 += 2;
-    const au3Decl = (h.match(/^[^\S\r\n\u2028\u2029]*(?:Global|Local|Dim)[^\S\r\n\u2028\u2029]+(?:(?:Const|Static|Enum)[^\S\r\n\u2028\u2029]+)?\$\w+/gim) || []).length;
-    if (au3Decl >= 3) scores.au3 += 2; else if (au3Decl) scores.au3 += 1;
-    if (/^[^\S\r\n\u2028\u2029]*(?:EndIf|EndSwitch|EndSelect|ContinueLoop|ExitLoop)\b/im.test(h)) scores.au3 += 1;
-    if (/\b(?:DllCall|DllStructCreate|GUICreate|GUICtrlCreate\w+|ConsoleWrite|FileInstall|ShellExecute|InetGet|StringRegExp)\s*\(/.test(h)) scores.au3 += 1;
 
     // Penalty: `<html`, `<svg`, `<?xml`, JSON-style heads — these are
     // markup and shouldn't be tagged as scripts even if some incidental

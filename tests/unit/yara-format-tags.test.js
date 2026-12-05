@@ -63,3 +63,29 @@ test('text formats are text_like, so the command-line and script rules see them'
     assert.equal(Y._matchesAppliesTo('text_like', id), false, id);
   }
 });
+
+// A tag a container adds to text it knows the language of (`au3`, an
+// AutoIt script Loupe took out of a compiled program) never switches a rule
+// off: every rule that reads plain text reads it, save the few that opt
+// out by name (`!is_autoit`, rules that misread AutoIt syntax as their
+// language's).
+test('au3 text is read by every plain-text rule but those that opt out', () => {
+  const rules = [];
+  for (const f of fs.readdirSync(path.join(ROOT, 'src', 'rules'))) {
+    if (!f.endsWith('.yar')) continue;
+    rules.push(...Y.parseRules(fs.readFileSync(path.join(ROOT, 'src', 'rules', f), 'utf8')).rules);
+  }
+  const on = (tag) => new Set(rules.filter(r => Y._matchesAppliesTo(r.meta && r.meta.applies_to, tag)).map(r => r.name));
+  const plain = on('plaintext'), au3 = on('au3');
+  const optOut = rules.filter(r => /!is_autoit\b/.test(String(r.meta && r.meta.applies_to))).map(r => r.name).sort();
+  assert.deepEqual([...plain].filter(n => !au3.has(n)).sort(), optOut);
+  assert.deepEqual(optOut, ['JS_WMI_Execution', 'Standalone_HTA_VBScript_Indicators', 'VBS_Obfuscation_ChrW']);
+  // The opt-outs are about another language's syntax, never command lines,
+  // PowerShell, cmd or downloads.
+  for (const n of optOut) assert.doesNotMatch(n, /PowerShell|^PS_|BAT_|CMD_|Download|LOLBin|Cradle/i, n);
+  assert.ok(au3.has('PowerShell_Download_Cradle') && au3.has('BAT_Download_Execute') && au3.has('VBS_Download_Execute'));
+  // The AutoIt rules read only AutoIt text.
+  for (const n of ['AutoIt_Download_Execute', 'AutoIt_Download_To_UserDir_Execute', 'AutoIt_Registry_Run_Persistence']) {
+    assert.ok(au3.has(n) && !plain.has(n), n);
+  }
+});
