@@ -129,13 +129,16 @@ function pe(data) {
   return { bytes: new Uint8Array(bytes), dataOff: fa + text.length, dataVa: imageBase + dataRva };
 }
 
-// ELF64 executable: one PT_LOAD over everything; .text (exit(0)) and
-// .go.buildinfo holding `data`.
+// ELF64 executable, statically linked as Go links: a read-execute PT_LOAD
+// (headers and .text, exit(0)), a read-write one (.go.buildinfo holding
+// `data`, a page above), and PT_GNU_STACK (not executable).
 function elf(data) {
   const base = 0x400000;
   const text = Buffer.from('b83c00000031ff0f05', 'hex');
-  const textOff = 64 + 56;
+  const phnum = 3;
+  const textOff = 64 + 56 * phnum;
   const dataOff = (textOff + text.length + 15) & ~15;
+  const dataVa = base + 0x1000 + dataOff;
   const shstr = Buffer.from('\0.text\0.go.buildinfo\0.shstrtab\0', 'latin1');
   const shstrOff = dataOff + data.length;
   const shOff = (shstrOff + shstr.length + 7) & ~7;
@@ -143,29 +146,37 @@ function elf(data) {
   Buffer.from('7f454c46020101', 'hex').copy(eh, 0);
   eh.writeUInt16LE(2, 16); eh.writeUInt16LE(0x3e, 18); eh.writeUInt32LE(1, 20);
   eh.writeBigUInt64LE(BigInt(base + textOff), 24); eh.writeBigUInt64LE(64n, 32); eh.writeBigUInt64LE(BigInt(shOff), 40);
-  eh.writeUInt16LE(64, 52); eh.writeUInt16LE(56, 54); eh.writeUInt16LE(1, 56); eh.writeUInt16LE(64, 58);
+  eh.writeUInt16LE(64, 52); eh.writeUInt16LE(56, 54); eh.writeUInt16LE(phnum, 56); eh.writeUInt16LE(64, 58);
   eh.writeUInt16LE(4, 60); eh.writeUInt16LE(3, 62);
-  const ph = Buffer.alloc(56);
-  ph.writeUInt32LE(1, 0); ph.writeUInt32LE(7, 4);
-  ph.writeBigUInt64LE(BigInt(base), 16); ph.writeBigUInt64LE(BigInt(base), 24);
-  ph.writeBigUInt64LE(BigInt(shstrOff), 32); ph.writeBigUInt64LE(BigInt(shstrOff), 40); ph.writeBigUInt64LE(0x1000n, 48);
+  const ph = (type, flags, off, va, size, align) => {
+    const p = Buffer.alloc(56);
+    p.writeUInt32LE(type, 0); p.writeUInt32LE(flags, 4);
+    p.writeBigUInt64LE(BigInt(off), 8); p.writeBigUInt64LE(BigInt(va), 16); p.writeBigUInt64LE(BigInt(va), 24);
+    p.writeBigUInt64LE(BigInt(size), 32); p.writeBigUInt64LE(BigInt(size), 40); p.writeBigUInt64LE(BigInt(align), 48);
+    return p;
+  };
+  const phdrs = Buffer.concat([
+    ph(1, 5, 0, base, textOff + text.length, 0x1000),
+    ph(1, 6, dataOff, dataVa, data.length, 0x1000),
+    ph(0x6474e551, 6, 0, 0, 0, 16),
+  ]);
   const sh = (name, type, flags, addr, off, size, align) => {
-    const s = Buffer.alloc(64);
-    s.writeUInt32LE(name, 0); s.writeUInt32LE(type, 4); s.writeBigUInt64LE(BigInt(flags), 8);
-    s.writeBigUInt64LE(BigInt(addr), 16); s.writeBigUInt64LE(BigInt(off), 24); s.writeBigUInt64LE(BigInt(size), 32);
-    s.writeBigUInt64LE(BigInt(align), 48);
-    return s;
+    const x = Buffer.alloc(64);
+    x.writeUInt32LE(name, 0); x.writeUInt32LE(type, 4); x.writeBigUInt64LE(BigInt(flags), 8);
+    x.writeBigUInt64LE(BigInt(addr), 16); x.writeBigUInt64LE(BigInt(off), 24); x.writeBigUInt64LE(BigInt(size), 32);
+    x.writeBigUInt64LE(BigInt(align), 48);
+    return x;
   };
   const shdrs = Buffer.concat([
     sh(0, 0, 0, 0, 0, 0, 0),
     sh(1, 1, 6, base + textOff, textOff, text.length, 1),
-    sh(7, 1, 3, base + dataOff, dataOff, data.length, 16),
+    sh(7, 1, 3, dataVa, dataOff, data.length, 16),
     sh(21, 3, 0, 0, shstrOff, shstr.length, 1),
   ]);
   const out = Buffer.alloc(shOff + shdrs.length);
-  eh.copy(out, 0); ph.copy(out, 64); text.copy(out, textOff); Buffer.from(data).copy(out, dataOff);
+  eh.copy(out, 0); phdrs.copy(out, 64); text.copy(out, textOff); Buffer.from(data).copy(out, dataOff);
   shstr.copy(out, shstrOff); shdrs.copy(out, shOff);
-  return { bytes: new Uint8Array(out), dataOff, dataVa: base + dataOff };
+  return { bytes: new Uint8Array(out), dataOff, dataVa };
 }
 
 // Mach-O 64 (arm64) executable: __TEXT (header and __text) and __DATA
