@@ -3276,7 +3276,10 @@ const JsEval = (() => {
       if ((isT(o, 'obj') || isT(o, 'fn')) && (o.fixed || o.proto || o.noExt)) {
         const fx = this.fixedAt(o, key);
         if (fx && typeof fx === 'object') this.accessorRun(fx.set, o, [v], this.engineNode);
-        if (fx === 'data' || (fx && typeof fx === 'object') || (o.noExt && !o.p.has(key))) { this.mayThrow(); v = o.p.has(key) ? unk(LOST) : { t: 'unk', node: LOST, miss: true }; }
+        // (One the object may not have, a merge's: whether it has it now
+        // is not known either.)
+        const own = o.p.has(key) && !maybeMissing(o.p.get(key));
+        if (fx === 'data' || (fx && typeof fx === 'object') || (o.noExt && !own)) { this.mayThrow(); v = own ? unk(LOST) : { t: 'unk', node: LOST, miss: true }; }
       }
       // (A frozen array, written: not followed.)
       if (o && o.frozen) { this.mayThrow(); this.lose(o); return; }
