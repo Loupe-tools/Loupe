@@ -113,6 +113,12 @@ const JsEval = (() => {
   // Array methods that do not change the array (an unknown one may).
   const ARRAY_PURE = new Set(['join', 'slice', 'concat', 'indexOf', 'lastIndexOf', 'includes', 'toString', 'toLocaleString', 'map', 'forEach', 'filter', 'reduce',
     'reduceRight', 'some', 'every', 'find', 'findIndex', 'findLast', 'findLastIndex', 'at', 'flat', 'flatMap', 'entries', 'keys', 'values']);
+  // The language's own globals the model does not have: a method of one
+  // may write the objects it is handed (`Reflect.set`, `JSON.parse`'s
+  // reviver).
+  const ES_GLOBALS = new Set(['Reflect', 'JSON', 'Proxy', 'Atomics', 'Promise', 'Map', 'Set', 'WeakMap', 'WeakSet', 'WeakRef', 'Symbol', 'Intl', 'Date', 'BigInt',
+    'Error', 'ArrayBuffer', 'SharedArrayBuffer', 'DataView', 'Uint8Array', 'Int8Array', 'Uint16Array', 'Int16Array', 'Uint32Array', 'Int32Array', 'Float32Array',
+    'Float64Array', 'Uint8ClampedArray', 'BigInt64Array', 'BigUint64Array', 'FinalizationRegistry', 'Iterator', 'AggregateError']);
   const CALLS_BACK = new Set(['map', 'forEach', 'filter', 'reduce', 'some', 'every', 'find', 'replace', 'replaceAll']);
   // Where a value a loop cut short wrote came from: nowhere in the text.
   const LOST = Object.freeze({ k: 'id', name: '', s: 0, e: 0 });
@@ -1289,7 +1295,7 @@ const JsEval = (() => {
     // keeps), and hands its own value to the merge.
     setv(vars, k, v) {
       // (A parameter `arguments` aliases: its item too.)
-      if (vars.argsArr && !this.aliasing) { const i = vars.argsArr.alias.params.indexOf(k); if (i >= 0 && i < vars.argsArr.alias.n) this.aliasWrite(vars.argsArr, i, v); }
+      if (vars.argsArr && !this.aliasing) { const i = vars.argsArr.alias.params.indexOf(k); if (i >= 0 && i < vars.argsArr.alias.n) this.aliasWrite(vars.argsArr, i, v, true); }
       for (let j = this.journal; j && (vars.born || 0) <= j.start; j = j.parent) {
         let m = j.vars.get(vars);
         if (!m) { m = new Map(); j.vars.set(vars, m); } else if (m.has(k)) break;
@@ -1303,12 +1309,20 @@ const JsEval = (() => {
 
     // `arguments[i]` and the i-th parameter written as one (`a` the
     // arguments array; `v` undefined with `i` -1: the array changed in
-    // bulk, every parameter not known).
-    aliasWrite(a, i, v) {
+    // bulk, every parameter not known). `param`: the parameter was written
+    // (else the item). Past a `delete arguments[i]` the two are apart, or
+    // maybe apart: the other one is then not known.
+    aliasWrite(a, i, v, param) {
       this.aliasing = true;
       try {
         const al = a.alias;
-        if (i < 0) { for (let j = 0; j < al.n; j++) this.put(al.vars, al.params[j], unk(LOST)); return; }
+        if (i < 0) { for (let j = 0; j < al.n; j++) if (!(al.cut && al.cut.get(j) === 'cut')) this.put(al.vars, al.params[j], unk(LOST)); return; }
+        const c = al.cut && al.cut.get(i);
+        if (c === 'cut') return;
+        if (c === 'maybe') {
+          if (param) { this.touch(a); a.a[i] = unk(LOST); } else this.put(al.vars, al.params[i], unk(LOST));
+          return;
+        }
         if (!Object.is(a.a[i], v)) { this.touch(a); a.a[i] = v; }
         if (!Object.is(al.vars.get(al.params[i]), v)) this.put(al.vars, al.params[i], v);
       } finally { this.aliasing = false; }
@@ -3037,8 +3051,16 @@ const JsEval = (() => {
             this.touch(o); o.p.delete(key);
             if (isT(o, 'host') && o.proto) this.loseBuiltins(key, o.proto);
           } else if (isT(o, 'arr')) {
-            this.touch(o);
-            if (/^(?:0|[1-9]\d{0,7})$/.test(key)) { if (+key < o.a.length) delete o.a[+key]; } else if (o.p) o.p.delete(key);
+            const idx = /^(?:0|[1-9]\d{0,7})$/.test(key);
+            // (`delete arguments[i]` ends what the i-th parameter and item
+            // share: for certain, or, in an arm, maybe.)
+            if (idx && o.alias && +key < o.alias.n) {
+              const cut = o.alias.cut || (o.alias.cut = new Map());
+              cut.set(+key, this.journal || this.writes || this.retJs.length ? (cut.get(+key) === 'cut' ? 'cut' : 'maybe') : 'cut');
+              this.keyedArgs = true;
+              try { this.touch(o); } finally { this.keyedArgs = false; }
+            } else this.touch(o);
+            if (idx) { if (+key < o.a.length) delete o.a[+key]; } else if (o.p) o.p.delete(key);
           } else if (o === null || o === undefined) fail();
         }
         return true;
@@ -3555,6 +3577,10 @@ const JsEval = (() => {
         // (An array's own method on one whose items are not known changes
         // that array only, unless it is handed a function.)
         if (lostObj(o) && o.was === 'arr' && !unkKey(k) && ARRAY_METHODS.has(toStr(k)) && !args.some(x => isUnk(x) || isT(x, 'fn') || isT(x, 'native'))) return unk(node);
+        // (A method of a built-in the model does not have: `Reflect.set`,
+        // `JSON.parse` with a reviver.)
+        const base = node.callee && node.callee.obj;
+        if (base && base.k === 'id' && ES_GLOBALS.has(base.name) && !this.lookup(base.name, scope)) { this.unmodelledBuiltin(args); return unk(node); }
         this.unfollowedCall(args);
         return unk(node);
       }
@@ -3591,7 +3617,26 @@ const JsEval = (() => {
       }
       this.miss(node);
       if (isUnk(f)) this.unfollowedCall(args);
+      // (A built-in's method the model does not have: `Object.assign`,
+      // `Object.defineProperty`.)
+      else if (f === undefined && isT(o, 'native')) this.unmodelledBuiltin(args);
       return unk(node);
+    }
+
+    // A built-in the model does not have, handed the script's objects or
+    // functions: it may write the objects (`Object.assign(o, …)`) and call
+    // the functions, any number of times (a reviver): each object is not
+    // known after, nor what each function can reach.
+    unmodelledBuiltin(args) {
+      this.unfollowed++;
+      for (const x of args) {
+        if (!x || typeof x !== 'object') continue;
+        if (x.t === 'arr' || x.t === 'obj' || x.t === 're') { this.lose(x); continue; }
+        let f = x;
+        while (f && f.t === 'native' && f.of) f = f.of;
+        if (f && f.t === 'fn') this.havoc(f.scope, false);
+        else this.unfollowedCall([x]);
+      }
     }
 
     evNew(node, scope) {
@@ -4045,6 +4090,12 @@ const JsEval = (() => {
     // ── Host objects ──
 
     hostGet(o, key, node) {
+      // `Array.prototype.push`, `String.prototype.slice`: the method, on
+      // whatever it is called on (`.call(b, …)`, `.apply(a, …)`).
+      if ((o.name === 'prototype:Array' && (MUTATING.has(key) || ARRAY_PURE.has(key))) || (o.name === 'prototype:String' && STRING_METHODS.has(key))) {
+        const empty = o.name === 'prototype:Array' ? { t: 'arr', a: [] } : '';
+        return { t: 'native', name: key, fn: (t, a, n) => this.primOn(t === undefined || t === null ? o : t, empty, key, a, n), p: new Map() };
+      }
       if (o.name === 'activexobject:msxml2.domdocument' || o.name === 'dom-element') {
         if (key === 'nodeTypedValue' && o.name === 'dom-element') return this.domValue(o);
       }

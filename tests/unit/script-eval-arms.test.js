@@ -168,6 +168,20 @@ test('JS conversions: text calls toString first, a number valueOf; a name is mad
   jsIs("var r = /a/; r.toString = function () { return 'R'; };\nWScript.Echo('' + r);", null);
 });
 
+test('JS: built-ins the model does not have leave what they are handed not known (node: http, wt, y, z, qq, y)', () => {
+  jsIs("var a = ['h','t'];\nArray.prototype.push.apply(a, ['t','p']);\nWScript.Echo(a.join(''));", 'http');
+  jsIs("var b = ['h','t'];\nArray.prototype.splice.call(b, 0, 1, 'w');\nWScript.Echo(b.join(''));", 'wt');
+  jsIs("var b = ['x'];\nArray.prototype.unshift.call(b, 'http://y.example/');\nWScript.Echo(b[0]);", 'http://y.example/');
+  jsIs("var o = {a: 'http://x.example/'};\nObject.assign(o, {a: 'http://y.example/'});\nWScript.Echo(o.a);", null);
+  jsIs("var p = {a: 'http://x.example/'};\nObject.defineProperty(p, 'a', {value: 'http://z.example/'});\nWScript.Echo(p.a);", null);
+  jsIs("var c = {u: 'http://x.example/'};\nReflect.set(c, 'u', 'http://y.example/');\nWScript.Echo(c.u);", null);
+  jsIs("var e = ['a','b'];\nArray.prototype.fill.call(e, 'q');\nWScript.Echo(e.join(''));", null);
+  jsIs("var h = {s: 'x'};\nJSON.parse('{}', function (k, v) { h.s = 'y'; return v; });\nWScript.Echo(h.s);", null);
+  // `delete arguments[i]` ends the alias (node: p; with an argument, U in an arm: not known).
+  jsIs("function m(a) { delete arguments[0]; arguments[0] = 'n'; return a; }\nWScript.Echo(m('p'));", 'p');
+  jsIs("function m(a) { if (" + U + ") delete arguments[0]; arguments[0] = 'n'; return a; }\nWScript.Echo(m('p'));", null);
+});
+
 test('JS arrays: holes are not items (node: 0,2 / 0,2|1--3|3 / 0,2 / 8,,12|3 / 5)', () => {
   jsIs('var a = [1, , 3];\nWScript.Echo(Object.keys(a).join());', '0,2');
   jsIs("var b = [1, 2, 3]; delete b[1];\nWScript.Echo(Object.keys(b).join() + '|' + b.join('-') + '|' + b.length);", '0,2|1--3|3');
