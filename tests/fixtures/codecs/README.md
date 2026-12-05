@@ -1,9 +1,15 @@
 # Codec test vectors
 
 Made by `scripts/misc/generate_codec_vectors.py` with Python's `lzma`
-(liblzma) and the `xz` command; `vectors.json` gives the size and SHA-256
-each decodes to. `tests/unit/codecs.test.js` and `codecs-hostile.test.js`
-read them.
+(liblzma) and the `xz` command, Python's `bz2` (libbzip2) and the `bzip2`
+command; `vectors.json` gives the size and SHA-256 each decodes to.
+`tests/unit/codecs.test.js`, `codecs-hostile.test.js` and
+`codecs-bzip2.test.js` read them.
+
+`nsis-solid.bzip2` and `nsis-blocks.bzip2` are the data after the first
+header of two NSIS installers built by makensis 3.10 with bzip2 (solid,
+and one stream per item), from two files the script makes; the stub is not
+kept. `vectors.json` gives the header's size and the files' SHA-256.
 
 `libarchive-7zip-bcj2-lzma1.7z` is `test_read_format_7zip_bcj2_lzma1_2.7z`
 from libarchive's test suite (commit
