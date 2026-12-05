@@ -274,6 +274,11 @@ test('attack: a header that decodes to junk, or a plain one, is incomplete at me
     assert.equal(row.severity, 'medium');
     assert.match(row.why, /unexpected record \(0xfe\)/);
   }
+  // Names stored elsewhere (External): not read, said.
+  const ext = Uint8Array.of(0x01, 0x05, 0x02, 0x11, 0x02, 0x01, 0x00, 0x00, 0x00);
+  const fe = await analyse(A.plain(ext));
+  assert.match(fe.incomplete[0].why, /stored in another stream/);
+  assert.equal(fe.incomplete[0].severity, 'medium');
   // Benign shapes are not junk.
   const ok = await analyse(A.encoded([LIST]).bytes);
   assert.ok(!ok.incomplete || ok.incomplete.length === 0);

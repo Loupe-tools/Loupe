@@ -526,6 +526,7 @@ class SevenZRenderer {
     const names = [];
     const nameRec = recs.get(PROP.kName);
     if (nameRec && nameRec.length && nameRec[0] === 0) this._readNames(nameRec, cap, names);
+    else if (nameRec && numFiles > 0) this._damage(out, 'its file names are stored in another stream, which Loupe does not read');
     const n = names.length;
     // Entries are charged as they are made (per-entry bytes are not known
     // without unpacking: 7z's solid blocks).
