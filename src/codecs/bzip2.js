@@ -2,11 +2,14 @@
 // ════════════════════════════════════════════════════════════════════════════
 // bzip2.js — the bzip2 format, bounded and incremental.
 //
-// Written from the format as Julian Seward's bzip2 manual and the public
-// descriptions of it lay it out (stream header, block and end markers,
-// the run-length, Burrows-Wheeler, move-to-front and Huffman stages), and
-// from NSIS's documentation of its own framing; no code from bzip2,
-// 7-Zip or NSIS.
+// Written from public descriptions of the format (Joe Tsai's "BZip2
+// format specification" and bzip2's own documentation: stream header,
+// block and end markers, the run-length, Burrows-Wheeler, move-to-front
+// and Huffman stages). Where libbzip2 1.0.8 stops on a malformed stream,
+// and what it gives before, was found by running it (Python's bz2) on
+// crafted streams, not from its source. NSIS's framing is as NSIS's own
+// decoder reads it (Source/bzip2/decompress.c, zlib licence), checked on
+// installers makensis builds. No code from bzip2, 7-Zip or NSIS.
 //
 //   Bzip2.decoder(bytes, opts)        a .bz2 file: one or more streams
 //       ('BZh1' to 'BZh9', each followed by its blocks, an end marker and
