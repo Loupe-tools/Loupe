@@ -2908,6 +2908,26 @@ const PsEval = (() => {
       return changed;
     }
 
+    // The arrays, hashtables and objects a call not followed was handed
+    // (its arguments, its pipeline input), and what they hold: not known.
+    loseReach(args, input) {
+      const stack = [];
+      for (const a of args || []) if (a && a.v && typeof a.v === 'object') stack.push(a.v);
+      if (input && input.a) for (const x of input.a) if (x && typeof x === 'object') stack.push(x);
+      const seen = new Set();
+      while (stack.length) {
+        const v = stack.pop();
+        if (!v || typeof v !== 'object' || seen.has(v) || Object.isFrozen(v)) continue;
+        seen.add(v);
+        if (seen.size > HAVOC_MAX) this.b.stop('model', 'a command not followed was handed more than can be followed');
+        if (!HAVOC_KINDS.has(v.t)) continue;
+        if (Array.isArray(v.a)) for (const x of v.a) stack.push(x);
+        if (v.m instanceof Map) for (const e of v.m.values()) { if (e && typeof e === 'object') { stack.push(e.k); stack.push(e.v); } }
+        this.loseObj(v, true);
+      }
+      this.b.tick(seen.size);
+    }
+
     // Every array, hashtable, byte array and object the variables of
     // `scope` and the scopes around it reach, unknown in place: whoever
     // holds one sees an unknown value.
@@ -5689,17 +5709,40 @@ const PsEval = (() => {
       if (name !== null && name.length > 1024) { this.b.work(name.length); name = null; }
       // Code from outside the script dot-sourced into it (`. $x`,
       // `. .\lib.ps1`) or a module imported may set any variable.
-      if (name === null) { out.unk = true; this.mayThrow(); if (node.invoke === '.') this.opaque(); else this.unfollowed++; return; }
+      if (name === null) { out.unk = true; this.mayThrow(); this.loseReach(args, input); if (node.invoke === '.') this.opaque(); else this.unfollowed++; return; }
       const r = this.resolveName(name, scope);
       if (r.fn) { this.callFn(r.fn, args, input, scope, out, node); return; }
       const impl = CMDLET_IMPL.get(r.key) || NATIVE.get(r.key);
       if (!impl) {
         out.unk = true;
         this.mayThrow();
+        // (A command not followed, handed the script's objects, may change
+        // them: Add-Member, a script of its own. Not those that only read
+        // or write out what they are given.)
+        if (!READS_ONLY.has(r.key)) this.loseReach(args, input);
         if (node.invoke === '.' || /\.ps[md]?1$/i.test(name) || r.key === 'import-module') this.opaque();
         return;
       }
       impl.call(this, { node, scope, args, input, out, name: r.key });
+      // (A cmdlet's errors that do not end it, not followed here: under
+      // -ErrorAction Stop or $ErrorActionPreference Stop, or either not
+      // known, one may have been raised.)
+      if (this.cmdStop(args, scope) !== false) this.mayThrow();
+    }
+
+    // Does a cmdlet call raise its errors that do not end it (`-ErrorAction
+    // Stop`, or $ErrorActionPreference Stop)? true, false, or null (not
+    // known).
+    cmdStop(args, scope) {
+      for (let i = 0; i < args.length; i++) {
+        const p = args[i].param;
+        if (p === undefined || !/^(?:ea|errora(?:c(?:t(?:i(?:on?)?)?)?)?)$/.test(p)) continue;
+        const v = args[i].colon ? args[i].v : (args[i + 1] && args[i + 1].param === undefined ? args[i + 1].v : undefined);
+        if (typeof v === 'number') return v === 1;
+        if (typeof v === 'string') return /^\s*(?:stop|1)\s*$/i.test(v);
+        return null;
+      }
+      return this.eapStop(scope);
     }
 
     noteName(node, name) {
@@ -6460,6 +6503,12 @@ const PsEval = (() => {
   }
 
   // Programs: powershell.exe and cmd.exe start the next layer.
+  // Cmdlets not followed that do not change the objects they are given.
+  const READS_ONLY = new Set(['write-host', 'out-null', 'write-verbose', 'write-debug', 'write-warning', 'write-error', 'write-information', 'write-progress',
+    'out-host', 'out-file', 'out-default', 'start-sleep', 'format-list', 'format-table', 'format-wide', 'format-custom', 'convertto-json', 'convertto-csv',
+    'convertto-html', 'convertto-xml', 'export-csv', 'export-clixml', 'measure-object', 'sort-object', 'group-object', 'select-string', 'test-path', 'join-path',
+    'split-path', 'resolve-path', 'get-date', 'get-random', 'compare-object', 'add-content', 'invoke-webrequest', 'invoke-restmethod', 'test-connection',
+    'get-process', 'get-service', 'get-wmiobject', 'get-ciminstance', 'get-itemproperty', 'stop-process', 'remove-item', 'copy-item', 'move-item']);
   const NATIVE = new Map(Object.entries({
     powershell(c) {
       const argv = argStrings(this, c.args);

@@ -917,12 +917,24 @@ keep:
 - **Unknown stays unknown.** A value the evaluator cannot know (a host
   object's answer, `Environ`, a file read) is an `unk` value, written
   back as the script's own text; never a guess. A branch on an unknown
-  condition runs each arm on copy-on-write variables (in JavaScript an
-  arm journals every write it makes in place, to any scope's variables,
-  `setv`, a closure's reached through a call too, and to any array or
-  object, `touch`, and puts each back when it ends) and makes what they
-  disagree on unknown (an array or object item by item when the arms
-  leave it the same shape). Code that could have written anything and
+  condition runs each arm on copy-on-write variables (an arm journals
+  every write it makes in place, to any scope's variables, `setv`, a
+  closure's reached through a call too, and to any array, object,
+  hashtable or .NET object, `touch` in both JavaScript and PowerShell,
+  and puts each back when it ends; a mutation site that does not
+  `touch` first is a wrong value) and makes what they disagree on
+  unknown (an array or object item by item when the arms leave it the
+  same shape). In JavaScript, values the arms leave different, each
+  known, are kept as one of a few (`{ t: 'unk', may }`, `Vm.join`): what
+  is true of all of them is known (`truthy`, comparisons in `binop`), an
+  arm on a test of a variable sees it narrowed (`narrowing`), and a
+  property an arm did not make may be missing (MISSING: its object's
+  names cannot be listed). `?:`, `&&`, `||`, `??` and logical assignment
+  run their parts as arms; a `try` block's writes are noted value by
+  value for its `catch` (`catchState`); a call that may have returned
+  early follows what it made before and gives one of the values it
+  returned. PowerShell functions an arm defines are merged the same way
+  (`alts`). Code that could have written anything and
   was not run (an arm too deep to run, a loop that does not settle:
   `havoc`) leaves what it can reach unknown, built-ins and what bound
   functions keep included (`loseBuiltins`). A name a script writes on a
@@ -935,6 +947,14 @@ keep:
   place that may have thrown without the evaluator following it (a call
   it does not know, a value it read as unknown, a cut loop) runs the
   `catch` around it as an arm, on what the `try` block may have left.
+  In PowerShell a modelled call that raises an error in pwsh raises it
+  (`NetError`, checked against pwsh): a `try` in the function or a
+  caller takes it, else the statement ends and the script goes on
+  ($ErrorActionPreference Stop ends it); `.Invoke()` ends its block at
+  the first error; a `trap` stops the run where an error may reach it.
+  `node scripts/misc/ps_eval_fuzz.js` checks PowerShell against pwsh the
+  same way (`--vs <tree>` too; it says so and does nothing without pwsh),
+  and `js_eval_fuzz.js --arms` adds what reviews of the arms found.
   `node scripts/misc/js_eval_fuzz.js` checks JavaScript against Node on
   random programs: a value the evaluator gives must be Node's (`--ext`
   adds closures, constructors, `try … finally`, recursion, deep nesting,
@@ -1017,7 +1037,9 @@ keep:
   own until the string is read, and a string the script keeps may never
   be). A regular
   expression the script built runs only through `regexCall`, which
-  checks `regexCost` first. `script-eval.js` says what the memory
+  checks `regexCost` first (and, for a pattern with several unbounded
+  quantifiers, `regexWays`: every way the backtracking engine could take
+  on that subject, counted under a cap, call by call). `script-eval.js` says what the memory
   estimate counts; `tests/unit/script-eval.test.js` and
   `tests/unit/ps-eval.test.js` (with `tests/helpers/hostile-scripts.js`)
   have the hostile cases (each a script that hung, ran out of memory or

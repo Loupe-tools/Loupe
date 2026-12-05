@@ -821,11 +821,12 @@ const JsEval = (() => {
       this.expect('(');
       const params = [];
       while (!this.isP(')')) {
-        if (this.isP('...')) this.p++;
+        // (A rest or default parameter: `arguments` does not alias them.)
+        if (this.isP('...')) { this.p++; params.notSimple = true; }
         const id = this.eat();
         if (!id || id.k !== 'id') throw new ParseError('params');
         let def = null;
-        if (this.isP('=')) { this.p++; def = this.assign(); }
+        if (this.isP('=')) { this.p++; def = this.assign(); params.notSimple = true; }
         params.push(id.v);
         if (def) (params.defaults || (params.defaults = {}))[id.v] = def;
         if (this.isP(',')) { this.p++; continue; }
@@ -2636,8 +2637,9 @@ const JsEval = (() => {
     // (`arms` two), `x && y`, `x || y`, `x ?? y`, `x ||= y` (one, that may
     // not run). Each part runs as an arm (`xarm`, made once per place);
     // its value is one of theirs (`join`), or not known.
-    exprArms(node, parts, fallThrough, scope, narrow) {
-      const arms = node.xarms || (node.xarms = (this.b.hold(OBJECT_BYTES), parts.map(x => ({ k: 'xarm', x, s: x.s, e: x.e }))));
+    exprArms(node, parts, fallThrough, scope, narrow, holder) {
+      const h = holder || node;
+      const arms = h.xarms || (h.xarms = (this.b.hold(OBJECT_BYTES), parts.map(x => ({ k: 'xarm', x, s: x.s, e: x.e }))));
       const opts = Object.assign({ vals: [] }, narrow || {});
       if (narrow && fallThrough) opts.fall = null;
       this.branchUnknown(arms, fallThrough, scope, false, opts);
@@ -2795,7 +2797,7 @@ const JsEval = (() => {
             const av = this.newArr(args.slice());
             // (Not in strict code: `arguments[i]` and the i-th parameter
             // are one place, `aliasWrite`.)
-            if (!isStrict(fn.node) && fn.params.length && args.length) { av.alias = { vars: scope.vars, params: fn.params, n: Math.min(args.length, fn.params.length) }; scope.vars.argsArr = av; }
+            if (!isStrict(fn.node) && !fn.params.notSimple && fn.params.length && args.length) { av.alias = { vars: scope.vars, params: fn.params, n: Math.min(args.length, fn.params.length) }; scope.vars.argsArr = av; }
             this.put(scope.vars, 'arguments', av);
           }
           scope.thisV = thisV;
@@ -3152,6 +3154,8 @@ const JsEval = (() => {
       }
       if (isT(o, 'obj') || isT(o, 'fn') || isT(o, 'native') || isT(o, 'host')) {
         const key = toStr(k);
+        // (Its prototype replaced: what it inherits is not followed.)
+        if (key === '__proto__' && (isT(o, 'obj') || isT(o, 'fn'))) { this.lose(o); return; }
         const has = o.p.has(key);
         if (has || literal || o.p.size < 4096) {
           // A new property keeps its name too (`o[s + i] = 1` with `s` a
@@ -3181,7 +3185,7 @@ const JsEval = (() => {
               const rest = rests[i] || (rests[i] = (this.b.hold(OBJECT_BYTES), i + 2 === node.items.length ? node.items[i + 1] : { k: 'nary', op, items: node.items.slice(i + 1), s: node.items[i + 1].s, e: node.e }));
               const nw = op === '??' ? null : this.narrowing(node.items[i], scope);
               const pick = nw && { pre: [nw.pre[op === '&&' ? 0 : 1]] };
-              return this.exprArms(rest, [rest], true, scope, pick);
+              return this.exprArms(node, [rest], true, scope, pick, rest);
             }
             if (op === '??' ? !t : (op === '&&' ? !t : t)) return v;
             continue;

@@ -203,6 +203,21 @@ test('PS: functions set through function:, and trap (pwsh: decoy; the run stops 
   assert.ok(/trap/.test(r.stopped || ''), 'stopped: ' + r.stopped);
 });
 
+test('found by trying: cmdlet errors under Stop; objects handed to a cmdlet not followed; defaults; __proto__; ||', () => {
+  // pwsh: caught (Get-Variable / Remove-Variable of a name not set, under -ErrorAction Stop or $ErrorActionPreference Stop).
+  psIs("$f = 'none'\ntry { Get-Variable nonexist_zz -ErrorAction Stop } catch { $f = 'caught' }\nWrite-Output ('OUT:' + $f)", null);
+  psIs("$ErrorActionPreference = 'Stop'\n$f = 'none'\ntry { Get-Variable nonexist_zz } catch { $f = 'caught' }\nWrite-Output ('OUT:' + $f)", null);
+  // pwsh: '' / w.
+  psIs("$o = [pscustomobject]@{ k = 'v' }\nif ($args.Count -gt 0) { $o | Add-Member -NotePropertyName j -NotePropertyValue 'w' }\nWrite-Output ('OUT:' + $o.j)", null);
+  // node: aq (a default parameter: arguments does not alias).
+  jsIs("function g(a, b = 'q') { arguments[0] = 'Z'; return a + b; }\nWScript.Echo(g('a') + '');", 'aq');
+  // node: undefined / inh.
+  jsIs("var p = {};\nif (" + U + ") p.__proto__ = { k: 'inh' };\nWScript.Echo(p.k + '');", null);
+  // node: dflt / 1; 0 / 1.
+  jsIs("var n = " + U + ";\nvar q = n || 'dflt';\nWScript.Echo(q + '');", null);
+  jsIs("var n = " + U + ";\nvar t = n ?? 'nn';\nWScript.Echo(t + '');", null);
+});
+
 // ── The differential fuzzers, a slice each ──
 
 test('fuzz: JavaScript arms grammar, a slice, against Node (no wrong value)', () => {
