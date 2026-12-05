@@ -2262,6 +2262,8 @@ const PsEval = (() => {
   // Control flow out of a statement list.
   const BREAK = Object.freeze({ brk: true });
   const EMPTY_BLOCK = { k: 'block', body: [] };
+  // A function not known (too many an arm may have left: `branchUnknown`).
+  const UNKNOWN_FN = Object.freeze({ name: '', unknownFn: true, calls: 0 });
   const CONTINUE = Object.freeze({ cont: true });
 
   // A scope: variables, functions, and the scope it was entered from
@@ -2814,7 +2816,7 @@ const PsEval = (() => {
     mergeWrites(w, into) {
       if (into.over) return;
       if (w.over) { into.over = true; return; }
-      this.b.work(w.n + w.env.size + w.fns.length);
+      this.b.work(w.n + w.env.size + w.fns.size);
       for (const [m0, names] of w.vars) {
         let m = m0;
         while (m && (m.born || 0) > into.start) m = m instanceof ValueOverlay ? m.base : null;
@@ -2828,7 +2830,7 @@ const PsEval = (() => {
         }
       }
       for (const id of w.env) into.env.add(id);
-      for (const fn of w.fns) { if (into.fns.length >= WRITES_MAX) { into.over = true; return; } into.fns.push(fn); }
+      for (const fn of w.fns) { if (into.fns.size >= WRITES_MAX) { into.over = true; return; } into.fns.add(fn); }
       for (const o of w.objs) {
         if ((o.born || 0) > into.start || into.objs.has(o)) continue;
         if (++into.n > WRITES_MAX) { into.over = true; return; }
@@ -2859,7 +2861,7 @@ const PsEval = (() => {
       const left = b.maxSteps - b.steps;
       if (left < LOOP_MIN_STEPS) return run();
       const outer = this.track;
-      const w = { vars: new Map(), env: new Set(), fns: [], objs: new Set(), n: 0, over: false, start: this.serial };
+      const w = { vars: new Map(), env: new Set(), fns: new Set(), objs: new Set(), n: 0, over: false, start: this.serial };
       const d0 = this.depth, ld0 = this.loopDepth, sd0 = this.specDepth, u0 = this.unfollowed;
       let r = null, cut = false;
       this.track = w;
@@ -3058,7 +3060,7 @@ const PsEval = (() => {
       const d0 = this.depth;
       const t0 = this.thrown;
       const outer = this.track;
-      const w = { vars: new Map(), env: new Set(), fns: [], objs: new Set(), n: 0, over: false, start: this.serial };
+      const w = { vars: new Map(), env: new Set(), fns: new Set(), objs: new Set(), n: 0, over: false, start: this.serial };
       let caught = false, err = null;
       this.track = w;
       this.tryDepth++;
@@ -3118,7 +3120,15 @@ const PsEval = (() => {
         for (const k of names) v.set(k, unk({ k: 'var', id: k, s: 0, e: 0 }));
       }
       for (const id of w.env) this.envUnknown.add(id);
-      for (const fn of w.fns) fn.maybe = true;
+      // (A function the block defined may not be yet, where it threw: it,
+      // or the one before it, `alts`.)
+      for (const fn of w.fns) {
+        for (let s = scope; s; s = s.parent) {
+          if (!s.fns || s.fns.get(fn.name) !== fn) continue;
+          s.fns.set(fn.name, { name: fn.name, alts: [fn, fn.prev || null], calls: 0 });
+          break;
+        }
+      }
       // (The objects the block changed in place: not known where it threw.)
       for (const o of w.objs) this.loseObj(o, true);
     }
@@ -3191,17 +3201,22 @@ const PsEval = (() => {
         // of theirs as one an arm may run (`alts`).
         chain.forEach((s, i) => {
           const names = new Set();
-          for (const v of views) { const m = v.fns[i]; if (m && m !== s.fns) for (const [k, f] of m) if (!s.fns || s.fns.get(k) !== f) names.add(k); }
+          for (const v of views) { const m = v.fns[i]; if (m && m !== s.fns) { this.b.work(m.size); for (const [k, f] of m) if (!s.fns || s.fns.get(k) !== f) names.add(k); } }
           if (!names.size) return;
           this.b.tick(names.size);
           for (const k of names) {
             const vals = views.map(v => (v.fns[i] && v.fns[i].get(k)) || null);
             if (fallThrough) vals.push((s.fns && s.fns.get(k)) || null);
+            // (One per definition: the same text defined twice is the same
+            // function. Past a few, one not known.)
             const alts = [];
-            for (const f of vals) for (const g of (f && f.alts ? f.alts : [f])) if (!alts.includes(g)) alts.push(g);
+            for (const f of vals) for (const g of (f && f.alts ? f.alts : [f])) if (!alts.some(x => x === g || (x && g && x.body === g.body && !x.maybe && !g.maybe && x.params === g.params))) alts.push(g);
             if (!s.fns) s.fns = new Map();
+            const cur = s.fns.get(k);
+            const nf = alts.length === 1 && alts[0] ? alts[0] : { name: k, alts: alts.length > 8 ? [UNKNOWN_FN] : alts, calls: 0 };
+            if (cur && cur.alts && nf.alts && cur.alts.length === nf.alts.length && cur.alts.every((x, j) => x === nf.alts[j])) continue;
             changed = true;
-            s.fns.set(k, alts.length === 1 && alts[0] ? alts[0] : { name: k, alts, calls: 0 });
+            s.fns.set(k, nf);
           }
         });
       } finally {
@@ -3372,9 +3387,14 @@ const PsEval = (() => {
       if (scope.fns.size >= 4096 && !scope.fns.has(st.name)) return;
       this.slots(4);
       // (In an arm, the arm's own world has it: arms are merged, `fnsMerge`.)
-      const fn = { name: st.name, params: st.params, body: st.body, filter: st.filter, calls: 0, maybe: false, prev: scope.fns.get(st.name) || this.lookupFn(st.name, scope.parent) || null };
+      // (The same definition again, as a loop or an arm runs it: the same
+      // function.)
+      const had = scope.fns.get(st.name);
+      const same = !had ? null : had.alts ? had.alts.find(f => f && f.body === st.body && !f.maybe) : had.body === st.body && !had.maybe ? had : null;
+      if (same) { if (same !== had) scope.fns.set(st.name, same); this.trackFn(same); return; }
+      const fn = { name: st.name, params: st.params, body: st.body, filter: st.filter, calls: 0, maybe: false, prev: had || this.lookupFn(st.name, scope.parent) || null };
       scope.fns.set(st.name, fn);
-      if (this.track && this.track.fns.length < WRITES_MAX) this.track.fns.push(fn); else if (this.track) this.track.over = true;
+      this.trackFn(fn);
     }
 
     // A function set through the `function:` drive (`$function:f = {…}`,
@@ -3400,7 +3420,14 @@ const PsEval = (() => {
         ? { name: id, params: sb.params || [], body: { body: sb.body, params: sb.params }, filter: false, calls: 0, maybe: false, prev, sb: sb.layer ? sb : null }
         : { name: id, params: [], body: { body: [], params: [] }, filter: false, calls: 0, alts: [null], prev };
       scope.fns.set(id, fn);
-      if (this.track && this.track.fns.length < WRITES_MAX) this.track.fns.push(fn); else if (this.track) this.track.over = true;
+      this.trackFn(fn);
+    }
+
+    // A function defined, for the loop or `try` running now.
+    trackFn(fn) {
+      const w = this.track;
+      if (!w || w.fns.has(fn)) return;
+      if (w.fns.size < WRITES_MAX) w.fns.add(fn); else w.over = true;
     }
 
     lookupFn(name, scope) {
@@ -5678,6 +5705,8 @@ const PsEval = (() => {
     // ── Functions and script blocks ──
 
     callFn(fn, args, input, scope, out, node) {
+      // (A function not known: what it does is not followed.)
+      if (fn === UNKNOWN_FN) { if (out) out.unk = true; this.mayThrow(); this.havocAll(scope); return; }
       fn.calls++;
       // (One of several functions, or none, arms left under the name: each
       // runs as an arm; none is a command not found, an error.)
@@ -5711,7 +5740,7 @@ const PsEval = (() => {
     // value is not known.
     invokeGuarded(sb, args, scope, node) {
       const t0 = this.thrown, outer = this.track;
-      const w = { vars: new Map(), env: new Set(), fns: [], objs: new Set(), n: 0, over: false, start: this.serial };
+      const w = { vars: new Map(), env: new Set(), fns: new Set(), objs: new Set(), n: 0, over: false, start: this.serial };
       let v, err = null;
       this.track = w;
       this.tryDepth++;
