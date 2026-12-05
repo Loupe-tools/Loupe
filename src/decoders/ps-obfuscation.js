@@ -64,6 +64,9 @@ const PsEval = (() => {
   //   { t: 'part', p: [] }                a string partly known
   //   { t: 'unk', node }                  not known
   const unk = (node) => ({ t: 'unk', node });
+  // A method's value not known: written out, it may be no item or many
+  // (`emit`).
+  const unkOut = (node) => ({ t: 'unk', node, stream: true });
   const isT = (v, t) => !!v && typeof v === 'object' && v.t === t;
   const isUnk = (v) => isT(v, 'unk');
 
@@ -2348,6 +2351,7 @@ const PsEval = (() => {
       this.resolved = [];           // names the evaluator resolved (de-ticked commands, members) for the novelty test
       this.assigned = new Set();    // variables the programs read so far set somewhere
       this.tainted = false;         // code the evaluator could not read ran (it may have set anything)
+      this.voided = null;           // the node whose method returned nothing, last (`runPipe`)
       this.unfollowed = 0;          // writes it could not follow (`opaque`, `assignTo`): a loop cut short stops on one
       this.resolvedChars = 0;
       this.currentProg = null;
@@ -2423,7 +2427,7 @@ const PsEval = (() => {
     }
 
     emit(out, v) {
-      if (!out) return;
+      if (!out || v === VOID) return;
       if (isUnk(v) && v.stream) { out.unk = true; return; }
       const it = items(v);
       if (it) {
@@ -2445,7 +2449,7 @@ const PsEval = (() => {
     // One item as it is (an array stays one array: Get-Variable -ValueOnly
     // writes the variable's own array).
     emitOne(out, v) {
-      if (!out) return;
+      if (!out || v === VOID) return;
       if (out.a.length >= MAX_ARRAY) fail();
       const n = SLOT_BYTES + sizeOf(v);
       this.b.hold(n);
@@ -3595,10 +3599,12 @@ const PsEval = (() => {
       if (pipe.k !== 'pipe') { this.exec(pipe, scope, out); return; }
       const list = pipe.items;
       if (list.length === 1 && list[0].k !== 'cmd') {
+        this.voided = null;
         const v = this.ev(list[0], scope);
-        // (`$i++` and `[void]…` as a statement write nothing.)
+        // (`$i++`, `[void]…` and a method that returns nothing, as a
+        // statement, write nothing.)
         const x = list[0];
-        if (out && !(x.k === 'post' || (x.k === 'un' && (x.op === '++' || x.op === '--')) || (x.k === 'cast' && normType(x.type) === 'void'))) this.emit(out, v);
+        if (out && !(x.k === 'post' || (x.k === 'un' && (x.op === '++' || x.op === '--')) || (x.k === 'cast' && normType(x.type) === 'void') || (v === null && this.voided === x))) this.emit(out, v);
         return;
       }
       let input = null;
@@ -3701,6 +3707,9 @@ const PsEval = (() => {
         }
       }
       if (this.loopDepth > 0) node.inLoop = true;
+      // A method that returns nothing (`$list.RemoveAt(0)`): $null as a
+      // value; as a statement it writes nothing (`runPipe`).
+      if (v === VOID) { this.voided = node; return null; }
       return v;
     }
 
@@ -4922,9 +4931,9 @@ const PsEval = (() => {
         const t = this.ev(node.obj, scope);
         const name = this.memberNameOf(node.name, scope);
         const args = this.argValues(node.args, scope);
-        if (!isT(t, 'type') || name === null) return unk(node);
+        if (!isT(t, 'type') || name === null) return unkOut(node);
         const r = this.callStatic(t.name, lower(name), args, node, scope);
-        return r === undefined ? unk(node) : r;
+        return r === undefined ? unkOut(node) : r;
       }
       const o = this.ev(node.obj, scope);
       const h = this.tmp(o);
@@ -4934,13 +4943,18 @@ const PsEval = (() => {
         args = this.argValues(node.args, scope);
       } finally { this.untmp(h); }
       if (name === null && (isT(o, 'arr') || isT(o, 'bytes') || isT(o, 'hash') || isT(o, 'obj'))) this.loseObj(o, true);
-      if (name === null || isUnk(o) || isT(o, 'part')) return unk(node);
+      if (name === null || isUnk(o) || isT(o, 'part')) return unkOut(node);
       if (o === null) netError('You cannot call a method on a null-valued expression');
       const n = lower(name);
       const r = this.callMethod(o, n, args, node, scope);
       // (A method not followed, which may change what it is called on.)
-      if (r === undefined && (isT(o, 'arr') || isT(o, 'bytes') || isT(o, 'hash') || isT(o, 'obj')) && !PURE_METHODS.has(n)) this.loseObj(o, true);
-      return r === undefined ? unk(node) : r;
+      if (r === undefined && (isT(o, 'arr') || isT(o, 'bytes') || isT(o, 'hash') || isT(o, 'obj')) && !PURE_METHODS.has(n)) {
+        // (An ArrayList's that returns nothing: nothing written.)
+        const v = isT(o, 'arr') && o.list && LIST_VOID.has(n);
+        this.loseObj(o, true);
+        if (v) return VOID;
+      }
+      return r === undefined ? unkOut(node) : r;
     }
 
     argValues(list, scope) {
@@ -6241,6 +6255,8 @@ const PsEval = (() => {
   const STRING_METHODS = new Set(['tochararray', 'chars', 'substring', 'replace', 'split', 'toupper', 'tolower', 'toupperinvariant',
     'tolowerinvariant', 'trim', 'trimstart', 'trimend', 'padleft', 'padright', 'indexof', 'lastindexof', 'contains', 'startswith',
     'endswith', 'insert', 'remove', 'clone', 'normalize', 'equals', 'tostring', 'getenumerator', 'gethashcode', 'gettype', 'gettypecode']);
+  // An ArrayList's methods that return nothing, not followed.
+  const LIST_VOID = new Set(['remove', 'sort', 'removerange', 'insertrange', 'setrange', 'trimtosize', 'reverse', 'copyto']);
   const ARRAY_METHODS = new Set(['foreach', 'where', 'contains', 'indexof', 'clone', 'getvalue', 'add', 'addrange', 'toarray', 'reverse',
     'insert', 'removeat', 'clear', 'tostring']);
 
