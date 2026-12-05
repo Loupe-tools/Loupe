@@ -3797,8 +3797,8 @@ const JsEval = (() => {
         let base = node.callee && node.callee.obj;
         while (base && base.k === 'member') base = base.obj;
         if (base && base.k === 'id' && ((ES_GLOBALS.has(base.name) && !this.lookup(base.name, scope)) || MODEL_GLOBALS.has(base.name))) {
-          this.unmodelledBuiltin(args, node.callee.obj === base && !unkKey(k) ? base.name + '.' + toStr(k) : null);
-          return unk(node);
+          const r = this.unmodelledBuiltin(args, node.callee.obj === base && !unkKey(k) ? base.name + '.' + toStr(k) : null);
+          return r === undefined ? unk(node) : r;
         }
         // (The name, and the arguments a string's or an array's method
         // would convert: maybe.)
@@ -3842,7 +3842,7 @@ const JsEval = (() => {
       if (isUnk(f)) this.unfollowedCall(args);
       // (A built-in's method the model does not have: `Object.assign`,
       // `Object.defineProperty`.)
-      else if (f === undefined && isT(o, 'native')) this.unmodelledBuiltin(args, MODEL_GLOBALS.has(o.name) ? o.name + '.' + key : null);
+      else if (f === undefined && isT(o, 'native')) { const r = this.unmodelledBuiltin(args, MODEL_GLOBALS.has(o.name) ? o.name + '.' + key : null); if (r !== undefined) return r; }
       return unk(node);
     }
 
@@ -3856,6 +3856,8 @@ const JsEval = (() => {
     // out (a source or a name not known), and for any other, each object
     // it is handed is not known after. The functions it is handed it may
     // call, any number of times (a reviver, a replacer): `maybeCalls`.
+    // Its value: the object for Object's that give it back, else not
+    // known (undefined here).
     unmodelledBuiltin(args, name) {
       const fns = [];
       for (const x of args) if (isT(x, 'fn') || isT(x, 'native')) fns.push(x);
@@ -3875,6 +3877,9 @@ const JsEval = (() => {
         }
       }
       this.maybeCalls(fns, 4);
+      // (What those of Object give back: the object they were handed.)
+      if (done && /^Object\.(?:assign|defineProperty|defineProperties|freeze|seal|preventExtensions)$/.test(name) && args[0] && typeof args[0] === 'object' && !isUnk(args[0])) return args[0];
+      return undefined;
     }
 
     // Functions the engine may call here by itself, any number of times
