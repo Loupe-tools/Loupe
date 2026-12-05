@@ -36,20 +36,20 @@ const held = () => { const m = process.memoryUsage(); return m.heapUsed + m.arra
 function watchHeld(period) {
   const mask = period || 0xFFFF;
   const gc = typeof global.gc === 'function' ? global.gc : () => {};
-  // Twice: V8 frees a dead ArrayBuffer's memory after the collection that
-  // finds it, on another thread; a second collection waits for that, or
-  // the setup's garbage still counts in the base and hides what the run
-  // holds.
+  // Twice, here and at each sample: V8 frees a dead ArrayBuffer's memory
+  // after the collection that finds it, on another thread; a second
+  // collection waits for that. Otherwise the setup's garbage counts in the
+  // base (hiding what the run holds) and dead slices count in a sample.
   gc(); gc();
   const base = held();
   let top = 0, calls = 0;
   const proto = Codecs.Stream.prototype;
   const poll = proto._poll;
   proto._poll = function () {
-    if ((++calls & mask) === 0) { gc(); top = Math.max(top, held() - base); }
+    if ((++calls & mask) === 0) { gc(); gc(); top = Math.max(top, held() - base); }
     return poll.call(this);
   };
-  return () => { proto._poll = poll; gc(); return Math.max(top, held() - base); };
+  return () => { proto._poll = poll; gc(); gc(); return Math.max(top, held() - base); };
 }
 
 function parse(bytes) {
@@ -223,7 +223,8 @@ const SCENARIOS = {
     const one = B.stream({ blocks: [{ last, origPtr: 0 }] });
     const b = B.repeat(one, 10);
     return () => {
-      const top = watchHeld(0xFFF);
+      // A few hundred polls in all: a sample every four.
+      const top = watchHeld(0x3);
       const r = drain(Bzip2.decoder(b, { budget: new CodecBudget() }));
       return Object.assign(r, { inKb: Math.round(b.length / 1024), peakHeldMb: +(top() / MiB).toFixed(1) });
     };
@@ -232,7 +233,8 @@ const SCENARIOS = {
   'bz2-bomb': () => {
     const b = B.stream({ blocks: Array.from({ length: 2 }, () => ({ periodic: { unit: [97, 97, 97, 97, 255], times: 180000 } })) });
     return () => {
-      const top = watchHeld(0xFFF);
+      // A few hundred polls in all: a sample every four.
+      const top = watchHeld(0x3);
       const r = drain(Bzip2.decoder(b, { budget: new CodecBudget(64 * MiB) }));
       return Object.assign(r, { inBytes: b.length, peakHeldMb: +(top() / MiB).toFixed(1) });
     };
