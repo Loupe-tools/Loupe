@@ -25,6 +25,9 @@
 //     group: code lengths, written as deltas, any values), symbols (the
 //     symbol list to code instead of the computed one, EOB included),
 //     used (the byte values the map declares), extraBits (after the block).
+//   repeatBlocks(spec, n, { level, framing })  a stream of n copies of one
+//               block (padded to whole bytes with unused selectors);
+//               repeat(unit, n): concatenated copies (streams).
 //   crc(bytes)  bzip2's CRC-32; decodePre(pre) the bytes a pre stream gives.
 
 const BLOCK = [0x31, 0x41, 0x59, 0x26, 0x53, 0x59];
@@ -316,6 +319,43 @@ function stream(o) {
   return w.bytes(opt.pad);
 }
 
+/** One block whose bits fill whole bytes (padded with unused one-bit
+ *  selectors, which the format allows), to repeat: { bytes, crc }. */
+function alignedBlock(spec, framing) {
+  for (let extra = 0; extra < 8; extra++) {
+    const w = new Bits();
+    const nsel = Math.ceil(((spec.data || []).length + 3) / 50) + extra;
+    const c = writeBlock(w, Object.assign({}, spec, { nSelectors: nsel, selectors: new Array(nsel).fill(0) }), framing || 'bzip2');
+    if (w.n === 0) return { bytes: Uint8Array.from(w.out), crc: c };
+  }
+  throw new Error('no padding aligns this block');
+}
+
+/** A stream of `n` copies of one block: the size of `n` blocks in the
+ *  time of a copy. */
+function repeatBlocks(spec, n, o) {
+  const opt = o || {};
+  const framing = opt.framing || 'bzip2';
+  const blk = alignedBlock(spec, framing);
+  const head = framing === 'bzip2' ? Uint8Array.of(0x42, 0x5A, 0x68, 0x30 + (opt.level || 9)) : new Uint8Array(0);
+  let combined = 0;
+  if (framing === 'bzip2') for (let i = 0; i < n; i++) combined = (((combined << 1) | (combined >>> 31)) ^ blk.crc) >>> 0;
+  const tail = framing === 'nsis' ? Uint8Array.of(0x17)
+    : Uint8Array.of(...END, combined >>> 24, (combined >>> 16) & 0xFF, (combined >>> 8) & 0xFF, combined & 0xFF);
+  const out = new Uint8Array(head.length + blk.bytes.length * n + tail.length);
+  out.set(head, 0);
+  for (let i = 0; i < n; i++) out.set(blk.bytes, head.length + i * blk.bytes.length);
+  out.set(tail, head.length + blk.bytes.length * n);
+  return out;
+}
+
+/** `unit` repeated `n` times (concatenated streams, or any bytes). */
+function repeat(unit, n) {
+  const out = new Uint8Array(unit.length * n);
+  for (let i = 0; i < n; i++) out.set(unit, i * unit.length);
+  return out;
+}
+
 /** Bytes a seeded generator makes: text, runs, noise, by `kind`. */
 function sample(kind, n, seed) {
   let x = (seed || 1) >>> 0;
@@ -330,4 +370,4 @@ function sample(kind, n, seed) {
   return out;
 }
 
-module.exports = { stream, crc, rle1, decodePre, inverse, crcOfPre, bwt, periodicBwt, huffLens, codes, symbolsOf, sample, Bits };
+module.exports = { stream, alignedBlock, repeatBlocks, repeat, crc, rle1, decodePre, inverse, crcOfPre, bwt, periodicBwt, huffLens, codes, symbolsOf, sample, Bits };
