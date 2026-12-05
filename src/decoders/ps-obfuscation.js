@@ -2774,6 +2774,16 @@ const PsEval = (() => {
       return null;
     }
 
+    // $ErrorActionPreference SilentlyContinue or Ignore here: true, another
+    // value false, not known null.
+    eapSilent(scope) {
+      const s = this.lookup('erroractionpreference', scope);
+      const v = s ? s.vars.get('erroractionpreference') : 'Continue';
+      if (typeof v === 'number') return v === 0 || v === 4;
+      if (typeof v === 'string') { const l = lower(v.trim()); return l === 'silentlycontinue' || l === 'ignore' || l === '0' || l === '4'; }
+      return null;
+    }
+
     // A `trap` in a scope running now takes any error, however far down,
     // and decides where the script goes on: not followed, so the
     // evaluation stops where one may run.
@@ -2807,7 +2817,18 @@ const PsEval = (() => {
       switch (st.kw) {
         case 'return': if (st.x) this.runPipe(st.x, scope, out); return { ret: true };
         case 'exit': if (st.x) this.pipeValue(st.x, scope); return { exit: true };
-        case 'throw': throw new Thrown(st.x ? this.pipeValue(st.x, scope) : null);
+        case 'throw': {
+          const v = st.x ? this.pipeValue(st.x, scope) : null;
+          // (Where no `try` takes it, $ErrorActionPreference SilentlyContinue
+          // or Ignore lets the script go on past a `throw`, in pwsh 7 and
+          // Windows PowerShell alike; one not known: it may.)
+          if (this.tryDepth === 0) {
+            const q = this.eapSilent(scope);
+            if (q === true) { if (this.traps > 0) this.trapCheck(); return null; }
+            if (q === null) { this.mayThrow(); return { unknown: true, kinds: K_THROW }; }
+          }
+          throw new Thrown(v);
+        }
         case 'break': return st.label ? { brk: true, label: st.label } : BREAK;
         case 'continue': return st.label ? { cont: true, label: st.label } : CONTINUE;
         default: return null;
@@ -5861,7 +5882,7 @@ const PsEval = (() => {
     cmdStop(args, scope) {
       for (let i = 0; i < args.length; i++) {
         const p = args[i].param;
-        if (p === undefined || !/^(?:ea|errora(?:c(?:t(?:i(?:on?)?)?)?)?)$/.test(p)) continue;
+        if (p === undefined || !EA_PARAM.test(p)) continue;
         const v = args[i].colon ? args[i].v : (args[i + 1] && args[i + 1].param === undefined ? args[i + 1].v : undefined);
         if (typeof v === 'number') return v === 1;
         if (typeof v === 'string') return /^\s*(?:stop|1)\s*$/i.test(v);
@@ -5982,6 +6003,9 @@ const PsEval = (() => {
         }
         for (const [k, v] of bound) this.setVar(k, v, inner, null);
         if (!dot) this.setVar('args', this.newArr(rest), inner, null);
+        // (-ErrorAction sets $ErrorActionPreference in an advanced
+        // function, which is not told apart here: not known in it.)
+        if (!dot && args.some(x => x.param !== undefined && EA_PARAM.test(x.param))) this.setVar('erroractionpreference', unk(node), inner, null);
         const named = {};
         for (const st of stmts) if (st.k === 'named') named[st.name] = st.body.body;
         const runAll = (s) => { const r = this.execList(s, inner, out); if (r && r.unknown && out) out.unk = true; return r; };
@@ -6734,6 +6758,8 @@ const PsEval = (() => {
   // Variables whose value is the same on every Windows and that are not
   // folders (an expression of them and literals hides what literals alone
   // would; a path glued from a folder and a name is what scripts do).
+  // -ErrorAction, as it may be shortened.
+  const EA_PARAM = /^(?:ea|errora(?:c(?:t(?:i(?:on?)?)?)?)?)$/; /* safeRegex: builtin */
   const FIXED_VARS = new Set(['shellid', 'verbosepreference', 'debugpreference', 'erroractionpreference', 'warningpreference',
     'progresspreference', 'informationpreference', 'confirmpreference', 'maximumdrivecount', '_', 'psitem', 'true', 'false', 'null', 'ofs']);
 
