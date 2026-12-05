@@ -4180,23 +4180,12 @@ const JsEval = (() => {
       return r;
     }
 
-    // `a.sort(cmp)` not followed: the array is not known after, and what
-    // `cmp` may write besides, when it may write anything (an assignment,
-    // a call), is not known either.
+    // `a.sort(cmp)` not followed: the array is not known after, and the
+    // comparator runs as the engine's callbacks do (`maybeCalls`).
     sortWith(o, cmp) {
       this.lose(o);
-      if (isT(cmp, 'fn')) {
-        let pure = true, n = 0;
-        const walk = (x) => {
-          if (!pure || !x || typeof x !== 'object' || ++n > 4096) { if (n > 4096) pure = false; return; }
-          if (x.k === 'assign' || x.k === 'update' || x.k === 'call' || x.k === 'new' || x.k === 'tagged' || (x.k === 'un' && x.op === 'delete') || x.k === 'dropped' || x.k === 'with') { pure = false; return; }
-          for (const c of childrenOf(x)) walk(c);
-        };
-        walk(cmp.body);
-        this.b.work(n);
-        if (!pure) this.havoc(cmp.scope || this.global, false);
-      } else if (!isT(cmp, 'native')) this.unfollowedCall([cmp]);
-      else this.havoc(this.global, false);
+      if (isT(cmp, 'fn') || isT(cmp, 'native')) this.maybeCalls([cmp], 2);
+      else this.unfollowedCall([cmp]);
     }
 
     prim0(o, key, a, node) {
@@ -4286,7 +4275,8 @@ const JsEval = (() => {
             // A comparator: not run (how often and on what the engine
             // calls it is its own), the array not known after.
             if (a.length && a[0] !== undefined) { this.sortWith(o, a[0]); fail(); }
-            if (arr.some(x => (x !== null && typeof x === 'object'))) { this.lose(o); fail(); }
+            // (Objects: their `toString`, which may be the script's, runs.)
+            if (arr.some(x => (x !== null && typeof x === 'object'))) { this.lose(o); this.convLost(); fail(); }
             for (let i = 0; i < arr.length; i++) if (!(i in arr)) { this.lose(o); fail(); }
             b.work(arr.length * Math.max(1, Math.ceil(Math.log2(arr.length + 1))) * 4);
             const keyed = arr.map((x, i) => ({ x, k: x === undefined ? null : toStr(x), i }));
