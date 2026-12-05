@@ -27,10 +27,13 @@ const MiB = 1024 * 1024;
 const peak = () => process.resourceUsage().maxRSS * 1024;
 const held = () => { const m = process.memoryUsage(); return m.heapUsed + m.arrayBuffers; };
 
-/** Starts watching what the codecs hold: every 65,536 clock polls of any
- *  stream, a collection (when exposed) and a sample. Returns a function
- *  that takes a last sample and gives the peak over the start, in bytes. */
-function watchHeld() {
+/** Starts watching what the codecs hold: every `period` + 1 clock polls of
+ *  any stream (65,536 by default), a collection (when exposed) and a
+ *  sample. Returns a function that takes a last sample and gives the peak
+ *  over the start, in bytes. A collection takes milliseconds: a decode
+ *  under a deadline samples less often, or the samples spend its time. */
+function watchHeld(period) {
+  const mask = period || 0xFFFF;
   const gc = typeof global.gc === 'function' ? global.gc : () => {};
   gc();
   const base = held();
@@ -38,7 +41,7 @@ function watchHeld() {
   const proto = Codecs.Stream.prototype;
   const poll = proto._poll;
   proto._poll = function () {
-    if ((++calls & 0xFFFF) === 0) { gc(); top = Math.max(top, held() - base); }
+    if ((++calls & mask) === 0) { gc(); top = Math.max(top, held() - base); }
     return poll.call(this);
   };
   return () => { proto._poll = poll; gc(); return Math.max(top, held() - base); };
@@ -47,7 +50,7 @@ function watchHeld() {
 function parse(bytes) {
   const load = new CodecBudget();
   globalThis.app = { _decodeBudget: load, _archiveBudget: null };
-  const top = watchHeld();
+  const top = watchHeld(0xFFFFF);
   const p = new SevenZRenderer()._parse(bytes);
   const peakHeldMb = Math.round(top() / MiB);
   return { peakHeldMb, files: p.files.length, stop: p.encodedHeaderStop || null, damage: p.headerDamage || null, kind: p.headerDamageKind || null, decoded: load.used };
