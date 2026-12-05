@@ -3150,7 +3150,7 @@ const JsEval = (() => {
           if (o === this.globalObj) { this.setVar(key, unk(node), this.global); return unk(node); }
           // (One the engine may refuse to delete: not followed.)
           if ((isT(o, 'obj') || isT(o, 'fn')) && o.fixed && o.fixed.has(key)) { this.unfollowed++; this.lose(o); return unk(node); }
-          if (o && o.frozen) fail();
+          if (o && o.frozen) { this.mayThrow(); this.lose(o); return unk(node); }
           if (isT(o, 'obj') || isT(o, 'fn') || isT(o, 'native') || isT(o, 'host')) {
             this.touch(o); o.p.delete(key); keysChanged(o.p);
             if (isT(o, 'host') && o.proto) this.loseBuiltins(key, o.proto);
@@ -3268,15 +3268,18 @@ const JsEval = (() => {
       let key;
       try { key = this.keyOf(k); } catch (e) { if (e === FAIL) this.anyKey(o); throw e; }
       k = key;
-      // (A property not writable: the engine leaves it, or throws. An
-      // accessor: its setter runs, not followed: the object not known.)
+      // (A property not writable, an object no longer extensible: the
+      // engine leaves it, or throws. An accessor: its setter runs, as an
+      // arm. What the property holds then is not known, nor, where it is
+      // not the object's own, whether it now is: these marks may come
+      // from an arm, `fixed`.)
       if ((isT(o, 'obj') || isT(o, 'fn')) && (o.fixed || o.proto || o.noExt)) {
         const fx = this.fixedAt(o, key);
-        // (Its setter, or none: the engine leaves it, or throws.)
-        if (fx && typeof fx === 'object') { if (fx.set === undefined) fail(); this.accessorRun(fx.set, o, [v], this.engineNode); return; }
-        if (fx === 'data' || (o.noExt && !o.p.has(key))) fail();
+        if (fx && typeof fx === 'object') this.accessorRun(fx.set, o, [v], this.engineNode);
+        if (fx === 'data' || (fx && typeof fx === 'object') || (o.noExt && !o.p.has(key))) { this.mayThrow(); v = o.p.has(key) ? unk(LOST) : { t: 'unk', node: LOST, miss: true }; }
       }
-      if (o && o.frozen) fail();
+      // (A frozen array, written: not followed.)
+      if (o && o.frozen) { this.mayThrow(); this.lose(o); return; }
       // The global object's properties are the global variables.
       if (o === this.globalObj) { this.put(this.global.vars, key, v); return; }
       // (`arguments[i]`: the write is followed to the parameter below.)
@@ -3919,7 +3922,7 @@ const JsEval = (() => {
       const acc = dp.has('get') || dp.has('set');
       if (acc && (dp.has('value') || dp.has('writable'))) fail();
       const had = o.p.has(key);
-      if (o.noExt && !had) fail();
+      if (o.noExt && !had) return false;
       const flag = (n, dflt) => (dp.has(n) ? truthy(dp.get(n)) : dflt);
       const en = flag('enumerable', had), co = flag('configurable', had);
       const wr = acc ? false : flag('writable', had);
@@ -3936,7 +3939,8 @@ const JsEval = (() => {
     // Object.freeze / seal / preventExtensions: an object's properties
     // not written (freeze) nor deleted (both), and none added (all
     // three); an array not changed at all (`frozen`: what would change it
-    // is not followed).
+    // is not followed). (The marks stay where an arm made them: what such
+    // a write leaves is then not known, `setProp`.)
     restrict(o, how) {
       if (isT(o, 'arr')) { o.frozen = true; return true; }
       if (!(isT(o, 'obj') || isT(o, 'fn'))) return isPrim(o);
@@ -4263,7 +4267,7 @@ const JsEval = (() => {
       if (isT(o, 'arr')) {
         const arr = o.a;
         // (A frozen array, changed: the engine throws, or leaves it.)
-        if (o.frozen && MUTATING.has(key)) fail();
+        if (o.frozen && MUTATING.has(key)) { this.lose(o); fail(); }
         if ((this.writes || this.journal || this.retJs.length) && MUTATING.has(key)) this.touch(o);
         // (`arguments` changed in bulk: the parameters it aliases.)
         if (o.alias && MUTATING.has(key)) this.aliasWrite(o, -1);

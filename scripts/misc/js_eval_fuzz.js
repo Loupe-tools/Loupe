@@ -173,6 +173,16 @@ function stmtA(d, inLoop, inFn, labels) {
     "var hh = [1, , 3]; b = Object.keys(hh).join() + (1 in hh);", "var dd = [1, 2, 3]; if (t) delete dd[1]; b = Object.keys(dd).join();",
     "var ap = ['h', 't']; Array.prototype.push.apply(ap, ['t', 'p']); b = ap.join('');", "var oa = { u: 'x' }; Object.assign(oa, { u: 'y' }); b = oa.u;",
     "var nn = 5; nn -= t; b = 'n' + nn;", "var ii = t ? 1 : 0; ii += 2; b = ii < 3 ? 'lt' : 'ge';", "o.c = 4; o.c *= t; b = '' + o.c;", "var jj = t2 ? 1 : 0; jj++; b = jj > 1 ? 'G' : 'L';",
+    // Conversions whose hooks write (`hw`), of an array that arms leave
+    // not known (`ja`); `== null` on objects; a tagged template; getters
+    // and setters, data properties, freeze and assign through the
+    // built-ins; JSON with a callback.
+    "b = hw + '';", "b = String(hw) + cnt;", "o[hw] = 1; b = '' + cnt;", "if (hw == null) b = 'N';", "if (hw != undefined) b += 'D';", "b = (hw == 'H') + '' + cnt;",
+    "if (t) ja.push(1); b = ja + '' + cnt;", "b = tg`x${hw}y${a}`;",
+    "b = gp.v;", "gp.v = '" + pick('ST') + "';", "b = Object.keys(gp).join() + cnt;",
+    "Object.defineProperty(o, 'k', { value: '" + pick('DE') + "' });", "Object.defineProperty(o, 'd', { value: '" + pick('FG') + "', enumerable: " + pick(['true', 'false']) + ", writable: true, configurable: true });",
+    "Object.defineProperty(o, 'g', { get: function () { cnt++; return 'gg'; }, configurable: true });", "Object.assign(o, { k: 'as', j: t2 });", "Object.freeze(o);", "Object.freeze(arr);",
+    "b = JSON.stringify({ x: a }, function (k, v) { cnt++; return v; });", "JSON.parse('{\"x\":1}', function (k, v) { a += 'j'; return v; });",
   ];
   if (rnd() < 0.35) {
     const r0 = rnd();
@@ -227,6 +237,10 @@ function prog() {
       + "function nz() { if (t) return 0; return -0; }\n"
       + "var tq = { valueOf: function () { return 'V'; }, toString: function () { return 'T'; } }, nq = { valueOf: function () { return 2; } };\n"
       + "var kq = { toString: function () { cnt++; return 'kq'; } };\n"
+      + "var hw = { toString: function () { cnt++; a += 'h'; return 'H'; } }, ja = [];\n"
+      + "function Ux(p) { this.p = p; } Ux.prototype.toString = function () { a += 'u'; return 'U'; };\n"
+      + "function tg(s, x, y) { return typeof x + y + s.length; }\n"
+      + "var gp = {}; Object.defineProperty(gp, 'v', { get: function () { cnt++; return 'g' + cnt; }, set: function (x) { a += x; }, enumerable: true, configurable: true });\n"
       + "function tf(p) { try { if (p.length > 40) WScript.Probe(); return p + 'f'; } catch (e) { return p; } }\n"
       + "function pg() { if (t > 3) return 'r3'; if (t2 === 'zz') return 'zz'; if (!t && t !== 0) return 'nn'; return 'pg' + t2.length; }\n"
       + "function pr(p) { " + Array.from({ length: 6 }, (_, i) => 'if (t > ' + (i + 2) + ") return p + '" + i + "'; ").join('') + "return p + 'R'; }\n"

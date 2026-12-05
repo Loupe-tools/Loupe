@@ -477,17 +477,20 @@ test('JS: == with null or undefined converts nothing; a tag gets its values unco
 test('JS defineProperty, assign, freeze: the property they name; refused writes not followed (node)', () => {
   const tail = "\nWScript.Echo('=' + r);";
   const cases = [
-    ["var o = {}; Object.defineProperty(o, 'x', { value: 1 }); o.x = 2; r += o.x;", '=1'],
+    ["var o = {}; Object.defineProperty(o, 'x', { value: 1 }); r += o.x;", '=1'],
+    ["var o = {}; Object.defineProperty(o, 'x', { value: 1 }); o.x = 2; r += o.x;", null],
     ["var o = {}; Object.defineProperty(o, 'x', { value: 1, writable: true, enumerable: true, configurable: true }); o.x = 2; r += o.x + Object.keys(o).join();", '=2x'],
-    ["var P = {}; Object.defineProperty(P, 'x', { value: 'p' }); function C() {} C.prototype = P; var c = new C(); c.x = 'q'; r += c.x;", '=p'],
+    ["var P = {}; Object.defineProperty(P, 'x', { value: 'p' }); function C() {} C.prototype = P; var c = new C(); c.x = 'q'; r += c.x;", null],
     ["var t = {k: 0}; Object.assign(t, {a: 'x'}, null, {b: 'y', a: 'z'}); r += t.a + t.b + t.k + Object.keys(t);", '=zy0k,a,b'],
     ["var o = {}; Object.defineProperty(o, 'toString', { value: function () { r += 'T'; return 's'; } }); r += o + '';", '=s'],
     ["var o = {}; Reflect.defineProperty(o, 'x', { value: 'R', enumerable: true }); r += o.x + Object.keys(o);", '=Rx'],
     ["var o = {}; Reflect.set(o, 'x', 'S'); r += o.x;", '=S'],
-    ["var o = {a: 'h'}; Object.freeze(o); o.a = 'x'; o.b = 'y'; r += o.a + o.b;", '=hundefined'],
-    ["var a = ['h', 't']; Object.freeze(a); a[0] = 'q'; r += a.join();", '=h,t'],
+    ["var o = {a: 'h'}; Object.freeze(o); o.a = 'x'; o.b = 'y'; r += o.a + o.b;", null],
+    ["var a = ['h', 't']; Object.freeze(a); a[0] = 'q'; r += a.join();", null],
     ["var o = {}; var d = {}; d.value = 'A'; d.enumerable = true; Object.defineProperty(o, 'x', d); r += o.x + Object.keys(o);", '=Ax'],
-    // An accessor: the property not known, its getter and setter run as arms.
+    // A write the engine refuses (not writable, frozen, an accessor's):
+    // not known, as the mark may come from an arm (node: 1, p, hundefined,
+    // h,t above). An accessor: its getter and setter run as arms.
     ["var n = 0; var o = {}; Object.defineProperty(o, 'x', { set: function (v) { n = v; } }); o.x = 5; r += n;", null],
     ["var n = 0; var o = {}; Object.defineProperty(o, 'x', { get: function () { n++; return 'g'; } }); var a = o.x; r += n;", null],
     // Not enumerable: the names not listed (node: 0{}); in an arm: not known.

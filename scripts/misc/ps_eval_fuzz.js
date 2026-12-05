@@ -81,6 +81,13 @@ function simple(d) {
     "foreach ($q in $args) { foreach ($q2 in $args) { $a = fxt $a } }", "foreach ($q in $args) { foreach ($q2 in $args) { foreach ($q3 in $args) { $c2 = fxt $a } } }",
     "$b = pg", "$a = pr $a", "$sb2 = [Text.StringBuilder]::new($a); [void]$sb2.Append(','); $sb2.Length = $sb2.Length - 1; $b = $sb2.ToString()",
     "$t4 = { $script:a += 'I'; $null = 'abc'.Substring(" + pick(['1', '5']) + "); $script:a += 'J' }; $null = $t4.InvokeReturnAsIs()",
+    // Aliases set in a function, a script block, an arm, removed; a
+    // function of the same name; a void method's output; throw.
+    "Set-Alias fa fb", "function sa { Set-Alias fa fb }; sa", "& { Set-Alias fa fb }", "function sg { Set-Alias fa fb -Scope Global }; sg",
+    "Set-Alias fa fb; Remove-Item alias:fa", "$alias:fa = 'fb'", "if (" + U() + ") { Set-Alias fa fb }", "$b = fa", "$a += (fa)",
+    "$b = [string]@($l.RemoveAt(0)).Count", "function fv { $l.Clear(); 'v' }; $b = [string](fv).Length",
+    "if (" + U() + ") { throw 'u' }; $a += 'w'", "$a += 'p'; throw 't'; $a += 'q'",
+    "function fe { [CmdletBinding()] param() if (" + U() + ") { throw 'x' }; $script:a += 'E' }; fe -ErrorAction " + pick(['SilentlyContinue', 'Stop', 'Ignore', 'Continue']),
   ];
   return pick(opts);
 }
@@ -102,6 +109,8 @@ function stmt(d, inLoop, inFn) {
   if (r < 0.92) return '$sb = { ' + block(d + 1, false, false) + ' }; ' + pick(['& $sb', '. $sb', '$null = $sb.Invoke()']);
   if (r < 0.95) return '$e = ' + pick(['$a', '$h.k', "'k'"]) + '; if ($e -eq ' + L() + ') { ' + block(d + 1, inLoop, inFn) + ' }';
   if (r < 0.96) return 'switch (@(' + pick(["'x', 'y'", '$a, $b', '1, $n']) + ')) { ' + pick(["'x'", '1', "'s'"]) + ' { ' + block(d + 1, inLoop, inFn) + ' } default { ' + block(d + 1, inLoop, inFn) + ' } }';
+  // A switch over values with a guard in a case: what follows it.
+  if (r < 0.965) return 'switch ' + pick(['', '-Regex ', '-Wildcard ']) + "(@('x', 'y', 'z')) { 'x' { $a += $_; if (" + U() + ') { ' + pick(['break', 'continue', 'exit', 'return', "throw 'w'"]) + " } } 'y' { $a += $_ } default { $a += 'd' + $_ } }";
   if (r < 0.97) return '$v = if (' + U() + ") { 'Y' } else { $a }; $a += $v";
   if (r < 0.98) return '$a = ' + pick(['$a', '$h.k']) + ' + $(if (' + U() + ") { 'T' } else { 'F' })";
   return simple(d);
@@ -122,7 +131,8 @@ function prog() {
     + "function pg { if ($n -gt 3) { return 'r3' }; if ($t2 -eq 'zz') { return 'zz' }; if (-not $n -and $n -ne 0) { return 'nn' }; 'pg' + $t2.Length }\n"
     + 'function pr { param($p) ' + Array.from({ length: 5 }, (_, i) => 'if ($n -gt ' + (i + 2) + ") { return $p + '" + i + "' }; ").join('') + "$p + 'R' }\n"
     + guards
-    + (rnd() < 0.15 ? "$ErrorActionPreference = '" + pick(['Stop', 'SilentlyContinue', 'Continue']) + "'\n" : '');
+    + "function fa { 'A' }; function fb { 'B' }\n"
+    + (rnd() < 0.25 ? "$ErrorActionPreference = '" + pick(['Stop', 'SilentlyContinue', 'Continue', 'Ignore']) + "'\n" : '');
   return head + block(0, false, false) + '\n' + block(0, false, false) + '\n'
     + ['$a', '$b', '$h.k', '$h.j', "($l -join ',')", "($arr -join ',')", '$o.k'].map(e => "Write-Output ('OUT:' + " + e + ')\n').join('');
 }
