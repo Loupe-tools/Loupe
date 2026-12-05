@@ -264,6 +264,21 @@ const PARSER_LIMITS = Object.freeze({
   AUTOIT_MAX_LISTED:               2_000,
   AUTOIT_MAX_MEMBERS:              2_000,
 
+  // ── What an executable carries (src/exe-contents.js) ─────
+  // A PE / ELF / Mach-O lists the files it carries for the contents
+  // scan: its readers' (.NET, Python, AutoIt), then resource leaves and
+  // the bytes past its image that no reader read.
+  //   EXE_MAX_MEMBERS         files listed for the contents scan, all
+  //                           sources together (which analyses at most
+  //                           INNER_MAX_FILES); past it the rest are not
+  //                           listed and the findings say how many.
+  //   EXE_RESOURCE_MIN_BYTES  an RCDATA, HTML, named or unknown-type
+  //                           resource without a file's magic is a file
+  //                           it carries from this size (with a magic, at
+  //                           any size).
+  EXE_MAX_MEMBERS:                 2_000,
+  EXE_RESOURCE_MIN_BYTES:          16 * 1024,
+
   // ── RAR 5 listing (src/renderers/rar-renderer.js) ─────────
   //   RAR5_NAME_MAX      bytes of one member name decoded (RAR 5's own
   //                      limit is 2 048 characters; a longer one is cut

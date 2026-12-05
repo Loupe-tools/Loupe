@@ -1178,10 +1178,21 @@ class ElfRenderer {
       {
         const py = this._findings && this._findings.pythonInfo;
         if (py && typeof PythonView !== 'undefined') {
-          const pyMembers = (this._findings._innerFiles || []).filter(e => e && e._py);
+          const pyMembers = (this._findings._innerFiles || []).filter(e => e && e.source === 'python');
           for (const c of PythonView.sections(py, this, { members: pyMembers })) wrap.appendChild(c);
         }
       }
+
+      // ── What it carries past its image ──────────────────────────────
+      // (src/exe-contents.js, src/renderers/exe-contents-view.js)
+      try {
+        const info = this._findings && this._findings.exeInfo;
+        if (info && typeof ExeContentsView !== 'undefined') {
+          const members = (this._findings._innerFiles || []).filter(e => e && (e.source === 'resource' || e.source === 'overlay'));
+          const card = ExeContentsView.section(info.contents, this, { members, bytes });
+          if (card) wrap.appendChild(card);
+        }
+      } catch (_) { /* the card shows the analysis; the report says the same */ }
 
       // ── Overlay (appended payload past end-of-image) ───────────────
       try {
@@ -1873,7 +1884,9 @@ class ElfRenderer {
   //  Security analysis — returns standard findings object
   // ═══════════════════════════════════════════════════════════════════════
 
-  analyzeForSecurity(buffer, fileName) {
+  // `opts.claims`: regions of the file read before the analysis (a ZIP
+  // appended to it; src/render-route.js).
+  analyzeForSecurity(buffer, fileName, opts) {
     const bytes = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer);
     const findings = {
       risk: 'low',
@@ -2402,15 +2415,18 @@ class ElfRenderer {
       findings.autoExec = ['ELF parsing partially failed: ' + e.message];
     }
 
-    // ── Python packed into the program (src/renderers/python-packed.js) ─
-    // A PyInstaller archive (or py2exe's script resource): its entry
-    // scripts, modules and bundled files are members the contents scan
-    // analyses; what it is goes on the report node (`pythonInfo`).
-    try {
-      if (typeof PythonPacked !== 'undefined') PythonPacked.apply(findings, bytes, { format: 'elf' });
-    } catch (e) {
-      if (e && e.name === 'AbortError') throw e;
-      analysisIncomplete(findings, 'the Python program packed into it could not be read', e.message, 'medium');
+    // ── What it carries (src/exe-contents.js) ──────────────────────────
+    // A Python program packed into it (PyInstaller's archive), then the
+    // bytes past the image no reader read: members the contents scan
+    // analyses by their bytes; what it is goes on the report node.
+    if (typeof ExeContents !== 'undefined') {
+      const elf = findings.elfInfo;
+      const oStart = elf ? this._computeOverlayStart(elf) : 0;
+      ExeContents.apply(findings, bytes, {
+        format: 'elf', elf,
+        overlay: oStart > 0 && oStart < bytes.length ? [oStart, bytes.length] : null,
+        claims: (opts && opts.claims) || [],
+      });
     }
 
     // Stash the completed findings on the instance so render() — which

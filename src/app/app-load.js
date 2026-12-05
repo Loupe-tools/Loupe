@@ -1489,12 +1489,14 @@ extendApp({
     // _loadFile() because `RenderRoute.run` allocates a fresh
     // `currentResult` skeleton with `binary: null`; a non-binary load
     // simply leaves it null.
-    pe(file, buffer) {
+    pe(file, buffer, rctx) {
       // .xll — Excel add-in; structurally a DLL. The PE renderer's
       // format-heuristics pass picks up xlAutoOpen / xlAutoClose so the
       // sidebar / Summary / YARA pass all flag the XLL class correctly.
       const r = new PeRenderer();
-      this.findings = r.analyzeForSecurity(buffer, file.name);
+      // A ZIP appended to it, already read as ZIP readers read it
+      // (RenderRoute._readZip): the program's own listing leaves it out.
+      this.findings = r.analyzeForSecurity(buffer, file.name, { claims: (rctx && rctx.exeClaims) || [] });
       this.currentResult.binary = { format: 'pe', parsed: r._parsed || null };
       // Pin yaraBuffer to the raw PE bytes. The renderer's `_rawText`
       // is the extracted-strings list, which begins with whichever
@@ -1514,9 +1516,11 @@ extendApp({
       this._wireInnerFileListener(docEl, file.name);
       return { docEl };
     },
-    elf(file, buffer) {
+    elf(file, buffer, rctx) {
       const r = new ElfRenderer();
-      this.findings = r.analyzeForSecurity(buffer, file.name);
+      // A ZIP appended to it, already read as ZIP readers read it
+      // (RenderRoute._readZip): the program's own listing leaves it out.
+      this.findings = r.analyzeForSecurity(buffer, file.name, { claims: (rctx && rctx.exeClaims) || [] });
       this.currentResult.binary = { format: 'elf', parsed: r._parsed || null };
       // Pin yaraBuffer to raw ELF bytes — every rule in
       // `elf-threats.yar` gates on `uint32(0) == 0x464C457F`, which
@@ -1529,9 +1533,11 @@ extendApp({
       this._wireInnerFileListener(docEl, file.name);
       return { docEl };
     },
-    macho(file, buffer) {
+    macho(file, buffer, rctx) {
       const r = new MachoRenderer();
-      this.findings = r.analyzeForSecurity(buffer, file.name);
+      // A ZIP appended to it, already read as ZIP readers read it
+      // (RenderRoute._readZip): the program's own listing leaves it out.
+      this.findings = r.analyzeForSecurity(buffer, file.name, { claims: (rctx && rctx.exeClaims) || [] });
       this.currentResult.binary = { format: 'macho', parsed: r._parsed || null };
       // Pin yaraBuffer to raw Mach-O bytes — every rule in
       // `macho-threats.yar` gates on the magic-byte set

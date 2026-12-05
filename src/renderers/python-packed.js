@@ -751,7 +751,7 @@ cffi _cffi_backend pycparser greenlet gevent eventlet tornado flask werkzeug its
         + fmt(g.stdlib) + ' standard library, ' + fmt(g.pyinstaller) + ' PyInstaller)';
     }
     const members = innerFiles(m, b);
-    for (const e of members) e._py = true;
+    for (const e of members) e.source = 'python';
     if (members.length) findings._innerFiles = (Array.isArray(findings._innerFiles) ? findings._innerFiles : []).concat(members);
     const what = m.packer === 'py2exe' ? 'the py2exe script resource' : m.packer.startsWith('Nuitka') ? 'the Nuitka program' : 'the PyInstaller archive';
     const probs = (m.problems || []).concat(m.pyz ? m.pyz.problems : []);
