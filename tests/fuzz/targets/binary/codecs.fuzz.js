@@ -9,7 +9,16 @@
 // through SevenZFolder). Every stream is read to its end in slices whose
 // sizes also come from the input. Invariants: no throw; every chunk is
 // 1..max bytes; output never passes the decode budget; a stop has a known
-// code and a message, and the stream stays stopped with the same error.
+// code and a message, and the stream stays stopped with the same error;
+// a deadline is kept (the clock is read per unit of work).
+//
+// Modes that amplify the input, to reach the shapes that cost: '7zrep'
+// repeats a unit of the input into a header of up to 4 MiB (a million
+// records, a million folders), plain or behind a Copy coder; '7zgraph'
+// reads a folder graph from the input (coders, bind pairs, sizes up to
+// 1 GiB, LZMA fed by LZMA) and decodes it with the real hold and window
+// limits — a graph check() refuses must decode nothing; 'xzrep' repeats a
+// block up to 200,000 times under a 300 ms deadline.
 // ════════════════════════════════════════════════════════════════════════════
 
 const fs = require('node:fs');
@@ -18,7 +27,41 @@ const { defineFuzzTarget } = require('../../helpers/harness.js');
 
 const CODES = new Set(['corrupt', 'truncated', 'window', 'budget', 'time', 'unsupported']);
 const BUDGET = 4 * 1024 * 1024;
-const MODES = ['alone', 'raw', 'lzma2', 'xz', 'filter', 'bcj2', '7z', 'delta'];
+const MODES = ['alone', 'raw', 'lzma2', 'xz', 'filter', 'bcj2', '7z', 'delta', '7zrep', '7zgraph', 'xzrep'];
+const DEADLINE_MS = 2000;
+const SLACK_MS = 1500;
+
+// UINT64 as 7z writes it.
+function num(v) {
+  for (let e = 0; e <= 8; e++) {
+    if (e < 8 && v >= Math.pow(2, 8 * e + 7 - e)) continue;
+    const out = [((0xFF00 >> e) & 0xFF) | (e < 8 ? Math.floor(v / Math.pow(2, 8 * e)) : 0)];
+    for (let i = 0; i < e; i++) out.push(Math.floor(v / Math.pow(2, 8 * i)) & 0xFF);
+    return out;
+  }
+  return [];
+}
+
+// A 7z archive with `packed` after the signature header and `header` as
+// its end header (the CRCs are not checked by the reader: left zero).
+function archive7z(packed, header) {
+  const out = new Uint8Array(32 + packed.length + header.length);
+  out.set([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, 0, 4]);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(12, packed.length, true);
+  dv.setUint32(20, header.length, true);
+  out.set(packed, 32);
+  out.set(header, 32 + packed.length);
+  return out;
+}
+
+// `unit` repeated to `n` bytes after `head`.
+function repeat(head, unit, n) {
+  const out = new Uint8Array(head.length + n);
+  out.set(head);
+  if (unit.length) for (let o = head.length; o < out.length; o += unit.length) out.set(unit.subarray(0, Math.min(unit.length, out.length - o)), o);
+  return out;
+}
 
 const fuzz = defineFuzzTarget({
   modules: [
@@ -39,14 +82,19 @@ const fuzz = defineFuzzTarget({
   perIterBudgetMs: 5_000,
 
   onIteration(ctx, data) {
-    const { Codecs, CodecBudget, Lzma, Filters, Xz, SevenZRenderer } = ctx;
+    const { Codecs, CodecBudget, Lzma, Filters, Xz, SevenZRenderer, SevenZFolder } = ctx;
     if (!Lzma || !Xz || !Filters) throw new Error('harness: codecs not exposed');
     const b = data instanceof Uint8Array ? data : new Uint8Array(data);
     if (b.length < 2) return;
     const mode = MODES[b[0] % MODES.length];
     const rest = b.subarray(1);
     const budget = new CodecBudget(BUDGET);
-    const opts = { budget, maxWindow: 1 << 20 };
+    const t0 = Date.now();
+    const opts = { budget, maxWindow: 1 << 20, deadline: t0 + DEADLINE_MS };
+    const intime = (what, ms) => {
+      const dt = Date.now() - t0;
+      if (dt > ms + SLACK_MS) throw new Error(`invariant: ${what} ran ${dt} ms past a ${ms} ms deadline`);
+    };
     const slices = [1 + (b[1] % 7), 4096, 1 << 20];
 
     const drain = (s) => {
@@ -68,6 +116,82 @@ const fuzz = defineFuzzTarget({
       return total;
     };
 
+    if (mode === '7zrep') {
+      if (rest.length < 4) return;
+      const size = Math.min(4 << 20, (1 + ((rest[1] << 8) | rest[2])) * 64);
+      const k = rest[3] % Math.max(1, rest.length - 4);
+      const body = repeat(rest.subarray(4, 4 + k), rest.subarray(4 + k), size);
+      const R = new SevenZRenderer();
+      let arc;
+      if (rest[0] & 1) {
+        // Behind a Copy coder: the encoded-header path, nothing decoded.
+        const rec = [0x17, 0x06, 0x00, 0x01, 0x09, ...num(body.length), 0x00, 0x07, 0x0B, 0x01, 0x00, 0x01, 0x01, 0x00, 0x0C, ...num(body.length), 0x00, 0x00];
+        arc = archive7z(body, Uint8Array.from(rec));
+      } else arc = archive7z(new Uint8Array(0), body);
+      let parsed;
+      try { parsed = R._parse(arc); } catch (_) { return; }
+      if (!Array.isArray(parsed.files) || parsed.files.length > 10000) throw new Error('invariant: listing malformed or over the entry cap');
+      intime('a repeated header', DEADLINE_MS);
+      return;
+    }
+    if (mode === '7zgraph') {
+      if (rest.length < 8) return;
+      let at = 0;
+      const next = () => rest[at++ % rest.length];
+      const ids = ['00', '030101', '21', '03030103', '0303011b', '03', '0a', '06f10701', 'ff', '030401'];
+      const nc = 1 + (next() % 6);
+      const coders = [];
+      let nIn = 0, nOut = 0;
+      for (let i = 0; i < nc; i++) {
+        const id = ids[next() % ids.length];
+        const ni = id === '0303011b' ? 4 : (id === 'ff' ? 1 + (next() % 4) : 1);
+        let props = new Uint8Array(0);
+        if (id === '030101') props = Uint8Array.of(0x5D, 0, 0, next() & 0x7F, next() & 0x0F);
+        else if (id === '21') props = Uint8Array.of(next() % 41);
+        coders.push({ id, props, nIn: ni, nOut: 1 });
+        nIn += ni; nOut += 1;
+      }
+      const bindPairs = [];
+      for (let i = 0; i < nOut - 1; i++) bindPairs.push([next() % nIn, next() % nOut]);
+      const packed = [];
+      for (let i = 0; i < nIn - bindPairs.length && i < 8; i++) packed.push(next() % nIn);
+      const unpackSizes = [];
+      for (let i = 0; i < nOut; i++) unpackSizes.push(next() & 1 ? Math.pow(2, next() % 31) : next() * 97);
+      const folder = { coders, bindPairs, packed, unpackSizes };
+      const data = rest.subarray(Math.min(rest.length, 32));
+      const packs = packed.map((_, i) => data.subarray(Math.floor(data.length * i / packed.length), Math.floor(data.length * (i + 1) / packed.length)));
+      const gb = new CodecBudget(BUDGET);
+      const gopts = { budget: gb, deadline: t0 + DEADLINE_MS };
+      const refused = SevenZFolder.check(folder, gopts);
+      const s = SevenZFolder.open(folder, packs, gopts);
+      let c, n = 0;
+      while ((c = s.read(1 << 20)) !== null) { n += c.length; if (n > 4 * BUDGET) break; }
+      if (refused && gb.used !== 0) throw new Error('invariant: a refused folder decoded ' + gb.used + ' bytes');
+      if (gb.used > BUDGET) throw new Error('invariant: budget overspent');
+      intime('a folder graph', DEADLINE_MS);
+      return;
+    }
+    if (mode === 'xzrep') {
+      if (rest.length < 4) return;
+      const unit = rest.subarray(3);
+      const count = Math.min(200000, 1 + ((rest[0] << 8) | rest[1]) * 4);
+      const hdr = Uint8Array.of(0x02, 0x00, 0x21, 0x01, rest[2] % 41, 0, 0, 0);
+      const crc = Codecs.crc32(hdr);
+      const block = new Uint8Array(12 + unit.length + ((4 - (unit.length % 4)) % 4));
+      block.set(hdr);
+      block.set([crc & 0xFF, (crc >>> 8) & 0xFF, (crc >>> 16) & 0xFF, crc >>> 24], 8);
+      block.set(unit, 12);
+      const total = Math.min(4 << 20, 12 + block.length * count);
+      const xz = new Uint8Array(total + 16);
+      xz.set([0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00, 0x00, 0x00, 0xFF, 0x12, 0xD9, 0x41]);
+      for (let o = 12; o + block.length <= total; o += block.length) xz.set(block, o);
+      const ms = 300;
+      const s = Xz.decoder(xz, { budget, deadline: t0 + ms });
+      let c;
+      while ((c = s.read(1 << 20)) !== null) { /* drain */ }
+      intime('an xz of repeated blocks', ms);
+      return;
+    }
     if (mode === 'alone') drain(Lzma.alone(rest, opts));
     else if (mode === 'raw') {
       if (rest.length < 7) return;
@@ -99,6 +223,7 @@ const fuzz = defineFuzzTarget({
         throw new Error('invariant: an undecoded header says nothing about why');
       }
     }
+    intime(mode, DEADLINE_MS);
   },
 });
 
@@ -113,6 +238,14 @@ for (const name of fs.readdirSync(DIR).sort()) {
   else if (name.endsWith('.lzma')) add('alone', buf);
   else if (name.endsWith('.lzma2')) add('lzma2', Buffer.concat([Buffer.from([24]), buf]));
   else if (name.endsWith('.7z')) add('7z', buf);
+}
+{
+  // Amplifying modes: a million empty-stream records; a run of Copy
+  // folders; a graph of LZMA fed by LZMA; one-byte xz blocks.
+  add('7zrep', Buffer.from([0, 0xFF, 0xFF, 3, 0x01, 0x05, 0x10, 0x0E, 0x00]));
+  add('7zrep', Buffer.from([1, 0x40, 0x00, 11, 0x17, 0x06, 0x00, 0x01, 0x09, 0x01, 0x00, 0x07, 0x0B, 0xFF, 0x00, 0x01, 0x01, 0x00]));
+  add('7zgraph', Buffer.from([2, 1, 1, 0x20, 0, 1, 0x7F, 0x0F, 0, 0, 1, 26, 1, 26, 1, 26, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 0, 0, 0, 0, 0, 0, 0, 0]));
+  add('xzrep', Buffer.from([0xFF, 0xFF, 0, 0x01, 0x00, 0x00, 0x41, 0x00]));
 }
 {
   const code = fs.readFileSync(path.join(DIR, 'xz-x86.xz')).subarray(0, 4096);

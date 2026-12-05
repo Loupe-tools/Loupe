@@ -3,10 +3,12 @@
 // in the test itself (nothing checked in): the shapes an independent review
 // of the codecs found costly, and their neighbours.
 //
-//   lzma(parts, dictSize)  an LZMA stream (raw, 7z coder 030101) of parts:
+//   lzma(parts, dictSize, ring)  an LZMA stream (raw, 7z coder 030101) of parts:
 //                          Uint8Array (literals) or { dist, len } (a copy
 //                          from dist + 1 back: runs and repeated periods).
-//                          → { bytes, props, size }
+//                          `ring`: keep only that much output while
+//                          building (a large stream in little memory).
+//                          → { bytes, props, size, output (null with ring) }
 //   archive(packs, record) a 7z archive: signature header, the packed
 //                          streams, the end header `record` (bytes).
 //   plain(body)            a 7z archive whose header is `body` (plain).
@@ -33,13 +35,13 @@ const cat = (list) => {
 const u8 = (a) => (a instanceof Uint8Array ? a : Uint8Array.from(a));
 const le32 = (v) => [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF, (v >>> 24) & 0xFF];
 
-function lzma(parts, dictSize) {
-  const c = new LzmaCraft();
+function lzma(parts, dictSize, ring) {
+  const c = new LzmaCraft({ ring });
   for (const p of parts) {
     if (p instanceof Uint8Array || Array.isArray(p)) for (const b of p) c.lit(b);
     else c.run(p.dist, p.len);
   }
-  return { bytes: c.finish(), props: c.props(dictSize || (1 << 20)), size: c.output.length, output: c.output };
+  return { bytes: c.finish(), props: c.props(dictSize || (1 << 20)), size: c.size, output: c.output };
 }
 
 function archive(packs, record) {
@@ -72,10 +74,10 @@ const hexOf = (b) => Buffer.from(b).toString('hex');
 
 function encoded(parts, o) {
   const opt = o || {};
-  const z = lzma(parts, opt.dict);
+  const z = lzma(parts, opt.dict, opt.ring);
   const size = opt.size !== undefined ? opt.size : z.size;
   const folder = { coders: [{ id: '030101', props: hexOf(z.props), nIn: 1, nOut: 1 }], bindPairs: [], packed: [0], unpackSizes: [size] };
-  const crc = opt.crc === false ? null : (opt.crc !== undefined ? opt.crc : V.crc32(z.output));
+  const crc = opt.crc === false || !z.output ? null : (opt.crc !== undefined ? opt.crc : V.crc32(z.output));
   return { bytes: archive([z.bytes], record([z.bytes], folder, { crc })), size: z.size, output: z.output };
 }
 

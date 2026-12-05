@@ -14,6 +14,9 @@
 //   Filters.delta(src, { distance }, opts)  7z 03, xz 0x03 (distance 1..256)
 //   Filters.bcj2(main, call, jump, rc, { outSize }, opts)     7z 0303011B
 //
+// BCJ2 is given its size by 7z; without one, a jump opcode that ends the
+// data has no way to say it has no conversion bit, and the stream may stop
+// as 'corrupt' after handing out all of its bytes.
 // `src` (and BCJ2's inputs) are codec streams or Uint8Arrays. `start` is the
 // optional start offset (the 4-byte property). The simple filters keep at
 // most 16 bytes back until more input comes; at the end of their input the

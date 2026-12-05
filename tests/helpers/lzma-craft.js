@@ -74,12 +74,19 @@ class LzmaCraft {
     this.rc = new RangeEncoder();
     this.state = 0;
     this.reps = [0, 0, 0, 0];
-    this._out = new Uint8Array(4096);
+    // opts.ring: keep only the last `ring` bytes of output (enough for the
+    // distances used), so a stream of gigabytes is built in kilobytes;
+    // `output` is then null and `size` the length.
+    this._ring = o.ring > 0 ? o.ring : 0;
+    this._out = new Uint8Array(this._ring || 4096);
     this._n = 0;
   }
-  /** What a decoder must produce. */
-  get output() { return this._out.subarray(0, this._n); }
+  /** What a decoder must produce (null with `ring`). */
+  get output() { return this._ring ? null : this._out.subarray(0, this._n); }
+  get size() { return this._n; }
+  _at(i) { return i < 0 || i < this._n - this._out.length ? 0 : this._out[this._ring ? i % this._ring : i]; }
   _push(b) {
+    if (this._ring) { this._out[this._n++ % this._ring] = b; return; }
     if (this._n === this._out.length) {
       const w = new Uint8Array(this._out.length * 2);
       w.set(this._out);
@@ -134,18 +141,17 @@ class LzmaCraft {
   }
   _copy(dist, n) {
     for (let k = 0; k < n; k++) {
-      const at = this._n - dist - 1;
-      this._push(at >= 0 ? this._out[at] : 0);
+      this._push(this._at(this._n - dist - 1));
     }
   }
   lit(byte) {
     const ps = this._posState();
     this.rc.bit(this.p, IS_MATCH + (this.state << 4) + ps, 0);
     const pos = this._n;
-    const prev = pos ? this._out[pos - 1] : 0;
+    const prev = pos ? this._at(pos - 1) : 0;
     const base = LITERAL + 0x300 * (((pos & ((1 << this.lp) - 1)) << this.lc) + (prev >>> (8 - this.lc)));
     let sym = 1, same = this.state >= 7;
-    const mb = same ? (this._out[pos - this.reps[0] - 1] || 0) : 0;
+    const mb = same ? this._at(pos - this.reps[0] - 1) : 0;
     for (let k = 7; k >= 0; k--) {
       const b = (byte >>> k) & 1;
       if (same) {
@@ -201,7 +207,7 @@ class LzmaCraft {
       first = false;
       left -= k;
     }
-    if (left === 1) { if (first) this.lit(this._out[this._n - dist - 1] || 0); else this.shortRep(); }
+    if (left === 1) { if (first) this.lit(this._at(this._n - dist - 1)); else this.shortRep(); }
     return this;
   }
   end() {
