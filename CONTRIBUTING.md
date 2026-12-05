@@ -937,17 +937,38 @@ keep:
   values). A conversion takes the specification's hint (text calls the
   script's `toString` first, a number its `valueOf`), a property name is
   made once where the engine makes it, and one the engine may or may
-  not make (the other side not known) runs as an arm (`convMaybe`). A
-  write that cannot be carried out leaves its object not known; a
-  built-in the model does not have (`Object.assign`, `Reflect.set`)
-  leaves what it is handed not known. PowerShell functions an arm
-  defines are merged the same way (`alts`); PowerShell objects are
-  numbered as they are made (`born`), so what an arm makes and changes
-  leaves nothing to merge and a loop around it settles. In PowerShell the
-  rest of a list after a statement that may have left it runs once:
-  as it is after one that may only end the script (`exit`, a `throw` no
-  `try` takes), its writes not known after the list otherwise; a
-  prologue of guards costs what it reads. Code that could have written anything and
+  not make (the other side not known) runs as an arm (`convMaybe`); a
+  conversion of an object no longer known may run any of the script's
+  conversions, each as an arm until a pass changes nothing
+  (`maybeCalls`). `==` with `null` or `undefined` converts nothing. A
+  write that cannot be carried out leaves its object not known. A
+  built-in the model does not have writes what its specification has
+  it write: `Object.defineProperty` the one property (a data
+  descriptor's value; an accessor not known, its getter and setter run
+  as arms where it is read and written; a property not writable,
+  configurable or enumerable, or an object frozen, marked `fixed`, and
+  a write the engine may refuse then leaves the property not known),
+  `Object.assign` the names its known sources hold, those that only
+  read nothing; any other, what it is handed not known. The functions
+  such a built-in is handed (a reviver, a replacer, a comparator) run
+  as arms until they settle, on arguments not known: what code that may
+  have run can write is what it assigns, not every global. PowerShell
+  functions an arm defines are merged the same way (`alts`), and so are
+  aliases, kept among a scope's functions under keys of their own (an
+  alias set in a function or script block is gone when it ends; one an
+  arm, a loop or a `try` may have set is not known). PowerShell objects
+  are numbered as they are made (`born`), so what an arm makes and
+  changes leaves nothing to merge and a loop around it settles. In
+  PowerShell the rest of a list after a statement that may have left it
+  runs once: as it is after one that may only end the script (`exit`, a
+  `throw` no `try` takes and no caller with $ErrorActionPreference
+  SilentlyContinue, Ignore or one not known outlives: `onlyEnds`), its
+  writes not known after the list otherwise; a prologue of guards costs
+  what it reads. A construct that iterates and is left part way (a
+  `switch` over several values, a loop) has not run its remaining
+  passes: they run as passes on unknowns (`switchRest`, `loopUnknown`),
+  never as if done. A `break` or `continue` that may leave a function or
+  script block for a loop around its call stops the evaluation. Code that could have written anything and
   was not run (an arm too deep to run, a loop that does not settle:
   `havoc`) leaves what it can reach unknown, built-ins and what bound
   functions keep included (`loseBuiltins`). A name a script writes on a
