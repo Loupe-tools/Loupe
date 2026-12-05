@@ -648,12 +648,12 @@ class ElfRenderer {
     elf.isGoBinary = false;
     elf.goBuildInfo = null;
 
-    // Signal 1: "\xff Go buildinf:" magic header, carries version + VCS.
-    const magic = new Uint8Array([0xff, 0x20, 0x47, 0x6f, 0x20, 0x62, 0x75, 0x69, 0x6c, 0x64, 0x69, 0x6e, 0x66, 0x3a]);
-    const goIdx = this._findBytesInRange(bytes, magic, 0, bytes.length);
+    // Signal 1: the build-info marker ("\xff Go buildinf:") anywhere; the
+    // build info is read where Go's reader reads it (go-binary.js).
+    const goIdx = this._findBytesInRange(bytes, GoBinary.MAGIC, 0, bytes.length);
     if (goIdx >= 0) {
       elf.isGoBinary = true;
-      elf.goBuildInfo = this._parseGoBuildInfo(bytes, goIdx);
+      elf.goBuildInfo = GoBinary.read(bytes, ElfRenderer._goExe(elf, bytes));
       return;
     }
 
@@ -669,78 +669,38 @@ class ElfRenderer {
     }
   }
 
+  // Where Go's reader (debug/buildinfo) looks for the build info in an
+  // ELF, for GoBinary.read: the `.go.buildinfo` section (by address), or
+  // for Go 1.26 and earlier, with no such section, the first loadable
+  // segment that is writable and not executable. Each read goes through the
+  // first program header (any type) whose [vaddr, vaddr + filesz - 1]
+  // holds its address, as Go walks them (filesz 0 at vaddr 0 wraps to
+  // every address and reads nothing).
+  static _goExe(elf, bytes) {
+    const sec = (elf.sections || []).find(s => s.name === '.go.buildinfo');
+    const seg = (elf.segments || []).find(p => p.type === 1 && (p.flags & 3) === 2);
+    const progs = elf.segments || [];
+    return {
+      section: sec ? { addr: sec.addr, size: sec.size, name: 'its .go.buildinfo section' } : null,
+      segment: seg ? { addr: seg.vaddr, size: seg.memsz, name: 'its first writable segment' } : null,
+      where: '.go.buildinfo section or writable data segment',
+      reader: (addr) => {
+        for (const p of progs) {
+          const hi = p.filesz > 0 ? p.vaddr + p.filesz - 1 : (p.vaddr === 0 ? Infinity : -1);
+          if (p.vaddr <= addr && addr <= hi) {
+            const rel = addr - p.vaddr, off = p.offset + rel;
+            return { off, len: Math.max(0, Math.min(p.filesz - rel, bytes.length - off)) };
+          }
+        }
+        return null;
+      },
+    };
+  }
+
   // Byte-sequence search constrained to [start, end). Returns index or -1.
   _findBytesInRange(bytes, needle, start, end) {
     return LoupeBytes.indexOf(bytes, needle, start, end);
   }
-
-  // Same parser as pe-renderer.js — Go build-info is format-agnostic.
-  _parseGoBuildInfo(bytes, off) {
-    const info = { version: null, path: null, mod: null, vcs: null, revision: null, buildTime: null, settings: {} };
-    if (off + 32 > bytes.length) return info;
-    const flags = bytes[off + 15];
-    const varintMode = !!(flags & 0x02);
-    let cursor = off + 16;
-    const readVarintStr = () => {
-      if (cursor >= bytes.length) return null;
-      // NOTE: accumulate into a plain Number with `* 2**shift` — the obvious
-      // `len |= (b & 0x7f) << shift` is unsafe here because JS `<<` coerces
-      // to signed-32-bit, so any `shift >= 28` silently produces a negative
-      // intermediate and corrupts the length check below. We cap the decoded
-      // length at 65536 regardless, so any shift >= 24 is rejected outright.
-      let len = 0, shift = 0;
-      for (let i = 0; i < 10; i++) {
-        if (cursor >= bytes.length) return null;
-        const b = bytes[cursor++];
-        if (shift >= 24) return null; // varint cannot encode a length > 64 KiB
-        len += (b & 0x7f) * (2 ** shift);
-        if ((b & 0x80) === 0) break;
-        shift += 7;
-      }
-      if (len <= 0 || len > 65536 || cursor + len > bytes.length) return null;
-      const s = new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(cursor, cursor + len));
-      cursor += len;
-      return s;
-    };
-    if (varintMode) {
-      info.version = readVarintStr();
-      const mod = readVarintStr();
-      if (mod && mod.length > 32) {
-        const trimmed = mod.replace(/^\x00+/, '').replace(/(?<![\x00\xff])[\x00\xff]+$/, '');
-        info.mod = trimmed;
-        const settingLines = trimmed.split('\n');
-        for (const line of settingLines) {
-          if (line.startsWith('path\t')) info.path = line.slice(5);
-          else if (line.startsWith('mod\t')) {
-            const parts = line.split('\t');
-            if (parts.length >= 3) info.settings['module'] = parts[1] + ' ' + parts[2];
-          }
-          else if (line.startsWith('build\t')) {
-            const parts = line.slice(6).split('=');
-            if (parts.length === 2) {
-              info.settings[parts[0]] = parts[1];
-              if (parts[0] === 'vcs') info.vcs = parts[1];
-              if (parts[0] === 'vcs.revision') info.revision = parts[1];
-              if (parts[0] === 'vcs.time') info.buildTime = parts[1];
-            }
-          }
-        }
-      }
-    } else {
-      // Pre-1.18 layout — just grab the version via an ASCII scan.
-      const scanEnd = Math.min(off + 4096, bytes.length);
-      for (let i = off + 16; i < scanEnd - 4; i++) {
-        if (bytes[i] === 0x67 && bytes[i + 1] === 0x6f && bytes[i + 2] === 0x31 && bytes[i + 3] === 0x2e) {
-          let end = i;
-          while (end < scanEnd && bytes[end] >= 0x20 && bytes[end] < 0x7f) end++;
-          info.version = this._str(bytes, i, end - i);
-          break;
-        }
-      }
-    }
-    return info;
-  }
-
 
   // ═══════════════════════════════════════════════════════════════════════
   //  Symbol table parser
@@ -992,28 +952,11 @@ class ElfRenderer {
       if (elf.isGoBinary) {
         const fmt = document.createElement('div');
         fmt.className = 'doc-extraction-banner';
-        const g = elf.goBuildInfo || {};
-        const bits = [];
-        if (g.version) bits.push(`<span class="doc-meta-tag">${this._esc(g.version)}</span>`);
-        if (g.path) bits.push(`<span class="doc-meta-tag">path: ${this._esc(g.path)}</span>`);
-        if (g.vcs && g.revision) bits.push(`<span class="doc-meta-tag">${this._esc(g.vcs)}: ${this._esc(g.revision.slice(0, 12))}</span>`);
+        const bits = GoView.badge(elf.goBuildInfo).map(b => `<span class="doc-meta-tag">${this._esc(b)}</span>`);
         fmt.innerHTML = `<div>🐹 <strong>Go binary</strong> ${bits.join(' ')}</div>`;
         wrap.appendChild(fmt);
-
         if (elf.goBuildInfo) {
-          const rows = [];
-          if (g.version) rows.push(['Go Version', g.version]);
-          if (g.path) rows.push(['Main Package', g.path]);
-          if (g.vcs) rows.push(['VCS', g.vcs]);
-          if (g.revision) rows.push(['Revision', g.revision]);
-          if (g.buildTime) rows.push(['Build Time', g.buildTime]);
-          for (const [k, v] of Object.entries(g.settings || {})) {
-            if (k === 'vcs' || k === 'vcs.revision' || k === 'vcs.time') continue;
-            rows.push([k, String(v)]);
-          }
-          if (rows.length) {
-            wrap.appendChild(this._renderSection('🐹 Go Build Info', this._buildTable(['Field', 'Value'], rows)));
-          }
+          for (const c of GoView.sections(elf.goBuildInfo, this)) wrap.appendChild(c);
         }
       }
 
@@ -2272,14 +2215,7 @@ class ElfRenderer {
       // so ordering in the Summary mirrors PE output.
       if (elf.isGoBinary) {
         findings.metadata['Format'] = 'Go Binary';
-        if (elf.goBuildInfo) {
-          if (elf.goBuildInfo.version) findings.metadata['Go Version'] = elf.goBuildInfo.version;
-          if (elf.goBuildInfo.path) findings.metadata['Go Module Path'] = elf.goBuildInfo.path;
-          if (elf.goBuildInfo.vcs && elf.goBuildInfo.revision) {
-            findings.metadata['Go VCS'] = `${elf.goBuildInfo.vcs} ${elf.goBuildInfo.revision.slice(0, 12)}`;
-          }
-          if (elf.goBuildInfo.buildTime) findings.metadata['Go Build Time'] = elf.goBuildInfo.buildTime;
-        }
+        GoBinary.apply(findings, elf.goBuildInfo);
       }
 
       // ── Mirror dylibs + RPATHs + classic-pivot metadata into IOCs ──
