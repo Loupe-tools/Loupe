@@ -144,6 +144,19 @@ test('JS arms: a memoising decoder an arm fills is still known (node: BA)', () =
   jsIs("var cache = {};\nif (" + U + " > 0) cache.k = 'A';\nWScript.Echo(Object.keys(cache).join());", null);
 });
 
+test('JS arms: 0 and -0 from different arms are two values (node: bad / good with no argument, the other with one)', () => {
+  const tail = "\nWScript.Echo('http://' + (1/x > 0 ? 'good' : 'bad') + '.example/');";
+  jsIs('var u = ' + U + ';\nvar x = u ? 0 : -0;' + tail, null);
+  jsIs('var u = ' + U + '; var x = 0;\ntry { x = -0; if (u) throw 1; x = 0; } catch (e) {}' + tail, null);
+  jsIs('var u = ' + U + ';\nfunction f() { if (u) return 0; return -0; }\nvar x = f();' + tail, null);
+  jsIs('var u = ' + U + '; var x;\nif (u) x = 0; else x = -0;' + tail, null);
+  jsIs('var u = ' + U + '; var o = {k: 0};\nif (u) o.k = -0; var x = o.k;' + tail, null);
+  // What both give is still known (node: z, -Infinity, qNaN).
+  jsIs('var u = ' + U + ';\nvar x = u ? 0 : -0;\nWScript.Echo(x === 0 ? "z" : "n");', 'z');
+  jsIs('var x = -1 * 0;\nfunction f(a) { return a; }\nWScript.Echo("w" + (1 / f(x)));', 'w-Infinity');
+  jsIs('var u = ' + U + '; var q = NaN; if (u) q = 0 / 0;\nWScript.Echo("q" + q);', 'qNaN');
+});
+
 test('JS arms: ?:, && and || with writes in their parts are arms (node: b / a, z / b)', () => {
   jsIs("var x = 'z'; var r = [" + U + " ? x = 'a' : x = 'b'];\nWScript.Echo('' + x);", null);
   jsIs("var y = 'z'; var q = [" + U + " && (y = 'b')];\nWScript.Echo('' + y);", null);

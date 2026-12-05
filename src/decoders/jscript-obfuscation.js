@@ -1298,8 +1298,8 @@ const JsEval = (() => {
       try {
         const al = a.alias;
         if (i < 0) { for (let j = 0; j < al.n; j++) this.put(al.vars, al.params[j], unk(LOST)); return; }
-        if (a.a[i] !== v) { this.touch(a); a.a[i] = v; }
-        if (al.vars.get(al.params[i]) !== v) this.put(al.vars, al.params[i], v);
+        if (!Object.is(a.a[i], v)) { this.touch(a); a.a[i] = v; }
+        if (!Object.is(al.vars.get(al.params[i]), v)) this.put(al.vars, al.params[i], v);
       } finally { this.aliasing = false; }
     }
 
@@ -1853,14 +1853,15 @@ const JsEval = (() => {
     }
 
     // An expression evaluated again: is its value the same? Long strings
-    // of the same length are compared as work.
+    // of the same length are compared as work. Numbers as `Object.is`:
+    // 0 and -0 differ (`1 / x` tells them apart), NaN is NaN.
     same(a, v) {
       if (typeof a === 'string' && typeof v === 'string') {
         if (a.length !== v.length) return false;
         if (a.length > 256) this.b.work(a.length);
         return a === v;
       }
-      return a === v || (isUnk(a) && isUnk(v) && sameMay(a.may, v.may));
+      return Object.is(a, v) || (isUnk(a) && isUnk(v) && sameMay(a.may, v.may));
     }
 
     // Values arms left (`vals`, not all the same): one of them each time,
@@ -2885,7 +2886,7 @@ const JsEval = (() => {
         if (k === 'id' || (this.loopDepth > 0 && ((typeof a === 'string' && a.length > 256) || (typeof v === 'string' && v.length > 256)))) node.variant = true;
         else {
           node.vn++;
-          if ((typeof a === 'string' || a !== v) && !this.same(a, v)) node.variant = true;
+          if ((typeof a === 'string' || !Object.is(a, v)) && !this.same(a, v)) node.variant = true;
         }
       }
       // Code inside a loop is loop code, even when this run went round
