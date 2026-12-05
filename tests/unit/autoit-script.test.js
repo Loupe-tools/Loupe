@@ -120,10 +120,17 @@ test('a bare .a3x: detected by its bytes, read whole', () => {
   assert.equal(m.where.size, b.length);
   assert.match(m.script.text, /^#NoTrayIcon\nLocal \$SURL = "https:\/\/cdn\.example\.invalid\/stage2\.a3x"\n/);
   assert.match(m.script.text, /ShellExecute\(@AutoItExe, '\/AutoIt3ExecuteScript "' & @AppDataDir & '\\stage2\.a3x"'\)\n$/);
-  // Not an .a3x: other bytes, a cut header, the header without an entry.
+  // Not an .a3x: other bytes, a cut header.
   assert.ok(!A.isA3x(read('examples/pe/autoit-dropper.exe')));
   assert.ok(!A.isA3x(b.subarray(0, 40)));
-  assert.ok(!A.isA3x(B.concat([b.subarray(0, 40), new Uint8Array(64)])));
+  // The signature without an entry that reads (written with other keys):
+  // an .a3x whose entries are said not to read.
+  const bare = B.concat([b.subarray(0, 40), new Uint8Array(64)]);
+  assert.equal(JSON.stringify(A.a3xHeader(bare)), JSON.stringify({ at: 0, gen: 'EA06', sig: 'standard', magic: 'standard', entries: false }));
+  const f = findings();
+  A.apply(f, bare, { format: 'a3x' });
+  assert.match(f.incomplete[0].why || JSON.stringify(f.incomplete), /starts as a compiled AutoIt script \(EA06\), but no entry of it reads/);
+  assert.equal(f.incomplete[0].severity, 'medium');
 });
 
 test('apply: metadata, members tagged, autoitInfo; nothing incomplete', () => {
@@ -325,7 +332,7 @@ test('a file cut inside the script data: the entry is unreadable and said', () =
   assert.ok(f.incomplete.some(x => x.severity === 'medium'));
 });
 
-test('many headers: the first that reads is used, the others noted; the search is capped', () => {
+test('many headers: each list that reads is read, to a cap; headers that do not read are noted', () => {
   const one = B.script('EA06', [SCRIPT([[{ kw: 'EXIT' }]])]);
   const junk = B.concat([Uint8Array.from(A.SIG), B.ascii('AU3!EA06'), new Uint8Array(40)]);
   const parts = [];
@@ -336,9 +343,16 @@ test('many headers: the first that reads is used, the others noted; the search i
   const many = [];
   for (let i = 0; i < 100; i++) many.push(one);
   const m2 = analyseStub(B.concat(many));
-  assert.match(m2.problems.join(' '), /at least 16 other compiled scripts are in the file \(at byte [\d,]+, [\d,]+, [\d,]+, …\) and were not analysed; the one first in the file was read/);
-  // Headers whose entries are not a script: noted, not rated.
+  assert.equal(m2.scripts.length, 16);
+  assert.match(m2.limits.join(' '), /more than 16 lists of compiled script data; the first 16 were read/);
+  // Lists of carried files only: read, their files members.
   const files = B.script('EA06', [B.entry('EA06', { name: 'a.txt', data: B.ascii('x') })]);
   const m3 = analyseStub(B.concat([one, files, files]));
-  assert.match(m3.limits.join(' '), /2 other AutoIt script headers are in the file/);
+  assert.equal(m3.groups.length, 3);
+  assert.equal(m3.files, 2);
+  assert.equal(m3.scriptCount, undefined);
+  // Headers whose entries do not read: noted, not rated.
+  const liar = B.script('EA06', [B.entry('EA06', { name: 'a.txt', data: B.ascii('x'), nameLen: 0xFFFFFF })]);
+  const m4 = analyseStub(B.concat([one, liar, liar]));
+  assert.match(m4.limits.join(' '), /2 other AutoIt script headers are in the file \(at byte [\d,]+, [\d,]+\) whose entries do not read/);
 });

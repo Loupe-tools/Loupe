@@ -192,10 +192,16 @@ past the caps, changed signatures, magics and keys, decoy headers).
 built to exhaust it (a name repeated millions of times after 2 000
 distinct ones, millions of empty or one-token lines, a million encrypted
 markers, entries past the cap), to saying what it did not read (a decoy
-beside a `SCRIPT` resource whose magic was changed, an interpreter whose
-resource or overlay does not read, carried files cut or too large, a
-line count smaller than the lines) and to showing the program's lines
-(line breaks in strings and names, `#cs` as a directive, NaN, `^`);
+beside a `SCRIPT` resource whose magic was changed, decoys before and
+after the script in a resource, the overlay, an ICON named `SCRIPT` and
+a bare `.a3x`, a signature entry pointing at the script, an interpreter
+whose resource or overlay does not read, a flood of one generation's
+markers before the other's script, carried files cut or too large, extra
+script entries before a carried dropper, a line count smaller than the
+lines), to bounding one string of 16 Mi control characters, and to
+showing the program's lines (line breaks in strings and names, `#cs` /
+`#cs-` as a directive, a directive sharing its line with code, a property
+after a number, two numbers side by side, NaN, `^`);
 `tests/e2e-ui/autoit-hostile.spec.ts` loads the worst of them in the page
 and times the load (`LOUPE_AUTOIT_TIMES=1` prints the times and heap). A
 change to the reader is checked against real compiled programs:

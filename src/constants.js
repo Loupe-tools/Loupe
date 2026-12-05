@@ -208,6 +208,14 @@ const PARSER_LIMITS = Object.freeze({
   //                           characters, every one counted, so what is
   //                           shown is what the contents scan analyses.
   //   AUTOIT_MAX_LINES        lines of script text written.
+  //   AUTOIT_MAX_STRING_CHARS characters one string is written in (as a
+  //                           literal or the expression of its value);
+  //                           past them its head ends in «…», and its
+  //                           value goes to the strings beside the script
+  //                           (`strings.txt`, up to INNER_MAX_FILE_BYTES
+  //                           characters for all of them).
+  //   AUTOIT_MAX_SCRIPT_DATA  lists of compiled script data read in one
+  //                           file (a decoy beside the script is one).
   //   AUTOIT_MAX_CHECK_BYTES  stored bytes decrypted while the file is
   //                           analysed: the scripts, and the carried files
   //                           to check each one's Adler-32 and walk its
@@ -225,6 +233,8 @@ const PARSER_LIMITS = Object.freeze({
   AUTOIT_MAX_NAME_CHARS:           4_096,
   AUTOIT_MAX_SCRIPT_BYTES:         32 * 1024 * 1024,
   AUTOIT_MAX_LINES:                4_000_000,
+  AUTOIT_MAX_STRING_CHARS:         1024 * 1024,
+  AUTOIT_MAX_SCRIPT_DATA:          16,
   AUTOIT_MAX_CHECK_BYTES:          64 * 1024 * 1024,
   AUTOIT_MAX_LISTED:               2_000,
   AUTOIT_MAX_MEMBERS:              2_000,

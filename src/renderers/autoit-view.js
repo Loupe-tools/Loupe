@@ -46,6 +46,9 @@ const AutoItView = (() => {
       if (m.keyMaterial) rows.push(['Key material', m.keyMaterial + (m.format === 'EA05' || m.format === 'EA04' ? ' (an MD5; its byte sum seeds the data key)' : '')]);
       const sc = m.script;
       if (sc) rows.push(['Script', (sc.kind === 'tokenised' ? 'tokenised, ' : 'source text, ') + plural(sc.lines, 'line') + ', ' + fmt(sc.bytes) + ' B unpacked' + (sc.ok ? '' : ' — not read in full')]);
+      if (m.scriptCount > 1) rows.push(['Script entries', fmt(m.scriptCount) + ' (the interpreter runs one; each is analysed)']);
+      if (m.groups) rows.push(['Lists of script data', m.groups.map(g => g.format + ' at byte ' + fmt(g.offset) + ' (' + g.where + ', ' + plural(g.entries, 'entry', 'entries') + ')').join('; ')]);
+      if (sc && sc.stringCount) rows.push(['Strings beside the script', plural(sc.stringCount, 'string') + ' the text shows as expressions or cut: their values are in strings.txt']);
       if (m.functionCount) rows.push(['Functions', fmt(m.functionCount) + (m.functions.length ? ': ' + m.functions.slice(0, 40).join(', ') + (m.functionCount > 40 ? ', …' : '') : '')]);
       if (m.directives.length) rows.push(['Directives', m.directives.slice(0, 20).join('; ')]);
       if (m.options.length) rows.push(['Compile options', m.options.join('; ')]);
@@ -116,7 +119,7 @@ const AutoItView = (() => {
       const tree = PythonView.members(list, () => anchor);
       if (tree) {
         const box = document.createElement('div');
-        box.appendChild(note(plural(list.length, 'file') + ' inside it: the script (script.au3) and the files it carries for FileInstall. Each is analysed by its bytes (the script as AutoIt); click one to open it.'));
+        box.appendChild(note(plural(list.length, 'file') + ' inside it: the script (script.au3), the values of the strings it shows as expressions (strings.txt, when there are any), further scripts and the files it carries for FileInstall. Each is analysed by its bytes (the script as AutoIt); click one to open it.'));
         box.appendChild(tree);
         anchor = r._renderSection('⚙️ Files inside (' + fmt(list.length) + ')', box, 0, { cardId: 'autoit' });
         out.push(anchor);

@@ -51,18 +51,33 @@ const fuzz = defineFuzzTarget({
         if (sc.kind === 'tokenised' && LINE_ENDS.test(sc.text)) throw new Error('invariant: a token wrote a line break into the shown script');
       }
       if (m.format && !m.script && !m.problems.length && !m.entries.some(e => e.kind === 'script')) throw new Error('invariant: no script and nothing said');
+      // More than one script entry is said.
+      if (m.entries.filter(e => e.kind === 'script').length > 1 && !(m.scriptCount > 1)) throw new Error('invariant: several scripts, not said');
     };
     const readAll = (m, bytes) => {
-      for (const e of A.innerFiles(m, bytes)) {
+      const list = A.innerFiles(m, bytes);
+      // The first script leads; its strings, when listed, follow it.
+      const si = list.findIndex(e => e.scriptKind === 'au3');
+      if (si > 0) throw new Error('invariant: the first script is not first');
+      for (const e of list) {
         const d = e.read();
         if (d !== null && !(d instanceof Uint8Array || ArrayBuffer.isView(d))) throw new Error('invariant: a member read returned ' + typeof d);
+        if (d && d.length > 32 * 1024 * 1024) throw new Error('invariant: a member passed the scan\'s limit');
       }
     };
     // As a program whose SCRIPT resource is the second half of the input
     // (searched for entries without a header), and as a bare script.
     const half = b.length >> 1;
     const pe = { resources: { leaves: [{ typeId: 10, nameStr: 'SCRIPT', fileOffset: half, size: b.length - half }] }, dataDirectories: [] };
-    for (const host of [{ format: 'pe' }, { format: 'a3x' }, { format: 'pe', pe, overlayStart: half }]) {
+    // And as a program whose first third is an ICON named SCRIPT, the
+    // second an RCDATA SCRIPT, the rest an overlay a signature entry
+    // points into.
+    const third = Math.floor(b.length / 3);
+    const pe3 = {
+      resources: { leaves: [{ typeId: 3, nameStr: 'SCRIPT', fileOffset: 0, size: third }, { typeId: 10, nameStr: 'SCRIPT', fileOffset: third, size: third }] },
+      dataDirectories: [{}, {}, {}, {}, { rva: 2 * third + 8, size: Math.max(0, b.length - 2 * third - 8) }],
+    };
+    for (const host of [{ format: 'pe' }, { format: 'a3x' }, { format: 'pe', pe, overlayStart: half }, { format: 'pe', pe: pe3, overlayStart: 2 * third }]) {
       const f = { risk: 'low', externalRefs: [], interestingStrings: [], metadata: {} };
       const m = A.apply(f, b, host);
       check(m);
@@ -101,6 +116,10 @@ const seeds = ['pe/autoit-dropper.exe', 'pe/autoit-legacy.exe', 'autoit/launcher
   const toks = b0.tokens([[{ kw: 'FUNC' }, { ufn: 'F' }, { op: '(' }, { v: 'A' }, { op: ')' }], [{ kw: 'RETURN' }, { op: '+' }, { n: -1 }], [{ kw: 'ENDFUNC' }], [{ dir: '#NoTrayIcon' }]]);
   seeds.push(Buffer.from(toks));
   seeds.push(Buffer.from(b0.literals('EA06', toks)));
+  // A script whose magic was changed, then a decoy that reads.
+  const evil = b0.script('EA06', [b0.entry('EA06', { data: b0.tokens([[{ fn: 'RUN' }, { op: '(' }, { s: 'a\r\nb' }, { op: ')' }]]) })]);
+  evil.set(b0.ascii('XU3!'), 16);
+  seeds.push(Buffer.from(b0.concat([evil, b0.script('EA06', [b0.entry('EA06', { data: toks })])])));
   seeds.push(Buffer.from(b0.stub(b0.script('EA05', [b0.entry('EA05', { name: '>AUTOIT SCRIPT<', data: b0.ascii('MsgBox(0, "a", "b")\r\n'), keySum: 7 * 16 })], { key: new Uint8Array(16).fill(7) }))));
 }
 

@@ -113,7 +113,9 @@ const InnerFiles = {
   // pages, binaries), then other text and data, then images, fonts and
   // media. Stable within each group. The order only decides what is
   // analysed before a limit; each file is still analysed by its bytes.
-  codeFirst(list) {
+  // `isCode(entry)`: the container knows an entry is code whatever its
+  // name says (a script it extracted).
+  codeFirst(list, isCode) {
     const CODE = /^(?:js|mjs|cjs|jsm|ts|html?|xhtml|xul|wasm|dll|exe|sys|node|so|dylib|ps1|psm1|bat|cmd|vbs|wsf|hta|sh|py|jar)$/;
     const MEDIA = /^(?:png|jpe?g|gif|webp|ico|bmp|avif|tiff?|woff2?|ttf|otf|eot|mp[34]|webm|ogg|wav|flac|m4a)$/;
     const ext = (p) => {
@@ -122,7 +124,7 @@ const InnerFiles = {
       const m = /\.([A-Za-z0-9]+)$/.exec(s);
       return m ? m[1].toLowerCase() : '';
     };
-    const rank = (e) => { const x = ext(e.path); return CODE.test(x) ? 0 : MEDIA.test(x) ? 2 : 1; };
+    const rank = (e) => { if (isCode && isCode(e)) return 0; const x = ext(e.path); return CODE.test(x) ? 0 : MEDIA.test(x) ? 2 : 1; };
     return (list || []).map((e, i) => [rank(e), i, e]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(t => t[2]);
   },
 

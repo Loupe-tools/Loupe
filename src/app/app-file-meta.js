@@ -76,7 +76,7 @@ extendApp({
     if (typeof PyMarshal !== 'undefined' && PyMarshal.isPyc(bytes))
       return { hex: h(4), label: 'Python Bytecode (Python ' + PyMarshal.header(bytes).version + ')' };
     if (typeof AutoItScript !== 'undefined' && AutoItScript.isA3x(bytes))
-      return { hex: h(24), label: 'Compiled AutoIt Script (' + AutoItScript.a3xHeader(bytes).gen + ')' };
+      return { hex: h(24), label: 'Compiled AutoIt Script' + (AutoItScript.a3xHeader(bytes).gen ? ' (' + AutoItScript.a3xHeader(bytes).gen + ')' : '') };
     // Text-based detection
     const head = String.fromCharCode(...bytes.subarray(0, Math.min(20, bytes.length)));
     if (head.startsWith('{\\rtf')) return { hex: h(5), label: 'Rich Text Format (RTF)' };

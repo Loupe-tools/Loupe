@@ -23,7 +23,7 @@ class A3xRenderer {
     const f = { risk: 'low', externalRefs: [], interestingStrings: [], metadata: {} };
     f.metadata['Format'] = 'Compiled AutoIt script (.a3x)';
     const m = AutoItScript.apply(f, bytes, { format: 'a3x' });
-    if (!m || !m.format) analysisIncomplete(f, 'the compiled AutoIt script could not be read', (m && m.problems.join('; ')) || 'its entries do not read', 'medium');
+    if (!m) analysisIncomplete(f, 'the compiled AutoIt script could not be read', 'its entries do not read', 'medium');
     this._model = m;
     this._findings = f;
     return f;
