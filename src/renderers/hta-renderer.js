@@ -19,9 +19,9 @@ class HtaRenderer {
     wrap.appendChild(ban);
 
     // HTA:APPLICATION attributes
-    const htaTag = normalizedText.slice(0, normalizedText.lastIndexOf('>') + 1).match(/<HTA:APPLICATION([^>]*)>/i);
-    if (htaTag) {
-      const attrs = this._parseAttributes(htaTag[1]);
+    const htaAttrs = this._htaApplicationAttrs(normalizedText);
+    if (htaAttrs !== null) {
+      const attrs = this._parseAttributes(htaAttrs);
       if (attrs.length) {
         const attrH = document.createElement('div');
         attrH.className = 'hta-section-hdr';
@@ -199,21 +199,46 @@ class HtaRenderer {
 
   // ── Helpers ─────────────────────────────────────────────────────────────
 
+  // The text between `<HTA:APPLICATION` and the next `>` (what
+  // `/<HTA:APPLICATION([^>]*)>/i` captures), or null when there is no
+  // such tag. A tag at a time, in linear time: the regex scanned from
+  // every opener to the next `>`, so a file of openers with one `>` at
+  // the end cost its length squared. Only the first opener can match:
+  // when no `>` follows it, none follows a later one.
+  _htaApplicationAttrs(text) {
+    const open = /<HTA:APPLICATION/i.exec(text);
+    if (!open) return null;
+    const from = open.index + open[0].length;
+    const gt = text.indexOf('>', from);
+    return gt < 0 ? null : text.slice(from, gt);
+  }
+
+  // The `<script …>…<\/script …>` blocks, as
+  // `/<script([^>]*)>([\s\S]*?)<\/script\b[^>]*>/gi` finds them, a tag at
+  // a time and in linear time (that regex scanned from every `<script` to
+  // the end when the only `>` was there). The closing tag accepts
+  // trailing attributes / whitespace as the HTML parser does. The
+  // backslash-escaped slashes in these comments are load-bearing: the
+  // literal end-tag bytes would end the inline script bundle of
+  // docs/index.html.
   _extractScripts(text) {
     const blocks = [];
-    // Closing `<\/script\b[^>]*>` mirrors the HTML parser (it accepts
-    // trailing attributes / whitespace) — plain `<\/script>` is flagged
-    // by CodeQL js/bad-tag-filter (#55). The backslash-escaped slashes
-    // above are load-bearing: without them the literal end-tag bytes in
-    // this comment would be seen by the HTML tokenizer once this file is
-    // concatenated inline into docs/index.html's inline script bundle,
-    // terminating the whole bundle early.
-    const rx = /<script([^>]*)>([\s\S]*?)<\/script\b[^>]*>/gi;
-    const upTo = text.slice(0, lastCloseTagEnd(text, 'script'));
+    const open = /<script/gi;
+    const close = /<\/script\b/gi;
     let m;
-    while ((m = rx.exec(upTo)) !== null) {
-      const attrs = m[1] || '';
-      const source = m[2].trim();
+    while ((m = open.exec(text)) !== null) {
+      // An opener with no `>`, or a block with no closing tag after it:
+      // no later opener has one either.
+      const gt = text.indexOf('>', m.index + m[0].length);
+      if (gt < 0) break;
+      close.lastIndex = gt + 1;
+      const c = close.exec(text);
+      if (!c) break;
+      const end = text.indexOf('>', c.index + c[0].length);
+      if (end < 0) break;
+      open.lastIndex = end + 1;
+      const attrs = text.slice(m.index + m[0].length, gt);
+      const source = text.slice(gt + 1, c.index).trim();
       const langMatch = attrs.match(/language\s*=\s*["']?(\w+)/i);
       const typeMatch = attrs.match(/type\s*=\s*["']?([^"'\s>]+)/i);
       blocks.push({

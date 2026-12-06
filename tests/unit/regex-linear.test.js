@@ -156,7 +156,6 @@ const EXEMPT = [
       ['src/renderers/eml-renderer.js', String.raw`<img[^>]+>`],
       ['src/renderers/eml-renderer.js', String.raw`url\s*\([^)]*\)`],
       ['src/renderers/msg-renderer.js', String.raw`url\s*\([^)]*\)`],
-      ['src/renderers/hta-renderer.js', String.raw`<script([^>]*)>([\s\S]*?)<\/script\b[^>]*>`],
       ['src/renderers/html-renderer.js', String.raw`<title[^>]*>([\s\S]*?)<\/title\b[^>]*>`],
       ['src/renderers/library-ms-renderer.js', String.raw`<(url|simpleLocation)[^>]*>([\s\S]*?)<\/\1>`],
       ['src/renderers/library-ms-renderer.js', String.raw`<url[^>]*>([\s\S]*?)<\/url>`],
