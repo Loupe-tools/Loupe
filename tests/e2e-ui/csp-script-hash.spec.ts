@@ -9,9 +9,10 @@
 //     URL, a script element with other text, an `srcdoc` frame) does not
 //     run: the browser reports a violation instead.
 //   • The release bundle (`docs/index.html`, no test API) opened over
-//     file:// opens a PDF, a workbook and a script file: the lazy slots
-//     (pdf.js and its worker, SheetJS, highlight.js) compile under the
-//     hashes, and workers start.
+//     file:// opens a script file, a PDF, a workbook, a CSV and a large
+//     text: the lazy slots (highlight.js, pdf.js and its worker, SheetJS)
+//     compile under the hashes, and YARA, the decoder pass, the Timeline
+//     and the indicator sweep each finish a job in a worker.
 //
 // `page.evaluate` is not subject to the page's CSP, but what it writes
 // is: a handler compiled from markup, a script element it inserts.
@@ -131,7 +132,7 @@ test.describe('script-src by hash: test bundle', () => {
 test.describe('script-src by hash: release bundle over file://', () => {
   test.describe.configure({ mode: 'serial' });
 
-  test('opens a PDF, a workbook and a script file; lazy slots compile, workers start', async ({ page }) => {
+  test('opens a script, a PDF, a workbook, a table and a large text; slots compile, workers run', async ({ page }) => {
     test.setTimeout(120_000);
     expect(fs.existsSync(RELEASE_BUNDLE), 'docs/index.html (python make.py build)').toBe(true);
     const errors: string[] = [];
@@ -152,7 +153,6 @@ test.describe('script-src by hash: release bundle over file://', () => {
     await expectHashesMatch(page);
 
     const input = page.locator('input[type="file"]').first();
-    const open = async (rel: string) => input.setInputFiles(path.join(REPO_ROOT, rel));
     const state = () => page.evaluate(() => {
       const g = globalThis as unknown as Record<string, unknown>;
       const slot = (id: string) => { const el = document.getElementById('loupe-lazy-' + id); return el ? el.textContent!.length : -1; };
@@ -165,21 +165,40 @@ test.describe('script-src by hash: release bundle over file://', () => {
       };
     });
 
-    await open('examples/windows-scripts/example.js');
-    await expect.poll(async () => (await state()).hljs, { timeout: 60_000 }).toBe(true);
+    const step = async (file: string | { name: string; mimeType: string; buffer: Buffer },
+      done: () => Promise<boolean>) => {
+      await input.setInputFiles(typeof file === 'string' ? path.join(REPO_ROOT, file) : file);
+      await expect.poll(done, { timeout: 60_000 }).toBe(true);
+    };
+    type Channels = Record<string, { last: { ok: boolean } | null }>;
+    const channels = () => page.evaluate(() =>
+      (window as unknown as { WorkerManager: { stats(): Channels } }).WorkerManager.stats());
+    const ranOk = async (name: string) => { const c = (await channels())[name]; return !!(c && c.last && c.last.ok); };
 
-    await open('examples/pdf/example.pdf');
-    await expect.poll(async () => { const s = await state(); return s.pdfjs && s.pdfWorker && s.pdfPages > 0; },
-      { timeout: 60_000 }).toBe(true);
-
-    await open('examples/office/example.xlsx');
-    await expect.poll(async () => { const s = await state(); return s.xlsx && s.sheets > 0; },
-      { timeout: 60_000 }).toBe(true);
+    await step('examples/windows-scripts/example.js', async () => (await state()).hljs);
+    await step('examples/pdf/example.pdf', async () => {
+      const s = await state(); return s.pdfjs && s.pdfWorker && s.pdfPages > 0;
+    });
+    await step('examples/office/example.xlsx', async () => {
+      const s = await state(); return s.xlsx && s.sheets > 0;
+    });
+    // A table opens as a Timeline, whose rows are parsed in a worker.
+    await step('examples/office/example.csv', async () => ranOk('timeline'));
+    // Text over the indicator worker's threshold (256 KiB) is swept there.
+    await step({
+      name: 'indicators.txt', mimeType: 'text/plain',
+      buffer: Buffer.from('see https://example.invalid/path and 192.0.2.1\n'.repeat(8000)),
+    }, async () => ranOk('iocExtract'));
 
     const s = await state();
     // Each slot was used: LoupeLazy empties it when it injects its text.
     expect(s.slots).toEqual({ pdf: 0, 'pdf-worker': 0, xlsx: 0, hljs: 0 });
-    expect(workers.length, 'workers started').toBeGreaterThan(0);
+    // YARA, the decoder pass, the Timeline and the indicator sweep each
+    // finished a job in a worker.
+    for (const name of ['yara', 'encoded', 'timeline', 'iocExtract']) {
+      expect(await ranOk(name), 'worker channel ' + name).toBe(true);
+    }
+    expect(workers.length).toBeGreaterThanOrEqual(4);
     expect(await scriptViolations(page)).toEqual([]);
     expect(refused).toEqual([]);
     expect(errors).toEqual([]);
