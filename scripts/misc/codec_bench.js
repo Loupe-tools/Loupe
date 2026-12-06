@@ -2,11 +2,12 @@
 'use strict';
 // codec_bench.js IN [EXPECTED] [--slice BYTES] [--runs N]
 //
-// Speed and memory of the LZMA codecs in Node. IN is a .lzma ("alone"), an
-// .xz, or raw LZMA2 (`--lzma2 DICT`). The output is read in slices
+// Speed and memory of the codecs in Node. IN is a .lzma ("alone"), an
+// .xz, a .bz2, or raw LZMA2 (`--lzma2 DICT`). The output is read in slices
 // (default 1 MiB) and only hashed, as a caller that streams it would, so
 // the memory measured is the decoder's: its window, its probability tables
-// and one slice. EXPECTED, when given, is the file the output must equal.
+// (bzip2: its block vector and output buffer) and one slice. EXPECTED,
+// when given, is the file the output must equal.
 //
 // Prints: output size, best and median time, MB/s (output), the window,
 // and the peak growth of external (ArrayBuffer) memory and of RSS over the
@@ -29,8 +30,8 @@ for (let i = 0; i < args.length; i++) {
 }
 if (!pos.length) { console.error('usage: codec_bench.js IN [EXPECTED] [--slice N] [--runs N] [--lzma2 DICT]'); process.exit(2); }
 
-const ctx = loadModules(['src/constants.js', 'src/codecs/codec-budget.js', 'src/codecs/lzma.js', 'src/codecs/filters.js', 'src/codecs/xz.js'],
-  { expose: ['Codecs', 'CodecBudget', 'Lzma', 'Xz'] });
+const ctx = loadModules(['src/constants.js', 'src/codecs/codec-budget.js', 'src/codecs/lzma.js', 'src/codecs/filters.js', 'src/codecs/xz.js', 'src/codecs/bzip2.js'],
+  { expose: ['Codecs', 'CodecBudget', 'Lzma', 'Xz', 'Bzip2'] });
 const input = new Uint8Array(fs.readFileSync(pos[0]));
 const expected = pos[1] ? crypto.createHash('sha256').update(fs.readFileSync(pos[1])).digest('hex') : null;
 
@@ -38,6 +39,7 @@ function open() {
   const budget = new ctx.CodecBudget();
   if (lzma2Dict) return ctx.Lzma.lzma2(input, { dictSize: lzma2Dict }, { budget });
   if (input[0] === 0xFD && input[1] === 0x37) return ctx.Xz.decoder(input, { budget });
+  if (input[0] === 0x42 && input[1] === 0x5A && input[2] === 0x68) return ctx.Bzip2.decoder(input, { budget });
   return ctx.Lzma.alone(input, { budget });
 }
 
@@ -62,6 +64,7 @@ const gc = typeof global.gc === 'function' ? global.gc : () => {};
 // slices already handed out and dropped.
 let livePeak = 0, liveRssPeak = 0, heldPeak = 0;
 const held = (s) => {
+  if (s._tt !== undefined) return (s._tt ? s._tt.byteLength : 0) + (s._out ? s._out.byteLength : 0);
   const core = s._core || (s._block && s._block._core) || null;
   return core ? (core.win ? core.win.length : 0) + (core.p ? core.p.byteLength : 0) : 0;
 };
@@ -101,6 +104,7 @@ for (let r = 0; r < runs; r++) {
   hash = h.digest('hex');
   const core = s._core || (s._block && s._block._core) || null;
   if (core && core.win) win = core.win.length;
+  if (s._tt) win = s._tt.byteLength;
 }
 times.sort((a, b) => a - b);
 const best = times[0], med = times[Math.floor(times.length / 2)];

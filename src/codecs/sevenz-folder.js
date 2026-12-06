@@ -15,8 +15,8 @@
 //     packs:  Uint8Array per entry of `packed`, in that order.
 //   SevenZFolder.methodName(id) → 'LZMA', 'BCJ2', 'AES', … or the hex id.
 //
-// Coders: Copy, LZMA, LZMA2, BCJ (x86), BCJ2, PPC, IA64, ARM, ARMT, SPARC,
-// ARM64, Delta. Anything else stops the stream with 'unsupported' and
+// Coders: Copy, LZMA, LZMA2, BZip2, BCJ (x86), BCJ2, PPC, IA64, ARM, ARMT,
+// SPARC, ARM64, Delta. Anything else stops the stream with 'unsupported' and
 // `error.method` set to its name (AES: the archive is encrypted).
 // `opts.coders` ({ name: (inputs, props, outSize, opts) → stream }) adds or
 // replaces coders by method name.
@@ -24,19 +24,33 @@
 // The whole graph is checked before anything is decoded
 // (`SevenZFolder.check`): coder and stream counts, every method known,
 // each input and output bound once, no loop, and what decoding it would
-// hold. LZMA and LZMA2 read their input from bytes: when another coder
-// feeds one, that coder's output (its declared size, exactly) is read
-// whole first. The sum of those held outputs across the folder is at most
+// hold. LZMA, LZMA2 and BZip2 read their input from bytes: when another
+// coder feeds one, that coder's output (its declared size, exactly) is
+// read whole first. The sum of those held outputs across the folder is at most
 // `opts.holdCap` (default 64 MiB), and the windows of all its LZMA and
 // LZMA2 coders at most `opts.windowTotal` (default twice the window cap):
 // past either the folder stops ('budget' / 'window') before decoding.
+// A coder output that feeds another is read to its declared size; one
+// with none (a size below 0, which the 7z reader gives for 2^53 bytes or
+// more) stops the folder when it feeds LZMA, LZMA2, BZip2 or BCJ2 or comes
+// out of BCJ2; under Copy its bytes are given, then corrupt; a filter
+// reads on to its end. Each is what 7-Zip 26 does with such a size.
 // `opts.maxCoders` lowers the coder limit (64).
+//
+// A BZip2 coder decodes one bzip2 stream, as 7-Zip does: bytes after it in
+// its input (another stream included) are not decoded, and 7-Zip calls
+// them a header error in a file list. `opts.bzip2` (an array), when
+// given, receives each BZip2 coder's stream as it is made, so the caller
+// can read its `trailing` once the folder is decoded. A BZip2 coder with
+// properties stops the folder ('unsupported'): BZip2 takes none, and
+// 7-Zip does not open it.
 //
 // Memory held while a folder decodes, then, is at most twice holdCap plus
 // 1 MiB (a stage's pieces and their join, at the moment it is joined: in
 // heap bytes, however the stage's input is cut) + windowTotal
-// + the probability tables (≤ 6 MiB per LZMA coder) + one slice per
-// stream, whatever the folder declares.
+// + the probability tables (≤ 6 MiB per LZMA coder) + 6.8 MB per
+// BZip2 coder (its block vector and output buffer, bzip2.js) + one slice per stream, whatever the
+// folder declares.
 // ════════════════════════════════════════════════════════════════════════════
 
 const SevenZFolder = (() => {
@@ -75,8 +89,11 @@ const SevenZFolder = (() => {
 
   const u32le = (p) => (p && p.length >= 4 ? (p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24)) >>> 0 : 0);
 
-  const ONE_INPUT = new Set(['Copy', 'LZMA', 'LZMA2', 'BCJ', 'PPC', 'IA64', 'ARM', 'ARMT', 'SPARC', 'ARM64', 'Delta']);
-  const HOLDS_INPUT = new Set(['LZMA', 'LZMA2']);
+  const ONE_INPUT = new Set(['Copy', 'LZMA', 'LZMA2', 'BZip2', 'BCJ', 'PPC', 'IA64', 'ARM', 'ARMT', 'SPARC', 'ARM64', 'Delta']);
+  // Coders that read their input as bytes (held whole when another coder
+  // feeds them); the first two keep a window as well.
+  const HOLDS_INPUT = new Set(['LZMA', 'LZMA2', 'BZip2']);
+  const HAS_WINDOW = new Set(['LZMA', 'LZMA2']);
 
   /** The window an LZMA / LZMA2 coder would keep, from its properties and
    *  declared output; -1 when its properties are not valid. */
@@ -129,6 +146,10 @@ const SevenZFolder = (() => {
       } else if (c.nIn !== 1 || c.nOut !== 1) {
         return stop(ERR.UNSUPPORTED, `7z coder ${n} with ${c.nIn} inputs and ${c.nOut} outputs is not supported`, n);
       }
+      // BZip2 takes no properties; 7-Zip refuses a coder that has some.
+      if (n === 'BZip2' && c.props instanceof Uint8Array && c.props.length) {
+        return stop(ERR.UNSUPPORTED, `the 7z BZip2 coder has ${c.props.length} bytes of properties, which BZip2 does not take (7-Zip does not open it)`, n);
+      }
     }
     // Each input and output bound at most once, every index in range.
     const feeder = new Array(nIn).fill(-1);        // input → the output feeding it
@@ -161,9 +182,11 @@ const SevenZFolder = (() => {
       state[k] = 1;
       const n = names[k], c = coders[k];
       if (HOLDS_INPUT.has(n) && !custom(n)) {
-        const w = windowOf(n, c.props instanceof Uint8Array ? c.props : new Uint8Array(0), sizeOf(j), o);
-        if (w < 0) return stop(ERR.CORRUPT, `the 7z ${n} coder's properties are not valid`, n);
-        windows += w;
+        if (HAS_WINDOW.has(n)) {
+          const w = windowOf(n, c.props instanceof Uint8Array ? c.props : new Uint8Array(0), sizeOf(j), o);
+          if (w < 0) return stop(ERR.CORRUPT, `the 7z ${n} coder's properties are not valid`, n);
+          windows += w;
+        }
         const f = feeder[inBase[k]];
         if (f >= 0) {
           const s = sizeOf(f);
@@ -176,6 +199,12 @@ const SevenZFolder = (() => {
         if (f < 0) {
           if (packedAt[inBase[k] + i] < 0) return stop(ERR.CORRUPT, 'a 7z coder input is fed by nothing');
           continue;
+        }
+        // BCJ2's end rules need the size of its output and of each input
+        // another coder feeds: with no size (one of 2^53 bytes or more is
+        // read as none) the folder is refused, as 7-Zip 26 refuses it.
+        if (sizeOf(f) < 0 && !custom(n) && (n === 'BCJ2' || names[coderOf(f)] === 'BCJ2')) {
+          return stop(ERR.CORRUPT, 'a 7z coder\'s output has no declared size');
         }
         const e = visit(f);
         if (e) return e;
@@ -259,7 +288,8 @@ const SevenZFolder = (() => {
       const c = this._src.read(Math.min(Codecs.readSize(max), left));
       if (c === null) {
         if (this._src.error) return this._failWith(this._src.error);
-        return this._fail(ERR.CORRUPT, `a 7z coder gives ${this.produced} of the ${this._size} bytes it declares`);
+        const of = Number.isFinite(this._size) ? `of the ${this._size} bytes` : 'bytes of the 2^53 or more';
+        return this._fail(ERR.CORRUPT, `a 7z coder gives ${this.produced} ${of} it declares`);
       }
       this._took(c.length, false);
       return c;
@@ -278,6 +308,11 @@ const SevenZFolder = (() => {
     switch (name) {
       case 'Copy': {
         if (one instanceof Uint8Array) return new Codecs.BytesStream(outSize >= 0 ? one.subarray(0, outSize) : one, o);
+        // Fed by a coder whose size is too large to count (2^53 bytes or
+        // more): its bytes, then corrupt, as 7-Zip 26 lists them and calls
+        // it a header error. (A filter reads on to the end of what feeds
+        // it: 7-Zip 26 opens that folder whatever the size.)
+        if (!(inputs[0].size >= 0)) return new Sized(inputs[0].stream, Infinity);
         return one;
       }
       case 'LZMA': {
@@ -289,6 +324,16 @@ const SevenZFolder = (() => {
         const r = bytesOf(inputs[0]);
         if (r.error) return failed(r.error.code, r.error.message, r.error.method);
         return Lzma.lzma2(r.bytes, { dictProp: props[0], outSize }, o);
+      }
+      case 'BZip2': {
+        // One bzip2 stream ('BZh' and its blocks), what follows it left
+        // in `trailing`. The declared size is held by the caller (Sized
+        // above, or the folder's reader).
+        const r = bytesOf(inputs[0]);
+        if (r.error) return failed(r.error.code, r.error.message, r.error.method);
+        const s = Bzip2.single(r.bytes, o);
+        if (Array.isArray(o.bzip2)) o.bzip2.push(s);
+        return s;
       }
       case 'BCJ': return Filters.x86(one, { start: u32le(props) }, o);
       case 'PPC': return Filters.powerpc(one, { start: u32le(props) }, o);

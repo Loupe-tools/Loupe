@@ -58,6 +58,58 @@ who need finer-grained or fresher data can upload their own MaxMind
 `.mmdb` (or `.mmdb.gz`) file via Settings; that file lives only in the
 local browser's IndexedDB and never enters the bundle or the repo.
 
+## Code from other projects in `src/`
+
+Not a vendored library, so not in the table or the SBOM: a table of
+numbers in a file of Loupe's own.
+
+| Where | What | From | Licence |
+|---|---|---|---|
+| `src/codecs/bzip2.js` (`RNUMS`) | The 512 numbers that de-randomise the blocks old versions of bzip2 wrote | bzip2 / libbzip2 **1.0.8**, `randtable.c` (https://sourceware.org/bzip2/) | bzip2's BSD-style licence, below |
+
+The build strips comments, so the notice is kept in the source file as a
+string (`NOTICE`, beside the table), which the built page and the Node
+bundle keep; the build fails if a line of the block below is missing from
+either (`scripts/build/gates/notices.py`). bzip2's licence (its `LICENSE`
+file, version 1.0.8):
+
+```
+This program, "bzip2", the associated library "libbzip2", and all
+documentation, are copyright (C) 1996-2019 Julian R Seward.  All
+rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+2. The origin of this software must not be misrepresented; you must
+   not claim that you wrote the original software.  If you use this
+   software in a product, an acknowledgment in the product
+   documentation would be appreciated but is not required.
+
+3. Altered source versions must be plainly marked as such, and must
+   not be misrepresented as being the original software.
+
+4. The name of the author may not be used to endorse or promote
+   products derived from this software without specific prior written
+   permission.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS
+OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
+GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
 ## Verifying
 
 Compare the live file hash against the table above:

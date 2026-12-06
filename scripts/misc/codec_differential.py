@@ -16,15 +16,29 @@ Suites (every one deterministic for a seed):
   filters  each BCJ filter and Delta, at edge start offsets (oracle: liblzma's
            encoder; ARM64 through the xz tool).
   bcj2     BCJ2's four streams from an encoder in this file with random
-           conversion choices (the decode must give the input back).
+           conversion choices, ending as 7-Zip 26 ends them (the decode
+           must give the input back).
   lzenc    LZMA from a specification-level encoder in this file, lc up to 8,
            with and without an end marker (liblzma refuses lc + lp > 4).
+  bzip2    .bz2 from Python's bz2 at every level, sometimes two streams
+           with bytes between or after them, or one block with the
+           randomised flag set (`bz_randomised`), MUT in tenths mutated
+           (bit flips, cuts, insertions, CRC fields); oracle: libbzip2
+           under bzip2's own rules for what follows a stream
+           (`bz_oracle`), and its output a byte at a time before a stop.
+  bzcraft  streams the test encoder writes with lying knobs (tables,
+           selectors, origin pointer, runs, CRCs, the randomised flag,
+           valid randomised blocks), made by bzip2_craft_cases.js (needs
+           node; it gets bzip2's table for randomised blocks from
+           libbzip2 through BZ_RNUMS); same oracle.
 
 Needs Python 3.9+ and the `xz` tool (lzma, stitch, filters). Benign
 generated data only. Read-only apart from stdout.
 """
 import base64
+import bz2
 import hashlib
+import os
 import json
 import lzma
 import random
@@ -304,7 +318,7 @@ def enc(data, rnd, pconv):
     while i < n:
         b = data[i]; main.append(b); i += 1
         if not isj(prev, b): prev = b; continue
-        if i == n: break
+        # A jump that ends the data has its bit too (0), as 7-Zip 26 writes it.
         pi = prev if b == 0xE8 else (256 if b == 0xE9 else 257)
         conv = (n - i >= 4) and rnd.random() < pconv
         rc.bit(P, pi, 1 if conv else 0)
@@ -453,8 +467,217 @@ def lzenc_cases(rnd, N):
       emit(dict(suite='lzenc', lc=lc, lp=lp, pb=pb, dict=dict_size, marker=marker, data=b64(data), enc=b64(e)))
 
 
+# ── bzip2: libbzip2 as the oracle ─────────────────────────────────────────────
+def is_magic(b):
+    return len(b) >= 4 and b[:3] == b'BZh' and 0x31 <= b[3] <= 0x39
+
+
+def bz_oracle(inp, step):
+    """libbzip2 over a .bz2 as the bzip2 tool reads it: stream after
+    stream; after a stream, bytes that are not a magic are ignored and a
+    magic cut short is an error. step: hand out a byte at a time (what
+    libbzip2 gives before a stop). Returns (out, err)."""
+    out = bytearray()
+    rest = inp
+    first = True
+    while True:
+        if not first:
+            if not rest:
+                return bytes(out), None
+            if not is_magic(rest):
+                if len(rest) < 4 and b'BZh'.startswith(rest):
+                    return bytes(out), 'truncated: a stream header is cut short'
+                return bytes(out), None
+        first = False
+        d = bz2.BZ2Decompressor()
+        try:
+            if step:
+                # All the input at once (Python keeps what it has not
+                # used), then the output a byte a call until none comes.
+                out += d.decompress(rest, 1)
+                while not d.eof:
+                    o = d.decompress(b'', 1)
+                    if not o:
+                        return bytes(out), 'truncated'
+                    out += o
+                rest = d.unused_data
+            else:
+                out += d.decompress(rest)
+                if not d.eof:
+                    return bytes(out), 'truncated'
+                rest = d.unused_data
+        except OSError as e:
+            return bytes(out), 'corrupt: ' + str(e)
+
+
+def bz_rnums():
+    """bzip2's table for randomised blocks, read from the libbzip2 Python's
+    bz2 uses (its exported BZ2_rNums), not copied."""
+    import ctypes
+    import ctypes.util
+    lib = ctypes.CDLL(ctypes.util.find_library('bz2') or 'libbz2.so.1.0')
+    return list((ctypes.c_int32 * 512).in_dll(lib, 'BZ2_rNums'))
+
+
+def bz_rle(data):
+    """bzip2's first stage: a run of 4..255 equal bytes is four and a count."""
+    out, i = bytearray(), 0
+    while i < len(data):
+        j = i
+        while j < len(data) and data[j] == data[i] and j - i < 255:
+            j += 1
+        out += data[i:i + 4] + bytes([j - i - 4]) if j - i >= 4 else data[i:j]
+        i = j
+    return bytes(out)
+
+
+def bz_unrle(pre):
+    """The first stage undone; None when four equal bytes end it."""
+    out, prev, same, i = bytearray(), -1, 0, 0
+    while i < len(pre):
+        b = pre[i]
+        i += 1
+        if same == 4:
+            out += bytes([prev]) * b
+            same, prev = 0, -1
+            continue
+        same = same + 1 if b == prev else 1
+        prev = b
+        out.append(b)
+    return None if same == 4 else bytes(out)
+
+
+def bz_crc(b):
+    c = 0xFFFFFFFF
+    for x in b:
+        c ^= x << 24
+        for _ in range(8):
+            c = ((c << 1) ^ 0x04C11DB7) & 0xFFFFFFFF if c & 0x80000000 else (c << 1) & 0xFFFFFFFF
+    return c ^ 0xFFFFFFFF
+
+
+def bz_randomised(data, level, rnums):
+    """libbzip2's stream of `data` (one block) with the randomised flag set
+    and its CRCs made to match: a decoder flips the lowest bit of the
+    first-stage bytes at the spacings `rnums` gives, then undoes the first
+    stage. Returns (stream, what it decodes to), or None when `data` takes
+    no block or more than one, or the flips leave four equal bytes last."""
+    pre = bytearray(bz_rle(data))
+    if not pre or len(pre) >= level * 100000 - 19:
+        return None
+    togo, pos = 0, 0
+    for i in range(len(pre)):
+        if togo == 0:
+            togo, pos = rnums[pos], (pos + 1) % 512
+        togo -= 1
+        if togo == 1:
+            pre[i] ^= 1
+    out = bz_unrle(bytes(pre))
+    if out is None:
+        return None
+    enc = bytearray(bz2.compress(data, level))
+    crc = bz_crc(out)
+    # The block: 'BZh' + level, its marker (6 bytes), its CRC, then the flag.
+    enc[10:14] = crc.to_bytes(4, 'big')
+    enc[14] |= 0x80
+    # The stream CRC (one block: the block's) after the end marker, which
+    # ends 0..7 padding bits before the end of the stream.
+    n = len(enc) * 8
+    tail = int.from_bytes(enc, 'big')
+    for pad in range(8):
+        at = n - pad - 80
+        if (tail >> (n - at - 48)) & ((1 << 48) - 1) == 0x177245385090:
+            shift = n - at - 80
+            tail = (tail & ~(((1 << 32) - 1) << shift)) | (crc << shift)
+            break
+    else:
+        return None
+    enc = tail.to_bytes(len(enc), 'big')
+    if bz2.decompress(enc) != out:
+        raise AssertionError('a randomised stream libbzip2 does not decode as expected')
+    return enc, out
+
+
+def bz_row(c, inp):
+    out, err = bz_oracle(inp, False)
+    c['err'] = err
+    c['eof'] = err is None
+    c['outLen'] = len(out)
+    c['sha'] = hashlib.sha256(out).hexdigest()
+    c['out'] = base64.b64encode(out).decode() if len(out) < 400000 else None
+    if err is not None:
+        po, _ = bz_oracle(inp, True) if len(out) < 2000000 else (b'', None)
+        c['pyout'] = base64.b64encode(po).decode() if len(po) < 400000 else None
+    c['inp'] = base64.b64encode(inp).decode()
+    return c
+
+
+def bz_mutate(rnd, b):
+    b = bytearray(b)
+    if not b:
+        return bytes(b)
+    k = rnd.randrange(5)
+    if k == 0:
+        return mutate(rnd, bytes(b))
+    if k == 1:  # a cut at a random bit's byte
+        return bytes(b[:rnd.randrange(len(b))])
+    if k == 2:  # a block's CRC or the stream CRC
+        i = b.find(b'1AY&SY', 4)
+        j = i + 6 if i >= 0 and rnd.random() < .5 else max(4, len(b) - 4)
+        for t in range(4):
+            if j + t < len(b):
+                b[j + t] = rnd.randrange(256)
+        return bytes(b)
+    if k == 3:  # bits near a block's start: tables and selectors
+        i = b.find(b'1AY&SY', 4)
+        if i >= 0:
+            for _ in range(rnd.randrange(1, 3)):
+                p = min(len(b) - 1, i + 10 + rnd.randrange(60))
+                b[p] ^= 1 << rnd.randrange(8)
+        return bytes(b)
+    for _ in range(rnd.randrange(1, 6)):
+        i = rnd.randrange(len(b))
+        b[i] ^= 1 << rnd.randrange(8)
+    return bytes(b)
+
+
+def bzip2_cases(rnd, N, MUT):
+    rnums = bz_rnums()
+    for _ in range(N):
+        data = data_gen(rnd)
+        level = rnd.randrange(1, 10)
+        enc = bz2.compress(data, level)
+        shape = rnd.randrange(8)
+        rand = shape >= 6 and bz_randomised(data, level, rnums)
+        if rand:
+            enc = rand[0]
+        elif shape == 0:
+            enc += bz2.compress(data_gen(rnd)[:5000], rnd.randrange(1, 10))
+        elif shape == 1:
+            enc += rnd.choice([b'\0', b'\0\0\0\0', b'BZ', b'BZh', b'BZh9', b'BZh0', b'junk', rnd.randbytes(rnd.randrange(1, 20))])
+        elif shape == 2:
+            enc += rnd.choice([b'\0', b'x']) + bz2.compress(b'after', 9)
+        mutated = rnd.random() < MUT / 10
+        if mutated:
+            enc = bz_mutate(rnd, enc)
+        emit(bz_row({'suite': 'bzip2', 'kind': 'bz2', 'level': level, 'mutated': mutated, 'orig': len(data), 'rand': bool(rand)}, enc))
+
+
+def bzcraft_cases(seed, N):
+    here = os.path.dirname(os.path.abspath(__file__))
+    env = dict(os.environ, BZ_RNUMS=json.dumps(bz_rnums()))
+    out = subprocess.run(['node', os.path.join(here, 'bzip2_craft_cases.js'), str(seed), str(N)],
+                         capture_output=True, check=True, text=True, env=env).stdout
+    for line in out.splitlines():
+        c = json.loads(line)
+        inp = base64.b64decode(c['inp'])
+        if c['framing'] == 'bzip2':
+            bz_row(c, inp)
+        emit(c)
+
+
 def main():
-    if len(sys.argv) < 4 or sys.argv[1] not in ('lzma', 'stitch', 'filters', 'bcj2', 'lzenc'):
+    if len(sys.argv) < 4 or sys.argv[1] not in ('lzma', 'stitch', 'filters', 'bcj2', 'lzenc', 'bzip2', 'bzcraft'):
         print(__doc__, file=sys.stderr)
         sys.exit(2)
     suite, seed, n = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
@@ -471,6 +694,10 @@ def main():
         filter_cases(rnd, n)
     elif suite == 'bcj2':
         bcj2_cases(rnd, n)
+    elif suite == 'bzip2':
+        bzip2_cases(rnd, n, int(sys.argv[4]) if len(sys.argv) > 4 else 5)
+    elif suite == 'bzcraft':
+        bzcraft_cases(seed, n)
     else:
         lzenc_cases(rnd, n)
 

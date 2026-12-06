@@ -7,7 +7,7 @@
 // files listed are the files 7-Zip would list and extract, and a header
 // 7-Zip would refuse or call damaged is said to be. A compressed (encoded)
 // header, and any additional stream, is decoded with the codecs in
-// src/codecs/ (SevenZFolder: LZMA, LZMA2, BCJ, BCJ2, Delta, …) within a
+// src/codecs/ (SevenZFolder: LZMA, LZMA2, BZip2, BCJ, BCJ2, Delta, …) within a
 // cap of its own (PARSER_LIMITS.SEVENZ_HEADER_*), charged to the load's
 // decode budget too. The archive is parsed once per renderer instance:
 // analyzeForSecurity and render share the result.
@@ -330,8 +330,8 @@ class SevenZRenderer {
   // A kEncodedHeader record is a StreamsInfo whose folders decode to the
   // real header. 7-Zip decodes each folder and needs exactly one (none: an
   // empty archive). It is decoded with the codecs (src/codecs/
-  // sevenz-folder.js: LZMA, LZMA2, the BCJ family, BCJ2, Delta) within the
-  // file list's own cap (PARSER_LIMITS.SEVENZ_HEADER_*): decoded bytes with
+  // sevenz-folder.js: LZMA, LZMA2, BZip2, the BCJ family, BCJ2, Delta)
+  // within the file list's own cap (PARSER_LIMITS.SEVENZ_HEADER_*): decoded bytes with
   // every stage counted, coders, the decoders' windows, what they hold at
   // once, and time. The decode is charged to the load's budget as well.
   //
@@ -348,6 +348,7 @@ class SevenZRenderer {
     out.encodedHeaderIds = f0.coders.map(k => k.id);
     if (si.numFolders > 1) throw _SevenZReader.refused(`its compressed file list is in ${si.numFolders} folders, not one`);
     const r = this._decodeFolder(si, 0, bytes, out);
+    if (r.warn) reader.warning(r.warn);
     out._headerBytes = r.bytes;
     if (!r.stop && !(r.bytes && r.bytes.length)) throw _SevenZReader.refused('its compressed file list is empty');
     if (r.stop) {
@@ -360,8 +361,9 @@ class SevenZRenderer {
 
   /** Decodes folder `i` of a StreamsInfo (an encoded header's, or the
    *  additional streams'), within the file list's budget (one per parse).
-   *  { bytes, stop?, why? }: `stop` set when it did not decode whole and
-   *  intact; `bytes` is then what did decode. */
+   *  { bytes, stop?, why?, warn? }: `stop` set when it did not decode whole
+   *  and intact; `bytes` is then what did decode. `warn`: it decoded, and
+   *  7-Zip reports a header error for it (bytes after a bzip2 stream). */
   _decodeFolder(si, i, bytes, out) {
     const L = PARSER_LIMITS;
     const CAP = L.SEVENZ_HEADER_BYTES;
@@ -384,6 +386,7 @@ class SevenZRenderer {
       budget: hb.budget, deadline: hb.deadline,
       maxWindow: CAP, windowTotal: CAP, holdCap: CAP,
       maxCoders: L.SEVENZ_HEADER_CODERS,
+      bzip2: [],
     };
     const unpack = f.mainSize;
     const folder = {
@@ -407,6 +410,9 @@ class SevenZRenderer {
     const big = typeof unpack !== 'number';
     // Past the cap, the first CAP bytes are decoded and listed.
     const want = big ? CAP : Math.min(unpack, CAP);
+    // A stream reads the clock only after its first CHECK_EVERY units: a
+    // folder begun past the deadline would run that far unchecked.
+    if (Date.now() > hb.deadline) return res('time', 'stopped: out of time for this file');
     const loadBefore = hb.load ? hb.load.used : 0;
     const r = Codecs.readAll(SevenZFolder.open(folder, packs, opts), want);
     const decoded = r.bytes;
@@ -425,6 +431,11 @@ class SevenZRenderer {
     if (big || unpack > CAP) return res('budget', overCap, decoded);
     if (decoded.length !== unpack) return res('corrupt', `it decoded to ${decoded.length} of the ${unpack} bytes it declares`, decoded);
     if (f.crc !== null && Codecs.crc32(decoded) !== f.crc) return res('corrupt', 'its decoded bytes do not match their CRC', decoded);
+    // 7-Zip decodes one bzip2 stream per coder and calls bytes after it a
+    // header error (it lists the files).
+    let after = 0;
+    for (const s of opts.bzip2) if (!s.error) after += s.trailing;
+    if (after > 0) return { bytes: decoded, warn: `its file list's bzip2 stream is followed by ${after.toLocaleString('en-US')} more byte${after === 1 ? '' : 's'}` };
     return { bytes: decoded };
   }
 
@@ -1125,6 +1136,7 @@ class _SevenZReader {
         const why = `an additional stream of its file list did not decode (${r.why})`;
         throw (r.stop === 'corrupt' || r.stop === 'truncated') ? _SevenZReader.refused(why) : _SevenZReader.unread(why);
       }
+      if (r.warn) this.warning(r.warn);
       out.push(r.bytes);
     }
     return out;

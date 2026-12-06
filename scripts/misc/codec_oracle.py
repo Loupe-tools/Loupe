@@ -1,25 +1,31 @@
 #!/usr/bin/env python3
 """codec_oracle.py FILE... > streams.jsonl
 
-The oracle for `codec_check.js`: every LZMA, LZMA2 and xz stream found in
-the given files, with what Python's `lzma` (liblzma) decodes it to.
+The oracle for `codec_check.js`: every LZMA, LZMA2, xz and bzip2 stream
+found in the given files, with what Python's `lzma` (liblzma) or `bz2`
+(libbzip2) decodes it to.
 
 Found in each file:
-  - .lzma ("alone") and .xz streams at offset 0 (`kind: alone`, `xz`);
-  - ZIP entries of method 14 (LZMA) and 95 (xz) (`zip-lzma`, `zip-xz`);
+  - .lzma ("alone"), .xz and .bz2 streams at offset 0 (`kind: alone`,
+    `xz`, `bz2`); a .bz2 is decoded stream after stream as the bzip2 tool
+    does (`bz2_tool`): bytes after a stream that are not a stream's magic
+    are trailing data, a magic cut short is a stream cut short;
+  - ZIP entries of method 14 (LZMA), 95 (xz) and 12 (bzip2) (`zip-lzma`,
+    `zip-xz`, `zip-bzip2`);
   - every 7-Zip archive (signature with a valid start-header CRC, at any
     offset: SFX stubs and installers carry them after a stub). For each,
     the folder of an encoded header (`role: header`) and, with
     `--folders`, every folder of the archive (`role: main`), with the
     coders, bind pairs, packed streams (absolute offsets), unpack sizes and
-    the CRCs the archive gives. Each LZMA / LZMA2 coder whose input is a
-    packed stream is also a `7z-coder` row of its own.
+    the CRCs the archive gives. Each LZMA / LZMA2 / BZip2 coder whose
+    input is a packed stream is also a `7z-coder` row of its own.
 
 `expect` is `{size, sha256}` of what liblzma decodes (raw LZMA1 / LZMA2
 with Python's filters for a linear chain), or absent when Python cannot
 decode the chain (BCJ2, ARM64, RISC-V, Deflate, ...): `codec_check.js`
 then checks the archive's own CRCs. Read-only; benign files only.
 """
+import bz2
 import hashlib
 import json
 import lzma
@@ -58,6 +64,29 @@ def lzma2_dict(p):
     if p >= 40:
         return 0xFFFFFFFF
     return (2 | (p & 1)) << (p // 2 + 11)
+
+
+def bz2_tool(b):
+    """A .bz2 decoded as the bzip2 tool decodes it: stream after stream;
+    after a stream, bytes that are not 'BZh1'..'BZh9' are trailing data
+    (ignored), and the start of a magic cut short is an error. Returns
+    (output, trailing); raises on a stream that does not decode."""
+    out = bytearray()
+    pos = 0
+    while True:
+        d = bz2.BZ2Decompressor()
+        out += d.decompress(b[pos:])
+        if not d.eof:
+            raise ValueError('Compressed data ended before the end-of-stream marker was reached')
+        rest = d.unused_data
+        pos = len(b) - len(rest)
+        if not rest:
+            return bytes(out), 0
+        if len(rest) >= 4 and rest[:3] == b'BZh' and 0x31 <= rest[3] <= 0x39:
+            continue
+        if len(rest) < 4 and b'BZh'.startswith(rest):
+            raise ValueError('a stream header is cut short')
+        return bytes(out), len(rest)
 
 
 def raw_decode(filters, data, size):
@@ -270,6 +299,8 @@ def py_stage(c):
         return flt
     if c['id'] == '00':
         return {'id': 'copy'}
+    if c['id'] == '040202':
+        return {'id': 'bzip2'}
     return None
 
 
@@ -282,13 +313,17 @@ def py_chain(f, order):
     stages = [(py_stage(f['coders'][ci]), out_size(f, ci)) for ci in reversed(order)]
     if any(s is None for s, _ in stages):
         return None
-    if not stages or stages[0][0]['id'] not in (lzma.FILTER_LZMA1, lzma.FILTER_LZMA2):
+    if not stages or stages[0][0]['id'] not in (lzma.FILTER_LZMA1, lzma.FILTER_LZMA2, 'bzip2'):
         return None
 
     def run(data):
         for flt, size in stages:
             if flt['id'] == 'copy':
                 data = data[:size]
+            elif flt['id'] == 'bzip2':
+                data = bz2_tool(data)[0]
+                if len(data) != size:
+                    raise ValueError('bzip2 gave %d of %d bytes' % (len(data), size))
             elif flt['id'] in (lzma.FILTER_LZMA1, lzma.FILTER_LZMA2):
                 data = raw_decode([flt], data, size)
             else:
@@ -328,7 +363,7 @@ def folder_rows(b, base, si, role, name, archive_off):
         # Each LZMA / LZMA2 coder fed straight by a packed stream, alone.
         nin_base = 0
         for ci, c in enumerate(f['coders']):
-            if c['id'] in ('030101', '21') and c['nIn'] == 1 and nin_base in f['packed']:
+            if c['id'] in ('030101', '21', '040202') and c['nIn'] == 1 and nin_base in f['packed']:
                 k = f['packed'].index(nin_base)
                 off, ln = packs[k]
                 out_index = sum(x['nOut'] for x in f['coders'][:ci])
@@ -337,6 +372,12 @@ def folder_rows(b, base, si, role, name, archive_off):
                 cr = {'file': name, 'kind': '7z-coder', 'role': role, 'archive': archive_off, 'folder': fi,
                       'coder': ci, 'id': c['id'], 'props': c['props'], 'off': off, 'len': ln, 'outSize': usize}
                 try:
+                    if c['id'] == '040202':
+                        out = bz2_tool(b[off:off + ln])[0]
+                        cr['expect'] = {'size': len(out), 'sha256': sha(out)}
+                        emit(cr)
+                        nin_base += c['nIn']
+                        continue
                     flt = [lzma1_filter(p)] if c['id'] == '030101' else [{'id': lzma.FILTER_LZMA2, 'dict_size': lzma2_dict(p[0])}]
                     if usize > 64 * 1024 * 1024:
                         cr['expect'] = stream_hash(flt, b[off:off + ln], usize)
@@ -427,9 +468,10 @@ def scan_zip(b, name):
     except Exception:  # noqa: BLE001 — not a ZIP Python reads
         return
     for zi in z.infolist():
-        if zi.compress_type not in (14, 95):
+        if zi.compress_type not in (12, 14, 95):
             continue
-        row = {'file': name, 'kind': 'zip-lzma' if zi.compress_type == 14 else 'zip-xz', 'entry': zi.filename[:80],
+        kind = {12: 'zip-bzip2', 14: 'zip-lzma', 95: 'zip-xz'}[zi.compress_type]
+        row = {'file': name, 'kind': kind, 'entry': zi.filename[:80],
                'outSize': zi.file_size, 'flags': zi.flag_bits}
         try:
             lh = zi.header_offset
@@ -447,6 +489,8 @@ def scan_zip(b, name):
                 row['off'] = off + 4 + psize
                 row['len'] = zi.compress_size - 4 - psize
                 out = raw_decode([lzma1_filter(props)], data[4 + psize:], zi.file_size)
+            elif zi.compress_type == 12:
+                out = bz2_tool(data)[0]
             else:
                 out = lzma.decompress(data, format=lzma.FORMAT_XZ)
             row['expect'] = {'size': len(out), 'sha256': sha(out)}
@@ -472,6 +516,15 @@ def main():
             try:
                 out = lzma.decompress(b, format=lzma.FORMAT_ALONE)
                 row['expect'] = {'size': len(out), 'sha256': sha(out)}
+            except Exception as e:  # noqa: BLE001
+                row['pyError'] = str(e)[:120]
+            emit(row)
+        if len(b) >= 4 and b[:3] == b'BZh' and 0x31 <= b[3] <= 0x39:
+            row = {'file': name, 'kind': 'bz2'}
+            try:
+                out, trailing = bz2_tool(b)
+                row['expect'] = {'size': len(out), 'sha256': sha(out)}
+                row['trailing'] = trailing
             except Exception as e:  # noqa: BLE001
                 row['pyError'] = str(e)[:120]
             emit(row)

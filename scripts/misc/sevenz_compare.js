@@ -61,7 +61,7 @@ if (!opt.z) { console.error('usage: sevenz_compare.js --7za PATH [--cases] [--mu
 globalThis.window = globalThis;
 vm.runInThisContext(['src/constants.js', 'src/archive-budget.js', 'src/inner-files.js', 'src/archive-analysis.js',
   'src/codecs/codec-budget.js', 'src/codecs/lzma.js', 'src/codecs/filters.js', 'src/codecs/xz.js',
-  'src/codecs/sevenz-folder.js', 'src/renderers/seven7-renderer.js']
+  'src/codecs/bzip2.js', 'src/codecs/sevenz-folder.js', 'src/renderers/seven7-renderer.js']
   .map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n;\n')
   + '\n;Object.assign(globalThis, { SevenZRenderer, CodecBudget });', { filename: 'loupe-7z.js' });
 
@@ -84,7 +84,7 @@ function loupe(bytes, name) {
 function sevenZip(file, xdir) {
   const r = spawnSync(opt.z, ['l', '-slt', '-sccUTF-8', file], { encoding: 'utf8', maxBuffer: 1 << 28 });
   const text = (r.stdout || '') + (r.stderr || '');
-  if (/Can not open the file as|Is not archive|Can not open the file|: opening :/.test(text) || (/System ERROR/.test(text) && !/^Type = 7z$/m.test(text))) {
+  if (/Can ?not open the file|Is not archive|: opening :/.test(text) || (/System ERROR/.test(text) && !/^Type = 7z$/m.test(text))) {
     return { state: 'refused', why: (text.match(/ERRORS:\n([^\n]+)/) || text.match(/(Unsupported feature|Headers Error|Is not archive)/) || [])[1] || '', files: [] };
   }
   const head = text.split('\n----------\n')[0];

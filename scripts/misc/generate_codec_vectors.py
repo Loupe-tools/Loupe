@@ -1,14 +1,22 @@
 #!/usr/bin/env python3
 """generate_codec_vectors.py — writes tests/fixtures/codecs/: small LZMA, LZMA2
 and xz streams made with Python's lzma (liblzma) and, for ARM64 and
-multi-block xz, the xz command (same library), with the size and SHA-256
-of what each decodes to in vectors.json. tests/unit/codecs.test.js checks
-Loupe's codecs against them.
+multi-block xz, the xz command (same library); bzip2 streams made with
+Python's bz2 (libbzip2) and the bzip2 command; with the size and SHA-256
+of what each decodes to in vectors.json. tests/unit/codecs.test.js and
+codecs-bzip2.test.js check Loupe's codecs against them.
+
+NSIS's bzip2 (no header, no CRCs) has no Python oracle: with MAKENSIS set
+to a makensis binary (and NSISDIR to its data, when not installed), two
+installers of known files are built (solid and not) and the data after
+their first header is kept; the test checks the files come out of it.
+Without MAKENSIS the NSIS rows already in vectors.json are kept.
 
 Deterministic: the data comes from seeded generators; liblzma's output for
 a given input and options does not change between runs of one version.
 Re-run after changing the set:  python3 scripts/misc/generate_codec_vectors.py
 """
+import bz2
 import hashlib
 import json
 import lzma
@@ -17,6 +25,8 @@ import random
 import struct
 import subprocess
 import zlib
+
+from codec_differential import bz_randomised, bz_rnums
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 OUT = os.path.join(ROOT, 'tests', 'fixtures', 'codecs')
@@ -138,6 +148,81 @@ put('7z-hdr-bcj.lzma2', lzma.compress(inner, format=lzma.FORMAT_RAW, filters=[{'
     inner, kind='7z-header', coders=[{'id': '03030103', 'props': ''}, {'id': '21', 'props': '10'}])
 put('7z-hdr-delta.lzma1', lzma.compress(inner, format=lzma.FORMAT_RAW, filters=[{'id': lzma.FILTER_DELTA, 'dist': 2}, f]),
     inner, kind='7z-header', coders=[{'id': '03', 'props': '01'}, {'id': '030101', 'props': props(f).hex()}])
+
+# ── bzip2: Python's bz2 (libbzip2) and the bzip2 command ───────────────────
+def bz_runs():
+    """Runs at the lengths bzip2's first stage treats differently: 1-3, 4,
+    5, 255, 256, 259, 260 and long ones, of a few byte values."""
+    g = random.Random(13)
+    out = bytearray()
+    for n in (1, 2, 3, 4, 5, 255, 256, 259, 260, 1000, 4, 4, 3, 251, 252):
+        out += bytes([0x41 + len(out) % 3]) * n
+    while len(out) < 20000:
+        out += bytes([g.choice(b'ABC')]) * g.choice((1, 3, 4, 5, 8, 254, 255, 256, 600))
+    return bytes(out)
+
+
+bzbig = big[:330 * 1024]
+put('bz2-level9-text.bz2', bz2.compress(text, 9), text, kind='bz2')
+put('bz2-level1-blocks.bz2', bz2.compress(bzbig, 1), bzbig, kind='bz2', note='level 1: four blocks')
+runs = bz_runs()
+put('bz2-runs.bz2', bz2.compress(runs, 9), runs, kind='bz2')
+put('bz2-noise.bz2', bz2.compress(rand, 9), rand, kind='bz2', note='every byte value')
+put('bz2-empty.bz2', bz2.compress(b''), b'', kind='bz2')
+put('bz2-concat.bz2', bz2.compress(text[:3000], 1) + bz2.compress(code[:2000], 9), text[:3000] + code[:2000],
+    kind='bz2', note='two streams, levels 1 and 9')
+put('bz2-trailing.bz2', bz2.compress(text[:2000]) + b'not bzip2\0', text[:2000], kind='bz2', trailing=10,
+    note='ten bytes after the stream that are not one')
+# Randomised blocks (bzip2 0.9.0's form): libbzip2's stream with the flag
+# set and the CRCs made to match (bz_randomised, codec_differential.py; the
+# table is read from libbzip2). Two streams, so the flips start over.
+rn = bz_randomised(runs[:4000] + text[:8000], 9, bz_rnums())
+rn2 = bz_randomised(rand, 1, bz_rnums())
+put('bz2-randomised.bz2', rn[0] + rn2[0], rn[1] + rn2[1], kind='bz2',
+    note='two streams of one randomised block each, levels 9 and 1')
+tool = subprocess.run(['bzip2', '-c', '-3'], input=code, capture_output=True, check=True).stdout
+put('bz2-tool.bz2', tool, code, kind='bz2', note='bzip2 -3')
+put('7z-hdr.bzip2', bz2.compress(inner), inner, kind='7z-header', coders=[{'id': '040202', 'props': ''}])
+# BCJ applied by liblzma's encoder, its LZMA2 stage then undone: the BCJ output, coded by bzip2.
+bcj = lzma.LZMADecompressor(lzma.FORMAT_RAW, filters=[{'id': lzma.FILTER_LZMA2}]).decompress(
+    lzma.compress(inner, format=lzma.FORMAT_RAW, filters=[{'id': lzma.FILTER_X86}, {'id': lzma.FILTER_LZMA2}]))
+put('7z-hdr-bcj.bzip2', bz2.compress(bcj), inner, kind='7z-header', coders=[{'id': '03030103', 'props': ''}, {'id': '040202', 'props': ''}])
+
+
+def nsis_rows():
+    """Two NSIS installers of known files, with bzip2 (solid and not): the
+    data after the first header, and what the files are."""
+    import shutil
+    import tempfile
+    mk = os.environ.get('MAKENSIS')
+    if not mk:
+        old = os.path.join(OUT, 'vectors.json')
+        return [v for v in json.load(open(old)) if v.get('kind', '').startswith('nsis')] if os.path.exists(old) else []
+    files = {'payload.txt': text[:3000], 'data.bin': rand[:1500]}
+    rows = []
+    with tempfile.TemporaryDirectory(dir=os.path.expanduser('~')) as d:
+        for name, b in files.items():
+            open(os.path.join(d, name), 'wb').write(b)
+        for solid in (True, False):
+            nsi = os.path.join(d, 't.nsi')
+            open(nsi, 'w').write('SetCompressor %sbzip2\nOutFile "t.exe"\nInstallDir "$TEMP\\t"\nSection\nSetOutPath $INSTDIR\n'
+                                 'File payload.txt\nFile data.bin\nSectionEnd\n' % ('/SOLID ' if solid else ''))
+            subprocess.run([mk, '-V1', nsi], check=True, cwd=d, capture_output=True)
+            exe = open(os.path.join(d, 't.exe'), 'rb').read()
+            fh = exe.find(b'NullsoftInst') - 8
+            header_len = struct.unpack_from('<I', exe, fh + 20)[0]
+            data = exe[fh + 28:]
+            name = 'nsis-%s.bzip2' % ('solid' if solid else 'blocks')
+            with open(os.path.join(OUT, name), 'wb') as out:
+                out.write(data)
+            rows.append({'file': name, 'kind': 'nsis-solid' if solid else 'nsis-blocks', 'headerSize': header_len,
+                         'files': [{'size': len(b), 'sha256': sha(b)} for b in files.values()],
+                         'note': 'makensis %s, bzip2%s: the data after the first header' % (
+                             subprocess.run([mk, '-VERSION'], capture_output=True, text=True).stdout.strip(), ' /SOLID' if solid else '')})
+    return rows
+
+
+vectors.extend(nsis_rows())
 
 # ── A compression bomb: 1 GiB of zeros in 339 bytes (LZMA of LZMA) ──────────
 bf = {'id': lzma.FILTER_LZMA1, 'dict_size': 1 << 20, 'lc': 0, 'lp': 0, 'pb': 0, 'nice_len': 273}
