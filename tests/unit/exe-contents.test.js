@@ -45,6 +45,9 @@ const rnd = (n, seed) => {
   return out;
 };
 const DROPPED = read('examples/pe/rcdata-dropper.exe');
+// A MUI configuration resource as Windows reads it: signature, its own
+// size, version 1.0.
+const mui = (n) => { const b = Buffer.alloc(n); b.writeUInt32LE(0xFECDFECD, 0); b.writeUInt32LE(n, 4); b.writeUInt32LE(0x10000, 8); return b; };
 const PNG = Buffer.concat([Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'), Buffer.alloc(64)]);
 
 function analyse(bytes, opts) {
@@ -84,7 +87,7 @@ test('which resources are files: magic anywhere, data from 16 KiB in RCDATA / na
     { type: 2, names: [{ name: 5, langs: [{ lang: 0, data: Buffer.concat([DROPPED, Buffer.from('x')]) }] }] },
     { type: 24, names: [{ name: 1, langs: [{ lang: 0, data: Buffer.from('<?xml version="1.0"?><assembly/>') }] }] },
     { type: 16, names: [{ name: 1, langs: [{ lang: 0, data: Buffer.concat([Buffer.from([0x8C, 0x03, 0x34, 0x00]), Buffer.alloc(900)]) }] }] },
-    { type: 'MUI', names: [{ name: 1, langs: [{ lang: 0, data: Buffer.concat([Buffer.from('cdfecdfe', 'hex'), Buffer.alloc(20000)]) }] }] },
+    { type: 'MUI', names: [{ name: 1, langs: [{ lang: 0, data: mui(20000) }] }] },
   ]) });
   const f = analyse(bytes);
   assert.deepEqual(plain(paths(f).sort()), [
@@ -98,7 +101,7 @@ test('which resources are files: magic anywhere, data from 16 KiB in RCDATA / na
   assert.match(t, /1 ICON resource \| a structure the loader or the user interface reads/);
   assert.match(t, /1 MANIFEST resource/);
   assert.match(t, /1 VERSION resource/);
-  assert.match(t, /1 smaller resource with no file's magic \| under 16,384 bytes/);
+  assert.match(t, /1 smaller resource with no file's magic \| under 16,384 bytes and not text/);
   assert.match(t, /resource MUI\/1 \| MUI configuration: a structure Windows reads, not a file/);
   // Every leaf is accounted for.
   const total = 10;
@@ -191,11 +194,11 @@ test('hostile directories: loops, a fourth level, a million declared leaves, lie
   ] }];
   f = analyse(P.pe({ rsrc: P.resources(tree) }).bytes);
   assert.equal((f._innerFiles || []).filter(e => e.source === 'resource').length, 0);
-  assert.match(saidText(f), /2 resources whose data lies outside the file/);
+  assert.match(saidText(f), /2 resources whose data is not one stretch of the file/);
   assert.match(saidText(f), /1 empty resource/);
 });
 
-test('a leaf that is the whole file is listed and not analysed again; one over the headers is a member', () => {
+test('a leaf over the whole file is no stretch the loader maps; one in the headers is the program itself, not analysed again', () => {
   const build = P.resources([{ type: 10, names: [{ name: 'SELF', langs: [{ lang: 0, data: Buffer.alloc(8), rva: 0 }] }, { name: 'HDR', langs: [{ lang: 0, data: Buffer.alloc(8), rva: 0, size: 0x200 }] }] }]);
   // Two passes: the file's length is known once it is built.
   const first = P.pe({ rsrc: build }).bytes.length;
@@ -206,13 +209,15 @@ test('a leaf that is the whole file is listed and not analysed again; one over t
   const { bytes } = P.pe({ rsrc: P.resources(tree) });
   assert.equal(bytes.length, first);
   const f = analyse(bytes);
-  const self = f._innerFiles.find(e => e.path.endsWith('SELF'));
-  assert.ok(self);
-  assert.equal(self.skip, 'depth');
-  assert.equal(self.size, bytes.length);
+  // RVA 0 for the whole file runs from the headers into the sections:
+  // in memory that is the mapped image, not one stretch of the file.
+  assert.ok(!f._innerFiles.some(e => e.path.endsWith('SELF')));
+  assert.match(saidText(f), /1 resource whose data is not one stretch of the file/);
+  // Inside the headers: the program's own first bytes.
   const hdr = f._innerFiles.find(e => e.path.endsWith('HDR'));
-  assert.ok(hdr && !hdr.skip);
-  assert.equal(f.exeInfo.contents.listed.find(x => x.path.endsWith('SELF')).note, 'the whole file: listed, not analysed again');
+  assert.ok(hdr);
+  assert.equal(hdr.skip, 'depth');
+  assert.match(f.exeInfo.contents.listed.find(x => x.path.endsWith('HDR')).note, /program's first byte/);
 });
 
 test('names from the file: no separators, controls, direction changes, at most 64 characters', () => {
@@ -251,7 +256,7 @@ test('the overlay: every size; padding and signatures said; a header that lies a
   assert.equal((f._innerFiles || []).filter(e => e.source === 'overlay').length, 0);
   assert.match(saidText(f), /padding \(byte 0x0 repeated\)/);
   // A signed program: the signature is not a member; data before it is.
-  const sig = P.winCert(rnd(3000, 7));
+  const sig = P.winCert(P.signedData(3000, 7));
   f = analyse(P.pe(Object.assign({}, base, { overlay: rnd(2048, 8), cert: sig })).bytes);
   assert.deepEqual(plain((f._innerFiles || []).filter(e => e.source === 'overlay').map(e => e.size)), [2048]);
   assert.match(saidText(f), /the Authenticode signature \| part of the program, not a file/);
@@ -310,13 +315,15 @@ test('the caps: EXE_MAX_MEMBERS across sources, the archive budget', () => {
   assert.equal(L.EXE_RESOURCE_MIN_BYTES, 16 * 1024);
   const { bytes } = P.pe({ rsrc: P.resources([{ type: 10, names: [1, 2, 3].map(i => ({ name: i, langs: [{ lang: 0, data: rnd(17000, 20 + i) }] })) }]) });
   const pe = new PeRenderer()._parse(new Uint8Array(ab(bytes)));
-  // A reader listed 2,000 files before: the resources come first, the
-  // list is cut at 2,000 and the cut is said.
+  // A reader listed 2,000 files before: the reader's files come first
+  // (each reader knows which of its files hold the program), the list is
+  // cut at 2,000 and the cut is said: these resources are what is cut.
   const f = { externalRefs: [], interestingStrings: [], metadata: {}, _innerFiles: [] };
   for (let i = 0; i < 2000; i++) f._innerFiles.push(Object.assign(ctx.InnerFiles.entry('m' + i, 1, () => new Uint8Array(1)), { source: 'python' }));
   ExeContents.apply(f, new Uint8Array(ab(bytes)), { format: 'pe', pe, overlay: null, claims: [], budget: null });
   assert.equal(f._innerFiles.length, 2000);
-  assert.deepEqual(plain(f._innerFiles.slice(0, 3).map(e => e.source)), ['resource', 'resource', 'resource']);
+  assert.deepEqual(plain(f._innerFiles.slice(0, 3).map(e => e.source)), ['python', 'python', 'python']);
+  assert.equal(f._innerFiles.filter(e => e.source === 'resource').length, 0);
   assert.ok(f.incomplete.some(x => /listed only in part/.test(x.what) && /2,003 files; the first 2,000/.test(x.why)));
   // An archive budget that takes one more entry.
   let left = 1;
@@ -328,9 +335,9 @@ test('the caps: EXE_MAX_MEMBERS across sources, the archive budget', () => {
   assert.ok(g.incomplete.some(x => x.why === 'budget gone'));
 });
 
-test('many large overlapping leaves: bounded time, each read within the cap', () => {
+test('many large overlapping leaves: bounded time, each byte listed once', () => {
   // 512 leaves, each 8 MiB, each starting one byte after the last, over
-  // one region of the resource section: every one is a different file.
+  // one region of the resource section: one file, and 510 one-byte tails.
   const MB8 = 8 * 1024 * 1024;
   const tree = [{ type: 10, names: [{ name: 0, langs: [{ lang: 0, data: rnd(MB8 + 600, 30) }] }] }];
   for (let i = 1; i < 256; i++) tree[0].names.push({ name: i, langs: [{ lang: 0, data: Buffer.alloc(0), at: 0 }, { lang: 1, data: Buffer.alloc(0), at: 0 }] });
@@ -345,9 +352,13 @@ test('many large overlapping leaves: bounded time, each read within the cap', ()
   const f = analyse(built.bytes);
   const ms = Date.now() - t0;
   const res = (f._innerFiles || []).filter(e => e.source === 'resource');
-  assert.equal(res.length, 511);
+  assert.equal(res.length, 1);
+  assert.equal(res[0].size, MB8);
+  // (A one-byte tail that is zero is silent.)
+  const m = /parts of resources \((\d+) stretches\) \| under 16 bytes/.exec(saidText(f));
+  assert.ok(m && Number(m[1]) >= 500 && Number(m[1]) <= 510, saidText(f));
   assert.ok(ms < 20000, ms + ' ms');
-  for (const e of res.slice(0, 4)) assert.ok(e.read().length <= L.INNER_MAX_FILE_BYTES);
+  assert.ok(res[0].read().length <= L.INNER_MAX_FILE_BYTES);
 });
 
 test('ELF and Mach-O: the bytes past the image; a universal binary\'s slices said', () => {
@@ -370,6 +381,9 @@ test('ELF and Mach-O: the bytes past the image; a universal binary\'s slices sai
   put(1, 0x0100000C, 0x1000 + span, thin.length);
   thin.copy(fat, 0x1000);
   thin.copy(fat, 0x1000 + span);
+  // Each slice is a Mach-O for the CPU its entry names.
+  fat.writeUInt32LE(0x01000007, 0x1000 + 4);
+  fat.writeUInt32LE(0x0100000C, 0x1000 + span + 4);
   rnd(3000, 40).copy(fat, 0x1000 + thin.length + 100);
   rnd(5000, 41).copy(fat, fat.length - 5000);
   const u = new MachoRenderer().analyzeForSecurity(ab(fat), 'u');
@@ -377,7 +391,9 @@ test('ELF and Mach-O: the bytes past the image; a universal binary\'s slices sai
   assert.ok(listed.some(w => /between slices/.test(w)), listed.join('; '));
   assert.ok(listed.some(w => /after the last slice/.test(w)), listed.join('; '));
   assert.ok(listed.some(w => /past the image of the/.test(w)), listed.join('; '));
-  assert.match(saidText(u), /slice \| another architecture's build of the program/);
+  // The other architecture's build is a file of its own.
+  const sl = u._innerFiles.filter(e => e.source === 'slice');
+  assert.deepEqual(plain(sl.map(e => [e.path, e.offset, e.size])), [['[slice] ARM64 (AArch64)', 0x1000 + span, thin.length]]);
 });
 
 function analyseElf(b) { return new ElfRenderer().analyzeForSecurity(ab(b), 'x'); }

@@ -15,8 +15,14 @@
 //       `overlay` bytes after the sections, `cert` the bytes the Certificate
 //       Table points at (appended after the overlay; `certAt` to point it
 //       elsewhere), `symbols` { count, strings } a COFF symbol table in the
-//       overlay. Returns { bytes, rsrcRva, rsrcOff, overlayAt }.
+//       overlay, `gap` bytes between the sections that none maps. Returns
+//       { bytes, rsrcRva, rsrcOff, overlayAt, sectionHeaders } (where the
+//       first section header is; each is 40 bytes).
 //   winCert(body)   a WIN_CERTIFICATE (revision 2, PKCS#7) around `body`.
+//   signedData(n, seed)   a DER PKCS#7 SignedData of about `n` bytes (the
+//       OID, then an [0] holding filler): the shape Authenticode writes,
+//       not a signature anyone could check.
+//   der(tag, body)   one DER element.
 // ════════════════════════════════════════════════════════════════════════════
 
 const FA = 0x200;
@@ -91,7 +97,7 @@ function winCert(body) {
   return b;
 }
 
-function pe({ rsrc, rsrcRaw, overlay, cert, certAt, symbols } = {}) {
+function pe({ rsrc, rsrcRaw, overlay, cert, certAt, symbols, gap } = {}) {
   const textRva = SA;
   const rsrcRva = 2 * SA;
   const text = Buffer.alloc(FA);
@@ -100,7 +106,10 @@ function pe({ rsrc, rsrcRaw, overlay, cert, certAt, symbols } = {}) {
   const nsec = rs ? 2 : 1;
   const hdrSize = FA;
   const textOff = hdrSize;
-  const rsrcOff = textOff + FA;
+  // Bytes between .text and .rsrc that no section maps (`gap`, padded
+  // to the file alignment).
+  const gapBytes = gap ? Buffer.concat([gap, Buffer.alloc(align(gap.length, FA) - gap.length)]) : Buffer.alloc(0);
+  const rsrcOff = textOff + FA + gapBytes.length;
   const rsrcRawSize = rs ? align(rs.length, FA) : 0;
   const imageEnd = rsrcOff + rsrcRawSize;
   const ov = overlay || Buffer.alloc(0);
@@ -167,11 +176,25 @@ function pe({ rsrc, rsrcRaw, overlay, cert, certAt, symbols } = {}) {
   section(0, '.text', textRva, 1, textOff, FA, 0x60000020);
   if (rs) section(1, '.rsrc', rsrcRva, rs.length, rsrcOff, rsrcRawSize, 0x40000040);
   text.copy(b, textOff);
+  gapBytes.copy(b, textOff + FA);
   if (rs) rs.copy(b, rsrcOff);
   sym.copy(b, imageEnd);
   ov.copy(b, imageEnd + sym.length);
   certBytes.copy(b, imageEnd + sym.length + ov.length);
-  return { bytes: b, rsrcRva, rsrcOff, imageEnd, overlayAt: imageEnd + sym.length };
+  return { bytes: b, rsrcRva, rsrcOff, imageEnd, overlayAt: imageEnd + sym.length, sectionHeaders: sh };
 }
 
-module.exports = { resources, pe, winCert, FA, SA };
+function der(tag, body) {
+  const n = body.length;
+  const len = n < 0x80 ? Buffer.from([n]) : n < 0x100 ? Buffer.from([0x81, n]) : n < 0x10000 ? Buffer.from([0x82, n >> 8, n & 0xFF]) : Buffer.from([0x83, n >> 16, (n >> 8) & 0xFF, n & 0xFF]);
+  return Buffer.concat([Buffer.from([tag]), len, body]);
+}
+
+function signedData(n, seed) {
+  const fill = Buffer.alloc(Math.max(16, n - 32));
+  for (let i = 0; i < fill.length; i++) fill[i] = (i * 131 + (seed || 0) * 7 + 17) & 0xFF;
+  const oid = Buffer.from([0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02]);
+  return der(0x30, Buffer.concat([oid, der(0xA0, der(0x30, der(0x04, fill)))]));
+}
+
+module.exports = { resources, pe, winCert, signedData, der, FA, SA };
