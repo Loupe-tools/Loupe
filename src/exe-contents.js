@@ -47,16 +47,18 @@
 //     structure Windows itself reads there (MUI configuration, an event
 //     manifest, a type library), checked past its first four bytes.
 //   • A leaf whose bytes lie inside another's is listed once, as the
-//     larger (its other names are counted); one that overlaps others
-//     lists only its bytes no other leaf listed; one that starts at the
-//     program's first byte is the program itself: listed, not analysed.
+//     larger one that is listed (its other names are counted); one that
+//     overlaps others lists only its bytes no other leaf listed; one that
+//     starts at the program's first byte is the program itself: listed,
+//     not analysed.
 //   • Bytes past the image, and bytes inside it no header, section,
 //     segment or table covers (gaps between sections, past a section's
-//     virtual size, before an ELF section header table), minus a valid
-//     Authenticode signature (WIN_CERTIFICATE entries whose body is a
-//     PKCS#7 SignedData, as far as its own DER length goes), a COFF symbol
-//     table whose records and strings read as one, and what a reader
-//     claimed. A piece under 16 bytes, or a short pattern repeated
+//     virtual size, before an ELF section header table, between Mach-O
+//     segments), minus a valid Authenticode signature (WIN_CERTIFICATE
+//     entries whose body is a PKCS#7 SignedData, as far as its own DER
+//     length goes; of an entry that holds no signature, its header), a
+//     COFF symbol table whose records read as records and the strings
+//     they refer to, and what a reader claimed. A piece under 16 bytes, or a short pattern repeated
 //     (padding), is said, not listed; zeros inside the image are silent.
 //     A piece over INNER_MAX_FILE_BYTES that starts with a program is cut
 //     where that program's image ends; trailing padding is cut off.
