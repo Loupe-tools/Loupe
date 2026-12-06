@@ -262,7 +262,7 @@ const SevenZMembers = (() => {
       // Grown as bytes come, not allocated at the declared size: a size
       // the stream does not hold costs what it does hold.
       let out = new Uint8Array(Math.min(st.size, 1 << 20));
-      let n = 0;
+      let n = 0, crc = 0;   // the CRC as the bytes come, so no pass over them at the end
       while (n < st.size) {
         const c = pull(st.size - n);
         if (c === null) throw this._stopped(run, path, st);
@@ -273,6 +273,7 @@ const SevenZMembers = (() => {
         }
         out.set(c, n);
         n += c.length;
+        if (st.crc !== null) crc = Codecs.crc32(c, 0, c.length, crc);
         if (n < st.size) {
           await pause();
           if (!run.stream) throw this.fail('limit', 'its folder\'s decoder was dropped while it was read', path);
@@ -281,7 +282,7 @@ const SevenZMembers = (() => {
       run.readDeadline = 0;
       // The folder's last member read: its decoder is not needed again.
       if (index >= fd.firstStream + fd.numStreams - 1) run.drop();
-      if (st.crc !== null && Codecs.crc32(out) !== st.crc) {
+      if (st.crc !== null && crc !== st.crc) {
         throw this.fail('unreadable', 'its bytes do not match their CRC', path);
       }
       return out;
