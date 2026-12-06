@@ -61,7 +61,8 @@ src/
                        analyzeForSecurity; runs the readers of what a program carries
                        (.NET, Python, AutoIt), lists resources, overlay and unmapped
                        bytes no reader claimed as files inside (`source` on each
-                       member); every byte is analysed or said.
+                       member); FEATURES.md says what is listed and what is
+                       not accounted byte by byte.
   zip-recover.js       ZipRecover: a ZIP as its readers see it (damaged, prefixed,
                        concatenated, hidden entries, streaming readers);
                        render-route.js reads it first.

@@ -1640,14 +1640,29 @@ image, and the bytes inside it that no header, section, segment or table
 covers (`source: 'resource'` / `'overlay'` / `'slice'`, after the
 readers' members), and says what it did not list and why
 (`findings.exeInfo.contents`; `exeInfo.wrappers` is for the wrapper
-identification). The rule is that every byte is analysed by someone or
-said not to have been read. A reader's claims (`readerClaims`) are the
+identification). The line it keeps: it lists resources that are files,
+the bytes past the image (less what a reader read and the signature
+Loupe's Authenticode reader read), and the bytes outside every region
+the format's headers map (between and after sections or segments, after
+the section table, a DOS stub over 1 KiB); a label that keeps bytes out
+of the listing is earned by reading them; header fields count only as
+far as a loader takes them (a data directory covers bytes only inside
+the section or the header region it starts in; the header region ends
+at the lower of `SizeOfHeaders` and the first section's raw data). Not
+accounted byte by byte, by decision: the inside of a mapped section, the
+inside of a container's own records (a ZIP's extra fields and entry
+comments, what follows a compressed stream inside its declared size),
+and the inside of a signature that reads; those bytes get what the
+whole file gets (the rules over the raw bytes, the decoder pass). A
+reader's claims (`readerClaims`) are the
 bytes its structure accounts for (each member's data, its table, its
 trailer or marker), never the region its header describes: a new reader
 of a payload in the overlay or a resource adds those ranges, so its
 bytes are not listed again as an opaque blob, and whatever lies between
 them is listed. Anything cut out as "part of the program" is checked to
-be what it is called (a signature that parses as SignedData, a symbol
+be what it is called (the first certificate entry, when Loupe's own
+Authenticode reader read its certificates (`pe.certificates`), to its
+SignedData's DER length; a symbol
 table whose records read as records and the strings they refer to, a
 Mach-O code signature as far as its SuperBlob goes). A claim from the
 program's first byte (a copy of the file, which the scan skips) or past
