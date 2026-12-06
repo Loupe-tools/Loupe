@@ -23,15 +23,20 @@ const { defineFuzzTarget } = require('../../helpers/harness.js');
 const { loadSeeds } = require('../../helpers/seed-corpus.js');
 const S = require('../../../helpers/sevenz-craft.js');
 const BZ = require('../../../helpers/bzip2-craft.js');
+// The builder's own deflater (the reader under test inflates with the copy
+// loaded in its context).
+const PAKO = require('../../../../vendor/pako.min.js');
 
 const WHY = new Set(['unsupported', 'encrypted', 'limit', 'unreadable', 'size']);
 const BUDGET = 8 * 1024 * 1024;
 const MODES = ['raw', 'craft'];
 
-function craft(pako, rest) {
+function craft(pako, rest, inflates) {
   if (rest.length < 8) return null;
   const nFolders = 1 + (rest[0] % 3);
-  const methods = ['copy', 'lzma', 'lzma2', 'bzip2', 'deflate'];
+  // Deflate only where the reader's context has its inflater (a context
+  // that loads pako as a module has none: Deflate is then 'unsupported').
+  const methods = ['copy', 'lzma', 'lzma2', 'bzip2'].concat(inflates ? ['deflate'] : []);
   let p = 1;
   const folders = [], files = [], datas = [];
   for (let k = 0; k < nFolders; k++) {
@@ -94,7 +99,7 @@ const fuzz = defineFuzzTarget({
     const mode = MODES[b[0] % MODES.length];
     let arc = b.subarray(1), want = null;
     if (mode === 'craft') {
-      const c = craft(ctx.pako, b.subarray(1));
+      const c = craft(PAKO, b.subarray(1), typeof ctx.pako !== 'undefined' && !!ctx.pako && typeof ctx.pako.Inflate === 'function');
       if (!c) return;
       arc = c.arc; want = c.datas;
     }
