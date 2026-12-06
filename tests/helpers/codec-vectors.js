@@ -57,6 +57,14 @@ function drain(stream, slice, limit) {
 function num(v) {
   // 7z UINT64: as many leading one-bits in the first byte as extra bytes
   // follow (little-endian); the first byte's other bits are the top.
+  // A BigInt for values past 2^53 - 1.
+  if (typeof v === 'bigint') {
+    let e = 0;
+    while (e < 8 && v >= (1n << BigInt(8 * e + 7 - e))) e++;
+    const out = [((0xFF00 >> e) & 0xFF) | (e < 8 ? Number(v >> BigInt(8 * e)) : 0)];
+    for (let i = 0; i < e; i++) out.push(Number((v >> BigInt(8 * i)) & 0xFFn));
+    return out;
+  }
   for (let e = 0; e <= 8; e++) {
     if (e < 8 && v >= Math.pow(2, 8 * e + 7 - e)) continue;
     const out = [((0xFF00 >> e) & 0xFF) | (e < 8 ? Math.floor(v / Math.pow(2, 8 * e)) : 0)];

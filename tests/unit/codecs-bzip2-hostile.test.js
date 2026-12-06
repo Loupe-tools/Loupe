@@ -18,7 +18,9 @@
 // bytes left in an input; the end of a BCJ2 stream (a jump as its last
 // byte, its bit, an address past the output, the range coder's first byte
 // and last value), on generated streams and on ones 7-Zip 26 wrote; a file
-// list of exactly its budget; a folder begun past the file list's deadline. Outcomes were checked against Python's bz2
+// list of exactly its budget, one that ends in a run of exactly four equal
+// bytes, and BZip2 on each of BCJ2's inputs at its budget; a coder output
+// declared at 2^53 bytes or more; a folder begun past the file list's deadline. Outcomes were checked against Python's bz2
 // (libbzip2 1.0.8) when the cases were written, the 7z ones against
 // 7-Zip 26. What they cost in time and
 // heap is measured in codecs-cost.test.js.
@@ -568,6 +570,22 @@ function firstFolder(arc) {
   return new ctx.SevenZRenderer()._decodeFolder(si, 0, arc, {});
 }
 
+/** The folder of a 7z whose file list is encoded (V.build7z), decoded as
+ *  the file list's folder is, under a file-list budget of `cap` bytes. */
+function firstFolderAt(arc, cap) {
+  const R = ctx._SevenZReader;
+  const dv = new DataView(arc.buffer, arc.byteOffset);
+  const nho = Number(dv.getBigUint64(12, true)), nhs = Number(dv.getBigUint64(20, true));
+  const hdr = arc.subarray(32 + nho, 32 + nho + nhs);
+  const reader = new R({ archive: arc, rangeLimit: nho, cap: 100, decode: () => ({ stop: 'unsupported' }) });
+  const c = new ctx._SevenZCursor(hdr, 0, hdr.length);
+  assert.equal(c.id(), R.ID.kEncodedHeader);
+  const si = reader.readStreamsInfo(c, null, 2);
+  const r = new ctx.SevenZRenderer();
+  r._headerBudget = { load: null, budget: new CodecBudget(cap, { label: 'the file list' }), deadline: Date.now() + 60000 };
+  return r._decodeFolder(si, 0, arc, {});
+}
+
 test('hostile 7z: BCJ2 streams 7-Zip 26 wrote that end in a jump decode clean', () => {
   // tests/fixtures/codecs/README.md says how each was made.
   const x86 = [];
@@ -616,6 +634,202 @@ test('hostile bzip2: a file list of exactly its budget is whole; one byte more i
       assert.equal(p.encodedHeaderStop, stop, `${label}, budget ${cap}: ${p.encodedHeaderDecodeError}`);
       if (!stop) assert.equal(p.headerDamage, undefined, `${label}, budget ${cap}`);
     }
+  }
+});
+
+// ── A spent budget and what gives no byte ─────────────────────────────────
+// libbzip2 writes a run of exactly four equal bytes as the four and a count
+// of 0. After the fourth byte that count, the block's end and the stream's
+// end give no byte: a budget spent by the fourth is not over.
+
+/** `head` then four equal bytes `b` (a run of exactly four: head must not end in b). */
+const endsInFour = (head, b) => Uint8Array.from([...head, b, b, b, b]);
+
+test('hostile bzip2: a stream whose output ends in a run of exactly four is whole at exactly its budget', () => {
+  const datas = [endsInFour([], 0x61), endsInFour([0x78], 0x61), endsInFour(Buffer.from('a list'), 0),
+    endsInFour([7, 7, 7, 7, 7, 7, 7, 1], 7), endsInFour(Uint8Array.from({ length: 3000 }, (_, i) => (i * 13) & 0x7F), 0xFF)];
+  const cat = (...xs) => Uint8Array.from(Buffer.concat(xs.map((x) => Buffer.from(x))));
+  let runs = 0;
+  for (const d of datas) {
+    const shapes = [
+      ['one block', [{ data: d }], d],
+      ['two blocks, each ending so', [{ data: d }, { data: d }], cat(d, d)],
+    ];
+    // Randomised: shorter than the walk's first flipped byte (the 618th).
+    if (d.length < 600) shapes.push(['randomised', [{ data: d, rand: 1 }], d]);
+    for (const [label, blocks, out] of shapes) {
+      const bz2 = C.stream({ blocks });
+      const ns = C.stream({ framing: 'nsis', blocks: blocks.map((b) => ({ data: b.data })) });
+      const makers = [['decoder', (o) => Bzip2.decoder(bz2, o)], ['single', (o) => Bzip2.single(bz2, o)],
+        ['two streams', (o) => Bzip2.decoder(cat(bz2, bz2), o), cat(out, out)], ['nsis', (o) => Bzip2.nsis(ns, o)]];
+      for (const [how, mk, whole] of makers) {
+        const want = whole || out;
+        const n = want.length;
+        for (const [cap, code] of [[n - 1, 'budget'], [n, null], [n + 1, null]]) {
+          const what = `${d.length} bytes, ${label}, ${how}, budget ${cap}`;
+          const got = every(() => mk({ budget: new CodecBudget(cap) }), what);
+          assert.equal(got.error && got.error.code, code, `${what}: ${got.error && got.error.message}`);
+          assert.ok(got.bytes.equals(Buffer.from(want.subarray(0, Math.min(cap, n)))), what);
+          runs++;
+        }
+      }
+    }
+  }
+  assert.equal(runs, (4 * 3 + 2) * 4 * 3);
+  // What is consumed without a byte is still work for the clock: 200,000
+  // empty streams after a spent budget are read, and a deadline already
+  // past stops them.
+  const d = endsInFour([1], 0);
+  const many = cat(C.stream({ blocks: [{ data: d }] }), C.repeat(C.stream({ blocks: [] }), 200000));
+  const free = V.drain(Bzip2.decoder(many, { budget: new CodecBudget(d.length) }));
+  assert.equal(free.error, null);
+  assert.ok(free.bytes.equals(Buffer.from(d)));
+  const late = V.drain(Bzip2.decoder(many, { budget: new CodecBudget(d.length), deadline: Date.now() - 1 }));
+  assert.equal(late.error && late.error.code, 'time');
+});
+
+/** The inner header with its last name ending in U+0101: the list then
+ *  ends 01 01 00 00 00 00, a run of exactly four. */
+function innerEndingInFour() {
+  const inner = Uint8Array.from(V.bytesOf('7z-inner-header.bin'));
+  const L = inner.length;
+  assert.deepEqual([...inner.subarray(L - 6)], [0x64, 0, 0, 0, 0, 0]);
+  inner[L - 6] = 1; inner[L - 5] = 1;
+  return inner;
+}
+
+test('hostile bzip2: a file list that ends in a run of exactly four is whole at exactly its budget', () => {
+  const inner = innerEndingInFour();
+  const L = inner.length;
+  const s = (d) => C.stream({ blocks: [{ data: d }] });
+  const rc = new RangeEncoder().finish();
+  const none = new Uint8Array(0);
+  const bz = { id: '040202', props: '', nIn: 1, nOut: 1 };
+  const arcs = [
+    ['BZip2', V.build7z([s(inner)], V.chain([bz], [L]), { crc: V.crc32(inner) })],
+    ['BCJ + BZip2', V.build7z([s(inner)], V.chain([{ id: '03030103' }, bz], [L, L]), { crc: V.crc32(inner) })],
+    ['BCJ2 + BZip2', V.build7z([none, none, rc, s(inner)], { coders: [{ id: '0303011b', props: '', nIn: 4, nOut: 1 }, bz],
+      bindPairs: [[0, 1]], packed: [1, 2, 3, 4], unpackSizes: [L, L] }, { crc: V.crc32(inner) })],
+  ];
+  for (const [label, arc] of arcs) {
+    for (const [cap, stop] of [[L - 1, 'budget'], [L, undefined], [L + 1, undefined]]) {
+      const r = new ctx.SevenZRenderer();
+      r._headerBudget = { load: null, budget: new CodecBudget(cap, { label: 'the file list' }), deadline: Date.now() + 60000 };
+      const p = r._parse(arc);
+      assert.equal(p.encodedHeaderStop, stop, `${label}, budget ${cap}: ${p.encodedHeaderDecodeError}`);
+      if (stop) continue;
+      assert.equal(p.headerDamage, undefined, `${label}, budget ${cap}`);
+      assert.deepEqual(p.files.map((f) => f.path), ['readme.txt', 'bin/tool.exe', 'docs/notes.m\u0101']);
+    }
+  }
+});
+
+test('hostile 7z: BZip2 on BCJ2\'s call, jump and range-coder inputs is whole at exactly its budget', () => {
+  // x86-like bytes whose last converted call and jump have the absolute
+  // addresses 41414141 and 42424242: the call and jump streams end in a
+  // run of exactly four. The range coder's stream ends as it ends.
+  const data = Array.from(jumpy(7, 300, [0x90]));
+  const at = (op, abs) => { const i = data.length + 1; data.push(op, ...[0, 8, 16, 24].map((k) => (((abs - i - 4) >>> 0) >>> k) & 0xFF)); return data.length - 5; };
+  const ce = at(0xE8, 0x41414141), je = at(0xE9, 0x42424242);
+  data.push(0x90, 0xC3);
+  const conv = (i) => i === ce || i === je || (i < 290 && ((i * 2654435761) >>> 29) < 5);
+  const enc = bcj2Encode(Uint8Array.from(data), conv, 'bit0');
+  const runOf4 = (b, v) => b.length > 4 && b[b.length - 5] !== v && b.subarray(b.length - 4).every((x) => x === v);
+  assert.ok(runOf4(enc.call, 0x41) && runOf4(enc.jump, 0x42), 'the side streams end in a run of exactly four');
+  const ins = [enc.main, enc.call, enc.jump, enc.rc];
+  const bz = { id: '040202', props: '', nIn: 1, nOut: 1 };
+  const B2 = { id: '0303011b', props: '', nIn: 4, nOut: 1 };
+  // (A file list's folder has at most 4 coders: BZip2 on three inputs.)
+  for (const which of [[1], [2], [3], [1, 2, 3], [0, 1, 3]]) {
+    // BCJ2's inputs 0..3, a BZip2 coder (outputs 1..) on each of `which`.
+    const folder = { coders: [B2], bindPairs: [], packed: [], unpackSizes: [data.length] };
+    const packs = [];
+    for (let i = 0; i < 4; i++) {
+      if (!which.includes(i)) continue;
+      folder.coders.push(bz);
+      folder.bindPairs.push([i, folder.coders.length - 1]);
+      folder.unpackSizes.push(ins[i].length);
+    }
+    let next = 4;
+    for (let i = 0; i < 4; i++) {
+      const coded = which.includes(i);
+      folder.packed.push(coded ? next++ : i);
+      packs.push(coded ? C.stream({ blocks: ins[i].length ? [{ data: ins[i] }] : [] }) : ins[i]);
+    }
+    const n = which.reduce((t, i) => t + ins[i].length, 0);
+    const arc = V.build7z(packs, folder, { crc: V.crc32(Uint8Array.from(data)) });
+    for (const [cap, stop] of [[n - 1, 'budget'], [n, undefined], [n + 1, undefined]]) {
+      const got = firstFolderAt(arc, cap);
+      assert.equal(got.stop, stop, `BZip2 on inputs ${which}, budget ${cap}: ${got.why}`);
+      if (!stop) assert.ok(Buffer.from(got.bytes).equals(Buffer.from(data)), `inputs ${which}, budget ${cap}`);
+    }
+  }
+});
+
+test('hostile 7z: a coder output that feeds another with no usable size is read as 7-Zip 26 reads it', () => {
+  // A size of 2^53 bytes or more is read as none. 7-Zip 26, on each shape
+  // (as a file list's folder, sizes 2^53 - 1 to 2^64 - 1): into or out of
+  // BCJ2 it does not open the archive; Copy over a coder lists the files
+  // and reports a header error; a BCJ-type or Delta filter over a coder
+  // other than BCJ2 opens it cleanly, whatever that size.
+  const inner = V.bytesOf('7z-inner-header.bin');
+  const L = inner.length;
+  const none = new Uint8Array(0), rc = new RangeEncoder().finish();
+  const s = (d) => C.stream({ blocks: d.length ? [{ data: d }] : [] });
+  const delta = (d) => d.map((b, i) => (b - (i ? d[i - 1] : 0)) & 0xFF);
+  const one = (id, props) => ({ id, props: props || '', nIn: 1, nOut: 1 });
+  const COPY = one('00'), BZ = one('040202'), DELTA = one('03', '00'), BCJ = one('03030103'), ARM = one('03030501');
+  const B2 = { id: '0303011b', props: '', nIn: 4, nOut: 1 };
+  const two = (outer, inner2, packs) => (size) => ({ folder: V.chain([outer, inner2], [L, size]), packs });
+  const shapes = {
+    'Copy over BCJ2': ['refused', (size) => ({ folder: { coders: [COPY, B2], bindPairs: [[0, 1]], packed: [1, 2, 3, 4], unpackSizes: [L, size] }, packs: [inner, none, none, rc] })],
+    'BCJ over BCJ2': ['refused', (size) => ({ folder: { coders: [BCJ, B2], bindPairs: [[0, 1]], packed: [1, 2, 3, 4], unpackSizes: [L, size] }, packs: [inner, none, none, rc] })],
+    'Delta over BCJ2': ['refused', (size) => ({ folder: { coders: [DELTA, B2], bindPairs: [[0, 1]], packed: [1, 2, 3, 4], unpackSizes: [L, size] }, packs: [delta(inner), none, none, rc] })],
+    'BCJ2 over BZip2 (main)': ['refused', (size) => ({ folder: { coders: [B2, BZ], bindPairs: [[0, 1]], packed: [1, 2, 3, 4], unpackSizes: [L, size] }, packs: [none, none, rc, s(inner)] })],
+    'BCJ2 over BZip2 (call)': ['refused', (size) => ({ folder: { coders: [B2, BZ], bindPairs: [[1, 1]], packed: [0, 2, 3, 4], unpackSizes: [L, size] }, packs: [inner, none, rc, s(none)] })],
+    'BCJ2 over Copy (range coder)': ['refused', (size) => ({ folder: { coders: [B2, COPY], bindPairs: [[3, 1]], packed: [0, 1, 2, 4], unpackSizes: [L, size] }, packs: [inner, none, none, rc] })],
+    'Copy over BZip2': ['listed', two(COPY, BZ, [s(inner)])],
+    'Copy over Delta': ['listed', two(COPY, DELTA, [delta(inner)])],
+    'Copy over BCJ': ['listed', two(COPY, BCJ, [inner])],
+    'Copy over Copy': ['listed', two(COPY, COPY, [inner])],
+    'BCJ over BZip2': ['clean', two(BCJ, BZ, [s(inner)])],
+    'Delta over BZip2': ['clean', two(DELTA, BZ, [s(delta(inner))])],
+    'ARM over Copy': ['clean', two(ARM, COPY, [inner])],
+  };
+  const names = ['readme.txt', 'bin/tool.exe', 'docs/notes.md'];
+  for (const [label, [want, mk]] of Object.entries(shapes)) {
+    // The size it really gives: read clean, as 7-Zip reads it.
+    const exact = label.includes('(call)') ? 0 : label.includes('(range coder)') ? rc.length : L;
+    const ok = mk(exact);
+    const p0 = new ctx.SevenZRenderer()._parse(V.build7z(ok.packs, ok.folder, { crc: V.crc32(inner) }));
+    assert.equal(p0.encodedHeaderStop, undefined, `${label}, exact: ${p0.encodedHeaderDecodeError}`);
+    assert.deepEqual(p0.files.map((f) => f.path), names, `${label}, exact`);
+    for (const size of [2n ** 53n, 2n ** 53n + 1n, 2n ** 60n, 2n ** 64n - 1n]) {
+      const what = `${label}, declared ${size}`;
+      const { folder, packs } = mk(size);
+      const p = new ctx.SevenZRenderer()._parse(V.build7z(packs, folder, { crc: V.crc32(inner) }));
+      if (want === 'clean') {
+        assert.equal(p.encodedHeaderStop, undefined, `${what}: ${p.encodedHeaderDecodeError}`);
+        assert.equal(p.headerDamage, undefined, what);
+        assert.deepEqual(p.files.map((f) => f.path), names, what);
+        continue;
+      }
+      assert.equal(p.encodedHeaderStop, 'corrupt', `${what}: ${p.encodedHeaderDecodeError}`);
+      if (want === 'refused') {
+        assert.match(p.encodedHeaderDecodeError, /coder's output has no declared size/, what);
+        assert.equal(p.files.length, 0, what);
+      } else {
+        assert.match(p.encodedHeaderDecodeError, new RegExp(`gives ${L} bytes of the 2\\^53 or more it declares`), what);
+        assert.deepEqual(p.files.map((f) => f.path), names, what);
+      }
+    }
+  }
+  // The folder check alone: a size the caller does not know (-1), into or
+  // out of BCJ2, is refused before anything is decoded.
+  for (const [label, [want, mk]] of Object.entries(shapes)) {
+    const { folder } = mk(-1);
+    const bad = SevenZFolder.check(Object.assign({}, folder, { coders: folder.coders.map((c) => Object.assign({}, c, { props: V.hex(c.props) })) }));
+    assert.equal(bad ? bad.code : null, want === 'refused' ? 'corrupt' : null, label);
   }
 });
 
