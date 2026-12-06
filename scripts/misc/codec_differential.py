@@ -16,7 +16,8 @@ Suites (every one deterministic for a seed):
   filters  each BCJ filter and Delta, at edge start offsets (oracle: liblzma's
            encoder; ARM64 through the xz tool).
   bcj2     BCJ2's four streams from an encoder in this file with random
-           conversion choices (the decode must give the input back).
+           conversion choices, ending as 7-Zip 26 ends them (the decode
+           must give the input back).
   lzenc    LZMA from a specification-level encoder in this file, lc up to 8,
            with and without an end marker (liblzma refuses lc + lp > 4).
   bzip2    .bz2 from Python's bz2 at every level, sometimes two streams
@@ -317,7 +318,7 @@ def enc(data, rnd, pconv):
     while i < n:
         b = data[i]; main.append(b); i += 1
         if not isj(prev, b): prev = b; continue
-        if i == n: break
+        # A jump that ends the data has its bit too (0), as 7-Zip 26 writes it.
         pi = prev if b == 0xE8 else (256 if b == 0xE9 else 257)
         conv = (n - i >= 4) and rnd.random() < pconv
         rc.bit(P, pi, 1 if conv else 0)
