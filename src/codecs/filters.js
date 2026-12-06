@@ -332,15 +332,19 @@ const Filters = (() => {
       return this._fail(ERR.CORRUPT, `the BCJ2 ${what} stream ends early`);
     }
 
-    /** The declared output is whole: each input must be used up, as
-     *  7-Zip requires. A byte left is corrupt; an input that stops as it
-     *  ends (a coder's check after its last byte) stops this stream. */
+    /** The declared output is whole. As 7-Zip 26 requires: a converted
+     *  jump's address ends inside it, each input is used up (a byte left
+     *  is corrupt; an input that stops as it ends, a coder's check after
+     *  its last byte, stops this stream), and the range coder's value
+     *  ends at 0. */
     _finish() {
+      if (this._pendN > 0) return this._fail(ERR.CORRUPT, 'a BCJ2 jump address goes on past the declared output');
       const ins = [[this._main, 'main'], [this._call, 'call'], [this._jump, 'jump'], [this._rc, 'range coder']];
       for (const [pull, what] of ins) {
         if (pull.byte() >= 0) return this._fail(ERR.CORRUPT, `the BCJ2 ${what} stream goes on past the declared output`);
         if (pull.error) return this._failWith(pull.error);
       }
+      if (this._code !== 0) return this._fail(ERR.CORRUPT, 'the BCJ2 range coder does not end at 0');
       return this._end();
     }
 
@@ -357,6 +361,7 @@ const Filters = (() => {
         for (let k = 0; k < 5; k++) {
           const b = this._rc.byte();
           if (b < 0) return this._sideError(this._rc, 'range coder');
+          if (k === 0 && b !== 0) return this._fail(ERR.CORRUPT, 'the BCJ2 range coder does not start with a 0 byte');
           code = ((code << 8) | b) >>> 0;
         }
         this._code = code;
@@ -387,7 +392,8 @@ const Filters = (() => {
         out[o++] = b;
         const isJ = (b & 0xFE) === 0xE8 || (prev === 0x0F && (b & 0xF0) === 0x80);
         if (!isJ) { prev = b; continue; }
-        if (this.produced + o === this.outSize) { prev = b; break; }
+        // A jump that is the last byte still has its bit (7-Zip 26 codes
+        // and reads it); a 1 there leaves its address past the output.
         const pi = b === 0xE8 ? prev : (b === 0xE9 ? 256 : 257);
         const prob = P[pi];
         const bound = (range >>> 11) * prob;
