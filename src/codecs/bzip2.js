@@ -71,7 +71,7 @@
 // (4 bytes per byte of the block: 3.6 MB at level 9, grown from 64 KiB
 // by doubling as a block needs it), the selectors (18 KB), six tables and
 // their 10-bit lookups (31 KB) and an output buffer of at most 1 MiB:
-// 4.7 MB held between reads once a level-9 block is in. While the vector
+// 4.8 MB held between reads once a level-9 block is in (measured). While the vector
 // grows to its full size the old one (2 MiB) is live beside the new:
 // 6.8 MB. A read adds the array it fills and the slices it joins into it
 // (codec-budget.js): with reads of 1 MiB the most measured was 9.0 MB of
