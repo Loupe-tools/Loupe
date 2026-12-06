@@ -32,6 +32,12 @@
 // past either the folder stops ('budget' / 'window') before decoding.
 // `opts.maxCoders` lowers the coder limit (64).
 //
+// A BZip2 coder decodes one bzip2 stream, as 7-Zip does: bytes after it in
+// its input (another stream included) are not decoded, and 7-Zip calls
+// them a header error in a file list. `opts.bzip2` (an array), when
+// given, receives each BZip2 coder's stream as it is made, so the caller
+// can read its `trailing` once the folder is decoded.
+//
 // Memory held while a folder decodes, then, is at most twice holdCap plus
 // 1 MiB (a stage's pieces and their join, at the moment it is joined: in
 // heap bytes, however the stage's input is cut) + windowTotal
@@ -297,12 +303,14 @@ const SevenZFolder = (() => {
         return Lzma.lzma2(r.bytes, { dictProp: props[0], outSize }, o);
       }
       case 'BZip2': {
-        // A whole bzip2 stream (7-Zip writes 'BZh' and its blocks; it
-        // decodes concatenated streams too). The declared size is held by
-        // the caller (Sized above, or the folder's reader).
+        // One bzip2 stream ('BZh' and its blocks), what follows it left
+        // in `trailing`. The declared size is held by the caller (Sized
+        // above, or the folder's reader).
         const r = bytesOf(inputs[0]);
         if (r.error) return failed(r.error.code, r.error.message, r.error.method);
-        return Bzip2.decoder(r.bytes, o);
+        const s = Bzip2.single(r.bytes, o);
+        if (Array.isArray(o.bzip2)) o.bzip2.push(s);
+        return s;
       }
       case 'BCJ': return Filters.x86(one, { start: u32le(props) }, o);
       case 'PPC': return Filters.powerpc(one, { start: u32le(props) }, o);

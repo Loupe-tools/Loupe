@@ -22,6 +22,9 @@
 //       output (`trailing` counts them), as bzip2 calls them "trailing
 //       garbage" and ignores them; the start of a magic cut short
 //       ('B', 'BZ', 'BZh') is a stream cut short ('truncated').
+//   Bzip2.single(bytes, opts)         one stream, as 7-Zip decodes a 7z
+//       BZip2 coder: what follows its CRC is not read (another stream
+//       included) and is counted in `trailing`.
 //   Bzip2.blocks(bytes, { framing, level }, opts)   a stream that starts at
 //       its first block, with no 'BZh' header:
 //       framing 'nsis'   NSIS's bzip2: each block starts with the byte 0x31,
@@ -197,6 +200,7 @@ const Bzip2 = (() => {
       this._in = bytes instanceof Uint8Array ? bytes : new Uint8Array(0);
       this._nsis = pr.framing === 'nsis';
       this._whole = !pr.framing;            // from a 'BZh' header, streams concatenated
+      this._single = this._whole && !!pr.single;   // ... or one stream only
       this.level = Number.isInteger(pr.level) && pr.level >= 1 && pr.level <= 9 ? pr.level : 9;
       this.streams = 0;
       this.blocks = 0;
@@ -356,6 +360,7 @@ const Bzip2 = (() => {
       if (!this._whole) return this._end();
       const b = this._in, p = this.consumed;
       if (p >= b.length) return this._end();
+      if (this._single) { this.trailing = b.length - p; return this._end(); }
       if (isMagic(b, p)) { this._p = p; this._bb = 0; this._bc = 0; this._phase = PH_HEADER; return true; }
       // The start of a magic, then the end of the input: a stream cut short.
       const rest = b.length - p;
@@ -718,6 +723,8 @@ const Bzip2 = (() => {
 
   function decoder(bytes, opts) { return new Bzip2Stream(bytes, null, opts); }
 
+  function single(bytes, opts) { return new Bzip2Stream(bytes, { single: true }, opts); }
+
   function blocks(bytes, params, opts) {
     const pr = params || {};
     const framing = pr.framing === 'bzip2' ? 'bzip2' : 'nsis';
@@ -726,7 +733,7 @@ const Bzip2 = (() => {
 
   function nsis(bytes, opts) { return blocks(bytes, { framing: 'nsis', level: 9 }, opts); }
 
-  return Object.freeze({ decoder, blocks, nsis, isBzip2, crc: crcOf });
+  return Object.freeze({ decoder, single, blocks, nsis, isBzip2, crc: crcOf });
 })();
 
 if (typeof window !== 'undefined') window.Bzip2 = Bzip2;

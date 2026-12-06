@@ -348,6 +348,7 @@ class SevenZRenderer {
     out.encodedHeaderIds = f0.coders.map(k => k.id);
     if (si.numFolders > 1) throw _SevenZReader.refused(`its compressed file list is in ${si.numFolders} folders, not one`);
     const r = this._decodeFolder(si, 0, bytes, out);
+    if (r.warn) reader.warning(r.warn);
     out._headerBytes = r.bytes;
     if (!r.stop && !(r.bytes && r.bytes.length)) throw _SevenZReader.refused('its compressed file list is empty');
     if (r.stop) {
@@ -360,8 +361,9 @@ class SevenZRenderer {
 
   /** Decodes folder `i` of a StreamsInfo (an encoded header's, or the
    *  additional streams'), within the file list's budget (one per parse).
-   *  { bytes, stop?, why? }: `stop` set when it did not decode whole and
-   *  intact; `bytes` is then what did decode. */
+   *  { bytes, stop?, why?, warn? }: `stop` set when it did not decode whole
+   *  and intact; `bytes` is then what did decode. `warn`: it decoded, and
+   *  7-Zip reports a header error for it (bytes after a bzip2 stream). */
   _decodeFolder(si, i, bytes, out) {
     const L = PARSER_LIMITS;
     const CAP = L.SEVENZ_HEADER_BYTES;
@@ -384,6 +386,7 @@ class SevenZRenderer {
       budget: hb.budget, deadline: hb.deadline,
       maxWindow: CAP, windowTotal: CAP, holdCap: CAP,
       maxCoders: L.SEVENZ_HEADER_CODERS,
+      bzip2: [],
     };
     const unpack = f.mainSize;
     const folder = {
@@ -425,6 +428,11 @@ class SevenZRenderer {
     if (big || unpack > CAP) return res('budget', overCap, decoded);
     if (decoded.length !== unpack) return res('corrupt', `it decoded to ${decoded.length} of the ${unpack} bytes it declares`, decoded);
     if (f.crc !== null && Codecs.crc32(decoded) !== f.crc) return res('corrupt', 'its decoded bytes do not match their CRC', decoded);
+    // 7-Zip decodes one bzip2 stream per coder and calls bytes after it a
+    // header error (it lists the files).
+    let after = 0;
+    for (const s of opts.bzip2) if (!s.error) after += s.trailing;
+    if (after > 0) return { bytes: decoded, warn: `its file list's bzip2 stream is followed by ${after.toLocaleString('en-US')} more byte${after === 1 ? '' : 's'}` };
     return { bytes: decoded };
   }
 
@@ -1125,6 +1133,7 @@ class _SevenZReader {
         const why = `an additional stream of its file list did not decode (${r.why})`;
         throw (r.stop === 'corrupt' || r.stop === 'truncated') ? _SevenZReader.refused(why) : _SevenZReader.unread(why);
       }
+      if (r.warn) this.warning(r.warn);
       out.push(r.bytes);
     }
     return out;

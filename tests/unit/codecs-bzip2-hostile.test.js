@@ -12,8 +12,8 @@
 // blocks, concatenated streams with bytes between them, a 79-byte stream of
 // 93 MB under a budget, a deadline and a cancelled signal over thousands of
 // tiny blocks and empty streams, code lengths that never end, the clock
-// inside a block's symbols, and BZip2 in a 7z folder: randomised, or
-// giving more or less than it declares. Outcomes were checked against Python's bz2
+// inside a block's symbols, and BZip2 in a 7z folder: randomised, followed
+// by bytes or a second stream, or giving more or less than it declares. Outcomes were checked against Python's bz2
 // (libbzip2 1.0.8) when the cases were written. What they cost in time and
 // heap is measured in codecs-cost.test.js.
 
@@ -294,6 +294,16 @@ test('hostile bzip2: what follows a stream: another, trailing bytes, a magic cut
   assert.equal(run(new Uint8Array(0)).got.error.code, 'truncated');
   assert.equal(run(Uint8Array.from(Buffer.from('XYZ'))).got.error.code, 'corrupt');
   assert.equal(run(Uint8Array.from(Buffer.from('BZh0rest'))).got.error.code, 'corrupt');
+  // One stream only (a 7z coder): what follows is trailing, whatever it is.
+  for (const [after, label] of [[s2, 'a second stream'], [Buffer.from('BZh'), 'a magic cut short'], [[0], 'a zero']]) {
+    const one = Bzip2.single(cat(s1, after));
+    const got = V.drain(one, [1, 1 << 20]);
+    assert.equal(got.error, null, label);
+    assert.equal(got.bytes.toString(), 'A', label);
+    assert.equal(one.streams, 1, label);
+    assert.equal(one.trailing, after.length, label);
+    assert.equal(one.consumed, s1.length, label);
+  }
   // NSIS framing: a marker that is neither block nor end.
   const ns = C.stream({ framing: 'nsis', blocks: [{ data: [65] }] });
   const nb = ns.slice(); nb[0] = 0x32;
@@ -333,6 +343,33 @@ test('hostile bzip2: a deadline or a cancelled signal stops thousands of tiny bl
     assert.ok(d.blocks + d.streams < 3000, `${label}: stopped early (${d.blocks} blocks, ${d.streams} streams)`);
     const ac = new AbortController(); ac.abort();
     assert.equal(V.drain(Bzip2.decoder(b, { signal: ac.signal })).error.code, 'time', label);
+  }
+});
+
+test('hostile bzip2: in a 7z file list, what follows the bzip2 stream is said as 7-Zip says it', () => {
+  // 7-Zip 26 decodes one bzip2 stream per coder. Bytes after it (another
+  // stream, a magic cut short, a zero): it lists the files and reports a
+  // header error. The list split over two streams: the first gives half
+  // the declared size and it does not open the archive.
+  const inner = V.bytesOf('7z-inner-header.bin');
+  const cat = (...xs) => Uint8Array.from(Buffer.concat(xs.map((x) => Buffer.from(x))));
+  const s = (d) => C.stream({ blocks: [{ data: d }] });
+  const h = inner.length >> 1;
+  const bz = [{ id: '040202', props: '' }], bcj = [{ id: '03030103', props: '' }].concat(bz);
+  const parse = (pack, coders) => new ctx.SevenZRenderer()._parse(V.build7z([pack], V.chain(coders, coders.map(() => inner.length)), { crc: V.crc32(inner) }));
+  for (const coders of [bz, bcj]) {
+    const ok = parse(s(inner), coders);
+    assert.equal(ok.headerDamage, undefined);
+    for (const [after, n] of [[Buffer.from('GARBAGE'), '7 more bytes'], [s(Uint8Array.of(65)), '\\d+ more bytes'], [Buffer.from('BZh'), '3 more bytes'], [[0], '1 more byte$']]) {
+      const p = parse(cat(s(inner), after), coders);
+      assert.equal(p.encodedHeaderStop, undefined, p.encodedHeaderDecodeError);
+      assert.equal(p.files.length, ok.files.length);
+      assert.equal(p.headerDamageKind, 'warning');
+      assert.match(p.headerDamage, new RegExp(`bzip2 stream is followed by ${n}`));
+    }
+    const two = parse(cat(s(inner.subarray(0, h)), s(inner.subarray(h))), coders);
+    assert.equal(two.encodedHeaderStop, 'corrupt');
+    assert.match(two.encodedHeaderDecodeError, new RegExp(`${h} of the ${inner.length} bytes`));
   }
 });
 

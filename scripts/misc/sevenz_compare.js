@@ -84,7 +84,7 @@ function loupe(bytes, name) {
 function sevenZip(file, xdir) {
   const r = spawnSync(opt.z, ['l', '-slt', '-sccUTF-8', file], { encoding: 'utf8', maxBuffer: 1 << 28 });
   const text = (r.stdout || '') + (r.stderr || '');
-  if (/Can not open the file as|Is not archive|Can not open the file|: opening :/.test(text) || (/System ERROR/.test(text) && !/^Type = 7z$/m.test(text))) {
+  if (/Can ?not open the file|Is not archive|: opening :/.test(text) || (/System ERROR/.test(text) && !/^Type = 7z$/m.test(text))) {
     return { state: 'refused', why: (text.match(/ERRORS:\n([^\n]+)/) || text.match(/(Unsupported feature|Headers Error|Is not archive)/) || [])[1] || '', files: [] };
   }
   const head = text.split('\n----------\n')[0];
