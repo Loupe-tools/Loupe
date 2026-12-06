@@ -218,8 +218,9 @@ jobs:
 
       - name: No suspicious top-level CSP relaxations
         # Guard against someone loosening the CSP to 'unsafe-eval' or
-        # allowing remote hosts. script-src 'unsafe-inline' is OK
-        # (it's the whole delivery mechanism) but 'unsafe-eval' is not.
+        # allowing remote hosts. script-src itself (the hashes of the
+        # page's script elements, no 'unsafe-inline') is checked by the
+        # csp-script-hash step of `python make.py` in the build job.
         #
         # The audit is scoped to the top-level <meta http-equiv="Content-
         # Security-Policy"> content attribute only. A raw grep over the
@@ -387,7 +388,17 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ steps.epoch.outputs.epoch }}
           TZ: UTC
           LC_ALL: C.UTF-8
-        run: python make.py test-build fuzz-path-leak-test
+        run: python make.py test-build fuzz-path-leak-test csp-script-hash-test
+
+      # tests/e2e-ui/csp-script-hash.spec.ts opens the release bundle over
+      # file:// (no test API): its lazy slots must compile under the hashes.
+      - name: Build docs/index.html
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.epoch.outputs.epoch }}
+          TZ: UTC
+          LC_ALL: C.UTF-8
+          LOUPE_SKIP_GATES: '1'
+        run: python make.py build csp-script-hash
 
       - name: Verify test bundle exists and contains the test-API marker
         run: |

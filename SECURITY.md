@@ -306,19 +306,19 @@ no partial RowStore is built, and the user sees an error toast:
 ## Full Content-Security-Policy
 
 The HTML bundle ships a single CSP `<meta http-equiv>` tag emitted by
-`scripts/build.py`. That meta tag is the authoritative source; the
-table below documents every directive at a glance.
+`scripts/build.py` (directives in `scripts/build/csp.py`). That meta tag
+is the authoritative source; the table below documents every directive at
+a glance.
 
 ```
 default-src 'none';
 style-src 'unsafe-inline';
-script-src 'unsafe-inline';
+script-src 'sha256-…' 'sha256-…' …;   (one per script element of the page)
 img-src data: blob:;
 frame-src blob:;
 worker-src blob:;
 form-action 'none';
 base-uri 'none';
-frame-ancestors 'none';
 object-src 'none';
 ```
 
@@ -326,18 +326,23 @@ object-src 'none';
 |---|---|---|
 | `default-src` | `'none'` | Deny every fetch class by default — network, fonts, media, manifests, workers, connect — so anything not explicitly re-enabled below is blocked. |
 | `style-src` | `'unsafe-inline'` | Permit the single inline `<style>` block the build emits. No `url(http://…)` can load because `default-src 'none'` still denies stylesheet-resource fetches. |
-| `script-src` | `'unsafe-inline'` | Permit the bundled inline JavaScript (the whole app concatenated into one `<script>` block, plus the FOUC-prevention theme bootstrap in `<head>`). Still denies `src=` loads thanks to `default-src 'none'`. |
+| `script-src` | `'sha256-…'` for each `<script>` element | Permit exactly the page's own inline scripts and nothing else. The build computes the SHA-256 of the text of every `<script>` element it emits, run at load or not: the theme bootstrap in `<head>`, the early drop-capture script, the app blocks, the classic vendor scripts, and the four `text/plain` lazy slots (SheetJS, pdf.js, its worker, highlight.js), whose text `LoupeLazy.ensure()` copies unchanged into a new inline script on first use (16 elements). There is no `'unsafe-inline'`: markup that reaches the page some other way cannot run script — an inline event handler (`<img onerror>`), a `javascript:` URL, a script element with any other text, an `srcdoc` frame (it inherits this policy) are all refused, and the browser reports a violation. Hashes are of the text as the HTML parser leaves it (line endings normalised); the build refuses a block the tokenizer would end anywhere but at its own `</script>`. The `csp-script-hash` gate (`scripts/build/gates/csp_script_hash.py`, run by `build.py` on each page it writes and by `python make.py`) reads the built page back, recomputes every hash, and fails when one is missing, when a listed hash belongs to no element, or when anything but a hash (`'unsafe-inline'`, `'unsafe-eval'`, `'strict-dynamic'`, a nonce, a scheme, a host) is in `script-src`. `src=` loads stay denied. |
 | `img-src` | `data: blob:` | Allow `data:` URIs (inline icons, canvas exports) and `blob:` URIs (previews from uploaded files). No `http(s):` sources. |
 | `frame-src` | `blob:` | Permit the HTML / SVG sandboxed-preview iframes, sourced from `blob:` URLs created at runtime. No remote frames. |
 | `worker-src` | `blob:` | Permit workers spawned from `blob:` URLs — both vendored libraries (`pdf.js`) and the in-tree `src/workers/*.worker.js` modules. Workers run in `WorkerGlobalScope` and inherit the host CSP, so `default-src 'none'` continues to deny network access from inside a worker. See [CONTRIBUTING.md § Worker subsystem](CONTRIBUTING.md#worker-subsystem) for the spawn protocol, `postMessage` shapes, and timeout / preemption behaviour. |
 | `form-action` | `'none'` | Block any `<form action>` submission, including same-origin, to prevent untrusted content from exfiltrating via form POST. |
 | `base-uri` | `'none'` | Block `<base href>` injection so untrusted HTML cannot re-root relative URLs in the host document. |
-| `frame-ancestors` | `'none'` | Forbid the bundle from being embedded in any external frame (click-jacking defence). |
 | `object-src` | `'none'` | Block `<object>` / `<embed>` / `<applet>` — legacy plugin hosts with their own security histories. |
 
+`frame-ancestors` is not in the list: a browser ignores it in a policy
+delivered by `<meta>`, so it could only be set by a server's header.
+
+Workers spawned from `blob:` URLs inherit this policy: `importScripts` of a
+`blob:` or `data:` URL is refused, so each worker is one script.
+
 Any change to any directive is a **security-relevant default** under
-[CONTRIBUTING.md § Changing a Security-Relevant Default](CONTRIBUTING.md#changing-a-security-relevant-default):
-the change must update both `scripts/build.py` and the table above in a
+[CONTRIBUTING.md § Security-relevant default](CONTRIBUTING.md#security-relevant-default-csp--parser-limits--sandbox-flags):
+the change must update both `scripts/build/csp.py` and the table above in a
 single commit.
 
 ---
@@ -534,7 +539,7 @@ LCTQfYKVR/BsSTwCXga1BV1w3RMf1vaMWhB0nJQSRgEA2wjBKwwepSNHlarD
 | CycloneDX 1.5 SBOM signed and attached to every release | `loupe.cdx.json` enumerates every vendored library with SHA-256, licence, and upstream URL. Generated deterministically from [`VENDORED.md`](VENDORED.md) |
 | OpenSSF Scorecard runs weekly | Automated scoring of pinned dependencies, branch protection, token permissions, signed releases, SAST coverage |
 | `Content-Security-Policy` meta tag | Defence-in-depth even when served from `file://` |
-| Inline theme-bootstrap `<script>` in `<head>` | Applies the saved theme class to `<body>` before first paint. Static, build-time-generated, zero user-controlled input; covered by the same `script-src 'unsafe-inline'` the rest of the bundle uses — no CSP relaxation added |
+| Inline theme-bootstrap `<script>` in `<head>` | Applies the saved theme class to `<body>` before first paint. Static, build-time-generated, zero user-controlled input; allowed by its own hash in `script-src`, like every other script element of the page — no CSP relaxation added |
 | `<iframe sandbox="allow-same-origin">` for untrusted previews | Strongest browser-native isolation for rendered HTML/SVG; only `allow-same-origin` is kept so the frame's own inner CSP meta applies |
 | `PARSER_LIMITS` constants | Single source of truth for all safety thresholds; easy to audit and tighten. See [§ Parser Limits](#parser-limits) |
 | Linear-time regular expressions on file text | A regex call cannot be interrupted, so no budget bounds one; `tests/unit/regex-linear.test.js` attacks every regex in `src/` and the YARA rules with long runs derived from the pattern and fails on superlinear growth, a slow per-character cost or a backtracking-stack overflow, with a short list of exempt regexes each with its reason |

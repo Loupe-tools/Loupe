@@ -6,8 +6,10 @@
 // JavaScript that a drop of a .ps1 never needs. The build emits them
 // as `<script type="text/plain" id="loupe-lazy-…">` so the HTML parser
 // does not compile them during startup. `LoupeLazy.ensure(group)`
-// copies the text into a real inline script and appends it.
-// `script-src 'unsafe-inline'` allows that; it is not `eval`.
+// copies the text into a real inline script and appends it; it is not
+// `eval`. The CSP allows that script by hash: `script-src` lists the
+// SHA-256 of each slot's text (scripts/build/csp.py), so the text must be
+// injected exactly as the slot holds it.
 //
 // Append is synchronous for classic scripts, so the vendor global
 // (`XLSX`, `pdfjsLib`, `hljs`) exists when `ensure` returns.

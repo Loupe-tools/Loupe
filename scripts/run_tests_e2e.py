@@ -11,7 +11,9 @@ source of truth — bump it deliberately via PR; CI must use the same pin.
 Workflow:
   1. Verify `docs/index.test.html` exists AND is fresh — every file
      under `src/` must have an mtime ≤ the bundle's mtime, else we
-     auto-rebuild via `scripts/build.py --test-api`. (Earlier versions
+     auto-rebuild via `scripts/build.py --test-api`. The same for the
+     release bundle `docs/index.html` (`scripts/build.py`), which
+     `tests/e2e-ui/csp-script-hash.spec.ts` opens. (Earlier versions
      only checked existence; that masked a 12-comma syntax bug
      throughout the B2 timeline split because every local
      `python make.py test-e2e` happily reused a pre-B2 bundle.)
@@ -39,6 +41,7 @@ import sys
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEST_BUNDLE = os.path.join(BASE, 'docs', 'index.test.html')
+RELEASE_BUNDLE = os.path.join(BASE, 'docs', 'index.html')
 SRC_DIR = os.path.join(BASE, 'src')
 BUILD_SCRIPT = os.path.join(BASE, 'scripts', 'build.py')
 
@@ -137,8 +140,8 @@ def _ensure_browsers() -> None:
         f.write(PLAYWRIGHT_VERSION + '\n')
 
 
-def _bundle_is_stale() -> bool:
-    """True if any file under src/ is newer than docs/index.test.html.
+def _bundle_is_stale(bundle: str = TEST_BUNDLE) -> bool:
+    """True if any file under src/ is newer than the bundle.
 
     The bundle is byte-concatenated from `src/`, so any source mtime
     > bundle mtime means the bundle is out of date. We deliberately
@@ -150,9 +153,9 @@ def _bundle_is_stale() -> bool:
     the test bundle inline before running Playwright (see
     .github/workflows/ci.yml).
     """
-    if not os.path.isfile(TEST_BUNDLE):
+    if not os.path.isfile(bundle):
         return True
-    bundle_mtime = os.path.getmtime(TEST_BUNDLE)
+    bundle_mtime = os.path.getmtime(bundle)
     # Sort directory contents so iteration order is stable — keeps
     # debug-log output deterministic and avoids the `os.walk` ordering
     # caveat called out in CONTRIBUTING.md (no determinism issue here
@@ -172,13 +175,13 @@ def _bundle_is_stale() -> bool:
     return False
 
 
-def _rebuild_test_bundle() -> None:
-    """Invoke `python scripts/build.py --test-api` to refresh the bundle."""
-    cmd = [sys.executable, BUILD_SCRIPT, '--test-api']
+def _rebuild_bundle(test_api: bool = True) -> None:
+    """Invoke `python scripts/build.py [--test-api]` to refresh a bundle."""
+    cmd = [sys.executable, BUILD_SCRIPT] + (['--test-api'] if test_api else [])
     print(f'$ {" ".join(cmd)}  # bundle stale, rebuilding', flush=True)
     rc = subprocess.call(cmd, cwd=BASE)
     if rc != 0:
-        _die(f'test-build failed with exit code {rc}', code=rc)
+        _die(f'{"test-build" if test_api else "build"} failed with exit code {rc}', code=rc)
 
 
 def main() -> int:
@@ -186,8 +189,10 @@ def main() -> int:
     # the bug that motivated the freshness check. Auto-rebuild
     # mirrors what CI does inline and removes a foot-gun without
     # adding a separate error path for developers.
-    if _bundle_is_stale():
-        _rebuild_test_bundle()
+    if _bundle_is_stale(TEST_BUNDLE):
+        _rebuild_bundle(test_api=True)
+    if _bundle_is_stale(RELEASE_BUNDLE):
+        _rebuild_bundle(test_api=False)
 
     _need('node')
     _ensure_install()
