@@ -389,6 +389,7 @@ Object.assign(EncodedContentDetector.prototype, {
   // first eight characters.
   _carrierEvidenceOf(raw, kind) {
     if (!raw || raw.length < 16) return null;
+    if (((this._finderBudget || this).carrierProbes | 0) > CARRIER_PROBE_MAX) return null;
     const dec = (s) => (kind === 'hex' ? this._decodeHex(s) : kind === 'b64' ? this._decodeBase64(s) : this._decodeBase32(s));
     const head = dec(raw.slice(0, 8));
     if (!head || !head.length || !CARRIER_LEADS.has(head[0])) return null;
