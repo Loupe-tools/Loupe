@@ -330,6 +330,7 @@ class CabRenderer {
       _bytes: bytes,
       _cbCFData: cbCFData,
       _decodeBudget: decodeBudget,
+      _clock: { ms: 0, units: 0 },
       _readers: [],
     };
   }
@@ -409,9 +410,11 @@ class CabRenderer {
   // What a millisecond of a read costs at least, in units: 10 ns a unit,
   // three to four times a block of text, twice a folder of one-byte blocks.
   // Ordinary blocks do not reach it; blocks whose input is costlier than
-  // its size says are charged what they took. The first CLOCK_GRACE_MS of
-  // a read are not counted (a decoder not yet compiled, a pause to collect
-  // garbage), so an ordinary read is charged its work and nothing else.
+  // its size says are charged what they took. The time is a cabinet's:
+  // its reads' time and charges add up, so many short reads are charged
+  // as one long one. The first CLOCK_GRACE_MS are not counted (a decoder
+  // not yet compiled, a pause to collect garbage), so ordinary reads are
+  // charged their work and nothing else.
   static CLOCK_UNITS_PER_MS = 100000;
   static CLOCK_GRACE_MS = 100;
   static CHECKPOINT = PARSER_LIMITS.CAB_CHECKPOINT_WORK;
@@ -616,87 +619,96 @@ class CabRenderer {
       res.set(rd.tail.subarray(at, at + Math.min(end, rd.out) - start), 0);
     }
     const bytes = P._bytes, cbCFData = P._cbCFData, budget = P._decodeBudget;
+    // The clock: looked at before the first block and every CLOCK_EVERY
+    // units; what this cabinet's reads have taken so far (`P._clock`) is
+    // set against what they were charged.
+    const clk = P._clock;
     const t0 = Date.now(), deadline = t0 + CabRenderer.READ_MS;
-    let spent = 0, owed = 0, nextCheck = CabRenderer.CLOCK_EVERY;
-    while (rd.out < end) {
-      if (spent >= nextCheck) {
-        nextCheck = spent + CabRenderer.CLOCK_EVERY;
-        const now = Date.now();
-        // What the clock says this read has cost, past what its blocks were
-        // charged, is charged too (see CLOCK_UNITS_PER_MS).
-        const more = (now - t0 - CabRenderer.CLOCK_GRACE_MS) * CabRenderer.CLOCK_UNITS_PER_MS - spent - owed;
-        if (more > 0) {
-          owed += more;
-          rd.since += more;
-          if (budget && !budget.charge(more)) return { budget: true, why: budget.reason };
+    let spent = 0, owed = 0, nextCheck = 0;
+    try {
+      while (rd.out < end) {
+        if (spent >= nextCheck) {
+          nextCheck = spent + CabRenderer.CLOCK_EVERY;
+          const now = Date.now();
+          // What the clock says the reads have cost, past what their blocks
+          // were charged, is charged too (see CLOCK_UNITS_PER_MS).
+          const more = (clk.ms + now - t0 - CabRenderer.CLOCK_GRACE_MS) * CabRenderer.CLOCK_UNITS_PER_MS - clk.units - spent - owed;
+          if (more > 0) {
+            owed += more;
+            rd.since += more;
+            if (budget && !budget.charge(more)) return { budget: true, why: budget.reason };
+          }
+          if (now > deadline) {
+            return { time: true, why: `reading it took longer than the ${CabRenderer.READ_MS / 1000} s Loupe allows for one read` };
+          }
         }
-        if (now > deadline) {
-          return { time: true, why: `reading it took longer than the ${CabRenderer.READ_MS / 1000} s Loupe allows for one read` };
+        // The walk checked this block's place and sizes (rd.out < outTotal).
+        const off = rd.off;
+        const cbData = bytes[off + 4] | (bytes[off + 5] << 8);
+        const cbUncomp = bytes[off + 6] | (bytes[off + 7] << 8);
+        const dataOff = off + 8 + cbCFData;
+        const cost = CabRenderer._cost(fd.typeCompress, cbData, cbUncomp);
+        if (budget && !budget.charge(cost)) return { budget: true, why: budget.reason };
+        spent += cost;
+        let out;
+        if (fd.typeCompress === 0) {
+          out = bytes.subarray(dataOff, dataOff + cbData);
+        } else {
+          const r = Decompressor.inflateRawBlock(bytes.subarray(dataOff + 2, dataOff + cbData), cbUncomp, rd.filled ? rd.win : null);
+          if (!r) return { why: 'the deflate decoder is not available' };
+          let why = '';
+          if (r.over) why = `its deflate data gives more than the ${fmt(cbUncomp)} bytes its header declares`;
+          else if (r.short) why = 'its deflate data ends before its deflate stream does';
+          else if (r.error) why = `its deflate data does not inflate (${r.error})`;
+          else if (r.data.length !== cbUncomp) why = `its deflate data gives ${fmt(r.data.length)} bytes where its header declares ${fmt(cbUncomp)}`;
+          if (why) {
+            // The folder ends before this block: what is before it still reads.
+            fd.damage = { block: rd.blk, why };
+            fd.blocks = rd.blk;
+            fd.outTotal = rd.out;
+            return { damage: true, why };
+          }
+          out = r.data;
+          // The window: this block's output from its start (see above).
+          rd.win.set(out, 0);
+          if (out.length > rd.filled) rd.filled = out.length;
+        }
+        const s = Math.max(start, rd.out), e = Math.min(end, rd.out + out.length);
+        if (e > s) res.set(out.subarray(s - rd.out, e - rd.out), s - start);
+        // The tail: the last TAIL bytes of output in order, in a buffer of
+        // twice that, compacted when full (copies stay linear in the output).
+        const T = CabRenderer.TAIL, tail = rd.tail;
+        if (out.length >= T) {
+          tail.set(out.subarray(out.length - T), 0);
+          rd.tailLen = T;
+        } else {
+          if (rd.tailLen + out.length > tail.length) {
+            const keep = Math.min(rd.tailLen, T);
+            tail.copyWithin(0, rd.tailLen - keep, rd.tailLen);
+            rd.tailLen = keep;
+          }
+          tail.set(out, rd.tailLen);
+          rd.tailLen += out.length;
+        }
+        rd.out += out.length;
+        rd.blk++;
+        rd.off = dataOff + cbData;
+        // Checkpoints: one past every CHECKPOINT units of work; the ones a
+        // read passes again (after going back) are not made twice.
+        rd.since += cost;
+        if (rd.next < cps.length) {
+          while (rd.next < cps.length && cps[rd.next].out <= rd.out) { rd.next++; rd.since = 0; }
+        } else if (rd.since >= CabRenderer.CHECKPOINT && rd.out < fd.outTotal) {
+          cps.push({ blk: rd.blk, off: rd.off, out: rd.out, filled: rd.filled, win: rd.win ? rd.win.slice() : null });
+          rd.next = cps.length;
+          rd.since = 0;
         }
       }
-      // The walk checked this block's place and sizes (rd.out < outTotal).
-      const off = rd.off;
-      const cbData = bytes[off + 4] | (bytes[off + 5] << 8);
-      const cbUncomp = bytes[off + 6] | (bytes[off + 7] << 8);
-      const dataOff = off + 8 + cbCFData;
-      const cost = CabRenderer._cost(fd.typeCompress, cbData, cbUncomp);
-      if (budget && !budget.charge(cost)) return { budget: true, why: budget.reason };
-      spent += cost;
-      let out;
-      if (fd.typeCompress === 0) {
-        out = bytes.subarray(dataOff, dataOff + cbData);
-      } else {
-        const r = Decompressor.inflateRawBlock(bytes.subarray(dataOff + 2, dataOff + cbData), cbUncomp, rd.filled ? rd.win : null);
-        if (!r) return { why: 'the deflate decoder is not available' };
-        let why = '';
-        if (r.over) why = `its deflate data gives more than the ${fmt(cbUncomp)} bytes its header declares`;
-        else if (r.short) why = 'its deflate data ends before its deflate stream does';
-        else if (r.error) why = `its deflate data does not inflate (${r.error})`;
-        else if (r.data.length !== cbUncomp) why = `its deflate data gives ${fmt(r.data.length)} bytes where its header declares ${fmt(cbUncomp)}`;
-        if (why) {
-          // The folder ends before this block: what is before it still reads.
-          fd.damage = { block: rd.blk, why };
-          fd.blocks = rd.blk;
-          fd.outTotal = rd.out;
-          return { damage: true, why };
-        }
-        out = r.data;
-        // The window: this block's output from its start (see above).
-        rd.win.set(out, 0);
-        if (out.length > rd.filled) rd.filled = out.length;
-      }
-      const s = Math.max(start, rd.out), e = Math.min(end, rd.out + out.length);
-      if (e > s) res.set(out.subarray(s - rd.out, e - rd.out), s - start);
-      // The tail: the last TAIL bytes of output in order, in a buffer of
-      // twice that, compacted when full (copies stay linear in the output).
-      const T = CabRenderer.TAIL, tail = rd.tail;
-      if (out.length >= T) {
-        tail.set(out.subarray(out.length - T), 0);
-        rd.tailLen = T;
-      } else {
-        if (rd.tailLen + out.length > tail.length) {
-          const keep = Math.min(rd.tailLen, T);
-          tail.copyWithin(0, rd.tailLen - keep, rd.tailLen);
-          rd.tailLen = keep;
-        }
-        tail.set(out, rd.tailLen);
-        rd.tailLen += out.length;
-      }
-      rd.out += out.length;
-      rd.blk++;
-      rd.off = dataOff + cbData;
-      // Checkpoints: one past every CHECKPOINT units of work; the ones a
-      // read passes again (after going back) are not made twice.
-      rd.since += cost;
-      if (rd.next < cps.length) {
-        while (rd.next < cps.length && cps[rd.next].out <= rd.out) { rd.next++; rd.since = 0; }
-      } else if (rd.since >= CabRenderer.CHECKPOINT && rd.out < fd.outTotal) {
-        cps.push({ blk: rd.blk, off: rd.off, out: rd.out, filled: rd.filled, win: rd.win ? rd.win.slice() : null });
-        rd.next = cps.length;
-        rd.since = 0;
-      }
+      return { data: res };
+    } finally {
+      clk.ms += Date.now() - t0;
+      clk.units += spent + owed;
     }
-    return { data: res };
   }
 
   // Member `e` of parse `P`: { data }, or { why } when it cannot be read.

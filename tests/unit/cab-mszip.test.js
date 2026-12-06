@@ -610,7 +610,7 @@ test('a read stops at its time limit, says so, and the next goes on from there',
   // READ_MS is 5 s: the clock is read once per block of this size, so the
   // read stops after a handful of blocks, not the folder.
   assert.ok(after1 > 0 && after1 <= Math.ceil(c.CabRenderer.READ_MS / 1000) + 2, 'inflated ' + after1);
-  assert.ok(looks <= after1 + 2);
+  assert.ok(looks <= after1 + 3);
   const row = f.incomplete.find(x => /not every file in the cabinet was unpacked in time/.test(x.what));
   assert.ok(row);
   assert.equal(row.severity, 'medium');
@@ -641,14 +641,28 @@ test('a read slower than its blocks say is charged the time it took', async () =
   let got;
   try { got = f._innerFiles[0].read(); } finally { Date.now = realNow; }
   assert.equal(Buffer.compare(Buffer.from(got), data), 0);
-  // Every look after the first charged what the clock said past the work
-  // (less the grace at the read's start).
-  const clock = ((looks - 1) * 50 - c.CabRenderer.CLOCK_GRACE_MS) * c.CabRenderer.CLOCK_UNITS_PER_MS;
+  // The last look but one (the last ends the read) charged what the clock
+  // said past the work, less the grace.
+  const clock = ((looks - 2) * 50 - c.CabRenderer.CLOCK_GRACE_MS) * c.CabRenderer.CLOCK_UNITS_PER_MS;
   assert.ok(looks >= 5, 'looked ' + looks + ' times');
   assert.ok(c.app._decodeBudget.used >= clock, `charged ${c.app._decodeBudget.used}, the clock says ${clock}`);
   // And the checkpoints follow it: more than the work alone would place.
   const rd = r._parsed.folders[0]._rd;
   assert.ok(rd.cps.length > Math.ceil(work / c.CabRenderer.CHECKPOINT), rd.cps.length + ' checkpoints');
+  // Many short reads add up: one block each, each read under CLOCK_EVERY.
+  const c3 = load();
+  c3.app = { _decodeBudget: new c3.CodecBudget() };
+  const r3 = new c3.CabRenderer();
+  const f3 = await r3.analyzeForSecurity(ab(cab({ folders: [{ type: 1, blocks }], files: members(new Array(64).fill(32768)) })), 'short.cab');
+  looks = 0;
+  Date.now = () => { looks++; return (t += 50); };
+  try {
+    for (const e of f3._innerFiles) assert.ok(e.read());
+  } finally { Date.now = realNow; }
+  // Each read looks at the clock twice (before its block, at its end): 50
+  // ms a read, all but the last read's charged by the next.
+  const short = (63 * 50 - c3.CabRenderer.CLOCK_GRACE_MS) * c3.CabRenderer.CLOCK_UNITS_PER_MS;
+  assert.ok(c3.app._decodeBudget.used >= short, `charged ${c3.app._decodeBudget.used}, the clock says ${short}`);
   // A clock that does not move: the work, and nothing else.
   const c2 = load();
   c2.app = { _decodeBudget: new c2.CodecBudget() };
