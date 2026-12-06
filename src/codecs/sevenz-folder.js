@@ -30,6 +30,11 @@
 // `opts.holdCap` (default 64 MiB), and the windows of all its LZMA and
 // LZMA2 coders at most `opts.windowTotal` (default twice the window cap):
 // past either the folder stops ('budget' / 'window') before decoding.
+// A coder output that feeds another is read to its declared size; one
+// with none (a size below 0, which the 7z reader gives for 2^53 bytes or
+// more) stops the folder when it feeds LZMA, LZMA2, BZip2 or BCJ2 or comes
+// out of BCJ2; under Copy its bytes are given, then corrupt; a filter
+// reads on to its end. Each is what 7-Zip 26 does with such a size.
 // `opts.maxCoders` lowers the coder limit (64).
 //
 // A BZip2 coder decodes one bzip2 stream, as 7-Zip does: bytes after it in
@@ -195,6 +200,12 @@ const SevenZFolder = (() => {
           if (packedAt[inBase[k] + i] < 0) return stop(ERR.CORRUPT, 'a 7z coder input is fed by nothing');
           continue;
         }
+        // BCJ2's end rules need the size of its output and of each input
+        // another coder feeds: with no size (one of 2^53 bytes or more is
+        // read as none) the folder is refused, as 7-Zip 26 refuses it.
+        if (sizeOf(f) < 0 && !custom(n) && (n === 'BCJ2' || names[coderOf(f)] === 'BCJ2')) {
+          return stop(ERR.CORRUPT, 'a 7z coder\'s output has no declared size');
+        }
         const e = visit(f);
         if (e) return e;
       }
@@ -277,7 +288,8 @@ const SevenZFolder = (() => {
       const c = this._src.read(Math.min(Codecs.readSize(max), left));
       if (c === null) {
         if (this._src.error) return this._failWith(this._src.error);
-        return this._fail(ERR.CORRUPT, `a 7z coder gives ${this.produced} of the ${this._size} bytes it declares`);
+        const of = Number.isFinite(this._size) ? `of the ${this._size} bytes` : 'bytes of the 2^53 or more';
+        return this._fail(ERR.CORRUPT, `a 7z coder gives ${this.produced} ${of} it declares`);
       }
       this._took(c.length, false);
       return c;
@@ -296,6 +308,11 @@ const SevenZFolder = (() => {
     switch (name) {
       case 'Copy': {
         if (one instanceof Uint8Array) return new Codecs.BytesStream(outSize >= 0 ? one.subarray(0, outSize) : one, o);
+        // Fed by a coder whose size is too large to count (2^53 bytes or
+        // more): its bytes, then corrupt, as 7-Zip 26 lists them and calls
+        // it a header error. (A filter reads on to the end of what feeds
+        // it: 7-Zip 26 opens that folder whatever the size.)
+        if (!(inputs[0].size >= 0)) return new Sized(inputs[0].stream, Infinity);
         return one;
       }
       case 'LZMA': {
