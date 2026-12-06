@@ -23,7 +23,10 @@ const SecondHand = (() => {
   // (A saved request line may hold its query unencoded, spaces and all.)
   const REQUEST_LINE = /^(?:GET|POST|PUT|HEAD|OPTIONS|PATCH|DELETE|CONNECT|TRACE) [^\r\n]{1,8192} HTTP\/\d(?:\.\d)?$/;
   const STATUS_LINE = /^HTTP\/\d(?:\.\d)? \d{3}(?: [^\r\n]{0,256})?$/;
-  const HEADER_LINE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}:[^\r\n]{0,16384}$/;
+  // Header names as real exchanges write them (letters, digits, `-`, `_`):
+  // not the rest of what HTTP allows in a name, so that a script's own
+  // line (`$env:x = …`) is not a header.
+  const HEADER_LINE = /^[0-9A-Za-z_-]{1,128}:[^\r\n]{0,16384}$/;
   const FOLDED_LINE = /^[ \t][^\r\n]{0,16384}$/;
   const HEAD_LINES_MAX = 256;
   const REQUEST_BODY_MAX = 65536;

@@ -463,9 +463,14 @@ class EncodedContentDetector {
           && !(launches && launches.test(_text))) return [];
       return _runScriptFinder(fn, text);
     };
-    // What the script evaluators read: the text with the HTTP heads of a
-    // capture saved as text blanked (`SecondHand`), at the same offsets.
-    // The other finders read it whole.
+    // What the JavaScript and VBScript evaluators read: the text with the
+    // HTTP heads of a capture saved as text blanked (`SecondHand`), at the
+    // same offsets. A script in either language with such a head in front
+    // never runs (the head does not parse), so the head is not code. The
+    // PowerShell and cmd.exe evaluators read the text whole: their
+    // interpreters run a file line by line past the lines that fail, and a
+    // line shaped like a header (`$env:x=…`) is a command to them. The
+    // other finders read it whole too.
     const evalText = (typeof SecondHand !== 'undefined' && typeof textContent === 'string') ? SecondHand.blankHttp(textContent) : textContent;
     // PHP runs only between its open tags, so untagged text (Markdown's
     // inline `code`, a source map's template literals) without one is not
@@ -564,12 +569,12 @@ class EncodedContentDetector {
       : [];
     // PowerShell evaluator (ps-obfuscation.js), the same contract.
     const psEvalCandidates = (typeof this._findPowerShellObfuscationCandidates === 'function')
-      ? _runLangFinder(this._findPowerShellObfuscationCandidates, ['ps1'], /\b(?:powershell|pwsh)(?:\.exe)?\b/i, evalText)
+      ? _runLangFinder(this._findPowerShellObfuscationCandidates, ['ps1'], /\b(?:powershell|pwsh)(?:\.exe)?\b/i)
       : [];
     // cmd.exe reader (cmd-eval.js), the same contract. A command line that
     // starts cmd.exe or PowerShell is cmd.exe's, whatever it is tagged.
     const cmdEvalCandidates = (typeof this._findCmdEvalCandidates === 'function')
-      ? _runLangFinder(this._findCmdEvalCandidates, ['bat'], /^\s*["']?(?:[A-Za-z]:\\[^\r\n"]*\\)?(?:cmd|powershell|pwsh)(?:\.exe)?["']?(?=[\s,;/"^]|$)/i, evalText)
+      ? _runLangFinder(this._findCmdEvalCandidates, ['bat'], /^\s*["']?(?:[A-Za-z]:\\[^\r\n"]*\\)?(?:cmd|powershell|pwsh)(?:\.exe)?["']?(?=[\s,;/"^]|$)/i)
       : [];
     // Interleaved-separator finder (`$\x00W\x00C\x00=…`, `a.b.c.d…`,
     // `&#0;A&#0;B…`). Defensively guarded so a missing prototype method
@@ -778,8 +783,12 @@ class EncodedContentDetector {
       const result = await this._processCommandObfuscation(cand);
       if (result) findings.push(result);
     }
-    for (const cand of vbsEvalCandidates.concat(jsEvalCandidates, psEvalCandidates, cmdEvalCandidates)) {
+    for (const cand of vbsEvalCandidates.concat(jsEvalCandidates)) {
       const result = await this._processScriptEvalCandidate(cand, evalText);
+      if (result) findings.push(result);
+    }
+    for (const cand of psEvalCandidates.concat(cmdEvalCandidates)) {
+      const result = await this._processScriptEvalCandidate(cand, textContent);
       if (result) findings.push(result);
     }
     // The evaluators' stops and skips that no finding shows (script-eval.js).
