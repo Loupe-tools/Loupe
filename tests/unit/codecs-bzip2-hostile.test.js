@@ -13,8 +13,11 @@
 // 93 MB under a budget, a deadline and a cancelled signal over thousands of
 // tiny blocks and empty streams, code lengths that never end, the clock
 // inside a block's symbols, and BZip2 in a 7z folder: randomised, followed
-// by bytes or a second stream, or giving more or less than it declares. Outcomes were checked against Python's bz2
-// (libbzip2 1.0.8) when the cases were written. What they cost in time and
+// by bytes or a second stream, or giving more or less than it declares,
+// under BCJ2 with a stop after its last byte, with properties; BCJ2 with
+// bytes left in an input; a folder begun past the file list's deadline. Outcomes were checked against Python's bz2
+// (libbzip2 1.0.8) when the cases were written, the 7z ones against
+// 7-Zip 26. What they cost in time and
 // heap is measured in codecs-cost.test.js.
 
 const test = require('node:test');
@@ -23,7 +26,8 @@ const V = require('../helpers/codec-vectors.js');
 const C = require('../helpers/bzip2-craft.js');
 
 const ctx = V.loadCodecs(['src/archive-budget.js', 'src/inner-files.js', 'src/archive-analysis.js', 'src/renderers/seven7-renderer.js']);
-const { CodecBudget, Bzip2, SevenZFolder } = ctx;
+const { CodecBudget, Bzip2, SevenZFolder, Filters } = ctx;
+const { RangeEncoder } = require('../helpers/lzma-craft.js');
 const CODES = new Set(['corrupt', 'truncated', 'window', 'budget', 'time', 'unsupported']);
 const PATTERNS = [[1 << 20], [1], [7], [3, 1000, 1, 65536, 2]];
 
@@ -370,6 +374,102 @@ test('hostile bzip2: in a 7z file list, what follows the bzip2 stream is said as
     const two = parse(cat(s(inner.subarray(0, h)), s(inner.subarray(h))), coders);
     assert.equal(two.encodedHeaderStop, 'corrupt');
     assert.match(two.encodedHeaderDecodeError, new RegExp(`${h} of the ${inner.length} bytes`));
+  }
+});
+
+// A file list whose folder is BCJ2 with a BZip2 coder on one of its inputs
+// ('main': the list; 'rc': the range coder's five bytes, the list stored on
+// main). The list has no jump opcode, so the range coder decodes no bit.
+function bcj2Archive(where, bz, o) {
+  const inner = V.bytesOf('7z-inner-header.bin');
+  const rc = new RangeEncoder().finish();
+  const coders = [{ id: '0303011b', props: '', nIn: 4, nOut: 1 }, { id: '040202', props: '', nIn: 1, nOut: 1 }];
+  const none = new Uint8Array(0);
+  const folder = where === 'main'
+    ? { coders, bindPairs: [[0, 1]], packed: [1, 2, 3, 4], unpackSizes: [inner.length, inner.length] }
+    : { coders, bindPairs: [[3, 1]], packed: [0, 1, 2, 4], unpackSizes: [inner.length, rc.length] };
+  const packs = where === 'main' ? [none, none, rc, bz(inner)] : [inner, none, none, bz(rc)];
+  return V.build7z(packs, folder, { crc: o && o.crc === false ? null : V.crc32(inner) });
+}
+
+test('hostile bzip2: under BCJ2, a BZip2 coder\'s stop after its last byte reaches the 7z reader', () => {
+  // 7-Zip 26 does not open any of these: BCJ2 needs each input used up,
+  // and a BZip2 coder's checks (block CRC, stream CRC, end marker, its
+  // declared size) all come after the last byte BCJ2 takes.
+  const flip = (d) => { const x = Uint8Array.from(d); x[x.length >> 1] ^= 0x20; return x; };
+  const kinds = {
+    'block CRC': [(d) => C.stream({ blocks: [{ data: d, crc: (C.crc(d) ^ 1) >>> 0 }] }), 'corrupt'],
+    'stream CRC': [(d) => C.stream({ blocks: [{ data: d }], combined: 0x12345678 }), 'corrupt'],
+    'no end marker': [(d) => C.stream({ blocks: [{ data: d }], end: false }), 'truncated'],
+    'longer than declared': [(d) => C.stream({ blocks: [{ data: Uint8Array.from([...d, 1, 2, 3]) }] }), 'corrupt'],
+    'bytes that fail their block CRC': [(d) => C.stream({ blocks: [{ data: flip(d), crc: C.crc(d) }] }), 'corrupt'],
+  };
+  for (const where of ['main', 'rc']) {
+    for (const crc of [true, false]) {
+      const ok = new ctx.SevenZRenderer()._parse(bcj2Archive(where, (d) => C.stream({ blocks: [{ data: d }] }), { crc }));
+      assert.equal(ok.encodedHeaderStop, undefined, `${where}: ${ok.encodedHeaderDecodeError}`);
+      assert.equal(ok.headerDamage, undefined);
+      assert.ok(ok.files.length > 0);
+      for (const [label, [bz, code]] of Object.entries(kinds)) {
+        const p = new ctx.SevenZRenderer()._parse(bcj2Archive(where, bz, { crc }));
+        const what = `${where}, ${label}, folder CRC ${crc}`;
+        assert.equal(p.encodedHeaderStop, code, `${what}: ${p.encodedHeaderStop} (${p.encodedHeaderDecodeError})`);
+      }
+    }
+  }
+});
+
+test('hostile 7z: BCJ2 with bytes left in any of its four inputs is corrupt, as 7-Zip refuses it', () => {
+  const inner = V.bytesOf('7z-inner-header.bin');
+  const rc = new RangeEncoder().finish();
+  const none = new Uint8Array(0);
+  const folder = { coders: [{ id: '0303011b', props: '', nIn: 4, nOut: 1 }], bindPairs: [], packed: [0, 1, 2, 3], unpackSizes: [inner.length] };
+  const parse = (packs) => new ctx.SevenZRenderer()._parse(V.build7z(packs, folder, { crc: V.crc32(inner) }));
+  const ok = parse([inner, none, none, rc]);
+  assert.equal(ok.encodedHeaderStop, undefined, ok.encodedHeaderDecodeError);
+  const more = (b, n) => Uint8Array.from([...b, ...new Uint8Array(n).fill(0x41)]);
+  const cases = [['main', [more(inner, 2), none, none, rc]], ['call', [inner, more(none, 4), none, rc]],
+    ['jump', [inner, none, more(none, 4), rc]], ['range coder', [inner, none, none, more(rc, 4)]]];
+  for (const [what, packs] of cases) {
+    const p = parse(packs);
+    assert.equal(p.encodedHeaderStop, 'corrupt', `${what}: ${p.encodedHeaderDecodeError}`);
+    assert.match(p.encodedHeaderDecodeError, new RegExp(`BCJ2 ${what} stream goes on`));
+  }
+  // At codec level, in any read size: the output, then the stop.
+  for (const size of [1, 7, 1 << 20]) {
+    const got = V.drain(Filters.bcj2(inner, none, none, more(rc, 1), { outSize: inner.length }), size);
+    assert.ok(got.bytes.equals(Buffer.from(inner)));
+    assert.equal(got.error && got.error.code, 'corrupt');
+  }
+});
+
+test('hostile 7z: a folder begun after the file list\'s deadline stops for time at once', () => {
+  // A stream first reads the clock after CHECK_EVERY units, which a small
+  // folder never reaches: the reader looks at the deadline before each.
+  const v = V.vec('7z-hdr.bzip2');
+  const inner = V.bytesOf('7z-inner-header.bin');
+  const arcs = [
+    V.build7z([V.bytesOf(v.file)], V.chain([{ id: '040202', props: '' }], [v.size]), { crc: V.crc32(inner) }),
+    bcj2Archive('main', (d) => C.stream({ blocks: [{ data: d }] })),
+  ];
+  for (const arc of arcs) {
+    assert.equal(new ctx.SevenZRenderer()._parse(arc).encodedHeaderStop, undefined);
+    const r = new ctx.SevenZRenderer();
+    r._headerBudget = { load: null, budget: new CodecBudget(1 << 24), deadline: Date.now() - 1 };
+    const p = r._parse(arc);
+    assert.equal(p.encodedHeaderStop, 'time', p.encodedHeaderDecodeError);
+  }
+});
+
+test('hostile 7z: a BZip2 coder with properties is not decoded, as 7-Zip does not open it', () => {
+  const v = V.vec('7z-hdr.bzip2');
+  const inner = V.bytesOf('7z-inner-header.bin');
+  for (const props of ['', '09', '00000000']) {
+    const arc = V.build7z([V.bytesOf(v.file)], V.chain([{ id: '040202', props }], [v.size]), { crc: V.crc32(inner) });
+    const p = new ctx.SevenZRenderer()._parse(arc);
+    if (!props) { assert.equal(p.encodedHeaderStop, undefined); continue; }
+    assert.equal(p.encodedHeaderStop, 'unsupported', `${props}: ${p.encodedHeaderDecodeError}`);
+    assert.match(p.encodedHeaderDecodeError, /BZip2 coder has \d+ bytes of properties/);
   }
 });
 

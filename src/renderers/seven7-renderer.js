@@ -410,6 +410,9 @@ class SevenZRenderer {
     const big = typeof unpack !== 'number';
     // Past the cap, the first CAP bytes are decoded and listed.
     const want = big ? CAP : Math.min(unpack, CAP);
+    // A stream reads the clock only after its first CHECK_EVERY units: a
+    // folder begun past the deadline would run that far unchecked.
+    if (Date.now() > hb.deadline) return res('time', 'stopped: out of time for this file');
     const loadBefore = hb.load ? hb.load.used : 0;
     const r = Codecs.readAll(SevenZFolder.open(folder, packs, opts), want);
     const decoded = r.bytes;

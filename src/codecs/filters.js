@@ -16,7 +16,10 @@
 //
 // BCJ2 is given its size by 7z; without one, a jump opcode that ends the
 // data has no way to say it has no conversion bit, and the stream may stop
-// as 'corrupt' after handing out all of its bytes.
+// as 'corrupt' after handing out all of its bytes. With one, once its
+// output is whole each of its four inputs must be used up, as 7-Zip
+// requires: a byte left is 'corrupt', and an input that stops as it ends
+// (a coder whose checks follow its last byte) stops BCJ2 with its error.
 // `src` (and BCJ2's inputs) are codec streams or Uint8Arrays. `start` is the
 // optional start offset (the 4-byte property). The simple filters keep at
 // most 16 bytes back until more input comes; at the end of their input the
@@ -329,6 +332,18 @@ const Filters = (() => {
       return this._fail(ERR.CORRUPT, `the BCJ2 ${what} stream ends early`);
     }
 
+    /** The declared output is whole: each input must be used up, as
+     *  7-Zip requires. A byte left is corrupt; an input that stops as it
+     *  ends (a coder's check after its last byte) stops this stream. */
+    _finish() {
+      const ins = [[this._main, 'main'], [this._call, 'call'], [this._jump, 'jump'], [this._rc, 'range coder']];
+      for (const [pull, what] of ins) {
+        if (pull.byte() >= 0) return this._fail(ERR.CORRUPT, `the BCJ2 ${what} stream goes on past the declared output`);
+        if (pull.error) return this._failWith(pull.error);
+      }
+      return this._end();
+    }
+
     _read(max) {
       if (this._stopAfter) {
         const st = this._stopAfter;
@@ -347,7 +362,7 @@ const Filters = (() => {
         this._code = code;
       }
       const left = this.outSize >= 0 ? this.outSize - this.produced : Infinity;
-      if (left <= 0) return this._end();
+      if (left <= 0) return this._finish();
       let n = this._allow(max, false);
       if (!n) return null;
       if (n > left) n = left;

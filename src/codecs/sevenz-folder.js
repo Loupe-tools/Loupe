@@ -36,7 +36,9 @@
 // its input (another stream included) are not decoded, and 7-Zip calls
 // them a header error in a file list. `opts.bzip2` (an array), when
 // given, receives each BZip2 coder's stream as it is made, so the caller
-// can read its `trailing` once the folder is decoded.
+// can read its `trailing` once the folder is decoded. A BZip2 coder with
+// properties stops the folder ('unsupported'): BZip2 takes none, and
+// 7-Zip does not open it.
 //
 // Memory held while a folder decodes, then, is at most twice holdCap plus
 // 1 MiB (a stage's pieces and their join, at the moment it is joined: in
@@ -138,6 +140,10 @@ const SevenZFolder = (() => {
         return stop(ERR.UNSUPPORTED, `7z ${n} is not supported`, n);
       } else if (c.nIn !== 1 || c.nOut !== 1) {
         return stop(ERR.UNSUPPORTED, `7z coder ${n} with ${c.nIn} inputs and ${c.nOut} outputs is not supported`, n);
+      }
+      // BZip2 takes no properties; 7-Zip refuses a coder that has some.
+      if (n === 'BZip2' && c.props instanceof Uint8Array && c.props.length) {
+        return stop(ERR.UNSUPPORTED, `the 7z BZip2 coder has ${c.props.length} bytes of properties, which BZip2 does not take (7-Zip does not open it)`, n);
       }
     }
     // Each input and output bound at most once, every index in range.
