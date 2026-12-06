@@ -6,13 +6,11 @@
 // the contents scan passes that on as `file._loupeCarried`, the dispatch
 // factory hands it to the renderer as `_carried`, and the archive
 // renderers leave out the rules on member names. A file handed to Loupe
-// never has it. And a cabinet member in a form the CAB reader does not
-// unpack is "not analysed (unsupported)", not a failure.
+// never has it.
 // ════════════════════════════════════════════════════════════════════════════
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const zlib = require('node:zlib');
 const { loadModules } = require('../helpers/load-bundle.js');
 
 const ctx = loadModules([
@@ -125,30 +123,4 @@ test('the contents scan passes `carried` on to the file it analyses, and nothing
   e3.carried = 'yes';
   await a._innerScanOne(scanOf(), e3, 1, []);
   assert.deepEqual(files.map(f => f._loupeCarried === true), [true, false, false]);
-});
-
-test('MSZIP blocks that refer back into the block before: not analysed (unsupported), not "analysis failed"', async () => {
-  // Two 32 KiB blocks; the second compressed against the first.
-  const one = Buffer.alloc(32768);
-  for (let i = 0; i < one.length; i++) one[i] = (i * 7) & 0xFF;
-  const two = Buffer.from(one);
-  const d1 = Buffer.concat([Buffer.from('CK'), zlib.deflateRawSync(one)]);
-  const d2 = Buffer.concat([Buffer.from('CK'), zlib.deflateRawSync(two, { dictionary: one })]);
-  const b = cab([{ name: 'a.bin', data: Buffer.concat([one, two]) }], [{ data: d1, out: 32768 }, { data: d2, out: 32768 }], 1);
-  const f = await new CabRenderer().analyzeForSecurity(ab(b), 'x.cab');
-  assert.equal(f._innerFiles.length, 1);
-  let err = null;
-  try { f._innerFiles[0].read(); } catch (e) { err = e; }
-  assert.ok(err, 'the member does not come out');
-  assert.equal(err.innerWhy, 'unsupported');
-  // The scan's row says so.
-  const a = app(() => {});
-  const item = await a._innerScanOne(scanOf(), f._innerFiles[0], 1, []);
-  assert.equal(item.status, 'skipped');
-  assert.equal(item.why, 'unsupported');
-  // A block that is damaged is still a failure, not "unsupported".
-  const bad = cab([{ name: 'a.bin', data: one }], [{ data: Buffer.concat([Buffer.from('CK'), Buffer.from([0xFF, 0xFF, 0xFF, 0xFF])]), out: 32768 }], 1);
-  const g = await new CabRenderer().analyzeForSecurity(ab(bad), 'x.cab');
-  const it2 = await a._innerScanOne(scanOf(), g._innerFiles[0], 1, []);
-  assert.equal(it2.why, 'error');
 });

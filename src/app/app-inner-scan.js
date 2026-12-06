@@ -530,9 +530,6 @@ extendApp({
       // A cancelled worker job means the scan was stopped; the item is
       // dropped by the caller.
       if (err && err.message === 'superseded') { scan.stopped = true; return item; }
-      // A container that knows why its member would not come out (a
-      // method it does not unpack) says so on the error.
-      if (err && err.innerWhy === 'unsupported') return skip('unsupported');
       this._reportNonFatal('inner-scan:' + name, err, { silent: true });
       return skip('error');
     }
