@@ -47,6 +47,14 @@ test('neither: no language, so the text is plain and has no Format button', () =
   }
 });
 
+test('names and types that are object keys, not languages, give none', () => {
+  for (const k of ['__proto__', 'constructor', 'toString', 'hasOwnProperty', 'valueOf']) {
+    assert.equal(lang('x.' + k, '', null), null, 'ext ' + k);
+    assert.equal(lang('x', k, null), null, 'mime ' + k);
+    assert.equal(lang(k, k, k), null, 'all ' + k);
+  }
+});
+
 test('every script kind maps to a registered grammar, and is a kind YARA knows', () => {
   const registered = new Set(hljs.listLanguages());
   for (const [kind, l] of Object.entries(PlainTextRenderer.SCRIPT_KIND_LANG)) {

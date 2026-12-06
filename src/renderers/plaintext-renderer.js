@@ -742,11 +742,14 @@ class PlainTextRenderer {
    * `null` as "no-op, render as plain text."
    */
   _detectLangForFile(fileName, mimeType, scriptKind) {
-    const ext = (fileName || '').split('.').pop().toLowerCase();
+    // Own keys only: a name or type such as `x.constructor` is not a
+    // language.
+    const own = (map, key) => (Object.prototype.hasOwnProperty.call(map, key) ? map[key] : null);
+    const ext = String(fileName || '').split('.').pop().toLowerCase();
     // Try extension first, then fall back to MIME type
-    let lang = PlainTextRenderer.LANG_MAP[ext];
+    let lang = own(PlainTextRenderer.LANG_MAP, ext);
     if (!lang && mimeType) {
-      lang = PlainTextRenderer.MIME_TO_LANG[mimeType];
+      lang = own(PlainTextRenderer.MIME_TO_LANG, String(mimeType));
     }
     // Extensionless filename matches (Dockerfile / Containerfile /
     // Makefile / Jenkinsfile). Compared case-insensitively against the
@@ -762,10 +765,7 @@ class PlainTextRenderer {
     }
     // The name gives none: the script kind the registry sniffed (or a
     // container knew).
-    if (!lang && scriptKind
-        && Object.prototype.hasOwnProperty.call(PlainTextRenderer.SCRIPT_KIND_LANG, scriptKind)) {
-      lang = PlainTextRenderer.SCRIPT_KIND_LANG[scriptKind];
-    }
+    if (!lang && scriptKind) lang = own(PlainTextRenderer.SCRIPT_KIND_LANG, String(scriptKind));
     return lang || null;
   }
 
