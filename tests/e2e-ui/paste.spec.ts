@@ -91,6 +91,65 @@ test.describe('paste ingress', () => {
     expect(findings.iocTypes).toContain('Email');
   });
 
+  // The text view's language comes from the name, else from the script
+  // kind the registry sniffs: `clipboard.txt` names none, so a pasted
+  // script is highlighted, and has a Format button, by its sniffed kind.
+  // A paste the sniff names nothing is plain, with no Format button.
+  async function pasteText(page: import('@playwright/test').Page, text: string) {
+    await page.evaluate(async ({ text }) => {
+      const dt = {
+        files: [] as File[],
+        items: [] as DataTransferItem[],
+        types: ['text/plain'],
+        getData(kind: string) { return kind === 'text/plain' ? text : ''; },
+      };
+      const e = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(e, 'clipboardData', { value: dt });
+      document.dispatchEvent(e);
+      await new Promise(r => setTimeout(r, 0));
+      const w = window as unknown as { __loupeTest: { waitForIdle(): Promise<void> } };
+      await w.__loupeTest.waitForIdle();
+    }, { text });
+    await page.waitForSelector('#page-container .plaintext-view .plaintext-info');
+    return page.evaluate(() => {
+      const view = document.querySelector('#page-container .plaintext-view');
+      const info = view && view.querySelector('.plaintext-info');
+      const labels = info ? Array.from(info.querySelectorAll('label')) : [];
+      const fmt = labels.find(l => (l.textContent || '').trim() === 'Format:');
+      const btn = fmt && fmt.nextElementSibling as HTMLElement | null;
+      const w = window as unknown as { app: { _fileMeta: { name?: string } | null; currentResult: { formatTag?: string } | null } };
+      return {
+        name: (w.app._fileMeta && w.app._fileMeta.name) || '',
+        formatTag: (w.app.currentResult && w.app.currentResult.formatTag) || '',
+        hasView: !!view,
+        formatShown: !!(fmt && btn && fmt.offsetParent !== null && btn.offsetParent !== null),
+        hljsSpans: view ? view.querySelectorAll('[class^="hljs-"], [class*=" hljs-"]').length : 0,
+        info: info ? (info.querySelector('.plaintext-info-text') || { textContent: '' }).textContent : '',
+      };
+    });
+  }
+
+  test('a pasted VBScript keeps its highlighting and its Format button', async ({ page }) => {
+    const text = fs.readFileSync(
+      path.join(REPO_ROOT, 'examples', 'windows-scripts', 'example.vbs'), 'utf8');
+    const got = await pasteText(page, text);
+    expect(got.name).toBe('clipboard.txt');
+    expect(got.formatTag).toBe('vbs');
+    expect(got.hasView).toBe(true);
+    expect(got.hljsSpans).toBeGreaterThan(0);
+    expect(got.formatShown).toBe(true);
+    expect(got.info).toContain('VBScript');
+  });
+
+  test('pasted prose is shown plain, with no Format button', async ({ page }) => {
+    const got = await pasteText(page,
+      'The quick brown fox jumps over the lazy dog.\nAlice sent a letter to Bob yesterday morning.\n');
+    expect(got.name).toBe('clipboard.txt');
+    expect(got.hasView).toBe(true);
+    expect(got.hljsSpans).toBe(0);
+    expect(got.formatShown).toBe(false);
+  });
+
   test('paste with both text/plain and text/html prefers plain', async ({ page }) => {
     // Regression guard: the handler MUST prefer `text/plain` over
     // `text/html` (see `app-core.js` comment "Prefer plain text over

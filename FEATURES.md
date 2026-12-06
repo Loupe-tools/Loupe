@@ -61,7 +61,7 @@ Extensionless and renamed files are auto-routed via magic-byte sniff, extension 
 | **Data** | `.csv` `.tsv` · `.json` `.ndjson` `.jsonl` (array-shaped → tabular grid) · `.sqlite` `.db` (Chrome / Firefox / Edge history auto-detect) |
 | **Images** | `.jpg` `.jpeg` `.png` `.gif` `.bmp` `.webp` `.ico` `.tif` `.tiff` `.avif` — preview + steganography / polyglot detection |
 | **SVG** | `.svg` — sandboxed preview + source view, deep SVG-specific security analysis |
-| **Catch-all** | *Any file* — line-numbered text with syntax highlighting, a Format button, and word wrap, or a hex dump for binary data |
+| **Catch-all** | *Any file* — line-numbered text with word wrap, or a hex dump for binary data. The highlighting language, and with it a Format button, comes from the file's name, else from the script language Loupe recognises in the text (PowerShell, Bash, batch, VBScript, JavaScript, Python, Perl, PHP, Ruby, Lua; pasted scripts too); a text with neither is shown plain, with no Format button |
 
 ---
 

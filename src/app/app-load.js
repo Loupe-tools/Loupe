@@ -1548,11 +1548,15 @@ extendApp({
 
     // ── Catch-all — invoked by `_loadFile` when the registry can't find
     //    any match, OR when the chosen handler is unknown (defensive).
-    plaintext(file, buffer) {
+    plaintext(file, buffer, rctx) {
       const r = new PlainTextRenderer();
       this.findings = r.analyzeForSecurity(buffer, file.name);
       if (this._headless) return { docEl: null };
-      return { docEl: r.render(buffer, file.name, file.type) };
+      // The highlighting language: the name's, else the script kind a
+      // container knew or the registry sniffed (the same kind YARA gets).
+      const ctx = rctx || RendererRegistry.makeContext(file, buffer);
+      const scriptKind = RendererRegistry.plaintextScriptKind(file, ctx);
+      return { docEl: r.render(buffer, file.name, file.type, { scriptKind }) };
     },
   }),
 

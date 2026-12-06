@@ -220,8 +220,7 @@ test('runaway brace depth bails closed', () => {
   assert.equal(out, src, 'depth overflow must round-trip unchanged');
 });
 
-// ─── Output invariant: every `_FORMATTABLE_LANGS` case still produces a ──
-// non-empty string (same contract the format-autodetect test enforces).
+// ─── Output invariant: format() still produces a non-empty string ─────────
 
 test('format() always returns a non-empty string for valid PS input', () => {
   const samples = [
