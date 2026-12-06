@@ -373,6 +373,17 @@ neither cancels nor waits for a file's analysis; the test API's idle
 wait waits for the chain (`_scratchRunP`) and pending debounce timers
 (`_scratchTimers`).
 
+A step's card is built once and kept, the same element, until the step
+is removed: `_scratchRenderSteps` reconciles `s.cards` (by step id) with
+the recipe and re-orders by moving the fewest nodes, never the one that
+holds focus when another will do, so a card's scroll, caret, selection,
+hand-set height and focus survive adding, removing and moving steps.
+Anything that shows a card's position (its number, labels with it) is
+written by `_scratchPaintResult`, and a handler finds its step's index
+when it runs (`_scratchIndex`), not when it was built. `_scratchHide`
+keeps the scroll of every box, the focused element and its selection on
+the session (`s.view`); `_scratchShow` puts them back.
+
 ### Render-epoch contract
 
 `app._renderEpoch` is a monotonic counter fencing each renderer
