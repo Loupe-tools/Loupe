@@ -52,6 +52,8 @@ src/
   verdict.js           Verdict.compute(findings): the tier and its drivers.
   file-format.js       FileFormat.ext / label / typeTag (name vs detected format).
   text-shape.js        TextShape: is a text rows (a log, a table) or markup / a script?
+  yara-offsets.js      YaraOffsets: YARA match offsets as places in the shown text,
+                       one walk, the matches only (pure).
   render-route.js      Dispatch wrapper, watchdog, epoch fence, plaintext fallback.
   renderer-registry.js Probe → renderer-class map.
   inner-files.js       InnerFiles.entry(): how a container lists the files it holds.
