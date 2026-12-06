@@ -316,7 +316,10 @@ const Bzip2 = (() => {
 
     // ── The contract's step ───────────────────────────────────────────────
     _read(max) {
-      const want = this._allow(max, true);
+      // Between blocks a spent budget is not yet over: the stream may end
+      // before its next byte. _block checks it where a block starts.
+      const spent = !!this._budget && this._budget.remaining <= 0;
+      const want = this._allow(max, !(spent && this._phase !== PH_OUTPUT));
       if (!want) return null;
       if (!this._out || this._out.length < Math.min(want, OUT_BUF)) this._out = new Uint8Array(Math.min(want, OUT_BUF));
       const out = this._out;
@@ -411,6 +414,7 @@ const Bzip2 = (() => {
 
     // ── A block: header, tables, symbols, then the vector to walk ─────────
     _block() {
+      if (!this._allow(1, true)) return false;
       const nblockMax = this.level * 100000;
       const op = this._bits(24);
       if (op < 0) return this._truncated('a block header');
