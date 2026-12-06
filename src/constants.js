@@ -277,14 +277,20 @@ const PARSER_LIMITS = Object.freeze({
   // ── Cabinet folders (src/renderers/cab-renderer.js) ───────
   // A member of a stored or MSZIP folder is read by inflating the
   // folder's data blocks up to its end; a folder's reader keeps its place
-  // and the last 32 KiB of output (an MSZIP block's history).
-  //   CAB_CHECKPOINT_BYTES  output between two copies of that history,
-  //                         so a member read out of order restarts at
-  //                         most this far before it (32 KiB each).
+  // and MSZIP's 32 KiB window. Work is counted per block in units of a
+  // byte of output: its output, plus an MSZIP block's decoder setup and
+  // input, or a stored block's header (CabRenderer._cost).
+  //   CAB_CHECKPOINT_WORK   work between two checkpoints (a place and a
+  //                         copy of the window, 32 KiB), so a member read
+  //                         out of order repeats at most this much.
+  //   CAB_READ_MS           one read stops past this, says so, and the
+  //                         next goes on from there. A 256 MiB folder of
+  //                         full blocks reads in about 0.9 s.
   //   CAB_FOLDER_READERS    folders that keep a reader at once.
-  // A folder is read to MAX_UNCOMPRESSED; its output (at least 4 KiB a
-  // block) is charged to the load's DECODE_LOAD_BYTES.
-  CAB_CHECKPOINT_BYTES:            1024 * 1024,
+  // A folder is read to MAX_UNCOMPRESSED; its work is charged to the
+  // load's DECODE_LOAD_BYTES.
+  CAB_CHECKPOINT_WORK:             1024 * 1024,
+  CAB_READ_MS:                     5_000,
   CAB_FOLDER_READERS:              4,
 
   // ── Go build info (src/renderers/go-binary.js) ───────────

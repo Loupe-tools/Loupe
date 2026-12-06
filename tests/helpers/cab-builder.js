@@ -34,16 +34,22 @@ function csum(b, start, end, seed) {
 }
 
 // `data` cut into MSZIP blocks of `size` bytes, each a deflate stream whose
-// history is the 32 KiB of output before it (what MSZIP writers do).
+// history is MSZIP's 32 KiB window: each block is written into it from its
+// start, bytes never written are zeros (libmspack's model). With blocks of
+// 32 KiB, as writers make them, that is the 32 KiB of output before it.
 function mszipBlocks(data, size, level) {
   const out = [];
   const buf = Buffer.from(data);
+  const win = Buffer.alloc(32768);
+  let filled = 0;
   for (let p = 0; p < buf.length; p += size) {
     const chunk = buf.subarray(p, Math.min(buf.length, p + size));
     const opts = { level: level == null ? 9 : level };
-    if (p > 0) opts.dictionary = buf.subarray(Math.max(0, p - 32768), p);
+    if (filled) opts.dictionary = Buffer.from(win);
     const z = zlib.deflateRawSync(chunk, opts);
     out.push({ payload: Buffer.concat([Buffer.from('CK'), z]), cbUncomp: chunk.length });
+    chunk.copy(win, 0);
+    filled = Math.max(filled, chunk.length);
   }
   return out;
 }

@@ -10,6 +10,7 @@ const assert = require('node:assert/strict');
 const zlib = require('node:zlib');
 const { loadModules } = require('../helpers/load-bundle.js');
 const { cab, mszipBlocks, storedBlocks, blockOffset } = require('../helpers/cab-builder.js');
+const { stored, fixed, emptyDynamicThen } = require('../helpers/deflate-craft.js');
 
 const load = () => loadModules(
   ['vendor/pako.min.js', 'src/constants.js', 'src/decompressor.js', 'src/codecs/codec-budget.js',
@@ -227,8 +228,9 @@ test('members read out of order: a checkpoint, not the folder start; readers are
   const perBlock = 32768;
   assert.ok(calls <= blocks.length + n * (CP / perBlock + size / perBlock + 2), 'inflated ' + calls + ' blocks');
   const rd = r._parsed.folders[0]._rd;
-  assert.ok(rd.cps.length <= Math.ceil(data.length / CP));
-  for (const cp of rd.cps) assert.ok(cp.hist.length <= 32768);
+  const work = blocks.reduce((n, b) => n + c.CabRenderer._cost(1, b.payload.length, b.cbUncomp), 0);
+  assert.ok(rd.cps.length <= Math.ceil(work / CP));
+  for (const cp of rd.cps) assert.equal(cp.win.length, 32768);
 
   // Many folders read in turn: at most READERS_KEPT keep a reader.
   const folders = [], fl = [];
@@ -376,12 +378,16 @@ test('a missing "CK", reserve areas, stored folders, split sets', async () => {
 test('the decode budget is charged; spent, the cabinet says so', async () => {
   const c = load();
   const data = text(5 * 32768, 13);
-  const bytes = cab({ folders: [{ type: 1, blocks: mszipBlocks(data, 32768) }], files: members([32768, 32768, 32768, 32768, 32768]) });
-  c.app = { _decodeBudget: new c.CodecBudget(3 * 32768) };
+  const blocks = mszipBlocks(data, 32768);
+  const bytes = cab({ folders: [{ type: 1, blocks }], files: members([32768, 32768, 32768, 32768, 32768]) });
+  // What the first three blocks cost: their output, the decoder's setup, their input.
+  const three = blocks.slice(0, 3).reduce((n, b) => n + c.CabRenderer._cost(1, b.payload.length, b.cbUncomp), 0);
+  assert.equal(three, 3 * 32768 + 3 * c.CabRenderer.COST_MSZIP + c.CabRenderer.COST_IN * blocks.slice(0, 3).reduce((n, b) => n + b.payload.length, 0));
+  c.app = { _decodeBudget: new c.CodecBudget(three) };
   const r = await analyse(bytes, c);
   assert.ok(r.rows['m0.txt'] && r.rows['m2.txt']);
   assert.equal(r.rows['m3.txt'], null);
-  assert.ok(c.app._decodeBudget.used >= 3 * 32768);
+  assert.ok(c.app._decodeBudget.used >= three);
   assert.ok(r.said.some(s => /not every file in the cabinet was unpacked/.test(s.what) && /decode budget/.test(s.why)));
 });
 
@@ -413,4 +419,293 @@ test('the page view reads from the analysis\'s parse', async () => {
   assert.equal(Buffer.compare(Buffer.from(got.data), data), 0);
   const bad = r._readMember(P, { ...P.files[0], uoffFolderStart: 40000 });
   assert.match(bad.why, /ends at byte 73,000 of its folder, whose data blocks give 33,000/);
+});
+
+// ── Work, time, the window, caps ───────────────────────────────────────
+
+// A context whose inflater counts its calls.
+function counted() {
+  const c = load();
+  const n = { calls: 0 };
+  const real = c.Decompressor.inflateRawBlock;
+  c.Decompressor.inflateRawBlock = function (...a) { n.calls++; return real.apply(this, a); };
+  return { c, n };
+}
+
+// `n` MSZIP blocks of about 65 KB of empty dynamic deflate blocks, each
+// giving one byte ("A"), then three ordinary blocks of 32 KiB (each a
+// stream of its own). The folder gives n + 98,304 bytes.
+function slowFolder(n) {
+  const pad = Buffer.concat([Buffer.from('CK'), emptyDynamicThen(65000, [0x41])]);
+  const tail = text(3 * 32768, 31);
+  const blocks = Array.from({ length: n }, () => ({ payload: pad, cbUncomp: 1 }));
+  for (let i = 0; i < 3; i++) {
+    const chunk = tail.subarray(i * 32768, (i + 1) * 32768);
+    blocks.push({ payload: Buffer.concat([Buffer.from('CK'), zlib.deflateRawSync(chunk)]), cbUncomp: 32768 });
+  }
+  return { blocks, tail, total: n + tail.length, padIn: pad.length };
+}
+
+test('blocks of much input and little output: charged for their input; a read repeats one checkpoint at most', async () => {
+  const N = 48;
+  const { blocks, tail, total, padIn } = slowFolder(N);
+  const slowCost = CabRenderer._cost(1, padIn, 1);
+  assert.ok(slowCost >= 4 * 65000, 'a block is charged for its input: ' + slowCost);
+  // In order: every block inflated once.
+  let { c, n } = counted();
+  const inOrder = Array.from({ length: N }, (_, k) => ({ name: 'b' + k, size: 1, uoff: k, folder: 0 }));
+  inOrder.push({ name: 'tail', size: tail.length, uoff: N, folder: 0 });
+  let r = await analyse(cab({ folders: [{ type: 1, blocks }], files: inOrder }), c);
+  assert.deepEqual(r.said, []);
+  for (let k = 0; k < N; k++) assert.equal(Buffer.from(r.rows['b' + k]).toString(), 'A');
+  assert.equal(Buffer.compare(Buffer.from(r.rows.tail), tail), 0);
+  assert.equal(n.calls, N + 3);
+  // Out of order: the folder's first byte, then its last, ten times. Each
+  // read of the last byte starts from the checkpoint before it, not from
+  // the folder's start (its output is under 1 MiB: checkpoints placed by
+  // output alone would leave none).
+  ({ c, n } = counted());
+  const pairs = [];
+  for (let p = 0; p < 10; p++) {
+    pairs.push({ name: 'start' + p, size: 1, uoff: 0, folder: 0 });
+    pairs.push({ name: 'end' + p, size: 1, uoff: total - 1, folder: 0 });
+  }
+  c.app = { _decodeBudget: new c.CodecBudget() };
+  r = await analyse(cab({ folders: [{ type: 1, blocks }], files: pairs }), c);
+  assert.deepEqual(r.said, []);
+  for (let p = 0; p < 10; p++) {
+    assert.equal(Buffer.from(r.rows['start' + p]).toString(), 'A');
+    assert.equal(r.rows['end' + p][0], tail[tail.length - 1]);
+  }
+  const perCp = Math.ceil(c.CabRenderer.CHECKPOINT / slowCost) + 1;
+  assert.ok(n.calls <= N + 3 + 20 * (perCp + 3), 'inflated ' + n.calls + ' blocks');
+  // The budget was charged for the input of every block inflated.
+  assert.ok(c.app._decodeBudget.used >= N * 4 * padIn, 'charged ' + c.app._decodeBudget.used);
+  // In reverse: the same bound.
+  ({ c, n } = counted());
+  const rev = await analyse(cab({ folders: [{ type: 1, blocks }], files: inOrder.slice().reverse() }), c);
+  for (let k = 0; k < N; k++) assert.equal(Buffer.from(rev.rows['b' + k]).toString(), 'A');
+  assert.ok(n.calls <= N + 3 + (N + 1) * (perCp + 3), 'inflated ' + n.calls + ' blocks in reverse');
+});
+
+test('a read that goes back across many small blocks repeats one checkpoint at most', async () => {
+  const { c, n } = counted();
+  // 10,000 blocks of 96 bytes, a member in each, read in reverse 700
+  // apart (further back than the 32 to 64 KiB of output a reader holds).
+  const data = text(10000 * 96, 32);
+  const blocks = mszipBlocks(data, 96, 1);
+  assert.equal(blocks.length, 10000);
+  const files = members(Array.from({ length: 10000 }, () => 96));
+  const r = new c.CabRenderer();
+  const f = await r.analyzeForSecurity(ab(cab({ folders: [{ type: 1, blocks }], files })), 'small.cab');
+  const reads = [];
+  for (let i = 9999; i >= 0; i -= 700) reads.push(i);
+  for (const i of reads) {
+    const got = await f._innerFiles[i].read();
+    assert.equal(Buffer.compare(Buffer.from(got), data.subarray(i * 96, i * 96 + 96)), 0, 'member ' + i);
+  }
+  const tiny = Math.min(...blocks.map(b => c.CabRenderer._cost(1, b.payload.length, b.cbUncomp)));
+  const perCp = Math.ceil(c.CabRenderer.CHECKPOINT / tiny) + 1;
+  // From the folder's start each time would be about 15 * 5,000 blocks.
+  assert.ok(n.calls <= blocks.length + reads.length * (perCp + 3), 'inflated ' + n.calls + ' blocks');
+});
+
+test('a short MSZIP block before the last: the window libmspack keeps, and the cabinet says so', async () => {
+  // Blocks hand-made so the bytes are the ones cabextract was run on.
+  const B1 = Buffer.alloc(32768);
+  for (let i = 0; i < B1.length; i++) B1[i] = 0x61 + ((i * 7 + (i >> 9)) % 26);
+  B1.write('FIRST-BLOCK', 0);
+  B1.write('END-OF-FIRST', 32768 - 12);
+  const S = Buffer.from('SHORT-BLOCK, written over the start of the window'.padEnd(100, '.'));
+  const ck = b => Buffer.concat([Buffer.from('CK'), b]);
+  const full = { payload: ck(stored(B1)), cbUncomp: 32768 };
+  const short = { payload: ck(stored(S)), cbUncomp: 100 };
+  const folders = [
+    // A match of 100 bytes at distance 32,768.
+    { type: 1, blocks: [full, short, { payload: ck(fixed([[100, 32768]])), cbUncomp: 100 }] },
+    // A match of 50 bytes at distance 50.
+    { type: 1, blocks: [full, short, { payload: ck(fixed([[50, 50]])), cbUncomp: 50 }] },
+    // The first block short, then a match at distance 32,768.
+    { type: 1, blocks: [short, { payload: ck(fixed([[100, 32768]])), cbUncomp: 100 }] },
+    // The first block short, then a match into window bytes no block wrote.
+    { type: 1, blocks: [short, { payload: ck(fixed([[20, 1000]])), cbUncomp: 20 }] },
+  ];
+  const files = [
+    { name: 'far.txt', size: 100, uoff: 32868, folder: 0 },
+    { name: 'near.txt', size: 50, uoff: 32868, folder: 1 },
+    { name: 'first-short.txt', size: 100, uoff: 100, folder: 2 },
+    { name: 'unwritten.txt', size: 20, uoff: 100, folder: 3 },
+  ];
+  const bytes = cab({ folders, files });
+  const sha = b => require('node:crypto').createHash('sha256').update(Buffer.from(b)).digest('hex');
+  const { f, rows, said } = await analyse(bytes);
+  assert.deepEqual(said, []);
+  // What cabextract 1.11 (libmspack 0.11) wrote for these members: each
+  // block is written into the window from its start, so after the short
+  // block the window's first 100 bytes are its bytes and the rest still
+  // the first block's. Output in order would read B1[100, 200) and S[50, 100).
+  assert.equal(Buffer.from(rows['far.txt']).toString(), S.toString());
+  assert.equal(sha(rows['far.txt']), '6563926d18b8ff83656a4d2bffe2f091c7debfc30dbf69bb703147236605ff91');
+  assert.equal(Buffer.from(rows['near.txt']).toString(), B1.subarray(32718).toString());
+  assert.equal(sha(rows['near.txt']), 'e47b44d6e2cb1b494defca6f3d57332d1957524483ef0aa02f43411477fcc1ff');
+  assert.equal(sha(rows['first-short.txt']), '6563926d18b8ff83656a4d2bffe2f091c7debfc30dbf69bb703147236605ff91');
+  // Window bytes no block wrote: libmspack reads whatever its memory held
+  // (zeros in a fresh process, a previous folder's window after one);
+  // Loupe reads zeros, and the cabinet is flagged.
+  assert.deepEqual([...rows['unwritten.txt']], new Array(20).fill(0));
+  const row = (f.externalRefs || []).find(x => /data block shorter than 32 KiB before the last one/.test(x.url || x.value || ''));
+  assert.ok(row, 'the cabinet says a block is short');
+  assert.equal(row.severity, 'medium');
+  assert.match(row.url || row.value, /^4 folders of the cabinet have .* \(block 2 of folder 0\)/);
+  assert.equal(f.risk, 'medium');
+  // Full blocks, as writers make them: nothing said.
+  const plain = await analyse(cab({ folders: [{ type: 1, blocks: mszipBlocks(text(70000, 33), 32768) }], files: members([70000]) }));
+  assert.ok(!(plain.f.externalRefs || []).some(x => /shorter than 32 KiB/.test(x.url || x.value || '')));
+  // Short stored blocks: no window, nothing said.
+  const st = await analyse(cab({ folders: [{ type: 0, blocks: storedBlocks(text(5000, 34), 100) }], files: members([5000]) }));
+  assert.ok(!(st.f.externalRefs || []).some(x => /shorter than 32 KiB/.test(x.url || x.value || '')));
+});
+
+test('past 10,000 folders or files: the cap is named as a cap', async () => {
+  const one = storedBlocks(Buffer.from('x'), 1);
+  const folders = Array.from({ length: 10001 }, () => ({ type: 0, blocks: one }));
+  let r = await analyse(cab({ folders, files: [{ name: 'first', size: 1, uoff: 0, folder: 0 }, { name: 'last', size: 1, uoff: 0, folder: 10000 }] }));
+  assert.equal(Buffer.from(r.rows.first).toString(), 'x');
+  assert.equal(r.rows.last, null);
+  const whats = r.said.map(s => s.what + ' (' + s.why + ')').join(' | ');
+  assert.ok(!/does not list/.test(whats), whats);
+  assert.match(whats, /1 of the cabinet's 10,001 folders is past the first 10,000, the most Loupe reads \(a file in them was not analysed\)/);
+  assert.equal(r.said.find(s => /folders is past/.test(s.what)).severity, 'medium');
+  // Past 10,000 files: counted, not dropped in silence.
+  const data = Buffer.alloc(10002, 0x79);
+  const files = Array.from({ length: 10002 }, (_, i) => ({ name: 'f' + i, size: 1, uoff: i, folder: 0 }));
+  r = await analyse(cab({ folders: [{ type: 0, blocks: storedBlocks(data, 32768) }], files }));
+  assert.equal(Object.keys(r.rows).length, 10000);
+  const cut = r.said.find(s => /past the first 10,000, the most Loupe lists/.test(s.what));
+  assert.ok(cut, r.said.map(s => s.what).join(' | '));
+  assert.match(cut.what, /^2 files of the cabinet are past the first 10,000/);
+  assert.match(cut.why, /lists 10,002 files/);
+});
+
+test('a read stops at its time limit, says so, and the next goes on from there', async () => {
+  const { c, n } = counted();
+  const N = 40;
+  const { blocks, total } = slowFolder(N);
+  const files = [{ name: 'end', size: 1, uoff: total - 1, folder: 0 }, { name: 'end2', size: 1, uoff: total - 1, folder: 0 }];
+  // A budget that the clock's charge (a second a look) does not spend.
+  c.app = { _decodeBudget: new c.CodecBudget(1e15) };
+  const r = new c.CabRenderer();
+  const f = await r.analyzeForSecurity(ab(cab({ folders: [{ type: 1, blocks }], files })), 'slow.cab');
+  // A clock that moves one second each time it is read.
+  const realNow = Date.now;
+  let t = 1e12, looks = 0;
+  const readTimed = (e) => {
+    Date.now = () => { looks++; return (t += 1000); };
+    try { return e.read(); } finally { Date.now = realNow; }
+  };
+  const [e1, e2] = f._innerFiles;
+  assert.equal(readTimed(e1), null);
+  assert.equal(e1.unread, 'time');
+  const after1 = n.calls;
+  // READ_MS is 5 s: the clock is read once per block of this size, so the
+  // read stops after a handful of blocks, not the folder.
+  assert.ok(after1 > 0 && after1 <= Math.ceil(c.CabRenderer.READ_MS / 1000) + 2, 'inflated ' + after1);
+  assert.ok(looks <= after1 + 2);
+  const row = f.incomplete.find(x => /not every file in the cabinet was unpacked in time/.test(x.what));
+  assert.ok(row);
+  assert.equal(row.severity, 'medium');
+  assert.match(row.why, /reading folder 0 took longer than the 5 s Loupe allows for one read/);
+  // The next read goes on from where the first stopped.
+  assert.equal(readTimed(e2), null);
+  assert.ok(n.calls > after1 && n.calls <= 2 * after1 + 1, 'inflated ' + n.calls);
+  assert.ok(r._parsed.folders[0]._rd.blk >= n.calls - 1);
+  // With time, the member reads (no block inflated twice).
+  const got = await e2.read();
+  assert.ok(got && got.length === 1);
+  assert.equal(n.calls, N + 3);
+});
+
+test('a read slower than its blocks say is charged the time it took', async () => {
+  // Ordinary blocks, and a clock that moves 50 ms each time it is read:
+  // as if each block took far longer than its size says.
+  const c = load();
+  const data = text(64 * 32768, 37);
+  const blocks = mszipBlocks(data, 32768);
+  const work = blocks.reduce((n, b) => n + c.CabRenderer._cost(1, b.payload.length, b.cbUncomp), 0);
+  c.app = { _decodeBudget: new c.CodecBudget() };
+  const r = new c.CabRenderer();
+  const f = await r.analyzeForSecurity(ab(cab({ folders: [{ type: 1, blocks }], files: members([64 * 32768]) })), 'slowclock.cab');
+  const realNow = Date.now;
+  let t = 1e12, looks = 0;
+  Date.now = () => { looks++; return (t += 50); };
+  let got;
+  try { got = f._innerFiles[0].read(); } finally { Date.now = realNow; }
+  assert.equal(Buffer.compare(Buffer.from(got), data), 0);
+  // Every look after the first charged what the clock said past the work
+  // (less the grace at the read's start).
+  const clock = ((looks - 1) * 50 - c.CabRenderer.CLOCK_GRACE_MS) * c.CabRenderer.CLOCK_UNITS_PER_MS;
+  assert.ok(looks >= 5, 'looked ' + looks + ' times');
+  assert.ok(c.app._decodeBudget.used >= clock, `charged ${c.app._decodeBudget.used}, the clock says ${clock}`);
+  // And the checkpoints follow it: more than the work alone would place.
+  const rd = r._parsed.folders[0]._rd;
+  assert.ok(rd.cps.length > Math.ceil(work / c.CabRenderer.CHECKPOINT), rd.cps.length + ' checkpoints');
+  // A clock that does not move: the work, and nothing else.
+  const c2 = load();
+  c2.app = { _decodeBudget: new c2.CodecBudget() };
+  const r2 = new c2.CabRenderer();
+  const f2 = await r2.analyzeForSecurity(ab(cab({ folders: [{ type: 1, blocks }], files: members([64 * 32768]) })), 'still.cab');
+  Date.now = () => 1e12;
+  try { got = f2._innerFiles[0].read(); } finally { Date.now = realNow; }
+  assert.equal(Buffer.compare(Buffer.from(got), data), 0);
+  assert.equal(c2.app._decodeBudget.used, work);
+});
+
+test('stored blocks are charged what they cost: no minimum of 4 KiB', async () => {
+  const c = load();
+  const data = text(65535, 35);
+  const blocks = storedBlocks(data, 1);
+  const bytes = cab({ folders: [{ type: 0, blocks }], files: members([65535]) });
+  c.app = { _decodeBudget: new c.CodecBudget() };
+  const r = new c.CabRenderer();
+  const f = await r.analyzeForSecurity(ab(bytes), 'stored.cab');
+  // A clock that does not move: the blocks' charge alone.
+  const realNow = Date.now;
+  let got;
+  Date.now = () => 1e12;
+  try { got = f._innerFiles[0].read(); } finally { Date.now = realNow; }
+  assert.equal(Buffer.compare(Buffer.from(got), data), 0);
+  assert.equal(c.app._decodeBudget.used, 65535 * (1 + c.CabRenderer.COST_STORED));
+  assert.ok(c.app._decodeBudget.used < 8 * 1024 * 1024);
+});
+
+test('damage met while reading, through the Node build: the cabinet and the member rows say so', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const BUNDLE = path.join(__dirname, '..', '..', 'dist', 'loupe-mcp.js');
+  assert.ok(fs.existsSync(BUNDLE), 'dist/loupe-mcp.js is missing: python3 scripts/build.py --node');
+  const L = require(BUNDLE);
+  const data = text(3 * 32768, 36);
+  const blocks = mszipBlocks(data, 32768);
+  const b1 = { ...blocks[1], payload: Buffer.from(blocks[1].payload) };
+  b1.payload[2] |= 0x06;   // a reserved block type: found only when inflated
+  const bytes = cab({ folders: [{ type: 1, blocks: [blocks[0], b1, blocks[2]] }], files: members([32768, 32768, 32768]), checksums: false });
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-cab-'));
+  const roots = L.LoupeFiles.makeRoots([tmp]);
+  const an = L.LoupeAnalyser.create({ timeoutMs: 60000, memoryMb: 512 });
+  try {
+    const file = path.join(tmp, 'damaged.cab');
+    fs.writeFileSync(file, bytes);
+    const root = (await an.open(L.LoupeFiles.locate(roots, file), { roots })).entry.report.root;
+    const texts = (root.detections || []).map(d => d.severity + ': ' + d.text).join(' | ');
+    assert.match(texts, /medium: Analysis incomplete: folder 0 of the cabinet is damaged at data block 2 of 3 \(its deflate data does not inflate \(invalid block type\); the files in it from there on were not read\)/);
+    const kids = Object.fromEntries((root.children || []).map(k => [k.name, k]));
+    assert.equal(kids['m0.txt'].analysis.status, 'analysed');
+    assert.equal(kids['m1.txt'].analysis.why, 'unreadable');
+    assert.equal(kids['m2.txt'].analysis.why, 'unreadable');
+    assert.equal(root.severity, 'medium');
+  } finally {
+    await an.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

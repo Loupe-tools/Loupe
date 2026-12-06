@@ -15,7 +15,9 @@
 //
 // An entry may also carry `name`, the file name to analyse it under when
 // that is not the last part of `path` (two attachments with one name),
-// and `skip`, a reason not to analyse it (`InnerFiles.skipped`).
+// and `skip`, a reason not to analyse it (`InnerFiles.skipped`). A `read`
+// that returns null may set `unread` on its entry first, a key of `WHY`
+// saying why (`time`, `limit`); its row then says that, not `unreadable`.
 //
 // List every member the view shows as a file, including the ones that
 // cannot be read (`InnerFiles.unreadable`): their rows then say "not

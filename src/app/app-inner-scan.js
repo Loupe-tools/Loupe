@@ -419,7 +419,8 @@ extendApp({
     try {
       const buffer = InnerScan.toArrayBuffer(await entry.read());
       if (scan.stopped) return item;
-      if (!buffer) return skip('unreadable');
+      // Null: unreadable, unless the read said why (`entry.unread`).
+      if (!buffer) return skip(entry.unread && InnerScan.WHY[entry.unread] ? entry.unread : 'unreadable');
       if (!buffer.byteLength) return skip('empty');
       if (buffer.byteLength > L.fileBytes) return skip('size');
       item.size = buffer.byteLength;
