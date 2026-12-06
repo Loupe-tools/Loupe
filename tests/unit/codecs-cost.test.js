@@ -127,9 +127,31 @@ test('cost: bzip2: 79 bytes of 93 MB stop at a 64 MiB budget, holding a block', 
 
 test('cost: bzip2: the costliest symbols (each moves the 256th byte to the front) cost their block', () => {
   // Ten blocks of 900,000 such symbols in 115 KB each: measured 0.35 s
-  // here, so about 35 ms a block, a block being where the clock is read.
+  // here, so about 35 ms a block (the clock is read inside it, below).
   const r = run('bz2-mtf-worst');
   assert.equal(r.error, null);
   assert.ok(r.ms < 4000, `${r.ms} ms for ${r.inKb} KB`);
   assert.ok(r.peakHeldMb < 12, `${r.peakHeldMb} MB held`);
+});
+
+test('cost: bzip2: code lengths that never end stop at the deadline, not at the end of the input', () => {
+  // 128 MB of +1, -1 steps. Before the clock was read in the section, one
+  // read() took 1.9 s here against a deadline 100 ms away (truncated).
+  const r = run('bz2-lens-deadline');
+  for (const k of ['bzip2', 'nsis']) {
+    assert.equal(r[k].error, 'time', k);
+    assert.ok(r[k].readMs < 100 + 400, `${k}: ${r[k].readMs} ms`);
+  }
+});
+
+test('cost: bzip2: the costliest block (20-bit codes, each the 256th byte) reaches the clock inside it', () => {
+  // About 45 ms a block here. Before the clock was read inside a block's
+  // symbols, the first read() under a deadline 1 ms away took 69 ms;
+  // now a few ms (a read of the clock every 65,536 symbols).
+  const r = run('bz2-slow-symbols');
+  assert.equal(r.error, null);
+  assert.equal(r.out, 8 * 720000);
+  assert.equal(r.deadlineError, 'time');
+  assert.equal(r.deadlineOut, 0);
+  assert.ok(r.deadlineReadMs < 50, `${r.deadlineReadMs} ms`);
 });

@@ -11,8 +11,9 @@
 // four equal bytes with no count, block and stream CRCs, the randomised
 // flag), concatenated streams with bytes between them, a 79-byte stream of
 // 93 MB under a budget, a deadline and a cancelled signal over thousands of
-// tiny blocks and empty streams, and BZip2 in a 7z folder that gives more
-// or less than it declares. Outcomes were checked against Python's bz2
+// tiny blocks and empty streams, code lengths that never end, the clock
+// inside a block's symbols, and BZip2 in a 7z folder that gives more or
+// less than it declares. Outcomes were checked against Python's bz2
 // (libbzip2 1.0.8) when the cases were written. What they cost in time and
 // heap is measured in codecs-cost.test.js.
 
@@ -180,6 +181,54 @@ test('hostile bzip2: a randomised block is refused as unsupported, with nothing 
   // After a good block: that block's bytes, then the stop.
   const two = stops(bz({ blocks: [{ data: [67] }, { data: [65, 66], rand: 1 }] }), 'unsupported', /randomised/, 'second block randomised');
   assert.equal(two.bytes.toString(), 'C');
+});
+
+test('hostile bzip2: code lengths that never end reach the clock as they are read', () => {
+  // +1, -1, +1 … for 8 MB: every length stays in 1..20, so only the input
+  // ends the section. With no deadline: truncated, as libbzip2 says it.
+  for (const framing of ['bzip2', 'nsis']) {
+    const b = C.endlessLengths(8 * 1024 * 1024, framing);
+    const open = (o) => (framing === 'nsis' ? Bzip2.nsis(b, o) : Bzip2.decoder(b, o));
+    assert.equal(V.drain(open()).error.code, 'truncated', framing);
+    // A deadline already past, or a cancelled signal: stopped inside the
+    // section ('time'), not at the end of the input ('truncated').
+    assert.equal(V.drain(open({ deadline: Date.now() - 1 })).error.code, 'time', `${framing}: deadline`);
+    const ac = new AbortController(); ac.abort();
+    assert.equal(V.drain(open({ signal: ac.signal })).error.code, 'time', `${framing}: signal`);
+  }
+  // In a 7z folder too.
+  const inner = V.bytesOf('7z-inner-header.bin');
+  const folder = V.chain([{ id: '040202', props: '' }], [inner.length]);
+  const got = V.drain(SevenZFolder.open(folder, [C.endlessLengths(4 * 1024 * 1024)], { deadline: Date.now() - 1 }));
+  assert.equal(got.error && got.error.code, 'time');
+});
+
+test('hostile bzip2: the clock is read inside a block\'s symbols, not only between blocks', () => {
+  // 300,000 symbols, each the 256th byte of the move-to-front list. The
+  // clock is read every 256 KiB of work and a symbol is 4 units: several
+  // reads before the block gives a byte. Counted through a signal.
+  const last = new Uint8Array(300000);
+  for (let i = 0; i < last.length; i++) last[i] = i & 255;
+  const b = C.stream({ blocks: [{ last, origPtr: 0 }] });
+  let early = 0, s = null;
+  const signal = { get aborted() { if (s && s.produced === 0) early++; return false; } };
+  s = Bzip2.decoder(b, { signal });
+  const got = V.drain(s);
+  assert.equal(got.error, null);
+  assert.ok(early >= 3, `${early} reads of the clock before the block gave a byte`);
+});
+
+test('hostile bzip2: an origin pointer up to ten past the level\'s block is read on, as libbzip2 reads it', () => {
+  const two = [65, 66, 67];
+  // Ten past: the block is read, then it is past the block (corrupt), or
+  // the stream is cut short first (truncated).
+  const p5 = C.stream({ level: 1, blocks: [{ data: two, origPtr: 100005 }] });
+  stops(() => Bzip2.decoder(p5), 'corrupt', /past the end of the block/, 'origPtr 100,005');
+  stops(() => Bzip2.decoder(p5.subarray(0, p5.length - 12)), 'truncated', null, 'origPtr 100,005, cut short');
+  // Eleven past: corrupt at once, cut short or not.
+  const p11 = C.stream({ level: 1, blocks: [{ data: two, origPtr: 100011 }] });
+  stops(() => Bzip2.decoder(p11), 'corrupt', /largest block/, 'origPtr 100,011');
+  stops(() => Bzip2.decoder(p11.subarray(0, p11.length - 12)), 'corrupt', /largest block/, 'origPtr 100,011, cut short');
 });
 
 test('hostile bzip2: what follows a stream: another, trailing bytes, a magic cut short, a bad stream', () => {

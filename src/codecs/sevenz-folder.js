@@ -35,8 +35,8 @@
 // Memory held while a folder decodes, then, is at most twice holdCap plus
 // 1 MiB (a stage's pieces and their join, at the moment it is joined: in
 // heap bytes, however the stage's input is cut) + windowTotal
-// + the probability tables (≤ 6 MiB per LZMA coder) + under 5 MiB per
-// BZip2 coder (its block, bzip2.js) + one slice per stream, whatever the
+// + the probability tables (≤ 6 MiB per LZMA coder) + 6.8 MB per
+// BZip2 coder (its block vector and output buffer, bzip2.js) + one slice per stream, whatever the
 // folder declares.
 // ════════════════════════════════════════════════════════════════════════════
 

@@ -349,6 +349,29 @@ function repeatBlocks(spec, n, o) {
   return out;
 }
 
+/** A block whose code lengths never end: its header, then the first
+ *  table's lengths as +1, -1, +1, -1 … (two bits each) for `n` bytes, so
+ *  every length stays in 1..20 and the section ends only with the input.
+ *  framing 'bzip2' (default, with its 'BZh9' header) or 'nsis'. */
+function endlessLengths(n, framing) {
+  const w = new Bits();
+  if (framing === 'nsis') w.put(8, 0x31);
+  else {
+    for (const b of [0x42, 0x5A, 0x68, 0x39, ...BLOCK]) w.put(8, b);
+    w.put(32, 0); w.put(1, 0);
+  }
+  // origPtr 0; byte values 0 and 1; two tables; one selector; a first
+  // length of 5, which symbol 0 keeps when the header leaves an odd bit.
+  w.put(24, 0); w.put(16, 0x8000); w.put(16, 0xC000); w.put(3, 2); w.put(15, 1); w.put(1, 0); w.put(5, 5);
+  if (w.n % 2) w.put(1, 0);
+  for (let up = true; w.n !== 0; up = !up) w.put(2, up ? 2 : 3);
+  const head = w.bytes();
+  const out = new Uint8Array(head.length + n);
+  out.set(head, 0);
+  out.fill(0xBB, head.length);   // 10 11 10 11: +1 -1 +1 -1
+  return out;
+}
+
 /** `unit` repeated `n` times (concatenated streams, or any bytes). */
 function repeat(unit, n) {
   const out = new Uint8Array(unit.length * n);
@@ -370,4 +393,4 @@ function sample(kind, n, seed) {
   return out;
 }
 
-module.exports = { stream, alignedBlock, repeatBlocks, repeat, crc, rle1, decodePre, inverse, crcOfPre, bwt, periodicBwt, huffLens, codes, symbolsOf, sample, Bits };
+module.exports = { stream, alignedBlock, repeatBlocks, repeat, endlessLengths, crc, rle1, decodePre, inverse, crcOfPre, bwt, periodicBwt, huffLens, codes, symbolsOf, sample, Bits };

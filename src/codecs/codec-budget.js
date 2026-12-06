@@ -56,7 +56,7 @@
 // it fills (≤ max) and one slice of the stream below. A 7z folder
 // (sevenz-folder.js) adds the coder outputs an LZMA coder reads whole,
 // bounded across the folder by `holdCap`. bzip2 keeps no window: its block
-// (under 5 MiB, bzip2.js). These are heap bytes, not counts
+// vector and output buffer (at most 6.8 MB, bzip2.js). These are heap bytes, not counts
 // of output: how the input is cut (one-byte chunks or blocks) does not
 // change them.
 //

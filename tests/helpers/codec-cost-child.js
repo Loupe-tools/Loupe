@@ -229,6 +229,53 @@ const SCENARIOS = {
       return Object.assign(r, { inKb: Math.round(b.length / 1024), peakHeldMb: +(top() / MiB).toFixed(1) });
     };
   },
+  // A block whose code-length section never ends (+1, -1, … for 128 MB),
+  // in both framings: one read() under a deadline 100 ms away.
+  'bz2-lens-deadline': () => {
+    const b = B.endlessLengths(128 * MiB);
+    const n = B.endlessLengths(128 * MiB, 'nsis');
+    const one = (s) => {
+      const t0 = process.hrtime.bigint();
+      const c = s.read(1 << 20);
+      return { readMs: Math.round(Number(process.hrtime.bigint() - t0) / 1e6), out: c ? c.length : 0, error: s.error && s.error.code };
+    };
+    return () => ({
+      bzip2: one(Bzip2.decoder(b, { deadline: Date.now() + 100 })),
+      nsis: one(Bzip2.nsis(n, { deadline: Date.now() + 100 })),
+      inMb: Math.round(b.length / MiB),
+    });
+  },
+  // The costliest symbols found: 900,000 a block, each the 256th byte of
+  // the move-to-front list and coded in 20 bits beside a 1-bit code (the
+  // 10-bit lookup misses and the code is read bit by bit). Eight such
+  // streams: the longest read() of 1 MiB with no deadline, and the first
+  // read() under a deadline 1 ms away.
+  'bz2-slow-symbols': () => {
+    const last = new Uint8Array(900000);
+    for (let i = 0; i < last.length; i++) last[i] = i & 255;
+    const L = new Array(258).fill(20);
+    L[0] = 1;
+    const one = B.stream({ blocks: [{ last, origPtr: 0, lens: [L, L] }] });
+    const b = B.repeat(one, 8);
+    return () => {
+      const timed = (s) => {
+        const t0 = process.hrtime.bigint();
+        const c = s.read(1 << 20);
+        return { ms: Number(process.hrtime.bigint() - t0) / 1e6, c };
+      };
+      // A deadline on both (an hour away here): a stream's deadline field
+      // holds a number past 2^31, and V8 drops optimised code once when an
+      // object of the class first holds one, which is not the decoder's cost.
+      const s = Bzip2.decoder(b, { budget: new CodecBudget(), deadline: Date.now() + 3600e3 });
+      let maxReadMs = 0, out = 0, r;
+      while ((r = timed(s)).c !== null) { out += r.c.length; maxReadMs = Math.max(maxReadMs, r.ms); }
+      if (typeof global.gc === 'function') { global.gc(); global.gc(); }
+      const d = Bzip2.decoder(b, { deadline: Date.now() + 1 });
+      const first = timed(d);
+      return { out, error: s.error && s.error.code, maxReadMs: Math.round(maxReadMs), inKb: Math.round(b.length / 1024),
+        deadlineReadMs: Math.round(first.ms), deadlineOut: first.c ? first.c.length : 0, deadlineError: d.error && d.error.code };
+    };
+  },
   // A run-length bomb: 79 bytes, 93 MB, to a 64 MiB budget, read by read.
   'bz2-bomb': () => {
     const b = B.stream({ blocks: Array.from({ length: 2 }, () => ({ periodic: { unit: [97, 97, 97, 97, 255], times: 180000 } })) });

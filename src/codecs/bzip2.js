@@ -60,19 +60,26 @@
 //
 // Bounds. Memory, per stream, whatever the input: the block's vector
 // (4 bytes per byte of the block: 3.6 MB at level 9, grown from 64 KiB
-// as a block needs it), the selectors (18 KB), six tables and their
-// 10-bit lookups (31 KB) and an output buffer of at most 1 MiB: under
-// 5 MiB of heap (5.6 MB measured at the peak of a read, the read's own
-// array included). Time: a block's
-// symbols are bounded by its size (a symbol adds a byte, a run of k run
-// symbols at least k, and a run past the block is corrupt) and by its
-// selectors (50 symbols each); a block is decoded whole between two
-// reads of the clock (the costliest found, 900,000 symbols that each move
-// the 256th byte to the front, takes about 40 ms); the clock is read per
-// unit of work (output, plus a fixed cost and the
-// bytes of each block, stream header and end marker), so a file of a
-// million tiny blocks or empty streams reaches it as one of a million
-// output bytes does. Output is charged to the budget as it is produced:
+// by doubling as a block needs it), the selectors (18 KB), six tables and
+// their 10-bit lookups (31 KB) and an output buffer of at most 1 MiB:
+// 4.7 MB held between reads once a level-9 block is in. While the vector
+// grows to its full size the old one (2 MiB) is live beside the new:
+// 6.8 MB. A read adds the array it fills and the slices it joins into it
+// (codec-budget.js): with reads of 1 MiB the most measured was 9.0 MB of
+// heap and array buffers (no collection at the growth), so under 10 MiB
+// per stream. Time: a block's symbols are bounded by its size (a symbol
+// adds a byte, a run of k run symbols at least k, and a run past the
+// block is corrupt) and by its selectors (50 symbols each); its code
+// lengths are not (bzip2 sets no limit on the steps from one length to
+// the next, and libbzip2 none), so they are bounded by the input. The
+// clock is read per unit of work wherever a block is read: the input of
+// its header and tables a byte a unit as it is read, its symbols four
+// units each (the costliest, a 20-bit code read bit by bit that moves the
+// 256th byte to the front, costs about what four output bytes do), its
+// bytes and its output; plus a fixed cost for each block, stream header
+// and end marker. A file of a million tiny blocks or empty streams, or a
+// block whose code lengths never end, reaches the clock as one of a
+// million output bytes does. Output is charged to the budget as it is produced:
 // a block of 900 KB whose runs expand it to 46 MB costs its output, read
 // by read, never more than a read's `max` at once.
 // ════════════════════════════════════════════════════════════════════════════
@@ -96,6 +103,13 @@ const Bzip2 = (() => {
   const FAST_BITS = 10;
   const FAST_MASK = (1 << FAST_BITS) - 1;
   const FAST_MIN_SEL = 20;
+  // The clock (codec-budget.js): a symbol is charged SYMBOL_WORK units, a
+  // group of them as it starts; the code-length steps of a block's tables
+  // charge the input they have read every LEN_STEPS steps (1 KiB).
+  const SYMBOL_WORK = 4;
+  const GROUP_WORK = GROUP_SIZE * SYMBOL_WORK;
+  const LEN_STEPS = 4096;
+
 
   // bzip2's CRC-32: polynomial 0x04C11DB7, most significant bit first.
   const CRC = (() => {
@@ -176,6 +190,7 @@ const Bzip2 = (() => {
       this._runLeft = 0;        // copies of _runCh still to give
       this._runCh = 0;
       this._badEnd = false;     // the block ended where a run length was due
+      this._inAt = 0;           // input charged to the clock up to here
     }
 
     // ── Bits ──────────────────────────────────────────────────────────────
@@ -194,6 +209,14 @@ const Bzip2 = (() => {
 
     /** Drops the bits left in the current byte. */
     _align() { this._bc &= ~7; }
+
+    /** Charges the input read since the last charge to the clock, a byte
+     *  a unit; false, with the error set, when the clock stops the stream. */
+    _inputWork() {
+      const at = this._bytePos();
+      if (at > this._inAt) { this._spent += at - this._inAt; this._inAt = at; }
+      return this._poll();
+    }
 
     _truncated(what) { return this._fail(ERR.TRUNCATED, `the bzip2 stream is cut short (in ${what})`); }
     _corrupt(why) { return this._fail(ERR.CORRUPT, `the bzip2 data is corrupt: ${why}`); }
@@ -294,13 +317,13 @@ const Bzip2 = (() => {
 
     // ── A block: header, tables, symbols, then the vector to walk ─────────
     _block() {
-      const startByte = this._bytePos();
       const nblockMax = this.level * 100000;
       const op = this._bits(24);
       if (op < 0) return this._truncated('a block header');
       const origPtr = op;
-      // As libbzip2 checks it here: no block of this level reaches it.
-      if (origPtr >= nblockMax) return this._corrupt('the origin pointer is past the largest block the stream\'s level allows');
+      // As libbzip2 checks it here, ten past the largest block this level
+      // allows; against the block's own size once its symbols are read.
+      if (origPtr > nblockMax + 10) return this._corrupt('the origin pointer is past the largest block the stream\'s level allows');
       // The map of bytes in use: 16 bits, then 16 for each set bit.
       const used16 = this._bits(16);
       if (used16 < 0) return this._truncated('a block header');
@@ -344,8 +367,11 @@ const Bzip2 = (() => {
         if (i < MAX_SELECTORS) sel[i] = v;
       }
       if (nSel > MAX_SELECTORS) nSel = MAX_SELECTORS;
-      // Code lengths: a 5-bit start, then a delta per symbol.
+      // Code lengths: a 5-bit start, then a delta per symbol. A length may
+      // take any number of steps (+1 -1 +1 …): the input they read is
+      // charged to the clock as it goes.
       const lens = this._lens;
+      let steps = 0;
       for (let t = 0; t < nGroups; t++) {
         let cur = this._bits(5);
         if (cur < 0) return this._truncated('the Huffman tables');
@@ -359,18 +385,22 @@ const Bzip2 = (() => {
             const dir = this._bits(1);
             if (dir < 0) return this._truncated('the Huffman tables');
             cur += dir === 0 ? 1 : -1;
+            if (++steps === LEN_STEPS) { steps = 0; if (!this._inputWork()) return false; }
           }
           lens[o + i] = cur;
         }
         this._tables(t, alpha);
       }
+      if (!this._inputWork()) return false;
       const r = this._symbols(nInUse, nSel, nblockMax);
       if (r < 0) return false;
       const nblock = r;
       if (nblock === 0) return this._corrupt('a block holds no bytes');
       if (origPtr >= nblock) return this._corrupt('the origin pointer is past the end of the block');
-      // Symbols decoded: the work of the block is its input and its bytes.
-      this._spent += nblock + (this._bytePos() - startByte);
+      // Symbols decoded (charged as they were): the block's bytes and the
+      // input its symbols read are work too.
+      this._spent += nblock;
+      if (!this._inputWork()) return false;
       this._invert(nblock, origPtr);
       this.blocks++;
       this._phase = PH_OUTPUT;
@@ -459,6 +489,8 @@ const Bzip2 = (() => {
         if (groupPos === 0) {
           if (++groupNo >= nSel) { bad = 'the block has more symbols than its selectors cover'; break; }
           groupPos = GROUP_SIZE;
+          this._spent += GROUP_WORK;
+          if (this._spent >= this._nextCheck && !this._poll()) return -1;
           const g = sel[groupNo];
           lo = g * LSTRIDE; po = g * MAX_ALPHA; minLen = minLens[g];
           if (useFast) { if (!this._fastBuilt[g]) this._buildFast(g); fo = g << FAST_BITS; }
