@@ -127,6 +127,12 @@ CI on `main`, then signs, releases, and deploys. Actions are pinned by SHA.
   SheetJS, pdf.js, and highlight.js ship as `text/plain` slots that
   `LoupeLazy.ensure()` compiles on first use. No bundler, modules, `eval`,
   `new Function`, or network.
+- The CSP's `script-src` is the SHA-256 of every `<script>` element the
+  build emits, slots included (`scripts/build/csp.py`; the
+  `csp-script-hash` gate reads the built page back). Nothing rewrites a
+  script's text after it is hashed, and `LoupeLazy` injects a slot's text
+  unchanged; any other script (an inline handler, a `javascript:` URL, a
+  script element of your own) is refused.
 - `App` is one class extended by `src/app/app-*.js` via `extendApp({...})`;
   `TimelineView` by `src/app/timeline/*.js` via `extendTimelineView({...})`.
   Both throw on a name that is already defined.
@@ -202,7 +208,8 @@ CI on `main`, then signs, releases, and deploys. Actions are pinned by SHA.
 
 ## Hard invariants
 
-1. **No `eval` / `new Function` / network.** CSP rejects them; do not relax.
+1. **No `eval` / `new Function` / network, no inline handlers or
+   `javascript:` URLs.** CSP rejects them; do not relax.
 2. **`IOC.*` constants only**; never bare strings like `'url'`.
 3. **`pushIOC()` only**; never `findings.interestingStrings.push(...)`. Pass
    `_noDomainSibling: true` if you already emitted the URL's domain.

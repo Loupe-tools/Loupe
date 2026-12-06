@@ -43,7 +43,7 @@ before opening a PR.**
 Requires **Python 3.8+**, stdlib only — no `pip install`.
 
 ```bash
-python make.py                   # default 25-step gate chain → build → contract
+python make.py                   # default 28-step gate chain → build → contract
 python make.py <step> [<step>…]  # any subset, any order
 ```
 
@@ -59,8 +59,8 @@ order): `verify`, `regex`, `shim-codegen`, `parity`, `yara-lint`,
 `chokepoint-apis`, `risk-pre-stamp`, `bare-ioc-types`, `pushioc-only`,
 `raw-text-lf`, `worker-spawn`, `silent-catch`, `storage-access`,
 `extend-app`, `backtick-comment`, `gate-tests`, `pipeline-sync`, `build`,
-`release-test-api`, `fuzz-path-leak`, `contract`, `node-build`,
-`node-contract` (the last two: [The Node build](#the-node-build-mcp-server)). JS concat order lives in
+`release-test-api`, `fuzz-path-leak`, `csp-script-hash`, `contract`,
+`node-build`, `node-contract` (the last two: [The Node build](#the-node-build-mcp-server)). JS concat order lives in
 `scripts/build/js_sources.py` (`EARLY_JS_FILES`, `APP_JS_FILES`,
 `_DETECTOR_FILES`). Direct `python scripts/build.py` runs pre-build gates via
 `scripts/build/pipeline.py` derived from `make.py` (skip with
@@ -72,9 +72,23 @@ release signing.
 The source becomes inline `<script>` blocks, which HTML reads in states of
 its own: `<!--` with no `-->` after it, then `<script` followed by a space,
 `/` or `>`, leaves a block where its `</script>` no longer ends it, and the
-rest of the page is swallowed. `build.py` walks each block as the
-tokenizer does and refuses such a bundle; write `'<!-' + '-'` in a string
-and `<!-{2}` in a regular expression.
+rest of the page is swallowed. `build.py` walks every script element (the
+app blocks, the vendors, the lazy slots) as the tokenizer does
+(`scripts/build/csp.py`) and refuses such a bundle; write `'<!-' + '-'` in
+a string and `<!-{2}` in a regular expression.
+
+The CSP's `script-src` is the SHA-256 of each of those elements' text, in
+place of `'unsafe-inline'` ([SECURITY.md § Full
+Content-Security-Policy](SECURITY.md#full-content-security-policy)). Every
+`<script>` element is made in one place in `build.py`, in document order,
+and no step may change a script's text after it is hashed. `build.py`
+then reads the page it wrote back and recomputes every hash
+(`scripts/build/gates/csp_script_hash.py`); `python make.py
+csp-script-hash` (release page) and `csp-script-hash-test` (test page) run
+the same check alone. Code in `src/` never writes an inline handler, a
+`javascript:` URL or a script element of its own: the browser refuses
+them. `tests/e2e-ui/csp-script-hash.spec.ts` opens the release page over
+`file://` and compiles each lazy slot under the hashes.
 
 **Dispatch manifest:** after editing `RendererRegistry.ENTRIES`,
 `RendererDispatchFactory.SPEC`, or bespoke handlers in `app-load.js`,
@@ -126,7 +140,7 @@ tab to run it by hand.
 | `lint` | `python make.py lint`: ESLint 9, real foot-guns only (`no-eval`, `no-new-func`, `no-const-assign`, undefined names, unused locals), not style. One pass over `src/` against every top-level name in the tree, then one pass per worker bundle against only the names that bundle's files declare, so a helper missing from a worker fails here instead of throwing inside it. Warnings fail too. |
 | `unit` | Node `node:test` over `tests/unit/` in a `vm.Context`, and the Node build's tests against `dist/loupe-mcp.js` (Node 24). |
 | `node22` | The Node build's tests (`tests/unit/node-*.test.js`) on Node 22. |
-| `e2e` | Playwright over fixtures + UI; builds `docs/index.test.html` inline. |
+| `e2e` | Playwright over fixtures + UI; builds `docs/index.test.html` and `docs/index.html` inline (the release page is opened by `csp-script-hash.spec.ts`). |
 
 `codeql.yml` (push-to-main + weekly) runs the `security-extended`
 query pack; `scorecard.yml` publishes weekly OpenSSF Scorecard results
@@ -2260,7 +2274,7 @@ first paint (or stashes on `<html>` + one-shot `MutationObserver` if
 
 ### Security-relevant default (CSP / parser limits / sandbox flags)
 
-1. Edit the appropriate source (`scripts/build.py` for CSP,
+1. Edit the appropriate source (`scripts/build/csp.py` for CSP,
    `src/parser-watchdog.js` / `src/constants.js` for `PARSER_LIMITS`).
 2. **Docs (required):** update the relevant row in `SECURITY.md`
    (threat model or design decisions); flag user-visible changes in

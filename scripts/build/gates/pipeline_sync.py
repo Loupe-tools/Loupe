@@ -8,7 +8,8 @@ _REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.
 _MAKE_PY = os.path.join(_REPO, 'make.py')
 
 _POST_BUILD_STEP_IDS = frozenset({
-    'build', 'release-test-api', 'fuzz-path-leak', 'contract', 'node-build', 'node-contract',
+    'build', 'release-test-api', 'fuzz-path-leak', 'csp-script-hash', 'contract', 'node-build',
+    'node-contract',
 })
 
 

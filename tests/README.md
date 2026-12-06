@@ -52,6 +52,17 @@ flag — the only way they get into the bundle is the flag, and the
 release CI path never passes it, but if someone wires the orchestrator
 wrong this gate catches the leak before Pages / signing.
 
+Each page has its own CSP: `script-src` is the SHA-256 of that page's
+script elements, so the two lists differ (the test page has the test API
+in its app blocks). A test cannot add script to the page with
+`page.addScriptTag({ content })`, an inline handler or a `javascript:`
+URL: the browser refuses them. `page.evaluate`, `addInitScript` and
+`waitForFunction` are not subject to the page's CSP.
+`tests/e2e-ui/csp-script-hash.spec.ts` is the one spec that opens the
+release page (`docs/index.html`, which `scripts/run_tests_e2e.py`
+rebuilds when it is older than `src/`): it opens a PDF, a workbook and a
+script file there, so each lazy slot compiles under the hashes.
+
 ## The test-API surface
 
 `docs/index.test.html` exposes:

@@ -94,6 +94,15 @@ STEPS: dict[str, tuple[str, str, list[str]]] = {
         'scripts/check_fuzz_path_leak.py',
         ['--bundle', 'docs/index.test.html'],
     ),
+    # script-src is the SHA-256 of every <script> element, recomputed from
+    # the built page (scripts/build/gates/csp_script_hash.py). build.py runs
+    # the same check on the bundle it writes; these steps re-run it alone.
+    'csp-script-hash': ('Check script-src hashes', 'scripts/check_csp_script_hash.py', []),
+    'csp-script-hash-test': (
+        'Check test bundle script-src hashes',
+        'scripts/check_csp_script_hash.py',
+        ['--bundle', 'docs/index.test.html'],
+    ),
     'contract':   ('Check renderer contract',      'scripts/check_renderer_contract.py', []),
     'sbom':       ('Generate CycloneDX SBOM',      'scripts/generate_sbom.py',       []),
     # ── Test pipeline (opt-in; not part of DEFAULT_STEPS) ───────────────────
@@ -138,17 +147,19 @@ DEFAULT_STEPS = [
     'risk-pre-stamp', 'bare-ioc-types', 'pushioc-only', 'raw-text-lf',
     'worker-spawn', 'silent-catch', 'storage-access', 'extend-app',
     'backtick-comment', 'gate-tests', 'pipeline-sync', 'build', 'release-test-api',
-    'fuzz-path-leak', 'contract', 'node-build', 'node-contract',
+    'fuzz-path-leak', 'csp-script-hash', 'contract', 'node-build', 'node-contract',
 ]
 # Pre-build gates shared by the test pipeline (build + post-build bundle gates omitted).
 TEST_PIPELINE_GATES = [
     s for s in DEFAULT_STEPS
-    if s not in ('build', 'release-test-api', 'fuzz-path-leak', 'contract', 'node-build', 'node-contract')
+    if s not in ('build', 'release-test-api', 'fuzz-path-leak', 'csp-script-hash', 'contract',
+                 'node-build', 'node-contract')
 ]
 # `test` is a pseudo-alias expanded by `_parse_args`. Real steps are in STEPS.
 TEST_STEPS = TEST_PIPELINE_GATES + [
     'test-build',
     'fuzz-path-leak-test',
+    'csp-script-hash-test',
     'node-build',
     'node-contract',
     'test-unit',

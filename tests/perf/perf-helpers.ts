@@ -409,8 +409,8 @@ export async function getPerfState(page: Page): Promise<PerfStateProjection> {
 }
 
 // Predicate kinds enumerated rather than `new Function`-d. Loupe's
-// CSP is `default-src 'none'; script-src 'unsafe-inline'` — explicitly
-// no `unsafe-eval` — so any path that tries to materialise JS from a
+// CSP is `default-src 'none'; script-src` the hashes of its own
+// scripts — explicitly no `unsafe-eval` — so any path that tries to materialise JS from a
 // string at runtime (`new Function`, `eval`) inside the page realm is
 // rejected. Playwright's `waitForFunction` injects its predicate via
 // the CDP-instrumented bypass and is fine, but the predicate body

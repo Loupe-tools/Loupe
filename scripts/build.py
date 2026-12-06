@@ -839,69 +839,6 @@ _block_srcs[0] = (
     + _block_srcs[0]
 )
 
-# The HTML tokenizer reads a script's text in states of its own: `<!--`
-# enters "escaped", `-->` leaves it, and `<script` followed by a space, `/`
-# or `>` while escaped enters "double escaped", where `</script>` no longer
-# ends the element. A block that a `<!--` with no `-->` after it leaves
-# escaped, and that then names `<script ` (a string, a regex), swallows the
-# rest of the page into one script. Walk each block as the tokenizer does
-# and refuse such a bundle; write `<!-` + `-` (or `<!-{2}` in a regex).
-def _script_data_problem(src: str):
-    low = src.lower()
-    i, n, state = 0, len(low), 'data'
-    ends = ' \t\n\f\r/>'
-    while i < n:
-        if state == 'data':
-            j = low.find('<', i)
-            if j < 0:
-                return None
-            if low.startswith('<!--', j):
-                state, i = 'escaped', j + 4
-                continue
-            if low.startswith('</script', j) and j + 8 < n and low[j + 8] in ends:
-                return (j, '</script> ends the block early')
-            i = j + 1
-        elif state == 'escaped':
-            a, b = low.find('-->', i), low.find('<script', i)
-            c = low.find('</script', i)
-            nxt = min(x for x in (a, b, c, n) if x >= 0)
-            if nxt == n:
-                return None
-            if nxt == a:
-                state, i = 'data', a + 3
-            elif nxt == c:
-                if c + 8 < n and low[c + 8] in ends:
-                    return (c, '</script> ends the block early')
-                i = c + 8
-            else:
-                if b + 7 < n and low[b + 7] in ends:
-                    state, i = 'double', b + 7
-                else:
-                    i = b + 7
-        else:
-            c = low.find('</script', i)
-            if c < 0:
-                return (i, 'a <!-- without --> then <script leaves the block "double escaped": its </script> would not end it')
-            if c + 8 < n and low[c + 8] in ends:
-                state, i = 'escaped', c + 8
-            else:
-                i = c + 8
-    return None
-
-
-for _bi, _bsrc in enumerate(_block_srcs):
-    _prob = _script_data_problem(_bsrc)
-    if _prob:
-        _at, _why = _prob
-        raise SystemExit(
-            'build: app script block ' + str(_bi + 1) + ': ' + _why + ' (near: '
-            + repr(_bsrc[max(0, _at - 80):_at + 40]) + ')'
-        )
-
-# Emit one `<script>` tag per block. The `\n` padding around each block's
-# content keeps the rendered HTML legible without affecting JS semantics.
-app_blocks_html = '\n'.join(f'  <script>\n{src}\n  </script>' for src in _block_srcs)
-
 # Source-tree gates run via build.pipeline / make.py (scripts/build/gates/).
 
 # ── Node build ───────────────────────────────────────────────────────────────
@@ -955,68 +892,101 @@ ACCEPT_EXTS = [
 ]
 accept_attr = ','.join(ACCEPT_EXTS)
 
+# ── Script elements and the CSP ─────────────────────────────────────────────
+# Every <script> element of the page is made here, in document order, so
+# that `script-src` can list the SHA-256 of each one's text in place of
+# 'unsafe-inline' (scripts/build/csp.py). That covers the elements that do
+# not run at load too: a lazy slot is `text/plain`, but `LoupeLazy.ensure()`
+# copies its text unchanged into a new inline script, which must match a
+# hash. Nothing may rewrite a script's text after this point. Each element
+# is checked to end at its own end tag, as the HTML tokenizer reads it.
+from build.csp import ScriptElements, page_csp  # noqa: E402
+
+THEME_BOOTSTRAP_JS = """    (function () {
+      try {
+        var THEME_IDS = ['light','dark','midnight','solarized','mocha','latte'];
+        var DARK_THEMES = { dark:1, midnight:1, solarized:1, mocha:1 };
+        var saved = null;
+        try { saved = localStorage.getItem('loupe_theme'); } catch (_) {}
+        var id;
+        if (saved && THEME_IDS.indexOf(saved) !== -1) {
+          id = saved;
+        } else {
+          var prefersLight = false;
+          try {
+            prefersLight = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
+          } catch (_) {}
+          id = prefersLight ? 'light' : 'dark';
+        }
+        var b = document.body || document.documentElement;
+        // <body> doesn't exist yet — stash on <html> and re-apply once body lands
+        var applyTo = function (el) {
+          for (var i = el.classList.length - 1; i >= 0; i--) {
+            var cls = el.classList[i];
+            if (cls.indexOf('theme-') === 0) el.classList.remove(cls);
+          }
+          el.classList.add('theme-' + id);
+          el.classList.toggle('dark', !!DARK_THEMES[id]);
+        };
+        // Once <body> exists we need the classes there, not on <html>.
+        // If this script runs before </head> we schedule a one-shot
+        // observer that copies the classes across the moment <body> is parsed.
+        if (document.body) {
+          applyTo(document.body);
+        } else {
+          applyTo(document.documentElement);
+          var mo = new MutationObserver(function () {
+            if (document.body) {
+              applyTo(document.body);
+              document.documentElement.classList.remove('dark');
+              for (var i = document.documentElement.classList.length - 1; i >= 0; i--) {
+                var cls = document.documentElement.classList[i];
+                if (cls.indexOf('theme-') === 0) document.documentElement.classList.remove(cls);
+              }
+              mo.disconnect();
+            }
+          });
+          mo.observe(document.documentElement, { childList: true });
+        }
+      } catch (_) { /* never let theme bootstrap break the page */ }
+    })();"""
+
+_scripts = ScriptElements()
+
+
+def _script_el(src, what, attrs=''):
+    return '  ' + _scripts.element('\n' + src + '\n  ', what, attrs)
+
+
+theme_el = _script_el(THEME_BOOTSTRAP_JS, 'theme bootstrap script')
+early_drop_el = _script_el(early_drop_js, 'early drop script')
+app_blocks_html = '\n'.join(
+    _script_el(src, 'app script block ' + str(i + 1)) for i, src in enumerate(_block_srcs))
+jszip_el = _script_el(jszip, 'vendor jszip')
+lazy_slots_html = '\n'.join(
+    _script_el(src, 'lazy slot ' + name, f' type="text/plain" id="loupe-lazy-{name}"')
+    for name, src in (('xlsx', xlsx_js), ('pdf-worker', pdf_wrk_js),
+                      ('pdf', pdf_js), ('hljs', highlight_js)))
+utif_el = _script_el(utif_js, 'vendor utif')
+exifr_el = _script_el(exifr_js, 'vendor exifr')
+tldts_el = _script_el(tldts_js, 'vendor tldts')
+pako_el = _script_el(pako_js, 'vendor pako')
+jsqr_el = _script_el(jsqr_js, 'vendor jsqr')
+page_csp_value = page_csp(_scripts.hash_sources())
+
 HTML = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; frame-src blob:; worker-src blob:; form-action 'none'; base-uri 'none'; object-src 'none';">
+        content="{page_csp_value}">
   <meta name="description" content="Loupe — a 100% offline, single-file security analyser for suspicious files. No server, no uploads, no tracking.">
   <title>Loupe</title>
   <link rel="icon" type="image/svg+xml" href="{favicon_data_uri()}">
   <style>{css}</style>
   <!-- Apply the saved theme before first paint. -->
-  <script>
-    (function () {{
-      try {{
-        var THEME_IDS = ['light','dark','midnight','solarized','mocha','latte'];
-        var DARK_THEMES = {{ dark:1, midnight:1, solarized:1, mocha:1 }};
-        var saved = null;
-        try {{ saved = localStorage.getItem('loupe_theme'); }} catch (_) {{}}
-        var id;
-        if (saved && THEME_IDS.indexOf(saved) !== -1) {{
-          id = saved;
-        }} else {{
-          var prefersLight = false;
-          try {{
-            prefersLight = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
-          }} catch (_) {{}}
-          id = prefersLight ? 'light' : 'dark';
-        }}
-        var b = document.body || document.documentElement;
-        // <body> doesn't exist yet — stash on <html> and re-apply once body lands
-        var applyTo = function (el) {{
-          for (var i = el.classList.length - 1; i >= 0; i--) {{
-            var cls = el.classList[i];
-            if (cls.indexOf('theme-') === 0) el.classList.remove(cls);
-          }}
-          el.classList.add('theme-' + id);
-          el.classList.toggle('dark', !!DARK_THEMES[id]);
-        }};
-        // Once <body> exists we need the classes there, not on <html>.
-        // If this script runs before </head> we schedule a one-shot
-        // observer that copies the classes across the moment <body> is parsed.
-        if (document.body) {{
-          applyTo(document.body);
-        }} else {{
-          applyTo(document.documentElement);
-          var mo = new MutationObserver(function () {{
-            if (document.body) {{
-              applyTo(document.body);
-              document.documentElement.classList.remove('dark');
-              for (var i = document.documentElement.classList.length - 1; i >= 0; i--) {{
-                var cls = document.documentElement.classList[i];
-                if (cls.indexOf('theme-') === 0) document.documentElement.classList.remove(cls);
-              }}
-              mo.disconnect();
-            }}
-          }});
-          mo.observe(document.documentElement, {{ childList: true }});
-        }}
-      }} catch (_) {{ /* never let theme bootstrap break the page */ }}
-    }})();
-  </script>
+{theme_el}
 </head>
 <body>
 
@@ -1230,9 +1200,7 @@ HTML = f"""<!DOCTYPE html>
   </noscript>
 
   <!-- Drop and paste capture. Runs before the rest of the app so an early drop is not lost. -->
-  <script>
-{early_drop_js}
-  </script>
+{early_drop_el}
 
   <!-- Application. Split into several script blocks so the page can paint between them. -->
 {app_blocks_html}
@@ -1241,48 +1209,25 @@ HTML = f"""<!DOCTYPE html>
   <!-- Libraries. SheetJS, pdf.js, and highlight.js are compiled on first use. -->
 
   <!-- JSZip. -->
-  <script>
-{jszip}
-  </script>
+{jszip_el}
 
   <!-- SheetJS, pdf.js, and highlight.js. Not run until a file needs them. -->
-  <script type="text/plain" id="loupe-lazy-xlsx">
-{xlsx_js}
-  </script>
-  <script type="text/plain" id="loupe-lazy-pdf-worker">
-{pdf_wrk_js}
-  </script>
-  <script type="text/plain" id="loupe-lazy-pdf">
-{pdf_js}
-  </script>
-  <script type="text/plain" id="loupe-lazy-hljs">
-{highlight_js}
-  </script>
+{lazy_slots_html}
 
   <!-- UTIF — TIFF images. -->
-  <script>
-{utif_js}
-  </script>
+{utif_el}
 
   <!-- exifr — image metadata. -->
-  <script>
-{exifr_js}
-  </script>
+{exifr_el}
 
   <!-- tldts — domain extraction. -->
-  <script>
-{tldts_js}
-  </script>
+{tldts_el}
 
   <!-- pako — zlib / gzip. -->
-  <script>
-{pako_js}
-  </script>
+{pako_el}
 
   <!-- jsQR — QR codes in images, PDFs, and email. -->
-  <script>
-{jsqr_js}
-  </script>
+{jsqr_el}
 </body>
 </html>"""
 
@@ -1333,3 +1278,12 @@ _fail_bundle_gate(
     'Build gate failed — fuzz harness path(s) leaked into bundle.',
     check_fuzz_path_leak(out),
 )
+
+# Read the page back and recompute every script element's hash: the CSP
+# must list each one, and nothing else (scripts/build/gates/csp_script_hash.py).
+from build.gates.csp_script_hash import check_csp_script_hash  # noqa: E402
+_fail_bundle_gate(
+    "Build gate failed — script-src is not the hashes of the page's script elements.",
+    check_csp_script_hash(out),
+)
+print(f"OK  script-src: {len(_scripts.hash_sources())} hashes for {len(_scripts)} script elements")
