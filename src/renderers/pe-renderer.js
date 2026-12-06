@@ -372,13 +372,28 @@ class PeRenderer {
   //  RVA → file offset conversion
   // ═══════════════════════════════════════════════════════════════════════
 
+  // As the loader maps a section: from its raw pointer as the loader
+  // rounds it (`rawStart`), over its virtual size, or its raw size when
+  // the virtual size is 0.
   _rvaToOffset(rva, sections) {
     for (const s of sections) {
-      if (rva >= s.virtualAddress && rva < s.virtualAddress + s.virtualSize) {
-        return rva - s.virtualAddress + s.rawDataOffset;
+      const span = s.virtualSize || s.rawDataSize;
+      if (rva >= s.virtualAddress && rva < s.virtualAddress + span) {
+        return rva - s.virtualAddress + (s.rawStart !== undefined ? s.rawStart : s.rawDataOffset);
       }
     }
     return rva; // If not found, return as-is (may be header-relative)
+  }
+
+  // Do the `size` bytes at `rva` come from the file when the loader maps
+  // it: inside one section's raw data, or inside the headers?
+  _rvaInFile(rva, sections, sizeOfHeaders, size) {
+    const n = size || 1;
+    for (const s of sections) {
+      const span = s.virtualSize || s.rawDataSize;
+      if (rva >= s.virtualAddress && rva < s.virtualAddress + span) return rva - s.virtualAddress + n <= Math.min(span, s.rawDataSize);
+    }
+    return rva + n <= (sizeOfHeaders >>> 0);
   }
 
   // ═══════════════════════════════════════════════════════════════════════
@@ -538,6 +553,9 @@ class PeRenderer {
 
       pe.sections.push({
         name, virtualSize, virtualAddress, rawDataSize, rawDataOffset,
+        // Where the loader reads it from: the pointer rounded down to 512
+        // when the file alignment is that or more.
+        rawStart: pe.optional && pe.optional.fileAlignment >= 0x200 ? (rawDataOffset & ~0x1FF) >>> 0 : rawDataOffset,
         characteristics: chars,
         charFlags: this._decodeFlags(chars, PeRenderer.SEC_CHARS),
         entropy,
@@ -558,7 +576,7 @@ class PeRenderer {
     pe.exports = this._parseExports(bytes, pe.dataDirectories, pe.sections);
 
     // ── Resources ──────────────────────────────────────────────────────
-    pe.resources = this._parseResources(bytes, pe.dataDirectories, pe.sections);
+    pe.resources = this._parseResources(bytes, pe.dataDirectories, pe.sections, pe.optional ? pe.optional.sizeOfHeaders : 0);
 
     // ── Strings ────────────────────────────────────────────────────────
     pe.strings = this._extractStrings(bytes, 6);
@@ -1130,7 +1148,7 @@ class PeRenderer {
   //                        click-to-drilldown table in render() and the
   //                        embedded-payload risk pass in analyzeForSecurity().
 
-  _parseResources(bytes, dataDirs, sections) {
+  _parseResources(bytes, dataDirs, sections, sizeOfHeaders) {
     // Compatibility shim: old call-sites read the returned array directly
     // as the type-level summary. We now attach .leaves to the returned
     // array so both consumers work without a signature change.
@@ -1145,8 +1163,13 @@ class PeRenderer {
 
     if (!dataDirs[2] || dataDirs[2].rva === 0 || dataDirs[2].size === 0) return summary;
 
+    // Where the loader finds it: in a section's file bytes, or in the
+    // headers it maps from the file's start.
     const resOff = this._rvaToOffset(dataDirs[2].rva, sections);
-    if (resOff + 16 > bytes.length) return summary;
+    if (!this._rvaInFile(dataDirs[2].rva, sections, sizeOfHeaders) || resOff + 16 > bytes.length) {
+      summary.limits.push('the resource directory the header names (RVA 0x' + (dataDirs[2].rva >>> 0).toString(16).toUpperCase() + ') is in no bytes of the file the loader maps: not read');
+      return summary;
+    }
 
     // Defensive caps — even a hostile resource table shouldn't blow the
     // parser budget. 128 types × 512 leaves aligns with parser-watchdog's
@@ -1187,6 +1210,8 @@ class PeRenderer {
       const l0Id = this._u16(bytes, resOff + 14);
       const l0Total = Math.min(l0Named + l0Id, MAX_TYPES);
       if (l0Named + l0Id > MAX_TYPES) summary.limits.push((l0Named + l0Id) + ' resource types; the first ' + MAX_TYPES + ' were read');
+      // Entries left when the leaf cap was reached.
+      let unread = false;
 
       for (let ti = 0; ti < l0Total; ti++) {
         const typeEntryOff = resOff + 16 + ti * 8;
@@ -1218,7 +1243,8 @@ class PeRenderer {
             const l1Id2 = this._u16(bytes, l1Off + 14);
             const l1Total = Math.min(l1Named2 + l1Id2, 256);
             if (l1Named2 + l1Id2 > 256) summary.limits.push('type ' + typeName.slice(0, 64) + ' lists ' + (l1Named2 + l1Id2) + ' resources; the first 256 were read');
-            for (let ni = 0; ni < l1Total && summary.leaves.length < MAX_LEAVES; ni++) {
+            let ni = 0;
+            for (; ni < l1Total && summary.leaves.length < MAX_LEAVES; ni++) {
               const nameEntryOff = l1Off + 16 + ni * 8;
               if (nameEntryOff + 8 > bytes.length) break;
               const nameIdRaw = this._u32(bytes, nameEntryOff);
@@ -1245,6 +1271,7 @@ class PeRenderer {
                   out: summary.leaves,
                   big: summary.big,
                   dropped: summary.dropped,
+                  sizeOfHeaders,
                 });
                 continue;
               }
@@ -1256,7 +1283,8 @@ class PeRenderer {
               const l2Id = this._u16(bytes, l2Off + 14);
               const l2Total = Math.min(l2Named + l2Id, 16);
               if (l2Named + l2Id > 16) summary.limits.push('a resource of type ' + typeName.slice(0, 64) + ' lists ' + (l2Named + l2Id) + ' languages; the first 16 were read');
-              for (let li = 0; li < l2Total && summary.leaves.length < MAX_LEAVES; li++) {
+              let li = 0;
+              for (; li < l2Total && summary.leaves.length < MAX_LEAVES; li++) {
                 const langEntryOff = l2Off + 16 + li * 8;
                 if (langEntryOff + 8 > bytes.length) break;
                 const langIdRaw = this._u32(bytes, langEntryOff);
@@ -1273,15 +1301,18 @@ class PeRenderer {
                   out: summary.leaves,
                   big: summary.big,
                   dropped: summary.dropped,
+                  sizeOfHeaders,
                 });
               }
+              if (li < l2Total) unread = true;
             }
+            if (ni < l1Total) unread = true;
           }
         }
 
         summary.push({ id: typeId, typeName, isDir: typeIsDir, count: leafCount });
         if (summary.leaves.length >= MAX_LEAVES) {
-          summary.limits.push('the first ' + MAX_LEAVES + ' resources were read');
+          if (unread || ti + 1 < l0Total) summary.limits.push('the first ' + MAX_LEAVES + ' resources were read');
           break;
         }
       }
@@ -1310,7 +1341,8 @@ class PeRenderer {
     const size = this._u32(bytes, deOff + 4);
     if (!size) { dropped.empty++; return; }
     const fileOffset = this._rvaToOffset(rva, sections);
-    if (fileOffset < 0 || fileOffset + size > bytes.length) { dropped.outside++; return; }
+    // Only bytes the loader maps from the file are the resource's.
+    if (fileOffset < 0 || fileOffset + size > bytes.length || !this._rvaInFile(rva, sections, opts.sizeOfHeaders, size)) { dropped.outside++; return; }
     if (size > MAX_LEAF_SIZE) {
       if (opts.big && opts.big.length < 64) opts.big.push({ typeId, typeName, typeIsNamed, nameId, nameStr, langId, rva, size, fileOffset, magic: null });
       else dropped.big = (dropped.big || 0) + 1;

@@ -441,7 +441,7 @@ cffi _cffi_backend pycparser greenlet gevent eventlet tornado flask werkzeug its
       out.problems.push('the PyInstaller bootloader is here but its archive is not: no cookie, standard or with its magic changed (the archive may have been removed or rewritten)');
       return out;
     }
-    out.archive = { offset: c.start, size: c.length, cookieOffset: c.at, cookieSize: c.size, end: c.end, magic: c.magic, magicBytes: c.magicBytes || null, trailing: b.length - c.end };
+    out.archive = { offset: c.start, size: c.length, cookieOffset: c.at, cookieSize: c.size, end: c.end, toc: c.toc, tocLen: c.tocLen, magic: c.magic, magicBytes: c.magicBytes || null, trailing: b.length - c.end };
     if (c.magic === 'modified') out.notes.push('the archive\'s cookie magic was changed (' + c.magicBytes + ' instead of 4d 45 49 0c 0b 0a 0b 0e), which keeps common extraction tools from finding it');
     out.python = pyVersion(c.pyver);
     out.pythonFrom = 'the archive cookie';

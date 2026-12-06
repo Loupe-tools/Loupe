@@ -3014,7 +3014,7 @@ class MachoRenderer {
       const fat = this._parseFatHeader(bytes);
       if (fat && fat.arches.length) {
         const preferred = fat.arches.find(a => a.cputype === 0x01000007 || a.cputype === 0x0100000C) || fat.arches[0];
-        const r = ExeContents.fatRegions(fat, preferred, relEnd, bytes.length);
+        const r = ExeContents.fatRegions(fat, preferred, relEnd, bytes);
         host.regions = r.regions;
         host.slices = r.slices;
       } else if (mo) {

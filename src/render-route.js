@@ -186,6 +186,7 @@ const RenderRoute = {
    */
   _readZip(app, buffer, decision) {
     if (typeof ZipRecover === 'undefined' || !buffer || !buffer.byteLength) return null;
+    const EXE_IDS = RenderRoute.EXE_IDS;
     const bytes = new Uint8Array(buffer);
     if (!ZipRecover.mayHold(bytes)) return null;
     const pk0 = bytes[0] === 0x50 && bytes[1] === 0x4B;
@@ -238,9 +239,13 @@ const RenderRoute = {
     const sizeOf = (entries) => entries.reduce((n, x) => n + (x.usize || 0), 0);
     if (onTop) {
       member('ZIP archive at byte ' + res.start, sizeOf(res.entries), archive(res.entries));
-      // The program's own listing of what it carries leaves these bytes
-      // to this member (src/exe-contents.js).
-      out.claim = { start: res.start, end: bytes.length - (res.trailing || 0), by: 'zip', label: 'a ZIP archive, read as ZIP readers read it', path: '[ZIP archive at byte ' + res.start + ']' };
+      // A program's own listing of what it carries leaves the bytes ZIP
+      // readers read (its entries, its directory) to this member and
+      // lists what lies between them (src/exe-contents.js). An archive a
+      // program carries is rated by what its files do.
+      if (EXE_IDS.has(decision.id)) out.members[out.members.length - 1].carried = true;
+      const path = '[ZIP archive at byte ' + res.start + ']';
+      out.claims = (res.spans || []).map(([s, e]) => ({ start: s, end: e, by: 'zip', label: 'a ZIP archive, read as ZIP readers read it', path }));
     } else if (res.rebuilt || res.prefix) {
       if (res.entries.length) {
         const rebuilt = ZipRecover.build(bytes, res.entries);
@@ -270,6 +275,10 @@ const RenderRoute = {
     if (!out.buffer && !out.rows.length && !out.members.length && !out.incomplete.length) return null;
     return out;
   },
+
+  // Programs whose own listing (src/exe-contents.js) reads around an
+  // archive appended to them.
+  EXE_IDS: Object.freeze(new Set(['pe', 'elf', 'macho'])),
 
   /** Where a PE's sections end in the file (0 when it is not a PE). */
   _peImageEnd(b) {
@@ -438,7 +447,7 @@ const RenderRoute = {
       decision = RendererRegistry.detect(rctx);
     }
     // The region that archive covers, for an executable's own listing.
-    if (zipRead && zipRead.claim) rctx.exeClaims = [zipRead.claim];
+    if (zipRead && zipRead.claims) rctx.exeClaims = zipRead.claims;
     let dispatchId = decision.id;
     let handler = app._rendererDispatch[dispatchId] || app._rendererDispatch.plaintext;
 

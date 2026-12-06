@@ -264,7 +264,7 @@ const ZipRecover = (() => {
         crc: d.crc !== undefined ? d.crc : h.crc,
         csize: d.end - Math.min(h.dataStart, d.end),
         usize: d.usize !== undefined ? d.usize : h.usize,
-        dataStart: Math.min(h.dataStart, d.end), dataEnd: d.end, truncated: d.truncated,
+        dataStart: Math.min(h.dataStart, d.end), dataEnd: d.end, desc: d.desc, truncated: d.truncated,
         declared: h.csize, madeBy: 20, extAttr: 0, source: 'local',
       };
       if (d.truncated && !(h.flags & 8) && h.csize !== 0xFFFFFFFF && h.dataStart + h.csize <= r.n) e.truncated = false;
@@ -552,6 +552,12 @@ const ZipRecover = (() => {
         res.issues.push({ key: 'directory', severity: 'medium', text: 'The file holds a second central directory that other readers use (Java and JSZip when the Zip64 end record disagrees with the plain one; Go and .NET, which trust the end record\'s offset): it lists ' + plural(od.length, 'file') + ' the first does not (' + quoteList(od.map(x => x.name)) + '). Loupe analysed them' });
       }
     }
+    // The bytes the archive's readers read: each entry's header, data and
+    // descriptor, and the central directory through the end record.
+    res.spans = res.entries.concat(...res.views.map(v => v.entries))
+      .map(x => (x.span ? x.span : [x.at, x.dataEnd + (x.desc || 0)]))
+      .filter(x => x[1] > x[0]);
+    if (cd) res.spans.push([cd.cdStart >= 0 ? Math.min(cd.cdStart, cd.eocd) : cd.eocd, Math.min(r.n, cd.end)]);
     // Before the archive (and before any other archive found in it).
     const lead = res.views.length ? Math.min(first, ...res.views.map(v => v.entries[0].at)) : first;
     if (lead > 0) {

@@ -10,25 +10,26 @@
 //     host.pe / host.elf / host.macho   the analyser's parse
 //     host.overlay  [start, end): bytes past the image (the analyser's own
 //                   end-of-image; for a universal Mach-O, see `regions`)
-//     host.regions  optional list of [start, end, label] that replace
-//                   `overlay` (a universal Mach-O: the parsed slice's tail,
-//                   gaps between slices, bytes after the last slice)
+//     host.regions  optional list of [start, end, label, path, source] that
+//                   replace `overlay` (a universal Mach-O: the parsed
+//                   slice's tail, gaps between slices, bytes after the last
+//                   slice, and its other architectures' slices)
 //     host.slices   optional facts about bytes carried that are not
-//                   listed (a universal Mach-O's other architectures)
+//                   listed (a universal Mach-O's entries that are no slice)
 //     host.claims   regions read before the analyser ran: [{ start, end,
-//                   by, label, path }] (a ZIP read as ZIP readers read it,
-//                   src/render-route.js)
+//                   by, label, path }] (the entries and directory of a ZIP
+//                   read as ZIP readers read it, src/render-route.js)
 //
 // It runs, in order:
 //   1. The readers of what a program carries: the .NET program's files
 //      (PE), a Python program packed into it (python-packed.js), a
 //      compiled AutoIt script (autoit-script.js, PE). Each member they list
 //      gets `source` ('dotnet', 'python', 'autoit').
-//   2. What no reader read: resource leaves (PE) and the bytes past the
-//      image (`source` 'resource' and 'overlay'). A region a reader read
-//      (its "claim") is not listed again as an opaque blob: the reader's
-//      members and facts already stand for it, and what it did not read
-//      there is its own to say.
+//   2. What no reader read: resource leaves (PE), the bytes past the image
+//      and the bytes inside it that no header, section, segment or table
+//      covers (`source` 'resource', 'overlay', 'slice'). A reader claims
+//      the bytes it read (each member, its table, its trailer), not the
+//      region its header describes: what lies between is listed here.
 //   3. The caps: `EXE_MAX_MEMBERS` across all sources, the archive budget
 //      (`App._archiveBudget`) for the entries listed here.
 //
@@ -37,26 +38,39 @@
 //     content detection (`RendererRegistry.detect`, by magic only) on the
 //     leaf's first bytes, else `BinaryOverlay.sniffMagic`. In a type the
 //     loader or the UI reads (icon, cursor, bitmap, dialog, menu, string
-//     table, font, version, manifest, …) only when what it carries is not
-//     an image: an icon's PNG is the icon, a program in an RT_BITMAP is not.
-//   • An RCDATA, HTML, named or unknown-type leaf without a magic, of
-//     `EXE_RESOURCE_MIN_BYTES` or more, analysed as data — unless it starts
-//     with a structure Windows itself reads there (MUI configuration, an
-//     event manifest, a type library).
-//   • The overlay: the bytes past the image, minus a valid Authenticode
-//     signature (WIN_CERTIFICATE entries), the COFF symbol table and what
-//     a reader claimed. A piece under 16 bytes, or one byte repeated
-//     (padding), is said, not listed.
-//   • A leaf at the same place as another, or with the same bytes, is
-//     listed once (its other names are counted); one that is the whole
-//     file is listed and skipped (the contents scan would analyse the file
-//     again). Everything not listed is said: `exeInfo.contents.notListed`
-//     and the report facts (report-facts.js).
+//     table, font, version, …) only when what it carries is not an image:
+//     an icon's PNG is the icon, a program in an RT_BITMAP is not. A
+//     manifest that is not XML is no manifest.
+//   • An RCDATA, HTML, named or unknown-type leaf without a magic: text
+//     (ASCII, UTF-8, UTF-16) from `TEXT_MIN` bytes, anything else from
+//     `EXE_RESOURCE_MIN_BYTES` (analysed as data) — unless it is a
+//     structure Windows itself reads there (MUI configuration, an event
+//     manifest, a type library), checked past its first four bytes.
+//   • A leaf whose bytes lie inside another's is listed once, as the
+//     larger (its other names are counted); one that overlaps others
+//     lists only its bytes no other leaf listed; one that starts at the
+//     program's first byte is the program itself: listed, not analysed.
+//   • Bytes past the image, and bytes inside it no header, section,
+//     segment or table covers (gaps between sections, past a section's
+//     virtual size, before an ELF section header table), minus a valid
+//     Authenticode signature (WIN_CERTIFICATE entries whose body is a
+//     PKCS#7 SignedData, as far as its own DER length goes), a COFF symbol
+//     table whose records and strings read as one, and what a reader
+//     claimed. A piece under 16 bytes, or a short pattern repeated
+//     (padding), is said, not listed; zeros inside the image are silent.
+//     A piece over INNER_MAX_FILE_BYTES that starts with a program is cut
+//     where that program's image ends; trailing padding is cut off.
+//   • Everything not listed is said: `exeInfo.contents.notListed` and the
+//     report facts (report-facts.js).
 //
-// What it writes: `findings._innerFiles` (its members first, then the
-// readers'; never replaced), `findings.exeInfo = { wrappers: [], contents }`
-// and `analysisIncomplete` rows for each cap reached. `wrappers` stays
-// empty until the wrapper identification (exe-wrappers.js) joins.
+// What it writes: `findings._innerFiles` (the readers' members first, then
+// its own: programs, other files, data), `findings.exeInfo = { wrappers:
+// [], contents }` and `analysisIncomplete` rows for each cap reached and
+// each file too large to analyse. Every member it lists carries `carried`:
+// the contents scan passes that to the archive renderers
+// (`file._loupeCarried`), which then rate an archive the program carries
+// by what its files do, not by their names. `wrappers` stays empty until
+// the wrapper identification (exe-wrappers.js) joins.
 //
 // No DOM. Depends on constants.js, inner-files.js, binary-overlay.js; uses
 // renderer-registry.js, file-format.js, dotnet-assembly.js,
@@ -69,7 +83,7 @@ const ExeContents = (() => {
 
   // Where a member came from, as its row and the facts say.
   const SOURCE_LABEL = Object.freeze({
-    resource: 'resources', overlay: 'bytes past the image', dotnet: '.NET program',
+    resource: 'resources', overlay: 'bytes outside the image', slice: 'other architectures', dotnet: '.NET program',
     python: 'Python program', autoit: 'compiled AutoIt script',
   });
 
@@ -82,12 +96,18 @@ const ExeContents = (() => {
   });
   const STRUCTURED = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 14, 16, 17, 19, 20, 21, 22, 24, 240, 241]);
 
-  // Structures Windows reads in resources of other types: facts, not files.
+  const u16le = (b, p) => b[p] | (b[p + 1] << 8);
+  const u32le = (b, p) => (b[p] | (b[p + 1] << 8) | (b[p + 2] << 16) | (b[p + 3] << 24)) >>> 0;
+  const near = (a, b) => a >= b && a - b < 8;
+
+  // Structures Windows reads in resources of other types: facts, not
+  // files. Each is checked past its signature: a declared size that is the
+  // resource's, a version Windows reads.
   const INTERNAL = Object.freeze([
-    { bytes: [0xCD, 0xFE, 0xCD, 0xFE], label: 'MUI configuration' },
-    { bytes: [0x43, 0x52, 0x49, 0x4D], label: 'event manifest (WEVT_TEMPLATE)' },
-    { bytes: [0x4D, 0x53, 0x46, 0x54], label: 'type library (MSFT)' },
-    { bytes: [0x53, 0x4C, 0x54, 0x47], label: 'type library (SLTG)' },
+    { bytes: [0xCD, 0xFE, 0xCD, 0xFE], label: 'MUI configuration', ok: (b, o, n) => n >= 0x20 && near(n, u32le(b, o + 4)) && u32le(b, o + 8) === 0x00010000 },
+    { bytes: [0x43, 0x52, 0x49, 0x4D], label: 'event manifest (WEVT_TEMPLATE)', ok: (b, o, n) => n >= 16 && near(n, u32le(b, o + 4)) && u16le(b, o + 8) === 3 },
+    { bytes: [0x4D, 0x53, 0x46, 0x54], label: 'type library (MSFT)', ok: (b, o, n) => n >= 0x54 && u32le(b, o + 4) === 0x00010002 },
+    { bytes: [0x53, 0x4C, 0x54, 0x47], label: 'type library (SLTG)', ok: (b, o, n) => n >= 0x1C && u16le(b, o + 4) >= 1 && u16le(b, o + 4) <= 0x1000 && u16le(b, o + 10) < u16le(b, o + 4) },
   ]);
 
   const EXEC_IDS = new Set(['pe', 'elf', 'macho']);
@@ -109,8 +129,13 @@ const ExeContents = (() => {
   // Bytes compared, in all, to tell two resources with one fingerprint
   // apart; past it they are listed as two.
   const COMPARE_BUDGET = 64 * 1024 * 1024;
-  // An overlay piece shorter than this is not a file.
+  // A piece of bytes outside the image shorter than this is not a file.
   const MIN_PIECE = 16;
+  // A resource that reads as text is a file from this size.
+  const TEXT_MIN = 64;
+  // Trailing padding at least this long is cut off a piece too large to
+  // analyse.
+  const TRAIL_MIN = 4096;
 
   // ── Names from the file ─────────────────────────────────────────────────
   // A resource's type or name as a path part: no separators (it would make
@@ -136,6 +161,9 @@ const ExeContents = (() => {
     if (L.nameStr) return clean(L.nameStr, '?');
     return L.nameId !== undefined && L.nameId !== null ? String(L.nameId) : '?';
   }
+  // The resource's own type and name, before cleaning: two leaves whose
+  // names clean to one path are told apart by these.
+  const rawKey = (L) => (L.typeIsNamed ? 's:' + L.typeName : 'i:' + L.typeId) + '\u0000' + (L.nameStr ? 's:' + L.nameStr : 'i:' + L.nameId);
 
   // ── What a piece of bytes is ────────────────────────────────────────────
   // The registry's content detection, by magic only, on the first bytes;
@@ -171,9 +199,56 @@ const ExeContents = (() => {
   function internal(bytes, off, size) {
     if (size < 4) return null;
     for (const x of INTERNAL) {
-      if (x.bytes.every((v, i) => bytes[off + i] === v)) return x.label;
+      if (x.bytes.every((v, i) => bytes[off + i] === v) && x.ok(bytes, off, size)) return x.label;
     }
     return null;
+  }
+
+  // Does the piece read as text? 'text', 'text (UTF-16)' or null. Read on
+  // its first 4 KiB: UTF-16 (a byte-order mark, or one byte of each pair
+  // zero), else bytes without NUL and with at most one control character
+  // in a hundred.
+  function textKind(bytes, off, size) {
+    const n = Math.min(size, 4096, bytes.length - off);
+    if (n < TEXT_MIN) return null;
+    const printable16 = (u) => u === 9 || u === 10 || u === 13 || (u >= 0x20 && u !== 0x7F && !(u >= 0x80 && u < 0xA0) && u !== 0xFFFE && u !== 0xFFFF);
+    let le = bytes[off] === 0xFF && bytes[off + 1] === 0xFE;
+    let be = bytes[off] === 0xFE && bytes[off + 1] === 0xFF;
+    if (!le && !be) {
+      let oddZero = 0, evenZero = 0;
+      for (let i = 0; i + 1 < n; i += 2) { if (bytes[off + i] === 0) evenZero++; if (bytes[off + i + 1] === 0) oddZero++; }
+      const pairs = n >> 1;
+      if (oddZero >= pairs * 0.9 && evenZero < pairs * 0.1) le = true;
+      else if (evenZero >= pairs * 0.9 && oddZero < pairs * 0.1) be = true;
+    }
+    if (le || be) {
+      let bad = 0, units = 0;
+      const bom = (bytes[off] === 0xFF && bytes[off + 1] === 0xFE) || (bytes[off] === 0xFE && bytes[off + 1] === 0xFF) ? 2 : 0;
+      for (let i = bom; i + 1 < n; i += 2) {
+        const u = le ? u16le(bytes, off + i) : ((bytes[off + i] << 8) | bytes[off + i + 1]);
+        units++;
+        if (!printable16(u)) bad++;
+      }
+      return units && bad * 100 <= units ? 'text (UTF-16)' : null;
+    }
+    let ctl = 0;
+    for (let i = 0; i < n; i++) {
+      const c = bytes[off + i];
+      if (c === 0) return null;
+      if ((c < 0x20 && c !== 9 && c !== 10 && c !== 13 && c !== 12) || c === 0x7F) ctl++;
+    }
+    return ctl * 100 <= n ? 'text' : null;
+  }
+
+  // Does a manifest resource read as XML (a byte-order mark and blanks,
+  // then `<`)?
+  function looksXml(bytes, off, size) {
+    const end = Math.min(off + size, off + 512, bytes.length);
+    let p = off;
+    if (bytes[p] === 0xEF && bytes[p + 1] === 0xBB && bytes[p + 2] === 0xBF) p += 3;
+    else if ((bytes[p] === 0xFF && bytes[p + 1] === 0xFE) || (bytes[p] === 0xFE && bytes[p + 1] === 0xFF)) p += 2;
+    while (p < end && (bytes[p] === 0x20 || bytes[p] === 9 || bytes[p] === 10 || bytes[p] === 13 || bytes[p] === 0)) p++;
+    return p < end && bytes[p] === 0x3C;
   }
 
   // Entropy of the first bytes (0..8), for a row that says what data is.
@@ -187,12 +262,22 @@ const ExeContents = (() => {
     return Math.round(h * 100) / 100;
   }
 
-  // One byte value repeated (padding), or null.
+  // Padding: one byte, or a pattern of at most 16 bytes ("PADDINGXX"),
+  // repeated over the whole piece. The pattern as text, or null.
   function padding(bytes, start, end) {
-    const v = bytes[start];
-    for (let i = start + 1; i < end; i++) if (bytes[i] !== v) return null;
-    return v;
+    for (let period = 1; period <= 16 && period * 2 <= end - start; period++) {
+      let ok = true;
+      for (let i = start + period; i < end; i++) if (bytes[i] !== bytes[i - period]) { ok = false; break; }
+      if (ok) {
+        if (period === 1) return 'byte ' + hex(bytes[start]) + ' repeated';
+        let s = '';
+        for (let i = start; i < start + period; i++) s += bytes[i] >= 0x20 && bytes[i] < 0x7F ? String.fromCharCode(bytes[i]) : '.';
+        return 'the ' + period + '-byte pattern "' + s + '" repeated';
+      }
+    }
+    return end - start === 1 ? 'byte ' + hex(bytes[start]) : null;
   }
+  const allZero = (bytes, s, e) => { for (let i = s; i < e; i++) if (bytes[i]) return false; return true; };
 
   // FNV-1a over the size and the first and last 4 KiB.
   function fingerprint(bytes, off, size) {
@@ -225,42 +310,212 @@ const ExeContents = (() => {
     return pieces;
   }
 
-  // The Authenticode signature the PE header points at, as the loader
-  // reads it: WIN_CERTIFICATE entries (length, revision 1 or 2, type 1
-  // to 4) from the Certificate Table's offset, each padded to 8 bytes. A
-  // header pointing at other bytes does not make them a signature.
-  // [start, end] or null.
+  // Ranges [s, e] sorted and joined where they touch or overlap.
+  function union(ranges) {
+    const r = ranges.filter(x => x[1] > x[0]).map(x => [x[0], x[1]]).sort((a, b) => a[0] - b[0]);
+    const out = [];
+    for (const x of r) {
+      const last = out[out.length - 1];
+      if (last && x[0] <= last[1]) last[1] = Math.max(last[1], x[1]);
+      else out.push(x);
+    }
+    return out;
+  }
+
+  // ── The Authenticode signature ──────────────────────────────────────────
+  // A DER element at `p` inside [p, limit): { hdr, end } or null (definite
+  // lengths only, as Authenticode writes them).
+  function derAt(bytes, p, limit) {
+    if (p + 2 > limit) return null;
+    let len = bytes[p + 1], hdr = 2;
+    if (len & 0x80) {
+      const n = len & 0x7F;
+      if (n < 1 || n > 4 || p + 2 + n > limit) return null;
+      len = 0;
+      for (let i = 0; i < n; i++) len = len * 256 + bytes[p + 2 + i];
+      hdr += n;
+    }
+    const end = p + hdr + len;
+    return end <= limit ? { hdr, end } : null;
+  }
+  // OBJECT IDENTIFIER 1.2.840.113549.1.7.2 (PKCS #7 SignedData).
+  const SIGNED_DATA = [0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02];
+
+  // The Authenticode signature the PE header points at, as far as its own
+  // structure goes: WIN_CERTIFICATE entries (length, revision 1 or 2, type
+  // PKCS_SIGNED_DATA or X509) from the Certificate Table's offset, each
+  // padded to 8 bytes, whose body is a DER SEQUENCE — for SignedData one
+  // that starts with its OID — read to its own length. The walk stops at
+  // the first entry that is not one. Bytes of an entry after its body's
+  // structure are no signature (`stuffed`) unless they are zeros. A header
+  // pointing at other bytes does not make them a signature.
+  // { cuts: [[s, e]], stuffed: [[s, e]] }.
   function signature(bytes, pe) {
+    const out = { cuts: [], stuffed: [] };
     const dd = pe && Array.isArray(pe.dataDirectories) ? pe.dataDirectories[4] : null;
-    if (!dd || !(dd.rva > 0) || !(dd.size > 0)) return null;
+    if (!dd || !(dd.rva > 0) || !(dd.size > 0)) return out;
     const start = dd.rva >>> 0;
     const limit = Math.min(bytes.length, start + (dd.size >>> 0));
     let p = start;
     for (let n = 0; n < 64 && p + 8 <= limit; n++) {
-      const len = (bytes[p] | (bytes[p + 1] << 8) | (bytes[p + 2] << 16) | (bytes[p + 3] << 24)) >>> 0;
-      const rev = bytes[p + 4] | (bytes[p + 5] << 8);
-      const type = bytes[p + 6] | (bytes[p + 7] << 8);
-      if (len < 8 || p + len > limit || (rev !== 0x0100 && rev !== 0x0200) || type < 1 || type > 4) break;
-      p += (len + 7) & ~7;
+      const len = u32le(bytes, p);
+      const rev = u16le(bytes, p + 4);
+      const type = u16le(bytes, p + 6);
+      if (len < 10 || p + len > limit || (rev !== 0x0100 && rev !== 0x0200) || (type !== 1 && type !== 2)) break;
+      const body = p + 8, end = p + len;
+      if (bytes[body] !== 0x30) break;
+      const der = derAt(bytes, body, end);
+      if (!der) break;
+      if (type === 2 && !SIGNED_DATA.every((v, i) => bytes[body + der.hdr + i] === v)) break;
+      const next = Math.min(limit, p + ((len + 7) & ~7));
+      if (der.end < next && !allZero(bytes, der.end, next)) {
+        out.cuts.push([p, der.end]);
+        out.stuffed.push([der.end, next]);
+      } else {
+        out.cuts.push([p, next]);
+      }
+      p = next;
     }
-    p = Math.min(p, limit);
-    return p > start ? [start, p] : null;
+    return out;
   }
 
-  // The COFF symbol table and its string table (MinGW and other GNU
-  // linkers leave them after the sections): part of the program.
+  // ── The COFF symbol table ───────────────────────────────────────────────
+  // The table and its string table (MinGW and other GNU linkers leave them
+  // after the sections), when they read as one: every record a storage
+  // class and a section number that exist, auxiliary records only where
+  // the class has one (any number for a file name, which is text), and a
+  // string table of NUL-terminated text. The loader ignores these fields,
+  // so they prove nothing else. [start, end] or null.
+  const SYM_CLASSES = new Set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 100, 101, 102, 103, 104, 105, 107, 255]);
   function coffSymbols(bytes, pe) {
     const c = pe && pe.coff;
     if (!c || !(c.symbolTable > 0) || !(c.symbolCount > 0)) return null;
-    const start = c.symbolTable >>> 0;
-    const tab = start + c.symbolCount * 18;
-    if (tab + 4 > bytes.length || c.symbolCount > bytes.length / 18) return null;
-    const strs = (bytes[tab] | (bytes[tab + 1] << 8) | (bytes[tab + 2] << 16) | (bytes[tab + 3] << 24)) >>> 0;
-    const end = strs >= 4 && tab + strs <= bytes.length ? tab + strs : tab;
-    return [start, end];
+    const start = c.symbolTable >>> 0, n = c.symbolCount >>> 0;
+    if (start >= bytes.length || n > (bytes.length - start) / 18) return null;
+    const nsec = c.numSections | 0;
+    const tab = start + n * 18;
+    for (let i = 0; i < n;) {
+      const p = start + i * 18;
+      const sec = (u16le(bytes, p + 12) << 16) >> 16;
+      const cls = bytes[p + 16], aux = bytes[p + 17];
+      if (sec < -2 || sec > nsec || !SYM_CLASSES.has(cls) || i + 1 + aux > n) return null;
+      if (aux > 1 && cls !== 103) return null;
+      if (cls === 103) {
+        for (let q = p + 18; q < p + 18 + aux * 18; q++) if (bytes[q] !== 0 && (bytes[q] < 0x20 || bytes[q] > 0x7E)) return null;
+      }
+      i += 1 + aux;
+    }
+    if (tab + 4 > bytes.length) return null;
+    const strs = u32le(bytes, tab);
+    if (strs < 4 || tab + strs > bytes.length) return null;
+    for (let q = tab + 4; q < tab + strs; q++) {
+      const v = bytes[q];
+      if (v !== 0 && (v < 0x20 || v === 0x7F)) return null;
+    }
+    if (strs > 4 && bytes[tab + strs - 1] !== 0) return null;
+    return [start, tab + strs];
   }
 
-  // What the readers that ran read: [{ start, end, by, label }].
+  // ── Bytes inside the image no structure covers ──────────────────────────
+  // PE: the headers to the end of the section table (and a bound import
+  // table there), each section's raw data as the loader maps it (its
+  // pointer rounded down to 512 when the file alignment is that or more;
+  // up to its virtual size rounded up to the file alignment). What is left
+  // before `end` (where the image ends), as [s, e, label].
+  function peGaps(bytes, pe, end) {
+    if (!pe || !pe.coff || !Array.isArray(pe.sections) || !(end > 0)) return [];
+    const lfa = u32le(bytes, 0x3C);
+    const covered = [[0, Math.min(end, lfa + 24 + (pe.coff.optHeaderSize >>> 0) + 40 * (pe.coff.numSections >>> 0))]];
+    const hdrs = (pe.optional && pe.optional.sizeOfHeaders) >>> 0;
+    const bound = Array.isArray(pe.dataDirectories) ? pe.dataDirectories[11] : null;
+    if (bound && bound.rva > 0 && bound.size > 0 && bound.rva < hdrs) covered.push([bound.rva >>> 0, (bound.rva >>> 0) + (bound.size >>> 0)]);
+    const fa = (pe.optional && pe.optional.fileAlignment) >>> 0;
+    const up = (n) => (fa > 1 ? Math.ceil(n / fa) * fa : n);
+    const sections = [];
+    for (const s of pe.sections) {
+      if (!s || !s.rawDataSize) continue;
+      const at = s.rawStart !== undefined ? s.rawStart : s.rawDataOffset >>> 0;
+      const mapped = s.virtualSize ? Math.min(s.rawDataSize >>> 0, up(s.virtualSize >>> 0)) : s.rawDataSize >>> 0;
+      covered.push([at, at + mapped]);
+      sections.push({ name: clean(s.name, '?'), at, mappedEnd: at + mapped, rawEnd: (s.rawDataOffset >>> 0) + (s.rawDataSize >>> 0) });
+    }
+    const out = [];
+    for (const [s, e] of subtract(0, Math.min(end, bytes.length), union(covered))) {
+      const slack = sections.find(x => x.mappedEnd === s && x.rawEnd > s);
+      out.push([s, e, slack ? 'past the virtual size of section ' + slack.name : (s < (sections.length ? Math.min(...sections.map(x => x.at)) : end) ? 'in the headers, after the section table' : 'between sections')]);
+    }
+    return out;
+  }
+
+  // ELF: the ELF header, the program and section header tables, every
+  // segment's file bytes, and every section's that is what it says: one
+  // that runs over the header or a header table is not, nor is a string
+  // table (or a section of strings) that holds other than text.
+  function elfGaps(bytes, elf, end) {
+    if (!elf || !(end > 0)) return [];
+    const tables = [[0, elf.ehsize || (elf.is64 || elf.class === 2 ? 64 : 52)]];
+    if (elf.phoff && elf.phnum) tables.push([elf.phoff, elf.phoff + elf.phnum * (elf.phentsize || 0)]);
+    if (elf.shoff && elf.shnum) tables.push([elf.shoff, elf.shoff + elf.shnum * (elf.shentsize || 0)]);
+    const covered = tables.slice();
+    for (const p of Array.isArray(elf.segments) ? elf.segments : []) if (p && p.filesz > 0) covered.push([p.offset, p.offset + p.filesz]);
+    const said = [];
+    for (const s of Array.isArray(elf.sections) ? elf.sections : []) {
+      if (!s || s.type === 8 || !(s.size > 0) || !(s.offset >= 0)) continue;
+      const se = s.offset + s.size;
+      if (tables.some(([ts, te]) => s.offset < te && se > ts)) { said.push(s); continue; }
+      if ((s.type === 3 || ((s.flags & 0x20) && !(s.entsize > 1))) && se <= bytes.length) {
+        let ok = true;
+        for (let q = s.offset; q < se; q++) { const v = bytes[q]; if (v !== 0 && v !== 9 && v !== 10 && (v < 0x20 || v === 0x7F)) { ok = false; break; } }
+        if (!ok) { said.push(s); continue; }
+      }
+      covered.push([s.offset, se]);
+    }
+    const out = [];
+    for (const [s, e] of subtract(0, Math.min(end, bytes.length), union(covered))) out.push([s, e, 'covered by no segment, section or header table']);
+    return { gaps: out, untrusted: said };
+  }
+
+  // Where a program at the head of [off, end) ends by its own headers (its
+  // last section's or segment's file bytes, its header tables), relative
+  // to `off`; 0 when it is not a PE or ELF or its headers do not say.
+  function programEnd(bytes, off, end) {
+    const n = end - off;
+    if (n < 64) return 0;
+    if (bytes[off] === 0x4D && bytes[off + 1] === 0x5A) {
+      const pe = u32le(bytes, off + 0x3C);
+      if (pe + 24 > n || u32le(bytes, off + pe) !== 0x00004550) return 0;
+      const ns = Math.min(u16le(bytes, off + pe + 6), 96);
+      let p = pe + 24 + u16le(bytes, off + pe + 20), e = p + 40 * ns;
+      for (let i = 0; i < ns && p + 40 <= n; i++, p += 40) e = Math.max(e, u32le(bytes, off + p + 20) + u32le(bytes, off + p + 16));
+      return e;
+    }
+    if (bytes[off] === 0x7F && bytes[off + 1] === 0x45 && bytes[off + 2] === 0x4C && bytes[off + 3] === 0x46 && bytes[off + 5] === 1) {
+      const is64 = bytes[off + 4] === 2;
+      const rd = (p) => (is64 ? u32le(bytes, off + p) + u32le(bytes, off + p + 4) * 0x100000000 : u32le(bytes, off + p));
+      const phoff = rd(is64 ? 32 : 28), shoff = rd(is64 ? 40 : 32);
+      const phent = u16le(bytes, off + (is64 ? 54 : 42)), phnum = u16le(bytes, off + (is64 ? 56 : 44));
+      const shent = u16le(bytes, off + (is64 ? 58 : 46)), shnum = u16le(bytes, off + (is64 ? 60 : 48));
+      let e = Math.max(is64 ? 64 : 52, phoff + phent * phnum, shoff + shent * shnum);
+      for (let i = 0; i < Math.min(phnum, 256); i++) {
+        const p = phoff + i * phent;
+        if (p + (is64 ? 56 : 32) > n) break;
+        e = Math.max(e, is64 ? rd(p + 8) + rd(p + 32) : rd(p + 4) + rd(p + 16));
+      }
+      for (let i = 0; i < Math.min(shnum, 256); i++) {
+        const p = shoff + i * shent;
+        if (p + (is64 ? 64 : 40) > n) break;
+        if (u32le(bytes, off + p + 4) === 8) continue;
+        e = Math.max(e, is64 ? rd(p + 24) + rd(p + 32) : rd(p + 16) + rd(p + 20));
+      }
+      return e;
+    }
+    return 0;
+  }
+
+  // What the readers that ran read: [{ start, end, by, label }], one per
+  // stretch of bytes their structure accounts for (each member's data, the
+  // table that lists them, the trailer), not the region their header
+  // describes.
   function readerClaims(findings, host) {
     const out = [];
     const add = (start, end, by, label) => {
@@ -268,12 +523,21 @@ const ExeContents = (() => {
     };
     const py = findings.pythonInfo;
     if (py) {
-      if (py.archive) add(py.archive.offset, py.archive.end || py.archive.offset + py.archive.size, 'python', 'the PyInstaller archive');
-      if (py.payload) add(py.payload.offset, py.payload.offset + py.payload.size, 'python', 'the Nuitka payload');
-      if (py.packer === 'py2exe') {
-        for (const L of leavesOf(host)) {
-          if (L && L.typeIsNamed && String(L.typeName || '').toUpperCase() === 'PYTHONSCRIPT') add(L.fileOffset, L.fileOffset + L.size, 'python', 'the py2exe script resource');
+      const a = py.archive;
+      if (a) {
+        const label = 'the PyInstaller archive';
+        add(a.cookieOffset, a.cookieOffset + a.cookieSize, 'python', label);
+        if (a.toc >= 0 && a.tocLen > 0) add(a.toc, a.toc + a.tocLen, 'python', label);
+        for (const e of Array.isArray(py.entries) ? py.entries : []) {
+          if (e && !e.bad && e.stored > 0 && e.offset >= a.offset && e.offset + e.stored <= a.cookieOffset) add(e.offset, e.offset + e.stored, 'python', label);
         }
+      }
+      if (py.payload) add(py.payload.offset, py.payload.offset + py.payload.size, 'python', 'the Nuitka payload');
+      if (py.packer === 'py2exe' && py.script) {
+        // The resource it read, to the end of the code it read there.
+        const s = py.script;
+        const leaf = leavesOf(host).find(L => L && L.fileOffset <= s.offset && s.offset + s.size <= L.fileOffset + L.size);
+        if (leaf) add(leaf.fileOffset, s.offset + s.size, 'python', 'the py2exe script resource');
       }
     }
     const au = findings.autoitInfo;
@@ -288,18 +552,31 @@ const ExeContents = (() => {
       if (au.stub && au.stub.interpreter && host.overlay) add(host.overlay[0], host.overlay[1], 'autoit', 'the AutoIt interpreter\'s overlay');
     }
     const h = host.pe && host.pe.dotnetHost;
-    if (h && h.bundle && Array.isArray(h.bundle.files) && h.bundle.files.length) {
-      let s = Infinity, e = 0;
-      for (const f of h.bundle.files) {
+    if (h && h.bundle) {
+      const label = 'the .NET single-file bundle';
+      for (const f of Array.isArray(h.bundle.files) ? h.bundle.files : []) {
         const len = f.compressedSize || f.size;
-        if (!(f.offset >= 0) || !(len >= 0)) continue;
-        s = Math.min(s, f.offset);
-        e = Math.max(e, f.offset + len);
+        if (f.offset >= 0 && len > 0) add(f.offset, f.offset + len, 'dotnet', label);
       }
-      if (h.bundle.headerEnd > e) e = h.bundle.headerEnd;
-      if (s < e) add(s, e, 'dotnet', 'the .NET single-file bundle');
+      if (h.bundle.headerOffset > 0 && h.bundle.headerEnd > h.bundle.headerOffset) add(h.bundle.headerOffset, h.bundle.headerEnd, 'dotnet', label);
+      // The marker it found the bundle by: the header's offset, then the
+      // signature.
+      if (h.markerAt >= 8) add(h.markerAt - 8, h.markerAt + 32, 'dotnet', label);
     }
     return out;
+  }
+
+  // Claims of one reader and label, joined where they touch.
+  function joinClaims(claims) {
+    const groups = new Map();
+    for (const c of claims) {
+      const k = c.by + '\u0000' + c.label + '\u0000' + (c.path || '');
+      if (!groups.has(k)) groups.set(k, { c, ranges: [] });
+      groups.get(k).ranges.push([c.start, c.end]);
+    }
+    const out = [];
+    for (const { c, ranges } of groups.values()) for (const [s, e] of union(ranges)) out.push({ start: s, end: e, by: c.by, label: c.label, path: c.path || null });
+    return out.sort((a, b) => a.start - b.start);
   }
 
   function leavesOf(host) {
@@ -311,15 +588,28 @@ const ExeContents = (() => {
 
   // ── Listing ─────────────────────────────────────────────────────────────
   // What no reader claimed, as members and facts. Pure: reads `bytes` and
-  // the parse only. Returns { members, listed, notListed, claims, limits }.
+  // the parse only. Returns { members, listed, notListed, limits, stuffed,
+  // tooLarge }.
   function list(bytes, host, claims) {
     const listed = [];
     const notListed = [];
     const members = [];
     const limits = [];
+    const tooLarge = [];
     const maxBytes = lim('INNER_MAX_FILE_BYTES', 32 * 1024 * 1024);
     const minBlob = lim('EXE_RESOURCE_MIN_BYTES', 16 * 1024);
+    const maxPieces = lim('EXE_MAX_MEMBERS', 2000);
     const said = (what, off, size, why) => notListed.push({ what, offset: off, size, why });
+    // Rows said many times over (one per stretch) are said once, counted.
+    const tally = new Map();
+    const sayMany = (what, why, off, size) => {
+      const k = what + '\u0000' + why;
+      const t = tally.get(k);
+      if (t) { t.n++; t.size += size; return; }
+      const row = { what, offset: off, size, why };
+      tally.set(k, { n: 1, size, row });
+      notListed.push(row);
+    };
     const claimOf = (s, e) => claims.find(c => c.start < e && c.end > s) || null;
 
     const member = (path, source, off, size, what, extra) => {
@@ -328,34 +618,97 @@ const ExeContents = (() => {
       e.source = source;
       e.offset = off;
       e.what = what;
+      e.carried = true;
+      // Analysed by its bytes: the name a resource gives it does not pick
+      // its analyser.
+      if (extra && extra.name) e.name = extra.name;
       if (extra && extra.skip) e.skip = extra.skip;
       const row = { path, source, offset: off, size, what, aliases: 0, skip: e.skip || null };
+      if (size > maxBytes && !e.skip) tooLarge.push(path);
       members.push({ entry: e, row, rank: (extra && extra.rank) || 0 });
       return row;
     };
+    const dispatchName = (n) => String(n).replace(/\./g, '_');
+
+    // Pieces of bytes listed by the rules for bytes outside the image:
+    // { s, e, label, path, source, name, inImage }.
+    const pieces = [];
 
     // ── Resources (PE) ────────────────────────────────────────────────────
     const res = host.pe && host.pe.resources;
     if (res) {
-      const all = [].concat(Array.isArray(res.leaves) ? res.leaves : [], Array.isArray(res.big) ? res.big : []);
-      const byPlace = new Map();
+      const all = [].concat(Array.isArray(res.leaves) ? res.leaves : [], Array.isArray(res.big) ? res.big : [])
+        .filter(L => L && L.size > 0 && L.fileOffset >= 0 && L.fileOffset + L.size <= bytes.length);
+      // Views of one range: the largest first; a leaf inside one already
+      // taken is that one again, a leaf across several keeps only its
+      // bytes none of them holds.
+      const order = all.map((L, i) => i).sort((a, b) => all[b].size - all[a].size || all[a].fileOffset - all[b].fileOffset || a - b);
+      const taken = [];
+      const view = new Array(all.length).fill(null);
+      for (const i of order) {
+        const L = all[i], s = L.fileOffset, e = s + L.size;
+        const host0 = taken.find(t => t.s <= s && e <= t.e);
+        if (host0) { view[i] = { aliasOf: host0.i }; continue; }
+        const over = taken.filter(t => t.s < e && t.e > s);
+        const parts = over.length ? subtract(s, e, over.map(t => [t.s, t.e])) : [[s, e]];
+        if (!parts.length) { view[i] = { aliasOf: over[0].i }; continue; }
+        view[i] = { parts, whole: !over.length };
+        taken.push({ s, e, i });
+      }
+      const rowOf = new Array(all.length).fill(null);
       const byPrint = new Map();
       const structured = new Map();   // type → { leaves, bytes }
       const small = { leaves: 0, bytes: 0 };
+      const inside = { leaves: 0, bytes: 0 };
       let compared = 0;
-      const pathCount = new Map();
-      for (const L of all) {
-        if (!L || !(L.size > 0) || !(L.fileOffset >= 0) || L.fileOffset + L.size > bytes.length) continue;
+      const pathRaw = new Map();      // path → raw keys seen
+      const pathFor = (L, where) => {
+        const k = rawKey(L);
+        const seen = pathRaw.get(where);
+        if (!seen) { pathRaw.set(where, [k]); return where; }
+        const n = seen.length + 1;
+        seen.push(k);
+        // Another language of the same resource, or another resource whose
+        // name cleans to the same text.
+        if (seen.indexOf(k) < seen.length - 1 && L.langId !== null && L.langId !== undefined) return where + ' (language ' + hex4(L.langId) + ')';
+        return where + ' (' + n + ')';
+      };
+      all.forEach((L, i) => {
+        const v = view[i];
+        if (v.aliasOf !== undefined) return;
         const off = L.fileOffset, size = L.size;
         const type = typeLabel(L), name = nameLabel(L);
         const where = '[resource] ' + type + '/' + name;
-        const c = claimOf(off, off + size);
-        if (c) { said('resource ' + type + '/' + name, off, size, 'read by ' + (READER_LABEL[c.by] || c.by) + ' as ' + c.label); continue; }
-        // Listed once: the same place, or the same bytes.
-        const placeKey = off + ':' + size;
-        const prev = byPlace.get(placeKey);
-        if (prev) { prev.aliases++; continue; }
-        const isStructured = !L.typeIsNamed && STRUCTURED.has(L.typeId);
+        // The program's own bytes, from its first one: the program itself
+        // (or its head), analysed as the file; past the image, those
+        // bytes are listed as what lies there.
+        if (off === 0) {
+          const path = pathFor(L, where);
+          const row = member(path, 'resource', off, size, 'the program itself', { rank: 0, skip: 'depth', name: dispatchName(name) });
+          row.note = 'starts at the program\'s first byte: listed, not analysed again';
+          rowOf[i] = row;
+          return;
+        }
+        // What a reader read is its own; the rest of the leaf is listed.
+        const parts = [];
+        for (const [ps, pe] of v.parts) {
+          const left = subtract(ps, pe, claims.filter(c => c.start < pe && c.end > ps).map(c => [c.start, c.end]));
+          if (left.length !== 1 || left[0][0] !== ps || left[0][1] !== pe) {
+            const c = claimOf(ps, pe);
+            if (c) said('resource ' + type + '/' + name, ps, (pe - ps) - left.reduce((n, x) => n + x[1] - x[0], 0), 'read by ' + (READER_LABEL[c.by] || c.by) + ' as ' + c.label);
+          }
+          for (const x of left) parts.push(x);
+        }
+        if (!parts.length) return;
+        if (!v.whole || parts.length !== 1 || parts[0][0] !== off || parts[0][1] !== off + size) {
+          // Part of it is another leaf's or a reader's: its own bytes are
+          // listed as pieces.
+          for (const [ps, pe] of parts) pieces.push({ s: ps, e: pe, label: null, path: where + (ps === off ? '' : ' (from byte ' + fmt(ps) + ')'), source: 'resource', name: dispatchName(name) });
+          return;
+        }
+        // Listed once: the same bytes.
+        let isStructured = !L.typeIsNamed && STRUCTURED.has(L.typeId);
+        if (isStructured && L.typeId === 24 && !looksXml(bytes, off, size)) isStructured = false;
         const det = detect(bytes, off, size);
         let what = null, rank = 2;
         const counts = det && (isStructured ? CARRIER_IDS.has(det.id) : !(WEAK_IDS.has(det.id) && size < minBlob));
@@ -366,12 +719,12 @@ const ExeContents = (() => {
           const s = structured.get(type) || { leaves: 0, bytes: 0 };
           s.leaves++; s.bytes += size;
           structured.set(type, s);
-          continue;
+          return;
         } else {
           const inner = internal(bytes, off, size);
-          if (inner) { said('resource ' + type + '/' + name, off, size, inner + ': a structure Windows reads, not a file'); continue; }
-          if (size < minBlob) { small.leaves++; small.bytes += size; continue; }
-          what = 'data, entropy ' + entropy(bytes, off, size).toFixed(2);
+          if (inner) { said('resource ' + type + '/' + name, off, size, inner + ': a structure Windows reads, not a file'); return; }
+          const text = textKind(bytes, off, size);
+          if (text) { what = text; rank = 1; } else if (size < minBlob) { small.leaves++; small.bytes += size; return; } else what = 'data, entropy ' + entropy(bytes, off, size).toFixed(2);
         }
         const fp = fingerprint(bytes, off, size);
         const twins = byPrint.get(fp) || [];
@@ -381,71 +734,127 @@ const ExeContents = (() => {
           compared += size;
           if (sameBytes(bytes, t.offset, off, size)) { twin = t; break; }
         }
-        if (twin) { twin.aliases++; byPlace.set(placeKey, twin); continue; }
-        // Two leaves of one type and name (languages): the language says
-        // which.
-        let path = where;
-        const n = (pathCount.get(where) || 0) + 1;
-        pathCount.set(where, n);
-        if (n > 1) path = where + ' (' + (L.langId !== null && L.langId !== undefined ? 'language ' + hex4(L.langId) : n) + ')';
-        const self = off === 0 && size === bytes.length;
-        const row = member(path, 'resource', off, size, what, { rank, skip: self ? 'depth' : null });
-        if (self) row.note = 'the whole file: listed, not analysed again';
-        byPlace.set(placeKey, row);
+        if (twin) { twin.aliases++; rowOf[i] = twin; return; }
+        const row = member(pathFor(L, where), 'resource', off, size, what, { rank, name: dispatchName(name) });
+        rowOf[i] = row;
         twins.push(row);
         byPrint.set(fp, twins);
-      }
+      });
+      // Leaves inside another: counted on the one listed, or said.
+      all.forEach((L, i) => {
+        const v = view[i];
+        if (v.aliasOf === undefined) return;
+        let k = v.aliasOf;
+        while (view[k] && view[k].aliasOf !== undefined) k = view[k].aliasOf;
+        if (rowOf[k]) rowOf[k].aliases++;
+        else { inside.leaves++; inside.bytes += L.size; }
+      });
       for (const [type, s] of structured) said(fmt(s.leaves) + ' ' + type + ' resource' + (s.leaves === 1 ? '' : 's'), null, s.bytes, 'a structure the loader or the user interface reads, not a file');
-      if (small.leaves) said(fmt(small.leaves) + ' smaller resource' + (small.leaves === 1 ? '' : 's') + ' with no file\'s magic', null, small.bytes, 'under ' + fmt(minBlob) + ' bytes: part of the program, not listed');
+      if (small.leaves) said(fmt(small.leaves) + ' smaller resource' + (small.leaves === 1 ? '' : 's') + ' with no file\'s magic', null, small.bytes, 'under ' + fmt(minBlob) + ' bytes and not text: part of the program, not listed');
+      if (inside.leaves) said(fmt(inside.leaves) + ' resource' + (inside.leaves === 1 ? '' : 's') + ' inside the bytes of another', null, inside.bytes, 'its bytes are another resource\'s, said above');
       const d = res.dropped || {};
-      if (d.outside) said(fmt(d.outside) + ' resource' + (d.outside === 1 ? '' : 's') + ' whose data lies outside the file', null, null, 'its entry points past the end of the file: nothing there to read');
+      if (d.outside) said(fmt(d.outside) + ' resource' + (d.outside === 1 ? '' : 's') + ' whose data is not one stretch of the file', null, null, 'its entry points past the file, or where the loader maps no single stretch of the file\'s bytes (headers, a section\'s raw data): not a file of its own; the bytes there are the program\'s, or listed where they lie');
       if (d.big) limits.push(fmt(d.big) + ' more resource' + (d.big === 1 ? '' : 's') + ' over 50 MB were not listed (the first 64 are)');
       if (d.empty) said(fmt(d.empty) + ' empty resource' + (d.empty === 1 ? '' : 's'), null, 0, 'no data');
       if (d.nested) said(fmt(d.nested) + ' resource director' + (d.nested === 1 ? 'y' : 'ies') + ' below the language level', null, null, 'the loader does not read a fourth level');
       for (const x of Array.isArray(res.limits) ? res.limits : []) limits.push(x);
     }
 
-    // ── Past the image ────────────────────────────────────────────────────
-    const regions = Array.isArray(host.regions) ? host.regions
-      : (host.overlay && host.overlay[1] > host.overlay[0] && host.overlay[0] > 0 ? [[host.overlay[0], host.overlay[1], null]] : []);
+    // ── Outside the image, and inside it where nothing is ─────────────────
+    const regions = [];
+    if (Array.isArray(host.regions)) for (const r of host.regions) regions.push(r);
+    else {
+      const end = host.overlay && host.overlay[1] > host.overlay[0] && host.overlay[0] > 0 ? host.overlay[0] : bytes.length;
+      if (host.format === 'pe') for (const g of peGaps(bytes, host.pe, end)) regions.push([g[0], g[1], g[2], null, null, true]);
+      if (host.format === 'elf') {
+        const r = elfGaps(bytes, host.elf, end);
+        for (const g of r.gaps || []) regions.push([g[0], g[1], g[2], null, null, true]);
+        for (const s of r.untrusted || []) said('section ' + clean(s.name, '?'), s.offset, s.size, 'not what a section of its kind holds (it runs over a header table, or a string table holds other bytes): its bytes are listed where no other structure covers them');
+      }
+      if (end < bytes.length) regions.push([end, bytes.length, null]);
+    }
     const cuts = [];
-    const sig = host.format === 'pe' ? signature(bytes, host.pe) : null;
-    if (sig) cuts.push([sig[0], sig[1], 'the Authenticode signature', null]);
+    const sig = host.format === 'pe' ? signature(bytes, host.pe) : { cuts: [], stuffed: [] };
+    for (const c of sig.cuts) cuts.push([c[0], c[1], 'the Authenticode signature', null]);
     const sym = host.format === 'pe' ? coffSymbols(bytes, host.pe) : null;
     if (sym) cuts.push([sym[0], sym[1], 'the COFF symbol table', null]);
     for (const c of claims) cuts.push([c.start, c.end, c.label, c.by, c.path]);
-    const pieces = [];
-    for (const [rs, re0, rl] of regions) {
+    for (const [rs, re0, rl, rp, rsrc, inImage] of regions) {
       const re = Math.min(re0, bytes.length);
       if (!(re > rs)) continue;
       for (const [cs, ce, cl, by, cp] of cuts) {
         const s = Math.max(rs, cs), e = Math.min(re, ce);
-        if (e > s) said(cl + (cp ? ' (' + cp + ')' : ''), s, e - s, by ? 'read by ' + (READER_LABEL[by] || by) : 'part of the program, not a file');
+        if (e > s) sayMany(cl + (cp ? ' (' + cp + ')' : ''), by ? 'read by ' + (READER_LABEL[by] || by) : 'part of the program, not a file', s, e - s);
       }
-      for (const [s, e] of subtract(rs, re, cuts.map(c => [c[0], c[1]]))) pieces.push([s, e, rl]);
+      for (const [s, e] of subtract(rs, re, cuts.map(c => [c[0], c[1]]))) pieces.push({ s, e, label: rl || null, path: rp || null, source: rsrc || null, inImage: !!inImage });
     }
+    const inStuffed = (s) => sig.stuffed.some(([a, b]) => s >= a && s < b);
     const keep = [];
-    for (const [s, e, rl] of pieces) {
-      const size = e - s;
-      if (size < MIN_PIECE) { said(rl || 'bytes past the image', s, size, 'under ' + MIN_PIECE + ' bytes: not a file'); continue; }
-      const pad = padding(bytes, s, e);
-      if (pad !== null) { said(rl || 'bytes past the image', s, size, 'padding (byte ' + hex(pad) + ' repeated)'); continue; }
-      keep.push([s, e, rl]);
+    // Pieces go through the rules in the bytes' order; one too large to
+    // analyse may split, its parts taken next.
+    const queue = pieces.sort((a, b) => a.s - b.s || a.e - b.e);
+    let cappedAt = 0;
+    while (queue.length) {
+      const p = queue.shift();
+      const where = p.path || p.label || 'bytes past the image';
+      if (inStuffed(p.s)) p.label = 'after the Authenticode signature, inside its certificate entry';
+      const size = p.e - p.s;
+      const zeros = (p.inImage || size < MIN_PIECE) && allZero(bytes, p.s, p.e);
+      if (size < MIN_PIECE) { if (!zeros) sayMany(p.inImage ? 'bytes inside the image no structure covers' : p.path ? 'parts of resources' : 'bytes past the image', 'under ' + MIN_PIECE + ' bytes: not a file', p.s, size); continue; }
+      const pad = padding(bytes, p.s, p.e);
+      if (pad !== null) { if (!zeros) sayMany(where, 'padding (' + pad + ')', p.s, size); continue; }
+      if (p.source !== 'slice') {
+        // Padding in front is no part of the file after it, whose magic
+        // it would hide: cut off when that reveals one.
+        let h = p.s;
+        while (h < p.e && bytes[h] === bytes[p.s]) h++;
+        if (h > p.s && p.e - h >= MIN_PIECE && !detect(bytes, p.s, size) && detect(bytes, h, p.e - h)) {
+          queue.unshift(Object.assign({}, p, { e: h }), Object.assign({}, p, { s: h, path: p.path ? p.path + ' (from byte ' + fmt(h) + ')' : null }));
+          continue;
+        }
+      }
+      if (size > maxBytes && p.source !== 'slice') {
+        // A program at its head: cut where that program's image ends.
+        const pend = programEnd(bytes, p.s, p.e);
+        if (pend >= MIN_PIECE && p.s + pend < p.e) {
+          queue.unshift(Object.assign({}, p, { e: p.s + pend }), Object.assign({}, p, { s: p.s + pend, path: p.path ? p.path + ' (from byte ' + fmt(p.s + pend) + ')' : null }));
+          continue;
+        }
+        // Padding at its end is no part of a file.
+        let t = p.e;
+        const last = bytes[p.e - 1];
+        while (t > p.s && bytes[t - 1] === last) t--;
+        if (p.e - t >= TRAIL_MIN) {
+          sayMany(where, 'padding (byte ' + hex(last) + ' repeated)', t, p.e - t);
+          queue.unshift(Object.assign({}, p, { e: t }));
+          continue;
+        }
+      }
+      if (keep.length >= maxPieces) { cappedAt++; sayMany('more stretches of bytes', 'not listed: past the ' + fmt(maxPieces) + ' a program\'s listing keeps', p.s, size); continue; }
+      keep.push(p);
     }
-    keep.forEach(([s, e, rl]) => {
-      const size = e - s;
-      const det = detect(bytes, s, size);
-      const what = (det ? det.label : 'data, entropy ' + entropy(bytes, s, size).toFixed(2)) + (rl ? ' — ' + rl : '');
-      const path = keep.length === 1 ? '[overlay]' : '[overlay at byte ' + fmt(s) + ']';
-      member(path, 'overlay', s, size, what, { rank: det && det.id && EXEC_IDS.has(det.id) ? 0 : 1 });
-    });
+    if (cappedAt) limits.push('more than ' + fmt(maxPieces) + ' stretches of bytes; the first ' + fmt(maxPieces) + ' are listed');
+    const unnamed = keep.filter(p => !p.path).length;
+    for (const p of keep) {
+      const size = p.e - p.s;
+      const det = detect(bytes, p.s, size);
+      const text = det ? null : textKind(bytes, p.s, size);
+      const what = (det ? det.label : text || 'data, entropy ' + entropy(bytes, p.s, size).toFixed(2)) + (p.label ? ' — ' + p.label : '');
+      const path = p.path || (unnamed === 1 && !p.inImage ? '[overlay]' : (p.inImage ? '[unmapped at byte ' : '[overlay at byte ') + fmt(p.s) + ']');
+      const self = p.s === 0 && p.e === bytes.length;
+      const row = member(path, p.source || (p.path ? 'resource' : 'overlay'), p.s, size, what, { rank: det && det.id && EXEC_IDS.has(det.id) ? 0 : (det || text ? 1 : 2), name: p.name, skip: self ? 'depth' : null });
+      if (self) row.note = 'the whole file: listed, not analysed again';
+    }
 
     for (const x of Array.isArray(host.slices) ? host.slices : []) said(x.what, x.offset, x.size, x.why);
+    for (const { n, size, row } of tally.values()) {
+      if (n > 1) { row.what += ' (' + fmt(n) + ' stretches)'; row.size = size; }
+    }
 
     // Programs first, then other files, then data; the bytes' order within.
     members.sort((a, b) => a.rank - b.rank || a.entry.offset - b.entry.offset);
     for (const m of members) listed.push(m.row);
-    return { members: members.map(m => m.entry), listed, notListed, limits };
+    return { members: members.map(m => m.entry), listed, notListed, limits, stuffed: sig.stuffed, tooLarge };
   }
 
   // ── The hook ────────────────────────────────────────────────────────────
@@ -497,25 +906,38 @@ const ExeContents = (() => {
     findings.exeInfo = { wrappers: [], contents };
     let mine = [];
     try {
-      const claims = readerClaims(findings, h).concat((h.claims || []).filter(c => c && c.end > c.start).map(c => ({ start: c.start, end: c.end, by: c.by || 'zip', label: c.label || 'an archive', path: c.path || null })));
+      const claims = joinClaims(readerClaims(findings, h).concat((h.claims || []).filter(c => c && c.end > c.start).map(c => ({ start: c.start, end: c.end, by: c.by || 'zip', label: c.label || 'an archive', path: c.path || null }))));
       const r = list(bytes, h, claims);
       mine = r.members;
       contents.listed = r.listed;
       contents.notListed = r.notListed;
       contents.limits = r.limits;
+      if (r.stuffed.length) {
+        const n = r.stuffed.reduce((k, x) => k + x[1] - x[0], 0);
+        const label = fmt(n) + ' bytes of data inside the Authenticode certificate table after the signature: the signed hash leaves that table out, so data added there keeps the signature valid (CVE-2013-3900)';
+        pushIOC(findings, { type: IOC.PATTERN, value: label, severity: 'medium', bucket: 'externalRefs' });
+        escalateRisk(findings, 'medium', 'data hidden after the Authenticode signature');
+      }
+      if (r.tooLarge.length) {
+        analysisIncomplete(findings, (r.tooLarge.length === 1 ? 'a file it carries was' : r.tooLarge.length + ' files it carries were') + ' too large to analyse: ' + r.tooLarge.slice(0, 3).join(', ') + (r.tooLarge.length > 3 ? ' and ' + (r.tooLarge.length - 3) + ' more' : ''),
+          'over the ' + fmt(lim('INNER_MAX_FILE_BYTES', 32 * 1024 * 1024)) + ' bytes the contents scan analyses of one file', 'info');
+      }
     } catch (e) {
       if (e && e.name === 'AbortError') throw e;
       analysisIncomplete(findings, 'what the program carries in its resources and past its image was not listed', e.message, 'medium');
     }
+    // Every file a program carries, whoever listed it: an archive among
+    // them is rated by what its files do, not by their names.
+    if (Array.isArray(findings._innerFiles)) for (const e of findings._innerFiles) if (e) e.carried = true;
 
     // 3. The caps. The archive budget: an entry for each member, and the
-    // bytes the contents scan may read of it.
+    // bytes the contents scan may read of it (none for one it skips).
     const budget = h.budget !== undefined ? h.budget
       : ((typeof window !== 'undefined' && window.app && window.app._archiveBudget) || null);
     const maxBytes = lim('INNER_MAX_FILE_BYTES', 32 * 1024 * 1024);
     if (budget && typeof budget.consume === 'function') {
       for (let i = 0; i < mine.length; i++) {
-        if (budget.consume(1, mine[i].size <= maxBytes ? mine[i].size : 0)) continue;
+        if (budget.consume(1, mine[i].size <= maxBytes && !mine[i].skip ? mine[i].size : 0)) continue;
         const cut = mine.slice(i);
         mine = mine.slice(0, i);
         const paths = new Set(cut.map(e => e.path));
@@ -525,8 +947,10 @@ const ExeContents = (() => {
         break;
       }
     }
+    // The readers' files first (each reader knows which of its files hold
+    // the program), then these: programs, other files, data.
     const others = Array.isArray(findings._innerFiles) ? findings._innerFiles : [];
-    let all = mine.concat(others);
+    let all = others.concat(mine);
     const max = lim('EXE_MAX_MEMBERS', 2000);
     if (all.length > max) {
       analysisIncomplete(findings, 'the files it carries were listed only in part', fmt(all.length) + ' files; the first ' + fmt(max) + ' are listed for the contents scan', 'info');
@@ -560,22 +984,41 @@ const ExeContents = (() => {
 
   // A universal Mach-O's regions past what is read: the parsed slice's
   // bytes after its image, gaps between slices, bytes after the last
-  // slice; and its other slices, said. `relEnd` is the parsed slice's
-  // image end relative to its start.
-  function fatRegions(fat, preferred, relEnd, length) {
+  // slice, and the other architectures' slices (each a file of its own).
+  // A fat entry is a slice when its bytes are a Mach-O of the CPU it names
+  // and overlap neither the header nor another slice; an entry that is
+  // not one covers nothing (its bytes are listed where they fall) and is
+  // said. `relEnd` is the parsed slice's image end relative to its start.
+  function fatRegions(fat, preferred, relEnd, bytes) {
+    const length = bytes.length;
     const regions = [];
     const slices = [];
-    const covered = [[0, 8 + 20 * (fat.arches || []).length]];
-    for (const a of fat.arches || []) {
+    const head = 8 + 20 * (fat.arches || []).length;
+    const covered = [[0, head]];
+    const thin = (s, cpu) => {
+      if (s + 28 > length) return false;
+      const m = u32le(bytes, s);
+      if (m === 0xFEEDFACE || m === 0xFEEDFACF) return u32le(bytes, s + 4) === (cpu >>> 0);
+      if (m === 0xCEFAEDFE || m === 0xCFFAEDFE) return ((bytes[s + 4] << 24) | (bytes[s + 5] << 16) | (bytes[s + 6] << 8) | bytes[s + 7]) >>> 0 === (cpu >>> 0);
+      return false;
+    };
+    const arches = (fat.arches || []).slice().sort((a, b) => (a.offset >>> 0) - (b.offset >>> 0));
+    for (const a of arches) {
       const s = a.offset >>> 0, e = Math.min(length, s + (a.size >>> 0));
       if (!(e > s)) continue;
+      const cpu = a.cputypeStr || 'other';
+      const clash = covered.some(([cs, ce]) => s < ce && e > cs);
+      if (clash || !thin(s, a.cputype)) {
+        slices.push({ what: 'the entry for the ' + cpu + ' slice', offset: s, size: e - s,
+          why: clash ? 'it overlaps the universal header or another slice: no slice, its bytes are listed where they fall' : 'its bytes are not a Mach-O for that CPU: no slice, its bytes are listed where they fall' });
+        continue;
+      }
+      covered.push([s, e]);
       if (a === preferred) {
         const tail = s + (relEnd > 0 ? relEnd : e - s);
-        if (tail < e) regions.push([tail, e, 'past the image of the ' + (a.cputypeStr || 'parsed') + ' slice']);
-        covered.push([s, e]);
+        if (tail < e) regions.push([tail, e, 'past the image of the ' + cpu + ' slice']);
       } else {
-        covered.push([s, e]);
-        slices.push({ what: 'the ' + (a.cputypeStr || 'other') + ' slice', offset: s, size: e - s, why: 'another architecture\'s build of the program: Loupe analyses one slice' });
+        regions.push([s, e, 'the ' + cpu + ' build', '[slice] ' + clean(cpu, 'other'), 'slice']);
       }
     }
     const lastEnd = Math.max(...covered.map(c => c[1]));
@@ -587,7 +1030,7 @@ const ExeContents = (() => {
     return { regions, slices };
   }
 
-  return Object.freeze({ apply, list, detect, fatRegions, clean, signature, SOURCE_LABEL, READER_LABEL });
+  return Object.freeze({ apply, list, detect, fatRegions, clean, signature, coffSymbols, textKind, SOURCE_LABEL, READER_LABEL });
 })();
 
 if (typeof window !== 'undefined') window.ExeContents = ExeContents;
