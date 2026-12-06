@@ -22,7 +22,8 @@
 // --------------------
 //   in (single):
 //        { buffer: ArrayBuffer (transferred), source: string,
-//          formatTag?: string }   // Loupe-detected file format
+//          formatTag?: string,    // Loupe-detected file format
+//          programData?: true }   // a program's own data (`!program-data`)
 //   in (multi — decoded-payload pass, see src/decoded-yara-filter.js):
 //        { mode: 'multi',
 //          source:    string,             // YARA rule source
@@ -145,7 +146,7 @@ self.onmessage = function (ev) {
     const scanErrors = [];
     const results = YaraEngine.scan(buffer, rules, {
       errors: scanErrors,
-      context: { formatTag },
+      context: { formatTag, programData: msg.programData === true },
     });
     const t2 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
 

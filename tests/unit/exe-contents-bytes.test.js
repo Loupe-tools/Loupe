@@ -328,13 +328,26 @@ test('an appended ZIP claims its entries and directory; a program between entrie
   const built = P.pe(Object.assign({}, MANIFEST, { overlay: z }));
   const r = RenderRoute._readZip({}, ab(built.bytes), { id: 'pe', via: 'magic' });
   assert.ok(r && r.claims && r.claims.length >= 2, 'the ZIP is read and its spans claimed');
-  assert.ok(r.members[0].carried, 'the archive a program carries says so');
+  // Any ZIP tool opens the file as this archive: it is rated as one,
+  // names and all, unless a reader read the program as its unpacker.
+  assert.equal(r.appended, r.members[0]);
+  assert.ok(!r.members[0].carried);
   const f = analyse(built.bytes, { claims: r.claims });
   const ov = members(f, 'overlay');
   assert.equal(ov.length, 1);
   assert.equal(ov[0].size, PAYLOAD.length);
   assert.ok(isPE(ov[0]));
   assert.match(said(f), /a ZIP archive, read as ZIP readers read it .*\| read by ZIP readers/);
+  // The archive goes before the pieces the program's listing found, so
+  // they cannot push it past the contents scan's limit.
+  RenderRoute._applyZip(f, r);
+  assert.deepEqual(plain(f._innerFiles.map(e => e.path)), ['[ZIP archive at byte ' + built.overlayAt + ']', ov[0].path]);
+  assert.ok(!f._innerFiles[0].carried);
+  // py2exe's modules are in the zip appended to it: that archive is the
+  // program's own.
+  const r3 = RenderRoute._readZip({}, ab(built.bytes), { id: 'pe', via: 'magic' });
+  RenderRoute._applyZip(Object.assign(analyse(built.bytes, { claims: r3.claims }), { pythonInfo: { packer: 'py2exe', script: { offset: 1, size: 1 }, zipPath: '' } }), r3);
+  assert.equal(r3.members[0].carried, true);
   // Without anything between: nothing listed.
   const z2 = zip([{ name: 'readme.txt', data: Buffer.from('read me first, please') }]);
   const b2 = P.pe(Object.assign({}, MANIFEST, { overlay: z2 })).bytes;
@@ -508,7 +521,7 @@ test('a .rsrc with virtual size 0, or a raw pointer the loader rounds down, is r
   built.bytes.writeUInt32LE(0x7000000, 0x40 + 24 + 96 + 16);
   f = analyse(built.bytes);
   assert.match(f.exeInfo.contents.limits.join(' '), /resource directory the header names \(RVA 0x7000000\) is in no bytes of the file the loader maps/);
-  assert.ok(f.incomplete.some(x => /resource directory/.test(x.what)));
+  assert.ok(f.incomplete.some(x => /read only in part/.test(x.what) && /resource directory/.test(x.why)));
 });
 
 // ── 9. Bytes inside the image no structure covers ────────────────────────
@@ -861,7 +874,7 @@ test('a leaf inside a structure that is not listed is listed itself', () => {
   assert.equal(r.length, 1);
   assert.equal(r[0].path, '[resource] RCDATA/2');
   assert.ok(isPE(r[0]));
-  assert.match(said(f), /1 ICON resource \| a structure the loader/);
+  assert.match(said(f), /1 ICON resource \| a type the loader or the user interface reads: not listed unless/);
 });
 
 test('Mach-O: bytes between segments, and after a code signature its load command stretches over, are listed', () => {
@@ -913,8 +926,9 @@ test('hostile shapes stay bounded: 65,535 sections with gaps, 50,000 claims with
   let f = bare();
   let t = timed(() => ExeContents.apply(f, bytes, { format: 'pe', pe, overlay: null, claims: [], budget: null }));
   assert.ok(t.ms < 10000, 'sections: ' + t.ms + ' ms');
-  assert.equal(members(f).length, L.EXE_MAX_MEMBERS);
-  assert.match(said(f), /more stretches of bytes \(\d[\d,]* stretches\) \| not listed: past the 2,000/);
+  // Small pieces of one kind: the 64 largest listed, the rest counted.
+  assert.equal(f.exeInfo.contents.listed.filter(x => /^data, entropy/.test(x.what)).length, 64);
+  assert.match(said(f), /\d[\d,]* more pieces of data under 16,384 bytes \| not listed: the 64 largest of their kind are/);
   // 50,000 claimed ranges with 20 bytes between each, past the image.
   const ov = new Uint8Array(rnd(50000 * 40, 22));
   const claims = [];

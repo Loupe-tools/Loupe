@@ -1394,6 +1394,8 @@ extendApp({
     // plaintext). Threaded into both worker and sync paths so rule
     // conditions can use `is_*` predicates and `meta: applies_to` gates.
     const formatTag = (cr && typeof cr.formatTag === 'string') ? cr.formatTag : null;
+    // A program's own data, opened from its listing (src/exe-contents.js).
+    const programData = !!(cr && cr.programData === true);
     const wm  = window.WorkerManager;
     const useWorker = !!(wm && wm.workersAvailable && wm.workersAvailable());
 
@@ -1440,7 +1442,7 @@ extendApp({
           const scanErrors = [];
           const results = YaraEngine.scan(buf, rules, {
             errors: scanErrors,
-            context: { formatTag },
+            context: { formatTag, programData },
           });
           onSuccess(results, scanErrors);
         } catch (e) {
@@ -1459,7 +1461,7 @@ extendApp({
       let copy;
       try { copy = buf.slice(0); } catch (_) { copy = null; }
       if (copy) {
-        wm.runYara(copy, source, { formatTag }).then((out) => {
+        wm.runYara(copy, source, { formatTag, programData }).then((out) => {
           onSuccess((out && out.results) || [], (out && out.scanErrors) || []);
         }).catch((err) => {
           if (err && err.message === 'workers-unavailable') { runSync(); return; }
@@ -1738,7 +1740,7 @@ extendApp({
     let copy;
     try { copy = buf.slice(0); } catch (_) { return; }
     const formatTag = (typeof cr.formatTag === 'string') ? cr.formatTag : null;
-    const promise = wm.runYara(copy, source, { formatTag });
+    const promise = wm.runYara(copy, source, { formatTag, programData: cr.programData === true });
     // Rejections are handled by whoever consumes it; never unhandled.
     promise.catch(() => {});
     this._autoYaraEarly = { cr, buf, source, promise };
@@ -1761,6 +1763,8 @@ extendApp({
     // and `meta: applies_to` short-circuits in the engine. Captured here
     // and threaded into both worker and sync paths.
     const formatTag = (typeof cr.formatTag === 'string') ? cr.formatTag : null;
+    // A program's own data, opened from its listing (src/exe-contents.js).
+    const programData = cr.programData === true;
 
     const wm = window.WorkerManager;
     const useWorker = !!(wm && wm.workersAvailable && wm.workersAvailable());
@@ -1788,7 +1792,7 @@ extendApp({
           const fileName = (this._fileMeta && this._fileMeta.name) || '';
           this._renderSidebar(fileName, null);
         }
-        (prefetched || wm.runYara(copy, source, { formatTag })).then((out) => {
+        (prefetched || wm.runYara(copy, source, { formatTag, programData })).then((out) => {
           this._yaraScanInProgress = false;
           const results = (out && out.results) || [];
           this._yaraResults = results;
@@ -1799,7 +1803,7 @@ extendApp({
           if (err && err.message === 'workers-unavailable') {
             // Late veto — `_autoYaraScanSync` will own the in-progress
             // flag from this point onwards.
-            this._autoYaraScanSync(buf, source, formatTag);
+            this._autoYaraScanSync(buf, source, formatTag, programData);
             return;
           }
           // A newer file load (or `_loadFile`'s entry-point cancel) has
@@ -1820,7 +1824,7 @@ extendApp({
     }
 
     // ── Synchronous fallback path ──────────────────────────────────────────
-    this._autoYaraScanSync(buf, source, formatTag);
+    this._autoYaraScanSync(buf, source, formatTag, programData);
   },
 
   /** Synchronous main-thread fallback for `_autoYaraScan`. Used when
@@ -1832,7 +1836,7 @@ extendApp({
    *  `formatTag` is forwarded into `YaraEngine.scan(..., {context})` so
    *  format-aware rule features (`is_*`, `meta: applies_to`) work
    *  identically to the worker path. */
-  _autoYaraScanSync(buf, source, formatTag) {
+  _autoYaraScanSync(buf, source, formatTag, programData) {
     const size = (buf && buf.byteLength) || 0;
     if (size > PARSER_LIMITS.SYNC_YARA_FALLBACK_MAX_BYTES) {
       // Size-cap skip is a terminal branch — clear any in-progress flag
@@ -1873,7 +1877,7 @@ extendApp({
         return;
       }
       const results = YaraEngine.scan(buf, rules, {
-        context: { formatTag: formatTag || null },
+        context: { formatTag: formatTag || null, programData: programData === true },
       });
       this._yaraScanInProgress = false;
       this._yaraResults = results;

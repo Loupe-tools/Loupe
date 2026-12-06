@@ -54,10 +54,12 @@ const ExeContentsView = (() => {
         }
         if (!data) return;
         // The name it is analysed under (a resource's name does not pick
-        // its analyser), and carried by a program: as the contents scan.
+        // its analyser), carried by a program, the program's own data: as
+        // the contents scan.
         const name = e.name || a.path.split('/').pop() || 'member';
         const file = new File([data], name, { type: 'application/octet-stream' });
         if (e.carried === true) file._loupeCarried = true;
+        if (e.ownData === true) file._loupeOwnData = true;
         const host = anchorRef() || document.body;
         host.dispatchEvent(new CustomEvent('open-inner-file', { bubbles: true, detail: file }));
       },

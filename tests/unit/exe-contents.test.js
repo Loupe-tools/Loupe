@@ -98,7 +98,7 @@ test('which resources are files: magic anywhere, data from 16 KiB in RCDATA / na
   const blob = f.exeInfo.contents.listed.find(x => x.path.endsWith('BLOB'));
   assert.match(blob.what, /^data, entropy [67]\.\d\d$/);
   const t = saidText(f);
-  assert.match(t, /1 ICON resource \| a structure the loader or the user interface reads/);
+  assert.match(t, /1 ICON resource \| a type the loader or the user interface reads: not listed unless it holds a recognised file or ASCII or UTF-8 text/);
   assert.match(t, /1 MANIFEST resource/);
   assert.match(t, /1 VERSION resource/);
   assert.match(t, /1 smaller resource with no file's magic \| under 16,384 bytes and not text/);
@@ -130,7 +130,7 @@ test('one blob under many names, places and languages is listed once', () => {
   // 256 names are read per type (the cap is said); 255 others are aliases.
   assert.equal(f.exeInfo.contents.listed[0].aliases, 255);
   assert.match(f.exeInfo.contents.limits.join(' '), /lists 300 resources; the first 256 were read/);
-  assert.ok((f.incomplete || []).some(x => /resource directory was read only in part/.test(x.what)));
+  assert.ok((f.incomplete || []).some(x => /what the program carries was read only in part/.test(x.what)));
 
   // The same bytes at two places: one member. Two languages with
   // different bytes: both, the language in the path.
@@ -184,7 +184,7 @@ test('hostile directories: loops, a fourth level, a million declared leaves, lie
   f = analyse(P.pe({ rsrcRaw: wide }).bytes);
   assert.ok(f._ms < 5000, 'a million declared leaves are bounded: ' + f._ms + ' ms');
   assert.match(f.exeInfo.contents.limits.join(' '), /65535 resource types; the first 128 were read/);
-  assert.ok((f.incomplete || []).some(x => /resource directory was read only in part/.test(x.what)));
+  assert.ok((f.incomplete || []).some(x => /what the program carries was read only in part/.test(x.what)));
 
   // Sizes past the file, data entries past the file, empty leaves: said.
   const tree = [{ type: 10, names: [
@@ -279,7 +279,7 @@ test('the overlay: every size; padding and signatures said; a header that lies a
   const m = (f._innerFiles || []).filter(e => e.source === 'overlay');
   assert.equal(m.length, 1);
   assert.equal(m[0].size, payload.length);
-  assert.equal(f.exeInfo.contents.listed[0].what, 'PE Executable');
+  assert.equal(f.exeInfo.contents.listed[0].what, 'PE Executable — in the certificate table, where no entry reads');
 });
 
 test('the COFF symbol table and what a reader claimed are not listed again', () => {

@@ -479,6 +479,9 @@ window.WorkerManager = (function () {
     const formatTag = (opts && typeof opts.formatTag === 'string') ? opts.formatTag : null;
     const payload = { buffer, source };
     if (formatTag) payload.formatTag = formatTag;
+    // A program's own data (src/exe-contents.js): rules that opt out of
+    // it with `!program-data` are skipped.
+    if (opts && opts.programData === true) payload.programData = true;
     return _runWorkerJob({
       channel:   (opts && opts.inner) ? 'yaraInner' : 'yara',
       bundleSrc: typeof __YARA_WORKER_BUNDLE_SRC !== 'undefined' ? __YARA_WORKER_BUNDLE_SRC : '',

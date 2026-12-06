@@ -472,6 +472,12 @@ extendApp({
       // rated by what its files do, not by their names. Only a container's
       // listing sets it; a file handed to Loupe never has it.
       if (entry.carried === true) file._loupeCarried = true;
+      // Bytes of a program that are no recognised format: the program's
+      // own data (src/exe-contents.js). The rules for an executable hidden
+      // inside a file of another kind do not apply to them (YARA's
+      // `!program-data`), and a weak magic in them picks no analyser
+      // (RenderRoute.run). Only a program's listing sets it.
+      if (entry.ownData === true) file._loupeOwnData = true;
       // The report node's hashes, computed off the main thread while the
       // file is analysed (WebCrypto copies the bytes when it is called).
       const digests = InnerScan.digests(new Uint8Array(buffer)).catch((e) => {
@@ -685,7 +691,8 @@ extendApp({
       const yaraBuf = cr.yaraBuffer || (text ? new TextEncoder().encode(text).buffer : buffer);
       const source = this._getAllYaraSource();
       if (!source || !yaraBuf) return;
-      const context = { formatTag: format || null };
+      // A program's own data: the rules that opt out of it are skipped.
+      const context = { formatTag: format || null, programData: !!(result && result.programData === true) };
       let results = null;
       let sync = !workers;
       if (!sync) {
@@ -693,7 +700,7 @@ extendApp({
           // The worker takes ownership of what it is sent; the file's own
           // bytes are still needed (a nested container reads from them).
           const send = yaraBuf === buffer ? yaraBuf.slice(0) : yaraBuf;
-          const out = await wm.runYara(send, source, { formatTag: context.formatTag, inner: true });
+          const out = await wm.runYara(send, source, { formatTag: context.formatTag, programData: context.programData, inner: true });
           results = out.results || [];
         } catch (e) {
           if (e && e.message === 'superseded') throw e;

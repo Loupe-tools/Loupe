@@ -151,6 +151,7 @@ const RenderRoute = {
       analyzer: null,
       dispatchId: null,
       formatTag: null,        // YARA `is_*` / `applies_to` host hint
+      programData: false,     // a program's own data (YARA `program-data`)
     };
   },
 
@@ -239,11 +240,13 @@ const RenderRoute = {
     const sizeOf = (entries) => entries.reduce((n, x) => n + (x.usize || 0), 0);
     if (onTop) {
       member('ZIP archive at byte ' + res.start, sizeOf(res.entries), archive(res.entries));
-      // A program's own listing of what it carries leaves the bytes ZIP
-      // readers read (its entries, its directory) to this member and
-      // lists what lies between them (src/exe-contents.js). An archive a
-      // program carries is rated by what its files do.
-      if (EXE_IDS.has(decision.id)) out.members[out.members.length - 1].carried = true;
+      // Any ZIP tool opens the file as this archive: it is rated as the
+      // archive it is (its names too), unless a reader read the program
+      // as its unpacker (`_applyZip`). A program's own listing of what it
+      // carries leaves the bytes ZIP readers read (its entries, its
+      // directory) to this member and lists what lies between them
+      // (src/exe-contents.js).
+      if (EXE_IDS.has(decision.id)) out.appended = out.members[out.members.length - 1];
       const path = '[ZIP archive at byte ' + res.start + ']';
       out.claims = (res.spans || []).map(([s, e]) => ({ start: s, end: e, by: 'zip', label: 'a ZIP archive, read as ZIP readers read it', path }));
     } else if (res.rebuilt || res.prefix) {
@@ -279,6 +282,9 @@ const RenderRoute = {
   // Programs whose own listing (src/exe-contents.js) reads around an
   // archive appended to them.
   EXE_IDS: Object.freeze(new Set(['pe', 'elf', 'macho'])),
+  // The `source` of the pieces that listing finds itself (resources,
+  // bytes outside the image, other architectures), after the readers'.
+  EXE_OWN_SOURCES: Object.freeze(new Set(['resource', 'overlay', 'slice'])),
 
   /** Where a PE's sections end in the file (0 when it is not a PE). */
   _peImageEnd(b) {
@@ -326,10 +332,22 @@ const RenderRoute = {
       if ((rank[r.severity] || 0) >= rank.medium) escalateRisk(findings, r.severity);
     }
     for (const x of z.incomplete) analysisIncomplete(findings, x.what, x.why, 'medium');
+    // The ZIP appended to a program is the program's own (rated by what
+    // its files do, not their names) only when a reader read the program
+    // as that archive's unpacker: py2exe, whose modules are in a zip
+    // appended to it.
+    const py = findings.pythonInfo;
+    if (z.appended && py && py.packer === 'py2exe' && py.script && !py.zipPath) z.appended.carried = true;
     if (z.members.length) {
       const have = Array.isArray(findings._innerFiles) ? findings._innerFiles : [];
       const paths = new Set(have.map(e => e && e.path));
-      findings._innerFiles = have.concat(z.members.filter(m => !paths.has(m.path)));
+      const add = z.members.filter(m => !paths.has(m.path));
+      // A program's listing (src/exe-contents.js): the readers' files,
+      // then the archives ZIP readers read, then the pieces the listing
+      // found itself, so pieces cannot push the archive past the
+      // contents scan's limit.
+      const at = findings.exeInfo ? have.findIndex(e => e && RenderRoute.EXE_OWN_SOURCES.has(e.source)) : -1;
+      findings._innerFiles = at >= 0 ? have.slice(0, at).concat(add, have.slice(at)) : have.concat(add);
     }
   },
 
@@ -435,6 +453,14 @@ const RenderRoute = {
     if (typeof LoupeLazy !== 'undefined') LoupeLazy.ensure('hljs');
     rctx = rctx || RendererRegistry.makeContext(file, buffer);
     let decision = RendererRegistry.detect(rctx);
+    // A piece of a program its listing found no format in (src/exe-
+    // contents.js, `ownData`; only a program's listing sets it): a weak
+    // magic (an OpenPGP packet tag, a DER sequence: a few bytes any data
+    // can show) that the listing did not count picks no analyser.
+    const ownData = !!(file && file._loupeOwnData === true);
+    if (ownData && decision.via === 'magic' && typeof ExeContents !== 'undefined' && ExeContents.WEAK_IDS.has(decision.id)) {
+      decision = { id: 'plaintext', entry: RendererRegistry.ENTRIES.find(r => r.id === 'plaintext'), via: 'fallback' };
+    }
     // What ZIP readers see in these bytes (src/zip-recover.js). A damaged
     // or prefixed archive is handed to its analyser rebuilt, and detected
     // again from what it holds; content some reader shows that the archive
@@ -698,6 +724,7 @@ const RenderRoute = {
     result.analyzer = analyzer;
     result.dispatchId = dispatchId;
     result.formatTag = formatTag;
+    result.programData = ownData;
 
     return result;
   },
