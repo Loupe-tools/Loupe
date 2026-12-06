@@ -318,10 +318,13 @@ class EncodedContentDetector {
     { prefix: 'TVpQ', desc: 'PE executable (MZ variant)' },
     { prefix: 'TVro', desc: 'PE executable (MZ variant)' },
     { prefix: 'H4sI', desc: 'Gzip compressed' },
-    { prefix: 'eJw',  desc: 'Zlib compressed (default)' },
-    { prefix: 'eNo',  desc: 'Zlib compressed (best)' },
-    { prefix: 'eAE',  desc: 'Zlib compressed (no/low)' },
-    { prefix: 'eF4',  desc: 'Zlib compressed (fast)' },
+    // A zlib header's two bytes are 16 bits; the third character of their
+    // Base64 holds two bits of the first deflate byte, so each level is
+    // four prefixes.
+    ...['eJw', 'eJx', 'eJy', 'eJz'].map(prefix => ({ prefix, desc: 'Zlib compressed (default)' })),
+    ...['eNo', 'eNp', 'eNq', 'eNr'].map(prefix => ({ prefix, desc: 'Zlib compressed (best)' })),
+    ...['eAE', 'eAF', 'eAG', 'eAH'].map(prefix => ({ prefix, desc: 'Zlib compressed (no/low)' })),
+    ...['eF4', 'eF5', 'eF6', 'eF7'].map(prefix => ({ prefix, desc: 'Zlib compressed (fast)' })),
     { prefix: 'UEsD', desc: 'ZIP archive (PK)' },
     { prefix: 'JVBE', desc: 'PDF document (%PDF)' },
     { prefix: '0M8R', desc: 'OLE/CFB document' },
@@ -356,6 +359,12 @@ class EncodedContentDetector {
     // bytes. The synthetic XOR finding is emitted from inside
     // `_processCandidate`. See src/decoders/xor-bruteforce.js.
     this._scanText = (typeof textContent === 'string') ? textContent : '';
+
+    // The budget shared by the whole recursion (see below): created here,
+    // so that the primary finders' carrier probes (`_carrierEvidence`)
+    // count on it too; its clock starts after them.
+    const isRootScan = !this._finderBudget;
+    if (isRootScan) this._finderBudget = { start: 0, ms: 0, exhausted: false, reason: null };
 
     // ── Primary finders: tight patterns, always run. ────────────────────
 
@@ -392,10 +401,9 @@ class EncodedContentDetector {
     // `isRootScan` is true only for the outermost detector — used below
     // to gate the single-stub diagnostic emission so child detectors
     // don't duplicate the breadcrumb at every recursion depth.
-    const isRootScan = !this._finderBudget;
     if (isRootScan) {
-      const startNow = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-      this._finderBudget = { start: startNow, ms: finderBudgetMs, exhausted: false, reason: null };
+      this._finderBudget.start = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      this._finderBudget.ms = finderBudgetMs;
     }
     const budget          = this._finderBudget;
     const oversize        = (typeof textContent === 'string') && textContent.length > finderMaxBytes;
@@ -403,7 +411,7 @@ class EncodedContentDetector {
       budget.reason = `Encoded-content secondary scan skipped: text size ${textContent.length.toLocaleString()} bytes exceeds finder cap of ${finderMaxBytes.toLocaleString()} bytes`;
     }
 
-    const _runFinder = (fn) => {
+    const _runFinder = (fn, text) => {
       if (oversize || budget.exhausted) return [];
       const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
       if (now - budget.start > budget.ms) {
@@ -414,7 +422,7 @@ class EncodedContentDetector {
         return [];
       }
       try {
-        return fn.call(this, textContent, context) || [];
+        return fn.call(this, text === undefined ? textContent : text, context) || [];
       } catch (err) {
         // Treat any per-finder failure (regex backtracking abort, etc.)
         // as a "skip the rest" signal — we'd rather lose secondary
@@ -438,7 +446,7 @@ class EncodedContentDetector {
     const fmt = context && context.formatTag;
     const skipScriptFinders = (fmt === 'pe' || fmt === 'elf' || fmt === 'macho' || fmt === 'filterlist')
       && !this._aggressive && !this._bruteforce;
-    const _runScriptFinder = (fn) => (skipScriptFinders ? [] : _runFinder(fn));
+    const _runScriptFinder = (fn, text) => (skipScriptFinders ? [] : _runFinder(fn, text));
     // A finder for one language's syntax (PowerShell variables, bash
     // quoting, Python aliases, PHP backticks, AppleScript) reads another
     // language's ordinary code as that obfuscation: a JavaScript template
@@ -450,11 +458,15 @@ class EncodedContentDetector {
     // untagged text (`plaintext`) gets them all.
     const SCRIPT_TAGS = EncodedContentDetector.SCRIPT_TAGS;
     const _text = typeof textContent === 'string' ? textContent : '';
-    const _runLangFinder = (fn, langs, launches) => {
+    const _runLangFinder = (fn, langs, launches, text) => {
       if (fmt && SCRIPT_TAGS.has(fmt) && !langs.includes(fmt) && !this._aggressive && !this._bruteforce
           && !(launches && launches.test(_text))) return [];
-      return _runScriptFinder(fn);
+      return _runScriptFinder(fn, text);
     };
+    // What the script evaluators read: the text with the HTTP heads of a
+    // capture saved as text blanked (`SecondHand`), at the same offsets.
+    // The other finders read it whole.
+    const evalText = (typeof SecondHand !== 'undefined' && typeof textContent === 'string') ? SecondHand.blankHttp(textContent) : textContent;
     // PHP runs only between its open tags, so untagged text (Markdown's
     // inline `code`, a source map's template literals) without one is not
     // read as PHP. A decoded payload is still scanned for it: the PHP
@@ -541,23 +553,23 @@ class EncodedContentDetector {
     // `_processScriptEvalCandidate` (script-eval.js), which keeps one only
     // when it reveals something the source does not say.
     const vbsEvalCandidates = (typeof this._findVbsObfuscationCandidates === 'function')
-      ? _runLangFinder(this._findVbsObfuscationCandidates, ['vbs', 'vba'], /\b(?:wscript|cscript|mshta)(?:\.exe)?\b|\bvbscript:/i)
+      ? _runLangFinder(this._findVbsObfuscationCandidates, ['vbs', 'vba'], /\b(?:wscript|cscript|mshta)(?:\.exe)?\b|\bvbscript:/i, evalText)
       : [];
     // JScript / JavaScript evaluator (jscript-obfuscation.js), the same
     // contract, whatever the sniff called the text: the evaluator reads it
     // and runs only when it reads as JavaScript (a WSH dropper is often
     // tagged plain text, bash or VBScript by its first lines).
     const jsEvalCandidates = (typeof this._findJScriptObfuscationCandidates === 'function')
-      ? _runScriptFinder(this._findJScriptObfuscationCandidates)
+      ? _runScriptFinder(this._findJScriptObfuscationCandidates, evalText)
       : [];
     // PowerShell evaluator (ps-obfuscation.js), the same contract.
     const psEvalCandidates = (typeof this._findPowerShellObfuscationCandidates === 'function')
-      ? _runLangFinder(this._findPowerShellObfuscationCandidates, ['ps1'], /\b(?:powershell|pwsh)(?:\.exe)?\b/i)
+      ? _runLangFinder(this._findPowerShellObfuscationCandidates, ['ps1'], /\b(?:powershell|pwsh)(?:\.exe)?\b/i, evalText)
       : [];
     // cmd.exe reader (cmd-eval.js), the same contract. A command line that
     // starts cmd.exe or PowerShell is cmd.exe's, whatever it is tagged.
     const cmdEvalCandidates = (typeof this._findCmdEvalCandidates === 'function')
-      ? _runLangFinder(this._findCmdEvalCandidates, ['bat'], /^\s*["']?(?:[A-Za-z]:\\[^\r\n"]*\\)?(?:cmd|powershell|pwsh)(?:\.exe)?["']?(?=[\s,;/"^]|$)/i)
+      ? _runLangFinder(this._findCmdEvalCandidates, ['bat'], /^\s*["']?(?:[A-Za-z]:\\[^\r\n"]*\\)?(?:cmd|powershell|pwsh)(?:\.exe)?["']?(?=[\s,;/"^]|$)/i, evalText)
       : [];
     // Interleaved-separator finder (`$\x00W\x00C\x00=…`, `a.b.c.d…`,
     // `&#0;A&#0;B…`). Defensively guarded so a missing prototype method
@@ -645,7 +657,9 @@ class EncodedContentDetector {
       const hEnd = h.offset + h.length;
       const swallowed = b64Candidates.some(b => {
         if (!(h.offset >= b.offset && hEnd <= (b.offset + b.length))) return false;
-        const bRaw = b.raw || '';
+        // A `0x` before the digits is hex's own prefix, not Base64
+        // (AutoIt's `BinaryToString("0x4D5A…")`, an `eth_call` answer).
+        const bRaw = (b.raw || '').replace(/^0[xX]/, '');
         return _NON_HEX_B64_CHAR.test(bRaw);
       });
       if (!swallowed) _hexFiltered.push(h);
@@ -765,7 +779,7 @@ class EncodedContentDetector {
       if (result) findings.push(result);
     }
     for (const cand of vbsEvalCandidates.concat(jsEvalCandidates, psEvalCandidates, cmdEvalCandidates)) {
-      const result = await this._processScriptEvalCandidate(cand, textContent);
+      const result = await this._processScriptEvalCandidate(cand, evalText);
       if (result) findings.push(result);
     }
     // The evaluators' stops and skips that no finding shows (script-eval.js).
@@ -996,9 +1010,13 @@ class EncodedContentDetector {
             }
           }
 
+          // What the layers inside found counts for this one (and so for
+          // the carrier above it): a script in Base64 of gzip is as bad as
+          // the script.
+          const decompSevAll = EncodedContentDetector._propagateInnerFindings(decompSev, decompIocs, decompInner);
           syntheticDecompFinding = {
             type: 'encoded-content',
-            severity: decompSev,
+            severity: decompSevAll,
             encoding: decompResult.format || 'decompressed',
             offset: 0,
             length: decompData.length,

@@ -258,6 +258,218 @@ Object.assign(EncodedContentDetector.prototype, {
   },
 });
 
+// ── Carrier evidence ─────────────────────────────────────────────────────
+//
+// What a carrier decodes to can be evidence enough to keep it, whatever its
+// entropy, its length or what surrounds it: a gzip or zlib stream whose
+// start inflates cleanly to text or to a known format, or bytes that start
+// with an executable's, an archive's or a document's magic. Hex, Base64,
+// Base32 and byte arrays of compressed or packed bytes fail every other
+// gate (their characters are a random blob's, nothing printable shows),
+// and a hash, a key, an identifier or minified data does not pass this
+// one. The check reads a prefix only: CARRIER_PROBE_BYTES decoded, and at
+// most CARRIER_PROBE_IN bytes of deflate input; a file's scan inflates at
+// most CARRIER_PROBE_MAX such prefixes (counted on the shared finder
+// budget), past which no new carrier is kept on this evidence.
+const CARRIER_PROBE_BYTES = 1024;
+const CARRIER_PROBE_IN = 256;
+const CARRIER_PROBE_MAX = 2048;
+// The first bytes of everything below: gzip, zlib, MZ, a Java class, and
+// the magics' first bytes.
+const CARRIER_LEADS = new Set([0x1F, 0x78, 0x4D, 0xCA, 0x7F, 0xCF, 0x50, 0x37, 0x52, 0xD0, 0x25]);
+// Formats `_classify` names, by a magic long enough not to happen by chance.
+// MZ is a PE only with its `PE\0\0` where e_lfanew points; a Java class
+// only with a class-file version (a fat Mach-O has the same four bytes).
+const CARRIER_MAGICS = [
+  [[0x7F, 0x45, 0x4C, 0x46], 'ELF executable'],
+  [[0xCF, 0xFA, 0xED, 0xFE], 'Mach-O executable'],
+  [[0x50, 0x4B, 0x03, 0x04], 'ZIP archive'],
+  [[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C], '7-Zip archive'],
+  [[0x52, 0x61, 0x72, 0x21, 0x1A, 0x07], 'RAR archive'],
+  [[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1], 'OLE document'],
+  [[0x25, 0x50, 0x44, 0x46, 0x2D], 'PDF document'],
+];
+
+Object.assign(EncodedContentDetector.prototype, {
+  // Evidence from the first decoded bytes of a carrier (`bytes`, a prefix
+  // of at most CARRIER_PROBE_BYTES): a short description, or null.
+  _carrierEvidence(bytes, depth) {
+    if (!bytes || bytes.length < 8 || (depth | 0) > 3) return null;
+    const b0 = bytes[0], b1 = bytes[1];
+    if (b0 === 0x4D && b1 === 0x5A && bytes.length >= 0x40) {
+      const e = (bytes[0x3C] | (bytes[0x3D] << 8) | (bytes[0x3E] << 16)) + (bytes[0x3F] << 24 >>> 0);
+      if (e >= 0x40 && e + 4 <= bytes.length && bytes[e] === 0x50 && bytes[e + 1] === 0x45 && !bytes[e + 2] && !bytes[e + 3]) return 'PE executable';
+      return null;
+    }
+    if (b0 === 0xCA && b1 === 0xFE && bytes[2] === 0xBA && bytes[3] === 0xBE) {
+      const major = (bytes[6] << 8) | bytes[7];
+      return major >= 45 && major <= 80 ? 'Java class' : null;
+    }
+    for (const [m, desc] of CARRIER_MAGICS) {
+      if (bytes.length < m.length) continue;
+      let ok = true;
+      for (let i = 0; i < m.length && ok; i++) ok = bytes[i] === m[i];
+      if (ok) return desc;
+    }
+    const gz = b0 === 0x1F && b1 === 0x8B;
+    const zl = b0 === 0x78 && ((b0 << 8) | b1) % 31 === 0;
+    if (!gz && !zl) return null;
+    if (typeof pako === 'undefined' || typeof Decompressor === 'undefined' || typeof Decompressor.embeddedHeaderLength !== 'function') return null;
+    const format = gz ? 'gzip' : 'zlib';
+    const h = Decompressor.embeddedHeaderLength(bytes, 0, format);
+    if (h < 0) return null;
+    const fb = this._finderBudget || this;
+    if ((fb.carrierProbes = (fb.carrierProbes || 0) + 1) > CARRIER_PROBE_MAX) return null;
+    const r = this._carrierInflateHead(bytes, h);
+    if (!r) return null;
+    const out = r.out;
+    // Enough of it read to say what it is: 32 bytes, or the whole stream.
+    if (out.length < (r.ended ? 8 : 32)) return null;
+    const name = gz ? 'Gzip' : 'Zlib';
+    const inner = this._carrierEvidence(out, (depth | 0) + 1) || (this._classify(out).type) || (this._carrierLooksText(out) ? 'text' : null);
+    return inner ? name + ' compressed ' + inner : null;
+  },
+
+  // The first 4 KiB that the deflate data at `bytes[start]` inflates to,
+  // reading at most CARRIER_PROBE_IN bytes of it: { out, ended }, or null
+  // on a deflate error. What pako holds until its output chunk fills is
+  // read from its stream (the output of a stream cut short is not handed
+  // out otherwise).
+  _carrierInflateHead(bytes, start) {
+    const MAX = 4096;
+    let inf;
+    try { inf = new pako.Inflate({ raw: true, chunkSize: MAX }); } catch (_) { return null; } // loupe-allow:silent-catch — no inflater: no evidence
+    const parts = [];
+    let n = 0, status = null;
+    inf.onData = (c) => { if (n < MAX) parts.push(c.slice(0, MAX - n)); n += c.length; };
+    inf.onEnd = (st) => { status = st; };
+    try {
+      inf.push(bytes.subarray(start, Math.min(bytes.length, start + CARRIER_PROBE_IN)), false);
+    } catch (_) { return null; } // loupe-allow:silent-catch — a deflate error: no evidence
+    if (status !== null && status !== 0) return null;
+    const st = inf.strm;
+    if (status === null && n < MAX && st && st.output && st.next_out > 0) parts.push(st.output.slice(0, Math.min(st.next_out, MAX - n)));
+    let len = 0;
+    for (const p of parts) len += p.length;
+    const out = new Uint8Array(len);
+    let k = 0;
+    for (const p of parts) { out.set(p, k); k += p.length; }
+    return { out, ended: status === 0 };
+  },
+
+  // Is a prefix of inflated bytes text: UTF-8 (cut anywhere) or UTF-16LE,
+  // printable, with words in it?
+  _carrierLooksText(bytes) {
+    let s = null;
+    let zeros = 0;
+    for (let i = 1; i < Math.min(64, bytes.length); i += 2) if (!bytes[i]) zeros++;
+    try {
+      s = zeros > 16 ? new TextDecoder('utf-16le').decode(bytes.subarray(0, bytes.length & ~1))
+        : new TextDecoder('utf-8').decode(bytes);
+    } catch (_) { return false; } // loupe-allow:silent-catch — undecodable is not text
+    let bad = 0;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c === 0xFFFD || (c < 32 && c !== 9 && c !== 10 && c !== 13) || c === 0x7F) bad++;
+    }
+    return bad <= s.length * 0.03 && /[A-Za-z]{3}/.test(s);
+  },
+
+  // The evidence for a run of hex digits, Base64 (`url`: either alphabet)
+  // or Base32 characters, from the decode of its first characters.
+  // Most runs are turned away on their first byte, decoded from their
+  // first eight characters.
+  _carrierEvidenceOf(raw, kind) {
+    if (!raw || raw.length < 16) return null;
+    const dec = (s) => (kind === 'hex' ? this._decodeHex(s) : kind === 'b64' ? this._decodeBase64(s) : this._decodeBase32(s));
+    const head = dec(raw.slice(0, 8));
+    if (!head || !head.length || !CARRIER_LEADS.has(head[0])) return null;
+    const unit = kind === 'hex' ? 2 : kind === 'b64' ? 4 : 8;
+    const per = kind === 'hex' ? 1 : kind === 'b64' ? 3 : 5;
+    const k = Math.min(raw.length - raw.length % unit, Math.ceil(CARRIER_PROBE_BYTES / per) * unit);
+    const bytes = dec(raw.slice(0, k));
+    return bytes ? this._carrierEvidence(bytes) : null;
+  },
+
+  // Evidence for a Base64 run read forwards, else reversed: a reversed
+  // Base64 text ends with what the payload starts with, and starts with
+  // its padding. { why, reversed } or null.
+  _b64Evidence(raw) {
+    const why = this._carrierEvidenceOf(raw, 'b64');
+    if (why) return { why, reversed: false };
+    if (raw.length < 64) return null;
+    const tail = this._reverseString(raw.slice(-Math.ceil(CARRIER_PROBE_BYTES / 3) * 4));
+    const w = this._carrierEvidenceOf(tail, 'b64');
+    return w ? { why: w, reversed: true } : null;
+  },
+
+  // The candidate for a reversed Base64 run at `offset` (its padding, the
+  // `=` before it, taken in). `_at` / `_len` are its span with the padding.
+  _reversedB64Candidate(text, offset, raw, why) {
+    let at = offset;
+    while (at > 0 && offset - at < 2 && text.charCodeAt(at - 1) === 61) at--;
+    const span = text.slice(at, offset) + raw;
+    return {
+      type: 'Base64 (reversed)',
+      raw: span,
+      offset, length: raw.length,
+      _at: at, _len: span.length,
+      entropy: this._shannonEntropyString(raw),
+      confidence: 'high',
+      hint: 'Reversed Base64: ' + why,
+      autoDecoded: true,
+    };
+  },
+
+  // A string's characters in reverse order (UTF-16 units), without an
+  // array of one-character strings.
+  _reverseString(s) {
+    const n = s.length;
+    const u = new Uint16Array(n);
+    for (let i = 0; i < n; i++) u[i] = s.charCodeAt(n - 1 - i);
+    let out = '';
+    for (let i = 0; i < n; i += 8192) out += String.fromCharCode.apply(null, u.subarray(i, Math.min(n, i + 8192)));
+    return out;
+  },
+
+  // A whole text that is one run of a carrier: what lies outside
+  // [offset, offset + length) is blank. The text's first and last
+  // characters that are not blank are found once per text.
+  _carrierIsWholeText(text, offset, length) {
+    if (this._wholeOf !== text) {
+      this._wholeOf = text;
+      let a = 0, z = text.length;
+      while (a < z && /\s/.test(text[a])) a++;
+      while (z > a && /\s/.test(text[z - 1])) z--;
+      this._wholeSpan = [a, z];
+    }
+    return offset <= this._wholeSpan[0] && offset + length >= this._wholeSpan[1];
+  },
+
+  // An ABI-encoded string (what an `eth_call` answers for a function that
+  // returns `string` or `bytes`): 32-byte words in hex, the first the
+  // offset of the value (a multiple of 32), the word there its length in
+  // bytes, then the bytes, padded with zeros to a whole word. Returns the
+  // hex of the bytes, or null.
+  _abiStringHex(raw) {
+    if (raw.length < 192 || raw.length % 64) return null;
+    const word = (i) => {
+      const w = raw.slice(i, i + 64);
+      if (!/^0{48}[0-9a-fA-F]{16}$/.test(w)) return -1;
+      return parseInt(w.slice(48), 16);
+    };
+    const off = word(0);
+    if (off < 32 || off % 32 || off * 2 + 64 > raw.length) return null;
+    const len = word(off * 2);
+    const start = off * 2 + 64;
+    if (len < 1 || start + len * 2 > raw.length) return null;
+    const end = start + len * 2;
+    const padEnd = start + Math.ceil(len / 32) * 64;
+    if (padEnd > raw.length || !/^0*$/.test(raw.slice(end, padEnd))) return null;
+    return raw.slice(start, end);
+  },
+});
+
 Object.assign(EncodedContentDetector.prototype, {
   // ── Finders ────────────────────────────────────────────────────────────────
 
@@ -305,15 +517,20 @@ Object.assign(EncodedContentDetector.prototype, {
           if (this._isCSSFontData(text, matchStart)) return null;
           if (this._isMIMEBody(text, matchStart, context)) return null;
         }
-        // Identifier-shape reject — same gate as the contiguous loop.
-        if (!/[+\/=]/.test(stripped)) {
-          const sepCount = (stripped.match(/[-_]/g) || []).length;
-          if (sepCount >= 3) return null;
-        }
         const highConf  = EncodedContentDetector.HIGH_CONFIDENCE_B64.find(h => stripped.startsWith(h.prefix));
         const psContext = this._isPowerShellEncodedCommand(text, matchStart);
+        // Compressed or packed bytes, read forwards or reversed
+        // (`_carrierEvidence`), are kept on what they decode to.
+        const ev = (highConf || psContext || this._bruteforce) ? null : this._b64Evidence(stripped);
+        if (ev && ev.reversed) return this._reversedB64Candidate(text, matchStart, stripped, ev.why);
+        const evidence = ev && ev.why;
+        // Identifier-shape reject — same gate as the contiguous loop.
+        if (!evidence && !/[+\/=]/.test(stripped)) {
+          const sepCount = (stripped.match(/[-_]/g) || []).length;
+          if (sepCount >= 3 && !(highConf && this._carrierEvidenceOf(stripped, 'b64'))) return null;
+        }
         const entropy   = this._shannonEntropyString(stripped);
-        if (!highConf && !psContext && !this._bruteforce) {
+        if (!highConf && !psContext && !evidence && !this._bruteforce) {
           if (entropy < 3.5 || entropy > 5.8) return null;
         }
         return {
@@ -321,11 +538,11 @@ Object.assign(EncodedContentDetector.prototype, {
           raw: stripped,
           offset: 0, length: 0, // overwritten by _scanWrappedBlocks caller
           entropy,
-          confidence: (highConf || psContext) ? 'high' : 'normal',
-          hint: highConf ? highConf.desc : (psContext ? 'PowerShell encoded string' : 'Line-wrapped Base64'),
+          confidence: (highConf || psContext || evidence) ? 'high' : 'normal',
+          hint: highConf ? highConf.desc : (psContext ? 'PowerShell encoded string' : (evidence || 'Line-wrapped Base64')),
           // High-conf prefix (TVqQ / H4sI / eJw / …) or PS context
           // auto-decodes on default loads, matching contiguous behaviour.
-          autoDecoded: !!(highConf || psContext) || this._bruteforce,
+          autoDecoded: !!(highConf || psContext || evidence) || this._bruteforce,
         };
       }
     );
@@ -364,32 +581,45 @@ Object.assign(EncodedContentDetector.prototype, {
         if (this._isMIMEBody(text, offset, context)) continue;
       }
 
+      // Determine confidence BEFORE entropy gate so high-confidence skips it
+      const highConf = EncodedContentDetector.HIGH_CONFIDENCE_B64.find(h => raw.startsWith(h.prefix));
+      const psContext = this._isPowerShellEncodedCommand(text, offset);
+      // Compressed or packed bytes, read forwards or reversed
+      // (`_carrierEvidence`), are kept on what they decode to, whatever
+      // the gates below say: URL-safe Base64 of gzip reads as an
+      // identifier, Base64 of compressed bytes is past the entropy gate.
+      const ev = (highConf || psContext || this._bruteforce) ? null : this._b64Evidence(raw);
+      if (ev && ev.reversed) {
+        const rc = this._reversedB64Candidate(text, offset, raw, ev.why);
+        rc.offset = rc._at; rc.length = rc._len;
+        candidates.push(rc);
+        continue;
+      }
+      const evidence = ev && ev.why;
+
       // Reject compound identifiers (kebab-case, snake_case) that only
       // incidentally overlap with the Base64URL character set.
       // Real Base64 almost always contains +, /, or = padding; strings with
       // 3+ hyphens/underscores and none of those are programming identifiers.
-      if (!/[+\/=]/.test(raw)) {
+      if (!evidence && !/[+\/=]/.test(raw)) {
         const sepCount = (raw.match(/[-_]/g) || []).length;
-        if (sepCount >= 3) continue;
+        // (A known prefix in that shape counts only with its evidence.)
+        if (sepCount >= 3 && !(highConf && this._carrierEvidenceOf(raw, 'b64'))) continue;
       }
-
-      // Determine confidence BEFORE entropy gate so high-confidence skips it
-      const highConf = EncodedContentDetector.HIGH_CONFIDENCE_B64.find(h => raw.startsWith(h.prefix));
-      const psContext = this._isPowerShellEncodedCommand(text, offset);
 
       // Entropy gate (skipped for high-confidence matches and in
       // bruteforce mode — short B64 like `aGk=` has entropy below the
       // 3.5 floor but is a perfectly valid candidate the analyst wants
       // to see decoded).
       const entropy = this._shannonEntropyString(raw);
-      if (!highConf && !psContext && !this._bruteforce) {
+      if (!highConf && !psContext && !evidence && !this._bruteforce) {
         if (entropy < 3.5 || entropy > 5.8) continue;
       }
 
       // Reject if purely alphanumeric (no +, /, =, -, _) — likely an identifier
       // Exception: strings inside quotes (variable assignments in scripts) are
       // likely intentional encoded payloads, not identifiers
-      if (/^[A-Za-z0-9]+$/.test(raw) && raw.length < 200 && !highConf && !psContext && !this._bruteforce) {
+      if (/^[A-Za-z0-9]+$/.test(raw) && raw.length < 200 && !highConf && !psContext && !evidence && !this._bruteforce) {
         const prevChar = offset > 0 ? text[offset - 1] : '';
         const afterEnd = offset + raw.length < text.length ? text[offset + raw.length] : '';
         const inQuotes = (prevChar === '"' || prevChar === "'") && (afterEnd === '"' || afterEnd === "'");
@@ -423,11 +653,11 @@ Object.assign(EncodedContentDetector.prototype, {
         offset,
         length: raw.length,
         entropy,
-        confidence: (highConf || psContext) ? 'high' : 'normal',
-        hint: highConf ? highConf.desc : (psContext ? 'PowerShell encoded string' : null),
+        confidence: (highConf || psContext || evidence) ? 'high' : 'normal',
+        hint: highConf ? highConf.desc : (psContext ? 'PowerShell encoded string' : (evidence || null)),
         // Bruteforce mode auto-decodes everything so the analyst sees
         // results without hand-clicking each row.
-        autoDecoded: !!(highConf || psContext) || this._bruteforce,
+        autoDecoded: !!(highConf || psContext || evidence) || this._bruteforce,
       });
     }
 
@@ -588,7 +818,10 @@ Object.assign(EncodedContentDetector.prototype, {
         }
         const startsWithMZ = /^4d5a/i.test(stripped);
         const startsWithShellcode = /^(fc4883|fc4889|e8[0-9a-f]{6}00|31c0|33c0)/i.test(stripped);
-        const isHighConf = startsWithMZ || startsWithShellcode;
+        // Compressed or packed bytes (`_carrierEvidence`) are kept on
+        // what they decode to.
+        const evidence = (startsWithMZ || startsWithShellcode || this._bruteforce) ? null : this._carrierEvidenceOf(stripped, 'hex');
+        const isHighConf = startsWithMZ || startsWithShellcode || !!evidence;
         const entropy = this._shannonEntropyString(stripped);
         if (!isHighConf && !this._bruteforce && (entropy < 2.5 || entropy > 4.2)) return null;
         // Default-mode plausibility gate (same as the contiguous loop):
@@ -626,7 +859,7 @@ Object.assign(EncodedContentDetector.prototype, {
           confidence: isHighConf ? 'high' : 'normal',
           hint: startsWithMZ ? 'PE executable header (4D5A)'
                              : (startsWithShellcode ? 'Shellcode prologue'
-                                                    : 'Line-wrapped hex'),
+                                                    : (evidence || 'Line-wrapped hex')),
           autoDecoded: isHighConf || this._bruteforce,
         };
       }
@@ -647,6 +880,29 @@ Object.assign(EncodedContentDetector.prototype, {
       // Skip per-line matches swallowed by a wrapped-block candidate.
       if (this._offsetInsideRanges(offset, wrappedHexRanges)) continue;
 
+      // An ABI-encoded string (`0x`, then 32-byte words: what an
+      // `eth_call` answers): its value, when that is text or a payload.
+      if (m[0].length > raw.length && !this._bruteforce) {
+        const abi = this._abiStringHex(raw);
+        if (abi) {
+          const head = this._decodeHex(abi.slice(0, CARRIER_PROBE_BYTES * 2));
+          const why = head && (this._carrierEvidence(head) || (head.length >= 16 && this._carrierLooksText(head) ? 'text' : null));
+          if (why) {
+            candidates.push({
+              type: 'Hex',
+              raw: abi,
+              offset,
+              length: m[0].length,
+              entropy: this._shannonEntropyString(abi),
+              confidence: 'high',
+              hint: 'ABI-encoded string (an eth_call answer): ' + why,
+              autoDecoded: true,
+            });
+            continue;
+          }
+        }
+      }
+
       // Whitelist: skip known hash lengths and GUIDs (skipped in
       // bruteforce mode — analyst selecting a UUID-shaped value still
       // wants to see the byte-decoded result).
@@ -658,7 +914,10 @@ Object.assign(EncodedContentDetector.prototype, {
       // Check for high-confidence: starts with PE header hex or common shellcode
       const startsWithMZ = /^4d5a/i.test(raw);
       const startsWithShellcode = /^(fc4883|fc4889|e8[0-9a-f]{6}00|31c0|33c0)/i.test(raw);
-      const isHighConf = startsWithMZ || startsWithShellcode;
+      // Compressed or packed bytes (`_carrierEvidence`) are kept on what
+      // they decode to.
+      const evidence = (startsWithMZ || startsWithShellcode || this._bruteforce) ? null : this._carrierEvidenceOf(raw, 'hex');
+      const isHighConf = startsWithMZ || startsWithShellcode || !!evidence;
 
       const entropy = this._shannonEntropyString(raw);
       // Hex has a natural max entropy of log2(16)=4.0, so upper bound
@@ -708,7 +967,7 @@ Object.assign(EncodedContentDetector.prototype, {
         length: raw.length,
         entropy,
         confidence: isHighConf ? 'high' : 'normal',
-        hint: startsWithMZ ? 'PE executable header (4D5A)' : (startsWithShellcode ? 'Shellcode prologue' : null),
+        hint: startsWithMZ ? 'PE executable header (4D5A)' : (startsWithShellcode ? 'Shellcode prologue' : evidence),
         autoDecoded: isHighConf || this._bruteforce,
       });
     }
@@ -776,18 +1035,22 @@ Object.assign(EncodedContentDetector.prototype, {
     const w32MinStripped = this._bruteforce ? 8  : 40;
     const wrappedB32Result = this._scanWrappedBlocks(
       text, 'A-Z2-7', w32MinFrag, w32MinStripped, true,
-      function classify(stripped, matchStart /*, rawSpan */) {
-        if (!this._bruteforce && !this._hasBase32Context(text, matchStart)) return null;
+      function classify(stripped, matchStart, rawSpan) {
+        // A text that is all one Base32 run, or a run of compressed or
+        // packed bytes (`_carrierEvidence`), needs no keyword nearby.
+        const whole = !this._bruteforce && this._carrierIsWholeText(text, matchStart, rawSpan.length);
+        const evidence = this._bruteforce ? null : this._carrierEvidenceOf(stripped, 'b32');
+        if (!this._bruteforce && !whole && !evidence && !this._hasBase32Context(text, matchStart)) return null;
         const entropy = this._shannonEntropyString(stripped);
-        if (!this._bruteforce && (entropy < 3.0 || entropy > 5.0)) return null;
+        if (!this._bruteforce && !evidence && (entropy < 3.0 || entropy > 5.0)) return null;
         return {
           type: 'Base32',
           raw: stripped,
           offset: 0, length: 0,
           entropy,
-          confidence: 'normal',
-          hint: 'Line-wrapped Base32',
-          autoDecoded: false,
+          confidence: (whole || evidence) ? 'high' : 'normal',
+          hint: evidence || (whole ? 'The whole text is Base32' : 'Line-wrapped Base32'),
+          autoDecoded: !!(whole || evidence),
         };
       }
     );
@@ -805,11 +1068,14 @@ Object.assign(EncodedContentDetector.prototype, {
       if (this._offsetInsideRanges(offset, wrappedB32Ranges)) continue;
 
       // Base32 is low-frequency — require contextual evidence (skipped
-      // in bruteforce mode).
-      if (!this._bruteforce && !this._hasBase32Context(text, offset)) continue;
+      // in bruteforce mode): a keyword nearby, the whole text being the
+      // run, or compressed or packed bytes (`_carrierEvidence`).
+      const whole = !this._bruteforce && this._carrierIsWholeText(text, offset, raw.length);
+      const evidence = this._bruteforce ? null : this._carrierEvidenceOf(raw, 'b32');
+      if (!this._bruteforce && !whole && !evidence && !this._hasBase32Context(text, offset)) continue;
 
       const entropy = this._shannonEntropyString(raw);
-      if (!this._bruteforce && (entropy < 3.0 || entropy > 5.0)) continue;
+      if (!this._bruteforce && !evidence && (entropy < 3.0 || entropy > 5.0)) continue;
 
       candidates.push({
         type: 'Base32',
@@ -817,9 +1083,9 @@ Object.assign(EncodedContentDetector.prototype, {
         offset,
         length: raw.length,
         entropy,
-        confidence: 'normal',
-        hint: null,
-        autoDecoded: false,
+        confidence: (whole || evidence) ? 'high' : 'normal',
+        hint: evidence || (whole ? 'The whole text is Base32' : null),
+        autoDecoded: !!(whole || evidence),
       });
     }
 
@@ -865,25 +1131,28 @@ Object.assign(EncodedContentDetector.prototype, {
     }
   },
 
+  // RFC 4648 Base32 (either case), whitespace and trailing padding
+  // ignored; null on any other character. Five bits a character into an
+  // accumulator: a run of megabytes costs its length, not an array of
+  // its bits.
   _decodeBase32(str) {
-    try {
-      const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-      // Strip interior whitespace for parity with _decodeHex / _decodeBase64
-      // — RFC 4648 Base32 samples are commonly wrapped at 80 chars.
-      const clean = ((typeof str === 'string') ? str.replace(/\s+/g, '') : str).replace(/(?<!=)=+$/, '');
-      const bits = [];
-      for (const ch of clean) {
-        const val = alphabet.indexOf(ch.toUpperCase());
-        if (val === -1) return null;
-        bits.push(...val.toString(2).padStart(5, '0').split('').map(Number));
-      }
-      const bytes = new Uint8Array(Math.floor(bits.length / 8));
-      for (let i = 0; i < bytes.length; i++) {
-        bytes[i] = bits.slice(i * 8, i * 8 + 8).reduce((acc, b) => (acc << 1) | b, 0);
-      }
-      return bytes;
-    } catch (_) {
-      return null;
+    if (typeof str !== 'string') return null;
+    const clean = str.replace(/\s+/g, '');
+    let end = clean.length;
+    while (end > 0 && clean.charCodeAt(end - 1) === 61) end--;
+    const bytes = new Uint8Array(Math.floor(end * 5 / 8));
+    let acc = 0, bits = 0, n = 0;
+    for (let i = 0; i < end; i++) {
+      const c = clean.charCodeAt(i);
+      let v;
+      if (c >= 0x41 && c <= 0x5A) v = c - 0x41;
+      else if (c >= 0x61 && c <= 0x7A) v = c - 0x61;
+      else if (c >= 0x32 && c <= 0x37) v = c - 0x32 + 26;
+      else return null;
+      acc = ((acc << 5) | v) & 0xFFF;
+      bits += 5;
+      if (bits >= 8) { bits -= 8; bytes[n++] = (acc >>> bits) & 0xFF; }
     }
+    return n === bytes.length ? bytes : bytes.subarray(0, n);
   },
 });

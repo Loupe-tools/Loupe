@@ -1484,7 +1484,13 @@ class RendererRegistry {
   }
 
   static _sniffScriptKind(ctx) {
-    const head = ctx && ctx.head4k;
+    let head = ctx && ctx.head4k;
+    // An HTTP exchange saved as text: what is sniffed is the body the
+    // server sent, not the request and the headers (`SecondHand`).
+    if (head && typeof SecondHand !== 'undefined') {
+      const h = SecondHand.http(head);
+      if (h) head = head.slice(h.body);
+    }
     if (!head || head.length < 8) return null;
 
     // Bail on binary content — > 1 % control bytes in the head means
