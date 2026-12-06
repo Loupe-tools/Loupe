@@ -83,12 +83,26 @@ class TestTokenizerWalk(unittest.TestCase):
                          "'sha256-qznLcsROx4GACP2dm0UCKCzCG+HiZ1guq6ZZDob/Tng='")
 
     def test_walk_is_linear_on_hostile_text(self):
-        for unit in ('<!--<script>', '<', '<!-- <a ', '</scrip', '<script "', '-<-<'):
+        for unit in ('<!--<script>', '<', '<!-- <a ', '</scrip', '<script "', '-<-<', '<!---', '<!--x'):
             text = unit * (1_000_000 // len(unit))
             t0 = time.perf_counter()
             script_end(text, 0)
             script_elements(text)
             self.assertLess(time.perf_counter() - t0, 10.0, unit)
+        # Escaped with no `-->` ahead: each `<` must not search the rest again.
+        text = '<!--' + '<' * 1_000_000
+        t0 = time.perf_counter()
+        self.assertEqual(script_end(text, 0), -1)
+        self.assertLess(time.perf_counter() - t0, 10.0)
+
+    def test_comments_outside_scripts(self):
+        # `--!>` and the abrupt `<!-->` / `<!--->` end a comment; a script
+        # after them is an element. `<script>` inside a comment is not.
+        for comment in ('<!-- a --!>', '<!-->', '<!--->', '<!-- <script>x</script> -->'):
+            page = '<p>' + comment + '<script>\nvar a;\n</script><p>'
+            els = script_elements(page)
+            self.assertEqual([e['text'] for e in els], ['\nvar a;\n'], comment)
+        self.assertEqual(script_elements('<!-- never closed <script>x</script>'), [])
 
 
 class TestGate(unittest.TestCase):

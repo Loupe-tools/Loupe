@@ -69,7 +69,6 @@ def page_csp(script_sources: list[str]) -> str:
 # or `>` ends it, in script data or escaped (WHATWG HTML § 13.2.5.4 ff.).
 
 _ENDS = '\t\n\f />'
-_ESCAPED_NEXT = re.compile(r'-->|<')
 
 
 def _alpha_run(s: str, k: int) -> int:
@@ -86,6 +85,7 @@ def script_end(html: str, start: int) -> int:
     n = len(s)
     i = start
     state = 'data'
+    dd = -2     # the next `-->` at or after i, found once and reused
     while i < n:
         if state == 'data':
             j = s.find('<', i)
@@ -103,12 +103,16 @@ def script_end(html: str, start: int) -> int:
             else:
                 i = j + 1
             continue
-        m = _ESCAPED_NEXT.search(s, i)
-        if not m:
+        # Escaped or double escaped: `-->` (only that: `--!>` closes a
+        # comment, not these states) goes back to script data, and `<` may
+        # start an end tag or `<script`.
+        if dd != -1 and dd < i:
+            dd = s.find('-->', i)
+        j = s.find('<', i)
+        if j < 0 and dd < 0:
             return -1
-        j = m.start()
-        if m.group() == '-->':
-            state, i = 'data', j + 3
+        if dd >= 0 and (j < 0 or dd < j):
+            state, i = 'data', dd + 3
             continue
         # `<` in escaped or double escaped.
         if s.startswith('/', j + 1):
@@ -202,6 +206,21 @@ def _tag_end(s: str, k: int) -> int:
     return -1
 
 
+def _comment_end(s: str, c: int) -> int:
+    """Index just past the comment that starts with `<!--` at c, or -1.
+    `<!-->` and `<!--->` end at once; else `-->` or `--!>` ends it."""
+    if s.startswith('>', c + 4):
+        return c + 5
+    if s.startswith('->', c + 4):
+        return c + 6
+    a, b = s.find('-->', c + 4), s.find('--!>', c + 4)
+    if a < 0 and b < 0:
+        return -1
+    if b < 0 or (0 <= a < b):
+        return a + 3
+    return b + 4
+
+
 def script_elements(html: str) -> list[dict]:
     """Every script element of `html`, which has its line endings normalised
     already: the offset of its start tag (`at`), of its text (`start`,
@@ -217,10 +236,9 @@ def script_elements(html: str) -> list[dict]:
         if c != -1 and c < i:
             c = s.find('<!--', i)
         if c >= 0 and (not m or c < m.start()):
-            e = s.find('-->', c + 4)
-            if e < 0:
+            i = _comment_end(s, c)
+            if i < 0:
                 break
-            i = e + 3
             continue
         if not m:
             break
