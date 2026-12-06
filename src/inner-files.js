@@ -11,7 +11,11 @@
 //          an archive shown with ArchiveTree it is the tree row's path.
 //   size   its size in bytes once extracted (0 when unknown).
 //   read   () => bytes | null, or a Promise of them. Extracts the member.
-//          Null means it cannot be read (encrypted, unsupported method).
+//          Null means it cannot be read: its data is damaged. A read that
+//          stops for another reason throws (or rejects with)
+//          `InnerFiles.stop(why, message)`: an Error whose `innerWhy` is a
+//          key of `InnerFiles.WHY` ('unsupported', 'encrypted', 'limit',
+//          'unreadable'), which the member's row then says.
 //
 // An entry may also carry `name`, the file name to analyse it under when
 // that is not the last part of `path` (two attachments with one name),
@@ -62,6 +66,14 @@ const InnerFiles = {
     };
   },
 
+  // What a `read()` throws when the member does not come out for a reason
+  // other than damage: `why` a key of `WHY`, `message` the detail.
+  stop(why, message) {
+    const e = new Error(String(message || why || 'not read'));
+    e.innerWhy = InnerFiles.WHY[why] ? why : 'error';
+    return e;
+  },
+
   // A member that is listed but cannot be extracted: its data is damaged.
   // One that is encrypted, or packed with a method Loupe does not unpack, is
   // `skipped(path, size, 'encrypted' | 'unsupported')`: the container's
@@ -98,6 +110,9 @@ const InnerFiles = {
   fromZip(zip, skip, opts) {
     let out = [];
     if (!zip || typeof zip.forEach !== 'function') return out;
+    // What members inflate to is charged to the load's archive budget
+    // (decoded bytes), the one in force when the archive was listed.
+    const agg = (typeof window !== 'undefined' && window.app) ? window.app._archiveBudget || null : null;
     const L = (typeof PARSER_LIMITS !== 'undefined') ? PARSER_LIMITS : {};
     const maxEntries = L.MAX_ENTRIES || 10000;
     const maxRatio = L.MAX_RATIO || 100;
@@ -108,7 +123,7 @@ const InnerFiles = {
       const uncomp = entry._data ? (entry._data.uncompressedSize || 0) : 0;
       const comp = entry._data ? (entry._data.compressedSize || 0) : 0;
       if (comp > 0 && uncomp / comp > maxRatio) return;
-      out.push(InnerFiles.entry(path, uncomp, () => InnerFiles.readZipEntry(entry)));
+      out.push(InnerFiles.entry(path, uncomp, () => InnerFiles.readZipEntry(entry, 0, agg)));
     });
     if (all) out = InnerFiles.codeFirst(out).slice(0, maxEntries);
     return out;
@@ -142,10 +157,14 @@ const InnerFiles = {
   // Inflate one JSZip entry, giving up once the output passes `cap`.
   // A header can declare any size it likes, so the declared size is not
   // trusted: the stream is paused the moment the real output is too big.
-  // Resolves null when it is, or when the entry cannot be read.
-  readZipEntry(entry, cap) {
+  // Resolves null when it is, or when the entry cannot be read. With an
+  // ArchiveBudget, what it inflates is charged as decoded bytes; once
+  // they are spent it rejects with `stop('limit')`.
+  readZipEntry(entry, cap, budget) {
     const limit = cap || InnerFiles.maxBytes();
-    return new Promise((resolve) => {
+    const agg = budget && typeof budget.decoded === 'function' ? budget : null;
+    if (agg && agg.bytesLeft <= 0) return Promise.reject(InnerFiles.stop('limit', agg.decodedReason));
+    return new Promise((resolve, reject) => {
       if (!entry || entry.dir || typeof entry.internalStream !== 'function') { resolve(null); return; }
       const chunks = [];
       let total = 0;
@@ -156,6 +175,12 @@ const InnerFiles = {
       catch (_) { finish(null); return; }
       stream.on('data', (chunk) => {
         if (done) return;
+        if (agg && !agg.decoded(chunk.length)) {
+          try { stream.pause(); } catch (_) { /* already stopped */ }
+          done = true;
+          reject(InnerFiles.stop('limit', agg.decodedReason));
+          return;
+        }
         total += chunk.length;
         if (total > limit) {
           try { stream.pause(); } catch (_) { /* already stopped */ }

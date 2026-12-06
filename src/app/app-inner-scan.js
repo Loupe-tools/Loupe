@@ -536,6 +536,8 @@ extendApp({
       // A cancelled worker job means the scan was stopped; the item is
       // dropped by the caller.
       if (err && err.message === 'superseded') { scan.stopped = true; return item; }
+      // A member that did not come out says why (InnerFiles.stop).
+      if (err && err.innerWhy && InnerScan.WHY[err.innerWhy]) return skip(err.innerWhy);
       this._reportNonFatal('inner-scan:' + name, err, { silent: true });
       return skip('error');
     }

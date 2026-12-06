@@ -12,10 +12,10 @@ const { loadModules } = require('../helpers/load-bundle.js');
 
 const ctx = loadModules(
   ['vendor/pako.min.js', 'src/constants.js', 'src/decompressor.js', 'src/codecs/codec-budget.js', 'src/codecs/lzma.js',
-    'src/codecs/filters.js', 'src/codecs/xz.js', 'src/codecs/bzip2.js', 'src/codecs/sevenz-folder.js', 'src/inner-files.js',
+    'src/codecs/filters.js', 'src/codecs/xz.js', 'src/codecs/bzip2.js', 'src/codecs/inflate.js', 'src/codecs/sevenz-folder.js', 'src/inner-files.js',
     'src/archive-analysis.js', 'src/renderers/ole-cfb-parser.js', 'src/container-yara.js',
     'src/ole-objects.js', 'src/renderers/rtf-renderer.js', 'src/renderers/msi-renderer.js',
-    'src/renderers/onenote-renderer.js', 'src/renderers/seven7-renderer.js'],
+    'src/renderers/onenote-renderer.js', 'src/renderers/seven7-renderer.js', 'src/renderers/sevenz-members.js'],
   { expose: ['RtfRenderer', 'OleObjects', 'MsiRenderer', 'OleCfbParser', 'OneNoteRenderer', 'SevenZRenderer'] },
 );
 const EX = path.join(__dirname, '..', '..', 'examples');
@@ -96,10 +96,22 @@ test('OLE payloads with one name get distinct paths, in table order', () => {
   assert.deepEqual(JSON.parse(JSON.stringify(paths)), [['object.bin'], ['object.bin (2)', 'x.vbs']]);
 });
 
-test('7z: members are listed as not unpacked, so their rows say "not analysed" and why', async () => {
+test('7z: members come out of their solid folder, byte for byte as 7-Zip extracts them', async () => {
   const bytes = read('archives/nested-example.7z');
   const f = await new ctx.SevenZRenderer().analyzeForSecurity(ab(bytes), 'nested-example.7z');
-  assert.ok(f._innerFiles.length >= 4);
-  assert.ok(f._innerFiles.every(e => e.read() === null && e.skip === 'unsupported'));
+  // SHA-256 of the files 7-Zip 26 extracts.
+  const want = {
+    'sample-1/sample-1.webp': 'fd30f0b3311c4ab30ef19cd69823a697fe6e2cdd4fa99e0bd751cfa21f053a89',
+    'sample-1/sample-1_1.webp': 'fd30f0b3311c4ab30ef19cd69823a697fe6e2cdd4fa99e0bd751cfa21f053a89',
+    'sample-1/sample-5 (1).jpg': 'a16c7dc6490498e1dd7fad102c40a1240c1800c4be5f205ff8e655298bb9114c',
+    'sample-1/sample-5.webp': '154d78b8a061c824fc2c9ae56e5d7880ef164be8e6431db51ae6d8047378caeb',
+  };
+  assert.deepEqual([...f._innerFiles.map(e => e.path)].sort(), Object.keys(want).sort());
   assert.ok(!f._innerFiles.some(e => e.path === 'sample-1'));   // the folder
+  const sha = (b) => require('node:crypto').createHash('sha256').update(b).digest('hex');
+  for (const e of f._innerFiles) {
+    assert.equal(e.skip, undefined, e.path);
+    assert.equal(sha(await e.read()), want[e.path], e.path);
+  }
+  assert.equal(f.incomplete, undefined);
 });

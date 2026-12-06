@@ -422,7 +422,7 @@ class ZipRenderer {
       // Aggregate-budget gate. JSZip exposes no early-exit from `.forEach`
       // so we just stop pushing once the budget is gone — the iterator
       // still drains, but at O(1) per entry.
-      if (aggBudget && !aggBudget.consume(1, uncompSize)) {
+      if (aggBudget && !aggBudget.consume(1, 0)) {
         truncated = true;
         aggExhausted = true;
         return;

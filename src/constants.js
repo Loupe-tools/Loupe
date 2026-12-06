@@ -49,12 +49,12 @@ const PARSER_LIMITS = Object.freeze({
   //     `IOC.INFO` row pointing at the cap. Same fail-graceful posture
   //     as `MAX_ENTRIES`.
   //
-  //   MAX_AGGREGATE_DECOMPRESSED_BYTES — sum of every entry's declared
-  //     uncompressed size enumerated across the recursion. A
-  //     billion-row "tar bomb" with each entry at 1 byte still trips
-  //     the entry cap; this sibling trips on the inverse — a small
-  //     number of entries that each declare gigabytes. Both caps
-  //     trigger the same banner + IOC.INFO.
+  //   MAX_AGGREGATE_DECOMPRESSED_BYTES — bytes actually decoded to
+  //     extract members across the recursion (a 7z solid folder's bytes
+  //     decoded to reach a member included), not the sizes headers
+  //     declare: a listing counts entries only, so a large archive lists
+  //     in full, and extraction stops here, the members not reached
+  //     marked 'limit' (ArchiveBudget.decoded).
   //
   // Reset by `App._handleFiles` (top-level load entry only — drill-
   // downs intentionally do NOT reset, so the recursion shares a
@@ -87,6 +87,21 @@ const PARSER_LIMITS = Object.freeze({
   SEVENZ_HEADER_BYTES:             16 * 1024 * 1024,
   SEVENZ_HEADER_CODERS:            4,
   SEVENZ_HEADER_MS:                5_000,
+  //   SEVENZ_MEMBER_*     a 7z folder decoded for its files
+  //                       (src/renderers/sevenz-members.js): coders in one
+  //                       folder, what its LZMA / BZip2 coders hold of
+  //                       another coder's output, the windows of all its
+  //                       decoders together (one at DECODE_MAX_WINDOW plus
+  //                       a BCJ2 folder's two small side streams).
+  //   SEVENZ_LIVE_BYTES   the decoder state kept between reads of a solid
+  //                       folder, every 7z archive of the page together
+  //                       (an estimate: windows, tables, held outputs); past
+  //                       it the oldest is dropped and restarts if read
+  //                       again (charged again).
+  SEVENZ_MEMBER_CODERS:            8,
+  SEVENZ_MEMBER_HOLD:              32 * 1024 * 1024,
+  SEVENZ_MEMBER_WINDOWS:           144 * 1024 * 1024,
+  SEVENZ_LIVE_BYTES:               192 * 1024 * 1024,
 
   // ── Folder-ingest cap ────────────────────────────────────
   // Loose-multi-file drops and `webkitGetAsEntry()`-walked directory

@@ -460,7 +460,7 @@ class JarRenderer {
     let aggExhausted = false;
     zip.forEach((path, entry) => {
       const sz = entry._data ? (entry._data.uncompressedSize || 0) : 0;
-      if (aggBudget && !aggBudget.consume(1, sz)) { aggExhausted = true; return; }
+      if (aggBudget && !aggBudget.consume(1, 0)) { aggExhausted = true; return; }
       entries.push({ path: JarRenderer.classPath(path), dir: entry.dir, size: sz });
       if (!entry.dir) {
         totalSize += sz;
@@ -682,7 +682,7 @@ class JarRenderer {
     const aggBudget = (typeof window !== 'undefined' && window.app) ? window.app._archiveBudget : null;
     zip.forEach((path, entry) => {
       const e = { path: path.replace(JarRenderer.DIR_CLASS, ''), dir: entry.dir, size: entry._data ? (entry._data.uncompressedSize || 0) : 0, date: entry.date, compressedSize: entry._data ? (entry._data.compressedSize || 0) : 0 };
-      if (aggBudget && !aggBudget.consume(1, e.size)) return;
+      if (aggBudget && !aggBudget.consume(1, 0)) return;
       entries.push(e);
       if (entry.dir) return;
       totalSize += e.size;

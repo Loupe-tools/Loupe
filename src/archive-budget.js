@@ -19,18 +19,28 @@
 //
 // The two caps live in `PARSER_LIMITS` (constants.js) and are deliberately
 // generous so legitimate fat archives aren't false-positively truncated:
-//   * `MAX_AGGREGATE_ENTRIES`           (default 50 000)
-//   * `MAX_AGGREGATE_DECOMPRESSED_BYTES` (default 256 MiB)
+//   * `MAX_AGGREGATE_ENTRIES`           (default 50 000) — rows listed
+//   * `MAX_AGGREGATE_DECOMPRESSED_BYTES` (default 256 MiB) — bytes actually
+//     decoded to extract members, not the sizes their headers declare. A
+//     listing passes 0 bytes (a large archive lists in full); a reader
+//     that decodes a member charges what it decoded with `decoded(n)`, and
+//     extraction stops once the bytes are spent (the member's row says
+//     'limit'). Spent bytes never stop a listing.
 //
 // Contract:
 //   * `reset()` — call once per top-level load. Restores the budget to
 //     full and clears any prior `reason`. Drill-downs MUST NOT call this.
-//   * `consume(n, bytes)` — call before pushing each archive row.
-//     Returns `true` when the budget is still healthy, `false` once it has
-//     just become exhausted (or was already exhausted). The first call
-//     that causes exhaustion latches `reason` to a short human-readable
-//     string; subsequent calls keep the same string so the row count
-//     surfaced to the analyst is the row that actually triggered the cap.
+//   * `consume(n, bytes)` — call before pushing each archive row, with
+//     `bytes` 0. Returns `true` when the budget is still healthy, `false`
+//     once it has just become exhausted (or was already exhausted). The
+//     first call that causes exhaustion latches `reason` to a short
+//     human-readable string; subsequent calls keep the same string so the
+//     row count surfaced to the analyst is the row that actually
+//     triggered the cap.
+//   * `decoded(n)` — `n` bytes were decoded to extract members. False once
+//     the decoded bytes pass the cap (`bytesLeft` is then 0); `decodedReason`
+//     says so. Does not latch `reason`.
+//   * `bytesLeft` (getter) — decoded bytes still allowed.
 //   * `exhausted` (getter) — boolean.
 //   * `reason`    (getter) — string; empty when not exhausted.
 //
@@ -38,7 +48,7 @@
 //
 //   const budget = app && app._archiveBudget;
 //   for (const e of centralDir) {
-//     if (budget && !budget.consume(1, e.uncompressedSize | 0)) {
+//     if (budget && !budget.consume(1, 0)) {
 //       truncated = true;
 //       break;
 //     }
@@ -71,7 +81,8 @@ class ArchiveBudget {
   /**
    * Account for a single about-to-be-pushed archive row.
    * @param {number} entries  number of entries (typically 1)
-   * @param {number} bytes    declared uncompressed size (defensive: 0 if unknown)
+   * @param {number} bytes    0 for a listed row (declared sizes count
+   *                          entries only); bytes decoded otherwise
    * @returns {boolean}       true → still under budget, push the row.
    *                          false → exhausted, do NOT push. The caller
    *                                  should set its local `truncated` flag,
@@ -100,7 +111,9 @@ class ArchiveBudget {
         `further nested-archive rows skipped to bound memory.`;
       return false;
     }
-    if (this._bytes > capB) {
+    // Bytes decoded for members (`decoded`) never stop a listing: only a
+    // row that brings bytes of its own trips this cap.
+    if (b > 0 && this._bytes > capB) {
       const mib = Math.round(capB / (1024 * 1024));
       this._reason =
         `Aggregate decompressed-bytes budget exhausted at ${mib} MiB — ` +
@@ -108,6 +121,29 @@ class ArchiveBudget {
       return false;
     }
     return true;
+  }
+
+  /**
+   * Bytes decoded to extract members (decompressed output, what a solid
+   * stream is decoded through to reach a member included).
+   * @param {number} n
+   * @returns {boolean} false once the decoded bytes are past the cap.
+   */
+  decoded(n) {
+    const b = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+    this._bytes += b;
+    return this._bytes <= ArchiveBudget._byteCap();
+  }
+
+  static _byteCap() {
+    const limits = (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS) || {};
+    return limits.MAX_AGGREGATE_DECOMPRESSED_BYTES || (256 * 1024 * 1024);
+  }
+
+  get bytesLeft() { return Math.max(0, ArchiveBudget._byteCap() - this._bytes); }
+  get decodedReason() {
+    if (this.bytesLeft > 0) return '';
+    return `the archive budget of ${Math.round(ArchiveBudget._byteCap() / (1024 * 1024))} MiB decoded for the opened file and everything in it is spent`;
   }
 
   get exhausted() { return !!this._reason; }

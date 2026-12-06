@@ -13,11 +13,11 @@ const { loadModules } = require('./load-bundle.js');
 
 const DIR = path.join(__dirname, '..', 'fixtures', 'codecs');
 const CODECS = ['src/constants.js', 'src/codecs/codec-budget.js', 'src/codecs/lzma.js', 'src/codecs/filters.js',
-  'src/codecs/xz.js', 'src/codecs/bzip2.js', 'src/codecs/sevenz-folder.js'];
+  'src/codecs/xz.js', 'src/codecs/bzip2.js', 'src/codecs/inflate.js', 'src/codecs/sevenz-folder.js'];
 
 function loadCodecs(extra) {
   return loadModules(CODECS.concat(extra || []), {
-    expose: ['Codecs', 'CodecBudget', 'Lzma', 'Filters', 'Xz', 'Bzip2', 'SevenZFolder', 'PARSER_LIMITS', 'SevenZRenderer',
+    expose: ['Codecs', 'CodecBudget', 'Lzma', 'Filters', 'Xz', 'Bzip2', 'Inflate', 'SevenZFolder', 'PARSER_LIMITS', 'SevenZRenderer', 'SevenZMembers', 'ArchiveBudget', 'InnerFiles',
       '_SevenZReader', '_SevenZCursor'],
   });
 }

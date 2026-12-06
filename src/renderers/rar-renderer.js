@@ -262,7 +262,7 @@ class RarRenderer {
         // pathological RAR; this consult fires when the *recursion*
         // through nested archives has already burned through the
         // shared budget.
-        if (aggBudget && !aggBudget.consume(1, unpSize | 0)) {
+        if (aggBudget && !aggBudget.consume(1, 0)) {
           aggExhausted = true;
           break;
         }
@@ -462,7 +462,7 @@ class RarRenderer {
             if (!isNaN(t.getTime()) && t.getFullYear() > 1980 && t.getFullYear() < 2200) date = t;
           }
           // H5: shared aggregate budget consult before push (see _parseV4).
-          if (aggBudget && !aggBudget.consume(1, unpSize | 0)) {
+          if (aggBudget && !aggBudget.consume(1, 0)) {
             aggExhausted = true;
             break;
           }
