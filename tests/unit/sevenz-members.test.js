@@ -439,6 +439,15 @@ test('7z members: the listing and every read of a hostile header cost bounded ti
   assert.ok(Date.now() - t0 < 60000);
 });
 
+test('7z members: a Copy or BZip2 coder with properties is not decoded (7-Zip refuses it as an unsupported feature)', async () => {
+  const d = txt('payload');
+  const withProps = (id) => ({ coders: [{ id, props: '01', nIn: 1, nOut: 1 }], packed: [0], unpackSizes: [d.length], packs: [d], streams: [d.length], crcs: [S.crc32(d)] });
+  for (const id of ['00', '040202']) {
+    const { f } = await analyse(S.folderArc([withProps(id)], names(1)));
+    assert.equal(f._innerFiles[0].skip, 'unsupported', id);
+  }
+});
+
 test('7z members: stops thrown by read() name their reason (InnerFiles.stop)', () => {
   const e = ctx.InnerFiles.stop('limit', 'spent');
   assert.equal(e.innerWhy, 'limit');

@@ -148,9 +148,10 @@ const SevenZFolder = (() => {
       } else if (c.nIn !== 1 || c.nOut !== 1) {
         return stop(ERR.UNSUPPORTED, `7z coder ${n} with ${c.nIn} inputs and ${c.nOut} outputs is not supported`, n);
       }
-      // BZip2 takes no properties; 7-Zip refuses a coder that has some.
-      if (n === 'BZip2' && c.props instanceof Uint8Array && c.props.length) {
-        return stop(ERR.UNSUPPORTED, `the 7z BZip2 coder has ${c.props.length} bytes of properties, which BZip2 does not take (7-Zip does not open it)`, n);
+      // BZip2 and Copy take no properties; 7-Zip refuses a coder that has
+      // some (an unsupported feature).
+      if ((n === 'BZip2' || n === 'Copy') && c.props instanceof Uint8Array && c.props.length) {
+        return stop(ERR.UNSUPPORTED, `the 7z ${n} coder has ${c.props.length} bytes of properties, which ${n} does not take (7-Zip does not open it)`, n);
       }
     }
     // Each input and output bound at most once, every index in range.
