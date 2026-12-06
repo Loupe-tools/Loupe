@@ -26,11 +26,17 @@ function run(scenario, env) {
   return JSON.parse(out.trim().split('\n').pop());
 }
 
-test('cost: a record of a million folders is read and refused in a second, holding nothing', () => {
+test('cost: a record of a million folders is read and refused in time linear in it, holding nothing', () => {
+  // Timed against a quarter of the record read just before, in the same
+  // process: about 4 times it (0.75 s against 0.2 s here), on any machine.
+  // Work that grows as the square of the record is 16 times it: the bound
+  // fails once that work is about as large as the linear work.
   const r = run('folders-1m');
   assert.equal(r.stop, 'corrupt');
   assert.match(r.damage, /1000000 folders/);
-  assert.ok(r.ms < 1500, `${r.ms} ms`);
+  assert.match(r.quarterDamage, /250000 folders/);
+  assert.ok(r.wholeMs < 6 * r.quarterMs + 250, `${r.wholeMs} ms, a quarter of it ${r.quarterMs} ms`);
+  assert.ok(r.wholeMs < 10000, `${r.wholeMs} ms`);
   assert.ok(r.grewMb < 150, `+${r.grewMb} MB`);
 });
 

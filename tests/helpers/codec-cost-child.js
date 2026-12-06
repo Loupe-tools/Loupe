@@ -71,12 +71,21 @@ const SCENARIOS = {
   // An encoded-header record of a million Copy folders (3 bytes each) over
   // a million empty packed streams: read, then refused (a file list is one
   // folder).
+  // A quarter of the record is read first, timed alone: the test bounds
+  // the whole against it, on the machine it runs on. Each is read twice
+  // and the faster time kept, so that a pause of the machine in one read
+  // is not taken for the record's cost.
   'folders-1m': () => {
-    const nf = 1000000;
-    const rec = A.cat([Uint8Array.of(0x17, 0x06, 0x00, ...A.num(nf), 0x09), new Uint8Array(nf), Uint8Array.of(0x00, 0x07, 0x0B, ...A.num(nf), 0x00),
-      new Uint8Array(nf * 3).map((_, i) => [0x01, 0x01, 0x00][i % 3]), Uint8Array.of(0x0C), new Uint8Array(nf).fill(1), Uint8Array.of(0, 0)]);
-    const arc = A.archive([], rec);
-    return () => parse(arc);
+    const arcOf = (nf) => A.archive([], A.cat([Uint8Array.of(0x17, 0x06, 0x00, ...A.num(nf), 0x09), new Uint8Array(nf), Uint8Array.of(0x00, 0x07, 0x0B, ...A.num(nf), 0x00),
+      new Uint8Array(nf * 3).map((_, i) => [0x01, 0x01, 0x00][i % 3]), Uint8Array.of(0x0C), new Uint8Array(nf).fill(1), Uint8Array.of(0, 0)]));
+    const quarter = arcOf(250000), arc = arcOf(1000000);
+    const timed = (b) => { const t0 = process.hrtime.bigint(); const r = parse(b); r.ms = Math.round(Number(process.hrtime.bigint() - t0) / 1e6); return r; };
+    return () => {
+      const q = [timed(quarter), timed(quarter)];
+      const w = [timed(arc), timed(arc)];
+      const r = w[1];
+      return Object.assign(r, { wholeMs: Math.min(w[0].ms, w[1].ms), quarterMs: Math.min(q[0].ms, q[1].ms), quarterDamage: q[1].damage });
+    };
   },
   // An unknown coder with 31 inputs, each LZMA fed by an LZMA that gives
   // 64 MiB; and four such inputs under BCJ2 (a coder Loupe has).
