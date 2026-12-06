@@ -316,8 +316,12 @@ const Bzip2 = (() => {
 
     // ── The contract's step ───────────────────────────────────────────────
     _read(max) {
-      // Between blocks a spent budget is not yet over: the stream may end
-      // before its next byte. _block checks it where a block starts.
+      // A spent budget stops the stream only where a byte is due. In the
+      // output phase one always is: _emit reads the count after four equal
+      // bytes with them, and the block's end is read below with its last
+      // byte. Between blocks the stream may end first; _block checks the
+      // budget where a block starts. What is read without a byte (markers,
+      // CRCs, empty streams) is still work for the clock.
       const spent = !!this._budget && this._budget.remaining <= 0;
       const want = this._allow(max, !(spent && this._phase !== PH_OUTPUT));
       if (!want) return null;
@@ -700,14 +704,17 @@ const Bzip2 = (() => {
     }
 
     /** Gives the block's bytes into out[pos, cap): the vector walked, its
-     *  runs (four equal bytes, then a count of more) expanded. */
+     *  runs (four equal bytes, then a count of more) expanded. A count due
+     *  after four equal bytes is read even when out is full: it gives no
+     *  byte itself, so a block whose last run is four bytes (count 0) ends
+     *  with them, and a spent budget is not charged for what is no byte. */
     _emit(out, pos, cap) {
       const tt = this._tt;
       let p = pos;
       let crc = this._crc, tPos = this._tPos, left = this._left;
       let prev = this._prev, same = this._same, runLeft = this._runLeft;
       const rand = this._rand;
-      while (p < cap) {
+      while (p < cap || (same === 4 && runLeft === 0)) {
         if (runLeft > 0) {
           const n = Math.min(runLeft, cap - p), ch = this._runCh;
           out.fill(ch, p, p + n);
