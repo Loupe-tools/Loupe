@@ -18,7 +18,7 @@
 const ExeContentsView = (() => {
   // What this card lists, and what it does not account for byte by byte
   // (src/exe-contents.js; FEATURES.md says the same).
-  const LINE = 'Listed: resources that are files, the bytes past the image (less what a reader read and the signature Loupe read), and bytes no header, section or segment maps. Not checked byte by byte: the inside of a mapped section, the inside of an archive\'s own records (extra fields, comments, bytes after a compressed stream) and the inside of a signature Loupe read; those bytes get what the whole file gets, the rules over its raw bytes and the decoder pass.';
+  const LINE = 'Listed: resources that are files, the bytes past the image (less what a reader read and the signature Loupe read), and bytes no header, section or segment maps. Not checked byte by byte: the inside of a mapped section, the inside of an archive\'s own records (extra fields, comments, bytes after a compressed stream), the inside of a signature Loupe read, and the inside of each piece listed (it is analysed as one file from its first byte); those bytes get what the whole file gets, the rules over its raw bytes and the decoder pass.';
   const fmt = (n) => (typeof n === 'number' ? n.toLocaleString('en-US') : '—');
   const hex = (n) => (typeof n === 'number' && Number.isFinite(n) ? '0x' + n.toString(16).toUpperCase() : '—');
 

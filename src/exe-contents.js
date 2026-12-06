@@ -40,7 +40,9 @@
 //     loader or the UI reads (icon, cursor, bitmap, dialog, menu, string
 //     table, font, version, …) only when what it carries is not an image:
 //     an icon's PNG is the icon, a program in an RT_BITMAP is not. A
-//     manifest that is not XML is no manifest.
+//     manifest that is not XML is no manifest. Such a leaf that reads as
+//     ASCII or UTF-8 text (not UTF-16, the strings these types hold; not
+//     an XML manifest) is listed as text.
 //   • An RCDATA, HTML, named or unknown-type leaf without a magic: text
 //     (ASCII, UTF-8, UTF-16) from `TEXT_MIN` bytes, anything else from
 //     `EXE_RESOURCE_MIN_BYTES` (analysed as data) — unless it is a
@@ -55,16 +57,24 @@
 //     the lower of SizeOfHeaders and the first section's raw data).
 //   • Bytes past the image, and bytes inside it no header, section,
 //     segment or table covers (gaps between sections, past a section's
-//     virtual size, a DOS stub over 1 KiB, before an ELF section header
-//     table, between Mach-O segments), minus the Authenticode signature
-//     Loupe's own reader read (the first WIN_CERTIFICATE entry, as far as
-//     its PKCS#7 SignedData's own DER length goes; of any other entry,
-//     its header), a
-//     COFF symbol table whose records read as records and the strings
-//     they refer to, and what a reader claimed. A piece under 16 bytes, or a short pattern repeated
-//     (padding), is said, not listed; zeros inside the image are silent.
-//     A piece over INNER_MAX_FILE_BYTES that starts with a program is cut
-//     where that program's image ends; trailing padding is cut off.
+//     virtual size, a DOS stub over 1 KiB, between the optional header
+//     and the section table, before an ELF section header table, between
+//     Mach-O segments), minus the Authenticode signature Loupe's own
+//     reader read (the first WIN_CERTIFICATE entry, as far as its PKCS#7
+//     SignedData's own DER length goes; of every other entry the lengths
+//     delimit, its 8-byte header), a COFF symbol table whose records read
+//     as records and the strings they refer to, a Mach-O code signature
+//     as far as Loupe's code-signature reader reads it, and what a reader
+//     claimed. A header or table entry covers its standard size, whatever
+//     a size field says. A piece under 16 bytes, or a short pattern
+//     repeated (padding), is said, not listed; zeros inside the image are
+//     silent. A piece over INNER_MAX_FILE_BYTES that starts with a
+//     program is cut where that program's image ends; trailing padding is
+//     cut off. A weak magic (an OpenPGP packet tag, DER) counts from
+//     EXE_RESOURCE_MIN_BYTES only. A piece that is no recognised format
+//     is the program's own data (`ownData`): the rules for an executable
+//     hidden inside a file of another kind do not apply to it (YARA's
+//     `!program-data`).
 //   • What these rules do not list is said: `exeInfo.contents.notListed`
 //     and the report facts (report-facts.js).
 //   • Not accounted byte by byte (decided; the card, FEATURES.md and
@@ -72,12 +82,16 @@
 //     including what no resource points at), the inside of a container's
 //     own records (a ZIP's extra fields and entry comments, what follows
 //     a compressed stream inside its declared size), the inside of a
-//     signature Loupe's reader reads (its attributes and certificates).
-//     Those bytes get what the whole file gets: the rules over the raw
-//     bytes and the decoder pass.
+//     signature Loupe's reader reads (its attributes and certificates),
+//     the inside of a listed piece (it is analysed as one file from its
+//     first byte; a file that starts later in it is not cut out). Those
+//     bytes get what the whole file gets: the rules over the raw bytes
+//     and the decoder pass.
 //
 // What it writes: `findings._innerFiles` (the readers' members first, then
-// its own: programs, other files, data), `findings.exeInfo = { wrappers:
+// its own: archives, programs, scripts and documents, other recognised
+// formats, data; of the small pieces of one kind only the SMALL_KEEP
+// largest, the rest counted), `findings.exeInfo = { wrappers:
 // [], contents }` and `analysisIncomplete` rows for each cap reached and
 // each file too large to analyse. Every member it lists carries `carried`:
 // the contents scan passes that to the archive renderers

@@ -1652,8 +1652,13 @@ at the lower of `SizeOfHeaders` and the first section's raw data). Not
 accounted byte by byte, by decision: the inside of a mapped section, the
 inside of a container's own records (a ZIP's extra fields and entry
 comments, what follows a compressed stream inside its declared size),
-and the inside of a signature that reads; those bytes get what the
-whole file gets (the rules over the raw bytes, the decoder pass). A
+the inside of a signature that reads, and the inside of a listed piece
+(a piece is analysed as one file from its first byte; a file that starts
+later in it is not cut out); those bytes get what the whole file gets
+(the rules over the raw bytes, the decoder pass). A fixed-size header or
+table entry covers its standard size whatever a size field says
+(`SizeOfOptionalHeader`, `e_ehsize`, `e_phentsize`, `e_shentsize`; Mach-O
+load commands as walked, not `sizeofcmds`). A
 reader's claims (`readerClaims`) are the
 bytes its structure accounts for (each member's data, its table, its
 trailer or marker), never the region its header describes: a new reader
@@ -1662,16 +1667,28 @@ bytes are not listed again as an opaque blob, and whatever lies between
 them is listed. Anything cut out as "part of the program" is checked to
 be what it is called (the first certificate entry, when Loupe's own
 Authenticode reader read its certificates (`pe.certificates`), to its
-SignedData's DER length; a symbol
+SignedData's DER length; every other entry the lengths delimit loses
+only its 8-byte header; a symbol
 table whose records read as records and the strings they refer to, a
-Mach-O code signature as far as its SuperBlob goes). A claim from the
+Mach-O code signature as far as Loupe's code-signature reader reads it:
+its SuperBlob header, index and code-signing blobs). A claim from the
 program's first byte (a copy of the file, which the scan skips) or past
 the end is none. Every member is marked `carried`;
 the contents scan passes that to the archive renderers
 (`file._loupeCarried` → the renderer's `_carried`), which then leave out
-the rules on member names. Members never replace the list: the hook
-keeps every reader's, cuts all sources at `EXE_MAX_MEMBERS`, and charges
-its own entries to the archive budget (a byte once). The view is
+the rules on member names. A ZIP appended to the program is not the
+program's (any ZIP tool opens the file as that archive) unless a reader
+read the program as its unpacker (py2exe; `RenderRoute._applyZip`). A
+piece outside the image or between its structures that is no recognised
+format is the program's own data (`ownData` → `file._loupeOwnData` →
+`currentResult.programData`): YARA rules whose `applies_to` holds
+`!program-data` skip it, and a weak magic in it under 16 KiB picks no
+analyser. Members never replace the list: the hook keeps every reader's
+first, then (after the archives ZIP readers read) its own: archives,
+programs, scripts and documents, other recognised formats, data; of
+the small pieces (under 16 KiB) of one kind the 64 largest. It cuts all
+sources at `EXE_MAX_MEMBERS`, and charges its own entries to the archive
+budget (a byte once). The view is
 `src/renderers/exe-contents-view.js` (the **📦 Files inside** card); the
 facts producer `exeContents` in `src/report-facts.js`. Hostile resource
 trees and overlays are built by `tests/helpers/pe-builder.js`
