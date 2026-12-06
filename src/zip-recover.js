@@ -310,6 +310,9 @@ const ZipRecover = (() => {
         }
       }
       if (rec < 0 || rec + 56 > r.n) { out.problems.push('the Zip64 end record is missing'); return out; }
+      // The Zip64 end record as far as it is read (its fixed fields) and
+      // its locator.
+      out.z64 = [[rec, rec + 56], [loc, loc + 20]];
       count = r.u64(rec + 32); cdSize = r.u64(rec + 40); cdOff = r.u64(rec + 48);
       expected = cdOff + cdSize + 20 + 12 + r.u64(rec + 4);
     }
@@ -553,13 +556,18 @@ const ZipRecover = (() => {
       }
     }
     // The bytes the archive's readers read: each entry's header, data and
-    // descriptor, and the central directory through the end record. Not
-    // the archive's comment after it: readers show it as text, they do
-    // not read what it holds.
+    // descriptor, the central directory's records as far as they were
+    // read, a Zip64 end record and its locator, and the end record. Not
+    // bytes between them, nor the archive's comment after the end
+    // record: readers show it as text, they do not read what it holds.
     res.spans = res.entries.concat(...res.views.map(v => v.entries))
       .map(x => (x.span ? x.span : [x.at, x.dataEnd + (x.desc || 0)]))
       .filter(x => x[1] > x[0]);
-    if (cd) res.spans.push([cd.cdStart >= 0 ? Math.min(cd.cdStart, cd.eocd) : cd.eocd, Math.min(r.n, cd.eocd + 22)]);
+    if (cd) {
+      if (cd.cdStart >= 0 && cd.cdEnd > cd.cdStart) res.spans.push([cd.cdStart, Math.min(r.n, cd.cdEnd)]);
+      for (const z of cd.z64 || []) res.spans.push([z[0], Math.min(r.n, z[1])]);
+      res.spans.push([cd.eocd, Math.min(r.n, cd.eocd + 22)]);
+    }
     // Before the archive (and before any other archive found in it).
     const lead = res.views.length ? Math.min(first, ...res.views.map(v => v.entries[0].at)) : first;
     if (lead > 0) {

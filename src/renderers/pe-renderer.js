@@ -386,14 +386,19 @@ class PeRenderer {
   }
 
   // Do the `size` bytes at `rva` come from the file when the loader maps
-  // it: inside one section's raw data, or inside the headers?
+  // it: inside one section's raw data, or inside the header region (to
+  // the lower of SizeOfHeaders and the first section's raw data: a
+  // SizeOfHeaders that runs over the sections does not make their bytes
+  // the headers)?
   _rvaInFile(rva, sections, sizeOfHeaders, size) {
     const n = size || 1;
+    let hdrEnd = sizeOfHeaders >>> 0;
     for (const s of sections) {
       const span = s.virtualSize || s.rawDataSize;
       if (rva >= s.virtualAddress && rva < s.virtualAddress + span) return rva - s.virtualAddress + n <= Math.min(span, s.rawDataSize);
+      if (s.rawDataSize > 0 && s.rawDataOffset > 0) hdrEnd = Math.min(hdrEnd, s.rawStart !== undefined ? s.rawStart : s.rawDataOffset >>> 0);
     }
-    return rva + n <= (sizeOfHeaders >>> 0);
+    return rva + n <= hdrEnd;
   }
 
   // ═══════════════════════════════════════════════════════════════════════

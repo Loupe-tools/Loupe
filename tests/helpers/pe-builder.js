@@ -21,7 +21,11 @@
 //   winCert(body)   a WIN_CERTIFICATE (revision 2, PKCS#7) around `body`.
 //   signedData(n, seed)   a DER PKCS#7 SignedData of about `n` bytes (the
 //       OID, then an [0] holding filler): the shape Authenticode writes,
-//       not a signature anyone could check.
+//       not a signature anyone could check, nor one Loupe's Authenticode
+//       reader gets a certificate out of.
+//   realSignature()   the PKCS#7 SignedData of a repo fixture's own
+//       Authenticode signature (examples/pe/signed-example.dll), to its
+//       DER length: a signature Loupe's reader reads.
 //   der(tag, body)   one DER element.
 // ════════════════════════════════════════════════════════════════════════════
 
@@ -205,4 +209,13 @@ function signedData(n, seed) {
   return der(0x30, Buffer.concat([oid, der(0xA0, der(0x30, der(0x04, fill)))]));
 }
 
-module.exports = { resources, pe, winCert, signedData, der, FA, SA };
+function realSignature() {
+  const b = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', '..', 'examples', 'pe', 'signed-example.dll'));
+  const lfa = b.readUInt32LE(0x3C);
+  const dd = lfa + 24 + (b.readUInt16LE(lfa + 24) === 0x20B ? 112 : 96) + 4 * 8;
+  const at = b.readUInt32LE(dd) + 8;
+  // A SEQUENCE with a two-byte length (0x30 0x82 hi lo).
+  return Buffer.from(b.subarray(at, at + 4 + b.readUInt16BE(at + 2)));
+}
+
+module.exports = { resources, pe, winCert, signedData, realSignature, der, FA, SA };

@@ -16,6 +16,9 @@
 // ════════════════════════════════════════════════════════════════════════════
 
 const ExeContentsView = (() => {
+  // What this card lists, and what it does not account for byte by byte
+  // (src/exe-contents.js; FEATURES.md says the same).
+  const LINE = 'Listed: resources that are files, the bytes past the image (less what a reader read and the signature Loupe read), and bytes no header, section or segment maps. Not checked byte by byte: the inside of a mapped section, the inside of an archive\'s own records (extra fields, comments, bytes after a compressed stream) and the inside of a signature Loupe read; those bytes get what the whole file gets, the rules over its raw bytes and the decoder pass.';
   const fmt = (n) => (typeof n === 'number' ? n.toLocaleString('en-US') : '—');
   const hex = (n) => (typeof n === 'number' && Number.isFinite(n) ? '0x' + n.toString(16).toUpperCase() : '—');
 
@@ -91,6 +94,7 @@ const ExeContentsView = (() => {
     }
     if (c.limits && c.limits.length) box.appendChild(note('Read only in part: ' + c.limits.join('; ') + '.'));
     if (c.cut) box.appendChild(note(fmt(c.cut.found) + ' files across its readers; the first ' + fmt(c.cut.listed) + ' are listed for the contents scan.'));
+    box.appendChild(note(LINE));
     // Open when it lists a file; otherwise closed, like the reference cards.
     anchor = r._renderSection('📦 Files inside (' + fmt(list.length) + ')', box, 0, list.length ? undefined : { cardId: 'exe-contents' });
     return anchor;

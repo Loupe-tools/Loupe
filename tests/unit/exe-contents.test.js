@@ -256,7 +256,7 @@ test('the overlay: every size; padding and signatures said; a header that lies a
   assert.equal((f._innerFiles || []).filter(e => e.source === 'overlay').length, 0);
   assert.match(saidText(f), /padding \(byte 0x0 repeated\)/);
   // A signed program: the signature is not a member; data before it is.
-  const sig = P.winCert(P.signedData(3000, 7));
+  const sig = P.winCert(P.realSignature());
   f = analyse(P.pe(Object.assign({}, base, { overlay: rnd(2048, 8), cert: sig })).bytes);
   assert.deepEqual(plain((f._innerFiles || []).filter(e => e.source === 'overlay').map(e => e.size)), [2048]);
   assert.match(saidText(f), /the Authenticode signature \| part of the program, not a file/);

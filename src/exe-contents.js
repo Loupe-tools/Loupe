@@ -50,20 +50,31 @@
 //     larger one that is listed (its other names are counted); one that
 //     overlaps others lists only its bytes no other leaf listed; one that
 //     starts at the program's first byte is the program itself: listed,
-//     not analysed.
+//     not analysed, and it holds no leaf that starts elsewhere. A leaf
+//     counts only inside one section's raw data or the header region (to
+//     the lower of SizeOfHeaders and the first section's raw data).
 //   • Bytes past the image, and bytes inside it no header, section,
 //     segment or table covers (gaps between sections, past a section's
-//     virtual size, before an ELF section header table, between Mach-O
-//     segments), minus a valid Authenticode signature (WIN_CERTIFICATE
-//     entries whose body is a PKCS#7 SignedData, as far as its own DER
-//     length goes; of an entry that holds no signature, its header), a
+//     virtual size, a DOS stub over 1 KiB, before an ELF section header
+//     table, between Mach-O segments), minus the Authenticode signature
+//     Loupe's own reader read (the first WIN_CERTIFICATE entry, as far as
+//     its PKCS#7 SignedData's own DER length goes; of any other entry,
+//     its header), a
 //     COFF symbol table whose records read as records and the strings
 //     they refer to, and what a reader claimed. A piece under 16 bytes, or a short pattern repeated
 //     (padding), is said, not listed; zeros inside the image are silent.
 //     A piece over INNER_MAX_FILE_BYTES that starts with a program is cut
 //     where that program's image ends; trailing padding is cut off.
-//   • Everything not listed is said: `exeInfo.contents.notListed` and the
-//     report facts (report-facts.js).
+//   • What these rules do not list is said: `exeInfo.contents.notListed`
+//     and the report facts (report-facts.js).
+//   • Not accounted byte by byte (decided; the card, FEATURES.md and
+//     SECURITY.md say so): the inside of a mapped section (its raw data,
+//     including what no resource points at), the inside of a container's
+//     own records (a ZIP's extra fields and entry comments, what follows
+//     a compressed stream inside its declared size), the inside of a
+//     signature Loupe's reader reads (its attributes and certificates).
+//     Those bytes get what the whole file gets: the rules over the raw
+//     bytes and the decoder pass.
 //
 // What it writes: `findings._innerFiles` (the readers' members first, then
 // its own: programs, other files, data), `findings.exeInfo = { wrappers:
@@ -347,17 +358,20 @@ const ExeContents = (() => {
   // OBJECT IDENTIFIER 1.2.840.113549.1.7.2 (PKCS #7 SignedData).
   const SIGNED_DATA = [0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02];
 
-  // The Authenticode signature the PE header points at, as far as its own
-  // structure goes: WIN_CERTIFICATE entries (length, revision 1 or 2, type
-  // PKCS_SIGNED_DATA or X509) from the Certificate Table's offset, each
-  // padded to 8 bytes, whose body is a DER SEQUENCE — for SignedData one
-  // that starts with its OID — read to its own length. The walk stops at
-  // the first entry that is not one. Bytes of an entry after its body's
-  // structure are no signature (`stuffed`) unless they are zeros. A header
-  // pointing at other bytes does not make them a signature. An entry
-  // whose header reads but whose body is no signature: its 8-byte header
-  // is cut (`headers`), so what the body holds is listed from its own
-  // first byte, magic and all (`unsigned`).
+  // The Authenticode signature the PE header points at, as far as Loupe's
+  // own Authenticode reader read it: the first WIN_CERTIFICATE entry at
+  // the Certificate Table's offset (length, revision 1 or 2, type
+  // PKCS_SIGNED_DATA), and only when that reader got its certificates out
+  // of it (`pe.certificates`, pe-renderer.js; the signature facts show
+  // them), its body a DER SEQUENCE that starts with the SignedData OID,
+  // taken to its own DER length. A shape that reads as SignedData is not
+  // a signature until the reader has read one from it, and the reader
+  // reads no other entry. Bytes of that entry after its body's structure
+  // are no signature (`stuffed`) unless they are zeros. Any other entry
+  // whose header reads (a second one, an X509 one, one no signature was
+  // read from): its 8-byte header is cut (`headers`), so what the body
+  // holds is listed from its own first byte, magic and all (`unsigned`);
+  // the walk stops there.
   // { cuts: [[s, e]], stuffed: [[s, e]], headers: [[s, e]], unsigned: [[s, e]] }.
   function signature(bytes, pe) {
     const out = { cuts: [], stuffed: [], headers: [], unsigned: [] };
@@ -365,6 +379,7 @@ const ExeContents = (() => {
     if (!dd || !(dd.rva > 0) || !(dd.size > 0)) return out;
     const start = dd.rva >>> 0;
     const limit = Math.min(bytes.length, start + (dd.size >>> 0));
+    const read = Array.isArray(pe.certificates) && pe.certificates.length > 0;
     let p = start;
     for (let n = 0; n < 64 && p + 8 <= limit; n++) {
       const len = u32le(bytes, p);
@@ -372,8 +387,8 @@ const ExeContents = (() => {
       const type = u16le(bytes, p + 6);
       if (len < 10 || p + len > limit || (rev !== 0x0100 && rev !== 0x0200) || (type !== 1 && type !== 2)) break;
       const body = p + 8, end = p + len;
-      const der = bytes[body] === 0x30 ? derAt(bytes, body, end) : null;
-      if (!der || (type === 2 && !SIGNED_DATA.every((v, i) => bytes[body + der.hdr + i] === v))) {
+      const der = p === start && read && type === 2 && bytes[body] === 0x30 ? derAt(bytes, body, end) : null;
+      if (!der || !SIGNED_DATA.every((v, i) => bytes[body + der.hdr + i] === v)) {
         out.headers.push([p, body]);
         out.unsigned.push([body, end]);
         break;
@@ -457,18 +472,24 @@ const ExeContents = (() => {
   }
 
   // ── Bytes inside the image no structure covers ──────────────────────────
-  // PE: the headers to the end of the section table (and a bound import
-  // table there), each section's raw data as the loader maps it (its
-  // pointer rounded down to 512 when the file alignment is that or more;
-  // up to its virtual size rounded up to the file alignment). What is left
-  // before `end` (where the image ends), as [s, e, label].
+  // PE: the DOS header, the DOS stub when it is at most 1 KiB, the PE
+  // header to the end of the section table, a bound import table inside
+  // the header region (to the lower of SizeOfHeaders and the first
+  // section's raw data, as far as it reaches there), each section's raw
+  // data as the loader maps it (its pointer rounded down to 512 when the
+  // file alignment is that or more; up to its virtual size rounded up to
+  // the file alignment). What is left before `end` (where the image
+  // ends), as [s, e, label].
+  const DOS_STUB_MAX = 1024;
   function peGaps(bytes, pe, end) {
     if (!pe || !pe.coff || !Array.isArray(pe.sections) || !(end > 0)) return [];
     const lfa = u32le(bytes, 0x3C);
-    const covered = [[0, Math.min(end, lfa + 24 + (pe.coff.optHeaderSize >>> 0) + 40 * (pe.coff.numSections >>> 0))]];
-    const hdrs = (pe.optional && pe.optional.sizeOfHeaders) >>> 0;
+    const covered = [[0, Math.min(end, 0x40)], [Math.min(end, lfa), Math.min(end, lfa + 24 + (pe.coff.optHeaderSize >>> 0) + 40 * (pe.coff.numSections >>> 0))]];
+    if (lfa > 0x40 && lfa - 0x40 <= DOS_STUB_MAX) covered.push([0x40, Math.min(end, lfa)]);
+    let hdrEnd = (pe.optional && pe.optional.sizeOfHeaders) >>> 0;
+    for (const s of pe.sections) if (s && s.rawDataSize > 0 && s.rawDataOffset > 0) hdrEnd = Math.min(hdrEnd, s.rawStart !== undefined ? s.rawStart : s.rawDataOffset >>> 0);
     const bound = Array.isArray(pe.dataDirectories) ? pe.dataDirectories[11] : null;
-    if (bound && bound.rva > 0 && bound.size > 0 && bound.rva < hdrs) covered.push([bound.rva >>> 0, (bound.rva >>> 0) + (bound.size >>> 0)]);
+    if (bound && bound.rva > 0 && bound.size > 0 && bound.rva < hdrEnd) covered.push([bound.rva >>> 0, Math.min(hdrEnd, (bound.rva >>> 0) + (bound.size >>> 0))]);
     const fa = (pe.optional && pe.optional.fileAlignment) >>> 0;
     const up = (n) => (fa > 1 ? Math.ceil(n / fa) * fa : n);
     const sections = [];
@@ -488,7 +509,7 @@ const ExeContents = (() => {
     }
     for (const [s, e] of subtract(0, Math.min(end, bytes.length), union(covered), true)) {
       const slack = byEnd.get(s);
-      out.push([s, e, slack ? 'past the virtual size of section ' + slack.name : (s < firstAt ? 'in the headers, after the section table' : 'between sections')]);
+      out.push([s, e, slack ? 'past the virtual size of section ' + slack.name : s < lfa && s >= 0x40 ? 'in the DOS stub, between the DOS header and the PE header' : (s < firstAt ? 'in the headers, after the section table' : 'between sections')]);
     }
     return out;
   }
@@ -756,10 +777,21 @@ const ExeContents = (() => {
       // several keeps only its bytes none of them holds.
       const order = all.map((L, i) => i).filter(i => kind[i].list)
         .sort((a, b) => all[b].size - all[a].size || all[a].fileOffset - all[b].fileOffset || a - b);
+      // A leaf that is the program itself (from its first byte) is a view
+      // of the image, not analysed: it holds only the other leaves that
+      // start there, never the leaves inside it, which are taken on their
+      // own.
       const taken = [];
+      const selfTaken = [];
       const view = new Array(all.length).fill(null);
       for (const i of order) {
         const L = all[i], s = L.fileOffset, e = s + L.size;
+        if (kind[i].self) {
+          const big = selfTaken.find(t => e <= t.e);
+          if (big) view[i] = { aliasOf: big.i };
+          else { view[i] = { parts: [[s, e]], whole: true }; selfTaken.push({ s, e, i }); }
+          continue;
+        }
         const host0 = taken.find(t => t.s <= s && e <= t.e);
         if (host0) { view[i] = { aliasOf: host0.i }; continue; }
         const over = taken.filter(t => t.s < e && t.e > s);
@@ -885,7 +917,7 @@ const ExeContents = (() => {
     const cuts = [];
     const sig = host.format === 'pe' ? signature(bytes, host.pe) : { cuts: [], stuffed: [], headers: [], unsigned: [] };
     for (const c of sig.cuts) cuts.push([c[0], c[1], 'the Authenticode signature', null]);
-    for (const c of sig.headers) cuts.push([c[0], c[1], 'the header of a certificate entry that holds no signature', null]);
+    for (const c of sig.headers) cuts.push([c[0], c[1], 'the header of a certificate entry no signature was read from', null]);
     const sym = host.format === 'pe' ? coffSymbols(bytes, host.pe) : null;
     for (const r of sym || []) cuts.push([r[0], r[1], 'the COFF symbol table', null]);
     for (const c of claims) cuts.push([c.start, c.end, c.label, c.by, c.path]);
@@ -916,7 +948,7 @@ const ExeContents = (() => {
       const p = stack.length ? stack.pop() : pieces[next++];
       const where = p.path || p.label || 'bytes past the image';
       if (inStuffed(p.s)) p.label = 'after the Authenticode signature, inside its certificate entry';
-      else if (inUnsigned(p.s)) p.label = 'inside a certificate entry that holds no signature';
+      else if (inUnsigned(p.s)) p.label = 'inside a certificate entry no signature was read from';
       const size = p.e - p.s;
       if (keep.length >= maxPieces && size >= MIN_PIECE) { cappedAt++; sayMany('more stretches of bytes', 'not listed: past the ' + fmt(maxPieces) + ' a program\'s listing keeps', p.s, size); continue; }
       const zeros = (p.inImage || size < MIN_PIECE) && allZero(bytes, p.s, p.e);

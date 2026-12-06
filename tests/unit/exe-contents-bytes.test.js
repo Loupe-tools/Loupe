@@ -1,14 +1,18 @@
 'use strict';
 // ════════════════════════════════════════════════════════════════════════════
-// exe-contents-bytes.test.js — every byte of a program is analysed by
-// someone or said not to have been read (src/exe-contents.js), against
-// files built to hide bytes from the listing:
+// exe-contents-bytes.test.js — what a program carries is listed to the
+// line src/exe-contents.js keeps (a label that keeps bytes out of the
+// listing is earned by reading them; header fields count only as far as
+// a loader takes them), against files built to hide bytes from it:
 //
-//   • a Certificate Table whose entries are no signature, or a signature
-//     with data stuffed after its structure, or a second entry;
+//   • a Certificate Table whose entries are no signature (SignedData
+//     shells Loupe's Authenticode reader reads no certificate from, X509
+//     entries), a signature with data stuffed after its structure, a
+//     second entry; a signed program that gains nothing for it;
 //   • readers' headers that describe more than the reader read (a bare
 //     PyInstaller trailer, a .NET bundle manifest, py2exe's resource);
-//   • bytes between the entries of an appended ZIP;
+//   • bytes between the entries of an appended ZIP, and between its
+//     directory and its end record (Zip64 too);
 //   • a "COFF symbol table" that is a payload;
 //   • universal Mach-O entries that are no slice;
 //   • the readers' files pushed past the scan's limit by resource blobs;
@@ -16,7 +20,10 @@
 //     own head);
 //   • a resource directory where the loader finds it, not where a naive
 //     mapping does;
-//   • bytes inside the image no section, segment or table covers;
+//   • bytes inside the image no section, segment or table covers; a DOS
+//     stub over 1 KiB; a bound import table and SizeOfHeaders that claim
+//     more than the header region; the program itself as a resource
+//     holding the resources inside it;
 //   • scripts in resources, and four bytes that pass for a structure;
 //   • a payload at the head of an overlay too large to analyse;
 //   • names that clean to one path, names that would pick an analyser,
@@ -93,14 +100,14 @@ test('a WIN_CERTIFICATE header in front of a program is no signature: the progra
     assert.equal(ov[0].size, PAYLOAD.length);
     assert.equal(ov[0].offset, built.overlayAt + 8);
     assert.ok(isPE(ov[0]));
-    assert.match(f.exeInfo.contents.listed[0].what, /inside a certificate entry that holds no signature/);
+    assert.match(f.exeInfo.contents.listed[0].what, /inside a certificate entry no signature was read from/);
     assert.doesNotMatch(said(f), /Authenticode signature/);
-    assert.match(said(f), /the header of a certificate entry that holds no signature/);
+    assert.match(said(f), /the header of a certificate entry no signature was read from/);
   }
 });
 
 test('data stuffed into a signature\'s entry after its structure is a file, and a row of its own', () => {
-  const sd = P.signedData(2000, 1);
+  const sd = P.realSignature();
   const entry = Buffer.concat([sd, PAYLOAD]);
   const cert = P.winCert(entry);
   const built = P.pe(Object.assign({}, MANIFEST, { cert }));
@@ -126,7 +133,7 @@ test('a second entry after a real signature, and an entry whose DER length lies,
   head.writeUInt32LE(8 + PAYLOAD.length, 0);
   head.writeUInt16LE(0x0200, 4);
   head.writeUInt16LE(2, 6);
-  const real = P.winCert(P.signedData(1500, 2));
+  const real = P.winCert(P.realSignature());
   const f = analyse(P.pe(Object.assign({}, MANIFEST, { cert: Buffer.concat([real, head, PAYLOAD]) })).bytes);
   const ov = members(f, 'overlay');
   assert.equal(ov.length, 1);
@@ -134,11 +141,60 @@ test('a second entry after a real signature, and an entry whose DER length lies,
   assert.ok(isPE(ov[0]));
   assert.match(said(f), /the Authenticode signature/);
   // A SEQUENCE whose length runs past its entry: not a signature.
-  const sd = P.signedData(1500, 3);
+  const sd = P.realSignature();
   sd[2] = 0xFF;
   const g = analyse(P.pe(Object.assign({}, MANIFEST, { cert: P.winCert(sd) })).bytes);
   assert.equal(members(g, 'overlay').length, 1);
   assert.doesNotMatch(said(g), /Authenticode signature/);
+});
+
+// A signature is what Loupe's own Authenticode reader reads: the first
+// entry, PKCS_SIGNED_DATA, its certificates read (`pe.certificates`). A
+// shell that only looks like one is listed, with the program inside it.
+test('a certificate entry no signature is read from is listed whole: SignedData shells, X509 entries, a second entry', () => {
+  const OID = Buffer.from([0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02]);
+  const winCert = (body, type) => { const b = P.winCert(body); b.writeUInt16LE(type || 2, 6); return b; };
+  const shells = {
+    // SignedData's OID, then an [0] whose content is the program.
+    'OID + [0] { OCTET STRING program }': winCert(P.der(0x30, Buffer.concat([OID, P.der(0xA0, P.der(0x04, PAYLOAD))]))),
+    // The OID, then the program's raw bytes inside the SEQUENCE.
+    'OID then raw bytes': winCert(P.der(0x30, Buffer.concat([OID, PAYLOAD]))),
+    // An X509 entry (type 1): a SEQUENCE around the program.
+    'type 1 SEQUENCE': winCert(P.der(0x30, PAYLOAD), 1),
+    // A real signature, then a second entry, type 1, around the program.
+    'second entry, type 1': Buffer.concat([P.winCert(P.realSignature()), winCert(P.der(0x30, PAYLOAD), 1)]),
+  };
+  for (const [what, cert] of Object.entries(shells)) {
+    const f = analyse(P.pe(Object.assign({}, MANIFEST, { cert })).bytes);
+    const ov = members(f, 'overlay');
+    assert.equal(ov.length, 1, what);
+    const d = Buffer.from(ov[0].read());
+    // The program is inside what is listed; nothing of it is called the signature.
+    assert.ok(d.indexOf(PAYLOAD.subarray(0, 4096)) >= 0, what);
+    assert.match(f.exeInfo.contents.listed[0].what, /inside a certificate entry no signature was read from/, what);
+    if (what === 'second entry, type 1') {
+      assert.ok(f.peInfo.certificates.length > 0);
+      assert.match(said(f), /the Authenticode signature \| part of the program/, what);
+      assert.equal(ov[0].offset + ov[0].size, f.peInfo.dataDirectories[4].rva + f.peInfo.dataDirectories[4].size);
+    } else {
+      assert.equal(f.peInfo.certificates.length, 0, what);
+      assert.doesNotMatch(said(f), /the Authenticode signature/, what);
+    }
+  }
+});
+
+test('a signed program gains no member and no row for its signature', () => {
+  const plainPe = analyse(P.pe(MANIFEST).bytes);
+  const signed = analyse(P.pe(Object.assign({}, MANIFEST, { cert: P.winCert(P.realSignature()) })).bytes);
+  assert.ok(signed.peInfo.certificates.length > 0);
+  assert.equal(members(signed).length, 0);
+  assert.match(said(signed), /^the Authenticode signature \| part of the program, not a file$/m);
+  assert.ok(!signed.externalRefs.some(r => /Authenticode certificate table/.test(r.value || '')));
+  assert.equal(members(plainPe).length, 0);
+  // The fixture signed for real lists nothing either.
+  const dll = analyse(read('examples/pe/signed-example.dll'));
+  assert.ok(dll.peInfo.certificates.length > 0);
+  assert.ok(!members(dll, 'overlay').length, plain(dll.exeInfo.contents.listed));
 });
 
 // ── 2. Readers claim what they read ──────────────────────────────────────
@@ -485,6 +541,90 @@ test('a PE: a program between sections, or under a section grown past its virtua
   assert.match(said(f), /past the virtual size of section \.rsrc \| padding \(the 9-byte pattern "PADDINGXX" repeated\)/);
 });
 
+// A DOS stub of `stub`'s bytes (padded to 512) between the DOS header and
+// the PE header: everything after it moves, as a linker lays it out.
+function withStub(bytes, stub) {
+  const n = Math.ceil(stub.length / 512) * 512;
+  const out = Buffer.concat([bytes.subarray(0, 0x40), stub, Buffer.alloc(n - stub.length), bytes.subarray(0x40)]);
+  const lfa = 0x40 + n;
+  out.writeUInt32LE(lfa, 0x3C);
+  const opt = lfa + 24;
+  out.writeUInt32LE(out.readUInt32LE(opt + 60) + n, opt + 60);
+  const nsec = out.readUInt16LE(lfa + 6), sh = opt + out.readUInt16LE(lfa + 20);
+  for (let i = 0; i < nsec; i++) out.writeUInt32LE(out.readUInt32LE(sh + 40 * i + 20) + n, sh + 40 * i + 20);
+  return out;
+}
+const VBS = read('examples/windows-scripts/example.vbs');
+
+test('a DOS stub over 1 KiB is listed; one of 1 KiB is the program\'s', () => {
+  const tree = [{ type: 24, names: [{ name: 1, langs: [{ lang: 0, data: Buffer.from('<assembly/>') }] }] }];
+  const base = P.pe({ rsrc: P.resources(tree) }).bytes;
+  let f = analyse(withStub(base, PAYLOAD));
+  const ov = members(f, 'overlay');
+  assert.equal(ov.length, 1, plain(f.exeInfo.contents.listed));
+  assert.equal(ov[0].offset, 0x40);
+  assert.ok(isPE(ov[0]));
+  assert.match(f.exeInfo.contents.listed[0].what, /in the DOS stub, between the DOS header and the PE header/);
+  // Text in a stub of exactly 1 KiB: the program's own (no member, nothing said).
+  f = analyse(withStub(base, Buffer.concat([VBS, Buffer.alloc(1024 - VBS.length, 0x20)])));
+  assert.equal(members(f).length, 0, plain(f.exeInfo.contents.listed));
+  assert.doesNotMatch(said(f), /DOS stub/);
+});
+
+test('header fields count only as far as the loader takes them: a bound import table, SizeOfHeaders', () => {
+  const tree = [{ type: 24, names: [{ name: 1, langs: [{ lang: 0, data: Buffer.from('<assembly/>') }] }] }];
+  const BOUND = 0x40 + 24 + 96 + 11 * 8;
+  // A bound import table in the headers whose size runs over the gap
+  // between two sections: it covers the header region only.
+  let built = P.pe({ rsrc: P.resources(tree), gap: PAYLOAD });
+  built.bytes.writeUInt32LE(0x1B0, BOUND);
+  built.bytes.writeUInt32LE(0x7FFFFFFF, BOUND + 4);
+  let f = analyse(built.bytes);
+  let ov = members(f, 'overlay');
+  assert.equal(ov.length, 1, plain(f.exeInfo.contents.listed));
+  assert.ok(isPE(ov[0]));
+  assert.match(f.exeInfo.contents.listed[0].what, /between sections/);
+  // Inside the header region it covers its bytes: text there is the table's.
+  built = P.pe({ rsrc: P.resources(tree) });
+  VBS.copy(built.bytes, 0x1B0, 0, 0x50);
+  built.bytes.writeUInt32LE(0x1B0, BOUND);
+  built.bytes.writeUInt32LE(0x50, BOUND + 4);
+  assert.equal(members(analyse(built.bytes)).length, 0);
+  // SizeOfHeaders as large as the file, a resource at RVA 0 as large as
+  // the file, and one that points at a program in .rsrc: the header
+  // region ends where the first section's raw data starts, so the first
+  // is no stretch of the file and the program is listed and analysed.
+  const mk = (n) => P.pe({ rsrc: P.resources([{ type: 10, names: [
+    { name: 'A', langs: [{ lang: 0x409, data: Buffer.alloc(0), rva: 0, size: n }] },
+    { name: 'X', langs: [{ lang: 0x409, data: PAYLOAD }] }] }]) });
+  const n = mk(1).bytes.length;
+  for (const soh of [n, 0xFFFFFE00]) {
+    const b = mk(n).bytes;
+    b.writeUInt32LE(soh, 0x40 + 24 + 60);
+    f = analyse(b);
+    const r = members(f, 'resource');
+    assert.deepEqual(plain(r.map(e => [e.path, e.skip || null])), [['[resource] RCDATA/X', null]], 'SizeOfHeaders ' + soh);
+    assert.ok(isPE(r[0]));
+    assert.match(said(f), /1 resource whose data is not one stretch of the file/);
+  }
+});
+
+test('the program itself, as a resource, does not swallow the resources inside it', () => {
+  // A resource over the headers (the program itself: listed, not
+  // analysed), and one inside it that points at text in the DOS stub.
+  const text = VBS.subarray(0, 512);
+  const tree = (n) => P.resources([{ type: 10, names: [
+    { name: 'A', langs: [{ lang: 0x409, data: Buffer.alloc(0), rva: 0, size: n }] },
+    { name: 'T', langs: [{ lang: 0x409, data: Buffer.alloc(0), rva: 0x40, size: text.length }] }] }]);
+  const b = withStub(P.pe({ rsrc: tree(0x400) }).bytes, text);
+  assert.equal(b.readUInt32LE(0x40 + 0x200 + 24 + 60), 0x400);
+  const f = analyse(b);
+  const r = members(f, 'resource');
+  assert.deepEqual(plain(r.map(e => [e.path, e.offset, e.size, e.skip || null])),
+    [['[resource] RCDATA/A', 0, 0x400, 'depth'], ['[resource] RCDATA/T', 0x40, text.length, null]]);
+  assert.match(f.exeInfo.contents.listed.find(x => /RCDATA\/T$/.test(x.path)).what, /^text$/);
+});
+
 // ELF fields of a 64-bit little-endian file.
 const elfField = { shoff: 40, shentsize: 58, shnum: 60 };
 test('an ELF: a program before the section header table, or under a grown section, is listed', () => {
@@ -660,6 +800,48 @@ test('an appended ZIP\'s comment is no part of what ZIP readers read', () => {
   const ov = members(f, 'overlay');
   assert.equal(ov.length, 1);
   assert.equal(ov[0].offset, built.overlayAt + z.length);
+  assert.ok(isPE(ov[0]));
+});
+
+test('an appended ZIP: bytes between the directory\'s last record and the end record are listed', () => {
+  // The archive's offsets are the file's (as a tool appending to a
+  // program writes them): readers find its directory where it is.
+  const base = P.pe(Object.assign({}, MANIFEST, { overlay: Buffer.alloc(1) })).overlayAt;
+  const z = zip([{ name: 'readme.txt', data: Buffer.from('read me first, please') }]);
+  const at = z.length - 22;
+  const cdSize = z.readUInt32LE(at + 12), cdOff = z.readUInt32LE(at + 16) + base;
+  z.writeUInt32LE(z.readUInt32LE(at - cdSize + 42) + base, at - cdSize + 42);
+  z.writeUInt32LE(cdOff, at + 16);
+  const run = (overlay) => {
+    const built = P.pe(Object.assign({}, MANIFEST, { overlay }));
+    assert.equal(built.overlayAt, base);
+    const r = RenderRoute._readZip({}, ab(built.bytes), { id: 'pe', via: 'magic' });
+    assert.ok(r && r.claims && r.members.length, 'the ZIP is read');
+    return members(analyse(built.bytes, { claims: r.claims }), 'overlay');
+  };
+  // A program after the directory, before the end record.
+  let ov = run(Buffer.concat([z.subarray(0, at), PAYLOAD, z.subarray(at)]));
+  assert.equal(ov.length, 1);
+  assert.equal(ov[0].offset, base + at);
+  assert.equal(ov[0].size, PAYLOAD.length);
+  assert.ok(isPE(ov[0]));
+  assert.equal(run(z).length, 0);
+  // A Zip64 archive: its end record and locator are read, nothing listed;
+  // a program between the directory and the Zip64 end record is.
+  const z64 = (between) => {
+    const rec = Buffer.alloc(56);
+    rec.writeUInt32LE(0x06064b50, 0); rec.writeBigUInt64LE(44n, 4); rec.writeUInt16LE(45, 12); rec.writeUInt16LE(45, 14);
+    rec.writeBigUInt64LE(1n, 24); rec.writeBigUInt64LE(1n, 32); rec.writeBigUInt64LE(BigInt(cdSize), 40); rec.writeBigUInt64LE(BigInt(cdOff), 48);
+    const loc = Buffer.alloc(20);
+    loc.writeUInt32LE(0x07064b50, 0); loc.writeBigUInt64LE(BigInt(base + at + between.length), 8); loc.writeUInt32LE(1, 16);
+    const end = Buffer.from(z.subarray(at));
+    end.writeUInt16LE(0xFFFF, 8); end.writeUInt16LE(0xFFFF, 10); end.writeUInt32LE(0xFFFFFFFF, 12); end.writeUInt32LE(0xFFFFFFFF, 16);
+    return Buffer.concat([z.subarray(0, at), between, rec, loc, end]);
+  };
+  assert.equal(run(z64(Buffer.alloc(0))).length, 0);
+  ov = run(z64(PAYLOAD));
+  assert.equal(ov.length, 1);
+  assert.equal(ov[0].offset, base + at);
   assert.ok(isPE(ov[0]));
 });
 
