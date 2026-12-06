@@ -100,8 +100,8 @@ test('a flipped byte in an MSZIP block: said to be damaged, with the reason', as
   const files = members([32768, 32768, 32768]);
   // A block with no checksum: the inflate fails, and pako's reason is said.
   const b1 = { ...blocks[1], payload: Buffer.from(blocks[1].payload) };
-  b1.payload[2] ^= 0x06;   // BTYPE 11 (reserved) in the first deflate block header
-  if ((b1.payload[2] & 0x06) !== 0x06) b1.payload[2] |= 0x06;
+  b1.payload[2] |= 0x06;   // BTYPE 11 (reserved) in the first deflate block header
+  assert.notEqual(b1.payload[2], blocks[1].payload[2]);
   let { rows, said } = await analyse(cab({ folders: [{ type: 1, blocks: [blocks[0], b1, blocks[2]] }], files, checksums: false }));
   assert.equal(Buffer.compare(Buffer.from(rows['m0.txt']), data.subarray(0, 32768)), 0);
   assert.equal(rows['m1.txt'], null);
@@ -323,7 +323,7 @@ test('a missing "CK", reserve areas, stored folders, split sets', async () => {
 
   // Reserve areas in the header, each folder and each block; the block
   // checksum with and without the reserve.
-  const withRes = blocks.map((b, i) => ({ ...b, reserve: Buffer.from([1, 2, 3, 4, 5]) , csum: i === 0 ? undefined : undefined }));
+  const withRes = blocks.map(b => ({ ...b, reserve: Buffer.from([1, 2, 3, 4, 5]) }));
   const bytes = cab({ folders: [{ type: 1, blocks: withRes }], files: members([40000]), reserve: { header: 6144, folder: 9, data: 5 } });
   r = await analyse(bytes);
   assert.deepEqual(r.said, []);
@@ -383,6 +383,24 @@ test('the decode budget is charged; spent, the cabinet says so', async () => {
   assert.equal(r.rows['m3.txt'], null);
   assert.ok(c.app._decodeBudget.used >= 3 * 32768);
   assert.ok(r.said.some(s => /not every file in the cabinet was unpacked/.test(s.what) && /decode budget/.test(s.why)));
+});
+
+test('65,535 one-byte blocks: each costs 4 KiB of the decode budget at least', async () => {
+  const c = load();
+  const data = text(65535, 15);
+  const blocks = mszipBlocks(data, 1);
+  assert.equal(blocks.length, 65535);
+  const bytes = cab({ folders: [{ type: 1, blocks }], files: members([1000, 64535]) });
+  c.app = { _decodeBudget: new c.CodecBudget(16 * 1024 * 1024) };
+  const t0 = Date.now();
+  const r = await analyse(bytes, c);
+  assert.ok(Date.now() - t0 < 3000, 'took ' + (Date.now() - t0) + ' ms');
+  assert.equal(Buffer.compare(Buffer.from(r.rows['m0.txt']), data.subarray(0, 1000)), 0);
+  assert.equal(r.rows['m1.txt'], null);
+  assert.ok(r.said.some(s => /not every file in the cabinet was unpacked/.test(s.what)));
+  // Unbudgeted (as in these tests by default), the folder reads whole.
+  const all = await analyse(bytes);
+  assert.equal(Buffer.compare(Buffer.from(all.rows['m1.txt']), data.subarray(1000)), 0);
 });
 
 test('the page view reads from the analysis\'s parse', async () => {

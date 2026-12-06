@@ -282,8 +282,8 @@ const PARSER_LIMITS = Object.freeze({
   //                         so a member read out of order restarts at
   //                         most this far before it (32 KiB each).
   //   CAB_FOLDER_READERS    folders that keep a reader at once.
-  // A folder is read to MAX_UNCOMPRESSED; its output is charged to the
-  // load's DECODE_LOAD_BYTES.
+  // A folder is read to MAX_UNCOMPRESSED; its output (at least 4 KiB a
+  // block) is charged to the load's DECODE_LOAD_BYTES.
   CAB_CHECKPOINT_BYTES:            1024 * 1024,
   CAB_FOLDER_READERS:              4,
 

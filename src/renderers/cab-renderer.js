@@ -351,11 +351,14 @@ class CabRenderer {
   // from the folder's start. At most READERS_KEPT folders keep a reader
   // (CAB_CHECKPOINT_BYTES, CAB_FOLDER_READERS in PARSER_LIMITS).
   // A block whose stream gives more than its header declares is stopped
-  // at that size (Decompressor.inflateRawBlock). Each block's output is
-  // charged to the load's decode budget; a folder is read up to
-  // MAX_UNCOMPRESSED.
+  // at that size (Decompressor.inflateRawBlock). Each block's output, at
+  // least BLOCK_COST, is charged to the load's decode budget; a folder is
+  // read up to MAX_UNCOMPRESSED.
 
   static BLOCK_MAX = 32768;
+  // What a block costs of the decode budget at least: setting up the
+  // decoder for a block of one byte takes about as long as inflating 4 KiB.
+  static BLOCK_COST = 4096;
   static HISTORY = 32768;
   static CHECKPOINT = PARSER_LIMITS.CAB_CHECKPOINT_BYTES;
   static READERS_KEPT = PARSER_LIMITS.CAB_FOLDER_READERS;
@@ -531,7 +534,7 @@ class CabRenderer {
       const cbData = bytes[off + 4] | (bytes[off + 5] << 8);
       const cbUncomp = bytes[off + 6] | (bytes[off + 7] << 8);
       const dataOff = off + 8 + cbCFData;
-      if (budget && !budget.charge(cbUncomp)) return { budget: true, why: budget.reason };
+      if (budget && !budget.charge(Math.max(cbUncomp, CabRenderer.BLOCK_COST))) return { budget: true, why: budget.reason };
       let out;
       if (fd.typeCompress === 0) {
         out = bytes.subarray(dataOff, dataOff + cbData);
