@@ -2336,34 +2336,15 @@ extendApp({
     dialogEl.appendChild(ov);
   },
 
-  /** Build a byte-offset → JS-char-offset map for the rendered rawText.
-   *  YARA reports byte offsets into the UTF-8 encoded file buffer it was
-   *  handed, but the text view (`plaintext-table`) works in JavaScript
-   *  string (UTF-16 code unit) coordinates over `_rawText`. The two
-   *  coordinate systems diverge in three ways:
-   *
-   *    1. Multi-byte UTF-8 characters (e.g. `──` U+2500 = 3 bytes / 1 JS
-   *       char) make a naive 1:1 walk drift on every non-ASCII glyph.
-   *    2. `_rawText` is `lfNormalize(text)` — every CR / CRLF in the
-   *       source bytes is collapsed to a single LF, so a CRLF file shifts
-   *       every match by +1 byte per preceding line.
-   *    3. Renderers like HTML / SVG / Plist / Scpt feed YARA an
-   *       *augmented* buffer (raw bytes + appended `=== RENDERED DOM
-   *       TEXT ===` / `=== EXTRACTED … ===` sections) whose tail does
-   *       not exist in `_rawText` at all.
-   *
-   *  Walking the actual scanned buffer in lock-step with `_rawText` is
-   *  the only way to get all three right: CRLF skips advance the byte
-   *  cursor without consuming a char, and the moment a byte fails to
-   *  match (typically the start of an augmented `===` section) we stop
-   *  emitting entries — `_updateSidebarWithYara` then drops every match
-   *  whose byte offset has no char mapping, so we never highlight
-   *  phantom locations from synthesised regions.
-   *
-   *  Returns a Map<byteOffset, charOffset> with entries at every aligned
-   *  character boundary, plus a final entry at the last aligned position.
-   *  Returns null if no rawText / scan buffer is available. */
-  _buildYaraByteToCharMap() {
+  /** Where YARA's matches in `results` fall in the shown text.
+   *  YARA reports byte offsets into the buffer it scanned; the text view
+   *  works in UTF-16 code units of `_rawText`, which is LF-normalised and
+   *  may hold less than the buffer (an augmented buffer's appended
+   *  sections). `YaraOffsets.lookup` converts only the matches' start and
+   *  end offsets, in one walk of the text; an offset with no place in the
+   *  text has no entry, and `_yaraRowsInto` drops that location.
+   *  Returns null if there is no shown text or no scanned buffer. */
+  _yaraCharOffsets(results) {
     const pc = document.getElementById('page-container');
     const docEl = pc && pc.firstElementChild;
     const rawText = docEl && docEl._rawText;
@@ -2372,59 +2353,17 @@ extendApp({
     const cr = this.currentResult;
     const buf = cr && (cr.yaraBuffer || cr.buffer);
     if (!buf) return null;
-    const bytes = new Uint8Array(buf);
+    const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
 
-    const map = new Map();
-    let bi = 0, ci = 0;
-    while (bi < bytes.length && ci < rawText.length) {
-      const b = bytes[bi];
-      const code = rawText.charCodeAt(ci);
-
-      // ── CRLF → LF: byte buffer has \r\n, _rawText has just \n ────────
-      // Skip the bare CR byte without consuming a char; the next loop
-      // iteration consumes the LF byte as the LF char.
-      if (b === 0x0D && bi + 1 < bytes.length && bytes[bi + 1] === 0x0A && code === 0x0A) {
-        bi++; continue;
+    const offsets = [];
+    for (const r of results || []) {
+      for (const m of (r && r.matches) || []) {
+        for (const loc of (m && m.matches) || []) {
+          offsets.push(loc.offset, loc.offset + loc.length);
+        }
       }
-      // Bare CR in buffer → LF in _rawText (lfNormalize replaces lone \r).
-      if (b === 0x0D && code === 0x0A) {
-        map.set(bi, ci); bi++; ci++; continue;
-      }
-
-      // ── Aligned ASCII fast path ──────────────────────────────────────
-      if (code < 0x80) {
-        if (b !== code) break; // buffers diverged — stop mapping
-        map.set(bi, ci); bi++; ci++; continue;
-      }
-
-      // ── Multi-byte UTF-8 ─────────────────────────────────────────────
-      // Validate the leading byte of the encoded sequence matches what
-      // `_rawText`'s code point would produce; bail on mismatch so we
-      // don't paper over a real divergence with a guess.
-      let cpLen, leadByte;
-      if (code >= 0xD800 && code <= 0xDBFF) {
-        // Supplementary plane: 4 UTF-8 bytes, 2 JS chars (surrogate pair).
-        const low = rawText.charCodeAt(ci + 1);
-        if (low < 0xDC00 || low > 0xDFFF) break;
-        const cp = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
-        leadByte = 0xF0 | (cp >> 18);
-        cpLen = 4;
-      } else if (code < 0x800) {
-        leadByte = 0xC0 | (code >> 6);
-        cpLen = 2;
-      } else {
-        leadByte = 0xE0 | (code >> 12);
-        cpLen = 3;
-      }
-      if (b !== leadByte) break;
-      map.set(bi, ci);
-      bi += cpLen;
-      ci += cpLen === 4 ? 2 : 1;
     }
-    // Final entry at the last aligned position so end-offset lookups for
-    // a match that ends exactly at the alignment boundary still resolve.
-    map.set(bi, ci);
-    return map;
+    return YaraOffsets.lookup(bytes, rawText, offsets);
   },
 
   /** Update sidebar extracted tab with YARA results. */
@@ -2433,7 +2372,7 @@ extendApp({
     // Convert YARA's byte offsets → JS char offsets so that downstream
     // highlighting (which works on _rawText char indices) lands on the
     // correct text even when the file contains multi-byte UTF-8 sequences.
-    this._yaraRowsInto(this.findings, results, this._buildYaraByteToCharMap());
+    this._yaraRowsInto(this.findings, results, this._yaraCharOffsets(results));
     // The rule hits are evidence now; `_renderSidebar` recomputes the
     // verdict from them (`_updateVerdict`). A rescan that drops a rule
     // lowers the tier again.
