@@ -15,7 +15,10 @@
 // inside a block's symbols, and BZip2 in a 7z folder: randomised, followed
 // by bytes or a second stream, or giving more or less than it declares,
 // under BCJ2 with a stop after its last byte, with properties; BCJ2 with
-// bytes left in an input; a folder begun past the file list's deadline. Outcomes were checked against Python's bz2
+// bytes left in an input; the end of a BCJ2 stream (a jump as its last
+// byte, its bit, an address past the output, the range coder's first byte
+// and last value), on generated streams and on ones 7-Zip 26 wrote; a file
+// list of exactly its budget; a folder begun past the file list's deadline. Outcomes were checked against Python's bz2
 // (libbzip2 1.0.8) when the cases were written, the 7z ones against
 // 7-Zip 26. What they cost in time and
 // heap is measured in codecs-cost.test.js.
@@ -440,6 +443,179 @@ test('hostile 7z: BCJ2 with bytes left in any of its four inputs is corrupt, as 
     const got = V.drain(Filters.bcj2(inner, none, none, more(rc, 1), { outSize: inner.length }), size);
     assert.ok(got.bytes.equals(Buffer.from(inner)));
     assert.equal(got.error && got.error.code, 'corrupt');
+  }
+});
+
+// ── The end of a BCJ2 stream, as 7-Zip 26 writes and reads it ───────────
+// Its encoder codes a bit for every jump opcode (E8, E9, 0F 8x), the last
+// byte's too, and converts a jump only when its 4 address bytes fit. Its
+// decoder reads that last bit and needs it 0, needs each input used up,
+// the range coder's value 0 at the end and its first byte 0. Each rule
+// was checked against 7-Zip 26 on archives it made and on altered ones.
+function bcj2Encode(data, conv, last) {
+  const rc = new RangeEncoder();
+  const p = new Uint16Array(258).fill(1024);
+  const main = [], call = [], jump = [];
+  let prev = 0;
+  for (let i = 0; i < data.length;) {
+    const b = data[i++];
+    main.push(b);
+    const isJ = (b & 0xFE) === 0xE8 || (prev === 0x0F && (b & 0xF0) === 0x80);
+    if (!isJ) { prev = b; continue; }
+    const pi = b === 0xE8 ? prev : (b === 0xE9 ? 256 : 257);
+    if (i === data.length && last === 'skip') break;
+    if (i === data.length && last === 'bit1') { rc.bit(p, pi, 1); (b === 0xE8 ? call : jump).push(0, 0, 0, 0); break; }
+    if (conv(i - 1) && i + 4 <= data.length) {
+      rc.bit(p, pi, 1);
+      const abs = ((data[i] | (data[i + 1] << 8) | (data[i + 2] << 16) | (data[i + 3] << 24)) + i + 4) >>> 0;
+      (b === 0xE8 ? call : jump).push(abs >>> 24, (abs >>> 16) & 0xFF, (abs >>> 8) & 0xFF, abs & 0xFF);
+      prev = data[i + 3];
+      i += 4;
+    } else {
+      rc.bit(p, pi, 0);
+      prev = b;
+    }
+  }
+  return { main: Uint8Array.from(main), call: Uint8Array.from(call), jump: Uint8Array.from(jump), rc: rc.finish() };
+}
+
+/** x86-like bytes thick with jump opcodes, ending in `tail`. */
+function jumpy(seed, n, tail) {
+  const pick = [0xE8, 0xE9, 0x0F, 0x85, 0x80, 0x8F, 0x90, 0x41, 0x00, 0xFF];
+  const out = [];
+  let x = seed >>> 0;
+  for (let i = 0; i < n; i++) {
+    x = (Math.imul(x, 1103515245) + 12345) >>> 0;
+    out.push((x >>> 28) < 10 ? pick[(x >>> 28)] : (x >>> 16) & 0xFF);
+  }
+  return Uint8Array.from(out.concat(tail));
+}
+
+const bcj2Of = (s, outSize) => () => Filters.bcj2(s.main, s.call, s.jump, s.rc, { outSize });
+const TAILS = [[0xE8], [0xE9], [0x0F, 0x80], [0x0F, 0x85], [0x0F, 0x8F], [0xE8, 1], [0xE8, 1, 2], [0xE8, 1, 2, 3], [0x0F, 0x84, 1, 2, 3], [0x41]];
+
+test('hostile 7z: BCJ2 data with jumps, also as its last bytes, decodes clean in any read size', () => {
+  let renorm = 0;
+  for (let seed = 1; seed <= 60; seed++) {
+    for (const tail of TAILS) {
+      const data = jumpy(seed, 40 + seed * 7, tail);
+      const conv = (i) => i < data.length - 8 && ((i * 2654435761) >>> 29) < 5;
+      const s = bcj2Encode(data, conv, 'bit0');
+      assert.ok(s.call.length + s.jump.length > 0, 'some jumps are converted');
+      const got = every(bcj2Of(s, data.length), `seed ${seed}, tail ${tail}`);
+      assert.equal(got.error, null, `seed ${seed}, tail ${tail}: ${got.error && got.error.message}`);
+      assert.ok(got.bytes.equals(Buffer.from(data)), `seed ${seed}, tail ${tail}`);
+      // The last bit left uncoded: the same streams, or one range-coder
+      // byte short (the cases a decoder that skips the bit calls corrupt).
+      const skip = bcj2Encode(data, conv, 'skip');
+      if (Buffer.from(skip.rc).equals(Buffer.from(s.rc))) continue;
+      renorm++;
+      stops(bcj2Of(skip, data.length), 'corrupt', /range coder stream ends early/, `seed ${seed}, tail ${tail}, skip`);
+    }
+  }
+  assert.ok(renorm >= 10, `${renorm} streams need the last bit's byte`);
+});
+
+test('hostile 7z: a BCJ2 stream that ends otherwise than 7-Zip 26 ends it is corrupt', () => {
+  const set = (b, i, v) => { const x = Uint8Array.from(b); x[i] = v; return x; };
+  for (let seed = 1; seed <= 40; seed++) {
+    for (const tail of TAILS) {
+      const data = jumpy(seed, 30 + seed * 5, tail);
+      const conv = (i) => i < data.length - 8 && ((i * 2654435761) >>> 29) < 5;
+      const s = bcj2Encode(data, conv, 'bit0');
+      const what = `seed ${seed}, tail ${tail}`;
+      const bad = [
+        ['range coder one byte short', Object.assign({}, s, { rc: s.rc.subarray(0, s.rc.length - 1) }), /range coder stream ends early/],
+        ['range coder one byte more', Object.assign({}, s, { rc: Uint8Array.from([...s.rc, 0]) }), /range coder stream goes on/],
+        ['first range-coder byte not 0', Object.assign({}, s, { rc: set(s.rc, 0, 1 << (seed % 8)) }), /does not start with a 0 byte/],
+        ['range coder not 0 at its end', Object.assign({}, s, { rc: set(s.rc, s.rc.length - 1, s.rc[s.rc.length - 1] ^ (1 + seed)) }), null],
+      ];
+      const lastJ = tail.length === 1 ? tail[0] !== 0x41 : tail.length === 2 && tail[0] === 0x0F;
+      if (lastJ) bad.push(['the last jump converted', bcj2Encode(data, conv, 'bit1'), null]);
+      for (const [label, b, re] of bad) stops(bcj2Of(b, data.length), 'corrupt', re, `${what}: ${label}`);
+    }
+  }
+  // A jump converted near the end: its 4 address bytes must fit in the
+  // output. 7-Zip 26 opens k = 5 and 6, refuses 1 to 4.
+  for (const op of [0xE8, 0xE9]) {
+    for (let k = 1; k <= 6; k++) {
+      const rc = new RangeEncoder();
+      rc.bit(new Uint16Array(258).fill(1024), op === 0xE8 ? 0x41 : 256, 1);
+      const side = Uint8Array.of(0, 0, 0, 0x10);
+      const tail = new Uint8Array(Math.max(0, k - 5)).fill(0x41);
+      const s = { main: Uint8Array.from([...new Uint8Array(24 - k).fill(0x41), op, ...tail]), rc: rc.finish(),
+        call: op === 0xE8 ? side : new Uint8Array(0), jump: op === 0xE9 ? side : new Uint8Array(0) };
+      const got = every(bcj2Of(s, 24), `${op.toString(16)} at ${k} from the end`);
+      if (k >= 5) { assert.equal(got.error, null, `${k}: ${got.error && got.error.message}`); continue; }
+      assert.equal(got.error && got.error.code, 'corrupt', `${k}`);
+      assert.match(got.error.message, /jump address goes on past the declared output/);
+    }
+  }
+});
+
+/** The first folder of a 7z whose header is plain, decoded as a file
+ *  list's folder is (SevenZRenderer._decodeFolder). */
+function firstFolder(arc) {
+  const R = ctx._SevenZReader;
+  const dv = new DataView(arc.buffer, arc.byteOffset);
+  const nho = Number(dv.getBigUint64(12, true)), nhs = Number(dv.getBigUint64(20, true));
+  const hdr = arc.subarray(32 + nho, 32 + nho + nhs);
+  const reader = new R({ archive: arc, rangeLimit: nho, cap: 100, decode: () => ({ stop: 'unsupported' }) });
+  const c = new ctx._SevenZCursor(hdr, 0, hdr.length);
+  assert.equal(c.id(), R.ID.kHeader);
+  assert.equal(c.id(), R.ID.kMainStreamsInfo);
+  const si = reader.readStreamsInfo(c, [], 64);
+  return new ctx.SevenZRenderer()._decodeFolder(si, 0, arc, {});
+}
+
+test('hostile 7z: BCJ2 streams 7-Zip 26 wrote that end in a jump decode clean', () => {
+  // tests/fixtures/codecs/README.md says how each was made.
+  const x86 = [];
+  for (let i = 0; i < 12; i++) {
+    x86.push(0x55, 0x89, 0xE5, 0xE8);
+    const rel = -x86.length - 4 + 16 * (i % 5);
+    x86.push(rel & 0xFF, (rel >> 8) & 0xFF, (rel >> 16) & 0xFF, (rel >> 24) & 0xFF, 0x90, 0x90, 0xE9, 32, 0, 0, 0, 0x0F, 0x84, 8, 0, 0, 0);
+  }
+  x86.push(0xC3, 0x0F, 0x85);
+  for (const [file, data] of [['7z-bcj2-e8x10.7z', new Uint8Array(10).fill(0xE8)], ['7z-bcj2-bzip2-e8x24.7z', new Uint8Array(24).fill(0xE8)],
+    ['7z-bcj2-x86-jcc-end.7z', Uint8Array.from(x86)]]) {
+    const r = firstFolder(V.bytesOf(file));
+    assert.equal(r.stop, undefined, `${file}: ${r.why}`);
+    assert.ok(Buffer.from(r.bytes).equals(Buffer.from(data)), file);
+  }
+  // A file list whose times are an additional stream in BCJ2 (24 x E8).
+  const p = new ctx.SevenZRenderer()._parse(V.bytesOf('7z-bcj2-mtimes.7z'));
+  assert.equal(p.headerDamage, undefined, p.headerDamage);
+  assert.deepEqual(p.files.map((f) => f.path), ['a', 'b', 'c']);
+});
+
+test('hostile bzip2: a file list of exactly its budget is whole; one byte more is over it', () => {
+  // The stream's end is read after its last byte: a spent budget is over
+  // only when a byte is still to come.
+  const inner = V.bytesOf('7z-inner-header.bin');
+  const L = inner.length;
+  const s = C.stream({ blocks: [{ data: inner }] });
+  const two = C.stream({ blocks: [{ data: inner.subarray(0, L >> 1) }, { data: inner.subarray(L >> 1) }] });
+  for (const [label, bz] of [['one block', s], ['two blocks', two]]) {
+    for (const [cap, code] of [[L - 1, 'budget'], [L, null], [L + 1, null]]) {
+      const got = every(() => Bzip2.decoder(bz, { budget: new CodecBudget(cap) }), `${label}, ${cap}`);
+      assert.equal(got.error && got.error.code, code, `${label}, budget ${cap}: ${got.error && got.error.message}`);
+      assert.equal(got.bytes.length, Math.min(cap, L));
+    }
+  }
+  const v = V.vec('7z-hdr.bzip2');
+  const arcs = [
+    ['BZip2', V.build7z([V.bytesOf(v.file)], V.chain([{ id: '040202', props: '' }], [v.size]), { crc: V.crc32(inner) })],
+    ['BCJ2 + BZip2', bcj2Archive('main', (d) => C.stream({ blocks: [{ data: d }] }))],
+  ];
+  for (const [label, arc] of arcs) {
+    for (const [cap, stop] of [[L - 1, 'budget'], [L, undefined], [L + 1, undefined]]) {
+      const r = new ctx.SevenZRenderer();
+      r._headerBudget = { load: null, budget: new CodecBudget(cap, { label: 'the file list' }), deadline: Date.now() + 60000 };
+      const p = r._parse(arc);
+      assert.equal(p.encodedHeaderStop, stop, `${label}, budget ${cap}: ${p.encodedHeaderDecodeError}`);
+      if (!stop) assert.equal(p.headerDamage, undefined, `${label}, budget ${cap}`);
+    }
   }
 });
 

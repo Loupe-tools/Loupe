@@ -17,6 +17,27 @@ header of two NSIS installers built by makensis 3.10 with bzip2 (solid,
 and one stream per item), from two files the script makes; the stub is not
 kept. `vectors.json` gives the header's size and the files' SHA-256.
 
+The `7z-bcj2-*.7z` archives hold BCJ2 streams written by 7-Zip 26.00
+(Linux x64); `codecs-bzip2-hostile.test.js` reads them. The first three are
+7-Zip's archives of one file dated 2020-01-01 (`touch -d`), made with
+`7z a -t7z -mhc=off -ms=off -mtm=off -mtc=off -mta=off` and these methods:
+
+- `7z-bcj2-e8x10.7z`: ten `0xE8` bytes, `-m0=BCJ2`.
+- `7z-bcj2-bzip2-e8x24.7z`: 24 `0xE8` bytes, `-m0=BCJ2 -m1=BZip2 -mb0:1`
+  (BCJ2's main input through BZip2).
+- `7z-bcj2-x86-jcc-end.7z`: 255 bytes of x86-like code (12 times
+  `55 89 E5`, a call, `90 90`, a jump, a `0F 84`; then `C3 0F 85`; the
+  test builds the same bytes), `-m0=BCJ2`; its calls and jumps are
+  converted and it ends in a Jcc.
+- `7z-bcj2-mtimes.7z`: a file list (files `a`, `b`, `c`) whose times are an
+  additional stream in a BCJ2 folder. The four BCJ2 streams are 7-Zip's
+  own, from `-m0=BCJ2` on 24 `0xE8` bytes; the plain header around them
+  was written by a script from one 7-Zip wrote for the three files (its
+  `kMTime` made external, data index 0), as 7-Zip writes no BCJ2 file list.
+  7-Zip 26 lists it with no error.
+
+In each the data ends in a jump opcode, whose bit 7-Zip codes and reads.
+
 `libarchive-7zip-bcj2-lzma1.7z` is `test_read_format_7zip_bcj2_lzma1_2.7z`
 from libarchive's test suite (commit
 `d8f47bcb67378c00ec2000e5f2fd092dcd52351d`, `libarchive/test/`), kept as
