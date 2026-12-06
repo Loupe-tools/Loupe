@@ -553,6 +553,58 @@ test('a directory of exactly 512 leaves was read whole', () => {
   assert.match(f.exeInfo.contents.limits.join(' '), /the first 512 resources were read/);
 });
 
+// ── What the new walks cost on hostile shapes ───────────────────────────
+
+const bare = () => ({ externalRefs: [], interestingStrings: [], metadata: {} });
+const timed = (fn) => { const t0 = Date.now(); const r = fn(); return { r, ms: Date.now() - t0 }; };
+
+test('hostile shapes stay bounded: 65,535 sections with gaps, 50,000 claims with gaps, 256 string tables over one range', () => {
+  // 65,535 sections of 16 bytes, 16 bytes of noise between each.
+  const n = 65535;
+  const table = 0x40 + 24 + 0xE0 + 40 * n;
+  const bytes = new Uint8Array(rnd(table + n * 32, 21));
+  bytes.set([0x40, 0, 0, 0], 0x3C);
+  const sections = [];
+  for (let i = 0; i < n; i++) sections.push({ name: '.s', virtualSize: 16, virtualAddress: 0x1000 + i * 0x1000, rawDataSize: 16, rawDataOffset: table + i * 32 });
+  const pe = { coff: { optHeaderSize: 0xE0, numSections: n }, optional: { fileAlignment: 1, sizeOfHeaders: 1024 }, sections, dataDirectories: [] };
+  let f = bare();
+  let t = timed(() => ExeContents.apply(f, bytes, { format: 'pe', pe, overlay: null, claims: [], budget: null }));
+  assert.ok(t.ms < 10000, 'sections: ' + t.ms + ' ms');
+  assert.equal(members(f).length, L.EXE_MAX_MEMBERS);
+  assert.match(said(f), /more stretches of bytes \(\d[\d,]* stretches\) \| not listed: past the 2,000/);
+  // 50,000 claimed ranges with 20 bytes between each, past the image.
+  const ov = new Uint8Array(rnd(50000 * 40, 22));
+  const claims = [];
+  for (let i = 0; i < 50000; i++) claims.push({ start: i * 40, end: i * 40 + 20, by: 'zip', label: 'a ZIP archive', path: '[z]' });
+  f = bare();
+  t = timed(() => ExeContents.apply(f, ov, { format: 'macho', overlay: [1, ov.length], claims, budget: null }));
+  assert.ok(t.ms < 10000, 'claims: ' + t.ms + ' ms');
+  assert.ok(f.exeInfo.contents.notListed.length < 20, 'said once per kind, counted');
+  // 256 string tables over the same 16 MiB of text.
+  const text = new Uint8Array(16 * 1024 * 1024).fill(0x61);
+  const elf = { ehsize: 64, phoff: 64, phnum: 0, phentsize: 56, shoff: 0, shnum: 0, shentsize: 64, segments: [], sections: [] };
+  for (let i = 0; i < 256; i++) elf.sections.push({ name: '.strtab', type: 3, flags: 0, offset: 4096, size: text.length - 8192 });
+  f = bare();
+  t = timed(() => ExeContents.apply(f, text, { format: 'elf', elf, overlay: null, claims: [], budget: null }));
+  assert.ok(t.ms < 10000, 'string tables: ' + t.ms + ' ms');
+});
+
+test('hostile shapes stay bounded: 64 MiB of zeros then one byte; a symbol table of two million records', () => {
+  const MiB = 1024 * 1024;
+  const big = new Uint8Array(64 * MiB + 1);
+  big[big.length - 1] = 1;
+  let f = bare();
+  let t = timed(() => ExeContents.apply(f, big, { format: 'macho', overlay: [1, big.length], claims: [], budget: null }));
+  assert.ok(t.ms < 10000, 'padding: ' + t.ms + ' ms');
+  assert.equal(members(f).length, 0);
+  // Two million all-zero records (class 0, section 0): read through, cut.
+  const sym = new Uint8Array(2000000 * 18 + 8);
+  sym[2000000 * 18] = 4;
+  const pe = { coff: { symbolTable: 4, symbolCount: 2000000 - 1, numSections: 1, optHeaderSize: 0xE0 }, sections: [], dataDirectories: [] };
+  t = timed(() => ExeContents.coffSymbols(sym, pe));
+  assert.ok(t.ms < 5000, 'symbols: ' + t.ms + ' ms');
+});
+
 // The data entries of a directory built by P.resources.
 function entries(b) {
   const out = [];

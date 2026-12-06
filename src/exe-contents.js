@@ -264,8 +264,11 @@ const ExeContents = (() => {
 
   // Padding: one byte, or a pattern of at most 16 bytes ("PADDINGXX"),
   // repeated over the whole piece. The pattern as text, or null.
+  // (Patterns longer than a byte are looked for in pieces up to 1 MiB:
+  // a section's slack, not a payload's worth of bytes.)
   function padding(bytes, start, end) {
-    for (let period = 1; period <= 16 && period * 2 <= end - start; period++) {
+    const maxPeriod = end - start <= 1024 * 1024 ? 16 : 1;
+    for (let period = 1; period <= maxPeriod && period * 2 <= end - start; period++) {
       let ok = true;
       for (let i = start + period; i < end; i++) if (bytes[i] !== bytes[i - period]) { ok = false; break; }
       if (ok) {
@@ -295,19 +298,20 @@ const ExeContents = (() => {
   }
 
   // ── Regions ─────────────────────────────────────────────────────────────
-  // [start, end) minus `cuts` (each [s, e]), in order.
-  function subtract(start, end, cuts) {
-    let pieces = [[start, end]];
-    for (const [cs, ce] of cuts) {
-      const next = [];
-      for (const [s, e] of pieces) {
-        if (ce <= s || cs >= e) { next.push([s, e]); continue; }
-        if (cs > s) next.push([s, cs]);
-        if (ce < e) next.push([ce, e]);
-      }
-      pieces = next;
+  // [start, end) minus `cuts` (each [s, e]), in order. `sorted`: the cuts
+  // are already `union()`'s output (sorted, disjoint).
+  function subtract(start, end, cuts, sorted) {
+    const u = sorted ? cuts : union(cuts);
+    let lo = 0, hi = u.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (u[mid][1] <= start) lo = mid + 1; else hi = mid; }
+    const out = [];
+    let p = start;
+    for (let i = lo; i < u.length && u[i][0] < end; i++) {
+      if (u[i][0] > p) out.push([p, u[i][0]]);
+      if (u[i][1] > p) p = u[i][1];
     }
-    return pieces;
+    if (p < end) out.push([p, end]);
+    return out;
   }
 
   // Ranges [s, e] sorted and joined where they touch or overlap.
@@ -440,9 +444,15 @@ const ExeContents = (() => {
       sections.push({ name: clean(s.name, '?'), at, mappedEnd: at + mapped, rawEnd: (s.rawDataOffset >>> 0) + (s.rawDataSize >>> 0) });
     }
     const out = [];
-    for (const [s, e] of subtract(0, Math.min(end, bytes.length), union(covered))) {
-      const slack = sections.find(x => x.mappedEnd === s && x.rawEnd > s);
-      out.push([s, e, slack ? 'past the virtual size of section ' + slack.name : (s < (sections.length ? Math.min(...sections.map(x => x.at)) : end) ? 'in the headers, after the section table' : 'between sections')]);
+    const byEnd = new Map();
+    let firstAt = end;
+    for (const x of sections) {
+      if (x.rawEnd > x.mappedEnd && !byEnd.has(x.mappedEnd)) byEnd.set(x.mappedEnd, x);
+      if (x.at < firstAt) firstAt = x.at;
+    }
+    for (const [s, e] of subtract(0, Math.min(end, bytes.length), union(covered), true)) {
+      const slack = byEnd.get(s);
+      out.push([s, e, slack ? 'past the virtual size of section ' + slack.name : (s < firstAt ? 'in the headers, after the section table' : 'between sections')]);
     }
     return out;
   }
@@ -459,14 +469,21 @@ const ExeContents = (() => {
     const covered = tables.slice();
     for (const p of Array.isArray(elf.segments) ? elf.segments : []) if (p && p.filesz > 0) covered.push([p.offset, p.offset + p.filesz]);
     const said = [];
+    // Bytes already read as text (sections may share them): each byte is
+    // read once.
+    let text = [];
     for (const s of Array.isArray(elf.sections) ? elf.sections : []) {
       if (!s || s.type === 8 || !(s.size > 0) || !(s.offset >= 0)) continue;
       const se = s.offset + s.size;
       if (tables.some(([ts, te]) => s.offset < te && se > ts)) { said.push(s); continue; }
       if ((s.type === 3 || ((s.flags & 0x20) && !(s.entsize > 1))) && se <= bytes.length) {
         let ok = true;
-        for (let q = s.offset; q < se; q++) { const v = bytes[q]; if (v !== 0 && v !== 9 && v !== 10 && (v < 0x20 || v === 0x7F)) { ok = false; break; } }
+        for (const [a, b] of subtract(s.offset, se, text, true)) {
+          for (let q = a; q < b; q++) { const v = bytes[q]; if (v !== 0 && v !== 9 && v !== 10 && (v < 0x20 || v === 0x7F)) { ok = false; break; } }
+          if (!ok) break;
+        }
         if (!ok) { said.push(s); continue; }
+        text = union(text.concat([[s.offset, se]]));
       }
       covered.push([s.offset, se]);
     }
@@ -779,26 +796,34 @@ const ExeContents = (() => {
     const sym = host.format === 'pe' ? coffSymbols(bytes, host.pe) : null;
     if (sym) cuts.push([sym[0], sym[1], 'the COFF symbol table', null]);
     for (const c of claims) cuts.push([c.start, c.end, c.label, c.by, c.path]);
-    for (const [rs, re0, rl, rp, rsrc, inImage] of regions) {
-      const re = Math.min(re0, bytes.length);
-      if (!(re > rs)) continue;
-      for (const [cs, ce, cl, by, cp] of cuts) {
-        const s = Math.max(rs, cs), e = Math.min(re, ce);
+    const cutRanges = union(cuts.map(c => [c[0], c[1]]));
+    const regionList = regions.map(r => [r[0], Math.min(r[1], bytes.length)].concat(r.slice(2))).filter(r => r[1] > r[0]).sort((a, b) => a[0] - b[0]);
+    // What each cut takes out of the regions, said once per kind.
+    for (const [cs, ce, cl, by, cp] of cuts) {
+      let lo = 0, hi = regionList.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (regionList[mid][1] <= cs) lo = mid + 1; else hi = mid; }
+      for (let i = lo; i < regionList.length && regionList[i][0] < ce; i++) {
+        const s = Math.max(regionList[i][0], cs), e = Math.min(regionList[i][1], ce);
         if (e > s) sayMany(cl + (cp ? ' (' + cp + ')' : ''), by ? 'read by ' + (READER_LABEL[by] || by) : 'part of the program, not a file', s, e - s);
       }
-      for (const [s, e] of subtract(rs, re, cuts.map(c => [c[0], c[1]]))) pieces.push({ s, e, label: rl || null, path: rp || null, source: rsrc || null, inImage: !!inImage });
+    }
+    for (const [rs, re, rl, rp, rsrc, inImage] of regionList) {
+      for (const [s, e] of subtract(rs, re, cutRanges, true)) pieces.push({ s, e, label: rl || null, path: rp || null, source: rsrc || null, inImage: !!inImage });
     }
     const inStuffed = (s) => sig.stuffed.some(([a, b]) => s >= a && s < b);
     const keep = [];
     // Pieces go through the rules in the bytes' order; one too large to
     // analyse may split, its parts taken next.
-    const queue = pieces.sort((a, b) => a.s - b.s || a.e - b.e);
+    pieces.sort((a, b) => a.s - b.s || a.e - b.e);
+    const stack = [];
+    const queue = { unshift: (...xs) => { for (let i = xs.length - 1; i >= 0; i--) stack.push(xs[i]); } };
     let cappedAt = 0;
-    while (queue.length) {
-      const p = queue.shift();
+    for (let next = 0; next < pieces.length || stack.length;) {
+      const p = stack.length ? stack.pop() : pieces[next++];
       const where = p.path || p.label || 'bytes past the image';
       if (inStuffed(p.s)) p.label = 'after the Authenticode signature, inside its certificate entry';
       const size = p.e - p.s;
+      if (keep.length >= maxPieces && size >= MIN_PIECE) { cappedAt++; sayMany('more stretches of bytes', 'not listed: past the ' + fmt(maxPieces) + ' a program\'s listing keeps', p.s, size); continue; }
       const zeros = (p.inImage || size < MIN_PIECE) && allZero(bytes, p.s, p.e);
       if (size < MIN_PIECE) { if (!zeros) sayMany(p.inImage ? 'bytes inside the image no structure covers' : p.path ? 'parts of resources' : 'bytes past the image', 'under ' + MIN_PIECE + ' bytes: not a file', p.s, size); continue; }
       const pad = padding(bytes, p.s, p.e);
@@ -820,7 +845,14 @@ const ExeContents = (() => {
           queue.unshift(Object.assign({}, p, { e: p.s + pend }), Object.assign({}, p, { s: p.s + pend, path: p.path ? p.path + ' (from byte ' + fmt(p.s + pend) + ')' : null }));
           continue;
         }
-        // Padding at its end is no part of a file.
+        // Padding at either end is no part of a file.
+        let h = p.s;
+        while (h < p.e && bytes[h] === bytes[p.s]) h++;
+        if (h - p.s >= TRAIL_MIN) {
+          sayMany(where, 'padding (byte ' + hex(bytes[p.s]) + ' repeated)', p.s, h - p.s);
+          queue.unshift(Object.assign({}, p, { s: h, path: p.path ? p.path + ' (from byte ' + fmt(h) + ')' : null }));
+          continue;
+        }
         let t = p.e;
         const last = bytes[p.e - 1];
         while (t > p.s && bytes[t - 1] === last) t--;
