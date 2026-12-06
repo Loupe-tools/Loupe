@@ -104,6 +104,13 @@ extendApp({
       token: 0,
       timer: 0,
       runP: null,
+      // What was on screen when it was last taken off: see _scratchKeepView.
+      view: null,
+      // The element inside the scratchpad that last had focus.
+      lastFocus: null,
+      // A new step whose card is scrolled into view once its first
+      // result is painted (its id), or 0.
+      reveal: 0,
     };
   },
 
@@ -126,6 +133,7 @@ extendApp({
   },
 
   _scratchShow(session) {
+    if (this._scratchCurrent) this._scratchHide();
     if (!session.root) this._scratchBuild(session);
     const host = document.getElementById('scratch-root');
     if (!host) return;
@@ -141,16 +149,69 @@ extendApp({
     document.body.classList.add('has-scratchpad');
     if (!session.results.length && session.recipe.steps.length) this._scratchRun(session, 0);
     else this._scratchSide(session);
+    this._scratchPutView(session);
   },
 
   // Take the scratchpad off screen; its session (and view) stay with it.
   _scratchHide() {
-    if (!this._scratchCurrent) return;
+    const s = this._scratchCurrent;
+    if (!s) return;
+    this._scratchClosePicker(true);
+    this._scratchKeepView(s);
     this._scratchCurrent = null;
-    this._scratchClosePicker();
     const host = document.getElementById('scratch-root');
     if (host) host.replaceChildren();
     document.body.classList.remove('has-scratchpad');
+  },
+
+  // What the analyst had on screen, kept on the session while the
+  // scratchpad is off screen (its root is detached, which loses every
+  // scroll offset and the focus): the scroll of each box that scrolls,
+  // the element that had focus (or last had it, when focus has already
+  // gone to what took the scratchpad off screen) and its selection.
+  _scratchKeepView(s) {
+    if (!s.root) return;
+    const inside = (el) => !!el && el !== s.root && s.root.contains(el);
+    const a = document.activeElement;
+    const focus = inside(a) ? a : inside(s.lastFocus) ? s.lastFocus : null;
+    s.view = { scrolls: this._scratchScrolls(s.root), focus, sel: this._scratchSelOf(focus) };
+    s.reveal = 0;
+  },
+
+  // Put back what _scratchKeepView kept, once the root is on screen. With
+  // nothing kept, focus goes to the current card.
+  _scratchPutView(s) {
+    const v = s.view;
+    s.view = null;
+    if (v) this._scratchPutScrolls(s.root, v.scrolls);
+    const kept = v && v.focus && s.root.contains(v.focus) ? v.focus : null;
+    const el = kept || this._scratchCardEl(s, s.current);
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    if (kept && v.sel) kept.setSelectionRange(v.sel[0], v.sel[1], v.sel[2]);
+  },
+
+  // The boxes inside `root` that are scrolled: [element, top, left].
+  _scratchScrolls(root) {
+    const out = [];
+    for (const el of root.querySelectorAll('.sp-main, .sp-side, .sp-text, .sp-preview, .sp-hex, .sp-cands')) {
+      if (el.scrollTop || el.scrollLeft) out.push([el, el.scrollTop, el.scrollLeft]);
+    }
+    return out;
+  },
+
+  _scratchPutScrolls(root, scrolls) {
+    for (const [el, top, left] of scrolls) {
+      if (!root.contains(el)) continue;
+      el.scrollTop = top;
+      el.scrollLeft = left;
+    }
+  },
+
+  // The selection of a text field, or null.
+  _scratchSelOf(el) {
+    if (!el || !(el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && el.type === 'text'))) return null;
+    return [el.selectionStart, el.selectionEnd, el.selectionDirection];
   },
 
   // The shown workspace entry is a scratchpad: show it.
@@ -300,25 +361,36 @@ extendApp({
     }
     s.results.splice(at, 0, undefined);
     s.current = at;
+    // Scrolled into view when its first result is painted, which gives
+    // the card its height.
+    s.reveal = st.id;
     this._scratchRenderSteps(s);
     this._scratchRun(s, 0);
     const card = s.cards.get(st.id);
     if (card && !o.keepFocus) {
       const first = card.params.querySelector('input:not([type=checkbox]), select');
-      card.el.scrollIntoView({ block: 'nearest' });
-      if (first && o.focusParams) first.focus();
+      if (first && o.focusParams) first.focus({ preventScroll: true });
       else card.el.focus({ preventScroll: true });
     }
     return st;
   },
 
+  // Remove a step. The card that takes its place (the next, else the
+  // previous, else the input) becomes current and, if focus went with
+  // the removed card, gets it; the column does not scroll.
   _scratchRemoveStep(s, id) {
     const i = ScratchRecipe.removeStep(s.recipe, id);
     if (i < 0) return;
     s.results.splice(i, 1);
-    if (s.current >= s.recipe.steps.length) s.current = s.recipe.steps.length - 1;
+    if (s.reveal === id) s.reveal = 0;
+    s.current = Math.min(i, s.recipe.steps.length - 1);
     this._scratchRenderSteps(s);
     this._scratchRun(s, 0);
+    const a = document.activeElement;
+    if (s.root.isConnected && (!a || a === document.body)) {
+      const el = this._scratchCardEl(s, s.current);
+      if (el) el.focus({ preventScroll: true });
+    }
   },
 
   _scratchMoveStep(s, id, delta) {
@@ -330,8 +402,40 @@ extendApp({
     s.current = j;
     this._scratchRenderSteps(s);
     this._scratchRun(s, 0);
+    // The moved card keeps focus (its neighbour is the node that moved).
     const card = s.cards.get(id);
-    if (card) card.el.focus({ preventScroll: false });
+    if (!card) return;
+    if (!card.el.contains(document.activeElement)) card.el.focus({ preventScroll: true });
+    this._scratchInView(s, card.el);
+  },
+
+  // The card of step `index` (-1: the input card), or null.
+  _scratchCardEl(s, index) {
+    if (!s.els) return null;
+    if (index < 0) return s.els.inputCard;
+    const st = s.recipe.steps[index];
+    const card = st && s.cards.get(st.id);
+    return card ? card.el : null;
+  },
+
+  // Where step `st` is in the recipe now (-1 for the input, `st` null).
+  _scratchIndex(s, st) {
+    return st ? ScratchRecipe.indexOf(s.recipe, st.id) : -1;
+  },
+
+  // Scroll the column so that `el` is in it: all of it when it fits, its
+  // top when it does not. Nothing moves when it is already in view.
+  _scratchInView(s, el) {
+    const main = s.els && s.els.main;
+    if (!main || !el.isConnected) return;
+    const m = main.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    const room = main.clientHeight;
+    if (r.height <= room) {
+      const pad = Math.min(10, (room - r.height) / 2);
+      if (r.top < m.top) main.scrollTop -= m.top - r.top + pad;
+      else if (r.bottom > m.top + room) main.scrollTop += r.bottom - (m.top + room) + pad;
+    } else if (r.top !== m.top) main.scrollTop += r.top - m.top;
   },
 
   _scratchSelect(s, index) {
@@ -375,12 +479,11 @@ extendApp({
         at++;
       }
       s.current = at - 1;
+      const last = s.recipe.steps[s.current];
+      if (last) s.reveal = last.id;
       this._scratchRenderSteps(s);
       this._scratchRun(s, 0);
       this._scratchStatus(s, 'Auto: ' + res.message);
-      const last = s.recipe.steps[s.current];
-      const card = last && s.cards.get(last.id);
-      if (card) card.el.scrollIntoView({ block: 'nearest' });
     })();
     this._scratchRunP = p;
     p.then(() => { if (this._scratchRunP === p) this._scratchRunP = null; });
@@ -583,6 +686,7 @@ extendApp({
     this._scratchFillInput(s);
     this._scratchRenderSteps(s);
     root.addEventListener('keydown', (e) => this._scratchKey(s, e));
+    root.addEventListener('focusin', (e) => { s.lastFocus = e.target; });
     return root;
   },
 
@@ -592,7 +696,7 @@ extendApp({
     const els = s.els;
     if (!els) return;
     const value = s.recipe.input;
-    const box = this._scratchOutputBox(s, -1, value, (text) => {
+    const box = this._scratchOutputBox(s, null, value, (text) => {
       s.recipe.input = ScratchOps.text(text);
       if (s.els.inputText) s.els.inputText._shown = text;
       this._scratchRun(s, 0);
@@ -609,7 +713,7 @@ extendApp({
     bar.replaceChildren();
     bar.appendChild(this._scratchEl('span', 'sp-size', this._scratchSize(s.recipe.input)));
     bar.appendChild(this._scratchEl('span', 'sp-spacer'));
-    this._scratchOutButtons(s, -1, bar);
+    this._scratchOutButtons(s, null, bar);
   },
 
   _scratchSize(value) {
@@ -624,16 +728,19 @@ extendApp({
     return (v.utf16 ? 'Bytes (UTF-16 text?) · ' : 'Bytes · ') + n.toLocaleString() + ' byte' + (n === 1 ? '' : 's');
   },
 
-  // Copy, download, open in the analyser.
-  _scratchOutButtons(s, index, bar) {
-    bar.appendChild(this._scratchBtn('Copy', 'Copy this output (bytes as hex)', () => this._scratchCopy(s, index), { icon: 'clipboard', cls: 'sp-mini' }));
-    bar.appendChild(this._scratchBtn('Download', 'Save this output as a file', () => this._scratchDownload(s, index), { icon: 'download', cls: 'sp-mini' }));
-    bar.appendChild(this._scratchBtn('Open in analyser', 'Analyse this output as a file: format by its bytes, indicators, YARA, report (Alt+O). The breadcrumb leads back here.', () => this._scratchOpenOutput(s, index), { icon: 'scan', cls: 'sp-mini sp-open' }));
+  // Copy, download, open in the analyser, for step `st`'s output (the
+  // input's, `st` null) wherever the step is when the button is pressed.
+  _scratchOutButtons(s, st, bar) {
+    const at = () => this._scratchIndex(s, st);
+    bar.appendChild(this._scratchBtn('Copy', 'Copy this output (bytes as hex)', () => this._scratchCopy(s, at()), { icon: 'clipboard', cls: 'sp-mini' }));
+    bar.appendChild(this._scratchBtn('Download', 'Save this output as a file', () => this._scratchDownload(s, at()), { icon: 'download', cls: 'sp-mini' }));
+    bar.appendChild(this._scratchBtn('Open in analyser', 'Analyse this output as a file: format by its bytes, indicators, YARA, report (Alt+O). The breadcrumb leads back here.', () => this._scratchOpenOutput(s, at()), { icon: 'scan', cls: 'sp-mini sp-open' }));
   },
 
-  // A value as an editable text area, a read-only preview, or a hex dump.
-  // `onEdit(text)` is called (after a pause in typing) with the new text.
-  _scratchOutputBox(s, index, value, onEdit) {
+  // A value as an editable text area, a read-only preview, or a hex dump:
+  // the output of step `st` (the input, `st` null). `onEdit(text)` is
+  // called (after a pause in typing) with the new text.
+  _scratchOutputBox(s, st, value, onEdit) {
     const E = (t, c, x) => this._scratchEl(t, c, x);
     const v = ScratchOps.view(value);
     if (v.kind === 'text' && v.text.length <= ScratchUI.EDIT_MAX_CHARS && onEdit) {
@@ -643,19 +750,19 @@ extendApp({
       ta.wrap = 'soft';
       ta.value = v.text;
       ta._shown = v.text;
-      ta.setAttribute('aria-label', index < 0 ? 'Input' : 'Output of step ' + (index + 1));
+      ta.setAttribute('aria-label', st ? 'Output of step ' + (this._scratchIndex(s, st) + 1) : 'Input');
       this._scratchSizeArea(ta, v.text);
       let t = 0;
       ta.addEventListener('input', () => {
         this._scratchCancelLater(t);
         // A pending hand edit holds the chain back.
         s.token++;
-        t = this._scratchLater(() => { t = 0; onEdit(ta.value); }, index < 0 ? ScratchUI.INPUT_DEBOUNCE_MS : ScratchUI.EDIT_DEBOUNCE_MS);
+        t = this._scratchLater(() => { t = 0; onEdit(ta.value); }, st ? ScratchUI.EDIT_DEBOUNCE_MS : ScratchUI.INPUT_DEBOUNCE_MS);
       });
       ta.addEventListener('blur', () => { if (t) { this._scratchCancelLater(t); t = 0; onEdit(ta.value); } });
-      ta.addEventListener('select', () => this._scratchSelBar(s, index, ta));
-      ta.addEventListener('keyup', () => this._scratchSelBar(s, index, ta));
-      ta.addEventListener('mouseup', () => this._scratchSelBar(s, index, ta));
+      ta.addEventListener('select', () => this._scratchSelBar(s, st, ta));
+      ta.addEventListener('keyup', () => this._scratchSelBar(s, st, ta));
+      ta.addEventListener('mouseup', () => this._scratchSelBar(s, st, ta));
       const wrap = E('div', 'sp-text-wrap');
       wrap.appendChild(ta);
       return { el: wrap, textarea: ta };
@@ -705,21 +812,97 @@ extendApp({
     return rows.join('\n');
   },
 
-  // Rebuild the step cards (after a step is added, removed or moved).
+  // Make the step cards match the recipe (after a step is added, removed
+  // or moved). A card is built once for its step and kept, the same
+  // element, until the step is gone: its scroll, caret, selection, a
+  // height set by hand and focus stay with it. Then every card is
+  // painted again, which writes the numbers.
   _scratchRenderSteps(s) {
     const els = s.els;
     if (!els) return;
-    els.steps.replaceChildren();
-    s.cards.clear();
-    s.recipe.steps.forEach((st, i) => {
-      const card = this._scratchCard(s, st);
-      s.cards.set(st.id, card);
-      els.steps.appendChild(card.el);
+    const steps = s.recipe.steps;
+    const ids = new Set(steps.map(st => st.id));
+    for (const [id, card] of s.cards) {
+      if (ids.has(id)) continue;
+      card.el.remove();
+      s.cards.delete(id);
+    }
+    for (const st of steps) {
+      if (!s.cards.has(st.id)) s.cards.set(st.id, this._scratchCard(s, st));
+    }
+    this._scratchPlace(els.steps, steps.map(st => s.cards.get(st.id).el));
+    steps.forEach((st, i) => {
+      s.cards.get(st.id).el.classList.toggle('is-current', i === s.current);
       this._scratchPaintResult(s, i);
     });
-    els.empty.classList.toggle('hidden', s.recipe.steps.length > 0);
+    els.empty.classList.toggle('hidden', steps.length > 0);
     els.inputCard.classList.toggle('is-current', s.current === -1);
     this._renderWorkspaceBar();
+  },
+
+  // Build step `st`'s card again, in its place (its operation changed).
+  // The output box goes over to the new card, with its height.
+  _scratchRebuildCard(s, st) {
+    const old = s.cards.get(st.id);
+    if (!old) return;
+    const card = this._scratchCard(s, st);
+    card.out.replaceChildren(...old.out.childNodes);
+    card.shown = old.shown;
+    old.el.replaceWith(card.el);
+    s.cards.set(st.id, card);
+    this._scratchRenderSteps(s);
+  },
+
+  // Put the elements of `want` (some of them new) into `parent` in that
+  // order, moving as few of those already there as it can: the longest
+  // run of them that is already in order stays where it is. A node that
+  // moves loses focus, so where there is a choice the run keeps the one
+  // holding focus; if it has to move all the same, focus and its
+  // selection are put back. Boxes that scroll inside a moved node keep
+  // their scroll.
+  _scratchPlace(parent, want) {
+    const pos = new Map(want.map((el, k) => [el, k]));
+    const there = Array.from(parent.children).filter(el => pos.has(el));
+    const a = document.activeElement;
+    const sel = this._scratchSelOf(a);
+    const held = there.findIndex(el => el.contains(a));
+    const keep = this._scratchIncreasing(there.map(el => pos.get(el)), held);
+    const stay = new Set(keep.map(k => there[k]));
+    let next = null;
+    for (let k = want.length - 1; k >= 0; k--) {
+      const el = want[k];
+      if (!stay.has(el) && !(el.parentNode === parent && el.nextSibling === next)) {
+        const scrolls = this._scratchScrolls(el);
+        parent.insertBefore(el, next);
+        this._scratchPutScrolls(el, scrolls);
+      }
+      next = el;
+    }
+    if (a && a !== document.activeElement && parent.contains(a)) {
+      a.focus({ preventScroll: true });
+      if (sel) a.setSelectionRange(sel[0], sel[1], sel[2]);
+    }
+  },
+
+  // The longest increasing subsequence of the numbers `v`, as indices
+  // into it; one that takes index `must` when `must` >= 0. Quadratic: a
+  // recipe holds a hundred steps at most.
+  _scratchIncreasing(v, must) {
+    const fits = (k) => must < 0 || k === must || (k < must ? v[k] < v[must] : v[k] > v[must]);
+    const len = new Array(v.length).fill(0);
+    const prev = new Array(v.length).fill(-1);
+    let best = -1;
+    for (let k = 0; k < v.length; k++) {
+      if (!fits(k)) continue;
+      len[k] = 1;
+      for (let j = 0; j < k; j++) {
+        if (len[j] && v[j] < v[k] && len[j] + 1 > len[k]) { len[k] = len[j] + 1; prev[k] = j; }
+      }
+      if (best < 0 || len[k] > len[best]) best = k;
+    }
+    const out = [];
+    for (let k = best; k >= 0; k = prev[k]) out.push(k);
+    return out.reverse();
   },
 
   _scratchCard(s, st) {
@@ -730,12 +913,12 @@ extendApp({
     el.dataset.stepId = String(st.id);
     el.dataset.op = st.op;
     const idx = () => ScratchRecipe.indexOf(s.recipe, st.id);
-    el.classList.toggle('is-current', idx() === s.current);
     el.addEventListener('focusin', () => this._scratchSelect(s, idx()));
     el.addEventListener('mousedown', () => this._scratchSelect(s, idx()));
 
     const head = E('header', 'sp-card-head');
-    const num = E('span', 'sp-num', String(idx() + 1));
+    // The number and the labels that carry it: _scratchPaintResult.
+    const num = E('span', 'sp-num');
     head.appendChild(num);
     head.appendChild(E('span', 'sp-card-title', def ? def.label : st.op));
     const sum = def && def.summary ? def.summary(st.params) : '';
@@ -752,7 +935,6 @@ extendApp({
     on.type = 'checkbox';
     on.checked = st.enabled;
     on.title = 'Turn this step off (it passes its input on)';
-    on.setAttribute('aria-label', 'Step ' + (idx() + 1) + ' on');
     on.addEventListener('change', () => { st.enabled = on.checked; el.classList.toggle('is-off', !st.enabled); this._scratchRun(s, 0); });
     const onWrap = E('label', 'sp-toggle');
     onWrap.appendChild(on);
@@ -780,7 +962,7 @@ extendApp({
     el.appendChild(out);
     const bar = E('div', 'sp-out-bar');
     el.appendChild(bar);
-    return { el, num, status, out, bar, extra, editBadge, params, shown: null };
+    return { el, num, on, status, out, bar, extra, editBadge, params, shown: null };
   },
 
   _scratchParam(s, st, p, def) {
@@ -836,7 +1018,9 @@ extendApp({
     const st = s.recipe.steps[i];
     const card = st && s.cards.get(st.id);
     if (!card) return;
-    card.num.textContent = String(i + 1);
+    const num = String(i + 1);
+    card.num.textContent = num;
+    card.on.setAttribute('aria-label', 'Step ' + num + ' on');
     const r = s.results[i];
     const E = (t, c, x) => this._scratchEl(t, c, x);
     card.el.classList.toggle('is-error', !!r && r.status === 'error');
@@ -849,11 +1033,11 @@ extendApp({
       const undo = E('button', 'sp-badge-act', 'Undo');
       undo.type = 'button';
       undo.title = 'Undo the last hand edit of this output';
-      undo.addEventListener('click', (e) => { e.stopPropagation(); ScratchRecipe.undoEdit(st); this._scratchRun(s, 0); this._scratchPaintResult(s, i); });
+      undo.addEventListener('click', (e) => { e.stopPropagation(); ScratchRecipe.undoEdit(st); this._scratchRun(s, 0); this._scratchPaintResult(s, this._scratchIndex(s, st)); });
       const all = E('button', 'sp-badge-act', 'Revert');
       all.type = 'button';
       all.title = 'Drop every hand edit of this output';
-      all.addEventListener('click', (e) => { e.stopPropagation(); st.edit = null; this._scratchRun(s, 0); this._scratchPaintResult(s, i); });
+      all.addEventListener('click', (e) => { e.stopPropagation(); st.edit = null; this._scratchRun(s, 0); this._scratchPaintResult(s, this._scratchIndex(s, st)); });
       card.editBadge.appendChild(undo);
       card.editBadge.appendChild(all);
     }
@@ -891,8 +1075,10 @@ extendApp({
           e.stopPropagation();
           st.op = 'xor';
           st.params = ScratchOps.defaults(ScratchOps.BY_ID.get('xor'), { key: c.keyHex, keyFormat: 'hex' });
-          this._scratchRenderSteps(s);
+          this._scratchRebuildCard(s, st);
           this._scratchRun(s, 0);
+          const now = s.cards.get(st.id);
+          if (now) now.el.focus({ preventScroll: true });
         });
         list.appendChild(row);
       }
@@ -900,7 +1086,18 @@ extendApp({
     }
     // Output.
     const value = r && (r.status === 'ok' || r.status === 'disabled') ? r.value : null;
-    if (card.shown === value && value) return;
+    if (card.shown !== value || !value) this._scratchPaintOutput(s, st, card, value);
+    const ta = card.out.querySelector('textarea');
+    if (ta) ta.setAttribute('aria-label', 'Output of step ' + num);
+    // A new step: on screen once it has a result, and so its height.
+    if (r && s.reveal === st.id && s.root && s.root.isConnected) {
+      s.reveal = 0;
+      this._scratchInView(s, card.el);
+    }
+  },
+
+  _scratchPaintOutput(s, st, card, value) {
+    const E = (t, c, x) => this._scratchEl(t, c, x);
     card.shown = value;
     card.bar.replaceChildren();
     if (!value) {
@@ -920,12 +1117,12 @@ extendApp({
       }
       ta._shown = v.text;
     } else {
-      const box = this._scratchOutputBox(s, i, value, st.enabled ? (text) => this._scratchEdit(s, st, text) : null);
+      const box = this._scratchOutputBox(s, st, value, st.enabled ? (text) => this._scratchEdit(s, st, text) : null);
       card.out.replaceChildren(box.el);
     }
     card.bar.appendChild(E('span', 'sp-size', this._scratchSize(value)));
     card.bar.appendChild(E('span', 'sp-spacer'));
-    this._scratchOutButtons(s, i, card.bar);
+    this._scratchOutButtons(s, st, card.bar);
   },
 
   // The analyst changed step `st`'s output to `text`.
@@ -941,7 +1138,8 @@ extendApp({
 
   // ── Selection: decode part of an output in place ─────────────────────
 
-  _scratchSelBar(s, index, ta) {
+  // `st`: the step whose output `ta` is (null: the input).
+  _scratchSelBar(s, st, ta) {
     const has = ta.selectionEnd > ta.selectionStart;
     let bar = s.els.selBar;
     if (!has) {
@@ -955,7 +1153,7 @@ extendApp({
       s.els.selBar = bar;
     }
     bar._ta = ta;
-    bar._index = index;
+    bar._step = st;
     const n = ta.selectionEnd - ta.selectionStart;
     bar.replaceChildren();
     bar.appendChild(this._scratchEl('span', 'sp-selbar-label', 'Selection · ' + n.toLocaleString() + ' chars'));
@@ -984,7 +1182,8 @@ extendApp({
     if (!ta) return;
     const start = ta.selectionStart, end = ta.selectionEnd;
     if (end <= start) return;
-    const index = bar._index;
+    const index = this._scratchIndex(s, bar._step);
+    if (bar._step && index < 0) return;
     // Commit a hand edit still waiting for its pause first.
     if (ta.value !== ta._shown) {
       if (index < 0) s.recipe.input = ScratchOps.text(ta.value);
@@ -1002,18 +1201,21 @@ extendApp({
 
   // ── The operation picker ──────────────────────────────────────────────
 
-  _scratchClosePicker() {
+  // `focusBack`: closed without a choice; focus goes back to what had it
+  // when the picker opened.
+  _scratchClosePicker(focusBack) {
     const p = this._scratchPickerEl;
     if (!p) return;
     this._scratchPickerEl = null;
     if (p._off) p._off();
     p.remove();
+    if (focusBack && p._back && p._back.isConnected) p._back.focus({ preventScroll: true });
   },
 
   // `opts.selection`: apply to the selection of the output that has one.
   _scratchPicker(s, anchor, opts) {
     const o = opts || {};
-    if (this._scratchPickerEl) { this._scratchClosePicker(); return; }
+    if (this._scratchPickerEl) { this._scratchClosePicker(true); return; }
     const E = (t, c, x) => this._scratchEl(t, c, x);
     const pop = E('div', 'sp-picker');
     pop.setAttribute('role', 'dialog');
@@ -1083,7 +1285,7 @@ extendApp({
       if (e.key === 'ArrowDown') { e.preventDefault(); active = Math.min(items.length - 1, active + 1); mark(); }
       else if (e.key === 'ArrowUp') { e.preventDefault(); active = Math.max(0, active - 1); mark(); }
       else if (e.key === 'Enter') { e.preventDefault(); if (items[active]) choose(items[active].op); }
-      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); this._scratchClosePicker(); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); this._scratchClosePicker(true); }
     });
     s.root.appendChild(pop);
     const r = anchor && anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : null;
@@ -1095,6 +1297,8 @@ extendApp({
     const off = (ev) => { if (!pop.contains(ev.target) && ev.target !== anchor) this._scratchClosePicker(); };
     document.addEventListener('mousedown', off, true);
     pop._off = () => document.removeEventListener('mousedown', off, true);
+    const had = document.activeElement;
+    pop._back = had && had !== s.root && s.root.contains(had) ? had : this._scratchCardEl(s, s.current);
     this._scratchPickerEl = pop;
     paint();
     search.focus();
