@@ -15,7 +15,7 @@
 //       `overlay` bytes after the sections, `cert` the bytes the Certificate
 //       Table points at (appended after the overlay; `certAt` to point it
 //       elsewhere), `symbols` { count, strings } a COFF symbol table in the
-//       overlay, `gap` bytes between the sections that none maps. Returns
+//       overlay (its first symbols named by the strings), `gap` bytes between the sections that none maps. Returns
 //       { bytes, rsrcRva, rsrcOff, overlayAt, sectionHeaders } (where the
 //       first section header is; each is 40 bytes).
 //   winCert(body)   a WIN_CERTIFICATE (revision 2, PKCS#7) around `body`.
@@ -118,6 +118,14 @@ function pe({ rsrc, rsrcRaw, overlay, cert, certAt, symbols, gap } = {}) {
     const strs = Buffer.from(symbols.strings || 'symbol_name\0');
     sym = Buffer.alloc(symbols.count * 18 + 4 + strs.length);
     for (let i = 0; i < symbols.count; i++) sym.write('sym' + i, i * 18, 'latin1');
+    // The first symbols are named by the strings, in order (as a linker
+    // writes long names: four zero bytes, then the string's offset).
+    for (let i = 0, o = 0; i < symbols.count && o < strs.length; i++) {
+      sym.fill(0, i * 18, i * 18 + 8);
+      sym.writeUInt32LE(4 + o, i * 18 + 4);
+      const z = strs.indexOf(0, o);
+      o = z < 0 ? strs.length : z + 1;
+    }
     sym.writeUInt32LE(4 + strs.length, symbols.count * 18);
     strs.copy(sym, symbols.count * 18 + 4);
   }

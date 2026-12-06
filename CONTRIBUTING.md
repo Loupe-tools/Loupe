@@ -1648,7 +1648,10 @@ of a payload in the overlay or a resource adds those ranges, so its
 bytes are not listed again as an opaque blob, and whatever lies between
 them is listed. Anything cut out as "part of the program" is checked to
 be what it is called (a signature that parses as SignedData, a symbol
-table whose records read as records). Every member is marked `carried`;
+table whose records read as records and the strings they refer to, a
+Mach-O code signature as far as its SuperBlob goes). A claim from the
+program's first byte (a copy of the file, which the scan skips) or past
+the end is none. Every member is marked `carried`;
 the contents scan passes that to the archive renderers
 (`file._loupeCarried` → the renderer's `_carried`), which then leave out
 the rules on member names. Members never replace the list: the hook

@@ -553,11 +553,13 @@ const ZipRecover = (() => {
       }
     }
     // The bytes the archive's readers read: each entry's header, data and
-    // descriptor, and the central directory through the end record.
+    // descriptor, and the central directory through the end record. Not
+    // the archive's comment after it: readers show it as text, they do
+    // not read what it holds.
     res.spans = res.entries.concat(...res.views.map(v => v.entries))
       .map(x => (x.span ? x.span : [x.at, x.dataEnd + (x.desc || 0)]))
       .filter(x => x[1] > x[0]);
-    if (cd) res.spans.push([cd.cdStart >= 0 ? Math.min(cd.cdStart, cd.eocd) : cd.eocd, Math.min(r.n, cd.end)]);
+    if (cd) res.spans.push([cd.cdStart >= 0 ? Math.min(cd.cdStart, cd.eocd) : cd.eocd, Math.min(r.n, cd.eocd + 22)]);
     // Before the archive (and before any other archive found in it).
     const lead = res.views.length ? Math.min(first, ...res.views.map(v => v.entries[0].at)) : first;
     if (lead > 0) {

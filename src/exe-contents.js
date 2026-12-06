@@ -352,10 +352,13 @@ const ExeContents = (() => {
   // that starts with its OID — read to its own length. The walk stops at
   // the first entry that is not one. Bytes of an entry after its body's
   // structure are no signature (`stuffed`) unless they are zeros. A header
-  // pointing at other bytes does not make them a signature.
-  // { cuts: [[s, e]], stuffed: [[s, e]] }.
+  // pointing at other bytes does not make them a signature. An entry
+  // whose header reads but whose body is no signature: its 8-byte header
+  // is cut (`headers`), so what the body holds is listed from its own
+  // first byte, magic and all (`unsigned`).
+  // { cuts: [[s, e]], stuffed: [[s, e]], headers: [[s, e]], unsigned: [[s, e]] }.
   function signature(bytes, pe) {
-    const out = { cuts: [], stuffed: [] };
+    const out = { cuts: [], stuffed: [], headers: [], unsigned: [] };
     const dd = pe && Array.isArray(pe.dataDirectories) ? pe.dataDirectories[4] : null;
     if (!dd || !(dd.rva > 0) || !(dd.size > 0)) return out;
     const start = dd.rva >>> 0;
@@ -367,10 +370,12 @@ const ExeContents = (() => {
       const type = u16le(bytes, p + 6);
       if (len < 10 || p + len > limit || (rev !== 0x0100 && rev !== 0x0200) || (type !== 1 && type !== 2)) break;
       const body = p + 8, end = p + len;
-      if (bytes[body] !== 0x30) break;
-      const der = derAt(bytes, body, end);
-      if (!der) break;
-      if (type === 2 && !SIGNED_DATA.every((v, i) => bytes[body + der.hdr + i] === v)) break;
+      const der = bytes[body] === 0x30 ? derAt(bytes, body, end) : null;
+      if (!der || (type === 2 && !SIGNED_DATA.every((v, i) => bytes[body + der.hdr + i] === v))) {
+        out.headers.push([p, body]);
+        out.unsigned.push([body, end]);
+        break;
+      }
       const next = Math.min(limit, p + ((len + 7) & ~7));
       if (der.end < next && !allZero(bytes, der.end, next)) {
         out.cuts.push([p, der.end]);
@@ -385,12 +390,16 @@ const ExeContents = (() => {
 
   // ── The COFF symbol table ───────────────────────────────────────────────
   // The table and its string table (MinGW and other GNU linkers leave them
-  // after the sections), when they read as one: every record a storage
-  // class and a section number that exist, auxiliary records only where
-  // the class has one (any number for a file name, which is text), and a
-  // string table of NUL-terminated text. The loader ignores these fields,
-  // so they prove nothing else. [start, end] or null.
+  // after the sections), as far as they read as one: every record a
+  // storage class and a section number that exist, auxiliary records only
+  // where the class has one (up to 16 for a file name: its text, or a
+  // reference to the string table), and of the string table its length
+  // and the strings a symbol, a file name or a long section name
+  // ("/123") refers to, each NUL-terminated text. Strings nothing refers
+  // to are not the table's: they are listed. The loader ignores these
+  // fields, so they prove nothing else. [[start, end], …] or null.
   const SYM_CLASSES = new Set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 100, 101, 102, 103, 104, 105, 107, 255]);
+  const FILE_AUX_MAX = 16;
   function coffSymbols(bytes, pe) {
     const c = pe && pe.coff;
     if (!c || !(c.symbolTable > 0) || !(c.symbolCount > 0)) return null;
@@ -398,26 +407,51 @@ const ExeContents = (() => {
     if (start >= bytes.length || n > (bytes.length - start) / 18) return null;
     const nsec = c.numSections | 0;
     const tab = start + n * 18;
+    const zero4 = (p) => (bytes[p] | bytes[p + 1] | bytes[p + 2] | bytes[p + 3]) === 0;
+    // Offsets into the string table something refers to.
+    const refs = [];
     for (let i = 0; i < n;) {
       const p = start + i * 18;
       const sec = (u16le(bytes, p + 12) << 16) >> 16;
       const cls = bytes[p + 16], aux = bytes[p + 17];
       if (sec < -2 || sec > nsec || !SYM_CLASSES.has(cls) || i + 1 + aux > n) return null;
-      if (aux > 1 && cls !== 103) return null;
+      if (aux > 1 && (cls !== 103 || aux > FILE_AUX_MAX)) return null;
+      if (zero4(p)) refs.push(u32le(bytes, p + 4));
       if (cls === 103) {
-        for (let q = p + 18; q < p + 18 + aux * 18; q++) if (bytes[q] !== 0 && (bytes[q] < 0x20 || bytes[q] > 0x7E)) return null;
+        for (let a = 0; a < aux; a++) {
+          const r = p + 18 + a * 18;
+          if (zero4(r)) { refs.push(u32le(bytes, r + 4)); if (!allZero(bytes, r + 8, r + 18)) return null; continue; }
+          for (let q = r; q < r + 18; q++) if (bytes[q] !== 0 && (bytes[q] < 0x20 || bytes[q] > 0x7E)) return null;
+        }
       }
       i += 1 + aux;
     }
     if (tab + 4 > bytes.length) return null;
     const strs = u32le(bytes, tab);
     if (strs < 4 || tab + strs > bytes.length) return null;
-    for (let q = tab + 4; q < tab + strs; q++) {
-      const v = bytes[q];
-      if (v !== 0 && (v < 0x20 || v === 0x7F)) return null;
+    const lfa = u32le(bytes, 0x3C);
+    const sh = lfa + 24 + (c.optHeaderSize >>> 0);
+    for (let k = 0; k < nsec && sh + 40 * k + 8 <= bytes.length; k++) {
+      const q = sh + 40 * k;
+      if (bytes[q] !== 0x2F) continue;
+      let v = 0, d = 0;
+      for (let j = 1; j < 8 && bytes[q + j] >= 0x30 && bytes[q + j] <= 0x39; j++, d++) v = v * 10 + bytes[q + j] - 0x30;
+      if (d) refs.push(v);
     }
-    if (strs > 4 && bytes[tab + strs - 1] !== 0) return null;
-    return [start, tab + strs];
+    // Each string referred to, read once to its NUL.
+    const out = [[start, tab + 4]];
+    const sorted = Uint32Array.from(refs).sort();
+    let cov = 4;
+    for (let k = 0; k < sorted.length; k++) {
+      const o = sorted[k];
+      if (o < cov || o >= strs) continue;
+      let q = tab + o;
+      for (; q < tab + strs && bytes[q] !== 0; q++) { const v = bytes[q]; if (v < 0x20 || v === 0x7F) return null; }
+      if (q >= tab + strs) return null;
+      out.push([tab + o, q + 1]);
+      cov = q + 1 - tab;
+    }
+    return union(out);
   }
 
   // ── Bytes inside the image no structure covers ──────────────────────────
@@ -492,6 +526,25 @@ const ExeContents = (() => {
     return { gaps: out, untrusted: said };
   }
 
+  // Mach-O: the header and its load commands, every segment's file bytes,
+  // and the code signature as far as its SuperBlob's own length goes (a
+  // load command's size that runs past it does not make the bytes after
+  // a signature). Offsets are the slice's (`mo.baseOffset`). What is left
+  // before `end`, as [s, e, label].
+  function machoGaps(bytes, mo, end) {
+    if (!mo || !(end > 0)) return [];
+    const base = mo.baseOffset >>> 0;
+    const covered = [[base, base + (mo.magic === 0xFEEDFACF ? 32 : 28) + (mo.sizeofcmds >>> 0)]];
+    for (const g of Array.isArray(mo.segments) ? mo.segments : []) if (g && g.filesize > 0) covered.push([base + g.fileoff, base + g.fileoff + g.filesize]);
+    const cs = mo.codeSignature;
+    if (cs && cs.datasize > 0) {
+      const at = base + (cs.dataoff >>> 0);
+      const u32be = (p) => ((bytes[p] << 24) | (bytes[p + 1] << 16) | (bytes[p + 2] << 8) | bytes[p + 3]) >>> 0;
+      if (at + 8 <= bytes.length && u32be(at) === 0xFADE0CC0) covered.push([at, at + Math.min(cs.datasize >>> 0, u32be(at + 4))]);
+    }
+    return subtract(base, Math.min(end, bytes.length), union(covered)).map(([s, e]) => [s, e, 'covered by no segment, load command or code signature']);
+  }
+
   // Where a program at the head of [off, end) ends by its own headers (its
   // last section's or segment's file bytes, its header tables), relative
   // to `off`; 0 when it is not a PE or ELF or its headers do not say.
@@ -533,20 +586,33 @@ const ExeContents = (() => {
   // stretch of bytes their structure accounts for (each member's data, the
   // table that lists them, the trailer), not the region their header
   // describes.
-  function readerClaims(findings, host) {
+  function readerClaims(findings, host, length) {
     const out = [];
+    // A stretch from the program's first byte is the program itself, not
+    // data a reader read out of it (a member of those bytes is skipped as
+    // a copy of the file).
     const add = (start, end, by, label) => {
-      if (Number.isFinite(start) && Number.isFinite(end) && end > start) out.push({ start: Math.max(0, start), end, by, label });
+      if (Number.isFinite(start) && Number.isFinite(end) && start > 0 && Math.min(end, length) > start) out.push({ start, end: Math.min(end, length), by, label });
     };
+    // A PyInstaller archive and a .NET bundle are appended to a Windows
+    // program: data of theirs inside its image is not where their loader
+    // reads it, and claims nothing (it is listed where it lies).
+    const past = host.format === 'pe' ? (host.overlay ? host.overlay[0] : length) : 0;
+    const addPast = (start, end, by, label) => { if (start >= past) add(start, end, by, label); };
     const py = findings.pythonInfo;
     if (py) {
       const a = py.archive;
       if (a) {
         const label = 'the PyInstaller archive';
-        add(a.cookieOffset, a.cookieOffset + a.cookieSize, 'python', label);
-        if (a.toc >= 0 && a.tocLen > 0) add(a.toc, a.toc + a.tocLen, 'python', label);
+        addPast(a.cookieOffset, a.cookieOffset + a.cookieSize, 'python', label);
+        if (a.toc >= 0 && a.tocLen > 0) addPast(a.toc, a.toc + a.tocLen, 'python', label);
+        // The entries it lists as files, and the PYZ whose modules it
+        // read; a runtime option, dependency or symlink entry holds no
+        // data it reads.
+        const pyz = !!(py.pyz && Array.isArray(py.pyz.modules) && py.pyz.modules.length);
         for (const e of Array.isArray(py.entries) ? py.entries : []) {
-          if (e && !e.bad && e.stored > 0 && e.offset >= a.offset && e.offset + e.stored <= a.cookieOffset) add(e.offset, e.offset + e.stored, 'python', label);
+          if (!e || e.bad || !(e.stored > 0) || e.type === 'o' || e.type === 'd' || e.type === 'n' || (e.type === 'z' && !pyz)) continue;
+          if (e.offset >= a.offset && e.offset + e.stored <= a.cookieOffset) addPast(e.offset, e.offset + e.stored, 'python', label);
         }
       }
       if (py.payload) add(py.payload.offset, py.payload.offset + py.payload.size, 'python', 'the Nuitka payload');
@@ -572,10 +638,11 @@ const ExeContents = (() => {
     if (h && h.bundle) {
       const label = 'the .NET single-file bundle';
       for (const f of Array.isArray(h.bundle.files) ? h.bundle.files : []) {
+        // One that runs past the file is not read (its member says so).
         const len = f.compressedSize || f.size;
-        if (f.offset >= 0 && len > 0) add(f.offset, f.offset + len, 'dotnet', label);
+        if (f.offset >= 0 && len > 0 && f.offset + len <= length) addPast(f.offset, f.offset + len, 'dotnet', label);
       }
-      if (h.bundle.headerOffset > 0 && h.bundle.headerEnd > h.bundle.headerOffset) add(h.bundle.headerOffset, h.bundle.headerEnd, 'dotnet', label);
+      if (h.bundle.headerOffset > 0 && h.bundle.headerEnd > h.bundle.headerOffset) addPast(h.bundle.headerOffset, h.bundle.headerEnd, 'dotnet', label);
       // The marker it found the bundle by: the header's offset, then the
       // signature.
       if (h.markerAt >= 8) add(h.markerAt - 8, h.markerAt + 32, 'dotnet', label);
@@ -656,10 +723,37 @@ const ExeContents = (() => {
     if (res) {
       const all = [].concat(Array.isArray(res.leaves) ? res.leaves : [], Array.isArray(res.big) ? res.big : [])
         .filter(L => L && L.size > 0 && L.fileOffset >= 0 && L.fileOffset + L.size <= bytes.length);
-      // Views of one range: the largest first; a leaf inside one already
-      // taken is that one again, a leaf across several keeps only its
-      // bytes none of them holds.
-      const order = all.map((L, i) => i).sort((a, b) => all[b].size - all[a].size || all[a].fileOffset - all[b].fileOffset || a - b);
+      // What each leaf is by its own bytes: a file (listed), or a
+      // structure, a small blob, a structure Windows reads (said); one a
+      // reader read part of has the rest listed. Decided before views are
+      // taken: only a leaf that is listed holds the bytes of the leaves
+      // inside it.
+      const kindOf = (L) => {
+        const off = L.fileOffset, size = L.size;
+        // The program's own bytes, from its first one: the program itself
+        // (or its head), analysed as the file.
+        if (off === 0) return { list: true, self: true };
+        // Part of it a reader read: the rest is listed where it lies.
+        if (claims.some(c => c.start < off + size && c.end > off)) return { list: true, claimed: true };
+        let isStructured = !L.typeIsNamed && STRUCTURED.has(L.typeId);
+        if (isStructured && L.typeId === 24 && !looksXml(bytes, off, size)) isStructured = false;
+        const det = detect(bytes, off, size);
+        const counts = det && (isStructured ? CARRIER_IDS.has(det.id) : !(WEAK_IDS.has(det.id) && size < minBlob));
+        if (counts) return { list: true, what: det.label, rank: det.id && EXEC_IDS.has(det.id) ? 0 : 1 };
+        if (isStructured) return { list: false, structured: true };
+        const inner = internal(bytes, off, size);
+        if (inner) return { list: false, internal: inner };
+        const text = textKind(bytes, off, size);
+        if (text) return { list: true, what: text, rank: 1 };
+        if (size < minBlob) return { list: false, small: true };
+        return { list: true, what: 'data, entropy ' + entropy(bytes, off, size).toFixed(2), rank: 2 };
+      };
+      const kind = all.map(kindOf);
+      // Views of one range, among the leaves listed: the largest first; a
+      // leaf inside one already taken is that one again, a leaf across
+      // several keeps only its bytes none of them holds.
+      const order = all.map((L, i) => i).filter(i => kind[i].list)
+        .sort((a, b) => all[b].size - all[a].size || all[a].fileOffset - all[b].fileOffset || a - b);
       const taken = [];
       const view = new Array(all.length).fill(null);
       for (const i of order) {
@@ -672,6 +766,13 @@ const ExeContents = (() => {
         view[i] = { parts, whole: !over.length };
         taken.push({ s, e, i });
       }
+      // A leaf not listed whose bytes lie inside one listed: that one again.
+      all.forEach((L, i) => {
+        if (kind[i].list) return;
+        const s = L.fileOffset, e = s + L.size;
+        const host0 = taken.find(t => t.s <= s && e <= t.e);
+        view[i] = host0 ? { aliasOf: host0.i } : { parts: [[s, e]], whole: true };
+      });
       const rowOf = new Array(all.length).fill(null);
       const byPrint = new Map();
       const structured = new Map();   // type → { leaves, bytes }
@@ -691,15 +792,22 @@ const ExeContents = (() => {
         return where + ' (' + n + ')';
       };
       all.forEach((L, i) => {
-        const v = view[i];
+        const v = view[i], k = kind[i];
         if (v.aliasOf !== undefined) return;
         const off = L.fileOffset, size = L.size;
         const type = typeLabel(L), name = nameLabel(L);
         const where = '[resource] ' + type + '/' + name;
-        // The program's own bytes, from its first one: the program itself
-        // (or its head), analysed as the file; past the image, those
-        // bytes are listed as what lies there.
-        if (off === 0) {
+        if (!k.list) {
+          if (k.structured) {
+            const s = structured.get(type) || { leaves: 0, bytes: 0 };
+            s.leaves++; s.bytes += size;
+            structured.set(type, s);
+          } else if (k.internal) said('resource ' + type + '/' + name, off, size, k.internal + ': a structure Windows reads, not a file');
+          else { small.leaves++; small.bytes += size; }
+          return;
+        }
+        // The program itself: listed, not analysed again.
+        if (k.self) {
           const path = pathFor(L, where);
           const row = member(path, 'resource', off, size, 'the program itself', { rank: 0, skip: 'depth', name: dispatchName(name) });
           row.note = 'starts at the program\'s first byte: listed, not analysed again';
@@ -724,25 +832,6 @@ const ExeContents = (() => {
           return;
         }
         // Listed once: the same bytes.
-        let isStructured = !L.typeIsNamed && STRUCTURED.has(L.typeId);
-        if (isStructured && L.typeId === 24 && !looksXml(bytes, off, size)) isStructured = false;
-        const det = detect(bytes, off, size);
-        let what = null, rank = 2;
-        const counts = det && (isStructured ? CARRIER_IDS.has(det.id) : !(WEAK_IDS.has(det.id) && size < minBlob));
-        if (counts) {
-          what = det.label;
-          rank = det.id && EXEC_IDS.has(det.id) ? 0 : 1;
-        } else if (isStructured) {
-          const s = structured.get(type) || { leaves: 0, bytes: 0 };
-          s.leaves++; s.bytes += size;
-          structured.set(type, s);
-          return;
-        } else {
-          const inner = internal(bytes, off, size);
-          if (inner) { said('resource ' + type + '/' + name, off, size, inner + ': a structure Windows reads, not a file'); return; }
-          const text = textKind(bytes, off, size);
-          if (text) { what = text; rank = 1; } else if (size < minBlob) { small.leaves++; small.bytes += size; return; } else what = 'data, entropy ' + entropy(bytes, off, size).toFixed(2);
-        }
         const fp = fingerprint(bytes, off, size);
         const twins = byPrint.get(fp) || [];
         let twin = null;
@@ -752,7 +841,7 @@ const ExeContents = (() => {
           if (sameBytes(bytes, t.offset, off, size)) { twin = t; break; }
         }
         if (twin) { twin.aliases++; rowOf[i] = twin; return; }
-        const row = member(pathFor(L, where), 'resource', off, size, what, { rank, name: dispatchName(name) });
+        const row = member(pathFor(L, where), 'resource', off, size, k.what, { rank: k.rank, name: dispatchName(name) });
         rowOf[i] = row;
         twins.push(row);
         byPrint.set(fp, twins);
@@ -783,6 +872,7 @@ const ExeContents = (() => {
     else {
       const end = host.overlay && host.overlay[1] > host.overlay[0] && host.overlay[0] > 0 ? host.overlay[0] : bytes.length;
       if (host.format === 'pe') for (const g of peGaps(bytes, host.pe, end)) regions.push([g[0], g[1], g[2], null, null, true]);
+      if (host.format === 'macho') for (const g of machoGaps(bytes, host.macho, end)) regions.push([g[0], g[1], g[2], null, null, true]);
       if (host.format === 'elf') {
         const r = elfGaps(bytes, host.elf, end);
         for (const g of r.gaps || []) regions.push([g[0], g[1], g[2], null, null, true]);
@@ -791,10 +881,11 @@ const ExeContents = (() => {
       if (end < bytes.length) regions.push([end, bytes.length, null]);
     }
     const cuts = [];
-    const sig = host.format === 'pe' ? signature(bytes, host.pe) : { cuts: [], stuffed: [] };
+    const sig = host.format === 'pe' ? signature(bytes, host.pe) : { cuts: [], stuffed: [], headers: [], unsigned: [] };
     for (const c of sig.cuts) cuts.push([c[0], c[1], 'the Authenticode signature', null]);
+    for (const c of sig.headers) cuts.push([c[0], c[1], 'the header of a certificate entry that holds no signature', null]);
     const sym = host.format === 'pe' ? coffSymbols(bytes, host.pe) : null;
-    if (sym) cuts.push([sym[0], sym[1], 'the COFF symbol table', null]);
+    for (const r of sym || []) cuts.push([r[0], r[1], 'the COFF symbol table', null]);
     for (const c of claims) cuts.push([c.start, c.end, c.label, c.by, c.path]);
     const cutRanges = union(cuts.map(c => [c[0], c[1]]));
     const regionList = regions.map(r => [r[0], Math.min(r[1], bytes.length)].concat(r.slice(2))).filter(r => r[1] > r[0]).sort((a, b) => a[0] - b[0]);
@@ -811,6 +902,7 @@ const ExeContents = (() => {
       for (const [s, e] of subtract(rs, re, cutRanges, true)) pieces.push({ s, e, label: rl || null, path: rp || null, source: rsrc || null, inImage: !!inImage });
     }
     const inStuffed = (s) => sig.stuffed.some(([a, b]) => s >= a && s < b);
+    const inUnsigned = (s) => sig.unsigned.some(([a, b]) => s >= a && s < b);
     const keep = [];
     // Pieces go through the rules in the bytes' order; one too large to
     // analyse may split, its parts taken next.
@@ -822,6 +914,7 @@ const ExeContents = (() => {
       const p = stack.length ? stack.pop() : pieces[next++];
       const where = p.path || p.label || 'bytes past the image';
       if (inStuffed(p.s)) p.label = 'after the Authenticode signature, inside its certificate entry';
+      else if (inUnsigned(p.s)) p.label = 'inside a certificate entry that holds no signature';
       const size = p.e - p.s;
       if (keep.length >= maxPieces && size >= MIN_PIECE) { cappedAt++; sayMany('more stretches of bytes', 'not listed: past the ' + fmt(maxPieces) + ' a program\'s listing keeps', p.s, size); continue; }
       const zeros = (p.inImage || size < MIN_PIECE) && allZero(bytes, p.s, p.e);
@@ -938,7 +1031,7 @@ const ExeContents = (() => {
     findings.exeInfo = { wrappers: [], contents };
     let mine = [];
     try {
-      const claims = joinClaims(readerClaims(findings, h).concat((h.claims || []).filter(c => c && c.end > c.start).map(c => ({ start: c.start, end: c.end, by: c.by || 'zip', label: c.label || 'an archive', path: c.path || null }))));
+      const claims = joinClaims(readerClaims(findings, h, bytes.length).concat((h.claims || []).filter(c => c && c.end > c.start).map(c => ({ start: c.start, end: c.end, by: c.by || 'zip', label: c.label || 'an archive', path: c.path || null }))));
       const r = list(bytes, h, claims);
       mine = r.members;
       contents.listed = r.listed;
@@ -1062,7 +1155,7 @@ const ExeContents = (() => {
     return { regions, slices };
   }
 
-  return Object.freeze({ apply, list, detect, fatRegions, clean, signature, coffSymbols, textKind, SOURCE_LABEL, READER_LABEL });
+  return Object.freeze({ apply, list, detect, fatRegions, machoGaps, clean, signature, coffSymbols, textKind, SOURCE_LABEL, READER_LABEL });
 })();
 
 if (typeof window !== 'undefined') window.ExeContents = ExeContents;

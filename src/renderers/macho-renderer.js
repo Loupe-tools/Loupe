@@ -3017,6 +3017,10 @@ class MachoRenderer {
         const r = ExeContents.fatRegions(fat, preferred, relEnd, bytes);
         host.regions = r.regions;
         host.slices = r.slices;
+        // Inside the slice read here: bytes no segment covers.
+        if (mo && mo.baseOffset === (preferred.offset >>> 0) && relEnd > 0 && !r.slices.some(x => x.offset === mo.baseOffset)) {
+          for (const g of ExeContents.machoGaps(bytes, mo, mo.baseOffset + relEnd)) host.regions.push([g[0], g[1], g[2], null, null, true]);
+        }
       } else if (mo) {
         host.overlay = relEnd > 0 && relEnd < bytes.length ? [relEnd, bytes.length] : null;
       }
