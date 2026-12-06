@@ -1630,21 +1630,30 @@ data for tests come from `tests/helpers/python-builder.js`.
 the PE, ELF and Mach-O analysers call, at the end of
 `analyzeForSecurity`: `ExeContents.apply(findings, bytes, host)` with
 `host = { format, pe | elf | macho, overlay: [start, end], regions?,
-slices?, claims }` (`claims`: regions read before the analyser ran, a
-ZIP appended to the program, which `RenderRoute` passes in through the
+slices?, claims }` (`claims`: the entries and central directory of a ZIP
+appended to the program, which `RenderRoute` passes in through the
 dispatch context's `exeClaims`). It runs the readers of what a program
 carries (the .NET program's files on a PE, `PythonPacked.apply`,
 `AutoItScript.apply` on a PE), sets `source` on each member they list,
-then lists the resource leaves and the bytes past the image that no
-reader claimed (`source: 'resource'` / `'overlay'`, listed first) and
-says what it did not list and why (`findings.exeInfo.contents`;
-`exeInfo.wrappers` is for the wrapper identification). A reader's
-claims are the regions its model says it read (`readerClaims`): a new
-reader of a payload in the overlay or a resource adds its model's region
-there, so the bytes are not listed again as an opaque blob, and says
-itself what it did not read there. Members never replace the list: the
-hook keeps every reader's, cuts all sources at `EXE_MAX_MEMBERS`, and
-charges its own entries to the archive budget. The view is
+then lists what no reader claimed: resource leaves, the bytes past the
+image, and the bytes inside it that no header, section, segment or table
+covers (`source: 'resource'` / `'overlay'` / `'slice'`, after the
+readers' members), and says what it did not list and why
+(`findings.exeInfo.contents`; `exeInfo.wrappers` is for the wrapper
+identification). The rule is that every byte is analysed by someone or
+said not to have been read. A reader's claims (`readerClaims`) are the
+bytes its structure accounts for (each member's data, its table, its
+trailer or marker), never the region its header describes: a new reader
+of a payload in the overlay or a resource adds those ranges, so its
+bytes are not listed again as an opaque blob, and whatever lies between
+them is listed. Anything cut out as "part of the program" is checked to
+be what it is called (a signature that parses as SignedData, a symbol
+table whose records read as records). Every member is marked `carried`;
+the contents scan passes that to the archive renderers
+(`file._loupeCarried` → the renderer's `_carried`), which then leave out
+the rules on member names. Members never replace the list: the hook
+keeps every reader's, cuts all sources at `EXE_MAX_MEMBERS`, and charges
+its own entries to the archive budget (a byte once). The view is
 `src/renderers/exe-contents-view.js` (the **📦 Files inside** card); the
 facts producer `exeContents` in `src/report-facts.js`. Hostile resource
 trees and overlays are built by `tests/helpers/pe-builder.js`
