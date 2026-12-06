@@ -22,7 +22,7 @@ const FILES = ['src/constants.js', 'src/archive-budget.js', 'src/inner-files.js'
 globalThis.window = globalThis;
 vm.runInThisContext(FILES.map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n;\n')
   + '\n;Object.assign(globalThis, { SevenZRenderer, CodecBudget, Codecs, Lzma, Filters, Xz, Bzip2, SevenZFolder, PARSER_LIMITS });', { filename: 'loupe-codecs.js' });
-const { SevenZRenderer, CodecBudget, Codecs, Lzma, Filters, Xz, Bzip2, SevenZFolder } = globalThis;
+const { SevenZRenderer, CodecBudget, Codecs, Lzma, Filters, Xz, Bzip2, SevenZFolder, PARSER_LIMITS } = globalThis;
 
 const MiB = 1024 * 1024;
 const peak = () => process.resourceUsage().maxRSS * 1024;
@@ -68,23 +68,39 @@ function drain(s) {
 }
 
 const SCENARIOS = {
-  // An encoded-header record of a million Copy folders (3 bytes each) over
-  // a million empty packed streams: read, then refused (a file list is one
-  // folder).
-  // A quarter of the record is read first, timed alone: the test bounds
-  // the whole against it, on the machine it runs on. Each is read twice
-  // and the faster time kept, so that a pause of the machine in one read
-  // is not taken for the record's cost.
-  'folders-1m': () => {
-    const arcOf = (nf) => A.archive([], A.cat([Uint8Array.of(0x17, 0x06, 0x00, ...A.num(nf), 0x09), new Uint8Array(nf), Uint8Array.of(0x00, 0x07, 0x0B, ...A.num(nf), 0x00),
-      new Uint8Array(nf * 3).map((_, i) => [0x01, 0x01, 0x00][i % 3]), Uint8Array.of(0x0C), new Uint8Array(nf).fill(1), Uint8Array.of(0, 0)]));
-    const quarter = arcOf(250000), arc = arcOf(1000000);
-    const timed = (b) => { const t0 = process.hrtime.bigint(); const r = parse(b); r.ms = Math.round(Number(process.hrtime.bigint() - t0) / 1e6); return r; };
+  // An encoded-header record of Copy folders (5 bytes each with its packed
+  // stream and size) over as many empty packed streams, as many as the
+  // file list's cap lets the record hold (3,355,439): read, then refused
+  // (a file list is one folder).
+  // A quarter of the record is timed in the same process, the two read in
+  // turn twice and each one's faster time kept, so that a pause of the
+  // machine in one read is not taken for the record's cost: the test
+  // bounds the whole against the quarter, on the machine it runs on.
+  'folders-cap': () => {
+    // The record: 11 bytes and the count twice, then 5 bytes a folder.
+    const CAP = PARSER_LIMITS.SEVENZ_HEADER_BYTES;
+    const nf = Math.floor((CAP - 11 - 2 * A.num(Math.floor(CAP / 5)).length) / 5);
+    const arcOf = (n) => A.archive([], A.cat([Uint8Array.of(0x17, 0x06, 0x00, ...A.num(n), 0x09), new Uint8Array(n), Uint8Array.of(0x00, 0x07, 0x0B, ...A.num(n), 0x00),
+      new Uint8Array(n * 3).map((_, i) => [0x01, 0x01, 0x00][i % 3]), Uint8Array.of(0x0C), new Uint8Array(n).fill(1), Uint8Array.of(0, 0)]));
+    const quarter = arcOf(Math.round(nf / 4)), arc = arcOf(nf);
+    const recordBytes = arc.length - 32;
+    // Timed in CPU time (this process's, all threads): other work on the
+    // machine stretches the wall clock far more than it does this.
+    const timed = (b) => {
+      const t0 = process.hrtime.bigint(), c0 = process.cpuUsage();
+      const r = parse(b);
+      const c = process.cpuUsage(c0);
+      r.ms = Math.round(Number(process.hrtime.bigint() - t0) / 1e6);
+      r.cpuMs = Math.round((c.user + c.system) / 1000);
+      return r;
+    };
     return () => {
-      const q = [timed(quarter), timed(quarter)];
-      const w = [timed(arc), timed(arc)];
+      const q = [], w = [];
+      for (let k = 0; k < 2; k++) { q.push(timed(quarter)); w.push(timed(arc)); }
       const r = w[1];
-      return Object.assign(r, { wholeMs: Math.min(w[0].ms, w[1].ms), quarterMs: Math.min(q[0].ms, q[1].ms), quarterDamage: q[1].damage });
+      const best = (xs, key) => Math.min(...xs.map((x) => x[key]));
+      return Object.assign(r, { folders: nf, recordBytes, cap: CAP, wholeMs: best(w, 'ms'), quarterMs: best(q, 'ms'),
+        wholeCpuMs: best(w, 'cpuMs'), quarterCpuMs: best(q, 'cpuMs'), quarterDamage: q[1].damage });
     };
   },
   // An unknown coder with 31 inputs, each LZMA fed by an LZMA that gives

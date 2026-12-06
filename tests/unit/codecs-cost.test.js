@@ -26,17 +26,23 @@ function run(scenario, env) {
   return JSON.parse(out.trim().split('\n').pop());
 }
 
-test('cost: a record of a million folders is read and refused in time linear in it, holding nothing', () => {
-  // Timed against a quarter of the record read just before, in the same
-  // process: about 4 times it (0.75 s against 0.2 s here), on any machine.
-  // Work that grows as the square of the record is 16 times it: the bound
-  // fails once that work is about as large as the linear work.
-  const r = run('folders-1m');
+test('cost: the largest record of folders a file list may hold is read and refused in time linear in it, holding nothing', () => {
+  // 3,355,439 folders, the most the file list's 16 MiB cap lets a record
+  // hold, timed in CPU time against a quarter of the record read in turn
+  // with it, in the same process: about 3.8 times it (2.5 s against 0.66 s
+  // here), on any machine, and on one loaded by other work. Work that grows
+  // as the square of the record is 16 times it: the bound fails once that
+  // work is about as large as the linear work at the cap (a slip that scans
+  // 1/4096 of the earlier folders for each fails, at 2.2 times the cost),
+  // so what passes costs at most about twice the linear work on the
+  // largest list.
+  const r = run('folders-cap');
   assert.equal(r.stop, 'corrupt');
-  assert.match(r.damage, /1000000 folders/);
-  assert.match(r.quarterDamage, /250000 folders/);
-  assert.ok(r.wholeMs < 6 * r.quarterMs + 250, `${r.wholeMs} ms, a quarter of it ${r.quarterMs} ms`);
-  assert.ok(r.wholeMs < 10000, `${r.wholeMs} ms`);
+  assert.equal(r.recordBytes <= r.cap && r.recordBytes + 5 > r.cap, true, `${r.recordBytes} bytes for a cap of ${r.cap}`);
+  assert.match(r.damage, new RegExp(`${r.folders} folders`));
+  assert.match(r.quarterDamage, new RegExp(`${Math.round(r.folders / 4)} folders`));
+  assert.ok(r.wholeCpuMs < 6 * r.quarterCpuMs + 250, `${r.wholeCpuMs} ms of CPU, a quarter of it ${r.quarterCpuMs} ms`);
+  assert.ok(r.wholeCpuMs < 20000, `${r.wholeCpuMs} ms of CPU`);
   assert.ok(r.grewMb < 150, `+${r.grewMb} MB`);
 });
 
