@@ -8,12 +8,12 @@
 // table and selector counts, selectors, code lengths, Huffman codes no
 // table has, the origin pointer, runs that overflow or pass the block
 // size, a block larger than its level, no end of block, an empty block,
-// four equal bytes with no count, block and stream CRCs, the randomised
-// flag), concatenated streams with bytes between them, a 79-byte stream of
+// four equal bytes with no count, block and stream CRCs), randomised
+// blocks, concatenated streams with bytes between them, a 79-byte stream of
 // 93 MB under a budget, a deadline and a cancelled signal over thousands of
 // tiny blocks and empty streams, code lengths that never end, the clock
-// inside a block's symbols, and BZip2 in a 7z folder that gives more or
-// less than it declares. Outcomes were checked against Python's bz2
+// inside a block's symbols, and BZip2 in a 7z folder: randomised, or
+// giving more or less than it declares. Outcomes were checked against Python's bz2
 // (libbzip2 1.0.8) when the cases were written. What they cost in time and
 // heap is measured in codecs-cost.test.js.
 
@@ -175,12 +175,47 @@ test('hostile bzip2: a block that ends on four equal bytes gives the run libbzip
   }
 });
 
-test('hostile bzip2: a randomised block is refused as unsupported, with nothing given', () => {
-  const got = stops(bz({ blocks: [{ data: [65, 66], rand: 1 }] }), 'unsupported', /randomised/, 'randomised');
-  assert.equal(got.bytes.length, 0);
-  // After a good block: that block's bytes, then the stop.
-  const two = stops(bz({ blocks: [{ data: [67] }, { data: [65, 66], rand: 1 }] }), 'unsupported', /randomised/, 'second block randomised');
-  assert.equal(two.bytes.toString(), 'C');
+test('hostile bzip2: a randomised block is decoded as libbzip2 decodes it', () => {
+  // A block of fewer than 618 first-stage bytes is the same randomised or
+  // not: the first flipped byte is the 618th.
+  const short = every(bz({ blocks: [{ data: [65, 66], rand: 1 }] }), 'short randomised');
+  assert.equal(short.error, null);
+  assert.equal(short.bytes.toString(), 'AB');
+  // 1,000 bytes written as if not randomised: libbzip2 flips the lowest
+  // bit of byte 617, hands the block out, and the CRC does not match.
+  const data = Uint8Array.from({ length: 1000 }, (_, i) => (i * 7) & 255);
+  const got = stops(bz({ blocks: [{ data, rand: 1 }] }), 'corrupt', /block's CRC/, 'randomised, written plain');
+  const want = Buffer.from(data); want[617] ^= 1;
+  assert.ok(got.bytes.equals(want), 'byte 617 flipped, the rest as written');
+  // The vector (libbzip2's streams with the flag set, CRCs made to match):
+  // cut at every 37th byte, truncated with whole blocks; bits flipped in
+  // the first block's header and tables and every 101st after, a stop or
+  // the same bytes.
+  const v = V.vec('bz2-randomised.bz2'), full = V.bytesOf(v.file);
+  const whole = V.drain(Bzip2.decoder(full));
+  assert.equal(whole.error, null);
+  assert.equal(V.sha(whole.bytes), v.sha256);
+  for (let n = 0; n < full.length; n += 37) {
+    const cut = V.drain(Bzip2.decoder(full.subarray(0, n)), [1, 7]);
+    assert.equal(cut.error && cut.error.code, 'truncated', `cut at ${n}`);
+    assert.ok(whole.bytes.subarray(0, cut.bytes.length).equals(cut.bytes), `cut at ${n}: not a prefix`);
+  }
+  for (let i = 32; i < full.length * 8; i += i < 600 ? 1 : 101) {
+    const b = full.slice();
+    b[i >> 3] ^= 0x80 >> (i & 7);
+    const r = V.drain(Bzip2.decoder(b));
+    if (!r.error) assert.ok(r.bytes.equals(whole.bytes), `bit ${i}: other bytes with no stop`);
+  }
+});
+
+test('hostile bzip2: a randomised block in a 7z file list is read, as 7-Zip reads it', () => {
+  const inner = V.bytesOf('7z-inner-header.bin');
+  const pack = C.stream({ blocks: [{ data: inner, rand: 1 }] });
+  const arc = V.build7z([pack], V.chain([{ id: '040202', props: '' }], [inner.length]), { crc: V.crc32(inner) });
+  const p = new ctx.SevenZRenderer()._parse(arc);
+  assert.equal(p.encodedHeaderStop, undefined, p.encodedHeaderDecodeError);
+  assert.equal(p.headerDamage, undefined);
+  assert.ok(p.files.length > 0);
 });
 
 test('hostile bzip2: code lengths that never end reach the clock as they are read', () => {

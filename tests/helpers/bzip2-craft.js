@@ -4,7 +4,7 @@
 // src/codecs/bzip2.js: its own CRC, transform and inverse. Valid output
 // decodes with Python's bz2 to the input (checked when it was written).
 //
-//   stream({ level, framing, blocks, end, combined, pad })  → Uint8Array
+//   stream({ level, framing, blocks, end, combined, pad, rNums })  → Uint8Array
 //     level     1..9, the header's block size (default 9)
 //     framing   'bzip2' (default: 'BZh' + level, 48-bit markers, CRCs) or
 //               'nsis' (no header, 0x31 / 0x17 bytes, no CRC, no
@@ -20,7 +20,9 @@
 //     { last, origPtr }     the transformed block itself (any bytes)
 //     { periodic: { unit, times } }   pre = unit repeated (fast for large)
 //   and, to make it lie:
-//     crc, rand (1: the randomised bit), origPtr, nGroups, nSelectors
+//     crc, rand (1: the randomised bit; with `rNums` given to stream(),
+//     the block is randomised as bzip2 0.9.0 wrote it and still decodes
+//     to its data), origPtr, nGroups, nSelectors
 //     (the count written), selectors (group per 50 symbols), lens (per
 //     group: code lengths, written as deltas, any values), symbols (the
 //     symbol list to code instead of the computed one, EOB included),
@@ -210,7 +212,20 @@ function symbolsOf(last, used) {
   return { syms, nInUse: seq.length };
 }
 
-function writeBlock(w, spec, framing) {
+/** bzip2's randomising of a block's first-stage bytes: the lowest bit of
+ *  the bytes at the spacings `rNums` (bzip2's table of 512) gives. Its
+ *  own inverse. */
+function randomise(pre, rNums) {
+  const out = Uint8Array.from(pre);
+  let toGo = 0, at = 0;
+  for (let i = 0; i < out.length; i++) {
+    if (toGo === 0) { toGo = rNums[at]; at = (at + 1) % 512; }
+    if (--toGo === 1) out[i] ^= 1;
+  }
+  return out;
+}
+
+function writeBlock(w, spec, framing, rNums) {
   let last, origPtr, out, sum;
   if (spec.last) {
     last = Uint8Array.from(spec.last); origPtr = spec.origPtr || 0;
@@ -227,9 +242,9 @@ function writeBlock(w, spec, framing) {
       sum = crcOfPre((i) => unit[i % unit.length], unit.length * spec.periodic.times).crc;
     } else {
       pre = spec.pre ? Uint8Array.from(spec.pre) : rle1(Uint8Array.from(spec.data));
-      const t = bwt(pre);
-      last = t.last; origPtr = t.origPtr;
       out = spec.data ? Uint8Array.from(spec.data) : decodePre(pre);
+      const t = bwt(spec.rand && rNums ? randomise(pre, rNums) : pre);
+      last = t.last; origPtr = t.origPtr;
     }
   }
   if (spec.origPtr !== undefined) origPtr = spec.origPtr;
@@ -306,7 +321,7 @@ function stream(o) {
   if (framing === 'bzip2') for (const b of [0x42, 0x5A, 0x68, 0x30 + (opt.level || 9)]) w.put(8, b);
   let combined = 0;
   for (const spec of opt.blocks || []) {
-    const c = writeBlock(w, spec, framing);
+    const c = writeBlock(w, spec, framing, opt.rNums);
     combined = (((combined << 1) | (combined >>> 31)) ^ c) >>> 0;
   }
   if (opt.end !== false) {
@@ -393,4 +408,4 @@ function sample(kind, n, seed) {
   return out;
 }
 
-module.exports = { stream, alignedBlock, repeatBlocks, repeat, endlessLengths, crc, rle1, decodePre, inverse, crcOfPre, bwt, periodicBwt, huffLens, codes, symbolsOf, sample, Bits };
+module.exports = { stream, alignedBlock, repeatBlocks, repeat, endlessLengths, randomise, crc, rle1, decodePre, inverse, crcOfPre, bwt, periodicBwt, huffLens, codes, symbolsOf, sample, Bits };

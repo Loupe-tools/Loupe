@@ -12,11 +12,12 @@
 //                partial output over the length both have;
 //   slice        the output or the stop depends on the slice size;
 //   slow         a decode takes over 3 s.
-// `bothErr` (both stop, Loupe's output a prefix) is a pass. For bzip2 a
-// randomised block (which libbzip2 decodes and Loupe refuses as
-// 'unsupported') is counted as `randomised`, not as falseErr; NSIS-framed
-// crafted streams (no oracle) are checked against the data they were made
-// from when valid, and for slice independence always. Prints the
+// `bothErr` (both stop, Loupe's output a prefix) is a pass. For bzip2,
+// cases with a randomised block are compared as the others are and also
+// counted (`randomised`: how many, `randomisedEqual`: libbzip2 decoded
+// them whole and Loupe gave the same bytes); NSIS-framed crafted streams
+// (no oracle) are checked against the data they were made from when
+// valid, and for slice independence always. Prints the
 // flagged cases and a count per class; exits 1 when any is WRONG,
 // WRONGPREFIX, falseErr or slice.
 //
@@ -180,18 +181,18 @@ function checkBz(c) {
     return;
   }
   const sha = crypto.createHash('sha256').update(r0.out).digest('hex');
-  const unsupported = r0.error && r0.error.code === 'unsupported';
+  if (c.rand) stats.randomised = (stats.randomised || 0) + 1;
   if (c.eof) {
-    if (unsupported && c.rand) cls = cls || 'randomised';
-    else if (r0.error) { msgs.push(`Loupe stops where libbzip2 decodes: ${JSON.stringify(r0.error)} (${r0.out.length}/${c.outLen})`); cls = cls || 'falseErr'; }
+    if (c.rand && !r0.error && sha === c.sha) stats.randomisedEqual = (stats.randomisedEqual || 0) + 1;
+    if (r0.error) { msgs.push(`Loupe stops where libbzip2 decodes: ${JSON.stringify(r0.error)} (${r0.out.length}/${c.outLen})`); cls = cls || 'falseErr'; }
     else if (sha !== c.sha) { msgs.push(`WRONG OUTPUT: ${r0.out.length} bytes vs ${c.outLen}`); cls = 'WRONG'; }
     else cls = cls || 'ok';
   } else {
     if (!r0.error) { msgs.push(`Loupe ends cleanly where libbzip2 stops: ${c.err} (${r0.out.length} vs ${c.outLen})`); cls = cls || 'silentOk'; }
     else {
-      cls = cls || (unsupported && c.rand ? 'randomised' : 'bothErr');
+      cls = cls || 'bothErr';
       const kind = String(c.err).split(':')[0];
-      if (!unsupported && kind !== r0.error.code) stats.stopKindDiffers = (stats.stopKindDiffers || 0) + 1;
+      if (kind !== r0.error.code) stats.stopKindDiffers = (stats.stopKindDiffers || 0) + 1;
     }
     const partials = [c.out, c.pyout].filter((x) => x != null).map(b64);
     const agrees = (e) => { const m = Math.min(e.length, r0.out.length); return e.subarray(0, m).equals(r0.out.subarray(0, m)); };

@@ -9,7 +9,10 @@
 // and what it gives before, was found by running it (Python's bz2) on
 // crafted streams, not from its source. NSIS's framing is as NSIS's own
 // decoder reads it (Source/bzip2/decompress.c, zlib licence), checked on
-// installers makensis builds. No code from bzip2, 7-Zip or NSIS.
+// installers makensis builds. No code from bzip2, 7-Zip or NSIS, apart
+// from one table of numbers: RNUMS below, from bzip2 (randtable.c), which
+// de-randomises the blocks old versions of bzip2 wrote; its copyright
+// notice and licence are in VENDORED.md.
 //
 //   Bzip2.decoder(bytes, opts)        a .bz2 file: one or more streams
 //       ('BZh1' to 'BZh9', each followed by its blocks, an end marker and
@@ -49,8 +52,11 @@
 // A block of no bytes is corrupt (bzip2 never writes one, and libbzip2
 // refuses it). A block that ends after four equal bytes, where their run
 // length is due, gives the run libbzip2 gives (the next byte of the walk
-// taken as the length) and is corrupt. A randomised block (a flag only bzip2 0.9.0 and older
-// set; no encoder since writes it) stops with 'unsupported'.
+// taken as the length) and is corrupt. A randomised block (a flag only
+// bzip2 0.9.0 and older set; no encoder since writes it, libbzip2 and
+// 7-Zip still decode it) is decoded: one byte of the walk in several
+// hundred, at the spacings bzip2's table gives, has its lowest bit
+// flipped before the run-length stage, as libbzip2 does.
 //
 // The bytes of a block are handed out as they are produced and its CRC is
 // checked once the block is out, as libbzip2 does: a block whose CRC does
@@ -110,6 +116,46 @@ const Bzip2 = (() => {
   const GROUP_WORK = GROUP_SIZE * SYMBOL_WORK;
   const LEN_STEPS = 4096;
 
+  // De-randomising a block. From bzip2 1.0.8, randtable.c:
+  //   Copyright (C) 1996-2019 Julian Seward <jseward@acm.org>
+  //   Released under the terms of bzip2's licence; its text is in
+  //   VENDORED.md ("Code from other projects in src/").
+  // The spacings, in bytes of the walk, between the bytes whose lowest
+  // bit is flipped; after the last, the first again.
+  const RNUMS = Uint16Array.of(
+    619, 720, 127, 481, 931, 816, 813, 233, 566, 247, 985, 724, 205, 454, 863, 491,
+    741, 242, 949, 214, 733, 859, 335, 708, 621, 574, 73, 654, 730, 472, 419, 436,
+    278, 496, 867, 210, 399, 680, 480, 51, 878, 465, 811, 169, 869, 675, 611, 697,
+    867, 561, 862, 687, 507, 283, 482, 129, 807, 591, 733, 623, 150, 238, 59, 379,
+    684, 877, 625, 169, 643, 105, 170, 607, 520, 932, 727, 476, 693, 425, 174, 647,
+    73, 122, 335, 530, 442, 853, 695, 249, 445, 515, 909, 545, 703, 919, 874, 474,
+    882, 500, 594, 612, 641, 801, 220, 162, 819, 984, 589, 513, 495, 799, 161, 604,
+    958, 533, 221, 400, 386, 867, 600, 782, 382, 596, 414, 171, 516, 375, 682, 485,
+    911, 276, 98, 553, 163, 354, 666, 933, 424, 341, 533, 870, 227, 730, 475, 186,
+    263, 647, 537, 686, 600, 224, 469, 68, 770, 919, 190, 373, 294, 822, 808, 206,
+    184, 943, 795, 384, 383, 461, 404, 758, 839, 887, 715, 67, 618, 276, 204, 918,
+    873, 777, 604, 560, 951, 160, 578, 722, 79, 804, 96, 409, 713, 940, 652, 934,
+    970, 447, 318, 353, 859, 672, 112, 785, 645, 863, 803, 350, 139, 93, 354, 99,
+    820, 908, 609, 772, 154, 274, 580, 184, 79, 626, 630, 742, 653, 282, 762, 623,
+    680, 81, 927, 626, 789, 125, 411, 521, 938, 300, 821, 78, 343, 175, 128, 250,
+    170, 774, 972, 275, 999, 639, 495, 78, 352, 126, 857, 956, 358, 619, 580, 124,
+    737, 594, 701, 612, 669, 112, 134, 694, 363, 992, 809, 743, 168, 974, 944, 375,
+    748, 52, 600, 747, 642, 182, 862, 81, 344, 805, 988, 739, 511, 655, 814, 334,
+    249, 515, 897, 955, 664, 981, 649, 113, 974, 459, 893, 228, 433, 837, 553, 268,
+    926, 240, 102, 654, 459, 51, 686, 754, 806, 760, 493, 403, 415, 394, 687, 700,
+    946, 670, 656, 610, 738, 392, 760, 799, 887, 653, 978, 321, 576, 617, 626, 502,
+    894, 679, 243, 440, 680, 879, 194, 572, 640, 724, 926, 56, 204, 700, 707, 151,
+    457, 449, 797, 195, 791, 558, 945, 679, 297, 59, 87, 824, 713, 663, 412, 693,
+    342, 606, 134, 108, 571, 364, 631, 212, 174, 643, 304, 329, 343, 97, 430, 751,
+    497, 314, 983, 374, 822, 928, 140, 206, 73, 263, 980, 736, 876, 478, 430, 305,
+    170, 514, 364, 692, 829, 82, 855, 953, 676, 246, 369, 970, 294, 750, 807, 827,
+    150, 790, 288, 923, 804, 378, 215, 828, 592, 281, 565, 555, 710, 82, 896, 831,
+    547, 261, 524, 462, 293, 465, 502, 56, 661, 821, 976, 991, 658, 869, 905, 758,
+    745, 193, 768, 550, 608, 933, 378, 286, 215, 979, 792, 961, 61, 688, 793, 644,
+    986, 403, 106, 366, 905, 644, 372, 567, 466, 434, 645, 210, 389, 550, 919, 135,
+    780, 773, 635, 389, 707, 100, 626, 958, 165, 504, 920, 176, 193, 713, 857, 265,
+    203, 50, 668, 108, 645, 990, 626, 197, 510, 357, 358, 850, 858, 364, 936, 638
+  );
 
   // bzip2's CRC-32: polynomial 0x04C11DB7, most significant bit first.
   const CRC = (() => {
@@ -190,6 +236,9 @@ const Bzip2 = (() => {
       this._runLeft = 0;        // copies of _runCh still to give
       this._runCh = 0;
       this._badEnd = false;     // the block ended where a run length was due
+      this._rand = false;       // the block in hand is randomised
+      this._rToGo = 0;          // bytes of the walk to the next flipped one
+      this._rPos = 0;           // the next entry of RNUMS
       this._inAt = 0;           // input charged to the clock up to here
     }
 
@@ -298,7 +347,7 @@ const Bzip2 = (() => {
       this._storedCrc = ((c << 16) | d) >>> 0;
       const rnd = this._bits(1);
       if (rnd < 0) return this._truncated('a block header');
-      if (rnd === 1) return this._fail(ERR.UNSUPPORTED, 'a bzip2 block is randomised (a deprecated form only bzip2 0.9.0 and older wrote), which Loupe does not decode');
+      this._rand = rnd === 1;
       return this._block();
     }
 
@@ -589,7 +638,16 @@ const Bzip2 = (() => {
       this._left = nblock;
       this._prev = -1; this._same = 0;
       this._runLeft = 0; this._badEnd = false;
+      this._rToGo = 0; this._rPos = 0;
       this._crc = -1;
+    }
+
+    /** In a randomised block, what the next byte of the walk is XORed
+     *  with: 1 at the spacings RNUMS gives, counted from the block's first
+     *  byte, else 0. */
+    _randBit() {
+      if (this._rToGo === 0) { this._rToGo = RNUMS[this._rPos]; this._rPos = (this._rPos + 1) & 511; }
+      return --this._rToGo === 1 ? 1 : 0;
     }
 
     /** Gives the block's bytes into out[pos, cap): the vector walked, its
@@ -599,6 +657,7 @@ const Bzip2 = (() => {
       let p = pos;
       let crc = this._crc, tPos = this._tPos, left = this._left;
       let prev = this._prev, same = this._same, runLeft = this._runLeft;
+      const rand = this._rand;
       while (p < cap) {
         if (runLeft > 0) {
           const n = Math.min(runLeft, cap - p), ch = this._runCh;
@@ -612,8 +671,12 @@ const Bzip2 = (() => {
             // Four equal bytes end the block where their count is due:
             // libbzip2 takes the next byte of the walk as the count, gives
             // the run and calls the block corrupt. The same here.
+            // NSIS framing: NSIS's own decoder makes no such check (it
+            // gives the run and goes on), and 7-Zip extracts some NSIS
+            // installers whose block ends so; which of them to follow
+            // there is for the NSIS reader to settle when it uses this.
             const x = tt[tPos];
-            runLeft = x & 0xFF;
+            runLeft = (x & 0xFF) ^ (rand ? this._randBit() : 0);
             this._runCh = prev;
             same = 0;
             this._badEnd = true;
@@ -622,7 +685,7 @@ const Bzip2 = (() => {
           break;
         }
         const x = tt[tPos];
-        const b = x & 0xFF;
+        const b = rand ? (x & 0xFF) ^ this._randBit() : x & 0xFF;
         tPos = x >>> 8;
         left--;
         if (same === 4) {

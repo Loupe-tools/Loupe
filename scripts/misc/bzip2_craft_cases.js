@@ -8,7 +8,9 @@
 // lengths, the origin pointer, run lengths no encoder writes, the
 // randomised flag, CRCs, the map of byte values, symbol lists with or
 // without an end, a missing end marker, several blocks and streams, bytes
-// between streams — about half valid. One JSON line per case: { inp
+// between streams — about half valid. With BZ_RNUMS (bzip2's table for
+// randomised blocks, as JSON; codec_differential.py reads it from
+// libbzip2) a quarter of the valid bzip2-framed blocks are randomised. One JSON line per case: { inp
 // (base64), framing ('bzip2' | 'nsis'), data (base64, when the knobs keep
 // it valid), rand (the randomised flag is set) }. The Python side adds
 // libbzip2's answer for bzip2 framing. Deterministic for a seed.
@@ -21,6 +23,7 @@ let x = seed >>> 0 || 1;
 const rnd = () => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x / 4294967296; };
 const ri = (k) => Math.floor(rnd() * k);
 const pick = (a) => a[ri(a.length)];
+const RNUMS = process.env.BZ_RNUMS ? JSON.parse(process.env.BZ_RNUMS) : null;
 
 function data() {
   const kind = pick(['text', 'runs', 'noise', 'tiny', 'same']);
@@ -39,7 +42,10 @@ function block(valid) {
   const nsym = (spec.data ? spec.data.length : spec.pre.length) + 3;
   const nsel = Math.ceil(nsym / 50) + (rnd() < 0.3 ? ri(20) : 0);
   spec.selectors = Array.from({ length: nsel }, () => ri(Math.max(1, Math.min(6, nGroups))));
-  if (valid) return spec;
+  if (valid) {
+    if (RNUMS && rnd() < 0.25) spec.rand = 1;
+    return spec;
+  }
   const k = ri(12);
   if (k === 0) spec.nSelectors = pick([0, 1, nsel - 1, 18002, 18003, 32767]);
   else if (k === 1) spec.selectorsMtf = Array.from({ length: nsel }, () => ri(8));
@@ -64,7 +70,7 @@ for (let i = 0; i < n; i++) {
   const valid = rnd() < 0.45;
   const nb = 1 + ri(3);
   const blocks = Array.from({ length: nb }, () => block(valid));
-  const o = { framing, level: 1 + ri(9), blocks };
+  const o = { framing, level: 1 + ri(9), blocks, rNums: framing === 'bzip2' ? RNUMS : null };
   if (!valid && rnd() < 0.1) o.end = false;
   if (!valid && rnd() < 0.1) o.combined = ri(1 << 30);
   let inp;

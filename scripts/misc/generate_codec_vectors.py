@@ -26,6 +26,8 @@ import struct
 import subprocess
 import zlib
 
+from codec_differential import bz_randomised, bz_rnums
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 OUT = os.path.join(ROOT, 'tests', 'fixtures', 'codecs')
 os.makedirs(OUT, exist_ok=True)
@@ -171,6 +173,13 @@ put('bz2-concat.bz2', bz2.compress(text[:3000], 1) + bz2.compress(code[:2000], 9
     kind='bz2', note='two streams, levels 1 and 9')
 put('bz2-trailing.bz2', bz2.compress(text[:2000]) + b'not bzip2\0', text[:2000], kind='bz2', trailing=10,
     note='ten bytes after the stream that are not one')
+# Randomised blocks (bzip2 0.9.0's form): libbzip2's stream with the flag
+# set and the CRCs made to match (bz_randomised, codec_differential.py; the
+# table is read from libbzip2). Two streams, so the flips start over.
+rn = bz_randomised(runs[:4000] + text[:8000], 9, bz_rnums())
+rn2 = bz_randomised(rand, 1, bz_rnums())
+put('bz2-randomised.bz2', rn[0] + rn2[0], rn[1] + rn2[1], kind='bz2',
+    note='two streams of one randomised block each, levels 9 and 1')
 tool = subprocess.run(['bzip2', '-c', '-3'], input=code, capture_output=True, check=True).stdout
 put('bz2-tool.bz2', tool, code, kind='bz2', note='bzip2 -3')
 put('7z-hdr.bzip2', bz2.compress(inner), inner, kind='7z-header', coders=[{'id': '040202', 'props': ''}])

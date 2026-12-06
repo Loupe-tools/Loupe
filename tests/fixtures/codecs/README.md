@@ -6,6 +6,12 @@ command; `vectors.json` gives the size and SHA-256 each decodes to.
 `tests/unit/codecs.test.js`, `codecs-hostile.test.js` and
 `codecs-bzip2.test.js` read them.
 
+`bz2-randomised.bz2` is two of libbzip2's streams with the randomised flag
+set on their one block and the CRCs made to match, so that they decode as
+the blocks old versions of bzip2 randomised do (`bz_randomised` in
+`codec_differential.py`; the table is read from libbzip2, and Python's
+`bz2` checks the result).
+
 `nsis-solid.bzip2` and `nsis-blocks.bzip2` are the data after the first
 header of two NSIS installers built by makensis 3.10 with bzip2 (solid,
 and one stream per item), from two files the script makes; the stub is not

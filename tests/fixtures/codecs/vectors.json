@@ -256,6 +256,13 @@
   "trailing": 10
  },
  {
+  "file": "bz2-randomised.bz2",
+  "kind": "bz2",
+  "note": "two streams of one randomised block each, levels 9 and 1",
+  "sha256": "16b3d49aa7300c8dd35a86ff0bf1c433fe841f252d2dfd93fa50f2393bbdc759",
+  "size": 17120
+ },
+ {
   "file": "bz2-tool.bz2",
   "kind": "bz2",
   "note": "bzip2 -3",
