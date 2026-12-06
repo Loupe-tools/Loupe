@@ -697,6 +697,26 @@ test('text in a resource is a file from a small size; four bytes do not make a s
   assert.ok(!by.has('[resource] RCDATA/TINY'));
   assert.ok(!by.has('[resource] RCDATA/WEVT'));
   assert.match(said(f), /resource RCDATA\/WEVT \| event manifest \(WEVT_TEMPLATE\): a structure Windows reads/);
+  // Text under the floor is said to be text under the floor.
+  assert.match(said(f), /1 smaller resource that reads as text \| under the 64 bytes from which text is listed/);
+  assert.doesNotMatch(said(f), /smaller resource with no file's magic/);
+});
+
+test('ASCII or UTF-8 text in a type the loader or the UI reads is listed; its UTF-16 strings and an XML manifest are not', () => {
+  const vbs = read('examples/windows-scripts/example.vbs');
+  const f = analyse(P.pe({ rsrc: P.resources([
+    { type: 16, names: [{ name: 1, langs: [{ lang: 0, data: vbs }] }] },
+    { type: 3, names: [{ name: 2, langs: [{ lang: 0, data: Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), vbs]) }] }] },
+    { type: 6, names: [{ name: 3, langs: [{ lang: 0, data: Buffer.from(vbs.toString('latin1'), 'utf16le') }] }] },
+    { type: 24, names: [{ name: 1, langs: [{ lang: 0, data: Buffer.from('<?xml version="1.0"?><assembly>' + ' '.repeat(200) + '</assembly>') }] }] },
+  ]) }).bytes);
+  const by = new Map(f.exeInfo.contents.listed.map(x => [x.path, x]));
+  assert.equal(by.get('[resource] VERSION/1').what, 'text');
+  assert.equal(by.get('[resource] VERSION/1').offset, members(f, 'resource').find(e => e.path === '[resource] VERSION/1').offset);
+  assert.equal(by.get('[resource] ICON/2').what, 'text');
+  assert.ok(!by.has('[resource] STRING/3'));
+  assert.ok(!by.has('[resource] MANIFEST/1'));
+  assert.match(said(f), /1 STRING resource \| a type the loader or the user interface reads: not listed unless it holds a recognised file or ASCII or UTF-8 text/);
 });
 
 // ── 11. A payload at the head of a large overlay ─────────────────────────

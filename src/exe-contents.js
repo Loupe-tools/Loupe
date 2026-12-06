@@ -711,7 +711,8 @@ const ExeContents = (() => {
           if (e.offset >= a.offset && e.offset + e.stored <= a.cookieOffset) addPast(e.offset, e.offset + e.stored, 'python', label);
         }
       }
-      if (py.payload) add(py.payload.offset, py.payload.offset + py.payload.size, 'python', 'the Nuitka payload');
+      // (A Nuitka onefile payload is named, not unpacked: it claims
+      // nothing, and is listed where it lies.)
       if (py.packer === 'py2exe' && py.script) {
         // The resource it read, to the end of the code it read there.
         const s = py.script;
@@ -721,14 +722,12 @@ const ExeContents = (() => {
     }
     const au = findings.autoitInfo;
     if (au && host.format === 'pe') {
-      // AutoIt accounts for every resource named SCRIPT and, in its
-      // interpreter, the overlay; it says what it did not read there.
-      for (const L of leavesOf(host)) {
-        if (L && /^SCRIPT$/i.test(String(L.nameStr || ''))) add(L.fileOffset, L.fileOffset + L.size, 'autoit', 'the SCRIPT resource');
-      }
+      // Each list of compiled script data it read, from its header to its
+      // last entry (and trailer). The rest of a SCRIPT resource or of an
+      // interpreter's overlay is not read as script: the reader says so,
+      // and those bytes are listed where they lie.
       const groups = Array.isArray(au.groups) && au.groups.length ? au.groups : (au.where ? [au.where] : []);
       for (const g of groups) add(g.offset, g.offset + g.size, 'autoit', 'compiled AutoIt script data');
-      if (au.stub && au.stub.interpreter && host.overlay) add(host.overlay[0], host.overlay[1], 'autoit', 'the AutoIt interpreter\'s overlay');
     }
     const h = host.pe && host.pe.dotnetHost;
     if (h && h.bundle) {
