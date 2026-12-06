@@ -45,7 +45,8 @@
 // `opts.signal`) and the decoder's (INNER_TIME_MS from when it was opened,
 // `opts.deadline`).
 //
-// Memory: a member's bytes (at most its declared size, which the caller
+// Memory: a member's bytes (grown as they come, so at most twice what
+// came while growing and never past its declared size, which the caller
 // caps), one slice, and the decoders kept between reads: the folder's
 // coders (SEVENZ_MEMBER_*, SevenZFolder.check) per archive, and across
 // every archive at most SEVENZ_LIVE_BYTES of them by estimate, the oldest
@@ -59,7 +60,9 @@ const SevenZMembers = (() => {
   const SLICE = 256 * 1024;
   const YIELD_MS = 30;
   const MiB = 1024 * 1024;
-  const L = () => PARSER_LIMITS;
+  // The limits read (PARSER_LIMITS; `SevenZMembers.limits` is replaced by
+  // tests that lower them).
+  const L = () => api.limits();
 
   // One read at a time, every archive together.
   let queue = Promise.resolve();
@@ -181,7 +184,8 @@ const SevenZMembers = (() => {
       this.archiveBudget = ctx.archiveBudget || null;
       this.decodeBudget = ctx.decodeBudget || null;
       this.run = null;
-      this.restarts = 0;
+      this.opened = new Set();     // folders whose decoder has been started
+      this.restarts = 0;           // starts of a folder started before
     }
 
     /** Says a stop on the container, once per kind. */
@@ -206,7 +210,11 @@ const SevenZMembers = (() => {
       if (!st) throw this.fail('unreadable', 'its data is not described by the file list', path);
       const fd = this.layout.folders[st.folder];
       if (fd.stop) throw this.fail(fd.stop.why, fd.stop.message, path);
-      const limit = Number.isFinite(cap) && cap > 0 ? cap : InnerFiles.maxBytes();
+      // The folder stopped before this member's end for a reason that
+      // would stop it there again (damage, a match past the window): the
+      // same reason, without decoding it again.
+      if (fd.dead && st.offset + st.size > fd.dead.pos) throw this.fail(fd.dead.why, fd.dead.message, path);
+      const limit = Number.isFinite(cap) && cap > 0 ? cap : L().INNER_MAX_FILE_BYTES;
       if (!(st.size <= limit)) throw InnerFiles.stop('size', `${st.size} bytes, over the ${Codecs.fmtSize(limit)} read here`);
       let run = this.run;
       if (!(run && run.slot === st.folder && run.stream && run.pos <= st.offset)) {
@@ -227,12 +235,12 @@ const SevenZMembers = (() => {
       }
       if (st.size === 0) return new Uint8Array(0);
       if (!run) {
-        if (st.offset > 0 || this._everRead) this.restarts++;
+        if (this.opened.has(st.folder)) this.restarts++;
+        this.opened.add(st.folder);
         run = new Run(this, st.folder);
         this.run = run;
         keep(run);
       }
-      this._everRead = true;
       run.readDeadline = Date.now() + L().INNER_FILE_MS;
       let last = Date.now();
       const pull = (want) => {
@@ -251,11 +259,18 @@ const SevenZMembers = (() => {
         await pause();
         if (!run.stream) throw this.fail('limit', 'its folder\'s decoder was dropped while it was read', path);
       }
-      const out = new Uint8Array(st.size);
+      // Grown as bytes come, not allocated at the declared size: a size
+      // the stream does not hold costs what it does hold.
+      let out = new Uint8Array(Math.min(st.size, 1 << 20));
       let n = 0;
       while (n < st.size) {
         const c = pull(st.size - n);
         if (c === null) throw this._stopped(run, path, st);
+        if (n + c.length > out.length) {
+          const grown = new Uint8Array(Math.min(st.size, Math.max(n + c.length, 2 * out.length)));
+          grown.set(out.subarray(0, n));
+          out = grown;
+        }
         out.set(c, n);
         n += c.length;
         if (n < st.size) {
@@ -277,17 +292,24 @@ const SevenZMembers = (() => {
     _stopped(run, path, st) {
       const err = run.stream ? run.stream.error : null;
       const at = run.pos;
+      const fd = this.layout.folders[run.slot];
       run.drop();
+      // A stop the folder's bytes cause comes back at the same place:
+      // the members past it are refused with it without decoding again.
+      const dead = (why, message) => {
+        if (!fd.dead || at < fd.dead.pos) fd.dead = { pos: at, why, message };
+        return this.fail(why, message, path);
+      };
       if (!err) {
         const end = st.offset + st.size;
-        return this.fail('unreadable', `its folder ends after ${at.toLocaleString('en-US')} bytes, short of the ${end.toLocaleString('en-US')} its files need`, path);
+        return dead('unreadable', `its folder ends after ${at.toLocaleString('en-US')} bytes, short of the ${end.toLocaleString('en-US')} its files need`);
       }
       switch (err.code) {
         case 'budget': return this.fail('limit', err.message, path);
         case 'time': return this.fail('limit', `out of time: ${Math.round(L().INNER_FILE_MS / 1000)} s for one file`, path);
-        case 'window': return this.fail('unsupported', err.message, path);
-        case 'unsupported': return this.fail(err.method === 'AES' ? 'encrypted' : 'unsupported', err.message, path);
-        default: return this.fail('unreadable', err.message, path);
+        case 'window': return dead('unsupported', err.message);
+        case 'unsupported': return dead(err.method === 'AES' ? 'encrypted' : 'unsupported', err.message);
+        default: return dead('unreadable', err.message);
       }
     }
   }
@@ -340,7 +362,8 @@ const SevenZMembers = (() => {
     return out;
   }
 
-  return Object.freeze({ list, SLICE, YIELD_MS, _live: live });
+  const api = { list, SLICE, YIELD_MS, _live: live, limits: () => PARSER_LIMITS };
+  return api;
 })();
 
 if (typeof window !== 'undefined') window.SevenZMembers = SevenZMembers;

@@ -32,6 +32,15 @@
 //                          two names given), the header padded to n bytes
 //   cases()                the named cases [{ name, bytes, about }]
 //   crc32(bytes)
+//   folderArc(folders, files, o)  an archive whose main streams are any
+//                          folders: [{ coders: [{ id, props, nIn, nOut }],
+//                          bindPairs, packed, unpackSizes, packs: [bytes],
+//                          streams: [sizes] (substreams; [] for none),
+//                          crcs: [crc | null] per stream, folderCrc }];
+//                          files: [{ name, empty, dir }] in order (files
+//                          with data take the streams in turn).
+//                          o.sizes / o.counts override the substream
+//                          sizes / counts written; o.records adds records
 
 const { LzmaCraft } = require('./lzma-craft.js');
 
@@ -415,4 +424,65 @@ function cases() {
   return out;
 }
 
-module.exports = { crc32, num, numWide, rec, namesBody, bits, definedBody, copyStreams, header, archive, split, encode, lzma2Stored, plainArc, paddedList, cases, cat, MZ };
+/** A folder record's bytes (coders, bind pairs, packed streams). */
+function folderBytes(f) {
+  const hx = (h) => (typeof h === 'string' ? [...Buffer.from(h, 'hex')] : [...(h || [])]);
+  const out = num(f.coders.length);
+  for (const c of f.coders) {
+    const id = hx(c.id), pr = hx(c.props);
+    const complex = (c.nIn || 1) !== 1 || (c.nOut || 1) !== 1;
+    out.push(id.length | (complex ? 0x10 : 0) | (pr.length ? 0x20 : 0), ...id);
+    if (complex) out.push(...num(c.nIn), ...num(c.nOut));
+    if (pr.length) out.push(...num(pr.length), ...pr);
+  }
+  for (const [a, b] of f.bindPairs || []) out.push(...num(a), ...num(b));
+  if ((f.packed || [0]).length > 1) for (const k of f.packed) out.push(...num(k));
+  return out;
+}
+
+function folderArc(folders, files, o) {
+  const opt = o || {};
+  const packs = [];
+  for (const f of folders) for (const p of f.packs) packs.push(u8(p));
+  const r = [0x06, ...num(0), ...num(packs.length), 0x09];
+  for (const p of packs) r.push(...num(p.length));
+  r.push(0x00, 0x07, 0x0B, ...num(folders.length), 0x00);
+  for (const f of folders) r.push(...folderBytes(f));
+  r.push(0x0C);
+  for (const f of folders) for (const v of f.unpackSizes) r.push(...num(v));
+  const fcrc = folders.map((f) => (f.folderCrc === undefined ? null : f.folderCrc));
+  if (fcrc.some((c) => c !== null)) {
+    r.push(0x0A, ...(fcrc.every((c) => c !== null) ? [0x01] : [0x00, ...bits(fcrc.map((c) => c !== null))]));
+    for (const c of fcrc) if (c !== null) r.push(...le32(c));
+  }
+  r.push(0x00, 0x08, 0x0D);
+  const counts = opt.counts || folders.map((f) => f.streams.length);
+  for (const n of counts) r.push(...num(n));
+  r.push(0x09);
+  const sizes = opt.sizes || [].concat(...folders.map((f) => f.streams.slice(0, -1)));
+  for (const v of sizes) r.push(...num(v));
+  // Digests for every stream not covered by its folder's own CRC.
+  const dig = [];
+  folders.forEach((f, i) => {
+    if (f.streams.length === 1 && fcrc[i] !== null) return;
+    for (let k = 0; k < f.streams.length; k++) dig.push(f.crcs ? f.crcs[k] : null);
+  });
+  if (dig.length && dig.some((c) => c !== null)) {
+    r.push(0x0A, ...(dig.every((c) => c !== null) ? [0x01] : [0x00, ...bits(dig.map((c) => c !== null))]));
+    for (const c of dig) if (c !== null) r.push(...le32(c));
+  }
+  r.push(0x00, 0x00);
+  const n = files.length;
+  const records = [rec(0x11, namesBody(files.map((f) => f.name)))];
+  const es = files.map((f) => !!(f.empty || f.dir));
+  if (es.some(Boolean)) {
+    records.push(rec(0x0E, bits(es)));
+    const ef = files.filter((f) => f.empty || f.dir).map((f) => !f.dir);
+    if (ef.some(Boolean)) records.push(rec(0x0F, bits(ef)));
+  }
+  for (const x of opt.records || []) records.push(x);
+  const hdr = header({ main: u8(r), numFiles: n, records });
+  return archive(packs, hdr, opt);
+}
+
+module.exports = { crc32, num, numWide, rec, namesBody, bits, definedBody, copyStreams, header, archive, split, encode, lzma2Stored, plainArc, paddedList, cases, cat, MZ, folderArc, folderBytes, lzmaOf };

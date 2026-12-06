@@ -92,6 +92,25 @@ test('readZipEntry: stops once the real output passes the cap', async () => {
   assert.equal(whole.length, 4 * 1024 * 1024);
 });
 
+test('readZipEntry: what it inflates is charged to the archive budget; a spent budget is a limit stop', async () => {
+  const zip = new JSZip();
+  zip.file('a.bin', new Uint8Array(1024 * 1024), { compression: 'DEFLATE' });
+  const loaded = await JSZip.loadAsync(await zip.generateAsync({ type: 'uint8array' }));
+  const entry = loaded.file('a.bin');
+  // A budget with 1.5 MiB left: the first read is charged, the second
+  // passes the cap while it inflates, the third is refused at once.
+  let used = PARSER_LIMITS.MAX_AGGREGATE_DECOMPRESSED_BYTES - 1.5 * 1024 * 1024;
+  const cap = PARSER_LIMITS.MAX_AGGREGATE_DECOMPRESSED_BYTES;
+  const budget = {
+    decoded(n) { used += n; return used <= cap; },
+    get bytesLeft() { return Math.max(0, cap - used); },
+    decodedReason: 'spent',
+  };
+  assert.equal((await InnerFiles.readZipEntry(entry, 0, budget)).length, 1024 * 1024);
+  await assert.rejects(InnerFiles.readZipEntry(entry, 0, budget), (e) => e.innerWhy === 'limit');
+  await assert.rejects(InnerFiles.readZipEntry(entry, 0, budget), (e) => e.innerWhy === 'limit');
+});
+
 test('readZipEntry: folders, missing entries and unreadable members are null', async () => {
   const zip = new JSZip();
   zip.folder('empty');

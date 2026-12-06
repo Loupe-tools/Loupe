@@ -61,7 +61,7 @@ More than 120 file types. Renamed and extensionless files are recognised by thei
 |---|---|
 | **Email** | `.eml` and `.msg`: headers, SPF / DKIM / DMARC results, and attachments you can open in place |
 | **Documents** | Word, Excel and PowerPoint (current and 97–2003), OpenDocument, RTF, OneNote, PDF |
-| **Archives and disk images** | ZIP, 7z, RAR, TAR / GZ, CAB, ISO, DMG, PKG, MSI. Browse the tree and open any entry |
+| **Archives and disk images** | ZIP, 7z, RAR, TAR / GZ, CAB, ISO, DMG, PKG, MSI. Browse the tree and open any entry; 7z files are unpacked with Loupe's own decoders (LZMA, LZMA2, BZip2, Deflate, BCJ2 and the branch filters) |
 | **Windows** | EXE / DLL, compiled AutoIt scripts (and `.a3x`), shortcuts (`.lnk`), HTA, PowerShell, VBScript, batch, JScript, MSIX, ClickOnce, `.reg`, `.inf` |
 | **Linux and macOS** | ELF and Mach-O binaries, shell scripts, AppleScript / JXA, property lists |
 | **Web and code** | HTML, SVG, JavaScript, Python (and its bytecode, `.pyc`), PHP, Java (JAR / class), WebAssembly, browser extensions, npm packages |
