@@ -71,6 +71,32 @@ const YaraOffsets = Object.freeze({
     }
     while (n > 0 && bi < len && ci < tlen) {
       if (bi >= want[k] && mark(bi, ci)) break;
+      // The common case first, in a tight loop: ASCII and valid two- and
+      // three-byte characters, each ending at or before the next wanted
+      // offset. Anything else (CR, four bytes, invalid, a difference)
+      // takes the step below.
+      const stop = want[k] < len ? want[k] : len;
+      while (bi < stop) {
+        const b = bytes[bi];
+        const c = text.charCodeAt(ci);
+        if (b < 0x80) {
+          if (b !== c) break;
+          bi++; ci++;
+        } else if (b >= 0xC2 && b <= 0xDF && bi + 1 < stop) {
+          const b1 = bytes[bi + 1];
+          if ((b1 & 0xC0) !== 0x80 || (((b & 0x1F) << 6) | (b1 & 0x3F)) !== c) break;
+          bi += 2; ci++;
+        } else if (b >= 0xE0 && b <= 0xEF && bi + 2 < stop) {
+          const b1 = bytes[bi + 1], b2 = bytes[bi + 2];
+          if ((b1 & 0xC0) !== 0x80 || (b2 & 0xC0) !== 0x80) break;
+          const cp = ((b & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F);
+          if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF) || cp !== c) break;
+          bi += 3; ci++;
+        } else {
+          break;
+        }
+      }
+      if (bi >= stop || ci >= tlen) continue;
       const b = bytes[bi];
       const c = text.charCodeAt(ci);
       if (b < 0x80) {

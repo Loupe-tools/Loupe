@@ -36,12 +36,23 @@ function reference(bytes) {
   return out;
 }
 
-function check(bytes, text, ref, label) {
+function check(bytes, text, ref, label, r) {
   const all = [];
   for (let i = 0; i <= bytes.length + 2; i++) all.push(i);
   const got = YaraOffsets.lookup(bytes, text, all);
   for (let i = 0; i <= bytes.length + 2; i++) {
     assert.equal(got.get(i), ref.get(i), `${label}: byte offset ${i} of ${Buffer.from(bytes).toString('hex')}`);
+  }
+  // A few offsets at a time, as matches are: the walk runs ahead between
+  // them.
+  const pick = r || Math.random;
+  for (let t = 0; t < 4; t++) {
+    const few = [];
+    for (let j = 1 + Math.floor(pick() * 3); j > 0; j--) few.push(Math.floor(pick() * (bytes.length + 1)));
+    const g = YaraOffsets.lookup(bytes, text, few);
+    for (const i of few) {
+      assert.equal(g.get(i), ref.get(i), `${label}: byte offset ${i} of ${few} in ${Buffer.from(bytes).toString('hex')}`);
+    }
   }
 }
 
@@ -79,7 +90,7 @@ test('decoded text: every byte offset is placed as the per-byte reference says',
   for (let t = 0; t < 1500; t++) {
     const bytes = randomBytes(r);
     const text = lfNormalize(dec(bytes));
-    check(bytes, text, reference(bytes), 'case ' + t);
+    check(bytes, text, reference(bytes), 'case ' + t, r);
   }
 });
 
@@ -96,7 +107,7 @@ test('each shape alone', () => {
   };
   for (const [name, arr] of Object.entries(cases)) {
     const bytes = Uint8Array.from(arr);
-    check(bytes, lfNormalize(dec(bytes)), reference(bytes), name);
+    check(bytes, lfNormalize(dec(bytes)), reference(bytes), name, rng(name.length));
   }
 });
 
@@ -120,7 +131,7 @@ test('the re-encoded text (the plain-text route): every code point start is plac
     }
     ref.set(b, text.length);
     assert.equal(b, buf.length);
-    check(buf, text, ref, 'case ' + t);
+    check(buf, text, ref, 'case ' + t, r);
   }
 });
 
@@ -162,6 +173,30 @@ test('bytes the text was not decoded from: places stop at the first difference',
   assert.equal(g2.get(0), 0);
   assert.equal(g2.get(2), undefined);
   assert.equal(g2.get(4), undefined);
+});
+
+test('bytes that only look like the text when a check is skipped do not match it', () => {
+  // Each buffer would give the text if continuation bytes, overlong forms
+  // or encoded surrogates were let through: the walk stops at offset 0.
+  const cases = [
+    [[0xED, 0xA0, 0x80], '\uD800'],          // an encoded surrogate
+    [[0xE0, 0x80, 0x80], '\u0000'],          // overlong, three bytes
+    [[0xC0, 0x80], '\u0000'],                // overlong, two bytes
+    [[0xE2, 0x82, 0x41], '\u2081'],          // a third byte that does not continue
+    [[0xC3, 0x41], '\u00C1'],                // a second byte that does not continue
+    [[0xF0, 0x9F, 0x98, 0x41], '\u{1F601}'],  // a fourth byte that does not continue
+  ];
+  for (const [arr, ch] of cases) {
+    const pre = enc('ab');
+    const bytes = Uint8Array.from([...pre, ...arr, 0x7A]);
+    const text = 'ab' + ch + 'z';
+    const got = YaraOffsets.lookup(bytes, text, [0, 2, 2 + arr.length, bytes.length]);
+    const hex = Buffer.from(arr).toString('hex');
+    assert.equal(got.get(0), 0, hex);
+    assert.equal(got.get(2), 2, hex);
+    assert.equal(got.get(2 + arr.length), undefined, hex);
+    assert.equal(got.get(bytes.length), undefined, hex);
+  }
 });
 
 test('offsets that are not byte offsets of the buffer are refused', () => {
