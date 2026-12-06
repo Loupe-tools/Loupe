@@ -12,7 +12,7 @@
 // installers makensis builds. No code from bzip2, 7-Zip or NSIS, apart
 // from one table of numbers: RNUMS below, from bzip2 (randtable.c), which
 // de-randomises the blocks old versions of bzip2 wrote; its copyright
-// notice and licence are in VENDORED.md.
+// notice and licence are in NOTICE beside it and in VENDORED.md.
 //
 //   Bzip2.decoder(bytes, opts)        a .bz2 file: one or more streams
 //       ('BZh1' to 'BZh9', each followed by its blocks, an end marker and
@@ -121,8 +121,48 @@ const Bzip2 = (() => {
 
   // De-randomising a block. From bzip2 1.0.8, randtable.c:
   //   Copyright (C) 1996-2019 Julian Seward <jseward@acm.org>
-  //   Released under the terms of bzip2's licence; its text is in
-  //   VENDORED.md ("Code from other projects in src/").
+  //   Released under the terms of bzip2's licence, which NOTICE holds
+  //   (a string, so the built files keep it: the build strips comments).
+  //   The build checks it is in them, line by line against VENDORED.md
+  //   ("Code from other projects in src/"; scripts/build/gates/notices.py).
+  const NOTICE = [
+    "RNUMS, the table below, is from bzip2 1.0.8 (randtable.c), under this licence:",
+    "",
+    "This program, \"bzip2\", the associated library \"libbzip2\", and all",
+    "documentation, are copyright (C) 1996-2019 Julian R Seward.  All",
+    "rights reserved.",
+    "",
+    "Redistribution and use in source and binary forms, with or without",
+    "modification, are permitted provided that the following conditions",
+    "are met:",
+    "",
+    "1. Redistributions of source code must retain the above copyright",
+    "   notice, this list of conditions and the following disclaimer.",
+    "",
+    "2. The origin of this software must not be misrepresented; you must",
+    "   not claim that you wrote the original software.  If you use this",
+    "   software in a product, an acknowledgment in the product",
+    "   documentation would be appreciated but is not required.",
+    "",
+    "3. Altered source versions must be plainly marked as such, and must",
+    "   not be misrepresented as being the original software.",
+    "",
+    "4. The name of the author may not be used to endorse or promote",
+    "   products derived from this software without specific prior written",
+    "   permission.",
+    "",
+    "THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS",
+    "OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED",
+    "WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE",
+    "ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY",
+    "DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL",
+    "DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE",
+    "GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS",
+    "INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,",
+    "WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING",
+    "NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS",
+    "SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.",
+  ].join('\n');
   // The spacings, in bytes of the walk, between the bytes whose lowest
   // bit is flipped; after the last, the first again.
   const RNUMS = Uint16Array.of(
@@ -733,7 +773,7 @@ const Bzip2 = (() => {
 
   function nsis(bytes, opts) { return blocks(bytes, { framing: 'nsis', level: 9 }, opts); }
 
-  return Object.freeze({ decoder, single, blocks, nsis, isBzip2, crc: crcOf });
+  return Object.freeze({ decoder, single, blocks, nsis, isBzip2, crc: crcOf, NOTICE });
 })();
 
 if (typeof window !== 'undefined') window.Bzip2 = Bzip2;

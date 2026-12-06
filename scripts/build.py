@@ -868,6 +868,11 @@ if NODE_BUILD:
     if _node_violations:
         raise SystemExit('Build gate failed — dist/loupe-mcp.js reaches for a forbidden capability.\n  '
                          + '\n  '.join(_node_violations))
+    from build.gates.notices import check_notices  # noqa: E402
+    _notice_missing = check_notices(_node_out)
+    if _notice_missing:
+        raise SystemExit('Build gate failed — a licence notice is missing from the Node bundle.\n  '
+                         + '\n  '.join(_notice_missing))
     raise SystemExit(0)
 
 # File extensions accepted by the open-file input. Keep as a list for sanity.
@@ -1287,3 +1292,11 @@ _fail_bundle_gate(
     check_csp_script_hash(out),
 )
 print(f"OK  script-src: {len(_scripts.hash_sources())} hashes for {len(_scripts)} script elements")
+
+# Licence notices of code taken into src/ (VENDORED.md): comments are
+# stripped, so each is kept as a string; scripts/build/gates/notices.py.
+from build.gates.notices import check_notices  # noqa: E402
+_fail_bundle_gate(
+    'Build gate failed — a licence notice is missing from the bundle.',
+    check_notices(out),
+)

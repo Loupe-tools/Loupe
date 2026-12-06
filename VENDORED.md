@@ -67,8 +67,11 @@ numbers in a file of Loupe's own.
 |---|---|---|---|
 | `src/codecs/bzip2.js` (`RNUMS`) | The 512 numbers that de-randomise the blocks old versions of bzip2 wrote | bzip2 / libbzip2 **1.0.8**, `randtable.c` (https://sourceware.org/bzip2/) | bzip2's BSD-style licence, below |
 
-The build strips comments from `loupe.html`, so the notice is kept here and
-in the source file. bzip2's licence (its `LICENSE` file, version 1.0.8):
+The build strips comments, so the notice is kept in the source file as a
+string (`NOTICE`, beside the table), which the built page and the Node
+bundle keep; the build fails if a line of the block below is missing from
+either (`scripts/build/gates/notices.py`). bzip2's licence (its `LICENSE`
+file, version 1.0.8):
 
 ```
 This program, "bzip2", the associated library "libbzip2", and all
