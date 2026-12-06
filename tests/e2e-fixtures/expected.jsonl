@@ -12,6 +12,7 @@
 {"dispatchId":"zip","formatTag":"zip","iocCountAtLeast":2,"iocTypeMustInclude":["File Path","Pattern"],"path":"examples/archives/example.tar.gz","risk":"high","timeline":false,"yaraRulesMustInclude":["Embedded_Compressed_Stream"]}
 {"dispatchId":"zip","formatTag":"zip","iocCountAtLeast":1,"iocTypeMustInclude":["Pattern"],"path":"examples/archives/example.zip","risk":"high","timeline":false,"yaraRulesMustInclude":[]}
 {"dispatchId":"zip","formatTag":"zip","iocCountAtLeast":1,"iocTypeMustInclude":["Pattern"],"path":"examples/archives/log-named-payloads.zip","risk":"critical","timeline":false,"yaraRulesMustInclude":[]}
+{"dispatchId":"cab","formatTag":"cab","iocCountAtLeast":1,"iocTypeMustInclude":["File Path"],"path":"examples/archives/mszip-blocks.cab","risk":"low","timeline":false,"yaraRulesMustInclude":[]}
 {"dispatchId":"sevenz","formatTag":"sevenz","iocCountAtLeast":3,"iocTypeMustInclude":["File Path"],"path":"examples/archives/nested-example.7z","risk":"low","timeline":false,"yaraRulesMustInclude":["Embedded_Compressed_Stream","SevenZip_Archive_Header"]}
 {"dispatchId":"zip","formatTag":"zip","iocCountAtLeast":2,"iocTypeMustInclude":["File Path","Pattern"],"path":"examples/archives/ps-dropper.zip","risk":"critical","timeline":false,"yaraRulesMustInclude":[]}
 {"dispatchId":"rar","formatTag":"rar","iocCountAtLeast":1,"iocTypeMustInclude":["File Path"],"path":"examples/archives/rar5-stored.rar","risk":"low","timeline":false,"yaraRulesMustInclude":["RAR_Archive_Header"]}

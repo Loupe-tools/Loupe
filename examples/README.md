@@ -121,6 +121,7 @@ The AutoIt examples are built by `scripts/misc/generate_autoit_examples.py`.
 - [`archives/concatenated.zip`](archives/concatenated.zip) — two ZIP archives one after another: 7-Zip shows the first (a macro document), most other readers the last (a text file); Loupe analyses both (built by `scripts/misc/generate_damaged_examples.js`)
 - [`archives/log-named-payloads.zip`](archives/log-named-payloads.zip) — payloads under log and table names: a DDE formula CSV, a shell dropper named `.log`, an HTML page named `.csv`; each member is rated by what it holds (inert)
 - [`archives/example.iso`](archives/example.iso) — ISO 9660 with clickable filesystem drill-down
+- [`archives/mszip-blocks.cab`](archives/mszip-blocks.cab) — a cabinet whose MSZIP folder has three data blocks, each continuing from the output before it; both text files inside are read (built by `scripts/misc/generate_cab_examples.js`)
 - [`archives/rar5-stored.rar`](archives/rar5-stored.rar) — a RAR5 archive with one stored (uncompressed) text file, which the contents scan reads; libarchive's test archive `test_read_format_rar5_stored.rar` (BSD-2-Clause, notice below)
 
 ## Third-party files
