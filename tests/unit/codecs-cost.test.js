@@ -32,10 +32,10 @@ test('cost: the largest record of folders a file list may hold is read and refus
   // with it, in the same process: about 3.8 times it (2.5 s against 0.66 s
   // here), on any machine, and on one loaded by other work. Work that grows
   // as the square of the record is 16 times it: the bound fails once that
-  // work is about as large as the linear work at the cap (a slip that scans
-  // 1/4096 of the earlier folders for each fails, at 2.2 times the cost),
-  // so what passes costs at most about twice the linear work on the
-  // largest list.
+  // work is about as large as the linear work at the cap: a slip that scans
+  // 1/1024 of the earlier folders for each (4 times the cost) fails by far,
+  // one that scans 1/4096 (2.2 times) narrowly, so what passes costs at
+  // most about twice the linear work on the largest list.
   const r = run('folders-cap');
   assert.equal(r.stop, 'corrupt');
   assert.equal(r.recordBytes <= r.cap && r.recordBytes + 5 > r.cap, true, `${r.recordBytes} bytes for a cap of ${r.cap}`);
