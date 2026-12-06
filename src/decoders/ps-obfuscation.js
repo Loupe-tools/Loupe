@@ -64,6 +64,9 @@ const PsEval = (() => {
   //   { t: 'part', p: [] }                a string partly known
   //   { t: 'unk', node }                  not known
   const unk = (node) => ({ t: 'unk', node });
+  // A method's value not known: written out, it may be no item or many
+  // (`emit`).
+  const unkOut = (node) => ({ t: 'unk', node, stream: true });
   const isT = (v, t) => !!v && typeof v === 'object' && v.t === t;
   const isUnk = (v) => isT(v, 'unk');
 
@@ -72,6 +75,14 @@ const PsEval = (() => {
   class ParseError { constructor(why, at) { this.why = why; this.at = at; } }
   class Thrown { constructor(v) { this.value = v; } }   // the script's `throw`
   const fail = () => { throw FAIL; };
+  // An error PowerShell raises here, and ends the statement with (a .NET
+  // method's exception, a conversion that cannot be made, an index past
+  // an array's end): the model is sure of it. A `try` around it, in this
+  // function or a caller, takes it (`execTry`); with none, the statement
+  // ends and the script goes on (`exec`), unless $ErrorActionPreference
+  // is Stop.
+  class NetError { constructor(why) { this.why = why; } }
+  const netError = (why) => { throw new NetError(why); };
 
   const MAX_DEPTH = 200;          // the parser's nesting
   const MAX_CALL_DEPTH = 64;      // functions and script blocks calling
@@ -494,6 +505,7 @@ const PsEval = (() => {
       if (e <= start) e = Math.min(this.n, start + 1);
       this.b.work(e - start);
       this.i = e;
+      this.opaques = (this.opaques || 0) + 1;
       if (e > this.far) this.far = e;
       return this.node('opaque', start);
     }
@@ -1631,6 +1643,7 @@ const PsEval = (() => {
       throw e;
     }
     prog.src = src;
+    prog.opaques = p.opaques || 0;
     return prog;
   }
 
@@ -2003,7 +2016,7 @@ const PsEval = (() => {
     'utf-16le': 'unicode', unicode: 'unicode', 1201: 'bigendianunicode', 'utf-16be': 'bigendianunicode', 12000: 'utf32', 'utf-32': 'utf32',
     28591: 'latin1', 'iso-8859-1': 'latin1', latin1: 'latin1', 1252: 'cp1252', 'windows-1252': 'cp1252',
   }));
-  const encodingObj = (key) => { const e = ENCODINGS.get(key); return { t: 'obj', cls: 'encoding', enc: e[0], str: e[1] }; };
+  const encodingObj = (key) => { const e = ENCODINGS.get(key); return born({ t: 'obj', cls: 'encoding', enc: e[0], str: e[1] }); };
 
   // A stream reader's text: a byte-order mark picks the encoding and is
   // dropped (StreamReader's default), else the reader's encoding.
@@ -2077,11 +2090,13 @@ const PsEval = (() => {
     budget.work(data.length * 8);
     let out;
     if (mode === 'ecb') out = LoupeCipher.aesEcb(key, data, true, true);
+    else if (mode !== 'cbc') throw FAIL;
     else {
       if (!iv || iv.length !== 16) throw FAIL;
       out = LoupeCipher.aesCbc(key, data, true, iv, true);
     }
     budget.check();
+    if (!['pkcs7', 'ansix923', 'iso10126', 'zeros', 'none'].includes(padding)) throw FAIL;
     if (padding === 'pkcs7' || padding === 'ansix923' || padding === 'iso10126') {
       const p = out[out.length - 1];
       if (!out.length || p < 1 || p > 16) throw FAIL;
@@ -2123,8 +2138,8 @@ const PsEval = (() => {
   }
 
   // May a loop be left otherwise than at its own end or by a `throw`: a
-  // `return` or `exit` (K_RET), a `break` or `continue` to a label not its
-  // own (K_OTHER)? 0 when not. Read once per loop.
+  // `return` (K_RET), an `exit` (K_EXIT), a `break` or `continue` to a
+  // label not its own (K_OTHER)? 0 when not. Read once per loop.
   function leavesEarly(st) {
     if (st.leaves !== undefined) return st.leaves;
     let out = 0, n = 0;
@@ -2134,7 +2149,8 @@ const PsEval = (() => {
       if (Array.isArray(x)) { for (const y of x) walk(y); return; }
       if (x.k === 'sb' || x.k === 'fn') return;
       if (x.k === 'flow') {
-        if (x.kw === 'return' || x.kw === 'exit') out |= K_RET;
+        if (x.kw === 'return') out |= K_RET;
+        if (x.kw === 'exit') out |= K_EXIT;
         if ((x.kw === 'break' || x.kw === 'continue') && x.label && x.label !== st.label) out |= K_OTHER;
       }
       for (const key in x) {
@@ -2172,11 +2188,36 @@ const PsEval = (() => {
     return ok;
   }
 
+  // Does a scope's statement list hold a `trap` (PowerShell takes it for
+  // the whole scope, wherever it is written)? Read once per list.
+  function hasTrap(list) {
+    if (!Array.isArray(list)) return false;
+    if (list.hasTrap !== undefined) return list.hasTrap;
+    let t = false;
+    const walk = (x, d) => {
+      if (t || !x || typeof x !== 'object' || d > 64) return;
+      if (Array.isArray(x)) { for (const y of x) walk(y, d + 1); return; }
+      if (x.k === 'trap') { t = true; return; }
+      if (x.k === 'sb' || x.k === 'fn' || x.k === 'pipe' || x.k === 'assign') return;
+      for (const key of ['body', 'arms', 'alt', 'catches', 'fin', 'clauses', 'dflt']) if (x[key]) walk(x[key], d + 1);
+    };
+    walk(list, 0);
+    list.hasTrap = t;
+    return t;
+  }
+
   // How an arm not run (`branchUnknown` past its depth) may leave the
   // list it is in, read from its text: a `break` / `continue`, a `return`
   // or `exit`, a `throw` or a label (`kindOf`). Read once per arm.
-  function armKinds(arm) {
-    if (arm.armKinds !== undefined) return arm.armKinds;
+  // (A `catch` arm, and a call of one of the functions arms left, are
+  // made each time they run: read on the code they run, which is the
+  // script's, `armCode`.)
+  const ARM_KINDS = new WeakMap();
+  const armCode = (arm) => (arm.k === 'catcharm' && arm.body ? arm.body : arm.k === 'callfn' && arm.fn && arm.fn.body ? arm.fn.body : arm);
+  function armKinds(arm0) {
+    const arm = armCode(arm0);
+    const had = ARM_KINDS.get(arm);
+    if (had !== undefined) return had;
     let out = 0, n = 0;
     const walk = (x) => {
       if (!x || typeof x !== 'object') return;
@@ -2184,8 +2225,10 @@ const PsEval = (() => {
       if (Array.isArray(x)) { for (const y of x) walk(y); return; }
       if (x.k === 'sb' || x.k === 'fn') return;
       if (x.k === 'flow') {
-        if (x.kw === 'return' || x.kw === 'exit') out |= K_RET;
-        else if (x.kw === 'throw' || x.label) out |= K_OTHER;
+        if (x.kw === 'return') out |= K_RET;
+        else if (x.kw === 'exit') out |= K_EXIT;
+        else if (x.kw === 'throw') out |= K_THROW;
+        else if (x.label) out |= K_OTHER;
         else out |= x.kw === 'break' ? K_BRK : K_CONT;
       }
       for (const key in x) {
@@ -2195,9 +2238,13 @@ const PsEval = (() => {
       }
     };
     walk(arm);
-    arm.armKinds = out;
+    ARM_KINDS.set(arm, out);
     return out;
   }
+
+  const FORGET_NAMES = new WeakMap(), FORGET_NAMES_C = new WeakMap();
+  // A switch's passes as a loop on unknowns (`switchRest`), made once.
+  const SWITCH_LOOPS = new WeakMap();
 
   // ── The evaluator ───────────────────────────────────────────────────────
 
@@ -2209,12 +2256,20 @@ const PsEval = (() => {
     constructor() { this.a = []; this.unk = false; this.held = 0; }
   }
 
+  // Scopes' variables and the arrays, hashtables and objects the model
+  // makes, numbered as they are made (`born`): an arm puts back what it
+  // changed in place only of what is older than it (`Vm.touch`), so what
+  // an arm (a loop pass, a function call in one) makes and changes leaves
+  // nothing to merge.
+  let SERIAL = 0;
+  const born = (o) => { o.born = ++SERIAL; return o; };
+
   // A copy-on-write view of a scope's variables, for a branch that may
   // not run (see `branchUnknown`).
   // A write to one is a write to the scope it views, for the loop
   // running now (`Vm.loop`).
   class ValueOverlay {
-    constructor(base, vm) { this.base = base; this.own = new Map(); this.held = 0; this.vm = vm; this.born = vm ? ++vm.serial : 0; }
+    constructor(base, vm) { this.base = base; this.own = new Map(); this.held = 0; this.vm = vm; this.born = vm ? ++SERIAL : 0; }
     get(k) { return this.own.has(k) ? this.own.get(k) : this.base.get(k); }
     has(k) { return this.own.has(k) || this.base.has(k); }
     set(k, v) { if (this.vm && this.vm.track) this.vm.trackVar(this, k); this.own.set(k, v); return this; }
@@ -2226,13 +2281,18 @@ const PsEval = (() => {
   // now (`Vm.loop`), whoever makes it: an assignment, a function, a script
   // block, `iex`, Set-Variable. Numbered as they are made (`born`).
   class VarMap extends Map {
-    constructor(vm) { super(); this.vm = vm || null; this.born = vm ? ++vm.serial : 0; }
+    constructor(vm) { super(); this.vm = vm || null; this.born = vm ? ++SERIAL : 0; }
     set(k, v) { if (this.vm && this.vm.track) this.vm.trackVar(this, k); return super.set(k, v); }
     delete(k) { if (this.vm && this.vm.track) this.vm.trackVar(this, k); return super.delete(k); }
   }
 
   // Control flow out of a statement list.
   const BREAK = Object.freeze({ brk: true });
+  const EMPTY_BLOCK = { k: 'block', body: [] };
+  // A function not known (too many an arm may have left: `branchUnknown`).
+  const UNKNOWN_FN = Object.freeze({ name: '', unknownFn: true, calls: 0 });
+  // An alias not known (`Vm.aliasOf`).
+  const ALIAS_UNKNOWN = Object.freeze({ aliasUnknown: true });
   const CONTINUE = Object.freeze({ cont: true });
 
   // A scope: variables, functions, and the scope it was entered from
@@ -2249,13 +2309,20 @@ const PsEval = (() => {
   const HAVOC_MAX = 200_000;
   const HAVOC_KINDS = new Set(['arr', 'hash', 'obj', 'bytes']);
   const HAVOC_NODE = Object.freeze({ k: 'var', id: '', s: 0, e: 0 });
+  // Methods that do not change what they are called on (`callMethod`
+  // notes the others for the arm running now, `touch`).
+  const PURE_METHODS = new Set(['contains', 'containskey', 'containsvalue', 'indexof', 'lastindexof', 'item', 'tostring', 'getstring', 'getbytes', 'getchars', 'clone',
+    'toarray', 'getvalue', 'equals', 'gethashcode', 'gettype', 'getbuffer', 'invoke', 'invokereturnasis', 'getnewclosure', 'foreach', 'where', 'getenumerator',
+    'invokescript', 'newscriptblock', 'expandstring', 'getcommand', 'getcmdlet', 'getcommandname', 'get', 'createdecryptor', 'transformfinalblock', 'getnetworkcredential',
+    'matches', 'match', 'ismatch', 'split']);
   // Passes of a loop on unknown values run as arms (`loopUnknown`), at most.
   const LOOP_PASSES = 16;
   // How an arm may leave the list it is in (`{ unknown: true, kinds }`):
-  // a `break` or `continue` without a label, a `return`, another way (a
-  // label, `exit`, a `throw`, a way not known).
-  const K_BRK = 1, K_CONT = 2, K_RET = 4, K_OTHER = 8, K_ALL = 15, K_LEAVE = K_RET | K_OTHER;
-  const kindOf = (r) => (r.unknown ? (r.kinds || K_ALL) : r.label ? K_OTHER : r.brk ? K_BRK : r.cont ? K_CONT : r.ret ? K_RET : K_OTHER);
+  // a `break` or `continue` without a label, a `return`, an `exit`, a
+  // `throw` (or an error that ends the statement in a `try`), another
+  // way (a label, a way not known).
+  const K_BRK = 1, K_CONT = 2, K_RET = 4, K_OTHER = 8, K_EXIT = 16, K_THROW = 32, K_ALL = 63, K_LEAVE = K_RET | K_OTHER | K_EXIT | K_THROW;
+  const kindOf = (r) => (r.unknown ? (r.kinds || K_ALL) : r.label ? K_OTHER : r.brk ? K_BRK : r.cont ? K_CONT : r.ret ? K_RET : r.exit ? K_EXIT : r.thrown ? K_THROW : K_OTHER);
 
   class Vm {
     constructor(budget) {
@@ -2271,16 +2338,23 @@ const PsEval = (() => {
       this.loopDepth = 0;
       this.specDepth = 0;
       this.loopsCut = 0;
-      this.serial = 0;              // scopes' variables, numbered as they are made
+      this.armsSkipped = 0;         // arms past the depth arms run to, not run (`branchUnknown`), and statements past MAX_NEST
+      this.finDepth = 0;            // `try` statements with a `finally` running now
+      this.freshDepth = 0;          // new sessions (`powershell -c`) running now
       this.track = null;            // what the loop running now writes (`loop`)
       this.thrown = 0;              // places that may have thrown (`mayThrow`)
+      this.journal = null;          // the arm running now: the objects it changed in place (`touch`)
+      this.tryDepth = 0;            // `try` blocks running now, in any function (`NetError`)
+      this.traps = 0;               // scopes running now that hold a `trap` (`trapCheck`)
       this.global = newScope(null, this);
       this.env = new Map(Object.entries(ENV_DEFAULTS));
       this.envUnknown = new Set();  // environment variables set to something unknown
-      this.aliases = new Map();
+      this.aliasKeys = new Map();   // alias name → its key in a scope's `fns` (`setAlias`)
       this.resolved = [];           // names the evaluator resolved (de-ticked commands, members) for the novelty test
       this.assigned = new Set();    // variables the programs read so far set somewhere
       this.tainted = false;         // code the evaluator could not read ran (it may have set anything)
+      this.voided = null;           // the node whose method returned nothing, last (`runPipe`)
+      this.brkTargets = 0;          // loops and switches running now (`escapes`)
       this.unfollowed = 0;          // writes it could not follow (`opaque`, `assignTo`): a loop cut short stops on one
       this.resolvedChars = 0;
       this.currentProg = null;
@@ -2319,14 +2393,14 @@ const PsEval = (() => {
       let n = 0;
       for (let i = 0; i < a.length; i++) { const x = a[i]; if (x && (typeof x === 'string' || typeof x === 'object')) n += sizeOf(x); }
       if (n) this.b.hold(n);
-      return { t: 'arr', a };
+      return born({ t: 'arr', a });
     }
 
     newBytes(b) {
       if (b.length > this.maxBytes()) fail();
       this.b.work(b.length >>> 2);
       this.b.hold(64 + b.length);
-      return { t: 'bytes', b };
+      return born({ t: 'bytes', b });
     }
 
     maxBytes() { return this.b.maxString * 4; }
@@ -2351,11 +2425,12 @@ const PsEval = (() => {
         if (a.length > 256) this.b.work(a.length);
         return a === v;
       }
-      return a === v || (isUnk(a) && isUnk(v));
+      if (a === v) return a !== 0 || 1 / a === 1 / v;
+      return (a !== a && v !== v) || (isUnk(a) && isUnk(v));
     }
 
     emit(out, v) {
-      if (!out) return;
+      if (!out || v === VOID) return;
       if (isUnk(v) && v.stream) { out.unk = true; return; }
       const it = items(v);
       if (it) {
@@ -2377,7 +2452,7 @@ const PsEval = (() => {
     // One item as it is (an array stays one array: Get-Variable -ValueOnly
     // writes the variable's own array).
     emitOne(out, v) {
-      if (!out) return;
+      if (!out || v === VOID) return;
       if (out.a.length >= MAX_ARRAY) fail();
       const n = SLOT_BYTES + sizeOf(v);
       this.b.hold(n);
@@ -2397,7 +2472,114 @@ const PsEval = (() => {
       out.held = 0;
       this.b.work(out.a.length);
       this.slots(8);
-      return { t: 'arr', a: out.a };
+      return born({ t: 'arr', a: out.a });
+    }
+
+    // ── Objects an arm changes in place ──
+    // An array, hashtable, byte array or .NET object about to change in
+    // place: each arm running now (`runArm`) that it is older than notes
+    // what it held, puts it back when the arm ends, and hands what it left
+    // to the merge (`branchUnknown`), whoever made the change (the arm's
+    // own statements, a function or a script block it called). Objects
+    // are numbered as they are made where that is cheap (`stamp`); one
+    // with no number is taken as older than any arm.
+
+    touch(o) {
+      if (!o || typeof o !== 'object' || Object.isFrozen(o)) return;
+      // (For the loop or `try` running now: the objects it changed.)
+      const w = this.track;
+      if (w && !w.over && (o.born || 0) <= w.start && !w.objs.has(o)) { if (++w.n > WRITES_MAX) w.over = true; else w.objs.add(o); }
+      if (!this.journal) return;
+      for (let j = this.journal; j && (o.born || 0) <= j.start; j = j.parent) {
+        if (j.saved.has(o)) break;
+        j.saved.set(o, this.snapObj(o));
+      }
+    }
+
+    // What an object holds now: its fields, and copies of its items, its
+    // entries, its bytes (counted until the arm that keeps it ends).
+    snapObj(o) {
+      const s = { f: Object.assign({}, o), a: Array.isArray(o.a) ? o.a.slice() : null, m: o.m instanceof Map ? new Map(o.m) : null,
+        b: o.b instanceof Uint8Array ? o.b.slice() : null, data: o.data instanceof Uint8Array ? o.data.slice() : null, held: 0 };
+      const n = 1 + (s.a ? s.a.length : 0) + (s.m ? s.m.size : 0) + ((s.b ? s.b.length : 0) + (s.data ? s.data.length : 0)) / 16;
+      this.b.work(n);
+      s.held = OBJECT_BYTES + Math.ceil(n) * SLOT_BYTES;
+      this.b.hold(s.held);
+      return s;
+    }
+
+    // Put a state (`snapObj`) back into `o`, in place.
+    unsnapObj(o, s) {
+      const shared = o.shared;
+      for (const k of Object.keys(o)) if (!(k in s.f)) delete o[k];
+      Object.assign(o, s.f);
+      // (An array a second place may hold now stays shared: `+=` copies it.)
+      if (shared) o.shared = true;
+      if (s.a) { const a = s.f.a; a.length = 0; for (let i = 0; i < s.a.length; i++) a.push(s.a[i]); }
+      if (s.m) { const m = s.f.m; m.clear(); for (const [k, v] of s.m) m.set(k, v); }
+      if (s.b) { if (s.f.b.length === s.b.length) s.f.b.set(s.b); else o.b = s.b.slice(); }
+      if (s.data) { if (s.f.data.length === s.data.length) s.f.data.set(s.data); else o.data = s.data.slice(); }
+    }
+
+    // Two states of one object the same?
+    sameObj(x, y) {
+      if (x === y) return true;
+      const kx = Object.keys(x.f), ky = Object.keys(y.f);
+      if (kx.length !== ky.length) return false;
+      for (const k of kx) {
+        if (k === 'a' || k === 'm' || k === 'b' || k === 'data' || k === 'held') continue;
+        if (!(k in y.f) || !this.same(x.f[k], y.f[k])) return false;
+      }
+      if (!x.a !== !y.a || !x.m !== !y.m || !x.b !== !y.b || !x.data !== !y.data) return false;
+      if (x.a) { if (x.a.length !== y.a.length) return false; this.b.work(x.a.length); for (let i = 0; i < x.a.length; i++) if (!this.same(x.a[i], y.a[i])) return false; }
+      if (x.m) {
+        if (x.m.size !== y.m.size) return false;
+        this.b.work(x.m.size);
+        for (const [k, e] of x.m) { const f = y.m.get(k); if (!f || !this.same(e.k, f.k) || !this.same(e.v, f.v)) return false; }
+      }
+      for (const key of ['b', 'data']) {
+        const p = x[key], q = y[key];
+        if (!p) continue;
+        if (p.length !== q.length) return false;
+        this.b.work(p.length >>> 4);
+        for (let i = 0; i < p.length; i++) if (p[i] !== q[i]) return false;
+      }
+      return true;
+    }
+
+    // States arms left of one object: the one they agree on; else, for an
+    // array of the same length or a hashtable of the same keys, the
+    // items or entries they agree on, the others not known; else null
+    // (the object is not known).
+    mergeObj(states) {
+      const s0 = states[0];
+      if (states.every(x => this.sameObj(s0, x))) return s0;
+      const kind = s0.f.t;
+      if ((kind !== 'arr' && kind !== 'hash') || states.some(x => x.f.t !== kind)) return null;
+      for (const x of states) {
+        for (const k of Object.keys(s0.f)) {
+          if (k === 'a' || k === 'm' || k === 'held' || k === 'home' || k === 'key' || k === 'shared') continue;
+          if (!this.same(s0.f[k], x.f[k])) return null;
+        }
+        if (Object.keys(x.f).length !== Object.keys(s0.f).length) return null;
+      }
+      const out = { f: Object.assign({}, s0.f), a: null, m: null, b: null, data: null, held: 0 };
+      if (kind === 'arr') {
+        if (states.some(x => x.a.length !== s0.a.length)) return null;
+        this.b.work(s0.a.length * states.length);
+        out.a = s0.a.map((v, i) => (states.every(x => this.same(x.a[i], v)) ? v : unk(HAVOC_NODE)));
+        if (states.some(x => x.f.shared)) out.f.shared = true;
+      } else {
+        if (states.some(x => x.m.size !== s0.m.size)) return null;
+        this.b.work(s0.m.size * states.length);
+        out.m = new Map();
+        for (const [k, e] of s0.m) {
+          const es = states.map(x => x.m.get(k));
+          if (es.some(f => !f || !this.same(f.k, e.k))) return null;
+          out.m.set(k, es.every(f => this.same(f.v, e.v)) ? e : { k: e.k, v: unk(HAVOC_NODE) });
+        }
+      }
+      return out;
     }
 
     // ── Variables ──
@@ -2423,7 +2605,7 @@ const PsEval = (() => {
     readVar(id, scope, node) {
       const s = this.lookup(id, scope);
       if (s) { const v = s.vars.get(id); return v === undefined ? unk(node) : v; }
-      if (id === 'executioncontext') return { t: 'obj', cls: 'execctx', str: 'System.Management.Automation.EngineIntrinsics' };
+      if (id === 'executioncontext') return born({ t: 'obj', cls: 'execctx', str: 'System.Management.Automation.EngineIntrinsics' });
       if (AUTO_VARS.has(id)) { const v = AUTO_VARS.get(id); return v === UNKNOWN ? unk(node) : v; }
       if (EXTRA_VARS.has(id)) return EXTRA_VARS.get(id);
       // A variable of the script's own that has not been set yet is $null
@@ -2484,9 +2666,12 @@ const PsEval = (() => {
       }
     }
 
-    setVar(id, v, scope, q) {
+    // (`node`: the variable written, where code in a string set on the
+    // `function:` drive is recorded as a layer.)
+    setVar(id, v, scope, q, node) {
       if (q === 'env') { this.setEnv(id, v); return; }
-      if (q === 'function' || q === 'alias') return;
+      if (q === 'function') { this.setFunction(id, v, scope, true, node || null); return; }
+      if (q === 'alias') { aliasSet.call(this, { scope }, id, v, false, undefined); return; }
       const s = this.scopeOf(scope, q);
       if (s.vars.size >= 65536 && !s.vars.has(id)) fail();
       if (!s.vars.has(id)) { this.slots(4); if (id.length > 64) { this.b.work(id.length); this.b.hold(id.length * 2); } }
@@ -2495,12 +2680,69 @@ const PsEval = (() => {
 
     // ── Statements ──
 
+    // A statement that may have left the list (an arm that breaks,
+    // returns, exits or throws) does not end it: what follows runs where
+    // it did not leave.
+    //   - Where it may only have ended the script (an `exit`, a `throw` no
+    //     `try` takes), what follows runs as it is: nothing runs after it
+    //     where the script ended. (Not where a `finally` or a trap would
+    //     see the script as it was there, nor in a new session, whose end
+    //     its caller outlives.)
+    //   - Otherwise it runs too, its writes followed (as a `try` block's,
+    //     `track`); when the list ends, what it wrote is not known (it may
+    //     not have run), as a `catch` sees a block that may have thrown
+    //     (`forgetCatchArm`). However many such statements a list has,
+    //     what follows runs once: a prologue of guards costs what it
+    //     reads.
     execList(list, scope, out) {
-      for (const st of list) {
-        const r = this.exec(st, scope, out);
-        if (r) return r;
+      let w = null, outer = null, kinds = 0;
+      try {
+        for (let i = 0; i < list.length; i++) {
+          const r = this.exec(list[i], scope, out);
+          if (!r) continue;
+          if (r.unknown && i + 1 < list.length) {
+            const k = r.kinds || K_ALL;
+            if (this.onlyEnds(k, scope)) continue;
+            kinds |= k;
+            if (out) out.unk = true;
+            if (!w) {
+              outer = this.track;
+              w = { vars: new Map(), env: new Set(), fns: new Set(), objs: new Set(), n: 0, over: false, start: SERIAL };
+              this.track = w;
+            }
+            continue;
+          }
+          return w ? { unknown: true, kinds: kinds | kindOf(r) } : r;
+        }
+        return w ? { unknown: true, kinds } : null;
+      } finally {
+        if (w) {
+          this.track = outer;
+          if (outer) this.mergeWrites(w, outer);
+          this.forgetCatchArm({ w }, scope);
+        }
       }
-      return null;
+    }
+
+    // May a statement that may have left (`kinds`) only have ended the
+    // script (an `exit`, a `throw` no `try` takes), where nothing would
+    // see the script as it was there (a `finally`, a trap, a new session
+    // whose end its caller outlives)? (A `throw` out of a function whose
+    // caller, or one of its callers, has $ErrorActionPreference
+    // SilentlyContinue or Ignore, or one not known, does not end the
+    // script: the caller goes on.)
+    onlyEnds(kinds, scope) {
+      if (kinds & ~(K_EXIT | K_THROW) || this.finDepth || this.freshDepth || this.traps) return false;
+      return !(kinds & K_THROW) || (this.tryDepth === 0 && !this.anySilent(scope));
+    }
+
+    anySilent(scope) {
+      for (let s = scope; s; s = s.parent) {
+        if (!s.vars.has('erroractionpreference')) continue;
+        const v = s.vars.get('erroractionpreference');
+        if (typeof v === 'number' ? v === 0 || v === 4 : typeof v === 'string' ? /^\s*(?:silentlycontinue|ignore|0|4)\s*$/i.test(v) : true) return true;
+      }
+      return false;
     }
 
     // A statement that fails part way (a value it needed was not known)
@@ -2512,16 +2754,29 @@ const PsEval = (() => {
         switch (st.k) {
           case 'pipe': this.runPipe(st, scope, out); return null;
           case 'assign': this.evAssign(st, scope); return null;
-          case 'opaque': this.opaque(); return null;
+          case 'opaque': this.opaque(); if (out) out.unk = true; return null;
           case 'fn': this.defineFn(st, scope); return null;
           case 'params': return null;
           case 'flow': return this.execFlow(st, scope, out);
           default:
-            if (d0 >= MAX_NEST) { this.forget(st, scope); if (out) out.unk = true; return null; }
+            if (d0 >= MAX_NEST) { this.armsSkipped++; this.forget(st, scope); if (out) out.unk = true; return null; }
             this.depth = d0 + 1;
             return this.exec0(st, scope, out);
         }
       } catch (e) {
+        if (e instanceof NetError) {
+          this.depth = d0;
+          this.trapCheck();
+          // (In a `try`, here or in a caller: it takes it.)
+          if (this.tryDepth > 0) throw e;
+          const eap = this.eapStop(scope);
+          if (eap === true) throw new Thrown(null);
+          // (The statement ends; what it did before the error stays.
+          // Whether the script goes on is not known: what follows runs as
+          // though it did.)
+          if (eap === null) this.mayThrow();
+          return null;
+        }
         if (e !== FAIL) throw e;
         this.depth = d0;
         this.forget(st, scope);
@@ -2530,6 +2785,31 @@ const PsEval = (() => {
         return null;
       } finally { this.depth = d0; }
     }
+
+    // $ErrorActionPreference as it reads here: Stop (true), another value
+    // (false), not known (null).
+    eapStop(scope) {
+      const s = this.lookup('erroractionpreference', scope);
+      const v = s ? s.vars.get('erroractionpreference') : 'Continue';
+      if (typeof v === 'number') return v === 1;
+      if (typeof v === 'string') { const l = lower(v.trim()); return l === 'stop' || l === '1'; }
+      return null;
+    }
+
+    // $ErrorActionPreference SilentlyContinue or Ignore here: true, another
+    // value false, not known null.
+    eapSilent(scope) {
+      const s = this.lookup('erroractionpreference', scope);
+      const v = s ? s.vars.get('erroractionpreference') : 'Continue';
+      if (typeof v === 'number') return v === 0 || v === 4;
+      if (typeof v === 'string') { const l = lower(v.trim()); return l === 'silentlycontinue' || l === 'ignore' || l === '0' || l === '4'; }
+      return null;
+    }
+
+    // A `trap` in a scope running now takes any error, however far down,
+    // and decides where the script goes on: not followed, so the
+    // evaluation stops where one may run.
+    trapCheck() { if (this.traps > 0) this.b.stop('model', 'an error here would run a trap handler, which is not followed'); }
 
     exec0(st, scope, out) {
       switch (st.k) {
@@ -2544,10 +2824,12 @@ const PsEval = (() => {
         case 'for': return this.loop(st, scope, out, () => this.execFor(st, scope, out));
         case 'foreach': return this.loop(st, scope, out, () => this.execForeach(st, scope, out));
         case 'while': case 'do': return this.loop(st, scope, out, () => this.execWhile(st, scope, out));
-        case 'switch': return this.execSwitch(st, scope, out);
+        case 'switch': this.brkTargets++; try { return this.execSwitch(st, scope, out); } finally { this.brkTargets--; }
         case 'try': return this.execTry(st, scope, out);
         case 'pass': return this.execPass(st.st, st.tail, scope, out);
+        case 'swpass': return this.execSwitchPass(st.st, scope, out);
         case 'catcharm': return this.execCatchArm(st, scope, out);
+        case 'callfn': this.callFn(st.fn, st.args, st.input, scope, out, st.node); return null;
         case 'trap': return null;
         default: return null;
       }
@@ -2557,7 +2839,18 @@ const PsEval = (() => {
       switch (st.kw) {
         case 'return': if (st.x) this.runPipe(st.x, scope, out); return { ret: true };
         case 'exit': if (st.x) this.pipeValue(st.x, scope); return { exit: true };
-        case 'throw': throw new Thrown(st.x ? this.pipeValue(st.x, scope) : null);
+        case 'throw': {
+          const v = st.x ? this.pipeValue(st.x, scope) : null;
+          // (Where no `try` takes it, $ErrorActionPreference SilentlyContinue
+          // or Ignore lets the script go on past a `throw`, in pwsh 7 and
+          // Windows PowerShell alike; one not known: it may.)
+          if (this.tryDepth === 0) {
+            const q = this.eapSilent(scope);
+            if (q === true) { if (this.traps > 0) this.trapCheck(); return null; }
+            if (q === null) { this.mayThrow(); return { unknown: true, kinds: K_THROW }; }
+          }
+          throw new Thrown(v);
+        }
         case 'break': return st.label ? { brk: true, label: st.label } : BREAK;
         case 'continue': return st.label ? { cont: true, label: st.label } : CONTINUE;
         default: return null;
@@ -2604,12 +2897,13 @@ const PsEval = (() => {
     // Code the evaluation could not read ran, or a command it does not
     // know was called by a name it could not read: it may have set
     // anything.
-    opaque() { this.tainted = true; this.unfollowed++; }
+    opaque() { this.tainted = true; this.unfollowed++; this.mayThrow(); }
 
     // An array, hashtable or object whose state is not known now, for
     // whoever holds it (as `havoc` makes them).
-    loseObj(o) {
-      if (!o || typeof o !== 'object' || Object.isFrozen(o) || !HAVOC_KINDS.has(o.t)) return;
+    loseObj(o, any) {
+      if (!o || typeof o !== 'object' || Object.isFrozen(o) || !(HAVOC_KINDS.has(o.t) || (any && o.t !== 'unk'))) return;
+      this.touch(o);
       o.was = o.t; o.t = 'unk'; o.node = HAVOC_NODE;
     }
 
@@ -2625,7 +2919,7 @@ const PsEval = (() => {
     mergeWrites(w, into) {
       if (into.over) return;
       if (w.over) { into.over = true; return; }
-      this.b.work(w.n + w.env.size + w.fns.length);
+      this.b.work(w.n + w.env.size + w.fns.size);
       for (const [m0, names] of w.vars) {
         let m = m0;
         while (m && (m.born || 0) > into.start) m = m instanceof ValueOverlay ? m.base : null;
@@ -2639,13 +2933,18 @@ const PsEval = (() => {
         }
       }
       for (const id of w.env) into.env.add(id);
-      for (const fn of w.fns) { if (into.fns.length >= WRITES_MAX) { into.over = true; return; } into.fns.push(fn); }
+      for (const fn of w.fns) { if (into.fns.size >= WRITES_MAX) { into.over = true; return; } into.fns.add(fn); }
+      for (const o of w.objs) {
+        if ((o.born || 0) > into.start || into.objs.has(o)) continue;
+        if (++into.n > WRITES_MAX) { into.over = true; return; }
+        into.objs.add(o);
+      }
     }
 
     // Something may have thrown here that the evaluation does not follow
     // as a throw (a statement that failed part way, an arm that threw, a
     // loop cut short): a `try` around it runs its `catch` as an arm.
-    mayThrow() { this.thrown++; }
+    mayThrow() { this.thrown++; if (this.traps > 0) this.trapCheck(); }
 
     // Run a loop (`run`) on the steps left but a reserve (LOOP_RESERVE, or
     // a quarter of what is left if less). A loop that needs more (a
@@ -2661,11 +2960,16 @@ const PsEval = (() => {
     // label outside it leaves what follows unknown. Its writes too many to
     // follow, the evaluation stops.
     loop(st, scope, out, run) {
+      this.brkTargets++;
+      try { return this.loop0(st, scope, out, run); } finally { this.brkTargets--; }
+    }
+
+    loop0(st, scope, out, run) {
       const b = this.b;
       const left = b.maxSteps - b.steps;
       if (left < LOOP_MIN_STEPS) return run();
       const outer = this.track;
-      const w = { vars: new Map(), env: new Set(), fns: [], n: 0, over: false, start: this.serial };
+      const w = { vars: new Map(), env: new Set(), fns: new Set(), objs: new Set(), n: 0, over: false, start: SERIAL };
       const d0 = this.depth, ld0 = this.loopDepth, sd0 = this.specDepth, u0 = this.unfollowed;
       let r = null, cut = false;
       this.track = w;
@@ -2704,10 +3008,32 @@ const PsEval = (() => {
     // Everything code running in `scope` may change, unknown: what the
     // variables reach (`havoc`), the variables (`forgetAll`), the
     // environment.
+    // (True when something known before is not known now.)
     havocAll(scope) {
-      this.havoc(scope);
-      this.forgetAll(scope);
-      for (const k of this.env.keys()) this.envUnknown.add(k);
+      let changed = this.havoc(scope);
+      if (this.forgetAll(scope)) changed = true;
+      for (const k of this.env.keys()) if (!this.envUnknown.has(k)) { this.envUnknown.add(k); changed = true; }
+      return changed;
+    }
+
+    // The arrays, hashtables and objects a call not followed was handed
+    // (its arguments, its pipeline input), and what they hold: not known.
+    loseReach(args, input) {
+      const stack = [];
+      for (const a of args || []) if (a && a.v && typeof a.v === 'object') stack.push(a.v);
+      if (input && input.a) for (const x of input.a) if (x && typeof x === 'object') stack.push(x);
+      const seen = new Set();
+      while (stack.length) {
+        const v = stack.pop();
+        if (!v || typeof v !== 'object' || seen.has(v) || Object.isFrozen(v)) continue;
+        seen.add(v);
+        if (seen.size > HAVOC_MAX) this.b.stop('model', 'a command not followed was handed more than can be followed');
+        if (!HAVOC_KINDS.has(v.t)) continue;
+        if (Array.isArray(v.a)) for (const x of v.a) stack.push(x);
+        if (v.m instanceof Map) for (const e of v.m.values()) { if (e && typeof e === 'object') { stack.push(e.k); stack.push(e.v); } }
+        this.loseObj(v, true);
+      }
+      this.b.tick(seen.size);
     }
 
     // Every array, hashtable, byte array and object the variables of
@@ -2716,6 +3042,8 @@ const PsEval = (() => {
     havoc(scope) {
       const stack = [];
       for (let s = scope; s; s = s.parent) for (const k of s.vars.keys()) stack.push(s.vars.get(k));
+      // (Each variable read through the arms' views: about a step.)
+      this.b.tick(stack.length);
       const seen = new Set();
       const mark = [];
       while (stack.length) {
@@ -2735,7 +3063,8 @@ const PsEval = (() => {
         }
       }
       this.b.work(seen.size);
-      for (const o of mark) { o.was = o.t; o.t = 'unk'; o.node = HAVOC_NODE; }
+      for (const o of mark) { this.touch(o); o.was = o.t; o.t = 'unk'; o.node = HAVOC_NODE; }
+      return mark.length > 0;
     }
 
     // A loop body's result: null to go on, 'break' to stop, or what ends
@@ -2803,7 +3132,7 @@ const PsEval = (() => {
       try {
         for (let i = 0; i < n; i++) {
           this.b.tick(1);
-          this.setVar(st.v.id, list[i], scope, st.v.scope);
+          this.setVar(st.v.id, list[i], scope, st.v.scope, st.v);
           const r = this.loopBody(st, scope, out);
           if (r === 'break') break;
           if (r) return r;
@@ -2817,8 +3146,7 @@ const PsEval = (() => {
       const regex = st.opts.some(o => o.length >= 2 && 'regex'.startsWith(o));
       const wild = st.opts.some(o => o.length >= 1 && 'wildcard'.startsWith(o));
       const cs = st.opts.some(o => o.length >= 1 && 'casesensitive'.startsWith(o));
-      const arms = st.clauses.map(c => c.body).concat(st.dflt ? [st.dflt] : []);
-      if (isUnk(v) || isT(v, 'part')) return this.branchUnknown(arms, !st.dflt, scope, out);
+      if (isUnk(v) || isT(v, 'part')) return this.switchRest(st, scope, out, null);
       let list = items(v);
       if (!list) list = [v];
       const saved = scope.vars.get('_');
@@ -2837,19 +3165,46 @@ const PsEval = (() => {
               else if (wild) m = this.likeOp(x, t, cs);
               else m = this.eqOp(x, t, cs);
             }
-            if (m === null) return this.branchUnknown(arms, !st.dflt, scope, out);
+            if (m === null) return this.switchRest(st, scope, out, null);
             if (!m) continue;
             hit = true;
             const r = this.exec(c.body, scope, out);
-            if (r) { if (r.brk && !r.label) return null; if (r.cont && !r.label) break; return r; }
+            if (r) { if (r.unknown) { if (this.onlyEnds(r.kinds || K_ALL, scope)) continue; return this.switchRest(st, scope, out, r); } if (r.brk && !r.label) return null; if (r.cont && !r.label) break; return r; }
           }
           if (!hit && st.dflt) {
             const r = this.exec(st.dflt, scope, out);
-            if (r) { if (r.brk && !r.label) return null; if (r.cont && !r.label) continue; return r; }
+            if (r) { if (r.unknown) { if (this.onlyEnds(r.kinds || K_ALL, scope)) continue; return this.switchRest(st, scope, out, r); } if (r.brk && !r.label) return null; if (r.cont && !r.label) continue; return r; }
           }
         }
       } finally { if (saved === undefined) scope.vars.delete('_'); else scope.vars.set('_', saved); }
       return null;
+    }
+
+    // A switch whose course is not known from here (the value, a test, or
+    // how a clause ended: `r`): the rest of the value it was on and the
+    // values after it, each a pass of a loop on unknowns (`loopUnknown`),
+    // where every clause, then the default, may run (`execSwitchPass`).
+    // A `break` or `continue` of its own ends a pass; any other way out is
+    // the caller's.
+    switchRest(st, scope, out, r) {
+      let lp = SWITCH_LOOPS.get(st);
+      if (!lp) { lp = { k: 'swloop', body: { k: 'swpass', st }, label: null }; SWITCH_LOOPS.set(st, lp); }
+      const u = this.loopUnknown(lp, scope, out, null, false);
+      const k = ((r ? kindOf(r) : 0) & K_LEAVE) | (u ? u.kinds : 0);
+      return k ? { unknown: true, kinds: k } : null;
+    }
+
+    execSwitchPass(st, scope, out) {
+      this.put(scope.vars, '_', unk(st.x));
+      let kinds = 0;
+      for (const c of st.clauses) {
+        if (c.test.k === 'sb') this.runBlockValue(c.test, scope); else this.ev(c.test, scope);
+        const r = this.branchUnknown([c.body], true, scope, out);
+        if (r) kinds |= r.kinds;
+      }
+      if (st.dflt) { const r = this.branchUnknown([st.dflt], true, scope, out); if (r) kinds |= r.kinds; }
+      kinds &= ~(K_BRK | K_CONT);
+      return kinds ? { unknown: true, kinds } : null;
     }
 
     // A `try`. A `throw` the evaluation follows runs the catches as arms
@@ -2860,20 +3215,29 @@ const PsEval = (() => {
     // unknown there (the variables, environment variables and functions
     // a loop's writes are, `loop`; and the objects its scopes reach).
     execTry(st, scope, out) {
+      if (!st.fin) return this.execTry0(st, scope, out);
+      this.finDepth++;
+      try { return this.execTry0(st, scope, out); } finally { this.finDepth--; }
+    }
+
+    execTry0(st, scope, out) {
       let r = null;
       const d0 = this.depth;
       const t0 = this.thrown;
       const outer = this.track;
-      const w = { vars: new Map(), env: new Set(), fns: [], n: 0, over: false, start: this.serial };
-      let caught = false;
+      const w = { vars: new Map(), env: new Set(), fns: new Set(), objs: new Set(), n: 0, over: false, start: SERIAL };
+      let caught = false, err = null;
       this.track = w;
+      this.tryDepth++;
       try {
         r = this.exec(st.body, scope, out);
       } catch (e) {
         this.depth = d0;
-        if (!(e instanceof Thrown)) throw e;
+        if (!(e instanceof Thrown || e instanceof NetError)) throw e;
         caught = true;
+        err = e;
       } finally {
+        this.tryDepth--;
         this.track = outer;
         if (outer) this.mergeWrites(w, outer);
       }
@@ -2881,14 +3245,20 @@ const PsEval = (() => {
       if (caught || (may && st.catches.length)) {
         this.thrown = t0;
         if (st.catches.length) {
-          const arms = st.catches.map(c => (may ? { k: 'catcharm', w, body: c } : c));
+          // (`$_` in a catch is the error, not known; it is put back after.)
+          const arms = st.catches.map(c => ({ k: 'catcharm', w: may ? w : null, body: c, err: true }));
           const c = this.branchUnknown(arms, !caught, scope, out);
           // The block's own way out may not have been taken.
           if (!caught && may && r) r = { unknown: true, kinds: kindOf(r) | (c ? c.kinds : 0) };
           else r = c;
-        } else if (caught) r = null;
+        }
       } else if (may && st.fin) this.branchUnknown([{ k: 'catcharm', w, body: st.fin }], true, scope, out);
+      // (No catch, an error taken, and an earlier place that may have
+      // thrown: the block may have ended there.)
+      if (caught && may && !st.catches.length) this.branchUnknown([{ k: 'catcharm', w, body: EMPTY_BLOCK }], true, scope, null);
       if (st.fin) { const f = this.exec(st.fin, scope, out); if (f) return f; }
+      // (No catch: after the `finally`, the error goes on.)
+      if (caught && !st.catches.length) throw err;
       return r;
     }
 
@@ -2896,11 +3266,15 @@ const PsEval = (() => {
     // wrote): those writes unknown, then `body` (a catch, the finally).
     execCatchArm(arm, scope, out) {
       this.forgetCatchArm(arm, scope);
-      return this.exec(arm.body, scope, out);
+      if (!arm.err) return this.exec(arm.body, scope, out);
+      const had = scope.vars.has('_'), saved = scope.vars.get('_');
+      this.put(scope.vars, '_', unk(HAVOC_NODE));
+      try { return this.exec(arm.body, scope, out); } finally { if (had) scope.vars.set('_', saved); else scope.vars.delete('_'); }
     }
 
     forgetCatchArm(arm, scope) {
       const w = arm.w;
+      if (!w) return;
       // (Writes too many to follow: everything the scopes see.)
       if (w.over) { this.havocAll(scope); return; }
       const views = new Map();
@@ -2911,8 +3285,17 @@ const PsEval = (() => {
         for (const k of names) v.set(k, unk({ k: 'var', id: k, s: 0, e: 0 }));
       }
       for (const id of w.env) this.envUnknown.add(id);
-      for (const fn of w.fns) fn.maybe = true;
-      this.havoc(scope);
+      // (A function the block defined may not be yet, where it threw: it,
+      // or the one before it, `alts`.)
+      for (const fn of w.fns) {
+        for (let s = scope; s; s = s.parent) {
+          if (!s.fns || s.fns.get(fn.name) !== fn) continue;
+          s.fns.set(fn.name, { name: fn.name, alts: [fn, fn.prev || null], calls: 0 });
+          break;
+        }
+      }
+      // (The objects the block changed in place: not known where it threw.)
+      for (const o of w.objs) this.loseObj(o, true);
     }
 
     // A branch whose condition is not known: each arm runs on copy-on-write
@@ -2924,16 +3307,18 @@ const PsEval = (() => {
     branchUnknown(arms, fallThrough, scope, out) {
       if (out) out.unk = true;
       if (this.specDepth >= 4) {
+        // (Not run: said, `armsSkipped`.)
+        this.armsSkipped++;
         let changed = false;
         for (const arm of arms) {
           // (A catch where the block may have thrown: the block's writes
           // are unknown here, past the arm.)
-          if (arm.k === 'catcharm') { this.forgetCatchArm(arm, scope, null); changed = true; }
+          if (arm.k === 'catcharm') { this.forgetCatchArm(arm, scope, null); if (this.forget(arm.body, scope)) changed = true; if (!plainPs(arm.body) && this.havocAll(scope)) changed = true; }
           if (this.forget(arm, scope)) changed = true;
           // One that may do more than assign names (a command, a method
           // call, a write into an object): every variable, and what it
           // reaches.
-          if (!plainPs(arm)) { this.havocAll(scope); changed = true; }
+          if (!plainPs(arm) && this.havocAll(scope)) changed = true;
         }
         this.lastChanged = changed;
         let kinds = 0;
@@ -2963,9 +3348,47 @@ const PsEval = (() => {
             this.put(s.vars, k, nv);
           }
         });
+        // The objects the arms changed in place: what each arm left, or
+        // what it is now where an arm (or no arm) left it alone.
+        const objs = new Set();
+        for (const v of views) for (const o of v.objs.keys()) objs.add(o);
+        for (const o of objs) {
+          const now = this.snapObj(o);
+          const states = views.map(v => v.objs.get(o) || now);
+          if (fallThrough) states.push(now);
+          const m = this.mergeObj(states);
+          if (!m || !this.sameObj(m, now)) {
+            changed = true;
+            this.touch(o);
+            if (m) this.unsnapObj(o, m); else this.loseObj(o, true);
+          }
+          this.b.release(now.held);
+        }
+        // The functions the arms defined: the one they agree on, or each
+        // of theirs as one an arm may run (`alts`).
+        chain.forEach((s, i) => {
+          const names = new Set();
+          for (const v of views) { const m = v.fns[i]; if (m && m !== s.fns) { this.b.work(m.size); for (const [k, f] of m) if (!s.fns || s.fns.get(k) !== f) names.add(k); } }
+          if (!names.size) return;
+          this.b.tick(names.size);
+          for (const k of names) {
+            const vals = views.map(v => (v.fns[i] && v.fns[i].get(k)) || null);
+            if (fallThrough) vals.push((s.fns && s.fns.get(k)) || null);
+            // (One per definition: the same text defined twice is the same
+            // function. Past a few, one not known.)
+            const alts = [];
+            for (const f of vals) for (const g of (f && f.alts ? f.alts : [f])) if (!alts.some(x => x === g || (x && g && x.body === g.body && !x.maybe && !g.maybe && x.params === g.params))) alts.push(g);
+            if (!s.fns) s.fns = new Map();
+            const cur = s.fns.get(k);
+            const nf = alts.length === 1 && alts[0] && !alts[0].unknownFn ? alts[0] : { name: k, alts: alts.length > 8 ? [UNKNOWN_FN] : alts, calls: 0 };
+            if (cur && cur.alts && nf.alts && cur.alts.length === nf.alts.length && cur.alts.every((x, j) => x === nf.alts[j])) continue;
+            changed = true;
+            s.fns.set(k, nf);
+          }
+        });
       } finally {
         this.env = envSaved;
-        for (const v of views) for (const o of v) if (o.held) this.b.release(o.held);
+        for (const v of views) { for (const o of v) if (o.held) this.b.release(o.held); if (v.objs) for (const x of v.objs.values()) this.b.release(x.held); }
       }
       if (this.envUnknown.size !== envUnk) changed = true;
       this.lastChanged = changed;
@@ -2984,16 +3407,23 @@ const PsEval = (() => {
       this.env = new Map(env);
       this.specDepth++;
       const sink = new Out();
+      const journal = { start: SERIAL, saved: new Map(), parent: this.journal };
+      this.journal = journal;
+      const objs = new Map();
+      ov.objs = objs;
+      // (The functions each scope has: the arm's own, put back after it.)
+      const fnsSaved = chain.map(s => s.fns);
+      chain.forEach(s => { if (s.fns) s.fns = new Map(s.fns); });
       try {
         const r = this.exec(arm, scope, sink);
         if (r) exited(r);
       } catch (e) {
         this.depth = d0;
         if (e instanceof BudgetError || isStackError(e)) { for (const o of ov) if (o.held) this.b.release(o.held); throw e; }
-        if (!(e instanceof Thrown) && e !== FAIL) throw e;
+        if (!(e instanceof Thrown) && !(e instanceof NetError) && e !== FAIL) throw e;
         // A `throw` in an arm: a `try` around it may catch it.
         this.mayThrow();
-        exited({ exit: true });
+        exited(e === FAIL ? { other: true } : { thrown: true });
       } finally {
         this.specDepth--;
         this.b.work(this.env.size);
@@ -3001,7 +3431,17 @@ const PsEval = (() => {
         for (const k of env.keys()) if (!this.env.has(k)) this.envUnknown.add(k);
         this.env = env;
         chain.forEach((s, i) => { s.vars = saved[i]; });
+        ov.fns = chain.map(s => s.fns);
+        chain.forEach((s, i) => { s.fns = fnsSaved[i]; });
         this.drop(sink);
+        // (What the arm left in each object it changed, for the merge;
+        // the object as it was before the arm.)
+        this.journal = journal.parent;
+        for (const [o, was] of journal.saved) {
+          objs.set(o, this.snapObj(o));
+          this.unsnapObj(o, was);
+          this.b.release(was.held);
+        }
       }
       return ov;
     }
@@ -3012,8 +3452,15 @@ const PsEval = (() => {
     // too large to read whole (20 000 nodes) leaves every variable the
     // scopes see unknown.
     forget(st, scope, calls) {
-      const names = [];
-      let n = 0;
+      // (What a statement assigns is read once per statement and kept,
+      // `FORGET_NAMES`; the charge is the read's, each time.)
+      const holder = armCode(st);
+      const cache = calls ? FORGET_NAMES_C : FORGET_NAMES;
+      const kept = cache.get(holder);
+      let names, n;
+      if (kept) { names = kept.names.slice(); n = kept.n; } else {
+      names = [];
+      n = 0;
       const walk = (x) => {
         if (!x || typeof x !== 'object' || n > 20000) return;
         if (++n > 20000) return;
@@ -3027,6 +3474,8 @@ const PsEval = (() => {
         if (x.k === 'foreach') names.push(x.v);
         if (calls && x.k === 'invoke' && x.obj && x.obj.k === 'var') names.push(x.obj);
         if (x.k === 'cmd') this.forgetCommand(x, names);
+        // (A function it defines: not known by that name.)
+        if (x.k === 'fn') names.push({ k: 'fnname', id: x.name });
         if (x.k === 'sb' || x.k === 'fn') return;
         for (const key in x) {
           if (key === 'val' || key === 'layers' || key === 'cache' || key === 'passArms') continue;
@@ -3034,7 +3483,9 @@ const PsEval = (() => {
           if (c && typeof c === 'object') walk(c);
         }
       };
-      walk(st);
+      walk(holder);
+      cache.set(holder, { names: names.slice(), n });
+      }
       this.b.tick(1 + (n >>> 4));
       if (n > 20000) {
         for (let s = scope; s; s = s.parent) {
@@ -3047,6 +3498,16 @@ const PsEval = (() => {
       let changed = false;
       for (const v of names) {
         if (v.scope === 'env') { if (!this.envUnknown.has(v.id)) changed = true; this.envUnknown.add(v.id); continue; }
+        // (A function or an alias it may set or remove, `function:` and
+        // `alias:` too: not known in the scope it would be in, and those
+        // above, which `-Scope` or Remove-Item may reach.)
+        if (v.k === 'fnname' || v.scope === 'function') { if (this.forgetFn(v.id, scope)) changed = true; continue; }
+        if (v.k === 'alname' || v.scope === 'alias') {
+          if (v.id === null) { this.b.stop('model', 'an alias whose name is not known may have been set, which is not followed'); continue; }
+          if (this.aliasOf(v.id, scope) !== ALIAS_UNKNOWN) changed = true;
+          for (let s = scope; s; s = s.parent) this.setAlias(v.id, ALIAS_UNKNOWN, s);
+          continue;
+        }
         const s = this.lookup(v.id, (v.scope === 'global' || v.scope === 'script') ? this.global : scope);
         if (!s) continue;
         if (!isUnk(s.vars.get(v.id))) changed = true;
@@ -3055,15 +3516,49 @@ const PsEval = (() => {
       return changed;
     }
 
+    // A function not known by name `id` where the scope sees it: one of
+    // several, any of them not known (`UNKNOWN_FN`).
+    forgetFn(id, scope) {
+      const s = this.fnScope(id, scope);
+      const had = s.fns && s.fns.get(id);
+      if (had && had.alts && had.alts.length === 1 && had.alts[0] === UNKNOWN_FN) return false;
+      if (!s.fns) s.fns = new Map();
+      const fn = { name: id, alts: [UNKNOWN_FN], calls: 0 };
+      s.fns.set(id, fn);
+      this.trackFn(fn);
+      return true;
+    }
+
     // Set-Variable / New-Variable / Set-Item variable:… in code that did
-    // not run: the variable they name, when it is written as a word.
+    // not run: the variable they name, when it is written as a word. An
+    // alias set or removed (Set-Alias, New-Alias, Remove-Alias, alias:…),
+    // a function removed (function:…): that name.
     forgetCommand(x, names) {
       const nm = x.name && x.name.k === 'word' && x.name.parts.length === 1 && typeof x.name.parts[0] === 'string' ? lower(x.name.parts[0]) : '';
       const c = ALIASES.get(nm) || nm;
-      if (c !== 'set-variable' && c !== 'new-variable' && c !== 'set-item' && c !== 'new-item') return;
+      if (c === 'set-alias' || c === 'new-alias' || c === 'remove-alias') {
+        // (The name: after -Name, or the first word; one not written as a
+        // word is not known.)
+        let el = null;
+        for (let i = 0; i < x.elems.length; i++) {
+          const e = x.elems[i];
+          if (e.k === 'param') { if ('name'.startsWith(e.name) && e.name) { el = e.arg || x.elems[i + 1] || null; break; } if (!e.arg) i++; continue; }
+          el = e;
+          break;
+        }
+        const w = !el ? null : el.k === 'str' ? el.v : (el.k === 'word' && el.parts.length === 1 && typeof el.parts[0] === 'string') ? el.parts[0] : null;
+        names.push({ k: 'alname', id: w === null ? null : lower(w) });
+        return;
+      }
+      if (c !== 'set-variable' && c !== 'new-variable' && c !== 'set-item' && c !== 'new-item' && c !== 'remove-item') return;
       for (const el of x.elems) {
         const w = el.k === 'str' ? el.v : (el.k === 'word' && el.parts.length === 1 && typeof el.parts[0] === 'string') ? el.parts[0] : null;
-        if (w) { const id = lower(w).replace(/^variable:\\?/, ''); names.push({ k: 'var', id, scope: null, s: 0, e: 0 }); }
+        if (!w) continue;
+        const am = /^(alias|function):\\?(.+)$/i.exec(w);
+        if (am) { names.push(lower(am[1]) === 'alias' ? { k: 'alname', id: hasWild(am[2]) ? null : lower(am[2]) } : { k: 'fnname', id: lower(am[2]) }); continue; }
+        if (c === 'remove-item') continue;
+        const id = lower(w).replace(/^variable:\\?/, '');
+        names.push({ k: 'var', id, scope: null, s: 0, e: 0 });
       }
     }
 
@@ -3083,6 +3578,9 @@ const PsEval = (() => {
           const r = this.branchUnknown(mid ? st.passArms : [st.passArms[0]], true, scope, out);
           if (r && (r.kinds & K_LEAVE)) res = { unknown: true, kinds: (res ? res.kinds : 0) | (r.kinds & K_LEAVE) };
           if (!this.lastChanged) break;
+          // (Past the depth arms run to, a pass is not run: what it may
+          // change is already not known after one.)
+          if (this.specDepth >= 4) break;
           // Not settled: every variable its scopes see, and what they
           // reach, is unknown.
           if (n >= LOOP_PASSES) { this.havocAll(scope); break; }
@@ -3113,14 +3611,106 @@ const PsEval = (() => {
       if (!scope.fns) scope.fns = new Map();
       if (scope.fns.size >= 4096 && !scope.fns.has(st.name)) return;
       this.slots(4);
-      const fn = { name: st.name, params: st.params, body: st.body, filter: st.filter, calls: 0, maybe: this.specDepth > 0 };
+      // (In an arm, the arm's own world has it: arms are merged, `fnsMerge`.)
+      // (The same definition again, as a loop or an arm runs it: the same
+      // function.)
+      const had = scope.fns.get(st.name);
+      const same = !had ? null : had.alts ? had.alts.find(f => f && f.body === st.body && !f.maybe) : had.body === st.body && !had.maybe ? had : null;
+      if (same) { if (same !== had) scope.fns.set(st.name, same); this.trackFn(same); return; }
+      const fn = { name: st.name, params: st.params, body: st.body, filter: st.filter, calls: 0, maybe: false, prev: had || this.lookupFn(st.name, scope.parent) || null };
       scope.fns.set(st.name, fn);
-      if (this.track && this.track.fns.length < WRITES_MAX) this.track.fns.push(fn); else if (this.track) this.track.over = true;
+      this.trackFn(fn);
+    }
+
+    // A function set through the `function:` drive (`$function:f = {…}`,
+    // Set-Item / New-Item function:f): a script block, or code in a
+    // string, is its body; anything else, or a name not known (`null`),
+    // leaves the functions it may be not known (`maybe`). New-Item on one
+    // that exists, without -Force, changes nothing (and writes an error).
+    setFunction(name, v, scope, force, node) {
+      if (typeof name !== 'string' || hasWild(name)) {
+        for (let s = scope; s; s = s.parent) if (s.fns) for (const fn of s.fns.values()) fn.maybe = true;
+        this.unfollowed++;
+        return;
+      }
+      const id = lower(name);
+      if (!force && this.lookupFn(id, scope)) { this.mayThrow(); return; }
+      let sb = v;
+      // (Code in a string with no place to record it as a layer: a
+      // function not known.)
+      if (typeof v === 'string') sb = node ? this.scriptBlockFrom(v, node, 'function:') || null : null;
+      if (!scope.fns) scope.fns = new Map();
+      if (scope.fns.size >= 4096 && !scope.fns.has(id)) return;
+      this.slots(4);
+      const prev = scope.fns.get(id) || this.lookupFn(id, scope.parent) || null;
+      const fn = isT(sb, 'sb')
+        ? { name: id, params: sb.params || [], body: { body: sb.body, params: sb.params }, filter: false, calls: 0, maybe: false, prev, sb: sb.layer ? sb : null }
+        : { name: id, params: [], body: { body: [], params: [] }, filter: false, calls: 0, alts: [null], prev };
+      scope.fns.set(id, fn);
+      this.trackFn(fn);
+    }
+
+    // A function defined, for the loop or `try` running now.
+    trackFn(fn) {
+      const w = this.track;
+      if (!w || w.fns.has(fn)) return;
+      if (w.fns.size < WRITES_MAX) w.fns.add(fn); else w.over = true;
     }
 
     lookupFn(name, scope) {
       for (let s = scope; s; s = s.parent) if (s.fns && s.fns.has(name)) return s.fns.get(name);
       return null;
+    }
+
+    // The scope whose function `name` the caller sees (its own if none).
+    fnScope(name, scope) {
+      for (let s = scope; s; s = s.parent) if (s.fns && s.fns.has(name)) return s;
+      return scope;
+    }
+
+    // An alias, in scope `s`: a command's name (`target`), none there
+    // (null: removed), or not known (ALIAS_UNKNOWN). Kept among the
+    // scope's functions under a key of its own, so arms, loops and `try`
+    // blocks put back and merge it as they do functions (`branchUnknown`,
+    // `trackFn`, `forgetCatchArm`, `loop`).
+    setAlias(id, target, s) {
+      let key = this.aliasKeys.get(id);
+      if (!key) {
+        if (this.aliasKeys.size >= 4096) { this.b.stop('model', 'more aliases than the evaluation follows'); return; }
+        key = Object.freeze({ alias: id });
+        this.aliasKeys.set(id, key);
+      }
+      if (!s.fns) s.fns = new Map();
+      this.slots(4);
+      const prev = s.fns.get(key) || null;
+      const e = target === ALIAS_UNKNOWN
+        ? { name: key, isAlias: true, alts: [UNKNOWN_FN], calls: 0, prev }
+        : { name: key, isAlias: true, alias: target, body: 'alias:' + (target === null ? '' : target), calls: 0, maybe: false, prev };
+      s.fns.set(key, e);
+      this.trackFn(e);
+    }
+
+    // What alias `n` stands for from `scope`: a name, null (none), or
+    // ALIAS_UNKNOWN. (One arms, a loop cut short or a `try` left as one of
+    // several: the one they all give, or not known.)
+    aliasOf(n, scope) {
+      const key = this.aliasKeys.get(n);
+      if (key) {
+        for (let s = scope; s; s = s.parent) {
+          const e = s.fns && s.fns.get(key);
+          if (!e) continue;
+          if (!e.alts && !e.maybe) { if (e.alias === null) continue; return e.alias; }
+          const cands = e.alts ? e.alts : [Object.assign({}, e, { maybe: false }), e.prev];
+          let r;
+          for (let i = 0; i < cands.length; i++) {
+            const x = cands[i];
+            const v = x === UNKNOWN_FN || (x && (x.alts || x.maybe)) ? ALIAS_UNKNOWN : !x || x.alias === null ? this.aliasOf(n, s.parent) : x.alias;
+            if (i === 0) r = v; else if (v !== r) return ALIAS_UNKNOWN;
+          }
+          return r;
+        }
+      }
+      return ALIASES.get(n) || null;
     }
 
     // ── Pipelines ──
@@ -3129,8 +3719,12 @@ const PsEval = (() => {
       if (pipe.k !== 'pipe') { this.exec(pipe, scope, out); return; }
       const list = pipe.items;
       if (list.length === 1 && list[0].k !== 'cmd') {
+        this.voided = null;
         const v = this.ev(list[0], scope);
-        if (out) this.emit(out, v);
+        // (`$i++`, `[void]…` and a method that returns nothing, as a
+        // statement, write nothing.)
+        const x = list[0];
+        if (out && !(x.k === 'post' || (x.k === 'un' && (x.op === '++' || x.op === '--')) || (x.k === 'cast' && normType(x.type) === 'void') || (v === null && this.voided === x))) this.emit(out, v);
         return;
       }
       let input = null;
@@ -3204,6 +3798,9 @@ const PsEval = (() => {
           v = unk(node);
         }
         this.depth = d0;
+        // (What made a value not known may have thrown: a `try` around it
+        // runs its catch as an arm.)
+        if (isUnk(v) && k !== 'var' && k !== 'paren' && k !== 'sb') this.mayThrow();
       }
       // A large string built here is counted as churn (see script-eval.js).
       if (typeof v === 'string' && v.length >= 65536 && k !== 'var' && k !== 'paren') this.b.churn(v.length * 2);
@@ -3230,6 +3827,9 @@ const PsEval = (() => {
         }
       }
       if (this.loopDepth > 0) node.inLoop = true;
+      // A method that returns nothing (`$list.RemoveAt(0)`): $null as a
+      // value; as a statement it writes nothing (`runPipe`).
+      if (v === VOID) { this.voided = node; return null; }
       return v;
     }
 
@@ -3249,12 +3849,24 @@ const PsEval = (() => {
         }
         case 'arrsub': {
           const out = new Out();
+          // (`@(x)` of one expression is x, in the statement around it:
+          // an error in it ends that statement, as pwsh has it.)
+          const one = node.body.length === 1 && node.body[0].k === 'pipe' && node.body[0].items.length === 1 ? node.body[0].items[0] : null;
+          if (one && one.k !== 'cmd' && one.k !== 'post' && !(one.k === 'un' && (one.op === '++' || one.op === '--')) && !(one.k === 'cast' && normType(one.type) === 'void')) {
+            this.voided = null;
+            const v = this.ev(one, scope);
+            if (!(v === null && this.voided === one)) this.emit(out, v);
+            if (out.unk) { this.drop(out); return unk(node); }
+            out.held = 0;
+            this.slots(8);
+            return born({ t: 'arr', a: out.a });
+          }
           const r = this.execList(node.body, scope, out);
           if (r && r.unknown) out.unk = true;
           if (out.unk) { this.drop(out); return unk(node); }
           out.held = 0;
           this.slots(8);
-          return { t: 'arr', a: out.a };
+          return born({ t: 'arr', a: out.a });
         }
         case 'paren': return node.x ? this.pipeValue(node.x, scope) : null;
         case 'hash': return this.makeHash(node, scope);
@@ -3269,7 +3881,7 @@ const PsEval = (() => {
             this.slots(1);
             this.store(undefined, v);
           }
-          return { t: 'arr', a };
+          return born({ t: 'arr', a });
         }
         case 'un': return this.evUnary(node, scope);
         case 'post': return this.evUpdate(node, scope, false);
@@ -3345,7 +3957,7 @@ const PsEval = (() => {
     }
 
     makeHash(node, scope) {
-      const h = { t: 'hash', m: new Map() };
+      const h = born({ t: 'hash', m: new Map() });
       this.slots(8);
       for (const it of node.items) {
         const k = this.ev(it.key, scope);
@@ -3367,6 +3979,7 @@ const PsEval = (() => {
 
     hashSet(h, k, v) {
       const key = this.hashKey(k);
+      this.touch(h);
       const old = h.m.get(key);
       if (!old) {
         if (h.m.size >= 65536) fail();
@@ -3390,7 +4003,12 @@ const PsEval = (() => {
       let v;
       if (node.op === '=') v = (x.k === 'pipe' || x.k === 'chain' || x.k === 'assign') ? this.pipeValue(x, scope) : this.pipeValue(x, scope);
       else {
-        const cur = this.ev(node.target, scope);
+        // (`$x += …` in a function or a script block, where `$x` is not
+        // its own: PowerShell does not read the caller's `$x`, and what
+        // it starts from is not followed here.)
+        const t0 = node.target.k === 'cast' ? node.target.x : node.target;
+        const nonLocal = t0.k === 'var' && !t0.scope && !scope.root && !scope.vars.has(t0.id);
+        const cur = nonLocal ? unk(t0) : this.ev(node.target, scope);
         const h = this.tmp(cur);
         let r;
         try { r = this.pipeValue(x, scope); } finally { this.untmp(h); }
@@ -3403,6 +4021,7 @@ const PsEval = (() => {
           if (cur.a.length + add.length > MAX_ARRAY) fail();
           this.b.work(add.length);
           this.slots(add.length);
+          this.touch(cur);
           for (const y of add) { this.store(undefined, y); cur.a.push(y); }
           return;
         } else v = this.arith(node.op.slice(0, -1), cur, r, node);
@@ -3416,8 +4035,8 @@ const PsEval = (() => {
       if (t.k === 'cast') { v = isUnk(v) ? v : this.castOrUnknown(t.type, v, t); t = t.x; }
       if (t.k === 'var') {
         if (t.scope === 'variable') { this.setVar(t.id, v, scope, null); return; }
-        if (isT(v, 'arr')) { const fresh = v.home === undefined; this.setVar(t.id, v, scope, t.scope); if (!fresh) v.shared = true; return; }
-        this.setVar(t.id, v, scope, t.scope);
+        if (isT(v, 'arr')) { const fresh = v.home === undefined; this.setVar(t.id, v, scope, t.scope, t); if (!fresh) v.shared = true; return; }
+        this.setVar(t.id, v, scope, t.scope, t);
         return;
       }
       if (t.k === 'arr') {
@@ -3458,11 +4077,13 @@ const PsEval = (() => {
 
     setIndex(o, ix, v, node, scope) {
       if (isT(o, 'hash')) { this.hashSet(o, ix, v); return; }
+      this.touch(o);
       if (isT(o, 'arr') || isT(o, 'bytes')) {
         let i = toInt(ix);
         const n = isT(o, 'arr') ? o.a.length : o.b.length;
         if (i < 0) i += n;
-        if (i < 0 || i >= n) return;
+        // (Past the end: PowerShell's error, the array as it was.)
+        if (i < 0 || i >= n) netError('Index was outside the bounds of the array');
         if (isT(o, 'bytes')) {
           if (isUnk(v)) { this.taint(node.obj, scope); return; }
           o.b[i] = toInt(v, 'byte');
@@ -3491,7 +4112,7 @@ const PsEval = (() => {
       const op = node.op;
       if (op === '++' || op === '--') return this.evUpdate(node, scope, true);
       const v = this.ev(node.x, scope);
-      if (op === ',') { if (isUnk(v)) return unk(node); this.slots(9); this.store(undefined, v); return { t: 'arr', a: [v] }; }
+      if (op === ',') { if (isUnk(v)) return unk(node); this.slots(9); this.store(undefined, v); return born({ t: 'arr', a: [v] }); }
       if (isUnk(v) || isT(v, 'part')) return unk(node);
       switch (op) {
         case '!': case 'not': { const t = truthy(v); if (t === null) fail(); return !t; }
@@ -3631,7 +4252,7 @@ const PsEval = (() => {
         }
         if (isT(a, 'hash')) {
           if (!isT(b, 'hash')) fail();
-          const h = { t: 'hash', m: new Map() };
+          const h = born({ t: 'hash', m: new Map() });
           this.slots(8);
           for (const e of a.m.values()) this.hashSet(h, e.k, e.v);
           for (const e of b.m.values()) { if (h.m.has(this.hashKey(e.k))) fail(); this.hashSet(h, e.k, e.v); }
@@ -3985,7 +4606,7 @@ const PsEval = (() => {
       const m = this.regexCall(r, s, () => { r.re.lastIndex = 0; return r.re.exec(s); });
       if (setMatches && m) {
         // $Matches: the match and its groups.
-        const h = { t: 'hash', m: new Map() };
+        const h = born({ t: 'hash', m: new Map() });
         this.slots(8);
         for (let g = 0; g < m.length; g++) if (m[g] !== undefined) this.hashSet(h, g, m[g]);
         this.setVar('matches', h, this.scopeNow || this.global, null);
@@ -4111,8 +4732,8 @@ const PsEval = (() => {
         case 'string': return v === null ? '' : this.str(v);
         case 'char': {
           if (isT(v, 'char')) return v;
-          if (typeof v === 'string') { if (v.length !== 1) fail(); return ch(v.charCodeAt(0)); }
-          if (typeof v === 'number') { if (!Number.isInteger(v) || v < 0 || v > 65535) fail(); return ch(v); }
+          if (typeof v === 'string') { if (v.length !== 1) netError('Cannot convert to System.Char'); return ch(v.charCodeAt(0)); }
+          if (typeof v === 'number') { if (!Number.isInteger(v)) fail(); if (v < 0 || v > 65535) netError('Cannot convert to System.Char'); return ch(v); }
           if (isT(v, 'arr') && v.a.length === 1 && !isT(v.a[0], 'arr')) return this.castTo(t, v.a[0]);
           fail();
           return null;
@@ -4132,12 +4753,12 @@ const PsEval = (() => {
         case 'collections.hashtable': if (isT(v, 'hash')) return v; fail(); return null;
         case 'ordered': case 'collections.specialized.ordereddictionary': {
           if (!isT(v, 'hash')) fail();
-          const h = { t: 'hash', m: new Map(v.m), ordered: true };
+          const h = born({ t: 'hash', m: new Map(v.m), ordered: true });
           this.slots(8 + v.m.size * 4);
           return h;
         }
         case 'management.automation.pscustomobject': if (isT(v, 'hash')) return v; return undefined;
-        case 'text.regularexpressions.regex': return { t: 'obj', cls: 'regex', pat: this.str(v), str: this.str(v) };
+        case 'text.regularexpressions.regex': return born({ t: 'obj', cls: 'regex', pat: this.str(v), str: this.str(v) });
         case 'io.memorystream': {
           const b = this.bytesOf(v);
           return this.memStream(b);
@@ -4201,7 +4822,7 @@ const PsEval = (() => {
 
     memStream(b) {
       const n = b ? b.length : 0;
-      return { t: 'obj', cls: 'stream', kind: 'memory', data: b || new Uint8Array(0), len: n, pos: 0, str: 'System.IO.MemoryStream', held: n };
+      return born({ t: 'obj', cls: 'stream', kind: 'memory', data: b || new Uint8Array(0), len: n, pos: 0, str: 'System.IO.MemoryStream', held: n });
     }
 
     // ── Members ──
@@ -4224,7 +4845,7 @@ const PsEval = (() => {
         if (r === undefined && STATIC_METHODS.has(t.name + '::' + lower(name))) {
           // A static method taken without calling it, to be called with
           // `.Invoke(…)`.
-          return { t: 'obj', cls: 'smethod', type: t.name, name: lower(name), str: name };
+          return born({ t: 'obj', cls: 'smethod', type: t.name, name: lower(name), str: name });
         }
         return r === undefined ? unk(node) : r;
       }
@@ -4245,13 +4866,13 @@ const PsEval = (() => {
       if (typeof o === 'string') {
         if (n === 'length') return o.length;
         if (n === 'count') return 1;
-        if (STRING_METHODS.has(n)) return { t: 'obj', cls: 'method', target: o, name: n, str: METHOD_TEXT.get(n) };
+        if (STRING_METHODS.has(n)) return born({ t: 'obj', cls: 'method', target: o, name: n, str: METHOD_TEXT.get(n) });
         return null;
       }
       if (isT(o, 'arr')) {
         if (n === 'length' || n === 'count' || n === 'longlength') return o.a.length;
         if (n === 'rank') return 1;
-        if (ARRAY_METHODS.has(n)) return { t: 'obj', cls: 'method', target: o, name: n };
+        if (ARRAY_METHODS.has(n)) return born({ t: 'obj', cls: 'method', target: o, name: n });
         // Member enumeration: the member of each item.
         this.b.work(o.a.length);
         const out = [];
@@ -4292,12 +4913,12 @@ const PsEval = (() => {
     objMember(o, n) {
       switch (o.cls) {
         case 'execctx':
-          if (n === 'invokecommand') return { t: 'obj', cls: 'invokecmd', str: 'System.Management.Automation.CommandInvocationIntrinsics' };
-          if (n === 'sessionstate') return { t: 'obj', cls: 'sessionstate', str: 'System.Management.Automation.SessionState' };
+          if (n === 'invokecommand') return born({ t: 'obj', cls: 'invokecmd', str: 'System.Management.Automation.CommandInvocationIntrinsics' });
+          if (n === 'sessionstate') return born({ t: 'obj', cls: 'sessionstate', str: 'System.Management.Automation.SessionState' });
           return undefined;
         case 'sessionstate':
-          if (n === 'invokecommand') return { t: 'obj', cls: 'invokecmd', str: 'System.Management.Automation.CommandInvocationIntrinsics' };
-          if (n === 'psvariable') return { t: 'obj', cls: 'psvariables', str: 'System.Management.Automation.PSVariableIntrinsics' };
+          if (n === 'invokecommand') return born({ t: 'obj', cls: 'invokecmd', str: 'System.Management.Automation.CommandInvocationIntrinsics' });
+          if (n === 'psvariable') return born({ t: 'obj', cls: 'psvariables', str: 'System.Management.Automation.PSVariableIntrinsics' });
           return undefined;
         case 'variable': if (n === 'name') return o.name; if (n === 'value') return o.value; return undefined;
         case 'entry': if (n === 'name' || n === 'key') return o.name; if (n === 'value') return o.value; return undefined;
@@ -4312,7 +4933,7 @@ const PsEval = (() => {
           if (n === 'index') return o.index;
           if (n === 'length') return o.value.length;
           if (n === 'success') return true;
-          if (n === 'groups' && o.cls === 'match') return this.newArr(o.groups.map((g, i) => ({ t: 'obj', cls: 'group', value: g === undefined ? '' : g, index: 0, name: String(i), str: g === undefined ? '' : g })));
+          if (n === 'groups' && o.cls === 'match') return this.newArr(o.groups.map((g, i) => (born({ t: 'obj', cls: 'group', value: g === undefined ? '' : g, index: 0, name: String(i), str: g === undefined ? '' : g }))));
           if (n === 'name') return o.name;
           return undefined;
         case 'encoding':
@@ -4325,21 +4946,21 @@ const PsEval = (() => {
           return undefined;
         case 'stringbuilder': if (n === 'length') return o.s.length; return undefined;
         case 'aes': {
-          if (n === 'key') return o.key ? { t: 'bytes', b: o.key } : undefined;
-          if (n === 'iv') return o.iv ? { t: 'bytes', b: o.iv } : undefined;
-          if (n === 'mode') return o.mode.toUpperCase();
+          if (n === 'key') return o.key ? born({ t: 'bytes', b: o.key }) : undefined;
+          if (n === 'iv') return o.iv ? born({ t: 'bytes', b: o.iv }) : undefined;
+          if (n === 'mode') return o.mode ? o.mode.toUpperCase() : undefined;
           if (n === 'padding') return { pkcs7: 'PKCS7', zeros: 'Zeros', none: 'None', ansix923: 'ANSIX923', iso10126: 'ISO10126' }[o.padding];
           if (n === 'blocksize') return 128;
-          if (n === 'keysize') return o.key ? o.key.length * 8 : 256;
+          if (n === 'keysize') return o.key ? o.key.length * 8 : o.keySize === undefined ? 256 : o.keySize === null ? undefined : o.keySize;
           return undefined;
         }
         case 'securestring': if (n === 'length') return o.plain.length; return undefined;
         case 'netcred':
           if (n === 'password') return o.plain;
           if (n === 'username') return o.user;
-          if (n === 'securepassword') return { t: 'obj', cls: 'securestring', plain: o.plain, str: 'System.Security.SecureString' };
+          if (n === 'securepassword') return born({ t: 'obj', cls: 'securestring', plain: o.plain, str: 'System.Security.SecureString' });
           return undefined;
-        case 'pscred': if (n === 'username') return o.user; if (n === 'password') return { t: 'obj', cls: 'securestring', plain: o.plain, str: 'System.Security.SecureString' }; return undefined;
+        case 'pscred': if (n === 'username') return o.user; if (n === 'password') return born({ t: 'obj', cls: 'securestring', plain: o.plain, str: 'System.Security.SecureString' }); return undefined;
         case 'regex': return undefined;
         default: return undefined;
       }
@@ -4348,17 +4969,38 @@ const PsEval = (() => {
     setMember(o, name, v, node) {
       const n = lower(name);
       if (isT(o, 'hash')) { this.hashSet(o, name, v); return; }
+      this.touch(o);
       if (isT(o, 'obj')) {
         if (o.cls === 'aes') {
-          if (isUnk(v)) { if (n === 'key') o.key = null; if (n === 'iv') o.iv = null; return; }
-          if (n === 'key') { o.key = this.bytesOf(v); return; }
-          if (n === 'iv') { o.iv = this.bytesOf(v); return; }
-          if (n === 'mode') { o.mode = lower(this.castTo('security.cryptography.ciphermode', v)); return; }
-          if (n === 'padding') { o.padding = lower(this.castTo('security.cryptography.paddingmode', v)); return; }
+          // (A value not known: what it sets is not known. Setting the key
+          // or block size makes a new key or IV, as .NET does.)
+          if (n === 'key') { o.key = isUnk(v) ? null : this.bytesOf(v); return; }
+          if (n === 'iv') { o.iv = isUnk(v) ? null : this.bytesOf(v); return; }
+          if (n === 'mode') { o.mode = isUnk(v) ? null : lower(this.castTo('security.cryptography.ciphermode', v)); return; }
+          if (n === 'padding') { o.padding = isUnk(v) ? null : lower(this.castTo('security.cryptography.paddingmode', v)); return; }
+          if (n === 'keysize') { o.key = null; o.keySize = isUnk(v) ? null : toInt(v); this.mayThrow(); return; }
+          if (n === 'blocksize') { o.iv = null; if (isUnk(v) || toInt(v) !== 128) { o.mode = null; this.mayThrow(); } return; }
+          if (n === 'feedbacksize') { this.mayThrow(); return; }
+          this.loseObj(o, true);
           return;
         }
-        if (o.cls === 'stream' && n === 'position') { if (!isUnk(v)) o.pos = toInt(v); return; }
-        if (o.cls === 'variable' && n === 'value') { this.setVar(o.id, v, o.scope || this.global, null); o.value = v; }
+        if (o.cls === 'stream' && n === 'position') { if (!isUnk(v)) o.pos = toInt(v); else this.loseObj(o, true); return; }
+        if (o.cls === 'variable' && n === 'value') { this.setVar(o.id, v, o.scope || this.global, null); o.value = v; return; }
+        // (`$sb.Length = $sb.Length - 1`: the trailing separator cut; a
+        // longer length pads with NUL.)
+        if (o.cls === 'stringbuilder' && (n === 'length' || n === 'capacity')) {
+          if (isUnk(v)) { this.loseObj(o, true); return; }
+          const len = toInt(v);
+          if (n === 'capacity') { if (len < o.s.length) netError('StringBuilder.Capacity: less than the current length'); return; }
+          if (len < 0) netError('StringBuilder.Length: less than zero');
+          if (len > this.b.maxString) fail();
+          const t = len <= o.s.length ? o.s.slice(0, len) : o.s + '\0'.repeat(len - o.s.length);
+          this.grow(o.s, t);
+          o.s = t;
+          return;
+        }
+        // (Any other property written: the object is not followed after.)
+        this.loseObj(o, true);
       }
     }
 
@@ -4373,7 +5015,7 @@ const PsEval = (() => {
     }
 
     index(o, ix) {
-      if (o === null) return null;
+      if (o === null) netError('Cannot index into a null array');
       // Reading a long string built by `+` makes the engine flatten it:
       // the clock is read after.
       if (typeof o === 'string' && o.length >= 4096) { this.b.work(64); try { return this.index0(o, ix); } finally { this.b.check(); } }
@@ -4400,7 +5042,7 @@ const PsEval = (() => {
       if (isT(o, 'obj') && o.cls === 'members') {
         const i = toInt(ix);
         if (!(i >= 0 && i < o.names.length)) fail();
-        return { t: 'obj', cls: 'member', name: o.names[i], str: o.names[i] };
+        return born({ t: 'obj', cls: 'member', name: o.names[i], str: o.names[i] });
       }
       if (isT(o, 'obj') || isT(o, 'sb')) fail();
       const list = items(ix);
@@ -4421,9 +5063,9 @@ const PsEval = (() => {
         const t = this.ev(node.obj, scope);
         const name = this.memberNameOf(node.name, scope);
         const args = this.argValues(node.args, scope);
-        if (!isT(t, 'type') || name === null) return unk(node);
+        if (!isT(t, 'type') || name === null) return unkOut(node);
         const r = this.callStatic(t.name, lower(name), args, node, scope);
-        return r === undefined ? unk(node) : r;
+        return r === undefined ? unkOut(node) : r;
       }
       const o = this.ev(node.obj, scope);
       const h = this.tmp(o);
@@ -4432,9 +5074,19 @@ const PsEval = (() => {
         name = this.memberNameOf(node.name, scope);
         args = this.argValues(node.args, scope);
       } finally { this.untmp(h); }
-      if (name === null || isUnk(o) || isT(o, 'part')) return unk(node);
-      const r = this.callMethod(o, lower(name), args, node, scope);
-      return r === undefined ? unk(node) : r;
+      if (name === null && (isT(o, 'arr') || isT(o, 'bytes') || isT(o, 'hash') || isT(o, 'obj'))) this.loseObj(o, true);
+      if (name === null || isUnk(o) || isT(o, 'part')) return unkOut(node);
+      if (o === null) netError('You cannot call a method on a null-valued expression');
+      const n = lower(name);
+      const r = this.callMethod(o, n, args, node, scope);
+      // (A method not followed, which may change what it is called on.)
+      if (r === undefined && (isT(o, 'arr') || isT(o, 'bytes') || isT(o, 'hash') || isT(o, 'obj')) && !PURE_METHODS.has(n)) {
+        // (An ArrayList's that returns nothing: nothing written.)
+        const v = isT(o, 'arr') && o.list && LIST_VOID.has(n);
+        this.loseObj(o, true);
+        if (v) return VOID;
+      }
+      return r === undefined ? unkOut(node) : r;
     }
 
     argValues(list, scope) {
@@ -4457,6 +5109,9 @@ const PsEval = (() => {
       if (!this.known(args)) {
         // The code a script block or InvokeScript would run is still read.
         if (isT(o, 'obj') && o.cls === 'invokecmd') return undefined;
+        // (A method that may change what it is called on, given what is
+        // not known: what it holds is not known now.)
+        if ((isT(o, 'arr') || isT(o, 'bytes') || isT(o, 'hash') || isT(o, 'obj')) && !PURE_METHODS.has(n)) this.loseObj(o, true);
         return undefined;
       }
       if (typeof o === 'string') {
@@ -4468,22 +5123,26 @@ const PsEval = (() => {
         return undefined;
       }
       if (isT(o, 'char')) return undefined;
+      // (A method that may change what it is called on.)
+      if ((isT(o, 'arr') || isT(o, 'bytes') || isT(o, 'hash') || isT(o, 'obj')) && !PURE_METHODS.has(n)) this.touch(o);
       if (isT(o, 'arr') || isT(o, 'bytes')) return this.arrayMethod(o, n, args, node, scope);
       if (isT(o, 'hash')) {
-        if (n === 'add' && args.length === 2) { if (o.m.has(this.hashKey(args[0]))) fail(); this.hashSet(o, args[0], args[1]); return VOID; }
+        if (n === 'add' && args.length === 2) { if (o.m.has(this.hashKey(args[0]))) netError('Hashtable.Add: item has already been added'); this.hashSet(o, args[0], args[1]); return VOID; }
         if (n === 'containskey' && args.length === 1) return o.m.has(this.hashKey(args[0]));
         if (n === 'remove' && args.length === 1) { o.m.delete(this.hashKey(args[0])); return VOID; }
         if (n === 'item' && args.length === 1) return this.hashGet(o, args[0]);
         return undefined;
       }
       if (isT(o, 'sb')) {
-        if (n === 'invoke' || n === 'invokereturnasis') return this.callSbValue(o, args, scope, node);
+        // (`.Invoke()` and `.InvokeReturnAsIs()` end the block at its first
+        // error and throw it to the caller, as a `try` would.)
+        if (n === 'invoke' || n === 'invokereturnasis') return this.invokeGuarded(o, args, scope, node);
         if (n === 'getnewclosure') return o;
         return undefined;
       }
       if (isT(o, 'obj')) return this.objMethod(o, n, args, node, scope);
       if (isT(o, 'type') && n === 'getmembers' && args.length === 0 && o.name === 'runtime.interopservices.marshal') {
-        return { t: 'obj', cls: 'members', names: MARSHAL_MEMBERS, str: 'System.Reflection.MemberInfo[]' };
+        return born({ t: 'obj', cls: 'members', names: MARSHAL_MEMBERS, str: 'System.Reflection.MemberInfo[]' });
       }
       return undefined;
     }
@@ -4497,14 +5156,16 @@ const PsEval = (() => {
       switch (n) {
         case 'tochararray': {
           const st = a.length ? I(a[0]) : 0, len = a.length > 1 ? I(a[1]) : s.length - st;
-          if (st < 0 || len < 0 || st + len > s.length) fail();
+          if (a.length === 1) fail();
+          if (st < 0 || len < 0 || st + len > s.length) netError('ToCharArray: argument out of range');
           return this.castArray('char', s.substr(st, len));
         }
-        case 'chars': case 'get_chars': { const i = I(a[0]); if (i < 0 || i >= s.length) fail(); return ch(s.charCodeAt(i)); }
+        case 'chars': case 'get_chars': { const i = I(a[0]); if (i < 0 || i >= s.length) netError('Chars: index out of range'); return ch(s.charCodeAt(i)); }
         case 'substring': {
+          if (a.length < 1 || a.length > 2) fail();
           const st = I(a[0]);
           const len = a.length > 1 ? I(a[1]) : s.length - st;
-          if (st < 0 || len < 0 || st + len > s.length) fail();
+          if (st < 0 || len < 0 || st + len > s.length) netError('Substring: argument out of range');
           return s.substr(st, len);
         }
         case 'replace': {
@@ -4533,7 +5194,8 @@ const PsEval = (() => {
         case 'padleft': case 'padright': {
           const w = I(a[0]);
           const c = a.length > 1 ? S(a[1]) : ' ';
-          if (w < 0 || c.length !== 1) fail();
+          if (c.length !== 1) fail();
+          if (w < 0) netError('PadLeft: totalWidth is negative');
           if (w > max) fail();
           this.b.work(w);
           return n === 'padleft' ? s.padStart(w, c) : s.padEnd(w, c);
@@ -4541,6 +5203,9 @@ const PsEval = (() => {
         case 'indexof': case 'lastindexof': {
           const x = S(a[0]);
           if (/[^\x00-\x7f]/.test(x) && !isT(a[0], 'char')) fail();
+          // (A start or a count past the string: .NET throws.)
+          if (a.length > 2 || (n === 'lastindexof' && a.length > 1)) fail();
+          if (a.length > 1) { const st = I(a[1]); if (st < 0 || st > s.length) netError('IndexOf: startIndex out of range'); }
           this.b.work(s.length);
           if (n === 'indexof') return s.indexOf(x, a.length > 1 ? I(a[1]) : 0);
           return a.length > 1 ? ScriptEval.lastIndex(s, x, I(a[1])) : ScriptEval.lastIndex(s, x);
@@ -4550,14 +5215,14 @@ const PsEval = (() => {
         case 'endswith': return s.endsWith(S(a[0]));
         case 'insert': {
           const i = I(a[0]), x = S(a[1]);
-          if (i < 0 || i > s.length) fail();
+          if (i < 0 || i > s.length) netError('Insert: startIndex out of range');
           if (s.length + x.length > max) fail();
           return s.slice(0, i) + x + s.slice(i);
         }
         case 'remove': {
           const i = I(a[0]);
           const len = a.length > 1 ? I(a[1]) : s.length - i;
-          if (i < 0 || len < 0 || i + len > s.length) fail();
+          if (i < 0 || len < 0 || i + len > s.length) netError('Remove: argument out of range');
           return s.slice(0, i) + s.slice(i + len);
         }
         case 'clone': return s;
@@ -4651,7 +5316,7 @@ const PsEval = (() => {
           this.slots(1);
           this.store(undefined, a[0]);
           o.a.push(a[0]);
-          return o.a.length - 1;
+          return o.generic ? VOID : o.a.length - 1;
         }
         case 'addrange': {
           if (!isT(o, 'arr') || !o.list) fail();
@@ -4667,13 +5332,14 @@ const PsEval = (() => {
         case 'insert': {
           if (!isT(o, 'arr') || !o.list) fail();
           const i = toInt(a[0]);
-          if (i < 0 || i > o.a.length || o.a.length >= MAX_ARRAY) fail();
+          if (o.a.length >= MAX_ARRAY) fail();
+          if (i < 0 || i > o.a.length) netError('Insert: index out of range');
           this.b.work(o.a.length);
           this.slots(1);
           o.a.splice(i, 0, a[1]);
           return VOID;
         }
-        case 'removeat': if (isT(o, 'arr') && o.list) { const i = toInt(a[0]); if (i < 0 || i >= o.a.length) fail(); this.b.work(o.a.length); o.a.splice(i, 1); return VOID; } return undefined;
+        case 'removeat': if (isT(o, 'arr') && o.list) { const i = toInt(a[0]); if (i < 0 || i >= o.a.length) netError('RemoveAt: index out of range'); this.b.work(o.a.length); o.a.splice(i, 1); return VOID; } return undefined;
         case 'clear': if (isT(o, 'arr') && o.list) { o.a.length = 0; return VOID; } return undefined;
         default: return undefined;
       }
@@ -4691,14 +5357,14 @@ const PsEval = (() => {
           if ((n === 'getcommand' || n === 'getcmdlet' || n === 'getcommandname') && a.length >= 1) {
             const r = this.findCommands(S(a[0]));
             if (!r || r.length !== 1) return undefined;
-            return n === 'getcommandname' ? r[0] : { t: 'obj', cls: 'command', name: r[0], str: r[0] };
+            return n === 'getcommandname' ? r[0] : born({ t: 'obj', cls: 'command', name: r[0], str: r[0] });
           }
           return undefined;
         case 'psvariables':
           if ((n === 'get' || n === 'getvalue') && a.length === 1) {
             const id = lower(S(a[0]));
             const v = this.readVar(id, scope, node);
-            return n === 'getvalue' ? v : { t: 'obj', cls: 'variable', id, name: S(a[0]), value: v, str: 'System.Management.Automation.PSVariable' };
+            return n === 'getvalue' ? v : born({ t: 'obj', cls: 'variable', id, name: S(a[0]), value: v, str: 'System.Management.Automation.PSVariable' });
           }
           if (n === 'set' && a.length === 2) { this.setVar(lower(S(a[0])), a[1], scope, null); return VOID; }
           return undefined;
@@ -4767,7 +5433,7 @@ const PsEval = (() => {
           if (n === 'createdecryptor') {
             const key = a.length >= 1 ? this.bytesOf(a[0]) : o.key;
             const iv = a.length >= 2 ? this.bytesOf(a[1]) : o.iv;
-            return { t: 'obj', cls: 'transform', key, iv, mode: o.mode, padding: o.padding, str: 'System.Security.Cryptography.ICryptoTransform' };
+            return born({ t: 'obj', cls: 'transform', key, iv, mode: o.mode, padding: o.padding, str: 'System.Security.Cryptography.ICryptoTransform' });
           }
           if (n === 'dispose' || n === 'clear') return VOID;
           return undefined;
@@ -4782,9 +5448,9 @@ const PsEval = (() => {
           if (n === 'dispose') return VOID;
           return undefined;
         }
-        case 'pscred': if (n === 'getnetworkcredential') return { t: 'obj', cls: 'netcred', user: o.user, plain: o.plain, str: 'System.Net.NetworkCredential' }; return undefined;
+        case 'pscred': if (n === 'getnetworkcredential') return born({ t: 'obj', cls: 'netcred', user: o.user, plain: o.plain, str: 'System.Net.NetworkCredential' }); return undefined;
         case 'regex': {
-          const r = { t: 'obj', cls: 'regex', pat: o.pat };
+          const r = born({ t: 'obj', cls: 'regex', pat: o.pat });
           if (n === 'matches' || n === 'match' || n === 'replace' || n === 'split' || n === 'ismatch') return this.callStatic('text.regularexpressions.regex', n, [a[0], r.pat].concat(a.slice(1)), node, scope);
           return undefined;
         }
@@ -4814,6 +5480,7 @@ const PsEval = (() => {
       if (!isT(o, 'obj') || o.cls !== 'stream') fail();
       const b = this.streamBytes(o);
       const rest = b.subarray(Math.min(o.pos, b.length));
+      this.touch(o);
       o.pos = b.length;
       return rest;
     }
@@ -4835,6 +5502,7 @@ const PsEval = (() => {
           if (off < 0 || cnt < 0 || off + cnt > buf.b.length) fail();
           const b = this.streamBytes(o);
           const k = Math.max(0, Math.min(cnt, b.length - o.pos));
+          this.touch(buf);
           buf.b.set(b.subarray(o.pos, o.pos + k), off);
           o.pos += k;
           this.b.work(k);
@@ -4855,6 +5523,7 @@ const PsEval = (() => {
     }
 
     writeStream(d, b) {
+      this.touch(d);
       const need = d.pos + b.length;
       if (need > this.maxBytes()) fail();
       if (need > d.data.length) {
@@ -4934,8 +5603,8 @@ const PsEval = (() => {
         case 'text.regularexpressions.regex': return this.regexStatic(n, a, node);
         case 'array':
           if (n === 'reverse' && a.length === 1) {
-            if (isT(a[0], 'arr')) { this.b.work(a[0].a.length); a[0].a.reverse(); return VOID; }
-            if (isT(a[0], 'bytes')) { this.b.work(a[0].b.length); a[0].b.reverse(); return VOID; }
+            if (isT(a[0], 'arr')) { this.touch(a[0]); this.b.work(a[0].a.length); a[0].a.reverse(); return VOID; }
+            if (isT(a[0], 'bytes')) { this.touch(a[0]); this.b.work(a[0].b.length); a[0].b.reverse(); return VOID; }
             fail();
           }
           if (n === 'indexof' && a.length === 2) return this.arrayMethod(a[0], 'indexof', [a[1]], node, scope);
@@ -4976,7 +5645,7 @@ const PsEval = (() => {
           const p = a[0];
           if (/^securestringto/.test(n)) {
             if (!isT(p, 'obj') || p.cls !== 'securestring') fail();
-            return { t: 'obj', cls: 'pointer', plain: p.plain, str: 'System.IntPtr' };
+            return born({ t: 'obj', cls: 'pointer', plain: p.plain, str: 'System.IntPtr' });
           }
           if (/^ptrtostring/.test(n)) {
             if (!isT(p, 'obj') || p.cls !== 'pointer') return undefined;
@@ -5085,7 +5754,7 @@ const PsEval = (() => {
         else if (o !== 'none' && o !== '0' && o !== 'cultureinvariant') fail();
       }
       const r = this.regex(pat, !icase);
-      const asMatch = (m) => ({ t: 'obj', cls: 'match', value: m[0], index: m.index, groups: Array.from(m), str: m[0] });
+      const asMatch = (m) => (born({ t: 'obj', cls: 'match', value: m[0], index: m.index, groups: Array.from(m), str: m[0] }));
       if (n === 'ismatch') return this.regexCall(r, s, () => { r.re.lastIndex = 0; return r.re.test(s); });
       if (n === 'matches' || n === 'match') {
         let ms = [];
@@ -5100,7 +5769,7 @@ const PsEval = (() => {
           ms = ms.slice().reverse();
           if (n === 'match') ms = ms.slice(0, 1);
         }
-        if (n === 'match') return ms.length ? asMatch(ms[0]) : { t: 'obj', cls: 'match', value: '', index: 0, groups: [''], str: '' };
+        if (n === 'match') return ms.length ? asMatch(ms[0]) : born({ t: 'obj', cls: 'match', value: '', index: 0, groups: [''], str: '' });
         this.b.work(ms.length);
         this.slots(ms.length * 8);
         return this.newArr(ms.map(asMatch));
@@ -5123,7 +5792,7 @@ const PsEval = (() => {
       }
       if (!this.known(a)) return undefined;
       switch (t) {
-        case 'net.webclient': return { t: 'obj', cls: 'host', name: 'System.Net.WebClient' };
+        case 'net.webclient': return born({ t: 'obj', cls: 'host', name: 'System.Net.WebClient' });
         case 'io.memorystream': {
           if (!a.length) return this.memStream(null);
           const b = this.bytesOf(a[0]);
@@ -5136,13 +5805,13 @@ const PsEval = (() => {
           // Streams over streams: a few deep at most (each is read by
           // reading the one under it).
           if ((src.depth || 0) >= 8) fail();
-          return { t: 'obj', cls: 'stream', kind: t.endsWith('gzipstream') ? 'gzip' : 'deflate', src, depth: (src.depth || 0) + 1, pos: 0, str: t.endsWith('gzipstream') ? 'System.IO.Compression.GZipStream' : 'System.IO.Compression.DeflateStream' };
+          return born({ t: 'obj', cls: 'stream', kind: t.endsWith('gzipstream') ? 'gzip' : 'deflate', src, depth: (src.depth || 0) + 1, pos: 0, str: t.endsWith('gzipstream') ? 'System.IO.Compression.GZipStream' : 'System.IO.Compression.DeflateStream' });
         }
         case 'security.cryptography.cryptostream': {
           const src = a[0], xf = a[1];
           if (!isT(src, 'obj') || src.cls !== 'stream' || !isT(xf, 'obj') || xf.cls !== 'transform') return undefined;
           if ((src.depth || 0) >= 8) fail();
-          return { t: 'obj', cls: 'stream', kind: 'crypto', src, xf, depth: (src.depth || 0) + 1, pos: 0, str: 'System.Security.Cryptography.CryptoStream' };
+          return born({ t: 'obj', cls: 'stream', kind: 'crypto', src, xf, depth: (src.depth || 0) + 1, pos: 0, str: 'System.Security.Cryptography.CryptoStream' });
         }
         case 'io.streamreader': {
           const src = a[0];
@@ -5150,23 +5819,23 @@ const PsEval = (() => {
           let enc = null;
           if (a.length > 1 && isT(a[1], 'obj') && a[1].cls === 'encoding') enc = a[1].enc;
           else if (a.length > 1 && typeof a[1] !== 'boolean') return undefined;
-          return { t: 'obj', cls: 'reader', stream: src, enc, str: 'System.IO.StreamReader' };
+          return born({ t: 'obj', cls: 'reader', stream: src, enc, str: 'System.IO.StreamReader' });
         }
         case 'text.stringbuilder': {
           const s = a.length && typeof a[0] === 'string' ? a[0] : '';
-          return { t: 'obj', cls: 'stringbuilder', s, str: 'System.Text.StringBuilder' };
+          return born({ t: 'obj', cls: 'stringbuilder', s, str: 'System.Text.StringBuilder' });
         }
         case 'security.cryptography.aesmanaged': case 'security.cryptography.aescryptoserviceprovider': case 'security.cryptography.rijndaelmanaged': case 'security.cryptography.aescng':
-          return { t: 'obj', cls: 'aes', key: null, iv: null, mode: 'cbc', padding: 'pkcs7', str: 'System.Security.Cryptography.AesManaged' };
+          return born({ t: 'obj', cls: 'aes', key: null, iv: null, mode: 'cbc', padding: 'pkcs7', str: 'System.Security.Cryptography.AesManaged' });
         case 'net.networkcredential': {
           const ss = a[1];
-          if (a.length === 2 && isT(ss, 'obj') && ss.cls === 'securestring') return { t: 'obj', cls: 'netcred', user: this.str(a[0]), plain: ss.plain, str: 'System.Net.NetworkCredential' };
-          if (a.length === 2 && typeof ss === 'string') return { t: 'obj', cls: 'netcred', user: this.str(a[0]), plain: ss, str: 'System.Net.NetworkCredential' };
+          if (a.length === 2 && isT(ss, 'obj') && ss.cls === 'securestring') return born({ t: 'obj', cls: 'netcred', user: this.str(a[0]), plain: ss.plain, str: 'System.Net.NetworkCredential' });
+          if (a.length === 2 && typeof ss === 'string') return born({ t: 'obj', cls: 'netcred', user: this.str(a[0]), plain: ss, str: 'System.Net.NetworkCredential' });
           return undefined;
         }
         case 'management.automation.pscredential': {
           const ss = a[1];
-          if (a.length === 2 && isT(ss, 'obj') && ss.cls === 'securestring') return { t: 'obj', cls: 'pscred', user: this.str(a[0]), plain: ss.plain, str: 'System.Management.Automation.PSCredential' };
+          if (a.length === 2 && isT(ss, 'obj') && ss.cls === 'securestring') return born({ t: 'obj', cls: 'pscred', user: this.str(a[0]), plain: ss.plain, str: 'System.Management.Automation.PSCredential' });
           return undefined;
         }
         case 'string': {
@@ -5184,10 +5853,12 @@ const PsEval = (() => {
         case 'collections.arraylist': case 'collections.generic.list[string]': case 'collections.generic.list[object]': case 'collections.generic.list[char]': case 'collections.generic.list[byte]': case 'collections.generic.list[int]': {
           const r = this.newArr([]);
           r.list = true;
+          // (A List<T>'s Add returns nothing; an ArrayList's, the index.)
+          if (t !== 'collections.arraylist') r.generic = true;
           return r;
         }
-        case 'collections.hashtable': { this.slots(8); return { t: 'hash', m: new Map() }; }
-        case 'text.regularexpressions.regex': return { t: 'obj', cls: 'regex', pat: this.str(a[0]), str: this.str(a[0]) };
+        case 'collections.hashtable': { this.slots(8); return born({ t: 'hash', m: new Map() }); }
+        case 'text.regularexpressions.regex': return born({ t: 'obj', cls: 'regex', pat: this.str(a[0]), str: this.str(a[0]) });
         default: return undefined;
       }
     }
@@ -5196,7 +5867,8 @@ const PsEval = (() => {
     // script (read when it is made, run when it is called).
     scriptBlockFrom(code, node, kind) {
       const prog = this.parseLayer(code);
-      if (!prog) return undefined;
+      // (Code part of which did not read: Create may throw.)
+      if (!prog || prog.opaques) { this.mayThrow(); return undefined; }
       this.noteAssigned(prog);
       const layer = this.recordLayer(node, code, kind, true, prog);
       return { t: 'sb', body: prog.body, params: null, code, layer, prog, src: code };
@@ -5288,15 +5960,21 @@ const PsEval = (() => {
       return { named, rest, unknownParam, get: (k) => (named.has(k) ? named.get(k).v : undefined), node: (k) => (named.has(k) ? named.get(k).node : null) };
     }
 
-    // The command a name stands for: a function of the script's, an alias
-    // (the script's or PowerShell's), a cmdlet, or a program.
+    // The command a name stands for, in PowerShell's order: an alias (the
+    // script's or PowerShell's: `function ft` is not called by `ft`, which
+    // is Format-Table), a function of the script's, a cmdlet, a program.
     resolveName(name, scope) {
       let n = lower(name);
-      for (let hop = 0; hop < 8; hop++) {
+      for (let hop = 0; ; hop++) {
+        const a = this.aliasOf(n, scope);
+        // (An alias arms, a loop or a `try` may have set or removed: what
+        // the name runs is not known.)
+        if (a === ALIAS_UNKNOWN) return { fn: UNKNOWN_FN };
+        // (Aliases that come back to one already met: no command.)
+        if (a && (a === lower(name) || hop >= 8)) return { key: '' };
+        if (a && a !== n) { n = a; continue; }
         const fn = this.lookupFn(n, scope);
         if (fn) return { fn };
-        const a = this.aliases.get(n);
-        if (a) { n = a; continue; }
         break;
       }
       const key = ALIASES.get(n) || commandKey(n);
@@ -5330,16 +6008,40 @@ const PsEval = (() => {
       if (name !== null && name.length > 1024) { this.b.work(name.length); name = null; }
       // Code from outside the script dot-sourced into it (`. $x`,
       // `. .\lib.ps1`) or a module imported may set any variable.
-      if (name === null) { out.unk = true; if (node.invoke === '.') this.opaque(); else this.unfollowed++; return; }
+      if (name === null) { out.unk = true; this.mayThrow(); this.loseReach(args, input); if (node.invoke === '.') this.opaque(); else this.unfollowed++; return; }
       const r = this.resolveName(name, scope);
       if (r.fn) { this.callFn(r.fn, args, input, scope, out, node); return; }
       const impl = CMDLET_IMPL.get(r.key) || NATIVE.get(r.key);
       if (!impl) {
         out.unk = true;
+        this.mayThrow();
+        // (A command not followed, handed the script's objects, may change
+        // them: Add-Member, a script of its own. Not those that only read
+        // or write out what they are given.)
+        if (!READS_ONLY.has(r.key)) this.loseReach(args, input);
         if (node.invoke === '.' || /\.ps[md]?1$/i.test(name) || r.key === 'import-module') this.opaque();
         return;
       }
       impl.call(this, { node, scope, args, input, out, name: r.key });
+      // (A cmdlet's errors that do not end it, not followed here: under
+      // -ErrorAction Stop or $ErrorActionPreference Stop, or either not
+      // known, one may have been raised.)
+      if (this.cmdStop(args, scope) !== false) this.mayThrow();
+    }
+
+    // Does a cmdlet call raise its errors that do not end it (`-ErrorAction
+    // Stop`, or $ErrorActionPreference Stop)? true, false, or null (not
+    // known).
+    cmdStop(args, scope) {
+      for (let i = 0; i < args.length; i++) {
+        const p = args[i].param;
+        if (p === undefined || !EA_PARAM.test(p)) continue;
+        const v = args[i].colon ? args[i].v : (args[i + 1] && args[i + 1].param === undefined ? args[i + 1].v : undefined);
+        if (typeof v === 'number') return v === 1;
+        if (typeof v === 'string') return /^\s*(?:stop|1)\s*$/i.test(v);
+        return null;
+      }
+      return this.eapStop(scope);
     }
 
     noteName(node, name) {
@@ -5353,15 +6055,59 @@ const PsEval = (() => {
     // ── Functions and script blocks ──
 
     callFn(fn, args, input, scope, out, node) {
+      // (A function not known: what it does is not followed.)
+      if (fn === UNKNOWN_FN) { if (out) out.unk = true; this.mayThrow(); this.havocAll(scope); return; }
       fn.calls++;
-      if (fn.maybe) { if (out) out.unk = true; return; }
+      // (One of several functions, or none, arms left under the name: each
+      // runs as an arm; none is a command not found, an error.)
+      if (fn.alts) {
+        if (out) out.unk = true;
+        if (fn.alts.includes(null)) this.mayThrow();
+        const arms = fn.alts.filter(Boolean).map(f => ({ k: 'callfn', fn: f, args, input, node }));
+        if (arms.length) this.branchUnknown(arms, fn.alts.includes(null), scope, out);
+        return;
+      }
+      if (fn.maybe) {
+        // (A function a loop cut short may have defined: it, or the one
+        // before it, ran.)
+        if (out) out.unk = true;
+        this.branchUnknown([{ k: 'callfn', fn: Object.assign({}, fn, { maybe: false }), args, input, node }].concat(fn.prev ? [{ k: 'callfn', fn: fn.prev, args, input, node }] : []), !fn.prev, scope, out);
+        return;
+      }
       const body = fn.body;
       const params = fn.params || body.params || [];
-      this.invokeBody(body.body, params, args, input, scope, out, node, false, fn.filter, null);
+      this.invokeBody(body.body, params, args, input, scope, out, node, false, fn.filter, fn.sb || null);
     }
 
     invokeSb(sb, args, input, scope, out, node, dot) {
       this.invokeBody(sb.body, sb.params || [], args, input, scope, out, node, dot, false, sb);
+    }
+
+    // `$sb.Invoke(…)`: the block ends at its first error, which the
+    // caller's statement then has (NetError). Where it may have thrown
+    // without the evaluation following it, it may have ended there: what
+    // it changed is not known on that way (`forgetCatchArm`), and its
+    // value is not known.
+    invokeGuarded(sb, args, scope, node) {
+      const t0 = this.thrown, outer = this.track;
+      const w = { vars: new Map(), env: new Set(), fns: new Set(), objs: new Set(), n: 0, over: false, start: SERIAL };
+      let v, err = null;
+      this.track = w;
+      this.tryDepth++;
+      try { v = this.callSbValue(sb, args, scope, node); } catch (e) {
+        if (!(e instanceof NetError || e instanceof Thrown)) throw e;
+        err = e;
+      } finally {
+        this.tryDepth--;
+        this.track = outer;
+        if (outer) this.mergeWrites(w, outer);
+      }
+      const may = this.thrown !== t0;
+      // (It may have ended earlier, where the evaluation did not follow a
+      // throw: on that way what it changed is not known.)
+      if (may) this.branchUnknown([{ k: 'catcharm', w, body: EMPTY_BLOCK }], true, scope, null);
+      if (err) throw err instanceof NetError ? err : new NetError('Invoke: the script block threw');
+      return may ? unk(node) : v;
     }
 
     // A script block's value when called with `args` (`$sb.Invoke(…)`).
@@ -5384,6 +6130,8 @@ const PsEval = (() => {
       if (sb && sb.prog) this.currentProg = sb.prog;
       if (sb && sb.layer) { this.layerDepth++; this.layerStack.push(sb.layer); }
       this.callDepth++;
+      const trap = hasTrap(stmts);
+      if (trap) this.traps++;
       try {
         // Parameters: by name, then by position; the rest are $args.
         const names = params.map(p => p.name);
@@ -5408,14 +6156,17 @@ const PsEval = (() => {
         }
         for (const [k, v] of bound) this.setVar(k, v, inner, null);
         if (!dot) this.setVar('args', this.newArr(rest), inner, null);
+        // (-ErrorAction sets $ErrorActionPreference in an advanced
+        // function, which is not told apart here: not known in it.)
+        if (!dot && args.some(x => x.param !== undefined && EA_PARAM.test(x.param))) this.setVar('erroractionpreference', unk(node), inner, null);
         const named = {};
         for (const st of stmts) if (st.k === 'named') named[st.name] = st.body.body;
-        const runAll = (s) => { const r = this.execList(s, inner, out); if (r && r.unknown && out) out.unk = true; return r; };
+        const runAll = (s) => { const r = this.execList(s, inner, out); if (r && r.unknown && out) out.unk = true; this.escapes(r); return r; };
         if (named.begin || named.process || named.end) {
           if (named.begin) runAll(named.begin);
           if (named.process) {
             if (input && input.unk) this.branchUnknown([{ k: 'block', body: named.process }], true, inner, out);
-            else if (input) { for (const x of input.a) { this.b.tick(1); this.put(inner.vars, '_', x); const r = runAll(named.process); if (r && (r.ret || r.exit)) break; } }
+            else if (input) { for (const x of input.a) { this.b.tick(1); this.put(inner.vars, '_', x); const r = runAll(named.process); if (r && r.exit) break; } }
             else runAll(named.process);
           }
           if (named.end) runAll(named.end);
@@ -5436,12 +6187,22 @@ const PsEval = (() => {
         if (e === FAIL || e instanceof Thrown) { this.mayThrow(); if (out) out.unk = true; return; }
         throw e;
       } finally {
+        if (trap) this.traps--;
         this.callDepth--;
         this.depth = d0;
         this.currentProg = savedProg;
         if (sb && sb.layer) { this.layerStack.pop(); this.layerDepth--; }
         if (!dot) this.endScope(inner);
       }
+    }
+
+    // A `break` or `continue` that may leave a function or a script block
+    // (ForEach-Object's too) goes on to the loop or switch around its
+    // call, in its caller: not followed, the evaluation stops there. (With
+    // none around it, it ends the script, as `exit` does.)
+    escapes(r) {
+      if (!r || !this.brkTargets) return;
+      if (kindOf(r) & (K_BRK | K_CONT | K_OTHER)) this.b.stop('model', 'a break or continue leaves a function or script block for a loop around its call, which is not followed');
     }
 
     endScope(s) {
@@ -5461,6 +6222,7 @@ const PsEval = (() => {
         this.put(scope.vars, '_', item);
         const r = this.execList(sb.body, scope, out);
         if (r && r.unknown && out) out.unk = true;
+        this.escapes(r);
         return r;
       } finally {
         this.currentProg = savedProg;
@@ -5485,6 +6247,9 @@ const PsEval = (() => {
     // The layer `code` is, under the layer running now; one per node and
     // code (a loop running the same code is one layer).
     recordLayer(node, code, kind, built, prog, lang) {
+      // (A node the parser did not make, shared and frozen: its layers are
+      // kept in one place of their own.)
+      if (!Object.isExtensible(node)) node = this.sharedHome || (this.sharedHome = {});
       if (!node.layers) node.layers = [];
       const seen = node.layers.find(l => l.code.length === code.length && l.code === code);
       if (seen) return seen;
@@ -5509,7 +6274,9 @@ const PsEval = (() => {
         return;
       }
       const prog = this.parseLayer(code);
-      if (!prog) { if (out) out.unk = true; this.opaque(); return; }
+      // (Code the parser could not read: PowerShell may not read it either,
+      // and Invoke-Expression throws.)
+      if (!prog) { if (out) out.unk = true; this.opaque(); this.mayThrow(); return; }
       this.noteAssigned(prog);
       const layer = this.recordLayer(node, code, kind, built, prog);
       const savedProg = this.currentProg;
@@ -5518,20 +6285,26 @@ const PsEval = (() => {
       this.layerStack.push(layer);
       this.currentProg = prog;
       let sc = scope;
-      if (fresh) { if (this.track) this.track.over = true; this.global = newScope(null, this); sc = this.global; }
+      if (fresh) { if (this.track) this.track.over = true; this.global = newScope(null, this); sc = this.global; this.freshDepth++; }
       const d0 = this.depth;
+      const trap = hasTrap(prog.body);
+      if (trap) this.traps++;
       try {
+        // (Code part of which did not read: PowerShell may refuse all of
+        // it, and run none. It runs as an arm.)
+        if (prog.opaques) { this.mayThrow(); if (out) out.unk = true; this.branchUnknown([{ k: 'block', body: prog.body }], true, sc, out); return; }
         const r = this.execList(prog.body, sc, out);
         if (r && r.unknown && out) out.unk = true;
       } catch (e) {
         this.depth = d0;
-        if (isStackError(e) || e === FAIL || e instanceof Thrown) { if (out) out.unk = true; return; }
+        if (isStackError(e) || e === FAIL || e instanceof Thrown) { if (out) out.unk = true; if (!isStackError(e)) this.mayThrow(); return; }
         throw e;
       } finally {
+        if (trap) this.traps--;
         this.layerStack.pop();
         this.layerDepth--;
         this.currentProg = savedProg;
-        if (fresh) { this.endScope(this.global); this.global = savedGlobal; }
+        if (fresh) { this.endScope(this.global); this.global = savedGlobal; this.freshDepth--; }
       }
     }
 
@@ -5586,20 +6359,26 @@ const PsEval = (() => {
       const hits = new Set();
       for (const c of CMDLETS) if (wildMatch(lower(c), p, true, this.b)) hits.add(c);
       for (const a of ALIASES.keys()) if (wildMatch(a, p, true, this.b)) hits.add(a);
-      for (const a of this.aliases.keys()) if (wildMatch(a, p, true, this.b)) hits.add(a);
-      for (let s = this.global; s; s = null) if (s.fns) for (const f of s.fns.keys()) if (wildMatch(f, p, true, this.b)) hits.add(f);
+      for (const a of this.aliasKeys.keys()) if (wildMatch(a, p, true, this.b)) hits.add(a);
+      for (let s = this.global; s; s = null) if (s.fns) for (const f of s.fns.keys()) if (typeof f === 'string' && wildMatch(f, p, true, this.b)) hits.add(f);
       return hits.size === 1 ? Array.from(hits) : null;
     }
 
     // Every variable the script can see, unknown (a name the evaluator
     // could not read was set).
     forgetAll(scope) {
+      let changed = false;
       for (let s = scope; s; s = s.parent) {
         const keys = s.vars instanceof Map ? Array.from(s.vars.keys()) : Array.from(new Set([...s.vars.base.keys(), ...s.vars.own.keys()]));
-        this.b.work(keys.length);
-        for (const k of keys) this.put(s.vars, k, unk({ k: 'var', id: k, s: 0, e: 0 }));
+        this.b.tick(keys.length);
+        for (const k of keys) {
+          if (isUnk(s.vars.get(k))) continue;
+          changed = true;
+          this.put(s.vars, k, unk({ k: 'var', id: k, s: 0, e: 0 }));
+        }
       }
       this.tainted = true;
+      return changed;
     }
 
     // A cmd.exe command line PowerShell starts (`cmd /c …`): read by the
@@ -5625,6 +6404,8 @@ const PsEval = (() => {
   const STRING_METHODS = new Set(['tochararray', 'chars', 'substring', 'replace', 'split', 'toupper', 'tolower', 'toupperinvariant',
     'tolowerinvariant', 'trim', 'trimstart', 'trimend', 'padleft', 'padright', 'indexof', 'lastindexof', 'contains', 'startswith',
     'endswith', 'insert', 'remove', 'clone', 'normalize', 'equals', 'tostring', 'getenumerator', 'gethashcode', 'gettype', 'gettypecode']);
+  // An ArrayList's methods that return nothing, not followed.
+  const LIST_VOID = new Set(['remove', 'sort', 'removerange', 'insertrange', 'setrange', 'trimtosize', 'reverse', 'copyto']);
   const ARRAY_METHODS = new Set(['foreach', 'where', 'contains', 'indexof', 'clone', 'getvalue', 'add', 'addrange', 'toarray', 'reverse',
     'insert', 'removeat', 'clear', 'tostring']);
 
@@ -5821,7 +6602,7 @@ const PsEval = (() => {
         const list = hasWild(nm) ? variablesMatching(this, lower(nm), c.scope) : [{ name: nm, value: this.readVar(lower(nm), c.scope, c.node) }];
         for (const e of list) {
           if (b.get('valueonly')) this.emitOne(c.out, e.value === undefined ? unk(c.node) : e.value);
-          else this.emit(c.out, { t: 'obj', cls: 'variable', id: lower(e.name), name: e.name, value: e.value === undefined ? unk(c.node) : e.value, str: 'System.Management.Automation.PSVariable' });
+          else this.emit(c.out, born({ t: 'obj', cls: 'variable', id: lower(e.name), name: e.name, value: e.value === undefined ? unk(c.node) : e.value, str: 'System.Management.Automation.PSVariable' }));
         }
       }
     },
@@ -5842,11 +6623,31 @@ const PsEval = (() => {
     'get-childitem'(c) { itemCmd.call(this, c, 'get'); },
     'get-content'(c) { itemCmd.call(this, c, 'content'); },
     'set-item'(c) { itemCmd.call(this, c, 'set'); },
-    'new-item'(c) { itemCmd.call(this, c, 'set'); },
+    'new-item'(c) { itemCmd.call(this, c, 'set', true); },
     'set-content'(c) { itemCmd.call(this, c, 'set'); },
 
-    'set-alias'(c) { aliasCmd.call(this, c); },
-    'new-alias'(c) { aliasCmd.call(this, c); },
+    'set-alias'(c) { aliasCmd.call(this, c, false); },
+    'new-alias'(c) { aliasCmd.call(this, c, true); },
+    'remove-alias'(c) {
+      const b = this.bind(c.args, { params: ['name', 'scope'], switches: ['force'], pos: ['name'] });
+      aliasRemove.call(this, c, b.get('name'), false, b.named.has('scope') ? b.get('scope') : undefined);
+    },
+    'remove-item'(c) {
+      const b = this.bind(c.args, { params: ['path', 'literalpath', 'filter', 'include', 'exclude'], switches: ['force', 'recurse'], pos: ['path'] });
+      let p = b.get('path');
+      if (p === undefined) p = b.get('literalpath');
+      const am = typeof p === 'string' && /^alias:\\?(.*)$/i.exec(p);
+      if (am) { aliasRemove.call(this, c, am[1], false, undefined); return; }
+      // (A function removed: the name, from the scope that has it, not
+      // known. Anything else is outside the evaluation.)
+      const fm = typeof p === 'string' && /^function:\\?(.*)$/i.exec(p);
+      if (fm) {
+        const id = lower(fm[1]), s = this.fnScope(id, c.scope);
+        // (One in a scope above it too: that one is seen after.)
+        const above = !hasWild(id) && this.lookupFn(id, s.parent);
+        this.setFunction(hasWild(id) || above ? null : id, null, s, true, null);
+      }
+    },
 
     'get-command'(c) {
       const b = this.bind(c.args, { params: ['name', 'commandtype', 'module', 'noun', 'verb'], switches: ['all'], pos: ['name'] });
@@ -5854,14 +6655,14 @@ const PsEval = (() => {
       if (typeof nv !== 'string' || b.unknownParam) { c.out.unk = true; return; }
       const found = this.findCommands(nv);
       if (!found) { c.out.unk = true; return; }
-      for (const n of found) this.emit(c.out, { t: 'obj', cls: 'command', name: n, str: n });
+      for (const n of found) this.emit(c.out, born({ t: 'obj', cls: 'command', name: n, str: n }));
     },
 
     'new-object'(c) {
       const b = this.bind(c.args, { params: ['typename', 'argumentlist', 'comobject', 'property'], switches: ['strict'], pos: ['typename', 'argumentlist'] });
       if (b.named.has('comobject')) {
         const v = b.get('comobject');
-        if (typeof v === 'string') this.emit(c.out, { t: 'obj', cls: 'host', name: v });
+        if (typeof v === 'string') this.emit(c.out, born({ t: 'obj', cls: 'host', name: v }));
         else c.out.unk = true;
         return;
       }
@@ -5882,12 +6683,12 @@ const PsEval = (() => {
       let s = b.get('string');
       if (s === undefined && c.input && !c.input.unk && c.input.a.length === 1) s = c.input.a[0];
       if (typeof s !== 'string') { c.out.unk = true; return; }
-      if (b.get('asplaintext')) { this.emit(c.out, { t: 'obj', cls: 'securestring', plain: s, str: 'System.Security.SecureString' }); return; }
+      if (b.get('asplaintext')) { this.emit(c.out, born({ t: 'obj', cls: 'securestring', plain: s, str: 'System.Security.SecureString' })); return; }
       const k = b.get('key');
       if (k === undefined || isUnk(k)) { c.out.unk = true; return; }
       let plain;
       try { plain = secureStringPlain(s, this.bytesOf(k), this.b); } catch (e) { if (e !== FAIL) throw e; c.out.unk = true; return; }
-      this.emit(c.out, { t: 'obj', cls: 'securestring', plain, str: 'System.Security.SecureString' });
+      this.emit(c.out, born({ t: 'obj', cls: 'securestring', plain, str: 'System.Security.SecureString' }));
     },
 
     'invoke-command'(c) {
@@ -5956,8 +6757,12 @@ const PsEval = (() => {
     let v = b.named.has('value') ? b.get('value') : undefined;
     if (v === undefined && c.input) v = c.input.unk ? unk(c.node) : (c.input.a.length === 1 ? c.input.a[0] : this.newArr(c.input.a.slice()));
     if (v === undefined) v = null;
-    const q = b.get('scope');
-    const target = (typeof q === 'string' && /^(?:global|script|0)$/i.test(q)) ? this.global : c.scope;
+    // (-Scope: Local and 0 are the caller's own, Global and Script the
+    // script's; a number of scopes up, or one not known, is not followed:
+    // the name is not known in any scope it may be.)
+    const q = b.named.has('scope') ? b.get('scope') : 'local';
+    const qs = typeof q === 'string' || typeof q === 'number' ? String(q) : null;
+    const target = qs !== null && /^(?:global|script)$/i.test(qs) ? this.global : qs !== null && /^(?:local|0)$/i.test(qs) ? c.scope : null;
     if (nv === undefined || isUnk(nv) || isT(nv, 'part')) {
       // A name the evaluator cannot read: any variable may have changed.
       this.forgetAll(c.scope);
@@ -5966,6 +6771,7 @@ const PsEval = (() => {
     for (const x of (items(nv) || [nv])) {
       const id = lower(this.str(x));
       if (hasWild(id)) { this.forgetAll(c.scope); continue; }
+      if (!target) { for (let s = c.scope; s; s = s.parent) this.setVar(id, unk(c.node), s, null); continue; }
       this.setVar(id, v, target, null);
     }
     if (b.get('passthru')) c.out.unk = true;
@@ -5973,19 +6779,33 @@ const PsEval = (() => {
 
   // `variable:` / `env:` paths for Get-Item, Get-ChildItem, Get-Content,
   // Set-Item, New-Item, Set-Content. Anything else is a file: unknown.
-  function itemCmd(c, how) {
+  function itemCmd(c, how, isNew) {
     const b = this.bind(c.args, { params: ['path', 'literalpath', 'value', 'name', 'itemtype', 'filter', 'include', 'exclude'], switches: ['force', 'recurse', 'name', 'passthru'], pos: ['path', 'value'] });
     let p = b.get('path');
     if (p === undefined) p = b.get('literalpath');
     // (A path not known, or a function or alias written through the
     // provider: not followed. A file is outside the evaluation.)
-    if (typeof p !== 'string') { if (how !== 'set') c.out.unk = true; else this.unfollowed++; return; }
-    const m = /^(variable|env):\\?(.*)$/i.exec(p);
-    if (!m) {
-      if (how !== 'set') c.out.unk = true;
-      else if (/^(?:function|alias):/i.test(p)) this.unfollowed++;
+    if (typeof p !== 'string') { if (how !== 'set') c.out.unk = true; else { this.unfollowed++; this.setFunction(null, null, c.scope, true, c.node); } return; }
+    const fm = /^function:\\?(.*)$/i.exec(p);
+    if (fm && how === 'set') {
+      let name = fm[1];
+      if (b.named.has('name')) { const nm = b.get('name'); name = typeof nm === 'string' ? (name ? name + '\\' : '') + nm : null; }
+      let v = b.named.has('value') ? b.get('value') : null;
+      if (!b.named.has('value') && c.input) v = c.input.unk ? unk(c.node) : c.input.a[0];
+      const force = b.get('force');
+      this.setFunction(name || null, v, c.scope, !isNew || (force !== undefined && truthy(force) !== false), c.node);
       return;
     }
+    const am = /^alias:\\?(.*)$/i.exec(p);
+    if (am && how === 'set') {
+      let name = am[1];
+      if (b.named.has('name')) { const nm = b.get('name'); name = typeof nm === 'string' ? nm : null; }
+      const v = b.named.has('value') ? b.get('value') : c.input ? (c.input.unk ? null : c.input.a[0]) : null;
+      aliasSet.call(this, c, name, v, isNew && b.get('force') === undefined, undefined);
+      return;
+    }
+    const m = /^(variable|env):\\?(.*)$/i.exec(p);
+    if (!m) { if (how !== 'set') c.out.unk = true; return; }
     const drive = lower(m[1]);
     let rest = m[2];
     if (how === 'set') {
@@ -6011,24 +6831,70 @@ const PsEval = (() => {
     for (const e of list) {
       if (how === 'content') this.emit(c.out, e.value);
       else this.emit(c.out, drive === 'env'
-        ? { t: 'obj', cls: 'entry', name: e.name, value: e.value, str: 'System.Collections.DictionaryEntry' }
-        : { t: 'obj', cls: 'variable', id: lower(e.name), name: e.name, value: e.value, str: 'System.Management.Automation.PSVariable' });
+        ? born({ t: 'obj', cls: 'entry', name: e.name, value: e.value, str: 'System.Collections.DictionaryEntry' })
+        : born({ t: 'obj', cls: 'variable', id: lower(e.name), name: e.name, value: e.value, str: 'System.Management.Automation.PSVariable' }));
     }
   }
 
-  function aliasCmd(c) {
+  // Set-Alias / New-Alias: in the caller's own scope (PowerShell's: a
+  // function's alias is gone when it returns), or the one -Scope names;
+  // a number of scopes up, or a scope not known, is not followed (the
+  // name not known in any scope it may be). New-Alias on one there, or a
+  // name PowerShell has (read-only in pwsh 7, not in 5.1): not known.
+  function aliasCmd(c, isNew) {
     const b = this.bind(c.args, { params: ['name', 'value', 'scope', 'option', 'description'], switches: ['force', 'passthru'], pos: ['name', 'value'] });
-    const n = b.get('name'), v = b.get('value');
-    if (typeof n === 'string' && typeof v === 'string') {
-      if (this.track) this.track.over = true;
-      if (this.aliases.size < 4096) this.aliases.set(lower(n), lower(v));
+    aliasSet.call(this, c, b.get('name'), b.get('value'), isNew && b.get('force') === undefined, b.named.has('scope') ? b.get('scope') : undefined);
+  }
+
+  function aliasSet(c, n, v, failIfThere, q) {
+    if (typeof n !== 'string' || hasWild(n)) { this.b.stop('model', 'an alias whose name is not known was set, which is not followed'); return; }
+    const id = lower(n);
+    const target = typeof v === 'string' && !ALIASES.has(id) ? lower(v) : ALIAS_UNKNOWN;
+    const qs = q === undefined ? 'local' : typeof q === 'string' || typeof q === 'number' ? lower(String(q)).trim() : null;
+    const scopes = qs === 'local' || qs === '0' ? [c.scope] : qs === 'global' || qs === 'script' ? [this.global] : null;
+    if (!scopes) { for (let s = c.scope; s; s = s.parent) this.setAlias(id, ALIAS_UNKNOWN, s); return; }
+    const s = scopes[0];
+    if (failIfThere) {
+      const key = this.aliasKeys.get(id);
+      const e = key && s.fns && s.fns.get(key);
+      if (e && !(e.alias === null && !e.alts && !e.maybe)) { this.setAlias(id, ALIAS_UNKNOWN, s); return; }
+    }
+    this.setAlias(id, target, s);
+  }
+
+  // Remove-Item alias:x / Remove-Alias x: the one the caller sees (or the
+  // one in -Scope's scope); one PowerShell has, or one not known, leaves
+  // the name not known.
+  function aliasRemove(c, n, own, q) {
+    if (typeof n !== 'string' || hasWild(n)) { this.b.stop('model', 'an alias whose name is not known was removed, which is not followed'); return; }
+    const id = lower(n);
+    const unknownAll = () => { for (let s = c.scope; s; s = s.parent) this.setAlias(id, ALIAS_UNKNOWN, s); };
+    let scopes;
+    if (q !== undefined) {
+      const qs = typeof q === 'string' || typeof q === 'number' ? lower(String(q)).trim() : null;
+      if (qs === 'local' || qs === '0') scopes = [c.scope]; else if (qs === 'global' || qs === 'script') scopes = [this.global]; else { unknownAll(); return; }
+    } else if (own) scopes = [c.scope];
+    else { scopes = []; for (let s = c.scope; s; s = s.parent) scopes.push(s); }
+    const key = this.aliasKeys.get(id);
+    for (const s of scopes) {
+      const e = key && s.fns && s.fns.get(key);
+      if (!e || (e.alias === null && !e.alts && !e.maybe)) continue;
+      if (e.alts || e.maybe) { unknownAll(); return; }
+      this.setAlias(id, null, s);
       return;
     }
-    if (this.track) this.track.over = true;
-    if (typeof n === 'string') this.aliases.delete(lower(n));
+    if (ALIASES.has(id)) { unknownAll(); return; }
+    // (None there: an error.)
+    this.mayThrow();
   }
 
   // Programs: powershell.exe and cmd.exe start the next layer.
+  // Cmdlets not followed that do not change the objects they are given.
+  const READS_ONLY = new Set(['write-host', 'out-null', 'write-verbose', 'write-debug', 'write-warning', 'write-error', 'write-information', 'write-progress',
+    'out-host', 'out-file', 'out-default', 'start-sleep', 'format-list', 'format-table', 'format-wide', 'format-custom', 'convertto-json', 'convertto-csv',
+    'convertto-html', 'convertto-xml', 'export-csv', 'export-clixml', 'measure-object', 'sort-object', 'group-object', 'select-string', 'test-path', 'join-path',
+    'split-path', 'resolve-path', 'get-date', 'get-random', 'compare-object', 'add-content', 'invoke-webrequest', 'invoke-restmethod', 'test-connection',
+    'get-process', 'get-service', 'get-wmiobject', 'get-ciminstance', 'get-itemproperty', 'stop-process', 'remove-item', 'copy-item', 'move-item']);
   const NATIVE = new Map(Object.entries({
     powershell(c) {
       const argv = argStrings(this, c.args);
@@ -6121,6 +6987,8 @@ const PsEval = (() => {
   // Variables whose value is the same on every Windows and that are not
   // folders (an expression of them and literals hides what literals alone
   // would; a path glued from a folder and a name is what scripts do).
+  // -ErrorAction, as it may be shortened.
+  const EA_PARAM = /^(?:ea|errora(?:c(?:t(?:i(?:on?)?)?)?)?)$/; /* safeRegex: builtin */
   const FIXED_VARS = new Set(['shellid', 'verbosepreference', 'debugpreference', 'erroractionpreference', 'warningpreference',
     'progresspreference', 'informationpreference', 'confirmpreference', 'maximumdrivecount', '_', 'psitem', 'true', 'false', 'null', 'ofs']);
 
@@ -6398,14 +7266,16 @@ const PsEval = (() => {
         if (!prog) continue;
         vm.currentProg = prog;
         vm.depth = 0;
-        try { vm.execList(prog.body, vm.global, null); } catch (e) { vm.depth = 0; if (e instanceof Thrown || e === FAIL) continue; throw e; }
+        const trap = hasTrap(prog.body);
+        if (trap) vm.traps++;
+        try { vm.execList(prog.body, vm.global, null); } catch (e) { vm.depth = 0; if (e instanceof Thrown || e === FAIL || e instanceof NetError) continue; throw e; } finally { if (trap) vm.traps--; }
       }
       // Functions the script defined and never called: once, with unknown
       // arguments, so what is constant inside them still resolves.
       budget.capped(ScriptEval.VISIT_STEPS, () => {
         if (!vm.global.fns) return;
         for (const fn of vm.global.fns.values()) {
-          if (fn.calls > 0) continue;
+          if (fn.calls > 0 || fn.alts || !fn.body || fn.isAlias) continue;
           const params = fn.params || fn.body.params || [];
           const sink = new Out();
           try { vm.invokeBody(fn.body.body, params, params.map(() => ({ v: unk(null) })), null, vm.global, sink, fn.body, false, false, null); } catch (e) { vm.depth = 0; if (e instanceof BudgetError || isStackError(e)) throw e; }
@@ -6429,7 +7299,7 @@ const PsEval = (() => {
         let text;
         try { text = rw.text(prog, prog.src); } catch (e) { if (e instanceof BudgetError || isStackError(e)) text = prog.src; else throw e; }
         const layers = convertLayers(rw, vm.rootLayers.filter(l => l.prog0 === prog));
-        return { text, layers, resolved: rw.resolved.concat(vm.resolved, layerCodes(layers)), stopped, builtNames: rw.built, counts: { loopsCut: vm.loopsCut } };
+        return { text, layers, resolved: rw.resolved.concat(vm.resolved, layerCodes(layers)), stopped, builtNames: rw.built, counts: { loopsCut: vm.loopsCut, armsSkipped: vm.armsSkipped } };
       });
     } finally { budget.endRewrite(rb); }
   }
@@ -6560,11 +7430,11 @@ Object.assign(EncodedContentDetector.prototype, {
     try {
       results = PsEval.run([text], budget);
     } catch (e) {
-      if (e && e.name === 'AbortError') throw e;
+      this._scriptEvalFault('ps', e, hides);
       return [];
     }
     const r = results[0];
-    if (!r || (r.text === text && !r.layers.length && !r.stopped && !(r.counts && r.counts.loopsCut))) return [];
+    if (!r || (r.text === text && !r.layers.length && !r.stopped && !(r.counts && (r.counts.loopsCut || r.counts.armsSkipped)))) return [];
     return [{
       type: 'script-eval', lang: 'ps', technique: 'PowerShell deobfuscation',
       raw: text, offset: 0, length: text.length,

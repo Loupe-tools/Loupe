@@ -112,8 +112,10 @@ test('JS arms: an object an arm changes is not changed for good (node: h, safe)'
   jsIs("var o = { u: 'safe' };\nwhile (true) {\n  if (WScript.Arguments.length == 0) break;\n  o.u = 'evil';\n  break;\n}\nWScript.Echo('http://' + o.u + '.invalid/');", null);
   // Both arms leave it the same: still known.
   jsIs("var a = ['h'];\nif (WScript.Arguments.length > 0) { a.push('x'); a.pop(); } else { a.reverse(); }\nWScript.Echo('http://' + a.join('') + '.invalid/');", 'http://h.invalid/');
-  // A property only one arm sets: unknown; the others stay.
-  jsIs("var o = { k: 'v', j: 'w' };\nif (WScript.Arguments.length > 0) o.k = 'n';\nWScript.Echo(o.j + (o.k ? '' : ''));", null);
+  // A property only one arm sets: one of the two values; the others stay.
+  // (Both are true: Node prints w.)
+  jsIs("var o = { k: 'v', j: 'w' };\nif (WScript.Arguments.length > 0) o.k = 'n';\nWScript.Echo(o.j + (o.k ? '' : ''));", 'w');
+  jsIs("var o = { k: 'v', j: 'w' };\nif (WScript.Arguments.length > 0) o.k = 'n';\nWScript.Echo('k=' + o.k);", null);
   jsIs("var o = { k: 'v', j: 'w' };\nif (WScript.Arguments.length > 0) o.k = 'n';\nWScript.Echo('j=' + o.j);", 'j=w');
 });
 
