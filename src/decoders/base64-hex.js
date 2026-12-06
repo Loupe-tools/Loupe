@@ -91,7 +91,10 @@ Object.assign(EncodedContentDetector.prototype, {
   //                    accept padding; kept as a param for clarity.)
   //   classify       — fn(rawStripped, matchStart, rawSpan) => candidate
   //                    object or null. Runs all whitelist/entropy checks.
-  _scanWrappedBlocks(text, charClass, minFragmentLen, minStrippedLen, paddingAllowed, classify) {
+  //   lastLine       — the shortest last fragment (default 4) when it is
+  //                    a line of its own: wrapped hex ends with its last
+  //                    byte, two digits on the last line.
+  _scanWrappedBlocks(text, charClass, minFragmentLen, minStrippedLen, paddingAllowed, classify, lastLine) {
     const candidates = [];
     const blockRanges = [];
     if (!text || text.length < minStrippedLen) return { candidates, blockRanges };
@@ -154,7 +157,12 @@ Object.assign(EncodedContentDetector.prototype, {
         const runStart = j;
         while (j < N && isCC(text[j])) j++;
         const runLen = j - runStart;
-        if (runLen < 4) break;
+        if (runLen < 4) {
+          // (A shorter last line, when the caller allows one.)
+          const eol = j >= N || text.charCodeAt(j) === 10 || text.charCodeAt(j) === 13;
+          if (lastLine && runLen >= lastLine && eol) { strippedLen += runLen; lastFragEnd = j; }
+          break;
+        }
         strippedLen += runLen;
         lastFragEnd = j;
 
@@ -391,6 +399,25 @@ Object.assign(EncodedContentDetector.prototype, {
     return bytes ? this._carrierEvidence(bytes) : null;
   },
 
+  // The HIGH_CONFIDENCE_B64 entry a Base64 run starts with. A gzip or
+  // zlib prefix counts only when the stream it starts is sound: its header,
+  // and no deflate error in its first CARRIER_PROBE_IN bytes (what it
+  // inflates to may be anything: shellcode in gzip is still a payload).
+  // Two magic bytes and noise after them are not a stream.
+  _b64Prefix(raw) {
+    const h = EncodedContentDetector.HIGH_CONFIDENCE_B64.find(x => raw.startsWith(x.prefix));
+    if (!h || !/^(?:H4sI|e[JNAF])/.test(h.prefix)) return h || null;
+    if (typeof pako === 'undefined' || typeof Decompressor === 'undefined' || typeof Decompressor.embeddedHeaderLength !== 'function') return h;
+    const k = Math.min(raw.length - raw.length % 4, Math.ceil(CARRIER_PROBE_BYTES / 3) * 4);
+    const bytes = this._decodeBase64(raw.slice(0, k));
+    if (!bytes) return null;
+    const hl = Decompressor.embeddedHeaderLength(bytes, 0, bytes[0] === 0x1F ? 'gzip' : 'zlib');
+    if (hl < 0) return null;
+    const fb = this._finderBudget || this;
+    if ((fb.carrierProbes = (fb.carrierProbes || 0) + 1) > CARRIER_PROBE_MAX) return h;
+    return this._carrierInflateHead(bytes, hl) ? h : null;
+  },
+
   // Evidence for a Base64 run read forwards, else reversed: a reversed
   // Base64 text ends with what the payload starts with, and starts with
   // its padding. { why, reversed } or null.
@@ -517,7 +544,7 @@ Object.assign(EncodedContentDetector.prototype, {
           if (this._isCSSFontData(text, matchStart)) return null;
           if (this._isMIMEBody(text, matchStart, context)) return null;
         }
-        const highConf  = EncodedContentDetector.HIGH_CONFIDENCE_B64.find(h => stripped.startsWith(h.prefix));
+        const highConf  = this._b64Prefix(stripped);
         const psContext = this._isPowerShellEncodedCommand(text, matchStart);
         // Compressed or packed bytes, read forwards or reversed
         // (`_carrierEvidence`), are kept on what they decode to.
@@ -582,7 +609,7 @@ Object.assign(EncodedContentDetector.prototype, {
       }
 
       // Determine confidence BEFORE entropy gate so high-confidence skips it
-      const highConf = EncodedContentDetector.HIGH_CONFIDENCE_B64.find(h => raw.startsWith(h.prefix));
+      const highConf = this._b64Prefix(raw);
       const psContext = this._isPowerShellEncodedCommand(text, offset);
       // Compressed or packed bytes, read forwards or reversed
       // (`_carrierEvidence`), are kept on what they decode to, whatever
@@ -698,7 +725,7 @@ Object.assign(EncodedContentDetector.prototype, {
         if (raw.length >= minLen) continue;
         const offset = rm.index;
         const psContext = this._isPowerShellEncodedCommand(text, offset);
-        const highConf = EncodedContentDetector.HIGH_CONFIDENCE_B64.find(h => raw.startsWith(h.prefix));
+        const highConf = this._b64Prefix(raw);
         // AppleScript rescue: `set <var> to "<base64>"` followed (within
         // ≤ 2 KiB) by a `base64 -D|-d|--decode` pipeline referencing the
         // same var. The AppleScript char-code / property-binding
@@ -812,15 +839,15 @@ Object.assign(EncodedContentDetector.prototype, {
       text, '0-9a-fA-F', whexMinFrag, whexMinStripped, false,
       function classify(stripped, matchStart /*, rawSpan */) {
         if (stripped.length % 2 !== 0) return null;
-        if (!this._bruteforce) {
-          if (this._isHashLength(stripped)) return null;
-          if (this._isGUID(text, matchStart)) return null;
-        }
         const startsWithMZ = /^4d5a/i.test(stripped);
         const startsWithShellcode = /^(fc4883|fc4889|e8[0-9a-f]{6}00|31c0|33c0)/i.test(stripped);
         // Compressed or packed bytes (`_carrierEvidence`) are kept on
-        // what they decode to.
+        // what they decode to, whatever their length (no hash inflates).
         const evidence = (startsWithMZ || startsWithShellcode || this._bruteforce) ? null : this._carrierEvidenceOf(stripped, 'hex');
+        if (!this._bruteforce && !evidence) {
+          if (this._isHashLength(stripped)) return null;
+          if (this._isGUID(text, matchStart)) return null;
+        }
         const isHighConf = startsWithMZ || startsWithShellcode || !!evidence;
         const entropy = this._shannonEntropyString(stripped);
         if (!isHighConf && !this._bruteforce && (entropy < 2.5 || entropy > 4.2)) return null;
@@ -862,7 +889,8 @@ Object.assign(EncodedContentDetector.prototype, {
                                                     : (evidence || 'Line-wrapped hex')),
           autoDecoded: isHighConf || this._bruteforce,
         };
-      }
+      },
+      2
     );
     for (const c of wrappedHexResult.candidates) candidates.push(c);
     const wrappedHexRanges = wrappedHexResult.blockRanges;
@@ -906,17 +934,16 @@ Object.assign(EncodedContentDetector.prototype, {
       // Whitelist: skip known hash lengths and GUIDs (skipped in
       // bruteforce mode — analyst selecting a UUID-shaped value still
       // wants to see the byte-decoded result).
-      if (!this._bruteforce) {
-        if (this._isHashLength(raw)) continue;
-        if (this._isGUID(text, offset)) continue;
-      }
-
       // Check for high-confidence: starts with PE header hex or common shellcode
       const startsWithMZ = /^4d5a/i.test(raw);
       const startsWithShellcode = /^(fc4883|fc4889|e8[0-9a-f]{6}00|31c0|33c0)/i.test(raw);
       // Compressed or packed bytes (`_carrierEvidence`) are kept on what
-      // they decode to.
+      // they decode to, whatever their length (no hash inflates).
       const evidence = (startsWithMZ || startsWithShellcode || this._bruteforce) ? null : this._carrierEvidenceOf(raw, 'hex');
+      if (!this._bruteforce && !evidence) {
+        if (this._isHashLength(raw)) continue;
+        if (this._isGUID(text, offset)) continue;
+      }
       const isHighConf = startsWithMZ || startsWithShellcode || !!evidence;
 
       const entropy = this._shannonEntropyString(raw);
