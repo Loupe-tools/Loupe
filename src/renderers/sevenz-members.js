@@ -48,8 +48,9 @@
 // Memory: a member's bytes (grown as they come, so at most twice what
 // came while growing and never past its declared size, which the caller
 // caps), one slice, and the decoders kept between reads: the folder's
-// coders (SEVENZ_MEMBER_*, SevenZFolder.check) per archive, and across
-// every archive at most SEVENZ_LIVE_BYTES of them by estimate, the oldest
+// coders (SEVENZ_MEMBER_*, SevenZFolder.check) per archive, dropped after
+// the folder's last member or IDLE_MS without a read, and across every
+// archive at most SEVENZ_LIVE_BYTES of them by estimate, the oldest
 // dropped first. Reads are one at a time across every archive, so a
 // decoder is never dropped in the middle of one.
 //
@@ -59,6 +60,9 @@
 const SevenZMembers = (() => {
   const SLICE = 256 * 1024;
   const YIELD_MS = 30;
+  // A kept decoder not read again for this long is dropped (its archive
+  // closed, or its scan stopped): a later read starts its folder again.
+  const IDLE_MS = 20000;
   const MiB = 1024 * 1024;
   // The limits read (PARSER_LIMITS; `SevenZMembers.limits` is replaced by
   // tests that lower them).
@@ -156,7 +160,19 @@ const SevenZMembers = (() => {
       const packs = fd.packs.map(([off, size]) => arc.bytes.subarray(off, off + size));
       this.stream = SevenZFolder.open(spec(fd), packs, codecOpts(arc.decodeBudget, this.signal, Date.now() + L().INNER_TIME_MS));
     }
+    /** Dropped after IDLE_MS without a read. */
+    idle() {
+      this.busy();
+      if (typeof setTimeout !== 'function') return;
+      this._timer = setTimeout(() => this.drop(), IDLE_MS);
+      if (this._timer && typeof this._timer.unref === 'function') this._timer.unref();
+    }
+    busy() {
+      if (this._timer && typeof clearTimeout === 'function') clearTimeout(this._timer);
+      this._timer = null;
+    }
     drop() {
+      this.busy();
       this.stream = null;
       const i = live.indexOf(this);
       if (i >= 0) live.splice(i, 1);
@@ -241,6 +257,7 @@ const SevenZMembers = (() => {
         this.run = run;
         keep(run);
       }
+      run.busy();
       run.readDeadline = Date.now() + L().INNER_FILE_MS;
       let last = Date.now();
       const pull = (want) => {
@@ -282,6 +299,7 @@ const SevenZMembers = (() => {
       run.readDeadline = 0;
       // The folder's last member read: its decoder is not needed again.
       if (index >= fd.firstStream + fd.numStreams - 1) run.drop();
+      else run.idle();
       if (st.crc !== null && crc !== st.crc) {
         throw this.fail('unreadable', 'its bytes do not match their CRC', path);
       }
