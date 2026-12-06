@@ -1577,16 +1577,24 @@ class ElfRenderer {
 
     const rows = syms.map(sym => {
       const suspicious = suspMap[sym.name];
-      const nameHtml = suspicious
-        ? `<span class="elf-suspicious-sym" title="${this._esc(suspicious)}">${this._esc(sym.name)} ⚠️</span>`
-        : this._esc(sym.name);
+      let nameCell = sym.name;
+      let descCell = '';
+      if (suspicious) {
+        nameCell = document.createElement('span');
+        nameCell.className = 'elf-suspicious-sym';
+        nameCell.title = suspicious;
+        nameCell.textContent = sym.name + ' ⚠️';
+        descCell = document.createElement('span');
+        descCell.className = 'elf-suspicious-desc';
+        descCell.textContent = suspicious;
+      }
       return [
-        nameHtml,
+        nameCell,
         sym.typeStr,
         sym.bindStr,
         sym.visStr,
         isImport ? '—' : this._hex(sym.value, digits),
-        suspicious ? `<span class="elf-suspicious-desc">${this._esc(suspicious)}</span>` : '',
+        descCell,
       ];
     });
 
@@ -1622,8 +1630,7 @@ class ElfRenderer {
             td.appendChild(card); cardRow.appendChild(td); row.after(cardRow);
           });
         }
-      },
-      true
+      }
     );
 
     // Wrap table in a container for search bar
@@ -1837,7 +1844,10 @@ class ElfRenderer {
   //  Table builder
   // ═══════════════════════════════════════════════════════════════════════
 
-  _buildTable(headers, rows, rowCallback, allowHtml) {
+  // A cell is a DOM node (appended) or anything else (shown as text). The
+  // content of a string is never looked at: names read from the file are
+  // text, whatever characters they hold.
+  _buildTable(headers, rows, rowCallback) {
     const tbl = document.createElement('table');
     tbl.className = 'elf-table';
     const thead = document.createElement('thead');
@@ -1855,8 +1865,8 @@ class ElfRenderer {
       const tr = document.createElement('tr');
       for (const c of cols) {
         const td = document.createElement('td');
-        if (allowHtml && typeof c === 'string' && c.includes('<')) {
-          td.innerHTML = c;
+        if (c instanceof Node) {
+          td.appendChild(c);
         } else {
           td.textContent = c;
         }

@@ -3,7 +3,7 @@
 // dotnet-builder.js — hand-made .NET metadata for tests, and patches to the
 // example assemblies (examples/pe/dotnet-*.exe) that make them hostile.
 //
-//   metadataRoot({ userStrings, typeRows, streamNames, usSizeClaim })
+//   metadataRoot({ userStrings, typeRows, streamNames, usSizeClaim, version })
 //       → Uint8Array: a metadata root (BSJB) with a #~ table stream (one
 //         Module row, `typeRows` TypeDef rows), #Strings, #US holding
 //         `userStrings`, #GUID and #Blob. Read it with
@@ -58,7 +58,7 @@ function metadataRoot(opts) {
   }
   align4(tables);
   const bodies = { '#~': tables, '#-': tables, '#Strings': strings, '#US': us, '#GUID': guid, '#Blob': blob };
-  const version = utf8('v4.0.30319');
+  const version = utf8(o.version === undefined ? 'v4.0.30319' : o.version).concat([0]);
   align4(version);
   const head = [...u32(0x424A5342), ...u16(1), ...u16(1), ...u32(0), ...u32(version.length), ...version, ...u16(0), ...u16(names.length)];
   let hdrLen = head.length;

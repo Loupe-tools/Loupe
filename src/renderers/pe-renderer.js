@@ -2491,19 +2491,31 @@ class PeRenderer {
     // `_analyzeEntryPoint()` during `_parse()`. We surface the containing
     // section name always, and append a red badge for orphaned / W+X EPs
     // or an amber badge for EPs in a non-`.text`-like section.
+    // The section name comes from the file: the badge is built as nodes and
+    // the name is its text.
     const ep = pe.entryPointInfo || {};
-    let epCell = this._esc(this._hex(pe.optional.entryPoint, 8));
+    const epHex = this._hex(pe.optional.entryPoint, 8);
+    let epCell = epHex;
+    const epBadge = (cls, style, text) => {
+      const span = document.createElement('span');
+      span.className = cls;
+      span.setAttribute('style', style);
+      span.textContent = text;
+      const frag = document.createDocumentFragment();
+      frag.append(epHex + ' ', span);
+      return frag;
+    };
     if (!ep.skipped) {
       if (ep.orphaned) {
-        epCell += ` <span class="pe-ep-badge pe-ep-bad" style="background:var(--risk-high);color:#fff;padding:1px 6px;border-radius:3px;margin-left:8px;font-size:0.85em">⚠ orphaned (outside any section)</span>`;
+        epCell = epBadge('pe-ep-badge pe-ep-bad', 'background:var(--risk-high);color:#fff;padding:1px 6px;border-radius:3px;margin-left:8px;font-size:0.85em', '⚠ orphaned (outside any section)');
       } else if (ep.section) {
-        const secName = this._esc(ep.section.name || '(unnamed)');
+        const secName = ep.section.name || '(unnamed)';
         if (ep.inWX) {
-          epCell += ` <span class="pe-ep-badge pe-ep-bad" style="background:var(--risk-high);color:#fff;padding:1px 6px;border-radius:3px;margin-left:8px;font-size:0.85em">⚠ in W+X section ${secName}</span>`;
+          epCell = epBadge('pe-ep-badge pe-ep-bad', 'background:var(--risk-high);color:#fff;padding:1px 6px;border-radius:3px;margin-left:8px;font-size:0.85em', `⚠ in W+X section ${secName}`);
         } else if (ep.notInText) {
-          epCell += ` <span class="pe-ep-badge pe-ep-warn" style="background:var(--risk-med);color:#000;padding:1px 6px;border-radius:3px;margin-left:8px;font-size:0.85em">⚠ in ${secName} (not a code section)</span>`;
+          epCell = epBadge('pe-ep-badge pe-ep-warn', 'background:var(--risk-med);color:#000;padding:1px 6px;border-radius:3px;margin-left:8px;font-size:0.85em', `⚠ in ${secName} (not a code section)`);
         } else {
-          epCell += ` <span class="pe-ep-badge" style="color:var(--text-muted);margin-left:8px;font-size:0.85em">in ${secName}</span>`;
+          epCell = epBadge('pe-ep-badge', 'color:var(--text-muted);margin-left:8px;font-size:0.85em', `in ${secName}`);
         }
       }
     }
@@ -2524,7 +2536,7 @@ class PeRenderer {
       ['COFF Flags', pe.coff.characteristicsFlags.join(', ') || 'None'],
       ['DLL Characteristics', pe.optional.dllCharFlags.join(', ') || 'None'],
     ];
-    return this._buildTable(['Field', 'Value'], rows, true);
+    return this._buildTable(['Field', 'Value'], rows);
   }
 
   _renderSecurity(pe) {
@@ -2592,7 +2604,7 @@ class PeRenderer {
 
     const table = this._buildTable(
       ['Name', 'VirtAddr', 'VirtSize', 'RawSize', 'Flags', 'Entropy', 'Anomalies'],
-      rows, true
+      rows
     );
 
     // Make section rows clickable → inline hex dump
@@ -2627,11 +2639,21 @@ class PeRenderer {
   }
 
   _renderEntropyBar(entropy) {
-    // Returns an HTML string for inline use in table
+    // Returns nodes for a table cell: the bar and the value.
     const pct = Math.min(entropy / 8 * 100, 100);
     const color = entropy > 7.0 ? 'var(--risk-high)' : entropy > 6.0 ? 'var(--risk-med)' : 'var(--risk-low)';
-    return `<div class="pe-entropy-bar"><div class="pe-entropy-fill" style="width:${pct.toFixed(1)}%;background:${color}"></div></div>` +
-      `<span class="pe-entropy-val">${entropy.toFixed(3)}</span>`;
+    const bar = document.createElement('div');
+    bar.className = 'pe-entropy-bar';
+    const fill = document.createElement('div');
+    fill.className = 'pe-entropy-fill';
+    fill.setAttribute('style', `width:${pct.toFixed(1)}%;background:${color}`);
+    bar.appendChild(fill);
+    const val = document.createElement('span');
+    val.className = 'pe-entropy-val';
+    val.textContent = entropy.toFixed(3);
+    const frag = document.createDocumentFragment();
+    frag.append(bar, val);
+    return frag;
   }
 
   _renderImports(pe) {
@@ -2809,15 +2831,17 @@ class PeRenderer {
         : (L.nameId != null ? '#' + L.nameId : '—');
       const langLabel = L.langId != null ? this._hex(L.langId, 4) : '—';
       const sizeLabel = L.size.toLocaleString() + ' B';
-      const magicLabel = L.magic
-        ? `<span class="doc-meta-tag">${this._esc(L.magic.label)}</span>`
-        : '—';
+      let magicLabel = '—';
+      if (L.magic) {
+        magicLabel = document.createElement('span');
+        magicLabel.className = 'doc-meta-tag';
+        magicLabel.textContent = L.magic.label;
+      }
       return [L.typeName, nameLabel, langLabel, sizeLabel, magicLabel];
     });
     const table = this._buildTable(
       ['Type', 'Name', 'Lang', 'Size', 'Magic / Hint'],
-      rows,
-      true
+      rows
     );
 
     // Classes of leaves that are meaningless to redispatch — they have
@@ -3010,7 +3034,7 @@ class PeRenderer {
         ? (this._hex(d.strongNameRva, 8) + '  ·  ' + d.strongNameSize.toLocaleString() + ' B')
         : '—'],
     ];
-    div.appendChild(this._buildTable(['Field', 'Value'], rows, true));
+    div.appendChild(this._buildTable(['Field', 'Value'], rows));
     return div;
   }
 
@@ -3170,7 +3194,10 @@ class PeRenderer {
   //  Table builder helper
   // ═══════════════════════════════════════════════════════════════════════
 
-  _buildTable(headers, rows, allowHtml) {
+  // A cell is a DOM node (appended) or anything else (shown as text). The
+  // content of a string is never looked at: names, versions and labels
+  // read from the file are text, whatever characters they hold.
+  _buildTable(headers, rows) {
     const table = document.createElement('table');
     table.className = 'pe-table';
     const thead = document.createElement('thead');
@@ -3188,8 +3215,8 @@ class PeRenderer {
       const rtr = document.createElement('tr');
       for (const cell of row) {
         const td = document.createElement('td');
-        if (allowHtml && typeof cell === 'string' && cell.includes('<')) {
-          td.innerHTML = cell;
+        if (cell instanceof Node) {
+          td.appendChild(cell);
         } else {
           td.textContent = String(cell);
         }

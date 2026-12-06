@@ -84,6 +84,7 @@ The Python examples are built by `scripts/misc/generate_python_examples.py` (wit
 
 The AutoIt examples are built by `scripts/misc/generate_autoit_examples.py`.
 - [`pe/go-buildinfo.exe`](pe/go-buildinfo.exe), [`elf/go-buildinfo`](elf/go-buildinfo), [`macos-system/go-buildinfo`](macos-system/go-buildinfo) — a Go program's build info (Go version, main module, four dependencies one of them replaced, build settings) in the smallest PE, ELF and Mach-O, where the Go linker puts it; module paths under `example.invalid` (inert: the programs run nothing). Built by `scripts/misc/generate_go_examples.js`.
+- [`pe/markup-resource-names.exe`](pe/markup-resource-names.exe), [`pe/markup-dotnet-version.exe`](pe/markup-dotnet-version.exe) — names that are HTML: a resource type and resource names, and a .NET metadata version string, each an element and an `<img>` with an error handler if written as markup; the PE view shows them as text (inert: the programs return at once, the handler only sets a variable). Built by `scripts/misc/generate_markup_name_examples.js`.
 - [`elf/example`](elf/example) — Linux ELF with symbols, segments, security checks
 - [`macos-system/example.dylib`](macos-system/example.dylib) — Mach-O with load commands and code signature
 

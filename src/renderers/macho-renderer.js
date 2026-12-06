@@ -1816,17 +1816,23 @@ class MachoRenderer {
     const div = document.createElement('div');
 
     const rows = mo.dylibs.map(d => {
-      const typeBadge = d.type !== 'required'
-        ? `<span class="macho-dylib-type macho-dylib-${d.type}">${d.type}</span> `
-        : '';
+      // The library name comes from the file: it is text beside the badge.
+      let libCell = d.name;
+      if (d.type !== 'required') {
+        const badge = document.createElement('span');
+        badge.className = `macho-dylib-type macho-dylib-${d.type}`;
+        badge.textContent = d.type;
+        libCell = document.createDocumentFragment();
+        libCell.append(badge, ' ' + d.name);
+      }
       return [
-        typeBadge + this._esc(d.name),
+        libCell,
         d.curVer,
         d.compatVer,
       ];
     });
 
-    const table = this._buildTable(['Library', 'Version', 'Compat Version'], rows, null, true);
+    const table = this._buildTable(['Library', 'Version', 'Compat Version'], rows);
     div.appendChild(table);
 
     // RPATH info
@@ -1855,14 +1861,22 @@ class MachoRenderer {
       const displayName = sym.name.startsWith('_') ? sym.name.substring(1) : sym.name;
       const lookupName = suspMap[sym.name] ? sym.name : (suspMap[displayName] ? displayName : null);
       const suspicious = lookupName ? suspMap[lookupName] : null;
-      const nameHtml = suspicious
-        ? `<span class="macho-suspicious-sym" title="${this._esc(suspicious)}">${this._esc(sym.name)} ⚠️</span>`
-        : this._esc(sym.name);
+      let nameCell = sym.name;
+      let descCell = '';
+      if (suspicious) {
+        nameCell = document.createElement('span');
+        nameCell.className = 'macho-suspicious-sym';
+        nameCell.title = suspicious;
+        nameCell.textContent = sym.name + ' ⚠️';
+        descCell = document.createElement('span');
+        descCell.className = 'macho-suspicious-desc';
+        descCell.textContent = suspicious;
+      }
       return [
-        nameHtml,
+        nameCell,
         sym.typeStr,
         isImport ? '—' : this._hex(sym.value, digits),
-        suspicious ? `<span class="macho-suspicious-desc">${this._esc(suspicious)}</span>` : '',
+        descCell,
       ];
     });
 
@@ -1900,8 +1914,7 @@ class MachoRenderer {
             td.appendChild(card); cardRow.appendChild(td); row.after(cardRow);
           });
         }
-      },
-      true
+      }
     );
 
     // Wrap table in a container for search bar
@@ -2211,7 +2224,10 @@ class MachoRenderer {
   //  Table builder
   // ═══════════════════════════════════════════════════════════════════════
 
-  _buildTable(headers, rows, rowCallback, allowHtml) {
+  // A cell is a DOM node (appended) or anything else (shown as text). The
+  // content of a string is never looked at: names read from the file are
+  // text, whatever characters they hold.
+  _buildTable(headers, rows, rowCallback) {
     const tbl = document.createElement('table');
     tbl.className = 'macho-table';
     const thead = document.createElement('thead');
@@ -2229,8 +2245,8 @@ class MachoRenderer {
       const tr = document.createElement('tr');
       for (const c of cols) {
         const td = document.createElement('td');
-        if (allowHtml && typeof c === 'string' && c.includes('<')) {
-          td.innerHTML = c;
+        if (c instanceof Node) {
+          td.appendChild(c);
         } else {
           td.textContent = c;
         }
