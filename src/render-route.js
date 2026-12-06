@@ -665,17 +665,12 @@ const RenderRoute = {
     // (`file._loupeScriptKind`, from the member's `scriptKind`: an AutoIt
     // script out of a compiled program): text the bytes call plain text
     // is tagged with it, whatever the sniff would say.
+    // The plain-text view takes its highlighting language from the same
+    // kind (`RendererRegistry.plaintextScriptKind`, kept on `rctx`).
     let formatTag = dispatchId;
-    const knownKind = file && typeof file._loupeScriptKind === 'string' ? file._loupeScriptKind : '';
-    if (dispatchId === 'plaintext' && knownKind && typeof YaraEngine !== 'undefined'
-        && YaraEngine.FORMAT_PREDICATES.is_script.includes(knownKind)) {
-      formatTag = knownKind;
-    } else if (dispatchId === 'plaintext'
-        && typeof RendererRegistry._sniffScriptKind === 'function') {
-      try {
-        const kind = RendererRegistry._sniffScriptKind(rctx);
-        if (kind) formatTag = kind;
-      } catch (_) { /* sniff is best-effort — fall back to plaintext */ }
+    if (dispatchId === 'plaintext' && typeof RendererRegistry.plaintextScriptKind === 'function') {
+      const kind = RendererRegistry.plaintextScriptKind(file, rctx);
+      if (kind) formatTag = kind;
     }
 
     // Fill in the remaining fields of the in-flight currentResult. The

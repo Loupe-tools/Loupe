@@ -30,19 +30,19 @@
 // This is an explicit, documented trade-off of the "no recomputation"
 // design: toggling Format never re-runs any analysis.
 //
-// Language-detection strategy (drives both the Format button's visibility
-// and the lang label passed to `CodeFormatter.format` / `hljs.highlight`):
-//   1. Extension lookup in `LANG_MAP` (fast path — drives button visible
-//      at first paint for known extensions).
-//   2. MIME-type lookup in `MIME_TO_LANG` (fast path fallback).
-//   3. If 1+2 miss: `hljs.highlightAuto()` runs during `_buildTextPane`
-//      (it already ran anyway for highlighting). If the auto-detected
-//      language is in `_FORMATTABLE_LANGS` AND the relevance score is
-//      ≥ `_AUTO_DETECT_MIN_RELEVANCE`, the Format button is revealed
-//      and the lang is cached on `this._effectiveLang` so the toggle-
-//      rebuild path can pass it to the formatter. This makes Format
-//      work on pasted / extensionless content (clipboard.txt paste,
-//      extensionless downloads). See `src/code-formatter.js`.
+// The language (drives both the Format button's visibility and the lang
+// label passed to `CodeFormatter.format` / `hljs.highlight`):
+//   1. The name: extension lookup in `LANG_MAP`, then the MIME type in
+//      `MIME_TO_LANG`, then extensionless names (Dockerfile, Makefile).
+//   2. Else the script kind the caller passes (`opts.scriptKind`: what a
+//      container knew of the file, or `RendererRegistry._sniffScriptKind`
+//      over its head, through `RendererRegistry.plaintextScriptKind`),
+//      mapped by `SCRIPT_KIND_LANG`. This is what gives pasted and
+//      extensionless scripts their highlighting and Format button.
+//   3. Else none: the text is shown plain and has no Format button.
+//      highlight.js's own language guessing (`highlightAuto`) is not
+//      used: it runs every grammar over the whole text, seconds on an
+//      ordinary text file of a few hundred KB.
 // ════════════════════════════════════════════════════════════════════════════
 class PlainTextRenderer {
 
@@ -254,34 +254,15 @@ class PlainTextRenderer {
     'text/x-properties': 'properties',
   };
 
-  // Languages the `CodeFormatter` helper actually knows how to format.
-  // MUST be a subset of the labels `CodeFormatter.format()` accepts — if
-  // a label is in this set but `CodeFormatter` treats it as unsupported
-  // the Format button will be a visible no-op (harmless but noisy).
-  //
-  // Kept as a literal (not `new Set([...CodeFormatter._BRACE_LANGS, …])`)
-  // so evaluation order during bundle concatenation is load-order
-  // independent and doesn't require `CodeFormatter` to be defined first.
-  //
-  // Parity is asserted by `tests/unit/plaintext-format-autodetect.test.js`.
-  static _FORMATTABLE_LANGS = new Set([
-    // C-family brace langs (matches CodeFormatter._BRACE_LANGS)
-    'javascript', 'typescript', 'json', 'css', 'scss', 'less',
-    'c', 'cpp', 'csharp', 'java', 'go', 'rust', 'swift', 'kotlin', 'php',
-    // XML block-tag splitter
-    'xml',
-    // Indent-only shells
-    'powershell', 'bash', 'dos',
-  ]);
-
-  // Minimum `hljs.highlightAuto()` relevance score required to accept an
-  // auto-detected language as the effective lang for the Format button.
-  // hljs relevance is a heuristic; 5 is a low floor that accepts short
-  // code snippets while still rejecting the vast majority of prose /
-  // log lines. Because Format defaults to Off, a false-positive button
-  // is cheap: the user must click before any formatter work happens,
-  // and `CodeFormatter.format()` bails closed on unbalanced input.
-  static _AUTO_DETECT_MIN_RELEVANCE = 5;
+  // Script kinds (`RendererRegistry._sniffScriptKind`, a container's
+  // `scriptKind`; the `formatTag` values of YARA's `is_script`) to
+  // highlight.js language names. A kind with no grammar in the bundle
+  // (`au3`, `scpt`) and `filterlist` are absent: those texts are plain.
+  static SCRIPT_KIND_LANG = {
+    'ps1': 'powershell', 'bash': 'bash', 'bat': 'dos', 'vbs': 'vbscript',
+    'js': 'javascript', 'py': 'python', 'perl': 'perl', 'php': 'php',
+    'ruby': 'ruby', 'lua': 'lua', 'wsf': 'xml', 'hta': 'xml', 'inf': 'ini',
+  };
 
   // ── Shared "rich rendering" gate ────────────────────────────────────────
   // Both the syntax-highlight and word-wrap toggles share these thresholds
@@ -344,12 +325,15 @@ class PlainTextRenderer {
 
   // ── Render ──────────────────────────────────────────────────────────────
 
-  render(buffer, fileName, mimeType) {
+  /** `opts.scriptKind`: the script kind of the text when its name gives
+   *  no language (`RendererRegistry.plaintextScriptKind`). */
+  render(buffer, fileName, mimeType, opts) {
     const bytes = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer);
     const detected = this._detectEncoding(bytes);
     const isTextByDefault = detected.isText;
-    // Store mimeType for language detection
+    // Store mimeType and the script kind for language detection
     this._mimeType = mimeType || '';
+    this._scriptKind = (opts && typeof opts.scriptKind === 'string') ? opts.scriptKind : null;
 
     // Build wrapper that holds both views + controls
     const wrap = document.createElement('div');
@@ -366,29 +350,17 @@ class PlainTextRenderer {
     // uses the same gate but has no user-facing toggle — it just runs
     // whenever it's feasible (hljs loaded + gate passes).
     //
-    // Format has an extra requirement: a language must be known. The
-    // fast path uses `_detectLangForFile` (extension/MIME lookup). If
-    // that misses, `_buildTextPane` falls back to `hljs.highlightAuto()`
-    // and — when the auto-detected language is in `_FORMATTABLE_LANGS`
-    // and scores ≥ `_AUTO_DETECT_MIN_RELEVANCE` — calls the reveal
-    // callback below to un-hide the Format button. This is the path
-    // that makes Format work on pasted / extensionless content.
+    // Format has an extra requirement: a language must be known, from
+    // the name or the script kind (`_detectLangForFile`). A text with
+    // neither has no Format button.
     const richPossible = isTextByDefault && this._canEnhance(decodedText, bytes);
     const wrapPossible = richPossible;
     const detectedLangForFormat = richPossible
-      ? this._detectLangForFile(fileName, this._mimeType)
+      ? this._detectLangForFile(fileName, this._mimeType, this._scriptKind)
       : null;
-    // `formatPossible` now only requires the rich-gate + CodeFormatter
-    // bundle presence — the language check moved to per-render
-    // visibility (initially hidden when lang is unknown, revealed by
-    // `_buildTextPane` via auto-detect if it finds a formattable lang).
-    const formatPossible = richPossible
+    const formatPossible = richPossible && !!detectedLangForFormat
                            && (typeof CodeFormatter !== 'undefined');
-    // Effective language for the formatter — seeded from the static
-    // fast-path lookup, updated by the auto-detect reveal callback.
-    // The Format-toggle rebuild path reads this via `_buildTextPane`'s
-    // first argument preference: if `this._effectiveLang` is truthy,
-    // `_buildTextPane` uses it instead of re-running `_detectLangForFile`.
+    // The language `_buildTextPane` highlights and formats with.
     this._effectiveLang = detectedLangForFormat;
 
     // ── Info bar with toggle + encoding selector ──────────────────────
@@ -408,13 +380,9 @@ class PlainTextRenderer {
     spacer.style.flex = '1';
     info.appendChild(spacer);
 
-    // Best-efforts code-formatter toggle (persisted). Rendered whenever
-    // the rich-render gate passes and `CodeFormatter` is bundled. The
-    // button may start *hidden* when no language has been detected yet
-    // via the extension/MIME fast path — `_buildTextPane` will un-hide
-    // it (via `_revealFormatButton`) if `hljs.highlightAuto()` matches a
-    // `_FORMATTABLE_LANGS` member with sufficient relevance. This is
-    // what makes Format work on pasted / extensionless content.
+    // Best-efforts code-formatter toggle (persisted). Rendered when the
+    // rich-render gate passes, a language is known (the name or the
+    // script kind) and `CodeFormatter` is bundled.
     //
     // Formatting is visual-only: `_rawText` continues to point at the
     // original source so sidebar click-to-focus, YARA offsets, and IOC
@@ -426,13 +394,6 @@ class PlainTextRenderer {
       fmtLabel = document.createElement('label');
       fmtLabel.className = 'plaintext-enc-label';
       fmtLabel.textContent = 'Format:';
-      // Hide the label until we know there's a formattable language —
-      // either via the fast path or via auto-detect inside
-      // `_buildTextPane`. Kept as `visibility:hidden` would preserve
-      // layout space; `display:none` is fine because the label lives
-      // between a flex-spacer and the encoding selector (no alignment
-      // dependency).
-      if (!detectedLangForFormat) fmtLabel.style.display = 'none';
       info.appendChild(fmtLabel);
 
       fmtBtn = document.createElement('button');
@@ -443,21 +404,11 @@ class PlainTextRenderer {
                      'boundaries — no analysis is re-run. Click-to-focus offsets map ' +
                      'to the original source so highlights may land on shifted lines ' +
                      'while Format is on.';
-      if (!detectedLangForFormat) fmtBtn.style.display = 'none';
       info.appendChild(fmtBtn);
-
-      // If no lang is known yet, force format off on this first build —
-      // otherwise the `_buildTextPane` call below would run the
-      // formatter with `lang=null` and no-op, which is harmless, but
-      // we also want the subsequent auto-detect reveal to land on an
-      // "Off" button the user can click. The pref itself is untouched
-      // (no `_writeFormatPref` call), so a future file with a known
-      // extension still honours the user's stored preference.
-      if (!detectedLangForFormat) formatEnabled = false;
     } else {
-      // Force format off when the button would be hidden, so a stale
-      // `"on"` pref from a prior rich-gated file doesn't try to run the
-      // formatter on a file we know it can't help with.
+      // Force format off when the button is absent, so a stale `"on"`
+      // pref from a prior file doesn't try to run the formatter on a
+      // file we know it can't help with.
       formatEnabled = false;
     }
 
@@ -518,20 +469,6 @@ class PlainTextRenderer {
     contentArea.className = 'plaintext-content-area';
 
     // Build both views.
-    //
-    // `_revealFormatButton` is a side-channel used by `_buildTextPane`'s
-    // auto-detect fallback: if hljs detects a formattable language with
-    // sufficient relevance, it calls this to un-hide the Format button.
-    // Stashed on the renderer instance so both the initial build and
-    // subsequent rebuilds (encoding / format / wrap toggles) can reach it.
-    this._revealFormatButton = (autoLang) => {
-      if (!fmtBtn || !autoLang) return;
-      if (this._effectiveLang === autoLang) return; // already revealed
-      this._effectiveLang = autoLang;
-      if (fmtLabel) fmtLabel.style.display = '';
-      fmtBtn.style.display = '';
-    };
-
     const textPane = this._buildTextPane(decodedText, bytes, fileName, this._mimeType, formatEnabled, wrapEnabled);
     const hexPane = this._buildHexPane(bytes, fileName);
 
@@ -795,7 +732,8 @@ class PlainTextRenderer {
 
   /**
    * Resolve the highlight.js language label for this file from extension,
-   * MIME type, or extensionless filename patterns. Factored out of
+   * MIME type, or extensionless filename patterns, else from `scriptKind`
+   * (`SCRIPT_KIND_LANG`). Factored out of
    * `_buildTextPane` so the outer `render()` can decide whether to show
    * the Format button before building the text pane.
    *
@@ -803,12 +741,15 @@ class PlainTextRenderer {
    * button (`render()`) and the formatter call (`_buildTextPane`) treat
    * `null` as "no-op, render as plain text."
    */
-  _detectLangForFile(fileName, mimeType) {
-    const ext = (fileName || '').split('.').pop().toLowerCase();
+  _detectLangForFile(fileName, mimeType, scriptKind) {
+    // Own keys only: a name or type such as `x.constructor` is not a
+    // language.
+    const own = (map, key) => (Object.prototype.hasOwnProperty.call(map, key) ? map[key] : null);
+    const ext = String(fileName || '').split('.').pop().toLowerCase();
     // Try extension first, then fall back to MIME type
-    let lang = PlainTextRenderer.LANG_MAP[ext];
+    let lang = own(PlainTextRenderer.LANG_MAP, ext);
     if (!lang && mimeType) {
-      lang = PlainTextRenderer.MIME_TO_LANG[mimeType];
+      lang = own(PlainTextRenderer.MIME_TO_LANG, String(mimeType));
     }
     // Extensionless filename matches (Dockerfile / Containerfile /
     // Makefile / Jenkinsfile). Compared case-insensitively against the
@@ -822,18 +763,17 @@ class PlainTextRenderer {
         lang = 'makefile';
       }
     }
+    // The name gives none: the script kind the registry sniffed (or a
+    // container knew).
+    if (!lang && scriptKind) lang = own(PlainTextRenderer.SCRIPT_KIND_LANG, String(scriptKind));
     return lang || null;
   }
 
   _buildTextPane(text, bytes, fileName, mimeType, formatEnabled, wrapEnabled) {
     // Resolve the language up-front — drives both the formatter (when
-    // enabled) and the hljs highlight call further down. Prefer the
-    // cached effective lang (set by a prior auto-detect pass on the
-    // same file) over re-running `_detectLangForFile`; that way a
-    // Format-toggle rebuild after auto-detect has already succeeded
-    // doesn't need a second detection round-trip.
-    let lang = (this && this._effectiveLang)
-      || this._detectLangForFile(fileName, mimeType);
+    // enabled) and the hljs highlight call further down.
+    const lang = (this && this._effectiveLang)
+      || this._detectLangForFile(fileName, mimeType, this && this._scriptKind);
 
     // Decide whether rich-mode features (highlight + format) are feasible.
     // Re-evaluated here rather than trusting an outer flag so encoding
@@ -890,46 +830,12 @@ class PlainTextRenderer {
     let highlightedLines = null;
     let detectedLang = null;
 
-    if (shouldHighlight) {
+    if (shouldHighlight && lang) {
       try {
-        let result;
-        if (lang) {
-          // Known language — use specific highlighting on the DISPLAY text.
-          result = hljs.highlight(displayText, { language: lang, ignoreIllegals: true });
-          detectedLang = lang;
-        } else {
-          // Unknown — try auto-detection.
-          result = hljs.highlightAuto(displayText);
-          detectedLang = result.language || null;
-
-          // Auto-detect reveal: if hljs returned a formattable language
-          // with sufficient relevance, promote it to the effective lang
-          // and reveal the Format button (which the outer `render()`
-          // left hidden because the fast-path lookup found nothing).
-          // `result.relevance` is an hljs-internal heuristic; floor
-          // defined by `_AUTO_DETECT_MIN_RELEVANCE`. This is the code
-          // path that makes Format work on pasted / extensionless
-          // content (e.g. a clipboard.txt paste of a PowerShell
-          // snippet). The formatter itself is never invoked here —
-          // `formatEnabled` was forced to false by `render()` when
-          // the button started hidden, so the user has to click
-          // before any formatting work happens.
-          const autoRel = (result && typeof result.relevance === 'number')
-                            ? result.relevance
-                            : 0;
-          if (detectedLang
-              && autoRel >= PlainTextRenderer._AUTO_DETECT_MIN_RELEVANCE
-              && PlainTextRenderer._FORMATTABLE_LANGS.has(detectedLang)) {
-            // Cache as the effective lang so a subsequent Format
-            // toggle (which triggers a rebuild) uses this lang for
-            // the formatter call path.
-            if (this && typeof this._revealFormatButton === 'function') {
-              try { this._revealFormatButton(detectedLang); } catch (_) { /* non-fatal UI */ }
-            } else if (this) {
-              this._effectiveLang = detectedLang;
-            }
-          }
-        }
+        // Only a known language is highlighted (the name or the script
+        // kind); a text with neither is shown plain.
+        const result = hljs.highlight(displayText, { language: lang, ignoreIllegals: true });
+        detectedLang = lang;
         // Split highlighted HTML by lines
         highlightedLines = result.value.split('\n');
       } catch (_) {

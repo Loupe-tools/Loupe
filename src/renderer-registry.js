@@ -1422,6 +1422,32 @@ class RendererRegistry {
   }
 
   /**
+   * The script language of a text that PlainTextRenderer paints: the kind
+   * a container that extracted it knew (`file._loupeScriptKind`, a member's
+   * `scriptKind`) when it is a script kind YARA knows, else the sniff of
+   * its head (`_sniffScriptKind`); null for neither. It gives YARA its
+   * `formatTag` (`render-route.js`) and the text view its highlighting
+   * language. Kept on `ctx`, so both ask once.
+   */
+  static plaintextScriptKind(file, ctx) {
+    if (ctx && Object.prototype.hasOwnProperty.call(ctx, '_plaintextScriptKind')) {
+      return ctx._plaintextScriptKind;
+    }
+    let kind = null;
+    const known = file && typeof file._loupeScriptKind === 'string' ? file._loupeScriptKind : '';
+    if (known && typeof YaraEngine !== 'undefined'
+        && YaraEngine.FORMAT_PREDICATES.is_script.includes(known)) {
+      kind = known;
+    } else if (ctx) {
+      try {
+        kind = RendererRegistry._sniffScriptKind(ctx) || null;
+      } catch (_) { kind = null; } // loupe-allow:silent-catch — the sniff is best-effort; no kind is plain text
+    }
+    if (ctx) ctx._plaintextScriptKind = kind;
+    return kind;
+  }
+
+  /**
    * Script-language sniff for files Loupe routes to PlainTextRenderer.
    *
    * Returns one of `'ps1' | 'bash' | 'bat' | 'vbs' | 'js' | 'py' | 'perl'`

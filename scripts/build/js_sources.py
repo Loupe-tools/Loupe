@@ -438,6 +438,9 @@ APP_JS_FILES = [
     'src/xlsx-extras.js',
 
     'src/yara-engine.js',
+    # yara-offsets.js — YARA match offsets (bytes) as places in the shown
+    # text, in one walk. Pure; app-yara.js calls it.
+    'src/yara-offsets.js',
     # worker-manager.js — central host-side spawner for src/workers/*.worker.js.
     # The build-gate `_check_worker_spawn_allowlist()` allow-lists this file
     # plus `src/workers/*.worker.js`; every other call site must funnel through
