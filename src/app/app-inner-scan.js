@@ -468,6 +468,10 @@ extendApp({
       // The language a container knows its member is in (an extracted
       // AutoIt script): the format tag of text the bytes leave untagged.
       if (entry.scriptKind) file._loupeScriptKind = entry.scriptKind;
+      // A file a program carries (src/exe-contents.js): an archive is
+      // rated by what its files do, not by their names. Only a container's
+      // listing sets it; a file handed to Loupe never has it.
+      if (entry.carried === true) file._loupeCarried = true;
       // The report node's hashes, computed off the main thread while the
       // file is analysed (WebCrypto copies the bytes when it is called).
       const digests = InnerScan.digests(new Uint8Array(buffer)).catch((e) => {
@@ -526,6 +530,9 @@ extendApp({
       // A cancelled worker job means the scan was stopped; the item is
       // dropped by the caller.
       if (err && err.message === 'superseded') { scan.stopped = true; return item; }
+      // A container that knows why its member would not come out (a
+      // method it does not unpack) says so on the error.
+      if (err && err.innerWhy === 'unsupported') return skip('unsupported');
       this._reportNonFatal('inner-scan:' + name, err, { silent: true });
       return skip('error');
     }

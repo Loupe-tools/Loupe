@@ -107,6 +107,8 @@ const PythonView = (() => {
         const name = a.path.split('/').pop() || 'member';
         const file = new File([data], name, { type: 'application/octet-stream' });
         if (e.scriptKind) file._loupeScriptKind = e.scriptKind;
+        // Carried by a program (src/exe-contents.js): as the contents scan.
+        if (e.carried === true) file._loupeCarried = true;
         const host = anchorRef() || document.body;
         host.dispatchEvent(new CustomEvent('open-inner-file', { bubbles: true, detail: file }));
       },

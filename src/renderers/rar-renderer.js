@@ -721,7 +721,7 @@ class RarRenderer {
     // Shared archive-family warnings (executables, double extensions,
     // nested archives, .hta / .lnk, strict Zip-Slip / Tar-Slip). Same
     // helper every archive renderer calls — see src/archive-analysis.js.
-    for (const warning of ArchiveAnalysis.buildCommonWarnings(files, { kind: 'archive' })) {
+    for (const warning of ArchiveAnalysis.buildCommonWarnings(files, { kind: 'archive', carried: this._carried === true })) {
       w.push(warning);
     }
 
@@ -859,7 +859,8 @@ class RarRenderer {
 
 
     // Surface executable/script paths as FILE_PATH IOCs
-    const dangerous = parsed.files.filter(e => !e.isDir && RarRenderer.EXEC_EXTS.has((e.path || '').split('.').pop().toLowerCase()));
+    // (An archive a program carries: listed, not rated by the names.)
+    const dangerous = this._carried === true ? [] : parsed.files.filter(e => !e.isDir && RarRenderer.EXEC_EXTS.has((e.path || '').split('.').pop().toLowerCase()));
     if (dangerous.length) {
       for (const e of dangerous.slice(0, 50)) {
         pushIOC(f, { type: IOC.FILE_PATH, value: e.path, severity: 'high' , bucket: 'externalRefs' });

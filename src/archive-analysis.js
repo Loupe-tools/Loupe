@@ -140,9 +140,13 @@ const ArchiveAnalysis = Object.freeze({
    * human-readable archive label used in messages (e.g. `'archive'`,
    * `'cabinet'`, `'disk image'`).
    */
+  // `opts.carried`: the archive is one a program carries (its resource,
+  // its overlay, an installer's payload; `file._loupeCarried`). Its files
+  // are then rated by what they do (the contents scan), not by their
+  // names: the rules on names below are left out.
   buildCommonWarnings(entries, opts) {
     const kind = (opts && opts.kind) || 'archive';
-    const files = (entries || []).filter(e => !e.isDir);
+    const files = (opts && opts.carried) ? [] : (entries || []).filter(e => !e.isDir);
     const w = [];
 
     const execs = files.filter(e => ArchiveAnalysis.EXEC_EXTS.has(ArchiveAnalysis.extOf(e.path || e.name)));

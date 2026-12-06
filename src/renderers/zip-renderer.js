@@ -1390,8 +1390,8 @@ class ZipRenderer {
       escalateRisk(f, 'high');
     }
 
-    // Count dangerous files
-    const dangerous = entries.filter(e => !e.dir && ZipRenderer.EXEC_EXTS.has((e.path || '').split('.').pop().toLowerCase()));
+    // Count dangerous files (none by name in an archive a program carries)
+    const dangerous = this._carried === true ? [] : entries.filter(e => !e.dir && ZipRenderer.EXEC_EXTS.has((e.path || '').split('.').pop().toLowerCase()));
     if (dangerous.length) {
       pushIOC(f, { type: IOC.PATTERN, url: `${dangerous.length} executable/script file(s) inside archive`, severity: 'high' , bucket: 'externalRefs' });
       escalateRisk(f, 'high');
@@ -1466,7 +1466,10 @@ class ZipRenderer {
 
   _checkWarnings(entries) {
     const w = [];
-    const files = entries.filter(e => !e.dir);
+    // An archive a program carries (`file._loupeCarried`, set by the
+    // factory as `_carried`): its files are rated by what they do, not by
+    // their names; the rules on names are left out.
+    const files = this._carried === true ? [] : entries.filter(e => !e.dir);
 
     const execs = files.filter(e => ZipRenderer.EXEC_EXTS.has((e.path || e.name || '').split('.').pop().toLowerCase()));
     if (execs.length) w.push({ sev: 'high', msg: `⚠ ${execs.length} executable/script file(s): ${execs.slice(0, 5).map(e => (e.path || e.name).split('/').pop()).join(', ')}${execs.length > 5 ? ' …' : ''}` });

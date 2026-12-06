@@ -50,8 +50,11 @@ const ExeContentsView = (() => {
           try { data = await e.read(); } catch (_) { data = null; } // loupe-allow:silent-catch — an unreadable member opens nothing; its row says so
         }
         if (!data) return;
-        const name = a.path.split('/').pop() || 'member';
+        // The name it is analysed under (a resource's name does not pick
+        // its analyser), and carried by a program: as the contents scan.
+        const name = e.name || a.path.split('/').pop() || 'member';
         const file = new File([data], name, { type: 'application/octet-stream' });
+        if (e.carried === true) file._loupeCarried = true;
         const host = anchorRef() || document.body;
         host.dispatchEvent(new CustomEvent('open-inner-file', { bubbles: true, detail: file }));
       },

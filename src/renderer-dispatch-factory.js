@@ -91,6 +91,10 @@ const RendererDispatchFactory = {
 
     const run = async function(file, buffer) {
       const r = new RendererClass();
+      // A file a program carries (the contents scan sets it from its
+      // container's listing; never on a file handed to Loupe): the archive
+      // renderers rate it by what its files do, not their names.
+      r._carried = !!(file && file._loupeCarried === true);
       const analyzeArgs = analyzeBufferOnly
         ? [buffer]
         : [buffer, file.name];

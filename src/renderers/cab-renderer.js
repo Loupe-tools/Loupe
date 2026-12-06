@@ -785,7 +785,7 @@ class CabRenderer {
     // Shared archive-family warnings — see src/archive-analysis.js.
     // 'cabinet' is the human label used in the Zip-Slip / Tar-Slip
     // message so the warning reads naturally for CAB-specific cases.
-    for (const warning of ArchiveAnalysis.buildCommonWarnings(files, { kind: 'cabinet' })) {
+    for (const warning of ArchiveAnalysis.buildCommonWarnings(files, { kind: 'cabinet', carried: this._carried === true })) {
       w.push(warning);
     }
 
@@ -950,7 +950,8 @@ class CabRenderer {
     }
 
     // Surface executable/script paths as FILE_PATH IOCs (same grammar as zip-renderer)
-    const dangerous = parsed.files.filter(e => CabRenderer.EXEC_EXTS.has((e.path || '').split('.').pop().toLowerCase()));
+    // (A cabinet a program carries: listed, not rated by the names.)
+    const dangerous = this._carried === true ? [] : parsed.files.filter(e => CabRenderer.EXEC_EXTS.has((e.path || '').split('.').pop().toLowerCase()));
     if (dangerous.length) {
       pushIOC(f, { type: IOC.PATTERN, url: `${dangerous.length} executable/script file(s) inside cabinet`, severity: 'high' , bucket: 'externalRefs' });
       escalateRisk(f, 'high');

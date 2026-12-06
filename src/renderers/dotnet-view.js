@@ -171,6 +171,8 @@ const DotnetView = (() => {
         if (!data) return;
         const name = a.path.split('/').pop() || 'member';
         const file = new File([data], name, { type: 'application/octet-stream' });
+        // Carried by a program (src/exe-contents.js): as the contents scan.
+        if (e.carried === true) file._loupeCarried = true;
         const host = wrapRef() || document.body;
         host.dispatchEvent(new CustomEvent('open-inner-file', { bubbles: true, detail: file }));
       },
