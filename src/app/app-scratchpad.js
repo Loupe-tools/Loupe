@@ -391,16 +391,21 @@ extendApp({
   },
 
   // Steps `from` on are to be run again: their cards show their last
-  // result stale (and the side panel, if it shows one of them) until the
-  // run reaches them. Only the cards whose state changes are painted.
+  // result stale (and the side panel, if it shows one of them or an
+  // input that is not the input any more) until the run reaches them.
+  // Only the cards whose state changes are painted: pending or not, and
+  // a box held for its own hand edit or not (`s.held`).
   _scratchPending(s, from) {
     s.staleFrom = from < s.recipe.steps.length ? from : Infinity;
     s.recipe.steps.forEach((st, i) => {
       const card = s.cards.get(st.id);
-      if (card && !!card.pending !== (i >= s.staleFrom)) this._scratchPaintResult(s, i);
+      if (!card) return;
+      const pending = i >= s.staleFrom;
+      if (!!card.pending !== pending || (!!card.own && s.held !== st.id)) this._scratchPaintResult(s, i);
     });
     const side = s.els && s.els.side;
-    if (side && s.current >= s.staleFrom && !side.classList.contains('is-stale')) {
+    const stale = s.current >= s.staleFrom || (s.current < 0 && side && side._for !== s.recipe.input);
+    if (side && stale && !side.classList.contains('is-stale')) {
       side.classList.add('is-stale');
       for (const b of side.querySelectorAll('button')) b.disabled = true;
     }
@@ -805,7 +810,7 @@ extendApp({
   _scratchInputEdited(s, text) {
     s.recipe.input = ScratchOps.text(text);
     const card = s.inCard;
-    if (card.box && card.box.ta) card.box.ta._shown = text;
+    if (card.box && card.box.ta) card.box.ta._shown = card.box.text = text;
     card.shown = s.recipe.input;
     this._scratchRun(s, 0);
     this._scratchInputFoot(s);
@@ -866,8 +871,11 @@ extendApp({
   _scratchShowValue(s, st, card, value, editable) {
     const E = (t, c, x) => this._scratchEl(t, c, x);
     let b = card.box;
-    // The same value: nothing to write (and nothing to decode again).
-    if (b && card.shown === value) {
+    // The same value: nothing to write (and nothing to decode again),
+    // unless the text area holds a hand edit since it was written (one
+    // undone before its run reached the step: the box goes back to the
+    // result).
+    if (b && card.shown === value && (!b.ta || b.ta._shown === b.text)) {
       if (b.ta) b.ta.readOnly = !editable;
       return;
     }
@@ -891,7 +899,7 @@ extendApp({
         if (focused) ta.setSelectionRange(Math.min(a, v.text.length), Math.min(z, v.text.length));
         changed = true;
       }
-      ta._shown = v.text;
+      ta._shown = b.text = v.text;
       ta.readOnly = !editable;
     } else {
       let note = '';
@@ -922,7 +930,7 @@ extendApp({
   _scratchBox(s, st, kind) {
     const E = (t, c, x) => this._scratchEl(t, c, x);
     const wrap = E('div', 'sp-text-wrap');
-    const b = { kind, wrap, ta: null, pre: null, body: null, cap: null, ex: null, setPx: '' };
+    const b = { kind, wrap, ta: null, pre: null, body: null, cap: null, ex: null, setPx: '', text: null };
     if (kind === 'text') {
       const ta = E('textarea', 'sp-text');
       ta.spellcheck = false;
@@ -940,8 +948,10 @@ extendApp({
       ta.addEventListener('input', () => {
         this._scratchCancelLater(t);
         // A pending hand edit holds the chain back, and the steps after
-        // this box will run on its new text: their results are stale.
+        // this box will run on its new text: their results are stale,
+        // and so is a box held for an edit of its own.
         s.token++;
+        if (s.held && s.held !== (st && st.id)) s.held = null;
         this._scratchPending(s, Math.min(s.staleFrom, this._scratchIndex(s, st) + 1));
         t = this._scratchLater(() => { t = 0; onEdit(ta.value); }, st ? ScratchUI.EDIT_DEBOUNCE_MS : ScratchUI.INPUT_DEBOUNCE_MS);
       });
@@ -1389,6 +1399,7 @@ extendApp({
     // The analyst's own text, from a hand edit that run carries.
     const own = pending && s.held === st.id && !!(card.box && card.box.ta);
     card.pending = pending;
+    card.own = own;
     const state = pending || !r ? 'running' : r.status === 'error' && r.needs ? 'needs' : r.status;
     const fresh = !pending && r && (r.status === 'ok' || r.status === 'disabled') ? r.value : null;
     card.el.classList.toggle('is-error', state === 'error');
@@ -1610,6 +1621,7 @@ extendApp({
       if (index < 0) {
         s.recipe.input = ScratchOps.text(ta.value);
         s.inCard.shown = s.recipe.input;
+        if (s.inCard.box) s.inCard.box.text = ta.value;
       } else {
         const st = s.recipe.steps[index];
         const r = s.results[index];
@@ -1759,6 +1771,8 @@ extendApp({
     const value = this._scratchOutput(s, index);
     side.replaceChildren();
     side.classList.remove('is-stale');
+    // The value it lists (the input's: stale once the input changes).
+    side._for = index < 0 ? value : null;
     const head = E('div', 'sp-side-head', index < 0 ? 'Input' : 'Step ' + (index + 1) + ' output');
     side.appendChild(head);
 

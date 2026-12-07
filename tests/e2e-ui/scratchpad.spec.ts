@@ -647,6 +647,146 @@ test.describe('scratchpad', () => {
     expect(await page.locator('#scratch-root .sp-step').nth(1).locator('.sp-out textarea').inputValue()).toBe('fed cbaxy');
   });
 
+  test('a hand edit undone or reverted before its run reaches the step: the box shows the result again', async ({ page }) => {
+    await openScratchpad(page);
+    await page.evaluate(() => { const app = (window as any).app; app._scratchSetInput(app._scratchCurrent, { text: 'abc def' }); });
+    await settle(page);
+    await addStep(page, 'reverse');
+    await addStep(page, 'reverse');
+    await page.evaluate(() => {
+      (window as any).__copied = [];
+      (window as any).app._copyToClipboard = (t: string) => { (window as any).__copied.push(t); };
+    });
+    // Step 1's box, its Copy, its output and step 2's, as they are now.
+    const look = () => page.evaluate(() => {
+      const app = (window as any).app, s = app._scratchCurrent;
+      const c = document.querySelectorAll('#scratch-root .sp-step')[0];
+      const ta = c.querySelector('.sp-out textarea') as HTMLTextAreaElement;
+      const copy = c.querySelector('.sp-out-bar > .sp-btn') as HTMLButtonElement;
+      (window as any).__copied.length = 0;
+      copy.click();
+      const out = (i: number) => { const v = app._scratchOutput(s, i); return v ? v.text : null; };
+      return { box: ta.value, stale: c.classList.contains('is-stale'), readOnly: ta.readOnly, copyOff: copy.disabled,
+        copied: (window as any).__copied.slice(), out1: out(0), out2: out(1) };
+    });
+    const fresh = { box: 'fed cba', stale: false, readOnly: false, copyOff: false, copied: ['fed cba'], out1: 'fed cba', out2: 'abc def' };
+    for (const act of ['Undo', 'Revert']) {
+      // The edit committed, its run asked for and not yet at step 1; then
+      // the badge's button, in the same task.
+      const held = await page.evaluate((act) => {
+        const app = (window as any).app, s = app._scratchCurrent;
+        const c = document.querySelectorAll('#scratch-root .sp-step')[0];
+        const ta = c.querySelector('.sp-out textarea') as HTMLTextAreaElement;
+        ta.focus();
+        ta.value = 'fed cbaQ';
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        ta.dispatchEvent(new Event('blur'));
+        const btn = Array.from(c.querySelectorAll('.sp-badge-act')).find(b => b.textContent === act) as HTMLButtonElement;
+        const was = { held: s.held === s.recipe.steps[0].id, button: !!btn };
+        btn.click();
+        return was;
+      }, act);
+      expect(held).toEqual({ held: true, button: true });
+      expect(await look()).toEqual(fresh);
+      await settle(page);
+      expect(await look()).toEqual(fresh);
+      expect(await page.evaluate(() => (window as any).app._scratchCurrent.recipe.steps[0].edit)).toBe(null);
+    }
+  });
+
+  test('with the input card current, a new input makes the side panel stale until its run is done', async ({ page }) => {
+    await openScratchpad(page);
+    await page.evaluate(() => { const app = (window as any).app; app._scratchSetInput(app._scratchCurrent, { text: 'get http://old.example.invalid/a' }); });
+    await settle(page);
+    await addStep(page, 'reverse');
+    await page.evaluate(() => {
+      const app = (window as any).app;
+      (window as any).__copied = [];
+      app._copyToClipboard = (t: string) => { (window as any).__copied.push(t); };
+      app._scratchSelect(app._scratchCurrent, -1);
+    });
+    const side = page.locator('#scratch-root .sp-side');
+    for (const how of ['run', 'typed']) {
+      const OLD = how === 'run' ? 'old' : 'new';
+      const NEW = how === 'run' ? 'new' : 'other';
+      await expect(side.locator('.sp-ioc-val')).toHaveText([`http://${OLD}.example.invalid/${OLD === 'old' ? 'a' : 'b'}`]);
+      const d = await page.evaluate(({ how, NEW }) => {
+        const app = (window as any).app, s = app._scratchCurrent;
+        const text = `get http://${NEW}.example.invalid/${NEW === 'new' ? 'b' : 'c'}`;
+        if (how === 'run') app._scratchSetInput(s, { text });
+        else {
+          const ta = document.querySelector('#scratch-root .sp-input-card textarea') as HTMLTextAreaElement;
+          ta.focus();
+          ta.value = text;
+          ta.dispatchEvent(new Event('input', { bubbles: true }));
+          ta.dispatchEvent(new Event('blur'));
+        }
+        const sd = s.els.side;
+        (window as any).__copied.length = 0;
+        for (const li of sd.querySelectorAll('.sp-ioc')) (li as HTMLElement).click();
+        const btns = Array.from(sd.querySelectorAll('button')) as HTMLButtonElement[];
+        return { current: s.current, running: !!s.runP || !!s.timer, stale: sd.classList.contains('is-stale'),
+          buttonsOn: btns.filter(b => !b.disabled).length, copied: (window as any).__copied.slice() };
+      }, { how, NEW });
+      expect(d).toEqual({ current: -1, running: true, stale: true, buttonsOn: 0, copied: [] });
+      await settle(page);
+      await expect(side).not.toHaveClass(/is-stale/);
+      await expect(side.locator('.sp-ioc-val')).toHaveText([`http://${NEW}.example.invalid/${NEW === 'new' ? 'b' : 'c'}`]);
+    }
+    // A run that leaves the input as it is: the panel stays current.
+    const kept = await page.evaluate(() => {
+      const app = (window as any).app, s = app._scratchCurrent;
+      (s.cards.get(s.recipe.steps[0].id).on as HTMLElement).click();
+      return s.els.side.classList.contains('is-stale');
+    });
+    expect(kept).toBe(false);
+    await settle(page);
+  });
+
+  test('a box held for its own hand edit goes stale when another change replaces that run', async ({ page }) => {
+    await openScratchpad(page);
+    const setup = async () => {
+      await page.evaluate(() => {
+        const app = (window as any).app, s = app._scratchCurrent;
+        s.recipe.steps.slice().forEach((st: any) => app._scratchRemoveStep(s, st.id));
+        app._scratchSetInput(s, { text: 'hello world' });
+        app._scratchAddStep(s, 'replace', { find: 'o', with: '0' });
+        app._scratchAddStep(s, 'reverse', {});
+      });
+      await settle(page);
+      expect(await stepText(page, 2)).toBe('dlr0w 0lleh');
+    };
+    for (const how of ['input', 'off', 'param', 'typed']) {
+      await setup();
+      const d = await page.evaluate((how) => {
+        const app = (window as any).app, s = app._scratchCurrent;
+        const cards = document.querySelectorAll('#scratch-root .sp-step');
+        const ta = cards[1].querySelector('.sp-out textarea') as HTMLTextAreaElement;
+        // A hand edit in step 2, committed: its box is held for it.
+        ta.focus();
+        ta.value = 'dlr0w 0llehQ';
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        ta.dispatchEvent(new Event('blur'));
+        const held = { held: s.held === s.recipe.steps[1].id, readOnly: ta.readOnly, stale: cards[1].classList.contains('is-stale') };
+        // Another change, in the same task.
+        if (how === 'input') app._scratchSetInput(s, { text: 'other text' });
+        else if (how === 'off') (s.cards.get(s.recipe.steps[0].id).on as HTMLElement).click();
+        else {
+          const el = (how === 'param' ? cards[0].querySelector('.sp-param-text input') : cards[0].querySelector('.sp-out textarea')) as HTMLInputElement;
+          el.value += 'r';
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        const copy = cards[1].querySelector('.sp-out-bar > .sp-btn') as HTMLButtonElement;
+        return { before: held, after: { held: s.held, readOnly: ta.readOnly, stale: cards[1].classList.contains('is-stale'), copyOff: copy.disabled, out: app._scratchOutput(s, 1) } };
+      }, how);
+      expect(d.before).toEqual({ held: true, readOnly: false, stale: false });
+      expect(d.after).toEqual({ held: null, readOnly: true, stale: true, copyOff: true, out: null });
+      await settle(page);
+      // The edit is the one that was made, once.
+      expect(await page.evaluate(() => (window as any).app._scratchCurrent.recipe.steps[1].edit.splices.map((x: any) => x.ins))).toEqual(['Q']);
+    }
+  });
+
   test('the selection\'s picker closes when its output goes stale, and nothing is made from that text', async ({ page }) => {
     await openScratchpad(page);
     await page.evaluate(() => { const app = (window as any).app; app._scratchSetInput(app._scratchCurrent, { text: 'hello QUJD world' }); });
