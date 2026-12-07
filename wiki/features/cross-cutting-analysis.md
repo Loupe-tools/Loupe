@@ -108,22 +108,7 @@ Otherwise the severity goes by the format, as a rule:
 
 The risk bar, the Summary, the report (`analysis.status: incomplete`) and the file's row in a container all say it. None of them says "nothing found".
 
-### A ZIP as its readers see it
-
-Programs that open a ZIP do not agree on what it holds. Loupe reads it as each of them does and analyses what any of them would show. The same goes for the formats built on ZIP: Office and OpenDocument files, JAR, MSIX / APPX, XPI.
-
-| The file | What Loupe does |
-|---|---|
-| Cut short, or its list of entries (the central directory) is gone or broken | Rebuilds it from each entry's own header, as repair tools do: a damaged `.docm` still gets its macro analysis |
-| Data before the archive: a launcher script, an image, junk | Shows the data as such and analyses the archive by its content |
-| A ZIP appended to another format: a program, a PDF, a RAR, a disk image | Analyses the ZIP as a file inside |
-| A second archive in the same file | Analyses both, and says which reader sees which |
-| Entries the list leaves out, or a name given twice | Analyses the hidden entries and every copy |
-| A second list of entries that only some readers use | Analyses the files it lists |
-| An entry that a streaming reader, such as a mail gateway, reads as other bytes | Analyses that reading too |
-
-- Headers that disagree, overlapping entries, an entry with a second name and bytes after the archive are named as detections.
-- What only another reader shows is listed as a file of its own: [Archive drill-down](archives.md) has the names.
+**ZIP files.** Programs that open a ZIP do not agree on what a damaged or crafted one holds. Loupe reads it as each of them does and analyses what any of them would show: see [A ZIP as its readers see it](archives.md#a-zip-as-its-readers-see-it).
 
 ### Other damaged files
 
