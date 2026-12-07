@@ -23,7 +23,7 @@ order): `verify`, `regex`, `shim-codegen`, `parity`, `yara-lint`,
 `extend-app`, `backtick-comment`, `doc-size`, `doc-links`, `doc-wiki`, `gate-tests`, `pipeline-sync`, `build`,
 `release-test-api`, `fuzz-path-leak`, `csp-script-hash`, `contract`,
 `node-build`, `node-contract` (the last two: [The Node build](node-build.md)).
-`doc-size` keeps `README.md` a front page and the three root docs indexes: it caps a file's bytes and, for the README, the
+`doc-size` keeps `README.md` a front page, the three root docs indexes and the wiki's pages readable ([Writing docs](writing-docs.md)): it caps a file's bytes and, for the README and the pages, the
 words of any one bullet, paragraph, caption or table cell, counted without
 link targets, HTML tags and fenced code (`DOC_CAPS` in
 `scripts/build/gates/doc_size.py`, one row per capped doc). `doc-links` checks that every relative link and `#anchor` in the Markdown docs resolves, and that no Markdown is tracked under `docs/`. `doc-wiki` builds the Wiki tab from `wiki/` without writing it (see [Continuous Integration](#continuous-integration)): it fails for a page that `wiki/README.md` does not list or its root doc does not link, a page name the wiki cannot hold, and a link with no place there. JS concat order lives in

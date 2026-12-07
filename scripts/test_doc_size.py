@@ -13,14 +13,18 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from build.gates.doc_size import (  # noqa: E402
     DOC_CAPS,
+    WIKI_PENDING,
     DocCap,
     advice,
+    capped_files,
     check_doc,
     check_doc_size,
     count_words,
     measure,
     split_blocks,
 )
+
+_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 CAP = DocCap('README.md', 2000, 12, 'FEATURES.md')
 WALL = ' '.join(['word'] * 13)   # one over CAP's block cap
@@ -60,6 +64,44 @@ class TestDocSizeGate(unittest.TestCase):
             cap = rows[path].max_bytes
             self.assertIsNotNone(cap, f'{path} has no byte cap')
             self.assertLess(cap, 16 * 1024, f'{path} is an index: its text belongs on pages under wiki/')
+
+    def test_wiki_pages_are_capped(self) -> None:
+        # One row caps every page; the writing guide and AGENTS.md state its numbers.
+        rows = [cap for cap in DOC_CAPS if cap.path.startswith('wiki/') and '*' in cap.path]
+        self.assertEqual(len(rows), 1)
+        cap = rows[0]
+        self.assertTrue(capped_files(cap), 'the pattern caps no page')
+        for doc in ('wiki/dev/writing-docs.md', 'AGENTS.md'):
+            with open(os.path.join(_REPO, doc), encoding='utf-8') as fh:
+                text = ' '.join(fh.read().split())
+            for said in (f'{cap.max_block_words}', f'{cap.max_bytes:,} bytes'):
+                self.assertTrue(said in text, f'{doc} does not say {said!r}')
+        self.assertIn('wiki/dev/writing-docs.md', advice(cap))
+
+    def test_pending_pages_exist_and_only_shrink(self) -> None:
+        # A page leaves WIKI_PENDING when it is rewritten; a name that is no page is stale.
+        cap = next(c for c in DOC_CAPS if c.path.startswith('wiki/') and '*' in c.path)
+        pages = set(capped_files(cap, pending=frozenset()))
+        stale = sorted(WIKI_PENDING - pages)
+        self.assertEqual(stale, [], 'WIKI_PENDING names files that are not pages: remove them')
+        self.assertLessEqual(len(WIKI_PENDING), 40, 'no page is added to WIKI_PENDING: write it for a reader')
+        self.assertEqual(set(capped_files(cap)), pages - WIKI_PENDING)
+
+    def test_pattern_row_names_the_file_and_skips_pending(self) -> None:
+        cap = DocCap('wiki/*/*.md', 2000, 12, '', 'shorten it')
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, 'wiki', 'dev'))
+            for name in ('a.md', 'b.md', 'c.md'):
+                with open(os.path.join(tmp, 'wiki', 'dev', name), 'w', encoding='utf-8') as fh:
+                    fh.write(f'# T\n\n- {FITS if name == "c.md" else WALL}\n')
+            with open(os.path.join(tmp, 'wiki', 'README.md'), 'w', encoding='utf-8') as fh:
+                fh.write(f'- {WALL}\n')   # not a page: one level up
+            out = check_doc_size(tmp, (cap,), frozenset({'wiki/dev/b.md'}))
+            everything = check_doc_size(tmp, (cap,), frozenset())
+        self.assertEqual(len(out), 1)
+        self.assertTrue(out[0].startswith('wiki/dev/a.md:3: bullet of 13 words'), out[0])
+        self.assertEqual([v.split(':')[0] for v in everything], ['wiki/dev/a.md', 'wiki/dev/b.md'])
+        self.assertEqual(advice(cap), 'wiki/*/*.md: shorten it')
 
     # ── what fails ──────────────────────────────────────────────────────
 
@@ -136,6 +178,8 @@ class TestDocSizeGate(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             # The other capped docs are there and small: only the README is at fault.
             for other in DOC_CAPS:
+                if '*' in other.path:
+                    continue   # a pattern: it caps what is there
                 with open(os.path.join(tmp, other.path), 'w', encoding='utf-8') as fh:
                     fh.write('# An index\n')
             path = os.path.join(tmp, 'README.md')
@@ -161,7 +205,7 @@ class TestDocSizeGate(unittest.TestCase):
             with open(os.path.join(tmp, 'README.md'), 'w', encoding='utf-8') as fh:
                 fh.write('# Loupe\n\n- A short bullet.\n')
             out = subprocess.run([sys.executable, script, '--root', tmp], capture_output=True, text=True)
-        missing = [cap.path for cap in DOC_CAPS if cap.path != 'README.md']
+        missing = [cap.path for cap in DOC_CAPS if cap.path != 'README.md' and '*' not in cap.path]
         self.assertTrue(missing)
         self.assertEqual(out.returncode, 1)
         for path in missing:

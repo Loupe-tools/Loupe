@@ -60,4 +60,5 @@ Building, testing and the contracts the code keeps. Start page: [CONTRIBUTING.md
 - [IOC conventions](dev/ioc-conventions.md): The IOC entry shape, `pushIOC` and its checklist, HOSTNAME vs DOMAIN, merging decoded IOCs, and nicelist tags.
 - [Footguns & tripwires](dev/footguns-and-tripwires.md): Build artefacts, regex safety, linear-time regular expressions on file text, renderer conventions and build determinism.
 - [Persistence keys](dev/persistence-keys.md): Every `localStorage` key and IndexedDB store, who writes it and its shape.
+- [Writing docs](dev/writing-docs.md): How to write a page a person can read: the rules, the shape to pick, and the limits the gate enforces.
 - [Adding things](dev/adding-things.md): Recipes: a renderer, a YARA rule, a scratchpad operation, an export format, a theme, a vendored library, a security-relevant default.

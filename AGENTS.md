@@ -341,6 +341,13 @@ file). Async analyzers await all work before returning. Details:
   bytes (only the policy sections of `SECURITY.md` are written there). A
   new page gets a line in `wiki/README.md` and an entry in its root
   file's index; the `doc-links` gate checks every link and anchor.
+- A page under `wiki/` is written for a person to read
+  (`wiki/dev/writing-docs.md`): what the reader gets, in plain English,
+  as a table, bullets or a diagram before prose, one idea per cell or
+  bullet. A change adds a row or a bullet; it never appends caveats to a
+  cell. How the code does it, edge cases and the history of a fix stay in
+  code comments and tests. `doc-size` fails a cell, bullet or paragraph
+  over 50 words and a page over 12,000 bytes.
 - The repository's Wiki tab is generated from `wiki/` on each merge to
   `main` (`scripts/publish_wiki.py`; the `doc-wiki` gate builds it).
   **Never** edit it there: the next publish replaces it.
