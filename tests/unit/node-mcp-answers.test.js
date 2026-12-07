@@ -90,3 +90,9 @@ test('the same reason once: a row and its mirror, a rule a file inside also matc
   assert.match(findings, /- \*\*medium\*\* also matched by the file inside `\/invoice\.vbs` .*YARA rules Standalone_Script_Shell_Execution, Standalone_COM_Objects, Standalone_Download_Network_Indicators/);
   assert.equal((findings.match(/Standalone_COM_Objects/g) || []).length, 1);
 });
+
+test('an indicator says what it is: a name from the file\'s metadata is labelled as such', { timeout: 120000 }, async () => {
+  const t = await text('loupe_indicators', { path: 'pe/dotnet-loader.exe' });
+  assert.match(t, /\| info \| File Path \| `dotnet-loader\.exe` — `Original Filename` \| `\/` \|/);
+  assert.match(t, /`example\.invalid` — `derived from URL`/);
+});

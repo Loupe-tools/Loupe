@@ -231,7 +231,7 @@ test('the tools on an email that carries a macro document', { timeout: 120000 },
     assert.match(noBody.text, /`\/INV-2291\.zip\/INV-2291\.docm#document`/);
 
     const ind = await s.call('loupe_indicators', { path: p });
-    assert.match(ind.text, /\| high \| URL \| `https:\/\/example\.com\/loader\.dotm` \|/);
+    assert.match(ind.text, /\| high \| URL \| `https:\/\/example\.com\/loader\.dotm` — `[^`]*remote template[^`]*` \|/);
     assert.match(ind.text, /\| SHA-256 \| `ac096e85/);
     const vals = await s.call('loupe_indicators', { path: p, format: 'values', types: ['URL'] });
     assert.match(vals.text, /\*\*File data: URL\*\* \(3\)\n\n```text\nhttps:\/\/example\.com\/loader\.dotm\n/);

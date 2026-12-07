@@ -341,7 +341,7 @@ const LoupeTools = (() => {
             if (x.type === 'Email' && m) v = m[1];
             const key = x.type + '|' + v.toLowerCase();
             let e = byKey.get(key);
-            if (!e) { e = { type: x.type, value: v, severity: x.severity, nicelisted: x.nicelisted, where: [], order: byKey.size }; byKey.set(key, e); }
+            if (!e) { e = { type: x.type, value: v, severity: x.severity, nicelisted: x.nicelisted, note: x.note || null, where: [], order: byKey.size }; byKey.set(key, e); }
             if (RANK[x.severity] > RANK[e.severity]) e.severity = x.severity;
             if (!x.nicelisted) e.nicelisted = null;
             if (!e.where.includes(x.node)) e.where.push(x.node);
@@ -382,12 +382,13 @@ const LoupeTools = (() => {
               blocks.push('**File data: ' + plain(type) + '** (' + num(vals.length) + ')\n\n' + fence + 'text\n' + text + '\n' + fence);
             }
           } else {
-            const lines = ['| Severity | Type | Value | Where |', '|---|---|---|---|'];
+            const lines = ['| Severity | Type | Value — what it is | Where |', '|---|---|---|---|'];
             room -= 60;
             for (const e of list) {
               const where = e.where.slice(0, 3).map(id => code(id, { table: true })).join(', ')
                 + (e.where.length > 3 ? ' and ' + num(e.where.length - 3) + ' more' : '');
               const line = '| ' + e.severity + ' | ' + plain(e.type) + ' | ' + code(e.value, { table: true, max: 500 })
+                + (e.note ? ' — ' + code(e.note, { table: true, max: 120 }) : '')
                 + (e.nicelisted ? ' (nicelisted)' : '') + ' | ' + where + ' |';
               if (line.length + 1 > room) break;
               room -= line.length + 1;
