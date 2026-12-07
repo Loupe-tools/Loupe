@@ -129,6 +129,50 @@ test('unchanged steps are not run again; a change re-runs from that step on', as
   assert.equal(fourth[2], third[2]);
 });
 
+test('firstToRun: the first step whose last result the next run does not keep', async () => {
+  const r = recipe('a,b,c', [{ op: 'split-join', params: { split: ',', join: '' } }, { op: 'case', params: { to: 'upper' } }, { op: 'reverse' }]);
+  assert.equal(R.firstToRun(r, []), 0, 'no results yet');
+  const first = await R.run(r);
+  assert.equal(R.firstToRun(r, first), 3, 'nothing changed');
+  r.steps[1].params.to = 'lower';
+  assert.equal(R.firstToRun(r, first), 1, 'a parameter');
+  r.steps[1].params.to = 'upper';
+  assert.equal(R.firstToRun(r, first), 3, 'changed back');
+  r.steps[2].enabled = false;
+  assert.equal(R.firstToRun(r, first), 2, 'turned off');
+  r.steps[2].enabled = true;
+  r.input = T('a,b,c');
+  assert.equal(R.firstToRun(r, first), 0, 'a new input, even with the same text');
+  const second = await R.run(r, first);
+  assert.equal(R.firstToRun(r, second), 3);
+  // A step the run has not reached yet holds the last run's result.
+  const part = second.slice();
+  part[2] = undefined;
+  assert.equal(R.firstToRun(r, part), 2);
+  // As the run does: the same answer whatever it keeps.
+  r.steps[2].enabled = false;
+  const k = R.firstToRun(r, second);
+  const third = await R.run(r, second);
+  assert.equal(k, 2);
+  assert.notEqual(third[2], second[2]);
+  assert.ok(third.slice(0, k).every((x, i) => x === second[i]));
+});
+
+test('firstToRun after a failure: the steps that wait are kept while they wait for the same step', async () => {
+  const r = recipe('abc', [{ op: 'case', params: { to: 'upper' } }, { op: 'xor', params: { key: '' } }, { op: 'reverse' }, { op: 'case', params: { to: 'lower' } }]);
+  const first = await R.run(r);
+  assert.equal(first[1].needs, true);
+  assert.equal(first[2].status, 'waiting');
+  assert.equal(R.firstToRun(r, first), 4, 'the need and the waits are its results');
+  // A run stopped after the failure, before the waits were written: the
+  // steps after it still hold older results, which are not theirs.
+  const older = first.slice();
+  older[2] = { status: 'ok', value: T('x'), sig: R.sig(r.steps[2]), inRef: T('x') };
+  assert.equal(R.firstToRun(r, older), 2);
+  r.steps[1].params.key = '41';
+  assert.equal(R.firstToRun(r, first), 1, 'the key is filled in');
+});
+
 test('a hand edit in the middle: later steps run on the edited text, and it can be undone', async () => {
   const r = recipe('junkaGVsbG8=junk', [{ op: 'reverse', params: { by: 'chars' } }, { op: 'reverse' }, { op: 'from-base64' }]);
   let res = await R.run(r);

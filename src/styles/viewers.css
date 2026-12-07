@@ -18262,10 +18262,13 @@ body.dark .inner-status {
 .sp-card.is-off { opacity: .6; }
 .sp-card.is-error { border-color: rgb(var(--risk-high-rgb) / .55); }
 
-/* A result that is out of date (the step failed, needs a parameter, or
-   waits for one that did): still shown, dimmed and read-only. */
+/* A result that is out of date (the step failed, needs a parameter,
+   waits for one that did, or is being run again): still shown, dimmed
+   and read-only. The side panel, while it shows such a result. */
 .sp-card.is-stale .sp-out,
-.sp-card.is-stale .sp-extra { opacity: .45; }
+.sp-card.is-stale .sp-extra,
+.sp-side.is-stale .sp-side-sec { opacity: .45; }
+.sp-side.is-stale .sp-side-sec { pointer-events: none; }
 .sp-card.is-stale .sp-text { cursor: default; }
 .sp-extra:empty { display: none; }
 
@@ -18457,6 +18460,9 @@ body.dark .inner-status {
   resize: vertical;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  /* Its text keeps its width whatever its height, so a new height does
+     not wrap the text again (_scratchFitPx). */
+  scrollbar-gutter: stable;
 }
 
 /* A box is MIN_LINES to MAX_LINES (app-scratchpad.js) of 1.5em, plus its
@@ -18495,19 +18501,6 @@ body.dark .inner-status {
 .sp-expand:focus-visible,
 .sp-expand[aria-pressed="true"] { border-color: var(--border); background: var(--surface); color: var(--text); }
 .sp-expand:focus-visible { outline: none; box-shadow: var(--focus-ring); }
-
-/* Measures text the width of a box (_scratchFitPx). */
-.sp-measure {
-  position: absolute;
-  top: 0;
-  left: 0;
-  height: 0 !important;
-  min-height: 0 !important;
-  overflow: hidden;
-  visibility: hidden;
-  pointer-events: none;
-  resize: none;
-}
 
 .sp-preview { white-space: pre-wrap; overflow-wrap: anywhere; }
 

@@ -394,8 +394,17 @@ the bottom of the column. `_scratchPaintResult` paints a step's state:
 a new value replaces the text in place (`_scratchShowValue` keeps the
 box while the kind of value is the same); without one (an error, a
 parameter it needs, waiting, not run yet) the last output stays,
-`is-stale`, read-only. Every output box fits its text, 3 to 16 lines
-(`_scratchFit`, measured on a hidden text area of the same width), when
+`is-stale`, read-only. A step a run will run again is stale from the
+moment the run is asked for (`_scratchRun`, or typing in a box before
+it): `ScratchRecipe.firstToRun` says which, `s.staleFrom` holds it until
+the run's `onStep` reaches each step, and `_scratchOutput` (Copy,
+Download, Open, Auto, the side panel) gives no value for those steps.
+The selection actions, and the picker they open, go when their box
+goes stale. Every output box fits its text, 3 to 16 lines
+(`_scratchFit`): the box itself is set to its least height and its
+`scrollHeight` read, which lays the text out once, as showing it does;
+`scrollbar-gutter: stable` keeps its width, so the height that follows
+does not wrap it again. That happens when
 a run changes its text and after a pause in typing, never on focus. The
 expand button and a height set with the resize grip are kept on the
 session by step id (`s.sizes`); a box painted while the scratchpad is

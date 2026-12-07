@@ -128,9 +128,17 @@ extendApp({
       sizes: new Map(),
       // Boxes to fit once the scratchpad is on screen (keys as `sizes`).
       fitLater: new Set(),
-      // The text area that measures text for _scratchFitPx, and the
-      // line height and padding it reads.
+      // The line height, border and padding of an output box.
       metrics: null,
+      // How many times a box's height was measured (on the box itself).
+      fitReads: 0,
+      // The first step whose result a run (running, or waiting for a
+      // pause in typing) will replace: from there on a card shows its
+      // last result stale. Infinity when every result is current.
+      staleFrom: Infinity,
+      // The step (id) whose hand edit that run carries: its box keeps
+      // the analyst's text, editable, while it runs.
+      held: null,
     };
   },
 
@@ -304,12 +312,16 @@ extendApp({
     if (this._scratchTimers) this._scratchTimers.delete(id);
   },
 
-  // Re-run the chain after `delay` ms (the newest call wins).
-  _scratchRun(s, delay) {
+  // Re-run the chain after `delay` ms (the newest call wins). From now
+  // on, each step it will run again shows its last result stale. `held`:
+  // the id of the step whose hand edit makes the run.
+  _scratchRun(s, delay, held) {
     this._scratchCancelLater(s.timer);
     s.timer = 0;
     s.token++;
     const token = s.token;
+    s.held = held || null;
+    this._scratchPending(s, ScratchRecipe.firstToRun(s.recipe, s.results));
     const go = () => {
       s.timer = 0;
       if (s.token !== token) return;
@@ -337,6 +349,7 @@ extendApp({
         onStep: (i, res) => {
           if (s.token !== token) return;
           s.results[i] = res;
+          if (s.staleFrom <= i) s.staleFrom = i + 1;
           this._scratchPaintResult(s, i);
         },
       });
@@ -347,11 +360,29 @@ extendApp({
     s.busy = false;
     if (results) {
       s.results = results;
+      s.staleFrom = Infinity;
+      s.held = null;
       s.recipe.steps.forEach((_, i) => this._scratchPaintResult(s, i));
     }
     this._scratchStatus(s);
     this._scratchSide(s);
     this._scratchSelSync(s);
+  },
+
+  // Steps `from` on are to be run again: their cards show their last
+  // result stale (and the side panel, if it shows one of them) until the
+  // run reaches them. Only the cards whose state changes are painted.
+  _scratchPending(s, from) {
+    s.staleFrom = from < s.recipe.steps.length ? from : Infinity;
+    s.recipe.steps.forEach((st, i) => {
+      const card = s.cards.get(st.id);
+      if (card && !!card.pending !== (i >= s.staleFrom)) this._scratchPaintResult(s, i);
+    });
+    const side = s.els && s.els.side;
+    if (side && s.current >= s.staleFrom && !side.classList.contains('is-stale')) {
+      side.classList.add('is-stale');
+      for (const b of side.querySelectorAll('button')) b.disabled = true;
+    }
   },
 
   // Loupe's decoder pass for Auto and "decode every span in place": the
@@ -480,9 +511,11 @@ extendApp({
 
   async _scratchAuto(s) {
     const from = s.current;
-    const value = ScratchRecipe.valueAt(s.recipe, s.results, from);
-    if (!value) { this._toast('This step has no output to decode', 'error'); return; }
+    const value = this._scratchOutput(s, from);
+    if (!value) { this._toast(from >= s.staleFrom ? 'This step is running: Auto needs its output' : 'This step has no output to decode', 'error'); return; }
     if (s.autoBusy) return;
+    // The step it decodes, wherever it is once the decoders are done.
+    const fromId = from >= 0 ? s.recipe.steps[from].id : null;
     s.autoBusy = true;
     this._scratchStatus(s, 'Auto: running Loupe\'s decoders…');
     const p = (async () => {
@@ -499,7 +532,15 @@ extendApp({
         this._toast(res.message, 'info');
         return;
       }
-      let at = from + 1;
+      // The output changed while the decoders ran: what they found is not in it.
+      const now = fromId == null ? -1 : ScratchRecipe.indexOf(s.recipe, fromId);
+      if ((fromId != null && now < 0) || this._scratchOutput(s, now) !== value) {
+        const msg = 'Auto: the output changed while the decoders ran. Press Auto again.';
+        this._scratchStatus(s, msg);
+        this._toast(msg, 'info');
+        return;
+      }
+      let at = now + 1;
       for (const st of res.steps) {
         try { ScratchRecipe.addStep(s.recipe, st.op, st.params, at, { scope: st.scope || null }); }
         catch (err) { this._toast(err.message, 'error'); break; }
@@ -520,7 +561,10 @@ extendApp({
 
   // ── Out to the analyser, the clipboard and the disk ────────────────────
 
+  // Step `index`'s output (the input's, -1), or null when it has none or
+  // a run is to replace it.
   _scratchOutput(s, index) {
+    if (index >= s.staleFrom) return null;
     return ScratchRecipe.valueAt(s.recipe, s.results, index);
   },
 
@@ -870,8 +914,10 @@ extendApp({
       let t = 0;
       ta.addEventListener('input', () => {
         this._scratchCancelLater(t);
-        // A pending hand edit holds the chain back.
+        // A pending hand edit holds the chain back, and the steps after
+        // this box will run on its new text: their results are stale.
         s.token++;
+        this._scratchPending(s, Math.min(s.staleFrom, this._scratchIndex(s, st) + 1));
         t = this._scratchLater(() => { t = 0; onEdit(ta.value); }, st ? ScratchUI.EDIT_DEBOUNCE_MS : ScratchUI.INPUT_DEBOUNCE_MS);
       });
       ta.addEventListener('blur', () => { if (t) { this._scratchCancelLater(t); t = 0; onEdit(ta.value); } });
@@ -955,43 +1001,42 @@ extendApp({
     return true;
   },
 
-  // Line height and padding of an output box, and the hidden text area
-  // that measures text the width of a box.
-  _scratchMetrics(s) {
-    if (s.metrics && s.root.contains(s.metrics.mirror)) return s.metrics;
-    const mirror = this._scratchEl('textarea', 'sp-text sp-measure');
-    mirror.tabIndex = -1;
-    mirror.readOnly = true;
-    mirror.setAttribute('aria-hidden', 'true');
-    s.root.appendChild(mirror);
-    const cs = getComputedStyle(mirror);
+  // Line height, border and padding of an output box (`el`, on screen):
+  // the same for every box (the CSS gives them one font and padding).
+  _scratchMetrics(s, el) {
+    if (s.metrics) return s.metrics;
+    const cs = getComputedStyle(el);
     const px = (k) => parseFloat(cs[k]) || 0;
     const border = px('borderTopWidth') + px('borderBottomWidth');
-    s.metrics = { mirror, line: px('lineHeight') || 18.75, border, chrome: border + px('paddingTop') + px('paddingBottom') };
-    return s.metrics;
+    const m = { line: px('lineHeight') || 18.75, border, chrome: border + px('paddingTop') + px('paddingBottom') };
+    if (el.isConnected) s.metrics = m;
+    return m;
   },
 
-  _scratchCapPx(s, lines) {
-    const m = this._scratchMetrics(s);
+  _scratchCapPx(s, el, lines) {
+    const m = this._scratchMetrics(s, el);
     return lines * m.line + m.chrome;
   },
 
-  // The height in px that fits text area `ta`'s text, MIN_LINES to MAX_LINES.
+  // The height in px that fits text area `ta`'s text, MIN_LINES to
+  // MAX_LINES. Measured on the box itself: at the least height its
+  // scrollHeight is the height of its text. That lays the text out once,
+  // which showing it takes anyway; the height that follows does not lay
+  // it out again, as its width does not change (scrollbar-gutter:
+  // stable). Leaves the box at the least height: the caller sets it.
   _scratchFitPx(s, ta, isInput) {
     const text = ta.value;
-    const m = this._scratchMetrics(s);
-    const lo = this._scratchCapPx(s, isInput && !text ? ScratchUI.EMPTY_INPUT_LINES : ScratchUI.MIN_LINES);
-    const hi = this._scratchCapPx(s, ScratchUI.MAX_LINES);
+    const m = this._scratchMetrics(s, ta);
+    const lo = this._scratchCapPx(s, ta, isInput && !text ? ScratchUI.EMPTY_INPUT_LINES : ScratchUI.MIN_LINES);
+    const hi = this._scratchCapPx(s, ta, ScratchUI.MAX_LINES);
     if (text.length > ScratchUI.FIT_MAX_CHARS) return hi;
     let lines = 1;
     for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) {
       if (++lines > ScratchUI.MAX_LINES) return hi;
     }
-    const mr = m.mirror;
-    mr.style.width = ta.offsetWidth + 'px';
-    mr.value = text;
-    const h = mr.scrollHeight + m.border;
-    mr.value = '';
+    ta.style.height = lo + 'px';
+    s.fitReads++;
+    const h = ta.scrollHeight + m.border;
     return Math.max(lo, Math.min(hi, h));
   },
 
@@ -1029,7 +1074,7 @@ extendApp({
     if (card.extra && card.extra.offsetHeight) below = card.extra.offsetHeight + (parseFloat(cs.rowGap) || 0);
     const rest = card.el.offsetHeight - el.offsetHeight - below;
     const room = s.els.main.clientHeight - 20;
-    const px = Math.max(this._scratchCapPx(s, ScratchUI.MAX_LINES), Math.floor(room - rest)) + 'px';
+    const px = Math.max(this._scratchCapPx(s, el, ScratchUI.MAX_LINES), Math.floor(room - rest)) + 'px';
     el.style.maxHeight = 'none';
     if (el.style.height !== px) el.style.height = px;
     b.setPx = px;
@@ -1273,7 +1318,11 @@ extendApp({
   //   needs    the last result, stale; the empty field outlined; "Needs a key."
   //   error    the last result, stale; red border; the message, red
   //   waiting  the last result, stale; "Waiting for step 2."
-  //   running  (no result yet) "…", shown after a moment by the CSS
+  //   running  the last result, stale (from the moment the run that will
+  //            replace it is asked for); "…", shown after a moment by
+  //            the CSS. A step whose hand edit makes the run keeps the
+  //            analyst's text, editable, with no selection actions and
+  //            Copy, Download and Open off.
   //
   // Stale: the text the card already shows, dimmed and read-only, with
   // no selection actions and Copy, Download and Open off. A step that
@@ -1288,8 +1337,13 @@ extendApp({
     card.on.setAttribute('aria-label', 'Step ' + num + ' on');
     const r = s.results[i];
     const E = (t, c, x) => this._scratchEl(t, c, x);
-    const state = !r ? 'running' : r.status === 'error' && r.needs ? 'needs' : r.status;
-    const fresh = r && (r.status === 'ok' || r.status === 'disabled') ? r.value : null;
+    // A run is to replace this result: it is not the step's any more.
+    const pending = i >= s.staleFrom;
+    // The analyst's own text, from a hand edit that run carries.
+    const own = pending && s.held === st.id && !!(card.box && card.box.ta);
+    card.pending = pending;
+    const state = pending || !r ? 'running' : r.status === 'error' && r.needs ? 'needs' : r.status;
+    const fresh = !pending && r && (r.status === 'ok' || r.status === 'disabled') ? r.value : null;
     card.el.classList.toggle('is-error', state === 'error');
     card.el.classList.toggle('is-needs', state === 'needs');
     card.el.classList.toggle('is-waiting', state === 'waiting');
@@ -1313,8 +1367,8 @@ extendApp({
     // Output: a new result replaces the text in place; without one the
     // last stays, stale.
     if (fresh) this._scratchShowValue(s, st, card, fresh, r.status === 'ok' && st.enabled);
-    else if (card.box && card.box.ta) card.box.ta.readOnly = true;
-    card.el.classList.toggle('is-stale', !fresh && !!card.box);
+    else if (card.box && card.box.ta && !own) card.box.ta.readOnly = true;
+    card.el.classList.toggle('is-stale', !fresh && !own && !!card.box);
     this._scratchFootState(s, card, state, r, fresh);
     // XOR candidates (after the foot): those of the last result, stale
     // with it.
@@ -1328,11 +1382,11 @@ extendApp({
     const ta = card.box && card.box.ta;
     if (ta) ta.setAttribute('aria-label', 'Output of step ' + num);
     const bar = s.els.selBar;
-    if (bar && bar._card === card && (!ta || ta.readOnly)) this._scratchSelHide(s);
+    if (bar && bar._card === card && (!ta || ta.readOnly || pending)) this._scratchSelHide(s);
     // The foot may have changed height: an expanded box makes room for it.
     if (card.box && s.sizes.get(card.key) === 'expand') this._scratchExpandTo(s, card);
     // A new step: on screen once it has a result, and so its height.
-    if (r && s.reveal === st.id && s.root && s.root.isConnected) {
+    if (r && !pending && s.reveal === st.id && s.root && s.root.isConnected) {
       s.reveal = 0;
       this._scratchInView(s, card.el);
     }
@@ -1401,8 +1455,14 @@ extendApp({
     if (!r || r.status !== 'ok') return;
     const before = ScratchOps.view(r.value);
     if (before.kind !== 'text') return;
-    ScratchRecipe.recordEdit(st, before.text, text);
-    this._scratchRun(s, 0);
+    // The text the edit was made on: the result, or the analyst's text
+    // from an edit before it whose run has not reached the step yet.
+    const card = s.cards.get(st.id);
+    const ta = card && card.box && card.box.ta;
+    const was = ta && typeof ta._shown === 'string' ? ta._shown : before.text;
+    ScratchRecipe.recordEdit(st, was, text);
+    if (ta) ta._shown = text;
+    this._scratchRun(s, 0, st.id);
   },
 
   // ── Selection: decode part of an output in place ─────────────────────
@@ -1455,7 +1515,7 @@ extendApp({
       st = s.recipe.steps.find(x => String(x.id) === cardEl.dataset.stepId) || null;
       card = st ? s.cards.get(st.id) : null;
     }
-    if (!card || !card.box || card.box.ta !== ta || ta.selectionEnd <= ta.selectionStart) { this._scratchSelHide(s); return; }
+    if (!card || !card.box || card.box.ta !== ta || ta.selectionEnd <= ta.selectionStart || card.pending) { this._scratchSelHide(s); return; }
     const label = 'Selection · ' + (ta.selectionEnd - ta.selectionStart).toLocaleString() + ' chars';
     if (bar._label.textContent !== label) bar._label.textContent = label;
     bar._ta = ta;
@@ -1469,19 +1529,31 @@ extendApp({
     card.el.classList.add('has-sel');
   },
 
+  // Take the selection actions away, and the picker they opened with
+  // them: what it would apply to may be stale.
   _scratchSelHide(s) {
     const bar = s.els && s.els.selBar;
     if (!bar) return;
+    const card = bar._card;
     bar.classList.add('hidden');
-    if (bar._card) bar._card.el.classList.remove('has-sel');
+    if (card) card.el.classList.remove('has-sel');
     bar._card = null;
+    bar._ta = null;
+    bar._step = null;
+    const p = this._scratchPickerEl;
+    if (p && p._sel) {
+      const had = p.contains(document.activeElement);
+      this._scratchClosePicker(false);
+      if (had && card && card.el.isConnected) card.el.focus({ preventScroll: true });
+    }
   },
 
   // A new step after the selection's step that works on the selection.
   _scratchApplySel(s, op, params, mode) {
     const bar = s.els.selBar;
     const ta = bar && bar._ta;
-    if (!ta || !ta.isConnected) return;
+    // Only on a box that still has the selection actions: not a stale one.
+    if (!ta || !ta.isConnected || ta.readOnly || !bar._card || bar._card.pending) return;
     const start = ta.selectionStart, end = ta.selectionEnd;
     if (end <= start) return;
     const index = this._scratchIndex(s, bar._step);
@@ -1494,7 +1566,7 @@ extendApp({
       } else {
         const st = s.recipe.steps[index];
         const r = s.results[index];
-        if (st && r && r.status === 'ok') ScratchRecipe.recordEdit(st, ScratchOps.view(r.value).text || '', ta.value);
+        if (st && r && r.status === 'ok') ScratchRecipe.recordEdit(st, typeof ta._shown === 'string' ? ta._shown : ScratchOps.view(r.value).text || '', ta.value);
       }
       ta._shown = ta.value;
     }
@@ -1635,8 +1707,11 @@ extendApp({
     if (!side) return;
     const E = (t, c, x) => this._scratchEl(t, c, x);
     const index = s.current;
-    const value = ScratchRecipe.valueAt(s.recipe, s.results, index);
+    // Not the last result of a step a run is to replace.
+    const running = index >= s.staleFrom;
+    const value = this._scratchOutput(s, index);
     side.replaceChildren();
+    side.classList.remove('is-stale');
     const head = E('div', 'sp-side-head', index < 0 ? 'Input' : 'Step ' + (index + 1) + ' output');
     side.appendChild(head);
 
@@ -1648,7 +1723,7 @@ extendApp({
       try { iocs = ScratchOps.indicators(t.length > ScratchUI.IOC_CHARS ? t.slice(0, ScratchUI.IOC_CHARS) : t); }
       catch (err) { this._reportNonFatal('scratchpad-iocs', err, { silent: true }); }
     }
-    if (!iocs.length) iocBox.appendChild(E('p', 'sp-side-empty', value ? 'No URL, IP, domain or path yet.' : 'No output.'));
+    if (!iocs.length) iocBox.appendChild(E('p', 'sp-side-empty', value ? 'No URL, IP, domain or path yet.' : running ? 'Running…' : 'No output.'));
     const list = E('ul', 'sp-ioc-list');
     for (const r of iocs.slice(0, 200)) {
       const li = E('li', 'sp-ioc sp-ioc-' + r.type);
@@ -1656,7 +1731,7 @@ extendApp({
       const v = E('code', 'sp-ioc-val', r.value);
       li.appendChild(v);
       li.title = 'Click to copy';
-      li.addEventListener('click', () => this._copyToClipboard(r.value));
+      li.addEventListener('click', () => { if (!side.classList.contains('is-stale')) this._copyToClipboard(r.value); });
       list.appendChild(li);
     }
     if (iocs.length) {
