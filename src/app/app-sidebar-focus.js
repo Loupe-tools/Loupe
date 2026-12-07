@@ -431,6 +431,7 @@ extendApp({
     //    the highlight renders continuously across the wrap boundary.
     const perMatch = [];
     const matchesByLine = new Map(); // rowIdx -> array of {charPos, length, matchIdx}
+    const lineStarts = new Map();    // rowIdx -> where its line starts in sourceText
     for (let i = 0; i < matches.length; i++) {
       const m = matches[i];
       if (m.offset == null || !m.length) continue;
@@ -462,6 +463,7 @@ extendApp({
         // Normal 1-row-per-line path (unchanged behaviour).
         const charPos = charInLine;
         if (lineIndex >= rows.length) continue;
+        lineStarts.set(lineIndex, lastNewline + 1);
         perMatch.push({ matchIdx: i, lineIndex, charPos, length: m.length });
         let arr = matchesByLine.get(lineIndex);
         if (!arr) { arr = []; matchesByLine.set(lineIndex, arr); }
@@ -493,7 +495,8 @@ extendApp({
         }
       }
 
-      const hasHighlighting = codeCell.innerHTML !== codeCell.textContent;
+      const plain = this._cellShowsLine(codeCell, sourceText, lineStarts.get(lineIndex));
+      const hasHighlighting = plain || codeCell.innerHTML !== codeCell.textContent;
 
       if (hasHighlighting) {
         // Syntax-highlighted HTML: insert marks via TreeWalker for each match
@@ -637,6 +640,38 @@ extendApp({
 
   // ── Highlight within syntax-highlighted HTML content ────────────────────
   //
+  // ── A line that holds U+0000, shown as plain text before marks go on it ─
+  //
+  // Marks are placed by counting the characters of a row's line in
+  // `_rawText`. A row set as markup (syntax highlighting, or a row rebuilt
+  // with marks through innerHTML) loses every U+0000, which the HTML
+  // parser drops, so a mark after one would cover other characters. Such
+  // a row gets its line back as one text node, and the caller then splits
+  // text nodes (`_highlightInHtmlNode`), which keep every character. The
+  // row loses its syntax colours, as a marked row of the virtual view does.
+  // A row that shows other text than its line (a renderer that split its
+  // rows on something else) is left as it is.
+  // Returns true when the line holds U+0000 and the row shows it.
+  _cellShowsLine(codeCell, sourceText, lineStart) {
+    if (lineStart === undefined) return false;
+    let lineEnd = sourceText.indexOf('\n', lineStart);
+    if (lineEnd === -1) lineEnd = sourceText.length;
+    const line = sourceText.substring(lineStart, lineEnd);
+    if (line.indexOf('\0') === -1) return false;
+    const shown = codeCell.textContent;
+    if (shown !== line) {
+      // The row as the parser left it: no U+0000, and maybe the CR of a
+      // CR LF its renderer kept (an LF once set as markup).
+      const bare = s => {
+        s = s.split('\0').join('');
+        return (s.endsWith('\r') || s.endsWith('\n')) ? s.slice(0, -1) : s;
+      };
+      if (bare(shown) !== bare(line)) return false;
+      codeCell.textContent = line;
+    }
+    return true;
+  },
+
   // Optional `matchIdx` is stamped on the resulting <mark> as
   // `data-yara-match="<idx>"` (or `data-ioc-match` for kind='ioc') so
   // _highlightMatchesInline can locate the focus match for scrolling.
@@ -1026,7 +1061,7 @@ extendApp({
           const spanEnd  = byteCursor + remaining;
           const lineEnd  = (nextNl === -1 || nextNl >= spanEnd) ? spanEnd : nextNl;
           const take     = lineEnd - byteCursor;
-          if (take > 0) slices.push({ rowIdx: lineCursor, charPos: charCursor, length: take });
+          if (take > 0) slices.push({ rowIdx: lineCursor, charPos: charCursor, length: take, lineStart: byteCursor - charCursor });
           // Advance past the take + the newline that terminated this
           // line's slice (if any). When the span ends before the next
           // newline, `lineEnd === spanEnd` and `remaining - take === 0`
@@ -1050,7 +1085,8 @@ extendApp({
         const codeCell = row.querySelector('.plaintext-code');
         if (!codeCell) continue;
 
-        const hasHighlighting = codeCell.innerHTML !== codeCell.textContent;
+        const plain = this._cellShowsLine(codeCell, sourceText, sl.lineStart);
+        const hasHighlighting = plain || codeCell.innerHTML !== codeCell.textContent;
         if (hasHighlighting) {
           // Syntax-highlighted HTML — go through the shared TreeWalker
           // routine so spans tokenised across multiple text nodes get

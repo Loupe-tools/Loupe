@@ -24,6 +24,16 @@
 // An offset maps when it falls on a character boundary: before a CR LF
 // pair and between its two bytes both give the LF's place. An offset
 // inside a character, or past the point where the two diverge, has none.
+//
+// What the walk cannot tell from the bytes and the text alone, the code
+// that built the buffer says (`opts`):
+//   latin1  the text was read one character per byte (Latin-1), not as
+//           UTF-8: the bytes C3 83 are two characters, not one, and a
+//           leading EF BB BF is three characters, not a dropped mark.
+//   end     the text was decoded from the first `end` bytes; what follows
+//           is an appended section. A CR that is the last of those bytes
+//           is a lone CR, even when the section starts with an LF (the two
+//           are not a pair), and offsets past `end` have no place.
 // ════════════════════════════════════════════════════════════════════════════
 
 const YaraOffsets = Object.freeze({
@@ -31,12 +41,17 @@ const YaraOffsets = Object.freeze({
    * @param {Uint8Array} bytes   the buffer YARA scanned
    * @param {string}     text    the shown text
    * @param {Iterable<number>} offsets  byte offsets to convert
+   * @param {{ latin1?: boolean, end?: number }} [opts]  how the buffer
+   *   holds the text (see above); without them, UTF-8 to the buffer's end
    * @returns {{ get(offset: number): (number|undefined), size: number }}
    */
-  lookup(bytes, text, offsets) {
+  lookup(bytes, text, offsets, opts) {
+    const latin1 = !!(opts && opts.latin1);
+    const end = opts && Number.isInteger(opts.end) && opts.end >= 0 && opts.end < bytes.length
+      ? opts.end : bytes.length;
     const want = [];
     for (const o of offsets) {
-      if (Number.isInteger(o) && o >= 0 && o <= bytes.length) want.push(o);
+      if (Number.isInteger(o) && o >= 0 && o <= end) want.push(o);
     }
     want.sort((a, b) => a - b);
     let n = 0;
@@ -55,17 +70,21 @@ const YaraOffsets = Object.freeze({
       return k >= n;
     };
 
-    const len = bytes.length;
+    // The walk reads no byte past the text's own: the CR LF step below
+    // cannot take an appended section's first LF as the second half of a
+    // pair.
+    const len = end;
     const tlen = text.length;
     let bi = 0, ci = 0;
     // A byte-order mark the decoder dropped: the buffer starts with one
     // more U+FEFF than the text (a text encoded back keeps them all).
+    // Read as Latin-1, a mark is three characters and is not dropped.
     let feff = 0;
     while (feff < tlen && text.charCodeAt(feff) === 0xFEFF) feff++;
     let boms = 0;
-    while (boms <= feff && 3 * boms + 2 < len && bytes[3 * boms] === 0xEF
+    while (!latin1 && boms <= feff && 3 * boms + 2 < len && bytes[3 * boms] === 0xEF
         && bytes[3 * boms + 1] === 0xBB && bytes[3 * boms + 2] === 0xBF) boms++;
-    if (boms === feff + 1) {
+    if (!latin1 && boms === feff + 1) {
       if (mark(0, 0)) return YaraOffsets._result(want, at);
       bi = 3;
     }
@@ -76,7 +95,9 @@ const YaraOffsets = Object.freeze({
       // offset. Anything else (CR, four bytes, invalid, a difference)
       // takes the step below.
       const stop = want[k] < len ? want[k] : len;
-      while (bi < stop) {
+      // Latin-1: one byte, one character.
+      if (latin1) while (bi < stop && bytes[bi] === text.charCodeAt(ci)) { bi++; ci++; }
+      while (!latin1 && bi < stop) {
         const b = bytes[bi];
         const c = text.charCodeAt(ci);
         if (b < 0x80) {
@@ -99,7 +120,7 @@ const YaraOffsets = Object.freeze({
       if (bi >= stop || ci >= tlen) continue;
       const b = bytes[bi];
       const c = text.charCodeAt(ci);
-      if (b < 0x80) {
+      if (b < 0x80 || latin1) {
         if (b === c) { bi++; ci++; continue; }
         if (b === 0x0D && c === 0x0A) {
           // CR LF or a lone CR: one LF in the text.

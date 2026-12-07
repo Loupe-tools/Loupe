@@ -978,6 +978,12 @@ class SvgRenderer {
     }
     const augmentText = augmentSections.join('');
     const augmentBytes = new TextEncoder().encode(augmentText);
+    // The buffer holds the text the source view shows as UTF-8, even when
+    // the file was read as Latin-1, then the sections above: its first
+    // `end` bytes (`YaraOffsets`). The sections start with an LF, so a
+    // trailing lone CR must not pair with it.
+    let textEnd = augmentBytes.length;
+    if (augmentSections.length > 1) textEnd -= new TextEncoder().encode(augmentSections.slice(1).join('')).length;
 
     // ── 11. Metadata ─────────────────────────────────────────────────────
     const metadata = { format: 'SVG', size: this._fmtBytes(buffer.byteLength) };
@@ -1026,6 +1032,7 @@ class SvgRenderer {
       autoExec: [],
       signatureMatches: [],
       augmentedBuffer: augmentBytes.buffer,
+      augmentedText: { end: textEnd, latin1: false },
     };
 
   }

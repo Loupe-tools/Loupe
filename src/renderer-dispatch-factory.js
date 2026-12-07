@@ -20,6 +20,7 @@ const RendererDispatchFactory = {
    *   analyzeBufferOnly — analyzeForSecurity(buffer) without fileName
    *   renderBufferOnly  — render(buffer) without fileName
    *   augmentedYara  — hoist findings.augmentedBuffer → currentResult.yaraBuffer
+   *                    (and findings.augmentedText → currentResult.yaraText)
    *   pinYaraRaw     — pin currentResult.yaraBuffer = buffer (wasm/pcap pattern)
    *
    * A handler called with `this._headless` set analyses and returns
@@ -105,6 +106,7 @@ const RendererDispatchFactory = {
       }
       if (augmentedYara && this.findings && this.findings.augmentedBuffer) {
         this.currentResult.yaraBuffer = this.findings.augmentedBuffer;
+        this.currentResult.yaraText = this.findings.augmentedText || null;
       }
       if (pinYaraRaw) {
         this.currentResult.yaraBuffer = buffer;

@@ -174,7 +174,7 @@ class HtmlRenderer {
    * @returns {{ risk, externalRefs, metadata, hasMacros, modules, autoExec, signatureMatches, augmentedBuffer }}
    */
   analyzeForSecurity(buffer, fileName) {
-    const text = this._decode(buffer);
+    const { text, latin1 } = this._read(buffer);
     const f = {
       risk: 'low',
       externalRefs: [],
@@ -330,7 +330,13 @@ class HtmlRenderer {
     }
 
     calibrateRiskFromEvidence(f);
-    return Object.assign(f, { augmentedBuffer: augmentedBuffer.buffer });
+    // How the buffer holds the text the source view shows (`YaraOffsets`):
+    // the file's bytes, read as UTF-8 or one character per byte, then
+    // the sections above.
+    return Object.assign(f, {
+      augmentedBuffer: augmentedBuffer.buffer,
+      augmentedText: { end: rawBytes.length, latin1 },
+    });
   }
 
   // ── Internal: Parse HTML into DOM and extract content ──────────────────
@@ -391,14 +397,19 @@ class HtmlRenderer {
   // ── Internal: Decode buffer to string ──────────────────────────────────
 
   _decode(buffer) {
+    return this._read(buffer).text;
+  }
+
+  // The text, and whether it was read one character per byte (Latin-1)
+  // because the bytes are not valid UTF-8.
+  _read(buffer) {
     const bytes = new Uint8Array(buffer);
     // Try UTF-8 first
     try {
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-      return text;
+      return { text: new TextDecoder('utf-8', { fatal: true }).decode(bytes), latin1: false };
     } catch (_) { }
     // Fallback to latin-1
-    return LoupeBytes.toLatin1(bytes);
+    return { text: LoupeBytes.toLatin1(bytes), latin1: true };
   }
 
   // ── Internal: Escape HTML ──────────────────────────────────────────────

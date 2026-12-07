@@ -55,6 +55,10 @@
 //                      `findings.augmentedBuffer` is hoisted here so
 //                      `_autoYaraScan` reads a single canonical handle).
 //                      `null` when not augmented.
+//      • `yaraText`  — `{ end, latin1 }` from `findings.augmentedText`
+//                      (HTML, SVG, AppleScript, npm): how `yaraBuffer`
+//                      holds the text the view shows, for
+//                      `YaraOffsets.lookup`. `null` else.
 //      • `navTitle`  — defaults to `file.name`.
 //      • `analyzer`  — pass-through for the DOCX module-renderer path
 //                      (`SecurityAnalyzer` is the only renderer-side
@@ -147,6 +151,7 @@ const RenderRoute = {
       buffer: buffer || null,
       binary: null,           // { format, parsed } when stamped by a renderer
       yaraBuffer: null,       // optional augmented buffer (SVG/HTML/etc.)
+      yaraText: null,         // { end, latin1 }: how yaraBuffer holds the shown text (YaraOffsets)
       navTitle: '',
       analyzer: null,
       dispatchId: null,
@@ -732,6 +737,7 @@ const RenderRoute = {
         buffer: buffer || null,
         binary: null,
         yaraBuffer: null,
+        yaraText: null,
         navTitle: file.name,
         analyzer: null,
         dispatchId: dispatchId,

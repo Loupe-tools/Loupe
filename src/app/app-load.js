@@ -1384,7 +1384,10 @@ extendApp({
     html(file, buffer) {
       const r = new HtmlRenderer();
       this.findings = r.analyzeForSecurity(buffer, file.name);
-      if (this.findings.augmentedBuffer) this.currentResult.yaraBuffer = this.findings.augmentedBuffer;
+      if (this.findings.augmentedBuffer) {
+        this.currentResult.yaraBuffer = this.findings.augmentedBuffer;
+        this.currentResult.yaraText = this.findings.augmentedText || null;
+      }
       if (this._headless) return { docEl: null };
       return { docEl: r.render(buffer, file.name) };
     },
@@ -1468,7 +1471,10 @@ extendApp({
     async svg(file, buffer) {
       const r = new SvgRenderer();
       this.findings = await r.analyzeForSecurity(buffer, file.name);
-      if (this.findings.augmentedBuffer) this.currentResult.yaraBuffer = this.findings.augmentedBuffer;
+      if (this.findings.augmentedBuffer) {
+        this.currentResult.yaraBuffer = this.findings.augmentedBuffer;
+        this.currentResult.yaraText = this.findings.augmentedText || null;
+      }
       if (this._headless) return { docEl: null };
       return { docEl: r.render(buffer, file.name) };
     },
