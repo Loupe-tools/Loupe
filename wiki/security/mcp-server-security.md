@@ -40,10 +40,10 @@ The check is in `src/node/host-files.js`.
 
 - **There is no default.** The server does not start without a `--root` folder.
 - **A path outside every root is refused before the disk is touched.** So a refusal says nothing about what exists there.
-- **A link that leads out is refused.** With every symlink and `..` resolved, the path must still be inside a root.
+- **A link that leads out is refused.** The path is followed a component at a time from the root, each link read rather than followed. Once a component leads out, the answer is the same refusal whatever is past it, and nothing past it is looked up.
 - **Regular files only.** Devices, pipes and sockets are refused, and so is a file larger than `--max-file-mb`.
 - **A folder is answered with its entries.** Name, size and kind are read without following a link, and nothing inside an entry is read. 200 are shown, 5,000 names read, the rest counted.
-- **The file read is the file checked.** It is opened without following a final symlink and must be the same file on disk (device and inode), so a file swapped in between is refused.
+- **The file read is the file checked.** It is opened without following a final symlink and without blocking, and must be the same file on disk (device and inode), so a file or a pipe swapped in between is refused.
 
 ## How an analysis is bounded
 

@@ -84,7 +84,10 @@ test('no answer asks the reader to use the page', { timeout: 300000 }, async () 
   // A path through a file says how a file inside is reached.
   const through = await call('loupe_open', { path: 'archives/recursive-example.zip/recursive-L01.zip' });
   assert.equal(through.isError, true);
-  assert.match(through.text, /`[^`]*recursive-example\.zip` is a file: open it, then reach what it holds by id .*`\/recursive-L01\.zip`/);
+  assert.match(through.text, /`[^`]*recursive-example\.zip` is a file: open it with loupe_open, whose overview lists what it holds with an id for each/);
+  // The hint names no id: one made from the path would be wrong (a member
+  // `docs/my a.js` is `/docs%2Fmy a.js`, not `/docs/my%20a.js`).
+  assert.doesNotMatch(through.text, /`\/recursive-L01\.zip`/);
 });
 
 test('sizes name their unit: a decoded layer counted in bytes is not "chars"', { timeout: 120000 }, async () => {

@@ -67,6 +67,11 @@ function setup() {
   fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(root, 'link-out.txt'));
   fs.symlinkSync(outside, path.join(root, 'dir-out'));
   fs.symlinkSync(path.join(root, 'notes.txt'), path.join(root, 'link-in.txt'));
+  fs.symlinkSync('../outside', path.join(root, 'rel-out'));
+  fs.symlinkSync('sub', path.join(root, 'rel-in'));
+  fs.symlinkSync('dir-out', path.join(root, 'link-chain'));
+  fs.mkdirSync(path.join(outside, 'locked'));
+  fs.chmodSync(path.join(outside, 'locked'), 0);
   try { execFileSync('mkfifo', [path.join(root, 'pipe')]); } catch (_) { /* no mkfifo: that case is skipped */ }
   // Hostile files: a script whose text and indicators carry the corpus, a
   // name that carries it, and an email whose headers, body and attachment
@@ -84,6 +89,7 @@ function setup() {
 }
 
 function teardown() {
+  fs.chmodSync(path.join(outside, 'locked'), 0o755);
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
@@ -140,6 +146,19 @@ test('root scoping: only regular files under --root', { timeout: 120000 }, async
     assert.equal(viaDir.isError, true);
     assert.match(viaDir.text, /through a link/);
     assert.ok(!viaDir.text.includes('TOP SECRET'));
+    // Past a link that leads out, the answer is one refusal whatever is or
+    // is not there: a file, nothing, a path through a file, a folder that
+    // cannot be entered.
+    const past = ['dir-out/secret.txt', 'dir-out/nothing-here', 'dir-out/secret.txt/x', 'dir-out/locked/x', 'dir-out/locked',
+      'dir-out/nothing/deeper/x', 'sub/../dir-out/secret.txt', 'rel-out/secret.txt', 'rel-out/nothing', 'link-chain/x'];
+    for (const p of past) {
+      const r = await open(p);
+      assert.equal(r.isError, true, p);
+      assert.equal(r.text.replace(p.replace(/^sub\/\.\.\//, ''), 'P'), viaDir.text.replace('dir-out/secret.txt', 'P'), p);
+    }
+    // A link inside that stays inside is followed.
+    const relIn = await open('rel-in/dropper.vbs');
+    assert.equal(relIn.isError, false, relIn.text);
     const inLink = await open('link-in.txt');
     assert.equal(inLink.isError, false, inLink.text);
     if (fs.existsSync(path.join(root, 'pipe'))) {
@@ -446,5 +465,29 @@ test('the analysis thread is bounded: a timeout or a thread that cannot start fa
     }
   } finally {
     await ok.close();
+  }
+});
+
+test('a file swapped for a FIFO after it was checked is refused, not waited on', { timeout: 60000 }, () => {
+  // In a process of its own: an open that blocks would hang it, and the
+  // time limit says so.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-fifo-'));
+  try {
+    try { execFileSync('mkfifo', [path.join(dir, 'probe')]); } catch (_) { return; }
+    fs.unlinkSync(path.join(dir, 'probe'));
+    const script = [
+      'const L = require(' + JSON.stringify(BUNDLE) + ');',
+      'const fs = require("node:fs"); const cp = require("node:child_process");',
+      'const p = ' + JSON.stringify(path.join(dir, 'f.txt')) + ';',
+      'fs.writeFileSync(p, "hello");',
+      'const roots = L.LoupeFiles.makeRoots([' + JSON.stringify(dir) + ']);',
+      'const loc = L.LoupeFiles.locate(roots, p);',
+      'fs.unlinkSync(p); cp.execFileSync("mkfifo", [p]);',
+      'try { L.LoupeFiles.read(loc, 1e6); console.log("READ"); } catch (e) { console.log("REFUSED " + e.code); }',
+    ].join('\n');
+    const out = execFileSync(process.execPath, ['-e', script], { timeout: 20000, encoding: 'utf8' });
+    assert.match(out, /REFUSED (notfile|changed)/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

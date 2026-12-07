@@ -10,15 +10,20 @@
 //     relative to the first root). Outside every root: refused, before
 //     anything is looked up, so a refusal says nothing about what exists
 //     out there.
-//   • Inside: the real path (every symlink and `..` resolved) must still be
-//     inside a root's real path. A link that leads out is refused.
+//   • Inside: the path is followed a component at a time from the root,
+//     with lstat; a link is read, not followed blind. A component that
+//     leads out of the roots (a link, a `..` in its target) ends the walk
+//     there with one refusal, whatever is or is not past it: nothing out
+//     there is ever looked up.
 //   • It must be a regular file (not a directory, device, FIFO or socket)
 //     no larger than `maxBytes`. A directory is answered with what it
 //     holds (`listFolder`): names, sizes and kinds read with lstat, no
 //     link followed and nothing inside read.
-//   • It is opened without following a final symlink, and the opened file
-//     must be the one that was checked (same device and inode), so a file
-//     swapped between the check and the read is refused too.
+//   • It is opened without following a final symlink and without
+//     blocking (a FIFO swapped in is refused, not waited on), and the
+//     opened file must be the one that was checked (same device and
+//     inode), so a file swapped between the check and the read is
+//     refused too.
 //
 // Nothing here writes, and nothing outside the roots is read.
 // ════════════════════════════════════════════════════════════════════════════
@@ -53,10 +58,19 @@ const LoupeFiles = (() => {
   }
 
   // Names in `dir` that look like `want`, for a "not found" answer. Only
-  // ever called on a directory inside a root.
+  // ever called on a real directory inside a root; reads at most
+  // LIST_READ names, as `listFolder` does.
   function nearby(dir, want) {
-    let names;
-    try { names = fs.readdirSync(dir); } catch (_) { return []; }
+    const names = [];
+    let d;
+    try { d = fs.opendirSync(dir); } catch (_) { return []; }
+    try {
+      for (let e = d.readSync(); e && names.length < LIST_READ; e = d.readSync()) names.push(e.name);
+    } catch (_) {
+      // What was read is enough for a hint.
+    } finally {
+      try { d.closeSync(); } catch (_) { /* already closed */ }
+    }
     const w = String(want).toLowerCase();
     const scored = names.map((n) => {
       const l = n.toLowerCase();
@@ -65,7 +79,7 @@ const LoupeFiles = (() => {
       else if (l.startsWith(w) || w.startsWith(l)) s = 50;
       else if (l.includes(w) || w.includes(l)) s = 30;
       else {
-        const ext = (x) => { const d = x.lastIndexOf('.'); return d > 0 ? x.slice(d) : ''; };
+        const ext = (x) => { const k = x.lastIndexOf('.'); return k > 0 ? x.slice(k) : ''; };
         if (ext(l) && ext(l) === ext(w)) s = 10;
       }
       return { n, s };
@@ -73,17 +87,93 @@ const LoupeFiles = (() => {
     return scored.slice(0, 8).map(x => x.n);
   }
 
-  // The nearest folder-or-file above `abs` that exists, when it is a
-  // regular file inside a root (its real path checked as `locate` checks).
-  function fileAbove(roots, abs) {
-    for (let p = path.dirname(abs); p && p !== path.dirname(p); p = path.dirname(p)) {
-      if (!roots.some(r => inside(r.abs, p) || inside(r.real, p))) return null;
-      let real;
-      try { real = fs.realpathSync(p); } catch (_) { continue; }
-      if (!roots.some(r => inside(r.real, real))) return null;
-      try { return fs.statSync(real).isFile() ? p : null; } catch (_) { return null; }
+  // Follow `abs` (absolute, lexically inside a root) one component at a
+  // time from the root's real path, with lstat, never past the roots:
+  //   • a link is read (readlink, never stat'ed through): a target that
+  //     leaves the roots ends the walk there, before anything past it is
+  //     looked up, so what exists out there is never told;
+  //   • `..` in a link's target goes up from the real folder it is in,
+  //     and leaving the roots that way ends the walk the same way;
+  //   • a component that is a file with more path after it ends the walk
+  //     as a path through a file.
+  // Returns { real, stat } (lstat of a path with no link in it), or
+  // { stop: 'outside' } / { stop: 'missing', dir, name, last } /
+  // { stop: 'through', host } / { stop: 'io', code }.
+  const MAX_LINKS = 40;
+  function walk(roots, abs) {
+    try {
+      return walkIn(roots, abs);
+    } catch (e) {
+      // A folder that went between two steps.
+      return { stop: 'io', code: e && e.code ? e.code : 'error' };
     }
-    return null;
+  }
+  function walkIn(roots, abs) {
+    const realInside = (p) => roots.some(r => inside(r.real, p));
+    // Where to start: the root (as given or as real) the path is under.
+    let start = null;
+    for (const r of roots) {
+      for (const base of [r.real, r.abs]) {
+        if (!start && inside(base, abs)) start = { real: r.real, base, rel: path.relative(base, abs) };
+      }
+    }
+    if (!start) return { stop: 'outside' };
+    let cur = start.real;
+    let pending = start.rel ? start.rel.split(path.sep) : [];
+    // The path as given up to `cur`, while no link has been followed.
+    let shown = start.base;
+    let followed = false;
+    let links = 0;
+    let st = fs.lstatSync(cur);
+    while (pending.length) {
+      const c = pending.shift();
+      if (c === '' || c === '.') continue;
+      if (c === '..') {
+        cur = path.dirname(cur);
+        if (!realInside(cur)) return { stop: 'outside' };
+        shown = path.dirname(shown);
+        st = fs.lstatSync(cur);
+        continue;
+      }
+      const next = path.join(cur, c);
+      try {
+        st = fs.lstatSync(next);
+      } catch (e) {
+        if (e && e.code === 'ENOENT') return { stop: 'missing', dir: cur, name: c, last: !pending.some(x => x && x !== '.') };
+        return { stop: 'io', code: e && e.code ? e.code : 'error' };
+      }
+      if (st.isSymbolicLink()) {
+        if (++links > MAX_LINKS) return { stop: 'io', code: 'ELOOP' };
+        let target;
+        try { target = fs.readlinkSync(next); } catch (e) { return { stop: 'io', code: e && e.code ? e.code : 'error' }; }
+        followed = true;
+        if (path.isAbsolute(target)) {
+          // From the root it leads into, or nowhere.
+          const t = path.resolve(target);
+          let into = null;
+          for (const r of roots) {
+            for (const base of [r.real, r.abs]) {
+              if (!into && inside(base, t)) into = { real: r.real, rel: path.relative(base, t) };
+            }
+          }
+          if (!into) return { stop: 'outside' };
+          cur = into.real;
+          pending = (into.rel ? into.rel.split(path.sep) : []).concat(pending);
+        } else {
+          pending = target.split(path.sep).concat(pending);
+        }
+        st = fs.lstatSync(cur);
+        continue;
+      }
+      const more = pending.some(x => x && x !== '.');
+      if (more && !st.isDirectory()) {
+        if (st.isFile()) return { stop: 'through', host: followed ? next : path.join(shown, c) };
+        return { stop: 'missing', dir: cur, name: c, last: false };
+      }
+      cur = next;
+      shown = path.join(shown, c);
+    }
+    return { real: cur, stat: st, shown: followed ? null : shown };
   }
 
   // What a folder inside a root holds, for a reader choosing a file: its
@@ -165,36 +255,31 @@ const LoupeFiles = (() => {
         + describe(roots) + '). It reads only files under those folders, as set when it was started, and will not open '
         + 'this one whatever the request says. Ask the person you are working for to put the file under one of them.');
     }
-    let real;
-    try {
-      real = fs.realpathSync(abs);
-    } catch (e) {
-      if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) {
-        const dir = path.dirname(abs);
-        let hint = '';
-        let rdir = null;
-        try { rdir = fs.realpathSync(dir); } catch (_) { rdir = null; }
-        if (rdir && roots.some(r => inside(r.real, rdir))) {
-          const near = nearby(rdir, path.basename(abs));
-          if (near.length) hint = ' Files in ' + q(dir) + ' with similar names: ' + near.map(q).join(', ') + '.';
-        }
-        // A path through a file (`a.zip/b.docm`): a file inside another is
-        // reached by its id in the report, never by path.
-        const host = fileAbove(roots, abs);
-        if (host) {
-          hint = ' ' + q(host) + ' is a file: open it, then reach what it holds by id (the ids are in the overview, '
-            + 'for example ' + q('/' + path.relative(host, abs).split(path.sep).map(encodeURIComponent).join('/')) + ').';
-        }
-        throw new FileError('missing', 'No file at ' + q(abs) + '.' + hint);
-      }
-      throw new FileError('io', 'Cannot read ' + q(abs) + ': ' + (e && e.code ? e.code : 'error'));
-    }
-    const root = roots.find(r => inside(r.real, real));
-    if (!root) {
+    const w = walk(roots, abs);
+    if (w.stop === 'outside') {
+      // The same answer whatever is or is not past the link.
       throw new FileError('outside', 'The path ' + q(abs) + ' leads (through a link) to a place outside the folders this '
         + 'server may read (' + describe(roots) + '). It will not open it.');
     }
-    const st = fs.statSync(real);
+    if (w.stop === 'missing') {
+      let hint = '';
+      if (w.last) {
+        const near = nearby(w.dir, w.name);
+        if (near.length) hint = ' Files in ' + q(path.dirname(abs)) + ' with similar names: ' + near.map(q).join(', ') + '.';
+      }
+      throw new FileError('missing', 'No file at ' + q(abs) + '.' + hint);
+    }
+    if (w.stop === 'through') {
+      // A path through a file (`a.zip/b.docm`): a file inside another is
+      // reached by its id in the report, never by path. The id cannot be
+      // known without the report: say how ids are found.
+      throw new FileError('missing', 'No file at ' + q(abs) + '. ' + q(w.host) + ' is a file: open it with loupe_open, '
+        + 'whose overview lists what it holds with an id for each; the other tools reach a file inside by that id.');
+    }
+    if (w.stop === 'io') throw new FileError('io', 'Cannot read ' + q(abs) + ': ' + w.code);
+    const real = w.real;
+    const root = roots.find(r => inside(r.real, real));
+    const st = w.stat;
     if (st.isDirectory()) {
       const e = new FileError('folder', q(abs) + ' is a folder, not a file. ' + listFolder(real, q));
       throw e;
@@ -209,7 +294,11 @@ const LoupeFiles = (() => {
   // The bytes of a located file, at most `maxBytes`.
   function read(loc, maxBytes) {
     const q = loc.quote || String;
-    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+    // O_NONBLOCK: a file swapped for a FIFO after `locate` would block
+    // the open (and the server's thread) until a writer came; with it the
+    // open returns and the check below refuses it. A regular file's reads
+    // are not changed by it.
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
     let fd;
     try { fd = fs.openSync(loc.real, flags); } catch (e) {
       throw new FileError('io', 'Cannot open ' + q(loc.display) + ': ' + (e && e.code ? e.code : 'error'));
@@ -243,17 +332,12 @@ const LoupeFiles = (() => {
   }
 
   // The current identity of a path that was read before, or null when it
-  // is gone or no longer a regular file inside the roots.
+  // is gone or no longer a regular file inside the roots (checked as
+  // `locate` checks: nothing past a link that leaves them is looked at).
   function current(roots, real) {
-    try {
-      const st = fs.statSync(real);
-      if (!st.isFile()) return null;
-      const rp = fs.realpathSync(real);
-      if (rp !== real || !roots.some(r => inside(r.real, rp))) return null;
-      return identity(st);
-    } catch (_) {
-      return null;
-    }
+    const w = walk(roots, real);
+    if (w.stop || w.real !== real || !w.stat.isFile()) return null;
+    return identity(w.stat);
   }
 
   return Object.freeze({ FileError, makeRoots, absolute, locate, read, current, inside, mb });
