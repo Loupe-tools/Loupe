@@ -268,7 +268,7 @@ test('the tools on an email that carries a macro document', { timeout: 120000 },
     assert.match(nested.text, /Note on the pattern: nested unbounded quantifier/);
     const broken = await s.call('loupe_search', { path: p, query: '(', regex: true });
     assert.equal(broken.isError, true);
-    assert.match(broken.text, /The pattern was refused/);
+    assert.match(broken.text, /The pattern `\(` was refused/);
 
     const sum = await s.call('loupe_summary', { path: p, max_chars: 6000 });
     assert.ok(sum.text.length <= 6000);

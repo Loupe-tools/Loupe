@@ -426,3 +426,23 @@ test('a reason is a sentence: every Why row says what was found before the value
   const msi = await text('loupe_artifact', { path: 'windows-installers/script-custom-action.msi', id: '/', max_chars: 40000 });
   assert.match(msi, /\*\*Risk reasons\*\* \(\d+ rows\)\n\n\| Reason \| Severity \|\n/);
 });
+
+test('loupe_search: ^ and $ are line ends; a refused pattern is quoted; context keeps pairs whole; a hit on the cut says so', { timeout: 300000 }, async () => {
+  const vb = await madeText('loupe_search', 'mod.vbs', 'Rem x\nSub Foo()\n  Sub2 = 1\nEnd Sub\n', { query: '^Sub ', regex: true, in: 'bodies' });
+  assert.match(vb, /: 1 hit\b/);
+  assert.match(vb, /at character 6 \(line 2\)/);
+  const desc = tools.list().find(x => x.name === 'loupe_search').inputSchema.properties.regex.description;
+  assert.match(desc, /\^ and \$ match at the start and end of each line/);
+  const bad = await call('loupe_search', { path: 'windows-scripts/example.vbs', query: '([a-', regex: true });
+  assert.equal(bad.isError, true);
+  assert.match(bad.text, /^The pattern `\(\[a-` was refused: `[^`]+`\.$/);
+  const em = await madeText('loupe_search', 'emoji.txt', 'x\u{1F600}ab\u{1F600}cd\u{1F600}y\n', { query: 'cd', context: 1, in: 'bodies' });
+  assert.doesNotMatch(em, /⟨U\+D[89A-F][0-9A-F]{2}⟩/, 'no half of a pair');
+  assert.match(em, /\u{1F600}cd\u{1F600}/u);
+  // The apache log's text body is cut at 262,144 characters.
+  const cut = await text('loupe_search', { path: 'forensics/apache-access-example.log', query: '\\S+(?![\\s\\S])', regex: true, in: 'bodies' });
+  assert.match(cut, /at character 26[0-9,]+ \(line [\d,]+\): `[^`]+` \(this hit ends where the report cut the body: the file's text goes on, so it may match the cut, not the file\)/);
+  const whole = await madeText('loupe_search', 'tail.txt', 'one two\nthree', { query: '\\S+(?![\\s\\S])', regex: true, in: 'bodies' });
+  assert.match(whole, /: 1 hit\b/);
+  assert.doesNotMatch(whole, /report cut/);
+});

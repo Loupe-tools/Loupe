@@ -539,7 +539,7 @@ const LoupeTools = (() => {
           properties: {
             path: PATH,
             query: { type: 'string', minLength: 1, maxLength: 1000, description: 'What to find.' },
-            regex: { type: 'boolean', default: false, description: 'Treat query as a regular expression.' },
+            regex: { type: 'boolean', default: false, description: 'Treat query as a JavaScript regular expression; ^ and $ match at the start and end of each line.' },
             case_sensitive: { type: 'boolean', default: false },
             in: { type: 'string', enum: ['file', 'bodies', 'values', 'findings', 'all'], default: 'file', description: 'Where to look: "file" (bodies and values, the file\'s own data), "bodies", "values" (names, indicators, facts), "findings" (Loupe\'s finding text), "all".' },
             id: Object.assign(ID('Search only this artifact and what it holds; "/" (default) is the whole file.'), { default: '/' }),
@@ -594,8 +594,9 @@ const LoupeTools = (() => {
             if (e instanceof LoupeAnalyser.AnalysisError) throw new ToolError(e.message);
             throw e;
           }
-          if (res.error) throw new ToolError('The pattern was refused: ' + plain(res.error) + '.');
+          if (res.error) throw new ToolError('The pattern ' + code(args.query) + ' was refused: ' + code(res.error, { max: 400 }) + '.');
           const cov = want.bodies ? V.coverage(report, r.id) : { cut: [], gone: [], none: [] };
+          const cutIds = new Set(cov.cut.map(x => x.id));
           const gap = V.coverageText(cov, 'searched');
           const pre = head(ent, notes) + (r.note ? r.note + '\n\n' : '');
           let room = (args.max_chars || 12000) - pre.length - 600 - args.query.length - gap.length;
@@ -611,14 +612,21 @@ const LoupeTools = (() => {
           for (const h of res.hits) {
             const w = where.get(h.key);
             const t = w.text;
-            const a = Math.max(0, h.offset - ctx);
-            const b = Math.min(t.length, h.offset + h.length + ctx);
+            let a = Math.max(0, h.offset - ctx);
+            let b = Math.min(t.length, h.offset + h.length + ctx);
+            // Never between the halves of a surrogate pair.
+            if (a > 0 && a < t.length && t.charCodeAt(a) >= 0xDC00 && t.charCodeAt(a) <= 0xDFFF) a--;
+            if (b < t.length && b > a && t.charCodeAt(b - 1) >= 0xD800 && t.charCodeAt(b - 1) <= 0xDBFF) b++;
             const snip = (a > 0 ? '…' : '') + t.slice(a, b) + (b < t.length ? '…' : '');
+            // A hit that reaches the end of a body the report cut may be
+            // a hit on the cut (`$`, `\b`), not on the file.
+            const atCut = w.label.body && cutIds.has(w.label.body) && h.offset + h.length >= t.length;
             let item;
             if (w.label.body) {
               let line = 1;
               for (let i = 0; i < h.offset; i++) if (t.charCodeAt(i) === 10) line++;
-              item = '- text body ' + code(w.label.body) + ' at character ' + num(h.offset) + ' (line ' + num(line) + '): ' + code(snip, { max: 2 * ctx + 400 });
+              item = '- text body ' + code(w.label.body) + ' at character ' + num(h.offset) + ' (line ' + num(line) + '): ' + code(snip, { max: 2 * ctx + 400 })
+                + (atCut ? ' (this hit ends where the report cut the body: the file\'s text goes on, so it may match the cut, not the file)' : '');
             } else {
               item = '- ' + plain(w.label.field) + ' of ' + code(w.label.node) + ': ' + code(snip, { max: 2 * ctx + 400 });
             }

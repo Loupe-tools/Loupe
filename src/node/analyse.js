@@ -79,11 +79,12 @@ const LoupeNodeAnalysis = (() => {
   // literal, or a regular expression through `safeRegex` (the page's guard
   // for user regexes). Runs here, in the analysis thread, so the server
   // can stop a pattern that runs away. At most `spec.limit` hits, after
-  // the first `spec.skip`; `total` counts them all.
+  // the first `spec.skip`; `total` counts them all. `^` and `$` match at
+  // line ends (the `m` flag), as a reader of a script expects.
   function search(spec) {
     const literal = !spec.regex;
     const src = literal ? String(spec.pattern).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : String(spec.pattern);
-    const made = safeRegex(src, 'g' + (spec.caseSensitive ? '' : 'i'));
+    const made = safeRegex(src, 'gm' + (spec.caseSensitive ? '' : 'i'));
     if (!made.ok) return { error: made.error || 'invalid pattern', hits: [], total: 0 };
     const limit = Math.max(1, spec.limit | 0);
     const skip = Math.max(0, spec.skip | 0);
