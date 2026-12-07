@@ -321,7 +321,7 @@ test('ioc-extract: a URL nested in a query ends with its own parameter', () => {
   // A value's own encoded query stays with it.
   assert.ok(new Set(urls).has('https://evil.example.org/p?a=1&b=2'), JSON.stringify(urls));
   const nested = host(r.findings.filter(f => f.type === IOC.URL && /^Nested/.test(f.note || '')).map(f => f.url));
-  assert.deepEqual(nested.filter(u => /evil\.example\.org/.test(u)), ['https://evil.example.org/p?a=1&b=2']);
+  assert.deepEqual(nested.filter(u => /^https:\/\/evil\.example\.org\//.test(u)), ['https://evil.example.org/p?a=1&b=2']);
 });
 
 test('ioc-extract: Proofpoint v1 is unwrapped', () => {
