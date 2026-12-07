@@ -1320,6 +1320,7 @@ Optional hooks a text-backed renderer can attach to its container:
 | `container._rawText: string` | LF-normalised source. Drives `_findIOCMatches` / `_highlightMatchesInline` and encoded-content line numbers. CSV/TSV writes the verbatim LF-normalised buffer (`\n` inside RFC-4180 multi-line cells included), so grid `rowOffsets` may span multiple physical newlines per logical row — expected, byte ranges align. |
 | `container._showSourcePane()` | Invoked before highlighting on renderers with a Preview/Source toggle (HTML, SVG, URL). |
 | `findings.augmentedBuffer: ArrayBuffer` | Optional. `app-load.js` hoists onto `app.currentResult.yaraBuffer` so auto-YARA scans the augmented surface while Copy / Save still serve the raw bytes. |
+| `findings.augmentedText: { end, latin1 }` | Optional, with `augmentedBuffer` when the view's `_rawText` is decoded from the buffer's start: the text is the buffer's first `end` bytes (UTF-8, or one character per byte when `latin1`), the appended sections follow. Hoisted onto `app.currentResult.yaraText`; `YaraOffsets.lookup` reads it to place YARA matches in the text. |
 | `findings._viewText: string` | Optional. The text the view shows when it is neither the file's own text nor an augmented buffer (a package's manifest). The contents scan has no view, so it scans this instead of `_rawText`. |
 | `findings._innerFiles: InnerEntry[]` | Optional. The files this one holds, for [the contents scan](#the-contents-scan). |
 

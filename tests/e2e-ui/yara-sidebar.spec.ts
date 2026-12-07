@@ -21,6 +21,11 @@
 import { test, expect } from '@playwright/test';
 import { gotoBundle } from '../helpers/playwright-helpers';
 
+declare const YaraEngine: {
+  parseRules(src: string): { rules: unknown[]; errors: unknown[] };
+  scan(buf: Uint8Array, rules: unknown[], opts?: unknown): unknown[];
+};
+
 test('Detections expands while YARA is pending and collapses again after zero matches', async ({ page }) => {
   await gotoBundle(page);
 
@@ -143,4 +148,71 @@ test('Detections expands while YARA is pending and collapses again after zero ma
     detections.evaluate(el => (el as HTMLDetailsElement).open)
   )).toBe(false);
   await expect(loading).toHaveCount(0);
+});
+
+// A match's place in the HTML source view: the HTML renderer scans the
+// file's bytes followed by the rendered DOM text, and says how those bytes
+// hold the text it shows (`currentResult.yaraText`). Read as Latin-1 (a
+// byte that is not UTF-8), C3 83 is two characters; a file that ends in a
+// lone CR keeps its last character although the appended section starts
+// with an LF.
+test('YARA places in an HTML source view: read as Latin-1, and ending in a lone CR', async ({ page }) => {
+  await gotoBundle(page);
+  const cases = [
+    {
+      name: 'latin1.html',
+      bytes: [...Buffer.from('<p>caf'), 0xC3, 0x83, ...Buffer.from('X evil</p>\n'), 0xFF],
+      rule: 'rule Places_Latin1 {\n  strings:\n    $a = "evil"\n  condition:\n    $a\n}',
+      want: 'evil',
+      latin1: true,
+    },
+    {
+      name: 'lone-cr.html',
+      bytes: [...Buffer.from('<p>a</p>\r')],
+      rule: 'rule Places_Lone_Cr {\n  strings:\n    $a = { 3C 2F 70 3E 0D }\n  condition:\n    $a\n}',
+      want: '</p>\n',
+      latin1: false,
+    },
+    {
+      // SVG scans its text encoded as UTF-8, then the URLs it found:
+      // read as Latin-1 or not, the walk is UTF-8's.
+      name: 'latin1-lone-cr.svg',
+      bytes: [...Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><!-- '), 0xC3, 0x83, 0xFF,
+        ...Buffer.from(' --><a href="https://example.invalid/x"><text>evil</text></a></svg>\r')],
+      rule: 'rule Places_Svg {\n  strings:\n    $a = { 3C 2F 73 76 67 3E 0D }\n  condition:\n    $a\n}',
+      want: '</svg>\n',
+      latin1: false,
+    },
+  ];
+  for (const c of cases) {
+    const got = await page.evaluate(async ({ name, bytes, rule }) => {
+      type Ref = { type: string; _yaraRuleName?: string; _yaraMatches?: { offset: number; length: number }[] };
+      const w = window as unknown as {
+        app: {
+          currentResult: { yaraBuffer: ArrayBuffer | null; yaraText: unknown; formatTag: string };
+          findings: { externalRefs: Ref[] };
+          _updateSidebarWithYara(results: unknown[]): void;
+        };
+        __loupeTest: { loadBytes(n: string, b: Uint8Array): Promise<unknown>; waitForIdle(): Promise<void> };
+      };
+      await w.__loupeTest.loadBytes(name, Uint8Array.from(bytes));
+      await w.__loupeTest.waitForIdle();
+      const app = w.app;
+      const cr = app.currentResult;
+      const pc = document.getElementById('page-container');
+      const text = (pc && pc.firstElementChild as unknown as { _rawText?: string })?._rawText || '';
+      const { rules, errors } = YaraEngine.parseRules(rule);
+      if (errors.length) throw new Error('rule: ' + JSON.stringify(errors));
+      const results = YaraEngine.scan(new Uint8Array(cr.yaraBuffer as ArrayBuffer), rules, { context: { formatTag: cr.formatTag } });
+      app._updateSidebarWithYara(results);
+      const ref = app.findings.externalRefs.find(r => r._yaraRuleName && r._yaraRuleName.startsWith('Places_'));
+      const places = (ref && ref._yaraMatches || []).map(m => text.slice(m.offset, m.offset + m.length));
+      return { yaraText: cr.yaraText, scanned: (cr.yaraBuffer as ArrayBuffer).byteLength, places };
+    }, c);
+    expect(got.places, c.name).toEqual([c.want]);
+    const t = got.yaraText as { end: number; latin1: boolean };
+    expect(t.latin1, c.name).toBe(c.latin1);
+    // The file's bytes, or its text as UTF-8, then an appended section.
+    expect(t.end, c.name).toBeLessThan(got.scanned);
+  }
 });

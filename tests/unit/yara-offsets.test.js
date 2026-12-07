@@ -234,3 +234,112 @@ test('a match at the end of a text of 17 M characters is placed', () => {
   assert.equal(got.get(2), 2);
   assert.equal(text.slice(got.get(start), got.get(start + needle.length)), 'NEEDLE');
 });
+
+// ── How the buffer holds the text: read as Latin-1, and where it ends ──
+
+const latin1 = u8 => Buffer.from(u8).toString('latin1');
+
+// The per-byte reference for a text read one character per byte, then
+// LF-normalised: offset i is the length of the normalised text before it,
+// and between the CR and the LF of a pair it is the LF's place.
+function latin1Reference(bytes) {
+  const out = new Map();
+  for (let i = 0; i <= bytes.length; i++) {
+    const cut = bytes[i - 1] === 0x0D && bytes[i] === 0x0A ? i - 1 : i;
+    out.set(i, lfNormalize(latin1(bytes.subarray(0, cut))).length);
+  }
+  return out;
+}
+
+test('a text read as Latin-1: one byte is one character', () => {
+  // C3 83 is one character as UTF-8 and two in the view; the UTF-8
+  // reading also takes the first of the two characters for the pair's.
+  const bytes = Uint8Array.from([...enc('<p>caf'), 0xC3, 0x83, ...enc('X evil</p>'), 0xFF]);
+  const text = latin1(bytes);
+  const all = [];
+  for (let i = 0; i <= bytes.length; i++) all.push(i);
+  const got = YaraOffsets.lookup(bytes, text, all, { latin1: true });
+  for (const i of all) assert.equal(got.get(i), i, 'offset ' + i);
+  // Bytes whose UTF-8 reading equals their own Latin-1 reading at half
+  // the length: still one place per byte.
+  const b = [0xC3, 0x83];
+  const unitFor = v => (v < 0x80 ? [v] : [0xC0 | (v >> 6), 0x80 | (v & 0x3F)]);
+  for (let k = 1; b.length < 32; k++) b.push(...unitFor(b[k]));
+  const d = Uint8Array.from([0x61, 0x62, ...b.slice(0, 32), ...enc('<s>'), 0xFF]);
+  const g2 = YaraOffsets.lookup(d, latin1(d), [0, 2, 4, 34, 37, d.length], { latin1: true });
+  for (const o of [0, 2, 4, 34, 37, d.length]) assert.equal(g2.get(o), o, 'offset ' + o);
+});
+
+test('a text read as Latin-1 keeps a leading EF BB BF as three characters', () => {
+  const bytes = Uint8Array.from([0xEF, 0xBB, 0xBF, 0x61, 0xFF]);
+  const got = YaraOffsets.lookup(bytes, latin1(bytes), [0, 1, 3, 4, 5], { latin1: true });
+  assert.deepEqual([0, 1, 3, 4, 5].map(o => got.get(o)), [0, 1, 3, 4, 5]);
+});
+
+test('a text read as Latin-1: every byte offset is placed as the per-byte reference says', () => {
+  const r = rng(0x1A71);
+  const pick = [0x0D, 0x0A, 0x61, 0x00, 0x80, 0xC3, 0x83, 0xA9, 0xE2, 0xEF, 0xBB, 0xBF, 0xFF];
+  for (let t = 0; t < 1500; t++) {
+    const n = Math.floor(r() * 40);
+    const arr = [];
+    for (let i = 0; i < n; i++) arr.push(r() < 0.6 ? pick[Math.floor(r() * pick.length)] : Math.floor(r() * 256));
+    const bytes = Uint8Array.from(arr);
+    const text = lfNormalize(latin1(bytes));
+    const ref = latin1Reference(bytes);
+    const all = [];
+    for (let i = 0; i <= bytes.length + 1; i++) all.push(i);
+    const got = YaraOffsets.lookup(bytes, text, all, { latin1: true });
+    for (const i of all) {
+      assert.equal(got.get(i), ref.get(i), `case ${t}: offset ${i} of ${Buffer.from(bytes).toString('hex')}`);
+    }
+  }
+});
+
+test('a text that ends in a lone CR, then a section that starts with LF: the end of the text is placed', () => {
+  const file = enc('<p>a</p>\r');
+  const tail = enc('\n\n=== RENDERED DOM TEXT ===\n\na');
+  const bytes = Uint8Array.from([...file, ...tail]);
+  const text = '<p>a</p>\n';
+  const offs = [0, 4, 8, 9, 10, 11, bytes.length];
+  const got = YaraOffsets.lookup(bytes, text, offs, { end: file.length });
+  assert.equal(got.get(8), 8);
+  assert.equal(got.get(9), 9);           // the end of the file: after the lone CR's LF
+  for (const o of [10, 11, bytes.length]) assert.equal(got.get(o), undefined, 'offset ' + o);
+  // The same file ending in CR LF: the pair is the file's own.
+  const crlf = enc('<p>a</p>\r\n');
+  const b2 = Uint8Array.from([...crlf, ...tail]);
+  const g2 = YaraOffsets.lookup(b2, text, [8, 9, 10, 11], { end: crlf.length });
+  assert.deepEqual([8, 9, 10, 11].map(o => g2.get(o)), [8, 8, 9, undefined]);
+  // Read as Latin-1, the same.
+  const g3 = YaraOffsets.lookup(bytes, text, [8, 9, 10], { end: file.length, latin1: true });
+  assert.deepEqual([8, 9, 10].map(o => g3.get(o)), [8, 9, undefined]);
+});
+
+test('a text decoded from the first bytes of the buffer: every offset is placed as the per-byte reference says', () => {
+  const r = rng(0xE4D);
+  const tails = ['\n\n=== RENDERED DOM TEXT ===\n\nabc', '\n', 'xyz', '\u00e9\u20ac', '\r\nfoo', '\uFEFFz'];
+  for (let t = 0; t < 1500; t++) {
+    const head = randomBytes(r);
+    const tail = enc(tails[Math.floor(r() * tails.length)]);
+    const bytes = Uint8Array.from([...head, ...tail]);
+    const text = lfNormalize(dec(head));
+    const ref = reference(head);
+    const all = [];
+    for (let i = 0; i <= bytes.length; i++) all.push(i);
+    const got = YaraOffsets.lookup(bytes, text, all, { end: head.length });
+    for (const i of all) {
+      assert.equal(got.get(i), i <= head.length ? ref.get(i) : undefined,
+        `case ${t}: offset ${i} of ${Buffer.from(head).toString('hex')} + ${Buffer.from(tail).toString('hex')}`);
+    }
+  }
+});
+
+test('an end that is not a byte offset of the buffer is ignored', () => {
+  const bytes = enc('ab\r\n');
+  for (const end of [-1, 1.5, NaN, '2', null, 99]) {
+    const got = YaraOffsets.lookup(bytes, 'ab\n', [2, 3, 4], { end });
+    assert.deepEqual([2, 3, 4].map(o => got.get(o)), [2, 2, 3], 'end ' + end);
+  }
+  const g0 = YaraOffsets.lookup(bytes, 'ab\n', [0, 1], { end: 0 });
+  assert.deepEqual([g0.get(0), g0.get(1)], [0, undefined]);
+});

@@ -2342,7 +2342,10 @@ extendApp({
    *  may hold less than the buffer (an augmented buffer's appended
    *  sections). `YaraOffsets.lookup` converts only the matches' start and
    *  end offsets, in one walk of the text; an offset with no place in the
-   *  text has no entry, and `_yaraRowsInto` drops that location.
+   *  text has no entry, and `_yaraRowsInto` drops that location. The
+   *  renderer that built the scanned buffer says how it holds the text
+   *  (`currentResult.yaraText`: read as Latin-1, where the text's bytes
+   *  end); the walk does not guess it.
    *  Returns null if there is no shown text or no scanned buffer. */
   _yaraCharOffsets(results) {
     const pc = document.getElementById('page-container');
@@ -2363,7 +2366,7 @@ extendApp({
         }
       }
     }
-    return YaraOffsets.lookup(bytes, rawText, offsets);
+    return YaraOffsets.lookup(bytes, rawText, offsets, (cr.yaraBuffer && cr.yaraText) || null);
   },
 
   /** Update sidebar extracted tab with YARA results. */
