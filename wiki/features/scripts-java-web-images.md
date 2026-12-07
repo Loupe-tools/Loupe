@@ -4,6 +4,8 @@
 
 What Loupe checks in a script, a Java archive, Python bytecode, an SVG, a web page or an image, and how it rates what it finds. What every file gets (YARA rules, decoding, indicators, one verdict) is on [Cross-cutting](cross-cutting-analysis.md).
 
+A rating is the lowest the verdict can be once the thing is found. A YARA rule, a decoded layer or a file inside can raise it further.
+
 ## Scripts
 
 A script opens as syntax-highlighted source: `.vbs`, `.ps1`, `.bat`, `.cmd`, `.js`, `.sh`, `.py`, `.pl`, `.php`, `.rb`, `.lua` and similar. Its detections come from the [YARA rules](cross-cutting-analysis.md#yara-rules), each at its rule's severity.
@@ -18,49 +20,13 @@ A script opens as syntax-highlighted source: `.vbs`, `.ps1`, `.bat`, `.cmd`, `.j
 | Python | Reverse shells, shellcode loaders, `exec` of a decoded payload | `medium` to `critical` |
 | PHP | Web shells: `eval` of request data, decoder chains, `preg_replace /e`, stream-wrapper includes | `high` or `critical` |
 | Perl, Ruby, Lua | Reverse-shell one-liners | `high` or `critical` |
-| AutoIt | Downloads that are run, Run-key persistence, in a script taken out of a compiled program | `medium` or `high` |
+| AutoIt | Downloads that are run, Run-key persistence, in a [script taken out of a compiled program](dotnet-python-autoit-go.md#compiled-autoit-scripts) | `medium` or `high` |
 
 - An obfuscated script is also decoded, and each decoded layer is scanned too: see [Deobfuscation](deobfuscation.md).
 
 ## Java archives and class files
 
-Loupe opens JAR, WAR and EAR archives and single `.class` files. It reads every class for what its code does: the methods it calls, its strings, and the strings it builds or decodes from Base64.
-
-What you see:
-
-- **📄 MANIFEST.MF** and **⚠️ Security Findings** at the top.
-- Tabs for **☕ Classes**, **📦 Dependencies**, **🔤 Strings** and **🗂 Resources**.
-- The web addresses and public IP addresses in the code, as indicators.
-
-Loupe rates what malware needs and ordinary software does not have in one place:
-
-| What the code does | Rated |
-|---|---|
-| Wires a socket to a program it runs (a reverse or bind shell) | `critical` with a shell named, `high` without |
-| Runs a command that downloads and runs code | `critical` |
-| Downloads a file and runs or opens it, or downloads code and loads it | `high` |
-| Loads classes from a remote URL, or from bytes it decrypts or decodes | `high` |
-| Gives a script engine code that runs programs, or code it downloads | `high` |
-| Runs shellcode through native calls | `high` |
-| Takes named commands from a server and runs programs or captures the screen (a remote-access trojan) | `high` |
-| Runs programs after decoding its strings from ciphertext | `high` |
-| Runs a system tool that attackers abuse (a LOLBin), sets up persistence, or runs a cryptocurrency miner | `high` |
-| Reads credential stores (browser, Discord, wallet, Minecraft session) and can send them out | `high` |
-| Captures the screen, keys, camera or microphone and sends it out | `high` |
-| Encrypts files while walking folders | `critical` with a ransom note, `high` without |
-| Carries a JNDI injection string (Log4Shell) | `critical` if it also sends requests, `high` if not |
-| Serves JNDI exploits, builds a deserialization gadget chain, or loads an agent into another JVM | `high` |
-| Is obfuscated: names Java source cannot have, an obfuscator's marker, encrypted strings | `high` if it also runs programs, connects out or loads code, else `medium` |
-
-- **A checked download is rated lower.** `medium` if the code checks a digest or signature of what it fetched, or fetches from a package repository. Listed if both.
-- **Split over classes.** A construct counts when its pieces are in one class and its nested classes, or in classes that call each other.
-- **One level lower when split.** That holds for downloads, class loading and capture, unless the code names an executable's URL, a public address, or builds a URL piece by piece.
-- **APIs alone are not rated.** Process execution, sockets, reflection, native libraries, ciphers, script engines and deserialization are what every large library uses. They are listed under **Uses**.
-- **Read as the JVM reads it.** Entries flagged encrypted but stored in the clear, and classes stored under a folder name, are read and reported as obfuscation.
-- **No manifest needed.** A ZIP of class files is a Java archive.
-- **Files inside.** Native libraries, scripts and nested JARs are [analysed on their own](cross-cutting-analysis.md#files-inside-files), by their bytes.
-- **YARA.** The `Java_*` rules see one class at a time, so a rule matches only when its pieces are in one class.
-- **Limits.** Reading is [limited](../security/program-reader-limits.md), and the classes a launcher starts are read first. Classes not read make the archive **Analysis incomplete** at `medium`, not clean.
+JAR, WAR and EAR archives and single `.class` files have a page of their own: [Java archives and class files](java.md).
 
 ## Python bytecode
 
@@ -88,9 +54,11 @@ An SVG opens in a [sandbox preview](glossary.md), with **🖼 Preview** and **�
 | An event handler such as `onload` or `onclick` | `high` |
 | HTML in a `<foreignObject>` | `critical` with a password field or a script, `high` with a form, an iframe or an embedded object, else `medium` |
 | A data URI that holds script or HTML | `critical` |
-| Base64 that decodes to a program or a shortcut | `critical`; an archive, PDF or Office document is `high` |
+| Base64 that decodes to a program or a shortcut | `critical` |
+| Base64 that decodes to an archive, a PDF or an Office document | `high` |
 | An image data URI that is really another format | `critical` |
-| A `javascript:`, `vbscript:` or non-image `data:` link | `high`; a web link is `medium` |
+| A non-image `data:` link | `high` |
+| A web link | `medium` |
 | `<use>`, `<feImage>` or `<image>` that loads from outside | `medium` |
 | `<animate>` or `<set>` that changes a link | `high` |
 | An XML entity declaration or an external DTD (XXE) | `high` |
@@ -126,7 +94,8 @@ JPEG, PNG, GIF, BMP, WebP, ICO, TIFF and AVIF open as a preview with their size 
 | A Windows program's header inside the image | `high` |
 | A ZIP inside the image | `medium` |
 | Base64, a program's magic or script text in an EXIF text field or a PNG text chunk | `high` |
-| A large PNG text chunk | `medium`; an editor's XMP or a raw EXIF, IPTC or ICC profile is listed as metadata |
+| A large PNG text chunk | `medium` |
+| A large PNG text chunk that holds an editor's XMP or a raw EXIF, IPTC or ICC profile | Listed as metadata |
 | A PNG text keyword outside the standard ones | Listed |
 | GPS coordinates | `medium` |
 | An embedded thumbnail that is not a JPEG | `medium` |

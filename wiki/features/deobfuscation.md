@@ -32,7 +32,7 @@ What you see, in the sidebar's **Deobfuscation** section:
 
 ## Script deobfuscation
 
-Loupe works out the strings a script builds without running the script. The points below are about VBScript, VBA and JScript. [PowerShell](#powershell) and [cmd.exe](#cmdexe) have sections of their own; **What stays** and **When it stops** hold for them too.
+Loupe works out the strings a script builds without running the script. The points below are about VBScript, VBA and JScript. [PowerShell](#powershell) and [cmd.exe](#cmdexe) have sections of their own; **What stays** holds for them too.
 
 - **Which scripts.** `.vbs`, `.vbe`, `.wsf`, `.hta`, `.js` and `.jse` files, and the macros of Office and OpenDocument files. TypeScript is named, not evaluated.
 - **What it resolves.** Character codes, joined, reversed, replaced and sliced strings, values kept in variables and constants, Base64 through MSXML, and the string tables of javascript-obfuscator.
@@ -49,7 +49,7 @@ Loupe works out the strings a script builds without running the script. The poin
 - **Names.** Ticks and random case in a command's name, names built at run time (`&('i'+'ex')`), and letters picked out of standard variables such as `$PSHome` or `$env:ComSpec`.
 - **Encoded stages.** Base64, deflate and gzip streams, and AES or SecureString data whose key is in the script.
 - **What you get.** The script with every string it resolved written out, and command and member names as plain names.
-- **Layers.** Each `Invoke-Expression`, `[scriptblock]::Create` or `powershell -EncodedCommand` is replaced by the code it would run. That code is the next decoded layer, read the same way, as deep as it goes.
+- **Layers.** The code that `Invoke-Expression`, `[scriptblock]::Create` or `powershell -EncodedCommand` would run is the next decoded layer, read the same way, as deep as it goes. Each `Invoke-Expression` is replaced by that code.
 - **When it is reported.** When this reveals an indicator, a shell or a download cradle that the text does not show. At `info` when a script only builds its command names to hide them.
 - **What is not reported.** Module code that formats ordinary strings and runs them.
 
@@ -64,5 +64,6 @@ These are the techniques that tools such as Invoke-Obfuscation combine.
 - **What you get.** The commands that would run, with their variables expanded.
 - **PowerShell inside.** A command that starts PowerShell is read as PowerShell: its code is shown in place and as a decoded layer.
 - **When it is reported.** As for PowerShell.
+- **When it stops.** The same limits apply, but a stop with nothing to show leaves no note.
 
 These are the techniques that tools such as Invoke-DOSfuscation build on.

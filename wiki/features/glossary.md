@@ -12,6 +12,10 @@ The words this wiki uses, each in one sentence. Pages use these words and link h
 | Risk bar | The coloured line at the top of the sidebar that shows the verdict and its top reason. |
 | Detection | Something suspicious Loupe found in the file: a YARA rule that matched, or a pattern one of its analysers flags. |
 | Indicator (IOC) | A value worth blocking or searching for: a URL, a domain, an IP address, a hash, a file path, a registry key. |
+| Defanged | Written so that it cannot be clicked: `hxxp://`, `1[.]2[.]3[.]4`. Loupe turns such values back before it lists them. |
+| Registrable domain | The part of a host name that someone registered: `example.co.uk` in `mail.example.co.uk`. |
+| Punycode | The ASCII form (`xn--…`) of a domain name with non-ASCII letters. |
+| Nicelist | A list of known-harmless hosts and addresses, which are dimmed in the list of indicators. |
 | Severity | How much one row of evidence weighs. An `info` row is a note and does not change the verdict. |
 | Listed | Shown as a row that does not change the verdict. |
 | Card | A titled block of a file's view that holds one group of facts. |
@@ -28,6 +32,8 @@ The words this wiki uses, each in one sentence. Pages use these words and link h
 | Contents scan | The background pass that analyses the files inside a container, one by one. |
 | Drill-down | Opening a file inside in place, with a breadcrumb back to its container. |
 | Cut short | Said of a file that ends before its own structure says it does. |
+| Locked | Said of a listed file that Loupe cannot unpack, because it is encrypted or packed in a way it does not read. |
+| Polyglot | A file that is valid as two formats at once, such as an image that is also a ZIP. |
 
 ## How Loupe reads a file
 
@@ -54,6 +60,8 @@ The words this wiki uses, each in one sentence. Pages use these words and link h
 | Entropy | How random bytes look. High entropy usually means packed or encrypted data. |
 | Import hash | A hash of what a program imports, equal for programs with the same imports. |
 | Side-loading | Planting a library under a name that a trusted program loads from its own folder. |
+| LOLBin | A tool that ships with the system and that attackers use to download or run code. |
+| Reverse shell | A program that connects out to an attacker and hands them a command line. |
 
 ## Documents
 

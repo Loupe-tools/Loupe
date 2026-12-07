@@ -26,7 +26,7 @@ flowchart LR
 
 | Kind | What is found | Severity |
 |---|---|---|
-| URL | `http` and `https` addresses | `info`; `high` in macro source |
+| URL | `http` and `https` addresses | `info` |
 | Email | Email addresses | `info` |
 | IP Address | IPv4 and IPv6, with or without a port | `info`; `medium` with a port |
 | File Path | Windows paths, and Unix or macOS paths under system folders such as `/etc`, `/tmp` and `/Library` | `medium` for Windows, `info` for the rest |
@@ -69,7 +69,10 @@ These are rows under **Detections**, each at `medium`:
 | A host on a dynamic-DNS or tunnelling service such as DuckDNS, ngrok or trycloudflare, in a script, a document or a decoded layer | The YARA rule that matched |
 | A text-direction control character, the "Trojan Source" trick (CVE-2021-42574) | The character's code point |
 | A zero-width character inside a word | The character's code point, and the word |
-| A word that mixes Latin letters with Cyrillic or Greek ones | The word, and the alphabets it mixes |
+| A word that mixes Latin, Cyrillic or Greek letters | The word, and the alphabets it mixes |
+
+- In a script or a document, a dynamic-DNS or punycode host raises the verdict to `medium`: a YARA rule matches it.
+- The three hidden-character rows do not raise the verdict by themselves.
 
 ## Indicators from metadata
 
@@ -81,6 +84,7 @@ A format's analyser adds the values an investigator searches other files for:
 | Fingerprint | The SHA-1 and SHA-256 thumbprints of an X.509 certificate; OpenPGP key fingerprints and key IDs |
 | Username | The author of a PDF or an MSI; the artist, owner or by-line of an image |
 | Hostname, MAC Address | The machine a shortcut was made on |
+| Command Line | A shortcut's arguments; an MSI's custom actions; the program a PDF launch action runs |
 | Hash | The SHA-256 of a program's overlay; a camera's serial number |
 
 - An image's GPS position is a `medium` row under **Detections**, and rates the image `medium`.

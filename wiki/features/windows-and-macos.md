@@ -2,7 +2,7 @@
 
 [Loupe wiki](../README.md) › [FEATURES.md](../../FEATURES.md)
 
-The Windows and macOS files that are neither programs nor documents: shortcuts, installers, app packages, settings files, AppleScript and property lists. For each one: what Loupe shows, what it flags and how it rates it.
+The Windows and macOS files that are neither programs nor documents: shortcuts, HTML Applications, settings files, AppleScript, property lists, disk images and macOS installers. For each one: what Loupe shows, what it flags and how it rates it.
 
 - Programs are on [Native binaries](native-binaries.md), scripts on [Scripts, Java, web & images](scripts-java-web-images.md), archives on [Archive drill-down](archives.md).
 - A rating below is what the format's analyser and its [YARA rules](cross-cutting-analysis.md#yara-rules) give. A decoded payload or a file inside can raise the [verdict](cross-cutting-analysis.md#how-a-verdict-comes-about) further.
@@ -10,10 +10,13 @@ The Windows and macOS files that are neither programs nor documents: shortcuts, 
 
 ## Windows
 
+MSI, ClickOnce, MSIX, APPX and App Installer files are on [Windows installers and packages](windows-installers.md).
+
 ### Shortcuts (LNK)
 
 - **What it runs**: target, arguments, working folder, icon and hotkey, and the whole command line under **Reconstructed Command**.
 - **Where it was made**: timestamps, and the name and MAC address of the computer that created it.
+- **The rest of the file**: the shell item chain and the extra data blocks.
 - Every path, the arguments, the computer name and the MAC address are [indicators](glossary.md) of their own.
 
 | What is found | Rating |
@@ -38,66 +41,6 @@ An HTA is a web page that Windows runs as a program, with full access to the sys
 | Two or more attributes that hide its window | `high` |
 | Nothing else: the file is an HTA | `medium` |
 
-### Windows Installer (MSI)
-
-An MSI is rated by what its custom actions run, not for being an installer.
-
-- **You see** its summary properties, its database tables, and every stream in the file with **🔍 Open** to analyse it.
-- **The files it carries**, such as custom-action DLLs, scripts and icons, are [files inside](glossary.md): each gets a verdict on its row.
-- **A script kept in the database** is listed as a file inside too.
-
-| A custom action that | Rating |
-|---|---|
-| Downloads and runs, or runs encoded PowerShell | `critical` |
-| Runs a command line through PowerShell, `mshta`, `certutil`, `bitsadmin`, `curl` or a Unix shell | `high` |
-| Starts a program from a temp folder | `high` |
-| Runs JScript or VBScript, or runs a script file or a DLL through its host | `medium` |
-| Calls a DLL in the package that does not use Windows Installer | `medium` |
-| Runs anything else, such as the product's own programs | `low` |
-
-- **Listed, not rated**: a CustomAction or Binary table, services, registry writes, a missing signature.
-- **An encoded-command marker** anywhere in the file, such as `-EncodedCommand`, is `high`.
-- **The signature** is reported as present or missing. Loupe does not verify it.
-- **An embedded cabinet**, the program being installed, is listed as not analysed. Open it to analyse it.
-- **A very large installer** opens as a summary of its properties and tables.
-
-### ClickOnce
-
-A `.application` or `.manifest` file tells Windows where to fetch a .NET app and what the app may do.
-
-- **You see** its identity and publisher, the codebase (the URL it installs from), the entry point and the trust it requests.
-- Also whether it is signed and by whom, and the assemblies it depends on.
-
-| What is found | Rating |
-|---|---|
-| A full-trust app with an AppDomainManager override, delivered over HTTP or from a throwaway host | `critical` |
-| An AppDomainManager override: the app loads a named assembly as it starts | `high` |
-| A codebase on a tunnelling, dynamic-DNS or paste host | `high` |
-| A codebase over plain HTTP | `medium` |
-| Full trust alone (most ClickOnce apps request it), or a raw-IP codebase alone | `low`; `medium` together |
-| No signature | Listed, not rated |
-
-### MSIX, APPX and App Installer
-
-Packages (`.msix`, `.appx`), bundles (`.msixbundle`, `.appxbundle`) and standalone `.appinstaller` files.
-
-- **You see** the identity and publisher, the capabilities, the applications with their entry points and extensions, and the manifest.
-- **The signer is compared** with the publisher the manifest names. A mismatch means the package was re-signed or repackaged.
-- **The files in a package** are files inside: click one to open it, and each gets its own verdict.
-
-| What is found | Rating |
-|---|---|
-| A command alias under a common name, such as `python.exe`, `curl.exe` or `powershell.exe` | `high` |
-| A claim on the `http`, `https`, `ftp` or `file` protocol | `high` |
-| An App Installer file that fetches its package over plain HTTP, or from a tunnelling or dynamic-DNS host | `high` |
-| A signer that is not the manifest's publisher, or a malformed signature | `medium` |
-| A capability to elevate, to manage other packages or to run system services | `medium` |
-| A start at sign-in, broad file access, silent or forced updates | `medium` |
-| Full trust (`runFullTrust`, `Windows.FullTrustApplication`): ordinary for a desktop package | `low` |
-| No signature | Listed, not rated |
-
-Problems are counted by kind, as for [programs](native-binaries.md#how-it-is-rated): a re-signed package that can also elevate is `high`.
-
 ### Settings, setup and link files
 
 Each opens as its parsed entries (keys, sections, script blocks, locations) above the source. Each is `medium` for what it is, and higher for what it holds:
@@ -119,11 +62,10 @@ An internet shortcut (`.url`, `.website`) shows its target, icon, working folder
 | What is found | Rating |
 |---|---|
 | A `file:` or `javascript:` target, or an icon on a network share | `critical` |
+| A target on a network share | `high` |
 | Any other icon file | `high` |
 | A raw IP address, an unusual port, a URL shortener | `medium` |
 | A plain web link | `low` |
-
-A macOS `.webloc` link shows its target. A `file:` target is `high`.
 
 ## macOS scripts, property lists & installers
 
@@ -152,6 +94,7 @@ The file's rating counts these detections:
 | Two `high`, or one `high` and two `medium` | `high` |
 | One `high`, or three `medium` | `medium` |
 
+- A YARA rule can rate the script higher than this count: a login item, a screen capture or any use of System Events makes it `high`.
 - URLs, IP addresses, file paths and domains in the script are indicators.
 - Handlers that run by themselves, such as `on run`, `on open` and `on idle`, are listed.
 
@@ -164,10 +107,13 @@ XML and binary property lists open as an expandable tree, **🌳 Property Tree**
 | A launch item that runs a shell, `DYLD_INSERT_LIBRARIES` in its environment, netcat | `critical` |
 | `osascript`, `curl` or `wget` as the program | `high` |
 | A hidden label (it starts with a dot), or restart-if-killed with start at load | `high` |
-| A script interpreter, a path in a temp or shared folder, Base64, a short start interval | `medium` |
+| A launch item with a path in a temp or shared folder, or with Base64 | `high` |
+| A script interpreter, a short start interval, a temp path or Base64 in any other list | `medium` |
 | A privacy permission key, such as camera, microphone or screen capture | `medium` |
 
-- Detections are counted as for [AppleScript](#applescript-and-jxa). A LaunchDaemon runs as root, so one that would be `medium` is `high`.
+- Detections are counted as for [AppleScript](#applescript-and-jxa).
+- A YARA rule can rate the list higher than the count. Most `high` findings above match one, so a launch item with a single `high` finding is usually `high`.
+- A launch item whose file name contains `LaunchDaemon` is read as a LaunchDaemon, which runs as root: `medium` becomes `high`.
 - A LaunchAgent that only starts an app at load is `low`. A registered URL scheme is `medium`.
 
 ### Disk images (DMG)
@@ -203,6 +149,10 @@ Each `.app` path is an indicator, and so are the URLs found in the image. An ima
 - A ZIP that holds a macOS `.app` bundle is `high`. Each bundle's path is an indicator.
 - A hidden bundle (its name starts with a dot) and a bundle with a program but no code signature each get a `high` row of their own.
 
+### Web links (`.webloc`)
+
+A `.webloc` link shows its target. A `file:` target is `high`; a raw IP address, an unusual port or a URL shortener is `medium`.
+
 ## Limits
 
-The background analysis of the files inside an MSI, a PKG or an app package has [limits](../security/parser-limits.md). A file past one says "not analysed": open it to analyse it.
+The background analysis of the files inside a PKG has [limits](../security/parser-limits.md). A file past one says "not analysed": open it to analyse it.

@@ -127,7 +127,7 @@ The risk bar, the Summary, the report (`analysis.status: incomplete`) and the fi
 ## Decoding and deobfuscation
 
 - Loupe decodes what a file hides (Base64, hex, compressed streams, XOR, obfuscated script), then decodes the result again, layer by layer.
-- It works out the strings a VBScript, VBA or JScript script builds, without running the script.
+- It works out the strings a VBScript, VBA, JScript, PowerShell or batch script builds, without running the script.
 - What is decoded, what you see and where it stops are on [Deobfuscation](deobfuscation.md).
 
 ## Also for every file

@@ -12,18 +12,20 @@ What Loupe shows you, one format at a time. Start page: [FEATURES.md](../FEATURE
 - [Supported formats](features/supported-formats.md): Every kind of file Loupe opens, by category, with its extensions.
 - [Cross-cutting analysis](features/cross-cutting-analysis.md): What Loupe does with any file: the verdict and what drives it, files inside files, damaged files, YARA and hashes.
 - [Deobfuscation](features/deobfuscation.md): How encoded content is decoded layer by layer, and how a script's hidden strings are worked out without running it.
-- [IOC extraction](features/ioc-extraction.md): The indicators Loupe pulls out (URLs, addresses, hashes, paths, secrets), PowerShell and cmd.exe deobfuscation, and the pivots built from them.
+- [IOC extraction](features/ioc-extraction.md): The indicators Loupe pulls out (URLs, addresses, hashes, paths, secrets), how disguised ones are uncovered, and how to use the list.
 - [Documents & Office](features/documents-and-office.md): Office macros and embedded objects, Word, Excel and PowerPoint checks, OneNote and RTF.
 - [PDF](features/pdf.md): What Loupe checks in a PDF: actions, JavaScript, attachments, and how each is rated.
 - [Email](features/email.md): What Loupe checks in an `.eml` or `.msg` message: the sender, the authentication results, the body and the attachments.
-- [Windows and macOS formats](features/windows-and-macos.md): LNK, HTA, MSI, ClickOnce and MSIX / APPX; AppleScript, property lists, DMG, PKG and `.app` bundles.
+- [Windows and macOS formats](features/windows-and-macos.md): Shortcuts, HTA, and Windows settings and link files; AppleScript, property lists, DMG, PKG and `.app` bundles.
+- [Windows installers and packages](features/windows-installers.md): MSI installers, ClickOnce, and MSIX / APPX packages: what Loupe shows and how it rates them.
 - [Native binaries (PE / ELF / Mach-O)](features/native-binaries.md): The triage banner, headers, security features, capabilities and ATT&CK mapping, exports, overlays and strings of an executable.
 - [What a program carries](features/what-a-program-carries.md): The files inside an executable (resources, overlays, installers, self-extractors, packed payloads), each analysed as a file.
 - [.NET, Python, AutoIt and Go programs](features/dotnet-python-autoit-go.md): .NET assemblies and bundles, Python packed into a program, compiled AutoIt scripts, and Go build info.
 - [Browser extensions and npm packages](features/browser-extensions-and-npm.md): CRX and XPI manifests, permissions and verdict; npm manifests, lifecycle hooks, dependencies and lockfiles.
 - [Crypto: X.509 and OpenPGP](features/certificates-and-openpgp.md): X.509 certificates, PKCS#12 containers and OpenPGP keys: what is parsed and what is flagged.
-- [Scripts, Java, web & images](features/scripts-java-web-images.md): Script scanning, JAR and class files, Python bytecode, SVG, HTML phishing checks, images, QR codes and TIFF metadata.
-- [Archive drill-down](features/archives.md): Opening the entries of ZIP, CAB, RAR, 7-Zip and folders: what is unpacked, what is flagged, what stays locked.
+- [Scripts, Java, web & images](features/scripts-java-web-images.md): Script scanning, Python bytecode, SVG, HTML phishing checks, images, QR codes and TIFF metadata.
+- [Java archives and class files](features/java.md): What Loupe reads from a JAR or a class file, what its code is flagged for, and how it is rated.
+- [Archive drill-down](features/archives.md): ZIP, 7z, RAR, TAR, cabinets, disk images and folders: what is unpacked, what the listing flags, what stays locked, and how a damaged ZIP is read.
 - [Timeline](features/timeline.md): The view logs and tables open in: the formats it reads, filters and the query language, detections, merged sources, pivots and enrichment.
 - [Scratchpad](features/scratchpad.md): Working a script by hand: steps, hand edits, Auto, and the list of operations.
 - [User interface](features/user-interface.md): Themes, settings, the workspace, navigation, the grid, keyboard shortcuts and the other parts of the page.
