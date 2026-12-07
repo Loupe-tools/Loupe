@@ -57,31 +57,53 @@ const LoupeViews = (() => {
     const ctx = { budget, nice: 'group', ipInfo: null, bodies: report.bodies || {} };
     const items = P.nodeItems(n, e, cls, ctx);
     // A child's text bodies by id, so a reader can go straight to them.
-    const kids = n.children.map(c => P.outlineLine(c, 0, idx)
-      + (c.bodies.length ? ' — text: ' + c.bodies.map(b => code(b.id)).join(', ') : ''));
+    const kids = n.children.map((c, i) => ({
+      i, c, rank: (onPath.has(c.id) ? 10 : 0) + Math.max(0, ['low', 'medium', 'high', 'critical'].indexOf(c.verdict ? c.verdict.tier : c.severity)),
+      line: P.outlineLine(c, 0, idx) + (c.bodies.length ? ' — text: ' + c.bodies.map(b => code(b.id)).join(', ') : ''),
+    }));
     const kidsText = kids.length ? '**Inside it** (' + plural(kids.length, 'artifact') + ')\n\n' : '';
     const header = P.nodeHeader(n, e, idx, true);
     for (const it of items) { it.order = 0; it.nodeHead = header.length + 2; }
+    // Under a budget: the node's own findings first, then its flagged
+    // children (worst first), then its facts and bodies, then the rest.
+    const worst = kids.slice().sort((a, b) => (b.rank - a.rank) || (a.i - b.i));
     if (budget === Infinity) {
       for (const it of items) it.taken = it.rows ? it.rows.length : (it.kind === 'bodyGone' ? 0 : it.to - it.from);
     } else {
-      const room = budget - header.length - Math.min(kidsText.length + kids.join('\n').length, Math.floor(budget / 3)) - 400;
-      P.select(items, Math.max(0, room), 0);
+      let flaggedKids = 0;
+      for (const k of worst) if (k.rank % 10 >= 1) flaggedKids += k.line.length + 1;
+      const reserve = kids.length ? Math.min(flaggedKids + kidsText.length + 160, Math.floor(budget / 3)) : 0;
+      const isFinding = (it) => it.kind === 'detections' || (it.kind === 'more' && it.of.kind === 'detections');
+      const findings = items.filter(isFinding);
+      const rest = items.filter(it => !isFinding(it));
+      let left = Math.max(0, budget - header.length - 200);
+      P.select(findings, left, 0);
+      for (const it of findings) left -= it.taken ? it.rows.slice(0, it.taken).join('\n').length + 40 : 0;
+      P.select(rest, Math.max(0, left - reserve), 0);
     }
     const leftOut = [];
     const block = P.nodeBlock(e, items, idx, leftOut, true) || header;
     const out = [block];
     if (kids.length) {
       let used = 0;
-      const cap = budget === Infinity ? Infinity : Math.max(400, budget - block.length - 600);
-      const shown = [];
-      for (const k of kids) {
-        if (used + k.length + 1 > cap) break;
-        used += k.length + 1;
-        shown.push(k);
+      // Flagged children have their reserve; the rest only what is left.
+      let flaggedRoom = 0;
+      for (const k of worst) if (k.rank % 10 >= 1) flaggedRoom += k.line.length + 1;
+      // Low children never before the node's own findings.
+      const findingsCut = items.some(it => (it.kind === 'detections' || (it.kind === 'more' && it.of.kind === 'detections')) && it.taken < it.rows.length);
+      const free = budget === Infinity ? Infinity : findingsCut ? 0 : budget - block.length - 300;
+      const cap = Math.max(free, Math.min(flaggedRoom, Math.floor(budget / 3)));
+      const take = new Set();
+      for (const k of worst) {
+        if (used + k.line.length + 1 > (k.rank % 10 >= 1 ? cap : free)) continue;
+        used += k.line.length + 1;
+        take.add(k.i);
       }
-      out.push(kidsText + shown.join('\n') + (shown.length < kids.length
-        ? '\n- and ' + plural(kids.length - shown.length, 'more artifact') + ' under ' + code(n.id) + ', not listed for want of space.'
+      const missed = kids.filter(k => !take.has(k.i));
+      const missedFlagged = missed.filter(k => k.rank % 10 >= 1).length;
+      out.push(kidsText + kids.filter(k => take.has(k.i)).map(k => k.line).join('\n') + (missed.length
+        ? (take.size ? '\n' : '') + '- and ' + plural(missed.length, 'more artifact') + (missedFlagged ? ' (' + num(missedFlagged) + ' flagged)' : '')
+          + ' under ' + code(n.id) + ', not listed for want of space: call again with a larger max_chars.'
         : ''));
     }
     const lost = leftOut.map(x => (x.body

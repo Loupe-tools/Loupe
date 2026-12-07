@@ -75,16 +75,22 @@ const LoupeReportMarkdown = (() => {
     page: {
       leftOut: 'For want of space; Loupe\'s report (Copy report as JSON) has it, under these ids:',
       noFit: '(The evidence did not fit; it is in Loupe\'s report, Copy report as JSON.)',
+      notListed: '; a line ending "not listed" says where, and Loupe\'s report (Copy report as JSON) has them.',
+      notListedRoot: '; Loupe\'s report (Copy report as JSON) has them.',
       open: null,
     },
     tools: {
       leftOut: 'For want of space; loupe_artifact (a node id) and loupe_read (a body id) give it:',
       noFit: '(The evidence did not fit: call again with a larger max_chars, or read it by id with loupe_artifact.)',
+      notListed: '; a line ending "not listed" says where: loupe_artifact with its id lists them.',
+      notListedRoot: ': loupe_open lists the tree, loupe_artifact any node of it.',
       open: 'The tools reach a file inside only by its id in this report: to analyse it on its own, extract it into an allowed folder and open that file.',
     },
     cli: {
       leftOut: 'For want of space; the JSON report (analyse without --markdown) has it, under these ids:',
       noFit: '(The evidence did not fit: raise --budget, or run analyse without --markdown for the JSON report.)',
+      notListed: '; a line ending "not listed" says where, and the JSON report (analyse without --markdown) has them.',
+      notListedRoot: '; the JSON report (analyse without --markdown) has them.',
       open: 'To analyse it on its own, extract it and analyse that file.',
     },
   });
@@ -668,7 +674,8 @@ const LoupeReportMarkdown = (() => {
     const evRank = new Map(evOrder.map((e, i) => [e.node.id, i]));
 
     const head = firstScreen(report, idx);
-    const outline = outlineText(report, idx, onPath, false, budget === Infinity ? Infinity : Math.max(1500, Math.floor(budget * 0.3)));
+    const outline = outlineText(report, idx, onPath, false, budget === Infinity ? Infinity
+      : Math.min(Math.max(1500, Math.floor(budget * 0.3)), budget - head.length - 400));
     const outlineFull = outlineText(report, idx, onPath, true, Infinity);
 
     // Items of every node.
@@ -706,7 +713,12 @@ const LoupeReportMarkdown = (() => {
     // screen and as much of the tree as fits, cut between lines. Neither
     // has a fenced block, so a cut there cannot leave one open.
     const end = '\n' + readerOf(idx.reader).noFit + '\n\n— End of Loupe report. —\n';
-    return fitLines(head + outline, Math.max(0, budget - end.length)) + end;
+    const tight = outlineText(report, idx, onPath, false, budget - head.length - end.length);
+    // The tree's count line says how to get what it does not list; it
+    // goes in before the closing note does.
+    const short = '\n— End of Loupe report. —\n';
+    if (head.length + tight.length + end.length > budget && head.length + tight.length + short.length <= budget) return head + tight + short;
+    return fitLines(head + tight, Math.max(0, budget - end.length)) + end;
   }
 
   // Whole lines of `text`, as many as fit in `room` characters.
@@ -866,10 +878,21 @@ const LoupeReportMarkdown = (() => {
     return s;
   }
 
-  // The tree. Compact (`room` characters at most): the nodes on the
-  // verdict's path and the flagged ones with their containers; clean
-  // siblings fold into a count when there are more than three, and nodes
-  // past the room fold into one line. Full: every node.
+  // What the tree says of a file with nothing in it.
+  function emptyText(r) {
+    const st = r.analysis ? r.analysis.status : '';
+    return st === 'incomplete'
+      ? 'Nothing Loupe could read: it found no files, scripts or decoded layers in the part of this file it could read.'
+      : 'Nothing: Loupe found no files, scripts or decoded layers inside this file.';
+  }
+
+  // The tree. Full: every node. Compact (`room` characters at most):
+  // nodes are chosen worst first (the verdict's path, then by tier, then
+  // report order), each with its containers, and written in tree order;
+  // clean siblings fold into a count when there are more than three. A
+  // node whose children were not chosen says how many it holds that are
+  // not listed, and a last line counts them all by tier and says how to
+  // get them.
   function outlineText(report, idx, onPath, full, room) {
     const out = ['## What is inside', ''];
     const interesting = new Set();
@@ -880,48 +903,89 @@ const LoupeReportMarkdown = (() => {
       }
     }
     if (!report.root.children.length) {
-      const st = report.root.analysis ? report.root.analysis.status : '';
-      out.push(st === 'incomplete'
-        ? 'Nothing Loupe could read: it found no files, scripts or decoded layers in the part of this file it could read.'
-        : 'Nothing: Loupe found no files, scripts or decoded layers inside this file.');
+      out.push(emptyText(report.root));
       return out.join('\n') + '\n\n';
     }
-    let used = 0;
-    let past = 0;
-    let pastFlagged = 0;
-    const walk = (n, depth) => {
-      const line = outlineLine(n, depth, idx);
-      if (!full && depth > 0 && used + line.length + 1 > room) {
-        const count = (x) => {
-          past++;
-          if (flagged(x)) pastFlagged++;
-          x.children.forEach(count);
-        };
-        count(n);
-        return;
-      }
-      used += line.length + 1;
-      out.push(line);
-      const hidden = [];
-      const fold = !full && n.children.filter(c => !interesting.has(c.id)).length > 3;
-      for (const c of n.children) {
-        if (full || interesting.has(c.id) || !fold) walk(c, depth + 1);
-        else hidden.push(c);
-      }
-      if (hidden.length) {
-        const kinds = new Map();
-        for (const c of hidden) kinds.set(c.label, (kinds.get(c.label) || 0) + 1);
-        const list = Array.from(kinds).map(([k, v]) => num(v) + ' × ' + plain(k)).join(', ');
-        const fl = '  '.repeat(depth + 1) + '- and ' + num(hidden.length) + ' more with nothing above low: ' + list
-          + ' (ids under ' + code(n.id) + ')';
-        used += fl.length + 1;
-        out.push(fl);
-      }
+    if (full) {
+      const walk = (e) => { out.push(outlineLine(e.node, e.depth, idx)); for (const c of e.node.children) walk(idx.byId.get(c.id)); };
+      walk(idx.byId.get('/'));
+      return out.join('\n') + '\n\n';
+    }
+    const foldMemo = new Map();
+    const folds = (e) => {
+      if (!foldMemo.has(e)) foldMemo.set(e, e.node.children.filter(c => !interesting.has(c.id)).length > 3);
+      return foldMemo.get(e);
     };
-    walk(report.root, 0);
-    if (past) {
-      out.push('- and ' + plural(past, 'more artifact') + (pastFlagged ? ' (' + num(pastFlagged) + ' of them flagged)' : '')
-        + ', not listed here for want of space.');
+    // Clean children of a folding node, and what they hold, are a count.
+    const foldedOut = (e) => {
+      for (let x = e; x && x.parent; x = x.parent) if (!interesting.has(x.node.id) && folds(x.parent)) return true;
+      return false;
+    };
+    const foldLine = (e) => {
+      const hidden = e.node.children.filter(c => !interesting.has(c.id));
+      const kinds = new Map();
+      for (const c of hidden) kinds.set(c.label, (kinds.get(c.label) || 0) + 1);
+      const list = Array.from(kinds).map(([k, v]) => num(v) + ' × ' + plain(k)).join(', ');
+      return '  '.repeat(e.depth + 1) + '- and ' + num(hidden.length) + ' more with nothing above low: ' + list
+        + ' (ids under ' + code(e.node.id) + ')';
+    };
+    // A shown node may gain " — N more artifacts inside not listed".
+    const TAG = 44;
+    const END = 260;
+    const cost = (e) => outlineLine(e.node, e.depth, idx).length + 1 + TAG + (folds(e) ? foldLine(e).length + 1 : 0);
+    const root = idx.byId.get('/');
+    if (cost(root) + END > room) {
+      // Not even the file's own line and the count: the count alone.
+      const tiers = new Map();
+      for (const e of idx.order) {
+        const t = tierOf(e.node);
+        if (e.depth && rankOf(t) >= RANK.medium) tiers.set(t, (tiers.get(t) || 0) + 1);
+      }
+      const by = ['critical', 'high', 'medium'].filter(t => tiers.get(t)).map(t => num(tiers.get(t)) + ' ' + WORD[t]);
+      out.push(plural(idx.order.length - 1, 'artifact') + ' inside' + (by.length ? ' (' + by.join(', ') + ')' : '')
+        + ', not listed for want of space' + readerOf(idx.reader).notListedRoot);
+      return out.join('\n') + '\n\n';
+    }
+    const shown = new Set(['/']);
+    let used = cost(root);
+    const cands = idx.order.filter(e => e.depth > 0 && !foldedOut(e))
+      .sort((a, b) => ((onPath.has(a.node.id) ? 0 : 1) - (onPath.has(b.node.id) ? 0 : 1))
+        || (rankOf(tierOf(b.node)) - rankOf(tierOf(a.node))) || (a.order - b.order));
+    for (const e of cands) {
+      if (shown.has(e.node.id)) continue;
+      let need = 0;
+      const chain = [];
+      for (let x = e; x && !shown.has(x.node.id); x = x.parent) { chain.push(x); need += cost(x); }
+      if (used + need + END > room) continue;
+      used += need;
+      for (const x of chain) shown.add(x.node.id);
+    }
+    const missed = { count: 0, tiers: new Map() };
+    const countIn = (n) => {
+      let k = 1;
+      missed.count++;
+      const t = tierOf(n);
+      if (rankOf(t) >= RANK.medium) missed.tiers.set(t, (missed.tiers.get(t) || 0) + 1);
+      for (const c of n.children) k += countIn(c);
+      return k;
+    };
+    const walk = (e) => {
+      const n = e.node;
+      let notListed = 0;
+      for (const c of n.children) {
+        if (shown.has(c.id)) continue;
+        if (!interesting.has(c.id) && folds(e)) continue;
+        notListed += countIn(c);
+      }
+      out.push(outlineLine(n, e.depth, idx) + (notListed ? ' — ' + plural(notListed, 'more artifact') + ' inside, not listed' : ''));
+      for (const c of n.children) if (shown.has(c.id)) walk(idx.byId.get(c.id));
+      if (folds(e)) out.push(foldLine(e));
+    };
+    walk(root);
+    if (missed.count) {
+      const by = ['critical', 'high', 'medium'].filter(t => missed.tiers.get(t)).map(t => num(missed.tiers.get(t)) + ' ' + WORD[t]);
+      out.push('- ' + plural(missed.count, 'artifact') + ' not listed for want of space'
+        + (by.length ? ' (' + by.join(', ') + ')' : ', none of them flagged') + readerOf(idx.reader).notListed);
     }
     return out.join('\n') + '\n\n';
   }

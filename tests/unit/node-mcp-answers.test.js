@@ -292,3 +292,29 @@ test('a character position in any answer is a loupe_read offset as written', { t
     assert.ok(hit, tool + ': no budget cut ' + body);
   }
 });
+
+test('under any budget the worst is kept first and what is cut is counted', { timeout: 300000 }, async () => {
+  // The Summary: the tree never drops the member the verdict is about
+  // without a line counting what it left out.
+  for (let max = 2000; max <= 9000; max += 500) {
+    const t = await text('loupe_summary', { path: 'macos-system/postinstall.pkg', max_chars: max });
+    const tree = t.slice(t.indexOf('## What is inside'), t.indexOf('\n## ', t.indexOf('## What is inside') + 5) >>> 0);
+    if (!tree.includes('`/Scripts%2Fpostinstall`')) assert.match(tree, /\d+ artifacts? (inside \([^)]*3 CRITICAL[^)]*\), )?not listed for want of space/, max + ': ' + tree);
+    // Never a medium layer listed while a worse one is not.
+    if (/MEDIUM\*\* Decoded [^\n]*@decoded/.test(tree)) assert.match(tree, /@stitched`/, max);
+  }
+  const ov = await text('loupe_open', { path: 'macos-system/postinstall.pkg', max_chars: 4000 });
+  assert.ok(ov.length <= 4000);
+  assert.match(ov, /\*\*CRITICAL\*\* Reassembled script `\/Scripts%2Fpostinstall\/@stitched`/);
+  assert.match(ov, /\*\*HIGH\*\* [^\n]*`\/Scripts%2Fpostinstall\/@decoded:3`/);
+  assert.doesNotMatch(ov, /\*\*MEDIUM\*\* [^\n]*`\/Scripts%2Fpostinstall\/@decoded:1`/);
+  assert.match(ov, /— \d+ more artifacts inside, not listed\n/);
+  assert.match(ov, /\n- \d+ artifacts not listed for want of space \(\d+ HIGH, \d+ MEDIUM\); a line ending "not listed" says where: loupe_artifact with its id lists them\./);
+  assert.match(ov, /\n\*\*Next:\*\* /, 'the closing lines are not cut');
+  // An artifact: its findings before its facts and before low children.
+  const a = await text('loupe_artifact', { path: 'browser-extensions/suspicious-chrome.crx', id: '/', max_chars: 2000 });
+  assert.match(a, /\*\*Findings\*\*\n\n- \*\*critical\*\* /);
+  assert.doesNotMatch(a, /LOW \(nothing found\)\*\* Text/, 'no low child while findings are left out');
+  assert.match(a, /- and 8 more artifacts under `\/`, not listed for want of space/);
+  assert.match(a, /\*\*Left out to fit:\*\* \d+ findings/);
+});

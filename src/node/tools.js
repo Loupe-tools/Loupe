@@ -248,15 +248,13 @@ const LoupeTools = (() => {
           const ids = index(report);
           const bodies = [];
           for (const n of ids.values()) for (const b of n.bodies) bodies.push({ n, b });
-          // A part (a macro, a decoded layer) ranks with the file it is in.
+          // A node ranks by its own tier, then by the file it is in.
           const owner = (n) => { let f = n; while (f && f.kind !== 'file') f = ids.get(f.parent); return f || n; };
-          const rank = (x) => ({ critical: 4, high: 3, medium: 2, low: 1 })[owner(x.n).severity] || 0;
+          const tierRank = (n) => ({ critical: 4, high: 3, medium: 2, low: 1 })[(n.verdict && n.verdict.tier) || n.severity] || 0;
+          const rank = (x) => tierRank(x.n) * 8 + tierRank(owner(x.n));
           bodies.sort((x, y) => (rank(y) - rank(x)));
-          if (bodies.length) {
-            const shown = bodies.slice(0, 12).map(x => code(x.b.id) + ' (' + plain(x.b.label) + ', ' + num(x.b.length) + ' chars)');
-            next.unshift('**Text bodies:** ' + shown.join(', ')
-              + (bodies.length > 12 ? ', and ' + num(bodies.length - 12) + ' more (loupe_artifact lists them).' : '.'));
-          }
+          const bodyLine = (k) => '**Text bodies:** ' + bodies.slice(0, k).map(x => code(x.b.id) + ' (' + plain(x.b.label) + ', ' + num(x.b.length) + ' chars)').join(', ')
+            + (bodies.length > k ? ', and ' + num(bodies.length - k) + ' more (loupe_artifact lists them).' : '.');
           // The indicators in a line: how many of each type, and the first
           // few loupe_indicators would list that are not a file's hash.
           const inds = indicatorRows(report, '/', true);
@@ -271,8 +269,19 @@ const LoupeTools = (() => {
               + (nice ? ', and ' + num(nice) + ' nicelisted' : '')
               + (top.length ? '. First: ' + top.map(e => e.severity + ' ' + plain(e.type) + ' ' + code(e.value, { max: 100 })).join('; ') : '') + '.');
           }
-          const room = (args.max_chars || 8000) - pre.length - next.join('\n\n').length - fold.length - 8;
+          // The text bodies get a share of the room; the tree what is left,
+          // then the list gives back what the tree did not use.
+          const max0 = args.max_chars || 8000;
+          let nb = Math.min(12, bodies.length);
+          while (nb > 1 && bodyLine(nb).length > max0 / 5) nb--;
+          const room = max0 - pre.length - next.join('\n\n').length - fold.length - 8 - (nb ? bodyLine(nb).length + 2 : 0);
           const ov = V.overview(report, { budget: Math.max(1000, room) });
+          if (nb) {
+            const spare = room - ov.text.length;
+            const base = bodyLine(nb).length;
+            while (nb < Math.min(12, bodies.length) && bodyLine(nb + 1).length - base <= spare) nb++;
+            next.splice(next.length - 1, 0, bodyLine(nb));
+          }
           if (!ov.complete) next.push(fold);
           let text = pre + ov.text + next.join('\n\n') + '\n';
           const max = args.max_chars || 8000;
