@@ -122,12 +122,24 @@ class TestLiveTree(unittest.TestCase):
             self.assertIn(f'({WIKI}/{p.name})', tree.files['Home.md'])
             self.assertTrue(tree.files[p.name + '.md'].startswith(f'[Loupe wiki]({WIKI}) › [{p.group}]({WIKI}#'))
 
-    def test_the_workflow_runs_on_what_the_tree_is_built_from(self) -> None:
+    def test_the_workflow(self) -> None:
         with open(os.path.join(REPO, '.github', 'workflows', 'wiki.yml'), encoding='utf-8') as fh:
             text = fh.read()
+        # It runs on a change to what the tree is built from…
         for path in INPUTS:
             self.assertIn(f"- '{path}/**'" if path == 'wiki' else f"- '{path}'", text)
             self.assertTrue(os.path.exists(os.path.join(REPO, path)), path)
+        # …publishes main only, from this repository only, one run at a time…
+        self.assertIn('\n    branches: [main]\n', text)
+        self.assertIn("\n    if: github.repository == 'Loupe-tools/Loupe' && github.ref == 'refs/heads/main'\n", text)
+        self.assertIn('\nconcurrency:\n  group: wiki\n  cancel-in-progress: false\n', text)
+        # …and may write in the one job only.
+        self.assertIn('\npermissions:\n  contents: read\n', text)
+        self.assertEqual(text.count('contents: write'), 1 + text.count('`contents: write`'))
+        self.assertEqual(text.count(': write'), text.count('contents: write'))
+        for line in text.split('\n'):
+            if line.strip().startswith(('uses:', '- uses:')):
+                self.assertRegex(line, r'uses: actions/[a-z-]+@[0-9a-f]{40} # v\d')
 
 
 class TestNames(unittest.TestCase):
