@@ -217,6 +217,20 @@ const LoupeTools = (() => {
             next.unshift('**Text bodies** for loupe_read: ' + shown.join(', ')
               + (bodies.length > 12 ? ', and ' + num(bodies.length - 12) + ' more (loupe_artifact lists them).' : '.'));
           }
+          // The indicators in a line: how many of each type, and the first
+          // few loupe_indicators would list that are not a file's hash.
+          const inds = indicatorRows(report, '/', true);
+          const kept = inds.filter(e => !e.nicelisted);
+          if (inds.length) {
+            const counts = new Map();
+            for (const e of kept) counts.set(e.type, (counts.get(e.type) || 0) + 1);
+            const top = kept.filter(e => e.type !== 'SHA-256').slice(0, 3);
+            const nice = inds.length - kept.length;
+            next.unshift('**Indicators** (loupe_indicators lists them): ' + num(kept.length)
+              + (counts.size ? ' (' + Array.from(counts).sort((a, b) => (b[1] - a[1]) || (a[0] < b[0] ? -1 : 1)).map(([t, k]) => plain(t) + ' ' + num(k)).join(', ') + ')' : '')
+              + (nice ? ', and ' + num(nice) + ' nicelisted' : '')
+              + (top.length ? '. First: ' + top.map(e => e.severity + ' ' + plain(e.type) + ' ' + code(e.value, { max: 100 })).join('; ') : '') + '.');
+          }
           const room = (args.max_chars || 8000) - pre.length - next.join('\n\n').length - fold.length - 8;
           const ov = V.overview(report, { budget: Math.max(1000, room) });
           if (!ov.complete) next.push(fold);

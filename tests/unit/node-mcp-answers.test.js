@@ -171,3 +171,14 @@ test('loupe_indicators: an unknown type is named with the types there are; hashe
   }
   assert.match(crx, /A SHA-256 row is a file's hash: its severity is that file's verdict\./);
 });
+
+test('loupe_open counts the indicators and names the first few that are not hashes', { timeout: 300000 }, async () => {
+  const ev = await text('loupe_open', { path: 'forensics/example-security.evtx' });
+  assert.match(ev, /\*\*Indicators\*\* \(loupe_indicators lists them\): 14 \(Username 7, Hostname 3, File Path 2, Domain 1, SHA-256 1\), and 1 nicelisted\. First: medium Username `37L4247F27-25\\Administrator`; /);
+  const pcap = await text('loupe_open', { path: 'forensics/example-capture.pcap' });
+  assert.match(pcap, /\*\*Indicators\*\* .*First: info IP Address `93\.184\.216\.34`/);
+  // The same order as loupe_indicators, hashes left out.
+  const list = await text('loupe_indicators', { path: 'forensics/example-capture.pcap' });
+  const firstNonHash = list.split('\n').find(l => /^\| \w+ \| (?!SHA-256)/.test(l) && !/^\| Severity/.test(l));
+  assert.match(firstNonHash, /`93\.184\.216\.34`/);
+});
