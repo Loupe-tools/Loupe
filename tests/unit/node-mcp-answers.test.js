@@ -150,3 +150,24 @@ test('loupe_search pages with offset, and says what each hit is in', { timeout: 
   const bad = await call('loupe_search', { path: 'pe/dotnet-loader.exe', query: 'x', in: 'everywhere' });
   assert.equal(bad.isError, true);
 });
+
+test('loupe_indicators: an unknown type is named with the types there are; hashes after the rest of their severity', { timeout: 300000 }, async () => {
+  const t = await text('loupe_indicators', { path: 'forensics/example-security.evtx', types: ['hostname', 'Bogus'] });
+  assert.match(t, /\| info \| Hostname \| `John-PC` \|/, 'types match in any case');
+  assert.match(t, /\*\*Not a type:\*\* `Bogus` \(types match in any case\)\. Here there are: Domain 1, File Path 2, Hostname 3, SHA-256 1, URL 1, Username 7\./);
+  const none = await text('loupe_indicators', { path: 'forensics/example-security.evtx', types: ['Bogus'] });
+  assert.match(none, /: 0\.\n\nNone\./);
+  assert.match(none, /Not a type:\*\* `Bogus`/);
+  const desc = tools.list().find(x => x.name === 'loupe_indicators').inputSchema.properties.types.description;
+  for (const w of ['URL', 'Domain', 'IP Address', 'Registry Key', 'Crypto Address', 'SHA-256', 'any case']) assert.ok(desc.includes(w), w);
+  assert.ok(!desc.includes('YARA Match'));
+  // Within a severity, a file's hash comes after the other indicators.
+  const crx = await text('loupe_indicators', { path: 'browser-extensions/example.crx', limit: 40, max_chars: 40000 });
+  const rows = crx.split('\n').filter(l => /^\| (critical|high|medium|low|info) \|/.test(l)).map(l => l.split(' | ').slice(0, 2).join('|'));
+  const firstHash = rows.findIndex(r => r.endsWith('SHA-256'));
+  assert.ok(firstHash > 0);
+  for (let i = firstHash + 1; i < rows.length; i++) {
+    if (!rows[i].endsWith('SHA-256')) assert.notEqual(rows[i].split('|')[0], rows[firstHash].split('|')[0], 'a non-hash row after a hash row of its severity: ' + rows[i]);
+  }
+  assert.match(crx, /A SHA-256 row is a file's hash: its severity is that file's verdict\./);
+});

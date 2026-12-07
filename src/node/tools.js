@@ -98,6 +98,45 @@ const LoupeTools = (() => {
       return m;
     }
 
+    // ── Indicators ───────────────────────────────────────────────────────
+
+    // Indicator types as written in reports: every IOC type that is not a
+    // finding's, and the files' SHA-256 the tools add.
+    const FINDING_TYPES = new Set(['YARA Match', 'Pattern', 'Info']);
+    const TYPES = Object.values(env.R.IOC || {}).filter(t => !FINDING_TYPES.has(t)).concat(['SHA-256']);
+
+    // The indicators of `id` (and what it holds, when `deep`), with the
+    // SHA-256 of every file in scope, de-duplicated by type and value: the
+    // worst severity of each, where it was found, the first note. Sorted:
+    // severity, then within a severity the files' hashes after the rest
+    // (a hash row carries its file's verdict, not a finding of its own),
+    // then report order.
+    function indicatorRows(report, id, deep) {
+      const ids = index(report);
+      const rows = LR.indicators(report, id, deep);
+      const walk = (n) => {
+        if (n.kind === 'file' && n.hashes && n.hashes.sha256) {
+          rows.push({ node: n.id, type: 'SHA-256', value: n.hashes.sha256, severity: n.severity || 'info', note: null, nicelisted: null });
+        }
+        if (deep) n.children.forEach(walk);
+      };
+      walk(ids.get(id));
+      const byKey = new Map();
+      for (const x of rows) {
+        let v = String(x.value == null ? '' : x.value).trim();
+        const m = /<([^<>@\s]+@[^<>\s]+)>\s*$/.exec(v);
+        if (x.type === 'Email' && m) v = m[1];
+        const key = x.type + '|' + v.toLowerCase();
+        let e = byKey.get(key);
+        if (!e) { e = { type: x.type, value: v, severity: x.severity, nicelisted: x.nicelisted, note: x.note || null, where: [], order: byKey.size }; byKey.set(key, e); }
+        if (RANK[x.severity] > RANK[e.severity]) e.severity = x.severity;
+        if (!x.nicelisted) e.nicelisted = null;
+        if (!e.where.includes(x.node)) e.where.push(x.node);
+      }
+      const hash = (e) => (e.type === 'SHA-256' ? 1 : 0);
+      return Array.from(byKey.values()).sort((a, b) => (RANK[b.severity] - RANK[a.severity]) || (hash(a) - hash(b)) || (a.order - b.order));
+    }
+
     // Ids close to one the report does not have: what its nearest
     // existing ancestor holds, and nodes whose last segment looks alike.
     function nearIds(report, want) {
@@ -299,8 +338,9 @@ const LoupeTools = (() => {
         title: 'Indicators to block or search for',
         description: 'The indicators of an opened file, or of one artifact and what it holds: URLs, domains, IPs, '
           + 'email addresses, file paths, registry keys, hashes and the like, de-duplicated across the tree, the '
-          + 'worst severity first, each with where it was found. File hashes (SHA-256) of the file and every file '
-          + 'inside it are included. Known-good infrastructure (nicelisted) is left out unless asked for. format '
+          + 'worst severity first, each with where it was found and what it is. File hashes (SHA-256) of the file and every '
+          + 'file inside it are included, each rated with its file\'s verdict and listed after the other indicators of that '
+          + 'severity. Known-good infrastructure (nicelisted) is left out unless asked for. format '
           + '"values" gives plain lists per type, ready to paste into a blocklist or a search.',
         inputSchema: {
           type: 'object',
@@ -308,7 +348,7 @@ const LoupeTools = (() => {
             path: PATH,
             id: Object.assign(ID('Artifact whose indicators to list; "/" (default) is the whole file.'), { default: '/' }),
             deep: { type: 'boolean', default: true, description: 'Include the artifacts inside it.' },
-            types: { type: 'array', items: { type: 'string' }, description: 'Only these types, for example ["URL", "Domain", "IP Address", "SHA-256"].' },
+            types: { type: 'array', items: { type: 'string' }, description: 'Only these types, matched in any case: ' + TYPES.join(', ') + '.' },
             min_severity: { type: 'string', enum: SEV, default: 'info', description: 'Leave out indicators rated below this.' },
             include_nicelisted: { type: 'boolean', default: false, description: 'Also list indicators that matched a nicelist of known-good infrastructure.' },
             format: { type: 'string', enum: ['table', 'values'], default: 'table', description: '"table": severity, type, value, where; "values": one list of values per type.' },
@@ -322,46 +362,37 @@ const LoupeTools = (() => {
         async run(args) {
           const { ent, report, notes } = await reportOf(args);
           const r = resolveId(report, args.id, 'artifact');
-          const ids = index(report);
           const deep = args.deep !== false;
-          const rows = LR.indicators(report, r.id, deep);
-          // File hashes of the files in scope.
-          const files = [];
-          const walk = (n) => { if (n.kind === 'file' && n.hashes && n.hashes.sha256) files.push(n); if (deep) n.children.forEach(walk); };
-          walk(ids.get(r.id));
-          for (const f of files) {
-            rows.push({ node: f.id, type: 'SHA-256', value: f.hashes.sha256, severity: f.severity || 'info', note: null, nicelisted: null });
-          }
-          const want = Array.isArray(args.types) && args.types.length ? new Set(args.types.map(t => String(t).toLowerCase())) : null;
+          const all = indicatorRows(report, r.id, deep);
+          const asked = Array.isArray(args.types) && args.types.length ? args.types.map(t => String(t)) : null;
+          const want = asked ? new Set(asked.map(t => t.toLowerCase())) : null;
+          const known = new Set(TYPES.map(t => t.toLowerCase()));
+          const unknown = asked ? asked.filter(t => !known.has(t.toLowerCase())) : [];
           const minRank = RANK[args.min_severity || 'info'];
-          const byKey = new Map();
           let nice = 0;
           let low = 0;
           let other = 0;
-          for (const x of rows) {
-            if (want && !want.has(String(x.type).toLowerCase())) { other++; continue; }
-            let v = String(x.value == null ? '' : x.value).trim();
-            const m = /<([^<>@\s]+@[^<>\s]+)>\s*$/.exec(v);
-            if (x.type === 'Email' && m) v = m[1];
-            const key = x.type + '|' + v.toLowerCase();
-            let e = byKey.get(key);
-            if (!e) { e = { type: x.type, value: v, severity: x.severity, nicelisted: x.nicelisted, note: x.note || null, where: [], order: byKey.size }; byKey.set(key, e); }
-            if (RANK[x.severity] > RANK[e.severity]) e.severity = x.severity;
-            if (!x.nicelisted) e.nicelisted = null;
-            if (!e.where.includes(x.node)) e.where.push(x.node);
-          }
-          let list = Array.from(byKey.values()).filter((e) => {
+          let list = all.filter((e) => {
+            if (want && !want.has(String(e.type).toLowerCase())) { other++; return false; }
             if (e.nicelisted && !args.include_nicelisted) { nice++; return false; }
             if ((RANK[e.severity] || 0) < minRank) { low++; return false; }
             return true;
           });
-          list.sort((a, b) => (RANK[b.severity] - RANK[a.severity]) || (a.order - b.order));
           const total = list.length;
           const offset = args.offset || 0;
           const limit = args.limit || 100;
           list = list.slice(offset, offset + limit);
+          // A type no indicator has: named, with the types there are.
+          let notType = '';
+          if (unknown.length) {
+            const counts = new Map();
+            for (const e of all) counts.set(e.type, (counts.get(e.type) || 0) + 1);
+            notType = '**Not a type:** ' + unknown.slice(0, 10).map(t => code(t, { max: 60 })).join(', ')
+              + (unknown.length > 10 ? ' and ' + num(unknown.length - 10) + ' more' : '') + ' (types match in any case). '
+              + (counts.size ? 'Here there are: ' + Array.from(counts).sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([t, k]) => plain(t) + ' ' + num(k)).join(', ') + '.' : 'There are no indicators here.');
+          }
           const pre = head(ent, notes) + (r.note ? r.note + '\n\n' : '');
-          let room = (args.max_chars || 16000) - pre.length - 700;
+          let room = (args.max_chars || 16000) - pre.length - 700 - notType.length;
           const out = [pre];
           const title = '**Indicators** of ' + code(r.id) + (deep ? ' and what it holds' : '') + ': ' + num(total);
           const blocks = [];
@@ -411,6 +442,8 @@ const LoupeTools = (() => {
           if (low) left.push(num(low) + ' below ' + (args.min_severity || 'info'));
           if (other) left.push(num(other) + ' of other types');
           if (left.length) out.push('**Left out:** ' + left.join('; ') + '.');
+          if (list.some(e => e.type === 'SHA-256')) out.push('A SHA-256 row is a file\'s hash: its severity is that file\'s verdict.');
+          if (notType) out.push(notType);
           return out.join('\n\n') + '\n';
         },
       },
