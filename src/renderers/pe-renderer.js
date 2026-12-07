@@ -4159,13 +4159,19 @@ class PeRenderer {
           if (overlayIsJustAuthenticode) {
             findings.metadata['Overlay Type'] = 'Authenticode signature (PKCS#7)';
           } else if (overlayHasPostSignTail) {
-            findings.metadata['Overlay Type'] = 'Post-signature tail (bytes appended after Authenticode blob)';
-            _bumpRisk(`Post-signature overlay — ${overlaySize.toLocaleString()} bytes appended *after* the Authenticode blob. Classic sign-then-staple tamper; the signature no longer covers these bytes.`, 4, 'critical', 'overlay');
+            // The overlay starts at or before the certificate table: the
+            // tail is what lies past the table's end, not the overlay.
+            const tail = bytes.subarray(certEnd, bytes.length);
+            const tailSize = tail.length;
+            const tailEntropy = BinaryOverlay.shannonEntropy(tail);
+            findings.metadata['Overlay Type'] = 'Post-signature tail: ' + tailSize.toLocaleString()
+              + ' bytes appended after the Authenticode blob (the overlay size counts the blob too)';
+            _bumpRisk(`Post-signature overlay — ${tailSize.toLocaleString()} bytes appended *after* the Authenticode blob. Classic sign-then-staple tamper; the signature no longer covers these bytes.`, 4, 'critical', 'overlay');
             pushIOC(findings, {
               type: IOC.PATTERN,
               value: `Post-signature overlay tail [T1553.002]`,
               severity: 'high',
-              note: `Bytes appended past the Authenticode signature (${overlaySize.toLocaleString()} B, entropy ${overlayEntropy.toFixed(2)})`,
+              note: `Bytes appended past the Authenticode signature (${tailSize.toLocaleString()} B, entropy ${tailEntropy.toFixed(2)})`,
               _noDomainSibling: true,
             });
           } else if (!certStart) {

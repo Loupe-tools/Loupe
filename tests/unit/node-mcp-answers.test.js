@@ -239,3 +239,10 @@ test('an embedded program\'s note says where it is, not what to click', { timeou
   assert.doesNotMatch(drop, /Click|fresh file/);
   assert.match(drop, /PE \(MZ\) stashed in RT_RC Data at file offset 0x00000458 \(1,536 B\)/);
 });
+
+test('a post-signature tail is said with the size of the overlay listed as a file inside', { timeout: 120000 }, async () => {
+  const ov = await text('loupe_open', { path: 'pe/overlay-post-authenticode.exe' });
+  assert.match(ov, /Post-signature overlay — 32,768 bytes appended/);
+  assert.doesNotMatch(ov, /42,056 bytes appended/);
+  assert.match(ov, /`\/\[overlay at byte 5,334,088\]` — 32\.0 KB/);
+});
