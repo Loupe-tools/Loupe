@@ -1012,3 +1012,60 @@ function entries(b) {
 }
 
 void L;
+
+test('hostile shapes stay bounded: load commands whose counts and offsets lie, a SuperBlob that names itself', () => {
+  // Commands the walk saw, as the Mach-O parser leaves them.
+  const b = Buffer.alloc(0x2000, 0x41);
+  b.writeUInt32LE(0xFEEDFACF, 0);
+  const cmds = [];
+  let at = 32;
+  const cmd = (kind, size, fill) => { b.writeUInt32LE(kind, at); b.writeUInt32LE(size, at + 4); if (fill) fill(at); cmds.push({ cmd: kind, cmdsize: size, offset: at }); at += size; };
+  cmd(0x32, 32, (p) => b.writeUInt32LE(0xFFFFFFFF, p + 20));          // LC_BUILD_VERSION, ntools past it
+  cmd(0x0C, 64, (p) => b.writeUInt32LE(0xFFFFFFF0, p + 8));           // LC_LOAD_DYLIB, name past it
+  cmd(0x0C, 64, (p) => b.writeUInt32LE(24, p + 8));                   // a name without its NUL
+  cmd(0x19, 96, null);                                                // LC_SEGMENT_64 claiming 2^32 sections
+  cmds[cmds.length - 1].segment = { nsects: 0xFFFFFFFF };
+  const inCmds = at;
+  cmd(0x1B, 0x400, null);                                             // LC_UUID past sizeofcmds
+  const sizeofcmds = inCmds + 64 - 32;
+  const t0 = Date.now();
+  const gaps = ExeContents.machoGaps(b, { baseOffset: 0, magic: 0xFEEDFACF, sizeofcmds, loadCommands: cmds, segments: [] }, b.length);
+  assert.ok(Date.now() - t0 < 5000);
+  // Each command covers what its kind holds and never past sizeofcmds:
+  // the build version and the segment their cmdsize, the library whose
+  // name lies past it its 24 fixed bytes, the name without a NUL to the
+  // command's end, the stretched LC_UUID its 24 bytes.
+  assert.deepEqual(plain(gaps.map(g => [g[0], g[1]])), [[32 + 32 + 24, 32 + 32 + 64], [inCmds + 24, b.length]]);
+  // A SuperBlob whose 4 billion entries all name itself: 10 read.
+  const c = Buffer.alloc(0x400);
+  c.writeUInt32BE(0xFADE0CC0, 0); c.writeUInt32BE(c.length, 4); c.writeUInt32BE(0xFFFFFFFF, 8);
+  for (let i = 0; i < 100; i++) { c.writeUInt32BE(0xFADE0C02, 12 + 8 * i); c.writeUInt32BE(0, 16 + 8 * i); }
+  const m = Buffer.concat([Buffer.from(b.subarray(0, 0x1000)), c]);
+  const g2 = ExeContents.machoGaps(m, { baseOffset: 0, magic: 0xFEEDFACF, sizeofcmds, loadCommands: cmds, segments: [], codeSignature: { dataoff: 0x1000, datasize: 0xFFFFFFFF } }, m.length);
+  assert.ok(g2.some(([gs, ge]) => gs === 0x1000 + 12 + 80 && ge === m.length), JSON.stringify(g2));
+});
+
+test('hostile shapes stay bounded: 4,100 certificate entries whose headers do not read; a py2exe zip that does not inflate', () => {
+  const parts = [];
+  for (let i = 0; i < 4100; i++) { const e = Buffer.alloc(16, 0x2A); e.writeUInt32LE(16, 0); e.writeUInt32LE(0, 4); parts.push(e); }
+  const table = Buffer.concat(parts);
+  const bytes = Buffer.concat([Buffer.alloc(0x400), table]);
+  const t0 = Date.now();
+  const dirs = [];
+  dirs[4] = { rva: 0x400, size: table.length };
+  const s = ExeContents.signature(bytes, { dataDirectories: dirs });
+  // A bound against a hang, not a timing: one look at each entry's head.
+  assert.ok(Date.now() - t0 < 10000);
+  assert.equal(s.capped, 4096);
+  assert.ok(s.raw.length <= 1);
+  assert.equal(s.headers.length, 4097);
+  // A py2exe program whose scripts import 10,000 names, with a deflated
+  // entry under each tried name that does not inflate: no module, no hang.
+  const imports = [];
+  for (let i = 0; i < 10000; i++) imports.push('m' + i + '.sub.deeper');
+  let tried = 0;
+  const z = { appended: {}, appendedHead: () => { tried++; return null; } };
+  assert.equal(RenderRoute._py2exeModulesIn(z, { packer: 'py2exe', script: { offset: 0, size: 1 }, zipPath: '', python: '3.7', scripts: [{ own: true, imports }] }), false);
+  assert.ok(tried <= 4 * 402, String(tried));
+  assert.equal(RenderRoute._zipEntryHead(Buffer.alloc(64, 0xFF), { method: 8, flags: 0, dataStart: 0, dataEnd: 64 }, 64), null);
+});
