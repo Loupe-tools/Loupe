@@ -3,8 +3,13 @@
 ``DOC_CAPS`` lists the docs that are capped and their two numbers: the
 size of the file in bytes, and the words in any one block (a bullet, a
 paragraph, a caption, a table cell or a heading). Words are counted as a
-reader of the rendered page meets them: link targets, images, HTML tags
-and fenced code do not count.
+reader of the rendered page meets them: link targets, images, HTML tags,
+HTML comments and fenced code do not count. A word is a run between
+spaces that holds a letter or a digit.
+
+It is not a Markdown parser: it knows the constructs these docs use, and
+where it has to guess it counts more, not less (an indented code block
+and a table row with no pipe in front are read as prose).
 
 To cap another doc, add a row. Standard library only, one pass per file.
 """
@@ -37,11 +42,14 @@ class Block(NamedTuple):
     text: str   # as written, lines joined by a space
 
 
-_FENCE_RE = re.compile(r'^\s*(`{3,}|~{3,})')
+_FENCE_RE = re.compile(r'^(\s*)(`{3,}|~{3,})')
 _HEADING_RE = re.compile(r'^\s{0,3}#{1,6}(?:\s|$)')
-_BULLET_RE = re.compile(r'^\s*(?:[-*+]|\d{1,9}[.)])\s+')
+_BULLET_RE = re.compile(r'^\s*(?:[-*+]|(\d{1,9})[.)])\s+')
 _QUOTE_RE = re.compile(r'^\s*(?:>\s?)+')
-_REF_DEF_RE = re.compile(r'^\s{0,3}\[[^\[\]]+\]:\s')
+# [label]: target "title" and nothing else: with more words it is prose.
+_REF_DEF_RE = re.compile(
+    r'''^\s{0,3}\[[^\[\]]+\]:\s*\S+(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*$'''
+)
 _TABLE_RULE_CELL_RE = re.compile(r'^\s*:?-+:?\s*$')
 # Tags that end the block they stand in. <br>, <sub>, <b>, <kbd>, <img>
 # and the like are inline: the text around them is one block.
@@ -156,21 +164,24 @@ def _drop_comments(line: str) -> tuple[str, str]:
         pos = end + 3
 
 
-def _fence_opens(line: str) -> str:
+def _fence_opens(line: str, in_list: bool) -> str:
     """The fence a line opens ('```', '~~~~', …), or ''."""
     m = _FENCE_RE.match(line)
     if not m:
         return ''
-    # After a backtick fence, a backtick makes the line inline code.
-    if m.group(1)[0] == '`' and '`' in line[m.end():]:
+    # Four spaces in make it indented code, except inside a list item.
+    if len(m.group(1).expandtabs(4)) > 3 and not in_list:
         return ''
-    return m.group(1)
+    # After a backtick fence, a backtick makes the line inline code.
+    if m.group(2)[0] == '`' and '`' in line[m.end():]:
+        return ''
+    return m.group(2)
 
 
 def _fence_closes(line: str, fence: str) -> bool:
     m = _FENCE_RE.match(line)
     return bool(
-        m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence)
+        m and m.group(2)[0] == fence[0] and len(m.group(2)) >= len(fence)
         and not line[m.end():].strip()
     )
 
@@ -211,6 +222,7 @@ def split_blocks(text: str) -> tuple[list[Block], Optional[int]]:
     fence_line = 0
     comments_end = False   # no "-->" from here on: a "<!--" is text
     table = 0              # rows of the table the line is in, 0 outside one
+    in_list = False        # a list item is open: its lines may be indented
     i = 0
     while i < len(lines):
         raw = lines[i]
@@ -220,7 +232,7 @@ def split_blocks(text: str) -> tuple[list[Block], Optional[int]]:
             if _fence_closes(raw, fence):
                 fence = ''
             continue
-        fence = _fence_opens(raw)
+        fence = _fence_opens(raw, in_list)
         if fence:
             flush()
             table = 0
@@ -269,10 +281,17 @@ def split_blocks(text: str) -> tuple[list[Block], Optional[int]]:
             continue
         kind = 'paragraph'
         m = _BULLET_RE.match(line)
+        # In the middle of a paragraph only "1." starts a numbered list:
+        # "2019. was the year" there is the paragraph's next line.
+        if m and m.group(1) and int(m.group(1)) != 1 and cur and cur_kind == 'paragraph' and not in_list:
+            m = None
         if m:
             flush()
             kind = 'bullet'
+            in_list = True
             line = line[m.end():]
+        elif not line[:1].isspace() and not cur:
+            in_list = False   # an unindented line that starts a block ends the list
         for n, piece in enumerate(_BLOCK_TAG_RE.split(_shield_code(line))):
             if n:
                 flush()

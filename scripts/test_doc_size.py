@@ -32,8 +32,9 @@ def violations(text: str, cap: DocCap = CAP) -> list[str]:
 
 
 def kinds(text: str) -> list[tuple[int, str, int]]:
+    """(line, kind, words) of each block that has words."""
     blocks, _open = split_blocks(text)
-    return [(b.line, b.kind, count_words(b.text)) for b in blocks]
+    return [(b.line, b.kind, count_words(b.text)) for b in blocks if count_words(b.text)]
 
 
 class TestDocSizeGate(unittest.TestCase):
@@ -198,6 +199,26 @@ class TestDocSizeGate(unittest.TestCase):
         self.assertEqual(len(out), 2, out)
         self.assertIn('README.md:1: paragraph of 16 words', out[0])
         self.assertIn('README.md:3: paragraph of 13 words', out[1])
+
+    def test_an_indented_fence_outside_a_list_is_code_text(self) -> None:
+        # Four spaces in, ``` is a line of an indented code block: the
+        # prose after it is on the page, and counted.
+        text = f'Intro.\n\n    ```\n\n{WALL}\n\n    ```\n'
+        self.assertEqual([k[2] for k in kinds(text)], [1, 13])
+        # Inside a list item the same fence is a fence.
+        text = f'- item\n\n    ```\n    {WALL}\n    ```\n\nAfter.\n\n    ```\n\n{WALL}\n'
+        self.assertEqual([k[2] for k in kinds(text)], [1, 1, 13])
+
+    def test_a_number_mid_paragraph_starts_no_list(self) -> None:
+        text = 'one two three four five six\n2019. seven eight nine ten eleven\n3) twelve thirteen\n'
+        self.assertEqual(kinds(text), [(1, 'paragraph', 15)])
+        # "1." does, and so does any number after a list item.
+        self.assertEqual([k[1:] for k in kinds('intro\n1. one\n2. two\n')],
+                         [('paragraph', 1), ('bullet', 1), ('bullet', 1)])
+
+    def test_a_link_definition_with_prose_is_prose(self) -> None:
+        self.assertEqual(kinds(f'[note]: {WALL}\n'), [(1, 'paragraph', 14)])
+        self.assertEqual(kinds("[a]: https://example.invalid/x 'title words here'\n[b]: <x> (more title)\n"), [])
 
     def test_a_comment_in_code_hides_nothing_after_it(self) -> None:
         # The "<!--" is code; the "-->" further down closes no comment.
