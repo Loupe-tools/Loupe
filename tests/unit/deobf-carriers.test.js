@@ -530,6 +530,30 @@ test('wrapped hex: a stream that needs its one-byte last line takes it (gzip and
   }
 });
 
+test('hostile: wrapped bombs that need their last line, and text that starts like zlib nested deep, are bounded', async () => {
+  // A 16 MiB bomb whose hex leaves one byte on its last line: inflated
+  // without the line (cut) and with it; three of them pass the file's
+  // inflate total.
+  let h = null;
+  for (let k = 0; k < 400 && !h; k++) {
+    const x = zlib.gzipSync(Buffer.concat([Buffer.alloc(16 << 20, 0x41), crypto.randomBytes(k % 64)]), { level: 9 }).toString('hex');
+    if (x.length % 76 === 2) h = x;
+  }
+  assert.ok(h, 'a bomb whose hex leaves one byte on its last line');
+  const w = wrap(h, 76);
+  const r = await scan([w, w, w].join('\n'));
+  assert.ok(r.ms < 8000, 'three wrapped bombs: ' + r.ms + ' ms');
+  // gzip of `x^…` text holding Base64 of gzip of `x^…` text, 12 deep.
+  let t = 'x^ ' + URL + '\n';
+  for (let i = 0; i < 12; i++) t = 'x^' + i + ' = "' + zlib.gzipSync(Buffer.from(t)).toString('base64') + '";\n';
+  const n = await scan(t);
+  assert.ok(n.ms < 3000, 'nested 12 deep: ' + n.ms + ' ms');
+  // 2,000 gzips of a broken zlib stream (78 9C, then noise): no layer of noise.
+  const broken = Array.from({ length: 2000 }, () => 'p = "' + zlib.gzipSync(Buffer.concat([Buffer.from([0x78, 0x9c]), crypto.randomBytes(200)])).toString('base64') + '"').join('\n');
+  const b = await scan(broken);
+  assert.ok(b.ms < 5000, 'broken nested zlib: ' + b.ms + ' ms');
+});
+
 // ── Scratchpad operations ────────────────────────────────────────────────
 
 test('scratchpad: From Base32, From Base58 and From Base85 decode, and Base58 is bounded', () => {
