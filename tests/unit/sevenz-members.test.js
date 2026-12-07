@@ -4,8 +4,11 @@
 // folders read in and out of order, and every way a hostile archive can
 // try to make the reader hang, hold memory, spend past its budgets or give
 // wrong bytes: truncation at every byte, lying sizes, counts and CRCs,
-// bombs in each coder, thousands of members, names that are object keys,
-// a name given twice, empty files and folders, an archive after junk.
+// bombs in each coder, thousands of members and of folders, stages that
+// work without output (empty Deflate blocks, held inputs), names that are
+// object keys, a name given twice, empty files and folders, an archive
+// after junk. Time is asserted as counts (folders walked, reads, waits,
+// restarts, bytes charged), never on the clock.
 // Archives are built record by record (tests/helpers/sevenz-craft.js);
 // fixtures in tests/fixtures/codecs/ were made by 7-Zip.
 
@@ -133,31 +136,31 @@ test('7z members: a solid folder of thousands is decoded once in order; out of o
   const arc = S.folderArc([solid(datas, 'lzma')], names(n));
   {
     const { f, app } = await analyse(arc);
-    const t0 = Date.now();
     const got = await readAll(f);
     assert.ok(got.every((g, i) => g.why === '' && Buffer.compare(Buffer.from(g.bytes), Buffer.from(datas[i])) === 0));
-    assert.equal(app._archiveBudget.bytes, total, 'each byte decoded once');
-    assert.ok(Date.now() - t0 < 10000);
+    assert.equal(app._archiveBudget.bytes, total, 'each byte handed on once');
+    assert.equal(app._decodeBudget.used, total, 'each byte decoded once');
   }
   {
-    // Backwards: every member restarts the folder. Charged each time; the
-    // budget (lowered here) stops it, the rest say 'limit'.
-    await withLimits({ MAX_AGGREGATE_DECOMPRESSED_BYTES: 4 * total }, async () => {
-      const { f, app } = await analyse(arc);
-      const order = Array.from({ length: n }, (_, i) => n - 1 - i);
-      const got = await readAll(f, order);
-      const ok = got.filter((g) => g.why === '');
-      const limit = got.filter((g) => g.why === 'limit');
-      assert.ok(ok.length > 0 && limit.length > 0, `${ok.length} read, ${limit.length} limit`);
-      assert.equal(ok.length + limit.length, n);
-      for (const g of ok) {
-        const i = Number(g.path.slice(1, -4));
-        assert.equal(sha(g.bytes), sha(datas[i]), g.path);
-      }
-      assert.ok(app._archiveBudget.bytes <= 4 * total, 'no read starts past the budget');
-      assert.ok(f.incomplete.some((x) => /unpacked only in part/.test(x.what)));
-      assert.ok(f._innerFiles[0] && ctx.SevenZMembers);
-    });
+    // Backwards: every member restarts the folder. The decoding is charged
+    // to the decode budget each time (lowered here), which stops it; the
+    // rest say 'limit', naming the decode budget. The archive budget
+    // counts each member once.
+    const { f, app } = await analyse(arc);
+    app._decodeBudget.limit = 4 * total;
+    const order = Array.from({ length: n }, (_, i) => n - 1 - i);
+    const got = await readAll(f, order);
+    const ok = got.filter((g) => g.why === '');
+    const limit = got.filter((g) => g.why === 'limit');
+    assert.ok(ok.length > 0 && limit.length > 0, `${ok.length} read, ${limit.length} limit`);
+    assert.equal(ok.length + limit.length, n);
+    for (const g of ok) {
+      const i = Number(g.path.slice(1, -4));
+      assert.equal(sha(g.bytes), sha(datas[i]), g.path);
+    }
+    assert.ok(app._decodeBudget.used <= 4 * total, 'no read starts past the budget');
+    assert.equal(app._archiveBudget.bytes, ok.reduce((t, g) => t + g.bytes.length, 0));
+    assert.ok(f.incomplete.some((x) => /unpacked only in part: the decode budget/.test(x.what)));
   }
 });
 
@@ -178,10 +181,12 @@ test('7z members: a member skipped for its size is decoded through, charged, to 
   await withLimits({ INNER_MAX_FILE_BYTES: 1 << 20 }, async () => {
     await assert.rejects(f._innerFiles[1].read(), (e) => e.innerWhy === 'size');
   });
-  // The third is reached by decoding through the second (charged).
+  // The third is reached by decoding through the second: charged to the
+  // decode budget (work), not to the archive budget (bytes analysed).
   const c = await f._innerFiles[2].read();
   assert.equal(Buffer.from(c).toString(), 'after the big one\n');
-  assert.equal(app._archiveBudget.bytes, small.length * 2 + big.length);
+  assert.equal(app._archiveBudget.bytes, small.length * 2);
+  assert.equal(app._decodeBudget.used, small.length * 2 + big.length);
 });
 
 // ── Stops ───────────────────────────────────────────────────────────────
@@ -198,30 +203,48 @@ test('7z members: AES, PPMd, zstd and RISC-V are listed and named, not read', as
   assert.ok(f.incomplete.some((x) => /encrypted/.test(x.what) && x.severity === 'info'));
 });
 
-test('7z members: corrupt data, a lying CRC or a short folder is unreadable, said at medium; members before it are read', async () => {
+/** `b` is the first b.length bytes of `d`. */
+const prefixOf = (b, d) => b.length <= d.length && Buffer.compare(Buffer.from(b), Buffer.from(d.subarray(0, b.length))) === 0;
+/** The container's row that names `path`, by its kind. */
+const rowFor = (f, path, re) => (f.incomplete || []).find((x) => re.test(x.what) && x.why.startsWith(path + ':'));
+
+test('7z members: what 7-Zip writes is analysed: a lying CRC with a row, a folder cut short as far as it came', async () => {
   const datas = datasOf(4, 200);
-  // Lying CRC on the third.
+  // Lying CRC on the third: its bytes all came out, as 7-Zip writes them
+  // ("CRC Failed"); analysed, with a medium row that names it.
   const s1 = solid(datas, 'lzma');
   s1.crcs[2] = (s1.crcs[2] ^ 1) >>> 0;
   let { f } = await analyse(S.folderArc([s1], names(4)));
   let got = await readAll(f);
-  assert.deepEqual(got.map((g) => g.why), ['', '', 'unreadable', '']);
-  assert.ok(f.incomplete.some((x) => x.severity === 'medium' && /damaged/.test(x.what) && /CRC/.test(x.why)));
-  // A folder that declares more than its stream holds: the members past
-  // the end are unreadable, the ones before are read.
+  assert.deepEqual(got.map((g) => g.why), ['', '', '', '']);
+  got.forEach((g, i) => assert.equal(sha(g.bytes), sha(datas[i])));
+  const crcRow = rowFor(f, 'f2.txt', /does not match its CRC/);
+  assert.ok(crcRow && crcRow.severity === 'medium', JSON.stringify(f.incomplete));
+  assert.equal(f.incomplete.length, 1, 'only that row');
+  // A folder that declares more than its stream holds: the third member
+  // comes out in part (50 of its 200 bytes), is analysed as far as it
+  // came and said to be cut; the fourth, past the end, is unreadable.
   const s2 = solid(datas, 'copy');
   s2.packs = [S.cat(datas).subarray(0, 450)];
   ({ f } = await analyse(S.folderArc([s2], names(4))));
   got = await readAll(f);
-  assert.deepEqual(got.map((g) => g.why), ['', '', 'unreadable', 'unreadable']);
-  // Corrupt LZMA (bytes flipped after the start): never wrong bytes.
+  assert.deepEqual(got.map((g) => g.why), ['', '', '', 'unreadable']);
+  assert.equal(got[2].bytes.length, 50);
+  assert.ok(prefixOf(got[2].bytes, datas[2]));
+  const cut = rowFor(f, 'f2.txt', /is cut short/);
+  assert.ok(cut && cut.severity === 'medium' && /50 of its 200 bytes/.test(cut.why), JSON.stringify(f.incomplete));
+  assert.ok(rowFor(f, 'f3.txt', /did not unpack/), 'the member past the end: not read');
+  // Corrupt LZMA (bytes flipped after the start): what comes out is what
+  // the stream gives; a member that is not its packed bytes says why
+  // (cut short, or its CRC), and one with nothing out is unreadable.
   const s3 = solid(datas, 'lzma');
   const p = Uint8Array.from(s3.packs[0]);
   for (let i = 40; i < p.length; i += 7) p[i] ^= 0x5A;
   s3.packs = [p];
   ({ f } = await analyse(S.folderArc([s3], names(4))));
   got = await readAll(f);
-  got.forEach((g, i) => assert.ok(g.why === 'unreadable' || sha(g.bytes) === sha(datas[i]), `${g.path}: ${g.why}`));
+  got.forEach((g, i) => assert.ok(g.why === 'unreadable' || sha(g.bytes) === sha(datas[i])
+    || rowFor(f, g.path, /is cut short|does not match its CRC/), `${g.path}: ${g.why}`));
 });
 
 test('7z members: truncation at every byte of the packed data and of the file never gives wrong bytes', async () => {
@@ -233,7 +256,10 @@ test('7z members: truncation at every byte of the packed data and of the file ne
       const s = Object.assign({}, base, { packs: [full.subarray(0, k)] });
       const { f } = await analyse(S.folderArc([s], names(6)));
       const got = await readAll(f);
-      got.forEach((g, i) => assert.ok(g.why === 'unreadable' || (g.why === '' && sha(g.bytes) === sha(datas[i])), `${m} cut ${k}: ${g.path} ${g.why} ${g.msg || ''}`));
+      // Cut short, a member is all of its bytes, the part that came out
+      // (said cut), or nothing: never other bytes than its own.
+      got.forEach((g, i) => assert.ok(g.why === 'unreadable' || (g.why === '' && (sha(g.bytes) === sha(datas[i])
+        || (prefixOf(g.bytes, datas[i]) && rowFor(f, g.path, /is cut short/)))), `${m} cut ${k}: ${g.path} ${g.why} ${g.msg || ''}`));
     }
   }
   // The whole file cut at every byte: a listing or a stop, never a throw.
@@ -253,8 +279,10 @@ test('7z members: lying sizes and counts', async () => {
     const s = solid(datas, 'copy');
     const { f } = await analyse(S.folderArc([s], names(4), { sizes: [10, 100, 50] }));
     const got = await readAll(f);
-    // CRCs are the true ones: the moved boundaries fail them.
-    assert.ok(got.every((g) => g.why === 'unreadable'), got.map((g) => g.why).join());
+    // CRCs are the true ones: the moved boundaries fail them. The bytes
+    // come out as 7-Zip writes them, each said not to match.
+    assert.deepEqual(got.map((g) => g.bytes.length), [10, 100, 50, 96]);
+    assert.ok(rowFor(f, 'f0.txt', /does not match its CRC/), JSON.stringify(f.incomplete));
   }
   // A member declared 2^53 bytes or more: listed; a read of it is a size
   // stop, never an allocation.
@@ -294,29 +322,47 @@ test('7z members: lying sizes and counts', async () => {
   }
 });
 
-test('7z members: bombs stop at the budget, not at the declared size', async () => {
-  // 300 MiB of one byte from 44 KB of LZMA, a small member after it:
-  // reaching that one would decode past the archive budget (256 MiB), so
-  // it is refused before decoding.
-  const BIG = 300 * 1024 * 1024;
+test('7z members: bombs stop at the budget, not at the declared size; bytes skipped through are work, not content', async () => {
+  // 24 MiB of one byte from a few KB of LZMA, a small member after it,
+  // with the archive budget lowered to 1 MiB: skipping the bomb is
+  // decoding (the decode budget, the clock), not bytes handed on, so the
+  // small one is read and the archive budget counts it alone.
+  const BIG = 24 * 1024 * 1024;
   const after = txt('tail\n');
   const lz = new LzmaCraft({ ring: 4096 });
   lz.lit(0x41); lz.run(0, BIG - 1);
   for (const b of after) lz.lit(b);
   const folder = { coders: [LZMA(lz.props(1 << 16))], packed: [0], unpackSizes: [BIG + after.length], packs: [lz.finish()], streams: [BIG, after.length], crcs: [null, S.crc32(after)] };
   const two = [{ name: 'bomb.bin' }, { name: 'tail.txt' }];
+  await withLimits({ MAX_AGGREGATE_DECOMPRESSED_BYTES: 1 << 20, INNER_MAX_FILE_BYTES: 1 << 20 }, async () => {
+    const { f, app } = await analyse(S.folderArc([folder], two));
+    const got = await readAll(f);
+    // The first is over the per-file cap: a 'size' stop.
+    assert.equal(got[0].why, 'size');
+    assert.equal(got[1].why, '');
+    assert.equal(Buffer.from(got[1].bytes).toString(), 'tail\n');
+    assert.equal(app._archiveBudget.bytes, after.length);
+    assert.equal(app._decodeBudget.used, BIG + after.length);
+    assert.equal(f.incomplete, undefined);
+  });
+  // The decode budget cannot cover the bomb and the tail: refused before
+  // decoding, and the row names the decode budget (not the scan, not the
+  // archive budget).
   {
     const { f, app } = await analyse(S.folderArc([folder], two));
-    const t0 = Date.now();
-    const got = await readAll(f);
-    // The scan would not read the first (over its per-file cap); read
-    // directly it is a 'size' stop.
-    assert.equal(got[0].why, 'size');
-    assert.equal(got[1].why, 'limit');
-    assert.ok(Date.now() - t0 < 1000, 'refused before decoding');
-    assert.equal(app._archiveBudget.bytes, 0);
-    assert.ok(f.incomplete.some((x) => /unpacked only in part/.test(x.what) && /256 MiB/.test(x.why)));
+    app._decodeBudget.limit = BIG;
+    await assert.rejects(f._innerFiles[1].read(), (e) => e.innerWhy === 'limit' && /decode budget/.test(e.message) && /has 24 MiB left; reaching and reading this file decodes 25,165,829 bytes/.test(e.message));
+    assert.equal(app._decodeBudget.used, 0);
+    assert.ok(f.incomplete.some((x) => /unpacked only in part: the decode budget/.test(x.what)));
   }
+  // The archive budget cannot cover the file itself: the row says how
+  // much is left and how large the file is, without contradicting itself.
+  await withLimits({ MAX_AGGREGATE_DECOMPRESSED_BYTES: 4 }, async () => {
+    const { f, app } = await analyse(S.folderArc([folder], two));
+    await assert.rejects(f._innerFiles[1].read(), (e) => e.innerWhy === 'limit' && /has 4 bytes left; this file is 5 bytes/.test(e.message));
+    assert.equal(app._decodeBudget.used, 0);
+    assert.ok(f.incomplete.some((x) => /unpacked only in part: the archive budget/.test(x.what)));
+  });
   // Two LZMA stages (339 bytes → 151,521 → 1 GiB, made by Python's lzma):
   // the first 64 bytes read; the rest is past the budget. With a decode
   // budget just over what the member needs, the inner stage's own output
@@ -354,18 +400,49 @@ test('7z members: bombs stop at the budget, not at the declared size', async () 
   }
 });
 
-test('7z members: a read past its deadline stops with limit, and a later read starts the folder again', async () => {
+test('7z members: a folder stopped by its clock is not decoded again in the load; the next folder is read', async () => {
   const big = new Uint8Array(1 << 20).fill(0x43);
-  const { f } = await analyse(S.folderArc([solid([big, txt('z')], 'lzma2', { chunk: 65536 })], names(2)));
-  // A deadline already past: the clock is read after 256 KiB of work.
+  const stalls = solid([big, txt('z'), txt('zz')], 'lzma2', { chunk: 65536 });
+  const next = solid([txt('next folder')], 'lzma');
+  const { f, app } = await analyse(S.folderArc([stalls, next], names(4)));
+  // A deadline already past: the clock is read after 256 KiB of work, in
+  // the 1 MiB decoded to get past the first member to the second.
   await withLimits({ INNER_FILE_MS: -1 }, async () => {
-    await assert.rejects(f._innerFiles[0].read(), (e) => e.innerWhy === 'limit' && /out of time/.test(e.message));
+    await assert.rejects(f._innerFiles[1].read(), (e) => e.innerWhy === 'limit' && /out of time: 0 s for one file/.test(e.message));
   });
-  assert.ok(f.incomplete.some((x) => /unpacked only in part/.test(x.what)));
-  const a = await f._innerFiles[0].read();
-  assert.equal(a.length, big.length);
-  const b = await f._innerFiles[1].read();
-  assert.equal(Buffer.from(b).toString(), 'z');
+  assert.ok(f.incomplete.some((x) => /unpacked only in part: a file took longer/.test(x.what)));
+  const used = app._decodeBudget.used;
+  assert.ok(used > 0 && used < big.length);
+  // The members past where it stopped say so, without decoding again:
+  // the first too, whose end is past that point.
+  for (const i of [0, 2]) {
+    await assert.rejects(f._innerFiles[i].read(), (e) => e.innerWhy === 'limit' && /its folder stopped at byte [\d,]+ of its output, before this file's end \(out of time/.test(e.message));
+  }
+  assert.equal(app._decodeBudget.used, used, 'not decoded again');
+  // The next folder is read.
+  assert.equal(Buffer.from(await f._innerFiles[3].read()).toString(), 'next folder');
+});
+
+test('7z members: a time stop names the clock that stopped it: the read\'s, or the decoder\'s', async () => {
+  const big = new Uint8Array(1 << 20).fill(0x44);
+  for (const [over, re] of [[{ INNER_FILE_MS: -1 }, /for one file/], [{ INNER_TIME_MS: -1, INNER_FILE_MS: 600000 }, /its folder's decoder ran for 0 s/]]) {
+    const { f } = await analyse(S.folderArc([solid([big, txt('after')], 'lzma2', { chunk: 65536 })], names(2)));
+    await withLimits(over, async () => {
+      await assert.rejects(f._innerFiles[1].read(), (e) => e.innerWhy === 'limit' && re.test(e.message), JSON.stringify(over));
+    });
+  }
+});
+
+test('7z members: a file whose folder stops part-way through it is analysed as far as it came, and said to be cut', async () => {
+  const big = new Uint8Array(1 << 20).fill(0x45);
+  const { f, app } = await analyse(S.folderArc([solid([big, txt('z')], 'lzma2', { chunk: 65536 })], names(2)));
+  // The clock stops it after its first slice: that part is handed on.
+  let a;
+  await withLimits({ INNER_FILE_MS: -1 }, async () => { a = await f._innerFiles[0].read(); });
+  assert.ok(a.length > 0 && a.length < big.length && prefixOf(a, big), String(a.length));
+  assert.equal(app._archiveBudget.bytes, a.length);
+  const row = f.incomplete.find((x) => /unpacked only in part: a file took longer/.test(x.what));
+  assert.ok(row && new RegExp(`f0.txt: ${a.length.toLocaleString('en-US')} of its 1,048,576 bytes came out and were analysed`).test(row.why), JSON.stringify(f.incomplete));
 });
 
 test('7z members: decoders kept between reads are bounded across archives (the oldest is dropped and restarts)', async () => {
@@ -379,6 +456,256 @@ test('7z members: decoders kept between reads are bounded across archives (the o
     assert.equal(sha(await b.f._innerFiles[1].read()), sha(d2[1]));
   });
   assert.ok(ctx.SevenZMembers._live.length <= 2);
+});
+
+test('7z members: kept decoders are dropped for what they hold, measured, not for what their properties declare', async () => {
+  // Two archives whose folders declare 64 MiB dictionaries over 80 MiB of
+  // output; only their first small members are read, so each decoder
+  // holds a few KiB. A cap between the two (100 MiB) drops neither: the
+  // first archive's second member continues its decoder, no restart.
+  const mk = (seed) => {
+    const small = datasOf(2, 1000).map((d) => d.map((x) => x ^ seed));
+    const lz = new LzmaCraft({});
+    for (const d of small) for (const b of d) lz.lit(b);
+    lz.lit(0); lz.run(0, 80 * 1024 * 1024 - 1);
+    const all = 2000 + 80 * 1024 * 1024;
+    const folder = { coders: [LZMA(lz.props(64 << 20))], packed: [0], unpackSizes: [all], packs: [lz.finish()], streams: [1000, 1000, all - 2000], crcs: [S.crc32(small[0]), S.crc32(small[1]), null] };
+    return { arc: S.folderArc([folder], names(3)), small };
+  };
+  const A = mk(1), B = mk(2);
+  for (const r of ctx.SevenZMembers._live.slice()) r.drop();
+  const a = await analyse(A.arc), b = await analyse(B.arc);
+  await withLimits({ SEVENZ_LIVE_BYTES: 100 * 1024 * 1024 }, async () => {
+    assert.equal(sha(await a.f._innerFiles[0].read()), sha(A.small[0]));
+    assert.equal(sha(await b.f._innerFiles[0].read()), sha(B.small[0]));
+    const held = ctx.SevenZMembers._live.map((r) => r.held());
+    assert.equal(held.length, 2);
+    assert.ok(held.every((h) => h > 0 && h < 1 << 20), String(held));
+    assert.equal(sha(await a.f._innerFiles[1].read()), sha(A.small[1]));
+    assert.equal(sha(await b.f._innerFiles[1].read()), sha(B.small[1]));
+  });
+  // Each byte decoded once: no restart.
+  assert.equal(a.app._decodeBudget.used, 2000);
+  assert.equal(b.app._decodeBudget.used, 2000);
+  for (const r of ctx.SevenZMembers._live.slice()) r.drop();
+});
+
+/** The members of an archive through SevenZRenderer.members, with the
+ *  archive's reader (its counts). */
+function members(bytes) {
+  const app = budgets();
+  const findings = { externalRefs: [] };
+  try {
+    const { parsed, entries } = ctx.SevenZRenderer.members(bytes, 'a.7z', findings);
+    return { arc: parsed.members, parsed, entries, findings, app };
+  } finally { delete ctx.window.app; }
+}
+const DEFLATE = { id: '040108', props: '', nIn: 1, nOut: 1 };
+
+test('7z members: Deflate of empty blocks hands the thread back while it works without output', async () => {
+  // A folder Deflate ← LZMA whose LZMA output is 1 MiB of empty Deflate
+  // blocks, then the members in a stored block. Before, one read() of
+  // the folder fed every block inside itself; now it returns an empty
+  // array every 128 KiB of input with no output, and the reader comes
+  // back to its loop (where it yields) each time.
+  const datas = [txt('first\n'), txt('second\n'), txt('third and last\n')];
+  const pairs = Math.ceil((1 << 20) / 23);
+  const z = S.lzmaOfDeflateEmpty(pairs, S.cat(datas));
+  const folder = { coders: [DEFLATE, LZMA(z.props)], bindPairs: [[0, 1]], packed: [1], unpackSizes: [S.cat(datas).length, z.size], packs: [z.bytes], streams: datas.map((d) => d.length), crcs: datas.map((d) => S.crc32(d)) };
+  const m = members(S.folderArc([folder], names(3)));
+  const got = [];
+  for (const e of m.entries) got.push(Buffer.from(await e.read()).toString());
+  assert.deepEqual(got, ['first\n', 'second\n', 'third and last\n']);
+  assert.ok(m.arc.waits >= 6, `${m.arc.waits} reads with nothing yet, of ${m.arc.pulls}`);
+  assert.equal(m.arc.restarts, 0);
+  assert.equal(m.findings.incomplete, undefined);
+  // The input that gave no output is charged as it is read (work), with
+  // the LZMA output under it: about twice the blocks.
+  assert.ok(m.app._decodeBudget.used >= 2 * pairs * 23, String(m.app._decodeBudget.used));
+});
+
+test('7z members: an input a coder holds is gathered in steps from the first read, under the read\'s deadline', async () => {
+  // LZMA ← Deflate ← LZMA: the outer LZMA holds Deflate's output, which
+  // comes after 1 MiB of empty blocks. The folder opens without reading
+  // anything; the gathering comes back to the reader between steps.
+  const content = txt('held content: the outer LZMA reads it whole\n'.repeat(20));
+  const outer = S.lzmaOf(content);
+  const pairs = Math.ceil((1 << 20) / 23);
+  const inner = S.lzmaOfDeflateEmpty(pairs, outer.bytes);
+  const folder = {
+    coders: [LZMA(outer.props), DEFLATE, LZMA(inner.props)], bindPairs: [[0, 1], [1, 2]], packed: [2],
+    unpackSizes: [content.length, outer.bytes.length, inner.size], packs: [inner.bytes], streams: [content.length], crcs: [S.crc32(content)],
+  };
+  const arcBytes = S.folderArc([folder], names(1));
+  {
+    const m = members(arcBytes);
+    assert.equal(sha(await m.entries[0].read()), sha(content));
+    assert.ok(m.arc.waits >= 6, `${m.arc.waits} of ${m.arc.pulls}`);
+  }
+  // The read's deadline is in force before the folder opens: past it, the
+  // gathering stops at the clock's first look (after 256 KiB of work), not
+  // at its end, and the stop names the read's clock.
+  {
+    const m = members(arcBytes);
+    await withLimits({ INNER_FILE_MS: -1 }, async () => {
+      await assert.rejects(m.entries[0].read(), (e) => e.innerWhy === 'limit' && /for one file/.test(e.message));
+    });
+    assert.ok(m.app._decodeBudget.used < (1 << 20), String(m.app._decodeBudget.used));
+  }
+});
+
+test('7z members: every stage hands an empty read up, and the bytes are the same', async () => {
+  // A source that gives nothing every other read (what Deflate on empty
+  // blocks gives) as the Copy coder, under every stage that reads another
+  // coder's output: BCJ2's four inputs, the filters, Delta, LZMA (held),
+  // Deflate, Copy over Copy. Read with `yields`, the folder gives the same
+  // bytes as without, and empty reads reach the top.
+  class Stutter extends ctx.Codecs.Stream {
+    constructor(b) { super(null); this._b = b; this._p = 0; this._odd = false; }
+    _read(max) {
+      this._odd = !this._odd;
+      if (this._odd) return new Uint8Array(0);
+      if (this._p >= this._b.length) return this._end();
+      const n = Math.min(max, 1 + (this._p % 7), this._b.length - this._p);
+      const out = this._b.slice(this._p, this._p + n);
+      this._p += n;
+      this._took(n, false);
+      return out;
+    }
+  }
+  const stutterCopy = { Copy: (inputs) => new Stutter(inputs[0] instanceof Uint8Array ? inputs[0] : ctx.Codecs.readAll(inputs[0], 1 << 24).bytes) };
+  const drainYield = (s) => {
+    const parts = [];
+    let empty = 0, c;
+    for (let k = 0; k < 1e7; k++) {
+      c = s.read(1 << 16);
+      if (c === null) break;
+      if (!c.length) { empty++; continue; }
+      parts.push(Buffer.from(c));
+    }
+    return { bytes: Buffer.concat(parts), error: s.error, empty };
+  };
+  const one = (id, props) => ({ id, props: props || '', nIn: 1, nOut: 1 });
+  const data = Uint8Array.from({ length: 5000 }, (_, i) => [0xE8, 0x10, 0x20, 0x0F, 0x85, i & 0xFF][i % 6]);
+  const cases = [];
+  // A filter over Copy, and Copy over Copy.
+  for (const id of ['04', '05', '07', '08', '09', '0a', '06', '03']) {
+    cases.push({ name: SEVEN(id), folder: { coders: [one(id, id === '03' ? '00' : ''), one('00')], bindPairs: [[0, 1]], packed: [1], unpackSizes: [data.length, data.length] }, packs: [data] });
+  }
+  cases.push({ name: 'Copy over Copy', folder: { coders: [one('00'), one('00')], bindPairs: [[0, 1]], packed: [1], unpackSizes: [data.length, data.length] }, packs: [data] });
+  // LZMA holding Copy's output; Deflate reading it.
+  const z = S.lzmaOf(data.subarray(0, 2000));
+  cases.push({ name: 'LZMA held', folder: { coders: [LZMA(z.props), one('00')], bindPairs: [[0, 1]], packed: [1], unpackSizes: [2000, z.bytes.length] }, packs: [z.bytes] });
+  const d = pako.deflateRaw(data);
+  cases.push({ name: 'Deflate', folder: { coders: [DEFLATE, one('00')], bindPairs: [[0, 1]], packed: [1], unpackSizes: [data.length, d.length] }, packs: [d] });
+  // BCJ2 with each input through the stuttering Copy.
+  {
+    const e = bcj2Split(data);
+    const sizes = [e.main.length, e.call.length, e.jump.length, e.rc.length];
+    cases.push({
+      name: 'BCJ2',
+      folder: {
+        coders: [{ id: '0303011b', props: '', nIn: 4, nOut: 1 }, one('00'), one('00'), one('00'), one('00')],
+        bindPairs: [[0, 1], [1, 2], [2, 3], [3, 4]], packed: [4, 5, 6, 7], unpackSizes: [data.length].concat(sizes),
+      },
+      packs: [e.main, e.call, e.jump, e.rc],
+    });
+  }
+  const hexed = (f) => Object.assign({}, f, { coders: f.coders.map((c) => Object.assign({}, c, { props: V.hex(c.props) })) });
+  for (const c of cases) {
+    const plain = V.drain(ctx.SevenZFolder.open(hexed(c.folder), c.packs, {}));
+    const got = drainYield(ctx.SevenZFolder.open(hexed(c.folder), c.packs, { yields: true, coders: stutterCopy }));
+    assert.equal(plain.error, null, `${c.name}: ${plain.error && plain.error.message}`);
+    assert.equal(got.error, null, `${c.name}: ${got.error && got.error.message}`);
+    assert.ok(got.bytes.equals(plain.bytes), c.name);
+    assert.ok(got.empty > 0, `${c.name}: no empty read reached the top`);
+  }
+});
+const SEVEN = (id) => ctx.SevenZFolder.methodName(id);
+/** BCJ2's four streams for `data`, every jump converted that fits. */
+function bcj2Split(data) {
+  const { RangeEncoder } = require('../helpers/lzma-craft.js');
+  const rc = new RangeEncoder();
+  const p = new Uint16Array(258).fill(1024);
+  const main = [], call = [], jump = [];
+  let prev = 0;
+  for (let i = 0; i < data.length;) {
+    const b = data[i++];
+    main.push(b);
+    const isJ = (b & 0xFE) === 0xE8 || (prev === 0x0F && (b & 0xF0) === 0x80);
+    if (!isJ) { prev = b; continue; }
+    const pi = b === 0xE8 ? prev : (b === 0xE9 ? 256 : 257);
+    if (i + 4 <= data.length) {
+      rc.bit(p, pi, 1);
+      const abs = ((data[i] | (data[i + 1] << 8) | (data[i + 2] << 16) | (data[i + 3] << 24)) + i + 4) >>> 0;
+      (b === 0xE8 ? call : jump).push(abs >>> 24, (abs >>> 16) & 0xFF, (abs >>> 8) & 0xFF, abs & 0xFF);
+      prev = data[i + 3];
+      i += 4;
+    } else { rc.bit(p, pi, 0); prev = b; }
+  }
+  return { main: Uint8Array.from(main), call: Uint8Array.from(call), jump: Uint8Array.from(jump), rc: Uint8Array.from(rc.finish()) };
+}
+
+test('7z file list: Deflate charges the input that gives no output as it reads it', () => {
+  // Deflate ← LZMA, the LZMA output 4 MiB of empty Deflate blocks, under
+  // a budget of 1 MiB (as the file list's own budget is): the LZMA output
+  // and the input Deflate read with no output are both charged as they
+  // come, so it stops after about half a MiB of blocks, not a whole one.
+  const pairs = Math.ceil((4 << 20) / 23);
+  const z = S.lzmaOfDeflateEmpty(pairs, txt('the list'));
+  const folder = { coders: [{ id: '040108', props: new Uint8Array(0), nIn: 1, nOut: 1 }, { id: '030101', props: z.props, nIn: 1, nOut: 1 }], bindPairs: [[0, 1]], packed: [1], unpackSizes: [8, z.size] };
+  const budget = new ctx.CodecBudget(1 << 20);
+  const s = ctx.SevenZFolder.open(folder, [z.bytes], { budget });
+  const r = ctx.Codecs.readAll(s, 8);
+  assert.equal(r.error && r.error.code, 'budget');
+  assert.ok(s.consumed <= (1 << 19) + 65536, String(s.consumed));
+  assert.ok(budget.used <= (1 << 20) + 65536, String(budget.used));
+});
+
+test('7z file list: the main streams\' folders are walked once, linearly, under the file list\'s clock', async () => {
+  // 3,000 folders that hold no file, each with a folder CRC, then one
+  // that holds the file. Each folder's CRC is found from a running count
+  // (before: every CRC before it counted again, 4.5 million bit reads).
+  const n = 3000;
+  const empty = { coders: [COPY], packed: [0], unpackSizes: [0], packs: [new Uint8Array(0)], streams: [], crcs: [], folderCrc: 0 };
+  const last = solid([txt('only')], 'copy');
+  last.folderCrc = S.crc32(txt('only'));
+  last.crcs = [null];
+  const folders = Array.from({ length: n }, () => empty).concat([last]);
+  const arc = S.folderArc(folders, [{ name: 'only.txt' }]);
+  const R = ctx._SevenZReader, bit = R.bit;
+  let calls = 0;
+  R.bit = (v, i) => { calls++; return bit(v, i); };
+  let m;
+  try { m = members(arc); } finally { R.bit = bit; }
+  assert.ok(calls <= 4 * (n + 1), `${calls} bit reads for ${n + 1} folders`);
+  assert.equal(m.parsed.layout.walked, n + 1);
+  assert.equal(Buffer.from(await m.entries[0].read()).toString(), 'only');
+  // Past the clock (a deadline already gone), the walk stops at its first
+  // look, after 1,023 folders; the file not reached says 'limit', and the
+  // row says the file list took too long.
+  const Z = ctx.SevenZRenderer, old = Z.limits;
+  Z.limits = () => Object.assign({}, L, { SEVENZ_HEADER_MS: -1 });
+  try { m = members(arc); } finally { Z.limits = old; }
+  assert.equal(m.parsed.layout.walked, 1023);
+  assert.equal(m.entries[0].skip, 'limit');
+  assert.ok(m.findings.incomplete.some((x) => /unpacked only in part: its file list took longer/.test(x.what) && /only\.txt: /.test(x.why)), JSON.stringify(m.findings.incomplete));
+});
+
+test('7z view: a row whose read fails says why in the page', async () => {
+  const s = solid([txt('abc')], 'copy');
+  s.packs = [new Uint8Array(0)];
+  const m = members(S.folderArc([s], names(1)));
+  const r = new ctx.SevenZRenderer();
+  r._parsed = m.parsed;
+  const said = [];
+  ctx.window.app = { _toast: (msg, type) => said.push([msg, type]) };
+  try {
+    await r._openMember({ _7zRef: m.parsed.files[0], _7zPath: 'f0.txt' }, null);
+  } finally { delete ctx.window.app; }
+  assert.equal(said.length, 1);
+  assert.equal(said[0][1], 'error');
+  assert.match(said[0][0], /^f0\.txt was not opened: its folder ends after 0 bytes/);
 });
 
 // ── Listing shapes ──────────────────────────────────────────────────────

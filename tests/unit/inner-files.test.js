@@ -41,6 +41,30 @@ test('uniquePaths: repeats are numbered, in order', () => {
     ['a.txt', 'b', 'a.txt (2)', 'file', 'a.txt (3)', 'file (2)']);
 });
 
+test('uniquePaths: a name that looks like a repeat keeps its name, and no path is given twice', () => {
+  // `a (2)` is a file's own name: the repeat of `a` passes over it.
+  assert.deepEqual([...InnerFiles.uniquePaths(['a', 'a', 'a (2)'])], ['a', 'a (3)', 'a (2)']);
+  assert.deepEqual([...InnerFiles.uniquePaths(['a (2)', 'a', 'a', 'a (2)'])], ['a (2)', 'a', 'a (3)', 'a (2) (2)']);
+  // Hostile lists: names and their numbered forms in every order. Unique,
+  // each first name kept, in a number of steps linear in the list.
+  let seed = 11;
+  const rnd = () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return seed / 4294967296; };
+  for (let k = 0; k < 200; k++) {
+    const base = ['x', 'x (2)', 'x (3)', 'x (2) (2)', 'y', 'x (10)'];
+    const list = Array.from({ length: 1 + Math.floor(rnd() * 30) }, () => base[Math.floor(rnd() * base.length)]);
+    const out = InnerFiles.uniquePaths(list);
+    assert.equal(new Set(out).size, out.length, list.join('|'));
+    const firsts = new Map();
+    list.forEach((n, i) => { if (!firsts.has(n)) firsts.set(n, i); });
+    for (const [n, i] of firsts) assert.equal(out[i], n, list.join('|'));
+  }
+  // 20,000 names that are each other's numbered forms: unique, quickly.
+  const many = [];
+  for (let i = 0; i < 10000; i++) many.push('n', 'n (' + (i + 2) + ')');
+  const out = InnerFiles.uniquePaths(many);
+  assert.equal(new Set(out).size, many.length);
+});
+
 test('fromZip: files by their JSZip paths, folders out, skip() honoured', async () => {
   const zip = new JSZip();
   zip.file('META-INF/MANIFEST.MF', 'Manifest-Version: 1.0\n');

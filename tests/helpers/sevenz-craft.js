@@ -32,6 +32,8 @@
 //                          two names given), the header padded to n bytes
 //   cases()                the named cases [{ name, bytes, about }]
 //   crc32(bytes)
+//   deflateEmpty(pairs, tail)  raw Deflate: empty blocks, then `tail` stored
+//   lzmaOfDeflateEmpty(pairs, tail, dict)  that, as LZMA (a run of the blocks)
 //   folderArc(folders, files, o)  an archive whose main streams are any
 //                          folders: [{ coders: [{ id, props, nIn, nOut }],
 //                          bindPairs, packed, unpackSizes, packs: [bytes],
@@ -185,6 +187,54 @@ function split(arc) {
   const dv = new DataView(arc.buffer, arc.byteOffset, arc.byteLength);
   const off = Number(dv.getBigUint64(12, true)), size = Number(dv.getBigUint64(20, true));
   return { body: arc.subarray(32, 32 + off), hdr: arc.subarray(32 + off, 32 + off + size) };
+}
+
+/** A raw Deflate stream of `pairs` × 2 empty dynamic-Huffman blocks (23
+ *  bytes a pair, byte-aligned, so a pair repeats at distance 23: what an
+ *  LZMA run of it packs to almost nothing), then `tail` in one final
+ *  stored block (≤ 65,535 bytes). Inflated it is `tail`; the blocks before
+ *  it give no output. `deflateEmptyUnit` is one pair. */
+function deflateEmptyUnit() {
+  const out = [];
+  let acc = 0, n = 0;
+  const put = (v, k) => { for (let i = 0; i < k; i++) { acc |= ((v >> i) & 1) << n; if (++n === 8) { out.push(acc); acc = 0; n = 0; } } };
+  const huff = (code, len) => { for (let i = len - 1; i >= 0; i--) put((code >> i) & 1, 1); };
+  for (let b = 0; b < 2; b++) {
+    // Not final, dynamic; HLIT 257, HDIST 1, HCLEN 18 (codes 18, 0, 1).
+    put(0, 1); put(2, 2); put(0, 5); put(0, 5); put(14, 4);
+    const order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1];
+    const cl = { 18: 1, 0: 2, 1: 2 };
+    for (const sym of order) put(cl[sym] || 0, 3);
+    // Lengths: 138 + 118 zeros (code 18), 1 (end of block), 1 (one distance).
+    huff(0, 1); put(127, 7); huff(0, 1); put(107, 7); huff(3, 2); huff(2, 2);
+    huff(0, 1);    // end of block
+  }
+  if (n !== 0) throw new Error('deflateEmptyUnit: not byte-aligned');
+  return Uint8Array.from(out);
+}
+function deflateEmpty(pairs, tail) {
+  const unit = deflateEmptyUnit();
+  const t = u8(tail);
+  const out = new Uint8Array(pairs * unit.length + 5 + t.length);
+  for (let i = 0; i < pairs; i++) out.set(unit, i * unit.length);
+  const at = pairs * unit.length;
+  out[at] = 1;                                  // final, stored (aligned already)
+  out[at + 1] = t.length & 0xFF; out[at + 2] = t.length >> 8;
+  out[at + 3] = ~t.length & 0xFF; out[at + 4] = (~t.length >> 8) & 0xFF;
+  out.set(t, at + 5);
+  return out;
+}
+
+/** LZMA of `pairs` empty Deflate block pairs then `tail` in a stored block
+ *  (deflateEmpty), packed by a run at distance 23: { bytes, props, size }. */
+function lzmaOfDeflateEmpty(pairs, tail, dict) {
+  const unit = deflateEmptyUnit();
+  const all = deflateEmpty(pairs, tail);
+  const c = new LzmaCraft({});
+  for (const b of unit) c.lit(b);
+  if (pairs > 1) c.run(unit.length - 1, (pairs - 1) * unit.length);
+  for (let i = pairs * unit.length; i < all.length; i++) c.lit(all[i]);
+  return { bytes: u8(c.finish()), props: u8(c.props(dict || (1 << 16))), size: all.length };
 }
 
 function lzmaOf(bytes) {
@@ -485,4 +535,4 @@ function folderArc(folders, files, o) {
   return archive(packs, hdr, opt);
 }
 
-module.exports = { crc32, num, numWide, rec, namesBody, bits, definedBody, copyStreams, header, archive, split, encode, lzma2Stored, plainArc, paddedList, cases, cat, MZ, folderArc, folderBytes, lzmaOf };
+module.exports = { deflateEmpty, deflateEmptyUnit, lzmaOfDeflateEmpty, crc32, num, numWide, rec, namesBody, bits, definedBody, copyStreams, header, archive, split, encode, lzma2Stored, plainArc, paddedList, cases, cat, MZ, folderArc, folderBytes, lzmaOf };
