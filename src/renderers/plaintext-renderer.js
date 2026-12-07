@@ -745,9 +745,14 @@ class PlainTextRenderer {
     // Own keys only: a name or type such as `x.constructor` is not a
     // language.
     const own = (map, key) => (Object.prototype.hasOwnProperty.call(map, key) ? map[key] : null);
-    const ext = String(fileName || '').split('.').pop().toLowerCase();
+    // The extension is what follows the basename's last dot (`.bashrc`
+    // gives `bashrc`); a name with no dot has none, so a file called `c`
+    // or `go` is not C or Go.
+    const base = String(fileName || '').split(/[\\/]/).pop().toLowerCase();
+    const dot = base.lastIndexOf('.');
+    const ext = dot >= 0 ? base.slice(dot + 1) : '';
     // Try extension first, then fall back to MIME type
-    let lang = own(PlainTextRenderer.LANG_MAP, ext);
+    let lang = ext ? own(PlainTextRenderer.LANG_MAP, ext) : null;
     if (!lang && mimeType) {
       lang = own(PlainTextRenderer.MIME_TO_LANG, String(mimeType));
     }
@@ -755,12 +760,14 @@ class PlainTextRenderer {
     // Makefile / Jenkinsfile). Compared case-insensitively against the
     // basename (strip path separators) — tolerates variants like
     // `Dockerfile.build`.
-    if (!lang && fileName) {
-      const base = String(fileName).split(/[\\/]/).pop().toLowerCase();
+    if (!lang && base) {
       if (base === 'dockerfile' || base === 'containerfile' || base.startsWith('dockerfile.')) {
         lang = 'dockerfile';
       } else if (base === 'makefile' || base === 'gnumakefile') {
         lang = 'makefile';
+      } else if (base === 'profile' || base === 'bashrc' || base === 'zshrc') {
+        // Shell start-up files without a dot (`/etc/profile`, `/etc/bashrc`).
+        lang = 'bash';
       }
     }
     // The name gives none: the script kind the registry sniffed (or a

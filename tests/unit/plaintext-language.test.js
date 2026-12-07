@@ -55,6 +55,28 @@ test('names and types that are object keys, not languages, give none', () => {
   }
 });
 
+test('an extension is what follows a dot: a name that is an extension key has none', () => {
+  // A file called `c` holding PowerShell is not C: the sniff names it.
+  for (const k of ['c', 'go', 'sh', 'js', 'py', 'R', 'm', 't']) {
+    assert.equal(lang(k, '', null), null, 'bare ' + k);
+    assert.equal(lang(k, '', 'ps1'), 'powershell', 'bare ' + k + ' with a sniffed kind');
+    assert.equal(lang('dir/' + k, '', null), null, 'path to ' + k);
+  }
+  assert.equal(lang('a.c', '', 'ps1'), 'c');
+  assert.equal(lang('dir.d/run.SH', '', null), 'bash');
+  assert.equal(lang('dir.d/c', '', null), null);
+  // Dot files: what follows the dot.
+  assert.equal(lang('.bashrc', '', null), 'bash');
+  assert.equal(lang('home/.profile', '', null), 'bash');
+  // Names matched whole, on purpose.
+  assert.equal(lang('Makefile', '', null), 'makefile');
+  assert.equal(lang('GNUmakefile', '', null), 'makefile');
+  assert.equal(lang('Dockerfile', '', null), 'dockerfile');
+  assert.equal(lang('Dockerfile.build', '', null), 'dockerfile');
+  assert.equal(lang('etc/profile', '', null), 'bash');
+  assert.equal(lang('zshrc', '', null), 'bash');
+});
+
 test('every script kind maps to a registered grammar, and is a kind YARA knows', () => {
   const registered = new Set(hljs.listLanguages());
   for (const [kind, l] of Object.entries(PlainTextRenderer.SCRIPT_KIND_LANG)) {
