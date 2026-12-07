@@ -19,6 +19,7 @@ This file is the index of the feature reference. Each area below has a line or t
 - [User Interface](#-user-interface)
 - [Exports](#-exports)
 - [MCP server for AI assistants](#-mcp-server-for-ai-assistants)
+- [Glossary](#-glossary)
 
 Sample files for every supported format, with a guided tour, are in [`examples/README.md`](examples/README.md).
 
@@ -71,3 +72,7 @@ What Loupe finds in each kind of file and how it rates it, a page per family of 
 ## 🤖 MCP server for AI assistants
 
 [MCP server for AI assistants](wiki/features/mcp-server.md): `loupe-mcp.js` runs the same analysis as a local MCP server, so an assistant can read a file's report piece by piece.
+
+## 📖 Glossary
+
+[Glossary](wiki/features/glossary.md): the words this wiki uses, each in one sentence.

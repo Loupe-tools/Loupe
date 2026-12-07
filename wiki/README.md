@@ -8,6 +8,7 @@ The pages are in the repository so that a page changes in the same commit as the
 
 What Loupe shows you, one format at a time. Start page: [FEATURES.md](../FEATURES.md).
 
+- [Glossary](features/glossary.md): The words this wiki uses, each in one sentence.
 - [Supported formats](features/supported-formats.md): Every kind of file Loupe opens, by category, with its extensions.
 - [Cross-cutting analysis](features/cross-cutting-analysis.md): The verdict and what drives it, files inside files, damaged files, YARA, hashes, and the deobfuscation of encoded and scripted content.
 - [IOC extraction](features/ioc-extraction.md): The indicators Loupe pulls out (URLs, addresses, hashes, paths, secrets), PowerShell and cmd.exe deobfuscation, and the pivots built from them.

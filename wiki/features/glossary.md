@@ -1,0 +1,64 @@
+# Glossary
+
+[Loupe wiki](../README.md) › [FEATURES.md](../../FEATURES.md)
+
+The words this wiki uses, each in one sentence. Pages use these words and link here instead of explaining them again.
+
+## What Loupe reports
+
+| Word | Meaning |
+|---|---|
+| Verdict | How worried to be about a file: low, medium, high or critical, with the reasons. It is at the top of the sidebar. |
+| Detection | Something suspicious Loupe found in the file: a YARA rule that matched, or a pattern one of its analysers flags. |
+| Indicator (IOC) | A value worth blocking or searching for: a URL, a domain, an IP address, a hash, a file path, a registry key. |
+| Severity | How much one row of evidence weighs. An `info` row is a note and does not change the verdict. |
+| Analysis incomplete | Loupe could not read part of the file, or a limit stopped it. It says what was missed. |
+| Summary | A Markdown write-up of the file and everything inside it, copied with **Summarize**. |
+| Report | The whole analysis as one JSON tree, for a script or an AI assistant. |
+
+## Files inside files
+
+| Word | Meaning |
+|---|---|
+| Container | A file that holds other files: an archive, an email, a document, an installer, a program. |
+| File inside | One file a container holds. It is analysed on its own and gets its own verdict. |
+| Contents scan | The background pass that analyses the files inside a container, one by one. |
+| Drill-down | Opening a file inside in place, with a breadcrumb back to its container. |
+
+## How Loupe reads a file
+
+| Word | Meaning |
+|---|---|
+| Magic | Bytes, usually the first few, that give away a file's format whatever its name says. |
+| YARA rule | A pattern that describes something suspicious. Loupe ships its own, and you can add yours. |
+| Decoded layer | What comes out when Loupe decodes something hidden in a file, such as Base64, hex or a compressed stream. Layers can nest. |
+| Deobfuscation | Turning a script's disguised strings back into readable code, by working out its expressions without running it. |
+| Timeline | The view that logs and tables open in: a histogram, a grid and filters. |
+| Scratchpad | A place to decode a script by hand, one step at a time. |
+| Sandbox preview | How HTML and SVG from a file are shown: in a frame that runs no script and loads nothing from the network. |
+
+## Programs
+
+| Word | Meaning |
+|---|---|
+| PE, ELF, Mach-O | The program formats of Windows, Linux and macOS. |
+| Resource | Data a Windows program stores in itself: icons, dialogs, and sometimes whole files. |
+| Overlay | Bytes past the end of a program. Installers often keep their payload there. |
+| Packer | A tool that wraps a program so that its real code only appears when it runs. |
+
+## Limits
+
+| Word | Meaning |
+|---|---|
+| Limit | A cap on size, count or time that keeps a hostile file from exhausting the browser. |
+| Budget | A limit that is spent as work is done, often shared by one opened file and everything inside it. |
+| KiB, MiB, GiB | 1,024 bytes, 1,024 KiB and 1,024 MiB. |
+| ATT&CK | MITRE's catalogue of attacker techniques. An id such as T1027 ties a finding to one. |
+
+## For developers
+
+| Word | Meaning |
+|---|---|
+| Renderer | The code that reads one format and builds its view. |
+| Findings | What an analysis collects about one file: its risk, detections, indicators and files inside. |
+| Worker | A background thread of the browser. Loupe runs YARA, the decoders and the Timeline parsers in workers. |

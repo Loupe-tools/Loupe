@@ -62,8 +62,8 @@ src/
                        analyzeForSecurity; runs the readers of what a program carries
                        (.NET, Python, AutoIt), lists resources, overlay and unmapped
                        bytes no reader claimed as files inside (`source` on each
-                       member); FEATURES.md says what is listed and what is
-                       not accounted byte by byte.
+                       member); its header says what is listed and what is not
+                       accounted byte by byte.
   zip-recover.js       ZipRecover: a ZIP as its readers see it (damaged, prefixed,
                        concatenated, hidden entries, streaming readers);
                        render-route.js reads it first.
@@ -171,7 +171,8 @@ on a yes, runs it.
 - `App` is one class extended by `src/app/app-*.js` via `extendApp({...})`;
   `TimelineView` by `src/app/timeline/*.js` via `extendTimelineView({...})`.
   Both throw on a name that is already defined.
-- Ingress: drop / picker / paste → `App._handleFiles` → `_loadFile` →
+- Ingress: drop / picker → `App._handleFiles` → `_loadFile` (a paste
+  calls `_loadFile` itself) →
   `_workspaceBeforeLoad` → Timeline route or `RenderRoute.run` → renderer →
   sidebar → auto-YARA.
 - Workspace: Open and drop add an entry and show it; ✕ hides the view and
@@ -261,7 +262,7 @@ on a yes, runs it.
    iframes via `SandboxPreview.create()`.**
 10. **No silent `catch {}` in the load chain**; use `App._reportNonFatal(where, err)`.
     Escape hatch: `// loupe-allow:silent-catch`.
-11. **Renderers finish under 30 s**; long loops poll `throwIfAborted(signal)`
+11. **Renderers finish under 30 s**; long loops poll `throwIfAborted()`
     amortised, not per byte.
 12. **The bytes say what a file is.** After detection use
     `app._formatIs(...)` / `currentResult.dispatchId`, never the file
