@@ -28,7 +28,7 @@ const LoupeViews = (() => {
     const budget = budgetOf(opts, 8000);
     const idx = P.indexOf(report);
     const onPath = P.evidencePath(report, idx);
-    const head = P.firstScreen(report, idx);
+    const head = P.firstScreen(report, idx, { findingsAt: 'loupe_artifact with id ' + code('/') + ' lists them.' });
     const room = budget === Infinity ? Infinity : Math.max(600, budget - head.length);
     let tree = P.outlineText(report, idx, onPath, true, Infinity);
     let complete = true;

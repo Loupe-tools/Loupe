@@ -346,7 +346,7 @@ test('a file Loupe could not read all of: marked incomplete in the report, never
   assert.ok(r1.root.detections.some(d => d.category === 'incomplete'));
   const md1 = MD.render(r1, {});
   assert.doesNotMatch(md1, /nothing Loupe checks for was found\./);
-  assert.doesNotMatch(md1, /LOW \(nothing found\)/);
+  assert.doesNotMatch(md1.replace(MD.CONVENTION, ''), /LOW \(nothing found\)/);
   assert.match(md1, /in what it could read, but it could not read all of this file/);
   assert.match(md1, /Analysis incomplete: the image could not be decoded \(cut short\)/);
   // Active format: medium, and the reason is the driver.
@@ -362,4 +362,30 @@ test('a file Loupe could not read all of: marked incomplete in the report, never
   const r3 = LoupeReport.build({ findings: zip, name: 'a.zip', format: { id: 'zip' } });
   assert.equal(r3.root.severity, 'medium');
   assert.match(MD.render(r3, {}), /a file inside could not be read/);
+});
+
+test('a verdict below its findings says why; findings are never "nothing found"', () => {
+  // The analyser rates the whole file low, with findings above it (an
+  // event log's notable events).
+  const log = { risk: 'low', externalRefs: [pattern('Event 4720: User account created', 'medium'),
+    pattern('Event 1100: Event logging service shut down', 'medium'), pattern('Event 4624: logons', 'info')], interestingStrings: [] };
+  const r1 = LoupeReport.build({ findings: log, name: 'security.evtx', format: { id: 'evtx' } });
+  assert.equal(r1.root.severity, 'low');
+  const md1 = MD.render(r1, {});
+  assert.doesNotMatch(md1, /nothing Loupe checks for was found/);
+  assert.match(md1, /\*\*Why:\*\* no finding raised the tier\. The 2 medium findings are the format analyser's, which rates the file as a whole low, and no YARA rule, decoded payload or file inside is rated higher\. They are in the evidence below\./);
+  // The overview says where they are instead.
+  const head = MD.parts.firstScreen(r1, MD.parts.indexOf(r1), { findingsAt: 'Ask for `/`.' });
+  assert.match(head, /rated higher\. Ask for `\/`\./);
+  // A tier below its own high rows (an analyser that weighs evidence
+  // groups) says what the tier counts.
+  const ext = { risk: 'medium', externalRefs: [pattern('Broad host permission', 'high'), pattern('Exposed resources', 'medium')], interestingStrings: [] };
+  const md2 = MD.render(LoupeReport.build({ findings: ext, name: 'a.crx', format: { id: 'crx' } }), {});
+  assert.match(md2, /\*\*Verdict: MEDIUM\.\*\*/);
+  assert.match(md2, /The tier, MEDIUM, is below the high findings: those are the format analyser's own, which it weighs together, and no YARA rule, decoded payload or file inside is rated high\./);
+  // A tier that its rows reach says nothing of the kind.
+  const md3 = MD.render(LoupeReport.build({ findings: { risk: 'high', externalRefs: [pattern('Bad', 'high')], interestingStrings: [] }, name: 'b.crx', format: { id: 'crx' } }), {});
+  assert.doesNotMatch(md3, /is below the/);
+  // The words are defined once, in the reading convention.
+  for (const w of ['LOW (nothing found)', 'LOW (not fully read)', 'INFO', 'The format\'s own checks rate it']) assert.ok(MD.CONVENTION.includes(w), w);
 });
