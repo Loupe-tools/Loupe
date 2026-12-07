@@ -198,6 +198,15 @@ const LoupeTools = (() => {
         + 'they start with `/`, and `/`, `%` and `#` inside a name are percent-encoded.');
     }
 
+    // Where the next page starts, as a call that can make it: never an
+    // offset past the most `offset` takes (it would be taken as that most,
+    // and give the same page again).
+    const OFFSET_MAX = 1e6;
+    function nextPage(next, orElse, only) {
+      if (next <= OFFSET_MAX) return 'call again with offset ' + num(next) + ', ' + orElse;
+      return 'paging stops here, as offset takes at most ' + num(OFFSET_MAX) + ': ' + only + ' to reach the rest';
+    }
+
     // ── Tools ────────────────────────────────────────────────────────────
 
     const TOOLS = [
@@ -450,7 +459,7 @@ const LoupeTools = (() => {
             min_severity: { type: 'string', enum: SEV, default: 'info', description: 'Leave out indicators rated below this.' },
             include_nicelisted: { type: 'boolean', default: false, description: 'Also list indicators that matched a nicelist of known-good infrastructure.' },
             format: { type: 'string', enum: ['table', 'values'], default: 'table', description: '"table": severity, type, value, where; "values": one list of values per type.' },
-            offset: INT(0, 1e6, 0, 'Skip this many (after sorting).'),
+            offset: INT(0, OFFSET_MAX, 0, 'Skip this many (after sorting).'),
             limit: INT(1, 2000, 100, 'At most this many.'),
             max_chars: INT(2000, 400000, 16000, 'Size of the answer in characters; rows past it are left out (and counted).'),
           },
@@ -535,7 +544,9 @@ const LoupeTools = (() => {
           out.push(...blocks);
           list = list.slice(0, shown);
           const left = [];
-          if (offset + list.length < total) left.push(num(total - offset - list.length) + ' more: call again with offset ' + num(offset + list.length));
+          if (offset + list.length < total) {
+            left.push(num(total - offset - list.length) + ' more: ' + nextPage(offset + list.length, 'or narrow with id, types or min_severity', 'narrow with id, types or min_severity'));
+          }
           if (nice) left.push(num(nice) + ' nicelisted (known-good infrastructure): include_nicelisted true lists them');
           if (low) left.push(num(low) + ' below ' + (args.min_severity || 'info'));
           if (other) left.push(num(other) + ' of other types');
@@ -565,7 +576,7 @@ const LoupeTools = (() => {
             in: { type: 'string', enum: ['file', 'bodies', 'values', 'findings', 'all'], default: 'file', description: 'Where to look: "file" (bodies and values, the file\'s own data), "bodies", "values" (names, indicators, facts), "findings" (Loupe\'s finding text), "all".' },
             id: Object.assign(ID('Search only this artifact and what it holds; "/" (default) is the whole file.'), { default: '/' }),
             context: INT(0, 400, 60, 'Characters of context on each side of a hit.'),
-            offset: INT(0, 1e6, 0, 'Skip this many hits (for the next page).'),
+            offset: INT(0, OFFSET_MAX, 0, 'Skip this many hits (for the next page).'),
             limit: INT(1, 2000, 30, 'At most this many hits.'),
             max_chars: INT(2000, 200000, 12000, 'Size of the answer in characters; hits past it are left out (and counted).'),
           },
@@ -662,8 +673,9 @@ const LoupeTools = (() => {
           if (lines.length) out.push(lines.join('\n'));
           else if (res.total && skip >= res.total) out.push('Nothing at this offset.');
           if (res.total > skip + lines.length) {
-            out.push('**Left out:** ' + num(res.total - skip - lines.length) + ' more hit' + (res.total - skip - lines.length === 1 ? '' : 's')
-              + ': call again with offset ' + num(skip + lines.length) + ', or narrow with id or in.');
+            const rest = res.total - skip - lines.length;
+            out.push('**Left out:** ' + num(rest) + ' more hit' + (rest === 1 ? '' : 's') + ': '
+              + nextPage(skip + lines.length, 'or narrow with id, in or a tighter query', 'narrow with id, in or a tighter query') + '.');
           }
           if (gap) out.push(gap);
           if (res.warning) out.push('Note on the pattern: ' + plain(res.warning) + '.');

@@ -14,7 +14,9 @@
 //   hiddenText(n)            n characters of text, most of them invisible
 //                            (zero-width), which the answers show as
 //                            ⟨U+XXXX⟩ (eight for one)
-//   manyMembers(n, text)     a ZIP of n small text members
+//   manyMembers(n, text, len)  a ZIP of n text members (stored): `text` and
+//                            the member's number, or `text` repeated to
+//                            `len` characters
 //   reg(key)                 a .reg file that adds a service under `key`
 // ════════════════════════════════════════════════════════════════════════════
 
@@ -49,9 +51,12 @@ function hiddenText(n) {
   return Buffer.from(run.repeat(Math.ceil(n / run.length)).slice(0, n));
 }
 
-function manyMembers(n, text) {
+function manyMembers(n, text, len) {
   const files = [];
-  for (let i = 0; i < n; i++) files.push(['m' + String(i).padStart(5, '0') + '.txt', (text || 'member ') + i + '\n', { store: true }]);
+  for (let i = 0; i < n; i++) {
+    const t = len ? (text || 'a').repeat(Math.ceil(len / (text || 'a').length)).slice(0, len) : (text || 'member ') + i + '\n';
+    files.push(['m' + String(i).padStart(5, '0') + '.txt', t, { store: true }]);
+  }
   return ZD.zip(files);
 }
 

@@ -148,3 +148,15 @@ test('what an answer cuts to fit it counts', { timeout: 300000 }, async () => {
   assert.ok(rd.text.length <= 204000, String(rd.text.length));
   assert.match(rd.text, /More: call loupe_read with body `\/#text` and offset [\d,]+/);
 });
+
+test('paging never asks for an offset it cannot take', { timeout: 300000 }, async () => {
+  // 12 members of 120,000 `a`: 100,000 hits counted in each (the search's
+  // count per text), 1,200,000 in all, past the most `offset` takes.
+  fs.writeFileSync(path.join(dir, 'twelve.zip'), H.manyMembers(12, 'a', 120000));
+  for (const offset of [999999, 1000000, 5000000]) {
+    const t = (await tools.call('loupe_search', { path: 'twelve.zip', query: 'a', offset, limit: 1, max_chars: 2000 })).text;
+    const m = /call again with offset ([\d,]+)/.exec(t);
+    if (m) assert.ok(Number(m[1].replace(/,/g, '')) <= 1000000, offset + ': ' + m[0]);
+    if (offset >= 1000000) assert.match(t, /paging stops here, as offset takes at most 1,000,000: narrow with id, in or a tighter query to reach the rest/);
+  }
+});
