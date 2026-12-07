@@ -88,6 +88,7 @@ const VIEW = [
   'examples/pe/overlay-post-authenticode.exe',
   'examples/pe/signed-example.dll',
   'examples/pe/signed-example.exe',
+  'examples/windows-installers/nsis-lzma-solid.exe',
   'examples/windows-scripts/example.lnk',
 ];
 
