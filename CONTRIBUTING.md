@@ -404,8 +404,12 @@ goes stale. Every output box fits its text, 3 to 16 lines
 (`_scratchFit`): the box itself is set to its least height and its
 `scrollHeight` read, which lays the text out once, as showing it does;
 `scrollbar-gutter: stable` keeps its width, so the height that follows
-does not wrap it again. That happens when
-a run changes its text and after a pause in typing, never on focus. The
+does not wrap it again. That happens after a pause in typing and when a
+run changes its text: then with every box the run changed, just before
+the next frame (`_scratchFitSoon`), so that all the new texts are laid
+out together and the run does not stop to paint after each step. Never
+on focus. A preview or hex dump holds its text in a block of its own
+(`.sp-pre-body`), so a new height does not lay it out again. The
 expand button and a height set with the resize grip are kept on the
 session by step id (`s.sizes`); a box painted while the scratchpad is
 off screen is fitted when it comes back (`s.fitLater`).
