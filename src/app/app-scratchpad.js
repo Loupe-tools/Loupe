@@ -128,6 +128,10 @@ extendApp({
       sizes: new Map(),
       // Boxes to fit once the scratchpad is on screen (keys as `sizes`).
       fitLater: new Set(),
+      // Boxes whose text a run replaced, fitted together once it has
+      // painted its results (_scratchFitSoon), and the timer.
+      fitSoon: new Set(),
+      fitTimer: 0,
       // The line height, border and padding of an output box.
       metrics: null,
       // How many times a box's height was measured (on the box itself).
@@ -305,6 +309,23 @@ extendApp({
     const id = setTimeout(() => { this._scratchTimers.delete(id); fn(); }, ms);
     this._scratchTimers.add(id);
     return id;
+  },
+  // `fn` just before the next frame is painted, or after 100 ms when no
+  // frame comes first (a hidden tab). Known to the idle wait, as above.
+  _scratchBeforePaint(fn) {
+    if (!this._scratchTimers) this._scratchTimers = new Set();
+    const key = {};
+    let t = 0;
+    const go = () => {
+      if (!this._scratchTimers.has(key)) return;
+      this._scratchTimers.delete(key);
+      clearTimeout(t);
+      fn();
+    };
+    this._scratchTimers.add(key);
+    t = setTimeout(go, 100);
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(go);
+    return key;
   },
   _scratchCancelLater(id) {
     if (!id) return;
@@ -853,11 +874,12 @@ extendApp({
     const v = ScratchOps.view(value);
     const kind = v.kind !== 'text' ? 'hex' : v.text.length <= ScratchUI.EDIT_MAX_CHARS ? 'text' : 'preview';
     let changed = false;
+    let built = false;
     if (!b || b.kind !== kind) {
       b = this._scratchBox(s, st, kind);
       card.out.replaceChildren(b.wrap);
       card.box = b;
-      changed = true;
+      changed = built = true;
     }
     if (kind === 'text') {
       const ta = b.ta;
@@ -875,12 +897,12 @@ extendApp({
       let note = '';
       if (kind === 'preview') {
         const n = v.text.length;
-        b.pre.textContent = n > ScratchUI.PREVIEW_CHARS ? v.text.slice(0, ScratchUI.PREVIEW_CHARS) : v.text;
+        b.body.textContent = n > ScratchUI.PREVIEW_CHARS ? v.text.slice(0, ScratchUI.PREVIEW_CHARS) : v.text;
         note = 'Too large to edit here (' + n.toLocaleString() + ' characters): the first ' + ScratchUI.PREVIEW_CHARS.toLocaleString()
           + ' are shown. Steps, Copy, Download and Open use all of it; take a slice to edit by hand.';
       } else {
         const bytes = ScratchOps.asBytes(value);
-        b.pre.textContent = this._scratchHexDump(bytes, ScratchUI.HEX_BYTES);
+        b.body.textContent = this._scratchHexDump(bytes, ScratchUI.HEX_BYTES);
         if (bytes.length > ScratchUI.HEX_BYTES) note = 'The first ' + ScratchUI.HEX_BYTES.toLocaleString() + ' of ' + bytes.length.toLocaleString() + ' bytes are shown.';
       }
       if (note && !b.cap) { b.cap = E('div', 'sp-cap'); b.wrap.appendChild(b.cap); }
@@ -888,7 +910,10 @@ extendApp({
       changed = true;
     }
     card.shown = value;
-    if (changed) this._scratchFit(s, card);
+    // A new box has its height at once: a new step is scrolled into view
+    // by it (_scratchPaintResult).
+    if (built) this._scratchFit(s, card);
+    else if (changed) this._scratchFitSoon(s, card);
   },
 
   // An output box of `kind` ('text', 'preview', 'hex') for step `st`
@@ -897,7 +922,7 @@ extendApp({
   _scratchBox(s, st, kind) {
     const E = (t, c, x) => this._scratchEl(t, c, x);
     const wrap = E('div', 'sp-text-wrap');
-    const b = { kind, wrap, ta: null, pre: null, cap: null, ex: null, setPx: '' };
+    const b = { kind, wrap, ta: null, pre: null, body: null, cap: null, ex: null, setPx: '' };
     if (kind === 'text') {
       const ta = E('textarea', 'sp-text');
       ta.spellcheck = false;
@@ -928,6 +953,10 @@ extendApp({
       b.ta = ta;
     } else {
       b.pre = E('pre', kind === 'hex' ? 'sp-hex' : 'sp-preview');
+      // The text in a block of its own: a new height of the box (expand)
+      // then neither lays it out nor paints it again.
+      b.body = E('span', 'sp-pre-body');
+      b.pre.appendChild(b.body);
       wrap.appendChild(b.pre);
     }
     const ex = E('button', 'sp-expand');
@@ -975,6 +1004,24 @@ extendApp({
     const px = this._scratchFitPx(s, el, card.key === 'in') + 'px';
     el.style.height = px;
     b.setPx = px;
+  },
+
+  // Fit `card`'s box with the others whose text changed, before the
+  // next frame is painted: one layout of every new text, as painting
+  // them takes, not one per step, which would also make the run stop to
+  // paint after each step.
+  _scratchFitSoon(s, card) {
+    s.fitSoon.add(card.key);
+    if (s.fitTimer) return;
+    s.fitTimer = this._scratchBeforePaint(() => {
+      s.fitTimer = 0;
+      const keys = Array.from(s.fitSoon);
+      s.fitSoon.clear();
+      for (const k of keys) {
+        const c = k === 'in' ? s.inCard : s.cards.get(k);
+        if (c) this._scratchFit(s, c);
+      }
+    });
   },
 
   // The boxes painted while the scratchpad was off screen.

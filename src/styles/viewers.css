@@ -18474,6 +18474,7 @@ body.dark .inner-status {
   max-height: calc(16 * 1.5em + 18px);
   overflow: auto;
   white-space: pre;
+  scrollbar-gutter: stable;
 }
 
 .sp-text { min-height: calc(1.5em + 18px); }
@@ -18503,6 +18504,7 @@ body.dark .inner-status {
 .sp-expand:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 
 .sp-preview { white-space: pre-wrap; overflow-wrap: anywhere; }
+.sp-pre-body { display: block; }
 
 .sp-cap {
   color: var(--text-faint);
