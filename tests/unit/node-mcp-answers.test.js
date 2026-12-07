@@ -301,7 +301,7 @@ test('a character position in any answer is a loupe_read offset as written', { t
     let hit = false;
     for (let max = 2000; max <= 12000; max += 250) {
       const t = await text(tool, Object.assign({ max_chars: max }, args));
-      const m = new RegExp('body `' + body.replace(/[/#]/g, '\\$&') + '` from character ([\\d,]+)').exec(t);
+      const m = new RegExp('body `' + body.replace(/[\\^$.*+?()[\]{}|/#]/g, '\\$&') + '` from character ([\\d,]+)').exec(t);
       if (!m) continue;
       hit = true;
       const at = Number(m[1].replace(/,/g, ''));
