@@ -905,12 +905,12 @@ class BrowserExtRenderer {
       showDate: true,
       onOpen: async (entry) => {
         try {
-          const data = await zip.file(entry.path).async('arraybuffer');
+          const data = await InnerFiles.openZipEntry(zip.file(entry.path));
           const name = entry.path.split('/').pop();
           const file = new File([data], name, { type: 'application/octet-stream' });
           wrap.dispatchEvent(new CustomEvent('open-inner-file', { bubbles: true, detail: file }));
         } catch (err) {
-          console.warn('Failed to extract from browser extension:', entry.path, err && err.message);
+          ZipRenderer.openFailed(entry.path.split('/').pop(), err);
         }
       },
       expandAll: 'auto',
@@ -967,7 +967,7 @@ class BrowserExtRenderer {
       parsed.hasChromeManifest = !!zip.file('chrome.manifest');
       // The package's files, for the contents scan: its scripts, pages,
       // images and binaries are what it runs.
-      if (typeof InnerFiles !== 'undefined') f._innerFiles = InnerFiles.fromZip(zip, BrowserExtRenderer.ownFile, { codeFirst: true });
+      if (typeof InnerFiles !== 'undefined') f._innerFiles = InnerFiles.fromZip(zip, BrowserExtRenderer.ownFile, { codeFirst: true, findings: f, label: 'the extension package' });
     } catch (e) {
       parsed = this._emptyParsed();
       // Its manifest and code were not read.

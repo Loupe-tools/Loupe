@@ -381,7 +381,7 @@ class JarRenderer {
       let u8 = null;
       if (comp * 1100 <= cap) {
         try { u8 = await entry.async('uint8array'); } catch (_) { u8 = null; } // loupe-allow:silent-catch — counted and reported as unreadable
-      } else u8 = await InnerFiles.readZipEntry(entry, cap);
+      } else u8 = await InnerFiles.readZipEntry(entry, cap).catch(() => null); // over the cap: counted as unreadable
       if (!u8) { unreadable++; continue; }
       bytes += u8.length;
       const p = JavaClass.read(u8);
@@ -539,7 +539,7 @@ class JarRenderer {
 
     // The files inside, for the contents scan. Classes are left out: they
     // are analysed above as one body of code.
-    f._innerFiles = InnerFiles.fromZip(zip, p => JarRenderer.isClassEntry(p));
+    f._innerFiles = InnerFiles.fromZip(zip, p => JarRenderer.isClassEntry(p), { findings: f, label: 'the JAR' });
 
     const files = entries.filter(e => !e.dir);
     const nativeLibs = files.filter(e => JarRenderer.NATIVE_RE.test(e.path)).map(e => e.path);
@@ -768,11 +768,11 @@ class JarRenderer {
       const zipEntry = zip.file(path) || zip.file(path + JarRenderer.DIR_CLASS);
       if (!zipEntry) return;
       try {
-        const ab = await zipEntry.async('arraybuffer');
+        const ab = await InnerFiles.openZipEntry(zipEntry);
         const innerFile = new File([ab], path.split('/').pop());
         wrap.dispatchEvent(new CustomEvent('open-inner-file', { bubbles: true, detail: innerFile }));
       } catch (e) {
-        if (typeof window !== 'undefined' && window.app && window.app._reportNonFatal) window.app._reportNonFatal('jar-open-entry', e);
+        ZipRenderer.openFailed(path.split('/').pop(), e);
       }
     };
     const archTree = ArchiveTree.render({

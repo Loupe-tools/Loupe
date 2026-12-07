@@ -674,12 +674,12 @@ class MsixRenderer {
       showDate: true,
       onOpen: async (entry) => {
         try {
-          const data = await zip.file(entry.path).async('arraybuffer');
+          const data = await InnerFiles.openZipEntry(zip.file(entry.path));
           const name = entry.path.split('/').pop();
           const file = new File([data], name, { type: 'application/octet-stream' });
           wrap.dispatchEvent(new CustomEvent('open-inner-file', { bubbles: true, detail: file }));
         } catch (err) {
-          console.warn('Failed to extract from MSIX:', entry.path, err && err.message);
+          ZipRenderer.openFailed(entry.path.split('/').pop(), err);
         }
       },
       expandAll: 'auto',
@@ -719,7 +719,7 @@ class MsixRenderer {
         parsed.hasBlockMap = !!zip.file('AppxBlockMap.xml');
         parsed.containerKind = hasBundle ? 'bundle' : 'package';
         // The package's files, for the contents scan.
-        if (typeof InnerFiles !== 'undefined') f._innerFiles = InnerFiles.fromZip(zip, MsixRenderer.ownFile, { codeFirst: true });
+        if (typeof InnerFiles !== 'undefined') f._innerFiles = InnerFiles.fromZip(zip, MsixRenderer.ownFile, { codeFirst: true, findings: f, label: 'the package' });
         // Mirror the render path: decorate with parsed p7x + computed
         // PublisherId so `_assess` (called below) emits the same
         // signer-mismatch / malformed-envelope risks here that the

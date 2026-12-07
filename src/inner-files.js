@@ -144,29 +144,82 @@ const InnerFiles = {
   },
 
   // The members of a JSZip archive, by the paths JSZip gives them (the
-  // paths ArchiveTree shows). `skip(path)` leaves a member out. A member
-  // whose declared ratio is past MAX_RATIO is left out, as it is from the
-  // listing; at most MAX_ENTRIES are listed. `opts.codeFirst` orders the
-  // list with `InnerFiles.codeFirst` before it is cut.
+  // paths ArchiveTree shows). `skip(path)` leaves a member out. Every
+  // other file is listed, whatever its compression ratio: a ratio is no
+  // reason to leave a member unread, since any file can be padded until
+  // it compresses a hundredfold. What bounds the work is the read
+  // (`readZipEntry`: the per-file cap on what really comes out, and the
+  // load's archive budget) and the contents scan's own limits. At most
+  // MAX_ENTRIES are listed. `opts`:
+  //   codeFirst  order the list with `InnerFiles.codeFirst` before it is cut.
+  //   findings   the container's findings: a listing cut at MAX_ENTRIES,
+  //              and a read that stops for a reason the member's row
+  //              alone does not explain (the archive budget, a member
+  //              larger or smaller than its header declares), are said
+  //              there (`analysisIncomplete`), once per kind.
+  //   label      the container in those words ('the ZIP archive').
   fromZip(zip, skip, opts) {
     let out = [];
     if (!zip || typeof zip.forEach !== 'function') return out;
+    const o = opts || {};
     // What members inflate to is charged to the load's archive budget
     // (decoded bytes), the one in force when the archive was listed.
     const agg = (typeof window !== 'undefined' && window.app) ? window.app._archiveBudget || null : null;
     const L = (typeof PARSER_LIMITS !== 'undefined') ? PARSER_LIMITS : {};
     const maxEntries = L.MAX_ENTRIES || 10000;
-    const maxRatio = L.MAX_RATIO || 100;
-    const all = !!(opts && opts.codeFirst);
+    const all = !!o.codeFirst;
+    const say = InnerFiles._zipSay(o.findings, o.label);
+    let files = 0;
     zip.forEach((path, entry) => {
-      if (entry.dir || (!all && out.length >= maxEntries)) return;
+      if (entry.dir) return;
       if (skip && skip(path)) return;
-      const uncomp = entry._data ? (entry._data.uncompressedSize || 0) : 0;
-      const comp = entry._data ? (entry._data.compressedSize || 0) : 0;
-      if (comp > 0 && uncomp / comp > maxRatio) return;
-      out.push(InnerFiles.entry(path, uncomp, () => InnerFiles.readZipEntry(entry, 0, agg)));
+      files++;
+      if (!all && out.length >= maxEntries) return;
+      const declared = entry._data ? (entry._data.uncompressedSize || 0) : 0;
+      out.push(InnerFiles.entry(path, declared, () => InnerFiles._zipMember(entry, path, declared, agg, say)));
     });
     if (all) out = InnerFiles.codeFirst(out).slice(0, maxEntries);
+    if (files > out.length) {
+      say('listed', `${files.toLocaleString('en-US')} files; the first ${out.length.toLocaleString('en-US')} are listed and analysed`);
+    }
+    return out;
+  },
+
+  // What a ZIP container says on its findings (one row per kind, the
+  // first member named): [what, severity]. A member that would not come
+  // out at all is its row's business ('unreadable': the verdict counts it).
+  ZIP_SAID: Object.freeze({
+    listed: ['%s lists more files than Loupe reads', 'info'],
+    budget: ['%s was unpacked only in part: the archive budget (bytes of files unpacked for analysis) was spent', 'info'],
+    over: ['a file in %s unpacks to more than its header declares, past what Loupe reads of one file', 'medium'],
+    differs: ['a file in %s does not unpack to the size its header declares: its data is damaged or cut short, or its header was changed; Loupe analysed what came out', 'medium'],
+  }),
+
+  _zipSay(findings, label) {
+    const what = String(label || 'the ZIP archive');
+    return (kind, why) => {
+      const s = InnerFiles.ZIP_SAID[kind];
+      if (!s || !findings || typeof analysisIncomplete !== 'function') return;
+      analysisIncomplete(findings, s[0].replace('%s', what), why, s[1]);
+    };
+  },
+
+  // One listed ZIP member, read for the contents scan.
+  async _zipMember(entry, path, declared, agg, say) {
+    const info = {};
+    let out;
+    try {
+      out = await InnerFiles.readZipEntry(entry, 0, agg, info);
+    } catch (e) {
+      if (e && e.innerWhy === 'limit') say('budget', `${path} and any file after it were not unpacked`);
+      else if (e && e.innerWhy === 'size') {
+        say('over', `${path}: its header declares ${Number(declared).toLocaleString('en-US')} bytes; Loupe stopped after ${Number(info.got || 0).toLocaleString('en-US')}`);
+      }
+      throw e;
+    }
+    if (out && info.differs) {
+      say('differs', `${path}: its header declares ${Number(declared).toLocaleString('en-US')} bytes; it unpacks to ${out.length.toLocaleString('en-US')}`);
+    }
     return out;
   },
 
@@ -195,15 +248,23 @@ const InnerFiles = {
     return (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS.INNER_MAX_FILE_BYTES) || 32 * 1024 * 1024;
   },
 
-  // Inflate one JSZip entry, giving up once the output passes `cap`.
-  // A header can declare any size it likes, so the declared size is not
-  // trusted: the stream is paused the moment the real output is too big.
-  // Resolves null when it is, or when the entry cannot be read. With an
-  // ArchiveBudget, what it inflates is charged as decoded bytes; once
-  // they are spent it rejects with `stop('limit')`.
-  readZipEntry(entry, cap, budget) {
+  // Inflate one JSZip entry, giving up once the output passes `cap`
+  // (default `maxBytes()`). A header can declare any size it likes, so
+  // the declared size is not trusted: the stream is paused the moment
+  // the real output passes the cap, and the read rejects with
+  // `stop('size')`. Resolves null when the entry cannot be read (its
+  // data is damaged, encrypted, or nothing came out). JSZip refuses, once
+  // it has inflated it all, a member whose output is not the size its
+  // header declares; what came out is resolved all the same (the bytes a
+  // reader that does not check the size writes out), and `info.differs`
+  // is set. `info.got`: the bytes inflated. With an ArchiveBudget, what
+  // it inflates is charged as decoded bytes; once they are spent it
+  // rejects with `stop('limit')`.
+  readZipEntry(entry, cap, budget, info) {
     const limit = cap || InnerFiles.maxBytes();
     const agg = budget && typeof budget.decoded === 'function' ? budget : null;
+    const note = info && typeof info === 'object' ? info : {};
+    note.got = 0;
     if (agg && agg.bytesLeft <= 0) return Promise.reject(InnerFiles.stop('limit', agg.decodedReason));
     return new Promise((resolve, reject) => {
       if (!entry || entry.dir || typeof entry.internalStream !== 'function') { resolve(null); return; }
@@ -211,6 +272,13 @@ const InnerFiles = {
       let total = 0;
       let done = false;
       const finish = (val) => { if (!done) { done = true; resolve(val); } };
+      const whole = () => {
+        const out = new Uint8Array(total);
+        let p = 0;
+        for (const c of chunks) { out.set(c, p); p += c.length; }
+        chunks.length = 0;
+        return out;
+      };
       let stream;
       try { stream = entry.internalStream('uint8array'); }
       catch (_) { finish(null); return; }
@@ -219,27 +287,48 @@ const InnerFiles = {
         if (agg && !agg.decoded(chunk.length)) {
           try { stream.pause(); } catch (_) { /* already stopped */ }
           done = true;
+          chunks.length = 0;
           reject(InnerFiles.stop('limit', agg.decodedReason));
           return;
         }
         total += chunk.length;
+        note.got = total;
         if (total > limit) {
           try { stream.pause(); } catch (_) { /* already stopped */ }
-          finish(null);
+          done = true;
+          chunks.length = 0;
+          reject(InnerFiles.stop('size', `it unpacks to more than the ${Math.round(limit / (1024 * 1024))} MiB Loupe reads of one file`));
           return;
         }
         chunks.push(chunk);
       });
-      stream.on('error', () => finish(null));
+      stream.on('error', (err) => {
+        if (done) return;
+        // JSZip's check of the declared size, made after the last byte.
+        if (total > 0 && err && /uncompressed data size mismatch/.test(String(err.message || ''))) {
+          note.differs = true;
+          finish(whole());
+          return;
+        }
+        finish(null);
+      });
       stream.on('end', () => {
         if (done) return;
-        const out = new Uint8Array(total);
-        let p = 0;
-        for (const c of chunks) { out.set(c, p); p += c.length; }
-        finish(out);
+        finish(whole());
       });
       try { stream.resume(); } catch (_) { finish(null); }
     });
+  },
+
+  // A member the analyst opens from an archive's view: its bytes, read as
+  // `readZipEntry` reads them, up to MAX_UNCOMPRESSED (the most Loupe
+  // unpacks to open one file) whatever its header declares. Rejects with
+  // an Error that says why when it does not come out.
+  async openZipEntry(entry) {
+    const cap = (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS.MAX_UNCOMPRESSED) || 256 * 1024 * 1024;
+    const out = await InnerFiles.readZipEntry(entry, cap);
+    if (!out) throw new Error('its data is damaged or would not unpack');
+    return out;
   },
 };
 
