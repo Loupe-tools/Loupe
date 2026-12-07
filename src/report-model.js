@@ -768,10 +768,13 @@ const LoupeReport = (() => {
     const top = fieldsGroup(ctx, 'findings', 'Details', TOP_FACTS.map(([k, label]) => [label, f[k]]));
     if (top) facts.push(top);
     // A native binary's scored reasons (the verdict band's "why").
-    const reasons = (Array.isArray(f.riskReasons) ? f.riskReasons : []).filter(isPlain)
-      .map(r => [r.label, r.severity || null, r.category || null, num(r.delta)]);
-    if (reasons.length) {
-      const g = columnsGroup(ctx, 'riskReasons', 'Risk reasons', ['Reason', 'Severity', 'Category', 'Score'], reasons);
+    // A column no row fills (a reason given with its tier has no score
+    // and no category) is left out.
+    const reasonRows = (Array.isArray(f.riskReasons) ? f.riskReasons : []).filter(isPlain);
+    if (reasonRows.length) {
+      const cols = [['Reason', r => r.label], ['Severity', r => r.severity || null], ['Category', r => r.category || null], ['Score', r => num(r.delta)]]
+        .filter(([name, get], i) => i < 2 || reasonRows.some(r => { const v = get(r); return v != null && v !== 0; }));
+      const g = columnsGroup(ctx, 'riskReasons', 'Risk reasons', cols.map(c => c[0]), reasonRows.map(r => cols.map(c => c[1](r))));
       if (g) facts.push(g);
     }
     for (const g of known.groups) {
