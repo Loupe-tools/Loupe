@@ -92,9 +92,12 @@ class CodecBudget {
     // What a reader that sets time against work keeps across the reads
     // that draw on this budget (the cabinet reader's clock); reset with it.
     this.clock = null;
+    // Of `used`, what readers decoded a second time (a 7z folder started
+    // over): a stop for this budget says it.
+    this.again = 0;
   }
 
-  reset() { this.used = 0; this.clock = null; }
+  reset() { this.used = 0; this.clock = null; this.again = 0; }
 
   get own() { return this.used >= this.limit ? 0 : this.limit - this.used; }
   get remaining() {

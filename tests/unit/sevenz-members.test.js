@@ -144,14 +144,15 @@ test('7z members: a solid folder of thousands is decoded once in order; out of o
   {
     // Backwards: every member restarts the folder. The decoding is charged
     // to the decode budget each time (lowered here), which stops it; the
-    // rest say 'limit', naming the decode budget. The archive budget
+    // rest say 'budget', as a cabinet's do, and the stop says how much of
+    // the budget went to decoding the folder again. The archive budget
     // counts each member once.
     const { f, app } = await analyse(arc);
     app._decodeBudget.limit = 4 * total;
     const order = Array.from({ length: n }, (_, i) => n - 1 - i);
     const got = await readAll(f, order);
     const ok = got.filter((g) => g.why === '');
-    const limit = got.filter((g) => g.why === 'limit');
+    const limit = got.filter((g) => g.why === 'budget');
     assert.ok(ok.length > 0 && limit.length > 0, `${ok.length} read, ${limit.length} limit`);
     assert.equal(ok.length + limit.length, n);
     for (const g of ok) {
@@ -161,6 +162,12 @@ test('7z members: a solid folder of thousands is decoded once in order; out of o
     assert.ok(app._decodeBudget.used <= 4 * total, 'no read starts past the budget');
     assert.equal(app._archiveBudget.bytes, ok.reduce((t, g) => t + g.bytes.length, 0));
     assert.ok(f.incomplete.some((x) => /unpacked only in part: the decode budget/.test(x.what)));
+    // Every read but the first started the folder again: what that decoded
+    // again is counted, and the stop says it.
+    assert.equal(f._innerFiles[0].owner.restarts, ok.length - 1);
+    assert.ok(app._decodeBudget.again > 0 && app._decodeBudget.again < app._decodeBudget.used, String(app._decodeBudget.again));
+    assert.equal(f._innerFiles[0].owner.again, app._decodeBudget.again);
+    assert.match(limit[0].msg, /of what it spent went to decoding again folders Loupe started over/);
   }
 });
 
@@ -351,7 +358,7 @@ test('7z members: bombs stop at the budget, not at the declared size; bytes skip
   {
     const { f, app } = await analyse(S.folderArc([folder], two));
     app._decodeBudget.limit = BIG;
-    await assert.rejects(f._innerFiles[1].read(), (e) => e.innerWhy === 'limit' && /decode budget/.test(e.message) && /has 24 MiB left; reaching and reading this file decodes 25,165,829 bytes/.test(e.message));
+    await assert.rejects(f._innerFiles[1].read(), (e) => e.innerWhy === 'budget' && /decode budget/.test(e.message) && /has 24 MiB left; reaching and reading this file decodes 25,165,829 bytes/.test(e.message));
     assert.equal(app._decodeBudget.used, 0);
     assert.ok(f.incomplete.some((x) => /unpacked only in part: the decode budget/.test(x.what)));
   }
@@ -373,19 +380,19 @@ test('7z members: bombs stop at the budget, not at the declared size; bytes skip
   {
     const { f, app } = await analyse(S.folderArc([stages], names(3)));
     const got = await readAll(f);
-    assert.deepEqual(got.map((g) => g.why), ['', 'size', 'limit']);
+    assert.deepEqual(got.map((g) => g.why), ['', 'size', 'budget']);
     assert.ok(app._decodeBudget.used < 2 << 20);
   }
   {
     const { f, app } = await analyse(S.folderArc([stages], names(3)));
     app._decodeBudget.limit = 100000;
-    await assert.rejects(f._innerFiles[0].read(), (e) => e.innerWhy === 'limit');
+    await assert.rejects(f._innerFiles[0].read(), (e) => e.innerWhy === 'budget');
   }
-  // A decode budget spent by other files: 'limit' too.
+  // A decode budget spent by other files: 'budget' too.
   {
     const r = await analyse(S.folderArc([solid([txt('x'.repeat(1000))], 'lzma')], names(1)));
     r.app._decodeBudget.charge(r.app._decodeBudget.limit);
-    await assert.rejects(r.f._innerFiles[0].read(), (err) => err.innerWhy === 'limit');
+    await assert.rejects(r.f._innerFiles[0].read(), (err) => err.innerWhy === 'budget');
   }
   // Deflate and BZip2 holding 4 MiB for a member that declares 16 bytes:
   // exactly 16 come out.
@@ -408,7 +415,7 @@ test('7z members: a folder stopped by its clock is not decoded again in the load
   // A deadline already past: the clock is read after 256 KiB of work, in
   // the 1 MiB decoded to get past the first member to the second.
   await withLimits({ INNER_FILE_MS: -1 }, async () => {
-    await assert.rejects(f._innerFiles[1].read(), (e) => e.innerWhy === 'limit' && /out of time: 0 s for one file/.test(e.message));
+    await assert.rejects(f._innerFiles[1].read(), (e) => e.innerWhy === 'unpacktime' && /out of time: 0 s for one file/.test(e.message));
   });
   assert.ok(f.incomplete.some((x) => /unpacked only in part: a file took longer/.test(x.what)));
   const used = app._decodeBudget.used;
@@ -416,7 +423,7 @@ test('7z members: a folder stopped by its clock is not decoded again in the load
   // The members past where it stopped say so, without decoding again:
   // the first too, whose end is past that point.
   for (const i of [0, 2]) {
-    await assert.rejects(f._innerFiles[i].read(), (e) => e.innerWhy === 'limit' && /its folder stopped at byte [\d,]+ of its output, before this file's end \(out of time/.test(e.message));
+    await assert.rejects(f._innerFiles[i].read(), (e) => e.innerWhy === 'unpacktime' && /its folder stopped at byte [\d,]+ of its output, before this file's end \(out of time/.test(e.message));
   }
   assert.equal(app._decodeBudget.used, used, 'not decoded again');
   // The next folder is read.
@@ -428,7 +435,7 @@ test('7z members: a time stop names the clock that stopped it: the read\'s, or t
   for (const [over, re] of [[{ INNER_FILE_MS: -1 }, /for one file/], [{ INNER_TIME_MS: -1, INNER_FILE_MS: 600000 }, /its folder's decoder ran for 0 s/]]) {
     const { f } = await analyse(S.folderArc([solid([big, txt('after')], 'lzma2', { chunk: 65536 })], names(2)));
     await withLimits(over, async () => {
-      await assert.rejects(f._innerFiles[1].read(), (e) => e.innerWhy === 'limit' && re.test(e.message), JSON.stringify(over));
+      await assert.rejects(f._innerFiles[1].read(), (e) => e.innerWhy === 'unpacktime' && re.test(e.message), JSON.stringify(over));
     });
   }
 });
@@ -490,6 +497,153 @@ test('7z members: kept decoders are dropped for what they hold, measured, not fo
   for (const r of ctx.SevenZMembers._live.slice()) r.drop();
 });
 
+// ── Nested archives ─────────────────────────────────────────────────────
+// 7z archives inside a 7z, whose decoders' windows really fill: small
+// dictionaries (64 KiB) and a lowered SEVENZ_LIVE_BYTES stand for 128 MiB
+// windows and the 192 MiB cap.
+
+const D = 64 * 1024;
+/** One LZMA folder of `parts` (bytes, or { zeros: n }) with a D window;
+ *  the members are the parts, named `names`. */
+function lzmaArc(parts, fileNames) {
+  const lz = new LzmaCraft({});
+  const sizes = [], crcs = [];
+  for (const p of parts) {
+    if (p instanceof Uint8Array) {
+      for (const b of p) lz.lit(b);
+      sizes.push(p.length); crcs.push(S.crc32(p));
+    } else {
+      lz.lit(0); lz.run(0, p.zeros - 1);
+      sizes.push(p.zeros); crcs.push(S.crc32(new Uint8Array(p.zeros)));
+    }
+  }
+  const all = sizes.reduce((a, b) => a + b, 0);
+  const folder = { coders: [LZMA(lz.props(D))], packed: [0], unpackSizes: [all], packs: [lz.finish()], streams: sizes, crcs };
+  return S.folderArc([folder], fileNames.map((name) => ({ name })));
+}
+const isSevenZ = (b) => b.length > 6 && b[0] === 0x37 && b[1] === 0x7A && b[2] === 0xBC;
+/** The contents scan's walk, as app-inner-scan.js makes it: members in
+ *  order, one past `skipOver` bytes skipped for its size, a member being
+ *  analysed (here: a 7z listed and scanned in turn) is on
+ *  InnerFiles.active. Returns the bytes read by path, and the most
+ *  decoders held at once after any read. */
+async function scanNested(bytes, skipOver, maxDepth) {
+  const got = {}, archives = [];
+  let most = 0;
+  const walk = async (b, prefix, depth) => {
+    const m = ctx.SevenZRenderer.members(b, 'a.7z', { externalRefs: [] });
+    archives.push(m.parsed.members);
+    for (const e of m.entries) {
+      if (e.size > skipOver) continue;
+      let data;
+      try { data = await e.read(); } catch (err) { got[prefix + e.path] = err.innerWhy + ': ' + err.message; continue; }
+      most = Math.max(most, ctx.SevenZMembers._live.length);
+      got[prefix + e.path] = data;
+      ctx.InnerFiles.enter(e);
+      try {
+        if (isSevenZ(data) && depth < maxDepth) await walk(data, prefix + e.path + '/', depth + 1);
+      } finally { ctx.InnerFiles.leave(e); }
+    }
+  };
+  await walk(bytes, '', 1);
+  return { got, archives, most };
+}
+const dropAll = () => { for (const r of ctx.SevenZMembers._live.slice()) r.drop(); };
+
+test('7z members: the decoder of an archive a read is inside of is not dropped for the nested archive\'s', async () => {
+  // Outer [in1.7z, fill1, in2.7z, fill2, in3.7z, fill3, payload]; each
+  // inner [t.txt, read.bin (fills its window), zeros.bin (skipped for its
+  // size)]. A cap of 100 KiB holds one window and not two. Before, each
+  // nested scan pushed the outer decoder out and the outer folder started
+  // again from its first byte for the next member (twice here), charged
+  // again each time.
+  const t = txt('inner text\n'.repeat(20)), payload = txt('the payload, last in the outer folder');
+  const inner = lzmaArc([t, { zeros: 80 * 1024 }, { zeros: 200 * 1024 }], ['t.txt', 'read.bin', 'zeros.bin']);
+  const fill = { zeros: 100 * 1024 };
+  const outer = lzmaArc([inner, fill, inner, fill, inner, fill, payload], ['in1.7z', 'fill1', 'in2.7z', 'fill2', 'in3.7z', 'fill3', 'z.txt']);
+  dropAll();
+  const app = budgets();
+  let r;
+  try {
+    r = await withLimits({ SEVENZ_LIVE_BYTES: 100 * 1024 }, () => scanNested(outer, 90 * 1024, 3));
+  } finally { delete ctx.window.app; }
+  assert.equal(Buffer.from(r.got['z.txt']).toString(), Buffer.from(payload).toString());
+  for (const k of [1, 2, 3]) assert.equal(r.got[`in${k}.7z/read.bin`].length, 80 * 1024);
+  const [outerArc, ...inners] = r.archives;
+  assert.equal(outerArc.restarts, 0, 'the outer folder is decoded once');
+  assert.ok(inners.every((a) => a.restarts === 0));
+  // Each byte decoded once: the outer folder, and each inner folder up to
+  // the end of read.bin.
+  const outerSize = 3 * (inner.length + fill.zeros) + payload.length;
+  assert.equal(app._decodeBudget.used, outerSize + 3 * (t.length + 80 * 1024));
+  assert.equal(app._decodeBudget.again, 0);
+  // At most the outer decoder and one inner one at once.
+  assert.ok(r.most <= 2, String(r.most));
+  dropAll();
+});
+
+test('7z members: three levels of nested archives keep their decoders; a fourth level pushes out the outermost', async () => {
+  // a.7z [b.7z [c.7z [x.txt, y.txt], fill], fill, last.txt] with every
+  // window filled before the archive inside it is read: while c's members
+  // are read, a's and b's decoders are kept (three windows over a cap of
+  // one), and none of the three folders starts again.
+  const x = txt('x'.repeat(300)), y = txt('y'.repeat(300));
+  const fill = { zeros: 70 * 1024 };
+  const c = lzmaArc([fill, x, y], ['fc', 'x.txt', 'y.txt']);
+  const b = lzmaArc([fill, c, txt('b end')], ['fb', 'c.7z', 'b.txt']);
+  const a = lzmaArc([fill, b, txt('a end')], ['fa', 'b.7z', 'last.txt']);
+  dropAll();
+  ctx.SevenZMembers.peak = 0;
+  const app = budgets();
+  let r;
+  try {
+    r = await withLimits({ SEVENZ_LIVE_BYTES: 100 * 1024 }, () => scanNested(a, 64 * 1024, 3));
+  } finally { delete ctx.window.app; }
+  assert.equal(Buffer.from(r.got['b.7z/c.7z/y.txt']).toString(), Buffer.from(y).toString());
+  assert.equal(Buffer.from(r.got['last.txt']).toString(), 'a end');
+  assert.deepEqual(r.archives.map((m) => m.restarts), [0, 0, 0]);
+  assert.equal(app._decodeBudget.again, 0);
+  assert.equal(r.most, 3);
+  // What they held at once: three windows and their tables, not more.
+  assert.ok(ctx.SevenZMembers.peak > 3 * D && ctx.SevenZMembers.peak < 3 * D + 256 * 1024, String(ctx.SevenZMembers.peak));
+  dropAll();
+  // One level more than the contents scan follows (INNER_MAX_DEPTH 3):
+  // the reader keeps the decoders of the two archives nearest the read,
+  // so the outermost gives way, and its next member starts its folder
+  // again, said on the decode budget.
+  const z = lzmaArc([fill, a, txt('z end')], ['fz', 'a.7z', 'zz.txt']);
+  const app2 = budgets();
+  try {
+    r = await withLimits({ SEVENZ_LIVE_BYTES: 100 * 1024 }, () => scanNested(z, 64 * 1024, 4));
+  } finally { delete ctx.window.app; }
+  assert.equal(Buffer.from(r.got['zz.txt']).toString(), 'z end');
+  assert.equal(r.most, 3, 'never more than three decoders');
+  assert.equal(r.archives[0].restarts, 1);
+  assert.ok(app2._decodeBudget.again > 0 && r.archives[0].again === app2._decodeBudget.again);
+  dropAll();
+});
+
+test('7z members: a kept decoder is not dropped for idleness while a member of its archive is analysed', async () => {
+  const datas = datasOf(3, 500);
+  const m = members(S.folderArc([solid(datas, 'lzma')], names(3)));
+  dropAll();
+  const M = ctx.SevenZMembers;
+  const oldIdle = M.IDLE_MS;
+  M.IDLE_MS = 5;
+  try {
+    assert.equal(sha(await m.entries[0].read()), sha(datas[0]));
+    ctx.InnerFiles.enter(m.entries[0]);
+    await new Promise((res) => setTimeout(res, 60));
+    assert.equal(M._live.length, 1, 'kept while its member is analysed');
+    ctx.InnerFiles.leave(m.entries[0]);
+    await new Promise((res) => setTimeout(res, 60));
+    assert.equal(M._live.length, 0, 'dropped once it is not');
+  } finally { M.IDLE_MS = oldIdle; }
+  assert.equal(sha(await m.entries[1].read()), sha(datas[1]));
+  assert.equal(m.arc.restarts, 1);
+  dropAll();
+});
+
 /** The members of an archive through SevenZRenderer.members, with the
  *  archive's reader (its counts). */
 function members(bytes) {
@@ -548,7 +702,7 @@ test('7z members: an input a coder holds is gathered in steps from the first rea
   {
     const m = members(arcBytes);
     await withLimits({ INNER_FILE_MS: -1 }, async () => {
-      await assert.rejects(m.entries[0].read(), (e) => e.innerWhy === 'limit' && /for one file/.test(e.message));
+      await assert.rejects(m.entries[0].read(), (e) => e.innerWhy === 'unpacktime' && /for one file/.test(e.message));
     });
     assert.ok(m.app._decodeBudget.used < (1 << 20), String(m.app._decodeBudget.used));
   }
@@ -713,13 +867,26 @@ test('7z file list: the main streams\' folders are walked once, linearly, under 
   last.crcs = [null];
   const folders = Array.from({ length: n }, () => empty).concat([last]);
   const arc = S.folderArc(folders, [{ name: 'only.txt' }]);
-  const R = ctx._SevenZReader, bit = R.bit;
-  let calls = 0;
+  const R = ctx._SevenZReader, bit = R.bit, readFolder = R.prototype._readFolder;
+  let calls = 0, reads = 0, copies = 0;
   R.bit = (v, i) => { calls++; return bit(v, i); };
+  // Folder records read, and the byte arrays taken out of them.
+  R.prototype._readFolder = function (c, keep) {
+    reads++;
+    const bytes = c.bytes;
+    c.bytes = function (k) { copies++; return bytes.call(this, k); };
+    try { return readFolder.call(this, c, keep); } finally { c.bytes = bytes; }
+  };
   let m;
-  try { m = members(arc); } finally { R.bit = bit; }
+  try { m = members(arc); } finally { R.bit = bit; R.prototype._readFolder = readFolder; }
   assert.ok(calls <= 4 * (n + 1), `${calls} bit reads for ${n + 1} folders`);
   assert.equal(m.parsed.layout.walked, n + 1);
+  // Each folder record is read and checked once; the walk passes over
+  // the ones that hold no file, and only the folder kept is read again
+  // (before: every folder read twice, each coder's id taken out each
+  // time, kept or not).
+  assert.equal(reads, n + 2, `${reads} folder reads for ${n + 1} folders`);
+  assert.equal(copies, 0, `${copies} byte arrays taken out of folder records`);
   assert.equal(Buffer.from(await m.entries[0].read()).toString(), 'only');
   // Past the clock (a deadline already gone), the walk stops at its first
   // look, after 1,023 folders; the file not reached says 'limit', and the
@@ -746,6 +913,41 @@ test('7z view: a row whose read fails says why in the page', async () => {
   assert.equal(said.length, 1);
   assert.equal(said[0][1], 'error');
   assert.match(said[0][0], /^f0\.txt was not opened: its folder ends after 0 bytes/);
+});
+
+test('7z view: a member cut short opens as far as the contents scan analysed it, and says it is cut', async () => {
+  // A Deflate folder [a.txt, b.txt] whose packed data is cut inside a.txt:
+  // the scan analyses a.txt's first part; a click on its row gives the
+  // same part (before: refused, "its folder stopped at byte …"), b.txt
+  // past the stop is still refused without decoding.
+  const text = Uint8Array.from(Buffer.from('line of text for the deflate stream, number '.repeat(1000).slice(0, 40000)));
+  const s = solid([text, txt('after the stop')], 'deflate');
+  s.packs = [s.packs[0].subarray(0, Math.floor(s.packs[0].length / 2))];
+  const m = members(S.folderArc([s], names(2)));
+  const scanned = await m.entries[0].read();
+  assert.ok(scanned.length > 0 && scanned.length < text.length && prefixOf(scanned, text), String(scanned.length));
+  const used = m.app._decodeBudget.used;
+  const r = new ctx.SevenZRenderer();
+  r._parsed = m.parsed;
+  const said = [], opened = [];
+  const wrap = { dispatchEvent: (ev) => opened.push(ev.detail) };
+  ctx.window.app = { _toast: (msg, type) => said.push([msg, type]) };
+  const OldFile = ctx.File, OldEvent = ctx.CustomEvent;
+  ctx.File = class { constructor(parts, name) { this.parts = parts; this.name = name; } };
+  ctx.CustomEvent = class { constructor(type, o) { this.type = type; this.detail = o.detail; } };
+  try {
+    await r._openMember({ _7zRef: m.parsed.files[0], _7zPath: 'f0.txt' }, wrap);
+    await r._openMember({ _7zRef: m.parsed.files[1], _7zPath: 'f1.txt' }, wrap);
+  } finally { delete ctx.window.app; ctx.File = OldFile; ctx.CustomEvent = OldEvent; }
+  assert.equal(opened.length, 1);
+  assert.equal(sha(opened[0].parts[0]), sha(scanned));
+  assert.deepEqual(said.map((x) => x[1]), ['info', 'error']);
+  assert.match(said[0][0], new RegExp(`^f0\\.txt is cut short: ${scanned.length.toLocaleString('en-US')} of its 40,000 bytes came out`));
+  assert.match(said[1][0], /^f1\.txt was not opened: its folder stopped at byte/);
+  // The part decoded once more, up to the stop; nothing past it.
+  assert.equal(m.app._decodeBudget.used, 2 * used);
+  // One row on the archive says it is cut, as before the click.
+  assert.equal(m.findings.incomplete.filter((x) => /is cut short/.test(x.what)).length, 1);
 });
 
 // ── Listing shapes ──────────────────────────────────────────────────────

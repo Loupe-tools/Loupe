@@ -669,6 +669,14 @@ class SevenZRenderer {
       const data = await parsed.members.read(f.stream, path, PARSER_LIMITS.MAX_UNCOMPRESSED);
       const file = new File([data], name, { type: 'application/octet-stream' });
       wrap.dispatchEvent(new CustomEvent('open-inner-file', { bubbles: true, detail: file }));
+      // A file its folder stopped inside opens as far as it came out (what
+      // the contents scan analysed); the archive's row says why.
+      const size = typeof f.size === 'number' ? f.size : 0;
+      if (data.length < size) {
+        const app = (typeof window !== 'undefined' && window.app) ? window.app : null;
+        const msg = `${name} is cut short: ${data.length.toLocaleString('en-US')} of its ${size.toLocaleString('en-US')} bytes came out (the archive's analysis says why)`;
+        if (app && typeof app._toast === 'function') app._toast(msg, 'info');
+      }
     } catch (e) {
       // Said in the page: the row does nothing else.
       const why = (e && e.message) || 'it could not be read';
@@ -1007,7 +1015,10 @@ class _SevenZReader {
   }
 
   /** One folder record. Coders with other than one output, flags 7-Zip
-   *  does not know, more than 64 coders or streams: refused, as 7-Zip does. */
+   *  does not know, more than 64 coders or streams: refused, as 7-Zip does.
+   *  A folder not kept (`keepIt` false) allocates nothing: its checks use
+   *  the reader's scratch, and what it returns ({ numCoders, main,
+   *  numPack }) is that scratch, good until the next folder is read. */
   _readFolder(c, keepIt) {
     const R = _SevenZReader;
     const numCoders = c.num();
@@ -1019,10 +1030,10 @@ class _SevenZReader {
       if (flags & 0xC0) throw R.refused('a coder uses flags 7-Zip does not know');
       const idSize = flags & 0x0F;
       if (idSize > 8) throw R.refused('a coder id is longer than 8 bytes');
-      const id = c.bytes(idSize);
+      const at = c.p;
+      c.skip(idSize);
       // 06F10701: 7zAES (as a number: leading zero bytes do not count).
-      const hex = SevenZFolder.hex(id);
-      if (hex === '06f10701') this.hasEncryption = true;
+      if (R.isAes(c.b, at, idSize)) this.hasEncryption = true;
       let nIn = 1;
       if (flags & 0x10) {
         nIn = c.num();
@@ -1031,21 +1042,25 @@ class _SevenZReader {
       }
       numIn += nIn;
       if (numIn > 64) throw R.refused('a folder has more than 64 input streams');
-      let props = new Uint8Array(0);
+      let props = null;
       if (flags & 0x20) {
         const ps = c.num();
-        props = c.bytes(ps);
+        if (coders) props = c.bytes(ps);
+        else c.skip(ps);
       }
-      if (coders) coders.push({ id: hex, props, nIn, nOut: 1 });
+      if (coders) coders.push({ id: SevenZFolder.hex(c.b.subarray(at, at + idSize)), props: props || new Uint8Array(0), nIn, nOut: 1 });
     }
     let main = 0, numPack = 1;
-    const bindPairs = [], packed = [];
+    const bindPairs = coders ? [] : null, packed = coders ? [] : null;
     if (numCoders === 1 && numIn === 1) {
-      packed.push(0);
+      if (packed) packed.push(0);
     } else {
       const bonds = numCoders - 1;
       if (numIn < bonds) throw R.refused('a folder has fewer inputs than bonds');
-      const inUsed = new Uint8Array(numIn), coderUsed = new Uint8Array(numCoders);
+      if (!this._used) this._used = { inUsed: new Uint8Array(64), coderUsed: new Uint8Array(64) };
+      const { inUsed, coderUsed } = this._used;
+      inUsed.fill(0, 0, numIn);
+      coderUsed.fill(0, 0, numCoders);
       for (let i = 0; i < bonds; i++) {
         const a = c.num();
         if (a >= numIn || inUsed[a]) throw R.refused('a folder binds an input twice or one that does not exist');
@@ -1053,7 +1068,7 @@ class _SevenZReader {
         const b = c.num();
         if (b >= numCoders || coderUsed[b]) throw R.refused('a folder binds a coder twice or one that does not exist');
         coderUsed[b] = 1;
-        bindPairs.push([a, b]);
+        if (bindPairs) bindPairs.push([a, b]);
       }
       numPack = numIn - bonds;
       if (numPack !== 1) {
@@ -1061,16 +1076,47 @@ class _SevenZReader {
           const k = c.num();
           if (k >= numIn || inUsed[k]) throw R.refused('a folder names a packed stream twice or one that does not exist');
           inUsed[k] = 1;
-          packed.push(k);
+          if (packed) packed.push(k);
         }
-      } else {
+      } else if (packed) {
         for (let i = 0; i < numIn; i++) if (!inUsed[i]) { packed.push(i); break; }
       }
       main = -1;
       for (let i = 0; i < numCoders; i++) if (!coderUsed[i]) { main = i; break; }
       if (main < 0) throw R.refused('a folder has no output');
     }
+    if (!coders) {
+      const f = this._skipped || (this._skipped = { numCoders: 0, main: 0, numPack: 0 });
+      f.numCoders = numCoders; f.main = main; f.numPack = numPack;
+      return f;
+    }
     return { numCoders, main, numPack, coders, bindPairs, packed, packStart: 0, unpackSizes: null, mainSize: 0, crc: undefined };
+  }
+
+  /** A folder record already read and checked (readStreamsInfo), passed
+   *  over: its packed stream count. Allocates nothing. */
+  _skipFolder(c) {
+    const numCoders = c.num();
+    let numIn = 0;
+    for (let i = 0; i < numCoders; i++) {
+      const flags = c.byte();
+      c.skip(flags & 0x0F);
+      if (flags & 0x10) { numIn += c.num(); c.num(); } else numIn++;
+      if (flags & 0x20) c.skip(c.num());
+    }
+    const bonds = numCoders - 1;
+    for (let i = 0; i < bonds; i++) { c.num(); c.num(); }
+    const numPack = (numCoders === 1 && numIn === 1) ? 1 : numIn - bonds;
+    if (numPack !== 1) for (let i = 0; i < numPack; i++) c.num();
+    return numPack;
+  }
+
+  /** The coder id at b[at, at + n) is 7zAES (06F10701 as a number). */
+  static isAes(b, at, n) {
+    let i = at;
+    const end = at + n;
+    while (i < end - 1 && b[i] === 0) i++;
+    return end - i === 4 && b[i] === 0x06 && b[i + 1] === 0xF1 && b[i + 2] === 0x07 && b[i + 3] === 0x01;
   }
 
   /** Each folder's main unpack size in turn, read again from the sizes
@@ -1200,10 +1246,18 @@ class _SevenZReader {
         break;
       }
       const n = nc ? nc.num() : 1;
-      // A folder that holds no file is read through, not kept.
-      const f = this._readFolder(fc, n > 0);
-      const unpackSizes = n > 0 ? [] : null;
-      for (let k = 0; k < f.numCoders; k++) { const v = sc.number(); if (unpackSizes) unpackSizes.push(v); }
+      // A folder that holds no file is passed over (it was read and
+      // checked once already), nothing kept.
+      if (n === 0) {
+        const numPack = this._skipFolder(fc);
+        for (let k = si._nc[fo]; k > 0; k--) sc.number();
+        if (si._crc !== null && R.bit(si._crc.defs, fo)) folderCrcs++;
+        packIndex += numPack;
+        continue;
+      }
+      const f = this._readFolder(fc, true);
+      const unpackSizes = [];
+      for (let k = 0; k < f.numCoders; k++) unpackSizes.push(sc.number());
       const folderCrcDefined = si._crc !== null && R.bit(si._crc.defs, fo);
       let folderCrc = null;
       if (folderCrcDefined) folderCrc = crcAt(si._crc.b, si._crc.at + 4 * folderCrcs++);

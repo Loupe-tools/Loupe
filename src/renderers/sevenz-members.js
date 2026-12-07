@@ -25,13 +25,18 @@
 //   unsupported  a method Loupe does not have (PPMd, zstd, …: named), a
 //                dictionary past the window, a folder past the coder caps
 //   encrypted    7z AES
-//   limit        the archive budget (bytes handed to the analysis) or the
-//                decode budget is spent, or the read ran out of time
+//   budget       the decode budget is spent (as a cabinet's member says)
+//   unpacktime   the read, or its folder's decoder, ran out of time (as a
+//                cabinet's member says)
+//   limit        the archive budget (bytes handed to the analysis) is
+//                spent, or the file list took too long to walk
 //   unreadable   the data is corrupt or cut short before the file
 //
 // The first two are known from the header and listed as skipped. Every
 // stop is one "analysis incomplete" row on the container, per kind (per
-// cause for `limit`: which budget, or time), naming the first file.
+// cause for a limit: which budget, or which clock), naming the first file.
+// A member whose folder stopped inside it reads as far as the stop (the
+// part the contents scan analysed, when the view opens it).
 //
 // Solid folders: members keep archive order, and the decoder of the folder
 // last read is kept with its position, so reading a folder's members in
@@ -44,6 +49,10 @@
 // BYTES, `ArchiveBudget.decoded`) counts the bytes handed to the analysis.
 // A read the decode budget cannot cover (what lies before it and the file)
 // or the archive budget cannot cover (the file) is refused before decoding.
+// A folder started again (its decoder dropped, or a file before its
+// position read) is decoded again from its start and charged again; what
+// that costs is counted on the decode budget (`again`), and a stop for the
+// decode budget says how much of it went there.
 // A folder that stops, whatever stopped it (damage, a budget, time), is not
 // decoded again in the load for the files past where it stopped: they say
 // why without decoding (`fd.dead`); the next folder is read.
@@ -65,9 +74,17 @@
 // the folder's last member or IDLE_MS without a read, and across every
 // archive at most SEVENZ_LIVE_BYTES of them, measured (`Codecs.footprint`:
 // the windows, tables and held inputs they really hold, at each yield and
-// after each read), the oldest other than the one reading dropped first.
-// Reads are one at a time across every archive, so a decoder is never
-// dropped in the middle of one.
+// after each read; the one reading counts at least the windows and held
+// inputs its folder declares, from the start of the read), the oldest
+// dropped first. Never dropped for room: the one reading, and the
+// decoders of the archives it is inside of (the containers whose members
+// the contents scan is analysing, `InnerFiles.active`, at most
+// INNER_MAX_DEPTH − 1 of them), whose next member is read as soon as the
+// scan inside comes back; nor for idleness while one of their members is
+// analysed. So at most INNER_MAX_DEPTH folders' decoders are held past
+// SEVENZ_LIVE_BYTES, each within the SEVENZ_MEMBER_* caps. Reads are one
+// at a time across every archive, so a decoder is never dropped in the
+// middle of one.
 //
 // Depends on: constants.js, src/codecs/, inner-files.js.
 // ════════════════════════════════════════════════════════════════════════════
@@ -77,6 +94,7 @@ const SevenZMembers = (() => {
   const YIELD_MS = 30;
   // A kept decoder not read again for this long is dropped (its archive
   // closed, or its scan stopped): a later read starts its folder again.
+  // (`SevenZMembers.IDLE_MS`, lowered by tests.)
   const IDLE_MS = 20000;
   // The limits read (PARSER_LIMITS; `SevenZMembers.limits` is replaced by
   // tests that lower them).
@@ -120,7 +138,10 @@ const SevenZMembers = (() => {
   /** A folder's stop known before decoding: { why, message, method } or
    *  null. */
   function staticStop(fd, bytes) {
-    const bad = SevenZFolder.check(spec(fd), codecOpts());
+    const info = {};
+    const bad = SevenZFolder.check(spec(fd), codecOpts(), info);
+    // What its decoder will hold: its windows and the inputs it holds.
+    fd.need = (info.windows || 0) + (info.held || 0);
     const names = methodsOf(fd).join(' + ');
     if (bad) {
       if (bad.method === 'AES') return { why: 'encrypted', message: 'encrypted with 7z AES-256; no password', method: 'AES' };
@@ -143,6 +164,9 @@ const SevenZMembers = (() => {
     encrypted: ['files in the 7-Zip archive are encrypted', 'info'],
     limit: ['the 7-Zip archive was unpacked only in part', 'info'],
   });
+  // The member's reason (InnerFiles.WHY) for a stop: a cabinet's words
+  // for the decode budget and for time.
+  const memberWhy = (why, cause) => (why !== 'limit' ? why : cause === 'decode' ? 'budget' : cause === 'time' ? 'unpacktime' : 'limit');
   // What stopped a `limit`: its row names it.
   const CAUSE = Object.freeze({
     archive: 'the archive budget (bytes of files unpacked for analysis) was spent',
@@ -160,22 +184,29 @@ const SevenZMembers = (() => {
       this.arc = arc;
       this.slot = slot;
       this.pos = 0;
+      // Below this the folder is decoded a second time (a start again).
+      this.redoTo = 0;
       this.readDeadline = readDeadline || 0;
       const run = this;
       // The codecs poll `signal.aborted` with their clock: the read's own
       // deadline, which moves on with each read of a kept decoder.
       this.signal = { get aborted() { return run.readDeadline > 0 && Date.now() > run.readDeadline; } };
       const fd = arc.layout.folders[slot];
+      this.need = fd.need || 0;
       const packs = fd.packs.map(([off, size]) => arc.bytes.subarray(off, off + size));
       this.stream = SevenZFolder.open(spec(fd), packs, codecOpts(arc.decodeBudget, this.signal, Date.now() + L().INNER_TIME_MS));
     }
     /** What its decoder holds, measured (not the archive's own bytes). */
     held() { return this.stream ? Codecs.footprint(this.stream, this.arc.bytes.buffer) : 0; }
-    /** Dropped after IDLE_MS without a read. */
+    /** Dropped after IDLE_MS without a read, unless one of its archive's
+     *  members is being analysed (the scan comes back for the next). */
     idle() {
       this.busy();
       if (typeof setTimeout !== 'function') return;
-      this._timer = setTimeout(() => this.drop(), IDLE_MS);
+      this._timer = setTimeout(() => {
+        if (this.stream && InnerFiles.holding(this.arc, L().INNER_MAX_DEPTH)) this.idle();
+        else this.drop();
+      }, api.IDLE_MS);
       if (this._timer && typeof this._timer.unref === 'function') this._timer.unref();
     }
     busy() {
@@ -191,20 +222,30 @@ const SevenZMembers = (() => {
     }
   }
 
+  /** The archives a read made now is inside of: those of the innermost
+   *  members the contents scan is analysing (INNER_MAX_DEPTH − 1). */
+  const pinned = () => InnerFiles.owners(Math.max(0, L().INNER_MAX_DEPTH - 1));
+
   /** While the kept decoders together hold more than SEVENZ_LIVE_BYTES,
-   *  measured, the oldest other than `current` is dropped (a read of its
-   *  folder starts it again). */
+   *  measured (`current`, the one reading, at least what its folder
+   *  declares), the oldest is dropped (a read of its folder starts it
+   *  again), except `current` and the decoders of the archives it is
+   *  inside of. Returns what they hold, all together. */
   function trim(current) {
-    const cap = L().SEVENZ_LIVE_BYTES;
-    const held = live.map((r) => r.held());
+    const P = L();
+    const cap = P.SEVENZ_LIVE_BYTES;
+    const keep = pinned();
+    const held = live.map((r) => (r === current ? Math.max(r.held(), r.need) : r.held()));
     let total = 0;
     for (const h of held) total += h;
     for (let i = 0; i < live.length && total > cap;) {
-      if (live[i] === current) { i++; continue; }
+      if (live[i] === current || keep.includes(live[i].arc)) { i++; continue; }
       total -= held[i];
       held.splice(i, 1);
       live[i].drop();
     }
+    if (total > api.peak) api.peak = total;
+    return total;
   }
 
   class Archive {
@@ -217,6 +258,7 @@ const SevenZMembers = (() => {
       this.run = null;
       this.opened = new Set();     // folders whose decoder has been started
       this.restarts = 0;           // starts of a folder started before
+      this.again = 0;              // decode budget charged decoding a folder again
       this.pulls = 0;              // reads of a folder's stream
       this.waits = 0;              // of them, reads that gave nothing yet
       this.yields = 0;             // times a read handed the thread back
@@ -232,7 +274,15 @@ const SevenZMembers = (() => {
 
     fail(why, message, path, cause) {
       this.say(why, (path ? path + ': ' : '') + message, cause);
-      return InnerFiles.stop(why, message);
+      return InnerFiles.stop(memberWhy(why, cause), message);
+    }
+
+    /** What a stop for the decode budget adds: how much of what it spent
+     *  went to decoding folders a second time. */
+    againText() {
+      const load = this.decodeBudget;
+      const n = load && load.again > 0 ? load.again : 0;
+      return n ? `; ${bytesText(n)} of what it spent went to decoding again folders Loupe started over (a decoder it had dropped, or a file before its decoder's place)` : '';
     }
 
     /** Member `index` (a stream of the layout), at most `cap` bytes. */
@@ -247,9 +297,16 @@ const SevenZMembers = (() => {
       const fd = this.layout.folders[st.folder];
       if (fd.stop) throw this.fail(fd.stop.why, fd.stop.message, path);
       // The folder stopped before this member's end: whatever stopped it,
-      // it is not decoded again in this load.
-      if (fd.dead && st.offset + st.size > fd.dead.pos) {
-        throw this.fail(fd.dead.why, `its folder stopped at byte ${fd.dead.pos.toLocaleString('en-US')} of its output, before this file's end (${fd.dead.message})`, path, fd.dead.cause);
+      // it is not decoded again in this load past that point. The member
+      // whose part was handed out when it stopped is read as far as the
+      // stop again: the part the contents scan analysed.
+      let want = st.size;
+      const dead = fd.dead && st.offset + st.size > fd.dead.pos ? fd.dead : null;
+      if (dead) {
+        if (dead.part !== st) {
+          throw this.fail(dead.why, `its folder stopped at byte ${dead.pos.toLocaleString('en-US')} of its output, before this file's end (${dead.message})`, path, dead.cause);
+        }
+        want = dead.pos - st.offset;
       }
       const limit = Number.isFinite(cap) && cap > 0 ? cap : P.INNER_MAX_FILE_BYTES;
       if (!(st.size <= limit)) throw InnerFiles.stop('size', `${st.size} bytes, over the ${Codecs.fmtSize(limit)} read here`);
@@ -261,37 +318,52 @@ const SevenZMembers = (() => {
       const from = run ? run.pos : 0;
       // The archive budget counts what is handed to the analysis: this file.
       const agg = this.archiveBudget && typeof this.archiveBudget.decoded === 'function' ? this.archiveBudget : null;
-      if (agg && agg.bytesLeft < st.size) {
+      if (agg && agg.bytesLeft < want) {
         const capB = typeof ArchiveBudget !== 'undefined' && ArchiveBudget._byteCap ? ArchiveBudget._byteCap() : P.MAX_AGGREGATE_DECOMPRESSED_BYTES;
         const of = `the archive budget of ${bytesText(capB)} for files unpacked from the opened file`;
-        throw this.fail('limit', agg.bytesLeft > 0 ? `${of} has ${bytesText(agg.bytesLeft)} left; this file is ${bytesText(st.size)}` : `${of} is spent`, path, 'archive');
+        throw this.fail('limit', agg.bytesLeft > 0 ? `${of} has ${bytesText(agg.bytesLeft)} left; this file is ${bytesText(want)}` : `${of} is spent`, path, 'archive');
       }
       // The decode budget counts what is decoded: what lies before it in
       // the folder (decoded only to get past it) and the file itself.
-      const need = st.offset - from + st.size;
+      const need = st.offset - from + want;
       const load = this.decodeBudget;
       if (load && load.remaining < need) {
         const left = load.reason || `the decode budget for the opened file has ${bytesText(load.remaining)} left`;
-        throw this.fail('limit', `${left}; reaching and reading this file decodes ${bytesText(need)}`, path, 'decode');
+        throw this.fail('limit', `${left}; reaching and reading this file decodes ${bytesText(need)}${this.againText()}`, path, 'decode');
       }
       if (st.size === 0) return new Uint8Array(0);
       // The read's deadline, set before the folder opens.
       const readDeadline = Date.now() + P.INNER_FILE_MS;
       if (!run) {
-        if (this.opened.has(st.folder)) this.restarts++;
-        this.opened.add(st.folder);
         run = new Run(this, st.folder, readDeadline);
+        if (this.opened.has(st.folder)) {
+          this.restarts++;
+          run.redoTo = fd.reached || 0;
+        }
+        this.opened.add(st.folder);
         this.run = run;
         live.push(run);
       } else run.readDeadline = readDeadline;
       run.busy();
+      // Room for what it will hold, before it grows.
+      trim(run);
       let last = Date.now();
-      const pull = (want) => {
+      const pull = (n) => {
         this.pulls++;
-        const c = run.stream.read(Math.min(SLICE, want));
+        const p0 = run.pos, u0 = load ? load.used : 0;
+        const c = run.stream.read(Math.min(SLICE, n));
         if (c !== null) {
           run.pos += c.length;
           if (!c.length) this.waits++;
+          if (run.pos > (fd.reached || 0)) fd.reached = run.pos;
+        }
+        // Decoding the folder a second time: what it cost, up to where the
+        // folder had been decoded before.
+        if (load && p0 < run.redoTo) {
+          const spent = load.used - u0;
+          const span = run.pos - p0;
+          const part = span > 0 ? Math.round(spent * Math.min(1, (run.redoTo - p0) / span)) : spent;
+          if (part > 0) { this.again += part; load.again = (load.again || 0) + part; }
         }
         return c;
       };
@@ -312,18 +384,18 @@ const SevenZMembers = (() => {
       }
       // Grown as bytes come, not allocated at the declared size: a size
       // the stream does not hold costs what it does hold.
-      let out = new Uint8Array(Math.min(st.size, 1 << 20));
+      let out = new Uint8Array(Math.min(want, 1 << 20));
       let n = 0, crc = 0;   // the CRC as the bytes come, so no pass over them at the end
-      while (n < st.size) {
-        const c = pull(st.size - n);
+      while (n < want) {
+        const c = pull(want - n);
         if (c === null) {
           const stop = this._stopped(run, path, st, n);
-          if (n > 0) return out.subarray(0, n);
+          if (n > 0) return this._part(out, n);
           throw stop;
         }
         if (c.length) {
           if (n + c.length > out.length) {
-            const grown = new Uint8Array(Math.min(st.size, Math.max(n + c.length, 2 * out.length)));
+            const grown = new Uint8Array(Math.min(want, Math.max(n + c.length, 2 * out.length)));
             grown.set(out.subarray(0, n));
             out = grown;
           }
@@ -332,12 +404,18 @@ const SevenZMembers = (() => {
           if (agg) agg.decoded(c.length);
           if (st.crc !== null) crc = Codecs.crc32(c, 0, c.length, crc);
         }
-        if (n < st.size) {
+        if (n < want) {
           await pause();
           if (!run.stream) throw dropped();
         }
       }
       run.readDeadline = 0;
+      if (dead) {
+        // The part before the stop, as it came the first time.
+        run.drop();
+        this._sayCut(path, st, n, dead.why, dead.message, dead.cause);
+        return this._part(out, n);
+      }
       // The folder's last member read: its decoder is not needed again.
       if (index >= fd.firstStream + fd.numStreams - 1) run.drop();
       else {
@@ -348,6 +426,16 @@ const SevenZMembers = (() => {
         this.say('crc', `${path}: Loupe analysed the bytes that unpacked`);
       }
       return out;
+    }
+
+    /** The first `n` bytes of `out`, in a buffer of their own. */
+    _part(out, n) { return n === out.length ? out : out.slice(0, n); }
+
+    /** Says that `n` bytes of the member at `st` came out before its
+     *  folder stopped, and were analysed. */
+    _sayCut(path, st, n, why, message, cause) {
+      this.say(why === 'unreadable' ? 'cut' : why,
+        `${path}: ${n.toLocaleString('en-US')} of its ${st.size.toLocaleString('en-US')} bytes came out and were analysed; the rest was not (${message})`, cause);
     }
 
     /** The stop of a folder's stream, met `n` bytes into the member at
@@ -370,7 +458,7 @@ const SevenZMembers = (() => {
       } else {
         message = err.message;
         switch (err.code) {
-          case 'budget': why = 'limit'; cause = 'decode'; break;
+          case 'budget': why = 'limit'; cause = 'decode'; message += this.againText(); break;
           case 'time':
             why = 'limit'; cause = 'time';
             message = byRead ? `out of time: ${Math.round(P.INNER_FILE_MS / 1000)} s for one file`
@@ -381,10 +469,9 @@ const SevenZMembers = (() => {
           default: break;
         }
       }
-      if (!fd.dead || at < fd.dead.pos) fd.dead = { pos: at, why, message, cause };
+      if (!fd.dead || at < fd.dead.pos) fd.dead = { pos: at, why, message, cause, part: n > 0 ? st : null };
       if (n > 0) {
-        this.say(why === 'unreadable' ? 'cut' : why,
-          `${path}: ${n.toLocaleString('en-US')} of its ${st.size.toLocaleString('en-US')} bytes came out and were analysed; the rest was not (${message})`, cause);
+        this._sayCut(path, st, n, why, message, cause);
         return null;
       }
       return this.fail(why, message, path, cause);
@@ -432,6 +519,7 @@ const SevenZMembers = (() => {
       }
       const index = f.stream;
       const e = InnerFiles.entry(path, f.size, () => arc.read(index, path));
+      e.owner = arc;
       out.push(e);
     }
     for (const [why, s] of stops) {
@@ -445,7 +533,8 @@ const SevenZMembers = (() => {
     return out;
   }
 
-  const api = { list, SLICE, YIELD_MS, _live: live, limits: () => PARSER_LIMITS };
+  // `peak`: the most the decoders held together at a trim (for tests).
+  const api = { list, SLICE, YIELD_MS, IDLE_MS, _live: live, peak: 0, limits: () => PARSER_LIMITS };
   return api;
 })();
 
