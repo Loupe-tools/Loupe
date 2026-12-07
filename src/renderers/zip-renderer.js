@@ -1210,7 +1210,10 @@ class ZipRenderer {
     const entries = [];
     const links = [];
     zip.forEach((path, entry) => {
-      const e = { path, dir: entry.dir };
+      // The name as the archive wrote it (JSZip lists `../../a.sh` as
+      // `a.sh`): the checks on names read that one.
+      const raw = typeof entry.unsafeOriginalName === 'string' && entry.unsafeOriginalName !== path ? entry.unsafeOriginalName : null;
+      const e = raw ? { path: raw, listed: path, dir: entry.dir } : { path, dir: entry.dir };
       entries.push(e);
       // A symbolic link (Unix file type in the mode): unzip and macOS's
       // Archive Utility create it, so its target is where a later entry
@@ -1371,10 +1374,12 @@ class ZipRenderer {
     const traversalEntries = ZipRenderer._findTraversalEntries(entries);
     if (traversalEntries.length) {
       const cap = 40;
+      const listedAs = new Map(entries.filter(e => e.listed).map(e => [e.path, e.listed]));
       for (const t of traversalEntries.slice(0, cap)) {
-        const note = t.kind === 'symlink-traversal'
+        const note = (t.kind === 'symlink-traversal'
           ? `symbolic link target escapes archive root → ${t.target}`
-          : (t.kind === 'absolute-path' ? 'absolute path inside archive' : 'parent-dir traversal in entry name');
+          : (t.kind === 'absolute-path' ? 'absolute path inside archive' : 'parent-dir traversal in entry name'))
+          + (listedAs.has(t.path) ? `; listed as ${listedAs.get(t.path)}` : '');
         pushIOC(f, {
           type: IOC.FILE_PATH,
           url: t.path,
