@@ -150,12 +150,14 @@ const ExeContents = (() => {
   // Detections that a few header bytes make: in any listed piece they
   // count from EXE_RESOURCE_MIN_BYTES only.
   const WEAK_IDS = new Set(['pgp', 'x509']);
-  // The order the contents scan reaches them in: archives, then programs,
-  // scripts and documents (text too), then other recognised formats
-  // (images, keys, databases, logs), opaque data last.
+  // The order the contents scan reaches what a program carries in, by
+  // kind, whoever listed it: programs, scripts and documents (text too)
+  // first, then archives, then other recognised formats (images, keys,
+  // databases, logs) and files whose kind is not known before they are
+  // read, opaque data last.
   const ARCHIVE_IDS = new Set(['zip', 'jar', 'msix', 'browserext', 'npm', 'rar', 'sevenz', 'cab', 'iso', 'dmg', 'pkg', 'msi', 'gzip', 'bzip2', 'xz', 'zstd']);
   const OTHER_IDS = new Set(['image', 'pgp', 'x509', 'sqlite', 'evtx', 'pcap', 'plist', 'ics', 'json', 'csv']);
-  const rankOf = (kind) => (ARCHIVE_IDS.has(kind) ? 0 : kind === 'data' ? 3 : OTHER_IDS.has(kind) ? 2 : 1);
+  const rankOf = (kind) => (kind === 'data' ? 3 : !kind || kind === 'unknown' || OTHER_IDS.has(kind) ? 2 : ARCHIVE_IDS.has(kind) ? 1 : 0);
   // Small pieces (under EXE_RESOURCE_MIN_BYTES) of one kind listed.
   const SMALL_KEEP = 64;
   // Stretches of bytes outside the image or between its structures one
@@ -208,6 +210,10 @@ const ExeContents = (() => {
   function detect(bytes, off, size) {
     const n = Math.max(0, Math.min(size, HEAD, bytes.length - off));
     if (n < 2) return null;
+    // gzip: its two magic bytes, then the one method it has (deflate) and
+    // flags whose reserved bits are clear. Two bytes alone are what any
+    // data can show.
+    if (bytes[off] === 0x1F && bytes[off + 1] === 0x8B) return gzipHead(bytes, off, n) ? { id: 'gzip', label: 'gzip-compressed data' } : null;
     if (typeof RendererRegistry !== 'undefined' && typeof RendererRegistry.makeContext === 'function') {
       let d = null;
       try {
@@ -226,6 +232,14 @@ const ExeContents = (() => {
     const s = (typeof BinaryOverlay !== 'undefined') ? BinaryOverlay.sniffMagic(bytes.subarray(off, off + Math.min(n, 32))) : null;
     const id = s ? SNIFF_ID[s.extHint] : null;
     return id ? { id, label: s.label } : null;
+  }
+  const gzipHead = (bytes, off, n) => n >= 10 && bytes[off] === 0x1F && bytes[off + 1] === 0x8B && bytes[off + 2] === 8 && (bytes[off + 3] & 0xE0) === 0;
+  // A content detection a piece the listing found no format in does not
+  // take (src/render-route.js): a weak magic, or gzip's two magic bytes
+  // without the rest of its header.
+  function weakDecision(id, bytes) {
+    if (WEAK_IDS.has(id)) return true;
+    return id === 'zip' && !!bytes && bytes.length >= 2 && bytes[0] === 0x1F && bytes[1] === 0x8B && !gzipHead(bytes, 0, bytes.length);
   }
   const SNIFF_ID = Object.freeze({
     '.exe': 'pe', '.elf': 'elf', '.macho': 'macho', '.zip': 'zip', '.7z': 'sevenz', '.rar': 'rar', '.gz': 'gzip',
@@ -382,8 +396,8 @@ const ExeContents = (() => {
   // OBJECT IDENTIFIER 1.2.840.113549.1.7.2 (PKCS #7 SignedData).
   const SIGNED_DATA = [0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02];
 
-  // The Certificate Table, entry by entry. Each entry the lengths
-  // delimit (a length of at least 8 that fits the table) loses its
+  // The Certificate Table, entry by entry, as its lengths delimit it.
+  // Each entry (a length of at least 8 that fits the table) loses its
   // 8-byte header (`headers`), whatever its revision or type say, and its
   // body is listed from its own first byte (`unsigned`), except the
   // Authenticode signature: the first entry, of type PKCS_SIGNED_DATA,
@@ -396,29 +410,46 @@ const ExeContents = (() => {
   // body's structure are no signature (`stuffed`) unless they are zeros.
   // A length that does not fit (under 8, or past the table) ends the
   // walk: the rest of the table, less that header, is one piece.
-  // Eight bytes are an entry's header when its revision (1.0 or 2.0) and
-  // type (1 to 4) read, or when a file starts after them and not at
-  // them; otherwise the walk ends there and the rest, from those bytes,
-  // is one piece (data written after the entries, not an entry).
-  // { cuts, stuffed, headers, unsigned, rest: [[s, e], …] }.
+  // Eight bytes whose revision (1.0 or 2.0) and type (1 to 4) do not read
+  // may as well be the first bytes of data written after the entries:
+  // neither reading is sure, and no magic decides between them. The walk
+  // goes on as the lengths say, and where a file's magic or text starts
+  // at such bytes, the rest of the table from them is listed too (`raw`;
+  // once, at the first such place: a file that starts later is inside
+  // that piece). The walk reads at most CERT_ENTRIES_MAX entries; the rest
+  // of the table, less the next 8 bytes, is then one piece (`past`), the
+  // walk's end is said (`capped`), and those 8 bytes are read as above.
+  // { cuts, stuffed, headers, unsigned, raw, past: [[s, e], …], capped }.
   const CERT_ENTRIES_MAX = 4096;
+  const CERT_HEADER = 'the header of a certificate entry no signature was read from';
   function signature(bytes, pe) {
-    const out = { cuts: [], stuffed: [], headers: [], unsigned: [], rest: [] };
+    const out = { cuts: [], stuffed: [], headers: [], unsigned: [], raw: [], past: [], capped: 0 };
     const dd = pe && Array.isArray(pe.dataDirectories) ? pe.dataDirectories[4] : null;
     if (!dd || !(dd.rva > 0) || !(dd.size > 0)) return out;
     const start = dd.rva >>> 0;
     const limit = Math.min(bytes.length, start + (dd.size >>> 0));
     const read = Array.isArray(pe.certificates) && pe.certificates.length > 0;
-    let p = start;
+    const minBlob = lim('EXE_RESOURCE_MIN_BYTES', 16 * 1024);
+    // A file's magic (a weak one from EXE_RESOURCE_MIN_BYTES only, as in
+    // any piece) or text at `q`.
+    const fileAt = (q) => {
+      const size = limit - q;
+      if (size < MIN_PIECE) return false;
+      const d = detect(bytes, q, Math.min(size, 4096));
+      return d ? !(WEAK_IDS.has(d.id) && size < minBlob) : !!textKind(bytes, q, size);
+    };
+    let p = start, raw = false;
     for (let n = 0; p + 8 <= limit; n++) {
       const len = u32le(bytes, p);
       const rev = u16le(bytes, p + 4), type = u16le(bytes, p + 6);
       const body = p + 8;
       const reads = (rev === 0x0100 || rev === 0x0200) && type >= 1 && type <= 4;
       const signed = p === start && read && type === 2;
-      const head = (q) => detect(bytes, q, Math.min(limit - q, 4096));
-      if (n >= CERT_ENTRIES_MAX || (!reads && !signed && !(body < limit && head(body) && !head(p)))) {
-        out.rest.push([p, limit]);
+      if (!reads && !signed && !raw && fileAt(p)) { out.raw.push([p, limit]); raw = true; }
+      if (n >= CERT_ENTRIES_MAX) {
+        out.capped = n;
+        out.headers.push([p, body]);
+        if (limit > body) out.past.push([body, limit]);
         break;
       }
       if (len < 8 || p + len > limit) {
@@ -612,45 +643,114 @@ const ExeContents = (() => {
     return { gaps: out, untrusted: said };
   }
 
-  // Mach-O: the header, each load command the parser walked (to its own
-  // `cmdsize`; `sizeofcmds` covers nothing past them), every segment's
-  // file bytes, and of the code signature what Loupe's code-signature
-  // reader reads (`codeSignatureBlobs`). Offsets are the slice's
-  // (`mo.baseOffset`). What is left before `end`, as [s, e, label].
+  // Mach-O: the header, each load command the parser walked as far as
+  // its kind holds (`loadCommandEnd`) and never past `sizeofcmds`, every
+  // segment's file bytes, and of the code signature what Loupe's
+  // code-signature reader reads (`codeSignatureBlobs`). Offsets are the
+  // slice's (`mo.baseOffset`). What is left before `end`, as [s, e,
+  // label].
   function machoGaps(bytes, mo, end) {
     if (!mo || !(end > 0)) return [];
     const base = mo.baseOffset >>> 0;
-    const covered = [[base, base + (mo.magic === 0xFEEDFACF ? 32 : 28)]];
-    for (const lc of Array.isArray(mo.loadCommands) ? mo.loadCommands : []) if (lc && lc.cmdsize > 0 && lc.offset >= base) covered.push([lc.offset, lc.offset + lc.cmdsize]);
+    const hdr = mo.magic === 0xFEEDFACF ? 32 : 28;
+    const le = u32le(bytes, base) === 0xFEEDFACE || u32le(bytes, base) === 0xFEEDFACF;
+    const cmdsAt = base + hdr, cmdsEnd = cmdsAt + (mo.sizeofcmds >>> 0);
+    const covered = [[base, base + hdr]];
+    for (const lc of Array.isArray(mo.loadCommands) ? mo.loadCommands : []) {
+      if (!lc || !(lc.cmdsize > 0) || lc.offset < cmdsAt || lc.offset >= cmdsEnd) continue;
+      for (const [s, e] of loadCommandSpans(bytes, lc, le)) if (Math.min(e, cmdsEnd) > s) covered.push([s, Math.min(e, cmdsEnd)]);
+    }
     for (const g of Array.isArray(mo.segments) ? mo.segments : []) if (g && g.filesize > 0) covered.push([base + g.fileoff, base + g.fileoff + g.filesize]);
     const cs = mo.codeSignature;
-    if (cs && cs.datasize > 0) for (const r of codeSignatureBlobs(bytes, base + (cs.dataoff >>> 0), cs.datasize >>> 0)) covered.push(r);
-    return subtract(base, Math.min(end, bytes.length), union(covered)).map(([s, e]) => [s, e, 'covered by no segment, load command or code signature']);
+    const csAt = cs ? base + (cs.dataoff >>> 0) : 0, csEnd = cs ? csAt + (cs.datasize >>> 0) : 0;
+    if (cs && cs.datasize > 0) for (const r of codeSignatureBlobs(bytes, csAt, cs.datasize >>> 0, mo.codeSignatureInfo)) covered.push(r);
+    return subtract(base, Math.min(end, bytes.length), union(covered)).map(([s, e]) => [s, e,
+      s >= cmdsAt && s < cmdsEnd ? 'in the load commands, past what a command of its kind holds'
+        : s >= csAt && s < csEnd ? 'in the code signature, not read by Loupe\'s code-signature reader'
+          : 'covered by no segment, load command or code signature']);
+  }
+
+  // What a load command holds, by its kind: a command of fixed size its
+  // standard size; a segment its header and the section headers it
+  // counts; a build version its tools; a command that names a library,
+  // a dynamic linker or a path its fixed fields and the name, to its NUL.
+  // A command whose size its kind does not fix (a thread state, linker
+  // options, a kind Loupe does not know) covers its `cmdsize`. [[s, e]].
+  const LC_FIXED = Object.freeze({
+    0x02: 24, 0x03: 16, 0x0B: 80, 0x16: 16, 0x17: 12, 0x1B: 24, 0x28: 24, 0x2A: 16, 0x24: 16, 0x25: 16, 0x2F: 16, 0x30: 16, 0x21: 20, 0x2C: 24,
+    0x22: 48, 0x11: 40, 0x1A: 72, 0x31: 40, 0x1D: 16, 0x1E: 16, 0x26: 16, 0x29: 16, 0x2B: 16, 0x2E: 16, 0x33: 16, 0x34: 16, 0x36: 16,
+  });
+  // Commands that name something: { fixed size, where its name's offset is }.
+  const LC_NAMED = Object.freeze({
+    0x0C: 24, 0x0D: 24, 0x18: 24, 0x1F: 24, 0x20: 24, 0x23: 24, 0x0E: 12, 0x0F: 12, 0x27: 12, 0x1C: 12,
+    0x12: 12, 0x13: 12, 0x14: 12, 0x15: 12,
+  });
+  function loadCommandSpans(bytes, lc, le) {
+    const at = lc.offset, size = lc.cmdsize >>> 0;
+    const kind = (lc.cmd >>> 0) & 0x7FFFFFFF;
+    const rd = (p) => (le ? u32le(bytes, p) : ((bytes[p] << 24) | (bytes[p + 1] << 16) | (bytes[p + 2] << 8) | bytes[p + 3]) >>> 0);
+    const upto = (n) => [[at, at + Math.min(size, n)]];
+    if (kind === 0x01 || kind === 0x19) {
+      const n = lc.segment ? lc.segment.nsects >>> 0 : 0;
+      return upto(kind === 0x19 ? 72 + 80 * n : 56 + 68 * n);
+    }
+    if (kind === 0x32) return upto(24 + 8 * (at + 24 <= bytes.length ? rd(at + 20) : 0));
+    if (LC_FIXED[kind]) return upto(LC_FIXED[kind]);
+    const fixed = LC_NAMED[kind];
+    if (fixed) {
+      const out = upto(fixed);
+      const name = at + 12 <= bytes.length ? rd(at + 8) : 0;
+      if (name >= fixed && name < size) {
+        let q = at + name;
+        const stop = Math.min(at + size, bytes.length);
+        while (q < stop && bytes[q] !== 0) q++;
+        out.push([at + name, Math.min(stop, q + 1)]);
+      }
+      return out;
+    }
+    return [[at, at + size]];
   }
 
   // A Mach-O code signature as far as Loupe's code-signature reader
   // (macho-renderer.js `_parseCodeSignature`) reads it: the SuperBlob's
-  // header, the first 10 entries of its index, and each blob an entry
-  // names that is a code-signing blob (a code directory, requirements,
-  // entitlements, the CMS signature), to that blob's own length, inside
-  // the SuperBlob's length and the load command's size. A magic and a
-  // length alone cover 12 bytes. [[s, e], …].
+  // header and the first 10 entries of its index, and of each blob an
+  // entry names that is a code-signing blob, its magic and length, a code
+  // directory's fixed fields (44 bytes), the entitlements text it reads
+  // (to its NUL, at most 4 KiB), and a CMS signature to its own DER length
+  // when the reader got certificates out of it (`info.certificates`).
+  // Requirements and the rest of a blob are not read, whatever its length
+  // field says. Inside the SuperBlob's length and the load command's
+  // size. [[s, e], …].
   const CS_BLOBS = new Set([0xFADE0C02, 0xFADE0C01, 0xFADE0C00, 0xFADE7172, 0xFADE7171, 0xFADE7173, 0xFADE0B01]);
-  function codeSignatureBlobs(bytes, at, datasize) {
+  function codeSignatureBlobs(bytes, at, datasize, info) {
     const u32be = (p) => ((bytes[p] << 24) | (bytes[p + 1] << 16) | (bytes[p + 2] << 8) | bytes[p + 3]) >>> 0;
     if (at + 12 > bytes.length || u32be(at) !== 0xFADE0CC0) return [];
     const limit = Math.min(bytes.length, at + datasize, at + u32be(at + 4));
     if (limit < at + 12) return [];
     const out = [[at, at + 12]];
+    const certs = !!(info && Array.isArray(info.certificates) && info.certificates.length);
     const count = u32be(at + 8);
     for (let i = 0; i < Math.min(count, 10); i++) {
       const e = at + 12 + i * 8;
       if (e + 8 > limit) break;
       out.push([e, e + 8]);
       const b = at + u32be(e + 4);
-      if (b < at + 12 || b + 8 > limit || !CS_BLOBS.has(u32be(b))) continue;
+      if (b < at + 12 || b + 8 > limit) continue;
+      const magic = u32be(b);
+      if (!CS_BLOBS.has(magic)) continue;
       const len = u32be(b + 4);
-      if (len >= 8 && b + len <= limit) out.push([b, b + len]);
+      const end = len >= 8 && b + len <= limit ? b + len : limit;
+      out.push([b, b + 8]);
+      if (magic === 0xFADE0C02) out.push([b, Math.min(end, b + 44)]);
+      else if (magic === 0xFADE7172 && len > 8 && b + len <= limit) {
+        let q = b + 8;
+        const stop = Math.min(end, b + 8 + 4096);
+        while (q < stop && bytes[q] !== 0) q++;
+        out.push([b + 8, q]);
+      } else if (magic === 0xFADE0B01 && certs && len > 8 && b + len <= limit) {
+        const der = bytes[b + 8] === 0x30 ? derAt(bytes, b + 8, end) : null;
+        if (der) out.push([b + 8, der.end]);
+      }
     }
     return out;
   }
@@ -716,13 +816,23 @@ const ExeContents = (() => {
         const label = 'the PyInstaller archive';
         addPast(a.cookieOffset, a.cookieOffset + a.cookieSize, 'python', label);
         if (a.toc >= 0 && a.tocLen > 0) addPast(a.toc, a.toc + a.tocLen, 'python', label);
-        // The entries it lists as files, and the PYZ whose modules it
-        // read; a runtime option, dependency or symlink entry holds no
-        // data it reads.
-        const pyz = !!(py.pyz && Array.isArray(py.pyz.modules) && py.pyz.modules.length);
+        // The entries it lists as files; a runtime option, dependency or
+        // symlink entry holds no data it reads. Of a PYZ entry only the
+        // one it read modules from (another is listed where it lies): of
+        // a PYZ stored as it is, its header, its table of contents and
+        // each module that table lists (bytes no module takes are listed);
+        // a compressed one is read whole when it is inflated.
+        const inside = (s, e) => s >= a.offset && e <= a.cookieOffset;
+        const z = py.pyz && Array.isArray(py.pyz.modules) && py.pyz.modules.length ? py.pyz : null;
         for (const e of Array.isArray(py.entries) ? py.entries : []) {
-          if (!e || e.bad || !(e.stored > 0) || e.type === 'o' || e.type === 'd' || e.type === 'n' || (e.type === 'z' && !pyz)) continue;
-          if (e.offset >= a.offset && e.offset + e.stored <= a.cookieOffset) addPast(e.offset, e.offset + e.stored, 'python', label);
+          if (!e || e.bad || !(e.stored > 0) || e.type === 'o' || e.type === 'd' || e.type === 'n' || !inside(e.offset, e.offset + e.stored)) continue;
+          if (e.type !== 'z') { addPast(e.offset, e.offset + e.stored, 'python', label); continue; }
+          if (!z || e.offset !== z.offset) continue;
+          if (e.compressed || !(z.tocAt >= 12) || !(z.tocEnd > z.tocAt)) { if (e.compressed) addPast(e.offset, e.offset + e.stored, 'python', label); continue; }
+          const base = e.offset, end = e.offset + e.stored;
+          addPast(base, base + 12, 'python', label);
+          addPast(base + z.tocAt, Math.min(end, base + z.tocEnd), 'python', label);
+          for (const m of z.modules) if (m && !m.bad && m.length > 0) addPast(base + m.offset, Math.min(end, base + m.offset + m.length), 'python', label);
         }
       }
       // (A Nuitka onefile payload is named, not unpacked: it claims
@@ -823,7 +933,8 @@ const ExeContents = (() => {
       if (size > maxBytes && !e.skip) tooLarge.push(path);
       if (extra && extra.ownData) e.ownData = true;
       const kind = (extra && extra.kind) || 'data';
-      members.push({ entry: e, row, kind, rank: rankOf(kind) });
+      e.rank = rankOf(kind);
+      members.push({ entry: e, row, kind, rank: e.rank });
       return row;
     };
     const dispatchName = (n) => String(n).replace(/\./g, '_');
@@ -1012,9 +1123,10 @@ const ExeContents = (() => {
       if (end < bytes.length) regions.push([end, bytes.length, null]);
     }
     const cuts = [];
-    const sig = host.format === 'pe' ? signature(bytes, host.pe) : { cuts: [], stuffed: [], headers: [], unsigned: [], rest: [] };
+    const sig = host.format === 'pe' ? signature(bytes, host.pe) : { cuts: [], stuffed: [], headers: [], unsigned: [], raw: [], past: [], capped: 0 };
+    if (sig.capped) limits.push('more than ' + fmt(sig.capped) + ' entries in the certificate table: the rest of the table, past the first ' + fmt(sig.capped) + ', is listed as one piece');
     for (const c of sig.cuts) cuts.push([c[0], c[1], 'the Authenticode signature', null]);
-    for (const c of sig.headers) cuts.push([c[0], c[1], 'the header of a certificate entry no signature was read from', null]);
+    for (const c of sig.headers) cuts.push([c[0], c[1], CERT_HEADER, null]);
     const sym = host.format === 'pe' ? coffSymbols(bytes, host.pe) : null;
     for (const r of sym || []) cuts.push([r[0], r[1], 'the COFF symbol table', null]);
     for (const c of claims) cuts.push([c.start, c.end, c.label, c.by, c.path]);
@@ -1032,9 +1144,21 @@ const ExeContents = (() => {
     for (const [rs, re, rl, rp, rsrc, inImage] of regionList) {
       for (const [s, e] of subtract(rs, re, cutRanges, true)) pieces.push({ s, e, label: rl || null, path: rp || null, source: rsrc || null, inImage: !!inImage });
     }
+    // The certificate table read from bytes that do not read as an
+    // entry's header, as data written after the entries: the same bytes
+    // as the entries there, so only the other cuts are taken out.
+    if (sig.raw.length) {
+      const other = union(cuts.filter(c => c[2] !== CERT_HEADER).map(c => [c[0], c[1]]));
+      for (const [ws, we] of sig.raw) {
+        for (const [rs, re, , , , inImage] of regionList) {
+          const s0 = Math.max(ws, rs), e0 = Math.min(we, re);
+          if (e0 > s0) for (const [s, e] of subtract(s0, e0, other, true)) pieces.push({ s, e, label: null, path: null, source: null, inImage: !!inImage, certRaw: true });
+        }
+      }
+    }
     const inStuffed = (s) => sig.stuffed.some(([a, b]) => s >= a && s < b);
     const inUnsigned = (s) => sig.unsigned.some(([a, b]) => s >= a && s < b);
-    const inRest = (s) => sig.rest.some(([a, b]) => s >= a && s < b);
+    const inPast = (s) => sig.past.some(([a, b]) => s >= a && s < b);
     const keep = [];
     // Pieces go through the rules in the bytes' order; one too large to
     // analyse may split, its parts taken next.
@@ -1044,10 +1168,11 @@ const ExeContents = (() => {
     let cappedAt = 0;
     for (let next = 0; next < pieces.length || stack.length;) {
       const p = stack.length ? stack.pop() : pieces[next++];
-      const where = p.path || p.label || 'bytes past the image';
-      if (inStuffed(p.s)) p.label = 'after the Authenticode signature, inside its certificate entry';
+      if (p.certRaw) p.label = 'in the certificate table, read from bytes that do not read as an entry\'s header';
+      else if (inStuffed(p.s)) p.label = 'after the Authenticode signature, inside its certificate entry';
       else if (inUnsigned(p.s)) p.label = 'inside a certificate entry no signature was read from';
-      else if (inRest(p.s)) p.label = 'in the certificate table, where no entry reads';
+      else if (inPast(p.s)) p.label = 'in the certificate table, past the ' + fmt(sig.capped) + ' entries read';
+      const where = p.path || p.label || 'bytes past the image';
       const size = p.e - p.s;
       if (keep.length >= maxSeen && size >= MIN_PIECE) { cappedAt++; sayMany('more stretches of bytes', 'not looked at: past the ' + fmt(maxSeen) + ' a program\'s listing reads', p.s, size); continue; }
       const zeros = (p.inImage || size < MIN_PIECE) && allZero(bytes, p.s, p.e);
@@ -1132,13 +1257,16 @@ const ExeContents = (() => {
       g.sort((a, b) => b.row.size - a.row.size || a.entry.offset - b.entry.offset);
       const rest = g.slice(SMALL_KEEP);
       for (const m of rest) dropped.add(m);
-      const label = k === 'data' ? 'pieces of data' : k === 'text' ? 'pieces of text' : 'pieces detected as ' + ((typeof FileFormat !== 'undefined' && FileFormat.FORMAT_LABEL && FileFormat.FORMAT_LABEL[k]) || k);
-      said(fmt(rest.length) + ' more ' + label + ' under ' + fmt(minBlob) + ' bytes', null, rest.reduce((n, m) => n + m.row.size, 0), 'not listed: the ' + fmt(SMALL_KEEP) + ' largest of their kind are');
+      const label = k === 'data' ? 'pieces of data' : k === 'text' ? 'pieces of text' : k === 'gzip' ? 'pieces of gzip-compressed data' : 'pieces detected as ' + ((typeof FileFormat !== 'undefined' && FileFormat.FORMAT_LABEL && FileFormat.FORMAT_LABEL[k]) || k);
+      const what = fmt(rest.length) + ' more ' + label + ' under ' + fmt(minBlob) + ' bytes';
+      said(what, null, rest.reduce((n, m) => n + m.row.size, 0), 'not listed: the ' + fmt(SMALL_KEEP) + ' largest of their kind are');
+      // A kind that ranks above data: what was not analysed is said where
+      // the verdict says what was not read.
+      if (k !== 'data') limits.push(what + ' were not listed (the ' + fmt(SMALL_KEEP) + ' largest of their kind are)');
     }
     const kept = members.filter(m => !dropped.has(m));
-    // Archives first, then programs, scripts and documents, then other
-    // recognised formats, data last. Within each, the bytes' order; small
-    // pieces after the rest, largest first.
+    // By kind (`rankOf`). Within each, the bytes' order; small pieces
+    // after the rest, largest first.
     const isSmall = (m) => (m.entry.skip || m.row.size >= minBlob ? 0 : 1);
     kept.sort((a, b) => a.rank - b.rank || isSmall(a) - isSmall(b)
       || (isSmall(a) ? b.row.size - a.row.size : 0) || a.entry.offset - b.entry.offset);
@@ -1244,10 +1372,12 @@ const ExeContents = (() => {
         break;
       }
     }
-    // The readers' files first (each reader knows which of its files hold
-    // the program), then these: programs, other files, data.
+    // By kind, whoever listed the file (`rankOf`): programs, scripts and
+    // documents, archives, other formats, data. Among equals the readers'
+    // files first, in their readers' order, then the listing's own.
     const others = Array.isArray(findings._innerFiles) ? findings._innerFiles : [];
-    let all = others.concat(mine);
+    for (const e of others) if (e && e.rank === undefined) e.rank = rankOf(readerKind(e, bytes));
+    let all = byRank(others.concat(mine));
     const max = lim('EXE_MAX_MEMBERS', 2000);
     if (all.length > max) {
       analysisIncomplete(findings, 'the files it carries were listed only in part', fmt(all.length) + ' files; the first ' + fmt(max) + ' are listed for the contents scan', 'info');
@@ -1277,6 +1407,45 @@ const ExeContents = (() => {
     contents.total = all.length;
     if (contents.limits.length) analysisIncomplete(findings, 'what the program carries was read only in part', contents.limits.join('; '), 'info');
     return contents;
+  }
+
+  // What a reader's file is, for the order: what its reader knows of it
+  // (`kind`: its type in the reader's table), else what its bytes start
+  // with when they lie in the file as they are (`at`, an offset), else
+  // not known before it is read ('unknown').
+  function readerKind(e, bytes) {
+    if (e.kind) return e.kind;
+    if (e.scriptKind) return 'code';
+    const at = e.at, size = e.size;
+    if (Number.isFinite(at) && at >= 0 && size > 0 && at + size <= bytes.length) {
+      const d = detect(bytes, at, size);
+      if (d && !(WEAK_IDS.has(d.id) && size < lim('EXE_RESOURCE_MIN_BYTES', 16 * 1024))) return d.id;
+      return textKind(bytes, at, size) ? 'text' : 'data';
+    }
+    return 'unknown';
+  }
+  const OWN_SOURCES = new Set(['resource', 'overlay', 'slice']);
+  const isOwn = (e) => !!e && OWN_SOURCES.has(e.source);
+  const rankOfEntry = (e) => (e && Number.isFinite(e.rank) ? e.rank : rankOf('unknown'));
+  // Stable by rank; among equals the readers' files before the listing's.
+  function byRank(list) {
+    return list.map((e, i) => [rankOfEntry(e), isOwn(e) ? 1 : 0, i, e])
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]).map(t => t[3]);
+  }
+  // Put the files another reader found (the archives ZIP readers read in a
+  // program, src/render-route.js) into a program's list by their kind:
+  // after the files of their rank that readers listed, before the
+  // listing's own.
+  function place(list, add) {
+    const out = list.slice();
+    for (const a of add) {
+      if (a && a.rank === undefined) a.rank = rankOf(a.kind || 'unknown');
+      const r = rankOfEntry(a);
+      let i = out.findIndex(e => rankOfEntry(e) > r || (rankOfEntry(e) === r && isOwn(e)));
+      if (i < 0) i = out.length;
+      out.splice(i, 0, a);
+    }
+    return out;
   }
 
   // A universal Mach-O's regions past what is read: the parsed slice's
@@ -1327,7 +1496,7 @@ const ExeContents = (() => {
     return { regions, slices };
   }
 
-  return Object.freeze({ apply, list, detect, fatRegions, machoGaps, clean, signature, coffSymbols, textKind, SOURCE_LABEL, READER_LABEL, WEAK_IDS });
+  return Object.freeze({ apply, list, detect, place, weakDecision, fatRegions, machoGaps, clean, signature, coffSymbols, textKind, SOURCE_LABEL, READER_LABEL, WEAK_IDS });
 })();
 
 if (typeof window !== 'undefined') window.ExeContents = ExeContents;

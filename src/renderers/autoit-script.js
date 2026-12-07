@@ -1349,6 +1349,7 @@ const AutoItScript = (() => {
         const values = sc && sc.stringValues;
         if (values && values.length) {
           const st = InnerFiles.entry(stringsPath(n), 0, () => stringBytes(values, maxOut));
+          st.kind = 'text';
           code.add(st);
           to.push(st);
         }

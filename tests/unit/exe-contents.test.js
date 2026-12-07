@@ -270,16 +270,19 @@ test('the overlay: every size; padding and signatures said; a header that lies a
   const ov = (f._innerFiles || []).filter(e => e.source === 'overlay');
   assert.deepEqual(plain(ov.map(e => e.size)), [9000]);
   // A Certificate Table that points at a payload which is no
-  // WIN_CERTIFICATE does not hide it.
+  // WIN_CERTIFICATE does not hide it: its first 8 bytes do not read as an
+  // entry's header, so the table is read both ways, as data written there
+  // (the program, from its first byte) and as an entry (its body).
   const payload = Buffer.concat([DROPPED, rnd(1000, 11)]);
   const lie = P.pe(Object.assign({}, base, { overlay: payload, cert: Buffer.alloc(0) }));
   lie.bytes.writeUInt32LE(lie.overlayAt, 0x40 + 24 + 96 + 32);
   lie.bytes.writeUInt32LE(payload.length, 0x40 + 24 + 96 + 36);
   f = analyse(lie.bytes);
   const m = (f._innerFiles || []).filter(e => e.source === 'overlay');
-  assert.equal(m.length, 1);
-  assert.equal(m[0].size, payload.length);
-  assert.equal(f.exeInfo.contents.listed[0].what, 'PE Executable — in the certificate table, where no entry reads');
+  assert.deepEqual(plain(m.map(e => [e.offset - lie.overlayAt, e.size])), [[0, payload.length], [8, payload.length - 8]]);
+  const what = f.exeInfo.contents.listed.map(x => x.what);
+  assert.ok(what.includes('PE Executable — in the certificate table, read from bytes that do not read as an entry\'s header'), what.join(' | '));
+  assert.ok(what.some(w => /— inside a certificate entry no signature was read from$/.test(w)), what.join(' | '));
 });
 
 test('the COFF symbol table and what a reader claimed are not listed again', () => {

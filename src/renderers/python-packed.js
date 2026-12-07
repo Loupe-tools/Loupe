@@ -305,7 +305,12 @@ cffi _cffi_backend pycparser greenlet gevent eventlet tornado flask werkzeug its
     if (!PyMarshal.layoutOf(v)) { pyz.problems.push('the PYZ table of contents is marshalled by Python ' + v + ', which this reader does not know'); return pyz; }
     let toc;
     try {
-      toc = PyMarshal.loads(data, v, tocOff, data.length, { maxObjects: lim('PYI_MAX_PYZ_MODULES', 100_000) * 8 });
+      const r = PyMarshal.loads(data, v, tocOff, data.length, { maxObjects: lim('PYI_MAX_PYZ_MODULES', 100_000) * 8, span: true });
+      toc = r.value;
+      // Where its table of contents lies (what the program's listing
+      // leaves to this reader, src/exe-contents.js).
+      pyz.tocAt = tocOff;
+      pyz.tocEnd = r.end;
     } catch (err) {
       if (!err || err.name !== 'MarshalError') throw err;
       (err.limit ? out.limits : pyz.problems).push('the PYZ table of contents: ' + err.message);
@@ -667,6 +672,7 @@ cffi _cffi_backend pycparser greenlet gevent eventlet tornado flask werkzeug its
           out.set(h, 0); out.set(b.subarray(s.offset, s.offset + s.size), h.length);
           return out;
         }));
+        list[list.length - 1].kind = 'code';
       }
       return list;
     }
@@ -685,6 +691,13 @@ cffi _cffi_backend pycparser greenlet gevent eventlet tornado flask werkzeug its
       if (e.bad) entry = InnerFiles.unreadable(path, e.size);
       else if (isCode && !(sc && sc.kind === 'source')) entry = InnerFiles.entry(path, e.size, () => asPyc(entryData(b, e, maxOut), ver, magic));
       else entry = InnerFiles.entry(path, e.size, () => entryData(b, e, maxOut));
+      // What it is, for the order the contents scan reaches files in
+      // (src/exe-contents.js): its type in the table, or, stored as it
+      // is, its bytes in the file.
+      if (isCode) entry.kind = 'code';
+      else if (e.type === 'b') entry.kind = 'program';
+      else if (e.type === 'Z') entry.kind = 'zip';
+      else if (!e.bad && !e.compressed) entry.at = e.offset;
       const g = e.group;
       if (g === 'entry') buckets.entry.push(entry);
       else if (isCode) (buckets[g === 'stdlib' ? 'runtime' : g] || buckets.dependency).push(entry);
@@ -714,6 +727,7 @@ cffi _cffi_backend pycparser greenlet gevent eventlet tornado flask werkzeug its
             return isCode ? asPyc(d, ver, magic) : d;
           });
         }
+        if (isCode) entry.kind = 'code';
         (buckets[m.group] || buckets.dependency).push(entry);
       }
     }

@@ -338,16 +338,31 @@ test('an appended ZIP claims its entries and directory; a program between entrie
   assert.equal(ov[0].size, PAYLOAD.length);
   assert.ok(isPE(ov[0]));
   assert.match(said(f), /a ZIP archive, read as ZIP readers read it .*\| read by ZIP readers/);
-  // The archive goes before the pieces the program's listing found, so
-  // they cannot push it past the contents scan's limit.
+  // By kind: the program between the entries before the archive.
   RenderRoute._applyZip(f, r);
-  assert.deepEqual(plain(f._innerFiles.map(e => e.path)), ['[ZIP archive at byte ' + built.overlayAt + ']', ov[0].path]);
-  assert.ok(!f._innerFiles[0].carried);
-  // py2exe's modules are in the zip appended to it: that archive is the
-  // program's own.
+  assert.deepEqual(plain(f._innerFiles.map(e => e.path)), [ov[0].path, '[ZIP archive at byte ' + built.overlayAt + ']']);
+  assert.ok(!f._innerFiles[1].carried);
+  // A py2exe script resource alone does not make the archive the
+  // program's own: nothing ties it to the archive.
+  const py2exe = (imports) => ({ packer: 'py2exe', script: { offset: 1, size: 1 }, zipPath: '', python: '3.7', scripts: [{ name: 'main', own: true, imports }] });
   const r3 = RenderRoute._readZip({}, ab(built.bytes), { id: 'pe', via: 'magic' });
-  RenderRoute._applyZip(Object.assign(analyse(built.bytes, { claims: r3.claims }), { pythonInfo: { packer: 'py2exe', script: { offset: 1, size: 1 }, zipPath: '' } }), r3);
-  assert.equal(r3.members[0].carried, true);
+  RenderRoute._applyZip(Object.assign(analyse(built.bytes, { claims: r3.claims }), { pythonInfo: py2exe(['readme']) }), r3);
+  assert.ok(!r3.members[0].carried);
+  // Its modules are: the module its script imports, as compiled code of
+  // the Python it was read as. A name alone, or another version, is not.
+  const mod = B.pyc('3.7', B.marshal(B.code({ name: '<module>', filename: 'app.py' }), 'py38'));
+  const lib = (name, data) => {
+    const z = zip([{ name, data: Buffer.from(data) }]);
+    const b = P.pe(Object.assign({}, MANIFEST, { overlay: z })).bytes;
+    const rr = RenderRoute._readZip({}, ab(b), { id: 'pe', via: 'magic' });
+    RenderRoute._applyZip(Object.assign(analyse(b, { claims: rr.claims }), { pythonInfo: py2exe(['os.path', 'app']) }), rr);
+    return rr.members[0].carried === true;
+  };
+  assert.equal(lib('app/__init__.pyc', mod), true);
+  assert.equal(lib('app.pyc', mod), true);
+  assert.equal(lib('other.pyc', mod), false);
+  assert.equal(lib('app.pyc', Buffer.from('not compiled code, just text that names a module')), false);
+  assert.equal(lib('app.pyc', B.pyc('3.12', B.marshal(B.code({ name: '<module>' }), 'py311'))), false);
   // Without anything between: nothing listed.
   const z2 = zip([{ name: 'readme.txt', data: Buffer.from('read me first, please') }]);
   const b2 = P.pe(Object.assign({}, MANIFEST, { overlay: z2 })).bytes;
