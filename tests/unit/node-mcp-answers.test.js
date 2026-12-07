@@ -64,3 +64,16 @@ test('no answer asks the reader to use the page', { timeout: 300000 }, async () 
   assert.equal(through.isError, true);
   assert.match(through.text, /`[^`]*recursive-example\.zip` is a file: open it, then reach what it holds by id .*`\/recursive-L01\.zip`/);
 });
+
+test('sizes name their unit: a decoded layer counted in bytes is not "chars"', { timeout: 120000 }, async () => {
+  // The UTF-16LE layer is 148 bytes decoded, 74 characters of text.
+  const ov = await text('loupe_open', { path: 'pe/dotnet-loader.exe' });
+  assert.match(ov, /`\/@decoded:1` — 148 B decoded/);
+  assert.match(ov, /`\/@decoded:1#decoded` \(Decoded text, 74 chars\)/);
+  assert.doesNotMatch(ov, /148 chars/);
+  const art = await text('loupe_artifact', { path: 'pe/dotnet-loader.exe', id: '/@decoded:1' });
+  assert.match(art, /148 B decoded/);
+  // A layer whose decoder counted characters keeps them.
+  const ps = await text('loupe_open', { path: 'windows-scripts/ps-invoke-obfuscation.ps1', max_chars: 20000 });
+  assert.doesNotMatch(ps, / B decoded.*#decoded/);
+});

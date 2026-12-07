@@ -77,7 +77,7 @@ const LoupeReportSchema = (() => {
         label: S('loupe', { description: 'What Loupe calls this node: a format, "VBA module", "Decoded Base64 → text".' }),
         path: SN('file'),
         format: nullable(obj({ id: SN('loupe'), tag: SN('loupe'), label: S('loupe') })),
-        size: INTN,
+        size: Object.assign({}, INTN, { description: 'Bytes for a file and an embedded object; characters for a macro, a script and the reassembled script; for a decoded layer, what its decoder counted: the characters of its text, or the bytes it decoded.' }),
         hashes: nullable(obj({ md5: S('loupe'), sha1: S('loupe'), sha256: S('loupe') }, [])),
         analysis: obj({
           status: { enum: ['analysed', 'incomplete', 'part', 'skipped', 'pending'], description: '`incomplete`: analysed, but Loupe could not read part of it (its detections with category `incomplete` say what).' },

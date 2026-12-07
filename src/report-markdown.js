@@ -770,11 +770,24 @@ const LoupeReportMarkdown = (() => {
     return out.join('\n') + '\n';
   }
 
+  // A node's size in its unit (report-schema.js): bytes for a file and an
+  // embedded object, characters for a macro or a script. A decoded layer's
+  // is what its decoder counted: the characters of its text (then its body
+  // has as many), or the bytes it decoded (UTF-16 text reads as half as
+  // many characters; binary has no text body).
+  function sizeText(n) {
+    if (typeof n.size !== 'number' || !Number.isFinite(n.size)) return '';
+    if (n.kind === 'file') return bytes(n.size);
+    if (!n.size) return '';
+    if (n.kind === 'object') return bytes(n.size);
+    if (n.kind === 'decoded' && !n.bodies.some(b => b.length === n.size)) return bytes(n.size) + ' decoded';
+    return plural(n.size, 'char');
+  }
+
   function outlineLine(n, depth, idx) {
     const t = tag(n, idx);
     let s = '  '.repeat(depth) + '- ' + (t ? '**' + t + '** ' : '') + nodeTitle(n) + ' ' + code(n.id);
-    if (n.kind !== 'file' && n.size != null) s += ' — ' + plural(n.size, 'char');
-    else if (n.kind === 'file' && n.size != null && n.id !== '/') s += ' — ' + bytes(n.size);
+    if (n.id !== '/' && sizeText(n)) s += ' — ' + sizeText(n);
     // What set a member's verdict, followed down to where it was found.
     if (n.id !== '/' && n.verdict && n.verdict.drivers.length && rankOf(n.verdict.tier) >= RANK.medium) {
       s += ': ' + driverPhrase(followDriver(n.verdict.drivers[0], idx).leaf);
@@ -847,7 +860,7 @@ const LoupeReportMarkdown = (() => {
     const t = tag(n, idx);
     let s = '### ' + (t ? t + ' · ' : '') + nodeTitle(n) + ' · ' + code(n.id);
     const bits = [];
-    if (n.size != null) bits.push(n.kind === 'file' ? 'Size ' + bytes(n.size) : plural(n.size, 'character'));
+    if (sizeText(n)) bits.push(n.kind === 'file' ? 'Size ' + sizeText(n) : sizeText(n));
     if (n.id !== '/' && n.hashes && n.hashes.sha256) bits.push('SHA-256 ' + code(n.hashes.sha256));
     if (n.verdict && n.verdict.rendererTier && n.verdict.rendererTier !== n.verdict.tier) {
       bits.push('the format\'s own checks rate it ' + n.verdict.rendererTier);
