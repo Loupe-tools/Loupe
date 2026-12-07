@@ -381,16 +381,44 @@ const LoupeReportMarkdown = (() => {
     return r.type + '|' + v;
   }
 
-  // Whether `a` says nothing `b` does not: its text, or its text after a
-  // short label (`Pattern: `), is inside `b`'s. Loupe's rows, compared
-  // case-insensitively; short texts never count.
-  function mirrors(a, b) {
-    const x = String(a || '').toLowerCase();
-    const y = String(b || '').toLowerCase();
-    if (x === y) return true;
-    const k = x.indexOf(': ');
-    const core = k > 0 && k <= 24 ? x.slice(k + 2) : null;
-    return (x.length >= 12 && y.includes(x)) || (!!core && core.length >= 12 && y.includes(core));
+  // Rows that stand for others, by structure, never by what their text
+  // contains (a file writes text; it cannot write structure): a row
+  // stands for `d` when the analyser said `d` restates it (`restates` is
+  // its whole text), or when it is the same row again (type, text, note,
+  // origin). Same node and origin, and at least `d`'s severity. Returns
+  // Map(kept row → [rows it stands for]) and the rows left to write; a
+  // row folded is written into the one it is folded into, never dropped.
+  function foldRows(ranked, isRule) {
+    const same = (a, b) => a.type === b.type && a.text === b.text && (a.note || null) === (b.note || null);
+    const into = new Map();
+    ranked.forEach((d, i) => {
+      if (isRule(d)) return;
+      const t = ranked.find((o, j) => j !== i && !isRule(o) && (o.from || null) === (d.from || null)
+        && rankOf(o.severity) >= rankOf(d.severity)
+        && ((d.restates && o.text === d.restates && !(o.restates && o.restates === d.text)) || (same(o, d) && j < i)));
+      if (t) into.set(d, t);
+    });
+    const root = (d) => { const seen = new Set(); while (into.has(d) && !seen.has(d)) { seen.add(d); d = into.get(d); } return d; };
+    const folded = new Map();
+    const kept = [];
+    for (const d of ranked) {
+      const r = root(d);
+      if (r === d) { kept.push(d); continue; }
+      if (!folded.has(r)) folded.set(r, []);
+      folded.get(r).push(d);
+    }
+    return { kept, folded };
+  }
+
+  // What a kept row says of the rows folded into it.
+  function foldNote(d, list) {
+    if (!list || !list.length) return '';
+    const again = list.filter(x => x.text === d.text).length;
+    const pivots = list.filter(x => x.text !== d.text);
+    let s = '';
+    if (pivots.length) s += ' — also listed as ' + pivots.slice(0, 3).map(x => code(x.text, { max: 120 })).join(', ') + (pivots.length > 3 ? ' and ' + num(pivots.length - 3) + ' more' : '');
+    if (again) s += ' (listed ' + num(again + 1) + ' times)';
+    return s;
   }
 
   // YARA rules matched by the files inside a node, and where: rule → ids.
@@ -436,17 +464,15 @@ const LoupeReportMarkdown = (() => {
       }
     };
 
-    // Findings above info. A row another row of the node already says
-    // (an analyser's short pivot row beside its sentence) is left out, and
-    // the rule hits a file inside also had are one line: the same reason
-    // once.
+    // Findings above info. A pivot row the analyser made of one of its
+    // sentences, and a row listed twice, are written into the row they
+    // repeat (`foldRows`). A rule the node's own bytes matched that a file
+    // inside also matched is one line, which says both.
     const ranked = n.detections.filter(d => rankOf(d.severity) >= RANK.low)
       .map((d, i) => ({ d, i })).sort((a, b) => (rankOf(b.d.severity) - rankOf(a.d.severity)) || (a.i - b.i))
       .map(x => x.d);
     const isRule = (d) => d.type === 'YARA Match' && !!d.rule;
-    const dets = ranked.filter((d, i) => isRule(d) || d.note || !ranked.some((o, j) => j !== i && !isRule(o)
-      && (o.from || null) === (d.from || null) && rankOf(o.severity) >= rankOf(d.severity)
-      && mirrors(d.text, o.text) && (j < i || String(o.text).length > String(d.text).length)));
+    const { kept: dets, folded } = foldRows(ranked, isRule);
     const inside = n.kind === 'file' ? rulesInside(n) : new Map();
     const shared = dets.filter(d => isRule(d) && !d.from && inside.has(d.rule));
     const rows = dets.filter(d => !shared.includes(d)).map(d => {
@@ -457,14 +483,18 @@ const LoupeReportMarkdown = (() => {
       else line += code(d.text, { max: 400 });
       if (d.note) line += ' — ' + code(d.note, { max: 200 });
       if (d.from) line += ' — from ' + code(d.from);
-      return line;
+      return line + foldNote(d, folded.get(d));
     });
     if (shared.length) {
       const where = [];
       for (const d of shared) for (const id of inside.get(d.rule)) if (!where.includes(id)) where.push(id);
-      const line = '- **' + shared[0].severity + '** also matched by the file' + (where.length === 1 ? '' : 's') + ' inside '
+      // The rule matched this file's own bytes: that is said as this
+      // file's, whatever the file inside matched (a member does not
+      // explain a hit in bytes outside it).
+      const line = '- **' + shared[0].severity + '** YARA rule' + (shared.length === 1 ? ' ' : 's ') + shared.map(d => ident(d.rule)).join(', ')
+        + ' matched this file\'s own bytes; the file' + (where.length === 1 ? '' : 's') + ' inside '
         + where.slice(0, 3).map(id => code(id)).join(', ') + (where.length > 3 ? ' and ' + num(where.length - 3) + ' more' : '')
-        + ' (its findings say what each rule means): YARA rule' + (shared.length === 1 ? ' ' : 's ') + shared.map(d => ident(d.rule)).join(', ');
+        + ' matched ' + (shared.length === 1 ? 'it' : 'them') + ' too (' + (where.length === 1 ? 'its' : 'their') + ' findings say what each rule means)';
       // In severity order, where the highest of them sits.
       let at = rows.length;
       for (let i = 0, k = 0; i < dets.length; i++) {
@@ -843,24 +873,20 @@ const LoupeReportMarkdown = (() => {
       else if (tier === 'low') out.push('**Why:** nothing Loupe checks for was found in what it could read, but it could not read all of this file:');
       else out.push('**Why**');
       out.push('');
-      const seen = new Set();
-      const said = [];
-      let shown = 0;
-      let merged = 0;
-      // A rule the file matched that a file inside it matched too: the
-      // line that says where is enough.
-      const innerRules = new Set();
-      for (const d of drivers) {
-        const f = followDriver(d, idx);
-        if (f.hops.length && f.leaf.source === 'yara') innerRules.add(f.leaf.label);
+      // Each driver is a line, or is written into the line of the driver
+      // it repeats, by structure only (never because its text holds
+      // another's): the file's own hit of a rule a file inside also
+      // matched goes into that file's line; a pivot row its analyser made
+      // of a finding (`restates`) into the finding's; the same line twice
+      // into the first; an indicator into the line that names its value.
+      // A driver written into another is counted with it, never dropped.
+      const ownRows = [];
+      for (const e of idx.order) {
+        if (e.node === r || (e.owner === r && e.node.kind !== 'file')) for (const x of e.node.detections) ownRows.push(x);
       }
-      for (const d of drivers) {
-        if (shown >= WHY_MAX) break;
-        if (d.source === 'yara' && innerRules.has(d.label)) { merged++; continue; }
-        if ((d.source === 'finding' || d.source === 'reason') && said.some(x => mirrors(d.label, x))) { merged++; continue; }
-        // An indicator a reason already shown names.
-        if (indicatorAt(d, idx) && String(d.label).length >= 3 && said.some(x => String(x).includes(String(d.label)))) { merged++; continue; }
-        if (d.source === 'finding' || d.source === 'reason') said.push(d.label);
+      const rowOf = (d) => (d.source === 'finding' ? ownRows.find(x => x.type !== 'YARA Match'
+        && (d.label === x.text || d.label === x.type + ': ' + x.text || (!!x.note && d.label === x.note + ': ' + x.text))) || null : null);
+      const entries = drivers.map((d) => {
         const { leaf, hops } = followDriver(d, idx);
         let s = '- **' + leaf.severity + '**: ' + driverPhrase(leaf, idx);
         // Where: the part it came from (a decoded layer, an object), in
@@ -871,10 +897,55 @@ const LoupeReportMarkdown = (() => {
           s += ' — in ' + nodeTitle(where[0]) + ' ' + code(where[0].id);
           if (where.length > 1) s += ', inside ' + where.slice(1).map(nodeTitle).join(', inside ');
         }
-        if (seen.has(s)) continue;
-        seen.add(s);
-        out.push(s);
+        return { d, leaf, hops, s, row: rowOf(d), into: null, also: [] };
+      });
+      entries.forEach((e, i) => {
+        const d = e.d;
+        const earlier = (f) => entries.find((x, j) => x !== e && f(x, j));
+        let t = null;
+        if (d.source === 'yara' && !d.node) {
+          t = earlier(x => x.hops.length > 0 && x.leaf.source === 'yara' && x.leaf.label === d.label);
+          if (t) e.say = ' — this file\'s own bytes matched the rule too';
+        }
+        if (!t && e.row && e.row.restates) {
+          t = earlier(x => (x.d.source === 'finding' || x.d.source === 'reason') && (x.d.label === e.row.restates || (x.row && x.row.text === e.row.restates)));
+          if (t) e.say = ' — also listed as ' + code(d.label, { max: 120 });
+        }
+        if (!t) {
+          t = earlier((x, j) => j < i && x.s === e.s);
+          if (t) e.say = ' (listed twice)';
+        }
+        if (!t) {
+          const ind = indicatorAt(d, idx);
+          if (ind && String(d.label).length >= 3) {
+            t = earlier((x, j) => j < i && (x.d.source === 'finding' || x.d.source === 'reason') && !indicatorAt(x.d, idx) && String(x.d.label).includes(String(d.label)));
+            if (t) e.say = ' — its value is also a ' + plain(ind.type) + ' indicator rated ' + plain(d.severity || ind.severity);
+          }
+        }
+        e.into = t;
+      });
+      const top = (e) => { const seen = new Set(); while (e.into && !seen.has(e)) { seen.add(e); e = e.into; } return e; };
+      let shown = 0;
+      let merged = 0;
+      const lines = [];
+      for (const e of entries) {
+        if (e.into) continue;
+        if (shown >= WHY_MAX) break;
+        e.shown = true;
+        lines.push(e);
         shown++;
+      }
+      for (const e of entries) {
+        if (!e.into) continue;
+        const t = top(e);
+        if (!t.shown) continue;
+        t.also.push(e.say);
+        merged++;
+      }
+      for (const e of lines) {
+        const twice = e.also.filter(x => x === ' (listed twice)').length;
+        const rest = e.also.filter(x => x !== ' (listed twice)');
+        out.push(e.s + Array.from(new Set(rest)).join('') + (twice ? ' (listed ' + num(twice + 1) + ' times)' : ''));
       }
       const more = (r.verdict.driverCount || drivers.length) - shown - merged;
       if (more > 0) out.push('- and ' + plural(more, 'more reason') + (o.moreAt || ', in the evidence below.'));

@@ -251,7 +251,7 @@ const LoupeReport = (() => {
   function detectionRow(ctx, r, from) {
     const yara = r.type === IOC.YARA;
     const value = r.url != null ? r.url : r.value;
-    return {
+    const row = {
       type: r.type,
       severity: sev(r.severity),
       rule: yara ? clip(ctx, r._yaraRuleName || r.ruleName || null) : null,
@@ -262,6 +262,12 @@ const LoupeReport = (() => {
       note: clip(ctx, r.note || null),
       from: from || null,
     };
+    // A pivot row the analyser made of one of its findings (a host
+    // permission beside the sentence about it): the finding's text, which
+    // the Summary may let it stand for. Only the analyser says so; text
+    // that merely contains another row's never does.
+    if (!yara && typeof r._restates === 'string' && r._restates) row.restates = clip(ctx, r._restates);
+    return row;
   }
 
   function indicatorRow(ctx, r, from) {

@@ -430,22 +430,54 @@ test('the reading convention names the lines Loupe writes inside a decoded layer
   assert.ok(marks >= 4, 'the decoders that write the marker');
 });
 
-test('the same reason once on the first screen and in a node', () => {
-  const ext = { risk: 'medium', externalRefs: [pattern('Broad host permission: <all_urls> — reads every page', 'high'), yara('Shared_Rule', 'medium', 'A rule the member matches too')],
-    interestingStrings: [ioc(IOC.PATTERN, 'host permission: <all_urls>', 'high')] };
+test('the same reason once on the first screen and in a node: by structure, and counted', () => {
+  // The analyser's pivot row says which sentence it restates.
+  const sentence = 'Broad host permission: <all_urls> — reads every page';
+  const ext = { risk: 'medium', externalRefs: [pattern(sentence, 'high'), yara('Shared_Rule', 'medium', 'A rule the member matches too')],
+    interestingStrings: [ioc(IOC.PATTERN, 'host permission: <all_urls>', 'high', { _restates: sentence })] };
   const mem = { risk: 'low', externalRefs: [yara('Shared_Rule', 'medium', 'A rule the member matches too')], interestingStrings: [] };
   Object.assign(ext, inner([member('bg.js', mem)]));
   const r = LoupeReport.build({ findings: ext, name: 'a.crx', format: { id: 'crx' } });
   const md = MD.render(r, {});
   const why = md.slice(md.indexOf('**Why**'), md.indexOf('## What is inside'));
-  assert.equal((why.match(/host permission: <all_urls>/g) || []).length, 1, why);
-  assert.equal((why.match(/Shared_Rule/g) || []).length, 1, why);
-  assert.match(why, /Shared_Rule\) — in Text `bg\.js`/);
+  assert.match(why, /`Broad host permission: <all_urls> — reads every page` — also listed as `Pattern: host permission: <all_urls>`/);
+  assert.equal((why.match(/- \*\*/g) || []).length, 2, why);
+  assert.match(why, /Shared_Rule\) — in Text `bg\.js`.* — this file's own bytes matched the rule too/);
+  assert.doesNotMatch(why, /more reason/);
   const node = md.slice(md.indexOf('### MEDIUM · '));
-  assert.match(node, /also matched by the file inside `\/bg\.js` .*YARA rule Shared_Rule/);
-  // Not a mirror: a short row, or one that says something else.
+  assert.match(node, /`Broad host permission: <all_urls> — reads every page` — also listed as `host permission: <all_urls>`/);
+  assert.match(node, /YARA rule Shared_Rule matched this file's own bytes; the file inside `\/bg\.js` matched it too/);
+  // Without the analyser's word, a row that another row's text holds is
+  // its own row, whatever the text says.
   const other = MD.render(LoupeReport.build({ findings: { risk: 'medium', externalRefs: [pattern('Exposed: abc', 'medium'), pattern('Exposed: abcdef long line', 'medium')], interestingStrings: [] }, name: 'b.crx', format: { id: 'crx' } }), {});
   assert.match(other, /`Exposed: abc`/);
+});
+
+test('a row whose text another row holds is never left out, on the first screen or in the evidence', () => {
+  // Rows a file can word: each one's text inside another's, at every
+  // severity, plus the same row twice. Every row is written, or written
+  // into the row it repeats; every driver is a line, written into one, or
+  // counted in "and N more".
+  const texts = ['Service modification: Targets Windows Services registry keys',
+    'Suspicious registry key: HKLM\\X\\' + 'A'.repeat(420) + ' Targets Windows Services registry keys',
+    'Credential harvesting: <foreignObject> contains password input field',
+    'Script: /* <foreignObject> contains password input field */',
+    'permission: webRequest', 'permission: webRequestBlocking'];
+  for (const sevs of [['high', 'high', 'critical', 'critical', 'medium', 'medium'], ['critical', 'high', 'high', 'critical', 'high', 'medium']]) {
+    const refs = texts.map((t, i) => pattern(t, sevs[i])).concat([pattern(texts[0], sevs[0])]);
+    const r = LoupeReport.build({ findings: { risk: 'critical', externalRefs: refs, interestingStrings: [] }, name: 'x.reg', format: { id: 'reg' } });
+    for (const budget of [Infinity, 64000]) {
+      const md = MD.render(r, { budget });
+      const ev = md.slice(md.indexOf('## Evidence'));
+      for (const t of texts) assert.ok(ev.includes('`' + t.slice(0, 300)), t.slice(0, 60) + ' in the evidence');
+      assert.match(ev, /\(listed 2 times\)/);
+      const why = md.slice(md.indexOf('**Why**'), md.indexOf('## What is inside'));
+      const lines = (why.match(/^- \*\*/gm) || []).length;
+      const more = /and (\d+) more reasons?/.exec(why);
+      const twice = (why.match(/\(listed (\d+) times\)/g) || []).length;
+      assert.equal(lines + (more ? Number(more[1]) : 0) + twice, r.root.verdict.driverCount, why);
+    }
+  }
 });
 
 test('a character position counts from 0, in the body\'s own characters, line breaks as the file wrote them', () => {

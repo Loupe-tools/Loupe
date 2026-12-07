@@ -107,12 +107,14 @@ test('the same reason once: a row and its mirror, a rule a file inside also matc
   const crx = await text('loupe_open', { path: 'browser-extensions/example.crx' });
   const why = crx.slice(crx.indexOf('**Why**'), crx.indexOf('## What is inside'));
   assert.match(why, /Broad host permission: <all_urls>/);
-  assert.doesNotMatch(why, /Pattern: host permission/);
+  // The pivot row the analyser made of the sentence is written into it.
+  assert.match(why, /^- \*\*high\*\*: `⚠ Broad host permission: <all_urls> — [^`]*` — also listed as `Pattern: host permission: <all_urls>`$/m);
+  assert.equal((why.match(/host permission: <all_urls>/g) || []).length, 2, 'one line for the host permission');
   const root = await text('loupe_artifact', { path: 'browser-extensions/example.crx', id: '/', max_chars: 6000 });
-  assert.equal(root.match(/host permission: <all_urls>/g).length, 1, 'one line for the host permission');
+  assert.equal(root.match(/^- .*host permission: <all_urls>/gm).length, 1, 'one line for the host permission');
   const pdf = await text('loupe_artifact', { path: 'pdf/attachment-dropper.pdf', id: '/' });
   const findings = pdf.slice(pdf.indexOf('**Findings**'), pdf.indexOf('**Indicators**'));
-  assert.match(findings, /- \*\*medium\*\* also matched by the file inside `\/invoice\.vbs` .*YARA rules Standalone_Script_Shell_Execution, Standalone_COM_Objects, Standalone_Download_Network_Indicators/);
+  assert.match(findings, /- \*\*medium\*\* YARA rules Standalone_Script_Shell_Execution, Standalone_COM_Objects, Standalone_Download_Network_Indicators matched this file's own bytes; the file inside `\/invoice\.vbs` matched them too/);
   assert.equal((findings.match(/Standalone_COM_Objects/g) || []).length, 1);
 });
 
@@ -168,7 +170,7 @@ test('loupe_search pages with offset, and says what each hit is in', { timeout: 
   // Each hit says what it is in.
   const v = await text('loupe_search', { path: 'pe/dotnet-loader.exe', query: 'dotnet-loader', in: 'values' });
   assert.match(v, /^- File Path indicator of `\/`: /m);
-  assert.match(v, /^- fact Version info \/ OriginalFilename of `\/`: /m);
+  assert.match(v, /^- fact Version info \/ `OriginalFilename` of `\/`: /m);
   assert.match(v, /^- name of `\/`: /m);
   const b = await text('loupe_search', { path: 'pe/dotnet-loader.exe', query: 'a.ps1', in: 'bodies' });
   assert.match(b, /^- text body `\/@decoded:1#decoded` at character \d+/m);
@@ -483,4 +485,29 @@ test('loupe_search: a hit\'s line is counted once per text, and a hit a body lon
   const whole = await madeText('loupe_search', 'rows.txt', many, { query: '[\\s\\S]+', regex: true, context: 400, max_chars: 200000 });
   assert.match(whole, /, [\d,]+ characters long: /);
   assert.ok(whole.length < 6000, String(whole.length));
+});
+
+test('a file cannot make a finding disappear by quoting it', { timeout: 300000 }, async () => {
+  const H = require('../helpers/mcp-hostile.js');
+  // A key path that ends in the text of the service finding, and a script
+  // comment that holds the text of the credential-harvesting one.
+  const cases = [
+    ['hide.reg', H.reg('HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\Updater\\' + 'A'.repeat(420) + ' Targets Windows Services registry keys'),
+      'Service modification: Targets Windows Services registry keys'],
+    ['hide.svg', H.svgScript('<foreignObject> contains password input field'),
+      'Credential harvesting: <foreignObject> contains password input field'],
+    ['hide2.svg', H.svgScript('Credential harvesting: <foreignObject> contains password input field and more'),
+      'Credential harvesting: <foreignObject> contains password input field'],
+  ];
+  for (const [file, bytes, finding] of cases) {
+    const open = await madeText('loupe_open', file, bytes);
+    const why = open.slice(open.indexOf('**Why'), open.indexOf('## What is inside'));
+    const more = /and (\d+) more reasons?/.exec(why);
+    // Shown on the first screen, or counted in "and N more".
+    assert.ok(why.includes(finding) || more, file + ': ' + why);
+    const art = await madeText('loupe_artifact', file, bytes, { id: '/' });
+    assert.ok(art.includes('`' + finding + '`'), file + ' loupe_artifact lists it: ' + art.slice(0, 1500));
+    const sum = await madeText('loupe_summary', file, bytes, { max_chars: 100000 });
+    assert.ok(sum.includes('`' + finding + '`'), file + ' the Summary lists it');
+  }
 });

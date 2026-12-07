@@ -406,6 +406,10 @@ class NpmRenderer {
         url: `hook ${h.name}: ${h.cmd}`,
         severity: h.sev,
       };
+      // A pivot of the hook's finding, when there is one: `_restates`
+      // names it (src/report-model.js).
+      const said = this._hookText(h);
+      if (said) ref._restates = said;
       const needle = `"${h.name}"`;
       const loc = locate(needle);
       if (loc) { ref._highlightText = needle; ref._sourceOffset = loc.offset; ref._sourceLength = loc.length; }
@@ -584,13 +588,13 @@ class NpmRenderer {
       if (h.sev === 'critical') {
         risks.push({
           sev: 'critical',
-          msg: `⚠ ${h.name} runs a download/eval primitive: ${this._truncate(h.cmd, 120)}`,
+          msg: this._hookText(h),
           highlight: `"${h.name}"`,
         });
       } else if (h.sev === 'high') {
         risks.push({
           sev: 'high',
-          msg: `⚠ ${h.name} hook reaches the network or writes files: ${this._truncate(h.cmd, 120)}`,
+          msg: this._hookText(h),
           highlight: `"${h.name}"`,
         });
       } else if (h.sev === 'medium') {
@@ -1322,6 +1326,14 @@ class NpmRenderer {
     let bin = '';
     for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
     return typeof btoa === 'function' ? btoa(bin) : '';
+  }
+
+  // The finding for a critical or high lifecycle hook (null for others);
+  // the hook's pivot row restates it.
+  _hookText(h) {
+    if (h.sev === 'critical') return `⚠ ${h.name} runs a download/eval primitive: ${this._truncate(h.cmd, 120)}`;
+    if (h.sev === 'high') return `⚠ ${h.name} hook reaches the network or writes files: ${this._truncate(h.cmd, 120)}`;
+    return null;
   }
 
   _truncate(s, n) {

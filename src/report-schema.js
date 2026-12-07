@@ -133,7 +133,8 @@ const LoupeReportSchema = (() => {
         text: S('mixed', { 'x-text-rule': 'loupe', description: 'Loupe\'s sentence, which may quote the file; for a YARA Match with a rule, the rule\'s description.' }),
         note: SN('mixed'),
         from: SN('loupe'),
-      }),
+        restates: Object.assign(SN('mixed'), { description: 'Set by the analyser on a pivot row it made of one of its findings: that finding\'s text, which this row restates.' }),
+      }, ['type', 'severity', 'rule', 'category', 'text', 'note', 'from']),
       indicator: obj({
         type: S('loupe', { description: 'An IOC.* type.' }),
         value: S('file'),
