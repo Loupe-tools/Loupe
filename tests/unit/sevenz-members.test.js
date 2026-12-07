@@ -646,6 +646,46 @@ function bcj2Split(data) {
   return { main: Uint8Array.from(main), call: Uint8Array.from(call), jump: Uint8Array.from(jump), rc: Uint8Array.from(rc.finish()) };
 }
 
+test('7z members: Deflate cut short or stopped below gives what it inflated before the stop, as 7-Zip writes it', async () => {
+  // pako keeps up to 64 KiB of output in its chunk; a stop used to drop
+  // it. 40,000 bytes of text, its Deflate cut at every 997th byte: the
+  // stream gives a prefix of the text, then 'truncated'; more of the
+  // text for more of the stream, nothing past what came in.
+  const text = Uint8Array.from(Buffer.from('line of text for the deflate stream, number '.repeat(1000).slice(0, 40000)));
+  const d = pako.deflateRaw(text, { level: 1 });
+  let last = -1;
+  for (let k = 997; k < d.length; k += 997) {
+    const got = V.drain(ctx.Inflate.raw(d.subarray(0, k), { outSize: text.length }, {}));
+    assert.equal(got.error && got.error.code, 'truncated', `cut ${k}`);
+    assert.ok(got.bytes.length > 0 && prefixOf(got.bytes, text), `cut ${k}: ${got.bytes.length}`);
+    assert.ok(got.bytes.length >= last, `cut ${k}`);
+    last = got.bytes.length;
+  }
+  // In a folder, a member whose Deflate data is cut: analysed as far as
+  // it came (before: nothing, 'unreadable').
+  const s = solid([text], 'deflate');
+  s.packs = [d.subarray(0, Math.floor(d.length / 2))];
+  const { f } = await analyse(S.folderArc([s], names(1)));
+  const b = await f._innerFiles[0].read();
+  assert.ok(b.length > 0 && b.length < text.length && prefixOf(b, text), String(b.length));
+  assert.ok(rowFor(f, 'f0.txt', /is cut short/));
+});
+
+test('7z members: a coder whose held input stops decodes what came before the stop, as 7-Zip\'s streaming coders do', async () => {
+  // LZMA ← Copy, the Copy declaring the whole LZMA stream and its packed
+  // data cut in half: the LZMA coder decodes the half that came (a prefix
+  // of the file), then the stop is said. Before: the held input failed
+  // whole and nothing came out.
+  const text = txt('a line that the outer LZMA coder packs, given whole once.\n'.repeat(400));
+  const z = S.lzmaOf(text);
+  const folder = { coders: [LZMA(z.props), COPY], bindPairs: [[0, 1]], packed: [1], unpackSizes: [text.length, z.bytes.length], packs: [z.bytes.subarray(0, z.bytes.length >> 1)], streams: [text.length], crcs: [S.crc32(text)] };
+  const { f } = await analyse(S.folderArc([folder], names(1)));
+  const b = await f._innerFiles[0].read();
+  assert.ok(b.length > 0 && b.length < text.length && prefixOf(b, text), String(b.length));
+  const row = rowFor(f, 'f0.txt', /is cut short/);
+  assert.ok(row && /a 7z coder gives \d+ of the \d+ bytes it declares/.test(row.why), JSON.stringify(f.incomplete));
+});
+
 test('7z file list: Deflate charges the input that gives no output as it reads it', () => {
   // Deflate ← LZMA, the LZMA output 4 MiB of empty Deflate blocks, under
   // a budget of 1 MiB (as the file list's own budget is): the LZMA output

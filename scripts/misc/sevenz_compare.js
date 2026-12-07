@@ -25,7 +25,12 @@
 //                      MMISS; one Loupe stops on for a method, encryption
 //                      or a budget is counted by its reason; one Loupe reads
 //                      from an archive 7-Zip refuses (a list Loupe reads and
-//                      says damaged) is counted as REFUSED
+//                      says damaged) is counted as REFUSED. A damaged file
+//                      (7-Zip reports an error for it) whose part Loupe
+//                      gives is the start of 7-Zip's, short by at most
+//                      the 16 bytes a branch filter holds of an unfinished
+//                      instruction (Loupe does not give those; 7-Zip
+//                      writes them as they are): CUT
 //
 // For each archive one line: AGREE, or DIFF with what differs. A DIFF is
 //   LIST     7-Zip opens the archive and lists other files, directories or
@@ -108,7 +113,8 @@ async function loupeMembers(bytes, l) {
     if (e.skip) { out.push({ path: e.path, sha: null, why: e.skip, ms: 0 }); continue; }
     try {
       const b = await e.read();
-      out.push(b ? { path: e.path, sha: sha(b), why: '', ms: Date.now() - t0 } : { path: e.path, sha: null, why: 'unreadable', ms: Date.now() - t0 });
+      // A part (the folder stopped inside the file): kept, to compare.
+      out.push(b ? { path: e.path, sha: sha(b), why: '', ms: Date.now() - t0, part: b.length < e.size ? Buffer.from(b) : null } : { path: e.path, sha: null, why: 'unreadable', ms: Date.now() - t0 });
     } catch (err) {
       out.push({ path: e.path, sha: null, why: err.innerWhy || 'error', detail: err.message, ms: Date.now() - t0 });
     }
@@ -166,6 +172,8 @@ function sevenZip(file, xdir) {
       } finally { if (fd !== null) fs.closeSync(fd); }
       // 7-Zip names a file it could not extract whole.
       f.bad = xout.split('\n').some((ln) => /(Data Error|CRC Failed|Unsupported Method|Wrong password|Unexpected end|There are some data after|ERROR)/i.test(ln) && ln.includes(f.path));
+      // Its bytes, to compare with a part Loupe gives.
+      if (f.bad && f.sha) { try { f.bytes = fs.readFileSync(at); } catch (_) { f.bytes = null; } }
     }
   }
   const clean = opt.members ? /Everything is Ok/.test(xout) : null;
@@ -268,7 +276,11 @@ function compareMembers(z, mine, count) {
       // medium): its members are analysed all the same, by design.
       if (z.state === 'refused') count.MREFUSED = (count.MREFUSED || 0) + 1;
       else if (!zf || !zf.sha) { count.MEXTRA++; d.push(`MEXTRA ${m.path}: Loupe read it, 7-Zip extracted nothing`); }
-      else if (zf.sha !== m.sha) { count.MDIFF++; d.push(`MDIFF ${m.path}: other bytes than 7-Zip's${zf.bad ? ' (7-Zip reports an error for it)' : ''}`); }
+      else if (zf.sha !== m.sha && m.part && zf.bad && zf.bytes && zf.bytes.length >= m.part.length && zf.bytes.length - m.part.length <= 16
+        && zf.bytes.subarray(0, m.part.length).equals(m.part)) {
+        count.MCUT = (count.MCUT || 0) + 1;
+        if (!opt.quiet) console.log(`  cut ${m.path}: ${m.part.length} bytes, 7-Zip writes ${zf.bytes.length}`);
+      } else if (zf.sha !== m.sha) { count.MDIFF++; d.push(`MDIFF ${m.path}: other bytes than 7-Zip's${zf.bad ? ' (7-Zip reports an error for it)' : ''}`); }
       else count.MSAME++;
     } else {
       count['M' + m.why] = (count['M' + m.why] || 0) + 1;

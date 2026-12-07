@@ -24,6 +24,11 @@
 // input stream has nothing yet, returns an empty array (codec-budget.js:
 // nothing yet), so the reader above can hand the thread back.
 //
+// A stop (the input's, a data error, the input ending early, the clock)
+// comes after the bytes inflated before it: pako keeps output in its chunk
+// until the chunk is full, and what is in it is handed out first, as
+// 7-Zip writes what its decoder gave before the error.
+//
 // Ends: at `outSize` bytes (what the deflate stream holds past it is not
 // read, as 7-Zip stops a coder at its size); short of it, the deflate
 // stream's end is `corrupt` and input that runs out is `truncated`. A
@@ -52,7 +57,30 @@ const Inflate = (() => {
       this._inf = null;
       this._yields = !!(opts && opts.yields);
       this._ahead = 0;          // input read ahead of the output, charged
+      this._stop = null;        // a stop met, said once the queue is out
       this.consumed = 0;
+    }
+
+    /** A stop met while feeding: what pako has inflated into its chunk
+     *  is queued, and the stop said after it. */
+    _stopAfter(err) {
+      const st = this._inf && this._inf.strm;
+      if (st && st.output && st.next_out > 0) {
+        const part = st.output.slice(0, st.next_out);
+        st.next_out = 0;
+        this._queue.push(part);
+        this._pending += part.length;
+      }
+      if (!this._stop) this._stop = err;
+    }
+
+    /** A stop set by the base class (the clock, the budget) taken back to
+     *  be said after the queued bytes. */
+    _defer() {
+      const err = this.error;
+      this.error = null;
+      this.ended = false;
+      this._stopAfter(err);
     }
 
     _start() {
@@ -77,20 +105,26 @@ const Inflate = (() => {
       } else {
         slice = this._src.read(INPUT_STEP);
         if (slice === null) {
-          if (this._src.error) this._failWith(this._src.error);
+          if (this._src.error) this._stopAfter(Object.assign({}, this._src.error));
           return 0;
         }
         if (!slice.length) return -1;
       }
       this.consumed += slice.length;
-      if (!this._work(slice.length)) return 0;
+      if (!this._work(slice.length)) { this._defer(); return 0; }
       this._inf.push(slice, false);
+      if (this._status !== null && this._status !== 0) {
+        // A data error: what it inflated before it, then the error.
+        const msg = (this._inf && this._inf.msg) || 'bad data';
+        this._stopAfter({ code: ERR.CORRUPT, message: `the Deflate data is corrupt (${msg})` });
+        return 0;
+      }
       // Input the output has not caught up with: charged as it is read.
       const ahead = this.consumed - this.produced - this._pending;
       if (ahead > this._ahead) {
         if (this._budget && !this._budget.charge(ahead - this._ahead)) {
           this._ahead = ahead;
-          this._fail(ERR.BUDGET, this._budget.reason || 'the decode budget is spent');
+          this._stopAfter({ code: ERR.BUDGET, message: this._budget.reason || 'the decode budget is spent' });
           return 0;
         }
         this._ahead = ahead;
@@ -104,6 +138,7 @@ const Inflate = (() => {
       if (left <= 0) return this._end();
       let fed = 0;
       while (this._pending === 0) {
+        if (this._stop) return this._failWith(this._stop);
         if (this._status !== null || this._inf.ended) {
           if (this._status !== 0) {
             const msg = (this._inf && this._inf.msg) || 'bad data';
@@ -117,8 +152,9 @@ const Inflate = (() => {
         if (k < 0) return new Uint8Array(0);
         if (k === 0) {
           if (this.error) return null;
-          if (this._status !== null) continue;
-          return this._fail(ERR.TRUNCATED, 'the Deflate data ends before its stream does');
+          if (this._stop || this._status !== null) continue;
+          this._stopAfter({ code: ERR.TRUNCATED, message: 'the Deflate data ends before its stream does' });
+          continue;
         }
         fed += k;
       }

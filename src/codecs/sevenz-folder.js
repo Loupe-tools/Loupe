@@ -29,7 +29,9 @@
 // read whole first, from the first read() on (not when the folder opens),
 // in steps; with `opts.yields` each step that has not finished returns an
 // empty array (codec-budget.js: nothing yet), as Deflate does on input
-// that gives no output, and every stage hands one up at once. The sum of those held outputs across the folder is at most
+// that gives no output, and every stage hands one up at once. When that
+// coder stops, what it gave before the stop is decoded and the stop said
+// after it, as 7-Zip writes what its streaming coders gave. The sum of those held outputs across the folder is at most
 // `opts.holdCap` (default 64 MiB), and the windows of all its LZMA and
 // LZMA2 coders at most `opts.windowTotal` (default twice the window cap):
 // past either the folder stops ('budget' / 'window') before decoding.
@@ -285,7 +287,10 @@ const SevenZFolder = (() => {
    *  (check() has bounded the sum), is gathered first, then `make(bytes)`
    *  gives the coder's stream, which this one reads through. Gathered from
    *  the first read() on, HOLD_STEP at a time; with `o.yields` a read that
-   *  has not finished gathering returns an empty array after each step. */
+   *  has not finished gathering returns an empty array after each step.
+   *  When the coder under it stops (or gives more, or less, than it
+   *  declares), what came before the stop is decoded and the stop said
+   *  after it: 7-Zip's coders stream, and it writes what came out first. */
   class Held extends Codecs.Stream {
     constructor(input, make, o) {
       super(null);
@@ -295,9 +300,17 @@ const SevenZFolder = (() => {
       this._yields = !!(o && o.yields);
       this._col = new Codecs.Gather(input.size);
       this._s = null;
+      this._late = null;        // the stop of the coder under it, said last
+    }
+    _start(late) {
+      const bytes = this._col.join();
+      this._col = null;
+      this._late = late || null;
+      this._s = this._make(bytes);
+      return true;
     }
     /** The coder's stream once its input is in: true; false while
-     *  gathering (o.yields) or on a stop (`error` set). */
+     *  gathering (o.yields). */
     _gather() {
       const col = this._col;
       for (;;) {
@@ -306,28 +319,26 @@ const SevenZFolder = (() => {
           if (!this._src.ended) {
             const more = this._src.read(1);
             if (more !== null && !more.length) { if (this._yields) return false; continue; }
-            if (more !== null) { this._fail(ERR.CORRUPT, 'a 7z coder gives more than its declared size'); return false; }
+            if (more !== null) return this._start({ code: ERR.CORRUPT, message: 'a 7z coder gives more than its declared size' });
           }
-          if (this._src.error) { this._failWith(this._src.error); return false; }
-          this._col = null;
-          const bytes = col.join();
-          this._s = this._make(bytes);
-          return true;
+          return this._start(this._src.error ? Object.assign({}, this._src.error) : null);
         }
         const c = this._src.read(Math.min(HOLD_STEP, this._size - col.total));
         if (c === null) {
-          if (this._src.error) this._failWith(this._src.error);
-          else this._fail(ERR.CORRUPT, `a 7z coder gives ${col.total} of the ${this._size} bytes it declares`);
-          return false;
+          return this._start(this._src.error ? Object.assign({}, this._src.error)
+            : { code: ERR.CORRUPT, message: `a 7z coder gives ${col.total} of the ${this._size} bytes it declares` });
         }
         col.add(c);
         if (this._yields && col.total < this._size) return false;
       }
     }
     _read(max) {
-      if (!this._s && !this._gather()) return this.error ? null : new Uint8Array(0);
+      if (!this._s && !this._gather()) return new Uint8Array(0);
       const c = this._s.read(max);
-      if (c === null) return this._s.error ? this._failWith(this._s.error) : this._end();
+      if (c === null) {
+        if (this._late) return this._failWith(this._late);
+        return this._s.error ? this._failWith(this._s.error) : this._end();
+      }
       if (c.length) this._took(c.length, false);
       return c;
     }
