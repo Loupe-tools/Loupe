@@ -1658,8 +1658,11 @@ later in it is not cut out); those bytes get what the whole file gets
 (the rules over the raw bytes, the decoder pass). A fixed-size header or
 table entry covers its standard size whatever a size field says
 (`SizeOfOptionalHeader`, `e_ehsize`, `e_phentsize`, `e_shentsize`); a
-Mach-O load command covers what its kind holds (its standard size, a
-segment's section headers, a name to its NUL), never past `sizeofcmds`.
+Mach-O load command covers what its kind holds (its standard size), and
+of a table or a name in it what Loupe's reader reads (a segment's first
+256 section headers, a build version's first 10 tools, 256 bytes of a
+name to its NUL for the kinds whose name the reader reads), never past
+`sizeofcmds`.
 A reader's claims (`readerClaims`) are the
 bytes its structure accounts for (each member's data, its table, its
 trailer or marker), never the region its header describes: a new reader
@@ -1668,10 +1671,11 @@ bytes are not listed again as an opaque blob, and whatever lies between
 them is listed. Anything cut out as "part of the program" is checked to
 be what it is called (the first certificate entry, when Loupe's own
 Authenticode reader read its certificates (`pe.certificates`), to its
-SignedData's DER length; every other entry the lengths delimit loses
-only its 8-byte header, and eight bytes that do not read as an entry's
-header are also read as data from their first byte when a file starts
-there; a symbol table whose records read as records and the strings they
+SignedData's DER length; walked from its start, eight bytes whose
+length fits and whose revision and type read are an entry's header, and
+anywhere else both readings are listed, with no look at the content: the
+rest of the table from there (at the first 32 such places where the walk
+goes on, and where it ends) and what follows the eight bytes; a symbol table whose records read as records and the strings they
 refer to, a Mach-O code signature as far as Loupe's code-signature
 reader reads it: its SuperBlob header and index, each blob's header, a
 code directory's fixed fields, the entitlements text, a CMS signature
@@ -1692,8 +1696,9 @@ format is the program's own data (`ownData` → `file._loupeOwnData` →
 `!program-data` skip it, and a weak magic in it under 16 KiB picks no
 analyser. Members never replace the list: the hook orders every
 reader's files and its own by kind (`rankOf`: programs, scripts and
-documents; archives; other recognised formats and files whose kind is
-not known before they are read; data), a reader's first among equals; a
+documents, and a reader's file whose kind is not known before it is
+read; archives; other recognised formats; data), a reader's first among
+equals, in its own order; a
 reader says what its files are (`kind`: its type in its table) or where
 a file stored as it is lies (`at`), and `ExeContents.place` puts the
 archives ZIP readers read in the same way. Of the small pieces (under
