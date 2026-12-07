@@ -11,7 +11,8 @@ loader, no network at runtime.
 
 Other docs: `CONTRIBUTING.md` (developer detail), `SECURITY.md` (threat
 model, CSP, limits), `FEATURES.md` (formats), `tests/README.md` (test API,
-Playwright).
+Playwright). The first three are indexes: each section is a page under
+`wiki/` (`wiki/README.md` lists them all). Open the page, not the index.
 
 **Agents must…**
 - Search with the **fff** MCP server (local `.pi/mcp.json`, not committed)
@@ -83,6 +84,7 @@ src/
   file-download.js     Sole blob-download helper.
 scripts/               Build, gates, test/fuzz/perf runners; make.py fronts them.
 tests/                 unit (node:test), e2e-fixtures + e2e-ui (Playwright), perf, fuzz.
+wiki/                  The reference, a page per topic: features/, security/, dev/.
 vendor/                Pinned third-party libs; hashes in VENDORED.md.
 examples/              Fixture corpus.
 ```
@@ -294,7 +296,7 @@ class FooRenderer {
 Wire-up: renderer file; probe + class in `renderer-registry.js`; entry in
 `JS_FILES` (after the registry, before `app-core.js`);
 `PARSER_LIMITS.MAX_FILE_BYTES_BY_DISPATCH[id]`; viewer CSS; a producer in
-`report-facts.js` for its structured data; `FEATURES.md` (and a word in the `README.md` table for a new kind of
+`report-facts.js` for its structured data; its page under `wiki/features/` (and a word in the `README.md` table for a new kind of
 file). Async analyzers await all work before returning. Details:
 `CONTRIBUTING.md § Renderer Contract`.
 
@@ -331,8 +333,13 @@ file). Async analyzers await all work before returning. Details:
   `CONTRIBUTING.md`. No bullet, paragraph, caption or table cell there
   runs past two sentences: the `doc-size` gate fails one over 45 words,
   and the file over 13,500 bytes.
-- User-visible changes update `FEATURES.md`; CSP / limits /
-  sandbox changes update `SECURITY.md`.
+- User-visible changes update their page under `wiki/features/`; CSP /
+  limits / sandbox changes theirs under `wiki/security/`; developer
+  detail goes under `wiki/dev/`. `FEATURES.md`, `SECURITY.md` and
+  `CONTRIBUTING.md` are indexes and do not grow (only the policy sections
+  of `SECURITY.md` are written there). A new page gets a line in
+  `wiki/README.md` and an entry in its root file's index; the `doc-links`
+  gate checks every link and anchor.
 - License is MPL-2.0; no GPL / LGPL / proprietary deps.
 - **Docs describe the code as it is today.** No "previously…", commit
   hashes, phase labels, or references to planning docs.
