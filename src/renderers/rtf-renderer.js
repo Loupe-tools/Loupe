@@ -155,13 +155,14 @@ class RtfRenderer {
       escalateRisk(f, 'high');
     }
 
-    // Structural: hex obfuscation analysis
-    const hexEscapes = (text.match(/\\'[0-9a-fA-F]{2}/g) || []).length;
-    if (hexEscapes > 500) {
-      pushIOC(f, { type: IOC.PATTERN, value: `Heavy hex obfuscation — ${hexEscapes} hex-escaped chars`, severity: 'high', bucket: 'externalRefs' });
+    // Structural: hex obfuscation. Only escapes of printable ASCII count,
+    // text that could have been written plainly (see hexEscapes).
+    const hexObf = RtfRenderer.hexEscapes(text).obfuscating;
+    if (hexObf > 500) {
+      pushIOC(f, { type: IOC.PATTERN, value: `Heavy hex obfuscation — ${hexObf} ASCII characters written as \\'xx escapes`, severity: 'high', bucket: 'externalRefs' });
       escalateRisk(f, 'high');
-    } else if (hexEscapes > 100) {
-      pushIOC(f, { type: IOC.PATTERN, value: `Moderate hex encoding — ${hexEscapes} hex-escaped chars`, severity: 'medium', bucket: 'externalRefs' });
+    } else if (hexObf > 100) {
+      pushIOC(f, { type: IOC.PATTERN, value: `Moderate hex encoding — ${hexObf} ASCII characters written as \\'xx escapes`, severity: 'medium', bucket: 'externalRefs' });
       escalateRisk(f, 'medium');
     }
 
@@ -219,6 +220,105 @@ class RtfRenderer {
     this._cachedObjectsText = text;
     this._cachedObjects = OleObjects.fromRtf(RtfRenderer.parseObjects(text));
     return this._cachedObjects;
+  }
+
+  // ── \'xx escapes ───────────────────────────────────────────────────────────
+
+  // Double-byte character sets (\fcharsetN) and code pages (\ansicpgN, \cpgN):
+  // Shift-JIS, Hangul, Johab, GB2312 / GBK, Big5.
+  static DBCS_CHARSETS = new Set([128, 129, 130, 134, 136]);
+  static DBCS_CODEPAGES = new Set([932, 936, 949, 950, 1361]);
+
+  // The `\'hh` escapes of an RTF, by what they carry, in one pass.
+  //
+  // A writer escapes a byte the code page needs: 0x80 and above in a
+  // single-byte code page, both bytes of a double-byte character (whose
+  // trail byte may fall in 0x40-0x7E, an ASCII letter's value), the
+  // control bytes of a list's \leveltext, the ANSI fallback after a \uN.
+  // None of these is obfuscation. An escape of printable ASCII (0x20-0x7E)
+  // in the document's text hides what could have been written plainly:
+  // that is `obfuscating`. A trail byte counts as one only when the
+  // document declares no double-byte character set or code page (then
+  // the escaped letter reads as a letter). Escapes inside an \objdata
+  // destination are counted apart (`inObject`): the object rules read
+  // that hex (decodeObjdata, OleObjects).
+  static hexEscapes(text) {
+    const len = text.length;
+    const UC_STACK_MAX = 65536;
+    const isAlpha = x => (x >= 65 && x <= 90) || (x >= 97 && x <= 122);
+    const ucStack = [];
+    let ucOverflow = 0;            // groups deeper than the stack keeps
+    let uc = 1, fallback = 0;      // \ucN, and fallback bytes still to skip
+    let depth = 0, objDepth = -1;  // inside \objdata while objDepth >= 0
+    let lead = false;              // the last escape was a lead byte
+    let dbcs = false;
+    const r = { total: 0, high: 0, control: 0, ascii: 0, trailAscii: 0, fallback: 0, inObject: 0, dbcs: false, obfuscating: 0 };
+    let i = 0;
+    while (i < len) {
+      const c = text.charCodeAt(i);
+      if (c === 0x0D || c === 0x0A) { i++; continue; }  // ignored by readers
+      if (c === 0x7B) {
+        if (ucStack.length < UC_STACK_MAX) ucStack.push(uc); else ucOverflow++;
+        depth++; i++; lead = false; fallback = 0; continue;
+      }
+      if (c === 0x7D) {
+        if (ucOverflow > 0) ucOverflow--; else if (ucStack.length) uc = ucStack.pop();
+        if (depth > 0) depth--;
+        if (objDepth >= 0 && depth < objDepth) objDepth = -1;
+        i++; lead = false; fallback = 0; continue;
+      }
+      if (c !== 0x5C) { if (fallback > 0) fallback--; lead = false; i++; continue; }
+      const nx = text.charCodeAt(i + 1);
+      if (nx === 0x27) {
+        const h = RtfRenderer._hexNibble(text.charCodeAt(i + 2)), l = RtfRenderer._hexNibble(text.charCodeAt(i + 3));
+        if (h < 0 || l < 0) { i += 2; lead = false; continue; }
+        i += 4;
+        const b = (h << 4) | l;
+        let trail = false;
+        if (lead) { trail = true; lead = false; } else if (b >= 0x81) lead = true;
+        r.total++;
+        if (objDepth >= 0) r.inObject++;
+        else if (fallback > 0) { fallback--; r.fallback++; }
+        else if (b >= 0x80) r.high++;
+        else if (b < 0x20 || b === 0x7F) r.control++;
+        else if (trail) r.trailAscii++;
+        else r.ascii++;
+        continue;
+      }
+      lead = false;
+      if (!isAlpha(nx)) { if (fallback > 0) fallback--; i += 2; continue; }  // control symbol
+      // Control word: letters, an optional signed number, one optional space.
+      let j = i + 1;
+      while (j < len && j - i <= 32 && isAlpha(text.charCodeAt(j))) j++;
+      const w0 = i + 1, w1 = j;
+      let neg = false, arg = -1;
+      if (text.charCodeAt(j) === 0x2D) { neg = true; j++; }
+      const d0 = j;
+      while (j < len && j - d0 < 10 && text.charCodeAt(j) >= 48 && text.charCodeAt(j) <= 57) j++;
+      if (j > d0) arg = parseInt(text.slice(d0, j), 10);
+      else if (neg) j--;
+      if (text.charCodeAt(j) === 0x20) j++;
+      i = j;
+      fallback = 0;
+      const wl = w1 - w0;
+      if (wl > 9) continue;
+      const word = text.slice(w0, w1);
+      if (word === 'u' && arg >= 0) fallback = uc;
+      else if (word === 'uc' && arg >= 0) uc = Math.min(arg, 4);   // writers use 0-2
+      else if (word === 'objdata') { if (objDepth < 0) objDepth = depth; }
+      else if (word === 'bin' && arg > 0 && !neg) i += arg;  // raw bytes
+      else if (word === 'fcharset') { if (RtfRenderer.DBCS_CHARSETS.has(arg)) dbcs = true; }
+      else if (word === 'ansicpg' || word === 'cpg') { if (RtfRenderer.DBCS_CODEPAGES.has(arg)) dbcs = true; }
+    }
+    r.dbcs = dbcs;
+    r.obfuscating = r.ascii + (dbcs ? 0 : r.trailAscii);
+    return r;
+  }
+
+  static _hexNibble(c) {
+    if (c >= 48 && c <= 57) return c - 48;
+    const x = c | 32;
+    return (x >= 97 && x <= 102) ? x - 87 : -1;
   }
 
   // ── \objdata decoding ───────────────────────────────────────────────────────

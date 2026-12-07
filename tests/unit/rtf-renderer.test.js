@@ -117,3 +117,124 @@ test('benign example.rtf: no objects, no augmented buffer', () => {
   assert.equal(f.augmentedBuffer, undefined);
   assert.equal(f.metadata.embeddedObjects, undefined);
 });
+
+// ── \'xx escapes: obfuscation is escaped ASCII, not the code page's bytes ──
+// Generated RTF; every byte is inert text.
+
+const hx = b => `\\'${b.toString(16).padStart(2, '0')}`;
+const analyse = rtf => {
+  const buf = Buffer.from(rtf, 'latin1');
+  return new R().analyzeForSecurity(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), 'x.rtf');
+};
+const hexRows = f => f.externalRefs.filter(r => /hex (obfuscation|encoding)/.test(r.url)).map(r => `${r.severity}: ${r.url}`).join('\n');
+// Running text of `n` escaped characters from `bytes`, a space every 7.
+const run = (n, bytes) => {
+  let s = '';
+  for (let k = 0; k < n; k++) s += hx(bytes[k % bytes.length]) + (k % 7 === 6 ? ' ' : '');
+  return s;
+};
+const doc = (head, body) => `{\\rtf1\\ansi${head}\\deff0{\\fonttbl{\\f0\\fnil\\fcharset0 Tahoma;}}\\viewkind4\\uc1\n\\pard\\f0\\fs20 ${body}\\par\n}`;
+
+test('hexEscapes: 900 accented letters in a single-byte code page are not obfuscation', () => {
+  const rtf = doc('\\ansicpg1252', 'Licence ' + run(900, [0xe9, 0xe8, 0xe0, 0xe7, 0xf4, 0xfc, 0xdf]) + ' fin');
+  const r = R.hexEscapes(rtf);
+  assert.equal(r.total, 900);
+  assert.equal(r.high, 900);
+  assert.equal(r.obfuscating, 0);
+  const f = analyse(rtf);
+  assert.equal(hexRows(f), '');
+  assert.equal(f.risk, 'low');
+});
+
+test('hexEscapes: 1200 escaped bytes of double-byte text are not obfuscation, ASCII-valued trail bytes included', () => {
+  // Shift-JIS pairs whose trail byte is 0x41-0x7E (an ASCII letter's value).
+  const pairs = [[0x83, 0x41], [0x83, 0x4e], [0x83, 0x7d], [0x82, 0xa0], [0x96, 0x7b], [0x8b, 0x71]];
+  let body = '';
+  for (let k = 0; k < 600; k++) body += pairs[k % pairs.length].map(hx).join('') + (k % 5 === 4 ? ' ' : '');
+  for (const head of ['\\ansicpg932', '\\ansicpg1252{\\fonttbl{\\f1\\fnil\\fcharset128 MS PGothic;}}']) {
+    const rtf = doc(head, body);
+    const r = R.hexEscapes(rtf);
+    assert.equal(r.total, 1200);
+    assert.equal(r.dbcs, true);
+    assert.equal(r.trailAscii, 500);
+    assert.equal(r.obfuscating, 0);
+    assert.equal(hexRows(analyse(rtf)), '');
+  }
+  // GBK, Big5 and Hangul code pages too.
+  for (const cp of [936, 949, 950]) assert.equal(R.hexEscapes(doc(`\\ansicpg${cp}`, body)).obfuscating, 0);
+});
+
+test('hexEscapes: escaped ASCII letters are obfuscation, as before', () => {
+  const letters = [...'powershell -enc http://example.invalid/'].map(c => c.charCodeAt(0));
+  const high = analyse(doc('\\ansicpg1252', run(600, letters)));
+  assert.equal(hexRows(high), "high: Heavy hex obfuscation — 600 ASCII characters written as \\'xx escapes");
+  assert.equal(high.risk, 'high');
+  const med = analyse(doc('\\ansicpg1252', run(150, letters)));
+  assert.equal(hexRows(med), "medium: Moderate hex encoding — 150 ASCII characters written as \\'xx escapes");
+  assert.equal(med.risk, 'medium');
+  assert.equal(hexRows(analyse(doc('\\ansicpg1252', run(100, letters)))), '');
+  // Digits, punctuation and RTF's own characters (\ { }) written as escapes count too.
+  assert.equal(R.hexEscapes(doc('', run(120, [0x30, 0x39, 0x2e, 0x5c, 0x7b, 0x7d, 0x20]))).obfuscating, 120);
+});
+
+test('hexEscapes: a mix counts only the escaped ASCII', () => {
+  const mix = doc('\\ansicpg1252', run(800, [0xe9, 0xfc]) + ' ' + run(150, [0x63, 0x6d, 0x64]));
+  const r = R.hexEscapes(mix);
+  assert.equal(r.total, 950);
+  assert.equal(r.obfuscating, 150);
+  assert.equal(hexRows(analyse(mix)), "medium: Moderate hex encoding — 150 ASCII characters written as \\'xx escapes");
+  // Letters behind a high byte read as letters in a single-byte code page.
+  let pairs = '';
+  for (let k = 0; k < 600; k++) pairs += hx(0xe9) + hx(0x41 + (k % 26));
+  const sb = R.hexEscapes(doc('\\ansicpg1252', pairs));
+  assert.equal(sb.dbcs, false);
+  assert.equal(sb.obfuscating, 600);
+  // In a double-byte document a letter not behind a lead byte still counts.
+  const db = R.hexEscapes(doc('\\ansicpg936', pairs + ' ' + run(200, [0x41])));
+  assert.equal(db.obfuscating, 200);
+});
+
+test('hexEscapes: escapes inside \\objdata are left to the object rules', () => {
+  const rtf = doc('', `{\\object\\objemb{\\*\\objdata 0105${run(2000, [0x41, 0x30])}0000}}` + run(50, [0x41]));
+  const r = R.hexEscapes(rtf);
+  assert.equal(r.inObject, 2000);
+  assert.equal(r.obfuscating, 50);
+  assert.equal(hexRows(analyse(rtf)), '');
+});
+
+test('hexEscapes: \\uN fallbacks, list text and control bytes are not obfuscation', () => {
+  const rtf = doc('', '{\\leveltext \\\'02\\\'00.;}' + '\\u8220\\\'93 \\u61623\\\'3f '.repeat(300) + '{\\uc2\\u12354\\\'82\\\'a0}'.repeat(100));
+  const r = R.hexEscapes(rtf);
+  assert.equal(r.control, 2);
+  assert.equal(r.fallback, 800);
+  assert.equal(r.obfuscating, 0);
+  // \ucN is capped at 4: an \u cannot hide hundreds of escapes behind it.
+  const wide = R.hexEscapes(doc('', '\\uc1000\\u65' + run(400, [0x41])));
+  assert.equal(wide.fallback, 4);
+  assert.equal(wide.obfuscating, 396);
+  // \ucN is scoped to its group.
+  assert.equal(R.hexEscapes(doc('', '{\\uc0}\\u65' + hx(0x41) + run(10, [0x41]))).fallback, 1);
+});
+
+test('hexEscapes: hostile input', () => {
+  // An escaped backslash before 'hh is text, not an escape; a cut escape is not one.
+  assert.equal(R.hexEscapes("{\\rtf1 \\\\'41\\\\'42 \\'4 \\'zz \\'").total, 0);
+  // \binN bytes are raw, not escapes.
+  const raw = run(100, [0x41]);
+  assert.equal(R.hexEscapes(`{\\rtf1 \\bin${raw.length} ${raw}}`).total, 0);
+  assert.equal(R.hexEscapes(`{\\rtf1 \\bin${raw.length - 8} ${raw}}`).ascii, 2);
+  assert.equal(R.hexEscapes(`{\\rtf1 \\bin99999999999 ${run(100, [0x41])}}`).total, 0);
+  // Unbalanced braces and a control word cut at the end.
+  assert.equal(R.hexEscapes('}}}}' + hx(0x41) + '{{{{\\objdata').ascii, 1);
+  // Deep nesting: the \uc stack is bounded and the pass stays linear.
+  const deep = '{'.repeat(300000) + '\\uc0\\u65' + hx(0x41) + '}'.repeat(300000);
+  assert.equal(R.hexEscapes(deep).ascii, 1);
+  // Megabytes of escapes, control words or plain text: one pass, linear time.
+  const time = s => { const t = process.hrtime.bigint(); R.hexEscapes(s); return Number(process.hrtime.bigint() - t) / 1e6; };
+  for (const unit of [hx(0x41), hx(0x83) + hx(0x41), '\\u65', '\\' + 'a'.repeat(40), 'x', '\\-', '\\\'']) {
+    const small = unit.repeat(Math.ceil(500000 / unit.length)), big = unit.repeat(Math.ceil(4000000 / unit.length));
+    time(small);
+    const a = time(small), b = time(big);
+    assert.ok(b < a * 20 + 50, `${JSON.stringify(unit)}: ${a.toFixed(1)} ms at 0.5 MB, ${b.toFixed(1)} ms at 4 MB`);
+  }
+});
