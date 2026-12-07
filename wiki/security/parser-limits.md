@@ -56,6 +56,7 @@ The verdict, the Summary and the report carry every **Analysis incomplete** row.
 | `MAX_CONTAINER_TEXT` | 16 MiB | Unpacked content handed to YARA, for each kind: an Office or OpenDocument file's XML parts, its embedded objects, a PDF's object streams |
 | `MAX_PART` (`container-yara.js`) | 4 MiB | One such part of an Office file: a larger one is skipped |
 | `MAX_VBA_SOURCE` | 16 MiB | Macro source decompressed from one VBA project: modules past it are listed without source |
+| `MSI_CA_COMMAND_MAX` | 64 KiB | An MSI custom action's command line, as read, rated and kept: the indicator's note says when it is cut |
 | `MAX_OBJECTS` (`ole-objects.js`) | 64 | Embedded OLE objects read from one document |
 | `MAX_EMBEDDING_BYTES` (`ole-objects.js`) | 32 MiB | One embedded object: a larger one is skipped |
 
