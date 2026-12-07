@@ -7,11 +7,13 @@
 // request and its answer) starts with a request line and its header lines,
 // maybe a request body, then the status line and header lines of the
 // answer, then the body: the script the server sent. Read whole, the heads
-// are not script, and an Accept header of any type (star, slash, star)
-// opens a block comment that swallows the script after it. The heads are cut before the text is
-// sniffed for its language (`RendererRegistry._sniffScriptKind`) and before
-// the script evaluators read it (`EncodedContentDetector.scan`); the other
-// finders and the indicator extraction still read the whole text.
+// are seldom script, and an Accept header of any type (star, slash, star)
+// opens a block comment that swallows the script after it. The script
+// evaluators (`EncodedContentDetector.scan`) read such a text twice: as
+// written, as any text, and once more with the heads blanked. The
+// blanked reading only adds: a head can be code too (a request line that
+// is an expression, a header line that is a label), so nothing reads the
+// blanked text alone, and the language sniff reads the text as written.
 //
 // Only a head at the start of the text is a head, and only an answer's
 // head after a request: one request (its body at most REQUEST_BODY_MAX),

@@ -215,19 +215,55 @@ test('second-hand: the heads of a saved HTTP exchange are found, and only at the
   assert.equal(S.blankHttp(LOADER), LOADER);
 });
 
+// The format tag the host gives a text: the registry's detection, then
+// the script sniff for plain text (as the page, the contents scan and
+// the Node build do).
+function tagOf(text, name) {
+  const buf = Buffer.from(text);
+  const R = L.RendererRegistry;
+  const ctx = R.makeContext({ name: name || 'x.txt' }, buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.length));
+  const hit = R.detect(ctx);
+  const id = hit && hit.id ? hit.id : 'plaintext';
+  return id === 'plaintext' ? (R._sniffScriptKind(ctx) || 'plaintext') : id;
+}
+const jsRows = (findings) => flat(findings).filter(f => f.encoding === 'JScript deobfuscation').map(f => f.severity + ' ' + (f.iocs || []).map(i => i.url).sort().join(','));
+
 test('second-hand: a loader saved with its HTTP heads resolves as it does with them cut', async () => {
-  const sniff = (text) => {
-    const buf = Buffer.from(text);
-    const ctx = L.RendererRegistry.makeContext({ name: 'x.txt' }, buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.length));
-    return L.RendererRegistry._sniffScriptKind(ctx);
-  };
   const whole = REQ + RESP + LOADER;
-  assert.equal(sniff(whole), sniff(LOADER), 'the sniff reads the body');
-  const a = await scan(whole, { formatTag: sniff(whole) || 'plaintext' });
-  const b = await scan(LOADER, { formatTag: sniff(LOADER) || 'plaintext' });
-  const js = (r) => flat(r.findings).filter(f => f.encoding === 'JScript deobfuscation').map(f => f.severity + ' ' + (f.iocs || []).map(i => i.url).sort().join(','));
-  assert.ok(js(b).length, 'the loader resolves');
-  assert.deepEqual(js(a), js(b));
+  const a = await scan(whole, { formatTag: tagOf(whole) });
+  const b = await scan(LOADER, { formatTag: tagOf(LOADER) });
+  assert.ok(jsRows(b.findings).length, 'the loader resolves');
+  assert.deepEqual(jsRows(a.findings), jsRows(b.findings));
+});
+
+// A head that is code: each of these runs as a script with its head
+// (node runs the JavaScript one), and the evaluators read it as written.
+const MARK = 'http://example.invalid/loupe-head-';
+const pieces = (tag) => '["alid/loupe-h","http://exa","ead-' + tag + '","mple.inv"]';
+const HEAD_IS_CODE = {
+  'a request line that is an expression, a header that is a label, the status line in a comment': ['js', 'x.js',
+    'GET /1/ HTTP/1.1\nXA:1\n\nvar p=' + pieces('js') + ';\nvar s=p[1]+p[3]+p[0]+p[2];\nWScript.Echo(s);\n/*\nHTTP/1.1 200 OK\nXEnd:*/\n\nvar GET, HTTP;\n'],
+  'a script in a header line of a page': ['hta', 'x.hta',
+    'HTTP/1.1 200 OK\nX-Note: <html><head><script language="JScript"> var p=' + pieces('hta') + '; var s=p[1]+p[3]+p[0]+p[2]; document.title=s; </script></head><body>x</body></html>\n\n<html><body>hello</body></html>\n'],
+  'a VBScript on the request line': ['vbs', 'x.vbs',
+    'GET = 1 : p = Array("alid/loupe-h","http://exa","ead-vbs","mple.inv") : s = p(1) & p(3) & p(0) & p(2) : WScript.Echo s : x = HTTP/1\n\nWScript.Echo "done"\n'],
+};
+
+test('second-hand: a head that is code is read as written (the cut only adds a reading)', async () => {
+  for (const [name, [tag, file, text]] of Object.entries(HEAD_IS_CODE)) {
+    assert.ok(L.SecondHand.http(text), name + ': the text has a head');
+    const { findings } = await scan(text, { formatTag: tagOf(text, file), fileType: tag });
+    assert.ok(holds(findings, MARK + tag), name + ': the marker comes back');
+  }
+});
+
+test('second-hand: the sniff reads the text as written, and the cut never switches an evaluator off', async () => {
+  const ps = 'GET / HTTP/1.1\n\n$p = @(' + pieces('ps').slice(1, -1) + ')\n$s = $p[1]+$p[3]+$p[0]+$p[2]\nWrite-Output $s\nHTTP/1.1 200 OK\n\n#!/bin/bash\necho "done"\nexit 0\n';
+  assert.ok(L.SecondHand.http(ps), 'the text has a head');
+  const tag = tagOf(ps, 'x.ps1');
+  assert.notEqual(tag, 'bash', 'the tag is not the body\'s');
+  const { findings } = await scan(ps, { formatTag: tag, fileType: 'ps1' });
+  assert.ok(holds(findings, MARK + 'ps'), 'the PowerShell evaluator ran');
 });
 
 test('second-hand: hostile heads (a megabyte of header lines, a line of a megabyte, no end) are bounded', () => {
@@ -255,6 +291,25 @@ test('second-hand: PowerShell and cmd.exe read a file with a head whole (their i
 });
 
 // ── TypeScript ───────────────────────────────────────────────────────────
+
+test('typescript: `import type from "…"` is JavaScript (a default import named type) and runs', async () => {
+  const text = 'import type from "./x.mjs";\nvar p=' + pieces('ts') + ';\nvar s=p[1]+p[3]+p[0]+p[2];\nconsole.log(s, type);\n';
+  const { findings } = await scan(text, { formatTag: 'js', fileType: 'mjs' });
+  assert.ok(holds(findings, MARK + 'ts'), 'evaluated');
+  for (const js of ['import type, { a } from "./x.mjs";', 'import type, * as ns from "./x.mjs";']) {
+    const r = await scan(js + '\nvar p=' + pieces('ts') + ';\nvar s=p[1]+p[3]+p[0]+p[2];\nconsole.log(s, type);\n', { formatTag: 'js' });
+    assert.ok(holds(r.findings, MARK + 'ts'), js + ' is JavaScript too');
+  }
+});
+
+test('typescript: whenever the evaluator steps aside for TypeScript, the note is there', async () => {
+  // (No dropper's shapes at all.)
+  for (const ts of ['import type X from "./x";\nconst a: string = "b";\n', 'interface Opts { url: string }\nexport type Y = Opts;\nlet n: number = 1;\n']) {
+    const { findings } = await scan(ts, { formatTag: 'js' });
+    const notes = flat(findings).filter(f => f._incomplete).map(f => f.hint || '');
+    assert.ok(notes.some(n => /TypeScript/.test(n)), JSON.stringify(ts) + ': ' + JSON.stringify(notes));
+  }
+});
 
 test('typescript: named and not run', async () => {
   // (Obfuscated: five _0x names, so the file has a dropper's shapes.)
@@ -302,6 +357,87 @@ test('hostile: the carrier probe is capped per file', () => {
   let kept = 0;
   for (let i = 0; i < 3000; i++) if (det._carrierEvidence(stream)) kept++;
   assert.ok(kept >= 1000 && kept < 3000, 'probes stop after the cap: ' + kept);
+});
+
+test('probes: runs that cannot be a stream by their first block cost no probe', async () => {
+  const real = zlib.gzipSync(SCRIPT);
+  // A gzip header, then a deflate block of the reserved type, a stored
+  // block whose length is not its complement's, or a dynamic block with
+  // more codes than deflate has: never a stream.
+  const decoys = [
+    (i) => Buffer.from([0x1f, 0x8b, 8, 0, i & 255, (i >> 8) & 255, 0, 0, 0, 3, 0x07, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    (i) => Buffer.from([0x1f, 0x8b, 8, 0, i & 255, (i >> 8) & 255, 0, 0, 0, 3, 0x00, 5, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    (i) => Buffer.from([0x1f, 0x8b, 8, 0, i & 255, (i >> 8) & 255, 0, 0, 0, 3, 0xfd, 0x1f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+  ];
+  for (const decoy of decoys) {
+    const hex = Array.from({ length: 2100 }, (_, i) => 'd = "' + decoy(i).toString('hex') + '"');
+    const b64 = Array.from({ length: 2100 }, (_, i) => 'd = "' + decoy(i).toString('base64') + '"');
+    for (const [name, text] of [['hex decoys, a hex carrier', hex.join('\n') + '\nx = "' + real.toString('hex') + '"\n'],
+      ['Base64 decoys, a byte array', b64.join('\n') + '\nvar x = [' + Array.from(real).join(',') + '];\n']]) {
+      const { findings } = await scan(text);
+      assert.ok(holds(findings, URL), name + ': the carrier is found');
+      assert.ok(!flat(findings).some(f => f.encoding === 'finder-budget'), name + ': no probe was spent on them');
+    }
+  }
+});
+
+test('probes: carriers left unprobed past the cap are counted in the budget row', async () => {
+  // Sound streams of random bytes: each spends a probe.
+  const n = 2100;
+  const decoys = Array.from({ length: n }, () => 'd = "' + zlib.gzipSync(crypto.randomBytes(24)).toString('hex') + '"');
+  const real = zlib.gzipSync(SCRIPT);
+  for (const tail of ['x = "' + real.toString('hex') + '"', 'var x = [' + Array.from(real).join(',') + '];', 'b = "' + b32(real) + '"']) {
+    const { findings } = await scan(decoys.join('\n') + '\n' + tail + '\n');
+    const row = flat(findings).find(f => f.encoding === 'finder-budget' && /not inflated/.test(f.hint || ''));
+    assert.ok(row, tail.slice(0, 12) + ': the row is there');
+    const m = /([\d,]+) more run/.exec(row.hint);
+    assert.ok(m && +m[1].replace(/,/g, '') >= n + 1 - 2048, 'it counts them: ' + row.hint);
+  }
+});
+
+test('streams: a stream cut short gives what it had and says it was cut', async () => {
+  const gz = zlib.gzipSync(Buffer.from(SCRIPT.repeat(20)));
+  const cut = gz.subarray(0, Math.floor(gz.length * 0.7));
+  for (const text of [cut.toString('hex'), 'd="' + cut.toString('base64') + '"\n']) {
+    const { findings } = await scan(text);
+    const layer = flat(findings).find(f => f.encoding === 'gzip');
+    assert.ok(layer, 'a gzip layer');
+    assert.ok(/cut short/.test(layer.hint || ''), 'it says it was cut: ' + layer.hint);
+    assert.ok(holds(findings, URL), 'what it had comes back');
+    assert.notEqual(findings[0].severity, 'info', 'rated on what it holds');
+  }
+});
+
+test('streams: a compression layer inside a compression layer is inflated', async () => {
+  for (const [n, enc] of [[2, 'base64'], [5, 'hex']]) {
+    let b = Buffer.from(SCRIPT);
+    for (let i = 0; i < n; i++) b = zlib.gzipSync(b);
+    const { findings } = await scan('d="' + b.toString(enc) + '"\n');
+    assert.ok(holds(findings, URL), n + ' gzips: the script comes back');
+    assert.notEqual(findings[0].severity, 'info', n + ' gzips: rated on what they hold');
+  }
+});
+
+test('wrapped hex: a short line after the block is not taken unless the block is whole lines', async () => {
+  const text = Buffer.from('var target = "' + URL + '"; WScript.Echo(target); // a little text to make it longer than two lines of hex').toString('hex');
+  const gz = zlib.gzipSync(Buffer.from(SCRIPT.repeat(2))).toString('hex');
+  for (const [name, hex] of [['hex of text', text], ['hex of gzip', gz]]) {
+    for (const after of ['bad', 'fed', 'ab', 'c']) {
+      let w = wrap(hex, 76);
+      if (hex.length % 76 === 0) w = wrap(hex.slice(0, -38), 76);
+      const { findings } = await scan('payload:\n' + w + after + '\n');
+      assert.ok(holds(findings, 'c2.example.invalid'), name + ' then ' + JSON.stringify(after));
+    }
+  }
+  // A last line of one byte after full lines is the block's.
+  let h = null;
+  for (let k = 0; k < 400 && !h; k++) {
+    const x = zlib.gzipSync(Buffer.from(SCRIPT + crypto.randomBytes(k).toString('hex'))).toString('hex');
+    if (x.length % 76 === 2) h = x;
+  }
+  assert.ok(h, 'a stream whose hex leaves one byte on its last line');
+  const { findings } = await scan('payload:\n' + wrap(h, 76));
+  assert.ok(holds(findings, URL), 'one byte on the last line');
 });
 
 // ── Scratchpad operations ────────────────────────────────────────────────

@@ -248,6 +248,17 @@ class EncodedContentDetector {
     return severity;
   }
 
+  // Does a finding say nothing that one of `list` does not: the same
+  // encoding, a severity at least as high, every indicator in it?
+  static _sameOrLess(f, list) {
+    const sevRank = { critical: 4, high: 3, medium: 2, info: 1 };
+    const keys = (x) => (x.iocs || []).map(i => (i.type || '') + '\u0000' + (i.url || ''));
+    const mine = keys(f);
+    return list.some(g => g.encoding === f.encoding
+      && (sevRank[g.severity] || 0) >= (sevRank[f.severity] || 0)
+      && mine.every(k => keys(g).includes(k)));
+  }
+
   // ── Magic byte signatures for decoded binary identification ──────────────
   // Format tags that name a script language (`RendererRegistry.
   // _sniffScriptKind`, plus the formats that are one language).
@@ -463,15 +474,19 @@ class EncodedContentDetector {
           && !(launches && launches.test(_text))) return [];
       return _runScriptFinder(fn, text);
     };
-    // What the JavaScript and VBScript evaluators read: the text with the
-    // HTTP heads of a capture saved as text blanked (`SecondHand`), at the
-    // same offsets. A script in either language with such a head in front
-    // never runs (the head does not parse), so the head is not code. The
-    // PowerShell and cmd.exe evaluators read the text whole: their
-    // interpreters run a file line by line past the lines that fail, and a
-    // line shaped like a header (`$env:x=…`) is a command to them. The
-    // other finders read it whole too.
-    const evalText = (typeof SecondHand !== 'undefined' && typeof textContent === 'string') ? SecondHand.blankHttp(textContent) : textContent;
+    // An HTTP exchange saved as text (`SecondHand`) is read twice by the
+    // JavaScript and VBScript evaluators: as written, exactly as any text,
+    // and once more with its HTTP heads blanked (same offsets), the
+    // reading in which an Accept header of any type does not open a block
+    // comment that swallows the script. The second reading adds what it
+    // finds; it never replaces the first (a head can be code: a request
+    // line that is an expression, a header that is a label, a `<script>`
+    // in a header line), and it runs under the same gates, on the same
+    // budgets. The PowerShell and cmd.exe evaluators read the text as
+    // written only: their interpreters run a file line by line past the
+    // lines that fail. The other finders read it as written too.
+    const cutText = (typeof SecondHand !== 'undefined' && typeof textContent === 'string') ? SecondHand.blankHttp(textContent) : textContent;
+    const secondHand = cutText !== textContent;
     // PHP runs only between its open tags, so untagged text (Markdown's
     // inline `code`, a source map's template literals) without one is not
     // read as PHP. A decoded payload is still scanned for it: the PHP
@@ -557,15 +572,23 @@ class EncodedContentDetector {
     // HTML pages give it their VBScript blocks. Its candidates go through
     // `_processScriptEvalCandidate` (script-eval.js), which keeps one only
     // when it reveals something the source does not say.
+    const VBS_LAUNCH = /\b(?:wscript|cscript|mshta)(?:\.exe)?\b|\bvbscript:/i;
     const vbsEvalCandidates = (typeof this._findVbsObfuscationCandidates === 'function')
-      ? _runLangFinder(this._findVbsObfuscationCandidates, ['vbs', 'vba'], /\b(?:wscript|cscript|mshta)(?:\.exe)?\b|\bvbscript:/i, evalText)
+      ? _runLangFinder(this._findVbsObfuscationCandidates, ['vbs', 'vba'], VBS_LAUNCH)
       : [];
     // JScript / JavaScript evaluator (jscript-obfuscation.js), the same
     // contract, whatever the sniff called the text: the evaluator reads it
     // and runs only when it reads as JavaScript (a WSH dropper is often
     // tagged plain text, bash or VBScript by its first lines).
     const jsEvalCandidates = (typeof this._findJScriptObfuscationCandidates === 'function')
-      ? _runScriptFinder(this._findJScriptObfuscationCandidates, evalText)
+      ? _runScriptFinder(this._findJScriptObfuscationCandidates)
+      : [];
+    // The same two evaluators on the text with its HTTP heads blanked.
+    const vbsCutCandidates = (secondHand && typeof this._findVbsObfuscationCandidates === 'function')
+      ? _runLangFinder(this._findVbsObfuscationCandidates, ['vbs', 'vba'], VBS_LAUNCH, cutText)
+      : [];
+    const jsCutCandidates = (secondHand && typeof this._findJScriptObfuscationCandidates === 'function')
+      ? _runScriptFinder(this._findJScriptObfuscationCandidates, cutText)
       : [];
     // PowerShell evaluator (ps-obfuscation.js), the same contract.
     const psEvalCandidates = (typeof this._findPowerShellObfuscationCandidates === 'function')
@@ -783,13 +806,17 @@ class EncodedContentDetector {
       const result = await this._processCommandObfuscation(cand);
       if (result) findings.push(result);
     }
-    for (const cand of vbsEvalCandidates.concat(jsEvalCandidates)) {
-      const result = await this._processScriptEvalCandidate(cand, evalText);
-      if (result) findings.push(result);
-    }
-    for (const cand of psEvalCandidates.concat(cmdEvalCandidates)) {
+    const asWritten = [];
+    for (const cand of vbsEvalCandidates.concat(jsEvalCandidates, psEvalCandidates, cmdEvalCandidates)) {
       const result = await this._processScriptEvalCandidate(cand, textContent);
-      if (result) findings.push(result);
+      if (result) { findings.push(result); asWritten.push(result); }
+    }
+    // The second reading of an HTTP exchange: what it adds. A finding the
+    // first reading already made (the same evaluator, at least as severe,
+    // every indicator in it) is not made twice.
+    for (const cand of vbsCutCandidates.concat(jsCutCandidates)) {
+      const result = await this._processScriptEvalCandidate(cand, cutText);
+      if (result && !EncodedContentDetector._sameOrLess(result, asWritten)) findings.push(result);
     }
     // The evaluators' stops and skips that no finding shows (script-eval.js).
     if (isRootScan && typeof this._scriptEvalIncomplete === 'function') {
@@ -805,6 +832,16 @@ class EncodedContentDetector {
     if (isRootScan && budget.inflateRefused) {
       const stub = budgetStub();
       stub.hint = budget.inflateRefused;
+      findings.push(stub);
+    }
+    // And the carrier probes (`_carrierProbe`, base64-hex.js): the runs
+    // that start like a gzip or zlib stream and were not checked once the
+    // file's probes were spent, any of which may be a carrier.
+    if (isRootScan && budget.carrierUnprobed) {
+      const stub = budgetStub();
+      stub.hint = 'Encoded-content scan: ' + budget.carrierUnprobed.toLocaleString() + ' more run' + (budget.carrierUnprobed === 1 ? '' : 's')
+        + ' that start like a gzip or zlib stream were not inflated to check them (the file\'s ' + (budget.carrierProbes || 0).toLocaleString()
+        + ' checks were spent); a carrier among them may be missed';
       findings.push(stub);
     }
 
@@ -920,6 +957,95 @@ class EncodedContentDetector {
   //  the `src/decoders/*.js` modules attached via Object.assign.)
   // ════════════════════════════════════════════════════════════════════════
 
+  // Is a classification a gzip or zlib stream?
+  static _isCompressedClass(c) {
+    const t = ((c && c.type) || '').toLowerCase();
+    return t.includes('gzip') || t.includes('zlib') || (!!c && (c.ext === '.gz' || c.ext === '.zlib'));
+  }
+
+  /**
+   * The layer a gzip or zlib stream (`compressed`, classified as
+   * `classification`) inflates to: a synthetic finding with what it holds
+   * scanned in turn, or null. A stream cut short gives what it had up to
+   * the cut, and says so; a stream inside the stream is inflated in turn,
+   * as deep as the scan's recursion goes. Inflates draw on the file's
+   * total (`_inflateCap`).
+   */
+  async _inflateLayer(compressed, classification, depth) {
+    const cap = this._inflateCap();
+    const decompResult = cap ? await Decompressor.tryAll(compressed, 0, cap, true) : null;
+    this._inflateDone(cap, decompResult);
+    if (!(decompResult && decompResult.data && decompResult.data.length > 0)) return null;
+    const decompData = decompResult.data;
+    const innerClass = this._classify(decompData);
+    const decompEntropy = this._shannonEntropyBytes(decompData);
+    const decompIocs = this._extractIOCsFromDecoded(decompData);
+    const decompSev = this._assessSeverity(innerClass, decompIocs, decompData);
+    const decompExt = innerClass.ext || (this._isValidUTF8(decompData) ? '.txt' : '.bin');
+    const decompChain = [decompResult.format || 'decompressed'];
+    if (innerClass.type) decompChain.push(innerClass.type);
+    else if (this._isValidUTF8(decompData)) decompChain.push('text');
+    else decompChain.push('binary data');
+
+    // Recursively scan decompressed content for further encoding layers.
+    // `_decodeAsLikelyText` shape-detects UTF-16LE (every-other byte 0x00)
+    // and prefers it over UTF-8 when the signal is strong, so a
+    // Base64 → zlib chain whose decompressed bytes happen to be
+    // UTF-16LE PowerShell text actually unwraps on the first try. A
+    // compressed stream inside is inflated in turn (it is no text to scan).
+    let decompInner = [];
+    if (depth < this.maxRecursionDepth && EncodedContentDetector._isCompressedClass(innerClass)) {
+      const nested = await this._inflateLayer(decompData, innerClass, depth + 1);
+      if (nested) {
+        this._prependChainRecursive(nested, decompChain);
+        decompInner = [nested];
+      }
+    } else if (depth < this.maxRecursionDepth && decompData.length > 32) {
+      const decompText = this._decodeAsLikelyText(decompData, 32);
+      if (decompText && decompText.length > 32) {
+        const innerDet = new EncodedContentDetector({
+          maxRecursionDepth: this.maxRecursionDepth,
+          maxCandidatesPerType: this.maxCandidatesPerType,
+          aggressive: _nextLayerAggressive(decompText, this._aggressive),
+          bruteforce: this._bruteforce,
+          _finderBudget: this._finderBudget,
+        });
+        decompInner = await innerDet.scan(decompText, decompData, { fileType: '' });
+        // Recursive prepend so every descendant's chain reflects the
+        // decompression layer, not just direct children.
+        for (const f of decompInner) this._prependChainRecursive(f, decompChain);
+      }
+    }
+
+    // What the layers inside found counts for this one (and so for
+    // the carrier above it): a script in Base64 of gzip is as bad as
+    // the script.
+    const decompSevAll = EncodedContentDetector._propagateInnerFindings(decompSev, decompIocs, decompInner);
+    const what = `${classification.type || 'compressed data'} (${decompData.length.toLocaleString()} bytes)`;
+    return {
+      type: 'encoded-content',
+      severity: decompSevAll,
+      encoding: decompResult.format || 'decompressed',
+      offset: 0,
+      length: decompData.length,
+      decodedSize: decompData.length,
+      decodedBytes: decompData,
+      chain: decompChain,
+      classification: innerClass,
+      entropy: decompEntropy,
+      hint: decompResult.cut
+        ? `Decompressed from ${what}: the stream is cut short, this is what it holds up to the cut`
+        : `Decompressed from ${what}`,
+      iocs: decompIocs,
+      innerFindings: decompInner,
+      autoDecoded: true,
+      canLoad: !!(innerClass.type || this._isValidUTF8(decompData)),
+      ext: decompExt,
+      snippet: '',
+      ...(decompResult.cut ? { note: 'The compressed stream ends before its end: what it held up to there is shown' } : {}),
+    };
+  }
+
   /**
    * Build a finding for a candidate that exceeded the recursion-depth limit.
    * Prevents a TypeError when maxRecursionDepth is breached.
@@ -978,72 +1104,10 @@ class EncodedContentDetector {
     // via the layer-picker ▾ menu, the decompressed payload as a separate
     // pickable layer.
     let syntheticDecompFinding = null;
-    const cType = (classification.type || '').toLowerCase();
-    if (cType.includes('gzip') || cType.includes('zlib') || classification.ext === '.gz' || classification.ext === '.zlib') {
+    if (EncodedContentDetector._isCompressedClass(classification)) {
       try {
-        const cap = this._inflateCap();
-        const decompResult = cap ? await Decompressor.tryAll(decoded, 0, cap) : null;
-        this._inflateDone(cap, decompResult);
-        if (decompResult && decompResult.data && decompResult.data.length > 0) {
-          const decompData = decompResult.data;
-          const innerClass = this._classify(decompData);
-          const decompEntropy = this._shannonEntropyBytes(decompData);
-          const decompIocs = this._extractIOCsFromDecoded(decompData);
-          const decompSev = this._assessSeverity(innerClass, decompIocs, decompData);
-          const decompExt = innerClass.ext || (this._isValidUTF8(decompData) ? '.txt' : '.bin');
-          const decompChain = [decompResult.format || 'decompressed'];
-          if (innerClass.type) decompChain.push(innerClass.type);
-          else if (this._isValidUTF8(decompData)) decompChain.push('text');
-          else decompChain.push('binary data');
-
-          // Recursively scan decompressed content for further encoding layers.
-          // `_decodeAsLikelyText` shape-detects UTF-16LE (every-other byte 0x00)
-          // and prefers it over UTF-8 when the signal is strong, so a
-          // Base64 → zlib chain whose decompressed bytes happen to be
-          // UTF-16LE PowerShell text actually unwraps on the first try.
-          let decompInner = [];
-          if (depth < this.maxRecursionDepth && decompData.length > 32) {
-            const decompText = this._decodeAsLikelyText(decompData, 32);
-            if (decompText && decompText.length > 32) {
-              const innerDet = new EncodedContentDetector({
-                maxRecursionDepth: this.maxRecursionDepth,
-                maxCandidatesPerType: this.maxCandidatesPerType,
-                aggressive: _nextLayerAggressive(decompText, this._aggressive),
-                bruteforce: this._bruteforce,
-                _finderBudget: this._finderBudget,
-              });
-              decompInner = await innerDet.scan(decompText, decompData, { fileType: '' });
-              // Recursive prepend so every descendant's chain reflects the
-              // decompression layer, not just direct children.
-              for (const f of decompInner) this._prependChainRecursive(f, decompChain);
-            }
-          }
-
-          // What the layers inside found counts for this one (and so for
-          // the carrier above it): a script in Base64 of gzip is as bad as
-          // the script.
-          const decompSevAll = EncodedContentDetector._propagateInnerFindings(decompSev, decompIocs, decompInner);
-          syntheticDecompFinding = {
-            type: 'encoded-content',
-            severity: decompSevAll,
-            encoding: decompResult.format || 'decompressed',
-            offset: 0,
-            length: decompData.length,
-            decodedSize: decompData.length,
-            decodedBytes: decompData,
-            chain: decompChain,
-            classification: innerClass,
-            entropy: decompEntropy,
-            hint: `Decompressed from ${classification.type || 'compressed data'} (${decompData.length.toLocaleString()} bytes)`,
-            iocs: decompIocs,
-            innerFindings: decompInner,
-            autoDecoded: true,
-            canLoad: !!(innerClass.type || this._isValidUTF8(decompData)),
-            ext: decompExt,
-            snippet: '',
-          };
-        }
-      } catch (_) { /* decompression failed, continue with raw decoded */ }
+        syntheticDecompFinding = await this._inflateLayer(decoded, classification, depth);
+      } catch (_) { /* decompression failed, continue with raw decoded */ } // loupe-allow:silent-catch — the raw decoded layer is kept
     }
 
     // If still high-entropy binary (>7.5), flag but don't recurse

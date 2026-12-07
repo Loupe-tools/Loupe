@@ -1016,7 +1016,11 @@ const JsEval = (() => {
         if (v === 'declare' && start && I(u) && same(u) && /^(?:const|let|var|function|class|module|namespace|global|type|interface|enum)$/.test(u.v)) { tsHit(t); continue; }
         if ((v === 'namespace' || v === 'typedef' || v === 'declare') && start && I(u) && same(u) && !/^(?:in|of|instanceof)$/.test(u.v)) { hit(t); continue; }
         if (v === 'type' && I(u) && same(u) && Pin(w, ['=', '<']) && start) { tsHit(t); continue; }
-        if ((v === 'import' || v === 'export') && I(u) && u.v === 'type' && same(u) && (P(w, '{') || P(w, '*') || I(w))) { tsHit(t); continue; }
+        // `import type X from`, `import type {`, `export type …`: not
+        // `import type from "…"` (JavaScript's default import named
+        // `type`), nor `import type, {…} from "…"`.
+        if ((v === 'import' || v === 'export') && I(u) && u.v === 'type' && same(u)
+            && (P(w, '{') || P(w, '*') || (I(w) && (v === 'export' || w.v !== 'from' || (I(x) && x.v === 'from'))))) { tsHit(t); continue; }
         if (v === 'template' && P(u, '<')) { hit(t); continue; }
         if (v === 'using' && I(u) && same(u)) {
           let j = i + 2;
@@ -5536,7 +5540,9 @@ Object.assign(EncodedContentDetector.prototype, {
       // JavaScript and mean something else in it.
       // TypeScript is named, not read (its types are not JavaScript).
       if (!page && progs[0].other) {
-        if (hides && progs[0].typescript && (fmt === 'js' || !SCRIPT_TAGS.has(fmt))) this._scriptEvalNote('js', 'did not run on this script', 'it is TypeScript, not JavaScript');
+        // (Whenever it steps aside for TypeScript, whatever the script's
+        // shapes or tag.)
+        if (progs[0].typescript) this._scriptEvalNote('js', 'did not run on this script', 'it is TypeScript, not JavaScript');
         budget.release(progs[0].held);
         return null;
       }

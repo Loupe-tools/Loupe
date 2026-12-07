@@ -92,8 +92,11 @@ Object.assign(EncodedContentDetector.prototype, {
   //   classify       — fn(rawStripped, matchStart, rawSpan) => candidate
   //                    object or null. Runs all whitelist/entropy checks.
   //   lastLine       — the shortest last fragment (default 4) when it is
-  //                    a line of its own: wrapped hex ends with its last
-  //                    byte, two digits on the last line.
+  //                    a line of its own after a full line of the block
+  //                    (as long as its longest): wrapped hex ends with its
+  //                    last byte, two digits on the last line. A block
+  //                    `classify` refuses with that line is offered again
+  //                    without it.
   _scanWrappedBlocks(text, charClass, minFragmentLen, minStrippedLen, paddingAllowed, classify, lastLine) {
     const candidates = [];
     const blockRanges = [];
@@ -151,6 +154,7 @@ Object.assign(EncodedContentDetector.prototype, {
       let endOfBlock = lf;
       let strippedLen = firstFragLen;
       let lastFragEnd = back;
+      let prevRun = firstFragLen, widest = firstFragLen, beforeShort = -1;
       while (true) {
         let j = endOfBlock + 1;
         while (j < N && isHWS(text[j])) j++;
@@ -158,13 +162,17 @@ Object.assign(EncodedContentDetector.prototype, {
         while (j < N && isCC(text[j])) j++;
         const runLen = j - runStart;
         if (runLen < 4) {
-          // (A shorter last line, when the caller allows one.)
+          // (A shorter last line, when the caller allows one, after a
+          // full line: a block's lines but its last are as long as its
+          // longest.)
           const eol = j >= N || text.charCodeAt(j) === 10 || text.charCodeAt(j) === 13;
-          if (lastLine && runLen >= lastLine && eol) { strippedLen += runLen; lastFragEnd = j; }
+          if (lastLine && runLen >= lastLine && eol && prevRun === widest) { beforeShort = lastFragEnd; strippedLen += runLen; lastFragEnd = j; }
           break;
         }
         strippedLen += runLen;
         lastFragEnd = j;
+        prevRun = runLen;
+        if (runLen > widest) widest = runLen;
 
         // Peek for another LF (with optional HWS/CR) following this run.
         let k = j;
@@ -179,11 +187,18 @@ Object.assign(EncodedContentDetector.prototype, {
       lastFragEnd = consumePadding(lastFragEnd);
 
       if (strippedLen >= minStrippedLen) {
-        const rawSpan = text.substring(fragStart, lastFragEnd);
-        const stripped = this._stripInnerWhitespace(rawSpan);
+        let rawSpan = text.substring(fragStart, lastFragEnd);
+        let stripped = this._stripInnerWhitespace(rawSpan);
         if (stripped.length >= minStrippedLen &&
             !this._offsetInsideRanges(fragStart, blockRanges)) {
-          const cand = classify.call(this, stripped, fragStart, rawSpan);
+          let cand = classify.call(this, stripped, fragStart, rawSpan);
+          if (!cand && beforeShort >= 0) {
+            // The block without its short last line.
+            rawSpan = text.substring(fragStart, beforeShort);
+            stripped = this._stripInnerWhitespace(rawSpan);
+            lastFragEnd = beforeShort;
+            cand = stripped.length >= minStrippedLen ? classify.call(this, stripped, fragStart, rawSpan) : null;
+          }
           if (cand) {
             cand.offset = fragStart;
             cand.length = rawSpan.length;
@@ -278,7 +293,11 @@ Object.assign(EncodedContentDetector.prototype, {
 // one. The check reads a prefix only: CARRIER_PROBE_BYTES decoded, and at
 // most CARRIER_PROBE_IN bytes of deflate input; a file's scan inflates at
 // most CARRIER_PROBE_MAX such prefixes (counted on the shared finder
-// budget), past which no new carrier is kept on this evidence.
+// budget). A stream whose first deflate block cannot be one (a reserved
+// block type, a stored block's length not matching its complement, more
+// codes than deflate has) costs no probe. Past the cap no new carrier is
+// kept on an inflate, and the runs left unprobed are counted
+// (`carrierUnprobed`): the scan's budget row says how many.
 const CARRIER_PROBE_BYTES = 1024;
 const CARRIER_PROBE_IN = 256;
 const CARRIER_PROBE_MAX = 2048;
@@ -325,9 +344,8 @@ Object.assign(EncodedContentDetector.prototype, {
     if (typeof pako === 'undefined' || typeof Decompressor === 'undefined' || typeof Decompressor.embeddedHeaderLength !== 'function') return null;
     const format = gz ? 'gzip' : 'zlib';
     const h = Decompressor.embeddedHeaderLength(bytes, 0, format);
-    if (h < 0) return null;
-    const fb = this._finderBudget || this;
-    if ((fb.carrierProbes = (fb.carrierProbes || 0) + 1) > CARRIER_PROBE_MAX) return null;
+    if (h < 0 || !this._deflateStartSound(bytes, h)) return null;
+    if (!this._carrierProbe()) return null;
     const r = this._carrierInflateHead(bytes, h);
     if (!r) return null;
     const out = r.out;
@@ -336,6 +354,36 @@ Object.assign(EncodedContentDetector.prototype, {
     const name = gz ? 'Gzip' : 'Zlib';
     const inner = this._carrierEvidence(out, (depth | 0) + 1) || (this._classify(out).type) || (this._carrierLooksText(out) ? 'text' : null);
     return inner ? name + ' compressed ' + inner : null;
+  },
+
+  // Can the deflate data at `bytes[start]` start a stream, by its first
+  // block's header: not the reserved type, a stored block's length
+  // matching its complement, a dynamic block's code counts within
+  // deflate's (286 lengths, 30 distances)?
+  _deflateStartSound(bytes, start) {
+    if (start >= bytes.length) return false;
+    const b = bytes[start], type = (b >>> 1) & 3;
+    if (type === 3) return false;
+    if (type === 0) {
+      if (start + 5 > bytes.length) return true;
+      const len = bytes[start + 1] | (bytes[start + 2] << 8);
+      const nlen = bytes[start + 3] | (bytes[start + 4] << 8);
+      return (len ^ nlen) === 0xFFFF;
+    }
+    if (type === 2) {
+      if ((b >>> 3) > 29) return false;
+      if (start + 1 < bytes.length && (bytes[start + 1] & 31) > 29) return false;
+    }
+    return true;
+  },
+
+  // One probe from the file's CARRIER_PROBE_MAX: true while there are
+  // some left; past them, the run is counted as left unprobed.
+  _carrierProbe() {
+    const fb = this._finderBudget || this;
+    if ((fb.carrierProbes | 0) >= CARRIER_PROBE_MAX) { fb.carrierUnprobed = (fb.carrierUnprobed | 0) + 1; return false; }
+    fb.carrierProbes = (fb.carrierProbes | 0) + 1;
+    return true;
   },
 
   // The first 4 KiB that the deflate data at `bytes[start]` inflates to,
@@ -389,10 +437,24 @@ Object.assign(EncodedContentDetector.prototype, {
   // first eight characters.
   _carrierEvidenceOf(raw, kind) {
     if (!raw || raw.length < 16) return null;
-    if (((this._finderBudget || this).carrierProbes | 0) > CARRIER_PROBE_MAX) return null;
     const dec = (s) => (kind === 'hex' ? this._decodeHex(s) : kind === 'b64' ? this._decodeBase64(s) : this._decodeBase32(s));
     const head = dec(raw.slice(0, 8));
     if (!head || !head.length || !CARRIER_LEADS.has(head[0])) return null;
+    // Once the file's probes are spent, a run that starts like a gzip or
+    // zlib stream is decoded no further than its header and first block:
+    // it is counted as unprobed when those are sound (or its gzip header
+    // runs past them).
+    const gz = head.length >= 2 && head[0] === 0x1F && head[1] === 0x8B;
+    const zl = head.length >= 2 && head[0] === 0x78 && ((head[0] << 8) | head[1]) % 31 === 0;
+    if ((gz || zl) && ((this._finderBudget || this).carrierProbes | 0) >= CARRIER_PROBE_MAX) {
+      if (typeof Decompressor === 'undefined') return null;
+      const unit = kind === 'hex' ? 2 : kind === 'b64' ? 4 : 8;
+      const lead = dec(raw.slice(0, Math.min(raw.length - raw.length % unit, 64)));
+      if (!lead) return null;
+      const hl = Decompressor.embeddedHeaderLength(lead, 0, gz ? 'gzip' : 'zlib');
+      if (hl >= 0 ? this._deflateStartSound(lead, hl) : (gz && lead.length >= 4 && (lead[3] & 0x1C))) this._carrierProbe();
+      return null;
+    }
     const unit = kind === 'hex' ? 2 : kind === 'b64' ? 4 : 8;
     const per = kind === 'hex' ? 1 : kind === 'b64' ? 3 : 5;
     const k = Math.min(raw.length - raw.length % unit, Math.ceil(CARRIER_PROBE_BYTES / per) * unit);
@@ -413,9 +475,9 @@ Object.assign(EncodedContentDetector.prototype, {
     const bytes = this._decodeBase64(raw.slice(0, k));
     if (!bytes) return null;
     const hl = Decompressor.embeddedHeaderLength(bytes, 0, bytes[0] === 0x1F ? 'gzip' : 'zlib');
-    if (hl < 0) return null;
-    const fb = this._finderBudget || this;
-    if ((fb.carrierProbes = (fb.carrierProbes || 0) + 1) > CARRIER_PROBE_MAX) return h;
+    if (hl < 0 || !this._deflateStartSound(bytes, hl)) return null;
+    // (Past the file's probes, the prefix alone, as before them.)
+    if (!this._carrierProbe()) return h;
     return this._carrierInflateHead(bytes, hl) ? h : null;
   },
 
