@@ -344,7 +344,7 @@ class VirtualTextView {
     // render thresholds, `RICH_MAX_BYTES` / `RICH_MAX_LINE_LEN`).
     const decorMarks = this._collectMarksForRow(rowIdx);
     if (decorMarks.length) {
-      tdCode.innerHTML = this._buildMarkedHtml(cellText, decorMarks);
+      this._fillMarked(tdCode, cellText, decorMarks);
     } else if (useHtml) {
       tdCode.innerHTML = html;
     } else {
@@ -402,7 +402,10 @@ class VirtualTextView {
     return marks;
   }
 
-  _buildMarkedHtml(text, marks) {
+  // The row's text with a <mark> per mark, built as nodes: set as markup,
+  // the text would lose every U+0000 (the HTML parser drops it) and a
+  // mark would no longer hold the characters its place says.
+  _fillMarked(cell, text, marks) {
     // Sort earliest-start-first, drop overlaps (keep first).
     marks.sort((a, b) => a.charPos - b.charPos);
     const keep = [];
@@ -413,20 +416,20 @@ class VirtualTextView {
         cursor = m.charPos + m.length;
       }
     }
-    let out = '';
     let pos = 0;
     for (const m of keep) {
       const start = Math.min(m.charPos, text.length);
       const end   = Math.min(start + m.length, text.length);
       if (end <= start) continue;
-      if (start > pos) out += _ptvEsc(text.substring(pos, start));
-      const cls       = m.markClass + (m.flashClass ? ' ' + m.flashClass : '');
-      const dataAttr  = m.dataAttr ? ` ${m.dataAttr}="${m.matchIdx}"` : '';
-      out += `<mark class="${cls}"${dataAttr}>${_ptvEsc(text.substring(start, end))}</mark>`;
+      if (start > pos) cell.appendChild(document.createTextNode(text.substring(pos, start)));
+      const mark = document.createElement('mark');
+      mark.className = m.markClass + (m.flashClass ? ' ' + m.flashClass : '');
+      if (m.dataAttr) mark.setAttribute(m.dataAttr, String(m.matchIdx));
+      mark.textContent = text.substring(start, end);
+      cell.appendChild(mark);
       pos = end;
     }
-    if (pos < text.length) out += _ptvEsc(text.substring(pos));
-    return out;
+    if (pos < text.length) cell.appendChild(document.createTextNode(text.substring(pos)));
   }
 
   // ── Public highlight API ────────────────────────────────────────────────
@@ -671,8 +674,4 @@ class VirtualTextView {
     this._matchHighlight = null;
     this._encHighlight   = null;
   }
-}
-
-function _ptvEsc(s) {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
