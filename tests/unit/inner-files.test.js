@@ -83,14 +83,14 @@ test('fromZip: files by their JSZip paths, folders out, skip() honoured', async 
   assert.equal(InnerFiles.fromZip(null).length, 0);
 });
 
-test('fromZip: a member whose declared ratio is past MAX_RATIO is listed like any other', async () => {
+test('fromZip: a member whose declared ratio is past MAX_RATIO is listed, after the others', async () => {
   const zip = new JSZip();
   zip.file('bomb.bin', new Uint8Array(1024 * 1024), { compression: 'DEFLATE' });
   zip.file('ok.txt', 'ok');
   const loaded = await JSZip.loadAsync(await zip.generateAsync({ type: 'uint8array' }));
   const list = InnerFiles.fromZip(loaded);
-  assert.deepEqual([...list.map(e => e.path)], ['bomb.bin', 'ok.txt']);
-  assert.equal((await list[0].read()).length, 1024 * 1024);
+  assert.deepEqual([...list.map(e => e.path)], ['ok.txt', 'bomb.bin']);
+  assert.equal((await list[1].read()).length, 1024 * 1024);
 });
 
 test('maxBytes follows PARSER_LIMITS.INNER_MAX_FILE_BYTES', () => {

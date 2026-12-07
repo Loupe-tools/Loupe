@@ -149,9 +149,12 @@ const InnerFiles = {
   // reason to leave a member unread, since any file can be padded until
   // it compresses a hundredfold. What bounds the work is the read
   // (`readZipEntry`: the per-file cap on what really comes out, and the
-  // load's archive budget) and the contents scan's own limits. At most
-  // MAX_ENTRIES are listed. `opts`:
-  //   codeFirst  order the list with `InnerFiles.codeFirst` before it is cut.
+  // load's archive budget) and the contents scan's own limits. The ratio
+  // only orders the list: members whose header declares more than
+  // MAX_RATIO times their stored size come after the others, so members
+  // that inflate to the scan's limits cannot keep it from the rest. At
+  // most MAX_ENTRIES are listed. `opts`:
+  //   codeFirst  order each part with `InnerFiles.codeFirst` before the cut.
   //   findings   the container's findings: a listing cut at MAX_ENTRIES,
   //              and a read that stops for a reason the member's row
   //              alone does not explain (the archive budget, a member
@@ -159,28 +162,31 @@ const InnerFiles = {
   //              there (`analysisIncomplete`), once per kind.
   //   label      the container in those words ('the ZIP archive').
   fromZip(zip, skip, opts) {
-    let out = [];
-    if (!zip || typeof zip.forEach !== 'function') return out;
+    if (!zip || typeof zip.forEach !== 'function') return [];
     const o = opts || {};
     // What members inflate to is charged to the load's archive budget
     // (decoded bytes), the one in force when the archive was listed.
     const agg = (typeof window !== 'undefined' && window.app) ? window.app._archiveBudget || null : null;
     const L = (typeof PARSER_LIMITS !== 'undefined') ? PARSER_LIMITS : {};
     const maxEntries = L.MAX_ENTRIES || 10000;
-    const all = !!o.codeFirst;
+    const maxRatio = L.MAX_RATIO || 100;
     const say = InnerFiles._zipSay(o.findings, o.label);
-    let files = 0;
+    const light = [];
+    const heavy = [];
     zip.forEach((path, entry) => {
       if (entry.dir) return;
       if (skip && skip(path)) return;
-      files++;
-      if (!all && out.length >= maxEntries) return;
       const declared = entry._data ? (entry._data.uncompressedSize || 0) : 0;
-      out.push(InnerFiles.entry(path, declared, () => InnerFiles._zipMember(entry, path, declared, agg, say)));
+      const stored = entry._data ? (entry._data.compressedSize || 0) : 0;
+      // A path and size stand in for the entry until it is listed.
+      (stored > 0 && declared / stored > maxRatio ? heavy : light).push({ path, size: declared, entry });
     });
-    if (all) out = InnerFiles.codeFirst(out).slice(0, maxEntries);
-    if (files > out.length) {
-      say('listed', `${files.toLocaleString('en-US')} files; the first ${out.length.toLocaleString('en-US')} are listed and analysed`);
+    const order = (list) => (o.codeFirst ? InnerFiles.codeFirst(list) : list);
+    const all = order(light).concat(order(heavy));
+    const out = all.slice(0, maxEntries).map(({ path, size, entry }) =>
+      InnerFiles.entry(path, size, () => InnerFiles._zipMember(entry, path, size, agg, say)));
+    if (all.length > out.length) {
+      say('listed', `${all.length.toLocaleString('en-US')} files; the first ${out.length.toLocaleString('en-US')} are listed`);
     }
     return out;
   },

@@ -46,9 +46,11 @@ test('a member that compresses more than a hundredfold is listed and read whole'
   assert.ok(e._data.uncompressedSize / e._data.compressedSize > 100, 'the case is past MAX_RATIO');
   const f = {};
   const list = InnerFiles.fromZip(zip, null, { findings: f });
-  assert.deepEqual([...list.map(x => x.path)], ['notes.txt', 'ok.txt']);
-  assert.equal(list[0].size, text.length);
-  const out = await list[0].read();
+  // Listed after the members that do not, so members that inflate to the
+  // contents scan's limits cannot keep it from the rest.
+  assert.deepEqual([...list.map(x => x.path)], ['ok.txt', 'notes.txt']);
+  assert.equal(list[1].size, text.length);
+  const out = await list[1].read();
   assert.equal(out.length, text.length);
   assert.ok(Buffer.from(out).equals(text));
   assert.deepEqual(said(f), []);
@@ -88,11 +90,13 @@ test('a member whose header declares another size than it unpacks to is read as 
   const zip = await load(buf);
   const f = {};
   const list = InnerFiles.fromZip(zip, null, { findings: f, label: 'the JAR' });
+  // large.txt declares more than 100 times its stored size: listed last.
+  assert.deepEqual([...list.map(x => x.path)], ['small.ps1', 'broken.txt', 'large.txt']);
   const a = await list[0].read();
   assert.equal(Buffer.from(a).toString(), script);
-  const b = await list[1].read();
+  const b = await list[2].read();
   assert.equal(Buffer.from(b).toString(), 'tiny');
-  assert.equal(await list[2].read(), null);
+  assert.equal(await list[1].read(), null);
   assert.deepEqual(said(f), ['medium: a file in the JAR does not unpack to the size its header declares: its data is damaged or cut short, or its header was changed; Loupe analysed what came out']);
   assert.match(f.incomplete[0].why, /^small\.ps1: its header declares 10 bytes; it unpacks to 4,200$/);
 });
@@ -254,4 +258,23 @@ test('Node build: a bomb member stops at the cap and is said; the member after i
   assert.equal(member(root, 'run.bat').severity, r['run.bat'].severity);
   // Said on the archive: what the member's row alone does not explain.
   assert.ok(root.detections.some(d => /unpacks to more than its header declares/.test(d.text) && d.severity === 'medium'));
+});
+
+test('Node build: members that inflate to the limits come after the others, so a payload behind them is analysed', async () => {
+  const script = fs.readFileSync(path.join(__dirname, '..', '..', 'examples', 'windows-scripts', 'encoded-powershell.bat'));
+  // Eight 40 MiB members of zeros (honest headers, over the per-file cap)
+  // and eight of 1 MiB, then the payload under a name that says nothing.
+  const files = [];
+  for (let i = 0; i < 8; i++) files.push({ name: `big${i}.bin`, data: Buffer.alloc(40 * MiB) });
+  for (let i = 0; i < 8; i++) files.push({ name: `pad${i}.dat`, data: Buffer.alloc(MiB) });
+  files.push({ name: 'notes.txt', data: script });
+  const r = await analyse([['notes.txt', script], ['many.zip', forge(files)]]);
+  const root = r['many.zip'];
+  assert.equal(root.severity, r['notes.txt'].severity);
+  const names = root.children.filter(c => c.kind === 'file').map(c => c.name);
+  assert.equal(names[0], 'notes.txt');
+  assert.equal(names.length, 17);
+  const big = member(root, 'big0.bin');
+  assert.equal(big.analysis.status, 'skipped');
+  assert.equal(big.analysis.why, 'size');
 });
