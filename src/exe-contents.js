@@ -1197,7 +1197,10 @@ const ExeContents = (() => {
     const other = union(cuts.filter(c => c[2] !== CERT_HEADER).map(c => [c[0], c[1]]));
     for (const [list, certLabel] of sigPieces) {
       for (const [ws, we] of list) {
-        for (const [rs, re, , , , inImage] of regionList) {
+        let lo = 0, hi = regionList.length;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (regionList[mid][1] <= ws) lo = mid + 1; else hi = mid; }
+        for (let i = lo; i < regionList.length && regionList[i][0] < we; i++) {
+          const [rs, re, , , , inImage] = regionList[i];
           const s0 = Math.max(ws, rs), e0 = Math.min(we, re);
           if (e0 > s0) for (const [s, e] of subtract(s0, e0, other, true)) pieces.push({ s, e, label: null, path: null, source: null, inImage: !!inImage, certLabel });
         }
