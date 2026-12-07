@@ -1444,6 +1444,15 @@ class MachoRenderer {
         }
       }
 
+      // ── Which wrapper it is (src/renderers/exe-wrappers-view.js) ──
+      try {
+        const info = this._findings && this._findings.exeInfo;
+        if (info && typeof ExeWrappersView !== 'undefined') {
+          const card = ExeWrappersView.section(info.wrappers, this);
+          if (card) wrap.appendChild(card);
+        }
+      } catch (_) { /* the card shows the analysis; the report says the same */ }
+
       // ── What it carries past its image ──────────────────────────────
       // (src/exe-contents.js, src/renderers/exe-contents-view.js)
       try {

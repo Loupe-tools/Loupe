@@ -926,7 +926,7 @@ const ExeContents = (() => {
     return (r && Array.isArray(r.leaves)) ? r.leaves : [];
   }
 
-  const READER_LABEL = Object.freeze({ python: 'the Python program reader', autoit: 'the AutoIt reader', dotnet: 'the .NET reader', zip: 'ZIP readers' });
+  const READER_LABEL = Object.freeze({ python: 'the Python program reader', autoit: 'the AutoIt reader', dotnet: 'the .NET reader', zip: 'ZIP readers', wrapper: 'the wrapper identification' });
 
   // ── Listing ─────────────────────────────────────────────────────────────
   // What no reader claimed, as members and facts. Pure: reads `bytes` and
@@ -973,6 +973,7 @@ const ExeContents = (() => {
       if (extra && extra.ownData) e.ownData = true;
       const kind = (extra && extra.kind) || 'data';
       e.rank = rankOf(kind);
+      e.kindId = kind;
       members.push({ entry: e, row, kind, rank: e.rank });
       return row;
     };
@@ -1159,7 +1160,7 @@ const ExeContents = (() => {
         for (const g of r.gaps || []) regions.push([g[0], g[1], g[2], null, null, true]);
         for (const s of r.untrusted || []) said('section ' + clean(s.name, '?'), s.offset, s.size, 'not what a section of its kind holds (it runs over a header table, or a string table holds other bytes): its bytes are listed where no other structure covers them');
       }
-      if (end < bytes.length) regions.push([end, bytes.length, null]);
+      if (end < bytes.length) regions.push([end, bytes.length, host.overlayLabel || null]);
     }
     const cuts = [];
     const sig = host.format === 'pe' ? signature(bytes, host.pe) : { cuts: [], stuffed: [], headers: [], unsigned: [], raw: [], past: [], capped: 0, doubtCapped: 0 };
@@ -1379,12 +1380,34 @@ const ExeContents = (() => {
       }
     }
 
+    // Which wrapper it is (src/exe-wrappers.js): what the analyser found
+    // by structure, else found here.
+    let structural = Array.isArray(h.wrappers) ? h.wrappers : null;
+    if (!structural) {
+      structural = [];
+      if (typeof ExeWrappers !== 'undefined') {
+        try {
+          const app = (typeof window !== 'undefined' && window.app) || null;
+          structural = ExeWrappers.identify(bytes, h[h.format] || null, h.format, { overlay: h.overlay || null, decodeBudget: (app && app._decodeBudget) || null });
+        } catch (e) {
+          if (e && e.name === 'AbortError') throw e;
+          analysisIncomplete(findings, 'which wrapper the program is was not read', e.message, 'medium');
+        }
+      }
+    }
+    const wrapperClaims = [];
+    for (const w of structural) for (const c of w.claims || []) if (c[1] > c[0]) wrapperClaims.push({ start: c[0], end: c[1], by: 'wrapper', label: 'the ' + w.label + '\'s header', path: null });
+    if (!h.overlayLabel && h.overlay) {
+      const w = structural.find(x => x.payload && x.payload.offset >= h.overlay[0] && x.payload.offset < h.overlay[0] + 4096 && x.family !== 'toolchain');
+      if (w) h.overlayLabel = 'the ' + w.label + '\'s payload';
+    }
+
     // 2. What no reader read.
     const contents = { counts: {}, listed: [], notListed: [], limits: [], total: 0 };
     findings.exeInfo = { wrappers: [], contents };
     let mine = [];
     try {
-      const claims = joinClaims(readerClaims(findings, h, bytes.length).concat((h.claims || []).filter(c => c && c.end > c.start).map(c => ({ start: c.start, end: c.end, by: c.by || 'zip', label: c.label || 'an archive', path: c.path || null }))));
+      const claims = joinClaims(readerClaims(findings, h, bytes.length).concat(wrapperClaims, (h.claims || []).filter(c => c && c.end > c.start).map(c => ({ start: c.start, end: c.end, by: c.by || 'zip', label: c.label || 'an archive', path: c.path || null }))));
       const r = list(bytes, h, claims);
       mine = r.members;
       contents.listed = r.listed;
@@ -1459,8 +1482,80 @@ const ExeContents = (() => {
     }
     contents.total = all.length;
     if (contents.limits.length) analysisIncomplete(findings, 'what the program carries was read only in part', contents.limits.join('; '), 'info');
+
+    // The wrappers: those found by structure, and the kinds the readers
+    // above read; whether each payload was unpacked; a row for each one
+    // that was not.
+    try {
+      if (typeof ExeWrappers !== 'undefined') {
+        const refs = ExeWrappers.references(findings, h[h.format] || null, h.format);
+        findings.exeInfo.wrappers = settle(ExeWrappers.finish(structural.concat(refs)), all, findings);
+      }
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw e;
+      analysisIncomplete(findings, 'which wrapper the program is was not read in full', e.message, 'medium');
+    }
     return contents;
   }
+
+  // Archive formats a payload listed as a file inside is read by, and
+  // what their readers leave out.
+  const READ_BY = Object.freeze({ sevenz: '7z', rar: 'RAR', zip: 'ZIP', cab: 'cabinet' });
+  // Fact groups the readers write, by key: a wrapper they read points at
+  // them.
+  const FACT_TITLES = Object.freeze({ python: 'Python program', autoit: 'Compiled AutoIt script', 'pe.ahk': 'Compiled AutoHotkey script', 'dotnet.host': '.NET apphost', dotnet: '.NET assembly', go: 'Go build info' });
+
+  // Whether each wrapper's payload was unpacked, and the rows for those
+  // that were not. Returns the hits as `exeInfo.wrappers` keeps them.
+  function settle(hits, members, findings) {
+    const maxBytes = lim('INNER_MAX_FILE_BYTES', 32 * 1024 * 1024);
+    const out = [];
+    for (const w of hits) {
+      const x = {
+        kind: w.kind, family: w.family, label: w.label, version: w.version || null,
+        evidence: (w.evidence || []).slice(0, 8), payload: w.payload ? { offset: w.payload.offset, size: w.payload.size, method: w.payload.method || null } : null,
+        unpacked: w.unpacked || null, why: w.why || null, broken: w.broken || null,
+        facts: w.facts || null, factsTitle: w.facts ? FACT_TITLES[w.facts] || w.facts : null,
+        info: (w.info || []).slice(0, 8),
+      };
+      if (x.payload && !x.unpacked) {
+        // A payload listed as a file inside, read by an archive reader.
+        const m = w.listedAs ? members.find(e => e && e.offset === x.payload.offset && (e.source === 'resource' || e.source === 'overlay')) : null;
+        const readable = m && !m.skip && m.size <= maxBytes && rankKind(m) === w.listedAs;
+        const methods = w.cabMethods || [];
+        const hard = methods.filter(k => k !== 'stored' && k !== 'MSZIP' && !/^(UX|attached)/.test(k));
+        if (readable) {
+          const by = READ_BY[w.listedAs] || w.listedAs;
+          if (w.kind === '7z-sfx' || w.kind === 'rar-sfx') {
+            x.unpacked = 'partly';
+            x.why = 'the archive is a file inside it, which the contents scan reads with the ' + by + ' reader; ' + (w.kind === '7z-sfx' ? (w.config ? 'its configuration block (what the self-extractor runs) is not read' : 'no 7z self-extractor reader is built') : 'its SFX comment (what the self-extractor runs) is not read');
+          } else if (hard.length) {
+            x.unpacked = 'partly';
+            x.why = 'the ' + by + ' is a file inside it, read by the ' + by + ' reader; its ' + hard.join(', ') + ' folders are not decoded';
+          } else {
+            x.unpacked = 'yes';
+            x.why = 'the ' + by + ' is a file inside it, read by the ' + by + ' reader';
+          }
+        } else {
+          x.unpacked = 'no';
+          const big = x.payload.size > maxBytes;
+          x.why = (w.family === 'packer' ? 'Loupe does not unpack ' + w.label.replace(/-(packed|protected) program$/, '') : 'Loupe has no ' + w.label + ' reader yet')
+            + (big && w.listedAs ? '; the archive is over the ' + fmt(maxBytes) + ' bytes the contents scan analyses of one file' : '');
+        }
+      }
+      if (x.payload && (x.unpacked === 'no' || x.unpacked === 'partly') && !w.said) {
+        const where = (x.payload.method ? x.payload.method + ', ' : '') + fmt(x.payload.size) + ' bytes at byte ' + fmt(x.payload.offset);
+        analysisIncomplete(findings, 'the payload of the ' + w.label + ' was ' + (x.unpacked === 'partly' ? 'unpacked only in part' : 'not unpacked'),
+          where + '; ' + x.why + (x.broken ? '; ' + x.broken : ''), x.broken ? 'medium' : 'info');
+      } else if (x.broken && !w.said) {
+        analysisIncomplete(findings, 'the ' + w.label + '\'s structure does not read in full', x.broken, 'medium');
+      }
+      out.push(x);
+    }
+    return out;
+  }
+  // The format a listed member was detected as.
+  const rankKind = (e) => e.kindId || null;
 
   // What a reader's file is, for the order: what its reader knows of it
   // (`kind`: its type in the reader's table), else the recognised format
