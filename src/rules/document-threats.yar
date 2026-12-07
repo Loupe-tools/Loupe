@@ -284,7 +284,7 @@ rule RTF_Equation_Editor_Exploit
 rule RTF_Obfuscated_Header
 {
     meta:
-        description = "RTF with heavy obfuscation — absurdly long control words or hex escapes"
+        description = "RTF with heavy obfuscation — absurdly long control words, or ASCII text written as hex escapes"
         severity    = "high"
         category    = "defense-evasion"
         mitre       = "T1027"
@@ -293,7 +293,7 @@ rule RTF_Obfuscated_Header
     strings:
         $rtf = "{\\rtf"
         $junk1 = /\{\\[a-z]{20,}/
-        $junk2 = /\\'\w\w\\'\w\w\\'\w\w\\'\w\w/
+        $junk2 = /(\\'[2-7][0-9a-fA-F]){4}/
 
     condition:
         $rtf at 0 and ($junk1 or $junk2)
