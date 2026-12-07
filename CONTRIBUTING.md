@@ -2154,7 +2154,7 @@ samples, or exempt with its reason. Keep both lists short.
   layout / paint / click-to-focus. See `PlainTextRenderer.RICH_MAX_LINE_LEN`
   / `SOFT_WRAP_CHUNK`.
 - **Two limit constants, two jobs:** `PARSER_LIMITS` is the *safety*
-  envelope (`MAX_DEPTH`, `MAX_UNCOMPRESSED`, `MAX_RATIO`,
+  envelope (`MAX_DEPTH`, `MAX_UNCOMPRESSED`,
   `MAX_ENTRIES`, `RENDERER_TIMEOUT_MS`, `SYNC_YARA_FALLBACK_MAX_BYTES`)
   — raising weakens defences. `RENDER_LIMITS` caps **parsed data** the
   UI renders (`MAX_TEXT_LINES`, `MAX_CSV_ROWS`, `MAX_TIMELINE_ROWS`,

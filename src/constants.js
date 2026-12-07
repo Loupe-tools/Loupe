@@ -13,10 +13,16 @@ const PARSER_LIMITS = Object.freeze({
                                              // (modern .ipa/.appx, full debug
                                              // symbol bundles, multi-sheet
                                              // .xlsm with embedded media).
-                                             // The MAX_RATIO + MAX_ENTRIES
-                                             // caps still bound zip-bomb
-                                             // amplification — see SECURITY.md.
-  MAX_RATIO:            100,                 // Per-entry compression ratio abort
+                                             // Zip-bomb amplification is
+                                             // bounded by what really comes
+                                             // out of a member (the per-file
+                                             // cap), the archive budget and
+                                             // MAX_ENTRIES — see SECURITY.md.
+  MAX_RATIO:            100,                 // A ZIP member declaring more than
+                                             // this many times its stored size
+                                             // is noted (info). Not a limit:
+                                             // the member is listed and read
+                                             // like any other.
   MAX_CONTAINER_TEXT:   16 * 1024 * 1024,    // 16 MB — decompressed XML / text
                                              // parts of an OOXML / ODF file
                                              // added to its YARA input.

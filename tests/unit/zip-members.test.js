@@ -82,6 +82,8 @@ test('a member whose header declares another size than it unpacks to is read as 
   const buf = forge([
     { name: 'small.ps1', data: script, cusize: 10 },              // declares less
     { name: 'large.txt', data: 'tiny', cusize: 5 * MiB },          // declares more
+    // Broken before anything comes out: null (its row: unreadable).
+    { name: 'broken.txt', data: 'hello', body: Buffer.from([0x07, 0xff, 0xff, 0xff]) },
   ]);
   const zip = await load(buf);
   const f = {};
@@ -90,17 +92,9 @@ test('a member whose header declares another size than it unpacks to is read as 
   assert.equal(Buffer.from(a).toString(), script);
   const b = await list[1].read();
   assert.equal(Buffer.from(b).toString(), 'tiny');
+  assert.equal(await list[2].read(), null);
   assert.deepEqual(said(f), ['medium: a file in the JAR does not unpack to the size its header declares: its data is damaged or cut short, or its header was changed; Loupe analysed what came out']);
   assert.match(f.incomplete[0].why, /^small\.ps1: its header declares 10 bytes; it unpacks to 4,200$/);
-});
-
-test('a member whose deflate data is broken before anything comes out is null (its row: unreadable)', async () => {
-  const buf = forge([{ name: 'x.txt', data: 'hello', body: Buffer.from([0x07, 0xff, 0xff, 0xff]) }]);
-  const zip = await load(buf);
-  const f = {};
-  const list = InnerFiles.fromZip(zip, null, { findings: f });
-  assert.equal(await list[0].read(), null);
-  assert.deepEqual(said(f), []);
 });
 
 test('the archive budget stops reads: the member is a limit stop, said once on the container', async () => {
