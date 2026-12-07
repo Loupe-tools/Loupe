@@ -50,7 +50,10 @@ _BLOCK_TAG_RE = re.compile(
     r'blockquote|details|summary|section|center|hr)\b[^<>]*>',
     re.IGNORECASE,
 )
-_TAG_RE = re.compile(r'<[^<>]*>')
+# A tag starts with a name, "/", "!" or "?": "a < b and c > d" is text.
+_TAG_RE = re.compile(r'<[A-Za-z/!?][^<>]*>')
+# <https://…> is shown as its address: one word.
+_AUTOLINK_RE = re.compile(r'<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^<>\s]*>')
 _IMAGE_RE = re.compile(r'!\[[^\[\]]*\]\((?:[^()\s]|\([^()\s]*\))*(?:\s+"[^"]*")?\)')
 _LINK_RE = re.compile(r'\[([^\[\]]*)\]\((?:[^()\s]|\([^()\s]*\))*(?:\s+"[^"]*")?\)')
 _REF_LINK_RE = re.compile(r'\[([^\[\]]*)\]\[[^\[\]]*\]')
@@ -79,14 +82,21 @@ def _table_cells(row: str) -> list[str]:
 
 def _drop_comments(line: str) -> tuple[str, str]:
     """A line without its closed <!-- … --> spans, and the comment it
-    leaves open ('' if none), from its "<!--" to the end of the line."""
+    leaves open ('' if none), from its "<!--" to the end of the line.
+    A "<!--" inside a code span (`<!--`) is text."""
     out: list[str] = []
     pos = 0
+    ticks = 0   # backticks before pos: odd = inside a code span
     while True:
         start = line.find('<!--', pos)
         if start < 0:
             out.append(line[pos:])
             return ''.join(out), ''
+        ticks += line.count('`', pos, start)
+        if ticks % 2:
+            out.append(line[pos:start + 4])
+            pos = start + 4
+            continue
         out.append(line[pos:start])
         end = line.find('-->', start + 4)
         if end < 0:
@@ -144,7 +154,8 @@ def split_blocks(text: str) -> tuple[list[Block], Optional[int]]:
             cur_kind = kind
         cur.append(piece.strip())
 
-    lines = text.splitlines()
+    # Markdown's line ends only: a form feed or U+2028 starts no bullet.
+    lines = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
     fence = ''
     fence_line = 0
     comments_end = False   # no "-->" from here on: a "<!--" is text
@@ -218,13 +229,14 @@ def count_words(text: str) -> int:
     text = _IMAGE_RE.sub(' ', text)
     text = _LINK_RE.sub(r'\1', text)
     text = _REF_LINK_RE.sub(r'\1', text)
+    text = _AUTOLINK_RE.sub(' link ', text)
     text = _TAG_RE.sub(' ', text)
     text = html.unescape(text)
     return sum(1 for tok in text.split() if any(c.isalnum() for c in tok))
 
 
 def _excerpt(text: str, width: int = 60) -> str:
-    text = ' '.join(text.split())
+    text = ''.join(c if c.isprintable() else '?' for c in ' '.join(text.split()))
     return text if len(text) <= width else text[:width - 1].rstrip() + '…'
 
 

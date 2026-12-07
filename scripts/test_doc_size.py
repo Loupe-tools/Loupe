@@ -209,6 +209,12 @@ class TestDocSizeGate(unittest.TestCase):
         self.assertEqual(kinds(text), [(5, 'paragraph', 13)])
         self.assertEqual(len(violations(text)), 1)
 
+    def test_a_comment_opener_in_a_code_span_is_text(self) -> None:
+        # As in a sentence about HTML: the prose up to a later "-->" counts.
+        text = f'Write `<!--` with care. {WALL}\n\n{WALL}\n\nThen close it with `-->`.\n'
+        self.assertEqual([k[2] for k in kinds(text)], [16, 13, 4])
+        self.assertEqual(kinds(f'`a` <!-- {WALL} --> b `<!--` c\n'), [(1, 'paragraph', 3)])
+
     def test_a_comment_that_never_closes_is_text(self) -> None:
         text = f'Intro.\n\n<!-- {WALL}\n\n{WALL}\n'
         self.assertEqual([k[2] for k in kinds(text)], [1, 13, 13])
@@ -219,6 +225,22 @@ class TestDocSizeGate(unittest.TestCase):
         self.assertEqual(count_words(f'<sub>{WALL}</sub>'), 13)
         self.assertEqual(count_words(f'`{WALL}`'), 13)                # inline code is read
         self.assertEqual(count_words('a <b c'), 3)                    # an unclosed "<" hides nothing
+        self.assertEqual(count_words(f'if x < 5 {WALL} and y > 3'), 19)   # "<" and ">" in prose are no tag
+        self.assertEqual(count_words(f'< {WALL} >'), 13)
+        self.assertEqual(count_words('see <https://example.invalid/a> now'), 3)
+
+    def test_only_markdown_line_ends_split_lines(self) -> None:
+        # A form feed or U+2028 is no line end on the page: no bullet starts after it.
+        for sep in ('\x0c', '\x0b', '\u2028', '\u2029', '\x85', '\x1c'):
+            text = 'one two three four five six seven' + sep + '- eight nine ten eleven twelve thirteen\n'
+            self.assertEqual(len(kinds(text)), 1, repr(sep))
+            self.assertEqual(len(violations(text)), 1, repr(sep))
+
+    def test_the_excerpt_prints_no_control_characters(self) -> None:
+        out = violations(f'- \x1b[31m{WALL}\x07\n')
+        self.assertEqual(len(out), 1)
+        self.assertNotIn('\x1b', out[0])
+        self.assertNotIn('\x07', out[0])
 
     def test_a_table_without_edge_pipes_is_read_whole(self) -> None:
         # Not split into cells, so it can only count more, never less.
@@ -245,6 +267,7 @@ class TestDocSizeGate(unittest.TestCase):
             '[a](' + 'a(' * n, '[a](' + '(' * n + ')' * n, '<a ' + 'b ' * n,
             '- ' * n, '#' * n, '[x]: ' * n, '|\\' * n, '```\n' * n, '<!---->' * n,
             '<!--\n' * n, 'a <!--\n--> ' * n, '<!--\n-->\n' * n, '<!-- ' * n + '\n-->',
+            '`<!--' * n + '-->', '<a:' * n, '\x0c- ' * n,
         ]
         t0 = time.perf_counter()
         for run in runs:
