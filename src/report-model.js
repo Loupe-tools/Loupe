@@ -345,7 +345,7 @@ const LoupeReport = (() => {
 
   // A group from src/report-facts.js.
   function specGroup(ctx, g) {
-    const o = { keys: g.keys === 'file' ? 'file' : 'loupe', detail: !!g.detail };
+    const o = { keys: g.keys === 'file' || g.keys === 'mixed' ? g.keys : 'loupe', detail: !!g.detail };
     const title = clip(ctx, g.title);
     if (g.kind === 'fields') return fieldsGroup(ctx, g.key, title, g.pairs || [], o);
     if (g.kind === 'table') return columnsGroup(ctx, g.key, title, g.columns || [], g.rows || [], o);

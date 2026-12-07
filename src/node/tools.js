@@ -605,11 +605,15 @@ const LoupeTools = (() => {
             if (want.values) {
               add('n ' + n.id, n.name, { node: n.id, field: 'name' });
               if (n.path && n.path !== n.name) add('p ' + n.id, n.path, { node: n.id, field: 'path' });
-              n.indicators.forEach((x, i) => add('i ' + n.id + ' ' + i, x.value, { node: n.id, field: x.type + ' indicator' }));
+              n.indicators.forEach((x, i) => add('i ' + n.id + ' ' + i, x.value, { node: n.id, field: plain(x.type) + ' indicator' }));
+              // A fact's title and names are written as the group's `keys`
+              // says whose they are (report-schema.js): the file's in code.
               n.facts.forEach((g, gi) => {
-                if (g.kind === 'fields') g.fields.forEach((f, i) => add('f ' + n.id + ' ' + gi + ' ' + i, typeof f.value === 'string' ? f.value : null, { node: n.id, field: 'fact ' + g.title + ' / ' + f.key }));
-                if (g.kind === 'list') g.items.forEach((v, i) => add('l ' + n.id + ' ' + gi + ' ' + i, typeof v === 'string' ? v : null, { node: n.id, field: 'fact ' + g.title }));
-                if (g.kind === 'table') g.rows.forEach((row, ri) => row.forEach((v, ci) => add('t ' + n.id + ' ' + gi + ' ' + ri + ' ' + ci, typeof v === 'string' ? v : null, { node: n.id, field: 'fact ' + g.title + ' / ' + g.columns[ci] })));
+                const title = 'fact ' + (g.keys === 'mixed' ? code(g.title, { max: 120 }) : plain(g.title, 120));
+                const name = (k) => (g.keys === 'loupe' ? plain(k, 120) : code(k, { max: 120 }));
+                if (g.kind === 'fields') g.fields.forEach((f, i) => add('f ' + n.id + ' ' + gi + ' ' + i, typeof f.value === 'string' ? f.value : null, { node: n.id, field: title + ' / ' + name(f.key) }));
+                if (g.kind === 'list') g.items.forEach((v, i) => add('l ' + n.id + ' ' + gi + ' ' + i, typeof v === 'string' ? v : null, { node: n.id, field: title }));
+                if (g.kind === 'table') g.rows.forEach((row, ri) => row.forEach((v, ci) => add('t ' + n.id + ' ' + gi + ' ' + ri + ' ' + ci, typeof v === 'string' ? v : null, { node: n.id, field: title + ' / ' + name(g.columns[ci]) })));
               });
             }
             if (want.findings) n.detections.forEach((d, i) => add('d ' + n.id + ' ' + i, d.text, { node: n.id, field: 'Loupe\'s finding', loupe: true }));
@@ -664,7 +668,8 @@ const LoupeTools = (() => {
                 + (h.length > show ? ', ' + num(h.length) + ' characters long' : '') + ': ' + code(snip, { max: show + 3 })
                 + (atCut ? ' (this hit ends where the report cut the body: the file\'s text goes on, so it may match the cut, not the file)' : '');
             } else {
-              item = '- ' + plain(w.label.field) + ' of ' + code(w.label.node) + ': ' + code(snip, { max: show + 3 });
+              // `field` is written: Loupe's words plain, the file's in code.
+              item = '- ' + w.label.field + ' of ' + code(w.label.node) + ': ' + code(snip, { max: show + 3 });
             }
             if (item.length + 1 > room) break;
             room -= item.length + 1;

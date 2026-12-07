@@ -206,7 +206,7 @@ test('MOF, XSLT, SCF and library-ms: the analysers record structured data', () =
   const sc = new ctx.ScfRenderer().analyzeForSecurity(enc('[Shell]\nCommand=2\nIconFile=\\\\evil.example\\s\\i.ico\n'), 'x.scf');
   const sg = groups(sc, 'scf');
   assert.equal(pairs(sg['scf.Shell']).IconFile, '\\\\evil.example\\s\\i.ico');
-  assert.equal(sg['scf.Shell'].keys, 'file');
+  assert.equal(sg['scf.Shell'].keys, 'mixed', 'the section name in the title is the file\'s');
 
   const lm = new ctx.LibraryMsRenderer().analyzeForSecurity(enc(
     '<libraryDescription><simpleLocation><url>\\\\evil.example\\share</url></simpleLocation></libraryDescription>'), 'x.library-ms');

@@ -11,7 +11,9 @@
 //              | { kind: 'list', key, title, items: [..] }
 //              each with `detail` (reference data, read after the bodies)
 //              and `keys` ('loupe' when the field names and title are
-//              Loupe's own words, 'file' when they came out of the file)
+//              Loupe's own words, 'file' when the names came out of the
+//              file and the title is Loupe's, 'mixed' when the title is
+//              made from the file's words too)
 //     scripts  { label, name, lang, text, groups } — a script the file
 //              carries, which becomes a `script` node with its text as a body
 //     bodies   { key, label, lang, text } — more text of the file itself
@@ -823,7 +825,8 @@ const ReportFacts = (() => {
     if (!p || typeof p !== 'object') return;
     for (const sec of Object.keys(p)) {
       const e = p[sec] || {};
-      out.fields('scf.' + sec, '[' + sec + ']', Object.keys(e).map(k => [k, str(e[k])]), { keys: 'file' });
+      // The section's name is the file's: the title is too (`mixed`).
+      out.fields('scf.' + sec, '[' + sec + ']', Object.keys(e).map(k => [k, str(e[k])]), { keys: 'mixed' });
     }
   }
 

@@ -14,7 +14,12 @@
 //           A fact group says whose its title and names are (`keys`):
 //           `loupe` for most groups a format's fact producer writes
 //           (src/report-facts.js), `file` when only the names came out
-//           of the file (a version-info block), `mixed` for metadata.
+//           of the file (a version-info block), `mixed` when the title
+//           is made from the file's words too (metadata, an SCF section).
+//           A YARA rule's name and description are its author's, not the
+//           file's: a `mixed` field that carries them says so with
+//           `x-text-rule: loupe` (a detection of type YARA Match with a
+//           rule, a verdict driver whose source is `yara`).
 // `LoupeReportSchema.textOf(path)` answers for a dotted path into a node
 // (`indicators.value`, `verdict.drivers.label`, `facts.fields.value`);
 // a unit test checks that every string in the schema says which it is.
@@ -94,8 +99,8 @@ const LoupeReportSchema = (() => {
           drivers: { type: 'array', items: obj({
             source: { enum: ['finding', 'reason', 'yara', 'decoded', 'inner', 'incomplete'] },
             severity: SEV,
-            label: S('mixed'),
-            detail: SN('mixed'),
+            label: S('mixed', { 'x-text-rule': 'loupe', description: 'For source `yara`, the rule\'s name.' }),
+            detail: Object.assign(SN('mixed'), { 'x-text-rule': 'loupe', description: 'For source `yara`, the rule\'s description.' }),
             node: SN('loupe'),
           }) },
         })),
@@ -125,7 +130,7 @@ const LoupeReportSchema = (() => {
         severity: SEV,
         rule: SN('loupe'),
         category: SN('loupe'),
-        text: S('mixed'),
+        text: S('mixed', { 'x-text-rule': 'loupe', description: 'Loupe\'s sentence, which may quote the file; for a YARA Match with a rule, the rule\'s description.' }),
         note: SN('mixed'),
         from: SN('loupe'),
       }),
