@@ -256,9 +256,12 @@ class SevenZRenderer {
     if (Codecs.crc32(headerBytes) !== nextHeaderCrc) damage('refused', 'its file list does not match its CRC');
 
     const CAP = PARSER_LIMITS.SEVENZ_HEADER_BYTES;
+    // The file list's clock: its decode and the walk of its folders.
+    this._listDeadline = Date.now() + SevenZRenderer.limits().SEVENZ_HEADER_MS;
     const reader = new R({
       archive: bytes, rangeLimit: nextHeaderOffset, cap: this._entryCap(out),
       decode: (si, i) => this._decodeFolder(si, i, bytes, out),
+      deadline: this._listDeadline,
     });
     // A plain file list over the cap is read as far as the cap.
     const c = new _SevenZCursor(headerBytes, 0, Math.min(headerBytes.length, CAP));
@@ -396,7 +399,7 @@ class SevenZRenderer {
       this._headerBudget = {
         load,
         budget: new CodecBudget(CAP, { parent: load, label: 'the file list' }),
-        deadline: Date.now() + L.SEVENZ_HEADER_MS,
+        deadline: this._listDeadline || (Date.now() + SevenZRenderer.limits().SEVENZ_HEADER_MS),
       };
     }
     const hb = this._headerBudget;
@@ -661,15 +664,23 @@ class SevenZRenderer {
     const parsed = this._parsed;
     if (!f || f.isDir || !parsed || !parsed.members || f.stream === undefined) return;
     const path = entry._7zPath || f.path;
+    const name = String(path).split('/').pop() || 'file';
     try {
       const data = await parsed.members.read(f.stream, path, PARSER_LIMITS.MAX_UNCOMPRESSED);
-      const name = String(path).split('/').pop() || 'file';
       const file = new File([data], name, { type: 'application/octet-stream' });
       wrap.dispatchEvent(new CustomEvent('open-inner-file', { bubbles: true, detail: file }));
     } catch (e) {
-      console.warn('7z member not opened:', path, e && e.message);
+      // Said in the page: the row does nothing else.
+      const why = (e && e.message) || 'it could not be read';
+      const app = (typeof window !== 'undefined' && window.app) ? window.app : null;
+      if (app && typeof app._toast === 'function') app._toast(`${name} was not opened: ${why}`, 'error');
+      else console.warn('7z member not opened:', path, why);
     }
   }
+
+  /** The limits the file list is read under (PARSER_LIMITS; replaced by
+   *  tests that lower them). */
+  static limits() { return PARSER_LIMITS; }
 
   /** The files of a 7z archive that starts at the start of `bytes` (a
    *  subarray of a larger buffer for one after a program's stub): its
@@ -1162,9 +1173,11 @@ class _SevenZReader {
    *  own when the folder holds one stream and has one, else the
    *  substream's). Folders that hold none of them are read through and
    *  not kept: at most `want` folders are kept, whatever the archive
-   *  declares. Offsets are from the start of the archive (its signature).
-   *  { folders: [...], streams: [...] }; a stream past `want` has no
-   *  entry. */
+   *  declares. One pass over the folders, under the file list's clock
+   *  (`o.deadline`): past it the walk stops and `stop` says so (the files
+   *  not reached are 'limit'). Offsets are from the start of the archive
+   *  (its signature). { folders: [...], streams: [...], walked, stop? };
+   *  a stream past `want` has no entry. */
   _mainLayout(si, want) {
     const R = _SevenZReader;
     const out = { folders: [], streams: [] };
@@ -1175,19 +1188,25 @@ class _SevenZReader {
     const crcAt = (b, at) => (b[at] | (b[at + 1] << 8) | (b[at + 2] << 16) | (b[at + 3] << 24)) >>> 0;
     const ss = si._ssCrc;
     let digest = 0, defined = 0;          // substream digests read, and how many were defined
+    let folderCrcs = 0;                   // folder CRCs defined so far
     let packRead = 0, packOff = 32 + si.dataOffset, packIndex = 0;
-    for (let fo = 0; fo < si.numFolders && out.streams.length < want; fo++) {
-      const f = this._readFolder(fc, true);
-      const unpackSizes = [];
-      for (let k = 0; k < f.numCoders; k++) unpackSizes.push(sc.number());
+    const deadline = this.o.deadline || 0;
+    let fo = 0;
+    for (; fo < si.numFolders && out.streams.length < want; fo++) {
+      // One pass, under the file list's clock: folders that hold no file
+      // are walked too.
+      if ((fo & 1023) === 1023 && deadline && Date.now() > deadline) {
+        out.stop = `its file list's ${si.numFolders.toLocaleString('en-US')} folders took longer than ${Math.round(SevenZRenderer.limits().SEVENZ_HEADER_MS / 1000)} s to walk; stopped at folder ${fo.toLocaleString('en-US')}`;
+        break;
+      }
       const n = nc ? nc.num() : 1;
+      // A folder that holds no file is read through, not kept.
+      const f = this._readFolder(fc, n > 0);
+      const unpackSizes = n > 0 ? [] : null;
+      for (let k = 0; k < f.numCoders; k++) { const v = sc.number(); if (unpackSizes) unpackSizes.push(v); }
       const folderCrcDefined = si._crc !== null && R.bit(si._crc.defs, fo);
       let folderCrc = null;
-      if (folderCrcDefined) {
-        let k = 0;
-        for (let i = 0; i < fo; i++) if (R.bit(si._crc.defs, i)) k++;
-        folderCrc = crcAt(si._crc.b, si._crc.at + 4 * k);
-      }
+      if (folderCrcDefined) folderCrc = crcAt(si._crc.b, si._crc.at + 4 * folderCrcs++);
       const useOwn = !(n === 1 && folderCrcDefined);
       if (n > 0) {
         while (packRead < packIndex) { packOff += pc.number(); packRead++; }
@@ -1220,6 +1239,7 @@ class _SevenZReader {
       }
       packIndex += f.numPack;
     }
+    out.walked = fo;
     return out;
   }
 
