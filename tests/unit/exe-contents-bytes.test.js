@@ -337,7 +337,14 @@ test('an appended ZIP claims its entries and directory; a program between entrie
   assert.equal(ov.length, 1);
   assert.equal(ov[0].size, PAYLOAD.length);
   assert.ok(isPE(ov[0]));
-  assert.match(said(f), /a ZIP archive, read as ZIP readers read it .*\| read by ZIP readers/);
+  // The archive is a file inside, listed and counted as one (the load
+  // lists it), not bytes nobody listed.
+  assert.doesNotMatch(said(f), /read by ZIP readers/);
+  const zr = f.exeInfo.contents.listed.find(x => x.source === 'zip');
+  assert.ok(zr, 'the archive is in the listing');
+  assert.equal(zr.path, '[ZIP archive at byte ' + built.overlayAt + ']');
+  assert.equal(f.exeInfo.contents.counts.zip, 1);
+  assert.equal(f.exeInfo.contents.total, ov.length + 1);
   // By kind: the program between the entries before the archive.
   RenderRoute._applyZip(f, r);
   assert.deepEqual(plain(f._innerFiles.map(e => e.path)), [ov[0].path, '[ZIP archive at byte ' + built.overlayAt + ']']);

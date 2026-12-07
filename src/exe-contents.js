@@ -30,6 +30,9 @@
 //      covers (`source` 'resource', 'overlay', 'slice'). A reader claims
 //      the bytes it read (each member, its table, its trailer), not the
 //      region its header describes: what lies between is listed here.
+//      An archive ZIP readers read (`host.claims` with a path) was listed
+//      by the load as a file inside: it is counted and listed (`source`
+//      'zip'), not said as bytes nobody listed.
 //   3. The caps: `EXE_MAX_MEMBERS` across all sources, the archive budget
 //      (`App._archiveBudget`) for the entries listed here.
 //
@@ -1179,13 +1182,23 @@ const ExeContents = (() => {
       [sig.raw, 'in the certificate table, read from bytes that do not read as an entry\'s header']];
     const tableRanges = union(cutRanges.concat(sigPieces.flatMap(([list]) => list)));
     const regionList = regions.map(r => [r[0], Math.min(r[1], bytes.length)].concat(r.slice(2))).filter(r => r[1] > r[0]).sort((a, b) => a[0] - b[0]);
-    // What each cut takes out of the regions, said once per kind.
+    // What each cut takes out of the regions, said once per kind. An
+    // archive ZIP readers read is a file inside of its own (listed before
+    // the analyser ran, under `cp`): listed here as such, not as bytes
+    // nobody listed.
+    const archives = new Map();
     for (const [cs, ce, cl, by, cp] of cuts) {
       let lo = 0, hi = regionList.length;
       while (lo < hi) { const mid = (lo + hi) >> 1; if (regionList[mid][1] <= cs) lo = mid + 1; else hi = mid; }
       for (let i = lo; i < regionList.length && regionList[i][0] < ce; i++) {
         const s = Math.max(regionList[i][0], cs), e = Math.min(regionList[i][1], ce);
-        if (e > s) sayMany(cl + (cp ? ' (' + cp + ')' : ''), by ? 'read by ' + (READER_LABEL[by] || by) : 'part of the program, not a file', s, e - s);
+        if (e <= s) continue;
+        if (by === 'zip' && cp) {
+          const a = archives.get(cp);
+          if (a) { a.offset = Math.min(a.offset, s); a.size += e - s; } else archives.set(cp, { path: cp, source: 'zip', offset: s, size: e - s, what: cl, aliases: null });
+          continue;
+        }
+        sayMany(cl + (cp ? ' (' + cp + ')' : ''), by ? 'read by ' + (READER_LABEL[by] || by) : 'part of the program, not a file', s, e - s);
       }
     }
     for (const [rs, re, rl, rp, rsrc, inImage] of regionList) {
@@ -1332,7 +1345,7 @@ const ExeContents = (() => {
     members.length = 0;
     members.push(...kept);
     for (const m of members) listed.push(m.row);
-    return { members: members.map(m => m.entry), listed, notListed, limits, stuffed: sig.stuffed, tooLarge };
+    return { members: members.map(m => m.entry), listed, notListed, limits, stuffed: sig.stuffed, tooLarge, archives: Array.from(archives.values()) };
   }
 
   // ── The hook ────────────────────────────────────────────────────────────
@@ -1383,10 +1396,12 @@ const ExeContents = (() => {
     const contents = { counts: {}, listed: [], notListed: [], limits: [], total: 0 };
     findings.exeInfo = { wrappers: [], contents };
     let mine = [];
+    let archives = [];
     try {
       const claims = joinClaims(readerClaims(findings, h, bytes.length).concat((h.claims || []).filter(c => c && c.end > c.start).map(c => ({ start: c.start, end: c.end, by: c.by || 'zip', label: c.label || 'an archive', path: c.path || null }))));
       const r = list(bytes, h, claims);
       mine = r.members;
+      archives = r.archives;
       contents.listed = r.listed;
       contents.notListed = r.notListed;
       contents.limits = r.limits;
@@ -1457,7 +1472,12 @@ const ExeContents = (() => {
       const s = e.source || 'other';
       contents.counts[s] = (contents.counts[s] || 0) + 1;
     }
-    contents.total = all.length;
+    // The archives ZIP readers read, listed by the load before this ran.
+    for (const a of archives) {
+      contents.listed.push(a);
+      contents.counts.zip = (contents.counts.zip || 0) + 1;
+    }
+    contents.total = all.length + archives.length;
     if (contents.limits.length) analysisIncomplete(findings, 'what the program carries was read only in part', contents.limits.join('; '), 'info');
     return contents;
   }

@@ -246,3 +246,9 @@ test('a post-signature tail is said with the size of the overlay listed as a fil
   assert.doesNotMatch(ov, /42,056 bytes appended/);
   assert.match(ov, /`\/\[overlay at byte 5,334,088\]` — 32\.0 KB/);
 });
+
+test('an archive appended to a program is a file inside it, and counted', { timeout: 120000 }, async () => {
+  const elf = await text('loupe_artifact', { path: 'elf/overlay-zip-elf', id: '/', max_chars: 40000 });
+  assert.match(elf, /\| Files inside \| 1 \|/);
+  assert.doesNotMatch(elf, /read by ZIP readers/);
+});

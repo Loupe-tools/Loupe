@@ -296,7 +296,11 @@ test('the COFF symbol table and what a reader claimed are not listed again', () 
   // A ZIP read as ZIP readers read it (passed in by the route).
   f = analyse(bytes, { claims: [{ start: overlayAt, end: overlayAt + extra.length, by: 'zip', label: 'a ZIP archive', path: '[ZIP archive at byte 1]' }] });
   assert.equal((f._innerFiles || []).filter(e => e.source === 'overlay').length, 0);
-  assert.match(saidText(f), /a ZIP archive \(\[ZIP archive at byte 1\]\) \| read by ZIP readers/);
+  // It is a file inside (the route lists it): listed and counted as one.
+  assert.doesNotMatch(saidText(f), /read by ZIP readers/);
+  const zr = f.exeInfo.contents.listed.filter(x => x.source === 'zip');
+  assert.deepEqual(JSON.parse(JSON.stringify(zr.map(x => [x.path, x.offset, x.size]))), [['[ZIP archive at byte 1]', overlayAt, extra.length]]);
+  assert.equal(f.exeInfo.contents.counts.zip, 1);
 });
 
 test('the readers keep their members, tagged by source; the overlay a PyInstaller archive takes is not listed again', () => {
