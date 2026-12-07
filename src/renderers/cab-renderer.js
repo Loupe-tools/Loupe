@@ -330,8 +330,8 @@ class CabRenderer {
       _bytes: bytes,
       _cbCFData: cbCFData,
       _decodeBudget: decodeBudget,
-      _clock: { ms: 0, units: 0 },
       _readers: [],
+      _trail: null,
     };
   }
 
@@ -369,19 +369,24 @@ class CabRenderer {
   // a reader (CAB_CHECKPOINT_WORK, CAB_FOLDER_READERS in PARSER_LIMITS).
   // A block whose stream gives more than its header declares is stopped
   // at that size (Decompressor.inflateRawBlock); a folder is read up to
-  // MAX_UNCOMPRESSED.
+  // MAX_UNCOMPRESSED. A block's stream that ends before its data does is
+  // read as the block: the bytes after it are not read, and the cabinet
+  // says that a block holds some (`P._trail`), since tools differ on them
+  // (libmspack takes a "CK" there as the next stream and writes what it
+  // gives into the files). Writers end a block with its stream.
   //
   // Work is counted per block, in units of what one byte of output costs
   // to inflate (`_cost`): its output, plus for an MSZIP block the setup
-  // of the decoder and each byte of its input, for a stored block its
-  // header. A block's input is charged because it can cost far more than
-  // its output: deflate data that is mostly empty blocks, each
-  // rebuilding its code tables, takes about 90 ns a byte and can give one
-  // byte of output for 65 KB. The same count is charged to the load's
-  // decode budget, places the checkpoints, and paces the clock: a read
-  // looks at it every CLOCK_EVERY units, is charged the time it took when
-  // that is more than its units say, and stops past READ_MS, with the
-  // reader where it stopped (the next read goes on from there).
+  // of the decoder and each byte of its input past its output and a
+  // little slack, for a stored block its header. That input is charged
+  // because it can cost far more than the output: deflate data that is
+  // mostly empty blocks, each rebuilding its code tables, takes about
+  // 90 ns a byte and can give one byte of output for 65 KB. The same count
+  // is charged to the load's decode budget, places the checkpoints, and
+  // paces the clock: a read looks at it every CLOCK_EVERY units, is
+  // charged the time it took when that is more than its units say, and
+  // stops past READ_MS, with the reader where it stopped (the next read
+  // goes on from there).
 
   static BLOCK_MAX = 32768;
   static WINDOW = 32768;
@@ -390,19 +395,19 @@ class CabRenderer {
   // of input), incompressible data 91 µs (32.8 KB, stored inside the
   // deflate stream), fixed-Huffman literals 309 µs (34.6 KB); a block of
   // one byte 10 µs. A unit, a byte of output, is about 2.5 ns of a block
-  // of text; setting up the decoder about 4,096 units; an input byte of
-  // ordinary deflate data 0 to 3, so it is charged 1, which keeps a folder
-  // of incompressible data (input = output) at twice its output. Input
+  // of text; setting up the decoder about 4,096 units. Input no larger
+  // than the output is not charged by its size: ordinary deflate data
+  // costs 0 to 3 units a byte of it, and a folder of incompressible data
+  // (input = output) then costs about its output, not twice that. Input
   // past the output and a little slack (writers put at most 12 bytes of
   // framing on an incompressible block) is charged what it can cost: empty
   // dynamic blocks, 90 ns a byte, 36 units. What a charge cannot see is
   // what input that is no larger than the output is made of: a block of
-  // empty dynamic blocks and matches, as large as its output, costs about
-  // 16 times a block of text per unit. The clock sees it: a read that took
+  // empty dynamic blocks and matches, as large as its output, costs many
+  // times a block of text per unit. The clock sees it: a read that took
   // longer than CLOCK_UNITS_PER_MS says for its units is charged the
   // difference, to the budget and towards the next checkpoint.
   static COST_MSZIP = 4096;   // setting up the decoder for one block
-  static COST_IN = 1;         // a byte of an MSZIP block's input
   static COST_OVER = 36;      // a byte of input past its output and SLACK
   static SLACK = 64;
   static COST_STORED = 64;    // a stored block's header
@@ -410,11 +415,12 @@ class CabRenderer {
   // What a millisecond of a read costs at least, in units: 10 ns a unit,
   // three to four times a block of text, twice a folder of one-byte blocks.
   // Ordinary blocks do not reach it; blocks whose input is costlier than
-  // its size says are charged what they took. The time is a cabinet's:
-  // its reads' time and charges add up, so many short reads are charged
-  // as one long one. The first CLOCK_GRACE_MS are not counted (a decoder
-  // not yet compiled, a pause to collect garbage), so ordinary reads are
-  // charged their work and nothing else.
+  // its size says are charged what they took. The time is the load's: the
+  // reads of every cabinet that draws on one decode budget add up, time
+  // and charges (`_clockOf`), so many short reads, or many small
+  // cabinets, are charged as one long read. The first CLOCK_GRACE_MS are
+  // not counted (a decoder not yet compiled, a pause to collect garbage),
+  // so ordinary reads are charged their work and nothing else.
   static CLOCK_UNITS_PER_MS = 100000;
   static CLOCK_GRACE_MS = 100;
   static CHECKPOINT = PARSER_LIMITS.CAB_CHECKPOINT_WORK;
@@ -425,7 +431,17 @@ class CabRenderer {
   static _cost(type, cbData, cbUncomp) {
     if (type === 0) return cbUncomp + CabRenderer.COST_STORED;
     const over = cbData - cbUncomp - CabRenderer.SLACK;
-    return cbUncomp + CabRenderer.COST_MSZIP + CabRenderer.COST_IN * cbData + (over > 0 ? CabRenderer.COST_OVER * over : 0);
+    return cbUncomp + CabRenderer.COST_MSZIP + (over > 0 ? CabRenderer.COST_OVER * over : 0);
+  }
+
+  // The clock of parse `P`'s reads: the one kept on the decode budget it
+  // draws on (the top of the budget's chain), which a load resets with it.
+  static _clockOf(P) {
+    let b = P._decodeBudget;
+    while (b && b.parent) b = b.parent;
+    if (!b) return P._clock || (P._clock = { ms: 0, units: 0 });
+    if (!b.clock) b.clock = { ms: 0, units: 0 };
+    return b.clock;
   }
 
   // The cabinet checksum as Microsoft's writers and libmspack compute it:
@@ -620,9 +636,9 @@ class CabRenderer {
     }
     const bytes = P._bytes, cbCFData = P._cbCFData, budget = P._decodeBudget;
     // The clock: looked at before the first block and every CLOCK_EVERY
-    // units; what this cabinet's reads have taken so far (`P._clock`) is
-    // set against what they were charged.
-    const clk = P._clock;
+    // units; what the load's reads have taken so far (`_clockOf`) is set
+    // against what they were charged.
+    const clk = CabRenderer._clockOf(P);
     const t0 = Date.now(), deadline = t0 + CabRenderer.READ_MS;
     let spent = 0, owed = 0, nextCheck = 0;
     try {
@@ -669,6 +685,12 @@ class CabRenderer {
             return { damage: true, why };
           }
           out = r.data;
+          // Bytes after the block's stream (see above): the first block
+          // met with some is said on the cabinet (`_readMember`).
+          if (r.left > 0 && !P._trail) {
+            const at = dataOff + cbData - r.left;
+            P._trail = { folder: fd.index, block: rd.blk, blocks: fd.cCFData, left: r.left, ck: r.left >= 2 && bytes[at] === 0x43 && bytes[at + 1] === 0x4B };
+          }
           // The window: this block's output from its start (see above).
           rd.win.set(out, 0);
           if (out.length > rd.filled) rd.filled = out.length;
@@ -717,8 +739,15 @@ class CabRenderer {
     const st = CabRenderer._memberStop(e);
     if (st) return { why: st.text };
     const r = this._readRange(P, e.folder, e.uoffFolderStart, e.uoffFolderStart + e.size);
-    if (r.data) return r;
     const f = this._findings;
+    if (P._trail && !P._trail.said && f) {
+      const t = P._trail;
+      t.said = true;
+      const what = `Folder ${t.folder} of the cabinet has an MSZIP data block that holds ${CabRenderer._fmt(t.left)} byte${t.left === 1 ? '' : 's'} after its deflate stream ends (block ${CabRenderer._fmt(t.block + 1)} of ${CabRenderer._fmt(t.blocks)}${t.ck ? ', from a "CK", the mark of another MSZIP stream' : ''}): cabinet writers end a block with its stream, and cabinet tools differ on such bytes (libmspack, cabextract's library, takes a "CK" there as the next stream and writes what it gives into the files). Loupe reads each block as one stream and did not read them`;
+      pushIOC(f, { type: IOC.PATTERN, value: what, severity: 'medium', bucket: 'externalRefs' });
+      escalateRisk(f, 'medium', 'an MSZIP data block holds bytes after its stream');
+    }
+    if (r.data) return r;
     if (r.damage) CabRenderer._sayDamage(f, e.folder, true);
     else if (r.budget && f) analysisIncomplete(f, 'not every file in the cabinet was unpacked', r.why, 'medium');
     else if (r.time && f) {
@@ -815,7 +844,8 @@ class CabRenderer {
     // across a set, damaged, past their folder's end) are listed as not
     // analysed, so their rows say so rather than showing nothing.
     // A read that stops for time or for the decode budget says so on the
-    // member's row too (`unread`, a key of InnerFiles.WHY).
+    // member's row too (`unread`, a key of InnerFiles.WHY): the reader's
+    // own time limit, or the decode budget, not the contents scan's limits.
     const stopped = { past: 0, limit: 0, bad: 0, capped: 0 };
     f._innerFiles = parsed.files.filter(e => e && e.size > 0).map((e) => {
       const st = CabRenderer._memberStop(e);
@@ -823,8 +853,8 @@ class CabRenderer {
         const entry = InnerFiles.entry(e.path, e.size, () => {
           const r = this._readMember(P, e);
           if (r.data) return r.data;
-          if (r.time) entry.unread = 'time';
-          else if (r.budget) entry.unread = 'limit';
+          if (r.time) entry.unread = 'unpacktime';
+          else if (r.budget) entry.unread = 'budget';
           return null;
         });
         return entry;

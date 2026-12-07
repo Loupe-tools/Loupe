@@ -15,7 +15,7 @@ const { stored, fixed, emptyDynamicThen } = require('../helpers/deflate-craft.js
 const load = () => loadModules(
   ['vendor/pako.min.js', 'src/constants.js', 'src/decompressor.js', 'src/codecs/codec-budget.js',
     'src/inner-files.js', 'src/archive-analysis.js', 'src/renderers/cab-renderer.js'],
-  { expose: ['CabRenderer', 'Decompressor', 'CodecBudget', 'PARSER_LIMITS'] },
+  { expose: ['CabRenderer', 'Decompressor', 'CodecBudget', 'PARSER_LIMITS', 'InnerFiles'] },
 );
 const ctx = load();
 const { CabRenderer, Decompressor } = ctx;
@@ -380,13 +380,16 @@ test('the decode budget is charged; spent, the cabinet says so', async () => {
   const data = text(5 * 32768, 13);
   const blocks = mszipBlocks(data, 32768);
   const bytes = cab({ folders: [{ type: 1, blocks }], files: members([32768, 32768, 32768, 32768, 32768]) });
-  // What the first three blocks cost: their output, the decoder's setup, their input.
+  // What the first three blocks cost: their output and the decoder's
+  // setup (their input is smaller than their output).
   const three = blocks.slice(0, 3).reduce((n, b) => n + c.CabRenderer._cost(1, b.payload.length, b.cbUncomp), 0);
-  assert.equal(three, 3 * 32768 + 3 * c.CabRenderer.COST_MSZIP + c.CabRenderer.COST_IN * blocks.slice(0, 3).reduce((n, b) => n + b.payload.length, 0));
+  assert.equal(three, 3 * 32768 + 3 * c.CabRenderer.COST_MSZIP);
   c.app = { _decodeBudget: new c.CodecBudget(three) };
   const r = await analyse(bytes, c);
   assert.ok(r.rows['m0.txt'] && r.rows['m2.txt']);
   assert.equal(r.rows['m3.txt'], null);
+  // The member's row names the decode budget, not the contents scan's limits.
+  assert.equal(r.f._innerFiles[3].unread, 'budget');
   assert.ok(c.app._decodeBudget.used >= three);
   assert.ok(r.said.some(s => /not every file in the cabinet was unpacked/.test(s.what) && /decode budget/.test(s.why)));
 });
@@ -605,7 +608,7 @@ test('a read stops at its time limit, says so, and the next goes on from there',
   };
   const [e1, e2] = f._innerFiles;
   assert.equal(readTimed(e1), null);
-  assert.equal(e1.unread, 'time');
+  assert.equal(e1.unread, 'unpacktime');
   const after1 = n.calls;
   // READ_MS is 5 s: the clock is read once per block of this size, so the
   // read stops after a handful of blocks, not the folder.
@@ -692,25 +695,188 @@ test('stored blocks are charged what they cost: no minimum of 4 KiB', async () =
   assert.ok(c.app._decodeBudget.used < 8 * 1024 * 1024);
 });
 
-test('damage met while reading, through the Node build: the cabinet and the member rows say so', async () => {
+// Bytes the length of `n`, from a fixed seed, that do not compress.
+function noise(n, seed) {
+  const b = Buffer.alloc(n);
+  let x = seed >>> 0 || 1;
+  for (let i = 0; i < n; i++) { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; b[i] = x & 0xFF; }
+  return b;
+}
+
+test('inflateRawBlock: the input left after the stream ends', () => {
+  const a = text(5000, 40);
+  const z = zlib.deflateRawSync(a);
+  assert.equal(Decompressor.inflateRawBlock(z, a.length, null).left, 0);
+  const more = Buffer.concat([z, Buffer.from('CK'), zlib.deflateRawSync(text(300, 41))]);
+  const r = Decompressor.inflateRawBlock(more, a.length, null);
+  assert.equal(Buffer.compare(Buffer.from(r.data), a), 0);
+  assert.equal(r.left, more.length - z.length);
+  assert.equal(Decompressor.inflateRawBlock(Buffer.concat([z, Buffer.from([0])]), a.length, null).left, 1);
+  // A stream of stored blocks, and one of fixed codes: no bits held back.
+  const st = Buffer.concat([stored(a.subarray(0, 100)), Buffer.from('xy')]);
+  assert.equal(Decompressor.inflateRawBlock(st, 100, null).left, 2);
+  const fx = Buffer.concat([fixed([0x41, [3, 1]]), Buffer.from('xyz')]);
+  const rf = Decompressor.inflateRawBlock(fx, 4, null);
+  assert.equal(Buffer.from(rf.data).toString(), 'AAAA');
+  assert.equal(rf.left, 3);
+});
+
+test('bytes after a block\'s deflate stream: the block reads as one stream, and the cabinet says so', async () => {
+  const A = text(32768, 42);
+  const B = Buffer.from('HIDDEN-STREAM-'.repeat(2400)).subarray(0, 32768);
+  const C = text(32768, 43);
+  const ck = b => Buffer.concat([Buffer.from('CK'), b]);
+  const second = { payload: ck(zlib.deflateRawSync(C)), cbUncomp: 32768 };
+  const files = [{ name: 'one.txt', size: 32768, uoff: 0, folder: 0 }, { name: 'two.txt', size: 32768, uoff: 32768, folder: 0 }];
+  const rowOf = f => (f.externalRefs || []).find(x => /after its deflate stream ends/.test(x.url || x.value || ''));
+  // A second "CK" and deflate stream in the first block (libmspack reads
+  // it as the next stream and writes B into two.txt; Loupe reads C there).
+  const hidden = ck(zlib.deflateRawSync(B));
+  const k1 = { payload: Buffer.concat([ck(zlib.deflateRawSync(A)), hidden]), cbUncomp: 32768 };
+  let r = await analyse(cab({ folders: [{ type: 1, blocks: [k1, second] }], files }));
+  assert.equal(Buffer.compare(Buffer.from(r.rows['one.txt']), A), 0);
+  assert.equal(Buffer.compare(Buffer.from(r.rows['two.txt']), C), 0);
+  assert.deepEqual(r.said, []);
+  let row = rowOf(r.f);
+  assert.ok(row, 'the cabinet says a block holds bytes after its stream');
+  assert.equal(row.severity, 'medium');
+  assert.equal(row.type, 'Pattern');
+  assert.match(row.url || row.value, new RegExp(`^Folder 0 of the cabinet has an MSZIP data block that holds ${hidden.length} bytes after its deflate stream ends \\(block 1 of 2, from a "CK"`));
+  assert.match(row.url || row.value, /libmspack/);
+  assert.equal(r.f.risk, 'medium');
+  assert.equal((r.f.externalRefs || []).filter(x => /after its deflate stream ends/.test(x.url || x.value || '')).length, 1, 'said once');
+  // Plain bytes after the stream, in the second block: said when read.
+  const junk = Buffer.from('0123456789');
+  const k2 = { payload: Buffer.concat([second.payload, junk]), cbUncomp: 32768 };
+  r = await analyse(cab({ folders: [{ type: 1, blocks: [{ payload: ck(zlib.deflateRawSync(A)), cbUncomp: 32768 }, k2] }], files }));
+  assert.equal(Buffer.compare(Buffer.from(r.rows['one.txt']), A), 0);
+  assert.equal(Buffer.compare(Buffer.from(r.rows['two.txt']), C), 0);
+  row = rowOf(r.f);
+  assert.ok(row);
+  assert.match(row.url || row.value, /holds 10 bytes after its deflate stream ends \(block 2 of 2\):/);
+  assert.doesNotMatch(row.url || row.value, /from a "CK"/);
+  // One byte after it, in a block read by clicking a member in the view.
+  const k3 = { payload: Buffer.concat([ck(zlib.deflateRawSync(A)), Buffer.from([0])]), cbUncomp: 32768 };
+  const rr = new CabRenderer();
+  const f3 = await rr.analyzeForSecurity(ab(cab({ folders: [{ type: 1, blocks: [k3] }], files: [files[0]] })), 'one.cab');
+  assert.ok(!rowOf(f3), 'nothing is said before the block is read');
+  assert.equal(Buffer.compare(Buffer.from(rr._readMember(rr._parsed, rr._parsed.files[0]).data), A), 0);
+  assert.match(rowOf(f3).url || rowOf(f3).value, /holds 1 byte after its deflate stream ends \(block 1 of 1\)/);
+  // Blocks as writers make them: nothing said.
+  const plain = await analyse(cab({ folders: [{ type: 1, blocks: mszipBlocks(Buffer.concat([A, C]), 32768) }], files }));
+  assert.ok(!rowOf(plain.f));
+  assert.equal(plain.f.risk, 'low');
+});
+
+test('a folder of incompressible data costs about its output, not twice', async () => {
+  const c = load();
+  const data = noise(16 * 32768, 44);
+  const blocks = mszipBlocks(data, 32768);
+  // zlib stores incompressible data: input a few bytes over the output.
+  for (const b of blocks) assert.ok(b.payload.length > b.cbUncomp && b.payload.length - b.cbUncomp <= 16, String(b.payload.length));
+  c.app = { _decodeBudget: new c.CodecBudget() };
+  const r = new c.CabRenderer();
+  const f = await r.analyzeForSecurity(ab(cab({ folders: [{ type: 1, blocks }], files: members([data.length]) })), 'noise.cab');
+  const realNow = Date.now;
+  let got;
+  Date.now = () => 1e12;   // a clock that does not move: the blocks' charge alone
+  try { got = f._innerFiles[0].read(); } finally { Date.now = realNow; }
+  assert.equal(Buffer.compare(Buffer.from(got), data), 0);
+  // Each block: its output and the decoder's setup; its input is not counted again.
+  assert.equal(c.app._decodeBudget.used, 16 * (32768 + c.CabRenderer.COST_MSZIP));
+  assert.ok(c.app._decodeBudget.used / data.length < 1.15, 'charged ' + c.app._decodeBudget.used + ' for ' + data.length);
+  // Input past the output and the slack is still charged by the byte.
+  assert.equal(c.CabRenderer._cost(1, 32768 + 64 + 1000, 32768), 32768 + c.CabRenderer.COST_MSZIP + 1000 * c.CabRenderer.COST_OVER);
+});
+
+test('the clock is the load\'s: cabinets that draw on one budget share its grace', async () => {
+  const c = load();
+  const budget = new c.CodecBudget();
+  c.app = { _decodeBudget: budget };
+  const one = cab({ folders: [{ type: 1, blocks: mszipBlocks(text(32768, 45), 32768) }], files: members([32768]) });
+  const fs = [];
+  for (let i = 0; i < 20; i++) fs.push(await new c.CabRenderer().analyzeForSecurity(ab(one), 'c' + i + '.cab'));
+  // A clock that moves 50 ms each time it is read: each cabinet's read
+  // takes 100 ms by it, no more than the grace.
+  const realNow = Date.now;
+  let t = 1e12;
+  Date.now = () => (t += 50);
+  try {
+    for (const f of fs) assert.ok(f._innerFiles[0].read());
+  } finally { Date.now = realNow; }
+  assert.ok(budget.clock && budget.clock.ms >= 20 * 100, JSON.stringify(budget.clock));
+  // The 20 reads add up to 2 s, of which the first 100 ms are grace (one
+  // per cabinet would leave every read uncharged).
+  const U = c.CabRenderer.CLOCK_UNITS_PER_MS;
+  assert.ok(budget.used >= (19 * 100 - 50) * U, 'charged ' + budget.used);
+  // A load starts with a clock of its own.
+  budget.reset();
+  assert.equal(budget.clock, null);
+  // A budget with a parent: the clock is the parent's.
+  const child = new c.CodecBudget(1e12, { parent: budget });
+  c.app = { _decodeBudget: child };
+  const rc = new c.CabRenderer();
+  const fc = await rc.analyzeForSecurity(ab(one), 'child.cab');
+  assert.ok(fc._innerFiles[0].read());
+  assert.ok(budget.clock && !child.clock);
+});
+
+// Opens `bytes` as `name` in the Node build; resolves its report's root.
+async function nodeRoot(name, bytes) {
   const fs = require('node:fs');
   const os = require('node:os');
   const path = require('node:path');
   const BUNDLE = path.join(__dirname, '..', '..', 'dist', 'loupe-mcp.js');
   assert.ok(fs.existsSync(BUNDLE), 'dist/loupe-mcp.js is missing: python3 scripts/build.py --node');
   const L = require(BUNDLE);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-cab-'));
+  const roots = L.LoupeFiles.makeRoots([tmp]);
+  const an = L.LoupeAnalyser.create({ timeoutMs: 60000, memoryMb: 512 });
+  try {
+    const file = path.join(tmp, name);
+    fs.writeFileSync(file, bytes);
+    return (await an.open(L.LoupeFiles.locate(roots, file), { roots })).entry.report.root;
+  } finally {
+    await an.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+test('the decode budget spent, through the Node build: the rows name the budget, not the contents scan', async () => {
+  // Five folders of 7,000 blocks of zeros (224 MiB of output each, 1.6 MB
+  // of file in all), a byte read from the end of each: four folders cost
+  // 1,032 M units, the fifth does not fit in the 1 GiB budget.
+  const zero = { payload: Buffer.concat([Buffer.from('CK'), zlib.deflateRawSync(Buffer.alloc(32768))]), cbUncomp: 32768 };
+  const blocks = new Array(7000).fill(zero);
+  const end = 7000 * 32768 - 1;
+  const folders = [], files = [];
+  for (let i = 0; i < 5; i++) {
+    folders.push({ type: 1, blocks });
+    files.push({ name: 'z' + i + '.bin', size: 1, uoff: end, folder: i });
+  }
+  const bytes = cab({ folders, files });
+  assert.ok(bytes.length < 2e6, String(bytes.length));
+  const root = await nodeRoot('budget.cab', bytes);
+  const kids = Object.fromEntries((root.children || []).map(k => [k.name, k]));
+  for (let i = 0; i < 4; i++) assert.equal(kids['z' + i + '.bin'].analysis.status, 'analysed', 'z' + i);
+  const z4 = kids['z4.bin'].analysis;
+  assert.equal(z4.why, 'budget');
+  assert.match(z4.text, /decode budget/);
+  assert.doesNotMatch(z4.text, /contents scan/);
+  assert.equal(root.scan.limit, null);
+  const texts = (root.detections || []).map(d => d.severity + ': ' + d.text).join(' | ');
+  assert.match(texts, /medium: Analysis incomplete: not every file in the cabinet was unpacked \(the decode budget/);
+  assert.equal(root.severity, 'medium');
+});
+
+test('damage met while reading, through the Node build: the cabinet and the member rows say so', async () => {
   const data = text(3 * 32768, 36);
   const blocks = mszipBlocks(data, 32768);
   const b1 = { ...blocks[1], payload: Buffer.from(blocks[1].payload) };
   b1.payload[2] |= 0x06;   // a reserved block type: found only when inflated
   const bytes = cab({ folders: [{ type: 1, blocks: [blocks[0], b1, blocks[2]] }], files: members([32768, 32768, 32768]), checksums: false });
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-cab-'));
-  const roots = L.LoupeFiles.makeRoots([tmp]);
-  const an = L.LoupeAnalyser.create({ timeoutMs: 60000, memoryMb: 512 });
-  try {
-    const file = path.join(tmp, 'damaged.cab');
-    fs.writeFileSync(file, bytes);
-    const root = (await an.open(L.LoupeFiles.locate(roots, file), { roots })).entry.report.root;
+  {
+    const root = await nodeRoot('damaged.cab', bytes);
     const texts = (root.detections || []).map(d => d.severity + ': ' + d.text).join(' | ');
     assert.match(texts, /medium: Analysis incomplete: folder 0 of the cabinet is damaged at data block 2 of 3 \(its deflate data does not inflate \(invalid block type\); the files in it from there on were not read\)/);
     const kids = Object.fromEntries((root.children || []).map(k => [k.name, k]));
@@ -718,8 +884,13 @@ test('damage met while reading, through the Node build: the cabinet and the memb
     assert.equal(kids['m1.txt'].analysis.why, 'unreadable');
     assert.equal(kids['m2.txt'].analysis.why, 'unreadable');
     assert.equal(root.severity, 'medium');
-  } finally {
-    await an.close();
-    fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('a stop\'s row names what stopped it', () => {
+  const c = load();
+  const W = c.InnerFiles.WHY;
+  assert.match(W.unpacktime, /longer than Loupe allows for one read/);
+  assert.match(W.budget, /decode budget/);
+  for (const k of ['unpacktime', 'budget']) assert.doesNotMatch(W[k], /contents scan/);
 });

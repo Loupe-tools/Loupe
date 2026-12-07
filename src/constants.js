@@ -279,7 +279,7 @@ const PARSER_LIMITS = Object.freeze({
   // folder's data blocks up to its end; a folder's reader keeps its place
   // and MSZIP's 32 KiB window. Work is counted per block in units of a
   // byte of output: its output, plus an MSZIP block's decoder setup and
-  // input, or a stored block's header (CabRenderer._cost).
+  // input past its output, or a stored block's header (CabRenderer._cost).
   //   CAB_CHECKPOINT_WORK   work between two checkpoints (a place and a
   //                         copy of the window, 32 KiB), so a member read
   //                         out of order repeats at most this much.

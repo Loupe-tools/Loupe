@@ -163,8 +163,10 @@ const Decompressor = {
   // as its history: a CAB MSZIP data block. The decoder writes into one
   // buffer of max + 1 bytes and is stopped the moment that fills, so a
   // stream that would give more costs max + 1 bytes of work, never its
-  // whole output. Bytes of `src` after the end of the stream are ignored.
-  //   { data }          the stream ended within `src` (data.length <= max)
+  // whole output. Bytes of `src` after the end of the stream are not
+  // read; `left` says how many there are.
+  //   { data, left }    the stream ended within `src` (data.length <= max),
+  //                     `left` bytes of `src` before its end
   //   { over: true }    it gives more than `max`
   //   { short: true }   `src` ends before the stream does
   //   { error: why }    it does not inflate; `why` is pako's reason
@@ -178,11 +180,15 @@ const Decompressor = {
     let inf;
     try { inf = new pako.Inflate(opts); }
     catch (e) { return { error: Decompressor.reason(e) }; }
-    let data = null, status = null, msg = '';
+    let data = null, status = null, msg = '', left = 0;
     // One call at the end of the stream, or one with a full buffer: the
     // stream gives more than `cap`, and throwing ends pako's push loop.
     inf.onData = (c) => { if (c.length > cap) throw OVER; data = c; };
-    inf.onEnd = (st) => { status = st; msg = (inf.strm && inf.strm.msg) || ''; };
+    inf.onEnd = (st) => {
+      status = st;
+      msg = (inf.strm && inf.strm.msg) || '';
+      left = (inf.strm && inf.strm.avail_in) || 0;
+    };
     try { inf.push(src, false); }
     catch (e) {
       if (e === OVER) return OVER;
@@ -190,7 +196,7 @@ const Decompressor = {
     }
     if (status === null) return { short: true };
     if (status !== 0) return { error: msg || ('inflate status ' + status) };
-    return { data: data || new Uint8Array(0) };
+    return { data: data || new Uint8Array(0), left };
   },
 
   // The message of an error pako raised: its one-shot calls throw a
