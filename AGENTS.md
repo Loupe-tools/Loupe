@@ -24,8 +24,8 @@ Playwright).
   `.opencode/`, `.agents/`, `.clinerules`, `.pi/`.
 - Rotate the `VENDORED.md` hash in the same commit as any vendor change.
 - Commit, `git push`, open PRs, and merge without asking; none of these
-  ship anything (see Commands). **Never** run `release.yml` unless asked
-  to in the current session.
+  ship anything (see Commands). **Never** run `release.yml` without a
+  maintainer's yes to that release; say when one is due (see Releases).
 
 ---
 
@@ -125,6 +125,29 @@ unit, and e2e on every PR (`.md`-only PRs skip it). It does not run on
 pushes to `main`. **Merging does not ship.** Releases and the Pages deploy
 happen only when someone runs `gh workflow run release.yml`, which re-runs
 CI on `main`, then signs, releases, and deploys. Actions are pinned by SHA.
+
+---
+
+## Releases
+
+A release is a maintainer's decision. An agent says when one is due and,
+on a yes, runs it.
+
+- **Propose one** when `main` holds unreleased work a user would notice
+  (a finished feature, or several fixes), none of it half of something
+  still in an open PR, and its tests pass. Ask in the session, and on the
+  maintainer's phone where the harness can: the last release and its age
+  (`gh release view --json tagName,publishedAt`), what would ship in a
+  line each (`git log <tag>..origin/main --oneline`), and a yes / not yet
+  choice. No answer is not a yes.
+- **At most one release in 24 hours, and one proposal.** After a "not
+  yet", wait until the next day or until asked.
+- **The exception:** `main` fixes a hole in the released file that breaks
+  a promise of `SECURITY.md` (a file's script runs, a network request,
+  the CSP or sandbox bypassed, the MCP server reading outside `--root`).
+  Propose that release at once, whatever was released or asked that day.
+- A yes covers one `gh workflow run release.yml`, on `main` as it then
+  stands. Watch the run, check the released file, and report the tag.
 
 ---
 
@@ -271,7 +294,8 @@ class FooRenderer {
 Wire-up: renderer file; probe + class in `renderer-registry.js`; entry in
 `JS_FILES` (after the registry, before `app-core.js`);
 `PARSER_LIMITS.MAX_FILE_BYTES_BY_DISPATCH[id]`; viewer CSS; a producer in
-`report-facts.js` for its structured data; `FEATURES.md` + `README.md`. Async analyzers await all work before returning. Details:
+`report-facts.js` for its structured data; `FEATURES.md` (and a word in the `README.md` table for a new kind of
+file). Async analyzers await all work before returning. Details:
 `CONTRIBUTING.md § Renderer Contract`.
 
 ---
@@ -299,7 +323,14 @@ Wire-up: renderer file; probe + class in `renderer-registry.js`; entry in
 - Run `python3 make.py` before pushing; add `test-unit` / `test-e2e` for
   renderer or load-path changes.
 - Commit style: `feat|fix|perf|refactor|test|docs|chore|build|ci(area): …`.
-- User-visible changes update `FEATURES.md` + `README.md`; CSP / limits /
+- `README.md` is the front page: what Loupe is, what it opens, what it
+  finds and how to start, each in a line or two with a link to the
+  detail. A change adds to it only for a new kind of file or a headline
+  capability, and then a phrase or one sentence. How it works, caveats,
+  limits and lists of sub-formats go in `FEATURES.md`, `SECURITY.md` or
+  `CONTRIBUTING.md`. No bullet or paragraph there runs past two
+  sentences; one that already does is shortened, not extended.
+- User-visible changes update `FEATURES.md`; CSP / limits /
   sandbox changes update `SECURITY.md`.
 - License is MPL-2.0; no GPL / LGPL / proprietary deps.
 - **Docs describe the code as it is today.** No "previously…", commit
