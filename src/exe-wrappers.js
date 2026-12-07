@@ -107,7 +107,7 @@ const ExeWrappers = (() => {
     'go': ['toolchain', 'Go program'],
     'rust': ['toolchain', 'Rust program'],
     'dotnet': ['toolchain', '.NET program'],
-    'delphi': ['toolchain', 'Delphi program'],
+    'delphi': ['toolchain', 'Delphi or C++Builder program'],
     'vb6': ['toolchain', 'Visual Basic 6 program'],
   });
 
@@ -198,8 +198,12 @@ const ExeWrappers = (() => {
   }
 
   function view(format, size) {
-    return { format, size, sections: [], entry: null, imageEnd: 0, overlay: null, cert: null, leaves: [], ident: {} };
+    return { format, size, sections: [], entry: null, imageEnd: 0, overlay: null, afterSymbols: 0, cert: null, leaves: [], ident: {} };
   }
+  // Where a payload appended to the program starts: where the image ends,
+  // or past the COFF symbol table there.
+  const starts = (v) => (v.overlay === null ? [] : v.afterSymbols > v.overlay && v.afterSymbols < v.size ? [v.overlay, v.afterSymbols] : [v.overlay]);
+  const startLabel = (v, p) => (p === v.overlay ? 'the start of the bytes past the image' : 'where the COFF symbol table past the image ends');
   // A section's file range, clipped to the file.
   function clip(v, off, size) {
     if (!(off >= 0) || off >= v.size || !(size > 0)) return [off >= 0 ? Math.min(off, v.size) : 0, 0];
@@ -245,6 +249,14 @@ const ExeWrappers = (() => {
     }
     v.entry = entryOf(v, entryRva, (s) => [s.va, s.va + Math.max(s.vsize, s.rawSize)]);
     if (v.imageEnd > 0 && v.imageEnd < b.length) v.overlay = v.imageEnd;
+    // A COFF symbol table where the image ends (MinGW leaves one): what
+    // follows it and its string table is where an appended payload starts.
+    const symPtr = u32(b, coff + 8), nsym = u32(b, coff + 12);
+    if (v.overlay !== null && symPtr === v.overlay && nsym > 0 && nsym < 0x1000000) {
+      const strs = symPtr + 18 * nsym;
+      const strSize = u32(b, strs);
+      if (strSize >= 4 && strs + strSize <= b.length) v.afterSymbols = strs + strSize;
+    }
     return v;
   }
 
@@ -767,8 +779,14 @@ const ExeWrappers = (() => {
   // ── Self-extractors ─────────────────────────────────────────────────────
 
   function sevenZSfx(b, v) {
-    if (v.overlay === null) return null;
-    let p = v.overlay;
+    for (const p0 of starts(v)) {
+      const h = sevenZSfxAt(b, v, p0);
+      if (h) return h;
+    }
+    return null;
+  }
+  function sevenZSfxAt(b, v, p0) {
+    let p = p0;
     const ev = [];
     let config = null;
     if (at(b, p, ';!@Install@!UTF-8!')) {
@@ -777,12 +795,12 @@ const ExeWrappers = (() => {
       config = { offset: p, size: e + 15 - p };
       p = e + 15;
       while (p < v.size && p < e + 19 && (b[p] === 0x0A || b[p] === 0x0D)) p++;
-      ev.push('a configuration block (;!@Install@!UTF-8!, ' + fmt(config.size) + ' bytes) at the start of the bytes past the image');
+      ev.push('a configuration block (;!@Install@!UTF-8!, ' + fmt(config.size) + ' bytes) at ' + startLabel(v, p0));
     }
     const z = sevenZ(b, p);
     if (!z) return null;
     const h = hit('7z-sfx', { version: '7z format ' + z.version });
-    ev.push('a 7z archive whose start header\'s CRC holds at byte ' + fmt(p) + (config ? ', after the configuration block' : ', the start of the bytes past the image'));
+    ev.push('a 7z archive whose start header\'s CRC holds at byte ' + fmt(p) + (config ? ', after the configuration block' : ', ' + startLabel(v, p0)));
     h.evidence = ev;
     if (z.truncated) h.broken = 'its 7z archive runs past the end of the file';
     h.payload = { offset: p, size: z.size !== null ? Math.min(z.size, v.size - p) : v.size - p, method: '7z archive' };
@@ -792,12 +810,12 @@ const ExeWrappers = (() => {
   }
 
   function rarSfx(b, v) {
-    if (v.overlay === null) return null;
-    const r = rar(b, v.overlay);
-    if (!r) return null;
+    const p = starts(v).find(x => rar(b, x));
+    if (p === undefined) return null;
+    const r = rar(b, p);
     const h = hit('rar-sfx', { version: r.version });
-    h.evidence.push('a ' + r.version + ' archive whose main header\'s CRC holds at the start of the bytes past the image');
-    h.payload = { offset: v.overlay, size: overlayEnd(v) - v.overlay, method: r.version + ' archive' };
+    h.evidence.push('a ' + r.version + ' archive whose main header\'s CRC holds at ' + startLabel(v, p));
+    h.payload = { offset: p, size: Math.max(0, overlayEnd(v) - p), method: r.version + ' archive' };
     h.listedAs = 'rar';
     return h;
   }
@@ -1195,9 +1213,42 @@ const ExeWrappers = (() => {
 
   // ── Toolchains ──────────────────────────────────────────────────────────
 
-  // Rust: rustc's source path ("/rustc/<commit>/") in a read-only data
-  // section.
+  // Rust: in a read-only data section, rustc's source path
+  // ("/rustc/<commit>/"), else a crate's path in crates.io's registry
+  // ("index.crates.io-<16 hex>/"), else two messages of Rust's standard
+  // library (a program built with its paths trimmed).
+  const isHex = (c) => (c >= 0x30 && c <= 0x39) || (c >= 0x61 && c <= 0x66);
   function rust(b, v) {
+    const h = rustCommit(b, v);
+    if (h) return h;
+    const secs = dataSections(v, false);
+    const where = (s) => (s.seg ? s.seg + ',' : '') + (s.name || '?');
+    for (const s of secs) {
+      let from = s.off;
+      for (let n = 0; n < MAX_HITS; n++) {
+        const i = indexOf(b, 'index.crates.io-', from, s.off + s.size);
+        if (i < 0) break;
+        from = i + 1;
+        let ok = i + 33 <= s.off + s.size;
+        for (let k = 0; ok && k < 16; k++) ok = isHex(b[i + 16 + k]);
+        if (!ok || b[i + 32] !== 0x2F) continue;
+        const crate = (ascii(b, i + 33, 64).match(/^[A-Za-z0-9_-]+-[0-9]+\.[0-9]+\.[0-9]+/) || [null])[0];
+        const x = hit('rust');
+        x.evidence.push('a crate\'s path in crates.io\'s registry' + (crate ? ' (' + crate + ')' : '') + ' in section ' + where(s));
+        return x;
+      }
+    }
+    const MSG = ['RUST_BACKTRACE', 'called `Option::unwrap()` on a `None` value'];
+    for (const s of secs) {
+      if (MSG.every(m => indexOf(b, m, s.off, s.off + s.size) >= 0)) {
+        const x = hit('rust');
+        x.evidence.push('Rust\'s standard library messages (RUST_BACKTRACE, Option::unwrap) in section ' + where(s));
+        return x;
+      }
+    }
+    return null;
+  }
+  function rustCommit(b, v) {
     for (const s of dataSections(v, false)) {
       let from = s.off;
       for (let n = 0; n < MAX_HITS; n++) {
