@@ -91,14 +91,16 @@ Object.assign(EncodedContentDetector.prototype, {
   //                    accept padding; kept as a param for clarity.)
   //   classify       — fn(rawStripped, matchStart, rawSpan) => candidate
   //                    object or null. Runs all whitelist/entropy checks.
-  //   lastLine       — the length of a shorter last fragment also taken
-  //                    (the floor is 4) when it is a line of its own after
-  //                    a full line of the block (as long as its longest):
-  //                    wrapped hex ends with its last byte, two digits on
-  //                    the last line. A block `classify` refuses with that
-  //                    line is offered again without it; one it keeps
-  //                    carries `_shortTail` (the line's length), so that a
-  //                    decode the line spoils is tried without it too.
+  //   lastLine       — the length of a shorter last line (the floor is
+  //                    4) that may be the block's: a line of its own after
+  //                    a full line of the block (as long as its longest).
+  //                    Wrapped hex can end with its last byte, two digits
+  //                    on a line, but a number after a hex dump looks the
+  //                    same. The block is read without that line; it
+  //                    carries the line (`_tailLine`, its characters, and
+  //                    `_tailLength`, the block's length with it), so that
+  //                    a compressed stream that is not whole without it is
+  //                    tried with it (encoded-content-detector.js).
   _scanWrappedBlocks(text, charClass, minFragmentLen, minStrippedLen, paddingAllowed, classify, lastLine) {
     const candidates = [];
     const blockRanges = [];
@@ -156,7 +158,7 @@ Object.assign(EncodedContentDetector.prototype, {
       let endOfBlock = lf;
       let strippedLen = firstFragLen;
       let lastFragEnd = back;
-      let prevRun = firstFragLen, widest = firstFragLen, beforeShort = -1;
+      let prevRun = firstFragLen, widest = firstFragLen, tailStart = -1, tailEnd = -1;
       while (true) {
         let j = endOfBlock + 1;
         while (j < N && isHWS(text[j])) j++;
@@ -168,7 +170,7 @@ Object.assign(EncodedContentDetector.prototype, {
           // full line: a block's lines but its last are as long as its
           // longest.)
           const eol = j >= N || text.charCodeAt(j) === 10 || text.charCodeAt(j) === 13;
-          if (lastLine && runLen === lastLine && eol && prevRun === widest) { beforeShort = lastFragEnd; strippedLen += runLen; lastFragEnd = j; }
+          if (lastLine && runLen === lastLine && eol && prevRun === widest) { tailStart = runStart; tailEnd = j; }
           break;
         }
         strippedLen += runLen;
@@ -189,18 +191,14 @@ Object.assign(EncodedContentDetector.prototype, {
       lastFragEnd = consumePadding(lastFragEnd);
 
       if (strippedLen >= minStrippedLen) {
-        let rawSpan = text.substring(fragStart, lastFragEnd);
-        let stripped = this._stripInnerWhitespace(rawSpan);
+        const rawSpan = text.substring(fragStart, lastFragEnd);
+        const stripped = this._stripInnerWhitespace(rawSpan);
         if (stripped.length >= minStrippedLen &&
             !this._offsetInsideRanges(fragStart, blockRanges)) {
-          let cand = classify.call(this, stripped, fragStart, rawSpan);
-          if (cand && beforeShort >= 0) cand._shortTail = lastLine;
-          else if (!cand && beforeShort >= 0) {
-            // The block without its short last line.
-            rawSpan = text.substring(fragStart, beforeShort);
-            stripped = this._stripInnerWhitespace(rawSpan);
-            lastFragEnd = beforeShort;
-            cand = stripped.length >= minStrippedLen ? classify.call(this, stripped, fragStart, rawSpan) : null;
+          const cand = classify.call(this, stripped, fragStart, rawSpan);
+          if (cand && tailStart >= 0) {
+            cand._tailLine = text.substring(tailStart, tailEnd);
+            cand._tailLength = tailEnd - fragStart;
           }
           if (cand) {
             cand.offset = fragStart;

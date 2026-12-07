@@ -290,6 +290,18 @@ test('second-hand: PowerShell and cmd.exe read a file with a head whole (their i
   assert.equal(L.SecondHand.http('GET / HTTP/1.1\n$env:x=1; iex $x\n\nbody'), null, 'a script line is not a header');
 });
 
+test('second-hand: the cut reading runs after every reading as written (it cannot spend their budget)', async () => {
+  // A bare request line JavaScript cannot parse, a PowerShell builder in
+  // a block comment, then loops that spend the evaluator budget when the
+  // cut text is run as JavaScript: PowerShell reads the text first.
+  const loops = 'for (i = 0; ; i++) { s = String.fromCharCode(65 + i % 26) }\n'.repeat(14);
+  const ps = '$p = @(' + pieces('ps').slice(1, -1) + ')\n$s = $p[1]+$p[3]+$p[0]+$p[2]\nWrite-Output $s\n';
+  const text = 'GET /`x HTTP/1.1\n\n/*\n' + ps + '*/\n' + loops;
+  assert.ok(L.SecondHand.http(text), 'the text has a head');
+  const { findings } = await scan(text, { formatTag: tagOf(text, 'x.txt') });
+  assert.ok(holds(findings, MARK + 'ps'), 'the PowerShell evaluator read it');
+});
+
 // ── TypeScript ───────────────────────────────────────────────────────────
 
 test('typescript: `import type from "…"` is JavaScript (a default import named type) and runs', async () => {
@@ -418,6 +430,28 @@ test('streams: a compression layer inside a compression layer is inflated', asyn
   }
 });
 
+test('streams: decompressed text that starts like a zlib header is scanned as text', async () => {
+  // `x^` is 78 5E, `x` and a two-byte UTF-8 letter can be 78 DA, and a
+  // UTF-16LE text can start with U+9C78 (78 9C): each is a zlib header,
+  // none of them inflates, and the text is still read.
+  const MK = 'http://example.invalid/loupe-xhat';
+  const inner = 'var s = "' + Buffer.from(MK).toString('base64') + '";\nvar note = "a decoded layer that holds base64 of a marker url";\n'.repeat(2);
+  const texts = {
+    'x^ (78 5E)': Buffer.from('x^2 + y^2 = r^2; see the next stage below\n' + inner),
+    'x^= (78 5E)': Buffer.from('x^=k; the key is folded in below\n' + inner),
+    'x and an Arabic letter (78 DA)': Buffer.from('x\u0688 is a variable name here\n' + inner),
+    'UTF-16LE starting with U+9C78 (78 9C)': Buffer.from('\u9C78 is the first word\n' + inner, 'utf16le'),
+  };
+  for (const [name, buf] of Object.entries(texts)) {
+    assert.equal(buf[0], 0x78, name + ': starts like zlib');
+    assert.equal(((buf[0] << 8) | buf[1]) % 31, 0, name + ': a valid zlib header check');
+    for (const [z, zn] of [[zlib.gzipSync, 'gzip'], [zlib.deflateSync, 'zlib']]) {
+      const { findings } = await scan('payload = "' + z(buf).toString('base64') + '"\n');
+      assert.ok(holds(findings, MK), name + ' in ' + zn + ': the Base64 URL inside is found');
+    }
+  }
+});
+
 test('wrapped hex: a short line after the block is not taken unless the block is whole lines', async () => {
   const text = Buffer.from('var target = "' + URL + '"; WScript.Echo(target); // a little text to make it longer than two lines of hex').toString('hex');
   const gz = zlib.gzipSync(Buffer.from(SCRIPT.repeat(2))).toString('hex');
@@ -452,6 +486,48 @@ test('wrapped hex: a short line after the block is not taken unless the block is
   assert.ok(h, 'a stream whose hex leaves one byte on its last line');
   const { findings } = await scan('payload:\n' + wrap(h, 76));
   assert.ok(holds(findings, URL), 'one byte on the last line');
+});
+
+test('wrapped hex: a two-digit line after a block of text is not the block\'s (every last line reads as without it)', async () => {
+  // A block of whole lines of hex of text, then each of the 256 possible
+  // two-digit lines: the indicators are those of the block alone.
+  const MK = 'http://example.invalid/loupe-tail';
+  let t = '';
+  let hex = '';
+  for (let pad = 0; pad < 40; pad++) {
+    t = ' '.repeat(pad) + 'The next stage is fetched from the address below when the job runs on the host: ' + MK;
+    hex = Buffer.from(t).toString('hex');
+    if (hex.length % 64 === 0) break;
+  }
+  assert.equal(hex.length % 64, 0, 'the block is whole lines');
+  const block = 'Page data:\n' + wrap(hex, 64);
+  const iocsOf = (findings) => [...new Set(flat(findings).flatMap(f => (f.iocs || []).map(i => i.url)))].sort().join(' ');
+  const alone = iocsOf((await scan(block)).findings);
+  assert.ok(alone.includes(MK), 'the block alone gives the URL: ' + alone);
+  const off = [];
+  for (let v = 0; v < 256; v++) {
+    const line = v.toString(16).padStart(2, '0');
+    const got = iocsOf((await scan(block + line + '\n')).findings);
+    if (got !== alone) off.push(line + ':' + got);
+  }
+  assert.deepEqual(off, [], 'no last line changes what the block gives');
+});
+
+test('wrapped hex: a stream that needs its one-byte last line takes it (gzip and zlib)', async () => {
+  for (const [name, z] of [['gzip', zlib.gzipSync], ['zlib', zlib.deflateSync]]) {
+    let h = null;
+    for (let k = 0; k < 400 && !h; k++) {
+      const x = z(Buffer.from(SCRIPT + crypto.randomBytes(k).toString('hex'))).toString('hex');
+      if (x.length % 76 === 2) h = x;
+    }
+    assert.ok(h, name + ': a stream whose hex leaves one byte on its last line');
+    const { findings } = await scan('payload:\n' + wrap(h, 76));
+    assert.ok(holds(findings, URL), name + ': the URL comes back');
+    const layer = flat(findings).find(f => f.encoding === name);
+    assert.ok(layer && !/cut short/.test(layer.hint || ''), name + ': read whole: ' + (layer && layer.hint));
+    const top = flat(findings).find(f => f.type === 'encoded-content' && f.encoding === 'Hex');
+    assert.ok(top && top.length === wrap(h, 76).length - 1, name + ': the block spans its last line');
+  }
 });
 
 // ── Scratchpad operations ────────────────────────────────────────────────

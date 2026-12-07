@@ -482,9 +482,10 @@ class EncodedContentDetector {
     // finds; it never replaces the first (a head can be code: a request
     // line that is an expression, a header that is a label, a `<script>`
     // in a header line), and it runs under the same gates, on the same
-    // budgets. The PowerShell and cmd.exe evaluators read the text as
-    // written only: their interpreters run a file line by line past the
-    // lines that fail. The other finders read it as written too.
+    // budgets, after every reading of the text as written. The PowerShell
+    // and cmd.exe evaluators read the text as written only: their
+    // interpreters run a file line by line past the lines that fail. The
+    // other finders read it as written too.
     const cutText = (typeof SecondHand !== 'undefined' && typeof textContent === 'string') ? SecondHand.blankHttp(textContent) : textContent;
     const secondHand = cutText !== textContent;
     // PHP runs only between its open tags, so untagged text (Markdown's
@@ -583,13 +584,6 @@ class EncodedContentDetector {
     const jsEvalCandidates = (typeof this._findJScriptObfuscationCandidates === 'function')
       ? _runScriptFinder(this._findJScriptObfuscationCandidates)
       : [];
-    // The same two evaluators on the text with its HTTP heads blanked.
-    const vbsCutCandidates = (secondHand && typeof this._findVbsObfuscationCandidates === 'function')
-      ? _runLangFinder(this._findVbsObfuscationCandidates, ['vbs', 'vba'], VBS_LAUNCH, cutText)
-      : [];
-    const jsCutCandidates = (secondHand && typeof this._findJScriptObfuscationCandidates === 'function')
-      ? _runScriptFinder(this._findJScriptObfuscationCandidates, cutText)
-      : [];
     // PowerShell evaluator (ps-obfuscation.js), the same contract.
     const psEvalCandidates = (typeof this._findPowerShellObfuscationCandidates === 'function')
       ? _runLangFinder(this._findPowerShellObfuscationCandidates, ['ps1'], /\b(?:powershell|pwsh)(?:\.exe)?\b/i)
@@ -604,6 +598,15 @@ class EncodedContentDetector {
     // doesn't blow up the bundle if the mixin order regresses.
     const interleavedCandidates  = (typeof this._findInterleavedSeparatorCandidates === 'function')
       ? _runFinder(this._findInterleavedSeparatorCandidates)
+      : [];
+    // The JavaScript and VBScript evaluators on the text with its HTTP
+    // heads blanked, last: every reading of the text as written has run,
+    // and this one takes what is left of the file's budgets.
+    const vbsCutCandidates = (secondHand && typeof this._findVbsObfuscationCandidates === 'function')
+      ? _runLangFinder(this._findVbsObfuscationCandidates, ['vbs', 'vba'], VBS_LAUNCH, cutText)
+      : [];
+    const jsCutCandidates = (secondHand && typeof this._findJScriptObfuscationCandidates === 'function')
+      ? _runScriptFinder(this._findJScriptObfuscationCandidates, cutText)
       : [];
 
 
@@ -992,15 +995,19 @@ class EncodedContentDetector {
     // and prefers it over UTF-8 when the signal is strong, so a
     // Base64 → zlib chain whose decompressed bytes happen to be
     // UTF-16LE PowerShell text actually unwraps on the first try. A
-    // compressed stream inside is inflated in turn (it is no text to scan).
+    // compressed stream inside is inflated in turn. Bytes that only start
+    // like one and give nothing (text can start with `x^`, `78 5E`, or
+    // `x` and a two-byte UTF-8 lead such as `78 DA`) are scanned as text.
     let decompInner = [];
+    let nested = null;
     if (depth < this.maxRecursionDepth && EncodedContentDetector._isCompressedClass(innerClass)) {
-      const nested = await this._inflateLayer(decompData, innerClass, depth + 1);
+      nested = await this._inflateLayer(decompData, innerClass, depth + 1);
       if (nested) {
         this._prependChainRecursive(nested, decompChain);
         decompInner = [nested];
       }
-    } else if (depth < this.maxRecursionDepth && decompData.length > 32) {
+    }
+    if (!nested && depth < this.maxRecursionDepth && decompData.length > 32) {
       const decompText = this._decodeAsLikelyText(decompData, 32);
       if (decompText && decompText.length > 32) {
         const innerDet = new EncodedContentDetector({
@@ -1107,13 +1114,23 @@ class EncodedContentDetector {
     if (EncodedContentDetector._isCompressedClass(classification)) {
       try {
         syntheticDecompFinding = await this._inflateLayer(decoded, classification, depth);
-        // Wrapped hex that took a short last line (`_shortTail`,
-        // base64-hex.js) whose stream does not inflate whole with it: the
-        // stream without that line, when that one does.
-        if ((!syntheticDecompFinding || syntheticDecompFinding._cut) && candidate._shortTail && candidate.type === 'Hex') {
-          const shorter = decoded.subarray(0, decoded.length - (candidate._shortTail >> 1));
-          const whole = await this._inflateLayer(shorter, classification, depth);
-          if (whole && !whole._cut) { syntheticDecompFinding = whole; decoded = shorter; }
+        // Wrapped hex followed by a short line that may be its last byte
+        // (`_tailLine`, base64-hex.js): a stream that is not whole without
+        // the line is read with it, when that one is whole.
+        if ((!syntheticDecompFinding || syntheticDecompFinding._cut) && candidate._tailLine && candidate.type === 'Hex') {
+          const tail = this._decodeHex(candidate._tailLine);
+          if (tail && tail.length) {
+            const longer = new Uint8Array(decoded.length + tail.length);
+            longer.set(decoded, 0);
+            longer.set(tail, decoded.length);
+            const whole = await this._inflateLayer(longer, classification, depth);
+            if (whole && !whole._cut) {
+              syntheticDecompFinding = whole;
+              decoded = longer;
+              candidate.raw += candidate._tailLine;
+              candidate.length = candidate._tailLength;
+            }
+          }
         }
       } catch (_) { /* decompression failed, continue with raw decoded */ } // loupe-allow:silent-catch — the raw decoded layer is kept
     }
