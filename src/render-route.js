@@ -56,8 +56,9 @@
 //                      `_autoYaraScan` reads a single canonical handle).
 //                      `null` when not augmented.
 //      • `yaraText`  — `{ end, latin1 }` from `findings.augmentedText`
-//                      (HTML / SVG): how `yaraBuffer` holds the text the
-//                      view shows, for `YaraOffsets.lookup`. `null` else.
+//                      (HTML, SVG, AppleScript, npm): how `yaraBuffer`
+//                      holds the text the view shows, for
+//                      `YaraOffsets.lookup`. `null` else.
 //      • `navTitle`  — defaults to `file.name`.
 //      • `analyzer`  — pass-through for the DOCX module-renderer path
 //                      (`SecurityAnalyzer` is the only renderer-side

@@ -919,6 +919,15 @@ class OsascriptRenderer {
 
         const augBytes = new TextEncoder().encode(augmented);
         findings.augmentedBuffer = augBytes.buffer;
+        /* Where the source the view shows ends in that buffer
+         * (`YaraOffsets`): what follows starts with an LF, which a
+         * final lone CR of the source must not pair with. A compiled
+         * script with no source shows its strings, which the buffer
+         * holds after an LF: no `end` there. */
+        const shown = type === 'scpt' ? (parsedScpt.hasSource ? parsedScpt.source : null) : analysisText;
+        if (shown !== null) {
+            findings.augmentedText = { end: new TextEncoder().encode(shown).length, latin1: false };
+        }
 
         return findings;
     }

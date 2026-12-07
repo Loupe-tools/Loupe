@@ -549,8 +549,12 @@ class NpmRenderer {
       }
     }
     if (augmented !== manifestText) {
-      try { f.augmentedBuffer = new TextEncoder().encode(augmented).buffer; }
-      catch (_) { /* augmentedBuffer is optional */ }
+      try {
+        f.augmentedBuffer = new TextEncoder().encode(augmented).buffer;
+        // Where the manifest the view shows ends in that buffer
+        // (`YaraOffsets`); the hook bodies follow it.
+        f.augmentedText = { end: new TextEncoder().encode(manifestText).length, latin1: false };
+      } catch (_) { /* augmentedBuffer is optional */ }
     }
 
     return f;
