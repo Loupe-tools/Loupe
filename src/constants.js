@@ -863,7 +863,10 @@ const EVTX_COLUMN_ORDER = Object.freeze([
 // Examples (assuming the caller's dotted-quad regex matched):
 //   • Filtered (< 4 digits):    `1.0.0`,  `0.0.0`,  `1.1.1`
 //   • Preserved (≥ 4 digits):   `8.8.8.8`, `1.1.1.1`, `9.9.9.9`, `8.8.4.4`,
-//                                `127.0.0.1`, `1.0.0.0` (collateral keep)
+//                                `127.0.0.1`
+//   • Filtered (three zero octets): `1.0.0.0`, `24.0.0.0`: a network's
+//     address, never a host's, and the shape of a product or assembly
+//     version (`version="1.0.0.0"`, a browser's brand list).
 //
 // Centralised here so the four extractors that share this guard cannot drift
 // independently — earlier copy-paste replication briefly used `< 5` which
@@ -873,7 +876,8 @@ const EVTX_COLUMN_ORDER = Object.freeze([
 // suffix is strong evidence of a network endpoint regardless of digit count.
 function looksLikeIpVersionString(ipPart) {
   if (!ipPart) return false;
-  return String(ipPart).replace(/\D/g, '').length < 4;
+  const s = String(ipPart);
+  return s.replace(/\D/g, '').length < 4 || /^\d{1,3}\.0\.0\.0$/.test(s);
 }
 
 // ── DER tail-junk stripper ────────────────────────────────────────────────────
@@ -1542,6 +1546,37 @@ function pushIOC(findings, opts) {
   // `extractInterestingStringsCore` (which runs tldts-free by design).
   if (opts.type === IOC.URL && !opts._noDomainSibling) {
     emitUrlSiblings(findings, sentinelProbe, bucket);
+  }
+  if (opts.type === IOC.UNC_PATH && !opts._noDomainSibling) {
+    emitUncHost(findings, sentinelProbe, bucket);
+  }
+}
+
+/**
+ * The server a UNC path (`\\host\share\…`, `//host/share`) names: an
+ * `IOC.IP` for an address, else an `IOC.HOSTNAME` (with its registrable
+ * `IOC.DOMAIN` when tldts knows one). Device paths (`\\?\`, `\\.\`)
+ * name no server.
+ */
+function emitUncHost(findings, path, bucket) {
+  const m = /^(?:\\\\|\/\/)([A-Za-z0-9][A-Za-z0-9.-]{0,252})(?=[\\/@:]|$)/.exec(String(path || ''));
+  if (!m) return;
+  const host = m[1].replace(/\.$/, '');
+  const tgt = bucket || 'interestingStrings';
+  if (!Array.isArray(findings[tgt])) findings[tgt] = [];
+  const has = (type, v) => findings[tgt].some(e => e && e.type === type && String(e.url).toLowerCase() === v.toLowerCase());
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
+    if (host.split('.').every(p => Number(p) <= 255) && !has(IOC.IP, host)) {
+      findings[tgt].push({ type: IOC.IP, url: host, severity: IOC_CANONICAL_SEVERITY[IOC.IP] || 'info', note: 'server of a UNC path' });
+    }
+    return;
+  }
+  if (!has(IOC.HOSTNAME, host)) {
+    findings[tgt].push({ type: IOC.HOSTNAME, url: host, severity: IOC_CANONICAL_SEVERITY[IOC.HOSTNAME] || 'info', note: 'server of a UNC path' });
+  }
+  const h = host.indexOf('.') > 0 ? _parseUrlHost('http://' + host + '/') : null;
+  if (h && h.domain && !h.isIp && h.domain.toLowerCase() !== host.toLowerCase() && !has(IOC.DOMAIN, h.domain)) {
+    findings[tgt].push({ type: IOC.DOMAIN, url: h.domain, severity: IOC_CANONICAL_SEVERITY[IOC.DOMAIN] || 'info', note: 'derived from UNC path' });
   }
 }
 

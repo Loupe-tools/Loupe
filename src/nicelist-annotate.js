@@ -105,7 +105,43 @@
     if (Array.isArray(strs)) {
       for (let i = 0; i < strs.length; i++) _annotateRef(strs[i]);
     }
+    _inheritDerived(findings);
     return findings;
+  }
+
+  // A domain Loupe derived from URLs (`derived from URL`) is nicelisted
+  // when every URL on it is: `microsoft.com` out of a nicelisted
+  // `schemas.microsoft.com` URL is not an indicator of its own, and it
+  // stays one when any URL on it is not nicelisted.
+  function _inheritDerived(findings) {
+    const all = [].concat(findings.externalRefs || [], findings.interestingStrings || []);
+    const derived = all.filter(r => r && r.type === 'Domain' && !r._nicelisted && r.note === 'derived from URL' && typeof r.url === 'string');
+    if (!derived.length) return;
+    // Each URL's host and its parent names: nicelisted by which source,
+    // or not.
+    const by = new Map();
+    for (const u of all) {
+      if (!u || u.type !== 'URL' || typeof u.url !== 'string') continue;
+      const m = /^[a-z][a-z0-9+.-]{0,30}:\/\/(?:[^/?#@]{0,256}@)?([^/?#:@]{1,253})/i.exec(u.url);
+      if (!m) continue;
+      const labels = m[1].toLowerCase().split('.');
+      for (let i = 0; i < labels.length && i < 16; i++) {
+        const name = labels.slice(i).join('.');
+        const e = by.get(name) || { source: null, other: false };
+        if (u._nicelisted) e.source = e.source || u._nicelistSource;
+        else e.other = true;
+        by.set(name, e);
+      }
+    }
+    for (const d of derived) {
+      const e = by.get(d.url.toLowerCase());
+      const source = e && e.source;
+      const other = !e || e.other;
+      if (source && !other) {
+        d._nicelisted = true;
+        d._nicelistSource = source;
+      }
+    }
   }
 
   // Expose on window/globalThis (concatenated-globals architecture; see

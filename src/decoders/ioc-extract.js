@@ -111,6 +111,11 @@ Object.assign(EncodedContentDetector.prototype, {
       add(IOC.EMAIL, m[0], 'medium');
     for (const m of text.matchAll(/(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?![\d.])/g)) {
       const parts = m[0].split('.').map(Number);
+      // A version by its context (`version="1.2.3.4"`, `Version=1.0.0.0`)
+      // or its shape (three zero octets: a network, never a host) is not
+      // an address; the indicator sweep (src/ioc-extract.js) says the same.
+      const before = text.slice(Math.max(0, m.index - 16), m.index);
+      if (/(?:\b(?:v|ver|build|release|rev|revision|compiled)|version)\b[\s.:#=_"'-]*$/i.test(before) || /^\d{1,3}\.0\.0\.0$/.test(m[0])) continue;
       if (parts.every(p => p <= 255) && !m[0].startsWith('0.') && parts.join('').length >= 5) add(IOC.IP, m[0], 'high');
     }
     // ReDoS-hardened: bounded quantifiers on path component / depth so

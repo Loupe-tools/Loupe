@@ -115,3 +115,20 @@ test('emitUrlSiblings: derived-from-URL note present on DOMAIN sibling', () => {
   assert.ok(dom, 'IOC.DOMAIN entry must be present');
   assert.equal(dom.note, 'derived from URL');
 });
+
+test('pushIOC: a UNC path names its server', () => {
+  const f = {};
+  ctx.pushIOC(f, { type: ctx.IOC.UNC_PATH, value: '\\\\fileserver.example.com\\share\\documents' });
+  ctx.pushIOC(f, { type: ctx.IOC.UNC_PATH, value: '\\\\203.0.113.7@SSL\\DavWWWRoot\\x.lnk' });
+  ctx.pushIOC(f, { type: ctx.IOC.UNC_PATH, value: '\\\\FILESRV\\c$' });
+  ctx.pushIOC(f, { type: ctx.IOC.UNC_PATH, value: '\\\\?\\C:\\Windows\\x' });
+  ctx.pushIOC(f, { type: ctx.IOC.UNC_PATH, value: '\\\\.\\pipe\\x' });
+  const rows = host(f.interestingStrings.filter(r => r.type !== ctx.IOC.UNC_PATH).map(r => r.type + ' ' + r.url));
+  assert.deepEqual(rows.sort(), ['Domain example.com', 'Hostname FILESRV', 'Hostname fileserver.example.com', 'IP Address 203.0.113.7']);
+  // Hostile: a name of 100,000 characters is no server, and no hang.
+  const g = {};
+  const t0 = Date.now();
+  ctx.pushIOC(g, { type: ctx.IOC.UNC_PATH, value: '\\\\' + 'a.'.repeat(50000) + '\\x' });
+  assert.ok(Date.now() - t0 < 2000);
+  assert.equal(g.interestingStrings.filter(r => r.type === ctx.IOC.HOSTNAME).length, 0);
+});

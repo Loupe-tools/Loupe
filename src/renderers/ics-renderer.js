@@ -199,6 +199,15 @@ class IcsRenderer {
       }
     }
 
+    // The organizer's and attendees' addresses (`mailto:` values).
+    const seenMail = new Set();
+    const pushMail = (val, note) => {
+      const v = String(val || '').trim();
+      if (!/^[^\s@<>"]{1,64}@[A-Za-z0-9.-]{1,253}$/.test(v) || seenMail.has(v.toLowerCase())) return;
+      seenMail.add(v.toLowerCase());
+      pushIOC(f, { type: IOC.EMAIL, value: v, severity: 'info', note });
+    };
+
     if (parsed.calendarUrls) for (const u of parsed.calendarUrls) pushUrl(u, 'ICS calendar');
     for (const ev of parsed.events) {
       if (ev.organizer) pushUrl(ev.organizer, 'ICS organizer');
@@ -206,13 +215,19 @@ class IcsRenderer {
       if (ev.description) pushUrl(ev.description, 'ICS description');
       if (ev.links) for (const l of ev.links) pushUrl(l, 'ICS link/attach');
       if (ev.attendees) for (const a of ev.attendees) pushUrl(a, 'ICS attendee');
+      if (ev.organizer) pushMail(ev.organizer, 'ICS organizer');
+      if (ev.attendees) for (const a of ev.attendees.slice(0, 500)) pushMail(a, 'ICS attendee');
     }
 
     // Also scan the raw body for any obvious http(s) not captured above (defense in depth)
     let m;
     const bodyUrlRe = /https?:\/\/[^\s<>"'()\[\]{}]+/gi;
     while ((m = bodyUrlRe.exec(normalized)) !== null) {
-      const url = m[0];
+      // A backslash starts an iCalendar escape (`\n`, `\,`), never part
+      // of a URL: the URL ends before it.
+      const bs = m[0].indexOf('\\');
+      const url = bs >= 0 ? m[0].slice(0, bs) : m[0];
+      if (url.length < 10) continue;
       if (!seen.has(url)) {
         seen.add(url);
         pushIOC(f, {

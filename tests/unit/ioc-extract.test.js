@@ -308,3 +308,73 @@ test('ioc-extract: sentinel gate applies to non-URL IOC types too', () => {
   }
 });
 
+
+// ── Values as they are: wrappers unwrapped whole, types by shape ──────────
+
+test('ioc-extract: a URL nested in a query ends with its own parameter', () => {
+  const r = extractInterestingStringsCore(
+    'https://eur01.safelinks.protection.outlook.com/?url=https%3A%2F%2Fphishing-site.com%2Flogin&data=05%7C01%7Calice%40contoso.com%7Cabc123\n'
+    + 'https://redirect.example.net/go?x=1&to=https%3A%2F%2Fevil.example.org%2Fp%3Fa%3D1%26b%3D2&utm=y\n');
+  const urls = valuesOfType(r.findings, IOC.URL);
+  assert.ok(urls.includes('https://phishing-site.com/login'));
+  assert.ok(!urls.some(u => /phishing-site\.com\/login&data/.test(u)), 'not the outer query: ' + JSON.stringify(urls));
+  // A value's own encoded query stays with it.
+  assert.ok(urls.includes('https://evil.example.org/p?a=1&b=2'), JSON.stringify(urls));
+  const nested = host(r.findings.filter(f => f.type === IOC.URL && /^Nested/.test(f.note || '')).map(f => f.url));
+  assert.deepEqual(nested.filter(u => /evil\.example\.org/.test(u)), ['https://evil.example.org/p?a=1&b=2']);
+});
+
+test('ioc-extract: Proofpoint v1 is unwrapped', () => {
+  const r = extractInterestingStringsCore('https://urldefense.proofpoint.com/v1/url?u=https://legit-site.org/document.pdf&k=abc123\n'
+    + 'https://urldefense.proofpoint.com/v1/url?u=http%3A%2F%2Fa-b.example.com%2Fx&k=1\n');
+  const urls = valuesOfType(r.findings, IOC.URL);
+  assert.ok(urls.includes('https://legit-site.org/document.pdf'), JSON.stringify(urls));
+  assert.ok(urls.includes('http://a-b.example.com/x'), JSON.stringify(urls));
+});
+
+test('ioc-extract: hostile nesting — a wrapper nested 1,000 deep stays bounded', () => {
+  let u = 'https://evil.example.com/final';
+  for (let i = 0; i < 1000; i++) u = 'https://eur01.safelinks.protection.outlook.com/?url=' + encodeURIComponent(u) + '&data=05';
+  const t0 = Date.now();
+  const r = extractInterestingStringsCore(u + '\n');
+  assert.ok(Date.now() - t0 < 5000, 'time ' + (Date.now() - t0));
+  assert.ok(r.findings.length < 200, 'rows ' + r.findings.length);
+  for (const f of r.findings) assert.ok(!/&data=05/.test(f.url) || /^https:\/\/eur01\.safelinks/.test(f.url), 'no value carries another parameter: ' + f.url.slice(0, 120));
+});
+
+test('ioc-extract: a defanged value is typed by its shape', () => {
+  const r = extractInterestingStringsCore('hxxp[://]www[.]example[.]com/lemon[.]asp?q=435123\n$c2="www[.]evil[.]com"\n69[.]111[.]77[.]33\nbob[@]evil[.]com\n');
+  const all = host(r.findings.map(f => f.type + ' ' + f.url));
+  assert.ok(all.includes('URL http://www.example.com/lemon.asp?q=435123'));
+  assert.ok(all.includes('Domain www.evil.com'), JSON.stringify(all));
+  assert.ok(all.includes('IP Address 69.111.77.33'));
+  assert.ok(all.includes('Email bob@evil.com'));
+  for (const v of ['69.111.77.33', 'evil.com', 'www.evil.com', 'www.example.com/lemon.asp?q=435123']) {
+    assert.ok(!all.includes('URL ' + v), 'not a URL: ' + v);
+  }
+});
+
+test('ioc-extract: a version is not an address; an address next to one is', () => {
+  const r = extractInterestingStringsCore([
+    '<assemblyIdentity name="a" version="1.0.0.0" />',
+    '"Not=A?Brand","24.0.0.0"',
+    'ModuleVersion = \'2.5.1.3\'', 'contentVersion: "1.2.3.4"',
+    '<Objs Version="1.1.0.1">',
+    'connect to 203.0.113.9 now; also 8.8.8.8 and 1.1.1.1',
+    'server 45.33.2.0',
+  ].join('\n'));
+  const ips = valuesOfType(r.findings, IOC.IP);
+  assert.deepEqual(ips, ['1.1.1.1', '203.0.113.9', '45.33.2.0', '8.8.8.8']);
+});
+
+test('ioc-extract: a string escape on the end of a URL is not part of it', () => {
+  const r = extractInterestingStringsCore('DESCRIPTION:see https://login.example.invalid/verify.aspx\\n and https://a.example.com/x\\n\\t\n');
+  const urls = valuesOfType(r.findings, IOC.URL);
+  assert.ok(urls.includes('https://login.example.invalid/verify.aspx'), JSON.stringify(urls));
+  assert.ok(urls.includes('https://a.example.com/x'));
+  assert.ok(!urls.some(u => u.includes('\\')));
+  // Linear: a long run of escapes.
+  const t0 = Date.now();
+  extractInterestingStringsCore('https://a.example.com/' + '\\n'.repeat(200000) + 'x');
+  assert.ok(Date.now() - t0 < 5000);
+});

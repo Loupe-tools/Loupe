@@ -163,3 +163,25 @@ test('annotate: built-in wins over user-list when both match', () => {
   assert.equal(findings.externalRefs[0]._nicelisted, true);
   assert.equal(findings.externalRefs[0]._nicelistSource, 'Default Nicelist');
 });
+
+test('annotate: a domain derived from nicelisted URLs only is nicelisted with them', () => {
+  const ctx = fresh();
+  const findings = {
+    interestingStrings: [
+      { type: ctx.IOC.URL, url: 'http://schemas.microsoft.com/windows/2009/library' },
+      { type: ctx.IOC.DOMAIN, url: 'microsoft.com', note: 'derived from URL' },
+      { type: ctx.IOC.URL, url: 'https://evil.example.com/a' },
+      { type: ctx.IOC.URL, url: 'https://cdn.jsdelivr.net/x' },
+      { type: ctx.IOC.DOMAIN, url: 'example.com', note: 'derived from URL' },
+      // A domain the file names itself is judged on its own.
+      { type: ctx.IOC.DOMAIN, url: 'microsoft.com.evil.example' },
+    ],
+  };
+  ctx.annotateNicelist(findings);
+  const by = Object.fromEntries(findings.interestingStrings.map(r => [r.type + ' ' + r.url, r._nicelisted]));
+  assert.equal(by['URL http://schemas.microsoft.com/windows/2009/library'], true);
+  assert.equal(by['Domain microsoft.com'], true);
+  assert.equal(findings.interestingStrings[1]._nicelistSource, 'Default Nicelist');
+  assert.equal(by['Domain example.com'], false, 'a URL on it is not nicelisted');
+  assert.equal(by['Domain microsoft.com.evil.example'], false);
+});

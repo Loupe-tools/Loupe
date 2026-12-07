@@ -86,11 +86,13 @@ function _unwrapSafeLink(url) {
   const ppV1Re = /^https?:\/\/urldefense\.proofpoint\.com\/v1\/url\?/i;
   if (ppV1Re.test(url)) {
     try {
-      const params = new URL(url).searchParams;
-      let encoded = params.get('u');
-      if (encoded) {
-        encoded = encoded.replace(/-/g, '%').replace(/_/g, '/');
-        const extracted = decodeURIComponent(encoded);
+      // v1 carries the URL percent-encoded as any query value is; some
+      // writers used v2's code (`-XX`, `_` for `/`), read when the plain
+      // value is no URL.
+      const raw = new URL(url).searchParams.get('u');
+      if (raw) {
+        const extracted = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw
+          : decodeURIComponent(raw.replace(/-/g, '%').replace(/_/g, '/'));
         return { originalUrl: extracted, emails: [], provider: 'Proofpoint v1' };
       }
     } catch (_) { /* malformed URL */ }
@@ -264,22 +266,29 @@ function extractInterestingStringsCore(text, opts) {
     // Fast-path: only bother decoding when the query actually contains the
     // markers of a URL-in-URL (`%3A%2F%2F` in either case, or `hxxp`).
     if (!/%3[Aa]|%2[Ff]|hxxps?/i.test(rawQuery)) return;
-    const decoded = _decodePercentBestEffort(rawQuery);
-    if (decoded === rawQuery) return;
 
-    // Run the canonical URL regex over the decoded query. `safeMatchAll`
-    // bounds wall-clock + match count so a pathological decoded payload
-    // can't monopolise the thread.
+    // Each parameter's value on its own: a URL decoded out of one value
+    // ends where that value does, not at the next parameter (`&data=…`).
+    // The first 64 parameters. `safeMatchAll` bounds wall-clock + match
+    // count so a pathological decoded payload can't monopolise the thread.
     /* safeRegex: builtin */
     const innerRe = /https?:\/\/[^\s"'<>()\[\]{}\u0000-\u001F\u27E8\u27E9]{6,}/g;
-    for (const im of safeMatchAll(innerRe, decoded, 200, 32).matches) {
-      const innerRaw = im[0];
-      if (!innerRaw || innerRaw.length < 10) continue;
-      // Hand the inner URL back through `processUrl` so SafeLinks,
-      // obfuscation-normalise, and the default push all apply. The
-      // nestedFrom argument tags the recursion so the inner emit carries
-      // the right provenance note and severity bump.
-      processUrl(innerRaw, 'medium', outerOffset, outerLength, depth + 1, outerUrl);
+    let found = 0;
+    for (const part of rawQuery.split('&', 64)) {
+      const value = part.slice(part.indexOf('=') + 1);
+      if (!/%3[Aa]|%2[Ff]|hxxps?/i.test(value)) continue;
+      const decoded = _decodePercentBestEffort(value);
+      if (decoded === value) continue;
+      for (const im of safeMatchAll(innerRe, decoded, 200, 32).matches) {
+        const innerRaw = im[0];
+        if (!innerRaw || innerRaw.length < 10) continue;
+        if (++found > 32) return;
+        // Hand the inner URL back through `processUrl` so SafeLinks,
+        // obfuscation-normalise, and the default push all apply. The
+        // nestedFrom argument tags the recursion so the inner emit carries
+        // the right provenance note and severity bump.
+        processUrl(innerRaw, 'medium', outerOffset, outerLength, depth + 1, outerUrl);
+      }
     }
   };
 
@@ -304,7 +313,13 @@ function extractInterestingStringsCore(text, opts) {
   // `nestedFrom` is the outer URL string (used as `highlightText` for the
   // inner row so click-to-focus lands on the visible source).
   const processUrl = (rawUrl, baseSeverity, matchOffset, matchLength, depth, nestedFrom) => {
-    const url = stripDerTail((rawUrl || '').trim().replace(/(?<![.,;:!?)\]>\\])[.,;:!?)\]>\\]+$/, ''));
+    // A string escape left on the end (`…\n` from a calendar's or a
+    // JSON string's text) is not part of the URL.
+    const trimmed = (rawUrl || '').trim();
+    let end = trimmed.length;
+    while (end >= 2 && trimmed.charCodeAt(end - 2) === 0x5C && 'nrt,;'.includes(trimmed[end - 1])) end -= 2;
+    const unescaped = trimmed.slice(0, end);
+    const url = stripDerTail(unescaped.replace(/(?<![.,;:!?)\]>\\])[.,;:!?)\]>\\]+$/, ''));
     if (!url || url.length < 6) return;
     depth = depth | 0;
     const isNested = depth > 0;
@@ -456,7 +471,7 @@ function extractInterestingStringsCore(text, opts) {
   for (const m of _matchAll(full, ipRe)) {
     if (_insideUrl(m.index)) continue;
     const preceding = full.slice(Math.max(0, m.index - 16), m.index);
-    if (/\b(?:v|ver|version|build|release|rev|revision|compiled)\b[\s.:#=_-]*$/i.test(preceding)) continue;
+    if (/(?:\b(?:v|ver|build|release|rev|revision|compiled)|version)\b[\s.:#=_"'-]*$/i.test(preceding)) continue;
     const ipPart = m[0].split(':')[0];
     const parts = ipPart.split('.').map(Number);
     if (!parts.every(p => p <= 255)) continue;
@@ -621,7 +636,10 @@ function extractInterestingStringsCore(text, opts) {
 
   /* safeRegex: builtin */
   const defangedUrlRe = /\bhxxps?(?:\[:\/?\/?\]|:\/\/)[^\s"'<>]{4,}/gi;
+  // Where the defanged URLs are: a host inside one is part of it.
+  const defangedSpans = [];
   for (const m of _matchAll(full, defangedUrlRe)) {
+    defangedSpans.push([m.index, m.index + m[0].length]);
     const result = _refangString(m[0]);
     if (result && result.refanged.match(/^https?:\/\//i)) {
       const cleaned = result.refanged.replace(/(?<![.,;:!?)\]>])[.,;:!?)\]>]+$/, '');
@@ -640,11 +658,19 @@ function extractInterestingStringsCore(text, opts) {
   /* safeRegex: builtin */
   const defangedDomainRe = /\b[\w\-]{1,63}(?:\[\.\][\w\-]{1,63}){1,8}(?:\/[^\s"'<>]{0,2048})?\b/g;
   for (const m of _matchAll(full, defangedDomainRe)) {
+    if (defangedSpans.some(([a, b]) => m.index >= a && m.index < b)) continue;
+    // The host of a defanged email (`bob[@]evil[.]com`) is said with it.
+    if (m.index > 0 && full.charCodeAt(m.index - 1) === 0x5D /* ] */ && full.slice(Math.max(0, m.index - 3), m.index) === '[@]') continue;
     const result = _refangString(m[0]);
     if (result) {
       const cleaned = result.refanged.replace(/(?<![.,;:!?)\]>])[.,;:!?)\]>]+$/, '');
+      // Typed by its shape: four numbers are an address, a name with no
+      // path a domain, a name with a path a URL without its scheme.
+      const ipParts = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(cleaned) ? cleaned.split('.').map(Number) : null;
+      if (ipParts && !ipParts.every(p => p <= 255)) continue;
+      const type = ipParts ? IOC.IP : cleaned.indexOf('/') < 0 ? IOC.DOMAIN : IOC.URL;
       if (!seen.has(cleaned) && /^[\w\-]+\.[\w\-]+/.test(cleaned) && cleaned.length >= 4) {
-        add(IOC.URL, cleaned, 'medium', 'Refanged domain', {
+        add(type, cleaned, 'medium', 'Refanged', {
           offset: m.index,
           length: m[0].length,
           highlightText: m[0]

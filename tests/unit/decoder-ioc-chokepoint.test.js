@@ -72,3 +72,10 @@ test('DecoderIoc.pattern: rejects invalid severity', () => {
     assert.equal(ctx.DecoderIoc.pattern('https://x.invalid/', sev).severity, sev);
   }
 });
+test('decoded payload indicators: a version is not an address', () => {
+  const ctx = loadModules(detectorModules);
+  const d = new ctx.EncodedContentDetector();
+  const text = '[["Chromium","140.0.7339.127"],["Not=A?Brand","24.0.0.0"]] version="1.2.3.4" ModuleVersion=\'2.0.1.5\' beacon 203.0.113.9 and 45.33.2.17';
+  const ips = host(d._extractIOCsFromDecoded(new TextEncoder().encode(text)).filter(i => i.type === 'IP Address').map(i => i.url)).sort();
+  assert.deepEqual(ips, ['203.0.113.9', '45.33.2.17']);
+});
