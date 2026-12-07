@@ -748,11 +748,14 @@ class CabRenderer {
       escalateRisk(f, 'medium', 'an MSZIP data block holds bytes after its stream');
     }
     if (r.data) return r;
+    // Damage (a block that does not read) is medium. A read stopped by a
+    // limit (the decode budget, READ_MS) makes the analysis incomplete and
+    // says so, at info: a limit does not move the tier, as for a 7z.
     if (r.damage) CabRenderer._sayDamage(f, e.folder, true);
-    else if (r.budget && f) analysisIncomplete(f, 'not every file in the cabinet was unpacked', r.why, 'medium');
+    else if (r.budget && f) analysisIncomplete(f, 'not every file in the cabinet was unpacked', r.why, 'info');
     else if (r.time && f) {
       analysisIncomplete(f, 'not every file in the cabinet was unpacked in time',
-        `reading folder ${e.folder.index} took longer than the ${CabRenderer.READ_MS / 1000} s Loupe allows for one read; the files it did not reach were not analysed`, 'medium');
+        `reading folder ${e.folder.index} took longer than the ${CabRenderer.READ_MS / 1000} s Loupe allows for one read; the files it did not reach were not analysed`, 'info');
     }
     return r;
   }
