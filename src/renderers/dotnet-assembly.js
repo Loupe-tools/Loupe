@@ -602,7 +602,11 @@ const DotnetAssembly = (() => {
     const max = lim('DOTNET_MAX_MEMBERS', 1000);
     const maxOut = InnerFiles.maxBytes();
     const list = [];
+    // A member stored as it is carries its offset (`at`): the program's
+    // listing orders what it carries by what those bytes are
+    // (src/exe-contents.js).
     const slice = (off, size) => () => bytes.slice(off, off + size);
+    const at = (e, off) => { e.at = off; return e; };
     const clean = (s) => String(s || '').replace(/[\\/\u0000-\u001F]+/g, '_').slice(0, 200) || '_';
     for (const r of dn.resources || []) {
       if (list.length >= max) break;
@@ -611,23 +615,26 @@ const DotnetAssembly = (() => {
         for (const e of r.entries || []) {
           if (list.length >= max) break;
           const p = 'resources/' + clean(r.name) + '/' + clean(e.name);
-          if ((e.kind === 'bytes' || e.kind === 'stream') && e.size > 0) list.push(InnerFiles.entry(p, e.size, slice(e.offset, e.size)));
-          else if (e.carved && e.carved.size > 0) list.push(InnerFiles.entry(p, e.carved.size, slice(e.carved.offset, e.carved.size)));
+          if ((e.kind === 'bytes' || e.kind === 'stream') && e.size > 0) list.push(at(InnerFiles.entry(p, e.size, slice(e.offset, e.size)), e.offset));
+          else if (e.carved && e.carved.size > 0) list.push(at(InnerFiles.entry(p, e.carved.size, slice(e.carved.offset, e.carved.size)), e.carved.offset));
         }
         continue;
       }
       if (r.costura && r.costura.compressed) {
         const p = 'resources/' + clean(r.name) + '/' + clean(r.costura.name);
         const off = r.offset, size = r.size;
-        list.push(InnerFiles.entry(p, 0, () => inflateRaw(bytes, off, size, maxOut)));
+        const c = InnerFiles.entry(p, 0, () => inflateRaw(bytes, off, size, maxOut));
+        // Costura compresses the assemblies a program loads.
+        c.kind = 'program';
+        list.push(c);
         continue;
       }
-      list.push(InnerFiles.entry('resources/' + clean(r.name), r.size, slice(r.offset, r.size)));
+      list.push(at(InnerFiles.entry('resources/' + clean(r.name), r.size, slice(r.offset, r.size)), r.offset));
     }
     for (const a of dn.arrays || []) {
       if (list.length >= max) break;
       if (!a.member) continue;
-      list.push(InnerFiles.entry('arrays/' + clean(a.field), a.size, slice(a.offset, a.size)));
+      list.push(at(InnerFiles.entry('arrays/' + clean(a.field), a.size, slice(a.offset, a.size)), a.offset));
     }
     const paths = InnerFiles.uniquePaths(list.map(e => e.path));
     list.forEach((e, i) => { e.path = paths[i]; });
@@ -668,8 +675,14 @@ const DotnetAssembly = (() => {
       const stored = f.compressedSize || f.size;
       if (f.offset + stored > bytes.length || f.offset < 0) { list.push(InnerFiles.unreadable('bundle/' + f.path, f.size)); continue; }
       const off = f.offset;
-      if (f.compressedSize) list.push(InnerFiles.entry('bundle/' + f.path, f.size, () => inflateRaw(bytes, off, stored, maxOut)));
-      else list.push(InnerFiles.entry('bundle/' + f.path, f.size, () => bytes.slice(off, off + stored)));
+      let e;
+      if (f.compressedSize) e = InnerFiles.entry('bundle/' + f.path, f.size, () => inflateRaw(bytes, off, stored, maxOut));
+      else { e = InnerFiles.entry('bundle/' + f.path, f.size, () => bytes.slice(off, off + stored)); e.at = off; }
+      // Its type in the bundle's manifest, for the order the contents scan
+      // reaches files in (src/exe-contents.js).
+      if (f.type === 'assembly' || f.type === 'native binary') e.kind = 'program';
+      else if (f.type === 'deps.json' || f.type === 'runtimeconfig.json') e.kind = 'json';
+      list.push(e);
     }
     const paths = InnerFiles.uniquePaths(list.map(e => e.path));
     list.forEach((e, i) => { e.path = paths[i]; });

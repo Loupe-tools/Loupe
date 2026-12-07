@@ -194,6 +194,17 @@ class YaraEngine {
     // `src/decoded-yara-filter.js` for the dispatch site).
     is_decoded_payload: ['decoded-payload'],
 
+    // ── A program's own data (Loupe extension) ──────────────────────────
+    // Not a format but where the bytes come from: a piece of a program
+    // (its overlay, bytes between its structures) in which its listing
+    // found no recognised format (src/exe-contents.js, `ownData`). The
+    // scan passes it as `context.programData`; a rule opts out of such
+    // pieces with `!program-data` in its `applies_to` (a rule for an
+    // executable hidden inside a file of another kind: these bytes are
+    // the program's, and its own rules on its bytes apply). In a
+    // condition, `is_program_data` is true for them. `any` leaves it out.
+    is_program_data:    ['program-data'],
+
     // ── Universal alias ─────────────────────────────────────────────────
     // `applies_to = "any"` resolves to *every* known formatTag. This is
     // the escape hatch for rules that want to remain universal while
@@ -241,7 +252,7 @@ class YaraEngine {
     // `any`-tagged rule from accidentally running on decoded payloads.
     if (lower === 'any' || lower === 'is_any') {
       const tags = Array.from(this._KNOWN_FORMAT_TAGS);
-      return tags.filter(t => t !== 'decoded-payload');
+      return tags.filter(t => t !== 'decoded-payload' && t !== 'program-data');
     }
     const withPrefix = lower.startsWith('is_') ? lower : 'is_' + lower;
     if (this.FORMAT_PREDICATES[withPrefix]) {
@@ -266,9 +277,11 @@ class YaraEngine {
    * means "every known format except native binaries and images, plus
    * the synthetic decoded-payload tag". An applies_to that contains
    * ONLY negative tokens is treated as no-match (intent ambiguous; the
-   * lint rejects such rules at build time).
+   * lint rejects such rules at build time). `programData` (the scan's
+   * `context.programData`): a negated `program-data` token then excludes
+   * the rule too.
    */
-  static _matchesAppliesTo(appliesTo, formatTag) {
+  static _matchesAppliesTo(appliesTo, formatTag, programData) {
     if (!appliesTo) return true;
     if (!formatTag) return false;
     const tokens = String(appliesTo).split(/[,\s]+/).filter(Boolean);
@@ -278,7 +291,7 @@ class YaraEngine {
     for (const tok of tokens) {
       if (tok.startsWith('!')) {
         const allowed = YaraEngine._resolveAppliesToToken(tok.slice(1));
-        if (allowed.includes(formatTag)) inNegative = true;
+        if (allowed.includes(formatTag) || (programData === true && allowed.includes('program-data'))) inNegative = true;
       } else {
         hasPositive = true;
         const allowed = YaraEngine._resolveAppliesToToken(tok);
@@ -578,6 +591,9 @@ class YaraEngine {
    *     to short-circuit rules whose `meta: applies_to` doesn't include
    *     this tag. When omitted, `is_*` returns false and any rule with
    *     `applies_to` is skipped.
+   *   • `opts.context.programData` — true for a piece of a program its
+   *     listing found no format in (`is_program_data`; a rule with
+   *     `!program-data` in its `applies_to` is skipped).
    *
    * @param {ArrayBuffer|Uint8Array} buffer  File content
    * @param {object[]} rules  Parsed rule objects from parseRules()
@@ -589,6 +605,7 @@ class YaraEngine {
     const errorSink = (opts && Array.isArray(opts.errors)) ? opts.errors : null;
     const ctx = (opts && opts.context) ? opts.context : null;
     const formatTag = (ctx && typeof ctx.formatTag === 'string') ? ctx.formatTag : null;
+    const programData = !!(ctx && ctx.programData === true);
 
     const applicable = [];
     for (const rule of rules) {
@@ -597,7 +614,7 @@ class YaraEngine {
       // (string-matching included) when the current `formatTag` isn't one
       // of the listed formats.
       if (rule.meta && rule.meta.applies_to
-          && !YaraEngine._matchesAppliesTo(rule.meta.applies_to, formatTag)) continue;
+          && !YaraEngine._matchesAppliesTo(rule.meta.applies_to, formatTag, programData)) continue;
       applicable.push(rule);
     }
 
@@ -1394,6 +1411,7 @@ class YaraEngine {
     // host-supplied `ctx.formatTag`. Missing `formatTag` ⇒ all `is_*`
     // evaluate to false (no false positives without context).
     const formatTag = (ctx && typeof ctx.formatTag === 'string') ? ctx.formatTag : null;
+    const programData = !!(ctx && ctx.programData === true);
 
     // ── Tokenise ────────────────────────────────────────────────────────────
     // The `is_\w+` alternative is checked AFTER the binary keywords so that
@@ -1616,6 +1634,7 @@ class YaraEngine {
         next();
         const allowed = YaraEngine.FORMAT_PREDICATES[tl];
         if (!allowed) return false;
+        if (programData && allowed.includes('program-data')) return true;
         return formatTag ? allowed.includes(formatTag) : false;
       }
 

@@ -89,3 +89,18 @@ test('au3 text is read by every plain-text rule but those that opt out', () => {
     assert.ok(au3.has(n) && !plain.has(n), n);
   }
 });
+
+// A program's own data (src/exe-contents.js) is no format but where the
+// bytes come from: a rule opts out of it with `!program-data`, and `any`
+// does not take it in.
+test('`!program-data` skips a rule only on a program\'s own data', () => {
+  assert.equal(Y._matchesAppliesTo('any, !program-data', 'plaintext'), true);
+  assert.equal(Y._matchesAppliesTo('any, !program-data', 'plaintext', false), true);
+  assert.equal(Y._matchesAppliesTo('any, !program-data', 'plaintext', true), false);
+  assert.equal(Y._matchesAppliesTo('any', 'plaintext', true), true);
+  assert.equal(Y._matchesAppliesTo('any', 'program-data'), false);
+  const rules = Y.parseRules('rule R\n{\n    meta:\n        applies_to = "any, !program-data"\n    strings:\n        $a = "MZ"\n    condition:\n        $a\n}\n\nrule C\n{\n    strings:\n        $a = "MZ"\n    condition:\n        $a and is_program_data\n}\n').rules;
+  const hit = (programData) => Array.from(Y.scan(Buffer.from('xxMZxx'), rules, { context: { formatTag: 'plaintext', programData } }), r => r.ruleName).sort();
+  assert.deepEqual(hit(false), ['R']);
+  assert.deepEqual(hit(true), ['C']);
+});

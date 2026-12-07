@@ -305,7 +305,12 @@ cffi _cffi_backend pycparser greenlet gevent eventlet tornado flask werkzeug its
     if (!PyMarshal.layoutOf(v)) { pyz.problems.push('the PYZ table of contents is marshalled by Python ' + v + ', which this reader does not know'); return pyz; }
     let toc;
     try {
-      toc = PyMarshal.loads(data, v, tocOff, data.length, { maxObjects: lim('PYI_MAX_PYZ_MODULES', 100_000) * 8 });
+      const r = PyMarshal.loads(data, v, tocOff, data.length, { maxObjects: lim('PYI_MAX_PYZ_MODULES', 100_000) * 8, span: true });
+      toc = r.value;
+      // Where its table of contents lies (what the program's listing
+      // leaves to this reader, src/exe-contents.js).
+      pyz.tocAt = tocOff;
+      pyz.tocEnd = r.end;
     } catch (err) {
       if (!err || err.name !== 'MarshalError') throw err;
       (err.limit ? out.limits : pyz.problems).push('the PYZ table of contents: ' + err.message);
@@ -441,7 +446,7 @@ cffi _cffi_backend pycparser greenlet gevent eventlet tornado flask werkzeug its
       out.problems.push('the PyInstaller bootloader is here but its archive is not: no cookie, standard or with its magic changed (the archive may have been removed or rewritten)');
       return out;
     }
-    out.archive = { offset: c.start, size: c.length, cookieOffset: c.at, cookieSize: c.size, end: c.end, magic: c.magic, magicBytes: c.magicBytes || null, trailing: b.length - c.end };
+    out.archive = { offset: c.start, size: c.length, cookieOffset: c.at, cookieSize: c.size, end: c.end, toc: c.toc, tocLen: c.tocLen, magic: c.magic, magicBytes: c.magicBytes || null, trailing: b.length - c.end };
     if (c.magic === 'modified') out.notes.push('the archive\'s cookie magic was changed (' + c.magicBytes + ' instead of 4d 45 49 0c 0b 0a 0b 0e), which keeps common extraction tools from finding it');
     out.python = pyVersion(c.pyver);
     out.pythonFrom = 'the archive cookie';
@@ -667,6 +672,7 @@ cffi _cffi_backend pycparser greenlet gevent eventlet tornado flask werkzeug its
           out.set(h, 0); out.set(b.subarray(s.offset, s.offset + s.size), h.length);
           return out;
         }));
+        list[list.length - 1].kind = 'code';
       }
       return list;
     }
@@ -685,6 +691,13 @@ cffi _cffi_backend pycparser greenlet gevent eventlet tornado flask werkzeug its
       if (e.bad) entry = InnerFiles.unreadable(path, e.size);
       else if (isCode && !(sc && sc.kind === 'source')) entry = InnerFiles.entry(path, e.size, () => asPyc(entryData(b, e, maxOut), ver, magic));
       else entry = InnerFiles.entry(path, e.size, () => entryData(b, e, maxOut));
+      // What it is, for the order the contents scan reaches files in
+      // (src/exe-contents.js): its type in the table, or, stored as it
+      // is, its bytes in the file.
+      if (isCode) entry.kind = 'code';
+      else if (e.type === 'b') entry.kind = 'program';
+      else if (e.type === 'Z') entry.kind = 'zip';
+      else if (!e.bad && !e.compressed) entry.at = e.offset;
       const g = e.group;
       if (g === 'entry') buckets.entry.push(entry);
       else if (isCode) (buckets[g === 'stdlib' ? 'runtime' : g] || buckets.dependency).push(entry);
@@ -714,6 +727,7 @@ cffi _cffi_backend pycparser greenlet gevent eventlet tornado flask werkzeug its
             return isCode ? asPyc(d, ver, magic) : d;
           });
         }
+        if (isCode) entry.kind = 'code';
         (buckets[m.group] || buckets.dependency).push(entry);
       }
     }
@@ -751,7 +765,7 @@ cffi _cffi_backend pycparser greenlet gevent eventlet tornado flask werkzeug its
         + fmt(g.stdlib) + ' standard library, ' + fmt(g.pyinstaller) + ' PyInstaller)';
     }
     const members = innerFiles(m, b);
-    for (const e of members) e._py = true;
+    for (const e of members) e.source = 'python';
     if (members.length) findings._innerFiles = (Array.isArray(findings._innerFiles) ? findings._innerFiles : []).concat(members);
     const what = m.packer === 'py2exe' ? 'the py2exe script resource' : m.packer.startsWith('Nuitka') ? 'the Nuitka program' : 'the PyInstaller archive';
     const probs = (m.problems || []).concat(m.pyz ? m.pyz.problems : []);

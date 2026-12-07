@@ -469,7 +469,7 @@ class SevenZRenderer {
     // nested archives, .hta / .lnk, strict Zip-Slip / Tar-Slip). Same
     // helper every archive renderer calls — see src/archive-analysis.js.
     if (files.length) {
-      for (const warning of ArchiveAnalysis.buildCommonWarnings(files, { kind: 'archive' })) {
+      for (const warning of ArchiveAnalysis.buildCommonWarnings(files, { kind: 'archive', carried: this._carried === true })) {
         w.push(warning);
       }
     }
@@ -588,7 +588,8 @@ class SevenZRenderer {
     }
 
     // Surface executable/script paths (only available when listing succeeded)
-    const dangerous = parsed.files.filter(e => !e.isDir && SevenZRenderer.EXEC_EXTS.has((e.path || '').split('.').pop().toLowerCase()));
+    // (An archive a program carries: listed, not rated by the names.)
+    const dangerous = this._carried === true ? [] : parsed.files.filter(e => !e.isDir && SevenZRenderer.EXEC_EXTS.has((e.path || '').split('.').pop().toLowerCase()));
     for (const e of dangerous.slice(0, 50)) {
       pushIOC(f, { type: IOC.FILE_PATH, url: e.path, severity: 'high' , bucket: 'externalRefs' });
     }

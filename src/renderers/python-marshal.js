@@ -18,8 +18,9 @@
 //                                  magic, a sound header, a code object
 //   PyMarshal.read(bytes, opts)    → model of the code (below). opts:
 //                                  { offset, end, version, header: false }
-//   PyMarshal.loads(bytes, ver, offset, end)  → raw value (tuples, dicts,
-//                                  code objects) for a packer's tables
+//   PyMarshal.loads(bytes, ver, offset, end, opts)  → raw value (tuples,
+//                                  dicts, code objects) for a packer's
+//                                  tables; { value, end } with opts.span
 //   PyMarshal.pycHeader(version, magic)  a header to put before a bare
 //                                  code object so it reads as a `.pyc`
 //   PyMarshal.text(model)          the strings, one per line: the text the
@@ -416,7 +417,9 @@ const PyMarshal = (() => {
   function loads(bytes, version, start, end, opts) {
     const layout = layoutOf(version) || (LAYOUTS.includes(version) ? version : null);
     if (!layout) throw new MarshalError('Python ' + version + ' is a version this reader does not know');
-    return loadsLayout(bytes, layout, start || 0, end === undefined ? bytes.length : end, opts).value;
+    const r = loadsLayout(bytes, layout, start || 0, end === undefined ? bytes.length : end, opts);
+    // `opts.span`: the value and where it ends.
+    return opts && opts.span ? { value: r.value, end: r.end } : r.value;
   }
 
   // Bare code without a header: the layout that reads it whole. A code

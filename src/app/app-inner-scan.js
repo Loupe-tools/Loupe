@@ -149,6 +149,13 @@ const InnerScan = {
     return { sha256: _hashHex(await subtle.digest('SHA-256', u8)) };
   },
 
+  // Two byte arrays hold the same bytes.
+  sameBytes(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  },
+
   // Tier counts over a list of items, plus how many were not analysed.
   counts(items) {
     const c = { critical: 0, high: 0, medium: 0, low: 0, skipped: 0 };
@@ -291,6 +298,9 @@ extendApp({
       rules: null,
       lastSig: null,
       lastSidebar: 0,
+      // The bytes of the container and the ones above it, so a member
+      // that is one of them again is not analysed again.
+      chain: this._innerChain(f),
     };
     this._innerScan = scan;
     scan.promise = this._innerScanRun(scan)
@@ -344,6 +354,27 @@ extendApp({
       && ((e.view.frame && e.view.frame.findings === f) || inStack(e.view.navStack)));
   },
 
+  // The bytes of `f`'s file and of the files above it on the nav stack
+  // (outermost first), as far as they are known.
+  _innerChain(f) {
+    const out = [];
+    const bytesOf = (cr) => {
+      const b = cr && cr.buffer;
+      return b instanceof ArrayBuffer ? new Uint8Array(b) : (ArrayBuffer.isView(b) ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength) : null);
+    };
+    for (const fr of this._navStack || []) {
+      const b = fr && bytesOf(fr.currentResult);
+      if (b) out.push(b);
+      if (fr && fr.findings === f) return out;
+    }
+    if (this.findings === f) {
+      const b = bytesOf(this.currentResult);
+      if (b) out.push(b);
+      return out;
+    }
+    return [];
+  },
+
   _innerScanElapsed(scan) {
     const now = (typeof performance !== 'undefined') ? performance.now() : Date.now();
     return scan.findings.inner.spent.ms + (now - scan.t0);
@@ -373,7 +404,7 @@ extendApp({
     inner.state = 'running';
     this._innerPublish(scan, null, true);
     try {
-      await this._innerScanList(scan, f._innerFiles, inner, 1);
+      await this._innerScanList(scan, f._innerFiles, inner, 1, scan.chain || []);
     } finally {
       inner.spent.ms = this._innerScanElapsed(scan);
     }
@@ -383,12 +414,13 @@ extendApp({
   },
 
   // Analyse `entries` into `state.items`, skipping any already there.
-  async _innerScanList(scan, entries, state, depth) {
+  // `chain`: the bytes of the containers above (outermost first).
+  async _innerScanList(scan, entries, state, depth, chain) {
     const have = new Set(state.items.map(it => it.path));
     for (const entry of entries) {
       if (!entry || have.has(entry.path)) continue;
       if (!(await this._innerScanGate(scan))) return;
-      const item = await this._innerScanOne(scan, entry, depth);
+      const item = await this._innerScanOne(scan, entry, depth, chain || []);
       if (scan.stopped) return;
       state.items.push(item);
       if (depth === 1) this._innerPublish(scan, item, false);
@@ -397,7 +429,7 @@ extendApp({
 
   // Analyse one member. Always resolves an item; a failure is an item
   // with `status: 'error'`.
-  async _innerScanOne(scan, entry, depth) {
+  async _innerScanOne(scan, entry, depth, chain) {
     const L = InnerScan.limits();
     const top = scan.findings.inner;
     const name = entry.name || InnerScan.basename(entry.path);
@@ -423,6 +455,11 @@ extendApp({
       if (!buffer) return skip(entry.unread && InnerScan.WHY[entry.unread] ? entry.unread : 'unreadable');
       if (!buffer.byteLength) return skip('empty');
       if (buffer.byteLength > L.fileBytes) return skip('size');
+      // The same bytes as a file it is inside (a program carrying itself,
+      // an archive holding itself): analysing it again would only repeat
+      // that file, a level deeper each time.
+      const u8 = new Uint8Array(buffer);
+      if ((chain || []).some(a => InnerScan.sameBytes(a, u8))) return skip('depth');
       item.size = buffer.byteLength;
       top.spent.files++;
       top.spent.bytes += buffer.byteLength;
@@ -431,6 +468,16 @@ extendApp({
       // The language a container knows its member is in (an extracted
       // AutoIt script): the format tag of text the bytes leave untagged.
       if (entry.scriptKind) file._loupeScriptKind = entry.scriptKind;
+      // A file a program carries (src/exe-contents.js): an archive is
+      // rated by what its files do, not by their names. Only a container's
+      // listing sets it; a file handed to Loupe never has it.
+      if (entry.carried === true) file._loupeCarried = true;
+      // Bytes of a program that are no recognised format: the program's
+      // own data (src/exe-contents.js). The rules for an executable hidden
+      // inside a file of another kind do not apply to them (YARA's
+      // `!program-data`), and a weak magic in them picks no analyser
+      // (RenderRoute.run). Only a program's listing sets it.
+      if (entry.ownData === true) file._loupeOwnData = true;
       // The report node's hashes, computed off the main thread while the
       // file is analysed (WebCrypto copies the bytes when it is called).
       const digests = InnerScan.digests(new Uint8Array(buffer)).catch((e) => {
@@ -458,7 +505,7 @@ extendApp({
       if (Array.isArray(cf._innerFiles) && cf._innerFiles.length) {
         if (depth < L.depth) {
           cf.inner = InnerScan.state(cf._innerFiles.length);
-          await this._innerScanList(scan, cf._innerFiles, cf.inner, depth + 1);
+          await this._innerScanList(scan, cf._innerFiles, cf.inner, depth + 1, (chain || []).concat([u8]));
           if (scan.stopped) return item;
           cf.inner.state = 'done';
           item.inner = InnerScan.counts(cf.inner.items);
@@ -644,7 +691,8 @@ extendApp({
       const yaraBuf = cr.yaraBuffer || (text ? new TextEncoder().encode(text).buffer : buffer);
       const source = this._getAllYaraSource();
       if (!source || !yaraBuf) return;
-      const context = { formatTag: format || null };
+      // A program's own data: the rules that opt out of it are skipped.
+      const context = { formatTag: format || null, programData: !!(result && result.programData === true) };
       let results = null;
       let sync = !workers;
       if (!sync) {
@@ -652,7 +700,7 @@ extendApp({
           // The worker takes ownership of what it is sent; the file's own
           // bytes are still needed (a nested container reads from them).
           const send = yaraBuf === buffer ? yaraBuf.slice(0) : yaraBuf;
-          const out = await wm.runYara(send, source, { formatTag: context.formatTag, inner: true });
+          const out = await wm.runYara(send, source, { formatTag: context.formatTag, programData: context.programData, inner: true });
           results = out.results || [];
         } catch (e) {
           if (e && e.message === 'superseded') throw e;
@@ -756,7 +804,7 @@ extendApp({
     // stack is what keeps a scan of a file that is not shown alive.
     if (Array.isArray(cf._innerFiles) && cf._innerFiles.length) {
       cf.inner = InnerScan.state(cf._innerFiles.length);
-      ctx._navStack = [{ findings: cf }];
+      ctx._navStack = [{ findings: cf, currentResult: { buffer } }];
       ctx._innerScanStart(cf);
       const running = ctx._innerScan;
       if (running && running.promise) await running.promise;

@@ -1349,6 +1349,7 @@ const AutoItScript = (() => {
         const values = sc && sc.stringValues;
         if (values && values.length) {
           const st = InnerFiles.entry(stringsPath(n), 0, () => stringBytes(values, maxOut));
+          st.kind = 'text';
           code.add(st);
           to.push(st);
         }
@@ -1387,7 +1388,7 @@ const AutoItScript = (() => {
       if (m.files) md['AutoIt Carried Files'] = fmt(m.files);
     } else if (m.interpreterOnly) md['AutoIt'] = 'AutoIt v3 interpreter (no compiled script inside)';
     const members = innerFiles(m, b);
-    for (const e of members) e._au3 = true;
+    for (const e of members) e.source = 'autoit';
     if (members.length) findings._innerFiles = (Array.isArray(findings._innerFiles) ? findings._innerFiles : []).concat(members);
     const scs = m.scripts.length ? m.scripts : (m.script ? [m.script] : []);
     const tag = (sc, x) => (scs.length > 1 ? 'script entry ' + (scs.indexOf(sc) + 1) + ': ' : '') + x;

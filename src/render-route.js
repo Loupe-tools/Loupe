@@ -151,6 +151,7 @@ const RenderRoute = {
       analyzer: null,
       dispatchId: null,
       formatTag: null,        // YARA `is_*` / `applies_to` host hint
+      programData: false,     // a program's own data (YARA `program-data`)
     };
   },
 
@@ -186,6 +187,7 @@ const RenderRoute = {
    */
   _readZip(app, buffer, decision) {
     if (typeof ZipRecover === 'undefined' || !buffer || !buffer.byteLength) return null;
+    const EXE_IDS = RenderRoute.EXE_IDS;
     const bytes = new Uint8Array(buffer);
     if (!ZipRecover.mayHold(bytes)) return null;
     const pk0 = bytes[0] === 0x50 && bytes[1] === 0x4B;
@@ -238,6 +240,22 @@ const RenderRoute = {
     const sizeOf = (entries) => entries.reduce((n, x) => n + (x.usize || 0), 0);
     if (onTop) {
       member('ZIP archive at byte ' + res.start, sizeOf(res.entries), archive(res.entries));
+      // Any ZIP tool opens the file as this archive: it is rated as the
+      // archive it is (its names too), unless a reader read the program
+      // as its unpacker (`_applyZip`). A program's own listing of what it
+      // carries leaves the bytes ZIP readers read (its entries, its
+      // directory) to this member and lists what lies between them
+      // (src/exe-contents.js).
+      if (EXE_IDS.has(decision.id)) {
+        out.appended = out.members[out.members.length - 1];
+        out.appended.kind = 'zip';
+        // The head of an entry, for a reader that looks for its own files
+        // in the archive (`_py2exeModulesIn`).
+        const byName = new Map(res.entries.map(x => [x.name, x]));
+        out.appendedHead = (name, n) => RenderRoute._zipEntryHead(bytes, byName.get(name), n);
+      }
+      const path = '[ZIP archive at byte ' + res.start + ']';
+      out.claims = (res.spans || []).map(([s, e]) => ({ start: s, end: e, by: 'zip', label: 'a ZIP archive, read as ZIP readers read it', path }));
     } else if (res.rebuilt || res.prefix) {
       if (res.entries.length) {
         const rebuilt = ZipRecover.build(bytes, res.entries);
@@ -253,7 +271,10 @@ const RenderRoute = {
       const at = res.trailingAt;
       member('data after the archive', res.trailing, () => bytes.slice(at));
     }
-    for (const v of res.views) member(v.label, sizeOf(v.entries), archive(v.entries));
+    for (const v of res.views) {
+      member(v.label, sizeOf(v.entries), archive(v.entries));
+      out.members[out.members.length - 1].kind = 'zip';
+    }
     // Members in a method Loupe does not unpack: listed, not analysed.
     for (const x of res.unsupported) {
       const m = InnerFiles.skipped(x.name, x.usize, 'unsupported');
@@ -266,6 +287,54 @@ const RenderRoute = {
     }
     if (!out.buffer && !out.rows.length && !out.members.length && !out.incomplete.length) return null;
     return out;
+  },
+
+  // Programs whose own listing (src/exe-contents.js) reads around an
+  // archive appended to them.
+  EXE_IDS: Object.freeze(new Set(['pe', 'elf', 'macho'])),
+  // The `source` of the pieces that listing finds itself (resources,
+  // bytes outside the image, other architectures), after the readers'.
+  EXE_OWN_SOURCES: Object.freeze(new Set(['resource', 'overlay', 'slice'])),
+
+  /** The first `n` bytes of a ZIP entry's data (stored or deflated), or
+   *  null (no such entry, encrypted, another method, does not inflate). */
+  _zipEntryHead(bytes, x, n) {
+    if (!x || x.noLocal || x.dataStart == null || (x.flags & 1)) return null;
+    const data = bytes.subarray(x.dataStart, Math.min(bytes.length, x.dataEnd));
+    if (x.method === 0) return data.subarray(0, n);
+    if (x.method !== 8) return null;
+    const out = ZipRecover.inflatePart(data.subarray(0, Math.min(data.length, 4096)), n);
+    return out && out.length ? out : null;
+  },
+
+  // py2exe keeps a program's modules in a zip appended to the program when
+  // its script resource names no zip file beside it. The ZIP appended to
+  // the program is that zip only when the modules the program's own
+  // scripts import are in it as compiled modules of the Python the reader
+  // read the scripts as: a module (`name.pyc`, `.pyo`) or a package
+  // (`name/__init__.pyc`) whose bytes read as a .pyc header and a code
+  // object. A script resource alone proves nothing about the archive.
+  _py2exeModulesIn(z, py) {
+    if (!z || !z.appended || typeof z.appendedHead !== 'function' || !py || py.packer !== 'py2exe' || !py.script || py.zipPath) return false;
+    if (typeof PyMarshal === 'undefined') return false;
+    const names = new Set();
+    for (const s of Array.isArray(py.scripts) ? py.scripts : []) {
+      if (!s || !s.own) continue;
+      for (const imp of Array.isArray(s.imports) ? s.imports : []) {
+        const parts = String(imp || '').split('.').filter(Boolean);
+        for (let k = parts.length; k >= 1; k--) names.add(parts.slice(0, k).join('/'));
+        if (names.size >= 400) break;
+      }
+    }
+    for (const n of names) {
+      for (const p of [n + '.pyc', n + '.pyo', n + '/__init__.pyc', n + '/__init__.pyo']) {
+        const head = z.appendedHead(p, 64);
+        if (!head || !PyMarshal.isPyc(head)) continue;
+        const h = PyMarshal.header(head, 0);
+        if (h && (!py.python || h.version === py.python)) return true;
+      }
+    }
+    return false;
   },
 
   /** Where a PE's sections end in the file (0 when it is not a PE). */
@@ -314,10 +383,18 @@ const RenderRoute = {
       if ((rank[r.severity] || 0) >= rank.medium) escalateRisk(findings, r.severity);
     }
     for (const x of z.incomplete) analysisIncomplete(findings, x.what, x.why, 'medium');
+    // The ZIP appended to a program is the program's own (rated by what
+    // its files do, not their names) only when a reader read the
+    // program's own files out of it: py2exe's modules.
+    if (RenderRoute._py2exeModulesIn(z, findings.pythonInfo)) z.appended.carried = true;
     if (z.members.length) {
       const have = Array.isArray(findings._innerFiles) ? findings._innerFiles : [];
       const paths = new Set(have.map(e => e && e.path));
-      findings._innerFiles = have.concat(z.members.filter(m => !paths.has(m.path)));
+      const add = z.members.filter(m => !paths.has(m.path));
+      // A program's listing (src/exe-contents.js) orders what it carries
+      // by kind: the archives ZIP readers read go in with the readers'
+      // files of their kind, before the pieces the listing found itself.
+      findings._innerFiles = findings.exeInfo && typeof ExeContents !== 'undefined' ? ExeContents.place(have, add) : have.concat(add);
     }
   },
 
@@ -423,6 +500,15 @@ const RenderRoute = {
     if (typeof LoupeLazy !== 'undefined') LoupeLazy.ensure('hljs');
     rctx = rctx || RendererRegistry.makeContext(file, buffer);
     let decision = RendererRegistry.detect(rctx);
+    // A piece of a program its listing found no format in (src/exe-
+    // contents.js, `ownData`; only a program's listing sets it): a weak
+    // magic (an OpenPGP packet tag, a DER sequence, gzip's two magic bytes
+    // without the rest of its header: a few bytes any data can show) that
+    // the listing did not count picks no analyser.
+    const ownData = !!(file && file._loupeOwnData === true);
+    if (ownData && decision.via === 'magic' && typeof ExeContents !== 'undefined' && ExeContents.weakDecision(decision.id, rctx.bytes)) {
+      decision = { id: 'plaintext', entry: RendererRegistry.ENTRIES.find(r => r.id === 'plaintext'), via: 'fallback' };
+    }
     // What ZIP readers see in these bytes (src/zip-recover.js). A damaged
     // or prefixed archive is handed to its analyser rebuilt, and detected
     // again from what it holds; content some reader shows that the archive
@@ -434,6 +520,8 @@ const RenderRoute = {
       rctx = RendererRegistry.makeContext(file, dispatchBuffer);
       decision = RendererRegistry.detect(rctx);
     }
+    // The region that archive covers, for an executable's own listing.
+    if (zipRead && zipRead.claims) rctx.exeClaims = zipRead.claims;
     let dispatchId = decision.id;
     let handler = app._rendererDispatch[dispatchId] || app._rendererDispatch.plaintext;
 
@@ -684,6 +772,7 @@ const RenderRoute = {
     result.analyzer = analyzer;
     result.dispatchId = dispatchId;
     result.formatTag = formatTag;
+    result.programData = ownData;
 
     return result;
   },

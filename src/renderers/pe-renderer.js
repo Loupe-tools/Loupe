@@ -372,13 +372,33 @@ class PeRenderer {
   //  RVA → file offset conversion
   // ═══════════════════════════════════════════════════════════════════════
 
+  // As the loader maps a section: from its raw pointer as the loader
+  // rounds it (`rawStart`), over its virtual size, or its raw size when
+  // the virtual size is 0.
   _rvaToOffset(rva, sections) {
     for (const s of sections) {
-      if (rva >= s.virtualAddress && rva < s.virtualAddress + s.virtualSize) {
-        return rva - s.virtualAddress + s.rawDataOffset;
+      const span = s.virtualSize || s.rawDataSize;
+      if (rva >= s.virtualAddress && rva < s.virtualAddress + span) {
+        return rva - s.virtualAddress + (s.rawStart !== undefined ? s.rawStart : s.rawDataOffset);
       }
     }
     return rva; // If not found, return as-is (may be header-relative)
+  }
+
+  // Do the `size` bytes at `rva` come from the file when the loader maps
+  // it: inside one section's raw data, or inside the header region (to
+  // the lower of SizeOfHeaders and the first section's raw data: a
+  // SizeOfHeaders that runs over the sections does not make their bytes
+  // the headers)?
+  _rvaInFile(rva, sections, sizeOfHeaders, size) {
+    const n = size || 1;
+    let hdrEnd = sizeOfHeaders >>> 0;
+    for (const s of sections) {
+      const span = s.virtualSize || s.rawDataSize;
+      if (rva >= s.virtualAddress && rva < s.virtualAddress + span) return rva - s.virtualAddress + n <= Math.min(span, s.rawDataSize);
+      if (s.rawDataSize > 0 && s.rawDataOffset > 0) hdrEnd = Math.min(hdrEnd, s.rawStart !== undefined ? s.rawStart : s.rawDataOffset >>> 0);
+    }
+    return rva + n <= hdrEnd;
   }
 
   // ═══════════════════════════════════════════════════════════════════════
@@ -426,6 +446,8 @@ class PeRenderer {
         timestamp === 0xFFFFFFFF ? 'Invalid (0xFFFFFFFF)' :
         new Date(timestamp * 1000).toISOString().replace('T', ' ').replace(/\.\d+Z/, ' UTC'),
       optHeaderSize, characteristics,
+      // The COFF symbol table GNU linkers leave after the sections.
+      symbolTable: this._u32(bytes, coffOff + 8), symbolCount: this._u32(bytes, coffOff + 12),
       characteristicsFlags: this._decodeFlags(characteristics, PeRenderer.COFF_CHARS),
       isDLL: !!(characteristics & 0x2000),
       isSystem: !!(characteristics & 0x1000),
@@ -536,6 +558,9 @@ class PeRenderer {
 
       pe.sections.push({
         name, virtualSize, virtualAddress, rawDataSize, rawDataOffset,
+        // Where the loader reads it from: the pointer rounded down to 512
+        // when the file alignment is that or more.
+        rawStart: pe.optional && pe.optional.fileAlignment >= 0x200 ? (rawDataOffset & ~0x1FF) >>> 0 : rawDataOffset,
         characteristics: chars,
         charFlags: this._decodeFlags(chars, PeRenderer.SEC_CHARS),
         entropy,
@@ -556,7 +581,7 @@ class PeRenderer {
     pe.exports = this._parseExports(bytes, pe.dataDirectories, pe.sections);
 
     // ── Resources ──────────────────────────────────────────────────────
-    pe.resources = this._parseResources(bytes, pe.dataDirectories, pe.sections);
+    pe.resources = this._parseResources(bytes, pe.dataDirectories, pe.sections, pe.optional ? pe.optional.sizeOfHeaders : 0);
 
     // ── Strings ────────────────────────────────────────────────────────
     pe.strings = this._extractStrings(bytes, 6);
@@ -1128,17 +1153,28 @@ class PeRenderer {
   //                        click-to-drilldown table in render() and the
   //                        embedded-payload risk pass in analyzeForSecurity().
 
-  _parseResources(bytes, dataDirs, sections) {
+  _parseResources(bytes, dataDirs, sections, sizeOfHeaders) {
     // Compatibility shim: old call-sites read the returned array directly
     // as the type-level summary. We now attach .leaves to the returned
     // array so both consumers work without a signature change.
     const summary = [];
     summary.leaves = [];
+    // Leaves too large for `leaves` (the view's table and the payload
+    // pass read those), still files the program carries
+    // (src/exe-contents.js lists them); what was not read and why.
+    summary.big = [];
+    summary.dropped = { outside: 0, empty: 0, nested: 0 };
+    summary.limits = [];
 
     if (!dataDirs[2] || dataDirs[2].rva === 0 || dataDirs[2].size === 0) return summary;
 
+    // Where the loader finds it: in a section's file bytes, or in the
+    // headers it maps from the file's start.
     const resOff = this._rvaToOffset(dataDirs[2].rva, sections);
-    if (resOff + 16 > bytes.length) return summary;
+    if (!this._rvaInFile(dataDirs[2].rva, sections, sizeOfHeaders) || resOff + 16 > bytes.length) {
+      summary.limits.push('the resource directory the header names (RVA 0x' + (dataDirs[2].rva >>> 0).toString(16).toUpperCase() + ') is in no bytes of the file the loader maps: not read');
+      return summary;
+    }
 
     // Defensive caps — even a hostile resource table shouldn't blow the
     // parser budget. 128 types × 512 leaves aligns with parser-watchdog's
@@ -1178,6 +1214,9 @@ class PeRenderer {
       const l0Named = this._u16(bytes, resOff + 12);
       const l0Id = this._u16(bytes, resOff + 14);
       const l0Total = Math.min(l0Named + l0Id, MAX_TYPES);
+      if (l0Named + l0Id > MAX_TYPES) summary.limits.push((l0Named + l0Id) + ' resource types; the first ' + MAX_TYPES + ' were read');
+      // Entries left when the leaf cap was reached.
+      let unread = false;
 
       for (let ti = 0; ti < l0Total; ti++) {
         const typeEntryOff = resOff + 16 + ti * 8;
@@ -1208,7 +1247,9 @@ class PeRenderer {
             const l1Named2 = this._u16(bytes, l1Off + 12);
             const l1Id2 = this._u16(bytes, l1Off + 14);
             const l1Total = Math.min(l1Named2 + l1Id2, 256);
-            for (let ni = 0; ni < l1Total && summary.leaves.length < MAX_LEAVES; ni++) {
+            if (l1Named2 + l1Id2 > 256) summary.limits.push('type ' + typeName.slice(0, 64) + ' lists ' + (l1Named2 + l1Id2) + ' resources; the first 256 were read');
+            let ni = 0;
+            for (; ni < l1Total && summary.leaves.length < MAX_LEAVES; ni++) {
               const nameEntryOff = l1Off + 16 + ni * 8;
               if (nameEntryOff + 8 > bytes.length) break;
               const nameIdRaw = this._u32(bytes, nameEntryOff);
@@ -1233,6 +1274,9 @@ class PeRenderer {
                   MAX_LEAF_SIZE,
                   sniff,
                   out: summary.leaves,
+                  big: summary.big,
+                  dropped: summary.dropped,
+                  sizeOfHeaders,
                 });
                 continue;
               }
@@ -1243,12 +1287,14 @@ class PeRenderer {
               const l2Named = this._u16(bytes, l2Off + 12);
               const l2Id = this._u16(bytes, l2Off + 14);
               const l2Total = Math.min(l2Named + l2Id, 16);
-              for (let li = 0; li < l2Total && summary.leaves.length < MAX_LEAVES; li++) {
+              if (l2Named + l2Id > 16) summary.limits.push('a resource of type ' + typeName.slice(0, 64) + ' lists ' + (l2Named + l2Id) + ' languages; the first 16 were read');
+              let li = 0;
+              for (; li < l2Total && summary.leaves.length < MAX_LEAVES; li++) {
                 const langEntryOff = l2Off + 16 + li * 8;
                 if (langEntryOff + 8 > bytes.length) break;
                 const langIdRaw = this._u32(bytes, langEntryOff);
                 const langDataOrDir = this._u32(bytes, langEntryOff + 4);
-                if (langDataOrDir & 0x80000000) continue; // shouldn't happen at L2
+                if (langDataOrDir & 0x80000000) { summary.dropped.nested++; continue; } // the loader reads three levels
                 leafCount++;
                 this._collectResLeaf(bytes, resOff, sections, {
                   typeId, typeName, typeIsNamed,
@@ -1258,16 +1304,28 @@ class PeRenderer {
                   MAX_LEAF_SIZE,
                   sniff,
                   out: summary.leaves,
+                  big: summary.big,
+                  dropped: summary.dropped,
+                  sizeOfHeaders,
                 });
               }
+              if (li < l2Total) unread = true;
             }
+            if (ni < l1Total) unread = true;
           }
         }
 
         summary.push({ id: typeId, typeName, isDir: typeIsDir, count: leafCount });
-        if (summary.leaves.length >= MAX_LEAVES) break;
+        if (summary.leaves.length >= MAX_LEAVES) {
+          if (unread || ti + 1 < l0Total) summary.limits.push('the first ' + MAX_LEAVES + ' resources were read');
+          break;
+        }
       }
-    } catch (e) { /* resource parsing is best-effort */ }
+    } catch (e) {
+      summary.limits.push('the resource directory stopped reading: ' + String((e && e.message) || e).slice(0, 120));
+    }
+    // The cap counts one limit once.
+    summary.limits = Array.from(new Set(summary.limits)).slice(0, 8);
 
     return summary;
   }
@@ -1282,12 +1340,19 @@ class PeRenderer {
     const { typeId, typeName, typeIsNamed, nameId, nameStr, langId,
             leafRelOff, MAX_LEAF_SIZE, sniff, out } = opts;
     const deOff = resOff + leafRelOff;
-    if (deOff + 16 > bytes.length) return;
+    const dropped = opts.dropped || { outside: 0, empty: 0, nested: 0 };
+    if (deOff + 16 > bytes.length) { dropped.outside++; return; }
     const rva = this._u32(bytes, deOff);
     const size = this._u32(bytes, deOff + 4);
-    if (!size || size > MAX_LEAF_SIZE) return;
+    if (!size) { dropped.empty++; return; }
     const fileOffset = this._rvaToOffset(rva, sections);
-    if (fileOffset < 0 || fileOffset + size > bytes.length) return;
+    // Only bytes the loader maps from the file are the resource's.
+    if (fileOffset < 0 || fileOffset + size > bytes.length || !this._rvaInFile(rva, sections, opts.sizeOfHeaders, size)) { dropped.outside++; return; }
+    if (size > MAX_LEAF_SIZE) {
+      if (opts.big && opts.big.length < 64) opts.big.push({ typeId, typeName, typeIsNamed, nameId, nameStr, langId, rva, size, fileOffset, magic: null });
+      else dropped.big = (dropped.big || 0) + 1;
+      return;
+    }
     const magic = sniff(fileOffset, size);
     out.push({
       typeId, typeName, typeIsNamed,
@@ -2245,7 +2310,7 @@ class PeRenderer {
       // The analysis (findings.peInfo) carries the metadata model; this
       // parse does not repeat it.
       const ape = (this._findings && this._findings.peInfo) || pe;
-      const dnMembers = (this._findings && Array.isArray(this._findings._innerFiles)) ? this._findings._innerFiles.filter(e => e && !e._py && !e._au3) : [];
+      const dnMembers = (this._findings && Array.isArray(this._findings._innerFiles)) ? this._findings._innerFiles.filter(e => e && e.source === 'dotnet') : [];
       const dnCards = (ape.dotnet && ape.dotnet.assembly && ape.dotnet.assembly.ok && typeof DotnetView !== 'undefined')
         ? DotnetView.sections(ape, this, { members: dnMembers }) : [];
       if (dnCards.length) {
@@ -2268,7 +2333,7 @@ class PeRenderer {
       {
         const py = this._findings && this._findings.pythonInfo;
         if (py && typeof PythonView !== 'undefined') {
-          const pyMembers = (this._findings._innerFiles || []).filter(e => e && e._py);
+          const pyMembers = (this._findings._innerFiles || []).filter(e => e && e.source === 'python');
           for (const c of PythonView.sections(py, this, { members: pyMembers })) wrap.appendChild(c);
         }
       }
@@ -2277,10 +2342,21 @@ class PeRenderer {
       {
         const au = this._findings && this._findings.autoitInfo;
         if (au && typeof AutoItView !== 'undefined') {
-          const auMembers = (this._findings._innerFiles || []).filter(e => e && e._au3);
+          const auMembers = (this._findings._innerFiles || []).filter(e => e && e.source === 'autoit');
           for (const c of AutoItView.sections(au, this, { members: auMembers })) wrap.appendChild(c);
         }
       }
+
+      // ── What it carries in its resources and overlay ───────────────
+      // (src/exe-contents.js, src/renderers/exe-contents-view.js)
+      try {
+        const info = this._findings && this._findings.exeInfo;
+        if (info && typeof ExeContentsView !== 'undefined') {
+          const members = (this._findings._innerFiles || []).filter(e => e && (e.source === 'resource' || e.source === 'overlay'));
+          const card = ExeContentsView.section(info.contents, this, { members, bytes });
+          if (card) wrap.appendChild(card);
+        }
+      } catch (_) { /* the card shows the analysis; the report says the same */ }
 
       // ── Authenticode Certificates ──────────────────────────────────
       if (pe.certificates && pe.certificates.length > 0) {
@@ -3487,7 +3563,9 @@ class PeRenderer {
   //  Security analysis (for sidebar)
   // ═══════════════════════════════════════════════════════════════════════
 
-  analyzeForSecurity(buffer, fileName) {
+  // `opts.claims`: regions of the file read before the analysis (a ZIP
+  // appended to it, read as ZIP readers read it; src/render-route.js).
+  analyzeForSecurity(buffer, fileName, opts) {
     const bytes = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer);
     const findings = {
       risk: 'low',
@@ -4433,19 +4511,14 @@ class PeRenderer {
       findings.autoExec = ['PE parsing partially failed: ' + e.message];
     }
 
-    // ── .NET: the files it carries, and its text ──────────────────────
-    // Each resource, `.resources` entry, Costura assembly, large array
-    // initialiser and bundled file is a member the contents scan analyses
-    // by its bytes. The string literals (and resource strings) are the
-    // text the indicator sweep and the decoders read (`_viewText`), and
-    // follow the file's bytes in the YARA input.
+    // ── .NET: its text ─────────────────────────────────────────────────
+    // The string literals (and resource strings) are the text the
+    // indicator sweep and the decoders read (`_viewText`), and follow the
+    // file's bytes in the YARA input. The files it carries are listed with
+    // the rest below.
     try {
       const pe = findings.peInfo;
       const dn = pe && pe.dotnet && pe.dotnet.assembly;
-      const members = [];
-      if (dn && dn.ok && typeof DotnetAssembly !== 'undefined') members.push(...DotnetAssembly.innerFiles(dn, bytes));
-      if (pe && pe.dotnetHost && typeof DotnetAssembly !== 'undefined') members.push(...DotnetAssembly.hostInnerFiles(pe.dotnetHost, bytes));
-      if (members.length) findings._innerFiles = members;
       const text = (dn && dn.ok && typeof DotnetAssembly !== 'undefined') ? DotnetAssembly.text(dn) : '';
       if (text) {
         findings._viewText = text;
@@ -4456,33 +4529,22 @@ class PeRenderer {
       }
     } catch (e) {
       if (e && e.name === 'AbortError') throw e;
-      analysisIncomplete(findings, 'the files the .NET program carries were not listed', e.message, 'medium');
+      analysisIncomplete(findings, 'the text of the .NET program was not read', e.message, 'medium');
     }
 
-    // ── Python packed into the program (src/renderers/python-packed.js) ─
-    // A PyInstaller archive (or py2exe's script resource): its entry
-    // scripts, modules and bundled files are members the contents scan
-    // analyses; what it is goes on the report node (`pythonInfo`).
-    try {
-      if (typeof PythonPacked !== 'undefined') PythonPacked.apply(findings, bytes, { format: 'pe', pe: findings.peInfo });
-    } catch (e) {
-      if (e && e.name === 'AbortError') throw e;
-      analysisIncomplete(findings, 'the Python program packed into it could not be read', e.message, 'medium');
-    }
-
-    // ── A compiled AutoIt script (src/renderers/autoit-script.js) ───────
-    // Aut2Exe's script in the SCRIPT resource or the overlay: the script
-    // (as source text) and the files it carries for FileInstall are
-    // members the contents scan analyses; what it is goes on the report
-    // node (`autoitInfo`).
-    try {
-      if (typeof AutoItScript !== 'undefined') {
-        const pe = findings.peInfo;
-        AutoItScript.apply(findings, bytes, { format: 'pe', pe, overlayStart: pe ? this._computeOverlayStart(pe) : 0 });
-      }
-    } catch (e) {
-      if (e && e.name === 'AbortError') throw e;
-      analysisIncomplete(findings, 'the compiled AutoIt script in it could not be read', e.message, 'medium');
+    // ── What it carries (src/exe-contents.js) ──────────────────────────
+    // The .NET program's files, a Python program packed into it, a
+    // compiled AutoIt script (Aut2Exe's script in the SCRIPT resource or
+    // the overlay), then the resources and the overlay no reader read:
+    // members the contents scan analyses by their bytes.
+    if (typeof ExeContents !== 'undefined') {
+      const pe = findings.peInfo;
+      const oStart = pe ? this._computeOverlayStart(pe) : 0;
+      ExeContents.apply(findings, bytes, {
+        format: 'pe', pe,
+        overlay: oStart > 0 && oStart < bytes.length ? [oStart, bytes.length] : null,
+        claims: (opts && opts.claims) || [],
+      });
     }
 
     // Stash for render(): the shared _loadFile path calls analyzeForSecurity()

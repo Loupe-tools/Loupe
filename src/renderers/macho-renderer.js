@@ -1439,10 +1439,21 @@ class MachoRenderer {
       {
         const py = this._findings && this._findings.pythonInfo;
         if (py && typeof PythonView !== 'undefined') {
-          const pyMembers = (this._findings._innerFiles || []).filter(e => e && e._py);
+          const pyMembers = (this._findings._innerFiles || []).filter(e => e && e.source === 'python');
           for (const c of PythonView.sections(py, this, { members: pyMembers })) wrap.appendChild(c);
         }
       }
+
+      // ── What it carries past its image ──────────────────────────────
+      // (src/exe-contents.js, src/renderers/exe-contents-view.js)
+      try {
+        const info = this._findings && this._findings.exeInfo;
+        if (info && typeof ExeContentsView !== 'undefined') {
+          const members = (this._findings._innerFiles || []).filter(e => e && (e.source === 'resource' || e.source === 'overlay'));
+          const card = ExeContentsView.section(info.contents, this, { members, bytes });
+          if (card) wrap.appendChild(card);
+        }
+      } catch (_) { /* the card shows the analysis; the report says the same */ }
 
 
       // ── Overlay (appended payload past end-of-image) ──────────────
@@ -1463,7 +1474,9 @@ class MachoRenderer {
               a.cputype === 0x01000007 || a.cputype === 0x0100000C
             ) || fatInfo.arches[0];
             const sliceEnd = preferred.offset + preferred.size;
-            const sliceOverlayStart = this._computeOverlayStart(mo);
+            // The slice's segments are placed from its own start.
+            const relEnd = this._computeOverlayStart(mo);
+            const sliceOverlayStart = relEnd > 0 ? preferred.offset + relEnd : 0;
             if (sliceOverlayStart > 0 && sliceOverlayStart < sliceEnd && sliceEnd <= bytes.length) {
               const { el } = BinaryOverlay.renderCard({
                 bytes,
@@ -2263,7 +2276,9 @@ class MachoRenderer {
   //  Security analysis — returns standard findings object
   // ═══════════════════════════════════════════════════════════════════════
 
-  analyzeForSecurity(buffer, fileName) {
+  // `opts.claims`: regions of the file read before the analysis (a ZIP
+  // appended to it; src/render-route.js).
+  analyzeForSecurity(buffer, fileName, opts) {
     const bytes = new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer);
     const findings = {
       risk: 'low',
@@ -2793,6 +2808,8 @@ class MachoRenderer {
             ) || fat.arches[0];
             const sliceEnd = preferred.offset + preferred.size;
             overlayEnd = Math.min(sliceEnd, bytes.length);
+            // The slice's segments are placed from its own start.
+            if (overlayStart > 0) overlayStart += preferred.offset;
             overlayContext = `past slice end (${preferred.cputypeStr})`;
 
             // Fat-container tail — bytes past the last slice end. If
@@ -2984,15 +3001,30 @@ class MachoRenderer {
       findings.autoExec = ['Mach-O parsing partially failed: ' + e.message];
     }
 
-    // ── Python packed into the program (src/renderers/python-packed.js) ─
-    // A PyInstaller archive (or py2exe's script resource): its entry
-    // scripts, modules and bundled files are members the contents scan
-    // analyses; what it is goes on the report node (`pythonInfo`).
-    try {
-      if (typeof PythonPacked !== 'undefined') PythonPacked.apply(findings, bytes, { format: 'macho' });
-    } catch (e) {
-      if (e && e.name === 'AbortError') throw e;
-      analysisIncomplete(findings, 'the Python program packed into it could not be read', e.message, 'medium');
+    // ── What it carries (src/exe-contents.js) ──────────────────────────
+    // A Python program packed into it (PyInstaller's archive), then the
+    // bytes past the image no reader read: members the contents scan
+    // analyses by their bytes. A universal binary: the parsed slice's
+    // tail, gaps between slices and bytes after the last one; its other
+    // slices are said, not listed.
+    if (typeof ExeContents !== 'undefined') {
+      const mo = findings.machoInfo;
+      const relEnd = mo ? this._computeOverlayStart(mo) : 0;
+      const host = { format: 'macho', macho: mo, claims: (opts && opts.claims) || [] };
+      const fat = this._parseFatHeader(bytes);
+      if (fat && fat.arches.length) {
+        const preferred = fat.arches.find(a => a.cputype === 0x01000007 || a.cputype === 0x0100000C) || fat.arches[0];
+        const r = ExeContents.fatRegions(fat, preferred, relEnd, bytes);
+        host.regions = r.regions;
+        host.slices = r.slices;
+        // Inside the slice read here: bytes no segment covers.
+        if (mo && mo.baseOffset === (preferred.offset >>> 0) && relEnd > 0 && !r.slices.some(x => x.offset === mo.baseOffset)) {
+          for (const g of ExeContents.machoGaps(bytes, mo, mo.baseOffset + relEnd)) host.regions.push([g[0], g[1], g[2], null, null, true]);
+        }
+      } else if (mo) {
+        host.overlay = relEnd > 0 && relEnd < bytes.length ? [relEnd, bytes.length] : null;
+      }
+      ExeContents.apply(findings, bytes, host);
     }
 
     // Stash the completed findings on the instance so render() — which

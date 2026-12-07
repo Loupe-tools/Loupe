@@ -5,7 +5,7 @@ rule Embedded_PE_Header
         severity    = "critical"
         category    = "defense-evasion"
         mitre       = "T1027.009"
-        applies_to  = "any, !is_native_binary, !is_archive, !msi, !msix, !jar"
+        applies_to  = "any, !is_native_binary, !is_archive, !msi, !msix, !jar, !program-data"
 
     strings:
         $mz = { 4D 5A }

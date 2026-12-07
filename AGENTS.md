@@ -57,6 +57,12 @@ src/
   render-route.js      Dispatch wrapper, watchdog, epoch fence, plaintext fallback.
   renderer-registry.js Probe → renderer-class map.
   inner-files.js       InnerFiles.entry(): how a container lists the files it holds.
+  exe-contents.js      ExeContents.apply: the one hook PE / ELF / Mach-O call from
+                       analyzeForSecurity; runs the readers of what a program carries
+                       (.NET, Python, AutoIt), lists resources, overlay and unmapped
+                       bytes no reader claimed as files inside (`source` on each
+                       member); FEATURES.md says what is listed and what is
+                       not accounted byte by byte.
   zip-recover.js       ZipRecover: a ZIP as its readers see it (damaged, prefixed,
                        concatenated, hidden entries, streaming readers);
                        render-route.js reads it first.
