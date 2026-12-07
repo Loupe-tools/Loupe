@@ -1,0 +1,63 @@
+# Loupe wiki
+
+Loupe's reference, one page per topic. The three files at the root of the repository are the start pages, and each lists its sections under the names they have always had: [FEATURES.md](../FEATURES.md) (what Loupe does), [SECURITY.md](../SECURITY.md) (the security policy and model), [CONTRIBUTING.md](../CONTRIBUTING.md) (working on the code).
+
+The pages are in the repository so that a page changes in the same commit as the code it describes. A new page gets a line here and an entry in its start page; `python make.py doc-links` checks every link and anchor. Nothing here goes under `docs/`: that folder is published with the app.
+
+## Features
+
+What Loupe shows you, one format at a time. Start page: [FEATURES.md](../FEATURES.md).
+
+- [Supported formats](features/supported-formats.md): Every kind of file Loupe opens, by category, with its extensions.
+- [Cross-cutting analysis](features/cross-cutting-analysis.md): The verdict and what drives it, files inside files, damaged files, YARA, hashes, and the deobfuscation of encoded and scripted content.
+- [IOC extraction](features/ioc-extraction.md): The indicators Loupe pulls out (URLs, addresses, hashes, paths, secrets), PowerShell and cmd.exe deobfuscation, and the pivots built from them.
+- [Documents & Office](features/documents-and-office.md): Office macros and embedded objects, OOXML and Excel checks, PDF, email, OneNote and RTF.
+- [Windows and macOS formats](features/windows-and-macos.md): LNK, HTA, MSI, ClickOnce and MSIX / APPX; AppleScript, property lists, DMG, PKG and `.app` bundles.
+- [Native binaries (PE / ELF / Mach-O)](features/native-binaries.md): The triage banner, headers, security features, capabilities and ATT&CK mapping, exports, overlays and strings of an executable.
+- [What a program carries](features/what-a-program-carries.md): The files inside an executable (resources, overlays, installers, self-extractors, packed payloads), each analysed as a file.
+- [.NET, Python, AutoIt and Go programs](features/dotnet-python-autoit-go.md): .NET assemblies and bundles, Python packed into a program, compiled AutoIt scripts, and Go build info.
+- [Browser extensions and npm packages](features/browser-extensions-and-npm.md): CRX and XPI manifests, permissions and verdict; npm manifests, lifecycle hooks, dependencies and lockfiles.
+- [Crypto: X.509 and OpenPGP](features/certificates-and-openpgp.md): X.509 certificates, PKCS#12 containers and OpenPGP keys: what is parsed and what is flagged.
+- [Scripts, Java, web & images](features/scripts-java-web-images.md): Script scanning, JAR and class files, Python bytecode, SVG, HTML phishing checks, images, QR codes and TIFF metadata.
+- [Archive drill-down](features/archives.md): Opening the entries of ZIP, CAB, RAR, 7-Zip and folders: what is unpacked, what is flagged, what stays locked.
+- [Timeline](features/timeline.md): The view logs and tables open in: the formats it reads, filters and the query language, detections, merged sources, pivots and enrichment.
+- [Scratchpad](features/scratchpad.md): Working a script by hand: steps, hand edits, Auto, and the list of operations.
+- [User interface](features/user-interface.md): Themes, settings, the workspace, navigation, the grid, keyboard shortcuts and the other parts of the page.
+- [Exports](features/exports.md): The Export menu, the Summary, the report as JSON, and the STIX and MISP mappings.
+- [MCP server for AI assistants](features/mcp-server.md): `loupe-mcp.js`: the tools it gives an assistant and what it guarantees.
+
+## Security
+
+The threat model, the limits and the CSP. The policy itself (supported versions, verifying a download, reporting a vulnerability) is in [SECURITY.md](../SECURITY.md).
+
+- [Threat model](security/threat-model.md): What Loupe guarantees and what it does not, untrusted text in exported reports, and the data kept in the browser.
+- [The MCP server (`dist/loupe-mcp.js`)](security/mcp-server-security.md): The Node build as a surface of its own: file-system scope, isolation, fencing, prompt injection.
+- [Parser limits](security/parser-limits.md): `PARSER_LIMITS` and `RENDER_LIMITS`: depth, size, time and entry caps, the watchdogs, the contents scan, the report, and the heap-budget gate.
+- [Archive and codec limits](security/archive-and-codec-limits.md): The limits on the decompressors and on 7z, RAR 5 and cabinet reading, and how a damaged ZIP is read.
+- [Limits on what is read from programs](security/program-reader-limits.md): The limits on Java classes, .NET metadata, Python code, compiled AutoIt scripts, Go build info and the files an executable carries.
+- [Script evaluator limits](security/script-evaluator-limits.md): The budgets of the VBScript / VBA, JScript, PowerShell and cmd.exe evaluators.
+- [Full Content-Security-Policy](security/content-security-policy.md): Every directive of the page's CSP and what it is for.
+- [Security design decisions](security/security-design-decisions.md): The decisions behind Loupe's security posture, each with its rationale.
+
+## Development
+
+Building, testing and the contracts the code keeps. Start page: [CONTRIBUTING.md](../CONTRIBUTING.md).
+
+- [Footguns cheat-sheet](dev/footguns-cheat-sheet.md): The rules to read before opening a PR, each enforced by a gate or paid for at run time.
+- [Building from source](dev/building-from-source.md): `make.py` and its steps, the build's script hashes, determinism, and what CI and a release run.
+- [Testing](dev/testing.md): The test layers, how to run each, and the test build.
+- [Architecture & signal chain](dev/architecture.md): How a file travels from drop to sidebar, the UI design system, the render-epoch contract, drill-down and the sandbox helper.
+- [Workspace and scratchpad](dev/workspace-and-scratchpad.md): The list of open files and how loads, merges and hidden views work; how the scratchpad is built.
+- [The contents scan](dev/contents-scan.md): How the files inside a container are listed and analysed in the background, a Timeline's files among them.
+- [The report and the Summary](dev/report-and-summary.md): `LoupeReport`: one tree per analysed file, its schema and facts, and the Markdown Summary written from it.
+- [The Node build (MCP server)](dev/node-build.md): `dist/loupe-mcp.js`: how the page's sources run under Node, its gates, its tools and the parity rule.
+- [Workers and the YARA cost model](dev/workers-and-yara.md): Where each YARA scan runs and what bounds it; how workers are spawned, kept alive and timed out.
+- [Encoded content and deobfuscation pipeline](dev/encoded-content-pipeline.md): Recursive decoding, the JS string-array resolver, script finders, the decoded-payload YARA gate and the reassembled script.
+- [Script evaluators](dev/script-evaluators.md): The sandboxed VBScript / VBA, JScript, PowerShell and cmd.exe evaluators: what they run, what they emit, how they are bounded.
+- [Renderer contract](dev/renderer-contract.md): What a renderer returns and may touch, click-to-highlight hooks, capability rolls, RowStore, the registry and synthetic file roots.
+- [Risk tier calibration](dev/risk-tier-calibration.md): How the verdict is computed, how a lost analysis is said, the renderer's tier, and evidence groups.
+- [Risk tiers by format](dev/risk-tiers-by-format.md): How PDFs, installers, Java archives, Python code, what an executable carries and compiled AutoIt scripts are rated.
+- [IOC conventions](dev/ioc-conventions.md): The IOC entry shape, `pushIOC` and its checklist, HOSTNAME vs DOMAIN, merging decoded IOCs, and nicelist tags.
+- [Footguns & tripwires](dev/footguns-and-tripwires.md): Build artefacts, regex safety, linear-time regular expressions on file text, renderer conventions and build determinism.
+- [Persistence keys](dev/persistence-keys.md): Every `localStorage` key and IndexedDB store, who writes it and its shape.
+- [Adding things](dev/adding-things.md): Recipes: a renderer, a YARA rule, a scratchpad operation, an export format, a theme, a vendored library, a security-relevant default.

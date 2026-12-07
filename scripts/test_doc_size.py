@@ -52,6 +52,15 @@ class TestDocSizeGate(unittest.TestCase):
         for said in ('`doc-size` gate', f'{readme.max_block_words} words', f'{readme.max_bytes:,} bytes'):
             self.assertTrue(said in text, f'AGENTS.md does not say {said!r}')
 
+    def test_root_indexes_are_capped(self) -> None:
+        # The reference is pages under wiki/; the three root docs index them.
+        rows = {cap.path: cap for cap in DOC_CAPS}
+        for path in ('FEATURES.md', 'SECURITY.md', 'CONTRIBUTING.md'):
+            self.assertIn(path, rows)
+            cap = rows[path].max_bytes
+            self.assertIsNotNone(cap, f'{path} has no byte cap')
+            self.assertLess(cap, 16 * 1024, f'{path} is an index: its text belongs on pages under wiki/')
+
     # ── what fails ──────────────────────────────────────────────────────
 
     def test_file_over_its_byte_cap(self) -> None:
@@ -125,6 +134,10 @@ class TestDocSizeGate(unittest.TestCase):
         cap = next(c for c in DOC_CAPS if c.path == 'README.md')
         wall = ' '.join(['word'] * (cap.max_block_words + 1))
         with tempfile.TemporaryDirectory() as tmp:
+            # The other capped docs are there and small: only the README is at fault.
+            for other in DOC_CAPS:
+                with open(os.path.join(tmp, other.path), 'w', encoding='utf-8') as fh:
+                    fh.write('# An index\n')
             path = os.path.join(tmp, 'README.md')
             with open(path, 'w', encoding='utf-8') as fh:
                 fh.write(f'# Loupe\n\n- {wall}\n- {wall}\n')
@@ -140,6 +153,20 @@ class TestDocSizeGate(unittest.TestCase):
         self.assertIn('link to it', advice(cap))
         self.assertEqual(good.returncode, 0)
         self.assertIn('OK    doc size: README.md', good.stdout)
+
+    def test_cli_missing_doc_is_named_without_advice(self) -> None:
+        # A capped doc that is not there is a violation; "move the detail" is no answer to it.
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'check_doc_size.py')
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, 'README.md'), 'w', encoding='utf-8') as fh:
+                fh.write('# Loupe\n\n- A short bullet.\n')
+            out = subprocess.run([sys.executable, script, '--root', tmp], capture_output=True, text=True)
+        missing = [cap.path for cap in DOC_CAPS if cap.path != 'README.md']
+        self.assertTrue(missing)
+        self.assertEqual(out.returncode, 1)
+        for path in missing:
+            self.assertIn(f'{path}: listed in DOC_CAPS but not found', out.stderr)
+        self.assertEqual(out.stderr.count('What to do'), 0)
 
     # ── what is not counted ─────────────────────────────────────────────
 

@@ -41,9 +41,9 @@ is equivalent.)*
 Per the doc-map in `CONTRIBUTING.md`:
 
 - [ ] `README.md` — headline user-visible capability
-- [ ] `FEATURES.md` — user-facing format / capability / shortcut reference
-- [ ] `SECURITY.md` — CSP, parser limits, sandbox, threat-model boundary
-- [ ] `CONTRIBUTING.md` — architecture, renderer contracts, gotchas, persistence keys
+- [ ] `wiki/features/` — user-facing format / capability / shortcut reference (index: `FEATURES.md`)
+- [ ] `wiki/security/` — CSP, parser limits, sandbox, threat-model boundary (index and policy: `SECURITY.md`)
+- [ ] `wiki/dev/` — architecture, renderer contracts, gotchas, persistence keys (index: `CONTRIBUTING.md`)
 - [ ] `VENDORED.md` — vendored library row rotated (**required** for any vendor change)
 - [ ] None — this is a pure code / bug fix with no user-visible or security-relevant behaviour change
 

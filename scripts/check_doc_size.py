@@ -42,7 +42,8 @@ def main(argv: list[str] | None = None) -> int:
     for v in violations:
         print(f'  • {v}', file=sys.stderr)
     for cap in DOC_CAPS:
-        if any(v.startswith(cap.path + ':') for v in violations):
+        # A doc that is too large gets the advice; one that is not there does not.
+        if any(v.startswith(cap.path + ':') and not v.endswith('but not found') for v in violations):
             print(f'What to do — {advice(cap)}.', file=sys.stderr)
     return 1
 

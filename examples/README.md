@@ -1,6 +1,6 @@
 # Loupe Examples — Guided Tour
 
-This directory contains sample files for every supported format, grouped by category. Drag any of them into [`docs/index.html`](../docs/index.html) (or the released [`loupe.html`](https://github.com/Loupe-tools/Loupe/releases/latest/download/loupe.html)) to see Loupe in action — every analysis runs entirely in your browser, fully offline.
+This directory contains sample files for every supported format, grouped by category. Drag any of them into a locally built `docs/index.html` (or the released [`loupe.html`](https://github.com/Loupe-tools/Loupe/releases/latest/download/loupe.html)) to see Loupe in action — every analysis runs entirely in your browser, fully offline.
 
 Headline samples are listed below; each subdirectory contains more.
 
@@ -39,7 +39,7 @@ Headline samples are listed below; each subdirectory contains more.
 ## Windows scripts, shortcuts & installers
 
 - [`windows-scripts/example.lnk`](windows-scripts/example.lnk) — Windows shortcut with suspicious target path
-- [`windows-scripts/example.hta`](windows-scripts/example.hta) — HTML Application with embedded scripts
+- [`web/example.hta`](web/example.hta) — HTML Application with embedded scripts
 - [`windows-scripts/ps-obfuscation.ps1`](windows-scripts/ps-obfuscation.ps1), [`encoded-powershell.bat`](windows-scripts/encoded-powershell.bat) — obfuscated PowerShell / cmd
 - [`windows-scripts/vbs-chr-strreverse.vbs`](windows-scripts/vbs-chr-strreverse.vbs) — VBScript downloader built from `Chr()` codes, `StrReverse` and `Replace()`: the VBScript deobfuscator writes it back as plain strings, and the scratchpad's worked example peels it by hand (inert, `.invalid` host)
 - [`windows-scripts/execute-onion.vbe`](windows-scripts/execute-onion.vbe) — Script Encoder (`.vbe`) VBScript whose XOR decoder function `Execute`s a reversed layer that downloads and saves a file: three layers down (inert, documentation addresses)

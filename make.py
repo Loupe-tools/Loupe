@@ -80,10 +80,15 @@ STEPS: dict[str, tuple[str, str, list[str]]] = {
     'storage-access': ('Check safeStorage chokepoint', 'scripts/check_storage_access.py', []),
     'extend-app': ('Check extendApp mixin chokepoint', 'scripts/check_extend_app.py', []),
     'backtick-comment': ('Check backtick comment terminator', 'scripts/check_backtick_comment.py', []),
-    # README.md stays a front page: a cap on its bytes and on the words of
-    # any one bullet, paragraph, caption or table cell (DOC_CAPS in
+    # README.md stays a front page and the three root docs stay indexes: a
+    # cap on a doc's bytes and, for the README, on the words of any one
+    # bullet, paragraph, caption or table cell (DOC_CAPS in
     # scripts/build/gates/doc_size.py; AGENTS.md § Commits and docs).
     'doc-size': ('Check doc size caps', 'scripts/check_doc_size.py', []),
+    # Every relative link and #anchor of the Markdown docs (the root files,
+    # wiki/, the READMEs) resolves, by GitHub's anchor rules; no Markdown
+    # under docs/, the Pages root (scripts/build/gates/doc_links.py).
+    'doc-links': ('Check doc links and anchors', 'scripts/check_doc_links.py', []),
     'gate-tests': ('Run Python gate unit tests', 'scripts/run_gate_tests.py', []),
     'pipeline-sync': ('Check pipeline orchestration sync', 'scripts/check_pipeline_sync.py', []),
     'build':      ('Build docs/index.html',        'scripts/build.py',               []),
@@ -150,7 +155,8 @@ DEFAULT_STEPS = [
     'decoder-ioc', 'timeline-contract', 'renderer-ioc', 'chokepoint-apis',
     'risk-pre-stamp', 'bare-ioc-types', 'pushioc-only', 'raw-text-lf',
     'worker-spawn', 'silent-catch', 'storage-access', 'extend-app',
-    'backtick-comment', 'doc-size', 'gate-tests', 'pipeline-sync', 'build', 'release-test-api',
+    'backtick-comment', 'doc-size', 'doc-links', 'gate-tests', 'pipeline-sync', 'build',
+    'release-test-api',
     'fuzz-path-leak', 'csp-script-hash', 'contract', 'node-build', 'node-contract',
 ]
 # Pre-build gates shared by the test pipeline (build + post-build bundle gates omitted).
