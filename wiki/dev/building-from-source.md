@@ -5,7 +5,7 @@
 Requires **Python 3.8+**, stdlib only — no `pip install`.
 
 ```bash
-python make.py                   # default 30-step gate chain → build → contract
+python make.py                   # default 31-step gate chain → build → contract
 python make.py <step> [<step>…]  # any subset, any order
 ```
 
@@ -20,13 +20,13 @@ order): `verify`, `regex`, `shim-codegen`, `parity`, `yara-lint`,
 `dispatch-sync`, `decoder-ioc`, `timeline-contract`, `renderer-ioc`,
 `chokepoint-apis`, `risk-pre-stamp`, `bare-ioc-types`, `pushioc-only`,
 `raw-text-lf`, `worker-spawn`, `silent-catch`, `storage-access`,
-`extend-app`, `backtick-comment`, `doc-size`, `doc-links`, `gate-tests`, `pipeline-sync`, `build`,
+`extend-app`, `backtick-comment`, `doc-size`, `doc-links`, `doc-wiki`, `gate-tests`, `pipeline-sync`, `build`,
 `release-test-api`, `fuzz-path-leak`, `csp-script-hash`, `contract`,
 `node-build`, `node-contract` (the last two: [The Node build](node-build.md)).
 `doc-size` keeps `README.md` a front page and the three root docs indexes: it caps a file's bytes and, for the README, the
 words of any one bullet, paragraph, caption or table cell, counted without
 link targets, HTML tags and fenced code (`DOC_CAPS` in
-`scripts/build/gates/doc_size.py`, one row per capped doc). `doc-links` checks that every relative link and `#anchor` in the Markdown docs resolves, and that no Markdown is tracked under `docs/`. JS concat order lives in
+`scripts/build/gates/doc_size.py`, one row per capped doc). `doc-links` checks that every relative link and `#anchor` in the Markdown docs resolves, and that no Markdown is tracked under `docs/`. `doc-wiki` builds the Wiki tab from `wiki/` without writing it (see [Continuous Integration](#continuous-integration)): it fails for a page that `wiki/README.md` does not list or its root doc does not link, a page name the wiki cannot hold, and a link with no place there. JS concat order lives in
 `scripts/build/js_sources.py` (`EARLY_JS_FILES`, `APP_JS_FILES`,
 `_DETECTOR_FILES`). Direct `python scripts/build.py` runs pre-build gates via
 `scripts/build/pipeline.py` derived from `make.py` (skip with
@@ -111,6 +111,16 @@ tab to run it by hand.
 `codeql.yml` (push-to-main + weekly) runs the `security-extended`
 query pack; `scorecard.yml` publishes weekly OpenSSF Scorecard results
 to the Security tab + the README badge endpoint.
+
+`wiki.yml` keeps the repository's [Wiki tab](https://github.com/Loupe-tools/Loupe/wiki)
+a copy of `wiki/`. On a push to `main` that changes `wiki/` or the
+publisher (and by hand, `gh workflow run wiki.yml`) it runs
+`python3 scripts/publish_wiki.py --sync <clone of the wiki> --push`:
+the wiki's content is replaced by the built pages, home page, sidebar and
+footer, and a commit is made when that changed something. The Wiki tab is
+never edited by hand. `scripts/build/wiki_tree.py` says how a page is
+named and its links rewritten there; `python3 scripts/publish_wiki.py --out DIR`
+writes the same files locally.
 
 `release.yml` is **manual** (`gh workflow run release.yml`, or Actions →
 Release → Run workflow), so several merges can land before one release.
