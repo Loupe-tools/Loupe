@@ -399,7 +399,12 @@ moment the run is asked for (`_scratchRun`, or typing in a box before
 it): `ScratchRecipe.firstToRun` says which, `s.staleFrom` holds it until
 the run's `onStep` reaches each step, and `_scratchOutput` (Copy,
 Download, Open, Auto, the side panel) gives no value for those steps.
-The selection actions, and the picker they open, go when their box
+The side panel is stale with them, and also when it lists the input
+and the input changed. One box is not stale while its own hand edit
+is run (`s.held`); any other change that replaces that run makes it
+stale too. A result shown again (an edit undone before its run reached
+the step) is written back into a text area that holds an edit. The
+selection actions, and the picker they open, go when their box
 goes stale. Every output box fits its text, 3 to 16 lines
 (`_scratchFit`): the box itself is set to its least height and its
 `scrollHeight` read, which lays the text out once, as showing it does;
