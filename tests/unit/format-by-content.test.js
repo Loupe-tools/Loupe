@@ -234,3 +234,15 @@ test('text named as a binary format is detected by its content, and the claim is
   const mz = read('examples/pe/example.exe');
   assert.equal(RendererRegistry.detect(RendererRegistry.makeContext({ name: 'notes.txt' }, ab(mz))).id, 'pe');
 });
+
+test('text its readers still open as the named format keeps the name: a PDF header past byte 0, an RTF {\\rt header', () => {
+  const det = (name, s) => RendererRegistry.detect(RendererRegistry.makeContext({ name }, ab(Buffer.from(s))));
+  const pdf = det('x.pdf', 'junk before the header\n'.repeat(20) + '%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n');
+  assert.equal(pdf.id, 'pdf');
+  assert.ok(!pdf.misnamed);
+  // Past the first 1,024 bytes readers do not look: text.
+  assert.equal(det('x.pdf', 'x'.repeat(2000) + '\n%PDF-1.7\n').id, 'plaintext');
+  const rtf = det('x.rtf', '{\\rt1\\ansi {\\object\\objemb {\\*\\objdata 0105}}}');
+  assert.equal(rtf.id, 'rtf');
+  assert.ok(!rtf.misnamed);
+});

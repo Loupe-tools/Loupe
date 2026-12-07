@@ -53,6 +53,9 @@ class RendererRegistry {
   //   exts          : string[]         — accepted extensions (no dot)
   //   magic?        : (ctx) => bool    — content-based predicate (strong)
   //   textSniff?    : (ctx) => bool    — text-head predicate (weaker)
+  //   nameHolds?    : (ctx) => bool    — for a format with a signature and no
+  //                    text form: text named so that its readers still open
+  //                    as that format (a PDF header past byte 0)
   //   extDisambiguator? : (ctx) => bool — called when matched via ext; return
   //                                      false to skip this entry
   //   description   : string           — human label (for the codemap / tests)
@@ -345,6 +348,9 @@ class RendererRegistry {
         return b.length >= 4
           && b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46;
       },
+      // Readers take a header anywhere in the first 1,024 bytes: named so,
+      // text with one there is still a PDF (detect, `nameHolds`).
+      nameHolds: (ctx) => ctx.head4k.slice(0, 1024).includes('%PDF-'),
       description: 'PDF Document',
     },
     {
@@ -654,6 +660,8 @@ class RendererRegistry {
       className: 'RtfRenderer',
       exts: ['rtf'],
       magic: (ctx) => ctx.head.startsWith('{\\rtf'),
+      // Word opens `{\rt` followed by anything: named so, that is still RTF.
+      nameHolds: (ctx) => ctx.head500.trimStart().startsWith('{\\rt'),
       description: 'Rich Text Format',
     },
     {
@@ -1094,7 +1102,7 @@ class RendererRegistry {
     let misnamed = null;
     for (const e of this.ENTRIES) {
       if (!ctx.ext || !e.exts.length || !e.exts.includes(ctx.ext)) continue;
-      if (e.magic && !e.textSniff && RendererRegistry._looksText(ctx.bytes)) {
+      if (e.magic && !e.textSniff && !(e.nameHolds && e.nameHolds(ctx)) && RendererRegistry._looksText(ctx.bytes)) {
         if (!misnamed) misnamed = { id: e.id, ext: ctx.ext };
         continue;
       }
