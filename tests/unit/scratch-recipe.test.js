@@ -38,6 +38,62 @@ test('a failed step says why and the steps after it wait', async () => {
   assert.equal(res[2].value, undefined);
 });
 
+test('a step that needs a parameter: an error with `needs`, and the steps after it wait', async () => {
+  const r = recipe('abc', [{ op: 'reverse' }, { op: 'xor' }, { op: 'reverse' }, { op: 'case' }]);
+  const res = await R.run(r);
+  assert.equal(res.map(x => x.status).join(), 'ok,error,waiting,waiting');
+  assert.equal(res[1].needs, true);
+  assert.equal(res[1].param, 'key');
+  assert.equal(res[1].error, 'Needs a key.');
+  assert.equal(res[1].value, undefined);
+  assert.equal(R.valueAt(r, res, 1), null);
+  assert.equal(res[2].waitingFor, 1);
+  assert.equal(res[3].waitingFor, 1);
+  assert.ok(!('needs' in res[2]) && !('needs' in res[0]));
+  // Filled in: it runs, and the flag goes with the error.
+  r.steps[1].params.key = '00';
+  const res2 = await R.run(r, res);
+  assert.equal(res2.map(x => x.status).join(), 'ok,ok,ok,ok');
+  assert.ok(!res2[1].needs);
+  // A real failure carries no flag.
+  r.steps[1].params.key = 'zz';
+  const res3 = await R.run(r, res2);
+  assert.equal(res3[1].status, 'error');
+  assert.ok(!res3[1].needs && !res3[1].param);
+  assert.equal(res3[2].status, 'waiting');
+  // Empty again: the result of the run before is not reused for it.
+  r.steps[1].params.key = '';
+  const res4 = await R.run(r, res3);
+  assert.equal(res4[1].needs, true);
+});
+
+test('only an OpError from need() is a need; any other error with the flag is a failure', async () => {
+  const r = recipe('abc', [{ op: 'fixed', params: { text: 'x' } }, { op: 'reverse' }]);
+  const def = O.BY_ID.get('fixed');
+  const orig = def.run;
+  try {
+    def.run = () => { const e = new Error('boom'); e.needs = true; e.param = 'key'; throw e; };
+    let res = await R.run(r);
+    assert.equal(res[0].status, 'error');
+    assert.ok(!res[0].needs);
+    assert.match(res[0].error, /This step failed: boom/);
+    def.run = () => { const e = new O.OpError('odd'); e.needs = 'yes'; throw e; };
+    res = await R.run(r);
+    assert.ok(!res[0].needs);
+    def.run = () => { const e = new O.OpError('Needs x.'); e.needs = true; e.param = { toString: () => 'key' }; throw e; };
+    res = await R.run(r);
+    assert.equal(res[0].needs, true);
+    assert.equal(res[0].param, null);
+    // need() inside a step on a selection, and with a hand edit: still a need.
+    def.run = orig;
+    const r2 = recipe('ab', [{ op: 'xor', scope: { start: 0, end: 1, text: 'a', mode: 'extract' } }]);
+    res = await R.run(r2);
+    assert.equal(res[0].needs, true);
+  } finally {
+    def.run = orig;
+  }
+});
+
 test('a disabled step passes its input on', async () => {
   const r = recipe('abc', [{ op: 'reverse', enabled: false }, { op: 'case', params: { to: 'upper' } }]);
   const res = await R.run(r);

@@ -26,10 +26,13 @@
 // result per step:
 //
 //   { status: 'ok' | 'disabled' | 'error' | 'waiting',
-//     value, error, note, info, ms, sig, inRef }
+//     value, error, needs, param, note, info, ms, sig, inRef }
 //
 // A disabled step passes its input on. A failed step stops the chain:
-// the steps after it are 'waiting'. Results of `prev` (the last run) are
+// the steps after it are 'waiting'. A step that lacks a parameter it
+// cannot run without (`ScratchOps.need`) is an error with `needs: true`
+// and `param`, the empty parameter's key: it stops the chain the same
+// way, and the view shows it as unfinished rather than failed. Results of `prev` (the last run) are
 // reused while a step and its input are unchanged, so changing step 5
 // re-runs steps 5 onwards only.
 //
@@ -290,8 +293,13 @@ const ScratchRecipe = (() => {
           res = { status: 'ok', value: out, sig: s, inRef: value, ms: Math.round(now() - t0) };
         } catch (e) {
           if (e && e.name === 'AbortError') throw e;
-          const msg = (e instanceof O().OpError) ? e.message : ('This step failed: ' + ((e && e.message) || String(e)));
+          const own = e instanceof O().OpError;
+          const msg = own ? e.message : ('This step failed: ' + ((e && e.message) || String(e)));
           res = { status: 'error', error: msg, sig: s, inRef: value, ms: Math.round(now() - t0) };
+          if (own && e.needs === true) {
+            res.needs = true;
+            res.param = typeof e.param === 'string' ? e.param : null;
+          }
         }
       }
       results.push(res);
