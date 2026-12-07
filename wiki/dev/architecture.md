@@ -8,17 +8,14 @@ How a file travels from the drop to the sidebar, and the contracts a change to t
 
 ```mermaid
 flowchart TD
-    drop["Drop or file picker"] --> sort["Sort what arrived:<br/>one file, several, a folder<br/>App._handleFiles"]
+    drop["Drop or file picker"] --> sort["Sort what arrived<br/>App._handleFiles"]
     sort --> load["Load one file<br/>App._loadFile"]
-    load --> rows{"A log or<br/>a table?"}
-    rows -- yes --> timeline["Timeline view"]
-    rows -- no --> route["Detect the format<br/>and run its renderer<br/>RenderRoute.run"]
-    route --> renderer["The renderer builds the view<br/>and fills app.findings"]
-    renderer --> sweep["Sweep the text for indicators<br/>and encoded content"]
+    load -- "a log or a table" --> timeline["Timeline view"]
+    load -- "anything else" --> route["Detect the format,<br/>run its renderer<br/>RenderRoute.run"]
+    route --> sweep["Sweep the text<br/>for indicators"]
     sweep --> sidebar["Paint the sidebar<br/>App._renderSidebar"]
-    sidebar --> after["Apply the YARA results,<br/>scan the files inside"]
-    sidebar -. "a file inside is opened" .-> inner["Drill-down<br/>App.openInnerFile"]
-    inner -.-> load
+    sidebar --> after["YARA results,<br/>files inside"]
+    sidebar -. "a file inside is opened<br/>App.openInnerFile" .-> load
 ```
 
 | Step | Code | Detail |

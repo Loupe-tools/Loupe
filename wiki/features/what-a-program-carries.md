@@ -8,18 +8,18 @@ A program can carry other files: an installer holds what it installs, a dropper 
 
 ```mermaid
 flowchart LR
-  P["A program<br/>(PE, ELF or Mach-O)"]
+  P["A program"]
   P --> R["Resources"]
-  P --> O["Bytes past the end<br/>of the program"]
-  P --> G["Gaps no header covers"]
-  P --> S["Other builds in a<br/>universal Mach-O"]
-  P --> K["What a packer or<br/>runtime added"]
+  P --> O["Overlay"]
+  P --> G["Gaps"]
+  P --> S["Other builds"]
+  P --> K["Packer files"]
   R --> F["Files inside"]
   O --> F
   G --> F
   S --> F
   K --> F
-  F --> V["Each one analysed on its own,<br/>with its own verdict"]
+  F --> V["A verdict<br/>for each"]
 ```
 
 ## Where Loupe looks
@@ -29,8 +29,8 @@ flowchart LR
 | **Resources**: data a Windows program stores in itself | PE | A resource that is a file: a recognised format, text, or a large block of data |
 | **Overlay**: bytes past the end of the program | PE, ELF, Mach-O | Each piece that is not padding |
 | **Gaps**: bytes inside the program that no header, section, segment or table covers | PE, ELF, Mach-O | Each piece that is not zeros or padding |
-| **Universal Mach-O**: several builds in one file | Mach-O | The other architectures' builds, and the bytes between and after the builds |
-| **What a packer or runtime added** | PE; packed Python also ELF and Mach-O | The files of a .NET program, a packed Python program or a compiled AutoIt script: see [their page](dotnet-python-autoit-go.md) |
+| **Other builds**: a universal Mach-O holds several builds in one file | Mach-O | The other architectures' builds, and the bytes between and after the builds |
+| **Packer files**: what a packer or runtime added | PE; packed Python also ELF and Mach-O | The files of a .NET program, a packed Python program or a compiled AutoIt script: see [their page](dotnet-python-autoit-go.md) |
 
 Bytes a packer's reader did not read are not lost: they are listed like any other bytes in the overlay or a resource.
 
