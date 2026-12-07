@@ -447,3 +447,21 @@ test('the same reason once on the first screen and in a node', () => {
   const other = MD.render(LoupeReport.build({ findings: { risk: 'medium', externalRefs: [pattern('Exposed: abc', 'medium'), pattern('Exposed: abcdef long line', 'medium')], interestingStrings: [] }, name: 'b.crx', format: { id: 'crx' } }), {});
   assert.match(other, /`Exposed: abc`/);
 });
+
+test('a character position counts from 0, in the body\'s own characters, line breaks as the file wrote them', () => {
+  // A body with CR LF line ends and an emoji where the cut would fall.
+  const body = ('line one\r\nline two \u{1F600}\r\n').repeat(400);
+  const r = email({ body });
+  for (const budget of [6000, 9000, 14000]) {
+    const md = MD.render(r, { budget });
+    const head = /\*\*File data: Message text\*\* `\/#body`, [\d,]+ characters; the first ([\d,]+) shown\n\n(`{3,})text\n([\s\S]*?)\n\2\n/.exec(md);
+    if (!head) continue;
+    const n = Number(head[1].replace(/,/g, ''));
+    assert.match(md, new RegExp('body `/#body` from character ' + head[1] + ' \\('));
+    assert.equal(head[3], body.slice(0, n).replace(/\r\n/g, '\n').replace(/\n$/, ''), 'the shown text is the body\'s first ' + n + ' characters');
+    const c = body.charCodeAt(n - 1);
+    assert.ok(c < 0xD800 || c > 0xDBFF, 'not between the halves of a pair');
+    return;
+  }
+  assert.fail('no budget cut the body');
+});

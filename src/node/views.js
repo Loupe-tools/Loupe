@@ -85,7 +85,7 @@ const LoupeViews = (() => {
         : ''));
     }
     const lost = leftOut.map(x => (x.body
-      ? 'body ' + code(x.body.id) + (x.from ? ' from character ' + num(x.from + 1) : '') + ' (' + plural(x.rest, 'char') + ')'
+      ? 'body ' + code(x.body.id) + (x.from ? ' from character ' + num(x.from) : '') + ' (' + plural(x.rest, 'char') + ')'
       : num(x.rest) + ' ' + (WHAT[x.it.kind] ? WHAT[x.it.kind][x.rest === 1 ? 0 : 1] : (x.rest === 1 ? 'row' : 'rows'))
         + (x.it.what ? ' of ' + x.it.what : '')));
     return { text: out.join('\n\n') + '\n', leftOut: lost, complete: !lost.length };

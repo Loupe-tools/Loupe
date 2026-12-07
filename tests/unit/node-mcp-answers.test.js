@@ -260,3 +260,35 @@ test('bytes that are no format and not text are binary data, not text', { timeou
   assert.match(part, /Binary data in no format Loupe recognises/);
   assert.doesNotMatch(part, /hex dump/);
 });
+
+// The text of the first fenced block after a File data line naming `body`.
+function shownOf(t, body) {
+  const i = t.indexOf('`' + body + '`');
+  assert.ok(i >= 0, 'no ' + body);
+  const m = /\n\n(`{3,})[a-z0-9]*\n([\s\S]*?)\n\1\n/.exec(t.slice(i));
+  return m[2];
+}
+
+test('a character position in any answer is a loupe_read offset as written', { timeout: 300000 }, async () => {
+  const cases = [
+    ['loupe_artifact', { path: 'json/array-of-objects-example.json', id: '/' }, '/#text'],
+    ['loupe_summary', { path: 'web/example-malicious.svg' }, '/#text'],
+  ];
+  for (const [tool, args, body] of cases) {
+    let hit = false;
+    for (let max = 2000; max <= 12000; max += 250) {
+      const t = await text(tool, Object.assign({ max_chars: max }, args));
+      const m = new RegExp('body `' + body.replace(/[/#]/g, '\\$&') + '` from character ([\\d,]+)').exec(t);
+      if (!m) continue;
+      hit = true;
+      const at = Number(m[1].replace(/,/g, ''));
+      assert.match(t, new RegExp('the first ' + m[1] + ' shown'), tool + ': the head says how many it showed');
+      const whole = shownOf(await text('loupe_read', { path: args.path, body, length: 200000 }), body);
+      const next = shownOf(await text('loupe_read', { path: args.path, body, offset: at, length: 40 }), body);
+      assert.equal(next, whole.slice(at, at + 40).replace(/\n$/, ''), tool + ' ' + max + ': reading at ' + at + ' continues exactly');
+      assert.ok(whole.slice(0, at).replace(/\n$/, '').endsWith(shownOf(t, body).slice(-60)), tool + ': what was shown ends where the read begins');
+      break;
+    }
+    assert.ok(hit, tool + ': no budget cut ' + body);
+  }
+});
