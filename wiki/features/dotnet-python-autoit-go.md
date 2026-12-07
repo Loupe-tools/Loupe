@@ -35,7 +35,7 @@ flowchart LR
 |---|---|
 | What is recognised | A PE with .NET metadata, and the native launcher `dotnet publish` writes, with or without a single-file bundle |
 | Files inside | Embedded resources, the byte arrays and streams of a `.resources` container, Costura.Fody assemblies, large array initialisers; every file of a bundle (assemblies, `deps.json`, `runtimeconfig.json`, native libraries) |
-| Cards | The **🔷 .NET** cards below for an assembly, **🔷 .NET Apphost** for a launcher |
+| Cards | The **🔷 .NET** cards below |
 | How it is rated | Being .NET, a protector or a sign of one is a note that does not raise the verdict. Damaged metadata is analysis incomplete, `medium` |
 | What is not done | Method code is not shown or decompiled: Loupe lists what it calls and which strings it loads |
 
@@ -47,11 +47,13 @@ flowchart LR
 | **Strings** | Each string literal, with the methods that load it |
 | **Types** | Namespaces, and each type's kind, base type and member counts |
 | **Resources** | Each resource and what it holds; array initialisers with their size, entropy and first bytes |
+| **files it carries** | The files inside, with a verdict on each row |
 | **CLR Header** | The runtime version and the IL-only, mixed-mode and strong-name flags |
+| **Apphost** | The DLL a launcher starts, and the files of its single-file bundle |
 
 - **String literals are scanned** by the indicator sweep, the decoders and YARA: a Base64 program or an encoded PowerShell command in one comes out as a decoded layer.
 - **Calls analysts look for first** are listed with their callers: downloading, loading code, starting processes, decoding, registry, WMI and the like.
-- **P/Invoke declarations** go through the same import and capability rules as a native program's import table.
+- **P/Invoke declarations**, the native functions a .NET program calls, go through the same import and capability rules as a native program's import table.
 - **Protectors named** by their markers: ConfuserEx, Dotfuscator, SmartAssembly, Babel, Crypto Obfuscator, Agile.NET, Yano, Goliath, Spices.Net. Costura.Fody is named as the packer it is.
 - **Signs that name no protector**: `SuppressIldasm`, obfuscator settings, unreadable or generated names, encrypted method bodies, metadata that compilers do not write.
 
@@ -63,16 +65,15 @@ flowchart LR
 | Files inside | Entry scripts and modules as `.pyc` files, and the binaries, data and zips bundled with them |
 | Cards | **🐍 PyInstaller** (or **py2exe**, **Nuitka**), **🐍 Files inside**, **🐍 Modules** |
 | How it is rated | A PE that holds PyInstaller's markers is `medium`, by a YARA rule (`PE_PyInstaller_Packed`) |
-| What is not done | Code is not turned back into Python source, and a Nuitka payload is not unpacked |
+| What is not done | Code is not turned back into Python source |
 
 Each `.pyc` is read like one opened on its own ([Python bytecode](scripts-java-web-images.md)): its strings reach the indicator sweep, the decoders and YARA.
 
 | Packer | What Loupe does |
 |---|---|
-| PyInstaller | Lists every member of its archive and every module of its module store (the PYZ) |
 | PyInstaller, its archive's magic changed to keep extraction tools off | Still finds the archive, and says so |
 | PyInstaller, modules encrypted with `--key` | Decrypts them with the key the archive carries; without it, analysis incomplete, `medium` |
-| py2exe | The code of the `PYTHONSCRIPT` resource is one `.pyc`; its modules are in a zip appended to the program, or beside it |
+| py2exe | The code of the `PYTHONSCRIPT` resource is one `.pyc`. Its modules are in a zip appended to the program, a file inside, or in a zip beside it, which is only named |
 | Nuitka | Names the program; a onefile payload (zstd) is said not to be unpacked: analysis incomplete, `medium` |
 
 - **The card names** the PyInstaller and Python versions, the entry scripts with their imports, runtime options, and how many modules each group has.
@@ -90,7 +91,7 @@ A program built by Aut2Exe is the AutoIt interpreter with the script added.
 | Files inside | `script.au3`, the script as source text, and each file it carries for `FileInstall` |
 | Cards | **⚙️ AutoIt compiled script**, **⚙️ AutoIt script**, **⚙️ Files inside**, **⚙️ AutoIt entries** |
 | How it is rated | A PE that holds AutoIt's markers is `high`, by a YARA rule (`PE_AutoIT_Compiled`). What the script does is rated on `script.au3` |
-| What is not done | Comments and layout do not come back: the compiler does not store them |
+| What is not done | A script rebuilt from tokens comes back without comments or layout: the compiler does not store them |
 
 | Generation | AutoIt release | How the script comes back |
 |---|---|---|
@@ -117,7 +118,7 @@ The script is analysed as a file inside, as AutoIt:
 | More than one script: the interpreter runs one, and the file does not say which | `medium`; each is analysed |
 | A script, entry or carried file that does not read; a checksum that does not match; bytes left unexplained where a script can sit | Analysis incomplete, `medium` |
 
-- **Every place a script can sit is checked**: each resource named `SCRIPT`, the interpreter's overlay, a whole `.a3x`. A decoy that reads cannot hide a script beside it.
+- **Every place a script can sit is checked**, so a decoy that reads cannot hide a script beside it.
 - **A changed header is still found**, and said: the 16-byte signature or the `AU3!EA06` magic.
 - **The bare interpreter** (`AutoIt3.exe`) is named as such only when it has no `SCRIPT` resource and nothing appended.
 - **The cards show** the generation, where the data sits, the directives (`#RequireAdmin` …), the functions defined and called, and each entry's name, path when compiled, sizes, checksum and times.
@@ -129,7 +130,7 @@ The script is analysed as a file inside, as AutoIt:
 | What is recognised | The build info the Go linker writes into a PE, ELF or Mach-O |
 | Files inside | None |
 | Cards | **🐹 Go Build Info**, **🐹 Go Dependencies** |
-| How it is rated | Being a Go program is a fact, not a finding. A second build-info header is `medium` |
+| How it is rated | Being a Go program is a fact, not a finding. A second build-info header, one Go's own tool does not read (a decoy), is `medium`: the finding names both |
 | What is not done | A program that is Go by its sections alone, with no build-info header, is only named |
 
 The build info is read as `go version -m` reads it, so the values are the ones Go's own tool shows:
@@ -138,7 +139,4 @@ The build info is read as `go version -m` reads it, so the values are the ones G
 - Every dependency with its version, its checksum and the module that replaces it.
 - The build settings: `-ldflags`, `CGO_ENABLED`, `GOOS` / `GOARCH`, the version control system, its revision and commit time, and whether the tree was modified.
 
-| Case | What Loupe does |
-|---|---|
-| Go's own tool would show nothing | Says why (analysis incomplete, `info`), and shows no values Go would not |
-| Another build-info header that reads, but is not the one Go reads (a decoy) | A `medium` finding that names both |
+Where Go's own tool would show nothing, Loupe says why (analysis incomplete, `info`) and shows no values Go would not.

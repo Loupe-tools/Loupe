@@ -2,12 +2,12 @@
 
 [Loupe wiki](../README.md) › [FEATURES.md](../../FEATURES.md)
 
-What Loupe checks in an Office document, a PDF, an email, a OneNote file or an RTF file, and how it rates what it finds.
+What Loupe checks in an Office document, a OneNote file or an RTF file, and how it rates what it finds.
 
 - **A rating** is the lowest the verdict can be once the thing is found. A YARA rule, a decoded layer or a file inside can raise it further.
 - **Listed** means shown as a row that does not change the verdict.
-- **Attachments and embedded files** (of an email, a PDF, a OneNote file, an OLE object) open in place. Each is also analysed in the background and gets its own verdict, and the document is rated at least as high as its worst one.
-- **QR codes** in PDF pages, `.eml` image attachments and OneNote images are decoded: see [Scripts, Java, web & images](scripts-java-web-images.md).
+- **Embedded files** (of a OneNote file, an OLE object) open in place. Each is also analysed in the background and gets its own verdict, and the document is rated at least as high as its worst one.
+- **QR codes** in OneNote images are decoded: see [Scripts, Java, web & images](scripts-java-web-images.md).
 - What every file gets (the verdict, files inside files, deobfuscation, YARA rules, damaged files) is on [Cross-cutting](cross-cutting-analysis.md).
 
 ## Macros
@@ -24,7 +24,7 @@ Loupe reads the VBA project of Word, Excel and PowerPoint files, in the 97-2003 
 
 - The **Macros** section of the sidebar shows each module's source, with risky calls highlighted.
 - **Download Macros** saves the source as text, or the raw VBA project when the source cannot be decoded.
-- Macro deobfuscation, and macros in Word documents saved as XML or as a web page: see [Cross-cutting](cross-cutting-analysis.md).
+- Macro deobfuscation: see [Deobfuscation](deobfuscation.md#script-deobfuscation). Macros in Word documents saved as XML or as a web page: see [Cross-cutting](cross-cutting-analysis.md).
 
 ## Embedded objects
 
@@ -91,76 +91,11 @@ These checks need no macro: they catch a workbook that downloads or runs somethi
 
 ## PDF
 
-A PDF is rated for what it does, not for what ordinary PDFs carry. Loupe follows every action to what triggers it:
-
-- **Without a click:** the document's open and close actions, a page's or an annotation's open, show and close triggers, document-level scripts.
-- **On a click:** links, buttons, form fields.
-
-### Actions
-
-| What is found | Rating |
-|---|---|
-| A launch of a program, a script or a command line | Critical |
-| A launch of, or a jump to, a document on another host or a file share | High |
-| An attachment named as a program or a script | High |
-| A launch of a local document | High without a click, medium on a click |
-| A URL opened or a form sent without a click | High |
-| A form sent to a file share on a click | Medium |
-| A form with a password-like field (`password`, `pin`, `ssn`, `cvv`) sent to another host | Medium |
-| A link to a file share, or a `javascript:` or `data:` link | Medium |
-| A Flash or 3D annotation | Medium |
-
-### JavaScript
-
-Loupe first reads each script back as plain code: comments dropped, escapes decoded, split strings joined, text handed to `eval` read as code. A disguised call is then rated as the call it is.
-
-| What the script does | Without a click | On a click |
-|---|---|---|
-| Uses a call or a shape from known Reader exploits (`util.printf` with an overlong format, `Collab.getIcon`, heap sprays, `eval` of decoded text) | High; critical when several come together | The same |
-| Launches an attachment | High; critical when it is a program or a script | The same |
-| Opens a URL, sends the form or mail, or runs text it reads from elsewhere in the document | High | Listed |
-| Hides what it calls (`eval` under another name, computed member names) | High | Medium |
-| Reaches past the document: saves or reads files, reads the user's identity, runs `eval` | Medium | Listed |
-| Names a URL, or calls something ordinary form code does not | Medium | Listed |
-| Cannot be read | Analysis incomplete, medium | Listed |
-
-- Scripts in XFA forms are rated the same way, by the event that runs them. An XFA form that sends itself as it opens is high.
-- The **PDF JavaScript** section of the sidebar shows every script with what triggers it and its size.
-
-### What is listed, not rated
-
-Links, ordinary form scripts, other attachments, XFA forms, scanned-page compression (JBIG2, CCITT), object streams, and encryption or permission flags that only restrict printing or copying. A view action on open (go to page 1, fit width) is not rated either.
-
-### What Loupe reads
-
-- Objects in compressed object streams and behind stream filters, so actions and scripts hidden there are followed.
-- A file encrypted with no password to open: it is read decrypted.
-
-| What cannot be read | Rating |
-|---|---|
-| A PDF that needs a password to open: its pages, scripts and attachments | Analysis incomplete, medium |
-| Object streams that neither of Loupe's PDF readers could open, or a file past the reader's limits | Analysis incomplete, medium |
-| The target of an action that runs without a click | Medium |
+PDF files have a page of their own: [PDF](pdf.md).
 
 ## Email
 
-`.eml` and Outlook `.msg` files get the same header, sender and body checks. Loupe shows the headers, the body and the attachments. Links in an HTML body are not clickable.
-
-| What is found | Rating |
-|---|---|
-| An attachment named as a program or a script | High |
-| A text-direction override character in the subject, or in the name of an `.eml` attachment (it can hide the real extension) | High |
-| A display name with a role (CEO, payroll, support) on a free mail address | High |
-| A display name with a known brand (PayPal, Microsoft, a bank) that the sender's domain does not match | High |
-| A display name that holds a domain other than the sender's | Medium |
-| Reply-To differs from From | Medium; high when the message has a URL |
-| An SPF, DKIM or DMARC result of fail or none | Medium; high when all three fail and the message has a URL |
-| The Return-Path domain differs from the From domain | Medium |
-| A reply that passed through two mail servers or fewer (possible thread hijack) | Medium |
-| A tracking pixel: a remote 1×1 image | Medium |
-| In a `.msg`, an attachment named as a document, an archive or a web page | Medium |
-
-URLs, addresses and the IP addresses in `Received` headers become indicators.
+`.eml` and Outlook `.msg` messages have a page of their own: [Email](email.md).
 
 ## OneNote
 
@@ -194,8 +129,6 @@ Much of a document is stored compressed, where a rule cannot match it. YARA scan
 |---|---|
 | Word, Excel, PowerPoint | The unpacked XML parts of the current formats, the macro source, the embedded object data |
 | OpenDocument | The unpacked XML parts, Basic macros included |
-| PDF | The unpacked object streams and every extracted script |
-| Outlook `.msg` | The headers and bodies as text |
 | RTF | The decoded object data |
 
 Rules for remote templates, DDE fields and Excel 4.0 macro sheets therefore match files as Office saves them.

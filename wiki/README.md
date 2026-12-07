@@ -10,9 +10,12 @@ What Loupe shows you, one format at a time. Start page: [FEATURES.md](../FEATURE
 
 - [Glossary](features/glossary.md): The words this wiki uses, each in one sentence.
 - [Supported formats](features/supported-formats.md): Every kind of file Loupe opens, by category, with its extensions.
-- [Cross-cutting analysis](features/cross-cutting-analysis.md): The verdict and what drives it, files inside files, damaged files, YARA, hashes, and the deobfuscation of encoded and scripted content.
+- [Cross-cutting analysis](features/cross-cutting-analysis.md): What Loupe does with any file: the verdict and what drives it, files inside files, damaged files, YARA and hashes.
+- [Deobfuscation](features/deobfuscation.md): How encoded content is decoded layer by layer, and how a script's hidden strings are worked out without running it.
 - [IOC extraction](features/ioc-extraction.md): The indicators Loupe pulls out (URLs, addresses, hashes, paths, secrets), PowerShell and cmd.exe deobfuscation, and the pivots built from them.
-- [Documents & Office](features/documents-and-office.md): Office macros and embedded objects, OOXML and Excel checks, PDF, email, OneNote and RTF.
+- [Documents & Office](features/documents-and-office.md): Office macros and embedded objects, Word, Excel and PowerPoint checks, OneNote and RTF.
+- [PDF](features/pdf.md): What Loupe checks in a PDF: actions, JavaScript, attachments, and how each is rated.
+- [Email](features/email.md): What Loupe checks in an `.eml` or `.msg` message: the sender, the authentication results, the body and the attachments.
 - [Windows and macOS formats](features/windows-and-macos.md): LNK, HTA, MSI, ClickOnce and MSIX / APPX; AppleScript, property lists, DMG, PKG and `.app` bundles.
 - [Native binaries (PE / ELF / Mach-O)](features/native-binaries.md): The triage banner, headers, security features, capabilities and ATT&CK mapping, exports, overlays and strings of an executable.
 - [What a program carries](features/what-a-program-carries.md): The files inside an executable (resources, overlays, installers, self-extractors, packed payloads), each analysed as a file.

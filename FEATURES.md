@@ -32,8 +32,9 @@ Sample files for every supported format, with a guided tour, are in [`examples/R
 What Loupe finds in each kind of file and how it rates it, a page per family of formats.
 
 - [Cross-cutting](wiki/features/cross-cutting-analysis.md)
+- [Deobfuscation](wiki/features/deobfuscation.md)
 - [IOC extraction](wiki/features/ioc-extraction.md)
-- [Documents & Office](wiki/features/documents-and-office.md)
+- [Documents & Office](wiki/features/documents-and-office.md), [PDF](wiki/features/pdf.md), [Email](wiki/features/email.md)
 - [Windows](wiki/features/windows-and-macos.md#windows)
 - [Native binaries (PE / ELF / Mach-O)](wiki/features/native-binaries.md) (continued: [What a program carries](wiki/features/what-a-program-carries.md), [.NET, Python, AutoIt and Go programs](wiki/features/dotnet-python-autoit-go.md))
 - [macOS scripts, property lists & installers](wiki/features/windows-and-macos.md#macos-scripts-property-lists--installers)

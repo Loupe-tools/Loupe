@@ -25,13 +25,13 @@ The [verdict](glossary.md) is `low`, `medium`, `high` or `critical`: the highest
 
 | Evidence | Rates the file |
 |---|---|
-| What the format's analyser found | As that format's page says: [documents](documents-and-office.md), [programs](native-binaries.md), [scripts and web pages](scripts-java-web-images.md) |
+| What the format's analyser found | As that format's page says: [documents](documents-and-office.md), [PDF](pdf.md), [email](email.md), [programs](native-binaries.md), [scripts and web pages](scripts-java-web-images.md) |
 | A [YARA rule](#yara-rules) that matched | At the rule's severity |
-| A [decoded layer](#encoded-content) | At the layer's severity |
+| A [decoded layer](deobfuscation.md) | At the layer's severity |
 | A [file inside](#files-inside-files) | At that file's own verdict |
 | A [part Loupe could not read](#damaged-and-ambiguous-files) | At medium, or not at all |
 
-- **The risk bar** at the top of the sidebar has the verdict's colour and names the top reason: `CRITICAL — invoice.docm: Macro runs automatically (AutoOpen) in ThisDocument`.
+- **The risk bar** at the top of the sidebar has the verdict's colour and names the top reason: `HIGH RISK — Macro runs automatically (AutoOpen) in ThisDocument`.
 - Its tooltip lists the other reasons, and so does the [Summary](exports.md).
 - With nothing found it reads `No threats detected`, or names what could not be read.
 - The verdict is worked out again whenever the evidence changes, so a rescan without a rule can lower it.
@@ -53,7 +53,7 @@ Word opens three text forms of a document and runs the macros they carry: a flat
 
 - Loupe lists their binary parts as files inside, so a VBA project is analysed as a `.docm`'s is, whatever the file is named.
 - Text under a `.doc`, `.xls`, `.ppt` or `.msg` name, such as a web page or a TSV export, is read for what it is, not as a broken Office file.
-- A binary workbook (`.xlsb`) is recognised by its parts under any name.
+- A binary workbook (`.xlsb`) is recognised by its parts under any name, and its macros are read.
 - A Word document from before Word 97 cannot hold VBA. Its text is scanned and a note says so.
 
 ## Files inside files
@@ -77,10 +77,11 @@ What you see:
 - **The container's verdict names the file** that set it, through every level: `invoice.zip › invoice.docm: Macro runs automatically (AutoOpen) in ThisDocument`.
 - **📋 Flat** view has a **Verdict** column that sorts the worst files to the top.
 - Logs and tables are analysed like any other file: a CSV for formula injection, an event log for its events, a capture for its traffic.
+- A ZIP with a password is scanned too, once Loupe has guessed the password or you have typed it.
 
 A file that is not analysed never looks clean. Its row says "not analysed" and why:
 
-| The file inside | What its container says |
+| The file inside | What the container's verdict says |
 |---|---|
 | Is damaged and will not come out, or its analysis failed | Analysis incomplete, at medium |
 | Is encrypted, packed in a way Loupe does not unpack, or took too long | Analysis incomplete, as a note |
@@ -95,7 +96,7 @@ A file that is not analysed never looks clean. Its row says "not analysed" and w
 - The format's structure will not parse.
 - The format's analyser fails, runs out of time, or the file is over the size limit for its format. Loupe then shows the file as text or a hex dump.
 - A stream or a container will not open, a document is encrypted, or a file inside will not come out.
-- The YARA rules, the decoders or the indicator sweep reach their time limit. That is `medium` for any format.
+- The YARA rules, the decoders or the search for indicators reach their time limit. That is `medium` for any format.
 - The file is cut short: it ends before its own structure does.
 
 Otherwise the severity goes by the format, as a rule:
@@ -118,9 +119,10 @@ Programs that open a ZIP do not agree on what it holds. Loupe reads it as each o
 | A ZIP appended to another format: a program, a PDF, a RAR, a disk image | Analyses the ZIP as a file inside |
 | A second archive in the same file | Analyses both, and says which reader sees which |
 | Entries the list leaves out, or a name given twice | Analyses the hidden entries and every copy |
+| A second list of entries that only some readers use | Analyses the files it lists |
 | An entry that a streaming reader, such as a mail gateway, reads as other bytes | Analyses that reading too |
 
-- Headers that disagree, overlapping entries and bytes after the archive are named as detections.
+- Headers that disagree, overlapping entries, an entry with a second name and bytes after the archive are named as detections.
 - What only another reader shows is listed as a file of its own: [Archive drill-down](archives.md) has the names.
 
 ### Other damaged files
@@ -135,38 +137,13 @@ Programs that open a ZIP do not agree on what it holds. Loupe reads it as each o
 - A match is a row under **Detections** and lifts the verdict to the rule's severity.
 - **Your own rules.** Open the YARA dialog (`Y`) and drop a `.yar` file on it, or use **Rules** › **📂 Upload .yar file…**. The rules are validated first and saved in your browser.
 - **Run scan**, in the dialog, scans the open file again.
-- Each decoded layer is scanned too, with the rules made for decoded content. Matches show as chips on the layer. They add evidence and never hide a finding.
+- Each [decoded layer](deobfuscation.md) is scanned too, with the rules made for decoded content. Matches show as chips on the layer. They add evidence and never hide a finding.
 
-## Encoded content
+## Decoding and deobfuscation
 
-Loupe decodes what a file hides, then decodes the result again. Each step is a [decoded layer](glossary.md).
-
-| Kind | What is decoded |
-|---|---|
-| Encodings | Base64 in either alphabet, hex, Base32, byte arrays, reversed Base64 |
-| Compression | gzip, zlib, deflate, also a stream inside a stream |
-| XOR | A single-byte key |
-| Script obfuscation | PowerShell, JavaScript, Bash, Python and PHP: string joins, char-code chains, split quotes, wildcard cmdlets, packer wrappers, layers of `eval` |
-| Microsoft Script Encoder | `.vbe`, `.jse` and `VBScript.Encode` / `JScript.Encode` blocks |
-
-Base64, hex or Base32 wrapped over many lines (in an email, a PEM block, a here-string) decodes like one block.
-
-What you see, in the sidebar's **Deobfuscation** section:
-
-- **A card for each finding**: its chain of layers, its size before and after, the indicators found in it. **▶ Load for analysis** opens a layer as a file of its own.
-- **🧩 Deobfuscated Script**, when a dropper splits one payload over several encodings: the decoded pieces stitched back into one script. **▶ Analyse Deobfuscated Script** opens it.
-- Indicators that only appear after stitching are marked in the sidebar and in the STIX and MISP exports.
-- **🔍 Decode selection** appears when you select text. It decodes just the selection, and tries harder: multi-byte XOR included.
-
-## Script deobfuscation
-
-Loupe works out the strings a script builds without running the script. This section is about VBScript, VBA and JScript; PowerShell and cmd.exe are on [IOC extraction](ioc-extraction.md).
-
-- **Which scripts.** `.vbs`, `.vbe`, `.wsf`, `.hta`, `.js` and `.jse` files, and the macros of Office and OpenDocument files. TypeScript is named, not evaluated.
-- **What you get.** The script with every string it resolved written out, those from its own decoder functions included, and each `Execute` or `eval` replaced by the code it would run. That code is the next decoded layer, read the same way.
-- **What stays.** A value that cannot be known without running the script (an environment variable, a file's content, a COM object's answer) is left as written.
-- **When it is reported.** Only when this reveals something the text does not show: an indicator, a shell, a COM object such as `WScript.Shell`.
-- **When it stops.** The work is [limited](../security/script-evaluator-limits.md). If it stops early on a script that looks like a dropper, with nothing to show, a note says that part was not read.
+- Loupe decodes what a file hides (Base64, hex, compressed streams, XOR, obfuscated script), then decodes the result again, layer by layer.
+- It works out the strings a VBScript, VBA or JScript script builds, without running the script.
+- What is decoded, what you see and where it stops are on [Deobfuscation](deobfuscation.md).
 
 ## Also for every file
 

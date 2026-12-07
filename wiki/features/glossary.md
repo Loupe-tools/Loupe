@@ -9,9 +9,12 @@ The words this wiki uses, each in one sentence. Pages use these words and link h
 | Word | Meaning |
 |---|---|
 | Verdict | How worried to be about a file: low, medium, high or critical, with the reasons. It is at the top of the sidebar. |
+| Risk bar | The coloured line at the top of the sidebar that shows the verdict and its top reason. |
 | Detection | Something suspicious Loupe found in the file: a YARA rule that matched, or a pattern one of its analysers flags. |
 | Indicator (IOC) | A value worth blocking or searching for: a URL, a domain, an IP address, a hash, a file path, a registry key. |
 | Severity | How much one row of evidence weighs. An `info` row is a note and does not change the verdict. |
+| Listed | Shown as a row that does not change the verdict. |
+| Card | A titled block of a file's view that holds one group of facts. |
 | Analysis incomplete | Loupe could not read part of the file, or a limit stopped it. It says what was missed. |
 | Summary | A Markdown write-up of the file and everything inside it, copied with **Summarize**. |
 | Report | The whole analysis as one JSON tree, for a script or an AI assistant. |
@@ -24,6 +27,7 @@ The words this wiki uses, each in one sentence. Pages use these words and link h
 | File inside | One file a container holds. It is analysed on its own and gets its own verdict. |
 | Contents scan | The background pass that analyses the files inside a container, one by one. |
 | Drill-down | Opening a file inside in place, with a breadcrumb back to its container. |
+| Cut short | Said of a file that ends before its own structure says it does. |
 
 ## How Loupe reads a file
 
@@ -45,6 +49,18 @@ The words this wiki uses, each in one sentence. Pages use these words and link h
 | Resource | Data a Windows program stores in itself: icons, dialogs, and sometimes whole files. |
 | Overlay | Bytes past the end of a program. Installers often keep their payload there. |
 | Packer | A tool that wraps a program so that its real code only appears when it runs. |
+| Entry point | Where a program starts running. |
+| Capability | Something a program is built to do, read from its imports and strings. |
+| Entropy | How random bytes look. High entropy usually means packed or encrypted data. |
+| Import hash | A hash of what a program imports, equal for programs with the same imports. |
+| Side-loading | Planting a library under a name that a trusted program loads from its own folder. |
+
+## Documents
+
+| Word | Meaning |
+|---|---|
+| Macro | Code stored in an Office document that the application can run. |
+| OLE object | Content from another program stored in a document, such as an equation, a spreadsheet or a packaged file. |
 
 ## Limits
 
