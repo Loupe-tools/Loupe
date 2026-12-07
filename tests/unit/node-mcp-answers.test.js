@@ -369,3 +369,31 @@ test('"nothing" is said only of what is not there', { timeout: 300000 }, async (
   const png = await text('loupe_open', { path: 'images/polyglot-example.png' });
   assert.doesNotMatch(png, /LOW \(nothing found\)\*\* Text `hidden\.txt`/);
 });
+
+test('no line names a body, an id or a step the report cannot serve', { timeout: 300000 }, async () => {
+  // A file with no text body: Next does not offer loupe_read.
+  const as = await text('loupe_open', { path: 'macos-scripts/property-dropper.applescript' });
+  const next = as.slice(as.indexOf('**Next:**'));
+  assert.doesNotMatch(next, /loupe_read|the start of the text/);
+  assert.match(next, /Loupe holds no text of this file to read; loupe_search looks in its names, indicators and facts\./);
+  // A cut that left out no body does not say to read one.
+  const a = await text('loupe_artifact', { path: 'macos-scripts/property-dropper.applescript', id: '/', max_chars: 2000 });
+  assert.doesNotMatch(a, /loupe_read/);
+  assert.match(a, /\*\*Findings\*\*\n\n- \*\*critical\*\* /, 'its findings before its facts');
+  // An empty file: why there is nothing to read.
+  fs.writeFileSync(path.join(madeDir(), 'empty.bin'), '');
+  const empty = await madeTools.call('loupe_read', { path: 'empty.bin', body: '/#text' });
+  assert.equal(empty.isError, true);
+  assert.match(empty.text, /`\/` has no text body: the file is empty\./);
+  const eo = await madeText('loupe_open', 'empty.bin', '');
+  assert.match(eo, /Loupe holds no text of this file to read \(it is empty\)/);
+  // deep false: the artifact and its own parts, not the files inside it.
+  const shallow = await text('loupe_indicators', { path: 'macos-system/postinstall.pkg', deep: false });
+  assert.match(shallow, /\*\*Indicators\*\* of `\/` and its own parts, not the files inside it: /);
+  assert.match(shallow, /`https:\/\/malicious\.example\.test\/install\.sh` .*\| `\/`, `\/@decoded:1` \|/);
+  assert.doesNotMatch(shallow, /`\/Scripts%2Fpostinstall/);
+  const deep = await text('loupe_indicators', { path: 'macos-system/postinstall.pkg' });
+  assert.match(deep, /`\/Scripts%2Fpostinstall/);
+  const desc = tools.list().find(x => x.name === 'loupe_indicators').inputSchema.properties.deep.description;
+  assert.match(desc, /false: the artifact and its own parts only/);
+});

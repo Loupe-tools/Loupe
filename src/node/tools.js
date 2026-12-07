@@ -129,14 +129,18 @@ const LoupeTools = (() => {
     // then report order.
     function indicatorRows(report, id, deep) {
       const ids = index(report);
-      const rows = LR.indicators(report, id, deep);
-      const walk = (n) => {
+      // Not deep: the artifact and its own parts (macros, scripts, decoded
+      // layers, objects), not the files inside it.
+      const rows = [];
+      const walk = (n, top) => {
+        if (!top && !deep && n.kind === 'file') return;
+        rows.push(...LR.indicators(report, n.id, false));
         if (n.kind === 'file' && n.hashes && n.hashes.sha256) {
           rows.push({ node: n.id, type: 'SHA-256', value: n.hashes.sha256, severity: n.severity || 'info', note: null, nicelisted: null });
         }
-        if (deep) n.children.forEach(walk);
+        n.children.forEach(c => walk(c, false));
       };
-      walk(ids.get(id));
+      walk(ids.get(id), true);
       const byKey = new Map();
       for (const x of rows) {
         let v = String(x.value == null ? '' : x.value).trim();
@@ -242,12 +246,18 @@ const LoupeTools = (() => {
           const r0 = roots[0].abs.endsWith('/') ? roots[0].abs : roots[0].abs + '/';
           const shown = ent.display.startsWith(r0) ? ent.display.slice(r0.length) : ent.display;
           const pre = notes.concat(['At ' + code(shown) + '.']).join('\n\n') + '\n\n';
-          const next = ['**Next:** loupe_artifact with an id above; loupe_read with a body id; loupe_indicators; loupe_search.'];
-          const fold = '(The tree is folded to fit: loupe_artifact lists any node, or raise max_chars.)';
-          // The text bodies, flagged artifacts first, for loupe_read.
           const ids = index(report);
           const bodies = [];
           for (const n of ids.values()) for (const b of n.bodies) bodies.push({ n, b });
+          // Only the steps this report can serve.
+          const steps = ['loupe_artifact with an id above'];
+          if (bodies.length) steps.push('loupe_read with a body id');
+          steps.push('loupe_indicators', 'loupe_search');
+          const next = ['**Next:** ' + steps.join('; ') + '.' + (bodies.length ? ''
+            : ' Loupe holds no text of this file to read' + (report.root.size === 0 ? ' (it is empty)' : '')
+              + '; loupe_search looks in its names, indicators and facts.')];
+          const fold = '(The tree is folded to fit: loupe_artifact lists any node, or raise max_chars.)';
+          // The text bodies, flagged artifacts first, for loupe_read.
           // A node ranks by its own tier, then by the file it is in.
           const owner = (n) => { let f = n; while (f && f.kind !== 'file') f = ids.get(f.parent); return f || n; };
           const tierRank = (n) => ({ critical: 4, high: 3, medium: 2, low: 1 })[(n.verdict && n.verdict.tier) || n.severity] || 0;
@@ -327,9 +337,12 @@ const LoupeTools = (() => {
             const v = V.artifact(report, r.id, { budget });
             let lost = '';
             if (v.leftOut.length) {
+              const body = v.leftOut.some(x => x.startsWith('body '));
+              const rest = v.leftOut.some(x => !x.startsWith('body '));
               lost = '\n**Left out to fit:** ' + v.leftOut.slice(0, 40).join('; ')
-                + (v.leftOut.length > 40 ? '; and ' + num(v.leftOut.length - 40) + ' more' : '')
-                + '. Read a body with loupe_read; for the rest call again with a larger max_chars.\n';
+                + (v.leftOut.length > 40 ? '; and ' + num(v.leftOut.length - 40) + ' more' : '') + '. '
+                + (body ? 'Read a body with loupe_read' + (rest ? '; for the rest call' : '.') : 'Call')
+                + (rest ? ' again with a larger max_chars.' : '') + '\n';
             }
             text = pre + v.text + lost;
             if (text.length <= max || budget <= 600) break;
@@ -377,7 +390,8 @@ const LoupeTools = (() => {
               for (const c of n.children) for (const b of c.bodies) inner.push(desc(b));
               throw new ToolError('No body ' + code(bid) + '. ' + (n.bodies.length
                 ? code(n.id) + ' has: ' + n.bodies.map(desc).join(', ') + '.'
-                : code(n.id) + ' has no text bodies of its own.')
+                : code(n.id) + ' has no text body' + (n.kind === 'file' && n.size === 0 ? ': the file is empty.'
+                  : n.kind === 'file' ? ': Loupe holds no text of it (' + plain(n.label || 'a file') + '); loupe_artifact with id ' + code(n.id) + ' gives what it found.' : '.'))
                 + (inner.length ? ' Inside it: ' + inner.slice(0, 12).join(', ') + (inner.length > 12 ? ', …' : '') + '.' : ''));
             } else {
               const withBodies = [];
@@ -410,7 +424,7 @@ const LoupeTools = (() => {
           properties: {
             path: PATH,
             id: Object.assign(ID('Artifact whose indicators to list; "/" (default) is the whole file.'), { default: '/' }),
-            deep: { type: 'boolean', default: true, description: 'Include the artifacts inside it.' },
+            deep: { type: 'boolean', default: true, description: 'Include the files inside it (archive members, attachments, embedded files). false: the artifact and its own parts only (its macros, scripts, decoded layers, objects).' },
             types: { type: 'array', items: { type: 'string' }, description: 'Only these types, matched in any case: ' + TYPES.join(', ') + '.' },
             min_severity: { type: 'string', enum: SEV, default: 'info', description: 'Leave out indicators rated below this.' },
             include_nicelisted: { type: 'boolean', default: false, description: 'Also list indicators that matched a nicelist of known-good infrastructure.' },
@@ -457,7 +471,7 @@ const LoupeTools = (() => {
           const pre = head(ent, notes) + (r.note ? r.note + '\n\n' : '');
           let room = (args.max_chars || 16000) - pre.length - 700 - notType.length;
           const out = [pre];
-          const title = '**Indicators** of ' + code(r.id) + (deep ? ' and what it holds' : '') + ': ' + num(total);
+          const title = '**Indicators** of ' + code(r.id) + (deep ? ' and what it holds' : ' and its own parts, not the files inside it') + ': ' + num(total);
           const blocks = [];
           let shown = 0;
           if (args.format === 'values') {

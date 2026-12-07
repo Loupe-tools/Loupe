@@ -77,9 +77,21 @@ const LoupeViews = (() => {
       const isFinding = (it) => it.kind === 'detections' || (it.kind === 'more' && it.of.kind === 'detections');
       const findings = items.filter(isFinding);
       const rest = items.filter(it => !isFinding(it));
+      // Findings row by row, worst first, as many as fit (a list cut after
+      // its first row is still worth its heading here).
       let left = Math.max(0, budget - header.length - 200);
-      P.select(findings, left, 0);
-      for (const it of findings) left -= it.taken ? it.rows.slice(0, it.taken).join('\n').length + 40 : 0;
+      for (const it of findings.sort((a, b) => a.sub - b.sub)) {
+        if (it.kind === 'more' && it.of.taken < it.of.rows.length) continue;
+        let used = it.head ? it.head.length + 2 : 0;
+        let k = 0;
+        for (const r of it.rows) {
+          if (used + r.length + 1 > left && (k || it.kind === 'more' || used + r.length + 1 > budget / 2)) break;
+          used += r.length + 1;
+          k++;
+        }
+        it.taken = k;
+        left -= k ? used + 40 : 0;
+      }
       P.select(rest, Math.max(0, left - reserve), 0);
     }
     const leftOut = [];
