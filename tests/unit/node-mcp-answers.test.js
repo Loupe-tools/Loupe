@@ -18,9 +18,28 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const { BUNDLE, REPO } = require('../helpers/mcp-client.js');
+const ZD = require('../helpers/zip-damage.js');
 
 const EX = path.join(REPO, 'examples');
+
+// Inputs built here, in a folder of their own: a second set of tools with
+// that folder as its root.
+let made;
+let madeTools;
+function madeDir() {
+  if (made) return made;
+  made = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-answers-'));
+  madeTools = L.LoupeTools.create({ R: L.reportRealm(), analyser, roots: L.LoupeFiles.makeRoots([made]), log: () => {} });
+  return made;
+}
+async function madeText(name, file, bytes, args) {
+  fs.writeFileSync(path.join(madeDir(), file), bytes);
+  const r = await madeTools.call(name, Object.assign({ path: file }, args || {}));
+  assert.equal(r.isError, false, name + ' ' + file + ': ' + r.text.slice(0, 400));
+  return r.text;
+}
 
 let L;
 let tools;
@@ -41,7 +60,10 @@ async function text(name, args) {
 }
 
 test.before(setup);
-test.after(async () => { if (analyser) await analyser.close(); });
+test.after(async () => {
+  if (analyser) await analyser.close();
+  if (made) fs.rmSync(made, { recursive: true, force: true });
+});
 
 // Words that send a reader to the page: it has no rows to click, no
 // button, no Copy report as JSON.
@@ -299,7 +321,7 @@ test('under any budget the worst is kept first and what is cut is counted', { ti
   for (let max = 2000; max <= 9000; max += 500) {
     const t = await text('loupe_summary', { path: 'macos-system/postinstall.pkg', max_chars: max });
     const tree = t.slice(t.indexOf('## What is inside'), t.indexOf('\n## ', t.indexOf('## What is inside') + 5) >>> 0);
-    if (!tree.includes('`/Scripts%2Fpostinstall`')) assert.match(tree, /\d+ artifacts? (inside \([^)]*3 CRITICAL[^)]*\), )?not listed for want of space/, max + ': ' + tree);
+    if (!tree.includes('`/Scripts%2Fpostinstall`')) assert.match(tree, /\d+ artifacts? (inside \([^)]*3 CRITICAL[^)]*\), not listed: loupe_open lists them|not listed for want of space)/, max + ': ' + tree);
     // Never a medium layer listed while a worse one is not.
     if (/MEDIUM\*\* Decoded [^\n]*@decoded/.test(tree)) assert.match(tree, /@stitched`/, max);
   }
@@ -317,4 +339,33 @@ test('under any budget the worst is kept first and what is cut is counted', { ti
   assert.doesNotMatch(a, /LOW \(nothing found\)\*\* Text/, 'no low child while findings are left out');
   assert.match(a, /- and 8 more artifacts under `\/`, not listed for want of space/);
   assert.match(a, /\*\*Left out to fit:\*\* \d+ findings/);
+});
+
+test('"nothing" is said only of what is not there', { timeout: 300000 }, async () => {
+  const tree = (t) => t.slice(t.indexOf('## What is inside'), t.indexOf('**Indicators:**'));
+  // A disk image whose file system Loupe does not walk.
+  const dmg = await text('loupe_open', { path: 'macos-system/example.dmg' });
+  assert.doesNotMatch(tree(dmg), /Nothing: /);
+  assert.match(dmg, /the files in the disk image were not listed or analysed: Loupe reads its partition map, not the file system inside it/);
+  assert.match(tree(dmg), /None listed: Loupe could not read all of this file/);
+  // A password-protected keystore.
+  const p12 = await text('loupe_open', { path: 'crypto/example.p12' });
+  assert.match(p12, /the certificates and keys in the PKCS#12 container were not read: it is password-protected/);
+  assert.doesNotMatch(p12, /Why:\*\* nothing Loupe checks for was found\./);
+  // Encrypted members are there: listed, by name, not analysed.
+  const aes = await text('loupe_open', { path: 'archives/aes-encrypted-example.zip' });
+  assert.match(tree(aes), /not analysed \(Encrypted: Loupe cannot read it without the password\.\)\*\* File `qr-example\.png` `\/qr-example\.png`/);
+  const zip = ZD.zip([['payload-invoice.js', 'WScript.Echo(1);\n', { store: true, flags: 1 }], ['setup.exe', 'MZ......', { store: true, flags: 1 }]]);
+  const enc = await madeText('loupe_open', 'enc.zip', zip);
+  assert.doesNotMatch(tree(enc), /Nothing/);
+  assert.match(tree(enc), /not analysed \(Encrypted[^\n]*`\/payload-invoice\.js`/);
+  assert.match(tree(enc), /not analysed \(Encrypted[^\n]*`\/setup\.exe`/);
+  // Indicators are not "nothing found": the file's Why and a member's tag.
+  const def = await text('loupe_open', { path: 'encoded-payloads/defanged-iocs.txt' });
+  assert.doesNotMatch(def, /Why:\*\* nothing Loupe checks for was found/);
+  assert.match(def, /\*\*Why:\*\* no finding: Loupe lists \d+ medium(, \d+ \w+)* indicators? .*loupe_indicators lists them\./);
+  const pyc = await text('loupe_open', { path: 'python/stage-loader.pyc' });
+  assert.doesNotMatch(pyc, /LOW \(nothing found\)\*\* Python Bytecode/);
+  const png = await text('loupe_open', { path: 'images/polyglot-example.png' });
+  assert.doesNotMatch(png, /LOW \(nothing found\)\*\* Text `hidden\.txt`/);
 });
