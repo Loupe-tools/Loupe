@@ -80,8 +80,9 @@ STEPS: dict[str, tuple[str, str, list[str]]] = {
     'storage-access': ('Check safeStorage chokepoint', 'scripts/check_storage_access.py', []),
     'extend-app': ('Check extendApp mixin chokepoint', 'scripts/check_extend_app.py', []),
     'backtick-comment': ('Check backtick comment terminator', 'scripts/check_backtick_comment.py', []),
-    # README.md stays a front page: a cap on its bytes and on the words of
-    # any one bullet, paragraph, caption or table cell (DOC_CAPS in
+    # README.md stays a front page and the three root docs stay indexes: a
+    # cap on a doc's bytes and, for the README, on the words of any one
+    # bullet, paragraph, caption or table cell (DOC_CAPS in
     # scripts/build/gates/doc_size.py; AGENTS.md § Commits and docs).
     'doc-size': ('Check doc size caps', 'scripts/check_doc_size.py', []),
     # Every relative link and #anchor of the Markdown docs (the root files,

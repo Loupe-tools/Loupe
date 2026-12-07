@@ -1,8 +1,8 @@
 # AGENTS.md — Loupe
 
 > Operating guide for AI/automation agents. Keep it short. `CONTRIBUTING.md`
-> wins when docs conflict; update this file in the same commit when
-> behaviour, gates, or build steps change.
+> and its pages (`wiki/dev/`) win when docs conflict; update this file in
+> the same commit when behaviour, gates, or build steps change.
 
 Loupe is a **single-file, 100% offline** browser-based static security
 analyser. The product is one HTML file (`docs/index.html` → `loupe.html` at
@@ -329,17 +329,16 @@ file). Async analyzers await all work before returning. Details:
   finds and how to start, each in a line or two with a link to the
   detail. A change adds to it only for a new kind of file or a headline
   capability, and then a phrase or one sentence. How it works, caveats,
-  limits and lists of sub-formats go in `FEATURES.md`, `SECURITY.md` or
-  `CONTRIBUTING.md`. No bullet, paragraph, caption or table cell there
-  runs past two sentences: the `doc-size` gate fails one over 45 words,
-  and the file over 13,500 bytes.
+  limits and lists of sub-formats go on a page under `wiki/`. No bullet,
+  paragraph, caption or table cell there runs past two sentences: the
+  `doc-size` gate fails one over 45 words, and the file over 13,500 bytes.
 - User-visible changes update their page under `wiki/features/`; CSP /
   limits / sandbox changes theirs under `wiki/security/`; developer
   detail goes under `wiki/dev/`. `FEATURES.md`, `SECURITY.md` and
-  `CONTRIBUTING.md` are indexes and do not grow (only the policy sections
-  of `SECURITY.md` are written there). A new page gets a line in
-  `wiki/README.md` and an entry in its root file's index; the `doc-links`
-  gate checks every link and anchor.
+  `CONTRIBUTING.md` are indexes and do not grow: `doc-size` caps their
+  bytes (only the policy sections of `SECURITY.md` are written there). A
+  new page gets a line in `wiki/README.md` and an entry in its root
+  file's index; the `doc-links` gate checks every link and anchor.
 - License is MPL-2.0; no GPL / LGPL / proprietary deps.
 - **Docs describe the code as it is today.** No "previously…", commit
   hashes, phase labels, or references to planning docs.

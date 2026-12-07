@@ -1,4 +1,4 @@
-"""Doc size gate: a front-page doc stays a front page.
+"""Doc size gate: a front page stays a front page, an index an index.
 
 ``DOC_CAPS`` lists the docs that are capped and their two numbers: the
 size of the file in bytes, and the words in any one block (a bullet, a
@@ -32,7 +32,14 @@ class DocCap(NamedTuple):
 
 DOC_CAPS: tuple[DocCap, ...] = (
     # AGENTS.md § Commits and docs states the same numbers for README.md.
-    DocCap('README.md', 13500, 45, 'FEATURES.md, SECURITY.md or CONTRIBUTING.md'),
+    DocCap('README.md', 13500, 45, 'a page under wiki/ (wiki/README.md lists them)'),
+    # The three root docs are indexes of the pages under wiki/: a line or two
+    # and a link for each area (SECURITY.md also holds the security policy in
+    # full). Only their size is capped, a little above what the index needs:
+    # raise a cap for new index entries, never to fit text that is a page's.
+    DocCap('FEATURES.md', 4500, None, 'its page under wiki/features/'),
+    DocCap('SECURITY.md', 10500, None, 'its page under wiki/security/'),
+    DocCap('CONTRIBUTING.md', 7500, None, 'its page under wiki/dev/'),
 )
 
 
