@@ -90,6 +90,50 @@ const LoupeViews = (() => {
     return { text: out.join('\n\n') + '\n', leftOut: lost, complete: !lost.length };
   }
 
+  // What text of `id` and what it holds a search or a read cannot cover:
+  // bodies the report cut (kept the first characters of), bodies it did
+  // not keep, and files with no text body at all. Each list in report
+  // order.
+  function coverage(report, id) {
+    const idx = P.indexOf(report, 'tools');
+    const e = idx.byId.get(id);
+    const out = { cut: [], gone: [], none: [] };
+    if (!e) return out;
+    const walk = (n) => {
+      for (const b of n.bodies) {
+        const text = report.bodies ? report.bodies[b.id] : undefined;
+        if (typeof text !== 'string' || !text.length) out.gone.push({ id: b.id, length: b.length });
+        else if (b.length > text.length) out.cut.push({ id: b.id, kept: text.length, length: b.length });
+      }
+      if (n.kind === 'file' && !n.bodies.length) out.none.push({ id: n.id, status: n.analysis ? n.analysis.status : null });
+      n.children.forEach(walk);
+    };
+    walk(e.node);
+    return out;
+  }
+
+  // `coverage` as one paragraph, or '' when everything is covered.
+  // `what`: the verb phrase ("searched", "read").
+  function coverageText(cov, what) {
+    const parts = [];
+    const few = (list, f) => list.slice(0, 4).map(f).join(', ') + (list.length > 4 ? ' and ' + num(list.length - 4) + ' more' : '');
+    if (cov.cut.length) {
+      parts.push(plural(cov.cut.length, 'text body', 'text bodies') + ' the report cut, of which only the first part was '
+        + what + ': ' + few(cov.cut, x => code(x.id) + ' (' + num(x.kept) + ' of ' + num(x.length) + ' characters)'));
+    }
+    if (cov.gone.length) {
+      parts.push(plural(cov.gone.length, 'text body', 'text bodies') + ' the report did not keep: '
+        + few(cov.gone, x => code(x.id) + ' (' + plural(x.length, 'character') + ')'));
+    }
+    if (cov.none.length) {
+      const skipped = cov.none.filter(x => x.status === 'skipped' || x.status === 'pending').length;
+      parts.push(plural(cov.none.length, 'file') + ' whose text is not held here (no text body: a binary\'s strings, a '
+        + 'document\'s displayed text, a large member\'s text)' + (skipped ? ', ' + num(skipped) + ' of them not analysed' : '')
+        + ': ' + few(cov.none, x => code(x.id)));
+    }
+    return parts.length ? '**Not ' + what + ':** ' + parts.join('; ') + '.' : '';
+  }
+
   // Characters `offset` … `offset + length` of a body, fenced, with where
   // they sit in it. Null for a body id the report does not have.
   function bodySlice(report, bodyId, offset, length) {
@@ -117,9 +161,9 @@ const LoupeViews = (() => {
     if (desc.length > text.length) line += '; the file had ' + plural(desc.length, 'character') + ', the report kept the first ' + num(text.length);
     return {
       text: line + '\n\n' + fence + lang + '\n' + body + (body.endsWith('\n') ? '' : '\n') + fence + '\n',
-      from, to, total: text.length, more: to < text.length,
+      from, to, total: text.length, length: desc.length, more: to < text.length,
     };
   }
 
-  return Object.freeze({ overview, artifact, bodySlice });
+  return Object.freeze({ overview, artifact, bodySlice, coverage, coverageText });
 })();

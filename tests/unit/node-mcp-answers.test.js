@@ -96,3 +96,25 @@ test('an indicator says what it is: a name from the file\'s metadata is labelled
   assert.match(t, /\| info \| File Path \| `dotnet-loader\.exe` — `Original Filename` \| `\/` \|/);
   assert.match(t, /`example\.invalid` — `derived from URL`/);
 });
+
+test('a search names what it did not search; a read past the cut says so', { timeout: 300000 }, async () => {
+  // No strings are held for a binary: "0 hits" is said of what was searched.
+  const elf = await text('loupe_search', { path: 'elf/overlay-zip-elf', query: '/bin/sh' });
+  assert.match(elf, /0 hits, in the text the report holds \(see Not searched\)\./);
+  assert.match(elf, /\*\*Not searched:\*\* 2 files whose text is not held here .*: `\/`, `\/\[ZIP archive at byte 926536\]`\./);
+  // A member whose text was not kept.
+  const hulud = await text('loupe_search', { path: 'archives/sha1-hulud.zip', query: 'require' });
+  assert.match(hulud, /\*\*Not searched:\*\*.*`\/bundle\.js`/);
+  // A body the report cut: how much of it was searched, with or without hits.
+  const log = await text('loupe_search', { path: 'forensics/apache-access-example.log', query: 'GET' });
+  assert.match(log, /1,663 hits, in the text the report holds/);
+  assert.match(log, /1 text body the report cut, of which only the first part was searched: `\/#text` \(262,144 of 337,659 characters\)/);
+  // A file whose text is all there says nothing of the kind.
+  const vbs = await text('loupe_search', { path: 'windows-scripts/example.vbs', query: 'CreateObject' });
+  assert.doesNotMatch(vbs, /Not searched|in the text the report holds/);
+  // Reading past the cut.
+  const rd = await text('loupe_read', { path: 'forensics/apache-access-example.log', body: '/#text', offset: 300000 });
+  assert.match(rd, /The offset is past what the report kept\. The body had 337,659 characters; the report kept the first 262,144, and the rest \(75,515\) cannot be read here\./);
+  const end = await text('loupe_read', { path: 'forensics/apache-access-example.log', body: '/#text', offset: 262000, length: 1000 });
+  assert.match(end, /This is the end of what the report kept\./);
+});

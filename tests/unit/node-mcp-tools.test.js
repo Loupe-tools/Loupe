@@ -242,7 +242,7 @@ test('the tools on an email that carries a macro document', { timeout: 120000 },
     const sr = await s.call('loupe_search', { path: p, query: 'certutil' });
     assert.match(sr.text, /`\/INV-2291\.zip\/INV-2291\.docm\/@macro:ThisDocument#source` at character \d/);
     const rx = await s.call('loupe_search', { path: p, query: 'http[s]?://[a-z.]+/[a-z]+\\.(bin|hta)', regex: true });
-    assert.match(rx.text, /hits?\./);
+    assert.match(rx.text, /hits?[.,]/);
     assert.doesNotMatch(rx.text, /^0 hits/);
     const nested = await s.call('loupe_search', { path: p, query: '(a+)+$', regex: true });
     assert.match(nested.text, /Note on the pattern: nested unbounded quantifier/);

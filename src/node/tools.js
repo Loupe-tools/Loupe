@@ -286,7 +286,11 @@ const LoupeTools = (() => {
           }
           let tail = '';
           if (s.more) tail = 'More: call loupe_read with body ' + code(bid) + ' and offset ' + num(s.to) + ' (' + num(s.total - s.to) + ' characters left).\n';
-          else if (s.total && offset >= s.total) tail = 'The offset is past the end of the body (' + num(s.total) + ' characters).\n';
+          else if (s.length > s.total && s.total) {
+            tail = (offset >= s.total ? 'The offset is past what the report kept. ' : 'This is the end of what the report kept. ')
+              + 'The body had ' + num(s.length) + ' characters; the report kept the first ' + num(s.total)
+              + ', and the rest (' + num(s.length - s.total) + ') cannot be read here.\n';
+          } else if (s.total && offset >= s.total) tail = 'The offset is past the end of the body (' + num(s.total) + ' characters).\n';
           return head(ent, notes) + note + s.text + (tail ? '\n' + tail : '');
         },
       },
@@ -416,7 +420,8 @@ const LoupeTools = (() => {
         description: 'Find where a string (or, with regex, a JavaScript regular expression) occurs in the text Loupe '
           + 'holds for an opened file: bodies (sources, decoded payloads, message and document text), names, '
           + 'indicator values, findings and facts. Each hit gives the id and the character offset, ready for '
-          + 'loupe_read or loupe_artifact. Case-insensitive unless asked.',
+          + 'loupe_read or loupe_artifact. The answer names the text it could not search (bodies the report cut or did '
+          + 'not keep, files with no text body). Case-insensitive unless asked.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -467,12 +472,14 @@ const LoupeTools = (() => {
             throw e;
           }
           if (res.error) throw new ToolError('The pattern was refused: ' + plain(res.error) + '.');
+          const gap = V.coverageText(V.coverage(report, r.id), 'searched');
           const pre = head(ent, notes) + (r.note ? r.note + '\n\n' : '');
-          let room = (args.max_chars || 12000) - pre.length - 600 - args.query.length;
+          let room = (args.max_chars || 12000) - pre.length - 600 - args.query.length - gap.length;
           const out = [pre];
           out.push('**Search** for ' + code(args.query) + (args.regex ? ' (regular expression)' : '') + ' in ' + code(r.id)
             + (r.id === '/' ? '' : ' and what it holds') + ': ' + num(res.total) + ' hit' + (res.total === 1 ? '' : 's')
-            + (res.cut ? ' (the count stopped early; there may be more)' : '') + '.');
+            + (res.cut ? ' (the count stopped early; there may be more)' : '')
+            + (gap ? ', in the text the report holds (see Not searched)' : '') + '.');
           const lines = [];
           for (const h of res.hits) {
             const w = where.get(h.key);
@@ -497,6 +504,7 @@ const LoupeTools = (() => {
             out.push('**Left out:** ' + num(res.total - lines.length) + ' more hit' + (res.total - lines.length === 1 ? '' : 's')
               + '; raise limit or max_chars, or narrow with id.');
           }
+          if (gap) out.push(gap);
           if (res.warning) out.push('Note on the pattern: ' + plain(res.warning) + '.');
           return out.join('\n\n') + '\n';
         },
