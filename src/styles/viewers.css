@@ -2003,6 +2003,12 @@ body.dark .plaintext-code {
   overflow: auto;
 }
 
+/* A long .reg source in the virtual view: a scroll box of its own below
+   the key cards, so only the rows in it are built. */
+.reg-view .plaintext-virtual {
+  height: 70vh;
+}
+
 .plaintext-virtual-sizer {
   position: relative;
   /* Width is set inline by VirtualTextView based on the widest row.

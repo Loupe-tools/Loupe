@@ -254,17 +254,17 @@ function regAnalyse(ctx, bytes) {
   })()`, { buf: new Uint8Array(bytes) });
 }
 
-test('reg: a hundred thousand keys are read in linear time; ten thousand listed, the rest counted and said', () => {
+test('reg: a hundred thousand keys are read in linear time; 2,000 listed, the rest counted and said', () => {
   const ctx = regCtx();
   const t0 = Date.now();
   const r = regAnalyse(ctx, B.regKeys(100_000));
   const ms = Date.now() - t0;
   assert.ok(ms < LIMIT_MS, `${ms} ms`);
   assert.equal(r.counts, '100000 registry key(s), 100000 value(s), 0 deletion(s)');
-  assert.equal(r.located.filter(x => x.type === 'Registry Key').length, 10_000);
+  assert.equal(r.located.filter(x => x.type === 'Registry Key').length, ctx.PARSER_LIMITS.REG_MAX_LISTED);
   assert.equal(r.incomplete.length, 1);
   assert.equal(r.incomplete[0].severity, 'info');
-  assert.match(r.incomplete[0].why, /90,000 more keys not listed \(the listing stops at 10,000\); 90,000 more values not listed/);
+  assert.match(r.incomplete[0].why, /98,000 more keys not listed \(the listing stops at 2,000\); 98,000 more values not listed/);
 });
 
 test('reg: each indicator\'s place is its own line, in the text the view shows (CRLF, UTF-16, continued lines)', () => {
@@ -352,14 +352,17 @@ test('eml: MIME parts nested a hundred thousand deep stop at MAX_DEPTH, said', (
   assert.match(deeper.limits[0], /^its MIME parts nest more than 32 levels deep; 1 multipart body past that depth was not opened$/);
 });
 
-test('eml: a hundred thousand attachments: the walk stops at MAX_ENTRIES parts, the rest counted', () => {
+test('eml: a hundred thousand attachments: 2,000 listed, the walk stops at MAX_ENTRIES parts, the rest counted', () => {
   const ctx = emlCtx();
   const r = emlParse(ctx, B.emlAttachments(100_000));
-  assert.equal(r.names.length, 10_000);
+  assert.equal(r.names.length, 2_000);
+  assert.equal(r.read.membersNotListed, 8_000);
   assert.equal(r.read.notListed, 90_000);
-  assert.deepEqual(r.limits, ['the walk stops after 10,000 MIME parts; 90,000 more were not listed']);
-  const at = emlParse(ctx, B.emlAttachments(10_000));
+  assert.deepEqual(r.limits, ['attachments are listed up to 2,000; 8,000 more were not listed or analysed',
+    'the walk stops after 10,000 MIME parts; 90,000 more were not listed']);
+  const at = emlParse(ctx, B.emlAttachments(2_000));
   assert.deepEqual(at.limits, []);
+  assert.equal(at.names.length, 2_000);
 });
 
 test('eml: attachments are kept within INNER_MAX_BYTES decoded; past it listed, not decoded', () => {
@@ -424,11 +427,11 @@ async function report(bytes, name) {
 
 test('Node build: the hostile cases report in seconds and say what was not read', async () => {
   const cases = [
-    ['settings.reg', B.regKeys(100_000), /info .*the registry file was listed only in part.*90,000 more keys not listed/],
+    ['settings.reg', B.regKeys(100_000), /info .*the registry file was listed only in part.*98,000 more keys not listed/],
     ['Info.plist', B.bplistArrayLying(100), /medium .*the property list is damaged: part of it was not read/],
     ['shared.plist', B.bplistSharedRefs(30), /info .*the property list was read only in part.*named again by reference/],
     ['message.eml', B.emlMimeDepth(100_000), /info .*the message was read only in part.*nest more than 32 levels deep/],
-    ['attachments.eml', B.emlAttachments(100_000), /info .*the message was read only in part.*90,000 more were not listed/],
+    ['attachments.eml', B.emlAttachments(100_000), /info .*the message was read only in part.*8,000 more were not listed or analysed.*90,000 more were not listed/],
     ['holder.zip', B.zipStored([['Info.plist', B.bplistSharedRefs(30)]]), /info .*the property list was read only in part/],
     ['slides.ppt', B.pptBackwardsRecord(), null],
   ];

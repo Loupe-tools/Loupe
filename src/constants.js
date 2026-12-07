@@ -279,6 +279,21 @@ const PARSER_LIMITS = Object.freeze({
   AUTOIT_MAX_LISTED:               2_000,
   AUTOIT_MAX_MEMBERS:              2_000,
 
+  // ── E-mail (src/renderers/eml-renderer.js) ──────────────────
+  //   EML_MAX_MEMBERS    attachments listed (files inside for the
+  //                      contents scan, which analyses at most
+  //                      INNER_MAX_FILES, and rows of the view); past it
+  //                      the rest are counted and the findings say how
+  //                      many.
+  EML_MAX_MEMBERS:                 2_000,
+
+  // ── Registry files (src/renderers/reg-renderer.js) ──────────
+  //   REG_MAX_LISTED     keys, values, deletions and warnings about one
+  //                      key or value listed (each an indicator or a row
+  //                      the sidebar paints); past it the rest are
+  //                      counted and the findings say how many.
+  REG_MAX_LISTED:                  2_000,
+
   // ── Property lists (src/renderers/plist-renderer.js) ──────
   //   PLIST_TEXT_CHARS   characters of a binary property list written
   //                      as text (its text view), and of the strings an

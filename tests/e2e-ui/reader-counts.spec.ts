@@ -1,0 +1,129 @@
+// ════════════════════════════════════════════════════════════════════════════
+// reader-counts.spec.ts — hostile files for the readers that count, in the
+// page.
+//
+// The `.ppt` record walk, the binary plist reader, the e-mail MIME walk and
+// the `.reg` reader run on the page's thread (the view as well as the
+// analysis), where no timer can interrupt them: their own counts are the
+// only bound. Each file here, built by tests/helpers/reader-counts-builders.js
+// (inert, `.invalid` hosts), used to freeze the tab for seconds to forever
+// or crash it. Each must load and finish its contents scan with no long
+// pause of the page's thread (a 50 ms heartbeat's longest gap) and say what
+// it did not read. The times are printed (LOUPE_READER_TIMES=1).
+// ════════════════════════════════════════════════════════════════════════════
+
+import { test, expect, Page } from '@playwright/test';
+import * as path from 'node:path';
+import { gotoBundle, dumpFindings, REPO_ROOT } from '../helpers/playwright-helpers';
+
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const B = require(path.join(REPO_ROOT, 'tests/helpers/reader-counts-builders.js'));
+const LOG = !!process.env.LOUPE_READER_TIMES;
+// The page's thread is never held this long (the goal is under 1 s; the
+// margin is for a loaded machine). Before these counts: from 2 s to never.
+const MAX_GAP_MS = 5_000;
+
+async function settle(page: Page): Promise<void> {
+  await page.waitForFunction(() => {
+    const a = (window as any).app;
+    return !a._timelineLoadInFlight && !a._openInnerFileInFlight
+      && document.getElementById('loading')!.classList.contains('hidden');
+  }, null, { timeout: 120_000 });
+  await page.evaluate(() => (window as any).__loupeTest.waitForIdle());
+}
+
+// Drop the bytes, wait for the view and the contents scan; the time it
+// took and the longest gap of a 50 ms heartbeat meanwhile.
+async function load(page: Page, bytes: Uint8Array, name: string): Promise<{ ms: number, gap: number }> {
+  const b64 = Buffer.from(bytes).toString('base64');
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__hb = { last: performance.now(), max: 0 };
+    w.__hbTimer = setInterval(() => {
+      const t = performance.now();
+      if (t - w.__hb.last > w.__hb.max) w.__hb.max = t - w.__hb.last;
+      w.__hb.last = t;
+    }, 50);
+  });
+  const t0 = Date.now();
+  await page.evaluate(async ({ b64, name }) => {
+    const bin = atob(b64);
+    const u8 = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    const dt = new DataTransfer();
+    dt.items.add(new File([u8], name, { lastModified: 1 }));
+    for (const t of ['dragenter', 'dragover', 'drop']) {
+      window.dispatchEvent(new DragEvent(t, { bubbles: true, cancelable: true, dataTransfer: dt }));
+    }
+    await new Promise(r => setTimeout(r, 0));
+    await (window as any).__loupeTest.waitForIdle();
+  }, { b64, name });
+  await settle(page);
+  await page.waitForFunction(() => {
+    const f = (window as any).app.findings;
+    return !!f && (!f.inner || f.inner.state === 'done');
+  }, null, { timeout: 120_000 });
+  const ms = Date.now() - t0;
+  const gap = await page.evaluate(() => {
+    const w = window as any;
+    clearInterval(w.__hbTimer);
+    return Math.round(w.__hb.max);
+  });
+  if (LOG) console.log(`[reader-counts] ${name}: ${(bytes.length / 1024).toFixed(0)} KB, ${ms} ms, longest gap ${gap} ms`);
+  return { ms, gap };
+}
+
+const said = async (page: Page): Promise<string> => JSON.stringify((await dumpFindings(page)).iocs);
+
+test.describe('Hostile files for the readers that count, in the page', () => {
+  test.describe.configure({ timeout: 240_000 });
+  test.beforeEach(async ({ page }) => { await gotoBundle(page); });
+
+  test('.reg with 100,000 keys: listed to 2,000, the rest counted, said', async ({ page }) => {
+    const { gap } = await load(page, B.regKeys(100_000), 'settings.reg');
+    expect(gap).toBeLessThan(MAX_GAP_MS);
+    expect(await said(page)).toContain('98,000 more keys not listed (the listing stops at 2,000)');
+    await expect(page.locator('#page-container .plaintext-virtual')).toBeVisible();
+    await expect(page.locator('#page-container .plaintext-info').first()).toContainText('100000 key(s)');
+  });
+
+  test('binary plist whose array claims 2^38 items: read to its bytes, damage said', async ({ page }) => {
+    const { gap } = await load(page, B.bplistArrayLying(100), 'Info.plist');
+    expect(gap).toBeLessThan(MAX_GAP_MS);
+    expect(await said(page)).toContain('the property list is damaged: part of it was not read');
+  });
+
+  test('binary plist of 30 arrays that each hold the next twice: listed within its budget, said', async ({ page }) => {
+    const { gap } = await load(page, B.bplistSharedRefs(30), 'Info.plist');
+    expect(gap).toBeLessThan(MAX_GAP_MS);
+    expect(await said(page)).toContain('the property list was read only in part');
+    await expect(page.locator('#page-container .plist-tree')).toBeVisible();
+  });
+
+  test('a ZIP holding that plist: the member says it was read in part', async ({ page }) => {
+    const { gap } = await load(page, B.zipStored([['Info.plist', B.bplistSharedRefs(30)]]), 'holder.zip');
+    expect(gap).toBeLessThan(MAX_GAP_MS);
+    const f = await dumpFindings(page);
+    expect(f.inner!.items.map((i: any) => i.path)).toEqual(['Info.plist']);
+    expect(f.inner!.items[0].status).toBe('done');
+  });
+
+  test('e-mail with MIME parts nested 100,000 deep: stops at 32 levels, said', async ({ page }) => {
+    const { gap } = await load(page, B.emlMimeDepth(100_000), 'message.eml');
+    expect(gap).toBeLessThan(MAX_GAP_MS);
+    expect(await said(page)).toContain('nest more than 32 levels deep');
+  });
+
+  test('e-mail with 100,000 attachments: 2,000 listed, the walk stops at 10,000 parts, said', async ({ page }) => {
+    const { gap } = await load(page, B.emlAttachments(100_000), 'attachments.eml');
+    expect(gap).toBeLessThan(MAX_GAP_MS);
+    expect(await said(page)).toContain('attachments are listed up to 2,000; 8,000 more were not listed or analysed');
+    expect(await said(page)).toContain('the walk stops after 10,000 MIME parts; 90,000 more were not listed');
+  });
+
+  test('.ppt whose record length read signed goes back: the slide text is shown', async ({ page }) => {
+    const { gap } = await load(page, B.pptBackwardsRecord(), 'slides.ppt');
+    expect(gap).toBeLessThan(MAX_GAP_MS);
+    await expect(page.locator('#page-container .ppt-slide-content')).toContainText('Slide text before the record');
+  });
+});

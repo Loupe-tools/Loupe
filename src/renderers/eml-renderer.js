@@ -709,8 +709,8 @@ class EmlRenderer {
       attachments: [],
       // What the walk did not read (see _parseMultipart): parts past
       // MAX_ENTRIES, multipart bodies nested past MAX_DEPTH, attachments
-      // past INNER_MAX_BYTES of decoded bytes.
-      read: { parts: 0, notListed: 0, deep: 0, decoded: 0, notDecoded: 0 },
+      // past EML_MAX_MEMBERS or INNER_MAX_BYTES of decoded bytes.
+      read: { parts: 0, notListed: 0, deep: 0, decoded: 0, notDecoded: 0, membersNotListed: 0 },
     };
 
     // Decode subject if MIME-encoded
@@ -751,9 +751,11 @@ class EmlRenderer {
   // where no timer can stop it: a multipart body nested deeper than
   // MAX_DEPTH is not opened (each level splits the rest of the message
   // again, so a hundred thousand levels would be quadratic), the walk
-  // stops after MAX_ENTRIES parts in all, and attachments are decoded
-  // while the bytes decoded stay within INNER_MAX_BYTES (past it one is
-  // listed, not decoded). `email.read` counts what was not read.
+  // stops after MAX_ENTRIES parts in all, attachments are listed up to
+  // EML_MAX_MEMBERS (each is a file inside for the contents scan and a
+  // row of the view; past it they are counted) and decoded while the
+  // bytes decoded stay within INNER_MAX_BYTES (past it one is listed, not
+  // decoded). `email.read` counts what was not read.
   _parseMultipart(body, boundary, email, parentHeaders, depth) {
     const read = email.read;
     if (depth > PARSER_LIMITS.MAX_DEPTH) { read.deep++; return; }
@@ -799,6 +801,7 @@ class EmlRenderer {
       const ctRaw = partHeaders['content-type'] || '';
       const fnGuess = this._extractFilename(cd) || this._extractFilename(ctRaw) || '';
       if (pct.includes('ms-tnef') || /winmail\.dat/i.test(fnGuess) || /^(?=(.*?name=))\1.*winmail/im.test(ctRaw)) {
+        if (email.attachments.length >= PARSER_LIMITS.EML_MAX_MEMBERS) { read.membersNotListed++; continue; }
         const decoded = this._decodeWithin(partBody, cte, read);
         if (!decoded) { email.attachments.push({ filename: fnGuess || 'winmail.dat', size: 0, data: null, notDecoded: true }); continue; }
         const innerNames = this._extractTnefInnerNames(decoded);
@@ -814,6 +817,7 @@ class EmlRenderer {
 
       // Attachment
       if (cd.toLowerCase().includes('attachment') || (cd.toLowerCase().includes('filename'))) {
+        if (email.attachments.length >= PARSER_LIMITS.EML_MAX_MEMBERS) { read.membersNotListed++; continue; }
         const fn = this._extractFilename(cd) || this._extractFilename(partHeaders['content-type'] || '') || 'attachment';
         const decoded = this._decodeWithin(partBody, cte, read);
         email.attachments.push(decoded ? { filename: fn, size: decoded.length, data: decoded } : { filename: fn, size: 0, data: null, notDecoded: true });
@@ -827,6 +831,7 @@ class EmlRenderer {
         email.bodyText = this._decodeBody(partBody, cte);
       } else if (!pct.includes('text/')) {
         // Non-text inline = treat as attachment
+        if (email.attachments.length >= PARSER_LIMITS.EML_MAX_MEMBERS) { read.membersNotListed++; continue; }
         const fn = this._extractFilename(cd) || this._extractFilename(partHeaders['content-type'] || '') || 'inline-content';
         const decoded = this._decodeWithin(partBody, cte, read);
         email.attachments.push(decoded ? { filename: fn, size: decoded.length, data: decoded } : { filename: fn, size: 0, data: null, notDecoded: true });
@@ -853,6 +858,7 @@ class EmlRenderer {
     const n = (x) => x.toLocaleString('en-US');
     const out = [];
     if (r.deep) out.push(`its MIME parts nest more than ${PARSER_LIMITS.MAX_DEPTH} levels deep; ${n(r.deep)} multipart ${r.deep === 1 ? 'body' : 'bodies'} past that depth ${r.deep === 1 ? 'was' : 'were'} not opened`);
+    if (r.membersNotListed) out.push(`attachments are listed up to ${n(PARSER_LIMITS.EML_MAX_MEMBERS)}; ${n(r.membersNotListed)} more ${r.membersNotListed === 1 ? 'was' : 'were'} not listed or analysed`);
     if (r.notListed) out.push(`the walk stops after ${n(PARSER_LIMITS.MAX_ENTRIES)} MIME parts; ${n(r.notListed)} more ${r.notListed === 1 ? 'was' : 'were'} not listed`);
     if (r.notDecoded) out.push(`attachments are decoded up to ${n(PARSER_LIMITS.INNER_MAX_BYTES / (1024 * 1024))} MiB in all; ${n(r.notDecoded)} more ${r.notDecoded === 1 ? 'is' : 'are'} listed but not decoded`);
     return out;

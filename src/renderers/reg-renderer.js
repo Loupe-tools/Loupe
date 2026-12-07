@@ -49,18 +49,13 @@ class RegRenderer {
     // Registry key/value table
     if (analysis.keys.length) {
       const secH = document.createElement('div'); secH.className = 'hta-section-hdr';
-      secH.textContent = `Registry Keys (${analysis.keys.length}${analysis.keyCount > analysis.keys.length ? ' of ' + analysis.keyCount : ''})`;
+      // The listed keys; every line is in the source below.
+      const shown = analysis.keys.length;
+      secH.textContent = `Registry Keys (${shown < analysis.keyCount ? shown + ' of ' + analysis.keyCount : analysis.keyCount})`;
       wrap.appendChild(secH);
 
-      // The values of each path, grouped once (not a search of every
-      // value per key).
-      const valuesByPath = new Map();
-      for (const v of analysis.values) {
-        const list = valuesByPath.get(v.keyPath);
-        if (list) list.push(v); else valuesByPath.set(v.keyPath, [v]);
-      }
-
-      for (const key of analysis.keys) {
+      for (let ki = 0; ki < shown; ki++) {
+        const key = analysis.keys[ki];
         const keyDiv = document.createElement('div');
         keyDiv.style.cssText = 'margin:8px 0 2px 0;';
 
@@ -69,9 +64,9 @@ class RegRenderer {
         keyLabel.textContent = (key.isDeletion ? '🗑 DELETE: ' : '📁 ') + key.path;
         keyDiv.appendChild(keyLabel);
 
-        // Values under this key (and under every other section of the
-        // same path)
-        const keyValues = valuesByPath.get(key.path) || [];
+        // The values written under this section (listed by the parse; not
+        // a search of every value per key)
+        const keyValues = key.values || [];
         if (keyValues.length) {
           const tbl = document.createElement('table'); tbl.className = 'lnk-info-table';
           tbl.style.cssText = 'margin:0 0 0 16px;';
@@ -95,6 +90,11 @@ class RegRenderer {
 
         wrap.appendChild(keyDiv);
       }
+      if (analysis.keyCount > shown) {
+        const more = document.createElement('div'); more.className = 'plaintext-info';
+        more.textContent = `… ${(analysis.keyCount - shown).toLocaleString('en-US')} more keys not shown here; every line is in the source below`;
+        wrap.appendChild(more);
+      }
     }
 
     // Full source with line numbers
@@ -106,6 +106,15 @@ class RegRenderer {
     const srcInfo = document.createElement('div'); srcInfo.className = 'plaintext-info';
     srcInfo.textContent = `${lines.length} line${lines.length !== 1 ? 's' : ''}  ·  ${this._fmtBytes(bytes.length)}`;
     wrap.appendChild(srcInfo);
+
+    // A long source is shown in the virtual text view, which builds the
+    // rows on screen: a table row per line of a file of 100,000 keys is
+    // several hundred thousand elements for the browser to lay out.
+    if (lines.length > RENDER_LIMITS.MAX_TEXT_LINES_SMALL && typeof VirtualTextView === 'function') {
+      wrap.appendChild(RegRenderer._virtualSource(lfNormalize(text)));
+      wrap._rawText = lfNormalize(text);
+      return wrap;
+    }
 
     const scr = document.createElement('div'); scr.className = 'plaintext-scroll';
     const table = document.createElement('table'); table.className = 'plaintext-table';
@@ -164,7 +173,7 @@ class RegRenderer {
       severity: 'info',
     bucket: 'externalRefs' });
 
-    // What was not listed: past MAX_ENTRIES keys, values or warnings.
+    // What was not listed: past REG_MAX_LISTED keys, values or warnings.
     const notListed = RegRenderer.notListed(analysis);
     if (notListed.length) analysisIncomplete(f, 'the registry file was listed only in part', notListed.join('; '), 'info');
 
@@ -276,14 +285,14 @@ class RegRenderer {
 
   _analyze(text) {
     // Every line is read; keys, values and deletions are listed (and give
-    // indicators) up to MAX_ENTRIES each, the rest counted; a suspicious
-    // key or value past that still gives its warning, up to MAX_ENTRIES
-    // warnings. The counts are of the whole file.
+    // indicators) up to REG_MAX_LISTED each, the rest counted; a
+    // suspicious key or value past that still gives its warning, up to
+    // REG_MAX_LISTED warnings. The counts are of the whole file.
     const result = {
       keys: [], values: [], deletions: [], warnings: [],
       keyCount: 0, valueCount: 0, deletionCount: 0, warningsNotListed: 0,
     };
-    const MAX = PARSER_LIMITS.MAX_ENTRIES;
+    const MAX = PARSER_LIMITS.REG_MAX_LISTED;
     let lineWarnings = 0;
     const warn = (w) => {
       if (lineWarnings >= MAX) { result.warningsNotListed++; return; }
@@ -349,8 +358,8 @@ class RegRenderer {
         const isDeletion = keyMatch[1] === '-';
         const path = keyMatch[2];
         const isSuspicious = this._isSuspiciousKey(path);
-        currentKey = { path, isDeletion, isSuspicious, at: lineAt };
-        if (result.keyCount++ < MAX) result.keys.push(currentKey);
+        currentKey = { path, isDeletion, isSuspicious, at: lineAt, values: null };
+        if (result.keyCount++ < MAX) { currentKey.values = []; result.keys.push(currentKey); }
         if (isDeletion && result.deletionCount++ < MAX) result.deletions.push(path);
 
         if (isSuspicious) {
@@ -418,10 +427,12 @@ class RegRenderer {
           const isSuspicious = this._isSuspiciousValue(name, data, currentKey.path);
 
           if (result.valueCount++ < MAX) {
-            result.values.push({
+            const value = {
               keyPath: currentKey.path,
               name, type, data, isDeletion, isSuspicious, at: lineAt
-            });
+            };
+            result.values.push(value);
+            if (currentKey.values) currentKey.values.push(value);
           }
 
           if (isDeletion && result.deletionCount++ < MAX) {
@@ -471,10 +482,34 @@ class RegRenderer {
     return result;
   }
 
+  static _virtualSource(text) {
+    const all = text.split('\n');
+    const maxLines = RENDER_LIMITS.MAX_TEXT_LINES;
+    const count = Math.min(all.length, maxLines);
+    const lines = count === all.length ? all : all.slice(0, count);
+    const CHUNK = 2000;
+    let hasLongLine = false;
+    for (let i = 0; i < lines.length && !hasLongLine; i++) if (lines[i].length > CHUNK) hasLongLine = true;
+    const view = new VirtualTextView({
+      lines,
+      highlightedLines: null,
+      chunkSize: CHUNK,
+      hasLongLine,
+      maxLineCount: count,
+      detectedLang: null,
+      lineCount: all.length,
+      truncationMessage: all.length > maxLines ? `… truncated (${all.length - maxLines} more lines)` : '',
+      gutterDigits: String(Math.max(1, count)).length,
+      rawText: text,
+      wrap: false,
+    });
+    return view.rootEl;
+  }
+
   // What the listing left out, one sentence per kind.
   static notListed(a) {
     const n = (x) => x.toLocaleString('en-US');
-    const max = n(PARSER_LIMITS.MAX_ENTRIES);
+    const max = n(PARSER_LIMITS.REG_MAX_LISTED);
     const out = [];
     if (a.keyCount > a.keys.length) out.push(`${n(a.keyCount - a.keys.length)} more keys not listed (the listing stops at ${max})`);
     if (a.valueCount > a.values.length) out.push(`${n(a.valueCount - a.values.length)} more values not listed (the listing stops at ${max})`);
