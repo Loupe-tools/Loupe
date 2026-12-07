@@ -385,6 +385,41 @@ when it runs (`_scratchIndex`), not when it was built. `_scratchHide`
 keeps the scroll of every box, the focused element and its selection on
 the session (`s.view`); `_scratchShow` puts them back.
 
+A card is its head, its parameters, its output and its foot
+(`.sp-out-bar`), in that order, and nothing above the output changes
+once the card is built: the step's state (`.sp-step-status`) is on the
+left of the foot, under the output, and the selection actions
+(`.sp-selbar`, one row for the scratchpad, built once) take its place
+while the focused text area has a selection; the foot then sticks to
+the bottom of the column. `_scratchPaintResult` paints a step's state:
+a new value replaces the text in place (`_scratchShowValue` keeps the
+box while the kind of value is the same); without one (an error, a
+parameter it needs, waiting, not run yet) the last output stays,
+`is-stale`, read-only. A step a run will run again is stale from the
+moment the run is asked for (`_scratchRun`, or typing in a box before
+it): `ScratchRecipe.firstToRun` says which, `s.staleFrom` holds it until
+the run's `onStep` reaches each step, and `_scratchOutput` (Copy,
+Download, Open, Auto, the side panel) gives no value for those steps.
+The side panel is stale with them, and also when it lists the input
+and the input changed. One box is not stale while its own hand edit
+is run (`s.held`); any other change that replaces that run makes it
+stale too. A result shown again (an edit undone before its run reached
+the step) is written back into a text area that holds an edit. The
+selection actions, and the picker they open, go when their box
+goes stale. Every output box fits its text, 3 to 16 lines
+(`_scratchFit`): the box itself is set to its least height and its
+`scrollHeight` read, which lays the text out once, as showing it does;
+`scrollbar-gutter: stable` keeps its width, so the height that follows
+does not wrap it again. That happens after a pause in typing and when a
+run changes its text: then with every box the run changed, just before
+the next frame (`_scratchFitSoon`), so that all the new texts are laid
+out together and the run does not stop to paint after each step. Never
+on focus. A preview or hex dump holds its text in a block of its own
+(`.sp-pre-body`), so a new height does not lay it out again. The
+expand button and a height set with the resize grip are kept on the
+session by step id (`s.sizes`); a box painted while the scratchpad is
+off screen is fitted when it comes back (`s.fitLater`).
+
 ### Render-epoch contract
 
 `app._renderEpoch` is a monotonic counter fencing each renderer
@@ -2318,14 +2353,21 @@ edits.
    `ScratchOps.text(s, { note })` / `ScratchOps.bytes(b, { note, info })`;
    it may be `async`.
 2. Bad input throws `ScratchOps.fail('…')` with a message the analyst can
-   act on (what is wrong and where), never a bare exception.
+   act on (what is wrong and where), never a bare exception. A parameter
+   the operation cannot run without that is empty throws
+   `ScratchOps.need('a key', 'key')` instead (what it needs, the
+   parameter's key): `ScratchRecipe.run` reports it as `{ status:
+   'error', needs: true, param }`, the steps after it wait, and the view
+   outlines the field and does not count the step as failed. Only an
+   empty field is a need: a key that is not hex is a failure.
 3. Static only: transform the text, never evaluate it. A regular
    expression from a parameter goes through `userRegex` (it calls
    `safeRegex`); a regex of your own over the text must not backtrack
    (a single character class repeated, no nested quantifiers).
 4. Tests in `tests/unit/scratch-ops.test.js`: a round trip where there
    is an inverse, the tolerant inputs analysts paste, bad input → the
-   message, a large input. If the operation reads a layer the decoders
+   message, a large input. A text parameter that is empty by default
+   needs an entry in that file's `NEEDS_INPUT`. If the operation reads a layer the decoders
    produce, map that encoding in `ENCODING_OPS` (`src/scratch-recipe.js`)
    so Auto lays it down as this step; if a shape of text calls for it,
    add a hint in `hints()`.

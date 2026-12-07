@@ -38,6 +38,62 @@ test('a failed step says why and the steps after it wait', async () => {
   assert.equal(res[2].value, undefined);
 });
 
+test('a step that needs a parameter: an error with `needs`, and the steps after it wait', async () => {
+  const r = recipe('abc', [{ op: 'reverse' }, { op: 'xor' }, { op: 'reverse' }, { op: 'case' }]);
+  const res = await R.run(r);
+  assert.equal(res.map(x => x.status).join(), 'ok,error,waiting,waiting');
+  assert.equal(res[1].needs, true);
+  assert.equal(res[1].param, 'key');
+  assert.equal(res[1].error, 'Needs a key.');
+  assert.equal(res[1].value, undefined);
+  assert.equal(R.valueAt(r, res, 1), null);
+  assert.equal(res[2].waitingFor, 1);
+  assert.equal(res[3].waitingFor, 1);
+  assert.ok(!('needs' in res[2]) && !('needs' in res[0]));
+  // Filled in: it runs, and the flag goes with the error.
+  r.steps[1].params.key = '00';
+  const res2 = await R.run(r, res);
+  assert.equal(res2.map(x => x.status).join(), 'ok,ok,ok,ok');
+  assert.ok(!res2[1].needs);
+  // A real failure carries no flag.
+  r.steps[1].params.key = 'zz';
+  const res3 = await R.run(r, res2);
+  assert.equal(res3[1].status, 'error');
+  assert.ok(!res3[1].needs && !res3[1].param);
+  assert.equal(res3[2].status, 'waiting');
+  // Empty again: the result of the run before is not reused for it.
+  r.steps[1].params.key = '';
+  const res4 = await R.run(r, res3);
+  assert.equal(res4[1].needs, true);
+});
+
+test('only an OpError from need() is a need; any other error with the flag is a failure', async () => {
+  const r = recipe('abc', [{ op: 'fixed', params: { text: 'x' } }, { op: 'reverse' }]);
+  const def = O.BY_ID.get('fixed');
+  const orig = def.run;
+  try {
+    def.run = () => { const e = new Error('boom'); e.needs = true; e.param = 'key'; throw e; };
+    let res = await R.run(r);
+    assert.equal(res[0].status, 'error');
+    assert.ok(!res[0].needs);
+    assert.match(res[0].error, /This step failed: boom/);
+    def.run = () => { const e = new O.OpError('odd'); e.needs = 'yes'; throw e; };
+    res = await R.run(r);
+    assert.ok(!res[0].needs);
+    def.run = () => { const e = new O.OpError('Needs x.'); e.needs = true; e.param = { toString: () => 'key' }; throw e; };
+    res = await R.run(r);
+    assert.equal(res[0].needs, true);
+    assert.equal(res[0].param, null);
+    // need() inside a step on a selection, and with a hand edit: still a need.
+    def.run = orig;
+    const r2 = recipe('ab', [{ op: 'xor', scope: { start: 0, end: 1, text: 'a', mode: 'extract' } }]);
+    res = await R.run(r2);
+    assert.equal(res[0].needs, true);
+  } finally {
+    def.run = orig;
+  }
+});
+
 test('a disabled step passes its input on', async () => {
   const r = recipe('abc', [{ op: 'reverse', enabled: false }, { op: 'case', params: { to: 'upper' } }]);
   const res = await R.run(r);
@@ -71,6 +127,50 @@ test('unchanged steps are not run again; a change re-runs from that step on', as
   r.steps[0].params.join = '';
   const fourth = await R.run(r, third);
   assert.equal(fourth[2], third[2]);
+});
+
+test('firstToRun: the first step whose last result the next run does not keep', async () => {
+  const r = recipe('a,b,c', [{ op: 'split-join', params: { split: ',', join: '' } }, { op: 'case', params: { to: 'upper' } }, { op: 'reverse' }]);
+  assert.equal(R.firstToRun(r, []), 0, 'no results yet');
+  const first = await R.run(r);
+  assert.equal(R.firstToRun(r, first), 3, 'nothing changed');
+  r.steps[1].params.to = 'lower';
+  assert.equal(R.firstToRun(r, first), 1, 'a parameter');
+  r.steps[1].params.to = 'upper';
+  assert.equal(R.firstToRun(r, first), 3, 'changed back');
+  r.steps[2].enabled = false;
+  assert.equal(R.firstToRun(r, first), 2, 'turned off');
+  r.steps[2].enabled = true;
+  r.input = T('a,b,c');
+  assert.equal(R.firstToRun(r, first), 0, 'a new input, even with the same text');
+  const second = await R.run(r, first);
+  assert.equal(R.firstToRun(r, second), 3);
+  // A step the run has not reached yet holds the last run's result.
+  const part = second.slice();
+  part[2] = undefined;
+  assert.equal(R.firstToRun(r, part), 2);
+  // As the run does: the same answer whatever it keeps.
+  r.steps[2].enabled = false;
+  const k = R.firstToRun(r, second);
+  const third = await R.run(r, second);
+  assert.equal(k, 2);
+  assert.notEqual(third[2], second[2]);
+  assert.ok(third.slice(0, k).every((x, i) => x === second[i]));
+});
+
+test('firstToRun after a failure: the steps that wait are kept while they wait for the same step', async () => {
+  const r = recipe('abc', [{ op: 'case', params: { to: 'upper' } }, { op: 'xor', params: { key: '' } }, { op: 'reverse' }, { op: 'case', params: { to: 'lower' } }]);
+  const first = await R.run(r);
+  assert.equal(first[1].needs, true);
+  assert.equal(first[2].status, 'waiting');
+  assert.equal(R.firstToRun(r, first), 4, 'the need and the waits are its results');
+  // A run stopped after the failure, before the waits were written: the
+  // steps after it still hold older results, which are not theirs.
+  const older = first.slice();
+  older[2] = { status: 'ok', value: T('x'), sig: R.sig(r.steps[2]), inRef: T('x') };
+  assert.equal(R.firstToRun(r, older), 2);
+  r.steps[1].params.key = '41';
+  assert.equal(R.firstToRun(r, first), 1, 'the key is filled in');
 });
 
 test('a hand edit in the middle: later steps run on the edited text, and it can be undone', async () => {

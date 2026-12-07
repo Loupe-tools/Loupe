@@ -18,7 +18,11 @@
 // `run` gets its input as the type it asks for and returns text, bytes or
 // a value (which may carry `note`, a line shown under the step, and
 // `info`, structured detail such as XOR candidates). A bad input throws
-// `ScratchOps.fail(message)`: the message is what the analyst reads.
+// `ScratchOps.fail(message)`: the message is what the analyst reads. A
+// parameter the step cannot run without that is empty (no key, nothing
+// to find) throws `ScratchOps.need(what, key)` instead: the step is not
+// broken, it waits for the analyst, and the view says so without the
+// red of a failure.
 //
 // Static only. Nothing here runs the script it reads: every operation is
 // a fixed transformation of text or bytes. Loupe's own deobfuscators
@@ -36,6 +40,13 @@ const ScratchOps = (() => {
 
   class OpError extends Error {}
   const fail = (msg) => { throw new OpError(msg); };
+  // `what` the step needs ('a key'); `key` names the empty parameter.
+  const need = (what, key) => {
+    const e = new OpError('Needs ' + what + '.');
+    e.needs = true;
+    e.param = key || null;
+    throw e;
+  };
 
   const _enc = new TextEncoder();
   const utf8 = (s) => _enc.encode(s);
@@ -135,11 +146,12 @@ const ScratchOps = (() => {
     });
   }
 
-  // A key or IV typed by the analyst, in the format they chose.
-  function parseKey(str, format, what) {
+  // A key or IV typed by the analyst, in the format they chose. `param`
+  // is the parameter it was typed in.
+  function parseKey(str, format, what, param) {
     const s = String(str == null ? '' : str);
     const name = what || 'key';
-    if (!s.length) fail('Give a ' + name + '.');
+    if (!s.length) need((/^[aeiou]/i.test(name) ? 'an ' : 'a ') + name, param || 'key');
     switch (format) {
       case 'hex': {
         try { return hexDecode(s, false); } catch (e) { fail('The ' + name + ' is not hex: ' + e.message); }
@@ -1451,7 +1463,7 @@ const ScratchOps = (() => {
         { key: 'icase', label: 'ignore case', type: 'check', value: false },
       ],
       run(s, p) {
-        if (!p.find) fail('Say what to find.');
+        if (!p.find) need('something to find', 'find');
         const rep = unescapeField(p.with);
         if (p.regex) {
           const r = userRegex(p.find, 'g' + (p.icase ? 'i' : ''));
@@ -1490,7 +1502,7 @@ const ScratchOps = (() => {
       ],
       run(s, p) {
         const set = p.set === 'custom' ? unescapeField(p.chars) : p.set;
-        if (!set) fail('Say which characters to remove.');
+        if (!set) need('the characters to remove', 'chars');
         const drop = new Set(Array.from(set));
         let n = 0;
         const parts = [];
@@ -1515,7 +1527,7 @@ const ScratchOps = (() => {
       ],
       run(s, p) {
         const sep = unescapeField(p.split);
-        if (!sep) fail('Say what to split on.');
+        if (!sep) need('something to split on', 'split');
         return s.split(sep).join(unescapeField(p.join));
       },
     },
@@ -1612,6 +1624,7 @@ const ScratchOps = (() => {
         { key: 'which', label: 'Keep', type: 'select', value: 'longest', options: [['longest', 'the longest'], ['all', 'all, one per line'], ['first', 'the first']] },
       ],
       run(s, p) {
+        if (p.what === 'regex' && !p.pattern) need('a regular expression', 'pattern');
         const found = extract(s, p.what, p.what === 'base64' || p.what === 'hex' || p.what === 'quoted' ? p.min : 1, p.pattern);
         if (!found.length) fail('Nothing of that kind here' + (p.what === 'base64' || p.what === 'hex' ? ' at least ' + p.min + ' characters long' : '') + '.');
         if (p.which === 'first') return text(found[0], { note: found.length + ' found; the first is kept.' });
@@ -1626,7 +1639,7 @@ const ScratchOps = (() => {
       id: 'xor', label: 'XOR with a key', group: 'Crypto', input: 'bytes',
       help: 'The key repeats over the data.',
       params: [P.key(), P.keyFormat('hex')],
-      run(b, p) { return xorBytes(b, parseKey(p.key, p.keyFormat, 'key')); },
+      run(b, p) { return xorBytes(b, parseKey(p.key, p.keyFormat, 'key', 'key')); },
       summary: (p) => p.key ? 'key ' + String(p.key).slice(0, 32) + ' (' + p.keyFormat + ')' : '',
     },
     {
@@ -1651,7 +1664,7 @@ const ScratchOps = (() => {
     {
       id: 'rc4', label: 'RC4', group: 'Crypto', input: 'bytes',
       params: [P.key(), P.keyFormat('text')],
-      run(b, p) { return LoupeCipher.rc4(parseKey(p.key, p.keyFormat, 'key'), b); },
+      run(b, p) { return LoupeCipher.rc4(parseKey(p.key, p.keyFormat, 'key', 'key'), b); },
       summary: (p) => p.key ? 'key ' + String(p.key).slice(0, 32) : '',
     },
     {
@@ -1665,14 +1678,14 @@ const ScratchOps = (() => {
         { key: 'unpad', label: 'remove padding', type: 'check', value: true },
       ],
       run(b, p) {
-        const key = parseKey(p.key, p.keyFormat, 'key');
-        const iv = String(p.iv || '').length ? parseKey(p.iv, p.ivFormat, 'IV') : null;
+        const key = parseKey(p.key, p.keyFormat, 'key', 'key');
+        const iv = String(p.iv || '').length ? parseKey(p.iv, p.ivFormat, 'IV', 'iv') : null;
         try {
           switch (p.mode) {
             case 'ecb': return LoupeCipher.aesEcb(key, b, true, !p.unpad);
-            case 'ctr': if (!iv) fail('CTR needs the IV (the first counter block, 16 bytes).'); return LoupeCipher.aesCtr(key, b, iv);
+            case 'ctr': if (!iv) need('the IV: in CTR mode, the first counter block (16 bytes)', 'iv'); return LoupeCipher.aesCtr(key, b, iv);
             case 'gcm': {
-              if (!iv) fail('GCM needs the IV (the nonce, usually 12 bytes).');
+              if (!iv) need('the IV: in GCM mode, the nonce (usually 12 bytes)', 'iv');
               const r = LoupeCipher.aesGcmDecrypt(key, b, iv, { tagInData: true });
               return bytes(r.bytes, { note: r.tagOk ? 'The tag checks out.' : 'The tag does not match: wrong key or IV, or the last 16 bytes are not the tag.' });
             }
@@ -1807,7 +1820,7 @@ const ScratchOps = (() => {
   }
 
   return {
-    OPS, BY_ID, OpError, fail,
+    OPS, BY_ID, OpError, fail, need,
     text, bytes, isBytes, asText, asBytes, readsAsLatin1, sizeOf, view, textScore, looksUtf16,
     defaults, parseKey, indicators, scanText, decodedText, bytesToText,
     // Exposed for the recipe engine and the tests.

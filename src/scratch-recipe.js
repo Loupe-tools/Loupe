@@ -26,10 +26,13 @@
 // result per step:
 //
 //   { status: 'ok' | 'disabled' | 'error' | 'waiting',
-//     value, error, note, info, ms, sig, inRef }
+//     value, error, needs, param, note, info, ms, sig, inRef }
 //
 // A disabled step passes its input on. A failed step stops the chain:
-// the steps after it are 'waiting'. Results of `prev` (the last run) are
+// the steps after it are 'waiting'. A step that lacks a parameter it
+// cannot run without (`ScratchOps.need`) is an error with `needs: true`
+// and `param`, the empty parameter's key: it stops the chain the same
+// way, and the view shows it as unfinished rather than failed. Results of `prev` (the last run) are
 // reused while a step and its input are unchanged, so changing step 5
 // re-runs steps 5 onwards only.
 //
@@ -257,6 +260,33 @@ const ScratchRecipe = (() => {
 
   const now = () => (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
 
+  // A last result that a run keeps as it is: the same step on the same
+  // input (a waiting step is always looked at again).
+  function reusable(old, s, value) {
+    return !!old && old.sig === s && old.inRef === value && old.status !== 'waiting';
+  }
+
+  // The first step whose result in `prev` the next run of `recipe` cannot
+  // keep as it is (the step, its input or a step before it changed, or it
+  // has none), or the number of steps. From there on each step is run
+  // again, or waits again for a step before it that failed, until the
+  // run reaches it: what `prev` holds for it is not its result.
+  function firstToRun(recipe, prev) {
+    let value = recipe.input;
+    let blocked = -1;
+    for (let i = 0; i < recipe.steps.length; i++) {
+      const old = prev && prev[i];
+      if (blocked >= 0) {
+        if (old && old.status === 'waiting' && old.waitingFor === blocked) continue;
+        return i;
+      }
+      if (!reusable(old, sig(recipe.steps[i]), value)) return i;
+      if (old.status === 'error') blocked = i;
+      else value = old.value;
+    }
+    return recipe.steps.length;
+  }
+
   // Run the recipe. `prev` is the last run's results (reused where the
   // step and its input are unchanged). `opts.ctx` goes to the operations
   // (Auto's scanner); `opts.isCancelled()` stops the run between steps;
@@ -275,7 +305,7 @@ const ScratchRecipe = (() => {
       let res;
       if (blocked >= 0) {
         res = { status: 'waiting', waitingFor: blocked, sig: s, inRef: value };
-      } else if (old && old.sig === s && old.inRef === value && old.status !== 'waiting') {
+      } else if (reusable(old, s, value)) {
         res = old;
       } else if (!step.enabled) {
         res = { status: 'disabled', value, sig: s, inRef: value, ms: 0 };
@@ -290,8 +320,13 @@ const ScratchRecipe = (() => {
           res = { status: 'ok', value: out, sig: s, inRef: value, ms: Math.round(now() - t0) };
         } catch (e) {
           if (e && e.name === 'AbortError') throw e;
-          const msg = (e instanceof O().OpError) ? e.message : ('This step failed: ' + ((e && e.message) || String(e)));
+          const own = e instanceof O().OpError;
+          const msg = own ? e.message : ('This step failed: ' + ((e && e.message) || String(e)));
           res = { status: 'error', error: msg, sig: s, inRef: value, ms: Math.round(now() - t0) };
+          if (own && e.needs === true) {
+            res.needs = true;
+            res.param = typeof e.param === 'string' ? e.param : null;
+          }
         }
       }
       results.push(res);
@@ -576,6 +611,6 @@ const ScratchRecipe = (() => {
   return {
     create, addStep, removeStep, moveStep, indexOf, makeStep,
     diff, recordEdit, undoEdit, applyEdits,
-    run, runStep, valueAt, auto, hints, toJSON, fromJSON, sig,
+    run, runStep, firstToRun, valueAt, auto, hints, toJSON, fromJSON, sig,
   };
 })();

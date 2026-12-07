@@ -23,6 +23,18 @@ async function runText(op, value, params) { return O.asText(await run(op, value,
 async function fails(op, value, params, re) {
   await assert.rejects(() => run(op, value, params), (e) => {
     assert.ok(e instanceof O.OpError, 'an OpError, not ' + e);
+    assert.ok(!e.needs, op + ': a failure, not a parameter it needs: ' + e.message);
+    if (re) assert.match(e.message, re);
+    return true;
+  });
+}
+// The step lacks parameter `param`: `needs`, not a failure.
+async function needs(op, value, params, param, re) {
+  await assert.rejects(() => run(op, value, params), (e) => {
+    assert.ok(e instanceof O.OpError, 'an OpError, not ' + e);
+    assert.equal(e.needs, true, op + ': ' + e.message);
+    assert.equal(e.param, param, op);
+    assert.ok(O.BY_ID.get(op).params.some(p => p.key === param), op + ' has no parameter ' + param);
     if (re) assert.match(e.message, re);
     return true;
   });
@@ -38,6 +50,68 @@ test('every operation has an id, a label, a group, an input kind and a run funct
     assert.equal(typeof op.run, 'function', op.id);
     for (const p of op.params) assert.ok(p.key && ['text', 'select', 'number', 'check'].includes(p.type), op.id + '.' + p.key);
   }
+});
+
+// ── An empty required parameter ─────────────────────────────────────────
+
+// For each operation with a text parameter that is empty by default: an
+// input it works on once that parameter is filled in. An operation that
+// gains such a parameter has to be listed here.
+const NEEDS_INPUT = {
+  'unwrap-call': () => T('x = StrReverse("cba")'),
+  'replace': () => T('abc'),
+  'remove-chars': () => T('a^b'),
+  'split-join': () => T('a,b'),
+  'slice': () => T('a\nb'),
+  'extract': () => T('x = "QUJDREVGR0hJSktMTU5PUA=="'),
+  'xor': () => B([1, 2, 3, 4]),
+  'rc4': () => B([1, 2, 3, 4]),
+  'aes-decrypt': () => B(new Uint8Array(32)),
+};
+
+test('with its defaults, every operation either runs or needs one of its empty text parameters', async () => {
+  const listed = [];
+  for (const op of O.OPS) {
+    if (op.hidden) continue;
+    const empty = op.params.filter(p => p.type === 'text' && !p.hidden && p.value === '').map(p => p.key);
+    if (!empty.length) continue;
+    listed.push(op.id);
+    assert.ok(NEEDS_INPUT[op.id], op.id + ' has an empty text parameter: give it an input in NEEDS_INPUT');
+    try {
+      await run(op.id, NEEDS_INPUT[op.id]());
+    } catch (e) {
+      assert.ok(e instanceof O.OpError, op.id + ': ' + e);
+      assert.equal(e.needs, true, op.id + ' failed with its defaults: ' + e.message);
+      assert.ok(empty.includes(e.param), op.id + ' needs ' + e.param + ', which is not one of ' + empty);
+      assert.match(e.message, /^Needs .+\.$/);
+    }
+  }
+  assert.deepEqual(listed.sort(), Object.keys(NEEDS_INPUT).sort());
+});
+
+test('the empty required parameters, operation by operation', async () => {
+  // With their defaults.
+  await needs('xor', B([1, 2]), {}, 'key', /^Needs a key\.$/);
+  await needs('rc4', B([1, 2]), {}, 'key', /^Needs a key\.$/);
+  await needs('aes-decrypt', B(new Uint8Array(32)), {}, 'key', /^Needs a key\.$/);
+  await needs('replace', T('abc'), {}, 'find', /^Needs something to find\.$/);
+  // With another choice made that asks for the field.
+  await needs('extract', T('abc'), { what: 'regex' }, 'pattern', /regular expression/);
+  await needs('remove-chars', T('abc'), { set: 'custom' }, 'chars', /characters to remove/);
+  await needs('split-join', T('a,b'), { split: '' }, 'split', /split on/);
+  const key = '00'.repeat(16);
+  await needs('aes-decrypt', B(new Uint8Array(32)), { key, mode: 'ctr' }, 'iv', /IV/);
+  await needs('aes-decrypt', B(new Uint8Array(32)), { key, mode: 'gcm' }, 'iv', /IV/);
+  // An empty optional field runs.
+  assert.equal(await runText('replace', T('abc'), { find: 'b' }), 'ac');
+  assert.equal(await runText('unwrap-call', T('x = StrReverse("cba")')), 'x = "cba"');
+  // Filled in but wrong is a failure, not a need.
+  await fails('xor', B([1, 2]), { key: 'zz', keyFormat: 'hex' }, /not hex/);
+  await fails('extract', T('abc'), { what: 'regex', pattern: '(a+)+$' }, /very long time/);
+  await fails('aes-decrypt', B(new Uint8Array(32)), { key: '00' }, /./);
+  // A key of spaces is a key, in text; it is not hex.
+  assert.equal(toHex((await run('xor', B([0x20]), { key: ' ', keyFormat: 'text' })).bytes), '00');
+  await fails('xor', B([1]), { key: '  ', keyFormat: 'hex' }, /not hex/);
 });
 
 // ── Base64 ──────────────────────────────────────────────────────────────
@@ -203,7 +277,7 @@ test('find and replace: text, ignore case, regular expression with groups, escap
   assert.equal(await runText('replace', T('aXbxc'), { find: 'x', with: '-', icase: true }), 'a-b-c');
   assert.equal(await runText('replace', T('k1=v1;k2=v2'), { find: '(\\w+)=(\\w+)', with: '$2:$1', regex: true }), 'v1:k1;v2:k2');
   assert.equal(await runText('replace', T('a;b'), { find: ';', with: '\\n' }), 'a\nb');
-  await fails('replace', T('x'), { find: '' }, /what to find/);
+  await needs('replace', T('x'), { find: '' }, 'find', /something to find/);
   await fails('replace', T('x'), { find: '(a', regex: true }, /not accepted/);
   // A pattern that can backtrack without end is refused.
   await fails('replace', T('x'), { find: '(a+)+$', regex: true }, /very long time/);
@@ -214,7 +288,7 @@ test('remove characters: carets, backticks, both, or a set', async () => {
   assert.equal(await runText('remove-chars', T('In`v`o`k`e'), { set: '`' }), 'Invoke');
   assert.equal(await runText('remove-chars', T('^a`b'), { set: '^`' }), 'ab');
   assert.equal(await runText('remove-chars', T('a#b!c'), { set: 'custom', chars: '#!' }), 'abc');
-  await fails('remove-chars', T('x'), { set: 'custom', chars: '' }, /which characters/);
+  await needs('remove-chars', T('x'), { set: 'custom', chars: '' }, 'chars', /characters to remove/);
 });
 
 test('split and join, reverse, ROT13 / Caesar / ROT47, case, whitespace', async () => {
@@ -261,7 +335,7 @@ test('XOR with a key: text, hex, Base64 and decimal keys; a round trip', async (
     const x = await run('xor', B(plain), { key, keyFormat });
     assert.equal(await runText('xor', x, { key, keyFormat }), 'attack at dawn', keyFormat);
   }
-  await fails('xor', B(plain), { key: '' }, /Give a key/);
+  await needs('xor', B(plain), { key: '' }, 'key', /^Needs a key\.$/);
   await fails('xor', B(plain), { key: 'zz', keyFormat: 'hex' }, /key is not hex/);
   await fails('xor', B(plain), { key: '300', keyFormat: 'decimal' }, /0 to 255/);
 });
@@ -304,8 +378,8 @@ test('RC4 and AES (CBC, ECB, CTR, GCM) against OpenSSL', async () => {
   // Mistakes say what is wrong.
   await fails('aes-decrypt', B(ct('cbc', iv)), p('cbc', { key: 'abcd' }), /16, 24 or 32 bytes/);
   await fails('aes-decrypt', B([1, 2, 3]), p('cbc'), /whole number of 16-byte blocks/);
-  await fails('aes-decrypt', B(ct('ctr', iv)), p('ctr'), /CTR needs the IV/);
-  await fails('aes-decrypt', B(gct), p('gcm'), /GCM needs the IV/);
+  await needs('aes-decrypt', B(ct('ctr', iv)), p('ctr'), 'iv', /IV: in CTR mode/);
+  await needs('aes-decrypt', B(gct), p('gcm'), 'iv', /IV: in GCM mode/);
 });
 
 // ── Compression ─────────────────────────────────────────────────────────
