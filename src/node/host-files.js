@@ -13,7 +13,9 @@
 //   • Inside: the real path (every symlink and `..` resolved) must still be
 //     inside a root's real path. A link that leads out is refused.
 //   • It must be a regular file (not a directory, device, FIFO or socket)
-//     no larger than `maxBytes`.
+//     no larger than `maxBytes`. A directory is answered with what it
+//     holds (`listFolder`): names, sizes and kinds read with lstat, no
+//     link followed and nothing inside read.
 //   • It is opened without following a final symlink, and the opened file
 //     must be the one that was checked (same device and inode), so a file
 //     swapped between the check and the read is refused too.
@@ -84,6 +86,64 @@ const LoupeFiles = (() => {
     return null;
   }
 
+  // What a folder inside a root holds, for a reader choosing a file: its
+  // entries sorted by name, a file with its size, a folder marked, a link
+  // marked and not followed (nothing it points at is looked at), anything
+  // else named for what it is. At most LIST_SHOWN entries are written; the
+  // names read are bounded by LIST_READ and the rest only counted (up to
+  // LIST_COUNT). Names come from the disk and may come from a sample's
+  // archive: `q` fences each.
+  const LIST_SHOWN = 200;
+  const LIST_READ = 5000;
+  const LIST_COUNT = 1000000;
+  function listFolder(real, q) {
+    let dir;
+    try { dir = fs.opendirSync(real); } catch (e) { return 'Its entries cannot be read (' + (e && e.code ? e.code : 'error') + ').'; }
+    const names = [];
+    let total = 0;
+    let more = false;
+    try {
+      for (let d = dir.readSync(); d; d = dir.readSync()) {
+        total++;
+        if (names.length < LIST_READ) names.push({ name: d.name, link: d.isSymbolicLink(), dir: d.isDirectory(), file: d.isFile() });
+        if (total >= LIST_COUNT) { more = true; break; }
+      }
+    } catch (_) {
+      more = true;
+    } finally {
+      try { dir.closeSync(); } catch (_) { /* already closed */ }
+    }
+    if (!total) return 'It is empty.';
+    names.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    const files = names.filter(x => x.file).length;
+    const dirs = names.filter(x => x.dir).length;
+    const lines = [];
+    for (const x of names.slice(0, LIST_SHOWN)) {
+      let what;
+      if (x.link) what = 'link, not followed';
+      else if (x.dir) what = 'folder';
+      else if (x.file) {
+        let size = null;
+        try { size = fs.lstatSync(path.join(real, x.name)).size; } catch (_) { size = null; }
+        what = size == null ? 'file' : sizeOf(size);
+      } else what = 'not a regular file';
+      lines.push('- ' + q(x.name) + ' — ' + what);
+    }
+    const read = names.length < total ? ' (the first ' + LIST_READ.toLocaleString('en-US') + ' read, sorted)' : '';
+    let head = 'It holds ' + (more ? 'more than ' : '') + total.toLocaleString('en-US') + ' entr' + (total === 1 ? 'y' : 'ies')
+      + (names.length === total ? ': ' + files + ' file' + (files === 1 ? '' : 's') + ', ' + dirs + ' folder' + (dirs === 1 ? '' : 's') : '')
+      + '. Give the path of a file in it to analyse that file; a file inside another is reached by id, not by path.';
+    const rest = total - lines.length;
+    return head + '\n\n' + lines.join('\n') + (rest > 0 ? '\n- and ' + (more ? 'more than ' : '') + rest.toLocaleString('en-US')
+      + ' more' + read + '.' : '') + '\n';
+  }
+
+  function sizeOf(n) {
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (Math.round(n / 102.4) / 10).toFixed(1) + ' KB';
+    return (Math.round(n / 104857.6) / 10).toFixed(1) + ' MB';
+  }
+
   // `input` as an absolute path, without touching the disk: relative paths
   // are taken from the first root.
   function absolute(roots, input) {
@@ -136,9 +196,8 @@ const LoupeFiles = (() => {
     }
     const st = fs.statSync(real);
     if (st.isDirectory()) {
-      const near = nearby(real, '');
-      throw new FileError('notfile', q(abs) + ' is a folder, not a file. Give the path of a file in it'
-        + (near.length ? ' (for example ' + near.slice(0, 5).map(q).join(', ') + ')' : '') + '.');
+      const e = new FileError('folder', q(abs) + ' is a folder, not a file. ' + listFolder(real, q));
+      throw e;
     }
     if (!st.isFile()) throw new FileError('notfile', q(abs) + ' is not a regular file (a device, pipe or socket); the server reads only regular files.');
     return { real, display: abs, root: root.abs, stat: st, quote: q };

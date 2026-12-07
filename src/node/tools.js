@@ -45,6 +45,8 @@ const LoupeTools = (() => {
     const num = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
     class ToolError extends Error {}
+    // Not an error: the answer to opening a folder is what it holds.
+    class FolderAnswer extends Error {}
 
     // ── Reports ──────────────────────────────────────────────────────────
 
@@ -54,6 +56,8 @@ const LoupeTools = (() => {
         loc = LoupeFiles.locate(roots, args.path, (p) => code(p));
       } catch (e) {
         if (!(e instanceof LoupeFiles.FileError)) throw e;
+        // A folder: what it holds, as the answer (loupe_open) or the error.
+        if (e.code === 'folder') throw new (args.folderOk ? FolderAnswer : ToolError)(e.message);
         // A file analysed before and gone since: its report still answers.
         const gone = e.code === 'missing' && analyser.cachedByDisplay(LoupeFiles.absolute(roots, args.path));
         if (!gone) throw new ToolError(e.message);
@@ -196,7 +200,28 @@ const LoupeTools = (() => {
           additionalProperties: false,
         },
         async run(args) {
-          const { ent, report, notes } = await reportOf(args, args.refresh);
+          let got;
+          try {
+            got = await reportOf(Object.assign({}, args, { folderOk: true }), args.refresh);
+          } catch (e) {
+            if (e instanceof FolderAnswer) {
+              // Whole lines (one entry each), as many as max_chars holds.
+              const max = args.max_chars || 8000;
+              const end = '- (cut to fit max_chars; call again with a larger one.)\n';
+              let t = NOTE + '\n\n' + e.message;
+              if (t.length > max) {
+                let kept = '';
+                for (const line of t.split('\n')) {
+                  if (kept.length + line.length + 1 > max - end.length) break;
+                  kept += line + '\n';
+                }
+                t = kept + end;
+              }
+              return t;
+            }
+            throw e;
+          }
+          const { ent, report, notes } = got;
           const pre = head(ent, notes);
           const next = ['**Next.** ' + (report.root.children.length
             ? 'Follow an id from the Why list or the tree with loupe_artifact (its findings, indicators, facts and the start of its text). '
