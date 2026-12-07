@@ -2,19 +2,176 @@
 
 [Loupe wiki](../README.md) › [FEATURES.md](../../FEATURES.md)
 
-| Capability | What you get |
+What Loupe does with every file, whatever its format. It works out what the file is, reads it in several ways, and gives one verdict with the reasons for it.
+
+```mermaid
+flowchart LR
+  F["A file"] --> K["What it is<br/>from its bytes"]
+  K --> A["Format analyser"]
+  K --> Y["YARA rules"]
+  K --> D["Decoders"]
+  K --> C["Files inside"]
+  K --> N["Parts not read"]
+  A --> V["Verdict<br/>the worst evidence"]
+  Y --> V
+  D --> V
+  C --> V
+  N --> V
+```
+
+## How a verdict comes about
+
+The [verdict](glossary.md) is `low`, `medium`, `high` or `critical`: the highest rating that any one piece of evidence gives.
+
+| Evidence | Rates the file |
 |---|---|
-| **Risk assessment** | Colour-coded risk bar (low / medium / high / critical) that names what put the file there: the top finding, YARA rule, decoded payload or file inside, with the rest in the tooltip and in the Summary report. The verdict is recomputed whenever evidence changes, so the bar, the binary verdict band and the exports always agree, and a rescan that drops a rule lowers it. |
-| **Looks inside containers** | An email is as bad as its worst attachment, an archive as its worst member, a pile of dropped files as its worst file. Loupe analyses each file inside in the background and shows its verdict and the reason on its row, with a tally above the listing (`2 critical · 1 high · 9 nothing found`). The container's verdict names the file that set it, through every level: `INV-2291.zip › INV-2291.docm: VBA macro downloads a file to disk`. Covers dropped files and folders, ZIP / TAR / GZ, ISO, CAB, stored RAR entries, `.eml` / `.msg` attachments, PDF attachments, OneNote embedded files, OLE objects and packages in RTF and Office files, what a JAR / WAR / EAR bundles besides its classes (the classes it reads itself, for what each does), the files an MSI carries (custom-action binaries and scripts, icons) and the files in a PKG, three levels deep, including ZIPs whose password Loupe guesses or you type. An installer's payload (an MSI's embedded cabinet, a PKG's `Payload`) is the program it installs: it is listed but not analysed file by file, and its row says so. 7z members are unpacked and analysed (Copy, LZMA, LZMA2, BZip2, Deflate and the BCJ / BCJ2 / ARM / ARMT / ARM64 / PPC / SPARC / IA64 / Delta filters; a solid block is decoded once, in archive order); a 7z member packed with a method Loupe lacks (PPMd, zstd, RISC-V) or encrypted, compressed RAR members and LZX / Quantum CAB members are listed as "not analysed" with the reason, and the container's verdict says its analysis is incomplete. A member that is a byte-for-byte copy of a file it is inside is listed and not analysed again. A file inside that will not come out (its data is damaged) or whose analysis failed makes the container medium. Browser extensions, npm packages and MSIX / APPX packages list their files too, so the package's verdict covers its scripts, pages and binaries and not only its manifest; their code is reached first when a package has more files than the scan takes. In Flat view the Verdict column sorts the worst files to the top; the Summary lists every file with its verdict and gives the detail of the ones that set the verdict (a macro document's source, an attachment's script). Logs and tables are analysed too, by what their bytes hold: a CSV for formula injection, an event log for its events, a capture for its traffic, any of them for the rules and indicators in its text, so a payload under a `.log` or `.csv` name rates as what it is. The files a Timeline shows are analysed the same way (see [Timeline](timeline.md)). A file past the scan's limits says "not analysed" rather than looking clean. |
-| **Damaged and ambiguous files** | A file Loupe fails to read never comes out cleaner than one it read. When an analyser recognises a format and then loses part of it (the structure will not parse, a parser throws or times out, the file is past the size limit for its format, a stream or a container will not open, an encrypted document, a file inside that will not come out, the decoders, YARA or the indicator sweep stopped at their deadline, which a file built to make them slow can reach: the work is reported, not run again on the page's thread where it would freeze the tab), the file says **Analysis incomplete** and what could not be read: medium for a format that can carry active content (documents, archives, programs, installers, email), a note for one that cannot (images, tables, logs). The verdict bar, the Summary, the report (`analysis.status: incomplete`) and a container's row for that file all say it, never "nothing found". A ZIP-family file (ZIP, Office Open XML, OpenDocument, JAR / WAR, MSIX / APPX, XPI) is read the way the programs that open it read it: one cut short or whose central directory is gone or broken is rebuilt from its local headers, as Word's repair, 7-Zip and WinRAR do, keeping what is left of an entry cut short, and analysed for what it is (a damaged `.docm` gets its macro analysis); data before the archive (a launcher script, an image, junk) is shown as such and the archive analysed by its content; an archive appended to a program or a document is analysed as a file inside it; a second archive in the file (7-Zip shows the first, Explorer, Java and most libraries the last), entries the central directory does not list (what streaming readers extract) and the other copies of a name given twice are analysed too, and the finding says which reader sees what. Headers that disagree, overlapping entries and bytes after the archive are named. Streaming readers (Java's `ZipInputStream`, unpackers and mail gateways that read an archive as it arrives) are modelled too: an entry whose deflate stream ends before the size the central directory gives, or whose local header gives another size, and what such a reader then finds behind it, are analysed. So are the names JSZip files as one (`./a` and `a`), a second central directory other readers use (a Zip64 end record that disagrees with the plain one, an end record whose offset and size point at different directories), and a Unicode Path field that renames an entry for 7-Zip, WinRAR and unzip. A ZIP appended to any other format (a RAR, 7-Zip or CAB archive, a disk image, a shortcut, a PDF, a program) is analysed as a file inside it, since Explorer, Python, Java and unzip open it when the file is named `.zip`. A file cut short says so in its own terms: a program whose sections run past its end, a disk image without its volume, a PDF with no end-of-file marker after its last object, a shortcut, a OneNote file, a compiled AppleScript, an installer package, a tar or gzip stream (a gzip checksum that does not match), a WebAssembly module, an email whose last part has no closing boundary, an event log or an image (notes, since they run nothing). A compound file (`.doc`, `.xls`, `.ppt`, `.msg`, `.msi`) is read past header counts Office ignores (a FAT sector count that disagrees with the DIFAT, a mini-stream cutoff that is not 4,096); one with streams cut short, a damaged root entry or a directory that will not read is marked incomplete, and a VBA project is carved from the bytes of a document whose directory is lost. A spreadsheet's broken deflate streams are replaced before the spreadsheet reader sees them (it would otherwise loop forever). |
-| **Office documents saved as text** | Word opens a flat OPC package (`<pkg:package>`, an "XML Document"), Word 2003 XML (`<w:wordDocument>`) and a single-file web page (MHT) saved as `.doc`, and each can carry a VBA project (a base64 part, or an ActiveMime `editdata.mso` blob). Loupe lists their binary parts as files inside, unpacking ActiveMime to its compound file, so the VBA project is analysed as a `.docm`'s is, whatever the file is named. Text under a `.doc`, `.xls`, `.ppt` or `.msg` name (an HTML or MHT page, a TSV export) is read for what it is, not as a broken compound file; a Word document from before Word 97 (Word for Windows 1 / 2, Word for DOS), which cannot hold VBA, is a note. A binary workbook (`.xlsb`) is detected by its parts and read as a workbook, its VBA project included, under any name. |
-| **YARA rule engine** | Nearly 600 default rules covering scripts, documents, binaries, archives, and network indicators; auto-scans every file on load. Drag any `.yar` file onto Loupe to extend detection — rules are validated, saved locally, and rescans are instant. |
-| **Content-based detection** | A file is identified by its bytes, so a sample named by hash, or with the wrong extension, gets the same renderer, verdict, indicators and report as one with its proper name. Covers every binary and container format plus emails, installers, scriptlets, shortcuts and AppleScript / JXA; plain JSON and unsigned browser-extension ZIPs still need their extension. |
-| **File hashes** | MD5, SHA-1, SHA-256 computed in-browser with one-click VirusTotal lookup. |
-| **Document search** | In-toolbar search with match highlighting, match counter, `Enter`/`Shift+Enter` navigation (`F` to focus). |
-| **Recursive deobfuscation** | Peels nested Base64, hex, Base32, gzip, zlib, deflate, and single-byte XOR, plus common PowerShell, JavaScript, Bash, Python, and PHP obfuscation (string joins, char-code chains, quote-splitting, wildcard cmdlets, packer wrappers, `eval` decoder onions). The sidebar shows each layer with a size delta. Wrapped Base64, hex, and Base32 in email, PEM, or here-strings decode the same as a single block. A run of hex, Base64 (either alphabet), Base32 or a byte array is kept on what it decodes to, whatever its surroundings: a gzip or zlib stream that inflates cleanly to text or a known format, or an executable's, archive's or document's magic (hex of gzip of a script as a whole file, URL-safe Base64 of gzip, a byte array of a PE). Also read: a whole file of Base32, reversed Base64, and the ABI-encoded string an `eth_call` answers (the next stage of EtherHiding loaders). An HTTP exchange saved as text (request and response heads before the body) is evaluated as written and once more with its heads blanked, so a script the heads would hide comes back and a head that is itself code still counts; the second reading is the file's own text only, made last on what is left of the budgets, and when nothing is left the analysis says it was not made. A gzip or zlib stream cut short gives what it holds up to the cut and says so; a stream inside a stream is inflated in turn. TypeScript is named, not evaluated (shapes JavaScript cannot have: `import type X from`, `interface X {`, typed declarations). Microsoft Script Encoder files (`.vbe`, `.jse`, `VBScript.Encode` / `JScript.Encode` blocks) are decoded, and what they hold is deobfuscated in turn. |
-| **VBScript, VBA and JScript deobfuscation** | `.vbs`, `.vbe`, `.wsf`, `.hta`, `.js` / `.jse` droppers and the macros of Office and OpenDocument files are run through an evaluator of their string expressions, never the script itself: `Chr()` / `ChrW(&H..)` with arithmetic inside, `&` and `+` glue, `StrReverse`, `Replace`, `Mid` / `Left` / `Right`, `Split` / `Join`, strings folded through variables and `Const`, the script's own decoder functions (a loop that XORs or subtracts a key, a hex decoder in another macro module), MSXML `bin.base64` with `ADODB.Stream`, `CallByName`; in JScript `String.fromCharCode`, `split('').reverse().join('')`, `replace`, escapes, `unescape` / `atob`, string tables read through a decoder (javascript-obfuscator), `new ActiveXObject` with a built name. The code an `Execute` / `ExecuteGlobal` / `Eval` / `eval` / `Function` / `setTimeout` / `document.write` would run is read as the next layer, as deep as it goes. The finding is the script with every string it resolved written as a literal and each `Execute` replaced by the code it runs; each layer is a layer of its own (Load for analysis, the layer picker, the report's `@decoded:` nodes). Anything that cannot be known (`Environ`, a file read, a COM object's answer) stays as the script wrote it. A script is only reported when the evaluation reveals something its text does not show (an indicator, a shell, a COM object such as `WScript.Shell`); ordinary string building is not. JavaScript is evaluated whatever the file was sniffed as (a dropper whose first lines look like bash or VBScript, a `.js` read as plain text) when its parser reads it as JavaScript and it shows nothing only another language writes (C# or Java declarations, `#include`, typed names: C# and Java written with `var` read as JavaScript but compute something else), and its size is counted in code, so a dropper padded with a megabyte of comments or a decoder over a long literal still runs. A loop that waits for a download or runs on and on is cut short and the script goes on after it. Code that runs only on a condition the script cannot know (a branch, a `catch`, a loop's pass, `c ? a : b`, `x \|\| y`) is run both ways, and a value it leaves different is shown only where every way agrees; javascript-obfuscator's self-defending string tables (its medium preset) come back. When an evaluation of a script that looks like a dropper stops before the end, or is skipped for its size, without anything to show, the analysis says that part was not read. A macro's findings say they came from the macros. |
-| **Decoded-payload YARA** | Each decoded layer is scanned again with rules tagged for decoded payloads. Matches show as chips on that layer. They add evidence; they never hide a finding. |
-| **Deobfuscated script view** | When a dropper splits one payload across several encodings, Loupe stitches the decoded pieces back into one script at the top of Deobfuscation. Indicators that only appear after stitching are marked in the sidebar and in STIX / MISP exports. Click **Analyse Deobfuscated Script** to open that script on its own. Very large reconstructions are marked truncated. |
-| **Decode selection** | Click-drag any text to get a **🔍 Decode selection** chip. It runs a deeper decode on just that selection, including multi-byte XOR. |
-| **Document metadata** | Author, title, dates, and revision count. |
+| What the format's analyser found | As that format's page says: [documents](documents-and-office.md), [programs](native-binaries.md), [scripts and web pages](scripts-java-web-images.md) |
+| A [YARA rule](#yara-rules) that matched | At the rule's severity |
+| A [decoded layer](#encoded-content) | At the layer's severity |
+| A [file inside](#files-inside-files) | At that file's own verdict |
+| A [part Loupe could not read](#damaged-and-ambiguous-files) | At medium, or not at all |
+
+- **The risk bar** at the top of the sidebar has the verdict's colour and names the top reason: `CRITICAL — invoice.docm: Macro runs automatically (AutoOpen) in ThisDocument`.
+- Its tooltip lists the other reasons, and so does the [Summary](exports.md).
+- With nothing found it reads `No threats detected`, or names what could not be read.
+- The verdict is worked out again whenever the evidence changes, so a rescan without a rule can lower it.
+- The bar, a program's verdict band and the exports always agree.
+- An analyser weighs its detections together, so one `high` detection does not always make the file `high`.
+- Rows of severity `info` are notes. They never change the verdict.
+
+## What a file is
+
+- Loupe identifies a file by its bytes. A sample named by its hash, or given the wrong extension, gets the same view, verdict, indicators and report as one with its proper name.
+- That holds for every binary and container format, and for emails, installers, scriptlets, shortcuts and AppleScript.
+- Three kinds have no telltale bytes and go by their name: CSV and TSV tables, JSON, and a browser extension packed as an unsigned ZIP.
+- A script or a web page under a `.csv` or `.log` name is analysed as what it is.
+- The formats are listed on [Supported formats](supported-formats.md).
+
+### Office documents saved as text
+
+Word opens three text forms of a document and runs the macros they carry: a flat OPC package (an "XML Document"), Word 2003 XML, and a single-file web page (MHT) saved as `.doc`.
+
+- Loupe lists their binary parts as files inside, so a VBA project is analysed as a `.docm`'s is, whatever the file is named.
+- Text under a `.doc`, `.xls`, `.ppt` or `.msg` name, such as a web page or a TSV export, is read for what it is, not as a broken Office file.
+- A binary workbook (`.xlsb`) is recognised by its parts under any name.
+- A Word document from before Word 97 cannot hold VBA. Its text is scanned and a note says so.
+
+## Files inside files
+
+A [container](glossary.md) is rated at least as high as the worst file inside it: an email as its worst attachment, an archive as its worst member. The contents scan analyses each file inside in the background, by its bytes, and follows containers inside containers.
+
+| Container | Files inside |
+|---|---|
+| Dropped files and folders | Every file |
+| Archives: ZIP, 7z, TAR, GZ, ISO, CAB, RAR | The members Loupe can unpack: see [Archive drill-down](archives.md) |
+| Email: `.eml`, `.msg` | Attachments |
+| PDF, OneNote, RTF and Office documents | Attachments, embedded files, OLE objects |
+| JAR, MSI, PKG, MSIX / APPX, browser extensions, npm packages | The files they carry |
+| Programs | [What a program carries](what-a-program-carries.md) |
+| A [Timeline](timeline.md) | The logs and tables it shows |
+
+What you see:
+
+- **A verdict on each row**, with its reason.
+- **A tally above the listing**: `2 critical · 1 high · 9 nothing found`.
+- **The container's verdict names the file** that set it, through every level: `invoice.zip › invoice.docm: Macro runs automatically (AutoOpen) in ThisDocument`.
+- **📋 Flat** view has a **Verdict** column that sorts the worst files to the top.
+- Logs and tables are analysed like any other file: a CSV for formula injection, an event log for its events, a capture for its traffic.
+
+A file that is not analysed never looks clean. Its row says "not analysed" and why:
+
+| The file inside | What its container says |
+|---|---|
+| Is damaged and will not come out, or its analysis failed | Analysis incomplete, at medium |
+| Is encrypted, packed in a way Loupe does not unpack, or took too long | Analysis incomplete, as a note |
+| Is too large, nested too deep, or past another of the scan's [limits](../security/parser-limits.md) | Nothing more. Open the file to analyse it. |
+| Is the program an MSI or a PKG installs | Nothing more. It is listed, not analysed file by file. |
+| Has the same bytes as a file it is inside | Nothing more. It is not analysed again. |
+
+## Damaged and ambiguous files
+
+**A file Loupe fails to read never looks cleaner than one it read.** When part of a file cannot be read, the file says **Analysis incomplete** and names the part. That happens when:
+
+- The format's structure will not parse.
+- The format's analyser fails, runs out of time, or the file is over the size limit for its format. Loupe then shows the file as text or a hex dump.
+- A stream or a container will not open, a document is encrypted, or a file inside will not come out.
+- The YARA rules, the decoders or the indicator sweep reach their time limit. That is `medium` for any format.
+- The file is cut short: it ends before its own structure does.
+
+Otherwise the severity goes by the format, as a rule:
+
+| The format | Severity |
+|---|---|
+| Can carry active content: documents, archives, programs, installers, email | `medium` |
+| Cannot: images, tables, logs | `info`, a note |
+
+The risk bar, the Summary, the report (`analysis.status: incomplete`) and the file's row in a container all say it. None of them says "nothing found".
+
+### A ZIP as its readers see it
+
+Programs that open a ZIP do not agree on what it holds. Loupe reads it as each of them does and analyses what any of them would show. The same goes for the formats built on ZIP: Office and OpenDocument files, JAR, MSIX / APPX, XPI.
+
+| The file | What Loupe does |
+|---|---|
+| Cut short, or its list of entries (the central directory) is gone or broken | Rebuilds it from each entry's own header, as repair tools do: a damaged `.docm` still gets its macro analysis |
+| Data before the archive: a launcher script, an image, junk | Shows the data as such and analyses the archive by its content |
+| A ZIP appended to another format: a program, a PDF, a RAR, a disk image | Analyses the ZIP as a file inside |
+| A second archive in the same file | Analyses both, and says which reader sees which |
+| Entries the list leaves out, or a name given twice | Analyses the hidden entries and every copy |
+| An entry that a streaming reader, such as a mail gateway, reads as other bytes | Analyses that reading too |
+
+- Headers that disagree, overlapping entries and bytes after the archive are named as detections.
+- What only another reader shows is listed as a file of its own: [Archive drill-down](archives.md) has the names.
+
+### Other damaged files
+
+- **Cut short.** Programs, disk images, PDFs, installer packages, tar and gzip streams, emails and more each say so in their own terms. For an event log or an image it is a note.
+- **Old Office files** (`.doc`, `.xls`, `.ppt`, `.msg`, `.msi`) are read past header values that Office ignores. When a document's directory is lost, its VBA project is still recovered from the bytes.
+
+## YARA rules
+
+- Loupe ships nearly 600 [YARA rules](glossary.md) for scripts, documents, programs, archives and network indicators.
+- Every file is scanned when it opens, and so is every file inside a container.
+- A match is a row under **Detections** and lifts the verdict to the rule's severity.
+- **Your own rules.** Open the YARA dialog (`Y`) and drop a `.yar` file on it, or use **Rules** › **📂 Upload .yar file…**. The rules are validated first and saved in your browser.
+- **Run scan**, in the dialog, scans the open file again.
+- Each decoded layer is scanned too, with the rules made for decoded content. Matches show as chips on the layer. They add evidence and never hide a finding.
+
+## Encoded content
+
+Loupe decodes what a file hides, then decodes the result again. Each step is a [decoded layer](glossary.md).
+
+| Kind | What is decoded |
+|---|---|
+| Encodings | Base64 in either alphabet, hex, Base32, byte arrays, reversed Base64 |
+| Compression | gzip, zlib, deflate, also a stream inside a stream |
+| XOR | A single-byte key |
+| Script obfuscation | PowerShell, JavaScript, Bash, Python and PHP: string joins, char-code chains, split quotes, wildcard cmdlets, packer wrappers, layers of `eval` |
+| Microsoft Script Encoder | `.vbe`, `.jse` and `VBScript.Encode` / `JScript.Encode` blocks |
+
+Base64, hex or Base32 wrapped over many lines (in an email, a PEM block, a here-string) decodes like one block.
+
+What you see, in the sidebar's **Deobfuscation** section:
+
+- **A card for each finding**: its chain of layers, its size before and after, the indicators found in it. **▶ Load for analysis** opens a layer as a file of its own.
+- **🧩 Deobfuscated Script**, when a dropper splits one payload over several encodings: the decoded pieces stitched back into one script. **▶ Analyse Deobfuscated Script** opens it.
+- Indicators that only appear after stitching are marked in the sidebar and in the STIX and MISP exports.
+- **🔍 Decode selection** appears when you select text. It decodes just the selection, and tries harder: multi-byte XOR included.
+
+## Script deobfuscation
+
+Loupe works out the strings a script builds without running the script. This section is about VBScript, VBA and JScript; PowerShell and cmd.exe are on [IOC extraction](ioc-extraction.md).
+
+- **Which scripts.** `.vbs`, `.vbe`, `.wsf`, `.hta`, `.js` and `.jse` files, and the macros of Office and OpenDocument files. TypeScript is named, not evaluated.
+- **What you get.** The script with every string it resolved written out, those from its own decoder functions included, and each `Execute` or `eval` replaced by the code it would run. That code is the next decoded layer, read the same way.
+- **What stays.** A value that cannot be known without running the script (an environment variable, a file's content, a COM object's answer) is left as written.
+- **When it is reported.** Only when this reveals something the text does not show: an indicator, a shell, a COM object such as `WScript.Shell`.
+- **When it stops.** The work is [limited](../security/script-evaluator-limits.md). If it stops early on a script that looks like a dropper, with nothing to show, a note says that part was not read.
+
+## Also for every file
+
+| Feature | What you get |
+|---|---|
+| File hashes | MD5, SHA-1 and SHA-256, computed in the browser, under **File info**. **🔎 VT** opens VirusTotal's page for the SHA-256. |
+| Document metadata | Author, title, dates and revision count, under **File info** |
+| Search | A search box in the toolbar (`F`): matches are highlighted and counted, `Enter` and `Shift+Enter` step through them |
