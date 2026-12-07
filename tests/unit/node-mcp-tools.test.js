@@ -229,7 +229,7 @@ test('the tools on an email that carries a macro document', { timeout: 120000 },
     assert.doesNotMatch(ov.text, /Not checked here/);
     // What this build cannot check is said where it matters.
     const pe = await s.call('loupe_open', { path: 'tool.exe' });
-    assert.match(pe.text, /\*\*Not checked here:\*\* the text Loupe's browser page renders from a file that is not plain text/);
+    assert.match(pe.text, /\*\*Not checked here:\*\* The scan the browser page makes of the text it renders from a non-text file/);
 
     const art = await s.call('loupe_artifact', { path: p, id: '/INV-2291.zip/INV-2291.docm' });
     assert.match(art.text, /VBA_Download_Capability/);

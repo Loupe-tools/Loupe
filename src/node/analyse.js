@@ -20,16 +20,13 @@ const LoupeNodeAnalysis = (() => {
   const CAPS = Object.freeze([
     {
       id: 'qr',
-      text: 'QR codes in JPEG, GIF, BMP, WebP, ICO and AVIF images and in PDF and OneNote pages: this build '
-        + 'decodes only PNG and TIFF images and draws no pages.',
+      text: 'QR codes, except in PNG and TIFF images (not in JPEG, GIF, BMP, WebP, ICO, AVIF, PDF or OneNote pages).',
       when: (n) => n.kind === 'file' && !!n.format && (['pdf', 'onenote'].includes(n.format.id)
         || (n.format.id === 'image' && !['PNG', 'TIFF', 'TIF'].includes(imageKind(n)))),
     },
     {
       id: 'view',
-      text: 'the text Loupe\'s browser page renders from a file that is not plain text (a binary\'s strings, a '
-        + 'document\'s displayed text, a JSON table), which the page scans for indicators, decoded payloads and some '
-        + 'YARA rules.',
+      text: 'The scan the browser page makes of the text it renders from a non-text file (strings, displayed text).',
       when: (n, isRoot) => isRoot && n.kind === 'file' && !!n.format
         && (!InnerScan.TEXT_FORMATS.has(n.format.id || '') || n.format.id === 'json'),
     },

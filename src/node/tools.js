@@ -236,13 +236,14 @@ const LoupeTools = (() => {
             throw e;
           }
           const { ent, report, notes } = got;
-          const pre = head(ent, notes);
-          const next = ['**Next.** ' + (report.root.children.length
-            ? 'Follow an id from the Why list or the tree with loupe_artifact (its findings, indicators, facts and the start of its text). '
-            : 'loupe_artifact with id ' + code('/') + ' shows the findings, indicators, facts and the start of the text. ')
-            + 'loupe_read reads a body (' + code('<id>#<key>') + '); loupe_indicators lists the indicators to block or '
-            + 'search for; loupe_search finds where a string occurs; loupe_summary writes the whole Summary.'];
-          const fold = 'The tree is folded to fit; loupe_artifact lists what any node holds, or call again with a larger max_chars.';
+          // The reading convention, in the first screen, says what NOTE
+          // says: only the path and what changed come before it.
+          // The path as a caller would give it: relative to the first root.
+          const r0 = roots[0].abs.endsWith('/') ? roots[0].abs : roots[0].abs + '/';
+          const shown = ent.display.startsWith(r0) ? ent.display.slice(r0.length) : ent.display;
+          const pre = notes.concat(['At ' + code(shown) + '.']).join('\n\n') + '\n\n';
+          const next = ['**Next:** loupe_artifact with an id above; loupe_read with a body id; loupe_indicators; loupe_search.'];
+          const fold = '(The tree is folded to fit: loupe_artifact lists any node, or raise max_chars.)';
           // The text bodies, flagged artifacts first, for loupe_read.
           const ids = index(report);
           const bodies = [];
@@ -253,7 +254,7 @@ const LoupeTools = (() => {
           bodies.sort((x, y) => (rank(y) - rank(x)));
           if (bodies.length) {
             const shown = bodies.slice(0, 12).map(x => code(x.b.id) + ' (' + plain(x.b.label) + ', ' + num(x.b.length) + ' chars)');
-            next.unshift('**Text bodies** for loupe_read: ' + shown.join(', ')
+            next.unshift('**Text bodies:** ' + shown.join(', ')
               + (bodies.length > 12 ? ', and ' + num(bodies.length - 12) + ' more (loupe_artifact lists them).' : '.'));
           }
           // The indicators in a line: how many of each type, and the first
@@ -265,7 +266,7 @@ const LoupeTools = (() => {
             for (const e of kept) counts.set(e.type, (counts.get(e.type) || 0) + 1);
             const top = kept.filter(e => e.type !== 'SHA-256').slice(0, 3);
             const nice = inds.length - kept.length;
-            next.unshift('**Indicators** (loupe_indicators lists them): ' + num(kept.length)
+            next.unshift('**Indicators:** ' + num(kept.length)
               + (counts.size ? ' (' + Array.from(counts).sort((a, b) => (b[1] - a[1]) || (a[0] < b[0] ? -1 : 1)).map(([t, k]) => plain(t) + ' ' + num(k)).join(', ') + ')' : '')
               + (nice ? ', and ' + num(nice) + ' nicelisted' : '')
               + (top.length ? '. First: ' + top.map(e => e.severity + ' ' + plain(e.type) + ' ' + code(e.value, { max: 100 })).join('; ') : '') + '.');

@@ -31,6 +31,7 @@ const LoupeViews = (() => {
     const head = P.firstScreen(report, idx, {
       findingsAt: 'loupe_artifact with id ' + code('/') + ' lists them.',
       moreAt: ': loupe_artifact lists each artifact\'s findings.',
+      sha256Only: true,
     });
     const room = budget === Infinity ? Infinity : Math.max(600, budget - head.length);
     let tree = P.outlineText(report, idx, onPath, true, Infinity);
@@ -59,7 +60,7 @@ const LoupeViews = (() => {
     const kids = n.children.map(c => P.outlineLine(c, 0, idx)
       + (c.bodies.length ? ' — text: ' + c.bodies.map(b => code(b.id)).join(', ') : ''));
     const kidsText = kids.length ? '**Inside it** (' + plural(kids.length, 'artifact') + ')\n\n' : '';
-    const header = P.nodeHeader(n, e, idx);
+    const header = P.nodeHeader(n, e, idx, true);
     for (const it of items) { it.order = 0; it.nodeHead = header.length + 2; }
     if (budget === Infinity) {
       for (const it of items) it.taken = it.rows ? it.rows.length : (it.kind === 'bodyGone' ? 0 : it.to - it.from);
@@ -68,7 +69,7 @@ const LoupeViews = (() => {
       P.select(items, Math.max(0, room), 0);
     }
     const leftOut = [];
-    const block = P.nodeBlock(e, items, idx, leftOut) || header;
+    const block = P.nodeBlock(e, items, idx, leftOut, true) || header;
     const out = [block];
     if (kids.length) {
       let used = 0;

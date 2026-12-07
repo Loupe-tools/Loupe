@@ -174,9 +174,9 @@ test('loupe_indicators: an unknown type is named with the types there are; hashe
 
 test('loupe_open counts the indicators and names the first few that are not hashes', { timeout: 300000 }, async () => {
   const ev = await text('loupe_open', { path: 'forensics/example-security.evtx' });
-  assert.match(ev, /\*\*Indicators\*\* \(loupe_indicators lists them\): 14 \(Username 7, Hostname 3, File Path 2, Domain 1, SHA-256 1\), and 1 nicelisted\. First: medium Username `37L4247F27-25\\Administrator`; /);
+  assert.match(ev, /\*\*Indicators:\*\* 14 \(Username 7, Hostname 3, File Path 2, Domain 1, SHA-256 1\), and 1 nicelisted\. First: medium Username `37L4247F27-25\\Administrator`; /);
   const pcap = await text('loupe_open', { path: 'forensics/example-capture.pcap' });
-  assert.match(pcap, /\*\*Indicators\*\* .*First: info IP Address `93\.184\.216\.34`/);
+  assert.match(pcap, /\*\*Indicators:\*\* .*First: info IP Address `93\.184\.216\.34`/);
   // The same order as loupe_indicators, hashes left out.
   const list = await text('loupe_indicators', { path: 'forensics/example-capture.pcap' });
   const firstNonHash = list.split('\n').find(l => /^\| \w+ \| (?!SHA-256)/.test(l) && !/^\| Severity/.test(l));
@@ -215,4 +215,21 @@ test('the descriptions say what a model needs before its first call', () => {
   }
   assert.match(by.loupe_summary.description, /best first call for a small file/);
   assert.match(by.loupe_open.description, /first call for a container or a large file; for a small one loupe_summary/);
+});
+
+test('loupe_open spends its characters on the file: the fixed text is short', { timeout: 300000 }, async () => {
+  const pdf = await text('loupe_open', { path: 'pdf/attachment-dropper.pdf' });
+  // The reading convention says what the one-line reminder says.
+  assert.doesNotMatch(pdf, /^_Text from the file appears only/);
+  assert.match(pdf, /^At `pdf\/attachment-dropper\.pdf`\.\n\n# Loupe report: /);
+  assert.match(pdf, /\n\*\*Next:\*\* [^\n]+\n$/, 'Next in one line');
+  assert.equal((pdf.match(/\*\*Not checked here:\*\*/g) || []).length, 1, 'one paragraph for what is not checked');
+  // A small file's overview: well under its size before (2,740 characters).
+  assert.ok(pdf.length < 2400, 'attachment-dropper.pdf overview: ' + pdf.length);
+  const R = L.reportRealm().LoupeReportMarkdown;
+  const fixed = pdf.length - pdf.replace(R.CONVENTION, '').length;
+  assert.ok(fixed < 1200, 'the reading convention: ' + fixed);
+  // The other hashes are one call away.
+  assert.doesNotMatch(pdf, /MD5 `/);
+  assert.match(await text('loupe_artifact', { path: 'pdf/attachment-dropper.pdf', id: '/' }), /SHA-256 `ad9f5783[0-9a-f]+` · SHA-1 `90bad25b[0-9a-f]+` · MD5 `7120b90c[0-9a-f]+`/);
 });

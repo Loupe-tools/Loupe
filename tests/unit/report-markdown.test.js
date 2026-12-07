@@ -373,21 +373,21 @@ test('a verdict below its findings says why; findings are never "nothing found"'
   assert.equal(r1.root.severity, 'low');
   const md1 = MD.render(r1, {});
   assert.doesNotMatch(md1, /nothing Loupe checks for was found/);
-  assert.match(md1, /\*\*Why:\*\* no finding raised the tier\. The 2 medium findings are the format analyser's, which rates the file as a whole low, and no YARA rule, decoded payload or file inside is rated higher\. They are in the evidence below\./);
+  assert.match(md1, /\*\*Why:\*\* no finding raised the tier: the format's analyser rates the file low with its 2 medium findings, and no rule, decoded payload or file inside rates higher\. They are in the evidence below\./);
   // The overview says where they are instead.
   const head = MD.parts.firstScreen(r1, MD.parts.indexOf(r1), { findingsAt: 'Ask for `/`.' });
-  assert.match(head, /rated higher\. Ask for `\/`\./);
+  assert.match(head, /rates higher\. Ask for `\/`\./);
   // A tier below its own high rows (an analyser that weighs evidence
   // groups) says what the tier counts.
   const ext = { risk: 'medium', externalRefs: [pattern('Broad host permission', 'high'), pattern('Exposed resources', 'medium')], interestingStrings: [] };
   const md2 = MD.render(LoupeReport.build({ findings: ext, name: 'a.crx', format: { id: 'crx' } }), {});
   assert.match(md2, /\*\*Verdict: MEDIUM\.\*\*/);
-  assert.match(md2, /The tier, MEDIUM, is below the high findings: those are the format analyser's own, which it weighs together, and no YARA rule, decoded payload or file inside is rated high\./);
+  assert.match(md2, /The tier, MEDIUM, is below the high findings: the format's analyser weighs its own findings together, and no rule, decoded payload or file inside rates high\./);
   // A tier that its rows reach says nothing of the kind.
   const md3 = MD.render(LoupeReport.build({ findings: { risk: 'high', externalRefs: [pattern('Bad', 'high')], interestingStrings: [] }, name: 'b.crx', format: { id: 'crx' } }), {});
   assert.doesNotMatch(md3, /is below the/);
   // The words are defined once, in the reading convention.
-  for (const w of ['LOW (nothing found)', 'LOW (not fully read)', 'INFO', 'The format\'s own checks rate it']) assert.ok(MD.CONVENTION.includes(w), w);
+  for (const w of ['LOW (nothing found)', '(not fully read)', 'INFO', 'the format\'s own rating']) assert.ok(MD.CONVENTION.includes(w), w);
 });
 
 test('each reader is told what it can do: the page, the MCP tools, the command line', () => {
@@ -413,7 +413,7 @@ test('the reading convention names the lines Loupe writes inside a decoded layer
   // The decoders mark code a call runs with comment lines of their own
   // (src/decoders/*-obfuscation.js, cmd-eval.js); the convention says so,
   // and that the file's decoded text can carry the same words.
-  assert.match(MD.CONVENTION, /comment lines Loupe wrote around code a call runs, ending "\(decoded by Loupe\):" and "end of …"; the decoded text can carry the same words/);
+  assert.match(MD.CONVENTION, /Decoded text may hold Loupe's comment lines ending "\(decoded by Loupe\):", but the file can write them too\./);
   assert.doesNotMatch(MD.CONVENTION, /\n/);
   const fs = require('node:fs');
   const path = require('node:path');
