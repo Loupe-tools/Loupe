@@ -644,6 +644,8 @@ const LoupeReport = (() => {
     d.path = inp.path != null ? clip(ctx, inp.path) : null;
     const fmt = inp.format || {};
     d.format = formatOf(inp.name, fmt.id || null, fmt.tag || null);
+    // The plain-text reader took bytes that are not text: data.
+    if (d.format && d.format.id === 'plaintext' && f.binaryData === true) d.format.label = 'Binary data';
     if (d.format) d.label = d.format.label;
     d.size = num(inp.size);
     d.hashes = hashesOf(inp.hashes);

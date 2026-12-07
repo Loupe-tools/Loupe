@@ -252,3 +252,11 @@ test('an archive appended to a program is a file inside it, and counted', { time
   assert.match(elf, /\| Files inside \| 1 \|/);
   assert.doesNotMatch(elf, /read by ZIP readers/);
 });
+
+test('bytes that are no format and not text are binary data, not text', { timeout: 120000 }, async () => {
+  const ov = await text('loupe_open', { path: 'pe/overlay-post-authenticode.exe' });
+  assert.match(ov, /Binary data `\[overlay at byte 5,334,088\]`/);
+  const part = await text('loupe_artifact', { path: 'pe/overlay-post-authenticode.exe', id: '/[overlay at byte 5,334,088]' });
+  assert.match(part, /Binary data in no format Loupe recognises/);
+  assert.doesNotMatch(part, /hex dump/);
+});
