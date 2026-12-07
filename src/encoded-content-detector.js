@@ -482,7 +482,8 @@ class EncodedContentDetector {
     // finds; it never replaces the first (a head can be code: a request
     // line that is an expression, a header that is a label, a `<script>`
     // in a header line), and it runs under the same gates, on the same
-    // budgets, after every reading of the text as written. The PowerShell
+    // budgets, once the text as written has been read to the end, its
+    // carriers and what they decode to included (below). The PowerShell
     // and cmd.exe evaluators read the text as written only: their
     // interpreters run a file line by line past the lines that fail. The
     // other finders read it as written too.
