@@ -871,6 +871,11 @@ class OsascriptRenderer {
             highCount++;
         }
 
+        /* What the reassembled strings name (a URL in a `curl … | bash`
+         * sink) is an indicator, not only words in a finding. */
+        const reassembled = bindingTable.sinks.map(x => x.resolved).concat(bindingTable.bindings.map(x => x.resolved));
+        OsascriptRenderer._pushReassembledIocs(findings, reassembled, 'reassembled from property bindings');
+
         /* Mirror signatureMatches into externalRefs as IOC.PATTERN so the
          * Summary sidebar and Share view see every detection the viewer
          * surfaces (Detection → IOC parity). Runs LAST so every
@@ -1126,6 +1131,28 @@ class OsascriptRenderer {
         }
 
         return out;
+    }
+
+    /**
+     * The indicators in strings Loupe reassembled (not in the file's text,
+     * so the indicator sweep does not see them): URLs, addresses, hosts,
+     * paths, through the sweep's own extractor, each with `note`. At most
+     * 64 strings of 64 KB each.
+     */
+    static _pushReassembledIocs(findings, texts, note) {
+        if (typeof extractInterestingStringsCore !== 'function') return;
+        const KEEP = new Set([IOC.URL, IOC.IP, IOC.DOMAIN, IOC.HOSTNAME, IOC.EMAIL, IOC.FILE_PATH, IOC.UNC_PATH]);
+        const seen = new Set();
+        for (const t of (texts || []).slice(0, 64)) {
+            if (typeof t !== 'string' || !t) continue;
+            let out;
+            try { out = extractInterestingStringsCore(t.slice(0, 65536), {}); } catch (e) { continue; } // loupe-allow:silent-catch
+            for (const r of out.findings || []) {
+                if (!r || !KEEP.has(r.type) || !r.url || seen.has(r.type + '|' + r.url)) continue;
+                seen.add(r.type + '|' + r.url);
+                pushIOC(findings, { type: r.type, value: r.url, severity: r.severity || 'info', note });
+            }
+        }
     }
 
     /**

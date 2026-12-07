@@ -1346,3 +1346,48 @@ test('pushBareDomain: accepts clean .pro / .lol domain (the user-reported case)'
   assert.ok(domains.includes('axj0tw9.lol'),
     `expected axj0tw9.lol; got: ${JSON.stringify(domains)}`);
 });
+
+// ── What a reassembled sink names is an indicator ─────────────────────────
+// The URL a `curl … | bash` sink is reassembled into exists nowhere in the
+// file's text, so the indicator sweep cannot see it: the analyser emits it.
+
+const iocCtx = loadModules([
+  'vendor/tldts.min.js',
+  'src/constants.js',
+  'src/file-format.js',
+  'src/ioc-extract.js',
+  'src/renderers/osascript-renderer.js',
+], { expose: ['OsascriptRenderer', 'IOC'] });
+
+function osaFindings(text) {
+  const bytes = new TextEncoder().encode(text);
+  return new iocCtx.OsascriptRenderer().analyzeForSecurity(bytes.buffer, 'x.applescript');
+}
+const chars = (s) => '(' + Array.from(s).map(c => '(ASCII character ' + c.charCodeAt(0) + ')').join(' & ') + ')';
+
+test('OsascriptRenderer: a URL reassembled into a shell sink is an indicator', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const src = fs.readFileSync(path.join(__dirname, '..', '..', 'examples', 'macos-scripts', 'property-dropper.applescript'), 'utf8');
+  const f = osaFindings(src);
+  const all = (f.externalRefs || []).concat(f.interestingStrings || []);
+  const url = all.find(r => r.type === iocCtx.IOC.URL && /^https:\/\/evil\.invalid\/payload\/55fc29d3e58cef031ff67dcc6c3e401a/.test(r.url));
+  assert.ok(url, 'the reassembled URL: ' + JSON.stringify(all.map(r => r.type + ' ' + r.url)));
+  assert.equal(url.note, 'reassembled from property bindings');
+  assert.ok(all.some(r => r.type === iocCtx.IOC.DOMAIN && r.url === 'evil.invalid'), 'and its domain');
+});
+
+test('OsascriptRenderer: hostile reassembly — many bindings, long values — stays bounded', () => {
+  // 500 bindings, each a long char-code chain ending in a distinct URL.
+  const lines = [];
+  for (let i = 0; i < 500; i++) lines.push('property _p' + i + ' : ' + chars('http://h' + i + '.example.test/' + 'a'.repeat(200)));
+  lines.push('do shell script _p0 & _p1');
+  const t0 = Date.now();
+  const f = osaFindings(lines.join('\n'));
+  const urls = (f.externalRefs || []).concat(f.interestingStrings || []).filter(r => r.type === iocCtx.IOC.URL && r.note === 'reassembled from property bindings');
+  assert.ok(urls.length >= 1 && urls.length <= 64 * 2, 'bounded: ' + urls.length);
+  assert.ok(Date.now() - t0 < 20000, 'time: ' + (Date.now() - t0));
+  // A value that is no URL gives none.
+  const none = osaFindings('property _a : ' + chars('echo hello') + '\nproperty _b : ' + chars('world') + '\nproperty _c : ' + chars('x') + '\ndo shell script _a & _b');
+  assert.equal((none.externalRefs || []).filter(r => r.note === 'reassembled from property bindings').length, 0);
+});
