@@ -41,7 +41,8 @@ The check is in `src/node/host-files.js`.
 - **There is no default.** The server does not start without a `--root` folder.
 - **A path outside every root is refused before the disk is touched.** So a refusal says nothing about what exists there.
 - **A link that leads out is refused.** With every symlink and `..` resolved, the path must still be inside a root.
-- **Regular files only.** Folders, devices, pipes and sockets are refused, and so is a file larger than `--max-file-mb`.
+- **Regular files only.** Devices, pipes and sockets are refused, and so is a file larger than `--max-file-mb`.
+- **A folder is answered with its entries.** Name, size and kind are read without following a link, and nothing inside an entry is read. 200 are shown, 5,000 names read, the rest counted.
 - **The file read is the file checked.** It is opened without following a final symlink and must be the same file on disk (device and inode), so a file swapped in between is refused.
 
 ## How an analysis is bounded
@@ -90,4 +91,4 @@ What the server does is limit what following such an instruction can do through 
 |---|---|
 | `node-contract` gate (`scripts/build/gates/node_contract.py`) | Fails the build if the server's own code loads any other module or names a call the gate lists (writing a file, fetching, loading code), or if the page's code is not run with the Node names hidden |
 | `tests/unit/node-mcp-contract.test.js` | Records every module a full session loads and every socket it opens |
-| `tests/unit/node-mcp-tools.test.js` | Checks the root scoping (`..`, links that lead out, FIFOs, folders, oversized files, NUL) and runs hostile files, with names and contents built to break out, through every tool |
+| `tests/unit/node-mcp-tools.test.js` | Checks the root scoping (`..`, links that lead out, FIFOs, folders and what their listing names, oversized files, NUL) and runs hostile files, with names and contents built to break out, through every tool |
