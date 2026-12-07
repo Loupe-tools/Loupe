@@ -800,13 +800,14 @@ extendApp({
   // caret, scroll and height. A box whose text changed is fitted again.
   _scratchShowValue(s, st, card, value, editable) {
     const E = (t, c, x) => this._scratchEl(t, c, x);
-    const v = ScratchOps.view(value);
-    const kind = v.kind !== 'text' ? 'hex' : v.text.length <= ScratchUI.EDIT_MAX_CHARS ? 'text' : 'preview';
     let b = card.box;
-    if (b && b.kind === kind && card.shown === value) {
+    // The same value: nothing to write (and nothing to decode again).
+    if (b && card.shown === value) {
       if (b.ta) b.ta.readOnly = !editable;
       return;
     }
+    const v = ScratchOps.view(value);
+    const kind = v.kind !== 'text' ? 'hex' : v.text.length <= ScratchUI.EDIT_MAX_CHARS ? 'text' : 'preview';
     let changed = false;
     if (!b || b.kind !== kind) {
       b = this._scratchBox(s, st, kind);
@@ -1213,7 +1214,7 @@ extendApp({
     el.appendChild(extra);
     return {
       key: st.id, el, num, on, out, bar: foot.el, left: foot.left, status: foot.status, btns: foot.btns,
-      extra, extraFor: null, editBadge, params, inputs, box: null, shown: null,
+      extra, extraFor: null, sizeFor: null, sizeText: '', editBadge, params, inputs, box: null, shown: null,
     };
   },
 
@@ -1355,7 +1356,9 @@ extendApp({
         const parts = [];
         const note = value && value.note;
         if (note) parts.push(String(note).replace(/\.$/, ''));
-        parts.push(this._scratchSize(value));
+        // Once per value: it reads all of it.
+        if (card.sizeFor !== value) { card.sizeFor = value; card.sizeText = this._scratchSize(value); }
+        parts.push(card.sizeText);
         if (r.ms >= ScratchUI.SHOW_MS) parts.push(r.ms.toLocaleString() + ' ms');
         text = parts.join(' · ');
         el.title = text;
