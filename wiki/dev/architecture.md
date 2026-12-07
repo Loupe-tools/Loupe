@@ -55,12 +55,10 @@ The fence is `app._renderEpoch`, a counter that goes up each time the shown resu
 
 ```mermaid
 flowchart TD
-    set["The shown result is replaced:<br/>epoch + 1<br/>App._setRenderResult"] --> run["RenderRoute.run<br/>is given the new epoch"]
-    run --> done{"Did the renderer<br/>return a view?"}
-    done -- yes --> same{"Is the epoch<br/>still the same?"}
-    done -- "no: it threw, timed out,<br/>or the file is over its cap" --> orphan["Old findings frozen,<br/>fresh ones swapped in,<br/>same epoch<br/>RenderRoute._orphanInFlight"]
-    orphan --> plain["Plain-text view"]
-    plain --> same
+    set["The shown result is replaced:<br/>epoch + 1<br/>App._setRenderResult"] --> run["RenderRoute.run<br/>gets the new epoch"]
+    run -- "the renderer returns" --> same["Is the epoch<br/>still the same?"]
+    run -- "it throws, times out,<br/>or the file is over its cap" --> orphan["Plain-text fallback,<br/>same epoch<br/>_orphanInFlight"]
+    orphan --> same
     same -- yes --> shown["The result is shown"]
     same -- no --> dropped["The result is dropped<br/>_superseded: true"]
 ```

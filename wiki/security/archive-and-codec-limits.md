@@ -9,7 +9,7 @@ A hostile archive tries to exhaust whatever opens it: kilobytes that unpack to g
 The path of a file inside a 7z archive, the format with the most stages:
 
 ```mermaid
-flowchart LR
+flowchart TD
   A["7z archive"] --> B["File list<br/>16 MiB, 5 s"]
   B --> C["Decoders<br/>128 MiB window<br/>1 GiB decoded"]
   C --> D["Files unpacked<br/>256 MiB"]
