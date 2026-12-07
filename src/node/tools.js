@@ -518,7 +518,7 @@ const LoupeTools = (() => {
         async run(args) {
           const { report, notes } = await reportOf(args);
           const pre = notes.length ? notes.join('\n\n') + '\n\n' : '';
-          return pre + MD.render(report, { budget: Math.max(1000, (args.max_chars || 24000) - pre.length) });
+          return pre + MD.render(report, { budget: Math.max(1000, (args.max_chars || 24000) - pre.length), reader: 'tools' });
         },
       },
     ];

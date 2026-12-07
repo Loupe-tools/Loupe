@@ -26,9 +26,12 @@ const LoupeViews = (() => {
   // The verdict, why, and the tree with every node's id (folded to fit).
   function overview(report, opts) {
     const budget = budgetOf(opts, 8000);
-    const idx = P.indexOf(report);
+    const idx = P.indexOf(report, 'tools');
     const onPath = P.evidencePath(report, idx);
-    const head = P.firstScreen(report, idx, { findingsAt: 'loupe_artifact with id ' + code('/') + ' lists them.' });
+    const head = P.firstScreen(report, idx, {
+      findingsAt: 'loupe_artifact with id ' + code('/') + ' lists them.',
+      moreAt: ': loupe_artifact lists each artifact\'s findings.',
+    });
     const room = budget === Infinity ? Infinity : Math.max(600, budget - head.length);
     let tree = P.outlineText(report, idx, onPath, true, Infinity);
     let complete = true;
@@ -44,7 +47,7 @@ const LoupeViews = (() => {
   // what was left out. Null for an id the report does not have.
   function artifact(report, id, opts) {
     const budget = budgetOf(opts, 12000);
-    const idx = P.indexOf(report);
+    const idx = P.indexOf(report, 'tools');
     const e = idx.byId.get(id);
     if (!e) return null;
     const n = e.node;
@@ -92,7 +95,7 @@ const LoupeViews = (() => {
   function bodySlice(report, bodyId, offset, length) {
     const text = report && report.bodies ? report.bodies[bodyId] : undefined;
     const nodeId = String(bodyId).slice(0, String(bodyId).lastIndexOf('#'));
-    const idx = P.indexOf(report);
+    const idx = P.indexOf(report, 'tools');
     const e = idx.byId.get(nodeId);
     const desc = e ? e.node.bodies.find(b => b.id === bodyId) : null;
     if (!desc) return null;

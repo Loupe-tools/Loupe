@@ -196,7 +196,7 @@ const LoupeMain = (() => {
     try {
       const { entry } = await analyser.open(loc, { roots });
       const R = reportRealm();
-      const text = o.markdown ? R.LoupeReportMarkdown.render(entry.report, { budget: o.budget })
+      const text = o.markdown ? R.LoupeReportMarkdown.render(entry.report, { budget: o.budget, reader: 'cli' })
         : JSON.stringify(entry.report, null, 2) + '\n';
       await new Promise(res => process.stdout.write(text, res));
     } finally {

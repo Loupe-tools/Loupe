@@ -9,6 +9,8 @@
 //     opts.nicelisted  'group' (default) | 'omit' | 'inline'
 //     opts.ipInfo      optional (ip) → string | null: a location / network
 //                      note for an IP indicator (the App's GeoIP lookup)
+//     opts.reader      'page' (default) | 'tools' | 'cli': who reads it,
+//                      and so what it may tell them to do (READERS)
 //
 // What it says, in this order:
 //   1. what the file is, the verdict, and why, each reason followed down
@@ -65,6 +67,29 @@ const LoupeReportMarkdown = (() => {
     + 'analyser\'s own findings can be rated above it. INFO is a note, never a tier. LOW (nothing found): no finding '
     + 'above info; LOW (not fully read): part of the file was not read. "The format\'s own checks rate it" gives '
     + 'the analyser\'s rating alone.';
+
+  // Who reads the Markdown, and so what it may ask them to do: the page's
+  // reader (Summarize), a model with the MCP tools, a shell with the CLI.
+  // `open`: what to do about a file inside that the contents scan did not
+  // analyse, which only the page can open on its own.
+  const READERS = Object.freeze({
+    page: {
+      leftOut: 'For want of space; Loupe\'s report (Copy report as JSON) has it, under these ids:',
+      noFit: '(The evidence did not fit; it is in Loupe\'s report, Copy report as JSON.)',
+      open: null,
+    },
+    tools: {
+      leftOut: 'For want of space; loupe_artifact (a node id) and loupe_read (a body id) give it:',
+      noFit: '(The evidence did not fit: call again with a larger max_chars, or read it by id with loupe_artifact.)',
+      open: 'The tools reach a file inside only by its id in this report: to analyse it on its own, extract it into an allowed folder and open that file.',
+    },
+    cli: {
+      leftOut: 'For want of space; the JSON report (analyse without --markdown) has it, under these ids:',
+      noFit: '(The evidence did not fit: raise --budget, or run analyse without --markdown for the JSON report.)',
+      open: 'To analyse it on its own, extract it and analyse that file.',
+    },
+  });
+  const readerOf = (r) => READERS[r] || READERS.page;
 
   // ── Text helpers ────────────────────────────────────────────────────────
 
@@ -151,7 +176,7 @@ const LoupeReportMarkdown = (() => {
 
   // ── The report as an index ──────────────────────────────────────────────
 
-  function indexOf(report) {
+  function indexOf(report, reader) {
     const byId = new Map();
     const order = [];
     const walk = (n, parent, depth, owner) => {
@@ -162,7 +187,7 @@ const LoupeReportMarkdown = (() => {
       for (const c of n.children) walk(c, e, depth + 1, ownFile);
     };
     walk(report.root, null, 0, null);
-    return { byId, order };
+    return { byId, order, reader: READERS[reader] ? reader : 'page' };
   }
 
   function tierOf(n) {
@@ -178,9 +203,24 @@ const LoupeReportMarkdown = (() => {
     return name ? label + ' ' + code(name) : label;
   }
 
-  function tag(n) {
+  // Why a file inside was not analysed. The report's words are the page's,
+  // whose reader can open the file; another reader is told what it can do.
+  function skippedText(n, idx) {
+    const t = n.analysis.text ? String(n.analysis.text) : '';
+    const open = readerOf(idx && idx.reader).open;
+    if (!open || !t) return t;
+    for (const s of [' Open it to analyse it.', ' Open it to see why.']) {
+      if (t.endsWith(s)) return t.slice(0, t.length - s.length) + ' ' + open;
+    }
+    return t;
+  }
+
+  function tag(n, idx) {
     const st = n.analysis ? n.analysis.status : 'part';
-    if (st === 'skipped') return 'not analysed' + (n.analysis.text ? ' (' + plain(n.analysis.text) + ')' : '');
+    if (st === 'skipped') {
+      const t = skippedText(n, idx);
+      return 'not analysed' + (t ? ' (' + plain(t) + ')' : '');
+    }
     if (st === 'pending') return 'not analysed yet';
     const t = tierOf(n);
     if (!t) return '';
@@ -567,7 +607,7 @@ const LoupeReportMarkdown = (() => {
       ipInfo: typeof o.ipInfo === 'function' ? o.ipInfo : null,
       bodies: report.bodies || {},
     };
-    const idx = indexOf(report);
+    const idx = indexOf(report, o.reader);
     const onPath = evidencePath(report, idx);
     const evOrder = evidenceOrder(report, idx, onPath);
     const evRank = new Map(evOrder.map((e, i) => [e.node.id, i]));
@@ -610,7 +650,7 @@ const LoupeReportMarkdown = (() => {
     // Still over (a tiny budget, or a tree too long for it): the first
     // screen and as much of the tree as fits, cut between lines. Neither
     // has a fenced block, so a cut there cannot leave one open.
-    const end = '\n(The evidence did not fit; it is in Loupe\'s report, Copy report as JSON.)\n\n— End of Loupe report. —\n';
+    const end = '\n' + readerOf(idx.reader).noFit + '\n\n— End of Loupe report. —\n';
     return fitLines(head + outline, Math.max(0, budget - end.length)) + end;
   }
 
@@ -716,7 +756,7 @@ const LoupeReportMarkdown = (() => {
         shown++;
       }
       const more = (r.verdict.driverCount || drivers.length) - shown;
-      if (more > 0) out.push('- and ' + plural(more, 'more reason') + ', in the evidence below.');
+      if (more > 0) out.push('- and ' + plural(more, 'more reason') + (o.moreAt || ', in the evidence below.'));
       if (tier !== 'low' && above > rankOf(tier)) {
         const word = Object.keys(RANK).find(k => RANK[k] === above);
         out.push('');
@@ -729,7 +769,7 @@ const LoupeReportMarkdown = (() => {
   }
 
   function outlineLine(n, depth, idx) {
-    const t = tag(n);
+    const t = tag(n, idx);
     let s = '  '.repeat(depth) + '- ' + (t ? '**' + t + '** ' : '') + nodeTitle(n) + ' ' + code(n.id);
     if (n.kind !== 'file' && n.size != null) s += ' — ' + plural(n.size, 'char');
     else if (n.kind === 'file' && n.size != null && n.id !== '/') s += ' — ' + bytes(n.size);
@@ -802,7 +842,7 @@ const LoupeReportMarkdown = (() => {
   }
 
   function nodeHeader(n, e, idx) {
-    const t = tag(n);
+    const t = tag(n, idx);
     let s = '### ' + (t ? t + ' · ' : '') + nodeTitle(n) + ' · ' + code(n.id);
     const bits = [];
     if (n.size != null) bits.push(n.kind === 'file' ? 'Size ' + bytes(n.size) : plural(n.size, 'character'));
@@ -868,7 +908,7 @@ const LoupeReportMarkdown = (() => {
       out.push('## Evidence\n\nMost important first: the artifacts that set the verdict, then other flagged ones, then the rest.\n\n');
       out.push(ev.join('\n\n') + '\n\n');
     }
-    const lo = leftOutText(leftOut, terse);
+    const lo = leftOutText(leftOut, terse, idx.reader);
     if (lo) out.push(lo);
     out.push('— End of Loupe report. —\n');
     return out.join('');
@@ -952,14 +992,14 @@ const LoupeReportMarkdown = (() => {
     return '- ' + code(id) + ': ' + parts.concat(bodies).join(', ');
   }
 
-  function leftOutText(list, terse) {
+  function leftOutText(list, terse, reader) {
     if (!list.length) return '';
     const byNode = new Map();
     for (const x of list) {
       if (!byNode.has(x.n.id)) byNode.set(x.n.id, []);
       byNode.get(x.n.id).push(x);
     }
-    const out = ['## Left out', '', 'For want of space; Loupe\'s report (Copy report as JSON) has it, under these ids:', ''];
+    const out = ['## Left out', '', readerOf(reader).leftOut, ''];
     let k = 0;
     const max = terse ? 6 : 60;
     for (const [id, xs] of byNode) {

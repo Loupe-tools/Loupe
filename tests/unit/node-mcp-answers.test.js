@@ -1,0 +1,66 @@
+'use strict';
+// ════════════════════════════════════════════════════════════════════════════
+// node-mcp-answers.test.js — what the MCP tools say, as a model that has
+// only them reads it.
+//
+// The tools are called in process (the way `tools/call` runs them) on the
+// fixtures under examples/, and each answer is checked for what it says:
+//
+//   • the first screen is true: a verdict below the file's findings says
+//     why, and nothing is called "nothing found" that has findings;
+//   • no sentence asks the reader to use the page (click, open, copy);
+//   • numbers name their unit and agree;
+//   • a search says what it did not search; a folder lists its files;
+//   • arguments out of range are clamped, and the answer says so.
+// ════════════════════════════════════════════════════════════════════════════
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { BUNDLE, REPO } = require('../helpers/mcp-client.js');
+
+const EX = path.join(REPO, 'examples');
+
+let L;
+let tools;
+let analyser;
+function setup() {
+  L = require(BUNDLE);
+  const roots = L.LoupeFiles.makeRoots([EX]);
+  analyser = L.LoupeAnalyser.create({ timeoutMs: 120000, memoryMb: 1024, maxBytes: 64 * 1024 * 1024, cacheEntries: 8, log: () => {} });
+  tools = L.LoupeTools.create({ R: L.reportRealm(), analyser, roots, log: () => {} });
+}
+async function call(name, args) {
+  return tools.call(name, args);
+}
+async function text(name, args) {
+  const r = await call(name, args);
+  assert.equal(r.isError, false, name + ' ' + JSON.stringify(args) + ': ' + r.text.slice(0, 400));
+  return r.text;
+}
+
+test.before(setup);
+test.after(async () => { if (analyser) await analyser.close(); });
+
+// Words that send a reader to the page: it has no rows to click, no
+// button, no Copy report as JSON.
+const PAGE_WORDS = /\b(Click|click the|Open it to|Copy report as JSON|There is no view here|sidebar|double-click it)\b/;
+
+test('no answer asks the reader to use the page', { timeout: 300000 }, async () => {
+  const deep = await text('loupe_open', { path: 'archives/recursive-example.zip' });
+  assert.match(deep, /not analysed \(Nested too deep .*extract it into an allowed folder and open that file/);
+  for (const p of ['archives/recursive-example.zip', 'browser-extensions/example.crx', 'forensics/example-security.evtx']) {
+    for (const [tool, args] of [['loupe_open', {}], ['loupe_artifact', { id: '/' }], ['loupe_summary', {}], ['loupe_summary', { max_chars: 2000 }]]) {
+      const t = await text(tool, Object.assign({ path: p }, args));
+      const own = L.reportRealm().LoupeReportMarkdown.segments(t).filter(s => s.who === 'loupe').map(s => s.text).join('');
+      assert.doesNotMatch(own, PAGE_WORDS, tool + ' ' + p);
+    }
+  }
+  const small = await text('loupe_summary', { path: 'browser-extensions/example.crx', max_chars: 2000 });
+  assert.match(small, /call again with a larger max_chars/);
+  // A path through a file says how a file inside is reached.
+  const through = await call('loupe_open', { path: 'archives/recursive-example.zip/recursive-L01.zip' });
+  assert.equal(through.isError, true);
+  assert.match(through.text, /`[^`]*recursive-example\.zip` is a file: open it, then reach what it holds by id .*`\/recursive-L01\.zip`/);
+});

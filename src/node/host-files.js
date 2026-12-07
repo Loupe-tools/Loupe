@@ -71,6 +71,19 @@ const LoupeFiles = (() => {
     return scored.slice(0, 8).map(x => x.n);
   }
 
+  // The nearest folder-or-file above `abs` that exists, when it is a
+  // regular file inside a root (its real path checked as `locate` checks).
+  function fileAbove(roots, abs) {
+    for (let p = path.dirname(abs); p && p !== path.dirname(p); p = path.dirname(p)) {
+      if (!roots.some(r => inside(r.abs, p) || inside(r.real, p))) return null;
+      let real;
+      try { real = fs.realpathSync(p); } catch (_) { continue; }
+      if (!roots.some(r => inside(r.real, real))) return null;
+      try { return fs.statSync(real).isFile() ? p : null; } catch (_) { return null; }
+    }
+    return null;
+  }
+
   // `input` as an absolute path, without touching the disk: relative paths
   // are taken from the first root.
   function absolute(roots, input) {
@@ -104,6 +117,13 @@ const LoupeFiles = (() => {
         if (rdir && roots.some(r => inside(r.real, rdir))) {
           const near = nearby(rdir, path.basename(abs));
           if (near.length) hint = ' Files in ' + q(dir) + ' with similar names: ' + near.map(q).join(', ') + '.';
+        }
+        // A path through a file (`a.zip/b.docm`): a file inside another is
+        // reached by its id in the report, never by path.
+        const host = fileAbove(roots, abs);
+        if (host) {
+          hint = ' ' + q(host) + ' is a file: open it, then reach what it holds by id (the ids are in the overview, '
+            + 'for example ' + q('/' + path.relative(host, abs).split(path.sep).map(encodeURIComponent).join('/')) + ').';
         }
         throw new FileError('missing', 'No file at ' + q(abs) + '.' + hint);
       }

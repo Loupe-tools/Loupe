@@ -20,18 +20,16 @@ const LoupeNodeAnalysis = (() => {
   const CAPS = Object.freeze([
     {
       id: 'qr',
-      text: 'QR codes are not looked for in JPEG, GIF, BMP, WebP, ICO or AVIF images, nor in PDF or OneNote pages: '
-        + 'this build decodes PNG and TIFF images only and cannot draw a page.',
+      text: 'QR codes in JPEG, GIF, BMP, WebP, ICO and AVIF images and in PDF and OneNote pages: this build '
+        + 'decodes only PNG and TIFF images and draws no pages.',
       when: (n) => n.kind === 'file' && !!n.format && (['pdf', 'onenote'].includes(n.format.id)
         || (n.format.id === 'image' && !['PNG', 'TIFF', 'TIF'].includes(imageKind(n)))),
     },
     {
       id: 'view',
-      text: 'Loupe\'s page also reads the text of its rendered view of a file that is not plain text (a binary\'s '
-        + 'strings, a document\'s displayed text, a JSON table): it lists the indicators and decoded payloads it finds '
-        + 'there, and for some formats runs the YARA rules over it. There is no view here: the findings come from the '
-        + 'format\'s analyser, the file\'s own text and bytes, and decoded payloads, as for a file inside a container '
-        + 'in the page.',
+      text: 'the text Loupe\'s browser page renders from a file that is not plain text (a binary\'s strings, a '
+        + 'document\'s displayed text, a JSON table), which the page scans for indicators, decoded payloads and some '
+        + 'YARA rules.',
       when: (n, isRoot) => isRoot && n.kind === 'file' && !!n.format
         && (!InnerScan.TEXT_FORMATS.has(n.format.id || '') || n.format.id === 'json'),
     },

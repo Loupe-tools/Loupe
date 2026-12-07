@@ -389,3 +389,22 @@ test('a verdict below its findings says why; findings are never "nothing found"'
   // The words are defined once, in the reading convention.
   for (const w of ['LOW (nothing found)', 'LOW (not fully read)', 'INFO', 'The format\'s own checks rate it']) assert.ok(MD.CONVENTION.includes(w), w);
 });
+
+test('each reader is told what it can do: the page, the MCP tools, the command line', () => {
+  const zip = Object.assign({ risk: 'low', externalRefs: [], interestingStrings: [] }, inner([
+    { path: 'deep.zip', name: 'deep.zip', size: 5, status: 'skipped', why: 'depth', tier: 'low', reason: '', drivers: [] }]));
+  const r = LoupeReport.build({ findings: zip, name: 'a.zip', format: { id: 'zip' } });
+  const page = MD.render(r, {});
+  assert.match(page, /Open it to analyse it\./);
+  for (const reader of ['tools', 'cli']) {
+    const md = MD.render(r, { reader });
+    assert.doesNotMatch(md, /Open it to|Copy report as JSON/, reader);
+    assert.match(md, /extract it/, reader);
+    const tiny = MD.render(email(), { reader, budget: 1500 });
+    assert.doesNotMatch(tiny, /Copy report as JSON/, reader);
+  }
+  assert.match(MD.render(email(), { reader: 'tools', budget: 1500 }), /call again with a larger max_chars/);
+  assert.match(MD.render(email(), { reader: 'cli', budget: 1500 }), /raise --budget/);
+  const left = MD.render(email({ readmeRepeat: 400 }), { reader: 'tools', budget: 5000 });
+  assert.match(left, /## Left out\n\nFor want of space; loupe_artifact \(a node id\) and loupe_read \(a body id\) give it:/);
+});
