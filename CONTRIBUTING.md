@@ -484,7 +484,9 @@ its parent members) is listed and skipped (`depth`).
   the `ArchiveTree` entry path, or a `data-inner-path` attribute on any
   other element that names the member. Pass `verdicts: true` to
   `ArchiveTree.render` for the Verdict column. `InnerFiles.fromZip(zip,
-  skip?)` lists a JSZip archive; `InnerFiles.uniquePaths(names)` numbers
+  skip?, { findings, label, codeFirst })` lists a JSZip archive, every
+  member whatever its compression ratio (the ones past `MAX_RATIO`
+  last), and says on `findings` what a read stopped on; `InnerFiles.uniquePaths(names)` numbers
   repeated names.
 - **What to list.** Every member the view shows as a file. One Loupe
   cannot unpack is listed with `InnerFiles.skipped(path, size, why)`:
@@ -498,7 +500,9 @@ its parent members) is listed and skipped (`depth`).
   for any other reason throws `InnerFiles.stop(why, message)`, `why` a
   key of `InnerFiles.WHY` (`unpacktime` for the reader's own time limit,
   `budget` for the load's decode budget, `limit` for another of the
-  load's limits, `unsupported`, `encrypted`), and its row names that.
+  load's limits, `size` past the per-file cap, `unsupported`,
+  `encrypted`), and its row names that. A member not analysed for its
+  size or a limit makes the container's analysis incomplete (info).
   Set `owner` on an entry to the object that reads it: while the scan
   analyses the member (and what is inside it) it is on
   `InnerFiles.active`, and `InnerFiles.holding(owner, n)` tells the
