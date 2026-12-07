@@ -13,10 +13,9 @@ flowchart LR
   A["7z archive"] --> B["File list<br/>16 MiB, 5 s"]
   B --> C["Decoders<br/>128 MiB window<br/>1 GiB decoded"]
   C --> D["Files unpacked<br/>256 MiB"]
-  D --> E["Contents scan"]
 ```
 
-Every stage has a cap. When one is reached, reading stops and Loupe says what was not read.
+Every stage has a cap. When one is reached, reading stops and Loupe says what was not read. The files that came out go to the contents scan.
 
 Constants are in `PARSER_LIMITS` (`src/constants.js`) unless a file is named. The limits every archive shares (`MAX_ENTRIES`, `MAX_UNCOMPRESSED`, the archive budget, the contents scan) are on [Parser limits](parser-limits.md).
 

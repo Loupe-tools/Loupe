@@ -39,7 +39,8 @@ How to write a page of this wiki so that a person can read it. Every page follow
 Diagrams are [Mermaid](https://mermaid.js.org/) code blocks. GitHub draws them in the repository and on the Wiki tab.
 
 - About ten boxes, plain words first. On a developer page a box may add the function it stands for.
-- `flowchart LR` or `flowchart TD`, with simple ids.
+- `flowchart LR` for at most four boxes across; a longer chain is `flowchart TD`. GitHub's zoom buttons cover the bottom right corner.
+- Simple ids, and at most three short lines in a box.
 - Put a label in double quotes when it holds anything but letters, digits and spaces.
 - No HTML in a label except `<br/>`.
 
