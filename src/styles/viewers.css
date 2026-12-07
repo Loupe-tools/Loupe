@@ -18203,13 +18203,14 @@ body.dark .inner-status {
 }
 
 .sp-main {
+  --sp-main-pad: 24px;
   display: flex;
   flex: 1;
   flex-direction: column;
   gap: 10px;
   min-width: 0;
   overflow-y: auto;
-  padding-bottom: 24px;
+  padding-bottom: var(--sp-main-pad);
 }
 
 .sp-steps {
@@ -18541,9 +18542,10 @@ body.dark .inner-status {
 
 .sp-out-bar > .sp-btn { flex: none; }
 
+/* Sticky offsets are taken inside the column's padding: this is its edge. */
 .sp-card.has-sel .sp-out-bar {
   position: sticky;
-  bottom: 0;
+  bottom: calc(-1 * var(--sp-main-pad));
   z-index: 2;
   background: var(--panel-bg);
   box-shadow: 0 -1px 0 var(--panel-border);

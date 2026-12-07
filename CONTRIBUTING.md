@@ -384,6 +384,23 @@ when it runs (`_scratchIndex`), not when it was built. `_scratchHide`
 keeps the scroll of every box, the focused element and its selection on
 the session (`s.view`); `_scratchShow` puts them back.
 
+A card is its head, its parameters, its output and its foot
+(`.sp-out-bar`), in that order, and nothing above the output changes
+once the card is built: the step's state (`.sp-step-status`) is on the
+left of the foot, under the output, and the selection actions
+(`.sp-selbar`, one row for the scratchpad, built once) take its place
+while the focused text area has a selection; the foot then sticks to
+the bottom of the column. `_scratchPaintResult` paints a step's state:
+a new value replaces the text in place (`_scratchShowValue` keeps the
+box while the kind of value is the same); without one (an error, a
+parameter it needs, waiting, not run yet) the last output stays,
+`is-stale`, read-only. Every output box fits its text, 3 to 16 lines
+(`_scratchFit`, measured on a hidden text area of the same width), when
+a run changes its text and after a pause in typing, never on focus. The
+expand button and a height set with the resize grip are kept on the
+session by step id (`s.sizes`); a box painted while the scratchpad is
+off screen is fitted when it comes back (`s.fitLater`).
+
 ### Render-epoch contract
 
 `app._renderEpoch` is a monotonic counter fencing each renderer
@@ -2316,14 +2333,21 @@ edits.
    `ScratchOps.text(s, { note })` / `ScratchOps.bytes(b, { note, info })`;
    it may be `async`.
 2. Bad input throws `ScratchOps.fail('…')` with a message the analyst can
-   act on (what is wrong and where), never a bare exception.
+   act on (what is wrong and where), never a bare exception. A parameter
+   the operation cannot run without that is empty throws
+   `ScratchOps.need('a key', 'key')` instead (what it needs, the
+   parameter's key): `ScratchRecipe.run` reports it as `{ status:
+   'error', needs: true, param }`, the steps after it wait, and the view
+   outlines the field and does not count the step as failed. Only an
+   empty field is a need: a key that is not hex is a failure.
 3. Static only: transform the text, never evaluate it. A regular
    expression from a parameter goes through `userRegex` (it calls
    `safeRegex`); a regex of your own over the text must not backtrack
    (a single character class repeated, no nested quantifiers).
 4. Tests in `tests/unit/scratch-ops.test.js`: a round trip where there
    is an inverse, the tolerant inputs analysts paste, bad input → the
-   message, a large input. If the operation reads a layer the decoders
+   message, a large input. A text parameter that is empty by default
+   needs an entry in that file's `NEEDS_INPUT`. If the operation reads a layer the decoders
    produce, map that encoding in `ENCODING_OPS` (`src/scratch-recipe.js`)
    so Auto lays it down as this step; if a shape of text calls for it,
    add a hint in `hints()`.

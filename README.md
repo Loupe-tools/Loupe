@@ -103,7 +103,7 @@ Filter with a small query language such as `EventID=4624 AND User NOT IN (svc_ba
 
 ## Scratchpad
 
-When the automatic deobfuscation stops short, carry on by hand. Select text in any viewer (or a decoded layer, a macro module, the whole file) and send it to a scratchpad: apply steps such as From Base64, hex, character codes, fold concatenation, XOR / RC4 / AES with a key, decompress, or one of Loupe's own deobfuscators, and see each step's output with the indicators it contains beside it. Edit any output by hand and the next steps run on your edit; select part of an output to decode just that part in place. **Auto** lays Loupe's own layers down as steps you can change, and any step's output opens in the analyser as a file, with the breadcrumb leading back to the chain. Nothing in it runs the script. See [FEATURES.md](FEATURES.md#-scratchpad).
+When the automatic deobfuscation stops short, carry on by hand. Select text in any viewer (or a decoded layer, a macro module, the whole file) and send it to a scratchpad: apply steps such as From Base64, hex, character codes, fold concatenation, XOR / RC4 / AES with a key, decompress, or one of Loupe's own deobfuscators, and see each step's output with the indicators it contains beside it; a step still waiting for its key or pattern says what it needs, and the outputs below it stay on screen. Edit any output by hand and the next steps run on your edit; select part of an output to decode just that part in place. **Auto** lays Loupe's own layers down as steps you can change, and any step's output opens in the analyser as a file, with the breadcrumb leading back to the chain. Nothing in it runs the script. See [FEATURES.md](FEATURES.md#-scratchpad).
 
 ## A closer look
 
