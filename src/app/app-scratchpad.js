@@ -57,6 +57,15 @@ const ScratchUI = Object.freeze({
   PREVIEW_CHARS: 256 * 1024,
   // Bytes shown as a hex dump.
   HEX_BYTES: 4096,
+  // An output box fits its text from MIN_LINES (the empty input:
+  // EMPTY_INPUT_LINES) up to MAX_LINES. Text longer than FIT_MAX_CHARS
+  // goes to MAX_LINES unmeasured: measuring it costs a layout of it all.
+  MIN_LINES: 3,
+  MAX_LINES: 16,
+  EMPTY_INPUT_LINES: 5,
+  FIT_MAX_CHARS: 64 * 1024,
+  // A step's time is shown from this many ms.
+  SHOW_MS: 100,
   // Text the indicator list reads.
   IOC_CHARS: 1024 * 1024,
 });
@@ -111,6 +120,17 @@ extendApp({
       // A new step whose card is scrolled into view once its first
       // result is painted (its id), or 0.
       reveal: 0,
+      // The input card: the parts a step card has (see _scratchCard).
+      inCard: null,
+      // Output box heights other than the fitted one, by step id ('in':
+      // the input): 'expand' (the expand button), or a height set by
+      // hand with the resize grip ('312px'). Never written to storage.
+      sizes: new Map(),
+      // Boxes to fit once the scratchpad is on screen (keys as `sizes`).
+      fitLater: new Set(),
+      // The text area that measures text for _scratchFitPx, and the
+      // line height and padding it reads.
+      metrics: null,
     };
   },
 
@@ -139,6 +159,11 @@ extendApp({
     if (!host) return;
     host.replaceChildren(session.root);
     this._scratchCurrent = session;
+    // The selection actions follow the selection of the focused text
+    // area, which `selectionchange` reports in every browser.
+    if (!this._scratchOnSel) this._scratchOnSel = () => { if (this._scratchCurrent) this._scratchSelSync(this._scratchCurrent); };
+    document.addEventListener('selectionchange', this._scratchOnSel, true);
+    this._scratchFitPending(session);
     if (this.sidebarOpen) {
       try { this._toggleSidebar(); } catch (err) { this._reportNonFatal('scratchpad-sidebar', err); }
     }
@@ -158,6 +183,8 @@ extendApp({
     if (!s) return;
     this._scratchClosePicker(true);
     this._scratchKeepView(s);
+    this._scratchSelHide(s);
+    if (this._scratchOnSel) document.removeEventListener('selectionchange', this._scratchOnSel, true);
     this._scratchCurrent = null;
     const host = document.getElementById('scratch-root');
     if (host) host.replaceChildren();
@@ -324,6 +351,7 @@ extendApp({
     }
     this._scratchStatus(s);
     this._scratchSide(s);
+    this._scratchSelSync(s);
   },
 
   // Loupe's decoder pass for Auto and "decode every span in place": the
@@ -669,8 +697,9 @@ extendApp({
     inputCard.appendChild(ih);
     const inputOut = E('div', 'sp-out');
     inputCard.appendChild(inputOut);
-    const inputBar = E('div', 'sp-out-bar');
-    inputCard.appendChild(inputBar);
+    const foot = this._scratchFoot(s, null);
+    inputCard.appendChild(foot.el);
+    s.inCard = { key: 'in', el: inputCard, out: inputOut, bar: foot.el, left: foot.left, status: foot.status, btns: foot.btns, box: null, shown: null };
     inputCard.addEventListener('focusin', () => this._scratchSelect(s, -1));
     inputCard.addEventListener('mousedown', () => this._scratchSelect(s, -1));
     main.appendChild(inputCard);
@@ -682,76 +711,161 @@ extendApp({
     main.appendChild(empty);
 
     s.root = root;
-    s.els = { main, side, steps, empty, status, inputCard, inputOut, inputBar, inputText: null };
+    s.els = { main, side, steps, empty, status, inputCard, inputOut, inputBar: foot.el, inputText: null, selBar: this._scratchSelBarBuild(s) };
     this._scratchFillInput(s);
     this._scratchRenderSteps(s);
     root.addEventListener('keydown', (e) => this._scratchKey(s, e));
-    root.addEventListener('focusin', (e) => { s.lastFocus = e.target; });
+    root.addEventListener('focusin', (e) => { s.lastFocus = e.target; this._scratchSelSync(s); });
+    // Focus gone from the scratchpad (or from the window): look again
+    // once it has landed.
+    root.addEventListener('focusout', (e) => {
+      if (!e.relatedTarget || !root.contains(e.relatedTarget)) this._scratchLater(() => this._scratchSelSync(s), 0);
+    });
     return root;
   },
 
   // The input card's editor (or its preview when the input is too large
-  // to edit, or bytes).
+  // to edit, or bytes), and its foot.
   _scratchFillInput(s) {
-    const els = s.els;
-    if (!els) return;
-    const value = s.recipe.input;
-    const box = this._scratchOutputBox(s, null, value, (text) => {
-      s.recipe.input = ScratchOps.text(text);
-      if (s.els.inputText) s.els.inputText._shown = text;
-      this._scratchRun(s, 0);
-      this._scratchInputBar(s);
-    });
-    els.inputOut.replaceChildren(box.el);
-    els.inputText = box.textarea;
-    if (box.textarea) box.textarea.placeholder = 'Paste or type a script, a blob, anything…';
-    this._scratchInputBar(s);
+    const card = s.inCard;
+    if (!card) return;
+    this._scratchShowValue(s, null, card, s.recipe.input, true);
+    const ta = card.box && card.box.ta;
+    s.els.inputText = ta || null;
+    if (ta) ta.placeholder = 'Paste or type a script, a blob, anything…';
+    this._scratchInputFoot(s);
   },
 
-  _scratchInputBar(s) {
-    const bar = s.els.inputBar;
-    bar.replaceChildren();
-    bar.appendChild(this._scratchEl('span', 'sp-size', this._scratchSize(s.recipe.input)));
-    bar.appendChild(this._scratchEl('span', 'sp-spacer'));
-    this._scratchOutButtons(s, null, bar);
+  // The analyst typed `text` into the input (after a pause).
+  _scratchInputEdited(s, text) {
+    s.recipe.input = ScratchOps.text(text);
+    const card = s.inCard;
+    if (card.box && card.box.ta) card.box.ta._shown = text;
+    card.shown = s.recipe.input;
+    this._scratchRun(s, 0);
+    this._scratchInputFoot(s);
   },
 
+  _scratchInputFoot(s) {
+    const card = s.inCard;
+    card.status.className = 'sp-step-status';
+    card.status.textContent = this._scratchSize(s.recipe.input);
+    for (const b of card.btns) b.disabled = false;
+  },
+
+  // How large a value is: '2,440 characters · 61 lines', '83 bytes'.
   _scratchSize(value) {
     if (!value) return '';
     const v = ScratchOps.view(value);
     if (v.kind === 'text') {
-      const n = v.text.length;
-      const lines = n ? (v.text.match(/\n/g) || []).length + 1 : 0;
-      return 'Text · ' + n.toLocaleString() + ' characters · ' + lines.toLocaleString() + ' line' + (lines === 1 ? '' : 's');
+      const t = v.text;
+      let lines = t.length ? 1 : 0;
+      for (let i = t.indexOf('\n'); i >= 0; i = t.indexOf('\n', i + 1)) lines++;
+      return t.length.toLocaleString() + ' character' + (t.length === 1 ? '' : 's') + ' · ' + lines.toLocaleString() + ' line' + (lines === 1 ? '' : 's');
     }
     const n = ScratchOps.sizeOf(value);
-    return (v.utf16 ? 'Bytes (UTF-16 text?) · ' : 'Bytes · ') + n.toLocaleString() + ' byte' + (n === 1 ? '' : 's');
+    return n.toLocaleString() + ' byte' + (n === 1 ? '' : 's') + (v.utf16 ? ' · UTF-16 text?' : '');
   },
 
-  // Copy, download, open in the analyser, for step `st`'s output (the
-  // input's, `st` null) wherever the step is when the button is pressed.
-  _scratchOutButtons(s, st, bar) {
+  // A card's foot, under its output: on the left the step's state (or,
+  // while its output has a selection, the selection actions); on the
+  // right Copy, Download and Open in analyser for step `st`'s output
+  // (the input's, `st` null) wherever the step is when one is pressed.
+  _scratchFoot(s, st) {
+    const E = (t, c, x) => this._scratchEl(t, c, x);
+    const el = E('div', 'sp-out-bar');
+    const left = E('div', 'sp-foot-left');
+    const status = E('div', 'sp-step-status');
+    left.appendChild(status);
+    el.appendChild(left);
     const at = () => this._scratchIndex(s, st);
-    bar.appendChild(this._scratchBtn('Copy', 'Copy this output (bytes as hex)', () => this._scratchCopy(s, at()), { icon: 'clipboard', cls: 'sp-mini' }));
-    bar.appendChild(this._scratchBtn('Download', 'Save this output as a file', () => this._scratchDownload(s, at()), { icon: 'download', cls: 'sp-mini' }));
-    bar.appendChild(this._scratchBtn('Open in analyser', 'Analyse this output as a file: format by its bytes, indicators, YARA, report (Alt+O). The breadcrumb leads back here.', () => this._scratchOpenOutput(s, at()), { icon: 'scan', cls: 'sp-mini sp-open' }));
+    const btns = [
+      this._scratchBtn('Copy', 'Copy this output (bytes as hex)', () => this._scratchCopy(s, at()), { icon: 'clipboard', cls: 'sp-mini', aria: 'Copy' }),
+      this._scratchBtn('Download', 'Save this output as a file', () => this._scratchDownload(s, at()), { icon: 'download', cls: 'sp-mini', aria: 'Download' }),
+      this._scratchBtn('Open in analyser', 'Analyse this output as a file: format by its bytes, indicators, YARA, report (Alt+O). The breadcrumb leads back here.', () => this._scratchOpenOutput(s, at()), { icon: 'scan', cls: 'sp-mini sp-open', aria: 'Open in analyser' }),
+    ];
+    for (const b of btns) el.appendChild(b);
+    return { el, left, status, btns };
   },
 
-  // A value as an editable text area, a read-only preview, or a hex dump:
-  // the output of step `st` (the input, `st` null). `onEdit(text)` is
-  // called (after a pause in typing) with the new text.
-  _scratchOutputBox(s, st, value, onEdit) {
+  // The card of step `st` (the input card, `st` null), or null.
+  _scratchCardOf(s, st) {
+    return st ? (s.cards.get(st.id) || null) : s.inCard;
+  },
+
+  // Show `value` in `card`'s output: an editable text area (read-only
+  // unless `editable`), a read-only preview when the text is too large
+  // to edit, or a hex dump. The box is kept while the kind of value is
+  // the same: new text goes into the text area in place, keeping its
+  // caret, scroll and height. A box whose text changed is fitted again.
+  _scratchShowValue(s, st, card, value, editable) {
     const E = (t, c, x) => this._scratchEl(t, c, x);
     const v = ScratchOps.view(value);
-    if (v.kind === 'text' && v.text.length <= ScratchUI.EDIT_MAX_CHARS && onEdit) {
+    const kind = v.kind !== 'text' ? 'hex' : v.text.length <= ScratchUI.EDIT_MAX_CHARS ? 'text' : 'preview';
+    let b = card.box;
+    if (b && b.kind === kind && card.shown === value) {
+      if (b.ta) b.ta.readOnly = !editable;
+      return;
+    }
+    let changed = false;
+    if (!b || b.kind !== kind) {
+      b = this._scratchBox(s, st, kind);
+      card.out.replaceChildren(b.wrap);
+      card.box = b;
+      changed = true;
+    }
+    if (kind === 'text') {
+      const ta = b.ta;
+      if (ta.value !== v.text) {
+        // The analyst may be typing in it: keep the caret.
+        const focused = document.activeElement === ta;
+        const a = ta.selectionStart, z = ta.selectionEnd;
+        ta.value = v.text;
+        if (focused) ta.setSelectionRange(Math.min(a, v.text.length), Math.min(z, v.text.length));
+        changed = true;
+      }
+      ta._shown = v.text;
+      ta.readOnly = !editable;
+    } else {
+      let note = '';
+      if (kind === 'preview') {
+        const n = v.text.length;
+        b.pre.textContent = n > ScratchUI.PREVIEW_CHARS ? v.text.slice(0, ScratchUI.PREVIEW_CHARS) : v.text;
+        note = 'Too large to edit here (' + n.toLocaleString() + ' characters): the first ' + ScratchUI.PREVIEW_CHARS.toLocaleString()
+          + ' are shown. Steps, Copy, Download and Open use all of it; take a slice to edit by hand.';
+      } else {
+        const bytes = ScratchOps.asBytes(value);
+        b.pre.textContent = this._scratchHexDump(bytes, ScratchUI.HEX_BYTES);
+        if (bytes.length > ScratchUI.HEX_BYTES) note = 'The first ' + ScratchUI.HEX_BYTES.toLocaleString() + ' of ' + bytes.length.toLocaleString() + ' bytes are shown.';
+      }
+      if (note && !b.cap) { b.cap = E('div', 'sp-cap'); b.wrap.appendChild(b.cap); }
+      if (b.cap) { b.cap.textContent = note; b.cap.classList.toggle('hidden', !note); }
+      changed = true;
+    }
+    card.shown = value;
+    if (changed) this._scratchFit(s, card);
+  },
+
+  // An output box of `kind` ('text', 'preview', 'hex') for step `st`
+  // (the input, `st` null), with its expand button. A text area's edits
+  // go to the step (or the input) after a pause in typing.
+  _scratchBox(s, st, kind) {
+    const E = (t, c, x) => this._scratchEl(t, c, x);
+    const wrap = E('div', 'sp-text-wrap');
+    const b = { kind, wrap, ta: null, pre: null, cap: null, ex: null, setPx: '' };
+    if (kind === 'text') {
       const ta = E('textarea', 'sp-text');
       ta.spellcheck = false;
       ta.autocomplete = 'off';
       ta.wrap = 'soft';
-      ta.value = v.text;
-      ta._shown = v.text;
       ta.setAttribute('aria-label', st ? 'Output of step ' + (this._scratchIndex(s, st) + 1) : 'Input');
-      this._scratchSizeArea(ta, v.text);
+      const onEdit = (text) => {
+        // A pause in typing: the box fits what is in it now.
+        const card = this._scratchCardOf(s, st);
+        if (card && card.box === b) this._scratchFit(s, card);
+        if (st) this._scratchEdit(s, st, text);
+        else this._scratchInputEdited(s, text);
+      };
       let t = 0;
       ta.addEventListener('input', () => {
         this._scratchCancelLater(t);
@@ -760,39 +874,164 @@ extendApp({
         t = this._scratchLater(() => { t = 0; onEdit(ta.value); }, st ? ScratchUI.EDIT_DEBOUNCE_MS : ScratchUI.INPUT_DEBOUNCE_MS);
       });
       ta.addEventListener('blur', () => { if (t) { this._scratchCancelLater(t); t = 0; onEdit(ta.value); } });
-      ta.addEventListener('select', () => this._scratchSelBar(s, st, ta));
-      ta.addEventListener('keyup', () => this._scratchSelBar(s, st, ta));
-      ta.addEventListener('mouseup', () => this._scratchSelBar(s, st, ta));
-      const wrap = E('div', 'sp-text-wrap');
+      ta.addEventListener('select', () => this._scratchSelSync(s));
+      ta.addEventListener('keyup', () => this._scratchSelSync(s));
+      ta.addEventListener('mouseup', () => { this._scratchHandHeight(s, this._scratchCardOf(s, st)); this._scratchSelSync(s); });
       wrap.appendChild(ta);
-      return { el: wrap, textarea: ta };
+      b.ta = ta;
+    } else {
+      b.pre = E('pre', kind === 'hex' ? 'sp-hex' : 'sp-preview');
+      wrap.appendChild(b.pre);
     }
-    if (v.kind === 'text') {
-      const pre = E('pre', 'sp-preview');
-      const n = v.text.length;
-      pre.textContent = n > ScratchUI.PREVIEW_CHARS ? v.text.slice(0, ScratchUI.PREVIEW_CHARS) : v.text;
-      const wrap = E('div', 'sp-text-wrap');
-      wrap.appendChild(pre);
-      if (n > ScratchUI.EDIT_MAX_CHARS) {
-        wrap.appendChild(E('div', 'sp-cap', 'Too large to edit here (' + n.toLocaleString() + ' characters): the first '
-          + ScratchUI.PREVIEW_CHARS.toLocaleString() + ' are shown. Steps, Copy, Download and Open use all of it; take a slice to edit by hand.'));
-      }
-      return { el: wrap, textarea: null };
-    }
-    const b = ScratchOps.asBytes(value);
-    const pre = E('pre', 'sp-hex');
-    pre.textContent = this._scratchHexDump(b, ScratchUI.HEX_BYTES);
-    const wrap = E('div', 'sp-text-wrap');
-    wrap.appendChild(pre);
-    if (b.length > ScratchUI.HEX_BYTES) wrap.appendChild(E('div', 'sp-cap', 'The first ' + ScratchUI.HEX_BYTES.toLocaleString() + ' of ' + b.length.toLocaleString() + ' bytes are shown.'));
-    return { el: wrap, textarea: null };
+    const ex = E('button', 'sp-expand');
+    ex.type = 'button';
+    ex.addEventListener('mousedown', (e) => e.preventDefault());
+    ex.addEventListener('click', (e) => { e.stopPropagation(); this._scratchExpand(s, st); });
+    wrap.appendChild(ex);
+    b.ex = ex;
+    this._scratchExpandMark(b, s.sizes.get(st ? st.id : 'in') === 'expand');
+    return b;
   },
 
-  // Rows of a text area: grows with its text, up to a point.
-  _scratchSizeArea(ta, text) {
+  _scratchExpandMark(b, on) {
+    if (!b.ex || b.ex._on === on) return;
+    b.ex._on = on;
+    b.ex.replaceChildren(loupeIcon(on ? 'collapse' : 'expand'));
+    b.ex.setAttribute('aria-pressed', on ? 'true' : 'false');
+    b.ex.setAttribute('aria-label', 'Fill the column with this output');
+    b.ex.title = on ? 'Back to ' + ScratchUI.MAX_LINES + ' lines' : 'Fill the column with this output';
+  },
+
+  // ── Output height ─────────────────────────────────────────────────────
+  //
+  // Every box fits its text, from MIN_LINES up to MAX_LINES, when a run
+  // puts new text in it and after a pause in typing; never because its
+  // card gained focus or became current. A text area's height is set
+  // inline; a height the resize grip set (any other inline height) wins
+  // and is kept on the session, until the expand button is used. The
+  // preview and the hex dump are held to the same lines by the CSS.
+  // Expanded, a box takes the column's height less the rest of its card.
+
+  _scratchFit(s, card) {
+    const b = card.box;
+    if (!b) return;
+    const el = b.ta || b.pre;
+    const mode = s.sizes.get(card.key);
+    if (this._scratchHandHeight(s, card)) return;
+    if (mode === 'expand') { this._scratchExpandTo(s, card); return; }
+    if (mode) {
+      if (b.ta) { el.style.height = mode; b.setPx = mode; }
+      return;
+    }
+    if (!b.ta) { el.style.height = ''; el.style.maxHeight = ''; b.setPx = ''; return; }
+    if (!s.root || !s.root.isConnected || !el.isConnected) { s.fitLater.add(card.key); return; }
+    const px = this._scratchFitPx(s, el, card.key === 'in') + 'px';
+    el.style.height = px;
+    b.setPx = px;
+  },
+
+  // The boxes painted while the scratchpad was off screen.
+  _scratchFitPending(s) {
+    const keys = Array.from(s.fitLater);
+    s.fitLater.clear();
+    for (const k of keys) {
+      const card = k === 'in' ? s.inCard : s.cards.get(k);
+      if (card) this._scratchFit(s, card);
+    }
+  },
+
+  // A height the resize grip gave `card`'s text area is the analyst's:
+  // kept on the session. True if there is one.
+  _scratchHandHeight(s, card) {
+    const b = card && card.box;
+    if (!b || !b.ta) return false;
+    const h = b.ta.style.height;
+    if (!h || h === b.setPx) return false;
+    s.sizes.set(card.key, h);
+    b.setPx = h;
+    b.ta.style.maxHeight = '';
+    this._scratchExpandMark(b, false);
+    return true;
+  },
+
+  // Line height and padding of an output box, and the hidden text area
+  // that measures text the width of a box.
+  _scratchMetrics(s) {
+    if (s.metrics && s.root.contains(s.metrics.mirror)) return s.metrics;
+    const mirror = this._scratchEl('textarea', 'sp-text sp-measure');
+    mirror.tabIndex = -1;
+    mirror.readOnly = true;
+    mirror.setAttribute('aria-hidden', 'true');
+    s.root.appendChild(mirror);
+    const cs = getComputedStyle(mirror);
+    const px = (k) => parseFloat(cs[k]) || 0;
+    const border = px('borderTopWidth') + px('borderBottomWidth');
+    s.metrics = { mirror, line: px('lineHeight') || 18.75, border, chrome: border + px('paddingTop') + px('paddingBottom') };
+    return s.metrics;
+  },
+
+  _scratchCapPx(s, lines) {
+    const m = this._scratchMetrics(s);
+    return lines * m.line + m.chrome;
+  },
+
+  // The height in px that fits text area `ta`'s text, MIN_LINES to MAX_LINES.
+  _scratchFitPx(s, ta, isInput) {
+    const text = ta.value;
+    const m = this._scratchMetrics(s);
+    const lo = this._scratchCapPx(s, isInput && !text ? ScratchUI.EMPTY_INPUT_LINES : ScratchUI.MIN_LINES);
+    const hi = this._scratchCapPx(s, ScratchUI.MAX_LINES);
+    if (text.length > ScratchUI.FIT_MAX_CHARS) return hi;
     let lines = 1;
-    for (let i = 0; i < text.length && lines < 12; i++) if (text.charCodeAt(i) === 10) lines++;
-    ta.rows = Math.max(3, Math.min(12, lines + (text.length > 120 * lines ? 2 : 0)));
+    for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) {
+      if (++lines > ScratchUI.MAX_LINES) return hi;
+    }
+    const mr = m.mirror;
+    mr.style.width = ta.offsetWidth + 'px';
+    mr.value = text;
+    const h = mr.scrollHeight + m.border;
+    mr.value = '';
+    return Math.max(lo, Math.min(hi, h));
+  },
+
+  // The expand button: the box fills the column, or goes back to the
+  // height that fits it.
+  _scratchExpand(s, st) {
+    const card = this._scratchCardOf(s, st);
+    const b = card && card.box;
+    if (!b) return;
+    const el = b.ta || b.pre;
+    el.style.height = '';
+    el.style.maxHeight = '';
+    b.setPx = '';
+    if (s.sizes.get(card.key) === 'expand') {
+      s.sizes.delete(card.key);
+      this._scratchExpandMark(b, false);
+      this._scratchFit(s, card);
+      return;
+    }
+    s.sizes.set(card.key, 'expand');
+    this._scratchExpandTo(s, card);
+    this._scratchInView(s, card.el);
+  },
+
+  // Make `card`'s expanded box as tall as the column less the rest of the
+  // card (its head, parameters and foot), so that the card fills the
+  // column; never less than MAX_LINES.
+  _scratchExpandTo(s, card) {
+    const b = card.box;
+    const el = b.ta || b.pre;
+    this._scratchExpandMark(b, true);
+    if (!s.root || !s.root.isConnected || !card.el.isConnected) { s.fitLater.add(card.key); return; }
+    const cs = getComputedStyle(card.el);
+    let below = 0;
+    if (card.extra && card.extra.offsetHeight) below = card.extra.offsetHeight + (parseFloat(cs.rowGap) || 0);
+    const rest = card.el.offsetHeight - el.offsetHeight - below;
+    const room = s.els.main.clientHeight - 20;
+    const px = Math.max(this._scratchCapPx(s, ScratchUI.MAX_LINES), Math.floor(room - rest)) + 'px';
+    el.style.maxHeight = 'none';
+    if (el.style.height !== px) el.style.height = px;
+    b.setPx = px;
   },
 
   _scratchHexDump(b, max) {
@@ -824,8 +1063,11 @@ extendApp({
     const ids = new Set(steps.map(st => st.id));
     for (const [id, card] of s.cards) {
       if (ids.has(id)) continue;
+      if (s.els.selBar && s.els.selBar._card === card) this._scratchSelHide(s);
       card.el.remove();
       s.cards.delete(id);
+      s.sizes.delete(id);
+      s.fitLater.delete(id);
     }
     for (const st of steps) {
       if (!s.cards.has(st.id)) s.cards.set(st.id, this._scratchCard(s, st));
@@ -845,8 +1087,10 @@ extendApp({
   _scratchRebuildCard(s, st) {
     const old = s.cards.get(st.id);
     if (!old) return;
+    if (s.els.selBar && s.els.selBar._card === old) this._scratchSelHide(s);
     const card = this._scratchCard(s, st);
     card.out.replaceChildren(...old.out.childNodes);
+    card.box = old.box;
     card.shown = old.shown;
     old.el.replaceWith(card.el);
     s.cards.set(st.id, card);
@@ -946,23 +1190,31 @@ extendApp({
     el.appendChild(head);
     el.classList.toggle('is-off', !st.enabled);
 
+    // The fields by parameter key, for the one a step needs.
     const params = E('div', 'sp-params');
+    const inputs = new Map();
     for (const p of (def && def.params) || []) {
       if (p.hidden) continue;
-      params.appendChild(this._scratchParam(s, st, p, def));
+      const w = this._scratchParam(s, st, p, def);
+      const field = w.querySelector('input:not([type=checkbox]), select');
+      if (field) inputs.set(p.key, field);
+      params.appendChild(w);
     }
     if (def && def.help) params.appendChild(E('span', 'sp-help', def.help));
     el.appendChild(params);
 
-    const status = E('div', 'sp-step-status');
-    el.appendChild(status);
-    const extra = E('div', 'sp-extra');
-    el.appendChild(extra);
+    // Nothing above the output changes with the step's state: that is
+    // the foot's, under it. XOR candidates come after the foot.
     const out = E('div', 'sp-out');
     el.appendChild(out);
-    const bar = E('div', 'sp-out-bar');
-    el.appendChild(bar);
-    return { el, num, on, status, out, bar, extra, editBadge, params, shown: null };
+    const foot = this._scratchFoot(s, st);
+    el.appendChild(foot.el);
+    const extra = E('div', 'sp-extra');
+    el.appendChild(extra);
+    return {
+      key: st.id, el, num, on, out, bar: foot.el, left: foot.left, status: foot.status, btns: foot.btns,
+      extra, extraFor: null, editBadge, params, inputs, box: null, shown: null,
+    };
   },
 
   _scratchParam(s, st, p, def) {
@@ -1013,7 +1265,19 @@ extendApp({
     return wrap;
   },
 
-  // Show step `i`'s result in its card.
+  // Show step `i`'s result in its card. The states, and what each shows:
+  //
+  //   ok       the result, editable; the foot: tick, note, size
+  //   disabled its input, read-only; "Off: passes its input on."
+  //   needs    the last result, stale; the empty field outlined; "Needs a key."
+  //   error    the last result, stale; red border; the message, red
+  //   waiting  the last result, stale; "Waiting for step 2."
+  //   running  (no result yet) "…", shown after a moment by the CSS
+  //
+  // Stale: the text the card already shows, dimmed and read-only, with
+  // no selection actions and Copy, Download and Open off. A step that
+  // never had a result has no box. Everything that changes with the
+  // state is under the output, so the output itself does not move.
   _scratchPaintResult(s, i) {
     const st = s.recipe.steps[i];
     const card = st && s.cards.get(st.id);
@@ -1023,8 +1287,12 @@ extendApp({
     card.on.setAttribute('aria-label', 'Step ' + num + ' on');
     const r = s.results[i];
     const E = (t, c, x) => this._scratchEl(t, c, x);
-    card.el.classList.toggle('is-error', !!r && r.status === 'error');
-    card.el.classList.toggle('is-waiting', !!r && r.status === 'waiting');
+    const state = !r ? 'running' : r.status === 'error' && r.needs ? 'needs' : r.status;
+    const fresh = r && (r.status === 'ok' || r.status === 'disabled') ? r.value : null;
+    card.el.classList.toggle('is-error', state === 'error');
+    card.el.classList.toggle('is-needs', state === 'needs');
+    card.el.classList.toggle('is-waiting', state === 'waiting');
+    for (const [key, field] of card.inputs) field.classList.toggle('is-needed', state === 'needs' && r.param === key);
     // Hand-edit badge.
     const n = st.edit ? st.edit.splices.length : 0;
     card.editBadge.classList.toggle('hidden', !n);
@@ -1041,54 +1309,27 @@ extendApp({
       card.editBadge.appendChild(undo);
       card.editBadge.appendChild(all);
     }
-    // Status line.
-    card.status.replaceChildren();
-    card.status.className = 'sp-step-status';
-    if (!r) {
-      card.status.textContent = '…';
-    } else if (r.status === 'error') {
-      card.status.classList.add('is-error');
-      card.status.textContent = r.error;
-    } else if (r.status === 'waiting') {
-      card.status.classList.add('is-waiting');
-      card.status.textContent = 'Waiting for step ' + (r.waitingFor + 1) + '.';
-    } else if (r.status === 'disabled') {
-      card.status.textContent = 'Off: passes its input on.';
-    } else {
-      card.status.classList.add('is-ok');
-      const note = r.value && r.value.note;
-      card.status.textContent = (note ? note + ' ' : '') + (r.ms != null ? '(' + r.ms + ' ms)' : '');
+    // Output: a new result replaces the text in place; without one the
+    // last stays, stale.
+    if (fresh) this._scratchShowValue(s, st, card, fresh, r.status === 'ok' && st.enabled);
+    else if (card.box && card.box.ta) card.box.ta.readOnly = true;
+    card.el.classList.toggle('is-stale', !fresh && !!card.box);
+    this._scratchFootState(s, card, state, r, fresh);
+    // XOR candidates (after the foot): those of the last result, stale
+    // with it.
+    const info = fresh && r.status === 'ok' && fresh.info;
+    if (fresh && card.extraFor !== fresh) {
+      card.extraFor = fresh;
+      card.extra.replaceChildren();
+      if (info && Array.isArray(info.candidates)) card.extra.appendChild(this._scratchCands(s, st, info.candidates));
     }
-    // XOR candidates.
-    card.extra.replaceChildren();
-    const info = r && r.status === 'ok' && r.value && r.value.info;
-    if (info && Array.isArray(info.candidates)) {
-      const list = E('div', 'sp-cands');
-      for (const c of info.candidates) {
-        const row = E('button', 'sp-cand');
-        row.type = 'button';
-        row.title = 'Make this step a plain XOR with key 0x' + c.keyHex;
-        row.appendChild(E('code', 'sp-cand-key', '0x' + c.keyHex));
-        row.appendChild(E('span', 'sp-cand-score', String(c.score)));
-        row.appendChild(E('code', 'sp-cand-prev', c.preview));
-        row.addEventListener('click', (e) => {
-          e.stopPropagation();
-          st.op = 'xor';
-          st.params = ScratchOps.defaults(ScratchOps.BY_ID.get('xor'), { key: c.keyHex, keyFormat: 'hex' });
-          this._scratchRebuildCard(s, st);
-          this._scratchRun(s, 0);
-          const now = s.cards.get(st.id);
-          if (now) now.el.focus({ preventScroll: true });
-        });
-        list.appendChild(row);
-      }
-      card.extra.appendChild(list);
-    }
-    // Output.
-    const value = r && (r.status === 'ok' || r.status === 'disabled') ? r.value : null;
-    if (card.shown !== value || !value) this._scratchPaintOutput(s, st, card, value);
-    const ta = card.out.querySelector('textarea');
+    for (const b of card.extra.querySelectorAll('button')) b.disabled = !fresh;
+    const ta = card.box && card.box.ta;
     if (ta) ta.setAttribute('aria-label', 'Output of step ' + num);
+    const bar = s.els.selBar;
+    if (bar && bar._card === card && (!ta || ta.readOnly)) this._scratchSelHide(s);
+    // The foot may have changed height: an expanded box makes room for it.
+    if (card.box && s.sizes.get(card.key) === 'expand') this._scratchExpandTo(s, card);
     // A new step: on screen once it has a result, and so its height.
     if (r && s.reveal === st.id && s.root && s.root.isConnected) {
       s.reveal = 0;
@@ -1096,33 +1337,58 @@ extendApp({
     }
   },
 
-  _scratchPaintOutput(s, st, card, value) {
-    const E = (t, c, x) => this._scratchEl(t, c, x);
-    card.shown = value;
-    card.bar.replaceChildren();
-    if (!value) {
-      card.out.replaceChildren();
-      return;
-    }
-    const ta = card.out.querySelector('textarea');
-    const v = ScratchOps.view(value);
-    // The analyst is typing in this output: keep the caret; only text that
-    // differs from what is there is written.
-    if (ta && v.kind === 'text' && v.text.length <= ScratchUI.EDIT_MAX_CHARS && st.enabled) {
-      if (ta.value !== v.text) {
-        const focused = document.activeElement === ta;
-        const a = ta.selectionStart, b = ta.selectionEnd;
-        ta.value = v.text;
-        if (focused) ta.setSelectionRange(Math.min(a, v.text.length), Math.min(b, v.text.length));
+  // The left of a card's foot: the step's state in a line. A time is
+  // shown when the step took long enough for it to matter.
+  _scratchFootState(s, card, state, r, value) {
+    const el = card.status;
+    el.className = 'sp-step-status';
+    el.removeAttribute('title');
+    let text;
+    switch (state) {
+      case 'running': el.classList.add('is-running'); text = '…'; break;
+      case 'error': el.classList.add('is-error'); text = r.error; break;
+      case 'needs': el.classList.add('is-needs'); text = r.error; break;
+      case 'waiting': el.classList.add('is-waiting'); text = 'Waiting for step ' + (r.waitingFor + 1) + '.'; break;
+      case 'disabled': el.classList.add('is-off'); text = 'Off: passes its input on.'; break;
+      default: {
+        el.classList.add('is-ok');
+        const parts = [];
+        const note = value && value.note;
+        if (note) parts.push(String(note).replace(/\.$/, ''));
+        parts.push(this._scratchSize(value));
+        if (r.ms >= ScratchUI.SHOW_MS) parts.push(r.ms.toLocaleString() + ' ms');
+        text = parts.join(' · ');
+        el.title = text;
       }
-      ta._shown = v.text;
-    } else {
-      const box = this._scratchOutputBox(s, st, value, st.enabled ? (text) => this._scratchEdit(s, st, text) : null);
-      card.out.replaceChildren(box.el);
     }
-    card.bar.appendChild(E('span', 'sp-size', this._scratchSize(value)));
-    card.bar.appendChild(E('span', 'sp-spacer'));
-    this._scratchOutButtons(s, st, card.bar);
+    if (el.textContent !== text) el.textContent = text;
+    for (const b of card.btns) b.disabled = !value;
+  },
+
+  // The XOR brute force's candidate keys, each a button that makes the
+  // step a plain XOR with that key.
+  _scratchCands(s, st, candidates) {
+    const E = (t, c, x) => this._scratchEl(t, c, x);
+    const list = E('div', 'sp-cands');
+    for (const c of candidates) {
+      const row = E('button', 'sp-cand');
+      row.type = 'button';
+      row.title = 'Make this step a plain XOR with key 0x' + c.keyHex;
+      row.appendChild(E('code', 'sp-cand-key', '0x' + c.keyHex));
+      row.appendChild(E('span', 'sp-cand-score', String(c.score)));
+      row.appendChild(E('code', 'sp-cand-prev', c.preview));
+      row.addEventListener('click', (e) => {
+        e.stopPropagation();
+        st.op = 'xor';
+        st.params = ScratchOps.defaults(ScratchOps.BY_ID.get('xor'), { key: c.keyHex, keyFormat: 'hex' });
+        this._scratchRebuildCard(s, st);
+        this._scratchRun(s, 0);
+        const now = s.cards.get(st.id);
+        if (now) now.el.focus({ preventScroll: true });
+      });
+      list.appendChild(row);
+    }
+    return list;
   },
 
   // The analyst changed step `st`'s output to `text`.
@@ -1137,57 +1403,92 @@ extendApp({
   },
 
   // ── Selection: decode part of an output in place ─────────────────────
+  //
+  // The selection actions belong to the text area that has focus and a
+  // selection: they take the place of the state in its card's foot, and
+  // the foot sticks to the bottom of the column while they are there.
+  // They go when the selection collapses or focus leaves for anything
+  // but them and the picker they open. One row for the scratchpad, built
+  // once; its count is written as the selection changes.
 
-  // `st`: the step whose output `ta` is (null: the input).
-  _scratchSelBar(s, st, ta) {
-    const has = ta.selectionEnd > ta.selectionStart;
-    let bar = s.els.selBar;
-    if (!has) {
-      if (bar && bar._ta === ta) bar.classList.add('hidden');
-      return;
-    }
-    if (!bar) {
-      bar = this._scratchEl('div', 'sp-selbar hidden');
-      bar.setAttribute('role', 'toolbar');
-      bar.setAttribute('aria-label', 'Selection');
-      s.els.selBar = bar;
-    }
-    bar._ta = ta;
-    bar._step = st;
-    const n = ta.selectionEnd - ta.selectionStart;
-    bar.replaceChildren();
-    bar.appendChild(this._scratchEl('span', 'sp-selbar-label', 'Selection · ' + n.toLocaleString() + ' chars'));
+  _scratchSelBarBuild(s) {
+    const bar = this._scratchEl('div', 'sp-selbar hidden');
+    bar.setAttribute('role', 'toolbar');
+    bar.setAttribute('aria-label', 'Selection');
+    bar._label = this._scratchEl('span', 'sp-selbar-label');
+    bar.appendChild(bar._label);
     const apply = (op, params, mode) => this._scratchApplySel(s, op, params, mode);
-    const quick = [['from-base64', 'Base64'], ['from-hex', 'Hex'], ['char-codes', 'Char codes'], ['unescape', 'Unescape'], ['url-decode', 'URL'], ['reverse', 'Reverse'], ['fold-concat', 'Fold +']];
-    for (const [op, label] of quick) {
-      const b = this._scratchBtn(label, ScratchOps.BY_ID.get(op).label + ' — replace the selection with the result, in place', () => apply(op, {}, 'replace'), { cls: 'sp-mini' });
+    const add = (b) => {
+      // Pressing a button leaves focus, and so the selection, in the text area.
       b.addEventListener('mousedown', (e) => e.preventDefault());
       bar.appendChild(b);
+    };
+    const quick = [['from-base64', 'Base64'], ['from-hex', 'Hex'], ['char-codes', 'Char codes'], ['unescape', 'Unescape'], ['url-decode', 'URL'], ['reverse', 'Reverse'], ['fold-concat', 'Fold +']];
+    for (const [op, label] of quick) {
+      add(this._scratchBtn(label, ScratchOps.BY_ID.get(op).label + ' — replace the selection with the result, in place', () => apply(op, {}, 'replace'), { cls: 'sp-mini' }));
     }
-    const more = this._scratchBtn('Decode with…', 'Pick any operation for the selection (Alt+D)', (e) => this._scratchPicker(s, e.currentTarget, { selection: true }), { cls: 'sp-mini', icon: 'chevron-down' });
-    more.addEventListener('mousedown', (e) => e.preventDefault());
-    bar.appendChild(more);
-    const keep = this._scratchBtn('Keep only this', 'A step that keeps only the selection', () => apply('keep', {}, 'extract'), { cls: 'sp-mini' });
-    keep.addEventListener('mousedown', (e) => e.preventDefault());
-    bar.appendChild(keep);
-    const host = ta.parentElement;
-    if (bar.parentElement !== host) host.insertBefore(bar, ta);
+    add(this._scratchBtn('Decode with…', 'Pick any operation for the selection (Alt+D)', (e) => this._scratchPicker(s, e.currentTarget, { selection: true }), { cls: 'sp-mini', icon: 'chevron-down' }));
+    add(this._scratchBtn('Keep only this', 'A step that keeps only the selection', () => apply('keep', {}, 'extract'), { cls: 'sp-mini' }));
+    bar._ta = null;
+    bar._step = null;
+    bar._card = null;
+    return bar;
+  },
+
+  // Show the selection actions for the focused text area's selection, or
+  // take them away.
+  _scratchSelSync(s) {
+    const bar = s.els && s.els.selBar;
+    if (!bar) return;
+    if (!s.root.isConnected) { this._scratchSelHide(s); return; }
+    const a = document.activeElement;
+    // On one of its buttons, or choosing an operation for the selection.
+    if (bar._card && (bar.contains(a) || (this._scratchPickerEl && this._scratchPickerEl._sel))) return;
+    const ta = a && a.tagName === 'TEXTAREA' && a.classList.contains('sp-text') && !a.readOnly && s.root.contains(a) ? a : null;
+    const cardEl = ta && ta.closest('.sp-card');
+    let st = null, card = null;
+    if (cardEl && cardEl === s.inCard.el) card = s.inCard;
+    else if (cardEl) {
+      st = s.recipe.steps.find(x => String(x.id) === cardEl.dataset.stepId) || null;
+      card = st ? s.cards.get(st.id) : null;
+    }
+    if (!card || !card.box || card.box.ta !== ta || ta.selectionEnd <= ta.selectionStart) { this._scratchSelHide(s); return; }
+    const label = 'Selection · ' + (ta.selectionEnd - ta.selectionStart).toLocaleString() + ' chars';
+    if (bar._label.textContent !== label) bar._label.textContent = label;
+    bar._ta = ta;
+    bar._step = st;
+    if (bar._card !== card) {
+      this._scratchSelHide(s);
+      card.left.appendChild(bar);
+      bar._card = card;
+    }
     bar.classList.remove('hidden');
+    card.el.classList.add('has-sel');
+  },
+
+  _scratchSelHide(s) {
+    const bar = s.els && s.els.selBar;
+    if (!bar) return;
+    bar.classList.add('hidden');
+    if (bar._card) bar._card.el.classList.remove('has-sel');
+    bar._card = null;
   },
 
   // A new step after the selection's step that works on the selection.
   _scratchApplySel(s, op, params, mode) {
     const bar = s.els.selBar;
     const ta = bar && bar._ta;
-    if (!ta) return;
+    if (!ta || !ta.isConnected) return;
     const start = ta.selectionStart, end = ta.selectionEnd;
     if (end <= start) return;
     const index = this._scratchIndex(s, bar._step);
     if (bar._step && index < 0) return;
     // Commit a hand edit still waiting for its pause first.
     if (ta.value !== ta._shown) {
-      if (index < 0) s.recipe.input = ScratchOps.text(ta.value);
-      else {
+      if (index < 0) {
+        s.recipe.input = ScratchOps.text(ta.value);
+        s.inCard.shown = s.recipe.input;
+      } else {
         const st = s.recipe.steps[index];
         const r = s.results[index];
         if (st && r && r.status === 'ok') ScratchRecipe.recordEdit(st, ScratchOps.view(r.value).text || '', ta.value);
@@ -1195,7 +1496,7 @@ extendApp({
       ta._shown = ta.value;
     }
     const text = ta.value.slice(start, end);
-    bar.classList.add('hidden');
+    this._scratchSelHide(s);
     this._scratchAddStep(s, op, params, { index: index + 1, scope: { start, end, text, mode: mode || 'replace' }, focusParams: op === 'replace' || op === 'xor' || op === 'aes-decrypt' || op === 'rc4' });
   },
 
@@ -1210,6 +1511,9 @@ extendApp({
     if (p._off) p._off();
     p.remove();
     if (focusBack && p._back && p._back.isConnected) p._back.focus({ preventScroll: true });
+    // The selection actions it was opened from: still wanted?
+    const s = this._scratchCurrent;
+    if (p._sel && s) this._scratchLater(() => this._scratchSelSync(s), 0);
   },
 
   // `opts.selection`: apply to the selection of the output that has one.
@@ -1218,6 +1522,7 @@ extendApp({
     if (this._scratchPickerEl) { this._scratchClosePicker(true); return; }
     const E = (t, c, x) => this._scratchEl(t, c, x);
     const pop = E('div', 'sp-picker');
+    pop._sel = !!o.selection;
     pop.setAttribute('role', 'dialog');
     pop.setAttribute('aria-label', o.selection ? 'Decode the selection with' : 'Add a step');
     const search = document.createElement('input');
@@ -1310,7 +1615,8 @@ extendApp({
     const el = s.els && s.els.status;
     if (!el) return;
     if (msg) s.lastMsg = msg;
-    const errs = s.results.filter(r => r && r.status === 'error').length;
+    // A step that needs a parameter has not failed.
+    const errs = s.results.filter(r => r && r.status === 'error' && !r.needs).length;
     const parts = [];
     if (s.busy || s.autoBusy) parts.push('Working…');
     parts.push(s.recipe.steps.length + ' step' + (s.recipe.steps.length === 1 ? '' : 's'));

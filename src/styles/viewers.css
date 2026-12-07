@@ -18260,7 +18260,13 @@ body.dark .inner-status {
 .sp-card:focus-visible { box-shadow: var(--focus-ring); }
 .sp-card.is-off { opacity: .6; }
 .sp-card.is-error { border-color: rgb(var(--risk-high-rgb) / .55); }
-.sp-card.is-waiting .sp-out { opacity: .45; }
+
+/* A result that is out of date (the step failed, needs a parameter, or
+   waits for one that did): still shown, dimmed and read-only. */
+.sp-card.is-stale .sp-out,
+.sp-card.is-stale .sp-extra { opacity: .45; }
+.sp-card.is-stale .sp-text { cursor: default; }
+.sp-extra:empty { display: none; }
 
 .sp-card-head {
   display: flex;
@@ -18383,28 +18389,52 @@ body.dark .inner-status {
 .sp-select:focus,
 .sp-text:focus { outline: none; border-color: var(--accent); box-shadow: var(--focus-ring); }
 
+/* The empty field a step needs. */
+.sp-input.is-needed,
+.sp-select.is-needed {
+  border-color: var(--accent);
+  background: rgb(var(--accent-rgb) / .06);
+}
+
 .sp-help {
   flex-basis: 100%;
   color: var(--text-faint);
   font-size: 11.5px;
 }
 
+/* The step's state, in the foot under its output: one line; a message
+   that asks for something (an error, a parameter it needs, the step it
+   waits for) may wrap. */
 .sp-step-status {
+  overflow: hidden;
+  min-width: 0;
   color: var(--text-muted);
   font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .sp-step-status.is-ok::before { content: "\2713  "; color: var(--risk-low); font-weight: 700; }
 
-.sp-step-status.is-error {
-  padding: 6px 8px;
-  border: 1px solid var(--banner-danger-border);
-  border-radius: var(--radius-sm);
-  background: var(--banner-danger-bg);
-  color: var(--banner-danger-text);
+.sp-step-status.is-error,
+.sp-step-status.is-needs,
+.sp-step-status.is-waiting {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
+.sp-step-status.is-error { color: var(--risk-high); font-weight: 600; }
+.sp-step-status.is-needs { color: var(--text); }
 .sp-step-status.is-waiting { color: var(--text-faint); font-style: italic; }
+
+/* A step still running says so only once it has taken a moment. */
+.sp-step-status.is-running {
+  visibility: hidden;
+  animation: sp-late 0s linear .15s forwards;
+}
+
+@keyframes sp-late { to { visibility: visible; } }
 
 .sp-text-wrap { position: relative; display: flex; flex-direction: column; gap: 4px; }
 
@@ -18413,7 +18443,7 @@ body.dark .inner-status {
 .sp-hex {
   width: 100%;
   margin: 0;
-  padding: 8px 10px;
+  padding: 8px 34px 8px 10px;
   border: 1px solid var(--panel-border);
   border-radius: var(--radius);
   background: var(--panel-bg-inset);
@@ -18428,11 +18458,54 @@ body.dark .inner-status {
   overflow-wrap: anywhere;
 }
 
+/* A box is MIN_LINES to MAX_LINES (app-scratchpad.js) of 1.5em, plus its
+   padding and border. A text area's height is set from its text; these
+   two fit theirs within the same bounds. */
 .sp-preview,
 .sp-hex {
-  max-height: 220px;
+  min-height: calc(3 * 1.5em + 18px);
+  max-height: calc(16 * 1.5em + 18px);
   overflow: auto;
   white-space: pre;
+}
+
+.sp-text { min-height: calc(1.5em + 18px); }
+
+/* Fill the column with this output, and back. */
+.sp-expand {
+  position: absolute;
+  top: 5px;
+  right: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.sp-expand .icon { width: 14px; height: 14px; }
+.sp-text-wrap:hover .sp-expand,
+.sp-expand:focus-visible,
+.sp-expand[aria-pressed="true"] { border-color: var(--border); background: var(--surface); color: var(--text); }
+.sp-expand:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+
+/* Measures text the width of a box (_scratchFitPx). */
+.sp-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 0 !important;
+  min-height: 0 !important;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+  resize: none;
 }
 
 .sp-preview { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -18442,32 +18515,54 @@ body.dark .inner-status {
   font-size: 11.5px;
 }
 
+/* A card's foot: its state (or the selection actions) on the left, the
+   output's buttons on the right. While the output has a selection the
+   foot sticks to the bottom of the column, so its actions are on
+   screen whenever part of the card is. */
+/* Its margin and padding cancel out: they are the room it has when it
+   sticks, and the same whether it does or not. */
 .sp-out-bar {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
+  min-height: 26px;
+  margin: -4px -10px -10px;
+  padding: 4px 10px 10px;
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
 }
 
-.sp-out-bar:empty { display: none; }
-
-.sp-size {
-  color: var(--text-faint);
-  font-size: 11.5px;
-  font-variant-numeric: tabular-nums;
+.sp-foot-left {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  min-height: 26px;
 }
+
+.sp-out-bar > .sp-btn { flex: none; }
+
+.sp-card.has-sel .sp-out-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  background: var(--panel-bg);
+  box-shadow: 0 -1px 0 var(--panel-border);
+}
+
+.sp-card.has-sel .sp-step-status { display: none; }
+
+/* The selection actions take the room: the output's buttons are icons. */
+.sp-card.has-sel .sp-out-bar > .sp-btn > span { display: none; }
 
 .sp-open { color: var(--accent); }
 
 .sp-selbar {
   display: flex;
+  flex: 1;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-  padding: 4px 6px;
-  border: 1px solid rgb(var(--accent-rgb) / .35);
-  border-radius: var(--radius);
-  background: rgb(var(--accent-rgb) / .07);
+  min-width: 0;
 }
 
 .sp-selbar-label {
@@ -18653,12 +18748,4 @@ body.dark .inner-status {
 @media (max-width: 900px) {
   .sp-body { flex-direction: column; overflow-y: auto; }
   .sp-side { flex: none; }
-}
-
-/* Steps other than the current one keep their outputs short, so a recipe
-   reads as a whole; the current step's output gets the room. */
-.sp-card:not(.is-current) .sp-text,
-.sp-card:not(.is-current) .sp-preview,
-.sp-card:not(.is-current) .sp-hex {
-  max-height: 120px;
 }
