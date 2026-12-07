@@ -429,3 +429,21 @@ test('the reading convention names the lines Loupe writes inside a decoded layer
   }
   assert.ok(marks >= 4, 'the decoders that write the marker');
 });
+
+test('the same reason once on the first screen and in a node', () => {
+  const ext = { risk: 'medium', externalRefs: [pattern('Broad host permission: <all_urls> — reads every page', 'high'), yara('Shared_Rule', 'medium', 'A rule the member matches too')],
+    interestingStrings: [ioc(IOC.PATTERN, 'host permission: <all_urls>', 'high')] };
+  const mem = { risk: 'low', externalRefs: [yara('Shared_Rule', 'medium', 'A rule the member matches too')], interestingStrings: [] };
+  Object.assign(ext, inner([member('bg.js', mem)]));
+  const r = LoupeReport.build({ findings: ext, name: 'a.crx', format: { id: 'crx' } });
+  const md = MD.render(r, {});
+  const why = md.slice(md.indexOf('**Why**'), md.indexOf('## What is inside'));
+  assert.equal((why.match(/host permission: <all_urls>/g) || []).length, 1, why);
+  assert.equal((why.match(/Shared_Rule/g) || []).length, 1, why);
+  assert.match(why, /Shared_Rule\) — in Text `bg\.js`/);
+  const node = md.slice(md.indexOf('### MEDIUM · '));
+  assert.match(node, /also matched by the file inside `\/bg\.js` .*YARA rule Shared_Rule/);
+  // Not a mirror: a short row, or one that says something else.
+  const other = MD.render(LoupeReport.build({ findings: { risk: 'medium', externalRefs: [pattern('Exposed: abc', 'medium'), pattern('Exposed: abcdef long line', 'medium')], interestingStrings: [] }, name: 'b.crx', format: { id: 'crx' } }), {});
+  assert.match(other, /`Exposed: abc`/);
+});

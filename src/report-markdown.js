@@ -355,6 +355,37 @@ const LoupeReportMarkdown = (() => {
     return r.type + '|' + v;
   }
 
+  // Whether `a` says nothing `b` does not: its text, or its text after a
+  // short label (`Pattern: `), is inside `b`'s. Loupe's rows, compared
+  // case-insensitively; short texts never count.
+  function mirrors(a, b) {
+    const x = String(a || '').toLowerCase();
+    const y = String(b || '').toLowerCase();
+    if (x === y) return true;
+    const k = x.indexOf(': ');
+    const core = k > 0 && k <= 24 ? x.slice(k + 2) : null;
+    return (x.length >= 12 && y.includes(x)) || (!!core && core.length >= 12 && y.includes(core));
+  }
+
+  // YARA rules matched by the files inside a node, and where: rule → ids.
+  function rulesInside(n) {
+    const out = new Map();
+    const walk = (m) => {
+      for (const c of m.children) {
+        if (c.kind === 'file') {
+          for (const d of c.detections) {
+            if (d.type !== 'YARA Match' || !d.rule) continue;
+            if (!out.has(d.rule)) out.set(d.rule, []);
+            if (!out.get(d.rule).includes(c.id)) out.get(d.rule).push(c.id);
+          }
+        }
+        walk(c);
+      }
+    };
+    walk(n);
+    return out;
+  }
+
   // Build the items of one node.
   function nodeItems(n, e, cls, ctx) {
     const items = [];
@@ -379,20 +410,44 @@ const LoupeReportMarkdown = (() => {
       }
     };
 
-    // Findings above info.
-    const dets = n.detections.filter(d => rankOf(d.severity) >= RANK.low)
+    // Findings above info. A row another row of the node already says
+    // (an analyser's short pivot row beside its sentence) is left out, and
+    // the rule hits a file inside also had are one line: the same reason
+    // once.
+    const ranked = n.detections.filter(d => rankOf(d.severity) >= RANK.low)
       .map((d, i) => ({ d, i })).sort((a, b) => (rankOf(b.d.severity) - rankOf(a.d.severity)) || (a.i - b.i))
       .map(x => x.d);
-    add('detections', 'detections', dets.map(d => {
+    const isRule = (d) => d.type === 'YARA Match' && !!d.rule;
+    const dets = ranked.filter((d, i) => isRule(d) || d.note || !ranked.some((o, j) => j !== i && !isRule(o)
+      && (o.from || null) === (d.from || null) && rankOf(o.severity) >= rankOf(d.severity)
+      && mirrors(d.text, o.text) && (j < i || String(o.text).length > String(d.text).length)));
+    const inside = n.kind === 'file' ? rulesInside(n) : new Map();
+    const shared = dets.filter(d => isRule(d) && !d.from && inside.has(d.rule));
+    const rows = dets.filter(d => !shared.includes(d)).map(d => {
       let line = '- **' + d.severity + '** ';
-      if (d.type === 'YARA Match' && d.rule) {
+      if (isRule(d)) {
         line += d.text && d.text !== d.rule ? plain(d.text, 400) + ' (YARA rule ' + ident(d.rule) + ')' : 'YARA rule ' + ident(d.rule) + ' matched';
       }
       else line += code(d.text, { max: 400 });
       if (d.note) line += ' — ' + code(d.note, { max: 200 });
       if (d.from) line += ' — from ' + code(d.from);
       return line;
-    }), { head: '**Findings**', headKey: 'det' });
+    });
+    if (shared.length) {
+      const where = [];
+      for (const d of shared) for (const id of inside.get(d.rule)) if (!where.includes(id)) where.push(id);
+      const line = '- **' + shared[0].severity + '** also matched by the file' + (where.length === 1 ? '' : 's') + ' inside '
+        + where.slice(0, 3).map(id => code(id)).join(', ') + (where.length > 3 ? ' and ' + num(where.length - 3) + ' more' : '')
+        + ' (its findings say what each rule means): YARA rule' + (shared.length === 1 ? ' ' : 's ') + shared.map(d => ident(d.rule)).join(', ');
+      // In severity order, where the highest of them sits.
+      let at = rows.length;
+      for (let i = 0, k = 0; i < dets.length; i++) {
+        if (dets[i] === shared[0]) { at = k; break; }
+        if (!shared.includes(dets[i])) k++;
+      }
+      rows.splice(at, 0, line);
+    }
+    add('detections', 'detections', rows, { head: '**Findings**', headKey: 'det' });
 
     // Indicators: one line each above low, the rest grouped by type.
     const owner = e.owner;
@@ -739,9 +794,21 @@ const LoupeReportMarkdown = (() => {
       else out.push('**Why**');
       out.push('');
       const seen = new Set();
+      const said = [];
       let shown = 0;
+      let merged = 0;
+      // A rule the file matched that a file inside it matched too: the
+      // line that says where is enough.
+      const innerRules = new Set();
+      for (const d of drivers) {
+        const f = followDriver(d, idx);
+        if (f.hops.length && f.leaf.source === 'yara') innerRules.add(f.leaf.label);
+      }
       for (const d of drivers) {
         if (shown >= WHY_MAX) break;
+        if (d.source === 'yara' && innerRules.has(d.label)) { merged++; continue; }
+        if ((d.source === 'finding' || d.source === 'reason') && said.some(x => mirrors(d.label, x))) { merged++; continue; }
+        if (d.source === 'finding' || d.source === 'reason') said.push(d.label);
         const { leaf, hops } = followDriver(d, idx);
         let s = '- **' + leaf.severity + '**: ' + driverPhrase(leaf);
         // Where: the part it came from (a decoded layer, an object), in
@@ -757,7 +824,7 @@ const LoupeReportMarkdown = (() => {
         out.push(s);
         shown++;
       }
-      const more = (r.verdict.driverCount || drivers.length) - shown;
+      const more = (r.verdict.driverCount || drivers.length) - shown - merged;
       if (more > 0) out.push('- and ' + plural(more, 'more reason') + (o.moreAt || ', in the evidence below.'));
       if (tier !== 'low' && above > rankOf(tier)) {
         const word = Object.keys(RANK).find(k => RANK[k] === above);

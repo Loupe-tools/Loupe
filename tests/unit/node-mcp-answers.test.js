@@ -77,3 +77,16 @@ test('sizes name their unit: a decoded layer counted in bytes is not "chars"', {
   const ps = await text('loupe_open', { path: 'windows-scripts/ps-invoke-obfuscation.ps1', max_chars: 20000 });
   assert.doesNotMatch(ps, / B decoded.*#decoded/);
 });
+
+test('the same reason once: a row and its mirror, a rule a file inside also matched', { timeout: 300000 }, async () => {
+  const crx = await text('loupe_open', { path: 'browser-extensions/example.crx' });
+  const why = crx.slice(crx.indexOf('**Why**'), crx.indexOf('## What is inside'));
+  assert.match(why, /Broad host permission: <all_urls>/);
+  assert.doesNotMatch(why, /Pattern: host permission/);
+  const root = await text('loupe_artifact', { path: 'browser-extensions/example.crx', id: '/', max_chars: 6000 });
+  assert.equal(root.match(/host permission: <all_urls>/g).length, 1, 'one line for the host permission');
+  const pdf = await text('loupe_artifact', { path: 'pdf/attachment-dropper.pdf', id: '/' });
+  const findings = pdf.slice(pdf.indexOf('**Findings**'), pdf.indexOf('**Indicators**'));
+  assert.match(findings, /- \*\*medium\*\* also matched by the file inside `\/invoice\.vbs` .*YARA rules Standalone_Script_Shell_Execution, Standalone_COM_Objects, Standalone_Download_Network_Indicators/);
+  assert.equal((findings.match(/Standalone_COM_Objects/g) || []).length, 1);
+});
