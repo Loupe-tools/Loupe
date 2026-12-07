@@ -474,21 +474,6 @@ class EncodedContentDetector {
           && !(launches && launches.test(_text))) return [];
       return _runScriptFinder(fn, text);
     };
-    // An HTTP exchange saved as text (`SecondHand`) is read twice by the
-    // JavaScript and VBScript evaluators: as written, exactly as any text,
-    // and once more with its HTTP heads blanked (same offsets), the
-    // reading in which an Accept header of any type does not open a block
-    // comment that swallows the script. The second reading adds what it
-    // finds; it never replaces the first (a head can be code: a request
-    // line that is an expression, a header that is a label, a `<script>`
-    // in a header line), and it runs under the same gates, on the same
-    // budgets, once the text as written has been read to the end, its
-    // carriers and what they decode to included (below). The PowerShell
-    // and cmd.exe evaluators read the text as written only: their
-    // interpreters run a file line by line past the lines that fail. The
-    // other finders read it as written too.
-    const cutText = (typeof SecondHand !== 'undefined' && typeof textContent === 'string') ? SecondHand.blankHttp(textContent) : textContent;
-    const secondHand = cutText !== textContent;
     // PHP runs only between its open tags, so untagged text (Markdown's
     // inline `code`, a source map's template literals) without one is not
     // read as PHP. A decoded payload is still scanned for it: the PHP
@@ -815,31 +800,60 @@ class EncodedContentDetector {
       if (result) findings.push(result);
     }
 
-    // The second reading of an HTTP exchange: the JavaScript and VBScript
-    // evaluators on the text with its HTTP heads blanked. It comes after
-    // the text as written has been read to the end, its carriers and the
-    // scans of what they decode to included, so that reading spends the
-    // file's budgets exactly as it would with no head; this one takes
-    // what is left of them. What it adds is kept: a finding the first
-    // reading already made (the same evaluator, at least as severe,
-    // every indicator in it) is not made twice. Its own stops are said
-    // as the first reading's are, and so is the finder clock when it
-    // stopped or skipped this reading.
-    if (secondHand) {
-      const notesBefore = (isRootScan && budget.scriptEval && budget.scriptEval.notes) ? budget.scriptEval.notes.length : 0;
-      const vbsCutCandidates = (typeof this._findVbsObfuscationCandidates === 'function')
-        ? _runLangFinder(this._findVbsObfuscationCandidates, ['vbs', 'vba'], VBS_LAUNCH, cutText)
-        : [];
-      const jsCutCandidates = (typeof this._findJScriptObfuscationCandidates === 'function')
-        ? _runScriptFinder(this._findJScriptObfuscationCandidates, cutText)
-        : [];
-      for (const cand of vbsCutCandidates.concat(jsCutCandidates)) {
-        const result = await this._processScriptEvalCandidate(cand, cutText);
-        if (result && !EncodedContentDetector._sameOrLess(result, asWritten)) findings.push(result);
-      }
-      if (isRootScan && !budgetSaid && budget.reason) findings.push(budgetStub());
-      if (isRootScan && typeof this._scriptEvalIncomplete === 'function') {
-        for (const stub of this._scriptEvalIncomplete().slice(notesBefore)) findings.push(stub);
+    // The second reading of an HTTP exchange saved as text (`SecondHand`):
+    // the JavaScript and VBScript evaluators once more on the text with its
+    // HTTP heads blanked (same offsets), the reading in which an Accept
+    // header of any type does not open a block comment that swallows the
+    // script. It is made here only: for the root scan's text (the file's
+    // own), once, after every finder, carrier, scan of what a carrier
+    // decodes to and evaluator of the text as written. A decoded layer is
+    // read as any text, never with a head cut, so this reading can neither
+    // come before nor cost anything of the text as written: it takes what
+    // is left of the file's budgets, and when nothing is left it is not
+    // made and one row says so. What it adds is kept; it never replaces
+    // the first reading (a head can be code: a request line that is an
+    // expression, a header that is a label), and a finding that reading
+    // already made (the same evaluator, at least as severe, every
+    // indicator in it) is not made twice. Its own stops are said as the
+    // first reading's are, and so is the finder clock when it stopped this
+    // reading. The PowerShell and cmd.exe evaluators and the other finders
+    // read the text as written only (those interpreters run a file line
+    // by line past the lines that fail). Text past the finders' size cap
+    // is read by neither evaluator reading, and the budget row says so.
+    const cutText = (isRootScan && !oversize && typeof SecondHand !== 'undefined' && typeof textContent === 'string')
+      ? SecondHand.blankHttp(textContent) : textContent;
+    if (cutText !== textContent) {
+      const t = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      const eb = budget.scriptEval;
+      const clockLeft = !budget.exhausted && t - budget.start <= budget.ms;
+      const evalLeft = !eb || (!eb.spent && eb.steps < eb.maxSteps && t <= eb.deadline);
+      if (!clockLeft || !evalLeft) {
+        const why = !clockLeft
+          ? (budget.reason || ('the finder budget of ' + budget.ms + ' ms was spent on the text as written'))
+          : 'the script evaluators\' budget went to the text as written: ' + (eb.spent || (eb.steps >= eb.maxSteps ? 'step budget of ' + eb.maxSteps.toLocaleString() + ' spent' : 'time budget spent'));
+        const stub = budgetStub();
+        stub.encoding = 'script-eval-incomplete';
+        stub.chain = ['script-eval-incomplete'];
+        stub.hint = 'the text behind its HTTP head was not read a second time (' + why + ')';
+        stub._detectionOnly = true;
+        stub._incomplete = { what: 'the text behind its HTTP head was not read a second time', why };
+        findings.push(stub);
+      } else {
+        const notesBefore = (eb && eb.notes) ? eb.notes.length : 0;
+        const vbsCutCandidates = (typeof this._findVbsObfuscationCandidates === 'function')
+          ? _runLangFinder(this._findVbsObfuscationCandidates, ['vbs', 'vba'], VBS_LAUNCH, cutText)
+          : [];
+        const jsCutCandidates = (typeof this._findJScriptObfuscationCandidates === 'function')
+          ? _runScriptFinder(this._findJScriptObfuscationCandidates, cutText)
+          : [];
+        for (const cand of vbsCutCandidates.concat(jsCutCandidates)) {
+          const result = await this._processScriptEvalCandidate(cand, cutText);
+          if (result && !EncodedContentDetector._sameOrLess(result, asWritten)) findings.push(result);
+        }
+        if (!budgetSaid && budget.reason) findings.push(budgetStub());
+        if (typeof this._scriptEvalIncomplete === 'function') {
+          for (const stub of this._scriptEvalIncomplete().slice(notesBefore)) findings.push(stub);
+        }
       }
     }
 

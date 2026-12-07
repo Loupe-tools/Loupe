@@ -324,6 +324,55 @@ test('second-hand: the cut reading runs after the carriers of the text as writte
   }
 });
 
+test('second-hand: a decoded layer with a head of its own is read as written only (its busy code costs no later stage)', async () => {
+  // No head on the file. A carrier (Base64, hex, Base64 of gzip) of a
+  // request line, then loops that spend the evaluator budget when run;
+  // after it, a JavaScript stage in Base64 or hex whose URL only the
+  // evaluator joins. As written the request line does not parse, so the
+  // loops never run: the layer is read as any text, with no cut reading
+  // of its own, and the stage after it keeps the file's budget.
+  const loops = 'for (i = 0; ; i++) { s = String.fromCharCode(65 + i % 26) }\n'.repeat(5);
+  const busy = 'GET /`x HTTP/1.1\n\n' + loops;
+  const stage = 'var p = ' + pieces('layer') + ';\nvar s = p[1]+p[3]+p[0]+p[2];\nnew ActiveXObject("MSXML2.XMLHTTP").open("GET", s);\n';
+  const layers = {
+    base64: Buffer.from(busy).toString('base64'),
+    hex: Buffer.from(busy).toString('hex'),
+    'base64 of gzip': zlib.gzipSync(Buffer.from(busy), { mtime: 0 }).toString('base64'),
+  };
+  const stages = { base64: Buffer.from(stage).toString('base64'), hex: Buffer.from(stage).toString('hex') };
+  for (const [ln, layer] of Object.entries(layers)) {
+    for (const [sn, st] of Object.entries(stages)) {
+      const text = 'var junk = "' + layer + '";\nvar cfg = "' + st + '";\n';
+      assert.equal(L.SecondHand.http(text), null, 'the file has no head');
+      const { findings } = await scan(text, { formatTag: tagOf(text, 'x.txt') });
+      assert.ok(holds(findings, MARK + 'layer'), 'busy layer in ' + ln + ', stage in ' + sn + ': the stage was evaluated');
+    }
+  }
+});
+
+test('second-hand: when the text as written spent the evaluator budget, the file says its text behind the head was not read again', async () => {
+  // An exchange whose script only the cut reading sees (Accept: */*
+  // opens a block comment as written), then two Base64 carriers of loops
+  // with no hiding shape: their inner scans spend the evaluator budget
+  // quietly, before the cut reading.
+  const head = 'GET /app.js HTTP/1.1\nHost: example.invalid\nAccept: */*\n\nHTTP/1.1 200 OK\nContent-Type: application/javascript\n\n';
+  const stage = 'var p = ' + pieces('spent') + ';\nvar s = p[1]+p[3]+p[0]+p[2];\nnew ActiveXObject("MSXML2.XMLHTTP").open("GET", s);\n';
+  const loops = 'for (i = 0; ; i++) { s = String.fromCharCode(65 + i % 26) }\n'.repeat(3);
+  let blobs = '';
+  for (let i = 0; i < 2; i++) blobs += '// blob' + i + ' "' + Buffer.from(loops + 'var z' + i + '=1;\n').toString('base64') + '"\n';
+  const text = head + stage + blobs;
+  assert.ok(L.SecondHand.http(text), 'the text has a head');
+  const { findings } = await scan(text, { formatTag: tagOf(text, 'x.txt') });
+  const notes = flat(findings).filter(f => f._incomplete && /HTTP head was not read a second time/.test(f._incomplete.what));
+  assert.equal(notes.length, 1, 'one row says the cut reading was not made');
+  assert.match(notes[0]._incomplete.why, /budget/);
+  assert.equal(notes[0].severity, 'info');
+  // With the budget left (no carriers of loops), the stage comes back.
+  const plain = await scan(head + stage, { formatTag: tagOf(head + stage, 'x.txt') });
+  assert.ok(holds(plain.findings, MARK + 'spent'), 'the cut reading reads the stage');
+  assert.ok(!flat(plain.findings).some(f => f._incomplete), 'and says nothing was left unread');
+});
+
 // ── TypeScript ───────────────────────────────────────────────────────────
 
 test('typescript: `import type from "…"` is JavaScript (a default import named type) and runs', async () => {

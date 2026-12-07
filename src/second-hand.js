@@ -9,8 +9,9 @@
 // answer, then the body: the script the server sent. Read whole, the heads
 // are seldom script, and an Accept header of any type (star, slash, star)
 // opens a block comment that swallows the script after it. The script
-// evaluators (`EncodedContentDetector.scan`) read such a text twice: as
-// written, as any text, and once more with the heads blanked. The
+// evaluators (`EncodedContentDetector.scan`) read the file's own text
+// twice when it is such a text: as written, as any text, and once more,
+// last, with the heads blanked (a decoded layer is read as written only). The
 // blanked reading only adds: a head can be code too (a request line that
 // is an expression, a header line that is a label), so nothing reads the
 // blanked text alone, and the language sniff reads the text as written.
