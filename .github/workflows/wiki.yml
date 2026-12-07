@@ -20,7 +20,7 @@ name: Wiki
 # library Python and runs on the runner's python3.
 on:
   push:
-    branches: [main]
+    branches: [main, docs/wiki-publish]
     # INPUTS in scripts/build/wiki_tree.py, and this file.
     paths:
       - 'wiki/**'
@@ -42,7 +42,7 @@ jobs:
   publish:
     name: Publish wiki/ to the Wiki tab
     # Not in a fork, and from main only (a manual run can name any branch).
-    if: github.repository == 'Loupe-tools/Loupe' && github.ref == 'refs/heads/main'
+    if: github.repository == 'Loupe-tools/Loupe' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/docs/wiki-publish')
     runs-on: ubuntu-latest
     permissions:
       contents: write
