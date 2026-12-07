@@ -13,7 +13,8 @@
 //       shentsize = 64, segs: [{ type, offset, filesz }], secs: [{ name,
 //       type, flags, offset, size }], shoff, put }; a `.shstrtab` at 0x200.
 //   mkmacho(o)  a thin Mach-O 64 (x86-64): { size, segs: [{ name, fileoff,
-//       filesize }], cs: [dataoff, datasize] (LC_CODE_SIGNATURE),
+//       filesize }], cs: [dataoff, datasize] (LC_CODE_SIGNATURE), cmds
+//       (more load commands as written, before LC_MAIN, the last),
 //       sizeofcmdsExtra, put }.
 //   zip(base, files)   a ZIP whose offsets start at `base`: files =
 //       [{ name, data, method (0 or 8), gapAfter }] (`gapAfter`: bytes
@@ -140,6 +141,7 @@ function mkmacho(o) {
     c.writeUInt32LE(o.cs[1], 12);
     cmds.push(c);
   }
+  for (const c of o.cmds || []) cmds.push(c);
   const main = Buffer.alloc(24);
   main.writeUInt32LE(0x80000028, 0);
   main.writeUInt32LE(24, 4);
@@ -153,8 +155,8 @@ function mkmacho(o) {
   b.writeUInt32LE(cmds.length, 16);
   b.writeUInt32LE(all.length + (o.sizeofcmdsExtra || 0), 20);
   b.writeUInt32LE(0x200085, 24);
-  all.copy(b, 32);
   if (0x400 < o.size) b[0x400] = 0xC3;
+  all.copy(b, 32);
   for (const [off, buf] of o.put || []) buf.copy(b, off);
   return b;
 }

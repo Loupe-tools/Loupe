@@ -23,7 +23,14 @@
 //     an entry no signature was read from; a code signature that is only a
 //     magic and a length;
 //   • text in a resource type the loader reads;
-//   • a weak magic in a small piece; bytes after an AutoIt script.
+//   • a weak magic in a small piece; bytes after an AutoIt script;
+//   • certificate entries whose bodies are text, or whose length bytes
+//     look like gzip's magic; a walk past its cap;
+//   • a Mach-O load command stretched over a file, inside and past
+//     sizeofcmds; a code-signing blob inside the SuperBlob;
+//   • a py2exe script resource that does not make an appended ZIP the
+//     program's own; a second PYZ, and bytes inside a PYZ no module takes;
+//   • the order by kind, whoever listed the file.
 // ════════════════════════════════════════════════════════════════════════════
 
 const test = require('node:test');
@@ -35,6 +42,7 @@ const zlib = require('node:zlib');
 const crypto = require('node:crypto');
 const P = require('../helpers/pe-builder.js');
 const S = require('../helpers/exe-shapes.js');
+const Y = require('../helpers/python-builder.js');
 
 const REPO = path.resolve(__dirname, '..', '..');
 const BUNDLE = path.join(REPO, 'dist', 'loupe-mcp.js');
@@ -54,6 +62,10 @@ const VBS = 'windows-scripts/example.vbs';
 const DROP = 'pe/rcdata-dropper.exe';
 const VZIP = 'archives/vbs-dropper.zip';
 const EZIP = 'archives/example.zip';
+const GZ = 'archives/example.gz';
+const IQY = 'office/example.iqy';
+const EML = 'email/phishing-example.eml';
+const SLK = 'office/example.slk';
 
 let L, an, tmp, roots;
 test.before(() => {
@@ -261,4 +273,150 @@ test('48 bytes that start like an OpenPGP key are the program\'s data, not a key
 
 test('bytes after a compiled AutoIt script are listed from their first byte', async () => {
   await carries(Buffer.concat([read('pe/autoit-legacy.exe'), read(VBS)]), 'autoit-plus.exe', VBS);
+});
+
+// ── 9. Certificate entries whose bodies are text ────────────────────────────
+
+test('certificate entries the lengths delimit lose their header whatever their fields say: text bodies too', async () => {
+  const sig = P.winCert(P.realSignature());
+  for (const rel of [IQY, EML, SLK]) {
+    const body = read(rel);
+    const name = path.basename(rel).replace(/\W+/g, '-');
+    // No signature: one entry, revision 0, type 0.
+    await carries(P.pe({ cert: entry(8 + body.length, 0, 0, body) }).bytes, name + '-rev0.exe', rel);
+    // After a real signature.
+    await carries(P.pe({ cert: Buffer.concat([sig, entry(8 + body.length, 0, 0, body)]) }).bytes, name + '-sig-rev0.exe', rel);
+  }
+});
+
+test('certificate table: text written raw after the signature, and a header whose length bytes look like gzip', async () => {
+  const sig = P.winCert(P.realSignature());
+  // Raw text, no entry header: listed from its own first byte.
+  await carries(P.pe({ cert: Buffer.concat([sig, read(VBS)]) }).bytes, 'raw-text.exe', VBS);
+  // An entry whose length field reads 1F 8B 08 08 and whose revision is
+  // 0: no magic decides between the two readings, its body is listed.
+  const h = Buffer.from([0x1F, 0x8B, 0x08, 0x08, 0, 0, 0, 0]);
+  await carries(P.pe({ cert: Buffer.concat([sig, h, read(GZ)]) }).bytes, 'gzip-length.exe', GZ);
+  // And the same as raw gzip after the signature (the reading as data).
+  await carries(P.pe({ cert: Buffer.concat([sig, read(GZ)]) }).bytes, 'raw-gzip.exe', GZ);
+});
+
+test('certificate table: a walk that stops at its cap says so', async () => {
+  const sig = P.winCert(P.realSignature());
+  const parts = [sig];
+  for (let i = 0; i < 4100; i++) parts.push(entry(8, 0x0200, 2, Buffer.alloc(0)));
+  parts.push(P.winCert(read(VBS)));
+  const root = await analyse(P.pe({ cert: Buffer.concat(parts) }).bytes, 'cert-cap.exe');
+  assert.ok(rows(root).some(r => /more than 4,096 entries in the certificate table/.test(r)), rows(root).join(' | '));
+  assert.ok(kids(root).length >= 1, show(root));
+});
+
+// ── 10. Mach-O load commands and code-signing blobs ─────────────────────────
+
+test('Mach-O: a load command stretched over a program covers what its kind holds', async () => {
+  const drop = read(DROP);
+  // The header (32 bytes), the segment's command (72), then the command
+  // that takes in the program; the segment starts where the commands end.
+  const seg = (at) => [{ name: '__TEXT', fileoff: at, filesize: 0x100 }];
+  // LC_UUID (24 bytes) whose cmdsize takes in the program, inside sizeofcmds.
+  const uuid = Buffer.alloc(24 + drop.length);
+  uuid.writeUInt32LE(0x1B, 0);
+  uuid.writeUInt32LE(uuid.length, 4);
+  drop.copy(uuid, 24);
+  const end = 32 + 72 + uuid.length + 24;
+  await carries(S.mkmacho({ size: end + 0x100, segs: seg(end), cmds: [uuid] }), 'lc-uuid.macho', DROP);
+  // The last command (LC_MAIN, 24 bytes) whose cmdsize runs past sizeofcmds.
+  const at = 32 + 72 + 24;
+  const b = S.mkmacho({ size: at + drop.length + 0x100, segs: seg(at + drop.length) });
+  b.writeUInt32LE(24 + drop.length, at - 24 + 4);
+  drop.copy(b, at);
+  await carries(b, 'lc-main.macho', DROP);
+});
+
+test('Mach-O: a code-signing blob inside the SuperBlob covers what the reader reads of it', async () => {
+  const drop = read(DROP);
+  for (const [magic, hdr, what] of [[0xFADE0C01, 8, 'requirements'], [0xFADE0C02, 44, 'code-directory'], [0xFADE0B01, 8, 'cms']]) {
+    const blob = Buffer.alloc(hdr + drop.length);
+    blob.writeUInt32BE(magic, 0);
+    blob.writeUInt32BE(blob.length, 4);
+    drop.copy(blob, hdr);
+    const sb = Buffer.alloc(20);
+    sb.writeUInt32BE(0xFADE0CC0, 0);
+    sb.writeUInt32BE(20 + blob.length, 4);
+    sb.writeUInt32BE(1, 8);
+    sb.writeUInt32BE(20, 16);
+    const cs = Buffer.concat([sb, blob]);
+    await carries(S.mkmacho({ size: 0x1000 + cs.length, segs: [{ name: '__TEXT', fileoff: 0, filesize: 0x1000 }], cs: [0x1000, cs.length], put: [[0x1000, cs]] }), what + '.macho', DROP);
+  }
+});
+
+// ── 11. Python readers ──────────────────────────────────────────────────────
+
+test('a py2exe script resource alone does not make an appended ZIP the program\'s own', async () => {
+  const files = [{ name: 'example.exe', data: read('pe/example.exe'), method: 8 }];
+  const zipAlone = await analyse(S.zip(0, files), 'example-in.zip');
+  const code = Buffer.from(Y.marshal({ list: [Y.code({ name: '<module>', filename: 'main.py' })] }, 'py311'));
+  const stub = P.pe({ rsrc: P.resources([{ type: 'PYTHONSCRIPT', names: [{ name: 1, langs: [{ lang: 0, data: Buffer.from(Y.py2exeScript(code)) }] }] }]) }).bytes;
+  const root = await analyse(Buffer.concat([stub, S.zip(stub.length, files)]), 'fake-py2exe.zip');
+  const z = kids(root).find(c => /^\[ZIP archive at byte/.test(c.name));
+  assert.ok(z, show(root));
+  assert.equal(z.severity, zipAlone.severity);
+  assert.ok(RANK[root.severity] >= RANK[zipAlone.severity], root.severity + ' under ' + zipAlone.severity);
+});
+
+test('PyInstaller: a second PYZ entry, and bytes inside the PYZ no module takes, are listed', async () => {
+  const body = read(DROP);
+  const mod = Buffer.from(Y.marshal(Y.code({ names: ['os'] }), 'py311'));
+  const main = { name: 'main', type: 's', data: Y.marshal(Y.code({ names: ['app'] })), compress: true };
+  const pyz = () => Buffer.from(Y.pyz([{ name: 'app', kind: 0, data: mod }], { magic: 3531 }));
+  const host = (entries) => P.pe({ overlay: Buffer.from(Y.carchive(entries, { pyver: 312, lib: 'python312.dll' })) }).bytes;
+  await carries(host([main, { name: 'PYZ-00.pyz', type: 'z', data: pyz() }, { name: 'PYZ-01.pyz', type: 'z', data: body }]), 'second-pyz.exe', DROP);
+  const z = pyz();
+  const toc = z.readInt32BE(8);
+  const spliced = Buffer.concat([z.subarray(0, toc), body, z.subarray(toc)]);
+  spliced.writeInt32BE(toc + body.length, 8);
+  await carries(host([main, { name: 'PYZ-00.pyz', type: 'z', data: spliced }]), 'inside-pyz.exe', DROP);
+});
+
+// ── 12. The order by kind ───────────────────────────────────────────────────
+
+test('what a program carries is reached by kind, whoever listed it', async () => {
+  // One ZIP resource of 300 one-byte files, then a script: the script is
+  // analysed before the archive's files use up the scan.
+  const many = [];
+  for (let i = 0; i < 300; i++) many.push({ name: 'f' + i, data: Buffer.from([0x41 + (i % 26)]) });
+  await carries(P.pe({ rsrc: P.resources([{ type: 10, names: [{ name: 1, langs: [{ lang: 0, data: S.zip(0, many) }] }, { name: 2, langs: [{ lang: 0, data: read(VBS) }] }] }]) }).bytes, 'zip300-vbs.exe', VBS);
+  // A mix of kinds and sources: the Python reader's files (a script, a
+  // module, an image it stores as it is), resources (data, an archive, a
+  // script, a program) and an appended ZIP.
+  const png = read('images/example.png');
+  const mod = Buffer.from(Y.marshal(Y.code({ names: ['os'] }), 'py311'));
+  const arc = Y.carchive([
+    { name: 'main', type: 's', data: Y.marshal(Y.code({ names: ['app'] })), compress: true },
+    { name: 'PYZ-00.pyz', type: 'z', data: Y.pyz([{ name: 'app', kind: 0, data: mod }], { magic: 3531 }) },
+    { name: 'logo.png', type: 'x', data: png },
+  ], { pyver: 312, lib: 'python312.dll' });
+  const rsrc = P.resources([{ type: 10, names: [
+    { name: 'BLOB', langs: [{ lang: 0, data: rnd(20000, 'blob') }] },
+    { name: 'GZ', langs: [{ lang: 0, data: read(GZ) }] },
+    { name: 'VBS', langs: [{ lang: 0, data: read(VBS) }] },
+    { name: 'EXE', langs: [{ lang: 0, data: read(DROP) }] },
+  ] }]);
+  const root = await analyse(P.pe({ rsrc, overlay: Buffer.from(arc) }).bytes, 'mix.exe');
+  const order = kids(root).map(c => c.name);
+  const at = (re) => order.findIndex(n => re.test(n));
+  const pos = { main: at(/^main\.pyc$/), app: at(/^app\.pyc$/), vbs: at(/^VBS$/), exe: at(/^EXE$/), gz: at(/^GZ$/), png: at(/^logo\.png$/), blob: at(/^BLOB$/) };
+  for (const [k, v] of Object.entries(pos)) assert.ok(v >= 0, k + ' missing: ' + order.join(' | '));
+  // Programs and scripts (the reader's first), then the archive, then the
+  // image, data last.
+  assert.ok(pos.main < pos.vbs && pos.app < pos.vbs && pos.main < pos.exe, order.join(' | '));
+  assert.ok(Math.max(pos.vbs, pos.exe) < pos.gz && pos.gz < pos.png && pos.png < pos.blob, order.join(' | '));
+});
+
+test('the small-piece cap keeps the largest and says what it drops above data', async () => {
+  const payload = read(GZ);
+  const names = [{ name: 'PAYLOAD', langs: [{ lang: 0, data: payload }] }];
+  for (let k = 0; k < 64; k++) names.push({ name: 'G' + String(k).padStart(3, '0'), langs: [{ lang: 0, data: zlib.gzipSync(rnd(400, 'g' + k)) }] });
+  const root = await analyse(P.pe({ rsrc: P.resources([{ type: 10, names }]) }).bytes, 'cap.exe');
+  assert.ok(rows(root).some(r => /1 more pieces of gzip-compressed data under 16,384 bytes were not listed/.test(r)), rows(root).join(' | '));
 });
