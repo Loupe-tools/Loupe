@@ -279,6 +279,13 @@ const PARSER_LIMITS = Object.freeze({
   AUTOIT_MAX_LISTED:               2_000,
   AUTOIT_MAX_MEMBERS:              2_000,
 
+  // ── Property lists (src/renderers/plist-renderer.js) ──────
+  //   PLIST_TEXT_CHARS   characters of a binary property list written
+  //                      as text (its text view), and of the strings an
+  //                      object named again by reference adds, past
+  //                      8 per byte of the file.
+  PLIST_TEXT_CHARS:                4 * 1024 * 1024,
+
   // ── What an executable carries (src/exe-contents.js) ─────
   // A PE / ELF / Mach-O lists the files it carries for the contents
   // scan: its readers' (.NET, Python, AutoIt), then resource leaves and

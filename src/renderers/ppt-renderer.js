@@ -179,7 +179,7 @@ class PptBinaryRenderer {
       const recVer = buf[pos] & 0x0F;
       const _recInst = ((buf[pos] >> 4) | (buf[pos + 1] << 4)) & 0xFFF;
       const recType = buf[pos + 2] | (buf[pos + 3] << 8);
-      const recLen = buf[pos + 4] | (buf[pos + 5] << 8) | (buf[pos + 6] << 16) | ((buf[pos + 7] << 24) >>> 0);
+      const recLen = PptBinaryRenderer._recLen(buf, pos);
 
       if (recLen > buf.length - pos - 8) break; // Prevent overflow
 
@@ -265,7 +265,7 @@ class PptBinaryRenderer {
     let pos = 0;
     while (pos + 8 <= buf.length) {
       const recType = buf[pos + 2] | (buf[pos + 3] << 8);
-      const recLen = buf[pos + 4] | (buf[pos + 5] << 8) | (buf[pos + 6] << 16) | ((buf[pos + 7] << 24) >>> 0);
+      const recLen = PptBinaryRenderer._recLen(buf, pos);
       const recVer = buf[pos] & 0x0F;
       if (recLen > buf.length - pos - 8) break;
       const isContainer = (recVer === 0x0F);
@@ -287,6 +287,14 @@ class PptBinaryRenderer {
       else pos += 8 + recLen;
     }
     return texts;
+  }
+
+  // A record's length: an unsigned 32-bit number. (Read with `|` it is
+  // signed, and a length of 0x80000000 or more would move the walk back.)
+  // Every step of a walk moves on by the 8-byte header at least, so a walk
+  // ends after at most a stream's length / 8 records.
+  static _recLen(buf, pos) {
+    return (buf[pos + 4] | (buf[pos + 5] << 8) | (buf[pos + 6] << 16) | (buf[pos + 7] << 24)) >>> 0;
   }
 
   _decodeUTF16(buf) {

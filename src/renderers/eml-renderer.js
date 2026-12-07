@@ -42,6 +42,18 @@ class EmlRenderer {
       }
       wrap.appendChild(tbl);
 
+      // What the MIME walk did not read (its limits).
+      const limits = EmlRenderer.readLimits(email);
+      if (limits.length) {
+        const warn = document.createElement('div'); warn.className = 'zip-warnings';
+        for (const l of limits) {
+          const d = document.createElement('div'); d.className = 'zip-warning zip-warning-info';
+          d.textContent = 'Read only in part: ' + l;
+          warn.appendChild(d);
+        }
+        wrap.appendChild(warn);
+      }
+
       // Attachments — Extracted Files table (shown at top for easy access)
       if (email.attachments.length) {
         const banner = document.createElement('div'); banner.className = 'doc-extraction-banner';
@@ -87,7 +99,7 @@ class EmlRenderer {
 
           // Size
           const tdSize = document.createElement('td'); tdSize.className = 'zip-size';
-          tdSize.textContent = att.size ? this._fmtSize(att.size) : '—'; tr.appendChild(tdSize);
+          tdSize.textContent = att.size ? this._fmtSize(att.size) : att.notDecoded ? 'not decoded' : '—'; tr.appendChild(tdSize);
 
           // Actions
           const tdAction = document.createElement('td'); tdAction.className = 'zip-action';
@@ -663,6 +675,8 @@ class EmlRenderer {
       if (email.unterminated) {
         analysisIncomplete(f, 'the message is cut short: its last part has no closing boundary', 'an attachment in it may be incomplete', 'medium');
       }
+      const limits = EmlRenderer.readLimits(email);
+      if (limits.length) analysisIncomplete(f, 'the message was read only in part', limits.join('; '), 'info');
 
     } catch (e) {
       analysisIncomplete(f, 'the message could not be read in full', (e && e.message) || String(e), 'medium');
@@ -693,6 +707,10 @@ class EmlRenderer {
       bodyText: '',
       bodyHtml: '',
       attachments: [],
+      // What the walk did not read (see _parseMultipart): parts past
+      // MAX_ENTRIES, multipart bodies nested past MAX_DEPTH, attachments
+      // past INNER_MAX_BYTES of decoded bytes.
+      read: { parts: 0, notListed: 0, deep: 0, decoded: 0, notDecoded: 0 },
     };
 
     // Decode subject if MIME-encoded
@@ -704,7 +722,7 @@ class EmlRenderer {
     const boundary = this._getBoundary(email.contentType);
 
     if (boundary) {
-      this._parseMultipart(bodyBlock, boundary, email, headers);
+      this._parseMultipart(bodyBlock, boundary, email, headers, 1);
     } else if (ct.includes('text/html')) {
       email.bodyHtml = this._decodeBody(bodyBlock, headers['content-transfer-encoding'] || '');
     } else {
@@ -729,7 +747,16 @@ class EmlRenderer {
     return headers;
   }
 
-  _parseMultipart(body, boundary, email, parentHeaders) {
+  // The walk is bounded by counts, since it runs on the page's thread
+  // where no timer can stop it: a multipart body nested deeper than
+  // MAX_DEPTH is not opened (each level splits the rest of the message
+  // again, so a hundred thousand levels would be quadratic), the walk
+  // stops after MAX_ENTRIES parts in all, and attachments are decoded
+  // while the bytes decoded stay within INNER_MAX_BYTES (past it one is
+  // listed, not decoded). `email.read` counts what was not read.
+  _parseMultipart(body, boundary, email, parentHeaders, depth) {
+    const read = email.read;
+    if (depth > PARSER_LIMITS.MAX_DEPTH) { read.deep++; return; }
     const delim = '--' + boundary;
     const parts = body.split(delim);
     // A multipart body without its closing delimiter: the message is cut
@@ -739,6 +766,11 @@ class EmlRenderer {
     for (let i = 1; i < parts.length; i++) {
       let part = parts[i];
       if (part.startsWith('--')) break; // closing delimiter
+      if (read.parts >= PARSER_LIMITS.MAX_ENTRIES) {
+        for (let j = i; j < parts.length && !parts[j].startsWith('--'); j++) read.notListed++;
+        return;
+      }
+      read.parts++;
 
       // Strip leading newline
       if (part.startsWith('\n')) part = part.substring(1);
@@ -757,7 +789,7 @@ class EmlRenderer {
       // Nested multipart
       const subBoundary = this._getBoundary(partHeaders['content-type'] || '');
       if (subBoundary) {
-        this._parseMultipart(partBody, subBoundary, email, partHeaders);
+        this._parseMultipart(partBody, subBoundary, email, partHeaders, depth + 1);
         continue;
       }
 
@@ -767,7 +799,8 @@ class EmlRenderer {
       const ctRaw = partHeaders['content-type'] || '';
       const fnGuess = this._extractFilename(cd) || this._extractFilename(ctRaw) || '';
       if (pct.includes('ms-tnef') || /winmail\.dat/i.test(fnGuess) || /^(?=(.*?name=))\1.*winmail/im.test(ctRaw)) {
-        const decoded = this._decodeBodyBinary(partBody, cte);
+        const decoded = this._decodeWithin(partBody, cte, read);
+        if (!decoded) { email.attachments.push({ filename: fnGuess || 'winmail.dat', size: 0, data: null, notDecoded: true }); continue; }
         const innerNames = this._extractTnefInnerNames(decoded);
         const container = {
           filename: fnGuess || 'winmail.dat',
@@ -782,8 +815,8 @@ class EmlRenderer {
       // Attachment
       if (cd.toLowerCase().includes('attachment') || (cd.toLowerCase().includes('filename'))) {
         const fn = this._extractFilename(cd) || this._extractFilename(partHeaders['content-type'] || '') || 'attachment';
-        const decoded = this._decodeBodyBinary(partBody, cte);
-        email.attachments.push({ filename: fn, size: decoded.length, data: decoded });
+        const decoded = this._decodeWithin(partBody, cte, read);
+        email.attachments.push(decoded ? { filename: fn, size: decoded.length, data: decoded } : { filename: fn, size: 0, data: null, notDecoded: true });
         continue;
       }
 
@@ -795,10 +828,34 @@ class EmlRenderer {
       } else if (!pct.includes('text/')) {
         // Non-text inline = treat as attachment
         const fn = this._extractFilename(cd) || this._extractFilename(partHeaders['content-type'] || '') || 'inline-content';
-        const decoded = this._decodeBodyBinary(partBody, cte);
-        email.attachments.push({ filename: fn, size: decoded.length, data: decoded });
+        const decoded = this._decodeWithin(partBody, cte, read);
+        email.attachments.push(decoded ? { filename: fn, size: decoded.length, data: decoded } : { filename: fn, size: 0, data: null, notDecoded: true });
       }
     }
+  }
+
+  // An attachment's bytes, or null once the attachments decoded so far
+  // and this one would pass INNER_MAX_BYTES (what is kept stays within
+  // it; one part's decode is bounded by the message's own size).
+  _decodeWithin(body, cte, read) {
+    if (read.decoded >= PARSER_LIMITS.INNER_MAX_BYTES) { read.notDecoded++; return null; }
+    const decoded = this._decodeBodyBinary(body, cte);
+    if (read.decoded + decoded.length > PARSER_LIMITS.INNER_MAX_BYTES) { read.notDecoded++; return null; }
+    read.decoded += decoded.length;
+    return decoded;
+  }
+
+  // What the walk did not read, as one sentence per kind (empty when it
+  // read everything).
+  static readLimits(email) {
+    const r = email && email.read;
+    if (!r) return [];
+    const n = (x) => x.toLocaleString('en-US');
+    const out = [];
+    if (r.deep) out.push(`its MIME parts nest more than ${PARSER_LIMITS.MAX_DEPTH} levels deep; ${n(r.deep)} multipart ${r.deep === 1 ? 'body' : 'bodies'} past that depth ${r.deep === 1 ? 'was' : 'were'} not opened`);
+    if (r.notListed) out.push(`the walk stops after ${n(PARSER_LIMITS.MAX_ENTRIES)} MIME parts; ${n(r.notListed)} more ${r.notListed === 1 ? 'was' : 'were'} not listed`);
+    if (r.notDecoded) out.push(`attachments are decoded up to ${n(PARSER_LIMITS.INNER_MAX_BYTES / (1024 * 1024))} MiB in all; ${n(r.notDecoded)} more ${r.notDecoded === 1 ? 'is' : 'are'} listed but not decoded`);
+    return out;
   }
 
   _getBoundary(ct) {

@@ -153,168 +153,276 @@ class PlistRenderer {
   //  Binary Plist Parser (bplist00)
   // ══════════════════════════════════════════════════════════════════════════
 
-  /** Parse a binary plist from Uint8Array, returns a JS value */
-  _parseBinaryPlist(bytes) {
+  /**
+   * Parse a binary plist (bplist00) into a JS value.
+   *
+   * Every count, offset and reference comes from the file, so each is
+   * checked against the bytes that must hold what it describes before
+   * anything is allocated: an object lies between the header and the
+   * offset table, and a count that claims more items than the bytes left
+   * there hold is read as far as the bytes go. An object is read once, by
+   * its place in the file. An object named again by reference is placed
+   * in the tree again (the same JS object), and every placement is
+   * counted: past `len + MAX_ENTRIES` nodes or `8 * len + PLIST_TEXT_CHARS`
+   * characters placed again, a repeat is listed as a stub, so a few
+   * hundred bytes of arrays that each hold the next one twice cannot
+   * spell out 2^30 nodes for the walkers below. Nesting stops at
+   * `MAX_DEPTH`, repeats included. What was not read goes on `notes`
+   * (`limits`: a cap, `damage`: structure that does not read).
+   */
+  _parseBinaryPlist(bytes, notes) {
+    notes = notes || { limits: [], damage: [] };
     if (bytes.length < 40) throw new Error('Binary plist too short');
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const len = bytes.length;
+    const fmt = (n) => Number(n).toLocaleString('en-US');
 
     // ── Trailer (last 32 bytes) ────────────────────────────────────────
+    // bytes 0-5: unused / sort version; 6: offset size; 7: ref size;
+    // 8-15: object count; 16-23: top object; 24-31: offset table start.
     const trailerOff = len - 32;
-    // bytes 0-4 of trailer: unused
-    // byte 5: sort version (unused)
-    const offsetSize = bytes[trailerOff + 6];     // size of offset table entries
-    const objectRefSize = bytes[trailerOff + 7];   // size of object references
-    // bytes 8-15: number of objects (64-bit, we use lower 32)
-    const numObjects = dv.getUint32(trailerOff + 12);
-    // bytes 16-23: top-level object index (64-bit, use lower 32)
-    const topObject = dv.getUint32(trailerOff + 20);
-    // bytes 24-31: offset table start (64-bit, use lower 32)
-    const offsetTableStart = dv.getUint32(trailerOff + 28);
+    const offsetSize = bytes[trailerOff + 6];
+    const objectRefSize = bytes[trailerOff + 7];
+    const numObjects = this._readSizedInt(bytes, trailerOff + 8, 8);
+    const topObject = this._readSizedInt(bytes, trailerOff + 16, 8);
+    const offsetTableStart = this._readSizedInt(bytes, trailerOff + 24, 8);
 
-    if (numObjects > 1000000) throw new Error('Binary plist: too many objects (' + numObjects + ')');
     if (offsetSize < 1 || offsetSize > 8) throw new Error('Binary plist: invalid offset size');
     if (objectRefSize < 1 || objectRefSize > 8) throw new Error('Binary plist: invalid object ref size');
-
-    // ── Offset table ───────────────────────────────────────────────────
-    const offsets = [];
-    for (let i = 0; i < numObjects; i++) {
-      offsets.push(this._readSizedInt(bytes, offsetTableStart + i * offsetSize, offsetSize));
+    if (offsetTableStart < 9 || offsetTableStart > trailerOff) {
+      throw new Error('Binary plist: the offset table (at byte ' + fmt(offsetTableStart) + ') lies outside the file');
     }
+    // Objects lie between the 8-byte header and the offset table.
+    const dataEnd = offsetTableStart;
+    const tableHolds = Math.floor((trailerOff - offsetTableStart) / offsetSize);
+    let count = numObjects;
+    if (count > tableHolds) {
+      notes.damage.push('its trailer declares ' + fmt(numObjects) + ' objects, but its offset table holds ' + fmt(tableHolds));
+      count = tableHolds;
+    }
+    if (count > 1000000) throw new Error('Binary plist: too many objects (' + count + ')');
+    const offsetOf = (idx) => this._readSizedInt(bytes, offsetTableStart + idx * offsetSize, offsetSize);
 
-    // ── Parse objects ──────────────────────────────────────────────────
-    const cache = new Array(numObjects);
-    const parseObj = (idx) => {
-      if (idx >= numObjects) return { _type: 'string', _value: '(invalid ref)' };
-      if (cache[idx] !== undefined) return cache[idx];
-      // Guard against cycles
-      cache[idx] = { _type: 'string', _value: '(circular ref)' };
-      const off = offsets[idx];
+    // ── Budgets ────────────────────────────────────────────────────────
+    // `read`: work of reading each object once (1, plus its items, bytes
+    // or characters). Objects that do not overlap cost at most twice the
+    // file; past that they overlap, and the rest are not read.
+    const st = {
+      read: 0, readMax: 2 * len + 64,
+      repNodes: 0, repNodesMax: len + PARSER_LIMITS.MAX_ENTRIES,
+      repChars: 0, repCharsMax: Math.min(8 * len + PARSER_LIMITS.PLIST_TEXT_CHARS, 64 * 1024 * 1024),
+      repCut: 0, repCutBy: '', deep: 0, overlap: 0, lying: 0, lyingFirst: '', badOffset: 0, short: 0,
+    };
+    const MAX_DEPTH = PARSER_LIMITS.MAX_DEPTH;
+    const stub = (text) => ({ _type: 'string', _value: text });
+    const fits = (off, n) => off >= 8 && n >= 0 && off + n <= dataEnd;
+
+    // A count: the marker's low nibble, or (0xF) an integer object after
+    // it. `size` is the bytes one item takes; the count is cut to what the
+    // bytes left before the offset table hold.
+    const readCount = (off, lo, size, idx) => {
+      let cnt = lo, dataOff = off + 1;
+      if (lo === 0x0F) {
+        const m = bytes[off + 1];
+        if (off + 1 >= dataEnd || (m & 0xF0) !== 0x10 || (m & 0x0F) > 3) {
+          st.short++;
+          return { count: 0, dataOff: off + 2 };
+        }
+        const intLen = 1 << (m & 0x0F);
+        cnt = fits(off + 2, intLen) ? this._readSizedInt(bytes, off + 2, intLen) : 0;
+        dataOff = off + 2 + intLen;
+      }
+      const room = Math.max(0, dataEnd - dataOff);
+      if (cnt * size > room) {
+        const held = Math.floor(room / size);
+        if (!st.lying) st.lyingFirst = 'object ' + fmt(idx) + ' declares ' + fmt(cnt) + ' items, the bytes before the offset table hold ' + fmt(held);
+        st.lying++;
+        cnt = held;
+      }
+      return { count: cnt, dataOff };
+    };
+
+    // byOff: place in the file → { node, n (nodes), c (characters),
+    // h (height), busy (being read: a reference back to it is a cycle) }.
+    const byOff = new Map();
+
+    // The node to put in a container (or at the top) for object `idx`,
+    // at nesting `depth`.
+    const place = (idx, depth) => {
+      if (!(idx < count)) return { node: stub('(invalid ref)'), n: 1, c: 0, h: 1 };
+      const off = offsetOf(idx);
+      if (!fits(off, 1)) {
+        st.badOffset++;
+        return { node: stub('(invalid offset)'), n: 1, c: 0, h: 1 };
+      }
+      const seen = byOff.get(off);
+      if (seen) {
+        if (seen.busy) return { node: stub('(circular ref)'), n: 1, c: 0, h: 1 };
+        if (depth + seen.h > MAX_DEPTH + 1) {
+          st.deep++;
+          return { node: stub('(depth limit reached)'), n: 1, c: 0, h: 1 };
+        }
+        if (st.repNodes + seen.n > st.repNodesMax || st.repChars + seen.c > st.repCharsMax) {
+          if (!st.repCut) st.repCutBy = st.repNodes + seen.n > st.repNodesMax ? 'nodes' : 'chars';
+          st.repCut++;
+          return { node: stub('(object ' + idx + ' again: not listed)'), n: 1, c: 0, h: 1 };
+        }
+        st.repNodes += seen.n;
+        st.repChars += seen.c;
+        return seen;
+      }
+      if (depth > MAX_DEPTH) {
+        st.deep++;
+        return { node: stub('(depth limit reached)'), n: 1, c: 0, h: 1 };
+      }
+      if (st.read >= st.readMax) {
+        st.overlap++;
+        return { node: stub('(not read)'), n: 1, c: 0, h: 1 };
+      }
+      const rec = { node: null, n: 1, c: 0, h: 1, busy: true };
+      byOff.set(off, rec);
+      rec.node = readObject(idx, off, depth, rec);
+      rec.busy = false;
+      return rec;
+    };
+
+    const readObject = (idx, off, depth, rec) => {
       const marker = bytes[off];
       const hi = (marker & 0xF0) >> 4;
       const lo = marker & 0x0F;
-      let result;
+      st.read += 1;
+      const cutShort = () => { st.short++; return stub('(cut short)'); };
+      const items = (cnt, dataOff, isDict) => {
+        st.read += isDict ? 2 * cnt : cnt;
+        if (st.read > st.readMax) { st.overlap++; return null; }
+        return true;
+      };
 
       switch (hi) {
         case 0x0: // null / bool / fill
-          if (lo === 0x00) result = { _type: 'null', _value: null };
-          else if (lo === 0x08) result = { _type: 'boolean', _value: false };
-          else if (lo === 0x09) result = { _type: 'boolean', _value: true };
-          else if (lo === 0x0F) result = { _type: 'null', _value: null }; // fill
-          else result = { _type: 'null', _value: null };
-          break;
+          if (lo === 0x08) return { _type: 'boolean', _value: false };
+          if (lo === 0x09) return { _type: 'boolean', _value: true };
+          return { _type: 'null', _value: null };
 
         case 0x1: { // int
           const byteCount = 1 << lo;
-          result = { _type: 'integer', _value: this._readSizedInt(bytes, off + 1, byteCount) };
-          break;
+          if (!fits(off + 1, byteCount)) return cutShort();
+          return { _type: 'integer', _value: this._readSizedInt(bytes, off + 1, byteCount) };
         }
 
         case 0x2: { // real
           const byteCount = 1 << lo;
-          if (byteCount === 4) result = { _type: 'real', _value: dv.getFloat32(off + 1) };
-          else if (byteCount === 8) result = { _type: 'real', _value: dv.getFloat64(off + 1) };
-          else result = { _type: 'real', _value: 0 };
-          break;
+          if (!fits(off + 1, byteCount)) return cutShort();
+          if (byteCount === 4) return { _type: 'real', _value: dv.getFloat32(off + 1) };
+          if (byteCount === 8) return { _type: 'real', _value: dv.getFloat64(off + 1) };
+          return { _type: 'real', _value: 0 };
         }
 
         case 0x3: { // date (always 8-byte float, seconds from 2001-01-01)
+          if (!fits(off + 1, 8)) return cutShort();
           const ts = dv.getFloat64(off + 1);
           const date = new Date(Date.UTC(2001, 0, 1) + ts * 1000);
-          result = { _type: 'date', _value: date.toISOString() };
-          break;
+          return { _type: 'date', _value: isNaN(date.getTime()) ? '(invalid date)' : date.toISOString() };
         }
 
         case 0x4: { // data
-          const { count, dataOff } = this._readCount(bytes, off, lo);
-          const b64 = this._bytesToBase64(bytes.subarray(dataOff, dataOff + count));
-          result = { _type: 'data', _value: b64, _byteLength: count };
-          break;
+          const { count: cnt, dataOff } = readCount(off, lo, 1, idx);
+          if (!items(cnt)) return stub('(not read)');
+          const b64 = this._bytesToBase64(bytes.subarray(dataOff, dataOff + cnt));
+          return { _type: 'data', _value: b64, _byteLength: cnt };
         }
 
         case 0x5: { // ASCII string
-          const { count, dataOff } = this._readCount(bytes, off, lo);
-          const str = String.fromCharCode(...bytes.subarray(dataOff, dataOff + count));
-          result = { _type: 'string', _value: str };
-          break;
+          const { count: cnt, dataOff } = readCount(off, lo, 1, idx);
+          if (!items(cnt)) return stub('(not read)');
+          const str = PlistRenderer._latin1(bytes, dataOff, dataOff + cnt);
+          rec.c = str.length;
+          return { _type: 'string', _value: str };
         }
 
         case 0x6: { // Unicode string (UTF-16BE)
-          const { count, dataOff } = this._readCount(bytes, off, lo);
-          let str = '';
-          for (let i = 0; i < count; i++) {
-            str += String.fromCharCode(dv.getUint16(dataOff + i * 2));
+          const { count: cnt, dataOff } = readCount(off, lo, 2, idx);
+          if (!items(cnt)) return stub('(not read)');
+          const parts = [];
+          for (let i = 0; i < cnt; i += 8192) {
+            const n = Math.min(8192, cnt - i);
+            const units = new Array(n);
+            for (let j = 0; j < n; j++) units[j] = dv.getUint16(dataOff + (i + j) * 2);
+            parts.push(String.fromCharCode.apply(null, units));
           }
-          result = { _type: 'string', _value: str };
-          break;
+          const str = parts.join('');
+          rec.c = str.length;
+          return { _type: 'string', _value: str };
         }
 
         case 0x8: { // UID
           const n = lo + 1;
-          result = { _type: 'uid', _value: this._readSizedInt(bytes, off + 1, n) };
-          break;
+          if (!fits(off + 1, n)) return cutShort();
+          return { _type: 'uid', _value: this._readSizedInt(bytes, off + 1, n) };
         }
 
-        case 0xA: { // array
-          const { count, dataOff } = this._readCount(bytes, off, lo);
-          const items = [];
-          for (let i = 0; i < count; i++) {
+        case 0xA: // array
+        case 0xC: { // set (treat like array)
+          const { count: cnt, dataOff } = readCount(off, lo, objectRefSize, idx);
+          if (!items(cnt)) return stub('(not read)');
+          const list = [];
+          for (let i = 0; i < cnt; i++) {
             const ref = this._readSizedInt(bytes, dataOff + i * objectRefSize, objectRefSize);
-            items.push(parseObj(ref));
+            const kid = place(ref, depth + 1);
+            list.push(kid.node);
+            rec.n += kid.n; rec.c += kid.c;
+            if (kid.h + 1 > rec.h) rec.h = kid.h + 1;
           }
-          result = { _type: 'array', _items: items };
-          break;
-        }
-
-        case 0xC: // set (treat like array)
-        {
-          const { count, dataOff } = this._readCount(bytes, off, lo);
-          const items = [];
-          for (let i = 0; i < count; i++) {
-            const ref = this._readSizedInt(bytes, dataOff + i * objectRefSize, objectRefSize);
-            items.push(parseObj(ref));
-          }
-          result = { _type: 'array', _items: items };
-          break;
+          return { _type: 'array', _items: list };
         }
 
         case 0xD: { // dict
-          const { count, dataOff } = this._readCount(bytes, off, lo);
+          const { count: cnt, dataOff } = readCount(off, lo, 2 * objectRefSize, idx);
+          if (!items(cnt, dataOff, true)) return stub('(not read)');
           const entries = [];
-          const keyStart = dataOff;
-          const valStart = dataOff + count * objectRefSize;
-          for (let i = 0; i < count; i++) {
-            const keyRef = this._readSizedInt(bytes, keyStart + i * objectRefSize, objectRefSize);
+          const valStart = dataOff + cnt * objectRefSize;
+          for (let i = 0; i < cnt; i++) {
+            const keyRef = this._readSizedInt(bytes, dataOff + i * objectRefSize, objectRefSize);
             const valRef = this._readSizedInt(bytes, valStart + i * objectRefSize, objectRefSize);
-            const keyObj = parseObj(keyRef);
-            const keyStr = keyObj._value !== undefined ? String(keyObj._value) : '(unknown)';
-            entries.push({ key: keyStr, value: parseObj(valRef) });
+            const k = place(keyRef, depth + 1);
+            const keyStr = k.node._value !== undefined ? String(k.node._value) : '(unknown)';
+            const v = place(valRef, depth + 1);
+            entries.push({ key: keyStr, value: v.node });
+            rec.n += k.n + v.n; rec.c += k.c + v.c;
+            if (v.h + 1 > rec.h) rec.h = v.h + 1;
           }
-          result = { _type: 'dict', _entries: entries };
-          break;
+          return { _type: 'dict', _entries: entries };
         }
 
         default:
-          result = { _type: 'string', _value: `(unknown type 0x${marker.toString(16)})` };
+          return stub(`(unknown type 0x${marker.toString(16)})`);
       }
-
-      cache[idx] = result;
-      return result;
     };
 
-    return parseObj(topObject);
+    const root = topObject < count ? place(topObject, 0).node : stub('(invalid ref)');
+
+    if (st.lying) notes.damage.push(fmt(st.lying) + (st.lying === 1 ? ' object declares' : ' objects declare') + ' more items than the bytes hold, and ' + (st.lying === 1 ? 'was' : 'were') + ' read as far as the bytes go (' + st.lyingFirst + ')');
+    if (st.badOffset) notes.damage.push(fmt(st.badOffset) + (st.badOffset === 1 ? ' reference names an object' : ' references name objects') + ' outside the bytes that hold objects');
+    if (st.short) notes.damage.push(fmt(st.short) + (st.short === 1 ? ' object runs' : ' objects run') + ' past the bytes that hold objects');
+    if (st.overlap) notes.damage.push('its objects overlap: they spell out more than twice the file, and ' + fmt(st.overlap) + ' were not read');
+    if (st.deep) notes.limits.push(fmt(st.deep) + (st.deep === 1 ? ' object nested' : ' objects nested') + ' deeper than ' + MAX_DEPTH + ' levels ' + (st.deep === 1 ? 'was' : 'were') + ' not read');
+    if (st.repCut) {
+      const cap = st.repCutBy === 'nodes'
+        ? fmt(st.repNodesMax) + ' nodes (the file\'s size in bytes and ' + fmt(PARSER_LIMITS.MAX_ENTRIES) + ' more)'
+        : fmt(st.repCharsMax) + ' characters of text';
+      notes.limits.push('an object named again by reference is listed again each time, until the repeats add ' + cap + '; ' + fmt(st.repCut) + ' more ' + (st.repCut === 1 ? 'reference was' : 'references were') + ' not listed');
+    }
+    return root;
   }
 
-  /** Read a count from a binary plist object marker. If lo == 0x0F, next byte is int marker for extended count. */
-  _readCount(bytes, off, lo) {
-    if (lo !== 0x0F) {
-      return { count: lo, dataOff: off + 1 };
+  // Bytes as Latin-1 text, in pieces (a spread of a long run would pass
+  // more arguments than the engine takes).
+  static _latin1(bytes, start, end) {
+    const parts = [];
+    for (let i = start; i < end; i += 8192) {
+      parts.push(String.fromCharCode.apply(null, bytes.subarray(i, Math.min(end, i + 8192))));
     }
-    // Extended count: next byte is an int marker
-    const intMarker = bytes[off + 1];
-    const intLen = 1 << (intMarker & 0x0F);
-    const count = this._readSizedInt(bytes, off + 2, intLen);
-    return { count, dataOff: off + 2 + intLen };
+    return parts.join('');
   }
 
   /** Read an integer of 1/2/4/8 bytes (big-endian) */
@@ -343,42 +451,73 @@ class PlistRenderer {
   //  Plist → Text serialiser (for YARA scanning / raw text)
   // ══════════════════════════════════════════════════════════════════════════
 
-  /** Convert parsed plist value to readable text */
+  /**
+   * The parsed plist as readable text (the binary plist's text view). It
+   * counts what it writes and stops at `PLIST_TEXT_CHARS`, with a last
+   * line that says so.
+   */
   _toText(node, indent) {
-    indent = indent || 0;
+    const w = { lines: [], chars: 0, max: PARSER_LIMITS.PLIST_TEXT_CHARS, cut: false };
+    this._writeText(node, indent || 0, null, w);
+    if (w.cut) w.lines.push('… (the text stops here: at most ' + w.max.toLocaleString('en-US') + ' characters of a property list are written)');
+    return w.lines.join('\n');
+  }
+
+  // Writes `node` as lines at `indent`. `head`, when given, starts the
+  // first line in place of the indentation (a dict entry's "key = "), and
+  // that line's own leading blanks are dropped.
+  _writeText(node, indent, head, w) {
+    if (w.cut) return;
     const pad = '  '.repeat(indent);
-    if (!node) return pad + '(null)';
+    const line = (s) => {
+      if (w.cut) return false;
+      if (w.chars + s.length + 1 > w.max) {
+        const room = w.max - w.chars - 1;
+        if (room > 0) w.lines.push(s.slice(0, room));
+        w.chars = w.max;
+        w.cut = true;
+        return false;
+      }
+      w.lines.push(s);
+      w.chars += s.length + 1;
+      return true;
+    };
+    const first = (content) => line(head !== null ? head + String(content).trimStart() : pad + content);
+    if (!node) { first('(null)'); return; }
 
     switch (node._type) {
       case 'dict': {
-        if (!node._entries || node._entries.length === 0) return pad + '{}';
-        const lines = [pad + '{'];
+        if (!node._entries || node._entries.length === 0) { first('{}'); return; }
+        if (!first('{')) return;
         for (const { key, value } of node._entries) {
-          lines.push(pad + '  ' + key + ' = ' + this._toText(value, indent + 1).trimStart());
+          this._writeText(value, indent + 1, pad + '  ' + key + ' = ', w);
+          if (w.cut) return;
         }
-        lines.push(pad + '}');
-        return lines.join('\n');
+        line(pad + '}');
+        return;
       }
       case 'array': {
-        if (!node._items || node._items.length === 0) return pad + '[]';
-        const lines = [pad + '['];
+        if (!node._items || node._items.length === 0) { first('[]'); return; }
+        if (!first('[')) return;
         for (const item of node._items) {
-          lines.push(this._toText(item, indent + 1));
+          this._writeText(item, indent + 1, null, w);
+          if (w.cut) return;
         }
-        lines.push(pad + ']');
-        return lines.join('\n');
+        line(pad + ']');
+        return;
       }
       case 'data': {
         const preview = String(node._value).substring(0, 80);
-        return pad + '<data> ' + preview + (node._value.length > 80 ? '…' : '') + (node._byteLength ? ' (' + node._byteLength + ' bytes)' : '');
+        first('<data> ' + preview + (node._value.length > 80 ? '…' : '') + (node._byteLength ? ' (' + node._byteLength + ' bytes)' : ''));
+        return;
       }
-      case 'date': return pad + String(node._value);
-      case 'boolean': return pad + (node._value ? 'true' : 'false');
+      case 'date': first(String(node._value)); return;
+      case 'boolean': first(node._value ? 'true' : 'false'); return;
       case 'integer':
-      case 'real': return pad + String(node._value);
-      case 'uid': return pad + 'UID(' + node._value + ')';
-      case 'null': return pad + '(null)';
-      default: return pad + String(node._value || '');
+      case 'real': first(String(node._value)); return;
+      case 'uid': first('UID(' + node._value + ')'); return;
+      case 'null': first('(null)'); return;
+      default: first(String(node._value || ''));
     }
   }
 
@@ -505,10 +644,11 @@ class PlistRenderer {
     let root = null;
     let xmlSource = '';
     let parseError = null;
+    const notes = { limits: [], damage: [] };
 
     try {
       if (format.type === 'binary') {
-        root = this._parseBinaryPlist(bytes);
+        root = this._parseBinaryPlist(bytes, notes);
       } else if (format.type === 'xml') {
         const encoding = format.encoding || 'utf-8';
         xmlSource = new TextDecoder(encoding, { fatal: false }).decode(bytes);
@@ -574,6 +714,8 @@ class PlistRenderer {
     // ── Security warnings ────────────────────────────────────────────────
     if (root) {
       const warnings = this._generateWarnings(root, fileName);
+      for (const d of notes.damage) warnings.push({ sev: 'medium', label: 'Damaged: ' + d });
+      for (const l of notes.limits) warnings.push({ sev: 'info', label: 'Read only in part: ' + l });
       if (warnings.length > 0) {
         const warnDiv = document.createElement('div');
         warnDiv.className = 'zip-warnings';
@@ -669,7 +811,9 @@ class PlistRenderer {
 
       const treeWrap = document.createElement('div');
       treeWrap.className = 'plist-tree';
-      treeWrap.appendChild(this._renderNode(root, null, 0, true));
+      // The tree view shows at most MAX_TEXT_LINES_SMALL nodes; the rest
+      // are counted on the row where it stops.
+      treeWrap.appendChild(this._renderNode(root, null, 0, true, { left: RENDER_LIMITS.MAX_TEXT_LINES_SMALL }));
       wrap.appendChild(treeWrap);
     }
 
@@ -743,7 +887,8 @@ class PlistRenderer {
   //  Tree view node renderer
   // ══════════════════════════════════════════════════════════════════════════
 
-  _renderNode(node, keyName, depth, open) {
+  _renderNode(node, keyName, depth, open, budget) {
+    if (budget) budget.left--;
     if (!node) {
       const sp = document.createElement('span');
       sp.textContent = '(null)';
@@ -785,14 +930,18 @@ class PlistRenderer {
       const content = document.createElement('div');
       content.className = 'plist-node-content';
 
-      if (node._type === 'dict') {
-        for (const entry of node._entries) {
-          content.appendChild(this._renderNode(entry.value, entry.key, depth + 1, depth < 1));
+      const kids = node._type === 'dict' ? node._entries : node._items;
+      for (let idx = 0; idx < kids.length; idx++) {
+        if (budget && budget.left <= 0) {
+          const more = document.createElement('div');
+          more.className = 'plist-leaf';
+          more.style.paddingLeft = ((depth + 1) * 18) + 'px';
+          more.textContent = '… ' + (kids.length - idx).toLocaleString('en-US') + ' more not shown (the tree view shows ' + RENDER_LIMITS.MAX_TEXT_LINES_SMALL.toLocaleString('en-US') + ' nodes)';
+          content.appendChild(more);
+          break;
         }
-      } else {
-        node._items.forEach((item, idx) => {
-          content.appendChild(this._renderNode(item, '[' + idx + ']', depth + 1, depth < 1));
-        });
+        if (node._type === 'dict') content.appendChild(this._renderNode(kids[idx].value, kids[idx].key, depth + 1, depth < 1, budget));
+        else content.appendChild(this._renderNode(kids[idx], '[' + idx + ']', depth + 1, depth < 1, budget));
       }
 
       det.appendChild(content);
@@ -948,9 +1097,10 @@ class PlistRenderer {
 
     // ── Parse ────────────────────────────────────────────────────────────
     let root = null;
+    const notes = { limits: [], damage: [] };
     try {
       if (format.type === 'binary') {
-        root = this._parseBinaryPlist(bytes);
+        root = this._parseBinaryPlist(bytes, notes);
         findings.metadata.format = 'Binary Property List (bplist' + format.version + ')';
       } else if (format.type === 'xml') {
         const encoding = format.encoding || 'utf-8';
@@ -970,6 +1120,10 @@ class PlistRenderer {
       analysisIncomplete(findings, 'the property list could not be read', e.message, 'medium');
       return findings;
     }
+
+    // Structure that did not read (medium) and caps reached (info).
+    if (notes.damage.length) analysisIncomplete(findings, 'the property list is damaged: part of it was not read', notes.damage.join('; '), 'medium');
+    if (notes.limits.length) analysisIncomplete(findings, 'the property list was read only in part', notes.limits.join('; '), 'info');
 
     if (!root) return findings;
 

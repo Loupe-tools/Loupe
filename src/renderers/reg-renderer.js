@@ -28,8 +28,11 @@ class RegRenderer {
 
     // Summary info
     const infoDiv = document.createElement('div'); infoDiv.className = 'plaintext-info';
-    infoDiv.textContent = `${version}  ·  ${analysis.keys.length} key(s)  ·  ${analysis.values.length} value(s)  ·  ${analysis.deletions.length} deletion(s)`;
+    infoDiv.textContent = `${version}  ·  ${analysis.keyCount} key(s)  ·  ${analysis.valueCount} value(s)  ·  ${analysis.deletionCount} deletion(s)`;
     wrap.appendChild(infoDiv);
+    for (const l of RegRenderer.notListed(analysis)) {
+      analysis.warnings.push({ sev: 'info', label: 'Listed only in part: ' + l });
+    }
 
     // Warnings
     if (analysis.warnings.length) {
@@ -46,8 +49,16 @@ class RegRenderer {
     // Registry key/value table
     if (analysis.keys.length) {
       const secH = document.createElement('div'); secH.className = 'hta-section-hdr';
-      secH.textContent = `Registry Keys (${analysis.keys.length})`;
+      secH.textContent = `Registry Keys (${analysis.keys.length}${analysis.keyCount > analysis.keys.length ? ' of ' + analysis.keyCount : ''})`;
       wrap.appendChild(secH);
+
+      // The values of each path, grouped once (not a search of every
+      // value per key).
+      const valuesByPath = new Map();
+      for (const v of analysis.values) {
+        const list = valuesByPath.get(v.keyPath);
+        if (list) list.push(v); else valuesByPath.set(v.keyPath, [v]);
+      }
 
       for (const key of analysis.keys) {
         const keyDiv = document.createElement('div');
@@ -58,8 +69,9 @@ class RegRenderer {
         keyLabel.textContent = (key.isDeletion ? '🗑 DELETE: ' : '📁 ') + key.path;
         keyDiv.appendChild(keyLabel);
 
-        // Values under this key
-        const keyValues = analysis.values.filter(v => v.keyPath === key.path);
+        // Values under this key (and under every other section of the
+        // same path)
+        const keyValues = valuesByPath.get(key.path) || [];
         if (keyValues.length) {
           const tbl = document.createElement('table'); tbl.className = 'lnk-info-table';
           tbl.style.cssText = 'margin:0 0 0 16px;';
@@ -148,9 +160,13 @@ class RegRenderer {
     // Report key/value counts
     pushIOC(f, {
       type: IOC.PATTERN,
-      url: `${analysis.keys.length} registry key(s), ${analysis.values.length} value(s), ${analysis.deletions.length} deletion(s)`,
+      url: `${analysis.keyCount} registry key(s), ${analysis.valueCount} value(s), ${analysis.deletionCount} deletion(s)`,
       severity: 'info',
     bucket: 'externalRefs' });
+
+    // What was not listed: past MAX_ENTRIES keys, values or warnings.
+    const notListed = RegRenderer.notListed(analysis);
+    if (notListed.length) analysisIncomplete(f, 'the registry file was listed only in part', notListed.join('; '), 'info');
 
     // Report warnings as findings
     for (const w of analysis.warnings) {
@@ -187,27 +203,41 @@ class RegRenderer {
     const drivePathRe = /^[A-Za-z]:[\\/]/;
     const uncPathRe = /^\\\\[\w.\-]+\\/;
 
-    const add = (type, val, sev) => {
+    // `at`: the line the key or value was parsed from (its place in
+    // `text` and in the LF-normalised text the view shows). The value is
+    // looked for in that line only: one search of the whole text per key
+    // would be quadratic in a file of many keys.
+    const add = (type, val, sev, at) => {
       const v = (val || '').trim();
       if (!v || seen.has(v)) return;
       seen.add(v);
       const entry = { type, url: v, severity: sev };
       // Source highlight: locate either the unescaped string or, failing that,
-      // the escaped form (doubled backslashes + escaped quotes) in the text.
-      let offset = text.indexOf(v);
-      let length = v.length;
-      if (offset < 0) {
-        const escaped = v.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-        offset = text.indexOf(escaped);
-        if (offset >= 0) length = escaped.length;
+      // the escaped form (doubled backslashes + escaped quotes) in its line.
+      if (at) {
+        const line = text.slice(at.start, at.end);
+        let offset = line.indexOf(v);
+        let length = v.length;
+        if (offset < 0) {
+          const escaped = v.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+          offset = line.indexOf(escaped);
+          if (offset >= 0) length = escaped.length;
+        }
+        if (offset >= 0) {
+          // A line continued with a backslash spans line breaks; a CRLF
+          // before the match is one character in the normalised text.
+          let crlf = 0;
+          for (let i = line.indexOf('\r\n'); i >= 0 && i < offset; i = line.indexOf('\r\n', i + 2)) crlf++;
+          entry._sourceOffset = at.nstart + offset - crlf;
+          entry._sourceLength = length;
+        }
       }
-      if (offset >= 0) { entry._sourceOffset = offset; entry._sourceLength = length; }
       pushIOC(f, Object.assign({ bucket: 'interestingStrings' }, entry));
     };
 
     // Registry key paths themselves are first-class IOCs
     for (const key of analysis.keys) {
-      add(IOC.REGISTRY_KEY, key.path, key.isSuspicious ? 'high' : 'medium');
+      add(IOC.REGISTRY_KEY, key.path, key.isSuspicious ? 'high' : 'medium', key.at);
     }
 
     // Scan each value's unescaped data for paths and executables
@@ -224,20 +254,20 @@ class RegRenderer {
         // executable and use that as the canonical file path.
         const m = data.match(/^[A-Za-z]:[\\/][^"*?<>|\r\n]+?\.(?:exe|dll|bat|cmd|vbs|js|ps1|hta|scr|com|pif|sys|ocx|cpl)\b/i);
         if (m) {
-          add(IOC.FILE_PATH, m[0], v.isSuspicious ? 'high' : 'medium');
+          add(IOC.FILE_PATH, m[0], v.isSuspicious ? 'high' : 'medium', v.at);
           // Also add bare filename as PROCESS
           const fn = m[0].split(/[\\/]/).pop();
-          if (fn) add(IOC.PROCESS, fn, v.isSuspicious ? 'high' : 'medium');
+          if (fn) add(IOC.PROCESS, fn, v.isSuspicious ? 'high' : 'medium', v.at);
         } else {
           // Directory path
-          add(IOC.FILE_PATH, data, v.isSuspicious ? 'high' : 'medium');
+          add(IOC.FILE_PATH, data, v.isSuspicious ? 'high' : 'medium', v.at);
         }
       } else if (uncPathRe.test(data)) {
-        add(IOC.UNC_PATH, data, 'high');
+        add(IOC.UNC_PATH, data, 'high', v.at);
       } else if (exeRe.test(data)) {
         // Bare executable reference with no drive letter
         const m = data.match(/(?<![\w.\-])[\w.\-]+\.(?:exe|dll|bat|cmd|vbs|js|ps1|hta|scr|com|pif|sys|ocx|cpl)\b/i);
-        if (m) add(IOC.PROCESS, m[0], v.isSuspicious ? 'high' : 'medium');
+        if (m) add(IOC.PROCESS, m[0], v.isSuspicious ? 'high' : 'medium', v.at);
       }
     }
   }
@@ -245,23 +275,66 @@ class RegRenderer {
   // ── Registry file analysis ──────────────────────────────────────────────
 
   _analyze(text) {
-    const result = { keys: [], values: [], deletions: [], warnings: [] };
+    // Every line is read; keys, values and deletions are listed (and give
+    // indicators) up to MAX_ENTRIES each, the rest counted; a suspicious
+    // key or value past that still gives its warning, up to MAX_ENTRIES
+    // warnings. The counts are of the whole file.
+    const result = {
+      keys: [], values: [], deletions: [], warnings: [],
+      keyCount: 0, valueCount: 0, deletionCount: 0, warningsNotListed: 0,
+    };
+    const MAX = PARSER_LIMITS.MAX_ENTRIES;
+    let lineWarnings = 0;
+    const warn = (w) => {
+      if (lineWarnings >= MAX) { result.warningsNotListed++; return; }
+      lineWarnings++;
+      result.warnings.push(w);
+    };
     const lines = text.split(/\r?\n/);
     let currentKey = null;
-    let continuedLine = '';
+    // A line continued with a backslash at its end: its pieces (the first
+    // as written, the next ones trimmed, each continuing backslash
+    // dropped), joined once when the line ends. (Adding each piece to one
+    // string and testing that string's end is quadratic in a long run of
+    // continued lines.) `ends` holds the indexes of the pieces that are
+    // not empty, so the line's last character is found in one step.
+    let pending = null, pendingLen = 0, ends = null;
+    // Where each line starts in `text` (`pos`) and in its LF-normalised
+    // form (`npos`), and where the logical line being read began: the
+    // offsets of what is parsed come from here.
+    let pos = 0, npos = 0, at = null;
 
     for (let i = 0; i < lines.length; i++) {
       let line = lines[i];
+      const start = pos, nstart = npos;
+      pos += line.length + (text.charCodeAt(pos + line.length) === 13 ? 2 : 1);
+      npos += line.length + 1;
+      if (!at) at = { start, nstart, end: 0 };
+      at.end = start + line.length;
 
       // Handle line continuations (backslash at end)
-      if (continuedLine) {
-        line = continuedLine + line.trim();
-        continuedLine = '';
+      if (pending) {
+        const piece = line.trim();
+        pending.push(piece); pendingLen += piece.length;
+        if (piece) ends.push(pending.length - 1);
+      } else if (line.endsWith('\\')) {
+        pending = [line]; pendingLen = line.length; ends = [0];
       }
-      if (line.endsWith('\\')) {
-        continuedLine = line.slice(0, -1);
-        continue;
+      if (pending) {
+        const last = ends.length ? ends[ends.length - 1] : -1;
+        if (last >= 0 && pending[last].endsWith('\\')) {
+          pending[last] = pending[last].slice(0, -1);
+          pendingLen--;
+          if (!pending[last]) ends.pop();
+          // An empty line so far does not continue: the next is read anew.
+          if (!pendingLen) { pending = null; at = null; }
+          continue;
+        }
+        line = pending.join('');
+        pending = null;
       }
+      const lineAt = at;
+      at = null;
 
       // Skip comments and blank lines
       const trimmed = line.trim();
@@ -276,20 +349,20 @@ class RegRenderer {
         const isDeletion = keyMatch[1] === '-';
         const path = keyMatch[2];
         const isSuspicious = this._isSuspiciousKey(path);
-        currentKey = { path, isDeletion, isSuspicious };
-        result.keys.push(currentKey);
-        if (isDeletion) result.deletions.push(path);
+        currentKey = { path, isDeletion, isSuspicious, at: lineAt };
+        if (result.keyCount++ < MAX) result.keys.push(currentKey);
+        if (isDeletion && result.deletionCount++ < MAX) result.deletions.push(path);
 
         if (isSuspicious) {
-          result.warnings.push({
+          warn({
             label: `Suspicious registry key: ${path}`,
             sev: 'high'
           });
         }
         if (isDeletion) {
-          result.warnings.push({
+          warn({
             label: `Key deletion: ${path}`,
-            sev: this._isSuspiciousKey(path) ? 'high' : 'medium'
+            sev: isSuspicious ? 'high' : 'medium'
           });
         }
         continue;
@@ -344,17 +417,19 @@ class RegRenderer {
 
           const isSuspicious = this._isSuspiciousValue(name, data, currentKey.path);
 
-          result.values.push({
-            keyPath: currentKey.path,
-            name, type, data, isDeletion, isSuspicious
-          });
+          if (result.valueCount++ < MAX) {
+            result.values.push({
+              keyPath: currentKey.path,
+              name, type, data, isDeletion, isSuspicious, at: lineAt
+            });
+          }
 
-          if (isDeletion) {
+          if (isDeletion && result.deletionCount++ < MAX) {
             result.deletions.push(`${currentKey.path}\\${name || '(Default)'}`);
           }
 
           if (isSuspicious) {
-            result.warnings.push({
+            warn({
               label: `Suspicious value: "${name || '(Default)'}" = ${data.length > 80 ? data.slice(0, 80) + '…' : data}`,
               sev: 'high'
             });
@@ -394,6 +469,18 @@ class RegRenderer {
     });
 
     return result;
+  }
+
+  // What the listing left out, one sentence per kind.
+  static notListed(a) {
+    const n = (x) => x.toLocaleString('en-US');
+    const max = n(PARSER_LIMITS.MAX_ENTRIES);
+    const out = [];
+    if (a.keyCount > a.keys.length) out.push(`${n(a.keyCount - a.keys.length)} more keys not listed (the listing stops at ${max})`);
+    if (a.valueCount > a.values.length) out.push(`${n(a.valueCount - a.values.length)} more values not listed (the listing stops at ${max})`);
+    if (a.deletionCount > a.deletions.length) out.push(`${n(a.deletionCount - a.deletions.length)} more deletions not listed (the listing stops at ${max})`);
+    if (a.warningsNotListed) out.push(`${n(a.warningsNotListed)} more warnings about single keys or values not listed (the list stops at ${max})`);
+    return out;
   }
 
   _isSuspiciousKey(path) {
