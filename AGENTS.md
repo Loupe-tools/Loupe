@@ -328,8 +328,9 @@ file). Async analyzers await all work before returning. Details:
   detail. A change adds to it only for a new kind of file or a headline
   capability, and then a phrase or one sentence. How it works, caveats,
   limits and lists of sub-formats go in `FEATURES.md`, `SECURITY.md` or
-  `CONTRIBUTING.md`. No bullet or paragraph there runs past two
-  sentences; one that already does is shortened, not extended.
+  `CONTRIBUTING.md`. No bullet, paragraph, caption or table cell there
+  runs past two sentences: the `doc-size` gate fails one over 45 words,
+  and the file over 13,500 bytes.
 - User-visible changes update `FEATURES.md`; CSP / limits /
   sandbox changes update `SECURITY.md`.
 - License is MPL-2.0; no GPL / LGPL / proprietary deps.

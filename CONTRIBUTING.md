@@ -43,7 +43,7 @@ before opening a PR.**
 Requires **Python 3.8+**, stdlib only — no `pip install`.
 
 ```bash
-python make.py                   # default 28-step gate chain → build → contract
+python make.py                   # default 29-step gate chain → build → contract
 python make.py <step> [<step>…]  # any subset, any order
 ```
 
@@ -58,9 +58,13 @@ order): `verify`, `regex`, `shim-codegen`, `parity`, `yara-lint`,
 `dispatch-sync`, `decoder-ioc`, `timeline-contract`, `renderer-ioc`,
 `chokepoint-apis`, `risk-pre-stamp`, `bare-ioc-types`, `pushioc-only`,
 `raw-text-lf`, `worker-spawn`, `silent-catch`, `storage-access`,
-`extend-app`, `backtick-comment`, `gate-tests`, `pipeline-sync`, `build`,
+`extend-app`, `backtick-comment`, `doc-size`, `gate-tests`, `pipeline-sync`, `build`,
 `release-test-api`, `fuzz-path-leak`, `csp-script-hash`, `contract`,
-`node-build`, `node-contract` (the last two: [The Node build](#the-node-build-mcp-server)). JS concat order lives in
+`node-build`, `node-contract` (the last two: [The Node build](#the-node-build-mcp-server)).
+`doc-size` keeps `README.md` a front page: it caps the file's bytes and the
+words of any one bullet, paragraph, caption or table cell, counted without
+link targets, HTML tags and fenced code (`DOC_CAPS` in
+`scripts/build/gates/doc_size.py`, one row per capped doc). JS concat order lives in
 `scripts/build/js_sources.py` (`EARLY_JS_FILES`, `APP_JS_FILES`,
 `_DETECTOR_FILES`). Direct `python scripts/build.py` runs pre-build gates via
 `scripts/build/pipeline.py` derived from `make.py` (skip with
@@ -2304,7 +2308,8 @@ edits.
 4. Viewer styles → `src/styles/viewers.css`.
 5. **Docs:** formats row in `FEATURES.md`; a new kind of file or a
    headline capability also gets a phrase or one sentence in `README.md`,
-   which stays a front page: the detail lives in `FEATURES.md`.
+   which stays a front page (the `doc-size` gate): the detail lives in
+   `FEATURES.md`.
 
 ### YARA rule
 
