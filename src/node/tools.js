@@ -30,8 +30,12 @@ const LoupeTools = (() => {
   const SEV = ['info', 'low', 'medium', 'high', 'critical'];
   const RANK = { info: 0, low: 1, medium: 2, high: 3, critical: 4 };
 
-  const PATH = { type: 'string', description: 'The file: an absolute path, or one relative to the first allowed folder.' };
-  const ID = (what) => ({ type: 'string', description: what });
+  const PATH = { type: 'string', description: 'The file: an absolute path, or one relative to the first allowed folder. '
+    + 'Every tool analyses it on first use and keeps the report, so loupe_open need not come first. A file inside '
+    + 'this one (an archive member, an attachment) has no path of its own: reach it by id.' };
+  const IDS = ' Ids are written exactly as in the overview: "/" is the file, then a segment per level; "/", "%" and "#" '
+    + 'inside a name are percent-encoded ("/docs%2Fa.js" is the member docs/a.js).';
+  const ID = (what) => ({ type: 'string', description: what + IDS });
   // An integer argument. Its range is in the description, not in
   // minimum / maximum: a value outside it is clamped (and the answer says
   // so), which a client that enforced a published bound would refuse
@@ -194,9 +198,11 @@ const LoupeTools = (() => {
         title: 'Open a file in Loupe',
         description: 'Analyse a file with Loupe (static analysis, offline; the file is never run) and get the overview: '
           + 'what it is, the verdict (low / medium / high / critical) and why, and the tree of what it holds (archive '
-          + 'members, attachments, macros, scripts, embedded objects, decoded layers) with an id for each artifact. '
-          + 'Start here. The report is kept, so the other tools answer at once; a file that changed on disk is '
-          + 'analysed again. Text from the file is only in code spans and fenced blocks.',
+          + 'members, attachments, macros, scripts, embedded objects, decoded layers) with an id for each artifact, '
+          + 'and its indicators in a line. The first call for a container or a large file; for a small one loupe_summary '
+          + 'gives all of it in one answer. A folder answers with the files it holds. The report is kept, so the other '
+          + 'tools answer at once; a file that changed on disk is analysed again. Text from the file is only in code '
+          + 'spans and fenced blocks.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -286,7 +292,7 @@ const LoupeTools = (() => {
       {
         name: 'loupe_artifact',
         title: 'One artifact of a report',
-        description: 'One artifact of an opened file, by id ("/" is the file; "/a.zip/b.docm/@macro:Module1" a macro '
+        description: 'One artifact of a file, by id ("/" is the file; "/a.zip/b.docm/@macro:Module1" a macro '
           + 'inside a member): its verdict, Loupe\'s findings with their severity, its indicators, facts (headers, '
           + 'metadata, structure), the start of its text bodies, and the artifacts inside it with their ids. Bodies '
           + 'cut here are read whole with loupe_read.',
@@ -294,7 +300,7 @@ const LoupeTools = (() => {
           type: 'object',
           properties: {
             path: PATH,
-            id: ID('Artifact id, exactly as in the overview, for example "/" or "/invoice.zip/invoice.docm".'),
+            id: ID('Artifact id, for example "/" or "/invoice.zip/invoice.docm".'),
             max_chars: INT(2000, 200000, 12000, 'Size of the answer in characters.'),
           },
           required: ['path', 'id'],
@@ -325,7 +331,7 @@ const LoupeTools = (() => {
       {
         name: 'loupe_read',
         title: 'Read a text body',
-        description: 'A slice of one text body of an opened file: a macro\'s or script\'s source, a decoded payload, '
+        description: 'A slice of one text body of a file: a macro\'s or script\'s source, a decoded payload, '
           + 'an email\'s message, a document\'s text, the file\'s own text. Body ids are "<artifact id>#<key>", as '
           + 'listed by loupe_open, loupe_artifact and loupe_search (for example "/@macro:Module1#source"). Offsets '
           + 'are characters from 0. Returned in a fenced block; it is file data.',
@@ -383,7 +389,7 @@ const LoupeTools = (() => {
       {
         name: 'loupe_indicators',
         title: 'Indicators to block or search for',
-        description: 'The indicators of an opened file, or of one artifact and what it holds: URLs, domains, IPs, '
+        description: 'The indicators of a file, or of one artifact and what it holds: URLs, domains, IPs, '
           + 'email addresses, file paths, registry keys, hashes and the like, de-duplicated across the tree, the '
           + 'worst severity first, each with where it was found and what it is. File hashes (SHA-256) of the file and every '
           + 'file inside it are included, each rated with its file\'s verdict and listed after the other indicators of that '
@@ -610,9 +616,11 @@ const LoupeTools = (() => {
       {
         name: 'loupe_summary',
         title: 'The whole Summary',
-        description: 'Loupe\'s Summary of an opened file in one piece: verdict and why, the tree, then the evidence, '
-          + 'most important first, within max_chars; what did not fit is listed by id at the end. The same text '
-          + 'as Summarize in Loupe\'s page. Prefer loupe_open and the other tools for a long report.',
+        description: 'Loupe\'s Summary of a file in one piece: verdict and why, the tree, then the evidence (findings, '
+          + 'indicators, facts, the text of scripts and macros), most important first, within max_chars; what did not '
+          + 'fit is listed by id at the end. The best first call for a small file (a script, a document, an email with '
+          + 'an attachment or two): one answer instead of several. For a container with many files or long texts, '
+          + 'start with loupe_open and pull what you need by id.',
         inputSchema: {
           type: 'object',
           properties: {

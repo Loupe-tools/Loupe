@@ -199,3 +199,20 @@ test('an integer out of range is clamped, and the answer says so', { timeout: 12
   // The published schema has no bound a client would enforce.
   for (const t of tools.list()) for (const p of Object.values(t.inputSchema.properties)) assert.equal(p.maximum, undefined);
 });
+
+test('the descriptions say what a model needs before its first call', () => {
+  const list = tools.list();
+  const by = Object.fromEntries(list.map(t => [t.name, t]));
+  for (const t of list) {
+    assert.doesNotMatch(t.description, /opened file/, t.name + ': no tool needs loupe_open first');
+    const p = t.inputSchema.properties.path.description;
+    assert.match(p, /Every tool analyses it on first use .*loupe_open need not come first/);
+    assert.match(p, /reach it by id/);
+    for (const k of ['id', 'body']) {
+      const d = t.inputSchema.properties[k];
+      if (d) assert.match(d.description, /"\/", "%" and "#" inside a name are percent-encoded \("\/docs%2Fa\.js" is the member docs\/a\.js\)/, t.name + '.' + k);
+    }
+  }
+  assert.match(by.loupe_summary.description, /best first call for a small file/);
+  assert.match(by.loupe_open.description, /first call for a container or a large file; for a small one loupe_summary/);
+});
