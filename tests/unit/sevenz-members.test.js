@@ -605,7 +605,7 @@ test('7z members: three levels of nested archives keep their decoders; a fourth 
   assert.equal(app._decodeBudget.again, 0);
   assert.equal(r.most, 3);
   // What they held at once: three windows and their tables, not more.
-  assert.ok(ctx.SevenZMembers.peak > 3 * D && ctx.SevenZMembers.peak < 3 * D + 256 * 1024, String(ctx.SevenZMembers.peak));
+  assert.ok(ctx.SevenZMembers.peak > 3 * D && ctx.SevenZMembers.peak < 3 * (D + 32 * 1024), String(ctx.SevenZMembers.peak));
   dropAll();
   // One level more than the contents scan follows (INNER_MAX_DEPTH 3):
   // the reader keeps the decoders of the two archives nearest the read,
