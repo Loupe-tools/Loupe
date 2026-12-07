@@ -25,6 +25,7 @@ const PARSER_LIMITS = Object.freeze({
                                              // together (MS-OVBA chunks can
                                              // amplify ~800×; real projects
                                              // are kilobytes).
+  MSI_CA_COMMAND_MAX:   64 * 1024,           // 64 KiB — an MSI custom action's command line, read and kept
   MAX_ENTRIES:          10_000,              // Max archive entries before truncation
                                              // (PER-archive cap — a single
                                              // ZIP / JAR / MSIX / 7z central

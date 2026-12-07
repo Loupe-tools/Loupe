@@ -757,11 +757,16 @@ const ReportFacts = (() => {
 
   function msi(out, f) {
     const rows = arr(f.msiCustomActions);
-    out.table('msi.customActions', 'Custom actions', ['Action', 'Type', 'Kind', 'Source', 'Target', 'Flags', 'Severity'],
-      rows.map(r => [str(r.action), str(r.type), str(r.kind), str(r.source), str(r.target), str(r.flags), r.severity || null]));
+    out.table('msi.customActions', 'Custom actions', ['Action', 'Type', 'Kind', 'Source', 'Target', 'Runs', 'Flags', 'Severity'],
+      rows.map(r => [str(r.action), str(r.type), str(r.kind), str(r.source), str(r.target), str(r.runs), str(r.flags), r.severity || null]));
     rows.forEach((r) => {
       if (r.script && r.target) {
         out.script({ label: 'Custom action script (' + r.script + ')', name: r.action, lang: r.script === 'VBScript' ? 'vbscript' : 'javascript', text: r.target });
+      }
+      // A command line longer than a report value keeps: whole, as a text.
+      const max = (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS.REPORT_MAX_STRING) || 2000;
+      if (typeof r.runs === 'string' && r.runs.length > max) {
+        out.script({ label: 'Custom action command line', name: r.action, lang: 'text', text: r.runs });
       }
     });
   }

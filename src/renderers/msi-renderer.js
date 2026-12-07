@@ -366,18 +366,25 @@ class MsiRenderer {
           }
           const ctx = { ole, props, binaries, rows: caRows, helperCache: new Map() };
           const inlineScripts = [];
+          let setters = 0;
           for (const row of caRows.slice(0, 500)) {
             const a = this._assessCustomAction(row, ctx);
-            if (!a) continue;
+            if (!a) { setters++; continue; }
             (f.msiCustomActions || (f.msiCustomActions = [])).push(a.fact);
-            pushIOC(f, {
-              type: IOC.COMMAND_LINE,
-              url: a.note,
-              severity: a.severity,
-            bucket: 'externalRefs' });
+            // A command line is the indicator's value, and what Loupe says
+            // of it its note; an action with no command line is a finding.
+            pushIOC(f, a.command
+              ? { type: IOC.COMMAND_LINE, value: a.command, severity: a.severity, note: a.note, bucket: 'externalRefs' }
+              : { type: IOC.PATTERN, value: a.note, severity: a.severity, bucket: 'externalRefs' });
+            if (a.command && typeof pushTextIocs === 'function') pushTextIocs(f, [a.command], `in custom action "${String(row.Action || '').slice(0, 60)}"`, 'medium');
             if (a.severity !== 'info' && a.severity !== 'low') escalateRisk(f, a.severity, a.reason);
             if (a.script) inlineScripts.push(a.script);
           }
+          // The actions counted and not listed: say which.
+          const unlisted = [];
+          if (setters) unlisted.push(`${setters} that set a property or a directory (they run nothing)`);
+          if (caRows.length > 500) unlisted.push(`${caRows.length - 500} past the first 500`);
+          if (unlisted.length) f.metadata.customActionsNotListed = unlisted.join('; ');
           // A script kept in the database itself (Target or a property)
           // is a file of its own for the contents scan, which runs the
           // script rules over it.
@@ -512,6 +519,10 @@ class MsiRenderer {
       why = `custom action "${action}" has an unknown type 0x${base.toString(16)}`;
     }
 
+    // The command line whole, up to its cap (and said when cut).
+    const cmdLength = cmd.length;
+    const cap = PARSER_LIMITS.MSI_CA_COMMAND_MAX;
+    if (cmd.length > cap) cmd = cmd.slice(0, cap);
     if (cmd) {
       const c = this._assessCommandLine(cmd);
       if (c) { severity = c.severity; why = `custom action "${action}" ${c.why}`; }
@@ -519,18 +530,22 @@ class MsiRenderer {
 
     const noteParts = [`CustomAction "${action}"`, `type 0x${type.toString(16).padStart(4, '0')} (${kind})`];
     if (source) noteParts.push(`source="${this._truncateStr(source, 48)}"`);
-    if (target) noteParts.push(`target="${this._truncateStr(target, 96)}"`);
-    if (cmd && cmd !== target) noteParts.push(`runs: ${this._truncateStr(cmd, 160)}`);
+    if (target && target !== cmd) noteParts.push(`target="${this._truncateStr(target, 96)}"`);
+    // A program or DLL in the Binary table the package does not hold.
+    if (source && (run === 'dll' || base === 0x02) && !ctx.binaries.has(source)) noteParts.push(`Binary.${this._truncateStr(source, 48)} is not in the package`);
+    if (cmdLength > cmd.length) noteParts.push(`the command line is cut at ${cap.toLocaleString('en-US')} of ${cmdLength.toLocaleString('en-US')} characters`);
     if (flags.length) noteParts.push(`flags=[${flags.join(', ')}]`);
     if (why && severity !== 'low') noteParts.push(why.replace(/^custom action "[^"]*" /, ''));
     return {
       severity,
       reason: why || null,
       note: noteParts.join(' · '),
+      command: cmd || null,
       script,
       fact: {
         action, type: '0x' + type.toString(16).padStart(4, '0'), kind,
         source: source || null, target: target || null,
+        runs: cmd && cmd !== target ? cmd : null,
         flags: flags.length ? flags.join(', ') : null, severity,
         script: script && run === 'script-inline' ? script.lang : null,
       },

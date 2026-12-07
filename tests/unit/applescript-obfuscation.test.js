@@ -1356,6 +1356,7 @@ const iocCtx = loadModules([
   'src/constants.js',
   'src/file-format.js',
   'src/ioc-extract.js',
+  'src/renderer-helpers.js',
   'src/renderers/osascript-renderer.js',
 ], { expose: ['OsascriptRenderer', 'IOC'] });
 
