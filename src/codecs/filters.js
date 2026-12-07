@@ -246,6 +246,7 @@ const Filters = (() => {
         }
         const c = this._src.read(Math.max(65536, Number.isFinite(max) ? max : 0));
         if (c === null) { this._eof = true; continue; }
+        if (!c.length) return c;                 // nothing yet: handed up
         // Everything before _final has been handed out: keep only the rest.
         const keep = this._have - this._final;
         if (keep + c.length > this._buf.length) {
@@ -340,6 +341,7 @@ const Filters = (() => {
     _finish() {
       if (this._pendN > 0) return this._fail(ERR.CORRUPT, 'a BCJ2 jump address goes on past the declared output');
       const ins = [[this._main, 'main'], [this._call, 'call'], [this._jump, 'jump'], [this._rc, 'range coder']];
+      for (const [pull] of ins) if (!pull.need(1)) return new Uint8Array(0);
       for (const [pull, what] of ins) {
         if (pull.byte() >= 0) return this._fail(ERR.CORRUPT, `the BCJ2 ${what} stream goes on past the declared output`);
         if (pull.error) return this._failWith(pull.error);
@@ -355,6 +357,7 @@ const Filters = (() => {
         return st === 'end' ? this._end() : this._failWith(st);
       }
       if (!this._init) {
+        if (!this._rc.need(5)) return new Uint8Array(0);
         this._init = true;
         this._range = 0xFFFFFFFF;
         let code = 0;
@@ -376,13 +379,20 @@ const Filters = (() => {
       const P = this._p;
       let prev = this._prev, range = this._range, code = this._code;
       let stop = null;
+      const main = this._main;
       while (o < n) {
         if (this._pendN > 0) {
           out[o++] = this._pend[this._pendAt++];
           this._pendN--;
           continue;
         }
-        const b = this._main.byte();
+        // An input below with nothing yet (o.yields): stop before this
+        // byte, with every input it may take in hand, and come back.
+        if (main._pos >= main._buf.length && !main.need(1)) { stop = 'wait'; break; }
+        const nb = main._pos < main._buf.length ? main._buf[main._pos] : -1;
+        if (nb >= 0 && ((nb & 0xFE) === 0xE8 || (prev === 0x0F && (nb & 0xF0) === 0x80))
+          && (!this._rc.need(1) || !(nb === 0xE8 ? this._call : this._jump).need(4))) { stop = 'wait'; break; }
+        const b = main.byte();
         if (b < 0) {
           if (this._main.error) stop = this._main.error;
           else if (this.outSize >= 0) stop = { code: ERR.CORRUPT, message: 'the BCJ2 main stream ends early' };
@@ -428,6 +438,10 @@ const Filters = (() => {
         prev = this._pend[3];
       }
       this._prev = prev; this._range = range; this._code = code;
+      if (stop === 'wait') {
+        this._took(o, false);
+        return o ? out.subarray(0, o) : new Uint8Array(0);
+      }
       if (stop) {
         if (o > 0) {
           this._took(o, false);

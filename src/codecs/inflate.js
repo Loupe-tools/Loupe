@@ -15,6 +15,15 @@
 // budget as it is handed out; the clock is read per 256 KiB of work, input
 // bytes counted as work, so a stream of empty blocks reaches it too.
 //
+// Input that has given no output (empty blocks) is work like a byte
+// skipped through: as it is read, what the input read runs ahead of the
+// output is charged to the budget, so a stream of empty blocks spends the
+// budget as a stream of bytes would (a stream that does give output never
+// runs more than about one output chunk ahead). With `opts.yields`, a
+// read that has taken STARVE bytes of input with no output, or whose
+// input stream has nothing yet, returns an empty array (codec-budget.js:
+// nothing yet), so the reader above can hand the thread back.
+//
 // Ends: at `outSize` bytes (what the deflate stream holds past it is not
 // read, as 7-Zip stops a coder at its size); short of it, the deflate
 // stream's end is `corrupt` and input that runs out is `truncated`. A
@@ -25,6 +34,9 @@
 const Inflate = (() => {
   const ERR = Codecs.ERR;
   const INPUT_STEP = 4096;
+  // Input one read takes with no output before it hands an empty array up
+  // (with opts.yields): a few milliseconds of pako on empty blocks.
+  const STARVE = 128 * 1024;
 
   class InflateStream extends Codecs.Stream {
     constructor(input, params, opts) {
@@ -38,6 +50,8 @@ const Inflate = (() => {
       this._pending = 0;        // bytes queued
       this._status = null;      // pako's end status: 0 at the stream's end
       this._inf = null;
+      this._yields = !!(opts && opts.yields);
+      this._ahead = 0;          // input read ahead of the output, charged
       this.consumed = 0;
     }
 
@@ -52,30 +66,43 @@ const Inflate = (() => {
       return true;
     }
 
-    /** Pushes one step of input. False when there is none left (or a stop). */
+    /** Pushes one step of input: its length; 0 when there is none left
+     *  (or a stop); -1 when the stream below has nothing yet. */
     _feed() {
       let slice;
       if (this._in) {
-        if (this._pos >= this._in.length) return false;
+        if (this._pos >= this._in.length) return 0;
         slice = this._in.subarray(this._pos, Math.min(this._in.length, this._pos + INPUT_STEP));
         this._pos += slice.length;
       } else {
         slice = this._src.read(INPUT_STEP);
         if (slice === null) {
           if (this._src.error) this._failWith(this._src.error);
-          return false;
+          return 0;
         }
+        if (!slice.length) return -1;
       }
       this.consumed += slice.length;
-      if (!this._work(slice.length)) return false;
+      if (!this._work(slice.length)) return 0;
       this._inf.push(slice, false);
-      return true;
+      // Input the output has not caught up with: charged as it is read.
+      const ahead = this.consumed - this.produced - this._pending;
+      if (ahead > this._ahead) {
+        if (this._budget && !this._budget.charge(ahead - this._ahead)) {
+          this._ahead = ahead;
+          this._fail(ERR.BUDGET, this._budget.reason || 'the decode budget is spent');
+          return 0;
+        }
+        this._ahead = ahead;
+      }
+      return slice.length;
     }
 
     _read(max) {
       if (!this._inf && this._start() !== true) return null;
       const left = this._outSize >= 0 ? this._outSize - this.produced : Infinity;
       if (left <= 0) return this._end();
+      let fed = 0;
       while (this._pending === 0) {
         if (this._status !== null || this._inf.ended) {
           if (this._status !== 0) {
@@ -85,11 +112,15 @@ const Inflate = (() => {
           if (this._outSize >= 0) return this._fail(ERR.CORRUPT, `the Deflate stream ends after ${this.produced} of the ${this._outSize} bytes it declares`);
           return this._end();
         }
-        if (!this._feed()) {
+        if (this._yields && fed >= STARVE) return new Uint8Array(0);
+        const k = this._feed();
+        if (k < 0) return new Uint8Array(0);
+        if (k === 0) {
           if (this.error) return null;
           if (this._status !== null) continue;
           return this._fail(ERR.TRUNCATED, 'the Deflate data ends before its stream does');
         }
+        fed += k;
       }
       const n = this._allow(Math.min(max, left), true);
       if (!n) return null;

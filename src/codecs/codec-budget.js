@@ -34,6 +34,14 @@
 // bytes already returned are good (a symbol whose input ran out is never
 // emitted).
 //
+// Nothing yet: with `opts.yields`, a stream may also return an empty array.
+// It did a step of work that gave no output (Deflate reading empty blocks,
+// a coder gathering the input it holds: inflate.js, sevenz-folder.js), and
+// is read again. A stage over it hands an empty array up at once rather
+// than reading on, so the reader at the top can give the thread back
+// between steps, whatever the stage below does; readAll() reads on.
+// Without `opts.yields` no stream returns one.
+//
 // Options every codec takes (all optional):
 //   budget    a CodecBudget: output bytes are charged as they are produced
 //             (decompressors charge, filters that only transform do not).
@@ -178,11 +186,12 @@ const Codecs = (() => {
       const want = readSize(max);
       const c = this._read(want);
       if (c === null) return null;
+      if (c.length === 0) return c;              // nothing yet: read again
       if (c.length >= want || this.ended) return this._hold(c);
       let buf = null, n = c.length;
       for (;;) {
         const d = this._read(want - n);
-        if (d === null) break;
+        if (d === null || d.length === 0) break;
         if (!buf || buf.length < n + d.length) {
           const nb = new Uint8Array(Math.min(want, Math.max(n + d.length, 2 * (n + d.length), 4096)));
           nb.set(buf ? buf.subarray(0, n) : c, 0);
@@ -294,22 +303,47 @@ const Codecs = (() => {
   function failed(code, message) { return new Failed(code, message); }
 
   /** Byte-at-a-time reader over a Uint8Array or a stream (BCJ2's inputs).
-   *  `byte()` is -1 at the end; `error` is the source's stop, if any. */
+   *  `byte()` is -1 at the end; `error` is the source's stop, if any.
+   *  `need(n)`: false when fewer than `n` bytes are in hand and the source
+   *  has nothing yet (an empty read): the caller stops where it is and
+   *  comes back; true otherwise (the bytes are in hand, or the source has
+   *  ended and `byte()` says so). */
   class Pull {
     constructor(src, chunk) {
       this._src = src instanceof Uint8Array ? null : src;
       this._buf = src instanceof Uint8Array ? src : new Uint8Array(0);
       this._pos = 0;
       this._chunk = chunk || 65536;
+      this._done = !this._src;
       this.consumed = 0;
     }
     get error() { return this._src ? this._src.error : null; }
     _fill() {
-      if (!this._src) return false;
-      const c = this._src.read(this._chunk);
-      if (c === null) return false;
-      this._buf = c;
-      this._pos = 0;
+      for (;;) {
+        if (this._done) return false;
+        const c = this._src.read(this._chunk);
+        if (c === null) { this._done = true; return false; }
+        if (!c.length) continue;
+        this._buf = c;
+        this._pos = 0;
+        return true;
+      }
+    }
+    need(n) {
+      while (this._buf.length - this._pos < n) {
+        if (this._done) return true;
+        const c = this._src.read(this._chunk);
+        if (c === null) { this._done = true; return true; }
+        if (!c.length) return false;
+        const rest = this._buf.length - this._pos;
+        if (rest > 0) {
+          const j = new Uint8Array(rest + c.length);
+          j.set(this._buf.subarray(this._pos), 0);
+          j.set(c, rest);
+          this._buf = j;
+        } else this._buf = c;
+        this._pos = 0;
+      }
       return true;
     }
     byte() {
@@ -330,44 +364,106 @@ const Codecs = (() => {
    *  tiny reads costs bytes, not an array per read. */
   function readAll(stream, cap) {
     const limit = Number.isFinite(cap) && cap >= 0 ? cap : Infinity;
-    const STEP = 1 << 20;
-    const parts = [];
-    let total = 0, stage = null, sn = 0;
-    const flush = () => {
-      if (stage && sn) parts.push(sn === stage.length ? stage : stage.slice(0, sn));
-      stage = null; sn = 0;
-    };
-    while (total < limit) {
-      const c = stream.read(Math.min(STEP, limit - total));
+    const col = new Gather(limit);
+    while (col.total < limit) {
+      const c = stream.read(Math.min(Gather.STEP, limit - col.total));
       if (c === null) break;
-      if (c.length >= (STEP >> 4)) { flush(); parts.push(c); total += c.length; continue; }
-      let off = 0;
-      while (off < c.length) {
-        if (!stage) { stage = new Uint8Array(Math.min(STEP, limit - total)); sn = 0; }
-        const k = Math.min(stage.length - sn, c.length - off);
-        stage.set(k === c.length ? c : c.subarray(off, off + k), sn);
-        sn += k; off += k; total += k;
-        if (sn === stage.length) flush();
-      }
+      col.add(c);
     }
-    flush();
     let error = stream.error, over = false;
-    if (!error && total >= limit && !stream.ended) {
+    if (!error && col.total >= limit && !stream.ended) {
       // Over the cap only if the stream has more to give.
-      const more = stream.read(1);
-      if (more !== null) {
+      const more = moreThan(stream);
+      if (more) {
         over = true;
         error = { code: ERR.BUDGET, message: `output over the cap of ${fmtSize(limit)}` };
       } else error = stream.error;
     }
-    let bytes;
-    if (parts.length === 1) bytes = parts[0];
-    else {
-      bytes = new Uint8Array(total);
+    return { bytes: col.join(), error, over };
+  }
+
+  /** True when `stream` gives a byte more (one read of 1, read on past
+   *  empty ones); false at its end or a stop. */
+  function moreThan(stream) {
+    for (;;) {
+      const c = stream.read(1);
+      if (c === null) return false;
+      if (c.length) return true;
+    }
+  }
+
+  /** Bytes gathered from a stream's reads, at most `limit`, joined at the
+   *  end: reads of STEP / 16 or more are kept as they come; smaller ones
+   *  are copied into STEP-sized pieces as they go, so a stream of tiny
+   *  reads costs bytes, not an array per read. Holds at most twice what
+   *  it returns plus STEP, at the moment of the join. */
+  class Gather {
+    constructor(limit) {
+      this.limit = limit;
+      this.total = 0;
+      this.parts = [];
+      this._stage = null;
+      this._sn = 0;
+    }
+    _flush() {
+      const st = this._stage;
+      if (st && this._sn) this.parts.push(this._sn === st.length ? st : st.slice(0, this._sn));
+      this._stage = null; this._sn = 0;
+    }
+    add(c) {
+      const STEP = Gather.STEP;
+      if (c.length >= (STEP >> 4)) { this._flush(); this.parts.push(c); this.total += c.length; return; }
+      let off = 0;
+      while (off < c.length) {
+        if (!this._stage) { this._stage = new Uint8Array(Math.min(STEP, this.limit - this.total)); this._sn = 0; }
+        const k = Math.min(this._stage.length - this._sn, c.length - off);
+        this._stage.set(k === c.length ? c : c.subarray(off, off + k), this._sn);
+        this._sn += k; off += k; this.total += k;
+        if (this._sn === this._stage.length) this._flush();
+      }
+    }
+    join() {
+      this._flush();
+      const parts = this.parts;
+      this.parts = [];
+      if (parts.length === 1) return parts[0];
+      const bytes = new Uint8Array(this.total);
       let o = 0;
       for (const p of parts) { bytes.set(p, o); o += p.length; }
+      return bytes;
     }
-    return { bytes, error, over };
+  }
+  Gather.STEP = 1 << 20;
+
+  /** The heap a stream holds, measured: every ArrayBuffer reachable from
+   *  it through its own properties (its window and tables, the input it
+   *  holds, output it has queued, and the same for the streams under it),
+   *  each counted once. `skip`: a buffer the stream only points into (the
+   *  archive's own bytes), not counted. A walk over the stream's objects,
+   *  not its bytes: its cost is the number of objects, a few dozen. */
+  function footprint(root, skip) {
+    const seen = new Set(), bufs = new Set();
+    const stack = [root];
+    let n = 0;
+    while (stack.length) {
+      const v = stack.pop();
+      if (!v || typeof v !== 'object' || seen.has(v)) continue;
+      seen.add(v);
+      if (ArrayBuffer.isView(v) || v instanceof ArrayBuffer) {
+        const b = v instanceof ArrayBuffer ? v : v.buffer;
+        if (b !== skip && !bufs.has(b)) { bufs.add(b); n += b.byteLength; }
+        continue;
+      }
+      if (Array.isArray(v)) {
+        for (let i = 0; i < v.length; i++) { const x = v[i]; if (x && typeof x === 'object') stack.push(x); }
+        continue;
+      }
+      for (const k of Object.keys(v)) {
+        const x = v[k];
+        if (x && typeof x === 'object') stack.push(x);
+      }
+    }
+    return n;
   }
 
   // CRC-32 (IEEE 802.3, reflected 0xEDB88320), as xz, 7z and ZIP use it.
@@ -389,7 +485,7 @@ const Codecs = (() => {
     return (~c) >>> 0;
   }
 
-  return Object.freeze({ ERR, Stream, BytesStream, Pull, readAll, failed, crc32, windowFor, maxWindow, fmtSize, readSize, WORK_UNIT, CHECK_EVERY });
+  return Object.freeze({ ERR, Stream, BytesStream, Pull, Gather, readAll, moreThan, footprint, failed, crc32, windowFor, maxWindow, fmtSize, readSize, WORK_UNIT, CHECK_EVERY });
 })();
 
 if (typeof window !== 'undefined') {
