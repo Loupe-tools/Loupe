@@ -61,14 +61,18 @@
 //     and the section table, before an ELF section header table, between
 //     Mach-O segments), minus the Authenticode signature Loupe's own
 //     reader read (the first WIN_CERTIFICATE entry, as far as its PKCS#7
-//     SignedData's own DER length goes; of every other entry the lengths
-//     delimit, its 8-byte header; bytes that do not read as an entry's
-//     header are also read as data from their first byte), a COFF symbol
-//     table whose records read as records and the strings they refer to,
-//     a Mach-O code signature as far as Loupe's code-signature reader
-//     reads it, and what a reader claimed. A header or table entry covers
-//     its standard size, whatever a size field says; a Mach-O load command
-//     what its kind holds, inside `sizeofcmds`. A piece under 16 bytes, or a short pattern
+//     SignedData's own DER length goes) and the 8-byte header of each
+//     other entry whose length fits and whose revision and type read; at
+//     any other place the certificate table's walk reaches, both readings
+//     are listed (the rest of the table from there, and what follows the
+//     eight bytes), with no look at the content (`signature`). Minus also
+//     a COFF symbol table whose records read as records and the strings
+//     they refer to, a Mach-O code signature as far as Loupe's
+//     code-signature reader reads it, and what a reader claimed. A header
+//     or table entry covers its standard size, whatever a size field says;
+//     a Mach-O load command what its kind holds, inside `sizeofcmds`, and
+//     of a name or a table in it what Loupe's reader reads. A piece under
+//     16 bytes, or a short pattern
 //     repeated (padding), is said, not listed; zeros inside the image are
 //     silent. A piece over INNER_MAX_FILE_BYTES that starts with a
 //     program is cut where that program's image ends; trailing padding is
@@ -93,9 +97,9 @@
 //
 // What it writes: `findings._innerFiles` in the order the contents scan
 // should reach them, by kind whoever listed them (programs, scripts and
-// documents; archives; other recognised formats and files whose kind is
-// not known before they are read; data), the readers' files first among
-// equals; of the small pieces of one kind only the SMALL_KEEP largest,
+// documents, and a reader's file whose kind is not known before it is
+// read; archives; other recognised formats; data), the readers' files
+// first among equals, each reader's in its own order; of the small pieces of one kind only the SMALL_KEEP largest,
 // the rest counted (and, above data, said where the verdict says what
 // was not read), `findings.exeInfo = { wrappers:
 // [], contents }` and `analysisIncomplete` rows for each cap reached and
@@ -158,12 +162,12 @@ const ExeContents = (() => {
   const WEAK_IDS = new Set(['pgp', 'x509']);
   // The order the contents scan reaches what a program carries in, by
   // kind, whoever listed it: programs, scripts and documents (text too)
-  // first, then archives, then other recognised formats (images, keys,
-  // databases, logs) and files whose kind is not known before they are
-  // read, opaque data last.
+  // first, with a reader's file whose kind is not known before it is read
+  // (it may be one); then archives; then other recognised formats
+  // (images, keys, databases, logs); opaque data last.
   const ARCHIVE_IDS = new Set(['zip', 'jar', 'msix', 'browserext', 'npm', 'rar', 'sevenz', 'cab', 'iso', 'dmg', 'pkg', 'msi', 'gzip', 'bzip2', 'xz', 'zstd']);
   const OTHER_IDS = new Set(['image', 'pgp', 'x509', 'sqlite', 'evtx', 'pcap', 'plist', 'ics', 'json', 'csv']);
-  const rankOf = (kind) => (kind === 'data' ? 3 : !kind || kind === 'unknown' || OTHER_IDS.has(kind) ? 2 : ARCHIVE_IDS.has(kind) ? 1 : 0);
+  const rankOf = (kind) => (kind === 'data' ? 3 : OTHER_IDS.has(kind) ? 2 : ARCHIVE_IDS.has(kind) ? 1 : 0);
   // Small pieces (under EXE_RESOURCE_MIN_BYTES) of one kind listed.
   const SMALL_KEEP = 64;
   // Stretches of bytes outside the image or between its structures one
@@ -402,73 +406,87 @@ const ExeContents = (() => {
   // OBJECT IDENTIFIER 1.2.840.113549.1.7.2 (PKCS #7 SignedData).
   const SIGNED_DATA = [0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02];
 
-  // The Certificate Table, entry by entry, as its lengths delimit it.
-  // Each entry (a length of at least 8 that fits the table) loses its
-  // 8-byte header (`headers`), whatever its revision or type say, and its
-  // body is listed from its own first byte (`unsigned`), except the
-  // Authenticode signature: the first entry, of type PKCS_SIGNED_DATA,
-  // when Loupe's own Authenticode reader got its certificates out of it
-  // (`pe.certificates`, pe-renderer.js; the signature facts show them)
-  // and its body is a DER SEQUENCE that starts with the SignedData OID,
-  // taken to its own DER length (`cuts`). A shape that reads as
-  // SignedData is no signature until the reader has read one from it,
-  // and the reader reads no other entry. Bytes of that entry after its
-  // body's structure are no signature (`stuffed`) unless they are zeros.
-  // A length that does not fit (under 8, or past the table) ends the
-  // walk: the rest of the table, less that header, is one piece.
-  // Eight bytes whose revision (1.0 or 2.0) and type (1 to 4) do not read
-  // may as well be the first bytes of data written after the entries:
-  // neither reading is sure, and no magic decides between them. The walk
-  // goes on as the lengths say, and where a file's magic or text starts
-  // at such bytes, the rest of the table from them is listed too (`raw`;
-  // once, at the first such place: a file that starts later is inside
-  // that piece). The walk reads at most CERT_ENTRIES_MAX entries; the rest
-  // of the table, less the next 8 bytes, is then one piece (`past`), the
-  // walk's end is said (`capped`), and those 8 bytes are read as above.
-  // { cuts, stuffed, headers, unsigned, raw, past: [[s, e], …], capped }.
+  // The Certificate Table, walked from its start, with no look at what
+  // its bytes hold. At each place the walk reaches, eight bytes:
+  //   • A length that fits (at least 8, inside the table) and a revision
+  //     (1.0 or 2.0) and type (1 to 4) that read: an entry's header
+  //     (`headers`). Its body is the Authenticode signature (`cuts`) when
+  //     it is the first entry, of type PKCS_SIGNED_DATA, Loupe's own
+  //     Authenticode reader got its certificates out of it
+  //     (`pe.certificates`, pe-renderer.js; the signature facts show
+  //     them), and it is a DER SEQUENCE that starts with the SignedData
+  //     OID, taken to its own DER length; bytes of the entry after that
+  //     length are no signature (`stuffed`) unless they are zeros. A shape
+  //     that reads as SignedData is no signature until the reader has read
+  //     one from it, and the reader reads no other entry. Any other body
+  //     is listed from its own first byte (`unsigned`). The walk goes on
+  //     after the entry.
+  //   • Anything else: the place is in doubt. The eight bytes may be an
+  //     entry's header whose fields do not read, or the first bytes of
+  //     data written after the entries, and both readings are listed:
+  //     the rest of the table from the place (`raw`), and what follows
+  //     the eight bytes (`unsigned`): to the entry's end when the length
+  //     fits, where the walk goes on; to the table's end when it does
+  //     not, where the walk ends (there whatever the revision and type
+  //     say: one piece, and a length field that is a file's magic, such
+  //     as gzip's, leaves the file after it whole).
+  // At most CERT_DOUBT_MAX places in doubt where the walk goes on get the
+  // first reading (each is the rest of the table, so they overlap); the
+  // walk counts the others (`doubtCapped`), and they are said. The place
+  // that ends the walk always gets it (one piece more). The walk reads at
+  // most CERT_ENTRIES_MAX places; the rest of the table, less the next 8
+  // bytes, is then one piece (`past`), the walk's end is said (`capped`),
+  // and that place, unless its header reads, gets the first reading too.
+  // Fewer than 8 bytes left at the end are listed where they lie (`raw`).
+  // { cuts, stuffed, headers, unsigned, raw, past: [[s, e], …], capped,
+  // doubtCapped }.
   const CERT_ENTRIES_MAX = 4096;
+  const CERT_DOUBT_MAX = 32;
   const CERT_HEADER = 'the header of a certificate entry no signature was read from';
   function signature(bytes, pe) {
-    const out = { cuts: [], stuffed: [], headers: [], unsigned: [], raw: [], past: [], capped: 0 };
+    const out = { cuts: [], stuffed: [], headers: [], unsigned: [], raw: [], past: [], capped: 0, doubtCapped: 0 };
     const dd = pe && Array.isArray(pe.dataDirectories) ? pe.dataDirectories[4] : null;
     if (!dd || !(dd.rva > 0) || !(dd.size > 0)) return out;
     const start = dd.rva >>> 0;
     const limit = Math.min(bytes.length, start + (dd.size >>> 0));
     const read = Array.isArray(pe.certificates) && pe.certificates.length > 0;
-    const minBlob = lim('EXE_RESOURCE_MIN_BYTES', 16 * 1024);
-    // A file's magic (a weak one from EXE_RESOURCE_MIN_BYTES only, as in
-    // any piece) or text at `q`.
-    const fileAt = (q) => {
-      const size = limit - q;
-      if (size < MIN_PIECE) return false;
-      const d = detect(bytes, q, Math.min(size, 4096));
-      return d ? !(WEAK_IDS.has(d.id) && size < minBlob) : !!textKind(bytes, q, size);
-    };
-    let p = start, raw = false;
-    for (let n = 0; p + 8 <= limit; n++) {
+    let p = start, doubt = 0;
+    for (let n = 0; ; n++) {
+      if (p + 8 > limit) {
+        if (p < limit) out.raw.push([p, limit]);
+        break;
+      }
       const len = u32le(bytes, p);
       const rev = u16le(bytes, p + 4), type = u16le(bytes, p + 6);
       const body = p + 8;
       const reads = (rev === 0x0100 || rev === 0x0200) && type >= 1 && type <= 4;
-      const signed = p === start && read && type === 2;
-      if (!reads && !signed && !raw && fileAt(p)) { out.raw.push([p, limit]); raw = true; }
+      const fits = len >= 8 && p + len <= limit;
       if (n >= CERT_ENTRIES_MAX) {
         out.capped = n;
+        if (!(reads && fits)) out.raw.push([p, limit]);
         out.headers.push([p, body]);
         if (limit > body) out.past.push([body, limit]);
         break;
       }
-      if (len < 8 || p + len > limit) {
-        out.headers.push([p, body]);
-        if (limit > body) out.unsigned.push([body, limit]);
-        break;
+      if (!(reads && fits)) {
+        // In doubt: the rest of the table from here, as data written
+        // after the entries.
+        if (!fits || doubt < CERT_DOUBT_MAX) out.raw.push([p, limit]);
+        else out.doubtCapped++;
+        if (fits) doubt++;
+        if (!fits) {
+          out.headers.push([p, body]);
+          if (limit > body) out.unsigned.push([body, limit]);
+          break;
+        }
       }
       const end = p + len;
       const next = Math.min(limit, p + ((len + 7) & ~7));
+      const signed = reads && p === start && read && type === 2;
       const der = signed && len > 8 && bytes[body] === 0x30 ? derAt(bytes, body, end) : null;
       if (!der || !SIGNED_DATA.every((v, i) => bytes[body + der.hdr + i] === v)) {
         out.headers.push([p, body]);
-        if (end > body) out.unsigned.push([body, end]);
+        if (next > body) out.unsigned.push([body, next]);
       } else if (der.end < next && !allZero(bytes, der.end, next)) {
         out.cuts.push([p, der.end]);
         out.stuffed.push([der.end, next]);
@@ -677,11 +695,15 @@ const ExeContents = (() => {
   }
 
   // What a load command holds, by its kind: a command of fixed size its
-  // standard size; a segment its header and the section headers it
-  // counts; a build version its tools; a command that names a library,
-  // a dynamic linker or a path its fixed fields and the name, to its NUL.
-  // A command whose size its kind does not fix (a thread state, linker
-  // options, a kind Loupe does not know) covers its `cmdsize`. [[s, e]].
+  // standard size; a segment its header and the section headers Loupe's
+  // reader reads (macho-renderer.js `_parseSegment`: the first
+  // MACHO_SECTIONS_READ it counts); a build version the tools the reader
+  // reads (the first MACHO_TOOLS_READ); a command that names something
+  // its fixed fields, and the name as far as the reader reads it (to its
+  // NUL, at most MACHO_NAME_READ bytes) for the kinds whose name it reads
+  // (`LC_NAME_READ`: a library, a dynamic linker, a path). A command
+  // whose size its kind does not fix (a thread state, linker options, a
+  // kind Loupe does not know) covers its `cmdsize`. [[s, e]].
   const LC_FIXED = Object.freeze({
     0x02: 24, 0x03: 16, 0x0B: 80, 0x16: 16, 0x17: 12, 0x1B: 24, 0x28: 24, 0x2A: 16, 0x24: 16, 0x25: 16, 0x2F: 16, 0x30: 16, 0x21: 20, 0x2C: 24,
     0x22: 48, 0x11: 40, 0x1A: 72, 0x31: 40, 0x1D: 16, 0x1E: 16, 0x26: 16, 0x29: 16, 0x2B: 16, 0x2E: 16, 0x33: 16, 0x34: 16, 0x36: 16,
@@ -691,24 +713,32 @@ const ExeContents = (() => {
     0x0C: 24, 0x0D: 24, 0x18: 24, 0x1F: 24, 0x20: 24, 0x23: 24, 0x0E: 12, 0x0F: 12, 0x27: 12, 0x1C: 12,
     0x12: 12, 0x13: 12, 0x14: 12, 0x15: 12,
   });
+  // The commands whose name macho-renderer.js reads, by their `cmd` as
+  // it matches them (LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB with or without
+  // LC_REQ_DYLD, LC_REEXPORT_DYLIB and LC_LAZY_LOAD_DYLIB without it,
+  // LC_ID_DYLIB, LC_LOAD_DYLINKER, LC_ID_DYLINKER, LC_RPATH).
+  const LC_NAME_READ = new Set([0x0C, 0x8000000C, 0x18, 0x80000018, 0x1F, 0x20, 0x0D, 0x0E, 0x0F, 0x1C, 0x8000001C]);
+  const MACHO_NAME_READ = 256;
+  const MACHO_SECTIONS_READ = 256;
+  const MACHO_TOOLS_READ = 10;
   function loadCommandSpans(bytes, lc, le) {
     const at = lc.offset, size = lc.cmdsize >>> 0;
     const kind = (lc.cmd >>> 0) & 0x7FFFFFFF;
     const rd = (p) => (le ? u32le(bytes, p) : ((bytes[p] << 24) | (bytes[p + 1] << 16) | (bytes[p + 2] << 8) | bytes[p + 3]) >>> 0);
     const upto = (n) => [[at, at + Math.min(size, n)]];
     if (kind === 0x01 || kind === 0x19) {
-      const n = lc.segment ? lc.segment.nsects >>> 0 : 0;
+      const n = lc.segment ? Math.min(lc.segment.nsects >>> 0, MACHO_SECTIONS_READ) : 0;
       return upto(kind === 0x19 ? 72 + 80 * n : 56 + 68 * n);
     }
-    if (kind === 0x32) return upto(24 + 8 * (at + 24 <= bytes.length ? rd(at + 20) : 0));
+    if (kind === 0x32) return upto(24 + 8 * Math.min(at + 24 <= bytes.length ? rd(at + 20) : 0, MACHO_TOOLS_READ));
     if (LC_FIXED[kind]) return upto(LC_FIXED[kind]);
     const fixed = LC_NAMED[kind];
     if (fixed) {
       const out = upto(fixed);
       const name = at + 12 <= bytes.length ? rd(at + 8) : 0;
-      if (name >= fixed && name < size) {
+      if (LC_NAME_READ.has(lc.cmd >>> 0) && name >= fixed && name < size) {
         let q = at + name;
-        const stop = Math.min(at + size, bytes.length);
+        const stop = Math.min(at + size, at + name + MACHO_NAME_READ, bytes.length);
         while (q < stop && bytes[q] !== 0) q++;
         out.push([at + name, Math.min(stop, q + 1)]);
       }
@@ -1129,14 +1159,22 @@ const ExeContents = (() => {
       if (end < bytes.length) regions.push([end, bytes.length, null]);
     }
     const cuts = [];
-    const sig = host.format === 'pe' ? signature(bytes, host.pe) : { cuts: [], stuffed: [], headers: [], unsigned: [], raw: [], past: [], capped: 0 };
+    const sig = host.format === 'pe' ? signature(bytes, host.pe) : { cuts: [], stuffed: [], headers: [], unsigned: [], raw: [], past: [], capped: 0, doubtCapped: 0 };
     if (sig.capped) limits.push('more than ' + fmt(sig.capped) + ' entries in the certificate table: the rest of the table, past the first ' + fmt(sig.capped) + ', is listed as one piece');
+    if (sig.doubtCapped) limits.push('more than ' + fmt(CERT_DOUBT_MAX) + ' places in the certificate table where no entry\'s header reads: the rest of the table from each of the first ' + fmt(CERT_DOUBT_MAX) + ' is listed as data written after the entries; at the other ' + fmt(sig.doubtCapped) + ', only what follows the eight bytes is');
     for (const c of sig.cuts) cuts.push([c[0], c[1], 'the Authenticode signature', null]);
     for (const c of sig.headers) cuts.push([c[0], c[1], CERT_HEADER, null]);
     const sym = host.format === 'pe' ? coffSymbols(bytes, host.pe) : null;
     for (const r of sym || []) cuts.push([r[0], r[1], 'the COFF symbol table', null]);
     for (const c of claims) cuts.push([c.start, c.end, c.label, c.by, c.path]);
     const cutRanges = union(cuts.map(c => [c[0], c[1]]));
+    // The certificate table's bytes are listed as its walk reads them
+    // (below), not where the regions leave them.
+    const sigPieces = [[sig.unsigned, 'inside a certificate entry no signature was read from'],
+      [sig.stuffed, 'after the Authenticode signature, inside its certificate entry'],
+      [sig.past, 'in the certificate table, past the ' + fmt(sig.capped) + ' entries read'],
+      [sig.raw, 'in the certificate table, read from bytes that do not read as an entry\'s header']];
+    const tableRanges = union(cutRanges.concat(sigPieces.flatMap(([list]) => list)));
     const regionList = regions.map(r => [r[0], Math.min(r[1], bytes.length)].concat(r.slice(2))).filter(r => r[1] > r[0]).sort((a, b) => a[0] - b[0]);
     // What each cut takes out of the regions, said once per kind.
     for (const [cs, ce, cl, by, cp] of cuts) {
@@ -1148,24 +1186,31 @@ const ExeContents = (() => {
       }
     }
     for (const [rs, re, rl, rp, rsrc, inImage] of regionList) {
-      for (const [s, e] of subtract(rs, re, cutRanges, true)) pieces.push({ s, e, label: rl || null, path: rp || null, source: rsrc || null, inImage: !!inImage });
+      for (const [s, e] of subtract(rs, re, tableRanges, true)) pieces.push({ s, e, label: rl || null, path: rp || null, source: rsrc || null, inImage: !!inImage });
     }
-    // The certificate table read from bytes that do not read as an
-    // entry's header, as data written after the entries: the same bytes
-    // as the entries there, so only the other cuts are taken out.
-    if (sig.raw.length) {
-      const other = union(cuts.filter(c => c[2] !== CERT_HEADER).map(c => [c[0], c[1]]));
-      for (const [ws, we] of sig.raw) {
+    // The certificate table's pieces, each from its own first byte: the
+    // readings of a place in doubt overlap (the same bytes as the entries
+    // there), so only the other cuts are taken out of them.
+    const other = union(cuts.filter(c => c[2] !== CERT_HEADER).map(c => [c[0], c[1]]));
+    for (const [list, certLabel] of sigPieces) {
+      for (const [ws, we] of list) {
         for (const [rs, re, , , , inImage] of regionList) {
           const s0 = Math.max(ws, rs), e0 = Math.min(we, re);
-          if (e0 > s0) for (const [s, e] of subtract(s0, e0, other, true)) pieces.push({ s, e, label: null, path: null, source: null, inImage: !!inImage, certRaw: true });
+          if (e0 > s0) for (const [s, e] of subtract(s0, e0, other, true)) pieces.push({ s, e, label: null, path: null, source: null, inImage: !!inImage, certLabel });
         }
       }
     }
-    const inStuffed = (s) => sig.stuffed.some(([a, b]) => s >= a && s < b);
-    const inUnsigned = (s) => sig.unsigned.some(([a, b]) => s >= a && s < b);
-    const inPast = (s) => sig.past.some(([a, b]) => s >= a && s < b);
     const keep = [];
+    // Where the run of one byte that ends at `e` starts, found once per
+    // end (the certificate table's readings share theirs).
+    const trails = new Map();
+    const trailFrom = (e) => {
+      if (trails.has(e)) return trails.get(e);
+      let t = e;
+      while (t > 0 && bytes[t - 1] === bytes[e - 1]) t--;
+      trails.set(e, t);
+      return t;
+    };
     // Pieces go through the rules in the bytes' order; one too large to
     // analyse may split, its parts taken next.
     pieces.sort((a, b) => a.s - b.s || a.e - b.e);
@@ -1174,10 +1219,7 @@ const ExeContents = (() => {
     let cappedAt = 0;
     for (let next = 0; next < pieces.length || stack.length;) {
       const p = stack.length ? stack.pop() : pieces[next++];
-      if (p.certRaw) p.label = 'in the certificate table, read from bytes that do not read as an entry\'s header';
-      else if (inStuffed(p.s)) p.label = 'after the Authenticode signature, inside its certificate entry';
-      else if (inUnsigned(p.s)) p.label = 'inside a certificate entry no signature was read from';
-      else if (inPast(p.s)) p.label = 'in the certificate table, past the ' + fmt(sig.capped) + ' entries read';
+      if (p.certLabel) p.label = p.certLabel;
       const where = p.path || p.label || 'bytes past the image';
       const size = p.e - p.s;
       if (keep.length >= maxSeen && size >= MIN_PIECE) { cappedAt++; sayMany('more stretches of bytes', 'not looked at: past the ' + fmt(maxSeen) + ' a program\'s listing reads', p.s, size); continue; }
@@ -1210,9 +1252,8 @@ const ExeContents = (() => {
           queue.unshift(Object.assign({}, p, { s: h, path: p.path ? p.path + ' (from byte ' + fmt(h) + ')' : null }));
           continue;
         }
-        let t = p.e;
         const last = bytes[p.e - 1];
-        while (t > p.s && bytes[t - 1] === last) t--;
+        const t = Math.max(p.s, trailFrom(p.e));
         if (p.e - t >= TRAIL_MIN) {
           sayMany(where, 'padding (byte ' + hex(last) + ' repeated)', t, p.e - t);
           queue.unshift(Object.assign({}, p, { e: t }));
@@ -1416,9 +1457,12 @@ const ExeContents = (() => {
   }
 
   // What a reader's file is, for the order: what its reader knows of it
-  // (`kind`: its type in the reader's table), else what its bytes start
-  // with when they lie in the file as they are (`at`, an offset), else
-  // not known before it is read ('unknown').
+  // (`kind`: its type in the reader's table), else the recognised format
+  // or text its bytes start with when they lie in the file as they are
+  // (`at`, an offset), else not known before it is read ('unknown': bytes
+  // stored compressed, or stored bytes that are no recognised format and
+  // no text by this look, which the file's own analysis may still read
+  // as a script).
   function readerKind(e, bytes) {
     if (e.kind) return e.kind;
     if (e.scriptKind) return 'code';
@@ -1426,7 +1470,7 @@ const ExeContents = (() => {
     if (Number.isFinite(at) && at >= 0 && size > 0 && at + size <= bytes.length) {
       const d = detect(bytes, at, size);
       if (d && !(WEAK_IDS.has(d.id) && size < lim('EXE_RESOURCE_MIN_BYTES', 16 * 1024))) return d.id;
-      return textKind(bytes, at, size) ? 'text' : 'data';
+      if (textKind(bytes, at, size)) return 'text';
     }
     return 'unknown';
   }
