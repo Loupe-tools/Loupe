@@ -340,18 +340,18 @@ const ExeWrappers = (() => {
   function machoHeaders(b, base) {
     let o = base || 0;
     if (!base && u32be(b, 0) === 0xCAFEBABE) {
-      // Universal: the slice the analyser reads (x86-64, then arm64, else
-      // the first).
+      // Universal: the slice the analyser reads (the first x86-64 or
+      // arm64 one, else the first).
       const n = u32be(b, 4);
       if (!(n > 0 && n < 64)) return null;
-      let pick = -1;
+      let pick = -1, first = -1;
       for (let i = 0; i < n; i++) {
         const cpu = u32be(b, 8 + 20 * i), off = u32be(b, 16 + 20 * i);
         if (off < 0) break;
-        if (pick < 0 || cpu === 0x01000007) pick = off;
-        if (cpu === 0x01000007) break;
-        if (cpu === 0x0100000C && pick < 0) pick = off;
+        if (first < 0) first = off;
+        if (cpu === 0x01000007 || cpu === 0x0100000C) { pick = off; break; }
       }
+      if (pick < 0) pick = first;
       if (!(pick > 0)) return null;
       return machoHeaders(b, pick);
     }

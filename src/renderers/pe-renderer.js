@@ -766,10 +766,17 @@ class PeRenderer {
     if (typeof ExeWrappers === 'undefined') return;
     const o = this._computeOverlayStart(pe);
     const app = (typeof window !== 'undefined' && window.app) || null;
-    pe.wrappers = ExeWrappers.identify(bytes, pe, 'pe', {
-      overlay: o > 0 && o < bytes.length ? [o, bytes.length] : null,
-      decodeBudget: (app && app._decodeBudget) || null,
-    });
+    try {
+      pe.wrappers = ExeWrappers.identify(bytes, pe, 'pe', {
+        overlay: o > 0 && o < bytes.length ? [o, bytes.length] : null,
+        decodeBudget: (app && app._decodeBudget) || null,
+      });
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw e;
+      // ExeContents.apply identifies again, and says so if it fails.
+      pe.wrappers = null;
+      return;
+    }
     const inst = pe.wrappers.find(w => w.kind === 'nsis' || w.kind === 'inno');
     if (inst) {
       pe.installerType = inst.kind === 'nsis' ? 'NSIS' : 'Inno Setup';
