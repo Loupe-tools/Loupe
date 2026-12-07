@@ -408,3 +408,24 @@ test('each reader is told what it can do: the page, the MCP tools, the command l
   const left = MD.render(email({ readmeRepeat: 400 }), { reader: 'tools', budget: 5000 });
   assert.match(left, /## Left out\n\nFor want of space; loupe_artifact \(a node id\) and loupe_read \(a body id\) give it:/);
 });
+
+test('the reading convention names the lines Loupe writes inside a decoded layer', () => {
+  // The decoders mark code a call runs with comment lines of their own
+  // (src/decoders/*-obfuscation.js, cmd-eval.js); the convention says so,
+  // and that the file's decoded text can carry the same words.
+  assert.match(MD.CONVENTION, /comment lines Loupe wrote around code a call runs, ending "\(decoded by Loupe\):" and "end of …"; the decoded text can carry the same words/);
+  assert.doesNotMatch(MD.CONVENTION, /\n/);
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const dir = path.join(__dirname, '..', '..', 'src', 'decoders');
+  let marks = 0;
+  for (const f of fs.readdirSync(dir)) {
+    const src = fs.readFileSync(path.join(dir, f), 'utf8');
+    for (const m of src.matchAll(/runs this code \(decoded by Loupe\)(.)/g)) {
+      marks++;
+      assert.equal(m[1], ':', f + ': the marker the convention names');
+      assert.ok(src.includes('end of '), f + ': and its end line');
+    }
+  }
+  assert.ok(marks >= 4, 'the decoders that write the marker');
+});
