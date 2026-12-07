@@ -63,6 +63,11 @@ src/
                        bytes no reader claimed as files inside (`source` on each
                        member); FEATURES.md says what is listed and what is
                        not accounted byte by byte.
+  exe-wrappers.js      ExeWrappers.identify: which wrapper a program is (installer, SFX,
+                       packer, bundle, compiled script, toolchain) by where its structures
+                       sit (pure); ExeContents writes the hits (`exeInfo.wrappers`), their
+                       "incomplete" rows, and reads a program over its size limit
+                       (`ExeContents.overLimit`).
   zip-recover.js       ZipRecover: a ZIP as its readers see it (damaged, prefixed,
                        concatenated, hidden entries, streaming readers);
                        render-route.js reads it first.

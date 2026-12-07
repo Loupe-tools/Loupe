@@ -58,6 +58,7 @@ The script-deobfuscation examples above are built by `scripts/misc/generate_scri
 - [`windows-installers/custom-action.msi`](windows-installers/custom-action.msi) — MSI whose Binary table holds a batch script, plus an embedded cabinet listed as the payload (inert)
 - [`windows-installers/script-custom-action.msi`](windows-installers/script-custom-action.msi) — MSI whose custom actions run a PowerShell download cradle through WiX's QuietExec as SYSTEM, start a program from the temp folder and carry VBScript in the table (inert; `.invalid` hosts)
 - [`windows-installers/malicious-example.application`](windows-installers/malicious-example.application) — ClickOnce deployment manifest with hijack indicators
+- [`windows-installers/nsis-lzma-solid.exe`](windows-installers/nsis-lzma-solid.exe) — an NSIS 3.10 installer, solid LZMA, silent, that writes one text file into the temporary folder: named as an NSIS installer with its payload not unpacked (inert; built by `makensis` with `scripts/misc/generate_wrapper_examples.sh`; NSIS's stub is under the zlib licence)
 
 ## Forensics & native binaries
 
@@ -86,6 +87,7 @@ The AutoIt examples are built by `scripts/misc/generate_autoit_examples.py`.
 - [`pe/go-buildinfo.exe`](pe/go-buildinfo.exe), [`elf/go-buildinfo`](elf/go-buildinfo), [`macos-system/go-buildinfo`](macos-system/go-buildinfo) — a Go program's build info (Go version, main module, four dependencies one of them replaced, build settings) in the smallest PE, ELF and Mach-O, where the Go linker puts it; module paths under `example.invalid` (inert: the programs run nothing). Built by `scripts/misc/generate_go_examples.js`.
 - [`pe/markup-resource-names.exe`](pe/markup-resource-names.exe), [`pe/markup-dotnet-version.exe`](pe/markup-dotnet-version.exe) — names that are HTML: a resource type and resource names, and a .NET metadata version string, each an element and an `<img>` with an error handler if written as markup; the PE view shows them as text (inert: the programs return at once, the handler only sets a variable). Built by `scripts/misc/generate_markup_name_examples.js`.
 - [`elf/example`](elf/example) — Linux ELF with symbols, segments, security checks
+- [`elf/appimage-shaped.AppImage`](elf/appimage-shaped.AppImage) — an ELF that returns at once, marked as a type 2 AppImage, with a squashfs holding one text file where the ELF ends: the layout an AppImage runtime reads, named as an AppImage with its payload not unpacked (inert; built with `gcc` and `mksquashfs` by `scripts/misc/generate_wrapper_examples.sh`)
 - [`macos-system/example.dylib`](macos-system/example.dylib) — Mach-O with load commands and code signature
 
 ## macOS scripts, system & installers

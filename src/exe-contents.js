@@ -1695,7 +1695,18 @@ const ExeContents = (() => {
     return { findings, head };
   }
 
-  return Object.freeze({ apply, list, detect, place, weakDecision, fatRegions, machoGaps, clean, signature, coffSymbols, textKind, overLimit, SOURCE_LABEL, READER_LABEL, WEAK_IDS });
+  // A shell script that is a self-extracting archive (makeself): its
+  // wrapper and the row for its payload, as for a program. A script that
+  // starts with anything but "#!" is not looked at.
+  function script(findings, bytes) {
+    if (!findings || !bytes || bytes.length < 2 || bytes[0] !== 0x23 || bytes[1] !== 0x21 || typeof ExeWrappers === 'undefined') return null;
+    const hits = ExeWrappers.identify(bytes, null, 'script');
+    if (!hits.length) return null;
+    findings.exeInfo = { wrappers: settle(ExeWrappers.finish(hits), [], findings), contents: null };
+    return findings.exeInfo;
+  }
+
+  return Object.freeze({ apply, list, detect, place, weakDecision, fatRegions, machoGaps, clean, signature, coffSymbols, textKind, overLimit, script, SOURCE_LABEL, READER_LABEL, WEAK_IDS });
 })();
 
 if (typeof window !== 'undefined') window.ExeContents = ExeContents;

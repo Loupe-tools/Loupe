@@ -598,6 +598,15 @@ class PlainTextRenderer {
       });
     }
 
+    // A shell script that carries an archive after it (makeself): named,
+    // with where its archive is (src/exe-wrappers.js).
+    if (typeof ExeContents !== 'undefined') {
+      try { ExeContents.script(f, bytes); } catch (e) {
+        if (e && e.name === 'AbortError') throw e;
+        analysisIncomplete(f, 'which self-extracting archive the script is was not read', e.message, 'info');
+      }
+    }
+
     // Pattern detection is handled entirely by YARA (auto-scan on file load)
     return f;
   }
