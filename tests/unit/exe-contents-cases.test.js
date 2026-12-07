@@ -14,7 +14,8 @@
 //     hundreds of gaps between its entries, a payload behind 150 small
 //     archives in the resources);
 //   • a ZIP appended to a program, rated as the archive any ZIP tool opens;
-//   • a cabinet whose MSZIP block refers back into the block before it;
+//   • a cabinet whose MSZIP block refers back into the block before it
+//     (read as cabinet readers read it), in a program's resources;
 //   • a program's own data, to which the rules for an executable hidden in
 //     another kind of file do not apply;
 //   • header sizes taken at their word (SizeOfOptionalHeader, e_ehsize,
@@ -30,7 +31,15 @@
 //     sizeofcmds; a code-signing blob inside the SuperBlob;
 //   • a py2exe script resource that does not make an appended ZIP the
 //     program's own; a second PYZ, and bytes inside a PYZ no module takes;
-//   • the order by kind, whoever listed the file.
+//   • the order by kind, whoever listed the file; a file a reader stores
+//     compressed (its kind not known before it is read) behind more than
+//     300 of the program's modules;
+//   • a file written raw after a certificate entry whose header is in
+//     doubt; a file whose head reads as a revision and type whose length
+//     does not fit; the cap on places in doubt;
+//   • a name in a Mach-O load command past the 256 bytes Loupe's reader
+//     reads, of a kind it does not read; section headers past the 256 it
+//     reads.
 // ════════════════════════════════════════════════════════════════════════════
 
 const test = require('node:test');
@@ -98,7 +107,9 @@ const show = (n) => kids(n).map(c => `${c.name}:${c.severity}`).join(' | ');
 const rows = (n) => (n.detections || []).map(d => `${d.severity} ${d.text}`);
 // The member of `root` (at any depth) that is the fixture, byte for byte.
 function memberOf(root, rel) {
-  const want = sha(read(rel));
+  return memberWith(root, sha(read(rel)));
+}
+function memberWith(root, want) {
   const walk = (n) => {
     for (const c of kids(n)) {
       if (c.hashes && c.hashes.sha256 === want) return c;
@@ -118,6 +129,17 @@ async function carries(bytes, name, rel) {
   assert.ok(m, `${rel} is not a file inside ${name}: ${show(root)}`);
   const want = await aloneTier(rel);
   assert.equal(m.severity, want, `${rel} inside ${name} (${m.name})`);
+  assert.ok(RANK[root.severity] >= RANK[want], `${name}: ${root.severity} under ${want}`);
+  return { root, m };
+}
+// The same for a fixture with a few bytes changed (`payload`), against
+// its own tier when it is opened alone as `payloadName`.
+async function carriesBytes(bytes, name, payload, payloadName) {
+  const root = await analyse(bytes, name);
+  const m = memberWith(root, sha(payload));
+  assert.ok(m, `${payloadName} is not a file inside ${name}: ${show(root)}`);
+  const want = (await analyse(payload, payloadName)).severity;
+  assert.equal(m.severity, want, `${payloadName} inside ${name} (${m.name})`);
   assert.ok(RANK[root.severity] >= RANK[want], `${name}: ${root.severity} under ${want}`);
   return { root, m };
 }
@@ -162,18 +184,19 @@ test('a ZIP appended to a program is rated as the archive any ZIP tool opens, na
 
 // ── 3. MSZIP ────────────────────────────────────────────────────────────────
 
-test('a cabinet whose second MSZIP block refers back into the first: could not be read, not clean', async () => {
+test('a cabinet a program carries whose second MSZIP block refers back into the first: its file is read', async () => {
+  // A full first block (32 KiB, as writers fill every block but the
+  // last) that ends with the script's text, then the script itself in the
+  // second block, written as references back into the first.
   const text = read(VBS);
-  const one = Buffer.concat([text, text]).subarray(0, 1024);
-  const two = Buffer.concat([text, text]).subarray(1024);
+  const one = Buffer.alloc(32768, 0x20);
+  text.copy(one, one.length - text.length);
   const d1 = Buffer.concat([Buffer.from('CK'), zlib.deflateRawSync(one)]);
-  const d2 = Buffer.concat([Buffer.from('CK'), zlib.deflateRawSync(two, { dictionary: one })]);
-  const cab = S.cab([{ name: 'readme.txt', size: one.length + two.length }], [{ data: d1, out: one.length }, { data: d2, out: two.length }]);
-  const root = await analyse(cab, 'backref.cab');
-  const drivers = ((root.verdict && root.verdict.drivers) || []).map(d => d.label);
-  assert.equal(root.severity, 'medium', drivers.join(' | '));
-  assert.ok(drivers.some(r => /a file inside could not be read: readme\.txt/.test(r)), drivers.join(' | '));
-  assert.equal(kids(root)[0].analysis.why, 'error');
+  const d2 = Buffer.concat([Buffer.from('CK'), zlib.deflateRawSync(text, { dictionary: one })]);
+  const cab = S.cab([{ name: 'filler.txt', size: one.length }, { name: 'example.vbs', size: text.length }], [{ data: d1, out: one.length }, { data: d2, out: text.length }]);
+  await carries(cab, 'backref.cab', VBS);
+  const names = [{ name: 'CABINET', langs: [{ lang: 0x409, data: cab }] }];
+  await carries(P.pe({ rsrc: P.resources([{ type: 10, names }]) }).bytes, 'cab-rcdata.exe', VBS);
 });
 
 // ── 4. A program's own data ─────────────────────────────────────────────────
@@ -419,4 +442,99 @@ test('the small-piece cap keeps the largest and says what it drops above data', 
   for (let k = 0; k < 64; k++) names.push({ name: 'G' + String(k).padStart(3, '0'), langs: [{ lang: 0, data: zlib.gzipSync(rnd(400, 'g' + k)) }] });
   const root = await analyse(P.pe({ rsrc: P.resources([{ type: 10, names }]) }).bytes, 'cap.exe');
   assert.ok(rows(root).some(r => /1 more pieces of gzip-compressed data under 16,384 bytes were not listed/.test(r)), rows(root).join(' | '));
+});
+
+test('a file a reader stores compressed is reached behind 320 of the program\'s modules, and behind a ZIP of 300 files', async () => {
+  const mod = Buffer.from(Y.marshal(Y.code({ names: ['os'] }), 'py311'));
+  const mods = [];
+  for (let i = 0; i < 320; i++) mods.push({ name: 'app' + String(i).padStart(3, '0'), kind: 0, data: mod });
+  const main = { name: 'main', type: 's', data: Y.marshal(Y.code({ bytecode: Uint8Array.from([108, 0]), names: ['app'] })), compress: true };
+  const arc = Buffer.from(Y.carchive([main, { name: 'PYZ-00.pyz', type: 'z', data: Y.pyz(mods, { magic: 3531 }) },
+    { name: 'payload.vbs', type: 'x', data: read(VBS), compress: true }], { pyver: 312, lib: 'python312.dll' }));
+  await carries(P.pe({ overlay: arc }).bytes, 'pyi-320.exe', VBS);
+  // A ZIP resource of 300 one-byte files (an archive, ranked after the
+  // programs) in front of a smaller program.
+  const many = [];
+  for (let i = 0; i < 300; i++) many.push({ name: 'f' + i, data: Buffer.from([0x41 + (i % 26)]) });
+  const small = Buffer.from(Y.carchive([main, { name: 'PYZ-00.pyz', type: 'z', data: Y.pyz(mods.slice(0, 1), { magic: 3531 }) },
+    { name: 'payload.vbs', type: 'x', data: read(VBS), compress: true }], { pyver: 312, lib: 'python312.dll' }));
+  await carries(P.pe({ rsrc: P.resources([{ type: 10, names: [{ name: 1, langs: [{ lang: 0, data: S.zip(0, many) }] }] }]), overlay: small }).bytes, 'pyi-zip300.exe', VBS);
+});
+
+// An entry whose length fits and whose revision and type read as UTF-16
+// text (42 00 43 00): its header is in doubt.
+function u16Entry(len) {
+  const b = Buffer.alloc(len);
+  b.writeUInt32LE(len, 0);
+  b.writeUInt16LE(0x42, 4);
+  b.writeUInt16LE(0x43, 6);
+  const t = 'inert text entry. ';
+  for (let i = 8; i + 1 < len; i += 2) b.writeUInt16LE(t.charCodeAt((i / 2) % t.length), i);
+  return b;
+}
+test('certificate table: a file written raw after an entry whose header is in doubt is listed from its own first byte', async () => {
+  const sig = P.winCert(P.realSignature());
+  for (const rel of [IQY, EML, SLK, DROP]) {
+    const name = path.basename(rel).replace(/\W+/g, '-');
+    await carries(P.pe({ cert: Buffer.concat([u16Entry(0x1020), read(rel)]) }).bytes, name + '-doubt.exe', rel);
+    await carries(P.pe({ cert: Buffer.concat([sig, u16Entry(0x1020), read(rel)]) }).bytes, name + '-sig-doubt.exe', rel);
+  }
+  // Two places in doubt in front of it, and an entry whose header reads.
+  await carries(P.pe({ cert: Buffer.concat([sig, u16Entry(0x1020), entry(72, 0x0200, 2, Buffer.alloc(64, 0x41)), u16Entry(0x400), read(IQY)]) }).bytes, 'doubts.exe', IQY);
+});
+
+test('certificate table: a file whose head reads as a revision and type, with a length that does not fit, is listed from its own first byte', async () => {
+  const sig = P.winCert(P.realSignature());
+  // gzip's modification time, bytes 4 to 7: 00 02 02 00.
+  const gz = Buffer.from(read(GZ));
+  gz.writeUInt16LE(0x0200, 4);
+  gz.writeUInt16LE(2, 6);
+  await carriesBytes(P.pe({ cert: Buffer.concat([sig, gz]) }).bytes, 'gz-mtime.exe', gz, 'example-mtime.gz');
+  // A DOS header's e_cblp 0, e_cp 0x200, e_crlc 2: a length of 0x5A4D,
+  // past this table.
+  const pe = Buffer.from(read(DROP));
+  pe.writeUInt16LE(0, 2);
+  pe.writeUInt16LE(0x0200, 4);
+  pe.writeUInt16LE(2, 6);
+  await carriesBytes(P.pe({ cert: Buffer.concat([sig, pe]) }).bytes, 'pe-doshdr.exe', pe, 'dropper-doshdr.exe');
+});
+
+test('certificate table: past 32 places in doubt the rest of the table is not read from each, said; the place that ends the walk still is', async () => {
+  const sig = P.winCert(P.realSignature());
+  const parts = [sig];
+  for (let i = 0; i < 40; i++) parts.push(entry(16, 0, 0, Buffer.alloc(8, 0x2A)));
+  parts.push(read(IQY));
+  const { root } = await carries(P.pe({ cert: Buffer.concat(parts) }).bytes, 'doubt-cap.exe', IQY);
+  assert.ok(rows(root).some(r => /more than 32 places in the certificate table where no entry's header reads/.test(r)), rows(root).join(' | '));
+});
+
+test('Mach-O: a name in a load command is covered as far as Loupe\'s reader reads it, and only for the kinds whose name it reads', async () => {
+  const iqy = read(IQY);
+  // The name runs to the command's end, with no NUL.
+  const named = (cmd, fixed, name) => {
+    const c = Buffer.alloc(fixed + name.length);
+    c.writeUInt32LE(cmd, 0);
+    c.writeUInt32LE(c.length, 4);
+    c.writeUInt32LE(fixed, 8);
+    name.copy(c, fixed);
+    return c;
+  };
+  const host = (cmd) => S.mkmacho({ size: 0x2000, segs: [{ name: '__TEXT', fileoff: 0x1000, filesize: 0x1000 }], cmds: [cmd] });
+  const path256 = Buffer.from('/usr/lib/' + 'a'.repeat(247));
+  // LC_LOAD_DYLIB and LC_RPATH: 256 bytes of the name are read.
+  await carries(host(named(0x0C, 24, Buffer.concat([path256, iqy]))), 'dylib-256.macho', IQY);
+  await carries(host(named(0x8000001C, 12, Buffer.concat([path256, iqy]))), 'rpath-256.macho', IQY);
+  // LC_SUB_FRAMEWORK and LC_LOAD_UPWARD_DYLIB: the reader reads no name.
+  await carries(host(named(0x12, 12, iqy)), 'sub-framework.macho', IQY);
+  await carries(host(named(0x80000023, 24, iqy)), 'upward-dylib.macho', IQY);
+  // A segment that counts 257 section headers: the reader reads 256, and
+  // the file is where the 257th would be.
+  const seg = Buffer.alloc(72 + 80 * 256 + iqy.length);
+  seg.writeUInt32LE(0x19, 0);
+  seg.writeUInt32LE(seg.length, 4);
+  seg.write('__DATA', 8, 'latin1');
+  seg.writeUInt32LE(257, 64);
+  for (let i = 0; i < 256; i++) { seg.write('__s' + i, 72 + 80 * i, 'latin1'); seg.write('__DATA', 72 + 80 * i + 16, 'latin1'); }
+  iqy.copy(seg, 72 + 80 * 256);
+  await carries(S.mkmacho({ size: 0x8000, segs: [{ name: '__TEXT', fileoff: 0x6000, filesize: 0x1000 }], cmds: [seg] }), 'sections-257.macho', IQY);
 });

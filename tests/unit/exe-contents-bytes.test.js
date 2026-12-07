@@ -1057,8 +1057,19 @@ test('hostile shapes stay bounded: 4,100 certificate entries whose headers do no
   // A bound against a hang, not a timing: one look at each entry's head.
   assert.ok(Date.now() - t0 < 10000);
   assert.equal(s.capped, 4096);
-  assert.ok(s.raw.length <= 1);
+  // The rest of the table is read from the first 32 places in doubt and
+  // from the place the walk stops at; the other 4,064 are counted.
+  assert.equal(s.raw.length, 33);
+  assert.equal(s.doubtCapped, 4096 - 32);
   assert.equal(s.headers.length, 4097);
+  // Its readings overlap: 40 places in doubt in front of 8 MiB of one
+  // byte are 33 pieces that share their end, its run found once.
+  const doubts = [];
+  for (let i = 0; i < 40; i++) { const e = Buffer.alloc(16, 0x2A); e.writeUInt32LE(16, 0); doubts.push(e); }
+  const t1 = Date.now();
+  const big = analyse(P.pe(Object.assign({}, MANIFEST, { cert: Buffer.concat(doubts.concat([Buffer.alloc(8 * 1024 * 1024, 0x2A)])) })).bytes);
+  assert.ok(Date.now() - t1 < 10000);
+  assert.match(big.exeInfo.contents.limits.join(' | '), /more than 32 places in the certificate table where no entry's header reads/);
   // A py2exe program whose scripts import 10,000 names, with a deflated
   // entry under each tried name that does not inflate: no module, no hang.
   const imports = [];
