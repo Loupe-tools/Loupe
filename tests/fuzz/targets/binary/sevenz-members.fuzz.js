@@ -118,7 +118,10 @@ const fuzz = defineFuzzTarget({
       try {
         const out = await e.read();
         if (!(out instanceof Uint8Array || ArrayBuffer.isView(out))) throw new Error('invariant: a member read gave ' + typeof out);
-        if (out.length !== e.size) throw new Error(`invariant: ${e.path} gave ${out.length} bytes, listed ${e.size}`);
+        // All of it, or the part that came out (as 7-Zip writes it), said
+        // on the container.
+        if (out.length > e.size) throw new Error(`invariant: ${e.path} gave ${out.length} bytes, listed ${e.size}`);
+        if (out.length < e.size && !(f.incomplete || []).length) throw new Error(`invariant: ${e.path} gave ${out.length} of ${e.size} bytes and nothing says it was cut`);
         return out;
       } catch (err) {
         if (err && err.message && err.message.startsWith('invariant:')) throw err;
