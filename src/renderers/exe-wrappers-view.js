@@ -80,7 +80,24 @@ const ExeWrappersView = (() => {
     return d;
   }
 
-  return Object.freeze({ section, rows });
+  // The view of a program over its size limit: a banner and the card.
+  function overLimitView(findings) {
+    const x = (findings && findings.exeInfo) || {};
+    const o = x.overLimit || {};
+    const wrap = el('div', 'pe-view');
+    const banner = el('div', 'doc-extraction-banner');
+    banner.appendChild(el('strong', null, o.label + ' — over the size limit'));
+    const names = (x.wrappers || []).map(w => w.label + (w.version ? ' ' + w.version : ''));
+    if (names.length) banner.appendChild(el('span', 'doc-meta-tag', names.join(', ')));
+    banner.appendChild(el('span', 'doc-meta-tag', fmt(o.size) + ' bytes'));
+    wrap.appendChild(banner);
+    const card = section(x.wrappers, null, { overLimit: o });
+    if (card) wrap.appendChild(card);
+    wrap._rawText = lfNormalize('');
+    return wrap;
+  }
+
+  return Object.freeze({ section, rows, overLimitView });
 })();
 
 if (typeof window !== 'undefined') window.ExeWrappersView = ExeWrappersView;

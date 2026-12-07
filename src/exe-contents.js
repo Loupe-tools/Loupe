@@ -1647,7 +1647,55 @@ const ExeContents = (() => {
     return { regions, slices };
   }
 
-  return Object.freeze({ apply, list, detect, place, weakDecision, fatRegions, machoGaps, clean, signature, coffSymbols, textKind, SOURCE_LABEL, READER_LABEL, WEAK_IDS });
+  // ── A program over its size limit ───────────────────────────────────────
+  // A PE, ELF or Mach-O over its dispatch size limit (src/render-route.js)
+  // is not analysed: its headers and its wrapper are read from a bounded
+  // read (the header tables, and fixed places the wrappers' checks look
+  // at: no walk over a section, no copy of the file), and the analysis
+  // says it is over the limit. Returns { findings, head }: `head` is the
+  // bounded slice (OVER_LIMIT_HEAD bytes from the start) the rules and the
+  // decoder pass read instead of the file, so the file is never held twice.
+  const OVER_LIMIT_HEAD = 1024 * 1024;
+  const FORMAT_NAME = Object.freeze({ pe: 'PE program', elf: 'ELF program', macho: 'Mach-O program' });
+  function overLimit(buffer, format, o) {
+    const bytes = new Uint8Array(buffer);
+    const findings = {
+      risk: 'low', hasMacros: false, macroSize: 0, macroHash: '', autoExec: [], modules: [],
+      externalRefs: [], metadata: {}, interestingStrings: [],
+    };
+    const label = FORMAT_NAME[format] || 'program';
+    const size = bytes.length, cap = (o && o.cap) || 0;
+    const mib = (n) => (n / (1024 * 1024)).toFixed(n >= 1024 * 1024 * 10 ? 1 : 2);
+    analysisIncomplete(findings, 'the ' + label + ' was not analysed: only its headers and its wrapper were read, from a bounded slice',
+      mib(size) + ' MiB is over the ' + (cap / (1024 * 1024)).toFixed(0) + ' MiB limit for this format', typeof incompleteSeverity === 'function' ? incompleteSeverity(format) : 'medium');
+    let v = null, hits = [];
+    if (typeof ExeWrappers !== 'undefined') {
+      try {
+        v = ExeWrappers.headers(bytes, format);
+        hits = ExeWrappers.finish(ExeWrappers.identify(bytes, null, format, { bounded: true }));
+      } catch (e) {
+        if (e && e.name === 'AbortError') throw e;
+        analysisIncomplete(findings, 'which wrapper the program is was not read', e.message, 'medium');
+      }
+    }
+    const why = 'the program is over the size limit for its format: only where its payload is was read';
+    const wrappers = settle(hits.map(h => (h.payload && !h.unpacked ? Object.assign({}, h, { unpacked: 'no', why }) : h)), [], findings);
+    findings.exeInfo = {
+      wrappers, contents: null,
+      overLimit: {
+        format, label, size, cap,
+        machine: v && v.ident.machine >= 0 && format === 'pe' ? '0x' + v.ident.machine.toString(16).toUpperCase() : null,
+        sections: v ? v.sections.length : null,
+        entry: v && v.entry && v.entry.off >= 0 ? v.entry.off : null,
+      },
+    };
+    findings.metadata['Format'] = label + ', over the size limit (headers only)';
+    if (wrappers.length) findings.metadata['Wrapper'] = wrappers.map(w => w.label + (w.version ? ' ' + w.version : '')).join('; ');
+    const head = buffer.slice(0, Math.min(size, OVER_LIMIT_HEAD));
+    return { findings, head };
+  }
+
+  return Object.freeze({ apply, list, detect, place, weakDecision, fatRegions, machoGaps, clean, signature, coffSymbols, textKind, overLimit, SOURCE_LABEL, READER_LABEL, WEAK_IDS });
 })();
 
 if (typeof window !== 'undefined') window.ExeContents = ExeContents;

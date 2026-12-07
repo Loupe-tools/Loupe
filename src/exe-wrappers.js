@@ -180,7 +180,6 @@ const ExeWrappers = (() => {
     return (c ^ 0xFFFFFFFF) >>> 0;
   }
   const fmt = (n) => Number(n).toLocaleString('en-US');
-  const hex = (n) => '0x' + Number(n).toString(16).toUpperCase();
 
   // ── The view: sections, entry point, image end ─────────────────────────
   // { format, size, sections: [{ name, seg, off, size, va, vsize, exec,
@@ -458,7 +457,6 @@ const ExeWrappers = (() => {
     }
     return { size, folders: nf, files, methods };
   }
-  const CAB_READ = new Set(['stored', 'MSZIP']);
 
   // A 7z start header at `p` whose CRC holds: { size } (the archive's
   // extent by its start header) or null.
