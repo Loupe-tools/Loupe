@@ -42,7 +42,7 @@ _HEADING_RE = re.compile(r'^\s{0,3}#{1,6}(?:\s|$)')
 _BULLET_RE = re.compile(r'^\s*(?:[-*+]|\d{1,9}[.)])\s+')
 _QUOTE_RE = re.compile(r'^\s*(?:>\s?)+')
 _REF_DEF_RE = re.compile(r'^\s{0,3}\[[^\[\]]+\]:\s')
-_TABLE_RULE_RE = re.compile(r'^[\s|:-]+$')
+_TABLE_RULE_CELL_RE = re.compile(r'^\s*:?-+:?\s*$')
 # Tags that end the block they stand in. <br>, <sub>, <b>, <kbd>, <img>
 # and the like are inline: the text around them is one block.
 _BLOCK_TAG_RE = re.compile(
@@ -59,8 +59,42 @@ _LINK_RE = re.compile(r'\[([^\[\]]*)\]\((?:[^()\s]|\([^()\s]*\))*(?:\s+"[^"]*")?
 _REF_LINK_RE = re.compile(r'\[([^\[\]]*)\]\[[^\[\]]*\]')
 
 
+_TICKS_RE = re.compile(r'`+')
+# Inside a code span these are shown as they are: no tag, link or entity.
+_CODE_SHIELD = {ord(c): '·' for c in '<>[]()&'}
+
+
+def _shield_code(text: str) -> str:
+    """Take the markup characters out of code spans (`<td>`, `[a](b)`):
+    the page shows them as text, so they open no tag and no link."""
+    runs = [(m.start(), m.end()) for m in _TICKS_RE.finditer(text)]
+    if len(runs) < 2:
+        return text
+    later: dict[int, list[int]] = {}   # run length -> indices of its runs, last first
+    for idx in range(len(runs) - 1, -1, -1):
+        later.setdefault(runs[idx][1] - runs[idx][0], []).append(idx)
+    out: list[str] = []
+    pos = 0
+    idx = 0
+    while idx < len(runs):
+        start, end = runs[idx]
+        same = later[end - start]
+        while same and same[-1] <= idx:
+            same.pop()
+        if not same:
+            idx += 1          # no closing run of this length: literal backticks
+            continue
+        close = same[-1]
+        out.append(text[pos:end])
+        out.append(text[end:runs[close][0]].translate(_CODE_SHIELD))
+        pos = runs[close][0]
+        idx = close + 1
+    out.append(text[pos:])
+    return ''.join(out)
+
+
 def _table_cells(row: str) -> list[str]:
-    """Cells of a pipe-table row; ``\\|`` is a pipe inside a cell."""
+    """Cells of a pipe-table row, empty ones too; ``\\|`` is a pipe inside a cell."""
     cells: list[str] = []
     cur: list[str] = []
     i = 0
@@ -77,7 +111,24 @@ def _table_cells(row: str) -> list[str]:
             cur.append(ch)
         i += 1
     cells.append(''.join(cur))
-    return [c.strip() for c in cells if c.strip()]
+    # The pipes at the two ends of the row bound no cell.
+    if cells and not cells[0].strip():
+        cells = cells[1:]
+    if cells and not cells[-1].strip():
+        cells = cells[:-1]
+    return [c.strip() for c in cells]
+
+
+def _table_starts(header: str, rule: str) -> bool:
+    """A table is a row and, right under it, a rule (|---|:-:|) of as many
+    cells. Rows with no rule under the first are a paragraph with pipes."""
+    if '|' not in rule or '-' not in rule:
+        return False
+    cells = _table_cells(rule)
+    return (
+        all(_TABLE_RULE_CELL_RE.match(c) for c in cells)
+        and len(cells) == len(_table_cells(header))
+    )
 
 
 def _drop_comments(line: str) -> tuple[str, str]:
@@ -159,6 +210,7 @@ def split_blocks(text: str) -> tuple[list[Block], Optional[int]]:
     fence = ''
     fence_line = 0
     comments_end = False   # no "-->" from here on: a "<!--" is text
+    table = 0              # rows of the table the line is in, 0 outside one
     i = 0
     while i < len(lines):
         raw = lines[i]
@@ -171,6 +223,7 @@ def split_blocks(text: str) -> tuple[list[Block], Optional[int]]:
         fence = _fence_opens(raw)
         if fence:
             flush()
+            table = 0
             fence_line = lineno
             continue
         # <!-- … --> is not rendered, and nothing inside it is Markdown (a
@@ -196,6 +249,17 @@ def split_blocks(text: str) -> tuple[list[Block], Optional[int]]:
                 i = j + 1
             raw = ' '.join(parts)
         line = _QUOTE_RE.sub('', raw, count=1)
+        if line.lstrip().startswith('|') and (
+            table or (i < len(lines) and _table_starts(line, _QUOTE_RE.sub('', lines[i], count=1)))
+        ):
+            flush()
+            table += 1
+            if table != 2:   # the second row is the rule
+                for cell in _table_cells(line):
+                    if cell:
+                        blocks.append(Block(lineno, 'table cell', cell))
+            continue
+        table = 0
         if not line.strip() or _REF_DEF_RE.match(line):
             flush()
             continue
@@ -203,19 +267,13 @@ def split_blocks(text: str) -> tuple[list[Block], Optional[int]]:
             flush()
             blocks.append(Block(lineno, 'heading', line.strip().lstrip('#').strip()))
             continue
-        if line.lstrip().startswith('|'):
-            flush()
-            if not _TABLE_RULE_RE.match(line):
-                for cell in _table_cells(line):
-                    blocks.append(Block(lineno, 'table cell', cell))
-            continue
         kind = 'paragraph'
         m = _BULLET_RE.match(line)
         if m:
             flush()
             kind = 'bullet'
             line = line[m.end():]
-        for n, piece in enumerate(_BLOCK_TAG_RE.split(line)):
+        for n, piece in enumerate(_BLOCK_TAG_RE.split(_shield_code(line))):
             if n:
                 flush()
                 kind = 'paragraph'
@@ -226,6 +284,7 @@ def split_blocks(text: str) -> tuple[list[Block], Optional[int]]:
 
 def count_words(text: str) -> int:
     """Words a reader meets: no link targets, images or HTML tags."""
+    text = _shield_code(text)
     text = _IMAGE_RE.sub(' ', text)
     text = _LINK_RE.sub(r'\1', text)
     text = _REF_LINK_RE.sub(r'\1', text)

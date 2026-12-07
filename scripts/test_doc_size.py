@@ -229,6 +229,17 @@ class TestDocSizeGate(unittest.TestCase):
         self.assertEqual(count_words(f'< {WALL} >'), 13)
         self.assertEqual(count_words('see <https://example.invalid/a> now'), 3)
 
+    def test_markup_in_a_code_span_is_text(self) -> None:
+        # The page shows `<script>` and `[a](b)` as they are written.
+        self.assertEqual(count_words('the `<script>` element and `[a](b c)`'), 6)
+        self.assertEqual(count_words('[see `a[0]` here](x.md) now'), 4)
+        self.assertEqual(count_words('``a ` <b>`` and <b>c</b>'), 4)
+        self.assertEqual(count_words('a ` b <kbd>c</kbd>'), 3)           # one backtick alone opens no span
+        # A block tag in a code span does not cut the block in two.
+        text = 'one two three four five six `<td>` seven eight nine ten eleven twelve thirteen\n'
+        self.assertEqual(kinds(text), [(1, 'paragraph', 14)])
+        self.assertEqual(len(violations(text)), 1)
+
     def test_only_markdown_line_ends_split_lines(self) -> None:
         # A form feed or U+2028 is no line end on the page: no bullet starts after it.
         for sep in ('\x0c', '\x0b', '\u2028', '\u2029', '\x85', '\x1c'):
@@ -247,6 +258,16 @@ class TestDocSizeGate(unittest.TestCase):
         text = f'a | b\n--- | ---\n{FITS} | word\n'
         self.assertEqual(len(violations(text)), 1)
 
+    def test_rows_without_a_rule_are_a_paragraph(self) -> None:
+        # No |---| under the first row, or one cut off by a blank line: the
+        # page shows the rows as text with pipes, one block.
+        self.assertEqual(kinds(f'| {FITS} | one |\n| {FITS} | two |\n'), [(1, 'paragraph', 26)])
+        text = f'| a | b |\n|---|---|\n| c | d |\n\n| {FITS} | one |\n| two | three |\n'
+        self.assertEqual([k[1:] for k in kinds(text)], [('table cell', 1)] * 4 + [('paragraph', 15)])
+        # A rule of another width starts no table either.
+        self.assertEqual(kinds(f'| {FITS} | one |\n|---|\n| two | three |\n'), [(1, 'paragraph', 15)])
+        self.assertEqual([k[2] for k in kinds('| a | b |\n| :-- | --: |\n| | d |\n')], [1, 1, 1])
+
     def test_escaped_pipes_stay_in_their_cell(self) -> None:
         text = '| a | b |\n|---|---|\n| one \\| two three | four |\n'
         self.assertEqual([k[2] for k in kinds(text)], [1, 1, 3, 1])
@@ -260,14 +281,16 @@ class TestDocSizeGate(unittest.TestCase):
         self.assertEqual(len(check_doc(CAP, data)), 1)
 
     def test_hostile_runs_finish_fast(self) -> None:
-        n = 50_000
+        n = 50_000   # one long line each: what a pattern that retries would choke on
+        m = 10_000   # many lines each: what a search restarted per line would choke on
         runs = [
             '<' * n, '[' * n, '![' * n, '](' * n, '(' * n, '`' * n, '|' * n, '> ' * n,
-            '<!--' * n, '<td' * n, '&' * n, '&#' * n, ' ' * n + 'x', '\n' * n,
-            '[a](' + 'a(' * n, '[a](' + '(' * n + ')' * n, '<a ' + 'b ' * n,
-            '- ' * n, '#' * n, '[x]: ' * n, '|\\' * n, '```\n' * n, '<!---->' * n,
-            '<!--\n' * n, 'a <!--\n--> ' * n, '<!--\n-->\n' * n, '<!-- ' * n + '\n-->',
-            '`<!--' * n + '-->', '<a:' * n, '\x0c- ' * n,
+            '<!--' * n, '<td' * n, '&' * n, '&#' * n, ' ' * n + 'x', '<!---->' * n,
+            '[a](' + 'a(' * n, '[a](' + '(' * n + ')' * n, '<a ' + 'b ' * n, '<a:' * n,
+            '- ' * n, '#' * n, '[x]: ' * n, '|\\' * n, '`<!--' * n + '-->', '\x0c- ' * n,
+            '` `` ' * n, '`' * n + ' ' + '`' * (n - 1), ''.join('`' * k + ' ' for k in range(1, 300)) * 2,
+            '\n' * m, '```\n' * m, '<!--\n' * m, 'a <!--\n--> ' * m, '<!--\n-->\n' * m,
+            '<!-- ' * m + '\n-->', '|\n' * m, '|a|\n|-|\n' * m, '- a\n' * m, '<td>a\n' * m,
         ]
         t0 = time.perf_counter()
         for run in runs:
