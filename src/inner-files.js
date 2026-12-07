@@ -48,7 +48,7 @@ const InnerFiles = {
     unsupported: 'In a form Loupe does not unpack: a compression method, or an attachment it does not extract.',
     encrypted: 'Encrypted: Loupe cannot read it without the password.',
     empty: 'Empty file.',
-    limit: 'Not reached: the contents scan hit its limit. Open it to analyse it.',
+    limit: 'Not reached: a limit on what Loupe reads here was spent first (the contents scan\'s, or what Loupe unpacks from the opened file; the container says which). Open it to analyse it.',
     depth: 'Nested too deep to analyse here, or the same bytes as a file it is inside. Open it to analyse it.',
     error: 'Analysis failed. Open it to see why.',
     time: 'Its analysis took longer than the contents scan allows for one file and was stopped. Open it to analyse it.',
@@ -91,14 +91,23 @@ const InnerFiles = {
   },
 
   // `name`, then `name (2)`, `name (3)` … for repeats: paths that are
-  // unique within a container whose members share names.
+  // unique within a container whose members share names. A number that
+  // is already a name in the list, or already given, is passed over, so a
+  // file named `a (2)` keeps its name and a repeat of `a` becomes `a (3)`.
+  // Linear: each name passed over is passed over once.
   uniquePaths(names) {
-    const seen = new Map();
-    return (names || []).map((raw) => {
-      const name = String(raw || 'file');
-      const n = (seen.get(name) || 0) + 1;
-      seen.set(name, n);
-      return n === 1 ? name : name + ' (' + n + ')';
+    const list = (names || []).map((raw) => String(raw || 'file'));
+    const taken = new Set(list);
+    const used = new Set();
+    const next = new Map();
+    return list.map((name) => {
+      if (!used.has(name)) { used.add(name); return name; }
+      let n = next.get(name) || 2;
+      let p = name + ' (' + n + ')';
+      while (taken.has(p) || used.has(p)) p = name + ' (' + (++n) + ')';
+      next.set(name, n + 1);
+      used.add(p);
+      return p;
     });
   },
 
