@@ -148,7 +148,8 @@ to the Security tab + the README badge endpoint.
 
 `release.yml` is **manual** (`gh workflow run release.yml`, or Actions →
 Release → Run workflow), so several merges can land before one release.
-A run on `main`:
+Releases are at most one in 24 hours, except to ship a fix for a hole in
+the released file that breaks a promise of `SECURITY.md`. A run on `main`:
 
 1. calls `ci.yml` (full suite) against the current `main` commit;
 2. rebuilds `docs/index.html` (released as `loupe.html`) and
@@ -2266,8 +2267,9 @@ edits.
 3. Add to `JS_FILES` in `scripts/build.py` (after `renderer-registry.js`,
    before `app-core.js`).
 4. Viewer styles → `src/styles/viewers.css`.
-5. **Docs:** formats row in `FEATURES.md`; headline capability also in
-   `README.md`.
+5. **Docs:** formats row in `FEATURES.md`; a new kind of file or a
+   headline capability also gets a phrase or one sentence in `README.md`,
+   which stays a front page: the detail lives in `FEATURES.md`.
 
 ### YARA rule
 
