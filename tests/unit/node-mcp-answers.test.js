@@ -196,7 +196,8 @@ test('loupe_indicators: an unknown type is named with the types there are; hashe
 
 test('loupe_open counts the indicators and names the first few that are not hashes', { timeout: 300000 }, async () => {
   const ev = await text('loupe_open', { path: 'forensics/example-security.evtx' });
-  assert.match(ev, /\*\*Indicators:\*\* 14 \(Username 7, Hostname 3, File Path 2, Domain 1, SHA-256 1\), and 1 nicelisted\. First: medium Username `37L4247F27-25\\Administrator`; /);
+  // The domain derived from the nicelisted URL is nicelisted with it.
+  assert.match(ev, /\*\*Indicators:\*\* 13 \(Username 7, Hostname 3, File Path 2, SHA-256 1\), and 2 nicelisted\. First: medium Username `37L4247F27-25\\Administrator`; /);
   const pcap = await text('loupe_open', { path: 'forensics/example-capture.pcap' });
   assert.match(pcap, /\*\*Indicators:\*\* .*First: info IP Address `93\.184\.216\.34`/);
   // The same order as loupe_indicators, hashes left out.
@@ -445,4 +446,25 @@ test('loupe_search: ^ and $ are line ends; a refused pattern is quoted; context 
   const whole = await madeText('loupe_search', 'tail.txt', 'one two\nthree', { query: '\\S+(?![\\s\\S])', regex: true, in: 'bodies' });
   assert.match(whole, /: 1 hit\b/);
   assert.doesNotMatch(whole, /report cut/);
+});
+
+test('the bytes, not the name, pick the analyser: text named as a program is read as text', { timeout: 300000 }, async () => {
+  const body = 'plain text with http://misnamed.example.test/a and powershell -enc SQBFAFgA\n';
+  for (const ext of ['exe', 'lnk', 'pdf', 'zip', 'msi', 'evtx', 'docm', 'one']) {
+    const t = await madeText('loupe_open', 'plain.' + ext, body);
+    assert.match(t, /\*\*Verdict: LOW\.\*\* Text, /, ext);
+    assert.match(t, /`\/#text` \(File text, /, ext + ': a text body');
+    assert.match(t, /URL `http:\/\/misnamed\.example\.test\/a`/, ext + ': its URL');
+    const a = await madeText('loupe_artifact', 'plain.' + ext, body, { id: '/' });
+    assert.match(a, new RegExp('The name says an? [^`]+ \\(\\.' + ext + '\\), but the bytes are text, not that format: Loupe read them as text'), ext);
+    assert.doesNotMatch(a, /Analysis incomplete/, ext);
+  }
+  // A direction-changing character in the name is a finding.
+  const rlo = await madeText('loupe_open', 'invoice\u202Efdp.exe', 'just some text\n');
+  assert.match(rlo, /\*\*Verdict: HIGH\.\*\*/);
+  assert.match(rlo, /changes the direction it is shown in \(U\+202E\)/);
+  // Hostile: a name made of override characters.
+  const many = '\u202E\u2066\u202D'.repeat(25) + '.txt';
+  const h = await madeText('loupe_artifact', many, 'x\n', { id: '/' });
+  assert.equal((h.match(/changes the direction it is shown in/g) || []).length, 1);
 });

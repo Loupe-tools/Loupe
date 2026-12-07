@@ -391,3 +391,29 @@ test('run() normalises {docEl, analyzer} return shape and forwards analyzer', as
   assert.equal(result.analyzer, analyzer,
     '{ docEl, analyzer } shape must surface the analyzer on the RenderResult');
 });
+
+// ── The file's name against its bytes ─────────────────────────────────────
+
+test('RenderRoute._applyName: a claimed format and direction-changing characters are findings', () => {
+  const { RenderRoute } = makeCtx();
+  const f = { risk: 'low', externalRefs: [], interestingStrings: [] };
+  RenderRoute._applyName(f, { name: 'plain.exe' }, { id: 'plaintext', misnamed: { id: 'pe', ext: 'exe' } });
+  assert.equal(f.externalRefs.length, 1);
+  assert.match(f.externalRefs[0].url, /^The name says a .* \(\.exe\), but the bytes are text, not that format/);
+  assert.equal(f.externalRefs[0].severity, 'low');
+  const g = { risk: 'low', externalRefs: [], interestingStrings: [] };
+  RenderRoute._applyName(g, { name: 'invoice\u202Efdp.exe' }, { id: 'pe' });
+  assert.equal(g.externalRefs.length, 1);
+  assert.match(g.externalRefs[0].url, /\(U\+202E\)/);
+  assert.equal(g.risk, 'high');
+  // Hostile: a name of 100,000 override characters is one finding, fast.
+  const h = { risk: 'low', externalRefs: [], interestingStrings: [] };
+  const t0 = Date.now();
+  RenderRoute._applyName(h, { name: '\u202E\u2067'.repeat(50000) }, { id: 'plaintext' });
+  assert.ok(Date.now() - t0 < 1000);
+  assert.equal(h.externalRefs.length, 1);
+  // A plain name: nothing.
+  const k = { risk: 'low', externalRefs: [], interestingStrings: [] };
+  RenderRoute._applyName(k, { name: 'report.pdf' }, { id: 'pdf' });
+  assert.equal(k.externalRefs.length, 0);
+});

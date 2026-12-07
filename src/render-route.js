@@ -379,6 +379,40 @@ const RenderRoute = {
     findings._innerFiles = have.concat(r.members.filter(m => !paths.has(m.path)));
   },
 
+  // Characters that change the direction text is shown in: overrides,
+  // embeddings and isolates (`invoice<U+202E>fdp.exe` shows as
+  // `invoiceexe.pdf`).
+  NAME_DIRECTION: /[\u202A-\u202E\u2066-\u2069]/,
+
+  /**
+   * The name of the analysed file, against its bytes: a name that claims a
+   * format the bytes are not (`decision.misnamed`, RendererRegistry.detect:
+   * text named as a program, a shortcut, a PDF, an archive …), and
+   * characters in it that change how it is shown. Each is a finding.
+   */
+  _applyName(findings, file, decision) {
+    if (!findings || !file) return;
+    const name = String(file.name || '');
+    const m = decision && decision.misnamed;
+    if (m) {
+      const fmt = RenderRoute._formatLabel(m.id);
+      pushIOC(findings, {
+        type: IOC.PATTERN,
+        value: 'The name says ' + (/^[aeiou]/i.test(fmt) ? 'an ' : 'a ') + fmt + ' (.' + m.ext + '), but the bytes are text, not that format: Loupe read them as text',
+        severity: 'low',
+        note: 'name and content disagree',
+        bucket: 'externalRefs',
+      });
+    }
+    const d = RenderRoute.NAME_DIRECTION.exec(name);
+    if (d) {
+      const cp = d[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0');
+      const reason = 'The file name holds a character that changes the direction it is shown in (U+' + cp + '): on screen it reads differently from what it is';
+      pushIOC(findings, { type: IOC.PATTERN, value: reason, severity: 'high', note: 'T1036.002 (Right-to-Left Override)', bucket: 'externalRefs' });
+      escalateRisk(findings, 'high');
+    }
+  },
+
   /** Put what `_readZip` found on the analysed file's findings. */
   _applyZip(findings, z) {
     if (!findings || !z) return;
@@ -698,6 +732,8 @@ const RenderRoute = {
 
     // What ZIP readers see, on whatever findings the analysis left.
     if (zipRead) RenderRoute._applyZip(app.findings, zipRead);
+    // What the file's name says that its bytes do not.
+    RenderRoute._applyName(app.findings, file, decision);
     // An Office document saved as text: the files inside it.
     if (RenderRoute.TEXT_IDS.has(dispatchId)) RenderRoute._applyOfficeFlat(app, app.findings, dispatchBuffer);
 

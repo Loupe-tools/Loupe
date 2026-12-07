@@ -188,7 +188,7 @@ const LoupeReport = (() => {
     if (typeof FileFormat !== 'undefined') {
       const ext = FileFormat.ext(name || '');
       if (SYNTHETIC[id] && FileFormat.FORMAT_LABEL[id]) label = FileFormat.FORMAT_LABEL[id];
-      else if (ext && FileFormat.EXT_LABEL[ext]) label = FileFormat.EXT_LABEL[ext];
+      else if (ext && FileFormat.EXT_LABEL[ext] && !(FileFormat.disagrees && FileFormat.disagrees(ext, id))) label = FileFormat.EXT_LABEL[ext];
       else if (tag && FileFormat.FORMAT_LABEL[tag]) label = FileFormat.FORMAT_LABEL[tag];
       else if (id && FileFormat.FORMAT_LABEL[id]) label = FileFormat.FORMAT_LABEL[id];
     }

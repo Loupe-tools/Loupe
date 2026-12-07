@@ -206,3 +206,31 @@ test('a JAR is found by its Java code past the central-directory peek, or by the
   const plain = new Uint8Array(jar([['index.html', '<p>x</p>']]));
   assert.equal(RendererRegistry.detect(RendererRegistry.makeContext({ name: 'site.zip' }, ab(Buffer.from(plain)))).id, 'zip');
 });
+
+// ── The name does not pick the format when the bytes disagree ──────────────
+
+test('text named as a binary format is detected by its content, and the claim is kept', () => {
+  const body = 'plain text with http://misnamed.example.test/a and powershell -enc SQBFAFgA\n';
+  const det = (name, s) => RendererRegistry.detect(RendererRegistry.makeContext({ name }, ab(Buffer.from(s))));
+  for (const ext of ['exe', 'lnk', 'pdf', 'zip', 'msi', 'evtx', 'docm', 'one', 'dll', 'pcap', 'sqlite', 'iso', 'dmg', 'wasm', 'rtf', 'doc', 'xls', 'jar', '7z']) {
+    const d = det('plain.' + ext, body);
+    assert.equal(d.id, 'plaintext', ext + ': ' + d.id);
+    assert.ok(d.misnamed, ext + ': the claim is kept');
+    assert.equal(d.misnamed.ext, ext);
+  }
+  // HTML named .doc: by its content, and the name's claim said.
+  const h = det('page.doc', '<html><body><script>x()</script></body></html>');
+  assert.equal(h.id, 'html');
+  assert.equal(h.misnamed.id, 'doc');
+  // Formats with a text form keep their name.
+  assert.equal(det('a.json', '[\n  {"a": 1, "b": 2},\n  {"a": 3, "b": 4}\n]\n').id, 'json');
+  assert.equal(det('a.reg', 'Windows Registry Editor Version 5.00\r\n').id, 'reg');
+  assert.ok(!det('a.json', '{"a":1}').misnamed);
+  // Binary bytes that are not the named format still go to its analyser
+  // (it says what it could not read).
+  const bin = Buffer.alloc(64, 0x01);
+  assert.equal(RendererRegistry.detect(RendererRegistry.makeContext({ name: 'x.exe' }, ab(bin))).id, 'pe');
+  // The bytes win over the name: a real program named .txt.
+  const mz = read('examples/pe/example.exe');
+  assert.equal(RendererRegistry.detect(RendererRegistry.makeContext({ name: 'notes.txt' }, ab(mz))).id, 'pe');
+});

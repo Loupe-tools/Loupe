@@ -1085,19 +1085,29 @@ class RendererRegistry {
     for (const e of this.ENTRIES) {
       if (e.magic && e.magic(ctx)) return { id: e.id, entry: e, via: 'magic' };
     }
-    // Pass 2 — extension.
+    // Pass 2 — extension. A format with a signature of its own and no
+    // text form (a program, a shortcut, a PDF, an archive, an Office or
+    // event-log file) whose signature pass 1 did not find, named so on
+    // bytes that are text, is not that format: the bytes say what a file
+    // is. It is detected by its content below, and the decision says
+    // which format the name claimed (`misnamed`).
+    let misnamed = null;
     for (const e of this.ENTRIES) {
       if (!ctx.ext || !e.exts.length || !e.exts.includes(ctx.ext)) continue;
+      if (e.magic && !e.textSniff && RendererRegistry._looksText(ctx.bytes)) {
+        if (!misnamed) misnamed = { id: e.id, ext: ctx.ext };
+        continue;
+      }
       if (e.extDisambiguator && !e.extDisambiguator(ctx)) continue;
       return { id: e.id, entry: e, via: 'ext' };
     }
     // Pass 3 — text sniff.
     for (const e of this.ENTRIES) {
-      if (e.textSniff && e.textSniff(ctx)) return { id: e.id, entry: e, via: 'sniff' };
+      if (e.textSniff && e.textSniff(ctx)) return { id: e.id, entry: e, via: 'sniff', misnamed };
     }
     // Fallback — plaintext renderer.
     const pt = this.ENTRIES.find(r => r.id === 'plaintext');
-    return { id: 'plaintext', entry: pt, via: 'fallback' };
+    return { id: 'plaintext', entry: pt, via: 'fallback', misnamed };
   }
 
   // ── Shared helpers ────────────────────────────────────────────────────────
