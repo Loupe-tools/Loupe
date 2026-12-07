@@ -1176,6 +1176,12 @@ class ZipRenderer {
 
       // Show filenames from central directory
       const cdEntries = this._parseCentralDirectory(bytes);
+      // Members that are there and could not be read: listed, not analysed.
+      if (!result.success) {
+        const files = cdEntries.filter(e => !e.name.endsWith('/')).slice(0, PARSER_LIMITS.MAX_ENTRIES);
+        const paths = InnerFiles.uniquePaths(files.map(e => e.name));
+        f._innerFiles = files.map((e, i) => InnerFiles.skipped(paths[i], e.uncompSize, e.encrypted ? 'encrypted' : 'unsupported'));
+      }
       const dangerous = cdEntries.filter(e => ZipRenderer.EXEC_EXTS.has(e.name.split('.').pop().toLowerCase()));
       if (dangerous.length) {
         pushIOC(f, { type: IOC.PATTERN, url: `${dangerous.length} executable/script file(s) inside encrypted archive`, severity: 'high' , bucket: 'externalRefs' });

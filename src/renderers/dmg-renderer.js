@@ -103,6 +103,10 @@ class DmgRenderer {
     // Parse embedded XML plist (blkx table)
     const parts = this._parsePartitions(bytes, udif);
     const strings = this._scanStrings(bytes);
+    // Loupe reads the partition map and scans the bytes for bundle paths;
+    // the file system in the partitions (HFS+, APFS) is not walked, so the
+    // files in it are not listed or analysed.
+    analysisIncomplete(f, 'the files in the disk image were not listed or analysed: Loupe reads its partition map, not the file system inside it', '', 'info');
 
     const summ = document.createElement('div'); summ.className = 'zip-summary';
     summ.textContent = `${parts.length} partition(s) · ${strings.apps.length} app bundle path(s)`;
@@ -221,6 +225,7 @@ class DmgRenderer {
       bucket: 'externalRefs' });
       escalateRisk(f, 'high');
       f.metadata = { title: '(encrypted DMG)', subject: this._fmtBytes(bytes.length) };
+      analysisIncomplete(f, 'the files in the disk image were not read: it is encrypted', '', 'info');
       return f;
     }
 
@@ -234,6 +239,10 @@ class DmgRenderer {
 
     const parts = this._parsePartitions(bytes, udif);
     const strings = this._scanStrings(bytes);
+    // Loupe reads the partition map and scans the bytes for bundle paths;
+    // the file system in the partitions (HFS+, APFS) is not walked, so the
+    // files in it are not listed or analysed.
+    analysisIncomplete(f, 'the files in the disk image were not listed or analysed: Loupe reads its partition map, not the file system inside it', '', 'info');
 
     f.metadata = {
       title:   parts[0]?.name || '',
