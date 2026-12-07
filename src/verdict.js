@@ -64,10 +64,11 @@ const Verdict = (() => {
   // container's analysis incomplete, and how much it matters. Its bytes
   // would not come out or its analysis failed: what it holds is unknown
   // (medium). Its compression or encryption is one Loupe does not undo, or
-  // its analysis ran out of time: noted, not rated. Past a size or count
-  // limit, too deep, empty, or an installer's payload: the scan's own
-  // choice, shown on the row only.
-  const INNER_INCOMPLETE = Object.freeze({ unreadable: 'medium', error: 'medium', unsupported: 'info', encrypted: 'info', time: 'info' });
+  // its analysis or its unpacking ran out of time: noted, not rated. Past
+  // a size or count limit, too deep, empty, or an installer's payload: the
+  // scan's own choice, shown on the row only; past the decode budget: the
+  // container says so on its own findings.
+  const INNER_INCOMPLETE = Object.freeze({ unreadable: 'medium', error: 'medium', unsupported: 'info', encrypted: 'info', time: 'info', unpacktime: 'info' });
 
   const rank = (sev) => RANK[sev] || 0;
   const tierName = (sev) => (RANK[sev] ? sev : 'low');

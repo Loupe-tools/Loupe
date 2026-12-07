@@ -274,6 +274,25 @@ const PARSER_LIMITS = Object.freeze({
   RAR5_NAME_MAX:                   2_048,
   RAR5_NAMES_TOTAL:                4 * 1024 * 1024,
 
+  // ── Cabinet folders (src/renderers/cab-renderer.js) ───────
+  // A member of a stored or MSZIP folder is read by inflating the
+  // folder's data blocks up to its end; a folder's reader keeps its place
+  // and MSZIP's 32 KiB window. Work is counted per block in units of a
+  // byte of output: its output, plus an MSZIP block's decoder setup and
+  // input past its output, or a stored block's header (CabRenderer._cost).
+  //   CAB_CHECKPOINT_WORK   work between two checkpoints (a place and a
+  //                         copy of the window, 32 KiB), so a member read
+  //                         out of order repeats at most this much.
+  //   CAB_READ_MS           one read stops past this, says so, and the
+  //                         next goes on from there. A 256 MiB folder of
+  //                         full blocks reads in about 0.9 s.
+  //   CAB_FOLDER_READERS    folders that keep a reader at once.
+  // A folder is read to MAX_UNCOMPRESSED; its work is charged to the
+  // load's DECODE_LOAD_BYTES.
+  CAB_CHECKPOINT_WORK:             1024 * 1024,
+  CAB_READ_MS:                     5_000,
+  CAB_FOLDER_READERS:              4,
+
   // ── Go build info (src/renderers/go-binary.js) ───────────
   // The version and module text the Go linker writes into a program.
   //   GO_MAX_MARKERS        build-info markers looked at for one at a

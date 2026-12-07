@@ -490,6 +490,9 @@ reads. Nested containers are followed `INNER_MAX_DEPTH` levels.
   nothing. One whose bytes should come out but do not (damaged data) is
   `InnerFiles.unreadable(path, size)`: that makes the container medium
   (its analysis is incomplete), as does a member whose analysis failed.
+  A member whose `read()` stops for a reason of the container's (its
+  own time limit, the load's decode budget) sets `entry.unread` to
+  `unpacktime` or `budget` before returning null, and its row names that.
   A member the container's own analysis reads as part of the whole (a
   JAR's classes, an MSI's tables) is left out.
 - **ZIP views.** `RenderRoute` adds to `_innerFiles` what only another

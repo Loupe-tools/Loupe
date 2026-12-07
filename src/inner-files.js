@@ -15,7 +15,10 @@
 //
 // An entry may also carry `name`, the file name to analyse it under when
 // that is not the last part of `path` (two attachments with one name),
-// and `skip`, a reason not to analyse it (`InnerFiles.skipped`).
+// and `skip`, a reason not to analyse it (`InnerFiles.skipped`). A `read`
+// that returns null may set `unread` on its entry first, a key of `WHY`
+// saying why (`unpacktime`, `budget`); its row then says that, not
+// `unreadable`.
 //
 // List every member the view shows as a file, including the ones that
 // cannot be read (`InnerFiles.unreadable`): their rows then say "not
@@ -46,6 +49,9 @@ const InnerFiles = {
     error: 'Analysis failed. Open it to see why.',
     time: 'Its analysis took longer than the contents scan allows for one file and was stopped. Open it to analyse it.',
     payload: 'The program this package installs: not analysed file by file here. Open it to analyse it.',
+    // Set by a container's read (`unread`): it stopped before this file.
+    unpacktime: 'Not unpacked: reading it out of its container took longer than Loupe allows for one read, and was stopped.',
+    budget: 'Not unpacked: the decode budget (how much Loupe unpacks for one opened file and everything in it) was spent before it.',
   }),
 
   entry(path, size, read) {

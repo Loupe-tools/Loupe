@@ -14,6 +14,9 @@
 //                                              renderers that run inside
 //                                              analyzeForSecurity (which must
 //                                              return synchronously).
+//   • inflateRawBlock(src, max, dictionary)  → sync pako, one raw deflate
+//                                              stream of at most max bytes,
+//                                              with a preset history
 //   • embeddedHeaderLength / probeEmbedded /
 //     inflateEmbedded(bytes, offset, format[, cap]) → sync pako paths for a zlib or
 //                                              gzip stream found inside a
@@ -153,6 +156,55 @@ const Decompressor = {
     let pos = 0;
     for (const c of chunks) { data.set(c, pos); pos += c.length; }
     return { data };
+  },
+
+  // Inflate one raw deflate stream that may give at most `max` bytes,
+  // with `dictionary` (the output before it; pako keeps its last 32 KiB)
+  // as its history: a CAB MSZIP data block. The decoder writes into one
+  // buffer of max + 1 bytes and is stopped the moment that fills, so a
+  // stream that would give more costs max + 1 bytes of work, never its
+  // whole output. Bytes of `src` after the end of the stream are not
+  // read; `left` says how many there are.
+  //   { data, left }    the stream ended within `src` (data.length <= max),
+  //                     `left` bytes of `src` before its end
+  //   { over: true }    it gives more than `max`
+  //   { short: true }   `src` ends before the stream does
+  //   { error: why }    it does not inflate; `why` is pako's reason
+  //   null              without pako
+  inflateRawBlock(src, max, dictionary) {
+    if (!Decompressor._hasPako) return null;
+    const cap = Math.max(0, Math.floor(max) || 0);
+    const OVER = { over: true };
+    const opts = { raw: true, chunkSize: cap + 1 };
+    if (dictionary && dictionary.length) opts.dictionary = dictionary;
+    let inf;
+    try { inf = new pako.Inflate(opts); }
+    catch (e) { return { error: Decompressor.reason(e) }; }
+    let data = null, status = null, msg = '', left = 0;
+    // One call at the end of the stream, or one with a full buffer: the
+    // stream gives more than `cap`, and throwing ends pako's push loop.
+    inf.onData = (c) => { if (c.length > cap) throw OVER; data = c; };
+    inf.onEnd = (st) => {
+      status = st;
+      msg = (inf.strm && inf.strm.msg) || '';
+      left = (inf.strm && inf.strm.avail_in) || 0;
+    };
+    try { inf.push(src, false); }
+    catch (e) {
+      if (e === OVER) return OVER;
+      return { error: Decompressor.reason(e) };
+    }
+    if (status === null) return { short: true };
+    if (status !== 0) return { error: msg || ('inflate status ' + status) };
+    return { data: data || new Uint8Array(0), left };
+  },
+
+  // The message of an error pako raised: its one-shot calls throw a
+  // string, so `e.message` is undefined there.
+  reason(e) {
+    if (typeof e === 'string') return e;
+    if (e && typeof e.message === 'string' && e.message) return e.message;
+    return String(e);
   },
 
   // With `cap`, the pako path above (bounded) when pako is there.

@@ -81,9 +81,12 @@ class CodecBudget {
     this.used = 0;
     this.parent = (o && o.parent) || null;
     this.label = (o && o.label) || '';
+    // What a reader that sets time against work keeps across the reads
+    // that draw on this budget (the cabinet reader's clock); reset with it.
+    this.clock = null;
   }
 
-  reset() { this.used = 0; }
+  reset() { this.used = 0; this.clock = null; }
 
   get own() { return this.used >= this.limit ? 0 : this.limit - this.used; }
   get remaining() {
