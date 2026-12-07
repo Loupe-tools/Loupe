@@ -329,6 +329,7 @@ const ScratchRecipe = (() => {
 
   const ENCODING_OPS = {
     'Base64': ['from-base64', { ignore: true }],
+    'Base32': ['from-base32', { ignore: true }],
     'Hex': ['from-hex', { ignore: true }],
     'Hex (escaped)': ['from-hex', { ignore: true }],
     'Hex (PS byte array)': ['from-hex', { ignore: true }],

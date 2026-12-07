@@ -135,8 +135,11 @@ const Decompressor = {
   // | 'deflate-raw') to at most `cap` bytes, synchronously: the input goes
   // in a kilobyte at a time and the decoder stops once the output passes
   // the cap. { data } on a clean end of stream, { over: true } past the
-  // cap, null on an error or without pako.
-  inflateBounded(bytes, offset, format, cap) {
+  // cap, null on an error or without pako. With `partial`, a stream whose
+  // input ends before the stream does gives what it inflated to by then:
+  // { data, cut: true } (pako holds its last output until its chunk
+  // fills; it is read from the stream).
+  inflateBounded(bytes, offset, format, cap, partial) {
     if (!Decompressor._hasPako) return null;
     const src = bytes.subarray(offset);
     let inf;
@@ -151,11 +154,21 @@ const Decompressor = {
       }
     } catch (_) { return null; }
     if (over) return { over: true, data: null };
+    const cut = !!partial && !ended && !inf.err;
+    if (cut) {
+      const st = inf.strm;
+      if (st && st.output && st.avail_out > 0 && st.next_out > 0) {
+        const tail = st.output.subarray(0, st.next_out);
+        n += tail.length;
+        if (n > cap) return { over: true, data: null };
+        chunks.push(tail);
+      }
+    }
     if (inf.err || (ended && status !== 0) || !n) return null;
     const data = new Uint8Array(n);
     let pos = 0;
     for (const c of chunks) { data.set(c, pos); pos += c.length; }
-    return { data };
+    return cut ? { data, cut: true } : { data };
   },
 
   // Inflate one raw deflate stream that may give at most `max` bytes,
@@ -207,8 +220,10 @@ const Decompressor = {
     return String(e);
   },
 
-  // With `cap`, the pako path above (bounded) when pako is there.
-  async tryAll(bytes, offset, cap) {
+  // With `cap`, the pako path above (bounded) when pako is there; with
+  // `partial` too, a gzip or zlib stream cut short gives what it had
+  // ({ data, format, cut: true }).
+  async tryAll(bytes, offset, cap, partial) {
     if (cap && Decompressor._hasPako) {
       const b0 = bytes[offset], b1 = bytes[offset + 1] || 0;
       const order = [];
@@ -216,9 +231,9 @@ const Decompressor = {
       if (b0 === 0x78 && (b1 === 0x01 || b1 === 0x5E || b1 === 0x9C || b1 === 0xDA)) order.push(['deflate', 'zlib']);
       order.push(['deflate-raw', 'raw deflate']);
       for (const [fmt, label] of order) {
-        const r = Decompressor.inflateBounded(bytes, offset, fmt, cap);
+        const r = Decompressor.inflateBounded(bytes, offset, fmt, cap, partial && fmt !== 'deflate-raw');
         if (r && r.over) return null;
-        if (r && r.data && (fmt !== 'deflate-raw' || r.data.length > 8)) return { data: r.data, format: label };
+        if (r && r.data && (fmt !== 'deflate-raw' || r.data.length > 8)) return r.cut ? { data: r.data, format: label, cut: true } : { data: r.data, format: label };
       }
       return null;
     }
