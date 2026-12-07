@@ -605,7 +605,8 @@ extendApp({
       // would analyse it. Hand it to the regular pipeline instead.
       // A binary log's name (`.evtx`, `.pcap`, `.sqlite`) on bytes that
       // carry no format's signature (text named so): the same.
-      if (TIMELINE_TEXT_EXTS.has(ext) ? this._timelineNameMisleads(file, buffer) : this._timelineNameUnmet(file, buffer)) {
+      if (TIMELINE_TEXT_EXTS.has(ext) ? this._timelineNameMisleads(file, buffer)
+        : (TIMELINE_EXTS.has(ext) && this._timelineNameUnmet(file, buffer))) {
         if (isStale()) return;
         this._timelineMounting = null;
         this._setLoading(false);
