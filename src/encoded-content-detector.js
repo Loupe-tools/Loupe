@@ -599,16 +599,6 @@ class EncodedContentDetector {
     const interleavedCandidates  = (typeof this._findInterleavedSeparatorCandidates === 'function')
       ? _runFinder(this._findInterleavedSeparatorCandidates)
       : [];
-    // The JavaScript and VBScript evaluators on the text with its HTTP
-    // heads blanked, last: every reading of the text as written has run,
-    // and this one takes what is left of the file's budgets.
-    const vbsCutCandidates = (secondHand && typeof this._findVbsObfuscationCandidates === 'function')
-      ? _runLangFinder(this._findVbsObfuscationCandidates, ['vbs', 'vba'], VBS_LAUNCH, cutText)
-      : [];
-    const jsCutCandidates = (secondHand && typeof this._findJScriptObfuscationCandidates === 'function')
-      ? _runScriptFinder(this._findJScriptObfuscationCandidates, cutText)
-      : [];
-
 
     // Surface a single info-level finding so the analyst knows the
     // secondary scan ran in degraded mode. Without this, an oversize
@@ -635,7 +625,8 @@ class EncodedContentDetector {
       canLoad: false,
       snippet: '',
     });
-    if (isRootScan && budget.reason) findings.push(budgetStub());
+    const budgetSaid = !!(isRootScan && budget.reason);
+    if (budgetSaid) findings.push(budgetStub());
 
 
     // Find compressed-blob candidates in the raw bytes (zlib / gzip / etc.).
@@ -814,13 +805,6 @@ class EncodedContentDetector {
       const result = await this._processScriptEvalCandidate(cand, textContent);
       if (result) { findings.push(result); asWritten.push(result); }
     }
-    // The second reading of an HTTP exchange: what it adds. A finding the
-    // first reading already made (the same evaluator, at least as severe,
-    // every indicator in it) is not made twice.
-    for (const cand of vbsCutCandidates.concat(jsCutCandidates)) {
-      const result = await this._processScriptEvalCandidate(cand, cutText);
-      if (result && !EncodedContentDetector._sameOrLess(result, asWritten)) findings.push(result);
-    }
     // The evaluators' stops and skips that no finding shows (script-eval.js).
     if (isRootScan && typeof this._scriptEvalIncomplete === 'function') {
       for (const stub of this._scriptEvalIncomplete()) findings.push(stub);
@@ -828,6 +812,34 @@ class EncodedContentDetector {
     for (const cand of compressedCandidates) {
       const result = await this._processCompressedCandidate(cand, rawBytes);
       if (result) findings.push(result);
+    }
+
+    // The second reading of an HTTP exchange: the JavaScript and VBScript
+    // evaluators on the text with its HTTP heads blanked. It comes after
+    // the text as written has been read to the end, its carriers and the
+    // scans of what they decode to included, so that reading spends the
+    // file's budgets exactly as it would with no head; this one takes
+    // what is left of them. What it adds is kept: a finding the first
+    // reading already made (the same evaluator, at least as severe,
+    // every indicator in it) is not made twice. Its own stops are said
+    // as the first reading's are, and so is the finder clock when it
+    // stopped or skipped this reading.
+    if (secondHand) {
+      const notesBefore = (isRootScan && budget.scriptEval && budget.scriptEval.notes) ? budget.scriptEval.notes.length : 0;
+      const vbsCutCandidates = (typeof this._findVbsObfuscationCandidates === 'function')
+        ? _runLangFinder(this._findVbsObfuscationCandidates, ['vbs', 'vba'], VBS_LAUNCH, cutText)
+        : [];
+      const jsCutCandidates = (typeof this._findJScriptObfuscationCandidates === 'function')
+        ? _runScriptFinder(this._findJScriptObfuscationCandidates, cutText)
+        : [];
+      for (const cand of vbsCutCandidates.concat(jsCutCandidates)) {
+        const result = await this._processScriptEvalCandidate(cand, cutText);
+        if (result && !EncodedContentDetector._sameOrLess(result, asWritten)) findings.push(result);
+      }
+      if (isRootScan && !budgetSaid && budget.reason) findings.push(budgetStub());
+      if (isRootScan && typeof this._scriptEvalIncomplete === 'function') {
+        for (const stub of this._scriptEvalIncomplete().slice(notesBefore)) findings.push(stub);
+      }
     }
 
     // The file's inflate total (`_inflateCap`), reached while
@@ -973,10 +985,29 @@ class EncodedContentDetector {
    * the cut, and says so; a stream inside the stream is inflated in turn,
    * as deep as the scan's recursion goes. Inflates draw on the file's
    * total (`_inflateCap`).
+   *
+   * `tail` ({ bytes }): bytes that may be the stream's last ones (the
+   * short last line of wrapped hex, `_tailLine`). A stream that is not
+   * whole without them is inflated again with them, and that reading is
+   * used when it is whole (`tail.used` is then the longer stream). Only
+   * the reading that is used is charged to the total and scanned: the
+   * other one costs the time of its inflate, which is never more than
+   * the one charged (one more input byte gives at most a few output
+   * bytes more).
    */
-  async _inflateLayer(compressed, classification, depth) {
+  async _inflateLayer(compressed, classification, depth, tail) {
     const cap = this._inflateCap();
-    const decompResult = cap ? await Decompressor.tryAll(compressed, 0, cap, true) : null;
+    let decompResult = cap ? await Decompressor.tryAll(compressed, 0, cap, true) : null;
+    if (cap && tail && tail.bytes && tail.bytes.length && !(decompResult && decompResult.data && !decompResult.cut)) {
+      const longer = new Uint8Array(compressed.length + tail.bytes.length);
+      longer.set(compressed, 0);
+      longer.set(tail.bytes, compressed.length);
+      const whole = await Decompressor.tryAll(longer, 0, cap, false);
+      if (whole && whole.data && whole.data.length && !whole.cut) {
+        decompResult = whole;
+        tail.used = longer;
+      }
+    }
     this._inflateDone(cap, decompResult);
     if (!(decompResult && decompResult.data && decompResult.data.length > 0)) return null;
     const decompData = decompResult.data;
@@ -1113,24 +1144,16 @@ class EncodedContentDetector {
     let syntheticDecompFinding = null;
     if (EncodedContentDetector._isCompressedClass(classification)) {
       try {
-        syntheticDecompFinding = await this._inflateLayer(decoded, classification, depth);
         // Wrapped hex followed by a short line that may be its last byte
         // (`_tailLine`, base64-hex.js): a stream that is not whole without
-        // the line is read with it, when that one is whole.
-        if ((!syntheticDecompFinding || syntheticDecompFinding._cut) && candidate._tailLine && candidate.type === 'Hex') {
-          const tail = this._decodeHex(candidate._tailLine);
-          if (tail && tail.length) {
-            const longer = new Uint8Array(decoded.length + tail.length);
-            longer.set(decoded, 0);
-            longer.set(tail, decoded.length);
-            const whole = await this._inflateLayer(longer, classification, depth);
-            if (whole && !whole._cut) {
-              syntheticDecompFinding = whole;
-              decoded = longer;
-              candidate.raw += candidate._tailLine;
-              candidate.length = candidate._tailLength;
-            }
-          }
+        // the line is read with it, when that one is whole; one of the two
+        // readings is charged and scanned (`_inflateLayer`).
+        const tail = (candidate._tailLine && candidate.type === 'Hex') ? { bytes: this._decodeHex(candidate._tailLine) } : null;
+        syntheticDecompFinding = await this._inflateLayer(decoded, classification, depth, tail);
+        if (tail && tail.used) {
+          decoded = tail.used;
+          candidate.raw += candidate._tailLine;
+          candidate.length = candidate._tailLength;
         }
       } catch (_) { /* decompression failed, continue with raw decoded */ } // loupe-allow:silent-catch — the raw decoded layer is kept
     }
