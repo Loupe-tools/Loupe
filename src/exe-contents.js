@@ -62,16 +62,19 @@
 //     Mach-O segments), minus the Authenticode signature Loupe's own
 //     reader read (the first WIN_CERTIFICATE entry, as far as its PKCS#7
 //     SignedData's own DER length goes; of every other entry the lengths
-//     delimit, its 8-byte header), a COFF symbol table whose records read
-//     as records and the strings they refer to, a Mach-O code signature
-//     as far as Loupe's code-signature reader reads it, and what a reader
-//     claimed. A header or table entry covers its standard size, whatever
-//     a size field says. A piece under 16 bytes, or a short pattern
+//     delimit, its 8-byte header; bytes that do not read as an entry's
+//     header are also read as data from their first byte), a COFF symbol
+//     table whose records read as records and the strings they refer to,
+//     a Mach-O code signature as far as Loupe's code-signature reader
+//     reads it, and what a reader claimed. A header or table entry covers
+//     its standard size, whatever a size field says; a Mach-O load command
+//     what its kind holds, inside `sizeofcmds`. A piece under 16 bytes, or a short pattern
 //     repeated (padding), is said, not listed; zeros inside the image are
 //     silent. A piece over INNER_MAX_FILE_BYTES that starts with a
 //     program is cut where that program's image ends; trailing padding is
 //     cut off. A weak magic (an OpenPGP packet tag, DER) counts from
-//     EXE_RESOURCE_MIN_BYTES only. A piece that is no recognised format
+//     EXE_RESOURCE_MIN_BYTES only; gzip needs its method byte, not its two
+//     magic bytes alone. A piece that is no recognised format
 //     is the program's own data (`ownData`): the rules for an executable
 //     hidden inside a file of another kind do not apply to it (YARA's
 //     `!program-data`).
@@ -88,10 +91,13 @@
 //     bytes get what the whole file gets: the rules over the raw bytes
 //     and the decoder pass.
 //
-// What it writes: `findings._innerFiles` (the readers' members first, then
-// its own: archives, programs, scripts and documents, other recognised
-// formats, data; of the small pieces of one kind only the SMALL_KEEP
-// largest, the rest counted), `findings.exeInfo = { wrappers:
+// What it writes: `findings._innerFiles` in the order the contents scan
+// should reach them, by kind whoever listed them (programs, scripts and
+// documents; archives; other recognised formats and files whose kind is
+// not known before they are read; data), the readers' files first among
+// equals; of the small pieces of one kind only the SMALL_KEEP largest,
+// the rest counted (and, above data, said where the verdict says what
+// was not read), `findings.exeInfo = { wrappers:
 // [], contents }` and `analysisIncomplete` rows for each cap reached and
 // each file too large to analyse. Every member it lists carries `carried`:
 // the contents scan passes that to the archive renderers

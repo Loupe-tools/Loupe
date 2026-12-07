@@ -1657,9 +1657,10 @@ the inside of a signature that reads, and the inside of a listed piece
 later in it is not cut out); those bytes get what the whole file gets
 (the rules over the raw bytes, the decoder pass). A fixed-size header or
 table entry covers its standard size whatever a size field says
-(`SizeOfOptionalHeader`, `e_ehsize`, `e_phentsize`, `e_shentsize`; Mach-O
-load commands as walked, not `sizeofcmds`). A
-reader's claims (`readerClaims`) are the
+(`SizeOfOptionalHeader`, `e_ehsize`, `e_phentsize`, `e_shentsize`); a
+Mach-O load command covers what its kind holds (its standard size, a
+segment's section headers, a name to its NUL), never past `sizeofcmds`.
+A reader's claims (`readerClaims`) are the
 bytes its structure accounts for (each member's data, its table, its
 trailer or marker), never the region its header describes: a new reader
 of a payload in the overlay or a resource adds those ranges, so its
@@ -1668,25 +1669,36 @@ them is listed. Anything cut out as "part of the program" is checked to
 be what it is called (the first certificate entry, when Loupe's own
 Authenticode reader read its certificates (`pe.certificates`), to its
 SignedData's DER length; every other entry the lengths delimit loses
-only its 8-byte header; a symbol
-table whose records read as records and the strings they refer to, a
-Mach-O code signature as far as Loupe's code-signature reader reads it:
-its SuperBlob header, index and code-signing blobs). A claim from the
+only its 8-byte header, and eight bytes that do not read as an entry's
+header are also read as data from their first byte when a file starts
+there; a symbol table whose records read as records and the strings they
+refer to, a Mach-O code signature as far as Loupe's code-signature
+reader reads it: its SuperBlob header and index, each blob's header, a
+code directory's fixed fields, the entitlements text, a CMS signature
+the reader got certificates from). PyInstaller's claim is the PYZ it
+read modules from (its header, its table, the modules it lists), not
+another PYZ entry nor bytes no module takes. A claim from the
 program's first byte (a copy of the file, which the scan skips) or past
 the end is none. Every member is marked `carried`;
 the contents scan passes that to the archive renderers
 (`file._loupeCarried` → the renderer's `_carried`), which then leave out
 the rules on member names. A ZIP appended to the program is not the
 program's (any ZIP tool opens the file as that archive) unless a reader
-read the program as its unpacker (py2exe; `RenderRoute._applyZip`). A
+read the program's own files out of it (py2exe: the modules its scripts
+import, as compiled code of its Python; `RenderRoute._py2exeModulesIn`). A
 piece outside the image or between its structures that is no recognised
 format is the program's own data (`ownData` → `file._loupeOwnData` →
 `currentResult.programData`): YARA rules whose `applies_to` holds
 `!program-data` skip it, and a weak magic in it under 16 KiB picks no
-analyser. Members never replace the list: the hook keeps every reader's
-first, then (after the archives ZIP readers read) its own: archives,
-programs, scripts and documents, other recognised formats, data; of
-the small pieces (under 16 KiB) of one kind the 64 largest. It cuts all
+analyser. Members never replace the list: the hook orders every
+reader's files and its own by kind (`rankOf`: programs, scripts and
+documents; archives; other recognised formats and files whose kind is
+not known before they are read; data), a reader's first among equals; a
+reader says what its files are (`kind`: its type in its table) or where
+a file stored as it is lies (`at`), and `ExeContents.place` puts the
+archives ZIP readers read in the same way. Of the small pieces (under
+16 KiB) of one kind the 64 largest are kept, and what is dropped above
+data is said in the verdict's incomplete row. It cuts all
 sources at `EXE_MAX_MEMBERS`, and charges its own entries to the archive
 budget (a byte once). The view is
 `src/renderers/exe-contents-view.js` (the **📦 Files inside** card); the
