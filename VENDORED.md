@@ -130,6 +130,6 @@ building, shipping, or merging.
 
 ## Adding or upgrading a library
 
-See [CONTRIBUTING.md § Vendored library (new or upgrade)](CONTRIBUTING.md#vendored-library-new-or-upgrade)
+See [CONTRIBUTING.md § Vendored library (new or upgrade)](wiki/dev/adding-things.md#vendored-library-new-or-upgrade)
 for the full recipe. The non-negotiable rule: a vendor change without a
 matching row update here (version + SHA-256) is a broken commit.

@@ -57,7 +57,7 @@ You get a risk verdict, the indicators worth pivoting on, and one-click exports 
 
 ## What it opens
 
-More than 120 file types, [listed in full](FEATURES.md#-supported-formats) with what Loupe extracts from each. Renamed and extensionless files are recognised by their content, and anything else opens as text or a hex dump.
+More than 120 file types, [listed in full](wiki/features/supported-formats.md) with what Loupe extracts from each. Renamed and extensionless files are recognised by their content, and anything else opens as text or a hex dump.
 
 | Kind | What Loupe reads |
 |---|---|
@@ -92,7 +92,7 @@ More on each in [FEATURES.md](FEATURES.md#-security-analysis).
 
 ## Timelines
 
-Event logs, CSVs, packet captures and browser history open as a [Timeline](FEATURES.md#-timeline): a histogram, a grid and top-value cards, for up to a million rows. The files behind it are analysed too, so a weaponised CSV is flagged above it.
+Event logs, CSVs, packet captures and browser history open as a [Timeline](wiki/features/timeline.md): a histogram, a grid and top-value cards, for up to a million rows. The files behind it are analysed too, so a weaponised CSV is flagged above it.
 
 Filter with queries such as `EventID=4624 AND User NOT IN (svc_backup, admin)`, right-click a value to include, exclude or flag it, and drag across the chart to zoom in. Logs from several machines merge into one sorted view.
 
@@ -102,7 +102,7 @@ Filter with queries such as `EventID=4624 AND User NOT IN (svc_backup, admin)`, 
 
 ## Scratchpad
 
-When automatic deobfuscation stops short, carry on by hand: send any text, layer or macro to a [scratchpad](FEATURES.md#-scratchpad) and apply steps such as From Base64, XOR, AES or decompress. Each step shows its output and indicators; nothing runs the script.
+When automatic deobfuscation stops short, carry on by hand: send any text, layer or macro to a [scratchpad](wiki/features/scratchpad.md) and apply steps such as From Base64, XOR, AES or decompress. Each step shows its output and indicators; nothing runs the script.
 
 ## A closer look
 
@@ -154,18 +154,18 @@ Want something to try it on? [`examples/`](examples/) has a harmless sample for 
 ## Sharing results
 
 - **Summarize** copies a Markdown report of the file and everything inside it, sized for a ticket or an AI assistant, with the file's own text fenced as data.
-- **[Export](FEATURES.md#-exports)** copies indicators as STIX 2.1, a MISP event, JSON or CSV, or the whole analysis as one JSON tree.
+- **[Export](wiki/features/exports.md)** copies indicators as STIX 2.1, a MISP event, JSON or CSV, or the whole analysis as one JSON tree.
 - **Timeline** grids, charts and pivot tables export to CSV, with formula injection defused.
 
 ## Use Loupe from an AI assistant
 
 `loupe-mcp.js` runs Loupe as a local [MCP](https://modelcontextprotocol.io) server: an AI assistant analyses a file and reads its report piece by piece. It is one Node file, signed with each release, and reads only under the folders you give it with `--root`.
 
-A model can still be swayed by a file's text, so treat its conclusions as you would the sample. Setup, the tools and what the server guarantees are in [FEATURES.md](FEATURES.md#-mcp-server-for-ai-assistants).
+A model can still be swayed by a file's text, so treat its conclusions as you would the sample. Setup, the tools and what the server guarantees are in [FEATURES.md](wiki/features/mcp-server.md).
 
 ## Trust, but verify
 
-- **No network.** The [Content-Security-Policy](SECURITY.md#full-content-security-policy) allows no connections, so analysis can't leak, even by accident.
+- **No network.** The [Content-Security-Policy](wiki/security/content-security-policy.md) allows no connections, so analysis can't leak, even by accident.
 - **Signed releases.** Every release is signed with Sigstore and ships an SBOM and SLSA build provenance. [Verify your download](SECURITY.md#verify-your-download).
 - **Reproducible.** Building a release tag yourself produces a byte-identical `loupe.html` and `loupe-mcp.js`. [How to check](SECURITY.md#reproducible-build).
 - **Readable.** Loupe's own code is plain JavaScript with no framework, shipped with comments removed and nothing renamed or minified.
@@ -176,7 +176,7 @@ The threat model is in [SECURITY.md](SECURITY.md).
 
 - **Loupe is not a sandbox.** It never runs a file, so anything that only appears at runtime, such as unpacked code or network traffic, won't show up. Use it to triage, then detonate in a sandbox if you need to.
 - **A clean result isn't a clean bill of health.** Loupe shows you what it found; it can't prove a file is safe. When it could not read part of a file, it says **Analysis incomplete** and what was missed.
-- **Big files have limits.** Each format has a size cap that keeps the tab responsive; see [Parser Limits](SECURITY.md#parser-limits).
+- **Big files have limits.** Each format has a size cap that keeps the tab responsive; see [Parser Limits](wiki/security/parser-limits.md).
 - **Browsers.** The test suite runs in Chromium, so Chrome and Edge get the most coverage; Firefox and Safari work too. Firefox blocks background workers for pages opened from disk, so large scans there run more slowly.
 
 ## Build from source
