@@ -522,6 +522,8 @@ def check_tree(files: dict, repository: str = REPOSITORY) -> list[str]:
                 elif frag and frag not in docs[name].anchors:
                     problems.append(f'{where}: no heading of the published page has the anchor #{frag}')
                 continue
+            if target.startswith('//'):
+                continue
             if not _SCHEME_RE.match(target):
                 problems.append(f'{where}: a relative link was left; on the wiki it leads nowhere')
                 continue

@@ -314,7 +314,7 @@ class TestCheckTree(unittest.TestCase):
     def test_reads_the_built_files_back(self) -> None:
         files = {
             'Home.md': f'## Group\n\n[a]({WIKI}/Alpha) [b]({WIKI}/Alpha#one) [c]({WIKI}#group) [d]({WIKI}/) [e](#group)\n',
-            'Alpha.md': f'## One\n\n[h]({WIKI}) [x](https://example.invalid/wiki/Nope) [w](https://github.com/Loupe-tools/Loupe/wikis)\n',
+            'Alpha.md': f'## One\n\n[h]({WIKI}) [x](https://example.invalid/wiki/Nope) [w](https://github.com/Loupe-tools/Loupe/wikis) [p](//example.invalid/x)\n',
             '_Sidebar.md': f'[a]({WIKI}/Alpha)\n',
             '_Footer.md': 'text\n',
         }
