@@ -503,7 +503,7 @@ test('wrapped hex: a two-digit line after a block of text is not the block\'s (e
   const block = 'Page data:\n' + wrap(hex, 64);
   const iocsOf = (findings) => [...new Set(flat(findings).flatMap(f => (f.iocs || []).map(i => i.url)))].sort().join(' ');
   const alone = iocsOf((await scan(block)).findings);
-  assert.ok(alone.includes(MK), 'the block alone gives the URL: ' + alone);
+  assert.ok(new Set(alone.split(' ')).has(MK), 'the block alone gives the URL: ' + alone);
   const off = [];
   for (let v = 0; v < 256; v++) {
     const line = v.toString(16).padStart(2, '0');
