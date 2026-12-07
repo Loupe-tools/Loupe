@@ -4452,7 +4452,7 @@ class PeRenderer {
                 type: IOC.PATTERN,
                 value: `Embedded ${magic.label} payload [T1027.009]`,
                 severity: 'high',
-                note: `${magic.label} stashed in ${where} at file offset ${this._hex(L.fileOffset, 8)} (${L.size.toLocaleString()} B). Click the resource row to analyse it as a fresh file.`,
+                note: `${magic.label} stashed in ${where} at file offset ${this._hex(L.fileOffset, 8)} (${L.size.toLocaleString()} B)`,
                 _noDomainSibling: true,
               });
             } else if (ext && ARCHIVE_HINTS.has(ext) && inStashingSlot) {

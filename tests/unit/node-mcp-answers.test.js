@@ -233,3 +233,9 @@ test('loupe_open spends its characters on the file: the fixed text is short', { 
   assert.doesNotMatch(pdf, /MD5 `/);
   assert.match(await text('loupe_artifact', { path: 'pdf/attachment-dropper.pdf', id: '/' }), /SHA-256 `ad9f5783[0-9a-f]+` · SHA-1 `90bad25b[0-9a-f]+` · MD5 `7120b90c[0-9a-f]+`/);
 });
+
+test('an embedded program\'s note says where it is, not what to click', { timeout: 120000 }, async () => {
+  const drop = await text('loupe_summary', { path: 'pe/rcdata-dropper.exe' });
+  assert.doesNotMatch(drop, /Click|fresh file/);
+  assert.match(drop, /PE \(MZ\) stashed in RT_RC Data at file offset 0x00000458 \(1,536 B\)/);
+});
