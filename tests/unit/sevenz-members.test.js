@@ -21,7 +21,7 @@ const { LzmaCraft } = require('../helpers/lzma-craft.js');
 const C = require('../helpers/bzip2-craft.js');
 
 const ctx = V.loadCodecs(['vendor/pako.min.js', 'src/archive-budget.js', 'src/inner-files.js', 'src/archive-analysis.js',
-  'src/renderers/seven7-renderer.js', 'src/renderers/sevenz-members.js']);
+  'src/renderers/seven7-renderer.js', 'src/renderers/sevenz-members.js', 'src/verdict.js']);
 const L = ctx.PARSER_LIMITS;
 const ab = (b) => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -354,13 +354,20 @@ test('7z members: bombs stop at the budget, not at the declared size; bytes skip
   });
   // The decode budget cannot cover the bomb and the tail: refused before
   // decoding, and the row names the decode budget (not the scan, not the
-  // archive budget).
+  // archive budget) and says it has less left than the read needs, not
+  // that it was spent. A limit: info, the tier stays low and the headline
+  // says the archive was not all read.
   {
     const { f, app } = await analyse(S.folderArc([folder], two));
     app._decodeBudget.limit = BIG;
     await assert.rejects(f._innerFiles[1].read(), (e) => e.innerWhy === 'budget' && /decode budget/.test(e.message) && /has 24 MiB left; reaching and reading this file decodes 25,165,829 bytes/.test(e.message));
     assert.equal(app._decodeBudget.used, 0);
-    assert.ok(f.incomplete.some((x) => /unpacked only in part: the decode budget/.test(x.what)));
+    assert.deepEqual(JSON.parse(JSON.stringify(f.incomplete.map((x) => [x.what, x.severity]))),
+      [['the 7-Zip archive was unpacked only in part: the decode budget (bytes decoded) has less left than reaching and reading a file would take', 'info']]);
+    assert.doesNotMatch(ctx.InnerFiles.WHY.budget, /was spent/);
+    const v = ctx.Verdict.compute(f);
+    assert.equal(v.tier, 'low');
+    assert.match(ctx.Verdict.headline(v, f).text, /^Analysis incomplete: the 7-Zip archive was unpacked only in part: the decode budget/);
   }
   // The archive budget cannot cover the file itself: the row says how
   // much is left and how large the file is, without contradicting itself.
@@ -387,12 +394,18 @@ test('7z members: bombs stop at the budget, not at the declared size; bytes skip
     const { f, app } = await analyse(S.folderArc([stages], names(3)));
     app._decodeBudget.limit = 100000;
     await assert.rejects(f._innerFiles[0].read(), (e) => e.innerWhy === 'budget');
+    // Spent in the read: the row says it was spent.
+    assert.deepEqual(JSON.parse(JSON.stringify(f.incomplete.map((x) => [x.what, x.severity]))),
+      [['the 7-Zip archive was unpacked only in part: the decode budget (bytes decoded) was spent', 'info']]);
   }
-  // A decode budget spent by other files: 'budget' too.
+  // A decode budget spent by other files: 'budget' too, and the row says
+  // it was spent.
   {
     const r = await analyse(S.folderArc([solid([txt('x'.repeat(1000))], 'lzma')], names(1)));
     r.app._decodeBudget.charge(r.app._decodeBudget.limit);
     await assert.rejects(r.f._innerFiles[0].read(), (err) => err.innerWhy === 'budget');
+    assert.deepEqual(JSON.parse(JSON.stringify(r.f.incomplete.map((x) => [x.what, x.severity]))),
+      [['the 7-Zip archive was unpacked only in part: the decode budget (bytes decoded) was spent', 'info']]);
   }
   // Deflate and BZip2 holding 4 MiB for a member that declares 16 bytes:
   // exactly 16 come out.

@@ -56,7 +56,9 @@ const InnerFiles = {
     payload: 'The program this package installs: not analysed file by file here. Open it to analyse it.',
     // A container's read stopped before this file (InnerFiles.stop).
     unpacktime: 'Not unpacked: reading it out of its container took longer than Loupe allows, and was stopped.',
-    budget: 'Not unpacked: the decode budget (how much Loupe unpacks for one opened file and everything in it) was spent before it.',
+    // The decode budget ran out before it, or (refused before anything is
+    // decoded) reaching and reading it would take more than is left.
+    budget: 'Not unpacked: the decode budget (how much Loupe unpacks for one opened file and everything in it) ran out before it, or has less left than reaching and reading it would take.',
   }),
 
   entry(path, size, read) {

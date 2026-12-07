@@ -25,7 +25,8 @@
 //   unsupported  a method Loupe does not have (PPMd, zstd, …: named), a
 //                dictionary past the window, a folder past the coder caps
 //   encrypted    7z AES
-//   budget       the decode budget is spent (as a cabinet's member says)
+//   budget       the decode budget is spent, or has less left than the
+//                read would decode (as a cabinet's member says)
 //   unpacktime   the read, or its folder's decoder, ran out of time (as a
 //                cabinet's member says)
 //   limit        the archive budget (bytes handed to the analysis) is
@@ -166,11 +167,15 @@ const SevenZMembers = (() => {
   });
   // The member's reason (InnerFiles.WHY) for a stop: a cabinet's words
   // for the decode budget and for time.
-  const memberWhy = (why, cause) => (why !== 'limit' ? why : cause === 'decode' ? 'budget' : cause === 'time' ? 'unpacktime' : 'limit');
-  // What stopped a `limit`: its row names it.
+  const memberWhy = (why, cause) => (why !== 'limit' ? why : (cause === 'decode' || cause === 'need') ? 'budget' : cause === 'time' ? 'unpacktime' : 'limit');
+  // What stopped a `limit`: its row names it. `decode`: the decode budget
+  // is spent (a read ran out of it, or nothing was left); `need`: a read
+  // refused before anything was decoded, because what it would decode is
+  // more than the budget has left.
   const CAUSE = Object.freeze({
     archive: 'the archive budget (bytes of files unpacked for analysis) was spent',
     decode: 'the decode budget (bytes decoded) was spent',
+    need: 'the decode budget (bytes decoded) has less left than reaching and reading a file would take',
     time: 'a file took longer to unpack than Loupe allows',
     list: 'its file list took longer to read than Loupe allows',
   });
@@ -329,7 +334,8 @@ const SevenZMembers = (() => {
       const load = this.decodeBudget;
       if (load && load.remaining < need) {
         const left = load.reason || `the decode budget for the opened file has ${bytesText(load.remaining)} left`;
-        throw this.fail('limit', `${left}; reaching and reading this file decodes ${bytesText(need)}${this.againText()}`, path, 'decode');
+        // Spent already, or (refused before decoding) more than is left.
+        throw this.fail('limit', `${left}; reaching and reading this file decodes ${bytesText(need)}${this.againText()}`, path, load.remaining > 0 ? 'need' : 'decode');
       }
       if (st.size === 0) return new Uint8Array(0);
       // The read's deadline, set before the folder opens.

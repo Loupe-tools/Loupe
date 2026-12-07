@@ -18,7 +18,7 @@ const CODECS = ['src/constants.js', 'src/codecs/codec-budget.js', 'src/codecs/lz
 function loadCodecs(extra) {
   return loadModules(CODECS.concat(extra || []), {
     expose: ['Codecs', 'CodecBudget', 'Lzma', 'Filters', 'Xz', 'Bzip2', 'Inflate', 'SevenZFolder', 'PARSER_LIMITS', 'SevenZRenderer', 'SevenZMembers', 'ArchiveBudget', 'InnerFiles',
-      '_SevenZReader', '_SevenZCursor'],
+      '_SevenZReader', '_SevenZCursor', 'Verdict'],
   });
 }
 
