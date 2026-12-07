@@ -438,8 +438,21 @@ const ExeWrappers = (() => {
     && (typeof name === 'number' ? !L.nameStr && L.nameId === name : String(L.nameStr || '').toUpperCase() === name)) || null;
   const leafWhere = (L) => 'resource ' + (L.typeIsNamed ? L.typeName : L.typeId === 10 ? 'RCDATA' : 'type ' + L.typeId) + '/' + (L.nameStr || L.nameId);
   // Read-only data sections (where a toolchain keeps its strings), or all
-  // sections without code.
-  const dataSections = (v, anyData) => v.sections.filter(s => s.size > 0 && !s.exec && (anyData || !s.write));
+  // sections without code, as the stretches of the file they cover: ranges
+  // that overlap are joined (named by their first section), so a table of
+  // sections that all claim one range costs one walk over it.
+  function dataSections(v, anyData) {
+    const list = v.sections.filter(s => s.size > 0 && !s.exec && (anyData || !s.write))
+      .map(s => ({ name: s.name, seg: s.seg, off: s.off, end: s.off + s.size }))
+      .sort((a, b) => a.off - b.off || b.end - a.end);
+    const out = [];
+    for (const s of list) {
+      const last = out[out.length - 1];
+      if (last && s.off < last.off + last.size) { last.size = Math.max(last.size, s.end - last.off); continue; }
+      out.push({ name: s.name, seg: s.seg, off: s.off, size: s.end - s.off });
+    }
+    return out;
+  }
 
   // A cabinet's header at `p` (inside [p, limit)): { size, folders,
   // methods } with each field checked, or null.
@@ -659,7 +672,8 @@ const ExeWrappers = (() => {
       else h.broken = 'no setup data header where its offset table says (byte ' + fmt(t.off0) + ')';
     }
     const starts = [t.off0, t.off1].filter(x => x > 0 && x < v.size);
-    const start = starts.length ? Math.min(...starts) : t.off0;
+    if (!starts.length) { h.broken = h.broken || 'its offset table points at no byte of the file'; return h; }
+    const start = Math.min(...starts);
     const end = Number.isFinite(t.total) && t.total > start ? Math.min(t.total, v.size) : v.size;
     if (Number.isFinite(t.total) && t.total > v.size) h.broken = h.broken || 'its offset table declares ' + fmt(t.total) + ' bytes; the file has ' + fmt(v.size);
     let method = 'setup header LZMA-compressed';

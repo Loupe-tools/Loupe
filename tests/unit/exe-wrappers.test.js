@@ -628,6 +628,32 @@ test('Markers repeated over megabytes: bounded walks', () => {
   }
 });
 
+test('Section tables whose data sections all claim one range: one walk over it', () => {
+  // A Mach-O whose 64 segments each hold 255 sections over the same 16 MiB.
+  const size = 16 * 1024 * 1024;
+  const nseg = 64, nsec = 255;
+  const cmdSize = 72 + 80 * nsec;
+  const b = Buffer.alloc(size);
+  b.writeUInt32LE(0xFEEDFACF, 0); b.writeUInt32LE(0x01000007, 4); b.writeUInt32LE(2, 12);
+  b.writeUInt32LE(nseg, 16); b.writeUInt32LE(nseg * cmdSize, 20);
+  let p = 32;
+  for (let i = 0; i < nseg; i++, p += cmdSize) {
+    b.writeUInt32LE(0x19, p); b.writeUInt32LE(cmdSize, p + 4); b.write('__TEXT', p + 8, 'latin1');
+    b.writeBigUInt64LE(0n, p + 40); b.writeBigUInt64LE(BigInt(size), p + 48); b.writeUInt32LE(nsec, p + 64);
+    for (let k = 0; k < nsec; k++) {
+      const q = p + 72 + 80 * k;
+      b.write('__const', q, 'latin1'); b.write('__TEXT', q + 16, 'latin1');
+      b.writeBigUInt64LE(BigInt(size - 0x100000), q + 40); b.writeUInt32LE(0x100000, q + 48);
+    }
+  }
+  // No marker in them: each walk would run to the end of the range.
+  const t0 = Date.now();
+  const hits = ExeWrappers.identify(b, null, 'macho', {});
+  const ms = Date.now() - t0;
+  assert.ok(ms < 3000, 'took ' + ms + ' ms');
+  assert.deepEqual(plain(hits.map(h => h.kind)), []);
+});
+
 test('Section tables that lie: counts, offsets and sizes past the file', () => {
   const { bytes } = mkpe({ sections: [code(), rdata(Buffer.alloc(64))] });
   const b = Buffer.from(bytes);
