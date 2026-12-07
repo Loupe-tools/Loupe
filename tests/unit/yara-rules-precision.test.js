@@ -736,3 +736,14 @@ test('a JAR: key parsers and i18n escapes are not findings, a whole key is', () 
   assert.ok(!fired(jarText(['m/Msg', esc], ['s/Js', 'eval(']), 'jar').has('Unicode_Escape_Obfuscation'));
   assert.ok(fired(esc + ' eval(x)', 'js').has('Unicode_Escape_Obfuscation'));
 });
+
+test('RTF_Obfuscated_Header: escaped ASCII, not escaped bytes of localised text', () => {
+  const rtf = body => `{\\rtf1\\ansi\\ansicpg1252{\\fonttbl{\\f0 Tahoma;}{\\f1\\fcharset128 MS PGothic;}}\\pard ${body}\\par}`;
+  // "http" written as escapes.
+  assert.ok(fired(rtf("\\'68\\'74\\'74\\'70://x"), 'rtf').has('RTF_Obfuscated_Header'));
+  assert.ok(fired(rtf('{\\abcdefghijklmnopqrstuv x}'), 'rtf').has('RTF_Obfuscated_Header'));
+  // Accented Latin, Cyrillic and Shift-JIS (ASCII-valued trail bytes) text.
+  assert.ok(!fired(rtf("Licen\\'e7a \\'e9\\'e8\\'ea\\'eb\\'f4"), 'rtf').has('RTF_Obfuscated_Header'));
+  assert.ok(!fired(rtf("\\'cf\\'f0\\'e8\\'e2\\'e5\\'f2"), 'rtf').has('RTF_Obfuscated_Header'));
+  assert.ok(!fired(rtf("\\f1\\'83\\'7d\\'83\\'43\\'83\\'4e\\'83\\'8d\\'83\\'5c\\'83\\'74"), 'rtf').has('RTF_Obfuscated_Header'));
+});
