@@ -80,7 +80,9 @@ const LoupeNodeAnalysis = (() => {
   // for user regexes). Runs here, in the analysis thread, so the server
   // can stop a pattern that runs away. At most `spec.limit` hits, after
   // the first `spec.skip`; `total` counts them all. `^` and `$` match at
-  // line ends (the `m` flag), as a reader of a script expects.
+  // line ends (the `m` flag), as a reader of a script expects. Each hit
+  // kept carries its line (from 1), counted here in one pass over its
+  // text, under the search's time limit, not on the server's thread.
   function search(spec) {
     const literal = !spec.regex;
     const src = literal ? String(spec.pattern).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : String(spec.pattern);
@@ -94,10 +96,16 @@ const LoupeNodeAnalysis = (() => {
     for (const t of spec.texts) {
       const r = safeMatchAll(made.regex, t.text, 5000, 100000);
       if (r.timedOut || r.truncated) cut = true;
+      let pos = 0;
+      let line = 1;
       for (const m of r.matches) {
         if (!m[0].length) continue;
         total++;
-        if (total > skip && hits.length < limit) hits.push({ key: t.key, offset: m.index, length: m[0].length });
+        if (total > skip && hits.length < limit) {
+          // Matches come in order of offset.
+          for (; pos < m.index; pos++) if (t.text.charCodeAt(pos) === 10) line++;
+          hits.push({ key: t.key, offset: m.index, length: m[0].length, line });
+        }
       }
     }
     return { hits, total, cut, warning: made.warning || null };

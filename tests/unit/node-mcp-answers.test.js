@@ -468,3 +468,16 @@ test('the bytes, not the name, pick the analyser: text named as a program is rea
   const h = await madeText('loupe_artifact', many, 'x\n', { id: '/' });
   assert.equal((h.match(/changes the direction it is shown in/g) || []).length, 1);
 });
+
+test('loupe_search: a hit\'s line is counted once per text, and a hit a body long costs a snippet', { timeout: 300000 }, async () => {
+  // 25,000 lines: hit 20,001 is on line 20,001, wherever the page starts.
+  const many = Array.from({ length: 25000 }, (_, i) => 'row ' + i).join('\n') + '\n';
+  const t = await madeText('loupe_search', 'rows.txt', many, { query: 'row', offset: 20000, limit: 3, context: 0 });
+  assert.match(t, /at character [\d,]+ \(line 20,001\): `…row…`/);
+  assert.match(t, /\(line 20,003\)/);
+  // One hit that is the whole body: its snippet is cut before it is
+  // written, and the hit says how long it is.
+  const whole = await madeText('loupe_search', 'rows.txt', many, { query: '[\\s\\S]+', regex: true, context: 400, max_chars: 200000 });
+  assert.match(whole, /, [\d,]+ characters long: /);
+  assert.ok(whole.length < 6000, String(whole.length));
+});

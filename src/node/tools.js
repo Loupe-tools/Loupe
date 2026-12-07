@@ -609,11 +609,16 @@ const LoupeTools = (() => {
             + (gap ? ', in the text the report holds (see Not searched)' : '')
             + (skip && res.hits.length ? '; showing from hit ' + num(skip + 1) : '') + '.');
           const lines = [];
+          // Each hit costs at most `show` characters of its text here (a
+          // hit may be a whole body long): the snippet is cut before it
+          // is written, and no hit is written once the room is gone.
+          const show = 2 * ctx + 400;
           for (const h of res.hits) {
+            if (room <= 0) break;
             const w = where.get(h.key);
             const t = w.text;
             let a = Math.max(0, h.offset - ctx);
-            let b = Math.min(t.length, h.offset + h.length + ctx);
+            let b = Math.min(t.length, h.offset + h.length + ctx, a + show);
             // Never between the halves of a surrogate pair.
             if (a > 0 && a < t.length && t.charCodeAt(a) >= 0xDC00 && t.charCodeAt(a) <= 0xDFFF) a--;
             if (b < t.length && b > a && t.charCodeAt(b - 1) >= 0xD800 && t.charCodeAt(b - 1) <= 0xDBFF) b++;
@@ -623,12 +628,11 @@ const LoupeTools = (() => {
             const atCut = w.label.body && cutIds.has(w.label.body) && h.offset + h.length >= t.length;
             let item;
             if (w.label.body) {
-              let line = 1;
-              for (let i = 0; i < h.offset; i++) if (t.charCodeAt(i) === 10) line++;
-              item = '- text body ' + code(w.label.body) + ' at character ' + num(h.offset) + ' (line ' + num(line) + '): ' + code(snip, { max: 2 * ctx + 400 })
+              item = '- text body ' + code(w.label.body) + ' at character ' + num(h.offset) + (h.line ? ' (line ' + num(h.line) + ')' : '')
+                + (h.length > show ? ', ' + num(h.length) + ' characters long' : '') + ': ' + code(snip, { max: show + 3 })
                 + (atCut ? ' (this hit ends where the report cut the body: the file\'s text goes on, so it may match the cut, not the file)' : '');
             } else {
-              item = '- ' + plain(w.label.field) + ' of ' + code(w.label.node) + ': ' + code(snip, { max: 2 * ctx + 400 });
+              item = '- ' + plain(w.label.field) + ' of ' + code(w.label.node) + ': ' + code(snip, { max: show + 3 });
             }
             if (item.length + 1 > room) break;
             room -= item.length + 1;
@@ -675,14 +679,22 @@ const LoupeTools = (() => {
     // The subset of JSON Schema the tools use: type, enum, minLength,
     // maxLength, items, required, additionalProperties; and an integer's
     // `range` (INT), clamped: each clamp is a line on `notes`.
+    // The arguments taken are the caller's own keys that the schema's own
+    // properties name, copied into an object with no prototype: a key such
+    // as `__proto__` (an own key in parsed JSON), `constructor` or
+    // `toString` is unknown, and nothing a tool reads can be inherited.
+    // Returns { args, errs }.
+    const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
     function validate(schema, args, notes) {
       const errs = [];
-      if (!args || typeof args !== 'object' || Array.isArray(args)) return ['arguments must be an object'];
-      for (const k of schema.required || []) if (!(k in args)) errs.push('missing "' + k + '"');
+      const out = Object.create(null);
+      if (!args || typeof args !== 'object' || Array.isArray(args)) return { args: out, errs: ['arguments must be an object'] };
+      const unknown = [];
       for (const k of Object.keys(args)) {
+        if (!own(schema.properties, k)) { unknown.push(k); continue; }
         const s = schema.properties[k];
-        if (!s) { errs.push('unknown argument "' + k + '" (known: ' + Object.keys(schema.properties).join(', ') + ')'); continue; }
         const v = args[k];
+        out[k] = v;
         if (s.type === 'string' && typeof v !== 'string') errs.push('"' + k + '" must be a string');
         else if (s.type === 'boolean' && typeof v !== 'boolean') errs.push('"' + k + '" must be true or false');
         else if (s.type === 'integer' && !(typeof v === 'number' && Number.isFinite(v))) errs.push('"' + k + '" must be an integer');
@@ -691,15 +703,20 @@ const LoupeTools = (() => {
           const n = Math.min(hi, Math.max(lo, Math.round(v)));
           if (n !== v) {
             if (notes) notes.push('Took ' + k + ' ' + v + ' as ' + fmtInt(n) + (n === lo && v < lo ? ' (the least it takes)' : n === hi && v > hi ? ' (the most it takes)' : ' (a whole number)') + '.');
-            args[k] = n;
+            out[k] = n;
           }
         }
-        else if (s.type === 'array' && !(Array.isArray(v) && v.every(x => typeof x === 'string'))) errs.push('"' + k + '" must be a list of strings');
+        else if (s.type === 'array' && !(Array.isArray(v) && v.length <= 1000 && v.every(x => typeof x === 'string'))) errs.push('"' + k + '" must be a list of at most 1,000 strings');
         if (s.enum && !s.enum.includes(v)) errs.push('"' + k + '" must be one of ' + s.enum.join(', '));
         if (typeof v === 'string' && s.minLength != null && v.length < s.minLength) errs.push('"' + k + '" is empty');
         if (typeof v === 'string' && s.maxLength != null && v.length > s.maxLength) errs.push('"' + k + '" is longer than ' + s.maxLength);
       }
-      return errs;
+      for (const k of schema.required || []) if (!own(out, k)) errs.push('missing "' + k + '"');
+      if (unknown.length) {
+        errs.push('unknown argument' + (unknown.length === 1 ? ' ' : 's ') + unknown.slice(0, 5).map(k => code(k, { max: 60 })).join(', ')
+          + (unknown.length > 5 ? ' and ' + fmtInt(unknown.length - 5) + ' more' : '') + ' (known: ' + Object.keys(schema.properties).join(', ') + ')');
+      }
+      return { args: out, errs };
     }
 
     function list() {
@@ -719,9 +736,8 @@ const LoupeTools = (() => {
     // result with a message written for the model, not a protocol error.
     async function call(name, args) {
       const t = TOOLS.find(x => x.name === name);
-      const a = args == null ? {} : (typeof args === 'object' && !Array.isArray(args) ? Object.assign({}, args) : args);
       const clamped = [];
-      const errs = validate(t.inputSchema, a, clamped);
+      const { args: a, errs } = validate(t.inputSchema, args == null ? {} : args, clamped);
       if (errs.length) return { text: 'Invalid arguments for ' + name + ': ' + errs.join('; ') + '.', isError: true };
       try {
         const text = await t.run(a);

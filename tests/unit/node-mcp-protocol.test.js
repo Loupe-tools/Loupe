@@ -99,7 +99,7 @@ test('handshake, tools/list, ping, and the error paths', { timeout: 120000 }, as
     const bad = await s.call('loupe_open', { path: 3, colour: 'red' });
     assert.equal(bad.isError, true);
     assert.match(bad.text, /"path" must be a string/);
-    assert.match(bad.text, /unknown argument "colour"/);
+    assert.match(bad.text, /unknown argument `colour`/);
     const missing = await s.call('loupe_read', { path: 'x' });
     assert.match(missing.text, /missing "body"/);
 
@@ -141,6 +141,41 @@ test('handshake, tools/list, ping, and the error paths', { timeout: 120000 }, as
   } finally {
     const r = await s.close();
     assert.equal(r.code, 0, 'exits 0 when stdin closes');
+  }
+});
+
+test('arguments are the caller\'s own keys that the schema names; nothing is inherited', { timeout: 60000 }, async () => {
+  const s = start(['--root', EXAMPLES]);
+  try {
+    await s.init();
+    // `__proto__` in parsed JSON is an own key: copied with Object.assign
+    // it would become the arguments' prototype, its keys read by the tool
+    // and never validated (a context of a million characters, a limit of
+    // a hundred thousand hits).
+    const raw = (id, args) => '{"jsonrpc":"2.0","id":"' + id + '","method":"tools/call","params":{"name":"loupe_search","arguments":' + args + '}}';
+    const cases = {
+      proto: '{"path":"windows-scripts/example.vbs","query":"e","__proto__":{"limit":100000,"context":1000000,"max_chars":1e15}}',
+      protoOnly: '{"__proto__":{"path":"windows-scripts/example.vbs","query":"e"}}',
+      ctor: '{"path":"windows-scripts/example.vbs","query":"e","constructor":1}',
+      toStr: '{"path":"windows-scripts/example.vbs","query":"e","toString":"x","hasOwnProperty":2}',
+    };
+    const got = {};
+    for (const [id, args] of Object.entries(cases)) {
+      const t0 = Date.now();
+      s.send(raw(id, args));
+      const m = await s.wait(x => x.id === id);
+      const text = got[id] = m.result.content[0].text;
+      assert.equal(m.result.isError, true, id + ': ' + text.slice(0, 200));
+      assert.match(text, /unknown argument/, id);
+      assert.ok(text.length < 2000, id + ': ' + text.length);
+      assert.ok(Date.now() - t0 < 10000, id + ' answered at once');
+    }
+    const only = got.protoOnly;
+    assert.match(only, /missing "path"/);
+    assert.match(only, /missing "query"/);
+    assert.deepEqual((await s.request('ping', {})).result, {});
+  } finally {
+    await s.close();
   }
 });
 
