@@ -69,7 +69,11 @@ const LoupeTools = (() => {
       } catch (e) {
         if (!(e instanceof LoupeFiles.FileError)) throw e;
         // A folder: what it holds, as the answer (loupe_open) or the error.
-        if (e.code === 'folder') throw new (args.folderOk ? FolderAnswer : ToolError)(e.message);
+        // Another tool says what it is and which tool lists it.
+        if (e.code === 'folder') {
+          if (args.folderOk) throw new FolderAnswer(e.listing());
+          throw new ToolError(code(LoupeFiles.absolute(roots, args.path)) + ' is a folder, not a file: loupe_open with this path lists what it holds.');
+        }
         // A file analysed before and gone since: its report still answers.
         const gone = e.code === 'missing' && analyser.cachedByDisplay(LoupeFiles.absolute(roots, args.path));
         if (!gone) throw new ToolError(e.message);
@@ -339,10 +343,20 @@ const LoupeTools = (() => {
             if (v.leftOut.length) {
               const body = v.leftOut.some(x => x.startsWith('body '));
               const rest = v.leftOut.some(x => !x.startsWith('body '));
-              lost = '\n**Left out to fit:** ' + v.leftOut.slice(0, 40).join('; ')
-                + (v.leftOut.length > 40 ? '; and ' + num(v.leftOut.length - 40) + ' more' : '') + '. '
-                + (body ? 'Read a body with loupe_read' + (rest ? '; for the rest call' : '.') : 'Call')
+              const tail = (body ? 'Read a body with loupe_read' + (rest ? '; for the rest call' : '.') : 'Call')
                 + (rest ? ' again with a larger max_chars.' : '') + '\n';
+              // As many entries as the room left holds; the rest counted.
+              const room = Math.max(160, max - pre.length - v.text.length - tail.length - 80);
+              const shown = [];
+              let used = 0;
+              for (const x of v.leftOut) {
+                if (shown.length >= 40 || used + x.length + 2 > room) break;
+                shown.push(x);
+                used += x.length + 2;
+              }
+              const more = v.leftOut.length - shown.length;
+              lost = '\n**Left out to fit:** ' + (shown.length ? shown.join('; ') + (more ? '; and ' + num(more) + ' more' : '')
+                : num(more) + ' pieces of this artifact') + '. ' + tail;
             }
             text = pre + v.text + lost;
             if (text.length <= max || budget <= 600) break;
@@ -399,6 +413,13 @@ const LoupeTools = (() => {
               throw new ToolError('No body ' + code(bid) + ' in this report. Bodies it has: '
                 + (withBodies.length ? withBodies.join(', ') : 'none') + '.');
             }
+          }
+          // Hidden characters are shown as ⟨U+XXXX⟩, eight for one: a slice
+          // that grows past the answer's room is read shorter, and the
+          // line below says where to go on.
+          for (let k = 0; k < 4 && s.text.length > length + 3000 && s.to - s.from > 1; k++) {
+            const want = Math.max(1, Math.floor((s.to - s.from) * (length + 2000) / s.text.length));
+            s = V.bodySlice(report, bid, s.from, want);
           }
           let tail = '';
           if (s.more) tail = 'More: call loupe_read with body ' + code(bid) + ' and offset ' + num(s.to) + ' (' + num(s.total - s.to) + ' characters left).\n';
@@ -738,15 +759,59 @@ const LoupeTools = (() => {
       const t = TOOLS.find(x => x.name === name);
       const clamped = [];
       const { args: a, errs } = validate(t.inputSchema, args == null ? {} : args, clamped);
-      if (errs.length) return { text: 'Invalid arguments for ' + name + ': ' + errs.join('; ') + '.', isError: true };
+      const max = capOf(t, a);
+      const how = t.inputSchema.properties.max_chars ? null : 'read it in smaller slices (length)';
+      if (errs.length) return { text: fit('Invalid arguments for ' + name + ': ' + errs.join('; ') + '.', max, how), isError: true };
+      // The clamp notes come out of the same budget: the tool gets what
+      // is left of max_chars.
+      const pre = clamped.length ? clamped.join(' ') + '\n\n' : '';
+      if (pre && t.inputSchema.properties.max_chars) {
+        const lo = t.inputSchema.properties.max_chars.range[0];
+        a.max_chars = Math.max(lo, max - pre.length);
+      }
       try {
         const text = await t.run(a);
-        return { text: clamped.length ? clamped.join(' ') + '\n\n' + text : text, isError: false };
+        return { text: fit(pre + text, max, how), isError: false };
       } catch (e) {
-        if (e instanceof ToolError) return { text: e.message, isError: true };
+        if (e instanceof ToolError) return { text: fit(e.message, max, how), isError: true };
         env.log('tool ' + name + ' failed: ' + ((e && e.stack) || e));
-        return { text: 'Loupe failed on this request: ' + code(String((e && e.message) || e), { max: 300 }) + '.', isError: true };
+        return { text: fit('Loupe failed on this request: ' + code(String((e && e.message) || e), { max: 300 }) + '.', max, how), isError: true };
       }
+    }
+
+    // The most characters an answer of tool `t` may have: its max_chars
+    // as given (or its default); loupe_read, which has none, the slice
+    // asked for and room for its lines about it.
+    function capOf(t, a) {
+      const p = t.inputSchema.properties;
+      if (p.max_chars) return typeof a.max_chars === 'number' ? a.max_chars : p.max_chars.default;
+      return (typeof a.length === 'number' ? a.length : (p.length ? p.length.default : 8000)) + READ_EXTRA;
+    }
+    const READ_EXTRA = 4000;
+
+    // The one rule every answer keeps, error or not, notes included: no
+    // longer than `max`. A tool fits its own answer; this is the backstop.
+    // Cut between whole lines, never inside a fenced block (one that is
+    // open at the cut is closed), and what was cut is counted.
+    function fit(text, max, how) {
+      if (text.length <= max) return text;
+      const lines = text.split('\n');
+      const endOf = (n) => '\n(Cut to fit: ' + num(n) + ' more characters left out; ' + (how || 'call again with a larger max_chars, or narrow the request') + '.)\n';
+      const end = endOf(text.length);
+      let out = '';
+      let fence = null;
+      for (const line of lines) {
+        const m = fence ? null : /^(`{3,})[a-z0-9]*$/.exec(line);
+        const nextFence = fence ? (line === fence ? null : fence) : (m ? m[1] : null);
+        const close = nextFence ? nextFence.length + 1 : 0;
+        if (out.length + line.length + 1 + close + end.length > max) break;
+        out += line + '\n';
+        fence = nextFence;
+      }
+      if (fence) out += fence + '\n';
+      // A first line longer than the room is left out whole: a line cut
+      // inside a code span would leave file text outside it.
+      return out + endOf(Math.max(0, text.length - out.length));
     }
 
     return { list, has, call };

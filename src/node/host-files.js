@@ -281,7 +281,9 @@ const LoupeFiles = (() => {
     const root = roots.find(r => inside(r.real, real));
     const st = w.stat;
     if (st.isDirectory()) {
-      const e = new FileError('folder', q(abs) + ' is a folder, not a file. ' + listFolder(real, q));
+      // What it holds is read only by the one who shows it (`listing`).
+      const e = new FileError('folder', q(abs) + ' is a folder, not a file.');
+      e.listing = () => q(abs) + ' is a folder, not a file. ' + listFolder(real, q);
       throw e;
     }
     if (!st.isFile()) throw new FileError('notfile', q(abs) + ' is not a regular file (a device, pipe or socket); the server reads only regular files.');
