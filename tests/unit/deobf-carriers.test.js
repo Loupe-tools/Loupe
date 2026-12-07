@@ -429,6 +429,20 @@ test('wrapped hex: a short line after the block is not taken unless the block is
       assert.ok(holds(findings, 'c2.example.invalid'), name + ' then ' + JSON.stringify(after));
     }
   }
+  // A stream that ends on a full line, then a two-digit line that is not
+  // the block's: the stream is read without it.
+  let whole = null;
+  for (let k = 0; k < 400 && !whole; k++) {
+    const x = zlib.gzipSync(Buffer.from(SCRIPT + crypto.randomBytes(k).toString('hex'))).toString('hex');
+    if (x.length % 76 === 0) whole = x;
+  }
+  assert.ok(whole, 'a stream whose hex ends on a full line');
+  for (const after of ['ab', 'be', '42']) {
+    const { findings } = await scan('payload:\n' + wrap(whole, 76) + after + '\n');
+    assert.ok(holds(findings, URL), 'full lines then ' + after);
+    const layer = flat(findings).find(f => f.encoding === 'gzip');
+    assert.ok(layer && !/cut short/.test(layer.hint || ''), 'read whole, not as a stream cut short: ' + (layer && layer.hint));
+  }
   // A last line of one byte after full lines is the block's.
   let h = null;
   for (let k = 0; k < 400 && !h; k++) {

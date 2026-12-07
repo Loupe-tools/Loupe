@@ -1042,7 +1042,7 @@ class EncodedContentDetector {
       canLoad: !!(innerClass.type || this._isValidUTF8(decompData)),
       ext: decompExt,
       snippet: '',
-      ...(decompResult.cut ? { note: 'The compressed stream ends before its end: what it held up to there is shown' } : {}),
+      ...(decompResult.cut ? { note: 'The compressed stream ends before its end: what it held up to there is shown', _cut: true } : {}),
     };
   }
 
@@ -1107,6 +1107,14 @@ class EncodedContentDetector {
     if (EncodedContentDetector._isCompressedClass(classification)) {
       try {
         syntheticDecompFinding = await this._inflateLayer(decoded, classification, depth);
+        // Wrapped hex that took a short last line (`_shortTail`,
+        // base64-hex.js) whose stream does not inflate whole with it: the
+        // stream without that line, when that one does.
+        if ((!syntheticDecompFinding || syntheticDecompFinding._cut) && candidate._shortTail && candidate.type === 'Hex') {
+          const shorter = decoded.subarray(0, decoded.length - (candidate._shortTail >> 1));
+          const whole = await this._inflateLayer(shorter, classification, depth);
+          if (whole && !whole._cut) { syntheticDecompFinding = whole; decoded = shorter; }
+        }
       } catch (_) { /* decompression failed, continue with raw decoded */ } // loupe-allow:silent-catch — the raw decoded layer is kept
     }
 

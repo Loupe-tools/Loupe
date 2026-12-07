@@ -91,12 +91,14 @@ Object.assign(EncodedContentDetector.prototype, {
   //                    accept padding; kept as a param for clarity.)
   //   classify       — fn(rawStripped, matchStart, rawSpan) => candidate
   //                    object or null. Runs all whitelist/entropy checks.
-  //   lastLine       — the shortest last fragment (default 4) when it is
-  //                    a line of its own after a full line of the block
-  //                    (as long as its longest): wrapped hex ends with its
-  //                    last byte, two digits on the last line. A block
-  //                    `classify` refuses with that line is offered again
-  //                    without it.
+  //   lastLine       — the length of a shorter last fragment also taken
+  //                    (the floor is 4) when it is a line of its own after
+  //                    a full line of the block (as long as its longest):
+  //                    wrapped hex ends with its last byte, two digits on
+  //                    the last line. A block `classify` refuses with that
+  //                    line is offered again without it; one it keeps
+  //                    carries `_shortTail` (the line's length), so that a
+  //                    decode the line spoils is tried without it too.
   _scanWrappedBlocks(text, charClass, minFragmentLen, minStrippedLen, paddingAllowed, classify, lastLine) {
     const candidates = [];
     const blockRanges = [];
@@ -166,7 +168,7 @@ Object.assign(EncodedContentDetector.prototype, {
           // full line: a block's lines but its last are as long as its
           // longest.)
           const eol = j >= N || text.charCodeAt(j) === 10 || text.charCodeAt(j) === 13;
-          if (lastLine && runLen >= lastLine && eol && prevRun === widest) { beforeShort = lastFragEnd; strippedLen += runLen; lastFragEnd = j; }
+          if (lastLine && runLen === lastLine && eol && prevRun === widest) { beforeShort = lastFragEnd; strippedLen += runLen; lastFragEnd = j; }
           break;
         }
         strippedLen += runLen;
@@ -192,7 +194,8 @@ Object.assign(EncodedContentDetector.prototype, {
         if (stripped.length >= minStrippedLen &&
             !this._offsetInsideRanges(fragStart, blockRanges)) {
           let cand = classify.call(this, stripped, fragStart, rawSpan);
-          if (!cand && beforeShort >= 0) {
+          if (cand && beforeShort >= 0) cand._shortTail = lastLine;
+          else if (!cand && beforeShort >= 0) {
             // The block without its short last line.
             rawSpan = text.substring(fragStart, beforeShort);
             stripped = this._stripInnerWhitespace(rawSpan);
