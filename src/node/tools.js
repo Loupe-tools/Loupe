@@ -32,7 +32,15 @@ const LoupeTools = (() => {
 
   const PATH = { type: 'string', description: 'The file: an absolute path, or one relative to the first allowed folder.' };
   const ID = (what) => ({ type: 'string', description: what });
-  const INT = (min, max, dflt, what) => ({ type: 'integer', minimum: min, maximum: max, default: dflt, description: what });
+  // An integer argument. Its range is in the description, not in
+  // minimum / maximum: a value outside it is clamped (and the answer says
+  // so), which a client that enforced a published bound would refuse
+  // before sending. `range` is not enumerable, so it is not published.
+  const INT = (min, max, dflt, what) => Object.defineProperty({
+    type: 'integer', default: dflt,
+    description: what + ' From ' + fmtInt(min) + ' to ' + fmtInt(max) + '; a value outside is taken as the nearest.',
+  }, 'range', { value: [min, max], enumerable: false });
+  function fmtInt(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
 
   function create(env) {
     const MD = env.R.LoupeReportMarkdown;
@@ -624,9 +632,10 @@ const LoupeTools = (() => {
 
     // ── Arguments ────────────────────────────────────────────────────────
 
-    // The subset of JSON Schema the tools use: type, enum, minimum,
-    // maximum, minLength, maxLength, items, required, additionalProperties.
-    function validate(schema, args) {
+    // The subset of JSON Schema the tools use: type, enum, minLength,
+    // maxLength, items, required, additionalProperties; and an integer's
+    // `range` (INT), clamped: each clamp is a line on `notes`.
+    function validate(schema, args, notes) {
       const errs = [];
       if (!args || typeof args !== 'object' || Array.isArray(args)) return ['arguments must be an object'];
       for (const k of schema.required || []) if (!(k in args)) errs.push('missing "' + k + '"');
@@ -636,11 +645,17 @@ const LoupeTools = (() => {
         const v = args[k];
         if (s.type === 'string' && typeof v !== 'string') errs.push('"' + k + '" must be a string');
         else if (s.type === 'boolean' && typeof v !== 'boolean') errs.push('"' + k + '" must be true or false');
-        else if (s.type === 'integer' && !(Number.isInteger(v))) errs.push('"' + k + '" must be an integer');
+        else if (s.type === 'integer' && !(typeof v === 'number' && Number.isFinite(v))) errs.push('"' + k + '" must be an integer');
+        else if (s.type === 'integer') {
+          const [lo, hi] = s.range || [-Infinity, Infinity];
+          const n = Math.min(hi, Math.max(lo, Math.round(v)));
+          if (n !== v) {
+            if (notes) notes.push('Took ' + k + ' ' + v + ' as ' + fmtInt(n) + (n === lo && v < lo ? ' (the least it takes)' : n === hi && v > hi ? ' (the most it takes)' : ' (a whole number)') + '.');
+            args[k] = n;
+          }
+        }
         else if (s.type === 'array' && !(Array.isArray(v) && v.every(x => typeof x === 'string'))) errs.push('"' + k + '" must be a list of strings');
         if (s.enum && !s.enum.includes(v)) errs.push('"' + k + '" must be one of ' + s.enum.join(', '));
-        if (typeof v === 'number' && s.minimum != null && v < s.minimum) errs.push('"' + k + '" must be at least ' + s.minimum);
-        if (typeof v === 'number' && s.maximum != null && v > s.maximum) errs.push('"' + k + '" must be at most ' + s.maximum);
         if (typeof v === 'string' && s.minLength != null && v.length < s.minLength) errs.push('"' + k + '" is empty');
         if (typeof v === 'string' && s.maxLength != null && v.length > s.maxLength) errs.push('"' + k + '" is longer than ' + s.maxLength);
       }
@@ -664,11 +679,13 @@ const LoupeTools = (() => {
     // result with a message written for the model, not a protocol error.
     async function call(name, args) {
       const t = TOOLS.find(x => x.name === name);
-      const a = args == null ? {} : args;
-      const errs = validate(t.inputSchema, a);
+      const a = args == null ? {} : (typeof args === 'object' && !Array.isArray(args) ? Object.assign({}, args) : args);
+      const clamped = [];
+      const errs = validate(t.inputSchema, a, clamped);
       if (errs.length) return { text: 'Invalid arguments for ' + name + ': ' + errs.join('; ') + '.', isError: true };
       try {
-        return { text: await t.run(a), isError: false };
+        const text = await t.run(a);
+        return { text: clamped.length ? clamped.join(' ') + '\n\n' + text : text, isError: false };
       } catch (e) {
         if (e instanceof ToolError) return { text: e.message, isError: true };
         env.log('tool ' + name + ' failed: ' + ((e && e.stack) || e));

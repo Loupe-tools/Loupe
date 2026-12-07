@@ -65,7 +65,15 @@ test('handshake, tools/list, ping, and the error paths', { timeout: 120000 }, as
       for (const [k, p] of Object.entries(sc.properties)) {
         assert.ok(['string', 'integer', 'boolean', 'array'].includes(p.type), t.name + '.' + k + ' type');
         assert.ok(typeof p.description === 'string' || k === 'case_sensitive' || k === 'regex', t.name + '.' + k + ' described');
-        if (p.default !== undefined && p.type === 'integer') assert.ok(p.default >= p.minimum && p.default <= p.maximum);
+        if (p.type === 'integer') {
+          // The range is said, not published as a bound a client would
+          // enforce: the server clamps a value outside it.
+          assert.equal(p.minimum, undefined, t.name + '.' + k);
+          const m = /From ([\d,]+) to ([\d,]+); a value outside is taken as the nearest\./.exec(p.description);
+          assert.ok(m, t.name + '.' + k + ' says its range');
+          const [lo, hi] = [m[1], m[2]].map(x => Number(x.replace(/,/g, '')));
+          assert.ok(p.default >= lo && p.default <= hi, t.name + '.' + k + ' default in range');
+        }
         if (p.enum) assert.ok(p.enum.includes(p.default));
       }
       assert.deepEqual(t.annotations, { title: t.title, readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });

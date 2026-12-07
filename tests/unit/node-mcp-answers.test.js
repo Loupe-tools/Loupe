@@ -182,3 +182,20 @@ test('loupe_open counts the indicators and names the first few that are not hash
   const firstNonHash = list.split('\n').find(l => /^\| \w+ \| (?!SHA-256)/.test(l) && !/^\| Severity/.test(l));
   assert.match(firstNonHash, /`93\.184\.216\.34`/);
 });
+
+test('an integer out of range is clamped, and the answer says so', { timeout: 120000 }, async () => {
+  const a = await text('loupe_artifact', { path: 'pe/rcdata-dropper.exe', id: '/', max_chars: 500 });
+  assert.match(a, /^Took max_chars 500 as 2,000 \(the least it takes\)\.\n\n/);
+  assert.ok(a.length <= 2000 + 80);
+  const r = await text('loupe_read', { path: 'pe/dotnet-loader.exe', body: '/@decoded:1#decoded', offset: -5, length: 10 ** 9 });
+  assert.match(r, /^Took offset -5 as 0 \(the least it takes\)\. Took length 1000000000 as 200,000 \(the most it takes\)\./);
+  const s = await text('loupe_search', { path: 'pe/dotnet-loader.exe', query: 'a', limit: 2.6 });
+  assert.match(s, /^Took limit 2\.6 as 3 \(a whole number\)\./);
+  // In range: no line.
+  assert.doesNotMatch(await text('loupe_indicators', { path: 'pe/dotnet-loader.exe', limit: 5 }), /^Took/);
+  // Still refused: not a number at all.
+  const bad = await call('loupe_read', { path: 'pe/dotnet-loader.exe', body: '/#strings', offset: '5' });
+  assert.equal(bad.isError, true);
+  // The published schema has no bound a client would enforce.
+  for (const t of tools.list()) for (const p of Object.values(t.inputSchema.properties)) assert.equal(p.maximum, undefined);
+});
