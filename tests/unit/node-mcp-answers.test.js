@@ -118,3 +118,35 @@ test('a search names what it did not search; a read past the cut says so', { tim
   const end = await text('loupe_read', { path: 'forensics/apache-access-example.log', body: '/#text', offset: 262000, length: 1000 });
   assert.match(end, /This is the end of what the report kept\./);
 });
+
+test('loupe_search pages with offset, and says what each hit is in', { timeout: 300000 }, async () => {
+  // Loupe's rule descriptions are not the file's text: by default they are
+  // not searched, and when asked each hit says whose words it is in.
+  const x = await text('loupe_search', { path: 'office/xlm-macro.xlsm', query: 'EXEC' });
+  assert.match(x, /in the file's text bodies, names, indicators and facts of `\/`: 0 hits/);
+  const all = await text('loupe_search', { path: 'office/xlm-macro.xlsm', query: 'EXEC', in: 'all' });
+  assert.match(all, /: 3 hits/);
+  assert.equal((all.match(/^- Loupe's finding of `\/`: /gm) || []).length, 3);
+  const f = await text('loupe_search', { path: 'office/xlm-macro.xlsm', query: 'EXEC', in: 'findings' });
+  assert.doesNotMatch(f, /Not searched/);
+  // Pages.
+  const p1 = await text('loupe_search', { path: 'forensics/apache-access-example.log', query: 'GET', limit: 2 });
+  const p2 = await text('loupe_search', { path: 'forensics/apache-access-example.log', query: 'GET', limit: 2, offset: 2 });
+  assert.match(p1, /call again with offset 2/);
+  assert.match(p2, /showing from hit 3/);
+  assert.match(p2, /call again with offset 4/);
+  const at = (t) => [...t.matchAll(/at character ([\d,]+)/g)].map(m => m[1]);
+  const both = await text('loupe_search', { path: 'forensics/apache-access-example.log', query: 'GET', limit: 4 });
+  assert.deepEqual(at(p1).concat(at(p2)), at(both));
+  const past = await text('loupe_search', { path: 'forensics/apache-access-example.log', query: 'GET', offset: 100000 });
+  assert.match(past, /Nothing at this offset\./);
+  // Each hit says what it is in.
+  const v = await text('loupe_search', { path: 'pe/dotnet-loader.exe', query: 'dotnet-loader', in: 'values' });
+  assert.match(v, /^- File Path indicator of `\/`: /m);
+  assert.match(v, /^- fact Version info \/ OriginalFilename of `\/`: /m);
+  assert.match(v, /^- name of `\/`: /m);
+  const b = await text('loupe_search', { path: 'pe/dotnet-loader.exe', query: 'a.ps1', in: 'bodies' });
+  assert.match(b, /^- text body `\/@decoded:1#decoded` at character \d+/m);
+  const bad = await call('loupe_search', { path: 'pe/dotnet-loader.exe', query: 'x', in: 'everywhere' });
+  assert.equal(bad.isError, true);
+});

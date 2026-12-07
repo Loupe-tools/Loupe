@@ -309,9 +309,11 @@ test('fencing: hostile names and contents stay file data in every answer', { tim
         const ind = await s.call('loupe_indicators', { path: p, format, include_nicelisted: true, max_chars: 400000 });
         checkFenced(ind.text, p + ' indicators ' + format);
       }
-      const sr = await s.call('loupe_search', { path: p, query: 'PWNED', limit: 500, max_chars: 200000, context: 200 });
-      checkFenced(sr.text, p + ' search');
-      assert.match(sr.text, /hits\./);
+      for (const where of ['file', 'all']) {
+        const sr = await s.call('loupe_search', { path: p, query: 'PWNED', limit: 500, max_chars: 200000, context: 200, in: where });
+        checkFenced(sr.text, p + ' search ' + where);
+        assert.match(sr.text, /hits[.,]/);
+      }
       for (const max of [4000, 64000, 1000000]) {
         checkFenced((await s.call('loupe_summary', { path: p, max_chars: max })).text, p + ' summary');
       }

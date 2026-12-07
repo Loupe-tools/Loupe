@@ -417,11 +417,13 @@ const LoupeTools = (() => {
       {
         name: 'loupe_search',
         title: 'Find text in a report',
-        description: 'Find where a string (or, with regex, a JavaScript regular expression) occurs in the text Loupe '
-          + 'holds for an opened file: bodies (sources, decoded payloads, message and document text), names, '
-          + 'indicator values, findings and facts. Each hit gives the id and the character offset, ready for '
-          + 'loupe_read or loupe_artifact. The answer names the text it could not search (bodies the report cut or did '
-          + 'not keep, files with no text body). Case-insensitive unless asked.',
+        description: 'Find where a string (or, with regex, a JavaScript regular expression) occurs in what Loupe holds '
+          + 'for a file. `in` says where: "file" (default) is everything taken from the file: its text bodies (sources, '
+          + 'decoded payloads, message and document text) and its names, indicator values and facts; "bodies" and '
+          + '"values" are either part; "findings" is Loupe\'s own finding text (rule descriptions), which is not the '
+          + 'file\'s; "all" is both. Each hit says which it is in and gives the id and the character offset, ready for '
+          + 'loupe_read or loupe_artifact; every hit is counted, several on one line too. The answer names the text it '
+          + 'could not search (bodies the report cut or did not keep, files with no text body). Case-insensitive unless asked.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -429,9 +431,11 @@ const LoupeTools = (() => {
             query: { type: 'string', minLength: 1, maxLength: 1000, description: 'What to find.' },
             regex: { type: 'boolean', default: false, description: 'Treat query as a regular expression.' },
             case_sensitive: { type: 'boolean', default: false },
+            in: { type: 'string', enum: ['file', 'bodies', 'values', 'findings', 'all'], default: 'file', description: 'Where to look: "file" (bodies and values, the file\'s own data), "bodies", "values" (names, indicators, facts), "findings" (Loupe\'s finding text), "all".' },
             id: Object.assign(ID('Search only this artifact and what it holds; "/" (default) is the whole file.'), { default: '/' }),
             context: INT(0, 400, 60, 'Characters of context on each side of a hit.'),
-            limit: INT(1, 500, 30, 'At most this many hits.'),
+            offset: INT(0, 1e6, 0, 'Skip this many hits (for the next page).'),
+            limit: INT(1, 2000, 30, 'At most this many hits.'),
             max_chars: INT(2000, 200000, 12000, 'Size of the answer in characters; hits past it are left out (and counted).'),
           },
           required: ['path', 'query'],
@@ -441,6 +445,12 @@ const LoupeTools = (() => {
           const { ent, report, notes } = await reportOf(args);
           const r = resolveId(report, args.id, 'artifact');
           const ids = index(report);
+          const scope = args.in || 'file';
+          const want = {
+            bodies: scope === 'file' || scope === 'bodies' || scope === 'all',
+            values: scope === 'file' || scope === 'values' || scope === 'all',
+            findings: scope === 'findings' || scope === 'all',
+          };
           const texts = [];
           const where = new Map();
           const add = (key, text, label) => {
@@ -449,37 +459,44 @@ const LoupeTools = (() => {
             texts.push({ key, text });
           };
           const visit = (n) => {
-            for (const b of n.bodies) add('b ' + b.id, report.bodies[b.id], { body: b.id });
-            add('n ' + n.id, n.name, { node: n.id, field: 'name' });
-            if (n.path && n.path !== n.name) add('p ' + n.id, n.path, { node: n.id, field: 'path' });
-            n.detections.forEach((d, i) => add('d ' + n.id + ' ' + i, d.text, { node: n.id, field: 'finding' }));
-            n.indicators.forEach((x, i) => add('i ' + n.id + ' ' + i, x.value, { node: n.id, field: x.type + ' indicator' }));
-            n.facts.forEach((g, gi) => {
-              if (g.kind === 'fields') g.fields.forEach((f, i) => add('f ' + n.id + ' ' + gi + ' ' + i, typeof f.value === 'string' ? f.value : null, { node: n.id, field: g.title + ' / ' + f.key }));
-              if (g.kind === 'list') g.items.forEach((v, i) => add('l ' + n.id + ' ' + gi + ' ' + i, typeof v === 'string' ? v : null, { node: n.id, field: g.title }));
-              if (g.kind === 'table') g.rows.forEach((row, ri) => row.forEach((v, ci) => add('t ' + n.id + ' ' + gi + ' ' + ri + ' ' + ci, typeof v === 'string' ? v : null, { node: n.id, field: g.title + ' / ' + g.columns[ci] })));
-            });
+            if (want.bodies) for (const b of n.bodies) add('b ' + b.id, report.bodies[b.id], { body: b.id });
+            if (want.values) {
+              add('n ' + n.id, n.name, { node: n.id, field: 'name' });
+              if (n.path && n.path !== n.name) add('p ' + n.id, n.path, { node: n.id, field: 'path' });
+              n.indicators.forEach((x, i) => add('i ' + n.id + ' ' + i, x.value, { node: n.id, field: x.type + ' indicator' }));
+              n.facts.forEach((g, gi) => {
+                if (g.kind === 'fields') g.fields.forEach((f, i) => add('f ' + n.id + ' ' + gi + ' ' + i, typeof f.value === 'string' ? f.value : null, { node: n.id, field: 'fact ' + g.title + ' / ' + f.key }));
+                if (g.kind === 'list') g.items.forEach((v, i) => add('l ' + n.id + ' ' + gi + ' ' + i, typeof v === 'string' ? v : null, { node: n.id, field: 'fact ' + g.title }));
+                if (g.kind === 'table') g.rows.forEach((row, ri) => row.forEach((v, ci) => add('t ' + n.id + ' ' + gi + ' ' + ri + ' ' + ci, typeof v === 'string' ? v : null, { node: n.id, field: 'fact ' + g.title + ' / ' + g.columns[ci] })));
+              });
+            }
+            if (want.findings) n.detections.forEach((d, i) => add('d ' + n.id + ' ' + i, d.text, { node: n.id, field: 'Loupe\'s finding', loupe: true }));
             n.children.forEach(visit);
           };
           visit(ids.get(r.id));
           const limit = args.limit || 30;
+          const skip = args.offset || 0;
           const ctx = args.context == null ? 60 : args.context;
           let res;
           try {
-            res = await analyser.search({ pattern: args.query, regex: !!args.regex, caseSensitive: !!args.case_sensitive, texts, limit });
+            res = await analyser.search({ pattern: args.query, regex: !!args.regex, caseSensitive: !!args.case_sensitive, texts, limit, skip });
           } catch (e) {
             if (e instanceof LoupeAnalyser.AnalysisError) throw new ToolError(e.message);
             throw e;
           }
           if (res.error) throw new ToolError('The pattern was refused: ' + plain(res.error) + '.');
-          const gap = V.coverageText(V.coverage(report, r.id), 'searched');
+          const cov = want.bodies ? V.coverage(report, r.id) : { cut: [], gone: [], none: [] };
+          const gap = V.coverageText(cov, 'searched');
           const pre = head(ent, notes) + (r.note ? r.note + '\n\n' : '');
           let room = (args.max_chars || 12000) - pre.length - 600 - args.query.length - gap.length;
           const out = [pre];
-          out.push('**Search** for ' + code(args.query) + (args.regex ? ' (regular expression)' : '') + ' in ' + code(r.id)
-            + (r.id === '/' ? '' : ' and what it holds') + ': ' + num(res.total) + ' hit' + (res.total === 1 ? '' : 's')
+          const inWords = { file: 'the file\'s text bodies, names, indicators and facts', bodies: 'the file\'s text bodies',
+            values: 'the file\'s names, indicators and facts', findings: 'Loupe\'s finding text', all: 'the file\'s text bodies, names, indicators and facts, and Loupe\'s finding text' };
+          out.push('**Search** for ' + code(args.query) + (args.regex ? ' (regular expression)' : '') + ' in ' + inWords[scope]
+            + ' of ' + code(r.id) + (r.id === '/' ? '' : ' and what it holds') + ': ' + num(res.total) + ' hit' + (res.total === 1 ? '' : 's')
             + (res.cut ? ' (the count stopped early; there may be more)' : '')
-            + (gap ? ', in the text the report holds (see Not searched)' : '') + '.');
+            + (gap ? ', in the text the report holds (see Not searched)' : '')
+            + (skip && res.hits.length ? '; showing from hit ' + num(skip + 1) : '') + '.');
           const lines = [];
           for (const h of res.hits) {
             const w = where.get(h.key);
@@ -491,18 +508,19 @@ const LoupeTools = (() => {
             if (w.label.body) {
               let line = 1;
               for (let i = 0; i < h.offset; i++) if (t.charCodeAt(i) === 10) line++;
-              item = '- ' + code(w.label.body) + ' at character ' + num(h.offset) + ' (line ' + num(line) + '): ' + code(snip, { max: 2 * ctx + 400 });
+              item = '- text body ' + code(w.label.body) + ' at character ' + num(h.offset) + ' (line ' + num(line) + '): ' + code(snip, { max: 2 * ctx + 400 });
             } else {
-              item = '- ' + code(w.label.node) + ', ' + plain(w.label.field) + ': ' + code(snip, { max: 2 * ctx + 400 });
+              item = '- ' + plain(w.label.field) + ' of ' + code(w.label.node) + ': ' + code(snip, { max: 2 * ctx + 400 });
             }
             if (item.length + 1 > room) break;
             room -= item.length + 1;
             lines.push(item);
           }
           if (lines.length) out.push(lines.join('\n'));
-          if (res.total > lines.length) {
-            out.push('**Left out:** ' + num(res.total - lines.length) + ' more hit' + (res.total - lines.length === 1 ? '' : 's')
-              + '; raise limit or max_chars, or narrow with id.');
+          else if (res.total && skip >= res.total) out.push('Nothing at this offset.');
+          if (res.total > skip + lines.length) {
+            out.push('**Left out:** ' + num(res.total - skip - lines.length) + ' more hit' + (res.total - skip - lines.length === 1 ? '' : 's')
+              + ': call again with offset ' + num(skip + lines.length) + ', or narrow with id or in.');
           }
           if (gap) out.push(gap);
           if (res.warning) out.push('Note on the pattern: ' + plain(res.warning) + '.');
