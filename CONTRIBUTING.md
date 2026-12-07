@@ -1674,7 +1674,7 @@ Authenticode reader read its certificates (`pe.certificates`), to its
 SignedData's DER length; walked from its start, eight bytes whose
 length fits and whose revision and type read are an entry's header, and
 anywhere else both readings are listed, with no look at the content: the
-rest of the table from there (at the first 32 such places where the walk
+rest of the table from there (at the first 4 such places where the walk
 goes on, and where it ends) and what follows the eight bytes; a symbol table whose records read as records and the strings they
 refer to, a Mach-O code signature as far as Loupe's code-signature
 reader reads it: its SuperBlob header and index, each blob's header, a

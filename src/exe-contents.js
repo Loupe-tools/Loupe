@@ -431,8 +431,11 @@ const ExeContents = (() => {
   //     say: one piece, and a length field that is a file's magic, such
   //     as gzip's, leaves the file after it whole).
   // At most CERT_DOUBT_MAX places in doubt where the walk goes on get the
-  // first reading (each is the rest of the table, so they overlap); the
-  // walk counts the others (`doubtCapped`), and they are said. The place
+  // first reading: each is the rest of the table, they overlap, and the
+  // contents scan analyses each as a file of its own, so they cost it up
+  // to that many times the table (four 16 MiB readings of one table take
+  // the Node build about 10 s). The walk counts the others
+  // (`doubtCapped`), and they are said. The place
   // that ends the walk always gets it (one piece more). The walk reads at
   // most CERT_ENTRIES_MAX places; the rest of the table, less the next 8
   // bytes, is then one piece (`past`), the walk's end is said (`capped`),
@@ -441,7 +444,7 @@ const ExeContents = (() => {
   // { cuts, stuffed, headers, unsigned, raw, past: [[s, e], …], capped,
   // doubtCapped }.
   const CERT_ENTRIES_MAX = 4096;
-  const CERT_DOUBT_MAX = 32;
+  const CERT_DOUBT_MAX = 4;
   const CERT_HEADER = 'the header of a certificate entry no signature was read from';
   function signature(bytes, pe) {
     const out = { cuts: [], stuffed: [], headers: [], unsigned: [], raw: [], past: [], capped: 0, doubtCapped: 0 };

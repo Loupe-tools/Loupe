@@ -499,13 +499,13 @@ test('certificate table: a file whose head reads as a revision and type, with a 
   await carriesBytes(P.pe({ cert: Buffer.concat([sig, pe]) }).bytes, 'pe-doshdr.exe', pe, 'dropper-doshdr.exe');
 });
 
-test('certificate table: past 32 places in doubt the rest of the table is not read from each, said; the place that ends the walk still is', async () => {
+test('certificate table: past 4 places in doubt the rest of the table is not read from each, said; the place that ends the walk still is', async () => {
   const sig = P.winCert(P.realSignature());
   const parts = [sig];
   for (let i = 0; i < 40; i++) parts.push(entry(16, 0, 0, Buffer.alloc(8, 0x2A)));
   parts.push(read(IQY));
   const { root } = await carries(P.pe({ cert: Buffer.concat(parts) }).bytes, 'doubt-cap.exe', IQY);
-  assert.ok(rows(root).some(r => /more than 32 places in the certificate table where no entry's header reads/.test(r)), rows(root).join(' | '));
+  assert.ok(rows(root).some(r => /more than 4 places in the certificate table where no entry's header reads/.test(r)), rows(root).join(' | '));
 });
 
 test('Mach-O: a name in a load command is covered as far as Loupe\'s reader reads it, and only for the kinds whose name it reads', async () => {
