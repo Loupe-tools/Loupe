@@ -235,11 +235,33 @@ const LoupeReportMarkdown = (() => {
     return WORD[t] || t;
   }
 
-  // One driver as a sentence fragment, Loupe's words plain, the file's in code.
-  function driverPhrase(d) {
+  // An indicator a driver is (an analyser rated a URL, a path, … above
+  // the default for its type, and that row set the tier): by its value.
+  function indicatorAt(d, idx) {
+    if (!d || d.source !== 'finding' || !idx) return null;
+    if (!idx.indicatorByValue) {
+      idx.indicatorByValue = new Map();
+      for (const e of idx.order) {
+        for (const r of e.node.indicators) {
+          const v = String(r.value == null ? '' : r.value).trim();
+          if (v && !idx.indicatorByValue.has(v)) idx.indicatorByValue.set(v, r);
+        }
+      }
+    }
+    return idx.indicatorByValue.get(String(d.label || '').trim()) || null;
+  }
+
+  // One driver as a sentence fragment, Loupe's words plain, the file's in
+  // code: what was found, then the value.
+  function driverPhrase(d, idx) {
     if (d.source === 'yara') {
       const what = d.detail ? plain(d.detail, 400) : 'a YARA rule matched';
       return what + ' (YARA rule ' + ident(d.label) + ')';
+    }
+    const ind = indicatorAt(d, idx);
+    if (ind) {
+      return 'a ' + plain(ind.type) + ' the format\'s analyser rates ' + plain(d.severity || ind.severity)
+        + (ind.note ? ' (' + code(ind.note, { max: 120 }) + ')' : '') + ': ' + code(d.label, { max: 400 });
     }
     return code(d.label, { max: 400 });
   }
@@ -836,9 +858,11 @@ const LoupeReportMarkdown = (() => {
         if (shown >= WHY_MAX) break;
         if (d.source === 'yara' && innerRules.has(d.label)) { merged++; continue; }
         if ((d.source === 'finding' || d.source === 'reason') && said.some(x => mirrors(d.label, x))) { merged++; continue; }
+        // An indicator a reason already shown names.
+        if (indicatorAt(d, idx) && String(d.label).length >= 3 && said.some(x => String(x).includes(String(d.label)))) { merged++; continue; }
         if (d.source === 'finding' || d.source === 'reason') said.push(d.label);
         const { leaf, hops } = followDriver(d, idx);
-        let s = '- **' + leaf.severity + '**: ' + driverPhrase(leaf);
+        let s = '- **' + leaf.severity + '**: ' + driverPhrase(leaf, idx);
         // Where: the part it came from (a decoded layer, an object), in
         // the member it came from, inside the containers above it.
         const part = leaf.source !== 'inner' && leaf.node && idx.byId.has(leaf.node) ? idx.byId.get(leaf.node).node : null;
@@ -885,7 +909,7 @@ const LoupeReportMarkdown = (() => {
     if (n.id !== '/' && sizeText(n)) s += ' — ' + sizeText(n);
     // What set a member's verdict, followed down to where it was found.
     if (n.id !== '/' && n.verdict && n.verdict.drivers.length && rankOf(n.verdict.tier) >= RANK.medium) {
-      s += ': ' + driverPhrase(followDriver(n.verdict.drivers[0], idx).leaf);
+      s += ': ' + driverPhrase(followDriver(n.verdict.drivers[0], idx).leaf, idx);
     }
     if (n.truncated && n.truncated.children) s += ' — ' + plural(n.truncated.children, 'more item') + ' not in the report';
     return s;

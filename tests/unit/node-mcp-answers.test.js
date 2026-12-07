@@ -397,3 +397,32 @@ test('no line names a body, an id or a step the report cannot serve', { timeout:
   const desc = tools.list().find(x => x.name === 'loupe_indicators').inputSchema.properties.deep.description;
   assert.match(desc, /false: the artifact and its own parts only/);
 });
+
+// The rows of the Why list.
+function whyRows(t) {
+  const why = t.slice(t.indexOf('**Why**'), t.indexOf('## What is inside'));
+  return why.split('\n').filter(l => /^- \*\*(critical|high|medium|low|info)\*\*: /.test(l));
+}
+
+test('a reason is a sentence: every Why row says what was found before the value', { timeout: 300000 }, async () => {
+  const iso = await text('loupe_open', { path: 'archives/example.iso' });
+  assert.match(iso, /- \*\*high\*\*: a File Path the format's analyser rates high: `AUTORUN\.BAT`/);
+  const ics = await text('loupe_open', { path: 'email/meeting-invite.ics' });
+  assert.match(ics, /- \*\*medium\*\*: a URL the format's analyser rates medium \(`ICS location`\): `https:\/\/login\.example\.invalid\/owa\/meeting\/join\?id=4471`/);
+  const zip = ZD.zip([['/abs.txt', 'x\n', { store: true }], ['\u202Etxt.exe', 'y\n', { store: true }], ['ok.txt', 'z\n', { store: true }]]);
+  const weird = await madeText('loupe_open', 'weird.zip', zip);
+  for (const t of [iso, ics, weird, await text('loupe_open', { path: 'macos-system/postinstall.pkg' })]) {
+    const rows = whyRows(t);
+    assert.ok(rows.length, 'a Why list');
+    // A bare value: one code span of one word, nothing said of it.
+    for (const r of rows) assert.doesNotMatch(r, /^- \*\*\w+\*\*: (`+)[^ `]*\1$/, 'a bare value: ' + r);
+  }
+  // A value a reason above already names is not a reason of its own.
+  assert.doesNotMatch(weird, /^- \*\*high\*\*: a File Path [^\n]*`\/abs\.txt`$/m);
+  // The evidence for a rule on environment-variable paths can be found.
+  const lnk = await text('loupe_search', { path: 'windows-scripts/example.lnk', query: '%SystemRoot%' });
+  assert.match(lnk, /: [1-9]\d* hits?/);
+  // A risk-reason table has no column that nothing fills.
+  const msi = await text('loupe_artifact', { path: 'windows-installers/script-custom-action.msi', id: '/', max_chars: 40000 });
+  assert.match(msi, /\*\*Risk reasons\*\* \(\d+ rows\)\n\n\| Reason \| Severity \|\n/);
+});
