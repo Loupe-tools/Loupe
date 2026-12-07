@@ -93,6 +93,10 @@ How a file travels from drop to sidebar, and the machinery around that path. Sta
 - [Vendored library (new or upgrade)](wiki/dev/adding-things.md#vendored-library-new-or-upgrade)
 - [Security-relevant default (CSP / parser limits / sandbox flags)](wiki/dev/adding-things.md#security-relevant-default-csp--parser-limits--sandbox-flags)
 
+## Writing docs
+
+[Writing docs](wiki/dev/writing-docs.md): how to write a page of the wiki so that a person can read it, and the limits the `doc-size` gate enforces.
+
 ## How to Contribute
 
 Fork → edit `src/` → `python make.py` → smoke-test the rebuilt

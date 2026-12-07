@@ -2,149 +2,109 @@
 
 [Loupe wiki](../README.md) › [CONTRIBUTING.md](../../CONTRIBUTING.md)
 
-The path a file takes from drop to sidebar, who mutates what, and the
-cross-cutting contracts that hold it together. Prescriptive renderer
-rules live in [Renderer Contract](renderer-contract.md).
+How a file travels from the drop to the sidebar, and the contracts a change to that path must keep. A renderer is the class that reads one format and builds its view; its own rules are in the [Renderer contract](renderer-contract.md).
 
 ## Signal chain (ingress → render → sidebar)
 
 ```mermaid
 flowchart TD
-    subgraph INGRESS["File ingress"]
-        A1[Drop zone]
-        A2[File picker]
-        A3["iframe drag-shield<br/>loupe-drop CustomEvent"]
-        A1 --> H[App._handleFiles]
-        A2 --> H
-        A3 --> H
-    end
-
-    H --> L["App._loadFile<br/>(file, prefetchedBuffer?)"]
-    L --> RB[FileReader.readAsArrayBuffer]
-    RB --> SNIFF{Timeline<br/>3-probe sniff?}
-
-    SNIFF -- "CSV / TSV / EVTX / SQLite" --> TL["Timeline route<br/>src/app/timeline/"]
-    SNIFF -- other --> RR2["RenderRoute.run<br/>src/render-route.js"]
-    RR2 --> RR[RendererRegistry.dispatch]
-    RR --> DT[_rendererDispatch table]
-
-    DT --> RD["Renderer.render(file, buf, app)"]
-    RD --> SE2["Mutate app.findings:<br/>{risk, externalRefs[],<br/>interestingStrings[],<br/>metadata, ...}"]
-    RD --> SE3["Optionally stamp<br/>app.currentResult.yaraBuffer<br/>app.currentResult.binary"]
-    RD --> SE4["Set container._rawText<br/>(LF-normalised)"]
-    RD --> SE5["pushIOC(findings, {type:IOC.X, value, severity})"]
-
-    SE2 --> SBR[App._renderSidebar]
-    SE5 --> SBR
-    SBR --> YARA["App._autoYaraScan()<br/>worker; main-thread fallback"]
-
-    subgraph DRILL["Drill-down (recursive)"]
-        D1[archive-tree row click] --> DEV[open-inner-file CustomEvent]
-        D2[binary-overlay re-dispatch] --> DEV
-        D3["encoded-content-detector<br/>decoded blob"] --> D3a[synthetic File]
-        DEV --> OIF["App.openInnerFile<br/>(push nav frame, re-enter _loadFile)"]
-        D3a --> OIF
-        OIF --> RR
-    end
-
-    SBR --> CTF[Click-to-focus<br/>app-sidebar-focus.js]
-    CTF --> CTFs[String search inside<br/>container._rawText]
+    drop["Drop or file picker"] --> sort["Sort what arrived<br/>App._handleFiles"]
+    sort --> load["Load one file<br/>App._loadFile"]
+    load -- "a log or a table" --> timeline["Timeline view"]
+    load -- "anything else" --> route["Detect the format,<br/>run its renderer<br/>RenderRoute.run"]
+    route --> sweep["Sweep the text<br/>for indicators"]
+    sweep --> sidebar["Paint the sidebar<br/>App._renderSidebar"]
+    sidebar --> after["YARA results,<br/>files inside"]
+    sidebar -. "a file inside is opened<br/>App.openInnerFile" .-> load
 ```
+
+| Step | Code | Detail |
+|---|---|---|
+| Sort, then load one file | `src/app/app-core.js`, `src/app/app-load.js` | [Workspace](workspace-and-scratchpad.md#workspace) |
+| Timeline view | `src/app/timeline/` | [Timeline](../features/timeline.md) |
+| Detect the format, run the renderer | `src/render-route.js`, `src/renderer-registry.js`, `src/renderers/` | [Renderer contract](renderer-contract.md) |
+| Sweep the text | `App._loadFile`, after the renderer returns | [IOC conventions](ioc-conventions.md), [Encoded content](encoded-content-pipeline.md) |
+| YARA | `App._autoYaraScan` in `src/app/app-yara.js` | [Workers and YARA](workers-and-yara.md) |
+| Scan the files inside | `App._innerScanKick` in `src/app/app-inner-scan.js` | [The contents scan](contents-scan.md) |
+
+What the diagram leaves out:
+
+- Pasted content skips the sorting step: `_loadPastePayload` calls `_loadFile` directly.
+- `_loadFile` asks the workspace first (`_workspaceBeforeLoad`): a file that is already open is shown again, not loaded twice.
+- The Timeline is a view. It never reaches `RenderRoute.run`; the contents scan analyses its files.
+- A renderer that throws, runs past 30 s, or gets a file over its size cap is replaced by the plain-text view, and the analysis is marked incomplete ([Parser limits](../security/parser-limits.md)).
 
 ## UI design system
 
-- **Tokens.** Every colour, radius, shadow, and font comes from the
-  variables at the top of `src/styles/core.css` (`:root` = light,
-  `body.dark` = dark). Theme files in `src/styles/themes/` declare
-  tokens only; component rules never hard-code a theme colour.
-- **Icons.** Stroke icons live in `src/icons.json`. `scripts/build.py`
-  inlines them into the HTML shell (`icon('name')`) and exposes them to
-  the app as `LOUPE_ICONS`; use `loupeIcon(name)` / `loupeIconSvg(name)`
-  from `src/icons.js` at runtime. Chrome (toolbar, menus, dialogs,
-  section headers) uses these, not emoji.
-- **Logo.** `scripts/build/ui_assets.py` draws the logo, favicon, and
-  `screenshots/logo.svg` from one definition.
-- **Screenshots.** `LOUPE_SCREENSHOTS=1 python3 scripts/run_tests_e2e.py
-  tests/explore/screenshots.spec.ts` regenerates `screenshots/`.
+| What | Where | Rule |
+|---|---|---|
+| Colours, radii, shadows, fonts | Variables at the top of `src/styles/core.css`: `:root` is light, `body.dark` is dark | A component rule never hard-codes a theme colour. |
+| Themes | `src/styles/themes/` | A theme file sets variables and nothing else ([Theme](adding-things.md#theme)). |
+| Icons | `src/icons.json` | The toolbar, menus, dialogs and section headers use these icons, not emoji. |
+| Logo | `scripts/build/ui_assets.py` | One definition draws the logo, the favicon and `screenshots/logo.svg`. |
+
+- An icon in the page shell that `scripts/build.py` writes: `icon('name')`.
+- An icon at run time: `loupeIcon(name)` or `loupeIconSvg(name)` from `src/icons.js`.
+- To regenerate `screenshots/`: `LOUPE_SCREENSHOTS=1 python3 scripts/run_tests_e2e.py tests/explore/screenshots.spec.ts`
 
 ## Render-epoch contract
 
-`app._renderEpoch` is a monotonic counter fencing each renderer
-dispatch from late writes by an earlier one. Renderers mutate
-`app.findings` / `app.currentResult` **in place**, so without it a
-hung renderer past the watchdog paints over a fallback view's state.
+Renderers write into `app.findings` and `app.currentResult` in place. Without a fence, one that is still running after the user has moved on would write into the next file's results.
 
-`App._setRenderResult(result)` (`src/app/app-load.js`) is the only
-bumper of `_renderEpoch`; `_loadFile` threads the new value into
-`RenderRoute.run(file, buf, app, null, epoch)`. On fallback (watchdog
-timeout / size-cap / thrown error), `RenderRoute._orphanInFlight`
-freezes old findings, swaps in fresh empties, and **does not** bump
-the epoch — the only sanctioned write to `currentResult` outside
-`_setRenderResult`. Before stamping the final result, `run()`
-compares captured `epoch !== app._renderEpoch` and returns
-`{_superseded: true}` if a newer dispatch has won; `_loadFile`
-early-returns on the sentinel.
+The fence is `app._renderEpoch`, a counter that goes up each time the shown result is replaced. Work started under an older number is dropped.
 
 ```mermaid
 flowchart TD
-    Caller["App._loadFile<br/>App._restoreNavFrame<br/>App._clearFile"]
-    SRR["App._setRenderResult(result)<br/>++_renderEpoch<br/>swap currentResult"]
-    Run["RenderRoute.run(file, buf, app, null, epoch)"]
-    PW["ParserWatchdog.run({timeout, name})<br/>parks AbortSignal on _activeSignal"]
-    Renderer["renderer.render(file, buf, app)<br/>throwIfAborted() in outer loops"]
-
-    Caller -->|"new epoch"| SRR
-    SRR --> Run
-    Run --> PW
-    PW --> Renderer
-
-    Renderer -->|"resolves"| Check{"epoch ===<br/>app._renderEpoch ?"}
-    Check -- yes --> OK["Object.freeze(findings)<br/>stamp final RenderResult"]
-    Check -- no --> SUP["return { _superseded: true }<br/>_loadFile early-returns"]
-
-    Renderer -->|"AbortError /<br/>watchdog timeout /<br/>thrown error"| Orphan["RenderRoute._orphanInFlight(app, buf)<br/>freeze old findings<br/>swap fresh findings + currentResult<br/>(epoch NOT bumped)"]
-    Orphan --> PT["fall back to PlainTextRenderer"]
+    set["The shown result is replaced:<br/>epoch + 1<br/>App._setRenderResult"] --> run["RenderRoute.run<br/>gets the new epoch"]
+    run -- "the renderer returns" --> same["Is the epoch<br/>still the same?"]
+    run -- "it throws, times out,<br/>or the file is over its cap" --> orphan["Plain-text fallback,<br/>same epoch<br/>_orphanInFlight"]
+    orphan --> same
+    same -- yes --> shown["The result is shown"]
+    same -- no --> dropped["The result is dropped<br/>_superseded: true"]
 ```
 
-**What signal-aware renderers must do** (PE / ELF / Mach-O / EVTX /
-encoded-content long-running loops): call `throwIfAborted()` (defined
-in `src/constants.js`) at the top of each outer parse loop. For tight
-inner loops with large cardinality, amortise:
+1. **Only `App._setRenderResult(result)` raises `_renderEpoch`** (`src/app/app-load.js`). It replaces `app.currentResult` in the same step and returns the new epoch.
+2. **Every path that replaces the shown result calls it**: a load (`_loadFile`), Back (`_restoreNavFrame`), closing a file (`_clearFile`).
+3. **Hand the epoch on**: `RenderRoute.run(file, buf, app, null, epoch)`. `run` reads it and never raises it.
+4. **A superseded result is never painted.** Before its final writes `run` compares the epochs and returns `{ _superseded: true }` if a newer one exists; `_loadFile` then returns at once.
+5. **`RenderRoute._orphanInFlight` must not raise the epoch** (`src/render-route.js`), or the plain-text fallback looks superseded and the page stays blank. It is the only other code that may replace `app.currentResult`.
+6. **A renderer that works through a worker** notes `app._renderEpoch` when it posts the job, and drops a reply that arrives under a different epoch.
 
-```js
-if ((i & 0xFF) === 0) throwIfAborted();
-```
+### Long-running renderers
 
-**Never** poll per-byte. Worker-driven renderers should additionally
-capture `app._renderEpoch` at job-dispatch time and discard any
-`onmessage` payload whose captured epoch differs from the live one.
+A renderer has 30 s (`PARSER_LIMITS.RENDERER_TIMEOUT_MS`). The watchdog (`src/parser-watchdog.js`) then aborts its signal, and the next `throwIfAborted()` (`src/constants.js`) throws. Code with long loops (the PE, ELF, Mach-O and EVTX renderers, the encoded-content decoders) must poll it:
+
+1. Call `throwIfAborted()` at the top of each outer parse loop.
+2. In a tight inner loop with many passes, poll once in 256 passes: `if ((i & 0xFF) === 0) throwIfAborted();`
+3. **Never** poll per byte.
 
 ## Drill-down: the `open-inner-file` event protocol
 
-Recursive dispatch flows through a single bubbling `CustomEvent`
-named `open-inner-file` (`event.detail` is the synthetic `File`;
-optional `_prefetchedBuffer` skips a re-read). `App.openInnerFile`
-listens at the shell, pushes a nav frame, and re-enters `_loadFile`.
-Container renderers call `_wireInnerFileListener(docEl, parentName)`
-on their returned `docEl`. The encoded-content sidebar's
-`_drillDownToSynthetic` calls `openInnerFile` directly.
+A file inside another (an archive entry, an attachment, a decoded payload) is opened like a dropped file, with a breadcrumb back. These loads go through `App.openInnerFile` (`src/app/app-load.js`).
+
+1. **From a view, send the event.** It bubbles, and its `detail` is the `File` to open, real or synthetic:
+
+   ```js
+   el.dispatchEvent(new CustomEvent('open-inner-file', { bubbles: true, detail: file }));
+   ```
+
+2. **Bytes already in memory:** set `_prefetchedBuffer` on that `File`, and it is not read a second time.
+3. **The format's dispatch handler must listen.** It calls `this._wireInnerFileListener(docEl, file.name)`: set `wireInner: true` in `src/renderer-dispatch-factory.js`, or call it by hand in `_rendererDispatch` (`src/app/app-load.js`).
+4. **From `App` code, call `this.openInnerFile(file, buf, ctx)` directly**, as the sidebar's `_drillDownToSynthetic` does.
+5. **A drill-down loads with `{ drill: true }`.** `openInnerFile` pushes a nav frame (the breadcrumb back) and calls `_loadFile(file, buf, { drill: true })`; without that option the load adds a [workspace](workspace-and-scratchpad.md#workspace) entry.
 
 ## Iframe sandbox helper
 
-`src/sandbox-preview.js` is the single source of truth for the
-sandboxed-iframe + overlay-drag-shield recipe used by `html-renderer`
-and `svg-renderer`. `window.SandboxPreview.create({html, …})` returns
-`{iframe, dragShield}` unmounted — append iframe first, drag shield
-second, into the same `position: relative` container.
+HTML and SVG from a file are previewed in an iframe that runs no script and loads nothing from the network. `SandboxPreview.create()` in `src/sandbox-preview.js` is the only way to make one.
 
-Pinned defaults (don't drift between renderers):
+1. **Call `SandboxPreview.create({ html, … })`.** Never build the `<iframe>` by hand.
+2. **Mount what it returns.** `{ iframe, dragShield }` come back unmounted: append the iframe first and the drag shield second, into the same `position: relative` container.
+3. **Keep the two defaults below**, so that they do not drift between renderers.
 
-- `DEFAULT_INNER_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:"`
-- `iframe.sandbox = 'allow-same-origin'` (parent can call
-  `iframe.contentWindow.scrollBy(…)`; inner content stays scriptless
-  via the inner CSP).
-- Drag-drop re-dispatches as `loupe-dragenter` / `loupe-dragleave` /
-  `loupe-drop` CustomEvents on `window`.
+| Default | Value | What it gives |
+|---|---|---|
+| Inner CSP (`DEFAULT_INNER_CSP`) | `default-src 'none'; style-src 'unsafe-inline'; img-src data:` | No script and no network; only inline styles and `data:` images |
+| `iframe.sandbox` | `allow-same-origin` | The page can scroll the preview (`iframe.contentWindow.scrollBy`); the inner CSP keeps the content scriptless |
 
-`build.py` loads `sandbox-preview.js` before HTML/SVG renderers so
-`window.SandboxPreview` exists at render time.
+- The drag shield is a `<div>` that covers the iframe and takes its wheel, touch and drag events.
+- With `forwardDragDrop: true`, a file dragged over the shield reaches the app as `loupe-dragenter`, `loupe-dragleave` and `loupe-drop` events on `window`.

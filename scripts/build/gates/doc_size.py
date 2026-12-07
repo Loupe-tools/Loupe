@@ -1,8 +1,10 @@
-"""Doc size gate: a front page stays a front page, an index an index.
+"""Doc size gate: a front page stays a front page, an index an index, and
+a page of the wiki stays readable.
 
 ``DOC_CAPS`` lists the docs that are capped and their two numbers: the
 size of the file in bytes, and the words in any one block (a bullet, a
-paragraph, a caption, a table cell or a heading). Words are counted as a
+paragraph, a caption, a table cell or a heading). A row whose path holds
+a ``*`` caps every file it matches. Words are counted as a
 reader of the rendered page meets them: link targets, images, HTML tags,
 HTML comments and fenced code do not count. A word is a run between
 spaces that holds a letter or a digit.
@@ -15,6 +17,7 @@ To cap another doc, add a row. Standard library only, one pass per file.
 """
 from __future__ import annotations
 
+import glob
 import html
 import os
 import re
@@ -24,10 +27,11 @@ _REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.
 
 
 class DocCap(NamedTuple):
-    path: str                    # relative to the repository root
+    path: str                    # relative to the repository root; with a "*", every file it matches
     max_bytes: Optional[int]     # size of the file; None = not capped
     max_block_words: Optional[int]  # words in one block; None = not capped
     detail_in: str               # where the detail goes instead
+    how: Optional[str] = None    # what to do, when moving the detail elsewhere is not the answer
 
 
 DOC_CAPS: tuple[DocCap, ...] = (
@@ -40,7 +44,59 @@ DOC_CAPS: tuple[DocCap, ...] = (
     DocCap('FEATURES.md', 4500, None, 'its page under wiki/features/'),
     DocCap('SECURITY.md', 10500, None, 'its page under wiki/security/'),
     DocCap('CONTRIBUTING.md', 7500, None, 'its page under wiki/dev/'),
+    # The pages are written for a person to read; wiki/dev/writing-docs.md
+    # has the rules and states the same two numbers.
+    DocCap('wiki/*/*.md', 12000, 50, '',
+           'write one idea per cell, bullet or paragraph; what needs more is a section with '
+           'a heading, what a reader does not need goes, and a page that is too long is split '
+           'by topic (wiki/dev/writing-docs.md)'),
 )
+
+# Pages that have not been rewritten for a reader yet: the caps do not
+# apply to them. A page leaves this list in the change that rewrites it,
+# and none is added.
+WIKI_PENDING: frozenset = frozenset({
+    'wiki/dev/adding-things.md',
+    'wiki/dev/building-from-source.md',
+    'wiki/dev/contents-scan.md',
+    'wiki/dev/encoded-content-pipeline.md',
+    'wiki/dev/footguns-and-tripwires.md',
+    'wiki/dev/footguns-cheat-sheet.md',
+    'wiki/dev/ioc-conventions.md',
+    'wiki/dev/node-build.md',
+    'wiki/dev/persistence-keys.md',
+    'wiki/dev/renderer-contract.md',
+    'wiki/dev/report-and-summary.md',
+    'wiki/dev/risk-tier-calibration.md',
+    'wiki/dev/risk-tiers-by-format.md',
+    'wiki/dev/script-evaluators.md',
+    'wiki/dev/testing.md',
+    'wiki/dev/workers-and-yara.md',
+    'wiki/dev/workspace-and-scratchpad.md',
+    'wiki/features/archives.md',
+    'wiki/features/browser-extensions-and-npm.md',
+    'wiki/features/certificates-and-openpgp.md',
+    'wiki/features/cross-cutting-analysis.md',
+    'wiki/features/documents-and-office.md',
+    'wiki/features/dotnet-python-autoit-go.md',
+    'wiki/features/exports.md',
+    'wiki/features/ioc-extraction.md',
+    'wiki/features/mcp-server.md',
+    'wiki/features/native-binaries.md',
+    'wiki/features/scratchpad.md',
+    'wiki/features/scripts-java-web-images.md',
+    'wiki/features/supported-formats.md',
+    'wiki/features/timeline.md',
+    'wiki/features/user-interface.md',
+    'wiki/features/windows-and-macos.md',
+    'wiki/security/content-security-policy.md',
+    'wiki/security/mcp-server-security.md',
+    'wiki/security/parser-limits.md',
+    'wiki/security/program-reader-limits.md',
+    'wiki/security/script-evaluator-limits.md',
+    'wiki/security/security-design-decisions.md',
+    'wiki/security/threat-model.md',
+})
 
 
 class Block(NamedTuple):
@@ -326,29 +382,49 @@ def _excerpt(text: str, width: int = 60) -> str:
 
 
 def advice(cap: DocCap) -> str:
-    """What to do about a violation, said once per doc by the CLI."""
+    """What to do about a violation, said once per row by the CLI."""
+    if cap.how:
+        return f'{cap.path}: {cap.how}'
     return (
         f'{cap.path}: say what the reader gets in a sentence or two, move the '
         f'detail to {cap.detail_in}, and link to it (AGENTS.md § Commits and docs)'
     )
 
 
-def check_doc(cap: DocCap, data: bytes) -> list[str]:
-    """Violations of one doc's caps, given its bytes."""
+def capped_files(cap: DocCap, root: Optional[str] = None,
+                 pending: Optional[frozenset] = None) -> list[str]:
+    """The files a row caps, relative to `root`: its path, or what its
+    pattern matches there but for the pages still pending."""
+    if '*' not in cap.path:
+        return [cap.path]
+    base = root or _REPO
+    skip = WIKI_PENDING if pending is None else pending
+    found = [
+        os.path.relpath(p, base).replace(os.sep, '/')
+        for p in glob.glob(os.path.join(base, *cap.path.split('/')))
+        if os.path.isfile(p)
+    ]
+    return sorted(rel for rel in found if rel not in skip)
+
+
+def check_doc(cap: DocCap, data: bytes, path: Optional[str] = None) -> list[str]:
+    """Violations of one doc's caps, given its bytes (`path`: the file, when
+    the row is a pattern)."""
+    name = path or cap.path
     violations: list[str] = []
     if cap.max_bytes is not None and len(data) > cap.max_bytes:
-        violations.append(f'{cap.path}: {len(data):,} bytes, cap {cap.max_bytes:,}')
+        violations.append(f'{name}: {len(data):,} bytes, cap {cap.max_bytes:,}')
     blocks, open_fence = split_blocks(data.decode('utf-8', errors='replace'))
     if open_fence is not None:
         violations.append(
-            f'{cap.path}:{open_fence}: code fence is never closed; close it'
+            f'{name}:{open_fence}: code fence is never closed; close it'
         )
     if cap.max_block_words is not None:
         for block in blocks:
             words = count_words(block.text)
             if words > cap.max_block_words:
                 violations.append(
-                    f'{cap.path}:{block.line}: {block.kind} of {words} words, '
+                    f'{name}:{block.line}: {block.kind} of {words} words, '
                     f'cap {cap.max_block_words}: "{_excerpt(block.text)}"'
                 )
     return violations
@@ -360,15 +436,26 @@ def measure(data: bytes) -> tuple[int, int]:
     return len(data), max((count_words(b.text) for b in blocks), default=0)
 
 
-def check_doc_size(root: Optional[str] = None,
-                   caps: Optional[tuple[DocCap, ...]] = None) -> list[str]:
+def violations_by_cap(root: Optional[str] = None,
+                      caps: Optional[tuple[DocCap, ...]] = None,
+                      pending: Optional[frozenset] = None) -> list[tuple[DocCap, list[str]]]:
+    """Each row with the violations of the files it caps."""
     base = root or _REPO
-    violations: list[str] = []
+    out: list[tuple[DocCap, list[str]]] = []
     for cap in (DOC_CAPS if caps is None else caps):
-        path = os.path.join(base, cap.path)
-        if not os.path.isfile(path):
-            violations.append(f'{cap.path}: listed in DOC_CAPS but not found')
-            continue
-        with open(path, 'rb') as fh:
-            violations.extend(check_doc(cap, fh.read()))
-    return violations
+        violations: list[str] = []
+        for rel in capped_files(cap, base, pending):
+            path = os.path.join(base, rel)
+            if not os.path.isfile(path):
+                violations.append(f'{rel}: listed in DOC_CAPS but not found')
+                continue
+            with open(path, 'rb') as fh:
+                violations.extend(check_doc(cap, fh.read(), rel))
+        out.append((cap, violations))
+    return out
+
+
+def check_doc_size(root: Optional[str] = None,
+                   caps: Optional[tuple[DocCap, ...]] = None,
+                   pending: Optional[frozenset] = None) -> list[str]:
+    return [v for _cap, found in violations_by_cap(root, caps, pending) for v in found]

@@ -4,41 +4,133 @@
 
 Parser Limits, in 4 pages: [Parser limits](parser-limits.md) · **Archive and codec limits** · [Limits on what is read from programs](program-reader-limits.md) · [Script evaluator limits](script-evaluator-limits.md)
 
-| Limit | Value | Purpose |
-|---|---|---|
-| Codecs (`DECODE_*`) | 128 MiB window, 1 GiB decoded per load | The decoders in `src/codecs/` (LZMA, LZMA2, the BCJ / BCJ2 / Delta filters, the xz container, bzip2 and NSIS's bzip2, and raw deflate as a stream over pako; used for 7z file lists and 7z members) are pure JavaScript pull streams: each `read(max)` decodes at most `max` bytes, and a stop is a reason (`corrupt`, `truncated`, `window`, `budget`, `time`, `unsupported`), never a throw or a silent end. `DECODE_MAX_WINDOW` is the largest window allocated: a stream gets min(its declared dictionary, its declared output, the cap), grown as output is produced, and a match reaching past it stops the stream (`window`, naming the declared dictionary), so a 4 GiB dictionary costs at most 128 MiB. `DECODE_LOAD_BYTES` is the decoded output one top-level load may produce, kept or skipped through, shared by every codec call in it (`App._decodeBudget`, reset with the archive budget on top-level loads only, one per contents scan and per Node analysis). The clock (the caller's deadline, or its abort signal) is checked every 256 KiB of work: output produced plus a fixed cost per structure read (an xz stream, block or index, an LZMA2 chunk), so a file of a million one-byte blocks reaches it as often as one of a million kilobytes. A stage that works without giving output never holds the thread for long: with `opts.yields` (7z members) Deflate on input that gives nothing (empty blocks), and a coder gathering the input it holds, return an empty read after a step, which every stage over them hands up at once (BCJ2 at an instruction boundary, with all four inputs in hand), so the reader yields on that path too; Deflate charges the input it has read ahead of its output as it reads it, so empty blocks spend the budget as bytes would. A window whose output size is unknown starts at 4 KiB and grows. A 7z folder is checked whole before anything is decoded (methods, each stream bound once, no loop); what its LZMA coders hold of other coders' output is at most 64 MiB at once and its windows at most twice `DECODE_MAX_WINDOW`, else it stops before decoding. Input is never read past its end: a symbol whose bytes are missing stops the stream as `truncated` before it is emitted. A read fills toward its `max` across the codec's own units (LZMA2 chunks, xz blocks, the slices under a filter), and a whole-stream reader keeps reads in 1 MiB pieces: what is held is counted in bytes of heap, not of payload, so input cut into one-byte chunks or blocks costs about what one cut into large ones does (at most twice the output plus a fixed amount; one-byte LZMA2 chunks once held 218 bytes of heap per decoded byte). An xz index is checked against a running CRC64 of the blocks, not a list of them. Every length, count and offset of an xz stream or a 7z folder is checked against the bytes before use (CRC32 of xz headers and index, the block check: CRC32, CRC64 or SHA-256); a 7z folder's bind pairs are checked for loops. bzip2 keeps no window: a stream holds its block (4 bytes per byte of the block, 3.6 MB at the largest level, grown as a block needs it), its selectors and tables and a 1 MiB output buffer: 4.8 MB, 6.8 MB while the block grows to its full size, and with a read of 1 MiB in progress under 10 MiB (9.0 MB measured), whatever the input; a block's symbols are bounded by the block size its header declares and by its selectors, every run length is checked against both, its code lengths only by the input (the format sets no limit on them), and the clock is read per unit of work wherever a block is read: as its tables' input is read, every 65,536 symbols, between blocks and streams (a million one-byte blocks, or 128 MB of code-length steps, stop at a deadline like a million output bytes); its run-length stage is charged as it expands (79 bytes that give 93 MB stop at the budget). Randomised blocks (an old form of bzip2) are decoded with bzip2's own table, as libbzip2 decodes them. In a 7z coder one bzip2 stream is decoded, as 7-Zip does, and bytes after it are said as the header error 7-Zip reports. A BZip2 coder with properties is not decoded (7-Zip does not open it). A BCJ2 stream ends as 7-Zip 26 requires: a jump opcode that is its last byte still has its bit, which must be 0, and a converted jump's address must end inside the output; each of its four inputs must be used up (a byte left is corrupt, and a stop an input meets at its end, as a bzip2 coder's CRCs and end marker come after its last byte, stops the folder); its range coder must start with a 0 byte and end at 0. A 7z coder output declared at 2^53 bytes or more is read as having no size: one that feeds BCJ2 or comes out of it stops the folder before anything is decoded, Copy over such an output gives its bytes and then calls it corrupt, and a BCJ-type or Delta filter over one reads on to its end, each as 7-Zip 26 reads it. A spent budget stops a bzip2 stream only where a byte is due: what gives no byte (the run count of 0 after a run of exactly four equal bytes, a block's end, a stream's end) is read without being charged, though the clock still counts it, so a stream whose end comes when its budget is exactly spent is whole. A 7z folder begun after the file list's deadline stops at once (`time`): a stream reads the clock only after its first 256 KiB of work, which a small folder never reaches. Block and stream CRCs are checked; a block's bytes are given before its CRC is checked, as libbzip2 gives them. Hostile cases in `tests/unit/codecs-hostile.test.js` and `codecs-bzip2-hostile.test.js` (truncation at every byte, a corrupt range coder, a 4 GiB dictionary, a 1 KB stream that expands to 1 GiB, LZMA2 chunks that skip their resets, BCJ2 with short side streams, xz with lying sizes and index, bzip2 with lying tables, selectors, origin pointers, runs and CRCs) each stop with a reason within the budget |
-| 7z file list (`SEVENZ_HEADER_*`) | 16 MiB decoded, 4 coders, 5 s | A 7z archive's compressed file list (encoded header) is one folder (7-Zip's rule: a record that describes another number is refused at its count). It is decoded within a budget of its own: 16 MiB of decoded output with every coder stage counted, at most 4 coders, every decoder's window and what its coders hold at once within the same 16 MiB, and 5 s. The decode is charged to the load's `DECODE_LOAD_BYTES` as well, so one archive spends at most 1/64 of what the files beside it need; when the load's budget is what ran out, the stop says so and names how much other files used. The largest list measured on real archives is 0.9 MB (9,554 files). Past the cap, the part decoded is listed. Every stop but encryption is an "analysis incomplete" row at medium. A plain file list is read to the same 16 MiB. The 5 s run from the start of the parse and cover the walk of the main streams' folders as well (once, linearly, folders that hold no file included; the clock read every 1,024 folders): past them the walk stops and the files it did not reach say `limit`. The header reader follows 7-Zip's reading of the format (its number encoding, its optional records, its defined-ness vectors, its checks), so a header cannot show 7-Zip one list and Loupe another; where 7-Zip would refuse a header or report it damaged, Loupe says so at medium. It sizes nothing by a count in the file before the bytes that must hold the counted items are there (a folder keeps two bytes of state), keeps at most the entry cap of names, and reads each record once |
-| 7z members (`SEVENZ_MEMBER_*`, `SEVENZ_LIVE_BYTES`) | 8 coders, 32 MiB held, 144 MiB of windows per folder; 192 MiB of decoders kept between reads, or the decoders of one read and of the archives it is inside of (at most 3 folders') when they hold more | A 7z archive's files are decoded lazily, when the contents scan or the view reads one (`src/renderers/sevenz-members.js`), with the codecs above: Copy, LZMA, LZMA2, BZip2, Deflate (pako, its input 4 KiB at a time, so one step yields at most about 4 MiB), BCJ, BCJ2, ARM, ARMT, ARM64, PPC, SPARC, IA64, Delta. A folder is checked whole before anything is decoded: at most `SEVENZ_MEMBER_CODERS` coders, what its LZMA / BZip2 coders hold of another coder's output at most `SEVENZ_MEMBER_HOLD`, the windows of all its decoders at most `SEVENZ_MEMBER_WINDOWS` (one at `DECODE_MAX_WINDOW` and a BCJ2 folder's two side streams); past these, or for AES, PPMd, zstd, RISC-V or another method, its files are listed as not unpacked and named. Each folder record of the header is read and checked once; only the folders that hold listed files are kept (at most `MAX_ENTRIES`), read again from the bytes already checked, and the records of the others are passed over without allocating anything for them. **Budgets:** every byte a read decodes, a solid folder's bytes decoded to reach a member and a folder decoded again included, is charged to the load's decode budget (`DECODE_LOAD_BYTES`; every stage charges its own output); the bytes of the file itself, handed to the analysis, to the load's archive budget (`MAX_AGGREGATE_DECOMPRESSED_BYTES`, 256 MiB). A read the decode budget cannot cover (what lies before the file and the file) or the archive budget cannot cover (the file) is refused before decoding, and its row names which budget (`budget` for the decode budget, as a cabinet's member says; `limit` for the archive budget); the archive's row says the decode budget has less left than the read would take, not that it was spent. A stop for a budget or for time makes the archive's analysis incomplete and says so at info, as a cabinet's does: a limit does not move the tier (damage is medium). A folder started again (its decoder dropped, or a file before its decoder's place read) is decoded again from its start and charged again; what that costs is counted on the decode budget, and a stop for the decode budget says how much of what it spent went to decoding again. A file over `INNER_MAX_FILE_BYTES` is not read by the scan (the view reads up to `MAX_UNCOMPRESSED`). **Time:** a read is cut into slices of 256 KiB of output and hands the page's thread back every 30 ms, on every path: the codecs are opened with `yields`, so Deflate reading empty blocks and a coder gathering its held input (from the first read, not when the folder opens) come back between steps. The codecs read the clock every 256 KiB of work against the read's deadline (`INNER_FILE_MS`, set before the folder opens) and the decoder's (`INNER_TIME_MS` from when it was opened); past either the read stops (`unpacktime`, as a cabinet's member says), its row naming which clock. The longest stretch between yields measured on the benign archives (PortableGit, 9,535 files; 7-Zip's own) is 46 ms. **A folder that stops** (damage, a match past the window, a budget, time) is not decoded again in the load for the files past where it stopped: they say why without decoding, and the next folder is read. **Memory:** a member's bytes are grown as they come (never allocated at a declared size the stream does not hold), at most twice what came while growing; between reads of a solid folder its decoder and position are kept, one per archive, dropped after the folder's last file or 20 s without a read (not while one of the archive's files is being analysed: the scan comes back for the next), and across every archive at most `SEVENZ_LIVE_BYTES` of decoders, measured (`Codecs.footprint`: the windows, tables and inputs they really hold, at each yield and after each read, not what their properties declare; the one reading counts at least the windows and held inputs its folder declares, from the start of its read), the oldest dropped first (a read after that starts its folder again, charged again). Never dropped for room: the decoder reading, and the decoders of the archives it is inside of (the containers whose files the contents scan is analysing, `InnerFiles.active`: at most the two nearest, the scan's three levels), whose next file is read as soon as the scan inside comes back; dropping one would decode its folder again from the start for each archive inside it. So at most `SEVENZ_LIVE_BYTES`, or three folders' decoders when those alone hold more, each within the folder limits above (144 MiB of windows, 32 MiB held, and their tables: about 540 MiB at the very worst). Measured in the Node build: a 73 KB archive of four nested 7z archives whose 128 MiB windows fill decodes each folder once, its decoders holding 256 MiB together at most and the process 586 MB; three nested levels, each window written through before the archive inside it, hold 403 MB of decoders together (three windows and their tables) and the process 762 MB. Reads are one at a time across every archive. A folder read out of order starts again from its beginning, charged. **What comes out** is what 7-Zip writes: each file is checked against its CRC, and one that does not match is analysed all the same with a medium row (7-Zip reports "CRC Failed" and extracts it); a file whose folder stops inside it is analysed as far as it came, with a row that it is cut (medium for damage), and opened from its row it gives the same part again (decoded up to the stop, no further): Deflate hands out what pako inflated before a stop, and a coder whose held input stops decodes what came before the stop, as 7-Zip's streaming coders write it (a branch filter keeps back the bytes of an unfinished instruction, at most 16, which 7-Zip writes as they are); a file none of whose bytes came out is `unreadable` (medium on the archive). Hostile cases in `tests/unit/sevenz-members.test.js` (truncation at every byte of the packed data and of the file, lying sizes, counts and CRCs, an LZMA bomb before a small file, a two-stage 1 GiB bomb, Deflate and BZip2 holding more than they declare, Deflate of empty blocks and a held input behind it, a source that gives nothing every other read under every stage, 3,000 folders that hold no file, 3,000 files read in and out of order, deadlines already past, decoders whose properties declare far more than they hold, nested archives whose windows fill three and four levels deep, names that are object keys, a name given twice, 400 header mutants) and the fuzz target `binary/sevenz-members` |
-| RAR 5 listing (`RAR5_*`) | Headers of at most 2 MiB (RAR 5's own limit), names of 2 048 bytes (longer ones cut and flagged), 4 MiB of names decoded per archive (past it, names cut to 64 bytes and said), 20 000 blocks and 10 000 members (`MAX_ENTRIES`) | `src/renderers/rar-renderer.js` reads every field and name inside the header that holds it, so headers that claim names of megabytes over each other decode nothing past their own bytes. The extra area is read twice (as RAR's tools read it and as libarchive does, each a bounded walk); every way the walk stops before the end of the file is said with the bytes not walked (medium for broken structure or data after the end-of-archive header, info for a cap). Hand-built hostile archives (4 000 headers whose names claim the rest of a megabyte, 10 000 members with 2 047-byte names, 10 000 alternate streams, 50 000 members, a megabyte extra area, 64 MiB of garbage) each finish in under 100 ms in plain node. |
-| Cabinet folders (`CAB_*`) | 32 KiB per data block (the format's), `MAX_UNCOMPRESSED` per folder, a checkpoint every 1 MiB of work (`CAB_CHECKPOINT_WORK`), 5 s per read (`CAB_READ_MS`), 4 folder readers | `src/renderers/cab-renderer.js` reads the data-block headers of every stored and MSZIP folder when it lists the cabinet, never their data: each block's place, sizes, `CK` signature and checksum (a checksum of 0 is none; one that does not match makes the block damaged). The walk stops when the blocks walked add up to more bytes than the file holds (folders that overlap), so it is linear in the file whatever the folder and block counts say. A member is inflated when it is read, one block at a time, each with MSZIP's 32 KiB window as its history (`Decompressor.inflateRawBlock`): each block is written into the window from its start, as libmspack does (checked by running cabextract 1.11 on generated cabinets), so after a block shorter than 32 KiB a later match reads the window, not the output in order; writers fill every block but the last, and a cabinet with a short MSZIP block before the last is flagged medium (none of 16 MSZIP cabinets in a benign corpus, the payloads of MSI packages included, has one); window bytes no block has written read as zeros (libmspack reads whatever its memory held). A block whose deflate stream ends before its data does is read as that one stream; the bytes after it are not read, and a cabinet with such a block is flagged medium, since tools differ on them (libmspack takes a `CK` there as the next stream and writes what it gives into the files; none of 30,217 MSZIP blocks in 30 benign cabinets, the payloads of MSI packages included, has any). The decoder writes into a buffer one byte larger than the size the block declares and is stopped when that fills, so a block that would give more costs at most 32 KiB of output. A block that is short, will not inflate (pako's reason is said) or gives another size ends its folder there. Work is counted per block in units of a byte of output: the output, plus for an MSZIP block 4 096 for the decoder's setup and 36 per byte of input past its output and 64 bytes (empty dynamic deflate blocks, which rebuild the code tables, take about 90 ns a byte; writers put at most 12 bytes of framing on an incompressible block), and for a stored block 64: a folder of incompressible data costs about its output. The same count is charged to the load's `DECODE_LOAD_BYTES`, places the checkpoints and paces the clock. A read looks at the clock when it starts and every 256 Ki units; when the reads that draw on one decode budget (every cabinet of the load, or of a contents scan), added up, have taken longer than 10 ns a unit (past their first 100 ms), the difference is charged too, which covers deflate input that costs more than its size says (empty dynamic blocks interleaved with matches, as large as their output, cost about 16 times a block of text per unit). A read stops past `CAB_READ_MS` and says so on the cabinet (info: a limit makes the analysis incomplete without moving the tier, as for a 7z; a damaged block is medium) and on the rows of the files it did not reach (as the reader's time limit, not the contents scan's); the reader stays where it stopped and the next read goes on from there. 5 s is about 12 times the slowest legitimate folder measured (256 MiB of full MSZIP blocks: 0.2 to 0.4 s in Node), and the most the page's thread is held by one read. A folder's reader keeps its place, so the members of a folder read in order inflate it once; a member read out of order, behind the reader or ahead of it, starts from the checkpoint at or before it (its place and a copy of the window, 32 KiB), so a read repeats at most `CAB_CHECKPOINT_WORK` of work; the checkpoints live are bounded by the work charged (at most 1 024 per budget, 32 MiB); `CAB_FOLDER_READERS` folders keep a reader. Spent, the cabinet says its files were not all unpacked (info), and the rows of the files it did not reach name the decode budget. Past `MAX_ENTRIES` folders or files the rest are counted in a row that names the cap. Hostile cases in `tests/unit/cab-mszip.test.js` (cut at every byte, every byte changed, a block bomb, 3 000 blocks of 16 bytes under 600 files, 65 535 one-byte blocks against a budget, 2 000 overlapping folders that each declare 65 535 blocks, lying counts and offsets, blocks of 65 KB of input for one byte read in and out of order, 10 000 small blocks read backwards, a read stopped by its clock, the clock shared by the cabinets of one budget, the window after a short block against cabextract's bytes, a second `CK` stream and plain bytes after a block's stream, 10 001 folders and files). Measured in Node: 512 blocks of 65 KB of empty dynamic deflate blocks for one byte each, read 40 times alternating between the folder's two ends, 2.7 s in all (the budget then spent: before, 66.8 s, every read from the folder's start); 8 192 blocks of the interleaved kind (256 MiB) read 40 times: 11 s, no read over 5.0 s (before, one read 24.9 s) |
+A hostile archive tries to exhaust whatever opens it: kilobytes that unpack to gigabytes, a file list that never ends, data that takes minutes to decode. These limits bound Loupe's decoders and its readers of 7z, RAR 5, cabinet and damaged ZIP archives.
 
-**Reading damaged ZIPs** (`src/zip-recover.js`). Before a file is
-dispatched, a ZIP-family file (and any file with a ZIP end record in its
-last 64 KiB) is read the ways ZIP readers read it: the central directory
-found from the end, every local header from the start, and other archives
-in the file. A damaged archive is rebuilt from its local headers and the
-rebuilt copy is what the analysers read. The walk is one forward pass
-(an entry's data is skipped, never searched again), stops at
-`MAX_AGGREGATE_ENTRIES` entries, and copies each byte of the file at most
-once. Where a deflate entry ends when no header gives its size (a damaged
-archive, an entry with a data descriptor, the walk a streaming reader
-makes) is found by inflating it, as those readers do: output is counted,
-not kept, and at most `MAX_AGGREGATE_DECOMPRESSED_BYTES` is inflated over
-one read; an intact archive's entries are inflated only when their bytes
-hold what looks like another local header. Overlapping entries are not
-copied twice, overlapping entries are not copied twice, so a quoted-overlap zip
-bomb rebuilds to the size of the file. What is inflated of entries the
-file cuts short or whose deflate stream breaks is held in memory up to
-`INNER_MAX_FILE_BYTES` in all. Before SheetJS reads a workbook, every
-deflate stream in it is checked with pako (at most
-`MAX_AGGREGATE_DECOMPRESSED_BYTES` inflated, nothing kept; a workbook of
-more than `MAX_ENTRIES` parts is not read): SheetJS's own inflater loops
-forever on some broken streams, which no watchdog can interrupt. Content
-only another reader shows (another archive, unlisted entries, what a
-streaming reader reads, another central directory) is handed to the
-contents scan and its limits. The parts of an Office document saved as
-text (flat OPC, Word 2003 XML, MHT; `src/office-flat.js`) are found with
-linear string searches, at most 256 parts, each decoded only up to
-`INNER_MAX_FILE_BYTES`. A compound file (`.doc`, `.xls`,
-`.ppt`, `.msg`, `.msi`) whose directory cannot be read has its VBA
-project carved from its bytes within `MAX_VBA_SOURCE` (1 MiB per module).
+The path of a file inside a 7z archive, the format with the most stages:
+
+```mermaid
+flowchart TD
+  A["7z archive"] --> B["File list<br/>16 MiB, 5 s"]
+  B --> C["Decoders<br/>128 MiB window<br/>1 GiB decoded"]
+  C --> D["Files unpacked<br/>256 MiB"]
+```
+
+Every stage has a cap. When one is reached, reading stops and Loupe says what was not read. The files that came out go to the contents scan.
+
+Constants are in `PARSER_LIMITS` (`src/constants.js`) unless a file is named. The limits every archive shares (`MAX_ENTRIES`, `MAX_UNCOMPRESSED`, the archive budget, the contents scan) are on [Parser limits](parser-limits.md).
+
+## What happens at a limit
+
+- Reading stops there. The archive gets an **Analysis incomplete** row that names what was not read and why.
+- Files unpacked before the stop are analysed as usual.
+- Each file that was not reached says so on its row.
+
+How much the row weighs depends on the cause.
+
+**Raises the verdict to at least medium:**
+
+- Damaged data: corrupt, cut short, or a 7z file that fails its checksum.
+- A 7z file list that did not decode whole, unless the reason is encryption.
+- More files than `MAX_ENTRIES` in a 7z archive or a cabinet.
+- A cabinet file that lies past `MAX_UNCOMPRESSED` in its folder.
+
+**Noted, verdict unchanged (info):**
+
+- A budget or a time limit reached while unpacking a 7z archive or a cabinet.
+- A 7z method Loupe does not unpack, or a 7z folder over the folder limits below.
+- A RAR 5 cap on blocks or files.
+
+Either way, the verdict, the Summary and the report list what was not read.
+
+## Decoders
+
+Loupe's decoders (LZMA, LZMA2, xz, bzip2, deflate, and the filters 7z puts around them) read 7z file lists and the files of 7z archives.
+
+| Constant | Value | What it stops |
+|---|---|---|
+| `DECODE_MAX_WINDOW` | 128 MiB | A stream that declares a huge window (the history a decoder copies from) |
+| `DECODE_LOAD_BYTES` | 1 GiB | Decompression bombs: the decode budget counts all output decoded for one opened file and everything inside it |
+
+- A decoder never fails silently. It stops with a reason: `corrupt`, `truncated`, `window`, `budget`, `time` or `unsupported`.
+- The contents scan and each analysis by the MCP server have a decode budget of their own.
+
+## 7z archives
+
+A 7z archive usually stores its list of files compressed, so Loupe decodes the list before it can show anything.
+
+| Constant | Value | What it stops |
+|---|---|---|
+| `SEVENZ_HEADER_BYTES` | 16 MiB | A file list that decodes without end |
+| `SEVENZ_HEADER_CODERS` | 4 | A long chain of decoding steps for the list |
+| `SEVENZ_HEADER_MS` | 5 s | A list that is slow to decode or to walk |
+
+- Past the size cap, the part that was decoded is listed.
+- Loupe reads the list by 7-Zip's rules, so a crafted header cannot show 7-Zip one list and Loupe another.
+
+7z packs files into folders: groups compressed as one stream. A file is decoded only when the contents scan reaches it or you open it.
+
+| Constant | Value | What it stops |
+|---|---|---|
+| `SEVENZ_MEMBER_CODERS` | 8 | A long chain of decoding steps in one folder |
+| `SEVENZ_MEMBER_HOLD` | 32 MiB | Output of one decoding step that another holds in memory |
+| `SEVENZ_MEMBER_WINDOWS` | 144 MiB | The windows of all the decoders of one folder together |
+| `SEVENZ_LIVE_BYTES` | 192 MiB | Decoder state kept between reads, all 7z archives together |
+
+- A folder over one of the first three limits is not unpacked: its files are listed as such.
+- Every byte decoded counts against the decode budget, including bytes decoded only to reach a file.
+- A read also stops at the contents scan's time limits (`INNER_FILE_MS`, `INNER_TIME_MS`).
+
+## RAR 5 listing
+
+Loupe lists a RAR archive and reads only the files stored without compression, so these limits bound the listing.
+
+| Constant | Value | What it stops |
+|---|---|---|
+| `HEADER_MAX` (`rar-renderer.js`) | 2 MiB | An oversized header; 2 MiB is RAR 5's own limit |
+| `RAR5_NAME_MAX` | 2,048 bytes | A huge file name: a longer one is cut and flagged |
+| `RAR5_NAMES_TOTAL` | 4 MiB | Megabytes of names: past it, names are cut to 64 bytes |
+| 2 × `MAX_ENTRIES` | 20,000 | Blocks walked |
+| `MAX_ENTRIES` | 10,000 | Files listed |
+
+- A header cannot make Loupe read past its own bytes.
+- A listing that stops early says where, and how many bytes were not walked: medium for broken structure or data after the end of the archive, info for a cap.
+
+## Cabinet folders
+
+A cabinet (`.cab`) keeps its files in folders, each a run of data blocks. Loupe unpacks folders that are uncompressed or MSZIP-compressed.
+
+| Constant | Value | What it stops |
+|---|---|---|
+| `BLOCK_MAX` (`cab-renderer.js`) | 32 KiB | The output of one block; 32 KiB is the format's own limit |
+| `MAX_UNCOMPRESSED` | 256 MiB | What is unpacked from one folder |
+| `CAB_READ_MS` | 5 s | One slow read |
+| `CAB_CHECKPOINT_WORK` | 1 MiB | Work repeated when files are read out of order |
+| `CAB_FOLDER_READERS` | 4 | Folders that keep decoder state at once |
+| `MAX_ENTRIES` | 10,000 | Folders read, and files listed |
+
+- Listing a cabinet reads block headers, never data.
+- A damaged block ends its folder there.
+
+## Damaged and tricked ZIPs
+
+Programs that open ZIP files disagree about one that is damaged, has data in front of it, or holds several archives. Loupe reads such a file each of those ways before it decides what the file is. [Archives](../features/archives.md) says what it then shows.
+
+- This covers any file that starts with a ZIP signature or has a ZIP end record in its last 64 KiB.
+- A damaged archive is rebuilt from the header in front of each entry, and the analysers read the rebuilt copy.
+- Each byte is copied at most once, so a zip bomb built from overlapping entries rebuilds to about the size of the file.
+- Content only another reader would show goes to the contents scan, under its limits.
+
+| Constant | Value | What it bounds |
+|---|---|---|
+| `MAX_AGGREGATE_ENTRIES` | 50,000 | Entries walked |
+| `MAX_AGGREGATE_DECOMPRESSED_BYTES` | 256 MiB | Bytes inflated to find where entries end |
+| `INNER_MAX_FILE_BYTES` | 32 MiB | Bytes kept from entries that are cut short or broken, all together |
+
+Readers of Office documents are bounded the same way:
+
+| Constant | Value | What it bounds |
+|---|---|---|
+| `MAX_AGGREGATE_DECOMPRESSED_BYTES` | 256 MiB | Bytes inflated to check a workbook's compressed parts before the spreadsheet library reads them |
+| `MAX_ENTRIES` | 10,000 | Parts of a workbook: one with more is not read |
+| `MAX_PARTS` (`office-flat.js`) | 256 | Parts of an Office document saved as text |
+| `MAX_VBA_SOURCE` | 16 MiB | VBA macros carved from a compound file (`.doc`, `.xls`, `.msi`) whose directory cannot be read, 1 MiB per module |

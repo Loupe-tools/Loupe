@@ -62,8 +62,8 @@ src/
                        analyzeForSecurity; runs the readers of what a program carries
                        (.NET, Python, AutoIt), lists resources, overlay and unmapped
                        bytes no reader claimed as files inside (`source` on each
-                       member); FEATURES.md says what is listed and what is
-                       not accounted byte by byte.
+                       member); its header says what is listed and what is not
+                       accounted byte by byte.
   zip-recover.js       ZipRecover: a ZIP as its readers see it (damaged, prefixed,
                        concatenated, hidden entries, streaming readers);
                        render-route.js reads it first.
@@ -171,7 +171,8 @@ on a yes, runs it.
 - `App` is one class extended by `src/app/app-*.js` via `extendApp({...})`;
   `TimelineView` by `src/app/timeline/*.js` via `extendTimelineView({...})`.
   Both throw on a name that is already defined.
-- Ingress: drop / picker / paste → `App._handleFiles` → `_loadFile` →
+- Ingress: drop / picker → `App._handleFiles` → `_loadFile` (a paste
+  calls `_loadFile` itself) →
   `_workspaceBeforeLoad` → Timeline route or `RenderRoute.run` → renderer →
   sidebar → auto-YARA.
 - Workspace: Open and drop add an entry and show it; ✕ hides the view and
@@ -261,7 +262,7 @@ on a yes, runs it.
    iframes via `SandboxPreview.create()`.**
 10. **No silent `catch {}` in the load chain**; use `App._reportNonFatal(where, err)`.
     Escape hatch: `// loupe-allow:silent-catch`.
-11. **Renderers finish under 30 s**; long loops poll `throwIfAborted(signal)`
+11. **Renderers finish under 30 s**; long loops poll `throwIfAborted()`
     amortised, not per byte.
 12. **The bytes say what a file is.** After detection use
     `app._formatIs(...)` / `currentResult.dispatchId`, never the file
@@ -341,6 +342,13 @@ file). Async analyzers await all work before returning. Details:
   bytes (only the policy sections of `SECURITY.md` are written there). A
   new page gets a line in `wiki/README.md` and an entry in its root
   file's index; the `doc-links` gate checks every link and anchor.
+- A page under `wiki/` is written for a person to read
+  (`wiki/dev/writing-docs.md`): what the reader gets, in plain English,
+  as a table, bullets or a diagram before prose, one idea per cell or
+  bullet. A change adds a row or a bullet; it never appends caveats to a
+  cell. How the code does it, edge cases and the history of a fix stay in
+  code comments and tests. `doc-size` fails a cell, bullet or paragraph
+  over 50 words and a page over 12,000 bytes.
 - The repository's Wiki tab is generated from `wiki/` on each merge to
   `main` (`scripts/publish_wiki.py`; the `doc-wiki` gate builds it).
   **Never** edit it there: the next publish replaces it.
