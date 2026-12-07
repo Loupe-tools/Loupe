@@ -55,6 +55,13 @@ test('ppt: a record length of 2^31 or more is unsigned, and the walk ends', () =
   assert.deepEqual(JSON.parse(neg), []);
 });
 
+test('ppt: 200,000 text records are read in one walk', () => {
+  const ctx = pptCtx();
+  const n = run(ctx, 'new PptBinaryRenderer()._extract(new OleCfbParser(buf).parse()).reduce((a, s) => a + s.length, 0)',
+    { buf: new Uint8Array(B.pptManyTexts(200_000)) });
+  assert.equal(n, 200_000);
+});
+
 test('ppt: the fallback walk over other streams ends too, and every cut of the stream reads', () => {
   const ctx = pptCtx();
   const rec = (ver, type, body, len) => B.pptRecord(ver, type, body, len);

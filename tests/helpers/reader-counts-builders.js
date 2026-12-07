@@ -305,11 +305,18 @@ function pptManyNegative(n) {
   for (let i = 0; i < n; i++) recs.push(pptRecord(0, 0x0FA8 + (i % 2), Buffer.alloc(0), 0x80000000 + i * 8));
   return cfb({ 'Current User': Buffer.alloc(32), 'PowerPoint Document': cat(recs) });
 }
+// `n` text records of one character each: as many paragraphs for a view
+// that draws one per record.
+function pptManyTexts(n) {
+  const one = pptRecord(0, 0x0FA8, ascii('x'));
+  return cfb({ 'Current User': Buffer.alloc(32), 'PowerPoint Document': Buffer.concat(Array.from({ length: n }, () => one)) });
+}
+
 module.exports = {
   regKeys, regText,
   bplist, bpArray, bpDict, bpAscii, bpUtf16, bpInt, bpHead, uintBE,
   bplistArrayLying, bplistArray, bplistSharedRefs, bplistDepth, bplistCycle, bplistSharedString, bplistOverlap, bplistProtoKeys,
   emlMimeDepth, emlMimeDepthClean, emlAttachments, emlBigAttachments,
   zipStored, crc32,
-  cfb, pptRecord, pptBackwardsRecord, pptManyNegative,
+  cfb, pptRecord, pptBackwardsRecord, pptManyNegative, pptManyTexts,
 };

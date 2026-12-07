@@ -100,6 +100,13 @@ test.describe('Hostile files for the readers that count, in the page', () => {
     await expect(page.locator('#page-container .plist-tree')).toBeVisible();
   });
 
+  test('binary plist of 999,999 strings in one array: read, the tree view draws 10,000 nodes', async ({ page }) => {
+    const { gap } = await load(page, B.bplistArray(999_999), 'Big.plist');
+    expect(gap).toBeLessThan(MAX_GAP_MS);
+    await expect(page.locator('#page-container .plist-tree')).toContainText('more not shown (the tree view shows 10,000 nodes)');
+    expect(await page.locator('#page-container .plist-tree .plist-leaf').count()).toBeLessThanOrEqual(10_001);
+  });
+
   test('a ZIP holding that plist: the member says it was read in part', async ({ page }) => {
     const { gap } = await load(page, B.zipStored([['Info.plist', B.bplistSharedRefs(30)]]), 'holder.zip');
     expect(gap).toBeLessThan(MAX_GAP_MS);
@@ -125,5 +132,12 @@ test.describe('Hostile files for the readers that count, in the page', () => {
     const { gap } = await load(page, B.pptBackwardsRecord(), 'slides.ppt');
     expect(gap).toBeLessThan(MAX_GAP_MS);
     await expect(page.locator('#page-container .ppt-slide-content')).toContainText('Slide text before the record');
+  });
+
+  test('.ppt of 200,000 one-character text records: 10,000 drawn, the rest counted', async ({ page }) => {
+    const { gap } = await load(page, B.pptManyTexts(200_000), 'many.ppt');
+    expect(gap).toBeLessThan(MAX_GAP_MS);
+    await expect(page.locator('#page-container')).toContainText('190,000 more text blocks not shown (the view shows 10,000)');
+    expect(await page.locator('#page-container .ppt-slide-content p').count()).toBe(10_000);
   });
 });

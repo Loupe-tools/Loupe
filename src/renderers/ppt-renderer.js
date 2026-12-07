@@ -48,26 +48,39 @@ class PptBinaryRenderer {
     counter.textContent = `${slides.length} slide${slides.length !== 1 ? 's' : ''} (text extracted)`;
     wrap.appendChild(counter);
 
-    // Render each slide's text
+    // Render each slide's text, up to MAX_TEXT_LINES_SMALL text blocks (a
+    // stream of nine-byte text records would otherwise be millions of
+    // elements); the rest are counted.
+    let left = RENDER_LIMITS.MAX_TEXT_LINES_SMALL;
+    let notShown = 0;
     for (let i = 0; i < slides.length; i++) {
+      const texts = slides[i];
+      if (left <= 0) { notShown += texts.length; continue; }
       const slideDiv = document.createElement('div'); slideDiv.className = 'ppt-slide-text';
       const header = document.createElement('div'); header.className = 'ppt-slide-header';
       header.textContent = `Slide ${i + 1}`;
       slideDiv.appendChild(header);
 
       const content = document.createElement('div'); content.className = 'ppt-slide-content';
-      const texts = slides[i];
       if (texts.length) {
         for (const t of texts) {
+          if (left <= 0) { notShown++; continue; }
+          left--;
           const p = document.createElement('p'); p.style.cssText = 'margin:2px 0;';
           p.textContent = t; content.appendChild(p);
         }
       } else {
+        left--;
         const p = document.createElement('p'); p.style.cssText = 'color:#888;font-style:italic';
         p.textContent = '(no text on this slide)'; content.appendChild(p);
       }
       slideDiv.appendChild(content);
       wrap.appendChild(slideDiv);
+    }
+    if (notShown) {
+      const more = document.createElement('p'); more.style.cssText = 'color:#888;font-style:italic';
+      more.textContent = `… ${notShown.toLocaleString('en-US')} more text blocks not shown (the view shows ${RENDER_LIMITS.MAX_TEXT_LINES_SMALL.toLocaleString('en-US')})`;
+      wrap.appendChild(more);
     }
 
     return wrap;

@@ -160,10 +160,11 @@ class PlistRenderer {
    * checked against the bytes that must hold what it describes before
    * anything is allocated: an object lies between the header and the
    * offset table, and a count that claims more items than the bytes left
-   * there hold is read as far as the bytes go. An object is read once, by
-   * its place in the file. An object named again by reference is placed
-   * in the tree again (the same JS object), and every placement is
-   * counted: past `len + MAX_ENTRIES` nodes or `8 * len + PLIST_TEXT_CHARS`
+   * there hold is read as far as the bytes go. An object is read once;
+   * reading them all costs at most twice the file (`read`), past which
+   * they overlap and the rest are not read. An object named again by
+   * reference is placed in the tree again (the same JS object), and every
+   * placement is counted: past `len + MAX_ENTRIES` nodes or `8 * len + PLIST_TEXT_CHARS`
    * characters placed again, a repeat is listed as a stub, so a few
    * hundred bytes of arrays that each hold the next one twice cannot
    * spell out 2^30 nodes for the walkers below. Nesting stops at
@@ -242,51 +243,62 @@ class PlistRenderer {
       return { count: cnt, dataOff };
     };
 
-    // byOff: place in the file → { node, n (nodes), c (characters),
-    // h (height), busy (being read: a reference back to it is a cycle) }.
-    const byOff = new Map();
+    // An object read is kept by its index: its node, the nodes and
+    // characters its tree holds when placed (`nAt`, `cAt`), its height
+    // (`hAt`), whether it is being read (`busyAt`: a reference back to it
+    // is a cycle) and whether it was read (`doneAt`). Indexes that name
+    // the same place in the file are read once each, and that work counts
+    // against `read` like objects that overlap. `place` returns the node
+    // to put in a container and leaves its weights in `got`.
+    const doneAt = new Uint8Array(count);
+    const nodeAt = new Array(count);
+    const nAt = new Float64Array(count), cAt = new Float64Array(count);
+    const hAt = new Uint8Array(count), busyAt = new Uint8Array(count);
+    const got = { n: 1, c: 0, h: 1 };
+    const leaf = (node) => { got.n = 1; got.c = 0; got.h = 1; return node; };
 
     // The node to put in a container (or at the top) for object `idx`,
     // at nesting `depth`.
     const place = (idx, depth) => {
-      if (!(idx < count)) return { node: stub('(invalid ref)'), n: 1, c: 0, h: 1 };
+      if (!(idx < count)) return leaf(stub('(invalid ref)'));
       const off = offsetOf(idx);
       if (!fits(off, 1)) {
         st.badOffset++;
-        return { node: stub('(invalid offset)'), n: 1, c: 0, h: 1 };
+        return leaf(stub('(invalid offset)'));
       }
-      const seen = byOff.get(off);
-      if (seen) {
-        if (seen.busy) return { node: stub('(circular ref)'), n: 1, c: 0, h: 1 };
-        if (depth + seen.h > MAX_DEPTH + 1) {
+      if (doneAt[idx] || busyAt[idx]) {
+        if (busyAt[idx]) return leaf(stub('(circular ref)'));
+        if (depth + hAt[idx] > MAX_DEPTH + 1) {
           st.deep++;
-          return { node: stub('(depth limit reached)'), n: 1, c: 0, h: 1 };
+          return leaf(stub('(depth limit reached)'));
         }
-        if (st.repNodes + seen.n > st.repNodesMax || st.repChars + seen.c > st.repCharsMax) {
-          if (!st.repCut) st.repCutBy = st.repNodes + seen.n > st.repNodesMax ? 'nodes' : 'chars';
+        if (st.repNodes + nAt[idx] > st.repNodesMax || st.repChars + cAt[idx] > st.repCharsMax) {
+          if (!st.repCut) st.repCutBy = st.repNodes + nAt[idx] > st.repNodesMax ? 'nodes' : 'chars';
           st.repCut++;
-          return { node: stub('(object ' + idx + ' again: not listed)'), n: 1, c: 0, h: 1 };
+          return leaf(stub('(object ' + idx + ' again: not listed)'));
         }
-        st.repNodes += seen.n;
-        st.repChars += seen.c;
-        return seen;
+        st.repNodes += nAt[idx];
+        st.repChars += cAt[idx];
+        got.n = nAt[idx]; got.c = cAt[idx]; got.h = hAt[idx];
+        return nodeAt[idx];
       }
       if (depth > MAX_DEPTH) {
         st.deep++;
-        return { node: stub('(depth limit reached)'), n: 1, c: 0, h: 1 };
+        return leaf(stub('(depth limit reached)'));
       }
       if (st.read >= st.readMax) {
         st.overlap++;
-        return { node: stub('(not read)'), n: 1, c: 0, h: 1 };
+        return leaf(stub('(not read)'));
       }
-      const rec = { node: null, n: 1, c: 0, h: 1, busy: true };
-      byOff.set(off, rec);
-      rec.node = readObject(idx, off, depth, rec);
-      rec.busy = false;
-      return rec;
+      busyAt[idx] = 1; nAt[idx] = 1; cAt[idx] = 0; hAt[idx] = 1;
+      const node = readObject(idx, off, depth, idx);
+      busyAt[idx] = 0; doneAt[idx] = 1;
+      nodeAt[idx] = node;
+      got.n = nAt[idx]; got.c = cAt[idx]; got.h = hAt[idx];
+      return node;
     };
 
-    const readObject = (idx, off, depth, rec) => {
+    const readObject = (idx, off, depth, slot) => {
       const marker = bytes[off];
       const hi = (marker & 0xF0) >> 4;
       const lo = marker & 0x0F;
@@ -336,7 +348,7 @@ class PlistRenderer {
           const { count: cnt, dataOff } = readCount(off, lo, 1, idx);
           if (!items(cnt)) return stub('(not read)');
           const str = PlistRenderer._latin1(bytes, dataOff, dataOff + cnt);
-          rec.c = str.length;
+          cAt[slot] = str.length;
           return { _type: 'string', _value: str };
         }
 
@@ -351,7 +363,7 @@ class PlistRenderer {
             parts.push(String.fromCharCode.apply(null, units));
           }
           const str = parts.join('');
-          rec.c = str.length;
+          cAt[slot] = str.length;
           return { _type: 'string', _value: str };
         }
 
@@ -368,10 +380,9 @@ class PlistRenderer {
           const list = [];
           for (let i = 0; i < cnt; i++) {
             const ref = this._readSizedInt(bytes, dataOff + i * objectRefSize, objectRefSize);
-            const kid = place(ref, depth + 1);
-            list.push(kid.node);
-            rec.n += kid.n; rec.c += kid.c;
-            if (kid.h + 1 > rec.h) rec.h = kid.h + 1;
+            list.push(place(ref, depth + 1));
+            nAt[slot] += got.n; cAt[slot] += got.c;
+            if (got.h + 1 > hAt[slot]) hAt[slot] = got.h + 1;
           }
           return { _type: 'array', _items: list };
         }
@@ -385,11 +396,12 @@ class PlistRenderer {
             const keyRef = this._readSizedInt(bytes, dataOff + i * objectRefSize, objectRefSize);
             const valRef = this._readSizedInt(bytes, valStart + i * objectRefSize, objectRefSize);
             const k = place(keyRef, depth + 1);
-            const keyStr = k.node._value !== undefined ? String(k.node._value) : '(unknown)';
+            const keyStr = k._value !== undefined ? String(k._value) : '(unknown)';
+            nAt[slot] += got.n; cAt[slot] += got.c;
             const v = place(valRef, depth + 1);
-            entries.push({ key: keyStr, value: v.node });
-            rec.n += k.n + v.n; rec.c += k.c + v.c;
-            if (v.h + 1 > rec.h) rec.h = v.h + 1;
+            entries.push({ key: keyStr, value: v });
+            nAt[slot] += got.n; cAt[slot] += got.c;
+            if (got.h + 1 > hAt[slot]) hAt[slot] = got.h + 1;
           }
           return { _type: 'dict', _entries: entries };
         }
@@ -399,7 +411,7 @@ class PlistRenderer {
       }
     };
 
-    const root = topObject < count ? place(topObject, 0).node : stub('(invalid ref)');
+    const root = topObject < count ? place(topObject, 0) : stub('(invalid ref)');
 
     if (st.lying) notes.damage.push(fmt(st.lying) + (st.lying === 1 ? ' object declares' : ' objects declare') + ' more items than the bytes hold, and ' + (st.lying === 1 ? 'was' : 'were') + ' read as far as the bytes go (' + st.lyingFirst + ')');
     if (st.badOffset) notes.damage.push(fmt(st.badOffset) + (st.badOffset === 1 ? ' reference names an object' : ' references name objects') + ' outside the bytes that hold objects');
@@ -418,6 +430,7 @@ class PlistRenderer {
   // Bytes as Latin-1 text, in pieces (a spread of a long run would pass
   // more arguments than the engine takes).
   static _latin1(bytes, start, end) {
+    if (end - start <= 8192) return String.fromCharCode.apply(null, bytes.subarray(start, end));
     const parts = [];
     for (let i = start; i < end; i += 8192) {
       parts.push(String.fromCharCode.apply(null, bytes.subarray(i, Math.min(end, i + 8192))));
