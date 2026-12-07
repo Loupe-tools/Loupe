@@ -748,11 +748,14 @@ class CabRenderer {
       escalateRisk(f, 'medium', 'an MSZIP data block holds bytes after its stream');
     }
     if (r.data) return r;
+    // Damage (a block that does not read) is medium. A read stopped by a
+    // limit (the decode budget, READ_MS) makes the analysis incomplete and
+    // says so, at info: a limit does not move the tier, as for a 7z.
     if (r.damage) CabRenderer._sayDamage(f, e.folder, true);
-    else if (r.budget && f) analysisIncomplete(f, 'not every file in the cabinet was unpacked', r.why, 'medium');
+    else if (r.budget && f) analysisIncomplete(f, 'not every file in the cabinet was unpacked', r.why, 'info');
     else if (r.time && f) {
       analysisIncomplete(f, 'not every file in the cabinet was unpacked in time',
-        `reading folder ${e.folder.index} took longer than the ${CabRenderer.READ_MS / 1000} s Loupe allows for one read; the files it did not reach were not analysed`, 'medium');
+        `reading folder ${e.folder.index} took longer than the ${CabRenderer.READ_MS / 1000} s Loupe allows for one read; the files it did not reach were not analysed`, 'info');
     }
     return r;
   }
@@ -844,20 +847,20 @@ class CabRenderer {
     // across a set, damaged, past their folder's end) are listed as not
     // analysed, so their rows say so rather than showing nothing.
     // A read that stops for time or for the decode budget says so on the
-    // member's row too (`unread`, a key of InnerFiles.WHY): the reader's
-    // own time limit, or the decode budget, not the contents scan's limits.
+    // member's row too (InnerFiles.stop: `unpacktime`, `budget`): the
+    // reader's own time limit, or the decode budget, not the contents
+    // scan's limits.
     const stopped = { past: 0, limit: 0, bad: 0, capped: 0 };
     f._innerFiles = parsed.files.filter(e => e && e.size > 0).map((e) => {
       const st = CabRenderer._memberStop(e);
       if (!st) {
-        const entry = InnerFiles.entry(e.path, e.size, () => {
+        return InnerFiles.entry(e.path, e.size, () => {
           const r = this._readMember(P, e);
           if (r.data) return r.data;
-          if (r.time) entry.unread = 'unpacktime';
-          else if (r.budget) entry.unread = 'budget';
+          if (r.time) throw InnerFiles.stop('unpacktime', r.why);
+          if (r.budget) throw InnerFiles.stop('budget', r.why);
           return null;
         });
-        return entry;
       }
       if (st.damage) e.folder._needed = true;
       for (const k of Object.keys(stopped)) if (st[k]) stopped[k]++;

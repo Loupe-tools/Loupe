@@ -465,6 +465,9 @@ APP_JS_FILES = [
     'src/codecs/filters.js',
     'src/codecs/xz.js',
     'src/codecs/bzip2.js',
+    # inflate.js — raw deflate as a codec stream over pako (a 7z Deflate
+    # coder); pako is read at run time (it loads after this in the page).
+    'src/codecs/inflate.js',
     'src/codecs/sevenz-folder.js',
     # ── GeoIP providers — bundled IPv4-country (offline, public-domain RIR
     #    derivation) + user-uploaded MMDB override (IndexedDB-backed). Both
@@ -637,6 +640,9 @@ APP_JS_FILES = [
     'src/renderers/cab-renderer.js',
     'src/renderers/rar-renderer.js',
     'src/renderers/seven7-renderer.js',
+    # sevenz-members.js — a 7z archive's files out of their folders (the
+    # codecs above, inner-files.js); seven7-renderer.js calls it at run time.
+    'src/renderers/sevenz-members.js',
 
     'src/renderers/iso-renderer.js',
     'src/renderers/dmg-renderer.js',

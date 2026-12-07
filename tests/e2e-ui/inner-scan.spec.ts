@@ -262,13 +262,13 @@ test.describe('contents scan', () => {
     await expect(chip).toHaveAttribute('title', /program this package installs/);
   });
 
-  test('7z members, which Loupe does not unpack, say "not analysed" instead of nothing', async ({ page }) => {
+  test('7z members come out of their solid block and are analysed', async ({ page }) => {
     await drop(page, ['examples/archives/nested-example.7z']);
     const f = await dumpFindings(page);
-    expect(f.inner!.items.length).toBeGreaterThan(0);
-    expect(f.inner!.items.every(i => i.status === 'skipped' && i.why === 'unsupported')).toBe(true);
-    await expect(page.locator('#page-container .arch-pane-tree .inner-chip-none').first()).toHaveText('not analysed');
-    await expect(page.locator('#page-container .inner-status')).toContainText('Contents analysed: 0 files');
+    expect(f.inner!.items.length).toBe(4);
+    expect(f.inner!.items.every(i => i.status === 'done')).toBe(true);
+    await expect(page.locator('#page-container .arch-pane-tree .inner-chip').first()).toHaveText('nothing found');
+    await expect(page.locator('#page-container .inner-status')).toContainText('Contents analysed: 4 files');
   });
 
   test('an archive opened with a password the analyst types has its members analysed', async ({ page }) => {

@@ -284,7 +284,7 @@ class IsoRenderer {
 
       // Charge each emitted entry against the aggregate cross-renderer
       // budget. `consume` returns false when either cap trips.
-      if (aggBudget && !aggBudget.consume(1, isDir ? 0 : (size | 0))) {
+      if (aggBudget && !aggBudget.consume(1, 0)) {
         result.aggExhausted = true;
         return;
       }

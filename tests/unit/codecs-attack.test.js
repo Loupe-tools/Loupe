@@ -20,7 +20,7 @@ const assert = require('node:assert/strict');
 const V = require('../helpers/codec-vectors.js');
 const A = require('../helpers/codec-attack.js');
 
-const ctx = V.loadCodecs(['src/archive-budget.js', 'src/inner-files.js', 'src/archive-analysis.js', 'src/renderers/seven7-renderer.js']);
+const ctx = V.loadCodecs(['src/archive-budget.js', 'src/inner-files.js', 'src/archive-analysis.js', 'src/renderers/seven7-renderer.js', 'src/renderers/sevenz-members.js']);
 const { Codecs, CodecBudget, Lzma, Xz, SevenZFolder, PARSER_LIMITS } = ctx;
 const CAP = PARSER_LIMITS.SEVENZ_HEADER_BYTES;
 const MiB = 1024 * 1024;

@@ -30,7 +30,7 @@ const assert = require('node:assert/strict');
 const V = require('../helpers/codec-vectors.js');
 const C = require('../helpers/bzip2-craft.js');
 
-const ctx = V.loadCodecs(['src/archive-budget.js', 'src/inner-files.js', 'src/archive-analysis.js', 'src/renderers/seven7-renderer.js']);
+const ctx = V.loadCodecs(['src/archive-budget.js', 'src/inner-files.js', 'src/archive-analysis.js', 'src/renderers/seven7-renderer.js', 'src/renderers/sevenz-members.js']);
 const { CodecBudget, Bzip2, SevenZFolder, Filters } = ctx;
 const { RangeEncoder } = require('../helpers/lzma-craft.js');
 const CODES = new Set(['corrupt', 'truncated', 'window', 'budget', 'time', 'unsupported']);
@@ -770,7 +770,8 @@ test('hostile 7z: a coder output that feeds another with no usable size is read 
   // A size of 2^53 bytes or more is read as none. 7-Zip 26, on each shape
   // (as a file list's folder, sizes 2^53 - 1 to 2^64 - 1): into or out of
   // BCJ2 it does not open the archive; Copy over a coder lists the files
-  // and reports a header error; a BCJ-type or Delta filter over a coder
+  // and reports a header error (Copy stops at its own size); a BCJ-type or
+  // Delta filter over a coder
   // other than BCJ2 opens it cleanly, whatever that size.
   const inner = V.bytesOf('7z-inner-header.bin');
   const L = inner.length;
@@ -814,12 +815,17 @@ test('hostile 7z: a coder output that feeds another with no usable size is read 
         assert.deepEqual(p.files.map((f) => f.path), names, what);
         continue;
       }
-      assert.equal(p.encodedHeaderStop, 'corrupt', `${what}: ${p.encodedHeaderDecodeError}`);
       if (want === 'refused') {
+        assert.equal(p.encodedHeaderStop, 'corrupt', `${what}: ${p.encodedHeaderDecodeError}`);
         assert.match(p.encodedHeaderDecodeError, /coder's output has no declared size/, what);
         assert.equal(p.files.length, 0, what);
       } else {
-        assert.match(p.encodedHeaderDecodeError, new RegExp(`gives ${L} bytes of the 2\\^53 or more it declares`), what);
+        // Copy takes its own size and stops there; what is under it not
+        // giving the 2^53 bytes it declares is the header error 7-Zip 26
+        // reports (a warning: the list is read whole).
+        assert.equal(p.encodedHeaderStop, undefined, `${what}: ${p.encodedHeaderDecodeError}`);
+        assert.equal(p.headerDamageKind, 'warning', what);
+        assert.match(p.headerDamage, /declares 2\^53 bytes or more and gives fewer/, what);
         assert.deepEqual(p.files.map((f) => f.path), names, what);
       }
     }

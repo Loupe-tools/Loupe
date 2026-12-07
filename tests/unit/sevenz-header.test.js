@@ -22,7 +22,7 @@ const path = require('node:path');
 const V = require('../helpers/codec-vectors.js');
 const S = require('../helpers/sevenz-craft.js');
 
-const ctx = V.loadCodecs(['src/archive-budget.js', 'src/inner-files.js', 'src/archive-analysis.js', 'src/renderers/seven7-renderer.js']);
+const ctx = V.loadCodecs(['src/archive-budget.js', 'src/inner-files.js', 'src/archive-analysis.js', 'src/renderers/seven7-renderer.js', 'src/renderers/sevenz-members.js']);
 const REF = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'fixtures', 'codecs', 'sevenz-7za.json'), 'utf8'));
 const CASES = S.cases();
 const byName = Object.fromEntries(CASES.map((c) => [c.name, c]));

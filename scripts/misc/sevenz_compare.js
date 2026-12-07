@@ -17,6 +17,20 @@
 //     --record FILE    write 7-Zip's answers for the cases as JSON (the
 //                      fixture tests/fixtures/codecs/sevenz-7za.json)
 //     --quiet          print the disagreements only
+//     --members        also unpack every member with Loupe's reader
+//                      (src/renderers/sevenz-members.js) and compare its
+//                      bytes with the file 7-Zip extracts (SHA-256): a
+//                      member Loupe gives other bytes for is MDIFF; one
+//                      7-Zip extracts cleanly and Loupe calls damaged is
+//                      MMISS; one Loupe stops on for a method, encryption
+//                      or a budget is counted by its reason; one Loupe reads
+//                      from an archive 7-Zip refuses (a list Loupe reads and
+//                      says damaged) is counted as REFUSED. A damaged file
+//                      (7-Zip reports an error for it) whose part Loupe
+//                      gives is the start of 7-Zip's, short by at most
+//                      the 16 bytes a branch filter holds of an unfinished
+//                      instruction (Loupe does not give those; 7-Zip
+//                      writes them as they are): CUT
 //
 // For each archive one line: AGREE, or DIFF with what differs. A DIFF is
 //   LIST     7-Zip opens the archive and lists other files, directories or
@@ -53,17 +67,21 @@ for (let i = 0; i < args.length; i++) {
   else if (a === '--work') opt.work = path.resolve(args[++i]);
   else if (a === '--record') opt.record = path.resolve(args[++i]);
   else if (a === '--quiet') opt.quiet = true;
+  else if (a === '--members') opt.members = true;
   else opt.files.push(a);
 }
 if (!opt.z) { console.error('usage: sevenz_compare.js --7za PATH [--cases] [--mutate N] [FILE|DIR ...]'); process.exit(2); }
 
 // ── Loupe ────────────────────────────────────────────────────────────────
 globalThis.window = globalThis;
-vm.runInThisContext(['src/constants.js', 'src/archive-budget.js', 'src/inner-files.js', 'src/archive-analysis.js',
+vm.runInThisContext(['vendor/pako.min.js', 'src/constants.js', 'src/archive-budget.js', 'src/inner-files.js', 'src/archive-analysis.js',
   'src/codecs/codec-budget.js', 'src/codecs/lzma.js', 'src/codecs/filters.js', 'src/codecs/xz.js',
-  'src/codecs/bzip2.js', 'src/codecs/sevenz-folder.js', 'src/renderers/seven7-renderer.js']
+  'src/codecs/bzip2.js', 'src/codecs/inflate.js', 'src/codecs/sevenz-folder.js', 'src/renderers/seven7-renderer.js',
+  'src/renderers/sevenz-members.js']
   .map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n;\n')
-  + '\n;Object.assign(globalThis, { SevenZRenderer, CodecBudget });', { filename: 'loupe-7z.js' });
+  + '\n;Object.assign(globalThis, { SevenZRenderer, CodecBudget, ArchiveBudget, SevenZMembers });', { filename: 'loupe-7z.js' });
+const crypto = require('crypto');
+const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
 
 function loupe(bytes, name) {
   globalThis.app = { _decodeBudget: new globalThis.CodecBudget(), _archiveBudget: null };
@@ -77,7 +95,31 @@ function loupe(bytes, name) {
   else if (p.headerDamageKind === 'unread' || stop) state = 'unread';
   else if (p.headerDamageKind === 'warning') state = 'warning';
   else if (p.entriesCapped) state = 'unread';
-  return { state, ids: p.encodedHeaderIds || [], capped: !!p.entriesCapped, why: p.headerDamage || p.encodedHeaderDecodeError || (p.entriesCapped ? `${p.filesDeclared} files, ${p.files.length} listed` : ''), files: p.files.map((f) => ({ path: f.path, dir: !!f.isDir, size: f.size })) };
+  return { state, ids: p.encodedHeaderIds || [], capped: !!p.entriesCapped, why: p.headerDamage || p.encodedHeaderDecodeError || (p.entriesCapped ? `${p.filesDeclared} files, ${p.files.length} listed` : ''), files: p.files.map((f) => ({ path: f.path, dir: !!f.isDir, size: f.size })), parsed: p, renderer: r };
+}
+
+/** Every member Loupe lists, read: [{ path, sha | null, why, ms }]. */
+async function loupeMembers(bytes, l) {
+  if (!l.parsed) return [];
+  globalThis.app = { _decodeBudget: new globalThis.CodecBudget(), _archiveBudget: new globalThis.ArchiveBudget() };
+  const findings = { externalRefs: [], incomplete: [] };
+  const entries = globalThis.SevenZMembers.list(bytes, l.parsed, {
+    findings, archiveBudget: globalThis.app._archiveBudget, decodeBudget: globalThis.app._decodeBudget,
+    paths: l.parsed.files.map((f) => f.path),
+  });
+  const out = [];
+  for (const e of entries) {
+    const t0 = Date.now();
+    if (e.skip) { out.push({ path: e.path, sha: null, why: e.skip, ms: 0 }); continue; }
+    try {
+      const b = await e.read();
+      // A part (the folder stopped inside the file): kept, to compare.
+      out.push(b ? { path: e.path, sha: sha(b), why: '', ms: Date.now() - t0, part: b.length < e.size ? Buffer.from(b) : null } : { path: e.path, sha: null, why: 'unreadable', ms: Date.now() - t0 });
+    } catch (err) {
+      out.push({ path: e.path, sha: null, why: err.innerWhy || 'error', detail: err.message, ms: Date.now() - t0 });
+    }
+  }
+  return out;
 }
 
 // ── 7-Zip ────────────────────────────────────────────────────────────────
@@ -111,15 +153,32 @@ function sevenZip(file, xdir) {
   xdir = path.resolve(xdir);
   fs.rmSync(xdir, { recursive: true, force: true });
   fs.mkdirSync(xdir, { recursive: true });
-  spawnSync(opt.z, ['x', '-y', '-sccUTF-8', '-o' + xdir, file], { encoding: 'utf8', maxBuffer: 1 << 28 });
+  const xr = spawnSync(opt.z, ['x', '-y', '-sccUTF-8', '-o' + xdir, file], { encoding: 'utf8', maxBuffer: 1 << 28 });
+  const xout = (xr.stdout || '') + (xr.stderr || '');
   // Not extracted (an anti item, a name the file system refuses): unknown.
   for (const f of files) {
-    const at = path.resolve(xdir, f.path);
+    const at = path.resolve(xdir, f.path.replace(/\\/g, '/'));
     if (!at.startsWith(xdir + path.sep)) { f.dir = null; continue; }
     try { f.dir = fs.statSync(at).isDirectory(); } catch (_) { f.dir = null; }
+    if (opt.members && f.dir === false) {
+      // Opened without following a link; a symbolic link is extracted as
+      // one, and its bytes are its target.
+      let fd = null;
+      try {
+        fd = fs.openSync(at, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+        f.sha = sha(fs.readFileSync(fd));
+      } catch (e) {
+        try { f.sha = e && e.code === 'ELOOP' ? sha(Buffer.from(fs.readlinkSync(at))) : null; } catch (_) { f.sha = null; }
+      } finally { if (fd !== null) fs.closeSync(fd); }
+      // 7-Zip names a file it could not extract whole.
+      f.bad = xout.split('\n').some((ln) => /(Data Error|CRC Failed|Unsupported Method|Wrong password|Unexpected end|There are some data after|ERROR)/i.test(ln) && ln.includes(f.path));
+      // Its bytes, to compare with a part Loupe gives.
+      if (f.bad && f.sha) { try { f.bytes = fs.readFileSync(at); } catch (_) { f.bytes = null; } }
+    }
   }
+  const clean = opt.members ? /Everything is Ok/.test(xout) : null;
   fs.rmSync(xdir, { recursive: true, force: true });
-  return { state, why, files };
+  return { state, why, files, clean };
 }
 
 // ── Cases and mutants ────────────────────────────────────────────────────
@@ -199,7 +258,40 @@ function compare(z, l) {
   return d;
 }
 
-function main() {
+/** Loupe's members against 7-Zip's extracted files: lines, and counts. */
+function compareMembers(z, mine, count) {
+  const d = [];
+  const last = new Map();
+  for (const f of z.files) if (f.dir === false) last.set(norm(f.path, true), f);
+  const seen = new Set();
+  for (let i = mine.length - 1; i >= 0; i--) {
+    const m = mine[i];
+    const key = norm(m.path);
+    if (seen.has(key)) continue;        // 7-Zip extracted the last of a name given twice
+    seen.add(key);
+    const zf = last.get(key);
+    const zOk = zf && zf.sha && !zf.bad;
+    if (m.sha) {
+      // An archive 7-Zip refuses whose list Loupe reads (said damaged, at
+      // medium): its members are analysed all the same, by design.
+      if (z.state === 'refused') count.MREFUSED = (count.MREFUSED || 0) + 1;
+      else if (!zf || !zf.sha) { count.MEXTRA++; d.push(`MEXTRA ${m.path}: Loupe read it, 7-Zip extracted nothing`); }
+      else if (zf.sha !== m.sha && m.part && zf.bad && zf.bytes && zf.bytes.length >= m.part.length && zf.bytes.length - m.part.length <= 16
+        && zf.bytes.subarray(0, m.part.length).equals(m.part)) {
+        count.MCUT = (count.MCUT || 0) + 1;
+        if (!opt.quiet) console.log(`  cut ${m.path}: ${m.part.length} bytes, 7-Zip writes ${zf.bytes.length}`);
+      } else if (zf.sha !== m.sha) { count.MDIFF++; d.push(`MDIFF ${m.path}: other bytes than 7-Zip's${zf.bad ? ' (7-Zip reports an error for it)' : ''}`); }
+      else count.MSAME++;
+    } else {
+      count['M' + m.why] = (count['M' + m.why] || 0) + 1;
+      if (!opt.quiet) console.log(`  stop ${m.path}: ${m.why}${m.detail ? ' (' + m.detail + ')' : ''}`);
+      if (m.why === 'unreadable' && zOk && z.clean) { count.MMISS++; d.push(`MMISS ${m.path}: 7-Zip extracts it cleanly, Loupe: ${m.detail || m.why}`); }
+    }
+  }
+  return d;
+}
+
+async function main() {
   const S = require(path.join(ROOT, 'tests/helpers/sevenz-craft.js'));
   fs.mkdirSync(opt.work, { recursive: true });
   const items = [];
@@ -212,7 +304,8 @@ function main() {
     const list = st.isDirectory() ? fs.readdirSync(f).sort().map((x) => path.join(f, x)) : [f];
     for (const x of list) if (fs.statSync(x).isFile()) items.push({ name: path.basename(x), file: x });
   }
-  const count = { AGREE: 0, LIST: 0, SILENT: 0, ALARM: 0, KNOWN: 0 };
+  const count = { AGREE: 0, LIST: 0, SILENT: 0, ALARM: 0, KNOWN: 0, MSAME: 0, MDIFF: 0, MMISS: 0, MEXTRA: 0 };
+  const slow = [];
   const states = {};
   const record = {};
   for (const it of items) {
@@ -222,6 +315,11 @@ function main() {
     const z = sevenZip(file, path.join(opt.work, 'x'));
     const l = loupe(bytes, it.name);
     const d = compare(z, l);
+    if (opt.members) {
+      const mine = await loupeMembers(bytes, l);
+      for (const m of mine) if (m.ms > 1000) slow.push(`${it.name} › ${m.path} ${m.ms} ms`);
+      d.push(...compareMembers(z, mine, count));
+    }
     const key = `${z.state}/${l.state}`;
     states[key] = (states[key] || 0) + 1;
     if (!d.length) count.AGREE++;
@@ -239,12 +337,16 @@ function main() {
   }
   console.log(`\n${items.length} archives: ${count.AGREE} agree (${count.KNOWN} of them where 7-Zip versions differ); LIST ${count.LIST}, SILENT ${count.SILENT}, ALARM ${count.ALARM}`);
   console.log('7-Zip/Loupe states: ' + Object.entries(states).map(([k, v]) => `${k} ${v}`).join(', '));
+  if (opt.members) {
+    console.log('Members: ' + Object.entries(count).filter(([k]) => k.startsWith('M')).map(([k, v]) => `${k.slice(1)} ${v}`).join(', '));
+    if (slow.length) console.log('Over 1 s: ' + slow.join('; '));
+  }
   if (opt.record) {
     const v = (execFileSync(opt.z, [], { encoding: 'utf8' }).match(/7-Zip[^\n:]*\d+\.\d+/) || [''])[0];
     const lines = Object.entries(record).map(([k, x]) => `  ${JSON.stringify(k)}: ${JSON.stringify(x)}`);
     fs.writeFileSync(opt.record, `{\n "reference": ${JSON.stringify(v.trim())},\n "cases": {\n${lines.join(',\n')}\n }\n}\n`);
   }
-  process.exit(count.LIST || count.SILENT ? 1 : 0);
+  process.exit(count.LIST || count.SILENT || count.MDIFF || count.MMISS ? 1 : 0);
 }
 
-main();
+main().catch((e) => { console.error(e); process.exit(2); });

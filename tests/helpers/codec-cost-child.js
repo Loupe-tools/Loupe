@@ -18,7 +18,7 @@ const B = require('./bzip2-craft.js');
 const ROOT = path.resolve(__dirname, '..', '..');
 const FILES = ['src/constants.js', 'src/archive-budget.js', 'src/inner-files.js', 'src/archive-analysis.js',
   'src/codecs/codec-budget.js', 'src/codecs/lzma.js', 'src/codecs/filters.js', 'src/codecs/xz.js',
-  'src/codecs/bzip2.js', 'src/codecs/sevenz-folder.js', 'src/renderers/seven7-renderer.js'];
+  'src/codecs/bzip2.js', 'src/codecs/inflate.js', 'src/codecs/sevenz-folder.js', 'src/renderers/seven7-renderer.js', 'src/renderers/sevenz-members.js'];
 globalThis.window = globalThis;
 vm.runInThisContext(FILES.map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n;\n')
   + '\n;Object.assign(globalThis, { SevenZRenderer, CodecBudget, Codecs, Lzma, Filters, Xz, Bzip2, SevenZFolder, PARSER_LIMITS });', { filename: 'loupe-codecs.js' });

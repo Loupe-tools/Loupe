@@ -883,7 +883,7 @@ class BrowserExtRenderer {
       if (entries.length >= PARSER_LIMITS.MAX_ENTRIES) return;
       const uncompSize = entry._data ? (entry._data.uncompressedSize || 0) : 0;
       const compSize = entry._data ? (entry._data.compressedSize || 0) : 0;
-      if (aggBudget && !aggBudget.consume(1, uncompSize)) { aggExhausted = true; return; }
+      if (aggBudget && !aggBudget.consume(1, 0)) { aggExhausted = true; return; }
       entries.push({ path, dir: entry.dir, size: uncompSize, compressed: compSize, date: entry.date || null });
     });
     if (aggExhausted && aggBudget && aggBudget.exhausted) {

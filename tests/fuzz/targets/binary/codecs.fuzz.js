@@ -87,11 +87,11 @@ const fuzz = defineFuzzTarget({
     'src/codecs/filters.js',
     'src/codecs/xz.js',
     'src/codecs/bzip2.js',
-    'src/codecs/sevenz-folder.js',
+    'src/codecs/inflate.js', 'src/codecs/sevenz-folder.js',
     'src/archive-budget.js',
     'src/inner-files.js',
     'src/archive-analysis.js',
-    'src/renderers/seven7-renderer.js',
+    'src/renderers/seven7-renderer.js', 'src/renderers/sevenz-members.js',
   ],
   expose: ['Codecs', 'CodecBudget', 'Lzma', 'Filters', 'Xz', 'Bzip2', 'SevenZFolder', 'SevenZRenderer'],
 

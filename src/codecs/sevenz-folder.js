@@ -15,8 +15,8 @@
 //     packs:  Uint8Array per entry of `packed`, in that order.
 //   SevenZFolder.methodName(id) → 'LZMA', 'BCJ2', 'AES', … or the hex id.
 //
-// Coders: Copy, LZMA, LZMA2, BZip2, BCJ (x86), BCJ2, PPC, IA64, ARM, ARMT,
-// SPARC, ARM64, Delta. Anything else stops the stream with 'unsupported' and
+// Coders: Copy, LZMA, LZMA2, BZip2, Deflate (inflate.js, over pako), BCJ
+// (x86), BCJ2, PPC, IA64, ARM, ARMT, SPARC, ARM64, Delta. Anything else stops the stream with 'unsupported' and
 // `error.method` set to its name (AES: the archive is encrypted).
 // `opts.coders` ({ name: (inputs, props, outSize, opts) → stream }) adds or
 // replaces coders by method name.
@@ -26,11 +26,18 @@
 // each input and output bound once, no loop, and what decoding it would
 // hold. LZMA, LZMA2 and BZip2 read their input from bytes: when another
 // coder feeds one, that coder's output (its declared size, exactly) is
-// read whole first. The sum of those held outputs across the folder is at most
+// read whole first, from the first read() on (not when the folder opens),
+// in steps; with `opts.yields` each step that has not finished returns an
+// empty array (codec-budget.js: nothing yet), as Deflate does on input
+// that gives no output, and every stage hands one up at once. When that
+// coder stops, what it gave before the stop is decoded and the stop said
+// after it, as 7-Zip writes what its streaming coders gave. The sum of those held outputs across the folder is at most
 // `opts.holdCap` (default 64 MiB), and the windows of all its LZMA and
 // LZMA2 coders at most `opts.windowTotal` (default twice the window cap):
 // past either the folder stops ('budget' / 'window') before decoding.
-// A coder output that feeds another is read to its declared size; one
+// A coder output that feeds another is read to its declared size (more or
+// less is corrupt), except under a branch filter or Delta, which reads it
+// up to that size and takes a shorter one as it is; one
 // with none (a size below 0, which the 7z reader gives for 2^53 bytes or
 // more) stops the folder when it feeds LZMA, LZMA2, BZip2 or BCJ2 or comes
 // out of BCJ2; under Copy its bytes are given, then corrupt; a filter
@@ -69,10 +76,18 @@ const SevenZFolder = (() => {
 
   // A method id as 7-Zip reads it: a number, so leading zero bytes do not
   // change it ('0021' is LZMA2, no bytes at all is Copy).
+  // (A table, not a string per byte: a file list reads one per coder.)
+  const HEX2 = Array.from({ length: 256 }, (_, b) => b.toString(16).padStart(2, '0'));
   const hex = (id) => {
-    let h = typeof id === 'string' ? id.toLowerCase()
-      : Array.from(id || [], (b) => b.toString(16).padStart(2, '0')).join('');
-    while (h.length > 2 && h.startsWith('00')) h = h.slice(2);
+    if (typeof id === 'string') {
+      let h = id.toLowerCase();
+      while (h.length > 2 && h.startsWith('00')) h = h.slice(2);
+      return h || '00';
+    }
+    const a = id || [];
+    let i = 0, h = '';
+    while (i < a.length - 1 && a[i] === 0) i++;
+    for (; i < a.length; i++) h += HEX2[a[i] & 0xFF];
     return h || '00';
   };
 
@@ -89,7 +104,7 @@ const SevenZFolder = (() => {
 
   const u32le = (p) => (p && p.length >= 4 ? (p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24)) >>> 0 : 0);
 
-  const ONE_INPUT = new Set(['Copy', 'LZMA', 'LZMA2', 'BZip2', 'BCJ', 'PPC', 'IA64', 'ARM', 'ARMT', 'SPARC', 'ARM64', 'Delta']);
+  const ONE_INPUT = new Set(['Copy', 'LZMA', 'LZMA2', 'BZip2', 'Deflate', 'BCJ', 'PPC', 'IA64', 'ARM', 'ARMT', 'SPARC', 'ARM64', 'Delta']);
   // Coders that read their input as bytes (held whole when another coder
   // feeds them); the first two keep a window as well.
   const HOLDS_INPUT = new Set(['LZMA', 'LZMA2', 'BZip2']);
@@ -146,9 +161,10 @@ const SevenZFolder = (() => {
       } else if (c.nIn !== 1 || c.nOut !== 1) {
         return stop(ERR.UNSUPPORTED, `7z coder ${n} with ${c.nIn} inputs and ${c.nOut} outputs is not supported`, n);
       }
-      // BZip2 takes no properties; 7-Zip refuses a coder that has some.
-      if (n === 'BZip2' && c.props instanceof Uint8Array && c.props.length) {
-        return stop(ERR.UNSUPPORTED, `the 7z BZip2 coder has ${c.props.length} bytes of properties, which BZip2 does not take (7-Zip does not open it)`, n);
+      // BZip2 and Copy take no properties; 7-Zip refuses a coder that has
+      // some (an unsupported feature).
+      if ((n === 'BZip2' || n === 'Copy') && c.props instanceof Uint8Array && c.props.length) {
+        return stop(ERR.UNSUPPORTED, `the 7z ${n} coder has ${c.props.length} bytes of properties, which ${n} does not take (7-Zip does not open it)`, n);
       }
     }
     // Each input and output bound at most once, every index in range.
@@ -263,31 +279,91 @@ const SevenZFolder = (() => {
     return build(main);
   }
 
-  // LZMA reads bytes: a coder's output feeding it is read whole first,
-  // exactly its declared size (check() has bounded the sum).
-  function bytesOf(input) {
-    if (input instanceof Uint8Array) return { bytes: input };
-    const r = Codecs.readAll(input.stream, input.size);
-    if (r.over) return { error: { code: ERR.CORRUPT, message: 'a 7z coder gives more than its declared size' } };
-    if (r.error) return { error: r.error };
-    if (r.bytes.length < input.size) return { error: { code: ERR.CORRUPT, message: `a 7z coder gives ${r.bytes.length} of the ${input.size} bytes it declares` } };
-    return { bytes: r.bytes };
+  // What a step of Held reads from the coder under it.
+  const HOLD_STEP = 256 * 1024;
+
+  /** A coder that reads its input as bytes (LZMA, LZMA2, BZip2) fed by
+   *  another coder: that coder's output, exactly its declared size
+   *  (check() has bounded the sum), is gathered first, then `make(bytes)`
+   *  gives the coder's stream, which this one reads through. Gathered from
+   *  the first read() on, HOLD_STEP at a time; with `o.yields` a read that
+   *  has not finished gathering returns an empty array after each step.
+   *  When the coder under it stops (or gives more, or less, than it
+   *  declares), what came before the stop is decoded and the stop said
+   *  after it: 7-Zip's coders stream, and it writes what came out first. */
+  class Held extends Codecs.Stream {
+    constructor(input, make, o) {
+      super(null);
+      this._src = input.stream;
+      this._size = input.size;
+      this._make = make;
+      this._yields = !!(o && o.yields);
+      this._col = new Codecs.Gather(input.size);
+      this._s = null;
+      this._late = null;        // the stop of the coder under it, said last
+    }
+    _start(late) {
+      const bytes = this._col.join();
+      this._col = null;
+      this._late = late || null;
+      this._s = this._make(bytes);
+      return true;
+    }
+    /** The coder's stream once its input is in: true; false while
+     *  gathering (o.yields). */
+    _gather() {
+      const col = this._col;
+      for (;;) {
+        if (col.total >= this._size) {
+          // Exactly its size: a byte more is corrupt.
+          if (!this._src.ended) {
+            const more = this._src.read(1);
+            if (more !== null && !more.length) { if (this._yields) return false; continue; }
+            if (more !== null) return this._start({ code: ERR.CORRUPT, message: 'a 7z coder gives more than its declared size' });
+          }
+          return this._start(this._src.error ? Object.assign({}, this._src.error) : null);
+        }
+        const c = this._src.read(Math.min(HOLD_STEP, this._size - col.total));
+        if (c === null) {
+          return this._start(this._src.error ? Object.assign({}, this._src.error)
+            : { code: ERR.CORRUPT, message: `a 7z coder gives ${col.total} of the ${this._size} bytes it declares` });
+        }
+        col.add(c);
+        if (this._yields && col.total < this._size) return false;
+      }
+    }
+    _read(max) {
+      if (!this._s && !this._gather()) return new Uint8Array(0);
+      const c = this._s.read(max);
+      if (c === null) {
+        if (this._late) return this._failWith(this._late);
+        return this._s.error ? this._failWith(this._s.error) : this._end();
+      }
+      if (c.length) this._took(c.length, false);
+      return c;
+    }
   }
 
   /** Another coder's output read as a stream: exactly its declared size.
    *  More, or less, is corrupt (7-Zip's decoder limits each coder to its
    *  size and calls a short one an error). */
   class Sized extends Codecs.Stream {
-    constructor(src, size) { super(null); this._src = src; this._size = size; }
+    /** `lenient`: what a filter reads, as 7-Zip 26 feeds it: an input
+     *  that ends cleanly short of its declared size simply ends (more than
+     *  it, or a stop, is still what it is). */
+    constructor(src, size, lenient) { super(null); this._src = src; this._size = size; this._lenient = !!lenient; }
     _read(max) {
       const left = this._size - this.produced;
       if (left <= 0) {
-        if (this._src.read(1) !== null) return this._fail(ERR.CORRUPT, 'a 7z coder gives more than its declared size');
+        const more = this._src.read(1);
+        if (more !== null && !more.length) return more;      // nothing yet: asked again
+        if (more !== null) return this._fail(ERR.CORRUPT, 'a 7z coder gives more than its declared size');
         return this._src.error ? this._failWith(this._src.error) : this._end();
       }
       const c = this._src.read(Math.min(Codecs.readSize(max), left));
       if (c === null) {
         if (this._src.error) return this._failWith(this._src.error);
+        if (this._lenient) return this._end();
         const of = Number.isFinite(this._size) ? `of the ${this._size} bytes` : 'bytes of the 2^53 or more';
         return this._fail(ERR.CORRUPT, `a 7z coder gives ${this.produced} ${of} it declares`);
       }
@@ -296,15 +372,59 @@ const SevenZFolder = (() => {
     }
   }
 
-  const streamOf = (input) => {
+  /** Copy over another coder's output, as 7-Zip 26 runs it: its own
+   *  declared size and no more. A coder under it that breaks a rule once
+   *  Copy has its bytes (it gives more, ends short of what it declares,
+   *  or declares 2^53 bytes or more: `unsized`) does not stop the folder:
+   *  it is noted in `opts.late` (an array, when given), which a file list
+   *  reports as the header error 7-Zip reports for it. Short of its own
+   *  size Copy ends: what reads it judges (a filter takes it, BCJ2 and
+   *  the folder's reader count it). */
+  class CopyOver extends Codecs.Stream {
+    constructor(src, size, o, unsized) {
+      super(null);
+      this._src = src; this._size = size; this._unsized = !!unsized;
+      this._late = o && Array.isArray(o.late) ? o.late : null;
+    }
+    _read(max) {
+      const left = this._size - this.produced;
+      if (left <= 0) {
+        const more = this._src.read(1);
+        if (more !== null && !more.length) return more;      // nothing yet: asked again
+        if (this._late) {
+          if (more !== null) this._late.push('a 7z coder gives more than the Copy coder over it takes');
+          else if (this._src.error) this._late.push(this._src.error.message);
+          else if (this._unsized) this._late.push('a 7z coder declares 2^53 bytes or more and gives fewer');
+        }
+        return this._end();
+      }
+      const c = this._src.read(Math.min(Codecs.readSize(max), left));
+      if (c === null) {
+        if (this._src.error) return this._failWith(this._src.error);
+        return this._end();
+      }
+      this._took(c.length, false);
+      return c;
+    }
+  }
+
+  const streamOf = (input, lenient) => {
     if (input instanceof Uint8Array) return input;
-    return input.size >= 0 ? new Sized(input.stream, input.size) : input.stream;
+    return input.size >= 0 ? new Sized(input.stream, input.size, lenient) : input.stream;
   };
+  // The branch filters and Delta read what feeds them to its end: one
+  // that ends cleanly short of what it declares is not an error for them
+  // (7-Zip 26 opens such a folder cleanly). What the filter gives is then
+  // checked by whoever reads the folder's output against its own size.
+  const FILTERS = new Set(['BCJ', 'PPC', 'IA64', 'ARM', 'ARMT', 'SPARC', 'ARM64', 'Delta']);
+
+  // A packed stream is bytes already; another coder's output is gathered.
+  const held = (input, make, o) => (input instanceof Uint8Array ? make(input) : new Held(input, make, o));
 
   function coder(c, name, inputs, outSize, o) {
     const props = c.props instanceof Uint8Array ? c.props : new Uint8Array(0);
-    if (o.coders && typeof o.coders[name] === 'function') return o.coders[name](inputs.map(streamOf), props, outSize, o);
-    const one = streamOf(inputs[0]);
+    if (o.coders && typeof o.coders[name] === 'function') return o.coders[name](inputs.map((x) => streamOf(x)), props, outSize, o);
+    const one = streamOf(inputs[0], FILTERS.has(name));
     switch (name) {
       case 'Copy': {
         if (one instanceof Uint8Array) return new Codecs.BytesStream(outSize >= 0 ? one.subarray(0, outSize) : one, o);
@@ -312,29 +432,27 @@ const SevenZFolder = (() => {
         // more): its bytes, then corrupt, as 7-Zip 26 lists them and calls
         // it a header error. (A filter reads on to the end of what feeds
         // it: 7-Zip 26 opens that folder whatever the size.)
-        if (!(inputs[0].size >= 0)) return new Sized(inputs[0].stream, Infinity);
-        return one;
+        if (!(inputs[0].size >= 0)) return outSize >= 0 ? new CopyOver(inputs[0].stream, outSize, o, true) : new Sized(inputs[0].stream, Infinity);
+        return outSize >= 0 ? new CopyOver(one, outSize, o, false) : one;
       }
-      case 'LZMA': {
-        const r = bytesOf(inputs[0]);
-        if (r.error) return failed(r.error.code, r.error.message, r.error.method);
-        return Lzma.raw(r.bytes, { props, outSize }, o);
-      }
-      case 'LZMA2': {
-        const r = bytesOf(inputs[0]);
-        if (r.error) return failed(r.error.code, r.error.message, r.error.method);
-        return Lzma.lzma2(r.bytes, { dictProp: props[0], outSize }, o);
-      }
-      case 'BZip2': {
+      case 'LZMA':
+        return held(inputs[0], (b) => Lzma.raw(b, { props, outSize }, o), o);
+      case 'LZMA2':
+        return held(inputs[0], (b) => Lzma.lzma2(b, { dictProp: props[0], outSize }, o), o);
+      case 'BZip2':
         // One bzip2 stream ('BZh' and its blocks), what follows it left
         // in `trailing`. The declared size is held by the caller (Sized
         // above, or the folder's reader).
-        const r = bytesOf(inputs[0]);
-        if (r.error) return failed(r.error.code, r.error.message, r.error.method);
-        const s = Bzip2.single(r.bytes, o);
-        if (Array.isArray(o.bzip2)) o.bzip2.push(s);
-        return s;
-      }
+        return held(inputs[0], (b) => {
+          const s = Bzip2.single(b, o);
+          if (Array.isArray(o.bzip2)) o.bzip2.push(s);
+          return s;
+        }, o);
+      case 'Deflate':
+        // Its input read in steps (a stream fed by another coder included);
+        // the declared size held by Inflate itself.
+        if (typeof Inflate === 'undefined') return failed(ERR.UNSUPPORTED, '7z Deflate is not supported here', name);
+        return Inflate.raw(one, { outSize }, o);
       case 'BCJ': return Filters.x86(one, { start: u32le(props) }, o);
       case 'PPC': return Filters.powerpc(one, { start: u32le(props) }, o);
       case 'IA64': return Filters.ia64(one, { start: u32le(props) }, o);
@@ -344,7 +462,7 @@ const SevenZFolder = (() => {
       case 'ARM64': return Filters.arm64(one, { start: u32le(props) }, o);
       case 'Delta': return Filters.delta(one, { distance: (props.length ? props[0] : 0) + 1 }, o);
       case 'BCJ2': {
-        const s = inputs.map(streamOf);
+        const s = inputs.map((x) => streamOf(x));
         return Filters.bcj2(s[0], s[1], s[2], s[3], { outSize }, o);
       }
       default:

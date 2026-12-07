@@ -13,7 +13,7 @@ const assert = require('node:assert/strict');
 const V = require('../helpers/codec-vectors.js');
 const C = require('../helpers/bzip2-craft.js');
 
-const ctx = V.loadCodecs(['src/archive-budget.js', 'src/inner-files.js', 'src/archive-analysis.js', 'src/renderers/seven7-renderer.js']);
+const ctx = V.loadCodecs(['src/archive-budget.js', 'src/inner-files.js', 'src/archive-analysis.js', 'src/renderers/seven7-renderer.js', 'src/renderers/sevenz-members.js']);
 const { Codecs, CodecBudget, Bzip2, SevenZFolder } = ctx;
 
 const SLICES = [1 << 20, [1, 7, 300, 65536], [4096, 3]];
