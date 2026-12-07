@@ -1,0 +1,77 @@
+name: Wiki
+
+# Publishes the pages under wiki/ to the repository's Wiki tab.
+#
+# The pages are edited in the repository; the Wiki tab is a generated copy
+# (scripts/build/wiki_tree.py says what it looks like). On a push to main
+# that changes the pages, or the code that builds the copy, this replaces
+# the whole content of the wiki repository with the built files and commits
+# when that changed something. An edit made in the Wiki tab is gone at the
+# next run.
+#
+# The publisher stops, and nothing is pushed, when a page is not listed or a
+# link has no place on the wiki. `python make.py` runs the same build as the
+# `doc-wiki` gate, so that is caught in the pull request.
+#
+# Top-level permissions are read-only; the one job re-grants itself
+# `contents: write`, which is what a push to the wiki repository needs
+# (Scorecard Token-Permissions). Actions are GitHub's own, pinned by full
+# commit SHA (Scorecard Pinned-Dependencies); the publisher is standard
+# library Python and runs on the runner's python3.
+on:
+  push:
+    branches: [main]
+    # INPUTS in scripts/build/wiki_tree.py, and this file.
+    paths:
+      - 'wiki/**'
+      - 'scripts/publish_wiki.py'
+      - 'scripts/build/wiki_tree.py'
+      - 'scripts/build/gates/doc_links.py'
+      - '.github/workflows/wiki.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One publish at a time, in the order of the pushes.
+concurrency:
+  group: wiki
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish wiki/ to the Wiki tab
+    # Not in a fork, and from main only (a manual run can name any branch).
+    if: github.repository == 'Loupe-tools/Loupe' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # The whole history: the footer and the commit message name the last
+      # commit that changed the pages, which a shallow clone cannot tell.
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The wiki is a git repository of its own, <repository>.wiki. This
+      # checkout keeps the job's token, for the push below.
+      - name: Check out the wiki
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository }}.wiki
+          path: published
+
+      - name: Build the pages and push them
+        run: |
+          git -C published config user.name 'github-actions[bot]'
+          git -C published config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          python3 source/scripts/publish_wiki.py --sync published --push
+          {
+            echo '### Wiki'
+            echo '```'
+            git -C published log -1 --format='%h %s (%cr)'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

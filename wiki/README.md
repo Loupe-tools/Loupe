@@ -2,7 +2,7 @@
 
 Loupe's reference, one page per topic. The three files at the root of the repository are the start pages, and each lists its sections under the names they have always had: [FEATURES.md](../FEATURES.md) (what Loupe does), [SECURITY.md](../SECURITY.md) (the security policy and model), [CONTRIBUTING.md](../CONTRIBUTING.md) (working on the code).
 
-The pages are in the repository so that a page changes in the same commit as the code it describes. A new page gets a line here and an entry in its start page; `python make.py doc-links` checks every link and anchor. Nothing here goes under `docs/`: that folder is published with the app.
+The pages are in the repository so that a page changes in the same commit as the code it describes. A new page gets a line here and an entry in its start page; `python make.py doc-links` checks every link and anchor. Nothing here goes under `docs/`: that folder is published with the app. The repository's [Wiki tab](https://github.com/Loupe-tools/Loupe/wiki) is a copy of these pages, generated on each merge to `main` and checked by `python make.py doc-wiki`: change a page here, never there.
 
 ## Features
 

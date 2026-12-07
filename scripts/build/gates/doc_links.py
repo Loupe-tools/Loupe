@@ -25,6 +25,7 @@ import subprocess
 import unicodedata
 from array import array
 from bisect import bisect_left
+from typing import NamedTuple
 from urllib.parse import unquote
 
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -185,8 +186,12 @@ def heading_text(src: str) -> str:
 
 # ── Inline scanner ───────────────────────────────────────────────────────────
 
-def _parse_destination(s: str, j: int, n: int, gt: _Finder, quote: dict) -> tuple[str, int] | None:
-    """Read `dest "title")` from j (just after `](`). Returns (dest, index after `)`)."""
+def _parse_destination(s: str, j: int, n: int, gt: _Finder, quote: dict) -> tuple[str, int, int, int] | None:
+    """Read `dest "title")` from j (just after `](`).
+
+    Returns (dest, index after `)`, start of dest, end of dest): the last two
+    bound the destination as written, without the `<` `>` around it.
+    """
     while j < n and s[j] in ' \t\n':
         j += 1
     if j >= n:
@@ -199,6 +204,7 @@ def _parse_destination(s: str, j: int, n: int, gt: _Finder, quote: dict) -> tupl
         dest = s[j + 1:k]
         if '\n' in dest or '<' in dest:
             return None
+        d0, d1 = j + 1, k
         j = k + 1
     else:
         start, depth = j, 0
@@ -221,6 +227,7 @@ def _parse_destination(s: str, j: int, n: int, gt: _Finder, quote: dict) -> tupl
         if depth != 0:
             return None
         dest = s[start:j]
+        d0, d1 = start, j
     while j < n and s[j] in ' \t\n':
         j += 1
     if j < n and s[j] in '"\'(':
@@ -232,7 +239,7 @@ def _parse_destination(s: str, j: int, n: int, gt: _Finder, quote: dict) -> tupl
         while j < n and s[j] in ' \t\n':
             j += 1
     if j < n and s[j] == ')':
-        return dest, j + 1
+        return dest, j + 1, d0, d1
     return None
 
 
@@ -241,8 +248,10 @@ def _scan_inline(s: str, events: list, want_text: bool = False) -> None:
 
     With `want_text`, `events` receives the pieces of its plain text (what a
     heading's anchor is made of). Otherwise it receives `('link', offset,
-    dest)` for each link, image or HTML `href` / `src`, and `('anchor',
-    offset, name)` for each HTML `id` / `name`.
+    dest, start, end, embedded, html)` for each link, image or HTML `href` /
+    `src` (`s[start:end]` is the destination as written; `embedded` is true
+    for an image and for `src`, `html` for an attribute value), and
+    `('anchor', offset, name)` for each HTML `id` / `name`.
     """
     n = len(s)
     # Backtick runs by length, in order: a code span closes at the next run
@@ -310,9 +319,14 @@ def _scan_inline(s: str, events: list, want_text: bool = False) -> None:
                 if _TAG_NAME_RE.match(body):
                     if not want_text:
                         for m in _ATTR_RE.finditer(body):
-                            value = next(g for g in m.group(2, 3, 4) if g is not None)
-                            kind = 'link' if m.group(1).lower() in ('href', 'src') else 'anchor'
-                            events.append((kind, i, html.unescape(value)))
+                            g = next(k for k in (2, 3, 4) if m.group(k) is not None)
+                            value = html.unescape(m.group(g))
+                            attr = m.group(1).lower()
+                            if attr in ('href', 'src'):
+                                events.append(('link', i, value, i + 1 + m.start(g), i + 1 + m.end(g),
+                                               attr == 'src', True))
+                            else:
+                                events.append(('anchor', i, value))
                     i = k + 1
                     continue
             if want_text:
@@ -337,12 +351,13 @@ def _scan_inline(s: str, events: list, want_text: bool = False) -> None:
             elif nxt == '(':
                 got = _parse_destination(s, i + 2, n, gt, quote)
                 if got is not None:
-                    dest, end = got
+                    dest, end, d0, d1 = got
                     if want_text:
                         if is_image:
                             del events[mark:]
                     else:
-                        events.append(('link', i, _decode_entities(_UNESCAPE_RE.sub(r'\1', dest))))
+                        events.append(('link', i, _decode_entities(_UNESCAPE_RE.sub(r'\1', dest)),
+                                       d0, d1, is_image, False))
                     if not is_image:
                         dead = len(stack)
                     i = end
@@ -377,6 +392,16 @@ def _scan_inline(s: str, events: list, want_text: bool = False) -> None:
 
 # ── One file ─────────────────────────────────────────────────────────────────
 
+class Span(NamedTuple):
+    """Where a link's destination is written: `lines[line - 1][start:end]`."""
+    line: int        # 1-based
+    start: int
+    end: int
+    dest: str        # the destination, escapes and entities decoded
+    embedded: bool   # an image or an HTML `src`: shown in the page, not followed
+    html: bool       # written as an HTML attribute value, not as Markdown
+
+
 class Doc:
     """The anchors a Markdown file defines and the links it makes."""
 
@@ -384,6 +409,7 @@ class Doc:
         self.anchors: set[str] = set()
         self.headings: list[tuple[int, int, str, str]] = []   # (line, level, text, anchor)
         self.links: list[tuple[int, str]] = []                # (line, destination)
+        self.spans: list[Span] = []                           # the same links, with where each is written
         self._slugger = Slugger()
         self._parse(text)
 
@@ -393,28 +419,38 @@ class Doc:
         self.anchors.add(anchor)
         self.headings.append((lineno, level, text, anchor))
 
-    def _block(self, lines: list[tuple[int, str]]) -> None:
+    def _block(self, lines: list[tuple[int, str, int]]) -> None:
+        """`lines` are (line number, text, column of the text in its line)."""
         if not lines:
             return
-        text = '\n'.join(t for _n, t in lines)
+        text = '\n'.join(t for _n, t, _c in lines)
         starts: list[int] = []
         pos = 0
-        for _n, t in lines:
+        for _n, t, _c in lines:
             starts.append(pos)
             pos += len(t) + 1
         events: list = []
         _scan_inline(text, events)
         k = 0
-        for kind, offset, value in events:
+        for ev in events:
+            offset, value = ev[1], ev[2]
             while k + 1 < len(starts) and starts[k + 1] <= offset:
                 k += 1
-            if kind == 'link':
+            if ev[0] == 'link':
                 self.links.append((lines[k][0], value))
+                # A destination sits on one line, at or after the `](` or the
+                # `<` the event is counted from.
+                d0, d1 = ev[3], ev[4]
+                j = k
+                while j + 1 < len(starts) and starts[j + 1] <= d0:
+                    j += 1
+                shift = lines[j][2] - starts[j]
+                self.spans.append(Span(lines[j][0], d0 + shift, d1 + shift, value, ev[5], ev[6]))
             else:
                 self.anchors.add(value)
 
     def _parse(self, text: str) -> None:
-        block: list[tuple[int, str]] = []
+        block: list[tuple[int, str, int]] = []
         para: list[str] = []       # the plain paragraph a setext underline would close
         plain = True               # no line of `para` sat in a quote or a list item
         fence: tuple[str, int] | None = None
@@ -465,7 +501,7 @@ class Doc:
                 if stripped != src and (not stripped or stripped[-1] in ' \t'):
                     src = stripped.rstrip(' \t')
                 self._heading(lineno, len(m.group(1)), src)
-                self._block([(lineno, src)])
+                self._block([(lineno, src, pos + max(m.start(2), 0))])
                 continue
             if para and plain and not marked:
                 m = _SETEXT_RE.match(body)
@@ -482,14 +518,17 @@ class Doc:
                 m = _REF_DEF_RE.match(body)
                 if m and not m.group(1).startswith('^'):
                     dest = m.group(2)
+                    d0, d1 = pos + m.start(2), pos + m.end(2)
                     if dest.startswith('<') and dest.endswith('>'):
                         dest = dest[1:-1]
+                        d0, d1 = d0 + 1, d1 - 1
                     self.links.append((lineno, dest))
+                    self.spans.append(Span(lineno, d0, d1, dest, False, False))
                     continue
             is_row = body.lstrip().startswith('|')
             if starts_item or is_row:
                 flush()
-            block.append((lineno, body))
+            block.append((lineno, body, pos))
             if is_row:
                 flush()
             else:
@@ -500,7 +539,8 @@ class Doc:
 
 # ── The check ────────────────────────────────────────────────────────────────
 
-def _read_doc(root: str, rel: str) -> tuple[Doc | None, str | None]:
+def read_text(root: str, rel: str) -> tuple[str | None, str | None]:
+    """The text of a doc, or what is wrong with the file."""
     path = os.path.join(root, rel)
     if os.path.islink(path):
         return None, 'is a symbolic link; a doc is a regular file'
@@ -512,9 +552,14 @@ def _read_doc(root: str, rel: str) -> tuple[Doc | None, str | None]:
     except OSError as err:
         return None, f'cannot be read ({err.strerror or err})'
     try:
-        return Doc(data.decode('utf-8')), None
+        return data.decode('utf-8'), None
     except UnicodeDecodeError:
         return None, 'is not UTF-8'
+
+
+def _read_doc(root: str, rel: str) -> tuple[Doc | None, str | None]:
+    text, problem = read_text(root, rel)
+    return (Doc(text) if text is not None else None), problem
 
 
 def check_doc_links(root: str | None = None) -> list[str]:

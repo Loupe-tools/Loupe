@@ -89,6 +89,13 @@ STEPS: dict[str, tuple[str, str, list[str]]] = {
     # wiki/, the READMEs) resolves, by GitHub's anchor rules; no Markdown
     # under docs/, the Pages root (scripts/build/gates/doc_links.py).
     'doc-links': ('Check doc links and anchors', 'scripts/check_doc_links.py', []),
+    # The repository's Wiki tab is a generated copy of wiki/ (wiki.yml runs
+    # scripts/publish_wiki.py on each merge). This builds the copy without
+    # writing it: every page listed in wiki/README.md and linked from its
+    # root index, page names the wiki can hold, every link placed and every
+    # link into the wiki on a built page and anchor
+    # (scripts/build/gates/doc_wiki.py, scripts/build/wiki_tree.py).
+    'doc-wiki': ('Check the Wiki tab builds from wiki/', 'scripts/check_doc_wiki.py', []),
     'gate-tests': ('Run Python gate unit tests', 'scripts/run_gate_tests.py', []),
     'pipeline-sync': ('Check pipeline orchestration sync', 'scripts/check_pipeline_sync.py', []),
     'build':      ('Build docs/index.html',        'scripts/build.py',               []),
@@ -155,7 +162,7 @@ DEFAULT_STEPS = [
     'decoder-ioc', 'timeline-contract', 'renderer-ioc', 'chokepoint-apis',
     'risk-pre-stamp', 'bare-ioc-types', 'pushioc-only', 'raw-text-lf',
     'worker-spawn', 'silent-catch', 'storage-access', 'extend-app',
-    'backtick-comment', 'doc-size', 'doc-links', 'gate-tests', 'pipeline-sync', 'build',
+    'backtick-comment', 'doc-size', 'doc-links', 'doc-wiki', 'gate-tests', 'pipeline-sync', 'build',
     'release-test-api',
     'fuzz-path-leak', 'csp-script-hash', 'contract', 'node-build', 'node-contract',
 ]

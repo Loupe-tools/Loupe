@@ -126,7 +126,9 @@ CI (`.github/workflows/ci.yml`) runs the gates, build, ESLint, YARA lint,
 unit, and e2e on every PR (`.md`-only PRs skip it). It does not run on
 pushes to `main`. **Merging does not ship.** Releases and the Pages deploy
 happen only when someone runs `gh workflow run release.yml`, which re-runs
-CI on `main`, then signs, releases, and deploys. Actions are pinned by SHA.
+CI on `main`, then signs, releases, and deploys. A merge that changes
+`wiki/` does republish the docs to the Wiki tab (`wiki.yml`). Actions are
+pinned by SHA.
 
 ---
 
@@ -339,6 +341,9 @@ file). Async analyzers await all work before returning. Details:
   bytes (only the policy sections of `SECURITY.md` are written there). A
   new page gets a line in `wiki/README.md` and an entry in its root
   file's index; the `doc-links` gate checks every link and anchor.
+- The repository's Wiki tab is generated from `wiki/` on each merge to
+  `main` (`scripts/publish_wiki.py`; the `doc-wiki` gate builds it).
+  **Never** edit it there: the next publish replaces it.
 - License is MPL-2.0; no GPL / LGPL / proprietary deps.
 - **Docs describe the code as it is today.** No "previously…", commit
   hashes, phase labels, or references to planning docs.

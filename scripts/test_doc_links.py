@@ -145,6 +145,51 @@ class TestLinks(unittest.TestCase):
         self.assertEqual(d.links, [(3, 'x.md'), (5, 'y.md'), (7, 'z.md')])
 
 
+class TestSpans(unittest.TestCase):
+    """Where each destination is written: what a rewriter replaces."""
+
+    def written(self, text: str) -> list[tuple[str, str, bool, bool]]:
+        lines = text.split('\n')
+        doc = Doc(text)
+        self.assertEqual([(s.line, s.dest) for s in doc.spans], doc.links)
+        return [(lines[s.line - 1][s.start:s.end], s.dest, s.embedded, s.html) for s in doc.spans]
+
+    def test_spans(self) -> None:
+        self.assertEqual(self.written(
+            "- item [a](one.md) and <a href='b.md'>b</a>\n"
+            '  more [b](<two three.md> "t") ![i](img.png)\n'
+            '> quoted [c](th\\)ree.md) <img src=x.png alt=y>\n'
+            '\n'
+            '[ref]: <target.md> "title"\n'
+            '\n'
+            ' - [ref2]: t2.md\n'
+            '## Head [h](h.md) ##\n'
+            '| [a](x&amp;y.md) | <a HREF="q&amp;r.md"> |\n'
+            '[wrapped\n'
+            'text](w.md#frag) [![alt](in.png)](out.md)\n'
+        ), [
+            ('one.md', 'one.md', False, False), ('b.md', 'b.md', False, True),
+            ('two three.md', 'two three.md', False, False), ('img.png', 'img.png', True, False),
+            ('th\\)ree.md', 'th)ree.md', False, False), ('x.png', 'x.png', True, True),
+            ('target.md', 'target.md', False, False), ('t2.md', 't2.md', False, False),
+            ('h.md', 'h.md', False, False),
+            ('x&amp;y.md', 'x&y.md', False, False), ('q&amp;r.md', 'q&r.md', False, True),
+            ('w.md#frag', 'w.md#frag', False, False), ('in.png', 'in.png', True, False), ('out.md', 'out.md', False, False),
+        ])
+
+    def test_spans_of_the_docs(self) -> None:
+        # In this repository's docs every destination is written as it is read.
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        seen = 0
+        for rel in ('README.md', 'FEATURES.md', 'SECURITY.md', 'CONTRIBUTING.md', 'wiki/README.md',
+                    'wiki/features/user-interface.md', 'wiki/dev/building-from-source.md'):
+            with open(os.path.join(repo, rel), encoding='utf-8') as fh:
+                for raw, dest, _embedded, _html in self.written(fh.read()):
+                    self.assertEqual(raw, dest, rel)
+                    seen += 1
+        self.assertGreater(seen, 100)
+
+
 class TestCheck(_TreeCase):
     def test_resolves(self) -> None:
         self.assertEqual(self.check({
