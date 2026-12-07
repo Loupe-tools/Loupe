@@ -494,9 +494,15 @@ its parent members) is listed and skipped (`depth`).
   nothing. One whose bytes should come out but do not (damaged data) is
   `InnerFiles.unreadable(path, size)`: that makes the container medium
   (its analysis is incomplete), as does a member whose analysis failed.
-  A member whose `read()` stops for a reason of the container's (its
-  own time limit, the load's decode budget) sets `entry.unread` to
-  `unpacktime` or `budget` before returning null, and its row names that.
+  A `read()` that returns null says the data is damaged; one that stops
+  for any other reason throws `InnerFiles.stop(why, message)`, `why` a
+  key of `InnerFiles.WHY` (`unpacktime` for the reader's own time limit,
+  `budget` for the load's decode budget, `limit` for another of the
+  load's limits, `unsupported`, `encrypted`), and its row names that.
+  Set `owner` on an entry to the object that reads it: while the scan
+  analyses the member (and what is inside it) it is on
+  `InnerFiles.active`, and `InnerFiles.holding(owner, n)` tells the
+  reader to keep the state its next member needs.
   A member the container's own analysis reads as part of the whole (a
   JAR's classes, an MSI's tables) is left out.
 - **ZIP views.** `RenderRoute` adds to `_innerFiles` what only another

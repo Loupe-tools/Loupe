@@ -448,11 +448,12 @@ extendApp({
     if (this._innerScanElapsed(scan) >= L.ms) return limit('time');
     if (item.size > L.fileBytes) return skip('size');
 
+    let entered = false;
     try {
       const buffer = InnerScan.toArrayBuffer(await entry.read());
       if (scan.stopped) return item;
-      // Null: unreadable, unless the read said why (`entry.unread`).
-      if (!buffer) return skip(entry.unread && InnerScan.WHY[entry.unread] ? entry.unread : 'unreadable');
+      // Null: damaged. Any other reason comes as InnerFiles.stop (below).
+      if (!buffer) return skip('unreadable');
       if (!buffer.byteLength) return skip('empty');
       if (buffer.byteLength > L.fileBytes) return skip('size');
       // The same bytes as a file it is inside (a program carrying itself,
@@ -463,6 +464,10 @@ extendApp({
       item.size = buffer.byteLength;
       top.spent.files++;
       top.spent.bytes += buffer.byteLength;
+      // Being analysed, with what it holds: its container's reader keeps
+      // what it needs for the next member meanwhile.
+      InnerFiles.enter(entry);
+      entered = true;
 
       const file = InnerScan.fileLike(name, buffer);
       // The language a container knows its member is in (an extracted
@@ -540,6 +545,8 @@ extendApp({
       if (err && err.innerWhy && InnerScan.WHY[err.innerWhy]) return skip(err.innerWhy);
       this._reportNonFatal('inner-scan:' + name, err, { silent: true });
       return skip('error');
+    } finally {
+      if (entered) InnerFiles.leave(entry);
     }
   },
 

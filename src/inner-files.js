@@ -15,14 +15,15 @@
 //          stops for another reason throws (or rejects with)
 //          `InnerFiles.stop(why, message)`: an Error whose `innerWhy` is a
 //          key of `InnerFiles.WHY` ('unsupported', 'encrypted', 'limit',
-//          'unreadable'), which the member's row then says.
+//          'unpacktime', 'budget', 'unreadable'), which the member's row
+//          then says. That is the one way a read gives its reason.
 //
 // An entry may also carry `name`, the file name to analyse it under when
 // that is not the last part of `path` (two attachments with one name),
-// and `skip`, a reason not to analyse it (`InnerFiles.skipped`). A `read`
-// that returns null may set `unread` on its entry first, a key of `WHY`
-// saying why (`unpacktime`, `budget`); its row then says that, not
-// `unreadable`.
+// `skip`, a reason not to analyse it (`InnerFiles.skipped`), and `owner`,
+// the reader it comes out of: while the contents scan analyses a member
+// (and what is inside it), the member is on `InnerFiles.active`, so a
+// reader can tell that its state is still needed (`InnerFiles.holding`).
 //
 // List every member the view shows as a file, including the ones that
 // cannot be read (`InnerFiles.unreadable`): their rows then say "not
@@ -53,8 +54,8 @@ const InnerFiles = {
     error: 'Analysis failed. Open it to see why.',
     time: 'Its analysis took longer than the contents scan allows for one file and was stopped. Open it to analyse it.',
     payload: 'The program this package installs: not analysed file by file here. Open it to analyse it.',
-    // Set by a container's read (`unread`): it stopped before this file.
-    unpacktime: 'Not unpacked: reading it out of its container took longer than Loupe allows for one read, and was stopped.',
+    // A container's read stopped before this file (InnerFiles.stop).
+    unpacktime: 'Not unpacked: reading it out of its container took longer than Loupe allows, and was stopped.',
     budget: 'Not unpacked: the decode budget (how much Loupe unpacks for one opened file and everything in it) was spent before it.',
   }),
 
@@ -72,6 +73,35 @@ const InnerFiles = {
     const e = new Error(String(message || why || 'not read'));
     e.innerWhy = InnerFiles.WHY[why] ? why : 'error';
     return e;
+  },
+
+  // The members the contents scan is analysing now, outermost first: one
+  // is entered when its bytes have come out and left when its analysis,
+  // and the scan of what it holds, is done. Scans run depth first, so a
+  // read made meanwhile is of a file inside these.
+  active: [],
+
+  enter(entry) {
+    if (entry) InnerFiles.active.push(entry);
+  },
+
+  leave(entry) {
+    const i = InnerFiles.active.lastIndexOf(entry);
+    if (i >= 0) InnerFiles.active.splice(i, 1);
+  },
+
+  // The readers (`owner`) of the innermost `n` members being analysed: the
+  // containers a read made now is inside of, nearest first.
+  owners(n) {
+    const a = InnerFiles.active;
+    const out = [];
+    for (let i = a.length - 1; i >= 0 && i >= a.length - n; i--) if (a[i] && a[i].owner) out.push(a[i].owner);
+    return out;
+  },
+
+  // One of the innermost `n` members being analysed comes out of `owner`.
+  holding(owner, n) {
+    return !!owner && InnerFiles.owners(n).includes(owner);
   },
 
   // A member that is listed but cannot be extracted: its data is damaged.

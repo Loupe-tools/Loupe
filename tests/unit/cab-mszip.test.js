@@ -42,9 +42,17 @@ function text(n, seed) {
 async function analyse(bytes, c) {
   const r = new (c || ctx).CabRenderer();
   const f = await r.analyzeForSecurity(ab(bytes), 'test.cab');
-  const rows = {};
-  for (const e of f._innerFiles || []) rows[e.path] = e.skip ? { skip: e.skip } : await e.read();
-  return { f, rows, said: f.incomplete || [], r };
+  const rows = {}, why = {};
+  for (const e of f._innerFiles || []) {
+    if (e.skip) { rows[e.path] = { skip: e.skip }; continue; }
+    // A read that stops says why (InnerFiles.stop); null is damage.
+    try { rows[e.path] = await e.read(); } catch (err) {
+      if (!err.innerWhy) throw err;
+      rows[e.path] = null;
+      why[e.path] = err.innerWhy;
+    }
+  }
+  return { f, rows, why, said: f.incomplete || [], r };
 }
 
 // Members laid out one after another in folder 0.
@@ -389,7 +397,7 @@ test('the decode budget is charged; spent, the cabinet says so', async () => {
   assert.ok(r.rows['m0.txt'] && r.rows['m2.txt']);
   assert.equal(r.rows['m3.txt'], null);
   // The member's row names the decode budget, not the contents scan's limits.
-  assert.equal(r.f._innerFiles[3].unread, 'budget');
+  assert.equal(r.why['m3.txt'], 'budget');
   assert.ok(c.app._decodeBudget.used >= three);
   assert.ok(r.said.some(s => /not every file in the cabinet was unpacked/.test(s.what) && /decode budget/.test(s.why)));
 });
@@ -607,8 +615,7 @@ test('a read stops at its time limit, says so, and the next goes on from there',
     try { return e.read(); } finally { Date.now = realNow; }
   };
   const [e1, e2] = f._innerFiles;
-  assert.equal(readTimed(e1), null);
-  assert.equal(e1.unread, 'unpacktime');
+  assert.throws(() => readTimed(e1), (e) => e.innerWhy === 'unpacktime' && /took longer than the 5 s/.test(e.message));
   const after1 = n.calls;
   // READ_MS is 5 s: the clock is read once per block of this size, so the
   // read stops after a handful of blocks, not the folder.
@@ -619,7 +626,7 @@ test('a read stops at its time limit, says so, and the next goes on from there',
   assert.equal(row.severity, 'medium');
   assert.match(row.why, /reading folder 0 took longer than the 5 s Loupe allows for one read/);
   // The next read goes on from where the first stopped.
-  assert.equal(readTimed(e2), null);
+  assert.throws(() => readTimed(e2), (e) => e.innerWhy === 'unpacktime');
   assert.ok(n.calls > after1 && n.calls <= 2 * after1 + 1, 'inflated ' + n.calls);
   assert.ok(r._parsed.folders[0]._rd.blk >= n.calls - 1);
   // With time, the member reads (no block inflated twice).
@@ -890,7 +897,7 @@ test('damage met while reading, through the Node build: the cabinet and the memb
 test('a stop\'s row names what stopped it', () => {
   const c = load();
   const W = c.InnerFiles.WHY;
-  assert.match(W.unpacktime, /longer than Loupe allows for one read/);
+  assert.match(W.unpacktime, /reading it out of its container took longer than Loupe allows/);
   assert.match(W.budget, /decode budget/);
   for (const k of ['unpacktime', 'budget']) assert.doesNotMatch(W[k], /contents scan/);
 });

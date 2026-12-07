@@ -54,3 +54,47 @@ test('a member whose bytes are a container above it is skipped, not analysed aga
   assert.equal(analysed, 0);
   assert.match(InnerFiles.WHY.depth, /same bytes as a file it is inside/);
 });
+
+test('a member is on InnerFiles.active while it is analysed, its own contents included, and off it after', async () => {
+  const app = Object.create(App.prototype);
+  app._reportNonFatal = () => {};
+  app._innerWithin = async (ms, fn) => fn(null);
+  const seen = [];
+  const owner = {};
+  const entry = InnerFiles.entry('a.7z', 3, () => new Uint8Array([1, 2, 3]));
+  entry.owner = owner;
+  // The analysis fails: the member still leaves the list.
+  app._innerAnalyze = async () => { seen.push(InnerFiles.active.includes(entry), InnerFiles.holding(owner, 1)); throw new Error('analysis failed'); };
+  const item = await app._innerScanOne(scanOf(), entry, 1, []);
+  assert.equal(item.why, 'error');
+  assert.deepEqual(seen, [true, true]);
+  assert.equal(InnerFiles.active.length, 0);
+  // A read that stops never enters it.
+  const stopped = InnerFiles.entry('b.bin', 3, () => { throw InnerFiles.stop('budget', 'spent'); });
+  stopped.owner = owner;
+  assert.equal((await app._innerScanOne(scanOf(), stopped, 1, [])).why, 'budget');
+  assert.equal(InnerFiles.active.length, 0);
+  // Only the innermost `n` count.
+  const inner = {};
+  InnerFiles.enter(entry);
+  InnerFiles.enter(Object.assign(InnerFiles.entry('c', 1, () => null), { owner: inner }));
+  assert.deepEqual([...InnerFiles.owners(1)], [inner]);
+  assert.deepEqual([...InnerFiles.owners(2)], [inner, owner]);
+  assert.equal(InnerFiles.holding(owner, 1), false);
+  InnerFiles.leave(InnerFiles.active[1]);
+  InnerFiles.leave(entry);
+  assert.equal(InnerFiles.active.length, 0);
+});
+
+test('a container\'s read gives its reason one way: a null is damage, every other stop is InnerFiles.stop', async () => {
+  const app = Object.create(App.prototype);
+  app._reportNonFatal = () => { throw new Error('a stop is not a failure'); };
+  for (const why of ['budget', 'unpacktime']) {
+    const item = await app._innerScanOne(scanOf(), InnerFiles.entry('a.bin', 10, () => { throw InnerFiles.stop(why, 'detail'); }), 1, []);
+    assert.equal(item.why, why);
+  }
+  // A null is damage, whatever the entry carries.
+  const e = InnerFiles.entry('b.bin', 10, () => null);
+  e.unread = 'budget';
+  assert.equal((await app._innerScanOne(scanOf(), e, 1, [])).why, 'unreadable');
+});

@@ -844,20 +844,20 @@ class CabRenderer {
     // across a set, damaged, past their folder's end) are listed as not
     // analysed, so their rows say so rather than showing nothing.
     // A read that stops for time or for the decode budget says so on the
-    // member's row too (`unread`, a key of InnerFiles.WHY): the reader's
-    // own time limit, or the decode budget, not the contents scan's limits.
+    // member's row too (InnerFiles.stop: `unpacktime`, `budget`): the
+    // reader's own time limit, or the decode budget, not the contents
+    // scan's limits.
     const stopped = { past: 0, limit: 0, bad: 0, capped: 0 };
     f._innerFiles = parsed.files.filter(e => e && e.size > 0).map((e) => {
       const st = CabRenderer._memberStop(e);
       if (!st) {
-        const entry = InnerFiles.entry(e.path, e.size, () => {
+        return InnerFiles.entry(e.path, e.size, () => {
           const r = this._readMember(P, e);
           if (r.data) return r.data;
-          if (r.time) entry.unread = 'unpacktime';
-          else if (r.budget) entry.unread = 'budget';
+          if (r.time) throw InnerFiles.stop('unpacktime', r.why);
+          if (r.budget) throw InnerFiles.stop('budget', r.why);
           return null;
         });
-        return entry;
       }
       if (st.damage) e.folder._needed = true;
       for (const k of Object.keys(stopped)) if (st[k]) stopped[k]++;
