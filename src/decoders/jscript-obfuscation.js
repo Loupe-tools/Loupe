@@ -986,8 +986,10 @@ const JsEval = (() => {
   const NET_CLASSES = /^(?:WebClient|StringBuilder|StreamReader|StreamWriter|MemoryStream|FileStream|ProcessStartInfo|TcpClient|BufferedReader|InputStreamReader|HttpURLConnection|ByteArrayOutputStream|FileOutputStream)$/;
   const NET_SPACES = /^(?:IO|Net|Text|Console|Diagnostics|Collections|Threading|Reflection|Runtime|Security|Linq|Management|Environment|Convert|out|err)$/;
   function otherSigns(toks, budget) {
-    let n = 0, at = -1, made = null, own = null;
+    let n = 0, at = -1, made = null, own = null, ts = 0;
     const hit = (t) => { if (!n++) at = t.s; };
+    // (TypeScript's own shapes are counted apart: `ts`.)
+    const tsHit = (t) => { ts++; hit(t); };
     budget.work(toks.length >>> 2);
     const P = (t, v) => !!t && t.k === 'p' && t.v === v;
     const I = (t) => !!t && t.k === 'id';
@@ -1009,9 +1011,16 @@ const JsEval = (() => {
         if ((v === 'val' || v === 'local' || v === 'mut') && I(u) && same(u) && Pin(w, ['=', ':', ','])) { hit(t); continue; }
         if ((v === 'my' || v === 'our') && same(u) && start && ((I(u) && /^\$/.test(u.v)) || P(u, '@') || P(u, '%'))) { hit(t); continue; }
         if (v === 'sub' && I(u) && same(u) && P(w, '{')) { hit(t); continue; }
+        if (v === 'interface' && I(u) && same(u) && (Pin(w, ['{', '<']) || (I(w) && w.v === 'extends'))) { tsHit(t); continue; }
         if ((v === 'struct' || v === 'enum' || v === 'interface' || v === 'trait' || v === 'impl' || v === 'record' || v === 'union') && I(u) && same(u) && (Pin(w, ['{', '<', ':', ';']) || (I(w) && /^(?:extends|implements|for)$/.test(w.v)) || (w && w.nl))) { hit(t); continue; }
+        if (v === 'declare' && start && I(u) && same(u) && /^(?:const|let|var|function|class|module|namespace|global|type|interface|enum)$/.test(u.v)) { tsHit(t); continue; }
         if ((v === 'namespace' || v === 'typedef' || v === 'declare') && start && I(u) && same(u) && !/^(?:in|of|instanceof)$/.test(u.v)) { hit(t); continue; }
-        if (v === 'type' && I(u) && same(u) && Pin(w, ['=', '<']) && start) { hit(t); continue; }
+        if (v === 'type' && I(u) && same(u) && Pin(w, ['=', '<']) && start) { tsHit(t); continue; }
+        // `import type X from`, `import type {`, `export type …`: not
+        // `import type from "…"` (JavaScript's default import named
+        // `type`), nor `import type, {…} from "…"`.
+        if ((v === 'import' || v === 'export') && I(u) && u.v === 'type' && same(u)
+            && (P(w, '{') || P(w, '*') || (I(w) && (v === 'export' || w.v !== 'from' || (I(x) && x.v === 'from'))))) { tsHit(t); continue; }
         if (v === 'template' && P(u, '<')) { hit(t); continue; }
         if (v === 'using' && I(u) && same(u)) {
           let j = i + 2;
@@ -1021,7 +1030,8 @@ const JsEval = (() => {
         if (v === 'import' && I(u) && same(u) && (P(w, '.') || (start && (!w || w.nl || P(w, ';'))))) { hit(t); continue; }
         if (v === 'package' && start && I(u) && same(u) && (!w || w.nl || P(w, ';') || P(w, '.'))) { hit(t); continue; }
         if (v === 'foreach' && P(u, '(') && start) { hit(t); continue; }
-        if ((v === 'var' || v === 'let' || v === 'const' || v === 'val') && I(u) && P(w, ':') && same(w)) { hit(t); continue; }
+        if ((v === 'let' || v === 'const') && I(u) && P(w, ':') && same(w)) { tsHit(t); continue; }
+        if ((v === 'var' || v === 'val') && I(u) && P(w, ':') && same(w)) { hit(t); continue; }
         if (LIB_ROOTS.test(v) && P(u, '.') && I(w) && !P(q, '.')) { hit(t); continue; }
         if (v === 'System' && P(u, '.') && I(w) && NET_SPACES.test(w.v) && !P(q, '.')) { hit(t); continue; }
         if (v === 'Console' && P(u, '.') && I(w) && /^(?:WriteLine|Write|ReadLine|ReadKey)$/.test(w.v)) { hit(t); continue; }
@@ -1042,13 +1052,14 @@ const JsEval = (() => {
         if (t.v === '-' && P(u, '>') && next(t, u) && next(q, t) && next(u, w) && I(q) && I(w)) { hit(t); i++; continue; }
         if (t.v === '@' && u.k === 'str' && next(t, u)) { hit(t); continue; }
         if (t.v === '(' && I(u) && CAST_TYPES.has(u.v) && P(w, ')') && same(x) && (I(x) || x.k === 'num' || P(x, '('))) { hit(t); continue; }
-        if (t.v === ')' && P(u, ':') && same(u) && I(w) && P(x, '{') && same(x) && !/^(?:return|break|continue|throw|yield|await|new|typeof|void|delete|function|class|this|true|false|null)$/.test(w.v)) { hit(t); continue; }
+        if (t.v === ')' && P(u, ':') && same(u) && I(w) && P(x, '{') && same(x) && !/^(?:return|break|continue|throw|yield|await|new|typeof|void|delete|function|class|this|true|false|null)$/.test(w.v)) { tsHit(t); continue; }
         if (t.v === '!' && same(t) && q && next(q, t) && ((I(q) && !/^(?:return|typeof|void|case|in|of|do|else|yield|await|throw|delete|instanceof|new)$/.test(q.v) && (P(u, '(') || P(u, '.'))) || ((P(q, ')') || P(q, ']')) && P(u, '.')))) { hit(t); continue; }
       }
     }
     // (A class of .NET's or Java's the script does not declare itself.)
     if (made) for (const u of made) if (!(own && own.has(u.v))) hit(u);
     toks.otherAt = at;
+    toks.tsSigns = ts;
     return Math.min(n, 64);
   }
 
@@ -1076,6 +1087,8 @@ const JsEval = (() => {
       prog.drops = p.drops;
       prog.other = otherSigns(toks, budget);
       prog.otherAt = toks.otherAt;
+      // Every sign of another language is TypeScript's.
+      prog.typescript = prog.other > 0 && toks.tsSigns >= prog.other;
       prog.held = src.length * 2 + toks.length * TREE_BYTES;
       budget.release(toks.held);
       budget.hold((toks.length & 63) * TREE_BYTES);
@@ -5525,7 +5538,14 @@ Object.assign(EncodedContentDetector.prototype, {
       // Text that shows another language's shapes (`otherSigns`) does not
       // run, whatever let it in: C# and Java written with `var` read as
       // JavaScript and mean something else in it.
-      if (!page && progs[0].other) { budget.release(progs[0].held); return null; }
+      // TypeScript is named, not read (its types are not JavaScript).
+      if (!page && progs[0].other) {
+        // (Whenever it steps aside for TypeScript, whatever the script's
+        // shapes or tag.)
+        if (progs[0].typescript) this._scriptEvalNote('js', 'did not run on this script', 'it is TypeScript, not JavaScript');
+        budget.release(progs[0].held);
+        return null;
+      }
       if (!page && !known && !JsEval.readsAsJs(progs[0], fmt)) {
         // A script with WSH's objects that does not read as JavaScript
         // (most of it does, and it does not read as VBScript or

@@ -186,6 +186,32 @@ Object.assign(EncodedContentDetector.prototype, {
     return out;
   },
 
+  // An array of byte values that is not text, kept when its bytes are a
+  // compressed stream or a file format (`_carrierEvidence`): it is
+  // decoded as bytes (`_subtype: 'bytes'`), not as character codes.
+  _byteArrayCandidate(nums, m, raw) {
+    if (this._bruteforce || nums.length < 16) return null;
+    const head = new Uint8Array(Math.min(nums.length, 1024));
+    for (let i = 0; i < head.length; i++) {
+      if (nums[i] > 255) return null;
+      head[i] = nums[i];
+    }
+    const why = this._carrierEvidence(head);
+    if (!why) return null;
+    for (let i = head.length; i < nums.length; i++) if (nums[i] > 255) return null;
+    return {
+      type: 'Char Array',
+      raw,
+      offset: m.index,
+      length: m[0].length,
+      entropy: 0,
+      confidence: 'high',
+      hint: 'Byte array: ' + why,
+      autoDecoded: true,
+      _subtype: 'bytes',
+    };
+  },
+
   _findCharArrayCandidates(text, context) {
     if (!text || text.length < 20) return [];
     const candidates = [];
@@ -204,7 +230,11 @@ Object.assign(EncodedContentDetector.prototype, {
       // anyway). Aggressive/bruteforce keep 60%.
       const printable = nums.filter(n => n >= 32 && n <= 126).length;
       const ratio = this._aggressive ? 0.6 : 0.8;
-      if (printable < nums.length * ratio) continue;
+      if (printable < nums.length * ratio) {
+        const bc = this._byteArrayCandidate(nums, m, m[1]);
+        if (bc) candidates.push(bc);
+        continue;
+      }
       candidates.push({
         type: 'Char Array',
         raw: m[1],
@@ -282,7 +312,11 @@ Object.assign(EncodedContentDetector.prototype, {
       if (!nums) continue;
       const printable = nums.filter(n => n >= 32 && n <= 126).length;
       const psRatio = this._aggressive ? 0.6 : 0.8;
-      if (printable < nums.length * psRatio) continue;
+      if (printable < nums.length * psRatio) {
+        const bc = this._byteArrayCandidate(nums, m, m[1]);
+        if (bc) candidates.push(bc);
+        continue;
+      }
       candidates.push({
         type: 'Char Array',
         raw: m[1],
@@ -311,7 +345,11 @@ Object.assign(EncodedContentDetector.prototype, {
       const nums = this._charCodeList(m[1]);
       if (!nums) continue;
       const printable = nums.filter(n => n >= 32 && n <= 126).length;
-      if (printable < nums.length * 0.6) continue;
+      if (printable < nums.length * 0.6) {
+        const bc = this._byteArrayCandidate(nums, m, m[1]);
+        if (bc) candidates.push(bc);
+        continue;
+      }
       candidates.push({
         type: 'Char Array',
         raw: m[1],

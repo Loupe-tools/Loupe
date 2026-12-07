@@ -16,6 +16,9 @@ EARLY_JS_FILES = [
 ]
 
 _DETECTOR_FILES = [
+    # second-hand.js — `SecondHand`: the HTTP heads of a capture saved as
+    # text, blanked for a second reading by the script evaluators. Pure.
+    'src/second-hand.js',
     'src/encoded-content-detector.js',
     'src/decoders/safelinks.js',
     'src/decoders/whitelist.js',

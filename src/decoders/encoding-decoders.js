@@ -24,6 +24,7 @@ Object.assign(EncodedContentDetector.prototype, {
     }
     switch (candidate.type) {
       case 'Base64': return this._decodeBase64(candidate.raw);
+      case 'Base64 (reversed)': return this._decodeBase64(this._reverseString(candidate.raw));
       case 'Hex':
       case 'Hex (escaped)':
       case 'Hex (PS byte array)': return this._decodeHex(candidate.raw);
@@ -120,6 +121,8 @@ Object.assign(EncodedContentDetector.prototype, {
         nums = raw.split(',').map(s => parseInt(s.trim(), 10));
       }
       if (!nums.length) return null;
+      // An array of bytes (`_byteArrayCandidate`): the bytes themselves.
+      if (subtype === 'bytes') return Uint8Array.from(nums, n => n & 0xFF);
       const decoded = nums.map(n => String.fromCharCode(n)).join('');
       return new TextEncoder().encode(decoded);
     } catch (_) { return null; }
