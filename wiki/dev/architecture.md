@@ -10,18 +10,18 @@ What takes a file in, what analyses it, and where the result goes. Each analysis
 
 ```mermaid
 flowchart TD
-    file["A file is dropped,<br/>picked or pasted"] --> load["Load one file<br/>App._loadFile"]
+    file["A file arrives:<br/>drop, picker<br/>or paste"] --> load["Load one file<br/>App._loadFile"]
     scratch["Scratchpad"] -. "a step's output" .-> load
     load -- "a log or a table" --> timeline["Timeline view"]
-    load -- "anything else" --> renderer["Detect the format,<br/>run its renderer"]
-    renderer --> passes["Indicator sweep,<br/>decoders, YARA"]
+    load -- "anything else" --> renderer["Detect the<br/>format, run<br/>its renderer"]
+    renderer --> passes["Indicators,<br/>decoders,<br/>YARA"]
     renderer -- "files inside" --> scan["Contents scan"]
     timeline -- "its files" --> scan
     renderer --> findings["Findings and<br/>the verdict"]
     passes --> findings
     scan --> findings
-    findings --> sidebar["Sidebar, or the strip<br/>above a Timeline"]
-    findings --> report["Report: Summary,<br/>JSON, MCP server"]
+    findings --> sidebar["Sidebar, or a<br/>strip above<br/>the Timeline"]
+    findings --> report["Report:<br/>the Summary,<br/>MCP server"]
     findings --> exports["IOC lists,<br/>STIX, MISP"]
 ```
 
