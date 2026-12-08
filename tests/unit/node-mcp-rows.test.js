@@ -159,7 +159,7 @@ test('count_by, sort, row, columns and paging; what each cut is counted', { time
   assert.match(t, /\| \d+ \| `1100` \|/);
   t = await ok({ path: ev, sort: 'Level', limit: 1, offset: 125, columns: ['Level'] });
   assert.match(t, /as text, A to Z first/);
-  assert.match(t, /1 of 126 from offset 125/);
+  assert.match(t, /1 of 126, from offset 125;/);
   // Past the last row: said, with no table.
   t = await ok({ path: ev, offset: 500 });
   assert.match(t, /Nothing at this offset\./);

@@ -1026,8 +1026,8 @@ const LoupeTools = (() => {
           for (let i = 0; i < kept.length; i++) for (const x of r.page[i].cells) if (x.n > ROW_CELL) cutCells++;
           const out = [head0];
           if (kept.length) {
-            out.push(num(kept.length) + ' of ' + num(r.matched) + ' from offset ' + num(offset) + (r.sorted ? '' : ', in file order')
-              + ' (# is the row\'s number, which row takes):\n\n' + [header, rule].concat(kept).join('\n'));
+            out.push(num(kept.length) + ' of ' + num(r.matched) + ', from offset ' + num(offset) + (r.sorted ? '' : ', in file order')
+              + '; # is the row\'s number in the file, which row takes:\n\n' + [header, rule].concat(kept).join('\n'));
           } else {
             out.push(r.matched && offset >= r.matched ? 'Nothing at this offset.' : r.matched ? 'The first row does not fit in max_chars.' : 'No row matches.');
           }
