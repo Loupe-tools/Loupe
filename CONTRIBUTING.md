@@ -38,6 +38,7 @@ How a file travels from drop to sidebar, and the machinery around that path. Sta
 - [The contents scan](wiki/dev/contents-scan.md)
 - [The report](wiki/dev/report-and-summary.md#the-report)
 - [The Summary](wiki/dev/report-and-summary.md#the-summary)
+- [Report facts](wiki/dev/report-facts.md)
 - [The Node build (MCP server)](wiki/dev/node-build.md)
 - [YARA cost model](wiki/dev/workers-and-yara.md#yara-cost-model)
 - [Worker subsystem](wiki/dev/workers-and-yara.md#worker-subsystem)
@@ -55,15 +56,15 @@ How a file travels from drop to sidebar, and the machinery around that path. Sta
 
 - [The five rules](wiki/dev/renderer-contract.md#the-five-rules)
 - [Click-to-highlight hooks](wiki/dev/renderer-contract.md#click-to-highlight-hooks)
-- [Risk Tier Calibration](wiki/dev/risk-tier-calibration.md) (continued: [Risk tiers by format](wiki/dev/risk-tiers-by-format.md))
+- [Risk Tier Calibration](wiki/dev/risk-tier-calibration.md) (continued: [Risk tiers by format](wiki/dev/risk-tiers-by-format.md), [Program readers](wiki/dev/program-readers.md))
 - [IOC Push Helpers & Checklist](wiki/dev/ioc-conventions.md#ioc-push-helpers--checklist)
 - [HOSTNAME vs DOMAIN — IOC taxonomy](wiki/dev/ioc-conventions.md#hostname-vs-domain--ioc-taxonomy)
 - [Encoded-content IOC merge](wiki/dev/ioc-conventions.md#encoded-content-ioc-merge)
 - [Native-binary capability rolls and the `binaryClass` gate](wiki/dev/renderer-contract.md#native-binary-capability-rolls-and-the-binaryclass-gate)
 - [Nicelist tagging — read tags, don't recompute](wiki/dev/ioc-conventions.md#nicelist-tagging--read-tags-dont-recompute)
-- [RowStore container contract](wiki/dev/renderer-contract.md#rowstore-container-contract)
+- [RowStore container contract](wiki/dev/rowstore-and-folder-roots.md#rowstore-container-contract)
 - [Renderer registry](wiki/dev/renderer-contract.md#renderer-registry)
-- [Synthetic file roots (`FolderFile`)](wiki/dev/renderer-contract.md#synthetic-file-roots-folderfile)
+- [Synthetic file roots (`FolderFile`)](wiki/dev/rowstore-and-folder-roots.md#synthetic-file-roots-folderfile)
 
 ## Footguns & Tripwires
 

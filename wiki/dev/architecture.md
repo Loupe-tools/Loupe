@@ -49,7 +49,7 @@ What the diagram leaves out:
 
 ## Render-epoch contract
 
-Renderers write into `app.findings` and `app.currentResult` in place. Without a fence, one that is still running after the user has moved on would write into the next file's results.
+A load writes into `app.findings` and `app.currentResult` in place. Without a fence, one that is still running after the user has moved on would write into the next file's results.
 
 The fence is `app._renderEpoch`, a counter that goes up each time the shown result is replaced. Work started under an older number is dropped.
 
