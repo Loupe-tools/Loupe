@@ -502,8 +502,7 @@ class JarRenderer {
     // The classes a launcher starts: the manifest's, and the descriptors
     // of mod and plugin loaders and service providers. Each is read up to
     // 64 KiB of what really comes out, whatever its header declares, and
-    // the reads stop once they have cost 1 MiB (`InnerFiles.workOf`: what
-    // every read inflated, kept or not).
+    // the reads stop once 1 MiB has been inflated (what is tried counts).
     const texts = {};
     let textBytes = 0;
     for (const e of entries) {
@@ -513,7 +512,7 @@ class JarRenderer {
       if (!te) continue;
       const got = {};
       try { texts[e.path] = await InnerFiles.readZipText(te, 65536, got); } catch (_) { /* names no entry class */ } // loupe-allow:silent-catch — a descriptor that cannot be read names no entry class
-      textBytes += InnerFiles.workOf(got);
+      textBytes += got.got || 0;
     }
     const launched = JavaBehaviour.entryClasses(attrs, texts);
 

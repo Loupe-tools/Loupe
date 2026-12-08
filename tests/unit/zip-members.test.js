@@ -26,9 +26,10 @@ const ctx = loadModules(
   ['vendor/pako.min.js', 'vendor/jszip.min.js', 'src/constants.js', 'src/file-format.js', 'src/decompressor.js',
     'src/renderers/ole-cfb-parser.js', 'src/vba-project.js', 'src/vba-utils.js', 'src/container-yara.js',
     'src/inner-files.js', 'src/ole-objects.js', 'src/zip-recover.js', 'src/archive-analysis.js', 'src/render-route.js',
-    'src/renderer-helpers.js', 'src/tar-parser.js', 'src/renderers/zip-renderer.js', 'src/archive-budget.js', 'src/codecs/codec-budget.js'],
-  { expose: ['InnerFiles', 'OleObjects', 'JSZip', 'PARSER_LIMITS', 'ZipRecover', 'RenderRoute', 'ZipRenderer', 'ContainerYara', 'ArchiveBudget', 'CodecBudget'] });
-const { InnerFiles, OleObjects, JSZip, PARSER_LIMITS, ZipRecover, RenderRoute, ZipRenderer, ContainerYara, ArchiveBudget, CodecBudget } = ctx;
+    'src/renderer-helpers.js', 'src/tar-parser.js', 'src/renderers/zip-renderer.js', 'src/archive-budget.js', 'src/codecs/codec-budget.js',
+    'src/renderers/java-class.js', 'src/renderers/java-behaviour.js', 'src/renderers/jar-renderer.js'],
+  { expose: ['InnerFiles', 'OleObjects', 'JSZip', 'PARSER_LIMITS', 'ZipRecover', 'RenderRoute', 'ZipRenderer', 'ContainerYara', 'CodecBudget', 'JarRenderer', 'JavaBehaviour'] });
+const { InnerFiles, OleObjects, JSZip, PARSER_LIMITS, ZipRecover, RenderRoute, ZipRenderer, ContainerYara, CodecBudget, JarRenderer, JavaBehaviour } = ctx;
 
 const MiB = 1024 * 1024;
 const CAP = PARSER_LIMITS.INNER_MAX_FILE_BYTES;
@@ -99,7 +100,7 @@ test('a member whose header declares another size than it unpacks to is read as 
   const b = await list[2].read();
   assert.equal(Buffer.from(b).toString(), 'tiny');
   assert.equal(await list[1].read(), null);
-  assert.deepEqual(said(f), ['medium: a file in the JAR does not unpack to the size its header declares: its data is damaged or cut short, or its header was changed; Loupe analysed what came out']);
+  assert.deepEqual(said(f), ['medium: a file in the JAR does not unpack to the size its header declares: its data is damaged or cut short, or its header was changed; Loupe read what came out']);
   assert.match(f.incomplete[0].why, /^small\.ps1: its header declares 10 bytes; it unpacks to 4,200$/);
 });
 
@@ -390,23 +391,20 @@ test('a file of the archive named like one of Loupe\'s views does not take its p
   assert.ok(Buffer.from(await InnerFiles.readZipEntry(inside.file('notes.txt'))).equals(DROPPER));
 });
 
-test('OOXML embeddings: one that unpacks to more than it declares is stopped at its declared size, then tried again within the bound of work', async () => {
+test('OOXML embeddings: one that unpacks to more than it declares is stopped at its declared size, then tried again under the loop\'s clock', async () => {
   const zeros = Buffer.alloc(40 * MiB);
   const body = zlib.deflateRawSync(zeros);
   const files = [{ name: '[Content_Types].xml', data: '<Types/>' }];
   for (let i = 0; i < 10; i++) files.push({ name: `word/embeddings/oleObject${i}.bin`, data: zeros, body, cusize: 100, lusize: 100 });
   const zip = await load(forge(files));
   const opened = countReads(zip);
-  const inflated = countInflated(zip);
-  const objs = await OleObjects.fromZip(zip);
+  // The test's clock: it runs out once the 13th read has begun.
+  const objs = await OleObjects.fromZip(zip, { signal: { get aborted() { return opened.length >= 13; } } });
   assert.equal(objs.length, 0);
   // Each once in the first pass, stopped at its 100 bytes; then up to
-  // the cap, until MAX_WORK is spent.
-  const cap = OleObjects.MAX_EMBEDDING_BYTES;
-  assert.ok(opened.length <= 10 + OleObjects.MAX_WORK / cap + 1, String(opened.length));
-  assert.ok(inflated.total <= OleObjects.MAX_WORK + cap + MiB, String(inflated.total));
-  assert.equal(objs.notRead.length, 10);
-  assert.ok(objs.notRead.every(x => x.why === 'size' || x.why === 'limit'));
+  // the cap, two of them, until the clock runs out in the third read.
+  assert.equal(opened.length, 13);
+  assert.deepEqual(Array.from(objs.notRead, x => x.why), ['size', 'size', 'time', 'time', 'time', 'time', 'time', 'time', 'time', 'time']);
 
   // Seventy embeddings that are not compound files, each what it says:
   // all read, as the objects found are counted, not the reads.
@@ -453,7 +451,7 @@ test('OOXML embeddings: parts in front of the real objects take nothing from the
   want(c);
 });
 
-test('OOXML embeddings: one bound of work for every read, kept or not: overlapping embeddings that each declare just under the cap stop at MAX_WORK, counted', { timeout: 60000 }, async () => {
+test('OOXML embeddings: one clock for every read, kept or not: overlapping embeddings that each declare just under the cap stop when it runs out, counted, with the reason', { timeout: 60000 }, async () => {
   // Twenty embeddings that declare 32 MiB - 1 and unpack to 33 MiB, in
   // front of the real objects: each first-pass read gives 32 MiB - 1 and
   // is refused. A reader that trusts the header inflates them all.
@@ -464,14 +462,22 @@ test('OOXML embeddings: one bound of work for every read, kept or not: overlappi
   for (let i = 0; i < 20; i++) front.push({ name: `word/embeddings/a${String(i).padStart(2, '0')}.bin`, data: z33, body, cusize: cap - 1, lusize: cap - 1 });
   const zip = await oleBehind(front);
   const inflated = countInflated(zip);
-  const objs = await OleObjects.fromZip(zip);
-  assert.ok(inflated.total <= OleObjects.MAX_WORK + cap + MiB, String(inflated.total));
+  // The test's clock runs out once 100 MiB have come out, in the fourth read.
+  const objs = await OleObjects.fromZip(zip, { signal: { get aborted() { return inflated.total > 100 * MiB; } } });
+  // The read in hand stops within a buffer of it.
+  assert.ok(inflated.total <= 100 * MiB + MiB, String(inflated.total));
   // Every one of them is named, with the real objects behind them.
   assert.equal(objs.notRead.length, 23);
   const f = { externalRefs: [] };
   OleObjects.apply(f, objs);
-  assert.ok(said(f).some(x => /not read: Loupe reads at most 64 and unpacks at most 256 MiB for them$/.test(x)), said(f).join(' | '));
-  assert.equal(OleObjects.MAX_WORK, 256 * MiB);
+  assert.deepEqual(said(f), ['info: 23 embedded objects were not read: reading them took longer than the 2 s Loupe allows, and was stopped']);
+  assert.equal(OleObjects.READ_MS, PARSER_LIMITS.PARTS_READ_MS);
+  assert.equal(OleObjects.MAX_WORK, undefined);
+  // A clock run out before the loop: nothing is read.
+  const none = countReads(zip);
+  const late = await OleObjects.fromZip(zip, { deadline: Date.now() - 1 });
+  assert.deepEqual(none, []);
+  assert.ok(late.notRead.every(x => x.why === 'time'));
 });
 
 // `n` entries whose data overlap: each entry's deflate stream quotes the
@@ -516,7 +522,7 @@ function overlapped(n, name, tail, declared) {
   return Buffer.concat([...pieces, cd, end]);
 }
 
-test('a read that inflates nothing still costs what it reads: text parts over a stream of empty blocks stop at MAX_WORK', { timeout: 60000 }, async () => {
+test('a read that gives nothing is under the clock too: text parts over a stream of empty blocks stop when it runs out', { timeout: 60000 }, async () => {
   // 200,000 empty stored deflate blocks (1 MB that inflate to nothing),
   // under 60 text parts that each declare more than MAX_PART and give
   // almost nothing: a reader that trusts the header reads none of them.
@@ -524,18 +530,16 @@ test('a read that inflates nothing still costs what it reads: text parts over a 
   const zip = await load(overlapped(60, i => `p${String(i).padStart(2, '0')}.xml`, empty, ContainerYara.MAX_PART + 1));
   assert.equal(Object.keys(zip.files).length, 60);
   const opened = countReads(zip);
-  const parts = await ContainerYara.textParts(zip);
-  // Each read costs its megabyte of input at INPUT_COST: the bound is
-  // spent after MAX_WORK / (INPUT_COST x 1 MB) reads. What they give
-  // (the local headers they quote) is kept; the rest are counted.
-  const most = Math.ceil(ContainerYara.MAX_WORK / (InnerFiles.INPUT_COST * empty.length)) + 1;
-  assert.ok(opened.length <= most, opened.length + ' reads');
+  // The test's clock runs out once the third read has begun: that read
+  // gives no output to look at the clock with, so the clock's own look
+  // stops it, or it ends; no read begins after it.
+  const parts = await ContainerYara.textParts(zip, null, { signal: { get aborted() { return opened.length >= 3; } } });
+  assert.equal(opened.length, 3);
+  assert.equal(parts.late, true);
+  // What they give (the local headers they quote) is kept; the rest are
+  // counted.
+  assert.ok(parts.length >= 2, String(parts.length));
   assert.equal(parts.length + parts.notRead, 60);
-  const info = {};
-  await InnerFiles.readZipEntry(zip.file('p00.xml'), 0, null, info);
-  assert.ok(info.got < 4096, String(info.got));
-  assert.ok(info.input >= empty.length, String(info.input));
-  assert.equal(InnerFiles.workOf(info), InnerFiles.INPUT_COST * info.input);
 });
 
 test('ZIP symbolic links: a target is read up to 4,096 characters and the read stops there, so every link is read whatever the ones before it inflate', async () => {
@@ -839,7 +843,7 @@ test('fromZip: a member whose header declares more than the per-file cap is trie
   }
 });
 
-test('the scan: what a read refused for the per-file cap inflated is charged to the decode budget, never to the archive budget the members that come out draw on', { timeout: 60000 }, async () => {
+test('the scan: what a refused read of a member that declares more than the per-file cap inflated is charged to no budget; one that declares less is charged to the archive budget', { timeout: 60000 }, async () => {
   // The archive budget: 40 MiB, so one refused read charged to it would
   // leave no room for the next archive's member.
   let used = 0;
@@ -856,47 +860,80 @@ test('the scan: what a read refused for the per-file cap inflated is charged to 
     const list = InnerFiles.fromZip(await load(forge([
       { name: 'a.bin', data: big }, { name: 'b.bin', data: big }, { name: 'run.js', data: DROPPER },
     ])));
-    assert.deepEqual([...list.map(x => x.path)], ['run.js', 'a.bin', 'b.bin']);
+    assert.deepEqual([...list.map(x => [x.path, !!x.overCap])], [['run.js', false], ['a.bin', true], ['b.bin', true]]);
     assert.equal((await list[0].read()).length, DROPPER.length);
-    await assert.rejects(list[1].read(), (e) => e.innerWhy === 'size');
-    await assert.rejects(list[2].read(), (e) => e.innerWhy === 'size');
+    const far = { deadline: Date.now() + 600000 };
+    await assert.rejects(list[1].read(far), (e) => e.innerWhy === 'size');
+    await assert.rejects(list[2].read(far), (e) => e.innerWhy === 'size');
+    // Neither the archive budget nor the decode budget.
     assert.equal(used, DROPPER.length);
-    assert.ok(dec.used > 2 * CAP, String(dec.used));
-    // A member of another archive under the same budgets still comes out.
+    assert.equal(dec.used, 0);
+    // A member of another archive under the same budget still comes out.
     const next = InnerFiles.fromZip(await load(forge([{ name: 'x.txt', data: Buffer.alloc(30 * MiB, 0x41) }])));
     assert.equal((await next[0].read()).length, 30 * MiB);
+    // A member that declares less and unpacks past the cap: charged to the
+    // archive budget, as a reader that trusts the header charges it.
+    used = 0;
+    const [lying] = InnerFiles.fromZip(await load(forge([{ name: 'l.bin', data: big, cusize: 1000, lusize: 1000 }])));
+    assert.equal(lying.overCap, undefined);
+    await assert.rejects(lying.read(), (e) => e.innerWhy === 'size');
+    assert.ok(used > CAP, String(used));
+    assert.equal(dec.used, 0);
   } finally {
     delete ctx.window;
   }
 });
 
-test('the scan: once the decode budget is spent, a member that declares more than the cap is not tried; a refused read of any other is charged to the archive budget', async () => {
-  let used = 0;
-  const agg = {
-    decoded(n) { used += n; return used <= 256 * MiB; },
-    get bytesLeft() { return Math.max(0, 256 * MiB - used); },
-    decodedReason: 'spent',
-  };
-  const dec = new CodecBudget(MiB);
-  dec.charge(MiB + 1);
-  ctx.window = { app: { _archiveBudget: agg, _decodeBudget: dec } };
+test('the scan: a member that declares more than the per-file cap is read under the clock it is given, and stops there', { timeout: 60000 }, async () => {
+  const zip = await load(forge([{ name: 'big.bin', data: Buffer.alloc(CAP + MiB) }, { name: 'small.txt', data: DROPPER, cusize: CAP + 1, lusize: CAP + 1 }]));
+  const opened = countReads(zip);
+  const list = InnerFiles.fromZip(zip);
+  // A clock run out: not opened.
+  await assert.rejects(list[0].read({ deadline: Date.now() - 1 }), (e) => e.innerWhy === 'unpacktime');
+  assert.deepEqual(opened, []);
+  // A clock that runs out during the read: stopped there.
+  const inflated = countInflated(zip);
+  await assert.rejects(list[0].read({ signal: { get aborted() { return inflated.total > 4 * MiB; } } }), (e) => e.innerWhy === 'unpacktime');
+  assert.ok(inflated.total <= 5 * MiB, String(inflated.total));
+  // Within it: read as any other.
+  assert.ok(Buffer.from(await list[1].read({ deadline: Date.now() + 600000 })).equals(DROPPER));
+});
+
+test('a size declared as 2^31 or more is the unsigned number it is: listed with the members past the cap, and said as such', async () => {
+  // JSZip reads the 32-bit field as a signed number: 2^31 comes out as
+  // -2,147,483,648 and 2^32 - 2 as -2.
+  const files = [
+    { name: 'd1.js', data: DROPPER, cusize: 2 ** 31, lusize: 2 ** 31 },
+    { name: 'd2.js', data: DROPPER, cusize: 2 ** 32 - 2, lusize: 2 ** 32 - 2 },
+    { name: 'notes.txt', data: 'hello' },
+  ];
+  const zip = await load(forge(files));
+  assert.equal(zip.file('d2.js')._data.uncompressedSize, -2);
+  assert.equal(InnerFiles.declared(zip.file('d2.js')), 2 ** 32 - 2);
+  const f = {};
+  const list = InnerFiles.fromZip(zip, null, { findings: f });
+  assert.deepEqual([...list.map(x => [x.path, !!x.overCap])], [['notes.txt', false], ['d1.js', true], ['d2.js', true]]);
+  assert.ok(Buffer.from(await list[1].read()).equals(DROPPER));
+  assert.ok(Buffer.from(await list[2].read()).equals(DROPPER));
+  assert.equal(f.incomplete.length, 1);
+  assert.match(f.incomplete[0].why, /^d1\.js: its header declares 2,147,483,648 bytes; it unpacks to /);
+});
+
+test('JAR descriptors: the reads stop once 1 MiB has come out, what is tried counted, so descriptors that do not compress do not spend it four times over', async () => {
+  // Five descriptors of 60,000 random bytes (stored deflate blocks), then
+  // the one that names a class.
+  const files = [{ name: 'META-INF/MANIFEST.MF', data: 'Manifest-Version: 1.0\r\n' }];
+  for (let i = 0; i < 5; i++) files.push({ name: `META-INF/services/a${i}`, data: require('node:crypto').randomBytes(60000) });
+  files.push({ name: 'META-INF/services/z.Real', data: 'z.Real\n' });
+  const buf = forge(files);
+  let seen = null;
+  const orig = JavaBehaviour.entryClasses;
+  JavaBehaviour.entryClasses = (attrs, texts) => { seen = Object.keys(texts); return orig(attrs, texts); };
   try {
-    const zip = await load(forge([
-      { name: 'big.bin', data: Buffer.alloc(CAP + MiB) },
-      { name: 'lies.bin', data: Buffer.alloc(CAP + MiB), cusize: 1000, lusize: 1000 },
-      { name: 'run.js', data: DROPPER },
-    ]));
-    const opened = countReads(zip);
-    const list = InnerFiles.fromZip(zip);
-    assert.deepEqual([...list.map(x => x.path)], ['lies.bin', 'run.js', 'big.bin']);
-    await assert.rejects(list[0].read(), (e) => e.innerWhy === 'size');
-    assert.ok(used > CAP, String(used));
-    const before = used;
-    assert.equal((await list[1].read()).length, DROPPER.length);
-    assert.equal(used, before + DROPPER.length);
-    await assert.rejects(list[2].read(), (e) => e.innerWhy === 'budget');
-    assert.ok(!opened.includes('big.bin'));
+    const f = { externalRefs: [], interestingStrings: [], metadata: {}, risk: 'low' };
+    await new JarRenderer()._analyzeJar(f, await load(buf), new Uint8Array(buf), 'x.jar', []);
   } finally {
-    delete ctx.window;
+    JavaBehaviour.entryClasses = orig;
   }
+  assert.ok(seen.includes('META-INF/services/z.Real'), String(seen));
 });

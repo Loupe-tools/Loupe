@@ -26,6 +26,10 @@ const PARSER_LIMITS = Object.freeze({
   MAX_CONTAINER_TEXT:   16 * 1024 * 1024,    // 16 MB — decompressed XML / text
                                              // parts of an OOXML / ODF file
                                              // added to its YARA input.
+  PARTS_READ_MS:        2_000,               // 2 s — how long the reads of a
+                                             // package's text parts, or of
+                                             // its OOXML embeddings, may take
+                                             // in all (each loop its own).
   MAX_VBA_SOURCE:       16 * 1024 * 1024,    // 16 MB — decompressed VBA source
                                              // per project, all modules
                                              // together (MS-OVBA chunks can
@@ -141,6 +145,10 @@ const PARSER_LIMITS = Object.freeze({
   //                        the scan goes on.
   //   INNER_TEXT_BYTES     decoded text given to the indicator and
   //                        decoder passes per file.
+  //   INNER_OVER_CAP_MS    wall-clock budget for reading the ZIP members
+  //                        whose header declares more than
+  //                        INNER_MAX_FILE_BYTES, all of them in one scan
+  //                        together; those not tried by then are too large.
   INNER_MAX_FILES:                 300,
   INNER_MAX_FILE_BYTES:            32 * 1024 * 1024,
   INNER_MAX_BYTES:                 192 * 1024 * 1024,
@@ -148,6 +156,7 @@ const PARSER_LIMITS = Object.freeze({
   INNER_TIME_MS:                   90_000,
   INNER_FILE_MS:                   30_000,
   INNER_TEXT_BYTES:                2 * 1024 * 1024,
+  INNER_OVER_CAP_MS:               2_000,
 
   // ── Java archives (src/renderers/jar-renderer.js) ────────
   // Every class of a JAR is read for what its code does. Past any of

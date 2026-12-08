@@ -21,12 +21,14 @@ These bound one contents scan, containers inside containers included.
 | `INNER_TIME_MS` | 90 s | The whole scan |
 | `INNER_FILE_MS` | 30 s | One file: its analysis is stopped and the scan goes on |
 | `INNER_TEXT_BYTES` | 2 MiB | Text of one file inside given to the indicator and decoder passes: its row says when the rest was not searched |
+| `INNER_OVER_CAP_MS` | 2 s | Reading the ZIP entries whose header declares more than the per-file limit, all of them in one scan |
 
 - When the scan stops at a limit, its status line names it, and the container's verdict says its analysis is incomplete (a note).
 - The files a Timeline shows are scanned the same way. One over the per-file limit is not read.
 - A ZIP entry is inflated only as far as the per-file limit, so a header that understates its size gains nothing.
 - A size a ZIP header declares is never taken as the entry's: an entry that declares more than the limit is still read.
-- Such an entry is tried after every entry that declares less. What reading one that is too large unpacked counts against the decode budget, not the archive budget the other entries draw on.
+- Such an entry is tried after every entry that declares less, within `INNER_OVER_CAP_MS`. What a read of one that is too large unpacked counts against no budget the other entries draw on.
+- Once `INNER_OVER_CAP_MS` is spent, the rest of them are too large to analyse here.
 - A file with the same bytes as a file it is inside is not analysed again, so an archive that holds itself ends at its first copy.
 - The program an installer installs (an MSI's embedded cabinet, a PKG's `Payload`) is listed, and not analysed here.
 

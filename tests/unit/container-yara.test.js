@@ -6,8 +6,8 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { loadModules } = require('../helpers/load-bundle.js');
 
-const { ContainerYara: C, PARSER_LIMITS } = loadModules(['vendor/pako.min.js', 'vendor/jszip.min.js', 'src/constants.js', 'src/inner-files.js', 'src/container-yara.js'],
-  { expose: ['ContainerYara', 'PARSER_LIMITS'] });
+const { ContainerYara: C, PARSER_LIMITS, InnerFiles } = loadModules(['vendor/pako.min.js', 'vendor/jszip.min.js', 'src/constants.js', 'src/inner-files.js', 'src/container-yara.js'],
+  { expose: ['ContainerYara', 'PARSER_LIMITS', 'InnerFiles'] });
 const text = u => Buffer.from(u).toString('latin1');
 const MiB = 1024 * 1024;
 
@@ -101,19 +101,24 @@ test('textParts: a part that declares 1,000 bytes and never ends is read up to t
   assert.deepEqual(Array.from(parts, text), ['<ok/>']);
 });
 
-test('textParts: parts that unpack to more than they declare are read after the parts that are what they say, within the bound of work', { timeout: 20000 }, async () => {
+test('textParts: parts that unpack to more than they declare are read after the parts that are what they say, under the loop\'s clock', { timeout: 20000 }, async () => {
   const entries = {};
   for (let i = 0; i < 100; i++) entries['p' + String(i).padStart(3, '0') + '.xml'] = Infinity;
   entries['z.xml'] = '<late/>';
   const opened = [];
-  const parts = await C.textParts(fakeZip(entries, opened));
+  // The test's clock: it runs out once the 105th read has begun, whatever
+  // the time.
+  const clock = { signal: { get aborted() { return opened.length >= 105; } } };
+  const parts = await C.textParts(fakeZip(entries, opened), null, clock);
   // The part that is what it says is read, whatever came before it.
   assert.deepEqual(Array.from(parts, text), ['<late/>']);
-  // Each endless part is read once up to its declared 1,000 bytes; a few
-  // of them a second time, up to MAX_PART, until MAX_WORK is spent.
-  assert.ok(opened.length <= 101 + Math.ceil(C.MAX_WORK / C.MAX_PART) + 1, String(opened.length));
+  // Each endless part is read once up to its declared 1,000 bytes, then a
+  // second time up to MAX_PART, until the clock runs out: the read in hand
+  // stops there, and no other begins.
+  assert.equal(opened.length, 105);
   // None of them was given to the rules, whatever kept it out.
   assert.equal(parts.notRead, 100);
+  assert.equal(parts.late, true);
   assert.equal(PARSER_LIMITS.MAX_CONTAINER_TEXT, C.MAX_TOTAL);
   assert.ok(C.MAX_TOTAL >= 4 * MiB);
 });
@@ -143,24 +148,57 @@ test('textParts: parts past the total are counted, and noteUnread says how many'
   assert.equal(g.incomplete, undefined);
 });
 
-test('textParts: one bound of work for every read, kept or not: parts that unpack to more than they declare stop at MAX_WORK, counted', { timeout: 20000 }, async () => {
+test('textParts: one clock for every read, kept or not: a read stops inside when it runs out, no read begins after, and the count row says why', { timeout: 20000 }, async () => {
   // A part that is what it says, then 200 that each declare MAX_PART - 1
   // bytes and unpack without end: each read gives MAX_PART - 1 bytes and
-  // is refused, then read again in the second pass. A reader that trusts
-  // the header inflates them all.
+  // is refused, then is read again in the second pass. A reader that
+  // trusts the header inflates them all.
   const entries = { 'a.xml': '<w:document/>' };
   for (let i = 0; i < 200; i++) entries['p' + String(i).padStart(3, '0') + '.xml'] = { body: Infinity, declared: C.MAX_PART - 1 };
   const seen = { total: 0 };
-  const parts = await C.textParts(fakeZip(entries, null, seen), null);
+  // The test's clock runs out once 10 MiB have been given, in the middle
+  // of the third read.
+  const clock = { signal: { get aborted() { return seen.total > 10 * MiB; } } };
+  const parts = await C.textParts(fakeZip(entries, null, seen), null, clock);
   assert.deepEqual(Array.from(parts, text), ['<w:document/>']);
-  // The reads stop once MAX_WORK is spent: one more read at most, and
-  // the chunk it was stopped in.
-  assert.ok(seen.total <= C.MAX_WORK + C.MAX_PART + 64 * 1024, String(seen.total));
+  // The read in hand stopped with the piece after the clock ran out.
+  assert.ok(seen.total <= 10 * MiB + 64 * 1024, String(seen.total));
   assert.equal(parts.notRead, 200);
   const f = { externalRefs: [] };
   C.noteUnread(f, parts);
-  assert.match(f.incomplete[0].why, /unpacks at most 64 MiB for them/);
-  assert.equal(C.MAX_WORK, 64 * MiB);
+  assert.equal(f.incomplete[0].what, '200 text parts of the package were not given to the YARA rules');
+  assert.match(f.incomplete[0].why, /^reading them took longer than the 2 s Loupe allows, and was stopped; Loupe reads up to 4 MiB of one text part and 16 MiB in all/);
+  // Its own clock by default: PARTS_READ_MS from the start of the loop.
+  assert.equal(PARSER_LIMITS.PARTS_READ_MS, 2000);
+  assert.equal(C.READ_MS, 2000);
+  assert.equal(C.MAX_WORK, undefined);
+});
+
+test('textParts: a clock run out before the loop reads nothing, and counts every part', async () => {
+  const opened = [];
+  const parts = await C.textParts(fakeZip({ 'a.xml': '<a/>', 'b.xml': '<b/>' }, opened), null, { deadline: Date.now() - 1 });
+  assert.equal(parts.length, 0);
+  assert.deepEqual(opened, []);
+  assert.equal(parts.notRead, 2);
+  assert.equal(parts.late, true);
+  // Run out by nothing: no reason of time.
+  const g = { externalRefs: [] };
+  const big = await C.textParts(fakeZip({ 'a.xml': new Uint8Array(5 * MiB) }), null, { deadline: Date.now() + 600000 });
+  C.noteUnread(g, big);
+  assert.equal(big.late, false);
+  assert.match(g.incomplete[0].why, /^Loupe reads up to 4 MiB of one text part and 16 MiB in all, and skips a damaged one$/);
+});
+
+test('readZipEntry: a read that gives nothing for a while is still stopped by its clock', async () => {
+  // A stream that never gives a byte and never ends (a run of empty
+  // deflate blocks, without end): only the clock's own look can stop it.
+  let looks = 0;
+  let paused = false;
+  const silent = { dir: false, _data: { uncompressedSize: 10 }, internalStream: () => ({ on() { return this; }, pause() { paused = true; }, resume() {} }) };
+  const clock = { signal: { get aborted() { return ++looks > 3; } } };
+  await assert.rejects(InnerFiles.readZipEntry(silent, 0, null, {}, clock), (e) => e.innerWhy === 'unpacktime');
+  assert.equal(looks, 4);
+  assert.ok(paused);
 });
 
 test('textParts: a part refused for the room left is counted, as a part refused for any other reason', async () => {

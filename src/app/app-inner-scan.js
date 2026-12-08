@@ -97,11 +97,12 @@ const InnerScan = {
     return {
       files: L.INNER_MAX_FILES, fileBytes: L.INNER_MAX_FILE_BYTES, bytes: L.INNER_MAX_BYTES,
       depth: L.INNER_MAX_DEPTH, ms: L.INNER_TIME_MS, fileMs: L.INNER_FILE_MS, textBytes: L.INNER_TEXT_BYTES,
+      overCapMs: L.INNER_OVER_CAP_MS,
     };
   },
 
   state(total) {
-    return { state: 'running', total: total || 0, items: [], limit: '', spent: { files: 0, bytes: 0, ms: 0 } };
+    return { state: 'running', total: total || 0, items: [], limit: '', spent: { files: 0, bytes: 0, ms: 0, overCapMs: 0 } };
   },
 
   basename(path) {
@@ -447,10 +448,27 @@ extendApp({
     if (top.spent.bytes >= L.bytes) return limit('bytes');
     if (this._innerScanElapsed(scan) >= L.ms) return limit('time');
     if (item.size > L.fileBytes) return skip('size');
+    // A ZIP member whose header declares more than the per-file cap
+    // (`InnerFiles.fromZip`, listed after the others) is read under a clock
+    // of its own, one for every such member of the scan, nested ones too
+    // (`top`): what trying them costs is bounded once per scan, whatever the
+    // nesting, and nothing it inflates is charged to a budget another
+    // member or reader draws on. Once that clock has run out the rest are
+    // too large, as for a reader that trusts the header.
+    let clock = null;
+    if (entry.overCap) {
+      const left = L.overCapMs - (top.spent.overCapMs || 0);
+      if (!(left > 0)) return skip('size');
+      clock = { deadline: Date.now() + left, t0: Date.now() };
+    }
 
     let entered = false;
     try {
-      const buffer = InnerScan.toArrayBuffer(await entry.read());
+      let got;
+      try { got = await (clock ? entry.read(clock) : entry.read()); } finally {
+        if (clock) top.spent.overCapMs = (top.spent.overCapMs || 0) + Math.max(1, Date.now() - clock.t0);
+      }
+      const buffer = InnerScan.toArrayBuffer(got);
       if (scan.stopped) return item;
       // Null: damaged. Any other reason comes as InnerFiles.stop (below).
       if (!buffer) return skip('unreadable');
