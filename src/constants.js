@@ -295,6 +295,62 @@ const PARSER_LIMITS = Object.freeze({
   AUTOIT_MAX_LISTED:               2_000,
   AUTOIT_MAX_MEMBERS:              2_000,
 
+  // ── E-mail (src/renderers/eml-renderer.js) ──────────────────
+  //   EML_MAX_MEMBERS    attachments that hold bytes listed (files
+  //                      inside for the contents scan, which analyses
+  //                      at most INNER_MAX_FILES, and rows of the view),
+  //                      and as many with no bytes (rows of the view);
+  //                      past it the rest are counted and the findings
+  //                      say how many. Each is checked all the same.
+  //   EML_WALK_MS        the MIME walk's clock: it is looked at before
+  //                      each part, and past it the rest are not read,
+  //                      and the findings say so. Each level of nesting
+  //                      scans its part again, and what that costs per
+  //                      character differs tenfold with the text, so
+  //                      the walk's work is bounded by time, not by a
+  //                      count.
+  EML_MAX_MEMBERS:                 2_000,
+  EML_WALK_MS:                     2_000,
+
+  // ── Presentations (src/ole-objects.js, pptStorages) ─────────
+  //   PPT_WALK_MS        the clock of a .ppt's walk over its embedded
+  //                      objects: looked at before each record and for
+  //                      each 64 KiB an inflate gives; past it the walk
+  //                      stops, and the findings say so.
+  PPT_WALK_MS:                     2_000,
+
+  // ── Registry files (src/renderers/reg-renderer.js) ──────────
+  //   REG_MAX_LISTED     keys, values, deletions and warnings about one
+  //                      key or value listed (each an indicator or a row
+  //                      the sidebar paints); past it the rest are
+  //                      counted and the findings say how many.
+  REG_MAX_LISTED:                  2_000,
+
+  // ── Property lists (src/renderers/plist-renderer.js) ──────
+  //   PLIST_TEXT_CHARS   characters of a binary property list written
+  //                      as text (its text view), and of the strings an
+  //                      object named again by reference adds, past
+  //                      8 per byte of the file.
+  PLIST_TEXT_CHARS:                4 * 1024 * 1024,
+  //   PLIST_REPEAT_NODES the nodes, and PLIST_REPEAT_CHARS the characters
+  //   PLIST_REPEAT_CHARS of text, that objects named again by reference
+  //                      add to a binary property list's tree (each is
+  //                      written out again: the tree, the text view,
+  //                      the strings the rules read): about a second of
+  //                      that work, whatever the file's size. They bound
+  //                      what is written out, not what the analyser
+  //                      sees: what it looks up by name is read from the
+  //                      objects themselves.
+  PLIST_REPEAT_NODES:              4 * 1024 * 1024,
+  PLIST_REPEAT_CHARS:              16 * 1024 * 1024,
+  //   PLIST_LOOKUP_UNITS what one reading of the values looked up by
+  //                      name (a launch agent's program, arguments and
+  //                      environment, URL schemes) may read through
+  //                      objects named again: 1 per item or entry, a
+  //                      string's length per string joined. Past it the
+  //                      rest is not read, and the findings say so.
+  PLIST_LOOKUP_UNITS:              16 * 1024 * 1024,
+
   // ── What an executable carries (src/exe-contents.js) ─────
   // A PE / ELF / Mach-O lists the files it carries for the contents
   // scan: its readers' (.NET, Python, AutoIt), then resource leaves and
