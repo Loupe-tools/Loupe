@@ -490,18 +490,28 @@ class MsiRenderer {
     let severity = 'low';
     let why = '';
     let cmd = '';
+    let fullLength = -1;
     let script = null;
 
     const scriptLang = (base & 0x07) === 5 ? 'JScript' : 'VBScript';
     if (run === 'exe') {
       // 0x22: Target is the whole command line. Otherwise Target holds
       // the arguments and Source names the program.
-      if (base === 0x22) cmd = target;
-      else if (base === 0x32) cmd = (ctx.props.has(source) ? ctx.props.get(source) : '[' + source + ']') + ' ' + target;
-      else if (base === 0x12) cmd = '[#' + source + '] ' + target;
-      else cmd = 'Binary.' + source + ' ' + target;
+      // Built from its parts at most MSI_CA_COMMAND_MAX characters long.
+      const parts = base === 0x22 ? [target]
+        : base === 0x32 ? [ctx.props.has(source) ? ctx.props.get(source) : '[' + source + ']', ' ', target]
+          : base === 0x12 ? ['[#', source, '] ', target]
+            : ['Binary.', source, ' ', target];
+      const cap = PARSER_LIMITS.MSI_CA_COMMAND_MAX;
+      fullLength = 0;
+      for (const x of parts) {
+        fullLength += x.length;
+        if (cmd.length < cap) cmd += x.slice(0, cap - cmd.length);
+      }
     } else if (run === 'dll' && MSI_QUIET_EXEC.test(target)) {
-      cmd = this._quietExecCommand(action, ctx);
+      const q = this._quietExecCommand(action, ctx);
+      cmd = q.text;
+      fullLength = q.length;
     } else if (run === 'dll') {
       const st = ctx.binaries.get(source);
       if (st && !this._isInstallerHelper(st, ctx)) {
@@ -512,7 +522,7 @@ class MsiRenderer {
       severity = 'medium';
       why = `custom action "${action}" runs ${scriptLang}`;
       const text = run === 'script-inline' ? target
-        : run === 'script-property' ? (ctx.props.get(source) || this._propertySetBy(source, ctx) || '') : '';
+        : run === 'script-property' ? (ctx.props.get(source) || this._propertySetBy(source, ctx).text || '') : '';
       if (text) script = { action: action.replace(/[^\w.-]+/g, '_').slice(0, 60) || 'script', ext: scriptLang === 'JScript' ? '.js' : '.vbs', text, lang: scriptLang };
     } else if (run === 'unknown') {
       severity = 'medium';
@@ -520,7 +530,7 @@ class MsiRenderer {
     }
 
     // The command line whole, up to its cap (and said when cut).
-    const cmdLength = cmd.length;
+    const cmdLength = Math.max(fullLength, cmd.length);
     const cap = PARSER_LIMITS.MSI_CA_COMMAND_MAX;
     if (cmd.length > cap) cmd = cmd.slice(0, cap);
     if (cmd) {
@@ -555,18 +565,24 @@ class MsiRenderer {
   // The command line a QuietExec action runs: the value a set-property
   // action gives the property named after it (deferred), or the fixed
   // property (immediate).
+  // Returns { text, length }: the text at most MSI_CA_COMMAND_MAX, and
+  // the length it has whole.
   _quietExecCommand(action, ctx) {
     const set = this._propertySetBy(action, ctx);
-    if (set) return set;
-    for (const p of MSI_QUIET_EXEC_PROPS) if (ctx.props.get(p)) return ctx.props.get(p);
+    if (set.text) return set;
+    for (const p of MSI_QUIET_EXEC_PROPS) if (ctx.props.get(p)) return { text: ctx.props.get(p), length: ctx.props.get(p).length };
     for (const p of MSI_QUIET_EXEC_PROPS) {
       const v = this._propertySetBy(p, ctx);
-      if (v) return v;
+      if (v.text) return v;
     }
-    return '';
+    return { text: '', length: 0 };
   }
 
-  // The value set-property actions (type 51) give `prop`, joined. The
+  // The values set-property actions (type 51) give `prop`, joined with
+  // ` | `: { text, length }. The text is built only up to
+  // MSI_CA_COMMAND_MAX characters, whatever the rows hold (5,000 rows
+  // sharing one 120 KB string would make 600 MB); `length` is what the
+  // whole join would be, counted, for the note that says it was cut. The
   // map is built once per table.
   _propertySetBy(prop, ctx) {
     if (!ctx.setBy) {
@@ -578,7 +594,16 @@ class MsiRenderer {
         ctx.setBy.get(k).push(String(r.Target));
       }
     }
-    return (ctx.setBy.get(String(prop)) || []).join(' | ');
+    const list = ctx.setBy.get(String(prop)) || [];
+    const cap = PARSER_LIMITS.MSI_CA_COMMAND_MAX;
+    let text = '';
+    let length = 0;
+    for (const v of list) {
+      const sep = length ? ' | ' : '';
+      length += sep.length + v.length;
+      if (text.length < cap) text += (sep + v).slice(0, cap - text.length);
+    }
+    return { text, length };
   }
 
   // Does Binary.<name> look like an installer helper: a PE that calls
