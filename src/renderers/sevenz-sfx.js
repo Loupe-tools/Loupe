@@ -242,7 +242,9 @@ const SevenZSfx = (() => {
     if (a.wide) left.push((a.wide.folders === 1 ? 'one of its folders (' + fmt(a.wide.files) + ' files) declares a ' : fmt(a.wide.folders) + ' of its folders (' + fmt(a.wide.files) + ' files) declare a ') + mib(a.wide.dictionary) + ' dictionary, past the ' + mib(a.wide.window) + ' window Loupe keeps: a file past that point in them does not unpack, and says so when it is read');
     const cfg = info.config || {};
     const said = cfg.state === 'config' ? '; its configuration block is a file inside it, and its facts' : cfg.state === 'refused' ? '; its configuration block is one 7-Zip\'s stub refuses (' + cfg.why + ')' : '';
-    const base = 'read by the 7z self-extractor reader: ' + (a.listed === 1 ? 'the one file of its archive is a file' : 'the ' + fmt(a.listed) + ' files of its archive are files') + ' inside it' + said;
+    const files = a.listed === 0 ? 'no file of its archive was listed' : a.listed === 1 ? 'the one file of its archive is a file inside it' : 'the ' + fmt(a.listed) + ' files of its archive are files inside it';
+    const base = 'read by the 7z self-extractor reader: ' + files + said;
+    if (a.listed === 0 && left.length) return { unpacked: 'no', why: base + '; ' + left.join('; ') };
     return left.length ? { unpacked: 'partly', why: base + '; ' + left.join('; ') } : { unpacked: 'yes', why: base };
   }
 

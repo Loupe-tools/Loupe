@@ -80,6 +80,20 @@ A 7z archive usually stores its list of files compressed, so Loupe decodes the l
 - Every byte decoded counts against the decode budget, including bytes decoded only to reach a file.
 - A read also stops at the contents scan's time limits (`INNER_FILE_MS`, `INNER_TIME_MS`).
 
+## 7-Zip self-extractors
+
+A 7-Zip self-extracting program carries a 7z archive and often a configuration block that says what to run once unpacked. Loupe finds both where 7-Zip's own stub finds them.
+
+| Constant | Value | What it bounds |
+|---|---|---|
+| `SFX_ARCHIVE_MAX` (`exe-wrappers.js`) | 8 MiB | How far into the file the archive may start; the stub looks no further |
+| `SFX_CONFIG_END` (`exe-wrappers.js`) | 1 MiB | How far into the file the configuration block is read, as the stub reads it |
+| `CONFIG_PAIRS` (`sevenz-sfx.js`) | 500 | Settings of the block kept in the facts; the text file inside has them all |
+| `VALUE_CHARS` (`sevenz-sfx.js`) | 2,000 | Characters of one setting kept in the facts |
+
+- The archive's files are bounded by the 7z limits above and the archive budget, not by the cap on files a program lists.
+- A block the stub would refuse is named in the facts with the reason, not read.
+
 ## RAR 5 listing
 
 Loupe lists a RAR archive and reads only the files stored without compression, so these limits bound the listing.

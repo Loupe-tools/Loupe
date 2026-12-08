@@ -58,6 +58,7 @@ The script-deobfuscation examples above are built by `scripts/misc/generate_scri
 - [`windows-installers/custom-action.msi`](windows-installers/custom-action.msi) — MSI whose Binary table holds a batch script, plus an embedded cabinet listed as the payload (inert)
 - [`windows-installers/script-custom-action.msi`](windows-installers/script-custom-action.msi) — MSI whose custom actions run a PowerShell download cradle through WiX's QuietExec as SYSTEM, start a program from the temp folder and carry VBScript in the table (inert; `.invalid` hosts)
 - [`windows-installers/malicious-example.application`](windows-installers/malicious-example.application) — ClickOnce deployment manifest with hijack indicators
+- [`windows-installers/7z-sfx-config.exe`](windows-installers/7z-sfx-config.exe) — a 7-Zip self-extractor shape: a program that only returns, a configuration block that runs a batch file and names a release-notes URL, and a 7z archive of a text file and that batch file. Its files and the block are files inside it, the block's settings its facts (inert, `.invalid` host; built byte by byte by `scripts/misc/generate_sfx_examples.js`, no 7-Zip code)
 - [`windows-installers/nsis-lzma-solid.exe`](windows-installers/nsis-lzma-solid.exe) — an NSIS 3.10 installer, solid LZMA, silent, that writes one text file into the temporary folder: named as an NSIS installer with its payload not unpacked (inert; built by `makensis` with `scripts/misc/generate_wrapper_examples.sh`; NSIS's stub is under the zlib licence)
 
 ## Forensics & native binaries

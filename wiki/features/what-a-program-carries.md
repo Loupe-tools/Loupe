@@ -31,6 +31,7 @@ flowchart LR
 | **Gaps**: bytes inside the program that no header, section, segment or table covers | PE, ELF, Mach-O | Each piece that is not zeros or padding |
 | **Other builds**: a universal Mach-O holds several builds in one file | Mach-O | The other architectures' builds, and the bytes between and after the builds |
 | **Packer files**: what a packer or runtime added | PE; packed Python also ELF and Mach-O | The files of a .NET program, a packed Python program or a compiled AutoIt script: see [their page](dotnet-python-autoit-go.md) |
+| **Self-extractor archive**: the 7z archive and configuration block a 7-Zip self-extracting program carries | PE, ELF | Every file of the archive, and the configuration block as a text file |
 
 Bytes a packer's reader did not read are not lost: they are listed like any other bytes in the overlay or a resource.
 
@@ -40,6 +41,7 @@ Bytes a packer's reader did not read are not lost: they are listed like any othe
 - **A verdict on each row**, once the background analysis reaches that file.
 - **Where each one is**: a table in the card with each file's offset, size and what it is (a format, text, or data with its entropy).
 - **Files from a packer or runtime** are in that reader's own card.
+- **A 7-Zip self-extractor's** files and configuration block are in the **📦 Files inside** card. The block's settings, such as the program it runs once unpacked, are in its facts and on the **🧰 Wrapper** card.
 - **The resource table** of a PE keeps its own click-to-open rows.
 - **The report** names every file under the program, where it came from, and what was not listed.
 
@@ -51,6 +53,7 @@ A file's path says where its bytes came from:
 | `[overlay]` | Past the end of the program (`[overlay at byte …]` when there are several pieces) |
 | `[unmapped at byte …]` | In a gap inside the program |
 | `[slice] ARM64 (AArch64)` | Another architecture's build in a universal Mach-O |
+| `[7z SFX configuration].txt` | A 7-Zip self-extractor's configuration block (the archive's files keep their own paths) |
 
 - A file is analysed by its bytes. A resource's name never decides how.
 - An archive opens as an archive: a cabinet in `[resource] RCDATA/CABINET` shows the files it holds.
@@ -116,3 +119,4 @@ The overlay as a whole has a card and flags of its own: see [Overlay drill-down]
 - Loupe caps how many files it lists and how large a file it analyses. At a cap, the card and the findings say what was left out: see [Limits on what is read from programs](../security/program-reader-limits.md).
 - A file too large to analyse is still listed, and a click opens it.
 - Programs, scripts and documents are analysed first, then archives, then other recognised formats, then plain data.
+- A self-extractor archive's files come after all of those, in the archive's own order.

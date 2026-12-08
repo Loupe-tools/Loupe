@@ -569,7 +569,7 @@ test('Squirrel: a ZIP in resource DATA/131; IExpress: CABINET beside RUNPROGRAM'
 
 // ── Self-extractors ───────────────────────────────────────────────────────
 
-test('7z SFX: a 7z whose headers check out at the start of the overlay, or after its configuration', () => {
+test('7z SFX: the first 7z start header whose CRC holds past the image, as 7-Zip\'s stub opens it; its configuration block as the stub reads it', () => {
   const z = sevenZ(200);
   assert.equal(kinds(analyse(mkpe({ overlay: z }).bytes)), '7z-sfx');
   const cfg = Buffer.from(';!@Install@!UTF-8!\nRunProgram="setup.exe"\n;!@InstallEnd@!\n', 'latin1');
@@ -577,26 +577,55 @@ test('7z SFX: a 7z whose headers check out at the start of the overlay, or after
   assert.equal(kinds(f), '7z-sfx');
   assert.match(wrapper(f, '7z-sfx').evidence.join(' '), /configuration block/);
   // A configuration block over 64 KiB, its end inside the file's first
-  // MiB, as 7-Zip's stub reads it: named. Its end past the first MiB: not.
+  // MiB, as 7-Zip's stub reads it: read. Its end past the first MiB, or a
+  // NUL byte in it: the stub refuses it, but the archive is still named.
   const big = (n) => Buffer.concat([Buffer.from(';!@Install@!UTF-8!\nTitle="', 'latin1'), Buffer.alloc(n, 0x41), Buffer.from('"\n;!@InstallEnd@!\n', 'latin1'), z]);
-  assert.equal(kinds(analyse(mkpe({ overlay: big(200 * 1024) }).bytes)), '7z-sfx');
-  assert.equal(kinds(analyse(mkpe({ overlay: big(1024 * 1024) }).bytes)), '');
-  // A start header CRC wrong; a next header CRC wrong; a byte before it; a
-  // configuration with no end; a 7z signature inside a DLL's data: nothing.
+  assert.match(wrapper(analyse(mkpe({ overlay: big(200 * 1024) }).bytes), '7z-sfx').evidence.join(' '), /configuration block/);
+  const far = analyse(mkpe({ overlay: big(1024 * 1024) }).bytes);
+  assert.equal(kinds(far), '7z-sfx');
+  assert.doesNotMatch(wrapper(far, '7z-sfx').evidence.join(' '), /configuration block/);
+  // A start header CRC wrong; a next header CRC wrong; a 7z signature
+  // inside a section's data: nothing.
   assert.equal(kinds(analyse(mkpe({ overlay: sevenZ(200, { badCrc: true }) }).bytes)), '');
   assert.equal(kinds(analyse(mkpe({ overlay: sevenZ(200, { badNextCrc: true }) }).bytes)), '');
-  assert.equal(kinds(analyse(mkpe({ overlay: Buffer.concat([Buffer.alloc(1), z]) }).bytes)), '');
-  assert.equal(kinds(analyse(mkpe({ overlay: Buffer.concat([Buffer.from(';!@Install@!UTF-8!\nTitle="x"\n'), Buffer.alloc(70000, 0x41), z]) }).bytes)), '');
   assert.equal(kinds(analyse(mkpe({ sections: [code(), rdata(Buffer.concat([z, sevenZ(64)]))] }).bytes)), '');
+  // Bytes before it, a configuration block with no end before it: the
+  // stub finds it all the same.
+  assert.equal(kinds(analyse(mkpe({ overlay: Buffer.concat([Buffer.alloc(1), z]) }).bytes)), '7z-sfx');
+  assert.equal(kinds(analyse(mkpe({ overlay: Buffer.concat([Buffer.from(';!@Install@!UTF-8!\nTitle="x"\n'), Buffer.alloc(70000, 0x41), z]) }).bytes)), '7z-sfx');
+  // A start header whose CRC holds before it, its next header broken: the
+  // stub opens that one, and fails (measured with 7-Zip's console SFX).
+  assert.equal(kinds(analyse(mkpe({ overlay: Buffer.concat([sevenZ(64, { badNextCrc: true }), z]) }).bytes)), '');
+  // One whose start header CRC does not hold is passed over.
+  const g = analyse(mkpe({ overlay: Buffer.concat([sevenZ(64, { badCrc: true }), z]) }).bytes);
+  assert.equal(kinds(g), '7z-sfx');
+  assert.equal(wrapper(g, '7z-sfx').payload.offset, mkpe({}).imageEnd + 96);
   // A next header past the file (and past 2^53): nothing, no row.
   for (const [nextOff, nextSize] of [[1e9, 10], [2 ** 60, 10], [10, 2 ** 60]]) {
-    const g = analyse(mkpe({ overlay: sevenZ(64, { nextOff, nextSize }) }).bytes);
-    assert.equal(kinds(g), '', 'lying sizes ' + nextOff + ' / ' + nextSize);
-    assert.deepEqual(notInfo(g), []);
+    const h = analyse(mkpe({ overlay: sevenZ(64, { nextOff, nextSize }) }).bytes);
+    assert.equal(kinds(h), '', 'lying sizes ' + nextOff + ' / ' + nextSize);
+    assert.deepEqual(notInfo(h), []);
   }
 });
 
-test('7z SFX past a COFF symbol table at the image\'s end; nowhere else in the bytes past it', () => {
+test('7z SFX: an archive that starts up to 8 MiB into the file, no further; 8 MiB of signatures cost one pass', () => {
+  const z = sevenZ(200);
+  const end = mkpe({}).imageEnd;
+  const at = (off) => mkpe({ overlay: Buffer.concat([Buffer.alloc(off - end, 0x41), z]) }).bytes;
+  assert.equal(kinds(analyse(at(8 * 1024 * 1024))), '7z-sfx');
+  assert.equal(kinds(analyse(at(8 * 1024 * 1024 + 1))), '');
+  // Signatures whose start header CRC does not hold, over the whole
+  // reach, then the archive: one pass, under a second.
+  const sig = Buffer.from([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, 0x00, 0x04]);
+  const n = Math.floor((8 * 1024 * 1024 - end - 64) / sig.length);
+  const many = Buffer.concat([Buffer.alloc(n * sig.length).map((_, i) => sig[i % sig.length]), Buffer.alloc(64)]);
+  const t0 = Date.now();
+  const f = analyse(mkpe({ overlay: Buffer.concat([many, z]) }).bytes);
+  assert.equal(kinds(f), '7z-sfx');
+  assert.ok(Date.now() - t0 < 5000, 'took ' + (Date.now() - t0) + ' ms');
+});
+
+test('7z SFX past a COFF symbol table at the image\'s end', () => {
   const z = sevenZ(200);
   const sym = Buffer.alloc(18 * 3 + 4 + 12);
   sym.writeUInt32LE(4 + 12, 18 * 3);
@@ -608,11 +637,11 @@ test('7z SFX past a COFF symbol table at the image\'s end; nowhere else in the b
   const w = hits.find(h => h.kind === '7z-sfx');
   assert.ok(w, JSON.stringify(plain(hits)));
   assert.equal(w.payload.offset, probe.imageEnd + sym.length);
-  // A string table whose size runs past the file: not a place to look.
+  // A string table whose size runs past the file, or no symbol table: the
+  // stub searches past it all the same.
   const c = Buffer.from(b); c.writeUInt32LE(0x7FFFFFFF, probe.imageEnd + 18 * 3);
-  assert.ok(!identifyPe(c).some(h => h.kind === '7z-sfx'));
-  // Without the symbol table, the same bytes: the 7z is not where a stub reads it.
-  assert.ok(!identifyPe(probe.bytes).some(h => h.kind === '7z-sfx'));
+  assert.ok(identifyPe(c).some(h => h.kind === '7z-sfx'));
+  assert.ok(identifyPe(probe.bytes).some(h => h.kind === '7z-sfx'));
 });
 
 test('RAR SFX: the main header and the header after it, their CRCs holding', () => {
