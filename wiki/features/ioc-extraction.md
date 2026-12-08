@@ -2,22 +2,108 @@
 
 [Loupe wiki](../README.md) › [FEATURES.md](../../FEATURES.md)
 
-| Capability | What you get |
+An [indicator](glossary.md) (IOC) is a value worth blocking or searching for: a URL, a domain, an IP address, a file path. Loupe pulls them out of every file, uncovers the ones a file disguises, and lists them in the sidebar under **Indicators**.
+
+```mermaid
+flowchart LR
+  T["Text, macros<br/>and strings"] --> I["Indicators"]
+  D["Decoded layers"] --> I
+  M["Metadata"] --> I
+  Q["QR codes"] --> I
+  I --> S["Sidebar<br/>filter, jump, copy"]
+  I --> E["Exports<br/>CSV, JSON, STIX, MISP"]
+```
+
+## Where indicators come from
+
+- **The file's text**: a document's content, the source of its macros, the strings of a program.
+- **[Decoded layers](deobfuscation.md)**: what Base64, compression or XOR was hiding.
+- **Strings a script builds**: [Script deobfuscation](deobfuscation.md#script-deobfuscation) covers PowerShell, cmd.exe, VBScript, VBA and JScript.
+- **The format's own fields**: see [Indicators from metadata](#indicators-from-metadata).
+- **[QR codes](scripts-java-web-images.md#qr-codes)** in images and PDF pages.
+
+## Kinds found in text
+
+| Kind | What is found | Severity |
+|---|---|---|
+| URL | `http` and `https` addresses | `info` |
+| Email | Email addresses | `info` |
+| IP Address | IPv4 and IPv6, with or without a port | `info`; `medium` with a port |
+| File Path | Windows paths, and Unix or macOS paths under system folders such as `/etc`, `/tmp` and `/Library` | `medium` for Windows, `info` for the rest |
+| UNC Path | Network paths such as `\\server\share\file` | `medium` |
+| Registry Key | Keys under `HKLM`, `HKCU` and the other root keys | `medium` |
+| Crypto Address | Bitcoin, Ethereum and other EVM chains, Monero, Tor v3 onion hosts, IPFS content IDs | `medium` |
+| Secret | AWS access key IDs, GitHub and Slack tokens, live Stripe keys, Google API keys, the header of a PEM private key, JSON Web Tokens (JWT) | `high`; `medium` for a JWT |
+
+- Private, loopback and other reserved IP ranges are skipped, and so are numbers that are a version, not an address.
+- A URL or an IP address found in a decoded layer is `high`, and its row names the layers it was decoded from.
+- A severity ranks the row. An indicator in the file's text does not raise the [verdict](cross-cutting-analysis.md#how-a-verdict-comes-about) by itself: a YARA rule, a decoded layer or the format's analyser does.
+- Loupe keeps a limited number of each kind, so thousands of URLs cannot crowd out the rest. The Summary and the report say how many were left out.
+
+## Disguised indicators
+
+| In the file | What Loupe lists |
 |---|---|
-| **Classic IOCs** | URLs, email addresses, IPv4 + IPv6 addresses (compressed, full, and bracketed-with-port; reserved ranges dropped), file paths, UNC paths, registry keys, command lines, hostnames — pulled from document content, VBA source, binary strings, decoded payloads, and format-specific metadata. |
-| **Defanged-indicator refanging** | `hxxp://`, `1[.]2[.]3[.]4`, and similar obfuscations are refanged automatically before extraction. |
-| **PowerShell deobfuscation** | `.ps1` / `.psm1` scripts, PowerShell in decoded layers, and the PowerShell a batch file, a macro or a script starts are run through an evaluator of their expressions, never the script itself: the format operator (`"{1}{0}" -f 'EX','I'`), `-join` / `-split` / `-replace` (.NET patterns), reversal by index (`$s[-1..-$n]`), `[char]` codes in any base (`[Convert]::ToInt16($_, 8)`), `-bxor` with a byte or a key, ticks and random case in names, the call operators on built names (`&('i'+'ex')`, `.($ShellId[1]+$ShellId[13]+'x')`), the automatic and environment variables obfuscators index into (`$PSHome`, `$env:ComSpec`, `Get-Variable '*mdr*'`), `Set-Variable` / `Get-Variable` / `variable:` / `env:`, aliases, functions and script blocks, `ForEach-Object` / `Where-Object`, strings folded through variables, `[Convert]::FromBase64String`, `[Text.Encoding]`, `DeflateStream` / `GZipStream` / `StreamReader` stages, AES with the key and IV in the script, `ConvertTo-SecureString -Key` read back through `Marshal`, RC4 written in PowerShell. The code `Invoke-Expression` / `iex`, `[scriptblock]::Create`, `InvokeScript` or `powershell -EncodedCommand` / `-Command` would run is the next layer, read the same way, as deep as it goes (Invoke-Obfuscation's token, string, encoding, compression, SecureString and launcher outputs all come back to their payload). The finding is the script with every string it resolved written as a literal, command and member names as names, and each `Invoke-Expression` replaced by the code it runs; each layer is a layer of its own (Load for analysis, the layer picker, the report's `@decoded:` nodes). Anything that cannot be known (`$env:TEMP`, a download, a file) stays as the script wrote it; a hashtable, list or object changed on a branch the script cannot know is shown only where both ways agree, and a `catch` runs on the errors PowerShell raises (a .NET method's exception, a conversion that fails, an index past an array's end). A script is reported when evaluating reveals something its text does not show (an indicator, a shell, a cradle), or at `info` when it builds its command names to hide them; module code that builds strings with `-f` and runs `Invoke-Expression` on ordinary text is not reported. |
-| **cmd.exe deobfuscation** | Batch files and command lines (a launcher's, a log's, the command a shortcut shows when it is opened) are read the way cmd.exe reads them, without running anything: `%VAR%`, `%VAR:~n,m%` substrings of the variables every Windows has (`%COMSPEC%`, `%PUBLIC%`, the ends of `%TEMP%`), `%VAR:a=b%`, carets and empty quotes inside words, `set` chains, delayed expansion (`!VAR!`, `cmd /V:ON`), `call` for a second expansion, `for /l` and `for /f` loops that assemble a command a character at a time, `if`, `goto`, and a command echoed into `\| cmd` or into `cmd /c "…"` to be read again (Invoke-DOSfuscation's concatenation, reversal, FOR- and FIN-coded outputs). The finding lists the commands that would run, with their variables expanded; a command that starts PowerShell is followed into the PowerShell evaluator, its code shown in place and as a layer. |
-| **Obfuscated-URL deobfuscation** | URLs hiding behind inline `\uXXXX` / `\xHH` escapes, percent-encoded host/path bytes, or `inet_aton`-shape numeric hosts (integer, hex, octal, dotted-mixed) are normalised to their canonical form and emitted alongside the original — the decoded host also surfaces as a sibling IP IOC for GeoIP enrichment. |
-| **Nested-URL-in-query decoding** | ClickFix / redirector URLs that carry the real payload URL as a percent-encoded query parameter (e.g. `https://benign.example/r?a=https%3A%2F%2Fevil.com%2F…`) have the query decoded and re-scanned; any inner URL is surfaced as a medium-severity sibling with a `Nested URL (query param)` note so the real C2 host isn't hidden behind the outer redirector. |
-| **Registrable-domain pivots** | Every extracted URL auto-emits a sibling registrable domain (via the public-suffix list) so you get a domain-level pivot without double-entering the URL. |
-| **Punycode & IDN homograph flags** | URL hosts in punycode (`xn--`) or mixed-script IDN form emit a sibling Hostname IOC with the decoded Unicode label so homograph lookalikes surface in plain sight. |
-| **Trojan Source / bidi unicode flags** | Flags Unicode bidi controls (CVE-2021-42574), zero-width characters splitting identifiers, and mixed-script Latin / Cyrillic / Greek identifiers — each emits a medium Pattern row with the offending codepoint. |
-| **Crypto / dark-web / IPFS addresses** | Detects BTC (legacy P2PKH/P2SH and bech32 / taproot), ETH and other EVM-chain addresses, Monero (standard + integrated), Tor onion v3 hostnames, and IPFS CIDv0 / CIDv1 — each emits a medium Crypto Address IOC with the variant in the note for STIX / MISP / CSV pivot. |
-| **Exposed credentials** | Flags AWS access key IDs (AKIA / ASIA / AGPA / AROA / AIDA), GitHub tokens (`ghp_` / `gho_` / `ghu_` / `ghs_` / `ghr_` / `github_pat_`), Slack bot/app/user tokens, Stripe live secret + restricted keys, Google API keys, eight PEM private-key armours (RSA / DSA / EC / DH / OPENSSH / PGP / PRIVATE / ENCRYPTED), and JWTs — each emits a high-severity Secret IOC (JWT downgraded to medium) which escalates `findings.risk` automatically. |
-| **Abuse-TLD & dynamic-DNS flags** | URLs pointing at dynamic-DNS suffixes and high-abuse TLDs (`.tk`, `.gq`, `.ml`, `.cf`, `.xyz`, `.top`, DuckDNS, no-ip, ngrok, trycloudflare, …) auto-emit a Pattern row with the suffix. |
-| **GUID pivots** | LNK DROID file/volume IDs, MSI ProductCodes, PDF XMP DocumentID / InstanceID, Mach-O LC_UUID. |
-| **Fingerprint pivots** | X.509 SHA-1 / SHA-256 thumbprints and OpenPGP key fingerprints / key IDs. |
-| **Identity pivots** | Usernames (document author, PDF `/Author`, MSI Author / Last Author, EML/MSG creator) and MAC addresses (LNK TrackerDataBlock). |
-| **Image-metadata pivots** | EXIF GPS coordinates, camera serial numbers, software/firmware strings, XMP DocumentID / InstanceID, full XMP tree. |
-| **Nicelist demotion** | IOCs matching a "known-good" nicelist are dimmed and sorted to the bottom of the sidebar with an optional "Hide" toggle; never affects Detections. Ships with a curated **Default Nicelist** (global infrastructure, package registries, CA/OCSP, XML schemas) plus unlimited user-defined lists (MDR customer domains, employee emails, on-network assets) managed from Settings → Nicelists with CSV/JSON/TXT import + export. |
+| A defanged value: `hxxp://`, `1[.]2[.]3[.]4`, `user[@]example[.]com` | The real URL, IP address or email address, at `medium`, noted `Refanged` |
+| A URL with `\u0061` or `\x61` escapes, or percent-encoded letters in its host or path | The URL as written, and the decoded URL at `medium` |
+| A host written as one number, in hex or in octal: `http://3232235521/` | The decoded URL and its IP address, both at `medium` |
+| A URL carried in another URL's query, as redirectors do | The inner URL at `medium`, noted `Nested URL (query param)` |
+| A link wrapped by Microsoft SafeLinks or Proofpoint URLDefense | The wrapper, and the URL it wraps at `high` |
+
+A click on a refanged row goes to the defanged text in the file.
+
+## What Loupe adds
+
+- **The registrable domain.** Every URL with a host name gets a **Domain** row: `example.co.uk` for `https://a.b.example.co.uk/x`. It comes from the public-suffix list, so you can search by domain without retyping the URL.
+- **The IP address of a URL** whose host is an address, as a row of its own at `medium`.
+- **The country** of each public IPv4 address, from a database built into Loupe. Nothing is looked up online.
+- **Region, city and network owner (ASN)**, once you load your own MaxMind-format databases under **Settings** › **🌍 GeoIP database**.
+
+## Suspicious hosts and hidden characters
+
+These are rows under **Detections**, each at `medium`:
+
+| In the file | The row says |
+|---|---|
+| A URL whose host is punycode (`xn--…`) | `Punycode/IDN host`: it may be a lookalike of another domain |
+| A host on a dynamic-DNS or tunnelling service such as DuckDNS, ngrok or trycloudflare, in a script, a document or a decoded layer | The YARA rule that matched |
+| A text-direction control character, the "Trojan Source" trick (CVE-2021-42574) | The character's code point |
+| A zero-width character inside a word | The character's code point, and the word |
+| A word that mixes Latin, Cyrillic or Greek letters | The word, and the alphabets it mixes |
+
+- In a script or a document, a dynamic-DNS or punycode host raises the verdict to `medium`: a YARA rule matches it.
+- The three hidden-character rows do not raise the verdict by themselves.
+
+## Indicators from metadata
+
+A format's analyser adds the values an investigator searches other files for:
+
+| Kind | Where it comes from |
+|---|---|
+| GUID | A shortcut's file ID and the MSI product code it names; the XMP document and instance IDs of a PDF or an image; a Mach-O's UUID |
+| Fingerprint | The SHA-1 and SHA-256 thumbprints of an X.509 certificate; OpenPGP key fingerprints and key IDs |
+| Username | The author of a PDF or an MSI; the artist, owner or by-line of an image |
+| Hostname, MAC Address | The machine a shortcut was made on |
+| Command Line | A shortcut's arguments; an MSI's custom actions; the program a PDF launch action runs |
+| Hash | The SHA-256 of a program's overlay; a camera's serial number |
+
+- An image's GPS position is a `medium` row under **Detections**, and rates the image `medium`.
+- The file's own MD5, SHA-1 and SHA-256 are under **File info**: see [Cross-cutting](cross-cutting-analysis.md#also-for-every-file).
+- Other formats add their own, such as the sender and the recipients of an [email](email.md).
+
+## Using the list
+
+- **Filter.** Type in **Filter findings…**, or click a severity or a kind above the table.
+- **Jump.** Click a row to highlight the value in the file's view. Click again for its next occurrence.
+- **Copy.** **📋** on a row copies its value.
+- **Export.** The **Export** menu has **Copy IOCs as CSV**, **Copy IOCs as JSON**, **Copy STIX 2.1 bundle (JSON)** and **Copy MISP event (JSON)**: see [Exports](exports.md#export-menu-actions).
+- The [Summary](exports.md#summarize-button) lists the indicators too, with the country of each IP address.
+
+## Nicelists
+
+A nicelist names hosts and addresses you know to be harmless, so they stop crowding the list.
+
+- A URL, domain, hostname or email address on a nicelist is dimmed and sorted to the bottom. **🙈 Hide** removes those rows; **👁 Show** brings them back.
+- A nicelist never hides or changes a row under **Detections**.
+- **Default Nicelist** ships with Loupe: cloud providers, package registries, certificate authorities, XML schema addresses. You can switch it off.
+- **Your own lists** (your organisation's domains, your users' addresses) are under **Settings** › **Nicelists** (`N`): **＋ New list**, **⬆ Import…** from a CSV, JSON or text file, and **⬇ Export all**.

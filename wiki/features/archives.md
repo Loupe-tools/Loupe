@@ -2,15 +2,157 @@
 
 [Loupe wiki](../README.md) › [FEATURES.md](../../FEATURES.md)
 
-Click any entry inside a ZIP / TAR / ISO / MSI / PKG / CRX / XPI / JAR / CAB listing to open and re-analyse it with Back navigation. ZipCrypto-encrypted entries get a lock icon; unsupported formats fall back to a hex dump but still feed YARA and IOC scanning.
+An archive opens as a listing of the files it holds. Loupe unpacks the files it can, analyses each one in the background, and puts a verdict on its row. Double-click a row, or use its **🔍 Open** button, to open that file; the breadcrumb leads back to the archive.
 
-A damaged, prefixed or concatenated ZIP is read as the programs that open it read it (see **Damaged and ambiguous files** above); what only another reader shows is listed as a file of its own (`[archive at byte 0]`, `[files the central directory does not list]`, `[files as streaming readers read them]`, `[files another central directory lists]`, `[other copies of duplicated names]`, `[data before the archive]`, `[ZIP archive at byte N]`).
+```mermaid
+flowchart LR
+  A["An archive"] --> L["Listing"]
+  L --> U["Files unpacked"]
+  L --> K["Files not unpacked<br/>encrypted or<br/>unsupported"]
+  L --> F["Flags on names<br/>and structure"]
+  U --> S["Analysed<br/>verdict on the row"]
+  K --> N["Row says<br/>not analysed"]
+  S --> V["The archive's verdict"]
+  N --> V
+  F --> V
+```
 
-ZIP listings additionally surface per-entry risk signals classic archive viewers hide: archive-level and per-entry `.comment` fields, Unix permission bits (suid / sgid / world-writable = medium), zip-bomb compression ratios (>1000× = high), stale / future mtimes (< 1995 or > 1 year ahead = medium), and Zip Slip / Tar Slip traversal entries (`..` segments, absolute prefixes, or symlink targets escaping the archive root = high, CWE-22).
+## What is unpacked
 
-| Format | What you get |
+| Format | Unpacked and analysed | Not unpacked |
+|---|---|---|
+| ZIP | Stored and deflated entries | Entries packed another way, such as Deflate64, bzip2 or LZMA; encrypted entries until the password is known |
+| 7-Zip | Copy, LZMA, LZMA2, BZip2 and Deflate, with the filters 7-Zip puts around them | Other methods, such as PPMd and zstd; AES-encrypted files |
+| RAR 4 and 5 | Entries stored without compression | Compressed entries; encrypted entries |
+| Cabinet (`.cab`) | Uncompressed and MSZIP folders | LZX and Quantum folders; files that continue from or into another cabinet of a set |
+| TAR, `.tar.gz` | Every file | |
+| gzip | The one file it holds | |
+| Disk image (`.iso`, `.img`) | Every file of an ISO 9660 file system | An image with another file system, such as UDF only, is not listed |
+| Folder, or several files dropped at once | Every file | |
+
+- A file that is not unpacked keeps its row, marked 🔒 or "not analysed" with the reason.
+- A ZIP entry packed another way has no row in the tree. The tally above the listing and the report count it as not analysed.
+- An archive inside an archive is unpacked in turn.
+- JAR, MSI, PKG, MSIX and browser-extension packages list their files the same way: see [Java](java.md), [Windows installers](windows-installers.md), [macOS formats](windows-and-macos.md) and [Browser extensions](browser-extensions-and-npm.md).
+- [Files inside files](cross-cutting-analysis.md#files-inside-files) says how a file that was not analysed counts in the archive's verdict.
+
+## What you see
+
+- **🌳 Tree** and **📋 Flat** views of the listing, with a search box. The flat view sorts by any column, **Verdict** included.
+- **A verdict on each row**, and a tally above the listing.
+- **Badges on a row**: `EXEC` for a program or script, `DOUBLE EXT` for a name such as `invoice.pdf.exe`, 🔒 for a locked file, 🔗 for a symbolic link and its target.
+- **Warnings above the listing** for what the next section flags.
+
+## What the listing flags
+
+In a ZIP, TAR, 7-Zip, RAR or cabinet archive:
+
+| What | Severity |
 |---|---|
-| **CAB** | Cabinet listing, including split cabinets. Uncompressed and MSZIP entries are read and analysed, in folders of any number of data blocks (each MSZIP block continues from the 32 KiB window the blocks before it left, as cabextract reads it), without unpacking a folder again for each file. A cabinet with an MSZIP block shorter than 32 KiB before the last is flagged (writers fill every block but the last; tools differ on what follows it), and so is one with a block that holds bytes after its deflate stream (writers end a block with its stream; cabextract reads a second `CK` stream there into the files, Loupe reads the block as one stream). A read that takes too long, or that the load's decode budget does not cover, stops and says so (the analysis is incomplete; a limit does not raise the rating, as for a 7z), and the files it did not reach say which. A damaged data block (its checksum does not match, it lacks the `CK` signature, its deflate data does not inflate, it gives other than the size its header declares, the file ends inside it) is named with the reason: the files before it in its folder are read, the ones from it on are not, and the cabinet's analysis is incomplete. So are files placed past the end of their folder's data, and folders or files past the 10 000 Loupe reads. LZX and Quantum entries, and the part of a folder that continues from or into another cabinet of a set, are listed but locked, and their rows say "not analysed". |
-| **RAR** | Names, sizes, timestamps, and encryption or multi-volume flags. Stored (uncompressed) entries, RAR4 and RAR5 alike, are read and analysed by the contents scan; compressed entries stay locked, and their rows say "not analysed". RAR5 is read field by field inside each header (a name or a size cannot reach past the header that holds it). An entry is encrypted only when its header carries an encryption record (or the archive's headers are encrypted), read both as RAR's own tools read the extra area and as libarchive does: an entry either would write out as plain data is analysed, and an archive the two read differently is flagged medium. NTFS alternate data streams are listed as `file:stream` and analysed; comment, quick-open, ACL and recovery-record blocks are counted. A listing that stops before the end of the file (a broken or oversized header, a size past the end, data after the end-of-archive header, the block limit) says where and how many bytes were not walked; an entry whose data would run past the end of the archive is damaged and says so. |
-| **7-Zip** | Full file-listing extraction with AES-256 encryption detection. The file list is read as 7-Zip reads it, so Loupe lists the files 7-Zip would list and extract: numbers written in any width, CRCs and times that are only defined for some files, an entry with data that carries the directory attribute (a file), an empty stream with no empty-file record (a directory), sizes, names kept in an additional stream, a file with an empty name (extracted under the archive's own name), and a blank start header (the list found at the end of the file, as 7-Zip does). A list 7-Zip would refuse, or opens with a header error, is listed as far as it reads and said at medium. A compressed file list (an encoded header: LZMA, LZMA2, BZip2, BCJ, BCJ2, Delta, ARM and the other branch filters) is decoded by Loupe's own bounded decoders, within a cap of its own (16 MiB decoded, 4 coders, 5 s), so one archive cannot spend what the files beside it need. A list that does not decode whole and intact (damaged, cut short, over the cap) is listed as far as it decoded, and one that cannot be decoded at all (another method, a coder chain past the cap) or whose structure stops making sense says the analysis is incomplete and why, at medium: an unread file list is not "nothing found". An encrypted list is said as such (the archive already rates high for AES). The files come out with the same decoders (Copy, LZMA, LZMA2, BZip2, Deflate, BCJ, BCJ2, ARM, ARMT, ARM64, PPC, SPARC, IA64, Delta), each checked against its CRC, and are analysed by the contents scan or opened from their row (a row that will not open says why); a solid block is decoded once when its files are read in order. What is analysed is what 7-Zip writes: a file whose CRC does not match is analysed all the same and the archive says so at medium (7-Zip reports "CRC Failed" and extracts it), and a file cut short is analysed as far as it came and said to be cut (opened from its row, it gives the same part). A file packed with another method (PPMd, zstd, RISC-V, …) or with AES is listed and its row and the archive say which; one none of whose data comes out makes the archive medium; past the load's archive budget (256 MiB of files unpacked) or its decode budget (1 GiB decoded, what is decoded to get past other files included) the rest are listed as not reached and the archive says which budget (the analysis is incomplete; a limit does not raise the rating, as for a cabinet), and how much of the decode budget went to decoding a folder again. A 7z inside a 7z keeps the outer archive's decoder while its own files are read, so the outer block is still decoded once. |
-| **Folder** | Drop a directory, drop several files, or use 📁. Loupe shows the same tree as a ZIP (up to 4 096 entries). Click any file to analyse it. The folder itself flags disguised names (right-to-left override, double extensions) and clusters of executables or archives. A truncation note appears in the sidebar if the cap is hit. |
+| A program, a script or a macro-enabled document, by its name | `high` |
+| A double extension, such as `invoice.pdf.exe` | `high` |
+| A Windows shortcut (`.lnk`) or an HTA | `high` |
+| An entry that unpacks outside its folder: `..` in its path, or an absolute path (Zip Slip, CWE-22) | `high` |
+| In a ZIP or TAR, a symbolic link that points outside the archive | `high` |
+| An archive inside the archive, by its name | `medium` |
+
+In a ZIP, and where noted a TAR:
+
+| What | Severity |
+|---|---|
+| An entry that unpacks to more than 1,000 times its packed size (a zip bomb) | `high` |
+| A macOS `.app` bundle, also in a TAR; a hidden or unsigned one is said as well | `high` |
+| A set-user-ID, set-group-ID or world-writable entry | `medium` |
+| A comment on the archive or on an entry | `info`; a URL in it becomes an indicator |
+| A date before 1990 or more than a year ahead | `info` |
+
+An archive that a program carries is rated by what its files do, not by their names: see [What a program carries](what-a-program-carries.md).
+
+## Encrypted archives
+
+An encrypted archive is `high` in each case below.
+
+| Archive | What Loupe does |
+|---|---|
+| ZIP with a password (ZipCrypto) | Tries a list of common passwords. When one fits, it names the password, opens the archive and analyses the files. |
+| ZIP, no password found | Lists the names and shows a box for your password. Programs and scripts among the names are flagged. |
+| ZIP with AES encryption | Lists the names. Loupe cannot decrypt it. |
+| 7-Zip with AES-256 | Lists the files unless the file list is encrypted too. Encrypted files are not unpacked. |
+| RAR with encrypted headers | Says so. The content cannot be read. |
+
+In a RAR whose headers are readable, an encrypted entry is listed and stays locked.
+
+## Format by format
+
+### 7-Zip
+
+- The file list is read as 7-Zip reads it, compressed or not, so Loupe lists the files 7-Zip would extract.
+- `medium`: a list 7-Zip would refuse or reports a header error for, and a list that does not decode whole. What was read is listed.
+- `medium`: a file that fails its CRC, or is cut short. It is analysed all the same, as far as it came out.
+
+### RAR
+
+- A solid archive is noted. One volume of a split set is `medium`.
+- NTFS alternate data streams are listed as `file:stream` and analysed.
+- `medium`: an entry that RAR's own tools and other extractors read differently. Loupe analyses it if either would write it out as plain data.
+- `medium`: a listing that stops at a broken header, and data after the end of the archive. The archive says where and how many bytes were not read.
+
+### Cabinet
+
+- `medium`: one cabinet of a split set, and a data block laid out as no cabinet writer lays one out.
+- A damaged data block is named with the reason. The files before it in its folder are read; those from it on are not.
+
+### TAR and gzip
+
+- A `.tar.gz` opens as its TAR listing. Any other gzip file shows the file it holds, with a button to open it and a preview.
+- A gzip stream that is damaged or cut short is analysed as far as it decompresses, and says so at `medium`.
+- A TAR that is cut short, or has no end marker, says so at `medium`.
+
+### Disk images
+
+- A disk image Loupe can list is `high` by itself: it bypasses Windows' Mark-of-the-Web protection.
+- Also `high`: a program, a script or a macro-enabled document by its name, a Windows shortcut, an `autorun.inf`.
+- `medium`: files whose names start with a dot.
+- An image cut short, or whose file system cannot be read, says so at `medium`.
+
+### Folder
+
+Drop a folder, drop several files, or use **Open folder…**. Loupe shows them as one tree, like a ZIP.
+
+| What | Severity |
+|---|---|
+| A right-to-left override character in a name | `high` |
+| A double extension | `high` |
+| Three or more programs or scripts | `medium` |
+| Two or more archives | `low` |
+
+## A ZIP as its readers see it
+
+Programs that open a ZIP do not agree on what it holds. Loupe reads it as each of them does and analyses what any of them would show. The same goes for the formats built on ZIP: Office and OpenDocument files, JAR, MSIX / APPX, XPI.
+
+What only some readers show is analysed as a file inside, under the name in the last column.
+
+| The file | What Loupe does | Listed as |
+|---|---|---|
+| Cut short, or its list of entries (the central directory) is gone or broken | Rebuilds it from each entry's own header, as repair tools do: a damaged `.docm` still gets its macro analysis | |
+| Data before the archive: a launcher script, an image, junk | Shows the data as such and analyses the archive by its content | `[data before the archive]` |
+| 1 KiB or more of data after the archive | Analyses it for what it is | `[data after the archive]` |
+| A ZIP appended to another format: a program, a PDF, a RAR, a disk image | Analyses the ZIP | `[ZIP archive at byte N]` |
+| A second archive in the same file | Analyses both, and says which reader sees which | `[the archive at byte N]` |
+| Entries the list leaves out | Analyses them | `[files the central directory does not list]` |
+| A name given twice | Analyses every copy | `[other copies of duplicated names]` |
+| An entry whose two headers give different names | Analyses it under both | `[files under the names their local headers give]` |
+| A second list of entries that only some readers use | Analyses the files it lists | `[files another central directory lists]` |
+| An entry that a streaming reader, such as a mail gateway, reads as other bytes | Analyses that reading too | `[files as streaming readers read them]` |
+
+- Most of these are detections at `medium`, and so are headers that disagree, overlapping entries and an entry with a second name.
+- What ordinary tools write is a note: a self-extracting program in front, padding, a few stray bytes after the archive, the same file listed twice.
+- A ZIP in which no reader finds a file is shown as a hex dump and says **Analysis incomplete**.
+
+## Limits
+
+- Loupe caps how many entries it lists, how much it unpacks and how long it takes: see [Archive and codec limits](../security/archive-and-codec-limits.md) and [Parser limits](../security/parser-limits.md).
+- At a limit the archive says **Analysis incomplete** and what was not read. Each file not reached says so on its row.
+- How much that weighs in the verdict depends on the cause: see [What happens at a limit](../security/archive-and-codec-limits.md#what-happens-at-a-limit).
+- A ZIP entry compressed past the ratio limit is left out of the listing and is not analysed. A warning above the listing says so.
+- A folder lists up to a fixed number of entries, and a note says when files were left out.

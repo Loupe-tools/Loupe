@@ -84,7 +84,7 @@ class TestDocSizeGate(unittest.TestCase):
         pages = set(capped_files(cap, pending=frozenset()))
         stale = sorted(WIKI_PENDING - pages)
         self.assertEqual(stale, [], 'WIKI_PENDING names files that are not pages: remove them')
-        self.assertLessEqual(len(WIKI_PENDING), 40, 'no page is added to WIKI_PENDING: write it for a reader')
+        self.assertLessEqual(len(WIKI_PENDING), 32, 'no page is added to WIKI_PENDING: write it for a reader')
         self.assertEqual(set(capped_files(cap)), pages - WIKI_PENDING)
 
     def test_pattern_row_names_the_file_and_skips_pending(self) -> None:

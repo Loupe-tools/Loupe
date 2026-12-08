@@ -2,25 +2,137 @@
 
 [Loupe wiki](../README.md) › [FEATURES.md](../../FEATURES.md)
 
-| Capability | What you get |
+What Loupe checks in an Office document, a OneNote file or an RTF file, and how it rates what it finds.
+
+- **A rating** is the lowest the verdict can be once the thing is found. A YARA rule, a decoded layer or a file inside can raise it further.
+- **Listed** means shown as a row that does not change the verdict.
+- **Embedded files** (of a OneNote file, an OLE object) open in place. Each is also analysed in the background and gets its own verdict, and the document is rated at least as high as its worst one.
+- **QR codes** in OneNote images are decoded: see [Scripts, Java, web & images](scripts-java-web-images.md).
+- What every file gets (the verdict, files inside files, deobfuscation, YARA rules, damaged files) is on [Cross-cutting](cross-cutting-analysis.md).
+
+## Macros
+
+Loupe reads the VBA project of Word, Excel and PowerPoint files, in the 97-2003 formats (`.doc`, `.xls`, `.ppt`) and the current ones (`.docm`, `.xlsm`, `.xlsb`, `.pptm`), and the Basic macros of OpenDocument files.
+
+| What is found | Rating |
 |---|---|
-| **VBA / macro analysis** | Reads the VBA project (MS-OVBA): module names from the `dir` stream and each module's decompressed source, for `.doc` / `.xls` / `.ppt` (PowerPoint 97-2003 keeps it in a compressed `ExOleObjStg` record) and OOXML `.docm` / `.xlsm` / `.xlsb` / `.pptm`, and the ActiveMime `editdata.mso` of a Word 2003 XML or MHT document. Syntax-highlights the source and flags auto-execute entry points (`AutoOpen`, `Workbook_Open`, `Shell`, etc.). The decompressed source is appended to the YARA input, so the `VBA_*` rules match real macro code rather than compressed fragments. Download decoded VBA as `.txt`, or the raw `vbaProject.bin` for offline analysis with olevba / oledump. |
-| **Embedded OLE objects** | Objects embedded in RTF (`\objdata`), Word / Excel / PowerPoint 97-2003 (`ObjectPool`, `MBD*` storages, `ExOleObjStg` records) and OOXML (`embeddings/`) are listed with their real class (from `\x01CompObj` or the OLE 1.0 header) and storage CLSID. Packages show the file name, source and drop paths; a script or executable inside is critical. Equation Editor and MathType objects are medium, critical when the MTEF font record has the CVE-2017-11882 / CVE-2018-0802 overflow shape. A URL moniker in `\x01Ole` is critical (CVE-2017-0199) and a network-share moniker high. Packaged files and embedded documents open in place or download, and YARA scans the object data. Each packaged file or embedded document is also analysed on its own, and its verdict shows next to it. |
-| **Compressed content, scanned** | OOXML (`.docx` / `.xlsx` / `.pptx`) and OpenDocument parts are deflated, so YARA scans the file's bytes followed by every decompressed XML part (relationships, field codes, Excel 4.0 macro sheets, `content.xml`, StarBasic macros) and the VBA source. Rules for remote templates, linked OLE objects, DDE fields and XLM macros work on files exactly as Office saves them. |
-| **VBA stomping (T1564.007)** | Flags a module whose compiled p-code holds code-like strings (URLs, shell / download APIs, script and executable names) that its decompressed source doesn't contain — the source was swapped for a decoy while Office still runs the p-code. Critical `Pattern` IOC naming the module. |
-| **OOXML relationship scan** | Deep walk of `_rels/*.rels`. Each external target is rated by what the relationship does with it: a hyperlink is listed (a link to a file share is medium); a template, OLE object, frame or sub-document pulled from another host is high (`attachedTemplate` injection, remote `oleObject`); a picture or clip from the web is low and from a file share high; a workbook link to a remote file is medium; `mhtml:` / `ms-*:` / `search-ms:` handlers are high. Paths on the author's own disk are listed. |
-| **OOXML DDE / field code analysis** | Field-code walker flags `DDEAUTO`, `DDE`, `INCLUDETEXT`, `INCLUDEPICTURE`, `IMPORT`, `QUOTE` in `w:instrText` / `w:fldSimple`; extracts URLs from field codes. |
-| **OOXML custom properties** | Scans custom document properties for stashed URLs, IP addresses, and Base64 blobs. |
-| **Excel formula scan** | Per-cell formula walker flags `WEBSERVICE`, `IMPORTDATA`, `CALL`, `REGISTER`, `EXEC`, `HYPERLINK`, `RTD`, `DDE` — catches formula-only droppers in pure `.xlsx` without needing macros. |
-| **Excel external connections** | Parses `xl/connections.xml` for OLEDB / ODBC / web / text connections; surfaces remote `odcFile` references, web-query URLs, and `Data Source=` URLs from `connectionString`. `refreshOnLoad="1"` escalates one severity rank — open-and-execute bypass of the macro warning. |
-| **Power Query DataMashup** | Detects M-language scripts embedded in `xl/customXml/item*.xml`; extracts `Web.Contents` / `File.Contents` URL and UNC references from the envelope. M code runs on workbook refresh without macro consent. |
-| **Hidden sheets & Auto_Open names** | Surfaces `hidden` / `veryHidden` sheet states and `Auto_Open` / `Workbook_Open` / `Auto_Close` defined names — the classic Excel 4.0 macro trigger that still works today. |
-| **PDF detection** | A PDF is rated for what it does, not for what ordinary PDFs carry. Loupe follows every action to what triggers it: the document's `/OpenAction`, a page's or an annotation's open / visible / close triggers, the document's close trigger and the document-level script tree run without a click; links, buttons and form fields need one. Its own PDF reader reads every object a reader would: in object streams, behind `/FlateDecode`, `/LZWDecode`, `/ASCIIHexDecode`, `/ASCII85Decode` and `/RunLengthDecode` (abbreviated or not, with PNG / TIFF predictors, past a damaged Flate checksum), at the end of a `/Next` chain of any length, decrypted when the file opens without a password (RC4, AES-128, AES-256). A view `/OpenAction` (go to page 1, fit width), links, form scripts, attachments, XFA forms, JBIG2 / CCITT scanned pages and object streams are listed, not rated. Rated: `/Launch` by its target (a program or script by name or extension, a command line, a name with no extension — critical; a document on another host — high; a local document — medium), `/GoToR` and `/GoToE` to another host or a UNC path (high), an action that opens a URL or sends a form without a click (high), a form submitted to or data imported from a file share (medium on a click, high on open), a link to a file share or a `javascript:` / `data:` URL (medium), Flash / 3D annotations (medium). What Loupe cannot read is said and rated: an action whose target could not be read, object streams neither Loupe nor pdf.js could read, a file larger than its reader's limits (medium). Names written with `#xx` escapes (`/J#61vaScript`) are read as the names they are. Restrictive permission flags are listed. |
-| **PDF JavaScript** | Each script is rated by what it calls and when it runs, read back as code first: comments dropped, escapes decoded, `x["name"]` read as `x.name`, literal strings joined, `String.fromCharCode` / `unescape` / `atob` of literals decoded, and the text handed to `eval` or `app.setTimeOut` read as code too, so `app["launch" + "URL"]` and `var a = app; a.launchURL(…)` are `app.launchURL`. Form code built from Acrobat's `AF*` helpers, field calculations, formatting, print and message boxes, and Adobe's Reader version check are listed. The exploit-era calls and shapes (`util.printf` with an overlong format, `Collab.getIcon` / `collectEmailInfo`, `media.newPlayer`, `getAnnots`, `spell.customDictionaryOpen`, `%u` heap sprays and spray loops, `eval` of `unescape` / `fromCharCode` / `atob`) are high wherever they are, and critical together; launching an attachment (`exportDataObject` with `nLaunch`) is high, critical when the attachment is an executable. A script that runs without a click is high when it opens a URL, submits the form or sends mail, hides what it calls (`eval` by another name, the `Function` constructor, a host member picked by a computed name, escaped identifiers), or evaluates text it reads from elsewhere in the document (its info dictionary, a field, the page text, an attachment, an annotation); it is medium when it reaches past the document (saves or imports files, asks for text, reads the user's identity, runs `eval`), names a URL, or calls anything ordinary form and viewer code does not (the row names the calls). On a click the same calls are listed, and hidden code is medium. XFA scripts are rated the same way by the event that runs them (`initialize`, `docReady`, `ready`, calculate and validate scripts run as the form opens), and an XFA form that submits itself as it opens is high. Scripts split over a `/Next` chain or several name-tree entries are read once more together. A script that runs on open but cannot be read (an undecodable stream) is medium and the row says why. |
-| **PDF AcroForm credential sniff** | Form-field names matching `pass` / `pwd` / `ssn` / `cvv` / credential regex are listed; a form with one that submits to another host is medium. |
-| **PDF extraction** | Pulls JavaScript bodies from document, page and form-field scripts (pdf.js, which also decrypts a file that opens without a password) and from every `/JS` action in the file (literal, hex, UTF-16 with or without a byte-order mark, and streams through any of the filters above) with per-script trigger, size, hash, and suspicious-API hints; extracts `/EmbeddedFile` attachments (recursively analysable in-place, and each analysed in the background with its verdict on its row; one whose bytes are not available, such as an encrypted attachment, says "not analysed"); extracts XFA form packets, compressed ones included, and rates their scripts like other PDF JavaScript. |
-| **PDF object streams & passwords** | Decompresses `/ObjStm` object streams (PDF 1.5+), where most producers pack dictionaries, so actions, `/JS`, `/URI` and `/Launch` hidden there are followed like any other object and seen by YARA, which also sees every extracted script. A file encrypted with no user password (it opens without a prompt, and its strings are ciphertext to a byte scan) is read decrypted; encryption that only restricts printing or copying is listed. A PDF that needs a password to open is medium: its pages, scripts and attachments could not be analysed, and phishing mails give the password in the body. It keeps the PDF view. |
-| **EML / email analysis** | Full RFC 5322 / MIME parser — headers, multipart body, attachments, SPF / DKIM / DMARC auth results, tracking pixel detection. Outlook `.msg` gets the same checks: Loupe rebuilds the message from its transport headers and bodies, reads both Unicode and older ANSI string properties (with the message code page), and recovers the body from compressed RTF (including HTML wrapped in RTF) when that is the only copy. YARA sees the headers and bodies as text. |
-| **Phishing pretext detection** | EML and MSG flag display-name / sender-domain mismatch against a curated brand list (PayPal, Microsoft, Apple, banks, shippers, …) — catches the "PayPal Support &lt;attacker@evil.tld&gt;" pattern; also fires when the display-name embeds a domain literal that disagrees with the actual sender domain. |
-| **OneNote analysis** | FileDataStoreObject parsing with MIME-sniffed embedded blobs, phishing-lure detection. Each embedded file opens in place and is analysed in the background, with its verdict on its row. |
-| **RTF analysis** | Text extraction, plus every `\objdata` object decoded the way Word reads it (junk groups, control words and stray characters in the hex are skipped, and flagged as obfuscation). The OLE 1.0 header gives the real class, so a `\objclass` that lies is caught. Equation Editor objects (class, storage CLSID, `Equation Native` stream, over-long MTEF font name — CVE-2017-11882 / CVE-2018-0802), OLE2Link URL monikers (CVE-2017-0199), and Package objects (file name, source and drop paths) are identified. Packaged files and embedded compound files open in place or download, and YARA scans them. |
+| Any macro | Medium |
+| A macro that runs by itself (`AutoOpen`, `Document_Open`, `Auto_Open`, `Workbook_Open`) | High |
+| A macro that calls something risky, such as `Shell`, `WScript.Shell`, PowerShell, `URLDownloadToFile` or `RegWrite` | High |
+| VBA stomping: a module's compiled code holds URLs, commands or program names that its source lacks, so the source is a decoy (ATT&CK T1564.007) | Critical |
+| A VBA project that cannot be read | Analysis incomplete, medium |
+
+- The **Macros** section of the sidebar shows each module's source, with risky calls highlighted.
+- **Download Macros** saves the source as text, or the raw VBA project when the source cannot be decoded.
+- Macro deobfuscation: see [Deobfuscation](deobfuscation.md#script-deobfuscation). Macros in Word documents saved as XML or as a web page: see [Cross-cutting](cross-cutting-analysis.md).
+
+## Embedded objects
+
+An OLE object is content from another program stored in a document: an equation, a spreadsheet, a packaged file. Loupe lists the objects of RTF files and of Word, Excel and PowerPoint files, old and current formats.
+
+| What is found | Rating |
+|---|---|
+| A package that holds a program or a script | Critical |
+| A linked object whose source is a URL, fetched when the object loads (CVE-2017-0199) | Critical |
+| An Equation Editor font record with the overflow shape of CVE-2017-11882 / CVE-2018-0802 | Critical |
+| An HTML application, a script moniker or a SOAP moniker | Critical |
+| A linked object whose source is a network share | High |
+| An HTML document or a Flash object | High |
+| An Equation Editor or MathType object, a linked object, a package | Medium |
+| An embedded Office document that has macros | Medium |
+
+- Each object is shown with its real class, read from the object's own data.
+- A package shows the file's name, where it came from and where it is dropped.
+- **Open** analyses a packaged file or an embedded document in place; the button next to it downloads it.
+
+## Word, Excel and PowerPoint
+
+The current formats (`.docx`, `.xlsx`, `.pptx` and their macro variants) are ZIP packages of XML parts. Loupe reads the parts for the checks below.
+
+### Links out of the package
+
+Any part can point at something outside the file. Loupe reads every such link and rates it by what Office does with the target.
+
+| Link | Rating |
+|---|---|
+| A template, OLE object, frame or sub-document loaded from another host (template injection, remote OLE) | High |
+| A picture, sound or video loaded from a file share | High |
+| A target that starts a Windows handler (`mhtml:`, `ms-…:`, `search-ms:`) | High |
+| A workbook linked to a remote file | Medium |
+| A hyperlink to a file share | Medium |
+| Other hyperlinks, pictures from the web, paths on the author's own disk | Listed |
+
+Opening something on a file share sends the user's Windows credentials to that host.
+
+### Word
+
+| What is found | Rating |
+|---|---|
+| A `DDE` or `DDEAUTO` field | High |
+| A URL in any field but `HYPERLINK` (it is fetched when fields update) | High |
+| An `INCLUDETEXT`, `INCLUDEPICTURE`, `IMPORT`, `QUOTE` or `MACROBUTTON` field | Medium |
+| A URL or a long Base64 string in a custom document property | High |
+| An IP address in a custom document property | Medium |
+
+### Excel
+
+These checks need no macro: they catch a workbook that downloads or runs something from its formulas and settings alone.
+
+| What is found | Rating |
+|---|---|
+| A formula that calls `WEBSERVICE`, `IMPORTDATA`, `CALL`, `REGISTER`, `EXEC`, `FORMULA` or `FWRITE` | High |
+| A formula that calls `HYPERLINK`, `RTD` or `DDE`, or holds a URL | Medium |
+| A defined name that runs on open or close (`Auto_Open`, `Auto_Close`, `Workbook_Open`): the Excel 4.0 macro trigger | High |
+| A defined name that points at another workbook or a file share | Medium |
+| A very hidden sheet: one only the VBA editor can show again | Medium |
+| A data connection to a web address | Medium; high when it refreshes as the workbook opens |
+| A data connection to a file share, or whose command names PowerShell or `cmd.exe` | High |
+| A Power Query script: it can fetch from the web when the workbook refreshes, with no macro warning | Medium |
+
+## PDF
+
+PDF files have a page of their own: [PDF](pdf.md).
+
+## Email
+
+`.eml` and Outlook `.msg` messages have a page of their own: [Email](email.md).
+
+## OneNote
+
+| What is found | Rating |
+|---|---|
+| Any embedded file | High |
+| A OneNote file without one | Listed, with a note that the format is often used for phishing |
+
+- Each embedded file is listed with the type its bytes show.
+- URLs in the notebook's text become indicators.
+
+## RTF
+
+Loupe extracts the text and decodes every object the way Word reads it. The ratings of [Embedded objects](#embedded-objects) apply, and these:
+
+| What is found | Rating |
+|---|---|
+| An embedded object, an ActiveX control, or an object that updates on open | High |
+| A linked object | Medium; high when it is fetched on open |
+| Object data broken up with junk that Word skips (groups, control words, stray characters) | High |
+| An object whose declared class is not the class in its data | High |
+| More than two objects, or an RTF document nested in another | High |
+| A template loaded from a web address | High |
+| Many plain characters written as hex escapes | Medium; high when there are very many |
+
+## What YARA scans
+
+Much of a document is stored compressed, where a rule cannot match it. YARA scans the file's bytes and then the readable text:
+
+| File | Added to what YARA scans |
+|---|---|
+| Word, Excel, PowerPoint | The unpacked XML parts of the current formats, the macro source, the embedded object data |
+| OpenDocument | The unpacked XML parts, Basic macros included |
+| RTF | The decoded object data |
+
+Rules for remote templates, DDE fields and Excel 4.0 macro sheets therefore match files as Office saves them.
+
+## Limits
+
+Loupe caps the number and size of embedded objects, the macro source it decompresses and the text it hands to YARA: see [Parser limits](../security/parser-limits.md).
