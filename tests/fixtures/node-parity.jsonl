@@ -1,5 +1,5 @@
 {"path":"examples/archives/aes-encrypted-example.zip","timeline":false,"tier":"high","opened":"5e3665a7008dafc01e9e8851a6a0f1747c7691a4d67caf2baefaab2d1c9f01ac","headless":"5e3665a7008dafc01e9e8851a6a0f1747c7691a4d67caf2baefaab2d1c9f01ac"}
-{"path":"examples/archives/concatenated.zip","timeline":false,"tier":"critical","opened":"41c80c9e02b5c345edb01aa3929e297d8f6924b624c9f2d4a9645047b8cb9329","headless":"41c80c9e02b5c345edb01aa3929e297d8f6924b624c9f2d4a9645047b8cb9329"}
+{"path":"examples/archives/concatenated.zip","timeline":false,"tier":"critical","opened":"0cb6d964e3d1ac773693a2d77e2395cb70aa2b4fbae042020461e74cf52a117f","headless":"0cb6d964e3d1ac773693a2d77e2395cb70aa2b4fbae042020461e74cf52a117f"}
 {"path":"examples/archives/encrypted-example.zip","timeline":false,"tier":"high","opened":"910279509fd6f549be0abc77d5a7dae992f09352de3d3048df845539c24b378f","headless":"910279509fd6f549be0abc77d5a7dae992f09352de3d3048df845539c24b378f"}
 {"path":"examples/archives/example-security.evtx.tar.gz","timeline":false,"tier":"low","opened":"ccee441d414a74fb5ed29851e613d9d0b1eec633f4177069450af58ea65f4a29","headless":"ccee441d414a74fb5ed29851e613d9d0b1eec633f4177069450af58ea65f4a29"}
 {"path":"examples/archives/example-security.tar","timeline":false,"tier":"low","opened":"804ca43df615c8c7daba8ade5388faffede59a693da1675f7012c7c2f1dceed4","headless":"804ca43df615c8c7daba8ade5388faffede59a693da1675f7012c7c2f1dceed4"}
@@ -116,7 +116,7 @@
 {"path":"examples/macos-system/postinstall.pkg","timeline":false,"tier":"critical","opened":"71b6335061d50636ce033b88a2bfe536fa9dc63d3980b9b06a3be7b4f05bfc7e","headless":"71b6335061d50636ce033b88a2bfe536fa9dc63d3980b9b06a3be7b4f05bfc7e"}
 {"path":"examples/npm/malicious-postinstall.tgz","timeline":false,"tier":"critical","opened":"ef12f43e8b4b85796ba6c3a6d2651b83525a0ce9fb7c249a5a9a58f6e7bc9311","headless":"492e7b1e6d5b4cc7c24147b08572364d731d26d71a4194d5876629bf368edd25"}
 {"path":"examples/npm/npm-example.tgz","timeline":false,"tier":"low","opened":"21487e840850e5811220e4fd173234520d1c327f01dc52f8880128a84cf71b1a","headless":"a0a47f7a85a386da634369da3a38f2d94cf420e6f24082cbf30224f8ebefa0d8"}
-{"path":"examples/office/damaged-macro.docm","timeline":false,"tier":"critical","opened":"f4af398ed0875ea3d8230080590d1f2840ccae7f41ce36014b0c69ab5809a4ab","headless":"f4af398ed0875ea3d8230080590d1f2840ccae7f41ce36014b0c69ab5809a4ab"}
+{"path":"examples/office/damaged-macro.docm","timeline":false,"tier":"critical","opened":"796c39b0bb1204bf584ad2410b9a2704fab6d8f94b5b0274bae111844eb5f679","headless":"796c39b0bb1204bf584ad2410b9a2704fab6d8f94b5b0274bae111844eb5f679"}
 {"path":"examples/office/example-multiline.tsv","timeline":true,"tier":"low","opened":null,"headless":"033e16fa34eabd75fde50d472925a5f20cbf922a9863deb08f5baf2da20b67bf"}
 {"path":"examples/office/example.csv","timeline":true,"tier":"low","opened":null,"headless":"ba24b6777c69029925180649243ba7f1fa3d34afadda71bfce4f794e688aedc3"}
 {"path":"examples/office/example.doc","timeline":false,"tier":"low","opened":"971fcf0f70733c147d145c33cf5b67bd6d027d501787d0c4887e79b57dae0d23","headless":"36b35f023404041c677d19ccbcd3675370e0839264b0aa9af12b5807e93a6503"}
