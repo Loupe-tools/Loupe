@@ -175,6 +175,10 @@ const LoupeMain = (() => {
       return;
     }
     const roots = LoupeFiles.makeRoots(o.roots);
+    if (!LoupeFiles.bound()) {
+      log('/proc/self/fd cannot be read here: files are checked by path, and a folder swapped for a link while a call runs '
+        + 'is not excluded (on Linux under --permission, add --allow-fs-read=/proc/self/fd).');
+    }
     const analyser = analyserFor(o);
     const tools = LoupeTools.create({ R: reportRealm(), analyser, roots, log });
     LoupeMcp.serve({

@@ -32,6 +32,7 @@ The assistant reads the overview first and pulls only what it needs.
          "args": [
            "--permission", "--allow-worker",
            "--allow-fs-read=/opt/loupe/loupe-mcp.js", "--allow-fs-read=/home/me/samples",
+           "--allow-fs-read=/proc/self/fd",
            "/opt/loupe/loupe-mcp.js", "--root", "/home/me/samples"
          ]
        }
@@ -42,6 +43,8 @@ The assistant reads the overview first and pulls only what it needs.
 6. **Ask**, for example: *"Is /home/me/samples/invoice.eml malicious? What should we block?"*
 
 The `--permission` and `--allow-…` arguments are optional, and need Node 22.13 or newer. With them, Node itself refuses to write, to start a process, and to read outside those folders. Node does follow a link that leads out of a folder; the server's own check refuses that ([details](../security/mcp-server-security.md)).
+
+On Linux the server's check reads `/proc/self/fd`, hence the last `--allow-fs-read`.
 
 ## The tools
 

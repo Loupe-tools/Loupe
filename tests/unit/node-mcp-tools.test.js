@@ -120,9 +120,12 @@ function checkFenced(text, label) {
 test.before(setup);
 test.after(teardown);
 
-test('root scoping: only regular files under --root', { timeout: 120000 }, async () => {
+// The same answers whether the server checks through descriptors
+// (`/proc/self/fd`, Linux) or by path (elsewhere, and under Node's
+// permission model when /proc is not allowed).
+async function scoping(nodeArgs) {
   assert.ok(fs.existsSync(BUNDLE), 'dist/loupe-mcp.js is missing: python3 scripts/build.py --node');
-  const s = start(['--root', root, '--max-file-mb', '1']);
+  const s = start(['--root', root, '--max-file-mb', '1'], { nodeArgs });
   try {
     await s.init();
     const open = (p) => s.call('loupe_open', { path: p });
@@ -199,9 +202,28 @@ test('root scoping: only regular files under --root', { timeout: 120000 }, async
     const ok = await open('sub/dropper.vbs');
     assert.equal(ok.isError, false);
     assert.match(ok.text, /\*\*Verdict: CRITICAL\.\*\*/);
+    return s.stderr;
   } finally {
     await s.close();
   }
+}
+
+test('root scoping: only regular files under --root', { timeout: 120000 }, async () => {
+  await scoping([]);
+});
+
+const permission = (() => {
+  const r = require('node:child_process').spawnSync(process.execPath, ['--permission', '-e', ''], { stdio: 'ignore' });
+  return r.status === 0;
+})();
+
+test('root scoping, checked by path: the same answers without /proc', {
+  timeout: 120000, skip: permission ? false : 'this Node has no --permission',
+}, async () => {
+  // Node's permission model refuses /proc/self/fd unless it is allowed:
+  // the server then walks by path, and says so on stderr.
+  const err = await scoping(['--permission', '--allow-worker', '--allow-fs-read=' + BUNDLE, '--allow-fs-read=' + root]);
+  if (process.platform === 'linux') assert.match(err, /files are checked by path/);
 });
 
 test('logs and tables are analysed like any other file, by what they hold', { timeout: 120000 }, async () => {

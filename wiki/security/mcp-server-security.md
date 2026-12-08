@@ -32,6 +32,7 @@ Who holds the program to the first three rows:
 - **The program alone, by default.** They rest on what its own code does, which [a build gate and tests](#what-checks-it) check.
 - **Node as well, with the `--permission` arguments** of [the setup](../features/mcp-server.md#set-it-up): it then refuses to read a path anywhere else, to write, and to start a process. It prints a warning about `--allow-worker` on stderr; the worker is the analysis thread.
 - **Node does not check where a link leads.** It follows a link inside a root to a file outside it, so only the program's own check refuses that one.
+- **Allowing `/proc/self/fd` costs Node's check a little.** Node then lets a path through a folder the process holds open climb out with `..`. The server's own code builds one only where the folder above is inside a root.
 - **The system too**, if you run the server as a user that cannot read anything sensitive: that limits what it reads without those arguments.
 
 ## Which files it reads
@@ -44,6 +45,16 @@ The check is in `src/node/host-files.js`.
 - **Regular files only.** Devices, pipes and sockets are refused, and so is a file larger than `--max-file-mb`.
 - **A folder is answered with its entries.** Name, size and kind are read without following a link, and nothing inside an entry is read. 200 are shown, 5,000 names read, the rest counted.
 - **The file read is the file checked.** It is opened without following a final symlink and without blocking, and must be the same file on disk (device and inode), so a file or a pipe swapped in between is refused.
+
+Something that can write inside a root while the server runs (a synced folder, a program already on the machine) can swap a folder for a link between the check and the read. What holds then depends on the system:
+
+| System | A folder swapped for a link while a call runs |
+|---|---|
+| Linux | Cannot lead out. Each folder on the path is opened and held, the next name is looked up in the folder held, and the system says where an opened file or folder really is, which must be inside a root. |
+| Linux under `--permission` | The same, if `--allow-fs-read=/proc/self/fd` is given. Without it the server checks by path, as below, and says so on stderr. |
+| macOS, Windows | Not excluded. The path is walked again after the file is opened, and the file must match, but a swap between two steps of a call can still lead out. |
+
+On Linux `tests/unit/node-mcp-race.test.js` runs thousands of calls against a swapper, and none may answer with what is outside.
 
 ## How an analysis is bounded
 
