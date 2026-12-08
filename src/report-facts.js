@@ -11,7 +11,9 @@
 //              | { kind: 'list', key, title, items: [..] }
 //              each with `detail` (reference data, read after the bodies)
 //              and `keys` ('loupe' when the field names and title are
-//              Loupe's own words, 'file' when they came out of the file)
+//              Loupe's own words, 'file' when the names came out of the
+//              file and the title is Loupe's, 'mixed' when the title is
+//              made from the file's words too)
 //     scripts  { label, name, lang, text, groups } — a script the file
 //              carries, which becomes a `script` node with its text as a body
 //     bodies   { key, label, lang, text } — more text of the file itself
@@ -757,11 +759,18 @@ const ReportFacts = (() => {
 
   function msi(out, f) {
     const rows = arr(f.msiCustomActions);
-    out.table('msi.customActions', 'Custom actions', ['Action', 'Type', 'Kind', 'Source', 'Target', 'Flags', 'Severity'],
-      rows.map(r => [str(r.action), str(r.type), str(r.kind), str(r.source), str(r.target), str(r.flags), r.severity || null]));
+    out.table('msi.customActions', 'Custom actions', ['Action', 'Type', 'Kind', 'Source', 'Target', 'Runs', 'Flags', 'Severity'],
+      rows.map(r => [str(r.action), str(r.type), str(r.kind), str(r.source), str(r.target), str(r.runs), str(r.flags), r.severity || null]));
     rows.forEach((r) => {
       if (r.script && r.target) {
         out.script({ label: 'Custom action script (' + r.script + ')', name: r.action, lang: r.script === 'VBScript' ? 'vbscript' : 'javascript', text: r.target });
+      }
+      // A command line longer than a report value keeps: whole, as a
+      // text, the Target's own (0x22) too.
+      const max = (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS.REPORT_MAX_STRING) || 2000;
+      const line = typeof r.command === 'string' ? r.command : r.runs;
+      if (typeof line === 'string' && line.length > max) {
+        out.script({ label: 'Custom action command line', name: r.action, lang: 'text', text: line });
       }
     });
   }
@@ -818,7 +827,8 @@ const ReportFacts = (() => {
     if (!p || typeof p !== 'object') return;
     for (const sec of Object.keys(p)) {
       const e = p[sec] || {};
-      out.fields('scf.' + sec, '[' + sec + ']', Object.keys(e).map(k => [k, str(e[k])]), { keys: 'file' });
+      // The section's name is the file's: the title is too (`mixed`).
+      out.fields('scf.' + sec, '[' + sec + ']', Object.keys(e).map(k => [k, str(e[k])]), { keys: 'mixed' });
     }
   }
 

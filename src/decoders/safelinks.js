@@ -43,11 +43,13 @@ EncodedContentDetector.unwrapSafeLink = function unwrapSafeLink(url) {
   const ppV1Re = /^https?:\/\/urldefense\.proofpoint\.com\/v1\/url\?/i;
   if (ppV1Re.test(url)) {
     try {
-      const params = new URL(url).searchParams;
-      let encoded = params.get('u');
-      if (encoded) {
-        encoded = encoded.replace(/-/g, '%').replace(/_/g, '/');
-        const extracted = decodeURIComponent(encoded);
+      // v1 carries the URL percent-encoded as any query value is; some
+      // writers used v2's code (`-XX`, `_` for `/`), read when the plain
+      // value is no URL.
+      const raw = new URL(url).searchParams.get('u');
+      if (raw) {
+        const extracted = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw
+          : decodeURIComponent(raw.replace(/-/g, '%').replace(/_/g, '/'));
         return { originalUrl: extracted, emails: [], provider: 'Proofpoint v1' };
       }
     } catch (_) { /* malformed URL */ }

@@ -19,6 +19,8 @@ is the embedded ``LOUPE_VERSION`` string, which is resolved in this order:
 
 See SECURITY.md § Reproducible Build for the full recipe and non-goals.
 """
+from __future__ import annotations
+
 import argparse
 import os
 import subprocess

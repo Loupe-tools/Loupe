@@ -199,3 +199,29 @@ function finalizeScoreBasedRisk(findings) {
   escalateRisk(findings, findings.riskLevel);
   calibrateRiskFromEvidence(findings);
 }
+
+// The indicators in strings an analyser worked out that are not in the
+// file's text as they are (a reassembled script, a command line read out
+// of a table), so the indicator sweep cannot see them: URLs, addresses,
+// hosts, emails and paths, through the sweep's own extractor
+// (`extractInterestingStringsCore`, src/ioc-extract.js), each with `note`
+// and rated at least `floor` (what the analyser found them in says more
+// than the sweep's default for their type). At most 64 strings, the first
+// 64 KB of each.
+function pushTextIocs(findings, texts, note, floor) {
+  const RANK = { info: 0, low: 1, medium: 2, high: 3, critical: 4 };
+  if (typeof extractInterestingStringsCore !== 'function' || !findings) return;
+  const KEEP = new Set([IOC.URL, IOC.IP, IOC.DOMAIN, IOC.HOSTNAME, IOC.EMAIL, IOC.FILE_PATH, IOC.UNC_PATH]);
+  const seen = new Set();
+  for (const t of (texts || []).slice(0, 64)) {
+    if (typeof t !== 'string' || !t) continue;
+    let out;
+    try { out = extractInterestingStringsCore(t.slice(0, 65536), {}); } catch (e) { continue; } // loupe-allow:silent-catch
+    for (const r of out.findings || []) {
+      if (!r || !KEEP.has(r.type) || !r.url || seen.has(r.type + '|' + r.url)) continue;
+      seen.add(r.type + '|' + r.url);
+      const sev = r.severity || 'info';
+      pushIOC(findings, { type: r.type, value: r.url, severity: floor && (RANK[sev] || 0) < (RANK[floor] || 0) ? floor : sev, note });
+    }
+  }
+}

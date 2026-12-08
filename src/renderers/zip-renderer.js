@@ -1058,16 +1058,42 @@ class ZipRenderer {
       const localHeaderOffset = bytes[cdOffset + 42] | (bytes[cdOffset + 43] << 8) |
         (bytes[cdOffset + 44] << 16) | ((bytes[cdOffset + 45] << 24) >>> 0);
 
+      // The name in UTF-8 when the entry says so (general-purpose flag bit
+      // 11) or its bytes are UTF-8, as JSZip lists an archive it opens
+      // (and macOS's Archive Utility shows it); else byte by byte. The
+      // Info-ZIP Unicode Path extra field (0x7075, its CRC matching the
+      // name) is the name 7-Zip and WinRAR extract it as: kept as
+      // `unicodeName` when it differs.
+      const nameBytes = bytes.subarray(cdOffset + 46, Math.min(bytes.length, cdOffset + 46 + nameLen));
       let name = '';
-      for (let j = 0; j < nameLen && cdOffset + 46 + j < bytes.length; j++) {
-        name += String.fromCharCode(bytes[cdOffset + 46 + j]);
+      if (flags & 0x0800) name = new TextDecoder('utf-8', { fatal: false }).decode(nameBytes);
+      else {
+        try { name = new TextDecoder('utf-8', { fatal: true }).decode(nameBytes); } catch (_) { // loupe-allow:silent-catch — not UTF-8: read byte by byte below
+          name = '';
+          for (let j = 0; j < nameBytes.length; j++) name += String.fromCharCode(nameBytes[j]);
+        }
+      }
+      let unicodeName = null;
+      const xEnd = Math.min(bytes.length, cdOffset + 46 + nameLen + extraLen);
+      for (let p = cdOffset + 46 + nameLen; p + 4 <= xEnd;) {
+        const id = bytes[p] | (bytes[p + 1] << 8);
+        const sz = bytes[p + 2] | (bytes[p + 3] << 8);
+        if (id === 0x7075 && sz >= 5 && p + 4 + sz <= xEnd && bytes[p + 4] === 1) {
+          const crc = (bytes[p + 5] | (bytes[p + 6] << 8) | (bytes[p + 7] << 16) | (bytes[p + 8] << 24)) >>> 0;
+          if (typeof Decompressor !== 'undefined' && Decompressor._crc32 && (Decompressor._crc32(nameBytes) >>> 0) === crc) {
+            const u = new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(p + 9, p + 4 + sz));
+            if (u !== name) unicodeName = u;
+          }
+          break;
+        }
+        p += 4 + sz;
       }
 
       const encrypted = !!(flags & 0x01);
       const isAES = !!(flags & 0x40); // Strong encryption flag
 
       entries.push({
-        name, flags, encrypted, isAES, method, modTime, crc32,
+        name, unicodeName, flags, encrypted, isAES, method, modTime, crc32,
         compSize, uncompSize, localHeaderOffset,
         centralDirOffset: cdOffset,
       });
@@ -1176,6 +1202,36 @@ class ZipRenderer {
 
       // Show filenames from central directory
       const cdEntries = this._parseCentralDirectory(bytes);
+      // Members that are there and could not be read: listed, not
+      // analysed, up to the archive's entry cap; the rest counted.
+      if (!result.success) {
+        const all = cdEntries.filter(e => !e.name.endsWith('/'));
+        const files = all.slice(0, PARSER_LIMITS.MAX_ENTRIES);
+        const paths = InnerFiles.uniquePaths(files.map(e => e.name));
+        f._innerFiles = files.map((e, i) => InnerFiles.skipped(paths[i], e.uncompSize, e.encrypted ? 'encrypted' : 'inencrypted'));
+        if (all.length > files.length) {
+          analysisIncomplete(f, `${(all.length - files.length).toLocaleString('en-US')} of the ${all.length.toLocaleString('en-US')} files in the encrypted archive are not listed`,
+            `past the first ${PARSER_LIMITS.MAX_ENTRIES.toLocaleString('en-US')}`, incompleteSeverity('zip'));
+        }
+      }
+      // A name that reads differently on screen (an override, a reversed
+      // isolate): said here, as no file inside is analysed on its own.
+      if (typeof RenderRoute !== 'undefined' && RenderRoute._nameDisplaced) {
+        const odd = [];
+        let cp = 0;
+        for (const e of cdEntries) {
+          const c = RenderRoute._nameDisplaced(e.name) || (e.unicodeName && RenderRoute._nameDisplaced(e.unicodeName));
+          if (c) { odd.push(e.unicodeName && !RenderRoute._nameDisplaced(e.name) ? e.unicodeName : e.name); cp = cp || c; }
+        }
+        if (odd.length) {
+          pushIOC(f, {
+            type: IOC.PATTERN, severity: 'high', note: 'T1036.002 (Right-to-Left Override)', bucket: 'externalRefs',
+            url: `${odd.length.toLocaleString('en-US')} file name(s) in the encrypted archive hold a character that changes the direction they are shown in (U+${cp.toString(16).toUpperCase().padStart(4, '0')}): on screen they read differently from what they are`,
+          });
+          for (const n of odd.slice(0, 20)) pushIOC(f, { type: IOC.FILE_PATH, url: n, severity: 'high', note: 'name shown in another direction', bucket: 'externalRefs' });
+          escalateRisk(f, 'high');
+        }
+      }
       const dangerous = cdEntries.filter(e => ZipRenderer.EXEC_EXTS.has(e.name.split('.').pop().toLowerCase()));
       if (dangerous.length) {
         pushIOC(f, { type: IOC.PATTERN, url: `${dangerous.length} executable/script file(s) inside encrypted archive`, severity: 'high' , bucket: 'externalRefs' });
@@ -1204,7 +1260,10 @@ class ZipRenderer {
     const entries = [];
     const links = [];
     zip.forEach((path, entry) => {
-      const e = { path, dir: entry.dir };
+      // The name as the archive wrote it (JSZip lists `../../a.sh` as
+      // `a.sh`): the checks on names read that one.
+      const raw = typeof entry.unsafeOriginalName === 'string' && entry.unsafeOriginalName !== path ? entry.unsafeOriginalName : null;
+      const e = raw ? { path: raw, listed: path, dir: entry.dir } : { path, dir: entry.dir };
       entries.push(e);
       // A symbolic link (Unix file type in the mode): unzip and macOS's
       // Archive Utility create it, so its target is where a later entry
@@ -1365,10 +1424,12 @@ class ZipRenderer {
     const traversalEntries = ZipRenderer._findTraversalEntries(entries);
     if (traversalEntries.length) {
       const cap = 40;
+      const listedAs = new Map(entries.filter(e => e.listed).map(e => [e.path, e.listed]));
       for (const t of traversalEntries.slice(0, cap)) {
-        const note = t.kind === 'symlink-traversal'
+        const note = (t.kind === 'symlink-traversal'
           ? `symbolic link target escapes archive root → ${t.target}`
-          : (t.kind === 'absolute-path' ? 'absolute path inside archive' : 'parent-dir traversal in entry name');
+          : (t.kind === 'absolute-path' ? 'absolute path inside archive' : 'parent-dir traversal in entry name'))
+          + (listedAs.has(t.path) ? `; listed as ${listedAs.get(t.path)}` : '');
         pushIOC(f, {
           type: IOC.FILE_PATH,
           url: t.path,

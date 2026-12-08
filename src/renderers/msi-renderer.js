@@ -354,7 +354,10 @@ class MsiRenderer {
         f.metadata.stringPoolEntries = db.strings.length;
         const caRows = tables.includes('CustomAction') ? this._readTable(ole, db, 'CustomAction') : [];
         if (caRows.length) {
-          f.metadata.customActionCount = caRows.length;
+          // The table's own count of rows (its stream's length), not the
+          // 5,000 the reader reads.
+          const caTotal = caRows.total || caRows.length;
+          f.metadata.customActionCount = caTotal;
           const props = new Map();
           for (const r of this._readTable(ole, db, 'Property')) {
             if (r.Property) props.set(String(r.Property), r.Value == null ? '' : String(r.Value));
@@ -366,18 +369,30 @@ class MsiRenderer {
           }
           const ctx = { ole, props, binaries, rows: caRows, helperCache: new Map() };
           const inlineScripts = [];
+          let setters = 0;
           for (const row of caRows.slice(0, 500)) {
             const a = this._assessCustomAction(row, ctx);
-            if (!a) continue;
+            if (!a) { setters++; continue; }
             (f.msiCustomActions || (f.msiCustomActions = [])).push(a.fact);
-            pushIOC(f, {
-              type: IOC.COMMAND_LINE,
-              url: a.note,
-              severity: a.severity,
-            bucket: 'externalRefs' });
+            // A command line is the indicator's value, and what Loupe says
+            // of it its note; an action with no command line is a finding.
+            pushIOC(f, a.command
+              ? { type: IOC.COMMAND_LINE, value: a.command, severity: a.severity, note: a.note, bucket: 'externalRefs' }
+              : { type: IOC.PATTERN, value: a.note, severity: a.severity, bucket: 'externalRefs' });
+            if (a.command && typeof pushTextIocs === 'function') pushTextIocs(f, [a.command], `in custom action "${String(row.Action || '').slice(0, 60)}"`, 'medium');
             if (a.severity !== 'info' && a.severity !== 'low') escalateRisk(f, a.severity, a.reason);
+            if (a.cutFrom) {
+              analysisIncomplete(f, `the command line of custom action "${String(row.Action || '').slice(0, 60)}" was rated on its first `
+                + `${PARSER_LIMITS.MSI_CA_COMMAND_MAX.toLocaleString('en-US')} characters`,
+                `the rest of its ${a.cutFrom.toLocaleString('en-US')} was not read`, incompleteSeverity('msi'));
+            }
             if (a.script) inlineScripts.push(a.script);
           }
+          // The actions counted and not listed: say which.
+          const unlisted = [];
+          if (setters) unlisted.push(`${setters} that set a property or a directory (they run nothing)`);
+          if (caTotal > 500) unlisted.push(`${(caTotal - 500).toLocaleString('en-US')} past the first 500`);
+          if (unlisted.length) f.metadata.customActionsNotListed = unlisted.join('; ');
           // A script kept in the database itself (Target or a property)
           // is a file of its own for the contents scan, which runs the
           // script rules over it.
@@ -483,18 +498,28 @@ class MsiRenderer {
     let severity = 'low';
     let why = '';
     let cmd = '';
+    let fullLength = -1;
     let script = null;
 
     const scriptLang = (base & 0x07) === 5 ? 'JScript' : 'VBScript';
     if (run === 'exe') {
       // 0x22: Target is the whole command line. Otherwise Target holds
       // the arguments and Source names the program.
-      if (base === 0x22) cmd = target;
-      else if (base === 0x32) cmd = (ctx.props.has(source) ? ctx.props.get(source) : '[' + source + ']') + ' ' + target;
-      else if (base === 0x12) cmd = '[#' + source + '] ' + target;
-      else cmd = 'Binary.' + source + ' ' + target;
+      // Built from its parts at most MSI_CA_COMMAND_MAX characters long.
+      const parts = base === 0x22 ? [target]
+        : base === 0x32 ? [ctx.props.has(source) ? ctx.props.get(source) : '[' + source + ']', ' ', target]
+          : base === 0x12 ? ['[#', source, '] ', target]
+            : ['Binary.', source, ' ', target];
+      const cap = PARSER_LIMITS.MSI_CA_COMMAND_MAX;
+      fullLength = 0;
+      for (const x of parts) {
+        fullLength += x.length;
+        if (cmd.length < cap) cmd += x.slice(0, cap - cmd.length);
+      }
     } else if (run === 'dll' && MSI_QUIET_EXEC.test(target)) {
-      cmd = this._quietExecCommand(action, ctx);
+      const q = this._quietExecCommand(action, ctx);
+      cmd = q.text;
+      fullLength = q.length;
     } else if (run === 'dll') {
       const st = ctx.binaries.get(source);
       if (st && !this._isInstallerHelper(st, ctx)) {
@@ -505,13 +530,17 @@ class MsiRenderer {
       severity = 'medium';
       why = `custom action "${action}" runs ${scriptLang}`;
       const text = run === 'script-inline' ? target
-        : run === 'script-property' ? (ctx.props.get(source) || this._propertySetBy(source, ctx) || '') : '';
+        : run === 'script-property' ? (ctx.props.get(source) || this._propertySetBy(source, ctx).text || '') : '';
       if (text) script = { action: action.replace(/[^\w.-]+/g, '_').slice(0, 60) || 'script', ext: scriptLang === 'JScript' ? '.js' : '.vbs', text, lang: scriptLang };
     } else if (run === 'unknown') {
       severity = 'medium';
       why = `custom action "${action}" has an unknown type 0x${base.toString(16)}`;
     }
 
+    // The command line whole, up to its cap (and said when cut).
+    const cmdLength = Math.max(fullLength, cmd.length);
+    const cap = PARSER_LIMITS.MSI_CA_COMMAND_MAX;
+    if (cmd.length > cap) cmd = cmd.slice(0, cap);
     if (cmd) {
       const c = this._assessCommandLine(cmd);
       if (c) { severity = c.severity; why = `custom action "${action}" ${c.why}`; }
@@ -519,18 +548,25 @@ class MsiRenderer {
 
     const noteParts = [`CustomAction "${action}"`, `type 0x${type.toString(16).padStart(4, '0')} (${kind})`];
     if (source) noteParts.push(`source="${this._truncateStr(source, 48)}"`);
-    if (target) noteParts.push(`target="${this._truncateStr(target, 96)}"`);
-    if (cmd && cmd !== target) noteParts.push(`runs: ${this._truncateStr(cmd, 160)}`);
+    if (target && target !== cmd) noteParts.push(`target="${this._truncateStr(target, 96)}"`);
+    // A program or DLL in the Binary table the package does not hold.
+    if (source && (run === 'dll' || base === 0x02) && !ctx.binaries.has(source)) noteParts.push(`Binary.${this._truncateStr(source, 48)} is not in the package`);
+    if (cmdLength > cmd.length) noteParts.push(`the command line is cut at ${cap.toLocaleString('en-US')} of ${cmdLength.toLocaleString('en-US')} characters`);
     if (flags.length) noteParts.push(`flags=[${flags.join(', ')}]`);
     if (why && severity !== 'low') noteParts.push(why.replace(/^custom action "[^"]*" /, ''));
     return {
       severity,
       reason: why || null,
       note: noteParts.join(' · '),
+      command: cmd || null,
+      cutFrom: cmdLength > cmd.length ? cmdLength : 0,
       script,
       fact: {
         action, type: '0x' + type.toString(16).padStart(4, '0'), kind,
         source: source || null, target: target || null,
+        runs: cmd && cmd !== target ? cmd : null,
+        // The command line as kept, whether or not it is the Target.
+        command: cmd || null,
         flags: flags.length ? flags.join(', ') : null, severity,
         script: script && run === 'script-inline' ? script.lang : null,
       },
@@ -540,18 +576,24 @@ class MsiRenderer {
   // The command line a QuietExec action runs: the value a set-property
   // action gives the property named after it (deferred), or the fixed
   // property (immediate).
+  // Returns { text, length }: the text at most MSI_CA_COMMAND_MAX, and
+  // the length it has whole.
   _quietExecCommand(action, ctx) {
     const set = this._propertySetBy(action, ctx);
-    if (set) return set;
-    for (const p of MSI_QUIET_EXEC_PROPS) if (ctx.props.get(p)) return ctx.props.get(p);
+    if (set.text) return set;
+    for (const p of MSI_QUIET_EXEC_PROPS) if (ctx.props.get(p)) return { text: ctx.props.get(p), length: ctx.props.get(p).length };
     for (const p of MSI_QUIET_EXEC_PROPS) {
       const v = this._propertySetBy(p, ctx);
-      if (v) return v;
+      if (v.text) return v;
     }
-    return '';
+    return { text: '', length: 0 };
   }
 
-  // The value set-property actions (type 51) give `prop`, joined. The
+  // The values set-property actions (type 51) give `prop`, joined with
+  // ` | `: { text, length }. The text is built only up to
+  // MSI_CA_COMMAND_MAX characters, whatever the rows hold (5,000 rows
+  // sharing one 120 KB string would make 600 MB); `length` is what the
+  // whole join would be, counted, for the note that says it was cut. The
   // map is built once per table.
   _propertySetBy(prop, ctx) {
     if (!ctx.setBy) {
@@ -563,7 +605,16 @@ class MsiRenderer {
         ctx.setBy.get(k).push(String(r.Target));
       }
     }
-    return (ctx.setBy.get(String(prop)) || []).join(' | ');
+    const list = ctx.setBy.get(String(prop)) || [];
+    const cap = PARSER_LIMITS.MSI_CA_COMMAND_MAX;
+    let text = '';
+    let length = 0;
+    for (const v of list) {
+      const sep = length ? ' | ' : '';
+      length += sep.length + v.length;
+      if (text.length < cap) text += (sep + v).slice(0, cap - text.length);
+    }
+    return { text, length };
   }
 
   // Does Binary.<name> look like an installer helper: a PE that calls
@@ -592,9 +643,10 @@ class MsiRenderer {
   // programs, a cmd.exe that deletes or writes a file, a URL opened in the
   // browser.
   _assessCommandLine(raw) {
-    // A command line is a few hundred characters; a longer Target is read
-    // as far as one goes, so the patterns below stay linear.
-    const cmd = String(raw || '').slice(0, 8192);
+    // The whole command line kept (MSI_CA_COMMAND_MAX); the patterns
+    // below are linear in it. What is past the cap is not rated, and the
+    // analysis says so (analyzeForSecurity).
+    const cmd = String(raw || '').slice(0, PARSER_LIMITS.MSI_CA_COMMAND_MAX);
     if (!cmd.trim()) return null;
     const lc = cmd.toLowerCase();
     if (/\b(?:powershell|pwsh)(?:\.exe)?\b/i.test(cmd)
@@ -680,7 +732,8 @@ class MsiRenderer {
     return { strings: pool, ref, columns, str, i2 };
   }
 
-  // Rows of one table as objects keyed by column name (at most 5000).
+  // Rows of one table as objects keyed by column name (at most 5000);
+  // `rows.total` is how many the table holds.
   _readTable(ole, db, name) {
     const cols = (db.columns.get(name) || []).filter(c => !(c.type & 0x4000));   // temporary columns are not stored
     if (!cols.length) return [];
@@ -714,6 +767,7 @@ class MsiRenderer {
       }
       off += w * n;
     }
+    rows.total = n;
     return rows;
   }
 

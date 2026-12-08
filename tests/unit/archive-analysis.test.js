@@ -162,6 +162,41 @@ test('ArchiveAnalysis: findTraversalEntries flags tar symlink targets that escap
   assert.equal(hits[1].target, '/etc/passwd');
 });
 
+test('ArchiveAnalysis: an entry escapes only when its path climbs above the root', () => {
+  // Walked a segment at a time from the root, `/` and `\` both separators,
+  // `.` and empty segments skipped.
+  const escaping = ['a/b/../../../x', 'a/../../x', '..', 'a\\..\\..\\x', './../x', 'a//..//..//x',
+    'a/b/c/../../../../x', 'C:x.txt'];
+  const inside = ['a/b/../c.txt', 'a/../g.txt', 'a/b/..', 'a/b/../../c.txt', './a/./b.txt', 'a\\b\\..\\c.txt',
+    'a/.../b', 'a/..b/c', 'x/../y/../z'];
+  const hits = ArchiveAnalysis.findTraversalEntries(escaping.concat(inside).map(path => ({ path })));
+  assert.deepEqual(JSON.parse(JSON.stringify(hits.map(h => h.path))).sort(), escaping.slice().sort());
+  // The same rule for every reader that builds its warnings here (RAR, 7-Zip, CAB).
+  assert.equal(ArchiveAnalysis.buildCommonWarnings(inside.map(path => ({ path })), { kind: 'archive' })
+    .filter(w => /Zip Slip/.test(w.msg)).length, 0);
+});
+
+test('ArchiveAnalysis: in an archive holding a link, any `..` segment is an escape', () => {
+  // `x/y -> .` then `x/y/../../evil` climbs out through the link though
+  // its text stays inside: a name cannot be walked past links.
+  const hits = ArchiveAnalysis.findTraversalEntries([
+    { path: 'x/y', linkName: '.' },
+    { path: 'x/y/../../evil' },
+    { path: 'x/plain.txt' },
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(hits.map(h => h.path))), ['x/y/../../evil']);
+});
+
+test('ArchiveAnalysis: hostile — a million-segment name is walked in one pass', () => {
+  const t0 = Date.now();
+  const deepIn = 'a/'.repeat(1e6) + '../'.repeat(1e6) + 'x';        // back to the root, inside
+  const deepOut = 'a/'.repeat(1e6) + '../'.repeat(1e6 + 1) + 'x';   // one step past it
+  const dots = './'.repeat(1e6) + '../x';
+  const hits = ArchiveAnalysis.findTraversalEntries([{ path: deepIn }, { path: deepOut }, { path: dots }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(hits.map(h => h.path.length))), [deepOut.length, dots.length]);
+  assert.ok(Date.now() - t0 < 2000, 'took ' + (Date.now() - t0) + ' ms');
+});
+
 test('ArchiveAnalysis: findTraversalEntries handles empty / null inputs', () => {
   assert.equal(ArchiveAnalysis.findTraversalEntries([]).length, 0);
   assert.equal(ArchiveAnalysis.findTraversalEntries(null).length, 0);

@@ -67,7 +67,8 @@ Object.assign(EncodedContentDetector.prototype, {
       return 'high';
 
     // Archives and documents
-    if (t.includes('zip') || t.includes('rar') || t.includes('ole') || t.includes('pdf'))
+    // (A gzip or zlib wrapper is not an archive: what it holds decides.)
+    if (/\bzip\b|rar|ole|pdf/.test(t))
       return 'medium';
 
     // IOCs found in decoded content

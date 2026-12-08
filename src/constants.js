@@ -25,6 +25,7 @@ const PARSER_LIMITS = Object.freeze({
                                              // together (MS-OVBA chunks can
                                              // amplify ~800×; real projects
                                              // are kilobytes).
+  MSI_CA_COMMAND_MAX:   64 * 1024,           // 64 KiB — an MSI custom action's command line, read and kept
   MAX_ENTRIES:          10_000,              // Max archive entries before truncation
                                              // (PER-archive cap — a single
                                              // ZIP / JAR / MSIX / 7z central
@@ -885,7 +886,10 @@ const EVTX_COLUMN_ORDER = Object.freeze([
 // Examples (assuming the caller's dotted-quad regex matched):
 //   • Filtered (< 4 digits):    `1.0.0`,  `0.0.0`,  `1.1.1`
 //   • Preserved (≥ 4 digits):   `8.8.8.8`, `1.1.1.1`, `9.9.9.9`, `8.8.4.4`,
-//                                `127.0.0.1`, `1.0.0.0` (collateral keep)
+//                                `127.0.0.1`
+//   • Filtered (three zero octets): `1.0.0.0`, `24.0.0.0`: a network's
+//     address, never a host's, and the shape of a product or assembly
+//     version (`version="1.0.0.0"`, a browser's brand list).
 //
 // Centralised here so the four extractors that share this guard cannot drift
 // independently — earlier copy-paste replication briefly used `< 5` which
@@ -895,7 +899,8 @@ const EVTX_COLUMN_ORDER = Object.freeze([
 // suffix is strong evidence of a network endpoint regardless of digit count.
 function looksLikeIpVersionString(ipPart) {
   if (!ipPart) return false;
-  return String(ipPart).replace(/\D/g, '').length < 4;
+  const s = String(ipPart);
+  return s.replace(/\D/g, '').length < 4 || /^\d{1,3}\.0\.0\.0$/.test(s);
 }
 
 // ── DER tail-junk stripper ────────────────────────────────────────────────────
@@ -1564,6 +1569,66 @@ function pushIOC(findings, opts) {
   // `extractInterestingStringsCore` (which runs tldts-free by design).
   if (opts.type === IOC.URL && !opts._noDomainSibling) {
     emitUrlSiblings(findings, sentinelProbe, bucket);
+  }
+  if (opts.type === IOC.UNC_PATH && !opts._noDomainSibling) {
+    emitUncHost(findings, sentinelProbe, bucket);
+  }
+}
+
+/**
+ * The server a UNC path (`\\host\share\…`, `//host/share`, the long form
+ * `\\?\UNC\host\share`) names: an `IOC.IP` for an address, else an
+ * `IOC.HOSTNAME` (with its registrable `IOC.DOMAIN` when tldts knows
+ * one). An `ipv6-literal.net` name and a bracketed `[fe80::1]` are the
+ * IPv6 address they spell; dotted numbers are read as Windows reads them
+ * (an octet with a leading 0 is octal: `\\192.168.001.010` is
+ * 192.168.1.8). Other device paths (`\\?\C:\`, `\\.\pipe`) name no
+ * server. A server written as one number (`\\0x7f000001`) and a NetBIOS
+ * name with `_` are left as they are.
+ */
+function emitUncHost(findings, path, bucket) {
+  const p = String(path || '');
+  const m = /^(?:\\\\|\/\/)(?:[?.][\\/]UNC[\\/])?(\[[0-9A-Fa-f:.%]{2,64}\]|[A-Za-z0-9][A-Za-z0-9.-]{0,252})(?=[\\/@:]|$)/.exec(p);
+  if (!m) return;
+  const host = m[1].replace(/\.$/, '');
+  const tgt = bucket || 'interestingStrings';
+  if (!Array.isArray(findings[tgt])) findings[tgt] = [];
+  const has = (type, v) => findings[tgt].some(e => e && e.type === type && String(e.url).toLowerCase() === v.toLowerCase());
+  const ip = (v, note) => {
+    if (!has(IOC.IP, v)) findings[tgt].push({ type: IOC.IP, url: v, severity: IOC_CANONICAL_SEVERITY[IOC.IP] || 'info', note: note || 'server of a UNC path' });
+  };
+  // IPv6: bracketed, or spelled as an ipv6-literal.net name (`-` for `:`,
+  // `s` before a zone id).
+  const v6 = host.startsWith('[') ? host.slice(1, -1)
+    : (/^([0-9a-f-]{2,45})(?:s[0-9a-z]{1,16})?\.ipv6-literal\.net$/i.exec(host) || [])[1];
+  if (v6 !== undefined) {
+    const a = String(v6).replace(/-/g, ':').replace(/%.*$/, '').toLowerCase();
+    const groups = a.split(':');
+    if (/^[0-9a-f:]+$/.test(a) && a.indexOf(':::') < 0 && (a.match(/::/g) || []).length <= 1 && groups.length >= 3 && groups.length <= 8
+      && groups.every(g => g.length <= 4)) ip(a, 'server of a UNC path (IPv6)');
+    return;
+  }
+  if (/^\d{1,4}(?:\.\d{1,4}){3}$/.test(host)) {
+    const parts = host.split('.');
+    // An octet with leading zeros: resolvers differ on it (octal for some,
+    // decimal for others), so no address is worked out. The server is
+    // listed as the file wrote it, and the note says why.
+    if (parts.some(o => o.length > 1 && o[0] === '0')) {
+      if (!has(IOC.HOSTNAME, host)) {
+        findings[tgt].push({ type: IOC.HOSTNAME, url: host, severity: IOC_CANONICAL_SEVERITY[IOC.HOSTNAME] || 'info',
+          note: 'server of a UNC path; an octet has leading zeros, which resolvers read differently (octal or decimal)' });
+      }
+      return;
+    }
+    if (parts.every(o => Number(o) <= 255)) ip(host);
+    return;
+  }
+  if (!has(IOC.HOSTNAME, host)) {
+    findings[tgt].push({ type: IOC.HOSTNAME, url: host, severity: IOC_CANONICAL_SEVERITY[IOC.HOSTNAME] || 'info', note: 'server of a UNC path' });
+  }
+  const h = host.indexOf('.') > 0 ? _parseUrlHost('http://' + host + '/') : null;
+  if (h && h.domain && !h.isIp && h.domain.toLowerCase() !== host.toLowerCase() && !has(IOC.DOMAIN, h.domain)) {
+    findings[tgt].push({ type: IOC.DOMAIN, url: h.domain, severity: IOC_CANONICAL_SEVERITY[IOC.DOMAIN] || 'info', note: 'derived from UNC path' });
   }
 }
 
