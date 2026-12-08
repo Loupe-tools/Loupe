@@ -472,7 +472,7 @@ test('the bytes, not the name, pick the analyser: text named as a program is rea
     assert.match(t, /`\/#text` \(File text, /, ext + ': a text body');
     assert.match(t, /URL `http:\/\/misnamed\.example\.test\/a`/, ext + ': its URL');
     const a = await madeText('loupe_artifact', 'plain.' + ext, body, { id: '/' });
-    assert.match(a, new RegExp('The name says an? [^`]+ \\(\\.' + ext + '\\), but the bytes are text, not that format: Loupe read them as text'), ext);
+    assert.match(a, new RegExp('The name says an? [^`]+ \\(\\.' + ext + '\\), but the bytes are text, not that format \\([^)]+\\): Loupe read them as text'), ext);
     assert.doesNotMatch(a, /Analysis incomplete/, ext);
   }
   // A direction-changing character in the name is a finding.
