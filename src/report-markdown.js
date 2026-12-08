@@ -302,10 +302,12 @@ const LoupeReportMarkdown = (() => {
   //   detail   files whose detail the report did not keep (verdict only);
   //   scan     contents scans that stopped or did not run;
   //   cut      bodies cut (the first part kept); gone: bodies not kept;
-  //   dropped  bodies the report left out to fit; none: files with no body;
+  //   dropped  bodies the report left out to fit; none: files with no body
+  //            (not an archive: what it holds is its files);
   //   rows     rows cut, by list (indicators, sweep, facts, detections,
   //            strings shortened).
   // Each list in report order.
+  const ARCHIVES = new Set(['zip', 'cab', 'rar', 'sevenz', 'iso']);
   function coverage(idx, id, deep) {
     const e = idx.byId.get(id);
     const out = { unread: [], cut: [], gone: [], none: [], notHeld: [], detail: [], dropped: [], rows: { indicators: [], sweep: [], facts: [], detections: [], strings: [] }, scan: [] };
@@ -319,7 +321,9 @@ const LoupeReportMarkdown = (() => {
         else if (b.length > text.length) out.cut.push({ id: b.id, kept: text.length, length: b.length });
       }
       const st = n.analysis ? n.analysis.status : null;
-      if (n.kind === 'file' && !n.bodies.length) out.none.push({ id: n.id, status: st });
+      // A file with no text body, unless it is an archive: what it holds
+      // is its files, each with a node of its own.
+      if (n.kind === 'file' && !n.bodies.length && !(n.format && ARCHIVES.has(n.format.id))) out.none.push({ id: n.id, status: st });
       if (n.kind === 'file' && (st === 'skipped' || st === 'pending')) out.unread.push({ id: n.id, status: st, why: n.analysis.why || null });
       const t = n.truncated;
       if (t) {

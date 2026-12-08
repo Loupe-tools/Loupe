@@ -131,7 +131,13 @@ test('a search names what it did not search; a read past the cut says so', { tim
   // No strings are held for a binary: "0 hits" is said of what was searched.
   const elf = await text('loupe_search', { path: 'elf/overlay-zip-elf', query: '/bin/sh' });
   assert.match(elf, /0 hits, in the text the report holds \(see Not searched\)\./);
-  assert.match(elf, /\*\*Not searched:\*\* 2 files whose text is not held here .*: `\/`, `\/\[ZIP archive at byte 926536\]`[.;]/);
+  assert.match(elf, /\*\*Not searched:\*\* 1 file whose text is not held here .*: `\/`[.;]/);
+  // An archive's content is its files: with each one's text held, nothing
+  // is said to be unsearched.
+  const H = require('../helpers/mcp-hostile.js');
+  const zs = await madeText('loupe_search', 'three.zip', H.manyMembers(3, 'plain member '), { query: 'member' });
+  assert.match(zs, /3 hits/);
+  assert.doesNotMatch(zs, /Not searched/);
   // A member whose text was not kept.
   const hulud = await text('loupe_search', { path: 'archives/sha1-hulud.zip', query: 'require' });
   assert.match(hulud, /\*\*Not searched:\*\*.*`\/bundle\.js`/);
