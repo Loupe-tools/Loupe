@@ -2,7 +2,7 @@
 
 Loupe is **fully offline** — no npm, no lockfile, no CDN. Every third-party
 JavaScript library is committed under [`vendor/`](vendor/) and inlined into
-[`docs/index.html`](docs/index.html) at build time.
+`docs/index.html` at build time.
 
 This file pins the **exact bytes** of each vendored library by SHA-256.
 Any upgrade must rotate the corresponding hash here, so every supply-chain
@@ -130,6 +130,6 @@ building, shipping, or merging.
 
 ## Adding or upgrading a library
 
-See [CONTRIBUTING.md § Adding or Upgrading a Vendored Library](CONTRIBUTING.md#adding-or-upgrading-a-vendored-library)
+See [CONTRIBUTING.md § Vendored library (new or upgrade)](wiki/dev/adding-things.md#vendored-library-new-or-upgrade)
 for the full recipe. The non-negotiable rule: a vendor change without a
 matching row update here (version + SHA-256) is a broken commit.

@@ -2504,6 +2504,61 @@ class PeRenderer {
    * Shared by render() (for the overlay drill-down card) and
    * analyzeForSecurity() (for risk escalation + SHA-256 metadata).
    */
+  // The certificate directory and the signature in it, as one reading
+  // for the verdict here and the listing of what the program carries
+  // (exe-contents.js). A table counts only at or after the end of the last
+  // section's raw data (`oStart`) and inside the file. The signature is
+  // its first entry when that is PKCS_SIGNED_DATA (type 2; the revision
+  // is not looked at, as the Authenticode reader does not), holds a DER
+  // SEQUENCE that starts with the SignedData OID and ends inside the
+  // entry, and the Authenticode reader got its certificates out of it
+  // (`pe.certificates`): `sig` is [start, end) of the entry's header and
+  // that SEQUENCE, with the zero padding after it up to the next 8-byte
+  // boundary. Every other byte past the sections (before the table,
+  // after the signature inside its entry, other entries, after the table)
+  // is not the signature. Returns null when there is no directory;
+  // { bad, start, end } saying what is wrong when there is no table or no
+  // signature in its first entry; else { start, end, sig }.
+  _certTableAt(pe, bytes, oStart) {
+    const dd = pe && pe.dataDirectories ? pe.dataDirectories[4] : null;
+    if (!dd || !(dd.rva > 0) || !(dd.size > 0)) return null;
+    const at = dd.rva >>> 0;
+    const end = at + (dd.size >>> 0);
+    if (at < oStart) return { bad: 'it points inside the program, before the end of its last section', start: at, end };
+    if (end > bytes.length) return { bad: 'it runs past the end of the file', start: at, end };
+    const len = dd.size >= 8 ? this._u32(bytes, at) : 0;
+    const type = dd.size >= 8 ? this._u16(bytes, at + 6) : 0;
+    if (len < 8 || len > dd.size || type !== 0x0002) {
+      return { bad: 'its first entry does not read as a WIN_CERTIFICATE holding a PKCS#7 signature', start: at, end };
+    }
+    // DER: a SEQUENCE (definite length, inside the entry), then the
+    // signedData OID (1.2.840.113549.1.7.2).
+    const body = at + 8;
+    const entryEnd = at + len;
+    const none = { bad: 'its first entry holds no PKCS#7 signature Loupe reads', start: at, end };
+    if (body + 2 > entryEnd || bytes[body] !== 0x30) return none;
+    let l = bytes[body + 1];
+    let hdr = 2;
+    if (l & 0x80) {
+      const k = l & 0x7f;
+      if (k < 1 || k > 4 || body + 2 + k > entryEnd) return none;
+      l = 0;
+      for (let i = 0; i < k; i++) l = l * 256 + bytes[body + 2 + i];
+      hdr += k;
+    }
+    const derEnd = body + hdr + l;
+    const OID = [0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02];
+    if (derEnd > entryEnd || body + hdr + OID.length > derEnd) return none;
+    for (let i = 0; i < OID.length; i++) if (bytes[body + hdr + i] !== OID[i]) return none;
+    if (!Array.isArray(pe.certificates) || !pe.certificates.length) return none;
+    // Zeros after it, to the entry's 8-byte boundary, are its padding;
+    // anything else there is not the signature.
+    const next = Math.min(end, at + ((len + 7) & ~7));
+    let zero = true;
+    for (let i = derEnd; i < next && zero; i++) if (bytes[i] !== 0) zero = false;
+    return { start: at, end, sig: [at, zero ? next : derEnd] };
+  }
+
   _computeOverlayStart(pe) {
     if (!pe || !Array.isArray(pe.sections) || pe.sections.length === 0) return 0;
     let end = 0;
@@ -4137,28 +4192,74 @@ class PeRenderer {
           const overlayMagic = BinaryOverlay.sniffMagic(overlayBytes.subarray(0, 32));
 
           const certDD = pe.dataDirectories[4];
-          const certStart = (certDD && certDD.rva > 0 && certDD.size > 0) ? certDD.rva : 0;
-          const certEnd = certStart ? (certStart + certDD.size) : 0;
-          const overlayIsJustAuthenticode = certStart > 0 && oStart === certStart && bytes.length === certEnd;
-          const overlayHasPostSignTail = certStart > 0 && bytes.length > certEnd && oStart <= certEnd;
+          // A certificate table counts only where one can be, and of it
+          // only the signature its first entry holds (`_certTableAt`); a
+          // directory that points elsewhere, or holds no signature, is
+          // said, and the overlay is judged as if there were none.
+          const certAt = this._certTableAt(pe, bytes, oStart);
+          if (certAt && certAt.bad) {
+            pushIOC(findings, {
+              type: IOC.PATTERN,
+              value: 'The certificate directory points at something that is not a certificate table',
+              severity: 'medium',
+              note: certAt.bad + ' (offset ' + certDD.rva + ', ' + certDD.size + ' bytes): its bytes are judged as overlay',
+              _noDomainSibling: true,
+            });
+          }
+          const sig = certAt && !certAt.bad ? certAt.sig : null;
+          const certEnd = sig ? certAt.end : 0;
+          // Past the sections and before the table's end, the bytes that
+          // are not the signature: before the table, after the signature
+          // in its entry, other entries. Judged as an overlay is.
+          const beside = sig ? [[oStart, sig[0]], [sig[1], certEnd]].filter(([s, e]) => e > s) : [];
+          const besideSize = beside.reduce((n, [s, e]) => n + e - s, 0);
+          const overlayIsJustAuthenticode = !!sig && !besideSize && bytes.length === certEnd;
+          const overlayHasPostSignTail = !!sig && bytes.length > certEnd;
 
           findings.metadata['Overlay Size'] = overlaySize.toLocaleString() + ' bytes';
           findings.metadata['Overlay Entropy'] = overlayEntropy.toFixed(3);
           if (overlayMagic) findings.metadata['Overlay Magic'] = overlayMagic.label;
+          if (besideSize) {
+            const part = new Uint8Array(besideSize);
+            let q = 0;
+            for (const [s, e] of beside) { part.set(bytes.subarray(s, e), q); q += e - s; }
+            const pct = (besideSize / Math.max(1, bytes.length)) * 100;
+            const ent = BinaryOverlay.shannonEntropy(part);
+            const magic = BinaryOverlay.sniffMagic(bytes.subarray(beside[0][0], Math.min(beside[0][1], beside[0][0] + 32)));
+            const where = beside.map(([s, e]) => (e - s).toLocaleString() + ' B at ' + s).join(', ');
+            if (pct > 10 && ent > 7.2 && !magic) {
+              _bumpRisk(`Large high-entropy data beside the Authenticode signature (${besideSize.toLocaleString()} B, ${pct.toFixed(1)}% of file, entropy ${ent.toFixed(2)}) with no recognised container magic — likely packed / encrypted payload`, 2, 'high', 'overlay');
+              pushIOC(findings, {
+                type: IOC.PATTERN,
+                value: `High-entropy overlay [T1027.002]`,
+                severity: 'high',
+                note: `Data past the sections that is not the signature (${where}), ${pct.toFixed(1)}%, entropy ${ent.toFixed(2)}, no recognised magic`,
+                _noDomainSibling: true,
+              });
+            } else if (magic) {
+              findings.metadata['Overlay Type'] = `${magic.label} beside the Authenticode signature`;
+            }
+          }
           if (overlayIsJustAuthenticode) {
             findings.metadata['Overlay Type'] = 'Authenticode signature (PKCS#7)';
           } else if (overlayHasPostSignTail) {
-            findings.metadata['Overlay Type'] = 'Post-signature tail (bytes appended after Authenticode blob)';
-            _bumpRisk(`Post-signature overlay — ${overlaySize.toLocaleString()} bytes appended *after* the Authenticode blob. Classic sign-then-staple tamper; the signature no longer covers these bytes.`, 4, 'critical', 'overlay');
+            // The overlay starts at or before the certificate table: the
+            // tail is what lies past the table's end, not the overlay.
+            const tail = bytes.subarray(certEnd, bytes.length);
+            const tailSize = tail.length;
+            const tailEntropy = BinaryOverlay.shannonEntropy(tail);
+            findings.metadata['Overlay Type'] = 'Post-signature tail: ' + tailSize.toLocaleString()
+              + ' bytes appended after the Authenticode blob (the overlay size counts the blob too)';
+            _bumpRisk(`Post-signature overlay — ${tailSize.toLocaleString()} bytes appended *after* the Authenticode blob. Classic sign-then-staple tamper; the signature no longer covers these bytes.`, 4, 'critical', 'overlay');
             pushIOC(findings, {
               type: IOC.PATTERN,
               value: `Post-signature overlay tail [T1553.002]`,
               severity: 'high',
-              note: `Bytes appended past the Authenticode signature (${overlaySize.toLocaleString()} B, entropy ${overlayEntropy.toFixed(2)})`,
+              note: `Bytes appended past the Authenticode signature (${tailSize.toLocaleString()} B, entropy ${tailEntropy.toFixed(2)})`,
               _noDomainSibling: true,
             });
-          } else if (!certStart) {
-            // No cert at all — judge the overlay on its own merits.
+          } else if (!sig) {
+            // No signature — judge the overlay on its own merits.
             const large = overlayPct > 10;
             const highEntropy = overlayEntropy > 7.2;
             const unrecognised = !overlayMagic;
@@ -4446,7 +4547,7 @@ class PeRenderer {
                 type: IOC.PATTERN,
                 value: `Embedded ${magic.label} payload [T1027.009]`,
                 severity: 'high',
-                note: `${magic.label} stashed in ${where} at file offset ${this._hex(L.fileOffset, 8)} (${L.size.toLocaleString()} B). Click the resource row to analyse it as a fresh file.`,
+                note: `${magic.label} stashed in ${where} at file offset ${this._hex(L.fileOffset, 8)} (${L.size.toLocaleString()} B)`,
                 _noDomainSibling: true,
               });
             } else if (ext && ARCHIVE_HINTS.has(ext) && inStashingSlot) {

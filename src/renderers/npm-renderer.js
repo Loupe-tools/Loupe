@@ -351,7 +351,17 @@ class NpmRenderer {
     if (parsed.kind === 'tarball') {
       md['Tarball Bytes'] = String(bytes.length);
       if (parsed.unpackedSize != null) md['Unpacked Size'] = String(parsed.unpackedSize);
-      if (parsed.tarEntries) md['File Count'] = String(parsed.tarEntries.filter(e => !e.dir).length);
+      if (parsed.tarEntries) {
+        // The count and the files listed inside agree, or say why not.
+        const files = parsed.tarEntries.filter(e => !e.dir);
+        const own = parsed.manifestPath || 'package/package.json';
+        const why = [];
+        if (files.some(e => e.path === own)) why.push('the manifest (' + own + ') is read as the package\'s own');
+        const empty = files.filter(e => !(e.size > 0)).length;
+        if (empty) why.push(empty + ' empty');
+        const listed = Array.isArray(f._innerFiles) ? f._innerFiles.length : 0;
+        md['File Count'] = String(files.length) + (listed !== files.length ? ' (' + listed + ' listed as files inside' + (why.length ? '; ' + why.join('; ') : '') + ')' : '');
+      }
       if (parsed.sha512Integrity) md['Tarball SHA-512'] = parsed.sha512Integrity;
     }
 
@@ -396,6 +406,10 @@ class NpmRenderer {
         url: `hook ${h.name}: ${h.cmd}`,
         severity: h.sev,
       };
+      // A pivot of the hook's finding, when there is one: `_restates`
+      // names it (src/report-model.js).
+      const said = this._hookText(h);
+      if (said) ref._restates = said;
       const needle = `"${h.name}"`;
       const loc = locate(needle);
       if (loc) { ref._highlightText = needle; ref._sourceOffset = loc.offset; ref._sourceLength = loc.length; }
@@ -574,13 +588,13 @@ class NpmRenderer {
       if (h.sev === 'critical') {
         risks.push({
           sev: 'critical',
-          msg: `⚠ ${h.name} runs a download/eval primitive: ${this._truncate(h.cmd, 120)}`,
+          msg: this._hookText(h),
           highlight: `"${h.name}"`,
         });
       } else if (h.sev === 'high') {
         risks.push({
           sev: 'high',
-          msg: `⚠ ${h.name} hook reaches the network or writes files: ${this._truncate(h.cmd, 120)}`,
+          msg: this._hookText(h),
           highlight: `"${h.name}"`,
         });
       } else if (h.sev === 'medium') {
@@ -1312,6 +1326,14 @@ class NpmRenderer {
     let bin = '';
     for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
     return typeof btoa === 'function' ? btoa(bin) : '';
+  }
+
+  // The finding for a critical or high lifecycle hook (null for others);
+  // the hook's pivot row restates it.
+  _hookText(h) {
+    if (h.sev === 'critical') return `⚠ ${h.name} runs a download/eval primitive: ${this._truncate(h.cmd, 120)}`;
+    if (h.sev === 'high') return `⚠ ${h.name} hook reaches the network or writes files: ${this._truncate(h.cmd, 120)}`;
+    return null;
   }
 
   _truncate(s, n) {

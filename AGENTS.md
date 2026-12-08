@@ -1,8 +1,8 @@
 # AGENTS.md — Loupe
 
 > Operating guide for AI/automation agents. Keep it short. `CONTRIBUTING.md`
-> wins when docs conflict; update this file in the same commit when
-> behaviour, gates, or build steps change.
+> and its pages (`wiki/dev/`) win when docs conflict; update this file in
+> the same commit when behaviour, gates, or build steps change.
 
 Loupe is a **single-file, 100% offline** browser-based static security
 analyser. The product is one HTML file (`docs/index.html` → `loupe.html` at
@@ -11,7 +11,8 @@ loader, no network at runtime.
 
 Other docs: `CONTRIBUTING.md` (developer detail), `SECURITY.md` (threat
 model, CSP, limits), `FEATURES.md` (formats), `tests/README.md` (test API,
-Playwright).
+Playwright). The first three are indexes: each section is a page under
+`wiki/` (`wiki/README.md` lists them all). Open the page, not the index.
 
 **Agents must…**
 - Search with the **fff** MCP server (local `.pi/mcp.json`, not committed)
@@ -24,8 +25,8 @@ Playwright).
   `.opencode/`, `.agents/`, `.clinerules`, `.pi/`.
 - Rotate the `VENDORED.md` hash in the same commit as any vendor change.
 - Commit, `git push`, open PRs, and merge without asking; none of these
-  ship anything (see Commands). **Never** run `release.yml` unless asked
-  to in the current session.
+  ship anything (see Commands). **Never** run `release.yml` without a
+  maintainer's yes to that release; say when one is due (see Releases).
 
 ---
 
@@ -36,7 +37,7 @@ src/
   app/                 App.prototype mixins; load order in scripts/build/js_sources.py matters.
   app/timeline/        Timeline route: a view of logs and tables, with no findings of its own
                        (app/app-timeline-verdict.js analyses the files it shows).
-  renderers/           Static `render(file, buf, app)` classes plus helpers.
+  renderers/           One class per format (`analyzeForSecurity()`, `render()`) plus helpers.
   decoders/            EncodedContentDetector mixins.
   codecs/              Decompressors (LZMA, LZMA2, BCJ / BCJ2 / Delta filters, xz,
                        bzip2, 7z folders; inflate.js wraps pako): pure, bounded pull
@@ -61,8 +62,8 @@ src/
                        analyzeForSecurity; runs the readers of what a program carries
                        (.NET, Python, AutoIt), lists resources, overlay and unmapped
                        bytes no reader claimed as files inside (`source` on each
-                       member); FEATURES.md says what is listed and what is
-                       not accounted byte by byte.
+                       member); its header says what is listed and what is not
+                       accounted byte by byte.
   exe-wrappers.js      ExeWrappers.identify: which wrapper a program is (installer, SFX,
                        packer, bundle, compiled script, toolchain) by where its structures
                        sit (pure); ExeContents writes the hits (`exeInfo.wrappers`), their
@@ -88,6 +89,7 @@ src/
   file-download.js     Sole blob-download helper.
 scripts/               Build, gates, test/fuzz/perf runners; make.py fronts them.
 tests/                 unit (node:test), e2e-fixtures + e2e-ui (Playwright), perf, fuzz.
+wiki/                  The reference, a page per topic: features/, security/, dev/.
 vendor/                Pinned third-party libs; hashes in VENDORED.md.
 examples/              Fixture corpus.
 ```
@@ -97,10 +99,10 @@ examples/              Fixture corpus.
 ## Commands
 
 ```bash
-python3 make.py                    # all pre-build gates → build → contract (~10 s)
-python3 make.py build contract     # quick re-verify after a src/ edit
+python3 make.py                    # all pre-build gates → build → contract (~30 s)
+LOUPE_SKIP_GATES=1 python3 make.py build contract   # quick re-verify after a src/ edit (~2 s, no gates)
 python3 make.py <gate>             # one gate; names are printed by the full run
-python3 make.py test               # gates → test build → unit → fuzz replay → e2e (~4 min)
+python3 make.py test               # gates → test build → unit → fuzz replay → e2e (~10 min)
 python3 make.py test-unit
 python3 scripts/run_tests_e2e.py tests/e2e-ui/workspace.spec.ts   # one spec
 python3 scripts/run_tests_e2e.py --grep "phishing"
@@ -129,7 +131,32 @@ CI (`.github/workflows/ci.yml`) runs the gates, build, ESLint, YARA lint,
 unit, and e2e on every PR (`.md`-only PRs skip it). It does not run on
 pushes to `main`. **Merging does not ship.** Releases and the Pages deploy
 happen only when someone runs `gh workflow run release.yml`, which re-runs
-CI on `main`, then signs, releases, and deploys. Actions are pinned by SHA.
+CI on `main`, then signs, releases, and deploys. A merge that changes
+`wiki/` does republish the docs to the Wiki tab (`wiki.yml`). Actions are
+pinned by SHA.
+
+---
+
+## Releases
+
+A release is a maintainer's decision. An agent says when one is due and,
+on a yes, runs it.
+
+- **Propose one** when `main` holds unreleased work a user would notice
+  (a finished feature, or several fixes), none of it half of something
+  still in an open PR, and its tests pass. Ask in the session, and on the
+  maintainer's phone where the harness can: the last release and its age
+  (`gh release view --json tagName,publishedAt`), what would ship in a
+  line each (`git log <tag>..origin/main --oneline`), and a yes / not yet
+  choice. No answer is not a yes.
+- **At most one release in 24 hours, and one proposal.** After a "not
+  yet", wait until the next day or until asked.
+- **The exception:** `main` fixes a hole in the released file that breaks
+  a promise of `SECURITY.md` (a file's script runs, a network request,
+  the CSP or sandbox bypassed, the MCP server reading outside `--root`).
+  Propose that release at once, whatever was released or asked that day.
+- A yes covers one `gh workflow run release.yml`, on `main` as it then
+  stands. Watch the run, check the released file, and report the tag.
 
 ---
 
@@ -149,7 +176,8 @@ CI on `main`, then signs, releases, and deploys. Actions are pinned by SHA.
 - `App` is one class extended by `src/app/app-*.js` via `extendApp({...})`;
   `TimelineView` by `src/app/timeline/*.js` via `extendTimelineView({...})`.
   Both throw on a name that is already defined.
-- Ingress: drop / picker / paste → `App._handleFiles` → `_loadFile` →
+- Ingress: drop / picker → `App._handleFiles` → `_loadFile` (a paste
+  calls `_loadFile` itself) →
   `_workspaceBeforeLoad` → Timeline route or `RenderRoute.run` → renderer →
   sidebar → auto-YARA.
 - Workspace: Open and drop add an entry and show it; ✕ hides the view and
@@ -214,8 +242,9 @@ CI on `main`, then signs, releases, and deploys. Actions are pinned by SHA.
   like a Timeline; a step's output opens in the analyser as a drill-down
   with the scratchpad as a nav frame (`state.scratch`). Operations are
   fixed transformations: never evaluate the text.
-- Renderers mutate `app.findings` / `app.currentResult` in place, fenced by
-  the render epoch.
+- A renderer returns its findings; its dispatch handler stores them on
+  `app.findings` and stamps `app.currentResult`. Both are written in
+  place, fenced by the render epoch.
 
 ---
 
@@ -239,7 +268,7 @@ CI on `main`, then signs, releases, and deploys. Actions are pinned by SHA.
    iframes via `SandboxPreview.create()`.**
 10. **No silent `catch {}` in the load chain**; use `App._reportNonFatal(where, err)`.
     Escape hatch: `// loupe-allow:silent-catch`.
-11. **Renderers finish under 30 s**; long loops poll `throwIfAborted(signal)`
+11. **Renderers finish under 30 s**; long loops poll `throwIfAborted()`
     amortised, not per byte.
 12. **The bytes say what a file is.** After detection use
     `app._formatIs(...)` / `currentResult.dispatchId`, never the file
@@ -263,20 +292,31 @@ capture the epoch at dispatch and drop replies from an older one.
 
 ```js
 class FooRenderer {
-  static render(file, arrayBuffer, app /* , opts */) {
+  // Always runs, also in the contents scan and the Node build.
+  // What it returns becomes app.findings.
+  analyzeForSecurity(buffer, fileName) {
+    const f = { risk: 'low', externalRefs: [], interestingStrings: [], metadata: {} };
+    pushIOC(f, { type: IOC.URL, value: 'https://example.invalid/' });
+    return f;
+  }
+  // Runs only when the file is shown.
+  render(buffer, fileName) {
     const docEl = document.createElement('div');
-    const findings = app.findings; // mutate in place
-    pushIOC(findings, { type: IOC.URL, value: 'https://example.invalid/' });
     docEl._rawText = lfNormalize('');
-    return docEl; // or { docEl, findings?, rawText?, binary?, navTitle?, analyzer? }
+    return docEl; // one HTMLElement
   }
 }
+// Its handler, a row of SPEC in src/renderer-dispatch-factory.js:
+//   { id: 'foo', Class: FooRenderer },   // awaitAnalyze / awaitRender for an async method
 ```
 
-Wire-up: renderer file; probe + class in `renderer-registry.js`; entry in
-`JS_FILES` (after the registry, before `app-core.js`);
-`PARSER_LIMITS.MAX_FILE_BYTES_BY_DISPATCH[id]`; viewer CSS; a producer in
-`report-facts.js` for its structured data; `FEATURES.md` + `README.md`. Async analyzers await all work before returning. Details:
+Wire-up: renderer file; entry in `APP_JS_FILES` (`scripts/build/js_sources.py`)
+before `src/renderer-registry.js`; probe + `className` in
+`renderer-registry.js`; a `SPEC` row (or a handler in `app-load.js`);
+`PARSER_LIMITS.MAX_FILE_BYTES_BY_DISPATCH[id]`;
+`python3 scripts/gen_dispatch_manifest.py`; viewer CSS; a producer in
+`report-facts.js` for its structured data; its page under `wiki/features/` (and a word in the `README.md` table for a new kind of
+file). Async analyzers await all work before returning. Details:
 `CONTRIBUTING.md § Renderer Contract`.
 
 ---
@@ -304,8 +344,30 @@ Wire-up: renderer file; probe + class in `renderer-registry.js`; entry in
 - Run `python3 make.py` before pushing; add `test-unit` / `test-e2e` for
   renderer or load-path changes.
 - Commit style: `feat|fix|perf|refactor|test|docs|chore|build|ci(area): …`.
-- User-visible changes update `FEATURES.md` + `README.md`; CSP / limits /
-  sandbox changes update `SECURITY.md`.
+- `README.md` is the front page: what Loupe is, what it opens, what it
+  finds and how to start, each in a line or two with a link to the
+  detail. A change adds to it only for a new kind of file or a headline
+  capability, and then a phrase or one sentence. How it works, caveats,
+  limits and lists of sub-formats go on a page under `wiki/`. No bullet,
+  paragraph, caption or table cell there runs past two sentences: the
+  `doc-size` gate fails one over 45 words, and the file over 13,500 bytes.
+- User-visible changes update their page under `wiki/features/`; CSP /
+  limits / sandbox changes theirs under `wiki/security/`; developer
+  detail goes under `wiki/dev/`. `FEATURES.md`, `SECURITY.md` and
+  `CONTRIBUTING.md` are indexes and do not grow: `doc-size` caps their
+  bytes (only the policy sections of `SECURITY.md` are written there). A
+  new page gets a line in `wiki/README.md` and an entry in its root
+  file's index; the `doc-links` gate checks every link and anchor.
+- A page under `wiki/` is written for a person to read
+  (`wiki/dev/writing-docs.md`): what the reader gets, in plain English,
+  as a table, bullets or a diagram before prose, one idea per cell or
+  bullet. A change adds a row or a bullet; it never appends caveats to a
+  cell. How the code does it, edge cases and the history of a fix stay in
+  code comments and tests. `doc-size` fails a cell, bullet or paragraph
+  over 50 words and a page over 12,000 bytes.
+- The repository's Wiki tab is generated from `wiki/` on each merge to
+  `main` (`scripts/publish_wiki.py`; the `doc-wiki` gate builds it).
+  **Never** edit it there: the next publish replaces it.
 - License is MPL-2.0; no GPL / LGPL / proprietary deps.
 - **Docs describe the code as it is today.** No "previously…", commit
   hashes, phase labels, or references to planning docs.
@@ -323,9 +385,10 @@ Wire-up: renderer file; probe + class in `renderer-registry.js`; entry in
   not read. Do not `escalateRisk` for it too.
 - `datetime.now()`, `os.walk` order, random IDs, or unsorted sets in the
   build → non-reproducible output.
-- Reordering `JS_FILES` / `CSS_FILES` / `YARA_FILES` without reading the
+- Reordering `EARLY_JS_FILES` / `APP_JS_FILES` / `CSS_FILES` / `YARA_FILES` without reading the
   comments next to them.
-- New dispatch id without `MAX_FILE_BYTES_BY_DISPATCH[id]` → 128 MiB default.
+- New dispatch id without a handler, a `MAX_FILE_BYTES_BY_DISPATCH[id]` row or
+  a manifest entry → the `dispatch-sync` gate fails.
 - Detections not mirrored into `externalRefs` as `IOC.PATTERN` → invisible
   to risk, Summary, STIX, MISP.
 - Deciding by `name.split('.').pop()` after the registry has run → a

@@ -346,7 +346,7 @@ test('a file Loupe could not read all of: marked incomplete in the report, never
   assert.ok(r1.root.detections.some(d => d.category === 'incomplete'));
   const md1 = MD.render(r1, {});
   assert.doesNotMatch(md1, /nothing Loupe checks for was found\./);
-  assert.doesNotMatch(md1, /LOW \(nothing found\)/);
+  assert.doesNotMatch(md1.replace(MD.CONVENTION, ''), /LOW \(nothing found\)/);
   assert.match(md1, /in what it could read, but it could not read all of this file/);
   assert.match(md1, /Analysis incomplete: the image could not be decoded \(cut short\)/);
   // Active format: medium, and the reason is the driver.
@@ -362,4 +362,264 @@ test('a file Loupe could not read all of: marked incomplete in the report, never
   const r3 = LoupeReport.build({ findings: zip, name: 'a.zip', format: { id: 'zip' } });
   assert.equal(r3.root.severity, 'medium');
   assert.match(MD.render(r3, {}), /a file inside could not be read/);
+});
+
+test('a verdict below its findings says why; findings are never "nothing found"', () => {
+  // The analyser rates the whole file low, with findings above it (an
+  // event log's notable events).
+  const log = { risk: 'low', externalRefs: [pattern('Event 4720: User account created', 'medium'),
+    pattern('Event 1100: Event logging service shut down', 'medium'), pattern('Event 4624: logons', 'info')], interestingStrings: [] };
+  const r1 = LoupeReport.build({ findings: log, name: 'security.evtx', format: { id: 'evtx' } });
+  assert.equal(r1.root.severity, 'low');
+  const md1 = MD.render(r1, {});
+  assert.doesNotMatch(md1, /nothing Loupe checks for was found/);
+  assert.match(md1, /\*\*Why:\*\* no finding raised the tier: the format's analyser rates the file low with its 2 medium findings, and no rule, decoded payload or file inside rates higher\. They are in the evidence below\./);
+  // The overview says where they are instead.
+  const head = MD.parts.firstScreen(r1, MD.parts.indexOf(r1), { findingsAt: 'Ask for `/`.' });
+  assert.match(head, /rates higher\. Ask for `\/`\./);
+  // A tier below its own high rows (an analyser that weighs evidence
+  // groups) says what the tier counts.
+  const ext = { risk: 'medium', externalRefs: [pattern('Broad host permission', 'high'), pattern('Exposed resources', 'medium')], interestingStrings: [] };
+  const md2 = MD.render(LoupeReport.build({ findings: ext, name: 'a.crx', format: { id: 'crx' } }), {});
+  assert.match(md2, /\*\*Verdict: MEDIUM\.\*\*/);
+  assert.match(md2, /The tier, MEDIUM, is below the high findings: the format's analyser weighs its own findings together, and no rule, decoded payload or file inside rates high\./);
+  // A tier that its rows reach says nothing of the kind.
+  const md3 = MD.render(LoupeReport.build({ findings: { risk: 'high', externalRefs: [pattern('Bad', 'high')], interestingStrings: [] }, name: 'b.crx', format: { id: 'crx' } }), {});
+  assert.doesNotMatch(md3, /is below the/);
+  // The words are defined once, in the reading convention.
+  for (const w of ['LOW (nothing found)', '(not fully read)', 'INFO', 'the format\'s own rating']) assert.ok(MD.CONVENTION.includes(w), w);
+  assert.match(MD.CONVENTION, /LOW \(nothing found\): no finding above info or indicator in it or anything it holds;/);
+});
+
+test('each reader is told what it can do: the page, the MCP tools, the command line', () => {
+  const zip = Object.assign({ risk: 'low', externalRefs: [], interestingStrings: [] }, inner([
+    { path: 'deep.zip', name: 'deep.zip', size: 5, status: 'skipped', why: 'depth', tier: 'low', reason: '', drivers: [] }]));
+  const r = LoupeReport.build({ findings: zip, name: 'a.zip', format: { id: 'zip' } });
+  const page = MD.render(r, {});
+  assert.match(page, /Open it to analyse it\./);
+  for (const reader of ['tools', 'cli']) {
+    const md = MD.render(r, { reader });
+    assert.doesNotMatch(md, /Open it to|Copy report as JSON/, reader);
+    assert.match(md, reader === 'tools' ? /they do not take files out of another/ : /extract it/, reader);
+    const tiny = MD.render(email(), { reader, budget: 1500 });
+    assert.doesNotMatch(tiny, /Copy report as JSON/, reader);
+  }
+  assert.match(MD.render(email(), { reader: 'tools', budget: 1500 }), /call again with a larger max_chars/);
+  assert.match(MD.render(email(), { reader: 'cli', budget: 1500 }), /raise --budget/);
+  const left = MD.render(email({ readmeRepeat: 400 }), { reader: 'tools', budget: 5000 });
+  assert.match(left, /## Left out\n\nFor want of space; loupe_artifact \(a node id\) and loupe_read \(a body id\) give it:/);
+});
+
+test('the reading convention names the lines Loupe writes inside a decoded layer', () => {
+  // The decoders mark code a call runs with comment lines of their own
+  // (src/decoders/*-obfuscation.js, cmd-eval.js); the convention says so,
+  // and that the file's decoded text can carry the same words.
+  assert.match(MD.CONVENTION, /Decoded text may hold Loupe's comment lines ending "\(decoded by Loupe\):", but the file can write them too\./);
+  assert.doesNotMatch(MD.CONVENTION, /\n/);
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const dir = path.join(__dirname, '..', '..', 'src', 'decoders');
+  let marks = 0;
+  for (const f of fs.readdirSync(dir)) {
+    const src = fs.readFileSync(path.join(dir, f), 'utf8');
+    for (const m of src.matchAll(/runs this code \(decoded by Loupe\)(.)/g)) {
+      marks++;
+      assert.equal(m[1], ':', f + ': the marker the convention names');
+      assert.ok(src.includes('end of '), f + ': and its end line');
+    }
+  }
+  assert.ok(marks >= 4, 'the decoders that write the marker');
+});
+
+test('the same reason once on the first screen and in a node: by structure, and counted', () => {
+  // The analyser's pivot row says which sentence it restates.
+  const sentence = 'Broad host permission: <all_urls> — reads every page';
+  const ext = { risk: 'medium', externalRefs: [pattern(sentence, 'high'), yara('Shared_Rule', 'medium', 'A rule the member matches too')],
+    interestingStrings: [ioc(IOC.PATTERN, 'host permission: <all_urls>', 'high', { _restates: sentence })] };
+  const mem = { risk: 'low', externalRefs: [yara('Shared_Rule', 'medium', 'A rule the member matches too')], interestingStrings: [] };
+  Object.assign(ext, inner([member('bg.js', mem)]));
+  const r = LoupeReport.build({ findings: ext, name: 'a.crx', format: { id: 'crx' } });
+  const md = MD.render(r, {});
+  const why = md.slice(md.indexOf('**Why**'), md.indexOf('## What is inside'));
+  assert.match(why, /`Broad host permission: <all_urls> — reads every page` — also listed as `Pattern: host permission: <all_urls>`/);
+  assert.equal((why.match(/- \*\*/g) || []).length, 2, why);
+  assert.match(why, /Shared_Rule\) — in Text `bg\.js`.* — this file's own bytes matched the rule too/);
+  assert.doesNotMatch(why, /more reason/);
+  const node = md.slice(md.indexOf('### MEDIUM · '));
+  assert.match(node, /`Broad host permission: <all_urls> — reads every page` — also listed as `host permission: <all_urls>`/);
+  assert.match(node, /YARA rule Shared_Rule matched this file's own bytes; the file inside `\/bg\.js` matched it too/);
+  // Without the analyser's word, a row that another row's text holds is
+  // its own row, whatever the text says.
+  const other = MD.render(LoupeReport.build({ findings: { risk: 'medium', externalRefs: [pattern('Exposed: abc', 'medium'), pattern('Exposed: abcdef long line', 'medium')], interestingStrings: [] }, name: 'b.crx', format: { id: 'crx' } }), {});
+  assert.match(other, /`Exposed: abc`/);
+});
+
+test('a row whose text another row holds is never left out, on the first screen or in the evidence', () => {
+  // Rows a file can word: each one's text inside another's, at every
+  // severity, plus the same row twice. Every row is written, or written
+  // into the row it repeats; every driver is a line, written into one, or
+  // counted in "and N more".
+  const texts = ['Service modification: Targets Windows Services registry keys',
+    'Suspicious registry key: HKLM\\X\\' + 'A'.repeat(420) + ' Targets Windows Services registry keys',
+    'Credential harvesting: <foreignObject> contains password input field',
+    'Script: /* <foreignObject> contains password input field */',
+    'permission: webRequest', 'permission: webRequestBlocking'];
+  for (const sevs of [['high', 'high', 'critical', 'critical', 'medium', 'medium'], ['critical', 'high', 'high', 'critical', 'high', 'medium']]) {
+    const refs = texts.map((t, i) => pattern(t, sevs[i])).concat([pattern(texts[0], sevs[0])]);
+    const r = LoupeReport.build({ findings: { risk: 'critical', externalRefs: refs, interestingStrings: [] }, name: 'x.reg', format: { id: 'reg' } });
+    for (const budget of [Infinity, 64000]) {
+      const md = MD.render(r, { budget });
+      const ev = md.slice(md.indexOf('## Evidence'));
+      for (const t of texts) assert.ok(ev.includes('`' + t.slice(0, 300)), t.slice(0, 60) + ' in the evidence');
+      assert.match(ev, /\(listed 2 times\)/);
+      const why = md.slice(md.indexOf('**Why**'), md.indexOf('## What is inside'));
+      const lines = (why.match(/^- \*\*/gm) || []).length;
+      const more = /and (\d+) more reasons?/.exec(why);
+      const twice = (why.match(/\(listed (\d+) times\)/g) || []).length;
+      assert.equal(lines + (more ? Number(more[1]) : 0) + twice, r.root.verdict.driverCount, why);
+    }
+  }
+});
+
+test('a character position counts from 0, in the body\'s own characters, line breaks as the file wrote them', () => {
+  // A body with CR LF line ends and an emoji where the cut would fall.
+  const body = ('line one\r\nline two \u{1F600}\r\n').repeat(400);
+  const r = email({ body });
+  for (const budget of [6000, 9000, 14000]) {
+    const md = MD.render(r, { budget });
+    const head = /\*\*File data: Message text\*\* `\/#body`, [\d,]+ characters; the first ([\d,]+) shown\n\n(`{3,})text\n([\s\S]*?)\n\2\n/.exec(md);
+    if (!head) continue;
+    const n = Number(head[1].replace(/,/g, ''));
+    assert.match(md, new RegExp('body `/#body` from character ' + head[1] + ' \\('));
+    assert.equal(head[3], body.slice(0, n).replace(/\r\n/g, '\n').replace(/\n$/, ''), 'the shown text is the body\'s first ' + n + ' characters');
+    const c = body.charCodeAt(n - 1);
+    assert.ok(c < 0xD800 || c > 0xDBFF, 'not between the halves of a pair');
+    return;
+  }
+  assert.fail('no budget cut the body');
+});
+
+test('"nothing found" is never said over a finding anywhere in the tree, or over files not analysed', () => {
+  const { nothingFoundProblems } = require('../helpers/first-screen.js');
+  // A member its analyser rates low with medium findings (an event log).
+  const log = { risk: 'low', externalRefs: [pattern('Audit log cleared', 'medium'), pattern('Account created', 'medium')], interestingStrings: [] };
+  const tar = Object.assign({ risk: 'low', externalRefs: [], interestingStrings: [] }, inner([member('a.evtx', log)]));
+  const r = LoupeReport.build({ findings: tar, name: 'x.tar', format: { id: 'tar' } });
+  for (const reader of ['page', 'tools', 'cli']) {
+    for (const budget of [2000, 64000]) {
+      const md = MD.render(r, { reader, budget });
+      assert.match(md, /\*\*Why:\*\* no finding raised the tier: the files inside hold 2 medium findings \(in `\/a\.evtx`\)/, reader);
+      assert.deepEqual(nothingFoundProblems(r, md), [], reader + ' ' + budget);
+      assert.doesNotMatch(md, /\*\*LOW \(nothing found\)\*\* PDF|^- \*\*LOW \(nothing found\)\*\* .*`\/`$/m);
+    }
+  }
+  // A scan that stopped at its limit, nothing found in what it analysed.
+  const many = Object.assign({ risk: 'low', externalRefs: [], interestingStrings: [] }, inner([member('a.txt', { risk: 'low', externalRefs: [], interestingStrings: [] })]));
+  many.inner.limit = 'files';
+  const r2 = LoupeReport.build({ findings: many, name: 'many.zip', format: { id: 'zip' } });
+  const md2 = MD.render(r2, {});
+  assert.match(md2, /\*\*Why:\*\* nothing Loupe checks for was found in what it analysed, but not all of it was analysed: the contents scan stopped at its files limit\./);
+  assert.deepEqual(nothingFoundProblems(r2, md2), []);
+});
+
+test('a file whose detail the report did not keep is never "nothing found", and the first screen counts it', () => {
+  const { nothingFoundProblems, treeProblems } = require('../helpers/first-screen.js');
+  // Clean members whose facts fill the report, then notes each holding a
+  // medium UNC path and a URL: fitting the report drops the notes' detail
+  // first (least severe, last listed), so their indicators are gone from
+  // it and only `truncated.detail` says so.
+  const bulk = () => {
+    const metadata = {};
+    for (let i = 0; i < 40; i++) metadata['Symbol ' + i] = 'sym_' + 'x'.repeat(300) + i;
+    return { risk: 'low', externalRefs: [], interestingStrings: [], metadata };
+  };
+  const note = (i) => ({ risk: 'low', externalRefs: [], metadata: {},
+    interestingStrings: [ioc(IOC.UNC_PATH, '\\\\evil' + i + '-host\\share\\a.exe', 'medium'), ioc(IOC.URL, 'http://evil' + i + '.example/x')] });
+  const items = [];
+  for (let i = 0; i < 12; i++) items.push(member('blob' + String(i).padStart(3, '0') + '.dat', bulk()));
+  for (let i = 0; i < 5; i++) items.push(member('zz-note' + i + '.txt', note(i)));
+  const zip = Object.assign({ risk: 'low', externalRefs: [], interestingStrings: [], metadata: {} }, inner(items));
+  const full = LoupeReport.build({ findings: zip, name: 'fill.zip', format: { id: 'zip' } });
+  const size = JSON.stringify(full).length;
+  const r = LoupeReport.build({ findings: zip, name: 'fill.zip', format: { id: 'zip' } }, { limits: { bytes: Math.floor(size * 0.8) } });
+  const gone = r.root.children.filter(c => c.truncated && c.truncated.detail).map(c => c.id);
+  assert.ok(gone.includes('/zz-note0.txt') && gone.includes('/zz-note4.txt'), 'the notes lost their detail: ' + gone.join(' '));
+  assert.ok(!r.root.children.some(c => c.indicators.some(x => /evil/.test(x.value))), 'their indicators are not in the cut report');
+  for (const reader of ['page', 'tools', 'cli']) {
+    for (const budget of [2000, 4000, 64000]) {
+      const md = MD.render(r, { reader, budget });
+      const label = reader + ' ' + budget;
+      assert.deepEqual(nothingFoundProblems(r, md), [], label);
+      assert.deepEqual(treeProblems(r, md), [], label);
+      assert.doesNotMatch(md, /nothing Loupe checks for was found\./, label);
+      assert.match(md, new RegExp('the report did not keep the detail of ' + gone.length + ' files inside'), label);
+      assert.doesNotMatch(md, /more with nothing above low: [^\n]*Text/, label + ': the notes are not folded as clean');
+    }
+  }
+  const md = MD.render(r, { budget: 64000 });
+  assert.match(md, /\*\*LOW \(detail not kept\)\*\* Text `zz-note0\.txt`/);
+
+  // Members whose own artifact counts indicators it cut, then lost their
+  // detail too: each is tagged for it, never LOW (nothing found).
+  const many = (i) => {
+    const xs = [];
+    for (let k = 0; k < 400; k++) xs.push(ioc(IOC.URL, 'http://h' + i + '-' + k + '.example/p?q=' + k));
+    return { risk: 'low', externalRefs: [], interestingStrings: xs, metadata: {} };
+  };
+  const items2 = [];
+  for (let i = 0; i < 20; i++) items2.push(member('m' + String(i).padStart(3, '0') + '.txt', many(i)));
+  const zip2 = Object.assign({ risk: 'low', externalRefs: [], interestingStrings: [], metadata: {} }, inner(items2));
+  const size2 = JSON.stringify(LoupeReport.build({ findings: zip2, name: 'm.zip', format: { id: 'zip' } })).length;
+  const r2 = LoupeReport.build({ findings: zip2, name: 'm.zip', format: { id: 'zip' } }, { limits: { bytes: Math.floor(size2 * 0.5) } });
+  const gone2 = r2.root.children.filter(c => c.truncated && c.truncated.detail);
+  assert.ok(gone2.length >= 5, gone2.length + ' lost their detail');
+  for (const budget of [2000, 4000, 64000]) {
+    const md2 = MD.render(r2, { reader: 'tools', budget });
+    assert.deepEqual(treeProblems(r2, md2), [], String(budget));
+    assert.deepEqual(nothingFoundProblems(r2, md2), [], String(budget));
+  }
+  assert.doesNotMatch(MD.render(r2, { budget: 200000 }), /\*\*LOW \(nothing found\)\*\* Text `m0/);
+});
+
+test('a file not analysed counts as flagged: never folded as "none of them flagged", and the first screen says how many and why', () => {
+  // A medium container, many clean files, and two files nested too deep.
+  const clean = { risk: 'low', externalRefs: [], interestingStrings: [] };
+  const items = [];
+  for (let i = 0; i < 60; i++) items.push(member('d/f' + String(i).padStart(3, '0') + '.txt', clean));
+  items.push({ path: 'deep/z0.zip', name: 'z0.zip', size: 500, status: 'skipped', why: 'depth' });
+  items.push({ path: 'deep/a0.txt', name: 'a0.txt', size: 27, status: 'skipped', why: 'depth' });
+  const zip = Object.assign({ risk: 'medium', externalRefs: [pattern('Nested archive(s): z0.zip', 'medium')], interestingStrings: [] }, inner(items));
+  const r = LoupeReport.build({ findings: zip, name: 'mid.zip', size: 40000, format: { id: 'zip' } });
+  for (const reader of ['page', 'tools', 'cli']) {
+    for (const budget of [2000, 3000, 4000, 64000]) {
+      const md = MD.render(r, { reader, budget });
+      const first = md.slice(0, md.indexOf('## What is inside'));
+      assert.match(first, /Not all of it was analysed: 2 files inside were not analysed \(nested too deep\)\./, reader + ' ' + budget);
+      assert.doesNotMatch(md, /none of them flagged/, reader + ' ' + budget);
+      // Each is listed, or counted as not analysed.
+      const listed = (md.match(/\*\*not analysed[^*]*\*\* File `deep\/(z0\.zip|a0\.txt)`/g) || []).length;
+      const counted = /(?:not listed for want of space|artifacts inside) \([^)]*\b(\d+) not analysed\)/.exec(md);
+      assert.equal(listed + (counted ? Number(counted[1]) : 0), 2, reader + ' ' + budget + '\n' + md.slice(md.indexOf('## What is inside'), md.indexOf('## What is inside') + 1500));
+      assert.doesNotMatch(md, /more with nothing above low: [^\n]*deep/);
+    }
+  }
+});
+
+test('cutLine: a line cut to any room leaves no code span open, and its time is linear', () => {
+  const cutLine = MD.parts.cutLine;
+  const pieces = ['PWNED`', '``PWNED', 'a`b``c```d', ' PWNED ', 'PWNED\\', '\u{1F600}PWNED', '`'];
+  const line = 'Reason one. Ids: ' + pieces.map(p => MD.code(p + 'x'.repeat(30))).join(', ') + ' and \\`plain\\` text ' + MD.code('PWNED'.repeat(80)) + '.';
+  for (let room = 1; room <= line.length + 2; room++) {
+    const t = cutLine(line, room);
+    assert.ok(t.length <= room, room + ': ' + t.length);
+    const own = MD.segments(t).filter(s => s.who === 'loupe').map(s => s.text).join('');
+    assert.ok(!own.includes('PWNED'), room + ': file text outside its span: ' + t);
+    if (room >= 12) assert.ok(t.startsWith('Reason one.') || room < 12, room);
+  }
+  // Runs of backticks that never close, and many spans: one pass.
+  for (const big of ['`'.repeat(1) + ' `` '.repeat(60000), '\\`'.repeat(100000), MD.code('x').repeat(40000)]) {
+    const t0 = process.hrtime.bigint();
+    cutLine(big, big.length - 10);
+    assert.ok(Number(process.hrtime.bigint() - t0) / 1e6 < 2000, 'linear');
+  }
 });

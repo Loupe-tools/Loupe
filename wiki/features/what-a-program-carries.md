@@ -1,0 +1,98 @@
+# What a program carries (PE / ELF / Mach-O)
+
+[Loupe wiki](../README.md) › [FEATURES.md](../../FEATURES.md)
+
+Native binaries (PE / ELF / Mach-O), in 3 pages: [Native binaries (PE / ELF / Mach-O)](native-binaries.md) · **What a program carries** · [.NET, Python, AutoIt and Go programs](dotnet-python-autoit-go.md)
+
+A program can carry other files: an installer holds what it installs, a dropper holds its payload. Loupe lists each one as a file inside the program and analyses it on its own, so it gets its own verdict.
+
+```mermaid
+flowchart LR
+  P["A program"]
+  P --> R["Resources"]
+  P --> O["Overlay"]
+  P --> G["Gaps"]
+  P --> S["Other builds"]
+  P --> K["Packer files"]
+  R --> F["Files inside"]
+  O --> F
+  G --> F
+  S --> F
+  K --> F
+  F --> V["A verdict<br/>for each"]
+```
+
+## Where Loupe looks
+
+| Place | Programs | What is listed |
+|---|---|---|
+| **Resources**: data a Windows program stores in itself | PE | A resource that is a file: a recognised format, text, or a large block of data |
+| **Overlay**: bytes past the end of the program | PE, ELF, Mach-O | Each piece that is not padding |
+| **Gaps**: bytes inside the program that no header, section, segment or table covers | PE, ELF, Mach-O | Each piece that is not zeros or padding |
+| **Other builds**: a universal Mach-O holds several builds in one file | Mach-O | The other architectures' builds, and the bytes between and after the builds |
+| **Packer files**: what a packer or runtime added | PE; packed Python also ELF and Mach-O | The files of a .NET program, a packed Python program or a compiled AutoIt script: see [their page](dotnet-python-autoit-go.md) |
+
+Bytes a packer's reader did not read are not lost: they are listed like any other bytes in the overlay or a resource.
+
+## What you see
+
+- **📦 Files inside** card in the program's view: a row for each file found in the resources, the overlay and the gaps. Click a row to open the file.
+- **A verdict on each row**, once the background analysis reaches that file.
+- **Where each one is**: a table in the card with each file's offset, size and what it is (a format, text, or data with its entropy).
+- **Files from a packer or runtime** are in that reader's own card.
+- **The resource table** of a PE keeps its own click-to-open rows.
+- **The report** names every file under the program, where it came from, and what was not listed.
+
+A file's path says where its bytes came from:
+
+| Path | Where the bytes are |
+|---|---|
+| `[resource] RCDATA/CABINET` | A resource, by its type and name |
+| `[overlay]` | Past the end of the program (`[overlay at byte …]` when there are several pieces) |
+| `[unmapped at byte …]` | In a gap inside the program |
+| `[slice] ARM64 (AArch64)` | Another architecture's build in a universal Mach-O |
+
+- A file is analysed by its bytes. A resource's name never decides how.
+- An archive opens as an archive: a cabinet in `[resource] RCDATA/CABINET` shows the files it holds.
+
+## What is not listed
+
+Parts of the program that are not files:
+
+- Icons, cursors, bitmaps, dialogs, menus, string tables, fonts and version info, unless one holds a program, an archive, a document, another clearly recognised format, or ASCII or UTF-8 text.
+- The XML manifest, and structures Windows itself reads from a resource (MUI configuration, event manifests, type libraries).
+- A signature Loupe reads (Authenticode, a Mach-O code signature), and a COFF symbol table.
+- Short text, small data with no recognised format, zeros and padding.
+
+Bytes Loupe does not cut into files:
+
+- The inside of a section the program maps: its code and data.
+- The inside of an archive's own records, and of a signature Loupe reads.
+- The inside of a listed file: it is analysed as one file from its first byte.
+
+These bytes are not skipped. The [YARA rules](cross-cutting-analysis.md) and the [decoders](deobfuscation.md) that run over the whole program still read them.
+
+**What is not listed is said.** The card has a **Not listed, and why** table, and the report has the same. Zeros inside the program are skipped without a row.
+
+## How it is rated
+
+Every file inside has its own verdict, and the program is rated at least as high as its worst one (see [Looks inside containers](cross-cutting-analysis.md)).
+
+| What is found | Rating |
+|---|---|
+| A PE, ELF or Mach-O in a resource that is not an interface resource | High, ATT&CK T1027.009 |
+| An archive in an RCDATA, HTML, manifest or named-type resource | Medium, T1027.009 |
+| Large high-entropy data with no recognised format in such a resource | Medium, T1027.002 |
+| Data added after the Authenticode signature, inside its certificate table | Listed as a file, and medium: the signature stays valid |
+| A PE certificate directory that points at no certificate table (inside the program, past the file's end, or at bytes that are no PKCS#7 signature) | Medium, and its bytes are judged as overlay |
+| An archive in a resource, the overlay or a gap, or the zip a py2exe program keeps its modules in | By what its files do, not by their names |
+| Any other ZIP appended to the program | As the archive any ZIP tool opens, file names included |
+| Overlay or gap bytes that are no recognised format | The program's own data: the rule for an executable hidden inside another kind of file does not apply |
+
+The overlay as a whole has a card and flags of its own: see [Overlay drill-down](native-binaries.md).
+
+## Limits
+
+- Loupe caps how many files it lists and how large a file it analyses. At a cap, the card and the findings say what was left out: see [Limits on what is read from programs](../security/program-reader-limits.md).
+- A file too large to analyse is still listed, and a click opens it.
+- Programs, scripts and documents are analysed first, then archives, then other recognised formats, then plain data.

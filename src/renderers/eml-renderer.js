@@ -811,10 +811,46 @@ class EmlRenderer {
     let m = headerVal.match(/filename\*\s*=[^']{0,64}'[^']{0,64}'([^;\s"]+)/i);
     if (m) return decodeURIComponent(m[1]);
     m = headerVal.match(/filename\s*=\s*"?([^";\n]+)"?/i);
-    if (m) return m[1].trim();
+    if (m) return EmlRenderer.decodeWords(m[1].trim());
     m = headerVal.match(/name\s*=\s*"?([^";\n]+)"?/i);
-    if (m) return m[1].trim();
+    if (m) return EmlRenderer.decodeWords(m[1].trim());
     return null;
+  }
+
+  // RFC 2047 encoded-words in a name (`=?UTF-8?B?…?=`, `=?UTF-8?Q?…?=`),
+  // as mail clients show it: each decoded in its charset (UTF-8 when the
+  // charset is unknown), the blanks between two of them dropped. The
+  // first 4,096 characters, so a hostile header costs little; a name
+  // without `=?` is returned as it is.
+  static decodeWords(raw) {
+    const s = String(raw || '');
+    if (s.indexOf('=?') < 0) return s;
+    const src = s.slice(0, 4096);
+    const bytesOf = (enc, text) => {
+      if (enc === 'B') {
+        let t = text.replace(/[^A-Za-z0-9+/]/g, '');
+        if (t.length % 4 === 1) t = t.slice(0, -1);
+        while (t.length % 4) t += '=';
+        const bin = atob(t);
+        return Uint8Array.from(bin, c => c.charCodeAt(0));
+      }
+      const out = [];
+      for (let i = 0; i < text.length; i++) {
+        const c = text[i];
+        if (c === '_') out.push(0x20);
+        else if (c === '=' && /^[0-9A-Fa-f]{2}$/.test(text.slice(i + 1, i + 3))) { out.push(parseInt(text.slice(i + 1, i + 3), 16)); i += 2; } else out.push(c.charCodeAt(0) & 0xFF);
+      }
+      return Uint8Array.from(out);
+    };
+    const dec = (charset, bytes) => {
+      try { return new TextDecoder(charset.replace(/\*.*$/, ''), { fatal: false }).decode(bytes); } catch (_) { // loupe-allow:silent-catch — an unknown charset reads as UTF-8
+        return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+      }
+    };
+    const out = src.replace(/=\?([^?\s]{1,40})\?([BbQq])\?([^?\s]{0,2000})\?=(?:[ \t\r\n]+(?==\?))?/g, (w, charset, enc, text) => {
+      try { return dec(charset, bytesOf(enc.toUpperCase(), text)); } catch (_) { return w; } // loupe-allow:silent-catch — a word that does not decode stays as written
+    });
+    return out + s.slice(4096);
   }
 
   _decodeBody(body, cte) {

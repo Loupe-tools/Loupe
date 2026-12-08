@@ -188,7 +188,7 @@ const LoupeReport = (() => {
     if (typeof FileFormat !== 'undefined') {
       const ext = FileFormat.ext(name || '');
       if (SYNTHETIC[id] && FileFormat.FORMAT_LABEL[id]) label = FileFormat.FORMAT_LABEL[id];
-      else if (ext && FileFormat.EXT_LABEL[ext]) label = FileFormat.EXT_LABEL[ext];
+      else if (ext && FileFormat.EXT_LABEL[ext] && !(FileFormat.disagrees && FileFormat.disagrees(ext, id))) label = FileFormat.EXT_LABEL[ext];
       else if (tag && FileFormat.FORMAT_LABEL[tag]) label = FileFormat.FORMAT_LABEL[tag];
       else if (id && FileFormat.FORMAT_LABEL[id]) label = FileFormat.FORMAT_LABEL[id];
     }
@@ -251,7 +251,7 @@ const LoupeReport = (() => {
   function detectionRow(ctx, r, from) {
     const yara = r.type === IOC.YARA;
     const value = r.url != null ? r.url : r.value;
-    return {
+    const row = {
       type: r.type,
       severity: sev(r.severity),
       rule: yara ? clip(ctx, r._yaraRuleName || r.ruleName || null) : null,
@@ -262,6 +262,12 @@ const LoupeReport = (() => {
       note: clip(ctx, r.note || null),
       from: from || null,
     };
+    // A pivot row the analyser made of one of its findings (a host
+    // permission beside the sentence about it): the finding's text, which
+    // the Summary may let it stand for. Only the analyser says so; text
+    // that merely contains another row's never does.
+    if (!yara && typeof r._restates === 'string' && r._restates) row.restates = clip(ctx, r._restates);
+    return row;
   }
 
   function indicatorRow(ctx, r, from) {
@@ -345,7 +351,7 @@ const LoupeReport = (() => {
 
   // A group from src/report-facts.js.
   function specGroup(ctx, g) {
-    const o = { keys: g.keys === 'file' ? 'file' : 'loupe', detail: !!g.detail };
+    const o = { keys: g.keys === 'file' || g.keys === 'mixed' ? g.keys : 'loupe', detail: !!g.detail };
     const title = clip(ctx, g.title);
     if (g.kind === 'fields') return fieldsGroup(ctx, g.key, title, g.pairs || [], o);
     if (g.kind === 'table') return columnsGroup(ctx, g.key, title, g.columns || [], g.rows || [], o);
@@ -644,6 +650,8 @@ const LoupeReport = (() => {
     d.path = inp.path != null ? clip(ctx, inp.path) : null;
     const fmt = inp.format || {};
     d.format = formatOf(inp.name, fmt.id || null, fmt.tag || null);
+    // The plain-text reader took bytes that are not text: data.
+    if (d.format && d.format.id === 'plaintext' && f.binaryData === true) d.format.label = 'Binary data';
     if (d.format) d.label = d.format.label;
     d.size = num(inp.size);
     d.hashes = hashesOf(inp.hashes);
@@ -766,10 +774,13 @@ const LoupeReport = (() => {
     const top = fieldsGroup(ctx, 'findings', 'Details', TOP_FACTS.map(([k, label]) => [label, f[k]]));
     if (top) facts.push(top);
     // A native binary's scored reasons (the verdict band's "why").
-    const reasons = (Array.isArray(f.riskReasons) ? f.riskReasons : []).filter(isPlain)
-      .map(r => [r.label, r.severity || null, r.category || null, num(r.delta)]);
-    if (reasons.length) {
-      const g = columnsGroup(ctx, 'riskReasons', 'Risk reasons', ['Reason', 'Severity', 'Category', 'Score'], reasons);
+    // A column no row fills (a reason given with its tier has no score
+    // and no category) is left out.
+    const reasonRows = (Array.isArray(f.riskReasons) ? f.riskReasons : []).filter(isPlain);
+    if (reasonRows.length) {
+      const cols = [['Reason', r => r.label], ['Severity', r => r.severity || null], ['Category', r => r.category || null], ['Score', r => num(r.delta)]]
+        .filter(([name, get], i) => i < 2 || reasonRows.some(r => { const v = get(r); return v != null && v !== 0; }));
+      const g = columnsGroup(ctx, 'riskReasons', 'Risk reasons', cols.map(c => c[0]), reasonRows.map(r => cols.map(c => c[1](r))));
       if (g) facts.push(g);
     }
     for (const g of known.groups) {

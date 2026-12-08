@@ -64,7 +64,8 @@ const _UNRESOLVED_SENTINEL_RE = /\u27E8[^\u27E8\u27E9]{0,256}\u27E9/;
 
 function looksLikeIpVersionString(ipPart) {
   if (!ipPart) return false;
-  return String(ipPart).replace(/\D/g, '').length < 4;
+  const s = String(ipPart);
+  return s.replace(/\D/g, '').length < 4 || /^\d{1,3}\.0\.0\.0$/.test(s);
 }
 
 function stripDerTail(s) {

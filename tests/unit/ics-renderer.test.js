@@ -114,3 +114,21 @@ test('ics: benign invite without URLs stays low risk', () => {
   const urls = f.externalRefs.filter(x => x.type === IOC.URL);
   assert.equal(urls.length, 0);
 });
+test('ics: an escape is not part of a URL; organizer and attendees are email indicators', () => {
+  const ics = ICS_HEAD
+    + 'BEGIN:VEVENT\r\n'
+    + 'ORGANIZER;CN=IT:mailto:servicedesk@northwind.example\r\n'
+    + 'ATTENDEE;CN=AP:mailto:ap@contoso.example\r\n'
+    + 'ATTENDEE;CN=X:mailto:not an address\r\n'
+    + 'DESCRIPTION:Confirm\\nbefore: https://login.example.invalid/owa/auth/verify.aspx\\n\r\n'
+    + ' The link opens in your browser.\r\n'
+    + 'END:VEVENT\r\n'
+    + ICS_TAIL;
+  const f = new IcsRenderer().analyzeForSecurity(bufFor(ics), 'invite.ics');
+  const all = (f.externalRefs || []).concat(f.interestingStrings || []);
+  const urls = all.filter(x => x.type === IOC.URL).map(x => x.url);
+  assert.ok(urls.includes('https://login.example.invalid/owa/auth/verify.aspx'), JSON.stringify(urls));
+  assert.ok(!urls.some(u => u.includes('\\')), JSON.stringify(urls));
+  const mails = JSON.parse(JSON.stringify(all.filter(x => x.type === IOC.EMAIL).map(x => x.url + ' ' + x.note).sort()));
+  assert.deepEqual(mails, ['ap@contoso.example ICS attendee', 'servicedesk@northwind.example ICS organizer']);
+});

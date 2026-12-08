@@ -196,8 +196,16 @@ const RenderRoute = {
     const bytes = new Uint8Array(buffer);
     if (!ZipRecover.mayHold(bytes)) return null;
     const pk0 = bytes[0] === 0x50 && bytes[1] === 0x4B;
-    // A CRX: its renderer reads the ZIP behind its header.
-    if (decision && decision.id === 'browserext' && !pk0) return null;
+    // A CRX: its renderer reads the ZIP behind its header; only the names
+    // are read here.
+    if (decision && decision.id === 'browserext' && !pk0) {
+      let crx = null;
+      try { crx = ZipRecover.read(bytes); } catch (e) {
+        if (typeof app._reportNonFatal === 'function') app._reportNonFatal('zip-recover', e, { silent: true });
+      }
+      const slips = crx ? RenderRoute._zipSlips(crx) : [];
+      return slips.length ? { buffer: null, rows: [], members: [], incomplete: [], slips } : null;
+    }
     const viaMagic = !!(decision && decision.via === 'magic');
     // Another format first: a program or a document with an archive
     // appended, or any other format the bytes are (a RAR, a 7-Zip or
@@ -224,6 +232,11 @@ const RenderRoute = {
     // After a program's archive: its signature, which the program's own
     // analysis reads.
     const out = { buffer: null, rows: res.issues.filter(r => !(onTop && r.key === 'trailing')), members: [], incomplete: [] };
+    // Names that escape the folder they unpack into, as the archive wrote
+    // them, for an analyser that reads the file through a ZIP library
+    // (`_applyZip`). An archive appended to another format is a member,
+    // analysed as a ZIP of its own.
+    out.slips = onTop ? [] : RenderRoute._zipSlips(res);
     // In front of the archive is a format Loupe detected but the prefix
     // check does not name (a RAR, a disk image, a shortcut): name it, and
     // rate it as the polyglot it is.
@@ -290,8 +303,24 @@ const RenderRoute = {
       out.incomplete.push({ what: 'the ZIP archive could not be opened', why: res.damaged.join('; ') });
       out.rows = out.rows.filter(r => r.key !== 'unreadable');
     }
-    if (!out.buffer && !out.rows.length && !out.members.length && !out.incomplete.length) return null;
+    if (!out.buffer && !out.rows.length && !out.members.length && !out.incomplete.length && !out.slips.length) return null;
     return out;
+  },
+
+  // The entries of a ZipRecover read (and of what other readers show)
+  // whose names, as written, escape the folder they unpack into.
+  _zipSlips(res) {
+    if (typeof ArchiveAnalysis === 'undefined' || !res) return [];
+    const seen = new Set();
+    const names = [];
+    for (const list of [res.entries || []].concat((res.views || []).map(v => v.entries || []))) {
+      for (const x of list) {
+        if (!x || typeof x.name !== 'string' || seen.has(x.name)) continue;
+        seen.add(x.name);
+        names.push({ path: x.name });
+      }
+    }
+    return ArchiveAnalysis.findTraversalEntries(names);
   },
 
   // Programs whose own listing (src/exe-contents.js) reads around an
@@ -379,9 +408,138 @@ const RenderRoute = {
     findings._innerFiles = have.concat(r.members.filter(m => !paths.has(m.path)));
   },
 
+  /**
+   * The character in a name that makes it read differently on screen
+   * from what it is, as its code point, or null. An override (U+202E,
+   * U+202D) always does (`invoice<U+202E>fdp.exe` shows as
+   * `invoiceexe.pdf`). A right-to-left embedding or isolate (U+202B,
+   * U+2067), or a first-strong isolate (U+2068) whose first strong
+   * character is right-to-left (a letter, U+200F or U+061C), does when
+   * what it encloses holds two or more runs of left-to-right characters
+   * with something else between them: only then can their order on
+   * screen differ from their order in the name (`exe.pdf` inside one can
+   * show as `pdf.exe`). Right-to-left letters, punctuation and blanks
+   * alone, or a single run, move nothing: writing tools wrap right-to-left
+   * names (`<U+2067>تقرير 2024<U+2069>`) in exactly these pairs.
+   *
+   * A run is left-to-right letters and digits: digits move as letters do
+   * (`<U+2067> 001.scr<U+2069>` shows as `scr.001`), and one `.,/:+-`
+   * between two digits stays inside a number's run (`2024-01-05`, `v2.5`).
+   * Combining marks and invisible joiners change nothing; anything else
+   * (a dot, a blank, a right-to-left letter, a direction control) ends a
+   * run. This is a bound, not a display engine: two runs may still show
+   * in order (a neutral between two left-to-right runs takes their
+   * direction), but one run or none never moves. Marks, terminators and
+   * left-to-right isolates or embeddings change nothing a reader would
+   * take for another name.
+   *
+   * One pass over the code points. Openers and closers pair as the
+   * Unicode bidirectional algorithm pairs them: U+202C closes only an
+   * embedding on top, U+2069 closes the innermost isolate and what is
+   * open inside it, a line or paragraph break closes everything.
+   */
+  _nameDisplaced(name) {
+    const s = String(name || '');
+    const stack = [];        // openers in force; a first-strong isolate becomes 0x2066 / 0x2067 once decided
+    const isolates = [];     // indexes in `stack` of the isolates in force
+    let base = -1;           // index in `stack` of the outermost right-to-left opener in force
+    let opener = 0;          // what it was written as
+    let runs = 0;            // runs of left-to-right characters inside it
+    let run = 0;             // 0 none, 1 in a run, 2 in a run that ends in a digit, 3 after a digit and one separator
+    const ISO = (c) => c === 0x2066 || c === 0x2067 || c === 0x2068;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.codePointAt(i);
+      if (c > 0xFFFF) i++;
+      if (c === 0x202E || c === 0x202D) return c;
+      if (c === 0x202A || c === 0x202B || ISO(c)) {
+        if (ISO(c)) isolates.push(stack.length);
+        stack.push(c);
+        if (base < 0 && (c === 0x202B || c === 0x2067)) { base = stack.length - 1; opener = c; runs = 0; }
+        run = 0;
+        continue;
+      }
+      if (c === 0x202C || c === 0x2069 || c === 0x0A || c === 0x0D || c === 0x85 || c === 0x2029 || (c >= 0x1C && c <= 0x1E)) {
+        if (c === 0x202C) {
+          if (stack.length && !ISO(stack[stack.length - 1])) stack.pop();
+        } else if (c === 0x2069) {
+          if (isolates.length) stack.length = isolates.pop();
+        } else { stack.length = 0; isolates.length = 0; }
+        if (base >= stack.length) { base = -1; opener = 0; }
+        run = 0;
+        continue;
+      }
+      const rtl = (c >= 0x0590 && c <= 0x08FF) || (c >= 0xFB1D && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFE)
+        || (c >= 0x10800 && c <= 0x10FFF) || (c >= 0x1E800 && c <= 0x1EFFF);
+      const strongR = rtl ? /\p{L}/u.test(String.fromCodePoint(c)) || c === 0x061C : c === 0x200F;
+      const digit = !rtl && (c < 0x80 ? c >= 0x30 && c <= 0x39 : /\p{Nd}/u.test(String.fromCodePoint(c)));
+      const letter = !rtl && !digit && (c < 0x80 ? (c | 0x20) >= 0x61 && (c | 0x20) <= 0x7A : /[\p{L}\p{Nl}]/u.test(String.fromCodePoint(c)));
+      // A first-strong isolate takes the direction of its first strong
+      // character outside the isolates inside it.
+      const fsi = isolates.length ? isolates[isolates.length - 1] : -1;
+      if (fsi >= 0 && stack[fsi] === 0x2068 && (strongR || letter || c === 0x200E)) {
+        stack[fsi] = strongR ? 0x2067 : 0x2066;
+        if (strongR && base < 0) { base = fsi; opener = 0x2068; runs = 0; run = 0; }
+      }
+      if (base < 0) continue;
+      if (c === 0x200E || c === 0x200B || c === 0x200C || c === 0x200D || c === 0xAD || c === 0xFEFF
+        || (c >= 0x2060 && c <= 0x2064) || (c >= 0x80 && /\p{M}/u.test(String.fromCodePoint(c)))) continue;
+      if (letter || digit) {
+        if (run === 0) { if (++runs >= 2) return opener; }
+        run = digit ? 2 : 1;
+      } else if (run === 2 && (c === 0x2E || c === 0x2C || c === 0x2F || c === 0x3A || c === 0x2B || c === 0x2D)) {
+        run = 3;
+        // A separator joins only when a digit follows it.
+        const n = s.codePointAt(i + 1);
+        if (!(n >= 0x30 && n <= 0x39)) run = 0;
+      } else {
+        run = 0;
+      }
+    }
+    return null;
+  },
+
+  /**
+   * The name of the analysed file, against its bytes: a name that claims a
+   * format the bytes are not (`decision.misnamed`, RendererRegistry.detect:
+   * text named as a program, a shortcut, a PDF, an archive …), and
+   * characters in it that change how it is shown. Each is a finding.
+   */
+  _applyName(findings, file, decision) {
+    if (!findings || !file) return;
+    const name = String(file.name || '');
+    const m = decision && decision.misnamed;
+    if (m) {
+      const fmt = RenderRoute._formatLabel(m.id);
+      pushIOC(findings, {
+        type: IOC.PATTERN,
+        value: 'The name says ' + (/^[aeiou]/i.test(fmt) ? 'an ' : 'a ') + fmt + ' (.' + m.ext + '), but the bytes are text, not that format'
+          + (m.needs ? ' (' + m.needs + ')' : '') + ': Loupe read them as text',
+        severity: 'low',
+        note: 'name and content disagree',
+        bucket: 'externalRefs',
+      });
+    }
+    // Text named as a format with no signature to check (a DOS .com
+    // program is raw code, and EICAR is one in printable text): the text
+    // was read, the program was not.
+    const u = decision && decision.unread;
+    if (u) {
+      analysisIncomplete(findings, 'Loupe does not read a DOS program (.' + u.ext + '), which has no header to check; its bytes were read as text', '', incompleteSeverity(u.id));
+    }
+    const d = RenderRoute._nameDisplaced(name);
+    if (d) {
+      const cp = d.toString(16).toUpperCase().padStart(4, '0');
+      const reason = 'The file name holds a character that changes the direction it is shown in (U+' + cp + '): on screen it reads differently from what it is';
+      pushIOC(findings, { type: IOC.PATTERN, value: reason, severity: 'high', note: 'T1036.002 (Right-to-Left Override)', bucket: 'externalRefs' });
+      escalateRisk(findings, 'high');
+    }
+  },
+
   /** Put what `_readZip` found on the analysed file's findings. */
-  _applyZip(findings, z) {
+  _applyZip(findings, z, dispatchId) {
     if (!findings || !z) return;
+    // ZipRenderer checks the names it lists itself.
+    if (z.slips && z.slips.length && dispatchId !== 'zip' && typeof ArchiveAnalysis !== 'undefined') ArchiveAnalysis.pushTraversal(findings, z.slips);
     const rank = { info: 0, low: 1, medium: 2, high: 3, critical: 4 };
     for (const r of z.rows) {
       pushIOC(findings, { type: IOC.PATTERN, value: r.text, severity: r.severity, note: 'how ZIP readers see this file', bucket: 'externalRefs' });
@@ -704,7 +862,9 @@ const RenderRoute = {
     }
 
     // What ZIP readers see, on whatever findings the analysis left.
-    if (zipRead) RenderRoute._applyZip(app.findings, zipRead);
+    if (zipRead) RenderRoute._applyZip(app.findings, zipRead, dispatchId);
+    // What the file's name says that its bytes do not.
+    RenderRoute._applyName(app.findings, file, decision);
     // An Office document saved as text: the files inside it.
     if (RenderRoute.TEXT_IDS.has(dispatchId)) RenderRoute._applyOfficeFlat(app, app.findings, dispatchBuffer);
 

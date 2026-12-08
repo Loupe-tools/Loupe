@@ -30,6 +30,9 @@
 //      covers (`source` 'resource', 'overlay', 'slice'). A reader claims
 //      the bytes it read (each member, its table, its trailer), not the
 //      region its header describes: what lies between is listed here.
+//      An archive ZIP readers read (`host.claims` with a path) was listed
+//      by the load as a file inside: it is counted and listed (`source`
+//      'zip'), not said as bytes nobody listed.
 //   3. The caps: `EXE_MAX_MEMBERS` across all sources, the archive budget
 //      (`App._archiveBudget`) for the entries listed here.
 //
@@ -403,24 +406,20 @@ const ExeContents = (() => {
     const end = p + hdr + len;
     return end <= limit ? { hdr, end } : null;
   }
-  // OBJECT IDENTIFIER 1.2.840.113549.1.7.2 (PKCS #7 SignedData).
-  const SIGNED_DATA = [0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02];
 
   // The Certificate Table, walked from its start, with no look at what
   // its bytes hold. At each place the walk reaches, eight bytes:
   //   • A length that fits (at least 8, inside the table) and a revision
   //     (1.0 or 2.0) and type (1 to 4) that read: an entry's header
   //     (`headers`). Its body is the Authenticode signature (`cuts`) when
-  //     it is the first entry, of type PKCS_SIGNED_DATA, Loupe's own
-  //     Authenticode reader got its certificates out of it
-  //     (`pe.certificates`, pe-renderer.js; the signature facts show
-  //     them), and it is a DER SEQUENCE that starts with the SignedData
-  //     OID, taken to its own DER length; bytes of the entry after that
-  //     length are no signature (`stuffed`) unless they are zeros. A shape
-  //     that reads as SignedData is no signature until the reader has read
-  //     one from it, and the reader reads no other entry. Any other body
-  //     is listed from its own first byte (`unsigned`). The walk goes on
-  //     after the entry.
+  //     the PE analyser reads one there (PeRenderer._certTableAt `sig`:
+  //     the first entry, PKCS_SIGNED_DATA whatever its revision, a DER
+  //     SEQUENCE that starts with the SignedData OID, the certificates
+  //     Loupe's Authenticode reader got out of it), taken to its own DER
+  //     length; bytes of the entry after that length are no signature
+  //     (`stuffed`) unless they are zeros. The verdict judges the same
+  //     bytes as overlay. Any other body is listed from its own first
+  //     byte (`unsigned`). The walk goes on after the entry.
   //   • Anything else: the place is in doubt. The eight bytes may be an
   //     entry's header whose fields do not read, or the first bytes of
   //     data written after the entries, and both readings are listed:
@@ -450,9 +449,32 @@ const ExeContents = (() => {
     const out = { cuts: [], stuffed: [], headers: [], unsigned: [], raw: [], past: [], capped: 0, doubtCapped: 0 };
     const dd = pe && Array.isArray(pe.dataDirectories) ? pe.dataDirectories[4] : null;
     if (!dd || !(dd.rva > 0) || !(dd.size > 0)) return out;
+    // A directory the PE analyser does not take for a certificate table
+    // (PeRenderer._certTableAt) is none here either, and its bytes are
+    // listed as what lies there, when it points before the end of the
+    // sections' raw data or past the file's end, or at bytes whose first
+    // length does not delimit an entry inside it. An entry the lengths
+    // delimit is one whatever its fields say (a shell, an X509 entry, a
+    // signature whose revision is 0): what it holds is listed from its
+    // own first byte.
+    // The signature is the one the PE analyser reads (`at.sig`): the
+    // verdict and this listing give the same reading of the table.
+    let sigRange = null;
+    if (typeof PeRenderer !== 'undefined' && PeRenderer.prototype._certTableAt) {
+      const P = PeRenderer.prototype;
+      const oStart = P._computeOverlayStart(pe);
+      const at = P._certTableAt(pe, bytes, oStart);
+      if (!at) return out;
+      if (!at.bad) sigRange = at.sig;
+      if (at.bad) {
+        const s0 = dd.rva >>> 0;
+        if (s0 < oStart || s0 + (dd.size >>> 0) > bytes.length || s0 + 8 > bytes.length) return out;
+        const len0 = u32le(bytes, s0);
+        if (!(len0 >= 8 && len0 <= (dd.size >>> 0))) return out;
+      }
+    }
     const start = dd.rva >>> 0;
     const limit = Math.min(bytes.length, start + (dd.size >>> 0));
-    const read = Array.isArray(pe.certificates) && pe.certificates.length > 0;
     let p = start, doubt = 0;
     for (let n = 0; ; n++) {
       if (p + 8 > limit) {
@@ -462,7 +484,7 @@ const ExeContents = (() => {
       const len = u32le(bytes, p);
       const rev = u16le(bytes, p + 4), type = u16le(bytes, p + 6);
       const body = p + 8;
-      const reads = (rev === 0x0100 || rev === 0x0200) && type >= 1 && type <= 4;
+      const reads = ((rev === 0x0100 || rev === 0x0200) && type >= 1 && type <= 4) || (!!sigRange && p === sigRange[0]);
       const fits = len >= 8 && p + len <= limit;
       if (n >= CERT_ENTRIES_MAX) {
         out.capped = n;
@@ -483,16 +505,13 @@ const ExeContents = (() => {
           break;
         }
       }
-      const end = p + len;
       const next = Math.min(limit, p + ((len + 7) & ~7));
-      const signed = reads && p === start && read && type === 2;
-      const der = signed && len > 8 && bytes[body] === 0x30 ? derAt(bytes, body, end) : null;
-      if (!der || !SIGNED_DATA.every((v, i) => bytes[body + der.hdr + i] === v)) {
+      if (!(sigRange && p === sigRange[0])) {
         out.headers.push([p, body]);
         if (next > body) out.unsigned.push([body, next]);
-      } else if (der.end < next && !allZero(bytes, der.end, next)) {
-        out.cuts.push([p, der.end]);
-        out.stuffed.push([der.end, next]);
+      } else if (sigRange[1] < next) {
+        out.cuts.push([p, sigRange[1]]);
+        out.stuffed.push([sigRange[1], next]);
       } else {
         out.cuts.push([p, next]);
       }
@@ -1180,13 +1199,23 @@ const ExeContents = (() => {
       [sig.raw, 'in the certificate table, read from bytes that do not read as an entry\'s header']];
     const tableRanges = union(cutRanges.concat(sigPieces.flatMap(([list]) => list)));
     const regionList = regions.map(r => [r[0], Math.min(r[1], bytes.length)].concat(r.slice(2))).filter(r => r[1] > r[0]).sort((a, b) => a[0] - b[0]);
-    // What each cut takes out of the regions, said once per kind.
+    // What each cut takes out of the regions, said once per kind. An
+    // archive ZIP readers read is a file inside of its own (listed before
+    // the analyser ran, under `cp`): listed here as such, not as bytes
+    // nobody listed.
+    const archives = new Map();
     for (const [cs, ce, cl, by, cp] of cuts) {
       let lo = 0, hi = regionList.length;
       while (lo < hi) { const mid = (lo + hi) >> 1; if (regionList[mid][1] <= cs) lo = mid + 1; else hi = mid; }
       for (let i = lo; i < regionList.length && regionList[i][0] < ce; i++) {
         const s = Math.max(regionList[i][0], cs), e = Math.min(regionList[i][1], ce);
-        if (e > s) sayMany(cl + (cp ? ' (' + cp + ')' : ''), by ? 'read by ' + (READER_LABEL[by] || by) : 'part of the program, not a file', s, e - s);
+        if (e <= s) continue;
+        if (by === 'zip' && cp) {
+          const a = archives.get(cp);
+          if (a) { a.offset = Math.min(a.offset, s); a.size += e - s; } else archives.set(cp, { path: cp, source: 'zip', offset: s, size: e - s, what: cl, aliases: null });
+          continue;
+        }
+        sayMany(cl + (cp ? ' (' + cp + ')' : ''), by ? 'read by ' + (READER_LABEL[by] || by) : 'part of the program, not a file', s, e - s);
       }
     }
     for (const [rs, re, rl, rp, rsrc, inImage] of regionList) {
@@ -1206,6 +1235,23 @@ const ExeContents = (() => {
           if (e0 > s0) for (const [s, e] of subtract(s0, e0, other, true)) pieces.push({ s, e, label: null, path: null, source: null, inImage: !!inImage, certLabel });
         }
       }
+    }
+    // Two readings that the regions cut to the same bytes (a place in
+    // doubt inside the image, whose readings both reach past it from the
+    // image's end) are one piece: listed once. Readings that only overlap
+    // stay two: a file written at the place in doubt starts at one of
+    // them, and listed from the other it would start eight bytes off (a
+    // program would no longer read as one).
+    {
+      const seenRange = new Set();
+      let w = 0;
+      for (const p of pieces) {
+        const k = p.s + ':' + p.e;
+        if (p.certLabel && seenRange.has(k)) continue;
+        if (p.certLabel) seenRange.add(k);
+        pieces[w++] = p;
+      }
+      pieces.length = w;
     }
     const keep = [];
     // Where the run of one byte that ends at `e` starts, found once per
@@ -1333,7 +1379,7 @@ const ExeContents = (() => {
     members.length = 0;
     members.push(...kept);
     for (const m of members) listed.push(m.row);
-    return { members: members.map(m => m.entry), listed, notListed, limits, stuffed: sig.stuffed, tooLarge };
+    return { members: members.map(m => m.entry), listed, notListed, limits, stuffed: sig.stuffed, tooLarge, archives: Array.from(archives.values()) };
   }
 
   // ── The hook ────────────────────────────────────────────────────────────
@@ -1406,10 +1452,12 @@ const ExeContents = (() => {
     const contents = { counts: {}, listed: [], notListed: [], limits: [], total: 0 };
     findings.exeInfo = { wrappers: [], contents };
     let mine = [];
+    let archives = [];
     try {
       const claims = joinClaims(readerClaims(findings, h, bytes.length).concat(wrapperClaims, (h.claims || []).filter(c => c && c.end > c.start).map(c => ({ start: c.start, end: c.end, by: c.by || 'zip', label: c.label || 'an archive', path: c.path || null }))));
       const r = list(bytes, h, claims);
       mine = r.members;
+      archives = r.archives;
       contents.listed = r.listed;
       contents.notListed = r.notListed;
       contents.limits = r.limits;
@@ -1480,7 +1528,12 @@ const ExeContents = (() => {
       const s = e.source || 'other';
       contents.counts[s] = (contents.counts[s] || 0) + 1;
     }
-    contents.total = all.length;
+    // The archives ZIP readers read, listed by the load before this ran.
+    for (const a of archives) {
+      contents.listed.push(a);
+      contents.counts.zip = (contents.counts.zip || 0) + 1;
+    }
+    contents.total = all.length + archives.length;
     if (contents.limits.length) analysisIncomplete(findings, 'what the program carries was read only in part', contents.limits.join('; '), 'info');
 
     // The wrappers: those found by structure, and the kinds the readers
