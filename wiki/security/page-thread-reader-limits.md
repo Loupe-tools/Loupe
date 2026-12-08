@@ -19,7 +19,7 @@ The `.ppt`, binary property list, e-mail and `.reg` readers run on the page's th
 ## Presentations (`.ppt`)
 
 - A record always moves the walk forward, so a lying length cannot loop it.
-- A record that runs past the end of its stream is said (`medium`), and the view says where the text stops.
+- A record that runs past the end of its stream is said (`info`), and the view says where the text stops.
 - Embedded objects are read up to 64, each inflated to at most 32 MiB and 64 MiB in all. Past that, **Analysis incomplete** says how many were not read (`medium`: they can hold macros).
 - The view draws 10,000 text blocks.
 

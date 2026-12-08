@@ -43,7 +43,7 @@ class PptBinaryRenderer {
     // was not read.
     const cut = this._textCut;
     const cutNote = () => {
-      const p = document.createElement('p'); p.className = 'zip-warning zip-warning-medium';
+      const p = document.createElement('p'); p.className = 'zip-warning zip-warning-info';
       p.textContent = `⚠ The text stops at byte ${cut.at.toLocaleString('en-US')} of its stream: the record there claims ${cut.len.toLocaleString('en-US')} bytes, past the end of the stream (byte ${cut.end.toLocaleString('en-US')}). The text after it was not read.`;
       return p;
     };
@@ -207,14 +207,19 @@ class PptBinaryRenderer {
 
   // What the walk over the PowerPoint Document stream did not read
   // (OleObjects.pptStorages): a record that runs past the end of the
-  // stream (damage: the records after it, text and objects, are not
-  // read), and embedded objects (where the VBA project is kept too) past
-  // the counts. Medium: what was not read can carry macros.
+  // stream (the records after it, text and objects, are not read), and
+  // embedded objects (where the VBA project is kept too) past the counts.
+  // The first is info: the walk reads records one after another, which is
+  // not how PowerPoint finds them, and ordinary presentations (unused
+  // space after an edit, an atom marked as a container) lead it astray;
+  // a zlib stream it would have missed is still inflated by the
+  // encoded-content scan. The second is medium: what was not read can
+  // carry macros.
   static _noteStorages(f, r) {
     const n = (x) => x.toLocaleString('en-US');
     if (r.cut) {
-      analysisIncomplete(f, 'the presentation is damaged: a record runs past the end of its PowerPoint Document stream',
-        `the record at byte ${n(r.cut.at)} claims ${n(r.cut.len)} bytes and the stream ends at byte ${n(r.cut.end)}; the records after it were not read`, 'medium');
+      analysisIncomplete(f, 'the presentation was read only in part: a record runs past the end of its PowerPoint Document stream',
+        `the record at byte ${n(r.cut.at)} claims ${n(r.cut.len)} bytes and the stream ends at byte ${n(r.cut.end)}; the records after it were not read`, 'info');
     }
     const mib = OleObjects.MAX_EMBEDDING_BYTES / (1024 * 1024);
     const why = [];

@@ -130,8 +130,8 @@ test('ppt: a record that runs past the end of its stream is said, in the analysi
   const ctx = pptAnalyseCtx();
   const f = run(ctx, 'new PptBinaryRenderer().analyzeForSecurity(buf.buffer).incomplete', { buf: new Uint8Array(B.pptRecordPastStream()) });
   assert.equal(f.length, 1);
-  assert.equal(f[0].severity, 'medium');
-  assert.match(f[0].what, /a record runs past the end of its PowerPoint Document stream/);
+  assert.equal(f[0].severity, 'info');
+  assert.match(f[0].what, /^the presentation was read only in part: a record runs past the end of its PowerPoint Document stream$/);
   assert.match(f[0].why, /^the record at byte 13 claims 4,294,967,295 bytes and the stream ends at byte \d[\d,]*; the records after it were not read$/);
   // The text walk the view draws from stops there and keeps where.
   const v = run(ctx, `(() => { const r = new PptBinaryRenderer(); const s = r._extract(new OleCfbParser(buf).parse()); return { s, cut: r._textCut }; })()`,
@@ -695,7 +695,7 @@ test('Node build: a cap on what is listed never lowers the tier; damage and stop
     ['datakey.zip', B.zipStored([['prefs.plist', datakey]]), 'low', null],
     ['datakey.eml', B.emlAttaching('prefs.plist', datakey), 'low', null],
     ['bomb.ppt', B.pptZlibBomb(5, 40), 'medium', /medium .*embedded objects of the presentation were not read/],
-    ['past-stream.ppt', B.pptRecordPastStream(), 'medium', /medium .*a record runs past the end of its PowerPoint Document stream/],
+    ['past-stream.ppt', B.pptRecordPastStream(), 'low', /info .*a record runs past the end of its PowerPoint Document stream/],
   ];
   for (const [name, bytes, tier, said] of cases) {
     const r = await report(bytes, name);
