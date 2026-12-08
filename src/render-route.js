@@ -415,7 +415,7 @@ const RenderRoute = {
     if (!r || !r.members.length) return;
     pushIOC(findings, {
       type: IOC.INFO, severity: 'info', bucket: 'externalRefs',
-      value: 'This file is ' + r.label + ': Word opens it as a document and runs the macros it carries. Loupe analysed the '
+      value: 'This file is ' + r.label + ': Word opens it as a document and runs the macros it carries. Loupe lists the '
         + (r.members.length === 1 ? 'file' : r.members.length + ' files') + ' inside it',
     });
     const have = Array.isArray(findings._innerFiles) ? findings._innerFiles : [];

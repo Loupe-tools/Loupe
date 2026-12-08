@@ -526,17 +526,19 @@ const ZipRecover = (() => {
   }
 
   // What became of the files of the view of data JSZip reads as empty or
-  // as folders: the ones it holds, and the ones left out and why.
+  // as folders: the ones it holds, and the ones left out and why. Written
+  // when the archive is read, before anything is analysed: it says what
+  // the view holds; the contents scan's rows say what was analysed.
   function hollowSaid(h) {
     const n = h.take.length;
     const why = [];
     if (h.left.covered) why.push(h.left.covered + ' ' + (h.left.covered === 1 ? 'lies' : 'lie') + ' inside the data of another');
     if (h.left.size) why.push(h.left.size + ' would take the view past the ' + Math.round(limits().entryBytes / (1024 * 1024)) + ' MiB Loupe analyses of one file');
     if (h.left.count) why.push(h.left.count + ' ' + (h.left.count === 1 ? 'is' : 'are') + ' past the ' + limits().hollowCount + ' files the view holds');
-    const out = n ? 'Loupe analysed the data of ' + (n === 1 && !why.length ? 'it' : plural(n, 'file')) + ' as a view of ' + (n === 1 ? 'its' : 'their') + ' own' : 'Loupe did not analyse the data of any';
+    const out = n ? 'Loupe lists the data of ' + (n === 1 && !why.length ? 'it' : plural(n, 'file')) + ' among the files inside, as a view of ' + (n === 1 ? 'its' : 'their') + ' own' : 'Loupe lists the data of none of them';
     if (!why.length) return out;
     const nl = h.left.covered + h.left.size + h.left.count;
-    return out + '; ' + plural(nl, 'file') + ' ' + (nl === 1 ? 'was' : 'were') + ' not analysed: ' + why.join(', ');
+    return out + '; ' + plural(nl, 'file') + ' ' + (nl === 1 ? 'was' : 'were') + ' left out of it: ' + why.join(', ');
   }
 
   // What the bytes in front of an archive are.
@@ -638,7 +640,7 @@ const ZipRecover = (() => {
       if (again.length) {
         res.entries = keep;
         res.views.push({ key: 'shadowed', label: 'other copies of duplicated names', entries: again, kind: 'shadowed' });
-        res.issues.push({ key: 'duplicate', severity: 'medium', text: 'The archive holds ' + plural(again.length, 'more file') + ' under a name it already used (' + quoteList(again.map(x => x.name)) + '): readers disagree on which copy they use. Loupe analysed every copy' });
+        res.issues.push({ key: 'duplicate', severity: 'medium', text: 'The archive holds ' + plural(again.length, 'more file') + ' under a name it already used (' + quoteList(again.map(x => x.name)) + '): readers disagree on which copy they use. Loupe lists every copy among the files inside' });
       }
     } else {
       res.entries = cd.entries.slice().sort((a, c) => a.at - c.at);
@@ -655,7 +657,7 @@ const ZipRecover = (() => {
       findHidden(b, r, res, cd, L, st.only);
       if (st.other.length) {
         res.views.push({ key: 'stream', label: 'files as streaming readers read them', entries: st.other, kind: 'shadowed' });
-        res.issues.push({ key: 'stream', severity: 'medium', text: plural(st.other.length, 'file') + ' in the archive ' + (st.other.length === 1 ? 'reads' : 'read') + ' as different bytes to streaming readers (Java\'s ZipInputStream, many unpackers and mail gateways take an entry\'s size from its local header or its deflate stream) than to readers of the central directory (' + quoteList(st.other.map(x => x.name)) + '). Loupe analysed both' });
+        res.issues.push({ key: 'stream', severity: 'medium', text: plural(st.other.length, 'file') + ' in the archive ' + (st.other.length === 1 ? 'reads' : 'read') + ' as different bytes to streaming readers (Java\'s ZipInputStream, many unpackers and mail gateways take an entry\'s size from its local header or its deflate stream) than to readers of the central directory (' + quoteList(st.other.map(x => x.name)) + '). Loupe lists both among the files inside' });
       }
       // Entries another directory lists that are not already read (an
       // archive before this one, found by its own end record, is).
@@ -672,7 +674,7 @@ const ZipRecover = (() => {
       }
       if (od.length) {
         res.views.push({ key: 'directory', label: 'files another central directory lists', entries: od, kind: 'shadowed' });
-        res.issues.push({ key: 'directory', severity: 'medium', text: 'The file holds a second central directory that other readers use (Java and JSZip when the Zip64 end record disagrees with the plain one; Go and .NET, which trust the end record\'s offset): it lists ' + plural(od.length, 'file') + ' the first does not (' + quoteList(od.map(x => x.name)) + '). Loupe analysed them' });
+        res.issues.push({ key: 'directory', severity: 'medium', text: 'The file holds a second central directory that other readers use (Java and JSZip when the Zip64 end record disagrees with the plain one; Go and .NET, which trust the end record\'s offset): it lists ' + plural(od.length, 'file') + ' the first does not (' + quoteList(od.map(x => x.name)) + '). Loupe lists them among the files inside' });
       }
     }
     // The bytes the archive's readers read: each entry's header, data and
@@ -740,7 +742,7 @@ const ZipRecover = (() => {
       // under the central names, and the local names are a view.
       res.renamed = true;
       res.views.push({ key: 'local-names', label: 'files under the names their local headers give', entries: localNamed, kind: 'shadowed' });
-      res.issues.push({ key: 'name-mismatch', severity: 'medium', text: 'Archive headers disagree on ' + plural(nameDiff.length, 'file name') + ' (local / central: ' + quoteList(nameDiff) + '): streaming readers (Java\'s ZipInputStream, many unpackers) use the first name, readers of the central directory the second. Loupe analysed the files under both' });
+      res.issues.push({ key: 'name-mismatch', severity: 'medium', text: 'Archive headers disagree on ' + plural(nameDiff.length, 'file name') + ' (local / central: ' + quoteList(nameDiff) + '): streaming readers (Java\'s ZipInputStream, many unpackers) use the first name, readers of the central directory the second. Loupe lists the files under both names among the files inside' });
     }
     if (fieldDiff.length) {
       res.issues.push({ key: 'header-mismatch', severity: 'medium', text: 'Archive headers disagree on the size, method or encryption of ' + plural(fieldDiff.length, 'file') + ' (' + quoteList(fieldDiff) + '): readers that trust the local header read different bytes from those that trust the central directory' });
@@ -772,7 +774,7 @@ const ZipRecover = (() => {
       if (differ) for (const x of list.slice(0, -1)) if (x.local && !x.cut) shadowed.push(x);
     }
     if (dupDiff.length) {
-      res.issues.push({ key: 'duplicate', severity: 'medium', text: 'The archive holds different files under one name (' + quoteList(dupDiff) + '): readers disagree on which copy they use. Loupe analysed every copy' });
+      res.issues.push({ key: 'duplicate', severity: 'medium', text: 'The archive holds different files under one name (' + quoteList(dupDiff) + '): readers disagree on which copy they use. Loupe lists every copy among the files inside' });
     } else if (dupSame.length) {
       res.issues.push({ key: 'duplicate-same', severity: 'info', text: 'The archive lists ' + plural(dupSame.length, 'file') + ' twice with the same content (' + quoteList(dupSame) + ')' });
     }
@@ -945,14 +947,14 @@ const ZipRecover = (() => {
       const firstView = res.views.find(v => v.kind === 'archive');
       res.issues.push({
         key: 'concatenated', severity: 'medium',
-        text: 'The file holds ' + (archives + 1) + ' ZIP archives one after another. Readers that use the last central directory (Java, Windows Explorer, WinRAR, Python) open the one at byte ' + firstAt + ' (' + plural(cd.entries.length, 'file') + '); 7-Zip opens the first, at byte ' + firstView.entries[0].at + ' (' + plural(firstView.entries.length, 'file') + '). Loupe analysed all of them',
+        text: 'The file holds ' + (archives + 1) + ' ZIP archives one after another. Readers that use the last central directory (Java, Windows Explorer, WinRAR, Python) open the one at byte ' + firstAt + ' (' + plural(cd.entries.length, 'file') + '); 7-Zip opens the first, at byte ' + firstView.entries[0].at + ' (' + plural(firstView.entries.length, 'file') + '). Loupe lists the files of all of them among the files inside',
       });
     }
     if (loose.length) {
       res.views.push({ key: 'hidden', label: 'files the central directory does not list', entries: loose, kind: 'hidden' });
       res.issues.push({
         key: 'hidden', severity: 'medium',
-        text: plural(loose.length, 'file') + ' in the archive ' + (loose.length === 1 ? 'has' : 'have') + ' a local header but no central-directory entry (' + quoteList(loose.map(x => x.name)) + '): readers of the central directory do not list ' + (loose.length === 1 ? 'it' : 'them') + ', streaming readers (Java\'s ZipInputStream, some unpackers) extract ' + (loose.length === 1 ? 'it' : 'them') + '. Loupe analysed ' + (loose.length === 1 ? 'it' : 'them'),
+        text: plural(loose.length, 'file') + ' in the archive ' + (loose.length === 1 ? 'has' : 'have') + ' a local header but no central-directory entry (' + quoteList(loose.map(x => x.name)) + '): readers of the central directory do not list ' + (loose.length === 1 ? 'it' : 'them') + ', streaming readers (Java\'s ZipInputStream, some unpackers) extract ' + (loose.length === 1 ? 'it' : 'them') + '. Loupe lists ' + (loose.length === 1 ? 'it' : 'them') + ' among the files inside',
       });
     }
   }
@@ -961,7 +963,7 @@ const ZipRecover = (() => {
   function describe(res) {
     const out = [];
     if (res.damaged.length && res.entries.length) {
-      const cut = res.truncated.length ? ' ' + (res.truncated.length === 1 ? 'The last of them is cut short; Loupe analysed what is there.' : plural(res.truncated.length, 'of them') + ' are cut short; Loupe analysed what is there.') : '';
+      const cut = res.truncated.length ? ' ' + (res.truncated.length === 1 ? 'The last of them is cut short; Loupe reads what is there.' : plural(res.truncated.length, 'of them') + ' are cut short; Loupe reads what is there.') : '';
       out.push({
         key: 'damaged', severity: 'medium',
         text: 'Damaged archive: ' + res.damaged.join('; ') + '. Loupe read ' + plural(res.entries.length, 'file') + ' from ' + (res.entries.length === 1 ? 'its local header' : 'their local headers') + ', as repair tools do (Word\'s "recover the contents", 7-Zip, WinRAR, zip -FF).' + cut,

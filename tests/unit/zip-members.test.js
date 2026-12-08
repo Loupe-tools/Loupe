@@ -362,7 +362,7 @@ test('ZipRecover hostile: thousands of folders with data under one name: the vie
   assert.ok(names.includes('a (2)') && names.includes('a (' + count + ')'));
   const row = r.issues.find(x => x.key === 'hollow').text;
   assert.match(row, new RegExp('^3001 files in the archive hold data'));
-  assert.match(row, new RegExp('Loupe analysed the data of ' + count + ' files as a view of their own; ' + (3001 - count) + ' files were not analysed: ' + (3001 - count) + ' are past the ' + count + ' files the view holds$'));
+  assert.match(row, new RegExp('Loupe lists the data of ' + count + ' files among the files inside, as a view of their own; ' + (3001 - count) + ' files were left out of it: ' + (3001 - count) + ' are past the ' + count + ' files the view holds$'));
 });
 
 test('a file of the archive named like one of Loupe\'s views does not take its place: the view takes the next free name', async () => {
@@ -556,7 +556,7 @@ test('ZipRecover: one large file JSZip reads as a folder cannot empty the view: 
   assert.ok(Buffer.from(await InnerFiles.readZipEntry(inside.file('notes.txt'))).equals(DROPPER));
   const row = r.issues.find(x => x.key === 'hollow').text;
   assert.match(row, /^2 files in the archive hold data/);
-  assert.match(row, /Loupe analysed the data of 1 file as a view of its own; 1 file was not analysed: 1 would take the view past the 32 MiB Loupe analyses of one file$/);
+  assert.match(row, /Loupe lists the data of 1 file among the files inside, as a view of its own; 1 file was left out of it: 1 would take the view past the 32 MiB Loupe analyses of one file$/);
 });
 
 test('ZipRecover: a file JSZip reads as a folder that lies inside another one\'s data is counted as left out, never as analysed', () => {
@@ -578,8 +578,8 @@ test('ZipRecover: a file JSZip reads as a folder that lies inside another one\'s
   assert.deepEqual([...view.entries.map(x => x.name)], ['readme.txt']);
   const row = r.issues.find(x => x.key === 'hollow').text;
   assert.match(row, /^2 files in the archive hold data/);
-  assert.match(row, /Loupe analysed the data of 1 file as a view of its own; 1 file was not analysed: 1 lies inside the data of another$/);
-  assert.ok(!/Loupe analysed the data$/.test(row));
+  assert.match(row, /Loupe lists the data of 1 file among the files inside, as a view of its own; 1 file was left out of it: 1 lies inside the data of another$/);
+  assert.ok(!/analysed/.test(row));
 });
 
 test('ZipRecover hostile: fifty thousand files JSZip reads as folders are looked at in bounded time; the view holds a count of them', () => {
