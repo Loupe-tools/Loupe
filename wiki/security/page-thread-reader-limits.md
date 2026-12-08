@@ -4,29 +4,31 @@
 
 Parser Limits, in 6 pages: [Parser limits](parser-limits.md) · [Contents scan, report and tools](scan-and-tool-limits.md) · [Archive and codec limits](archive-and-codec-limits.md) · [Limits on what is read from programs](program-reader-limits.md) · **Readers on the page's thread** · [Script evaluator limits](script-evaluator-limits.md)
 
-The `.ppt`, binary property list, e-mail and `.reg` readers run on the page's thread, where no timer can stop them. A hostile file of a few kilobytes could freeze or crash the tab; their counts are their only bound.
+The `.ppt`, binary property list, e-mail and `.reg` readers run on the page's thread, where no timer can stop them. A hostile file of a few kilobytes could freeze or crash the tab; their counts and clocks are their only bound.
 
-Each count is of work done, so padding that costs nothing cannot spend it.
+Each count is of work done, so padding that costs nothing cannot spend it. Where the cost of a step varies tenfold with the content, a walk has a clock of its own instead.
 
 | Constant | Value | What it bounds |
 |---|---|---|
-| `EML_SCAN_CHARS` | 160 Mi characters, or 4 times the message | Characters one e-mail's MIME walk scans |
+| `EML_WALK_MS` | 2 seconds | How long one e-mail's MIME walk runs |
 | `EML_MAX_MEMBERS` | 2,000 | Attachments that hold bytes listed for the contents scan, and as many with no bytes |
 | `INNER_MAX_BYTES` | 192 MiB | Attachment bytes decoded from one e-mail |
 | `REG_MAX_LISTED` | 2,000 | Keys, values and warnings listed from one `.reg` file, each |
-| `PLIST_REPEAT_NODES`, `PLIST_REPEAT_CHARS` | 4 Mi nodes; 16 Mi characters | What objects named again by reference add to a property list |
+| `PLIST_REPEAT_NODES`, `PLIST_REPEAT_CHARS` | 4 Mi nodes; 16 Mi characters | What objects named again by reference add to a property list's tree and text |
+| `PLIST_LOOKUP_UNITS` | 16 Mi | Items and characters read from the values a property list's analysis looks up by name |
 | `PLIST_TEXT_CHARS` | 4 Mi characters | Text written from a binary property list |
 | `MAX_DEPTH` | 32 | Nesting of a property list's values |
 | `MAX_OBJECTS`, `MAX_EMBEDDING_BYTES` | 64; 32 MiB | Compound files embedded in a `.ppt` read, and the size of one ([Parser limits](parser-limits.md)) |
-| `PPT_INFLATE_BUDGET` | 128 MiB | Bytes a `.ppt`'s embedded objects inflate to, in all |
-| `PPT_MAX_LOOKS`, `PPT_MAX_INFLATES` | 250,000; 32,768 | Compressed objects of a `.ppt` looked at, and inflated |
+| `PPT_WALK_MS` | 2 seconds | How long a `.ppt`'s walk over its embedded objects runs |
 
 ## Presentations (`.ppt`)
 
 - A record always moves the walk forward, so a lying length cannot loop it.
 - A record that runs past the end of its stream is said (`info`), and the view says where the text stops.
 - An embedded object is looked at by its first bytes. One that is not a compound file costs nothing.
-- A compound file is inflated to at most 32 MiB, and all of them to 128 MiB. Past a limit, **Analysis incomplete** says how many were not read (`medium`: they can hold macros).
+- A compound file is inflated as a full inflate reads it, to at most 32 MiB. One that starts as a compound file and does not inflate is counted.
+- The walk over the embedded objects runs for 2 seconds at the most, and stops inside an inflate too.
+- Past a limit, **Analysis incomplete** says what was not read, and where the walk stopped (`medium`: they can hold macros).
 - The view draws 10,000 text blocks.
 
 ## Property lists
@@ -34,6 +36,8 @@ Each count is of work done, so padding that costs nothing cannot spend it.
 - Counts and offsets are checked against the bytes that must hold them. A count that claims more is read as far as the bytes go (`medium`).
 - References and offsets of any width from 1 to 8 bytes are read, as Apple's reader and Python's `plistlib` read them.
 - An object named again by reference is counted each time, so a few hundred bytes cannot spell out billions of nodes.
+- That count bounds what is written out: the tree, the text, the strings the rules read. The values the analysis rates by name (a program, its arguments, the environment) are read from the objects themselves.
+- Read that way, those values are read up to 16 Mi items and characters; past it, that is said (`medium`).
 - Every repeat is charged the text it writes, whatever its type: a string, a number, a date, data, or a dict's key.
 - A key that is not a string is written as its value would be: data as a short preview. The tree view cuts a long key as it cuts a long value.
 - References past the offset table, a top object past it, or no objects at all are damage, said once with a count (`medium`).
@@ -43,7 +47,7 @@ Each count is of work done, so padding that costs nothing cannot spend it.
 ## E-mail
 
 - Every part is read, however many there are and however deep they nest.
-- Each level of nesting scans its part again. Past 160 Mi characters (or 4 times the message), a nested part is not read, and that is said (`medium`).
+- Each level of nesting scans its part again, so the walk runs for 2 seconds at the most. Past that, the parts not read are counted and said (`medium`).
 - Every attachment is checked by its name, and a `winmail.dat` by the names inside it, whether it is listed or not.
 - Attachments with no bytes are listed on a count of their own, so they never push out one that holds bytes.
 

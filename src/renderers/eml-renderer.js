@@ -695,7 +695,10 @@ class EmlRenderer {
 
   // ── MIME parser ─────────────────────────────────────────────────────────
 
-  _parse(text) {
+  // `deadline`: the MIME walk's clock (a Date.now() value); EML_WALK_MS
+  // from now when not given.
+  _parse(text, deadline) {
+    if (!(deadline > 0)) deadline = Date.now() + PARSER_LIMITS.EML_WALK_MS;
     const norm = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
     const sepIdx = norm.indexOf('\n\n');
     const headerBlock = sepIdx >= 0 ? norm.substring(0, sepIdx) : norm;
@@ -720,13 +723,13 @@ class EmlRenderer {
       // message (`bidi`, `danger`), the names inside a winmail.dat
       // (`tnef`), images to look for a QR code in (`qr`).
       checked: { bidi: [], danger: [], tnef: [], qr: [] },
-      // What the walk did not read or list (readLimits): bodies past the
-      // characters it may scan, attachments past EML_MAX_MEMBERS (with
+      // What the walk did not read or list (readLimits): parts past its
+      // clock (`deadline`, `late`), attachments past EML_MAX_MEMBERS (with
       // bytes: `notListed`; without: `emptyNotListed`) or past
       // INNER_MAX_BYTES decoded (`notDecoded`), rows past EML_MAX_MEMBERS
       // of one kind (`unrowed`).
       read: {
-        scanned: 0, scanMax: Math.max(PARSER_LIMITS.EML_SCAN_CHARS, 4 * norm.length), notOpened: 0, notOpenedChars: 0,
+        deadline, late: false, notRead: 0,
         kept: 0, listedEmpty: 0, notListed: 0, emptyNotListed: 0, decoded: 0, notDecoded: 0, unrowed: 0,
       },
     };
@@ -768,23 +771,22 @@ class EmlRenderer {
   // The walk is `main`'s: every part is visited, with its body, its
   // inline parts and its forwarded messages, and every nested multipart
   // body is opened. It runs on the page's thread, where no timer can stop
-  // it, so it is bounded by the work it does: each body it opens is
-  // scanned once (split at its boundary; each part's headers, body and
-  // decoding are within it), and a level of nesting scans its part again,
-  // so a large message nested deep costs its length many times over. The
-  // characters scanned stop at `read.scanMax` (EML_SCAN_CHARS, or four
-  // times the message): a body past it is not opened, and is counted.
-  // (A small message nested thousands deep can still overflow the stack;
-  // the analyser catches that and says so.) What is kept is bounded
-  // apart from that (_attachment).
+  // it, so it is bounded by its clock (`read.deadline`, EML_WALK_MS): a
+  // level of nesting scans its part again, so a large message nested deep
+  // costs its length many times over, and what a character costs to scan
+  // differs tenfold with the text. The clock is looked at before a body
+  // is split and before each part; past it the walk stops, and the parts
+  // it did not read are counted (`read.notRead`: those left at each level
+  // it was in, and a body it did not open counts as one). Between two
+  // looks it does one split of a body or one part's headers and decoding,
+  // each bounded by the message's length. (A small message nested
+  // thousands deep can still overflow the stack; the analyser catches
+  // that and says so.) What is kept is bounded apart from that
+  // (_attachment).
   _parseMultipart(body, boundary, email, parentHeaders) {
     const read = email.read;
-    if (read.scanned + body.length > read.scanMax) {
-      read.notOpened++;
-      read.notOpenedChars += body.length;
-      return;
-    }
-    read.scanned += body.length;
+    const late = () => read.late || (read.late = Date.now() > read.deadline);
+    if (late()) { read.notRead++; return; }
     const delim = '--' + boundary;
     const parts = body.split(delim);
     // A multipart body without its closing delimiter: the message is cut
@@ -794,6 +796,14 @@ class EmlRenderer {
     for (let i = 1; i < parts.length; i++) {
       let part = parts[i];
       if (part.startsWith('--')) break; // closing delimiter
+      if (late()) {
+        // This one and the rest of this body, up to its closing
+        // delimiter, are not read.
+        let k = i;
+        while (k < parts.length && !parts[k].startsWith('--')) k++;
+        read.notRead += k - i;
+        break;
+      }
 
       // Strip leading newline
       if (part.startsWith('\n')) part = part.substring(1);
@@ -926,8 +936,8 @@ class EmlRenderer {
     const MAX = n(PARSER_LIMITS.EML_MAX_MEMBERS);
     const out = [];
     const was = (k, one, many) => k === 1 ? one : many;
-    if (r.notOpened) out.push({ severity: 'medium', what: 'the message was read only in part: the MIME walk stopped at its budget',
-      text: `${n(r.notOpened)} nested multipart ${was(r.notOpened, 'body', 'bodies')} of ${n(r.notOpenedChars)} characters ${was(r.notOpened, 'was', 'were')} not read; the walk scans up to ${n(r.scanMax)} characters, and each level of nesting scans its part again` });
+    if (r.late) out.push({ severity: 'medium', what: 'the message was read only in part: the MIME walk ran out of time',
+      text: `the walk reads for ${n(PARSER_LIMITS.EML_WALK_MS / 1000)} s at the most (each level of nesting scans its part again); ${n(r.notRead)} ${was(r.notRead, 'part', 'parts')} at the levels it had reached ${was(r.notRead, 'was', 'were')} not read` });
     if (r.notListed) out.push({ severity: 'info', what: 'the attachments were listed only in part',
       text: `attachments that hold bytes are listed up to ${MAX}; ${n(r.notListed)} more ${was(r.notListed, 'was', 'were')} not listed or analysed, but each was checked as a listed one is (its name; a winmail.dat, the names inside it)` });
     if (r.emptyNotListed) out.push({ severity: 'info', what: 'the attachments with no bytes were listed only in part',

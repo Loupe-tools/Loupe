@@ -81,21 +81,33 @@ test('ppt: the fallback walk over other streams ends too, and every cut of the s
   }
 });
 
-const pptAnalyseCtx = () => loadModules(['vendor/pako.min.js', 'src/constants.js', 'src/decompressor.js', 'src/renderers/ole-cfb-parser.js',
+// A clock for the walks that a test moves: each read of Date.now() in the
+// context moves it on by `clock.step` ms. A walk's clock is its own, so a
+// test gives it one and no test depends on how fast the machine is.
+function fakeClock() {
+  const clock = { t: 1_700_000_000_000, step: 0 };
+  class FakeDate extends Date { static now() { clock.t += clock.step; return clock.t; } }
+  return { clock, shims: { Date: FakeDate } };
+}
+
+const pptAnalyseCtx = (shims) => loadModules(['vendor/pako.min.js', 'src/constants.js', 'src/decompressor.js', 'src/renderers/ole-cfb-parser.js',
   'src/vba-utils.js', 'src/container-yara.js', 'src/ole-objects.js', 'src/renderers/ppt-renderer.js'],
-  { expose: ['PptBinaryRenderer', 'OleCfbParser', 'OleObjects', 'PARSER_LIMITS'] });
+  { expose: ['PptBinaryRenderer', 'OleCfbParser', 'OleObjects', 'Decompressor', 'pako', 'PARSER_LIMITS'], shims });
 
 // OleObjects.pptStorages over a presentation's PowerPoint Document
-// stream: the storages found and what was not read.
-function pptStorages(ctx, bytes) {
+// stream: the storages found and what was not read. `deadline`: the
+// walk's clock (none when not given).
+function pptStorages(ctx, bytes, deadline) {
   return run(ctx, `(() => {
     const cfb = new OleCfbParser(buf).parse();
     const read = {};
-    const t0 = Date.now();
-    const out = OleObjects.pptStorages(cfb.streams.get('powerpoint document'), read);
-    return { found: out.map(s => s.data.length), read, ms: Date.now() - t0 };
-  })()`, { buf: new Uint8Array(bytes) });
+    const out = OleObjects.pptStorages(cfb.streams.get('powerpoint document'), read, deadline);
+    return { found: out.map(s => s.data.length), read };
+  })()`, { buf: new Uint8Array(bytes), deadline });
 }
+// What the analyser says was not read, for a presentation.
+const pptIncomplete = (ctx, bytes) => run(ctx, 'new PptBinaryRenderer().analyzeForSecurity(buf.buffer).incomplete || []', { buf: new Uint8Array(bytes) })
+  .map(x => x.severity + ' ' + x.what + ': ' + x.why);
 
 test('ppt: an embedded object that inflates to gigabytes stops at its cap, and the stop is said', () => {
   const ctx = pptAnalyseCtx();
@@ -103,25 +115,17 @@ test('ppt: an embedded object that inflates to gigabytes stops at its cap, and t
   // inflated, and nothing to say.
   const zeros = pptStorages(ctx, B.pptZlibBomb(5, 40));
   assert.deepEqual(zeros.found, []);
-  assert.deepEqual([zeros.read.over, zeros.read.notRead, zeros.read.inflated], [0, 0, 0]);
+  assert.deepEqual([zeros.read.over, zeros.read.failed, zeros.read.notRead, zeros.read.stopped], [0, 0, 0, null]);
   // One that starts as a compound file: inflated to 32 MiB, no further.
   const one = pptStorages(ctx, B.pptZlibBomb(1, 40, true));
   assert.deepEqual(one.found, []);
   assert.equal(one.read.over, 1);
-  // Five: four reach their caps (128 MiB in all), the fifth is not read.
-  const five = pptStorages(ctx, B.pptZlibBomb(5, 40, true));
-  assert.equal(five.read.over, 4);
-  assert.equal(five.read.notRead, 1);
-  // Charged what it really inflated: each object stops within a push of
-  // 1 KiB of input past its cap.
-  assert.ok(five.read.inflated <= 4 * (32 + 2) * 1024 * 1024, `${five.read.inflated}`);
-  const f = run(ctx, `(() => { const f = new PptBinaryRenderer().analyzeForSecurity(buf.buffer); return f.incomplete; })()`,
-    { buf: new Uint8Array(B.pptZlibBomb(5, 40, true)) });
-  assert.equal(f.length, 1);
-  assert.equal(f[0].severity, 'medium');
-  assert.equal(f[0].why, '4 are larger than 32 MiB, the cap for one object, or than what was left of the 128 MiB all objects may inflate to; 1 more was not read (up to 64 are read, 32,768 inflated, 128 MiB inflated in all)');
-  // Two of them before a storage: it is still read (64 MiB of the 128).
-  assert.equal(pptStorages(ctx, B.pptZlibBomb(2, 33, true, [B.pptStorageRecord()])).found.length, 1);
+  // Five: each stops at its cap, and the storage after them is read.
+  const five = pptStorages(ctx, B.pptZlibBomb(5, 40, true, [B.pptStorageRecord()]));
+  assert.equal(five.read.over, 5);
+  assert.equal(five.found.length, 1);
+  assert.deepEqual(pptIncomplete(ctx, B.pptZlibBomb(5, 40, true)),
+    ['medium embedded objects of the presentation were not read: 5 are larger than 32 MiB, the cap for one object']);
 });
 
 test('ppt: objects that are not compound files cost nothing; compound files found are counted, as before', () => {
@@ -131,7 +135,7 @@ test('ppt: objects that are not compound files cost nothing; compound files foun
   for (const kind of ['fixed', 'dynamic', 'badHeader']) {
     const r = pptStorages(ctx, B.pptThenStorage(B.pptJunkRecords(kind, 1_000)));
     assert.equal(r.found.length, 1, kind);
-    assert.deepEqual([r.read.over, r.read.notRead, r.read.notLooked, r.read.inflated > 4096], [0, 0, 0, false], kind);
+    assert.deepEqual([r.read.over, r.read.failed, r.read.notRead], [0, 0, 0], kind);
   }
   assert.equal(pptStorages(ctx, B.pptJunkThenStorage(70)).found.length, 1);
   // Compound files found stop at MAX_OBJECTS (64), the rest counted.
@@ -143,26 +147,141 @@ test('ppt: objects that are not compound files cost nothing; compound files foun
   assert.equal(pptStorages(ctx, B.pptThenStorage(raw)).found.length, 1);
 });
 
-test('ppt: the walk looks at PPT_MAX_LOOKS objects and inflates PPT_MAX_INFLATES; past either it says so', () => {
+test('ppt: a storage that starts as a compound file and does not inflate is counted and said', () => {
   const ctx = pptAnalyseCtx();
-  const L = run(ctx, '({ looks: OleObjects.PPT_MAX_LOOKS, inflates: OleObjects.PPT_MAX_INFLATES })');
-  assert.deepEqual(L, { looks: 250_000, inflates: 32_768 });
-  try {
-    run(ctx, 'OleObjects.PPT_MAX_LOOKS = 300; OleObjects.PPT_MAX_INFLATES = 20;');
-    // Records that fail at their zlib header are not looks.
-    assert.equal(pptStorages(ctx, B.pptThenStorage(B.pptJunkRecords('badHeader', 400))).found.length, 1);
-    const looked = pptStorages(ctx, B.pptThenStorage(B.pptJunkRecords('fixed', 300)));
-    assert.deepEqual([looked.found.length, looked.read.notLooked], [0, 1]);
-    // Records that give a compound file's magic and then fail are inflated
-    // (that is a decoder each): past 20 the storage is not read.
-    const bad = pptStorages(ctx, B.pptThenStorage(B.pptJunkRecords('magicBad', 20)));
-    assert.deepEqual([bad.found.length, bad.read.notRead, bad.read.inflated], [0, 1, 0]);
-    assert.equal(pptStorages(ctx, B.pptThenStorage(B.pptJunkRecords('magicBad', 19))).found.length, 1);
-    const f = run(ctx, 'new PptBinaryRenderer().analyzeForSecurity(buf.buffer).incomplete', { buf: new Uint8Array(B.pptThenStorage(B.pptJunkRecords('fixed', 300))) });
-    assert.match(f.map(x => x.severity + ' ' + x.why).join(), /^medium 1 compressed object was not looked at \(the walk looks at 300\)$/);
-  } finally {
-    run(ctx, 'OleObjects.PPT_MAX_LOOKS = 250000; OleObjects.PPT_MAX_INFLATES = 32768;');
+  const r = pptStorages(ctx, B.pptThenStorage(B.pptJunkRecords('magicBad', 3)));
+  assert.deepEqual([r.found.length, r.read.failed, r.read.over], [1, 3, 0]);
+  assert.deepEqual(pptIncomplete(ctx, B.pptThenStorage(B.pptJunkRecords('magicBad', 1))),
+    ['medium embedded objects of the presentation were not read: 1 starts as a compound file and then does not inflate']);
+  // 40,000 of them: each is inflated, and the storage after them is read.
+  const lots = pptStorages(ctx, B.pptThenStorage(B.pptJunkRecords('magicBad', 40_000)));
+  assert.deepEqual([lots.found.length, lots.read.failed], [1, 40_000]);
+});
+
+test('ppt: the walk stops at its clock, between records or inside an inflate, and says where', () => {
+  const { clock, shims } = fakeClock();
+  const ctx = pptAnalyseCtx(shims);
+  // A deadline already past: nothing is read.
+  const past = pptStorages(ctx, B.pptThenStorage(B.pptJunkRecords('fixed', 5)), 1);
+  assert.deepEqual([past.found.length, past.read.stopped && past.read.stopped.at], [0, 0]);
+  // Each read of the clock moves it 1 ms; a deadline 3 ms on: three
+  // records are looked at, the walk stops at the fourth.
+  const rec = B.pptJunkRecords('fixed', 1)[0].length;
+  clock.step = 1;
+  const at3 = pptStorages(ctx, B.pptThenStorage(B.pptJunkRecords('fixed', 5)), clock.t + 3);
+  assert.equal(at3.found.length, 0);
+  assert.equal(at3.read.stopped.at, 3 * rec);
+  // Inside an inflate: an object of 40 MiB (640 chunks of output) stops
+  // at the clock, not at its cap. The clock is read before the record
+  // and then once per chunk of 64 KiB.
+  const inside = pptStorages(ctx, B.pptZlibBomb(1, 40, true), clock.t + 10);
+  assert.deepEqual([inside.read.over, inside.read.stopped.at], [0, 0]);
+  // Without a clock the same object reaches its cap.
+  assert.equal(pptStorages(ctx, B.pptZlibBomb(1, 40, true)).read.over, 1);
+  // The analyser's clock is PPT_WALK_MS: with the clock moving a second
+  // a read, the walk stops at the third record, and says so.
+  assert.equal(ctx.PARSER_LIMITS.PPT_WALK_MS, 2_000);
+  clock.step = 1_000;
+  const said = pptIncomplete(ctx, B.pptThenStorage(B.pptJunkRecords('fixed', 5)));
+  clock.step = 0;
+  assert.equal(said.length, 1);
+  assert.match(said[0], new RegExp(`^medium embedded objects of the presentation were not read: the walk over them stopped after 2 s, at byte ${(2 * rec).toLocaleString('en-US')} of the [\\d,]+-byte stream; the records after it were not read$`));
+});
+
+// What inflateSync (main's one call) and inflateCapped give for `src`
+// (from `offset`), compared in the context: { same, len, capped, over,
+// stopped }.
+function inflateBoth(ctx, src, offset) {
+  return run(ctx, `(() => {
+    const want = Decompressor.inflateSync(src.subarray(off), 'zlib');
+    const got = Decompressor.inflateCapped(src, off, 'zlib', 1 << 30);
+    const same = !want ? got === null : !!(got && got.data && got.data.length === want.length && got.data.every((b, i) => b === want[i]));
+    const r = { same, len: want ? want.length : -1 };
+    if (want) {
+      const exact = Decompressor.inflateCapped(src, off, 'zlib', want.length);
+      r.capped = !!(exact && exact.data && exact.data.length === want.length);
+      r.over = !!(Decompressor.inflateCapped(src, off, 'zlib', want.length - 1) || {}).over;
+      r.stopped = !!(Decompressor.inflateCapped(src, off, 'zlib', 1 << 30, () => true) || {}).stopped;
+    }
+    return r;
+  })()`, { src: new Uint8Array(src), off: offset });
+}
+
+test('ppt: Decompressor.inflateCapped gives what inflateSync gives, up to its cap', () => {
+  const ctx = pptAnalyseCtx();
+  const zlib = require('node:zlib');
+  let seed = 11;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296;
+  const bytes = (n, text) => { const b = Buffer.alloc(n); for (let i = 0; i < n; i++) b[i] = text ? 97 + ((rnd() * 4) | 0) : (rnd() * 256) | 0; return b; };
+  let n = 0, gave = 0;
+  const check = (src, label) => {
+    for (const offset of [0, 4]) {
+      const s = offset ? Buffer.concat([Buffer.from([1, 2, 3, 4]), src]) : src;
+      const r = inflateBoth(ctx, s, offset);
+      assert.ok(r.same, `${label} @${offset}`);
+      if (r.len > 0) { gave++; assert.deepEqual([r.capped, r.over, r.stopped], [true, true, true], label); }
+      n++;
+    }
+  };
+  // A second stream that starts at every offset near a kilobyte boundary
+  // (the first padded with empty stored blocks), short and long (past a
+  // chunk of 64 KiB).
+  for (const second of [bytes(1), bytes(300), bytes(70_000, true)]) {
+    const B2 = zlib.deflateSync(second);
+    for (const base of [1024, 2048, 4096]) {
+      for (const len of [3, 4, 5, 6, 7]) {
+        for (let pad = Math.floor((base - 40 - len) / 5); 11 + 5 * pad + len < base + 40; pad++) {
+          check(Buffer.concat([B.zlibPadded(bytes(len), pad), B2]), `second at ${11 + 5 * pad + len}, ${second.length}`);
+        }
+      }
+    }
   }
+  // One stream split in two at many places, and in three.
+  const whole = bytes(150_000, true);
+  for (const at of [1, 7, 1000, 1024, 65_535, 65_536, 65_537, 149_999]) {
+    check(Buffer.concat([zlib.deflateSync(whole.subarray(0, at)), zlib.deflateSync(whole.subarray(at))]), `split at ${at}`);
+  }
+  check(Buffer.concat([zlib.deflateSync(whole.subarray(0, 10)), zlib.deflateSync(whole.subarray(10, 70_000)), zlib.deflateSync(whole.subarray(70_000))]), 'three');
+  // Trailing bytes: zeros (pako stops), anything else (a second header
+  // that fails), a gzip member, a stream cut short.
+  const z = zlib.deflateSync(whole);
+  for (const tail of [[0], [0, 0, 0, 0], [0, 0x78, 0x9C], [0x78], [0x78, 0x9C], [1, 2, 3], [0xFF], bytes(5000)]) {
+    check(Buffer.concat([z, Buffer.from(tail)]), `tail ${tail.length}`);
+  }
+  check(Buffer.concat([z, zlib.gzipSync(bytes(100))]), 'then gzip');
+  check(Buffer.concat([zlib.gzipSync(whole.subarray(0, 5000)), zlib.gzipSync(whole.subarray(5000))]), 'two gzip members');
+  for (const cut of [0, 1, 2, 3, 100, 1024, z.length - 5, z.length - 4, z.length - 1]) check(z.subarray(0, cut), `cut at ${cut}`);
+  const two = Buffer.concat([z, zlib.deflateSync(bytes(5000))]);
+  for (const cut of [z.length + 1, z.length + 2, z.length + 100, two.length - 1]) check(two.subarray(0, cut), `second cut at ${cut}`);
+  // Random damage to two streams.
+  for (let i = 0; i < 300; i++) {
+    const t = Buffer.from(Buffer.concat([zlib.deflateSync(bytes(1 + ((rnd() * 3000) | 0), i & 1)), zlib.deflateSync(bytes(1 + ((rnd() * 3000) | 0)))]));
+    t[(rnd() * t.length) | 0] ^= 1 << ((rnd() * 8) | 0);
+    check(t, `damaged ${i}`);
+  }
+  assert.ok(n > 1_500 && gave > 1_000, `${n} ${gave}`);
+});
+
+test('ppt: a storage written as two zlib streams reads as on main, wherever the second starts', () => {
+  const ctx = pptAnalyseCtx();
+  const inner = B.cfb({ 'Ole10Native': Buffer.from('payload'), 'Filler': Buffer.alloc(9000, 0x41) });
+  // The record's stream begins 4 bytes in (its size): the second stream
+  // starts at every offset of its data from 1,000 to 1,100.
+  for (let pad = 196; pad <= 217; pad++) {
+    for (const head of [3, 4, 5, 6, 7]) {
+      const r = pptStorages(ctx, B.pptOf([B.pptSplitStorage(inner, head, pad)]));
+      assert.deepEqual([r.found, r.read.failed], [[inner.length], 0], `pad ${pad}, head ${head}`);
+    }
+  }
+  // Followed by a stream of other bytes (pako reads on into it, as
+  // inflateSync does), by zeros (it stops), by bytes that fail (the whole
+  // is not read, as on main, and said).
+  const extra = require('node:zlib').deflateSync(Buffer.alloc(20_000, 7));
+  const trail = pptStorages(ctx, B.pptOf([B.pptSplitStorage(inner, 3, 17, extra)]));
+  assert.deepEqual(trail.found, [inner.length + 20_000]);
+  assert.deepEqual(pptStorages(ctx, B.pptOf([B.pptSplitStorage(inner, 3, 17, Buffer.alloc(9))])).found, [inner.length]);
+  const bad = pptStorages(ctx, B.pptOf([B.pptSplitStorage(inner, 3, 17, Buffer.from([0x78, 0x9C, 0xFF]))]));
+  assert.deepEqual([bad.found, bad.read.failed], [[], 1]);
 });
 
 test('ppt: Decompressor.inflateHead gives the bytes pako gives, and fails where it fails', () => {
@@ -465,6 +584,70 @@ test('plist: cheap repeats do not spend the budget a launch agent\'s keys need',
   assert.deepEqual(r.inc, []);
 });
 
+// The analyser's rows and what it says was not read, the view's
+// warnings, and whether the top dict holds a stub (a key or a value).
+function plistRated(ctx, bytes) {
+  return run(ctx, `(() => { const p = new PlistRenderer(); const f = p.analyzeForSecurity(buf.buffer, 'a.plist');
+    const root = p._parseBinaryPlist(buf, { limits: [], damage: [] });
+    return { risk: f.risk, sig: f.signatureMatches.map(s => s.severity + ' ' + s.label), meta: f.metadata,
+      inc: (f.incomplete || []).map(i => i.severity + ' ' + i.what + ' (' + i.why + ')'),
+      warn: p._generateWarnings(root, 'a.plist').map(w => w.sev + ' ' + w.label.split(' — ')[0]),
+      stub: root._entries.some(e => e._keyStub || e.value._stub) }; })()`, { buf: new Uint8Array(bytes) });
+}
+
+test('plist: what the analyser rates is read from the objects, whatever the repeat budget left in the tree', () => {
+  const ctx = plistCtx();
+  const REPEAT = /^info the property list was read only in part \(an object named again by reference is listed again each time, until the repeats add 16,777,216 characters of text; \d+ more references? (was|were) not listed\)$/;
+  // 1,100 repeats of 16 KiB spend the budget before the top dict names
+  // the environment (and the program, its arguments, a key) again: in
+  // the tree they are stubs; the analyser reads them all the same.
+  const cases = [
+    ['env', ['critical DYLD_INSERT_LIBRARIES Injection']],
+    ['prog', ['critical RunAtLoad Shell Execution', 'critical DYLD_INSERT_LIBRARIES Injection']],
+    ['args', ['critical RunAtLoad Shell Execution', 'critical DYLD_INSERT_LIBRARIES Injection']],
+    ['key', ['critical DYLD_INSERT_LIBRARIES Injection']],
+  ];
+  for (const [kind, sig] of cases) {
+    for (const repeats of [1_100, 900]) {
+      const r = plistRated(ctx, B.bplistRepeatCut(kind, repeats, 16_384));
+      const cut = repeats > 1_024;
+      assert.equal(r.stub, cut, `${kind} ${repeats}: a stub in the tree`);
+      assert.equal(r.risk, 'critical', `${kind} ${repeats}`);
+      for (const x of sig) assert.ok(r.sig.includes(x), `${kind} ${repeats}: ${r.sig.join()}`);
+      assert.ok(r.warn.includes('critical DYLD_INSERT_LIBRARIES injection'), `${kind} ${repeats}: ${r.warn.join()}`);
+      if (cut) { assert.equal(r.inc.length, 1, r.inc.join()); assert.match(r.inc[0], REPEAT); } else assert.deepEqual(r.inc, []);
+      if (kind === 'prog') assert.equal(r.meta.program, '/bin/sh');
+      if (kind === 'args') assert.equal(r.meta.programArguments, '/bin/sh -c echo hi');
+      assert.equal(r.meta.classification, 'LaunchAgent (user-level persistence)');
+    }
+  }
+});
+
+test('plist: reading the rated values through repeats is bounded apart, and a cut is said', () => {
+  const ctx = plistCtx();
+  const L = ctx.PARSER_LIMITS;
+  assert.equal(L.PLIST_LOOKUP_UNITS, 16 * 1024 * 1024);
+  const CUT = 'medium the values the analysis looks up by name were read only in part (the values looked up by name (a launch agent\'s program, arguments and environment, URL schemes) are read up to 16,777,216 items and characters; the rest were not read)';
+  // Arguments that name a 16 KiB string 1,100 times: 18 Mi characters,
+  // past the bound; what was read of them is at most the bound.
+  const args = plistRated(ctx, B.bplistLongArgs(1_100, 16_384));
+  assert.ok(args.inc.includes(CUT), args.inc.join());
+  assert.ok(args.meta.programArguments.length <= L.PLIST_LOOKUP_UNITS, `${args.meta.programArguments.length}`);
+  assert.ok(args.warn.includes('medium Read only in part: ' + CUT.slice(CUT.indexOf('(') + 1, -1)), args.warn.join());
+  // Under it, all is read.
+  const fits = plistRated(ctx, B.bplistLongArgs(900, 16_384));
+  assert.ok(!fits.inc.includes(CUT));
+  assert.ok(fits.meta.programArguments.endsWith(' /bin/sh'));
+  // URL types that name one dict 20,000 times, whose schemes name one
+  // scheme 20,000 times: 400 million items read through repeats, stopped
+  // at the bound, in well under the test's limit.
+  const t0 = Date.now();
+  const url = plistRated(ctx, B.bplistUrlTypes(20_000, 20_000));
+  assert.ok(Date.now() - t0 < 5_000, `${Date.now() - t0} ms`);
+  assert.ok(url.inc.includes(CUT), url.inc.join());
+  assert.ok(url.sig.includes('low URL Scheme Registration'));
+});
+
 test('plist: a key named by many entries is one warning; the view lists the environment and its warnings within its cap', () => {
   const ctx = plistCtx();
   const warn = (bytes) => run(ctx, `(() => { const p = new PlistRenderer(); const root = p._parseBinaryPlist(buf, { limits: [], damage: [] });
@@ -634,19 +817,20 @@ test('reg: warnings are told apart before the cap, the most severe kept, and the
 
 // ── E-mail ───────────────────────────────────────────────────────────────────
 
-const emlCtx = () => loadModules(['src/constants.js', 'src/renderer-helpers.js', 'src/inner-files.js', 'src/renderers/eml-renderer.js'],
-  { expose: ['EmlRenderer', 'PARSER_LIMITS'] });
+const emlCtx = (shims) => loadModules(['src/constants.js', 'src/renderer-helpers.js', 'src/inner-files.js', 'src/renderers/eml-renderer.js'],
+  { expose: ['EmlRenderer', 'PARSER_LIMITS'], shims });
 
-function emlParse(ctx, bytes) {
+// `deadline`: the walk's clock (EML_WALK_MS from now when not given).
+function emlParse(ctx, bytes, deadline) {
   return run(ctx, `(() => {
-    const e = new EmlRenderer()._parse(new TextDecoder().decode(buf));
+    const e = new EmlRenderer()._parse(new TextDecoder().decode(buf), deadline);
     const c = e.checked;
     return { read: e.read, names: e.attachments.map(a => a.filename), sizes: e.attachments.map(a => a.size),
       files: EmlRenderer.innerFiles(e.attachments, a => a.filename).map(x => x.name),
       checked: { bidi: c.bidi, danger: c.danger, tnef: c.tnef, qr: c.qr.map(q => q.filename) },
       html: e.bodyHtml, text: e.bodyText,
       limits: EmlRenderer.readLimits(e).map(l => l.severity + ' ' + l.what + ': ' + l.text), unterminated: !!e.unterminated };
-  })()`, { buf: new Uint8Array(bytes) });
+  })()`, { buf: new Uint8Array(bytes), deadline });
 }
 
 // The analyser's rows: tier, attachment rows, TNEF rows, what it says was
@@ -738,37 +922,54 @@ test('eml: every part is read, however many come first: a body, a ZIP, a forward
   assert.equal(a.risk, 'high');
 });
 
-test('eml: nesting is followed as deep as it goes; the walk stops at the characters it scans, and says so', () => {
+test('eml: nesting is followed as deep as it goes, however large the parts, within the walk\'s clock', () => {
   const ctx = emlCtx();
   const leaf = 'Content-Type: application/octet-stream; name="deep.ps1"\r\nContent-Disposition: attachment; filename="deep.ps1"\r\n\r\nWrite-Host deep\r\n';
-  for (const depth of [31, 33, 40, 500]) {
+  for (const depth of [31, 33, 40, 500, 2_000]) {
     const r = emlParse(ctx, B.emlMimeDepthClean(depth, leaf));
     assert.deepEqual(r.names, ['deep.ps1'], `${depth}`);
     assert.deepEqual(r.limits, [], `${depth}`);
   }
-  // 2 MB at the bottom of 200 levels: each level scans it again, 400
-  // million characters in all; the walk stops at 160 Mi, and says so.
-  const big = emlParse(ctx, B.emlNestedLarge(200, 2_000_000, leaf));
-  assert.deepEqual(big.names, []);
-  assert.equal(big.read.notOpened, 1);
-  assert.ok(big.read.scanned <= big.read.scanMax);
-  assert.equal(big.read.scanMax, ctx.PARSER_LIMITS.EML_SCAN_CHARS);
-  assert.match(big.limits.join(), /^medium the message was read only in part: the MIME walk stopped at its budget: 1 nested multipart body of [\d,]+ characters was not read; the walk scans up to 167,772,160 characters, and each level of nesting scans its part again$/);
-  // At 60 levels it fits.
-  assert.deepEqual(emlParse(ctx, B.emlNestedLarge(60, 2_000_000, leaf)).names, ['deep.ps1']);
-  // A hundred thousand levels (boundaries that prefix one another): the
-  // budget stops it, in well under a second.
-  const t0 = Date.now();
-  const ladder = emlParse(ctx, B.emlMimeDepth(100_000));
-  assert.ok(Date.now() - t0 < 5_000, `${Date.now() - t0} ms`);
-  assert.ok(ladder.read.notOpened >= 1);
-  assert.match(ladder.limits.join(), /^medium the message was read only in part: the MIME walk stopped at its budget: /);
+  // 1 MB at the bottom of 200 levels: each level scans it again, 200
+  // million characters of cheap text in all; no count stops it.
+  const big = emlParse(ctx, B.emlNestedLarge(200, 1_000_000, leaf));
+  assert.deepEqual(big.names, ['deep.ps1']);
+  assert.deepEqual(big.limits, []);
 });
 
-test('eml: the budget is four times the message when that is more', () => {
-  const ctx = emlCtx();
-  const r = run(ctx, `(() => { const e = new EmlRenderer()._parse('Content-Type: text/plain\\n\\n' + 'x'.repeat(80 * 1024 * 1024)); return e.read.scanMax; })()`);
-  assert.equal(r, 4 * (80 * 1024 * 1024 + 26));
+test('eml: the walk stops at its clock, before a body or a part, and says how many parts were not read', async () => {
+  const { clock, shims } = fakeClock();
+  const ctx = emlCtx(shims);
+  assert.equal(ctx.PARSER_LIMITS.EML_WALK_MS, 2_000);
+  const leaf = 'Content-Type: application/octet-stream; name="deep.ps1"\r\nContent-Disposition: attachment; filename="deep.ps1"\r\n\r\nWrite-Host deep\r\n';
+  // A deadline already past: the top body is not opened.
+  const past = emlParse(ctx, B.emlMimeDepthClean(5, leaf), 1);
+  assert.deepEqual(past.names, []);
+  assert.deepEqual([past.read.late, past.read.notRead], [true, 1]);
+  assert.deepEqual(past.limits, ['medium the message was read only in part: the MIME walk ran out of time: the walk reads for 2 s at the most (each level of nesting scans its part again); 1 part at the levels it had reached was not read']);
+  // Each read of the clock moves it 1 ms. Ten attachments: a deadline 4
+  // ms on reads the body (1) and three parts (2 to 4); the other seven
+  // are counted.
+  clock.step = 1;
+  const parts = Array.from({ length: 10 }, (_, i) => B.emlAtt(`f${i}.txt`, 'x'));
+  const flat = emlParse(ctx, B.emlParts(parts), clock.t + 4);
+  assert.deepEqual(flat.names, ['f0.txt', 'f1.txt', 'f2.txt']);
+  assert.deepEqual([flat.read.late, flat.read.notRead], [true, 7]);
+  // Nested: each level is a body (1 read) and its one part (1 read); a
+  // deadline 6 ms on reads three levels and does not open the fourth's
+  // body, which counts as a part not read (the levels above it hold no
+  // other part).
+  const nested = emlParse(ctx, B.emlMimeDepthClean(10, leaf), clock.t + 6);
+  assert.deepEqual(nested.names, []);
+  assert.deepEqual([nested.read.late, nested.read.notRead], [true, 1]);
+  // The analyser's clock is EML_WALK_MS from when it starts: a clock that
+  // moves a second a read stops the walk at its second look.
+  clock.step = 1_000;
+  const said = await vm.runInContext(`(async () => { const f = await new EmlRenderer().analyzeForSecurity(buf.buffer);
+    return JSON.stringify((f.incomplete || []).map(i => i.severity + ' ' + i.what + ' (' + i.why + ')')); })()`,
+  Object.assign(ctx, { buf: new Uint8Array(B.emlParts(parts)) }), { timeout: LIMIT_MS });
+  clock.step = 0;
+  assert.deepEqual(JSON.parse(said), ['medium the message was read only in part: the MIME walk ran out of time (the walk reads for 2 s at the most (each level of nesting scans its part again); 9 parts at the levels it had reached were not read)']);
 });
 
 test('eml: attachments are kept within INNER_MAX_BYTES decoded; past it listed, not decoded', () => {
@@ -846,7 +1047,9 @@ test('Node build: the hostile cases report in seconds and say what was not read'
     ['settings.reg', B.regKeys(100_000), /info .*the registry file was listed only in part.*98,000 more keys not listed/],
     ['Info.plist', B.bplistArrayLying(100), /medium .*the property list is damaged: part of it was not read/],
     ['shared.plist', B.bplistSharedRefs(30), /info .*the property list was read only in part.*named again by reference/],
-    ['message.eml', B.emlMimeDepth(100_000), /medium .*the message was read only in part: the MIME walk stopped at its budget.*scans up to 167,772,160 characters/],
+    // Its walk would take minutes: it stops at its clock (what that says
+    // is tested with a clock of the test's own, above).
+    ['message.eml', B.emlMimeDepth(100_000), null],
     ['attachments.eml', B.emlAttachments(100_000), /info .*the attachments were listed only in part.*98,000 more were not listed or analysed/],
     ['holder.zip', B.zipStored([['Info.plist', B.bplistSharedRefs(30)]]), /info .*the property list was read only in part/],
     ['slides.ppt', B.pptBackwardsRecord(), null],

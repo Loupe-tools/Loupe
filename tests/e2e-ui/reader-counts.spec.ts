@@ -115,10 +115,12 @@ test.describe('Hostile files for the readers that count, in the page', () => {
     expect(f.inner!.items[0].status).toBe('done');
   });
 
-  test('e-mail with MIME parts nested 100,000 deep: the walk stops at the characters it scans, said', async ({ page }) => {
+  test('e-mail with MIME parts nested 100,000 deep: the walk stops at its clock, or the stack, and says so', async ({ page }) => {
     const { gap } = await load(page, B.emlMimeDepth(100_000), 'message.eml');
     expect(gap).toBeLessThan(MAX_GAP_MS);
-    expect(await said(page)).toContain('the MIME walk stopped at its budget');
+    // Which comes first depends on the machine; the clock's row is tested
+    // with a clock of the test's own (reader-counts.test.js).
+    expect(await said(page)).toMatch(/the MIME walk ran out of time|the message could not be read in full/);
   });
 
   test('e-mail with 100,000 attachments: 2,000 listed, every one checked, said', async ({ page }) => {

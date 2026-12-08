@@ -147,7 +147,7 @@ class PptBinaryRenderer {
       const objs = [];
       const pptDoc = cfb.streams.get('powerpoint document');
       const stg = {};
-      for (const s of OleObjects.pptStorages(pptDoc, stg)) {
+      for (const s of OleObjects.pptStorages(pptDoc, stg, Date.now() + PARSER_LIMITS.PPT_WALK_MS)) {
         let sub;
         try { sub = new OleCfbParser(s.data).parse(); }
         catch (e) { continue; } // loupe-allow:silent-catch — damaged storage; the rest still scan
@@ -209,13 +209,13 @@ class PptBinaryRenderer {
   // (OleObjects.pptStorages): a record that runs past the end of the
   // stream (the records after it, text and objects, are not read), and
   // compound files among the embedded objects (where the VBA project is
-  // kept too) past the counts: MAX_OBJECTS of them, PPT_INFLATE_BUDGET
-  // bytes inflated in all.
+  // kept too): larger than the cap for one, that start as one and do not
+  // inflate, past MAX_OBJECTS, or past the walk's clock (PPT_WALK_MS).
   // The first is info: the walk reads records one after another, which is
   // not how PowerPoint finds them, and ordinary presentations (unused
   // space after an edit, an atom marked as a container) lead it astray;
   // a zlib stream it would have missed is still inflated by the
-  // encoded-content scan. The second is medium: what was not read can
+  // encoded-content scan. The rest are medium: what was not read can
   // carry macros.
   static _noteStorages(f, r) {
     const n = (x) => x.toLocaleString('en-US');
@@ -224,11 +224,14 @@ class PptBinaryRenderer {
         `the record at byte ${n(r.cut.at)} claims ${n(r.cut.len)} bytes and the stream ends at byte ${n(r.cut.end)}; the records after it were not read`, 'info');
     }
     const mib = OleObjects.MAX_EMBEDDING_BYTES / (1024 * 1024);
-    const all = OleObjects.PPT_INFLATE_BUDGET / (1024 * 1024);
+    const was = (k, one, many) => (k === 1 ? one : many);
     const why = [];
-    if (r.over) why.push(`${n(r.over)} ${r.over === 1 ? 'is' : 'are'} larger than ${mib} MiB, the cap for one object, or than what was left of the ${all} MiB all objects may inflate to`);
-    if (r.notRead) why.push(`${n(r.notRead)} more ${r.notRead === 1 ? 'was' : 'were'} not read (up to ${OleObjects.MAX_OBJECTS} are read, ${n(OleObjects.PPT_MAX_INFLATES)} inflated, ${all} MiB inflated in all)`);
-    if (r.notLooked) why.push(`${n(r.notLooked)} compressed ${r.notLooked === 1 ? 'object was' : 'objects were'} not looked at (the walk looks at ${n(OleObjects.PPT_MAX_LOOKS)})`);
+    if (r.over) why.push(`${n(r.over)} ${was(r.over, 'is', 'are')} larger than ${mib} MiB, the cap for one object`);
+    if (r.failed) why.push(`${n(r.failed)} ${was(r.failed, 'starts', 'start')} as a compound file and then ${was(r.failed, 'does', 'do')} not inflate`);
+    if (r.notRead) why.push(`${n(r.notRead)} more ${was(r.notRead, 'was', 'were')} not read (up to ${OleObjects.MAX_OBJECTS} are read)`);
+    if (r.stopped) {
+      why.push(`the walk over them stopped after ${n(PARSER_LIMITS.PPT_WALK_MS / 1000)} s, at byte ${n(r.stopped.at)} of the ${n(r.stopped.end)}-byte stream; the records after it were not read`);
+    }
     if (why.length) analysisIncomplete(f, 'embedded objects of the presentation were not read', why.join('; '), 'medium');
   }
 

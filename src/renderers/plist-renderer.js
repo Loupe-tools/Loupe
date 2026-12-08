@@ -170,7 +170,12 @@ class PlistRenderer {
    * again (about a second of the walkers' work, whatever the file's size,
    * so only input that costs them that much spends it), a repeat is
    * listed as a stub, so a few hundred bytes of arrays that each hold the
-   * next one twice cannot spell out 2^30 nodes for the walkers below. The characters are those
+   * next one twice cannot spell out 2^30 nodes for the walkers below.
+   * That stub remembers the object it stands for (`_of`, one stub per
+   * object, not per reference, and not enumerable: no walker of the tree
+   * follows it), so what the analyser looks up by name is read from the
+   * object itself (_obj, _entries): the budgets bound what is written
+   * out, never what the analysis sees. The characters are those
    * every node writes, whatever its type: a string's text, a number's
    * digits, a date, data's preview, and a dict's keys (a key that is not
    * a string is written as that value is, so data as its preview).
@@ -226,6 +231,9 @@ class PlistRenderer {
     };
     const MAX_DEPTH = PARSER_LIMITS.MAX_DEPTH;
     const STUB = PlistRenderer.STUB;
+    // The stub of an object named again past the repeat budgets, one per
+    // object (PlistRenderer._again).
+    const againAt = new Map();
     const fits = (off, n) => off >= 8 && n >= 0 && off + n <= dataEnd;
 
     // A count: the marker's low nibble, or (0xF) an integer object after
@@ -288,7 +296,9 @@ class PlistRenderer {
         if (st.repNodes + nAt[idx] > st.repNodesMax || st.repChars + cAt[idx] > st.repCharsMax) {
           if (!st.repCut) st.repCutBy = st.repNodes + nAt[idx] > st.repNodesMax ? 'nodes' : 'chars';
           st.repCut++;
-          return leaf(STUB.again);
+          let again = againAt.get(idx);
+          if (!again) againAt.set(idx, again = PlistRenderer._again(nodeAt[idx]));
+          return leaf(again);
         }
         st.repNodes += nAt[idx];
         st.repChars += cAt[idx];
@@ -413,11 +423,13 @@ class PlistRenderer {
             // A key is written as its value would be: a string as it
             // is, data as its preview, a container as '(unknown)'. It
             // is charged what it writes (`got.c`, its object's charge).
-            const keyStr = k._type === 'dict' || k._type === 'array' ? '(unknown)' : PlistRenderer._leafText(k);
+            const keyStr = PlistRenderer._keyText(k);
             nAt[slot] += got.n; cAt[slot] += got.c;
             const v = place(valRef, depth + 1);
-            // A key that is a stub is not text of the file (`_keyStub`).
-            entries.push(k._stub ? { key: keyStr, value: v, _keyStub: true } : { key: keyStr, value: v });
+            // A key that is a stub is not text of the file (`_keyStub`);
+            // one named again past the budgets keeps its object (`_keyOf`).
+            entries.push(!k._stub ? { key: keyStr, value: v }
+              : k._of ? { key: keyStr, value: v, _keyStub: true, _keyOf: k._of } : { key: keyStr, value: v, _keyStub: true });
             nAt[slot] += got.n; cAt[slot] += got.c;
             if (got.h + 1 > hAt[slot]) hAt[slot] = got.h + 1;
           }
@@ -507,6 +519,22 @@ class PlistRenderer {
     unknown: Object.freeze({ _type: 'string', _value: '(unknown type)', _stub: true }),
   });
 
+  // The stub placed for `node` where the repeat budgets are spent: it
+  // writes as STUB.again does, and keeps the object (`_of`) for what the
+  // analyser looks up by name. `_of` is not enumerable, so nothing that
+  // copies or walks the tree by its keys follows it.
+  static _again(node) {
+    const stub = { _type: 'string', _value: PlistRenderer.STUB.again._value, _stub: true };
+    Object.defineProperty(stub, '_of', { value: node });
+    return Object.freeze(stub);
+  }
+
+  // A dict's key as the tree writes it: a string as it is, data as its
+  // preview, a container as '(unknown)'.
+  static _keyText(k) {
+    return k._type === 'dict' || k._type === 'array' ? '(unknown)' : PlistRenderer._leafText(k);
+  }
+
   // The text a value that is not a container writes in the text view: a
   // string as it is, data as a preview of its Base64 (80 characters) and
   // its size. A dict's key that is not a string is written the same way.
@@ -588,7 +616,7 @@ class PlistRenderer {
   /** Determine the purpose/type of a plist based on keys and filename */
   _classify(root, fileName) {
     if (!root || root._type !== 'dict') return { type: 'generic', label: 'Property List' };
-    const keys = new Set(root._entries.map(e => e.key));
+    const keys = new Set(root._entries.map(e => PlistRenderer._entryKey(e)));
     const fn = (fileName || '').toLowerCase();
 
     // LaunchAgent / LaunchDaemon
@@ -637,10 +665,79 @@ class PlistRenderer {
   //  Get value from parsed plist by key path
   // ══════════════════════════════════════════════════════════════════════════
 
-  _getValue(root, key) {
+  // ── What the analyser reads by name ────────────────────────────────
+  // The analyser, and the view's warnings and card, read what they rate
+  // by name (the launch keys, the environment, the program and its
+  // arguments, the URL schemes) from the objects themselves: an object
+  // named again past the repeat budgets is a stub that keeps it (`_of`,
+  // see _parseBinaryPlist), and these read through it. Read that way, a
+  // value can hold more than the file (an array that names one long
+  // string a million times, a list of dicts that each name one large
+  // dict), so a reading is bounded apart from the tree: `look`
+  // (_look(), PLIST_LOOKUP_UNITS) is charged 1 for each item or entry
+  // read and a string's length for each one joined; past it the reading
+  // stops and `look.cut` is set. A lookup in the top dict is not
+  // charged: it reads the top dict's own entries, and a fixed number of
+  // lookups are made.
+  static _lookCutText() {
+    return 'the values looked up by name (a launch agent\'s program, arguments and environment, URL schemes) are read up to '
+      + PARSER_LIMITS.PLIST_LOOKUP_UNITS.toLocaleString('en-US') + ' items and characters; the rest were not read';
+  }
+  static _look() { return { left: PARSER_LIMITS.PLIST_LOOKUP_UNITS, cut: false }; }
+  static _spend(look, n) {
+    if (!look) return true;
+    if (look.left < n) { look.left = 0; look.cut = true; return false; }
+    look.left -= n;
+    return true;
+  }
+  // The object a node stands for: itself, or the one a stub keeps.
+  static _obj(node) { return node && node._of ? node._of : node; }
+  // An entry's key, read from its object when the tree holds a stub.
+  static _entryKey(e) { return e._keyOf ? PlistRenderer._keyText(e._keyOf) : e.key; }
+  // A dict's entries ({ key, value }: the key's text, the value's
+  // object), at most `max`.
+  static _entries(dict, look, max) {
+    const out = [];
+    dict = PlistRenderer._obj(dict);
+    if (!dict || dict._type !== 'dict') return out;
+    const n = Math.min(dict._entries.length, max === undefined ? Infinity : max);
+    for (let i = 0; i < n; i++) {
+      if (!PlistRenderer._spend(look, 1)) break;
+      const e = dict._entries[i];
+      out.push({ key: PlistRenderer._entryKey(e), value: PlistRenderer._obj(e.value) });
+    }
+    return out;
+  }
+  // An array's items, each the object it names.
+  static _items(arr, look) {
+    const out = [];
+    arr = PlistRenderer._obj(arr);
+    if (!arr || arr._type !== 'array') return out;
+    for (const item of arr._items) {
+      if (!PlistRenderer._spend(look, 1)) break;
+      out.push(PlistRenderer._obj(item));
+    }
+    return out;
+  }
+  // An array's items' values (`_value`, '' for none) joined by `sep`.
+  static _joined(arr, sep, look) {
+    const parts = [];
+    for (const item of PlistRenderer._items(arr, look)) {
+      const t = String(item._value || '');
+      if (!PlistRenderer._spend(look, t.length)) break;
+      parts.push(t);
+    }
+    return parts.join(sep);
+  }
+
+  // The value of `key` in a dict, read from the objects (see above);
+  // `look` charged for the entries read when given.
+  _getValue(root, key, look) {
+    root = PlistRenderer._obj(root);
     if (!root || root._type !== 'dict') return undefined;
     for (const entry of root._entries) {
-      if (entry.key === key) return entry.value;
+      if (look && !PlistRenderer._spend(look, 1)) return undefined;
+      if (PlistRenderer._entryKey(entry) === key) return PlistRenderer._obj(entry.value);
     }
     return undefined;
   }
@@ -681,7 +778,7 @@ class PlistRenderer {
     if (depth > PARSER_LIMITS.MAX_DEPTH) return;
     if (node._type === 'dict') {
       for (const e of (node._entries || [])) {
-        out.add(e.key);
+        out.add(PlistRenderer._entryKey(e));
         this._collectKeys(e.value, out, depth + 1);
       }
     }
@@ -823,6 +920,8 @@ class PlistRenderer {
         tbl.appendChild(tr);
       };
 
+      // What the card reads by name, within a bound of its own.
+      const look = PlistRenderer._look();
       const label = this._getStringValue(root, 'Label');
       addRow('Label', label || '(not set)', label && label.startsWith('.') ? '#f44' : null);
 
@@ -832,7 +931,7 @@ class PlistRenderer {
         addRow('Program', program, /\/tmp\/|\/var\/tmp\/|\/Users\/Shared\//.test(program) ? '#f44' : null);
       }
       if (progArgs && progArgs._type === 'array') {
-        const argStrings = progArgs._items.map(i => i._value || '').join(' ');
+        const argStrings = PlistRenderer._joined(progArgs, ' ', look);
         addRow('ProgramArguments', argStrings, /\/bin\/(?:ba)?sh|curl|wget|osascript|python/.test(argStrings) ? 'var(--risk-high)' : null);
       }
 
@@ -847,7 +946,7 @@ class PlistRenderer {
 
       const watchPaths = this._getValue(root, 'WatchPaths');
       if (watchPaths && watchPaths._type === 'array') {
-        addRow('WatchPaths', watchPaths._items.map(i => i._value || '').join(', '));
+        addRow('WatchPaths', PlistRenderer._joined(watchPaths, ', ', look));
       }
 
       // The environment, up to ENV_LISTED rows; a row says how many more
@@ -855,16 +954,16 @@ class PlistRenderer {
       const envVars = this._getValue(root, 'EnvironmentVariables');
       if (envVars && envVars._type === 'dict') {
         const max = PlistRenderer.ENV_LISTED;
-        const entries = envVars._entries;
-        for (let i = 0; i < entries.length && i < max; i++) {
-          const e = entries[i];
+        const total = envVars._entries.length;
+        for (const e of PlistRenderer._entries(envVars, look, max)) {
           const isDyld = e.key.startsWith('DYLD_');
           addRow('Env: ' + PlistRenderer._cutKey(e.key), e.value._value || '', isDyld ? '#f44' : null);
         }
-        if (entries.length > max) {
-          addRow('Env', `… ${(entries.length - max).toLocaleString('en-US')} more not shown (the card shows ${max.toLocaleString('en-US')}; the tree below has them)`);
+        if (total > max) {
+          addRow('Env', `… ${(total - max).toLocaleString('en-US')} more not shown (the card shows ${max.toLocaleString('en-US')}; the tree below has them)`);
         }
       }
+      if (look.cut) addRow('Read', PlistRenderer._lookCutText());
 
       card.appendChild(tbl);
       wrap.appendChild(card);
@@ -1087,6 +1186,7 @@ class PlistRenderer {
     this._collectStrings(root, allStrings);
     const allText = allStrings.join('\n');
 
+    const look = PlistRenderer._look();
     const label = this._getStringValue(root, 'Label');
     const runAtLoad = this._getValue(root, 'RunAtLoad');
     const progArgs = this._getValue(root, 'ProgramArguments');
@@ -1102,7 +1202,7 @@ class PlistRenderer {
 
     // RunAtLoad + shell execution
     if (runAtLoad && runAtLoad._value === true) {
-      const argText = progArgs && progArgs._type === 'array' ? progArgs._items.map(i => String(i._value || '')).join(' ') : '';
+      const argText = progArgs && progArgs._type === 'array' ? PlistRenderer._joined(progArgs, ' ', look) : '';
       const execTarget = program || argText;
       if (/\/bin\/(?:ba)?sh\b/.test(execTarget)) {
         warnings.push({ sev: 'critical', label: 'RunAtLoad with shell execution — launches shell on every login/boot' });
@@ -1132,7 +1232,7 @@ class PlistRenderer {
       const max = PlistRenderer.ENV_LISTED;
       const seen = new Set();
       let listed = 0, more = 0;
-      for (const e of envVars._entries) {
+      for (const e of PlistRenderer._entries(envVars, look)) {
         if (!e.key.startsWith('DYLD_') || seen.has(e.key)) continue;
         seen.add(e.key);
         if (e.key === 'DYLD_INSERT_LIBRARIES') {
@@ -1143,6 +1243,8 @@ class PlistRenderer {
       }
       if (more) warnings.push({ sev: 'high', label: `… ${more.toLocaleString('en-US')} more DYLD environment variables (the list shows ${max.toLocaleString('en-US')})` });
     }
+
+    if (look.cut) warnings.push({ sev: 'medium', label: 'Read only in part: ' + PlistRenderer._lookCutText() });
 
     // Suspicious paths in any string values
     if (/\/tmp\/|\/var\/tmp\/|\/Users\/Shared\//.test(allText)) {
@@ -1233,9 +1335,11 @@ class PlistRenderer {
     const program = this._getStringValue(root, 'Program');
     if (program) findings.metadata.program = program;
 
+    // What the analysis reads by name, within a bound of its own.
+    const look = PlistRenderer._look();
     const progArgs = this._getValue(root, 'ProgramArguments');
     if (progArgs && progArgs._type === 'array') {
-      findings.metadata.programArguments = progArgs._items.map(i => String(i._value || '')).join(' ');
+      findings.metadata.programArguments = PlistRenderer._joined(progArgs, ' ', look);
     }
 
     // ── Collect all strings for scanning ─────────────────────────────────
@@ -1355,7 +1459,7 @@ class PlistRenderer {
     const envVars = this._getValue(root, 'EnvironmentVariables');
     // Once, however many entries name the key (the first is the sample).
     if (envVars && envVars._type === 'dict') {
-      const named = envVars._entries.filter(e => e.key === 'DYLD_INSERT_LIBRARIES');
+      const named = PlistRenderer._entries(envVars, look).filter(e => e.key === 'DYLD_INSERT_LIBRARIES');
       if (named.length) {
         const e = named[0];
         findings.signatureMatches.push({
@@ -1393,11 +1497,14 @@ class PlistRenderer {
     // ── URL scheme detection ─────────────────────────────────────────────
     const urlTypes = this._getValue(root, 'CFBundleURLTypes');
     if (urlTypes && urlTypes._type === 'array') {
-      for (const item of urlTypes._items) {
+      for (const item of PlistRenderer._items(urlTypes, look)) {
         if (item._type === 'dict') {
-          const schemes = this._getValue(item, 'CFBundleURLSchemes');
+          const schemes = this._getValue(item, 'CFBundleURLSchemes', look);
           if (schemes && schemes._type === 'array') {
-            const schemeNames = schemes._items.map(s => s._value || '').filter(Boolean);
+            const schemeNames = [];
+            for (const s of PlistRenderer._items(schemes, look)) {
+              if (s._value && PlistRenderer._spend(look, String(s._value).length)) schemeNames.push(s._value);
+            }
             if (schemeNames.length) {
               findings.signatureMatches.push({
                 label: 'URL Scheme Registration',
@@ -1413,6 +1520,10 @@ class PlistRenderer {
         }
       }
     }
+
+    // What was looked up by name and not read: it can be what rates the
+    // file (a program's arguments, the environment).
+    if (look.cut) analysisIncomplete(findings, 'the values the analysis looks up by name were read only in part', PlistRenderer._lookCutText(), 'medium');
 
     // ── Extract IOCs ─────────────────────────────────────────────────────
     // allText is a concatenation of all string leaves, so regex-index offsets

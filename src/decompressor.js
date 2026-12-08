@@ -9,8 +9,11 @@
 //                                              (with a cap: inflateBounded)
 //   • inflateBounded(bytes, offset, format, cap) → sync pako, at most cap
 //                                              bytes out, null past it
-//   • inflateHead(bytes, offset, format, n)  → sync pako, the first n
+//   • inflateHead(bytes, offset, format, n)  → sync, in JS, the first n
 //                                              bytes out and no more
+//   • inflateCapped(bytes, offset, format, cap, stop) → sync pako, one call
+//                                              as inflateSync, stopped past
+//                                              cap or when stop() says so
 //   • inflate(bytes, format)                 → async wrapper around tryDecompress
 //   • inflateSync(bytes, format)             → NEW sync pako-only path for
 //                                              renderers that run inside
@@ -140,18 +143,16 @@ const Decompressor = {
   // cap, null on an error or without pako. With `partial`, a stream whose
   // input ends before the stream does gives what it inflated to by then:
   // { data, cut: true } (pako holds its last output until its chunk
-  // fills; it is read from the stream). With `spent`, `spent.out` is set
-  // to the bytes it inflated, whatever the result: what the work cost.
-  inflateBounded(bytes, offset, format, cap, partial, spent) {
+  // fills; it is read from the stream).
+  inflateBounded(bytes, offset, format, cap, partial) {
     if (!Decompressor._hasPako) return null;
     const src = bytes.subarray(offset);
     let inf;
     try { inf = new pako.Inflate(format === 'deflate-raw' ? { raw: true } : {}); } catch (_) { return null; }
     const chunks = [];
     let n = 0, over = false, ended = false, status = null;
-    inf.onData = (c) => { n += c.length; if (spent) spent.out = n; if (n > cap) over = true; else chunks.push(c); };
+    inf.onData = (c) => { n += c.length; if (n > cap) over = true; else chunks.push(c); };
     inf.onEnd = (st) => { ended = true; status = st; };
-    if (spent) spent.out = 0;
     try {
       for (let i = 0; i < src.length && !ended && !over && !inf.err; i += 1024) {
         inf.push(src.subarray(i, Math.min(i + 1024, src.length)), false);
@@ -175,6 +176,44 @@ const Decompressor = {
     return cut ? { data, cut: true } : { data };
   },
 
+  // Inflate `bytes` (from `offset`) as inflateSync does, pako's one call
+  // over all of the input, so it reads what inflateSync reads: a stream
+  // that ends and is followed by a byte other than 0 is read on into the
+  // next one, a stream cut short gives nothing. Two stops are looked at
+  // each time pako hands over a chunk of output (64 KiB, and the last
+  // one): the output passes `cap` ({ over: true }), or `stop()` is true
+  // ({ stopped: true }). { data } where inflateSync gives data; null
+  // where it gives null (an error, a stream cut short, no output) or
+  // without pako. Feeding pako its input a piece at a time would not do:
+  // a second stream that starts in a later piece then reads as an error.
+  inflateCapped(bytes, offset, format, cap, stop) {
+    if (!Decompressor._hasPako) return null;
+    const src = offset ? bytes.subarray(offset) : bytes;
+    if (!src.length) return null;
+    let inf;
+    try { inf = new pako.Inflate(format === 'deflate-raw' ? { raw: true } : undefined); } catch (_) { return null; }
+    const STOP = {};
+    const chunks = [];
+    let n = 0, why = '', ended = false, status = null;
+    inf.onData = (c) => {
+      n += c.length;
+      if (n > cap) { why = 'over'; throw STOP; }
+      if (stop && stop()) { why = 'stopped'; throw STOP; }
+      chunks.push(c);
+    };
+    inf.onEnd = (st) => { ended = true; status = st; };
+    try { inf.push(src); } catch (e) { if (e !== STOP) return null; }
+    if (why === 'over') return { over: true, data: null };
+    if (why) return { stopped: true, data: null };
+    if (!ended || status !== 0 || inf.err || !n) return null;
+    // One array of its own, as pako.inflate gives (a chunk is a view of
+    // pako's 64 KiB buffer).
+    const data = new Uint8Array(n);
+    let pos = 0;
+    for (const c of chunks) { data.set(c, pos); pos += c.length; }
+    return { data };
+  },
+
   // The first `n` bytes (n <= 64) that a zlib ('zlib') or raw deflate
   // ('deflate-raw') stream in `bytes` (from `offset`) gives, or null when
   // it gives fewer: it ends, fails, or its input runs out first. Decoded
@@ -189,11 +228,8 @@ const Decompressor = {
   // that is not defined, a distance before the start, a wrong check
   // (Adler-32; CRC-32 and length).
   // As pako, 'zlib' takes a gzip stream too, and a stream that ends is
-  // followed into the next one when a byte other than 0 follows it. With
-  // `spent`, `spent.headerOk` says whether it got past the first header
-  // (a stream that fails there cost nothing).
-  inflateHead(bytes, offset, format, n, spent) {
-    if (spent) spent.headerOk = false;
+  // followed into the next one when a byte other than 0 follows it.
+  inflateHead(bytes, offset, format, n) {
     const T = Decompressor._headTables || (Decompressor._headTables = Decompressor._makeHeadTables());
     const zlib = format === 'zlib';
     if (!zlib && format !== 'deflate-raw') return null;
@@ -266,7 +302,6 @@ const Decompressor = {
           if (((cmf << 8) | flg) % 31 || (cmf & 0x0F) !== 8 || (cmf >> 4) > 7 || (flg & 0x20)) return null;
         }
       }
-      if (spent) spent.headerOk = true;
       start = have;
       let last = 0;
       while (!last) {

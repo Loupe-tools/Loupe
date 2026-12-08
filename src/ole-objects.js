@@ -67,12 +67,6 @@ const OleObjects = {
   CFB_MAGIC: [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1],
   MAX_OBJECTS: 64,
   MAX_EMBEDDING_BYTES: 32 * 1024 * 1024,
-  // The bounds of a .ppt's walk over its embedded objects (pptStorages):
-  // bytes they may inflate to in all (four objects at their cap),
-  // compressed objects looked at, objects inflated.
-  PPT_INFLATE_BUDGET: 4 * 32 * 1024 * 1024,
-  PPT_MAX_LOOKS: 250_000,
-  PPT_MAX_INFLATES: 32_768,
   SEV_RANK: { critical: 4, high: 3, medium: 2, low: 1, info: 0 },
 
   // ── Object records ────────────────────────────────────────────────────────
@@ -347,42 +341,34 @@ const OleObjects = {
   //
   // Every step moves on by a record's 8-byte header at least, so the walk
   // ends within the stream's length / 8 steps. It keeps MAX_OBJECTS
-  // compound files, as before. A record is looked at by its first bytes
-  // before anything is inflated: a compressed one by its first 8 bytes
-  // out (Decompressor.inflateHead, about a microsecond, in JS). One that
-  // is not a compound file costs nothing more, and one that fails at its
-  // first bytes costs nothing at all. The bounds count work done:
-  //   PPT_MAX_LOOKS     compressed objects looked at (past their zlib
-  //                     header): a second of looks in the page at the
-  //                     most (a dynamic Huffman header, a few
-  //                     microseconds each); inflating that many with pako
-  //                     costs several seconds;
-  //   PPT_MAX_INFLATES  objects inflated (a pako decoder each, about 30
-  //                     microseconds in the page): a second of them. Only
-  //                     one whose first bytes are a compound file's is;
-  //   PPT_INFLATE_BUDGET bytes inflated in all (Decompressor.
-  //                     inflateBounded, each object to at most
-  //                     MAX_EMBEDDING_BYTES, a larger one being of no use
-  //                     to the caller), charged the bytes it really
-  //                     inflated.
-  // What was not read goes on `read` when given: `over` (a compound file
-  // larger than its cap, or than what was left of the budget), `notRead`
-  // (a compound file past one of the bounds), `notLooked` (compressed
-  // objects past PPT_MAX_LOOKS, not looked at), `inflated` (bytes), `cut`
-  // ({ at, len, end }: a record that runs past the stream, after which
-  // nothing is read).
-  pptStorages(stream, read) {
+  // compound files, as before, each of at most MAX_EMBEDDING_BYTES. A
+  // compressed record is looked at by its first 8 bytes out
+  // (Decompressor.inflateHead, in JS) before anything is inflated: one
+  // that is not a compound file costs no more than that. One that is is
+  // inflated as inflateSync inflates it (Decompressor.inflateCapped: a
+  // stream followed by another reads as it does there), stopped past the
+  // cap. The walk's work is bounded by its clock: `deadline` (a Date.now()
+  // value; none when not given) is looked at before each record and for
+  // each 64 KiB an inflate gives; past it the walk stops there.
+  // What was not read goes on `read` when given: `over` (compound files
+  // larger than the cap), `failed` (records whose first bytes are a
+  // compound file's and whose inflate then fails), `notRead` (compound
+  // files past MAX_OBJECTS), `stopped` ({ at, end }: the record where the
+  // clock stopped the walk), `cut` ({ at, len, end }: a record that runs
+  // past the stream, after which nothing is read).
+  pptStorages(stream, read, deadline) {
     const out = [];
     const r = read || {};
-    r.over = 0; r.notRead = 0; r.notLooked = 0; r.cut = null; r.inflated = 0;
+    r.over = 0; r.failed = 0; r.notRead = 0; r.stopped = null; r.cut = null;
     if (!stream || stream.length < 8) return out;
     const dv = new DataView(stream.buffer, stream.byteOffset, stream.byteLength);
     const CAP = OleObjects.MAX_EMBEDDING_BYTES;
     const MAGIC = OleObjects.CFB_MAGIC;
     const inflater = typeof Decompressor !== 'undefined';
-    let budget = OleObjects.PPT_INFLATE_BUDGET, looks = 0, inflates = 0, pos = 0;
-    const spent = { out: 0, headerOk: false };
+    const late = deadline > 0 ? () => Date.now() > deadline : null;
+    let pos = 0;
     while (pos + 8 <= stream.length) {
+      if (late && late()) { r.stopped = { at: pos, end: stream.length }; break; }
       const verInst = dv.getUint16(pos, true), type = dv.getUint16(pos + 2, true), len = dv.getUint32(pos + 4, true);
       if ((verInst & 0xF) === 0xF) { pos += 8; continue; } // container: walk its children
       const body = pos + 8, end = Math.min(stream.length, body + len);
@@ -392,24 +378,15 @@ const OleObjects = {
         // A compressed one is a u32 size, then a zlib stream.
         const compressed = (verInst >> 4) === 1;
         let head = data;
-        if (compressed) {
-          if (!inflater || data.length <= 4) head = null;
-          else if (looks >= OleObjects.PPT_MAX_LOOKS) { r.notLooked++; head = null; }
-          else {
-            head = Decompressor.inflateHead(data, 4, 'zlib', MAGIC.length, spent);
-            if (spent.headerOk) looks++;
-          }
-        }
+        if (compressed) head = inflater && data.length > 4 ? Decompressor.inflateHead(data, 4, 'zlib', MAGIC.length) : null;
         if (!head || !OleObjects._startsWith(head, MAGIC)) data = null;
-        else if (out.length >= OleObjects.MAX_OBJECTS || (compressed && (budget <= 0 || inflates >= OleObjects.PPT_MAX_INFLATES))) {
-          r.notRead++; data = null;
-        } else if (compressed) {
-          inflates++;
-          const z = Decompressor.inflateBounded(data, 4, 'zlib', Math.min(CAP, budget), false, spent);
-          budget -= spent.out;
-          r.inflated += spent.out;
+        else if (out.length >= OleObjects.MAX_OBJECTS) { r.notRead++; data = null; }
+        else if (compressed) {
+          const z = Decompressor.inflateCapped(data, 4, 'zlib', CAP, late);
+          if (z && z.stopped) { r.stopped = { at: pos, end: stream.length }; break; }
           data = z && z.data ? z.data : null;
           if (z && z.over) r.over++;
+          else if (!data) r.failed++;
         } else if (data.length > CAP) { r.over++; data = null; }
         if (data && OleObjects._startsWith(data, MAGIC)) out.push({ offset: pos, data });
       }

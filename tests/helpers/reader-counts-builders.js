@@ -229,6 +229,67 @@ function bplistRepeatsThenEnv(repeats, filler) {
   objs[0] = bpDict([1, 3, 5], [2, 4, 6]);
   return bplist(objs);
 }
+// A launch agent whose rated values are first placed inside a filler
+// array that then names one string of `chars` characters `repeats` times;
+// the top dict names them again, as repeats (Apple's writer shares equal
+// objects so). `kind`: 'env' (EnvironmentVariables with
+// DYLD_INSERT_LIBRARIES, a plain Program), 'prog' (the same with Program
+// /bin/sh and RunAtLoad), 'args' (ProgramArguments /bin/sh -c and
+// RunAtLoad, the environment too, its key and the shell written as
+// UTF-16), 'key' (as 'env', the key EnvironmentVariables placed in the
+// filler first too). Past the repeat budget the top dict's values are
+// stubs; the analyser reads them from their objects.
+function bplistRepeatCut(kind, repeats, chars) {
+  const o = [];
+  const A = (b) => { o.push(b); return o.length - 1; };
+  const u16 = kind === 'args';
+  const str = (t) => (u16 ? bpUtf16(t) : bpAscii(t));
+  const root = A(null);
+  const kL = A(bpAscii('Label')), vL = A(bpAscii('com.example.agent')), kA = A(bpAscii('A'));
+  const kE = A(str('EnvironmentVariables')), kR = A(bpAscii('RunAtLoad')), T = A(Buffer.from([0x09]));
+  const kD = A(str('DYLD_INSERT_LIBRARIES')), vD = A(str('/usr/local/lib/x.dylib'));
+  const env = A(bpDict([kD], [vD]));
+  const S = A(bpAscii('a'.repeat(chars)));
+  const filler = kind === 'key' ? [kE, env] : [env];
+  let kP, vP;
+  if (kind === 'args') {
+    kP = A(str('ProgramArguments'));
+    const s1 = A(str('/bin/sh')), s2 = A(bpAscii('-c')), s3 = A(bpAscii('echo hi'));
+    vP = A(bpArray([s1, s2, s3]));
+    filler.push(vP);
+  } else {
+    kP = A(bpAscii('Program'));
+    vP = A(bpAscii(kind === 'prog' ? '/bin/sh' : '/usr/local/bin/agent'));
+    if (kind === 'prog') filler.push(vP);
+  }
+  const arr = A(bpArray([...filler, ...Array(repeats).fill(S)]));
+  const keys = [kL, kA, kE, kP], vals = [vL, arr, env, vP];
+  if (kind === 'prog' || kind === 'args') { keys.push(kR); vals.push(T); }
+  o[root] = bpDict(keys, vals);
+  return bplist(o);
+}
+// A launch agent whose ProgramArguments name one string of `chars`
+// characters `refs` times, then /bin/sh: read through the repeats, more
+// than the lookups read.
+function bplistLongArgs(refs, chars) {
+  const o = [null, bpAscii('Label'), bpAscii('com.example.agent'), bpAscii('ProgramArguments'), null,
+    bpAscii('x'.repeat(chars)), bpAscii('/bin/sh'), bpAscii('RunAtLoad'), Buffer.from([0x09])];
+  o[4] = bpArray([...Array(refs).fill(5), 6]);
+  o[0] = bpDict([1, 3, 7], [2, 4, 8]);
+  return bplist(o);
+}
+// An app's Info.plist whose CFBundleURLTypes names one dict `refs` times,
+// whose CFBundleURLSchemes names one scheme `schemes` times: read through
+// the repeats, refs × schemes items.
+function bplistUrlTypes(refs, schemes) {
+  const o = [null, bpAscii('CFBundleIdentifier'), bpAscii('com.example.app'), bpAscii('CFBundleURLTypes'), null,
+    null, bpAscii('CFBundleURLSchemes'), null, bpAscii('examplescheme')];
+  o[7] = bpArray(Array(schemes).fill(8));
+  o[5] = bpDict([6], [7]);
+  o[4] = bpArray(Array(refs).fill(5));
+  o[0] = bpDict([1, 3], [2, 4]);
+  return bplist(o);
+}
 
 // ── E-mail ───────────────────────────────────────────────────────────────────
 const EH = 'From: a@example.invalid\r\nTo: b@example.invalid\r\nSubject: ladder\r\nDate: Mon, 1 Jan 2024 00:00:00 +0000\r\nMessage-ID: <x@example.invalid>\r\n';
@@ -525,6 +586,29 @@ function pptRecordPastStream(encrypted) {
   cu.writeUInt32LE(encrypted ? 0xF3D1C4DF : 0xE391C05F, 12);
   return cfb({ 'Current User': cu, 'PowerPoint Document': doc });
 }
+// A zlib stream that gives `data`, after `pad` empty stored blocks: 11 +
+// 5 × pad + data.length bytes, so its end, and the start of what follows
+// it, can be put at any offset.
+function zlibPadded(data, pad) {
+  const stored = (b, last) => { const h = Buffer.alloc(5); h[0] = last ? 1 : 0; h.writeUInt16LE(b.length, 1); h.writeUInt16LE(b.length ^ 0xFFFF, 3); return cat([h, b]); };
+  let a = 1, b = 0;
+  for (const x of data) { a = (a + x) % 65521; b = (b + a) % 65521; }
+  const ad = Buffer.alloc(4); ad.writeUInt32BE(((b << 16) | a) >>> 0, 0);
+  return cat([Buffer.from([0x78, 0x01]), ...Array(pad).fill(stored(Buffer.alloc(0), false)), stored(data, true), ad]);
+}
+// A compressed ExOleObjStg record whose compound file is written as two
+// zlib streams, the first giving its first `head` bytes after `pad` empty
+// stored blocks, the second the rest (pako's one call reads on into it).
+// `trail`: bytes after the streams.
+function pptSplitStorage(inner, head, pad, trail) {
+  const h = Buffer.alloc(4); h.writeUInt32LE(inner.length, 0);
+  const rec = pptRecord(0, 0x1011, cat([h, zlibPadded(inner.subarray(0, head), pad), zlib.deflateSync(inner.subarray(head)), trail || Buffer.alloc(0)]));
+  rec.writeUInt16LE(1 << 4, 0);
+  return rec;
+}
+// A presentation of `records`.
+const pptOf = (records) => cfb({ 'Current User': Buffer.alloc(32), 'PowerPoint Document': cat(records) });
+
 // A ZIP and a stored member, an e-mail and an attachment: a hostile file
 // carried by another.
 function emlAttaching(name, bytes) {
@@ -538,9 +622,11 @@ module.exports = {
   bplist, bpArray, bpDict, bpAscii, bpUtf16, bpInt, bpHead, uintBE,
   bplistArrayLying, bplistArray, bplistSharedRefs, bplistDepth, bplistCycle, bplistSharedString, bplistOverlap, bplistProtoKeys,
   bplistDataKey, bplistLeafKey, bplistLaunchAgent, bplistBadRefs, bplistCutRepeats, bplistEnv, bplistRepeatsThenEnv,
+  bplistRepeatCut, bplistLongArgs, bplistUrlTypes,
   emlMimeDepth, emlMimeDepthClean, emlAttachments, emlBigAttachments, emlCapThenProgram, emlAttaching,
   emlParts, emlAtt, tnefNaming, emlEmptyThen, emlBlankPartsThen, emlTextAttsThen, emlNestedLarge,
   zipStored, crc32,
   cfb, pptRecord, pptBackwardsRecord, pptManyNegative, pptManyTexts,
   pptOleStg, pptZlibBomb, pptJunkThenStorage, pptRecordPastStream, pptStorageRecord, pptJunkRecords, pptThenStorage,
+  zlibPadded, pptSplitStorage, pptOf, CFB_MAGIC,
 };
