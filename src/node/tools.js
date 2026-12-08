@@ -30,12 +30,25 @@ const LoupeTools = (() => {
   const SEV = ['info', 'low', 'medium', 'high', 'critical'];
   const RANK = { info: 0, low: 1, medium: 2, high: 3, critical: 4 };
 
-  const PATH = { type: 'string', description: 'The file: an absolute path, or one relative to the first allowed folder.' };
-  const ID = (what) => ({ type: 'string', description: what });
-  const INT = (min, max, dflt, what) => ({ type: 'integer', minimum: min, maximum: max, default: dflt, description: what });
+  const PATH = { type: 'string', description: 'The file: an absolute path, or one relative to the first allowed folder. '
+    + 'Every tool analyses it on first use and keeps the report, so loupe_open need not come first. A file inside '
+    + 'this one (an archive member, an attachment) has no path of its own: reach it by id.' };
+  const IDS = ' Ids are written exactly as in the overview: "/" is the file, then a segment per level; "/", "%" and "#" '
+    + 'inside a name are percent-encoded ("/docs%2Fa.js" is the member docs/a.js).';
+  const ID = (what) => ({ type: 'string', description: what + IDS });
+  // An integer argument. Its range is in the description, not in
+  // minimum / maximum: a value outside it is clamped (and the answer says
+  // so), which a client that enforced a published bound would refuse
+  // before sending. `range` is not enumerable, so it is not published.
+  const INT = (min, max, dflt, what) => Object.defineProperty({
+    type: 'integer', default: dflt,
+    description: what + ' From ' + fmtInt(min) + ' to ' + fmtInt(max) + '; a value outside is taken as the nearest.',
+  }, 'range', { value: [min, max], enumerable: false });
+  function fmtInt(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
 
   function create(env) {
     const MD = env.R.LoupeReportMarkdown;
+    const P = MD.parts;
     const V = env.R.LoupeViews;
     const LR = env.R.LoupeReport;
     const code = MD.code;
@@ -45,6 +58,8 @@ const LoupeTools = (() => {
     const num = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
     class ToolError extends Error {}
+    // Not an error: the answer to opening a folder is what it holds.
+    class FolderAnswer extends Error {}
 
     // ── Reports ──────────────────────────────────────────────────────────
 
@@ -54,10 +69,16 @@ const LoupeTools = (() => {
         loc = LoupeFiles.locate(roots, args.path, (p) => code(p));
       } catch (e) {
         if (!(e instanceof LoupeFiles.FileError)) throw e;
+        // A folder: what it holds, as the answer (loupe_open) or the error.
+        // Another tool says what it is and which tool lists it.
+        if (e.code === 'folder') {
+          if (args.folderOk) throw new FolderAnswer(e.listing());
+          throw new ToolError(code(LoupeFiles.absolute(roots, args.path)) + ' is a folder, not a file: loupe_open with this path lists what it holds.');
+        }
         // A file analysed before and gone since: its report still answers.
         const gone = e.code === 'missing' && analyser.cachedByDisplay(LoupeFiles.absolute(roots, args.path));
         if (!gone) throw new ToolError(e.message);
-        return finish(gone, 'gone');
+        return finish(gone, 'gone', LoupeFiles.absolute(roots, args.path));
       }
       let got;
       try {
@@ -67,10 +88,14 @@ const LoupeTools = (() => {
         if (e instanceof LoupeAnalyser.AnalysisError) throw new ToolError(e.message + (e.detail ? ' It said: ' + code(e.detail) : ''));
         throw e;
       }
-      return finish(got.entry, got.note);
+      return finish(got.entry, got.note, loc.display);
     }
 
-    function finish(ent, note) {
+    // `display`: the path as this caller gave it. A report is kept once
+    // per file; the answer names the path it was asked for by, not the
+    // one it was first analysed under.
+    function finish(entry, note, display) {
+      const ent = Object.assign({}, entry, { display: display || entry.display });
       const notes = [];
       if (note === 'changed') {
         notes.push('**The file changed on disk since it was last analysed.** This answer is about its current '
@@ -98,6 +123,71 @@ const LoupeTools = (() => {
       return m;
     }
 
+    // ── Indicators ───────────────────────────────────────────────────────
+
+    // Indicator types as written in reports: every IOC type that is not a
+    // finding's, and the files' SHA-256 the tools add.
+    const FINDING_TYPES = new Set(['YARA Match', 'Pattern', 'Info']);
+    const TYPES = Object.values(env.R.IOC || {}).filter(t => !FINDING_TYPES.has(t)).concat(['SHA-256']);
+
+    // The indicators of `id` (and what it holds, when `deep`), with the
+    // SHA-256 of every file in scope, de-duplicated by type and value: the
+    // worst severity of each, where it was found, the first note. Sorted:
+    // severity, then within a severity the files' hashes after the rest
+    // (a hash row carries its file's verdict, not a finding of its own),
+    // then report order.
+    function indicatorRows(report, id, deep) {
+      const ids = index(report);
+      // Not deep: the artifact and its own parts (macros, scripts, decoded
+      // layers, objects), not the files inside it.
+      const rows = [];
+      const walk = (n, top) => {
+        if (!top && !deep && n.kind === 'file') return;
+        rows.push(...LR.indicators(report, n.id, false));
+        if (n.kind === 'file' && n.hashes && n.hashes.sha256) {
+          rows.push({ node: n.id, type: 'SHA-256', value: n.hashes.sha256, severity: n.severity || 'info', note: null, nicelisted: null });
+        }
+        n.children.forEach(c => walk(c, false));
+      };
+      walk(ids.get(id), true);
+      const byKey = new Map();
+      for (const x of rows) {
+        let v = String(x.value == null ? '' : x.value).trim();
+        const m = /<([^<>@\s]+@[^<>\s]+)>\s*$/.exec(v);
+        if (x.type === 'Email' && m) v = m[1];
+        const key = x.type + '|' + v.toLowerCase();
+        let e = byKey.get(key);
+        if (!e) { e = { type: x.type, value: v, severity: x.severity, nicelisted: x.nicelisted, note: x.note || null, where: [], order: byKey.size }; byKey.set(key, e); }
+        if (RANK[x.severity] > RANK[e.severity]) e.severity = x.severity;
+        if (!x.nicelisted) e.nicelisted = null;
+        if (!e.where.includes(x.node)) e.where.push(x.node);
+      }
+      const hash = (e) => (e.type === 'SHA-256' ? 1 : 0);
+      return Array.from(byKey.values()).sort((a, b) => (RANK[b.severity] - RANK[a.severity]) || (hash(a) - hash(b)) || (a.order - b.order));
+    }
+
+    // What the report's own counts say it left out of the indicators of
+    // `id` (and what it holds, when `deep`): files not analysed (they have
+    // none listed), rows it cut, indicators past the sweep's cap, files
+    // inside it does not hold or kept no detail of. '' when nothing.
+    function fewerIndicators(report, id, deep) {
+      const cov = V.coverage(report, id, deep);
+      const sum = (list) => list.reduce((a, x) => a + x.n, 0);
+      const out = [];
+      if (cov.unread.length) {
+        const self = cov.unread.length === 1 && cov.unread[0].id === id;
+        out.push(self ? 'it was not analysed, so none of its own are listed'
+          : num(cov.unread.length) + ' file' + (cov.unread.length === 1 ? '' : 's') + ' not analysed (' + cov.unread.slice(0, 3).map(x => code(x.id, { max: 100 })).join(', ')
+            + (cov.unread.length > 3 ? ' and ' + num(cov.unread.length - 3) + ' more' : '') + ')');
+      }
+      if (cov.rows.indicators.length) out.push(num(sum(cov.rows.indicators)) + ' indicator row' + (sum(cov.rows.indicators) === 1 ? '' : 's') + ' it cut');
+      if (cov.rows.sweep.length) out.push(num(sum(cov.rows.sweep)) + ' found past the indicator sweep\'s cap and not kept');
+      if (cov.notHeld.length) out.push(num(sum(cov.notHeld)) + ' file' + (sum(cov.notHeld) === 1 ? '' : 's') + ' inside it does not hold');
+      if (cov.detail.length) out.push(num(cov.detail.length) + ' file' + (cov.detail.length === 1 ? '' : 's') + ' whose detail it did not keep');
+      if (cov.scan.length) out.push('files past ' + (cov.scan.length === 1 ? 'a contents scan that stopped' : 'contents scans that stopped') + ', not analysed');
+      return out.join(', ');
+    }
+
     // Ids close to one the report does not have: what its nearest
     // existing ancestor holds, and nodes whose last segment looks alike.
     function nearIds(report, want) {
@@ -121,6 +211,10 @@ const LoupeTools = (() => {
       return out.slice(0, 24);
     }
 
+    // An id in an error or a list of suggestions: a long one shortened in
+    // the middle, inside its span (its two ends tell it apart).
+    const sid = (id, max) => code(id, { max: max || 120, middle: true });
+
     function resolveId(report, raw, what) {
       const ids = index(report);
       const id = String(raw == null ? '/' : raw).trim() || '/';
@@ -130,9 +224,18 @@ const LoupeTools = (() => {
         const nid = id.slice(0, id.indexOf('#'));
         return { id: nid, note: code(id) + ' is a body id; this tool takes the node ' + code(nid) + ' (read a body with loupe_read).' };
       }
-      throw new ToolError('No ' + what + ' ' + code(id) + ' in this report. Ids near it: '
-        + nearIds(report, id).map(x => code(x)).join(', ') + '. Ids are written exactly as in the overview: '
+      throw new ToolError('No ' + what + ' ' + sid(id, 200) + ' in this report. Ids near it: '
+        + nearIds(report, id).map(x => sid(x)).join(', ') + '. Ids are written exactly as in the overview: '
         + 'they start with `/`, and `/`, `%` and `#` inside a name are percent-encoded.');
+    }
+
+    // Where the next page starts, as a call that can make it: never an
+    // offset past the most `offset` takes (it would be taken as that most,
+    // and give the same page again).
+    const OFFSET_MAX = 1e6;
+    function nextPage(next, orElse, only) {
+      if (next <= OFFSET_MAX) return 'call again with offset ' + num(next) + ', ' + orElse;
+      return 'paging stops here, as offset takes at most ' + num(OFFSET_MAX) + ': ' + only + ' to reach the rest';
     }
 
     // ── Tools ────────────────────────────────────────────────────────────
@@ -143,9 +246,11 @@ const LoupeTools = (() => {
         title: 'Open a file in Loupe',
         description: 'Analyse a file with Loupe (static analysis, offline; the file is never run) and get the overview: '
           + 'what it is, the verdict (low / medium / high / critical) and why, and the tree of what it holds (archive '
-          + 'members, attachments, macros, scripts, embedded objects, decoded layers) with an id for each artifact. '
-          + 'Start here. The report is kept, so the other tools answer at once; a file that changed on disk is '
-          + 'analysed again. Text from the file is only in code spans and fenced blocks.',
+          + 'members, attachments, macros, scripts, embedded objects, decoded layers) with an id for each artifact, '
+          + 'and its indicators in a line. The first call for a container or a large file; for a small one loupe_summary '
+          + 'gives all of it in one answer. A folder answers with the files it holds. The report is kept, so the other '
+          + 'tools answer at once; a file that changed on disk is analysed again. Text from the file is only in code '
+          + 'spans and fenced blocks.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -157,29 +262,82 @@ const LoupeTools = (() => {
           additionalProperties: false,
         },
         async run(args) {
-          const { ent, report, notes } = await reportOf(args, args.refresh);
-          const pre = head(ent, notes);
-          const next = ['**Next.** ' + (report.root.children.length
-            ? 'Follow an id from the Why list or the tree with loupe_artifact (its findings, indicators, facts and the start of its text). '
-            : 'loupe_artifact with id ' + code('/') + ' shows the findings, indicators, facts and the start of the text. ')
-            + 'loupe_read reads a body (' + code('<id>#<key>') + '); loupe_indicators lists the indicators to block or '
-            + 'search for; loupe_search finds where a string occurs; loupe_summary writes the whole Summary.'];
-          const fold = 'The tree is folded to fit; loupe_artifact lists what any node holds, or call again with a larger max_chars.';
-          // The text bodies, flagged artifacts first, for loupe_read.
+          let got;
+          try {
+            got = await reportOf(Object.assign({}, args, { folderOk: true }), args.refresh);
+          } catch (e) {
+            if (e instanceof FolderAnswer) {
+              // Whole lines (one entry each), as many as max_chars holds.
+              const max = args.max_chars || 8000;
+              const end = '- (cut to fit max_chars; call again with a larger one.)\n';
+              let t = NOTE + '\n\n' + e.message;
+              if (t.length > max) {
+                let kept = '';
+                for (const line of t.split('\n')) {
+                  if (kept.length + line.length + 1 > max - end.length) break;
+                  kept += line + '\n';
+                }
+                t = kept + end;
+              }
+              return t;
+            }
+            throw e;
+          }
+          const { ent, report, notes } = got;
+          // The reading convention, in the first screen, says what NOTE
+          // says: only the path and what changed come before it.
+          // The path as a caller would give it: relative to the first root.
+          const r0 = roots[0].abs.endsWith('/') ? roots[0].abs : roots[0].abs + '/';
+          const shown = ent.display.startsWith(r0) ? ent.display.slice(r0.length) : ent.display;
+          const pre = notes.concat(['At ' + code(shown) + '.']).join('\n\n') + '\n\n';
           const ids = index(report);
           const bodies = [];
           for (const n of ids.values()) for (const b of n.bodies) bodies.push({ n, b });
-          // A part (a macro, a decoded layer) ranks with the file it is in.
+          // Only the steps this report can serve.
+          const steps = ['loupe_artifact with an id above'];
+          if (bodies.length) steps.push('loupe_read with a body id');
+          steps.push('loupe_indicators', 'loupe_search');
+          const next = ['**Next:** ' + steps.join('; ') + '.' + (bodies.length ? ''
+            : ' Loupe holds no text of this file to read' + (report.root.size === 0 ? ' (it is empty)' : '')
+              + '; loupe_search looks in its names, indicators and facts.')];
+          const fold = '(The tree is folded to fit: loupe_artifact lists any node, or raise max_chars.)';
+          // The text bodies, flagged artifacts first, for loupe_read.
+          // A node ranks by its own tier, then by the file it is in.
           const owner = (n) => { let f = n; while (f && f.kind !== 'file') f = ids.get(f.parent); return f || n; };
-          const rank = (x) => ({ critical: 4, high: 3, medium: 2, low: 1 })[owner(x.n).severity] || 0;
+          const tierRank = (n) => ({ critical: 4, high: 3, medium: 2, low: 1 })[(n.verdict && n.verdict.tier) || n.severity] || 0;
+          const rank = (x) => tierRank(x.n) * 8 + tierRank(owner(x.n));
           bodies.sort((x, y) => (rank(y) - rank(x)));
-          if (bodies.length) {
-            const shown = bodies.slice(0, 12).map(x => code(x.b.id) + ' (' + plain(x.b.label) + ', ' + num(x.b.length) + ' chars)');
-            next.unshift('**Text bodies** for loupe_read: ' + shown.join(', ')
-              + (bodies.length > 12 ? ', and ' + num(bodies.length - 12) + ' more (loupe_artifact lists them).' : '.'));
+          const bodyLine = (k) => '**Text bodies:** ' + bodies.slice(0, k).map(x => code(x.b.id) + ' (' + plain(x.b.label) + ', ' + num(x.b.length) + ' chars)').join(', ')
+            + (bodies.length > k ? ', and ' + num(bodies.length - k) + ' more (loupe_artifact lists them).' : '.');
+          // The indicators in a line: how many of each type, and the first
+          // few loupe_indicators would list that are not a file's hash.
+          const inds = indicatorRows(report, '/', true);
+          const kept = inds.filter(e => !e.nicelisted);
+          const fewer = fewerIndicators(report, '/', true);
+          if (inds.length || fewer) {
+            const counts = new Map();
+            for (const e of kept) counts.set(e.type, (counts.get(e.type) || 0) + 1);
+            const top = kept.filter(e => e.type !== 'SHA-256').slice(0, 3);
+            const nice = inds.length - kept.length;
+            next.unshift('**Indicators:** ' + num(kept.length)
+              + (counts.size ? ' (' + Array.from(counts).sort((a, b) => (b[1] - a[1]) || (a[0] < b[0] ? -1 : 1)).map(([t, k]) => plain(t) + ' ' + num(k)).join(', ') + ')' : '')
+              + (nice ? ', and ' + num(nice) + ' nicelisted' : '')
+              + (top.length ? '. First: ' + top.map(e => e.severity + ' ' + plain(e.type) + ' ' + code(e.value, { max: 100 })).join('; ') : '') + '.'
+              + (fewer ? ' The report may hold fewer than there are: ' + fewer + '.' : ''));
           }
-          const room = (args.max_chars || 8000) - pre.length - next.join('\n\n').length - fold.length - 8;
+          // The text bodies get a share of the room; the tree what is left,
+          // then the list gives back what the tree did not use.
+          const max0 = args.max_chars || 8000;
+          let nb = Math.min(12, bodies.length);
+          while (nb > 1 && bodyLine(nb).length > max0 / 5) nb--;
+          const room = max0 - pre.length - next.join('\n\n').length - fold.length - 8 - (nb ? bodyLine(nb).length + 2 : 0);
           const ov = V.overview(report, { budget: Math.max(1000, room) });
+          if (nb) {
+            const spare = room - ov.text.length;
+            const base = bodyLine(nb).length;
+            while (nb < Math.min(12, bodies.length) && bodyLine(nb + 1).length - base <= spare) nb++;
+            next.splice(next.length - 1, 0, bodyLine(nb));
+          }
           if (!ov.complete) next.push(fold);
           let text = pre + ov.text + next.join('\n\n') + '\n';
           const max = args.max_chars || 8000;
@@ -200,7 +358,7 @@ const LoupeTools = (() => {
       {
         name: 'loupe_artifact',
         title: 'One artifact of a report',
-        description: 'One artifact of an opened file, by id ("/" is the file; "/a.zip/b.docm/@macro:Module1" a macro '
+        description: 'One artifact of a file, by id ("/" is the file; "/a.zip/b.docm/@macro:Module1" a macro '
           + 'inside a member): its verdict, Loupe\'s findings with their severity, its indicators, facts (headers, '
           + 'metadata, structure), the start of its text bodies, and the artifacts inside it with their ids. Bodies '
           + 'cut here are read whole with loupe_read.',
@@ -208,7 +366,7 @@ const LoupeTools = (() => {
           type: 'object',
           properties: {
             path: PATH,
-            id: ID('Artifact id, exactly as in the overview, for example "/" or "/invoice.zip/invoice.docm".'),
+            id: ID('Artifact id, for example "/" or "/invoice.zip/invoice.docm".'),
             max_chars: INT(2000, 200000, 12000, 'Size of the answer in characters.'),
           },
           required: ['path', 'id'],
@@ -225,9 +383,22 @@ const LoupeTools = (() => {
             const v = V.artifact(report, r.id, { budget });
             let lost = '';
             if (v.leftOut.length) {
-              lost = '\n**Left out to fit:** ' + v.leftOut.slice(0, 40).join('; ')
-                + (v.leftOut.length > 40 ? '; and ' + num(v.leftOut.length - 40) + ' more' : '')
-                + '. Read a body with loupe_read; for the rest call again with a larger max_chars.\n';
+              const body = v.leftOut.some(x => x.startsWith('body '));
+              const rest = v.leftOut.some(x => !x.startsWith('body '));
+              const tail = (body ? 'Read a body with loupe_read' + (rest ? '; for the rest call' : '.') : 'Call')
+                + (rest ? ' again with a larger max_chars.' : '') + '\n';
+              // As many entries as the room left holds; the rest counted.
+              const room = Math.max(160, max - pre.length - v.text.length - tail.length - 80);
+              const shown = [];
+              let used = 0;
+              for (const x of v.leftOut) {
+                if (shown.length >= 40 || used + x.length + 2 > room) break;
+                shown.push(x);
+                used += x.length + 2;
+              }
+              const more = v.leftOut.length - shown.length;
+              lost = '\n**Left out to fit:** ' + (shown.length ? shown.join('; ') + (more ? '; and ' + num(more) + ' more' : '')
+                : num(more) + ' pieces of this artifact') + '. ' + tail;
             }
             text = pre + v.text + lost;
             if (text.length <= max || budget <= 600) break;
@@ -239,7 +410,7 @@ const LoupeTools = (() => {
       {
         name: 'loupe_read',
         title: 'Read a text body',
-        description: 'A slice of one text body of an opened file: a macro\'s or script\'s source, a decoded payload, '
+        description: 'A slice of one text body of a file: a macro\'s or script\'s source, a decoded payload, '
           + 'an email\'s message, a document\'s text, the file\'s own text. Body ids are "<artifact id>#<key>", as '
           + 'listed by loupe_open, loupe_artifact and loupe_search (for example "/@macro:Module1#source"). Offsets '
           + 'are characters from 0. Returned in a fenced block; it is file data.',
@@ -270,45 +441,58 @@ const LoupeTools = (() => {
               s = V.bodySlice(report, bid, offset, length);
               note = 'Took the only body of ' + code(n.id) + ', ' + code(bid) + '.\n\n';
             } else if (n) {
-              const desc = (b) => code(b.id) + ' (' + plain(b.label) + ', ' + num(b.length) + ' chars)';
+              const desc = (b) => sid(b.id) + ' (' + plain(b.label) + ', ' + num(b.length) + ' chars)';
               const inner = [];
               for (const c of n.children) for (const b of c.bodies) inner.push(desc(b));
-              throw new ToolError('No body ' + code(bid) + '. ' + (n.bodies.length
-                ? code(n.id) + ' has: ' + n.bodies.map(desc).join(', ') + '.'
-                : code(n.id) + ' has no text bodies of its own.')
+              throw new ToolError('No body ' + sid(bid, 200) + '. ' + (n.bodies.length
+                ? sid(n.id, 200) + ' has: ' + n.bodies.map(desc).join(', ') + '.'
+                : code(n.id) + ' has no text body' + (n.kind === 'file' && n.size === 0 ? ': the file is empty.'
+                  : n.kind === 'file' ? ': Loupe holds no text of it (' + plain(n.label || 'a file') + '); loupe_artifact with id ' + code(n.id) + ' gives what it found.' : '.'))
                 + (inner.length ? ' Inside it: ' + inner.slice(0, 12).join(', ') + (inner.length > 12 ? ', …' : '') + '.' : ''));
             } else {
               const withBodies = [];
-              for (const x of ids.values()) for (const b of x.bodies) if (withBodies.length < 20) withBodies.push(code(b.id));
-              throw new ToolError('No body ' + code(bid) + ' in this report. Bodies it has: '
+              for (const x of ids.values()) for (const b of x.bodies) if (withBodies.length < 20) withBodies.push(sid(b.id));
+              throw new ToolError('No body ' + sid(bid, 200) + ' in this report. Bodies it has: '
                 + (withBodies.length ? withBodies.join(', ') : 'none') + '.');
             }
           }
+          // Hidden characters are shown as ⟨U+XXXX⟩, eight for one: a slice
+          // that grows past the answer's room is read shorter, and the
+          // line below says where to go on.
+          for (let k = 0; k < 4 && s.text.length > length + 3000 && s.to - s.from > 1; k++) {
+            const want = Math.max(1, Math.floor((s.to - s.from) * (length + 2000) / s.text.length));
+            s = V.bodySlice(report, bid, s.from, want);
+          }
           let tail = '';
           if (s.more) tail = 'More: call loupe_read with body ' + code(bid) + ' and offset ' + num(s.to) + ' (' + num(s.total - s.to) + ' characters left).\n';
-          else if (s.total && offset >= s.total) tail = 'The offset is past the end of the body (' + num(s.total) + ' characters).\n';
+          else if (s.length > s.total && s.total) {
+            tail = (offset >= s.total ? 'The offset is past what the report kept. ' : 'This is the end of what the report kept. ')
+              + 'The body had ' + num(s.length) + ' characters; the report kept the first ' + num(s.total)
+              + ', and the rest (' + num(s.length - s.total) + ') cannot be read here.\n';
+          } else if (s.total && offset >= s.total) tail = 'The offset is past the end of the body (' + num(s.total) + ' characters).\n';
           return head(ent, notes) + note + s.text + (tail ? '\n' + tail : '');
         },
       },
       {
         name: 'loupe_indicators',
         title: 'Indicators to block or search for',
-        description: 'The indicators of an opened file, or of one artifact and what it holds: URLs, domains, IPs, '
+        description: 'The indicators of a file, or of one artifact and what it holds: URLs, domains, IPs, '
           + 'email addresses, file paths, registry keys, hashes and the like, de-duplicated across the tree, the '
-          + 'worst severity first, each with where it was found. File hashes (SHA-256) of the file and every file '
-          + 'inside it are included. Known-good infrastructure (nicelisted) is left out unless asked for. format '
+          + 'worst severity first, each with where it was found and what it is. File hashes (SHA-256) of the file and every '
+          + 'file inside it are included, each rated with its file\'s verdict and listed after the other indicators of that '
+          + 'severity. Known-good infrastructure (nicelisted) is left out unless asked for. format '
           + '"values" gives plain lists per type, ready to paste into a blocklist or a search.',
         inputSchema: {
           type: 'object',
           properties: {
             path: PATH,
             id: Object.assign(ID('Artifact whose indicators to list; "/" (default) is the whole file.'), { default: '/' }),
-            deep: { type: 'boolean', default: true, description: 'Include the artifacts inside it.' },
-            types: { type: 'array', items: { type: 'string' }, description: 'Only these types, for example ["URL", "Domain", "IP Address", "SHA-256"].' },
+            deep: { type: 'boolean', default: true, description: 'Include the files inside it (archive members, attachments, embedded files). false: the artifact and its own parts only (its macros, scripts, decoded layers, objects).' },
+            types: { type: 'array', items: { type: 'string' }, description: 'Only these types, matched in any case: ' + TYPES.join(', ') + '.' },
             min_severity: { type: 'string', enum: SEV, default: 'info', description: 'Leave out indicators rated below this.' },
             include_nicelisted: { type: 'boolean', default: false, description: 'Also list indicators that matched a nicelist of known-good infrastructure.' },
             format: { type: 'string', enum: ['table', 'values'], default: 'table', description: '"table": severity, type, value, where; "values": one list of values per type.' },
-            offset: INT(0, 1e6, 0, 'Skip this many (after sorting).'),
+            offset: INT(0, OFFSET_MAX, 0, 'Skip this many (after sorting).'),
             limit: INT(1, 2000, 100, 'At most this many.'),
             max_chars: INT(2000, 400000, 16000, 'Size of the answer in characters; rows past it are left out (and counted).'),
           },
@@ -318,48 +502,42 @@ const LoupeTools = (() => {
         async run(args) {
           const { ent, report, notes } = await reportOf(args);
           const r = resolveId(report, args.id, 'artifact');
-          const ids = index(report);
           const deep = args.deep !== false;
-          const rows = LR.indicators(report, r.id, deep);
-          // File hashes of the files in scope.
-          const files = [];
-          const walk = (n) => { if (n.kind === 'file' && n.hashes && n.hashes.sha256) files.push(n); if (deep) n.children.forEach(walk); };
-          walk(ids.get(r.id));
-          for (const f of files) {
-            rows.push({ node: f.id, type: 'SHA-256', value: f.hashes.sha256, severity: f.severity || 'info', note: null, nicelisted: null });
-          }
-          const want = Array.isArray(args.types) && args.types.length ? new Set(args.types.map(t => String(t).toLowerCase())) : null;
+          const all = indicatorRows(report, r.id, deep);
+          const asked = Array.isArray(args.types) && args.types.length ? args.types.map(t => String(t)) : null;
+          const want = asked ? new Set(asked.map(t => t.toLowerCase())) : null;
+          const known = new Set(TYPES.map(t => t.toLowerCase()));
+          const unknown = asked ? asked.filter(t => !known.has(t.toLowerCase())) : [];
           const minRank = RANK[args.min_severity || 'info'];
-          const byKey = new Map();
           let nice = 0;
           let low = 0;
           let other = 0;
-          for (const x of rows) {
-            if (want && !want.has(String(x.type).toLowerCase())) { other++; continue; }
-            let v = String(x.value == null ? '' : x.value).trim();
-            const m = /<([^<>@\s]+@[^<>\s]+)>\s*$/.exec(v);
-            if (x.type === 'Email' && m) v = m[1];
-            const key = x.type + '|' + v.toLowerCase();
-            let e = byKey.get(key);
-            if (!e) { e = { type: x.type, value: v, severity: x.severity, nicelisted: x.nicelisted, where: [], order: byKey.size }; byKey.set(key, e); }
-            if (RANK[x.severity] > RANK[e.severity]) e.severity = x.severity;
-            if (!x.nicelisted) e.nicelisted = null;
-            if (!e.where.includes(x.node)) e.where.push(x.node);
-          }
-          let list = Array.from(byKey.values()).filter((e) => {
+          let list = all.filter((e) => {
+            if (want && !want.has(String(e.type).toLowerCase())) { other++; return false; }
             if (e.nicelisted && !args.include_nicelisted) { nice++; return false; }
             if ((RANK[e.severity] || 0) < minRank) { low++; return false; }
             return true;
           });
-          list.sort((a, b) => (RANK[b.severity] - RANK[a.severity]) || (a.order - b.order));
           const total = list.length;
           const offset = args.offset || 0;
           const limit = args.limit || 100;
           list = list.slice(offset, offset + limit);
+          // A type no indicator has: named, with the types there are.
+          let notType = '';
+          if (unknown.length) {
+            const counts = new Map();
+            for (const e of all) counts.set(e.type, (counts.get(e.type) || 0) + 1);
+            notType = '**Not a type:** ' + unknown.slice(0, 10).map(t => code(t, { max: 60 })).join(', ')
+              + (unknown.length > 10 ? ' and ' + num(unknown.length - 10) + ' more' : '') + ' (types match in any case). '
+              + (counts.size ? 'Here there are: ' + Array.from(counts).sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([t, k]) => plain(t) + ' ' + num(k)).join(', ') + '.' : 'There are no indicators here.');
+          }
           const pre = head(ent, notes) + (r.note ? r.note + '\n\n' : '');
-          let room = (args.max_chars || 16000) - pre.length - 700;
+          // What the count does not cover goes with the count, before the rows.
+          const fewer = fewerIndicators(report, r.id, deep);
+          const fewerLine = fewer ? '**The report may hold fewer than there are:** ' + fewer + '.' : '';
+          let room = (args.max_chars || 16000) - pre.length - 700 - notType.length - fewerLine.length;
           const out = [pre];
-          const title = '**Indicators** of ' + code(r.id) + (deep ? ' and what it holds' : '') + ': ' + num(total);
+          const title = '**Indicators** of ' + code(r.id) + (deep ? ' and what it holds' : ' and its own parts, not the files inside it') + ': ' + num(total);
           const blocks = [];
           let shown = 0;
           if (args.format === 'values') {
@@ -382,12 +560,13 @@ const LoupeTools = (() => {
               blocks.push('**File data: ' + plain(type) + '** (' + num(vals.length) + ')\n\n' + fence + 'text\n' + text + '\n' + fence);
             }
           } else {
-            const lines = ['| Severity | Type | Value | Where |', '|---|---|---|---|'];
+            const lines = ['| Severity | Type | Value — what it is | Where |', '|---|---|---|---|'];
             room -= 60;
             for (const e of list) {
               const where = e.where.slice(0, 3).map(id => code(id, { table: true })).join(', ')
                 + (e.where.length > 3 ? ' and ' + num(e.where.length - 3) + ' more' : '');
               const line = '| ' + e.severity + ' | ' + plain(e.type) + ' | ' + code(e.value, { table: true, max: 500 })
+                + (e.note ? ' — ' + code(e.note, { table: true, max: 120 }) : '')
                 + (e.nicelisted ? ' (nicelisted)' : '') + ' | ' + where + ' |';
               if (line.length + 1 > room) break;
               room -= line.length + 1;
@@ -397,35 +576,45 @@ const LoupeTools = (() => {
             if (shown) blocks.push(lines.join('\n'));
           }
           out.push(title + (shown ? ', showing ' + num(offset + 1) + '–' + num(offset + shown) : '') + '.');
+          if (fewerLine) out.push(fewerLine);
           if (!shown) out.push(total ? (offset >= total ? 'Nothing at this offset.' : 'The first row does not fit in max_chars.') : 'None.');
           out.push(...blocks);
           list = list.slice(0, shown);
           const left = [];
-          if (offset + list.length < total) left.push(num(total - offset - list.length) + ' more: call again with offset ' + num(offset + list.length));
+          if (offset + list.length < total) {
+            left.push(num(total - offset - list.length) + ' more: ' + nextPage(offset + list.length, 'or narrow with id, types or min_severity', 'narrow with id, types or min_severity'));
+          }
           if (nice) left.push(num(nice) + ' nicelisted (known-good infrastructure): include_nicelisted true lists them');
           if (low) left.push(num(low) + ' below ' + (args.min_severity || 'info'));
           if (other) left.push(num(other) + ' of other types');
           if (left.length) out.push('**Left out:** ' + left.join('; ') + '.');
+          if (list.some(e => e.type === 'SHA-256')) out.push('A SHA-256 row is a file\'s hash: its severity is that file\'s verdict.');
+          if (notType) out.push(notType);
           return out.join('\n\n') + '\n';
         },
       },
       {
         name: 'loupe_search',
         title: 'Find text in a report',
-        description: 'Find where a string (or, with regex, a JavaScript regular expression) occurs in the text Loupe '
-          + 'holds for an opened file: bodies (sources, decoded payloads, message and document text), names, '
-          + 'indicator values, findings and facts. Each hit gives the id and the character offset, ready for '
-          + 'loupe_read or loupe_artifact. Case-insensitive unless asked.',
+        description: 'Find where a string (or, with regex, a JavaScript regular expression) occurs in what Loupe holds '
+          + 'for a file. `in` says where: "file" (default) is everything taken from the file: its text bodies (sources, '
+          + 'decoded payloads, message and document text) and its names, indicator values and facts; "bodies" and '
+          + '"values" are either part; "findings" is Loupe\'s finding text: its sentences, which quote the file inside '
+          + 'code spans; "all" is both. Each hit says which it is in and gives the id and the character offset, ready for '
+          + 'loupe_read or loupe_artifact; every hit is counted, several on one line too. The answer names the text it '
+          + 'could not search (bodies the report cut or did not keep, files with no text body). Case-insensitive unless asked.',
         inputSchema: {
           type: 'object',
           properties: {
             path: PATH,
             query: { type: 'string', minLength: 1, maxLength: 1000, description: 'What to find.' },
-            regex: { type: 'boolean', default: false, description: 'Treat query as a regular expression.' },
+            regex: { type: 'boolean', default: false, description: 'Treat query as a JavaScript regular expression. One with ^ or $ is matched within each line (they are its start and end; no hit crosses a line break), and the answer says so; drop them to search across lines (\\n, [\\s\\S]).' },
             case_sensitive: { type: 'boolean', default: false },
+            in: { type: 'string', enum: ['file', 'bodies', 'values', 'findings', 'all'], default: 'file', description: 'Where to look: "file" (bodies and values, the file\'s own data), "bodies", "values" (names, indicators, facts), "findings" (Loupe\'s finding sentences, which quote the file inside code spans), "all".' },
             id: Object.assign(ID('Search only this artifact and what it holds; "/" (default) is the whole file.'), { default: '/' }),
             context: INT(0, 400, 60, 'Characters of context on each side of a hit.'),
-            limit: INT(1, 500, 30, 'At most this many hits.'),
+            offset: INT(0, OFFSET_MAX, 0, 'Skip this many hits (for the next page).'),
+            limit: INT(1, 2000, 30, 'At most this many hits.'),
             max_chars: INT(2000, 200000, 12000, 'Size of the answer in characters; hits past it are left out (and counted).'),
           },
           required: ['path', 'query'],
@@ -435,6 +624,12 @@ const LoupeTools = (() => {
           const { ent, report, notes } = await reportOf(args);
           const r = resolveId(report, args.id, 'artifact');
           const ids = index(report);
+          const scope = args.in || 'file';
+          const want = {
+            bodies: scope === 'file' || scope === 'bodies' || scope === 'all',
+            values: scope === 'file' || scope === 'values' || scope === 'all',
+            findings: scope === 'findings' || scope === 'all',
+          };
           const texts = [];
           const where = new Map();
           const add = (key, text, label) => {
@@ -443,59 +638,95 @@ const LoupeTools = (() => {
             texts.push({ key, text });
           };
           const visit = (n) => {
-            for (const b of n.bodies) add('b ' + b.id, report.bodies[b.id], { body: b.id });
-            add('n ' + n.id, n.name, { node: n.id, field: 'name' });
-            if (n.path && n.path !== n.name) add('p ' + n.id, n.path, { node: n.id, field: 'path' });
-            n.detections.forEach((d, i) => add('d ' + n.id + ' ' + i, d.text, { node: n.id, field: 'finding' }));
-            n.indicators.forEach((x, i) => add('i ' + n.id + ' ' + i, x.value, { node: n.id, field: x.type + ' indicator' }));
-            n.facts.forEach((g, gi) => {
-              if (g.kind === 'fields') g.fields.forEach((f, i) => add('f ' + n.id + ' ' + gi + ' ' + i, typeof f.value === 'string' ? f.value : null, { node: n.id, field: g.title + ' / ' + f.key }));
-              if (g.kind === 'list') g.items.forEach((v, i) => add('l ' + n.id + ' ' + gi + ' ' + i, typeof v === 'string' ? v : null, { node: n.id, field: g.title }));
-              if (g.kind === 'table') g.rows.forEach((row, ri) => row.forEach((v, ci) => add('t ' + n.id + ' ' + gi + ' ' + ri + ' ' + ci, typeof v === 'string' ? v : null, { node: n.id, field: g.title + ' / ' + g.columns[ci] })));
-            });
+            if (want.bodies) for (const b of n.bodies) add('b ' + b.id, report.bodies[b.id], { body: b.id });
+            if (want.values) {
+              add('n ' + n.id, n.name, { node: n.id, field: 'name' });
+              if (n.path && n.path !== n.name) add('p ' + n.id, n.path, { node: n.id, field: 'path' });
+              n.indicators.forEach((x, i) => add('i ' + n.id + ' ' + i, x.value, { node: n.id, field: plain(x.type) + ' indicator' }));
+              // A fact's title and names are written as the group's `keys`
+              // says whose they are (report-schema.js): the file's in code.
+              n.facts.forEach((g, gi) => {
+                const title = 'fact ' + (g.keys === 'mixed' ? code(g.title, { max: 120 }) : plain(g.title, 120));
+                const name = (k) => (g.keys === 'loupe' ? plain(k, 120) : code(k, { max: 120 }));
+                if (g.kind === 'fields') g.fields.forEach((f, i) => add('f ' + n.id + ' ' + gi + ' ' + i, typeof f.value === 'string' ? f.value : null, { node: n.id, field: title + ' / ' + name(f.key) }));
+                if (g.kind === 'list') g.items.forEach((v, i) => add('l ' + n.id + ' ' + gi + ' ' + i, typeof v === 'string' ? v : null, { node: n.id, field: title }));
+                if (g.kind === 'table') g.rows.forEach((row, ri) => row.forEach((v, ci) => add('t ' + n.id + ' ' + gi + ' ' + ri + ' ' + ci, typeof v === 'string' ? v : null, { node: n.id, field: title + ' / ' + name(g.columns[ci]) })));
+              });
+            }
+            if (want.findings) n.detections.forEach((d, i) => add('d ' + n.id + ' ' + i, d.text, { node: n.id, field: 'Loupe\'s finding', loupe: true }));
             n.children.forEach(visit);
           };
           visit(ids.get(r.id));
           const limit = args.limit || 30;
+          const skip = args.offset || 0;
           const ctx = args.context == null ? 60 : args.context;
           let res;
           try {
-            res = await analyser.search({ pattern: args.query, regex: !!args.regex, caseSensitive: !!args.case_sensitive, texts, limit });
+            res = await analyser.search({ pattern: args.query, regex: !!args.regex, caseSensitive: !!args.case_sensitive, texts, limit, skip });
           } catch (e) {
             if (e instanceof LoupeAnalyser.AnalysisError) throw new ToolError(e.message);
             throw e;
           }
-          if (res.error) throw new ToolError('The pattern was refused: ' + plain(res.error) + '.');
+          if (res.error) throw new ToolError('The pattern ' + code(args.query) + ' was refused: ' + code(res.error, { max: 400 }) + '.');
+          const cov = V.coverage(report, r.id);
+          const cutIds = new Set(cov.cut.map(x => x.id));
+          const gap = V.coverageText(cov, 'searched', want);
           const pre = head(ent, notes) + (r.note ? r.note + '\n\n' : '');
-          let room = (args.max_chars || 12000) - pre.length - 600 - args.query.length;
+          // A pattern with `^` or `$` ran within each line (analyse.js):
+          // every answer says so, and one with no hit says how to cross.
+          const byLine = res.byLine ? ', matched within each line, because the pattern has ^ or $' : '';
+          const across = res.byLine && !res.total
+            ? 'To search across lines, drop the ^ and $: a pattern without them runs over the whole text, and `\\n` or `[\\s\\S]` cross line breaks.' : '';
+          let room = (args.max_chars || 12000) - pre.length - 600 - args.query.length - gap.length - byLine.length - across.length;
           const out = [pre];
-          out.push('**Search** for ' + code(args.query) + (args.regex ? ' (regular expression)' : '') + ' in ' + code(r.id)
-            + (r.id === '/' ? '' : ' and what it holds') + ': ' + num(res.total) + ' hit' + (res.total === 1 ? '' : 's')
-            + (res.cut ? ' (the count stopped early; there may be more)' : '') + '.');
+          const inWords = { file: 'the file\'s text bodies, names, indicators and facts', bodies: 'the file\'s text bodies',
+            values: 'the file\'s names, indicators and facts', findings: 'Loupe\'s finding text', all: 'the file\'s text bodies, names, indicators and facts, and Loupe\'s finding text' };
+          out.push('**Search** for ' + code(args.query) + (args.regex ? ' (regular expression)' : '') + ' in ' + inWords[scope]
+            + ' of ' + code(r.id) + (r.id === '/' ? '' : ' and what it holds') + ': ' + num(res.total) + ' hit' + (res.total === 1 ? '' : 's')
+            + byLine
+            + (res.cut ? ' (the count stopped early; there may be more)' : '')
+            + (gap ? ', in the text the report holds (see Not searched)' : '')
+            + (skip && res.hits.length ? '; showing from hit ' + num(skip + 1) : '') + '.');
           const lines = [];
+          // Each hit costs at most `show` characters of its text here (a
+          // hit may be a whole body long): the snippet is cut before it
+          // is written, and no hit is written once the room is gone.
+          const show = 2 * ctx + 400;
           for (const h of res.hits) {
+            if (room <= 0) break;
             const w = where.get(h.key);
             const t = w.text;
-            const a = Math.max(0, h.offset - ctx);
-            const b = Math.min(t.length, h.offset + h.length + ctx);
+            let a = Math.max(0, h.offset - ctx);
+            let b = Math.min(t.length, h.offset + h.length + ctx, a + show);
+            // Never between the halves of a surrogate pair.
+            if (a > 0 && a < t.length && t.charCodeAt(a) >= 0xDC00 && t.charCodeAt(a) <= 0xDFFF) a--;
+            if (b < t.length && b > a && t.charCodeAt(b - 1) >= 0xD800 && t.charCodeAt(b - 1) <= 0xDBFF) b++;
             const snip = (a > 0 ? '…' : '') + t.slice(a, b) + (b < t.length ? '…' : '');
+            // A hit that reaches the end of a body the report cut may be
+            // a hit on the cut (`$`, `\b`), not on the file.
+            const atCut = w.label.body && cutIds.has(w.label.body) && h.offset + h.length >= t.length;
             let item;
             if (w.label.body) {
-              let line = 1;
-              for (let i = 0; i < h.offset; i++) if (t.charCodeAt(i) === 10) line++;
-              item = '- ' + code(w.label.body) + ' at character ' + num(h.offset) + ' (line ' + num(line) + '): ' + code(snip, { max: 2 * ctx + 400 });
+              item = '- text body ' + code(w.label.body) + ' at character ' + num(h.offset) + (h.line ? ' (line ' + num(h.line) + ')' : '')
+                + (h.length > show ? ', ' + num(h.length) + ' characters long' : '') + ': ' + code(snip, { max: show + 3 })
+                + (atCut ? ' (this hit ends where the report cut the body: the file\'s text goes on, so it may match the cut, not the file)' : '');
             } else {
-              item = '- ' + code(w.label.node) + ', ' + plain(w.label.field) + ': ' + code(snip, { max: 2 * ctx + 400 });
+              // `field` is written: Loupe's words plain, the file's in code.
+              item = '- ' + w.label.field + ' of ' + code(w.label.node) + ': ' + code(snip, { max: show + 3 });
             }
             if (item.length + 1 > room) break;
             room -= item.length + 1;
             lines.push(item);
           }
           if (lines.length) out.push(lines.join('\n'));
-          if (res.total > lines.length) {
-            out.push('**Left out:** ' + num(res.total - lines.length) + ' more hit' + (res.total - lines.length === 1 ? '' : 's')
-              + '; raise limit or max_chars, or narrow with id.');
+          else if (res.total && skip >= res.total) out.push('Nothing at this offset.');
+          if (across) out.push(across);
+          if (res.total > skip + lines.length) {
+            const rest = res.total - skip - lines.length;
+            out.push('**Left out:** ' + num(rest) + ' more hit' + (rest === 1 ? '' : 's') + ': '
+              + nextPage(skip + lines.length, 'or narrow with id, in or a tighter query', 'narrow with id, in or a tighter query') + '.');
           }
+          if (gap) out.push(gap);
           if (res.warning) out.push('Note on the pattern: ' + plain(res.warning) + '.');
           return out.join('\n\n') + '\n';
         },
@@ -503,9 +734,11 @@ const LoupeTools = (() => {
       {
         name: 'loupe_summary',
         title: 'The whole Summary',
-        description: 'Loupe\'s Summary of an opened file in one piece: verdict and why, the tree, then the evidence, '
-          + 'most important first, within max_chars; what did not fit is listed by id at the end. The same text '
-          + 'as Summarize in Loupe\'s page. Prefer loupe_open and the other tools for a long report.',
+        description: 'Loupe\'s Summary of a file in one piece: verdict and why, the tree, then the evidence (findings, '
+          + 'indicators, facts, the text of scripts and macros), most important first, within max_chars; what did not '
+          + 'fit is listed by id at the end. The best first call for a small file (a script, a document, an email with '
+          + 'an attachment or two): one answer instead of several. For a container with many files or long texts, '
+          + 'start with loupe_open and pull what you need by id.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -518,34 +751,54 @@ const LoupeTools = (() => {
         async run(args) {
           const { report, notes } = await reportOf(args);
           const pre = notes.length ? notes.join('\n\n') + '\n\n' : '';
-          return pre + MD.render(report, { budget: Math.max(1000, (args.max_chars || 24000) - pre.length) });
+          return pre + MD.render(report, { budget: Math.max(1000, (args.max_chars || 24000) - pre.length), reader: 'tools' });
         },
       },
     ];
 
     // ── Arguments ────────────────────────────────────────────────────────
 
-    // The subset of JSON Schema the tools use: type, enum, minimum,
-    // maximum, minLength, maxLength, items, required, additionalProperties.
-    function validate(schema, args) {
+    // The subset of JSON Schema the tools use: type, enum, minLength,
+    // maxLength, items, required, additionalProperties; and an integer's
+    // `range` (INT), clamped: each clamp is a line on `notes`.
+    // The arguments taken are the caller's own keys that the schema's own
+    // properties name, copied into an object with no prototype: a key such
+    // as `__proto__` (an own key in parsed JSON), `constructor` or
+    // `toString` is unknown, and nothing a tool reads can be inherited.
+    // Returns { args, errs }.
+    const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+    function validate(schema, args, notes) {
       const errs = [];
-      if (!args || typeof args !== 'object' || Array.isArray(args)) return ['arguments must be an object'];
-      for (const k of schema.required || []) if (!(k in args)) errs.push('missing "' + k + '"');
+      const out = Object.create(null);
+      if (!args || typeof args !== 'object' || Array.isArray(args)) return { args: out, errs: ['arguments must be an object'] };
+      const unknown = [];
       for (const k of Object.keys(args)) {
+        if (!own(schema.properties, k)) { unknown.push(k); continue; }
         const s = schema.properties[k];
-        if (!s) { errs.push('unknown argument "' + k + '" (known: ' + Object.keys(schema.properties).join(', ') + ')'); continue; }
         const v = args[k];
+        out[k] = v;
         if (s.type === 'string' && typeof v !== 'string') errs.push('"' + k + '" must be a string');
         else if (s.type === 'boolean' && typeof v !== 'boolean') errs.push('"' + k + '" must be true or false');
-        else if (s.type === 'integer' && !(Number.isInteger(v))) errs.push('"' + k + '" must be an integer');
-        else if (s.type === 'array' && !(Array.isArray(v) && v.every(x => typeof x === 'string'))) errs.push('"' + k + '" must be a list of strings');
+        else if (s.type === 'integer' && !(typeof v === 'number' && Number.isFinite(v))) errs.push('"' + k + '" must be an integer');
+        else if (s.type === 'integer') {
+          const [lo, hi] = s.range || [-Infinity, Infinity];
+          const n = Math.min(hi, Math.max(lo, Math.round(v)));
+          if (n !== v) {
+            if (notes) notes.push('Took ' + k + ' ' + v + ' as ' + fmtInt(n) + (n === lo && v < lo ? ' (the least it takes)' : n === hi && v > hi ? ' (the most it takes)' : ' (a whole number)') + '.');
+            out[k] = n;
+          }
+        }
+        else if (s.type === 'array' && !(Array.isArray(v) && v.length <= 1000 && v.every(x => typeof x === 'string'))) errs.push('"' + k + '" must be a list of at most 1,000 strings');
         if (s.enum && !s.enum.includes(v)) errs.push('"' + k + '" must be one of ' + s.enum.join(', '));
-        if (typeof v === 'number' && s.minimum != null && v < s.minimum) errs.push('"' + k + '" must be at least ' + s.minimum);
-        if (typeof v === 'number' && s.maximum != null && v > s.maximum) errs.push('"' + k + '" must be at most ' + s.maximum);
         if (typeof v === 'string' && s.minLength != null && v.length < s.minLength) errs.push('"' + k + '" is empty');
         if (typeof v === 'string' && s.maxLength != null && v.length > s.maxLength) errs.push('"' + k + '" is longer than ' + s.maxLength);
       }
-      return errs;
+      for (const k of schema.required || []) if (!own(out, k)) errs.push('missing "' + k + '"');
+      if (unknown.length) {
+        errs.push('unknown argument' + (unknown.length === 1 ? ' ' : 's ') + unknown.slice(0, 5).map(k => code(k, { max: 60 })).join(', ')
+          + (unknown.length > 5 ? ' and ' + fmtInt(unknown.length - 5) + ' more' : '') + ' (known: ' + Object.keys(schema.properties).join(', ') + ')');
+      }
+      return { args: out, errs };
     }
 
     function list() {
@@ -565,16 +818,69 @@ const LoupeTools = (() => {
     // result with a message written for the model, not a protocol error.
     async function call(name, args) {
       const t = TOOLS.find(x => x.name === name);
-      const a = args == null ? {} : args;
-      const errs = validate(t.inputSchema, a);
-      if (errs.length) return { text: 'Invalid arguments for ' + name + ': ' + errs.join('; ') + '.', isError: true };
-      try {
-        return { text: await t.run(a), isError: false };
-      } catch (e) {
-        if (e instanceof ToolError) return { text: e.message, isError: true };
-        env.log('tool ' + name + ' failed: ' + ((e && e.stack) || e));
-        return { text: 'Loupe failed on this request: ' + code(String((e && e.message) || e), { max: 300 }) + '.', isError: true };
+      const clamped = [];
+      const { args: a, errs } = validate(t.inputSchema, args == null ? {} : args, clamped);
+      const max = capOf(t, a);
+      // What can make room: the answer's cap is max_chars, or for
+      // loupe_read the slice asked for plus a fixed room for its lines.
+      const how = t.inputSchema.properties.max_chars ? 'call again with a larger max_chars, or narrow the request'
+        : 'call again with a larger length (the answer may run to length plus ' + num(READ_EXTRA) + ' characters)';
+      if (errs.length) return { text: fit('Invalid arguments for ' + name + ': ' + errs.join('; ') + '.', max, how), isError: true };
+      // The clamp notes come out of the same budget: the tool gets what
+      // is left of max_chars.
+      const pre = clamped.length ? clamped.join(' ') + '\n\n' : '';
+      if (pre && t.inputSchema.properties.max_chars) {
+        const lo = t.inputSchema.properties.max_chars.range[0];
+        a.max_chars = Math.max(lo, max - pre.length);
       }
+      try {
+        const text = await t.run(a);
+        return { text: fit(pre + text, max, how), isError: false };
+      } catch (e) {
+        if (e instanceof ToolError) return { text: fit(e.message, max, how), isError: true };
+        env.log('tool ' + name + ' failed: ' + ((e && e.stack) || e));
+        return { text: fit('Loupe failed on this request: ' + code(String((e && e.message) || e), { max: 300 }) + '.', max, how), isError: true };
+      }
+    }
+
+    // The most characters an answer of tool `t` may have: its max_chars
+    // as given (or its default); loupe_read, which has none, the slice
+    // asked for and room for its lines about it.
+    function capOf(t, a) {
+      const p = t.inputSchema.properties;
+      if (p.max_chars) return typeof a.max_chars === 'number' ? a.max_chars : p.max_chars.default;
+      return (typeof a.length === 'number' ? a.length : (p.length ? p.length.default : 8000)) + READ_EXTRA;
+    }
+    const READ_EXTRA = 4000;
+
+    // The one rule every answer keeps, error or not, notes included: no
+    // longer than `max`. A tool fits its own answer; this is the backstop.
+    // Cut between whole lines, never inside a fenced block (one that is
+    // open at the cut is closed), and what was cut is counted.
+    function fit(text, max, how) {
+      if (text.length <= max) return text;
+      const lines = text.split('\n');
+      const endOf = (n) => '\n(Cut to fit: ' + num(n) + ' more characters left out; ' + how + '.)\n';
+      const end = endOf(text.length);
+      let out = '';
+      let fence = null;
+      for (const line of lines) {
+        const m = fence ? null : /^(`{3,})[a-z0-9]*$/.exec(line);
+        const nextFence = fence ? (line === fence ? null : fence) : (m ? m[1] : null);
+        const close = nextFence ? nextFence.length + 1 : 0;
+        if (out.length + line.length + 1 + close + end.length > max) {
+          // Loupe's line that does not fit (a reason, a list of ids) is cut
+          // inside itself between code spans, so its first sentence stays;
+          // a line of a fenced block is left out whole.
+          const left = max - out.length - 1 - end.length;
+          if (!fence && !nextFence && left >= P.CUT_MIN && line.trim()) out += P.cutLine(line, left) + '\n';
+          break;
+        }
+        out += line + '\n';
+        fence = nextFence;
+      }
+      if (fence) out += fence + '\n';
+      return out + endOf(Math.max(0, text.length - out.length));
     }
 
     return { list, has, call };

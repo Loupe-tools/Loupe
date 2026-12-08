@@ -139,7 +139,7 @@ def node_bundle_source(*, read, version: str, default_yara_js: str, geoip_js: st
     parts.append('void 0;\n')
     for f in NODE_REPORT_FILES:
         parts.append(read(f) + '\n')
-    parts.append('return { LoupeReport, LoupeReportMarkdown, LoupeReportSchema, LoupeViews, PARSER_LIMITS };\n}\n')
+    parts.append('return { LoupeReport, LoupeReportMarkdown, LoupeReportSchema, LoupeViews, PARSER_LIMITS, IOC };\n}\n')
 
     # Everything after this marker is the server's own code; the
     # node-contract gate (scripts/build/gates/node_contract.py) holds it to

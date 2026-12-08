@@ -45,6 +45,11 @@ class BrowserExtRenderer {
   // High-tier: control over the browser that an ordinary extension has
   // no use for — a debugger on any tab, or the enterprise / ChromeOS
   // device and certificate APIs.
+  // The finding for a broad host permission; its pivot row restates it.
+  static broadHostText(h) {
+    return `⚠ Broad host permission: ${h} — reads / modifies every page the user visits`;
+  }
+
   static PERM_HIGH = new Set([
     'debugger',
     'enterprise.hardwarePlatform',
@@ -1081,7 +1086,8 @@ class BrowserExtRenderer {
     }
     for (const h of (parsed.hostPermissions || [])) {
       if (this._isBroadHost(h)) {
-        pushIOC(f, { type: IOC.PATTERN, url: `host permission: ${h}`, severity: 'high' , bucket: 'interestingStrings' });
+        // A pivot of the sentence below: `_restates` names it (src/report-model.js).
+        pushIOC(f, { type: IOC.PATTERN, url: `host permission: ${h}`, severity: 'high', _restates: BrowserExtRenderer.broadHostText(h), bucket: 'interestingStrings' });
       }
     }
 
@@ -1143,7 +1149,7 @@ class BrowserExtRenderer {
       if (this._isBroadHost(h)) {
         risks.push({
           sev: 'high', group: 'access',
-          msg: `⚠ Broad host permission: ${h} — reads / modifies every page the user visits`,
+          msg: BrowserExtRenderer.broadHostText(h),
           highlight: `"${h}"`,
         });
       }

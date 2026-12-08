@@ -337,7 +337,14 @@ test('an appended ZIP claims its entries and directory; a program between entrie
   assert.equal(ov.length, 1);
   assert.equal(ov[0].size, PAYLOAD.length);
   assert.ok(isPE(ov[0]));
-  assert.match(said(f), /a ZIP archive, read as ZIP readers read it .*\| read by ZIP readers/);
+  // The archive is a file inside, listed and counted as one (the load
+  // lists it), not bytes nobody listed.
+  assert.doesNotMatch(said(f), /read by ZIP readers/);
+  const zr = f.exeInfo.contents.listed.find(x => x.source === 'zip');
+  assert.ok(zr, 'the archive is in the listing');
+  assert.equal(zr.path, '[ZIP archive at byte ' + built.overlayAt + ']');
+  assert.equal(f.exeInfo.contents.counts.zip, 1);
+  assert.equal(f.exeInfo.contents.total, ov.length + 1);
   // By kind: the program between the entries before the archive.
   RenderRoute._applyZip(f, r);
   assert.deepEqual(plain(f._innerFiles.map(e => e.path)), [ov[0].path, '[ZIP archive at byte ' + built.overlayAt + ']']);
@@ -1046,8 +1053,9 @@ test('hostile shapes stay bounded: load commands whose counts and offsets lie, a
 });
 
 test('hostile shapes stay bounded: 4,100 certificate entries whose headers do not read; a py2exe zip that does not inflate', () => {
-  const parts = [];
-  for (let i = 0; i < 4100; i++) { const e = Buffer.alloc(16, 0x2A); e.writeUInt32LE(16, 0); e.writeUInt32LE(0, 4); parts.push(e); }
+  // The first entry's header reads (a table it is), the rest do not.
+  const parts = [P.winCert(Buffer.alloc(8, 0x2A))];
+  for (let i = 0; i < 4099; i++) { const e = Buffer.alloc(16, 0x2A); e.writeUInt32LE(16, 0); e.writeUInt32LE(0, 4); parts.push(e); }
   const table = Buffer.concat(parts);
   const bytes = Buffer.concat([Buffer.alloc(0x400), table]);
   const t0 = Date.now();
@@ -1058,13 +1066,13 @@ test('hostile shapes stay bounded: 4,100 certificate entries whose headers do no
   assert.ok(Date.now() - t0 < 10000);
   assert.equal(s.capped, 4096);
   // The rest of the table is read from the first 4 places in doubt and
-  // from the place the walk stops at; the other 4,092 are counted.
+  // from the place the walk stops at; the other 4,091 are counted.
   assert.equal(s.raw.length, 5);
-  assert.equal(s.doubtCapped, 4096 - 4);
+  assert.equal(s.doubtCapped, 4096 - 1 - 4);
   assert.equal(s.headers.length, 4097);
   // Its readings overlap: 40 places in doubt in front of 8 MiB of one
   // byte are 5 pieces that share their end, its run found once.
-  const doubts = [];
+  const doubts = [P.winCert(Buffer.alloc(8, 0x2A))];
   for (let i = 0; i < 40; i++) { const e = Buffer.alloc(16, 0x2A); e.writeUInt32LE(16, 0); doubts.push(e); }
   const t1 = Date.now();
   const big = analyse(P.pe(Object.assign({}, MANIFEST, { cert: Buffer.concat(doubts.concat([Buffer.alloc(8 * 1024 * 1024, 0x2A)])) })).bytes);

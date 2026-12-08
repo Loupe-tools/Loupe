@@ -32,7 +32,7 @@ test('zip-renderer: parent-traversal segments flagged', () => {
     { path: '../etc/passwd', dir: false },
     { path: 'foo/../../bar', dir: false },
     { path: '..\\..\\evil.exe', dir: false },
-    { path: 'a/b/..', dir: false },
+    { path: 'a/b/../../..', dir: false },
     { path: '..', dir: false },
   ]);
   assert.equal(hits.length, 5);
@@ -74,6 +74,8 @@ test('zip-renderer: false-positive shapes left alone', () => {
     { path: 'a/b/c.tar.gz', dir: false },
     { path: '.dotfile', dir: false },
     { path: '..', dir: true },                  // a directory entry literally named `..`
+    { path: 'a/b/..', dir: false },             // resolves to `a`: inside
+    { path: 'a/b/../c.txt', dir: false },       // resolves to `a/c.txt`: inside
   ]);
   // `..` as a directory entry IS a traversal attempt regardless of the
   // dir bit — extractors that follow it write to the parent. The other

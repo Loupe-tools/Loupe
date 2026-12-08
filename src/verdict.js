@@ -70,7 +70,7 @@ const Verdict = (() => {
   // found" over a file that was not read. Too deep, empty, or an
   // installer's payload: the scan's own choice, shown on the row only;
   // past the decode budget: the container says so on its own findings.
-  const INNER_INCOMPLETE = Object.freeze({ unreadable: 'medium', error: 'medium', unsupported: 'info', encrypted: 'info', time: 'info', unpacktime: 'info', size: 'info', limit: 'info' });
+  const INNER_INCOMPLETE = Object.freeze({ unreadable: 'medium', error: 'medium', unsupported: 'info', encrypted: 'info', inencrypted: 'info', time: 'info', unpacktime: 'info', size: 'info', limit: 'info' });
 
   const rank = (sev) => RANK[sev] || 0;
   const tierName = (sev) => (RANK[sev] ? sev : 'low');

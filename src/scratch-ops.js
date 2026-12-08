@@ -18,7 +18,11 @@
 // `run` gets its input as the type it asks for and returns text, bytes or
 // a value (which may carry `note`, a line shown under the step, and
 // `info`, structured detail such as XOR candidates). A bad input throws
-// `ScratchOps.fail(message)`: the message is what the analyst reads.
+// `ScratchOps.fail(message)`: the message is what the analyst reads. A
+// parameter the step cannot run without that is empty (no key, nothing
+// to find) throws `ScratchOps.need(what, key)` instead: the step is not
+// broken, it waits for the analyst, and the view says so without the
+// red of a failure.
 //
 // Static only. Nothing here runs the script it reads: every operation is
 // a fixed transformation of text or bytes. Loupe's own deobfuscators
@@ -36,6 +40,13 @@ const ScratchOps = (() => {
 
   class OpError extends Error {}
   const fail = (msg) => { throw new OpError(msg); };
+  // `what` the step needs ('a key'); `key` names the empty parameter.
+  const need = (what, key) => {
+    const e = new OpError('Needs ' + what + '.');
+    e.needs = true;
+    e.param = key || null;
+    throw e;
+  };
 
   const _enc = new TextEncoder();
   const utf8 = (s) => _enc.encode(s);
@@ -135,11 +146,12 @@ const ScratchOps = (() => {
     });
   }
 
-  // A key or IV typed by the analyst, in the format they chose.
-  function parseKey(str, format, what) {
+  // A key or IV typed by the analyst, in the format they chose. `param`
+  // is the parameter it was typed in.
+  function parseKey(str, format, what, param) {
     const s = String(str == null ? '' : str);
     const name = what || 'key';
-    if (!s.length) fail('Give a ' + name + '.');
+    if (!s.length) need((/^[aeiou]/i.test(name) ? 'an ' : 'a ') + name, param || 'key');
     switch (format) {
       case 'hex': {
         try { return hexDecode(s, false); } catch (e) { fail('The ' + name + ' is not hex: ' + e.message); }
@@ -212,6 +224,135 @@ const ScratchOps = (() => {
     }
     if (skipped) note = (note ? note + ' ' : '') + skipped + ' character' + (skipped === 1 ? '' : 's') + ' that are not Base64 were skipped.';
     return { bytes: out, note };
+  }
+
+  // ── Base32, Base58, Base85 ─────────────────────────────────────────────
+  //
+  // Not found by the decoders on their own (Base32 is, with a keyword
+  // near it or as a whole text): operations to apply by hand. Each skips
+  // whitespace; anything else outside its alphabet fails with its place,
+  // or is skipped with `ignore`. Each returns { bytes, note }.
+
+  const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const B32HEX = '0123456789ABCDEFGHIJKLMNOPQRSTUV';
+
+  // RFC 4648 Base32 (either case), or its extended-hex alphabet.
+  function base32Decode(str, alphabet, ignore) {
+    const s = String(str);
+    const A = alphabet === 'hex' ? B32HEX : B32;
+    const table = new Int8Array(128).fill(-1);
+    for (let i = 0; i < 32; i++) { table[A.charCodeAt(i)] = i; table[A.toLowerCase().charCodeAt(i)] = i; }
+    const out = new Uint8Array(Math.floor(s.length * 5 / 8) + 1);
+    let acc = 0, bits = 0, o = 0, skipped = 0, padSeen = false;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c === 32 || c === 9 || c === 10 || c === 13) continue;
+      if (c === 61) { padSeen = true; continue; }
+      const v = c < 128 ? table[c] : -1;
+      if (v < 0 || padSeen) {
+        if (ignore) { skipped++; continue; }
+        fail(padSeen && v >= 0
+          ? 'Base32 data goes on after its "=" padding (at character ' + i + ').'
+          : 'Not Base32: "' + s[i] + '" at character ' + i + '. Extract the blob first, or tick "skip other characters".');
+      }
+      acc = ((acc << 5) | v) & 0xFFF;
+      bits += 5;
+      if (bits >= 8) { bits -= 8; out[o++] = (acc >>> bits) & 255; }
+    }
+    if (!o) fail('There is no Base32 here.');
+    return { bytes: out.slice(0, o), note: skipped ? skipped + ' character' + (skipped === 1 ? '' : 's') + ' that are not Base32 were skipped.' : null };
+  }
+
+  // Base58 is a number in base 58 written with the Bitcoin alphabet (or
+  // Flickr's / Ripple's); each leading "1" (the alphabet's zero) is a zero
+  // byte. Turning it into bytes costs the square of its length, so it
+  // reads at most BASE58_MAX characters.
+  const BASE58_MAX = 8192;
+  const B58 = {
+    bitcoin: '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz',
+    flickr: '123456789abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ',
+    ripple: 'rpshnaf39wBUDNEGHJKLM4PQRST7VWXYZ2bcdeCg65jkm8oFqi1tuvAxyz',
+  };
+  function base58Decode(str, alphabet, ignore) {
+    const A = B58[alphabet] || B58.bitcoin;
+    const table = new Int8Array(128).fill(-1);
+    for (let i = 0; i < 58; i++) table[A.charCodeAt(i)] = i;
+    const s = String(str);
+    const digits = [];
+    let skipped = 0;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c === 32 || c === 9 || c === 10 || c === 13) continue;
+      const v = c < 128 ? table[c] : -1;
+      if (v < 0) {
+        if (ignore) { skipped++; continue; }
+        fail('Not Base58: "' + s[i] + '" at character ' + i + '. Extract the blob first, or tick "skip other characters".');
+      }
+      if (digits.length >= BASE58_MAX) fail('Base58 longer than ' + BASE58_MAX + ' characters is not read here (its decoding grows with the square of its length): take a slice.');
+      digits.push(v);
+    }
+    if (!digits.length) fail('There is no Base58 here.');
+    let zeros = 0;
+    while (zeros < digits.length && digits[zeros] === 0) zeros++;
+    // Little-endian bytes of the number, base 256.
+    const num = new Uint8Array(Math.ceil(digits.length * 0.733) + 1);
+    let len = 0;
+    for (let i = zeros; i < digits.length; i++) {
+      let carry = digits[i];
+      for (let j = 0; j < len; j++) {
+        carry += num[j] * 58;
+        num[j] = carry & 255;
+        carry >>= 8;
+      }
+      while (carry) { num[len++] = carry & 255; carry >>= 8; }
+    }
+    const out = new Uint8Array(zeros + len);
+    for (let j = 0; j < len; j++) out[zeros + j] = num[len - 1 - j];
+    return { bytes: out, note: skipped ? skipped + ' character' + (skipped === 1 ? '' : 's') + ' that are not Base58 were skipped.' : null };
+  }
+
+  // Ascii85 (Adobe's and btoa's: "!" to "u", "z" for four zero bytes, the
+  // "<~" "~>" markers optional) or Z85 (ZeroMQ's alphabet). A last group
+  // of 2 to 4 characters is a short group, as both define it.
+  const Z85 = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#';
+  function base85Decode(str, alphabet, ignore) {
+    let s = String(str);
+    const z85 = alphabet === 'z85';
+    const table = new Int8Array(128).fill(-1);
+    if (z85) for (let i = 0; i < 85; i++) table[Z85.charCodeAt(i)] = i;
+    else {
+      for (let i = 0; i < 85; i++) table[33 + i] = i;
+      const a = s.indexOf('<~');
+      if (a >= 0 && a < 64) { const b = s.indexOf('~>', a + 2); s = s.slice(a + 2, b < 0 ? s.length : b); }
+    }
+    const out = new Uint8Array(4 * s.length + 4);
+    let o = 0, n = 0, acc = 0, skipped = 0;
+    const flush = (k) => {
+      // k characters in the group (2..5): pad with the last digit, write k - 1 bytes.
+      for (let j = k; j < 5; j++) acc = acc * 85 + 84;
+      if (acc > 0xFFFFFFFF) fail('Not Base85: a group stands for more than four bytes.');
+      const b = [acc >>> 24, (acc >>> 16) & 255, (acc >>> 8) & 255, acc & 255];
+      for (let j = 0; j < k - 1; j++) out[o++] = b[j];
+      acc = 0; n = 0;
+    };
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c === 32 || c === 9 || c === 10 || c === 13) continue;
+      if (!z85 && c === 122 /* z */ && n === 0) { out[o++] = 0; out[o++] = 0; out[o++] = 0; out[o++] = 0; continue; }
+      const v = c < 128 ? table[c] : -1;
+      if (v < 0) {
+        if (ignore) { skipped++; continue; }
+        fail('Not ' + (z85 ? 'Z85' : 'Ascii85') + ': "' + s[i] + '" at character ' + i + '. Extract the blob first, or tick "skip other characters".');
+      }
+      acc = acc * 85 + v;
+      if (++n === 5) flush(5);
+    }
+    let note = null;
+    if (n === 1) note = 'The last character did not make a whole byte and was dropped.';
+    else if (n) flush(n);
+    if (!o) fail('There is no Base85 here.');
+    if (skipped) note = (note ? note + ' ' : '') + skipped + ' character' + (skipped === 1 ? '' : 's') + ' that are not Base85 were skipped.';
+    return { bytes: out.slice(0, o), note };
   }
 
   function base64Encode(b, url) {
@@ -1124,6 +1265,33 @@ const ScratchOps = (() => {
       run(s, p) { const r = base64Decode(s, p.alphabet, p.ignore); return bytes(r.bytes, r.note ? { note: r.note } : null); },
     },
     {
+      id: 'from-base32', label: 'From Base32', group: 'Encoding', input: 'text',
+      help: 'RFC 4648, either case; spaces, line breaks and padding are fine.',
+      params: [
+        { key: 'alphabet', label: 'Alphabet', type: 'select', value: 'std', options: [['std', 'Standard (A-Z 2-7)'], ['hex', 'Extended hex (0-9 A-V)']] },
+        { key: 'ignore', label: 'skip other characters', type: 'check', value: false },
+      ],
+      run(s, p) { const r = base32Decode(s, p.alphabet, p.ignore); return bytes(r.bytes, r.note ? { note: r.note } : null); },
+    },
+    {
+      id: 'from-base58', label: 'From Base58', group: 'Encoding', input: 'text',
+      help: 'Bitcoin\'s alphabet unless another is picked; at most ' + BASE58_MAX + ' characters.',
+      params: [
+        { key: 'alphabet', label: 'Alphabet', type: 'select', value: 'bitcoin', options: [['bitcoin', 'Bitcoin'], ['flickr', 'Flickr'], ['ripple', 'Ripple']] },
+        { key: 'ignore', label: 'skip other characters', type: 'check', value: false },
+      ],
+      run(s, p) { const r = base58Decode(s, p.alphabet, p.ignore); return bytes(r.bytes, r.note ? { note: r.note } : null); },
+    },
+    {
+      id: 'from-base85', label: 'From Base85', group: 'Encoding', input: 'text',
+      help: 'Ascii85 (<~ ~> optional, z for zeros) or Z85.',
+      params: [
+        { key: 'alphabet', label: 'Alphabet', type: 'select', value: 'ascii85', options: [['ascii85', 'Ascii85'], ['z85', 'Z85']] },
+        { key: 'ignore', label: 'skip other characters', type: 'check', value: false },
+      ],
+      run(s, p) { const r = base85Decode(s, p.alphabet, p.ignore); return bytes(r.bytes, r.note ? { note: r.note } : null); },
+    },
+    {
       id: 'to-base64', label: 'To Base64', group: 'Encoding', input: 'bytes',
       params: [{ key: 'url', label: 'URL-safe', type: 'check', value: false }],
       run(b, p) { return base64Encode(b, p.url); },
@@ -1295,7 +1463,7 @@ const ScratchOps = (() => {
         { key: 'icase', label: 'ignore case', type: 'check', value: false },
       ],
       run(s, p) {
-        if (!p.find) fail('Say what to find.');
+        if (!p.find) need('something to find', 'find');
         const rep = unescapeField(p.with);
         if (p.regex) {
           const r = userRegex(p.find, 'g' + (p.icase ? 'i' : ''));
@@ -1334,7 +1502,7 @@ const ScratchOps = (() => {
       ],
       run(s, p) {
         const set = p.set === 'custom' ? unescapeField(p.chars) : p.set;
-        if (!set) fail('Say which characters to remove.');
+        if (!set) need('the characters to remove', 'chars');
         const drop = new Set(Array.from(set));
         let n = 0;
         const parts = [];
@@ -1359,7 +1527,7 @@ const ScratchOps = (() => {
       ],
       run(s, p) {
         const sep = unescapeField(p.split);
-        if (!sep) fail('Say what to split on.');
+        if (!sep) need('something to split on', 'split');
         return s.split(sep).join(unescapeField(p.join));
       },
     },
@@ -1456,6 +1624,7 @@ const ScratchOps = (() => {
         { key: 'which', label: 'Keep', type: 'select', value: 'longest', options: [['longest', 'the longest'], ['all', 'all, one per line'], ['first', 'the first']] },
       ],
       run(s, p) {
+        if (p.what === 'regex' && !p.pattern) need('a regular expression', 'pattern');
         const found = extract(s, p.what, p.what === 'base64' || p.what === 'hex' || p.what === 'quoted' ? p.min : 1, p.pattern);
         if (!found.length) fail('Nothing of that kind here' + (p.what === 'base64' || p.what === 'hex' ? ' at least ' + p.min + ' characters long' : '') + '.');
         if (p.which === 'first') return text(found[0], { note: found.length + ' found; the first is kept.' });
@@ -1470,7 +1639,7 @@ const ScratchOps = (() => {
       id: 'xor', label: 'XOR with a key', group: 'Crypto', input: 'bytes',
       help: 'The key repeats over the data.',
       params: [P.key(), P.keyFormat('hex')],
-      run(b, p) { return xorBytes(b, parseKey(p.key, p.keyFormat, 'key')); },
+      run(b, p) { return xorBytes(b, parseKey(p.key, p.keyFormat, 'key', 'key')); },
       summary: (p) => p.key ? 'key ' + String(p.key).slice(0, 32) + ' (' + p.keyFormat + ')' : '',
     },
     {
@@ -1495,7 +1664,7 @@ const ScratchOps = (() => {
     {
       id: 'rc4', label: 'RC4', group: 'Crypto', input: 'bytes',
       params: [P.key(), P.keyFormat('text')],
-      run(b, p) { return LoupeCipher.rc4(parseKey(p.key, p.keyFormat, 'key'), b); },
+      run(b, p) { return LoupeCipher.rc4(parseKey(p.key, p.keyFormat, 'key', 'key'), b); },
       summary: (p) => p.key ? 'key ' + String(p.key).slice(0, 32) : '',
     },
     {
@@ -1509,14 +1678,14 @@ const ScratchOps = (() => {
         { key: 'unpad', label: 'remove padding', type: 'check', value: true },
       ],
       run(b, p) {
-        const key = parseKey(p.key, p.keyFormat, 'key');
-        const iv = String(p.iv || '').length ? parseKey(p.iv, p.ivFormat, 'IV') : null;
+        const key = parseKey(p.key, p.keyFormat, 'key', 'key');
+        const iv = String(p.iv || '').length ? parseKey(p.iv, p.ivFormat, 'IV', 'iv') : null;
         try {
           switch (p.mode) {
             case 'ecb': return LoupeCipher.aesEcb(key, b, true, !p.unpad);
-            case 'ctr': if (!iv) fail('CTR needs the IV (the first counter block, 16 bytes).'); return LoupeCipher.aesCtr(key, b, iv);
+            case 'ctr': if (!iv) need('the IV: in CTR mode, the first counter block (16 bytes)', 'iv'); return LoupeCipher.aesCtr(key, b, iv);
             case 'gcm': {
-              if (!iv) fail('GCM needs the IV (the nonce, usually 12 bytes).');
+              if (!iv) need('the IV: in GCM mode, the nonce (usually 12 bytes)', 'iv');
               const r = LoupeCipher.aesGcmDecrypt(key, b, iv, { tagInData: true });
               return bytes(r.bytes, { note: r.tagOk ? 'The tag checks out.' : 'The tag does not match: wrong key or IV, or the last 16 bytes are not the tag.' });
             }
@@ -1651,11 +1820,12 @@ const ScratchOps = (() => {
   }
 
   return {
-    OPS, BY_ID, OpError, fail,
+    OPS, BY_ID, OpError, fail, need,
     text, bytes, isBytes, asText, asBytes, readsAsLatin1, sizeOf, view, textScore, looksUtf16,
     defaults, parseKey, indicators, scanText, decodedText, bytesToText,
     // Exposed for the recipe engine and the tests.
-    _base64Decode: base64Decode, _base64Encode: base64Encode, _hexDecode: hexDecode, _hexEncode: hexEncode,
+    _base64Decode: base64Decode, _base64Encode: base64Encode,
+    _base32Decode: base32Decode, _base58Decode: base58Decode, _base85Decode: base85Decode, _hexDecode: hexDecode, _hexEncode: hexEncode,
     _foldConcat: foldConcat, _intExpr: intExpr, _replaceCharCodeCalls: replaceCharCodeCalls,
     _xorCandidates: xorCandidates, _xorBytes: xorBytes, _keyHex: keyHex, _spliceSpans: spliceSpans, _unwrapCalls: unwrapCalls,
     _latin1Decode: latin1Decode, _utf8Strict: utf8Strict, _inflate: inflate, _preview: preview,

@@ -1223,6 +1223,8 @@ class X509Renderer {
         findings.metadata = {};
         for (const fs of findings.formatSpecific) findings.metadata[fs.label] = fs.value;
         findings.externalRefs = [];
+        // What it holds is encrypted: not read, and said so.
+        analysisIncomplete(findings, 'the certificates and keys in the PKCS#12 container were not read: it is password-protected', '', 'info');
         X509Renderer._finalizeRisk(findings);
         return findings;
       } else if (this._isDER(bytes)) {

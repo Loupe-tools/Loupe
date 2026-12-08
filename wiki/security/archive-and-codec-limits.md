@@ -1,0 +1,136 @@
+# Archive and codec limits
+
+[Loupe wiki](../README.md) › [SECURITY.md](../../SECURITY.md)
+
+Parser Limits, in 5 pages: [Parser limits](parser-limits.md) · [Contents scan, report and tools](scan-and-tool-limits.md) · **Archive and codec limits** · [Limits on what is read from programs](program-reader-limits.md) · [Script evaluator limits](script-evaluator-limits.md)
+
+A hostile archive tries to exhaust whatever opens it: kilobytes that unpack to gigabytes, a file list that never ends, data that takes minutes to decode. These limits bound Loupe's decoders and its readers of 7z, RAR 5, cabinet and damaged ZIP archives.
+
+The path of a file inside a 7z archive, the format with the most stages:
+
+```mermaid
+flowchart TD
+  A["7z archive"] --> B["File list<br/>16 MiB, 5 s"]
+  B --> C["Decoders<br/>128 MiB window<br/>1 GiB decoded"]
+  C --> D["Files unpacked<br/>256 MiB"]
+```
+
+Every stage has a cap. When one is reached, reading stops and Loupe says what was not read. The files that came out go to the contents scan.
+
+Constants are in `PARSER_LIMITS` (`src/constants.js`) unless a file is named. The limits every archive shares (`MAX_ENTRIES`, `MAX_UNCOMPRESSED`, the archive budget) are on [Parser limits](parser-limits.md), and the contents scan's on [its page](scan-and-tool-limits.md#contents-scan).
+
+## What happens at a limit
+
+- Reading stops there. The archive gets an **Analysis incomplete** row that names what was not read and why.
+- Files unpacked before the stop are analysed as usual.
+- Each file that was not reached says so on its row.
+
+How much the row weighs depends on the cause.
+
+**Raises the verdict to at least medium:**
+
+- Damaged data: corrupt, cut short, or a 7z file that fails its checksum.
+- A 7z file list that did not decode whole, unless the reason is encryption.
+- More files than `MAX_ENTRIES` in a 7z archive or a cabinet.
+- A cabinet file that lies past `MAX_UNCOMPRESSED` in its folder.
+
+**Noted, verdict unchanged (info):**
+
+- A budget or a time limit reached while unpacking a 7z archive or a cabinet.
+- A 7z method Loupe does not unpack, or a 7z folder over the folder limits below.
+- A RAR 5 cap on blocks or files.
+
+Either way, the verdict, the Summary and the report list what was not read.
+
+## Decoders
+
+Loupe's decoders (LZMA, LZMA2, xz, bzip2, deflate, and the filters 7z puts around them) read 7z file lists and the files of 7z archives.
+
+| Constant | Value | What it stops |
+|---|---|---|
+| `DECODE_MAX_WINDOW` | 128 MiB | A stream that declares a huge window (the history a decoder copies from) |
+| `DECODE_LOAD_BYTES` | 1 GiB | Decompression bombs: the decode budget counts all output decoded for one opened file and everything inside it |
+
+- A decoder never fails silently. It stops with a reason: `corrupt`, `truncated`, `window`, `budget`, `time` or `unsupported`.
+- The contents scan and each analysis by the MCP server have a decode budget of their own.
+
+## 7z archives
+
+A 7z archive usually stores its list of files compressed, so Loupe decodes the list before it can show anything.
+
+| Constant | Value | What it stops |
+|---|---|---|
+| `SEVENZ_HEADER_BYTES` | 16 MiB | A file list that decodes without end |
+| `SEVENZ_HEADER_CODERS` | 4 | A long chain of decoding steps for the list |
+| `SEVENZ_HEADER_MS` | 5 s | A list that is slow to decode or to walk |
+
+- Past the size cap, the part that was decoded is listed.
+- Loupe reads the list by 7-Zip's rules, so a crafted header cannot show 7-Zip one list and Loupe another.
+
+7z packs files into folders: groups compressed as one stream. A file is decoded only when the contents scan reaches it or you open it.
+
+| Constant | Value | What it stops |
+|---|---|---|
+| `SEVENZ_MEMBER_CODERS` | 8 | A long chain of decoding steps in one folder |
+| `SEVENZ_MEMBER_HOLD` | 32 MiB | Output of one decoding step that another holds in memory |
+| `SEVENZ_MEMBER_WINDOWS` | 144 MiB | The windows of all the decoders of one folder together |
+| `SEVENZ_LIVE_BYTES` | 192 MiB | Decoder state kept between reads, all 7z archives together |
+
+- A folder over one of the first three limits is not unpacked: its files are listed as such.
+- Every byte decoded counts against the decode budget, including bytes decoded only to reach a file.
+- A read also stops at the contents scan's time limits (`INNER_FILE_MS`, `INNER_TIME_MS`).
+
+## RAR 5 listing
+
+Loupe lists a RAR archive and reads only the files stored without compression, so these limits bound the listing.
+
+| Constant | Value | What it stops |
+|---|---|---|
+| `HEADER_MAX` (`rar-renderer.js`) | 2 MiB | An oversized header; 2 MiB is RAR 5's own limit |
+| `RAR5_NAME_MAX` | 2,048 bytes | A huge file name: a longer one is cut and flagged |
+| `RAR5_NAMES_TOTAL` | 4 MiB | Megabytes of names: past it, names are cut to 64 bytes |
+| 2 × `MAX_ENTRIES` | 20,000 | Blocks walked |
+| `MAX_ENTRIES` | 10,000 | Files listed |
+
+- A header cannot make Loupe read past its own bytes.
+- A listing that stops early says where, and how many bytes were not walked: medium for broken structure or data after the end of the archive, info for a cap.
+
+## Cabinet folders
+
+A cabinet (`.cab`) keeps its files in folders, each a run of data blocks. Loupe unpacks folders that are uncompressed or MSZIP-compressed.
+
+| Constant | Value | What it stops |
+|---|---|---|
+| `BLOCK_MAX` (`cab-renderer.js`) | 32 KiB | The output of one block; 32 KiB is the format's own limit |
+| `MAX_UNCOMPRESSED` | 256 MiB | What is unpacked from one folder |
+| `CAB_READ_MS` | 5 s | One slow read |
+| `CAB_CHECKPOINT_WORK` | 1 MiB | Work repeated when files are read out of order |
+| `CAB_FOLDER_READERS` | 4 | Folders that keep decoder state at once |
+| `MAX_ENTRIES` | 10,000 | Folders read, and files listed |
+
+- Listing a cabinet reads block headers, never data.
+- A damaged block ends its folder there.
+
+## Damaged and tricked ZIPs
+
+Programs that open ZIP files disagree about one that is damaged, has data in front of it, or holds several archives. Loupe reads such a file each of those ways before it decides what the file is. [Archives](../features/archives.md) says what it then shows.
+
+- This covers any file that starts with a ZIP signature or has a ZIP end record in its last 64 KiB.
+- A damaged archive is rebuilt from the header in front of each entry, and the analysers read the rebuilt copy.
+- Each byte is copied at most once, so a zip bomb built from overlapping entries rebuilds to about the size of the file.
+- Content only another reader would show goes to the contents scan, under its limits.
+
+| Constant | Value | What it bounds |
+|---|---|---|
+| `MAX_AGGREGATE_ENTRIES` | 50,000 | Entries walked |
+| `MAX_AGGREGATE_DECOMPRESSED_BYTES` | 256 MiB | Bytes inflated to find where entries end |
+| `INNER_MAX_FILE_BYTES` | 32 MiB | Bytes kept from entries that are cut short or broken, all together |
+
+Readers of Office documents are bounded the same way:
+
+| Constant | Value | What it bounds |
+|---|---|---|
+| `MAX_AGGREGATE_DECOMPRESSED_BYTES` | 256 MiB | Bytes inflated to check a workbook's compressed parts before the spreadsheet library reads them |
+| `MAX_ENTRIES` | 10,000 | Parts of a workbook: one with more is not read |
+| `MAX_PARTS` (`office-flat.js`) | 256 | Parts of an Office document saved as text |
+| `MAX_VBA_SOURCE` | 16 MiB | VBA macros carved from a compound file (`.doc`, `.xls`, `.msi`) whose directory cannot be read, 1 MiB per module |

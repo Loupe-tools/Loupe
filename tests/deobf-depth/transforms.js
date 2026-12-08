@@ -330,6 +330,51 @@ function jsWhole(jscript) {
   return t;
 }
 
+// ── Carriers ─────────────────────────────────────────────────────────────
+// The whole file is the script in a carrier, as a dropper downloads it or
+// a capture saves it (technique names start with `c-`, saved as `.txt`):
+// hex, Base64 (both alphabets), Base32 and byte arrays of the script or of
+// its gzip / zlib stream, reversed Base64, an `eth_call` answer (an ABI
+// string of Base64), and an HTTP exchange saved as text in front of an
+// obfuscated script (`c-http`, JavaScript only: its `Accept: */*` opens a
+// block comment when the heads are read as script).
+
+function carriers(lang) {
+  const gz = (s) => zlib.gzipSync(Buffer.from(s, 'utf8'));
+  const zl = (s) => zlib.deflateSync(Buffer.from(s, 'utf8'));
+  const wrap = (s, n) => s.replace(new RegExp('.{1,' + n + '}', 'g'), '$&\n');
+  const b32 = (buf) => {
+    const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    let bits = 0, v = 0, out = '';
+    for (const b of buf) { v = ((v << 8) | b) & 0xFFFF; bits += 8; while (bits >= 5) { out += A[(v >>> (bits - 5)) & 31]; bits -= 5; } }
+    if (bits) out += A[(v << (5 - bits)) & 31];
+    return out + '='.repeat((8 - out.length % 8) % 8);
+  };
+  const abi = (str) => {
+    const d = Buffer.from(str, 'utf8');
+    const word = (n) => n.toString(16).padStart(64, '0');
+    return '0x' + word(32) + word(d.length) + d.toString('hex').padEnd(Math.ceil(d.length / 32) * 64, '0');
+  };
+  const t = {
+    'c-hex-gzip': (s) => gz(s).toString('hex'),
+    'c-hex-zlib': (s) => wrap(zl(s).toString('hex'), 76),
+    'c-b64-zlib': (s, rng) => wrap(zlib.deflateSync(Buffer.from(s, 'utf8'), { level: rng.pick([1, 6, 9]) }).toString('base64'), 76),
+    'c-b64url-gzip': (s) => gz(s).toString('base64url'),
+    'c-base32': (s) => b32(Buffer.from(s, 'utf8')),
+    'c-base32-gzip': (s) => wrap(b32(gz(s)), 64),
+    'c-decimal-gzip': (s) => '[' + Array.from(gz(s)).join(',') + ']',
+    'c-b64-reversed': (s) => Array.from(gz(s).toString('base64')).reverse().join(''),
+    'c-abi-b64': (s, rng) => '{"jsonrpc":"2.0","id":' + rng.range(1, 99) + ',"result":"' + abi(b64(s)) + '"}',
+  };
+  if (lang === 'js' || lang === 'jscript') {
+    const xorFunc = jsWhole(lang === 'jscript')['w-eval-xor-func'];
+    t['c-http'] = (s, rng) => 'GET https://www.example.invalid/js/' + rng.ident() + '.js?v=' + rng.range(1, 99) + ' HTTP/1.1\r\nHost: www.example.invalid\r\n'
+      + 'Accept: */*\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/102.0.0.0\r\nReferer: https://www.example.invalid/\r\n\r\n\r\n'
+      + 'HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nConnection: keep-alive\r\n\r\n' + xorFunc(s, rng) + '\r\n';
+  }
+  return t;
+}
+
 // ── PowerShell ───────────────────────────────────────────────────────────
 
 const PS_LIT = /'(?:[^'\n]|'')*'/g;
@@ -575,14 +620,14 @@ function asTransforms() {
 // ── The table ────────────────────────────────────────────────────────────
 
 const TRANSFORMS = {
-  ps: Object.assign({}, psStringTransforms(), psTokens(), psWhole()),
+  ps: Object.assign({}, psStringTransforms(), psTokens(), psWhole(), carriers('ps')),
   cmd: cmdTransforms(),
-  bash: bashTransforms(),
-  js: Object.assign({}, jsStringTransforms(), jsWhole(false)),
-  jscript: Object.assign({}, jsStringTransforms(), jsWhole(true)),
+  bash: Object.assign({}, bashTransforms(), carriers('bash')),
+  js: Object.assign({}, jsStringTransforms(), jsWhole(false), carriers('js')),
+  jscript: Object.assign({}, jsStringTransforms(), jsWhole(true), carriers('jscript')),
   vbs: Object.assign({}, vbStringTransforms(false), vbsWhole()),
   vba: vbStringTransforms(true),
-  py: pyTransforms(),
+  py: Object.assign({}, pyTransforms(), carriers('py')),
   php: phpTransforms(),
   applescript: asTransforms(),
 };
@@ -610,8 +655,9 @@ function generate(payload, technique, seed) {
   const rng = makeRng(payload.lang + '/' + payload.name + '/' + technique + '/' + seed);
   const body = fn(payload.text, rng);
   const f = FILES[payload.lang];
-  const text = (f.wrap && !WHOLE_FILE.has(technique)) ? f.wrap(body) : body;
-  const ext = technique === 'w-vbe' ? 'vbe' : technique === 'w-jse' ? 'jse' : f.ext;
+  const carrier = technique.startsWith('c-');
+  const text = (f.wrap && !WHOLE_FILE.has(technique) && !carrier) ? f.wrap(body) : body;
+  const ext = carrier ? 'txt' : technique === 'w-vbe' ? 'vbe' : technique === 'w-jse' ? 'jse' : f.ext;
   return { text, ext };
 }
 

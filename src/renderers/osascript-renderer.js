@@ -871,6 +871,11 @@ class OsascriptRenderer {
             highCount++;
         }
 
+        /* What the reassembled strings name (a URL in a `curl … | bash`
+         * sink) is an indicator, not only words in a finding. */
+        const reassembled = bindingTable.sinks.map(x => x.resolved).concat(bindingTable.bindings.map(x => x.resolved));
+        if (typeof pushTextIocs === 'function') pushTextIocs(findings, reassembled, 'reassembled from property bindings', 'medium');
+
         /* Mirror signatureMatches into externalRefs as IOC.PATTERN so the
          * Summary sidebar and Share view see every detection the viewer
          * surfaces (Detection → IOC parity). Runs LAST so every

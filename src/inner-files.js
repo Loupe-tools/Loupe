@@ -48,6 +48,9 @@ const InnerFiles = {
     unreadable: 'Could not be read: its data is damaged or would not unpack.',
     unsupported: 'In a form Loupe does not unpack: a compression method, or an attachment it does not extract.',
     encrypted: 'Encrypted: Loupe cannot read it without the password.',
+    // A member stored in the clear in an archive whose other members are
+    // encrypted: the archive is not unpacked at all.
+    inencrypted: 'Not encrypted itself, but in an encrypted archive Loupe could not open: it unpacks no file of one.',
     empty: 'Empty file.',
     limit: 'Not reached: a limit on what Loupe reads here was spent first (the contents scan\'s, or what Loupe unpacks from the opened file; the container says which). Open it to analyse it.',
     depth: 'Nested too deep to analyse here, or the same bytes as a file it is inside. Open it to analyse it.',

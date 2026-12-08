@@ -42,6 +42,18 @@ class MsixRenderer {
   // (`runFullTrust`, `unvirtualizedResources`); these reach past the
   // package and its user: elevate, install or remove other packages,
   // change package policy, run system services.
+  // The findings for a capability and a hijacked alias; their pivot rows
+  // restate them.
+  static capabilityText(c, sev) {
+    if (sev === 'high') return `⚠ Restricted capability requested: ${c.name}${c.restricted ? ' (rescap)' : ''} — reaches past the package (elevation, other packages, system services)`;
+    return c.restricted
+      ? `Restricted capability requested: ${c.name} (rescap) — needs a Store declaration; runs or reaches outside the AppContainer sandbox`
+      : `Broad user-data capability: ${c.name}`;
+  }
+  static aliasText(al) {
+    return `⚠ AppExecutionAlias claims "${al}" — hijacks a common CLI name on PATH`;
+  }
+
   static RESCAP_HIGH = new Set([
     'allowElevation',
     'packageManagement',
@@ -823,10 +835,13 @@ class MsixRenderer {
     for (const c of (parsed.capabilities || [])) {
       const sev = this._capSeverity(c);
       if (sev === 'high' || sev === 'medium') {
+        // A pivot of the capability's finding: `_restates` names it
+        // (src/report-model.js).
         pushIOC(f, {
           type: IOC.PATTERN,
           url: `${c.restricted ? 'rescap' : 'capability'}: ${c.name}`,
           severity: sev,
+          _restates: MsixRenderer.capabilityText(c, sev),
         bucket: 'interestingStrings' });
       }
     }
@@ -839,6 +854,7 @@ class MsixRenderer {
                 type: IOC.PATTERN,
                 url: `AppExecutionAlias hijack: ${al}`,
                 severity: 'high',
+                _restates: MsixRenderer.aliasText(al),
               bucket: 'interestingStrings' });
             }
           }
@@ -1186,15 +1202,13 @@ class MsixRenderer {
       if (sev === 'high') {
         risks.push({
           sev: 'high', group: 'reach',
-          msg: `⚠ Restricted capability requested: ${c.name}${c.restricted ? ' (rescap)' : ''} — reaches past the package (elevation, other packages, system services)`,
+          msg: MsixRenderer.capabilityText(c, sev),
           highlight: `Name="${c.name}"`,
         });
       } else if (sev === 'medium') {
         risks.push({
           sev: 'medium', group: 'reach',
-          msg: c.restricted
-            ? `Restricted capability requested: ${c.name} (rescap) — needs a Store declaration; runs or reaches outside the AppContainer sandbox`
-            : `Broad user-data capability: ${c.name}`,
+          msg: MsixRenderer.capabilityText(c, sev),
           highlight: `Name="${c.name}"`,
         });
       }
@@ -1229,7 +1243,7 @@ class MsixRenderer {
             if (MsixRenderer.ALIAS_HIJACK_NAMES.has(al.toLowerCase())) {
               risks.push({
                 sev: 'high', group: 'hijack',
-                msg: `⚠ AppExecutionAlias claims "${al}" — hijacks a common CLI name on PATH`,
+                msg: MsixRenderer.aliasText(al),
                 highlight: `Alias="${al}"`,
               });
             }
