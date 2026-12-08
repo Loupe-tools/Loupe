@@ -892,15 +892,20 @@ const LoupeReport = (() => {
     rootDraft.seg = '';
 
     // Which drafts make it: level by level, so a deep chain cannot crowd
-    // out the top of the tree. A node lists at most `rows` children.
+    // out the top of the tree. A node lists at most `rows` children; one
+    // with more lists the files analysed first (in their order, as all
+    // children are), so a container read past a limit of the contents
+    // scan shows what was read, wherever its lister placed it.
     const keep = new Set([rootDraft]);
     const cutChildren = new Map();
+    const unread = (c) => c.kind === 'file' && (c.status === 'skipped' || c.status === 'pending');
+    const readFirst = (list) => (list.length > L.rows ? list.filter(c => !unread(c)).concat(list.filter(unread)) : list);
     let queue = [rootDraft];
     while (queue.length) {
       const next = [];
       for (const dr of queue) {
         let n = 0;
-        for (const c of dr.children) {
+        for (const c of readFirst(dr.children)) {
           if (n >= L.rows || keep.size >= L.nodes) {
             cutChildren.set(dr, (cutChildren.get(dr) || 0) + 1);
             continue;

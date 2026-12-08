@@ -544,3 +544,15 @@ test('limits come from PARSER_LIMITS', () => {
   const r = LoupeReport.build(input({ risk: 'low' }));
   assert.deepEqual(host(r.limits), { nodes: L.nodes, rows: L.rows, string: L.string, body: L.body, bytes: L.bytes });
 });
+
+test('a node with more children than it lists keeps the files analysed first, in their order', () => {
+  const skipped = (p) => ({ path: p, name: p, size: 1, status: 'skipped', why: 'limit' });
+  const read = member('run.vbs', { risk: 'high', externalRefs: [pattern('Runs a downloader', 'high')] });
+  const f = Object.assign({ risk: 'low' }, innerOf([skipped('a.txt'), skipped('b.txt'), read, skipped('c.txt')]));
+  const r = LoupeReport.build(input(f), { limits: { rows: 2 } });
+  assert.deepEqual(Array.from(r.root.children, c => c.id), ['/a.txt', '/run.vbs']);
+  assert.equal(r.root.truncated.children, 2);
+  // Within the cap, every child, in order, as always.
+  const all = LoupeReport.build(input(f), { limits: { rows: 4 } });
+  assert.deepEqual(Array.from(all.root.children, c => c.id), ['/a.txt', '/b.txt', '/run.vbs', '/c.txt']);
+});
