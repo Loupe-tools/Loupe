@@ -152,12 +152,15 @@ const InnerFiles = {
   // reason to leave a member unread, since any file can be padded until
   // it compresses a hundredfold. What bounds the work is the read
   // (`readZipEntry`: the per-file cap on what really comes out, and the
-  // load's archive budget) and the contents scan's own limits. The ratio
-  // only orders the list: members whose header declares more than
-  // MAX_RATIO times their stored size come after the others, so members
-  // that inflate to the scan's limits cannot keep it from the rest. At
-  // most MAX_ENTRIES are listed. `opts`:
-  //   codeFirst  order each part with `InnerFiles.codeFirst` before the cut.
+  // load's archive budget) and the contents scan's own limits. Nor is the
+  // size a header declares the member's size: it is listed as not known
+  // (0) until it is read, so no declared size skips it. The ratio only
+  // orders members that are otherwise equal: those whose header declares
+  // more than MAX_RATIO times their stored size come after the others of
+  // their kind, so members that inflate to the scan's limits cannot keep
+  // it from the rest. At most MAX_ENTRIES are listed. `opts`:
+  //   codeFirst  order the list with `InnerFiles.codeFirst` before the cut:
+  //              code first whatever its ratio.
   //   findings   the container's findings: a listing cut at MAX_ENTRIES,
   //              and a read that stops for a reason the member's row
   //              alone does not explain (the archive budget, a member
@@ -181,13 +184,15 @@ const InnerFiles = {
       if (skip && skip(path)) return;
       const declared = entry._data ? (entry._data.uncompressedSize || 0) : 0;
       const stored = entry._data ? (entry._data.compressedSize || 0) : 0;
-      // A path and size stand in for the entry until it is listed.
-      (stored > 0 && declared / stored > maxRatio ? heavy : light).push({ path, size: declared, entry });
+      // A path stands in for the entry until it is listed.
+      (stored > 0 && declared / stored > maxRatio ? heavy : light).push({ path, declared, entry });
     });
-    const order = (list) => (o.codeFirst ? InnerFiles.codeFirst(list) : list);
-    const all = order(light).concat(order(heavy));
-    const out = all.slice(0, maxEntries).map(({ path, size, entry }) =>
-      InnerFiles.entry(path, size, () => InnerFiles._zipMember(entry, path, size, agg, say)));
+    // `codeFirst` is a stable sort: within each kind, the light members
+    // still come before the heavy ones.
+    const both = light.concat(heavy);
+    const all = o.codeFirst ? InnerFiles.codeFirst(both) : both;
+    const out = all.slice(0, maxEntries).map(({ path, declared, entry }) =>
+      InnerFiles.entry(path, 0, () => InnerFiles._zipMember(entry, path, declared, agg, say)));
     if (all.length > out.length) {
       say('listed', `${all.length.toLocaleString('en-US')} files; the first ${out.length.toLocaleString('en-US')} are listed`);
     }
@@ -266,9 +271,11 @@ const InnerFiles = {
   // it has inflated it all, a member whose output is not the size its
   // header declares; what came out is resolved all the same (the bytes a
   // reader that does not check the size writes out), and `info.differs`
-  // is set. `info.got`: the bytes inflated. With an ArchiveBudget, what
-  // it inflates is charged as decoded bytes; once they are spent it
-  // rejects with `stop('limit')`.
+  // is set. `info.got`: the bytes inflated, including what JSZip still
+  // inflates of the block in hand after the read has stopped (up to
+  // about 16 MiB): a caller that reads many members charges it to a
+  // budget of its own. With an ArchiveBudget, what it inflates is charged
+  // as decoded bytes; once they are spent it rejects with `stop('limit')`.
   readZipEntry(entry, cap, budget, info) {
     const limit = cap || InnerFiles.maxBytes();
     const agg = budget && typeof budget.decoded === 'function' ? budget : null;
@@ -292,6 +299,7 @@ const InnerFiles = {
       try { stream = entry.internalStream('uint8array'); }
       catch (_) { finish(null); return; }
       stream.on('data', (chunk) => {
+        note.got += chunk.length;
         if (done) return;
         if (agg && !agg.decoded(chunk.length)) {
           try { stream.pause(); } catch (_) { /* already stopped */ }
@@ -301,7 +309,6 @@ const InnerFiles = {
           return;
         }
         total += chunk.length;
-        note.got = total;
         if (total > limit) {
           try { stream.pause(); } catch (_) { /* already stopped */ }
           done = true;
@@ -327,6 +334,23 @@ const InnerFiles = {
       });
       try { stream.resume(); } catch (_) { finish(null); }
     });
+  },
+
+  // A member an analyser reads as text (a manifest, a descriptor): its
+  // bytes as UTF-8, as JSZip's `async('string')` decodes them (a byte
+  // order mark kept), read by `readZipEntry` up to `cap`. Rejects with
+  // `stop('size')` past the cap and with an Error when it will not come
+  // out, so a reader's own `catch` says it was not read.
+  async readZipText(entry, cap, info) {
+    const out = await InnerFiles.readZipEntry(entry, cap, null, info);
+    if (!out) throw new Error('its data is damaged or would not unpack');
+    return new TextDecoder('utf-8', { ignoreBOM: true }).decode(out);
+  },
+
+  // The most an analyser reads of one member it reads whole as text
+  // (MAX_CONTAINER_TEXT).
+  textCap() {
+    return (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS.MAX_CONTAINER_TEXT) || 16 * 1024 * 1024;
   },
 
   // A member the analyst opens from an archive's view: its bytes, read as

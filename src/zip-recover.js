@@ -120,6 +120,61 @@ const ZipRecover = (() => {
     return out.join('/');
   }
 
+  // Does JSZip (behind every ZIP-family analyser) take this entry for an
+  // empty file or a folder? It reads a size whose low 32 bits are zero as
+  // empty (it keeps only those bits of a Zip64 size), and takes the DOS
+  // directory attribute, or a name that ends in a slash (the local
+  // header's: JSZip names an entry by it), for a folder. Either way it
+  // drops the entry's data.
+  function jszipHollow(b, x) {
+    if (x.usize % 0x100000000 === 0 || (x.extAttr & 0x10)) return true;
+    if (String(x.name).endsWith('/')) return true;
+    const h = x.local;
+    return !!(h && h.nameLen && b[h.nameOff + h.nameLen - 1] === 0x2F);
+  }
+
+  // Does raw deflate data inflate to anything at all? Stops at the first
+  // output (at most `chunkSize` bytes of it): the cost is the input read
+  // before then. True when it cannot tell (no pako).
+  const YIELDED = { yielded: true };
+  function yields(bytes) {
+    // The empty stream zlib writes (a folder's, an empty file's).
+    if (bytes.length === 2 && bytes[0] === 0x03 && bytes[1] === 0x00) return false;
+    if (typeof pako === 'undefined' || !pako.Inflate) return true;
+    const inf = new pako.Inflate({ raw: true, chunkSize: 1024 });
+    inf.onData = () => { throw YIELDED; };
+    const STEP = 16384;
+    try {
+      for (let i = 0; i < bytes.length && !inf.ended; i += STEP) {
+        inf.push(bytes.subarray(i, Math.min(i + STEP, bytes.length)), false);
+        if (inf.strm && inf.strm.total_out > 0) return true;
+      }
+    } catch (e) {
+      if (e === YIELDED) return true;
+      throw e;
+    }
+    return !!(inf.strm && inf.strm.total_out > 0);
+  }
+
+  // The entries JSZip reads as empty files or folders that hold data
+  // (`jszipHollow`): data other readers extract (unzip, for a size of 0 or
+  // the folder attribute), which the analysers never see. Each entry's bytes are looked at once: an entry
+  // that starts inside one already looked at is left to the `overlap`
+  // finding.
+  function hollowEntries(b, entries) {
+    const out = [];
+    let reach = -1;
+    const list = entries.filter(x => x.local && !x.cut && !(x.flags & 1) && READABLE.has(x.method) && x.csize > 0 && jszipHollow(b, x))
+      .sort((a, c) => a.dataStart - c.dataStart);
+    for (const x of list) {
+      if (x.dataStart < reach) continue;
+      reach = x.dataEnd;
+      poll();
+      if (x.method === 0 || yields(b.subarray(x.dataStart, Math.min(b.length, x.dataEnd)))) out.push(x);
+    }
+    return out;
+  }
+
   // Where raw deflate data starting at `ds` ends, as a streaming reader
   // finds it (Java's ZipInputStream, 7-Zip and repair tools inflate until
   // the stream says it is done). `budget.left` bounds the bytes inflated
@@ -550,6 +605,13 @@ const ZipRecover = (() => {
       const have = new Set(res.entries.map(x => x.at + ':' + x.dataEnd));
       for (const v of res.views) for (const x of v.entries) have.add(x.at + ':' + x.dataEnd);
       const od = otherDirectories(b, r, cd, L).filter(x => !have.has(x.at + ':' + x.dataEnd));
+      // Files JSZip reads as empty or as folders, whose data other readers
+      // extract: a view of their own, rebuilt as the files they are.
+      const hollow = hollowEntries(b, cd.entries);
+      if (hollow.length) {
+        res.views.push({ key: 'hollow', label: 'files ZIP libraries read as empty or as folders', entries: hollow, kind: 'shadowed' });
+        res.issues.push({ key: 'hollow', severity: 'medium', text: plural(hollow.length, 'file') + ' in the archive ' + (hollow.length === 1 ? 'holds' : 'hold') + ' data that some ZIP readers do not extract: ' + (hollow.length === 1 ? 'its header makes' : 'their headers make') + ' them take ' + (hollow.length === 1 ? 'it' : 'them') + ' for an empty file or a folder (a size of 0, the folder attribute, or a name ending in a slash), while other readers extract the data (' + quoteList(hollow.map(x => x.name)) + '). Loupe analysed the data' });
+      }
       if (od.length) {
         res.views.push({ key: 'directory', label: 'files another central directory lists', entries: od, kind: 'shadowed' });
         res.issues.push({ key: 'directory', severity: 'medium', text: 'The file holds a second central directory that other readers use (Java and JSZip when the Zip64 end record disagrees with the plain one; Go and .NET, which trust the end record\'s offset): it lists ' + plural(od.length, 'file') + ' the first does not (' + quoteList(od.map(x => x.name)) + '). Loupe analysed them' });
@@ -891,33 +953,53 @@ const ZipRecover = (() => {
     // (overlapping entries) is seen in one pass.
     let reach = -1;
     const ordered = entries.filter(x => x && !x.noLocal && x.dataStart != null).sort((a, c) => a.dataStart - c.dataStart);
+    // The names written, as JSZip files them: a folder's name given back
+    // to a file must not replace another file.
+    const names = new Set(ordered.map(x => resolveName(x.name)));
     for (const x of ordered) {
       if (x.noLocal || x.dataStart == null) continue;
       if (!READABLE.has(x.method) && !(x.flags & 1) && !o.keepUnsupported) continue;
+      // Never copy the same bytes twice (overlapping entries), nor read
+      // them twice.
+      if (x.dataStart < reach) continue;
       let bytes = b.subarray(x.dataStart, Math.min(b.length, x.dataEnd));
       let method = x.method, crc = x.crc, usize = x.usize;
       let flags = x.flags & ~8;
+      let extAttr = x.extAttr || 0;
+      let name = x.nameBytes || b.subarray(x.nameOff, x.nameOff + x.nameLen);
       const cut = x.truncated || x.cut || x.broken;
-      if (cut && x.method === 8 && !(x.flags & 1)) {
+      // Data JSZip would read as an empty file or a folder (`jszipHollow`)
+      // is written as what it inflates to, under a file's name.
+      const hollow = READABLE.has(x.method) && !(x.flags & 1) && bytes.length > 0 && jszipHollow(b, x);
+      let held = false;
+      if ((cut || hollow) && x.method === 8 && !(x.flags & 1)) {
         // What is inflated here is held in memory: one member's worth in all.
         const room = L.entryBytes - inflated;
         const part = room > 0 ? inflatePart(bytes, room) : null;
-        if (!part) continue;
-        inflated += part.length;
-        bytes = part; method = 0; usize = part.length;
-        crc = (typeof Decompressor !== 'undefined' && Decompressor._crc32) ? Decompressor._crc32(part) : 0;
-      } else if (cut && x.method === 0) {
-        usize = bytes.length;
+        if (part) {
+          inflated += part.length;
+          bytes = part; method = 0; usize = part.length; held = true;
+          crc = (typeof Decompressor !== 'undefined' && Decompressor._crc32) ? Decompressor._crc32(part) : 0;
+        } else if (cut) continue;
+      } else if ((cut || hollow) && x.method === 0) {
+        usize = bytes.length; held = true;
         crc = (typeof Decompressor !== 'undefined' && Decompressor._crc32) ? Decompressor._crc32(bytes) : 0;
+      }
+      if (hollow && held) {
+        extAttr &= ~0x10;
+        const n = String(x.name).replace(/\/+$/, '');
+        if (n !== x.name) {
+          let to = n || 'file';
+          for (let k = 2; names.has(resolveName(to)); k++) to = (n || 'file') + ' (' + k + ')';
+          names.add(resolveName(to));
+          name = new TextEncoder().encode(to);
+        }
       }
       if (x.flags & 1) flags = x.flags;
       if (bytes.length > 0xFFFFFFFE || usize > 0xFFFFFFFE) continue;
-      // Never copy the same bytes twice (overlapping entries).
-      if (x.dataStart < reach) continue;
       reach = Math.max(reach, x.dataEnd);
       data += bytes.length;
       if (data > cap) break;
-      const name = x.nameBytes || b.subarray(x.nameOff, x.nameOff + x.nameLen);
       const lh = new Uint8Array(30 + name.length);
       const lv = new DataView(lh.buffer);
       lv.setUint32(0, SIG.LH, true); lv.setUint16(4, 20, true); lv.setUint16(6, flags, true);
@@ -931,7 +1013,7 @@ const ZipRecover = (() => {
       cv.setUint16(8, flags, true); cv.setUint16(10, method, true); cv.setUint16(12, x.time || 0, true);
       cv.setUint16(14, x.date || 0x21, true); cv.setUint32(16, crc >>> 0, true); cv.setUint32(20, bytes.length, true);
       cv.setUint32(24, usize >>> 0, true); cv.setUint16(28, name.length, true);
-      cv.setUint32(38, x.extAttr || 0, true); cv.setUint32(42, off, true);
+      cv.setUint32(38, extAttr >>> 0, true); cv.setUint32(42, off, true);
       c.set(name, 46);
       parts.push(lh, bytes);
       cdRecs.push(c);

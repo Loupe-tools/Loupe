@@ -645,15 +645,28 @@ extendApp({
 
     // The text a view of this file would show and scan: the file's own
     // text for the formats that are text, or what the renderer says it
-    // shows (`findings._viewText`, a package's manifest).
+    // shows (`findings._viewText`, a package's manifest). Text longer
+    // than `textBytes` is analysed as far as that and said to be cut, so
+    // padding a file past the cap does not hide what comes before it.
     let text = '';
+    let cut = false;
     const bytes = new Uint8Array(buffer);
     if (typeof cf._viewText === 'string' && cf._viewText) {
-      text = lfNormalize(cf._viewText.slice(0, L.textBytes));
-    } else if (InnerScan.TEXT_FORMATS.has(dispatchId) && bytes.length <= L.textBytes) {
+      cut = cf._viewText.length > L.textBytes;
+      text = lfNormalize(cut ? cf._viewText.slice(0, L.textBytes) : cf._viewText);
+    } else if (InnerScan.TEXT_FORMATS.has(dispatchId)) {
+      const head = bytes.length > L.textBytes ? bytes.subarray(0, L.textBytes) : bytes;
       const pt = new PlainTextRenderer();
-      const enc = pt._detectEncoding(bytes);
-      if (enc.isText) text = lfNormalize(pt._decodeAs(bytes, enc.encoding));
+      const enc = pt._detectEncoding(head);
+      if (enc.isText) {
+        text = lfNormalize(pt._decodeAs(head, enc.encoding));
+        cut = head.length < bytes.length;
+      }
+    }
+    if (cut) {
+      const mib = Math.round(L.textBytes / (1024 * 1024));
+      analysisIncomplete(cf, `only the first ${mib} MiB of its text were searched for indicators and encoded content`,
+        `the contents scan reads that much of a file's text; open the file to analyse all of it`, 'info');
     }
 
     const wm = window.WorkerManager;
@@ -697,7 +710,8 @@ extendApp({
     // augmented buffer, else the text, else the bytes.
     const yara = async () => {
       const cr = ctx.currentResult || {};
-      const yaraBuf = cr.yaraBuffer || (text ? new TextEncoder().encode(text).buffer : buffer);
+      // Text cut at `textBytes`: the rules read the whole file instead.
+      const yaraBuf = cr.yaraBuffer || (text && !cut ? new TextEncoder().encode(text).buffer : buffer);
       const source = this._getAllYaraSource();
       if (!source || !yaraBuf) return;
       // A program's own data: the rules that opt out of it are skipped.
