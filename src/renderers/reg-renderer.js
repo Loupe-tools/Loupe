@@ -190,7 +190,7 @@ class RegRenderer {
 
     // Evidence-based risk calibration — see cross-renderer-sanity-check audit.
     // Keep the "3+ high warnings → critical" semantics via the rank check.
-    const highCount = analysis.warnings.filter(w => w.sev === 'high' || w.sev === 'critical').length;
+    const highCount = analysis.warnings.filter(w => w.sev === 'high' || w.sev === 'critical').length + analysis.highNotListed;
     const highs = f.externalRefs.filter(r => r.severity === 'high').length;
     const hasCrit = f.externalRefs.some(r => r.severity === 'critical');
     const hasMed = f.externalRefs.some(r => r.severity === 'medium');
@@ -216,7 +216,7 @@ class RegRenderer {
     // `text` and in the LF-normalised text the view shows). The value is
     // looked for in that line only: one search of the whole text per key
     // would be quadratic in a file of many keys.
-    const add = (type, val, sev, at) => {
+    const add = (type, val, sev, at, from) => {
       const v = (val || '').trim();
       if (!v || seen.has(v)) return;
       seen.add(v);
@@ -225,11 +225,11 @@ class RegRenderer {
       // the escaped form (doubled backslashes + escaped quotes) in its line.
       if (at) {
         const line = text.slice(at.start, at.end);
-        let offset = line.indexOf(v);
+        let offset = line.indexOf(v, from || 0);
         let length = v.length;
         if (offset < 0) {
           const escaped = v.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-          offset = line.indexOf(escaped);
+          offset = line.indexOf(escaped, from || 0);
           if (offset >= 0) length = escaped.length;
         }
         if (offset >= 0) {
@@ -263,20 +263,20 @@ class RegRenderer {
         // executable and use that as the canonical file path.
         const m = data.match(/^[A-Za-z]:[\\/][^"*?<>|\r\n]+?\.(?:exe|dll|bat|cmd|vbs|js|ps1|hta|scr|com|pif|sys|ocx|cpl)\b/i);
         if (m) {
-          add(IOC.FILE_PATH, m[0], v.isSuspicious ? 'high' : 'medium', v.at);
+          add(IOC.FILE_PATH, m[0], v.isSuspicious ? 'high' : 'medium', v.at, v.dataAt);
           // Also add bare filename as PROCESS
           const fn = m[0].split(/[\\/]/).pop();
-          if (fn) add(IOC.PROCESS, fn, v.isSuspicious ? 'high' : 'medium', v.at);
+          if (fn) add(IOC.PROCESS, fn, v.isSuspicious ? 'high' : 'medium', v.at, v.dataAt);
         } else {
           // Directory path
-          add(IOC.FILE_PATH, data, v.isSuspicious ? 'high' : 'medium', v.at);
+          add(IOC.FILE_PATH, data, v.isSuspicious ? 'high' : 'medium', v.at, v.dataAt);
         }
       } else if (uncPathRe.test(data)) {
-        add(IOC.UNC_PATH, data, 'high', v.at);
+        add(IOC.UNC_PATH, data, 'high', v.at, v.dataAt);
       } else if (exeRe.test(data)) {
         // Bare executable reference with no drive letter
         const m = data.match(/(?<![\w.\-])[\w.\-]+\.(?:exe|dll|bat|cmd|vbs|js|ps1|hta|scr|com|pif|sys|ocx|cpl)\b/i);
-        if (m) add(IOC.PROCESS, m[0], v.isSuspicious ? 'high' : 'medium', v.at);
+        if (m) add(IOC.PROCESS, m[0], v.isSuspicious ? 'high' : 'medium', v.at, v.dataAt);
       }
     }
   }
@@ -286,18 +286,32 @@ class RegRenderer {
   _analyze(text) {
     // Every line is read; keys, values and deletions are listed (and give
     // indicators) up to REG_MAX_LISTED each, the rest counted; a
-    // suspicious key or value past that still gives its warning, up to
-    // REG_MAX_LISTED warnings. The counts are of the whole file.
+    // suspicious key or value past that still gives its warning. Warnings
+    // are told apart by their text first, then listed up to
+    // REG_MAX_LISTED: past it a high one takes the place of a medium one,
+    // and the high ones not listed are still counted for the verdict
+    // (`highNotListed`), so the cap never lowers it. The counts are of
+    // the whole file.
     const result = {
       keys: [], values: [], deletions: [], warnings: [],
-      keyCount: 0, valueCount: 0, deletionCount: 0, warningsNotListed: 0,
+      keyCount: 0, valueCount: 0, deletionCount: 0, warningsNotListed: 0, highNotListed: 0,
     };
     const MAX = PARSER_LIMITS.REG_MAX_LISTED;
-    let lineWarnings = 0;
+    const warnSeen = new Set();
+    const mediumAt = [];   // places of the medium warnings listed
     const warn = (w) => {
-      if (lineWarnings >= MAX) { result.warningsNotListed++; return; }
-      lineWarnings++;
-      result.warnings.push(w);
+      if (warnSeen.has(w.label)) return;
+      warnSeen.add(w.label);
+      if (result.warnings.length < MAX) {
+        if (w.sev !== 'high') mediumAt.push(result.warnings.length);
+        result.warnings.push(w);
+        return;
+      }
+      result.warningsNotListed++;
+      if (w.sev === 'high') {
+        if (mediumAt.length) result.warnings[mediumAt.pop()] = w;
+        else result.highNotListed++;
+      }
     };
     const lines = text.split(/\r?\n/);
     let currentKey = null;
@@ -427,9 +441,16 @@ class RegRenderer {
           const isSuspicious = this._isSuspiciousValue(name, data, currentKey.path);
 
           if (result.valueCount++ < MAX) {
+            // `dataAt`: where the data starts in the line as written,
+            // past `"name"=` or `@=` (a name holds no quote), so an
+            // indicator found in the data is placed there and never on
+            // the same text in the name.
+            const q = valMatch[1] !== undefined ? text.indexOf('"', text.indexOf('"', lineAt.start) + 1) : text.indexOf('@', lineAt.start);
+            const eq = q < 0 ? -1 : text.indexOf('=', q + 1);
             const value = {
               keyPath: currentKey.path,
-              name, type, data, isDeletion, isSuspicious, at: lineAt
+              name, type, data, isDeletion, isSuspicious, at: lineAt,
+              dataAt: eq >= 0 && eq < lineAt.end ? eq + 1 - lineAt.start : 0,
             };
             result.values.push(value);
             if (currentKey.values) currentKey.values.push(value);
@@ -514,7 +535,7 @@ class RegRenderer {
     if (a.keyCount > a.keys.length) out.push(`${n(a.keyCount - a.keys.length)} more keys not listed (the listing stops at ${max})`);
     if (a.valueCount > a.values.length) out.push(`${n(a.valueCount - a.values.length)} more values not listed (the listing stops at ${max})`);
     if (a.deletionCount > a.deletions.length) out.push(`${n(a.deletionCount - a.deletions.length)} more deletions not listed (the listing stops at ${max})`);
-    if (a.warningsNotListed) out.push(`${n(a.warningsNotListed)} more warnings about single keys or values not listed (the list stops at ${max})`);
+    if (a.warningsNotListed) out.push(`${n(a.warningsNotListed)} more warnings about single keys or values not listed (the list stops at ${max}, the most severe kept)`);
     return out;
   }
 

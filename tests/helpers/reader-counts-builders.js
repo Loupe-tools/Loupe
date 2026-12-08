@@ -11,6 +11,7 @@
 // (the page). Hosts are `.invalid`; nothing here runs.
 // ════════════════════════════════════════════════════════════════════════════
 
+const zlib = require('node:zlib');
 const ascii = (s) => Buffer.from(s, 'latin1');
 const cat = (parts) => Buffer.concat(parts.map(p => Buffer.isBuffer(p) ? p : Buffer.from(p)));
 
@@ -155,6 +156,44 @@ function bplistProtoKeys() {
   return bplist(objs);
 }
 
+// A dict of `entries` entries whose keys all name one data object of
+// `dataBytes` bytes, and whose values all name one integer: a key that is
+// not a string, named again and again.
+function bplistDataKey(dataBytes, entries) {
+  const data = cat([bpHead(0x4, dataBytes), Buffer.alloc(dataBytes, 0x41)]);
+  return bplist([bpDict(Array(entries).fill(1), Array(entries).fill(2), 1), data, bpInt(1)], { refSize: 1 });
+}
+// The same with an integer, a date and a real as the key: each writes
+// text too.
+function bplistLeafKey(kind, entries) {
+  const key = kind === 'date' ? cat([Buffer.from([0x33]), Buffer.alloc(8, 0x41)])
+    : kind === 'real' ? cat([Buffer.from([0x23]), Buffer.from([0x43, 0x30, 0, 0, 0, 0, 0, 0x01])])
+    : bpInt(123456789012345);
+  return bplist([bpDict(Array(entries).fill(1), Array(entries).fill(2), 1), key, bpInt(1)], { refSize: 1 });
+}
+// A launch agent written with object references of `refSize` bytes and
+// offsets of `offSize` bytes (1 to 8; Apple's reader and Python's
+// plistlib take any of them). `opts` makes its trailer lie (see bplist).
+function bplistLaunchAgent(refSize, offSize, opts) {
+  const objs = [null,
+    bpAscii('Label'), bpAscii('.com.example.agent'),
+    bpAscii('ProgramArguments'), null,
+    bpAscii('/bin/sh'), bpAscii('-c'), bpAscii('echo hi > /tmp/x'),
+    bpAscii('RunAtLoad'), Buffer.from([0x09])];
+  objs[0] = bpDict([1, 3, 8], [2, 4, 9], refSize);
+  objs[4] = bpArray([5, 6, 7], refSize);
+  return bplist(objs, Object.assign({ refSize, offSize }, opts));
+}
+// An array of `n` references, each to object `n + 7`, past the table.
+function bplistBadRefs(n) {
+  return bplist([bpArray(Array(n).fill(n + 7), 4), bpInt(1)]);
+}
+// An array of `m` references to one array of `k` integers: past the
+// repeat budget, each reference becomes a stub.
+function bplistCutRepeats(m, k) {
+  return bplist([bpArray(Array(m).fill(1), 4), bpArray(Array(k).fill(2), 4), bpInt(1)]);
+}
+
 // ── E-mail ───────────────────────────────────────────────────────────────────
 const EH = 'From: a@example.invalid\r\nTo: b@example.invalid\r\nSubject: ladder\r\nDate: Mon, 1 Jan 2024 00:00:00 +0000\r\nMessage-ID: <x@example.invalid>\r\n';
 // Multipart bodies nested `n` deep (boundaries B0 … Bn; B1 is a prefix of
@@ -193,6 +232,22 @@ function emlBigAttachments(n, each) {
   for (let i = 0; i < n; i++) out.push(`--B\r\nContent-Type: application/octet-stream; name="big${i}.bin"\r\nContent-Disposition: attachment; filename="big${i}.bin"\r\n\r\n${body}\r\n`);
   out.push('--B--\r\n');
   return Buffer.from(out.join(''), 'latin1');
+}
+
+// `n` text attachments, then one named `last` (a program): the name that
+// rates the message is past the attachments listed. `tnef`: the `n` are
+// winmail.dat containers. `parts`: `n` parts with no name at all (past
+// the parts read in full).
+function emlCapThenProgram(n, last, kind) {
+  const out = [EH + 'MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="B"\r\n\r\n'];
+  for (let i = 0; i < n; i++) {
+    if (kind === 'parts') out.push(`--B\r\nContent-Type: text/plain\r\n\r\npart ${i}\r\n`);
+    else if (kind === 'tnef') out.push(`--B\r\nContent-Type: application/ms-tnef; name="winmail.dat"\r\nContent-Disposition: attachment; filename="winmail.dat"\r\nContent-Transfer-Encoding: base64\r\n\r\neJ8+IgAA\r\n`);
+    else out.push(`--B\r\nContent-Type: text/plain; name="f${i}.txt"\r\nContent-Disposition: attachment; filename="f${i}.txt"\r\n\r\nnote ${i}\r\n`);
+  }
+  out.push(`--B\r\nContent-Type: application/octet-stream; name="${last}"\r\nContent-Disposition: attachment; filename="${last}"\r\nContent-Transfer-Encoding: base64\r\n\r\nTVqQAAMAAAAEAAAA\r\n`);
+  out.push('--B--\r\n');
+  return Buffer.from(out.join(''), 'utf8');
 }
 
 // ── ZIP (stored) ─────────────────────────────────────────────────────────────
@@ -312,11 +367,63 @@ function pptManyTexts(n) {
   return cfb({ 'Current User': Buffer.alloc(32), 'PowerPoint Document': Buffer.concat(Array.from({ length: n }, () => one)) });
 }
 
+// An ExOleObjStg record (type 0x1011) holding `body`. `compressed`: as a
+// zlib stream (the record's instance 1: a u32 size, then the stream),
+// else as it is.
+function pptOleStg(body, compressed, size) {
+  if (!compressed) return pptRecord(0, 0x1011, body);
+  const h = Buffer.alloc(4); h.writeUInt32LE((size === undefined ? body.length : size) >>> 0, 0);
+  const rec = pptRecord(0, 0x1011, cat([h, zlib.deflateSync(body, { level: 9 })]));
+  rec.writeUInt16LE((1 << 4), 0);
+  return rec;
+}
+// A zlib stream of `mib` MiB of zeros (kept: the tests use a few).
+const zeroStreams = new Map();
+function zlibZeros(mib) {
+  if (!zeroStreams.has(mib)) zeroStreams.set(mib, zlib.deflateSync(Buffer.alloc(mib << 20), { level: 9 }));
+  return zeroStreams.get(mib);
+}
+// A presentation whose PowerPoint Document stream holds `n` compressed
+// ExOleObjStg records, each `mib` MiB of zeros: a few kilobytes that
+// inflate to gigabytes.
+function pptZlibBomb(n, mib) {
+  const z = zlibZeros(mib);
+  const h = Buffer.alloc(4); h.writeUInt32LE((mib << 20) >>> 0, 0);
+  const one = pptRecord(0, 0x1011, cat([h, z]));
+  one.writeUInt16LE(1 << 4, 0);
+  return cfb({ 'Current User': Buffer.alloc(32), 'PowerPoint Document': cat(Array(n).fill(one)) });
+}
+// `junk` compressed ExOleObjStg records that are not compound files, then
+// one that is (a storage holding a stream): the walk must count the
+// first ones as tried.
+function pptJunkThenStorage(junk) {
+  const recs = [];
+  for (let i = 0; i < junk; i++) recs.push(pptOleStg(Buffer.from('not a compound file ' + i), true));
+  const inner = cfb({ 'Ole10Native': Buffer.from('payload') });
+  recs.push(pptOleStg(inner, true));
+  return cfb({ 'Current User': Buffer.alloc(32), 'PowerPoint Document': cat(recs) });
+}
+// A text atom, a record whose length runs past the stream, a text atom
+// after it.
+function pptRecordPastStream() {
+  const doc = cat([pptRecord(0, 0x0FA8, ascii('first')), pptRecord(0, 0x1234, Buffer.alloc(0), 0xFFFFFFFF), pptRecord(0, 0x0FA8, ascii('after'))]);
+  return cfb({ 'Current User': Buffer.alloc(32), 'PowerPoint Document': doc });
+}
+// A ZIP and a stored member, an e-mail and an attachment: a hostile file
+// carried by another.
+function emlAttaching(name, bytes) {
+  return Buffer.from(EH + 'MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="B"\r\n\r\n--B\r\nContent-Type: text/plain\r\n\r\nsee attached\r\n'
+    + `--B\r\nContent-Type: application/octet-stream; name="${name}"\r\nContent-Disposition: attachment; filename="${name}"\r\nContent-Transfer-Encoding: base64\r\n\r\n`
+    + bytes.toString('base64').replace(/.{76}/g, '$&\r\n') + '\r\n--B--\r\n', 'latin1');
+}
+
 module.exports = {
   regKeys, regText,
   bplist, bpArray, bpDict, bpAscii, bpUtf16, bpInt, bpHead, uintBE,
   bplistArrayLying, bplistArray, bplistSharedRefs, bplistDepth, bplistCycle, bplistSharedString, bplistOverlap, bplistProtoKeys,
-  emlMimeDepth, emlMimeDepthClean, emlAttachments, emlBigAttachments,
+  bplistDataKey, bplistLeafKey, bplistLaunchAgent, bplistBadRefs, bplistCutRepeats,
+  emlMimeDepth, emlMimeDepthClean, emlAttachments, emlBigAttachments, emlCapThenProgram, emlAttaching,
   zipStored, crc32,
   cfb, pptRecord, pptBackwardsRecord, pptManyNegative, pptManyTexts,
+  pptOleStg, pptZlibBomb, pptJunkThenStorage, pptRecordPastStream,
 };

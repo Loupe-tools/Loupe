@@ -167,9 +167,15 @@ class PlistRenderer {
    * placement is counted: past `len + MAX_ENTRIES` nodes or `8 * len + PLIST_TEXT_CHARS`
    * characters placed again, a repeat is listed as a stub, so a few
    * hundred bytes of arrays that each hold the next one twice cannot
-   * spell out 2^30 nodes for the walkers below. Nesting stops at
-   * `MAX_DEPTH`, repeats included. What was not read goes on `notes`
-   * (`limits`: a cap, `damage`: structure that does not read).
+   * spell out 2^30 nodes for the walkers below. The characters are those
+   * every node writes, whatever its type: a string's text, a number's
+   * digits, a date, data's preview, and a dict's keys (a key that is not
+   * a string is written as that value is, so data as its preview).
+   * Nesting stops at `MAX_DEPTH`, repeats included. What was not read
+   * goes on `notes` (`limits`: a cap, `damage`: structure that does not
+   * read), each kind once, with a count. A stub is one shared node per
+   * kind (PlistRenderer.STUB), never a string made per reference, and
+   * holds no text of the file (`_collectStrings` skips it).
    */
   _parseBinaryPlist(bytes, notes) {
     notes = notes || { limits: [], damage: [] };
@@ -213,9 +219,10 @@ class PlistRenderer {
       repNodes: 0, repNodesMax: len + PARSER_LIMITS.MAX_ENTRIES,
       repChars: 0, repCharsMax: Math.min(8 * len + PARSER_LIMITS.PLIST_TEXT_CHARS, 64 * 1024 * 1024),
       repCut: 0, repCutBy: '', deep: 0, overlap: 0, lying: 0, lyingFirst: '', badOffset: 0, short: 0,
+      badRef: 0, unknown: 0,
     };
     const MAX_DEPTH = PARSER_LIMITS.MAX_DEPTH;
-    const stub = (text) => ({ _type: 'string', _value: text });
+    const STUB = PlistRenderer.STUB;
     const fits = (off, n) => off >= 8 && n >= 0 && off + n <= dataEnd;
 
     // A count: the marker's low nibble, or (0xF) an integer object after
@@ -260,22 +267,25 @@ class PlistRenderer {
     // The node to put in a container (or at the top) for object `idx`,
     // at nesting `depth`.
     const place = (idx, depth) => {
-      if (!(idx < count)) return leaf(stub('(invalid ref)'));
+      if (!(idx < count)) {
+        st.badRef++;
+        return leaf(STUB.badRef);
+      }
       const off = offsetOf(idx);
       if (!fits(off, 1)) {
         st.badOffset++;
-        return leaf(stub('(invalid offset)'));
+        return leaf(STUB.badOffset);
       }
       if (doneAt[idx] || busyAt[idx]) {
-        if (busyAt[idx]) return leaf(stub('(circular ref)'));
+        if (busyAt[idx]) return leaf(STUB.circular);
         if (depth + hAt[idx] > MAX_DEPTH + 1) {
           st.deep++;
-          return leaf(stub('(depth limit reached)'));
+          return leaf(STUB.deep);
         }
         if (st.repNodes + nAt[idx] > st.repNodesMax || st.repChars + cAt[idx] > st.repCharsMax) {
           if (!st.repCut) st.repCutBy = st.repNodes + nAt[idx] > st.repNodesMax ? 'nodes' : 'chars';
           st.repCut++;
-          return leaf(stub('(object ' + idx + ' again: not listed)'));
+          return leaf(STUB.again);
         }
         st.repNodes += nAt[idx];
         st.repChars += cAt[idx];
@@ -284,16 +294,19 @@ class PlistRenderer {
       }
       if (depth > MAX_DEPTH) {
         st.deep++;
-        return leaf(stub('(depth limit reached)'));
+        return leaf(STUB.deep);
       }
       if (st.read >= st.readMax) {
         st.overlap++;
-        return leaf(stub('(not read)'));
+        return leaf(STUB.notRead);
       }
       busyAt[idx] = 1; nAt[idx] = 1; cAt[idx] = 0; hAt[idx] = 1;
       const node = readObject(idx, off, depth, idx);
       busyAt[idx] = 0; doneAt[idx] = 1;
       nodeAt[idx] = node;
+      // A leaf is charged the text it writes (a container, its items'
+      // and keys' as they were placed, above).
+      if (node._type !== 'dict' && node._type !== 'array') cAt[idx] = PlistRenderer._leafText(node).length;
       got.n = nAt[idx]; got.c = cAt[idx]; got.h = hAt[idx];
       return node;
     };
@@ -303,7 +316,7 @@ class PlistRenderer {
       const hi = (marker & 0xF0) >> 4;
       const lo = marker & 0x0F;
       st.read += 1;
-      const cutShort = () => { st.short++; return stub('(cut short)'); };
+      const cutShort = () => { st.short++; return STUB.cutShort; };
       const items = (cnt, dataOff, isDict) => {
         st.read += isDict ? 2 * cnt : cnt;
         if (st.read > st.readMax) { st.overlap++; return null; }
@@ -339,22 +352,21 @@ class PlistRenderer {
 
         case 0x4: { // data
           const { count: cnt, dataOff } = readCount(off, lo, 1, idx);
-          if (!items(cnt)) return stub('(not read)');
+          if (!items(cnt)) return STUB.notRead;
           const b64 = this._bytesToBase64(bytes.subarray(dataOff, dataOff + cnt));
           return { _type: 'data', _value: b64, _byteLength: cnt };
         }
 
         case 0x5: { // ASCII string
           const { count: cnt, dataOff } = readCount(off, lo, 1, idx);
-          if (!items(cnt)) return stub('(not read)');
+          if (!items(cnt)) return STUB.notRead;
           const str = PlistRenderer._latin1(bytes, dataOff, dataOff + cnt);
-          cAt[slot] = str.length;
           return { _type: 'string', _value: str };
         }
 
         case 0x6: { // Unicode string (UTF-16BE)
           const { count: cnt, dataOff } = readCount(off, lo, 2, idx);
-          if (!items(cnt)) return stub('(not read)');
+          if (!items(cnt)) return STUB.notRead;
           const parts = [];
           for (let i = 0; i < cnt; i += 8192) {
             const n = Math.min(8192, cnt - i);
@@ -363,7 +375,6 @@ class PlistRenderer {
             parts.push(String.fromCharCode.apply(null, units));
           }
           const str = parts.join('');
-          cAt[slot] = str.length;
           return { _type: 'string', _value: str };
         }
 
@@ -376,7 +387,7 @@ class PlistRenderer {
         case 0xA: // array
         case 0xC: { // set (treat like array)
           const { count: cnt, dataOff } = readCount(off, lo, objectRefSize, idx);
-          if (!items(cnt)) return stub('(not read)');
+          if (!items(cnt)) return STUB.notRead;
           const list = [];
           for (let i = 0; i < cnt; i++) {
             const ref = this._readSizedInt(bytes, dataOff + i * objectRefSize, objectRefSize);
@@ -389,17 +400,21 @@ class PlistRenderer {
 
         case 0xD: { // dict
           const { count: cnt, dataOff } = readCount(off, lo, 2 * objectRefSize, idx);
-          if (!items(cnt, dataOff, true)) return stub('(not read)');
+          if (!items(cnt, dataOff, true)) return STUB.notRead;
           const entries = [];
           const valStart = dataOff + cnt * objectRefSize;
           for (let i = 0; i < cnt; i++) {
             const keyRef = this._readSizedInt(bytes, dataOff + i * objectRefSize, objectRefSize);
             const valRef = this._readSizedInt(bytes, valStart + i * objectRefSize, objectRefSize);
             const k = place(keyRef, depth + 1);
-            const keyStr = k._value !== undefined ? String(k._value) : '(unknown)';
+            // A key is written as its value would be: a string as it
+            // is, data as its preview, a container as '(unknown)'. It
+            // is charged what it writes (`got.c`, its object's charge).
+            const keyStr = k._type === 'dict' || k._type === 'array' ? '(unknown)' : PlistRenderer._leafText(k);
             nAt[slot] += got.n; cAt[slot] += got.c;
             const v = place(valRef, depth + 1);
-            entries.push({ key: keyStr, value: v });
+            // A key that is a stub is not text of the file (`_keyStub`).
+            entries.push(k._stub ? { key: keyStr, value: v, _keyStub: true } : { key: keyStr, value: v });
             nAt[slot] += got.n; cAt[slot] += got.c;
             if (got.h + 1 > hAt[slot]) hAt[slot] = got.h + 1;
           }
@@ -407,12 +422,21 @@ class PlistRenderer {
         }
 
         default:
-          return stub(`(unknown type 0x${marker.toString(16)})`);
+          st.unknown++;
+          return STUB.unknown;
       }
     };
 
-    const root = topObject < count ? place(topObject, 0) : stub('(invalid ref)');
+    let root;
+    if (topObject < count) root = place(topObject, 0);
+    else {
+      root = STUB.badRef;
+      if (count === 0) { if (numObjects === 0) notes.damage.push('it holds no objects'); }
+      else notes.damage.push('its top object is number ' + fmt(topObject) + ', past the ' + fmt(count) + ' objects of its offset table');
+    }
 
+    if (st.badRef) notes.damage.push(fmt(st.badRef) + (st.badRef === 1 ? ' reference names an object' : ' references name objects') + ' past the ' + fmt(count) + ' of its offset table');
+    if (st.unknown) notes.damage.push(fmt(st.unknown) + (st.unknown === 1 ? ' object is' : ' objects are') + ' of no known type');
     if (st.lying) notes.damage.push(fmt(st.lying) + (st.lying === 1 ? ' object declares' : ' objects declare') + ' more items than the bytes hold, and ' + (st.lying === 1 ? 'was' : 'were') + ' read as far as the bytes go (' + st.lyingFirst + ')');
     if (st.badOffset) notes.damage.push(fmt(st.badOffset) + (st.badOffset === 1 ? ' reference names an object' : ' references name objects') + ' outside the bytes that hold objects');
     if (st.short) notes.damage.push(fmt(st.short) + (st.short === 1 ? ' object runs' : ' objects run') + ' past the bytes that hold objects');
@@ -438,19 +462,15 @@ class PlistRenderer {
     return parts.join('');
   }
 
-  /** Read an integer of 1/2/4/8 bytes (big-endian) */
+  // An unsigned big-endian integer of 1 to 8 bytes, as Apple's reader and
+  // Python's plistlib read object references and offsets of any of those
+  // widths (3, 5, 6 and 7 too). Past 2^53 it is a Number close to it,
+  // which is past any table or file. 0 for other widths, or past the end.
   _readSizedInt(bytes, off, size) {
-    if (off + size > bytes.length) return 0;
-    if (size === 1) return bytes[off];
-    if (size === 2) return (bytes[off] << 8) | bytes[off + 1];
-    if (size === 4) return ((bytes[off] << 24) | (bytes[off + 1] << 16) | (bytes[off + 2] << 8) | bytes[off + 3]) >>> 0;
-    if (size === 8) {
-      // JS doesn't do 64-bit ints natively; use Number (safe up to 2^53)
-      const hi = ((bytes[off] << 24) | (bytes[off + 1] << 16) | (bytes[off + 2] << 8) | bytes[off + 3]) >>> 0;
-      const lo = ((bytes[off + 4] << 24) | (bytes[off + 5] << 16) | (bytes[off + 6] << 8) | bytes[off + 7]) >>> 0;
-      return hi * 0x100000000 + lo;
-    }
-    return 0;
+    if (!(size >= 1 && size <= 8) || off + size > bytes.length) return 0;
+    let v = 0;
+    for (let i = 0; i < size; i++) v = v * 256 + bytes[off + i];
+    return v;
   }
 
   /** Convert bytes to base64 */
@@ -469,6 +489,41 @@ class PlistRenderer {
    * counts what it writes and stops at `PLIST_TEXT_CHARS`, with a last
    * line that says so.
    */
+  // The stubs the binary reader places where an object is not read: one
+  // shared node per kind (a file with a million bad references holds a
+  // million references to one node, not a million strings). `_stub`:
+  // not text of the file, so not scanned.
+  static STUB = Object.freeze({
+    badRef: Object.freeze({ _type: 'string', _value: '(invalid ref)', _stub: true }),
+    badOffset: Object.freeze({ _type: 'string', _value: '(invalid offset)', _stub: true }),
+    circular: Object.freeze({ _type: 'string', _value: '(circular ref)', _stub: true }),
+    deep: Object.freeze({ _type: 'string', _value: '(depth limit reached)', _stub: true }),
+    again: Object.freeze({ _type: 'string', _value: '(named again: not listed)', _stub: true }),
+    notRead: Object.freeze({ _type: 'string', _value: '(not read)', _stub: true }),
+    cutShort: Object.freeze({ _type: 'string', _value: '(cut short)', _stub: true }),
+    unknown: Object.freeze({ _type: 'string', _value: '(unknown type)', _stub: true }),
+  });
+
+  // The text a value that is not a container writes in the text view: a
+  // string as it is, data as a preview of its Base64 (80 characters) and
+  // its size. A dict's key that is not a string is written the same way.
+  static _leafText(node) {
+    if (!node) return '(null)';
+    switch (node._type) {
+      case 'data': {
+        const v = String(node._value);
+        return '<data> ' + v.substring(0, 80) + (v.length > 80 ? '…' : '') + (node._byteLength ? ' (' + node._byteLength + ' bytes)' : '');
+      }
+      case 'boolean': return node._value ? 'true' : 'false';
+      case 'uid': return 'UID(' + node._value + ')';
+      case 'null': return '(null)';
+      case 'date':
+      case 'integer':
+      case 'real': return String(node._value);
+      default: return String(node._value || '');
+    }
+  }
+
   _toText(node, indent) {
     const w = { lines: [], chars: 0, max: PARSER_LIMITS.PLIST_TEXT_CHARS, cut: false };
     this._writeText(node, indent || 0, null, w);
@@ -519,18 +574,7 @@ class PlistRenderer {
         line(pad + ']');
         return;
       }
-      case 'data': {
-        const preview = String(node._value).substring(0, 80);
-        first('<data> ' + preview + (node._value.length > 80 ? '…' : '') + (node._byteLength ? ' (' + node._byteLength + ' bytes)' : ''));
-        return;
-      }
-      case 'date': first(String(node._value)); return;
-      case 'boolean': first(node._value ? 'true' : 'false'); return;
-      case 'integer':
-      case 'real': first(String(node._value)); return;
-      case 'uid': first('UID(' + node._value + ')'); return;
-      case 'null': first('(null)'); return;
-      default: first(String(node._value || ''));
+      default: first(PlistRenderer._leafText(node));
     }
   }
 
@@ -615,10 +659,10 @@ class PlistRenderer {
     if (!node) return;
     depth = depth | 0;
     if (depth > PARSER_LIMITS.MAX_DEPTH) return;
-    if (node._type === 'string' && node._value) out.push(node._value);
+    if (node._type === 'string' && node._value && !node._stub) out.push(node._value);
     if (node._type === 'dict') {
       for (const e of (node._entries || [])) {
-        out.push(e.key);
+        if (!e._keyStub) out.push(e.key);
         this._collectStrings(e.value, out, depth + 1);
       }
     }
@@ -900,6 +944,9 @@ class PlistRenderer {
   //  Tree view node renderer
   // ══════════════════════════════════════════════════════════════════════════
 
+  // A key in the tree is cut as a string value is, at 500 characters.
+  static _cutKey(k) { return k.length > 500 ? k.substring(0, 500) + '…' : k; }
+
   _renderNode(node, keyName, depth, open, budget) {
     if (budget) budget.left--;
     if (!node) {
@@ -928,7 +975,7 @@ class PlistRenderer {
       if (keyName !== null) {
         const kSpan = document.createElement('span');
         kSpan.className = 'plist-key' + (isSuspiciousKey ? ' plist-key-suspicious' : '') + (isIdentityKey ? ' plist-key-identity' : '');
-        kSpan.textContent = keyName;
+        kSpan.textContent = PlistRenderer._cutKey(keyName);
         sum.appendChild(kSpan);
         sum.appendChild(document.createTextNode(' '));
       }
@@ -969,7 +1016,7 @@ class PlistRenderer {
     if (keyName !== null) {
       const kSpan = document.createElement('span');
       kSpan.className = 'plist-key' + (isSuspiciousKey ? ' plist-key-suspicious' : '') + (isIdentityKey ? ' plist-key-identity' : '');
-      kSpan.textContent = keyName;
+      kSpan.textContent = PlistRenderer._cutKey(keyName);
       row.appendChild(kSpan);
       row.appendChild(document.createTextNode(' '));
     }

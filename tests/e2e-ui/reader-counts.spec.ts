@@ -121,11 +121,39 @@ test.describe('Hostile files for the readers that count, in the page', () => {
     expect(await said(page)).toContain('nest more than 32 levels deep');
   });
 
-  test('e-mail with 100,000 attachments: 2,000 listed, the walk stops at 10,000 parts, said', async ({ page }) => {
+  test('e-mail with 100,000 attachments: 2,000 listed, 10,000 parts read in full, said', async ({ page }) => {
     const { gap } = await load(page, B.emlAttachments(100_000), 'attachments.eml');
     expect(gap).toBeLessThan(MAX_GAP_MS);
-    expect(await said(page)).toContain('attachments are listed up to 2,000; 8,000 more were not listed or analysed');
-    expect(await said(page)).toContain('the walk stops after 10,000 MIME parts; 90,000 more were not listed');
+    expect(await said(page)).toContain('attachments are listed up to 2,000; 98,000 more were not listed or analysed');
+    expect(await said(page)).toContain('MIME parts are read in full up to 10,000; 90,000 more were read only for the names of their attachments');
+  });
+
+  test('e-mail with 2,000 attachments before a program: the program still rates it high', async ({ page }) => {
+    const { gap } = await load(page, B.emlCapThenProgram(2_000, 'update.exe'), 'invoice.eml');
+    expect(gap).toBeLessThan(MAX_GAP_MS);
+    const f = await dumpFindings(page);
+    expect(f.verdict!.tier).toBe('high');
+    expect(await said(page)).toContain('1 of them is rated by name');
+  });
+
+  test('binary plist whose 3,000 keys name one 64 KiB data object: a key is its preview, the page does not stall', async ({ page }) => {
+    const { gap } = await load(page, B.bplistDataKey(65536, 3000), 'prefs.plist');
+    expect(gap).toBeLessThan(MAX_GAP_MS);
+    const key = page.locator('#page-container .plist-tree .plist-key').first();
+    await expect(key).toHaveText('<data> ' + 'QUFB'.repeat(20) + '\u2026 (65536 bytes)');
+  });
+
+  test('.ppt whose embedded objects inflate to gigabytes: stopped at the cap, said', async ({ page }) => {
+    const { gap } = await load(page, B.pptZlibBomb(5, 40), 'deck.ppt');
+    expect(gap).toBeLessThan(MAX_GAP_MS);
+    expect(await said(page)).toContain('embedded objects of the presentation were not read');
+  });
+
+  test('.ppt with a record that runs past its stream: the view and the analysis say the text after it was not read', async ({ page }) => {
+    const { gap } = await load(page, B.pptRecordPastStream(), 'cut.ppt');
+    expect(gap).toBeLessThan(MAX_GAP_MS);
+    await expect(page.locator('#page-container')).toContainText('The text after it was not read.');
+    expect(await said(page)).toContain('a record runs past the end of its PowerPoint Document stream');
   });
 
   test('.ppt whose record length read signed goes back: the slide text is shown', async ({ page }) => {

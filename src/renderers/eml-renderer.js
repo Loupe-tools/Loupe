@@ -5,6 +5,12 @@
 // ════════════════════════════════════════════════════════════════════════════
 class EmlRenderer {
 
+  // What an attachment's name alone rates: a program or script by its
+  // extension (high), text that reverses its direction (critical). Read
+  // for the attachments listed and for those past the listing caps.
+  static DANGER_EXTS = /\.(exe|scr|com|pif|bat|cmd|vbs|vbe|js|jse|wsf|wsh|ps1|hta|lnk|cpl|msi|dll|reg|inf|sct|gadget)$/i;
+  static BIDI_RE = /[\u202E\u202D\u200F\u200E\u2066\u2067\u2068\u2069\uFEFF]/;
+
   render(buffer) {
     const text = new TextDecoder('utf-8', { fatal: false }).decode(
       new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer)
@@ -512,8 +518,13 @@ class EmlRenderer {
 
 
       // ── 4a. RLO / bidi override in filenames and subject (T2.7) ────────
+      // The attachments listed, and those past the listing caps whose
+      // names rate the message (`email.riskyNotListed`: names only, no
+      // bytes): a cap on what is listed does not lower the verdict.
+      const named = email.attachments.concat(email.riskyNotListed || []);
+      const unlistedNote = (att) => att.unlisted ? { note: 'Not listed or analysed (past the attachments listed); rated by its name' } : {};
       {
-        const bidiRE = /[\u202E\u202D\u200F\u200E\u2066\u2067\u2068\u2069\uFEFF]/;
+        const bidiRE = EmlRenderer.BIDI_RE;
         if (email.subject && bidiRE.test(email.subject)) {
           pushIOC(f, {
             type: IOC.PATTERN,
@@ -522,13 +533,13 @@ class EmlRenderer {
           bucket: 'externalRefs' });
           escalateRisk(f, 'high');
         }
-        for (const att of email.attachments) {
+        for (const att of named) {
           if (att.filename && bidiRE.test(att.filename)) {
-            pushIOC(f, {
+            pushIOC(f, Object.assign({
               type: IOC.PATTERN,
               url: `Bidirectional text override in attachment filename "${att.filename.slice(0, 80)}" — possible extension spoofing (T1036.002)`,
               severity: 'critical',
-            bucket: 'externalRefs' });
+            bucket: 'externalRefs' }, unlistedNote(att)));
             escalateRisk(f, 'high');
           }
         }
@@ -550,7 +561,7 @@ class EmlRenderer {
       }
 
       // ── 5. Dangerous attachments ───────────────────────────────────────
-      const dangerExts = /\.(exe|scr|com|pif|bat|cmd|vbs|vbe|js|jse|wsf|wsh|ps1|hta|lnk|cpl|msi|dll|reg|inf|sct|gadget)$/i;
+      const dangerExts = EmlRenderer.DANGER_EXTS;
       const imageExts = /\.(png|jpe?g|gif|bmp|webp)$/i;
       // QR-decode cap for image attachments. QR-based phishing ("quishing")
       // lures the recipient into scanning an image attachment that encodes
@@ -561,13 +572,13 @@ class EmlRenderer {
       let qrAttScanned = 0;
       let qrAttIndex = 0;
       const qrPromises = [];
-      for (const att of email.attachments) {
+      for (const att of named) {
         if (dangerExts.test(att.filename)) {
-          pushIOC(f, {
+          pushIOC(f, Object.assign({
             type: IOC.ATTACHMENT,
             url: att.filename,
             severity: 'high',
-          bucket: 'externalRefs' });
+          bucket: 'externalRefs' }, unlistedNote(att)));
           escalateRisk(f, 'high');
         }
 
@@ -707,10 +718,15 @@ class EmlRenderer {
       bodyText: '',
       bodyHtml: '',
       attachments: [],
+      // Attachments not listed whose names rate the message (see
+      // _notListed), as { filename, unlisted: true }.
+      riskyNotListed: [],
       // What the walk did not read (see _parseMultipart): parts past
-      // MAX_ENTRIES, multipart bodies nested past MAX_DEPTH, attachments
-      // past EML_MAX_MEMBERS or INNER_MAX_BYTES of decoded bytes.
-      read: { parts: 0, notListed: 0, deep: 0, decoded: 0, notDecoded: 0, membersNotListed: 0 },
+      // MAX_ENTRIES (read for their headers only), multipart bodies nested
+      // past MAX_DEPTH, attachments past EML_MAX_MEMBERS or INNER_MAX_BYTES
+      // of decoded bytes, and how many of those not listed have names
+      // that rate the message (`risky`).
+      read: { parts: 0, notListed: 0, deep: 0, decoded: 0, notDecoded: 0, membersNotListed: 0, risky: 0 },
     };
 
     // Decode subject if MIME-encoded
@@ -750,12 +766,15 @@ class EmlRenderer {
   // The walk is bounded by counts, since it runs on the page's thread
   // where no timer can stop it: a multipart body nested deeper than
   // MAX_DEPTH is not opened (each level splits the rest of the message
-  // again, so a hundred thousand levels would be quadratic), the walk
-  // stops after MAX_ENTRIES parts in all, attachments are listed up to
+  // again, so a hundred thousand levels would be quadratic), MAX_ENTRIES
+  // parts in all are read in full, attachments are listed up to
   // EML_MAX_MEMBERS (each is a file inside for the contents scan and a
   // row of the view; past it they are counted) and decoded while the
   // bytes decoded stay within INNER_MAX_BYTES (past it one is listed, not
-  // decoded). `email.read` counts what was not read.
+  // decoded). A part past MAX_ENTRIES is read for its headers only, when
+  // they can name a file or a nested body: nothing is decoded or listed,
+  // but an attachment's name is still checked (_notListed), so neither
+  // cap lowers the verdict. `email.read` counts what was not read.
   _parseMultipart(body, boundary, email, parentHeaders, depth) {
     const read = email.read;
     if (depth > PARSER_LIMITS.MAX_DEPTH) { read.deep++; return; }
@@ -768,11 +787,8 @@ class EmlRenderer {
     for (let i = 1; i < parts.length; i++) {
       let part = parts[i];
       if (part.startsWith('--')) break; // closing delimiter
-      if (read.parts >= PARSER_LIMITS.MAX_ENTRIES) {
-        for (let j = i; j < parts.length && !parts[j].startsWith('--'); j++) read.notListed++;
-        return;
-      }
-      read.parts++;
+      const full = read.parts < PARSER_LIMITS.MAX_ENTRIES;
+      if (full) read.parts++; else read.notListed++;
 
       // Strip leading newline
       if (part.startsWith('\n')) part = part.substring(1);
@@ -781,6 +797,7 @@ class EmlRenderer {
       if (sepIdx < 0) continue;
 
       const partHeaderBlock = part.substring(0, sepIdx);
+      if (!full && !/name|boundary/i.test(partHeaderBlock)) continue;
       const partBody = part.substring(sepIdx + 2);
       const partHeaders = this._parseHeaders(partHeaderBlock);
 
@@ -801,7 +818,7 @@ class EmlRenderer {
       const ctRaw = partHeaders['content-type'] || '';
       const fnGuess = this._extractFilename(cd) || this._extractFilename(ctRaw) || '';
       if (pct.includes('ms-tnef') || /winmail\.dat/i.test(fnGuess) || /^(?=(.*?name=))\1.*winmail/im.test(ctRaw)) {
-        if (email.attachments.length >= PARSER_LIMITS.EML_MAX_MEMBERS) { read.membersNotListed++; continue; }
+        if (!full || email.attachments.length >= PARSER_LIMITS.EML_MAX_MEMBERS) { this._notListed(email, fnGuess || 'winmail.dat'); continue; }
         const decoded = this._decodeWithin(partBody, cte, read);
         if (!decoded) { email.attachments.push({ filename: fnGuess || 'winmail.dat', size: 0, data: null, notDecoded: true }); continue; }
         const innerNames = this._extractTnefInnerNames(decoded);
@@ -817,26 +834,44 @@ class EmlRenderer {
 
       // Attachment
       if (cd.toLowerCase().includes('attachment') || (cd.toLowerCase().includes('filename'))) {
-        if (email.attachments.length >= PARSER_LIMITS.EML_MAX_MEMBERS) { read.membersNotListed++; continue; }
         const fn = this._extractFilename(cd) || this._extractFilename(partHeaders['content-type'] || '') || 'attachment';
+        if (!full || email.attachments.length >= PARSER_LIMITS.EML_MAX_MEMBERS) { this._notListed(email, fn); continue; }
         const decoded = this._decodeWithin(partBody, cte, read);
         email.attachments.push(decoded ? { filename: fn, size: decoded.length, data: decoded } : { filename: fn, size: 0, data: null, notDecoded: true });
         continue;
       }
 
-      // Inline content
+      // Inline content (past MAX_ENTRIES parts, a body is not read; a
+      // part that is not text is an attachment, checked by its name)
+      if (!full) {
+        if (!pct.includes('text/')) this._notListed(email, this._extractFilename(cd) || this._extractFilename(partHeaders['content-type'] || '') || 'inline-content');
+        continue;
+      }
       if (pct.includes('text/html') && !email.bodyHtml) {
         email.bodyHtml = this._decodeBody(partBody, cte);
       } else if (pct.includes('text/plain') && !email.bodyText) {
         email.bodyText = this._decodeBody(partBody, cte);
       } else if (!pct.includes('text/')) {
         // Non-text inline = treat as attachment
-        if (email.attachments.length >= PARSER_LIMITS.EML_MAX_MEMBERS) { read.membersNotListed++; continue; }
         const fn = this._extractFilename(cd) || this._extractFilename(partHeaders['content-type'] || '') || 'inline-content';
+        if (email.attachments.length >= PARSER_LIMITS.EML_MAX_MEMBERS) { this._notListed(email, fn); continue; }
         const decoded = this._decodeWithin(partBody, cte, read);
         email.attachments.push(decoded ? { filename: fn, size: decoded.length, data: decoded } : { filename: fn, size: 0, data: null, notDecoded: true });
       }
     }
+  }
+
+  // An attachment that is not listed (past EML_MAX_MEMBERS, or in a part
+  // past MAX_ENTRIES): counted, and its name kept when it rates the
+  // message as a listed attachment's would (a program or script, text
+  // that reverses direction). At most EML_MAX_MEMBERS names are kept;
+  // `read.risky` counts them all.
+  _notListed(email, name) {
+    const read = email.read;
+    read.membersNotListed++;
+    if (!(EmlRenderer.DANGER_EXTS.test(name) || EmlRenderer.BIDI_RE.test(name))) return;
+    read.risky++;
+    if (email.riskyNotListed.length < PARSER_LIMITS.EML_MAX_MEMBERS) email.riskyNotListed.push({ filename: name, unlisted: true });
   }
 
   // An attachment's bytes, or null once the attachments decoded so far
@@ -858,8 +893,11 @@ class EmlRenderer {
     const n = (x) => x.toLocaleString('en-US');
     const out = [];
     if (r.deep) out.push(`its MIME parts nest more than ${PARSER_LIMITS.MAX_DEPTH} levels deep; ${n(r.deep)} multipart ${r.deep === 1 ? 'body' : 'bodies'} past that depth ${r.deep === 1 ? 'was' : 'were'} not opened`);
-    if (r.membersNotListed) out.push(`attachments are listed up to ${n(PARSER_LIMITS.EML_MAX_MEMBERS)}; ${n(r.membersNotListed)} more ${r.membersNotListed === 1 ? 'was' : 'were'} not listed or analysed`);
-    if (r.notListed) out.push(`the walk stops after ${n(PARSER_LIMITS.MAX_ENTRIES)} MIME parts; ${n(r.notListed)} more ${r.notListed === 1 ? 'was' : 'were'} not listed`);
+    if (r.membersNotListed) {
+      const risky = r.risky ? `; ${n(r.risky)} of them ${r.risky === 1 ? 'is' : 'are'} rated by name` : '';
+      out.push(`attachments are listed up to ${n(PARSER_LIMITS.EML_MAX_MEMBERS)}; ${n(r.membersNotListed)} more ${r.membersNotListed === 1 ? 'was' : 'were'} not listed or analysed${risky}`);
+    }
+    if (r.notListed) out.push(`MIME parts are read in full up to ${n(PARSER_LIMITS.MAX_ENTRIES)}; ${n(r.notListed)} more ${r.notListed === 1 ? 'was' : 'were'} read only for the names of their attachments`);
     if (r.notDecoded) out.push(`attachments are decoded up to ${n(PARSER_LIMITS.INNER_MAX_BYTES / (1024 * 1024))} MiB in all; ${n(r.notDecoded)} more ${r.notDecoded === 1 ? 'is' : 'are'} listed but not decoded`);
     return out;
   }

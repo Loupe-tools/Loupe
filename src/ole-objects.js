@@ -338,25 +338,52 @@ const OleObjects = {
   // ExOleObjStg record (type 0x1011) in the PowerPoint Document stream;
   // recInstance 1 means a u32 size followed by zlib data. Returns the
   // compound files, in stream order.
-  pptStorages(stream) {
+  //
+  // Every step moves on by a record's 8-byte header at least, so the walk
+  // ends within the stream's length / 8 steps. It counts the ExOleObjStg
+  // records it tries, not the ones that turn out to be compound files:
+  // MAX_OBJECTS of them. Each compressed one is inflated by
+  // Decompressor.inflateBounded to at most MAX_EMBEDDING_BYTES (a larger
+  // one is of no use to the caller) and to what is left of twice that for
+  // all of them together, charged what it gave, or what its input can
+  // give (deflate gives at most 1,032 bytes a byte) when it fails. What
+  // was not read goes on `read` when given: `over` (inflates past its
+  // cap), `notTried` (past MAX_OBJECTS or the budget), `cut` ({ at, len,
+  // end }: a record that runs past the stream, after which nothing is
+  // read).
+  pptStorages(stream, read) {
     const out = [];
+    const r = read || {};
+    r.over = 0; r.notTried = 0; r.cut = null;
     if (!stream || stream.length < 8) return out;
     const dv = new DataView(stream.buffer, stream.byteOffset, stream.byteLength);
-    let pos = 0, steps = 0;
-    while (pos + 8 <= stream.length && steps++ < 1000000 && out.length < OleObjects.MAX_OBJECTS) {
+    const CAP = OleObjects.MAX_EMBEDDING_BYTES;
+    let budget = 2 * CAP, tried = 0, pos = 0;
+    while (pos + 8 <= stream.length) {
       const verInst = dv.getUint16(pos, true), type = dv.getUint16(pos + 2, true), len = dv.getUint32(pos + 4, true);
       if ((verInst & 0xF) === 0xF) { pos += 8; continue; } // container: walk its children
       const body = pos + 8, end = Math.min(stream.length, body + len);
+      if (len > stream.length - body) r.cut = { at: pos, len, end: stream.length };
       if (type === 0x1011 && end > body) {
         let data = stream.subarray(body, end);
-        if ((verInst >> 4) === 1 && data.length > 4 && typeof Decompressor !== 'undefined') {
-          data = Decompressor.inflateSync(data.subarray(4), 'zlib');
+        if (tried >= OleObjects.MAX_OBJECTS || budget <= 0) { r.notTried++; data = null; }
+        else {
+          tried++;
+          if ((verInst >> 4) === 1) {
+            if (data.length <= 4 || typeof Decompressor === 'undefined') data = null;
+            else {
+              const cap = Math.min(CAP, budget);
+              const z = Decompressor.inflateBounded(data, 4, 'zlib', cap);
+              budget -= z && z.data ? z.data.length : z && z.over ? cap : Math.min(cap, (data.length - 4) * 1032);
+              if (z && z.over) r.over++;
+              data = z && z.data ? z.data : null;
+            }
+          }
         }
-        if (data && data.length <= OleObjects.MAX_EMBEDDING_BYTES && OleObjects._startsWith(data, OleObjects.CFB_MAGIC)) {
+        if (data && data.length <= CAP && OleObjects._startsWith(data, OleObjects.CFB_MAGIC)) {
           out.push({ offset: pos, data });
         }
       }
-      if (len === 0 && type === 0) break;
       pos = body + len;
     }
     return out;
