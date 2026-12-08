@@ -388,6 +388,7 @@ test('a verdict below its findings says why; findings are never "nothing found"'
   assert.doesNotMatch(md3, /is below the/);
   // The words are defined once, in the reading convention.
   for (const w of ['LOW (nothing found)', '(not fully read)', 'INFO', 'the format\'s own rating']) assert.ok(MD.CONVENTION.includes(w), w);
+  assert.match(MD.CONVENTION, /LOW \(nothing found\): no finding above info or indicator in it or anything it holds;/);
 });
 
 test('each reader is told what it can do: the page, the MCP tools, the command line', () => {
