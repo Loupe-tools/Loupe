@@ -89,16 +89,42 @@ test('textParts: a part that declares 1,000 bytes and never ends is read up to t
   assert.deepEqual(Array.from(parts, text), ['<ok/>']);
 });
 
-test('textParts: what a refused part inflated counts, so the reads stop after a few such parts', { timeout: 20000 }, async () => {
+test('textParts: parts that unpack to more than they declare cost a budget of their own, never the parts that are what they say', { timeout: 20000 }, async () => {
   const entries = {};
   for (let i = 0; i < 100; i++) entries['p' + String(i).padStart(3, '0') + '.xml'] = Infinity;
   entries['z.xml'] = '<late/>';
   const opened = [];
   const parts = await C.textParts(fakeZip(entries, opened));
-  assert.equal(parts.length, 0);
-  // Each read stops just past MAX_PART; twice MAX_TOTAL is spent after
-  // about 2 * MAX_TOTAL / MAX_PART of them.
-  assert.ok(opened.length <= Math.ceil(2 * C.MAX_TOTAL / C.MAX_PART) + 1, String(opened.length));
+  // The part that is what it says is read, whatever came before it.
+  assert.deepEqual(Array.from(parts, text), ['<late/>']);
+  // Each endless part is read once up to its declared 1,000 bytes; a few
+  // of them a second time, up to MAX_PART, until twice MAX_TOTAL is spent.
+  assert.ok(opened.length <= 101 + Math.ceil(2 * C.MAX_TOTAL / C.MAX_PART) + 1, String(opened.length));
+  assert.ok(parts.notRead > 0 && parts.notRead <= 100, String(parts.notRead));
   assert.equal(PARSER_LIMITS.MAX_CONTAINER_TEXT, C.MAX_TOTAL);
   assert.ok(C.MAX_TOTAL >= 4 * MiB);
+});
+
+test('textParts: parts that declare more than MAX_PART are tried after the others, so they cannot use up what the others are read in', async () => {
+  // Two honest 20 MiB parts sorted before the document's own.
+  const big = new Uint8Array(20 * MiB);
+  const parts = await C.textParts(fakeZip({ 'a1.xml': big, 'a2.xml': big, 'word/document.xml': '<w:document/>', 'word/_rels/document.xml.rels': '<Relationships/>' }));
+  assert.deepEqual(Array.from(parts, text), ['<Relationships/>', '<w:document/>']);
+  assert.equal(parts.notRead, 0);
+});
+
+test('textParts: parts past the total are counted, and noteUnread says how many', async () => {
+  const part = new Uint8Array(3 * MiB).fill(0x20);
+  const entries = {};
+  for (let i = 0; i < 7; i++) entries['p' + i + '.xml'] = part;
+  const parts = await C.textParts(fakeZip(entries));
+  // Five fit in MAX_TOTAL (16 MiB); the other two do not.
+  assert.equal(parts.length, Math.floor(C.MAX_TOTAL / part.length));
+  assert.equal(parts.notRead, 7 - parts.length);
+  const f = { externalRefs: [] };
+  C.noteUnread(f, parts);
+  assert.deepEqual(Array.from(f.incomplete, x => x.severity + ': ' + x.what), ['info: 2 text parts of the package were not given to the YARA rules']);
+  const g = { externalRefs: [] };
+  C.noteUnread(g, await C.textParts(fakeZip({ 'a.xml': '<a/>' })));
+  assert.equal(g.incomplete, undefined);
 });

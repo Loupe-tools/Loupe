@@ -958,15 +958,19 @@ class BrowserExtRenderer {
       const zip = await JSZip.loadAsync(zipBuffer);
       const manifestFile = zip.file('manifest.json');
       const installRdfFile = zip.file('install.rdf');
-      if (manifestFile) {
-        manifestText = await InnerFiles.readZipText(manifestFile, InnerFiles.textCap());
-        parsed = this._parseManifest(manifestText);
-      } else if (installRdfFile) {
-        manifestText = await InnerFiles.readZipText(installRdfFile, InnerFiles.textCap());
-        parsed = this._parseInstallRdf(manifestText);
-      } else {
-        parsed = this._emptyParsed();
+      // The manifest is read on its own: one that will not come out (past
+      // the cap, damaged) is said, and the package's files are still
+      // listed and scanned below.
+      const manifest = manifestFile || installRdfFile;
+      let text = null;
+      if (manifest) {
+        try { text = await InnerFiles.readZipText(manifest, InnerFiles.textCap()); } catch (e) {
+          analysisIncomplete(f, `the extension's manifest (${manifest.name}) was not read`, (e && e.message) || String(e), 'medium');
+        }
       }
+      if (text == null) parsed = this._emptyParsed();
+      else if (manifestFile) { manifestText = text; parsed = this._parseManifest(manifestText); }
+      else { manifestText = text; parsed = this._parseInstallRdf(manifestText); }
       parsed.hasMozillaSig = !!zip.file('META-INF/mozilla.rsa') || !!zip.file('META-INF/mozilla.sf');
       parsed.hasCoseSig = !!zip.file('META-INF/cose.sig') || !!zip.file('META-INF/cose.manifest');
       parsed.hasChromeManifest = !!zip.file('chrome.manifest');

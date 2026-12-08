@@ -226,7 +226,9 @@ const InnerFiles = {
       out = await InnerFiles.readZipEntry(entry, 0, agg, info);
     } catch (e) {
       if (e && e.innerWhy === 'limit') say('budget', `${path} and any file after it were not unpacked`);
-      else if (e && e.innerWhy === 'size') {
+      // Past the cap: said here only when the header declared less than
+      // came out (a member honestly larger has its row: too large).
+      else if (e && e.innerWhy === 'size' && Number(declared) < (info.got || 0)) {
         say('over', `${path}: its header declares ${Number(declared).toLocaleString('en-US')} bytes; Loupe stopped after ${Number(info.got || 0).toLocaleString('en-US')}`);
       }
       throw e;
@@ -271,11 +273,11 @@ const InnerFiles = {
   // it has inflated it all, a member whose output is not the size its
   // header declares; what came out is resolved all the same (the bytes a
   // reader that does not check the size writes out), and `info.differs`
-  // is set. `info.got`: the bytes inflated, including what JSZip still
-  // inflates of the block in hand after the read has stopped (up to
-  // about 16 MiB): a caller that reads many members charges it to a
-  // budget of its own. With an ArchiveBudget, what it inflates is charged
-  // as decoded bytes; once they are spent it rejects with `stop('limit')`.
+  // is set. `info.got`: the bytes inflated, including the little the
+  // inflater still gives once the read has stopped (`_halt`): a caller
+  // that reads many members charges it to a budget of its own. With an
+  // ArchiveBudget, what it inflates is charged as decoded bytes; once
+  // they are spent it rejects with `stop('limit')`.
   readZipEntry(entry, cap, budget, info) {
     const limit = cap || InnerFiles.maxBytes();
     const agg = budget && typeof budget.decoded === 'function' ? budget : null;
@@ -302,7 +304,7 @@ const InnerFiles = {
         note.got += chunk.length;
         if (done) return;
         if (agg && !agg.decoded(chunk.length)) {
-          try { stream.pause(); } catch (_) { /* already stopped */ }
+          InnerFiles._halt(stream);
           done = true;
           chunks.length = 0;
           reject(InnerFiles.stop('limit', agg.decodedReason));
@@ -310,7 +312,7 @@ const InnerFiles = {
         }
         total += chunk.length;
         if (total > limit) {
-          try { stream.pause(); } catch (_) { /* already stopped */ }
+          InnerFiles._halt(stream);
           done = true;
           chunks.length = 0;
           reject(InnerFiles.stop('size', `it unpacks to more than the ${Math.round(limit / (1024 * 1024))} MiB Loupe reads of one file`));
@@ -334,6 +336,25 @@ const InnerFiles = {
       });
       try { stream.resume(); } catch (_) { finish(null); }
     });
+  },
+
+  // Stop a JSZip read now. A paused stream reads no more input, but JSZip
+  // hands its inflater 16 KiB of input at a time and the inflater gives
+  // all of it out before the pause is seen: up to 16 MiB when the data
+  // is a run of one byte, whatever the read's cap. Told that its input is
+  // spent, the inflater stops within one buffer of output (JSZip's pako
+  // 1.0 `Inflate.push` loop ends when no input is left and the output
+  // buffer is not full). Found by walking the stream's workers back to
+  // the one that holds the inflater; a stream without one (stored data,
+  // another JSZip) is only paused.
+  _halt(stream) {
+    try { stream.pause(); } catch (_) { /* already stopped */ }
+    try {
+      let w = stream && stream._worker;
+      for (let k = 0; w && k < 16; k++, w = w.previous) {
+        if (w._pako && w._pako.strm) { w._pako.strm.avail_in = 0; break; }
+      }
+    } catch (_) { /* no inflater to stop: the pause stands */ } // loupe-allow:silent-catch — best effort, the pause already stops the read
   },
 
   // A member an analyser reads as text (a manifest, a descriptor): its

@@ -25,44 +25,91 @@ const ContainerYara = {
   // Java archives: manifests, properties, descriptors and bundled scripts.
   JAR_TEXT_PART: /\.(mf|properties|xml|json|txt|sh|bat|cmd|ps1|js|py|groovy|policy|conf|yml|yaml)$/i,
 
+  // Reads of the second pass (`textParts`), whatever they inflate.
+  LATE_READS: 64,
+
   // Text parts of a JSZip archive (names matching `pattern`, default
-  // TEXT_PART), in name order. Each is read up to MAX_PART of what really
-  // comes out, whatever its header declares (`InnerFiles.readZipEntry`);
-  // a part larger than that is skipped. At most MAX_TOTAL is kept, and
-  // the reads stop once twice that has been inflated, counting what a
-  // skipped part inflated before it was stopped: what is tried is
-  // counted, not only what is kept.
+  // TEXT_PART), in two passes, so that nothing a header declares or a
+  // refused read costs is taken from the parts that are what they say:
+  //   1. The parts whose header declares at most MAX_PART, in name order:
+  //      each is read when its declared size fits in what is left of
+  //      MAX_TOTAL, and only up to that size, so a part that unpacks to
+  //      more is stopped there (`InnerFiles.readZipEntry`). A part that
+  //      unpacks to its declared size is kept, and only kept bytes are
+  //      counted against MAX_TOTAL.
+  //   2. Then the parts that declare more than MAX_PART and those of the
+  //      first pass that did not unpack to their declared size, in name
+  //      order: each is read up to MAX_PART of what really comes out, in
+  //      what is left of MAX_TOTAL. These reads have a budget of their
+  //      own: LATE_READS reads, and twice MAX_TOTAL inflated, counting
+  //      what every read of either pass inflated and did not keep.
+  // The list's `notRead` is the number of parts left unread because a
+  // budget was spent (`noteUnread` says it); a part found larger than
+  // MAX_PART is not counted.
   async textParts(zip, pattern) {
-    if (!zip || !zip.files) return [];
+    const out = [];
+    out.notRead = 0;
+    if (!zip || !zip.files) return out;
     const re = pattern || ContainerYara.TEXT_PART;
     const names = Object.keys(zip.files)
       .filter(n => !zip.files[n].dir && re.test(n))
       .sort();
-    const out = [];
+    const MAX_PART = ContainerYara.MAX_PART;
+    const MAX_TOTAL = ContainerYara.MAX_TOTAL;
+    const later = [];
     let kept = 0;
     let spent = 0;
+    const read = async (entry, cap, info) => {
+      try { return await InnerFiles.readZipEntry(entry, cap, null, info); } catch (_) { return null; } // loupe-allow:silent-catch — a part past its cap, or corrupt, is not kept
+    };
     for (const name of names) {
-      const room = Math.min(ContainerYara.MAX_PART, ContainerYara.MAX_TOTAL - kept);
-      if (room <= 0 || spent >= ContainerYara.MAX_TOTAL * 2) break;
+      const entry = zip.files[name];
+      const declared = entry._data && typeof entry._data.uncompressedSize === 'number' ? entry._data.uncompressedSize : null;
+      if (declared == null || declared > MAX_PART) { later.push(name); continue; }
+      if (kept + declared > MAX_TOTAL) { out.notRead++; continue; }
       const info = {};
-      let data = null;
-      try { data = await InnerFiles.readZipEntry(zip.files[name], room, null, info); } catch (_) { data = null; } // loupe-allow:silent-catch — a part past the cap, or corrupt, just isn't scanned
+      const data = await read(entry, Math.max(declared, 1), info);
+      if (data && !info.differs) {
+        if (data.length) { kept += data.length; out.push(data); }
+        continue;
+      }
       spent += info.got || 0;
-      if (!data || !data.length) continue;
+      // Damaged: nothing a second read would find.
+      if (!data && !(info.got > declared)) continue;
+      later.push(name);
+    }
+    let reads = 0;
+    for (const name of later.sort()) {
+      const room = Math.min(MAX_PART, MAX_TOTAL - kept);
+      if (room <= 0 || reads >= ContainerYara.LATE_READS || spent >= MAX_TOTAL * 2) { out.notRead++; continue; }
+      reads++;
+      const info = {};
+      const data = await read(zip.files[name], room, info);
+      if (!data || !data.length) { spent += info.got || 0; continue; }
       kept += data.length;
       out.push(data);
     }
     return out;
   },
 
+  // Say on `f` how many text parts `textParts` left unread for a budget.
+  noteUnread(f, parts) {
+    const n = parts && parts.notRead;
+    if (!n || !f || typeof analysisIncomplete !== 'function') return;
+    analysisIncomplete(f, `${n === 1 ? 'a text part' : n + ' text parts'} of the package ${n === 1 ? 'was' : 'were'} not given to the YARA rules`,
+      `Loupe reads ${Math.round(ContainerYara.MAX_TOTAL / (1024 * 1024))} MiB of text parts in all`, 'info');
+  },
+
   // The augmented buffer for a zip-based document held as bytes:
   // its text parts plus `extra` pieces (macro source). Null when the
-  // bytes aren't a zip and there is nothing extra.
-  async forZipBuffer(raw, extra) {
+  // bytes aren't a zip and there is nothing extra. Text parts left unread
+  // for a budget are said on `f`.
+  async forZipBuffer(raw, extra, f) {
     const head = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
     let parts = [];
     if (head.length > 4 && head[0] === 0x50 && head[1] === 0x4B && typeof JSZip !== 'undefined') {
       try { parts = await ContainerYara.textParts(await JSZip.loadAsync(raw)); } catch (_) { parts = []; } // loupe-allow:silent-catch — not a readable zip: scan the raw bytes
+      ContainerYara.noteUnread(f, parts);
     }
     return ContainerYara.buffer(raw, parts.concat(extra || []));
   },

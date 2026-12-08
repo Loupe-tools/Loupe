@@ -212,8 +212,8 @@ const RenderRoute = {
         e.kind = 'zip';
         return e;
       });
-      const rows = hollow.length ? crx.issues.filter(r => r.key === 'hollow') : [];
-      return slips.length || members.length ? { buffer: null, rows, members, incomplete: [], slips } : null;
+      const rows = crx ? crx.issues.filter(r => r.key === 'hollow') : [];
+      return slips.length || members.length || rows.length ? { buffer: null, rows, members, incomplete: [], slips } : null;
     }
     const viaMagic = !!(decision && decision.via === 'magic');
     // Another format first: a program or a document with an archive

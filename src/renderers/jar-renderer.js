@@ -538,6 +538,7 @@ class JarRenderer {
     // would otherwise see nothing of the code.
     const cpText = JarRenderer.yaraLines(rc.units, ContainerYara.MAX_TOTAL);
     const textParts = await ContainerYara.textParts(zip, ContainerYara.JAR_TEXT_PART);
+    ContainerYara.noteUnread(f, textParts);
     const aug = ContainerYara.buffer(bytes, [cpText].concat(textParts));
     if (aug) f.augmentedBuffer = aug;
 

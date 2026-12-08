@@ -153,6 +153,7 @@ What only some readers show is analysed as a file inside, under the name in the 
 
 - Most of these are detections at `medium`, and so are headers that disagree, overlapping entries and an entry with a second name.
 - A file of the archive named like one of these does not replace it: Loupe's file gets a number, `[data after the archive 2]`.
+- The view of files ZIP libraries read as empty or as folders holds up to 300 files and 32 MiB, smallest first. Its row counts the ones left out, and why.
 - What ordinary tools write is a note: a self-extracting program in front, padding, a few stray bytes after the archive, the same file listed twice.
 - A ZIP in which no reader finds a file is shown as a hex dump and says **Analysis incomplete**.
 

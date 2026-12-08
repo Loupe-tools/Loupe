@@ -293,12 +293,22 @@ const OleObjects = {
     return out;
   },
 
-  // OOXML: every compound file in an embeddings/ folder. Each is read up
-  // to MAX_EMBEDDING_BYTES of what really comes out (its header's size is
-  // not trusted), and the reads stop once twice that has been inflated,
-  // counting what a read inflated before it was refused, or after
-  // MAX_OBJECTS reads: what is tried is counted, not what is found. The
-  // embeddings that were not read (for their size, because they would
+  // OOXML: every compound file in an embeddings/ folder, in two passes, so
+  // that nothing a header declares or a refused read costs is taken from
+  // the embeddings that are what they say:
+  //   1. The embeddings whose header declares at most MAX_EMBEDDING_BYTES,
+  //      in name order: each is read only up to its declared size, so one
+  //      that unpacks to more is stopped there (`InnerFiles.readZipEntry`).
+  //      An embedding that unpacks to its declared size is kept while the
+  //      kept bytes fit in twice MAX_EMBEDDING_BYTES; the reads stop at
+  //      MAX_OBJECTS objects found.
+  //   2. Then those that declare more, and those of the first pass that
+  //      did not unpack to their declared size, in name order: each is
+  //      read up to MAX_EMBEDDING_BYTES of what really comes out, in what
+  //      is left of the kept bytes. These reads have a budget of their
+  //      own: MAX_OBJECTS reads, and twice MAX_EMBEDDING_BYTES inflated,
+  //      counting what every read of either pass inflated and did not keep.
+  // The embeddings that were not read (for their size, because they would
   // not unpack, or past those limits) are named on the list (`notRead`:
   // [{ name, why: 'size' | 'unreadable' | 'limit' }]) and `apply` says so.
   async fromZip(zip) {
@@ -308,24 +318,49 @@ const OleObjects = {
     const names = Object.keys(zip.files)
       .filter(n => !zip.files[n].dir && /(^|\/)embeddings\/[^/]+$/i.test(n))
       .sort();
-    let total = 0;
-    let tried = 0;
     const cap = OleObjects.MAX_EMBEDDING_BYTES;
-    for (const name of names) {
-      const room = Math.min(cap, cap * 2 - total);
-      if (room <= 0) { out.notRead.push({ name, why: 'size' }); continue; }
-      if (tried >= OleObjects.MAX_OBJECTS || out.length >= OleObjects.MAX_OBJECTS) { out.notRead.push({ name, why: 'limit' }); continue; }
-      tried++;
-      const info = {};
-      let data = null;
-      let why = '';
-      // Null: damaged or encrypted, there is nothing to read in it.
-      try { data = await InnerFiles.readZipEntry(zip.files[name], room, null, info); if (!data) why = 'unreadable'; }
-      catch (e) { why = e && e.innerWhy === 'size' ? 'size' : 'unreadable'; }
-      total += info.got || 0;
-      if (why) { out.notRead.push({ name, why }); continue; }
+    const later = [];
+    let total = 0;
+    let spent = 0;
+    // Resolves [data, why]: why is '' when the bytes came out.
+    const read = async (entry, max, info) => {
+      try {
+        const data = await InnerFiles.readZipEntry(entry, max, null, info);
+        // Null: damaged or encrypted, there is nothing to read in it.
+        return data ? [data, ''] : [null, 'unreadable'];
+      } catch (e) { return [null, e && e.innerWhy === 'size' ? 'size' : 'unreadable']; }
+    };
+    const keep = (data, name) => {
+      total += data.length;
       for (const o of OleObjects.fromCfbBytes(data, name)) { o.index = out.length; out.push(o); }
+    };
+    for (const name of names) {
+      const entry = zip.files[name];
+      const declared = entry._data && typeof entry._data.uncompressedSize === 'number' ? entry._data.uncompressedSize : null;
+      if (declared == null || declared > cap) { later.push(name); continue; }
+      if (out.length >= OleObjects.MAX_OBJECTS) { out.notRead.push({ name, why: 'limit' }); continue; }
+      if (total + declared > cap * 2) { out.notRead.push({ name, why: 'size' }); continue; }
+      const info = {};
+      const [data, why] = await read(entry, Math.max(declared, 1), info);
+      if (data && !info.differs) { keep(data, name); continue; }
+      spent += info.got || 0;
+      if (why === 'unreadable' && !(info.got > declared)) { out.notRead.push({ name, why }); continue; }
+      later.push(name);
     }
+    let reads = 0;
+    for (const name of later.sort()) {
+      const room = Math.min(cap, cap * 2 - total);
+      if (out.length >= OleObjects.MAX_OBJECTS || reads >= OleObjects.MAX_OBJECTS) { out.notRead.push({ name, why: 'limit' }); continue; }
+      if (room <= 0 || spent >= cap * 2) { out.notRead.push({ name, why: 'size' }); continue; }
+      reads++;
+      const info = {};
+      const [data, why] = await read(zip.files[name], room, info);
+      if (data) { keep(data, name); continue; }
+      spent += info.got || 0;
+      out.notRead.push({ name, why });
+    }
+    // In name order, as the embeddings are.
+    out.notRead.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     return out;
   },
 

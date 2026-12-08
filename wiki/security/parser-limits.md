@@ -61,7 +61,8 @@ The verdict, the Summary and the report carry every **Analysis incomplete** row.
 | `MAX_EMBEDDING_BYTES` (`ole-objects.js`) | 32 MiB | One embedded object: a larger one is skipped and named, and twice this is read in all |
 
 - A part or an embedded object is read only as far as its limit, whatever size its header declares.
-- What a skipped one unpacked before it stopped counts toward the total, so many of them cannot add up to more.
+- Parts and objects that unpack to the size their header declares are read first. The others are tried after them, on a budget of their own, so they cannot use up these limits.
+- When a budget leaves text parts unread, a note says how many.
 
 ## File size by format
 

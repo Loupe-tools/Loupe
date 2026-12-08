@@ -724,7 +724,15 @@ class MsixRenderer {
         const manifestPath = hasBundle
           ? (zip.file('AppxBundleManifest.xml') ? 'AppxBundleManifest.xml' : 'AppxMetadata/AppxBundleManifest.xml')
           : (zip.file('AppxManifest.xml') ? 'AppxManifest.xml' : null);
-        if (manifestPath) manifestText = await InnerFiles.readZipText(zip.file(manifestPath), InnerFiles.textCap());
+        // The manifest is read on its own: one that will not come out (past
+        // the cap, damaged) is said, and the package's files are still
+        // listed and scanned below.
+        if (manifestPath) {
+          try { manifestText = await InnerFiles.readZipText(zip.file(manifestPath), InnerFiles.textCap()); } catch (e) {
+            manifestText = '';
+            analysisIncomplete(f, `the package's manifest (${manifestPath}) was not read`, (e && e.message) || String(e), 'medium');
+          }
+        }
         parsed = this._parseManifest(manifestText, hasBundle);
         parsed.hasSignature = !!zip.file('AppxSignature.p7x');
         parsed.hasCodeIntegrityCat = !!zip.file('AppxMetadata/CodeIntegrity.cat');

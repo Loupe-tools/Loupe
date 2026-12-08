@@ -54,6 +54,9 @@ const ZipRecover = (() => {
       entries: L.MAX_AGGREGATE_ENTRIES || 50000,
       entryBytes: L.INNER_MAX_FILE_BYTES || 32 * 1024 * 1024,
       inflated: L.MAX_AGGREGATE_DECOMPRESSED_BYTES || 256 * 1024 * 1024,
+      // Entries in the view of files JSZip reads as empty or as folders:
+      // no more than the contents scan analyses of one container.
+      hollowCount: L.INNER_MAX_FILES || 300,
     };
   }
 
@@ -133,46 +136,86 @@ const ZipRecover = (() => {
     return !!(h && h.nameLen && b[h.nameOff + h.nameLen - 1] === 0x2F);
   }
 
-  // Does raw deflate data inflate to anything at all? Stops at the first
-  // output (at most `chunkSize` bytes of it): the cost is the input read
-  // before then. True when it cannot tell (no pako).
-  const YIELDED = { yielded: true };
-  function yields(bytes) {
+  // How many bytes raw deflate data inflates to, counted up to `limit`
+  // and no further: { n, over } (`over`: it gives more than `limit`). The
+  // inflater is stopped the moment the count passes `limit`, so the cost is
+  // at most `limit` and one buffer. Bytes that turn bad count up to where
+  // they do, as `inflatePart` keeps them. Null without pako.
+  const OVER = { over: true };
+  function inflatedSize(bytes, limit) {
     // The empty stream zlib writes (a folder's, an empty file's).
-    if (bytes.length === 2 && bytes[0] === 0x03 && bytes[1] === 0x00) return false;
-    if (typeof pako === 'undefined' || !pako.Inflate) return true;
-    const inf = new pako.Inflate({ raw: true, chunkSize: 1024 });
-    inf.onData = () => { throw YIELDED; };
+    if (bytes.length === 2 && bytes[0] === 0x03 && bytes[1] === 0x00) return { n: 0, over: false };
+    if (typeof pako === 'undefined' || !pako.Inflate) return null;
+    const inf = new pako.Inflate({ raw: true, chunkSize: 16384 });
+    let n = 0;
+    inf.onData = (c) => { n += c.length; if (n > limit) throw OVER; };
+    inf.onEnd = () => {};
     const STEP = 16384;
     try {
       for (let i = 0; i < bytes.length && !inf.ended; i += STEP) {
         inf.push(bytes.subarray(i, Math.min(i + STEP, bytes.length)), false);
-        if (inf.strm && inf.strm.total_out > 0) return true;
       }
     } catch (e) {
-      if (e === YIELDED) return true;
+      if (e === OVER) return { n, over: true };
       throw e;
     }
-    return !!(inf.strm && inf.strm.total_out > 0);
+    // What was made but not yet handed over (the input ended or turned bad).
+    const out = Math.max(n, (inf.strm && inf.strm.total_out) || 0);
+    return { n: out, over: out > limit };
   }
 
   // The entries JSZip reads as empty files or folders that hold data
   // (`jszipHollow`): data other readers extract (unzip, for a size of 0 or
-  // the folder attribute), which the analysers never see. Each entry's bytes are looked at once: an entry
-  // that starts inside one already looked at is left to the `overlap`
-  // finding.
-  function hollowEntries(b, entries) {
-    const out = [];
+  // the folder attribute), which the analysers never see. They become one
+  // view, which the contents scan reads as one file: so it holds what fits
+  // in the per-file cap, and a count. Each entry's bytes are looked at once
+  // (an entry that starts inside another's data is left to the `overlap`
+  // finding); then the smallest first (by the bytes stored), so no large
+  // entry can take the room of the others. What inflating them to measure
+  // them costs is bounded too: twice the per-file cap in all, past which the
+  // rest are not measured. Returns the entries taken and how many were left
+  // out, and why: `covered` (inside another's data), `size` (past the
+  // view's size), `count` (past the count).
+  function hollowEntries(b, entries, L) {
+    const take = [];
+    const left = { covered: 0, size: 0, count: 0, names: [] };
     let reach = -1;
     const list = entries.filter(x => x.local && !x.cut && !(x.flags & 1) && READABLE.has(x.method) && x.csize > 0 && jszipHollow(b, x))
       .sort((a, c) => a.dataStart - c.dataStart);
+    const candidates = [];
     for (const x of list) {
-      if (x.dataStart < reach) continue;
+      if (x.dataStart < reach) { left.covered++; left.names.push(x.name); continue; }
       reach = x.dataEnd;
-      poll();
-      if (x.method === 0 || yields(b.subarray(x.dataStart, Math.min(b.length, x.dataEnd)))) out.push(x);
+      candidates.push(x);
     }
-    return out;
+    candidates.sort((a, c) => (a.dataEnd - a.dataStart) - (c.dataEnd - c.dataStart) || a.dataStart - c.dataStart);
+    // The view's archive: a local header and a central record per entry
+    // (with the name twice, and a few bytes for a name given back), and
+    // the end record.
+    let room = L.entryBytes - 22;
+    let measure = L.entryBytes * 2;
+    for (const x of candidates) {
+      const bytes = b.subarray(x.dataStart, Math.min(b.length, x.dataEnd));
+      const head = 30 + 46 + 2 * (x.nameLen || String(x.name).length) + 16;
+      if (take.length >= L.hollowCount) { left.count++; left.names.push(x.name); continue; }
+      let n = bytes.length;
+      if (x.method === 8) {
+        if (measure <= 0 || room - head <= 0) { left.size++; left.names.push(x.name); continue; }
+        poll();
+        const m = inflatedSize(bytes, Math.min(room - head, measure));
+        if (m) {
+          measure -= m.n;
+          if (m.n === 0) continue;
+          if (m.over) { left.size++; left.names.push(x.name); continue; }
+          n = m.n;
+        }
+      }
+      if (n + head > room) { left.size++; left.names.push(x.name); continue; }
+      room -= n + head;
+      take.push(x);
+    }
+    take.sort((a, c) => a.dataStart - c.dataStart);
+    return { take, left };
   }
 
   // Where raw deflate data starting at `ds` ends, as a streaming reader
@@ -482,6 +525,20 @@ const ZipRecover = (() => {
     return shown.join(', ') + (names.length > m ? ' and ' + (names.length - m) + ' more' : '');
   }
 
+  // What became of the files of the view of data JSZip reads as empty or
+  // as folders: the ones it holds, and the ones left out and why.
+  function hollowSaid(h) {
+    const n = h.take.length;
+    const why = [];
+    if (h.left.covered) why.push(h.left.covered + ' ' + (h.left.covered === 1 ? 'lies' : 'lie') + ' inside the data of another');
+    if (h.left.size) why.push(h.left.size + ' would take the view past the ' + Math.round(limits().entryBytes / (1024 * 1024)) + ' MiB Loupe analyses of one file');
+    if (h.left.count) why.push(h.left.count + ' ' + (h.left.count === 1 ? 'is' : 'are') + ' past the ' + limits().hollowCount + ' files the view holds');
+    const out = n ? 'Loupe analysed the data of ' + (n === 1 && !why.length ? 'it' : plural(n, 'file')) + ' as a view of ' + (n === 1 ? 'its' : 'their') + ' own' : 'Loupe did not analyse the data of any';
+    if (!why.length) return out;
+    const nl = h.left.covered + h.left.size + h.left.count;
+    return out + '; ' + plural(nl, 'file') + ' ' + (nl === 1 ? 'was' : 'were') + ' not analysed: ' + why.join(', ');
+  }
+
   // What the bytes in front of an archive are.
   function prefixKind(b, len) {
     if (len >= 2 && b[0] === 0x4D && b[1] === 0x5A) return { kind: 'program', label: 'a Windows program (a self-extractor or launcher stub)' };
@@ -607,10 +664,11 @@ const ZipRecover = (() => {
       const od = otherDirectories(b, r, cd, L).filter(x => !have.has(x.at + ':' + x.dataEnd));
       // Files JSZip reads as empty or as folders, whose data other readers
       // extract: a view of their own, rebuilt as the files they are.
-      const hollow = hollowEntries(b, cd.entries);
-      if (hollow.length) {
-        res.views.push({ key: 'hollow', label: 'files ZIP libraries read as empty or as folders', entries: hollow, kind: 'shadowed' });
-        res.issues.push({ key: 'hollow', severity: 'medium', text: plural(hollow.length, 'file') + ' in the archive ' + (hollow.length === 1 ? 'holds' : 'hold') + ' data that some ZIP readers do not extract: ' + (hollow.length === 1 ? 'its header makes' : 'their headers make') + ' them take ' + (hollow.length === 1 ? 'it' : 'them') + ' for an empty file or a folder (a size of 0, the folder attribute, or a name ending in a slash), while other readers extract the data (' + quoteList(hollow.map(x => x.name)) + '). Loupe analysed the data' });
+      const hollow = hollowEntries(b, cd.entries, L);
+      const all = hollow.take.length + hollow.left.covered + hollow.left.size + hollow.left.count;
+      if (all) {
+        if (hollow.take.length) res.views.push({ key: 'hollow', label: 'files ZIP libraries read as empty or as folders', entries: hollow.take, kind: 'shadowed' });
+        res.issues.push({ key: 'hollow', severity: 'medium', text: plural(all, 'file') + ' in the archive ' + (all === 1 ? 'holds' : 'hold') + ' data that some ZIP readers do not extract: ' + (all === 1 ? 'its header makes' : 'their headers make') + ' them take ' + (all === 1 ? 'it' : 'them') + ' for an empty file or a folder (a size of 0, the folder attribute, or a name ending in a slash), while other readers extract the data (' + quoteList(hollow.take.map(x => x.name).concat(hollow.left.names)) + '). ' + hollowSaid(hollow) });
       }
       if (od.length) {
         res.views.push({ key: 'directory', label: 'files another central directory lists', entries: od, kind: 'shadowed' });
