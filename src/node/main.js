@@ -175,6 +175,9 @@ const LoupeMain = (() => {
       return;
     }
     const roots = LoupeFiles.makeRoots(o.roots);
+    // A rejection nothing handled is logged; the server stays up for the
+    // requests that follow (each request answers its own errors: mcp.js).
+    process.on('unhandledRejection', (e) => { log('unhandled rejection: ' + ((e && e.stack) || e)); });
     if (!LoupeFiles.bound()) {
       log('/proc/self/fd cannot be read here: files are checked by path, and a folder swapped for a link while a call runs '
         + 'is not excluded (on Linux under --permission, add --allow-fs-read=/proc/self/fd).');

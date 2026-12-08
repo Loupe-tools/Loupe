@@ -65,6 +65,7 @@ The limits of `dist/loupe-mcp.js`. [The MCP server](mcp-server-security.md) says
 | `--cache` | 16 reports, 256 MiB | Reports kept in memory: the least recently used goes first |
 | Search | 15 s | One search of a report |
 | Message | 4 MiB | A longer protocol message is skipped unread |
+| Batch | 100 requests, 8 MiB of answers | Requests past either are not run, and each gets an error that says why |
 
 - The four options show their defaults. The rest is fixed, the cache's 256 MiB included.
 - The decoder pass runs in a thread of its own. Its 60 s deadline stops it there, and the rest of the analysis still reports.

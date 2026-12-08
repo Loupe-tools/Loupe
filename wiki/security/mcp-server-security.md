@@ -70,6 +70,7 @@ On Linux `tests/unit/node-mcp-race.test.js` runs thousands of calls against a sw
 - **[Parser limits](parser-limits.md) apply** inside the thread as in the page.
 - **A PDF page is not drawn**, because this build cannot draw one. So the images on it are never decoded.
 - **A search** runs in the analysis thread under a time limit of its own.
+- **One request cannot stop the server.** A batch of requests is run within a count and a size of its answers, and a request that fails gets an error while the others go on.
 
 The defaults are on [the server's limits](scan-and-tool-limits.md#mcp-server).
 

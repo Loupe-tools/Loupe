@@ -19,12 +19,22 @@
 // ignored. A line that is not JSON gets a parse error, one that is not a
 // request an invalid-request error (id null when it has none). A line
 // longer than MAX_LINE is dropped unread with an error. A batch (array) is
-// answered as a batch.
+// answered as a batch, its entries one after another: at most MAX_BATCH of
+// them are run, and none once its answers hold MAX_BATCH_CHARS characters;
+// each entry not run gets an error that says why. A batch's answer is
+// written a message at a time, never built as one string.
+//
+// A request whose handling throws or rejects, or whose answer cannot be
+// written, gets an internal error; the server carries on. A cancellation
+// is kept only for a request that is running, so the set of them is never
+// larger than the requests in flight.
 // ════════════════════════════════════════════════════════════════════════════
 
 const LoupeMcp = (() => {
   const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
   const MAX_LINE = 4 * 1024 * 1024;
+  const MAX_BATCH = 100;
+  const MAX_BATCH_CHARS = 8 * 1024 * 1024;
   const E = { parse: -32700, request: -32600, method: -32601, params: -32602, internal: -32603 };
 
   // `env`: { tools, info: { name, title, version }, instructions, log,
@@ -33,10 +43,28 @@ const LoupeMcp = (() => {
     let initialized = false;
     let version = null;
     const cancelled = new Set();
+    const inFlight = new Set();
     const running = new Set();
     let closed = false;
 
-    const send = (msg) => { env.output.write(JSON.stringify(msg) + '\n'); };
+    // One message as a line; one that cannot be written as JSON (a string
+    // past the engine's limit) is an internal error for its id.
+    const line = (msg) => {
+      try {
+        return JSON.stringify(msg);
+      } catch (e) {
+        env.log('cannot write an answer: ' + ((e && e.message) || e));
+        return JSON.stringify(error(msg && validId(msg.id) ? msg.id : null, E.internal, 'Internal error: the answer could not be written'));
+      }
+    };
+    const send = (msg) => { env.output.write(line(msg) + '\n'); };
+    // A batch's answer: one line, written a message at a time, in one tick
+    // so no other answer lands inside it.
+    const sendBatch = (outs) => {
+      env.output.write('[');
+      outs.forEach((m, i) => env.output.write((i ? ',' : '') + line(m)));
+      env.output.write(']\n');
+    };
     const error = (id, code, message, data) => {
       const e = { code, message };
       if (data !== undefined) e.data = data;
@@ -60,7 +88,7 @@ const LoupeMcp = (() => {
 
       if (!hasId) {
         if (msg.method === 'notifications/initialized') initialized = true;
-        else if (msg.method === 'notifications/cancelled' && params && params.requestId !== undefined) cancelled.add(params.requestId);
+        else if (msg.method === 'notifications/cancelled' && params && inFlight.has(params.requestId)) cancelled.add(params.requestId);
         return null;
       }
       const id = msg.id;
@@ -99,32 +127,67 @@ const LoupeMcp = (() => {
       }
     }
 
+    const idOf = (msg) => (msg && typeof msg === 'object' && !Array.isArray(msg) && validId(msg.id) ? msg.id : null);
+
     async function one(msg) {
       let out;
+      const id = idOf(msg);
+      if (id !== null) inFlight.add(id);
       try {
         out = await handle(msg);
       } catch (e) {
         env.log('internal error: ' + ((e && e.stack) || e));
-        const id = msg && typeof msg === 'object' && validId(msg.id) ? msg.id : null;
         out = error(id, E.internal, 'Internal error');
+      } finally {
+        if (id !== null) inFlight.delete(id);
       }
       if (out && out.id !== null && cancelled.has(out.id)) { cancelled.delete(out.id); return null; }
       return out;
     }
 
-    function onLine(line) {
+    // A batch's entries in turn, within its count and its answers' size.
+    async function batch(list) {
+      const outs = [];
+      let chars = 0;
+      for (let i = 0; i < list.length; i++) {
+        const msg = list[i];
+        const id = idOf(msg);
+        let out;
+        if (i >= MAX_BATCH) {
+          out = id === null ? null : error(id, E.request, 'Not run: a batch is answered for its first ' + MAX_BATCH
+            + ' requests; send the rest on their own lines or in another batch.');
+        } else if (chars >= MAX_BATCH_CHARS) {
+          out = id === null ? null : error(id, E.request, 'Not run: the answers before it in this batch already hold '
+            + MAX_BATCH_CHARS + ' characters, the most one batch is answered with; send it again on its own line.');
+        } else {
+          out = await one(msg);
+          if (out) chars += line(out).length;
+        }
+        if (out) outs.push(out);
+      }
+      return outs;
+    }
+
+    function onLine(text) {
       let parsed;
-      try { parsed = JSON.parse(line); } catch (_) { send(error(null, E.parse, 'Parse error')); return; }
+      try { parsed = JSON.parse(text); } catch (_) { send(error(null, E.parse, 'Parse error')); return; }
       const p = (async () => {
         if (Array.isArray(parsed)) {
           if (!parsed.length) { send(error(null, E.request, 'Invalid Request: empty batch')); return; }
-          const outs = (await Promise.all(parsed.map(one))).filter(Boolean);
-          if (outs.length && !closed) send(outs);
+          const outs = await batch(parsed);
+          if (outs.length && !closed) sendBatch(outs);
           return;
         }
         const out = await one(parsed);
         if (out && !closed) send(out);
-      })();
+      })().catch((e) => {
+        // Nothing above should throw; if it does, the request still gets
+        // an answer and the server carries on.
+        env.log('internal error: ' + ((e && e.stack) || e));
+        if (!closed) {
+          try { send(error(Array.isArray(parsed) ? null : idOf(parsed), E.internal, 'Internal error')); } catch (_) { /* output gone */ }
+        }
+      });
       running.add(p);
       p.finally(() => running.delete(p));
     }
@@ -167,7 +230,7 @@ const LoupeMcp = (() => {
       closed = true;
       if (env.onClose) env.onClose();
     });
-    return { get initialized() { return initialized; } };
+    return { get initialized() { return initialized; }, get cancelledHeld() { return cancelled.size; } };
   }
 
   return Object.freeze({ serve, VERSIONS });
