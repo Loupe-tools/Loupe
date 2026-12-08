@@ -37,7 +37,7 @@ src/
   app/                 App.prototype mixins; load order in scripts/build/js_sources.py matters.
   app/timeline/        Timeline route: a view of logs and tables, with no findings of its own
                        (app/app-timeline-verdict.js analyses the files it shows).
-  renderers/           Static `render(file, buf, app)` classes plus helpers.
+  renderers/           One class per format (`analyzeForSecurity()`, `render()`) plus helpers.
   decoders/            EncodedContentDetector mixins.
   codecs/              Decompressors (LZMA, LZMA2, BCJ / BCJ2 / Delta filters, xz,
                        bzip2, 7z folders; inflate.js wraps pako): pure, bounded pull
@@ -237,8 +237,9 @@ on a yes, runs it.
   like a Timeline; a step's output opens in the analyser as a drill-down
   with the scratchpad as a nav frame (`state.scratch`). Operations are
   fixed transformations: never evaluate the text.
-- Renderers mutate `app.findings` / `app.currentResult` in place, fenced by
-  the render epoch.
+- A renderer returns its findings; its dispatch handler stores them on
+  `app.findings` and stamps `app.currentResult`. Both are written in
+  place, fenced by the render epoch.
 
 ---
 
@@ -286,19 +287,29 @@ capture the epoch at dispatch and drop replies from an older one.
 
 ```js
 class FooRenderer {
-  static render(file, arrayBuffer, app /* , opts */) {
+  // Always runs, also in the contents scan and the Node build.
+  // What it returns becomes app.findings.
+  analyzeForSecurity(buffer, fileName) {
+    const f = { risk: 'low', externalRefs: [], interestingStrings: [], metadata: {} };
+    pushIOC(f, { type: IOC.URL, value: 'https://example.invalid/' });
+    return f;
+  }
+  // Runs only when the file is shown.
+  render(buffer, fileName) {
     const docEl = document.createElement('div');
-    const findings = app.findings; // mutate in place
-    pushIOC(findings, { type: IOC.URL, value: 'https://example.invalid/' });
     docEl._rawText = lfNormalize('');
-    return docEl; // or { docEl, findings?, rawText?, binary?, navTitle?, analyzer? }
+    return docEl; // one HTMLElement
   }
 }
+// Its handler, a row of SPEC in src/renderer-dispatch-factory.js:
+//   { id: 'foo', Class: FooRenderer },   // awaitAnalyze / awaitRender for an async method
 ```
 
-Wire-up: renderer file; probe + class in `renderer-registry.js`; entry in
-`JS_FILES` (after the registry, before `app-core.js`);
-`PARSER_LIMITS.MAX_FILE_BYTES_BY_DISPATCH[id]`; viewer CSS; a producer in
+Wire-up: renderer file; entry in `APP_JS_FILES` (`scripts/build/js_sources.py`)
+before `src/renderer-registry.js`; probe + `className` in
+`renderer-registry.js`; a `SPEC` row (or a handler in `app-load.js`);
+`PARSER_LIMITS.MAX_FILE_BYTES_BY_DISPATCH[id]`;
+`python3 scripts/gen_dispatch_manifest.py`; viewer CSS; a producer in
 `report-facts.js` for its structured data; its page under `wiki/features/` (and a word in the `README.md` table for a new kind of
 file). Async analyzers await all work before returning. Details:
 `CONTRIBUTING.md § Renderer Contract`.
@@ -371,7 +382,8 @@ file). Async analyzers await all work before returning. Details:
   build → non-reproducible output.
 - Reordering `JS_FILES` / `CSS_FILES` / `YARA_FILES` without reading the
   comments next to them.
-- New dispatch id without `MAX_FILE_BYTES_BY_DISPATCH[id]` → 128 MiB default.
+- New dispatch id without a handler, a `MAX_FILE_BYTES_BY_DISPATCH[id]` row or
+  a manifest entry → the `dispatch-sync` gate fails.
 - Detections not mirrored into `externalRefs` as `IOC.PATTERN` → invisible
   to risk, Summary, STIX, MISP.
 - Deciding by `name.split('.').pop()` after the registry has run → a

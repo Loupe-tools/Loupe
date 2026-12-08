@@ -62,9 +62,11 @@ Building, testing and the contracts the code keeps. Start page: [CONTRIBUTING.md
 - [Workers and the YARA cost model](dev/workers-and-yara.md): Where each YARA scan runs and what bounds it; how workers are spawned, kept alive and timed out.
 - [Encoded content and deobfuscation pipeline](dev/encoded-content-pipeline.md): Recursive decoding, the JS string-array resolver, script finders, the decoded-payload YARA gate and the reassembled script.
 - [Script evaluators](dev/script-evaluators.md): The sandboxed VBScript / VBA, JScript, PowerShell and cmd.exe evaluators: what they run, what they emit, how they are bounded.
-- [Renderer contract](dev/renderer-contract.md): What a renderer returns and may touch, click-to-highlight hooks, capability rolls, RowStore, the registry and synthetic file roots.
+- [Renderer contract](dev/renderer-contract.md): What a renderer is, the five rules it keeps, its optional hooks, capability rolls and the registry.
+- [RowStore and synthetic file roots](dev/rowstore-and-folder-roots.md): The contract of the row container behind large tables, and of a dropped folder opened as one container.
 - [Risk tier calibration](dev/risk-tier-calibration.md): How the verdict is computed, how a lost analysis is said, the renderer's tier, and evidence groups.
-- [Risk tiers by format](dev/risk-tiers-by-format.md): How PDFs, installers, Java archives, Python code, what an executable carries and compiled AutoIt scripts are rated.
+- [Risk tiers by format](dev/risk-tiers-by-format.md): The rating rules PDFs, installers and Java archives follow, and why.
+- [Program readers](dev/program-readers.md): The rules of the readers of what a program carries: .NET, Python, compiled AutoIt, and the files inside an executable.
 - [IOC conventions](dev/ioc-conventions.md): The IOC entry shape, `pushIOC` and its checklist, HOSTNAME vs DOMAIN, merging decoded IOCs, and nicelist tags.
 - [Footguns & tripwires](dev/footguns-and-tripwires.md): Build artefacts, regex safety, linear-time regular expressions on file text, renderer conventions and build determinism.
 - [Persistence keys](dev/persistence-keys.md): Every `localStorage` key and IndexedDB store, who writes it and its shape.

@@ -8,28 +8,36 @@ See also: [how a file reaches a renderer](architecture.md), [the steps to add on
 
 ## What a renderer is
 
-A class in `src/renderers/` with two methods. The format's dispatch handler, an entry of `App._rendererDispatch`, calls them.
+A class in `src/renderers/` with two methods. The format's dispatch handler, an entry of `App._rendererDispatch`, makes one instance for each file and calls them with the file's bytes (an `ArrayBuffer`) and its name.
 
 ```js
 class FooRenderer {
   // Always runs. What it returns becomes app.findings.
   analyzeForSecurity(buffer, fileName) {
     const f = { risk: 'low', externalRefs: [], interestingStrings: [], metadata: {} };
-    pushIOC(f, { type: IOC.URL, value: 'https://example.invalid/' });
+    const text = new TextDecoder().decode(buffer);
+    if (text.includes('Run=')) {
+      pushIOC(f, { type: IOC.PATTERN, value: 'Runs a command when opened', severity: 'medium', bucket: 'externalRefs' });
+      escalateRisk(f, 'medium');
+    }
     return f;
   }
-  // Runs only when the file is shown.
+  // Runs only when the file is shown. Returns the view's element.
   render(buffer, fileName) {
-    const docEl = document.createElement('div');
-    docEl._rawText = lfNormalize('');
+    const text = new TextDecoder().decode(buffer);
+    const docEl = document.createElement('pre');
+    docEl.textContent = text;
+    docEl._rawText = lfNormalize(text);
     return docEl;
   }
 }
 ```
 
 - **Analyse in `analyzeForSecurity()`.** [The contents scan](contents-scan.md) and the Node build never call `render()`, so what only `render()` finds is missing from their verdict.
-- **A handler** is a row of `SPEC` in `src/renderer-dispatch-factory.js`, or a function written by hand in `src/app/app-load.js`.
+- **A handler** is a row of `SPEC` in `src/renderer-dispatch-factory.js`, here `{ id: 'foo', Class: FooRenderer }`, or a function written by hand in `src/app/app-load.js`.
+- **A handler written by hand** sets `this.findings` from `analyzeForSecurity()`. When `this._headless` is set it then returns `{ docEl: null }` and does not render: the contents scan and the Node build run it so.
 - **An `async` method** sets `awaitAnalyze` or `awaitRender` in its `SPEC` row, and awaits all its work before it returns.
+- **`FolderRenderer` alone has static methods.** They take the `FolderFile`, not bytes ([Synthetic file roots](rowstore-and-folder-roots.md#synthetic-file-roots-folderfile)).
 - **Do not check the file's size.** `RenderRoute.run` compares it with `PARSER_LIMITS.MAX_FILE_BYTES_BY_DISPATCH[id]` (`_DEFAULT` for an id with no entry) before the handler runs. A file over its cap opens as plain text, marked analysis incomplete ([Parser limits](../security/parser-limits.md#file-size-by-format)).
 - **Finish in 30 s** ([Long-running renderers](architecture.md#long-running-renderers)).
 - **Every file in `src/renderers/`** defines a class and a `render(` method, or is listed in `HELPER_FILES` of the `contract` gate.
@@ -55,7 +63,7 @@ Samples usually arrive named by hash. `RendererRegistry.detect()` picks the form
 2. **Write only your own fields** of the result, as the table below gives them.
 3. **`container._rawText = lfNormalize(...)`.** The right-hand side of every write starts with `lfNormalize(`, or click-to-focus offsets drift after the first CR. Gates: `raw-text-lf`, `contract`.
 4. **Never pre-stamp `findings.risk`.** It starts at `'low'`, and only `escalateRisk(findings, tier, reason)` raises it ([Risk tier calibration](risk-tier-calibration.md)). Gates: `risk-pre-stamp`, `contract`.
-5. **An IOC's `type` is an `IOC.*` constant, pushed with `pushIOC()`.** It adds a URL's sibling rows ([IOC conventions](ioc-conventions.md)). Gates: `bare-ioc-types` and `contract` reject `type: '<string>'` beside `severity:`; `renderer-ioc` rejects a `.push(` onto `externalRefs` or `interestingStrings`.
+5. **An IOC's `type` is an `IOC.*` constant, pushed with `pushIOC()`.** It adds a URL's sibling rows ([IOC conventions](ioc-conventions.md)). Gates: `bare-ioc-types` and `contract` reject `type: '<string>'` beside `severity:`; `renderer-ioc` and `pushioc-only` reject a `.push(` onto `externalRefs` or `interestingStrings`.
 
 The result of a load is `app.findings` and `app.currentResult`:
 
@@ -67,7 +75,9 @@ The result of a load is `app.findings` and `app.currentResult`:
 | `currentResult.yaraBuffer` | A handler, when YARA must not scan `_rawText` | Auto-YARA |
 | `currentResult.buffer`, `docEl`, `rawText`, `dispatchId` | `RenderRoute.run` and its caller, never a renderer | The rest of the app |
 
-With no `yaraBuffer`, auto-YARA scans the UTF-8 of the view's `_rawText`, not the file's bytes. When `_rawText` is not the file's own text (a program's strings), the handler pins `yaraBuffer` to the bytes: `pinYaraRaw: true` in the `SPEC` row.
+- **With no `yaraBuffer`**, auto-YARA scans the view's `_rawText` as UTF-8, and the file's bytes only when the view sets none.
+- **When `_rawText` is not the file's own text** (a program's strings), the handler pins `yaraBuffer` to the bytes: `pinYaraRaw: true` in the `SPEC` row.
+- **A view that sets no `_rawText`** is swept for indicators as its `textContent`.
 
 ## Click-to-highlight hooks
 
@@ -82,7 +92,7 @@ Optional. With them a click on a sidebar row finds its text, and YARA and the co
 | `findings._viewText` | The view shows text that is neither the file's own nor an augmented buffer (a package's manifest) | The contents scan has no view: it scans this instead of `_rawText` |
 | `findings._innerFiles` | The file holds other files | Their list, for [the contents scan](contents-scan.md) |
 
-A view built as a `.plaintext-table` (one `<tr>` per line, with a `.plaintext-code` cell) gets every match marked, and each click steps to the next. Any other view gets a flash on the first occurrence of the value.
+A view that sets `_rawText` and is built as a `.plaintext-table` (one `<tr>` per line, with a `.plaintext-code` cell) gets every match marked, and each click steps to the next. Any other view gets a flash on the first occurrence of the value.
 
 ## Native-binary capability rolls and the `binaryClass` gate
 
@@ -104,42 +114,16 @@ A rule in `src/capabilities.js`:
 
 ## RowStore container contract
 
-A view of rows (CSV, TSV, EVTX, SQLite, XLSX, JSON, the Timeline) hands `GridViewer` its rows as a `RowStore` (`src/row-store.js`). `GridViewer` throws when `opts.store` is missing or has no `getCell`; it takes no `string[][]`.
-
-| Build it with | When |
-|---|---|
-| `RowStore.fromStringMatrix(columns, rows)` | All rows are in memory |
-| `RowStore.fromChunks(columns, chunks)` | A worker sent chunks packed with `packRowChunk` |
-| `RowStore.empty(columns)` | The grid should mount at once; `setRows` swaps in the real store later |
-| `RowStoreBuilder`: `addRow` or `addChunk`, then `finalize()` | Rows arrive a few at a time. `finalize()` is called once. |
-
-- **In a loop, read cells with `getCell(r, c)`**: it allocates nothing. `getRow(r)` allocates an array; keep it for exports and `TimelineRowView`.
-- **To add or drop columns at the end of a live grid, call `viewer._updateColumns(newColumns)`.** The new array keeps the old one's start. Never destroy and rebuild the grid: the user sees a flash. Timeline's `_rebuildExtractedStateAndRender` is the model.
-- **Memory:** the Timeline refuses a file whose rows would not fit ([Heap-budget gate](../security/parser-limits.md#heap-budget-gate-chromium-only)).
+How a view of rows hands its rows to the grid: [RowStore container contract](rowstore-and-folder-roots.md#rowstore-container-contract).
 
 ## Renderer registry
 
 `src/renderer-registry.js` is the list of renderers: each entry of `RendererRegistry.ENTRIES` gives a format's id, its class and the tests that detect it. Do not copy the list into a doc: it goes stale at once.
 
+- **Every id also has** a handler, a row in `PARSER_LIMITS.MAX_FILE_BYTES_BY_DISPATCH` and an entry in `scripts/dispatch-manifest.toml`, or the `dispatch-sync` gate fails.
+- **`python3 scripts/gen_dispatch_manifest.py` writes the manifest** after a change to the registry or the handlers.
+- **A renderer's file is listed in `APP_JS_FILES`** (`scripts/build/js_sources.py`), before `src/renderer-registry.js`.
+
 ## Synthetic file roots (`FolderFile`)
 
-A dropped folder, or several files dropped together, opens as a `FolderFile` (`src/folder-file.js`): the only load that is not a stream of bytes.
-
-- It has a `File`'s members (`name`, `size`, `type`, `lastModified`, `arrayBuffer()`, `text()`) and no bytes.
-- Its content is `_loupeFolderEntries`: a flat list of its files, each pointing at a real `File`.
-
-Add another synthetic root only when both hold:
-
-- What the user analyses is a container by structure, such as a folder.
-- Each leaf already opens through the [`open-inner-file` drill-down](architecture.md#drill-down-the-open-inner-file-event-protocol).
-
-Rules for every synthetic root:
-
-1. **Carry a marker field** that the registry's `magic` tests, such as `_loupeFolderEntries`. Its entry is first in `RendererRegistry.ENTRIES`, before any test of the bytes.
-2. **Cap entries, not bytes.** `MAX_FILE_BYTES_BY_DISPATCH[id]` is `Number.POSITIVE_INFINITY`; `PARSER_LIMITS.MAX_FOLDER_ENTRIES` caps the count (`src/constants.js`).
-3. **Skip the text passes.** A flag such as `isFolderRoot` in `src/app/app-load.js` skips the indicator sweep, the encoded-content scan and auto-YARA.
-4. **Analyse metadata only**: names, entry counts, truncation. List the leaves on `findings._innerFiles`; [the contents scan](contents-scan.md) analyses their bytes.
-5. **Wire the drill-down.** The handler must call `this._wireInnerFileListener(docEl, file.name)`.
-6. **Reset the archive budget on Back.** `_restoreNavFrame` resets `_archiveBudget` when the restored frame is a synthetic root (`currentResult.dispatchId === '<id>'`): its leaves are independent files, not nested archives.
-7. **Paths are relative to the root.** An entry that starts with the root's name shows as a second folder under the header. Strip it on arrival (`_ingestFolderFromRelativePaths` in `src/app/app-core.js`), or pass `{ entry, asRoot: true }` to `FolderFile.fromEntries`.
-8. **Open the whole tree**: pass `expandAll: true` to `ArchiveTree.render`.
+The rules for a root that is not a file's bytes, such as a dropped folder: [Synthetic file roots](rowstore-and-folder-roots.md#synthetic-file-roots-folderfile).

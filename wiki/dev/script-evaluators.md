@@ -37,7 +37,7 @@ The five files are in `src/decoders/`.
 - `scan()` in `src/encoded-content-detector.js` (the [decoder pass](encoded-content-pipeline.md)) sends these candidates to `_processScriptEvalCandidate`, not to `_processCommandObfuscation`.
 - `cmd-eval.js` hands the PowerShell a command starts to `PsEval.runCommandLine`; PowerShell hands `cmd /c` back to `CmdEval.runInPs`.
 - `_findEmbeddedCommandLines` reads command lines inside other text that start PowerShell or cmd.exe. `_scriptEvalLaunches` does so for one a VBScript or JScript built.
-- `App._decodeMacros` (`src/app/app-load.js`) scans a document's macros as one more text. Its findings carry `_source: 'macros'`: their offsets are into the macro text.
+- `App._decodeMacros` (`src/app/app-load.js`) scans a document's macros as one more text, in `_loadFile` and in the contents scan. Its findings carry `_source: 'macros'`: their offsets are into the macro text, so the sidebar does not locate them in the view and the reassembled script leaves them out.
 
 ## Rules a change must keep
 
@@ -66,7 +66,7 @@ The header of `script-eval.js` says what the memory estimate counts.
 
 ### Branches, loops and errors
 
-The evaluators follow code whose path depends on values they do not know. An arm is code run without knowing whether the script would run it. How this works is in the code and its tests; what each mechanism guarantees:
+The evaluators follow code whose path depends on values they do not know. An arm is code run without knowing whether the script would run it. What each mechanism guarantees:
 
 | Case | Guarantee | Where |
 |---|---|---|
@@ -77,7 +77,7 @@ The evaluators follow code whose path depends on values they do not know. An arm
 | A place that may have thrown | The `catch` around it runs as an arm | `mayThrow` |
 | A PowerShell call that raises an error in pwsh | The model raises it too | `NetError` |
 
-`branchUnknown` and `loopUnknown` are in the VBScript, JavaScript and PowerShell evaluators; `loop`, `havoc` and `mayThrow` in the last two. There, new code must:
+`branchUnknown` and `loopUnknown` are in the VBScript, JavaScript and PowerShell evaluators; `loop`, `havoc` and `mayThrow` in the last two. VBScript's `loopUnknown` runs the body once as an arm, and what it assigns becomes unknown. In JavaScript and PowerShell, new code must:
 
 1. **Call `touch(o)` before changing an array, object, hashtable or .NET object in place.** A mutation site that does not gives a wrong value.
 2. **Write a variable through `put` in JavaScript**, which notes it for the arm (`setv`) and the loop (`wroteVar`), **and through the scope's `VarMap` in PowerShell.**
@@ -99,13 +99,14 @@ The evaluators follow code whose path depends on values they do not know. An arm
 2. **Another language never runs, whatever its tag** (`otherSigns`). C# and Java written with `var` read as JavaScript and mean something else.
 3. **Size rules count code, not characters** (`ScriptEval.codeSize`).
 4. **A statement the parser cannot read is dropped alone**, and counted.
+5. **Text the token gate let in runs whatever the parser says:** string-building tokens (`JsEval.HINTS`) with the JavaScript tag or JavaScript's signs (`JsEval.looksJs`), such as a short dropper under a line of prose.
 
 ### When a finding is reported
 
 1. **A finding needs news** (`_scriptEvalNovelty`): an indicator whose host is not in the source, or a keyword that the script built and its text does not contain. A keyword is a shell, a LOLBin or a COM object; the weak ones count in pairs.
 2. **News against what?** An expression of literals and functions only (`"pow" & "ershell"`) is new against its own literals. One that reads variables is new against the whole source: a URL glued from a constant host is not news.
 3. **Hidden names are kept at `info`:** five or more property names read through a string table (`obj[_0x1a(0x3)]`), or command and member names built from pieces.
-4. **A stop says so.** A candidate carries `stopped` and, in JavaScript and PowerShell, `counts`. With no finding, `_scriptEvalNote` leaves a `script-eval-incomplete` stub, which becomes an `analysisIncomplete` row; so does a skip for size.
+4. **A stop says so.** A candidate carries `stopped` and, in JavaScript and PowerShell, `counts`, with the loops cut and the arms not run for depth (`armsSkipped`). With no finding, `_scriptEvalNote` leaves a `script-eval-incomplete` stub, which becomes an `analysisIncomplete` row; so does a skip for size.
 5. **A library stays quiet.** The row needs a script that shows what libraries do not (`ScriptEval.hides`). For a cut loop the script must run or fetch what it builds (`ScriptEval.sinks`), or glue its member names from pieces.
 6. **A fault is always said.** An exception out of an evaluator that is not the budget's is a bug in it: `_scriptEvalFault` notes it, whatever the script looks like.
 
@@ -119,7 +120,7 @@ The evaluators follow code whose path depends on values they do not know. An arm
 
 1. **Choose it from counts.** `node scripts/misc/script_eval_counts.js list.txt` prints, for a list of files, the statements the JavaScript parser dropped and the calls not followed.
 2. **Add a unit case** for what it resolves and what it leaves as written: `tests/unit/script-eval.test.js` (VBScript, JavaScript) or `ps-eval.test.js` (PowerShell, cmd.exe).
-3. **Add a hostile case** that makes it loop or grow. Those for PowerShell, cmd.exe and JavaScript are in `tests/helpers/hostile-scripts.js`.
+3. **Add a hostile case** that makes it loop or grow. Those for PowerShell, cmd.exe and JavaScript are in `tests/helpers/hostile-scripts.js`; the others are in `script-eval.test.js`.
 4. **Run `python3 make.py test-unit`**, then the scripts below, each as `node scripts/misc/<script>`.
 
 | Script | What it checks |
@@ -127,7 +128,7 @@ The evaluators follow code whose path depends on values they do not know. An arm
 | `js_eval_fuzz.js` | JavaScript against Node on random programs: a value the evaluator gives must be Node's |
 | `ps_eval_fuzz.js` | PowerShell against pwsh 7 the same way, where 5.1 and 7 agree; it does nothing without pwsh |
 | `hostile_scripts.js --all` | Each hostile case in a process of its own, under a memory cap, with its time and peak memory |
-| `deobf_depth.js` | How many obfuscated samples each decoder brings back to their payload; `tests/unit/deobf-depth.test.js` holds its floor |
+| `deobf_depth.js` | How many obfuscated samples each decoder brings back to their payload (`tests/deobf-depth/README.md`); `tests/unit/deobf-depth.test.js` holds its floor |
 
 - Both fuzzers report values resolved against values compared: a grammar whose programs come back unknown checks little. Their headers list the options (`--ext`, `--arms`, `--vs <tree>`).
 - Before changing a decoder's gate, also run the Node build over benign scripts and documents and compare with `main` (`node dist/loupe-mcp.js analyse FILE`).

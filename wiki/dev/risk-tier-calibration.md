@@ -2,7 +2,7 @@
 
 [Loupe wiki](../README.md) › [CONTRIBUTING.md](../../CONTRIBUTING.md)
 
-Risk Tier Calibration, in 2 pages: **Risk tier calibration** · [Risk tiers by format](risk-tiers-by-format.md)
+Risk Tier Calibration, in 3 pages: **Risk tier calibration** · [Risk tiers by format](risk-tiers-by-format.md) · [Program readers](program-readers.md)
 
 How a file's verdict is worked out, and what an analyser may and may not do about it. The second page has the rules of each format; what a user sees of the verdict is on [Cross-cutting](../features/cross-cutting-analysis.md#how-a-verdict-comes-about).
 
@@ -42,8 +42,8 @@ flowchart LR
    - an indicator rated `medium` or above
    - the macro facts (`hasMacros`, `autoExec`)
    - a reason: `escalateRisk(f, 'high', 'what was found')`
-4. **Mirror every detection into `externalRefs` as an `IOC.PATTERN` row** before you derive the tier. The tier is counted from `externalRefs`: a detection that is not there does not count.
-5. **Only the renderer calls `escalateRisk`.** Code that adds evidence afterwards pushes its rows and re-renders, so that `App._updateVerdict()` recomputes.
+4. **Mirror every detection into `externalRefs` as an `IOC.PATTERN` row** before you derive the tier. The default rule, the Summary and the exports read `externalRefs`: a detection that is not there is invisible to them.
+5. **After the renderer, nothing calls `escalateRisk`.** Code that adds evidence then pushes its rows and re-renders, so that `App._updateVerdict()` recomputes.
 6. **Read the tier with `Verdict.tierOf(findings)`** or `Verdict.compute(findings).tier`, never from `findings.risk`.
 7. **Say what could not be read with `analysisIncomplete`** ([below](#analysis-incomplete)), and do not call `escalateRisk` for it as well.
 
@@ -56,9 +56,10 @@ analysisIncomplete(findings, 'the VBA project could not be read', err.message, i
 ```
 
 - **The arguments** are Loupe's words for what was lost, the error, and a severity.
-- **`incompleteSeverity(id)`** gives `medium` for a format that can carry active content and `info` for one that cannot (`INCOMPLETE_PASSIVE_FORMATS`: images, tables, logs).
+- **`incompleteSeverity(id)`** gives `medium` for a format that can carry active content and `info` for one that cannot (`INCOMPLETE_PASSIVE_FORMATS`: images, tables, logs and the like).
 - **Call it** when the structure will not parse, a container or a stream will not open, or a parser threw. Not for every caught exception.
 - **It records** the entry on `findings.incomplete`, which `Verdict.compute` reads: a `medium` entry is a driver at `medium`, and every entry is on `verdict.incomplete`.
+- **It adds the row itself**: one `externalRefs` row, "Analysis incomplete: …", flagged `_incomplete: true`.
 - **The user** is told what was not read, never "nothing found": see [Damaged and ambiguous files](../features/cross-cutting-analysis.md#damaged-and-ambiguous-files).
 
 Some losses have one place that says them:
@@ -73,7 +74,7 @@ Some losses have one place that says them:
 
 ## The renderer's tier
 
-At the end of `analyzeForSecurity()` the renderer derives its tier from the rows it left. Most use one of two rules; a format with rules of its own is on [Risk tiers by format](risk-tiers-by-format.md).
+At the end of `analyzeForSecurity()` the renderer derives its tier from the rows it left. Two rules are shared between renderers; the rules that particular formats keep are on [Risk tiers by format](risk-tiers-by-format.md).
 
 | Tier | Default rule: `externalRefs` rows | [Evidence groups](#evidence-groups): counted rows |
 |---|---|---|
@@ -85,7 +86,7 @@ At the end of `analyzeForSecurity()` the renderer derives its tier from the rows
 The helpers are in `src/renderer-helpers.js`:
 
 - **`calibrateRiskFromEvidence(f)`** applies the default rule. The HTML and SVG renderers call it.
-- **`evidenceTier(rows)`** returns the tier by evidence groups, for renderers whose rows pile up on ordinary files.
+- **`evidenceTier(rows).tier`** is the tier by evidence groups, for renderers whose rows pile up on ordinary files.
 - **`finalizeScoreBasedRisk(findings)`** is for the PGP renderer, which adds to `findings.riskScore` for each detection. It maps the score to a tier (`riskLevelFromScore()`: 50 or more `critical`, 30 `high`, 10 `medium`), then lifts it by the default rule.
 
 ## Evidence groups
@@ -120,9 +121,12 @@ A PE, ELF or Mach-O renderer records one reason row per signal with `_bumpRisk(l
 
 | Test | What it holds |
 |---|---|
-| `tests/e2e-fixtures/corpus.spec.ts` | Every fixture has the tier recorded in `expected.jsonl`, and a row that explains its renderer's tier. The list of known gaps, `verdict-unexplained.json`, is empty and may only shrink. |
-| `tests/unit/damage-invariant.test.js` | A binary fixture cut short keeps its verdict, and a flagged one with a bit flipped does not turn `low`, unless it says the analysis is incomplete. New fixtures are in it automatically. |
+| `tests/e2e-fixtures/corpus.spec.ts` | Every fixture has the tier recorded in `expected.jsonl`, and a row that explains its renderer's tier |
+| `tests/unit/damage-invariant.test.js` | A binary fixture cut short keeps its verdict, and a flagged one with a bit flipped does not turn `low`, unless it says the analysis is incomplete |
 | `binary-verdict-fixtures.test.js`, `package-risk-tiers.test.js`, `crypto-risk-tiers.test.js` (`tests/unit/`) | The tiers of the program, package and crypto fixtures in `examples/`, and the package rules |
+
+- **`tests/e2e-fixtures/verdict-unexplained.json`** lists the fixtures whose renderer's tier has no such row. It is empty and may only shrink.
+- **A new binary fixture** is in the damage test automatically.
 
 After changing a signal or a rule, measure it on benign software, which should almost never be `critical` or `high`:
 
