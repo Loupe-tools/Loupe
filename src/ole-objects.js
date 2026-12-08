@@ -493,7 +493,10 @@ const OleObjects = {
         ? `${n === 1 ? 'an embedded object is' : n + ' embedded objects are'} larger than Loupe reads (${Math.round(OleObjects.MAX_EMBEDDING_BYTES / (1024 * 1024))} MiB each, ${Math.round(OleObjects.MAX_EMBEDDING_BYTES * 2 / (1024 * 1024))} MiB in all)`
         : why === 'limit'
           ? `${n === 1 ? 'an embedded object was' : n + ' embedded objects were'} not read: Loupe reads at most ${OleObjects.MAX_OBJECTS}`
-          : `${n === 1 ? 'an embedded object' : n + ' embedded objects'} could not be unpacked`, names, 'medium');
+          : `${n === 1 ? 'an embedded object' : n + ' embedded objects'} could not be unpacked`, names,
+      // Past a limit: noted, as a file past the contents scan's limits is.
+      // Would not unpack: what it holds is unknown.
+      why === 'unreadable' ? 'medium' : 'info');
     }
     if (!objects || !objects.length) return pieces;
     const tierOf = sev => (sev === 'critical' || sev === 'high' || sev === 'medium') ? sev : null;

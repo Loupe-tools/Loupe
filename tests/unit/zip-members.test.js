@@ -204,7 +204,7 @@ test('an OOXML embedding past the cap is named, not dropped in silence, whatever
   const f = { externalRefs: [] };
   OleObjects.apply(f, objs);
   assert.deepEqual(said(f), [
-    'medium: an embedded object is larger than Loupe reads (32 MiB each, 64 MiB in all)',
+    'info: an embedded object is larger than Loupe reads (32 MiB each, 64 MiB in all)',
     'medium: an embedded object could not be unpacked',
   ]);
 });
@@ -395,7 +395,7 @@ test('OOXML embeddings: what a refused read inflated counts, and the reads are c
   assert.equal(o2.notRead.filter(x => x.why === 'limit').length, 70 - OleObjects.MAX_OBJECTS);
   const f = { externalRefs: [] };
   OleObjects.apply(f, o2);
-  assert.deepEqual(said(f), [`medium: 6 embedded objects were not read: Loupe reads at most ${OleObjects.MAX_OBJECTS}`]);
+  assert.deepEqual(said(f), [`info: 6 embedded objects were not read: Loupe reads at most ${OleObjects.MAX_OBJECTS}`]);
 });
 
 test('ZIP symbolic links: a target is read up to 4 KiB, the reads stop once 16 MiB has been inflated, and the rest are said', async () => {
