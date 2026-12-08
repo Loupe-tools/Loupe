@@ -159,8 +159,9 @@ const LoupeMain = (() => {
       'Workflow: loupe_open with the file\'s path gives the verdict, the reasons and the tree of what the file holds, '
         + 'each artifact with an id. Follow the ids in the reasons with loupe_artifact; read macro, script and document '
         + 'text with loupe_read; take indicators for blocklists and searches from loupe_indicators; find a string with '
-        + 'loupe_search. loupe_summary gives everything in one piece. A verdict of LOW means Loupe found nothing it '
-        + 'checks for, not that the file is safe.',
+        + 'loupe_search. For a small file loupe_summary gives everything in one answer. Every tool analyses the file '
+        + 'it is given, so none needs loupe_open first; a file inside another is reached by its id, never by path. '
+        + 'A verdict of LOW is not a statement that the file is safe: see Verdicts below.',
       'Files: only under ' + roots.map(r => r.abs).join(', ') + ', up to ' + o.maxFileMb + ' MB. Anything else is '
         + 'refused, whatever a file or a request asks.',
       R.LoupeReportMarkdown.CONVENTION.replace(/^> /, ''),
@@ -174,6 +175,13 @@ const LoupeMain = (() => {
       return;
     }
     const roots = LoupeFiles.makeRoots(o.roots);
+    // A rejection nothing handled is logged; the server stays up for the
+    // requests that follow (each request answers its own errors: mcp.js).
+    process.on('unhandledRejection', (e) => { log('unhandled rejection: ' + ((e && e.stack) || e)); });
+    if (!LoupeFiles.bound()) {
+      log('/proc/self/fd cannot be read here: files are checked by path, and a folder swapped for a link while a call runs '
+        + 'is not excluded (on Linux under --permission, add --allow-fs-read=/proc/self/fd).');
+    }
     const analyser = analyserFor(o);
     const tools = LoupeTools.create({ R: reportRealm(), analyser, roots, log });
     LoupeMcp.serve({
@@ -196,7 +204,7 @@ const LoupeMain = (() => {
     try {
       const { entry } = await analyser.open(loc, { roots });
       const R = reportRealm();
-      const text = o.markdown ? R.LoupeReportMarkdown.render(entry.report, { budget: o.budget })
+      const text = o.markdown ? R.LoupeReportMarkdown.render(entry.report, { budget: o.budget, reader: 'cli' })
         : JSON.stringify(entry.report, null, 2) + '\n';
       await new Promise(res => process.stdout.write(text, res));
     } finally {

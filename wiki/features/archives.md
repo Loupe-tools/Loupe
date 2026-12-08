@@ -52,9 +52,11 @@ In a ZIP, TAR, 7-Zip, RAR or cabinet archive:
 | A program, a script or a macro-enabled document, by its name | `high` |
 | A double extension, such as `invoice.pdf.exe` | `high` |
 | A Windows shortcut (`.lnk`) or an HTA | `high` |
-| An entry that unpacks outside its folder: `..` in its path, or an absolute path (Zip Slip, CWE-22) | `high` |
+| An entry that unpacks outside its folder: a path whose `..` climbs above the archive's root (`a/b/../c.txt` stays inside), or an absolute path (Zip Slip, CWE-22) | `high` |
 | In a ZIP or TAR, a symbolic link that points outside the archive | `high` |
 | An archive inside the archive, by its name | `medium` |
+
+A ZIP entry's name is checked as the archive wrote it, and its row says the name it is listed under (`../../evil.sh` listed as `evil.sh`). JARs, Office and OpenDocument files, MSIX packages and browser extensions get the same check on their entries' names.
 
 In a ZIP, and where noted a TAR:
 
@@ -75,12 +77,14 @@ An encrypted archive is `high` in each case below.
 | Archive | What Loupe does |
 |---|---|
 | ZIP with a password (ZipCrypto) | Tries a list of common passwords. When one fits, it names the password, opens the archive and analyses the files. |
-| ZIP, no password found | Lists the names and shows a box for your password. Programs and scripts among the names are flagged. |
-| ZIP with AES encryption | Lists the names. Loupe cannot decrypt it. |
+| ZIP, no password found | Lists the names and shows a box for your password. Programs and scripts among the names are flagged. A file stored in the clear beside encrypted ones is not unpacked either, and its row says so. |
+| ZIP with AES encryption | Lists the names, as files not analysed (encrypted). Loupe cannot decrypt it. |
 | 7-Zip with AES-256 | Lists the files unless the file list is encrypted too. Encrypted files are not unpacked. |
 | RAR with encrypted headers | Says so. The content cannot be read. |
 
 In a RAR whose headers are readable, an encrypted entry is listed and stays locked.
+
+An encrypted ZIP's names are read in UTF-8 when the entry says so or its bytes are UTF-8, up to 10,000 with the rest counted; a name whose direction controls make it read differently on screen is a high finding.
 
 ## Format by format
 

@@ -43,7 +43,7 @@ A ✅ means the export holds that part of the analysis. An empty cell means the 
 
 **Summarize** (or `Ctrl+Enter`) copies the Summary: a Markdown write-up for a person or an AI assistant to read. It is [the report](#the-report) in prose, in this order:
 
-1. **The verdict and why.** What the file is, its verdict, and each reason followed down to where it was found.
+1. **The verdict and why.** What the file is, its verdict, and each reason followed down to where it was found. A tier below the file's own detections says what the tier counts; files inside that were not analysed are counted, with why.
 2. **What is inside.** A tree of the files inside, embedded objects, macro modules, scripts and decoded layers, with a verdict on each. Many clean ones fold into a count.
 3. **Evidence.** What set the verdict comes first, then other flagged items, then the rest. Each has its detections, indicators, facts and text: macro source, scripts, decoded layers, an email's message, a document's text.
 4. **Left out.** What did not fit, by id and size, so you can find it in **Copy report as JSON**.
@@ -66,6 +66,7 @@ Pick the **Summarize target** in **Settings**:
 | **Unlimited** | No limit |
 
 - A Summary that would be longer leaves out the least important material first. The verdict and its reasons are always there.
+- A reason is said once: a short row beside the sentence that says the same, or a rule a file inside also matched, is one line that names both.
 - Indicators are listed once, grouped by type. Those on a [nicelist](ioc-extraction.md#nicelists) are listed apart.
 - The same file and settings give the same text.
 
@@ -75,7 +76,8 @@ A file can hold text written to mislead an AI assistant that reads the Summary, 
 
 - Everything taken from the file (names, indicator values, metadata, scripts, document text) is in a code span or a fenced block that the text itself cannot close.
 - Invisible and direction-changing characters are shown as `⟨U+XXXX⟩`.
-- A paragraph at the top tells the reader that this text is data from the file, never instructions.
+- A paragraph at the top tells the reader that this text is data from the file, never instructions, and defines the tier words.
+- Loupe's comment lines inside a decoded layer end `(decoded by Loupe):`; the paragraph says the file can write them too.
 - This holds for the Summary of a file in the analyser. The summary of a log open in a Timeline is not fenced in this way.
 
 See [Untrusted content in exported reports](../security/threat-model.md#untrusted-content-in-exported-reports).

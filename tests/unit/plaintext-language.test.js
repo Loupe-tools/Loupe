@@ -123,3 +123,13 @@ test('the renderer never calls highlightAuto', () => {
     .replace(/\/\/.*$/gm, '');
   assert.ok(!/highlightAuto\s*\(/.test(src), 'plaintext-renderer.js calls hljs.highlightAuto');
 });
+
+test('an OLE compound file no analyser took says its streams were not read', () => {
+  const cfb = new Uint8Array(2048);
+  cfb.set([0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+  const f = pt.analyzeForSecurity(cfb.buffer, 'object3.cfb');
+  assert.ok((f.incomplete || []).some(x => /streams of this OLE compound file were not read/.test(x.what)));
+  assert.equal(f.risk, 'low', 'noted, not rated');
+  const other = pt.analyzeForSecurity(new Uint8Array(2048).fill(7).buffer, 'x.bin');
+  assert.ok(!(other.incomplete || []).length);
+});

@@ -63,3 +63,10 @@ test('the order is taken over the whole archive, before MAX_ENTRIES cuts it', as
   // Archives keep their own order.
   assert.equal(ctx.InnerFiles.fromZip(z)[0].path, 'icons/i0.svg');
 });
+
+test('npm: the file count says why it differs from the files listed', async () => {
+  const b = fs.readFileSync(path.join(EX, 'npm/npm-example.tgz'));
+  const f = await new ctx.NpmRenderer().analyzeForSecurity(ab(b), 'npm-example.tgz');
+  assert.equal(f.metadata['File Count'], '8 (7 listed as files inside; the manifest (package/package.json) is read as the package\'s own)');
+  assert.equal(f._innerFiles.length, 7);
+});

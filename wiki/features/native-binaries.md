@@ -116,6 +116,7 @@ The **📎 Overlay** card shows the overlay's size, entropy and SHA-256, and the
 |---|---|---|
 | Bytes appended after the Authenticode signature | PE | critical, T1553.002 |
 | Large, high-entropy and of no recognised format | PE without a signature, ELF, Mach-O | high, T1027.002 |
+| The same beside a signature: before the certificate table or in it, but not the signature | PE | high, T1027.002 |
 
 ## Strings
 

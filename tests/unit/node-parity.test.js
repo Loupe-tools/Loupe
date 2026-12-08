@@ -14,7 +14,10 @@
 //     except for VIEW: fixtures whose page view adds what it finds in the
 //     text it renders, which the page's contents scan does not see either,
 //     and the Timeline files, whose view has no report;
-//   • every difference is declared in the report's `unavailable`.
+//   • every difference is declared in the report's `unavailable`;
+//   • no first screen (the Summary's, loupe_open's) says nothing was found
+//     while the report holds a finding or an indicator above info, or
+//     files it did not analyse (tests/helpers/first-screen.js).
 //
 // Both lists may only shrink: an entry that no longer differs fails too.
 // On a mismatch the Node build's reports are written to
@@ -28,6 +31,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { Worker } = require('node:worker_threads');
 const parity = require('../helpers/node-parity.js');
+const { nothingFoundProblems, treeProblems } = require('../helpers/first-screen.js');
 
 // The baseline was recorded at a fixed "now" (tests/helpers/fixed-clock.js):
 // a finding such as "certificate expired" depends on today's date. So the
@@ -79,12 +83,8 @@ const VIEW = [
   'examples/pdf/example.pdf',
   'examples/pdf/javascript-example.pdf',
   'examples/pe/dotnet-loader.exe',
-  'examples/pe/dotnet-lure.exe',
-  'examples/pe/dotnet-runner.exe',
   'examples/pe/example.dll',
-  'examples/pe/example.exe',
   'examples/pe/example.xll',
-  'examples/pe/overlay-pe-in-pe.exe',
   'examples/pe/overlay-post-authenticode.exe',
   'examples/pe/signed-example.dll',
   'examples/pe/signed-example.exe',
@@ -124,6 +124,7 @@ test('the Node build analyses every fixture as the page does', { timeout: 15 * 6
   assert.deepEqual(expected.map(r => r.path).filter(p => !base.has(p)), [],
     'fixtures not in tests/fixtures/node-parity.jsonl: LOUPE_UPDATE=1 python scripts/run_tests_e2e.py tests/e2e-fixtures/node-parity.spec.ts');
 
+  const R = L.reportRealm();
   const roots = L.LoupeFiles.makeRoots([path.join(parity.REPO, 'examples')]);
   const an = L.LoupeAnalyser.create({ timeoutMs: 120000, memoryMb: 1024, cacheEntries: 1 });
   const problems = [];
@@ -145,6 +146,9 @@ test('the Node build analyses every fixture as the page does', { timeout: 15 * 6
       const gap = NODE_GAPS[rel];
       const declared = new Set(r.unavailable.map(u => u.id));
       if (r.root.severity !== rec.risk && !gap) problems.push(rel + ': tier ' + r.root.severity + ', expected ' + rec.risk);
+      for (const text of [R.LoupeReportMarkdown.render(r, { reader: 'tools' }), R.LoupeReportMarkdown.render(r, { reader: 'page', budget: 4000 }), R.LoupeViews.overview(r).text]) {
+        for (const p of nothingFoundProblems(r, text).concat(treeProblems(r, text))) problems.push(rel + ': ' + p);
+      }
       const d = parity.digest(r);
       if (gap) {
         if (d === b.headless) problems.push(rel + ': matches the page now; remove it from NODE_GAPS');

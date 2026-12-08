@@ -100,7 +100,7 @@ git diff tests/fixtures/node-parity.jsonl
 
 1. **Add an entry to `TOOLS`** in `src/node/tools.js`: a `loupe_` name, a title, a description, an `inputSchema` and `run(args)`.
 2. **Write the description for a model**: what the tool answers and when to use it.
-3. **Set `additionalProperties: false`** in the `inputSchema`. The validator in that file implements only the schema keywords the tools use.
+3. **Set `additionalProperties: false`** in the `inputSchema`. The validator in that file implements only the schema keywords the tools use. An integer argument is `INT(min, max, default, what)`: its range is said in its description and clamped, not published as a bound.
 4. **Write every value from a report with `code()` or a fenced block** (`src/node/views.js`, `LoupeReportMarkdown`).
 5. **Bound the answer**: `max_chars` or an equivalent, and a line that says what was left out and how to get it.
 6. **Add it to `tests/unit/node-mcp-tools.test.js`**, the hostile-file fencing test included.

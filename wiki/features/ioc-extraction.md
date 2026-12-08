@@ -35,7 +35,12 @@ flowchart LR
 | Crypto Address | Bitcoin, Ethereum and other EVM chains, Monero, Tor v3 onion hosts, IPFS content IDs | `medium` |
 | Secret | AWS access key IDs, GitHub and Slack tokens, live Stripe keys, Google API keys, the header of a PEM private key, JSON Web Tokens (JWT) | `high`; `medium` for a JWT |
 
-- Private, loopback and other reserved IP ranges are skipped, and so are numbers that are a version, not an address.
+- Private, loopback and other reserved IP ranges are skipped, and so are numbers that are a version, not an address: three zero octets (`1.0.0.0`), a `v` on the number (`v1.2.3.4`), or after the word `version` (`FileVersion = 1.2.3.4`). A flag such as `nc -v 1.2.3.4` is an address.
+- A UNC path adds its server as a hostname or an IP address, its long form (`\\?\UNC\host`) and IPv6 names (`fe80--1.ipv6-literal.net`) included. A server written as one number, or a NetBIOS name with `_`, is left as it is.
+- An address with an octet written with leading zeros (`192.168.001.010`) is listed as written, as a hostname: resolvers read such octets differently.
+- A string escape left on a URL's end (`…\n`) is cut off.
+- URLs and paths in a string an analyser put back together (an AppleScript command built from character codes, an MSI custom action's command line) are indicators, noted with where they came from.
+- A domain Loupe took only from nicelisted URLs is nicelisted with them.
 - A URL or an IP address found in a decoded layer is `high`, and its row names the layers it was decoded from.
 - A severity ranks the row. An indicator in the file's text does not raise the [verdict](cross-cutting-analysis.md#how-a-verdict-comes-about) by itself: a YARA rule, a decoded layer or the format's analyser does.
 - Loupe keeps a limited number of each kind, so thousands of URLs cannot crowd out the rest. The Summary and the report say how many were left out.
@@ -50,7 +55,7 @@ flowchart LR
 | A URL carried in another URL's query, as redirectors do | The inner URL at `medium`, noted `Nested URL (query param)` |
 | A link wrapped by Microsoft SafeLinks or Proofpoint URLDefense | The wrapper, and the URL it wraps at `high` |
 
-A click on a refanged row goes to the defanged text in the file.
+A click on a refanged row goes to the defanged text in the file. A refanged value is typed by its shape: four numbers are an IP address, a name with no path a domain.
 
 ## What Loupe adds
 

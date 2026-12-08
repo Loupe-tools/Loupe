@@ -277,9 +277,17 @@ test.describe('contents scan', () => {
     await page.evaluate(() => { ZipRenderer.PASSWORD_LIST = []; });
     await drop(page, [CRACKED]);
     let f = await dumpFindings(page);
-    expect(f.inner).toBeNull();
+    // Locked, its members are listed and not analysed (encrypted).
+    expect(f.inner!.items.length).toBeGreaterThan(0);
+    expect(f.inner!.items.every(i => i.status === 'skipped' && i.why === 'encrypted')).toBe(true);
     await page.locator('#page-container input[placeholder="Enter password…"]').fill('infected');
     await page.locator('#page-container button', { hasText: 'Try Password' }).click();
+    // The locked listing was already "analysed" (not analysed, encrypted):
+    // wait for the scan of the opened members.
+    await expect.poll(async () => {
+      const g = await dumpFindings(page);
+      return !!g.inner && g.inner.state === 'done' && g.inner.items.every(i => i.status === 'done');
+    }, { timeout: 20000 }).toBe(true);
     await expect(page.locator('#page-container .inner-status')).toContainText('Contents analysed');
     await page.evaluate(() => (window as any).__loupeTest.waitForIdle());
     f = await dumpFindings(page);

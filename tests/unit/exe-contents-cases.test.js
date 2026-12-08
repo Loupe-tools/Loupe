@@ -538,3 +538,42 @@ test('Mach-O: a name in a load command is covered as far as Loupe\'s reader read
   iqy.copy(seg, 72 + 80 * 256);
   await carries(S.mkmacho({ size: 0x8000, segs: [{ name: '__TEXT', fileoff: 0x6000, filesize: 0x1000 }], cmds: [seg] }), 'sections-257.macho', IQY);
 });
+
+// Everything past the sections is accounted for once: only the signature
+// the PE analyser reads in the table's first entry is not overlay. A
+// payload beside it (before the table, in another entry, after the
+// signature in its own entry, between entries, under a SEQUENCE that only
+// starts like SignedData) is judged as an overlay is, as without a table.
+test('certificate table: a payload beside the signature is judged as overlay, wherever it lies', async () => {
+  const sig = P.winCert(P.realSignature());
+  const PAY = rnd(256 * 1024, 'beside');
+  const entry2 = (body, type) => { const e = P.winCert(body); e.writeUInt16LE(type, 6); return e; };
+  const g = Buffer.concat([Buffer.from([0x30, 0x83]), Buffer.from([(PAY.length + 11) >> 16 & 255, (PAY.length + 11) >> 8 & 255, (PAY.length + 11) & 255]),
+    Buffer.from([0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02]), PAY]);
+  const overlayRow = (root) => (root.detections || []).find(d => d.severity === 'high' && /High-entropy overlay/.test(d.text));
+  const control = await analyse(P.pe({ overlay: PAY }).bytes, 'control.exe');
+  assert.ok(overlayRow(control), 'the control (no table) has the row');
+  const shapes = {
+    'second entry': { cert: Buffer.concat([sig, entry2(PAY, 1)]) },
+    'directory past the first entry': { cert: Buffer.concat([sig, PAY]) },
+    'before the table': { overlay: PAY, cert: sig },
+    'between two entries': { cert: Buffer.concat([sig, PAY, sig]) },
+    'after the signature in its entry': { cert: P.winCert(Buffer.concat([P.realSignature(), PAY])) },
+    'a SEQUENCE and the OID, then junk': { cert: P.winCert(g) },
+  };
+  for (const [what, o] of Object.entries(shapes)) {
+    const root = await analyse(P.pe(o).bytes, what.replace(/\W+/g, '-') + '.exe');
+    assert.ok(overlayRow(root), what + ': ' + rows(root).join(' | '));
+    assert.ok(RANK[root.severity] >= RANK[control.severity], what + ': ' + root.severity);
+  }
+  // A signed program and nothing else: no overlay row, the signature named.
+  const signed = await analyse(P.pe({ cert: sig }).bytes, 'signed.exe');
+  assert.ok(!overlayRow(signed), rows(signed).join(' | '));
+  assert.ok(!rows(signed).some(r => /not a certificate table/.test(r)));
+  // Revision 0: the Authenticode reader reads it, and so does the check.
+  const s0 = Buffer.from(sig);
+  s0.writeUInt16LE(0, 4);
+  const r0 = await analyse(P.pe({ cert: s0 }).bytes, 'rev0-only.exe');
+  assert.ok(!rows(r0).some(r => /not a certificate table/.test(r)), rows(r0).join(' | '));
+  assert.ok(!overlayRow(r0));
+});
