@@ -1551,6 +1551,15 @@ const ExeWrappers = (() => {
       run(() => vb6(bytes, v));
       if (v.ident.clr && !(parsed && parsed.dotnet)) add(hit('dotnet', { evidence: ['a CLR header in its data directories'] }));
     }
+    // A 7z archive found past the image's start, inside another
+    // installer's or self-extractor's payload, is a file of that payload
+    // (an NSIS installer stores one), not a 7-Zip self-extractor.
+    const z = out.find(h => h.kind === '7z-sfx');
+    if (z && z.payload.offset > v.overlay) {
+      const inside = out.some(h => h !== z && h.payload && (h.family === 'installer' || h.family === 'sfx')
+        && h.payload.offset <= z.payload.offset && z.payload.offset < h.payload.offset + h.payload.size);
+      if (inside) out.splice(out.indexOf(z), 1);
+    }
     return out;
   }
 

@@ -600,6 +600,11 @@ test('7z SFX: the first 7z start header whose CRC holds past the image, as 7-Zip
   const g = analyse(mkpe({ overlay: Buffer.concat([sevenZ(64, { badCrc: true }), z]) }).bytes);
   assert.equal(kinds(g), '7z-sfx');
   assert.equal(wrapper(g, '7z-sfx').payload.offset, mkpe({}).imageEnd + 96);
+  // A 7z inside an NSIS installer's payload is a file of that payload,
+  // not a 7-Zip self-extractor; right after that payload, it is one.
+  const nsisWith7z = nsisPayload(Buffer.concat([Buffer.from([0x5D, 0, 0, 0x80, 0]), rnd(500, 'n7'), z, rnd(100, 'n8')]));
+  assert.equal(kinds(analyse(mkpe({ overlay: nsisWith7z }).bytes)), 'nsis');
+  assert.equal(kinds(analyse(mkpe({ overlay: Buffer.concat([nsisPayload(), z]) }).bytes)), '7z-sfx,nsis');
   // A next header past the file (and past 2^53): nothing, no row.
   for (const [nextOff, nextSize] of [[1e9, 10], [2 ** 60, 10], [10, 2 ** 60]]) {
     const h = analyse(mkpe({ overlay: sevenZ(64, { nextOff, nextSize }) }).bytes);

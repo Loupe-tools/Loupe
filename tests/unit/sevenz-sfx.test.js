@@ -274,3 +274,15 @@ test('7z SFX: the program cut at every byte of its overlay, and every byte of it
     for (const g of got) assert.ok(g.why === '' || ctx.InnerFiles.WHY[g.why] || g.why === 'null', g.path + ': ' + g.why);
   }
 });
+
+test('7z SFX: a 7z inside a ZIP the ZIP readers read before the analyser is a file of that ZIP, not what a stub opens', async () => {
+  const z = arc(FILES);
+  const p = prog(rnd(64, 4), z);
+  ctx.window.app = { _archiveBudget: new ctx.ArchiveBudget(), _decodeBudget: new ctx.CodecBudget() };
+  let f;
+  try {
+    f = await new ctx.PeRenderer().analyzeForSecurity(ab(p.bytes), 'setup.exe', { claims: [{ start: p.overlayAt, end: p.bytes.length, by: 'zip', label: 'a ZIP', path: 'x.zip' }] });
+  } finally { delete ctx.window.app; }
+  assert.equal(wrapper(f), null);
+  assert.equal(bySource(f, 'sevenz').length, 0);
+});

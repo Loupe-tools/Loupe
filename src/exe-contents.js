@@ -1456,7 +1456,13 @@ const ExeContents = (() => {
     // archive's own rows (encryption, a damaged file list) are said on the
     // program, as they were on the archive.
     let sfx = null;
-    const sfxHit = structural.find(x => x && x.kind === '7z-sfx');
+    let sfxHit = structural.find(x => x && x.kind === '7z-sfx');
+    // A 7z inside a ZIP the ZIP readers read before the analyser ran is a
+    // file of that ZIP, not what a 7-Zip stub opens.
+    if (sfxHit && sfxHit.payload && (h.claims || []).some(c => c && c.start <= sfxHit.payload.offset && sfxHit.payload.offset < c.end)) {
+      structural = structural.filter(x => x !== sfxHit);
+      sfxHit = null;
+    }
     if (sfxHit && typeof SevenZSfx !== 'undefined') {
       try {
         sfx = SevenZSfx.read(bytes, sfxHit, { findings });
