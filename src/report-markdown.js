@@ -84,7 +84,7 @@ const LoupeReportMarkdown = (() => {
       noFit: '(The evidence did not fit: call again with a larger max_chars, or read it by id with loupe_artifact.)',
       notListed: '; a line ending "not listed" says where: loupe_artifact with its id lists them.',
       notListedRoot: ': loupe_open lists them.',
-      open: 'The tools reach a file inside only by its id in this report: to analyse it on its own, extract it into an allowed folder and open that file.',
+      open: 'The tools analyse a file on its own only when it is a file under an allowed folder; they do not take files out of another.',
     },
     cli: {
       leftOut: 'For want of space; the JSON report (analyse without --markdown) has it, under these ids:',

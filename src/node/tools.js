@@ -582,8 +582,8 @@ const LoupeTools = (() => {
         description: 'Find where a string (or, with regex, a JavaScript regular expression) occurs in what Loupe holds '
           + 'for a file. `in` says where: "file" (default) is everything taken from the file: its text bodies (sources, '
           + 'decoded payloads, message and document text) and its names, indicator values and facts; "bodies" and '
-          + '"values" are either part; "findings" is Loupe\'s own finding text (rule descriptions), which is not the '
-          + 'file\'s; "all" is both. Each hit says which it is in and gives the id and the character offset, ready for '
+          + '"values" are either part; "findings" is Loupe\'s finding text: its sentences, which quote the file inside '
+          + 'code spans; "all" is both. Each hit says which it is in and gives the id and the character offset, ready for '
           + 'loupe_read or loupe_artifact; every hit is counted, several on one line too. The answer names the text it '
           + 'could not search (bodies the report cut or did not keep, files with no text body). Case-insensitive unless asked.',
         inputSchema: {
@@ -593,7 +593,7 @@ const LoupeTools = (() => {
             query: { type: 'string', minLength: 1, maxLength: 1000, description: 'What to find.' },
             regex: { type: 'boolean', default: false, description: 'Treat query as a JavaScript regular expression; ^ and $ match at the start and end of each line.' },
             case_sensitive: { type: 'boolean', default: false },
-            in: { type: 'string', enum: ['file', 'bodies', 'values', 'findings', 'all'], default: 'file', description: 'Where to look: "file" (bodies and values, the file\'s own data), "bodies", "values" (names, indicators, facts), "findings" (Loupe\'s finding text), "all".' },
+            in: { type: 'string', enum: ['file', 'bodies', 'values', 'findings', 'all'], default: 'file', description: 'Where to look: "file" (bodies and values, the file\'s own data), "bodies", "values" (names, indicators, facts), "findings" (Loupe\'s finding sentences, which quote the file inside code spans), "all".' },
             id: Object.assign(ID('Search only this artifact and what it holds; "/" (default) is the whole file.'), { default: '/' }),
             context: INT(0, 400, 60, 'Characters of context on each side of a hit.'),
             offset: INT(0, OFFSET_MAX, 0, 'Skip this many hits (for the next page).'),

@@ -188,14 +188,20 @@ const LoupeFiles = (() => {
   const LIST_COUNT = 1000000;
   function listFolder(real, q) {
     let dir;
-    try { dir = fs.opendirSync(real); } catch (e) { return 'Its entries cannot be read (' + (e && e.code ? e.code : 'error') + ').'; }
+    // Names as the disk has them (bytes): one that is not UTF-8 is shown
+    // with U+FFFD and cannot be given back as a path, and its line says so.
+    try { dir = fs.opendirSync(real, { encoding: 'buffer' }); } catch (e) { return 'Its entries cannot be read (' + (e && e.code ? e.code : 'error') + ').'; }
     const names = [];
     let total = 0;
     let more = false;
     try {
       for (let d = dir.readSync(); d; d = dir.readSync()) {
         total++;
-        if (names.length < LIST_READ) names.push({ name: d.name, link: d.isSymbolicLink(), dir: d.isDirectory(), file: d.isFile() });
+        if (names.length < LIST_READ) {
+          const raw = Buffer.isBuffer(d.name) ? d.name : Buffer.from(String(d.name));
+          const name = raw.toString('utf8');
+          names.push({ name, bad: !Buffer.from(name, 'utf8').equals(raw), link: d.isSymbolicLink(), dir: d.isDirectory(), file: d.isFile() });
+        }
         if (total >= LIST_COUNT) { more = true; break; }
       }
     } catch (_) {
@@ -210,7 +216,8 @@ const LoupeFiles = (() => {
     const lines = [];
     for (const x of names.slice(0, LIST_SHOWN)) {
       let what;
-      if (x.link) what = 'link, not followed';
+      if (x.bad) what = (x.dir ? 'folder' : x.file ? 'file' : x.link ? 'link' : 'entry') + ' whose name is not valid UTF-8: shown with U+FFFD, it cannot be opened by the name shown';
+      else if (x.link) what = 'link, not followed';
       else if (x.dir) what = 'folder';
       else if (x.file) {
         let size = null;

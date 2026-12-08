@@ -71,7 +71,10 @@ const PAGE_WORDS = /\b(Click|click the|Open it to|Copy report as JSON|There is n
 
 test('no answer asks the reader to use the page', { timeout: 300000 }, async () => {
   const deep = await text('loupe_open', { path: 'archives/recursive-example.zip' });
-  assert.match(deep, /not analysed \(Nested too deep .*extract it into an allowed folder and open that file/);
+  assert.match(deep, /not analysed \(Nested too deep .*The tools analyse a file on its own only when it is a file under an allowed folder; they do not take files out of another\./);
+  // What is so, not something to do: no answer tells the reader to write
+  // a file's members to disk.
+  assert.doesNotMatch(deep, /\bextract it\b/);
   for (const p of ['archives/recursive-example.zip', 'browser-extensions/example.crx', 'forensics/example-security.evtx']) {
     for (const [tool, args] of [['loupe_open', {}], ['loupe_artifact', { id: '/' }], ['loupe_summary', {}], ['loupe_summary', { max_chars: 2000 }]]) {
       const t = await text(tool, Object.assign({ path: p }, args));
@@ -564,4 +567,14 @@ test('a certificate directory that points at no certificate table does not switc
   const s = await madeText('loupe_artifact', 'signed.exe', signed, { id: '/', max_chars: 60000 });
   assert.doesNotMatch(s, /not a certificate table|High-entropy overlay/);
   assert.match(s, /Authenticode signature \(PKCS#7\)/);
+});
+
+test('a folder entry whose name is not UTF-8 says it cannot be opened by the name shown', { timeout: 120000 }, async () => {
+  const dir = path.join(madeDir(), 'odd');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(Buffer.concat([Buffer.from(dir + '/'), Buffer.from([0x62, 0x61, 0x64, 0xFF, 0x2E, 0x6A, 0x73])]), 'x');
+  fs.writeFileSync(path.join(dir, 'good.js'), 'x');
+  const r = (await madeTools.call('loupe_open', { path: 'odd' })).text;
+  assert.match(r, /- `bad\uFFFD\.js` — file whose name is not valid UTF-8: shown with U\+FFFD, it cannot be opened by the name shown/);
+  assert.match(r, /- `good\.js` — 1 B/);
 });
