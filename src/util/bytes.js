@@ -6,8 +6,10 @@
 // byte array, or a string of chars <= U+00FF) in `hay[from, to)`, -1 when
 // absent. Needles of 8+ bytes use Boyer-Moore-Horspool (probe every ~n
 // bytes); shorter ones jump between first-byte hits with the native
-// `TypedArray.indexOf`. Both are many times faster than a per-byte JS loop
-// on a large binary.
+// `TypedArray.indexOf`, on a view that ends where the range does (the
+// native search knows no end: on the whole array it would run to the end
+// of the file on every call, whatever `to` says). Both are many times
+// faster than a per-byte JS loop on a large binary.
 //
 // Pure, no dependencies; loads before every renderer.
 // ════════════════════════════════════════════════════════════════════════════
@@ -51,8 +53,10 @@ const LoupeBytes = {
       return -1;
     }
     const first = nd[0];
+    // The first byte is looked for in [i, last] only.
+    const view = last + 1 < hay.length && typeof hay.subarray === 'function' ? hay.subarray(0, last + 1) : hay;
     while (i <= last) {
-      i = hay.indexOf(first, i);
+      i = view.indexOf(first, i);
       if (i < 0 || i > last) return -1;
       let j = 1;
       while (j < n && hay[i + j] === nd[j]) j++;

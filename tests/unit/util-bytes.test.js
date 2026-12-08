@@ -31,6 +31,25 @@ test('indexOf matches a naive search, ranges included', () => {
   assert.equal(B.includes(Uint8Array.of(0x4C, 0x50, 0x69, 0x63), [0x50, 0x69]), true);
 });
 
+test('indexOf reads no byte past the end of its range, for every needle length', () => {
+  // An array that counts the bytes each native search may look at: from
+  // where it starts to the end of the array it is called on.
+  let looked = 0;
+  class Spy extends Uint8Array {
+    indexOf(v, from) { looked += this.length - (from | 0); return super.indexOf(v, from); }
+  }
+  const hay = new Spy(4 * 1024 * 1024);
+  hay.set([0x2F, 0x72], hay.length - 2);   // the needles' first bytes, at the very end
+  for (const needle of ['/r', '/rustc/', '/rustc/0', 'dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX']) {
+    looked = 0;
+    // 1,000 ranges of 64 bytes at the start of a 4 MiB array.
+    for (let k = 0; k < 1000; k++) assert.equal(B.indexOf(hay, needle, k * 64, k * 64 + 64), -1);
+    assert.ok(looked <= 1000 * 64, needle + ': ' + looked + ' bytes looked at for 64,000 in the ranges');
+  }
+  // The same marker found past the ranges when the range reaches it.
+  assert.equal(B.indexOf(hay, '/r', 0), hay.length - 2);
+});
+
 test('toLatin1 maps one byte to one char at every length', () => {
   for (const n of [0, 1, 4095, 4096, 4097, 20000]) {
     const b = new Uint8Array(n).map((_, i) => (i * 37) & 0xFF);
