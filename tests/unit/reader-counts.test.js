@@ -139,6 +139,9 @@ test('ppt: a record that runs past the end of its stream is said, in the analysi
   assert.deepEqual(v.s, [['first']]);
   assert.equal(v.cut.at, 13);
   assert.equal(v.cut.len, 0xFFFFFFFF);
+  // Encrypted, its records are not plain records: no claim of damage.
+  const enc = run(ctx, 'new PptBinaryRenderer().analyzeForSecurity(buf.buffer).incomplete || []', { buf: new Uint8Array(B.pptRecordPastStream(true)) });
+  assert.deepEqual(enc, []);
 });
 
 // ── Binary plist ─────────────────────────────────────────────────────────────
@@ -521,7 +524,7 @@ test('reg: warnings are told apart before the cap, the most severe kept, and the
 
 // ── E-mail ───────────────────────────────────────────────────────────────────
 
-const emlCtx = () => loadModules(['src/constants.js', 'src/inner-files.js', 'src/renderers/eml-renderer.js'],
+const emlCtx = () => loadModules(['src/constants.js', 'src/renderer-helpers.js', 'src/inner-files.js', 'src/renderers/eml-renderer.js'],
   { expose: ['EmlRenderer', 'PARSER_LIMITS'] });
 
 function emlParse(ctx, bytes) {
@@ -581,6 +584,20 @@ test('eml: an attachment past the listing caps is still rated by its name', () =
   const plain = run(ctx, `new EmlRenderer()._parse(new TextDecoder().decode(buf)).riskyNotListed`,
     { buf: new Uint8Array(B.emlCapThenProgram(2_000, 'notes.txt')) });
   assert.deepEqual(plain, []);
+});
+
+test('eml: rows for names past the listing cap stop where the rows about names reach EML_MAX_MEMBERS; the tier holds', async () => {
+  const ctx = emlCtx();
+  const analyse = (bytes) => vm.runInContext(`(async () => { const f = await new EmlRenderer().analyzeForSecurity(buf.buffer);
+    return JSON.stringify({ risk: f.risk, att: f.externalRefs.filter(r => r.type === IOC.ATTACHMENT).length,
+      noted: f.externalRefs.filter(r => r.type === IOC.ATTACHMENT && /Not listed/.test(r.note || '')).length }); })()`,
+  Object.assign(ctx, { buf: new Uint8Array(bytes), IOC: vm.runInContext('IOC', ctx) }), { timeout: LIMIT_MS });
+  // 5,000 scripts: 2,000 listed, 3,000 rated by name with no row of their own.
+  const many = JSON.parse(await analyse(B.emlAttachments(5_000)));
+  assert.deepEqual(many, { risk: 'high', att: 2_000, noted: 0 });
+  // 2,000 text files, then a program: its row says it was not listed.
+  const one = JSON.parse(await analyse(B.emlCapThenProgram(2_000, 'update.exe')));
+  assert.deepEqual(one, { risk: 'high', att: 1, noted: 1 });
 });
 
 test('eml: attachments are kept within INNER_MAX_BYTES decoded; past it listed, not decoded', () => {

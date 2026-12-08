@@ -30,6 +30,7 @@ class PptBinaryRenderer {
       const sec = OleObjects.renderSection(this._ole, wrap);
       if (sec) wrap.appendChild(sec);
       slides = this._extract(cfb);
+      if (PptBinaryRenderer._encrypted(cfb)) this._textCut = null;
     } catch (e) {
       const b = document.createElement('div'); b.className = 'error-box';
       const h = document.createElement('h3'); h.textContent = 'Failed to parse .ppt';
@@ -163,6 +164,10 @@ class PptBinaryRenderer {
         }
       }
       this._ole = objs;
+      // An encrypted presentation's records are not plain records: a
+      // length past the stream there is not damage (what an encrypted
+      // file holds is said elsewhere).
+      if (PptBinaryRenderer._encrypted(cfb)) stg.cut = null;
       PptBinaryRenderer._noteStorages(f, stg);
       const pieces = OleObjects.apply(f, objs);
       const aug = ContainerYara.buffer(buffer, f.modules.map(m => m.source).concat(pieces));
@@ -189,6 +194,15 @@ class PptBinaryRenderer {
 
     // Pattern detection is handled entirely by YARA (auto-scan on file load)
     return f;
+  }
+
+  // Whether the presentation is encrypted ([MS-PPT] 2.3.2: the Current
+  // User stream's CurrentUserAtom says so in its headerToken, 0xF3D1C4DF;
+  // an EncryptedSummary stream goes with it).
+  static _encrypted(cfb) {
+    if (cfb.streams.has('encryptedsummary')) return true;
+    const cu = cfb.streams.get('current user');
+    return !!cu && cu.length >= 16 && ((cu[12] | (cu[13] << 8) | (cu[14] << 16) | (cu[15] << 24)) >>> 0) === 0xF3D1C4DF;
   }
 
   // What the walk over the PowerPoint Document stream did not read

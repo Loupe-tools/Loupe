@@ -404,10 +404,13 @@ function pptJunkThenStorage(junk) {
   return cfb({ 'Current User': Buffer.alloc(32), 'PowerPoint Document': cat(recs) });
 }
 // A text atom, a record whose length runs past the stream, a text atom
-// after it.
-function pptRecordPastStream() {
+// after it. `encrypted`: the Current User stream says the presentation is
+// encrypted (its headerToken), so its records are not plain records.
+function pptRecordPastStream(encrypted) {
   const doc = cat([pptRecord(0, 0x0FA8, ascii('first')), pptRecord(0, 0x1234, Buffer.alloc(0), 0xFFFFFFFF), pptRecord(0, 0x0FA8, ascii('after'))]);
-  return cfb({ 'Current User': Buffer.alloc(32), 'PowerPoint Document': doc });
+  const cu = Buffer.alloc(32);
+  cu.writeUInt32LE(encrypted ? 0xF3D1C4DF : 0xE391C05F, 12);
+  return cfb({ 'Current User': cu, 'PowerPoint Document': doc });
 }
 // A ZIP and a stored member, an e-mail and an attachment: a hostile file
 // carried by another.

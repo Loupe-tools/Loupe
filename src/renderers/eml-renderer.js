@@ -520,9 +520,17 @@ class EmlRenderer {
       // ── 4a. RLO / bidi override in filenames and subject (T2.7) ────────
       // The attachments listed, and those past the listing caps whose
       // names rate the message (`email.riskyNotListed`: names only, no
-      // bytes): a cap on what is listed does not lower the verdict.
+      // bytes): a cap on what is listed does not lower the verdict. A row
+      // is pushed for one not listed while the rows about attachment
+      // names stay within EML_MAX_MEMBERS (past that, the rows already
+      // there rate the message as high); the readLimits row counts them.
       const named = email.attachments.concat(email.riskyNotListed || []);
-      const unlistedNote = (att) => att.unlisted ? { note: 'Not listed or analysed (past the attachments listed); rated by its name' } : {};
+      let nameRows = 0;
+      const nameRow = (att, row) => {
+        if (att.unlisted && nameRows >= PARSER_LIMITS.EML_MAX_MEMBERS) return;
+        nameRows++;
+        pushIOC(f, att.unlisted ? Object.assign(row, { note: 'Not listed or analysed (past the attachments listed); rated by its name' }) : row);
+      };
       {
         const bidiRE = EmlRenderer.BIDI_RE;
         if (email.subject && bidiRE.test(email.subject)) {
@@ -535,11 +543,11 @@ class EmlRenderer {
         }
         for (const att of named) {
           if (att.filename && bidiRE.test(att.filename)) {
-            pushIOC(f, Object.assign({
+            nameRow(att, {
               type: IOC.PATTERN,
               url: `Bidirectional text override in attachment filename "${att.filename.slice(0, 80)}" — possible extension spoofing (T1036.002)`,
               severity: 'critical',
-            bucket: 'externalRefs' }, unlistedNote(att)));
+            bucket: 'externalRefs' });
             escalateRisk(f, 'high');
           }
         }
@@ -574,11 +582,11 @@ class EmlRenderer {
       const qrPromises = [];
       for (const att of named) {
         if (dangerExts.test(att.filename)) {
-          pushIOC(f, Object.assign({
+          nameRow(att, {
             type: IOC.ATTACHMENT,
             url: att.filename,
             severity: 'high',
-          bucket: 'externalRefs' }, unlistedNote(att)));
+          bucket: 'externalRefs' });
           escalateRisk(f, 'high');
         }
 
