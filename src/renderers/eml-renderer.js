@@ -678,11 +678,7 @@ class EmlRenderer {
       if (email.unterminated) {
         analysisIncomplete(f, 'the message is cut short: its last part has no closing boundary', 'an attachment in it may be incomplete', 'medium');
       }
-      const limits = EmlRenderer.readLimits(email);
-      const notRead = limits.filter(l => l.severity === 'medium').map(l => l.text);
-      const notListed = limits.filter(l => l.severity !== 'medium').map(l => l.text);
-      if (notRead.length) analysisIncomplete(f, 'the message was read only in part: the MIME walk stopped at its budget', notRead.join('; '), 'medium');
-      if (notListed.length) analysisIncomplete(f, 'the message was listed only in part', notListed.join('; '), 'info');
+      for (const l of EmlRenderer.readLimits(email)) analysisIncomplete(f, l.what, l.text, l.severity);
 
     } catch (e) {
       analysisIncomplete(f, 'the message could not be read in full', (e && e.message) || String(e), 'medium');
@@ -913,8 +909,8 @@ class EmlRenderer {
     return decoded;
   }
 
-  // What the walk did not read or list, one { severity, text } per kind
-  // (empty when it read and listed everything). A body not opened is
+  // What the walk did not read or list, one { severity, what, text } per
+  // kind (empty when it read and listed everything). A body not opened is
   // medium (what it holds was not read); a cap on what is listed is info
   // (what is not listed was checked all the same).
   static readLimits(email) {
@@ -924,11 +920,16 @@ class EmlRenderer {
     const MAX = n(PARSER_LIMITS.EML_MAX_MEMBERS);
     const out = [];
     const was = (k, one, many) => k === 1 ? one : many;
-    if (r.notOpened) out.push({ severity: 'medium', text: `the MIME walk scans up to ${n(r.scanMax)} characters (each level of nesting scans its part again); ${n(r.notOpened)} nested multipart ${was(r.notOpened, 'body', 'bodies')} of ${n(r.notOpenedChars)} characters in all past that ${was(r.notOpened, 'was', 'were')} not read` });
-    if (r.notListed) out.push({ severity: 'info', text: `attachments that hold bytes are listed up to ${MAX}; ${n(r.notListed)} more ${was(r.notListed, 'was', 'were')} not listed or analysed, but each was checked as a listed one is (its name; a winmail.dat, the names inside it)` });
-    if (r.emptyNotListed) out.push({ severity: 'info', text: `attachments with no bytes are listed up to ${MAX}; ${n(r.emptyNotListed)} more ${was(r.emptyNotListed, 'was', 'were')} not listed, but each was checked by its name` });
-    if (r.notDecoded) out.push({ severity: 'info', text: `attachments are decoded up to ${n(PARSER_LIMITS.INNER_MAX_BYTES / (1024 * 1024))} MiB in all; ${n(r.notDecoded)} more ${was(r.notDecoded, 'is', 'are')} listed but not decoded` });
-    if (r.unrowed) out.push({ severity: 'info', text: `rows about attachments stop at ${MAX} of each kind; ${n(r.unrowed)} more ${was(r.unrowed, 'attachment rates', 'attachments rate')} the message the same way without a row of its own` });
+    if (r.notOpened) out.push({ severity: 'medium', what: 'the message was read only in part: the MIME walk stopped at its budget',
+      text: `${n(r.notOpened)} nested multipart ${was(r.notOpened, 'body', 'bodies')} of ${n(r.notOpenedChars)} characters ${was(r.notOpened, 'was', 'were')} not read; the walk scans up to ${n(r.scanMax)} characters, and each level of nesting scans its part again` });
+    if (r.notListed) out.push({ severity: 'info', what: 'the attachments were listed only in part',
+      text: `attachments that hold bytes are listed up to ${MAX}; ${n(r.notListed)} more ${was(r.notListed, 'was', 'were')} not listed or analysed, but each was checked as a listed one is (its name; a winmail.dat, the names inside it)` });
+    if (r.emptyNotListed) out.push({ severity: 'info', what: 'the attachments with no bytes were listed only in part',
+      text: `attachments with no bytes are listed up to ${MAX}; ${n(r.emptyNotListed)} more ${was(r.emptyNotListed, 'was', 'were')} not listed, but each was checked by its name` });
+    if (r.notDecoded) out.push({ severity: 'info', what: 'the attachments were decoded only in part',
+      text: `attachments are decoded up to ${n(PARSER_LIMITS.INNER_MAX_BYTES / (1024 * 1024))} MiB in all; ${n(r.notDecoded)} more ${was(r.notDecoded, 'is', 'are')} listed but not decoded` });
+    if (r.unrowed) out.push({ severity: 'info', what: 'the rows about attachments were listed only in part',
+      text: `rows about attachments stop at ${MAX} of each kind; ${n(r.unrowed)} more ${was(r.unrowed, 'attachment rates', 'attachments rate')} the message the same way without a row of its own` });
     return out;
   }
 
