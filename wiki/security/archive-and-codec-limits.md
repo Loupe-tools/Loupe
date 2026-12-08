@@ -79,6 +79,7 @@ A 7z archive usually stores its list of files compressed, so Loupe decodes the l
 - A folder over one of the first three limits is not unpacked: its files are listed as such.
 - Every byte decoded counts against the decode budget, including bytes decoded only to reach a file.
 - A read also stops at the contents scan's time limits (`INNER_FILE_MS`, `INNER_TIME_MS`).
+- A packed stream that goes on past where its compressed data ends is flagged, as 7-Zip flags it: Loupe does not read those bytes.
 
 ## 7-Zip self-extractors
 
@@ -93,6 +94,7 @@ A 7-Zip self-extracting program carries a 7z archive and often a configuration b
 
 - The archive's files are bounded by the 7z limits above and the archive budget, not by the cap on files a program lists.
 - A block the stub would refuse is named in the facts with the reason, not read.
+- The archive unpacked is the one the stub opens: the first, from the file's start, whose header checks out, even inside the program's image.
 
 ## RAR 5 listing
 

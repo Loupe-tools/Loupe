@@ -42,6 +42,9 @@ Bytes a packer's reader did not read are not lost: they are listed like any othe
 - **Where each one is**: a table in the card with each file's offset, size and what it is (a format, text, or data with its entropy).
 - **Files from a packer or runtime** are in that reader's own card.
 - **A 7-Zip self-extractor's** files and configuration block are in the **📦 Files inside** card. The block's settings, such as the program it runs once unpacked, are in its facts and on the **🧰 Wrapper** card.
+- **The self-extractor's archive** is the one 7-Zip's stub would open. Any other archive the program carries is a file inside it of its own.
+- **"Runs after unpacking"** shows what 7-Zip's stub would run, and nothing when the stub would refuse the block.
+- **Bytes of that archive no decoder reads** are listed like other bytes the program carries, and the **🧰 Wrapper** card says it was unpacked only in part. Bytes past the end of compressed data are flagged once that data is decoded.
 - **The resource table** of a PE keeps its own click-to-open rows.
 - **The report** names every file under the program, where it came from, and what was not listed.
 
