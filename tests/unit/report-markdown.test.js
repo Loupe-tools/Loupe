@@ -399,7 +399,7 @@ test('each reader is told what it can do: the page, the MCP tools, the command l
   for (const reader of ['tools', 'cli']) {
     const md = MD.render(r, { reader });
     assert.doesNotMatch(md, /Open it to|Copy report as JSON/, reader);
-    assert.match(md, /extract it/, reader);
+    assert.match(md, reader === 'tools' ? /they do not take files out of another/ : /extract it/, reader);
     const tiny = MD.render(email(), { reader, budget: 1500 });
     assert.doesNotMatch(tiny, /Copy report as JSON/, reader);
   }
