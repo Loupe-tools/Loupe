@@ -62,6 +62,11 @@ const NodeRealm = (() => {
   // `scope.postMessage`.
   function workerClass(workers, blobs, threads) {
     return class LoupeNodeWorker {
+      // Whether the bundle `name` runs on the calling thread (not in a
+      // thread of its own): handing it a copy of a large buffer then only
+      // costs memory (src/hashes.js hashes a large file in place instead).
+      static sharesThread(name) { return !(threads && typeof threads[name] === 'function'); }
+
       constructor(url) {
         const blob = blobs.get(String(url));
         if (!blob) throw new Error('Worker: unknown script URL');

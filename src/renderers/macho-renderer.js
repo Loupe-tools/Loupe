@@ -1293,7 +1293,8 @@ class MachoRenderer {
             const MACHO_PACKER_SECTIONS = {
               '__XHDR': 'UPX',
             };
-            const hit = (mo.sections || []).find(s => s && MACHO_PACKER_SECTIONS[s.sectname]);
+            // A name from the file: the table's own keys only.
+            const hit = (mo.sections || []).find(s => s && Object.prototype.hasOwnProperty.call(MACHO_PACKER_SECTIONS, s.sectname));
             if (hit) {
               packerInfo = {
                 label: MACHO_PACKER_SECTIONS[hit.sectname],
@@ -1443,6 +1444,15 @@ class MachoRenderer {
           for (const c of PythonView.sections(py, this, { members: pyMembers })) wrap.appendChild(c);
         }
       }
+
+      // ── Which wrapper it is (src/renderers/exe-wrappers-view.js) ──
+      try {
+        const info = this._findings && this._findings.exeInfo;
+        if (info && typeof ExeWrappersView !== 'undefined') {
+          const card = ExeWrappersView.section(info.wrappers, this);
+          if (card) wrap.appendChild(card);
+        }
+      } catch (_) { /* the card shows the analysis; the report says the same */ }
 
       // ── What it carries past its image ──────────────────────────────
       // (src/exe-contents.js, src/renderers/exe-contents-view.js)

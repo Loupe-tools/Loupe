@@ -263,12 +263,6 @@ const ReportFacts = (() => {
         out.script({ label: 'AutoHotkey script', name: null, lang: 'ahk', text: p.autoHotkeyScript.replace(/\r\n?/g, '\n') });
       }
     }
-    if (p.installerType) {
-      out.fields('pe.installer', 'Installer', [
-        ['Type', p.installerType], ['Version', p.installerVersion],
-        ['Note', 'the payload is an archive in the PE overlay; Loupe does not unpack it'],
-      ]);
-    }
     goBuild(out, p);
   }
 
@@ -424,6 +418,36 @@ const ReportFacts = (() => {
     out.list('autoit.directives', 'Directives', arr(m.directives), { keys: 'file' });
     out.list('autoit.functions', 'Functions defined', arr(m.functions), { detail: true, keys: 'file' });
     out.table('autoit.calls', 'Built-in functions called', ['Function', 'Calls'], arr(m.calls).map(([k, n]) => [str(k), n]), { detail: true });
+  }
+
+  // Which wrapper a program is (`exeInfo.wrappers`, src/exe-wrappers.js):
+  // one group per wrapper — its kind, version, the evidence, where its
+  // payload is, whether it was unpacked and why; a kind another reader
+  // reads points at that reader's group. A program over its size limit
+  // (`exeInfo.overLimit`): what was read of it.
+  function wrappers(out, f) {
+    const x = f.exeInfo;
+    if (!x) return;
+    const o = x.overLimit;
+    if (o) {
+      out.fields('exe.overLimit', 'Over the size limit', [
+        ['Format', o.label], ['Size', o.size], ['Limit', o.cap],
+        ['Read', 'its headers and its wrapper, from a bounded slice; the rest was not analysed'],
+        ['Not looked for', arr(o.notLookedFor).length ? join(o.notLookedFor, ', ') : null],
+        ['Machine', o.machine], ['Sections', o.sections], ['Entry point', o.entry != null ? hx(o.entry) : null],
+      ]);
+    }
+    for (const w of arr(x.wrappers)) {
+      if (!w) continue;
+      const p = w.payload;
+      out.fields('wrapper', 'Wrapper: ' + str(w.label), [
+        ['Kind', str(w.kind)], ['Family', str(w.family)], ['Version', str(w.version)],
+        ['Evidence', join(w.evidence, '; ')],
+        ['Payload', p ? (p.method ? p.method + ', ' : '') + p.size + ' bytes at byte ' + p.offset : null],
+        ['Unpacked', str(w.unpacked)], ['Why', str(w.why)],
+        ['Facts', w.factsTitle ? 'see ' + w.factsTitle : null],
+      ].concat(arr(w.info).map(([k, v]) => [str(k), str(v)])));
+    }
   }
 
   // What a PE / ELF / Mach-O carries (`exeInfo.contents`,
@@ -886,7 +910,7 @@ const ReportFacts = (() => {
   }
 
   const PRODUCERS = Object.freeze([
-    triage, pe, dotnet, elf, macho, pythonPacked, autoit, exeContents, pyc, mitre, autoExec, x509, jar, clickOnce, msix, browserExt, msi, html, hta,
+    triage, pe, dotnet, elf, macho, pythonPacked, autoit, wrappers, exeContents, pyc, mitre, autoExec, x509, jar, clickOnce, msix, browserExt, msi, html, hta,
     relabel, mof, xslt, scf, libraryMs, wasm, pcap, recorded,
   ]);
 

@@ -40,6 +40,7 @@ const ctx = loadModules([
   'src/inner-files.js',
   'src/renderers/x509-renderer.js',
   'src/renderers/go-binary.js',
+  'src/exe-wrappers.js',
   'src/renderers/pe-renderer.js',
   'src/renderers/elf-renderer.js',
   'src/renderers/macho-renderer.js',

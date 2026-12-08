@@ -147,6 +147,87 @@ function _md5Bytes(data) {
   return hex(a0) + hex(b0) + hex(c0) + hex(d0);
 }
 
+// ── SHA-1 / SHA-256 in place ─────────────────────────────────────────────────
+// For a buffer too large to copy: `crypto.subtle.digest` copies its input
+// (Node copies it for each digest), so a large file hashed with it is held
+// twice or more. These read full blocks straight from `data` and copy only
+// the padded tail, as `_md5Bytes` does (~180 MB/s for SHA-256 in V8).
+function _shaTail(data, full) {
+  const n = data.length, rest = n - full;
+  const tail = new Uint8Array(rest < 56 ? 64 : 128);
+  tail.set(data.subarray(full));
+  tail[rest] = 0x80;
+  // Message length in bits, 64-bit big-endian.
+  const hi = Math.floor(n / 0x20000000) >>> 0, lo = (n * 8) >>> 0;
+  const L = tail.length;
+  tail[L - 8] = hi >>> 24; tail[L - 7] = (hi >>> 16) & 0xFF; tail[L - 6] = (hi >>> 8) & 0xFF; tail[L - 5] = hi & 0xFF;
+  tail[L - 4] = lo >>> 24; tail[L - 3] = (lo >>> 16) & 0xFF; tail[L - 2] = (lo >>> 8) & 0xFF; tail[L - 1] = lo & 0xFF;
+  return tail;
+}
+const _hexWords = (H) => { let s = ''; for (let i = 0; i < H.length; i++) s += (H[i] >>> 0).toString(16).padStart(8, '0'); return s; };
+const _K256 = new Int32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+function _sha256Bytes(data) {
+  const H = new Int32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
+  const W = new Int32Array(64);
+  const blocks = (src, from, to) => {
+    for (let p = from; p < to; p += 64) {
+      for (let i = 0; i < 16; i++) { const q = p + 4 * i; W[i] = (src[q] << 24) | (src[q + 1] << 16) | (src[q + 2] << 8) | src[q + 3]; }
+      for (let i = 16; i < 64; i++) {
+        const w15 = W[i - 15], w2 = W[i - 2];
+        const s0 = ((w15 >>> 7) | (w15 << 25)) ^ ((w15 >>> 18) | (w15 << 14)) ^ (w15 >>> 3);
+        const s1 = ((w2 >>> 17) | (w2 << 15)) ^ ((w2 >>> 19) | (w2 << 13)) ^ (w2 >>> 10);
+        W[i] = (W[i - 16] + s0 + W[i - 7] + s1) | 0;
+      }
+      let a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+      for (let i = 0; i < 64; i++) {
+        const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+        const t1 = (h + S1 + ((e & f) ^ (~e & g)) + _K256[i] + W[i]) | 0;
+        const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+        const t2 = (S0 + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+        h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+      }
+      H[0] = (H[0] + a) | 0; H[1] = (H[1] + b) | 0; H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0;
+      H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0;
+    }
+  };
+  const full = data.length - (data.length % 64);
+  blocks(data, 0, full);
+  const tail = _shaTail(data, full);
+  blocks(tail, 0, tail.length);
+  return _hexWords(H);
+}
+function _sha1Bytes(data) {
+  const H = new Int32Array([0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0]);
+  const W = new Int32Array(80);
+  const blocks = (src, from, to) => {
+    for (let p = from; p < to; p += 64) {
+      for (let i = 0; i < 16; i++) { const q = p + 4 * i; W[i] = (src[q] << 24) | (src[q + 1] << 16) | (src[q + 2] << 8) | src[q + 3]; }
+      for (let i = 16; i < 80; i++) { const x = W[i - 3] ^ W[i - 8] ^ W[i - 14] ^ W[i - 16]; W[i] = (x << 1) | (x >>> 31); }
+      let a = H[0], b = H[1], c = H[2], d = H[3], e = H[4];
+      for (let i = 0; i < 80; i++) {
+        const f = i < 20 ? ((b & c) | (~b & d)) + 0x5A827999 : i < 40 ? (b ^ c ^ d) + 0x6ED9EBA1 : i < 60 ? ((b & c) | (b & d) | (c & d)) - 0x70E44324 : (b ^ c ^ d) - 0x359D3E2A;
+        const t = (((a << 5) | (a >>> 27)) + f + e + W[i]) | 0;
+        e = d; d = c; c = (b << 30) | (b >>> 2); b = a; a = t;
+      }
+      H[0] = (H[0] + a) | 0; H[1] = (H[1] + b) | 0; H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0; H[4] = (H[4] + e) | 0;
+    }
+  };
+  const full = data.length - (data.length % 64);
+  blocks(data, 0, full);
+  const tail = _shaTail(data, full);
+  blocks(tail, 0, tail.length);
+  return _hexWords(H);
+}
+
 /** MD5 of a Uint8Array or ASCII-safe string. */
 function md5(input) {
   if (input == null) return null;
@@ -271,6 +352,9 @@ function _hashInWorker(u8, opts) {
   const wm = (typeof window !== 'undefined') ? window.WorkerManager : null;
   if (u8.byteLength < HASH_WORKER_MIN_BYTES || !wm || typeof wm.runHash !== 'function'
       || !(wm.workersAvailable && wm.workersAvailable())) return null;
+  // A worker on this same thread (the Node build) would only add a copy:
+  // a large file is hashed in place instead (`_fileDigestsMain`).
+  if (u8.byteLength >= HASH_IN_PLACE_MIN_BYTES && typeof globalThis.Worker === 'function' && typeof globalThis.Worker.sharesThread === 'function' && globalThis.Worker.sharesThread('hash')) return null;
   const run = () => {
     const copy = u8.slice().buffer;
     return wm.runHash(copy, opts);
@@ -284,7 +368,14 @@ function _isSuperseded(err) {
   return !!(err && err.message === 'superseded');
 }
 
+// From this size a file is hashed in place (`_sha1Bytes`, `_sha256Bytes`):
+// `crypto.subtle.digest` would copy it once per digest.
+const HASH_IN_PLACE_MIN_BYTES = 64 * 1024 * 1024;
+
 function _fileDigestsMain(u8) {
+  if (u8.byteLength >= HASH_IN_PLACE_MIN_BYTES) {
+    return new Promise(r => setTimeout(r, 0)).then(() => ({ md5: _md5Bytes(u8), sha1: _sha1Bytes(u8), sha256: _sha256Bytes(u8) }));
+  }
   return Promise.all([
     crypto.subtle.digest('SHA-1', u8),
     crypto.subtle.digest('SHA-256', u8),

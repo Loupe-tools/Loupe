@@ -48,7 +48,7 @@ const ctx = loadModules([
   'src/inner-files.js', 'src/file-format.js', 'src/renderer-registry.js', 'src/renderers/go-binary.js',
   'vendor/pako.min.js', 'src/decompressor.js', 'src/util/cipher.js', 'src/renderers/python-marshal.js', 'src/renderers/python-packed.js',
   'src/renderers/autoit-script.js', 'src/renderers/dotnet-metadata.js', 'src/renderers/dotnet-resources.js', 'src/renderers/dotnet-assembly.js',
-  'src/exe-contents.js', 'src/renderers/pe-renderer.js', 'src/renderers/elf-renderer.js', 'src/renderers/macho-renderer.js',
+  'src/exe-wrappers.js', 'src/exe-contents.js', 'src/renderers/pe-renderer.js', 'src/renderers/elf-renderer.js', 'src/renderers/macho-renderer.js',
   'src/zip-recover.js', 'src/render-route.js', 'src/verdict.js',
 ], { expose: ['PeRenderer', 'ElfRenderer', 'MachoRenderer', 'ExeContents', 'PARSER_LIMITS', 'InnerFiles', 'RenderRoute', 'Verdict'] });
 const { PeRenderer, ElfRenderer, MachoRenderer, ExeContents, PARSER_LIMITS: L, RenderRoute, Verdict } = ctx;

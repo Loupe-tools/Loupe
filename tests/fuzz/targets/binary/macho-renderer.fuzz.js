@@ -50,6 +50,7 @@ const fuzz = defineFuzzTarget({
     'src/renderers/python-marshal.js',
     'src/renderers/python-packed.js',
     'src/renderers/go-binary.js',
+    'src/exe-wrappers.js',
     'src/renderers/macho-renderer.js',
   ],
   expose: ['IOC', 'MachoRenderer'],

@@ -4,7 +4,7 @@
 
 Parser Limits, in 6 pages: [Parser limits](parser-limits.md) · [Contents scan, report and tools](scan-and-tool-limits.md) · [Archive and codec limits](archive-and-codec-limits.md) · **Limits on what is read from programs** · [Readers on the page's thread](page-thread-reader-limits.md) · [Script evaluator limits](script-evaluator-limits.md)
 
-A hostile program claims billions of items, unpacks to gigabytes, or puts decoys in front of its real code. These limits bound Loupe's readers of Java archives, of .NET, Python, AutoIt and Go programs, and of the files a program carries.
+A hostile program claims billions of items, unpacks to gigabytes, or puts decoys in front of its real code. These limits bound Loupe's readers of Java archives, of .NET, Python, AutoIt and Go programs, of the files a program carries, and of which wrapper it is.
 
 - What each reader shows: [Java archives and class files](../features/java.md), [.NET, Python, AutoIt and Go programs](../features/dotnet-python-autoit-go.md).
 - Constants are in `PARSER_LIMITS` (`src/constants.js`) unless a file is named.
@@ -148,6 +148,22 @@ Unpacking the script and writing it as text:
 | `GO_FIELD_MAX` | 2,048 characters | One path, version, checksum or setting |
 
 - Of other build-info headers in the program, the first 8 are named, each with at most 64 KiB of module text parsed.
+
+## Which wrapper a program is
+
+Which wrapper a program is (`src/exe-wrappers.js`) is read from fixed places: the start of the overlay, a named section, a resource, the file's last bytes, the entry point. Its constants are in that file.
+
+| Constant | Value | What it bounds |
+|---|---|---|
+| `MAX_HITS` | 64 | Places a marker is looked at in the data sections, in one pass over them |
+| `NSIS_BLOCKS` | 4,096 | Blocks of an NSIS payload walked for a stored 7z archive |
+| `SFX_CONFIG_END` | 1 MiB | Where a 7-Zip self-extractor's configuration must end, as its stub reads it |
+| `SEVENZ_NEXT_MAX` | 64 MiB | A 7z archive's next header, checked by its CRC |
+| `SEVENZ_NAMES` | 4,096 | Names read from that 7z file list, within its own caps |
+
+- Every offset and size is checked against the file. A field that does not land names nothing, and a payload is never shown past the file.
+- The cost is one pass over the file per marker, whatever the section table claims.
+- Its rows are `info`.
 
 ## The files a program carries
 

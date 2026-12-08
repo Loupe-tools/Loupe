@@ -306,7 +306,7 @@ class SevenZRenderer {
     if (reader.hasEncryption) out.hasEncryption = true;
     out.filesDeclared = reader.numFiles;
     if (reader.capped) out.entriesCapped = true;
-    const agg = (typeof window !== 'undefined' && window.app) ? window.app._archiveBudget : null;
+    const agg = (typeof window !== 'undefined' && window.app && !this._detached) ? window.app._archiveBudget : null;
     if (agg) {
       if (out._capByBudget && reader.capped) out.aggExhausted = true;
       if (out.files.length) agg.consume(out.files.length, 0);
@@ -329,6 +329,7 @@ class SevenZRenderer {
   /** How many entries to make: the per-archive cap, within what the load's
    *  archive budget has left. */
   _entryCap(out) {
+    if (this._detached) return Math.min(PARSER_LIMITS.MAX_ENTRIES, this._detached.max);
     const agg = (typeof window !== 'undefined' && window.app) ? window.app._archiveBudget : null;
     let cap = PARSER_LIMITS.MAX_ENTRIES;
     if (agg) {
@@ -395,7 +396,7 @@ class SevenZRenderer {
     if (names.includes('AES')) out.hasEncryption = true;
     if (!this._headerBudget) {
       const app = (typeof window !== 'undefined' && window.app) ? window.app : null;
-      const load = app && app._decodeBudget ? app._decodeBudget : null;
+      const load = this._detached ? this._detached.decodeBudget : app && app._decodeBudget ? app._decodeBudget : null;
       this._headerBudget = {
         load,
         budget: new CodecBudget(CAP, { parent: load, label: 'the file list' }),
@@ -689,6 +690,20 @@ class SevenZRenderer {
   /** The limits the file list is read under (PARSER_LIMITS; replaced by
    *  tests that lower them). */
   static limits() { return PARSER_LIMITS; }
+
+  /** The paths in the file list of a 7z archive that starts at the start
+   *  of `bytes`, at most `opts.max` of them, read as `_parse` reads them
+   *  within the file list's own caps, detached from the load's archive
+   *  budget (nothing is listed for the contents scan); its decode is
+   *  charged to `opts.decodeBudget` when given. For a program's wrapper
+   *  identification (src/exe-wrappers.js). Throws when the archive cannot
+   *  be read at all. */
+  static names(bytes, opts) {
+    const r = new SevenZRenderer();
+    r._detached = { max: Math.max(1, (opts && opts.max) || 4096), decodeBudget: (opts && opts.decodeBudget) || null };
+    const parsed = r._parse(bytes);
+    return parsed.files.map(f => String(f.path || ''));
+  }
 
   /** The files of a 7z archive that starts at the start of `bytes` (a
    *  subarray of a larger buffer for one after a program's stub): its
