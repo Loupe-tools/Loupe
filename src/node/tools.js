@@ -871,7 +871,10 @@ const LoupeTools = (() => {
           const spec = {
             query, columns: Array.isArray(args.columns) && args.columns.length ? args.columns : null,
             countBy: args.count_by == null ? null : args.count_by, sort: args.sort == null ? null : args.sort,
-            row: args.row == null ? null : args.row, offset, limit: args.limit || 20, maxChars: max,
+            row: args.row == null ? null : args.row, offset, limit: args.limit || 20,
+            // What the cells may take: the answer less its head (the file's
+            // name and path, a note) and its lines about what was left out.
+            maxChars: Math.max(1000, max - NOTE.length - 2 * loc.display.length - 900),
           };
           let got;
           try {
@@ -894,6 +897,12 @@ const LoupeTools = (() => {
           if (r.notRows) {
             throw new ToolError('Loupe does not read ' + name + ' as rows: its bytes are not one of ' + ROWS_KINDS
               + '. loupe_open gives its report.');
+          }
+          if (r.tooBig) {
+            throw new ToolError(name + ' is ' + kindOf(r.kind) + ' in its wrapped form: one JSON document of ' + LoupeFiles.mb(r.tooBig.bytes)
+              + ' with ' + num(r.tooBig.nodes) + ' objects and arrays, read whole before its rows. That would take about '
+              + LoupeFiles.mb(r.tooBig.cost) + ' of memory, past the ' + LoupeFiles.mb(r.tooBig.most) + ' this server gives it (half of '
+              + '--memory-mb). The same records one a line (JSON lines) are read without that.');
           }
           if (r.empty) {
             throw new ToolError(r.kind === 'sqlite' || r.kind === 'db'
@@ -926,8 +935,8 @@ const LoupeTools = (() => {
           const label = r.label && ['sqlite', 'db', 'zeek'].includes(r.kind) ? ' (' + code(r.label, { max: 80 }) + ')' : '';
           const what = '**Rows** of ' + name + ': ' + kindOf(r.kind) + label + ', ' + P.plural(r.rowCount, 'row') + ', '
             + P.plural(r.colCount, 'column') + '.'
-            + (r.truncated ? ' **Cut:** the file holds about ' + num(r.originalRowCount) + ' rows; Loupe reads the first '
-              + num(r.rowCount) + ' (the Timeline\'s limit), and only those can be queried here.' : '');
+            + (r.truncated ? ' **Cut:** the file holds ' + (r.originalRowCount > r.rowCount ? 'about ' + num(r.originalRowCount) : 'more')
+              + ' rows; Loupe reads the first ' + num(r.rowCount) + ' (the Timeline\'s limit), and only those can be queried here.' : '');
           const span = r.time ? (r.time.min != null ? 'from ' + timeText(r.time.min, r.time.numeric) + ' to ' + timeText(r.time.max, r.time.numeric)
             : 'no cell of it reads as ' + (r.time.numeric ? 'a number' : 'a time')) : '';
           const timeCol = r.time ? 'time column ' + cellText(r.time.name, 80) : '';
@@ -939,36 +948,31 @@ const LoupeTools = (() => {
                 + ', numbered from 0 to ' + num(r.rowCount - 1) + '.');
             }
             const out = [pre + '**Row ' + num(r.row.n) + '** of ' + name + ' (' + kindOf(r.kind) + ', ' + P.plural(r.rowCount, 'row') + '), whole:', ''];
-            let room = max - out[0].length - 500;
+            // The cells come cut to their share of max_chars
+            // (src/node/analyse.js); each is shown as it came, unless its
+            // hidden characters (each shown as eight) make it longer.
+            const items = r.row.cells.map(c => ({ label: c.c < r.columns.length ? cellText(r.columns[c.c], 80) : 'column ' + num(c.c + 1), x: c }));
+            for (const ev of r.row.event || []) items.push({ label: plain(ev.k, 60), x: ev, event: true });
+            let room = max - out[0].length - 400;
             let shown = 0;
             let cut = 0;
-            // A cell takes what room is left; one whose hidden characters
-            // (each shown as eight) make it longer is shown shorter.
-            const item = (label, x) => {
-              const lead = '- ' + label + ': ';
-              let left = room - lead.length - 40;
-              if (left < 20) return false;
-              let v = cellText(x, Math.min(x.t.length, left) || 1);
-              for (let k = 0; k < 4 && v.length > room - lead.length; k++) {
-                left = Math.max(1, Math.floor(left * (room - lead.length - 40) / v.length));
-                v = cellText(x, Math.min(x.t.length, left) || 1);
+            let eventHead = false;
+            for (const it of items) {
+              const lead = '- ' + it.label + ': ';
+              let cap = it.x.t.length;
+              let v = cellText(it.x, cap || 1);
+              for (let k = 0; k < 4 && v.length > cap + 40; k++) {
+                cap = Math.max(1, Math.floor(cap * cap / v.length));
+                v = cellText(it.x, cap);
               }
-              if (v.length > room - lead.length) return false;
-              if (x.n > Math.min(x.t.length, left)) cut++;
+              if (lead.length + v.length > room) break;
+              if (it.event && !eventHead) { out.push('', 'The event holds besides:'); eventHead = true; }
+              if (it.x.n > cap) cut++;
               out.push(lead + v);
               room -= lead.length + v.length + 1;
-              return true;
-            };
-            for (const c of r.row.cells) {
-              const nm = c.c < r.columns.length ? cellText(r.columns[c.c], 80) : 'column ' + num(c.c + 1);
-              if (!item(nm, c)) break;
-              shown++;
+              if (!it.event) shown++;
             }
             const more = r.colCount - shown;
-            if (r.row.event && !more) {
-              out.push('', 'The event holds besides:');
-              for (const ev of r.row.event) if (!item(plain(ev.k, 60), ev)) break;
-            }
             const left = [];
             if (more) left.push(P.plural(more, 'more cell') + ': call again with a larger max_chars');
             if (cut) left.push(P.plural(cut, 'cell') + ' cut to fit (its length is shown): call again with a larger max_chars');
@@ -1002,7 +1006,7 @@ const LoupeTools = (() => {
             if (r.time) top.push('The ' + timeCol + ' runs ' + span + '.');
             top.push('**Columns:** ' + names(Math.floor(max / 4)) + '.');
           } else {
-            top.push('**Query** ' + code(query, { max: 400 }) + ': ' + num(r.matched) + ' of ' + P.plural(r.rowCount, 'row') + ' match'
+            top.push('**Query** ' + code(query, { max: 400 }) + ': ' + num(r.matched) + ' of ' + P.plural(r.rowCount, 'row') + (r.matched === 1 ? ' matches' : ' match')
               + (r.time && r.matched ? '; by the ' + timeCol + ', ' + span : '') + '.');
           }
           if (r.sorted) {

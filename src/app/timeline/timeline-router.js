@@ -815,8 +815,11 @@ extendApp({
   // the name and the bytes only (`file` is a File, or anything with a
   // `name`), never the App's state, so a caller without a view can ask
   // it too (src/node/analyse.js). The modification time matters only to
-  // the parse: `_timelineWorkerOpts`.
-  _timelineResolve(file, buffer) {
+  // the parse: `_timelineWorkerOpts`. With `opts.unwrap === false` a
+  // CloudTrail file in its wrapped form is not unwrapped: the answer is
+  // `{ ext: 'cloudtrail', buffer, wrapped: true }` (the unwrap can take
+  // many times the file's size: `_timelineUnwrapCloudTrail`).
+  _timelineResolve(file, buffer, opts) {
     // Resolve the effective extension — may come from the filename or,
     // for extensionless inputs, from the magic-byte / text sniff.
     //
@@ -878,39 +881,49 @@ extendApp({
     // (CloudTrail files are typically ≤10 MB) that a second
     // encode-decode pass is acceptable.
     if (ext === 'cloudtrail-wrapped') {
-      let obj;
-      try {
-        const txt = new TextDecoder('utf-8', { fatal: false })
-          .decode(new Uint8Array(buffer));
-        obj = JSON.parse(txt.charCodeAt(0) === 0xFEFF ? txt.slice(1) : txt);
-      } catch (_) {
-        // Malformed JSON: not rows; the regular pipeline (JsonRenderer /
-        // PlainTextRenderer) renders it.
-        return null;
-      }
-      if (obj && Array.isArray(obj.Records) && obj.Records.length) {
-        // Stringify each record on its own line. Skipping entries that
-        // aren't plain objects keeps a malformed record from poisoning
-        // the whole batch.
-        const lines = [];
-        for (let i = 0; i < obj.Records.length; i++) {
-          const rec = obj.Records[i];
-          if (rec && typeof rec === 'object' && !Array.isArray(rec)) {
-            try { lines.push(JSON.stringify(rec)); }
-            catch (_) { /* skip un-stringifiable record */ }
-          }
-        }
-        if (lines.length) {
-          // A fresh ArrayBuffer carrying the JSONL form; the worker
-          // transfers it just like the original.
-          const re = new TextEncoder().encode(lines.join('\n'));
-          buffer = re.buffer.slice(re.byteOffset, re.byteOffset + re.byteLength);
-        }
-      }
-      // An empty or missing wrapper proceeds: the parser yields 0 rows.
-      ext = 'cloudtrail';
+      if (opts && opts.unwrap === false) return { ext: 'cloudtrail', buffer, wrapped: true };
+      const unwrapped = this._timelineUnwrapCloudTrail(buffer);
+      if (!unwrapped) return null;
+      return { ext: 'cloudtrail', buffer: unwrapped };
     }
     return { ext, buffer };
+  },
+
+  // The line-delimited form of a CloudTrail file in its wrapped form
+  // (`{"Records":[{event}, …]}`): a new buffer with one record a line, the
+  // same buffer when the wrapper holds no records (the parser yields 0
+  // rows), or null when it is not JSON (not rows). The whole document is
+  // parsed at once, which takes many times its size in memory: a caller
+  // with a memory bound of its own asks `_timelineResolve` with
+  // `{ unwrap: false }` first and checks the size.
+  _timelineUnwrapCloudTrail(buffer) {
+    let obj;
+    try {
+      const txt = new TextDecoder('utf-8', { fatal: false })
+        .decode(new Uint8Array(buffer));
+      obj = JSON.parse(txt.charCodeAt(0) === 0xFEFF ? txt.slice(1) : txt);
+    } catch (_) {
+      // Malformed JSON: not rows; the regular pipeline (JsonRenderer /
+      // PlainTextRenderer) renders it.
+      return null;
+    }
+    if (!(obj && Array.isArray(obj.Records) && obj.Records.length)) return buffer;
+    // Stringify each record on its own line. Skipping entries that
+    // aren't plain objects keeps a malformed record from poisoning the
+    // whole batch.
+    const lines = [];
+    for (let i = 0; i < obj.Records.length; i++) {
+      const rec = obj.Records[i];
+      if (rec && typeof rec === 'object' && !Array.isArray(rec)) {
+        try { lines.push(JSON.stringify(rec)); }
+        catch (_) { /* skip un-stringifiable record */ }
+      }
+    }
+    if (!lines.length) return buffer;
+    // A fresh ArrayBuffer carrying the JSONL form; the worker transfers
+    // it just like the original.
+    const re = new TextEncoder().encode(lines.join('\n'));
+    return re.buffer.slice(re.byteOffset, re.byteOffset + re.byteLength);
   },
 
   // The options the Timeline worker takes for a resolved kind `ext`, other

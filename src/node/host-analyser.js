@@ -83,7 +83,7 @@ const LoupeAnalyser = (() => {
       });
       ready.catch(() => {});
       w.on('message', (m) => {
-        if (!m || m.ready || !pending.has(m.id)) return;
+        if (!m || m.ready || !pending.has(m.id) || pending.get(m.id).w !== w) return;
         const p = pending.get(m.id);
         pending.delete(m.id);
         if (m.ok) p.resolve(m.result);
@@ -92,15 +92,19 @@ const LoupeAnalyser = (() => {
       const fail = (err) => {
         if (worker === w) worker = null;
         const oom = err && err.code === 'ERR_WORKER_OUT_OF_MEMORY';
-        for (const [, p] of pending) {
+        // This thread's jobs only: a thread that was stopped may end
+        // (a large heap takes a while to free) after the next job has
+        // started on a fresh one.
+        for (const [id, p] of Array.from(pending)) {
+          if (p.w !== w) continue;
+          pending.delete(id);
           p.reject(new AnalysisError(oom ? 'memory' : 'crash', oom
             ? 'The analysis needed more than ' + c.memoryMb + ' MB of memory and was stopped (--memory-mb).'
             : 'The analysis stopped unexpectedly.', oom ? null : firstLine(err && err.message)));
         }
-        pending.clear();
       };
       w.on('error', (e) => { c.log('analysis thread error: ' + (e && e.message)); fail(e); });
-      w.on('exit', (code) => { if (worker === w) worker = null; if (pending.size) fail(new Error('exit ' + code)); });
+      w.on('exit', (code) => { if (worker === w) worker = null; fail(new Error('exit ' + code)); });
       return w;
     }
 
@@ -149,6 +153,7 @@ const LoupeAnalyser = (() => {
             }
           }, c.memoryPollMs);
           pending.set(id, {
+            w,
             resolve: (v) => { clearTimeout(timer); clearInterval(watch); resolve(v); },
             reject: (e) => { clearTimeout(timer); clearInterval(watch); reject(e); },
           });
@@ -248,7 +253,7 @@ const LoupeAnalyser = (() => {
       const have = cache.get(loc.real);
       const name = require('node:path').basename(loc.display);
       try {
-        const result = await job({ type: 'rows', name, bytes, lastModified: mtimeMs, timeoutMs: c.rowsMs, spec }, [bytes], c.rowsMs);
+        const result = await job({ type: 'rows', name, bytes, lastModified: mtimeMs, timeoutMs: c.rowsMs, memoryMb: c.memoryMb, spec }, [bytes], c.rowsMs);
         return { result, name, changed: !!(have && have.identity !== identity) };
       } catch (e) {
         if (e && e.code === 'timeout') {

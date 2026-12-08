@@ -207,6 +207,17 @@ const LoupeNodeAnalysis = (() => {
   const COUNT_KEYS = 50000;
   const KEY_CHARS = 200;
   const SORT_CHARS = 16 * 1024 * 1024;
+  // A CloudTrail file in its wrapped form is parsed as one JSON document,
+  // and each record written again on a line of its own, before its rows
+  // are read: the text, its copies, and an object and a line for each
+  // record. A file of empty records (3 bytes each) takes over 150 bytes a
+  // record (measured). The cost is reckoned before, at UNWRAP_BYTE a byte
+  // and UNWRAP_NODE an object or array (each `{` or `[`, strings
+  // included), and the file is read only while it stays within
+  // UNWRAP_SHARE of the thread's memory bound.
+  const UNWRAP_BYTE = 4;
+  const UNWRAP_NODE = 200;
+  const UNWRAP_SHARE = 0.5;
   // A cell longer than this is no time: not given to the time parsers
   // (whose patterns are not linear in a long cell).
   const TIME_CHARS = 100;
@@ -217,7 +228,7 @@ const LoupeNodeAnalysis = (() => {
   function timelineKind(name, bytes) {
     if (!app) app = new App();
     try {
-      const res = app._timelineResolve({ name }, bytes);
+      const res = app._timelineResolve({ name }, bytes, { unwrap: false });
       if (!res || !app._timelineWorkerKind(res.ext)) return null;
       if (app._timelineWorkerKind(res.ext) === 'sqlite' && app._sniffTimelineContent(bytes) !== 'sqlite') return null;
       return res.ext;
@@ -267,6 +278,20 @@ const LoupeNodeAnalysis = (() => {
     const c = s.charCodeAt(k - 1);
     if (c >= 0xD800 && c <= 0xDBFF) k--;
     return s.slice(0, k);
+  }
+
+  // `room` shared among values of these lengths: each one that fits its
+  // share whole, the rest an equal share of what is left. The lengths given.
+  function shares(lengths, room) {
+    const caps = new Array(lengths.length).fill(0);
+    const order = lengths.map((_, i) => i).sort((i, j) => lengths[i] - lengths[j]);
+    let left = room;
+    for (let k = 0; k < order.length; k++) {
+      const cap = Math.max(0, Math.min(lengths[order[k]], Math.floor(left / (order.length - k))));
+      caps[order[k]] = cap;
+      left -= cap;
+    }
+    return caps;
   }
 
   // A column named by the caller: exact, then in any case (as the query
@@ -319,10 +344,23 @@ const LoupeNodeAnalysis = (() => {
     const t0 = performance.now();
     const spec = req.spec || {};
     const name = String(req.name || 'file');
-    const res = app._timelineResolve({ name }, req.bytes);
+    const res = app._timelineResolve({ name }, req.bytes, { unwrap: false });
     const workerKind = res ? app._timelineWorkerKind(res.ext) : null;
     if (!workerKind) return { notRows: true };
-    const { store, done } = await parseRows(res.ext, res.buffer, req.lastModified || 0, req.timeoutMs || PARSER_LIMITS.WORKER_TIMEOUT_MS);
+    let buffer = res.buffer;
+    if (res.wrapped) {
+      // Parsed whole: refused before it is when what that would take
+      // passes a share of the thread's memory bound.
+      const u8 = new Uint8Array(buffer);
+      let nodes = 0;
+      for (let i = 0; i < u8.length; i++) if (u8[i] === 0x7B || u8[i] === 0x5B) nodes++;
+      const cost = u8.length * UNWRAP_BYTE + nodes * UNWRAP_NODE;
+      const most = Math.floor((req.memoryMb || 1024) * 1024 * 1024 * UNWRAP_SHARE);
+      if (cost > most) return { kind: res.ext, tooBig: { bytes: u8.length, nodes, cost, most } };
+      buffer = app._timelineUnwrapCloudTrail(buffer);
+      if (!buffer) return { notRows: true };
+    }
+    const { store, done } = await parseRows(res.ext, buffer, req.lastModified || 0, req.timeoutMs || PARSER_LIMITS.WORKER_TIMEOUT_MS);
     const columns = store.columns.map(String);
     const events = Array.isArray(done.evtxEvents) ? done.evtxEvents : null;
     const out = {
@@ -365,30 +403,31 @@ const LoupeNodeAnalysis = (() => {
       const r = spec.row | 0;
       out.row = { n: r };
       if (r >= store.rowCount) return out;
-      let used = 0;
-      const cells = [];
-      for (let c = 0; c < columns.length && used < maxChars; c++) {
-        const v = store.getCell(r, c);
-        cells.push(Object.assign({ c }, cellOf(v, maxChars)));
-        used += Math.min(v.length, maxChars) + 40;
-      }
-      out.row.cells = cells;
-      // An event log's event: what it holds beyond the columns.
+      // Its cells (at most NAMES), then what an event log's event holds
+      // besides its columns; all of them share maxChars: each short one
+      // whole, the long ones an equal share of what is left.
+      const vals = [];
+      for (let c = 0; c < columns.length && c < NAMES; c++) vals.push({ c, v: store.getCell(r, c) });
       const ev = events && events[r];
-      if (ev && typeof ev === 'object') {
+      if (ev && typeof ev === 'object' && vals.length === columns.length) {
         const skip = new Set(['timestamp', 'eventId', 'level', 'provider', 'channel', 'computer', 'eventData', 'rawRecord']);
-        const more = [];
         for (const k of Object.keys(ev)) {
-          if (skip.has(k) || more.length >= 32) continue;
+          if (skip.has(k) || vals.length >= columns.length + 32) continue;
           const v = ev[k];
           if (typeof v !== 'string' && typeof v !== 'number' && typeof v !== 'bigint') continue;
-          const t = String(v);
-          if (!t) continue;
-          more.push(Object.assign({ k: k.slice(0, NAME_CHARS) }, cellOf(t, Math.max(200, maxChars - used))));
-          used += Math.min(t.length, maxChars) + 40;
+          if (String(v)) vals.push({ k: k.slice(0, NAME_CHARS), v: String(v) });
         }
-        if (more.length) out.row.event = more;
       }
+      const caps = shares(vals.map(x => x.v.length), Math.max(0, maxChars - vals.length * 48));
+      const cells = [];
+      const more = [];
+      vals.forEach((x, i) => {
+        const cell = cellOf(x.v, Math.max(caps[i], Math.min(x.v.length, 20)));
+        if (x.k === undefined) cells.push(Object.assign({ c: x.c }, cell));
+        else more.push(Object.assign({ k: x.k }, cell));
+      });
+      out.row.cells = cells;
+      if (more.length) out.row.event = more;
       out.ms = Math.round(performance.now() - t0);
       return out;
     }
