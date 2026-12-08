@@ -2,226 +2,132 @@
 
 [Loupe wiki](../README.md) › [CONTRIBUTING.md](../../CONTRIBUTING.md)
 
-`src/decoders/vbs-obfuscation.js`, `jscript-obfuscation.js` and
-`ps-obfuscation.js` each lex, parse and run a script's expressions in a
-sandbox of their own (never the host's `eval` / `Function`);
-`cmd-eval.js` reads a batch file or a command line the way cmd.exe does
-and hands the PowerShell it starts to `ps-obfuscation.js` (and that one
-hands `cmd /c` back). `src/decoders/script-eval.js` holds what they
-share. A finder returns one `script-eval` candidate per script (the
-file, or each script block of an HTA / HTML / WSF page, the blocks
-sharing one scope; for cmd.exe also each command line that starts
-PowerShell inside other text); `scan()` sends it to
-`_processScriptEvalCandidate`, not `_processCommandObfuscation`. A
-command line a VBScript or JScript built that starts PowerShell or
-cmd.exe is handed on there (`_scriptEvalLaunches`). Rules a change must
-keep:
+Four evaluators work out what an obfuscated script builds without running it. This page says where their code lives and which rules a change must keep.
 
-- **Unknown stays unknown.** A value the evaluator cannot know (a host
-  object's answer, `Environ`, a file read) is an `unk` value, written
-  back as the script's own text; never a guess. A branch on an unknown
-  condition runs each arm on copy-on-write variables (an arm journals
-  every write it makes in place, to any scope's variables, `setv`, a
-  closure's reached through a call too, and to any array, object,
-  hashtable or .NET object, `touch` in both JavaScript and PowerShell,
-  and puts each back when it ends; a mutation site that does not
-  `touch` first is a wrong value) and makes what they disagree on
-  unknown (an array or object item by item when the arms leave it the
-  same shape). In JavaScript, values the arms leave different, each
-  known, are kept as one of a few (`{ t: 'unk', may }`, `Vm.join`): what
-  is true of all of them is known (`truthy`, comparisons in `binop`), an
-  arm on a test of a variable sees it narrowed (`narrowing`), and a
-  property an arm did not make may be missing (MISSING: its object's
-  names cannot be listed). `?:`, `&&`, `||`, `??` and logical assignment
-  run their parts as arms; a `try` block's writes are noted value by
-  value for its `catch` (`catchState`); a call that may have returned
-  early follows what it made before and gives one of the values it
-  returned. Numbers are compared as `Object.is` (0 and -0 are two
-  values). A conversion takes the specification's hint (text calls the
-  script's `toString` first, a number its `valueOf`), a property name is
-  made once where the engine makes it, and one the engine may or may
-  not make (the other side not known) runs as an arm (`convMaybe`); a
-  conversion of an object no longer known may run any of the script's
-  conversions, each as an arm until a pass changes nothing
-  (`maybeCalls`). `==` with `null` or `undefined` converts nothing. A
-  write that cannot be carried out leaves its object not known. A
-  built-in the model does not have writes what its specification has
-  it write: `Object.defineProperty` the one property (a data
-  descriptor's value; an accessor not known, its getter and setter run
-  as arms where it is read and written; a property not writable,
-  configurable or enumerable, or an object frozen, marked `fixed`, and
-  a write the engine may refuse then leaves the property not known),
-  `Object.assign` the names its known sources hold, those that only
-  read nothing; any other, what it is handed not known. The functions
-  such a built-in is handed (a reviver, a replacer, a comparator) run
-  as arms until they settle, on arguments not known: what code that may
-  have run can write is what it assigns, not every global. PowerShell
-  functions an arm defines are merged the same way (`alts`), and so are
-  aliases, kept among a scope's functions under keys of their own (an
-  alias set in a function or script block is gone when it ends; one an
-  arm, a loop or a `try` may have set is not known). PowerShell objects
-  are numbered as they are made (`born`), so what an arm makes and
-  changes leaves nothing to merge and a loop around it settles. In
-  PowerShell the rest of a list after a statement that may have left it
-  runs once: as it is after one that may only end the script (`exit`, a
-  `throw` no `try` takes and no caller with $ErrorActionPreference
-  SilentlyContinue, Ignore or one not known outlives: `onlyEnds`), its
-  writes not known after the list otherwise; a prologue of guards costs
-  what it reads. A construct that iterates and is left part way (a
-  `switch` over several values, a loop) has not run its remaining
-  passes: they run as passes on unknowns (`switchRest`, `loopUnknown`),
-  never as if done. A `break` or `continue` that may leave a function or
-  script block for a loop around its call stops the evaluation. Code that could have written anything and
-  was not run (an arm too deep to run, a loop that does not settle:
-  `havoc`) leaves what it can reach unknown, built-ins and what bound
-  functions keep included (`loseBuiltins`). A name a script writes on a
-  built-in prototype is that prototype's (`String.prototype.x`: strings
-  only; `Object.prototype.x`: every value): the built-in of that name is
-  no longer used, the script's own method is called, and an object made
-  by `new F()` inherits from `F.prototype`. A loop on unknown
-  values runs its passes as arms until a pass changes nothing; what
-  follows an unknown exit in its list runs as an arm (JavaScript). A
-  place that may have thrown without the evaluator following it (a call
-  it does not know, a value it read as unknown, a cut loop) runs the
-  `catch` around it as an arm, on what the `try` block may have left.
-  In PowerShell a modelled call that raises an error in pwsh raises it
-  (`NetError`, checked against pwsh): a `try` in the function or a
-  caller takes it, else the statement ends and the script goes on
-  ($ErrorActionPreference Stop ends it); `.Invoke()` ends its block at
-  the first error, and so does `.InvokeReturnAsIs()`; a `trap` stops the
-  run where an error may reach it.
-  `node scripts/misc/ps_eval_fuzz.js` checks PowerShell against pwsh the
-  same way (`--vs <tree>` too; it says so and does nothing without pwsh),
-  and `js_eval_fuzz.js --arms` adds what reviews of the arms found. Both
-  judge each value a program prints, and report values resolved against
-  values compared: a grammar whose programs come back unknown checks
-  little.
-  `node scripts/misc/js_eval_fuzz.js` checks JavaScript against Node on
-  random programs: a value the evaluator gives must be Node's (`--ext`
-  adds closures, constructors, `try … finally`, recursion, deep nesting,
-  built-ins replaced; `--vs <tree>` counts the seeds where another
-  tree's evaluator is right and this one is not).
-- **A loop ends.** One loop runs on the steps left but a reserve
-  (`loop` in jscript-obfuscation.js and ps-obfuscation.js); past it,
-  the loop is cut short, what it wrote becomes unknown (JavaScript: the
-  variables, arrays, objects and regular expressions it changed, through
-  any call, noted as they happen by `wroteVar` / `touch`; a new place a
-  script's value is written must note it there; PowerShell: every write
-  to a scope's variables (`VarMap`), the environment variables and
-  functions it set, and every array, hashtable and object its scopes
-  reach), its remaining passes run as arms, and the script goes on; a
-  loop holding a `return` or a `break` to an outer label leaves what
-  follows it unknown. A cut loop whose run or remaining passes saw a
-  write the evaluator does not follow (through a value not known, a
-  call of a function not known, a statement it could not read, a
-  PowerShell `function:` drive: `unfollowed`) ends the evaluation, as
-  it would have without the cut. Never leave a half-built value behind
-  a cut. A `finally` on an exception's way out runs as an arm whose
-  values are thrown away (only a `catch` around it sees where it wrote),
-  once for it and every `finally` nested in it.
-- **The parser decides what is JavaScript.** The JavaScript finder reads
-  any text that is not a binary (`JsEval.readsAsJs`: the share of tokens
-  in statements it kept; text not tagged JavaScript must also hold what
-  only JavaScript writes, `JsEval.jsOnly`, since Python's and
-  PowerShell's assignments read as JavaScript too), and its size rules
-  count code (`ScriptEval.codeSize`), not characters. Text the earlier
-  token gate let in (string-building tokens, and the JavaScript tag or
-  JavaScript's signs) runs whatever the parser says. Text that shows
-  what only another language writes (`otherSigns` on the tokens: C# and
-  Java declarations, `using A.B;`, `#include`, `::`, `:=`, a cast, a
-  type after a name, `java.` / `System.IO.`) never runs, whatever its
-  tag: C# and Java written with `var` read as JavaScript and mean
-  something else in it. A statement it cannot read is dropped alone and
-  counted with the construct where reading stopped.
-- **A stop says so.** A candidate carries `stopped` (and, for
-  JavaScript, `counts`: statements dropped and why, calls not followed
-  by name, loops cut). One that is not worth a finding, and a skip for
-  size, becomes an `analysisIncomplete` row (a `script-eval-incomplete`
-  stub from the root scan, `_scriptEvalNote`) when the script shows what
-  libraries do not (`ScriptEval.hides`, or member names glued from
-  literal pieces); a library stays quiet. Arms not run for depth, and
-  statements past the nesting limit, are counted (`armsSkipped`) and
-  said the same way. An exception out of an evaluator's run that is not
-  the budget's is a fault in it: the file says the evaluation failed,
-  whatever the script looks like (`_scriptEvalFault`), for every
-  evaluator. A loop cut short is noted only
-  for a script that runs or fetches what it builds (`ScriptEval.sinks`)
-  or hides its names: a WSH script that counts and prints is not.
-  `node scripts/misc/script_eval_counts.js list.txt` prints the counts
-  over a list of files, which is how what to model next is chosen.
-- **The rewrite only replaces what one value explains.** An expression
-  is written as a literal when it was evaluated, always to the same
-  value, outside any loop; a bare variable and code that ran with
-  different values (a decoder function's body) keep their text. Each
-  Execute / eval with one code is replaced by that code, deobfuscated.
-- **A finding needs news.** `_scriptEvalNovelty` reports only an
-  indicator whose host is not in the source, or a keyword (a shell, a
-  LOLBin, a COM object; the weak ones in pairs) that the script built
-  and its text does not contain. An expression of literals and functions
-  only is new against its own literals (`"pow" & "ershell"`); one that
-  reads variables, against the whole source, so a URL glued from a
-  constant host is not news. A string table read through code
-  (`obj[_0x1a(0x3)]`, five or more) is kept at `info`.
-- **Bounds are per file** (`PARSER_LIMITS.SCRIPT_EVAL_*`, mirrored into
-  the encoded worker shim): one budget rides on the root scan's
-  `_finderBudget`. Control-flow throws (`FAIL`, `ParseError`, `Thrown`)
-  are plain objects: an `Error` would capture a stack trace on every
-  unknown value.
-- **A built-in pays for what it does and what it keeps.** The script is
-  hostile and has read the code. A new built-in charges `b.work(n)` for
-  every character or slot it reads or writes (not just its input: a
-  `$'` replacement repeats the subject per match), checks a result's
-  length against `maxString` *before* building it, and never spreads an
-  array of the script's into a call (`f(...a)` fails past ~100 K items:
-  loop instead). What it returns into a location is counted by the
-  location: variables through `put` / `setCell`, array slots and
-  properties through `store` / `setProp`, new arrays through `newArr`;
-  a piece cut from a string goes through `ScriptEval.own` (the engine
-  keeps a long piece as a view of the whole string), and text built a
-  piece at a time (per match, per character, per run) through
-  `ScriptEval.TextBuf` (`s += piece` keeps every piece as a node of its
-  own until the string is read, and a string the script keeps may never
-  be). A regular
-  expression the script built runs only through `regexCall`, which
-  checks `regexCost` first (and, for a pattern with several unbounded
-  quantifiers, `regexWays`: every way the backtracking engine could take
-  on that subject, counted under a cap, call by call). `script-eval.js` says what the memory
-  estimate counts; `tests/unit/script-eval.test.js` and
-  `tests/unit/ps-eval.test.js` (with `tests/helpers/hostile-scripts.js`)
-  have the hostile cases (each a script that hung, ran out of memory or
-  overflowed the stack before). `node scripts/misc/hostile_scripts.js
-  --all` runs the PowerShell, cmd.exe and JavaScript ones a process
-  each, under a memory cap, with their time and peak memory.
-- **PowerShell's patterns are .NET's.** A pattern is translated
-  (`Vm.translateRegex`) only where JavaScript reads it the same, and is
-  refused otherwise; a `-split` / `-replace` / `[regex]::` walks its
-  matches with `eachMatch` (an empty match moves one character on, as
-  .NET's `Matches` does). A brace quantifier is run only in the forms
-  V8 and .NET both read as the reader does (`{a}`, `{a,}`, `{a,b}`, a ≤
-  b, at most seven digits each); any other brace that could be a
-  quantifier refuses the pattern (`braceAt`, script-eval.js).
-- **PowerShell is 5.1's where it differs from 7.** Where Windows
-  PowerShell 5.1 and pwsh 7 give different values, the model gives
-  5.1's, the version most droppers are written for: `String.Split('ab')`
-  splits on each character, `[Text.Encoding]::Default` is the ANSI code
-  page, `` `e `` is `e` and `` `u{…} `` a `u`. The values are checked
-  against pwsh 7 only where the two agree; `ps_eval_fuzz.js` keeps away
-  from the shapes where they do not.
-- **A variable the script never sets is unknown; one it sets later is
-  `$null` until then** (`$J = ($J + …)` on an RC4 loop's first pass),
-  unless code the evaluator could not read ran first (an opaque
-  statement, `Invoke-Expression` of an unknown string, dot-sourcing):
-  then everything not yet set is unknown (`Vm.tainted`).
+What they resolve is on [Deobfuscation](../features/deobfuscation.md#script-deobfuscation). Every budget and its value is on [Script evaluator limits](../security/script-evaluator-limits.md).
 
-A document's macros (`findings.modules` with `hasMacros`) are scanned as
-one more text by `App._decodeMacros` (`src/app/app-load.js`), in
-`_loadFile` and in the contents scan; those findings carry `_source:
-'macros'` (offsets into the macro text: the sidebar does not locate them
-in the view, the reassembled script leaves them out, the report says
-"Found in: the macros").
+## From script text to a finding
 
-The measure for all of this, and for every other decoder, is
-`node scripts/misc/deobf_depth.js` (`tests/deobf-depth/README.md`);
-`tests/unit/deobf-depth.test.js` holds its floor. Before changing a
-decoder's gate, also run it over benign scripts and documents and compare
-with `main` (see "A file is read in its own language" below).
+```mermaid
+flowchart TD
+    text["Script text: a file, a script block,<br/>a document's macros"] --> finder["Finder: is it this language,<br/>is it small enough?"]
+    finder --> evaluator["Evaluator<br/>VbsEval, JsEval, PsEval, CmdEval"]
+    budget["One budget per file<br/>ScriptEval.makeBudget"] -.-> evaluator
+    evaluator -- "code the script would run:<br/>the next layer" --> evaluator
+    evaluator --> cand["Candidate: the rewritten script,<br/>its layers, the strings it built"]
+    cand --> gate["Finding gate<br/>_processScriptEvalCandidate"]
+    gate -- "it revealed something" --> finding["Finding,<br/>its layers under it"]
+    gate -- "nothing new, but a dropper's<br/>evaluation stopped early" --> note["Analysis incomplete row"]
+    gate -- "nothing new" --> none["No finding"]
+```
+
+## Where things live
+
+The five files are in `src/decoders/`.
+
+| File | For | Object and finder |
+|---|---|---|
+| `vbs-obfuscation.js` | VBScript, VBA | `VbsEval`, `_findVbsObfuscationCandidates` |
+| `jscript-obfuscation.js` | JScript and other JavaScript | `JsEval`, `_findJScriptObfuscationCandidates` |
+| `ps-obfuscation.js` | PowerShell | `PsEval`, `_findPowerShellObfuscationCandidates` |
+| `cmd-eval.js` | Batch files and command lines | `CmdEval`, `_findCmdEvalCandidates` |
+| `script-eval.js` | What the four share: the budget, the cost of a regular expression, the finders' size tests, the finding gate, the notes for a stop | `ScriptEval` |
+
+- A finder returns one `script-eval` candidate per script: the file, or each script block of an HTA, HTML or WSF page. The blocks of a page share one scope.
+- `scan()` in `src/encoded-content-detector.js` (the [decoder pass](encoded-content-pipeline.md)) sends these candidates to `_processScriptEvalCandidate`, not to `_processCommandObfuscation`.
+- `cmd-eval.js` hands the PowerShell a command starts to `PsEval.runCommandLine`; PowerShell hands `cmd /c` back to `CmdEval.runInPs`.
+- `_findEmbeddedCommandLines` reads command lines inside other text that start PowerShell or cmd.exe. `_scriptEvalLaunches` does so for one a VBScript or JScript built.
+- `App._decodeMacros` (`src/app/app-load.js`) scans a document's macros as one more text. Its findings carry `_source: 'macros'`: their offsets are into the macro text.
+
+## Rules a change must keep
+
+### Never run, never guess
+
+1. **A script is never run.** An evaluator parses the text and computes its values itself, never through the host's `eval` or `Function`.
+2. **Nothing reaches the host.** Host objects, files, the network, the registry and processes are unknown values. A standard variable comes from a table in the code (`DEFAULT_ENV` in `cmd-eval.js`, `ENV_DEFAULTS` and `AUTO_VARS` in `ps-obfuscation.js`), never from the computer Loupe runs on.
+3. **Unknown stays unknown.** A value the evaluator cannot know (a host object's answer, `Environ`, a file read) is an `unk` value, written back as the script's own text. Never a guess.
+4. **Control-flow throws are plain objects** (`FAIL`, `ParseError`, `Thrown`). An `Error` would capture a stack trace for every unknown value.
+
+### Everything is charged to the budget
+
+One budget per file (`ScriptEval.makeBudget`, reached through `_scriptEvalBudget()`) rides on the root scan's `_finderBudget`. The file's evaluators and all their layers share it. Its limits are `PARSER_LIMITS.SCRIPT_EVAL_*` (`src/constants.js`), mirrored into `src/workers/encoded-worker-shim.js`.
+
+The script is hostile and its author has read this code. A new built-in:
+
+1. **Pays for its work.** Call `b.work(n)` for every character or slot read or written, not only for the input: a `$'` replacement repeats the subject once per match.
+2. **Checks a result's length against `b.maxString` before building it.**
+3. **Never spreads a script's array into a call.** `f(...a)` fails past about 100,000 items: loop instead.
+4. **Stores through the helpers that count memory:** variables through `put` (`setCell` in VBScript), array slots and properties through `store` or `setProp`, new arrays through `newArr`.
+5. **Copies a piece cut from a string** with `ScriptEval.own`: the engine keeps a long piece as a view of the whole string.
+6. **Builds text a piece at a time in a `ScriptEval.TextBuf`.** `s += piece` keeps every piece in memory until the string is read.
+7. **Runs a pattern the script built only through `regexCall`**, which works out its worst cost on the given text first (`regexCost`, `regexWays`).
+
+The header of `script-eval.js` says what the memory estimate counts.
+
+### Branches, loops and errors
+
+The evaluators follow code whose path depends on values they do not know. An arm is code run without knowing whether the script would run it. How this works is in the code and its tests; what each mechanism guarantees:
+
+| Case | Guarantee | Where |
+|---|---|---|
+| A branch on an unknown condition | Each arm runs on a copy of the state; what the arms disagree on becomes unknown | `branchUnknown` |
+| A loop on unknown values | Its passes run as arms until a pass changes nothing | `loopUnknown` |
+| A loop that needs more than its share of steps | It is cut short, what it wrote becomes unknown, and the script goes on | `loop` |
+| Code that was not run and could have written anything | Everything it can reach becomes unknown | `havoc` |
+| A place that may have thrown | The `catch` around it runs as an arm | `mayThrow` |
+| A PowerShell call that raises an error in pwsh | The model raises it too | `NetError` |
+
+`branchUnknown` and `loopUnknown` are in the VBScript, JavaScript and PowerShell evaluators; `loop`, `havoc` and `mayThrow` in the last two. There, new code must:
+
+1. **Call `touch(o)` before changing an array, object, hashtable or .NET object in place.** A mutation site that does not gives a wrong value.
+2. **Write a variable through `put` in JavaScript**, which notes it for the arm (`setv`) and the loop (`wroteVar`), **and through the scope's `VarMap` in PowerShell.**
+3. **Count a write it cannot follow** in `unfollowed`: through an unknown value, by an unknown function, in a statement that could not be read. A cut loop that saw one ends the evaluation.
+4. **Never leave a half-built value behind a cut loop.**
+5. **Never treat a construct left part way as done.** The remaining passes of a loop, or of a `switch` over several values, run as passes on unknowns (`loopUnknown`, `switchRest`).
+
+### PowerShell
+
+1. **Patterns are .NET's.** `translateRegex` translates a pattern only where JavaScript reads it the same way, and refuses it otherwise.
+2. **Matches are walked as .NET walks them:** with `eachMatch`, where an empty match moves one character on.
+3. **A brace quantifier runs only in the forms V8 and .NET read alike:** `{a}`, `{a,}` and `{a,b}` with a ≤ b, at most seven digits each. Any other possible quantifier refuses the pattern (`braceAt` in `script-eval.js`).
+4. **Where Windows PowerShell 5.1 and pwsh 7 differ, the model gives 5.1's value.** `String.Split('ab')` splits on each character; `[Text.Encoding]::Default` is the ANSI code page.
+5. **A variable the script never sets is unknown; one it sets later is `$null` until then.** After code the evaluator could not read, everything not yet set is unknown (`tainted`).
+
+### Which text is JavaScript
+
+1. **The parser decides.** Text runs when it reads as JavaScript (`JsEval.readsAsJs`); text not tagged JavaScript must also hold what only JavaScript writes (`JsEval.jsOnly`).
+2. **Another language never runs, whatever its tag** (`otherSigns`). C# and Java written with `var` read as JavaScript and mean something else.
+3. **Size rules count code, not characters** (`ScriptEval.codeSize`).
+4. **A statement the parser cannot read is dropped alone**, and counted.
+
+### When a finding is reported
+
+1. **A finding needs news** (`_scriptEvalNovelty`): an indicator whose host is not in the source, or a keyword that the script built and its text does not contain. A keyword is a shell, a LOLBin or a COM object; the weak ones count in pairs.
+2. **News against what?** An expression of literals and functions only (`"pow" & "ershell"`) is new against its own literals. One that reads variables is new against the whole source: a URL glued from a constant host is not news.
+3. **Hidden names are kept at `info`:** five or more property names read through a string table (`obj[_0x1a(0x3)]`), or command and member names built from pieces.
+4. **A stop says so.** A candidate carries `stopped` and, in JavaScript and PowerShell, `counts`. With no finding, `_scriptEvalNote` leaves a `script-eval-incomplete` stub, which becomes an `analysisIncomplete` row; so does a skip for size.
+5. **A library stays quiet.** The row needs a script that shows what libraries do not (`ScriptEval.hides`). For a cut loop the script must run or fetch what it builds (`ScriptEval.sinks`), or glue its member names from pieces.
+6. **A fault is always said.** An exception out of an evaluator that is not the budget's is a bug in it: `_scriptEvalFault` notes it, whatever the script looks like.
+
+### The rewrite
+
+1. **An expression becomes a literal only when one value explains it:** it was evaluated, always to the same value, outside any loop.
+2. **The rest keeps its text:** a bare variable, and code that ran with different values, such as a decoder function's body.
+3. **Each `Execute` or `eval` that ran one code is replaced by that code**, deobfuscated.
+
+## Adding and testing a construct
+
+1. **Choose it from counts.** `node scripts/misc/script_eval_counts.js list.txt` prints, for a list of files, the statements the JavaScript parser dropped and the calls not followed.
+2. **Add a unit case** for what it resolves and what it leaves as written: `tests/unit/script-eval.test.js` (VBScript, JavaScript) or `ps-eval.test.js` (PowerShell, cmd.exe).
+3. **Add a hostile case** that makes it loop or grow. Those for PowerShell, cmd.exe and JavaScript are in `tests/helpers/hostile-scripts.js`.
+4. **Run `python3 make.py test-unit`**, then the scripts below, each as `node scripts/misc/<script>`.
+
+| Script | What it checks |
+|---|---|
+| `js_eval_fuzz.js` | JavaScript against Node on random programs: a value the evaluator gives must be Node's |
+| `ps_eval_fuzz.js` | PowerShell against pwsh 7 the same way, where 5.1 and 7 agree; it does nothing without pwsh |
+| `hostile_scripts.js --all` | Each hostile case in a process of its own, under a memory cap, with its time and peak memory |
+| `deobf_depth.js` | How many obfuscated samples each decoder brings back to their payload; `tests/unit/deobf-depth.test.js` holds its floor |
+
+- Both fuzzers report values resolved against values compared: a grammar whose programs come back unknown checks little. Their headers list the options (`--ext`, `--arms`, `--vs <tree>`).
+- Before changing a decoder's gate, also run the Node build over benign scripts and documents and compare with `main` (`node dist/loupe-mcp.js analyse FILE`).

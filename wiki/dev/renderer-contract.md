@@ -2,222 +2,144 @@
 
 [Loupe wiki](../README.md) › [CONTRIBUTING.md](../../CONTRIBUTING.md)
 
-Renderers are self-contained classes exposing
-`static render(file, arrayBuffer, app)` that returns a DOM element or
-a `RenderResult` object. The five rules below subsume every other
-"your renderer must…" instruction; enforced by
-`scripts/check_renderer_contract.py` (every non-helper file must
-declare `class …Renderer` and a `render(` method;
-`archive-tree.js` / `grid-viewer.js` / `ole-cfb-parser.js` /
-`protobuf-reader.js` are allow-listed helpers).
+A renderer is the class that reads one format and builds its view. This page is what every renderer must keep; the `contract` gate (`scripts/check_renderer_contract.py`) and the gates named below check part of it.
 
-**Per-dispatch size cap.** `RenderRoute.run` consults
-`PARSER_LIMITS.MAX_FILE_BYTES_BY_DISPATCH[dispatchId]` (`_DEFAULT`
-fallback) **before** invoking the handler. Over-cap files reroute to
-`plaintext` (uncapped) with a single `IOC.INFO` row. Renderers
-therefore do **not** size-gate inside `static render()`.
+See also: [how a file reaches a renderer](architecture.md), [the steps to add one](adding-things.md#file-format-renderer).
 
-**The bytes say what a file is.** Samples usually arrive named by hash.
-`RendererRegistry.detect()` decides the format (magic → extension → text
-sniff) and stamps `app.currentResult.dispatchId`. Everything that runs
-after it asks for that format and never re-derives one from the file
-name:
+## What a renderer is
 
-- App code: `this._formatIs('zip', 'jar')` / `this._formatId()`.
-- A renderer that handles two formats picks the variant from the
-  content, the name only as a fallback (`ImageRenderer.kindOf`,
-  `InfSctRenderer.kindOf`, `WsfRenderer.kindOf`).
-- Labels and export tags: `FileFormat.label(name, formatId)` /
-  `FileFormat.typeTag(...)`. `FileFormat.ext(name)` is `''` for a name
-  without a dot, so a file called `csv` is not a CSV.
-- A new format gets a `magic` or `textSniff` in the registry. A magic
-  must be more than two ASCII letters: `MZ,Intensity` opens CSVs and
-  `BMI` opens notes.
+A class in `src/renderers/` with two methods. The format's dispatch handler, an entry of `App._rendererDispatch`, calls them.
 
-`tests/e2e-fixtures/corpus.spec.ts` loads every fixture under its own
-name and under a hash, and fails if the format, verdict, indicator
-count, report or Summary headings differ. The fixtures whose format has no
-content signature are listed there and in
-`tests/unit/format-by-content.test.js`; the list may only shrink.
+```js
+class FooRenderer {
+  // Always runs. What it returns becomes app.findings.
+  analyzeForSecurity(buffer, fileName) {
+    const f = { risk: 'low', externalRefs: [], interestingStrings: [], metadata: {} };
+    pushIOC(f, { type: IOC.URL, value: 'https://example.invalid/' });
+    return f;
+  }
+  // Runs only when the file is shown.
+  render(buffer, fileName) {
+    const docEl = document.createElement('div');
+    docEl._rawText = lfNormalize('');
+    return docEl;
+  }
+}
+```
+
+- **Analyse in `analyzeForSecurity()`.** [The contents scan](contents-scan.md) and the Node build never call `render()`, so what only `render()` finds is missing from their verdict.
+- **A handler** is a row of `SPEC` in `src/renderer-dispatch-factory.js`, or a function written by hand in `src/app/app-load.js`.
+- **An `async` method** sets `awaitAnalyze` or `awaitRender` in its `SPEC` row, and awaits all its work before it returns.
+- **Do not check the file's size.** `RenderRoute.run` compares it with `PARSER_LIMITS.MAX_FILE_BYTES_BY_DISPATCH[id]` (`_DEFAULT` for an id with no entry) before the handler runs. A file over its cap opens as plain text, marked analysis incomplete ([Parser limits](../security/parser-limits.md#file-size-by-format)).
+- **Finish in 30 s** ([Long-running renderers](architecture.md#long-running-renderers)).
+- **Every file in `src/renderers/`** defines a class and a `render(` method, or is listed in `HELPER_FILES` of the `contract` gate.
+
+## The bytes say what a file is
+
+Samples usually arrive named by hash. `RendererRegistry.detect()` picks the format: magic, then extension, then a sniff of the text. Code that runs afterwards asks for that format and never works one out from the file name.
+
+| Where | Use |
+|---|---|
+| App code | `this._formatIs('zip', 'jar')` or `this._formatId()` |
+| A renderer for two formats | The content picks the variant, the name only as a fallback, as in `ImageRenderer.kindOf` |
+| Labels and export tags | `FileFormat.label(name, formatId)`, `FileFormat.typeTag(name, formatId)` |
+| A name that really is the subject | `FileFormat.ext(name)`: `''` for a name with no dot, so a file called `csv` is not a CSV |
+
+- **A new format gets a `magic` or a `textSniff` in the registry.** A magic tests more than two ASCII letters: text can start with `MZ` or `BM` too.
+- **`tests/e2e-fixtures/corpus.spec.ts` holds this.** It loads every fixture under its own name and under a hash, and fails if the format, verdict, indicator count, report or Summary headings differ.
+- **`NAME_ONLY` may only shrink.** It lists, there and in `tests/unit/format-by-content.test.js`, the fixtures whose format has no content signature.
 
 ## The five rules
 
-1. **Return shape:** a bare `HTMLElement`, or
-   `{docEl, findings?, rawText?, binary?, navTitle?, analyzer?}`.
-   `RenderRoute.run` normalises both, wraps the dispatch in
-   `ParserWatchdog.run({timeout: RENDERER_TIMEOUT_MS, name:
-   dispatchId})`, runs `rawText` through `lfNormalize()` once, and
-   stamps `app.currentResult = {docEl, findings, rawText, buffer,
-   binary, yaraBuffer, navTitle, analyzer, dispatchId}` before the
-   handler runs.
+1. **Return the view's element.** `render()` returns one `HTMLElement`. A handler returns that element or `{ docEl, analyzer? }`; `RenderRoute.run` (`src/render-route.js`) reads nothing else from it.
+2. **Write only your own fields** of the result, as the table below gives them.
+3. **`container._rawText = lfNormalize(...)`.** The right-hand side of every write starts with `lfNormalize(`, or click-to-focus offsets drift after the first CR. Gates: `raw-text-lf`, `contract`.
+4. **Never pre-stamp `findings.risk`.** It starts at `'low'`, and only `escalateRisk(findings, tier, reason)` raises it ([Risk tier calibration](risk-tier-calibration.md)). Gates: `risk-pre-stamp`, `contract`.
+5. **An IOC's `type` is an `IOC.*` constant, pushed with `pushIOC()`.** It adds a URL's sibling rows ([IOC conventions](ioc-conventions.md)). Gates: `bare-ioc-types` and `contract` reject `type: '<string>'` beside `severity:`; `renderer-ioc` rejects a `.push(` onto `externalRefs` or `interestingStrings`.
 
-2. **`app.*` write contract:**
+The result of a load is `app.findings` and `app.currentResult`:
 
-   | Field | When | Read by |
-   |---|---|---|
-   | `app.findings` | always | sidebar, report (and Summary), exporters |
-   | `app.currentResult.yaraBuffer` | augmented surfaces (SVG / HTML inject decoded payload) | auto-YARA |
-   | `app.currentResult.binary = {format, parsed}` | PE / ELF / Mach-O | verdict band, sidebar binary cards |
-   | `container._rawText` | every text-backed renderer | click-to-focus |
+| Field | Written by | Read by |
+|---|---|---|
+| `app.findings` | The handler: what `analyzeForSecurity()` returned | Sidebar, report, Summary, exporters |
+| `container._rawText` | `render()`, on the element it returns | Click-to-focus, the indicator sweep |
+| `currentResult.binary` | The PE, ELF and Mach-O handlers: `{ format, parsed }` | The sidebar's binary cards |
+| `currentResult.yaraBuffer` | A handler, when YARA must not scan `_rawText` | Auto-YARA |
+| `currentResult.buffer`, `docEl`, `rawText`, `dispatchId` | `RenderRoute.run` and its caller, never a renderer | The rest of the app |
 
-   `app.currentResult.buffer` is filled by `RenderRoute.run` from the
-   `ArrayBuffer` argument — renderers never write it.
-
-3. **`container._rawText` must be `lfNormalize(...)`-wrapped** — build
-   gate enforces; offsets misalign past the first CR otherwise.
-4. **Never pre-stamp `findings.risk`** — see
-   [Risk Tier Calibration](risk-tier-calibration.md).
-5. **IOC `type` is always an `IOC.*` constant via `pushIOC()`** —
-   sibling rows (registrable domain, embedded IPs, punycode homoglyphs)
-   come along for free. Build gate rejects bare `type: '<string>'`
-   paired with `severity:` outside `src/constants.js`.
+With no `yaraBuffer`, auto-YARA scans the UTF-8 of the view's `_rawText`, not the file's bytes. When `_rawText` is not the file's own text (a program's strings), the handler pins `yaraBuffer` to the bytes: `pinYaraRaw: true` in the `SPEC` row.
 
 ## Click-to-highlight hooks
 
-Optional hooks a text-backed renderer can attach to its container:
+Optional. With them a click on a sidebar row finds its text, and YARA and the contents scan see what the view shows.
 
-| Hook | Purpose |
-|---|---|
-| `container._rawText: string` | LF-normalised source. Drives `_findIOCMatches` / `_highlightMatchesInline` and encoded-content line numbers. CSV/TSV writes the verbatim LF-normalised buffer (`\n` inside RFC-4180 multi-line cells included), so grid `rowOffsets` may span multiple physical newlines per logical row — expected, byte ranges align. |
-| `container._showSourcePane()` | Invoked before highlighting on renderers with a Preview/Source toggle (HTML, SVG, URL). |
-| `findings.augmentedBuffer: ArrayBuffer` | Optional. `app-load.js` hoists onto `app.currentResult.yaraBuffer` so auto-YARA scans the augmented surface while Copy / Save still serve the raw bytes. |
-| `findings.augmentedText: { end, latin1 }` | Optional, with `augmentedBuffer` when the view's `_rawText` is decoded from the buffer's start: the text is the buffer's first `end` bytes (UTF-8, or one character per byte when `latin1`), the appended sections follow. Hoisted onto `app.currentResult.yaraText`; `YaraOffsets.lookup` reads it to place YARA matches in the text. |
-| `findings._viewText: string` | Optional. The text the view shows when it is neither the file's own text nor an augmented buffer (a package's manifest). The contents scan has no view, so it scans this instead of `_rawText`. |
-| `findings._innerFiles: InnerEntry[]` | Optional. The files this one holds, for [the contents scan](contents-scan.md). |
+| Hook | Set it when | What it does |
+|---|---|---|
+| `container._rawText` | The view shows text | The source text: click-to-focus searches it, and line numbers of encoded content count in it |
+| `container._showSourcePane()` | The view has a Preview / Source toggle | Called before highlighting, to bring the source on screen |
+| `findings.augmentedBuffer` | YARA should also see decoded content | The handler copies it to `yaraBuffer` (`augmentedYara: true` in the `SPEC` row) |
+| `findings.augmentedText` | With `augmentedBuffer`, when `_rawText` is decoded from the buffer's start | `{ end, latin1 }`: the text is the buffer's first `end` bytes. `YaraOffsets.lookup` places YARA matches in the text with it. |
+| `findings._viewText` | The view shows text that is neither the file's own nor an augmented buffer (a package's manifest) | The contents scan has no view: it scans this instead of `_rawText` |
+| `findings._innerFiles` | The file holds other files | Their list, for [the contents scan](contents-scan.md) |
 
-A renderer that emits a `.plaintext-table` (one `<tr>` per line, a
-`.plaintext-code` cell) gets character-level match highlighting,
-line-background cycling, and 5-second auto-clear for free. Others
-fall back to a best-effort TreeWalker highlight on the first match.
+A view built as a `.plaintext-table` (one `<tr>` per line, with a `.plaintext-code` cell) gets every match marked, and each click steps to the next. Any other view gets a flash on the first occurrence of the value.
 
 ## Native-binary capability rolls and the `binaryClass` gate
 
-PE / ELF / Mach-O drive most false positives because Win32/POSIX APIs
-recur in benign tooling (media SDKs, system utilities, compilers). The
-noise-reduction contract:
+Harmless programs import the same Win32 and POSIX APIs as malware, so PE, ELF and Mach-O cause most false positives. These rules keep them down.
 
-1. **Route capability rolls through `Capabilities.detect()`.** Don't
-   push bare `IOC.PATTERN` rows for "imports `WriteProcessMemory`" —
-   wire the API into a rule in `src/capabilities.js`. A rule is a list
-   of `need` clauses that must all hold, one clause per step of the
-   technique, with interchangeable APIs / strings inside a clause; an
-   optional `absent` clause vetoes it. Set `platform` so a Windows rule
-   never runs on an ELF, and `category` so the rule lands in the right
-   evidence group. A rule that can only name one common API is
-   `medium` at most.
-2. **Compute `findings.binaryClass` once** via `BinaryClass.classify(…)`
-   after the trust tier is known; mirror to
-   `findings.metadata['Binary Class']`.
-3. **Weight every cluster bump:**
-   ```js
-   const _weight  = (sev, cat) => BinaryClass.weightFor(binaryClass, sev, cat);
-   const _surface = (cat)      => BinaryClass.shouldSurfaceLowSeverity(binaryClass, cat);
-   ```
-   `_surface(cat)` returns `false` for ubiquitous-API noise on
-   signed-trusted system / media / compiler binaries.
-4. **Critical clusters keep full weight regardless of trust** —
-   `weightFor` returns `1` for `critical`/`high` and `≥ 0.75` for the
-   BAD set (`injection`, `cred-theft`, `ransomware`, `hooking`,
-   `persistence`). A stolen-but-trusted cert must never suppress an
-   injection capability.
-5. **Suppressed capabilities go to `metadata['Suppressed
-   Capability']`** — never drop silently.
-6. **YARA detections are NEVER demoted** — the gate only consults
-   renderer-emitted clusters and `Capabilities.detect` results.
+1. **Report a capability through `Capabilities.detect()`.** Never push a bare `IOC.PATTERN` row for one imported API: add the API to a rule in `src/capabilities.js`.
+2. **Compute `findings.binaryClass` once**, with `BinaryClass.classify(…)` (`src/binary-class.js`) after the trust tier is known, and copy its summary to `findings.metadata['Binary Class']`.
+3. **Weight every cluster's score** with `BinaryClass.weightFor(binaryClass, severity, category)`. Before a `low` row, ask `BinaryClass.shouldSurfaceLowSeverity(binaryClass, category)`: it is `false` for common-API noise in a signed, trusted system, media or compiler binary.
+4. **A serious cluster keeps its weight whatever the trust.** `weightFor` returns 1 for `critical` and `high`, and at least 0.75 for `injection`, `cred-theft`, `ransomware`, `hooking` and `persistence`. A stolen certificate must never hide an injection capability.
+5. **A suppressed capability goes to `findings.metadata['Suppressed Capability']`.** Never drop one silently.
+6. **A YARA detection is never demoted.** The gate weighs only the renderer's own clusters and the results of `Capabilities.detect()`.
+
+A rule in `src/capabilities.js`:
+
+- `need` lists clauses that must all hold, one per step of the technique. The APIs or strings inside a clause are interchangeable.
+- `absent` is an optional clause that vetoes the rule.
+- `platform` keeps a Windows rule off an ELF; `category` puts the rule in its evidence group.
+- A rule that can name only one common API is rated for what that API proves, usually `medium`.
 
 ## RowStore container contract
 
-Every tabular renderer (csv, tsv, evtx, sqlite, xlsx, json, timeline)
-hands `GridViewer` a `RowStore` (`src/row-store.js`); the `string[][]`
-payload is retired — `GridViewer` throws if `opts.store` is missing or
-fails the `getCell` shape check.
+A view of rows (CSV, TSV, EVTX, SQLite, XLSX, JSON, the Timeline) hands `GridViewer` its rows as a `RowStore` (`src/row-store.js`). `GridViewer` throws when `opts.store` is missing or has no `getCell`; it takes no `string[][]`.
 
-| Factory | Use when |
+| Build it with | When |
 |---|---|
-| `RowStore.fromStringMatrix(columns, rows)` | Full matrix in memory (sqlite, evtx, xlsx, json, small CSV). |
-| `RowStore.fromChunks(columns, chunks)` | Worker hand-off pre-packed via `packRowChunk`. |
-| `RowStore.empty(columns)` | Placeholder so the grid mounts immediately; `setRows` swaps in the real store. |
+| `RowStore.fromStringMatrix(columns, rows)` | All rows are in memory |
+| `RowStore.fromChunks(columns, chunks)` | A worker sent chunks packed with `packRowChunk` |
+| `RowStore.empty(columns)` | The grid should mount at once; `setRows` swaps in the real store later |
+| `RowStoreBuilder`: `addRow` or `addChunk`, then `finalize()` | Rows arrive a few at a time. `finalize()` is called once. |
 
-Incremental construction: `RowStoreBuilder` — `addRow` / `addChunk`
-then `finalize()` (single-shot).
-
-- **Hot-path:** `getCell(r, c)` is allocation-free — use it in inner
-  loops. `getRow(r)` allocates — exports + `TimelineRowView` only.
-- **Heap budget:** CSV/TSV ingress consults
-  `RENDER_LIMITS.ROWSTORE_HEAP_BUDGET_FRACTION` (0.6 × Chromium
-  `performance.memory`) before kicking off the worker parse; silent
-  no-op on Firefox/Safari.
-- **Live column mutation:** `viewer._updateColumns(newColumns)` swaps
-  `this.columns` in place — supports tail-append / tail-truncate
-  only (must share prefix with the existing array). Canonical caller:
-  Timeline's `_rebuildExtractedStateAndRender`. Use this instead of
-  destroy/rebuild (which the user sees as a one-frame flash).
+- **In a loop, read cells with `getCell(r, c)`**: it allocates nothing. `getRow(r)` allocates an array; keep it for exports and `TimelineRowView`.
+- **To add or drop columns at the end of a live grid, call `viewer._updateColumns(newColumns)`.** The new array keeps the old one's start. Never destroy and rebuild the grid: the user sees a flash. Timeline's `_rebuildExtractedStateAndRender` is the model.
+- **Memory:** the Timeline refuses a file whose rows would not fit ([Heap-budget gate](../security/parser-limits.md#heap-budget-gate-chromium-only)).
 
 ## Renderer registry
 
-The authoritative list of every wired renderer is
-`src/renderer-registry.js` (probe → renderer-class map). Don't duplicate
-it here — it goes stale immediately. `7z` / `rar` / `dmg` members are
-listed, not unpacked: `src/codecs/` has LZMA, LZMA2, bzip2 (and NSIS's
-bzip2) and the 7z / xz filters (7z encoded headers use them), and no
-LZSS, PPMd or APFS reader.
+`src/renderer-registry.js` is the list of renderers: each entry of `RendererRegistry.ENTRIES` gives a format's id, its class and the tests that detect it. Do not copy the list into a doc: it goes stale at once.
 
 ## Synthetic file roots (`FolderFile`)
 
-`src/folder-file.js` is the only sanctioned exception to "every load is
-a real on-disk byte stream". A `FolderFile` quacks like a `File`
-(`{ name, size, type, lastModified, arrayBuffer(), text() }`) but its
-buffer is zero bytes — the payload is the `_loupeFolderEntries` flat
-list of leaf metadata + back-refs to real `File` objects.
+A dropped folder, or several files dropped together, opens as a `FolderFile` (`src/folder-file.js`): the only load that is not a stream of bytes.
 
-When to add another synthetic root:
+- It has a `File`'s members (`name`, `size`, `type`, `lastModified`, `arrayBuffer()`, `text()`) and no bytes.
+- Its content is `_loupeFolderEntries`: a flat list of its files, each pointing at a real `File`.
 
-  * The user-visible thing being analysed is **structurally a
-    container** (folder, multi-file drop, hypothetical
-    multi-paste-into-one-view), and
-  * Per-leaf analysis already works through the `open-inner-file`
-    drill-down protocol (`_wireInnerFileListener`).
+Add another synthetic root only when both hold:
 
-Rules every synthetic root must follow:
+- What the user analyses is a container by structure, such as a folder.
+- Each leaf already opens through the [`open-inner-file` drill-down](architecture.md#drill-down-the-open-inner-file-event-protocol).
 
-  1. Carry a marker field the registry's magic predicate keys on
-     (e.g. `_loupeFolderEntries`). Predicate sits at the **top** of
-     `RendererRegistry.ENTRIES` so it short-circuits before any byte-
-     based detection.
-  2. Add a `MAX_FILE_BYTES_BY_DISPATCH[id] = Number.POSITIVE_INFINITY`
-     row in `src/constants.js`. The byte cap is meaningless when the
-     bytes are virtual; the cap that matters is the per-shape entry
-     count (e.g. `PARSER_LIMITS.MAX_FOLDER_ENTRIES`).
-  3. Set `isFolderRoot`-style flag in `app-load.js` to skip the
-     IOC mass-extract, encoded-content scan, and auto-YARA. Those
-     three operate on the rendered text and produce nothing but
-     noise on a synthesised root.
-  4. The synthetic-root renderer's `analyzeForSecurity` runs **only
-     metadata** heuristics (filenames, entry counts, truncation
-     status) and lists the leaves on `findings._innerFiles`. Their
-     bytes are analysed by [the contents scan](contents-scan.md),
-     and in full when the analyst opens a leaf.
-  5. The renderer dispatch handler MUST call
-     `this._wireInnerFileListener(docEl, file.name)` so leaves
-     bubble through `open-inner-file` into `App.openInnerFile`.
-  6. `_restoreNavFrame` resets `_archiveBudget` when the restored
-     frame is a synthetic root (`currentResult.dispatchId === '<id>'`).
-     Synthetic roots model independent siblings, not nested archive
-     descendants — without a reset on Back, opening five samples in
-     sequence would bleed budget across them.
-  7. **Paths in the entry list are root-relative.** The synthetic root
-     IS the dropped container — the renderer header carries its name.
-     Entries MUST NOT include the root name as a leading segment, or
-     the tree paints a redundant subfolder under the header (e.g.
-     `📁 forensics → forensics → file.txt`). Strip leading-root
-     segments at the ingress site (see `_ingestFolderFromRelativePaths`
-     in `app-core.js`) or use the `{ entry, asRoot: true }` shape
-     `FolderFile.fromEntries` accepts for "this directory IS the root,
-     walk its children with empty prefix".
-  8. **Auto-expand on first paint.** Synthetic roots pass
-     `ArchiveTree.render({ expandAll: true })` so the analyst sees the
-     entire structure immediately. Real archive renderers use
-     `expandAll: 'auto'` instead, which expands iff
-     `entries.length <= ArchiveTree.AUTO_EXPAND_MAX_ENTRIES` (256) —
-     bounds first-paint cost on huge ZIPs while keeping the small-
-     archive UX consistent with folder ingest.
+Rules for every synthetic root:
+
+1. **Carry a marker field** that the registry's `magic` tests, such as `_loupeFolderEntries`. Its entry is first in `RendererRegistry.ENTRIES`, before any test of the bytes.
+2. **Cap entries, not bytes.** `MAX_FILE_BYTES_BY_DISPATCH[id]` is `Number.POSITIVE_INFINITY`; `PARSER_LIMITS.MAX_FOLDER_ENTRIES` caps the count (`src/constants.js`).
+3. **Skip the text passes.** A flag such as `isFolderRoot` in `src/app/app-load.js` skips the indicator sweep, the encoded-content scan and auto-YARA.
+4. **Analyse metadata only**: names, entry counts, truncation. List the leaves on `findings._innerFiles`; [the contents scan](contents-scan.md) analyses their bytes.
+5. **Wire the drill-down.** The handler must call `this._wireInnerFileListener(docEl, file.name)`.
+6. **Reset the archive budget on Back.** `_restoreNavFrame` resets `_archiveBudget` when the restored frame is a synthetic root (`currentResult.dispatchId === '<id>'`): its leaves are independent files, not nested archives.
+7. **Paths are relative to the root.** An entry that starts with the root's name shows as a second folder under the header. Strip it on arrival (`_ingestFolderFromRelativePaths` in `src/app/app-core.js`), or pass `{ entry, asRoot: true }` to `FolderFile.fromEntries`.
+8. **Open the whole tree**: pass `expandAll: true` to `ArchiveTree.render`.
