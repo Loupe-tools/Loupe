@@ -163,7 +163,7 @@ Which wrapper a program is (`src/exe-wrappers.js`) is read from fixed places: th
 
 - Every offset and size is checked against the file. A field that does not land names nothing, and a payload is never shown past the file.
 - The cost is one pass over the file per marker, whatever the section table claims.
-- Its rows are `info`: naming a wrapper never moves the verdict.
+- Its rows are `info`.
 
 ## The files a program carries
 

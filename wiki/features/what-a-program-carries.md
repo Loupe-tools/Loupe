@@ -91,7 +91,7 @@ Many programs are a wrapper around something else: an installer, a self-extracti
 - **Every name is said.** A toolchain and a wrapper are both named, such as an Inno Setup installer and the Delphi program that runs it.
 - **The card says** the version, the evidence, where the payload is, how it is compressed, and whether it was unpacked.
 - **A payload not unpacked is said.** Its row is **Analysis incomplete**, at `info`. A payload another reader of Loupe reads, such as the ZIP of a ZIP self-extractor, is unpacked.
-- **Naming rates nothing.** Being an installer or packed is a fact. It moves no verdict, and it lists no file differently.
+- **A name's own rows are `info`**, and it lists no file differently. One name changes how the program is weighed: an NSIS or Inno Setup installer is rated as an installer, so its networking, execution and library-loading imports count for less.
 - **A program over its size limit** is not read as text: its headers and its wrapper are read, and the card says which kinds it could not look for. See [Parser limits](../security/parser-limits.md).
 
 ## How it is rated
