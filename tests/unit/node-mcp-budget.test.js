@@ -33,6 +33,13 @@ test.before(() => {
   fs.writeFileSync(path.join(dir, 'hidden.txt'), H.hiddenText(200000));
   fs.writeFileSync(path.join(dir, 'members.zip'), H.manyMembers(600));
   fs.writeFileSync(path.join(dir, 'urls.txt'), H.urls(700));
+  // A table of long names and cells of zero-width characters, each shown
+  // as eight: rows far wider than any budget.
+  const zw = (n) => 'x' + '\u200B'.repeat(n);
+  const cols = Array.from({ length: 30 }, (_, i) => 'c' + i + zw(150));
+  const lines = [cols.join(',')];
+  for (let r = 0; r < 300; r++) lines.push(cols.map((_, i) => r + '-' + i + zw(300)).join(','));
+  fs.writeFileSync(path.join(dir, 'wide.csv'), lines.join('\n') + '\n');
   const folder = path.join(dir, 'folder');
   fs.mkdirSync(folder);
   for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(folder, String(i).padStart(3, '0') + '-' + 'n'.repeat(200)), '');
@@ -68,7 +75,7 @@ function capOf(name, args) {
   return len + 4000;
 }
 
-const FILES = ['many.scf', 'hidden.txt', 'members.zip', 'urls.txt', 'folder'];
+const FILES = ['many.scf', 'hidden.txt', 'members.zip', 'urls.txt', 'folder', 'wide.csv'];
 const CALLS = [
   ['loupe_open', {}],
   ['loupe_artifact', { id: '/' }],
@@ -83,6 +90,12 @@ const CALLS = [
   ['loupe_search', { query: '[\\s\\S]', regex: true }],
   ['loupe_search', { query: 'x', in: 'values' }],
   ['loupe_summary', {}],
+  ['loupe_rows', {}],
+  ['loupe_rows', { query: 'x', limit: 500 }],
+  ['loupe_rows', { count_by: 'c0' + '\u200B'.repeat(150), limit: 500 }],
+  ['loupe_rows', { sort: '-c1' + '\u200B'.repeat(150) }],
+  ['loupe_rows', { query: 'nope:1' }],
+  ['loupe_rows', { columns: Array.from({ length: 900 }, (_, i) => 'Bogus column ' + 'x'.repeat(50) + i) }],
 ];
 
 // The answer's fences close, so a cut never leaves file text open.
@@ -115,7 +128,7 @@ test('no answer is longer than the max_chars in force, notes and errors included
   // Refused arguments, many of them, with long names.
   const junk = { path: 'many.scf' };
   for (let i = 0; i < 2000; i++) junk['k' + i + 'y'.repeat(100)] = i;
-  for (const name of ['loupe_open', 'loupe_artifact', 'loupe_read', 'loupe_indicators', 'loupe_search', 'loupe_summary']) {
+  for (const name of ['loupe_open', 'loupe_artifact', 'loupe_read', 'loupe_indicators', 'loupe_search', 'loupe_summary', 'loupe_rows']) {
     const r = await tools.call(name, Object.assign({}, junk, { max_chars: 2000 }));
     const cap = schemaOf(name).properties.max_chars ? 2000 : capOf(name, {});
     if (r.text.length > cap) over.push(name + ' with 2,000 unknown arguments: ' + r.text.length + ' > ' + cap);

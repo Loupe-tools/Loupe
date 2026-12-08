@@ -836,7 +836,7 @@ const LoupeTools = (() => {
               + 'as text. Without it, file order.' },
             row: Object.defineProperty({ type: 'integer', description: 'One row whole by its number (the # column; from 0, '
               + 'in file order): every cell, and for an event log what the event holds besides. Takes no query, count_by or '
-              + 'sort. From 0 to ' + fmtInt(ROW_MAX) + '.' }, 'range', { value: [0, ROW_MAX], enumerable: false }),
+              + 'sort. From 0 to ' + fmtInt(ROW_MAX) + '; a value outside is taken as the nearest.' }, 'range', { value: [0, ROW_MAX], enumerable: false }),
             offset: INT(0, OFFSET_MAX, 0, 'Skip this many rows (or values of count_by).'),
             limit: INT(1, 500, 20, 'At most this many rows (or values of count_by).'),
             max_chars: INT(2000, 200000, 12000, 'Size of the answer in characters; rows past it are left out (and counted).'),

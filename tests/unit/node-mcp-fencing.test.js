@@ -353,3 +353,39 @@ test('a fact title or name a file wrote is the file\'s in every answer (an SCF s
     }
   }
 });
+
+test('loupe_rows fences every cell and column name a log or table holds, and what an error quotes', { timeout: 300000 }, async () => {
+  // A CSV whose names and cells are the hostile strings (backticks, pipes,
+  // line breaks, fences, hidden characters), a Zeek log whose `#path` (the
+  // label Loupe shows) and fields are, and JSON lines whose keys are.
+  const q = (s) => '"' + String(s).replace(/"/g, '""') + '"';
+  const names = HOSTILE.map((h, i) => h + ' ' + MARK + 'c' + i);
+  const csv = [names.map(q).join(',')];
+  for (let r = 0; r < 12; r++) csv.push(names.map((_, i) => q(HOSTILE[(r + i) % HOSTILE.length] + ' ' + MARK + 'r' + r + '`|\n|`' + '`'.repeat(r))).join(','));
+  fs.writeFileSync(path.join(dir, 'hostile.csv'), csv.join('\r\n') + '\r\n');
+  const zeekField = (s) => s.replace(/[\t\r\n]/g, ' ');
+  fs.writeFileSync(path.join(dir, 'hostile-conn.log'), '#separator \\x09\n#path\t' + zeekField(HOSTILE[1]) + MARK + '\n#fields\tts\t'
+    + zeekField(HOSTILE[2]) + MARK + '\n#types\ttime\tstring\n1700000000.0\t' + zeekField(HOSTILE[5]) + MARK + '\n1700000001.0\t`|`' + MARK + '\n');
+  fs.writeFileSync(path.join(dir, 'hostile.jsonl'), [0, 1, 2].map(i => JSON.stringify({ [HOSTILE[i] + MARK]: HOSTILE[i + 3] + MARK, time: '2024-01-0' + (i + 1) })).join('\n') + '\n');
+  const calls = [];
+  for (const file of ['hostile.csv', 'hostile-conn.log', 'hostile.jsonl']) {
+    for (const max_chars of [2000, 6000, 200000]) {
+      calls.push([file, { max_chars }], [file, { query: MARK, max_chars }], [file, { query: MARK + ' OR `', max_chars, limit: 500 }]);
+      for (let r = 0; r < 3; r++) calls.push([file, { row: r, max_chars }]);
+    }
+    calls.push([file, { query: '[' + MARK + ' nope]:x' }], [file, { query: '"' + MARK + '`' }], [file, { columns: [HOSTILE[0] + MARK] }],
+      [file, { count_by: HOSTILE[3] + MARK }], [file, { sort: '-' + HOSTILE[4] + MARK }], [file, { query: 'x~/(/' }], [file, { row: 999 }]);
+  }
+  for (const n of names) {
+    calls.push(['hostile.csv', { count_by: n, limit: 500 }], ['hostile.csv', { count_by: n, max_chars: 2000 }],
+      ['hostile.csv', { sort: '-' + n, columns: [n] }], ['hostile.csv', { columns: names.slice().reverse() }]);
+  }
+  for (const [file, extra] of calls) {
+    const r = await realTools.call('loupe_rows', Object.assign({ path: file }, extra));
+    checkFenced(r.text, 'loupe_rows ' + file + ' ' + JSON.stringify(extra).slice(0, 200));
+  }
+  // The cells were there to be fenced: the answers quote them.
+  const shape = await realTools.call('loupe_rows', { path: 'hostile.csv', max_chars: 200000 });
+  assert.equal(shape.isError, false, shape.text.slice(0, 400));
+  assert.ok(shape.text.includes(MARK + 'r0'), shape.text.slice(0, 400));
+});
