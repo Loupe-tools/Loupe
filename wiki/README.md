@@ -46,6 +46,7 @@ The threat model, the limits and the CSP. The policy itself (supported versions,
 - [Limits of the contents scan, the report and the tools](security/scan-and-tool-limits.md): The limits of the contents scan, the report, the scratchpad and the MCP server.
 - [Archive and codec limits](security/archive-and-codec-limits.md): The limits on the decompressors and on 7z, RAR 5 and cabinet reading, and how a damaged ZIP is read.
 - [Limits on what is read from programs](security/program-reader-limits.md): The limits on Java classes, .NET metadata, Python code, compiled AutoIt scripts, Go build info and the files an executable carries.
+- [Limits of the readers on the page's thread](security/page-thread-reader-limits.md): The counts that bound the `.ppt`, binary property list, e-mail and `.reg` readers, which no timer can stop.
 - [Script evaluator limits](security/script-evaluator-limits.md): The budgets of the VBScript / VBA, JScript, PowerShell and cmd.exe evaluators.
 - [Full Content-Security-Policy](security/content-security-policy.md): Every directive of the page's CSP and what it is for.
 - [Security design decisions](security/security-design-decisions.md): The decisions behind Loupe's security posture, each with its rationale.

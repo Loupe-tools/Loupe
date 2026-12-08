@@ -116,7 +116,7 @@ XML and binary property lists open as an expandable tree, **🌳 Property Tree**
 - A YARA rule can rate the list higher than the count. Most `high` findings above match one, so a launch item with a single `high` finding is usually `high`.
 - A launch item whose file name contains `LaunchDaemon` is read as a LaunchDaemon, which runs as root: `medium` becomes `high`.
 - A LaunchAgent that only starts an app at load is `low`. A registered URL scheme is `medium`.
-- A binary property list whose counts claim more than its bytes hold, or whose objects name each other into billions of nodes, is read to its [limits](../security/program-reader-limits.md#readers-on-the-pages-thread). **Analysis incomplete** says what was not read.
+- A binary property list whose counts claim more than its bytes hold, or whose objects name each other into billions of nodes, is read to its [limits](../security/page-thread-reader-limits.md#property-lists). **Analysis incomplete** says what was not read.
 
 ### Disk images (DMG)
 

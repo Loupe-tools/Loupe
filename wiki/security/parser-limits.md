@@ -2,7 +2,7 @@
 
 [Loupe wiki](../README.md) › [SECURITY.md](../../SECURITY.md)
 
-Parser Limits, in 5 pages: **Parser limits** · [Contents scan, report and tools](scan-and-tool-limits.md) · [Archive and codec limits](archive-and-codec-limits.md) · [Limits on what is read from programs](program-reader-limits.md) · [Script evaluator limits](script-evaluator-limits.md)
+Parser Limits, in 6 pages: **Parser limits** · [Contents scan, report and tools](scan-and-tool-limits.md) · [Archive and codec limits](archive-and-codec-limits.md) · [Limits on what is read from programs](program-reader-limits.md) · [Readers on the page's thread](page-thread-reader-limits.md) · [Script evaluator limits](script-evaluator-limits.md)
 
 A hostile file tries to exhaust whatever opens it, with size, nesting, or work that never ends. This page holds the limits every file is under.
 
@@ -60,7 +60,7 @@ The verdict, the Summary and the report carry every **Analysis incomplete** row.
 | `MAX_OBJECTS` (`ole-objects.js`) | 64 | Embedded OLE objects read from one document |
 | `MAX_EMBEDDING_BYTES` (`ole-objects.js`) | 32 MiB | One embedded object: a larger one is skipped |
 
-- The `.ppt`, binary property list, e-mail and `.reg` readers have [counts of their own](program-reader-limits.md#readers-on-the-pages-thread).
+- The `.ppt`, binary property list, e-mail and `.reg` readers have [counts of their own](page-thread-reader-limits.md).
 
 ## File size by format
 

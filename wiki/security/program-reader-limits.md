@@ -2,7 +2,7 @@
 
 [Loupe wiki](../README.md) › [SECURITY.md](../../SECURITY.md)
 
-Parser Limits, in 5 pages: [Parser limits](parser-limits.md) · [Contents scan, report and tools](scan-and-tool-limits.md) · [Archive and codec limits](archive-and-codec-limits.md) · **Limits on what is read from programs** · [Script evaluator limits](script-evaluator-limits.md)
+Parser Limits, in 6 pages: [Parser limits](parser-limits.md) · [Contents scan, report and tools](scan-and-tool-limits.md) · [Archive and codec limits](archive-and-codec-limits.md) · **Limits on what is read from programs** · [Readers on the page's thread](page-thread-reader-limits.md) · [Script evaluator limits](script-evaluator-limits.md)
 
 A hostile program claims billions of items, unpacks to gigabytes, or puts decoys in front of its real code. These limits bound Loupe's readers of Java archives, of .NET, Python, AutoIt and Go programs, and of the files a program carries.
 
@@ -167,22 +167,3 @@ A PE, ELF or Mach-O lists the files in its resources, its overlay and its gaps. 
 - Listing a file reads at most 64 KiB of it, plus 8 KiB for a fingerprint.
 - Resources that share bytes are listed once per byte range and charged once.
 - Each file listed is an entry of the archive budget. Its bytes count when the contents scan may read them.
-
-## Readers on the page's thread
-
-The `.ppt`, binary property list, e-mail and `.reg` readers run on the page's thread, where no timer can stop them. Their counts are their only bound.
-
-| Constant | Value | What it bounds |
-|---|---|---|
-| `MAX_DEPTH` | 32 | Nesting of a property list's values and of an e-mail's MIME parts |
-| `MAX_ENTRIES` | 10,000 | MIME parts walked in one e-mail |
-| `EML_MAX_MEMBERS` | 2,000 | Attachments of one e-mail listed for the contents scan |
-| `INNER_MAX_BYTES` | 192 MiB | Attachment bytes decoded from one e-mail |
-| `REG_MAX_LISTED` | 2,000 | Keys, values and warnings listed from one `.reg` file, each |
-| `PLIST_TEXT_CHARS` | 4 Mi characters | Text written from a binary property list |
-
-- A `.ppt` record always moves the walk forward, so a lying length cannot loop it.
-- A `.ppt` view draws 10,000 text blocks; a property list's tree, 10,000 nodes.
-- A property list's counts and offsets are checked against the bytes that must hold them. A count that claims more is read as far as the bytes go (medium).
-- An object a property list names again by reference is counted each time, so a few hundred bytes cannot spell out billions of nodes.
-- Past a cap, **Analysis incomplete** says what was not read (info). Counts shown are the whole file's.
