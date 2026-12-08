@@ -21,7 +21,7 @@ flowchart LR
 | Windows event logs | `.evtx` |
 | Packet captures | `.pcap`, `.pcapng`, `.cap` |
 | Browser history | The SQLite history database of Chrome, Edge or Firefox |
-| Logs | `.log`, `.jsonl`, `.ndjson`, `.cef`, `.leef`: see [Log formats](#log-formats) |
+| Logs | `.log`, `.jsonl`, `.ndjson`, `.cef`, `.leef`: see [Timeline log formats](timeline-log-formats.md) |
 
 - **Under another name, or none**, an event log, a browser-history database and text that reads as a log or a table open as a Timeline too.
 - **A log or table name on something else** gets the normal analysis: a program or an archive under a harmless name, or text that is plainly an HTML page, XML, a script or program source.
@@ -38,22 +38,7 @@ flowchart LR
 
 ## Log formats
 
-A log is recognised by its content. Each format gets the same columns whoever wrote the log.
-
-| Format | Recognised by | Columns |
-|---|---|---|
-| Apache / Nginx access log | A bracketed `[date timezone]` | The 7 fields of Common or the 9 of Combined |
-| Syslog RFC 3164 | `<PRI>` and `Mon DD HH:MM:SS` | Timestamp, Severity, Facility, Host, Program, PID, Message |
-| Syslog RFC 5424 | `<PRI>`, a version and an ISO 8601 time | 9 columns; the structured data is kept as written |
-| Zeek | A `#separator` line | That log's own fields; labelled `Zeek (conn)`, `Zeek (dns)`, … |
-| JSON Lines | `.jsonl` / `.ndjson`, or mostly one JSON object a line | The first record's keys; later keys go to `_extra` |
-| AWS CloudTrail | `eventName` and `eventTime` keys, also in a `{"Records":[…]}` wrapper | CloudTrail's main fields; the histogram is coloured by `eventName` |
-| CEF (ArcSight) | `CEF:0\|` or `CEF:1\|`, also behind a syslog header | 7 header fields, then the extension keys |
-| LEEF (IBM QRadar) | `LEEF:1.0\|` or `LEEF:2.0\|`, also behind a syslog header | 5 header fields, then the extension keys |
-| logfmt | Lines of `key=value` pairs | The first record's keys |
-| W3C Extended: IIS, AWS ALB, ELB, CloudFront | A `#Fields:` line | The fields it declares; `date` and `time` become one `Timestamp` |
-| Apache error log | `[Day Mon DD HH:MM:SS YYYY] [module:level]` | 8 columns, from Timestamp and Module to Message |
-| Other access logs | A leading timestamp, then fields separated by spaces | `time`, `field_2`, …; named columns for a TLS access log |
+How each log format is recognised, and the columns it gets: [Timeline log formats](timeline-log-formats.md).
 
 ## Workflow
 
@@ -154,7 +139,7 @@ An event ID carries a plain-English summary and its ATT&CK techniques in the gri
 
 ### Pivot table
 
-- Pick **Rows**, **Columns** and an **Aggregate**: count rows, count distinct values, or sum a numeric column.
+- Pick **Rows**, **Columns** and an **Aggregate** (count rows, count distinct values, or sum a numeric column), then **Build**.
 - Cells are shaded by value. Double-click a cell to filter the Timeline to its rows.
 - **🧮 Auto pivot on this column** pivots that column, by default against the one the histogram is stacked by.
 

@@ -19,7 +19,7 @@ flowchart TD
 |---|---|
 | **Open ▾ → Scratchpad** | Nothing yet: paste or type, or **Load a file** as the input |
 | The **Scratchpad** chip next to **🔍 Decode selection** | The text you selected in a viewer |
-| **Scratchpad** in the viewer toolbar | The whole file, as bytes |
+| **Scratchpad** in the bar above the file | The whole file, as bytes |
 | **Scratchpad** on a card of the **Deobfuscation** section | That decoded layer |
 | **Scratchpad** on the **🧩 Deobfuscated Script** card | The stitched script |
 | **Scratchpad** on a macro module | That module's code |
@@ -31,7 +31,6 @@ Each scratchpad is a workspace entry of its own, named after where its text came
 1. Press **Add step** (<kbd>Alt</kbd>+<kbd>N</kbd>) and type to filter the list. The step goes after the current one.
 2. Set its parameters on its card. The chain runs again from that step after a short pause.
 3. Read its output: text, or a hex dump when the result is bytes.
-4. Add the next step. It works on the output of the step before it.
 
 Each step is a card:
 
@@ -63,7 +62,7 @@ To decode part of an output where it stands, select it. The card's foot then off
 | **Decode with…** (<kbd>Alt</kbd>+<kbd>D</kbd>) | Any operation, as a step that works on the selection |
 | **Keep only this** | A step whose output is the selection alone |
 
-A step that works on a selection puts what it decodes to in its place and leaves the rest of the text alone. That is how you peel a blob in the middle of a line, or a run such as `"…" + [char]0x41 + …`.
+A decode added this way puts what the selection decodes to in its place and leaves the rest of the text alone. That is how you peel a blob in the middle of a line, or a run such as `"…" + [char]0x41 + …`.
 
 ## Auto
 
@@ -83,9 +82,7 @@ Press **Auto** again on the new output to go further.
 Next to the current step's output:
 
 - **Indicators** in it: URLs, IP addresses, domains, e-mail addresses and paths. Click one to copy it.
-- **Looks like**: what the output appears to be, with the step that reads it.
-
-**Looks like** recognises Base64 (also of a PowerShell encoded command), hex, URL-encoding, character codes, gzip and zlib data, carets or backticks inside words, words written backwards, a one-byte XOR that gives text, a Windows program to open in the analyser, and the script's language.
+- **Looks like**: what the output appears to be (Base64, hex, compressed data, text under a one-byte XOR, the script's language and more), with the step that reads it. Click one to use it.
 
 ## Out to the analyser
 
@@ -102,14 +99,14 @@ Next to the current step's output:
 | Operation | What it reads or writes |
 |---|---|
 | **From Base64**, **To Base64** | Standard or URL-safe. Whitespace and missing padding are fine. |
-| **From hex**, **To hex** | `4142`, `41 42`, `\x41`, `0x41,`, `%41`, `&#x41;` and byte arrays |
+| **From hex**, **To hex** | `4142`, `41 42`, `\x41`, `0x41,`, `%41`. **From hex** also reads `&#x41;` and byte arrays. |
 | **From Base32** | Standard or extended hex alphabet |
 | **From Base58** | Bitcoin, Flickr or Ripple alphabet. The input's length is limited. |
 | **From Base85** | Ascii85 or Z85 |
 | **From PowerShell -EncodedCommand**, **To PowerShell -EncodedCommand** | Base64 of UTF-16LE text, in one step |
 | **Text from UTF-16**, **Text to UTF-16** | Little-endian or big-endian |
 | **Text from bytes** | UTF-8, or one character per byte |
-| **URL-decode**, **URL-encode** | `%41`, `%u0041` |
+| **URL-decode**, **URL-encode** | `%41`. **URL-decode** also reads `%u0041`. |
 | **HTML entities to text** | `&#65;`, `&#x41;`, `&amp;` |
 | **Character codes to text** | `Chr(65)`, `ChrW(&H41)`, `[char]65`, `String.fromCharCode(72,105)`, `chr(65)`, AppleScript `ASCII character`, bare lists |
 | **Unescape string** | `\x41`, `\u0041`, `\u{…}`, octal, `%u0041` |
@@ -128,7 +125,7 @@ Next to the current step's output:
 | **Reverse** | Characters, lines or bytes |
 | **ROT13 / Caesar / ROT47** | ROT13, a Caesar shift you choose, or ROT47 |
 | **Change case** | Lower or upper case |
-| **Trim / strip whitespace** | The ends, every line, all whitespace, or empty lines |
+| **Trim / strip whitespace** | Trims the ends or every line, collapses runs of spaces, or removes all whitespace or empty lines |
 | **Take a slice / lines** | A range of lines, characters or bytes |
 | **Extract** | Base64 runs, hex runs, quoted strings, URLs, all indicators, or what a regular expression matches |
 

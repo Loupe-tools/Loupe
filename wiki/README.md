@@ -26,7 +26,8 @@ What Loupe shows you, one format at a time. Start page: [FEATURES.md](../FEATURE
 - [Scripts, Java, web & images](features/scripts-java-web-images.md): Script scanning, Python bytecode, SVG, HTML phishing checks, images, QR codes and TIFF metadata.
 - [Java archives and class files](features/java.md): What Loupe reads from a JAR or a class file, what its code is flagged for, and how it is rated.
 - [Archive drill-down](features/archives.md): ZIP, 7z, RAR, TAR, cabinets, disk images and folders: what is unpacked, what the listing flags, what stays locked, and how a damaged ZIP is read.
-- [Timeline](features/timeline.md): The view logs and tables open in: the formats it reads, filters and the query language, detections, merged sources, pivots and enrichment.
+- [Timeline](features/timeline.md): The view logs and tables open in: what opens as one, filters and the query language, detections, merged logs, pivots and exports.
+- [Timeline log formats](features/timeline-log-formats.md): The log formats a Timeline reads, and the columns each one gives.
 - [Scratchpad](features/scratchpad.md): Working a script by hand: steps, hand edits, Auto, and the list of operations.
 - [User interface](features/user-interface.md): Themes, settings, the workspace, navigation, the grid, keyboard shortcuts and the other parts of the page.
 - [Exports](features/exports.md): The Export menu, the Summary, the report as JSON, and the STIX and MISP mappings.

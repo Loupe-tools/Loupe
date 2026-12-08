@@ -28,7 +28,7 @@ A ✅ means the export holds that part of the analysis. An empty cell means the 
 | File name, size, type | ✅ | ✅ | | ✅ name, size | ✅ name, type tag | ✅ |
 | File hashes (MD5, SHA-1, SHA-256) | ✅ | ✅ | | ✅ | ✅ | ✅ and SHA-256 of each file inside |
 | Verdict | ✅ with its reasons | | | ✅ risk level | ✅ threat level, risk tag | ✅ per file, with its reasons |
-| Detections | ✅ | | | ✅ YARA rule names only | ✅ YARA rule names only | ✅ per file and layer |
+| Detections | ✅ | | | ✅ YARA rule names only | ✅ YARA rules only, by name and description | ✅ per file and layer |
 | Indicators | ✅ | ✅ | ✅ | ✅ the [mapped types](#stix-21-ioc--pattern-mapping) | ✅ | ✅ per file and layer |
 | Files inside | ✅ the tree, each analysed | | | | | ✅ nested, each analysed |
 | VBA macro source | ✅ | | | | | ✅ per module |

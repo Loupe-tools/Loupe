@@ -15,7 +15,7 @@ Loupe is one page: you give it a file, and it shows the file with what it found 
 
 - Loupe goes by a file's bytes, not its name: see [What a file is](cross-cutting-analysis.md#what-a-file-is).
 - Logs and tables open in the [Timeline](timeline.md). A paste while a Timeline is shown asks before it replaces it.
-- When Loupe runs from a website and not from a file on your disk, a bar under the toolbar suggests that you [download Loupe](https://github.com/Loupe-tools/Loupe/releases/latest/download/loupe.html). Your files stay in the browser either way.
+- When Loupe runs from a website and not from a file on your disk, a bar under the toolbar suggests that you [download Loupe](https://github.com/Loupe-tools/Loupe/releases/latest/download/loupe.html), until you dismiss it. Your files stay in the browser either way.
 
 ## The page
 
@@ -72,7 +72,7 @@ The sidebar opens with each file Loupe analyses. `S`, or its button in the toolb
 | Select a whole value | Double-click in monospace text. The selection runs to the nearest spaces, so a URL, a hash or a path is taken whole. |
 
 - An archive opens as a tree you can search and sort: see [Archive drill-down](archives.md#what-you-see). A large tree starts folded; **⤵ Expand all** opens it.
-- Links in an email can be read but not clicked: see [Email](email.md).
+- Links in an email cannot be clicked. Hover over one to see the address it leads to: see [Email](email.md).
 
 ## Tables
 
@@ -126,7 +126,7 @@ The settings button in the toolbar opens one dialog with four tabs. What you cho
 
 ## Keyboard shortcuts
 
-A single-letter key works when the cursor is not in a text box. On a Mac, `⌘` stands in for `Ctrl`.
+A shortcut of one key, such as `S` or `,`, works when the cursor is not in a text box. On a Mac, `⌘` stands in for `Ctrl`.
 
 | Key | Action |
 |---|---|
@@ -134,7 +134,7 @@ A single-letter key works when the cursor is not in a text box. On a Mac, `⌘` 
 | `Ctrl+Enter` | Copy the [Summary](exports.md#summarize-button) of the open file |
 | `Ctrl+C` | Copy the whole of a text file, when nothing is selected |
 | `F` | Go to the search box of the open file |
-| `Enter`, `Shift+Enter` | In a search box: next match, previous match |
+| `Enter`, `Shift+Enter` | In **Search content…** or **Search in row…**: next match, previous match |
 | `S` | Show or hide the sidebar |
 | `Y` | Open the YARA dialog |
 | `,` | Open **Settings** |

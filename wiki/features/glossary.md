@@ -22,6 +22,7 @@ The words this wiki uses, each in one sentence. Pages use these words and link h
 | Analysis incomplete | Loupe could not read part of the file, or a limit stopped it. It says what was missed. |
 | Summary | A Markdown write-up of the file and everything inside it, copied with **Summarize**. |
 | Report | The whole analysis as one JSON tree, for a script or an AI assistant. |
+| Artifact | One node of the report: a file, an embedded object, a macro module, a script or a decoded layer. |
 
 ## Files inside files
 
@@ -31,6 +32,8 @@ The words this wiki uses, each in one sentence. Pages use these words and link h
 | File inside | One file a container holds. It is analysed on its own and gets its own verdict. |
 | Contents scan | The background pass that analyses the files inside a container, one by one. |
 | Drill-down | Opening a file inside in place, with a breadcrumb back to its container. |
+| Breadcrumb | The path in the toolbar from the file you opened to the file inside it that you are viewing. |
+| Workspace | The list of files and scratchpads you have open, each a tile in the **Workspace** menu. |
 | Cut short | Said of a file that ends before its own structure says it does. |
 | Locked | Said of a listed file that Loupe cannot unpack, because it is encrypted or packed in a way it does not read. |
 | Polyglot | A file that is valid as two formats at once, such as an image that is also a ZIP. |
