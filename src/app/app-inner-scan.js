@@ -226,29 +226,39 @@ const InnerScan = {
   KEEP: 1,
 
   // What `Verdict.compute` reads of a container's findings, for its final
-  // verdict when they are not kept and cannot be had again: the rated
-  // rows, what makes it incomplete, and the renderer's own tier. A row
-  // `Verdict` does not count is left out; the report then has no more of
-  // the file than its rated rows.
+  // verdict when they are not kept and cannot be had again (a scan limit
+  // is spent before it is done): the renderer's own tier, what makes it
+  // incomplete, and its rated rows, the most severe SHELL_ROWS of each
+  // kind. So the same tier and the same leading drivers; the report then
+  // has no more of the file than those rows. A row keeps its own values,
+  // not what it points at (a decoded payload).
+  SHELL_ROWS: 64,
+
   shell(cf) {
     const R = InnerScan.RANK;
     const f = cf || {};
-    const list = (a) => (Array.isArray(a) ? a : []);
-    // A row's own values, not what it points at (a decoded payload).
-    const row = (r) => {
+    const top = (a, keep) => {
+      const rows = (Array.isArray(a) ? a : []).filter(r => r && typeof r === 'object' && keep(r));
+      return rows.map((r, i) => [R[r.severity] || 0, i, r]).sort((x, y) => (y[0] - x[0]) || (x[1] - y[1]))
+        .slice(0, InnerScan.SHELL_ROWS).sort((x, y) => x[1] - y[1]).map(t => t[2]);
+    };
+    const own = (r) => {
       const o = {};
       for (const k of Object.keys(r)) if (r[k] === null || typeof r[k] !== 'object') o[k] = r[k];
       return o;
     };
     return {
       risk: f.risk,
-      externalRefs: list(f.externalRefs).filter(r => r && (R[r.severity] || r._incomplete)).map(row),
-      interestingStrings: list(f.interestingStrings).filter(r => r && R[r.severity] >= R.medium).map(row),
-      encodedContent: list(f.encodedContent).filter(ef => ef && R[ef.severity]).map(ef => ({
-        severity: ef.severity, chain: ef.chain, encoding: ef.encoding, hint: ef.hint,
+      externalRefs: top(f.externalRefs, r => R[r.severity] || r._incomplete).map(own),
+      interestingStrings: top(f.interestingStrings, r => R[r.severity] >= R.medium).map(own),
+      encodedContent: top(f.encodedContent, ef => R[ef.severity]).map(ef => ({
+        severity: ef.severity, chain: Array.isArray(ef.chain) ? ef.chain.slice(0, 16) : ef.chain, encoding: ef.encoding, hint: ef.hint,
       })),
-      autoExec: f.autoExec, hasMacros: f.hasMacros, riskReasons: f.riskReasons,
-      incomplete: list(f.incomplete).slice(), binaryData: f.binaryData, reportFileText: f.reportFileText,
+      autoExec: top(f.autoExec, () => true),
+      hasMacros: f.hasMacros,
+      riskReasons: top(f.riskReasons, r => R[r.severity]).map(own),
+      incomplete: top(f.incomplete, () => true).map(own),
+      binaryData: f.binaryData, reportFileText: f.reportFileText,
     };
   },
 
@@ -600,9 +610,10 @@ extendApp({
     for (const it of fr.state.items) {
       const h = it && InnerScan.HOLDS.get(it);
       if (!h) continue;
-      // Being finished by a scan that stopped meanwhile.
-      if (h.finishing) { await h.finishing; continue; }
-      out.push([it, h]);
+      // Being finished by a scan that stopped meanwhile: done, unless that
+      // scan stopped before it could finish it.
+      if (h.finishing) await h.finishing;
+      if (InnerScan.HOLDS.get(it) === h) out.push([it, h]);
     }
     return out;
   },

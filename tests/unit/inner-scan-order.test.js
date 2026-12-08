@@ -21,7 +21,7 @@ const ctx = loadModules(
     'src/inner-files.js', 'src/verdict.js', 'src/report-model.js', 'src/app/app-inner-scan.js'],
   {
     shims: { RendererDispatchFactory: { build: () => ({}) } },
-    expose: ['App', 'InnerScan', 'InnerFiles', 'ArchiveBudget', 'CodecBudget', 'PARSER_LIMITS'],
+    expose: ['App', 'InnerScan', 'InnerFiles', 'ArchiveBudget', 'CodecBudget', 'PARSER_LIMITS', 'Verdict'],
   },
 );
 const { App, InnerScan, InnerFiles, ArchiveBudget, CodecBudget } = ctx;
@@ -253,6 +253,29 @@ test('a limit spent halfway through a level: the rest of that level and the next
   assert.deepEqual({ ...A.inner }, { critical: 0, high: 0, medium: 0, low: 2, skipped: 0 });
   assert.deepEqual({ ...B.inner }, { critical: 0, high: 0, medium: 0, low: 0, skipped: 0 });
   assert.equal(f.inner.limit, 'files');
+  // B let its findings go and nothing more is analysed past the limit:
+  // its node keeps what its row was rated on, and says its detail was cut.
+  assert.equal(B.report.cut.detail, true);
+  assert.equal(A.report.cut.detail, undefined);
+});
+
+test('what a container keeps for its verdict is bounded, and rates it as its findings do', () => {
+  const ctxV = ctx.Verdict;
+  const rows = Array.from({ length: 1000 }, (_, i) => ({ type: 'Pattern', url: 'row ' + i, severity: 'high', _encodedFinding: { decodedBytes: new Uint8Array(10) } }));
+  rows.splice(700, 0, { type: 'YARA Match', _yaraRuleName: 'Rule_X', severity: 'critical', description: 'x' });
+  const cf = {
+    risk: 'high', externalRefs: rows, interestingStrings: [], metadata: {},
+    encodedContent: [{ severity: 'medium', chain: ['Base64'], decodedBytes: new Uint8Array(1 << 20) }],
+    incomplete: [{ what: 'part of it', why: 'cut', severity: 'info' }],
+  };
+  const sh = InnerScan.shell(cf);
+  assert.equal(sh.externalRefs.length, InnerScan.SHELL_ROWS);
+  assert.ok(sh.externalRefs.every(r => !('_encodedFinding' in r)));
+  assert.equal(sh.encodedContent[0].decodedBytes, undefined);
+  const full = ctxV.compute(cf), kept = ctxV.compute(InnerScan.shellFindings(sh));
+  assert.equal(kept.tier, full.tier);
+  assert.deepEqual(Array.from(kept.drivers.slice(0, 3), d => d.label), Array.from(full.drivers.slice(0, 3), d => d.label));
+  assert.equal(kept.incomplete.length, full.incomplete.length);
 });
 
 test('a stopped scan resumes where it was: no file analysed twice, the same result', async () => {
