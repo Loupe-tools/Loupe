@@ -50,7 +50,6 @@ const ExeWrappersView = (() => {
     }
     if (h.unpacked) out.push(['Unpacked', UNPACKED[h.unpacked] || h.unpacked]);
     if (h.why) out.push(['Why', h.why]);
-    if (h.broken) out.push(['Structure', h.broken]);
     for (const [k, v] of h.info || []) out.push([k, v]);
     if (h.factsTitle) out.push(['Facts', 'see "' + h.factsTitle + '"']);
     return out;
@@ -63,6 +62,7 @@ const ExeWrappersView = (() => {
     const box = el('div');
     if (over) {
       box.appendChild(el('div', 'pe-rich-info', 'This ' + over.label + ' is ' + fmt(over.size) + ' bytes, over the ' + fmt(over.cap) + '-byte limit for its format: only its headers and its wrapper were read, from a bounded slice. The rest of it was not analysed.'));
+      if (Array.isArray(over.notLookedFor) && over.notLookedFor.length) box.appendChild(el('div', 'pe-rich-info', 'Not looked for in a bounded read: ' + over.notLookedFor.join(', ') + '.'));
     }
     if (!list.length) box.appendChild(el('div', 'pe-rich-info', 'No wrapper was recognised in what was read.'));
     for (const h of list) {

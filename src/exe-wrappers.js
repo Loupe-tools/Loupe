@@ -11,12 +11,13 @@
 //     format  'pe' | 'elf' | 'macho' | 'script'
 //     ctx     { overlay: [start, end] (the analyser's own), bounded: true
 //             (fixed-position checks only, no walk over a section: a
-//             program over its size limit), decodeBudget (charged by the
-//             one header decode this does: a 7z file list in an NSIS
-//             payload) }
+//             program over its size limit; the kinds it could not look
+//             for are pushed on `ctx.skipped` when it is an array),
+//             decodeBudget (charged by the one header decode this does:
+//             a 7z file list in an NSIS payload) }
 //   hit = { kind, family, label, version, evidence: [..], payload:
-//           { offset, size, method } | null, claims: [[start, end]],
-//           unpacked: 'yes' | 'partly' | 'no' | null, why, facts, broken,
+//           { offset, size, method } | null (always inside the file),
+//           unpacked: 'yes' | 'partly' | 'no' | null, why, facts,
 //           info: [[key, value]] }
 //
 //   ExeWrappers.references(findings, parsed, format) → [hit]
@@ -25,9 +26,9 @@
 //     pointer to that reader's facts (`facts`), not read again.
 //
 //   ExeWrappers.finish(hits) → the list a program shows: one hit per kind,
-//     installers and self-extractors first; a toolchain under an
-//     installer's or a self-extractor's stub is the stub's, not the
-//     program's, and is dropped.
+//     installers and self-extractors first. A name never drops another:
+//     a wrapper and a toolchain (an installer's Delphi stub, a Go program
+//     with an archive appended) are both said.
 //
 //   ExeWrappers.headers(bytes, format) → the view `identify` reads: the
 //     sections, the entry point, where the image ends, from the headers
@@ -35,17 +36,28 @@
 //
 // The rule that decides identification: a signature is not a wrapper.
 // Programs that are archive tools carry the signatures of NSIS, 7z, RAR and
-// CAB as data. Each kind checks where its marker sits — the overlay's start,
-// a named section, a resource, the trailer, the entry point's section, a
-// fixed place in the headers — and reads the header there with its fields
-// checked against the bytes (a CRC where the format has one). A marker
-// anywhere else names nothing. Every search is a byte scan, bounded by a
-// section or a fixed window; a section walk is skipped in bounded mode.
+// CAB as data. A kind is named only when its structure agrees: its marker
+// where the kind's own stub or loader reads it (the overlay's start, a
+// named section, a resource, the trailer, the entry point's section, a
+// fixed place in the headers), and at least one field of its header
+// checked against the file — an offset or a size that lands on what it
+// should (the end of the payload, the next header, the version string), a
+// CRC where the format has one. A field that does not land names nothing:
+// there is no "named but broken". A kind whose mark is only a few bytes
+// (Setup Factory's signature, Advanced Installer's footer) is not named.
 //
-// Identification unpacks nothing. Each hit says where its payload is and
-// whether a reader unpacked it; ExeContents (src/exe-contents.js) writes
-// the hits on `findings.exeInfo.wrappers` and the "analysis incomplete"
-// rows for payloads no reader unpacked.
+// Every search is bounded by the range it is given. A marker is looked for
+// in one pass over the stretch the ranges it may sit in span, at most
+// MAX_HITS occurrences in all, so identification is linear in the file
+// whatever the section table says; it polls the abort signal like any
+// long loop. A section walk is skipped in bounded mode.
+//
+// Identification unpacks nothing and claims no bytes: what the program
+// carries is listed as it is without it. Each hit says where its payload
+// is and whether a reader unpacked it; ExeContents (src/exe-contents.js)
+// writes the hits on `findings.exeInfo.wrappers` and an "analysis
+// incomplete" row (info: naming never moves a tier) for each payload no
+// reader unpacked.
 //
 // Depends on util/bytes.js; uses Codecs.crc32 and SevenZRenderer when they
 // are loaded.
@@ -53,12 +65,15 @@
 
 const ExeWrappers = (() => {
   const MAX_SECTIONS = 1024;
-  // Occurrences of a marker inside a section looked at, per kind.
+  // Occurrences of a marker looked at in all, per kind.
   const MAX_HITS = 64;
   // Blocks of an NSIS payload walked to find a stored archive.
   const NSIS_BLOCKS = 4096;
-  // A configuration block before an SFX's archive, at most.
-  const SFX_CONFIG_MAX = 64 * 1024;
+  // A 7-Zip SFX stub looks for its configuration block in the first MiB
+  // of the file (7-Zip's SFX setup reads that far for its end marker).
+  const SFX_CONFIG_END = 1024 * 1024;
+  // A 7z archive's next header is checked (its CRC) up to this size.
+  const SEVENZ_NEXT_MAX = 64 * 1024 * 1024;
   // Window of a stub searched for its version text.
   const STUB_WINDOW = 128 * 1024;
   // Names of a 7z file list looked at for an Electron app.
@@ -69,8 +84,6 @@ const ExeWrappers = (() => {
     'inno': ['installer', 'Inno Setup installer'],
     'wix-burn': ['installer', 'WiX Burn bundle'],
     'installshield': ['installer', 'InstallShield setup'],
-    'advanced-installer': ['installer', 'Advanced Installer setup'],
-    'setup-factory': ['installer', 'Setup Factory installer'],
     'squirrel': ['installer', 'Squirrel installer'],
     'qt-ifw': ['installer', 'Qt Installer Framework installer'],
     '7z-sfx': ['sfx', '7-Zip self-extracting archive'],
@@ -180,6 +193,8 @@ const ExeWrappers = (() => {
     return (c ^ 0xFFFFFFFF) >>> 0;
   }
   const fmt = (n) => Number(n).toLocaleString('en-US');
+  // The abort signal, polled like any long loop's (constants.js).
+  const poll = () => { if (typeof throwIfAborted === 'function') throwIfAborted(); };
 
   // ── The view: sections, entry point, image end ─────────────────────────
   // { format, size, sections: [{ name, seg, off, size, va, vsize, exec,
@@ -423,8 +438,8 @@ const ExeWrappers = (() => {
   function hit(kind, o) {
     const k = KINDS[kind];
     return Object.assign({
-      kind, family: k[0], label: k[1], version: null, evidence: [], payload: null, claims: [],
-      unpacked: null, why: null, facts: null, broken: null, info: [],
+      kind, family: k[0], label: k[1], version: null, evidence: [], payload: null,
+      unpacked: null, why: null, facts: null, info: [],
     }, o || {});
   }
   // Where the bytes past the image end: before the certificate table that
@@ -438,9 +453,9 @@ const ExeWrappers = (() => {
     && (typeof name === 'number' ? !L.nameStr && L.nameId === name : String(L.nameStr || '').toUpperCase() === name)) || null;
   const leafWhere = (L) => 'resource ' + (L.typeIsNamed ? L.typeName : L.typeId === 10 ? 'RCDATA' : 'type ' + L.typeId) + '/' + (L.nameStr || L.nameId);
   // Read-only data sections (where a toolchain keeps its strings), or all
-  // sections without code, as the stretches of the file they cover: ranges
-  // that overlap are joined (named by their first section), so a table of
-  // sections that all claim one range costs one walk over it.
+  // sections without code, as the stretches of the file they cover, in
+  // file order: ranges that overlap or touch are joined (named by their
+  // first section).
   function dataSections(v, anyData) {
     const list = v.sections.filter(s => s.size > 0 && !s.exec && (anyData || !s.write))
       .map(s => ({ name: s.name, seg: s.seg, off: s.off, end: s.off + s.size }))
@@ -448,21 +463,46 @@ const ExeWrappers = (() => {
     const out = [];
     for (const s of list) {
       const last = out[out.length - 1];
-      if (last && s.off < last.off + last.size) { last.size = Math.max(last.size, s.end - last.off); continue; }
+      if (last && s.off <= last.off + last.size) { last.size = Math.max(last.size, s.end - last.off); continue; }
       out.push({ name: s.name, seg: s.seg, off: s.off, size: s.end - s.off });
     }
     return out;
   }
+  // The first place `needle` sits wholly inside one of `ranges` (from
+  // dataSections) where `test(i, range)` gives a hit: one pass over the
+  // stretch the ranges span, at most MAX_HITS occurrences looked at in all,
+  // so the cost is the file's length whatever the section count.
+  function find(b, ranges, needle, test) {
+    if (!ranges.length) return null;
+    const last = ranges[ranges.length - 1];
+    const hi = last.off + last.size;
+    let from = ranges[0].off;
+    for (let n = 0; n < MAX_HITS; n++) {
+      poll();
+      const i = indexOf(b, needle, from, hi);
+      if (i < 0) return null;
+      from = i + 1;
+      // The range holding i (ranges are sorted and apart).
+      let lo = 0, up = ranges.length;
+      while (lo < up) { const mid = (lo + up) >> 1; if (ranges[mid].off + ranges[mid].size <= i) lo = mid + 1; else up = mid; }
+      const r = ranges[lo];
+      if (!r || i < r.off || i + needle.length > r.off + r.size) continue;
+      const h = test(i, r);
+      if (h) return h;
+    }
+    return null;
+  }
 
-  // A cabinet's header at `p` (inside [p, limit)): { size, folders,
-  // methods } with each field checked, or null.
+  // A cabinet's header at `p` whose cabinet lies inside [p, limit) and
+  // whose first folder's data starts inside it: { size, folders, files,
+  // methods }, or null.
   function cab(b, p, limit) {
     if (!at(b, p, 'MSCF') || u32(b, p + 4) !== 0) return null;
     const size = u32(b, p + 8), coffFiles = u32(b, p + 16);
     const minor = u8(b, p + 24), major = u8(b, p + 25);
     const nf = u16(b, p + 26), files = u16(b, p + 28), flags = u16(b, p + 30);
     if (major !== 1 || minor !== 3 || !(size >= 36) || !(nf >= 1) || !(files >= 1) || !(coffFiles >= 36 && coffFiles < size)) return null;
-    if (p + size > limit) return { size, truncated: true, methods: [] };
+    if (p + size > limit) return null;
     let f = p + 36;
     let cfFolderExtra = 0;
     if (flags & 4) {
@@ -471,6 +511,9 @@ const ExeWrappers = (() => {
       f += 4 + cbHdr;
       cfFolderExtra = cbFolder;
     }
+    // The first folder's data (coffCabStart) inside the cabinet.
+    const start0 = u32(b, f);
+    if (f + 8 > p + size || !(start0 >= 36 && start0 < size)) return null;
     const methods = [];
     for (let i = 0; i < Math.min(nf, 64); i++) {
       const q = f + i * (8 + cfFolderExtra);
@@ -483,15 +526,18 @@ const ExeWrappers = (() => {
     return { size, folders: nf, files, methods };
   }
 
-  // A 7z start header at `p` whose CRC holds: { size } (the archive's
-  // extent by its start header) or null.
-  function sevenZ(b, p) {
+  // A 7z start header at `p` whose CRC holds and whose next header lies
+  // before `limit` (the file's end by default) with its own CRC holding:
+  // { size } (the archive's extent by its start header) or null.
+  function sevenZ(b, p, limit) {
     if (!at(b, p, [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]) || b[p + 6] !== 0) return null;
     if (p + 32 > b.length || crc32(b, p + 12, p + 32) !== u32(b, p + 8)) return null;
     const off = u64(b, p + 12), size = u64(b, p + 20);
-    if (!Number.isFinite(off) || !Number.isFinite(size)) return { size: null, version: '0.' + b[p + 7], truncated: true };
+    if (!(off >= 0) || !(size >= 0) || !Number.isFinite(off + size) || size > SEVENZ_NEXT_MAX) return null;
     const total = 32 + off + size;
-    return { size: total, version: '0.' + b[p + 7], truncated: p + total > b.length };
+    if (p + total > Math.min(b.length, limit === undefined ? b.length : limit)) return null;
+    if (crc32(b, p + 32 + off, p + total) !== u32(b, p + 28)) return null;
+    return { size: total, version: '0.' + b[p + 7] };
   }
 
   // A RAR archive at `p`: RAR5 with its main header's CRC, RAR4 with its
@@ -512,6 +558,9 @@ const ExeWrappers = (() => {
       const end = q + 4 + n + 1 + size;
       if (end > b.length || crc32(b, q + 4, end) !== crc) return null;
       if (u8(b, q + 4 + n + 1) !== 1) return null;   // main archive header
+      // The header after it (a file, a service header, the end) lands
+      // where the main header ends, its CRC holding.
+      if (!rar5Block(b, end)) return null;
       return { version: 'RAR5' };
     }
     if (at(b, p, 'Rar!\x1a\x07\x00')) {
@@ -520,9 +569,27 @@ const ExeWrappers = (() => {
       const hs = u16(b, q + 5);
       if (!(hs >= 13) || q + hs > b.length) return null;
       if ((crc32(b, q + 2, q + hs) & 0xFFFF) !== u16(b, q)) return null;
+      // The block after it, its CRC16 holding.
+      const r = q + hs, ns = u16(b, r + 5), t = u8(b, r + 2);
+      if (!(ns >= 7) || r + ns > b.length || !(t >= 0x72 && t <= 0x7B)) return null;
+      if ((crc32(b, r + 2, r + ns) & 0xFFFF) !== u16(b, r)) return null;
       return { version: 'RAR 1.5–4.x' };
     }
     return null;
+  }
+  // A RAR5 block header at `q` whose CRC holds.
+  function rar5Block(b, q) {
+    const crc = u32(b, q);
+    let size = 0, n = 0, shift = 0;
+    for (; n < 3; n++) {
+      const c = u8(b, q + 4 + n);
+      if (c < 0) return false;
+      size += (c & 0x7F) * Math.pow(2, shift); shift += 7;
+      if (!(c & 0x80)) break;
+    }
+    if (n === 3 || size < 2 || size > 1 << 21) return false;
+    const end = q + 4 + n + 1 + size;
+    return end <= b.length && crc32(b, q + 4, end) === crc;
   }
 
   // A ZIP that starts at `p` and whose end record, in the last 64 KiB of
@@ -549,8 +616,9 @@ const ExeWrappers = (() => {
   // ── Installers ──────────────────────────────────────────────────────────
 
   // NSIS: the firstheader (flags, 0xDEADBEEF, "NullsoftInst", the header's
-  // length, the data's length) where the stub reads it: at the overlay's
-  // start, or the first 512-byte boundary past it.
+  // length, the length of all it heads, itself and the CRC included) where
+  // the stub reads it: at the overlay's start, or the first 512-byte
+  // boundary past it; what it heads must end inside the file.
   function nsis(b, v, ctx) {
     if (v.overlay === null) return null;
     const cands = [v.overlay];
@@ -560,14 +628,12 @@ const ExeWrappers = (() => {
       if (u32(b, fh + 4) !== 0xDEADBEEF || !at(b, fh + 8, 'NullsoftInst')) continue;
       const flags = u32(b, fh), hlen = u32(b, fh + 20), total = u32(b, fh + 24);
       if (flags & ~0xF) continue;
-      if (!(hlen > 0) || !(total >= 28)) continue;
-      const h = hit('nsis', { claims: [[fh, fh + 28]] });
-      h.evidence.push('firstheader at byte ' + fmt(fh) + ' (' + (fh === v.overlay ? 'the start of the bytes past the image' : 'the first 512-byte boundary past the image') + ')');
+      if (!(hlen > 0) || !(total >= 32) || fh + total > v.size) continue;
+      const h = hit('nsis');
+      h.evidence.push('firstheader at byte ' + fmt(fh) + ' (' + (fh === v.overlay ? 'the start of the bytes past the image' : 'the first 512-byte boundary past the image') + '), heading ' + fmt(total) + ' bytes that end inside the file');
       if (flags & 1) h.evidence.push('an uninstaller (firstheader flag)');
-      const avail = v.size - fh;
-      if (total > avail) h.broken = 'its firstheader declares ' + fmt(total) + ' bytes of data; the file holds ' + fmt(avail) + ' from there';
-      const m = nsisMethod(b, fh + 28, Math.min(v.size, fh + total), hlen);
-      h.payload = { offset: fh, size: Math.min(total, avail), method: m.method };
+      const m = nsisMethod(b, fh + 28, fh + total, hlen);
+      h.payload = { offset: fh, size: total, method: m.method };
       // Version: the manifest NSIS writes ("Nullsoft Install System
       // vX.Y"), in the manifest resource only.
       const man = v.leaves.find(L => !L.typeIsNamed && L.typeId === 24);
@@ -612,11 +678,12 @@ const ExeWrappers = (() => {
     // The blocks: the header, then each file's data.
     let q = p, found = null;
     for (let i = 0; i < NSIS_BLOCKS && q + 4 <= end; i++) {
+      if ((i & 255) === 0) poll();
       const w = u32(b, q), len = w & 0x7FFFFFFF;
       if (q + 4 + len > end) break;
       if (i > 0 && !(w & 0x80000000) && len >= 32) {
-        const z = sevenZ(b, q + 4);
-        if (z && z.size !== null && z.size <= len) { found = { offset: q + 4, size: z.size }; break; }
+        const z = sevenZ(b, q + 4, q + 4 + len);
+        if (z) { found = { offset: q + 4, size: z.size }; break; }
       }
       q += 4 + len;
     }
@@ -645,38 +712,64 @@ const ExeWrappers = (() => {
     return h;
   }
 
-  // Inno Setup: the loader's offset table in RCDATA 11111 ("rDlPtS",
-  // version 1 or 2, its CRC), the setup data's version string where the
-  // table says.
+  // Inno Setup: the loader's offset table, where the loader reads it: in
+  // RCDATA 11111 (5.1.5 and later: "rDlPtS" and a fixed id, version 1 or
+  // 2, its CRC), or (earlier) at the place the DOS header points at from
+  // byte 0x30 ("Inno", the table's offset and its complement; "rDlPtS0N"
+  // for 1.2.10 to 4.1.6, a CRC from 4.0.10). The setup data's version
+  // string must sit where the table says and its sizes end in the file.
+  const INNO_ID = [0x72, 0x44, 0x6C, 0x50, 0x74, 0x53, 0xCD, 0xE6, 0xD7, 0x7B, 0x0B, 0x2A];
+  const INNO_ID2 = [0x6E, 0x53, 0x35, 0x57, 0x37, 0x64, 0x54, 0x83, 0xAA, 0x1B, 0x0F, 0x6A];
+  // Before 5.1.5: the digit after "rDlPtS0" and the loader version it means.
+  const INNO_OLD = { 0x32: [1, 2, 10], 0x34: [4, 0, 0], 0x35: [4, 0, 3], 0x36: [4, 0, 10], 0x37: [4, 1, 6] };
+  const verGe = (a, x, y, z) => a[0] !== x ? a[0] > x : a[1] !== y ? a[1] > y : a[2] >= z;
+  function innoTable(b, p, size) {
+    if (at(b, p, INNO_ID) || at(b, p, INNO_ID2)) {
+      if (p + 44 > size) return null;
+      const ver = u32(b, p + 12);
+      if (ver === 1 && crc32(b, p, p + 40) === u32(b, p + 40)) {
+        return { ver: 'version 1', total: u32(b, p + 16), off0: u32(b, p + 32), off1: u32(b, p + 36) };
+      }
+      if (ver === 2 && p + 64 <= size && crc32(b, p, p + 60) === u32(b, p + 60)) {
+        return { ver: 'version 2', total: u64(b, p + 16), off0: u64(b, p + 40), off1: u64(b, p + 48) };
+      }
+      return null;
+    }
+    if (!at(b, p, 'rDlPtS0') || !at(b, p + 8, [0x87, 0x65, 0x56, 0x78])) return null;
+    const lv = Object.prototype.hasOwnProperty.call(INNO_OLD, b[p + 7]) ? INNO_OLD[b[p + 7]] : null;
+    if (!lv) return null;
+    let q = p + 12;
+    const total = u32(b, q); q += 8;                 // the total size, the setup's own offset
+    if (!verGe(lv, 4, 1, 6)) q += 4;                 // its compressed size
+    q += 8;                                          // its size, its checksum
+    if (!verGe(lv, 4, 0, 0)) q += 4;                 // the message's offset
+    const off0 = u32(b, q), off1 = u32(b, q + 4);
+    q += 8;
+    if (q > size) return null;
+    if (verGe(lv, 4, 0, 10) && (q + 4 > size || crc32(b, p, q) !== u32(b, q))) return null;
+    return { ver: 'loader ' + lv.join('.'), total, off0, off1 };
+  }
   function inno(b, v) {
+    let t = null, where = null;
     const L = leafNamed(v, 10, 11111);
-    if (!L || L.size < 44) return null;
-    const p = L.fileOffset;
-    if (!at(b, p, [0x72, 0x44, 0x6C, 0x50, 0x74, 0x53, 0xCD, 0xE6, 0xD7, 0x7B, 0x0B, 0x2A])) return null;
-    const ver = u32(b, p + 12);
-    let t = null;
-    if (ver === 1 && L.size >= 44 && crc32(b, p, p + 40) === u32(b, p + 40)) {
-      t = { total: u32(b, p + 16), exe: u32(b, p + 20), off0: u32(b, p + 32), off1: u32(b, p + 36) };
-    } else if (ver === 2 && L.size >= 64 && crc32(b, p, p + 60) === u32(b, p + 60)) {
-      t = { total: u64(b, p + 16), exe: u64(b, p + 24), off0: u64(b, p + 40), off1: u64(b, p + 48) };
+    if (L && L.size >= 44) { t = innoTable(b, L.fileOffset, L.fileOffset + L.size); where = 'in RCDATA 11111'; }
+    if (!t && v.format === 'pe' && u32(b, 0x30) === 0x6F6E6E49) {
+      const p = u32(b, 0x34);
+      if (p > 0 && (p ^ u32(b, 0x38)) >>> 0 === 0xFFFFFFFF) { t = innoTable(b, p, v.size); where = 'where the DOS header points from byte 0x30'; }
     }
     if (!t) return null;
-    const h = hit('inno');
-    h.evidence.push('the loader\'s offset table (version ' + ver + ', its CRC holds) in RCDATA 11111');
-    if (!(t.off0 > 0) || t.off0 + 64 > v.size) {
-      h.broken = 'its offset table puts the setup data at byte ' + fmt(t.off0) + ', past the end of the file';
-    } else {
-      const s = ascii(b, t.off0, 64);
-      const m = s.match(/^Inno Setup Setup Data \(([0-9][0-9.]*)\)( \([uU]\))?/);
-      if (m) { h.version = m[1] + (m[2] ? ' (Unicode)' : ''); h.evidence.push('"' + m[0] + '" at byte ' + fmt(t.off0) + ', where the table says'); }
-      else h.broken = 'no setup data header where its offset table says (byte ' + fmt(t.off0) + ')';
-    }
-    const starts = [t.off0, t.off1].filter(x => x > 0 && x < v.size);
-    if (!starts.length) { h.broken = h.broken || 'its offset table points at no byte of the file'; return h; }
-    const start = Math.min(...starts);
-    const end = Number.isFinite(t.total) && t.total > start ? Math.min(t.total, v.size) : v.size;
-    if (Number.isFinite(t.total) && t.total > v.size) h.broken = h.broken || 'its offset table declares ' + fmt(t.total) + ' bytes; the file has ' + fmt(v.size);
-    let method = 'setup header LZMA-compressed';
+    // The setup data's header where the table says; the table's sizes in
+    // the file.
+    if (!(t.off0 > 0) || !(t.off0 + 64 <= v.size)) return null;
+    if (!Number.isFinite(t.total) || t.total > v.size || (t.off1 > 0 && !(t.off1 < v.size))) return null;
+    const m = ascii(b, t.off0, 80).match(/^(?:My )?Inno Setup(?: Extensions)? Setup Data \(([0-9][0-9.]*[0-9])\)( \([uU]\))?/);
+    if (!m) return null;
+    const h = hit('inno', { version: m[1] + (m[2] ? ' (Unicode)' : '') });
+    h.evidence.push('the loader\'s offset table (' + t.ver + (t.ver.startsWith('version') ? ', its CRC holds' : '') + ') ' + where);
+    h.evidence.push('"' + m[0] + '" at byte ' + fmt(t.off0) + ', where the table says');
+    const start = Math.min(t.off0, t.off1 > 0 ? t.off1 : t.off0);
+    const end = t.total > start ? t.total : v.size;
+    let method = 'setup header compressed';
     if (t.off1 > 0 && at(b, t.off1, 'zlb\x1a')) {
       const q = t.off1 + 4;
       // The first chunk: LZMA2 (a dictionary byte, then a chunk that
@@ -688,7 +781,7 @@ const ExeWrappers = (() => {
     } else if (t.off1 === 0) {
       h.evidence.push('its files are in separate disk slices (no data in this file)');
     }
-    h.payload = { offset: start, size: Math.max(0, end - start), method };
+    h.payload = { offset: start, size: end - start, method };
     return h;
   }
 
@@ -702,91 +795,94 @@ const ExeWrappers = (() => {
     if (u32(b, p) !== 0x00F14300) return null;
     const ver = u32(b, p + 4), stub = u32(b, p + 24), format = u32(b, p + 40), n = u32(b, p + 44);
     if (!(ver >= 1 && ver <= 16) || format !== 1 || !(n >= 1 && n <= 256) || 48 + 4 * n > s.size) return null;
+    let total = 0;
+    const sizes = [];
+    for (let i = 0; i < n; i++) { const z = u32(b, p + 48 + 4 * i); sizes.push(z); total += z; }
+    // The stub ends where its UX container, a cabinet, starts; the
+    // containers end inside the file.
+    if (!(stub > 0) || stub + total > v.size) return null;
+    const methods = [];
+    let q = stub;
+    for (let i = 0; i < n; i++) {
+      const c = cab(b, q, q + sizes[i]);
+      if (!c) { if (i === 0) return null; break; }
+      methods.push((i === 0 ? 'UX' : 'attached ' + i) + ': ' + (c.methods.join(', ') || '?'));
+      q += sizes[i];
+    }
     const h = hit('wix-burn');
     let guid = '';
     for (let i = 0; i < 16; i++) guid += b[p + 8 + i].toString(16).padStart(2, '0');
     h.evidence.push('section .wixburn (format version ' + ver + ', ' + n + ' container' + (n === 1 ? '' : 's') + ', bundle id ' + guid + ')');
-    let total = 0;
-    const sizes = [];
-    for (let i = 0; i < n; i++) { const z = u32(b, p + 48 + 4 * i); sizes.push(z); total += z; }
-    if (!(stub > 0) || stub >= v.size) {
-      h.broken = 'its stub size (' + fmt(stub) + ') points past the end of the file';
-      return h;
-    }
-    const methods = [];
-    let q = stub;
-    for (let i = 0; i < n; i++) {
-      const c = cab(b, q, v.size);
-      if (!c) { if (i === 0) h.broken = 'no cabinet where its UX container should start (byte ' + fmt(q) + ')'; break; }
-      methods.push((i === 0 ? 'UX' : 'attached ' + i) + ': ' + (c.methods.join(', ') || '?'));
-      if (c.truncated) { h.broken = 'its container at byte ' + fmt(q) + ' runs past the end of the file'; break; }
-      q += sizes[i];
-    }
-    if (stub + total > v.size) h.broken = h.broken || 'its containers declare ' + fmt(total) + ' bytes past byte ' + fmt(stub) + '; the file ends sooner';
-    h.payload = { offset: stub, size: Math.min(total, v.size - stub), method: 'cabinets (' + (methods.join('; ') || '?') + ')' };
+    h.evidence.push('its UX container, a cabinet, where its stub ends (byte ' + fmt(stub) + ')');
+    h.payload = { offset: stub, size: total, method: 'cabinets (' + methods.join('; ') + ')' };
     h.cabMethods = methods;
     return h;
   }
 
+  // InstallShield: "InstallShield" (before 2008) or "ISSetupStream" at
+  // the start of the bytes past the image, a 46-byte header with the file
+  // count, then the first file's record: its name, then its size, which
+  // must end inside the bytes past the image.
   function installShield(b, v) {
     if (v.overlay === null) return null;
-    const o = v.overlay;
+    const o = v.overlay, end = overlayEnd(v);
     const m = at(b, o, 'InstallShield\0') ? 'InstallShield' : at(b, o, 'ISSetupStream\0') ? 'ISSetupStream' : null;
     if (!m) return null;
-    const files = u16(b, o + (m === 'InstallShield' ? 14 : 14));
+    const files = u16(b, o + 14);
+    if (!(files >= 1)) return null;
+    const r = o + 46;
+    let name = '', dataAt = -1, len = -1;
+    if (m === 'InstallShield') {
+      // name[260], flags, ?, size, ..., 312 bytes.
+      name = ascii(b, r, 260);
+      if (!name || b[r + name.length] !== 0) return null;
+      len = u32(b, r + 268);
+      dataAt = r + 312;
+    } else {
+      // name length (UTF-16 bytes), flags, 2 bytes, size, 8 bytes, a flag;
+      // then the name.
+      const nl = u32(b, r);
+      if (!(nl >= 2 && nl <= 520) || nl & 1) return null;
+      len = u32(b, r + 10);
+      for (let k = 0; k < nl; k += 2) { const c = u16(b, r + 24 + k); if (c < 0x20 || c > 0x7E) { name = ''; break; } name += String.fromCharCode(c); }
+      if (!name) return null;
+      dataAt = r + 24 + nl;
+    }
+    if (!(len >= 0) || dataAt + len > end) return null;
     const h = hit('installshield', { version: m === 'ISSetupStream' ? '2008 or later (setup stream)' : 'before 2008' });
-    h.evidence.push('"' + m + '" at the start of the bytes past the image' + (files > 0 ? ' (' + files + ' file' + (files === 1 ? '' : 's') + ')' : ''));
-    h.payload = { offset: o, size: overlayEnd(v) - o, method: 'InstallShield setup stream' };
+    h.evidence.push('"' + m + '" at the start of the bytes past the image, ' + fmt(files) + ' file' + (files === 1 ? '' : 's') + '; the first (' + name.slice(0, 64) + ', ' + fmt(len) + ' bytes) ends inside them');
+    h.payload = { offset: o, size: end - o, method: 'InstallShield setup stream' };
     return h;
   }
 
-  // Advanced Installer: its "ADVINSTSFX" footer at the end of the bytes
-  // past the image.
-  function advancedInstaller(b, v) {
-    if (v.overlay === null) return null;
-    const end = overlayEnd(v);
-    const i = indexOf(b, 'ADVINSTSFX', Math.max(v.overlay, end - 64), end);
-    if (i < 0) return null;
-    const h = hit('advanced-installer');
-    h.evidence.push('"ADVINSTSFX" in the footer of the bytes past the image (byte ' + fmt(i) + ')');
-    h.payload = { offset: v.overlay, size: end - v.overlay, method: null };
-    return h;
-  }
-
-  // Setup Factory: its signature at the start of the bytes past the image.
-  function setupFactory(b, v) {
-    if (v.overlay === null) return null;
-    const o = v.overlay;
-    let ver = null;
-    if (at(b, o, [0xE0, 0xE0, 0xE1, 0xE1, 0xE2, 0xE2, 0xE3, 0xE3, 0xE4, 0xE4, 0xE5, 0xE5, 0xE6, 0xE6, 0xE7, 0xE7])) ver = '8 or later';
-    else if (at(b, o, [0xE0, 0xE1, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7])) ver = '6 or 7';
-    if (!ver) return null;
-    const h = hit('setup-factory', { version: ver });
-    h.evidence.push('its signature at the start of the bytes past the image');
-    h.payload = { offset: o, size: overlayEnd(v) - o, method: null };
-    return h;
-  }
-
-  // Squirrel.Windows: its package (a ZIP) in resource DATA/131.
+  // Squirrel.Windows: its package (a ZIP whose end record closes the
+  // resource) in resource DATA/131.
   function squirrel(b, v) {
     const L = leafNamed(v, 'DATA', 131);
-    if (!L || !at(b, L.fileOffset, 'PK\x03\x04')) return null;
+    if (!L || !zipAt(b, L.fileOffset, L.fileOffset + L.size)) return null;
     const h = hit('squirrel');
-    h.evidence.push('a ZIP in resource DATA/131, where Squirrel\'s Setup.exe keeps its package');
+    h.evidence.push('a ZIP in resource DATA/131, where Squirrel\'s Setup.exe keeps its package, its directory inside the resource');
     h.payload = { offset: L.fileOffset, size: L.size, method: 'ZIP (Update.exe and the .nupkg)' };
     h.listedAs = 'zip';
     return h;
   }
 
-  // Qt Installer Framework: its magic cookie, the last eight bytes.
+  // Qt Installer Framework: its magic cookie in the last eight bytes, the
+  // marker before it (installer, uninstaller, updater, package manager)
+  // and before that the size of what it appended, which must start past
+  // the image.
+  const QT_MARKERS = { 0x12023233: 'an installer', 0x12023234: 'an uninstaller', 0x12023235: 'an updater', 0x12023236: 'a package manager' };
   function qtIfw(b, v) {
     const end = overlayEnd(v);
-    if (end < 8 || v.overlay === null) return null;
+    if (end < 32 || v.overlay === null) return null;
     const lo = u32(b, end - 8), hi = u32(b, end - 4);
     if (hi !== 0xC2630A1C || (lo !== 0x99D1D4B2 && lo !== 0x99D1D4B3)) return null;
+    const marker = u64(b, end - 16), size = u64(b, end - 24);
+    if (!Object.prototype.hasOwnProperty.call(QT_MARKERS, marker)) return null;
+    if (!(size >= 32) || !(end - size >= v.overlay)) return null;
     const h = hit('qt-ifw');
-    h.evidence.push('its magic cookie (' + (lo === 0x99D1D4B2 ? 'an installer' : 'a maintenance tool\'s data') + ') in the last eight bytes');
-    h.payload = { offset: v.overlay, size: end - v.overlay, method: 'Qt resources and archives (7z)' };
+    h.evidence.push('its magic cookie and marker (' + QT_MARKERS[marker] + ') in the last 16 bytes, the ' + fmt(size) + ' bytes it appended starting past the image');
+    h.payload = { offset: end - size, size, method: 'Qt resources and archives (7z)' };
     return h;
   }
 
@@ -804,7 +900,7 @@ const ExeWrappers = (() => {
     const ev = [];
     let config = null;
     if (at(b, p, ';!@Install@!UTF-8!')) {
-      const e = indexOf(b, ';!@InstallEnd@!', p, Math.min(v.size, p + SFX_CONFIG_MAX));
+      const e = indexOf(b, ';!@InstallEnd@!', p, Math.min(v.size, SFX_CONFIG_END));
       if (e < 0) return null;
       config = { offset: p, size: e + 15 - p };
       p = e + 15;
@@ -814,10 +910,9 @@ const ExeWrappers = (() => {
     const z = sevenZ(b, p);
     if (!z) return null;
     const h = hit('7z-sfx', { version: '7z format ' + z.version });
-    ev.push('a 7z archive whose start header\'s CRC holds at byte ' + fmt(p) + (config ? ', after the configuration block' : ', ' + startLabel(v, p0)));
+    ev.push('a 7z archive at byte ' + fmt(p) + (config ? ', after the configuration block' : ', ' + startLabel(v, p0)) + ', whose start header and next header CRCs hold');
     h.evidence = ev;
-    if (z.truncated) h.broken = 'its 7z archive runs past the end of the file';
-    h.payload = { offset: p, size: z.size !== null ? Math.min(z.size, v.size - p) : v.size - p, method: '7z archive' };
+    h.payload = { offset: p, size: z.size, method: '7z archive' };
     if (config) h.config = config;
     h.listedAs = 'sevenz';
     return h;
@@ -828,7 +923,7 @@ const ExeWrappers = (() => {
     if (p === undefined) return null;
     const r = rar(b, p);
     const h = hit('rar-sfx', { version: r.version });
-    h.evidence.push('a ' + r.version + ' archive whose main header\'s CRC holds at ' + startLabel(v, p));
+    h.evidence.push('a ' + r.version + ' archive at ' + startLabel(v, p) + ', the CRCs of its main header and the header after it holding');
     h.payload = { offset: p, size: Math.max(0, overlayEnd(v) - p), method: r.version + ' archive' };
     h.listedAs = 'rar';
     return h;
@@ -856,12 +951,11 @@ const ExeWrappers = (() => {
 
   function cabSfx(b, v) {
     if (v.overlay === null) return null;
-    const c = cab(b, v.overlay, v.size);
+    const c = cab(b, v.overlay, overlayEnd(v));
     if (!c) return null;
     const h = hit('cab-sfx');
-    h.evidence.push('a cabinet (' + fmt(c.files || 0) + ' files) whose header reads at the start of the bytes past the image');
-    if (c.truncated) h.broken = 'its cabinet runs past the end of the file';
-    h.payload = { offset: v.overlay, size: Math.min(c.size, v.size - v.overlay), method: 'cabinet (' + (c.methods.join(', ') || '?') + ')' };
+    h.evidence.push('a cabinet (' + fmt(c.files || 0) + ' files) at the start of the bytes past the image, its size and its first folder inside them');
+    h.payload = { offset: v.overlay, size: c.size, method: 'cabinet (' + (c.methods.join(', ') || '?') + ')' };
     h.cabMethods = c.methods;
     h.listedAs = 'cab';
     return h;
@@ -897,11 +991,16 @@ const ExeWrappers = (() => {
   const epBytes = (b, v) => (v.entry && v.entry.off >= 0 ? v.entry.off : -1);
   const epIn = (v, names) => !!(v.entry && v.entry.section && names.includes(v.entry.section.name));
   const UPX_METHOD = { 2: 'NRV2B', 3: 'NRV2B', 4: 'NRV2B', 5: 'NRV2D', 6: 'NRV2D', 7: 'NRV2D', 8: 'NRV2E', 9: 'NRV2E', 10: 'NRV2E', 14: 'LZMA' };
-  // A UPX pack header at `p`: "UPX!", version, format, method, level.
+  // A UPX pack header at `p`: "UPX!", version, format, method, level, ...,
+  // and its checksum in its last byte (the sum of its bytes after the
+  // magic, modulo 251), 32 bytes long for the formats Loupe reads.
   function upxHeader(b, p) {
-    if (!at(b, p, 'UPX!')) return null;
+    if (!at(b, p, 'UPX!') || p + 32 > b.length) return null;
     const ver = u8(b, p + 4), format = u8(b, p + 5), method = u8(b, p + 6), level = u8(b, p + 7);
-    if (!(ver >= 10 && ver <= 20) || !(format >= 1 && format <= 64) || !UPX_METHOD[method] || !(level >= 1 && level <= 10)) return null;
+    if (!(ver >= 10 && ver <= 20) || !(format >= 1 && format <= 64) || !Object.prototype.hasOwnProperty.call(UPX_METHOD, method) || !(level >= 1 && level <= 10)) return null;
+    let sum = 0;
+    for (let i = p + 4; i < p + 31; i++) sum += b[i];
+    if (sum % 251 !== b[p + 31]) return null;
     return { ver, format, method: UPX_METHOD[method], level };
   }
   function upxVersion(b, from, to) {
@@ -918,8 +1017,13 @@ const ExeWrappers = (() => {
       const named = s0 && s1 && s0.rawSize === 0 && s0.vsize > 0 && epIn(v, ['UPX1', 'UPX0']);
       // The pack header UPX writes in the headers, after the section table.
       const first = v.sections.filter(s => s.size > 0).reduce((m, s) => Math.min(m, s.off), v.size);
-      const ph = indexOf(b, 'UPX!', 0, Math.min(first, 0x1000));
-      const hd = ph >= 0 ? upxHeader(b, ph) : null;
+      let ph = -1, hd = null;
+      for (let from = 0, n = 0; n < MAX_HITS && !hd; n++) {
+        ph = indexOf(b, 'UPX!', from, Math.min(first, 0x1000));
+        if (ph < 0) break;
+        from = ph + 1;
+        hd = upxHeader(b, ph);
+      }
       if (!named && !hd) return null;
       if (named) h.evidence.push('sections UPX0 (no bytes in the file) and UPX1, the entry point in ' + v.entry.section.name);
       if (hd) {
@@ -932,25 +1036,26 @@ const ExeWrappers = (() => {
       return h;
     }
     // ELF: l_info right after the program headers; Mach-O: right after the
-    // load commands. Both: the pack header at the end of the file.
+    // load commands. And the pack header at the end of the file, its
+    // checksum holding, of the same version and format as l_info: UPX
+    // writes both.
     let li = -1;
     if (v.format === 'elf' && v.ident.phoff > 0 && v.ident.phnum > 0) li = v.ident.phoff + v.ident.phnum * v.ident.phentsize;
     if (v.format === 'macho' && v.ident.cmdEnd > 0) li = v.ident.cmdEnd;
-    const lok = li > 0 && at(b, li + 4, 'UPX!') && u8(b, li + 10) >= 10 && u8(b, li + 10) <= 20;
+    if (!(li > 0) || !Number.isFinite(li) || !at(b, li + 4, 'UPX!')) return null;
     // The trailing pack header: in the last 64 bytes.
     let th = null, thAt = -1;
-    for (let p = Math.max(0, v.size - 64); p + 8 <= v.size; p++) {
+    for (let p = Math.max(0, v.size - 64); p + 32 <= v.size; p++) {
       if (b[p] !== 0x55) continue;
       const x = upxHeader(b, p);
-      if (x) { th = x; thAt = p; }
+      if (x && x.ver === u8(b, li + 10) && x.format === u8(b, li + 11)) { th = x; thAt = p; }
     }
-    if (!lok && !th) return null;
-    if (lok) h.evidence.push('its loader info ("UPX!") right after the ' + (v.format === 'elf' ? 'program headers' : 'load commands') + ' (byte ' + fmt(li) + ')');
-    if (th) h.evidence.push('its pack header at the end of the file (byte ' + fmt(thAt) + ')');
+    if (!th) return null;
+    h.evidence.push('its loader info ("UPX!") right after the ' + (v.format === 'elf' ? 'program headers' : 'load commands') + ' (byte ' + fmt(li) + ')');
+    h.evidence.push('its pack header at the end of the file (byte ' + fmt(thAt) + '), its checksum holding, of the same version and format');
     h.version = upxVersion(b, 0, Math.min(v.size, STUB_WINDOW)) || null;
     if (h.version) h.evidence.push('"$Id: UPX ' + h.version + '" in its loader');
-    const start = lok ? li : 0;
-    h.payload = { offset: start, size: v.size - start, method: th ? th.method : null };
+    if (li < v.size) h.payload = { offset: li, size: v.size - li, method: th.method };
     return h;
   }
 
@@ -1007,32 +1112,24 @@ const ExeWrappers = (() => {
   // '0', '1' or 'r' per fuse) in a data section.
   const FUSE = 'dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX';
   function electron(b, v) {
-    for (const s of dataSections(v, true)) {
-      let from = s.off;
-      for (let n = 0; n < MAX_HITS; n++) {
-        const i = indexOf(b, FUSE, from, s.off + s.size);
-        if (i < 0) break;
-        from = i + 1;
-        const q = i + FUSE.length;
-        const ver = u8(b, q), len = u8(b, q + 1);
-        if (ver !== 1 || !(len >= 1 && len <= 64) || q + 2 + len > s.off + s.size) continue;
-        let ok = true, fuses = '';
-        for (let k = 0; k < len; k++) { const c = b[q + 2 + k]; if (c !== 0x30 && c !== 0x31 && c !== 0x72) { ok = false; break; } fuses += String.fromCharCode(c); }
-        if (!ok) continue;
-        const h = hit('electron');
-        h.evidence.push('its fuse wire in section ' + (s.name || '?') + ' (byte ' + fmt(i) + ', ' + len + ' fuses)');
-        h.info.push(['Fuses', fuses]);
-        h.unpacked = null;
-        // The app's code is in resources/app.asar beside the program.
-        h.why = 'the app\'s JavaScript is in resources/app.asar beside the program, not in it';
-        return h;
-      }
-    }
-    return null;
+    return find(b, dataSections(v, true), FUSE, (i, s) => {
+      const q = i + FUSE.length;
+      const ver = u8(b, q), len = u8(b, q + 1);
+      if (ver !== 1 || !(len >= 1 && len <= 64) || q + 2 + len > s.off + s.size) return null;
+      let fuses = '';
+      for (let k = 0; k < len; k++) { const c = b[q + 2 + k]; if (c !== 0x30 && c !== 0x31 && c !== 0x72) return null; fuses += String.fromCharCode(c); }
+      const h = hit('electron');
+      h.evidence.push('its fuse wire in section ' + (s.name || '?') + ' (byte ' + fmt(i) + ', ' + len + ' fuses)');
+      h.info.push(['Fuses', fuses]);
+      // The app's code is in resources/app.asar beside the program.
+      h.why = 'the app\'s JavaScript is in resources/app.asar beside the program, not in it';
+      return h;
+    });
   }
 
   // pkg: the patched bootstrap's numbers (PAYLOAD_POSITION / SIZE,
-  // PRELUDE_POSITION / SIZE) in a data section, pointing past the image.
+  // PRELUDE_POSITION / SIZE) in a data section, its payload past the image
+  // and inside the file.
   function nodePkg(b, v) {
     const num = (i, name) => {
       const lead = 'var ' + name + " = '";
@@ -1041,54 +1138,58 @@ const ExeWrappers = (() => {
       const m = s.match(/^([0-9]{1,15}) *'/);
       return m ? Number(m[1]) : -1;
     };
-    for (const s of dataSections(v, true)) {
-      let from = s.off;
-      for (let n = 0; n < MAX_HITS; n++) {
-        const i = indexOf(b, "var PAYLOAD_POSITION = '", from, s.off + s.size);
-        if (i < 0) break;
-        from = i + 1;
-        const pos = num(i, 'PAYLOAD_POSITION');
-        const j = indexOf(b, "var PAYLOAD_SIZE = '", i, Math.min(s.off + s.size, i + 256));
-        const size = j >= 0 ? num(j, 'PAYLOAD_SIZE') : -1;
-        if (!(pos > 0) || !(size > 0)) continue;
-        const k = indexOf(b, "var PRELUDE_POSITION = '", i, Math.min(s.off + s.size, i + 512));
-        const ppos = k >= 0 ? num(k, 'PRELUDE_POSITION') : -1;
-        const past = v.overlay !== null ? v.overlay : v.imageEnd;
-        if (pos < past) continue;
-        const h = hit('node-pkg');
-        h.evidence.push('pkg\'s bootstrap in section ' + (s.name || '?') + ' with its payload\'s position and size patched in (byte ' + fmt(i) + ')');
-        if (pos + size > v.size) h.broken = 'its payload runs past the end of the file (byte ' + fmt(pos) + ', ' + fmt(size) + ' bytes)';
-        if (ppos > 0) h.info.push(['Prelude', 'at byte ' + fmt(ppos)]);
-        h.payload = { offset: pos, size: Math.max(0, Math.min(size, v.size - pos)), method: 'pkg virtual file system (sources or V8 bytecode)' };
-        return h;
-      }
-    }
-    return null;
+    const past = v.overlay !== null ? v.overlay : v.imageEnd;
+    return find(b, dataSections(v, true), "var PAYLOAD_POSITION = '", (i, s) => {
+      const pos = num(i, 'PAYLOAD_POSITION');
+      const j = indexOf(b, "var PAYLOAD_SIZE = '", i, Math.min(s.off + s.size, i + 256));
+      const size = j >= 0 ? num(j, 'PAYLOAD_SIZE') : -1;
+      if (!(pos > 0) || !(size > 0) || pos < past || pos + size > v.size) return null;
+      const k = indexOf(b, "var PRELUDE_POSITION = '", i, Math.min(s.off + s.size, i + 512));
+      const ppos = k >= 0 ? num(k, 'PRELUDE_POSITION') : -1;
+      const h = hit('node-pkg');
+      h.evidence.push('pkg\'s bootstrap in section ' + (s.name || '?') + ' (byte ' + fmt(i) + ') with its payload\'s position and size patched in: past the image, inside the file');
+      if (ppos > 0 && ppos < v.size) h.info.push(['Prelude', 'at byte ' + fmt(ppos)]);
+      h.payload = { offset: pos, size, method: 'pkg virtual file system (sources or V8 bytecode)' };
+      return h;
+    });
   }
 
   // Bun: the .bun section (PE, ELF) or __BUN,__bun (Mach-O) — a u64
-  // length, then the module graph ending with "\n---- Bun! ----\n"; or,
-  // in older Linux builds, the graph appended with that trailer and a u64
-  // length at the end of the file.
+  // length, then the module graph: its bytes, its offsets (the bytes'
+  // count, where the module table is in them, the entry point's index,
+  // ...: 32 bytes) and "\n---- Bun! ----\n"; or, in older Linux builds,
+  // the graph appended past the image with that trailer and a u64 length
+  // at the end of the file. The offsets must agree with the graph.
   const BUN_TRAILER = '\n---- Bun! ----\n';
+  // The graph whose trailer ends at `end`, `len` bytes long: its module
+  // table inside its bytes, its byte count what the length leaves.
+  function bunGraph(b, end, len) {
+    const o = end - 16 - 32;
+    if (len < 48 || !at(b, end - 16, BUN_TRAILER)) return null;
+    const count = u64(b, o), mOff = u32(b, o + 8), mLen = u32(b, o + 12);
+    if (!Number.isFinite(count) || count + 48 > len || !(mLen > 0) || mOff + mLen > count) return null;
+    return { count, exact: count + 48 === len };
+  }
   function bun(b, v) {
     const s = v.sections.find(x => (x.name === '.bun' && v.format !== 'macho') || (v.format === 'macho' && x.seg === '__BUN' && x.name === '__bun'));
-    if (s && s.size >= 8 + 16) {
+    if (s && s.size >= 8 + 48) {
       const len = u64(b, s.off);
-      if (Number.isFinite(len) && len >= 16 + 16 && 8 + len <= s.size && at(b, s.off + 8 + len - 16, BUN_TRAILER)) {
+      const g = Number.isFinite(len) && 8 + len <= s.size ? bunGraph(b, s.off + 8 + len, len) : null;
+      if (g && g.exact) {
         const h = hit('bun');
-        h.evidence.push('section ' + s.name + ' holds a module graph of ' + fmt(len) + ' bytes ending with Bun\'s trailer');
-        const count = u64(b, s.off + 8 + len - 16 - 32);
-        if (Number.isFinite(count) && count <= len) h.info.push(['Module graph', fmt(count) + ' bytes of modules']);
+        h.evidence.push('section ' + s.name + ' holds a module graph of ' + fmt(len) + ' bytes ending with Bun\'s trailer, its offsets agreeing with it');
+        h.info.push(['Module graph', fmt(g.count) + ' bytes of modules']);
         h.payload = { offset: s.off + 8, size: len, method: 'Bun module graph (sources or bytecode)' };
         return h;
       }
     }
-    if (v.format === 'elf' && v.size >= 24) {
+    if (v.format === 'elf' && v.size >= 56) {
       const total = u64(b, v.size - 8);
-      if (at(b, v.size - 8 - 16, BUN_TRAILER) && Number.isFinite(total) && total >= 32 && total <= v.size) {
+      const past = v.overlay !== null ? v.overlay : v.imageEnd;
+      const g = Number.isFinite(total) && total <= v.size && v.size - total >= past ? bunGraph(b, v.size - 8, total - 8) : null;
+      if (g) {
         const h = hit('bun');
-        h.evidence.push('Bun\'s trailer and the graph\'s length at the end of the file');
+        h.evidence.push('a module graph past the image ending with Bun\'s trailer and the graph\'s length at the end of the file, its offsets agreeing with it');
         h.payload = { offset: v.size - total, size: total, method: 'Bun module graph (sources or bytecode)' };
         return h;
       }
@@ -1096,23 +1197,26 @@ const ExeWrappers = (() => {
     return null;
   }
 
-  // Deno: the eszip in resource D3N0L4ND (PE) or section d3n0l4nd; or the
-  // trailer "d3n0l4nd" with two positions at the end of the file.
+  // Deno: its data in resource D3N0L4ND (PE) or a section d3n0l4nd,
+  // starting with Deno's magic or an eszip's; or the trailer "d3n0l4nd"
+  // with the positions of the eszip and its metadata at the end of the
+  // file, each landing on what it should.
   function deno(b, v) {
     const L = v.leaves.find(x => String(x.nameStr || '').toUpperCase() === 'D3N0L4ND');
     const s = v.sections.find(x => x.name === 'd3n0l4nd' || x.name === '__d3n0l4nd' || x.name === '.d3n0l4n');
     const where = L ? { off: L.fileOffset, size: L.size, label: leafWhere(L) } : s && s.size > 0 ? { off: s.off, size: s.size, label: 'section ' + s.name } : null;
-    if (where) {
+    if (where && (at(b, where.off, 'd3n0l4nd') || at(b, where.off, 'ESZIP'))) {
       const h = hit('deno');
-      h.evidence.push('its program in ' + where.label);
+      h.evidence.push('its program in ' + where.label + ', which starts with ' + (at(b, where.off, 'ESZIP') ? 'an eszip\'s magic' : 'Deno\'s magic'));
       h.payload = { offset: where.off, size: where.size, method: 'eszip (modules)' };
       return h;
     }
     if (v.size >= 24 && at(b, v.size - 24, 'd3n0l4nd')) {
       const ez = u64be(b, v.size - 16), meta = u64be(b, v.size - 8);
-      if (Number.isFinite(ez) && Number.isFinite(meta) && ez > 0 && ez < meta && meta < v.size - 24 && (v.overlay === null || ez >= v.overlay)) {
+      if (Number.isFinite(ez) && Number.isFinite(meta) && ez > 0 && ez < meta && meta < v.size - 24 && (v.overlay === null || ez >= v.overlay)
+        && at(b, ez, 'ESZIP') && b[meta] === 0x7B) {
         const h = hit('deno');
-        h.evidence.push('its trailer ("d3n0l4nd" and the positions of its eszip and metadata) at the end of the file');
+        h.evidence.push('its trailer ("d3n0l4nd") at the end of the file, pointing at an eszip and at its metadata');
         h.payload = { offset: ez, size: v.size - 24 - ez, method: 'eszip (modules)' };
         return h;
       }
@@ -1161,20 +1265,27 @@ const ExeWrappers = (() => {
   }
 
   // nexe: "<nexe~~sentinel>" and two sizes (doubles) at the end of the
-  // file.
+  // file; the code and resources they size must start where the image
+  // ends.
   function nexe(b, v) {
     if (v.size < 32 || !at(b, v.size - 32, '<nexe~~sentinel>')) return null;
     const dv = new DataView(b.buffer, b.byteOffset + v.size - 16, 16);
     const code = dv.getFloat64(0, true), res = dv.getFloat64(8, true);
     if (!Number.isInteger(code) || !Number.isInteger(res) || code < 0 || res < 0 || code + res > v.size - 32) return null;
+    const start = v.size - 32 - code - res;
+    if (!starts(v).includes(start)) return null;
     const h = hit('nexe');
-    h.evidence.push('its sentinel and the sizes of its code (' + fmt(code) + ') and resources (' + fmt(res) + ') at the end of the file');
-    h.payload = { offset: v.size - 32 - code - res, size: code + res, method: 'JavaScript and resources' };
+    h.evidence.push('its sentinel and the sizes of its code (' + fmt(code) + ') and resources (' + fmt(res) + ') at the end of the file, which start where the image ends');
+    h.payload = { offset: start, size: code + res, method: 'JavaScript and resources' };
     return h;
   }
 
-  // AppImage: "AI" and the type in e_ident's padding; type 2's squashfs
-  // where the ELF ends, its superblock checked; type 1's ISO 9660.
+  // AppImage: "AI" and the type in e_ident's padding, and the file system
+  // its runtime mounts: type 2's squashfs where the ELF ends, its
+  // superblock's fields agreeing and its tables inside the file; type 1's
+  // ISO 9660, whose primary volume descriptor at byte 32,768 gives its
+  // size the same in both byte orders. A runtime with no file system is
+  // not an AppImage.
   const SQ_COMP = { 1: 'gzip', 2: 'LZMA', 3: 'LZO', 4: 'xz', 5: 'LZ4', 6: 'zstd' };
   function appImage(b, v) {
     if (v.format !== 'elf') return null;
@@ -1182,17 +1293,24 @@ const ExeWrappers = (() => {
     if (a !== 0x41 || i !== 0x49 || (t !== 1 && t !== 2)) return null;
     const h = hit('appimage', { version: 'type ' + t });
     h.evidence.push('"AI" and type ' + t + ' in the ELF identification bytes');
-    const o = v.imageEnd;
     if (t === 2) {
-      if (!at(b, o, 'hsqs')) { h.broken = 'no squashfs where the ELF ends (byte ' + fmt(o) + ')'; return h; }
-      const bs = u32(b, o + 12), comp = u16(b, o + 20), major = u16(b, o + 28), used = u64(b, o + 40);
-      if (major !== 4 || !(bs >= 4096 && bs <= 1048576 && (bs & (bs - 1)) === 0)) { h.broken = 'its squashfs superblock does not read (byte ' + fmt(o) + ')'; return h; }
-      h.evidence.push('a squashfs 4.0 superblock where the ELF ends (byte ' + fmt(o) + ')');
-      if (!(Number.isFinite(used) && o + used <= v.size)) h.broken = 'its squashfs declares more bytes than the file holds';
-      h.payload = { offset: o, size: Number.isFinite(used) ? Math.min(used, v.size - o) : v.size - o, method: 'squashfs, ' + (SQ_COMP[comp] || 'compression ' + comp) };
+      const o = v.imageEnd;
+      if (!(o > 0) || !at(b, o, 'hsqs')) return null;
+      const bs = u32(b, o + 12), comp = u16(b, o + 20), blog = u16(b, o + 22), major = u16(b, o + 28), minor = u16(b, o + 30);
+      const used = u64(b, o + 40), ids = u64(b, o + 48), inodes = u64(b, o + 64), dirs = u64(b, o + 72);
+      if (major !== 4 || minor !== 0 || !(bs >= 4096 && bs <= 1048576 && (bs & (bs - 1)) === 0) || 1 << blog !== bs) return null;
+      if (!Object.prototype.hasOwnProperty.call(SQ_COMP, comp)) return null;
+      if (!(Number.isFinite(used) && used >= 96 && o + used <= v.size)) return null;
+      if (!(inodes >= 96 && inodes < dirs && dirs < used && ids < used)) return null;
+      h.evidence.push('a squashfs 4.0 superblock where the ELF ends (byte ' + fmt(o) + '), its tables inside the ' + fmt(used) + ' bytes it declares');
+      h.payload = { offset: o, size: used, method: 'squashfs, ' + SQ_COMP[comp] };
     } else {
-      h.payload = { offset: o, size: v.size - o, method: 'ISO 9660' };
-      if (!at(b, 0x8001, 'CD001')) h.broken = 'no ISO 9660 volume descriptor at byte 32,769';
+      const p = 0x8000;
+      if (u8(b, p) !== 1 || !at(b, p + 1, 'CD001')) return null;
+      const blocks = u32(b, p + 80), bsz = u16(b, p + 128);
+      if (blocks !== u32be(b, p + 84) || bsz !== u16be(b, p + 130) || bsz !== 2048 || !(blocks > 16) || blocks * bsz > v.size) return null;
+      h.evidence.push('an ISO 9660 primary volume descriptor at byte 32,768 (' + fmt(blocks) + ' blocks, inside the file)');
+      h.payload = { offset: 0, size: blocks * bsz, method: 'ISO 9660' };
     }
     return h;
   }
@@ -1209,19 +1327,20 @@ const ExeWrappers = (() => {
     let lines = -1;
     const j = indexOf(b, 'head -n ', 0, head);
     if (j >= 0) { const m = ascii(b, j + 8, 12).match(/^([0-9]{1,7})\b/); if (m) lines = Number(m[1]); }
-    const h = hit('makeself', { version: ver });
-    h.evidence.push('its shell header says "generated using Makeself' + (ver ? ' ' + ver : '') + '"');
-    if (!(lines > 0)) { h.broken = 'the number of lines its script skips was not found'; return h; }
+    if (!(lines > 0)) return null;
     let p = 0;
     for (let n = 0; n < lines && p < b.length; n++) {
-      const q = b.indexOf(0x0A, p);
-      if (q < 0 || q > 1024 * 1024) { p = -1; break; }
+      const q = indexOf(b, '\n', p, Math.min(b.length, 1024 * 1024));
+      if (q < 0) { p = -1; break; }
       p = q + 1;
     }
-    if (!(p > 0) || p >= b.length) { h.broken = 'its script skips ' + fmt(lines) + ' lines; the file has fewer'; return h; }
+    if (!(p > 0) || p >= b.length) return null;
     const m = at(b, p, [0x1F, 0x8B]) ? 'gzip' : at(b, p, 'BZh') ? 'bzip2' : at(b, p, [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00]) ? 'xz' : at(b, p, [0x28, 0xB5, 0x2F, 0xFD]) ? 'zstd' : at(b, p + 257, 'ustar') ? 'tar' : null;
-    h.evidence.push('its archive after the ' + fmt(lines) + ' lines of the script (byte ' + fmt(p) + ')' + (m ? '' : ', in a form Loupe does not recognise'));
-    h.payload = { offset: p, size: b.length - p, method: m ? (m === 'tar' ? 'tar' : 'tar, ' + m) : null };
+    if (!m) return null;
+    const h = hit('makeself', { version: ver });
+    h.evidence.push('its shell header says "generated using Makeself' + (ver ? ' ' + ver : '') + '"');
+    h.evidence.push('its archive (' + m + ') after the ' + fmt(lines) + ' lines its script skips (byte ' + fmt(p) + ')');
+    h.payload = { offset: p, size: b.length - p, method: m === 'tar' ? 'tar' : 'tar, ' + m };
     return h;
   }
 
@@ -1233,58 +1352,45 @@ const ExeWrappers = (() => {
   // library (a program built with its paths trimmed).
   const isHex = (c) => (c >= 0x30 && c <= 0x39) || (c >= 0x61 && c <= 0x66);
   function rust(b, v) {
-    const h = rustCommit(b, v);
-    if (h) return h;
     const secs = dataSections(v, false);
     const where = (s) => (s.seg ? s.seg + ',' : '') + (s.name || '?');
-    for (const s of secs) {
-      let from = s.off;
-      for (let n = 0; n < MAX_HITS; n++) {
-        const i = indexOf(b, 'index.crates.io-', from, s.off + s.size);
-        if (i < 0) break;
-        from = i + 1;
-        let ok = i + 33 <= s.off + s.size;
-        for (let k = 0; ok && k < 16; k++) ok = isHex(b[i + 16 + k]);
-        if (!ok || b[i + 32] !== 0x2F) continue;
-        const crate = (ascii(b, i + 33, 64).match(/^[A-Za-z0-9_-]+-[0-9]+\.[0-9]+\.[0-9]+/) || [null])[0];
-        const x = hit('rust');
-        x.evidence.push('a crate\'s path in crates.io\'s registry' + (crate ? ' (' + crate + ')' : '') + ' in section ' + where(s));
-        return x;
-      }
-    }
+    const commit = find(b, secs, '/rustc/', (i, s) => {
+      if (i + 48 > s.off + s.size || b[i + 47] !== 0x2F) return null;
+      for (let k = 0; k < 40; k++) if (!isHex(b[i + 7 + k])) return null;
+      const c = ascii(b, i + 7, 40);
+      const h = hit('rust');
+      h.evidence.push('rustc\'s source path /rustc/' + c + '/ in section ' + where(s));
+      h.info.push(['rustc commit', c]);
+      return h;
+    });
+    if (commit) return commit;
+    const crate = find(b, secs, 'index.crates.io-', (i, s) => {
+      if (i + 33 > s.off + s.size || b[i + 32] !== 0x2F) return null;
+      for (let k = 0; k < 16; k++) if (!isHex(b[i + 16 + k])) return null;
+      const name = (ascii(b, i + 33, 64).match(/^[A-Za-z0-9_-]+-[0-9]+\.[0-9]+\.[0-9]+/) || [null])[0];
+      const h = hit('rust');
+      h.evidence.push('a crate\'s path in crates.io\'s registry' + (name ? ' (' + name + ')' : '') + ' in section ' + where(s));
+      return h;
+    });
+    if (crate) return crate;
     const MSG = ['RUST_BACKTRACE', 'called `Option::unwrap()` on a `None` value'];
-    for (const s of secs) {
-      if (MSG.every(m => indexOf(b, m, s.off, s.off + s.size) >= 0)) {
-        const x = hit('rust');
-        x.evidence.push('Rust\'s standard library messages (RUST_BACKTRACE, Option::unwrap) in section ' + where(s));
-        return x;
-      }
-    }
-    return null;
-  }
-  function rustCommit(b, v) {
-    for (const s of dataSections(v, false)) {
-      let from = s.off;
-      for (let n = 0; n < MAX_HITS; n++) {
-        const i = indexOf(b, '/rustc/', from, s.off + s.size);
-        if (i < 0) break;
-        from = i + 1;
-        let ok = i + 48 <= s.off + s.size;
-        for (let k = 0; ok && k < 40; k++) { const c = b[i + 7 + k]; ok = (c >= 0x30 && c <= 0x39) || (c >= 0x61 && c <= 0x66); }
-        if (!ok || b[i + 47] !== 0x2F) continue;
-        const commit = ascii(b, i + 7, 40);
-        const h = hit('rust');
-        h.evidence.push('rustc\'s source path /rustc/' + commit + '/ in section ' + (s.seg ? s.seg + ',' : '') + (s.name || '?'));
-        h.info.push(['rustc commit', commit]);
-        return h;
-      }
-    }
-    return null;
+    return find(b, secs, MSG[0], (i, s) => {
+      if (indexOf(b, MSG[1], s.off, s.off + s.size) < 0) return null;
+      const h = hit('rust');
+      h.evidence.push('Rust\'s standard library messages (RUST_BACKTRACE, Option::unwrap) in section ' + where(s));
+      return h;
+    });
   }
 
-  // Delphi: the resources its runtime reads (DVCLAL, PACKAGEINFO).
+  // Delphi: the resources its runtime reads: DVCLAL (16 bytes, its
+  // licence block) or PACKAGEINFO (its flags, then the count of packages
+  // it requires, which fits in it).
   function delphi(b, v) {
-    const have = ['DVCLAL', 'PACKAGEINFO'].filter(n => leafNamed(v, 10, n));
+    const have = [];
+    const al = leafNamed(v, 10, 'DVCLAL');
+    if (al && al.size === 16) have.push('DVCLAL');
+    const pi = leafNamed(v, 10, 'PACKAGEINFO');
+    if (pi && pi.size >= 8 && u32(b, pi.fileOffset + 4) <= pi.size) have.push('PACKAGEINFO');
     if (!have.length) return null;
     const h = hit('delphi');
     h.evidence.push('RCDATA ' + have.join(' and ') + ', which the Delphi runtime reads');
@@ -1324,18 +1430,23 @@ const ExeWrappers = (() => {
       if (h.inner) { out.push(h.inner); delete h.inner; }
     };
     const run = (fn) => {
+      poll();
       try { add(fn()); } catch (e) {
         if (e && e.name === 'AbortError') throw e;
         // loupe-allow:silent-catch — a check that throws on hostile bytes names nothing; the others still run
       }
     };
+    // What a bounded read cannot look for: resources (no parse) and walks
+    // over sections.
+    if (c.bounded && Array.isArray(c.skipped)) {
+      if (format === 'pe') c.skipped.push('Inno Setup 5.1.5 and later', 'IExpress', 'Squirrel', 'ZIP self-extractors', 'Delphi', 'Node.js single executable applications and Deno programs whose data is in a resource');
+      c.skipped.push('Electron', 'pkg', 'Rust', 'the kinds Loupe\'s other readers read (PyInstaller, py2exe, Nuitka, AutoIt, AutoHotkey, .NET, Go)');
+    }
     if (format === 'pe') {
       run(() => nsis(bytes, v, c));
       run(() => inno(bytes, v));
       run(() => burn(bytes, v));
       run(() => installShield(bytes, v));
-      run(() => advancedInstaller(bytes, v));
-      run(() => setupFactory(bytes, v));
       run(() => squirrel(bytes, v));
       run(() => qtIfw(bytes, v));
       run(() => iexpress(bytes, v));
@@ -1425,21 +1536,19 @@ const ExeWrappers = (() => {
   const FAMILY_ORDER = { installer: 0, sfx: 1, packer: 2, bundle: 3, 'compiled-script': 4, toolchain: 5 };
   function finish(hits) {
     const seen = new Set();
-    let list = [];
+    const list = [];
     for (const h of hits || []) {
       if (!h || seen.has(h.kind)) continue;
       seen.add(h.kind);
       list.push(h);
     }
-    // A toolchain under an installer's or a self-extractor's stub is the
-    // stub's (Inno's stub is written in Delphi, an SFX's in C++), not the
-    // program's: not named.
-    if (list.some(h => h.family === 'installer' || h.family === 'sfx')) list = list.filter(h => h.family !== 'toolchain');
     return list.map((h, i) => [FAMILY_ORDER[h.family], i, h]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(x => x[2]);
   }
 
   // The section-name label of a PE section (the view's and the rating's).
-  const sectionLabel = (name) => SECTION_NAMES[name] || null;
+  // The name comes from the file: only the table's own keys count (a
+  // section named "toString" or "__proto__" is no packer's).
+  const sectionLabel = (name) => (typeof name === 'string' && Object.prototype.hasOwnProperty.call(SECTION_NAMES, name) ? SECTION_NAMES[name] : null);
 
   return Object.freeze({ identify, references, finish, headers, sectionLabel, SECTION_NAMES, KINDS });
 })();

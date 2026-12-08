@@ -1051,7 +1051,8 @@ class ElfRenderer {
             const ELF_PACKER_SECTIONS = {
               'UPX0': 'UPX', 'UPX1': 'UPX', 'UPX!': 'UPX',
             };
-            const hit = (elf.sections || []).find(s => s && ELF_PACKER_SECTIONS[s.name]);
+            // A name from the file: the table's own keys only.
+            const hit = (elf.sections || []).find(s => s && Object.prototype.hasOwnProperty.call(ELF_PACKER_SECTIONS, s.name));
             if (hit) {
               packerInfo = { label: ELF_PACKER_SECTIONS[hit.name], source: 'section ' + hit.name };
             } else {

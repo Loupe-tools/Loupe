@@ -945,7 +945,7 @@ const ExeContents = (() => {
     return (r && Array.isArray(r.leaves)) ? r.leaves : [];
   }
 
-  const READER_LABEL = Object.freeze({ python: 'the Python program reader', autoit: 'the AutoIt reader', dotnet: 'the .NET reader', zip: 'ZIP readers', wrapper: 'the wrapper identification' });
+  const READER_LABEL = Object.freeze({ python: 'the Python program reader', autoit: 'the AutoIt reader', dotnet: 'the .NET reader', zip: 'ZIP readers' });
 
   // ── Listing ─────────────────────────────────────────────────────────────
   // What no reader claimed, as members and facts. Pure: reads `bytes` and
@@ -1179,7 +1179,7 @@ const ExeContents = (() => {
         for (const g of r.gaps || []) regions.push([g[0], g[1], g[2], null, null, true]);
         for (const s of r.untrusted || []) said('section ' + clean(s.name, '?'), s.offset, s.size, 'not what a section of its kind holds (it runs over a header table, or a string table holds other bytes): its bytes are listed where no other structure covers them');
       }
-      if (end < bytes.length) regions.push([end, bytes.length, host.overlayLabel || null]);
+      if (end < bytes.length) regions.push([end, bytes.length, null]);
     }
     const cuts = [];
     const sig = host.format === 'pe' ? signature(bytes, host.pe) : { cuts: [], stuffed: [], headers: [], unsigned: [], raw: [], past: [], capped: 0, doubtCapped: 0 };
@@ -1437,24 +1437,21 @@ const ExeContents = (() => {
           structural = ExeWrappers.identify(bytes, h[h.format] || null, h.format, { overlay: h.overlay || null, decodeBudget: (app && app._decodeBudget) || null });
         } catch (e) {
           if (e && e.name === 'AbortError') throw e;
-          analysisIncomplete(findings, 'which wrapper the program is was not read', e.message, 'medium');
+          analysisIncomplete(findings, 'which wrapper the program is was not read', e.message, 'info');
         }
       }
     }
-    const wrapperClaims = [];
-    for (const w of structural) for (const c of w.claims || []) if (c[1] > c[0]) wrapperClaims.push({ start: c[0], end: c[1], by: 'wrapper', label: 'the ' + w.label + '\'s header', path: null });
-    if (!h.overlayLabel && h.overlay) {
-      const w = structural.find(x => x.payload && x.payload.offset >= h.overlay[0] && x.payload.offset < h.overlay[0] + 4096 && x.family !== 'toolchain');
-      if (w) h.overlayLabel = 'the ' + w.label + '\'s payload';
-    }
+    // (Naming claims no bytes: what the program carries is listed as it
+    // is without it.)
 
     // 2. What no reader read.
     const contents = { counts: {}, listed: [], notListed: [], limits: [], total: 0 };
     findings.exeInfo = { wrappers: [], contents };
     let mine = [];
     let archives = [];
+    let claims = [];
     try {
-      const claims = joinClaims(readerClaims(findings, h, bytes.length).concat(wrapperClaims, (h.claims || []).filter(c => c && c.end > c.start).map(c => ({ start: c.start, end: c.end, by: c.by || 'zip', label: c.label || 'an archive', path: c.path || null }))));
+      claims = joinClaims(readerClaims(findings, h, bytes.length).concat((h.claims || []).filter(c => c && c.end > c.start).map(c => ({ start: c.start, end: c.end, by: c.by || 'zip', label: c.label || 'an archive', path: c.path || null }))));
       const r = list(bytes, h, claims);
       mine = r.members;
       archives = r.archives;
@@ -1542,11 +1539,11 @@ const ExeContents = (() => {
     try {
       if (typeof ExeWrappers !== 'undefined') {
         const refs = ExeWrappers.references(findings, h[h.format] || null, h.format);
-        findings.exeInfo.wrappers = settle(ExeWrappers.finish(structural.concat(refs)), all, findings);
+        findings.exeInfo.wrappers = settle(ExeWrappers.finish(structural.concat(refs)), all, findings, bytes.length, claims);
       }
     } catch (e) {
       if (e && e.name === 'AbortError') throw e;
-      analysisIncomplete(findings, 'which wrapper the program is was not read in full', e.message, 'medium');
+      analysisIncomplete(findings, 'which wrapper the program is was not read in full', e.message, 'info');
     }
     return contents;
   }
@@ -1559,25 +1556,41 @@ const ExeContents = (() => {
   const FACT_TITLES = Object.freeze({ python: 'Python program', autoit: 'Compiled AutoIt script', 'pe.ahk': 'Compiled AutoHotkey script', 'dotnet.host': '.NET apphost', dotnet: '.NET assembly', go: 'Go build info' });
 
   // Whether each wrapper's payload was unpacked, and the rows for those
-  // that were not. Returns the hits as `exeInfo.wrappers` keeps them.
-  function settle(hits, members, findings) {
+  // that were not. Returns the hits as `exeInfo.wrappers` keeps them. A
+  // payload is printed only inside the file (`size`: the file's length);
+  // one another reader of Loupe read from its first byte (`claims`: a ZIP
+  // the ZIP readers read) is unpacked, by that reader. Each row is info:
+  // naming a wrapper never moves a tier.
+  function settle(hits, members, findings, size, claims) {
     const maxBytes = lim('INNER_MAX_FILE_BYTES', 32 * 1024 * 1024);
     const out = [];
     for (const w of hits) {
+      let payload = null;
+      const p = w.payload;
+      if (p && Number.isFinite(p.offset) && p.offset >= 0 && p.offset < size && Number.isFinite(p.size) && p.size > 0) {
+        payload = { offset: p.offset, size: Math.min(p.size, size - p.offset), method: p.method || null };
+      }
       const x = {
         kind: w.kind, family: w.family, label: w.label, version: w.version || null,
-        evidence: (w.evidence || []).slice(0, 8), payload: w.payload ? { offset: w.payload.offset, size: w.payload.size, method: w.payload.method || null } : null,
-        unpacked: w.unpacked || null, why: w.why || null, broken: w.broken || null,
+        evidence: (w.evidence || []).slice(0, 8), payload,
+        unpacked: w.unpacked || null, why: w.why || null,
         facts: w.facts || null, factsTitle: w.facts ? FACT_TITLES[w.facts] || w.facts : null,
         info: (w.info || []).slice(0, 8),
       };
       if (x.payload && !x.unpacked) {
+        // Read by another reader from its first byte (a ZIP the ZIP
+        // readers read before the analyser ran).
+        const c = (claims || []).find(k => k && k.start === x.payload.offset && k.by);
         // A payload listed as a file inside, read by an archive reader.
-        const m = w.listedAs ? members.find(e => e && e.offset === x.payload.offset && (e.source === 'resource' || e.source === 'overlay')) : null;
+        const m = !c && w.listedAs ? members.find(e => e && e.offset === x.payload.offset && (e.source === 'resource' || e.source === 'overlay')) : null;
         const readable = m && !m.skip && m.size <= maxBytes && rankKind(m) === w.listedAs;
         const methods = w.cabMethods || [];
         const hard = methods.filter(k => k !== 'stored' && k !== 'MSZIP' && !/^(UX|attached)/.test(k));
-        if (readable) {
+        if (c) {
+          const by = READER_LABEL[c.by] || c.by;
+          x.unpacked = 'yes';
+          x.why = 'read by ' + by + (c.path ? ' (' + c.path + ')' : '') + ', its files analysed as files inside it';
+        } else if (readable) {
           const by = READ_BY[w.listedAs] || w.listedAs;
           if (w.kind === '7z-sfx' || w.kind === 'rar-sfx') {
             x.unpacked = 'partly';
@@ -1599,9 +1612,7 @@ const ExeContents = (() => {
       if (x.payload && (x.unpacked === 'no' || x.unpacked === 'partly') && !w.said) {
         const where = (x.payload.method ? x.payload.method + ', ' : '') + fmt(x.payload.size) + ' bytes at byte ' + fmt(x.payload.offset);
         analysisIncomplete(findings, 'the payload of the ' + w.label + ' was ' + (x.unpacked === 'partly' ? 'unpacked only in part' : 'not unpacked'),
-          where + '; ' + x.why + (x.broken ? '; ' + x.broken : ''), x.broken ? 'medium' : 'info');
-      } else if (x.broken && !w.said) {
-        analysisIncomplete(findings, 'the ' + w.label + '\'s structure does not read in full', x.broken, 'medium');
+          where + '; ' + x.why, 'info');
       }
       out.push(x);
     }
@@ -1719,24 +1730,29 @@ const ExeContents = (() => {
     const label = FORMAT_NAME[format] || 'program';
     const size = bytes.length, cap = (o && o.cap) || 0;
     const mib = (n) => (n / (1024 * 1024)).toFixed(n >= 1024 * 1024 * 10 ? 1 : 2);
-    analysisIncomplete(findings, 'the ' + label + ' was not analysed: only its headers and its wrapper were read, from a bounded slice',
-      mib(size) + ' MiB is over the ' + (cap / (1024 * 1024)).toFixed(0) + ' MiB limit for this format', typeof incompleteSeverity === 'function' ? incompleteSeverity(format) : 'medium');
-    let v = null, hits = [];
+    let v = null, hits = [], failed = null;
+    // The kinds a bounded read cannot look for (resources, walks over
+    // sections), said with the row.
+    const skipped = [];
     if (typeof ExeWrappers !== 'undefined') {
       try {
         v = ExeWrappers.headers(bytes, format);
-        hits = ExeWrappers.finish(ExeWrappers.identify(bytes, null, format, { bounded: true }));
+        hits = ExeWrappers.finish(ExeWrappers.identify(bytes, null, format, { bounded: true, skipped }));
       } catch (e) {
         if (e && e.name === 'AbortError') throw e;
-        analysisIncomplete(findings, 'which wrapper the program is was not read', e.message, 'medium');
+        failed = e;
       }
     }
+    analysisIncomplete(findings, 'the ' + label + ' was not analysed: only its headers and its wrapper were read, from a bounded slice',
+      mib(size) + ' MiB is over the ' + (cap / (1024 * 1024)).toFixed(0) + ' MiB limit for this format' + (skipped.length ? '; not looked for: ' + skipped.join(', ') : ''),
+      typeof incompleteSeverity === 'function' ? incompleteSeverity(format) : 'medium');
+    if (failed) analysisIncomplete(findings, 'which wrapper the program is was not read', failed.message, 'info');
     const why = 'the program is over the size limit for its format: only where its payload is was read';
-    const wrappers = settle(hits.map(h => (h.payload && !h.unpacked ? Object.assign({}, h, { unpacked: 'no', why }) : h)), [], findings);
+    const wrappers = settle(hits.map(h => (h.payload && !h.unpacked ? Object.assign({}, h, { unpacked: 'no', why }) : h)), [], findings, size, []);
     findings.exeInfo = {
       wrappers, contents: null,
       overLimit: {
-        format, label, size, cap,
+        format, label, size, cap, notLookedFor: skipped,
         machine: v && v.ident.machine >= 0 && format === 'pe' ? '0x' + v.ident.machine.toString(16).toUpperCase() : null,
         sections: v ? v.sections.length : null,
         entry: v && v.entry && v.entry.off >= 0 ? v.entry.off : null,
@@ -1755,7 +1771,7 @@ const ExeContents = (() => {
     if (!findings || !bytes || bytes.length < 2 || bytes[0] !== 0x23 || bytes[1] !== 0x21 || typeof ExeWrappers === 'undefined') return null;
     const hits = ExeWrappers.identify(bytes, null, 'script');
     if (!hits.length) return null;
-    findings.exeInfo = { wrappers: settle(ExeWrappers.finish(hits), [], findings), contents: null };
+    findings.exeInfo = { wrappers: settle(ExeWrappers.finish(hits), [], findings, bytes.length, []), contents: null };
     return findings.exeInfo;
   }
 

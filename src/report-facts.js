@@ -433,6 +433,7 @@ const ReportFacts = (() => {
       out.fields('exe.overLimit', 'Over the size limit', [
         ['Format', o.label], ['Size', o.size], ['Limit', o.cap],
         ['Read', 'its headers and its wrapper, from a bounded slice; the rest was not analysed'],
+        ['Not looked for', arr(o.notLookedFor).length ? join(o.notLookedFor, ', ') : null],
         ['Machine', o.machine], ['Sections', o.sections], ['Entry point', o.entry != null ? hx(o.entry) : null],
       ]);
     }
@@ -443,7 +444,7 @@ const ReportFacts = (() => {
         ['Kind', str(w.kind)], ['Family', str(w.family)], ['Version', str(w.version)],
         ['Evidence', join(w.evidence, '; ')],
         ['Payload', p ? (p.method ? p.method + ', ' : '') + p.size + ' bytes at byte ' + p.offset : null],
-        ['Unpacked', str(w.unpacked)], ['Why', str(w.why)], ['Structure', str(w.broken)],
+        ['Unpacked', str(w.unpacked)], ['Why', str(w.why)],
         ['Facts', w.factsTitle ? 'see ' + w.factsTitle : null],
       ].concat(arr(w.info).map(([k, v]) => [str(k), str(v)])));
     }

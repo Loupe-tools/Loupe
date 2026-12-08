@@ -1293,7 +1293,8 @@ class MachoRenderer {
             const MACHO_PACKER_SECTIONS = {
               '__XHDR': 'UPX',
             };
-            const hit = (mo.sections || []).find(s => s && MACHO_PACKER_SECTIONS[s.sectname]);
+            // A name from the file: the table's own keys only.
+            const hit = (mo.sections || []).find(s => s && Object.prototype.hasOwnProperty.call(MACHO_PACKER_SECTIONS, s.sectname));
             if (hit) {
               packerInfo = {
                 label: MACHO_PACKER_SECTIONS[hit.sectname],
