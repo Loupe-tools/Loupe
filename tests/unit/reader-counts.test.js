@@ -99,31 +99,104 @@ function pptStorages(ctx, bytes) {
 
 test('ppt: an embedded object that inflates to gigabytes stops at its cap, and the stop is said', () => {
   const ctx = pptAnalyseCtx();
-  // One record of 40 MiB of zeros: inflated to 32 MiB, no further.
-  const one = pptStorages(ctx, B.pptZlibBomb(1, 40));
+  // Zeros are not a compound file: looked at by their first bytes, never
+  // inflated, and nothing to say.
+  const zeros = pptStorages(ctx, B.pptZlibBomb(5, 40));
+  assert.deepEqual(zeros.found, []);
+  assert.deepEqual([zeros.read.over, zeros.read.notRead, zeros.read.inflated], [0, 0, 0]);
+  // One that starts as a compound file: inflated to 32 MiB, no further.
+  const one = pptStorages(ctx, B.pptZlibBomb(1, 40, true));
   assert.deepEqual(one.found, []);
   assert.equal(one.read.over, 1);
-  // Five: two reach their caps (64 MiB in all), three are not inflated.
-  const five = pptStorages(ctx, B.pptZlibBomb(5, 40));
-  assert.equal(five.read.over, 2);
-  assert.equal(five.read.notTried, 3);
+  // Five: four reach their caps (128 MiB in all), the fifth is not read.
+  const five = pptStorages(ctx, B.pptZlibBomb(5, 40, true));
+  assert.equal(five.read.over, 4);
+  assert.equal(five.read.notRead, 1);
+  // Charged what it really inflated: each object stops within a push of
+  // 1 KiB of input past its cap.
+  assert.ok(five.read.inflated <= 4 * (32 + 2) * 1024 * 1024, `${five.read.inflated}`);
   const f = run(ctx, `(() => { const f = new PptBinaryRenderer().analyzeForSecurity(buf.buffer); return f.incomplete; })()`,
-    { buf: new Uint8Array(B.pptZlibBomb(5, 40)) });
+    { buf: new Uint8Array(B.pptZlibBomb(5, 40, true)) });
   assert.equal(f.length, 1);
   assert.equal(f[0].severity, 'medium');
-  assert.match(f[0].why, /^2 inflate past 32 MiB, the cap for one object, or past what is left of the 64 MiB all objects share; 3 more were not read \(objects are read up to 64, and up to 64 MiB inflated in all\)$/);
+  assert.equal(f[0].why, '4 are larger than 32 MiB, the cap for one object, or than what was left of the 128 MiB all objects may inflate to; 1 more was not read (up to 64 are read, 65,536 inflated, 128 MiB inflated in all)');
+  // Two of them before a storage: it is still read (64 MiB of the 128).
+  assert.equal(pptStorages(ctx, B.pptZlibBomb(2, 33, true, [B.pptStorageRecord()])).found.length, 1);
 });
 
-test('ppt: the walk counts the embedded objects it tries, not the ones that are compound files', () => {
+test('ppt: objects that are not compound files cost nothing; compound files found are counted, as before', () => {
   const ctx = pptAnalyseCtx();
-  // 63 records that are not compound files, then one that is: found.
-  assert.equal(pptStorages(ctx, B.pptJunkThenStorage(63)).found.length, 1);
-  // 70 of them first: the storage is the 71st tried, past MAX_OBJECTS (64).
-  const r = pptStorages(ctx, B.pptJunkThenStorage(70));
-  assert.deepEqual(r.found, []);
-  assert.equal(r.read.notTried, 7);
-  const f = run(ctx, 'new PptBinaryRenderer().analyzeForSecurity(buf.buffer).incomplete', { buf: new Uint8Array(B.pptJunkThenStorage(70)) });
-  assert.match(f.map(x => x.severity + ' ' + x.what + ' (' + x.why + ')').join(), /^medium embedded objects of the presentation were not read \(7 more were not read/);
+  // A thousand records that are not compound files (fixed and dynamic
+  // Huffman, a zlib header that fails at once), then a storage: found.
+  for (const kind of ['fixed', 'dynamic', 'badHeader']) {
+    const r = pptStorages(ctx, B.pptThenStorage(B.pptJunkRecords(kind, 1_000)));
+    assert.equal(r.found.length, 1, kind);
+    assert.deepEqual([r.read.over, r.read.notRead, r.read.notLooked, r.read.inflated > 4096], [0, 0, 0, false], kind);
+  }
+  assert.equal(pptStorages(ctx, B.pptJunkThenStorage(70)).found.length, 1);
+  // Compound files found stop at MAX_OBJECTS (64), the rest counted.
+  const many = pptStorages(ctx, B.pptThenStorage(Array.from({ length: 70 }, () => B.pptStorageRecord())));
+  assert.equal(many.found.length, 64);
+  assert.equal(many.read.notRead, 7);
+  // Uncompressed junk costs nothing either.
+  const raw = Array.from({ length: 500 }, () => B.pptOleStg(Buffer.from('not a compound file'), false));
+  assert.equal(pptStorages(ctx, B.pptThenStorage(raw)).found.length, 1);
+});
+
+test('ppt: the walk looks at PPT_MAX_LOOKS objects and inflates PPT_MAX_INFLATES; past either it says so', () => {
+  const ctx = pptAnalyseCtx();
+  const L = run(ctx, '({ looks: OleObjects.PPT_MAX_LOOKS, inflates: OleObjects.PPT_MAX_INFLATES })');
+  assert.deepEqual(L, { looks: 1_000_000, inflates: 65_536 });
+  try {
+    run(ctx, 'OleObjects.PPT_MAX_LOOKS = 300; OleObjects.PPT_MAX_INFLATES = 20;');
+    // Records that fail at their zlib header are not looks.
+    assert.equal(pptStorages(ctx, B.pptThenStorage(B.pptJunkRecords('badHeader', 400))).found.length, 1);
+    const looked = pptStorages(ctx, B.pptThenStorage(B.pptJunkRecords('fixed', 300)));
+    assert.deepEqual([looked.found.length, looked.read.notLooked], [0, 1]);
+    // Records that give a compound file's magic and then fail are inflated
+    // (that is a decoder each): past 20 the storage is not read.
+    const bad = pptStorages(ctx, B.pptThenStorage(B.pptJunkRecords('magicBad', 20)));
+    assert.deepEqual([bad.found.length, bad.read.notRead, bad.read.inflated], [0, 1, 0]);
+    assert.equal(pptStorages(ctx, B.pptThenStorage(B.pptJunkRecords('magicBad', 19))).found.length, 1);
+    const f = run(ctx, 'new PptBinaryRenderer().analyzeForSecurity(buf.buffer).incomplete', { buf: new Uint8Array(B.pptThenStorage(B.pptJunkRecords('fixed', 300))) });
+    assert.match(f.map(x => x.severity + ' ' + x.why).join(), /^medium 1 compressed object was not looked at \(the walk looks at 300\)$/);
+  } finally {
+    run(ctx, 'OleObjects.PPT_MAX_LOOKS = 1000000; OleObjects.PPT_MAX_INFLATES = 65536;');
+  }
+});
+
+test('ppt: Decompressor.inflateHead gives the bytes pako gives, and fails where it fails', () => {
+  const ctx = loadModules(['vendor/pako.min.js', 'src/constants.js', 'src/decompressor.js'], { expose: ['Decompressor', 'pako'] });
+  const zlib = require('node:zlib');
+  let seed = 7;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296;
+  const ri = (k) => Math.floor(rnd() * k);
+  const MAGIC = Buffer.from([0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+  let checked = 0, gave = 0;
+  for (let i = 0; i < 4_000; i++) {
+    const len = [0, 3, 8, 9, 40, 700][ri(6)];
+    const data = Buffer.alloc(len);
+    const k = ri(3);
+    for (let j = 0; j < len; j++) data[j] = k === 0 ? ri(256) : k === 1 ? 65 + ri(3) : MAGIC[j % 8];
+    const opts = { level: ri(10), strategy: ri(5), windowBits: 9 + ri(7) };
+    const kind = ri(4);
+    let z = kind === 0 ? zlib.deflateRawSync(data, opts) : kind === 1 ? zlib.gzipSync(data, opts) : zlib.deflateSync(data, opts);
+    if (ri(4) === 0) z = Buffer.concat([z, zlib.deflateSync(Buffer.from('more'))]);
+    if (i % 2) { z = Buffer.from(z); const m = ri(3); if (m === 0 && z.length) z[ri(z.length)] ^= 1 << ri(8); else if (m === 1) z = z.subarray(0, ri(z.length + 1)); else if (z.length) z[ri(z.length)] = ri(256); }
+    const raw = kind === 0;
+    const r = run(ctx, `(() => { const h = Decompressor.inflateHead(buf, 0, raw ? 'deflate-raw' : 'zlib', 8);
+      let p = null; try { p = raw ? pako.inflateRaw(buf) : pako.inflate(buf); } catch (_) { p = null; }
+      return { h: h && Array.from(h), p: p && p.length >= 8 ? Array.from(p.subarray(0, 8)) : null }; })()`, { buf: new Uint8Array(z), raw });
+    // Where pako inflates the whole stream to 8 bytes or more, the head
+    // is its first 8.
+    if (r.p) { checked++; assert.deepEqual(r.h, r.p, z.toString('hex')); }
+    if (r.h) gave++;
+  }
+  assert.ok(checked > 300 && gave >= checked, `${checked} ${gave}`);
+  // Cheap: a stream that fails at its header, and one that does not.
+  const t = run(ctx, `(() => { const t0 = Date.now(); for (let i = 0; i < 100000; i++) Decompressor.inflateHead(buf, 0, 'zlib', 8); return Date.now() - t0; })()`,
+    { buf: new Uint8Array(zlib.deflateSync(Buffer.from('not a compound file'))) });
+  assert.ok(t < 2_000, `${t} ms for 100,000 looks`);
 });
 
 test('ppt: a record that runs past the end of its stream is said, in the analysis and in the view', () => {
@@ -198,8 +271,8 @@ test('plist: objects named again by reference are listed within a budget (2^30 a
     const bytes = B.bplistSharedRefs(n);
     const r = plist(ctx, bytes);
     assert.equal(r.error, null);
-    assert.ok(r.nodes <= bytes.length * 2 + L.MAX_ENTRIES + 64, `${r.nodes} nodes`);
-    assert.match(r.notes.limits.join(), /listed again each time, until the repeats add [\d,]+ nodes .*more references? (was|were) not listed/);
+    assert.ok(r.nodes <= bytes.length * 2 + L.PLIST_REPEAT_NODES + 64, `${r.nodes} nodes`);
+    assert.match(r.notes.limits.join(), /listed again each time, until the repeats add 4,194,304 nodes; [\d,]+ more references? (was|were) not listed/);
   }
   // Deeper than MAX_DEPTH: the depth stops it first.
   const deep = plist(ctx, B.bplistSharedRefs(60));
@@ -213,8 +286,8 @@ test('plist: a long string named again and again is listed within its character 
   const bytes = B.bplistSharedString(1_000_000, 1000);
   const r = plist(ctx, bytes);
   assert.equal(r.error, null);
-  assert.ok(r.chars <= 1_000_000 + 8 * bytes.length + L.PLIST_TEXT_CHARS, `${r.chars} characters`);
-  assert.match(r.notes.limits.join(), /characters of text; \d+ more references were not listed/);
+  assert.ok(r.chars <= 1_000_000 + L.PLIST_REPEAT_CHARS, `${r.chars} characters`);
+  assert.match(r.notes.limits.join(), /33,554,432 characters of text; \d+ more references were not listed/);
   // The text view stops at its own cap and says so.
   assert.ok(r.textLength <= L.PLIST_TEXT_CHARS + 200, `${r.textLength}`);
   assert.match(r.text, /the text stops here: at most 4,194,304 characters/);
@@ -226,7 +299,7 @@ test('plist: objects that overlap, offsets outside the objects, a lying trailer'
   const ov = plist(ctx, ovBytes);
   assert.equal(ov.error, null);
   // Read once each, at most twice the file; named again, the repeat budget.
-  assert.ok(ov.chars <= 10 * ovBytes.length + ctx.PARSER_LIMITS.PLIST_TEXT_CHARS, `${ov.chars}`);
+  assert.ok(ov.chars <= 10 * ovBytes.length + ctx.PARSER_LIMITS.PLIST_REPEAT_CHARS, `${ov.chars}`);
   assert.match(ov.notes.damage.join(), /its objects overlap/);
   // The trailer claims 2^40 objects and the top object 2^40.
   const objs = [B.bpArray([1]), B.bpAscii('x')];
@@ -315,14 +388,14 @@ test('plist: a key that is data, a number or a date is charged what it writes, a
   const bytes = B.bplistDataKey(65536, 300);
   const r = plist(ctx, bytes);
   assert.equal(r.error, null);
-  assert.ok(r.chars <= 8 * bytes.length + L.PLIST_TEXT_CHARS, `${r.chars} characters`);
+  assert.ok(r.chars <= L.PLIST_REPEAT_CHARS, `${r.chars} characters`);
   const keys = run(ctx, `(() => { const p = new PlistRenderer(); const root = p._parseBinaryPlist(buf, { limits: [], damage: [] });
     return root._entries.slice(0, 2).map(e => e.key); })()`, { buf: new Uint8Array(bytes) });
   assert.equal(keys[0], '<data> ' + 'QUFB'.repeat(20) + '… (65536 bytes)');
   // Past the budget a repeated key is cut, and that is said.
-  const many = B.bplistDataKey(65536, 60_000);
+  const many = B.bplistDataKey(65536, 400_000);
   const m = plist(ctx, many);
-  assert.ok(m.chars <= 8 * many.length + L.PLIST_TEXT_CHARS + 200, `${m.chars} characters`);
+  assert.ok(m.chars <= L.PLIST_REPEAT_CHARS + 200, `${m.chars} characters`);
   assert.match(m.notes.limits.join(), /listed again each time, until the repeats add [\d,]+ (characters of text|nodes)/);
   // Numbers and dates as keys are charged too: a million of them cost
   // what they write, within the same budget.
@@ -330,7 +403,7 @@ test('plist: a key that is data, a number or a date is charged what it writes, a
     const kb = B.bplistLeafKey(kind, 500_000);
     const k = plist(ctx, kb);
     assert.equal(k.error, null, kind);
-    assert.ok(k.chars <= 8 * kb.length + L.PLIST_TEXT_CHARS + 64, `${kind}: ${k.chars}`);
+    assert.ok(k.chars <= L.PLIST_REPEAT_CHARS + 64, `${kind}: ${k.chars}`);
   }
 });
 
@@ -377,6 +450,44 @@ test('plist: references past the table, a top object past it, no objects: each s
     { buf: new Uint8Array(B.bplistCutRepeats(300_000, 100)) });
   assert.equal(cut.kinds, 1);
   assert.ok(cut.stubs > 200_000, `${cut.stubs}`);
+});
+
+test('plist: cheap repeats do not spend the budget a launch agent\'s keys need', () => {
+  const ctx = plistCtx();
+  // 400 repeats of a 100-item array (40,000 nodes, a 7 KB file) before
+  // the top dict names the environment again: it is placed, and its
+  // DYLD_INSERT_LIBRARIES rates the file.
+  const r = run(ctx, `(() => { const p = new PlistRenderer(); const f = p.analyzeForSecurity(buf.buffer, 'a.plist');
+    return { risk: f.risk, sig: f.signatureMatches.map(s => s.severity + ' ' + s.label), inc: f.incomplete || [] }; })()`,
+  { buf: new Uint8Array(B.bplistRepeatsThenEnv(400, 300)) });
+  assert.equal(r.risk, 'critical');
+  assert.ok(r.sig.includes('critical DYLD_INSERT_LIBRARIES Injection'), r.sig.join());
+  assert.deepEqual(r.inc, []);
+});
+
+test('plist: a key named by many entries is one warning; the view lists the environment and its warnings within its cap', () => {
+  const ctx = plistCtx();
+  const L = vm.runInContext('RENDER_LIMITS', ctx);
+  const warn = (bytes) => run(ctx, `(() => { const p = new PlistRenderer(); const root = p._parseBinaryPlist(buf, { limits: [], damage: [] });
+    const w = p._generateWarnings(root, 'a.plist'); const f = p.analyzeForSecurity(buf.buffer, 'a.plist');
+    return { n: w.length, dyld: w.filter(x => /DYLD/.test(x.label)).map(x => x.sev + ' ' + x.label),
+      sig: f.signatureMatches.filter(s => /DYLD/.test(s.label)).map(s => s.label + ' ' + s.count) }; })()`, { buf: new Uint8Array(bytes) });
+  // 30,000 entries of one key: one warning for it, one for DYLD_INSERT_LIBRARIES.
+  const same = warn(B.bplistEnv(30_000, 'DYLD_X'));
+  assert.equal(same.dyld.length, 2);
+  assert.deepEqual(same.dyld, ['high DYLD environment variable: DYLD_X — potential library hijacking',
+    'critical DYLD_INSERT_LIBRARIES injection — loads malicious dylib into all processes']);
+  assert.equal(same.sig.length, 1);
+  assert.deepEqual(same.sig, ['DYLD_INSERT_LIBRARIES Injection 1']);
+  // 30,000 keys: 10,000 warnings, then one that says how many more.
+  const keys = warn(B.bplistEnv(30_000, 'DYLD_X', true));
+  assert.equal(keys.dyld.length, L.MAX_TEXT_LINES_SMALL + 2);
+  assert.ok(keys.dyld.includes('high … 20,000 more DYLD environment variables (the list shows 10,000)'), keys.dyld.slice(-3).join());
+  assert.ok(keys.dyld.includes('critical DYLD_INSERT_LIBRARIES injection — loads malicious dylib into all processes'));
+  // The analyser rates the key once, however many entries name it.
+  const twice = warn(B.bplistEnv(3, 'DYLD_INSERT_LIBRARIES'));
+  assert.equal(twice.sig.length, 1);
+  assert.deepEqual(twice.sig, ['DYLD_INSERT_LIBRARIES Injection 4']);
 });
 
 // ── .reg ─────────────────────────────────────────────────────────────────────
@@ -530,81 +641,142 @@ const emlCtx = () => loadModules(['src/constants.js', 'src/renderer-helpers.js',
 function emlParse(ctx, bytes) {
   return run(ctx, `(() => {
     const e = new EmlRenderer()._parse(new TextDecoder().decode(buf));
-    return { read: e.read, names: e.attachments.map(a => a.filename), limits: EmlRenderer.readLimits(e), unterminated: !!e.unterminated };
+    const c = e.checked;
+    return { read: e.read, names: e.attachments.map(a => a.filename), sizes: e.attachments.map(a => a.size),
+      files: EmlRenderer.innerFiles(e.attachments, a => a.filename).map(x => x.name),
+      checked: { bidi: c.bidi, danger: c.danger, tnef: c.tnef, qr: c.qr.map(q => q.filename) },
+      html: e.bodyHtml, text: e.bodyText,
+      limits: EmlRenderer.readLimits(e).map(l => l.severity + ' ' + l.what + ': ' + l.text), unterminated: !!e.unterminated };
   })()`, { buf: new Uint8Array(bytes) });
 }
 
-test('eml: MIME parts nested a hundred thousand deep stop at MAX_DEPTH, said', () => {
+// The analyser's rows: tier, attachment rows, TNEF rows, what it says was
+// not read.
+function emlAnalyse(ctx, bytes) {
+  return vm.runInContext(`(async () => { const f = await new EmlRenderer().analyzeForSecurity(buf.buffer);
+    return JSON.stringify({ risk: f.risk,
+      att: f.externalRefs.filter(r => r.type === IOC.ATTACHMENT).map(r => r.url + (r.note ? ' (' + r.note + ')' : '')),
+      tnef: f.externalRefs.filter(r => /^TNEF container/.test(r.url)).map(r => r.url + (r.note ? ' (' + r.note + ')' : '')),
+      files: (f._innerFiles || []).map(x => x.name),
+      incomplete: (f.incomplete || []).map(i => i.severity + ' ' + i.what + ' (' + i.why + ')') }); })()`,
+  Object.assign(ctx, { buf: new Uint8Array(bytes), IOC: vm.runInContext('IOC', ctx) }), { timeout: LIMIT_MS }).then(JSON.parse);
+}
+
+const ZIP = fs.readFileSync(path.join(REPO, 'examples/archives/ps-dropper.zip'));
+
+test('eml: attachments with no bytes never push out one that holds bytes', async () => {
   const ctx = emlCtx();
-  const r = emlParse(ctx, B.emlMimeDepth(100_000));
-  assert.ok(r.read.deep >= 1);
-  assert.ok(r.read.parts <= ctx.PARSER_LIMITS.MAX_ENTRIES);
-  assert.match(r.limits.join(), /nest more than 32 levels deep/);
-  // Boundaries that are not prefixes of each other: an attachment 31
-  // levels down is listed, one 40 levels down is not, and that is said.
-  const leaf = 'Content-Type: application/octet-stream; name="deep.ps1"\r\nContent-Disposition: attachment; filename="deep.ps1"\r\n\r\nWrite-Host deep\r\n';
-  const shallow = emlParse(ctx, B.emlMimeDepthClean(31, leaf));
-  assert.deepEqual(shallow.names, ['deep.ps1']);
-  assert.deepEqual(shallow.limits, []);
-  const deeper = emlParse(ctx, B.emlMimeDepthClean(40, leaf));
-  assert.deepEqual(deeper.names, []);
-  assert.deepEqual(deeper.read.deep, 1);
-  assert.match(deeper.limits[0], /^its MIME parts nest more than 32 levels deep; 1 multipart body past that depth was not opened$/);
+  for (const blank of [true, false]) {
+    // 2,000 (and 5,000) attachments with no bytes, then a ZIP: the ZIP is
+    // a file inside, as on main.
+    for (const n of [2_000, 5_000]) {
+      const r = emlParse(ctx, B.emlEmptyThen(n, [B.emlAtt('photos.zip', ZIP)], blank));
+      assert.deepEqual(r.files, ['photos.zip'], `${n} ${blank}`);
+      assert.equal(r.read.kept, 1);
+      assert.equal(r.read.listedEmpty, 2_000);
+      assert.equal(r.read.emptyNotListed, n - 2_000);
+      if (n > 2_000) assert.deepEqual(r.limits, [`info the attachments with no bytes were listed only in part: attachments with no bytes are listed up to 2,000; ${(n - 2_000).toLocaleString('en-US')} more were not listed, but each was checked by its name`]);
+      else assert.deepEqual(r.limits, []);
+    }
+  }
+  // Past them, a program is listed and rated as one, with no note.
+  const a = await emlAnalyse(ctx, B.emlEmptyThen(3_000, [B.emlAtt('update.exe', 'MZ')], false));
+  assert.equal(a.risk, 'high');
+  assert.deepEqual(a.att, ['update.exe']);
+  assert.deepEqual(a.files, ['update.exe']);
 });
 
-test('eml: a hundred thousand attachments: 2,000 listed, MAX_ENTRIES parts read in full, the rest read for their names, counted', () => {
+test('eml: every attachment the walk visits is checked, listed or not: its name, a winmail.dat\'s names inside', async () => {
   const ctx = emlCtx();
+  // 2,000 attachments that hold bytes, then a program and a winmail.dat
+  // that names one: neither is listed, both rate the message.
+  const bytes = B.emlTextAttsThen(2_000, [B.emlAtt('update.exe', 'MZ'), B.emlAtt('winmail.dat', B.tnefNaming('payload.exe'), 'application/ms-tnef')]);
+  const r = emlParse(ctx, bytes);
+  assert.equal(r.names.length, 2_000);
+  assert.equal(r.read.notListed, 2);
+  assert.deepEqual(r.checked.danger, [{ filename: 'update.exe', listed: false }]);
+  assert.deepEqual(r.checked.tnef, [{ filename: 'winmail.dat', names: ['payload.exe'], listed: false }]);
+  const a = await emlAnalyse(ctx, bytes);
+  assert.equal(a.risk, 'high');
+  assert.deepEqual(a.att, ['update.exe (Not listed or analysed (past the attachments listed); rated by its name)']);
+  assert.deepEqual(a.tnef, ['TNEF container (winmail.dat) — heuristic inner attachment names: payload.exe (Not listed or analysed (past the attachments listed); its inner names read)']);
+  assert.deepEqual(a.incomplete, ['info the attachments were listed only in part (attachments that hold bytes are listed up to 2,000; 2 more were not listed or analysed, but each was checked as a listed one is (its name; a winmail.dat, the names inside it))']);
+  // Text that reverses its direction, past the cap.
+  const bidi = emlParse(ctx, B.emlTextAttsThen(2_000, [B.emlAtt('invoice\u202Efdp.txt', 'x')]));
+  assert.deepEqual(bidi.checked.bidi.map(x => x.listed), [false]);
+  // A winmail.dat behind 2,000 attachments with no bytes is listed.
+  const t = await emlAnalyse(ctx, B.emlEmptyThen(2_000, [B.emlAtt('winmail.dat', B.tnefNaming('payload.exe'), 'application/ms-tnef')]));
+  assert.equal(t.risk, 'medium');
+  assert.deepEqual(t.tnef, ['TNEF container (winmail.dat) — heuristic inner attachment names: payload.exe']);
+});
+
+test('eml: rows about attachments stop at EML_MAX_MEMBERS of each kind; the tier holds', async () => {
+  const ctx = emlCtx();
+  // 5,000 scripts: 2,000 listed, each with its row; the rest counted.
+  const many = await emlAnalyse(ctx, B.emlAttachments(5_000));
+  assert.equal(many.risk, 'high');
+  assert.equal(many.att.length, 2_000);
+  assert.match(many.incomplete.join(), /3,000 more attachments rate the message the same way without a row of its own/);
   const r = emlParse(ctx, B.emlAttachments(100_000));
   assert.equal(r.names.length, 2_000);
-  assert.equal(r.read.membersNotListed, 98_000);
-  assert.equal(r.read.notListed, 90_000);
-  // Every name was checked: a .ps1 is a script, so each one rates.
-  assert.equal(r.read.risky, 98_000);
-  assert.deepEqual(r.limits, ['attachments are listed up to 2,000; 98,000 more were not listed or analysed; 98,000 of them are rated by name',
-    'MIME parts are read in full up to 10,000; 90,000 more were read only for the names of their attachments']);
-  const at = emlParse(ctx, B.emlAttachments(2_000));
-  assert.deepEqual(at.limits, []);
-  assert.equal(at.names.length, 2_000);
+  assert.equal(r.read.notListed, 98_000);
+  assert.equal(r.read.unrowed, 98_000);
 });
 
-test('eml: an attachment past the listing caps is still rated by its name', () => {
+test('eml: every part is read, however many come first: a body, a ZIP, a forwarded message', async () => {
   const ctx = emlCtx();
-  for (const [n, kind] of [[2_000, 'files'], [2_000, 'tnef'], [10_000, 'parts'], [10_000, 'nested']]) {
-    const r = run(ctx, `(() => { const e = new EmlRenderer()._parse(new TextDecoder().decode(buf));
-      return { listed: e.attachments.length, risky: e.riskyNotListed, read: e.read, limits: EmlRenderer.readLimits(e) }; })()`,
-      { buf: new Uint8Array(B.emlCapThenProgram(n, 'update.exe', kind)) });
-    assert.deepEqual(r.risky, [{ filename: 'update.exe', unlisted: true }], kind);
-    assert.match(r.limits.join(), /1 of them is rated by name/, kind);
+  const html = 'Content-Type: text/html\r\n\r\n<html><body><a href="https://login.example.invalid/verify">Verify</a></body></html>\r\n';
+  const r = emlParse(ctx, B.emlBlankPartsThen(10_000, [html, B.emlAtt('photos.zip', ZIP)]));
+  assert.match(r.html, /login\.example\.invalid/);
+  assert.deepEqual(r.files, ['photos.zip']);
+  assert.deepEqual(r.limits, []);
+  // A forwarded message (its own boundary) holding a program: kept as a
+  // file inside, which the contents scan opens.
+  const fwd = 'Content-Type: message/rfc822\r\n\r\n' + B.emlParts([B.emlAtt('update.exe', 'MZ')]).toString('latin1').replace(/"B"/, '"C"').replace(/--B/g, '--C') + '\r\n';
+  const f = emlParse(ctx, B.emlBlankPartsThen(100_000, [fwd]));
+  assert.deepEqual(f.names, ['inline-content']);
+  const a = await emlAnalyse(ctx, B.emlBlankPartsThen(10_000, [html], 'Reply-To: x@example.net\r\n'));
+  assert.equal(a.risk, 'high');
+});
+
+test('eml: nesting is followed as deep as it goes; the walk stops at the characters it scans, and says so', () => {
+  const ctx = emlCtx();
+  const leaf = 'Content-Type: application/octet-stream; name="deep.ps1"\r\nContent-Disposition: attachment; filename="deep.ps1"\r\n\r\nWrite-Host deep\r\n';
+  for (const depth of [31, 33, 40, 500]) {
+    const r = emlParse(ctx, B.emlMimeDepthClean(depth, leaf));
+    assert.deepEqual(r.names, ['deep.ps1'], `${depth}`);
+    assert.deepEqual(r.limits, [], `${depth}`);
   }
-  // Text that reverses its direction, past the cap.
-  const bidi = run(ctx, `new EmlRenderer()._parse(new TextDecoder().decode(buf)).riskyNotListed`,
-    { buf: new Uint8Array(B.emlCapThenProgram(2_000, 'invoice\u202Efdp.txt')) });
-  assert.equal(bidi.length, 1);
-  // A name that rates nothing is counted, not kept.
-  const plain = run(ctx, `new EmlRenderer()._parse(new TextDecoder().decode(buf)).riskyNotListed`,
-    { buf: new Uint8Array(B.emlCapThenProgram(2_000, 'notes.txt')) });
-  assert.deepEqual(plain, []);
+  // 2 MB at the bottom of 200 levels: each level scans it again, 400
+  // million characters in all; the walk stops at 256 Mi, and says so.
+  const big = emlParse(ctx, B.emlNestedLarge(200, 2_000_000, leaf));
+  assert.deepEqual(big.names, []);
+  assert.equal(big.read.notOpened, 1);
+  assert.ok(big.read.scanned <= big.read.scanMax);
+  assert.equal(big.read.scanMax, ctx.PARSER_LIMITS.EML_SCAN_CHARS);
+  assert.match(big.limits.join(), /^medium the message was read only in part: the MIME walk stopped at its budget: 1 nested multipart body of [\d,]+ characters was not read; the walk scans up to 268,435,456 characters, and each level of nesting scans its part again$/);
+  // At 100 levels it fits.
+  assert.deepEqual(emlParse(ctx, B.emlNestedLarge(100, 2_000_000, leaf)).names, ['deep.ps1']);
+  // A hundred thousand levels (boundaries that prefix one another): the
+  // budget stops it, in well under a second.
+  const t0 = Date.now();
+  const ladder = emlParse(ctx, B.emlMimeDepth(100_000));
+  assert.ok(Date.now() - t0 < 5_000, `${Date.now() - t0} ms`);
+  assert.ok(ladder.read.notOpened >= 1);
+  assert.match(ladder.limits.join(), /^medium the message was read only in part: the MIME walk stopped at its budget: /);
 });
 
-test('eml: rows for names past the listing cap stop where the rows about names reach EML_MAX_MEMBERS; the tier holds', async () => {
+test('eml: the budget is four times the message when that is more', () => {
   const ctx = emlCtx();
-  const analyse = (bytes) => vm.runInContext(`(async () => { const f = await new EmlRenderer().analyzeForSecurity(buf.buffer);
-    return JSON.stringify({ risk: f.risk, att: f.externalRefs.filter(r => r.type === IOC.ATTACHMENT).length,
-      noted: f.externalRefs.filter(r => r.type === IOC.ATTACHMENT && /Not listed/.test(r.note || '')).length }); })()`,
-  Object.assign(ctx, { buf: new Uint8Array(bytes), IOC: vm.runInContext('IOC', ctx) }), { timeout: LIMIT_MS });
-  // 5,000 scripts: 2,000 listed, 3,000 rated by name with no row of their own.
-  const many = JSON.parse(await analyse(B.emlAttachments(5_000)));
-  assert.deepEqual(many, { risk: 'high', att: 2_000, noted: 0 });
-  // 2,000 text files, then a program: its row says it was not listed.
-  const one = JSON.parse(await analyse(B.emlCapThenProgram(2_000, 'update.exe')));
-  assert.deepEqual(one, { risk: 'high', att: 1, noted: 1 });
+  const r = run(ctx, `(() => { const e = new EmlRenderer()._parse('Content-Type: text/plain\\n\\n' + 'x'.repeat(80 * 1024 * 1024)); return e.read.scanMax; })()`);
+  assert.equal(r, 4 * (80 * 1024 * 1024 + 26));
 });
 
 test('eml: attachments are kept within INNER_MAX_BYTES decoded; past it listed, not decoded', () => {
   const ctx = emlCtx();
   const r = run(ctx, `(() => {
     const e = new EmlRenderer();
-    const read = { parts: 0, notListed: 0, deep: 0, decoded: PARSER_LIMITS.INNER_MAX_BYTES - 10, notDecoded: 0 };
+    const read = { decoded: PARSER_LIMITS.INNER_MAX_BYTES - 10, notDecoded: 0 };
     const a = e._decodeWithin('QUJDREVGRw==', 'base64', read);   // 7 bytes: fits
     const b = e._decodeWithin('QUJDREVGRw==', 'base64', read);   // 7 more: does not
     read.decoded = PARSER_LIMITS.INNER_MAX_BYTES;
@@ -615,7 +787,17 @@ test('eml: attachments are kept within INNER_MAX_BYTES decoded; past it listed, 
   assert.equal(r.b, null);
   assert.equal(r.c, null);
   assert.equal(r.read.notDecoded, 2);
-  assert.match(r.limits.join(), /attachments are decoded up to 192 MiB in all; 2 more are listed but not decoded/);
+  assert.deepEqual(r.limits.map(l => l.severity + ' ' + l.text), ['info attachments are decoded up to 192 MiB in all; 2 more are listed but not decoded']);
+});
+
+test('eml: a body is empty as its decode is: blanks in Base64, soft breaks in quoted-printable, nothing in 8-bit', () => {
+  const ctx = emlCtx();
+  const cases = [['', ''], ['\n', ''], [' \n\t', 'base64'], ['\n', 'base64'], ['=\n=\n', 'quoted-printable'], ['', 'quoted-printable'],
+    ['QQ==', 'base64'], ['=41', 'quoted-printable'], ['= \n', 'quoted-printable'], ['!!', 'base64'], ['x', '7bit']];
+  for (const [body, cte] of cases) {
+    const r = run(ctx, `({ empty: EmlRenderer._emptyBody(body, cte), bytes: new EmlRenderer()._decodeBodyBinary(body, cte).length })`, { body, cte });
+    assert.equal(r.empty, r.bytes === 0, JSON.stringify([body, cte, r]));
+  }
 });
 
 test('eml: cut at every byte, the walk ends', () => {
@@ -665,8 +847,8 @@ test('Node build: the hostile cases report in seconds and say what was not read'
     ['settings.reg', B.regKeys(100_000), /info .*the registry file was listed only in part.*98,000 more keys not listed/],
     ['Info.plist', B.bplistArrayLying(100), /medium .*the property list is damaged: part of it was not read/],
     ['shared.plist', B.bplistSharedRefs(30), /info .*the property list was read only in part.*named again by reference/],
-    ['message.eml', B.emlMimeDepth(100_000), /info .*the message was read only in part.*nest more than 32 levels deep/],
-    ['attachments.eml', B.emlAttachments(100_000), /info .*the message was read only in part.*98,000 more were not listed or analysed.*90,000 more were read only for the names/],
+    ['message.eml', B.emlMimeDepth(100_000), /medium .*the message was read only in part: the MIME walk stopped at its budget.*scans up to 268,435,456 characters/],
+    ['attachments.eml', B.emlAttachments(100_000), /info .*the attachments were listed only in part.*98,000 more were not listed or analysed/],
     ['holder.zip', B.zipStored([['Info.plist', B.bplistSharedRefs(30)]]), /info .*the property list was read only in part/],
     ['slides.ppt', B.pptBackwardsRecord(), null],
   ];
@@ -681,9 +863,13 @@ test('Node build: a cap on what is listed never lowers the tier; damage and stop
   const datakey = B.bplistDataKey(65536, 3000);
   const cases = [
     // [name, bytes, tier, what the report says was not read (or null)]
-    ['after-2000.eml', B.emlCapThenProgram(2_000, 'update.exe'), 'high', /info .*1 of them is rated by name/],
-    ['after-2000-tnef.eml', B.emlCapThenProgram(2_000, 'update.exe', 'tnef'), 'high', /info .*1 of them is rated by name/],
-    ['after-10000-parts.eml', B.emlCapThenProgram(10_000, 'update.exe', 'parts'), 'high', /info .*read only for the names of their attachments/],
+    ['after-2000.eml', B.emlCapThenProgram(2_000, 'update.exe'), 'high', /info .*1 more was not listed or analysed, but each was checked/],
+    ['after-2000-tnef.eml', B.emlCapThenProgram(2_000, 'update.exe', 'tnef'), 'high', /info .*1 more was not listed or analysed, but each was checked/],
+    ['after-10000-parts.eml', B.emlCapThenProgram(10_000, 'update.exe', 'parts'), 'high', null],
+    ['empty-then-zip.eml', B.emlEmptyThen(2_000, [B.emlAtt('photos.zip', ZIP)], true), 'critical', null],
+    ['tnef-past-cap.eml', B.emlTextAttsThen(2_000, [B.emlAtt('winmail.dat', B.tnefNaming('payload.exe'), 'application/ms-tnef')]), 'medium', /info .*1 more was not listed or analysed/],
+    ['deep-40.eml', B.emlMimeDepthClean(40, B.emlAtt('update.exe', 'MZ')), 'high', null],
+    ['repeats-then-env.plist', B.bplistRepeatsThenEnv(400, 300), 'critical', null],
     ['agent-refs3.plist', B.bplistLaunchAgent(3, 1), 'critical', null],
     ['agent-refs5.plist', B.bplistLaunchAgent(5, 1), 'critical', null],
     ['agent-refs7.plist', B.bplistLaunchAgent(7, 1), 'critical', null],
@@ -694,7 +880,8 @@ test('Node build: a cap on what is listed never lowers the tier; damage and stop
     ['datakey.plist', datakey, 'low', null],
     ['datakey.zip', B.zipStored([['prefs.plist', datakey]]), 'low', null],
     ['datakey.eml', B.emlAttaching('prefs.plist', datakey), 'low', null],
-    ['bomb.ppt', B.pptZlibBomb(5, 40), 'medium', /medium .*embedded objects of the presentation were not read/],
+    ['bomb.ppt', B.pptZlibBomb(5, 40, true), 'medium', /medium .*embedded objects of the presentation were not read/],
+    ['zeros.ppt', B.pptZlibBomb(5, 40), 'low', null],
     ['past-stream.ppt', B.pptRecordPastStream(), 'low', /info .*a record runs past the end of its PowerPoint Document stream/],
   ];
   for (const [name, bytes, tier, said] of cases) {

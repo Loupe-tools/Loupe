@@ -194,6 +194,41 @@ function bplistCutRepeats(m, k) {
   return bplist([bpArray(Array(m).fill(1), 4), bpArray(Array(k).fill(2), 4), bpInt(1)]);
 }
 
+// A launch agent whose EnvironmentVariables dict holds `n` entries named
+// `key` (or key + its number, `numbered`), then DYLD_INSERT_LIBRARIES:
+// a card row and a warning per entry, before the view's caps.
+function bplistEnv(n, key, numbered) {
+  const objs = [null, bpAscii('Label'), bpAscii('com.example.agent'), bpAscii('RunAtLoad'), Buffer.from([0x09]),
+    bpAscii('EnvironmentVariables'), null, bpAscii('/tmp/x.dylib'), bpAscii('DYLD_INSERT_LIBRARIES')];
+  const keys = [], vals = [];
+  for (let i = 0; i < n; i++) {
+    if (numbered || i === 0) { keys.push(objs.length); objs.push(bpAscii(numbered ? key + i : key)); } else keys.push(keys[0]);
+    vals.push(7);
+  }
+  keys.push(8); vals.push(7);
+  objs[6] = bpDict(keys, vals);
+  objs[0] = bpDict([1, 3, 5], [2, 4, 6]);
+  return bplist(objs);
+}
+// A launch agent whose EnvironmentVariables dict (with
+// DYLD_INSERT_LIBRARIES and `filler` other keys) is placed first inside
+// an array that also names one array of 100 integers `repeats` times; the
+// top dict then names the environment again. A budget of repeats that the
+// file's size sets is spent by the first, cheap ones.
+function bplistRepeatsThenEnv(repeats, filler) {
+  const objs = [];
+  objs[1] = bpAscii('Label'); objs[2] = bpAscii('com.example.agent');
+  objs[3] = bpAscii('X'); objs[5] = bpAscii('EnvironmentVariables');
+  objs[7] = bpAscii('DYLD_INSERT_LIBRARIES'); objs[8] = bpAscii('/tmp/x.dylib');
+  objs[9] = bpArray(Array(100).fill(10)); objs[10] = bpInt(1);
+  const fk = [], fv = [];
+  for (let i = 0; i < filler; i++) { fk.push(11 + i); objs[11 + i] = bpAscii('K' + i); fv.push(10); }
+  objs[6] = bpDict([...fk, 7], [...fv, 8]);
+  objs[4] = bpArray([6, ...Array(repeats).fill(9)]);
+  objs[0] = bpDict([1, 3, 5], [2, 4, 6]);
+  return bplist(objs);
+}
+
 // ── E-mail ───────────────────────────────────────────────────────────────────
 const EH = 'From: a@example.invalid\r\nTo: b@example.invalid\r\nSubject: ladder\r\nDate: Mon, 1 Jan 2024 00:00:00 +0000\r\nMessage-ID: <x@example.invalid>\r\n';
 // Multipart bodies nested `n` deep (boundaries B0 … Bn; B1 is a prefix of
@@ -251,6 +286,50 @@ function emlCapThenProgram(n, last, kind) {
   else out.push(`--B\r\n${prog}`);
   out.push('--B--\r\n');
   return Buffer.from(out.join(''), 'utf8');
+}
+
+// A multipart message of `parts` (each a part's headers, a blank line
+// and its body, LF line ends), boundary "B".
+function emlParts(parts, extraHeaders) {
+  return Buffer.from(EH + (extraHeaders || '') + 'MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="B"\r\n\r\n'
+    + parts.map(p => '--B\r\n' + p).join('') + '--B--\r\n', 'utf8');
+}
+// An attachment part holding `bytes` (Base64), named `name`.
+const emlAtt = (name, bytes, type) => `Content-Type: ${type || 'application/octet-stream'}; name="${name}"\r\nContent-Disposition: attachment; filename="${name}"\r\nContent-Transfer-Encoding: base64\r\n\r\n`
+  + Buffer.from(bytes).toString('base64').replace(/.{76}/g, '$&\r\n') + '\r\n';
+// A TNEF container (winmail.dat) whose bytes name `inner` (the analyser
+// reads the names inside one by its signature).
+const tnefNaming = (inner) => cat([Buffer.from([0x78, 0x9F, 0x3E, 0x22]), ascii(`\x01\x00\x00 ${inner}\x00 rest`)]);
+// `n` attachments with no bytes (`blank`: a part that is only
+// "Content-Disposition: attachment"; else named and with an empty Base64
+// body), then the parts `after`: what a count of attachments seen would
+// push out.
+function emlEmptyThen(n, after, blank) {
+  const empty = blank ? 'Content-Disposition: attachment\r\n\r\n'
+    : (i) => `Content-Type: text/plain; name="e${i}.txt"\r\nContent-Disposition: attachment; filename="e${i}.txt"\r\nContent-Transfer-Encoding: base64\r\n\r\n\r\n`;
+  return emlParts(Array.from({ length: n }, (_, i) => typeof empty === 'string' ? empty : empty(i)).concat(after));
+}
+// `n` parts that hold nothing (a blank line), then the parts `after`:
+// past what a count of parts would read.
+function emlBlankPartsThen(n, after, extraHeaders) {
+  return emlParts(Array(n).fill('\r\n\r\n').concat(after), extraHeaders);
+}
+// `n` small text attachments (with bytes), then the parts `after`: past
+// the attachments listed.
+function emlTextAttsThen(n, after) {
+  return emlParts(Array.from({ length: n }, (_, i) => emlAtt(`f${i}.txt`, `note ${i}\n`, 'text/plain')).concat(after));
+}
+// A message whose bottom part is `leaf`, nested `depth` levels deep, with
+// `fill` characters of text at the bottom: each level of nesting scans
+// its part again, so the walk scans about depth x fill characters.
+function emlNestedLarge(depth, fill, leaf) {
+  const b = (i) => `=_n${String(i).padStart(4, '0')}_=`;
+  const head = [], tail = [];
+  for (let i = 0; i < depth; i++) head.push(`--${b(i)}\r\nContent-Type: multipart/mixed; boundary="${b(i + 1)}"\r\n\r\n`);
+  for (let i = depth; i >= 0; i--) tail.push(`--${b(i)}--\r\n`);
+  const filler = `Content-Type: text/plain\r\n\r\n${'x'.repeat(fill)}\r\n--${b(depth)}\r\n`;
+  return Buffer.from(EH + `MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="${b(0)}"\r\n\r\n` + head.join('')
+    + `--${b(depth)}\r\n` + filler + leaf + tail.join(''), 'latin1');
 }
 
 // ── ZIP (stored) ─────────────────────────────────────────────────────────────
@@ -388,14 +467,44 @@ function zlibZeros(mib) {
 }
 // A presentation whose PowerPoint Document stream holds `n` compressed
 // ExOleObjStg records, each `mib` MiB of zeros: a few kilobytes that
-// inflate to gigabytes.
-function pptZlibBomb(n, mib) {
-  const z = zlibZeros(mib);
+// inflate to gigabytes. `magic`: each starts with a compound file's
+// magic, so it is inflated (zeros are not looked at past their first
+// bytes). `after`: records that follow them.
+function pptZlibBomb(n, mib, magic, after) {
+  let z = zlibZeros(mib);
+  if (magic) {
+    if (!zeroStreams.has('m' + mib)) zeroStreams.set('m' + mib, zlib.deflateSync(cat([CFB_MAGIC, Buffer.alloc(mib << 20)]), { level: 9 }));
+    z = zeroStreams.get('m' + mib);
+  }
   const h = Buffer.alloc(4); h.writeUInt32LE((mib << 20) >>> 0, 0);
   const one = pptRecord(0, 0x1011, cat([h, z]));
   one.writeUInt16LE(1 << 4, 0);
-  return cfb({ 'Current User': Buffer.alloc(32), 'PowerPoint Document': cat(Array(n).fill(one)) });
+  return cfb({ 'Current User': Buffer.alloc(32), 'PowerPoint Document': cat(Array(n).fill(one).concat(after || [])) });
 }
+const CFB_MAGIC = Buffer.from([0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+// A compressed ExOleObjStg record holding a small compound file (a
+// storage with one stream): what a VBA project or an object looks like.
+const pptStorageRecord = () => pptOleStg(cfb({ 'Ole10Native': Buffer.from('payload') }), true);
+// Compressed ExOleObjStg records of `kind`, `n` of them: `fixed` and
+// `dynamic` inflate to bytes that are not a compound file (their first
+// block fixed or dynamic Huffman), `badHeader` fails at its first byte,
+// `magicBad` gives a compound file's magic and then fails.
+function pptJunkRecords(kind, n) {
+  let z;
+  if (kind === 'fixed') z = zlib.deflateSync(Buffer.from('not a compound file'));
+  else if (kind === 'dynamic') {
+    const t = Buffer.alloc(600); for (let i = 0; i < t.length; i++) t[i] = (i * 7919 + (i >> 3) * 31) & 0xFF;
+    z = zlib.deflateSync(t, { level: 9 }).subarray(0, 120);
+  } else if (kind === 'badHeader') z = Buffer.from([0x78, 0x9D, 1, 2, 3, 4]);
+  else z = cat([zlib.deflateSync(cat([CFB_MAGIC, Buffer.alloc(600)]), { level: 0 }).subarray(0, 24), Buffer.from([0xFF, 0xFF, 0xFF, 0xFF])]);
+  const h = Buffer.alloc(4); h.writeUInt32LE(512, 0);
+  const one = pptRecord(0, 0x1011, cat([h, z]));
+  one.writeUInt16LE(1 << 4, 0);
+  return Array(n).fill(one);
+}
+// A presentation of `records` (PowerPoint Document records), then a
+// storage.
+const pptThenStorage = (records) => cfb({ 'Current User': Buffer.alloc(32), 'PowerPoint Document': cat(records.concat([pptStorageRecord()])) });
 // `junk` compressed ExOleObjStg records that are not compound files, then
 // one that is (a storage holding a stream): the walk must count the
 // first ones as tried.
@@ -427,9 +536,10 @@ module.exports = {
   regKeys, regText,
   bplist, bpArray, bpDict, bpAscii, bpUtf16, bpInt, bpHead, uintBE,
   bplistArrayLying, bplistArray, bplistSharedRefs, bplistDepth, bplistCycle, bplistSharedString, bplistOverlap, bplistProtoKeys,
-  bplistDataKey, bplistLeafKey, bplistLaunchAgent, bplistBadRefs, bplistCutRepeats,
+  bplistDataKey, bplistLeafKey, bplistLaunchAgent, bplistBadRefs, bplistCutRepeats, bplistEnv, bplistRepeatsThenEnv,
   emlMimeDepth, emlMimeDepthClean, emlAttachments, emlBigAttachments, emlCapThenProgram, emlAttaching,
+  emlParts, emlAtt, tnefNaming, emlEmptyThen, emlBlankPartsThen, emlTextAttsThen, emlNestedLarge,
   zipStored, crc32,
   cfb, pptRecord, pptBackwardsRecord, pptManyNegative, pptManyTexts,
-  pptOleStg, pptZlibBomb, pptJunkThenStorage, pptRecordPastStream,
+  pptOleStg, pptZlibBomb, pptJunkThenStorage, pptRecordPastStream, pptStorageRecord, pptJunkRecords, pptThenStorage,
 };
