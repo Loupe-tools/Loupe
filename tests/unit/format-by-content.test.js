@@ -212,16 +212,26 @@ test('a JAR is found by its Java code past the central-directory peek, or by the
 test('text named as a binary format is detected by its content, and the claim is kept', () => {
   const body = 'plain text with http://misnamed.example.test/a and powershell -enc SQBFAFgA\n';
   const det = (name, s) => RendererRegistry.detect(RendererRegistry.makeContext({ name }, ab(Buffer.from(s))));
-  for (const ext of ['exe', 'lnk', 'pdf', 'zip', 'msi', 'evtx', 'docm', 'one', 'dll', 'pcap', 'sqlite', 'iso', 'dmg', 'wasm', 'rtf', 'doc', 'xls', 'jar', '7z']) {
+  for (const ext of ['exe', 'lnk', 'pdf', 'zip', 'msi', 'evtx', 'docm', 'one', 'dll', 'pcap', 'sqlite', 'iso', 'dmg', 'wasm', 'jar', '7z', 'xlsx', 'crx']) {
     const d = det('plain.' + ext, body);
     assert.equal(d.id, 'plaintext', ext + ': ' + d.id);
     assert.ok(d.misnamed, ext + ': the claim is kept');
     assert.equal(d.misnamed.ext, ext);
+    assert.ok(d.misnamed.needs, ext + ': what its readers require');
+    assert.ok(!d.unread, ext);
   }
-  // HTML named .doc: by its content, and the name's claim said.
+  // Every format the name can lose says what its readers require.
+  for (const [id, row] of Object.entries(RendererRegistry.NAME_SIGNATURES)) {
+    assert.ok(RendererRegistry.ENTRIES.some(e => e.id === id), id + ' is an entry');
+    assert.equal(typeof row.traces, 'function', id);
+    assert.ok(row.needs && row.needs.length < 80, id);
+  }
+  // HTML named .doc: by its content, and no claim: Word opens HTML, RTF,
+  // MHT and XML saved as .doc, Excel SYLK and HTML saved as .xls.
   const h = det('page.doc', '<html><body><script>x()</script></body></html>');
   assert.equal(h.id, 'html');
-  assert.equal(h.misnamed.id, 'doc');
+  assert.ok(!h.misnamed);
+  for (const ext of ['doc', 'xls', 'ppt', 'msg', 'rtf']) assert.ok(!det('plain.' + ext, body).misnamed, ext);
   // Formats with a text form keep their name.
   assert.equal(det('a.json', '[\n  {"a": 1, "b": 2},\n  {"a": 3, "b": 4}\n]\n').id, 'json');
   assert.equal(det('a.reg', 'Windows Registry Editor Version 5.00\r\n').id, 'reg');
@@ -235,14 +245,56 @@ test('text named as a binary format is detected by its content, and the claim is
   assert.equal(RendererRegistry.detect(RendererRegistry.makeContext({ name: 'notes.txt' }, ab(mz))).id, 'pe');
 });
 
-test('text its readers still open as the named format keeps the name: a PDF header past byte 0, an RTF {\\rt header', () => {
+test('text with something of the named format in it keeps the name: a PDF anywhere, PDF objects, a prefixed archive, event-log chunks', () => {
+  const det = (name, s) => RendererRegistry.detect(RendererRegistry.makeContext({ name }, ab(Buffer.from(s, 'latin1'))));
+  const pdfBody = '%PDF-1.7\n1 0 obj\n<< /Type /Catalog /OpenAction 2 0 R >>\nendobj\n%%EOF\n';
+  for (const s of [
+    'junk before the header\n'.repeat(20) + pdfBody,
+    // pdf.js finds a header past the first 1,024 bytes, and rebuilds a
+    // file with none from its objects.
+    'J'.repeat(2000) + '\n' + pdfBody,
+    pdfBody.replace('%PDF-1.7\n', ''),
+    'x'.repeat(2000) + '\n%PDF-1.7\n',
+  ]) {
+    const d = det('x.pdf', s);
+    assert.equal(d.id, 'pdf', JSON.stringify(s.slice(0, 40)));
+    assert.ok(!d.misnamed);
+  }
+  // `endobj` alone, or `obj` after a word, is not an object header.
+  assert.equal(det('x.pdf', 'the endobj keyword and a globj 1 x obj\n').id, 'plaintext');
+  // A script that a ZIP follows (a self-extractor, a launcher): the archive.
+  assert.equal(det('x.zip', '#!/bin/sh\nexit 0\n' + 'PK\x05\x06' + '\0'.repeat(18)).id, 'zip');
+  assert.equal(det('x.evtx', 'A'.repeat(4096) + 'ElfChnk\0').id, 'evtx');
+  // A PE name keeps a text that starts MZ (the loader tries it).
+  assert.equal(det('x.exe', 'MZ is how this text starts\n').id, 'pe');
+});
+
+test('RTF is RTF by `{\\rt` whatever the name: `{\\rtxa`, blanks before `{\\rtf1`, a .doc', () => {
   const det = (name, s) => RendererRegistry.detect(RendererRegistry.makeContext({ name }, ab(Buffer.from(s))));
-  const pdf = det('x.pdf', 'junk before the header\n'.repeat(20) + '%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n');
-  assert.equal(pdf.id, 'pdf');
-  assert.ok(!pdf.misnamed);
-  // Past the first 1,024 bytes readers do not look: text.
-  assert.equal(det('x.pdf', 'x'.repeat(2000) + '\n%PDF-1.7\n').id, 'plaintext');
-  const rtf = det('x.rtf', '{\\rt1\\ansi {\\object\\objemb {\\*\\objdata 0105}}}');
-  assert.equal(rtf.id, 'rtf');
-  assert.ok(!rtf.misnamed);
+  for (const name of ['x.rtf', 'x.doc', HASH, 'x.txt']) {
+    for (const s of ['{\\rtxa\\ansi {\\object\\objemb {\\*\\objdata 0105}}}', '\r\n  \t{\\rtf1\\ansi x}', '{\\rt1 x}']) {
+      const d = det(name, s);
+      assert.equal(d.id, 'rtf', name + ' ' + JSON.stringify(s));
+      assert.ok(!d.misnamed && !d.unread);
+    }
+  }
+  // Not RTF: a brace and other words.
+  assert.notEqual(det('x.doc', '{\\par x}').id, 'rtf');
+  // Hostile: 100,000 blanks before the brace stay within the head read.
+  assert.notEqual(det('x.doc', ' '.repeat(100000) + '{\\rtf1 x}').id, 'rtf');
+});
+
+test('a format with no signature is never "not that format": a DOS .com of text is read as text, and the program is noted as not read', () => {
+  const det = (name, s) => RendererRegistry.detect(RendererRegistry.makeContext({ name }, ab(Buffer.from(s))));
+  const eicar = 'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*';
+  const d = det('eicar.com', eicar);
+  assert.equal(d.id, 'plaintext');
+  assert.ok(!d.misnamed, 'not called "not that format"');
+  assert.deepEqual({ ...d.unread }, { id: 'pe', ext: 'com' });
+  // The same bytes named .exe: Windows needs an MZ header there.
+  assert.ok(det('eicar.exe', eicar).misnamed);
+  // A raw disk image (.img) of text keeps its analyser, as before.
+  const img = det('disk.img', 'just text\n');
+  assert.equal(img.id, 'iso');
+  assert.ok(!img.misnamed && !img.unread);
 });

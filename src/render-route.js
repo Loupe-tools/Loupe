@@ -398,11 +398,19 @@ const RenderRoute = {
       const fmt = RenderRoute._formatLabel(m.id);
       pushIOC(findings, {
         type: IOC.PATTERN,
-        value: 'The name says ' + (/^[aeiou]/i.test(fmt) ? 'an ' : 'a ') + fmt + ' (.' + m.ext + '), but the bytes are text, not that format: Loupe read them as text',
+        value: 'The name says ' + (/^[aeiou]/i.test(fmt) ? 'an ' : 'a ') + fmt + ' (.' + m.ext + '), but the bytes are text, not that format'
+          + (m.needs ? ' (' + m.needs + ')' : '') + ': Loupe read them as text',
         severity: 'low',
         note: 'name and content disagree',
         bucket: 'externalRefs',
       });
+    }
+    // Text named as a format with no signature to check (a DOS .com
+    // program is raw code, and EICAR is one in printable text): the text
+    // was read, the program was not.
+    const u = decision && decision.unread;
+    if (u) {
+      analysisIncomplete(findings, 'Loupe does not read a DOS program (.' + u.ext + '), which has no header to check; its bytes were read as text', '', incompleteSeverity(u.id));
     }
     const d = RenderRoute.NAME_DIRECTION.exec(name);
     if (d) {

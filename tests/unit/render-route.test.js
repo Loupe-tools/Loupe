@@ -416,4 +416,18 @@ test('RenderRoute._applyName: a claimed format and direction-changing characters
   const k = { risk: 'low', externalRefs: [], interestingStrings: [] };
   RenderRoute._applyName(k, { name: 'report.pdf' }, { id: 'pdf' });
   assert.equal(k.externalRefs.length, 0);
+  // What the readers require ends the claim.
+  const n = { risk: 'low', externalRefs: [], interestingStrings: [] };
+  RenderRoute._applyName(n, { name: 'x.exe' }, { id: 'plaintext', misnamed: { id: 'pe', ext: 'exe', needs: 'Windows runs a program only from an MZ header' } });
+  assert.match(n.externalRefs[0].url, /not that format \(Windows runs a program only from an MZ header\): Loupe read them as text$/);
+});
+
+test('RenderRoute._applyName: text named .com is not called "not that format"; the program is noted as not read', () => {
+  const { RenderRoute } = makeCtx();
+  const f = { risk: 'low', externalRefs: [], interestingStrings: [] };
+  RenderRoute._applyName(f, { name: 'eicar.com' }, { id: 'plaintext', unread: { id: 'pe', ext: 'com' } });
+  assert.equal(f.externalRefs.length, 1);
+  assert.doesNotMatch(f.externalRefs[0].url, /not that format/);
+  assert.match(f.externalRefs[0].url, /^Analysis incomplete: Loupe does not read a DOS program \(\.com\)/);
+  assert.equal(f.externalRefs[0].severity, 'medium');
 });
