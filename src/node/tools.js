@@ -608,7 +608,7 @@ const LoupeTools = (() => {
           properties: {
             path: PATH,
             query: { type: 'string', minLength: 1, maxLength: 1000, description: 'What to find.' },
-            regex: { type: 'boolean', default: false, description: 'Treat query as a JavaScript regular expression. One with ^ or $ is matched within each line (they are its start and end; no hit crosses a line break); one without runs over the whole text and can cross lines (\\n, [\\s\\S]).' },
+            regex: { type: 'boolean', default: false, description: 'Treat query as a JavaScript regular expression. One with ^ or $ is matched within each line (they are its start and end; no hit crosses a line break), and the answer says so; drop them to search across lines (\\n, [\\s\\S]).' },
             case_sensitive: { type: 'boolean', default: false },
             in: { type: 'string', enum: ['file', 'bodies', 'values', 'findings', 'all'], default: 'file', description: 'Where to look: "file" (bodies and values, the file\'s own data), "bodies", "values" (names, indicators, facts), "findings" (Loupe\'s finding sentences, which quote the file inside code spans), "all".' },
             id: Object.assign(ID('Search only this artifact and what it holds; "/" (default) is the whole file.'), { default: '/' }),
@@ -672,12 +672,18 @@ const LoupeTools = (() => {
           const cutIds = new Set(cov.cut.map(x => x.id));
           const gap = V.coverageText(cov, 'searched', want);
           const pre = head(ent, notes) + (r.note ? r.note + '\n\n' : '');
-          let room = (args.max_chars || 12000) - pre.length - 600 - args.query.length - gap.length;
+          // A pattern with `^` or `$` ran within each line (analyse.js):
+          // every answer says so, and one with no hit says how to cross.
+          const byLine = res.byLine ? ', matched within each line, because the pattern has ^ or $' : '';
+          const across = res.byLine && !res.total
+            ? 'To search across lines, drop the ^ and $: a pattern without them runs over the whole text, and `\\n` or `[\\s\\S]` cross line breaks.' : '';
+          let room = (args.max_chars || 12000) - pre.length - 600 - args.query.length - gap.length - byLine.length - across.length;
           const out = [pre];
           const inWords = { file: 'the file\'s text bodies, names, indicators and facts', bodies: 'the file\'s text bodies',
             values: 'the file\'s names, indicators and facts', findings: 'Loupe\'s finding text', all: 'the file\'s text bodies, names, indicators and facts, and Loupe\'s finding text' };
           out.push('**Search** for ' + code(args.query) + (args.regex ? ' (regular expression)' : '') + ' in ' + inWords[scope]
             + ' of ' + code(r.id) + (r.id === '/' ? '' : ' and what it holds') + ': ' + num(res.total) + ' hit' + (res.total === 1 ? '' : 's')
+            + byLine
             + (res.cut ? ' (the count stopped early; there may be more)' : '')
             + (gap ? ', in the text the report holds (see Not searched)' : '')
             + (skip && res.hits.length ? '; showing from hit ' + num(skip + 1) : '') + '.');
@@ -714,6 +720,7 @@ const LoupeTools = (() => {
           }
           if (lines.length) out.push(lines.join('\n'));
           else if (res.total && skip >= res.total) out.push('Nothing at this offset.');
+          if (across) out.push(across);
           if (res.total > skip + lines.length) {
             const rest = res.total - skip - lines.length;
             out.push('**Left out:** ' + num(rest) + ' more hit' + (rest === 1 ? '' : 's') + ': '

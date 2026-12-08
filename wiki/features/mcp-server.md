@@ -64,7 +64,7 @@ On Linux the server's check reads `/proc/self/fd`, hence the last `--allow-fs-re
 - **Each reason for the verdict** in the overview names the artifact that set it.
 - **`loupe_indicators`** includes the SHA-256 of the file and of every file inside it. It answers as a table, or as plain lists per type for a blocklist, and says when the report may hold fewer than there are: files not analysed, rows cut, detail not kept.
 - **Known-good infrastructure** on the [nicelist](glossary.md#what-loupe-reports) is left out of the indicators unless the assistant asks for it.
-- **`loupe_search`** looks in text bodies, names, indicators and facts, and in Loupe's own detection text when asked. A regular expression with `^` or `$` is matched within each line.
+- **`loupe_search`** looks in text bodies, names, indicators and facts, and in Loupe's own detection text when asked. A regular expression with `^` or `$` is matched within each line, and the answer says so; one without them can cross lines.
 - **What a search could not cover** is named: bodies the report cut or did not keep, files whose text it does not hold, rows the report left out.
 
 ## How it answers

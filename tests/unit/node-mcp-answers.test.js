@@ -444,10 +444,23 @@ test('a reason is a sentence: every Why row says what was found before the value
 
 test('loupe_search: ^ and $ are line ends; a refused pattern is quoted; context keeps pairs whole; a hit on the cut says so', { timeout: 300000 }, async () => {
   const vb = await madeText('loupe_search', 'mod.vbs', 'Rem x\nSub Foo()\n  Sub2 = 1\nEnd Sub\n', { query: '^Sub ', regex: true, in: 'bodies' });
-  assert.match(vb, /: 1 hit\b/);
+  assert.match(vb, /: 1 hit, matched within each line, because the pattern has \^ or \$\./);
   assert.match(vb, /at character 6 \(line 2\)/);
+  assert.doesNotMatch(vb, /To search across lines/);
   const desc = tools.list().find(x => x.name === 'loupe_search').inputSchema.properties.regex.description;
-  assert.match(desc, /One with \^ or \$ is matched within each line/);
+  assert.match(desc, /One with \^ or \$ is matched within each line .*, and the answer says so; drop them to search across lines/);
+  // A pattern meant to cross lines finds nothing within one: the answer
+  // says why, and how to search across lines.
+  const cross = await madeText('loupe_search', 'cross2.txt', 'abc start\nmiddle\nend b', { query: '^abc[\\s\\S]*b$', regex: true, in: 'bodies' });
+  assert.match(cross, /: 0 hits, matched within each line, because the pattern has \^ or \$\./);
+  assert.match(cross, /\nTo search across lines, drop the \^ and \$: a pattern without them runs over the whole text, and `\\n` or `\[\\s\\S\]` cross line breaks\.\n/);
+  const crossed = await madeText('loupe_search', 'cross2.txt', 'abc start\nmiddle\nend b', { query: 'abc[\\s\\S]*b(?![\\s\\S])', regex: true, in: 'bodies' });
+  assert.match(crossed, /: 1 hit\./);
+  // Without an anchor, or not a regular expression: no clause.
+  assert.doesNotMatch(crossed, /within each line/);
+  const lit = await madeText('loupe_search', 'cross2.txt', 'abc start\nmiddle\nend b', { query: '^abc', in: 'bodies' });
+  assert.match(lit, /: 0 hits\./);
+  assert.doesNotMatch(lit, /within each line|To search across lines/);
   // `$` before a CR LF, and a pattern with no anchor still crosses lines.
   const crlf = await madeText('loupe_search', 'crlf.vbs', 'Sub A()\r\nEnd Sub\r\n', { query: 'Sub$', regex: true, in: 'bodies' });
   assert.match(crlf, /: 1 hit\b/);
