@@ -327,6 +327,25 @@ test('ZipRecover hostile: thousands of entries sharing one long stream that yiel
   assert.ok(!r.views.some(v => v.key === 'hollow'));
 });
 
+test('ZipRecover hostile: thousands of folders with data under one name are rebuilt as files with names of their own, in linear time', async () => {
+  // A file JSZip takes for a folder by its attribute keeps its name; the
+  // folders with data under the same name take others.
+  const files = [{ name: 'a', data: 'by attribute', store: true, extAttr: 0x10 }];
+  for (let i = 0; i < 3000; i++) files.push({ name: 'a/', data: 'x' + i, store: true });
+  const buf = forge(files);
+  const t0 = Date.now();
+  const r = ZipRecover.read(u8(buf));
+  const view = r.views.find(v => v.key === 'hollow');
+  assert.equal(view.entries.length, 3001);
+  const built = ZipRecover.build(u8(buf), view.entries);
+  assert.ok(Date.now() - t0 < 3000, 'took ' + (Date.now() - t0) + ' ms');
+  const z = await load(built);
+  const names = Object.keys(z.files).filter(n => !z.files[n].dir);
+  assert.equal(names.length, 3001);
+  assert.equal(Buffer.from(await InnerFiles.readZipEntry(z.file('a'))).toString(), 'by attribute');
+  assert.ok(names.includes('a (2)') && names.includes('a (3001)'));
+});
+
 test('a file of the archive named like one of Loupe\'s views does not take its place: the view takes the next free name', async () => {
   const tail = Buffer.concat([DROPPER, Buffer.alloc(1200, 0x20)]);
   const decoy = { name: '[data after the archive]', data: 'decoy\n' };

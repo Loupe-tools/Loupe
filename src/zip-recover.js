@@ -956,6 +956,8 @@ const ZipRecover = (() => {
     // The names written, as JSZip files them: a folder's name given back
     // to a file must not replace another file.
     const names = new Set(ordered.map(x => resolveName(x.name)));
+    // The next number to try for a name given back (each tried once).
+    const renamed = new Map();
     for (const x of ordered) {
       if (x.noLocal || x.dataStart == null) continue;
       if (!READABLE.has(x.method) && !(x.flags & 1) && !o.keepUnsupported) continue;
@@ -987,10 +989,16 @@ const ZipRecover = (() => {
       }
       if (hollow && held) {
         extAttr &= ~0x10;
-        const n = String(x.name).replace(/\/+$/, '');
+        const full = String(x.name);
+        let e = full.length;
+        while (e > 0 && full.charCodeAt(e - 1) === 0x2F) e--;
+        const n = full.slice(0, e);
         if (n !== x.name) {
-          let to = n || 'file';
-          for (let k = 2; names.has(resolveName(to)); k++) to = (n || 'file') + ' (' + k + ')';
+          const base = n || 'file';
+          let to = base;
+          let k = renamed.get(base) || 2;
+          while (names.has(resolveName(to))) to = base + ' (' + (k++) + ')';
+          renamed.set(base, k);
           names.add(resolveName(to));
           name = new TextEncoder().encode(to);
         }
