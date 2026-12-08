@@ -94,3 +94,41 @@ test('JAR and Office packages: hostile — 2,000 escaping entries are one findin
   assert.equal(rrSlips(f).length, 40);
   assert.ok(f.externalRefs.some(r => /\+1960 more path-traversal/.test(r.url)));
 });
+
+// ── An encrypted archive's names ─────────────────────────────────────────
+
+const enc = loadModules([
+  'vendor/pako.min.js', 'vendor/jszip.min.js', 'src/constants.js', 'src/file-format.js',
+  'src/renderer-helpers.js', 'src/decompressor.js', 'src/tar-parser.js', 'src/inner-files.js',
+  'src/archive-analysis.js', 'src/renderers/zip-renderer.js', 'src/zip-recover.js', 'src/render-route.js',
+], { expose: ['ZipRenderer', 'IOC', 'PARSER_LIMITS'] });
+
+async function encrypted(names, opts) {
+  const files = names.map(n => [n, 'encrypted-bytes-' + n.length, Object.assign({ store: true, flags: 1 }, opts || {})]);
+  return new enc.ZipRenderer().analyzeForSecurity(ab(ZD.zip(files)), 'e.zip');
+}
+
+test('encrypted ZIP: names in UTF-8 when the entry says so; one that reads differently is a finding', async () => {
+  const f = await encrypted(['x\u202Etxt.exe', 'caf\u00E9.txt', 'plain.txt']);
+  const listed = JSON.parse(JSON.stringify(f._innerFiles.map(e => e.path)));
+  assert.ok(listed.includes('x\u202Etxt.exe'), JSON.stringify(listed));
+  assert.ok(listed.includes('caf\u00E9.txt'));
+  assert.ok(f.externalRefs.some(r => r.severity === 'high' && /1 file name\(s\) in the encrypted archive hold a character that changes the direction they are shown in \(U\+202E\)/.test(r.url)));
+  assert.equal(f.risk, 'high');
+  // Without the flag, bytes that are UTF-8 are read as UTF-8 (as JSZip
+  // lists an archive it opens); others byte by byte.
+  const nf = await encrypted(['y\u202Etxt.exe'], { flags: 1, noUtf8Flag: true });
+  assert.ok(nf.externalRefs.some(r => /changes the direction/.test(r.url)));
+  // An isolate an app wrote around a name: nothing.
+  const g = await encrypted(['Chat \u2068John\u2069.txt']);
+  assert.ok(!g.externalRefs.some(r => /changes the direction/.test(r.url)));
+});
+
+test('encrypted ZIP: 10,001 entries list the first 10,000 and count the rest, and the counts agree', async () => {
+  const names = [];
+  for (let i = 0; i <= 10000; i++) names.push('f' + String(i).padStart(5, '0') + '.txt');
+  const f = await encrypted(names);
+  assert.equal(f._innerFiles.length, enc.PARSER_LIMITS.MAX_ENTRIES);
+  assert.ok(f.externalRefs.some(r => /^Analysis incomplete: 1 of the 10,001 files in the encrypted archive are not listed \(past the first 10,000\)$/.test(r.url)),
+    JSON.stringify(f.externalRefs.map(r => r.url)).slice(0, 400));
+});

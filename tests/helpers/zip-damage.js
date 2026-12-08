@@ -73,7 +73,7 @@ function zip(files, opts) {
     const store = !!e.store;
     const body = e.raw ? Buffer.from(e.raw) : store ? data : zlib.deflateRawSync(data);
     const crc = crc32(data);
-    const flags = (e.flags || 0) | (e.descriptor ? 8 : 0) | 0x800;
+    const flags = (e.flags || 0) | (e.descriptor ? 8 : 0) | (e.noUtf8Flag ? 0 : 0x800);
     const z64 = !!o.zip64;
     const lx = z64 ? Buffer.alloc(20) : Buffer.alloc(0);
     if (z64) { lx.writeUInt16LE(1, 0); lx.writeUInt16LE(16, 2); lx.writeBigUInt64LE(BigInt(data.length), 4); lx.writeBigUInt64LE(BigInt(body.length), 12); }
