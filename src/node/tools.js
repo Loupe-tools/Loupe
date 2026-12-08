@@ -161,6 +161,22 @@ const LoupeTools = (() => {
       return Array.from(byKey.values()).sort((a, b) => (RANK[b.severity] - RANK[a.severity]) || (hash(a) - hash(b)) || (a.order - b.order));
     }
 
+    // What the report's own counts say it left out of the indicators of
+    // `id` (and what it holds, when `deep`): rows it cut, indicators past
+    // the sweep's cap, files inside it does not hold or kept no detail of.
+    // '' when nothing.
+    function fewerIndicators(report, id, deep) {
+      const cov = V.coverage(report, id, deep);
+      const sum = (list) => list.reduce((a, x) => a + x.n, 0);
+      const out = [];
+      if (cov.rows.indicators.length) out.push(num(sum(cov.rows.indicators)) + ' indicator row' + (sum(cov.rows.indicators) === 1 ? '' : 's') + ' it cut');
+      if (cov.rows.sweep.length) out.push(num(sum(cov.rows.sweep)) + ' found past the indicator sweep\'s cap and not kept');
+      if (cov.notHeld.length) out.push(num(sum(cov.notHeld)) + ' file' + (sum(cov.notHeld) === 1 ? '' : 's') + ' inside it does not hold');
+      if (cov.detail.length) out.push(num(cov.detail.length) + ' file' + (cov.detail.length === 1 ? '' : 's') + ' whose detail it did not keep');
+      if (cov.scan.length) out.push('files past ' + (cov.scan.length === 1 ? 'a contents scan that stopped' : 'contents scans that stopped') + ', not analysed');
+      return out.join(', ');
+    }
+
     // Ids close to one the report does not have: what its nearest
     // existing ancestor holds, and nodes whose last segment looks alike.
     function nearIds(report, want) {
@@ -282,7 +298,8 @@ const LoupeTools = (() => {
           // few loupe_indicators would list that are not a file's hash.
           const inds = indicatorRows(report, '/', true);
           const kept = inds.filter(e => !e.nicelisted);
-          if (inds.length) {
+          const fewer = fewerIndicators(report, '/', true);
+          if (inds.length || fewer) {
             const counts = new Map();
             for (const e of kept) counts.set(e.type, (counts.get(e.type) || 0) + 1);
             const top = kept.filter(e => e.type !== 'SHA-256').slice(0, 3);
@@ -290,7 +307,8 @@ const LoupeTools = (() => {
             next.unshift('**Indicators:** ' + num(kept.length)
               + (counts.size ? ' (' + Array.from(counts).sort((a, b) => (b[1] - a[1]) || (a[0] < b[0] ? -1 : 1)).map(([t, k]) => plain(t) + ' ' + num(k)).join(', ') + ')' : '')
               + (nice ? ', and ' + num(nice) + ' nicelisted' : '')
-              + (top.length ? '. First: ' + top.map(e => e.severity + ' ' + plain(e.type) + ' ' + code(e.value, { max: 100 })).join('; ') : '') + '.');
+              + (top.length ? '. First: ' + top.map(e => e.severity + ' ' + plain(e.type) + ' ' + code(e.value, { max: 100 })).join('; ') : '') + '.'
+              + (fewer ? ' The report holds fewer than were found: ' + fewer + '.' : ''));
           }
           // The text bodies get a share of the room; the tree what is left,
           // then the list gives back what the tree did not use.
@@ -552,6 +570,8 @@ const LoupeTools = (() => {
           if (other) left.push(num(other) + ' of other types');
           if (left.length) out.push('**Left out:** ' + left.join('; ') + '.');
           if (list.some(e => e.type === 'SHA-256')) out.push('A SHA-256 row is a file\'s hash: its severity is that file\'s verdict.');
+          const fewer = fewerIndicators(report, r.id, deep);
+          if (fewer) out.push('**The report holds fewer than were found:** ' + fewer + '.');
           if (notType) out.push(notType);
           return out.join('\n\n') + '\n';
         },
@@ -631,9 +651,9 @@ const LoupeTools = (() => {
             throw e;
           }
           if (res.error) throw new ToolError('The pattern ' + code(args.query) + ' was refused: ' + code(res.error, { max: 400 }) + '.');
-          const cov = want.bodies ? V.coverage(report, r.id) : { cut: [], gone: [], none: [] };
+          const cov = V.coverage(report, r.id);
           const cutIds = new Set(cov.cut.map(x => x.id));
-          const gap = V.coverageText(cov, 'searched');
+          const gap = V.coverageText(cov, 'searched', want);
           const pre = head(ent, notes) + (r.note ? r.note + '\n\n' : '');
           let room = (args.max_chars || 12000) - pre.length - 600 - args.query.length - gap.length;
           const out = [pre];

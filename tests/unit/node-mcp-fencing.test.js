@@ -81,14 +81,19 @@ function facts() {
 }
 
 function detections(from) {
-  return [
+  const rows = [
     { type: 'YARA Match', severity: 'high', rule: 'Loupe_Rule_One', category: 'execution', text: 'A rule description in Loupe\'s words', note: null, from: null },
     { type: 'YARA Match', severity: 'medium', rule: 'Loupe_Rule_Two', category: null, text: 'Loupe_Rule_Two', note: null, from },
     { type: 'Pattern', severity: 'critical', rule: null, category: null, text: v('detections.text'), note: v('detections.note'), from },
     { type: 'Pattern', severity: 'high', rule: null, category: null, text: 'Service modification: ' + mark(), note: null, from: null },
+    // A pivot row its analyser made of the row above (`restates`).
+    { type: 'Pattern', severity: 'high', rule: null, category: null, text: 'Service: ' + mark(), note: null, from: null, restates: null },
     { type: 'Pattern', severity: 'medium', rule: null, category: 'incomplete', text: v('detections.text'), note: null, from: null },
     { type: 'Info', severity: 'info', rule: null, category: null, text: v('detections.text'), note: v('detections.note'), from },
   ];
+  rows[4].restates = rows[3].text;
+  assert.equal(whose('detections.restates'), 'mixed');
+  return rows;
 }
 
 function indicators(from) {

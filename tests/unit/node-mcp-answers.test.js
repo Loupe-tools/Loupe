@@ -128,7 +128,7 @@ test('a search names what it did not search; a read past the cut says so', { tim
   // No strings are held for a binary: "0 hits" is said of what was searched.
   const elf = await text('loupe_search', { path: 'elf/overlay-zip-elf', query: '/bin/sh' });
   assert.match(elf, /0 hits, in the text the report holds \(see Not searched\)\./);
-  assert.match(elf, /\*\*Not searched:\*\* 2 files whose text is not held here .*: `\/`, `\/\[ZIP archive at byte 926536\]`\./);
+  assert.match(elf, /\*\*Not searched:\*\* 2 files whose text is not held here .*: `\/`, `\/\[ZIP archive at byte 926536\]`[.;]/);
   // A member whose text was not kept.
   const hulud = await text('loupe_search', { path: 'archives/sha1-hulud.zip', query: 'require' });
   assert.match(hulud, /\*\*Not searched:\*\*.*`\/bundle\.js`/);
@@ -510,4 +510,27 @@ test('a file cannot make a finding disappear by quoting it', { timeout: 300000 }
     const sum = await madeText('loupe_summary', file, bytes, { max_chars: 100000 });
     assert.ok(sum.includes('`' + finding + '`'), file + ' the Summary lists it');
   }
+});
+
+test('what the report left out is part of what a search did not search, and of the indicator count', { timeout: 300000 }, async () => {
+  const H = require('../helpers/mcp-hostile.js');
+  // More members than a report holds (2,000 nodes): the rest are named.
+  const zipBytes = H.manyMembers(2300, 'NEEDLE member ');
+  const zs = await madeText('loupe_search', 'many.zip', zipBytes, { query: 'NEEDLE' });
+  assert.match(zs, /\*\*Not searched:\*\* .*[\d,]+ files inside that the report does not hold \(past its limits\)/);
+  const zv = await madeText('loupe_search', 'many.zip', zipBytes, { query: 'm02299', in: 'values' });
+  assert.match(zv, /in the text the report holds \(see Not searched\)/);
+  assert.match(zv, /files inside that the report does not hold/);
+  // More indicators than a report keeps: the values scope and the counts
+  // say so.
+  const urls = H.urls(900);
+  const v = await madeText('loupe_search', 'urls.txt', urls, { query: 'h0850.example', in: 'values' });
+  assert.match(v, /\*\*Not searched:\*\* .*(indicator rows? the report cut|past the indicator sweep's cap)/);
+  const ind = await madeText('loupe_indicators', 'urls.txt', urls, { limit: 1, max_chars: 2000 });
+  assert.match(ind, /\*\*The report holds fewer than were found:\*\* .*(indicator rows? it cut|past the indicator sweep's cap)/);
+  const open = await madeText('loupe_open', 'urls.txt', urls);
+  assert.match(open, /\*\*Indicators:\*\* .*The report holds fewer than were found: /);
+  // A file whose report cut nothing says nothing of the kind.
+  const vbs = await text('loupe_indicators', { path: 'windows-scripts/example.vbs' });
+  assert.doesNotMatch(vbs, /holds fewer/);
 });
