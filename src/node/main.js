@@ -69,6 +69,7 @@ const LoupeMain = (() => {
       try {
         let result;
         if (m.type === 'search') result = analysis.search(m.spec);
+        else if (m.type === 'rows') result = await analysis.rows(m);
         else result = await analysis.analyse({ name: m.name, bytes: m.bytes });
         wt.parentPort.postMessage({ id: m.id, ok: true, result });
       } catch (e) {

@@ -59,14 +59,21 @@ const LoupeNodeAnalysis = (() => {
 
   let app = null;
 
-  // `req`: { name, bytes (ArrayBuffer) }. Resolves `{ report }`.
+  // `req`: { name, bytes (ArrayBuffer) }. Resolves `{ report, rows }`:
+  // `rows` is beside the report, not in it (the report is the page's):
+  // `{ kind }` when the page would open the file as a Timeline and
+  // loupe_rows can query it, else null.
   async function analyse(req) {
     if (!app) app = new App();
     const t0 = performance.now();
-    const out = await app._analyseFile(String(req.name || 'file'), req.bytes, {
+    const name = String(req.name || 'file');
+    // Asked before the analysis, which may hand the bytes on.
+    const rowsKind = timelineKind(name, req.bytes);
+    const out = await app._analyseFile(name, req.bytes, {
       version: typeof LOUPE_VERSION !== 'undefined' ? LOUPE_VERSION : null,
       unavailable,
     });
+    out.rows = rowsKind ? { kind: rowsKind } : null;
     // Stop what is still running, but keep the idle workers: the decoder
     // pass's thread and YARA's parsed rules serve the next file
     // (WorkerManager drops them after half a minute without work).
@@ -172,5 +179,381 @@ const LoupeNodeAnalysis = (() => {
     return { matches, truncated: false, timedOut: false };
   }
 
-  return Object.freeze({ analyse, search, CAPS: CAPS.map(c => ({ id: c.id, text: c.text })) });
+  // ── Rows: loupe_rows ─────────────────────────────────────────────────────────────────
+  //
+  // The rows of a log or table, read as the page's Timeline reads them and
+  // queried in its language, with no view: `App._timelineResolve` (which
+  // kind the bytes are), `_timelineWorkerOpts` and `WorkerManager.
+  // runTimeline` into a `RowStoreBuilder`, as `_timelineParseInWorker`
+  // does; the query through `_tlTokenize`, `_tlParseQuery` and
+  // `_tlCompileAst` over the store; the time column and its cells as the
+  // view finds and parses them. Nothing is kept between calls: each call
+  // parses the file again.
+  //
+  // Bounds. The host ends this thread past its own time limit (`rowsMs`,
+  // parse and query together) and past `memoryMb`. The parse keeps at
+  // most `MAX_TIMELINE_ROWS` rows (the worker's cap). What crosses back to
+  // the server is bounded by the request, whatever the file holds: rows
+  // and cells until `maxChars` characters, each cell cut at CELL_CHARS
+  // (a whole row's at `maxChars`), column names at NAME_CHARS and at most
+  // NAMES of them. A count keeps at most COUNT_KEYS different values,
+  // each by its first KEY_CHARS characters, and counts the rows past that
+  // together; a text sort keeps a prefix of each key, shorter as there are
+  // more rows (SORT_CHARS in all). Every such cut is counted in the reply.
+  const CELL_CHARS = 200;
+  const NAME_CHARS = 200;
+  const NAMES = 1000;
+  const COLS_SHOWN = 16;
+  const COUNT_KEYS = 50000;
+  const KEY_CHARS = 200;
+  const SORT_CHARS = 16 * 1024 * 1024;
+  // A cell longer than this is no time: not given to the time parsers
+  // (whose patterns are not linear in a long cell).
+  const TIME_CHARS = 100;
+
+  // The Timeline kind of a file (`csv`, `log`, `syslog3164`, `evtx`,
+  // `sqlite`, …), or null when the page would not open it as one. A
+  // SQLite database is one only when it is a browser history.
+  function timelineKind(name, bytes) {
+    if (!app) app = new App();
+    try {
+      const res = app._timelineResolve({ name }, bytes);
+      if (!res || !app._timelineWorkerKind(res.ext)) return null;
+      if (app._timelineWorkerKind(res.ext) === 'sqlite' && app._sniffTimelineContent(bytes) !== 'sqlite') return null;
+      return res.ext;
+    } catch (e) {
+      app._reportNonFatal('rows-kind', e, { silent: true });
+      return null;
+    }
+  }
+
+  // Parse `bytes` as kind `ext` in the Timeline worker. Resolves { store,
+  // done } (`done`: the worker's terminal message: columns, truncated,
+  // originalRowCount, defaultTimeColIdx, evtxEvents, formatLabel).
+  async function parseRows(ext, bytes, lastModified, timeoutMs) {
+    const workerKind = app._timelineWorkerKind(ext);
+    let builder = null;
+    const pending = [];
+    const onBatch = (m) => {
+      if (!m) return;
+      if (m.event === 'columns') {
+        const cols = Array.isArray(m.columns) ? m.columns : [];
+        if (cols.length && !builder) {
+          builder = new RowStoreBuilder(cols);
+          for (const p of pending) builder.addChunk(p);
+          pending.length = 0;
+        }
+        return;
+      }
+      if (m.event !== 'rows-chunk') return;
+      const rc = m.rowCount | 0;
+      if (rc <= 0) return;
+      const chunk = { bytes: new Uint8Array(m.bytes), offsets: new Uint32Array(m.offsets), rowCount: rc };
+      if (typeof m.allAscii === 'boolean') chunk.allAscii = m.allAscii;
+      if (builder) builder.addChunk(chunk);
+      else pending.push(chunk);
+    };
+    const opts = Object.assign(app._timelineWorkerOpts(ext, lastModified), { onBatch, timeoutMs });
+    const done = await WorkerManager.runTimeline(bytes, workerKind, opts);
+    if (!builder) builder = new RowStoreBuilder(Array.isArray(done && done.columns) ? done.columns : []);
+    for (const p of pending) builder.addChunk(p);
+    return { store: builder.finalize(), done: done || {} };
+  }
+
+  // A cell as the reply carries it: its text cut at `max`, and its length.
+  const cellOf = (v, max) => (v.length > max ? { t: cutPair(v, max), n: v.length } : { t: v, n: v.length });
+  function cutPair(s, n) {
+    let k = n;
+    const c = s.charCodeAt(k - 1);
+    if (c >= 0xD800 && c <= 0xDBFF) k--;
+    return s.slice(0, k);
+  }
+
+  // A column named by the caller: exact, then in any case (as the query
+  // language resolves one). -1 when none.
+  function colIndex(columns, want) {
+    const w = String(want);
+    let i = columns.indexOf(w);
+    if (i >= 0) return i;
+    const lc = w.trim().toLowerCase();
+    i = columns.findIndex(c => String(c).toLowerCase() === lc);
+    return i;
+  }
+
+  // The time of every row (ms since 1970, or the number of a numeric
+  // axis; NaN where a cell is none), as the view's `_parseAllTimestamps`
+  // reads its time column.
+  function timesOf(store, col, numeric) {
+    const out = new Float64Array(store.rowCount);
+    if (numeric) {
+      for (let i = 0; i < out.length; i++) {
+        const c = store.getCell(i, col);
+        const n = c === '' || c.length > TIME_CHARS ? NaN : Number(c.trim());
+        out[i] = Number.isFinite(n) ? n : NaN;
+      }
+      return out;
+    }
+    const fmt = _tlDetectTimestampFormat(store, col, 30);
+    for (let i = 0; i < out.length; i++) {
+      const v = store.getCell(i, col);
+      out[i] = v === '' || v.length > TIME_CHARS ? NaN : (fmt === 'generic' ? _tlParseTimestamp(v) : _tlParseTimestampFast(v, fmt));
+    }
+    return out;
+  }
+
+  // Does the AST use `is:` (the view's marks, which do not exist here)?
+  function usesIs(node) {
+    if (!node) return false;
+    if (node.k === 'is') return true;
+    if (node.k === 'not') return usesIs(node.child);
+    if (node.k === 'and' || node.k === 'or') return node.children.some(usesIs);
+    return false;
+  }
+
+  // `req`: { name, bytes, lastModified, timeoutMs, spec }, spec: { query,
+  // columns, countBy, row, sort, offset, limit, maxChars }, as loupe_rows
+  // validated them (src/node/tools.js). The reply is what the answer needs
+  // and nothing more; see the bounds above.
+  async function rows(req) {
+    if (!app) app = new App();
+    const t0 = performance.now();
+    const spec = req.spec || {};
+    const name = String(req.name || 'file');
+    const res = app._timelineResolve({ name }, req.bytes);
+    const workerKind = res ? app._timelineWorkerKind(res.ext) : null;
+    if (!workerKind) return { notRows: true };
+    const { store, done } = await parseRows(res.ext, res.buffer, req.lastModified || 0, req.timeoutMs || PARSER_LIMITS.WORKER_TIMEOUT_MS);
+    const columns = store.columns.map(String);
+    const events = Array.isArray(done.evtxEvents) ? done.evtxEvents : null;
+    const out = {
+      kind: res.ext,
+      label: typeof done.formatLabel === 'string' ? done.formatLabel.slice(0, NAME_CHARS) : null,
+      rowCount: store.rowCount,
+      truncated: !!done.truncated,
+      originalRowCount: Number(done.originalRowCount) || store.rowCount,
+      colCount: columns.length,
+      columns: columns.slice(0, NAMES).map(c => cellOf(c, NAME_CHARS)),
+    };
+    if (!store.rowCount && !(events && events.length)) {
+      out.empty = true;
+      out.parseMs = Math.round(performance.now() - t0);
+      return out;
+    }
+    out.parseMs = Math.round(performance.now() - t0);
+    const maxChars = Math.max(1000, spec.maxChars | 0);
+
+    // Names the caller gave, as column indices.
+    const unknown = [];
+    const named = (list, what) => list.map((w) => {
+      const i = colIndex(columns, w);
+      if (i < 0 && unknown.length < 20) unknown.push({ what, name: String(w).slice(0, NAME_CHARS) });
+      return i;
+    });
+    const shown = Array.isArray(spec.columns) && spec.columns.length ? named(spec.columns.slice(0, NAMES), 'columns') : null;
+    const countCol = spec.countBy != null ? named([spec.countBy], 'count_by')[0] : -1;
+    let sortCol = -1;
+    let desc = false;
+    if (spec.sort != null) {
+      let s = String(spec.sort).trim();
+      if (s.startsWith('-')) { desc = true; s = s.slice(1).trim(); }
+      sortCol = named([s], 'sort')[0];
+    }
+    if (unknown.length) { out.unknown = unknown; return out; }
+
+    // One row, whole.
+    if (spec.row != null) {
+      const r = spec.row | 0;
+      out.row = { n: r };
+      if (r >= store.rowCount) return out;
+      let used = 0;
+      const cells = [];
+      for (let c = 0; c < columns.length && used < maxChars; c++) {
+        const v = store.getCell(r, c);
+        cells.push(Object.assign({ c }, cellOf(v, maxChars)));
+        used += Math.min(v.length, maxChars) + 40;
+      }
+      out.row.cells = cells;
+      // An event log's event: what it holds beyond the columns.
+      const ev = events && events[r];
+      if (ev && typeof ev === 'object') {
+        const skip = new Set(['timestamp', 'eventId', 'level', 'provider', 'channel', 'computer', 'eventData', 'rawRecord']);
+        const more = [];
+        for (const k of Object.keys(ev)) {
+          if (skip.has(k) || more.length >= 32) continue;
+          const v = ev[k];
+          if (typeof v !== 'string' && typeof v !== 'number' && typeof v !== 'bigint') continue;
+          const t = String(v);
+          if (!t) continue;
+          more.push(Object.assign({ k: k.slice(0, NAME_CHARS) }, cellOf(t, Math.max(200, maxChars - used))));
+          used += Math.min(t.length, maxChars) + 40;
+        }
+        if (more.length) out.row.event = more;
+      }
+      out.ms = Math.round(performance.now() - t0);
+      return out;
+    }
+
+    // The time column: the one the worker names, else the view's guess.
+    let timeCol = Number.isInteger(done.defaultTimeColIdx) ? done.defaultTimeColIdx
+      : workerKind === 'evtx' ? 0 : workerKind === 'pcap' ? 1 : null;
+    if (timeCol == null || timeCol < 0 || timeCol >= columns.length) timeCol = _tlAutoDetectTimestampCol(columns, store);
+    let times = null;
+    let numericTime = false;
+    const wantTimes = spec.countBy == null || sortCol === timeCol;
+    if (timeCol != null && timeCol >= 0 && wantTimes) {
+      numericTime = _tlColumnIsNumericAxis(store, timeCol);
+      times = timesOf(store, timeCol, numericTime);
+      out.time = { col: timeCol, name: cellOf(columns[timeCol], NAME_CHARS), numeric: numericTime };
+    }
+
+    // The query.
+    let pred = null;
+    if (spec.query != null && String(spec.query).trim()) {
+      let ast;
+      try {
+        ast = _tlParseQuery(_tlTokenize(String(spec.query)), () => columns);
+      } catch (e) {
+        out.queryError = { message: String((e && (e.userMsg || e.message)) || e).slice(0, 400), at: Number.isInteger(e && e.col) ? e.col : null };
+        return out;
+      }
+      if (usesIs(ast)) { out.queryRefused = 'is'; return out; }
+      pred = _tlCompileAst(ast, { columns, _cellAt: (r, c) => store.getCell(r, c) });
+    }
+
+    // Every row that matches, in file order; its time span.
+    const total = store.rowCount;
+    let matched = 0;
+    let tMin = Infinity;
+    let tMax = -Infinity;
+    const hits = pred ? new Uint32Array(total) : null;
+    for (let r = 0; r < total; r++) {
+      if (pred && !pred(r)) continue;
+      if (hits) hits[matched] = r;
+      matched++;
+      if (times) {
+        const t = times[r];
+        if (t < tMin) tMin = t;
+        if (t > tMax) tMax = t;
+      }
+    }
+    out.matched = matched;
+    if (times && tMin <= tMax) { out.time.min = tMin; out.time.max = tMax; }
+    const rowAt = (i) => (hits ? hits[i] : i);
+
+    // Counted by one column.
+    if (countCol >= 0) {
+      const counts = new Map();
+      let other = 0;
+      let longKeys = 0;
+      for (let i = 0; i < matched; i++) {
+        let v = store.getCell(rowAt(i), countCol);
+        if (v.length > KEY_CHARS) { v = cutPair(v, KEY_CHARS); longKeys++; }
+        const n = counts.get(v);
+        if (n !== undefined) counts.set(v, n + 1);
+        else if (counts.size < COUNT_KEYS) counts.set(v, 1);
+        else other++;
+      }
+      const list = Array.from(counts).sort((a, b) => (b[1] - a[1]) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      const offset = Math.max(0, spec.offset | 0);
+      const limit = Math.max(1, spec.limit | 0);
+      const values = [];
+      let used = 0;
+      for (let i = offset; i < list.length && values.length < limit && used < maxChars; i++) {
+        values.push({ v: cellOf(list[i][0], CELL_CHARS), count: list[i][1] });
+        used += Math.min(list[i][0].length, CELL_CHARS) + 20;
+      }
+      out.count = {
+        col: countCol, name: cellOf(columns[countCol], NAME_CHARS), distinct: counts.size, full: counts.size >= COUNT_KEYS,
+        other, longKeys, values, keys: COUNT_KEYS, keyChars: KEY_CHARS,
+      };
+      out.ms = Math.round(performance.now() - t0);
+      return out;
+    }
+
+    // Sorted by one column: as time (the time column), as numbers (a
+    // column whose cells are all numbers), else as text. Ties keep file
+    // order; cells with no value go last either way.
+    let order = null;
+    if (sortCol >= 0 && matched > 1) {
+      // Keys by position in the matched rows (`rowAt`).
+      let how;
+      let keys;
+      if (sortCol === timeCol && times) {
+        how = numericTime ? 'number' : 'time';
+        keys = new Float64Array(matched);
+        for (let i = 0; i < matched; i++) keys[i] = times[rowAt(i)];
+      } else {
+        let numeric = true;
+        let any = false;
+        for (let i = 0; i < matched && numeric; i++) {
+          const c = store.getCell(rowAt(i), sortCol);
+          if (c === '') continue;
+          any = true;
+          if (c.length > TIME_CHARS || !c.trim() || !Number.isFinite(Number(c.trim()))) numeric = false;
+        }
+        if (numeric && any) {
+          how = 'number';
+          keys = new Float64Array(matched);
+          for (let i = 0; i < matched; i++) {
+            const c = store.getCell(rowAt(i), sortCol);
+            keys[i] = c === '' ? NaN : Number(c.trim());
+          }
+        } else {
+          how = 'text';
+          // Each key is a prefix of its cell, so that all of them together
+          // stay within SORT_CHARS: rows that agree on it keep file order.
+          const prefix = Math.max(16, Math.min(KEY_CHARS, Math.floor(SORT_CHARS / matched)));
+          keys = new Array(matched);
+          let cutKeys = 0;
+          for (let i = 0; i < matched; i++) {
+            const c = store.getCell(rowAt(i), sortCol);
+            if (c.length > prefix) { keys[i] = cutPair(c, prefix); cutKeys++; } else keys[i] = c;
+          }
+          if (cutKeys) out.sortPrefix = prefix;
+        }
+      }
+      const missing = how === 'text' ? (x) => x === '' : (x) => !Number.isFinite(x);
+      const pos = new Uint32Array(matched);
+      for (let i = 0; i < matched; i++) pos[i] = i;
+      // Positions are in file order, so a tie falls back on them.
+      const sorted = Array.from(pos).sort((a, b) => {
+        const x = keys[a];
+        const y = keys[b];
+        const mx = missing(x);
+        const my = missing(y);
+        if (mx || my) return mx === my ? a - b : (mx ? 1 : -1);
+        const d = x < y ? -1 : x > y ? 1 : 0;
+        return (desc ? -d : d) || (a - b);
+      });
+      order = new Uint32Array(matched);
+      for (let i = 0; i < matched; i++) order[i] = rowAt(sorted[i]);
+      out.sorted = { col: sortCol, name: cellOf(columns[sortCol], NAME_CHARS), desc, how };
+    }
+
+    // The page of rows asked for: cells cut at CELL_CHARS, rows until
+    // maxChars characters of cells; the first COLS_SHOWN columns unless
+    // the caller named them.
+    const cols = shown || columns.slice(0, COLS_SHOWN).map((_, i) => i);
+    const offset = Math.max(0, spec.offset | 0);
+    const limit = Math.max(1, spec.limit | 0);
+    const page = [];
+    let used = 0;
+    for (let i = offset; i < matched && page.length < limit && used < maxChars; i++) {
+      const r = order ? order[i] : rowAt(i);
+      const cells = [];
+      for (const c of cols.slice(0, NAMES)) {
+        const v = store.getCell(r, c);
+        cells.push(cellOf(v, CELL_CHARS));
+        used += Math.min(v.length, CELL_CHARS) + 4;
+      }
+      page.push({ n: r, cells });
+    }
+    out.colNames = cols.slice(0, NAMES).map(c => cellOf(columns[c], NAME_CHARS));
+    out.offset = offset;
+    out.page = page;
+    out.ms = Math.round(performance.now() - t0);
+    return out;
+  }
+
+  return Object.freeze({ analyse, search, rows, CAPS: CAPS.map(c => ({ id: c.id, text: c.text })) });
 })();

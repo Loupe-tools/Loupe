@@ -43,7 +43,7 @@ const LoupeAnalyser = (() => {
   function create(cfg) {
     const c = Object.assign({
       timeoutMs: 120000, memoryMb: 1024, maxBytes: 64 * 1024 * 1024,
-      cacheEntries: 16, cacheBytes: 256 * 1024 * 1024, searchMs: 15000,
+      cacheEntries: 16, cacheBytes: 256 * 1024 * 1024, searchMs: 15000, rowsMs: 30000,
       log: () => {}, verbose: false, recycleAfter: 200,
       // How often the memory watch looks, in ms. Memory can be taken at
       // hundreds of MB a second, so this is what the bound overshoots by.
@@ -211,7 +211,7 @@ const LoupeAnalyser = (() => {
         const res = await job({ type: 'analyse', name, bytes }, [bytes], c.timeoutMs);
         const entry = {
           real, display: loc.display, name, identity,
-          report: res.report || null, ms: res.ms || 0,
+          report: res.report || null, ms: res.ms || 0, rows: res.rows || null,
           bytes: res.report ? JSON.stringify(res.report).length : 256,
         };
         if (cache.has(real)) cacheBytes -= cache.get(real).bytes;
@@ -237,12 +237,34 @@ const LoupeAnalyser = (() => {
       });
     }
 
+    // The rows of a log or table (loupe_rows): the file read again and
+    // parsed in the analysis thread, nothing kept. `spec` is the query
+    // (src/node/analyse.js `rows`). Resolves { result, name, changed }:
+    // `changed` when a report of the file is cached and the file is no
+    // longer what was analysed. Past `rowsMs` (the parse and the query
+    // together) the thread is ended, as for a search.
+    async function rows(loc, spec) {
+      const { bytes, identity, mtimeMs } = LoupeFiles.read(loc, c.maxBytes);
+      const have = cache.get(loc.real);
+      const name = require('node:path').basename(loc.display);
+      try {
+        const result = await job({ type: 'rows', name, bytes, lastModified: mtimeMs, timeoutMs: c.rowsMs, spec }, [bytes], c.rowsMs);
+        return { result, name, changed: !!(have && have.identity !== identity) };
+      } catch (e) {
+        if (e && e.code === 'timeout') {
+          throw new AnalysisError('timeout', 'Reading the rows took longer than ' + Math.round(c.rowsMs / 1000)
+            + ' s, the parse and the query together, and was stopped.');
+        }
+        throw e;
+      }
+    }
+
     async function close() {
       closed = true;
       if (worker) { const w = worker; worker = null; await w.terminate(); }
     }
 
-    return { open, search, close, cachedByDisplay, config: c };
+    return { open, search, rows, close, cachedByDisplay, config: c };
   }
 
   return Object.freeze({ create, AnalysisError });
