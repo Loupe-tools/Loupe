@@ -15,9 +15,6 @@ Playwright). The first three are indexes: each section is a page under
 `wiki/` (`wiki/README.md` lists them all). Open the page, not the index.
 
 **Agents must…**
-- Search with the **fff** MCP server (local `.pi/mcp.json`, not committed)
-  (`mcp__fff__find_files`, `mcp__fff__grep`, `mcp__fff__multi_grep`). If it
-  is not connected, use `rg`.
 - Treat this file as the only agent guide. Ignore `.clinerules`,
   `CODEMAP.md`, `.opencode/` if they appear.
 - **Never** stage build artefacts: `docs/index.html`, `docs/index.test.html`,
