@@ -269,17 +269,26 @@ function extractInterestingStringsCore(text, opts) {
 
     // Each parameter's value on its own: a URL decoded out of one value
     // ends where that value does, not at the next parameter (`&data=…`).
-    // The first 64 parameters. `safeMatchAll` bounds wall-clock + match
-    // count so a pathological decoded payload can't monopolise the thread.
+    // Every parameter: the work is bounded by the characters scanned (the
+    // query is at most MAX_QUERY_DECODE_LEN), never by a count of
+    // parameters a sender chooses. A value holding a URL as written
+    // (`u=https://…`) counts too, as the whole decoded query did. At most
+    // 32 nested URLs, within one 200 ms budget for the whole query.
     /* safeRegex: builtin */
     const innerRe = /https?:\/\/[^\s"'<>()\[\]{}\u0000-\u001F\u27E8\u27E9]{6,}/g;
     let found = 0;
-    for (const part of rawQuery.split('&', 64)) {
+    const deadline = Date.now() + 200;
+    for (let at = 0; at < rawQuery.length;) {
+      let amp = rawQuery.indexOf('&', at);
+      if (amp < 0) amp = rawQuery.length;
+      const part = rawQuery.slice(at, amp);
+      at = amp + 1;
       const value = part.slice(part.indexOf('=') + 1);
-      if (!/%3[Aa]|%2[Ff]|hxxps?/i.test(value)) continue;
+      if (!/%3[Aa]|%2[Ff]|hxxps?|:\/\//i.test(value)) continue;
       const decoded = _decodePercentBestEffort(value);
-      if (decoded === value) continue;
-      for (const im of safeMatchAll(innerRe, decoded, 200, 32).matches) {
+      const left = deadline - Date.now();
+      if (left <= 0) return;
+      for (const im of safeMatchAll(innerRe, decoded, left, 32).matches) {
         const innerRaw = im[0];
         if (!innerRaw || innerRaw.length < 10) continue;
         if (++found > 32) return;

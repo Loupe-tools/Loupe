@@ -324,6 +324,26 @@ test('ioc-extract: a URL nested in a query ends with its own parameter', () => {
   assert.deepEqual(nested.filter(u => /^https:\/\/evil\.example\.org\//.test(u)), ['https://evil.example.org/p?a=1&b=2']);
 });
 
+test('ioc-extract: a URL nested after many parameters is found, the scan bounded by the query\'s characters', () => {
+  const params = (n) => Array.from({ length: n }, (_, i) => 'p' + i + '=1').join('&');
+  for (const n of [0, 63, 64, 500, 1000]) {
+    const r = extractInterestingStringsCore('Click: https://www.google.com/url?' + params(n) + (n ? '&' : '')
+      + 'q=https%3A%2F%2Fevil-nested.example%2Fpayload.exe\n');
+    const urls = valuesOfType(r.findings, IOC.URL);
+    assert.ok(urls.includes('https://evil-nested.example/payload.exe'), n + ': ' + JSON.stringify(urls).slice(0, 200));
+  }
+  // A value holding a URL as written counts, as the whole query did.
+  const raw = extractInterestingStringsCore('https://r.example.net/go?x=%2F&u=https://evil-raw.example/a.exe&z=1\n');
+  assert.ok(valuesOfType(raw.findings, IOC.URL).includes('https://evil-raw.example/a.exe'));
+  // Hostile: 4,000 empty parameters, then 40 nested URLs: bounded in time
+  // and in rows.
+  const many = 'https://w.example/?' + '&'.repeat(4000) + Array.from({ length: 40 }, (_, i) => 'u' + i + '=https%3A%2F%2Fn' + i + '.example%2F').join('&');
+  const t0 = Date.now();
+  const h = extractInterestingStringsCore(many + '\n');
+  assert.ok(Date.now() - t0 < 2000);
+  assert.ok(valuesOfType(h.findings, IOC.URL).filter(u => /^https:\/\/n\d+\.example/.test(u)).length <= 32);
+});
+
 test('ioc-extract: Proofpoint v1 is unwrapped', () => {
   const r = extractInterestingStringsCore('https://urldefense.proofpoint.com/v1/url?u=https://legit-site.org/document.pdf&k=abc123\n'
     + 'https://urldefense.proofpoint.com/v1/url?u=http%3A%2F%2Fa-b.example.com%2Fx&k=1\n');
