@@ -295,7 +295,10 @@ test('reg: each indicator\'s place is its own line, in the text the view shows (
     for (const utf16 of [false, true]) {
       const r = regAnalyse(ctx, B.regText(text.join(nl), utf16));
       const where = new Map(r.located.map(x => [x.type + ' ' + x.url, x.at]));
+      // The reader's own indicators. pushIOC adds the server of a UNC
+      // path beside it (emitUncHost) with no place of its own.
       for (const x of r.located) {
+        if (x.type === 'Hostname' && x.url === 'host.example.invalid') continue;
         const k = `${x.type} ${x.url} (${JSON.stringify(nl)}, utf16 ${utf16})`;
         assert.ok(x.at !== null, `${k}: no place`);
         assert.ok(x.at === x.url || x.at === x.url.replace(/\\/g, '\\\\'), `${k}: ${JSON.stringify(x.at)}`);
@@ -303,6 +306,7 @@ test('reg: each indicator\'s place is its own line, in the text the view shows (
       assert.ok(where.has('Registry Key HKEY_CURRENT_USER\\Software\\Run\\Later'));
       assert.ok(where.has('File Path C:\\Tools\\a.exe'));
       assert.ok(where.has('UNC Path \\\\host.example.invalid\\share\\b.dll'));
+      assert.ok(where.has('Hostname host.example.invalid'));
       assert.ok(where.has('Process rundll32.exe'));
     }
   }
