@@ -5,7 +5,7 @@
 What Loupe shows for a browser extension (CRX, XPI) and for an npm package, what it flags, and how it rates it. Both are packages: a manifest that says what the package may do, and the files that do it.
 
 - **The package's other files** are [files inside](cross-cutting-analysis.md#files-inside-files): each is analysed on its own, code first, with its verdict on its row. The listing works like an [archive's](archives.md).
-- **A rating on this page** is what the manifest supports. A [YARA rule](cross-cutting-analysis.md#yara-rules) or a file inside can raise the verdict above it: see [How a verdict comes about](cross-cutting-analysis.md#how-a-verdict-comes-about).
+- **A rating on this page** comes from the package's own flags. A [YARA rule](cross-cutting-analysis.md#yara-rules) or a file inside can raise the verdict above it: see [How a verdict comes about](cross-cutting-analysis.md#how-a-verdict-comes-about).
 
 ## Browser extensions
 
@@ -18,11 +18,11 @@ What Loupe shows for a browser extension (CRX, XPI) and for an npm package, what
 
 - **A summary**: name, version, manifest version (MV2 or MV3), author, update URL, whether it is signed, and the flags below.
 - **Chrome Extension ID**, worked out from the package's public key. A version 3 CRX also shows the ID its header declares, whether the two match, and how many RSA and ECDSA signatures it has.
-- **Declared Permissions**, sorted by risk. High: access to every site, `debugger`, the enterprise and ChromeOS device APIs. Medium: the likes of `nativeMessaging`, `proxy`, `cookies`, `history` and `webRequest`.
-- **Entry Points / Extension Surface**: the service worker (MV3) or background scripts (MV2), content scripts with the sites they run on, `web_accessible_resources`, the content security policy (CSP) and `externally_connectable`: who may send the extension messages.
+- **Declared Permissions**, sorted by risk: high (the reach flagged below), medium (the likes of `nativeMessaging`, `proxy`, `cookies`, `history` and `webRequest`) and low.
+- **Entry Points / Extension Surface**: the service worker (MV3) or background scripts (MV2), content scripts with the sites they run on, the content security policy (CSP), `web_accessible_resources` (files a web page may load) and `externally_connectable` (who may send the extension messages).
 - **Package Contents**: every file, opened with a click.
 
-Loupe says whether a package is signed. It does not verify the signature.
+Loupe does not verify a package's signature.
 
 ### What is flagged in an extension
 
@@ -30,7 +30,7 @@ Loupe says whether a package is signed. It does not verify the signature.
 |---|---|---|
 | Reach | Host access to every site, a content script on every page, `debugger`, an enterprise or ChromeOS device permission | `high` |
 | Exposure | `externally_connectable` open to every site, or to every extension | `high` |
-| Exposure | The same, open to every site, in an extension that holds `nativeMessaging`: any web page can reach a native program | `critical` |
+| Exposure | `externally_connectable` open to every site, in an extension that holds `nativeMessaging`: any web page can reach a native program | `critical` |
 | Exposure | `web_accessible_resources` open to every site | `medium` |
 | Code | A CSP that lets script load over plain HTTP | `high` |
 | Code | A CSP that allows `unsafe-eval` or `unsafe-inline` script | `medium` |
@@ -58,9 +58,10 @@ Loupe reads three kinds of file: a package tarball as `npm pack` writes it (`.tg
 - **A summary**: name, version, license, author, repository, homepage, bug tracker and publish registry.
 - **Install-time Execution**: each lifecycle hook with its command and severity.
 - **Entry Points**: `main`, `module`, `types`, the `exports` map and the `bin` targets.
-- **Dependencies** by group: runtime, dev, peer, optional and bundled. A lockfile lists every package it locks.
+- **Dependencies** by group: runtime, dev, peer, optional and bundled. A lockfile lists the packages it locks.
+- **Risk Indicators**: the flags below.
 - **Files**, in a tarball: every file, opened with a click.
-- **Indicators**: each dependency as a **Package Name**, up to a fixed number, and each `resolved` URL of a lockfile.
+- **Indicators**, in the sidebar: each dependency as a **Package Name**, up to a fixed number, and each `resolved` URL of a lockfile.
 
 ### What is flagged in a package
 
@@ -74,8 +75,8 @@ Loupe reads three kinds of file: a package tarball as `npm pack` writes it (`.tg
 | Lockfile | A package fetched (`resolved`) from outside the official registries | `medium` |
 | Manifest | A repository URL over plain HTTP, or a `publishConfig.registry` outside the official registries | `medium` |
 | Manifest | A `bin` target that is a shell or Python script | `medium` |
-| Manifest | 200 or more runtime dependencies | `medium` |
 | Tarball | Pre-built native code, such as `.node`, `.so`, `.exe` or `.wasm` | `medium` |
+| Tarball | Files that look like secrets (`.env`, `.npmrc`, `.git`, SSH keys), in a package with no `files` list | `high` |
 
 Only the install hooks run when someone installs the package from the registry. The others run when it is packed or published, or on an install from git.
 

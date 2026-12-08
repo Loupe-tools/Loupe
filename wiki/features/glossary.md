@@ -29,6 +29,7 @@ The words this wiki uses, each in one sentence. Pages use these words and link h
 | Word | Meaning |
 |---|---|
 | Container | A file that holds other files: an archive, an email, a document, an installer, a program. |
+| Manifest | The file in a package that declares what the package is and what it may do. |
 | File inside | One file a container holds. It is analysed on its own and gets its own verdict. |
 | Contents scan | The background pass that analyses the files inside a container, one by one. |
 | Drill-down | Opening a file inside in place, with a breadcrumb back to its container. |

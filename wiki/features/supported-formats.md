@@ -42,9 +42,12 @@ Every kind of file Loupe opens, with its extensions and the page that says what 
 | Compiled AutoIt script | `.a3x` | [Compiled AutoIt scripts](dotnet-python-autoit-go.md#compiled-autoit-scripts) |
 | Python bytecode | `.pyc` `.pyo` | [Python bytecode](scripts-java-web-images.md#python-bytecode) |
 | Java | `.jar` `.war` `.ear` `.class` | [Java](java.md) |
-| WebAssembly | `.wasm` | Shows sections, imports, exports and memory; flags suspicious imports and cryptominer exports |
+| WebAssembly | `.wasm` | Shows sections, imports, exports and memory; flags system-call and JavaScript-bridge imports, and cryptominer or keylogger exports |
 | Script | `.ps1` `.vbs` `.js` `.bat` `.cmd` `.sh` `.py` `.php` `.pl` `.rb` `.lua` | [Scripts](scripts-java-web-images.md#scripts) |
 | Windows Script File | `.wsf` `.wsc` `.wsh` | Shows each script block and its language |
+
+- In a WebAssembly module, Argon2, scrypt and Keccak hashing and a large memory are each `low`: ordinary libraries and build tools use them.
+- Its **Module hash (modulehash)** is the same for every module with the same imports, which helps find related samples.
 
 ## Windows
 
@@ -127,4 +130,4 @@ A few kinds have no telltale bytes and go by their name:
 - It still gets what [every file gets](cross-cutting-analysis.md): hashes, YARA rules, decoding and indicators.
 - Source code is syntax-highlighted and has a **Format** switch that re-indents it. The language comes from the file's name.
 - Under any other name, and in pasted text, Loupe recognises a script by its content: PowerShell, Bash, batch, VBScript, JavaScript, Python, Perl, PHP, Ruby, Lua.
-- Text with neither is shown plain.
+- Text with neither is shown plain, with no **Format** switch.
