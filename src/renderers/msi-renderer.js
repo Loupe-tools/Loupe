@@ -378,6 +378,11 @@ class MsiRenderer {
               : { type: IOC.PATTERN, value: a.note, severity: a.severity, bucket: 'externalRefs' });
             if (a.command && typeof pushTextIocs === 'function') pushTextIocs(f, [a.command], `in custom action "${String(row.Action || '').slice(0, 60)}"`, 'medium');
             if (a.severity !== 'info' && a.severity !== 'low') escalateRisk(f, a.severity, a.reason);
+            if (a.cutFrom) {
+              analysisIncomplete(f, `the command line of custom action "${String(row.Action || '').slice(0, 60)}" was rated on its first `
+                + `${PARSER_LIMITS.MSI_CA_COMMAND_MAX.toLocaleString('en-US')} characters`,
+                `the rest of its ${a.cutFrom.toLocaleString('en-US')} was not read`, incompleteSeverity('msi'));
+            }
             if (a.script) inlineScripts.push(a.script);
           }
           // The actions counted and not listed: say which.
@@ -551,6 +556,7 @@ class MsiRenderer {
       reason: why || null,
       note: noteParts.join(' · '),
       command: cmd || null,
+      cutFrom: cmdLength > cmd.length ? cmdLength : 0,
       script,
       fact: {
         action, type: '0x' + type.toString(16).padStart(4, '0'), kind,
@@ -632,9 +638,10 @@ class MsiRenderer {
   // programs, a cmd.exe that deletes or writes a file, a URL opened in the
   // browser.
   _assessCommandLine(raw) {
-    // A command line is a few hundred characters; a longer Target is read
-    // as far as one goes, so the patterns below stay linear.
-    const cmd = String(raw || '').slice(0, 8192);
+    // The whole command line kept (MSI_CA_COMMAND_MAX); the patterns
+    // below are linear in it. What is past the cap is not rated, and the
+    // analysis says so (analyzeForSecurity).
+    const cmd = String(raw || '').slice(0, PARSER_LIMITS.MSI_CA_COMMAND_MAX);
     if (!cmd.trim()) return null;
     const lc = cmd.toLowerCase();
     if (/\b(?:powershell|pwsh)(?:\.exe)?\b/i.test(cmd)
