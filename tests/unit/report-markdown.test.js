@@ -522,6 +522,65 @@ test('"nothing found" is never said over a finding anywhere in the tree, or over
   assert.deepEqual(nothingFoundProblems(r2, md2), []);
 });
 
+test('a file whose detail the report did not keep is never "nothing found", and the first screen counts it', () => {
+  const { nothingFoundProblems, treeProblems } = require('../helpers/first-screen.js');
+  // Clean members whose facts fill the report, then notes each holding a
+  // medium UNC path and a URL: fitting the report drops the notes' detail
+  // first (least severe, last listed), so their indicators are gone from
+  // it and only `truncated.detail` says so.
+  const bulk = () => {
+    const metadata = {};
+    for (let i = 0; i < 40; i++) metadata['Symbol ' + i] = 'sym_' + 'x'.repeat(300) + i;
+    return { risk: 'low', externalRefs: [], interestingStrings: [], metadata };
+  };
+  const note = (i) => ({ risk: 'low', externalRefs: [], metadata: {},
+    interestingStrings: [ioc(IOC.UNC_PATH, '\\\\evil' + i + '-host\\share\\a.exe', 'medium'), ioc(IOC.URL, 'http://evil' + i + '.example/x')] });
+  const items = [];
+  for (let i = 0; i < 12; i++) items.push(member('blob' + String(i).padStart(3, '0') + '.dat', bulk()));
+  for (let i = 0; i < 5; i++) items.push(member('zz-note' + i + '.txt', note(i)));
+  const zip = Object.assign({ risk: 'low', externalRefs: [], interestingStrings: [], metadata: {} }, inner(items));
+  const full = LoupeReport.build({ findings: zip, name: 'fill.zip', format: { id: 'zip' } });
+  const size = JSON.stringify(full).length;
+  const r = LoupeReport.build({ findings: zip, name: 'fill.zip', format: { id: 'zip' } }, { limits: { bytes: Math.floor(size * 0.8) } });
+  const gone = r.root.children.filter(c => c.truncated && c.truncated.detail).map(c => c.id);
+  assert.ok(gone.includes('/zz-note0.txt') && gone.includes('/zz-note4.txt'), 'the notes lost their detail: ' + gone.join(' '));
+  assert.ok(!r.root.children.some(c => c.indicators.some(x => /evil/.test(x.value))), 'their indicators are not in the cut report');
+  for (const reader of ['page', 'tools', 'cli']) {
+    for (const budget of [2000, 4000, 64000]) {
+      const md = MD.render(r, { reader, budget });
+      const label = reader + ' ' + budget;
+      assert.deepEqual(nothingFoundProblems(r, md), [], label);
+      assert.deepEqual(treeProblems(r, md), [], label);
+      assert.doesNotMatch(md, /nothing Loupe checks for was found\./, label);
+      assert.match(md, new RegExp('the report did not keep the detail of ' + gone.length + ' files inside'), label);
+      assert.doesNotMatch(md, /more with nothing above low: [^\n]*Text/, label + ': the notes are not folded as clean');
+    }
+  }
+  const md = MD.render(r, { budget: 64000 });
+  assert.match(md, /\*\*LOW \(detail not kept\)\*\* Text `zz-note0\.txt`/);
+
+  // Members whose own artifact counts indicators it cut, then lost their
+  // detail too: each is tagged for it, never LOW (nothing found).
+  const many = (i) => {
+    const xs = [];
+    for (let k = 0; k < 400; k++) xs.push(ioc(IOC.URL, 'http://h' + i + '-' + k + '.example/p?q=' + k));
+    return { risk: 'low', externalRefs: [], interestingStrings: xs, metadata: {} };
+  };
+  const items2 = [];
+  for (let i = 0; i < 20; i++) items2.push(member('m' + String(i).padStart(3, '0') + '.txt', many(i)));
+  const zip2 = Object.assign({ risk: 'low', externalRefs: [], interestingStrings: [], metadata: {} }, inner(items2));
+  const size2 = JSON.stringify(LoupeReport.build({ findings: zip2, name: 'm.zip', format: { id: 'zip' } })).length;
+  const r2 = LoupeReport.build({ findings: zip2, name: 'm.zip', format: { id: 'zip' } }, { limits: { bytes: Math.floor(size2 * 0.5) } });
+  const gone2 = r2.root.children.filter(c => c.truncated && c.truncated.detail);
+  assert.ok(gone2.length >= 5, gone2.length + ' lost their detail');
+  for (const budget of [2000, 4000, 64000]) {
+    const md2 = MD.render(r2, { reader: 'tools', budget });
+    assert.deepEqual(treeProblems(r2, md2), [], String(budget));
+    assert.deepEqual(nothingFoundProblems(r2, md2), [], String(budget));
+  }
+  assert.doesNotMatch(MD.render(r2, { budget: 200000 }), /\*\*LOW \(nothing found\)\*\* Text `m0/);
+});
+
 test('a file not analysed counts as flagged: never folded as "none of them flagged", and the first screen says how many and why', () => {
   // A medium container, many clean files, and two files nested too deep.
   const clean = { risk: 'low', externalRefs: [], interestingStrings: [] };

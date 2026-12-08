@@ -127,41 +127,10 @@ const LoupeViews = (() => {
     return { text: out.join('\n\n') + '\n', leftOut: lost, complete: !lost.length };
   }
 
-  // What of `id` and what it holds a search or a read cannot cover, from
-  // the report's own counts: bodies it cut (kept the first characters
-  // of), bodies it did not keep, files with no text body; files inside it
-  // does not hold (its `truncated.children`, a scan that stopped), files
-  // whose detail it did not keep, and rows it cut (indicators, the
-  // sweep's, facts, findings, long values shortened). Each list in report
-  // order. `deep` false: the artifact and its own parts, not the files
-  // inside it.
+  // What of `id` and what it holds a search or a read cannot cover: the
+  // Summary's own account (`LoupeReportMarkdown.parts.coverage`).
   function coverage(report, id, deep) {
-    const idx = P.indexOf(report, 'tools');
-    const e = idx.byId.get(id);
-    const out = { cut: [], gone: [], none: [], notHeld: [], detail: [], dropped: [], rows: { indicators: [], sweep: [], facts: [], detections: [], strings: [] }, scan: [] };
-    if (!e) return out;
-    const walk = (n) => {
-      if (deep === false && n !== e.node && n.kind === 'file') return;
-      for (const b of n.bodies) {
-        const text = report.bodies ? report.bodies[b.id] : undefined;
-        if (typeof text !== 'string' || !text.length) out.gone.push({ id: b.id, length: b.length });
-        else if (b.length > text.length) out.cut.push({ id: b.id, kept: text.length, length: b.length });
-      }
-      if (n.kind === 'file' && !n.bodies.length) out.none.push({ id: n.id, status: n.analysis ? n.analysis.status : null });
-      const t = n.truncated;
-      if (t) {
-        if (t.children) out.notHeld.push({ id: n.id, n: t.children });
-        if (t.detail) out.detail.push({ id: n.id });
-        if (t.bodies) out.dropped.push({ id: n.id, n: t.bodies });
-        for (const k of Object.keys(out.rows)) if (t[k]) out.rows[k].push({ id: n.id, n: t[k] });
-      }
-      if (n.scan && (n.scan.state !== 'done' || n.scan.limit)) {
-        out.scan.push({ id: n.id, why: n.scan.limit ? 'its contents scan stopped at its ' + n.scan.limit + ' limit' : n.scan.state === 'skipped' ? 'its contents were not scanned' : 'its contents scan had not finished' });
-      }
-      n.children.forEach(walk);
-    };
-    walk(e.node);
-    return out;
+    return P.coverage(P.indexOf(report, 'tools'), id, deep);
   }
 
   // `coverage` as one paragraph, or '' when everything is covered.

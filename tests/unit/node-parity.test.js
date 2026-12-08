@@ -31,7 +31,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { Worker } = require('node:worker_threads');
 const parity = require('../helpers/node-parity.js');
-const { nothingFoundProblems } = require('../helpers/first-screen.js');
+const { nothingFoundProblems, treeProblems } = require('../helpers/first-screen.js');
 
 // The baseline was recorded at a fixed "now" (tests/helpers/fixed-clock.js):
 // a finding such as "certificate expired" depends on today's date. So the
@@ -147,7 +147,7 @@ test('the Node build analyses every fixture as the page does', { timeout: 15 * 6
       const declared = new Set(r.unavailable.map(u => u.id));
       if (r.root.severity !== rec.risk && !gap) problems.push(rel + ': tier ' + r.root.severity + ', expected ' + rec.risk);
       for (const text of [R.LoupeReportMarkdown.render(r, { reader: 'tools' }), R.LoupeReportMarkdown.render(r, { reader: 'page', budget: 4000 }), R.LoupeViews.overview(r).text]) {
-        for (const p of nothingFoundProblems(r, text)) problems.push(rel + ': ' + p);
+        for (const p of nothingFoundProblems(r, text).concat(treeProblems(r, text))) problems.push(rel + ': ' + p);
       }
       const d = parity.digest(r);
       if (gap) {

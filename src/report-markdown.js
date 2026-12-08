@@ -192,7 +192,7 @@ const LoupeReportMarkdown = (() => {
       for (const c of n.children) walk(c, e, depth + 1, ownFile);
     };
     walk(report.root, null, 0, null);
-    return { byId, order, reader: READERS[reader] ? reader : 'page' };
+    return { byId, order, reader: READERS[reader] ? reader : 'page', report };
   }
 
   function tierOf(n) {
@@ -229,44 +229,38 @@ const LoupeReportMarkdown = (() => {
     if (st === 'pending') return 'not analysed yet';
     const t = tierOf(n);
     if (!t) return '';
+    if (detailGone(n)) return (WORD[t] || t) + ' (detail not kept)';
     if (st === 'incomplete' && t === 'low') return 'LOW (not fully read)';
     if (n.kind === 'file' && t === 'low' && cleanBelow(n, idx)) return 'LOW (nothing found)';
     return WORD[t] || t;
   }
 
   // Whether nothing is found anywhere in `n` and what it holds: no finding
-  // above info, no indicator, every file inside analysed and the scan
-  // finished. Memoised on the index.
+  // above info, no indicator, every file inside analysed and its detail
+  // kept, and the scan finished. Memoised on the index.
   function cleanBelow(n, idx) {
     const memo = idx ? (idx.clean || (idx.clean = new Map())) : new Map();
     if (memo.has(n.id)) return memo.get(n.id);
     const st = n.analysis ? n.analysis.status : 'part';
     let ok = st !== 'skipped' && st !== 'pending' && st !== 'incomplete'
       && !n.detections.some(d => rankOf(d.severity) >= RANK.low) && !n.indicators.some(r => !r.nicelisted)
-      && !(n.scan && (n.scan.state !== 'done' || n.scan.limit)) && !(n.truncated && n.truncated.children);
+      && !(n.scan && (n.scan.state !== 'done' || n.scan.limit)) && !(n.truncated && n.truncated.children) && !detailGone(n);
     for (const c of n.children) if (ok && !cleanBelow(c, idx)) ok = false;
     memo.set(n.id, ok);
     return ok;
   }
 
   // What the files inside `r` hold that its own rows do not: findings
-  // above info (and the files they are in, worst first), indicators, and
-  // what was not analysed.
+  // above info (and the files they are in, worst first), indicators; and
+  // what the report does not cover (`coverage`): files not analysed or
+  // not in the report, files whose detail it did not keep, a scan that
+  // stopped.
   function insideOf(r, idx) {
-    const out = { dets: [], files: new Map(), inds: [], unread: 0, scan: null, whys: new Map() };
+    const out = { dets: [], files: new Map(), inds: [], unread: 0, scan: null, whys: new Map(), detail: 0 };
     const why = (w, k) => out.whys.set(w, (out.whys.get(w) || 0) + k);
     for (const e of idx.order) {
       if (e.node === r || (e.owner === r && e.node.kind !== 'file')) continue;
       const n = e.node;
-      const st = n.analysis ? n.analysis.status : 'part';
-      if (n.kind === 'file' && (st === 'skipped' || st === 'pending')) {
-        out.unread++;
-        why(st === 'pending' ? 'not analysed yet' : (WHY_SHORT[n.analysis.why] || 'not analysed'), 1);
-      }
-      if (n.truncated && n.truncated.children) {
-        out.unread += n.truncated.children;
-        why('not in the report', n.truncated.children);
-      }
       const file = n.kind === 'file' ? n : (e.owner || n);
       for (const d of n.detections) {
         if (rankOf(d.severity) < RANK.low) continue;
@@ -277,12 +271,60 @@ const LoupeReportMarkdown = (() => {
       }
       for (const x of n.indicators) if (!x.nicelisted) out.inds.push(x);
     }
+    const cov = coverage(idx, r.id, true);
+    for (const u of cov.unread) {
+      if (u.id === r.id) continue;
+      out.unread++;
+      why(u.status === 'pending' ? 'not analysed yet' : (WHY_SHORT[u.why] || 'not analysed'), 1);
+    }
+    for (const x of cov.notHeld) { out.unread += x.n; why('not in the report', x.n); }
+    out.detail = cov.detail.filter(x => x.id !== r.id).length;
     if (r.scan && r.scan.state !== 'done') out.scan = r.scan.state === 'skipped' ? 'Loupe did not look inside it' : 'the contents scan was still running';
     else if (r.scan && r.scan.limit) out.scan = 'the contents scan stopped at its ' + plain(r.scan.limit) + ' limit';
-    if (r.truncated && r.truncated.children) {
-      out.unread += r.truncated.children;
-      why('not in the report', r.truncated.children);
-    }
+    return out;
+  }
+
+  // What of `id` (and what it holds, unless `deep` is false: then the
+  // artifact and its own parts) the report does not cover, from its own
+  // counts. The one account of it: the first screen, the tools' indicator
+  // counts and their "Not searched" lines all read it.
+  //   unread   files inside not analysed (skipped, or not yet), with why;
+  //   notHeld  files inside the report does not hold (`truncated.children`);
+  //   detail   files whose detail the report did not keep (verdict only);
+  //   scan     contents scans that stopped or did not run;
+  //   cut      bodies cut (the first part kept); gone: bodies not kept;
+  //   dropped  bodies the report left out to fit; none: files with no body;
+  //   rows     rows cut, by list (indicators, sweep, facts, detections,
+  //            strings shortened).
+  // Each list in report order.
+  function coverage(idx, id, deep) {
+    const e = idx.byId.get(id);
+    const out = { unread: [], cut: [], gone: [], none: [], notHeld: [], detail: [], dropped: [], rows: { indicators: [], sweep: [], facts: [], detections: [], strings: [] }, scan: [] };
+    if (!e) return out;
+    const bodies = idx.report.bodies || {};
+    const walk = (n) => {
+      if (deep === false && n !== e.node && n.kind === 'file') return;
+      for (const b of n.bodies) {
+        const text = bodies[b.id];
+        if (typeof text !== 'string' || !text.length) out.gone.push({ id: b.id, length: b.length });
+        else if (b.length > text.length) out.cut.push({ id: b.id, kept: text.length, length: b.length });
+      }
+      const st = n.analysis ? n.analysis.status : null;
+      if (n.kind === 'file' && !n.bodies.length) out.none.push({ id: n.id, status: st });
+      if (n.kind === 'file' && (st === 'skipped' || st === 'pending')) out.unread.push({ id: n.id, status: st, why: n.analysis.why || null });
+      const t = n.truncated;
+      if (t) {
+        if (t.children) out.notHeld.push({ id: n.id, n: t.children });
+        if (t.detail) out.detail.push({ id: n.id });
+        if (t.bodies) out.dropped.push({ id: n.id, n: t.bodies });
+        for (const k of Object.keys(out.rows)) if (t[k]) out.rows[k].push({ id: n.id, n: t[k] });
+      }
+      if (n.scan && (n.scan.state !== 'done' || n.scan.limit)) {
+        out.scan.push({ id: n.id, why: n.scan.limit ? 'its contents scan stopped at its ' + n.scan.limit + ' limit' : n.scan.state === 'skipped' ? 'its contents were not scanned' : 'its contents scan had not finished' });
+      }
+      n.children.forEach(walk);
+    };
+    walk(e.node);
     return out;
   }
 
@@ -401,13 +443,22 @@ const LoupeReportMarkdown = (() => {
     return st === 'skipped' || st === 'pending';
   }
 
-  function flagged(n) {
-    return rankOf(tierOf(n)) >= RANK.medium || unanalysed(n);
+  // A file whose detail the report did not keep (its findings, indicators
+  // and what it holds dropped to fit the report's size): only its tier is
+  // known, so it is never "nothing found", and it counts as flagged as a
+  // file not analysed does.
+  function detailGone(n) {
+    return !!(n && n.truncated && n.truncated.detail);
   }
 
-  // Its rank for ordering: a file not analysed ranks with medium ones.
+  function flagged(n) {
+    return rankOf(tierOf(n)) >= RANK.medium || unanalysed(n) || detailGone(n);
+  }
+
+  // Its rank for ordering: a file not analysed, or whose detail was not
+  // kept, ranks with medium ones.
   function weightOf(n) {
-    return Math.max(rankOf(tierOf(n)), unanalysed(n) ? RANK.medium : -1);
+    return Math.max(rankOf(tierOf(n)), unanalysed(n) || detailGone(n) ? RANK.medium : -1);
   }
 
   // Why a file inside was not analysed, in a few words (InnerFiles.WHY).
@@ -935,7 +986,10 @@ const LoupeReportMarkdown = (() => {
       unread.push(plural(ins.unread, 'file') + ' inside ' + (ins.unread === 1 ? 'was' : 'were') + ' not analysed'
         + (whys.length ? ' (' + whys.join(', ') + ')' : ''));
     }
-    const unreadText = unread.length ? ' Not all of it was analysed: ' + unread.join('; ') + '.' : '';
+    const keptNot = ins.detail ? 'the report did not keep the detail of ' + plural(ins.detail, 'file') + ' inside (only '
+      + (ins.detail === 1 ? 'its tier' : 'their tiers') + ')' : '';
+    const unreadText = (unread.length ? ' Not all of it was analysed: ' + unread.join('; ') + '.' : '')
+      + (keptNot ? ' ' + keptNot[0].toUpperCase() + keptNot.slice(1) + '.' : '');
     const insideWhere = () => {
       const files = Array.from(ins.files.values()).sort((a, b) => (b.rank - a.rank) || (a.order - b.order));
       return files.slice(0, 3).map(f => code(f.id)).join(', ') + (files.length > 3 ? ' and ' + plural(files.length - 3, 'more file') : '');
@@ -960,8 +1014,11 @@ const LoupeReportMarkdown = (() => {
         + (all.length === 1 ? ' indicator' : ' indicators') + ' (URLs, addresses, names) found in '
         + (!ins.inds.length ? 'it' : !ownInds.length ? 'the files inside' : 'it and the files inside')
         + ', which do not raise the tier by themselves. ' + ((o.indicatorsAt) || 'They are in the evidence below.') + unreadText);
-    } else if (!drivers.length && tier === 'low' && unread.length) {
+    } else if (!drivers.length && tier === 'low' && unread.length && !keptNot) {
       out.push('**Why:** nothing Loupe checks for was found in what it analysed, but not all of it was analysed: ' + unread.join('; ') + '.');
+    } else if (!drivers.length && tier === 'low' && keptNot) {
+      out.push('**Why:** nothing Loupe checks for is in what the report holds, but it does not hold all of it: '
+        + unread.concat([keptNot]).join('; ') + '.');
     } else if (!drivers.length) {
       out.push('**Why:** nothing Loupe checks for was found' + (tier === 'low' ? '' : ' that it can name') + '.');
     } else {
@@ -1152,13 +1209,16 @@ const LoupeReportMarkdown = (() => {
       // Not even the file's own line and the count: the count alone.
       const tiers = new Map();
       let notRead = 0;
+      let notKept = 0;
       for (const e of idx.order) {
         const t = tierOf(e.node);
         if (e.depth && rankOf(t) >= RANK.medium) tiers.set(t, (tiers.get(t) || 0) + 1);
         else if (e.depth && unanalysed(e.node)) notRead++;
+        else if (e.depth && detailGone(e.node)) notKept++;
       }
       const by = ['critical', 'high', 'medium'].filter(t => tiers.get(t)).map(t => num(tiers.get(t)) + ' ' + WORD[t]);
       if (notRead) by.push(num(notRead) + ' not analysed');
+      if (notKept) by.push(num(notKept) + ' whose detail the report did not keep');
       out.push(plural(idx.order.length - 1, 'artifact') + ' inside' + (by.length ? ' (' + by.join(', ') + ')' : '')
         + ', not listed' + readerOf(idx.reader).notListedRoot);
       return out.join('\n') + '\n\n';
@@ -1177,13 +1237,14 @@ const LoupeReportMarkdown = (() => {
       used += need;
       for (const x of chain) shown.add(x.node.id);
     }
-    const missed = { count: 0, tiers: new Map(), unanalysed: 0 };
+    const missed = { count: 0, tiers: new Map(), unanalysed: 0, detail: 0 };
     const countIn = (n) => {
       let k = 1;
       missed.count++;
       const t = tierOf(n);
       if (rankOf(t) >= RANK.medium) missed.tiers.set(t, (missed.tiers.get(t) || 0) + 1);
       else if (unanalysed(n)) missed.unanalysed++;
+      else if (detailGone(n)) missed.detail++;
       for (const c of n.children) k += countIn(c);
       return k;
     };
@@ -1203,6 +1264,7 @@ const LoupeReportMarkdown = (() => {
     if (missed.count) {
       const by = ['critical', 'high', 'medium'].filter(t => missed.tiers.get(t)).map(t => num(missed.tiers.get(t)) + ' ' + WORD[t]);
       if (missed.unanalysed) by.push(num(missed.unanalysed) + ' not analysed');
+      if (missed.detail) by.push(num(missed.detail) + ' whose detail the report did not keep');
       out.push('- ' + plural(missed.count, 'artifact') + ' not listed for want of space'
         + (by.length ? ' (' + by.join(', ') + ')' : ', none of them flagged') + readerOf(idx.reader).notListed);
     }
@@ -1444,6 +1506,7 @@ const LoupeReportMarkdown = (() => {
   // tools pull a report one piece at a time and write each piece the way
   // the Summary does). Not used by the page.
   const parts = Object.freeze({
+    coverage, detailGone,
     indexOf, evidencePath, flagged, firstScreen, outlineText, outlineLine, nodeItems, nodeHeader,
     nodeBlock, select, bodyText, fenceFor, num, plural, WHAT,
   });
