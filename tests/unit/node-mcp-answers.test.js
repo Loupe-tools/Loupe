@@ -534,3 +534,34 @@ test('what the report left out is part of what a search did not search, and of t
   const vbs = await text('loupe_indicators', { path: 'windows-scripts/example.vbs' });
   assert.doesNotMatch(vbs, /holds fewer/);
 });
+
+test('a certificate directory that points at no certificate table does not switch the overlay check off', { timeout: 300000 }, async () => {
+  const PB = require('../helpers/pe-builder.js');
+  let seed = 7;
+  const random = (n) => { const b = Buffer.alloc(n); for (let i = 0; i < n; i++) { seed = (seed * 1103515245 + 12345) >>> 0; b[i] = seed >>> 24; } return b; };
+  const blob = random(16384);
+  const overlayAt = PB.pe({ overlay: blob }).imageEnd;
+  const cases = {
+    'nocert.exe': PB.pe({ overlay: blob }).bytes,
+    // Into the headers; exactly the overlay (random bytes, no
+    // WIN_CERTIFICATE); from inside the last section into the overlay.
+    'certbefore.exe': PB.pe({ overlay: blob, cert: random(8), certAt: 0x100 }).bytes,
+    'certexact.exe': PB.pe({ cert: blob }).bytes,
+    'certoverlap.exe': PB.pe({ overlay: blob, cert: random(0x200), certAt: overlayAt - 0x100 }).bytes,
+  };
+  for (const [name, bytes] of Object.entries(cases)) {
+    const t = await madeText('loupe_artifact', name, bytes, { id: '/', max_chars: 60000 });
+    assert.match(t, /^### (MEDIUM|HIGH|CRITICAL) · /m, name + ': ' + t.slice(0, 600));
+    assert.match(t, /`High-entropy overlay \[T1027\.002\]`/, name);
+    if (name !== 'nocert.exe') assert.match(t, /`The certificate directory points at something that is not a certificate table`/, name);
+    assert.doesNotMatch(t, /Authenticode signature \(PKCS#7\)|Post-signature/, name);
+    // The same bytes are one file inside, not two.
+    const rows = (t.match(/^\| `\[overlay[^`]*\]` \| `overlay` \| `0x[0-9a-f]+` \| \d+ \|/gm) || []).map(r => r.replace(/`\[overlay[^`]*\]`/, ''));
+    assert.equal(new Set(rows).size, rows.length, name + ': ' + rows.join('\n'));
+  }
+  // A signature where one belongs is still one.
+  const signed = PB.pe({ overlay: Buffer.alloc(0), cert: PB.winCert(PB.signedData(2000, 3)) }).bytes;
+  const s = await madeText('loupe_artifact', 'signed.exe', signed, { id: '/', max_chars: 60000 });
+  assert.doesNotMatch(s, /not a certificate table|High-entropy overlay/);
+  assert.match(s, /Authenticode signature \(PKCS#7\)/);
+});

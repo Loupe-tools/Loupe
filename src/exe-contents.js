@@ -1219,6 +1219,20 @@ const ExeContents = (() => {
         }
       }
     }
+    // Two readings that the regions cut to the same bytes (a place in
+    // doubt inside the image, whose readings both reach past it from the
+    // image's end) are one piece: listed once.
+    {
+      const seenRange = new Set();
+      let w = 0;
+      for (const p of pieces) {
+        const k = p.s + ':' + p.e;
+        if (p.certLabel && seenRange.has(k)) continue;
+        if (p.certLabel) seenRange.add(k);
+        pieces[w++] = p;
+      }
+      pieces.length = w;
+    }
     const keep = [];
     // Where the run of one byte that ends at `e` starts, found once per
     // end (the certificate table's readings share theirs).

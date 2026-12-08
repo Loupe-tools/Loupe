@@ -2514,6 +2514,35 @@ class PeRenderer {
    * Shared by render() (for the overlay drill-down card) and
    * analyzeForSecurity() (for risk escalation + SHA-256 metadata).
    */
+  // Whether the certificate directory points at a certificate table: at
+  // or after the end of the last section's raw data (`oStart`), inside
+  // the file, its first entry a WIN_CERTIFICATE (length, revision, type)
+  // holding PKCS#7 SignedData. null when there is no directory, { bad }
+  // saying what is wrong, else {}.
+  _certTableAt(pe, bytes, oStart) {
+    const dd = pe && pe.dataDirectories ? pe.dataDirectories[4] : null;
+    if (!dd || !(dd.rva > 0) || !(dd.size > 0)) return null;
+    const at = dd.rva >>> 0;
+    if (at < oStart) return { bad: 'it points inside the program, before the end of its last section' };
+    if (at + dd.size > bytes.length) return { bad: 'it runs past the end of the file' };
+    const len = dd.size >= 8 ? this._u32(bytes, at) : 0;
+    const rev = dd.size >= 8 ? this._u16(bytes, at + 4) : 0;
+    const type = dd.size >= 8 ? this._u16(bytes, at + 6) : 0;
+    if (len < 8 || len > dd.size || (rev !== 0x0100 && rev !== 0x0200) || type !== 0x0002) {
+      return { bad: 'its first entry does not read as a WIN_CERTIFICATE holding a PKCS#7 signature' };
+    }
+    // DER: a SEQUENCE, then the signedData OID (1.2.840.113549.1.7.2).
+    let p = at + 8;
+    const end = at + len;
+    if (p + 2 > end || bytes[p] !== 0x30) return { bad: 'its first entry holds no PKCS#7 signature' };
+    const l = bytes[p + 1];
+    p += 2 + (l & 0x80 ? (l & 0x7f) : 0);
+    const OID = [0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02];
+    if ((l & 0x80 && ((l & 0x7f) === 0 || (l & 0x7f) > 4)) || p + OID.length > end) return { bad: 'its first entry holds no PKCS#7 signature' };
+    for (let i = 0; i < OID.length; i++) if (bytes[p + i] !== OID[i]) return { bad: 'its first entry holds no PKCS#7 signature' };
+    return {};
+  }
+
   _computeOverlayStart(pe) {
     if (!pe || !Array.isArray(pe.sections) || pe.sections.length === 0) return 0;
     let end = 0;
@@ -4148,7 +4177,20 @@ class PeRenderer {
           const overlayMagic = BinaryOverlay.sniffMagic(overlayBytes.subarray(0, 32));
 
           const certDD = pe.dataDirectories[4];
-          const certStart = (certDD && certDD.rva > 0 && certDD.size > 0) ? certDD.rva : 0;
+          // A certificate table counts only where one can be
+          // (`_certTableAt`); a directory that points elsewhere is said,
+          // and the overlay is judged as if there were none.
+          const certAt = this._certTableAt(pe, bytes, oStart);
+          if (certAt && certAt.bad) {
+            pushIOC(findings, {
+              type: IOC.PATTERN,
+              value: 'The certificate directory points at something that is not a certificate table',
+              severity: 'medium',
+              note: certAt.bad + ' (offset ' + certDD.rva + ', ' + certDD.size + ' bytes): its bytes are judged as overlay',
+              _noDomainSibling: true,
+            });
+          }
+          const certStart = certAt && !certAt.bad ? certDD.rva : 0;
           const certEnd = certStart ? (certStart + certDD.size) : 0;
           const overlayIsJustAuthenticode = certStart > 0 && oStart === certStart && bytes.length === certEnd;
           const overlayHasPostSignTail = certStart > 0 && bytes.length > certEnd && oStart <= certEnd;
