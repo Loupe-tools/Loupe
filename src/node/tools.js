@@ -162,13 +162,19 @@ const LoupeTools = (() => {
     }
 
     // What the report's own counts say it left out of the indicators of
-    // `id` (and what it holds, when `deep`): rows it cut, indicators past
-    // the sweep's cap, files inside it does not hold or kept no detail of.
-    // '' when nothing.
+    // `id` (and what it holds, when `deep`): files not analysed (they have
+    // none listed), rows it cut, indicators past the sweep's cap, files
+    // inside it does not hold or kept no detail of. '' when nothing.
     function fewerIndicators(report, id, deep) {
       const cov = V.coverage(report, id, deep);
       const sum = (list) => list.reduce((a, x) => a + x.n, 0);
       const out = [];
+      if (cov.unread.length) {
+        const self = cov.unread.length === 1 && cov.unread[0].id === id;
+        out.push(self ? 'it was not analysed, so none of its own are listed'
+          : num(cov.unread.length) + ' file' + (cov.unread.length === 1 ? '' : 's') + ' not analysed (' + cov.unread.slice(0, 3).map(x => code(x.id, { max: 100 })).join(', ')
+            + (cov.unread.length > 3 ? ' and ' + num(cov.unread.length - 3) + ' more' : '') + ')');
+      }
       if (cov.rows.indicators.length) out.push(num(sum(cov.rows.indicators)) + ' indicator row' + (sum(cov.rows.indicators) === 1 ? '' : 's') + ' it cut');
       if (cov.rows.sweep.length) out.push(num(sum(cov.rows.sweep)) + ' found past the indicator sweep\'s cap and not kept');
       if (cov.notHeld.length) out.push(num(sum(cov.notHeld)) + ' file' + (sum(cov.notHeld) === 1 ? '' : 's') + ' inside it does not hold');
@@ -308,7 +314,7 @@ const LoupeTools = (() => {
               + (counts.size ? ' (' + Array.from(counts).sort((a, b) => (b[1] - a[1]) || (a[0] < b[0] ? -1 : 1)).map(([t, k]) => plain(t) + ' ' + num(k)).join(', ') + ')' : '')
               + (nice ? ', and ' + num(nice) + ' nicelisted' : '')
               + (top.length ? '. First: ' + top.map(e => e.severity + ' ' + plain(e.type) + ' ' + code(e.value, { max: 100 })).join('; ') : '') + '.'
-              + (fewer ? ' The report holds fewer than were found: ' + fewer + '.' : ''));
+              + (fewer ? ' The report may hold fewer than there are: ' + fewer + '.' : ''));
           }
           // The text bodies get a share of the room; the tree what is left,
           // then the list gives back what the tree did not use.
@@ -517,7 +523,10 @@ const LoupeTools = (() => {
               + (counts.size ? 'Here there are: ' + Array.from(counts).sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([t, k]) => plain(t) + ' ' + num(k)).join(', ') + '.' : 'There are no indicators here.');
           }
           const pre = head(ent, notes) + (r.note ? r.note + '\n\n' : '');
-          let room = (args.max_chars || 16000) - pre.length - 700 - notType.length;
+          // What the count does not cover goes with the count, before the rows.
+          const fewer = fewerIndicators(report, r.id, deep);
+          const fewerLine = fewer ? '**The report may hold fewer than there are:** ' + fewer + '.' : '';
+          let room = (args.max_chars || 16000) - pre.length - 700 - notType.length - fewerLine.length;
           const out = [pre];
           const title = '**Indicators** of ' + code(r.id) + (deep ? ' and what it holds' : ' and its own parts, not the files inside it') + ': ' + num(total);
           const blocks = [];
@@ -558,6 +567,7 @@ const LoupeTools = (() => {
             if (shown) blocks.push(lines.join('\n'));
           }
           out.push(title + (shown ? ', showing ' + num(offset + 1) + '–' + num(offset + shown) : '') + '.');
+          if (fewerLine) out.push(fewerLine);
           if (!shown) out.push(total ? (offset >= total ? 'Nothing at this offset.' : 'The first row does not fit in max_chars.') : 'None.');
           out.push(...blocks);
           list = list.slice(0, shown);
@@ -570,8 +580,6 @@ const LoupeTools = (() => {
           if (other) left.push(num(other) + ' of other types');
           if (left.length) out.push('**Left out:** ' + left.join('; ') + '.');
           if (list.some(e => e.type === 'SHA-256')) out.push('A SHA-256 row is a file\'s hash: its severity is that file\'s verdict.');
-          const fewer = fewerIndicators(report, r.id, deep);
-          if (fewer) out.push('**The report holds fewer than were found:** ' + fewer + '.');
           if (notType) out.push(notType);
           return out.join('\n\n') + '\n';
         },

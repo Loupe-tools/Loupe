@@ -147,6 +147,7 @@ const LoupeViews = (() => {
         + 'indicator or finding of theirs is here: under ' + few(cov.notHeld, x => code(x.id) + ' (' + num(x.n) + ')'));
     }
     if (cov.scan.length) parts.push(few(cov.scan, x => code(x.id) + ': ' + x.why) + ', so files past it were not analysed');
+    if (cov.unread.length) parts.push(plural(cov.unread.length, 'file') + ' not analysed, so nothing of theirs but the name is here: ' + few(cov.unread, x => code(x.id)));
     if (cov.detail.length) {
       parts.push(plural(cov.detail.length, 'file') + ' whose detail the report did not keep (only its verdict): ' + few(cov.detail, x => code(x.id)));
     }
@@ -162,11 +163,10 @@ const LoupeViews = (() => {
       if (cov.dropped.length) {
         parts.push(plural(sum(cov.dropped), 'more text body', 'more text bodies') + ' the report left out: in ' + few(cov.dropped, x => code(x.id) + ' (' + num(x.n) + ')'));
       }
-      if (cov.none.length) {
-        const skipped = cov.none.filter(x => x.status === 'skipped' || x.status === 'pending').length;
-        parts.push(plural(cov.none.length, 'file') + ' whose text is not held here (no text body: a binary\'s strings, a '
-          + 'document\'s displayed text, a large member\'s text)' + (skipped ? ', ' + num(skipped) + ' of them not analysed' : '')
-          + ': ' + few(cov.none, x => code(x.id)));
+      const none = cov.none.filter(x => x.status !== 'skipped' && x.status !== 'pending');
+      if (none.length) {
+        parts.push(plural(none.length, 'file') + ' whose text is not held here (no text body: a binary\'s strings, a '
+          + 'document\'s displayed text, a large member\'s text): ' + few(none, x => code(x.id)));
       }
     }
     if (w.values) {

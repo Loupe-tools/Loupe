@@ -580,12 +580,25 @@ test('what the report left out is part of what a search did not search, and of t
   const v = await madeText('loupe_search', 'urls.txt', urls, { query: 'h0850.example', in: 'values' });
   assert.match(v, /\*\*Not searched:\*\* .*(indicator rows? the report cut|past the indicator sweep's cap)/);
   const ind = await madeText('loupe_indicators', 'urls.txt', urls, { limit: 1, max_chars: 2000 });
-  assert.match(ind, /\*\*The report holds fewer than were found:\*\* .*(indicator rows? it cut|past the indicator sweep's cap)/);
+  assert.match(ind, /\*\*The report may hold fewer than there are:\*\* .*(indicator rows? it cut|past the indicator sweep's cap)/);
   const open = await madeText('loupe_open', 'urls.txt', urls);
-  assert.match(open, /\*\*Indicators:\*\* .*The report holds fewer than were found: /);
+  assert.match(open, /\*\*Indicators:\*\* .*The report may hold fewer than there are: /);
   // A file whose report cut nothing says nothing of the kind.
   const vbs = await text('loupe_indicators', { path: 'windows-scripts/example.vbs' });
-  assert.doesNotMatch(vbs, /holds fewer/);
+  assert.doesNotMatch(vbs, /fewer than there are/);
+  // Files inside not analysed (an encrypted member holding a URL, a plain
+  // one beside it): the indicator counts say so, as the search does.
+  const ZD = require('../helpers/zip-damage.js');
+  const enc = ZD.zip([['secretnote.txt', 'encrypted http://hidden.example/x', { store: true, flags: 1 }], ['plain.txt', 'see http://plain.example/y\n']]);
+  const ei = await madeText('loupe_indicators', 'enc.zip', enc);
+  assert.match(ei, /\*\*The report may hold fewer than there are:\*\* 2 files not analysed \(`\/secretnote\.txt`, `\/plain\.txt`\)/);
+  const eo = await madeText('loupe_open', 'enc.zip', enc);
+  assert.match(eo, /\*\*Indicators:\*\* 1 [^\n]*The report may hold fewer than there are: 2 files not analysed/);
+  const es = await madeText('loupe_search', 'enc.zip', enc, { query: 'http' });
+  assert.match(es, /\*\*Not searched:\*\* 2 files not analysed, so nothing of theirs but the name is here: `\/secretnote\.txt`, `\/plain\.txt`/);
+  // One member's own indicators, when it was not analysed.
+  const em = await madeText('loupe_indicators', 'enc.zip', enc, { id: '/secretnote.txt' });
+  assert.match(em, /it was not analysed, so none of its own are listed/);
 });
 
 test('a certificate directory that points at no certificate table does not switch the overlay check off', { timeout: 300000 }, async () => {
