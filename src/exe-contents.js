@@ -406,24 +406,20 @@ const ExeContents = (() => {
     const end = p + hdr + len;
     return end <= limit ? { hdr, end } : null;
   }
-  // OBJECT IDENTIFIER 1.2.840.113549.1.7.2 (PKCS #7 SignedData).
-  const SIGNED_DATA = [0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02];
 
   // The Certificate Table, walked from its start, with no look at what
   // its bytes hold. At each place the walk reaches, eight bytes:
   //   • A length that fits (at least 8, inside the table) and a revision
   //     (1.0 or 2.0) and type (1 to 4) that read: an entry's header
   //     (`headers`). Its body is the Authenticode signature (`cuts`) when
-  //     it is the first entry, of type PKCS_SIGNED_DATA, Loupe's own
-  //     Authenticode reader got its certificates out of it
-  //     (`pe.certificates`, pe-renderer.js; the signature facts show
-  //     them), and it is a DER SEQUENCE that starts with the SignedData
-  //     OID, taken to its own DER length; bytes of the entry after that
-  //     length are no signature (`stuffed`) unless they are zeros. A shape
-  //     that reads as SignedData is no signature until the reader has read
-  //     one from it, and the reader reads no other entry. Any other body
-  //     is listed from its own first byte (`unsigned`). The walk goes on
-  //     after the entry.
+  //     the PE analyser reads one there (PeRenderer._certTableAt `sig`:
+  //     the first entry, PKCS_SIGNED_DATA whatever its revision, a DER
+  //     SEQUENCE that starts with the SignedData OID, the certificates
+  //     Loupe's Authenticode reader got out of it), taken to its own DER
+  //     length; bytes of the entry after that length are no signature
+  //     (`stuffed`) unless they are zeros. The verdict judges the same
+  //     bytes as overlay. Any other body is listed from its own first
+  //     byte (`unsigned`). The walk goes on after the entry.
   //   • Anything else: the place is in doubt. The eight bytes may be an
   //     entry's header whose fields do not read, or the first bytes of
   //     data written after the entries, and both readings are listed:
@@ -461,11 +457,15 @@ const ExeContents = (() => {
     // delimit is one whatever its fields say (a shell, an X509 entry, a
     // signature whose revision is 0): what it holds is listed from its
     // own first byte.
+    // The signature is the one the PE analyser reads (`at.sig`): the
+    // verdict and this listing give the same reading of the table.
+    let sigRange = null;
     if (typeof PeRenderer !== 'undefined' && PeRenderer.prototype._certTableAt) {
       const P = PeRenderer.prototype;
       const oStart = P._computeOverlayStart(pe);
       const at = P._certTableAt(pe, bytes, oStart);
       if (!at) return out;
+      if (!at.bad) sigRange = at.sig;
       if (at.bad) {
         const s0 = dd.rva >>> 0;
         if (s0 < oStart || s0 + (dd.size >>> 0) > bytes.length || s0 + 8 > bytes.length) return out;
@@ -475,7 +475,6 @@ const ExeContents = (() => {
     }
     const start = dd.rva >>> 0;
     const limit = Math.min(bytes.length, start + (dd.size >>> 0));
-    const read = Array.isArray(pe.certificates) && pe.certificates.length > 0;
     let p = start, doubt = 0;
     for (let n = 0; ; n++) {
       if (p + 8 > limit) {
@@ -485,7 +484,7 @@ const ExeContents = (() => {
       const len = u32le(bytes, p);
       const rev = u16le(bytes, p + 4), type = u16le(bytes, p + 6);
       const body = p + 8;
-      const reads = (rev === 0x0100 || rev === 0x0200) && type >= 1 && type <= 4;
+      const reads = ((rev === 0x0100 || rev === 0x0200) && type >= 1 && type <= 4) || (!!sigRange && p === sigRange[0]);
       const fits = len >= 8 && p + len <= limit;
       if (n >= CERT_ENTRIES_MAX) {
         out.capped = n;
@@ -506,16 +505,13 @@ const ExeContents = (() => {
           break;
         }
       }
-      const end = p + len;
       const next = Math.min(limit, p + ((len + 7) & ~7));
-      const signed = reads && p === start && read && type === 2;
-      const der = signed && len > 8 && bytes[body] === 0x30 ? derAt(bytes, body, end) : null;
-      if (!der || !SIGNED_DATA.every((v, i) => bytes[body + der.hdr + i] === v)) {
+      if (!(sigRange && p === sigRange[0])) {
         out.headers.push([p, body]);
         if (next > body) out.unsigned.push([body, next]);
-      } else if (der.end < next && !allZero(bytes, der.end, next)) {
-        out.cuts.push([p, der.end]);
-        out.stuffed.push([der.end, next]);
+      } else if (sigRange[1] < next) {
+        out.cuts.push([p, sigRange[1]]);
+        out.stuffed.push([sigRange[1], next]);
       } else {
         out.cuts.push([p, next]);
       }
@@ -1241,7 +1237,10 @@ const ExeContents = (() => {
     }
     // Two readings that the regions cut to the same bytes (a place in
     // doubt inside the image, whose readings both reach past it from the
-    // image's end) are one piece: listed once.
+    // image's end) are one piece: listed once. Readings that only overlap
+    // stay two: a file written at the place in doubt starts at one of
+    // them, and listed from the other it would start eight bytes off (a
+    // program would no longer read as one).
     {
       const seenRange = new Set();
       let w = 0;

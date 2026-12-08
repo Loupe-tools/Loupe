@@ -632,10 +632,16 @@ test('a certificate directory that points at no certificate table does not switc
     assert.equal(new Set(rows).size, rows.length, name + ': ' + rows.join('\n'));
   }
   // A signature where one belongs is still one.
-  const signed = PB.pe({ overlay: Buffer.alloc(0), cert: PB.winCert(PB.signedData(2000, 3)) }).bytes;
+  const signed = PB.pe({ overlay: Buffer.alloc(0), cert: PB.winCert(PB.realSignature()) }).bytes;
   const s = await madeText('loupe_artifact', 'signed.exe', signed, { id: '/', max_chars: 60000 });
   assert.doesNotMatch(s, /not a certificate table|High-entropy overlay/);
   assert.match(s, /Authenticode signature \(PKCS#7\)/);
+  // The shape of one that Loupe's Authenticode reader reads no
+  // certificate from is none, for the verdict as for the listing.
+  const shell = PB.pe({ overlay: Buffer.alloc(0), cert: PB.winCert(PB.signedData(2000, 3)) }).bytes;
+  const sh = await madeText('loupe_artifact', 'shell.exe', shell, { id: '/', max_chars: 60000 });
+  assert.match(sh, /`The certificate directory points at something that is not a certificate table`/);
+  assert.doesNotMatch(sh, /Authenticode signature \(PKCS#7\)/);
 });
 
 test('a folder entry whose name is not UTF-8 says it cannot be opened by the name shown', { timeout: 120000 }, async () => {
