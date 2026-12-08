@@ -569,7 +569,7 @@ test('eml: a hundred thousand attachments: 2,000 listed, MAX_ENTRIES parts read 
 
 test('eml: an attachment past the listing caps is still rated by its name', () => {
   const ctx = emlCtx();
-  for (const [n, kind] of [[2_000, 'files'], [2_000, 'tnef'], [10_000, 'parts']]) {
+  for (const [n, kind] of [[2_000, 'files'], [2_000, 'tnef'], [10_000, 'parts'], [10_000, 'nested']]) {
     const r = run(ctx, `(() => { const e = new EmlRenderer()._parse(new TextDecoder().decode(buf));
       return { listed: e.attachments.length, risky: e.riskyNotListed, read: e.read, limits: EmlRenderer.readLimits(e) }; })()`,
       { buf: new Uint8Array(B.emlCapThenProgram(n, 'update.exe', kind)) });

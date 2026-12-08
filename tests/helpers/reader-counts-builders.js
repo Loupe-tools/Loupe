@@ -237,15 +237,18 @@ function emlBigAttachments(n, each) {
 // `n` text attachments, then one named `last` (a program): the name that
 // rates the message is past the attachments listed. `tnef`: the `n` are
 // winmail.dat containers. `parts`: `n` parts with no name at all (past
-// the parts read in full).
+// the parts read in full); `nested`: the same, and the program inside a
+// multipart part of its own.
 function emlCapThenProgram(n, last, kind) {
   const out = [EH + 'MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="B"\r\n\r\n'];
   for (let i = 0; i < n; i++) {
-    if (kind === 'parts') out.push(`--B\r\nContent-Type: text/plain\r\n\r\npart ${i}\r\n`);
+    if (kind === 'parts' || kind === 'nested') out.push(`--B\r\nContent-Type: text/plain\r\n\r\npart ${i}\r\n`);
     else if (kind === 'tnef') out.push(`--B\r\nContent-Type: application/ms-tnef; name="winmail.dat"\r\nContent-Disposition: attachment; filename="winmail.dat"\r\nContent-Transfer-Encoding: base64\r\n\r\neJ8+IgAA\r\n`);
     else out.push(`--B\r\nContent-Type: text/plain; name="f${i}.txt"\r\nContent-Disposition: attachment; filename="f${i}.txt"\r\n\r\nnote ${i}\r\n`);
   }
-  out.push(`--B\r\nContent-Type: application/octet-stream; name="${last}"\r\nContent-Disposition: attachment; filename="${last}"\r\nContent-Transfer-Encoding: base64\r\n\r\nTVqQAAMAAAAEAAAA\r\n`);
+  const prog = `Content-Type: application/octet-stream; name="${last}"\r\nContent-Disposition: attachment; filename="${last}"\r\nContent-Transfer-Encoding: base64\r\n\r\nTVqQAAMAAAAEAAAA\r\n`;
+  if (kind === 'nested') out.push(`--B\r\nContent-Type: multipart/mixed; boundary="N"\r\n\r\n--N\r\n${prog}--N--\r\n`);
+  else out.push(`--B\r\n${prog}`);
   out.push('--B--\r\n');
   return Buffer.from(out.join(''), 'utf8');
 }

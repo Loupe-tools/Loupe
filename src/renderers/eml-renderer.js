@@ -779,10 +779,10 @@ class EmlRenderer {
   // EML_MAX_MEMBERS (each is a file inside for the contents scan and a
   // row of the view; past it they are counted) and decoded while the
   // bytes decoded stay within INNER_MAX_BYTES (past it one is listed, not
-  // decoded). A part past MAX_ENTRIES is read for its headers only, when
-  // they can name a file or a nested body: nothing is decoded or listed,
-  // but an attachment's name is still checked (_notListed), so neither
-  // cap lowers the verdict. `email.read` counts what was not read.
+  // decoded). A part past MAX_ENTRIES is read for its headers only: a
+  // nested body is opened, a file it names is counted and checked by its
+  // name (_notListed), nothing is decoded or listed, so neither cap lowers
+  // the verdict. `email.read` counts what was not read.
   _parseMultipart(body, boundary, email, parentHeaders, depth) {
     const read = email.read;
     if (depth > PARSER_LIMITS.MAX_DEPTH) { read.deep++; return; }
@@ -805,7 +805,20 @@ class EmlRenderer {
       if (sepIdx < 0) continue;
 
       const partHeaderBlock = part.substring(0, sepIdx);
-      if (!full && !/name|boundary/i.test(partHeaderBlock)) continue;
+      // Past MAX_ENTRIES parts: a nested multipart body is opened, and a
+      // part whose headers name a file is counted and checked by that name
+      // (_notListed); nothing else is read. (Its headers are not parsed one
+      // by one: a hundred thousand parts cost a regular expression each.)
+      if (!full) {
+        if (/boundary/i.test(partHeaderBlock)) {
+          const h = this._parseHeaders(partHeaderBlock);
+          const sb = this._getBoundary(h['content-type'] || '');
+          if (sb) { this._parseMultipart(part.substring(sepIdx + 2), sb, email, h, depth + 1); continue; }
+        }
+        const name = /name/i.test(partHeaderBlock) ? this._extractFilename(partHeaderBlock) : null;
+        if (name) this._notListed(email, name);
+        continue;
+      }
       const partBody = part.substring(sepIdx + 2);
       const partHeaders = this._parseHeaders(partHeaderBlock);
 
@@ -826,7 +839,7 @@ class EmlRenderer {
       const ctRaw = partHeaders['content-type'] || '';
       const fnGuess = this._extractFilename(cd) || this._extractFilename(ctRaw) || '';
       if (pct.includes('ms-tnef') || /winmail\.dat/i.test(fnGuess) || /^(?=(.*?name=))\1.*winmail/im.test(ctRaw)) {
-        if (!full || email.attachments.length >= PARSER_LIMITS.EML_MAX_MEMBERS) { this._notListed(email, fnGuess || 'winmail.dat'); continue; }
+        if (email.attachments.length >= PARSER_LIMITS.EML_MAX_MEMBERS) { this._notListed(email, fnGuess || 'winmail.dat'); continue; }
         const decoded = this._decodeWithin(partBody, cte, read);
         if (!decoded) { email.attachments.push({ filename: fnGuess || 'winmail.dat', size: 0, data: null, notDecoded: true }); continue; }
         const innerNames = this._extractTnefInnerNames(decoded);
@@ -843,18 +856,13 @@ class EmlRenderer {
       // Attachment
       if (cd.toLowerCase().includes('attachment') || (cd.toLowerCase().includes('filename'))) {
         const fn = this._extractFilename(cd) || this._extractFilename(partHeaders['content-type'] || '') || 'attachment';
-        if (!full || email.attachments.length >= PARSER_LIMITS.EML_MAX_MEMBERS) { this._notListed(email, fn); continue; }
+        if (email.attachments.length >= PARSER_LIMITS.EML_MAX_MEMBERS) { this._notListed(email, fn); continue; }
         const decoded = this._decodeWithin(partBody, cte, read);
         email.attachments.push(decoded ? { filename: fn, size: decoded.length, data: decoded } : { filename: fn, size: 0, data: null, notDecoded: true });
         continue;
       }
 
-      // Inline content (past MAX_ENTRIES parts, a body is not read; a
-      // part that is not text is an attachment, checked by its name)
-      if (!full) {
-        if (!pct.includes('text/')) this._notListed(email, this._extractFilename(cd) || this._extractFilename(partHeaders['content-type'] || '') || 'inline-content');
-        continue;
-      }
+      // Inline content
       if (pct.includes('text/html') && !email.bodyHtml) {
         email.bodyHtml = this._decodeBody(partBody, cte);
       } else if (pct.includes('text/plain') && !email.bodyText) {
