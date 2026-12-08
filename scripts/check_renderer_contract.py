@@ -83,6 +83,7 @@ HELPER_FILES = {
     'go-binary.js',        # a Go program's build info in a PE, ELF or Mach-O
     'go-view.js',          # the Go cards of the binary views
     'exe-contents-view.js',# the "Files inside" card of the binary views
+    'exe-wrappers-view.js',# the wrapper card of the binary views
     'sevenz-members.js',   # a 7z archive's files out of their folders
 }
 

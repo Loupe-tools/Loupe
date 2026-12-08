@@ -685,7 +685,10 @@ extendApp({
     const decode = async () => {
       if (!workers) return;
       try {
-        const out = await wm.runEncoded(buffer.slice(0), text, {
+        // A program over its size limit: the bounded slice it was read
+        // from, not a copy of the file.
+        const cr0 = ctx.currentResult || {};
+        const out = await wm.runEncoded((cr0.boundedBuffer || buffer).slice(0), text, {
           fileType: ext,
           formatTag: format || null,
           mimeAttachments: cf._mimeAttachments || null,

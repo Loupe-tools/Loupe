@@ -327,18 +327,9 @@ class PeRenderer {
   };
 
   // ── Known packer section names ───────────────────────────────────────────
-  static PACKER_SECTIONS = {
-    'UPX0': 'UPX Packer', 'UPX1': 'UPX Packer', 'UPX2': 'UPX Packer',
-    '.aspack': 'ASPack', '.adata': 'ASPack', 'ASPack': 'ASPack',
-    '.nsp0': 'NsPack', '.nsp1': 'NsPack', '.nsp2': 'NsPack',
-    '.themida': 'Themida', '.Themida': 'Themida',
-    '.vmp0': 'VMProtect', '.vmp1': 'VMProtect', '.vmp2': 'VMProtect',
-    '.petite': 'Petite', '.pec2': 'PECompact', 'PEC2': 'PECompact',
-    '.MPRESS1': 'MPRESS', '.MPRESS2': 'MPRESS',
-    '.enigma1': 'Enigma Protector', '.enigma2': 'Enigma Protector',
-    '.perplex': 'Perplex PE-Protector',
-    '.rmnet': 'Ramnit virus', '.rsrc1': 'Possibly packed/patched',
-  };
+  // The table lives with the wrapper identification (src/exe-wrappers.js),
+  // which checks more than a name before it says what packed a program.
+  static get PACKER_SECTIONS() { return typeof ExeWrappers !== 'undefined' ? ExeWrappers.SECTION_NAMES : {}; }
 
   // ── Data directory index names ───────────────────────────────────────────
   static DATA_DIR_NAMES = [
@@ -567,7 +558,7 @@ class PeRenderer {
         isExecutable: !!(chars & 0x20000000),
         isWritable: !!(chars & 0x80000000),
         isReadable: !!(chars & 0x40000000),
-        packerMatch: PeRenderer.PACKER_SECTIONS[name] || null,
+        packerMatch: (typeof ExeWrappers !== 'undefined' ? ExeWrappers.sectionLabel(name) : null) || null,
       });
     }
 
@@ -634,10 +625,11 @@ class PeRenderer {
       }
     } catch (_) { /* cert parsing is best-effort */ }
 
-    // ── Format heuristics: XLL / AutoHotkey / Go / Installer ─────────
+    // ── Format heuristics: XLL / AutoHotkey / Go ──────────────────────
     // Populated as flat fields on `pe` so Summary + YARA can read them
-    // without a nested namespace. All four are best-effort — parse
-    // failures never abort PE analysis.
+    // without a nested namespace. All are best-effort — parse failures
+    // never abort PE analysis. Which installer, packer or bundle it is:
+    // `_identifyWrappers` (src/exe-wrappers.js), from analyzeForSecurity.
     try { this._detectFormatHeuristics(bytes, pe); }
     catch (_) { /* heuristics are best-effort */ }
 
@@ -645,7 +637,7 @@ class PeRenderer {
   }
 
   // ═══════════════════════════════════════════════════════════════════════
-  //  Format heuristics — XLL / AutoHotkey / Go / Installer
+  //  Format heuristics — XLL / AutoHotkey / Go
   //  Each fills flat fields on `pe` consumed by render(), analyzeForSecurity()
   //  and the report (src/report-facts.js). Cheap scans only — no
   //  decompression, no full byte-walk beyond bounded windows.
@@ -704,13 +696,7 @@ class PeRenderer {
     // Every marker this pass looks for, found in one scan of the file.
     const AHK_MARKER = '>AUTOHOTKEY SCRIPT<';
     const buildInfoMagic = new Uint8Array([0xff, 0x20, 0x47, 0x6f, 0x20, 0x62, 0x75, 0x69, 0x6c, 0x64, 0x69, 0x6e, 0x66, 0x3a]);
-    const innoMagicA = [0x7a, 0x6c, 0x62, 0x1a];        // "zlb\x1A"
-    const innoMagicB = [0x69, 0x64, 0x73, 0x6b, 0x61, 0x33, 0x32, 0x1a]; // "idska32\x1A"
-    const [ahkIdx, goIdx, innoAIdx, innoBIdx, innoVerIdx, nsisExeheadIdx, nsisInstIdx, nsisLongMarkIdx] =
-      LoupeBytes.indexOfEach(bytes, [
-        AHK_MARKER, buildInfoMagic, innoMagicA, innoMagicB, 'Inno Setup Setup Data (',
-        'Nullsoft.NSIS.exehead', 'NullsoftInst', 'Nullsoft Install System',
-      ]);
+    const [ahkIdx, goIdx] = LoupeBytes.indexOfEach(bytes, [AHK_MARKER, buildInfoMagic]);
     if (ahkIdx >= 0) {
       pe.isAutoHotkey = true;
       pe.autoHotkeyOffset = ahkIdx;
@@ -766,42 +752,35 @@ class PeRenderer {
       }
     }
 
-    // ── Installer framework sniff (list-only) ──────────────────────
-    //   Inno Setup overlay starts with "zlb\x1A" (legacy) or
-    //   "idska32\x1A" (current). NSIS installers embed the magic
-    //   "NullsoftInst" in the firstheader near the end of the binary.
+    // Which installer it is: `_identifyWrappers`, by structure.
     pe.installerType = null;
     pe.installerVersion = null;
-    // Inno: either overlay magic, earliest wins.
-    const innoIdx = innoAIdx < 0 ? innoBIdx : (innoBIdx < 0 ? innoAIdx : Math.min(innoAIdx, innoBIdx));
-    if (innoIdx >= 0) {
-      pe.installerType = 'Inno Setup';
-      // Inno stubs also contain a human-readable version string like
-      // "Inno Setup Setup Data (5.5.0)" — grab if nearby.
-      const vIdx = innoVerIdx;
-      if (vIdx >= 0) {
-        const end = Math.min(bytes.length, vIdx + 80);
-        const str = this._str(bytes, vIdx, end - vIdx);
-        const m = str.match(/Inno Setup Setup Data \(([^)]+)\)/);
-        if (m) pe.installerVersion = m[1];
-      }
-    }
-    if (!pe.installerType) {
-      // NSIS: "Nullsoft Install System" ascii marker, or firstheader
-      // magic 0xDEADBEEF + "NullsoftInst" near file end. Misses are -1,
-      // not null, so the fallback is an explicit `< 0` check.
-      const nsisIdx = nsisExeheadIdx >= 0 ? nsisExeheadIdx : nsisInstIdx;
-      const nsisLongIdx = nsisLongMarkIdx;
+  }
 
-      if (nsisIdx >= 0 || nsisLongIdx >= 0) {
-        pe.installerType = 'NSIS';
-        if (nsisLongIdx >= 0) {
-          const end = Math.min(bytes.length, nsisLongIdx + 64);
-          const str = this._str(bytes, nsisLongIdx, end - nsisLongIdx);
-          const m = str.match(/Nullsoft Install System (v[0-9.]+)/);
-          if (m) pe.installerVersion = m[1];
-        }
-      }
+  // Which wrapper the program is (src/exe-wrappers.js): installers,
+  // self-extractors, packers, bundles, by where their structures sit. An
+  // NSIS or Inno Setup installer also sets `installerType` (the binary's
+  // class, as it always has; other kinds do not change how it rates).
+  _identifyWrappers(bytes, pe) {
+    pe.wrappers = [];
+    if (typeof ExeWrappers === 'undefined') return;
+    const o = this._computeOverlayStart(pe);
+    const app = (typeof window !== 'undefined' && window.app) || null;
+    try {
+      pe.wrappers = ExeWrappers.identify(bytes, pe, 'pe', {
+        overlay: o > 0 && o < bytes.length ? [o, bytes.length] : null,
+        decodeBudget: (app && app._decodeBudget) || null,
+      });
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw e;
+      // ExeContents.apply identifies again, and says so if it fails.
+      pe.wrappers = null;
+      return;
+    }
+    const inst = pe.wrappers.find(w => w.kind === 'nsis' || w.kind === 'inno');
+    if (inst) {
+      pe.installerType = inst.kind === 'nsis' ? 'NSIS' : 'Inno Setup';
+      pe.installerVersion = inst.version || null;
     }
   }
 
@@ -2057,7 +2036,9 @@ class PeRenderer {
       // pe.versionInfo values out of the IOC-extractor corpus without
       // re-parsing the file.
       this._lastPe = pe;
-
+      // Which installer it is was read by analyzeForSecurity.
+      const seen = this._findings && this._findings.peInfo;
+      if (seen) { pe.installerType = seen.installerType || null; pe.installerVersion = seen.installerVersion || null; }
 
       // ── Banner ─────────────────────────────────────────────────────
       const banner = document.createElement('div');
@@ -2097,7 +2078,7 @@ class PeRenderer {
         }
         if (pe.installerType) {
           const v = pe.installerVersion ? ` ${this._esc(pe.installerVersion)}` : '';
-          parts.push(`<div>📦 <strong>${this._esc(pe.installerType)}${v} installer</strong> — payload archive embedded as PE overlay (list-only)</div>`);
+          parts.push(`<div>📦 <strong>${this._esc(pe.installerType)}${v} installer</strong> — its payload is not unpacked (the wrapper card says where it is)</div>`);
         }
         if (pe.isGoBinary) {
           const bits = GoView.badge(pe.goBuildInfo).map(b => `<span class="doc-meta-tag">${this._esc(b)}</span>`);
@@ -2346,6 +2327,15 @@ class PeRenderer {
           for (const c of AutoItView.sections(au, this, { members: auMembers })) wrap.appendChild(c);
         }
       }
+
+      // ── Which wrapper it is (src/renderers/exe-wrappers-view.js) ──
+      try {
+        const info = this._findings && this._findings.exeInfo;
+        if (info && typeof ExeWrappersView !== 'undefined') {
+          const card = ExeWrappersView.section(info.wrappers, this);
+          if (card) wrap.appendChild(card);
+        }
+      } catch (_) { /* the card shows the analysis; the report says the same */ }
 
       // ── What it carries in its resources and overlay ───────────────
       // (src/exe-contents.js, src/renderers/exe-contents-view.js)
@@ -3638,6 +3628,7 @@ class PeRenderer {
     try {
       const pe = this._parse(bytes);
       findings.peInfo = pe;
+      this._identifyWrappers(bytes, pe);
       // Sections (and the signature) past the end of the file: a program
       // cut short.
       {
@@ -4166,11 +4157,9 @@ class PeRenderer {
       }
 
       if (pe.installerType) {
+        // (What its payload is and that it was not unpacked: the wrapper
+        // facts and their "analysis incomplete" row, src/exe-contents.js.)
         findings.metadata['Installer'] = pe.installerType + (pe.installerVersion ? ' ' + pe.installerVersion : '');
-        // Installers are benign-looking wrappers around a payload archive we
-        // cannot inspect without unpacking. Surface as an info-level issue so
-        // the analyst knows further triage (outside Loupe) is warranted.
-        issues.push(`${pe.installerType} installer — embeds a payload archive as a PE overlay that Loupe does not unpack; triage the extracted setup script/contents separately`);
       }
 
       if (pe.isGoBinary) {
@@ -4274,13 +4263,18 @@ class PeRenderer {
             const large = overlayPct > 10;
             const highEntropy = overlayEntropy > 7.2;
             const unrecognised = !overlayMagic;
+            // A wrapper whose payload starts there (an installer's data, a
+            // self-extractor's archive) explains what the bytes are; how
+            // the overlay rates stays as it is.
+            const explained = (pe.wrappers || []).find(w => w.payload && w.family !== 'toolchain' && w.payload.offset >= oStart && w.payload.offset < oStart + 4096);
             if (large && highEntropy && unrecognised) {
-              _bumpRisk(`Large high-entropy overlay (${overlaySize.toLocaleString()} B, ${overlayPct.toFixed(1)}% of file, entropy ${overlayEntropy.toFixed(2)}) with no recognised container magic — likely packed / encrypted payload`, 2, 'high', 'overlay');
+              const what = explained ? `the ${explained.label}'s payload${explained.payload.method ? ' (' + explained.payload.method + ')' : ''}, not unpacked` : 'no recognised container magic — likely packed / encrypted payload';
+              _bumpRisk(`Large high-entropy overlay (${overlaySize.toLocaleString()} B, ${overlayPct.toFixed(1)}% of file, entropy ${overlayEntropy.toFixed(2)}): ${what}`, 2, 'high', 'overlay');
               pushIOC(findings, {
                 type: IOC.PATTERN,
                 value: `High-entropy overlay [T1027.002]`,
                 severity: 'high',
-                note: `Appended payload: ${overlaySize.toLocaleString()} B (${overlayPct.toFixed(1)}%), entropy ${overlayEntropy.toFixed(2)}, no recognised magic`,
+                note: `Appended payload: ${overlaySize.toLocaleString()} B (${overlayPct.toFixed(1)}%), entropy ${overlayEntropy.toFixed(2)}, ${explained ? 'the ' + explained.label + '\'s payload' : 'no recognised magic'}`,
                 _noDomainSibling: true,
               });
             } else if (overlayMagic) {
@@ -4645,6 +4639,7 @@ class PeRenderer {
         format: 'pe', pe,
         overlay: oStart > 0 && oStart < bytes.length ? [oStart, bytes.length] : null,
         claims: (opts && opts.claims) || [],
+        wrappers: pe && Array.isArray(pe.wrappers) ? pe.wrappers : null,
       });
     }
 

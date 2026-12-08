@@ -992,6 +992,7 @@ const ExeContents = (() => {
       if (extra && extra.ownData) e.ownData = true;
       const kind = (extra && extra.kind) || 'data';
       e.rank = rankOf(kind);
+      e.kindId = kind;
       members.push({ entry: e, row, kind, rank: e.rank });
       return row;
     };
@@ -1425,13 +1426,32 @@ const ExeContents = (() => {
       }
     }
 
+    // Which wrapper it is (src/exe-wrappers.js): what the analyser found
+    // by structure, else found here.
+    let structural = Array.isArray(h.wrappers) ? h.wrappers : null;
+    if (!structural) {
+      structural = [];
+      if (typeof ExeWrappers !== 'undefined') {
+        try {
+          const app = (typeof window !== 'undefined' && window.app) || null;
+          structural = ExeWrappers.identify(bytes, h[h.format] || null, h.format, { overlay: h.overlay || null, decodeBudget: (app && app._decodeBudget) || null });
+        } catch (e) {
+          if (e && e.name === 'AbortError') throw e;
+          analysisIncomplete(findings, 'which wrapper the program is was not read', e.message, 'info');
+        }
+      }
+    }
+    // (Naming claims no bytes: what the program carries is listed as it
+    // is without it.)
+
     // 2. What no reader read.
     const contents = { counts: {}, listed: [], notListed: [], limits: [], total: 0 };
     findings.exeInfo = { wrappers: [], contents };
     let mine = [];
     let archives = [];
+    let claims = [];
     try {
-      const claims = joinClaims(readerClaims(findings, h, bytes.length).concat((h.claims || []).filter(c => c && c.end > c.start).map(c => ({ start: c.start, end: c.end, by: c.by || 'zip', label: c.label || 'an archive', path: c.path || null }))));
+      claims = joinClaims(readerClaims(findings, h, bytes.length).concat((h.claims || []).filter(c => c && c.end > c.start).map(c => ({ start: c.start, end: c.end, by: c.by || 'zip', label: c.label || 'an archive', path: c.path || null }))));
       const r = list(bytes, h, claims);
       mine = r.members;
       archives = r.archives;
@@ -1512,8 +1532,94 @@ const ExeContents = (() => {
     }
     contents.total = all.length + archives.length;
     if (contents.limits.length) analysisIncomplete(findings, 'what the program carries was read only in part', contents.limits.join('; '), 'info');
+
+    // The wrappers: those found by structure, and the kinds the readers
+    // above read; whether each payload was unpacked; a row for each one
+    // that was not.
+    try {
+      if (typeof ExeWrappers !== 'undefined') {
+        const refs = ExeWrappers.references(findings, h[h.format] || null, h.format);
+        findings.exeInfo.wrappers = settle(ExeWrappers.finish(structural.concat(refs)), all, findings, bytes.length, claims);
+      }
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw e;
+      analysisIncomplete(findings, 'which wrapper the program is was not read in full', e.message, 'info');
+    }
     return contents;
   }
+
+  // Archive formats a payload listed as a file inside is read by, and
+  // what their readers leave out.
+  const READ_BY = Object.freeze({ sevenz: '7z', rar: 'RAR', zip: 'ZIP', cab: 'cabinet' });
+  // Fact groups the readers write, by key: a wrapper they read points at
+  // them.
+  const FACT_TITLES = Object.freeze({ python: 'Python program', autoit: 'Compiled AutoIt script', 'pe.ahk': 'Compiled AutoHotkey script', 'dotnet.host': '.NET apphost', dotnet: '.NET assembly', go: 'Go build info' });
+
+  // Whether each wrapper's payload was unpacked, and the rows for those
+  // that were not. Returns the hits as `exeInfo.wrappers` keeps them. A
+  // payload is printed only inside the file (`size`: the file's length);
+  // one another reader of Loupe read from its first byte (`claims`: a ZIP
+  // the ZIP readers read) is unpacked, by that reader. Each row is info:
+  // naming a wrapper never moves a tier.
+  function settle(hits, members, findings, size, claims) {
+    const maxBytes = lim('INNER_MAX_FILE_BYTES', 32 * 1024 * 1024);
+    const out = [];
+    for (const w of hits) {
+      let payload = null;
+      const p = w.payload;
+      if (p && Number.isFinite(p.offset) && p.offset >= 0 && p.offset < size && Number.isFinite(p.size) && p.size > 0) {
+        payload = { offset: p.offset, size: Math.min(p.size, size - p.offset), method: p.method || null };
+      }
+      const x = {
+        kind: w.kind, family: w.family, label: w.label, version: w.version || null,
+        evidence: (w.evidence || []).slice(0, 8), payload,
+        unpacked: w.unpacked || null, why: w.why || null,
+        facts: w.facts || null, factsTitle: w.facts ? FACT_TITLES[w.facts] || w.facts : null,
+        info: (w.info || []).slice(0, 8),
+      };
+      if (x.payload && !x.unpacked) {
+        // Read by another reader from its first byte (a ZIP the ZIP
+        // readers read before the analyser ran).
+        const c = (claims || []).find(k => k && k.start === x.payload.offset && k.by);
+        // A payload listed as a file inside, read by an archive reader.
+        const m = !c && w.listedAs ? members.find(e => e && e.offset === x.payload.offset && (e.source === 'resource' || e.source === 'overlay')) : null;
+        const readable = m && !m.skip && m.size <= maxBytes && rankKind(m) === w.listedAs;
+        const methods = w.cabMethods || [];
+        const hard = methods.filter(k => k !== 'stored' && k !== 'MSZIP' && !/^(UX|attached)/.test(k));
+        if (c) {
+          const by = READER_LABEL[c.by] || c.by;
+          x.unpacked = 'yes';
+          x.why = 'read by ' + by + (c.path ? ' (' + c.path + ')' : '') + ', its files analysed as files inside it';
+        } else if (readable) {
+          const by = READ_BY[w.listedAs] || w.listedAs;
+          if (w.kind === '7z-sfx' || w.kind === 'rar-sfx') {
+            x.unpacked = 'partly';
+            x.why = 'the archive is a file inside it, which the contents scan reads with the ' + by + ' reader; ' + (w.kind === '7z-sfx' ? (w.config ? 'its configuration block (what the self-extractor runs) is not read' : 'no 7z self-extractor reader is built') : 'its SFX comment (what the self-extractor runs) is not read');
+          } else if (hard.length) {
+            x.unpacked = 'partly';
+            x.why = 'the ' + by + ' is a file inside it, read by the ' + by + ' reader; its ' + hard.join(', ') + ' folders are not decoded';
+          } else {
+            x.unpacked = 'yes';
+            x.why = 'the ' + by + ' is a file inside it, read by the ' + by + ' reader';
+          }
+        } else {
+          x.unpacked = 'no';
+          const big = x.payload.size > maxBytes;
+          x.why = (w.family === 'packer' ? 'Loupe does not unpack ' + w.label.replace(/-(packed|protected) program$/, '') : 'Loupe has no ' + w.label + ' reader yet')
+            + (big && w.listedAs ? '; the archive is over the ' + fmt(maxBytes) + ' bytes the contents scan analyses of one file' : '');
+        }
+      }
+      if (x.payload && (x.unpacked === 'no' || x.unpacked === 'partly') && !w.said) {
+        const where = (x.payload.method ? x.payload.method + ', ' : '') + fmt(x.payload.size) + ' bytes at byte ' + fmt(x.payload.offset);
+        analysisIncomplete(findings, 'the payload of the ' + w.label + ' was ' + (x.unpacked === 'partly' ? 'unpacked only in part' : 'not unpacked'),
+          where + '; ' + x.why, 'info');
+      }
+      out.push(x);
+    }
+    return out;
+  }
+  // The format a listed member was detected as.
+  const rankKind = (e) => e.kindId || null;
 
   // What a reader's file is, for the order: what its reader knows of it
   // (`kind`: its type in the reader's table), else the recognised format
@@ -1605,7 +1711,71 @@ const ExeContents = (() => {
     return { regions, slices };
   }
 
-  return Object.freeze({ apply, list, detect, place, weakDecision, fatRegions, machoGaps, clean, signature, coffSymbols, textKind, SOURCE_LABEL, READER_LABEL, WEAK_IDS });
+  // ── A program over its size limit ───────────────────────────────────────
+  // A PE, ELF or Mach-O over its dispatch size limit (src/render-route.js)
+  // is not analysed: its headers and its wrapper are read from a bounded
+  // read (the header tables, and fixed places the wrappers' checks look
+  // at: no walk over a section, no copy of the file), and the analysis
+  // says it is over the limit. Returns { findings, head }: `head` is the
+  // bounded slice (OVER_LIMIT_HEAD bytes from the start) the rules and the
+  // decoder pass read instead of the file, so the file is never held twice.
+  const OVER_LIMIT_HEAD = 1024 * 1024;
+  const FORMAT_NAME = Object.freeze({ pe: 'PE program', elf: 'ELF program', macho: 'Mach-O program' });
+  function overLimit(buffer, format, o) {
+    const bytes = new Uint8Array(buffer);
+    const findings = {
+      risk: 'low', hasMacros: false, macroSize: 0, macroHash: '', autoExec: [], modules: [],
+      externalRefs: [], metadata: {}, interestingStrings: [],
+    };
+    const label = FORMAT_NAME[format] || 'program';
+    const size = bytes.length, cap = (o && o.cap) || 0;
+    const mib = (n) => (n / (1024 * 1024)).toFixed(n >= 1024 * 1024 * 10 ? 1 : 2);
+    let v = null, hits = [], failed = null;
+    // The kinds a bounded read cannot look for (resources, walks over
+    // sections), said with the row.
+    const skipped = [];
+    if (typeof ExeWrappers !== 'undefined') {
+      try {
+        v = ExeWrappers.headers(bytes, format);
+        hits = ExeWrappers.finish(ExeWrappers.identify(bytes, null, format, { bounded: true, skipped }));
+      } catch (e) {
+        if (e && e.name === 'AbortError') throw e;
+        failed = e;
+      }
+    }
+    analysisIncomplete(findings, 'the ' + label + ' was not analysed: only its headers and its wrapper were read, from a bounded slice',
+      mib(size) + ' MiB is over the ' + (cap / (1024 * 1024)).toFixed(0) + ' MiB limit for this format' + (skipped.length ? '; not looked for: ' + skipped.join(', ') : ''),
+      typeof incompleteSeverity === 'function' ? incompleteSeverity(format) : 'medium');
+    if (failed) analysisIncomplete(findings, 'which wrapper the program is was not read', failed.message, 'info');
+    const why = 'the program is over the size limit for its format: only where its payload is was read';
+    const wrappers = settle(hits.map(h => (h.payload && !h.unpacked ? Object.assign({}, h, { unpacked: 'no', why }) : h)), [], findings, size, []);
+    findings.exeInfo = {
+      wrappers, contents: null,
+      overLimit: {
+        format, label, size, cap, notLookedFor: skipped,
+        machine: v && v.ident.machine >= 0 && format === 'pe' ? '0x' + v.ident.machine.toString(16).toUpperCase() : null,
+        sections: v ? v.sections.length : null,
+        entry: v && v.entry && v.entry.off >= 0 ? v.entry.off : null,
+      },
+    };
+    findings.metadata['Format'] = label + ', over the size limit (headers only)';
+    if (wrappers.length) findings.metadata['Wrapper'] = wrappers.map(w => w.label + (w.version ? ' ' + w.version : '')).join('; ');
+    const head = buffer.slice(0, Math.min(size, OVER_LIMIT_HEAD));
+    return { findings, head };
+  }
+
+  // A shell script that is a self-extracting archive (makeself): its
+  // wrapper and the row for its payload, as for a program. A script that
+  // starts with anything but "#!" is not looked at.
+  function script(findings, bytes) {
+    if (!findings || !bytes || bytes.length < 2 || bytes[0] !== 0x23 || bytes[1] !== 0x21 || typeof ExeWrappers === 'undefined') return null;
+    const hits = ExeWrappers.identify(bytes, null, 'script');
+    if (!hits.length) return null;
+    findings.exeInfo = { wrappers: settle(ExeWrappers.finish(hits), [], findings, bytes.length, []), contents: null };
+    return findings.exeInfo;
+  }
+
+  return Object.freeze({ apply, list, detect, place, weakDecision, fatRegions, machoGaps, clean, signature, coffSymbols, textKind, overLimit, script, SOURCE_LABEL, READER_LABEL, WEAK_IDS });
 })();
 
 if (typeof window !== 'undefined') window.ExeContents = ExeContents;

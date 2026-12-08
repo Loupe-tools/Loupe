@@ -74,6 +74,26 @@ These bytes are not skipped. The [YARA rules](cross-cutting-analysis.md) and the
 
 **What is not listed is said.** The card has a **Not listed, and why** table, and the report has the same. Zeros inside the program are skipped without a row.
 
+## Which wrapper it is
+
+Many programs are a wrapper around something else: an installer, a self-extracting archive, a packed program, a runtime with a script. Loupe names the wrapper in a **🧰 Wrapper** card and in the report.
+
+| Family | Named |
+|---|---|
+| Installers | NSIS, Inno Setup, WiX Burn, InstallShield, Squirrel, Qt Installer Framework |
+| Self-extracting archives | 7-Zip, RAR, ZIP, cabinet, IExpress; makeself shell scripts |
+| Packers and protectors | UPX, MPRESS, ASPack, PECompact, Themida / WinLicense, VMProtect, Enigma, Obsidium, Petite, FSG, MEW, NsPack |
+| Runtimes with a program | Electron, pkg, nexe, Bun, Deno, Node.js single executable applications, AppImage |
+| Toolchains | Go, Rust, .NET, Delphi / C++Builder, Visual Basic 6 |
+
+- **A signature is not a wrapper.** A kind is named only from the place its own loader reads it, with a size or offset there that lands where it should. An archive tool that carries other formats' signatures as data is named as nothing.
+- **A few bytes are not enough.** Kinds whose only mark is a short signature (Setup Factory, Advanced Installer) are not named.
+- **Every name is said.** A toolchain and a wrapper are both named, such as an Inno Setup installer and the Delphi program that runs it.
+- **The card says** the version, the evidence, where the payload is, how it is compressed, and whether it was unpacked.
+- **A payload not unpacked is said.** Its row is **Analysis incomplete**, at `info`. A payload another reader of Loupe reads, such as the ZIP of a ZIP self-extractor, is unpacked.
+- **A name's own rows are `info`**, and it lists no file differently. One name changes how the program is weighed: an NSIS or Inno Setup installer is rated as an installer, so its networking, execution and library-loading imports count for less.
+- **A program over its size limit** is not read as text: its headers and its wrapper are read, and the card says which kinds it could not look for. See [Parser limits](../security/parser-limits.md).
+
 ## How it is rated
 
 Every file inside has its own verdict, and the program is rated at least as high as its worst one (see [Looks inside containers](cross-cutting-analysis.md)).

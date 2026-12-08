@@ -1051,7 +1051,8 @@ class ElfRenderer {
             const ELF_PACKER_SECTIONS = {
               'UPX0': 'UPX', 'UPX1': 'UPX', 'UPX!': 'UPX',
             };
-            const hit = (elf.sections || []).find(s => s && ELF_PACKER_SECTIONS[s.name]);
+            // A name from the file: the table's own keys only.
+            const hit = (elf.sections || []).find(s => s && Object.prototype.hasOwnProperty.call(ELF_PACKER_SECTIONS, s.name));
             if (hit) {
               packerInfo = { label: ELF_PACKER_SECTIONS[hit.name], source: 'section ' + hit.name };
             } else {
@@ -1182,6 +1183,15 @@ class ElfRenderer {
           for (const c of PythonView.sections(py, this, { members: pyMembers })) wrap.appendChild(c);
         }
       }
+
+      // ── Which wrapper it is (src/renderers/exe-wrappers-view.js) ──
+      try {
+        const info = this._findings && this._findings.exeInfo;
+        if (info && typeof ExeWrappersView !== 'undefined') {
+          const card = ExeWrappersView.section(info.wrappers, this);
+          if (card) wrap.appendChild(card);
+        }
+      } catch (_) { /* the card shows the analysis; the report says the same */ }
 
       // ── What it carries past its image ──────────────────────────────
       // (src/exe-contents.js, src/renderers/exe-contents-view.js)
