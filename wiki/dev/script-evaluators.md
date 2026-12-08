@@ -118,17 +118,7 @@ The evaluators follow code whose path depends on values they do not know. An arm
 
 ## Adding and testing a construct
 
-1. **Choose it from counts.** `node scripts/misc/script_eval_counts.js list.txt` prints, for a list of files, the statements the JavaScript parser dropped and the calls not followed.
+1. **Choose it from counts** of what the JavaScript evaluator loses (`scripts/misc/script_eval_counts.js`).
 2. **Add a unit case** for what it resolves and what it leaves as written: `tests/unit/script-eval.test.js` (VBScript, JavaScript) or `ps-eval.test.js` (PowerShell, cmd.exe).
-3. **Add a hostile case** that makes it loop or grow. Those for PowerShell, cmd.exe and JavaScript are in `tests/helpers/hostile-scripts.js`; the others are in `script-eval.test.js`.
-4. **Run `python3 make.py test-unit`**, then the scripts below, each as `node scripts/misc/<script>`.
-
-| Script | What it checks |
-|---|---|
-| `js_eval_fuzz.js` | JavaScript against Node on random programs: a value the evaluator gives must be Node's |
-| `ps_eval_fuzz.js` | PowerShell against pwsh 7 the same way, where 5.1 and 7 agree; it does nothing without pwsh |
-| `hostile_scripts.js --all` | Each hostile case in a process of its own, under a memory cap, with its time and peak memory |
-| `deobf_depth.js` | How many obfuscated samples each decoder brings back to their payload (`tests/deobf-depth/README.md`); `tests/unit/deobf-depth.test.js` holds its floor |
-
-- Both fuzzers report values resolved against values compared: a grammar whose programs come back unknown checks little. Their headers list the options (`--ext`, `--arms`, `--vs <tree>`).
-- Before changing a decoder's gate, also run the Node build over benign scripts and documents and compare with `main` (`node dist/loupe-mcp.js analyse FILE`).
+3. **Add a hostile case** that makes it loop or grow: `tests/helpers/hostile-scripts.js` (PowerShell, cmd.exe, JavaScript) or `script-eval.test.js` (the others).
+4. **Run the tests and measures** on [Testing](testing.md#script-evaluator-tests).

@@ -84,7 +84,7 @@ class TestDocSizeGate(unittest.TestCase):
         pages = set(capped_files(cap, pending=frozenset()))
         stale = sorted(WIKI_PENDING - pages)
         self.assertEqual(stale, [], 'WIKI_PENDING names files that are not pages: remove them')
-        self.assertLessEqual(len(WIKI_PENDING), 9, 'no page is added to WIKI_PENDING: write it for a reader')
+        self.assertLessEqual(len(WIKI_PENDING), 0, 'no page is added to WIKI_PENDING: write it for a reader')
         self.assertEqual(set(capped_files(cap)), pages - WIKI_PENDING)
 
     def test_pattern_row_names_the_file_and_skips_pending(self) -> None:
@@ -180,6 +180,7 @@ class TestDocSizeGate(unittest.TestCase):
             for other in DOC_CAPS:
                 if '*' in other.path:
                     continue   # a pattern: it caps what is there
+                os.makedirs(os.path.dirname(os.path.join(tmp, other.path)), exist_ok=True)
                 with open(os.path.join(tmp, other.path), 'w', encoding='utf-8') as fh:
                     fh.write('# An index\n')
             path = os.path.join(tmp, 'README.md')

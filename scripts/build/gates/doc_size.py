@@ -46,26 +46,17 @@ DOC_CAPS: tuple[DocCap, ...] = (
     DocCap('CONTRIBUTING.md', 7500, None, 'its page under wiki/dev/'),
     # The pages are written for a person to read; wiki/dev/writing-docs.md
     # has the rules and states the same two numbers.
+    DocCap('wiki/README.md', 14000, 50, '',
+           'the home page lists each page in one line: what it holds, in a sentence (wiki/dev/writing-docs.md)'),
     DocCap('wiki/*/*.md', 12000, 50, '',
            'write one idea per cell, bullet or paragraph; what needs more is a section with '
            'a heading, what a reader does not need goes, and a page that is too long is split '
            'by topic (wiki/dev/writing-docs.md)'),
 )
 
-# Pages that have not been rewritten for a reader yet: the caps do not
-# apply to them. A page leaves this list in the change that rewrites it,
-# and none is added.
-WIKI_PENDING: frozenset = frozenset({
-    'wiki/dev/adding-things.md',
-    'wiki/dev/building-from-source.md',
-    'wiki/dev/encoded-content-pipeline.md',
-    'wiki/dev/footguns-cheat-sheet.md',
-    'wiki/dev/node-build.md',
-    'wiki/dev/persistence-keys.md',
-    'wiki/dev/testing.md',
-    'wiki/dev/workers-and-yara.md',
-    'wiki/dev/workspace-and-scratchpad.md',
-})
+# Pages the caps do not apply to. Empty: every page is written for a
+# reader, and none is added.
+WIKI_PENDING: frozenset = frozenset()
 
 
 class Block(NamedTuple):

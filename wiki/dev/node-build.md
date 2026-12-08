@@ -2,109 +2,106 @@
 
 [Loupe wiki](../README.md) › [CONTRIBUTING.md](../../CONTRIBUTING.md)
 
-`dist/loupe-mcp.js` is Loupe as a Node program: an MCP server over stdio
-and a command line (`node loupe-mcp.js analyse FILE`). One CommonJS file,
-no npm dependencies, built from the same `src/` by `python3 scripts/build.py
---node` (`python3 make.py node-build`), reproducibly, into `dist/`.
+`dist/loupe-mcp.js` is Loupe as a Node program: an MCP server over stdio, and a command line (`node loupe-mcp.js analyse FILE`).
 
-**One analysis.** A file is analysed by `App._analyseFile`
-(`src/app/app-inner-scan.js`): the page's headless path, the one its
-contents scan runs for every file inside a container, a log or table the
-page opens as a Timeline included (registry detection, the format's `analyzeForSecurity`, YARA, the decoder
-pass, the indicator sweep, the contents scan over what the file holds,
-`LoupeReport.build`), with the file's own text whole. The page runs the
-same method for `__loupeTest.analyseHeadless`. Never add a Node-only
-analyser or a Node branch in an analyser: make the page's code run.
+It runs the same `src/` as the page (`loupe.html`) in a worker thread, behind shims that stand in for the DOM and the browser. A change to an analyser changes both, and their reports must stay equal.
 
-Where an analyser's step needs something a shim cannot give, the step
-asks for the capability rather than for the environment, and skips itself
-when it is missing: the PDF analyser draws a page to look for QR codes
-only if the canvas can draw one (`PdfRenderer.canDrawPage`). Never let a
-step run whose result the shim will throw away: pdf.js decodes every
-image on a page before it draws, and a small image can ask for
-gigabytes. What is skipped is declared in the report (`CAPS` in
-`src/node/analyse.js`).
+- What a user gets: [MCP server for AI assistants](../features/mcp-server.md).
+- What it guarantees: [The MCP server](../security/mcp-server-security.md).
+- Its limits: [MCP server](../security/scan-and-tool-limits.md#mcp-server).
 
-**Memory.** V8's heap cap on the analysis thread does not count typed
-arrays and buffers, which is where decoders put their output. The
-thread that talks to the client therefore watches the process's
-resident memory while a file is analysed and terminates the analysis
-thread once it has grown by more than `--memory-mb`
-(`src/node/host-analyser.js`; `tests/unit/node-memory-bound.test.js`).
+```mermaid
+flowchart TD
+    client["MCP client<br/>an AI assistant"] -- "a tool call, on stdin" --> server["Server thread<br/>protocol, tools,<br/>report cache"]
+    roots["Files under<br/>the root folders"] -- "bytes, read only" --> server
+    server -- "a name and bytes" --> analysis["Analysis thread<br/>the page's src/ behind shims<br/>App._analyseFile"]
+    analysis -- "the report" --> server
+    server -- "a piece of the report,<br/>on stdout" --> client
+```
 
-**How it is assembled** (`scripts/build/node_bundle.py`, lists in
-`scripts/build/js_sources.py`):
+## The files of `src/node/`
 
-- The analysis runs in a worker thread (`src/node/host-analyser.js` starts
-  the same file there). `__loupeAnalysisRealm` holds, in order: the
-  browser surface the analysers expect (`NODE_PRELUDE_FILES`:
-  `src/node/dom.js`, a small XML / HTML DOM with `DOMParser` and
-  selectors, and `src/node/realm.js`: `window`, `document`, an in-memory
-  `localStorage`, `Worker`, `Blob`, an `Image` that decodes PNG only
-  (`src/node/png.js`) and a canvas that can only draw it back), the
-  page's constants (YARA rules, GeoIP data), `APP_JS_FILES` minus
-  `NODE_EXCLUDE` (files that only draw the page) in the page's four
-  blocks, the vendored libraries (`NODE_VENDORS`), and
-  `src/node/analyse.js`.
-- Strictness follows the page: a block that starts with `'use strict'`
-  (the renderers' block) runs strict, the others sloppy.
-- Each worker bundle (`WORKER_BUNDLES`) becomes a function; the `Worker`
-  of `realm.js` runs it on the analysis thread behind the page's message
-  interface (structured clones, transfers), so `WorkerManager` and the
-  worker scripts run unchanged.
-- The page's code and the libraries see `require`, `process`, `module`,
-  `Buffer` and `global` hidden by parameters; libraries take their browser
-  paths (pdf.js, JSZip). `fetch` and the other network globals are removed
-  from the analysis thread.
-- The server thread reads reports with `__loupeReportRealm`
-  (`NODE_REPORT_FILES`: the pure report modules and `src/node/views.js`),
-  and runs `NODE_HOST_FILES`: `host-files.js` (root scoping),
-  `host-analyser.js` (the thread, its time and memory bounds, the cache),
-  `tools.js`, `mcp.js` (JSON-RPC over stdio) and `main.js`.
+| File | Thread | What it is |
+|---|---|---|
+| `main.js` | Both | The entry: the server or the command line on the main thread, the analysis on a worker thread |
+| `mcp.js` | Server | The protocol: JSON-RPC over stdio |
+| `tools.js` | Server | `TOOLS`, the `loupe_` tools, and the validator of their arguments |
+| `views.js` | Server | One piece of a report as Markdown, written with the Summary's helpers |
+| `host-files.js` | Server | `LoupeFiles`: the `--root` check, and the only code that reads a file |
+| `host-analyser.js` | Server | `LoupeAnalyser`: starts the analysis thread, bounds its time and memory, keeps the report cache |
+| `analyse.js` | Analysis | Calls `App._analyseFile`; `CAPS` lists what this build cannot check |
+| `realm.js` | Analysis | The browser shims: `window`, `document`, an in-memory `localStorage`, `Worker`, `Blob`, `Image`, a canvas |
+| `dom.js` | Analysis | The DOM shim: a small XML and HTML DOM with `DOMParser` and selectors |
+| `png.js` | Analysis | The PNG decoder of the `Image` shim, which loads no other format |
+| `html-entities.js` | Analysis | Generated by `scripts/gen_html_entities.py` for `dom.js`: do not edit |
 
-**Gates.** `node-contract` (`scripts/build/gates/node_contract.py`) fails
-the build when the server's code requires anything but `fs`, `path` and
-`worker_threads`, writes, fetches or loads code, or when a realm stops
-hiding the Node names. Lint: `eslint.config.mjs` gives `src/node/` its own
-globals.
+The bounds are on [How an analysis is bounded](../security/mcp-server-security.md#how-an-analysis-is-bounded); `tests/unit/node-memory-bound.test.js` checks the memory bound.
 
-**Adding a tool.** An entry in `TOOLS` in `src/node/tools.js`: a
-`loupe_` name, a title, a description written for a model (what it
-answers, when to use it), an `inputSchema` (`additionalProperties:
-false`; the validator there implements the subset the tools use; an
-integer is `INT(min, max, default, what)`, whose range is said in its
-description and clamped, not published as a bound) and `run(args)`. Write every value from a report with `code()` / a fenced
-block (`src/node/views.js`, `LoupeReportMarkdown`), bound the answer
-(`max_chars` or an equivalent, and a line saying what was left out and
-how to get it), and add it to `tests/unit/node-mcp-tools.test.js`
-(including the hostile-file fencing test). Keep the set small.
+## The rules
 
-**The parity rule.** The Node build's report of every fixture must equal
-the page's (`tests/unit/node-parity.test.js`). The page's side is
-recorded in `tests/fixtures/node-parity.jsonl` by
-`tests/e2e-fixtures/node-parity.spec.ts`: a digest of the report of the
-file opened in its view and of the same bytes through `_analyseFile`. A
-change that changes reports changes both sides; re-record and read the
-diff:
+1. **Never fork an analyser for Node.** Every file is analysed by `App._analyseFile` (`src/app/app-inner-scan.js`), the page's [analysis without a view](contents-scan.md#analysis-without-a-view). Add no Node-only analyser and no Node branch in an analyser: make the page's code run.
+2. **A step asks for the capability, not the environment.** Where a step needs what a shim cannot give, it tests for that and skips itself: the PDF analyser draws a page to look for QR codes only if `PdfRenderer.canDrawPage` says the canvas can.
+3. **Never run a step whose result the shim throws away.** pdf.js decodes every image on a page before it draws the page, and a small image can ask for gigabytes (`tests/unit/node-memory-bound.test.js`).
+4. **Declare what is skipped**: an entry in `CAPS` (`src/node/analyse.js`), which fills the report's `unavailable`, and the fixture on a list of [the parity test](#the-parity-rule).
+5. **The report equals the page's for every fixture** (`tests/unit/node-parity.test.js`). A change that changes reports changes both sides: re-record the baseline as [below](#the-parity-rule).
+6. **A finding states the date, never the time since**: "expired on …", not "expired 140 days ago". A file's report is then the same from one day to the next.
+7. **`NODE_EXCLUDE` holds only files that draw the page** (`scripts/build/js_sources.py`). Nothing that analyses may be listed there.
+8. **The server reads only regular files under the `--root` folders**, and only through `LoupeFiles` (`src/node/host-files.js`): [Which files it reads](../security/mcp-server-security.md#which-files-it-reads).
+9. **The server's own code requires only `node:fs`, `node:path` and `node:worker_threads`**, and never writes a file, fetches, starts a process or loads code. The `node-contract` gate (`scripts/build/gates/node_contract.py`) reads the built file and fails the build otherwise.
+10. **The page's code and the libraries never see Node.** They run with `require`, `process`, `module`, `Buffer` and `global` hidden, so pdf.js and JSZip take their browser paths. The same gate fails when a part stops hiding them or the server passes them in.
+
+[What checks it](../security/mcp-server-security.md#what-checks-it) lists the tests behind rules 8 to 10.
+
+## How it is built
+
+`python3 make.py node-build` runs `python3 scripts/build.py --node`. `scripts/build/node_bundle.py` assembles one CommonJS file with no npm dependencies, from the lists in `scripts/build/js_sources.py`. The same commit builds to the same bytes: [Determinism](building-from-source.md#determinism--source_date_epoch).
+
+| Part of the file | List | What it holds |
+|---|---|---|
+| `__LOUPE_NODE_WORKERS` | `WORKER_BUNDLES` | Each worker bundle of the page, as a function |
+| `__loupeAnalysisRealm`: the analysis thread | `NODE_PRELUDE_FILES` | The shims |
+| | — | The page's constants: YARA rules, GeoIP data |
+| | `APP_JS_FILES` minus `NODE_EXCLUDE` | The page's code, in its order and its four blocks |
+| | `NODE_VENDORS` | The vendored libraries |
+| | `NODE_ANALYSIS_FILES` | `analyse.js` |
+| `__loupeReportRealm`: the server thread | `NODE_REPORT_FILES` | The pure report modules and `views.js` |
+| The server's own code | `NODE_HOST_FILES` | The other server files, `main.js` last |
+
+- **Strictness follows the page.** A block that starts with `'use strict'` (the renderers' block) runs strict, the others sloppy.
+- **`WorkerManager` and the worker scripts run unchanged.** The `Worker` of `realm.js` runs a bundle on the analysis thread, behind the page's message interface. The decoder pass gets a thread of its own.
+- **`fetch` and the other network globals are removed** from the analysis thread before the page's code loads (`main.js`).
+- **Lint:** `eslint.config.mjs` gives `src/node/` its own globals.
+
+## The parity rule
+
+`tests/unit/node-parity.test.js` analyses every fixture with the built file and compares its report with two reports from the page. `tests/e2e-fixtures/node-parity.spec.ts` records a digest of each in the baseline, `tests/fixtures/node-parity.jsonl`.
+
+| The Node report must equal the page's report of | Unless the fixture is on | That list holds |
+|---|---|---|
+| The same bytes through `_analyseFile` (`__loupeTest.analyseHeadless`) | `NODE_GAPS` | Fixtures that need what Node cannot do: draw a PDF page for its QR codes |
+| The file opened in its view | `VIEW` | Fixtures whose view adds what it finds in the text it renders, which the contents scan does not see either |
+
+After a change that changes reports, re-record the baseline and read the diff, which names the fixtures that changed:
 
 ```bash
-LOUPE_UPDATE=1 python scripts/run_tests_e2e.py tests/e2e-fixtures/node-parity.spec.ts
+LOUPE_UPDATE=1 python3 scripts/run_tests_e2e.py tests/e2e-fixtures/node-parity.spec.ts
 git diff tests/fixtures/node-parity.jsonl
 ```
 
-The unit test fails on a fixture whose Node report differs from the
-page's `_analyseFile` report, unless it is in `NODE_GAPS` (what Node
-cannot do: no canvas to draw a PDF page for its QR codes), and on one that
-differs from the page's opened report, unless it is in `VIEW` (the page's
-view adds what it finds in the text it renders, which the contents scan
-does not see either). Both lists may only shrink, every entry must be
-declared by the report's `unavailable` (`CAPS` in `src/node/analyse.js`),
-and on a mismatch the reports are written to `dist/node-parity/node/`
-(`LOUPE_DUMP=1` on the spec writes the page's to `dist/node-parity/page/`).
+- **Both lists may only shrink.** An entry that no longer differs fails the test.
+- **Every entry is declared**: the fixture's report names the gap in `unavailable`, under its id in `CAPS`.
+- **Reports are compared without `tool.version` and `unavailable`** (`tests/helpers/node-parity.js`).
+- **A log or table the page opens as a Timeline** has no opened report there: only the first row applies.
+- **A fixture on `NODE_GAPS`** is exempt from the second row too.
+- **On a mismatch** the test writes the Node reports to `dist/node-parity/node/`. `LOUPE_DUMP=1` on the spec writes the page's to `dist/node-parity/page/`.
+- **Both sides analyse as of one fixed day** (`tests/helpers/fixed-clock.js`). A few findings depend on today's date: a certificate has expired, a key is more than ten years old.
 
-Both sides analyse as of one fixed day (`tests/helpers/fixed-clock.js`),
-because a few findings are true or false by today's date (a certificate
-has expired, a key is more than ten years old) and a fixture's
-certificate runs out some day. Findings state the date, never the time
-elapsed since ("expired on …", not "expired 140 days ago"), so that a
-file's report is the same from one day to the next.
+## Adding a tool
+
+1. **Add an entry to `TOOLS`** in `src/node/tools.js`: a `loupe_` name, a title, a description, an `inputSchema` and `run(args)`.
+2. **Write the description for a model**: what the tool answers and when to use it.
+3. **Set `additionalProperties: false`** in the `inputSchema`. The validator in that file implements only the schema keywords the tools use. An integer argument is `INT(min, max, default, what)`: its range is said in its description and clamped, not published as a bound.
+4. **Write every value from a report with `code()` or a fenced block** (`src/node/views.js`, `LoupeReportMarkdown`).
+5. **Bound the answer**: `max_chars` or an equivalent, and a line that says what was left out and how to get it.
+6. **Add it to `tests/unit/node-mcp-tools.test.js`**, the hostile-file fencing test included.
+7. **Keep the set small.**
