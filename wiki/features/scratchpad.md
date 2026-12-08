@@ -2,26 +2,168 @@
 
 [Loupe wiki](../README.md) › [FEATURES.md](../../FEATURES.md)
 
-A place to work a script by hand when Loupe's automatic deobfuscation stops short: a piece of text or bytes, and steps applied to it in order, each showing its output. It never runs the script: every step is a fixed transformation of text or bytes.
+The scratchpad is where you decode a script by hand when Loupe's [automatic deobfuscation](deobfuscation.md) stops short. Text or bytes go in, you apply steps in order, and each step shows its output. It never runs the script.
 
-**Getting text in.** **Open ▾ → Scratchpad** opens an empty one (paste or type into it, or **Load a file** as its input). Text you select in a viewer gets a **Scratchpad** chip next to **Decode selection**. The viewer toolbar's **Scratchpad** button sends the whole file (its bytes). Each Deobfuscation card, the deobfuscated-script card and each macro module have a **Scratchpad** button that sends that layer or module. Each scratchpad is a workspace entry of its own (`Scratchpad · <where it came from>`), with a link back to the file it came from.
+```mermaid
+flowchart TD
+  In["Input<br/>text or bytes"]
+  In --> S1["Step 1<br/>From Base64"]
+  S1 -- "bytes" --> S2["Step 2<br/>Text from UTF-16"]
+  S2 -- "text you can edit" --> S3["Step 3<br/>Remove characters"]
+  S3 -- "text" --> A["Open in analyser"]
+```
 
-**Steps.** **Add step** (<kbd>Alt</kbd>+<kbd>N</kbd>) opens a list to filter by typing; the step goes after the current one. Each step is a card: its parameters (changed in place; the chain re-runs from that step after a short pause), an on/off switch (an off step passes its input on), move up and down, remove, and its output: editable text, or a hex dump when the result is bytes. Under the output, the card's foot says what the step did and how large the result is (with the time it took, when that is 100 ms or more), or why it failed, and has **Copy**, **Download** and **Open in analyser**. A step whose required field is empty (XOR or RC4 with no key, Find and replace with nothing to find, a regular expression not yet written, AES in CTR or GCM mode with no IV) is not marked as failed: the field is outlined and the foot says what it needs. The steps after a failed or unfinished one wait; every card keeps its last output on screen, dimmed and read-only, until a new result replaces it, so nothing jumps while you type a key or a pattern. A step being run again is shown the same way from the moment its input or parameters change: its old output cannot be copied, saved, opened or decoded as if it were current. Each output fits its text, from 3 lines up to 16 (longer text scrolls inside it); the button at its top right makes it fill the column, and pressing it again puts it back. The resize grip still works, and a height you set with it is kept.
+## Getting text in
 
-**Editing by hand.** Type into any step's output: the edit is kept on that step (the card says **edited by hand**, with **Undo** and **Revert**) and the steps after it run on the edited text. If an earlier step changes, the edit finds its place again by the text it changed; if that text is gone, the step says so. Select part of an output and the card's foot offers the common decodes (Base64, hex, character codes, unescape, URL, reverse, fold concatenation), **Decode with…** (any operation, <kbd>Alt</kbd>+<kbd>D</kbd>) and **Keep only this** (the foot stays at the bottom of the column while the selection is there, and the text does not move): the result is a new step that works on the selection and puts what it decodes to in its place, so a blob in the middle of a line or a `"…" + [char]0x41 + …` run is peeled where it stands.
-
-**Auto** (<kbd>Alt</kbd>+<kbd>A</kbd>) runs Loupe's own decoders on the current output and lays what they find down as ordinary steps: one encoded span becomes its layers (the span taken out, From Base64, Text from UTF-16, Decompress, XOR with the key the decoders found, …); several spans side by side become one **Loupe: decode every span in place** step; a VBScript / VBA, JScript, PowerShell or batch script Loupe's evaluator resolves becomes one **Loupe: VBScript / VBA deobfuscation** (or JavaScript / JScript, PowerShell, cmd.exe) step, which writes the script back with each layer's code in its place. A layer no step reproduces is kept as a **Fixed result** step holding what the decoders produced. Press Auto again on the new output to go further.
-
-**Beside the output** of the current step: the indicators in it (URLs, IP addresses, domains, e-mail addresses, paths; click to copy), and **Looks like**: what the output appears to be and the step that reads it (Base64 of UTF-16LE is a PowerShell encoded command, gzip or zlib, hex, URL-encoding, character codes, carets or backticks inside words, words written backwards, a Windows program to open in the analyser, a one-byte XOR that turns bytes into text, the script's language and its deobfuscator).
-
-**Out to the analyser.** **Open in analyser** (<kbd>Alt</kbd>+<kbd>O</kbd>) on any step loads its output as a file (`scratchpad-step3.bin` or `.txt`), detected by its bytes, so a decoded PE opens as a PE, with its indicators, YARA matches, report and Summarize. The scratchpad stays behind it in the breadcrumb; clicking it comes back with the chain as it was.
-
-| Operations | |
+| Where | What goes in |
 |---|---|
-| **Encoding** | From / to Base64 (standard or URL-safe; whitespace and missing padding are fine) · From / to hex (`4142`, `41 42`, `\x41`, `0x41,`, `%41`, `&#x41;`, byte arrays) · From Base32 (standard or extended hex) · From Base58 (Bitcoin, Flickr or Ripple alphabet; up to 8,192 characters) · From Base85 (Ascii85 or Z85) · From / to PowerShell `-EncodedCommand` (Base64 of UTF-16LE in one step) · Text from / to UTF-16 LE or BE · Text from bytes (UTF-8, or one character per byte) · URL-decode / encode · HTML entities to text · Character codes to text (`Chr(65)`, `ChrW(&H41)`, `[char]65`, `String.fromCharCode(72,105)`, `chr(65)`, AppleScript `ASCII character`, bare lists; constant arithmetic such as `Chr(100 + 4)` or `[char](0x4A -bxor 3)` is folded) · Unescape string (`\x41`, `\u0041`, `\u{…}`, octal, `%u0041`) |
-| **Text** | Fold string concatenation (`"a" + "b"` in JavaScript, PowerShell and Python, `"a" & "b"` in VBScript, `'a' . 'b'` in PHP; escapes read and written back; a PowerShell or PHP string that interpolates a variable is left alone) · Unwrap a call (`StrReverse("…")` → `"…"` once its argument is decoded in place; a named function, or the outermost call of a selection) · Find and replace (text or regular expression) · Remove characters (cmd.exe carets, PowerShell backticks, or a set) · Split and join · Reverse (characters, lines, bytes) · ROT13 / Caesar / ROT47 · Change case · Trim / strip whitespace · Take a slice (lines, characters, bytes) · Extract (Base64 runs, hex runs, quoted strings, URLs, all indicators, or what a regular expression matches) |
-| **Crypto** | XOR with a key (text, hex, Base64 or decimal; repeating) · XOR brute force (every one-byte key, and keys up to 16 bytes chosen column by column, ranked by how much the result reads as text; pick one to make it a plain XOR step) · RC4 · AES decrypt: CBC (no IV: the first 16 bytes), ECB, CTR, GCM (the last 16 bytes are the tag, which is checked) |
-| **Compression** | Decompress: zlib, gzip (PowerShell `GZipStream`), raw deflate (`DeflateStream`), or Auto by the first bytes · From PowerShell compressed Base64 (Base64, decompress, text, in one step) |
-| **Loupe** | Loupe's own deobfuscators, each as a step that replaces every span it resolves by what it resolves to: cmd.exe, PowerShell, JavaScript / JScript, VBScript / VBA, Bash, Python, PHP, AppleScript · Decode every span in place (the whole decoder pass) |
+| **Open ▾ → Scratchpad** | Nothing yet: paste or type, or **Load a file** as the input |
+| The **Scratchpad** chip next to **🔍 Decode selection** | The text you selected in a viewer |
+| **Scratchpad** in the viewer toolbar | The whole file, as bytes |
+| **Scratchpad** on a card of the **Deobfuscation** section | That decoded layer |
+| **Scratchpad** on the **🧩 Deobfuscated Script** card | The stitched script |
+| **Scratchpad** on a macro module | That module's code |
 
-Regular expressions go through the same guard as the Timeline's; a pattern with a repeated group that repeats is refused rather than run on attacker text. Outputs up to 1 MiB of text are editable; a longer one shows its first 256 KiB read-only (steps, copy, download and open still use all of it), because a text area holding one very long line is slow to type in. A step that would produce more than 32 MiB fails instead. The recipe and its text live in memory with the workspace entry and go when it is removed or the page is closed; nothing is written to browser storage.
+Each scratchpad is a workspace entry of its own, named after where its text came from (`Scratchpad · selection of script.ps1`), with a link back to that file.
+
+## Steps
+
+1. Press **Add step** (<kbd>Alt</kbd>+<kbd>N</kbd>) and type to filter the list. The step goes after the current one.
+2. Set its parameters on its card. The chain runs again from that step after a short pause.
+3. Read its output: text, or a hex dump when the result is bytes.
+4. Add the next step. It works on the output of the step before it.
+
+Each step is a card:
+
+| Part | What it is for |
+|---|---|
+| On/off switch | An off step passes its input on |
+| Move up, move down, remove | Reorder the chain or drop the step |
+| Output | The result. The button at its top right makes it fill the column. |
+| Foot | What the step did and how large the result is, or why it failed |
+| **Copy**, **Download**, **Open in analyser** | Take the output out |
+
+When a step cannot give a result:
+
+- **A required field is empty** (a key, a pattern, an IV): the field is outlined and the foot says what the step needs. The step is not marked as failed.
+- **A step failed or is unfinished**: the steps after it wait.
+- **A step that waits or is running again** keeps its last output on screen, dimmed and read-only. It cannot be copied, saved or opened as if it were current.
+
+## Editing by hand
+
+- **Type into any text output.** The edit is kept on that step, and the steps after it run on the edited text.
+- The card says **edited by hand**, with **Undo** (the last edit) and **Revert** (all of them).
+- If an earlier step changes, the edit finds its place again by the text it changed. If that text is gone, the step says so.
+
+To decode part of an output where it stands, select it. The card's foot then offers:
+
+| Button | What it adds |
+|---|---|
+| **Base64**, **Hex**, **Char codes**, **Unescape**, **URL**, **Reverse**, **Fold +** | That decode, as a step that works on the selection |
+| **Decode with…** (<kbd>Alt</kbd>+<kbd>D</kbd>) | Any operation, as a step that works on the selection |
+| **Keep only this** | A step whose output is the selection alone |
+
+A step that works on a selection puts what it decodes to in its place and leaves the rest of the text alone. That is how you peel a blob in the middle of a line, or a run such as `"…" + [char]0x41 + …`.
+
+## Auto
+
+**Auto** (<kbd>Alt</kbd>+<kbd>A</kbd>) runs Loupe's own decoders on the current output and lays what they find down as ordinary steps. In the table, a span is a stretch of encoded or obfuscated text.
+
+| The decoders find | Steps laid down |
+|---|---|
+| A VBScript / VBA, JScript, PowerShell or cmd.exe script that Loupe's evaluator resolves | One **Loupe: … deobfuscation** step for that language. It writes the script back with each layer's code in its place. |
+| One encoded span | A step for each of its layers, on the span alone: for example **From Base64**, **Text from UTF-16**, **Decompress (inflate / gzip)**, **XOR with a key** (the key the decoders found) |
+| Several spans side by side | One **Loupe: decode every span in place** step |
+| A layer no step reproduces | A **Fixed result** step that holds what the decoders produced |
+
+Press **Auto** again on the new output to go further.
+
+## Beside the output
+
+Next to the current step's output:
+
+- **Indicators** in it: URLs, IP addresses, domains, e-mail addresses and paths. Click one to copy it.
+- **Looks like**: what the output appears to be, with the step that reads it.
+
+**Looks like** recognises Base64 (also of a PowerShell encoded command), hex, URL-encoding, character codes, gzip and zlib data, carets or backticks inside words, words written backwards, a one-byte XOR that gives text, a Windows program to open in the analyser, and the script's language.
+
+## Out to the analyser
+
+**Open in analyser** (<kbd>Alt</kbd>+<kbd>O</kbd>) on any step loads its output as a file, named like `scratchpad-step3.bin` or `.txt`.
+
+- The file is detected by its bytes, so a decoded PE opens as a PE.
+- It is analysed like any file: indicators, YARA matches, the report and **Summarize**.
+- The scratchpad stays behind it in the breadcrumb. Click it to come back to the chain as it was.
+
+## Operations
+
+### Encoding
+
+| Operation | What it reads or writes |
+|---|---|
+| **From Base64**, **To Base64** | Standard or URL-safe. Whitespace and missing padding are fine. |
+| **From hex**, **To hex** | `4142`, `41 42`, `\x41`, `0x41,`, `%41`, `&#x41;` and byte arrays |
+| **From Base32** | Standard or extended hex alphabet |
+| **From Base58** | Bitcoin, Flickr or Ripple alphabet. The input's length is limited. |
+| **From Base85** | Ascii85 or Z85 |
+| **From PowerShell -EncodedCommand**, **To PowerShell -EncodedCommand** | Base64 of UTF-16LE text, in one step |
+| **Text from UTF-16**, **Text to UTF-16** | Little-endian or big-endian |
+| **Text from bytes** | UTF-8, or one character per byte |
+| **URL-decode**, **URL-encode** | `%41`, `%u0041` |
+| **HTML entities to text** | `&#65;`, `&#x41;`, `&amp;` |
+| **Character codes to text** | `Chr(65)`, `ChrW(&H41)`, `[char]65`, `String.fromCharCode(72,105)`, `chr(65)`, AppleScript `ASCII character`, bare lists |
+| **Unescape string** | `\x41`, `\u0041`, `\u{…}`, octal, `%u0041` |
+
+**Character codes to text** also folds constant arithmetic, such as `Chr(100 + 4)` or `[char](0x4A -bxor 3)`.
+
+### Text
+
+| Operation | What it does |
+|---|---|
+| **Fold string concatenation** | Joins `"a" + "b"` (JavaScript, PowerShell, Python), `"a" & "b"` (VBScript) and `'a' . 'b'` (PHP). A string that interpolates a variable is left alone. |
+| **Unwrap a call** | Turns `StrReverse("…")` into `"…"`, once you have decoded its argument in place |
+| **Find and replace** | Text or a regular expression |
+| **Remove characters** | cmd.exe carets, PowerShell backticks, or a set you give |
+| **Split and join** | Splits on one separator, joins with another |
+| **Reverse** | Characters, lines or bytes |
+| **ROT13 / Caesar / ROT47** | ROT13, a Caesar shift you choose, or ROT47 |
+| **Change case** | Lower or upper case |
+| **Trim / strip whitespace** | The ends, every line, all whitespace, or empty lines |
+| **Take a slice / lines** | A range of lines, characters or bytes |
+| **Extract** | Base64 runs, hex runs, quoted strings, URLs, all indicators, or what a regular expression matches |
+
+### Crypto
+
+| Operation | What it does |
+|---|---|
+| **XOR with a key** | A repeating key, given as text, hex, Base64 or decimal |
+| **XOR brute force** | Tries every one-byte key, and keys up to 16 bytes, ranked by how much the result reads as text. Pick one to make it a plain XOR step. |
+| **RC4** | Decrypts with the key you give |
+| **AES decrypt** | CBC, ECB, CTR or GCM. CBC with no IV reads the first 16 bytes as the IV. GCM checks the tag in the last 16 bytes. |
+
+### Compression
+
+| Operation | What it does |
+|---|---|
+| **Decompress (inflate / gzip)** | zlib, gzip (PowerShell `GZipStream`) or raw deflate (`DeflateStream`), or Auto by the first bytes |
+| **From PowerShell compressed Base64** | Base64, decompress, then text, in one step |
+
+### Loupe
+
+| Operation | What it does |
+|---|---|
+| **Loupe: … deobfuscation** | Loupe's own deobfuscator for cmd.exe, PowerShell, JavaScript / JScript, VBScript / VBA, Bash, Python, PHP or AppleScript. It replaces every span it resolves by what it resolves to. |
+| **Loupe: decode every span in place** | The whole decoder pass: every span is replaced by what it decodes to |
+
+What these resolve is on [Deobfuscation](deobfuscation.md).
+
+## What it never does
+
+- **It never runs the script.** Every operation is a fixed transformation of text or bytes.
+- **It never stores your work.** The steps and their text live in memory with the workspace entry. They go when the entry is removed or the page is closed; nothing is written to browser storage.
+
+## Limits
+
+- **Regular expressions** go through the same guard as the Timeline's. A pattern with a repeated group that repeats is refused, not run on hostile text.
+- **A very long output** shows only its start, read-only. Steps, **Copy**, **Download** and **Open in analyser** still use all of it; take a slice to edit by hand.
+- **A step that would produce too much** fails instead: see the Scratchpad row of [Parser limits](../security/parser-limits.md).
