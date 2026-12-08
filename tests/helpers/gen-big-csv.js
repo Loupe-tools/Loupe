@@ -14,10 +14,8 @@ const fs = require('node:fs');
 const ROWS = 520000;
 const BYTES = 66089473;
 
-// Writes the CSV to `file` (in pieces of 20,000 rows) unless a file of its
-// size is already there. Returns `file`.
+// Writes the CSV to `file`, in pieces of 20,000 rows. Returns `file`.
 function genBigCsv(file) {
-  if (fs.existsSync(file) && fs.statSync(file).size === BYTES) return file;
   const w = fs.openSync(file, 'w');
   try {
     fs.writeSync(w, 'Timestamp,Host,User,EventID,Process,CommandLine,SourceIP\n');
