@@ -326,7 +326,14 @@ function extractInterestingStringsCore(text, opts) {
     // JSON string's text) is not part of the URL.
     const trimmed = (rawUrl || '').trim();
     let end = trimmed.length;
-    while (end >= 2 && trimmed.charCodeAt(end - 2) === 0x5C && 'nrt,;'.includes(trimmed[end - 1])) end -= 2;
+    // Only a backslash that is not itself escaped (`\\n` is a backslash
+    // and an `n`).
+    while (end >= 2 && trimmed.charCodeAt(end - 2) === 0x5C && 'nrt,;'.includes(trimmed[end - 1])) {
+      let k = end - 2;
+      while (k > 0 && trimmed.charCodeAt(k - 1) === 0x5C) k--;
+      if ((end - 1 - k) % 2 === 0) break;
+      end -= 2;
+    }
     const unescaped = trimmed.slice(0, end);
     const url = stripDerTail(unescaped.replace(/(?<![.,;:!?)\]>\\])[.,;:!?)\]>\\]+$/, ''));
     if (!url || url.length < 6) return;
@@ -479,8 +486,17 @@ function extractInterestingStringsCore(text, opts) {
   const ipRe = /(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?::(\d{1,5}))?(?![\d.])/g;
   for (const m of _matchAll(full, ipRe)) {
     if (_insideUrl(m.index)) continue;
-    const preceding = full.slice(Math.max(0, m.index - 16), m.index);
-    if (/(?:\b(?:v|ver|build|release|rev|revision|compiled)|version)\b[\s.:#=_"'-]*$/i.test(preceding)) continue;
+    // A version by what comes before it, not an address: a `v` on the
+    // number (`v1.2.3.4`), the word `version` itself or as the last part
+    // of an identifier (`server_version`, `FileVersion`) with only `=`,
+    // `:`, quotes or blanks between, and the whole words `ver`, `build`,
+    // `release`, `rev`, `revision`, `compiled`. A flag (`nc -v 1.2.3.4`)
+    // or a word that only ends in those letters (`conversion`) is not.
+    // src/decoders/ioc-extract.js reads the same `v` and `version` rule.
+    const preceding = full.slice(Math.max(0, m.index - 24), m.index);
+    if (/(?:^|[^A-Za-z])[vV]$/.test(preceding)
+      || /(?:^|[^A-Za-z0-9]|[A-Za-z0-9]_|[a-z0-9](?=V))(?:[Vv]ersion|VERSION)[\s=:"']*$/.test(preceding)
+      || /(?:^|[^A-Za-z0-9_])(?:ver|build|release|rev|revision|compiled)[\s.:#=_"'-]*$/i.test(preceding)) continue;
     const ipPart = m[0].split(':')[0];
     const parts = ipPart.split('.').map(Number);
     if (!parts.every(p => p <= 255)) continue;

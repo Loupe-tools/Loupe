@@ -35,7 +35,7 @@ flowchart LR
 | Crypto Address | Bitcoin, Ethereum and other EVM chains, Monero, Tor v3 onion hosts, IPFS content IDs | `medium` |
 | Secret | AWS access key IDs, GitHub and Slack tokens, live Stripe keys, Google API keys, the header of a PEM private key, JSON Web Tokens (JWT) | `high`; `medium` for a JWT |
 
-- Private, loopback and other reserved IP ranges are skipped, and so are numbers that are a version, not an address.
+- Private, loopback and other reserved IP ranges are skipped, and so are numbers that are a version, not an address: three zero octets (`1.0.0.0`), a `v` on the number (`v1.2.3.4`), or after the word `version` (`FileVersion = 1.2.3.4`). A flag such as `nc -v 1.2.3.4` is an address.
 - A UNC path adds its server as a hostname or an IP address. A string escape left on a URL's end (`…\n`) is cut off.
 - URLs and paths in a string an analyser put back together (an AppleScript command built from character codes, an MSI custom action's command line) are indicators, noted with where they came from.
 - A domain Loupe took only from nicelisted URLs is nicelisted with them.
