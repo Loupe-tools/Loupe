@@ -726,7 +726,14 @@ const RenderRoute = {
         ? (caps[dispatchId] != null ? caps[dispatchId] : caps._DEFAULT)
         : Number.POSITIVE_INFINITY;
       const size = (dispatchBuffer && dispatchBuffer.byteLength) || 0;
-      if (Number.isFinite(cap) && size > cap) {
+      if (Number.isFinite(cap) && size > cap && RenderRoute.EXE_IDS.has(dispatchId) && typeof ExeContents !== 'undefined' && typeof ExeContents.overLimit === 'function') {
+        // A program over its limit is not read as text: its handler reads
+        // its headers and its wrapper from a bounded slice and says it is
+        // over the limit (ExeContents.overLimit).
+        console.warn(`[loupe] dispatch "${dispatchId}" size cap exceeded (${size} > ${cap} bytes): headers and wrapper only`);
+        if (typeof app._breadcrumb === 'function') app._breadcrumb('size-cap', dispatchId, { size, cap });
+        rctx.overLimit = { cap, size };
+      } else if (Number.isFinite(cap) && size > cap) {
         const originalDispatchId = dispatchId;
         const mibCap  = (cap   / (1024 * 1024)).toFixed(0);
         const mibSize = (size  / (1024 * 1024)).toFixed(1);

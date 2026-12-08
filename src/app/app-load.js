@@ -509,7 +509,9 @@ extendApp({
         this._pendingIsReassemblyChild = false;
         try {
           const out = await WorkerManager.runEncoded(
-            buffer.slice(0),
+            // A program over its size limit: the bounded slice it was
+            // read from, not a copy of the file.
+            ((this.currentResult && this.currentResult.boundedBuffer) || buffer).slice(0),
             analysisText,
             {
               fileType: ext,
@@ -1260,6 +1262,20 @@ extendApp({
   // `RendererRegistry.ENTRIES`. The catch-all `plaintext` handler is the
   // last-resort fallback that `_loadFile` selects when the registry can't
   // find any match.
+  // A program over its size limit (RenderRoute.run sets `rctx.overLimit`):
+  // its headers and wrapper from a bounded read (ExeContents.overLimit);
+  // the rules and the decoder pass read a bounded slice of its head
+  // (`boundedBuffer`), so the file is not copied.
+  _exeOverLimit(buffer, rctx, format) {
+    const o = ExeContents.overLimit(buffer, format, rctx.overLimit);
+    this.findings = o.findings;
+    this.currentResult.binary = null;
+    this.currentResult.yaraBuffer = o.head;
+    this.currentResult.boundedBuffer = o.head;
+    if (this._headless) return { docEl: null };
+    return { docEl: ExeWrappersView.overLimitView(o.findings) };
+  },
+
   _rendererDispatch: Object.assign(RendererDispatchFactory.build(), {
     // ── Synthetic folder root (drag-drop directory / multi-file drop) ──
     //
@@ -1496,6 +1512,7 @@ extendApp({
     // `currentResult` skeleton with `binary: null`; a non-binary load
     // simply leaves it null.
     pe(file, buffer, rctx) {
+      if (rctx && rctx.overLimit) return this._exeOverLimit(buffer, rctx, 'pe');
       // .xll — Excel add-in; structurally a DLL. The PE renderer's
       // format-heuristics pass picks up xlAutoOpen / xlAutoClose so the
       // sidebar / Summary / YARA pass all flag the XLL class correctly.
@@ -1523,6 +1540,7 @@ extendApp({
       return { docEl };
     },
     elf(file, buffer, rctx) {
+      if (rctx && rctx.overLimit) return this._exeOverLimit(buffer, rctx, 'elf');
       const r = new ElfRenderer();
       // A ZIP appended to it, already read as ZIP readers read it
       // (RenderRoute._readZip): the program's own listing leaves it out.
@@ -1540,6 +1558,7 @@ extendApp({
       return { docEl };
     },
     macho(file, buffer, rctx) {
+      if (rctx && rctx.overLimit) return this._exeOverLimit(buffer, rctx, 'macho');
       const r = new MachoRenderer();
       // A ZIP appended to it, already read as ZIP readers read it
       // (RenderRoute._readZip): the program's own listing leaves it out.

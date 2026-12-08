@@ -762,8 +762,15 @@ APP_JS_FILES = [
     # inside (needs inner-files.js, binary-overlay.js; uses the registry
     # and file-format.js at call time); exe-contents-view.js — its
     # "Files inside" card. Both before pe / elf / macho, which call them.
+    # exe-wrappers.js — which wrapper a program is (installer, self-
+    # extractor, packer, bundle, compiled script, toolchain), by structure;
+    # pure (needs util/bytes.js; uses Codecs.crc32 and SevenZRenderer at
+    # call time). exe-wrappers-view.js — its card. Before exe-contents.js
+    # and pe / elf / macho, which call them.
+    'src/exe-wrappers.js',
     'src/exe-contents.js',
     'src/renderers/exe-contents-view.js',
+    'src/renderers/exe-wrappers-view.js',
     'src/renderers/pe-renderer.js',
     'src/renderers/elf-renderer.js',
     'src/renderers/macho-renderer.js',
