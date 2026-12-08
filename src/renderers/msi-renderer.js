@@ -354,7 +354,10 @@ class MsiRenderer {
         f.metadata.stringPoolEntries = db.strings.length;
         const caRows = tables.includes('CustomAction') ? this._readTable(ole, db, 'CustomAction') : [];
         if (caRows.length) {
-          f.metadata.customActionCount = caRows.length;
+          // The table's own count of rows (its stream's length), not the
+          // 5,000 the reader reads.
+          const caTotal = caRows.total || caRows.length;
+          f.metadata.customActionCount = caTotal;
           const props = new Map();
           for (const r of this._readTable(ole, db, 'Property')) {
             if (r.Property) props.set(String(r.Property), r.Value == null ? '' : String(r.Value));
@@ -388,7 +391,7 @@ class MsiRenderer {
           // The actions counted and not listed: say which.
           const unlisted = [];
           if (setters) unlisted.push(`${setters} that set a property or a directory (they run nothing)`);
-          if (caRows.length > 500) unlisted.push(`${caRows.length - 500} past the first 500`);
+          if (caTotal > 500) unlisted.push(`${(caTotal - 500).toLocaleString('en-US')} past the first 500`);
           if (unlisted.length) f.metadata.customActionsNotListed = unlisted.join('; ');
           // A script kept in the database itself (Target or a property)
           // is a file of its own for the contents scan, which runs the
@@ -729,7 +732,8 @@ class MsiRenderer {
     return { strings: pool, ref, columns, str, i2 };
   }
 
-  // Rows of one table as objects keyed by column name (at most 5000).
+  // Rows of one table as objects keyed by column name (at most 5000);
+  // `rows.total` is how many the table holds.
   _readTable(ole, db, name) {
     const cols = (db.columns.get(name) || []).filter(c => !(c.type & 0x4000));   // temporary columns are not stored
     if (!cols.length) return [];
@@ -763,6 +767,7 @@ class MsiRenderer {
       }
       off += w * n;
     }
+    rows.total = n;
     return rows;
   }
 

@@ -192,3 +192,19 @@ test('a command line is rated on all it keeps; past the cap the analysis says th
     && /^Analysis incomplete: the command line of custom action "Big" was rated on its first 65,536 characters \(the rest of its 65,546 was not read\)$/.test(x.url)),
   JSON.stringify(f.externalRefs.map(x => x.url)).slice(0, 600));
 });
+
+test('a table of 100,000 custom actions is counted as the table holds them, not as far as the reader reads', () => {
+  const rows = [];
+  for (let i = 0; i < 5000; i++) rows.push({ Action: 'A' + i, Type: 0x22, Source: 'INSTALLDIR', Target: 'app.exe /q' });
+  rows.total = 100000;
+  const f = withRows(rows);
+  assert.equal(f.metadata.customActionCount, 100000);
+  assert.equal(f.metadata.customActionsNotListed, '99,500 past the first 500');
+  // The reader's count: a CustomAction stream of 100,000 rows read as 5,000.
+  const m = new ctx.MsiRenderer();
+  const cols = [{ name: 'Action', type: 0x0502 }, { name: 'Type', type: 0x0502 }];
+  m._findMsiStream = () => new Uint8Array(100000 * 4);
+  const t = m._readTable({}, { columns: new Map([['CustomAction', cols]]), ref: 2, str: () => null, i2: () => 1 }, 'CustomAction');
+  assert.equal(t.length, 5000);
+  assert.equal(t.total, 100000);
+});
