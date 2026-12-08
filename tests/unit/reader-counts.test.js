@@ -119,7 +119,7 @@ test('ppt: an embedded object that inflates to gigabytes stops at its cap, and t
     { buf: new Uint8Array(B.pptZlibBomb(5, 40, true)) });
   assert.equal(f.length, 1);
   assert.equal(f[0].severity, 'medium');
-  assert.equal(f[0].why, '4 are larger than 32 MiB, the cap for one object, or than what was left of the 128 MiB all objects may inflate to; 1 more was not read (up to 64 are read, 65,536 inflated, 128 MiB inflated in all)');
+  assert.equal(f[0].why, '4 are larger than 32 MiB, the cap for one object, or than what was left of the 128 MiB all objects may inflate to; 1 more was not read (up to 64 are read, 32,768 inflated, 128 MiB inflated in all)');
   // Two of them before a storage: it is still read (64 MiB of the 128).
   assert.equal(pptStorages(ctx, B.pptZlibBomb(2, 33, true, [B.pptStorageRecord()])).found.length, 1);
 });
@@ -146,7 +146,7 @@ test('ppt: objects that are not compound files cost nothing; compound files foun
 test('ppt: the walk looks at PPT_MAX_LOOKS objects and inflates PPT_MAX_INFLATES; past either it says so', () => {
   const ctx = pptAnalyseCtx();
   const L = run(ctx, '({ looks: OleObjects.PPT_MAX_LOOKS, inflates: OleObjects.PPT_MAX_INFLATES })');
-  assert.deepEqual(L, { looks: 1_000_000, inflates: 65_536 });
+  assert.deepEqual(L, { looks: 250_000, inflates: 32_768 });
   try {
     run(ctx, 'OleObjects.PPT_MAX_LOOKS = 300; OleObjects.PPT_MAX_INFLATES = 20;');
     // Records that fail at their zlib header are not looks.
@@ -161,7 +161,7 @@ test('ppt: the walk looks at PPT_MAX_LOOKS objects and inflates PPT_MAX_INFLATES
     const f = run(ctx, 'new PptBinaryRenderer().analyzeForSecurity(buf.buffer).incomplete', { buf: new Uint8Array(B.pptThenStorage(B.pptJunkRecords('fixed', 300))) });
     assert.match(f.map(x => x.severity + ' ' + x.why).join(), /^medium 1 compressed object was not looked at \(the walk looks at 300\)$/);
   } finally {
-    run(ctx, 'OleObjects.PPT_MAX_LOOKS = 1000000; OleObjects.PPT_MAX_INFLATES = 65536;');
+    run(ctx, 'OleObjects.PPT_MAX_LOOKS = 250000; OleObjects.PPT_MAX_INFLATES = 32768;');
   }
 });
 

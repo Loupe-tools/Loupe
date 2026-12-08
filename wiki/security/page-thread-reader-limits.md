@@ -19,7 +19,7 @@ Each count is of work done, so padding that costs nothing cannot spend it.
 | `MAX_DEPTH` | 32 | Nesting of a property list's values |
 | `MAX_OBJECTS`, `MAX_EMBEDDING_BYTES` | 64; 32 MiB | Compound files embedded in a `.ppt` read, and the size of one ([Parser limits](parser-limits.md)) |
 | `PPT_INFLATE_BUDGET` | 128 MiB | Bytes a `.ppt`'s embedded objects inflate to, in all |
-| `PPT_MAX_LOOKS`, `PPT_MAX_INFLATES` | 1,000,000; 65,536 | Compressed objects of a `.ppt` looked at, and inflated |
+| `PPT_MAX_LOOKS`, `PPT_MAX_INFLATES` | 250,000; 32,768 | Compressed objects of a `.ppt` looked at, and inflated |
 
 ## Presentations (`.ppt`)
 

@@ -71,8 +71,8 @@ const OleObjects = {
   // bytes they may inflate to in all (four objects at their cap),
   // compressed objects looked at, objects inflated.
   PPT_INFLATE_BUDGET: 4 * 32 * 1024 * 1024,
-  PPT_MAX_LOOKS: 1_000_000,
-  PPT_MAX_INFLATES: 65_536,
+  PPT_MAX_LOOKS: 250_000,
+  PPT_MAX_INFLATES: 32_768,
   SEV_RANK: { critical: 4, high: 3, medium: 2, low: 1, info: 0 },
 
   // ── Object records ────────────────────────────────────────────────────────
@@ -353,12 +353,13 @@ const OleObjects = {
   // is not a compound file costs nothing more, and one that fails at its
   // first bytes costs nothing at all. The bounds count work done:
   //   PPT_MAX_LOOKS     compressed objects looked at (past their zlib
-  //                     header): the 1,000,000 records the walk read
-  //                     before it had these bounds, a second or two of
-  //                     looks at the most;
-  //   PPT_MAX_INFLATES  objects inflated (a pako decoder each, about ten
-  //                     microseconds to set up): only one whose first
-  //                     bytes are a compound file's is;
+  //                     header): a second of looks in the page at the
+  //                     most (a dynamic Huffman header, a few
+  //                     microseconds each); inflating that many with pako
+  //                     costs several seconds;
+  //   PPT_MAX_INFLATES  objects inflated (a pako decoder each, about 30
+  //                     microseconds in the page): a second of them. Only
+  //                     one whose first bytes are a compound file's is;
   //   PPT_INFLATE_BUDGET bytes inflated in all (Decompressor.
   //                     inflateBounded, each object to at most
   //                     MAX_EMBEDDING_BYTES, a larger one being of no use
