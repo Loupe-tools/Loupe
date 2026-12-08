@@ -55,6 +55,7 @@ In a ZIP, TAR, 7-Zip, RAR or cabinet archive:
 | An entry that unpacks outside its folder: a path whose `..` climbs above the archive's root (`a/b/../c.txt` stays inside), or an absolute path (Zip Slip, CWE-22) | `high` |
 | In a ZIP or TAR, a symbolic link that points outside the archive | `high` |
 | An archive inside the archive, by its name | `medium` |
+| A ZIP entry that declares more than 100 times its stored size, the shape of a padded file | `info` |
 
 A ZIP entry's name is checked as the archive wrote it, and its row says the name it is listed under (`../../evil.sh` listed as `evil.sh`). JARs, Office and OpenDocument files, MSIX packages and browser extensions get the same check on their entries' names.
 
@@ -148,8 +149,10 @@ What only some readers show is analysed as a file inside, under the name in the 
 | An entry whose two headers give different names | Analyses it under both | `[files under the names their local headers give]` |
 | A second list of entries that only some readers use | Analyses the files it lists | `[files another central directory lists]` |
 | An entry that a streaming reader, such as a mail gateway, reads as other bytes | Analyses that reading too | `[files as streaming readers read them]` |
+| An entry that holds data but that ZIP libraries read as an empty file or a folder | Analyses the data | `[files ZIP libraries read as empty or as folders]` |
 
 - Most of these are detections at `medium`, and so are headers that disagree, overlapping entries and an entry with a second name.
+- A file of the archive named like one of these does not replace it: Loupe's file gets a number, `[data after the archive 2]`.
 - What ordinary tools write is a note: a self-extracting program in front, padding, a few stray bytes after the archive, the same file listed twice.
 - A ZIP in which no reader finds a file is shown as a hex dump and says **Analysis incomplete**.
 
@@ -158,5 +161,5 @@ What only some readers show is analysed as a file inside, under the name in the 
 - Loupe caps how many entries it lists, how much it unpacks and how long it takes: see [Archive and codec limits](../security/archive-and-codec-limits.md) and [Parser limits](../security/parser-limits.md).
 - At a limit the archive says **Analysis incomplete** and what was not read. Each file not reached says so on its row.
 - How much that weighs in the verdict depends on the cause: see [What happens at a limit](../security/archive-and-codec-limits.md#what-happens-at-a-limit).
-- A ZIP entry compressed past the ratio limit is left out of the listing and is not analysed. A warning above the listing says so.
+- Every ZIP entry is listed and analysed, however much it is compressed. Its size is what really comes out of it, never what its header declares.
 - A folder lists up to a fixed number of entries, and a note says when files were left out.

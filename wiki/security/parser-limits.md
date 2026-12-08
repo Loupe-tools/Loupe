@@ -37,8 +37,8 @@ The verdict, the Summary and the report carry every **Analysis incomplete** row.
 | Constant | Value | What it stops |
 |---|---|---|
 | `MAX_DEPTH` | 32 | Nesting without end: files opened one inside another, folders of an archive or a disk image, values of a property list |
-| `MAX_UNCOMPRESSED` | 256 MiB | Decompression bombs: the output of one decompressed stream or archive member |
-| `MAX_RATIO` | 100× | Zip bombs: a ZIP entry that declares a higher ratio is not listed, and a warning says so |
+| `MAX_UNCOMPRESSED` | 256 MiB | Decompression bombs: the output of one decompressed stream or archive member, also when you open a member from a listing |
+| `MAX_RATIO` | 100× | Not a limit: a ZIP entry that declares a higher ratio is noted, and analysed after the others of its kind |
 | `MAX_ENTRIES` | 10,000 | Entries listed from one archive |
 | `MAX_AGGREGATE_ENTRIES` | 50,000 | Archive budget: entries listed from all the archives of one opened file |
 | `MAX_AGGREGATE_DECOMPRESSED_BYTES` | 256 MiB | Archive budget: bytes unpacked from them |
@@ -57,8 +57,11 @@ The verdict, the Summary and the report carry every **Analysis incomplete** row.
 | `MAX_PART` (`container-yara.js`) | 4 MiB | One such part of an Office file: a larger one is skipped |
 | `MAX_VBA_SOURCE` | 16 MiB | Macro source decompressed from one VBA project: modules past it are listed without source |
 | `MSI_CA_COMMAND_MAX` | 64 KiB | An MSI custom action's command line, built from its rows, read, rated and kept: a note says when it is cut |
-| `MAX_OBJECTS` (`ole-objects.js`) | 64 | Embedded OLE objects read from one document |
-| `MAX_EMBEDDING_BYTES` (`ole-objects.js`) | 32 MiB | One embedded object: a larger one is skipped |
+| `MAX_OBJECTS` (`ole-objects.js`) | 64 | Embedded OLE objects read from one document: the rest are named |
+| `MAX_EMBEDDING_BYTES` (`ole-objects.js`) | 32 MiB | One embedded object: a larger one is skipped and named, and twice this is read in all |
+
+- A part or an embedded object is read only as far as its limit, whatever size its header declares.
+- What a skipped one unpacked before it stopped counts toward the total, so many of them cannot add up to more.
 
 ## File size by format
 

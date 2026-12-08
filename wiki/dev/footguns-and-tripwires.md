@@ -102,13 +102,14 @@ A `new RegExp(...)` built at run time goes in the test's `DYNAMIC` table: captur
 | **A view that should fill the width says so:** `align-self: stretch; width: 100%; min-width: 0`, and `table-layout: fixed` on a table. | `#viewer` is a flex column that centres its children, so the view shrinks to its content. |
 | **Never put a very long line in one element.** The plain-text view splits one into chunks (`PlainTextRenderer.SOFT_WRAP_CHUNK`) and turns highlighting and wrapping off (`RICH_MAX_LINE_LEN`). | A 2 MB `<td>` stalls layout, paint and click-to-focus. |
 | **EVTX column names come from `EVTX_COLUMNS` and `EVTX_COLUMN_ORDER`** (`src/constants.js`), never a bare `'Event ID'`. | A bare string stops matching when a column is renamed. |
+| **Read a ZIP member with `InnerFiles.readZipEntry` or `readZipText` at a cap**, never `entry.async(...)` after a check of the size its header declares. A loop over members counts what it tries, and what each read inflated. | A header can declare any size: one that understates it makes the read inflate a gigabyte, and refused reads that count for nothing make a thousand of them. |
 | **No empty `catch {}` in the load chain.** Call `this._reportNonFatal(where, err, opts?)` (`src/app/app-core.js`). | The error vanishes. The `silent-catch` gate fails a one-line `catch (e) {}` in `src/app/app-load.js` or `src/app/app-yara.js`; it passes `catch {}` with no binding. |
 
 `_reportNonFatal` warns in the console and, unless `opts.silent` is set, adds an `info` row to the sidebar. A catch that is rightly empty carries `// loupe-allow:silent-catch` on its line.
 
 The two limit objects of `src/constants.js` have two jobs:
 
-- **`PARSER_LIMITS` is the safety envelope** (`MAX_DEPTH`, `MAX_RATIO`, `RENDERER_TIMEOUT_MS`). Raising a value weakens a defence ([Parser limits](../security/parser-limits.md)).
+- **`PARSER_LIMITS` is the safety envelope** (`MAX_DEPTH`, `MAX_UNCOMPRESSED`, `RENDERER_TIMEOUT_MS`). Raising a value weakens a defence ([Parser limits](../security/parser-limits.md)).
 - **`RENDER_LIMITS` caps how much parsed data is shown** (`MAX_TEXT_LINES`, `MAX_CSV_ROWS`). Raising a value shows more and uses more memory.
 
 ## Determinism (`scripts/build.py` and anything it calls)
