@@ -81,7 +81,6 @@ A format's analyser adds the values an investigator searches other files for:
 | Kind | Where it comes from |
 |---|---|
 | GUID | A shortcut's file ID and the MSI product code it names; the XMP document and instance IDs of a PDF or an image; a Mach-O's UUID |
-| Fingerprint | The SHA-1 and SHA-256 thumbprints of an X.509 certificate; OpenPGP key fingerprints and key IDs |
 | Username | The author of a PDF or an MSI; the artist, owner or by-line of an image |
 | Hostname, MAC Address | The machine a shortcut was made on |
 | Command Line | A shortcut's arguments; an MSI's custom actions; the program a PDF launch action runs |

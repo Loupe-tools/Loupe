@@ -50,6 +50,7 @@ What Loupe finds in each kind of file and how it rates it, a page per family of 
 
 - [Workflow](wiki/features/timeline.md#workflow)
 - [Mechanics](wiki/features/timeline.md#mechanics)
+- [Timeline log formats](wiki/features/timeline-log-formats.md)
 
 ## ✏️ Scratchpad
 

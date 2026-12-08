@@ -2,30 +2,106 @@
 
 [Loupe wiki](../README.md) › [FEATURES.md](../../FEATURES.md)
 
-| Feature | What you get |
+Loupe is one page: you give it a file, and it shows the file with what it found beside it. This is a tour of that page, in the order you meet its parts.
+
+## Opening a file
+
+| Way | How |
 |---|---|
-| **Hosted-mode privacy notice** | When Loupe is served via HTTP/HTTPS (e.g. GitHub Pages) instead of opened locally from `file://`, an amber-tinted drop-zone warning and a floating bar remind you to [download Loupe](https://github.com/Loupe-tools/Loupe/releases/latest/download/loupe.html) for full offline privacy. The bar is dismissable (persisted); the drop-zone tint stays as a gentle reminder. Your files never leave the browser either way. |
-| **Six-theme picker** | Light, Dark (default), Midnight OLED, Solarized, Mocha, Latte — chosen from the Themes tab. Your choice persists and is applied before first paint so you never see a flash of the wrong palette. First-boot users are matched to their OS `prefers-color-scheme`. |
-| **Landing background** | A slow-drifting node network in the theme's accent colour behind the drop zone. It stops while a file is open and stays off in Midnight and under `prefers-reduced-motion`. |
-| **Settings / Themes / Nicelists / Help dialog** | Settings toolbar button (or `,` Settings, `T` Themes, `N` Nicelists, `?` / `H` Help) — a unified four-tabbed modal. Settings carries the Summarize-size picker (Default / Large / Unlimited) and the GeoIP / ASN database row; Themes is the six-theme tile grid; Nicelists toggles the built-in Default Nicelist and manages user-defined custom lists (create / import CSV-JSON-TXT / edit / export / delete); Help lists every keyboard shortcut and the offline / release links. |
-| **Floating zoom** | 50 – 200 % zoom via a floating control that stays out of the way. |
-| **Click-and-drag panning** | Grab and drag to pan around rendered documents. |
-| **Resizable sidebar** | Drag the sidebar edge to resize it between 33 % and 60 % of the viewport. |
-| **Collapsible sidebar sections** | Single-pane sidebar with collapsible `<details>`: File Info, Macros, Signatures & IOCs. |
-| **Breadcrumb navigation** | Drill-down path as a clickable crumb trail (e.g. `📦 archive.zip ▸ 📄 doc.docm ▸ 🔧 Module1.bas`). Overflow `… ▾` dropdown keeps long trails on one line; the close button is anchored so its position never shifts with filename length. |
-| **Workspace** | Open or drop adds a file to the workspace (up to 8) and shows it. A scratchpad is a workspace entry too. Opening the same file again switches to the tile you already have. Dropping several files at once shows a **Dropped files** list; each file you open from it gets its own tile, and the breadcrumb leads back to the list. The toolbar **Workspace** menu switches files (arrow keys move through it). ✕ closes the current view and leaves the file in the menu so it can be reopened. Each tile has its own ✕ to remove that file, and **Clear workspace** drops them all. A merged Timeline is one tile listing how many files it holds; opening any of those files again shows that Timeline. Switching away and back keeps which sources are switched off, and the most recently hidden Timeline (up to 64 MiB of files) comes back exactly as you left it, query and filters included. A merge that finishes after you switched away is applied when you come back. |
-| **Archive browser** | Shared collapsible / searchable / sortable tree used by every archive-style renderer (ZIP, JAR / WAR / EAR, MSIX / APPX, CRX / XPI, TAR / `.tar.gz`, ISO / IMG, PKG / MPKG, CAB, RAR, 7z). Tree view with child counts and one-click drill-down; flat sortable table view; instant filter box; per-entry risk badges (executable, double-extension, ZipCrypto lock, tar-symlink target). Trees up to 256 entries open fully expanded on first paint; larger archives stay collapsed (use ⤵ Expand all to override). |
-| **Keyboard shortcuts** | `Ctrl+Enter` Copy ⚡ Summary to clipboard · `S` sidebar · `Y` YARA dialog · `N` Nicelists · `T` Themes · `,` Settings · `?` / `H` Help · `F` search document · `Ctrl+C` copy raw file (when nothing is selected) · `Ctrl+V` paste file for analysis · `Esc` close dialog / clear search. **Archive browser:** `/` focus filter · `↑ ↓` navigate rows · `← →` collapse / expand folder · `Enter` / `Space` open selected file. |
-| **Smart whole-token select** | Double-click in any monospace viewer selects the entire non-whitespace token — expanding past `/ . : = - _` and across visual line wraps — up to the nearest whitespace boundary. Great for URLs, hashes, base64 blobs, file paths, registry keys, PE imports, x509 fingerprints. |
-| **Tabular grid (CSV / TSV / EVTX / XLSX / SQLite / JSON-array)** | Fixed-row virtual scroller renders million-row files without stutter. Streaming parse paints the first 1 000 rows immediately and fills the rest in the background with a progress chip. |
-| **Row-details drawer** | Click any row to open a resizable right-hand drawer with per-column key/value view; drawer width persists per-browser and can be dragged almost to the full viewport width for wide EventData payloads. A top-bar search box (or `Ctrl+F` while the drawer is focused) smooth-scrolls and highlights matches within the drawer, with `Enter` / `Shift+Enter` to cycle hits and `Esc` to clear. JSON cells render as a first-class collapsible tree — every node has a ＋ pick button that promotes the leaf (or subtree) to a new virtual column in the grid. |
-| **Column header menu** | Click any column header for Sort asc / desc / clear, Copy column (tab-separated to clipboard), reset manual width, Hide column, **Show hidden columns…** (when any are hidden), and **Top values…** — a mini bar chart of the 50 most frequent values with one-click filter-to-value. **Ctrl+Click** (or ⌘-click) any header is a shortcut for Hide; a `⊘ N hidden` chip in the filter bar lets you re-reveal them one-by-one or all at once. |
-| **Drag-to-reorder columns (Timeline)** | Grab any column header and drag it. A coloured bar shows the drop slot. Order and widths are remembered per file. Sort, hide, and filters keep working after a reorder. |
-| **Malformed-row ribbon** | CSV / TSV parses flag rows with wrong cell counts or unbalanced quotes; the filter bar shows a ⚠ count chip with Next (jump to next malformed row) and Filter (show only malformed rows) buttons. |
-| **Loading overlay** | Spinner with status message while parsing large files. |
-| **Toast notifications** | Non-intrusive feedback for downloads, clipboard operations, and errors. |
-| **Click-to-highlight** | Clicking any IOC or YARA match in the sidebar jumps to (and cycles through) matching occurrences in the viewer with yellow / blue `<mark>` highlights. |
-| **Forensic-safe email links** | `<a href>` inside EML / MSG messages is rendered as an inert span — the visible anchor text and underlying URL (exposed as a hover tooltip) stay inspectable, but clicking does nothing. You can read and copy a phishing URL with zero risk of accidental navigation. |
+| Drop | Drag a file anywhere onto the page. |
+| Pick | Click the landing page, or use **Open** › **Open file…** in the toolbar. |
+| Paste | `Ctrl+V` loads a file, an image or text from the clipboard. |
+| A folder, or several files | Drop them, or use **Open** › **Open folder…**. They open as one listing: see [Folder](archives.md#folder). |
+
+- Loupe goes by a file's bytes, not its name: see [What a file is](cross-cutting-analysis.md#what-a-file-is).
+- Logs and tables open in the [Timeline](timeline.md). A paste while a Timeline is shown asks before it replaces it.
+- When Loupe runs from a website and not from a file on your disk, a bar under the toolbar suggests that you [download Loupe](https://github.com/Loupe-tools/Loupe/releases/latest/download/loupe.html), until you dismiss it. Your files stay in the browser either way.
+
+## The page
+
+| Part | Where | What it holds |
+|---|---|---|
+| Toolbar | Top | **Open**, ✕ to close the view, the breadcrumb, the **Workspace** menu, and the buttons for the sidebar, the [YARA rules](cross-cutting-analysis.md#yara-rules) and the settings |
+| File bar | Above the file | [**Summarize**](exports.md#summarize-button), [**Export**](exports.md#export-menu-actions), [**Scratchpad**](scratchpad.md), the search box and the zoom |
+| View | Middle | The file, laid out for its format |
+| Sidebar | Right | The verdict and everything Loupe found |
+
+- A Timeline and a scratchpad fill the page and have no sidebar.
+- A spinner shows while a large file is read.
+- A short message at the bottom of the page confirms a copy or a download, or reports an error.
+
+## The workspace
+
+The workspace is the list of files you have open, up to 8.
+
+- Opening a file adds it and shows it. Opening one you already have switches to it.
+- The **Workspace** menu in the toolbar has a tile for each file. Click a tile to switch to it.
+- ✕ in the toolbar closes the view. The file stays in the menu, so you can reopen it.
+- ✕ on a tile removes that file. **Clear workspace** removes them all.
+- When the workspace is full, the next file replaces the oldest one that is not on screen, and a message names it.
+- Several files dropped at once show as a **Dropped files** list. Each file you open from it gets its own tile, and the breadcrumb leads back to the list.
+- A [scratchpad](scratchpad.md) has a tile too.
+
+Timelines in the workspace:
+
+- Several logs dropped at once open as one merged [Timeline](timeline.md). It is one tile, which says how many files it holds.
+- Opening one of those files again shows that Timeline.
+- Coming back to a Timeline keeps the sources you switched off.
+- The Timeline you left last also keeps its query and filters, unless its files are very large.
+
+## The sidebar
+
+The sidebar opens with each file Loupe analyses. `S`, or its button in the toolbar, hides and shows it.
+
+- **At the top**: the [risk bar](glossary.md), with the verdict and its main reason.
+- **For every file**: **File info**, **Detections** and **Indicators**.
+- **When the file has them**: **Macros**, **PDF JavaScript** and **Deobfuscation**, and for a program **Binary triage** and **MITRE ATT&CK**.
+- Click a section's title to fold it away or open it.
+- Click a detection or an indicator to highlight it in the view: see [Using the list](ioc-extraction.md#using-the-list).
+- Drag the sidebar's left edge to resize it, between a third and 60% of the window.
+
+## Moving around a file
+
+| What | How |
+|---|---|
+| Breadcrumb | The path from the file you opened down to the [file inside](glossary.md) it that you are viewing: `archive.zip › doc.docm › Module1.bas`. Click an earlier name to go back to it. |
+| A long breadcrumb | The names in the middle fold into a **… ▾** menu. |
+| Search | Type in **Search content…**. Matches are highlighted and counted. |
+| Zoom | The − and + buttons of the file bar, from 50% to 200%. |
+| Pan | Drag the view with the mouse. On text, a drag selects instead. |
+| Select a whole value | Double-click in monospace text. The selection runs to the nearest spaces, so a URL, a hash or a path is taken whole. |
+
+- An archive opens as a tree you can search and sort: see [Archive drill-down](archives.md#what-you-see). A large tree starts folded; **⤵ Expand all** opens it.
+- Links in an email cannot be clicked. Hover over one to see the address it leads to: see [Email](email.md).
+
+## Tables
+
+Spreadsheets, SQLite tables, JSON arrays and the logs of a [Timeline](timeline.md) share one grid. It draws only the rows on screen, so a very long table still scrolls smoothly.
+
+| What | How |
+|---|---|
+| Row details | Click a row. A drawer on the right lists each column and its value; drag its edge to resize it. |
+| Search in a row | Type in **Search in row…** at the top of the drawer. |
+| JSON in a cell | The drawer shows it as a tree whose branches open and close. In a Timeline, right-click a key to make a column of it. |
+| Column menu | Click a column header (right-click it in a Timeline): **Sort ascending**, **Sort descending**, **Copy column**, **Hide column**. |
+| Column width | Drag a header's right edge. Double-click the edge to reset it. |
+| Hidden columns | `Ctrl`+click a header to hide its column. The **👁 N hidden** chip lists the hidden ones, and **Show all** brings them back. |
+| Column order | Drag a header to move its column. A Timeline remembers the order for that file. |
+| Damaged rows | A CSV or TSV shown outside the Timeline counts rows with too many cells or an unclosed quote on a **⚠ N malformed** chip. **Next** jumps to one; **Filter** shows only those. |
+
+## Settings, themes, nicelists and help
+
+The settings button in the toolbar opens one dialog with four tabs. What you choose is saved in this browser.
+
+| Tab | What it has |
+|---|---|
+| **Settings** | How long a [Summary](exports.md#summarize-button) may be, and your own [GeoIP databases](ioc-extraction.md#what-loupe-adds) |
+| **Themes** | Six themes: Light, Dark, Midnight, Solarized, Mocha and Latte |
+| **Nicelists** | The **Default Nicelist** switch, and your own lists: see [Nicelists](ioc-extraction.md#nicelists) |
+| **Help** | The version, whether this copy runs offline or hosted, links to check for updates and to download, and the main shortcuts |
+
+- Dark is the default theme. The first time, Loupe follows your system's light or dark setting.
+- The landing page has a slowly drifting background in the theme's colour. It is off in Midnight, and when your system asks for reduced motion.
 
 <table align="center">
   <tr>
@@ -47,3 +123,27 @@
     </td>
   </tr>
 </table>
+
+## Keyboard shortcuts
+
+A shortcut of one key, such as `S` or `,`, works when the cursor is not in a text box. On a Mac, `⌘` stands in for `Ctrl`.
+
+| Key | Action |
+|---|---|
+| `Ctrl+V` | Paste a file, an image or text to analyse |
+| `Ctrl+Enter` | Copy the [Summary](exports.md#summarize-button) of the open file |
+| `Ctrl+C` | Copy the whole of a text file, when nothing is selected |
+| `F` | Go to the search box of the open file |
+| `Enter`, `Shift+Enter` | In **Search content…** or **Search in row…**: next match, previous match |
+| `S` | Show or hide the sidebar |
+| `Y` | Open the YARA dialog |
+| `,` | Open **Settings** |
+| `T` | Open **Themes** |
+| `N` | Open **Nicelists** |
+| `?` or `H` | Open **Help** |
+| `Esc` | Close a dialog or a menu, or clear the search |
+| `/` | In an archive listing: go to its search box |
+| `→`, `←` | In an archive tree: open or close the folder |
+| `Enter` or `Space` | In an archive tree: open the file, or open and close the folder |
+| Arrow keys | In the **Workspace** menu: move through the tiles |
+| `Ctrl+F` | In a row's drawer: go to **Search in row…** |
