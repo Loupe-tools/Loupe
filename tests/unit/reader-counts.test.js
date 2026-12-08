@@ -287,7 +287,7 @@ test('plist: a long string named again and again is listed within its character 
   const r = plist(ctx, bytes);
   assert.equal(r.error, null);
   assert.ok(r.chars <= 1_000_000 + L.PLIST_REPEAT_CHARS, `${r.chars} characters`);
-  assert.match(r.notes.limits.join(), /33,554,432 characters of text; \d+ more references were not listed/);
+  assert.match(r.notes.limits.join(), /16,777,216 characters of text; \d+ more references were not listed/);
   // The text view stops at its own cap and says so.
   assert.ok(r.textLength <= L.PLIST_TEXT_CHARS + 200, `${r.textLength}`);
   assert.match(r.text, /the text stops here: at most 4,194,304 characters/);

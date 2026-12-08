@@ -317,7 +317,7 @@ const PARSER_LIMITS = Object.freeze({
   //                      file's size, so only input that costs as much
   //                      work spends them.
   PLIST_REPEAT_NODES:              4 * 1024 * 1024,
-  PLIST_REPEAT_CHARS:              32 * 1024 * 1024,
+  PLIST_REPEAT_CHARS:              16 * 1024 * 1024,
 
   // ── What an executable carries (src/exe-contents.js) ─────
   // A PE / ELF / Mach-O lists the files it carries for the contents

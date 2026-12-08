@@ -14,7 +14,7 @@ Each count is of work done, so padding that costs nothing cannot spend it.
 | `EML_MAX_MEMBERS` | 2,000 | Attachments that hold bytes listed for the contents scan, and as many with no bytes |
 | `INNER_MAX_BYTES` | 192 MiB | Attachment bytes decoded from one e-mail |
 | `REG_MAX_LISTED` | 2,000 | Keys, values and warnings listed from one `.reg` file, each |
-| `PLIST_REPEAT_NODES`, `PLIST_REPEAT_CHARS` | 4 Mi nodes; 32 Mi characters | What objects named again by reference add to a property list |
+| `PLIST_REPEAT_NODES`, `PLIST_REPEAT_CHARS` | 4 Mi nodes; 16 Mi characters | What objects named again by reference add to a property list |
 | `PLIST_TEXT_CHARS` | 4 Mi characters | Text written from a binary property list |
 | `MAX_DEPTH` | 32 | Nesting of a property list's values |
 | `MAX_OBJECTS`, `MAX_EMBEDDING_BYTES` | 64; 32 MiB | Compound files embedded in a `.ppt` read, and the size of one ([Parser limits](parser-limits.md)) |
