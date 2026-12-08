@@ -2,20 +2,47 @@
 
 [Loupe wiki](../README.md) › [SECURITY.md](../../SECURITY.md)
 
-| Decision | Rationale |
-|----------|-----------|
-| Vanilla JS, no npm runtime deps | Zero supply-chain surface from transitive dependencies |
-| Vendored libraries pinned by SHA-256 in [`VENDORED.md`](../../VENDORED.md) | Tamper-evident; upgrades require hash rotation in review |
-| Release artefacts signed with [Sigstore](https://www.sigstore.dev/) keyless OIDC | Short-lived Fulcio cert tied to the release-workflow OIDC identity; Rekor-logged; no long-lived key material |
-| Reproducible build, signed on the CI runner | Same commit → byte-identical bundle |
-| CycloneDX 1.5 SBOM signed and attached to every release | `loupe.cdx.json` enumerates every vendored library with SHA-256, licence, and upstream URL. Generated deterministically from [`VENDORED.md`](../../VENDORED.md) |
-| OpenSSF Scorecard runs weekly | Automated scoring of pinned dependencies, branch protection, token permissions, signed releases, SAST coverage |
-| `Content-Security-Policy` meta tag | Defence-in-depth even when served from `file://` |
-| Inline theme-bootstrap `<script>` in `<head>` | Applies the saved theme class to `<body>` before first paint. Static, build-time-generated, zero user-controlled input; allowed by its own hash in `script-src`, like every other script element of the page — no CSP relaxation added |
-| `<iframe sandbox="allow-same-origin">` for untrusted previews | Strongest browser-native isolation for rendered HTML/SVG; only `allow-same-origin` is kept so the frame's own inner CSP meta applies |
-| `PARSER_LIMITS` constants | Single source of truth for all safety thresholds; easy to audit and tighten. See [§ Parser Limits](parser-limits.md) |
-| Linear-time regular expressions on file text | A regex call cannot be interrupted, so no budget bounds one; `tests/unit/regex-linear.test.js` attacks every regex in `src/` and the YARA rules with long runs derived from the pattern and fails on superlinear growth, a slow per-character cost or a backtracking-stack overflow, with a short list of exempt regexes each with its reason |
-| `safeRegex` user-regex harness | All UI-supplied regex (Timeline DSL, Timeline regex-extract, drawer extract, YARA editor, the scratchpad's find-and-replace and extract) is compiled through `safeRegex` (`src/constants.js`). Patterns >2 KB or matching the duplicate-adjacent-quantified-group ReDoS shape are rejected; nested unbounded quantifiers (`(a+)+`, `(.*)*`, `(\w+){2,}`) raise a "pattern may be slow" warning. Timeline regex-extract additionally enforces a 250 ms wall-clock budget on the preview loop and refuses to commit a pattern that times out on a 1 K-row dry run |
-| EML / MSG anchor tags rendered as inert `<span>` with `href` preserved only in `title` | An analyst must inspect a hostile URL without accidentally navigating to it |
-| File text in the Summary fenced by construction (`src/report-markdown.js`) | A sample's text is read by a language model; it cannot close its own code span or fenced block, start a line, or hide characters. See [§ Untrusted content in exported reports](threat-model.md#untrusted-content-in-exported-reports) |
-| CSV-export formula-injection defence (`_tlCsvCell`) | Untrusted forensic cell values beginning with `=` / `+` / `-` / `@` / TAB / CR are prefixed with `'` before RFC-4180 quoting, so a malicious log field cannot execute as a formula when a Timeline CSV export is opened in Excel / LibreOffice / Sheets |
+The choices that shape Loupe's security, each with its reason. What they add up to is on [Threat model](threat-model.md).
+
+## What ships
+
+| Decision | Why |
+|---|---|
+| Plain JavaScript, and no package manager for what ships | No chain of transitive dependencies to trust |
+| Third-party libraries are committed under `vendor/` and pinned by SHA-256 in [`VENDORED.md`](../../VENDORED.md) | An upgrade shows in review as a changed hash, and a build gate fails on a file that does not match its hash |
+| The build is reproducible | The same commit gives the same bytes, so anyone can [rebuild a release and compare](../../SECURITY.md#reproducible-build) |
+| The release workflow builds each release and signs it with [Sigstore](https://www.sigstore.dev/) keyless signing | The signature ties each file to the release workflow, with no long-lived key to steal ([Verify Your Download](../../SECURITY.md#verify-your-download)) |
+| Each release has a signed list of its components, `loupe.cdx.json` (a CycloneDX 1.5 SBOM), generated from `VENDORED.md` | Supply-chain tools can read what ships: each vendored library with its version, licence, SHA-256 and upstream |
+| OpenSSF Scorecard runs weekly and on each push to `main` | An automated score of pinned dependencies, branch protection, token permissions, signed releases and static analysis |
+
+## The page
+
+| Decision | Why |
+|---|---|
+| The CSP is a `<meta>` tag in the file | The policy travels with the file, so it applies on `file://`, where no server sends a header ([Full Content-Security-Policy](content-security-policy.md)) |
+| One inline script in `<head>` applies the saved theme before first paint | It needs no exception in the CSP: its text is fixed at build time, and `script-src` allows it by its hash, like every other script |
+| A sandbox preview grants one permission, `allow-same-origin` | The page has to reach into the frame to scroll it. Scripts stay off ([How a preview is sandboxed](threat-model.md#how-a-preview-is-sandboxed)) |
+| Limits are named constants, most of them in `PARSER_LIMITS` | One place to audit them and to tighten them ([Parser limits](parser-limits.md)) |
+| A link in the body of an email is not clickable, and shows its address in a tooltip | You can inspect a hostile URL without opening it by accident |
+
+## Regular expressions
+
+| Decision | Why |
+|---|---|
+| Every regular expression Loupe runs over a file's text must take near-linear time | Nothing can interrupt one regex call, so no time limit bounds a slow one. A test attacks each with long runs ([Regular expressions on file text](../dev/footguns-and-tripwires.md#regular-expressions-on-file-text)) |
+| A regular expression you type goes through `safeRegex` (`src/constants.js`) before it runs | It runs over text an attacker wrote, and a slow one would freeze the page |
+
+What you type, and what is checked:
+
+- `safeRegex` screens the Timeline's query language and **Extract values**, the scratchpad's **Find and replace** and **Extract**, and the MCP server's `loupe_search`.
+- It refuses a pattern over 2,048 characters, and one with the same repeated group twice in a row.
+- It marks a repeated group inside a repeated group, such as `(a+)+`, as possibly slow. The scratchpad refuses those too.
+- **Extract values** first tries a pattern on up to 1,000 rows, and refuses one that takes over 250 ms.
+- A regex in a YARA rule you upload is checked for length only: 2,048 characters at most. [Time](parser-limits.md#time) says what stops a slow scan.
+
+## Exports
+
+| Decision | Why |
+|---|---|
+| Text from the file is fenced in the Summary | A language model usually reads the Summary, and the file's text must reach it as data, not as instructions ([Untrusted content in exported reports](threat-model.md#untrusted-content-in-exported-reports)) |
+| In a Timeline's CSV exports, a cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'` | A field of a log cannot run as a formula when the export is opened in a spreadsheet |
