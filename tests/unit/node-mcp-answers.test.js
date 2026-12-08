@@ -485,6 +485,13 @@ test('the bytes, not the name, pick the analyser: text named as a program is rea
   assert.equal((h.match(/changes the direction it is shown in/g) || []).length, 1);
 });
 
+test('a refanged host is a Domain, and keeps the registrable domain a URL on it would give', { timeout: 300000 }, async () => {
+  const t = await madeText('loupe_indicators', 'refanged.txt', '$c2 = "www[.]evil-refang[.]com"\nbeacon sub[.]host[.]evil-two[.]net\n', { format: 'values' });
+  for (const v of ['www.evil-refang.com', 'evil-refang.com', 'sub.host.evil-two.net', 'evil-two.net']) {
+    assert.ok(t.includes(v), v + ':\n' + t);
+  }
+});
+
 test('loupe_read: a read always advances, a surrogate pair whole even when that is one more than asked', { timeout: 300000 }, async () => {
   const body = 'a\n\u{1F600}\u{1F601}b\u{1F602}\n';
   await madeText('loupe_open', 'astral.txt', body);
