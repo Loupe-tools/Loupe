@@ -2,7 +2,45 @@
 
 [Loupe wiki](../README.md) › [CONTRIBUTING.md](../../CONTRIBUTING.md)
 
-How a file travels from the drop to the sidebar, and the contracts a change to that path must keep. A renderer is the class that reads one format and builds its view; its own rules are in the [Renderer contract](renderer-contract.md).
+The parts of Loupe on one map, how a file travels from the drop to the sidebar, and the contracts a change to that path must keep. A renderer is the class that reads one format and builds its view; its own rules are in the [Renderer contract](renderer-contract.md).
+
+## The parts
+
+What takes a file in, what analyses it, and where the result goes. Each analysis adds to one object, the file's findings; the verdict, the sidebar, the report and the exports read it.
+
+```mermaid
+flowchart TD
+    file["A file is dropped,<br/>picked or pasted"] --> load["Load one file<br/>App._loadFile"]
+    scratch["Scratchpad"] -. "a step's output" .-> load
+    load -- "a log or a table" --> timeline["Timeline view"]
+    load -- "anything else" --> renderer["Detect the format,<br/>run its renderer"]
+    renderer --> passes["Indicator sweep,<br/>decoders, YARA"]
+    renderer -- "files inside" --> scan["Contents scan"]
+    timeline -- "its files" --> scan
+    renderer --> findings["Findings and<br/>the verdict"]
+    passes --> findings
+    scan --> findings
+    findings --> sidebar["Sidebar, or the strip<br/>above a Timeline"]
+    findings --> report["Report: Summary,<br/>JSON, MCP server"]
+    findings --> exports["IOC lists,<br/>STIX, MISP"]
+```
+
+The [signal chain](#signal-chain-ingress--render--sidebar) below follows the path from the drop to the contents scan step by step, with the code of each step. The other parts:
+
+| Part | Code | Detail |
+|---|---|---|
+| Scratchpad | `src/app/app-scratchpad.js` | [Scratchpad](workspace-and-scratchpad.md#scratchpad) |
+| Findings and the verdict | `app.findings`, `src/verdict.js` | [Risk tier calibration](risk-tier-calibration.md) |
+| Report and Summary | `src/report-model.js`, `src/report-markdown.js` | [The report and the Summary](report-and-summary.md) |
+| MCP server | `src/node/` | [The Node build](node-build.md) |
+| IOC lists, STIX, MISP | `src/app/app-ui.js` | [Exports](../features/exports.md) |
+
+What the map leaves out:
+
+- The workspace: the list of open files, and which one is shown ([Workspace](workspace-and-scratchpad.md#workspace)).
+- Workers run YARA, the decoders, large sweeps and hashes, and Timeline parsing ([Worker subsystem](workers-and-yara.md#worker-subsystem)).
+- Saved settings: the `localStorage` keys ([Persistence keys](persistence-keys.md)).
+- The MCP server's way in: it reads a file from disk and runs the same analysis under Node, without a page.
 
 ## Signal chain (ingress → render → sidebar)
 
