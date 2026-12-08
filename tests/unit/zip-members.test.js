@@ -511,6 +511,9 @@ test('Node build: what a header hides is analysed: text past the scan\'s text ca
     'named-like-trailing-view.zip': Buffer.concat([forge([{ name: '[data after the archive]', data: 'decoy\n' }, readme]), DROPPER, Buffer.alloc(1200, 0x20)]),
     'named-like-copies-view.zip': forge([{ name: 'notes.txt', data: DROPPER }, { name: '[other copies of duplicated names]', data: 'decoy\n' }, { name: 'notes.txt', data: 'fine\n' }]),
     'code-behind-images.xpi': forge(ext),
+    // A CRX: the ZIP behind its header.
+    'declares-0.crx': Buffer.concat([Buffer.from('Cr24'), Buffer.from([3, 0, 0, 0, 0, 0, 0, 0]),
+      forge([ext[0], { name: 'bg.js', data: DROPPER, cusize: 0, lusize: 0 }])]),
   };
   const r = await analyse([['dropper.js', DROPPER]].concat(Object.entries(cases)));
   const alone = r['dropper.js'].severity;
@@ -523,7 +526,7 @@ test('Node build: what a header hides is analysed: text past the scan\'s text ca
   // Declared as 40 MiB: read, and analysed.
   assert.notEqual(member(r['declares-40m.zip'], 'notes.txt').analysis.status, 'skipped');
   // Data JSZip drops is a member of its own, said on the archive.
-  for (const name of ['declares-0.zip', 'zip64-2p32.zip', 'folder-attribute.zip', 'slash-with-data.zip']) {
+  for (const name of ['declares-0.zip', 'zip64-2p32.zip', 'folder-attribute.zip', 'slash-with-data.zip', 'declares-0.crx']) {
     assert.ok(member(r[name], '[files ZIP libraries read as empty or as folders]'), name);
     assert.ok(r[name].detections.some(d => /data that some ZIP readers do not extract/.test(d.text) && d.severity === 'medium'), name);
   }

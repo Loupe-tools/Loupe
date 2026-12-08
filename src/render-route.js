@@ -197,14 +197,23 @@ const RenderRoute = {
     if (!ZipRecover.mayHold(bytes)) return null;
     const pk0 = bytes[0] === 0x50 && bytes[1] === 0x4B;
     // A CRX: its renderer reads the ZIP behind its header; only the names
-    // are read here.
+    // are read here, and the data JSZip reads as empty files or folders
+    // (a view of its own, as for any ZIP).
     if (decision && decision.id === 'browserext' && !pk0) {
       let crx = null;
       try { crx = ZipRecover.read(bytes); } catch (e) {
         if (typeof app._reportNonFatal === 'function') app._reportNonFatal('zip-recover', e, { silent: true });
       }
       const slips = crx ? RenderRoute._zipSlips(crx) : [];
-      return slips.length ? { buffer: null, rows: [], members: [], incomplete: [], slips } : null;
+      const hollow = crx ? crx.views.filter(v => v.key === 'hollow') : [];
+      const members = hollow.map((v) => {
+        const e = InnerFiles.entry('[' + v.label + ']', 0, () => ZipRecover.build(bytes, v.entries));
+        e.view = v.label;
+        e.kind = 'zip';
+        return e;
+      });
+      const rows = hollow.length ? crx.issues.filter(r => r.key === 'hollow') : [];
+      return slips.length || members.length ? { buffer: null, rows, members, incomplete: [], slips } : null;
     }
     const viaMagic = !!(decision && decision.via === 'magic');
     // Another format first: a program or a document with an archive
