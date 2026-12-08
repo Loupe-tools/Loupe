@@ -905,7 +905,7 @@ test('A payload is printed only inside the file, never with a negative size', ()
 test('Markers repeated over megabytes: bounded walks', () => {
   const rep = (s, n) => Buffer.alloc(n, Buffer.from(s, 'latin1'));
   const big = 24 * 1024 * 1024;
-  for (const s of ['/rustc/', 'dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX\x01\x05', "var PAYLOAD_POSITION = '", 'UPX!', ';!@Install@!UTF-8!', 'RUST_BACKTRACE']) {
+  for (const s of ['/rustc/', 'dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX\x01\x05', "var PAYLOAD_POSITION = '", 'UPX!', ';!@Install@!UTF-8!', 'RUST_BACKTRACE', 'index.crates.io-']) {
     const { bytes } = mkpe({ sections: [code(), rdata(rep(s, big))], overlay: rep(s, 1024 * 1024) });
     const t0 = Date.now();
     identifyPe(bytes);

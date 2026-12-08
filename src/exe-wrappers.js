@@ -1373,13 +1373,14 @@ const ExeWrappers = (() => {
       return h;
     });
     if (crate) return crate;
+    // Both messages in one stretch: where each is first found, one pass
+    // each.
     const MSG = ['RUST_BACKTRACE', 'called `Option::unwrap()` on a `None` value'];
-    return find(b, secs, MSG[0], (i, s) => {
-      if (indexOf(b, MSG[1], s.off, s.off + s.size) < 0) return null;
-      const h = hit('rust');
-      h.evidence.push('Rust\'s standard library messages (RUST_BACKTRACE, Option::unwrap) in section ' + where(s));
-      return h;
-    });
+    const r0 = find(b, secs, MSG[0], (i, s) => s), r1 = r0 && find(b, secs, MSG[1], (i, s) => s);
+    if (!r0 || r0 !== r1) return null;
+    const h = hit('rust');
+    h.evidence.push('Rust\'s standard library messages (RUST_BACKTRACE, Option::unwrap) in section ' + where(r0));
+    return h;
   }
 
   // Delphi: the resources its runtime reads: DVCLAL (16 bytes, its
