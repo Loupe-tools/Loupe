@@ -71,8 +71,9 @@ globals.
 **Adding a tool.** An entry in `TOOLS` in `src/node/tools.js`: a
 `loupe_` name, a title, a description written for a model (what it
 answers, when to use it), an `inputSchema` (`additionalProperties:
-false`; the validator there implements the subset the tools use) and
-`run(args)`. Write every value from a report with `code()` / a fenced
+false`; the validator there implements the subset the tools use; an
+integer is `INT(min, max, default, what)`, whose range is said in its
+description and clamped, not published as a bound) and `run(args)`. Write every value from a report with `code()` / a fenced
 block (`src/node/views.js`, `LoupeReportMarkdown`), bound the answer
 (`max_chars` or an equivalent, and a line saying what was left out and
 how to get it), and add it to `tests/unit/node-mcp-tools.test.js`

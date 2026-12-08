@@ -45,10 +45,11 @@ test.describe('Windows installers', () => {
     expect(findings.risk).toBe('high');
   });
 
-  test('benign ClickOnce .application parses with URL/IP', async () => {
+  test('benign ClickOnce .application parses with URLs; its assembly version is not an address', async () => {
     const findings = await loadFixture(ctx.page, 'examples/windows-installers/example.application');
     expect(findings.iocTypes).toContain('URL');
-    expect(findings.iocTypes).toContain('IP Address');
+    // Its only dotted quad is `version="1.0.0.0"`.
+    expect(findings.iocTypes).not.toContain('IP Address');
   });
 
   test('ClickOnce manifest with a custom permission set is not FullTrust', async () => {

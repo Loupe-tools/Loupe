@@ -20,18 +20,13 @@ const LoupeNodeAnalysis = (() => {
   const CAPS = Object.freeze([
     {
       id: 'qr',
-      text: 'QR codes are not looked for in JPEG, GIF, BMP, WebP, ICO or AVIF images, nor in PDF or OneNote pages: '
-        + 'this build decodes PNG and TIFF images only and cannot draw a page.',
+      text: 'QR codes, except in PNG and TIFF images (not in JPEG, GIF, BMP, WebP, ICO, AVIF, PDF or OneNote pages).',
       when: (n) => n.kind === 'file' && !!n.format && (['pdf', 'onenote'].includes(n.format.id)
         || (n.format.id === 'image' && !['PNG', 'TIFF', 'TIF'].includes(imageKind(n)))),
     },
     {
       id: 'view',
-      text: 'Loupe\'s page also reads the text of its rendered view of a file that is not plain text (a binary\'s '
-        + 'strings, a document\'s displayed text, a JSON table): it lists the indicators and decoded payloads it finds '
-        + 'there, and for some formats runs the YARA rules over it. There is no view here: the findings come from the '
-        + 'format\'s analyser, the file\'s own text and bytes, and decoded payloads, as for a file inside a container '
-        + 'in the page.',
+      text: 'The scan the browser page makes of the text it renders from a non-text file (strings, displayed text).',
       when: (n, isRoot) => isRoot && n.kind === 'file' && !!n.format
         && (!InnerScan.TEXT_FORMATS.has(n.format.id || '') || n.format.id === 'json'),
     },
@@ -83,26 +78,98 @@ const LoupeNodeAnalysis = (() => {
   // Where `spec.pattern` occurs in `spec.texts` ([{ key, text }]): a
   // literal, or a regular expression through `safeRegex` (the page's guard
   // for user regexes). Runs here, in the analysis thread, so the server
-  // can stop a pattern that runs away. At most `spec.limit` hits.
+  // can stop a pattern that runs away. At most `spec.limit` hits, after
+  // the first `spec.skip`; `total` counts them all. A pattern with `^` or
+  // `$` is matched within each line, where they are the line's ends and
+  // nothing crosses a line break: with the `m` flag over the whole body,
+  // `^\s*x` runs from every line start across all the blank lines after
+  // it (a body of blank lines takes the whole time limit in one call).
+  // Without them a pattern runs over the whole body and can cross lines.
+  // Each hit kept carries its line (from 1), counted here in one pass over
+  // its text, under the search's time limit, not on the server's thread.
   function search(spec) {
     const literal = !spec.regex;
     const src = literal ? String(spec.pattern).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : String(spec.pattern);
+    const byLine = !literal && hasLineAnchor(src);
     const made = safeRegex(src, 'g' + (spec.caseSensitive ? '' : 'i'));
     if (!made.ok) return { error: made.error || 'invalid pattern', hits: [], total: 0 };
     const limit = Math.max(1, spec.limit | 0);
+    const skip = Math.max(0, spec.skip | 0);
     const hits = [];
     let total = 0;
     let cut = false;
+    // One budget for the whole search, not one per text: past it the
+    // count stops early, well before the server's limit stops the thread.
+    const deadline = Date.now() + 5000;
     for (const t of spec.texts) {
-      const r = safeMatchAll(made.regex, t.text, 5000, 100000);
+      const left = deadline - Date.now();
+      if (left <= 0) { cut = true; break; }
+      const r = byLine ? matchByLine(made.regex, t.text, deadline, 100000) : safeMatchAll(made.regex, t.text, left, 100000);
       if (r.timedOut || r.truncated) cut = true;
+      let pos = 0;
+      let line = 1;
       for (const m of r.matches) {
         if (!m[0].length) continue;
         total++;
-        if (hits.length < limit) hits.push({ key: t.key, offset: m.index, length: m[0].length });
+        if (total > skip && hits.length < limit) {
+          // Matches come in order of offset.
+          for (; pos < m.index; pos++) if (t.text.charCodeAt(pos) === 10) line++;
+          hits.push({ key: t.key, offset: m.index, length: m[0].length, line });
+        }
       }
     }
-    return { hits, total, cut, warning: made.warning || null };
+    return { hits, total, cut, warning: made.warning || null, byLine };
+  }
+
+  // `^` or `$` outside a character class and not escaped.
+  function hasLineAnchor(src) {
+    let inClass = false;
+    for (let i = 0; i < src.length; i++) {
+      const c = src[i];
+      if (c === '\\') { i++; continue; }
+      if (inClass) { if (c === ']') inClass = false; continue; }
+      if (c === '[') inClass = true;
+      else if (c === '^' || c === '$') return true;
+    }
+    return false;
+  }
+
+  // `re` (global, no `m`) over each line of `str` on its own: lines end at
+  // CR LF, LF, CR, U+2028 and U+2029 (the `m` flag's line ends). Matches
+  // carry offsets in `str`. Same cap as safeMatchAll; stops at `deadline`
+  // (a Date.now() time), looked at after every line and every match: a
+  // pattern can take a millisecond or more on each line (`^a*a*a*b` on
+  // lines of `a`), so a look every 256 lines let the search run on to the
+  // server's limit. One slow line cannot be stopped: that limit is there
+  // for it.
+  function matchByLine(re, str, deadline, maxMatches) {
+    const matches = [];
+    let from = 0;
+    const len = str.length;
+    while (from <= len) {
+      let end = from;
+      while (end < len) {
+        const c = str.charCodeAt(end);
+        if (c === 10 || c === 13 || c === 0x2028 || c === 0x2029) break;
+        end++;
+      }
+      const line = str.slice(from, end);
+      re.lastIndex = 0;
+      let m;
+      while ((m = re.exec(line)) !== null) {
+        if (m.index === re.lastIndex) re.lastIndex++;
+        if (m[0].length) {
+          m.index += from;
+          matches.push(m);
+          if (matches.length >= maxMatches) return { matches, truncated: true, timedOut: false };
+        }
+        if (Date.now() > deadline) return { matches, truncated: false, timedOut: true };
+      }
+      if (Date.now() > deadline) return { matches, truncated: false, timedOut: true };
+      if (end >= len) break;
+      from = end + (str.charCodeAt(end) === 13 && str.charCodeAt(end + 1) === 10 ? 2 : 1);
+    }
+    return { matches, truncated: false, timedOut: false };
   }
 
   return Object.freeze({ analyse, search, CAPS: CAPS.map(c => ({ id: c.id, text: c.text })) });

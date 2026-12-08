@@ -60,7 +60,7 @@ Loupe reads three kinds of file: a package tarball as `npm pack` writes it (`.tg
 - **Entry Points**: `main`, `module`, `types`, the `exports` map and the `bin` targets.
 - **Dependencies** by group: runtime, dev, peer, optional and bundled. A lockfile lists the packages it locks.
 - **Risk Indicators**: the flags below.
-- **Files**, in a tarball: every file, opened with a click.
+- **Files**, in a tarball: every file, opened with a click and analysed as a file inside it; the manifest is read as the package's own, and the File Count says so.
 - **Indicators**, in the sidebar: each dependency as a **Package Name**, up to a fixed number, and each `resolved` URL of a lockfile.
 
 ### What is flagged in a package

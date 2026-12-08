@@ -115,3 +115,47 @@ test('emitUrlSiblings: derived-from-URL note present on DOMAIN sibling', () => {
   assert.ok(dom, 'IOC.DOMAIN entry must be present');
   assert.equal(dom.note, 'derived from URL');
 });
+
+test('pushIOC: a UNC path names its server', () => {
+  const f = {};
+  ctx.pushIOC(f, { type: ctx.IOC.UNC_PATH, value: '\\\\fileserver.example.com\\share\\documents' });
+  ctx.pushIOC(f, { type: ctx.IOC.UNC_PATH, value: '\\\\203.0.113.7@SSL\\DavWWWRoot\\x.lnk' });
+  ctx.pushIOC(f, { type: ctx.IOC.UNC_PATH, value: '\\\\FILESRV\\c$' });
+  ctx.pushIOC(f, { type: ctx.IOC.UNC_PATH, value: '\\\\?\\C:\\Windows\\x' });
+  ctx.pushIOC(f, { type: ctx.IOC.UNC_PATH, value: '\\\\.\\pipe\\x' });
+  const rows = host(f.interestingStrings.filter(r => r.type !== ctx.IOC.UNC_PATH).map(r => r.type + ' ' + r.url));
+  assert.deepEqual(rows.sort(), ['Domain example.com', 'Hostname FILESRV', 'Hostname fileserver.example.com', 'IP Address 203.0.113.7']);
+  // Hostile: a name of 100,000 characters is no server, and no hang.
+  const g = {};
+  const t0 = Date.now();
+  ctx.pushIOC(g, { type: ctx.IOC.UNC_PATH, value: '\\\\' + 'a.'.repeat(50000) + '\\x' });
+  assert.ok(Date.now() - t0 < 2000);
+  assert.equal(g.interestingStrings.filter(r => r.type === ctx.IOC.HOSTNAME).length, 0);
+});
+
+test('pushIOC: a UNC path\'s server in its long form, as an IPv6 name, and its numbers as written', () => {
+  const rows = (v) => {
+    const f = {};
+    ctx.pushIOC(f, { type: ctx.IOC.UNC_PATH, value: v });
+    return host(f.interestingStrings.filter(r => r.type !== ctx.IOC.UNC_PATH).map(r => r.type + ' ' + r.url)).sort();
+  };
+  assert.deepEqual(rows('\\\\?\\UNC\\files.example.com\\share\\i.ico'), ['Domain example.com', 'Hostname files.example.com']);
+  assert.deepEqual(rows('//?/UNC/files.example.com/s'), ['Domain example.com', 'Hostname files.example.com']);
+  // An IPv6 address spelled as a name, or in brackets: the address, no domain.
+  assert.deepEqual(rows('\\\\fe80--1.ipv6-literal.net\\share'), ['IP Address fe80::1']);
+  assert.deepEqual(rows('\\\\2001-db8--5s4.ipv6-literal.net\\share'), ['IP Address 2001:db8::5']);
+  assert.deepEqual(rows('\\\\[fe80::1]\\share'), ['IP Address fe80::1']);
+  assert.ok(!rows('\\\\zz--1.ipv6-literal.net\\s').some(r => r.startsWith('IP')));
+  // Leading zeros: resolvers read them differently, so no address is
+  // worked out; the server as written, with a note saying so.
+  assert.deepEqual(rows('\\\\192.168.001.010\\s\\i.ico'), ['Hostname 192.168.001.010']);
+  assert.deepEqual(rows('\\\\010.0.0.08\\s'), ['Hostname 010.0.0.08']);
+  const f = {};
+  ctx.pushIOC(f, { type: ctx.IOC.UNC_PATH, value: '\\\\192.168.001.010\\s' });
+  assert.match(f.interestingStrings.find(r => r.type === ctx.IOC.HOSTNAME).note, /leading zeros, which resolvers read differently/);
+  assert.ok(!f.interestingStrings.some(r => r.type === ctx.IOC.IP), 'no computed address');
+  assert.deepEqual(rows('\\\\192.168.1.10\\s'), ['IP Address 192.168.1.10']);
+  // Left as they are: one number, a NetBIOS name with `_`.
+  assert.deepEqual(rows('\\\\0x7f000001\\s'), ['Hostname 0x7f000001']);
+  assert.deepEqual(rows('\\\\EVIL_SRV\\share'), []);
+});

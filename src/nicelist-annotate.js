@@ -105,7 +105,62 @@
     if (Array.isArray(strs)) {
       for (let i = 0; i < strs.length; i++) _annotateRef(strs[i]);
     }
+    _inheritDerived(findings);
     return findings;
+  }
+
+  // A domain Loupe derived from URLs (`derived from URL`) is nicelisted
+  // when every URL it can have been derived from is: `microsoft.com` out
+  // of a nicelisted `schemas.microsoft.com` URL is not an indicator of its
+  // own, and it stays one when any URL on it or under it is not
+  // nicelisted. Hosts are compared as names: lower case, without the
+  // trailing dot a resolver ignores (`login.microsoft.com.`), the whole
+  // host whatever its length or number of labels. Each URL's host is
+  // looked at only in its last characters, as long as the longest derived
+  // domain, so the work is linear in the rows.
+  function _inheritDerived(findings) {
+    const all = [].concat(findings.externalRefs || [], findings.interestingStrings || []);
+    const name = (h) => {
+      const t = String(h).toLowerCase();
+      let end = t.length;
+      while (end > 0 && t.charCodeAt(end - 1) === 0x2E) end--;
+      return t.slice(0, end);
+    };
+    const derived = all.filter(r => r && r.type === 'Domain' && !r._nicelisted && r.note === 'derived from URL' && typeof r.url === 'string');
+    if (!derived.length) return;
+    const want = new Map();
+    const lens = new Set();
+    let longest = 0;
+    for (const d of derived) {
+      const n = name(d.url);
+      if (!n) continue;
+      want.set(n, { source: null, other: false });
+      lens.add(n.length);
+      if (n.length > longest) longest = n.length;
+    }
+    for (const u of all) {
+      if (!u || u.type !== 'URL' || typeof u.url !== 'string') continue;
+      const m = /^[a-z][a-z0-9+.-]{0,30}:\/\/(?:[^/?#@]*@)?([^/?#:@]+)/i.exec(u.url);
+      if (!m) continue;
+      const host = name(m[1]);
+      // The host itself and each parent name within its last `longest`
+      // characters.
+      const from = Math.max(0, host.length - longest);
+      for (let i = from; i < host.length; i++) {
+        if ((i !== 0 && host.charCodeAt(i - 1) !== 0x2E) || !lens.has(host.length - i)) continue;
+        const e = want.get(host.slice(i));
+        if (!e) continue;
+        if (u._nicelisted) e.source = e.source || u._nicelistSource;
+        else e.other = true;
+      }
+    }
+    for (const d of derived) {
+      const e = want.get(name(d.url));
+      if (e && e.source && !e.other) {
+        d._nicelisted = true;
+        d._nicelistSource = e.source;
+      }
+    }
   }
 
   // Expose on window/globalThis (concatenated-globals architecture; see

@@ -28,6 +28,8 @@ An MSI is rated by what its custom actions run, not for being an installer.
 - **An encoded-command marker** anywhere in the file, such as `-EncodedCommand`, is `high`.
 - **The signature** is reported as present or missing. Loupe does not verify it.
 - **An embedded cabinet**, the program being installed, is listed as not analysed. Open it to analyse it.
+- **A custom action's command line** is kept and rated whole (up to 64 KiB; past that the analysis says the rest was not rated) and is the Command Line indicator's value; its URLs and paths are indicators too. One longer than a report value is a text of its own.
+- **Actions not listed**, which set a property or a directory and run nothing, are counted. An action whose Binary entry the package does not hold says so.
 - **A very large installer** opens as a summary of its properties and tables.
 
 ## ClickOnce

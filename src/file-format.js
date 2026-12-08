@@ -13,7 +13,9 @@
 //                                 dot (a file called `csv` has none).
 //   FileFormat.label(name, id)    a display name: the extension's own label
 //                                 when it has one ("Word Macro-Enabled
-//                                 Document"), else the detected format's.
+//                                 Document") and the detected format is
+//                                 one that claims it, else the detected
+//                                 format's.
 //   FileFormat.typeTag(name, id)  a short machine tag for exports: the
 //                                 extension when there is one, else the
 //                                 detected format id.
@@ -84,9 +86,17 @@ const FileFormat = (() => {
     return dot <= 0 ? '' : n.slice(dot + 1).toLowerCase();
   }
 
+  // An extension an analyser claims, on bytes another one took (text
+  // named `.exe`): the name's label is not what the file is.
+  function disagrees(e, formatId) {
+    if (!formatId || typeof RendererRegistry === 'undefined' || !Array.isArray(RendererRegistry.ENTRIES)) return false;
+    const claim = RendererRegistry.ENTRIES.filter(x => Array.isArray(x.exts) && x.exts.includes(e));
+    return claim.length > 0 && !claim.some(x => x.id === formatId);
+  }
+
   function label(name, formatId) {
     const e = ext(name);
-    if (e && EXT_LABEL[e]) return EXT_LABEL[e];
+    if (e && EXT_LABEL[e] && !disagrees(e, formatId)) return EXT_LABEL[e];
     if (formatId && FORMAT_LABEL[formatId] && formatId !== 'plaintext') return FORMAT_LABEL[formatId];
     if (e) return e.toUpperCase() + ' File';
     return (formatId && FORMAT_LABEL[formatId]) || 'File';
@@ -96,5 +106,5 @@ const FileFormat = (() => {
     return ext(name) || formatId || '';
   }
 
-  return Object.freeze({ ext, label, typeTag, EXT_LABEL, FORMAT_LABEL });
+  return Object.freeze({ ext, label, typeTag, disagrees, EXT_LABEL, FORMAT_LABEL });
 })();

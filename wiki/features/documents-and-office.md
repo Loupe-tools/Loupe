@@ -121,6 +121,8 @@ Loupe extracts the text and decodes every object the way Word reads it. The rati
 | A template loaded from a web address | High |
 | Many plain characters written as hex escapes | Medium; high when there are very many |
 
+An object stored as a compound file that no analyser reads says that its streams were not read.
+
 ## What YARA scans
 
 Much of a document is stored compressed, where a rule cannot match it. YARA scans the file's bytes and then the readable text:

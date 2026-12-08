@@ -43,7 +43,7 @@ The verdict counts kinds of flag, not rows. There are four kinds: a private key,
 A `.p12` or `.pfx` file keeps certificates and private keys under a password. Loupe does not decrypt it, so what it holds is not read or checked.
 
 - **Shown:** the format version, the file size and the MAC algorithm.
-- **Flagged:** nothing. An `info` row notes that the file may hold private keys.
+- **Flagged:** nothing. An `info` row notes that the file may hold private keys, and the analysis says its certificates and keys were not read.
 
 ## OpenPGP keys
 

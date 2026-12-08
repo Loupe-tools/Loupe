@@ -653,7 +653,9 @@ class RendererRegistry {
       id: 'rtf',
       className: 'RtfRenderer',
       exts: ['rtf'],
-      magic: (ctx) => ctx.head.startsWith('{\\rtf'),
+      // Word opens `{\rt` followed by anything (`{\rtxa`, `{\rt1`), after
+      // blanks too, whatever the name (a `.doc` included).
+      magic: (ctx) => /^[ \t\r\n\f\v]{0,400}\{\\rt/.test(ctx.head500),
       description: 'Rich Text Format',
     },
     {
@@ -967,6 +969,69 @@ class RendererRegistry {
     },
   ];
 
+  // ── What a name claims ────────────────────────────────────────────────────
+  //
+  // detect's pass 2 takes a file away from the analyser its name picks only
+  // when keeping the name would lose nothing: the format has a signature
+  // its readers require, the bytes are text (`_looksText`), and nothing of
+  // the format is in them where its readers look. One row per format the
+  // name can lose: `traces(ctx)` is true when anything of the format is
+  // there (the named analyser then keeps the file), `needs` says what its
+  // readers require (it ends the finding's sentence). A format not in
+  // this table keeps its analyser by name, as before, or its
+  // `extDisambiguator` decides without a claim:
+  //   • Office's binary formats and Outlook's .msg (doc / xls / ppt / msg):
+  //     Word and Excel open RTF, HTML, MHT, XML and SYLK saved under
+  //     those names, so text named so is not "not that format".
+  //   • .pyc / .a3x: their disambiguator reads the header already.
+  //   • Formats read as text anyway (RTF, scripts, markup, tables).
+  //   • Extensions with no signature to check (`NO_SIGNATURE`).
+  static NAME_SIGNATURES = {
+    // The Windows loader takes a program only from an MZ header at byte 0.
+    pe: { needs: 'Windows runs a program only from an MZ header', traces: (c) => RendererRegistry._at(c.bytes, 0, 'MZ') },
+    elf: { needs: 'a Linux program starts with \\x7FELF', traces: (c) => RendererRegistry._at(c.bytes, 0, '\x7fELF') },
+    macho: { needs: 'a macOS program starts with its magic number', traces: () => false },
+    // The shell reads a shortcut only from its 0x4C header (binary).
+    lnk: { needs: 'a shortcut starts with a binary header', traces: () => false },
+    // pdf.js and Acrobat look for the header in the file, and pdf.js
+    // rebuilds a file with none from its objects (`1 0 obj`).
+    pdf: { needs: 'a PDF reader needs a %PDF header or PDF objects', traces: (c) => RendererRegistry._has(c.bytes, '%PDF') || RendererRegistry._hasPdfObject(c.bytes) },
+    onenote: { needs: 'OneNote reads a binary header', traces: () => false },
+    // Event-log readers take the file header, or its chunks on their own.
+    evtx: { needs: 'an event log starts with ElfFile and holds ElfChnk chunks', traces: (c) => RendererRegistry._has(c.bytes, 'ElfFile') || RendererRegistry._has(c.bytes, 'ElfChnk') },
+    sqlite: { needs: 'SQLite opens a file only from its "SQLite format 3" header', traces: (c) => RendererRegistry._at(c.bytes, 0, 'SQLite format') },
+    msi: { needs: 'Windows Installer opens a compound file only', traces: (c) => RendererRegistry._at(c.bytes, 0, '\xD0\xCF\x11\xE0') },
+    // ISO 9660 descriptors sit at 32 KiB; a raw .img has no signature
+    // (`NO_SIGNATURE`).
+    iso: { needs: 'a disc image holds a CD001 volume descriptor', traces: (c) => RendererRegistry._has(c.bytes, 'CD001') },
+    dmg: { needs: 'a disk image ends with a koly trailer', traces: (c) => RendererRegistry._has(c.bytes, 'koly') },
+    pkg: { needs: 'an installer package is a xar archive', traces: (c) => RendererRegistry._has(c.bytes, 'xar!') },
+    image: { needs: 'an image viewer reads the format from its first bytes', traces: () => false },
+    wasm: { needs: 'a WebAssembly module starts with \\0asm', traces: () => false },
+    pcap: { needs: 'a capture starts with a binary header', traces: () => false },
+    // Archive tools find an archive after a prefix (a self-extractor's
+    // stub, a script), so its signature anywhere keeps the name.
+    cab: { needs: 'a cabinet holds an MSCF header', traces: (c) => RendererRegistry._has(c.bytes, 'MSCF') },
+    rar: { needs: 'a RAR archive holds a Rar! header', traces: (c) => RendererRegistry._has(c.bytes, 'Rar!') },
+    sevenz: { needs: 'a 7-Zip archive holds its signature', traces: (c) => RendererRegistry._has(c.bytes, '7z\xBC\xAF') },
+    zip: { needs: 'an archive tool needs a ZIP, gzip or TAR header', traces: (c) => RendererRegistry._hasZip(c.bytes) || RendererRegistry._at(c.bytes, 0, '\x1F\x8B') || RendererRegistry._at(c.bytes, 257, 'ustar') },
+    jar: { needs: 'Java reads a JAR as a ZIP and a class from CAFEBABE', traces: (c) => RendererRegistry._hasZip(c.bytes) || RendererRegistry._at(c.bytes, 0, '\xCA\xFE\xBA\xBE') },
+    browserext: { needs: 'a browser reads an extension as a ZIP', traces: (c) => RendererRegistry._hasZip(c.bytes) || RendererRegistry._at(c.bytes, 0, 'Cr24') },
+    // Office opens an OOXML or ODF file only as a ZIP package.
+    docx: { needs: 'Word opens a .docx only as a ZIP package', traces: (c) => RendererRegistry._hasZip(c.bytes) },
+    xlsx: { needs: 'Excel opens an .xlsx only as a ZIP package', traces: (c) => RendererRegistry._hasZip(c.bytes) },
+    pptx: { needs: 'PowerPoint opens a .pptx only as a ZIP package', traces: (c) => RendererRegistry._hasZip(c.bytes) },
+    odt: { needs: 'an OpenDocument file is a ZIP package', traces: (c) => RendererRegistry._hasZip(c.bytes) },
+    odp: { needs: 'an OpenDocument file is a ZIP package', traces: (c) => RendererRegistry._hasZip(c.bytes) },
+  };
+
+  // Extensions whose format has no signature at all: a DOS `.com` program
+  // is raw code (EICAR is one in printable text), a `.img` a raw disk.
+  // Text named so is never "not that format". A `.com` of text is read as
+  // text, and its analysis notes that the program itself was not read
+  // (`decision.unread`); a `.img` keeps its analyser.
+  static NO_SIGNATURE = { com: 'pe', img: 'iso' };
+
   // ── Context construction ──────────────────────────────────────────────────
   //
   // Builds a single object that detection predicates read from. Text
@@ -1085,19 +1150,84 @@ class RendererRegistry {
     for (const e of this.ENTRIES) {
       if (e.magic && e.magic(ctx)) return { id: e.id, entry: e, via: 'magic' };
     }
-    // Pass 2 — extension.
+    // Pass 2 — extension. The name loses only where keeping it loses
+    // nothing (`NAME_SIGNATURES`): text named as a format whose readers
+    // require a signature, with nothing of the format in it, is detected
+    // by its content below, and the decision says which format the name
+    // claimed (`misnamed`). Text named as a format with no signature
+    // (`NO_SIGNATURE`: a DOS .com) is read as text too, and the decision
+    // says the named format was not read (`unread`).
+    let misnamed = null;
+    let unread = null;
     for (const e of this.ENTRIES) {
       if (!ctx.ext || !e.exts.length || !e.exts.includes(ctx.ext)) continue;
+      if (e.magic && !e.textSniff && RendererRegistry._looksText(ctx.bytes)) {
+        const noSig = RendererRegistry.NO_SIGNATURE[ctx.ext] === e.id;
+        const sig = noSig ? null : RendererRegistry.NAME_SIGNATURES[e.id];
+        if (noSig && e.id === 'pe') {
+          if (!unread && !misnamed) unread = { id: e.id, ext: ctx.ext };
+          continue;
+        }
+        if (sig && !sig.traces(ctx)) {
+          if (!misnamed && !unread) misnamed = { id: e.id, ext: ctx.ext, needs: sig.needs };
+          continue;
+        }
+      }
       if (e.extDisambiguator && !e.extDisambiguator(ctx)) continue;
       return { id: e.id, entry: e, via: 'ext' };
     }
     // Pass 3 — text sniff.
     for (const e of this.ENTRIES) {
-      if (e.textSniff && e.textSniff(ctx)) return { id: e.id, entry: e, via: 'sniff' };
+      if (e.textSniff && e.textSniff(ctx)) return { id: e.id, entry: e, via: 'sniff', misnamed, unread };
     }
     // Fallback — plaintext renderer.
     const pt = this.ENTRIES.find(r => r.id === 'plaintext');
-    return { id: 'plaintext', entry: pt, via: 'fallback' };
+    return { id: 'plaintext', entry: pt, via: 'fallback', misnamed, unread };
+  }
+
+  // `sig` (a string of byte values) at `off` in `bytes`.
+  static _at(bytes, off, sig) {
+    if (!bytes || off + sig.length > bytes.length) return false;
+    for (let i = 0; i < sig.length; i++) if (bytes[off + i] !== sig.charCodeAt(i)) return false;
+    return true;
+  }
+
+  // `sig` anywhere in `bytes`: one pass over its first byte's occurrences,
+  // each compared over at most `sig.length` bytes.
+  static _has(bytes, sig) {
+    if (!bytes || !sig) return false;
+    const first = sig.charCodeAt(0);
+    for (let i = bytes.indexOf(first); i !== -1 && i + sig.length <= bytes.length; i = bytes.indexOf(first, i + 1)) {
+      if (RendererRegistry._at(bytes, i, sig)) return true;
+    }
+    return false;
+  }
+
+  // A ZIP local header or end-of-central-directory record anywhere.
+  static _hasZip(bytes) {
+    return RendererRegistry._has(bytes, 'PK\x03\x04') || RendererRegistry._has(bytes, 'PK\x05\x06');
+  }
+
+  // A PDF indirect object header (`12 0 obj`) anywhere: each `obj` is
+  // checked back over at most 40 bytes (blanks, a generation, blanks, an
+  // object number), so the scan stays linear.
+  static _hasPdfObject(bytes) {
+    if (!bytes) return false;
+    const isWs = (c) => c === 0x20 || c === 0x0A || c === 0x0D || c === 0x09 || c === 0x0C || c === 0x00;
+    const isDigit = (c) => c >= 0x30 && c <= 0x39;
+    for (let i = bytes.indexOf(0x6F); i !== -1; i = bytes.indexOf(0x6F, i + 1)) {
+      if (bytes[i + 1] !== 0x62 || bytes[i + 2] !== 0x6A) continue;
+      const lo = Math.max(0, i - 40);
+      let j = i - 1;
+      const run = (pred, min) => {
+        const start = j;
+        while (j >= lo && pred(bytes[j])) j--;
+        return start - j >= min;
+      };
+      if (run(isWs, 1) && run(isDigit, 1) && run(isWs, 1) && run(isDigit, 1)
+        && (j < 0 || !isDigit(bytes[j]))) return true;
+    }
+    return false;
   }
 
   // ── Shared helpers ────────────────────────────────────────────────────────

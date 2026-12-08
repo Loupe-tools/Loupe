@@ -65,7 +65,15 @@ test('handshake, tools/list, ping, and the error paths', { timeout: 120000 }, as
       for (const [k, p] of Object.entries(sc.properties)) {
         assert.ok(['string', 'integer', 'boolean', 'array'].includes(p.type), t.name + '.' + k + ' type');
         assert.ok(typeof p.description === 'string' || k === 'case_sensitive' || k === 'regex', t.name + '.' + k + ' described');
-        if (p.default !== undefined && p.type === 'integer') assert.ok(p.default >= p.minimum && p.default <= p.maximum);
+        if (p.type === 'integer') {
+          // The range is said, not published as a bound a client would
+          // enforce: the server clamps a value outside it.
+          assert.equal(p.minimum, undefined, t.name + '.' + k);
+          const m = /From ([\d,]+) to ([\d,]+); a value outside is taken as the nearest\./.exec(p.description);
+          assert.ok(m, t.name + '.' + k + ' says its range');
+          const [lo, hi] = [m[1], m[2]].map(x => Number(x.replace(/,/g, '')));
+          assert.ok(p.default >= lo && p.default <= hi, t.name + '.' + k + ' default in range');
+        }
         if (p.enum) assert.ok(p.enum.includes(p.default));
       }
       assert.deepEqual(t.annotations, { title: t.title, readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
@@ -91,7 +99,7 @@ test('handshake, tools/list, ping, and the error paths', { timeout: 120000 }, as
     const bad = await s.call('loupe_open', { path: 3, colour: 'red' });
     assert.equal(bad.isError, true);
     assert.match(bad.text, /"path" must be a string/);
-    assert.match(bad.text, /unknown argument "colour"/);
+    assert.match(bad.text, /unknown argument `colour`/);
     const missing = await s.call('loupe_read', { path: 'x' });
     assert.match(missing.text, /missing "body"/);
 
@@ -133,6 +141,96 @@ test('handshake, tools/list, ping, and the error paths', { timeout: 120000 }, as
   } finally {
     const r = await s.close();
     assert.equal(r.code, 0, 'exits 0 when stdin closes');
+  }
+});
+
+test('one batch cannot take the server down: its count and its answers are bounded', { timeout: 300000 }, async () => {
+  // 2,800 reads of 200,000 characters each would be 560 million characters
+  // in one line: past what the engine can hold as a string.
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-batch-'));
+  fs.writeFileSync(path.join(tmp, 't.txt'), ('line of text ' + 'x'.repeat(50) + '\n').repeat(4000));
+  const s = start(['--root', tmp]);
+  try {
+    await s.init();
+    assert.equal((await s.call('loupe_open', { path: 't.txt' })).isError, false);
+    const N = 2800;
+    const list = [];
+    for (let i = 0; i < N; i++) list.push({ jsonrpc: '2.0', id: 'r' + i, method: 'tools/call', params: { name: 'loupe_read', arguments: { path: 't.txt', body: '/#text', length: 200000 } } });
+    s.send(list);
+    const outs = await s.wait(m => Array.isArray(m), 240000);
+    assert.equal(outs.length, N, 'every entry is answered');
+    assert.deepEqual(outs.map(m => m.id), list.map(m => m.id), 'in order');
+    const ran = outs.filter(m => m.result);
+    assert.ok(ran.length >= 30 && ran.length <= 100, ran.length + ' run');
+    assert.ok(ran.every(m => m.result.content[0].text.length > 190000), 'each one run is whole');
+    const notRun = outs.filter(m => m.error);
+    assert.equal(ran.length + notRun.length, N);
+    assert.match(notRun[0].error.message, /already hold \d+ characters, the most one batch is answered with/);
+    assert.match(notRun[notRun.length - 1].error.message, /first 100 requests/);
+    assert.deepEqual((await s.request('ping', {})).result, {}, 'the server still answers');
+  } finally {
+    await s.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('a cancellation is kept only for a request that is running', async () => {
+  const { LoupeMcp } = require(BUNDLE);
+  const { EventEmitter } = require('node:events');
+  const input = new EventEmitter();
+  const written = [];
+  let release;
+  const gate = new Promise(r => { release = r; });
+  const srv = LoupeMcp.serve({
+    tools: { list: () => [], has: () => true, call: async () => { await gate; return { text: 'done' }; } },
+    info: { name: 't', version: '0' }, instructions: '', log: () => {},
+    input, output: { write: (t) => { written.push(t); return true; } },
+  });
+  const feed = (o) => input.emit('data', Buffer.from(JSON.stringify(o) + '\n'));
+  feed({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-06-18' } });
+  feed({ jsonrpc: '2.0', id: 'slow', method: 'tools/call', params: { name: 'x', arguments: {} } });
+  for (let i = 0; i < 100000; i++) feed({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 'fresh-' + i } });
+  assert.equal(srv.cancelledHeld, 0, 'ids that are not running are not kept');
+  feed({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 'slow' } });
+  assert.equal(srv.cancelledHeld, 1);
+  release();
+  await new Promise(r => setTimeout(r, 50));
+  assert.equal(srv.cancelledHeld, 0, 'dropped once its answer is withheld');
+  assert.ok(!written.join('').includes('"slow"'), 'the cancelled request is not answered');
+});
+
+test('arguments are the caller\'s own keys that the schema names; nothing is inherited', { timeout: 60000 }, async () => {
+  const s = start(['--root', EXAMPLES]);
+  try {
+    await s.init();
+    // `__proto__` in parsed JSON is an own key: copied with Object.assign
+    // it would become the arguments' prototype, its keys read by the tool
+    // and never validated (a context of a million characters, a limit of
+    // a hundred thousand hits).
+    const raw = (id, args) => '{"jsonrpc":"2.0","id":"' + id + '","method":"tools/call","params":{"name":"loupe_search","arguments":' + args + '}}';
+    const cases = {
+      proto: '{"path":"windows-scripts/example.vbs","query":"e","__proto__":{"limit":100000,"context":1000000,"max_chars":1e15}}',
+      protoOnly: '{"__proto__":{"path":"windows-scripts/example.vbs","query":"e"}}',
+      ctor: '{"path":"windows-scripts/example.vbs","query":"e","constructor":1}',
+      toStr: '{"path":"windows-scripts/example.vbs","query":"e","toString":"x","hasOwnProperty":2}',
+    };
+    const got = {};
+    for (const [id, args] of Object.entries(cases)) {
+      const t0 = Date.now();
+      s.send(raw(id, args));
+      const m = await s.wait(x => x.id === id);
+      const text = got[id] = m.result.content[0].text;
+      assert.equal(m.result.isError, true, id + ': ' + text.slice(0, 200));
+      assert.match(text, /unknown argument/, id);
+      assert.ok(text.length < 2000, id + ': ' + text.length);
+      assert.ok(Date.now() - t0 < 10000, id + ' answered at once');
+    }
+    const only = got.protoOnly;
+    assert.match(only, /missing "path"/);
+    assert.match(only, /missing "query"/);
+    assert.deepEqual((await s.request('ping', {})).result, {});
+  } finally {
+    await s.close();
   }
 });
 

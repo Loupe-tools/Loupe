@@ -2811,9 +2811,12 @@ extendApp({
     if (!Array.isArray(rows) || rows.length === 0) return;
     if (typeof emitUrlSiblings !== 'function') return;
     for (const r of rows) {
-      if (!r || r.type !== IOC.URL || !r.url) continue;
+      // A refanged host (`www[.]evil[.]com`, typed a Domain) gets the
+      // registrable domain a URL on it would.
+      const host = r && r.type === IOC.DOMAIN && r.note === 'Refanged' && r.url && r.url.indexOf('/') < 0;
+      if (!r || (r.type !== IOC.URL && !host) || !r.url) continue;
       try {
-        emitUrlSiblings(this.findings, r.url, 'interestingStrings');
+        emitUrlSiblings(this.findings, host ? 'http://' + r.url + '/' : r.url, 'interestingStrings');
       } catch (err) {
         // Best-effort; sibling derivation failures must never interrupt
         // the load pipeline. Swallow with a silent breadcrumb.

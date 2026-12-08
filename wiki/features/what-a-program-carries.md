@@ -84,6 +84,7 @@ Every file inside has its own verdict, and the program is rated at least as high
 | An archive in an RCDATA, HTML, manifest or named-type resource | Medium, T1027.009 |
 | Large high-entropy data with no recognised format in such a resource | Medium, T1027.002 |
 | Data added after the Authenticode signature, inside its certificate table | Listed as a file, and medium: the signature stays valid |
+| A PE certificate directory that points at no certificate table (inside the program, past the file's end, or at bytes that are no PKCS#7 signature) | Medium, and its bytes are judged as overlay |
 | An archive in a resource, the overlay or a gap, or the zip a py2exe program keeps its modules in | By what its files do, not by their names |
 | Any other ZIP appended to the program | As the archive any ZIP tool opens, file names included |
 | Overlay or gap bytes that are no recognised format | The program's own data: the rule for an executable hidden inside another kind of file does not apply |

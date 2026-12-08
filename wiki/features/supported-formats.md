@@ -22,7 +22,7 @@ Every kind of file Loupe opens, with its extensions and the page that says what 
 | Kind | Extensions | Detail |
 |---|---|---|
 | Email message | `.eml` `.msg` | [Email](email.md) |
-| Calendar invite | `.ics` | Shows the event and its attendees, and lists its links and attachments |
+| Calendar invite | `.ics` | Shows the event and its attendees, and lists its links and attachments; the organizer's and attendees' addresses are Email indicators |
 
 ## Archives and disk images
 
@@ -114,6 +114,14 @@ Loupe asks three questions in order, and the first answer wins:
 
 - The bytes beat the name: a program named `.csv` is analysed as a program, a web page named `.doc` as a web page.
 - A sample named by its hash gets the same view and verdict as one with its proper name: see [What a file is](cross-cutting-analysis.md#what-a-file-is).
+
+When the name and the bytes disagree:
+
+- **Text named as a program, shortcut, PDF, archive or event log** (`.exe`, `.lnk`, `.pdf`, `.zip`, `.msi`, `.evtx`, `.docm`, …) with nothing of that format in it is read as text, and a `low` finding says what the format's readers require.
+- **Anything of the format in the text keeps the name**: a PDF header or PDF objects anywhere, an archive after a script, event-log chunks, a program's `MZ`.
+- **RTF is RTF by `{\rt`**, whatever the name, a `.doc` included.
+- **A name that claims nothing checkable is never called wrong.** Word and Excel open text saved as `.doc` or `.xls`; a DOS `.com` program has no header, so its text is read and the program is noted as not read.
+- **A character that makes a file's name read differently** is a `high` finding: an override (U+202E, U+202D), or a right-to-left embedding or isolate around text it shows reversed. Marks, terminators and the isolates chat exports write around names are not.
 
 A few kinds have no telltale bytes and go by their name:
 

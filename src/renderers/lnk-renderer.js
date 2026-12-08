@@ -156,6 +156,9 @@ class LnkRenderer {
       if (info.arguments) f.metadata.arguments = info.arguments;
       if (info.workingDir) f.metadata.workingDir = info.workingDir;
       if (info.iconLocation) f.metadata.iconLocation = info.iconLocation;
+      // The paths as the shortcut wrote them, environment variables and all.
+      if (info.envPath) f.metadata.envPath = info.envPath;
+      if (info.iconEnvPath) f.metadata.iconEnvPath = info.iconEnvPath;
       if (info.hotKey) f.metadata.hotKey = info.hotKey;
       if (info.creationTime) f.metadata.created = info.creationTime;
       if (info.writeTime) f.metadata.modified = info.writeTime;

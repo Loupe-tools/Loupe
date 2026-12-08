@@ -115,3 +115,15 @@ test('safelinks: malformed wrapper falls through to null', () => {
     null
   );
 });
+
+test('safelinks: Proofpoint v1 with the URL percent-encoded as a plain query value', () => {
+  for (const [wrapped, want] of [
+    ['https://urldefense.proofpoint.com/v1/url?u=https://legit-site.org/document.pdf&k=abc123', 'https://legit-site.org/document.pdf'],
+    ['https://urldefense.proofpoint.com/v1/url?u=http%3A%2F%2Fa-b.example.com%2Fx_y&k=1', 'http://a-b.example.com/x_y'],
+  ]) {
+    const r = unwrap(wrapped);
+    assert.ok(r, wrapped);
+    assert.equal(r.provider, 'Proofpoint v1');
+    assert.equal(r.originalUrl, want);
+  }
+});

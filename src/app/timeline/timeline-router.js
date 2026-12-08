@@ -85,6 +85,17 @@ extendApp({
     }
   },
 
+  // A binary log or capture name on bytes in which the registry finds no
+  // format by its signature.
+  _timelineNameUnmet(file, buffer) {
+    try {
+      return RendererRegistry.detect(RendererRegistry.makeContext(file, buffer)).via !== 'magic';
+    } catch (e) {
+      this._reportNonFatal('timeline-format-check', e, { silent: true });
+      return false;
+    }
+  },
+
   // Content sniff for extensionless (or mis-named) timeline files. Returns
   // the ext to use (`'evtx'`, `'csv'`, `'tsv'`, `'log'`) or null.
   //
@@ -592,7 +603,10 @@ extendApp({
       // archive or document, an HTML page or a script under a harmless
       // name): the delimited parser would turn it into rows and nothing
       // would analyse it. Hand it to the regular pipeline instead.
-      if (TIMELINE_TEXT_EXTS.has(ext) && this._timelineNameMisleads(file, buffer)) {
+      // A binary log's name (`.evtx`, `.pcap`, `.sqlite`) on bytes that
+      // carry no format's signature (text named so): the same.
+      if (TIMELINE_TEXT_EXTS.has(ext) ? this._timelineNameMisleads(file, buffer)
+        : (TIMELINE_EXTS.has(ext) && this._timelineNameUnmet(file, buffer))) {
         if (isStale()) return;
         this._timelineMounting = null;
         this._setLoading(false);
