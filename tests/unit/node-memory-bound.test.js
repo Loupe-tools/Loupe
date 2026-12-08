@@ -136,3 +136,31 @@ test('a 7z file list of millions of one-byte LZMA2 chunks costs its bytes: the Z
     await an.close();
   }
 });
+
+test('containers waiting for their files keep their bytes, not what parsing them built: the file beside sixteen of 60,000 files each is analysed within 512 MB', { timeout: 240000 }, async () => {
+  // The contents scan goes level by level, so the sixteen ZIPs are all
+  // analysed before any file inside them, and wait for their turn. Each
+  // parses to some 30 MB; kept whole they took the analysis past 512 MB.
+  // One keeps its findings; the others keep their 5 MB of bytes and are
+  // analysed again when their files' turn comes.
+  const L = require(BUNDLE);
+  const Z = require('../helpers/zip-damage.js');
+  const many = Z.zip(Array.from({ length: 60000 }, (_, i) => [i.toString(36), 'x', { store: true }]));
+  const vbs = fs.readFileSync(path.join(REPO, 'examples', 'windows-scripts', 'example.vbs'));
+  const file = path.join(tmp, 'sixteen.zip');
+  fs.writeFileSync(file, Z.zip(Array.from({ length: 16 }, (_, i) => ['c' + i + '.zip', many]).concat([['payload.vbs', vbs]])));
+  assert.ok(fs.statSync(file).size < 8 * MB);
+  const roots = L.LoupeFiles.makeRoots([tmp]);
+  const an = L.LoupeAnalyser.create({ memoryMb: 512, timeoutMs: 200000 });
+  try {
+    const { entry } = await an.open(L.LoupeFiles.locate(roots, file), { roots });
+    const root = entry.report.root;
+    assert.equal(root.severity, 'critical');
+    const kids = root.children.filter(c => c.kind === 'file');
+    assert.equal(kids.length, 17);
+    assert.ok(kids.every(c => c.analysis.status !== 'skipped'), 'every file beside the others is analysed');
+    assert.equal(kids.find(c => c.name === 'payload.vbs').severity, 'critical');
+  } finally {
+    await an.close();
+  }
+});

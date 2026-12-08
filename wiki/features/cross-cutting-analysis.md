@@ -78,6 +78,8 @@ What you see:
 - **📋 Flat** view has a **Verdict** column that sorts the worst files to the top.
 - Logs and tables are analysed like any other file: a CSV for formula injection, an event log for its events, a capture for its traffic.
 - A ZIP with a password is scanned too, once Loupe has guessed the password or you have typed it.
+- **The files nearest the opened one are read first**: all of a container's own files before the files inside them, and scripts, programs, documents and archives before other data. Within the scan's limits, a large nested archive cannot keep the files beside it from being read.
+- A container whose own files are still to come says "files inside not analysed yet", not "nothing found".
 
 A text file longer than the scan reads is searched as far as that, and its row says the rest was not.
 

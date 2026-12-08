@@ -666,8 +666,11 @@ extendApp({
   async _innerScanClose(scan, fr) {
     for (let f = fr; f && f.item && !f.closed; f = f.parent) {
       const p = f.parent;
-      f.closed = true;
       await this._innerFinish(scan, f.item);
+      // Stopped first: the container still waits, and a resumed scan
+      // finishes it.
+      if (scan.stopped) return;
+      f.closed = true;
       f.hold = null;
       if (p && !p.item) this._innerPublish(scan, f.item, false);
       if (!p || !p.done || --p.kids > 0) return;
@@ -794,6 +797,7 @@ extendApp({
     const h = InnerScan.HOLDS.get(item);
     if (!h) return null;
     if (h.finishing) return h.finishing;
+    if (scan.stopped) return null;
     const top = scan.findings.inner;
     h.finishing = (async () => {
       let cf = h.cf;

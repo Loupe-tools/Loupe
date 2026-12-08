@@ -13,7 +13,7 @@ flowchart TD
     kick --> read["Take the next member<br/>entry.read()"]
     read -- "bytes" --> analyse["Analyse it without a view,<br/>on a shadow of the App<br/>App._innerAnalyze"]
     read -- "no bytes, or a limit is spent" --> skipped["Not analysed,<br/>with the reason"]
-    analyse -- "it lists members too" --> nested["Scan those<br/>the same way"]
+    analyse -- "it lists members too" --> nested["Scan those at the next level,<br/>after its siblings"]
     analyse --> item["One item per member:<br/>its row and its report node<br/>findings.inner.items"]
     nested --> item
     skipped --> item
@@ -22,6 +22,19 @@ flowchart TD
 
 - An item is `{ path, status, tier, reason, drivers, … }` plus the member's report node, `item.report` ([The report](report-and-summary.md#the-report)). The member's own `findings` are dropped.
 - Containers inside containers are followed `INNER_MAX_DEPTH` levels. A member with the same bytes as a file it is inside is not analysed again (`depth`).
+
+## The order
+
+The order decides what is analysed before a limit of the scan is spent (`App._innerScanTree`).
+
+| Rule | How |
+|---|---|
+| Level by level | A container's members, then those of the containers among them, and so on |
+| Code first | Entries with a `rank` are read lowest first; `findings.inner.items` keeps the list's order |
+| Over-cap last | `overCap` members come after the rest of a level |
+| A container waits | Its item has its own verdict and `waiting`; `_innerFinish` completes it after its members |
+| What waits | Its bytes and row; one keeps its `findings` (`InnerScan.KEEP`), the others are analysed again (`_innerAgain`) |
+| A limit spent below the top | The container says how many members were not analysed; they get no item |
 
 ## A member entry
 
@@ -39,11 +52,16 @@ findings._innerFiles = [InnerFiles.entry(path, size, read), …];   // src/inner
 | `name` | Optional: the file name to analyse it under, when that is not the last part of `path` |
 | `skip` | A reason not to analyse it; `InnerFiles.skipped` sets it |
 | `owner` | Optional: the object that reads the member out of the container |
+| `rank`, `overCap` | Set by `rankCode` and `fromZip`: where the scan reads it among its container's members |
 | `source`, `carried`, `ownData`, `scriptKind` | Set by a program's listing: [Program readers](program-readers.md) |
 
 `InnerFiles.entry` takes `path`, `size` and `read`. Set an optional field on the entry it returns.
 
-Helpers: `InnerFiles.fromZip(zip, skip?, { findings, label, codeFirst })` lists every member of a JSZip archive whatever its compression ratio, and says on `findings` what a read stopped on; `uniquePaths(names)` numbers repeated names, and `codeFirst(list)` puts scripts, pages and binaries first, then other text, then images, fonts and media.
+Helpers:
+
+- `InnerFiles.fromZip(zip, skip?, { findings, label, codeFirst, rankCode })` lists every member of a JSZip archive, and says on `findings` what a read stopped on.
+- `uniquePaths(names)` numbers repeated names.
+- `codeFirst(list)` puts first what runs or carries files (scripts, programs, documents, shortcuts, installers, archives), then data, then media.
 
 ## Listing members
 
@@ -55,8 +73,8 @@ Helpers: `InnerFiles.fromZip(zip, skip?, { findings, label, codeFirst })` lists 
 6. **A member whose bytes should come out but do not** (damaged data) is `InnerFiles.unreadable(path, size)`. It makes the container `medium`, as does a member whose analysis failed.
 7. **`read()` returns `null` only for damaged data.** When it stops for any other reason it throws `InnerFiles.stop(why, message)`, and the row names that reason.
 8. **`read()` bounds its own time.** The scan's per-file time limit covers the analysis, not the read. A reader that reaches its own time limit throws `InnerFiles.stop('unpacktime', …)`.
-9. **A reader that keeps state between members sets `owner`** on its entries. While the scan analyses a member and what is inside it, the entry is on `InnerFiles.active`; `InnerFiles.holding(owner, n)` then tells the reader to keep the state its next member needs.
-10. **A package lists its code first.** Browser extensions, MSIX / APPX and npm packages list every file but the ones their own analysis reads (manifest, signature, block map), in `InnerFiles.codeFirst` order. Their code is then analysed when a package has more files than `INNER_MAX_FILES`.
+9. **A reader that keeps state between members sets `owner`** on its entries. While the scan analyses a member, the entry is on `InnerFiles.active`; `InnerFiles.holding(owner, n)` then tells the reader to keep the state its next member needs.
+10. **Code first.** Browser extensions, MSIX / APPX and npm packages list their files in `InnerFiles.codeFirst` order. ZIP, JAR, TAR, ISO and cabinet listers keep their own order and mark each entry with `InnerFiles.rankCode`. A solid archive (7z) does neither: reading it out of order starts its decoder again.
 11. **A declared size skips nothing.** The scan skips a member whose `size` is over `INNER_MAX_FILE_BYTES` before reading it, so give a size only when it is real. A ZIP member is read by `InnerFiles.readZipEntry`, which stops once what comes out passes the cap.
 12. **A view that learns its members later calls `App._innerScanReplace(findings, entries)`**: a ZIP opened with a typed password. The scan drops that container's earlier results and starts on the new list. It does nothing unless `findings` is the shown file's.
 

@@ -360,6 +360,15 @@ test('a scan still running: members it has not reached are pending', () => {
   });
   assert.equal(deep.scan.state, 'skipped');
   assert.equal(deep.children[0].why, 'depth');
+  // A container analysed whose own files wait for their level: its node
+  // says its scan is still to come.
+  const w = fixture();
+  w.inner.state = 'running';
+  w.inner.items = [{ path: 'nested.zip', name: 'nested.zip', size: 10, status: 'done', tier: 'low', drivers: [], waiting: 4 }];
+  const wr = LoupeReport.build(input(w));
+  const node = find(wr, '/nested.zip');
+  assert.equal(node.analysis.status, 'analysed');
+  assert.deepEqual({ ...node.scan }, { state: 'pending', why: null, total: 4, analysed: 0, skipped: 0, limit: null });
 });
 
 test('caps: rows, strings and bodies are cut and counted', () => {

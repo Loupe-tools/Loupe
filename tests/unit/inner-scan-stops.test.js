@@ -55,7 +55,7 @@ test('a member whose bytes are a container above it is skipped, not analysed aga
   assert.match(InnerFiles.WHY.depth, /same bytes as a file it is inside/);
 });
 
-test('a member is on InnerFiles.active while it is analysed, its own contents included, and off it after', async () => {
+test('a member is on InnerFiles.active while its own analysis runs, and off it after', async () => {
   const app = Object.create(App.prototype);
   app._reportNonFatal = () => {};
   app._innerWithin = async (ms, fn) => fn(null);
