@@ -52,7 +52,7 @@ In a ZIP, TAR, 7-Zip, RAR or cabinet archive:
 | A program, a script or a macro-enabled document, by its name | `high` |
 | A double extension, such as `invoice.pdf.exe` | `high` |
 | A Windows shortcut (`.lnk`) or an HTA | `high` |
-| An entry that unpacks outside its folder: `..` in its path, or an absolute path (Zip Slip, CWE-22) | `high` |
+| An entry that unpacks outside its folder: a path whose `..` climbs above the archive's root (`a/b/../c.txt` stays inside), or an absolute path (Zip Slip, CWE-22) | `high` |
 | In a ZIP or TAR, a symbolic link that points outside the archive | `high` |
 | An archive inside the archive, by its name | `medium` |
 

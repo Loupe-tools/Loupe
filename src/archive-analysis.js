@@ -87,28 +87,39 @@ const ArchiveAnalysis = Object.freeze({
    * drive-letter prefixes that use forward slashes (`C:/evil`).
    *
    * Recognises three escape classes:
-   *   - 'parent-traversal'  literal `..` segment post-slash-normalise
-   *                         (`../etc/passwd`, `foo/../../bar`, `..\\evil`)
-   *   - 'absolute-path'     leading `/`, `\`, `\\` (UNC), or drive-letter
-   *                         prefix (`C:\…` or `C:/…`)
+   *   - 'parent-traversal'  the path, walked segment by segment from the
+   *                         archive's root (`/` and `\` both separators,
+   *                         `.` and empty segments skipped), climbs above
+   *                         the root at some point (`../etc/passwd`,
+   *                         `foo/../../bar`, `..\\evil`); `a/b/../c.txt`
+   *                         unpacks to `a/c.txt` and is not one
+   *   - 'absolute-path'     leading `/`, `\`, `\\` (UNC), or a drive
+   *                         letter (`C:\…`, `C:/…`, drive-relative `C:x`)
    *   - 'symlink-traversal' tar entry whose `linkName` itself escapes
    *                         (absolute or contains `..` segment)
+   *
+   * A link target is not walked: an extractor resolves it through the
+   * links before it, which the text of a name does not show. For the same
+   * reason, in an archive that holds a link, any `..` segment in a name
+   * is a 'parent-traversal' (`x/y -> .` then `x/y/../../evil` climbs out
+   * through the link though its text stays inside).
    *
    * @param {Array<{path?:string,name?:string,linkName?:string}>} entries
    * @returns {Array<{path:string,kind:string,target?:string}>}
    */
   findTraversalEntries(entries) {
     const hits = [];
-    for (const e of entries || []) {
+    const list = entries || [];
+    let links = false;
+    for (const e of list) if (e && e.linkName) { links = true; break; }
+    for (const e of list) {
       const rawPath = e.path || e.name || '';
-      const p = rawPath.replace(/\\/g, '/');
       // Absolute paths — Unix, UNC, or drive-letter prefixed.
-      if (rawPath.startsWith('/') || rawPath.startsWith('\\') || /^[A-Za-z]:[\\/]/.test(rawPath)) {
+      if (rawPath.startsWith('/') || rawPath.startsWith('\\') || /^[A-Za-z]:/.test(rawPath)) {
         hits.push({ path: rawPath, kind: 'absolute-path' });
         continue;
       }
-      // Parent-dir segment (avoids matching e.g. `foo..bar.txt`).
-      if (p === '..' || p.startsWith('../') || p.endsWith('/..') || p.includes('/../')) {
+      if (ArchiveAnalysis._climbsOut(rawPath, links)) {
         hits.push({ path: rawPath, kind: 'parent-traversal' });
         continue;
       }
@@ -127,6 +138,28 @@ const ArchiveAnalysis = Object.freeze({
       }
     }
     return hits;
+  },
+
+  // True when the relative path `p`, walked from the archive's root a
+  // segment at a time (`/` and `\` separate; `.` and empty segments are
+  // skipped), steps above the root; with `anyDotDot`, when it holds a `..`
+  // segment at all. One pass over the characters, no split: a ZIP name
+  // holds 65,535 bytes, a TAR name more.
+  _climbsOut(p, anyDotDot) {
+    let depth = 0, start = 0;
+    const n = p.length;
+    for (let i = 0; i <= n; i++) {
+      const c = i < n ? p.charCodeAt(i) : 47;
+      if (c !== 47 && c !== 92) continue;   // '/' and '\'
+      const len = i - start;
+      if (len === 2 && p.charCodeAt(start) === 46 && p.charCodeAt(start + 1) === 46) {
+        if (anyDotDot || --depth < 0) return true;
+      } else if (len > 0 && !(len === 1 && p.charCodeAt(start) === 46)) {
+        depth++;
+      }
+      start = i + 1;
+    }
+    return false;
   },
 
   /**

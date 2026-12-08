@@ -29,10 +29,17 @@ test('zip: a ../ entry is a path escape, checked as the archive wrote it', async
 });
 
 test('zip: every escape is named, normalised names or not', async () => {
-  const f = await analyse(['../x.txt', '/abs.txt', 'C:\\win\\evil.txt', 'a/b/../../c.txt', './dot.txt', 'a//b.txt', 'fine/ok.txt']);
+  const f = await analyse(['../x.txt', '/abs.txt', 'C:\\win\\evil.txt', 'a/b/../../../c.txt', './dot.txt', 'a//b.txt', 'fine/ok.txt']);
   const s = slips(f).map(x => x.split(' | ')[0]).sort();
-  assert.deepEqual(s, ['../x.txt', '/abs.txt', 'C:\\win\\evil.txt', 'a/b/../../c.txt'].sort());
+  assert.deepEqual(s, ['../x.txt', '/abs.txt', 'C:\\win\\evil.txt', 'a/b/../../../c.txt'].sort());
   assert.ok(f.externalRefs.some(r => /4 entry\/entries escape the archive root/.test(r.url)));
+});
+
+test('zip: a `..` that stays inside the archive is no escape', async () => {
+  const f = await analyse(['a/b/../c.txt', 'a/../g.txt', 'a/b/../../c.txt']);
+  assert.deepEqual(slips(f), []);
+  assert.ok(!f.externalRefs.some(r => /Zip Slip/.test(r.url || '')));
+  assert.notEqual(f.risk, 'high');
 });
 
 test('zip: hostile — a name of a million ../ stays one bounded row', async () => {
@@ -79,6 +86,9 @@ test('JAR, Office, MSIX and extension packages: a ../ entry is a path escape, ch
   const z = ZD.zip(['manifest.json', '../evil.js'].map(n => [n, 'x\n', { store: true }]));
   const crx = Buffer.concat([Buffer.from('Cr24'), Buffer.from([3, 0, 0, 0, 0, 0, 0, 0]), z]);
   assert.deepEqual(rrSlips(routed(crx, 'browserext')), ['../evil.js']);
+  // A `..` that stays inside: nothing, in any of them.
+  const inside = ZD.zip(['META-INF/MANIFEST.MF', 'a/b/../c.txt', 'a/../g.txt'].map(n => [n, 'x\n', { store: true }]));
+  for (const id of ['jar', 'docx', 'msix', 'browserext']) assert.deepEqual(rrSlips(routed(inside, id)), [], id);
   // A ZIP: its own analyser checks its names; nothing twice.
   assert.deepEqual(rrSlips(routed(ZD.zip(names.map(n => [n, 'x\n', { store: true }])), 'zip')), []);
   // Clean names: nothing.
