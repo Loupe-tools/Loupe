@@ -2,117 +2,123 @@
 
 [Loupe wiki](../README.md) › [CONTRIBUTING.md](../../CONTRIBUTING.md)
 
-A container's verdict includes what it holds. After a file that lists
-`findings._innerFiles` is shown, `src/app/app-inner-scan.js` analyses
-each member in the background and writes `findings.inner.items` (one
-`{ path, status, tier, reason, … }` per member), which `Verdict.compute`
-reads. Nested containers are followed `INNER_MAX_DEPTH` levels; a member
-with the same bytes as a file above it (the shown file, the nav stack,
-its parent members) is listed and skipped (`depth`).
+A container's verdict includes what it holds. The contents scan (`src/app/app-inner-scan.js`) analyses each file inside a container in the background, without a view, and the container's verdict reads the results. The code calls a file inside a *member*.
 
-- **Listing members.** In `analyzeForSecurity`, set
-  `findings._innerFiles = [InnerFiles.entry(path, size, read), …]`
-  (`src/inner-files.js`); an executable's readers go through
-  `ExeContents.apply`, which appends and tags each member with its
-  `source`. `read()` returns the member's bytes (or a
-  Promise, or null when it cannot be read). `path` must match the row:
-  the `ArchiveTree` entry path, or a `data-inner-path` attribute on any
-  other element that names the member. Pass `verdicts: true` to
-  `ArchiveTree.render` for the Verdict column. `InnerFiles.fromZip(zip,
-  skip?)` lists a JSZip archive; `InnerFiles.uniquePaths(names)` numbers
-  repeated names.
-- **What to list.** Every member the view shows as a file. One Loupe
-  cannot unpack is listed with `InnerFiles.skipped(path, size, why)`:
-  `unsupported` (a 7z member, an LZX folder, a compression method Loupe
-  does not unpack), `encrypted`, or `payload` (the program an installer
-  installs), so its row says "not analysed" and why instead of showing
-  nothing. One whose bytes should come out but do not (damaged data) is
-  `InnerFiles.unreadable(path, size)`: that makes the container medium
-  (its analysis is incomplete), as does a member whose analysis failed.
-  A `read()` that returns null says the data is damaged; one that stops
-  for any other reason throws `InnerFiles.stop(why, message)`, `why` a
-  key of `InnerFiles.WHY` (`unpacktime` for the reader's own time limit,
-  `budget` for the load's decode budget, `limit` for another of the
-  load's limits, `unsupported`, `encrypted`), and its row names that.
-  Set `owner` on an entry to the object that reads it: while the scan
-  analyses the member (and what is inside it) it is on
-  `InnerFiles.active`, and `InnerFiles.holding(owner, n)` tells the
-  reader to keep the state its next member needs.
-  A member the container's own analysis reads as part of the whole (a
-  JAR's classes, an MSI's tables) is left out.
-- **ZIP views.** `RenderRoute` adds to `_innerFiles` what only another
-  ZIP reader shows (`src/zip-recover.js`): another archive in the file,
-  entries the central directory does not list (found in the gaps between
-  listed entries, or by the walk a streaming reader makes), entries a
-  streaming reader reads as other bytes, the entries of a second central
-  directory, the other copies of a duplicated name (as JSZip files names:
-  `./a` is `a`), the archive appended to a file of any other format, the
-  bytes before or after an archive. It also adds the binary parts of an
-  Office document saved as text (`src/office-flat.js`: flat OPC, Word 2003
-  XML, MHT) to a text renderer's findings. Their paths are bracketed
-  (`[archive at byte 0]`); no tree row names them, so they show in the
-  sidebar, the report and the Summary.
-- **Packages.** Browser extensions, MSIX / APPX and npm packages list
-  every file but the ones their own analysis reads (manifest, signature,
-  block map), ordered by
-  `InnerFiles.codeFirst` (scripts, pages and binaries, then other text,
-  then images, fonts and media) so their code is analysed when the
-  package has more files than `INNER_MAX_FILES`. Their scripts and
-  binaries are ordinary library code, so the per-file checks must not
-  rate library code high: measure a rule or a container change on real,
-  benign packages (`scripts/misc/verdict_corpus_browser.js` prints what
-  the scan flagged inside each file).
-- **Analysis without a view.** `_innerAnalyze` runs `RenderRoute.run` on
-  a shadow of the App whose `_headless` flag makes the dispatch handler
-  return after `analyzeForSecurity`; then YARA and the decoder pass run
-  on the `yaraInner` / `encodedInner` worker channels, the indicator
-  sweep runs over the text the scan has (a text format's own text, or
-  `_viewText`, plus the VBA source; on the `iocExtractInner` channel past
-  256 KB) and the decoded payloads' indicators
-  are merged as `_loadFile` merges them, and the rule hits last (as a
-  shown file gets them). A handler must
-  therefore do all its analysis before its `if (this._headless) return`,
-  and `analyzeForSecurity` must not write to the live App (use the
-  `findings` it returns). `_analyseFile` wraps the same path into the
-  report of one file with no view at all; it is how the Node build
-  analyses everything ([The Node build](node-build.md)).
-- **What it keeps.** The row (`{ path, status, tier, reason, drivers,
-  … }`) and the file's report node (`item.report`, see [The
-  report](report-and-summary.md#the-report)). The member's `findings` (buffers, parsed
-  structures) are dropped once the node is captured.
-- **Same verdict as when opened.** YARA scans
-  `currentResult.yaraBuffer`, else the file's text, else its bytes. A
-  renderer whose view scans some other text (a package's manifest) sets
-  `findings._viewText` to it. `corpus.spec.ts` drops every fixture as
-  one pile and compares each scan tier with the tier in the fixture's
-  `expected.jsonl` record (the one it shows when opened); a difference
-  fails.
-- **Lifetime.** One scan at a time, tied to the container's `findings`.
-  It runs while that container is shown, is a parent of what is shown,
-  or sits in a hidden workspace entry, and pauses while a file is
-  loading. `_innerScanKick` (end of `_loadFile` and `_restoreNavFrame`)
-  starts or resumes it.
-- **A Timeline's files.** A Timeline is a view of rows with no findings
-  of its own; `src/app/app-timeline-verdict.js` makes the files it shows
-  the members of a findings object that stands for it
-  (`view._verdictFindings`, flagged `_timeline`, `app.findings` while it
-  is shown). `_timelineVerdictAttach` runs when a Timeline mounts
-  (`_loadFileInTimeline`), takes over from another (`_swapTimelineView`:
-  a merge or a removed source; the object moves on, a new file is added,
-  a removed one dropped) or comes back (`_showLiveTimeline`, Back). Each
-  entry reads its `File` again (the Timeline's worker owns the parsed
-  buffer). The scan starts only after the Timeline has painted and its
-  auto-extract / GeoIP work has settled, on an idle callback
-  (`_timelineVerdictSchedule`, `_timelineVerdictJob` until then; the
-  test API's idle wait waits for both). Such a scan is alive only while
-  that Timeline is on screen or on the nav stack: `TimelineView.destroy`
-  / `suspend` call `_timelineVerdictLeave`, which drops a pending start
-  and stops it otherwise. Its results are published to the `.tl-verdict`
-  strip above the Timeline (medium or above only, nothing while it runs)
-  instead of the sidebar. **Open in analyser** (`_timelineOpenSource`)
-  pushes a nav frame carrying the suspended view (`state.timeline`) and
-  loads the file with `{ drill: true, analyse: true }` (`analyse` skips
-  the Timeline route); `_restoreNavFrame` hands such a frame to
-  `_timelineRestoreFrame`. `_buildReport` builds the Timeline's report
-  from it (format id `timeline`), and the Timeline's Summarize writes
-  its section (`_timelineVerdictMarkdown`).
+- What a user sees: [Files inside files](../features/cross-cutting-analysis.md#files-inside-files).
+- The limits (`PARSER_LIMITS.INNER_*`): [Contents scan](../security/scan-and-tool-limits.md#contents-scan).
+
+```mermaid
+flowchart TD
+    list["The container lists its members<br/>findings._innerFiles"] --> kick["Its view is shown:<br/>the scan starts or resumes<br/>App._innerScanKick"]
+    kick --> read["Take the next member<br/>entry.read()"]
+    read -- "bytes" --> analyse["Analyse it without a view,<br/>on a shadow of the App<br/>App._innerAnalyze"]
+    read -- "no bytes, or a limit is spent" --> skipped["Not analysed,<br/>with the reason"]
+    analyse -- "it lists members too" --> nested["Scan those<br/>the same way"]
+    analyse --> item["One item per member:<br/>its row and its report node<br/>findings.inner.items"]
+    nested --> item
+    skipped --> item
+    item --> verdict["The container's verdict<br/>Verdict.compute"]
+```
+
+- An item is `{ path, status, tier, reason, drivers, … }` plus the member's report node, `item.report` ([The report](report-and-summary.md#the-report)). The member's own `findings` are dropped.
+- Containers inside containers are followed `INNER_MAX_DEPTH` levels. A member with the same bytes as a file it is inside is not analysed again (`depth`).
+
+## A member entry
+
+The scan knows a container only by its list:
+
+```js
+findings._innerFiles = [InnerFiles.entry(path, size, read), …];   // src/inner-files.js
+```
+
+| Field | What it is |
+|---|---|
+| `path` | The member's path in the container, unique within it |
+| `size` | Its size in bytes once unpacked; 0 when unknown |
+| `read()` | Returns the member's bytes, or a Promise of them; `null` when the data is damaged |
+| `name` | Optional: the file name to analyse it under, when that is not the last part of `path` |
+| `skip` | A reason not to analyse it; `InnerFiles.skipped` sets it |
+| `owner` | Optional: the object that reads the member out of the container |
+| `source`, `carried`, `ownData` | Set by a program's listing: [What an executable carries](program-readers.md#what-an-executable-carries) |
+
+Helpers: `InnerFiles.fromZip(zip, skip?)` lists a JSZip archive, `uniquePaths(names)` numbers repeated names, and `codeFirst(list)` puts scripts, pages and binaries first, then other text, then images, fonts and media.
+
+## Listing members
+
+1. **List in `analyzeForSecurity`**, with `InnerFiles.entry`. A program's readers go through `ExeContents.apply` (`src/exe-contents.js`), which appends to the list and sets `source` on each member.
+2. **List every member the view shows as a file.** Leave out what the container's own analysis reads as part of the whole: a JAR's classes, an MSI's tables.
+3. **`path` is the path of the member's row**: the `ArchiveTree` entry path, or a `data-inner-path` attribute on any other element that names the member.
+4. **Pass `verdicts: true` to `ArchiveTree.render`** for the **Verdict** column.
+5. **A member Loupe cannot unpack is still listed**, as `InnerFiles.skipped(path, size, why)`. Its row says "not analysed" and why.
+6. **A member whose bytes should come out but do not** (damaged data) is `InnerFiles.unreadable(path, size)`. It makes the container `medium`, as does a member whose analysis failed.
+7. **`read()` returns `null` only for damaged data.** When it stops for any other reason it throws `InnerFiles.stop(why, message)`, and the row names that reason.
+8. **`read()` bounds its own time.** The scan's per-file time limit covers the analysis, not the read. A reader that reaches its own time limit throws `InnerFiles.stop('unpacktime', …)`.
+9. **A reader that keeps state between members sets `owner`** on its entries. While the scan analyses a member and what is inside it, the entry is on `InnerFiles.active`; `InnerFiles.holding(owner, n)` then tells the reader to keep the state its next member needs.
+10. **A package lists its code first.** Browser extensions, MSIX / APPX and npm packages list every file but the ones their own analysis reads (manifest, signature, block map), in `InnerFiles.codeFirst` order. Their code is then analysed when a package has more files than `INNER_MAX_FILES`.
+
+`why` is a key of `InnerFiles.WHY`:
+
+| `why` | What stopped the member | Given with |
+|---|---|---|
+| `unsupported` | A form Loupe does not unpack: an LZX folder, a compression method | `skipped`, `stop` |
+| `encrypted` | Encryption | `skipped`, `stop` |
+| `payload` | It is the program an installer installs | `skipped` |
+| `unpacktime` | The reader's own time limit | `stop` |
+| `budget` | The load's decode budget | `stop` |
+| `limit` | Another of the load's limits | `stop` |
+
+## Members the renderer does not list
+
+`RenderRoute` (`src/render-route.js`) adds members to the findings of whichever renderer ran:
+
+- **`src/zip-recover.js`**: what only another ZIP reader shows ([A ZIP as its readers see it](../features/archives.md#a-zip-as-its-readers-see-it)). Their paths are bracketed: `[data after the archive]`.
+- **`src/office-flat.js`**: the binary parts of an [Office document saved as text](../features/cross-cutting-analysis.md#office-documents-saved-as-text).
+
+No tree row names these members: they show in the sidebar, the report and the Summary.
+
+## Analysis without a view
+
+`App._innerAnalyze` analyses one member:
+
+- It runs `RenderRoute.run` on a shadow of the App: an object that inherits from it, with its own `findings` and `currentResult`.
+- The shadow's `_headless` flag makes the dispatch handler return after `analyzeForSecurity`.
+- YARA, the decoders and the indicator sweep then run on the scan's own worker channels (the `…Inner` channels of `src/worker-manager.js`).
+
+1. **A dispatch handler does all its analysis before `if (this._headless) return`** (`src/renderer-dispatch-factory.js`, or a handler written by hand in `src/app/app-load.js`).
+2. **`analyzeForSecurity` never writes to the live App.** It works on the `findings` it returns. Late work that calls `window.app.updateFindings(…)` first checks `window.app.findings === findings`, or a member writes into its container.
+3. **A renderer whose view scans text that is not the file's own sets `findings._viewText`** to it (a package's manifest). The scan sweeps a text format's own text, or `_viewText`, plus the VBA source.
+4. **YARA scans what it scans in an opened file**: `currentResult.yaraBuffer`, else that text, else the bytes.
+
+`App._analyseFile` wraps the same path into the report of a file with no view. [The Node build](node-build.md) analyses every file through it.
+
+## One scan at a time
+
+A scan belongs to one container's `findings` object.
+
+| When | The scan |
+|---|---|
+| A view is shown: the end of `_loadFile`, `_restoreNavFrame` | Starts, or resumes where it stopped (`_innerScanKick`) |
+| A file is loading | Pauses |
+| Another container is shown and has a scan to run | Stops (`_innerScanStop`) |
+| Its container is no longer open | Stops; the items it finished stay on the `findings` |
+
+1. **A container is open** while it is shown, is a parent of what is shown (on the nav stack, the breadcrumb trail), or sits in a hidden workspace entry (`_innerScanAlive`).
+2. **A drill-down loads with `_loadFile(file, buf, { drill: true })`**, as `App.openInnerFile` does ([Drill-down](architecture.md#drill-down-the-open-inner-file-event-protocol)); without the option the load adds a workspace entry. The container stays on the nav stack and its scan goes on.
+
+## A Timeline's files
+
+A Timeline is a view of rows with no findings of its own. `src/app/app-timeline-verdict.js` makes the files it shows the members of a findings object that stands for it: `view._verdictFindings`, flagged `_timeline`, and `app.findings` while it is shown.
+
+1. **Every path that shows a Timeline calls `_timelineVerdictAttach`**: a mount (`_loadFileInTimeline`), a takeover after a merge or a removed source (`_swapTimelineView`), a return (`_showLiveTimeline`, Back).
+2. **A takeover hands the object on.** A new file gets an entry; a removed one loses its entry and its result.
+3. **Each entry reads its `File` again**: the Timeline's worker owns the buffer it parsed.
+4. **The scan starts on an idle callback**, once the Timeline has painted and its auto-extract and GeoIP work has settled (`_timelineVerdictSchedule`).
+5. **The scan lives only while the Timeline is on screen or on the nav stack.** `TimelineView.destroy` and `suspend` call `_timelineVerdictLeave`, which drops a pending start and stops a scan whose Timeline is on neither.
+6. **Results go to the `.tl-verdict` strip above the Timeline, not the sidebar**: files rated `medium` or above only, and no progress.
+7. **Open in analyser** (`_timelineOpenSource`) pushes a nav frame that carries the suspended view (`state.timeline`) and loads the file with `{ drill: true, analyse: true }`; `analyse` skips the Timeline route. `_restoreNavFrame` hands that frame to `_timelineRestoreFrame`.
+8. **`_buildReport` builds the Timeline's report from the same object** (format id `timeline`). The Timeline's **Summarize** writes its section with `_timelineVerdictMarkdown`.
+
+## Checking a change
+
+- **A member gets the verdict it shows when opened.** `tests/e2e-fixtures/corpus.spec.ts` drops every fixture as one pile and compares each scan tier with the tier in the fixture's `expected.jsonl` record. A difference fails: fix the scan or set `_viewText`, do not list an exception.
+- **Library code must not rate high.** A package's scripts and binaries are ordinary library code: measure a rule or a container change on real, benign packages. `scripts/misc/verdict_corpus_browser.js` prints what the scan flagged inside each file.
