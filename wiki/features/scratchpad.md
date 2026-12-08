@@ -163,4 +163,4 @@ What these resolve is on [Deobfuscation](deobfuscation.md).
 
 - **Regular expressions** go through the same guard as the Timeline's. A pattern with a repeated group that repeats is refused, not run on hostile text.
 - **A very long output** shows only its start, read-only. Steps, **Copy**, **Download** and **Open in analyser** still use all of it; take a slice to edit by hand.
-- **A step that would produce too much** fails instead: see the Scratchpad row of [Parser limits](../security/parser-limits.md).
+- **A step that would produce too much** fails instead: see the [scratchpad's limits](../security/scan-and-tool-limits.md#scratchpad).

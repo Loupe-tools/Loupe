@@ -2,21 +2,13 @@
 
 [Loupe wiki](../README.md) › [SECURITY.md](../../SECURITY.md)
 
-Parser Limits, in 4 pages: [Parser limits](parser-limits.md) · [Archive and codec limits](archive-and-codec-limits.md) · **Limits on what is read from programs** · [Script evaluator limits](script-evaluator-limits.md)
+Parser Limits, in 5 pages: [Parser limits](parser-limits.md) · [Contents scan, report and tools](scan-and-tool-limits.md) · [Archive and codec limits](archive-and-codec-limits.md) · **Limits on what is read from programs** · [Script evaluator limits](script-evaluator-limits.md)
 
-A hostile program tries to exhaust whatever reads it: counts that claim billions of items, data that unpacks to gigabytes, decoys in front of the real code. These limits bound Loupe's readers of Java archives, of .NET, Python, AutoIt and Go programs, and of the files a program carries.
+A hostile program claims billions of items, unpacks to gigabytes, or puts decoys in front of its real code. These limits bound Loupe's readers of Java archives, of .NET, Python, AutoIt and Go programs, and of the files a program carries.
 
-```mermaid
-flowchart LR
-  P["A program<br/>or a JAR"] --> R["Its reader<br/>limits below"]
-  R --> A["Facts and text<br/>for the analysis"]
-  R --> L["Files inside<br/>listed only"]
-  L --> S["Contents scan<br/>32 MiB a file"]
-```
-
-- What each reader shows: [Java archives and class files](../features/java.md), [.NET, Python, AutoIt and Go programs](../features/dotnet-python-autoit-go.md), [What a program carries](../features/what-a-program-carries.md).
+- What each reader shows: [Java archives and class files](../features/java.md), [.NET, Python, AutoIt and Go programs](../features/dotnet-python-autoit-go.md).
 - Constants are in `PARSER_LIMITS` (`src/constants.js`) unless a file is named.
-- The limits of the contents scan (`INNER_*`) and the archive budget are on [Parser limits](parser-limits.md).
+- The limits of the contents scan (`INNER_*`) are on [their page](scan-and-tool-limits.md#contents-scan), and the archive budget is on [Parser limits](parser-limits.md).
 
 ## What the readers keep to
 
@@ -27,24 +19,26 @@ flowchart LR
 ## What happens at a limit
 
 - Reading stops there. What was read is analysed and shown as usual.
-- An **Analysis incomplete** row says what was not read, and why.
-
-How much the row weighs depends on the cause.
+- An **Analysis incomplete** row says what was not read, and why. Its severity depends on the cause.
+- Some caps cut without a row: files inside past `PY_MAX_PAYLOADS`, or past `DOTNET_MAX_MEMBERS` in resources and arrays; Python text past `PY_TEXT_BYTES`; .NET custom attribute rows and followed methods past their caps.
+- .NET resources past `DOTNET_MAX_LISTED` are not read, also without a row.
 
 **Raises the verdict to at least medium:**
 
 - Java classes that were not read, whatever stopped the reading.
 - Damaged data: .NET metadata, Python code or AutoIt script data that does not read.
 - A `.pyc` with more objects, code objects or nesting than its caps: it is not read.
+- A compressed PYZ that inflates past its cap: its modules are not read.
 - A .NET `.resources` container or single-file bundle with more entries than its cap.
+- An AutoIt entry whose name or path is over its cap: the list ends there.
+- Bytes left unread where an AutoIt script can sit, also when a cap is the reason.
+- A further AutoIt script, when the scripts before it used up the caps.
 
 **Noted, verdict unchanged (`info`):**
 
-- .NET: the time limit, or the cap on method code or on string literals.
-- Python: a cap on what is listed from code that was read, or on the members and modules of a PyInstaller archive.
-- AutoIt: a cap on entries or lists, or on what is unpacked or written.
-- Go: the cap on markers or on module text, or build info that does not read.
-- The files a program carries: a cap on what is walked or listed, the archive budget, or a file too large to analyse.
+- Every other cap that leaves a row.
+- Go build info that does not read.
+- The archive budget running out, or a carried file too large to analyse.
 
 ## Java classes
 
@@ -57,9 +51,8 @@ Every class of a JAR, WAR or EAR is read for what its code does.
 | `JAR_CLASS_TIME_MS` | 12 s | Classes that are slow to read |
 
 - The classes a launcher starts are read first, then the classes they call, then classes in small packages, then the rest. Decoy classes in front cannot push the real code past a cap.
-- The byte cap counts what a class really inflates to, not the size its header declares.
-- A class read only in part counts as not read.
-- The findings say how many classes were not read.
+- The byte cap holds whatever size a header declares: a class that inflates past what is left of it is dropped.
+- The findings say how many classes were not read. A class read only in part counts as one.
 
 ## .NET metadata
 
@@ -128,9 +121,7 @@ Finding the script data and listing its entries:
 | `AUTOIT_MAX_NAME_CHARS` | 4,096 characters | The name or path one entry may claim |
 | `AUTOIT_MAX_NAME_BYTES` | 16 MiB | Names and paths decrypted: one budget for the search, one for the lists read |
 
-- A name or path over the cap ends the list.
 - An entry whose data runs past the end of the file is listed as unreadable.
-- Every list that reads is read and its scripts analysed, so a decoy beside the script cannot displace it.
 
 Unpacking the script and writing it as text:
 
@@ -144,7 +135,7 @@ Unpacking the script and writing it as text:
 | `AUTOIT_MAX_LISTED` | 2,000 | Functions, directives and built-in calls listed, each |
 | `AUTOIT_MAX_MEMBERS` | 2,000 | Files listed for the contents scan |
 
-- A string over its cap is shown by its head, ending in «…». Its value goes to `strings.txt` beside the script, which holds up to `INNER_MAX_FILE_BYTES` characters.
+- A string over its cap is shown by its head, ending in «…». Its value goes to `strings.txt`, which holds up to `INNER_MAX_FILE_BYTES` characters.
 
 ## Go build info
 
@@ -156,9 +147,6 @@ Unpacking the script and writing it as text:
 | `GO_MAX_SETTINGS` | 200 | Build settings kept |
 | `GO_FIELD_MAX` | 2,048 characters | One path, version, checksum or setting |
 
-- The build info is read where and as Go's own reader reads it. A header planted elsewhere in the file is not taken for the build info.
-- Every read goes through the segment that holds its address and must fit in it.
-- The module text is parsed in one pass, with no regular expression.
 - Of other build-info headers in the program, the first 8 are named, each with at most 64 KiB of module text parsed.
 
 ## The files a program carries
@@ -168,13 +156,13 @@ A PE, ELF or Mach-O lists the files in its resources, its overlay and its gaps. 
 | Constant | Value | What it bounds |
 |---|---|---|
 | `EXE_MAX_MEMBERS` | 2,000 | Files listed for the contents scan, all readers together |
-| `EXE_RESOURCE_MIN_BYTES` | 16 KiB | Not a cap: resource data with no recognised format is listed as a file from this size |
+| `EXE_RESOURCE_MIN_BYTES` | 16 KiB | Not a cap: resource data that is neither a recognised format nor text is listed as a file from this size |
 | `SMALL_KEEP` (`exe-contents.js`) | 64 | Pieces under 16 KiB listed of each kind, the largest; the rest are counted |
 | `PIECES_SEEN_MAX` (`exe-contents.js`) | 65,536 | Stretches of bytes looked at, in file order |
 | `CERT_ENTRIES_MAX` (`exe-contents.js`) | 4,096 | Entries walked in a PE's certificate table |
 | `CERT_DOUBT_MAX` (`exe-contents.js`) | 4 | Places in that table where no entry header reads, from each of which the rest of it is listed |
 
-- A PE's resource directory is walked three levels deep, as the loader walks it: at most 128 types, 256 names per type, 16 languages per name and 512 resources (`pe-renderer.js`).
+- A PE's resource directory is walked three levels deep, as the loader walks it: at most 128 types, 256 names per type, 16 languages per name and 512 resources, plus 64 resources over 50 MiB (`pe-renderer.js`).
 - A fourth level is not followed, so a directory that points back at itself cannot loop.
 - Listing a file reads at most 64 KiB of it, plus 8 KiB for a fingerprint.
 - Resources that share bytes are listed once per byte range and charged once.

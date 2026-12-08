@@ -151,5 +151,5 @@ An event ID carries a plain-English summary and its ATT&CK techniques in the gri
 ## Limits
 
 - A Timeline shows at most a million rows.
-- A merge takes a limited number of files, and the background analysis skips a file over the contents scan's size limit: see [Parser limits](../security/parser-limits.md).
+- A merge takes a limited number of files, and the background analysis skips a file over the contents scan's size limit: see [Parser limits](../security/parser-limits.md) and the [contents scan's limits](../security/scan-and-tool-limits.md#contents-scan).
 - The Summary lists a skipped file as not analysed.

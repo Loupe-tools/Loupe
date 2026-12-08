@@ -75,11 +75,7 @@ WIKI_PENDING: frozenset = frozenset({
     'wiki/dev/workspace-and-scratchpad.md',
     'wiki/security/content-security-policy.md',
     'wiki/security/mcp-server-security.md',
-    'wiki/security/parser-limits.md',
-    'wiki/security/program-reader-limits.md',
-    'wiki/security/script-evaluator-limits.md',
     'wiki/security/security-design-decisions.md',
-    'wiki/security/threat-model.md',
 })
 
 

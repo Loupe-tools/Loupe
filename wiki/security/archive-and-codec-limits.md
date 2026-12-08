@@ -2,7 +2,7 @@
 
 [Loupe wiki](../README.md) › [SECURITY.md](../../SECURITY.md)
 
-Parser Limits, in 4 pages: [Parser limits](parser-limits.md) · **Archive and codec limits** · [Limits on what is read from programs](program-reader-limits.md) · [Script evaluator limits](script-evaluator-limits.md)
+Parser Limits, in 5 pages: [Parser limits](parser-limits.md) · [Contents scan, report and tools](scan-and-tool-limits.md) · **Archive and codec limits** · [Limits on what is read from programs](program-reader-limits.md) · [Script evaluator limits](script-evaluator-limits.md)
 
 A hostile archive tries to exhaust whatever opens it: kilobytes that unpack to gigabytes, a file list that never ends, data that takes minutes to decode. These limits bound Loupe's decoders and its readers of 7z, RAR 5, cabinet and damaged ZIP archives.
 
@@ -17,7 +17,7 @@ flowchart TD
 
 Every stage has a cap. When one is reached, reading stops and Loupe says what was not read. The files that came out go to the contents scan.
 
-Constants are in `PARSER_LIMITS` (`src/constants.js`) unless a file is named. The limits every archive shares (`MAX_ENTRIES`, `MAX_UNCOMPRESSED`, the archive budget, the contents scan) are on [Parser limits](parser-limits.md).
+Constants are in `PARSER_LIMITS` (`src/constants.js`) unless a file is named. The limits every archive shares (`MAX_ENTRIES`, `MAX_UNCOMPRESSED`, the archive budget) are on [Parser limits](parser-limits.md), and the contents scan's on [its page](scan-and-tool-limits.md#contents-scan).
 
 ## What happens at a limit
 

@@ -22,6 +22,7 @@ The sections GitHub shows as the security policy (supported versions, verifying 
 The caps that bound what a hostile file can cost. `PARSER_LIMITS` is the safety envelope; `RENDER_LIMITS` caps only what is displayed. [Parser limits](wiki/security/parser-limits.md) holds the general limits; the long rows have pages of their own: [Archive and codec limits](wiki/security/archive-and-codec-limits.md), [Limits on what is read from programs](wiki/security/program-reader-limits.md), [Script evaluator limits](wiki/security/script-evaluator-limits.md).
 
 - [Heap-budget gate (Chromium-only)](wiki/security/parser-limits.md#heap-budget-gate-chromium-only)
+- [Limits of the contents scan, the report and the tools](wiki/security/scan-and-tool-limits.md)
 
 ## Full Content-Security-Policy
 

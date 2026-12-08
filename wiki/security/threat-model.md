@@ -39,7 +39,7 @@ The page's Content-Security-Policy (CSP) refuses network requests from the page 
 ## What Loupe does **not** protect against
 
 - **Browser zero-days.** If the browser's own HTML, CSS or image parsers have vulnerabilities, Loupe inherits them, as every web page does.
-- **Denial of service by CPU.** Loupe's time limits cannot interrupt a parser stuck in a tight loop on the page's own thread; the browser's handling of a hung tab takes over. Work in a worker is stopped at its deadline.
+- **Denial of service by CPU.** Loupe's time limits cannot interrupt a parser stuck in a tight loop on the page's own thread; the browser's handling of a hung tab takes over. Loupe's workers for YARA, the decoders and the Timeline parsers are stopped at their deadline.
 - **Side-channel attacks.** Spectre-class timing side channels are out of scope for a file-analysis tool.
 - **Links you click.** The CSP governs what the page loads, not where you go. Loupe's own links, such as the VirusTotal lookup of a file's SHA-256 or an ATT&CK technique, open in a new browser tab.
 
@@ -64,6 +64,7 @@ The Summary (`src/report-markdown.js`) keeps Loupe's words and the file's apart:
 What this does not do:
 
 - It marks the file's text; it cannot make a model ignore it. A model that follows instructions found inside labelled data is not protected by the label.
+- It does not cover the Summary of an event log or a packet capture open in the Timeline. That digest quotes names and values from the file without these rules; only its section on the files' verdicts follows them.
 - Treat a Summary like the file it describes.
 - A consumer of the report JSON should fence the strings the schema tags `file` and `mixed` the same way.
 

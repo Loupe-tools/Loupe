@@ -39,4 +39,4 @@ For an Outlook `.msg`, YARA scans the file's bytes, then the headers and bodies 
 
 ## Limits
 
-Loupe caps the size of a message it opens, and the number and size of the attachments it analyses in the background: see [Parser limits](../security/parser-limits.md).
+Loupe caps the size of a message it opens, and the number and size of the attachments it analyses in the background: see [Parser limits](../security/parser-limits.md) and the [contents scan's limits](../security/scan-and-tool-limits.md#contents-scan).

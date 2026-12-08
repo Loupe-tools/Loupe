@@ -2,7 +2,7 @@
 
 [Loupe wiki](../README.md) › [SECURITY.md](../../SECURITY.md)
 
-Parser Limits, in 4 pages: [Parser limits](parser-limits.md) · [Archive and codec limits](archive-and-codec-limits.md) · [Limits on what is read from programs](program-reader-limits.md) · **Script evaluator limits**
+Parser Limits, in 5 pages: [Parser limits](parser-limits.md) · [Contents scan, report and tools](scan-and-tool-limits.md) · [Archive and codec limits](archive-and-codec-limits.md) · [Limits on what is read from programs](program-reader-limits.md) · **Script evaluator limits**
 
 Loupe works out what an obfuscated script builds by evaluating its expressions in a small interpreter of its own. It never runs the script. This covers VBScript, VBA, JScript and other JavaScript, PowerShell and batch files.
 
@@ -29,11 +29,14 @@ Constants are in `PARSER_LIMITS` (`src/constants.js`) unless a file is named. Th
 - Call the script's own functions on the values the script builds.
 - Read the code that `Execute`, `eval`, `Invoke-Expression`, a script block, `powershell -EncodedCommand` or `cmd /c` would run. That code is the next [decoded layer](../features/glossary.md), evaluated the same way.
 - Expand the variables in the commands a batch file would run.
+- Stand in for a few objects that only convert data: Base64 through MSXML, an `ADODB.Stream`, and PowerShell's memory, deflate, gzip and AES streams. They hold values in memory only.
+- Use the value every Windows installation gives a variable, such as `%ComSpec%` or `$ShellId`. Nothing is read from the computer Loupe runs on.
 
 **It cannot:**
 
 - Call the browser's `eval` or `Function`. The evaluators never use them, and in the browser Loupe's [Content-Security-Policy](content-security-policy.md) refuses them.
-- Touch anything the script names: COM objects, files, the network, the registry, processes. Each is an unknown value and stays as the script wrote it.
+- Touch anything the script names: real COM objects, files, the network, the registry, processes. The evaluators have no access to them.
+- Carry out what the script asks for. A download, a file write, `WScript.Shell.Run` or `Start-Process` stays as the script wrote it, with its arguments resolved. What it would return is unknown.
 - Guess. A value it cannot know is left as written.
 
 ## The budgets
@@ -66,8 +69,9 @@ What you are told:
 
 - **On the finding.** Its card in the sidebar's **Deobfuscation** section says `Evaluation stopped early`, with the reason, and shows what was resolved before the stop.
 - **A loop or branch left out.** The card says `A loop was cut short` or `Branches nested too deep were not followed`.
-- **When there is no finding.** If a script that looks like a dropper was stopped, or skipped for the size of its code, the file gets an **Analysis incomplete** row at `info`. The verdict does not change.
-- **Quiet cases.** An ordinary library that is stopped or skipped gets no row. Nor does a batch file that stops with nothing to show.
+- **When there is no finding.** If a script that looks like a dropper was stopped, had a loop or branch left out, or was skipped for the size of its code, the file gets an **Analysis incomplete** row at `info`. The verdict does not change.
+- **Quiet cases.** An ordinary library that is stopped or skipped gets no row. Nor does a batch file that is stopped or skipped with nothing to show.
+- **Too long.** A VBScript or PowerShell script over `SCRIPT_EVAL_MAX_TEXT` is skipped without a row, whatever it looks like.
 
 A script looks like a dropper when it shows what libraries do not: Windows Script Host objects, obfuscator.io names, PowerShell that runs or decodes strings, VBScript's `Execute`.
 
@@ -81,6 +85,7 @@ A script looks like a dropper when it shows what libraries do not: Windows Scrip
 | `REWRITE_OUT` (VBScript, JavaScript, PowerShell) | 1 MiB | Resolved strings written into the rewritten script |
 
 - A JavaScript or PowerShell script over `LARGE` is evaluated only when it has a dropper's shapes, such as `eval`, `ActiveXObject`, `iex` or `FromBase64String`.
+- A batch file over `LARGE` is evaluated only when it shows signs of obfuscation, such as a substring of a variable (`%VAR:~1,2%`).
 - Loupe's own parser decides which text is JavaScript. Reading the text to decide counts against the budget.
 
 ## Loops

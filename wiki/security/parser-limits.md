@@ -2,9 +2,11 @@
 
 [Loupe wiki](../README.md) › [SECURITY.md](../../SECURITY.md)
 
-Parser Limits, in 4 pages: **Parser limits** · [Archive and codec limits](archive-and-codec-limits.md) · [Limits on what is read from programs](program-reader-limits.md) · [Script evaluator limits](script-evaluator-limits.md)
+Parser Limits, in 5 pages: **Parser limits** · [Contents scan, report and tools](scan-and-tool-limits.md) · [Archive and codec limits](archive-and-codec-limits.md) · [Limits on what is read from programs](program-reader-limits.md) · [Script evaluator limits](script-evaluator-limits.md)
 
 A hostile file tries to exhaust whatever opens it, with size, nesting, or work that never ends. This page holds the limits every file is under.
+
+The contents scan, the report, the scratchpad and the MCP server have theirs on [Limits of the contents scan, the report and the tools](scan-and-tool-limits.md).
 
 The limits a file meets on its way in:
 
@@ -71,7 +73,8 @@ The verdict, the Summary and the report carry every **Analysis incomplete** row.
 | 16 MiB | INF, IQY / SLK, WSF, ClickOnce, SCF, `.library-ms`, LNK, X.509 certificates |
 | 8 MiB | `.url`, ICS |
 
-Plain text has no cap: it is the fallback.
+- Plain text has no cap: it is the fallback.
+- The YARA tab still scans every byte of a file that is over its cap.
 
 ## Time
 
@@ -106,65 +109,18 @@ These bound the search for encoded and obfuscated content ([Deobfuscation](../fe
 | `REASSEMBLY_MAX_OUTPUT_BYTES` | 4 MiB | Length of the stitched script |
 | `REASSEMBLY_MIN_COVERAGE`, `REASSEMBLY_MIN_FINDINGS_USED` | 5%, 2 | No stitched script below either: share of the text replaced, pieces used |
 
-## Contents scan
+## What is shown
 
-These bound one contents scan, containers inside containers included.
+These constants are in `RENDER_LIMITS`. They cap what a view holds and shows.
 
-| Constant | Value | What it bounds |
+| Constant | Value | What it caps |
 |---|---|---|
-| `INNER_MAX_FILES` | 300 | Files analysed |
-| `INNER_MAX_FILE_BYTES` | 32 MiB | One file: a larger one is not analysed here |
-| `INNER_MAX_BYTES` | 192 MiB | All the files together |
-| `INNER_MAX_DEPTH` | 3 | Levels of containers inside containers |
-| `INNER_TIME_MS` | 90 s | The whole scan |
-| `INNER_FILE_MS` | 30 s | One file: its analysis is stopped and the scan goes on |
-| `INNER_TEXT_BYTES` | 2 MiB | Text of one file inside given to the indicator and decoder passes |
-
-- When the scan stops at a limit, its status line names it.
-- The files a Timeline shows are scanned the same way. One over the per-file limit is not read.
-- A ZIP entry is inflated only as far as the per-file limit, so a header that understates its size gains nothing.
-- A file with the same bytes as a file it is inside is not analysed again, so an archive that holds itself ends at its first copy.
-
-## Report
-
-| Constant | Value | What it bounds |
-|---|---|---|
-| `REPORT_MAX_NODES` | 2,000 | Artifacts in one report: the deepest are left out first |
-| `REPORT_MAX_ROWS` | 300 | Detections, indicators, fact rows and children of one artifact, each |
-| `REPORT_MAX_STRING` | 2,000 characters | One name, value or label |
-| `REPORT_MAX_BODY` | 262,144 characters | One text body: a macro module, a decoded layer, a file's text |
-| `REPORT_MAX_BYTES` | 8 MiB | The whole report as JSON |
-
-- The contents scan keeps a report artifact for each file, not its findings. So these caps also bound what a scan holds in memory.
-- Over the byte cap, the text bodies of the least severe files go first (the opened file's own last), then their detail.
-- Each artifact counts what was cut from it in `truncated`.
-
-## Scratchpad
-
-| Constant | Value | What it bounds |
-|---|---|---|
-| `SCRATCH_MAX_BYTES` | 32 MiB | Output of one step: over it the step fails and the steps after it wait |
-| `SCRATCH_MAX_STEPS` | 100 | Steps in one recipe |
-| `SCRATCH_AUTO_BYTES` | 4 MiB | Text that **Auto**, the **Looks like** hints and the deobfuscation steps hand to the decoders |
-
-- A decompression step is also under `MAX_UNCOMPRESSED`, and the decoder pass of **Auto** under its 60 s deadline.
-- [Scratchpad](../features/scratchpad.md) says what it never does: run the text, or a slow regular expression.
-
-## MCP server
-
-The limits of `dist/loupe-mcp.js`. [The MCP server](mcp-server-security.md) says what it can reach and how it is isolated.
-
-| Limit | Value | What it bounds |
-|---|---|---|
-| `--max-file-mb` | 64 MiB | The largest file analysed |
-| `--timeout` | 120 s | One analysis |
-| `--memory-mb` | 1 GiB | Memory of one analysis |
-| `--cache` | 16 reports, 256 MiB | Reports kept in memory: the least recently used goes first |
-| Search | 15 s | One search of a report |
-| Message | 4 MiB | A longer protocol message is skipped unread |
-
-- The four options show their defaults. The rest is fixed.
-- The decoder pass runs in a thread of its own. Its 60 s deadline stops it there, and the rest of the analysis still reports.
+| `MAX_TIMELINE_ROWS` | 1,000,000 | Rows of a Timeline |
+| `MAX_CSV_ROWS` | 1,000,000 | Rows of a table opened in the analyser: a note says how many are shown |
+| `MAX_EVTX_EVENTS` | 1,000,000 | Events read from one Windows event log |
+| `MAX_TEXT_LINES` | 100,000 | Lines of the text view: its last line counts the lines left out |
+| `MAX_TEXT_LINES_SMALL` | 10,000 | Lines of the source shown for a small format, such as a shortcut or a manifest |
+| `HUGE_FILE_WARN` | 500 MiB | A file this large brings a notice that loading may take a moment: nothing is refused |
 
 ## Heap-budget gate (Chromium-only)
 
