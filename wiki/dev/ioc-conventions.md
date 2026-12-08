@@ -88,20 +88,20 @@ It drops an `IOC.HOSTNAME` row when a URL or a domain row names the same host at
 The rows of a decoded layer (`iocs[]` on its finding) reach `findings` through one function, never by hand: `App._mergeEncodedFindingIocs(ef, analysisText)` in `src/app/app-load.js`.
 
 1. **A decoder never pushes.** In `src/decoders/` there is no `pushIOC()` and no `.push(` onto a list of `findings`: a decoder returns `{ type, url, severity }` rows on its finding. Gate: `decoder-ioc`.
-2. **Only `src/app/app-load.js` names the function.** Other code calls `App._mergeEncodedContent(list, analysisText)`, as the contents scan does. Gate: `decoder-ioc`.
+2. **Only `src/app/app-load.js` uses the function.** Other code calls `App._mergeEncodedContent(list, analysisText)`, as the contents scan does. Gate: `decoder-ioc`.
 
 What the merge gives each row:
 
 - **The right list.** `IOC.PATTERN`, `IOC.YARA` and `IOC.INFO` go to `externalRefs`, every other type to `interestingStrings`.
 - **No duplicate.** A row with the same type and value in either list is reused, and its severity goes up, never down. A new row is pushed with `pushIOC()`.
 - **A note**, if it has none: `Detected in <technique>` or `Detected via <chain>`.
-- **A link to its Deobfuscation card**: `_encodedFinding` and `_decodedFrom`.
+- **A link to its card in the Deobfuscation section**: `_encodedFinding` and `_decodedFrom`.
 
 ### Placeholders in decoded text
 
-A script decoder marks a part it could not work out with a placeholder between `⟨` and `⟩` (U+27E8, U+27E9), such as `⟨unresolved:NAME⟩`. The Deobfuscation card shows it. An indicator must never hold one: nobody can search for `https://⟨unresolved:x⟩/`.
+A script decoder marks a part it could not work out with a placeholder between `⟨` and `⟩` (U+27E8, U+27E9), such as `⟨unresolved:NAME⟩`. Its card in the **Deobfuscation** section shows it. An indicator must never hold one: nobody can search for `https://⟨unresolved:x⟩/`.
 
-1. **Drop the whole row; never strip the placeholder.** The Deobfuscation card keeps the partial text.
+1. **Drop the whole row; never strip the placeholder.** The **Deobfuscation** card keeps the partial text.
 2. **Check `hasUnresolvedSentinel(value)` (`src/constants.js`) wherever a row is built from decoded text**, a label that quotes a decoded value included. `pushIOC()`, `pushBareDomain()` and the merge check again.
 3. **In a decoder, build `_patternIocs` with `DecoderIoc.pattern()` or `DecoderIoc.patternList()`** (`src/decoder-ioc.js`), which make that check. Gate: `decoder-ioc`.
 

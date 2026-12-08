@@ -57,7 +57,8 @@ Building, testing and the contracts the code keeps. Start page: [CONTRIBUTING.md
 - [Architecture & signal chain](dev/architecture.md): How a file travels from drop to sidebar, the UI design system, the render-epoch contract, drill-down and the sandbox helper.
 - [Workspace and scratchpad](dev/workspace-and-scratchpad.md): The list of open files and how loads, merges and hidden views work; how the scratchpad is built.
 - [The contents scan](dev/contents-scan.md): How the files inside a container are listed and analysed in the background, a Timeline's files among them.
-- [The report and the Summary](dev/report-and-summary.md): `LoupeReport`: one tree per analysed file, its schema and facts, and the Markdown Summary written from it.
+- [The report and the Summary](dev/report-and-summary.md): `LoupeReport`: one tree per analysed file, the shape of a node, the rules it keeps, and the Markdown Summary written from it.
+- [Report facts](dev/report-facts.md): What a renderer leaves on its findings for the report, and how to add a format's facts.
 - [The Node build (MCP server)](dev/node-build.md): `dist/loupe-mcp.js`: how the page's sources run under Node, its gates, its tools and the parity rule.
 - [Workers and the YARA cost model](dev/workers-and-yara.md): Where each YARA scan runs and what bounds it; how workers are spawned, kept alive and timed out.
 - [Encoded content and deobfuscation pipeline](dev/encoded-content-pipeline.md): Recursive decoding, the JS string-array resolver, script finders, the decoded-payload YARA gate and the reassembled script.

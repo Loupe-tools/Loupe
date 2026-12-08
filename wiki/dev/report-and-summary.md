@@ -21,6 +21,7 @@ flowchart LR
 | `src/report-schema.js` | `LoupeReportSchema`: its JSON Schema, and a validator |
 | `src/report-facts.js` | `ReportFacts`: the producers of each format's facts |
 | `src/report-markdown.js` | `LoupeReportMarkdown`: the Summary |
+| `src/app/app-report.js` | `App._buildReport`: the shown file's report, for **Summarize** (`App._buildAnalysisText`) and **Copy report as JSON** |
 
 ## The report
 
@@ -40,9 +41,11 @@ flowchart LR
    git diff tests/fixtures/node-parity.jsonl
    ```
 
+- **What a renderer leaves on `findings`, and how to add a format's facts:** [Report facts](report-facts.md).
 - **What the Node build cannot check** goes on that test's `NODE_GAPS` list and in `report.unavailable` (`CAPS` in `src/node/analyse.js`), as `[{ id, text, nodes }]`. It is always `[]` in the page ([The Node build](node-build.md)).
 - **[The contents scan](contents-scan.md)** keeps a draft node for each file inside (`LoupeReport.capture`), and `LoupeReport.retain` holds the drafts to `REPORT_MAX_BYTES`.
 - **`corpus.spec.ts`** checks rules 3, 5, 6 and 7 on every fixture.
+- **It also checks the tiers**: the root's `severity` is the shown file's verdict, and the node of a file inside has the tier of its row in the contents scan.
 
 | `x-text` | Whose words | Such as |
 |---|---|---|
@@ -55,7 +58,7 @@ flowchart LR
 | Field | What it holds |
 |---|---|
 | `id`, `parent`, `children` | Its place in the tree ([Ids](#ids)) |
-| `kind`, `label`, `format`, `size`, `hashes` | What it is, in Loupe's words: its [kind](#what-a-renderer-leaves-on-findings) and label, and a file's detected format, size and hashes |
+| `kind`, `label`, `format`, `size`, `hashes` | What it is, in Loupe's words: its [kind](report-facts.md#what-a-renderer-leaves-on-findings), label and size, and a file's detected format and hashes |
 | `name`, `path` | Its name and its path in its container, in the file's words |
 | `analysis` | `{ status, why, text }`: whether it was analysed, and if not, why |
 | `severity`, `verdict`, `reason` | Its rating, a file's verdict with its drivers, and the first driver in a few words |
@@ -74,59 +77,12 @@ What `analysis.status` says:
 
 ### Ids
 
-- `/` is the root. Each level adds one segment: a member's path inside its parent, or `@kind:key`.
+- `/` is the root. Each level adds one segment: the path of a file inside its container, or `@kind:key`.
 - In a segment, `%`, `/`, `#`, control characters and a leading `@` are percent-encoded: `/bundle.jar/scripts%2Finstall.ps1`.
 - Siblings with the same segment get `~2`, `~3`, in order.
 - A body's id is `<node id>#<key>`.
-- Links between nodes are ids: a row's `from` and a verdict driver's `node` name the member, decoded layer, embedded object or reassembled script it came from.
-
-### What a renderer leaves on findings
-
-These become nodes, listed under the file in this order:
-
-| Kind | On `findings` | Segment |
-|---|---|---|
-| `file`: a file inside | `_innerFiles` and `inner.items` | Its path |
-| `object`: an embedded OLE object, over the files it carries | `oleObjects` (`OleObjects.apply`) and their `payloads` | `@object:1` |
-| `macro`: a VBA module, its source as a body | `modules`, and `autoExec` as `{ module, patterns }` | `@macro:ThisDocument` |
-| `script`: a script the file carries | `metadata.pdfJavaScripts`, or a producer's `out.script()` | `@script:1` |
-| `decoded`: a decoded layer, under the layer it came from | `encodedContent` and its `innerFindings`; a row's `_encodedFinding` links it to its layer | `@decoded:2` |
-| `stitched`: the reassembled script | `reconstructedScript` | `@stitched` |
-
-These go on the file's own node:
-
-| On `findings` | Becomes |
-|---|---|
-| `externalRefs`, `interestingStrings` | `detections` (`IOC.YARA`, `IOC.PATTERN` and `IOC.INFO` rows) and `indicators` (the rest). `_inner` rows are left out: they are the children. |
-| `metadata` | `facts`: scalars as one `fields` group, an array of scalars as a `list`, an array of objects as a `table`, an object as its own `fields` group. Bytes are left out. Names may be the file's: `keys: 'mixed'`. |
-| The format's parse data: `peInfo`, `elfInfo`, `x509Certs`, `jarInfo`, `pcapInfo`, … | `facts` groups from its producer in `src/report-facts.js` |
-| `riskReasons`, the macro facts (`hasMacros`, `macroSize`, `macroHash`), the shortcut and email fields in `TOP_FACTS` | `facts` groups of their own |
-| `reportBodies`, as `[{ key, label, lang, text }]` | Text bodies ahead of the file's own text: an email's headers and message, a Word document's text |
-| `reportFileText = false` | Those bodies stand in for the file's raw text, which is left out |
-| `_viewText`, or the text of a text format | The file's `text` body |
-
-### Adding a format's facts
-
-1. Leave the structured data on `findings` (rule 2), here as `findings.fooInfo`.
-2. Add a producer to `src/report-facts.js`, and list it in `PRODUCERS`:
-
-   ```js
-   function foo(out, f, input) {
-     const x = f.fooInfo;
-     if (!x) return;
-     out.fields('foo', 'Foo header', [['Version', x.version], ['Signed', x.signed]]);
-     out.table('foo.parts', 'Parts', ['Name', 'Size'], x.parts.map(p => [p.name, p.size]), { detail: true });
-     out.list('foo.urls', 'Update URLs', x.urls);
-     out.script({ label: 'Foo script', name: x.scriptName, lang: 'javascript', text: x.script });
-   }
-   ```
-
-3. Add its test to `tests/unit/report-facts.test.js`.
-
-- **Names are Loupe's labels**: `Entry point`, not `entryPoint`. Pass `{ keys: 'file' }` when they come out of the file (a version-info block, a manifest's attributes).
-- **`{ detail: true }` marks reference data**: section tables, symbol lists, exports. The Summary puts it after the bodies, and cuts it before the other facts.
-- **Never re-read a detection row's text to recover structure.** Record the structure where the analyser has it.
-- **A producer that throws loses only its own facts.** An `error.<name>` group says so.
+- Links between nodes are ids. A verdict driver's `node` names the file inside, decoded layer, embedded object or reassembled script it came from.
+- A row's `from` names the decoded layer, embedded object or reassembled script it came from.
 
 ### Reading a report
 

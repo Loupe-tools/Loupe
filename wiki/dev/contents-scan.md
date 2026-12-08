@@ -39,7 +39,9 @@ findings._innerFiles = [InnerFiles.entry(path, size, read), …];   // src/inner
 | `name` | Optional: the file name to analyse it under, when that is not the last part of `path` |
 | `skip` | A reason not to analyse it; `InnerFiles.skipped` sets it |
 | `owner` | Optional: the object that reads the member out of the container |
-| `source`, `carried`, `ownData` | Set by a program's listing: [What an executable carries](program-readers.md#what-an-executable-carries) |
+| `source`, `carried`, `ownData`, `scriptKind` | Set by a program's listing: [Program readers](program-readers.md) |
+
+`InnerFiles.entry` takes `path`, `size` and `read`. Set an optional field on the entry it returns.
 
 Helpers: `InnerFiles.fromZip(zip, skip?)` lists a JSZip archive, `uniquePaths(names)` numbers repeated names, and `codeFirst(list)` puts scripts, pages and binaries first, then other text, then images, fonts and media.
 
@@ -55,8 +57,9 @@ Helpers: `InnerFiles.fromZip(zip, skip?)` lists a JSZip archive, `uniquePaths(na
 8. **`read()` bounds its own time.** The scan's per-file time limit covers the analysis, not the read. A reader that reaches its own time limit throws `InnerFiles.stop('unpacktime', …)`.
 9. **A reader that keeps state between members sets `owner`** on its entries. While the scan analyses a member and what is inside it, the entry is on `InnerFiles.active`; `InnerFiles.holding(owner, n)` then tells the reader to keep the state its next member needs.
 10. **A package lists its code first.** Browser extensions, MSIX / APPX and npm packages list every file but the ones their own analysis reads (manifest, signature, block map), in `InnerFiles.codeFirst` order. Their code is then analysed when a package has more files than `INNER_MAX_FILES`.
+11. **A view that learns its members later calls `App._innerScanReplace(findings, entries)`**: a ZIP opened with a typed password. The scan drops that container's earlier results and starts on the new list. It does nothing unless `findings` is the shown file's.
 
-`why` is a key of `InnerFiles.WHY`:
+`why` is a key of `InnerFiles.WHY`. A container gives one of these; the scan sets the others itself:
 
 | `why` | What stopped the member | Given with |
 |---|---|---|
@@ -65,7 +68,7 @@ Helpers: `InnerFiles.fromZip(zip, skip?)` lists a JSZip archive, `uniquePaths(na
 | `payload` | It is the program an installer installs | `skipped` |
 | `unpacktime` | The reader's own time limit | `stop` |
 | `budget` | The load's decode budget | `stop` |
-| `limit` | Another of the load's limits | `stop` |
+| `limit` | Another of the load's limits | `skipped`, `stop` |
 
 ## Members the renderer does not list
 
@@ -82,9 +85,9 @@ No tree row names these members: they show in the sidebar, the report and the Su
 
 - It runs `RenderRoute.run` on a shadow of the App: an object that inherits from it, with its own `findings` and `currentResult`.
 - The shadow's `_headless` flag makes the dispatch handler return after `analyzeForSecurity`.
-- YARA, the decoders and the indicator sweep then run on the scan's own worker channels (the `…Inner` channels of `src/worker-manager.js`).
+- YARA, the decoders and the indicator sweep then run. Their worker jobs use the scan's own channels (the `…Inner` channels of `src/worker-manager.js`).
 
-1. **A dispatch handler does all its analysis before `if (this._headless) return`** (`src/renderer-dispatch-factory.js`, or a handler written by hand in `src/app/app-load.js`).
+1. **All analysis runs in `analyzeForSecurity`, or in the dispatch handler before `if (this._headless) return`** (`src/renderer-dispatch-factory.js`, or a handler written by hand in `src/app/app-load.js`). `render()` never runs here.
 2. **`analyzeForSecurity` never writes to the live App.** It works on the `findings` it returns. Late work that calls `window.app.updateFindings(…)` first checks `window.app.findings === findings`, or a member writes into its container.
 3. **A renderer whose view scans text that is not the file's own sets `findings._viewText`** to it (a package's manifest). The scan sweeps a text format's own text, or `_viewText`, plus the VBA source.
 4. **YARA scans what it scans in an opened file**: `currentResult.yaraBuffer`, else that text, else the bytes.

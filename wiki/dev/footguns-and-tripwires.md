@@ -44,10 +44,10 @@ How the Timeline does it (`src/app/timeline/`):
 
 | Where the pattern is typed | Its own bounds | A refused or slow pattern |
 |---|---|---|
-| The query box (`timeline-query.js`) | 1,024 characters | An error in the query's status line |
-| **ƒx Extract values**, the preview (`timeline-view-popovers.js`) | 1,024 characters; 200 rows and 250 ms for the loop | "Pattern timed out" in the dialog |
+| The query box (`timeline-query.js`) | 1,024 characters | Refused: an error in the query's status line |
+| **ƒx Extract values**, the preview (`timeline-view-popovers.js`) | 1,024 characters; 200 rows and 250 ms for the loop | A message in the dialog: "Pattern timed out" when slow |
 | The same dialog, **⚡ Extract** | A dry run on 1,000 rows, 250 ms for the loop | A toast, and nothing is extracted |
-| A saved extractor, replayed when its file is reopened (`timeline-drawer.js`) | 1,024 characters | Skipped without a message |
+| A saved extractor, replayed when its file is reopened (`timeline-drawer.js`) | 1,024 characters | Refused: skipped without a message |
 
 A regex string of a YARA rule the user imports is screened by `YaraEngine.validate` instead: one over 2,048 characters is an error.
 
@@ -62,19 +62,20 @@ The shapes that retry a long run:
 | Shape | Slow | On | Linear |
 |---|---|---|---|
 | Two runs that accept the same character, with something optional between | `\s*\(?\s*`, `\s+.*`, `[^,)]{1,80}\s*,` | A word, then a megabyte of spaces | Make the parts unambiguous: `\s*(?:\(\s*)?` |
-| The same, around a capture | `\s*(.*?)\s*` | The same | End the capture on a non-space: `\s*(\S(?:[\s\S]*?\S)?)\s*` |
+| The same, around a lazy capture | `\s*([\s\S]+?)\s*` | The same | Start and end the capture on a non-space; an all-blank one no longer matches: `\s*(\S(?:[\s\S]*?\S)?)\s*` |
 | A run tried again from each of its characters | `\s+$`, `[.,;]+$` | A line of blanks | Enter the run at its start: `(?<!\s)\s+$` |
 | The same, from each line start | `^\s*X` with the `m` flag | A megabyte of blank lines | `^[^\S\r\n\u2028\u2029]*X` (for `test`, or where the match start is not used) |
-| The same, in `split` | `split(/\s*,\s*/)` | A megabyte of spaces | `split(',')`, then trim |
+| The same, in `split` | `split(/\s*,\s*/)` | A megabyte of spaces | `split(',')`, then trim each part |
 | An opener scanned to a closer that is not there | `<[^>]*>`, a tag pair | A megabyte of `<` | Search only up to the last closer: `slice(0, lastIndexOf(c) + 1)`, or `lastCloseTagEnd` (`src/renderer-helpers.js`) for a tag pair |
-| The same, on one line | `X.*Y` | A line of `X` | Exclude the opener from the run. A `test` reads the first `X` of a line: `X(?<!X[^\n]*?X).*Y` |
-| A repeated group, or `X{n,}` with n over 1, followed by more | `(?:\s*,\s*\d+){9,}` | A list of millions of items | A run of the characters, checked in code (`_charCodeList` in `src/decoders/encoding-finders.js`); or bound the repetition |
+| The same, on one line | `X.*Y` | A line of `X` | Exclude the opener from the run. A `test` reads the first `X` of a line: `X(?<!X.*?X).*Y` |
+
+A group repeated without bound, or `X{n,}` with n over 1, overflows the backtracking stack on a list of millions of items: `(?:\s*,\s*\d+){9,}` throws a `RangeError`. Match a run of the characters and check it in code (`_charCodeList` in `src/decoders/encoding-finders.js`), or bound the repetition.
 
 A quoted string with escapes is exponential on a run of backslashes:
 
 ```text
 slow     (["'])(?:\\.|(?!\1).)*\1
-linear   (["'])(?:\\.|(?!\1)[^\\\n]|\\(?=\1))*\1
+linear   (["'])(?:\\.|(?!\1)[^\\\n\r\u2028\u2029]|\\(?=\1))*\1
 ```
 
 **A rewrite keeps what the original matched.** `require('./tests/helpers/regex-equiv.js').check(old, new, flags)` compares the two on random strings built from the patterns: same matches, same groups. A rewrite that changes matches needs a reason in its commit.
@@ -101,7 +102,7 @@ A `new RegExp(...)` built at run time goes in the test's `DYNAMIC` table: captur
 | **A view that should fill the width says so:** `align-self: stretch; width: 100%; min-width: 0`, and `table-layout: fixed` on a table. | `#viewer` is a flex column that centres its children, so the view shrinks to its content. |
 | **Never put a very long line in one element.** The plain-text view splits one into chunks (`PlainTextRenderer.SOFT_WRAP_CHUNK`) and turns highlighting and wrapping off (`RICH_MAX_LINE_LEN`). | A 2 MB `<td>` stalls layout, paint and click-to-focus. |
 | **EVTX column names come from `EVTX_COLUMNS` and `EVTX_COLUMN_ORDER`** (`src/constants.js`), never a bare `'Event ID'`. | A bare string stops matching when a column is renamed. |
-| **No empty `catch {}` in the load chain.** Call `this._reportNonFatal(where, err, opts?)` (`src/app/app-core.js`). | The error vanishes. The `silent-catch` gate fails one in `src/app/app-load.js` or `src/app/app-yara.js`. |
+| **No empty `catch {}` in the load chain.** Call `this._reportNonFatal(where, err, opts?)` (`src/app/app-core.js`). | The error vanishes. The `silent-catch` gate fails a one-line `catch (e) {}` in `src/app/app-load.js` or `src/app/app-yara.js`; it passes `catch {}` with no binding. |
 
 `_reportNonFatal` warns in the console and, unless `opts.silent` is set, adds an `info` row to the sidebar. A catch that is rightly empty carries `// loupe-allow:silent-catch` on its line.
 

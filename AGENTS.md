@@ -380,7 +380,7 @@ file). Async analyzers await all work before returning. Details:
   not read. Do not `escalateRisk` for it too.
 - `datetime.now()`, `os.walk` order, random IDs, or unsorted sets in the
   build → non-reproducible output.
-- Reordering `JS_FILES` / `CSS_FILES` / `YARA_FILES` without reading the
+- Reordering `EARLY_JS_FILES` / `APP_JS_FILES` / `CSS_FILES` / `YARA_FILES` without reading the
   comments next to them.
 - New dispatch id without a handler, a `MAX_FILE_BYTES_BY_DISPATCH[id]` row or
   a manifest entry → the `dispatch-sync` gate fails.

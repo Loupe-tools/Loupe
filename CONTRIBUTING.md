@@ -38,6 +38,7 @@ How a file travels from drop to sidebar, and the machinery around that path. Sta
 - [The contents scan](wiki/dev/contents-scan.md)
 - [The report](wiki/dev/report-and-summary.md#the-report)
 - [The Summary](wiki/dev/report-and-summary.md#the-summary)
+- [Report facts](wiki/dev/report-facts.md)
 - [The Node build (MCP server)](wiki/dev/node-build.md)
 - [YARA cost model](wiki/dev/workers-and-yara.md#yara-cost-model)
 - [Worker subsystem](wiki/dev/workers-and-yara.md#worker-subsystem)
