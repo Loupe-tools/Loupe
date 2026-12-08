@@ -67,6 +67,11 @@ const OleObjects = {
   CFB_MAGIC: [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1],
   MAX_OBJECTS: 64,
   MAX_EMBEDDING_BYTES: 32 * 1024 * 1024,
+  // What the reads of `fromZip` may cost in all, kept or not
+  // (`InnerFiles.workOf`). The embeddings kept cost at most four times
+  // twice MAX_EMBEDDING_BYTES, so only embeddings that are not what their
+  // headers say reach it.
+  MAX_WORK: 256 * 1024 * 1024,
   SEV_RANK: { critical: 4, high: 3, medium: 2, low: 1, info: 0 },
 
   // ── Object records ────────────────────────────────────────────────────────
@@ -305,9 +310,9 @@ const OleObjects = {
   //   2. Then those that declare more, and those of the first pass that
   //      did not unpack to their declared size, in name order: each is
   //      read up to MAX_EMBEDDING_BYTES of what really comes out, in what
-  //      is left of the kept bytes. These reads have a budget of their
-  //      own: MAX_OBJECTS reads, and twice MAX_EMBEDDING_BYTES inflated,
-  //      counting what every read of either pass inflated and did not keep.
+  //      is left of the kept bytes.
+  // Every read of either pass is charged to one bound of work, MAX_WORK,
+  // whatever it gives: once it is spent no more embeddings are read.
   // The embeddings that were not read (for their size, because they would
   // not unpack, or past those limits) are named on the list (`notRead`:
   // [{ name, why: 'size' | 'unreadable' | 'limit' }]) and `apply` says so.
@@ -321,7 +326,7 @@ const OleObjects = {
     const cap = OleObjects.MAX_EMBEDDING_BYTES;
     const later = [];
     let total = 0;
-    let spent = 0;
+    let work = 0;
     // Resolves [data, why]: why is '' when the bytes came out.
     const read = async (entry, max, info) => {
       try {
@@ -329,34 +334,31 @@ const OleObjects = {
         // Null: damaged or encrypted, there is nothing to read in it.
         return data ? [data, ''] : [null, 'unreadable'];
       } catch (e) { return [null, e && e.innerWhy === 'size' ? 'size' : 'unreadable']; }
+      finally { work += InnerFiles.workOf(info); }
     };
     const keep = (data, name) => {
       total += data.length;
       for (const o of OleObjects.fromCfbBytes(data, name)) { o.index = out.length; out.push(o); }
     };
+    const spent = () => out.length >= OleObjects.MAX_OBJECTS || work >= OleObjects.MAX_WORK;
     for (const name of names) {
       const entry = zip.files[name];
       const declared = entry._data && typeof entry._data.uncompressedSize === 'number' ? entry._data.uncompressedSize : null;
       if (declared == null || declared > cap) { later.push(name); continue; }
-      if (out.length >= OleObjects.MAX_OBJECTS) { out.notRead.push({ name, why: 'limit' }); continue; }
+      if (spent()) { out.notRead.push({ name, why: 'limit' }); continue; }
       if (total + declared > cap * 2) { out.notRead.push({ name, why: 'size' }); continue; }
       const info = {};
       const [data, why] = await read(entry, Math.max(declared, 1), info);
       if (data && !info.differs) { keep(data, name); continue; }
-      spent += info.got || 0;
       if (why === 'unreadable' && !(info.got > declared)) { out.notRead.push({ name, why }); continue; }
       later.push(name);
     }
-    let reads = 0;
     for (const name of later.sort()) {
       const room = Math.min(cap, cap * 2 - total);
-      if (out.length >= OleObjects.MAX_OBJECTS || reads >= OleObjects.MAX_OBJECTS) { out.notRead.push({ name, why: 'limit' }); continue; }
-      if (room <= 0 || spent >= cap * 2) { out.notRead.push({ name, why: 'size' }); continue; }
-      reads++;
-      const info = {};
-      const [data, why] = await read(zip.files[name], room, info);
+      if (spent()) { out.notRead.push({ name, why: 'limit' }); continue; }
+      if (room <= 0) { out.notRead.push({ name, why: 'size' }); continue; }
+      const [data, why] = await read(zip.files[name], room, {});
       if (data) { keep(data, name); continue; }
-      spent += info.got || 0;
       out.notRead.push({ name, why });
     }
     // In name order, as the embeddings are.
@@ -527,7 +529,7 @@ const OleObjects = {
       analysisIncomplete(f, why === 'size'
         ? `${n === 1 ? 'an embedded object is' : n + ' embedded objects are'} larger than Loupe reads (${Math.round(OleObjects.MAX_EMBEDDING_BYTES / (1024 * 1024))} MiB each, ${Math.round(OleObjects.MAX_EMBEDDING_BYTES * 2 / (1024 * 1024))} MiB in all)`
         : why === 'limit'
-          ? `${n === 1 ? 'an embedded object was' : n + ' embedded objects were'} not read: Loupe reads at most ${OleObjects.MAX_OBJECTS}`
+          ? `${n === 1 ? 'an embedded object was' : n + ' embedded objects were'} not read: Loupe reads at most ${OleObjects.MAX_OBJECTS} and unpacks at most ${Math.round(OleObjects.MAX_WORK / (1024 * 1024))} MiB for them`
           : `${n === 1 ? 'an embedded object' : n + ' embedded objects'} could not be unpacked`, names,
       // Past a limit: noted, as a file past the contents scan's limits is.
       // Would not unpack: what it holds is unknown.

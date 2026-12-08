@@ -158,7 +158,11 @@ const InnerFiles = {
   // orders members that are otherwise equal: those whose header declares
   // more than MAX_RATIO times their stored size come after the others of
   // their kind, so members that inflate to the scan's limits cannot keep
-  // it from the rest. At most MAX_ENTRIES are listed. `opts`:
+  // it from the rest. Last of all come the members whose header declares
+  // more than the per-file cap, code or not: each is tried after every
+  // member that declares less, so what refusing one costs (`_zipMember`)
+  // comes after the members a reader that trusts the header reads. At
+  // most MAX_ENTRIES are listed. `opts`:
   //   codeFirst  order the list with `InnerFiles.codeFirst` before the cut:
   //              code first whatever its ratio.
   //   findings   the container's findings: a listing cut at MAX_ENTRIES,
@@ -172,7 +176,11 @@ const InnerFiles = {
     const o = opts || {};
     // What members inflate to is charged to the load's archive budget
     // (decoded bytes), the one in force when the archive was listed.
-    const agg = (typeof window !== 'undefined' && window.app) ? window.app._archiveBudget || null : null;
+    const app = (typeof window !== 'undefined' && window.app) ? window.app : null;
+    const agg = app ? app._archiveBudget || null : null;
+    // What a read refused for the per-file cap inflated: the load's decode
+    // budget (`_zipMember`).
+    const dec = app && app._decodeBudget && typeof app._decodeBudget.charge === 'function' ? app._decodeBudget : null;
     const L = (typeof PARSER_LIMITS !== 'undefined') ? PARSER_LIMITS : {};
     const maxEntries = L.MAX_ENTRIES || 10000;
     const maxRatio = L.MAX_RATIO || 100;
@@ -190,9 +198,11 @@ const InnerFiles = {
     // `codeFirst` is a stable sort: within each kind, the light members
     // still come before the heavy ones.
     const both = light.concat(heavy);
-    const all = o.codeFirst ? InnerFiles.codeFirst(both) : both;
+    const ordered = o.codeFirst ? InnerFiles.codeFirst(both) : both;
+    const cap = InnerFiles.maxBytes();
+    const all = ordered.filter(x => !(x.declared > cap)).concat(ordered.filter(x => x.declared > cap));
     const out = all.slice(0, maxEntries).map(({ path, declared, entry }) =>
-      InnerFiles.entry(path, 0, () => InnerFiles._zipMember(entry, path, declared, agg, say)));
+      InnerFiles.entry(path, 0, () => InnerFiles._zipMember(entry, path, declared, agg, say, dec)));
     if (all.length > out.length) {
       say('listed', `${all.length.toLocaleString('en-US')} files; the first ${out.length.toLocaleString('en-US')} are listed`);
     }
@@ -218,13 +228,31 @@ const InnerFiles = {
     };
   },
 
-  // One listed ZIP member, read for the contents scan.
-  async _zipMember(entry, path, declared, agg, say) {
+  // One listed ZIP member, read for the contents scan. The bytes of a
+  // member that comes out are charged to the archive budget (`agg`); what
+  // a read that does not give the member inflated (past the per-file cap,
+  // or damaged) is work not handed to the analysis, charged to the decode
+  // budget (`dec`), as the bytes a 7-Zip member is decoded through are. So
+  // refusing members never takes the archive budget from the members that
+  // come out. Once the decode budget is spent, a member that declares more
+  // than the cap is not tried (a reader that trusts the header skips it),
+  // and a refused read of any other is charged to the archive budget, as
+  // a reader that trusts the header charges it.
+  async _zipMember(entry, path, declared, agg, say, dec) {
     const info = {};
     let out;
+    const spent = dec && dec.exhausted;
+    if (spent && declared > InnerFiles.maxBytes()) throw InnerFiles.stop('budget', dec.reason);
+    const refused = () => {
+      const n = info.got || 0;
+      if (!n) return;
+      if (dec && !spent) dec.charge(n);
+      else if (agg) agg.decoded(n);
+    };
     try {
       out = await InnerFiles.readZipEntry(entry, 0, agg, info);
     } catch (e) {
+      if (e && e.innerWhy === 'size') refused();
       if (e && e.innerWhy === 'limit') say('budget', `${path} and any file after it were not unpacked`);
       // Past the cap: said here only when the header declared less than
       // came out (a member honestly larger has its row: too large).
@@ -233,6 +261,7 @@ const InnerFiles = {
       }
       throw e;
     }
+    if (!out) refused();
     if (out && info.differs) {
       say('differs', `${path}: its header declares ${Number(declared).toLocaleString('en-US')} bytes; it unpacks to ${out.length.toLocaleString('en-US')}`);
     }
@@ -274,10 +303,16 @@ const InnerFiles = {
   // header declares; what came out is resolved all the same (the bytes a
   // reader that does not check the size writes out), and `info.differs`
   // is set. `info.got`: the bytes inflated, including the little the
-  // inflater still gives once the read has stopped (`_halt`): a caller
-  // that reads many members charges it to a budget of its own. With an
-  // ArchiveBudget, what it inflates is charged as decoded bytes; once
-  // they are spent it rejects with `stop('limit')`.
+  // inflater still gives once the read has stopped (`_halt`); `info.input`:
+  // the stored bytes it inflated them from. A caller that reads many
+  // members charges `workOf(info)` to a bound of its own: a stream of
+  // empty blocks gives nothing and still costs its input. With
+  // an ArchiveBudget, the bytes of a member that comes out are charged as
+  // decoded bytes; past what is left of it the read rejects with
+  // `stop('limit')` and the budget is spent. A read refused for the cap
+  // is not charged there: what it inflated (`info.got`) is work that is
+  // not handed to the analysis, which the caller charges where it belongs
+  // (`_zipMember`: the decode budget).
   readZipEntry(entry, cap, budget, info) {
     const limit = cap || InnerFiles.maxBytes();
     const agg = budget && typeof budget.decoded === 'function' ? budget : null;
@@ -289,7 +324,19 @@ const InnerFiles = {
       const chunks = [];
       let total = 0;
       let done = false;
-      const finish = (val) => { if (!done) { done = true; resolve(val); } };
+      let stream;
+      const finish = (val) => {
+        if (done) return;
+        done = true;
+        note.input = InnerFiles._inputOf(stream);
+        // Charged once the member has come out whole: past what is left,
+        // the budget is spent, as a read that ran out of it would leave it.
+        if (val && agg && !agg.decoded(val.length)) {
+          reject(InnerFiles.stop('limit', agg.decodedReason));
+          return;
+        }
+        resolve(val);
+      };
       const whole = () => {
         const out = new Uint8Array(total);
         let p = 0;
@@ -297,24 +344,17 @@ const InnerFiles = {
         chunks.length = 0;
         return out;
       };
-      let stream;
       try { stream = entry.internalStream('uint8array'); }
       catch (_) { finish(null); return; }
       stream.on('data', (chunk) => {
         note.got += chunk.length;
         if (done) return;
-        if (agg && !agg.decoded(chunk.length)) {
-          InnerFiles._halt(stream);
-          done = true;
-          chunks.length = 0;
-          reject(InnerFiles.stop('limit', agg.decodedReason));
-          return;
-        }
         total += chunk.length;
         if (total > limit) {
           InnerFiles._halt(stream);
           done = true;
           chunks.length = 0;
+          note.input = InnerFiles._inputOf(stream);
           reject(InnerFiles.stop('size', `it unpacks to more than the ${Math.round(limit / (1024 * 1024))} MiB Loupe reads of one file`));
           return;
         }
@@ -336,6 +376,36 @@ const InnerFiles = {
       });
       try { stream.resume(); } catch (_) { finish(null); }
     });
+  },
+
+  // The stored bytes a JSZip read has inflated so far: the position of the
+  // worker that hands out the member's data (JSZip's DataWorker), found by
+  // walking the stream's workers back. 0 for a member stored without
+  // compression (its cost is its output, which `got` counts) and when
+  // there is no worker to ask.
+  _inputOf(stream) {
+    try {
+      let inflating = false;
+      let w = stream && stream._worker;
+      for (let k = 0; w && k < 16; k++, w = w.previous) {
+        if (w._pakoAction) inflating = true;
+        if (w.name === 'DataWorker' && Number.isFinite(w.index)) return inflating ? w.index : 0;
+      }
+    } catch (_) { /* no worker to ask */ } // loupe-allow:silent-catch — the input is then not counted, the output still is
+    return 0;
+  },
+
+  // What inflating one stored byte costs, in bytes of output: reading the
+  // deflate stream takes 70 to 95 ns a byte (text, runs of empty blocks
+  // that give nothing), giving out a byte of text 23 ns (Node, JSZip).
+  INPUT_COST: 4,
+
+  // What one read cost, for a loop that bounds the work of many reads: the
+  // bytes it inflated, or the stored bytes it inflated them from at
+  // INPUT_COST each, whichever is more. So a stream of empty blocks, which
+  // gives nothing, costs what reading it takes.
+  workOf(info) {
+    return Math.max((info && info.got) || 0, InnerFiles.INPUT_COST * ((info && info.input) || 0));
   },
 
   // Stop a JSZip read now. A paused stream reads no more input, but JSZip

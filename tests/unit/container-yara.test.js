@@ -38,16 +38,28 @@ function stream(body, opts) {
   };
   return s;
 }
-function fakeZip(entries, opened) {
+// A body is a string, bytes, Infinity (endless, declares 1,000 bytes), or
+// `{ body, declared }`: one of those with the size its header declares.
+// `seen.total` counts what every read was given.
+function fakeZip(entries, opened, seen) {
   const files = {};
-  for (const [name, body] of Object.entries(entries)) {
+  for (const [name, raw] of Object.entries(entries)) {
+    const lie = raw && typeof raw === 'object' && 'declared' in raw;
+    const body = lie ? raw.body : raw;
     const endless = body === Infinity;
     const data = endless ? null : typeof body === 'string' ? Uint8Array.from(Buffer.from(body)) : body;
     files[name] = {
       dir: name.endsWith('/'),
-      _data: { uncompressedSize: endless ? 1000 : data.length },
+      _data: { uncompressedSize: lie ? raw.declared : endless ? 1000 : data.length },
       async: () => new Promise(() => {}),
-      internalStream: () => { if (opened) opened.push(name); return stream(data, { endless }); },
+      internalStream: () => {
+        if (opened) opened.push(name);
+        const st = stream(data, { endless });
+        if (!seen) return st;
+        const on = st.on;
+        st.on = (ev, fn) => on(ev, ev === 'data' ? (c) => { seen.total += c.length; fn(c); } : fn);
+        return st;
+      },
     };
   }
   return { files };
@@ -89,7 +101,7 @@ test('textParts: a part that declares 1,000 bytes and never ends is read up to t
   assert.deepEqual(Array.from(parts, text), ['<ok/>']);
 });
 
-test('textParts: parts that unpack to more than they declare cost a budget of their own, never the parts that are what they say', { timeout: 20000 }, async () => {
+test('textParts: parts that unpack to more than they declare are read after the parts that are what they say, within the bound of work', { timeout: 20000 }, async () => {
   const entries = {};
   for (let i = 0; i < 100; i++) entries['p' + String(i).padStart(3, '0') + '.xml'] = Infinity;
   entries['z.xml'] = '<late/>';
@@ -98,9 +110,10 @@ test('textParts: parts that unpack to more than they declare cost a budget of th
   // The part that is what it says is read, whatever came before it.
   assert.deepEqual(Array.from(parts, text), ['<late/>']);
   // Each endless part is read once up to its declared 1,000 bytes; a few
-  // of them a second time, up to MAX_PART, until twice MAX_TOTAL is spent.
-  assert.ok(opened.length <= 101 + Math.ceil(2 * C.MAX_TOTAL / C.MAX_PART) + 1, String(opened.length));
-  assert.ok(parts.notRead > 0 && parts.notRead <= 100, String(parts.notRead));
+  // of them a second time, up to MAX_PART, until MAX_WORK is spent.
+  assert.ok(opened.length <= 101 + Math.ceil(C.MAX_WORK / C.MAX_PART) + 1, String(opened.length));
+  // None of them was given to the rules, whatever kept it out.
+  assert.equal(parts.notRead, 100);
   assert.equal(PARSER_LIMITS.MAX_CONTAINER_TEXT, C.MAX_TOTAL);
   assert.ok(C.MAX_TOTAL >= 4 * MiB);
 });
@@ -110,7 +123,8 @@ test('textParts: parts that declare more than MAX_PART are tried after the other
   const big = new Uint8Array(20 * MiB);
   const parts = await C.textParts(fakeZip({ 'a1.xml': big, 'a2.xml': big, 'word/document.xml': '<w:document/>', 'word/_rels/document.xml.rels': '<Relationships/>' }));
   assert.deepEqual(Array.from(parts, text), ['<Relationships/>', '<w:document/>']);
-  assert.equal(parts.notRead, 0);
+  // Each is past MAX_PART: counted.
+  assert.equal(parts.notRead, 2);
 });
 
 test('textParts: parts past the total are counted, and noteUnread says how many', async () => {
@@ -127,4 +141,41 @@ test('textParts: parts past the total are counted, and noteUnread says how many'
   const g = { externalRefs: [] };
   C.noteUnread(g, await C.textParts(fakeZip({ 'a.xml': '<a/>' })));
   assert.equal(g.incomplete, undefined);
+});
+
+test('textParts: one bound of work for every read, kept or not: parts that unpack to more than they declare stop at MAX_WORK, counted', { timeout: 20000 }, async () => {
+  // A part that is what it says, then 200 that each declare MAX_PART - 1
+  // bytes and unpack without end: each read gives MAX_PART - 1 bytes and
+  // is refused, then read again in the second pass. A reader that trusts
+  // the header inflates them all.
+  const entries = { 'a.xml': '<w:document/>' };
+  for (let i = 0; i < 200; i++) entries['p' + String(i).padStart(3, '0') + '.xml'] = { body: Infinity, declared: C.MAX_PART - 1 };
+  const seen = { total: 0 };
+  const parts = await C.textParts(fakeZip(entries, null, seen), null);
+  assert.deepEqual(Array.from(parts, text), ['<w:document/>']);
+  // The reads stop once MAX_WORK is spent: one more read at most, and
+  // the chunk it was stopped in.
+  assert.ok(seen.total <= C.MAX_WORK + C.MAX_PART + 64 * 1024, String(seen.total));
+  assert.equal(parts.notRead, 200);
+  const f = { externalRefs: [] };
+  C.noteUnread(f, parts);
+  assert.match(f.incomplete[0].why, /unpacks at most 64 MiB for them/);
+  assert.equal(C.MAX_WORK, 64 * MiB);
+});
+
+test('textParts: a part refused for the room left is counted, as a part refused for any other reason', async () => {
+  // Parts that are what they say fill MAX_TOTAL to 100 bytes short; then
+  // a part that declares 1 byte and unpacks to 356: it does not fit.
+  const full = new Uint8Array(C.MAX_PART).fill(0x20);
+  const entries = { 'a1.xml': full, 'a2.xml': full, 'a3.xml': full, 'a4.xml': new Uint8Array(C.MAX_PART - 100).fill(0x20) };
+  entries['p.xml'] = { body: '<x>' + 'A'.repeat(349) + '</x>', declared: 1 };
+  const parts = await C.textParts(fakeZip(entries));
+  assert.equal(parts.length, 4);
+  assert.equal(parts.notRead, 1);
+  // Damaged: counted too.
+  const broken = fakeZip({ 'a.xml': '<a/>', 'b.xml': '<b/>' });
+  broken.files['b.xml'].internalStream = () => { throw new Error('bad'); };
+  const out = await C.textParts(broken);
+  assert.deepEqual(Array.from(out, text), ['<a/>']);
+  assert.equal(out.notRead, 1);
 });

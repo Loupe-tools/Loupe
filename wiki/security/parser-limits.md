@@ -54,15 +54,19 @@ The verdict, the Summary and the report carry every **Analysis incomplete** row.
 | Constant | Value | What it stops |
 |---|---|---|
 | `MAX_CONTAINER_TEXT` | 16 MiB | Unpacked content handed to YARA, for each kind: an Office or OpenDocument file's XML parts, its embedded objects, a PDF's object streams |
-| `MAX_PART` (`container-yara.js`) | 4 MiB | One such part of an Office file: a larger one is skipped |
+| `MAX_PART` (`container-yara.js`) | 4 MiB | One such part of an Office file: a larger one is not given to YARA, and counted |
+| `MAX_WORK` (`container-yara.js`) | 64 MiB | Work of reading the text parts of one file: what every read unpacks, kept or not |
 | `MAX_VBA_SOURCE` | 16 MiB | Macro source decompressed from one VBA project: modules past it are listed without source |
 | `MSI_CA_COMMAND_MAX` | 64 KiB | An MSI custom action's command line, built from its rows, read, rated and kept: a note says when it is cut |
 | `MAX_OBJECTS` (`ole-objects.js`) | 64 | Embedded OLE objects read from one document: the rest are named |
 | `MAX_EMBEDDING_BYTES` (`ole-objects.js`) | 32 MiB | One embedded object: a larger one is skipped and named, and twice this is read in all |
+| `MAX_WORK` (`ole-objects.js`) | 256 MiB | Work of reading the embedded objects of one document: what every read unpacks, kept or not |
+| `INPUT_COST` (`inner-files.js`) | 4 | What one compressed byte read costs against these two, in bytes unpacked |
 
 - A part or an embedded object is read only as far as its limit, whatever size its header declares.
-- Parts and objects that unpack to the size their header declares are read first. The others are tried after them, on a budget of their own, so they cannot use up these limits.
-- When a budget leaves text parts unread, a note says how many.
+- Parts and objects that unpack to the size their header declares are read first. The others are tried after them, so they cannot use up these limits.
+- Every read counts against `MAX_WORK`, whatever it gives. Only parts that are not what their headers say can spend it, and they cost a reader that trusts the header about as much (a second for text parts, four for objects).
+- A note says how many text parts were not given to YARA, whatever kept them out, and names the objects not read.
 
 ## File size by format
 

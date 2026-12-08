@@ -26,6 +26,7 @@ These bound one contents scan, containers inside containers included.
 - The files a Timeline shows are scanned the same way. One over the per-file limit is not read.
 - A ZIP entry is inflated only as far as the per-file limit, so a header that understates its size gains nothing.
 - A size a ZIP header declares is never taken as the entry's: an entry that declares more than the limit is still read.
+- Such an entry is tried after every entry that declares less. What reading one that is too large unpacked counts against the decode budget, not the archive budget the other entries draw on.
 - A file with the same bytes as a file it is inside is not analysed again, so an archive that holds itself ends at its first copy.
 - The program an installer installs (an MSI's embedded cabinet, a PKG's `Payload`) is listed, and not analysed here.
 
