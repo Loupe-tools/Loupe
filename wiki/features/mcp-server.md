@@ -62,7 +62,7 @@ On Linux the server's check reads `/proc/self/fd`, hence the last `--allow-fs-re
 - **A folder** under a root answers with the files it holds and their sizes.
 - **A text body** is text the report keeps for an artifact: a macro's or script's source, a decoded payload, an email's message, a document's text.
 - **Each reason for the verdict** in the overview names the artifact that set it.
-- **`loupe_indicators`** includes the SHA-256 of the file and of every file inside it. It answers as a table, or as plain lists per type for a blocklist, and says when the report holds fewer indicators than were found.
+- **`loupe_indicators`** includes the SHA-256 of the file and of every file inside it. It answers as a table, or as plain lists per type for a blocklist, and says when the report may hold fewer than there are: files not analysed, rows cut, detail not kept.
 - **Known-good infrastructure** on the [nicelist](glossary.md#what-loupe-reports) is left out of the indicators unless the assistant asks for it.
 - **`loupe_search`** looks in text bodies, names, indicators and facts, and in Loupe's own detection text when asked. A regular expression with `^` or `$` is matched within each line.
 - **What a search could not cover** is named: bodies the report cut or did not keep, files whose text it does not hold, rows the report left out.
@@ -72,6 +72,7 @@ On Linux the server's check reads `/proc/self/fd`, hence the last `--allow-fs-re
 - **Same analysis as `loupe.html`.** It is built from the same sources: the file goes through the page's own analysers, YARA rules, decoders and [contents scan](glossary.md#files-inside-files), and the report is the page's report.
 - **Logs and tables too.** EVTX, CSV, PCAP, browser history and other files the page opens as a Timeline are analysed like any other file.
 - **Bounded answers.** No answer, error or not, is longer than its size (`max_chars`, or the tool's default). What is left out is counted, with how to get it.
+- **A cut keeps the reason.** A long line is cut inside itself, so the first sentence of an error or of the verdict's reasons stays; long ids are shortened in the middle.
 - **Worst first.** Under a small size the verdict's path and the worst artifacts are kept; a file Loupe did not analyse counts as flagged.
 - **Numbers out of range** are taken as the nearest the parameter allows, and the answer says so. Paging stops at the most `offset` takes, and says how to narrow the request.
 - **No detection hidden.** A row stands for another only when its analyser says it restates it, or it is the same row twice; it is written into that row, never dropped.

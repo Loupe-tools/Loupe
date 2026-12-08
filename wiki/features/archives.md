@@ -77,7 +77,7 @@ An encrypted archive is `high` in each case below.
 | Archive | What Loupe does |
 |---|---|
 | ZIP with a password (ZipCrypto) | Tries a list of common passwords. When one fits, it names the password, opens the archive and analyses the files. |
-| ZIP, no password found | Lists the names and shows a box for your password. Programs and scripts among the names are flagged. |
+| ZIP, no password found | Lists the names and shows a box for your password. Programs and scripts among the names are flagged. A file stored in the clear beside encrypted ones is not unpacked either, and its row says so. |
 | ZIP with AES encryption | Lists the names, as files not analysed (encrypted). Loupe cannot decrypt it. |
 | 7-Zip with AES-256 | Lists the files unless the file list is encrypted too. Encrypted files are not unpacked. |
 | RAR with encrypted headers | Says so. The content cannot be read. |
