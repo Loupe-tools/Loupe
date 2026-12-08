@@ -69,9 +69,18 @@ const ExeWrappers = (() => {
   const MAX_HITS = 64;
   // Blocks of an NSIS payload walked to find a stored archive.
   const NSIS_BLOCKS = 4096;
-  // A 7-Zip SFX stub looks for its configuration block in the first MiB
-  // of the file (7-Zip's SFX setup reads that far for its end marker).
+  // A 7-Zip SFX stub reads its configuration block from the file's first
+  // byte, in 4 KiB reads, and stops once it has passed its first MiB
+  // (7-Zip's SFX setup, ReadDataString; `sfxConfig` below).
   const SFX_CONFIG_END = 1024 * 1024;
+  const SFX_CONFIG_BUF = 4096;
+  // A 7-Zip SFX stub opens the first 7z start header whose CRC holds that
+  // starts at most this far into the file (measured with 7-Zip 26's console
+  // SFX: an archive at byte 8,388,608 opens, one at the next byte does not).
+  const SFX_ARCHIVE_MAX = 8 * 1024 * 1024;
+  const SEVENZ_SIG = new Uint8Array([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, 0x00]);
+  const SFX_START = ';!@Install@!UTF-8!';
+  const SFX_END = ';!@InstallEnd@!';
   // A 7z archive's next header is checked (its CRC) up to this size.
   const SEVENZ_NEXT_MAX = 64 * 1024 * 1024;
   // Window of a stub searched for its version text.
@@ -891,35 +900,100 @@ const ExeWrappers = (() => {
 
   // ── Self-extractors ─────────────────────────────────────────────────────
 
+  // A 7-Zip self-extractor: the 7z archive its stub opens, and the
+  // configuration block its stub reads, each found as the stub finds it.
+  //   The archive: 7-Zip's SFX opens the first 7z start header whose CRC
+  //   holds, from the file's first byte to SFX_ARCHIVE_MAX; when that
+  //   archive's file list does not read, it opens nothing. Here the search
+  //   starts where the image ends (a 7z inside the image is the program's
+  //   own data, as everywhere in this file), and the archive is named only
+  //   when its next header lies in the file with its CRC holding.
+  //   The configuration block: `sfxConfig`. Its state never decides the
+  //   name (a stub that refuses its block still carries the archive).
+  // The search is one pass over at most SFX_ARCHIVE_MAX bytes; each
+  // signature found costs a CRC of 20 bytes.
   function sevenZSfx(b, v) {
-    for (const p0 of starts(v)) {
-      const h = sevenZSfxAt(b, v, p0);
-      if (h) return h;
+    if (v.overlay === null || v.overlay === undefined) return null;
+    const hi = Math.min(v.size, SFX_ARCHIVE_MAX + SEVENZ_SIG.length);
+    let p = -1;
+    for (let from = v.overlay, n = 0; ; n++) {
+      if ((n & 1023) === 0) poll();
+      const i = indexOf(b, SEVENZ_SIG, from, hi);
+      if (i < 0) break;
+      if (i + 32 <= b.length && crc32(b, i + 12, i + 32) === u32(b, i + 8)) { p = i; break; }
+      from = i + 1;
     }
-    return null;
-  }
-  function sevenZSfxAt(b, v, p0) {
-    let p = p0;
-    const ev = [];
-    let config = null;
-    if (at(b, p, ';!@Install@!UTF-8!')) {
-      const e = indexOf(b, ';!@InstallEnd@!', p, Math.min(v.size, SFX_CONFIG_END));
-      if (e < 0) return null;
-      config = { offset: p, size: e + 15 - p };
-      p = e + 15;
-      while (p < v.size && p < e + 19 && (b[p] === 0x0A || b[p] === 0x0D)) p++;
-      ev.push('a configuration block (;!@Install@!UTF-8!, ' + fmt(config.size) + ' bytes) at ' + startLabel(v, p0));
-    }
+    if (p < 0) return null;
     const z = sevenZ(b, p);
     if (!z) return null;
+    const ev = [];
+    const config = sfxConfig(b);
+    if (config.state === 'config') {
+      ev.push('a configuration block (' + SFX_START + ', ' + fmt(config.end - config.offset) + ' bytes) at byte ' + fmt(config.offset)
+        + (config.offset >= v.overlay ? '' : ', inside the image'));
+    }
     const h = hit('7z-sfx', { version: '7z format ' + z.version });
-    ev.push('a 7z archive at byte ' + fmt(p) + (config ? ', after the configuration block' : ', ' + startLabel(v, p0)) + ', whose start header and next header CRCs hold');
+    const gap = p - v.overlay;
+    ev.push('a 7z archive at byte ' + fmt(p) + (gap ? ', ' + fmt(gap) + ' bytes past the image\'s end' : ', where the image ends')
+      + ', the first whose start header CRC holds (where 7-Zip\'s stub opens it), its next header\'s CRC holding');
     h.evidence = ev;
     h.payload = { offset: p, size: z.size, method: '7z archive' };
-    if (config) h.config = config;
+    h.config = config;
     h.listedAs = 'sevenz';
     return h;
   }
+
+  // The configuration block a 7-Zip SFX stub reads, read as its setup
+  // reads it (SfxSetup.cpp, ReadDataString): from the file's first byte in
+  // 4 KiB reads, the first SFX_START, then the text to SFX_END; a NUL byte
+  // in the text stops it ("Can't load config info"), and so does passing
+  // the first MiB with text gathered. The end of the file ends the text.
+  // Returns { state, offset, textStart, textEnd, end, why }:
+  //   'none'    no block the stub reads (no start marker in reach, or one
+  //             with nothing after it)
+  //   'config'  the block [offset, end): its text [textStart, textEnd)
+  //   'refused' a start marker at `offset` whose text the stub refuses
+  //             (`why`): it stops before extracting anything.
+  // At most SFX_CONFIG_END + SFX_CONFIG_BUF bytes are looked at.
+  function sfxConfig(b) {
+    const S = LoupeBytesOf(SFX_START), E = LoupeBytesOf(SFX_END);
+    const same = (p, m) => { for (let k = 0; k < m.length; k++) if (b[p + k] !== m[k]) return false; return true; };
+    let posTotal = 0, prev = 0, write = false, offset = -1, textStart = -1;
+    for (;;) {
+      if (posTotal > SFX_CONFIG_END) {
+        if (write && posTotal > textStart) return { state: 'refused', offset, why: 'its end marker is not within the first ' + fmt(SFX_CONFIG_END) + ' bytes of the file, as far as the stub reads' };
+        return { state: 'none' };
+      }
+      const n = Math.min(SFX_CONFIG_BUF, b.length - posTotal);
+      if (n - prev <= 0) {
+        // The end of the file: the text gathered is the block (the stub
+        // never gathers the last bytes it kept back to look for the end
+        // marker in).
+        if (write && posTotal > textStart) return { state: 'config', offset, textStart, textEnd: posTotal, end: b.length, open: true };
+        return { state: 'none' };
+      }
+      let pos = 0;
+      for (;;) {
+        const q = posTotal + pos;
+        if (write) {
+          if (pos + E.length > n) break;
+          if (b[q] === E[0] && same(q, E)) {
+            if (q === textStart) return { state: 'none' };
+            return { state: 'config', offset, textStart, textEnd: q, end: q + E.length };
+          }
+          if (b[q] === 0) return { state: 'refused', offset, why: 'a NUL byte at byte ' + fmt(q) + ', inside its text' };
+          pos++;
+        } else {
+          if (pos + S.length > n) break;
+          if (b[q] === S[0] && same(q, S)) { write = true; offset = q; pos += S.length; textStart = posTotal + pos; } else pos++;
+        }
+      }
+      prev = n - pos;
+      posTotal += pos;
+      poll();
+    }
+  }
+  const LoupeBytesOf = (s) => { const o = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) o[i] = s.charCodeAt(i); return o; };
 
   function rarSfx(b, v) {
     const p = starts(v).find(x => rar(b, x));

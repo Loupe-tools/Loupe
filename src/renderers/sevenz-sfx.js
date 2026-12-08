@@ -1,0 +1,252 @@
+'use strict';
+// ════════════════════════════════════════════════════════════════════════════
+// sevenz-sfx.js — a 7-Zip self-extractor, read as its stub reads it: the 7z
+// archive after the stub, whose files become files inside the program, and
+// the configuration block, which says what the stub shows and what it runs
+// once it has unpacked (facts, and a text file inside the program, so the
+// indicator sweep and the decoders read what it runs).
+//
+//   SevenZSfx.read(bytes, hit, ctx) → { info, config, members, incomplete,
+//                                       claims, parsed }
+//     bytes   the program
+//     hit     ExeWrappers' `7z-sfx` hit (src/exe-wrappers.js): `payload`
+//             (where the archive starts) and `config` (where the block the
+//             stub reads is, found as 7-Zip's SFX setup finds it)
+//     ctx     { findings, name }: the program's findings, on which the 7z
+//             reader says what stopped it (SevenZRenderer.members; a file
+//             whose read stops says so when it is read)
+//   config   the block as a file inside it (InnerFiles entry), or null
+//   members  the archive's files (InnerFiles entries), in archive order:
+//            each `read()` decodes its folder (sevenz-members.js)
+//   claims   [{ start, end, label }]: what was read: the block (and its
+//            line end), the archive's start header, its file list (and
+//            the packed streams a compressed one is in), and the packed
+//            streams of the folders that hold its files. Bytes between
+//            them (a pack stream no folder uses, bytes after the archive,
+//            a second archive) are not claimed: the program's listing
+//            lists them (src/exe-contents.js).
+//   parsed   SevenZRenderer's parse of the archive, for its own rows
+//            (SevenZRenderer.assess), or null when it did not read
+//
+//   SevenZSfx.parseConfig(text) → { pairs: [{ key, value, at }], error }
+//     The block's text (the bytes between the two markers) read as 7-Zip's
+//     TextConfig reads it: `Key="value"` pairs separated by blanks, `;` to
+//     the end of the line a comment, `\n` `\t` `\\` `\"` escapes, keys and
+//     values UTF-8. Where 7-Zip stops ("Config failed": its stub then
+//     extracts nothing), `error` says why and `pairs` holds those before.
+//
+// Bounds: the block is at most what the stub reads (about its first MiB);
+// its walk is linear in it. At most CONFIG_PAIRS pairs are kept in the
+// facts (each value cut at VALUE_CHARS characters; all of it is in the
+// text file); the rest are counted. The archive's caps are its reader's
+// (MAX_ENTRIES, the load's archive and decode budgets, the file list's own
+// caps). The block is text from the file: it is never markup, it reaches
+// the view through textContent and the report through its facts.
+//
+// Writes nothing to findings itself but what SevenZRenderer.members says
+// on the findings it is given; src/exe-contents.js writes the rest.
+// Depends on inner-files.js and, at call time, SevenZRenderer.
+// ════════════════════════════════════════════════════════════════════════════
+
+const SevenZSfx = (() => {
+  const CONFIG_PAIRS = 500;
+  const VALUE_CHARS = 2000;
+  const fmt = (n) => Number(n).toLocaleString('en-US');
+  // What runs, or is shown before anything runs, in the keys 7-Zip's SFX
+  // modules read (and the modified SFX modules' run keys).
+  const RUN_KEYS = ['runprogram', 'executefile', 'executeparameters', 'executeonload', 'preextract'];
+  const isRun = (k) => RUN_KEYS.includes(k) || /^autoinstall/.test(k);
+
+  const strict = (typeof TextDecoder !== 'undefined') ? new TextDecoder('utf-8', { fatal: true }) : null;
+  const loose = (typeof TextDecoder !== 'undefined') ? new TextDecoder('utf-8', { fatal: false }) : null;
+  // UTF-8 as 7-Zip converts it: invalid bytes stop its reader. The text,
+  // and whether it was valid.
+  function utf8(b) {
+    if (!strict) return { s: String.fromCharCode.apply(null, Array.from(b.subarray(0, 65536))), ok: true };
+    try { return { s: strict.decode(b), ok: true }; } catch (_) { return { s: loose.decode(b), ok: false }; } // loupe-allow:silent-catch — invalid UTF-8 is a finding (ok: false), said by the caller
+  }
+
+  // 7-Zip's TextConfig grammar (CPP/Common/TextConfig.cpp), over bytes.
+  function parseConfig(t) {
+    const len = t.length;
+    const at = (i) => (i < len ? t[i] : 0);
+    const delim = (c) => c === 0x20 || c === 0x0A || c === 0x0D || c === 0 || c === 0x09;
+    const pairs = [];
+    let pos = 0;
+    // Blanks, and `;` to the end of its line. False at the end of the text.
+    const skip = () => {
+      for (; pos < len; pos++) {
+        const c = t[pos];
+        if (delim(c)) continue;
+        if (c !== 0x3B) return true;
+        while (pos < len && t[pos] !== 0x0A) pos++;
+        if (pos >= len) return false;
+      }
+      return false;
+    };
+    const fail = (why) => ({ pairs, error: why + ' (at byte ' + fmt(pos) + ' of its text)' });
+    const scratch = new Uint8Array(len + 2);
+    for (;;) {
+      if (!skip()) break;
+      const k0 = pos;
+      let k1 = pos;
+      while (!delim(at(k1)) && at(k1) !== 0x3D) k1++;
+      if (k1 === k0) return fail('"=" where a name is due');
+      const key = utf8(t.subarray(k0, k1));
+      if (!key.ok) return fail('a name that is not valid UTF-8');
+      pos = k1;
+      if (!skip()) return fail('the text ends after the name ' + JSON.stringify(key.s.slice(0, 64)));
+      if (t[pos] !== 0x3D) return fail('no "=" after the name ' + JSON.stringify(key.s.slice(0, 64)));
+      pos++;
+      if (!skip()) return fail('the text ends after "="');
+      if (t[pos] !== 0x22) return fail('a value that does not start with a double quote');
+      pos++;
+      let n = 0;
+      for (;;) {
+        if (pos >= len) return fail('a value with no closing double quote');
+        let c = t[pos++];
+        if (c === 0x22) break;
+        if (c === 0x5C) {
+          c = at(pos++);
+          if (c === 0x6E) scratch[n++] = 0x0A;
+          else if (c === 0x74) scratch[n++] = 0x09;
+          else if (c === 0x5C || c === 0x22) scratch[n++] = c;
+          else { scratch[n++] = 0x5C; scratch[n++] = c; }
+        } else scratch[n++] = c;
+      }
+      const value = utf8(scratch.subarray(0, n));
+      if (!value.ok) return fail('a value that is not valid UTF-8');
+      pairs.push({ key: key.s, value: value.s, at: k0 });
+    }
+    return { pairs, error: null };
+  }
+
+  // The block's facts: where it is, whether 7-Zip's stub would read it,
+  // its pairs (CONFIG_PAIRS of them), and what it runs.
+  function configInfo(bytes, c) {
+    if (!c || c.state === 'none') return { state: 'none' };
+    if (c.state !== 'config') return { state: c.state, offset: c.offset, why: c.why || null };
+    const text = bytes.subarray(c.textStart, c.textEnd);
+    const p = parseConfig(text);
+    const cut = (s) => (s.length > VALUE_CHARS ? s.slice(0, VALUE_CHARS) + '…' : s);
+    const pairs = p.pairs.slice(0, CONFIG_PAIRS).map(x => ({ key: cut(x.key), value: cut(x.value), at: c.textStart + x.at }));
+    const runs = [];
+    for (const x of p.pairs) if (isRun(x.key.toLowerCase()) && runs.length < 32) runs.push([cut(x.key), cut(x.value)]);
+    const first = (k) => { const x = p.pairs.find(y => y.key === k); return x ? cut(x.value) : null; };
+    return {
+      state: 'config', offset: c.offset, size: c.end - c.offset, textBytes: text.length, open: !!c.open,
+      parsed: !p.error, error: p.error, count: p.pairs.length, more: Math.max(0, p.pairs.length - CONFIG_PAIRS), pairs, runs,
+      title: first('Title'), prompt: first('BeginPrompt'), installPath: first('InstallPath'), directory: first('Directory'),
+    };
+  }
+
+  // The dictionary an LZMA or LZMA2 coder declares, or 0.
+  function dictOf(name, props) {
+    if (typeof Lzma === 'undefined' || !props) return 0;
+    if (name === 'LZMA') { const pr = Lzma.parseProps(props); return pr ? pr.dictSize : 0; }
+    if (name === 'LZMA2' && props.length >= 1) { const d = Lzma.lzma2DictSize(props[0]); return d > 0 ? d : 0; }
+    return 0;
+  }
+  const mib = (n) => (n / (1024 * 1024)).toFixed(0) + ' MiB';
+
+  // Bytes [a, b) of the file, inside it; null when empty.
+  const span = (a, b, size) => {
+    const s = Math.max(0, a), e = Math.min(size, b);
+    return Number.isFinite(s) && Number.isFinite(e) && e > s ? [s, e] : null;
+  };
+
+  function read(bytes, hit, ctx) {
+    const c = ctx || {};
+    const out = { info: { archive: null, config: null }, config: null, members: [], incomplete: [], claims: [], parsed: null };
+    const size = bytes.length;
+    const claim = (r, label) => { if (r) out.claims.push({ start: r[0], end: r[1], label }); };
+
+    // The configuration block, when the stub reads one: facts and a file.
+    const cfg = hit && hit.config;
+    out.info.config = configInfo(bytes, cfg);
+    if (cfg && cfg.state === 'config') {
+      let end = cfg.end;
+      // Its line end, the writer's.
+      if (bytes[end] === 0x0D) end++;
+      if (bytes[end] === 0x0A) end++;
+      const s = cfg.offset, e = end;
+      const entry = InnerFiles.entry('[7z SFX configuration].txt', e - s, () => bytes.slice(s, e));
+      entry.kind = 'text';
+      entry.at = s;
+      out.config = entry;
+      claim(span(s, e, size), 'the self-extractor\'s configuration block');
+    }
+
+    // The archive, from its signature, with the 7z reader.
+    const p = hit && hit.payload ? hit.payload.offset : -1;
+    if (!(p >= 0 && p < size) || typeof SevenZRenderer === 'undefined') return out;
+    let r;
+    try {
+      r = SevenZRenderer.members(bytes.subarray(p), '[7z archive].7z', c.findings || null);
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw e;
+      out.incomplete.push({ what: 'the 7z archive of the self-extractor could not be read', why: (e && e.message) || 'unreadable', severity: 'medium' });
+      return out;
+    }
+    const parsed = r.parsed;
+    out.parsed = parsed;
+    out.members = r.entries;
+    // What it read: the start header, the file list (and what a compressed
+    // one was decoded from), the packed streams of the folders its files
+    // are in.
+    claim(span(p, p + 32, size), 'the 7z archive\'s headers');
+    if (Number.isFinite(parsed.headerStart) && Number.isFinite(parsed.nextHeaderSize)) claim(span(p + parsed.headerStart, p + parsed.headerStart + parsed.nextHeaderSize, size), 'the 7z archive\'s headers');
+    for (const [o, n] of Array.isArray(parsed.listPacks) ? parsed.listPacks : []) if (Number.isFinite(o) && Number.isFinite(n)) claim(span(p + o, p + o + n, size), 'the 7z archive\'s headers');
+    const layout = parsed.layout || { folders: [] };
+    const methods = new Set();
+    // Folders whose LZMA dictionary, and output, are past the window Loupe
+    // keeps (DECODE_MAX_WINDOW): a file past that point may not unpack (it
+    // says so when it is read).
+    const maxWindow = (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS.DECODE_MAX_WINDOW) || 128 * 1024 * 1024;
+    let wide = 0, widest = 0, wideFiles = 0;
+    for (const fd of layout.folders || []) {
+      let over = 0;
+      (fd.coders || []).forEach((k, i) => {
+        const name = typeof SevenZFolder !== 'undefined' ? SevenZFolder.methodName(k.id) : null;
+        if (name) methods.add(name);
+        const d = dictOf(name, k.props);
+        const outSize = Array.isArray(fd.unpackSizes) ? fd.unpackSizes[i] : 0;
+        if (d > maxWindow && !(outSize <= maxWindow)) over = Math.max(over, d);
+      });
+      if (over) { wide++; widest = Math.max(widest, over); wideFiles += fd.numStreams || 0; }
+      for (const [o, n] of fd.packs || []) if (typeof o === 'number' && typeof n === 'number') claim(span(p + o, p + o + n, size), 'the 7z archive\'s packed streams');
+    }
+    const stops = {};
+    for (const e of r.entries) if (e && e.skip) stops[e.skip] = (stops[e.skip] || 0) + 1;
+    const files = (parsed.files || []).filter(f => f && !f.isDir).length;
+    out.info.archive = {
+      offset: p, size: hit.payload.size, version: parsed.version ? parsed.version.major + '.' + parsed.version.minor : null,
+      files, listed: r.entries.length, declared: Number.isFinite(parsed.filesDeclared) ? parsed.filesDeclared : null,
+      folders: (layout.folders || []).length, methods: Array.from(methods),
+      encodedHeader: !!parsed.encodedHeader, encrypted: !!parsed.hasEncryption,
+      damage: parsed.headerDamage || null, damageKind: parsed.headerDamageKind || null, stopped: !!parsed.headerStopped,
+      capped: !!parsed.entriesCapped, stops,
+      wide: wide ? { folders: wide, files: wideFiles, dictionary: widest, window: maxWindow } : null,
+    };
+    return out;
+  }
+
+  // How the wrapper says what was unpacked: 'yes' or 'partly', and why.
+  function unpacked(info) {
+    const a = info && info.archive;
+    if (!a) return null;
+    const left = [];
+    if (a.stopped || (a.damage && a.damageKind !== 'warning')) left.push('its file list did not read in full (' + a.damage + ')');
+    if (a.capped) left.push('it lists ' + fmt(a.declared) + ' files, of which ' + fmt(a.files) + ' are read');
+    for (const [k, n] of Object.entries(a.stops || {})) left.push(fmt(n) + ' file' + (n === 1 ? '' : 's') + ' not unpacked (' + k + ')');
+    if (a.wide) left.push((a.wide.folders === 1 ? 'one of its folders (' + fmt(a.wide.files) + ' files) declares a ' : fmt(a.wide.folders) + ' of its folders (' + fmt(a.wide.files) + ' files) declare a ') + mib(a.wide.dictionary) + ' dictionary, past the ' + mib(a.wide.window) + ' window Loupe keeps: a file past that point in them does not unpack, and says so when it is read');
+    const cfg = info.config || {};
+    const said = cfg.state === 'config' ? '; its configuration block is a file inside it, and its facts' : cfg.state === 'refused' ? '; its configuration block is one 7-Zip\'s stub refuses (' + cfg.why + ')' : '';
+    const base = 'read by the 7z self-extractor reader: ' + (a.listed === 1 ? 'the one file of its archive is a file' : 'the ' + fmt(a.listed) + ' files of its archive are files') + ' inside it' + said;
+    return left.length ? { unpacked: 'partly', why: base + '; ' + left.join('; ') } : { unpacked: 'yes', why: base };
+  }
+
+  return Object.freeze({ read, parseConfig, unpacked, CONFIG_PAIRS, VALUE_CHARS });
+})();
+
+if (typeof window !== 'undefined') window.SevenZSfx = SevenZSfx;

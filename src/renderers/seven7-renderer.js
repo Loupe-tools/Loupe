@@ -428,6 +428,9 @@ class SevenZRenderer {
       const size = si.packSizes[f.packStart + k];
       if (!(size >= 0) || at + size > bytes.length) return res('truncated', 'its packed data runs past the end of the file');
       packs.push(bytes.subarray(at, at + size));
+      // Where the file list's own packed streams are (what a reader of
+      // the archive inside a program read: src/renderers/sevenz-sfx.js).
+      (out.listPacks || (out.listPacks = [])).push([at, size]);
       at += size;
     }
     const big = typeof unpack !== 'number';
@@ -534,6 +537,56 @@ class SevenZRenderer {
       'End-header Size': fmtBytes(parsed.nextHeaderSize),
     };
 
+    this._assess(parsed, f);
+
+    // Every file with data, for the contents scan, in archive order (a
+    // solid folder is then decoded once). Read lazily; a stop is said on
+    // this findings object when it happens (sevenz-members.js).
+    const app = (typeof window !== 'undefined' && window.app) ? window.app : null;
+    f._innerFiles = SevenZMembers.list(bytes, parsed, {
+      findings: f,
+      archiveBudget: app ? app._archiveBudget : null,
+      decodeBudget: app ? app._decodeBudget : null,
+      paths: this._memberPaths(parsed),
+    });
+
+    // Warnings → externalRefs + risk
+    this._warn(parsed, f);
+
+    // Surface executable/script paths (only available when listing succeeded)
+    // (An archive a program carries: listed, not rated by the names.)
+    const dangerous = this._carried === true ? [] : parsed.files.filter(e => !e.isDir && SevenZRenderer.EXEC_EXTS.has((e.path || '').split('.').pop().toLowerCase()));
+    for (const e of dangerous.slice(0, 50)) {
+      pushIOC(f, { type: IOC.FILE_PATH, url: e.path, severity: 'high' , bucket: 'externalRefs' });
+    }
+
+    // Listing IOCs for every non-dangerous file, capped
+    const listingCap = 100;
+    const seen = new Set(dangerous.map(e => e.path));
+    let surfaced = 0;
+    for (const e of parsed.files) {
+      if (e.isDir || seen.has(e.path)) continue;
+      if (surfaced >= listingCap) break;
+      pushIOC(f, { type: IOC.FILE_PATH, url: e.path, severity: 'info' , bucket: 'externalRefs' });
+      surfaced++;
+    }
+    const over = parsed.files.length - listingCap - dangerous.length;
+    if (over > 0) {
+      pushIOC(f, { type: IOC.INFO, url: `+${over} more file path(s) truncated`, severity: 'info' , bucket: 'externalRefs' });
+    }
+
+    return f;
+  }
+
+  /** What the archive's own structure says, onto `f`: encryption, a file
+   *  list compressed, damaged, cut short or past the caps, the budget
+   *  spent while listing. The rows of the archive as a whole; its files'
+   *  stops are said by SevenZMembers. `opts.inProgram`: the archive a
+   *  self-extractor carries (src/exe-contents.js), whose rows go on the
+   *  program: the note that a compressed file list was decoded is left
+   *  out there. */
+  _assess(parsed, f, opts) {
+    const inProgram = !!(opts && opts.inProgram);
     if (parsed.hasEncryption) {
       pushIOC(f, {
         type: IOC.PATTERN,
@@ -544,7 +597,7 @@ class SevenZRenderer {
       escalateRisk(f, 'high');
     }
 
-    if (parsed.encodedHeader) {
+    if (parsed.encodedHeader && !(inProgram && parsed.encodedHeaderDecoded)) {
       const how = parsed.encodedHeaderMethods || 'compressed';
       const why = parsed.encodedHeaderDecodeError || 'unsupported coder chain';
       const msg = parsed.encodedHeaderDecoded
@@ -598,49 +651,27 @@ class SevenZRenderer {
         bucket: 'externalRefs',
       });
     }
+  }
 
-    // Every file with data, for the contents scan, in archive order (a
-    // solid folder is then decoded once). Read lazily; a stop is said on
-    // this findings object when it happens (sevenz-members.js).
-    const app = (typeof window !== 'undefined' && window.app) ? window.app : null;
-    f._innerFiles = SevenZMembers.list(bytes, parsed, {
-      findings: f,
-      archiveBudget: app ? app._archiveBudget : null,
-      decodeBudget: app ? app._decodeBudget : null,
-      paths: this._memberPaths(parsed),
-    });
-
-    // Warnings → externalRefs + risk
-    const warnings = this._checkWarnings(parsed);
-    for (const w of warnings) {
+  /** The warnings of `_checkWarnings`, as rows and a tier on `f`. */
+  _warn(parsed, f) {
+    for (const w of this._checkWarnings(parsed)) {
       pushIOC(f, { type: IOC.PATTERN, url: w.msg, severity: w.sev , bucket: 'externalRefs' });
       if (w.sev === 'high') escalateRisk(f, 'high');
       else if (w.sev === 'medium' && f.risk !== 'high') escalateRisk(f, 'medium');
     }
+  }
 
-    // Surface executable/script paths (only available when listing succeeded)
-    // (An archive a program carries: listed, not rated by the names.)
-    const dangerous = this._carried === true ? [] : parsed.files.filter(e => !e.isDir && SevenZRenderer.EXEC_EXTS.has((e.path || '').split('.').pop().toLowerCase()));
-    for (const e of dangerous.slice(0, 50)) {
-      pushIOC(f, { type: IOC.FILE_PATH, url: e.path, severity: 'high' , bucket: 'externalRefs' });
-    }
-
-    // Listing IOCs for every non-dangerous file, capped
-    const listingCap = 100;
-    const seen = new Set(dangerous.map(e => e.path));
-    let surfaced = 0;
-    for (const e of parsed.files) {
-      if (e.isDir || seen.has(e.path)) continue;
-      if (surfaced >= listingCap) break;
-      pushIOC(f, { type: IOC.FILE_PATH, url: e.path, severity: 'info' , bucket: 'externalRefs' });
-      surfaced++;
-    }
-    const over = parsed.files.length - listingCap - dangerous.length;
-    if (over > 0) {
-      pushIOC(f, { type: IOC.INFO, url: `+${over} more file path(s) truncated`, severity: 'info' , bucket: 'externalRefs' });
-    }
-
-    return f;
+  /** The archive's own rows (`_assess`, `_warn`) for an archive a
+   *  program carries and a reader of the program read as its unpacker
+   *  (a 7z self-extractor: src/exe-contents.js), onto the program's
+   *  findings `f`. Its files are rated by what they do, not by their
+   *  names; their paths are the program's files inside, not indicators. */
+  static assess(parsed, f) {
+    const r = new SevenZRenderer();
+    r._carried = true;
+    r._assess(parsed, f, { inProgram: true });
+    r._warn(parsed, f);
   }
 
   /** The path each file is listed under: its own, with `(2)`, `(3)` …
