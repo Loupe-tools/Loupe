@@ -197,7 +197,8 @@ test('files that are low, or were not analysed, do not move the verdict', () => 
   ]) };
   const v = Verdict.compute(f);
   assert.equal(v.tier, 'low');
-  assert.equal(v.drivers.length, 0);
+  // The file not analysed is noted (info), not rated.
+  assert.deepEqual(Array.from(v.drivers, d => [d.source, d.severity]), [['incomplete', 'info']]);
 });
 
 test("the container's own findings come before a file inside at the same severity", () => {
@@ -248,7 +249,7 @@ test('a lost analysis of a passive format is noted, not rated; the headline does
   assert.match(Verdict.headline(v, f).text, /^Analysis incomplete: the image/);
 });
 
-test('a file inside that could not be read lifts the container to medium; one past a limit does not', () => {
+test('a file inside that could not be read lifts the container to medium; one past a limit is noted, not rated', () => {
   const skipped = (path, why) => ({ path, name: path, status: 'skipped', why, tier: 'low', reason: '' });
   const v = Verdict.compute({ risk: 'low', externalRefs: [], inner: inner([item('a.txt', 'low'), skipped('payload.exe', 'unreadable')]) });
   assert.equal(v.tier, 'medium');
@@ -258,7 +259,16 @@ test('a file inside that could not be read lifts the container to medium; one pa
   const packed = Verdict.compute({ risk: 'low', externalRefs: [], inner: inner([skipped('a.bin', 'unsupported'), skipped('b.bin', 'encrypted')]) });
   assert.equal(packed.tier, 'low');
   assert.match(Verdict.headline(packed).text, /^Analysis incomplete: 2 files inside were not analysed/);
-  for (const why of ['size', 'limit', 'depth', 'empty', 'payload']) {
+  // Past the scan's size limit or a limit on what is read: noted, not
+  // rated, so the container is not "no threats" over a file not read.
+  for (const why of ['size', 'limit']) {
+    const v2 = Verdict.compute({ risk: 'low', externalRefs: [], inner: inner([skipped('x', why)]) });
+    assert.equal(v2.tier, 'low', why);
+    assert.equal(v2.incomplete.length, 1, why);
+    assert.equal(v2.incomplete[0].severity, 'info', why);
+    assert.match(Verdict.headline(v2).text, /^Analysis incomplete: a file inside was not analysed: x$/, why);
+  }
+  for (const why of ['depth', 'empty', 'payload']) {
     const v2 = Verdict.compute({ risk: 'low', externalRefs: [], inner: inner([skipped('x', why)]) });
     assert.equal(v2.tier, 'low', why);
     assert.equal(v2.incomplete.length, 0, why);

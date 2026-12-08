@@ -518,7 +518,7 @@ class XlsxRenderer {
     const olePieces = OleObjects.apply(f, this._ole);
     // YARA input: file bytes + decompressed XML parts (OOXML / ODS) +
     // macro source + embedded object data.
-    const aug = await ContainerYara.forZipBuffer(buffer, f.modules.map(m => m.source).concat(olePieces));
+    const aug = await ContainerYara.forZipBuffer(buffer, f.modules.map(m => m.source).concat(olePieces), f);
     if (aug) f.augmentedBuffer = aug;
     return f;
   }

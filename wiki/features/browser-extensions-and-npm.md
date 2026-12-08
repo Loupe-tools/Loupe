@@ -47,6 +47,7 @@ The rating counts kinds of problem, not flags or permissions.
 - **Two kinds are `high`**: broad reach and an update URL over plain HTTP, say. Two kinds of `medium` problem are `medium`.
 - **The `critical` flag is `critical`** by itself.
 - **An unsigned XPI is [listed](glossary.md).** It does not change the rating.
+- **A manifest Loupe cannot read** (damaged, or past 16 MiB) is said at `medium`, and the extension's files are still analysed.
 - **YARA rules for extensions** read the manifest, for much of what the table flags and for the `nativeMessaging`, `management`, `proxy`, cookie and history permissions. Most are `medium`; the rule for an `externally_connectable` open to every site is `high`.
 
 ## npm packages

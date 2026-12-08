@@ -78,17 +78,20 @@ test('fromZip: files by their JSZip paths, folders out, skip() honoured', async 
   const noClasses = InnerFiles.fromZip(loaded, p => /\.class$/.test(p));
   assert.deepEqual([...noClasses.map(e => e.path)].sort(), ['META-INF/MANIFEST.MF', 'lib/native.so']);
   const so = noClasses.find(e => e.path === 'lib/native.so');
-  assert.equal(so.size, 3);
+  // Not known until it is read: what a header declares is not a size.
+  assert.equal(so.size, 0);
   assert.equal(Buffer.from(await so.read()).toString('latin1'), 'ELF');
   assert.equal(InnerFiles.fromZip(null).length, 0);
 });
 
-test('fromZip: a member whose declared ratio is past MAX_RATIO is left out', async () => {
+test('fromZip: a member whose declared ratio is past MAX_RATIO is listed, after the others', async () => {
   const zip = new JSZip();
   zip.file('bomb.bin', new Uint8Array(1024 * 1024), { compression: 'DEFLATE' });
   zip.file('ok.txt', 'ok');
   const loaded = await JSZip.loadAsync(await zip.generateAsync({ type: 'uint8array' }));
-  assert.deepEqual([...InnerFiles.fromZip(loaded).map(e => e.path)], ['ok.txt']);
+  const list = InnerFiles.fromZip(loaded);
+  assert.deepEqual([...list.map(e => e.path)], ['ok.txt', 'bomb.bin']);
+  assert.equal((await list[1].read()).length, 1024 * 1024);
 });
 
 test('maxBytes follows PARSER_LIMITS.INNER_MAX_FILE_BYTES', () => {
@@ -110,7 +113,7 @@ test('readZipEntry: stops once the real output passes the cap', async () => {
   zip.file('bomb.bin', new Uint8Array(4 * 1024 * 1024), { compression: 'DEFLATE' });
   const loaded = await JSZip.loadAsync(await zip.generateAsync({ type: 'uint8array' }));
   const entry = loaded.file('bomb.bin');
-  assert.equal(await InnerFiles.readZipEntry(entry, 64 * 1024), null);
+  await assert.rejects(InnerFiles.readZipEntry(entry, 64 * 1024), (e) => e.innerWhy === 'size');
   // The same member within a larger cap is read in full.
   const whole = await InnerFiles.readZipEntry(entry, 8 * 1024 * 1024);
   assert.equal(whole.length, 4 * 1024 * 1024);
