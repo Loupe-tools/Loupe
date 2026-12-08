@@ -56,7 +56,7 @@ In a ZIP, TAR, 7-Zip, RAR or cabinet archive:
 | In a ZIP or TAR, a symbolic link that points outside the archive | `high` |
 | An archive inside the archive, by its name | `medium` |
 
-A ZIP entry's name is checked as the archive wrote it, and its row says the name it is listed under (`../../evil.sh` listed as `evil.sh`).
+A ZIP entry's name is checked as the archive wrote it, and its row says the name it is listed under (`../../evil.sh` listed as `evil.sh`). JARs, Office and OpenDocument files, MSIX packages and browser extensions get the same check on their entries' names.
 
 In a ZIP, and where noted a TAR:
 

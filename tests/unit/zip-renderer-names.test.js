@@ -48,3 +48,49 @@ test('zip: hostile — a name of a million ../ stays one bounded row', async () 
   const g = await analyse(many);
   assert.ok(slips(g).length <= 40);
 });
+
+// ── The formats a ZIP library reads for their own analyser ───────────────
+
+const rr = loadModules([
+  'src/constants.js', 'src/file-format.js', 'src/inner-files.js', 'src/archive-analysis.js',
+  'src/zip-recover.js', 'src/render-route.js',
+], { expose: ['RenderRoute', 'IOC'] });
+
+// Read as RenderRoute.run reads a file before its analyser: the names as
+// written, on the analysed file's findings.
+function routed(bytes, id, via) {
+  const f = { risk: 'low', externalRefs: [], interestingStrings: [] };
+  const z = rr.RenderRoute._readZip({}, ab(bytes), { id, via: via || 'magic' });
+  if (z) rr.RenderRoute._applyZip(f, z, id);
+  return f;
+}
+const rrSlips = (f) => JSON.parse(JSON.stringify(f.externalRefs.filter(r => r.type === rr.IOC.FILE_PATH && /Zip Slip/.test(r.note || '')).map(r => r.url))).sort();
+
+test('JAR, Office, MSIX and extension packages: a ../ entry is a path escape, checked as the archive wrote it', () => {
+  const names = ['../x.txt', '..\\y.bat', 'a/../../b.sh', 'ok/fine.txt'];
+  for (const [id, first] of [['jar', 'META-INF/MANIFEST.MF'], ['docx', 'word/document.xml'], ['xlsx', 'xl/workbook.xml'],
+    ['msix', 'AppxManifest.xml'], ['browserext', 'manifest.json'], ['odt', 'mimetype']]) {
+    const f = routed(ZD.zip([first].concat(names).map(n => [n, 'x\n', { store: true }])), id);
+    assert.deepEqual(rrSlips(f), ['../x.txt', '..\\y.bat', 'a/../../b.sh'].sort(), id);
+    assert.ok(f.externalRefs.some(r => r.type === rr.IOC.PATTERN && r.severity === 'high' && /3 entry\/entries escape the archive root/.test(r.url)), id);
+    assert.equal(f.risk, 'high', id);
+  }
+  // A CRX: the ZIP behind its header.
+  const z = ZD.zip(['manifest.json', '../evil.js'].map(n => [n, 'x\n', { store: true }]));
+  const crx = Buffer.concat([Buffer.from('Cr24'), Buffer.from([3, 0, 0, 0, 0, 0, 0, 0]), z]);
+  assert.deepEqual(rrSlips(routed(crx, 'browserext')), ['../evil.js']);
+  // A ZIP: its own analyser checks its names; nothing twice.
+  assert.deepEqual(rrSlips(routed(ZD.zip(names.map(n => [n, 'x\n', { store: true }])), 'zip')), []);
+  // Clean names: nothing.
+  assert.deepEqual(rrSlips(routed(ZD.zip(['META-INF/MANIFEST.MF', 'a/B.class'].map(n => [n, 'x\n', { store: true }])), 'jar')), []);
+});
+
+test('JAR and Office packages: hostile — 2,000 escaping entries are one finding and 40 rows', () => {
+  const many = ['word/document.xml'];
+  for (let i = 0; i < 2000; i++) many.push('../' + i + '.txt');
+  const t0 = Date.now();
+  const f = routed(ZD.zip(many.map(n => [n, 'x\n', { store: true }])), 'docx');
+  assert.ok(Date.now() - t0 < 5000);
+  assert.equal(rrSlips(f).length, 40);
+  assert.ok(f.externalRefs.some(r => /\+1960 more path-traversal/.test(r.url)));
+});

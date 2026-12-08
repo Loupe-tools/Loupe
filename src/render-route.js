@@ -196,8 +196,16 @@ const RenderRoute = {
     const bytes = new Uint8Array(buffer);
     if (!ZipRecover.mayHold(bytes)) return null;
     const pk0 = bytes[0] === 0x50 && bytes[1] === 0x4B;
-    // A CRX: its renderer reads the ZIP behind its header.
-    if (decision && decision.id === 'browserext' && !pk0) return null;
+    // A CRX: its renderer reads the ZIP behind its header; only the names
+    // are read here.
+    if (decision && decision.id === 'browserext' && !pk0) {
+      let crx = null;
+      try { crx = ZipRecover.read(bytes); } catch (e) {
+        if (typeof app._reportNonFatal === 'function') app._reportNonFatal('zip-recover', e, { silent: true });
+      }
+      const slips = crx ? RenderRoute._zipSlips(crx) : [];
+      return slips.length ? { buffer: null, rows: [], members: [], incomplete: [], slips } : null;
+    }
     const viaMagic = !!(decision && decision.via === 'magic');
     // Another format first: a program or a document with an archive
     // appended, or any other format the bytes are (a RAR, a 7-Zip or
@@ -224,6 +232,11 @@ const RenderRoute = {
     // After a program's archive: its signature, which the program's own
     // analysis reads.
     const out = { buffer: null, rows: res.issues.filter(r => !(onTop && r.key === 'trailing')), members: [], incomplete: [] };
+    // Names that escape the folder they unpack into, as the archive wrote
+    // them, for an analyser that reads the file through a ZIP library
+    // (`_applyZip`). An archive appended to another format is a member,
+    // analysed as a ZIP of its own.
+    out.slips = onTop ? [] : RenderRoute._zipSlips(res);
     // In front of the archive is a format Loupe detected but the prefix
     // check does not name (a RAR, a disk image, a shortcut): name it, and
     // rate it as the polyglot it is.
@@ -290,8 +303,24 @@ const RenderRoute = {
       out.incomplete.push({ what: 'the ZIP archive could not be opened', why: res.damaged.join('; ') });
       out.rows = out.rows.filter(r => r.key !== 'unreadable');
     }
-    if (!out.buffer && !out.rows.length && !out.members.length && !out.incomplete.length) return null;
+    if (!out.buffer && !out.rows.length && !out.members.length && !out.incomplete.length && !out.slips.length) return null;
     return out;
+  },
+
+  // The entries of a ZipRecover read (and of what other readers show)
+  // whose names, as written, escape the folder they unpack into.
+  _zipSlips(res) {
+    if (typeof ArchiveAnalysis === 'undefined' || !res) return [];
+    const seen = new Set();
+    const names = [];
+    for (const list of [res.entries || []].concat((res.views || []).map(v => v.entries || []))) {
+      for (const x of list) {
+        if (!x || typeof x.name !== 'string' || seen.has(x.name)) continue;
+        seen.add(x.name);
+        names.push({ path: x.name });
+      }
+    }
+    return ArchiveAnalysis.findTraversalEntries(names);
   },
 
   // Programs whose own listing (src/exe-contents.js) reads around an
@@ -458,8 +487,10 @@ const RenderRoute = {
   },
 
   /** Put what `_readZip` found on the analysed file's findings. */
-  _applyZip(findings, z) {
+  _applyZip(findings, z, dispatchId) {
     if (!findings || !z) return;
+    // ZipRenderer checks the names it lists itself.
+    if (z.slips && z.slips.length && dispatchId !== 'zip' && typeof ArchiveAnalysis !== 'undefined') ArchiveAnalysis.pushTraversal(findings, z.slips);
     const rank = { info: 0, low: 1, medium: 2, high: 3, critical: 4 };
     for (const r of z.rows) {
       pushIOC(findings, { type: IOC.PATTERN, value: r.text, severity: r.severity, note: 'how ZIP readers see this file', bucket: 'externalRefs' });
@@ -775,7 +806,7 @@ const RenderRoute = {
     }
 
     // What ZIP readers see, on whatever findings the analysis left.
-    if (zipRead) RenderRoute._applyZip(app.findings, zipRead);
+    if (zipRead) RenderRoute._applyZip(app.findings, zipRead, dispatchId);
     // What the file's name says that its bytes do not.
     RenderRoute._applyName(app.findings, file, decision);
     // An Office document saved as text: the files inside it.

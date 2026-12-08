@@ -130,6 +130,41 @@ const ArchiveAnalysis = Object.freeze({
   },
 
   /**
+   * The entries whose names, as the archive wrote them, escape the
+   * folder they are unpacked into (`findTraversalEntries`): one high
+   * finding naming the first three, an `IOC.FILE_PATH` rated high for
+   * each (Zip Slip, CWE-22), the first 40 and a count of the rest, and
+   * the file rated high. For the formats a ZIP
+   * library reads for their own analyser (a JAR, an Office or
+   * OpenDocument file, an MSIX, a browser extension), from the names the
+   * central directory and local headers hold (RenderRoute._readZip):
+   * the library lists `../../evil.sh` as `evil.sh`.
+   */
+  pushTraversal(findings, hits) {
+    if (!findings || !hits || !hits.length) return;
+    // The finding, worded as buildCommonWarnings words it for an archive.
+    const sample = hits.slice(0, 3).map(t => t.path).join(', ');
+    pushIOC(findings, {
+      type: IOC.PATTERN, severity: 'high', bucket: 'externalRefs',
+      url: `⚠ Zip Slip / Tar Slip — ${hits.length} entry/entries escape the archive root: ${sample}${hits.length > 3 ? ' …' : ''}`,
+    });
+    const cap = 40;
+    for (const t of hits.slice(0, cap)) {
+      const note = t.kind === 'symlink-traversal'
+        ? `symbolic link target escapes archive root → ${t.target}`
+        : (t.kind === 'absolute-path' ? 'absolute path inside archive' : 'parent-dir traversal in entry name');
+      pushIOC(findings, {
+        type: IOC.FILE_PATH, url: t.path, severity: 'high', note: `Zip Slip — ${note} (CWE-22)`,
+        _highlightText: t.path, bucket: 'externalRefs',
+      });
+    }
+    if (hits.length > cap) {
+      pushIOC(findings, { type: IOC.INFO, url: `+${hits.length - cap} more path-traversal entry/entries truncated`, severity: 'info', bucket: 'externalRefs' });
+    }
+    escalateRisk(findings, 'high', 'an entry\'s name escapes the folder it is unpacked into (Zip Slip)');
+  },
+
+  /**
    * Build the shared warning set every archive renderer emits at the
    * top of its `_checkWarnings`. Returns an array of
    * `{ sev, msg }` records that the caller appends to its own
