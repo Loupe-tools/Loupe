@@ -1279,11 +1279,25 @@ class ZipRenderer {
       // under its name is written.
       if (typeof entry.unixPermissions === 'number' && (entry.unixPermissions & 0o170000) === 0o120000 && links.length < 1000) links.push([e, entry]);
     });
+    // A target is read up to 4 KiB of what really comes out, whatever the
+    // header declares; the reads stop once 16 MiB has been inflated in all
+    // (a read stops within a block of its cap, and what it inflated counts:
+    // what is tried is counted, not what is found). Links left unread are
+    // said.
+    let spent = 0;
+    const unreadLinks = [];
     for (const [e, entry] of links) {
+      if (spent >= 16 * 1024 * 1024) { unreadLinks.push(e.path); continue; }
+      const got = {};
       try {
-        const t = await entry.async('string');
-        if (t && t.length <= 4096) e.linkName = t;
+        const t = await InnerFiles.readZipText(entry, 4096, got);
+        if (t) e.linkName = t;
       } catch (_) { /* a link whose target will not come out names nothing */ } // loupe-allow:silent-catch
+      spent += got.got || 0;
+    }
+    if (unreadLinks.length) {
+      analysisIncomplete(f, `${unreadLinks.length === 1 ? 'a symbolic link' : unreadLinks.length + ' symbolic links'} in the archive ${unreadLinks.length === 1 ? 'was' : 'were'} not read: the links before ${unreadLinks.length === 1 ? 'it' : 'them'} unpacked to more than Loupe reads of link targets`,
+        unreadLinks.slice(0, 3).join(', ') + (unreadLinks.length > 3 ? ` and ${unreadLinks.length - 3} more` : ''), 'info');
     }
 
     f._innerFiles = this._zipInner(zip);

@@ -485,7 +485,7 @@ class JarRenderer {
 
     const manifestEntry = zip.file('META-INF/MANIFEST.MF') || zip.file('meta-inf/manifest.mf');
     if (manifestEntry) {
-      try { manifestText = await manifestEntry.async('string'); } catch (e) { f.metadata['MANIFEST.MF'] = 'unreadable: ' + ((e && e.message) || e); }
+      try { manifestText = await InnerFiles.readZipText(manifestEntry, InnerFiles.textCap()); } catch (e) { f.metadata['MANIFEST.MF'] = 'unreadable: ' + ((e && e.message) || e); }
     }
     const manifest = manifestText ? this._parseManifest(manifestText) : null;
     const attrs = (manifest && manifest.attrs) || {};
@@ -500,15 +500,19 @@ class JarRenderer {
     }
 
     // The classes a launcher starts: the manifest's, and the descriptors
-    // of mod and plugin loaders and service providers.
+    // of mod and plugin loaders and service providers. Each is read up to
+    // 64 KiB of what really comes out, whatever its header declares, and
+    // the reads stop once 1 MiB has been inflated (what is tried counts).
     const texts = {};
     let textBytes = 0;
     for (const e of entries) {
       if (e.dir || !/^(?:fabric\.mod\.json|quilt\.mod\.json|plugin\.yml|paper-plugin\.yml|bungee\.yml|META-INF\/services\/[^/]+)$/.test(e.path)) continue;
-      if (e.size > 65536 || textBytes > 1024 * 1024) continue;
+      if (textBytes > 1024 * 1024) break;
       const te = zip.file(e.path);
       if (!te) continue;
-      try { texts[e.path] = await te.async('string'); textBytes += e.size; } catch (_) { /* names no entry class */ } // loupe-allow:silent-catch — a descriptor that cannot be read names no entry class
+      const got = {};
+      try { texts[e.path] = await InnerFiles.readZipText(te, 65536, got); } catch (_) { /* names no entry class */ } // loupe-allow:silent-catch — a descriptor that cannot be read names no entry class
+      textBytes += got.got || 0;
     }
     const launched = JavaBehaviour.entryClasses(attrs, texts);
 
@@ -694,7 +698,7 @@ class JarRenderer {
     let webXmlContent = null;
     const webXmlEntry = zip.file('WEB-INF/web.xml');
     if (webXmlEntry) {
-      try { webXmlContent = await webXmlEntry.async('string'); } catch (e) { webXmlContent = `(web.xml could not be read: ${(e && e.message) || e})`; }
+      try { webXmlContent = await InnerFiles.readZipText(webXmlEntry, InnerFiles.textCap()); } catch (e) { webXmlContent = `(web.xml could not be read: ${(e && e.message) || e})`; }
     }
     const manifest = info.manifest || null;
     const obfuscated = (info.obfuscation || []).length > 0;

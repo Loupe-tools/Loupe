@@ -78,7 +78,8 @@ test('fromZip: files by their JSZip paths, folders out, skip() honoured', async 
   const noClasses = InnerFiles.fromZip(loaded, p => /\.class$/.test(p));
   assert.deepEqual([...noClasses.map(e => e.path)].sort(), ['META-INF/MANIFEST.MF', 'lib/native.so']);
   const so = noClasses.find(e => e.path === 'lib/native.so');
-  assert.equal(so.size, 3);
+  // Not known until it is read: what a header declares is not a size.
+  assert.equal(so.size, 0);
   assert.equal(Buffer.from(await so.read()).toString('latin1'), 'ELF');
   assert.equal(InnerFiles.fromZip(null).length, 0);
 });

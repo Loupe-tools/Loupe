@@ -26,8 +26,12 @@ const ContainerYara = {
   JAR_TEXT_PART: /\.(mf|properties|xml|json|txt|sh|bat|cmd|ps1|js|py|groovy|policy|conf|yml|yaml)$/i,
 
   // Text parts of a JSZip archive (names matching `pattern`, default
-  // TEXT_PART), in name order. Parts over MAX_PART, or past the total
-  // budget, are skipped.
+  // TEXT_PART), in name order. Each is read up to MAX_PART of what really
+  // comes out, whatever its header declares (`InnerFiles.readZipEntry`);
+  // a part larger than that is skipped. At most MAX_TOTAL is kept, and
+  // the reads stop once twice that has been inflated, counting what a
+  // skipped part inflated before it was stopped: what is tried is
+  // counted, not only what is kept.
   async textParts(zip, pattern) {
     if (!zip || !zip.files) return [];
     const re = pattern || ContainerYara.TEXT_PART;
@@ -35,15 +39,17 @@ const ContainerYara = {
       .filter(n => !zip.files[n].dir && re.test(n))
       .sort();
     const out = [];
-    let total = 0;
+    let kept = 0;
+    let spent = 0;
     for (const name of names) {
-      const entry = zip.files[name];
-      const declared = entry._data && typeof entry._data.uncompressedSize === 'number' ? entry._data.uncompressedSize : 0;
-      if (declared > ContainerYara.MAX_PART || total + declared > ContainerYara.MAX_TOTAL) continue;
-      let data;
-      try { data = await entry.async('uint8array'); } catch (_) { continue; } // loupe-allow:silent-catch — a corrupt part just isn't scanned
-      if (data.length > ContainerYara.MAX_PART || total + data.length > ContainerYara.MAX_TOTAL) continue;
-      total += data.length;
+      const room = Math.min(ContainerYara.MAX_PART, ContainerYara.MAX_TOTAL - kept);
+      if (room <= 0 || spent >= ContainerYara.MAX_TOTAL * 2) break;
+      const info = {};
+      let data = null;
+      try { data = await InnerFiles.readZipEntry(zip.files[name], room, null, info); } catch (_) { data = null; } // loupe-allow:silent-catch — a part past the cap, or corrupt, just isn't scanned
+      spent += info.got || 0;
+      if (!data || !data.length) continue;
+      kept += data.length;
       out.push(data);
     }
     return out;

@@ -23,11 +23,12 @@ const { loadModules } = require('../helpers/load-bundle.js');
 const { forge } = require('../helpers/zip-damage.js');
 
 const ctx = loadModules(
-  ['vendor/pako.min.js', 'vendor/jszip.min.js', 'src/constants.js', 'src/decompressor.js',
+  ['vendor/pako.min.js', 'vendor/jszip.min.js', 'src/constants.js', 'src/file-format.js', 'src/decompressor.js',
     'src/renderers/ole-cfb-parser.js', 'src/vba-project.js', 'src/vba-utils.js', 'src/container-yara.js',
-    'src/inner-files.js', 'src/ole-objects.js'],
-  { expose: ['InnerFiles', 'OleObjects', 'JSZip', 'PARSER_LIMITS'] });
-const { InnerFiles, OleObjects, JSZip, PARSER_LIMITS } = ctx;
+    'src/inner-files.js', 'src/ole-objects.js', 'src/zip-recover.js', 'src/archive-analysis.js', 'src/render-route.js',
+    'src/renderer-helpers.js', 'src/tar-parser.js', 'src/renderers/zip-renderer.js'],
+  { expose: ['InnerFiles', 'OleObjects', 'JSZip', 'PARSER_LIMITS', 'ZipRecover', 'RenderRoute', 'ZipRenderer'] });
+const { InnerFiles, OleObjects, JSZip, PARSER_LIMITS, ZipRecover, RenderRoute, ZipRenderer } = ctx;
 
 const MiB = 1024 * 1024;
 const CAP = PARSER_LIMITS.INNER_MAX_FILE_BYTES;
@@ -49,7 +50,8 @@ test('a member that compresses more than a hundredfold is listed and read whole'
   // Listed after the members that do not, so members that inflate to the
   // contents scan's limits cannot keep it from the rest.
   assert.deepEqual([...list.map(x => x.path)], ['ok.txt', 'notes.txt']);
-  assert.equal(list[1].size, text.length);
+  // Its size is not known until it is read.
+  assert.equal(list[1].size, 0);
   const out = await list[1].read();
   assert.equal(out.length, text.length);
   assert.ok(Buffer.from(out).equals(text));
@@ -67,7 +69,7 @@ test('a member that declares a small size and inflates past the cap stops at the
   const zip = await load(buf);
   const f = {};
   const list = InnerFiles.fromZip(zip, null, { findings: f });
-  assert.deepEqual([...list.map(x => [x.path, x.size])], [['a.bin', 1000], ['b.txt', 14]]);
+  assert.deepEqual([...list.map(x => [x.path, x.size])], [['a.bin', 0], ['b.txt', 0]]);
   const info = {};
   await assert.rejects(InnerFiles.readZipEntry(zip.file('a.bin'), 0, null, info), (e) => e.innerWhy === 'size');
   // It stopped within a deflate block's output of the cap (deflate
@@ -184,24 +186,219 @@ test('an OOXML embedding past the cap is named, not dropped in silence, whatever
   const big = OleObjects.MAX_EMBEDDING_BYTES;
   const buf = forge([
     { name: '[Content_Types].xml', data: '<Types/>' },
-    // Declares more than the cap (and is small): not read, said.
+    // Declares more than the cap (and is small): read like any other.
     { name: 'word/embeddings/oleObject1.bin', data: 'x', cusize: big + 1 },
     // Declares 100 bytes and inflates past the cap: stopped, said.
     { name: 'word/embeddings/oleObject2.bin', data: Buffer.alloc(big + MiB), cusize: 100 },
     // Will not inflate.
     { name: 'word/embeddings/oleObject3.bin', data: 'y', body: Buffer.from([0x07, 0xff]) },
   ]);
-  const objs = await OleObjects.fromZip(await load(buf));
+  const zip = await load(buf);
+  const opened = countReads(zip);
+  const objs = await OleObjects.fromZip(zip);
   assert.equal(objs.length, 0);
+  assert.ok(opened.includes('word/embeddings/oleObject1.bin'));
   assert.deepEqual(Array.from(objs.notRead, x => [x.name, x.why]), [
-    ['word/embeddings/oleObject1.bin', 'size'], ['word/embeddings/oleObject2.bin', 'size'], ['word/embeddings/oleObject3.bin', 'unreadable'],
+    ['word/embeddings/oleObject2.bin', 'size'], ['word/embeddings/oleObject3.bin', 'unreadable'],
   ]);
   const f = { externalRefs: [] };
   OleObjects.apply(f, objs);
   assert.deepEqual(said(f), [
-    'medium: 2 embedded objects are larger than Loupe reads (32 MiB each, 64 MiB in all)',
+    'medium: an embedded object is larger than Loupe reads (32 MiB each, 64 MiB in all)',
     'medium: an embedded object could not be unpacked',
   ]);
+});
+
+// ── What a header declares decides nothing ─────────────────────────────────
+
+const ab = (b) => b.buffer.slice(b.byteOffset, b.byteOffset + b.length);
+const u8 = (b) => new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+const DROPPER = fs.readFileSync(path.join(__dirname, '..', '..', 'examples', 'windows-scripts', 'wsh-dropper.js'));
+// The Zip64 extended-information field holding a size of `n`.
+const zip64Size = (n) => { const b = Buffer.alloc(12); b.writeUInt16LE(1, 0); b.writeUInt16LE(8, 2); b.writeBigUInt64LE(BigInt(n), 4); return b; };
+// Every JSZip entry's reads, counted.
+function countReads(zip) {
+  const opened = [];
+  for (const [name, e] of Object.entries(zip.files)) {
+    const real = e.internalStream.bind(e);
+    e.internalStream = (t) => { opened.push(name); return real(t); };
+  }
+  return opened;
+}
+
+test('fromZip: a member that declares more than the per-file cap is listed with no size, so the scan reads it', async () => {
+  const zip = await load(forge([{ name: 'notes.txt', data: DROPPER, cusize: 40 * MiB, lusize: 40 * MiB }]));
+  const list = InnerFiles.fromZip(zip);
+  assert.equal(list[0].size, 0);
+  assert.equal((await list[0].read()).length, DROPPER.length);
+});
+
+test('fromZip with codeFirst: code comes first whatever its ratio; the ratio orders only members of one kind', async () => {
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+  const files = [{ name: 'manifest.json', data: '{"background":{"service_worker":"bg.js"}}' }];
+  for (let i = 0; i < 310; i++) files.push({ name: `img/i${String(i).padStart(3, '0')}.png`, data: png, store: true });
+  files.push({ name: 'img/padded.png', data: padded('x', 300 * 1024) });
+  files.push({ name: 'bg.js', data: padded('eval(atob(x))\n', 300 * 1024) });
+  files.push({ name: 'a.js', data: 'x' });
+  const list = InnerFiles.fromZip(await load(forge(files)), null, { codeFirst: true });
+  const paths = [...list.map(x => x.path)];
+  assert.deepEqual(paths.slice(0, 3), ['a.js', 'bg.js', 'manifest.json']);
+  // Among the images, the one past MAX_RATIO comes last.
+  assert.equal(paths[paths.length - 1], 'img/padded.png');
+  assert.equal(paths.length, 314);
+});
+
+test('readZipText: a member read as text stops at its cap, whatever it declares, and says why', async () => {
+  const zip = await load(forge([{ name: 'MANIFEST.MF', data: Buffer.alloc(8 * MiB, 0x41), cusize: 100, lusize: 100 },
+    { name: 'ok.MF', data: '\ufeffMain-Class: A\n' }]));
+  await assert.rejects(InnerFiles.readZipText(zip.file('MANIFEST.MF'), 65536), (e) => e.innerWhy === 'size');
+  // As JSZip's async('string') reads it: a byte order mark is kept.
+  assert.equal(await InnerFiles.readZipText(zip.file('ok.MF'), 65536), '\ufeffMain-Class: A\n');
+  await assert.rejects(InnerFiles.readZipText(null, 10), /would not unpack/);
+});
+
+test('ZipRecover: data JSZip reads as an empty file or a folder is a view of its own, rebuilt as the file it is', async () => {
+  const cases = [
+    ['a size of 0', { name: 'notes.txt', data: DROPPER, cusize: 0, lusize: 0 }, 'notes.txt'],
+    ['a Zip64 size of 2^32', { name: 'notes.txt', data: DROPPER, cusize: 0xFFFFFFFF, cextra: zip64Size(2 ** 32), lusize: 0xFFFFFFFF, lextra: zip64Size(2 ** 32) }, 'notes.txt'],
+    ['a Zip64 size of 2^40', { name: 'notes.txt', data: DROPPER, cusize: 0xFFFFFFFF, cextra: zip64Size(2 ** 40), lusize: 0xFFFFFFFF, lextra: zip64Size(2 ** 40) }, 'notes.txt'],
+    ['stored, a size of 0', { name: 'notes.txt', data: DROPPER, store: true, cusize: 0, lusize: 0 }, 'notes.txt'],
+    ['the folder attribute', { name: 'run.js', data: DROPPER, extAttr: 0x10 }, 'run.js'],
+    ['a name ending in a slash', { name: 'run.js/', data: DROPPER }, 'run.js'],
+  ];
+  for (const [what, e, name] of cases) {
+    const buf = forge([{ name: 'readme.txt', data: 'hello\n' }, e]);
+    // JSZip drops the data.
+    const z = await load(buf);
+    const listed = InnerFiles.fromZip(z);
+    const own = listed.find(x => x.path === name);
+    if (own) assert.equal((await own.read()).length, 0, what);
+    const r = ZipRecover.read(u8(buf));
+    const view = r.views.find(v => v.key === 'hollow');
+    assert.ok(view, what);
+    assert.equal(view.label, 'files ZIP libraries read as empty or as folders', what);
+    assert.ok(r.issues.some(i => i.key === 'hollow' && i.severity === 'medium'), what);
+    const built = await load(ZipRecover.build(u8(buf), view.entries));
+    const f = built.file(name);
+    assert.ok(f && !f.dir, what);
+    assert.ok(Buffer.from(await InnerFiles.readZipEntry(f)).equals(DROPPER), what);
+    // A member of the analysed file, through RenderRoute.
+    const rz = RenderRoute._readZip({}, ab(buf), { id: 'zip', via: 'magic' });
+    assert.ok(rz.members.some(m => m.path === '[files ZIP libraries read as empty or as folders]'), what);
+  }
+});
+
+test('ZipRecover: real folders and empty files are no finding, however their nothing is written', async () => {
+  const buf = forge([
+    { name: 'dir/', data: '' },                                                // deflated: 03 00
+    { name: 'empty.txt', data: '' },
+    { name: 'stored/', data: '', store: true },
+    { name: 'blocks.txt', data: '', body: Buffer.from([0x01, 0x00, 0x00, 0xff, 0xff]) },  // one empty stored block
+    { name: 'attr', data: '', extAttr: 0x10 },
+    { name: 'ok.txt', data: 'ok' },
+  ]);
+  const r = ZipRecover.read(u8(buf));
+  assert.equal(r.views.length, 0);
+  assert.equal(r.issues.length, 0, JSON.stringify(r.issues));
+});
+
+test('ZipRecover hostile: thousands of entries sharing one long stream that yields nothing are looked at once', () => {
+  // One local entry whose deflate data is 2 MiB of empty stored blocks,
+  // and 5,000 central records naming it, each with a size of 0.
+  const blocks = Buffer.concat([Buffer.alloc(0), ...Array.from({ length: 2 * MiB / 5 }, () => Buffer.from([0x00, 0x00, 0x00, 0xff, 0xff])), Buffer.from([0x03, 0x00])]);
+  const one = forge([{ name: 'a.txt', data: '', body: blocks }]);
+  const local = one.subarray(0, 30 + 5 + blocks.length);
+  const recs = [];
+  for (let i = 0; i < 5000; i++) {
+    const nm = Buffer.from('n' + i + '.txt');
+    const r = Buffer.alloc(46);
+    r.writeUInt32LE(0x02014b50, 0); r.writeUInt16LE(0x0314, 4); r.writeUInt16LE(20, 6); r.writeUInt16LE(8, 10);
+    r.writeUInt32LE(blocks.length, 20); r.writeUInt32LE(0, 24); r.writeUInt16LE(nm.length, 28);
+    recs.push(r, nm);
+  }
+  const cd = Buffer.concat(recs);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(5000, 8); end.writeUInt16LE(5000, 10);
+  end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(local.length, 16);
+  const buf = Buffer.concat([local, cd, end]);
+  const t0 = Date.now();
+  const r = ZipRecover.read(u8(buf));
+  assert.ok(Date.now() - t0 < 5000, 'took ' + (Date.now() - t0) + ' ms');
+  assert.ok(!r.views.some(v => v.key === 'hollow'));
+});
+
+test('a file of the archive named like one of Loupe\'s views does not take its place: the view takes the next free name', async () => {
+  const tail = Buffer.concat([DROPPER, Buffer.alloc(1200, 0x20)]);
+  const decoy = { name: '[data after the archive]', data: 'decoy\n' };
+  const buf = Buffer.concat([forge([decoy, { name: 'readme.txt', data: 'hello\n' }]), tail]);
+  const z = RenderRoute._readZip({}, ab(buf), { id: 'zip', via: 'magic' });
+  const f = { risk: 'low', externalRefs: [], interestingStrings: [], metadata: {} };
+  f._innerFiles = InnerFiles.fromZip(await load(buf));
+  RenderRoute._applyZip(f, z, 'zip');
+  const paths = [...f._innerFiles.map(x => x.path)];
+  assert.deepEqual(paths, ['[data after the archive]', 'readme.txt', '[data after the archive 2]']);
+  assert.equal(Buffer.from(await f._innerFiles[0].read()).toString(), 'decoy\n');
+  assert.ok(Buffer.from(await f._innerFiles[2].read()).equals(tail));
+
+  // Two copies of one name: the copy JSZip hides is analysed, whatever a
+  // file of the archive is called.
+  const dup = forge([{ name: 'notes.txt', data: DROPPER }, { name: '[other copies of duplicated names]', data: 'decoy\n' }, { name: 'notes.txt', data: 'fine\n' }]);
+  const g = { risk: 'low', externalRefs: [], interestingStrings: [], metadata: {} };
+  g._innerFiles = InnerFiles.fromZip(await load(dup));
+  RenderRoute._applyZip(g, RenderRoute._readZip({}, ab(dup), { id: 'zip', via: 'magic' }), 'zip');
+  const view = g._innerFiles.find(x => x.path === '[other copies of duplicated names 2]');
+  assert.ok(view, [...g._innerFiles.map(x => x.path)].join(', '));
+  const inside = await load(await view.read());
+  assert.ok(Buffer.from(await InnerFiles.readZipEntry(inside.file('notes.txt'))).equals(DROPPER));
+});
+
+test('OOXML embeddings: what a refused read inflated counts, and the reads are counted, not the objects found', async () => {
+  const zeros = Buffer.alloc(40 * MiB);
+  const body = zlib.deflateRawSync(zeros);
+  const files = [{ name: '[Content_Types].xml', data: '<Types/>' }];
+  for (let i = 0; i < 10; i++) files.push({ name: `word/embeddings/oleObject${i}.bin`, data: zeros, body, cusize: 100, lusize: 100 });
+  const zip = await load(forge(files));
+  const opened = countReads(zip);
+  const objs = await OleObjects.fromZip(zip);
+  assert.equal(objs.length, 0);
+  assert.ok(opened.length <= 3, String(opened.length));
+  assert.equal(objs.notRead.length, 10);
+  assert.ok(objs.notRead.every(x => x.why === 'size'));
+
+  // Seventy embeddings that are not compound files: at most MAX_OBJECTS
+  // reads, the rest named.
+  const many = [{ name: '[Content_Types].xml', data: '<Types/>' }];
+  for (let i = 0; i < 70; i++) many.push({ name: `word/embeddings/o${String(i).padStart(2, '0')}.bin`, data: 'not a compound file' });
+  const z2 = await load(forge(many));
+  const opened2 = countReads(z2);
+  const o2 = await OleObjects.fromZip(z2);
+  assert.equal(opened2.length, OleObjects.MAX_OBJECTS);
+  assert.equal(o2.notRead.filter(x => x.why === 'limit').length, 70 - OleObjects.MAX_OBJECTS);
+  const f = { externalRefs: [] };
+  OleObjects.apply(f, o2);
+  assert.deepEqual(said(f), [`medium: 6 embedded objects were not read: Loupe reads at most ${OleObjects.MAX_OBJECTS}`]);
+});
+
+test('ZIP symbolic links: a target is read up to 4 KiB, the reads stop once 16 MiB has been inflated, and the rest are said', async () => {
+  const link = (name, data, extra) => Object.assign({ name, data, extAttr: (0o120755 << 16) >>> 0 }, extra);
+  const zeros = Buffer.alloc(40 * MiB);
+  const body = zlib.deflateRawSync(zeros);
+  const files = [link('a/evil', '../../../etc/passwd')];
+  for (let i = 0; i < 6; i++) files.push(link(`b/l${i}`, zeros, { body, cusize: 10, lusize: 10 }));
+  files.push(link('c/late', '../../late'));
+  const bytes = forge(files);
+  const zip = await load(bytes);
+  const opened = countReads(zip);
+  const real = JSZip.loadAsync;
+  // analyzeForSecurity loads the bytes itself: hand it this instance.
+  JSZip.loadAsync = async () => zip;
+  let f;
+  try { f = await new ZipRenderer().analyzeForSecurity(ab(bytes), 't.zip'); }
+  finally { JSZip.loadAsync = real; }
+  assert.ok(opened.filter(n => n.startsWith('b/')).length <= 2, opened.join(', '));
+  // The first link's target was read: it leaves the archive.
+  assert.ok((f.externalRefs || []).some(r => /escape the archive root: a\/evil/.test(r.url || '')), 'the first link is read');
+  assert.ok(said(f).some(x => /^info: \d+ symbolic links in the archive were not read/.test(x)), said(f).join(' | '));
 });
 
 // ── Through the Node build: listed, analysed, rated ─────────────────────────
@@ -277,4 +474,39 @@ test('Node build: members that inflate to the limits come after the others, so a
   const big = member(root, 'big0.bin');
   assert.equal(big.analysis.status, 'skipped');
   assert.equal(big.analysis.why, 'size');
+});
+
+test('Node build: what a header hides is analysed: text past the scan\'s text cap, a declared size, an empty file or a folder with data, a name like a view\'s, code behind images', async () => {
+  const readme = { name: 'readme.txt', data: 'hello\n' };
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+  const ext = [{ name: 'manifest.json', data: '{"manifest_version":3,"name":"x","version":"1","background":{"service_worker":"bg.js"}}' }];
+  for (let i = 0; i < 310; i++) ext.push({ name: `img/i${String(i).padStart(3, '0')}.png`, data: png, store: true });
+  ext.push({ name: 'bg.js', data: Buffer.concat([DROPPER, Buffer.alloc(300 * 1024, 0x20)]) });
+  const cases = {
+    'padded-past-text-cap.zip': forge([{ name: 'notes.txt', data: Buffer.concat([DROPPER, Buffer.alloc(PARSER_LIMITS.INNER_TEXT_BYTES + 1, 0x20)]) }]),
+    'declares-40m.zip': forge([readme, { name: 'notes.txt', data: DROPPER, cusize: 40 * MiB, lusize: 40 * MiB }]),
+    'declares-0.zip': forge([readme, { name: 'notes.txt', data: DROPPER, cusize: 0, lusize: 0 }]),
+    'zip64-2p32.zip': forge([readme, { name: 'notes.txt', data: DROPPER, cusize: 0xFFFFFFFF, cextra: zip64Size(2 ** 32), lusize: 0xFFFFFFFF, lextra: zip64Size(2 ** 32) }]),
+    'folder-attribute.zip': forge([readme, { name: 'run.js', data: DROPPER, extAttr: 0x10 }]),
+    'slash-with-data.zip': forge([readme, { name: 'run.js/', data: DROPPER }]),
+    'named-like-trailing-view.zip': Buffer.concat([forge([{ name: '[data after the archive]', data: 'decoy\n' }, readme]), DROPPER, Buffer.alloc(1200, 0x20)]),
+    'named-like-copies-view.zip': forge([{ name: 'notes.txt', data: DROPPER }, { name: '[other copies of duplicated names]', data: 'decoy\n' }, { name: 'notes.txt', data: 'fine\n' }]),
+    'code-behind-images.xpi': forge(ext),
+  };
+  const r = await analyse([['dropper.js', DROPPER]].concat(Object.entries(cases)));
+  const alone = r['dropper.js'].severity;
+  assert.equal(alone, 'critical');
+  for (const name of Object.keys(cases)) assert.equal(r[name].severity, alone, name);
+  // Past the text cap: analysed as far as it, and its row says the rest was not.
+  const m = member(r['padded-past-text-cap.zip'], 'notes.txt');
+  assert.equal(m.analysis.status, 'incomplete');
+  assert.match(JSON.stringify(m), /only the first 2 MiB of its text were searched/);
+  // Declared as 40 MiB: read, and analysed.
+  assert.notEqual(member(r['declares-40m.zip'], 'notes.txt').analysis.status, 'skipped');
+  // Data JSZip drops is a member of its own, said on the archive.
+  for (const name of ['declares-0.zip', 'zip64-2p32.zip', 'folder-attribute.zip', 'slash-with-data.zip']) {
+    assert.ok(member(r[name], '[files ZIP libraries read as empty or as folders]'), name);
+    assert.ok(r[name].detections.some(d => /data that some ZIP readers do not extract/.test(d.text) && d.severity === 'medium'), name);
+  }
+  assert.ok(member(r['named-like-trailing-view.zip'], '[data after the archive 2]'));
 });

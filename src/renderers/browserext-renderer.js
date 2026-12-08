@@ -438,10 +438,10 @@ class BrowserExtRenderer {
     let parsed;
 
     if (manifestFile) {
-      try { manifestText = await manifestFile.async('string'); } catch (_) { manifestText = ''; }
+      try { manifestText = await InnerFiles.readZipText(manifestFile, InnerFiles.textCap()); } catch (_) { manifestText = ''; }
       parsed = this._parseManifest(manifestText);
     } else if (installRdfFile) {
-      try { manifestText = await installRdfFile.async('string'); } catch (_) { manifestText = ''; }
+      try { manifestText = await InnerFiles.readZipText(installRdfFile, InnerFiles.textCap()); } catch (_) { manifestText = ''; }
       parsed = this._parseInstallRdf(manifestText);
     } else {
       parsed = this._emptyParsed();
@@ -959,10 +959,10 @@ class BrowserExtRenderer {
       const manifestFile = zip.file('manifest.json');
       const installRdfFile = zip.file('install.rdf');
       if (manifestFile) {
-        manifestText = await manifestFile.async('string');
+        manifestText = await InnerFiles.readZipText(manifestFile, InnerFiles.textCap());
         parsed = this._parseManifest(manifestText);
       } else if (installRdfFile) {
-        manifestText = await installRdfFile.async('string');
+        manifestText = await InnerFiles.readZipText(installRdfFile, InnerFiles.textCap());
         parsed = this._parseInstallRdf(manifestText);
       } else {
         parsed = this._emptyParsed();

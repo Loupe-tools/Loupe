@@ -193,7 +193,7 @@ class MsixRenderer {
 
     let manifestText = null;
     if (manifestPath) {
-      try { manifestText = await zip.file(manifestPath).async('string'); }
+      try { manifestText = await InnerFiles.readZipText(zip.file(manifestPath), InnerFiles.textCap()); }
       catch (e) { /* fall through */ }
     }
 
@@ -724,7 +724,7 @@ class MsixRenderer {
         const manifestPath = hasBundle
           ? (zip.file('AppxBundleManifest.xml') ? 'AppxBundleManifest.xml' : 'AppxMetadata/AppxBundleManifest.xml')
           : (zip.file('AppxManifest.xml') ? 'AppxManifest.xml' : null);
-        if (manifestPath) manifestText = await zip.file(manifestPath).async('string');
+        if (manifestPath) manifestText = await InnerFiles.readZipText(zip.file(manifestPath), InnerFiles.textCap());
         parsed = this._parseManifest(manifestText, hasBundle);
         parsed.hasSignature = !!zip.file('AppxSignature.p7x');
         parsed.hasCodeIntegrityCat = !!zip.file('AppxMetadata/CodeIntegrity.cat');
@@ -1601,8 +1601,9 @@ class MsixRenderer {
     const entry = zip.file('AppxSignature.p7x');
     if (!entry) return null;
     try {
-      const buf = await entry.async('arraybuffer');
-      return this._parseP7x(new Uint8Array(buf));
+      const buf = await InnerFiles.readZipEntry(entry, InnerFiles.textCap());
+      if (!buf) return { present: true, malformed: true, size: 0 };
+      return this._parseP7x(buf);
     } catch (_) { return { present: true, malformed: true, size: 0 }; }
   }
 
