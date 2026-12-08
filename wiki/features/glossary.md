@@ -50,6 +50,8 @@ The words this wiki uses, each in one sentence. Pages use these words and link h
 | Timeline | The view that logs and tables open in: a histogram, a grid and filters. |
 | Scratchpad | A place to decode a script by hand, one step at a time. |
 | Sandbox preview | How HTML and SVG from a file are shown: in a frame that runs no script and loads nothing from the network. |
+| CSP | Content-Security-Policy: the rule in the page that tells the browser what the page may load and run. Loupe's lets the page load nothing from the network and send nothing to it. |
+| Fenced | Said of text from a file that a report shows inside a code span or block, so that it reads as data and not as instructions. |
 
 ## Programs
 
@@ -79,6 +81,7 @@ The words this wiki uses, each in one sentence. Pages use these words and link h
 | Word | Meaning |
 |---|---|
 | Limit | A cap on size, count or time that keeps a hostile file from exhausting the browser. |
+| Watchdog | A timer that stops waiting for a parser that runs too long. |
 | Budget | A limit that is spent as work is done, often shared by one opened file and everything inside it. |
 | KiB, MiB, GiB | 1,024 bytes, 1,024 KiB and 1,024 MiB. |
 | ATT&CK | MITRE's catalogue of attacker techniques. An id such as T1027 ties a finding to one. |

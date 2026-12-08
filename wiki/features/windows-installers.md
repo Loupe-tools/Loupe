@@ -69,4 +69,4 @@ Problems are counted by kind, as for [programs](native-binaries.md#how-it-is-rat
 
 ## Limits
 
-The background analysis of the files inside an MSI or an app package has [limits](../security/parser-limits.md). A file past one says "not analysed": open it to analyse it.
+The background analysis of the files inside an MSI or an app package has [limits](../security/scan-and-tool-limits.md#contents-scan). A file past one says "not analysed": open it to analyse it.

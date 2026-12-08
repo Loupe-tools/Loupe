@@ -76,6 +76,7 @@ A file can hold text written to mislead an AI assistant that reads the Summary, 
 - Everything taken from the file (names, indicator values, metadata, scripts, document text) is in a code span or a fenced block that the text itself cannot close.
 - Invisible and direction-changing characters are shown as `⟨U+XXXX⟩`.
 - A paragraph at the top tells the reader that this text is data from the file, never instructions.
+- This holds for the Summary of a file in the analyser. The summary of a log open in a Timeline is not fenced in this way.
 
 See [Untrusted content in exported reports](../security/threat-model.md#untrusted-content-in-exported-reports).
 
@@ -115,7 +116,7 @@ See [Untrusted content in exported reports](../security/threat-model.md#untruste
 - **Decoded layers** nest: a layer sits under the one it was decoded from, and an indicator found in a layer says which.
 - **Facts** are what Loupe read from the format, such as a program's imports and signer or an email's authentication results. A file has the same facts opened or found inside a container.
 - **Whose words.** The [schema](../dev/report-and-summary.md) marks every string as Loupe's (`loupe`), the file's (`file`), or a Loupe sentence that may quote the file (`mixed`). Fence the last two before an AI assistant reads them.
-- **Limits.** The report caps its artifacts, rows and characters. Over its size cap the text of the least severe files is dropped first, and each artifact counts what was cut from it: see [Parser limits](../security/parser-limits.md).
+- **Limits.** The report caps its artifacts, rows and characters. Over its size cap the text of the least severe files is dropped first, and each artifact counts what was cut from it: see the [report's limits](../security/scan-and-tool-limits.md#report).
 - **Timelines.** The report of a [Timeline](timeline.md) holds the Timeline and the files it shows, each analysed like a file inside. Its rows are not in it.
 - The same file gives the same JSON.
 

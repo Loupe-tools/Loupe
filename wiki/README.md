@@ -39,7 +39,8 @@ The threat model, the limits and the CSP. The policy itself (supported versions,
 
 - [Threat model](security/threat-model.md): What Loupe guarantees and what it does not, untrusted text in exported reports, and the data kept in the browser.
 - [The MCP server (`dist/loupe-mcp.js`)](security/mcp-server-security.md): The Node build as a surface of its own: file-system scope, isolation, fencing, prompt injection.
-- [Parser limits](security/parser-limits.md): `PARSER_LIMITS` and `RENDER_LIMITS`: depth, size, time and entry caps, the watchdogs, the contents scan, the report, and the heap-budget gate.
+- [Parser limits](security/parser-limits.md): The limits every file is under: depth, sizes, counts and time, what is shown, and the heap-budget gate.
+- [Limits of the contents scan, the report and the tools](security/scan-and-tool-limits.md): The limits of the contents scan, the report, the scratchpad and the MCP server.
 - [Archive and codec limits](security/archive-and-codec-limits.md): The limits on the decompressors and on 7z, RAR 5 and cabinet reading, and how a damaged ZIP is read.
 - [Limits on what is read from programs](security/program-reader-limits.md): The limits on Java classes, .NET metadata, Python code, compiled AutoIt scripts, Go build info and the files an executable carries.
 - [Script evaluator limits](security/script-evaluator-limits.md): The budgets of the VBScript / VBA, JScript, PowerShell and cmd.exe evaluators.

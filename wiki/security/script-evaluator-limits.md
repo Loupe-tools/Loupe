@@ -2,8 +2,153 @@
 
 [Loupe wiki](../README.md) › [SECURITY.md](../../SECURITY.md)
 
-Parser Limits, in 4 pages: [Parser limits](parser-limits.md) · [Archive and codec limits](archive-and-codec-limits.md) · [Limits on what is read from programs](program-reader-limits.md) · **Script evaluator limits**
+Parser Limits, in 5 pages: [Parser limits](parser-limits.md) · [Contents scan, report and tools](scan-and-tool-limits.md) · [Archive and codec limits](archive-and-codec-limits.md) · [Limits on what is read from programs](program-reader-limits.md) · **Script evaluator limits**
 
-| Limit | Value | Purpose |
+Loupe works out what an obfuscated script builds by evaluating its expressions in a small interpreter of its own. It never runs the script. This covers VBScript, VBA, JScript and other JavaScript, PowerShell and batch files.
+
+A small script can still ask for an enormous string or for endless work, so every evaluation is bounded:
+
+```mermaid
+flowchart TD
+  A["Script text<br/>up to 1 MiB of code"] --> B["Evaluator<br/>5,000,000 steps, 2 s, 80 MiB"]
+  B --> C["Code the script would run<br/>read as the next layer, 8 deep"]
+  C --> B
+  B --> D["Script rewritten with what was resolved<br/>512 KiB kept"]
+```
+
+What the evaluators resolve is on [Deobfuscation](../features/deobfuscation.md#script-deobfuscation). The rules for changing them are on [Script evaluators](../dev/script-evaluators.md).
+
+Constants are in `PARSER_LIMITS` (`src/constants.js`) unless a file is named. The named files are in `src/decoders/`: an evaluator per language (`vbs-obfuscation.js`, `jscript-obfuscation.js`, `ps-obfuscation.js`, `cmd-eval.js`) and the budget they share (`script-eval.js`).
+
+## What the evaluator can and cannot do
+
+**It can:**
+
+- Read the script's text into statements and expressions, and compute their values.
+- Apply a fixed set of string and number functions and, for PowerShell, a fixed set of .NET types and cmdlets.
+- Call the script's own functions on the values the script builds.
+- Read the code that `Execute`, `eval`, `Invoke-Expression`, a script block, `powershell -EncodedCommand` or `cmd /c` would run. That code is the next [decoded layer](../features/glossary.md), evaluated the same way.
+- Expand the variables in the commands a batch file would run.
+- Stand in for a few objects that only convert data: Base64 through MSXML, an `ADODB.Stream`, and PowerShell's memory, deflate, gzip and AES streams. They hold values in memory only.
+- Use the value every Windows installation gives a variable, such as `%ComSpec%` or `$ShellId`. Nothing is read from the computer Loupe runs on.
+
+**It cannot:**
+
+- Call the browser's `eval` or `Function`. The evaluators never use them, and in the browser Loupe's [Content-Security-Policy](content-security-policy.md) refuses them.
+- Touch anything the script names: real COM objects, files, the network, the registry, processes. The evaluators have no access to them.
+- Carry out what the script asks for. A download, a file write, `WScript.Shell.Run` or `Start-Process` stays as the script wrote it, with its arguments resolved. What it would return is unknown.
+- Guess. A value it cannot know is left as written.
+
+## The budgets
+
+There is one budget per file. The file's four evaluators and all of its layers share it.
+
+| Constant | Value | What it stops |
 |---|---|---|
-| Script evaluators (`SCRIPT_EVAL_*`) | 1 MiB of code (4 MiB of text), 5 M steps, 2 s and 80 MiB per file, 1 MiB per string, 8 nested Execute / eval layers, 512 K characters kept per layer, 40 M of worst-case cost per regular expression call | The VBScript / VBA, JScript, PowerShell and cmd.exe deobfuscators (`src/decoders/vbs-obfuscation.js`, `jscript-obfuscation.js`, `ps-obfuscation.js`, `cmd-eval.js`, `script-eval.js`) run a script's expressions in a sandbox of their own: a fixed set of string, number and (PowerShell) .NET functions and cmdlets, the script's own functions on the values it builds, the code an `Execute` / `eval` / `Invoke-Expression` / script block / `powershell -EncodedCommand` would run read as the next layer, the commands a batch file or a `cmd /c` line would run with their variables expanded. They never call the browser's `eval` or `Function`, and nothing the script names (COM objects, files, the network, the registry, processes) is touched: such values are unknown and stay as written. Every bound is per file, shared by all of the file's layers and all four evaluators, so a small script asking for an enormous string (`String(100000000, "A")`, a loop that doubles, nested `Replace`) gets an unknown value, and one asking for endless work (`Execute` of itself, recursion past 48 / 64 calls) stops where its budget runs out, keeping what it resolved and saying so on the finding. **Loops** (JavaScript and PowerShell): one loop runs on the steps left bar a reserve (500 K, or a quarter of what is left if less); a loop that needs more is cut short and the script goes on after it. What the loop wrote becomes unknown: in JavaScript every variable it set and every array, object or regular expression it changed, through any function it called (noted as they happen, at most 4 096 of them; past that the evaluation stops there, as without the cut), in PowerShell every variable written in a scope older than the loop (through functions, script blocks, `iex`, Set-Variable), the environment variables and functions it set, and every array, hashtable and object the scopes it ran in can reach; its remaining passes run as arms on those unknown values, a `catch` around it runs as an arm, and a loop that holds a `return` or a `break` to an outer label leaves what follows it unknown. A loop that never ends therefore costs most of a file's steps once, not the file; a JavaScript loop whose condition never changes and whose way out is a `return` taken on an unknown value ends at once, and the statements after a `break` or `continue` taken on an unknown value run as an arm. A loop on unknown values runs its passes as arms until they settle, at most 16 passes; past that what it can reach is unknown. A cut loop that writes what the evaluation does not follow (through a value not known, by a call of a function not known, in a statement it could not read) ends the evaluation there, as without the cut. **Size:** a script's size is its code: its characters outside string literals and comments, a run of white space as one (`ScriptEval.codeSize`, which reads JavaScript as its lexer does, regular expression literals and template `${…}` included). Past `SCRIPT_EVAL_MAX_SOURCE` of code, or `SCRIPT_EVAL_MAX_TEXT` of text, a script is not evaluated; a dropper padded with a megabyte of comments, or a decoder over a megabyte literal, is. **Which text is JavaScript** is the parser's answer, whatever the file is tagged: text runs when the statements the parser kept (or dropped as module and class syntax it does not read yet) hold nine tenths of its tokens, nineteen twentieths when the sniff called it another language, any share when it called it JavaScript; text not tagged JavaScript must also hold something only JavaScript writes (a declaration, a function, `new`, `===`, a host's name), text that shows what only another language writes (C# or Java declarations and imports, `#include`, `::`, `:=`, casts, typed names) does not run whatever its tag, and text the sniff called PowerShell or batch must show more of JavaScript's signs than PowerShell's; text the earlier token gate let in (its string-building tokens, and the JavaScript tag or JavaScript's signs) runs whatever share of it the parser reads. Reading a text to decide costs the file's budget like any reading; a statement the parser cannot read is dropped alone, and one that fails where an earlier one did is skipped to that point, so a list of a hundred thousand lines that never closes is read about twice, not once per line. **Time:** work on a string or an array costs one step per 64 characters or slots, reading the program one step per token; the clock is read whenever the step count crosses a multiple of 1 024 and after any call that may take long (a regular expression, a built-in on a string of 4 096 characters or more), so evaluation ends within about 0.15 s of its 2 s. **Memory:** an estimate of what the evaluation keeps alive is counted against 80 MiB: the program as it is read (tokens, then its tree, each node with the lists it keeps), every string held by a variable, an array slot, an object property, a function's captured scope or a value the rewrite remembers (two bytes a character, by how much the location grows), array slots and objects; what a call's variables or a branch's copies held is given back when they end. A piece cut from a long string is copied, so it does not keep the long one alive, and text built a piece at a time (a replacement per match, a format string, Base64) is gathered flat every 8 K characters rather than kept as a chain of a million pieces. Running out stops the evaluation like the other budgets. **Regular expressions** the script builds are read before they run: a quantified group, a back-reference, look-around or a Unicode property escape is refused, and so is a brace that one engine or the other could read otherwise than the reader does (a count of more than seven digits, `{,n}`, a space or a second comma inside, `{n,m}` with m below n, a brace after a quantifier); for the rest the worst case on the given text (start positions, every one for `split` whatever its flags, × the ways the pattern can match at one × the characters one way reads × a quarter of the subject's length again if an unbounded quantifier may give characters back) must stay under 40 M, which is about 0.15 s at most (`/\b\w+\b/g`, the packer's, runs on a megabyte; `/a+b/` on 7 K characters). A JavaScript pattern with more than one unbounded quantifier (no `u` flag) has no such bound: each call first counts, on its subject, every way the backtracking engine could take (every start, every count of every quantifier, every alternative, as if no match ended the search; characters it cannot test exactly taken to match), charged a step per 16, and runs only under 1 M of them (a fortieth of the 40 M: the count is slower than the engine). **The host stack:** expressions, calls and nested statements are counted (`MAX_NEST`, 500, about half of what V8's default stack holds in the heaviest nesting); past it a value is unknown, and a stack that runs out anyway makes the call it ran out in unknown. Functions the script never calls are run once with unknown arguments, on at most 1 M of the steps; a script with over 64 KiB of code gets a quarter of the steps and time, and a JavaScript or PowerShell script that size is only evaluated when it has a dropper's shapes (`eval`, `Function`, `ActiveXObject`, `WScript`, `document.write`, obfuscator.io names; `iex`, `FromBase64String`, `-bxor`, `& ((-join …))`, an alias); JavaScript without any token of string building also gets a quarter. A JavaScript script's quarter is its own: what it leaves goes back to the file's other evaluators. A stop or a skip that no finding shows is reported as a part not read (info) when the script shows what libraries do not (Windows Script Host objects, obfuscator.io names, member names glued from literal pieces; PowerShell that runs or decodes strings; VBScript's `Execute`). Rewriting the script with what was resolved has 2 M steps and 0.4 s of its own per file and writes at most 1 M characters of literals; what is read afterwards for news (resolved strings, layers) is bounded too. Parenthesis and call nesting past 200 and member chains past 1 000 links are not followed; a branch nested more than four deep on unknown conditions is not run when it only assigns names (those names are unknown after it; in PowerShell, whatever it does), and in JavaScript one that may do more runs up to twelve deep, past which what it can reach (the built-ins included) is unknown. **PowerShell** adds: a range, an array, a split or a pipeline holds at most 1 M items and a byte array 4 MiB; a deflate, gzip or AES stream the script builds (`DeflateStream`, `GZipStream`, `CryptoStream`, `ConvertTo-SecureString -Key`) yields at most 4 MiB, its input a kilobyte at a time, what each kilobyte produces charged as it is produced (work, memory, large strings dropped) with the clock read after it, and input that failed once fails again without being inflated; `*` on a string or an array, `-f` alignment, `PadLeft`, `[string]::new` and `New-Object byte[]` are checked against those sizes before anything is built; a .NET pattern (`-replace`, `-split`, `-match`, `[regex]::`) is translated to JavaScript only where the two read it the same (named groups, back-references, look-around, inline options past a leading `(?i)` and class subtraction are refused; `\d`, `\w`, `\s`, `\b` and case-blind matching only on ASCII text) and then screened as above; `-like` patterns are matched without a regular expression, at most 64 M character steps a call; a variable the script never sets is unknown, one it sets later is `$null` until then unless code the evaluator could not read ran first; functions and script blocks nest at most 64 calls, each counting four toward the nesting; `Invoke-Expression` of itself stops at 8 layers. **cmd.exe**: a variable holds at most 1 MiB and a file 4 096 of them, a block nests 64 deep, `call` 32 deep, `setlocal` 32 deep (each level a copy of the variables, counted), a logical line (continued lines, a block) holds at most 65 536 commands, a label is jumped to at most 1 024 times, and each `cmd /c` or `| cmd` is a layer (8 deep); PowerShell a command line starts is evaluated as above, on the same budget |
+| `SCRIPT_EVAL_MAX_SOURCE` | 1 MiB | A script with more code than this is not evaluated |
+| `SCRIPT_EVAL_MAX_TEXT` | 4 MiB | Nor is a script longer than this, strings and comments included |
+| `SCRIPT_EVAL_STEPS` | 5,000,000 | Endless work, such as a loop that never ends or a script that runs itself |
+| `SCRIPT_EVAL_MS` | 2 s | Work that takes long, whatever its step count |
+| `SCRIPT_EVAL_MAX_MEMORY` | 80 MiB | What the evaluation keeps in memory, as an estimate: the parsed script and what its variables hold |
+| `SCRIPT_EVAL_MAX_STRING` | 1 MiB | One enormous string, such as `String(100000000, "A")` or a loop that doubles |
+| `SCRIPT_EVAL_MAX_LAYERS` | 8 | Code that unpacks more code without end: layers past the eighth are not read |
+| `SCRIPT_EVAL_MAX_OUTPUT` | 512 KiB | Text kept of the rewritten script and of each layer; the rest is cut and marked `[truncated]` |
+| `SCRIPT_EVAL_REGEX_COST` | 40,000,000 | A regular expression that would be slow on the text it is given |
+
+- Sizes of text count characters.
+- **Code** is a script's characters outside string literals and comments, a run of white space counted as one. A dropper padded with a megabyte of comments is still evaluated. For a batch file, all of its text counts.
+- **A step** is one expression, statement, loop pass or token read. Work on a string or an array costs one step per 64 characters or slots.
+- **Time** is checked every 1,024 steps and after any call that may take long, so an evaluation ends within about 0.15 s of its 2 s.
+
+## What happens at a limit
+
+- **Out of steps, time or memory:** the evaluation stops where it is and keeps what it resolved.
+- **A string too long, a pattern too costly, nesting too deep:** that one value is unknown, and the evaluation goes on.
+
+What you are told:
+
+- **On the finding.** Its card in the sidebar's **Deobfuscation** section says `Evaluation stopped early`, with the reason, and shows what was resolved before the stop.
+- **A loop or branch left out.** The card says `A loop was cut short` or `Branches nested too deep were not followed`.
+- **When there is no finding.** If a script that looks like a dropper was stopped, had a loop or branch left out, or was skipped for the size of its code, the file gets an **Analysis incomplete** row at `info`. The verdict does not change.
+- **Quiet cases.** An ordinary library that is stopped or skipped gets no row. Nor does a batch file that is stopped or skipped with nothing to show.
+- **Too long.** A VBScript or PowerShell script over `SCRIPT_EVAL_MAX_TEXT` is skipped without a row, whatever it looks like.
+
+A script looks like a dropper when it shows what libraries do not: Windows Script Host objects, obfuscator.io names, PowerShell that runs or decodes strings, VBScript's `Execute`.
+
+## Large scripts
+
+| Constant | Value | What it bounds |
+|---|---|---|
+| `LARGE` (`script-eval.js`) | 64 KiB of code | A script with more code gets a quarter of the steps and time that are left |
+| `VISIT_STEPS` (`script-eval.js`) | 1,000,000 steps | Functions the script never calls: each is run once, with unknown arguments |
+| `REWRITE_STEPS`, `REWRITE_MS` (`script-eval.js`) | 2,000,000 steps, 0.4 s | Writing the script back: a budget of its own, so a script that spent the main one still comes out |
+| `REWRITE_OUT` (VBScript, JavaScript, PowerShell) | 1 MiB | Resolved strings written into the rewritten script |
+
+- A JavaScript or PowerShell script over `LARGE` is evaluated only when it has a dropper's shapes, such as `eval`, `ActiveXObject`, `iex` or `FromBase64String`.
+- A batch file over `LARGE` is evaluated only when it shows signs of obfuscation, such as a substring of a variable (`%VAR:~1,2%`).
+- Loupe's own parser decides which text is JavaScript. Reading the text to decide counts against the budget.
+
+## Loops
+
+These two constants are in the JavaScript and PowerShell evaluators.
+
+| Constant | Value | What it stops |
+|---|---|---|
+| `LOOP_RESERVE` | 500,000 steps, or a quarter of the steps left if that is less | One loop spending the whole budget: the reserve is kept for the rest of the script |
+| `LOOP_PASSES` | 16 | A loop on unknown values that never settles |
+
+- A loop that needs more than its share is cut short, and the script goes on after it.
+- Everything the cut loop wrote becomes unknown.
+- If Loupe cannot tell what a cut loop wrote, the evaluation stops there.
+
+## Regular expressions
+
+A script can build a pattern that takes minutes to match. Loupe reads each pattern before it runs it.
+
+- **Refused:** a quantified group, a back-reference, look-around, a Unicode property escape, and a `{…}` count that two engines could read differently.
+- **Costed:** for any other pattern, Loupe works out the worst case on the given text. The pattern runs only under `SCRIPT_EVAL_REGEX_COST`, about 0.15 s of matching.
+- **Counted:** a JavaScript pattern with several unbounded quantifiers has no such worst case. Loupe counts the ways it could match the given text, and runs it only under 1,000,000.
+- **PowerShell:** a .NET pattern is translated to JavaScript only where both engines read it the same way. A `-like` pattern is matched without a regular expression, in at most 67,108,864 character steps.
+
+The result of a pattern that is not run is unknown.
+
+## Nesting
+
+`MAX_DEPTH` and `MAX_CALL_DEPTH` are in the VBScript, JavaScript and PowerShell evaluators.
+
+| Constant | Value | What it stops |
+|---|---|---|
+| `MAX_NEST` (`script-eval.js`) | 500 | Nested expressions, calls and statements that would exhaust the browser's stack |
+| `MAX_DEPTH` | 200 | Parentheses and calls nested in the script's text |
+| `MAX_CALL_DEPTH` | 48 in VBScript, 64 in JavaScript and PowerShell | Recursion in the script's own functions |
+| Branches on unknown conditions | 4 deep; 12 in JavaScript for a branch that does more than set variables | Branches inside branches, where each outcome has to be tried |
+
+- What is nested deeper is not followed: its value is unknown.
+- If the browser's stack runs out anyway, only the call it ran out in is unknown.
+
+## PowerShell
+
+| Limit | Value | What it stops |
+|---|---|---|
+| `MAX_ARRAY` (`ps-obfuscation.js`) | 1,048,576 items | A huge range, array, split or pipeline |
+| Byte array | 4 MiB | A huge buffer |
+| Output of a deflate, gzip or AES stream | 4 MiB | A decompression bomb the script builds |
+
+Sizes are checked before anything is built: `*` on a string or an array, `PadLeft`, `[string]::new`, `New-Object byte[]`.
+
+## cmd.exe
+
+The named constants are in `cmd-eval.js`.
+
+| Limit | Value |
+|---|---|
+| Size of one variable | 1 MiB (`SCRIPT_EVAL_MAX_STRING`) |
+| Variables in a file | 4,096 |
+| Nested blocks | 64 |
+| Nested `call` (`MAX_CALL`) | 32 |
+| Nested `setlocal` (`MAX_SETLOCAL`) | 32 |
+| Commands in one logical line (`MAX_LINES`) | 65,536 |
+| Jumps to one label | 1,024 |
+| Layers: each `cmd /c`, and each command piped into `cmd` | 8 (`SCRIPT_EVAL_MAX_LAYERS`) |
+
+PowerShell that a command line starts is evaluated by the PowerShell evaluator, on the same budget.

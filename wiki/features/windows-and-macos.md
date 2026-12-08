@@ -155,4 +155,4 @@ A `.webloc` link shows its target. A `file:` target is `high`; a raw IP address,
 
 ## Limits
 
-The background analysis of the files inside a PKG has [limits](../security/parser-limits.md). A file past one says "not analysed": open it to analyse it.
+The background analysis of the files inside a PKG has [limits](../security/scan-and-tool-limits.md#contents-scan). A file past one says "not analysed": open it to analyse it.
