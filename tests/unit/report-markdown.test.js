@@ -520,3 +520,27 @@ test('"nothing found" is never said over a finding anywhere in the tree, or over
   assert.match(md2, /\*\*Why:\*\* nothing Loupe checks for was found in what it analysed, but not all of it was analysed: the contents scan stopped at its files limit\./);
   assert.deepEqual(nothingFoundProblems(r2, md2), []);
 });
+
+test('a file not analysed counts as flagged: never folded as "none of them flagged", and the first screen says how many and why', () => {
+  // A medium container, many clean files, and two files nested too deep.
+  const clean = { risk: 'low', externalRefs: [], interestingStrings: [] };
+  const items = [];
+  for (let i = 0; i < 60; i++) items.push(member('d/f' + String(i).padStart(3, '0') + '.txt', clean));
+  items.push({ path: 'deep/z0.zip', name: 'z0.zip', size: 500, status: 'skipped', why: 'depth' });
+  items.push({ path: 'deep/a0.txt', name: 'a0.txt', size: 27, status: 'skipped', why: 'depth' });
+  const zip = Object.assign({ risk: 'medium', externalRefs: [pattern('Nested archive(s): z0.zip', 'medium')], interestingStrings: [] }, inner(items));
+  const r = LoupeReport.build({ findings: zip, name: 'mid.zip', size: 40000, format: { id: 'zip' } });
+  for (const reader of ['page', 'tools', 'cli']) {
+    for (const budget of [2000, 3000, 4000, 64000]) {
+      const md = MD.render(r, { reader, budget });
+      const first = md.slice(0, md.indexOf('## What is inside'));
+      assert.match(first, /Not all of it was analysed: 2 files inside were not analysed \(nested too deep\)\./, reader + ' ' + budget);
+      assert.doesNotMatch(md, /none of them flagged/, reader + ' ' + budget);
+      // Each is listed, or counted as not analysed.
+      const listed = (md.match(/\*\*not analysed[^*]*\*\* File `deep\/(z0\.zip|a0\.txt)`/g) || []).length;
+      const counted = /(?:not listed for want of space|artifacts inside) \([^)]*\b(\d+) not analysed\)/.exec(md);
+      assert.equal(listed + (counted ? Number(counted[1]) : 0), 2, reader + ' ' + budget + '\n' + md.slice(md.indexOf('## What is inside'), md.indexOf('## What is inside') + 1500));
+      assert.doesNotMatch(md, /more with nothing above low: [^\n]*deep/);
+    }
+  }
+});

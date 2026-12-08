@@ -60,7 +60,7 @@ const LoupeViews = (() => {
     const items = P.nodeItems(n, e, cls, ctx);
     // A child's text bodies by id, so a reader can go straight to them.
     const kids = n.children.map((c, i) => ({
-      i, c, rank: (onPath.has(c.id) ? 10 : 0) + Math.max(0, ['low', 'medium', 'high', 'critical'].indexOf(c.verdict ? c.verdict.tier : c.severity)),
+      i, c, rank: (onPath.has(c.id) ? 10 : 0) + Math.max(P.flagged(c) ? 1 : 0, ['low', 'medium', 'high', 'critical'].indexOf(c.verdict ? c.verdict.tier : c.severity)),
       line: P.outlineLine(c, 0, idx) + (c.bodies.length ? ' — text: ' + c.bodies.map(b => code(b.id)).join(', ') : ''),
     }));
     const kidsText = kids.length ? '**Inside it** (' + plural(kids.length, 'artifact') + ')\n\n' : '';
