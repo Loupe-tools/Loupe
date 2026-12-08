@@ -98,8 +98,13 @@ const LoupeNodeAnalysis = (() => {
     const hits = [];
     let total = 0;
     let cut = false;
+    // One budget for the whole search, not one per text: past it the
+    // count stops early, well before the server's limit stops the thread.
+    const deadline = Date.now() + 5000;
     for (const t of spec.texts) {
-      const r = byLine ? matchByLine(made.regex, t.text, 5000, 100000) : safeMatchAll(made.regex, t.text, 5000, 100000);
+      const left = deadline - Date.now();
+      if (left <= 0) { cut = true; break; }
+      const r = byLine ? matchByLine(made.regex, t.text, deadline, 100000) : safeMatchAll(made.regex, t.text, left, 100000);
       if (r.timedOut || r.truncated) cut = true;
       let pos = 0;
       let line = 1;
@@ -131,12 +136,14 @@ const LoupeNodeAnalysis = (() => {
 
   // `re` (global, no `m`) over each line of `str` on its own: lines end at
   // CR LF, LF, CR, U+2028 and U+2029 (the `m` flag's line ends). Matches
-  // carry offsets in `str`. Same budget and cap as safeMatchAll, the time
-  // checked every 256 lines and every 256 matches.
-  function matchByLine(re, str, budgetMs, maxMatches) {
+  // carry offsets in `str`. Same cap as safeMatchAll; stops at `deadline`
+  // (a Date.now() time), looked at after every line and every match: a
+  // pattern can take a millisecond or more on each line (`^a*a*a*b` on
+  // lines of `a`), so a look every 256 lines let the search run on to the
+  // server's limit. One slow line cannot be stopped: that limit is there
+  // for it.
+  function matchByLine(re, str, deadline, maxMatches) {
     const matches = [];
-    const start = Date.now();
-    let n = 0;
     let from = 0;
     const len = str.length;
     while (from <= len) {
@@ -156,9 +163,9 @@ const LoupeNodeAnalysis = (() => {
           matches.push(m);
           if (matches.length >= maxMatches) return { matches, truncated: true, timedOut: false };
         }
-        if ((++n & 0xFF) === 0 && Date.now() - start > budgetMs) return { matches, truncated: false, timedOut: true };
+        if (Date.now() > deadline) return { matches, truncated: false, timedOut: true };
       }
-      if ((++n & 0xFF) === 0 && Date.now() - start > budgetMs) return { matches, truncated: false, timedOut: true };
+      if (Date.now() > deadline) return { matches, truncated: false, timedOut: true };
       if (end >= len) break;
       from = end + (str.charCodeAt(end) === 13 && str.charCodeAt(end + 1) === 10 ? 2 : 1);
     }

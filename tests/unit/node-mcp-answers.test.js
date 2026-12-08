@@ -533,6 +533,21 @@ test('loupe_search: a line-anchored pattern on a million blank lines answers in 
   }
 });
 
+test('loupe_search: a line-anchored pattern slow on every line stops at the budget, says so, and the next call is answered', { timeout: 300000 }, async () => {
+  // `^a*a*a*a*b` takes milliseconds on each line of 300 `a`: with the clock
+  // looked at every 256 lines the search ran on for about 16 s, past the
+  // server's 15 s limit. Now it stops at its 5 s budget, after a line.
+  const poly = 'z\n' + ('a'.repeat(300) + '\n').repeat(800);
+  await madeText('loupe_open', 'poly.txt', poly);
+  const t0 = Date.now();
+  const t = await madeText('loupe_search', 'poly.txt', poly, { query: '^a*a*a*a*b', regex: true, in: 'bodies' });
+  const ms = Date.now() - t0;
+  assert.ok(ms < 6000, ms + ' ms');
+  assert.match(t, /: 0 hits\b[^\n]*\(the count stopped early; there may be more\)/);
+  const next = await madeText('loupe_search', 'poly.txt', poly, { query: 'z', in: 'bodies' });
+  assert.match(next, /: 1 hit\b/);
+});
+
 test('loupe_search: a hit\'s line is counted once per text, and a hit a body long costs a snippet', { timeout: 300000 }, async () => {
   // 25,000 lines: hit 20,001 is on line 20,001, wherever the page starts.
   const many = Array.from({ length: 25000 }, (_, i) => 'row ' + i).join('\n') + '\n';
