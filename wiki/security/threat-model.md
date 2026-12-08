@@ -14,7 +14,7 @@ flowchart LR
   preview -. "blocked" .-> net
 ```
 
-The page's Content-Security-Policy (CSP) refuses network requests from the page and its workers. The preview frame has a stricter policy of its own.
+The page's Content-Security-Policy (CSP) lets the page and its workers load nothing from the network and send nothing to it. The preview frame has a stricter policy of its own.
 
 ## What Loupe guarantees
 

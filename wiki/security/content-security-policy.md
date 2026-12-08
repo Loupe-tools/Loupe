@@ -2,11 +2,11 @@
 
 [Loupe wiki](../README.md) › [SECURITY.md](../../SECURITY.md)
 
-Loupe's Content-Security-Policy (CSP) tells the browser what the page may load and run. It allows no network request, so the promise that nothing is uploaded is kept by the browser, not only by Loupe's code. [Threat Model](threat-model.md) has the guarantees that rest on it.
+Loupe's Content-Security-Policy (CSP) tells the browser what the page may load and run. It allows nothing to be loaded from the network or posted to it, so the browser, not only Loupe's code, keeps the promise that nothing is uploaded. [Threat Model](threat-model.md) has the guarantees that rest on it.
 
 ## The policy
 
-The build writes one `<meta http-equiv="Content-Security-Policy">` tag near the top of the page, before any script. It is a single line there. Here it is with a directive per line and the hashes shortened:
+The build writes one `<meta http-equiv="Content-Security-Policy">` tag near the top of the page, before any script. The policy is a single line there. Here it is with a directive per line and the hashes shortened:
 
 ```text
 default-src 'none';
@@ -25,7 +25,7 @@ object-src 'none';
 | Directive | Value | Allows | Refuses |
 |---|---|---|---|
 | `default-src` | `'none'` | Nothing | Every kind of load no other row allows: `fetch`, XHR, WebSocket, fonts, media |
-| `style-src` | `'unsafe-inline'` | The page's own `<style>` block and `style` attributes | A stylesheet from a URL |
+| `style-src` | `'unsafe-inline'` | Inline styles: `<style>` blocks and `style` attributes | A stylesheet from a URL |
 | `script-src` | One `'sha256-…'` per script element | A script whose text has one of those hashes | Every other script: inline handlers, `javascript:` URLs, script files, `eval` |
 | `img-src` | `data: blob:` | Images the page holds itself: icons, pictures inside a document, an opened image file | An image from the network |
 | `frame-src` | `blob:` | A frame that shows a `blob:` URL | A frame from the network |
@@ -37,6 +37,7 @@ object-src 'none';
 - A style may name an image or a font, but loading it is still up to `img-src` and `default-src`.
 - A worker inherits this policy: it cannot reach the network or load a second script.
 - Loupe itself frames no `blob:` URL. Its previews get their content another way, [below](#what-the-sandbox-preview-adds).
+- A link you click is outside the policy, which governs what the page loads and not where you go ([What Loupe does not protect against](threat-model.md#what-loupe-does-not-protect-against)).
 - `frame-ancestors` is not listed. A browser ignores it in a policy that comes from a `<meta>` tag, so only a server's header could set it.
 
 ## How the script hashes are made and checked

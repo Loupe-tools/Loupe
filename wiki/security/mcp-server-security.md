@@ -30,7 +30,8 @@ flowchart LR
 Who holds the program to the first three rows:
 
 - **The program alone, by default.** They rest on what its own code does, which [a build gate and tests](#what-checks-it) check.
-- **Node as well, with the `--permission` arguments** of [the setup](../features/mcp-server.md#set-it-up): it then refuses to read anywhere else, to write, and to start a process. It prints a warning about `--allow-worker` on stderr; the worker is the analysis thread.
+- **Node as well, with the `--permission` arguments** of [the setup](../features/mcp-server.md#set-it-up): it then refuses to read a path anywhere else, to write, and to start a process. It prints a warning about `--allow-worker` on stderr; the worker is the analysis thread.
+- **Node does not check where a link leads.** It follows a link inside a root to a file outside it, so only the program's own check refuses that one.
 - **The system too**, if you run the server as a user that cannot read anything sensitive: that limits what it reads without those arguments.
 
 ## Which files it reads
@@ -87,6 +88,6 @@ What the server does is limit what following such an instruction can do through 
 
 | Check | What it does |
 |---|---|
-| `node-contract` gate (`scripts/build/gates/node_contract.py`) | Fails the build if the server's own code loads any other module, writes, fetches or loads code, or if the page's code is not run with the Node names hidden |
+| `node-contract` gate (`scripts/build/gates/node_contract.py`) | Fails the build if the server's own code loads any other module or names a call the gate lists (writing a file, fetching, loading code), or if the page's code is not run with the Node names hidden |
 | `tests/unit/node-mcp-contract.test.js` | Records every module a full session loads and every socket it opens |
 | `tests/unit/node-mcp-tools.test.js` | Checks the root scoping (`..`, links that lead out, FIFOs, folders, oversized files, NUL) and runs hostile files, with names and contents built to break out, through every tool |

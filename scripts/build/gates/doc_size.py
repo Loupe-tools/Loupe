@@ -73,9 +73,6 @@ WIKI_PENDING: frozenset = frozenset({
     'wiki/dev/testing.md',
     'wiki/dev/workers-and-yara.md',
     'wiki/dev/workspace-and-scratchpad.md',
-    'wiki/security/content-security-policy.md',
-    'wiki/security/mcp-server-security.md',
-    'wiki/security/security-design-decisions.md',
 })
 
 
