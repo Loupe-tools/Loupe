@@ -850,11 +850,11 @@ class PlistRenderer {
         addRow('WatchPaths', watchPaths._items.map(i => i._value || '').join(', '));
       }
 
-      // The environment, up to MAX_TEXT_LINES_SMALL rows as the tree
-      // view; a row says how many more there are.
+      // The environment, up to ENV_LISTED rows; a row says how many more
+      // there are (the tree view below lists them too).
       const envVars = this._getValue(root, 'EnvironmentVariables');
       if (envVars && envVars._type === 'dict') {
-        const max = RENDER_LIMITS.MAX_TEXT_LINES_SMALL;
+        const max = PlistRenderer.ENV_LISTED;
         const entries = envVars._entries;
         for (let i = 0; i < entries.length && i < max; i++) {
           const e = entries[i];
@@ -954,6 +954,11 @@ class PlistRenderer {
   // ══════════════════════════════════════════════════════════════════════════
   //  Tree view node renderer
   // ══════════════════════════════════════════════════════════════════════════
+
+  // The view lists a launch agent's environment (the card's rows, the
+  // warnings about DYLD_ variables) up to this many, with a line for the
+  // rest: each is a row the page lays out, on top of the tree's 10,000.
+  static ENV_LISTED = 1_000;
 
   // A key in the tree is cut as a string value is, at 500 characters.
   static _cutKey(k) { return k.length > 500 ? k.substring(0, 500) + '…' : k; }
@@ -1122,10 +1127,9 @@ class PlistRenderer {
 
     // Environment variable injection: a warning once for each key
     // however many entries name it, those for other DYLD_ keys up to
-    // MAX_TEXT_LINES_SMALL (as the view's other lists), then one that
-    // says how many more there are.
+    // ENV_LISTED, then one that says how many more there are.
     if (envVars && envVars._type === 'dict') {
-      const max = RENDER_LIMITS.MAX_TEXT_LINES_SMALL;
+      const max = PlistRenderer.ENV_LISTED;
       const seen = new Set();
       let listed = 0, more = 0;
       for (const e of envVars._entries) {

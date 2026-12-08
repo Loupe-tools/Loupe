@@ -467,7 +467,6 @@ test('plist: cheap repeats do not spend the budget a launch agent\'s keys need',
 
 test('plist: a key named by many entries is one warning; the view lists the environment and its warnings within its cap', () => {
   const ctx = plistCtx();
-  const L = vm.runInContext('RENDER_LIMITS', ctx);
   const warn = (bytes) => run(ctx, `(() => { const p = new PlistRenderer(); const root = p._parseBinaryPlist(buf, { limits: [], damage: [] });
     const w = p._generateWarnings(root, 'a.plist'); const f = p.analyzeForSecurity(buf.buffer, 'a.plist');
     return { n: w.length, dyld: w.filter(x => /DYLD/.test(x.label)).map(x => x.sev + ' ' + x.label),
@@ -479,10 +478,10 @@ test('plist: a key named by many entries is one warning; the view lists the envi
     'critical DYLD_INSERT_LIBRARIES injection — loads malicious dylib into all processes']);
   assert.equal(same.sig.length, 1);
   assert.deepEqual(same.sig, ['DYLD_INSERT_LIBRARIES Injection 1']);
-  // 30,000 keys: 10,000 warnings, then one that says how many more.
+  // 30,000 keys: 1,000 warnings, then one that says how many more.
   const keys = warn(B.bplistEnv(30_000, 'DYLD_X', true));
-  assert.equal(keys.dyld.length, L.MAX_TEXT_LINES_SMALL + 2);
-  assert.ok(keys.dyld.includes('high … 20,000 more DYLD environment variables (the list shows 10,000)'), keys.dyld.slice(-3).join());
+  assert.equal(keys.dyld.length, ctx.PlistRenderer.ENV_LISTED + 2);
+  assert.ok(keys.dyld.includes('high … 29,000 more DYLD environment variables (the list shows 1,000)'), keys.dyld.slice(-3).join());
   assert.ok(keys.dyld.includes('critical DYLD_INSERT_LIBRARIES injection — loads malicious dylib into all processes'));
   // The analyser rates the key once, however many entries name it.
   const twice = warn(B.bplistEnv(3, 'DYLD_INSERT_LIBRARIES'));

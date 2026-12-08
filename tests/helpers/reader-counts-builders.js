@@ -199,7 +199,8 @@ function bplistCutRepeats(m, k) {
 // a card row and a warning per entry, before the view's caps.
 function bplistEnv(n, key, numbered) {
   const objs = [null, bpAscii('Label'), bpAscii('com.example.agent'), bpAscii('RunAtLoad'), Buffer.from([0x09]),
-    bpAscii('EnvironmentVariables'), null, bpAscii('/tmp/x.dylib'), bpAscii('DYLD_INSERT_LIBRARIES')];
+    bpAscii('EnvironmentVariables'), null, bpAscii('/tmp/x.dylib'), bpAscii('DYLD_INSERT_LIBRARIES'),
+    bpAscii('Program'), bpAscii('/usr/local/bin/agent')];
   const keys = [], vals = [];
   for (let i = 0; i < n; i++) {
     if (numbered || i === 0) { keys.push(objs.length); objs.push(bpAscii(numbered ? key + i : key)); } else keys.push(keys[0]);
@@ -207,7 +208,7 @@ function bplistEnv(n, key, numbered) {
   }
   keys.push(8); vals.push(7);
   objs[6] = bpDict(keys, vals);
-  objs[0] = bpDict([1, 3, 5], [2, 4, 6]);
+  objs[0] = bpDict([1, 3, 5, 9], [2, 4, 6, 10]);
   return bplist(objs);
 }
 // A launch agent whose EnvironmentVariables dict (with

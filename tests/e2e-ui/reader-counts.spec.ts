@@ -115,17 +115,16 @@ test.describe('Hostile files for the readers that count, in the page', () => {
     expect(f.inner!.items[0].status).toBe('done');
   });
 
-  test('e-mail with MIME parts nested 100,000 deep: stops at 32 levels, said', async ({ page }) => {
+  test('e-mail with MIME parts nested 100,000 deep: the walk stops at the characters it scans, said', async ({ page }) => {
     const { gap } = await load(page, B.emlMimeDepth(100_000), 'message.eml');
     expect(gap).toBeLessThan(MAX_GAP_MS);
-    expect(await said(page)).toContain('nest more than 32 levels deep');
+    expect(await said(page)).toContain('the MIME walk stopped at its budget');
   });
 
-  test('e-mail with 100,000 attachments: 2,000 listed, 10,000 parts read in full, said', async ({ page }) => {
+  test('e-mail with 100,000 attachments: 2,000 listed, every one checked, said', async ({ page }) => {
     const { gap } = await load(page, B.emlAttachments(100_000), 'attachments.eml');
     expect(gap).toBeLessThan(MAX_GAP_MS);
-    expect(await said(page)).toContain('attachments are listed up to 2,000; 98,000 more were not listed or analysed');
-    expect(await said(page)).toContain('MIME parts are read in full up to 10,000; 90,000 more were read only for the names of their attachments');
+    expect(await said(page)).toContain('attachments that hold bytes are listed up to 2,000; 98,000 more were not listed or analysed');
   });
 
   test('e-mail with 2,000 attachments before a program: the program still rates it high', async ({ page }) => {
@@ -133,7 +132,25 @@ test.describe('Hostile files for the readers that count, in the page', () => {
     expect(gap).toBeLessThan(MAX_GAP_MS);
     const f = await dumpFindings(page);
     expect(f.verdict!.tier).toBe('high');
-    expect(await said(page)).toContain('1 of them is rated by name');
+    expect(await said(page)).toContain('1 more was not listed or analysed, but each was checked');
+  });
+
+  test('e-mail with 2,000 attachments that hold no bytes before a program: it is listed and opened', async ({ page }) => {
+    const { gap } = await load(page, B.emlEmptyThen(2_000, [B.emlAtt('update.exe', 'MZ')], true), 'empty.eml');
+    expect(gap).toBeLessThan(MAX_GAP_MS);
+    const f = await dumpFindings(page);
+    expect(f.verdict!.tier).toBe('high');
+    expect(f.inner!.items.map((i: any) => i.path)).toEqual(['update.exe']);
+  });
+
+  test('binary plist with 30,000 DYLD_ variables: the card and the warnings stop at 1,000, said', async ({ page }) => {
+    const { gap } = await load(page, B.bplistEnv(30_000, 'DYLD_X', true), 'com.example.agent.plist');
+    expect(gap).toBeLessThan(MAX_GAP_MS);
+    const view = page.locator('#page-container');
+    await expect(view).toContainText('29,001 more not shown (the card shows 1,000; the tree below has them)');
+    await expect(view).toContainText('29,000 more DYLD environment variables (the list shows 1,000)');
+    expect(await page.locator('#page-container .plist-persistence-card tr').count()).toBeLessThanOrEqual(1_010);
+    expect(await page.locator('#page-container .zip-warning').count()).toBeLessThanOrEqual(1_010);
   });
 
   test('binary plist whose 3,000 keys name one 64 KiB data object: a key is its preview, the page does not stall', async ({ page }) => {
@@ -144,7 +161,7 @@ test.describe('Hostile files for the readers that count, in the page', () => {
   });
 
   test('.ppt whose embedded objects inflate to gigabytes: stopped at the cap, said', async ({ page }) => {
-    const { gap } = await load(page, B.pptZlibBomb(5, 40), 'deck.ppt');
+    const { gap } = await load(page, B.pptZlibBomb(5, 40, true), 'deck.ppt');
     expect(gap).toBeLessThan(MAX_GAP_MS);
     expect(await said(page)).toContain('embedded objects of the presentation were not read');
   });
