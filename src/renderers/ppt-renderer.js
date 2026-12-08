@@ -208,7 +208,9 @@ class PptBinaryRenderer {
   // What the walk over the PowerPoint Document stream did not read
   // (OleObjects.pptStorages): a record that runs past the end of the
   // stream (the records after it, text and objects, are not read), and
-  // embedded objects (where the VBA project is kept too) past the counts.
+  // compound files among the embedded objects (where the VBA project is
+  // kept too) past the counts: MAX_OBJECTS of them, PPT_INFLATE_BUDGET
+  // bytes inflated in all.
   // The first is info: the walk reads records one after another, which is
   // not how PowerPoint finds them, and ordinary presentations (unused
   // space after an edit, an atom marked as a container) lead it astray;
@@ -222,9 +224,11 @@ class PptBinaryRenderer {
         `the record at byte ${n(r.cut.at)} claims ${n(r.cut.len)} bytes and the stream ends at byte ${n(r.cut.end)}; the records after it were not read`, 'info');
     }
     const mib = OleObjects.MAX_EMBEDDING_BYTES / (1024 * 1024);
+    const all = OleObjects.PPT_INFLATE_BUDGET / (1024 * 1024);
     const why = [];
-    if (r.over) why.push(`${n(r.over)} ${r.over === 1 ? 'inflates' : 'inflate'} past ${mib} MiB, the cap for one object, or past what is left of the ${2 * mib} MiB all objects share`);
-    if (r.notTried) why.push(`${n(r.notTried)} more ${r.notTried === 1 ? 'was' : 'were'} not read (objects are read up to ${OleObjects.MAX_OBJECTS}, and up to ${2 * mib} MiB inflated in all)`);
+    if (r.over) why.push(`${n(r.over)} ${r.over === 1 ? 'is' : 'are'} larger than ${mib} MiB, the cap for one object, or than what was left of the ${all} MiB all objects may inflate to`);
+    if (r.notRead) why.push(`${n(r.notRead)} more ${r.notRead === 1 ? 'was' : 'were'} not read (up to ${OleObjects.MAX_OBJECTS} are read, ${n(OleObjects.PPT_MAX_INFLATES)} inflated, ${all} MiB inflated in all)`);
+    if (r.notLooked) why.push(`${n(r.notLooked)} compressed ${r.notLooked === 1 ? 'object was' : 'objects were'} not looked at (the walk looks at ${n(OleObjects.PPT_MAX_LOOKS)})`);
     if (why.length) analysisIncomplete(f, 'embedded objects of the presentation were not read', why.join('; '), 'medium');
   }
 

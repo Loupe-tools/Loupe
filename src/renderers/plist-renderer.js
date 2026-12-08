@@ -161,13 +161,16 @@ class PlistRenderer {
    * anything is allocated: an object lies between the header and the
    * offset table, and a count that claims more items than the bytes left
    * there hold is read as far as the bytes go. An object is read once;
-   * reading them all costs at most twice the file (`read`), past which
-   * they overlap and the rest are not read. An object named again by
-   * reference is placed in the tree again (the same JS object), and every
-   * placement is counted: past `len + MAX_ENTRIES` nodes or `8 * len + PLIST_TEXT_CHARS`
-   * characters placed again, a repeat is listed as a stub, so a few
-   * hundred bytes of arrays that each hold the next one twice cannot
-   * spell out 2^30 nodes for the walkers below. The characters are those
+   * reading them all costs at most twice the file (`read`) when they do
+   * not overlap; objects that overlap (indexes that name one place) are
+   * read until the reading has cost PLIST_REPEAT_NODES more, and the
+   * rest are not read. An object named again by reference is placed in
+   * the tree again (the same JS object), and every placement is counted:
+   * past PLIST_REPEAT_NODES nodes or PLIST_REPEAT_CHARS characters placed
+   * again (about a second of the walkers' work, whatever the file's size,
+   * so only input that costs them that much spends it), a repeat is
+   * listed as a stub, so a few hundred bytes of arrays that each hold the
+   * next one twice cannot spell out 2^30 nodes for the walkers below. The characters are those
    * every node writes, whatever its type: a string's text, a number's
    * digits, a date, data's preview, and a dict's keys (a key that is not
    * a string is written as that value is, so data as its preview).
@@ -215,9 +218,9 @@ class PlistRenderer {
     // or characters). Objects that do not overlap cost at most twice the
     // file; past that they overlap, and the rest are not read.
     const st = {
-      read: 0, readMax: 2 * len + 64,
-      repNodes: 0, repNodesMax: len + PARSER_LIMITS.MAX_ENTRIES,
-      repChars: 0, repCharsMax: Math.min(8 * len + PARSER_LIMITS.PLIST_TEXT_CHARS, 64 * 1024 * 1024),
+      read: 0, readMax: 2 * len + 64 + PARSER_LIMITS.PLIST_REPEAT_NODES,
+      repNodes: 0, repNodesMax: PARSER_LIMITS.PLIST_REPEAT_NODES,
+      repChars: 0, repCharsMax: PARSER_LIMITS.PLIST_REPEAT_CHARS,
       repCut: 0, repCutBy: '', deep: 0, overlap: 0, lying: 0, lyingFirst: '', badOffset: 0, short: 0,
       badRef: 0, unknown: 0,
     };
@@ -440,11 +443,11 @@ class PlistRenderer {
     if (st.lying) notes.damage.push(fmt(st.lying) + (st.lying === 1 ? ' object declares' : ' objects declare') + ' more items than the bytes hold, and ' + (st.lying === 1 ? 'was' : 'were') + ' read as far as the bytes go (' + st.lyingFirst + ')');
     if (st.badOffset) notes.damage.push(fmt(st.badOffset) + (st.badOffset === 1 ? ' reference names an object' : ' references name objects') + ' outside the bytes that hold objects');
     if (st.short) notes.damage.push(fmt(st.short) + (st.short === 1 ? ' object runs' : ' objects run') + ' past the bytes that hold objects');
-    if (st.overlap) notes.damage.push('its objects overlap: they spell out more than twice the file, and ' + fmt(st.overlap) + ' were not read');
+    if (st.overlap) notes.damage.push('its objects overlap: reading them came to ' + fmt(st.readMax) + ' items (twice the file and ' + fmt(PARSER_LIMITS.PLIST_REPEAT_NODES) + ' more), and ' + fmt(st.overlap) + ' were not read');
     if (st.deep) notes.limits.push(fmt(st.deep) + (st.deep === 1 ? ' object nested' : ' objects nested') + ' deeper than ' + MAX_DEPTH + ' levels ' + (st.deep === 1 ? 'was' : 'were') + ' not read');
     if (st.repCut) {
       const cap = st.repCutBy === 'nodes'
-        ? fmt(st.repNodesMax) + ' nodes (the file\'s size in bytes and ' + fmt(PARSER_LIMITS.MAX_ENTRIES) + ' more)'
+        ? fmt(st.repNodesMax) + ' nodes'
         : fmt(st.repCharsMax) + ' characters of text';
       notes.limits.push('an object named again by reference is listed again each time, until the repeats add ' + cap + '; ' + fmt(st.repCut) + ' more ' + (st.repCut === 1 ? 'reference was' : 'references were') + ' not listed');
     }
@@ -847,11 +850,19 @@ class PlistRenderer {
         addRow('WatchPaths', watchPaths._items.map(i => i._value || '').join(', '));
       }
 
+      // The environment, up to MAX_TEXT_LINES_SMALL rows as the tree
+      // view; a row says how many more there are.
       const envVars = this._getValue(root, 'EnvironmentVariables');
       if (envVars && envVars._type === 'dict') {
-        for (const e of envVars._entries) {
+        const max = RENDER_LIMITS.MAX_TEXT_LINES_SMALL;
+        const entries = envVars._entries;
+        for (let i = 0; i < entries.length && i < max; i++) {
+          const e = entries[i];
           const isDyld = e.key.startsWith('DYLD_');
-          addRow('Env: ' + e.key, e.value._value || '', isDyld ? '#f44' : null);
+          addRow('Env: ' + PlistRenderer._cutKey(e.key), e.value._value || '', isDyld ? '#f44' : null);
+        }
+        if (entries.length > max) {
+          addRow('Env', `… ${(entries.length - max).toLocaleString('en-US')} more not shown (the card shows ${max.toLocaleString('en-US')}; the tree below has them)`);
         }
       }
 
@@ -1109,15 +1120,24 @@ class PlistRenderer {
       warnings.push({ sev: 'medium', label: 'Short StartInterval (' + interval._value + 's) — may indicate C2 beacon interval' });
     }
 
-    // Environment variable injection
+    // Environment variable injection: a warning once for each key
+    // however many entries name it, those for other DYLD_ keys up to
+    // MAX_TEXT_LINES_SMALL (as the view's other lists), then one that
+    // says how many more there are.
     if (envVars && envVars._type === 'dict') {
+      const max = RENDER_LIMITS.MAX_TEXT_LINES_SMALL;
+      const seen = new Set();
+      let listed = 0, more = 0;
       for (const e of envVars._entries) {
+        if (!e.key.startsWith('DYLD_') || seen.has(e.key)) continue;
+        seen.add(e.key);
         if (e.key === 'DYLD_INSERT_LIBRARIES') {
           warnings.push({ sev: 'critical', label: 'DYLD_INSERT_LIBRARIES injection — loads malicious dylib into all processes' });
-        } else if (e.key.startsWith('DYLD_')) {
-          warnings.push({ sev: 'high', label: 'DYLD environment variable: ' + e.key + ' — potential library hijacking' });
-        }
+        } else if (listed++ < max) {
+          warnings.push({ sev: 'high', label: 'DYLD environment variable: ' + PlistRenderer._cutKey(e.key) + ' — potential library hijacking' });
+        } else more++;
       }
+      if (more) warnings.push({ sev: 'high', label: `… ${more.toLocaleString('en-US')} more DYLD environment variables (the list shows ${max.toLocaleString('en-US')})` });
     }
 
     // Suspicious paths in any string values
@@ -1329,20 +1349,21 @@ class PlistRenderer {
 
     // ── DYLD injection check ─────────────────────────────────────────────
     const envVars = this._getValue(root, 'EnvironmentVariables');
+    // Once, however many entries name the key (the first is the sample).
     if (envVars && envVars._type === 'dict') {
-      for (const e of envVars._entries) {
-        if (e.key === 'DYLD_INSERT_LIBRARIES') {
-          findings.signatureMatches.push({
-            label: 'DYLD_INSERT_LIBRARIES Injection',
-            description: 'Injects a dynamic library into all child processes — classic macOS code injection technique',
-            mitre: 'T1574.006',
-            severity: 'critical',
-            count: 1,
-            sample: e.key + '=' + (e.value._value || '').substring(0, 100),
-            highlight: 'DYLD_INSERT_LIBRARIES',
-          });
-          criticalCount++;
-        }
+      const named = envVars._entries.filter(e => e.key === 'DYLD_INSERT_LIBRARIES');
+      if (named.length) {
+        const e = named[0];
+        findings.signatureMatches.push({
+          label: 'DYLD_INSERT_LIBRARIES Injection',
+          description: 'Injects a dynamic library into all child processes — classic macOS code injection technique',
+          mitre: 'T1574.006',
+          severity: 'critical',
+          count: named.length,
+          sample: e.key + '=' + (e.value._value || '').substring(0, 100),
+          highlight: 'DYLD_INSERT_LIBRARIES',
+        });
+        criticalCount++;
       }
     }
 

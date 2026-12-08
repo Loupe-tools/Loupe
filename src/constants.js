@@ -281,12 +281,19 @@ const PARSER_LIMITS = Object.freeze({
   AUTOIT_MAX_MEMBERS:              2_000,
 
   // ── E-mail (src/renderers/eml-renderer.js) ──────────────────
-  //   EML_MAX_MEMBERS    attachments listed (files inside for the
-  //                      contents scan, which analyses at most
-  //                      INNER_MAX_FILES, and rows of the view); past it
-  //                      the rest are counted and the findings say how
-  //                      many.
+  //   EML_MAX_MEMBERS    attachments that hold bytes listed (files
+  //                      inside for the contents scan, which analyses
+  //                      at most INNER_MAX_FILES, and rows of the view),
+  //                      and as many with no bytes (rows of the view);
+  //                      past it the rest are counted and the findings
+  //                      say how many. Each is checked all the same.
+  //   EML_SCAN_CHARS     characters the MIME walk scans (each level of
+  //                      nesting scans its part again), or four times
+  //                      the message when that is more: about a second
+  //                      of work in the page. A body past it is not
+  //                      opened, and the findings say so.
   EML_MAX_MEMBERS:                 2_000,
+  EML_SCAN_CHARS:                  256 * 1024 * 1024,
 
   // ── Registry files (src/renderers/reg-renderer.js) ──────────
   //   REG_MAX_LISTED     keys, values, deletions and warnings about one
@@ -301,6 +308,15 @@ const PARSER_LIMITS = Object.freeze({
   //                      object named again by reference adds, past
   //                      8 per byte of the file.
   PLIST_TEXT_CHARS:                4 * 1024 * 1024,
+  //   PLIST_REPEAT_NODES the nodes, and PLIST_REPEAT_CHARS the characters
+  //   PLIST_REPEAT_CHARS of text, that objects named again by reference
+  //                      add to a binary property list's tree (each is
+  //                      walked again by the analysis and the views):
+  //                      about a second of that work, whatever the
+  //                      file's size, so only input that costs as much
+  //                      work spends them.
+  PLIST_REPEAT_NODES:              4 * 1024 * 1024,
+  PLIST_REPEAT_CHARS:              32 * 1024 * 1024,
 
   // ── What an executable carries (src/exe-contents.js) ─────
   // A PE / ELF / Mach-O lists the files it carries for the contents
