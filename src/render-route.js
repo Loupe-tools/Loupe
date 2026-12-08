@@ -412,39 +412,88 @@ const RenderRoute = {
    * The character in a name that makes it read differently on screen
    * from what it is, as its code point, or null. An override (U+202E,
    * U+202D) always does (`invoice<U+202E>fdp.exe` shows as
-   * `invoiceexe.pdf`); a right-to-left embedding or isolate (U+202B,
-   * U+2067) does when at least two characters that are not right-to-left
-   * letters follow it inside it (they are shown reversed). Marks and
-   * terminators (U+200E, U+200F, U+061C, U+202C, U+2069), and a
-   * left-to-right or first-strong isolate or embedding around text
-   * (U+202A, U+2066, U+2068: chat exports and other apps write them
-   * around names), change nothing a reader would take for another name.
-   * One pass, a stack of the openers in force.
+   * `invoiceexe.pdf`). A right-to-left embedding or isolate (U+202B,
+   * U+2067), or a first-strong isolate (U+2068) whose first strong
+   * character is right-to-left (a letter, U+200F or U+061C), does when
+   * what it encloses holds two or more runs of left-to-right characters
+   * with something else between them: only then can their order on
+   * screen differ from their order in the name (`exe.pdf` inside one can
+   * show as `pdf.exe`). Right-to-left letters, punctuation and blanks
+   * alone, or a single run, move nothing: writing tools wrap right-to-left
+   * names (`<U+2067>تقرير 2024<U+2069>`) in exactly these pairs.
+   *
+   * A run is left-to-right letters and digits: digits move as letters do
+   * (`<U+2067> 001.scr<U+2069>` shows as `scr.001`), and one `.,/:+-`
+   * between two digits stays inside a number's run (`2024-01-05`, `v2.5`).
+   * Combining marks and invisible joiners change nothing; anything else
+   * (a dot, a blank, a right-to-left letter, a direction control) ends a
+   * run. This is a bound, not a display engine: two runs may still show
+   * in order (a neutral between two left-to-right runs takes their
+   * direction), but one run or none never moves. Marks, terminators and
+   * left-to-right isolates or embeddings change nothing a reader would
+   * take for another name.
+   *
+   * One pass over the code points. Openers and closers pair as the
+   * Unicode bidirectional algorithm pairs them: U+202C closes only an
+   * embedding on top, U+2069 closes the innermost isolate and what is
+   * open inside it, a line or paragraph break closes everything.
    */
   _nameDisplaced(name) {
     const s = String(name || '');
-    const stack = [];
-    let rtlOpener = 0;
-    let moved = 0;
+    const stack = [];        // openers in force; a first-strong isolate becomes 0x2066 / 0x2067 once decided
+    const isolates = [];     // indexes in `stack` of the isolates in force
+    let base = -1;           // index in `stack` of the outermost right-to-left opener in force
+    let opener = 0;          // what it was written as
+    let runs = 0;            // runs of left-to-right characters inside it
+    let run = 0;             // 0 none, 1 in a run, 2 in a run that ends in a digit, 3 after a digit and one separator
+    const ISO = (c) => c === 0x2066 || c === 0x2067 || c === 0x2068;
     for (let i = 0; i < s.length; i++) {
-      const c = s.charCodeAt(i);
+      const c = s.codePointAt(i);
+      if (c > 0xFFFF) i++;
       if (c === 0x202E || c === 0x202D) return c;
-      if (c === 0x202B || c === 0x2067) { stack.push(c); rtlOpener = c; moved = 0; continue; }
-      if (c === 0x202A || c === 0x2066 || c === 0x2068) { stack.push(c); continue; }
-      if (c === 0x202C || c === 0x2069) {
-        stack.pop();
-        const top = stack.length ? stack[stack.length - 1] : 0;
-        rtlOpener = top === 0x202B || top === 0x2067 ? top : 0;
-        moved = 0;
+      if (c === 0x202A || c === 0x202B || ISO(c)) {
+        if (ISO(c)) isolates.push(stack.length);
+        stack.push(c);
+        if (base < 0 && (c === 0x202B || c === 0x2067)) { base = stack.length - 1; opener = c; runs = 0; }
+        run = 0;
         continue;
       }
-      if (!rtlOpener || stack[stack.length - 1] !== rtlOpener) continue;
-      // Right-to-left letters (Hebrew, Arabic, Syriac, Thaana, NKo, …,
-      // and their presentation forms) read the same inside it; blanks
-      // and marks are not seen.
-      const rtl = (c >= 0x0590 && c <= 0x08FF) || (c >= 0xFB1D && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFF);
-      if (rtl || c === 0x20 || c === 0x200E || c === 0x200F || c === 0x061C) continue;
-      if (++moved >= 2) return rtlOpener;
+      if (c === 0x202C || c === 0x2069 || c === 0x0A || c === 0x0D || c === 0x85 || c === 0x2029 || (c >= 0x1C && c <= 0x1E)) {
+        if (c === 0x202C) {
+          if (stack.length && !ISO(stack[stack.length - 1])) stack.pop();
+        } else if (c === 0x2069) {
+          if (isolates.length) stack.length = isolates.pop();
+        } else { stack.length = 0; isolates.length = 0; }
+        if (base >= stack.length) { base = -1; opener = 0; }
+        run = 0;
+        continue;
+      }
+      const rtl = (c >= 0x0590 && c <= 0x08FF) || (c >= 0xFB1D && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFE)
+        || (c >= 0x10800 && c <= 0x10FFF) || (c >= 0x1E800 && c <= 0x1EFFF);
+      const strongR = rtl ? /\p{L}/u.test(String.fromCodePoint(c)) || c === 0x061C : c === 0x200F;
+      const digit = !rtl && (c < 0x80 ? c >= 0x30 && c <= 0x39 : /\p{Nd}/u.test(String.fromCodePoint(c)));
+      const letter = !rtl && !digit && (c < 0x80 ? (c | 0x20) >= 0x61 && (c | 0x20) <= 0x7A : /[\p{L}\p{Nl}]/u.test(String.fromCodePoint(c)));
+      // A first-strong isolate takes the direction of its first strong
+      // character outside the isolates inside it.
+      const fsi = isolates.length ? isolates[isolates.length - 1] : -1;
+      if (fsi >= 0 && stack[fsi] === 0x2068 && (strongR || letter || c === 0x200E)) {
+        stack[fsi] = strongR ? 0x2067 : 0x2066;
+        if (strongR && base < 0) { base = fsi; opener = 0x2068; runs = 0; run = 0; }
+      }
+      if (base < 0) continue;
+      if (c === 0x200E || c === 0x200B || c === 0x200C || c === 0x200D || c === 0xAD || c === 0xFEFF
+        || (c >= 0x2060 && c <= 0x2064) || (c >= 0x80 && /\p{M}/u.test(String.fromCodePoint(c)))) continue;
+      if (letter || digit) {
+        if (run === 0) { if (++runs >= 2) return opener; }
+        run = digit ? 2 : 1;
+      } else if (run === 2 && (c === 0x2E || c === 0x2C || c === 0x2F || c === 0x3A || c === 0x2B || c === 0x2D)) {
+        run = 3;
+        // A separator joins only when a digit follows it.
+        const n = s.codePointAt(i + 1);
+        if (!(n >= 0x30 && n <= 0x39)) run = 0;
+      } else {
+        run = 0;
+      }
     }
     return null;
   },

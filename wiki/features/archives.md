@@ -84,7 +84,7 @@ An encrypted archive is `high` in each case below.
 
 In a RAR whose headers are readable, an encrypted entry is listed and stays locked.
 
-An encrypted ZIP's names are read in UTF-8 when the entry says so or its bytes are UTF-8, up to 10,000 with the rest counted; a name that reads differently on screen (a right-to-left override) is a high finding.
+An encrypted ZIP's names are read in UTF-8 when the entry says so or its bytes are UTF-8, up to 10,000 with the rest counted; a name whose direction controls make it read differently on screen is a high finding.
 
 ## Format by format
 

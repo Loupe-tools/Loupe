@@ -438,16 +438,46 @@ test('RenderRoute._nameDisplaced: what can make a name read differently, and wha
   // Overrides, always.
   assert.equal(d('invoice\u202Efdp.exe'), 0x202E);
   assert.equal(d('a\u202Dbc.txt'), 0x202D);
-  // A right-to-left embedding or isolate with text it reverses.
+  // A right-to-left embedding or isolate around two or more runs of
+  // left-to-right characters. The rule is a bound, not a display engine:
+  // `report<U+2067>fdp.exe<U+2069>` happens to show unchanged (the dot
+  // between two left-to-right runs takes their direction), and is flagged
+  // all the same, as `invoice<U+2067>exe.pdf<U+2069>` shows as `pdf.exe`.
   assert.equal(d('report\u2067fdp.exe\u2069'), 0x2067);
   assert.equal(d('x\u202Bcod.scr'), 0x202B);
+  for (const n of ['invoice\u2067exe.pdf\u2069', 'invoice\u202Bexe.pdf\u202C', 'a\u2067exe pdf\u2069',
+    'a\u2067exe\u05D0pdf\u2069', 'a\u2067exe\u200Fpdf\u2069', 'a\u2067exe1.pdf\u2069',
+    // Digits move as letters do: shown as `scr.001`, `2025 2024`.
+    'photo\u2067 001.scr\u2069', 'x\u2067 2024 2025\u2069', 'x\u2067 2024 (1)\u2069',
+    // A nested isolate or a closer that closes nothing does not end it.
+    'a\u2067exe\u2066.\u2069pdf\u2069', 'x\u2067exe\u202C.pdf', 'x\u202Bexe\u2069.pdf\u202C']) {
+    assert.equal(d(n), n.includes('\u202B') ? 0x202B : 0x2067, JSON.stringify(n));
+  }
+  // A first-strong isolate whose first strong character is right-to-left
+  // (a letter or U+200F; the first strong is looked for outside the
+  // isolates inside it).
+  assert.equal(d('x\u2068\u05D0 exe.pdf\u2069'), 0x2068);
+  assert.equal(d('x\u2068\u200Fexe.pdf\u2069'), 0x2068);
+  assert.equal(d('x\u2068 1 \u202A\u05D0\u202Cexe.pdf\u2069'), 0x2068);
+  assert.equal(d('x\u2068\u2066\u05D0\u2069exe.pdf\u2069'), null);
+  assert.equal(d('x\u2068exe.pdf\u2069'), null);
   // Isolates and marks around text an app wrote: nothing.
   for (const n of ['WhatsApp Chat - \u2068John Smith\u2069.txt', 'plain\u202C.txt', 'report\u2068final\u2069.pdf.txt',
     'a\u2066b\u2069.txt', 'a\u202Ab\u202C.txt', 'x\u200Ey\u200F.txt', 'x\u061C.txt', 'lone\u2069.txt',
     // Right-to-left text in an isolate reads the same; one character cannot move.
     'chat \u2067\u05E9\u05DC\u05D5\u05DD\u2069.txt', '\u2067a\u2069.txt',
     // Arabic and Hebrew names.
-    '\u0641\u0627\u062A\u0648\u0631\u0629.pdf', '\u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05EA.docx']) {
+    '\u0641\u0627\u062A\u0648\u0631\u0629.pdf', '\u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05EA.docx',
+    // Right-to-left names in the pairs writing tools wrap them in: they
+    // show as the name does without them (checked with libfribidi).
+    '\u202B\u062A\u0642\u0631\u064A\u0631 2024\u202C.docx', '\u2067\u062A\u0642\u0631\u064A\u0631 2024\u2069.pdf',
+    '\u202B\u0645\u0644\u0641.pdf\u202C', '\u2067\u05D3\u05D5\u05D7 2024-01-05\u2069.pdf',
+    '\u2067\u05D3\u05D5\u05D7 \u05E9\u05E0\u05EA\u05D9 2024\u2069.xlsx', 'x\u2067\u05D3\u05D5\u05D7 v2.5\u2069.txt',
+    '\u2068\u05D3\u05D5\u05D7 2024\u2069.docx', '\u2067\u0641\u0627\u062A\u0648\u0631\u0629 \u0661\u0662\u2069.pdf',
+    // Punctuation, digits alone, a single run, combining marks and joiners.
+    'a\u2067 - (2024)\u2069.txt', 'a\u2067caf\u0065\u0301\u200D\u2069.txt', 'a\u2067.exe\u2069',
+    // A line break closes every opener.
+    'a\u2067exe\npdf.txt']) {
     assert.equal(d(n), null, JSON.stringify(n));
   }
   // An isolate closed before the text: nothing.
@@ -456,7 +486,11 @@ test('RenderRoute._nameDisplaced: what can make a name read differently, and wha
   const t0 = Date.now();
   assert.equal(d('\u2067\u2069'.repeat(50000) + '.txt'), null);
   assert.equal(d('\u2068'.repeat(100000) + 'ab'), null);
-  assert.equal(d('\u2067'.repeat(100000) + 'ab'), 0x2067);
+  assert.equal(d('\u2067'.repeat(100000) + 'ab'), null);
+  assert.equal(d('\u2067'.repeat(100000) + 'a.b'), 0x2067);
+  assert.equal(d('\u2068'.repeat(100000) + '\u05D0 a.b'), 0x2068);
+  assert.equal(d('\u202B'.repeat(50000) + '\u2069'.repeat(50000) + '\u202C'.repeat(49999) + 'a.b'), 0x202B);
+  assert.equal(d('\u2067' + '\u00E9\u0300 '.repeat(100000)), 0x2067);
   assert.ok(Date.now() - t0 < 1000);
   // Through _applyName: no finding for an isolate around a name.
   const f = { risk: 'low', externalRefs: [], interestingStrings: [] };
