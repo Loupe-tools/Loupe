@@ -453,6 +453,25 @@ const ExeContents = (() => {
     const out = { cuts: [], stuffed: [], headers: [], unsigned: [], raw: [], past: [], capped: 0, doubtCapped: 0 };
     const dd = pe && Array.isArray(pe.dataDirectories) ? pe.dataDirectories[4] : null;
     if (!dd || !(dd.rva > 0) || !(dd.size > 0)) return out;
+    // A directory the PE analyser does not take for a certificate table
+    // (PeRenderer._certTableAt) is none here either, and its bytes are
+    // listed as what lies there, when it points before the end of the
+    // sections' raw data or past the file's end, or at bytes whose first
+    // eight do not read as a WIN_CERTIFICATE header. A first entry that
+    // reads as one and holds no signature (a shell, an X509 entry) is
+    // still an entry: what it holds is listed from its own first byte.
+    if (typeof PeRenderer !== 'undefined' && PeRenderer.prototype._certTableAt) {
+      const P = PeRenderer.prototype;
+      const oStart = P._computeOverlayStart(pe);
+      const at = P._certTableAt(pe, bytes, oStart);
+      if (!at) return out;
+      if (at.bad) {
+        const s0 = dd.rva >>> 0;
+        if (s0 < oStart || s0 + (dd.size >>> 0) > bytes.length || s0 + 8 > bytes.length) return out;
+        const len0 = u32le(bytes, s0), rev0 = u16le(bytes, s0 + 4), type0 = u16le(bytes, s0 + 6);
+        if (!((rev0 === 0x0100 || rev0 === 0x0200) && type0 >= 1 && type0 <= 4 && len0 >= 8 && len0 <= (dd.size >>> 0))) return out;
+      }
+    }
     const start = dd.rva >>> 0;
     const limit = Math.min(bytes.length, start + (dd.size >>> 0));
     const read = Array.isArray(pe.certificates) && pe.certificates.length > 0;
