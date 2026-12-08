@@ -10,7 +10,9 @@
 // analyser, YARA, the decoder pass, the indicator sweep, the contents scan
 // over what the file holds, and `LoupeReport.build`. This file adds what
 // only this environment knows: what it could not check (CAPS), written into
-// the report's `unavailable`.
+// the report's `unavailable`. Beside the analysis, two jobs for the tools:
+// `search` (a pattern over texts) and `rows` (loupe_rows: the rows of a log
+// or table through the Timeline's own parse and query language).
 // ════════════════════════════════════════════════════════════════════════════
 
 const LoupeNodeAnalysis = (() => {
@@ -294,15 +296,23 @@ const LoupeNodeAnalysis = (() => {
     return caps;
   }
 
-  // A column named by the caller: exact, then in any case (as the query
-  // language resolves one). -1 when none.
-  function colIndex(columns, want) {
-    const w = String(want);
-    let i = columns.indexOf(w);
-    if (i >= 0) return i;
-    const lc = w.trim().toLowerCase();
-    i = columns.findIndex(c => String(c).toLowerCase() === lc);
-    return i;
+  // Columns by name, for the names a caller gives: exact, then in any case
+  // (as the query language resolves one); the first of equal names. Built
+  // once, so a thousand names against a wide table cost a lookup each.
+  function columnIndex(columns) {
+    const exact = new Map();
+    const lower = new Map();
+    columns.forEach((c, i) => {
+      if (!exact.has(c)) exact.set(c, i);
+      const lc = c.toLowerCase();
+      if (!lower.has(lc)) lower.set(lc, i);
+    });
+    return (want) => {
+      const w = String(want);
+      if (exact.has(w)) return exact.get(w);
+      const lc = w.trim().toLowerCase();
+      return lower.has(lc) ? lower.get(lc) : -1;
+    };
   }
 
   // The time of every row (ms since 1970, or the number of a numeric
@@ -382,8 +392,9 @@ const LoupeNodeAnalysis = (() => {
 
     // Names the caller gave, as column indices.
     const unknown = [];
+    const colIndex = columnIndex(columns);
     const named = (list, what) => list.map((w) => {
-      const i = colIndex(columns, w);
+      const i = colIndex(w);
       if (i < 0 && unknown.length < 20) unknown.push({ what, name: String(w).slice(0, NAME_CHARS) });
       return i;
     });
@@ -407,9 +418,11 @@ const LoupeNodeAnalysis = (() => {
       // besides its columns; all of them share maxChars: each short one
       // whole, the long ones an equal share of what is left.
       const vals = [];
-      for (let c = 0; c < columns.length && c < NAMES; c++) vals.push({ c, v: store.getCell(r, c) });
+      // The columns named, else all of them (at most NAMES).
+      const cols = (shown || columns.map((_, i) => i)).slice(0, NAMES);
+      for (const c of cols) vals.push({ c, v: store.getCell(r, c) });
       const ev = events && events[r];
-      if (ev && typeof ev === 'object' && vals.length === columns.length) {
+      if (ev && typeof ev === 'object' && !shown && vals.length === columns.length) {
         const skip = new Set(['timestamp', 'eventId', 'level', 'provider', 'channel', 'computer', 'eventData', 'rawRecord']);
         for (const k of Object.keys(ev)) {
           if (skip.has(k) || vals.length >= columns.length + 32) continue;
@@ -423,7 +436,7 @@ const LoupeNodeAnalysis = (() => {
       const more = [];
       vals.forEach((x, i) => {
         const cell = cellOf(x.v, Math.max(caps[i], Math.min(x.v.length, 20)));
-        if (x.k === undefined) cells.push(Object.assign({ c: x.c }, cell));
+        if (x.k === undefined) cells.push(Object.assign({ c: x.c, name: cellOf(columns[x.c], NAME_CHARS) }, cell));
         else more.push(Object.assign({ k: x.k }, cell));
       });
       out.row.cells = cells;

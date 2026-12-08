@@ -22,7 +22,11 @@
 //             memory: once it has grown by more than `memoryMb` since the
 //             job started, the analysis thread is terminated.
 //   • crash:  anything that ends the thread fails that request only. The
-//             next request starts a fresh thread.
+//             next request starts a fresh thread. A thread that was
+//             stopped can take a while to end (a large heap to free): its
+//             end fails its own jobs only, never the next one's.
+// A search (`searchMs`) and the rows of a log or table (`rowsMs`, the
+// parse and the query together) have time limits of their own.
 // Inside the thread PARSER_LIMITS still apply as in the page.
 //
 // Cache: reports by real path, at most `cacheEntries` and `cacheBytes`

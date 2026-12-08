@@ -13,6 +13,8 @@
 //   loupe_indicators  indicators of the file or a subtree, de-duplicated
 //   loupe_search      where a string or pattern occurs (ids and offsets)
 //   loupe_summary     the whole Summary, within a budget
+//   loupe_rows        the rows of a log or table: the Timeline's parsers
+//                     and query language, the file read again each call
 //
 // Every result is Markdown, bounded (a default size, a parameter to ask for
 // more, and a line saying what was left out and how to get it), the same
@@ -835,8 +837,8 @@ const LoupeTools = (() => {
               + 'it for descending. The time column sorts as time, a column whose cells are all numbers as numbers, any other '
               + 'as text. Without it, file order.' },
             row: Object.defineProperty({ type: 'integer', description: 'One row whole by its number (the # column; from 0, '
-              + 'in file order): every cell, and for an event log what the event holds besides. Takes no query, count_by or '
-              + 'sort. From 0 to ' + fmtInt(ROW_MAX) + '; a value outside is taken as the nearest.' }, 'range', { value: [0, ROW_MAX], enumerable: false }),
+              + 'in file order): every cell (or those columns names), and for an event log what the event holds besides. Takes '
+              + 'no query, count_by or sort. From 0 to ' + fmtInt(ROW_MAX) + '; a value outside is taken as the nearest.' }, 'range', { value: [0, ROW_MAX], enumerable: false }),
             offset: INT(0, OFFSET_MAX, 0, 'Skip this many rows (or values of count_by).'),
             limit: INT(1, 500, 20, 'At most this many rows (or values of count_by).'),
             max_chars: INT(2000, 200000, 12000, 'Size of the answer in characters; rows past it are left out (and counted).'),
@@ -951,7 +953,7 @@ const LoupeTools = (() => {
             // The cells come cut to their share of max_chars
             // (src/node/analyse.js); each is shown as it came, unless its
             // hidden characters (each shown as eight) make it longer.
-            const items = r.row.cells.map(c => ({ label: c.c < r.columns.length ? cellText(r.columns[c.c], 80) : 'column ' + num(c.c + 1), x: c }));
+            const items = r.row.cells.map(c => ({ label: cellText(c.name, 80), x: c }));
             for (const ev of r.row.event || []) items.push({ label: plain(ev.k, 60), x: ev, event: true });
             let room = max - out[0].length - 400;
             let shown = 0;
@@ -972,9 +974,9 @@ const LoupeTools = (() => {
               room -= lead.length + v.length + 1;
               if (!it.event) shown++;
             }
-            const more = r.colCount - shown;
+            const more = (spec.columns ? Math.min(spec.columns.length, r.colCount) : r.colCount) - shown;
             const left = [];
-            if (more) left.push(P.plural(more, 'more cell') + ': call again with a larger max_chars');
+            if (more) left.push(P.plural(more, 'more cell') + ': call again with a larger max_chars, or name the cells to show with columns');
             if (cut) left.push(P.plural(cut, 'cell') + ' cut to fit (its length is shown): call again with a larger max_chars');
             if (left.length) out.push('', '**Left out:** ' + left.join('; ') + '.');
             return out.join('\n') + '\n';
@@ -1004,7 +1006,7 @@ const LoupeTools = (() => {
           const top = [pre + what];
           if (!query) {
             if (r.time) top.push('The ' + timeCol + ' runs ' + span + '.');
-            top.push('**Columns:** ' + names(Math.floor(max / 4)) + '.');
+            if (!r.sorted && !spec.columns) top.push('**Columns:** ' + names(Math.floor(max / 4)) + '.');
           } else {
             top.push('**Query** ' + code(query, { max: 400 }) + ': ' + num(r.matched) + ' of ' + P.plural(r.rowCount, 'row') + (r.matched === 1 ? ' matches' : ' match')
               + (r.time && r.matched ? '; by the ' + timeCol + ', ' + span : '') + '.');

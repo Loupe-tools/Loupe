@@ -29,7 +29,7 @@ flowchart TD
 | `views.js` | Server | One piece of a report as Markdown, written with the Summary's helpers |
 | `host-files.js` | Server | `LoupeFiles`: the `--root` check, and the only code that reads a file |
 | `host-analyser.js` | Server | `LoupeAnalyser`: starts the analysis thread, bounds its time and memory, keeps the report cache |
-| `analyse.js` | Analysis | Calls `App._analyseFile`; `CAPS` lists what this build cannot check |
+| `analyse.js` | Analysis | Calls `App._analyseFile`; `CAPS` lists what this build cannot check; `rows` is `loupe_rows`'s job |
 | `realm.js` | Analysis | The browser shims: `window`, `document`, an in-memory `localStorage`, `Worker`, `Blob`, `Image`, a canvas |
 | `dom.js` | Analysis | The DOM shim: a small XML and HTML DOM with `DOMParser` and selectors |
 | `png.js` | Analysis | The PNG decoder of the `Image` shim, which loads no other format |
@@ -51,6 +51,20 @@ The bounds are on [How an analysis is bounded](../security/mcp-server-security.m
 10. **The page's code and the libraries never see Node.** They run with `require`, `process`, `module`, `Buffer` and `global` hidden, so pdf.js and JSZip take their browser paths. The same gate fails when a part stops hiding them or the server passes them in.
 
 [What checks it](../security/mcp-server-security.md#what-checks-it) lists the tests behind rules 8 to 10.
+
+## The rows job
+
+`loupe_rows` asks the analysis thread for the rows of one file, with no report and no view:
+
+1. **Which kind** the bytes are: `App._timelineResolve` and `_timelineWorkerOpts` (`src/app/timeline/timeline-router.js`), the page's own routing.
+2. **The parse:** `WorkerManager.runTimeline` into a `RowStoreBuilder`, as the Timeline does.
+3. **The query:** `_tlTokenize`, `_tlParseQuery` and `_tlCompileAst` over the store; the time column and its cells as the view reads them.
+4. **The reply:** only what the answer needs, cut to `max_chars` in the thread.
+
+- **Nothing is kept between calls.** A 66 MB table parses in under a second.
+- **The job has its own time limit**, `rowsMs` (30 s), and the thread's memory bound.
+- **`is:sus` and `is:detection` are refused.** They read the view's marks, which are not built here.
+- **`loupe_open` asks the same routing** (without unwrapping CloudTrail) and says a file has rows beside the report, never in it.
 
 ## How it is built
 

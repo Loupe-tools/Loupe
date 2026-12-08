@@ -10,6 +10,7 @@ flowchart LR
   O -- "an id" --> R["loupe_artifact<br/>one artifact"]
   O --> I["loupe_indicators<br/>what to block"]
   O --> S["loupe_search<br/>where a string is"]
+  A -- "a log or table" --> W["loupe_rows<br/>its rows, queried"]
   R -- "a body id" --> T["loupe_read<br/>a slice of text"]
   S -- "a body id" --> T
 ```
@@ -56,6 +57,7 @@ On Linux the server's check reads `/proc/self/fd`, hence the last `--allow-fs-re
 | `loupe_indicators` | The indicators of the file, or of one artifact and what it holds: de-duplicated, worst first, each with where it was found and what it is |
 | `loupe_search` | Where a string or regular expression occurs in the text Loupe holds, as ids and character offsets, a page at a time |
 | `loupe_summary` | The whole [Summary](exports.md#summarize-button), at a size the assistant chooses: the best first call for a small file |
+| `loupe_rows` | The rows of a log or table, as the [Timeline](timeline.md) reads them: its shape, the rows a query matches, a column's values counted, rows sorted, or one row whole |
 
 - **Every tool takes the file's path**, absolute or relative to the first `--root` folder, and analyses it on first use: none needs `loupe_open` first.
 - **A file inside another** is reached by its id, never by a path.
@@ -66,11 +68,14 @@ On Linux the server's check reads `/proc/self/fd`, hence the last `--allow-fs-re
 - **Known-good infrastructure** on the [nicelist](glossary.md#what-loupe-reports) is left out of the indicators unless the assistant asks for it.
 - **`loupe_search`** looks in text bodies, names, indicators and facts, and in Loupe's own detection text when asked. A regular expression with `^` or `$` is matched within each line, and the answer says so; one without them can cross lines.
 - **What a search could not cover** is named: bodies the report cut or did not keep, files whose text it does not hold, rows the report left out.
+- **`loupe_rows`** takes the Timeline's [query language](timeline.md#query-language): `[Event ID]=4624 AND User:alice`, `CommandLine~/powershell/i`. Rows are numbered from 0 in file order.
+- **It reads the file again on each call** and keeps nothing between calls. `loupe_open` says when a file has rows.
+- **What it cannot answer it says:** a database that is not a browser history, `is:sus` and `is:detection` (they need the page's view), a log inside an archive (unpack it under a root).
 
 ## How it answers
 
 - **Same analysis as `loupe.html`.** It is built from the same sources: the file goes through the page's own analysers, YARA rules, decoders and [contents scan](glossary.md#files-inside-files), and the report is the page's report.
-- **Logs and tables too.** EVTX, CSV, PCAP, browser history and other files the page opens as a Timeline are analysed like any other file.
+- **Logs and tables too.** EVTX, CSV, PCAP, browser history and other files the page opens as a Timeline are analysed like any other file, and `loupe_rows` queries their rows.
 - **Bounded answers.** No answer, error or not, is longer than its size (`max_chars`, or the tool's default). What is left out is counted, with how to get it.
 - **A cut keeps the reason.** A long line is cut inside itself, so the first sentence of an error or of the verdict's reasons stays; long ids are shortened in the middle.
 - **Worst first.** Under a small size the verdict's path and the worst artifacts are kept; a file Loupe did not analyse counts as flagged.
