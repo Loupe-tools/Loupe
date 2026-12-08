@@ -39,6 +39,10 @@
 // A member whose folder stopped inside it reads as far as the stop (the
 // part the contents scan analysed, when the view opens it).
 //
+// After a folder's last file, its coders' packed streams are checked: bytes
+// past where an LZMA, LZMA2 or BZip2 stream ends are one medium row on the
+// container (7-Zip reports a data error; nothing reads them).
+//
 // Solid folders: members keep archive order, and the decoder of the folder
 // last read is kept with its position, so reading a folder's members in
 // order decodes it once. A member before that position (an out-of-order
@@ -164,6 +168,7 @@ const SevenZMembers = (() => {
     unsupported: ['files in the 7-Zip archive are packed in a way Loupe does not unpack', 'info'],
     encrypted: ['files in the 7-Zip archive are encrypted', 'info'],
     limit: ['the 7-Zip archive was unpacked only in part', 'info'],
+    slack: ['a packed stream in the 7-Zip archive goes on past where its data ends: Loupe did not read those bytes (7-Zip reports a data error)', 'medium'],
   });
   // The member's reason (InnerFiles.WHY) for a stop: a cabinet's words
   // for the decode budget and for time.
@@ -199,7 +204,10 @@ const SevenZMembers = (() => {
       const fd = arc.layout.folders[slot];
       this.need = fd.need || 0;
       const packs = fd.packs.map(([off, size]) => arc.bytes.subarray(off, off + size));
-      this.stream = SevenZFolder.open(spec(fd), packs, codecOpts(arc.decodeBudget, this.signal, Date.now() + L().INNER_TIME_MS));
+      const o = codecOpts(arc.decodeBudget, this.signal, Date.now() + L().INNER_TIME_MS);
+      // What its coders read of each packed stream (`_atEnd`).
+      this.uses = o.packUse = [];
+      this.stream = SevenZFolder.open(spec(fd), packs, o);
     }
     /** What its decoder holds, measured (not the archive's own bytes). */
     held() { return this.stream ? Codecs.footprint(this.stream, this.arc.bytes.buffer) : 0; }
@@ -422,8 +430,12 @@ const SevenZMembers = (() => {
         this._sayCut(path, st, n, dead.why, dead.message, dead.cause);
         return this._part(out, n);
       }
-      // The folder's last member read: its decoder is not needed again.
-      if (index >= fd.firstStream + fd.numStreams - 1) run.drop();
+      // The folder's last member read: what its coders left unread is
+      // said, and its decoder is not needed again.
+      if (index >= fd.firstStream + fd.numStreams - 1) {
+        this._atEnd(run, fd, path);
+        run.drop();
+      }
       else {
         run.idle();
         trim(run);
@@ -432,6 +444,36 @@ const SevenZMembers = (() => {
         this.say('crc', `${path}: Loupe analysed the bytes that unpacked`);
       }
       return out;
+    }
+
+    /** After a folder's last file: its stream read on to its end, then
+     *  the bytes its coders left of their packed streams, said (7-Zip
+     *  reports a data error for bytes past where a coder's data ends, and
+     *  nothing reads them). Only the coders whose end is found by decoding
+     *  (LZMA, LZMA2, BZip2: SevenZFolder's `packUse`): a Copy coder's
+     *  share is its declared size, known from the header, and a reader of
+     *  the archive inside a program claims no more of it
+     *  (src/renderers/sevenz-sfx.js). A folder whose output goes on past
+     *  its last file, or that stops there, is left as it was. */
+    _atEnd(run, fd, path) {
+      const s = run.stream;
+      if (!s || !Array.isArray(run.uses)) return;
+      for (let i = 0; ; i++) {
+        if (i >= 4) return;
+        const c = s.read(1);
+        if (c === null) break;
+        if (c.length) return;
+      }
+      if (s.error || !s.ended) return;
+      let left = 0, at = -1;
+      run.uses.forEach((u, k) => {
+        if (!u || u.method === 'Copy' || !fd.packs[k]) return;
+        const n = u.used();
+        if (n === null || !(n < u.size)) return;
+        left += u.size - n;
+        if (at < 0) at = fd.packs[k][0] + n;
+      });
+      if (left > 0) this.say('slack', `${path} is the last file of its folder; ${left.toLocaleString('en-US')} byte${left === 1 ? '' : 's'} of its packed data, from byte ${at.toLocaleString('en-US')} of the archive, follow where its data ends`);
     }
 
     /** The first `n` bytes of `out`, in a buffer of their own. */

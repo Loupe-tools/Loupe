@@ -44,6 +44,17 @@
 // reads on to its end. Each is what 7-Zip 26 does with such a size.
 // `opts.maxCoders` lowers the coder limit (64).
 //
+// What a folder's coders read of its packed streams (a reader claims the
+// bytes a decoder consumed, never the region a header gives a pack):
+// `SevenZFolder.packReaders(folder)` names the coder that reads each packed
+// stream and the output it declares, so a Copy coder's share is known from
+// the header (its declared size, at most the pack); `opts.packUse` (an
+// array), when given to `open`, receives for each packed stream k
+// `{ size, used(), method }`: `used()` is how many of its bytes the coder
+// read, once its stream has ended cleanly (LZMA, LZMA2, BZip2: where its
+// data ends; Copy: its declared size), else null (not ended, or a coder
+// whose end only its consumer knows: Deflate, BCJ2's inputs, a filter).
+//
 // A BZip2 coder decodes one bzip2 stream, as 7-Zip does: bytes after it in
 // its input (another stream included) are not decoded, and 7-Zip calls
 // them a header error in a file list. `opts.bzip2` (an array), when
@@ -274,9 +285,46 @@ const SevenZFolder = (() => {
         const bp = binds.find((b) => b[0] === inIdx);
         inputs.push({ stream: build(bp[1]), size: sizeOf(bp[1]) });
       }
-      return coder(c, methodName(c.id), inputs, sizeOf(outIdx), o);
+      const name = methodName(c.id);
+      const s = coder(c, name, inputs, sizeOf(outIdx), o);
+      if (Array.isArray(o.packUse)) {
+        for (let j = 0; j < c.nIn; j++) {
+          const k = packed.indexOf(inBase[ci] + j);
+          if (k >= 0) o.packUse[k] = packUse(name, s, packs[k].length, sizeOf(outIdx), o);
+        }
+      }
+      return s;
     };
     return build(main);
+  }
+
+  /** What the coder `name` (its stream `s`) reads of a packed stream of
+   *  `size` bytes: see the header (`opts.packUse`). */
+  function packUse(name, s, size, outSize, o) {
+    let used = () => null;
+    // (A caller's own coder: not known.)
+    if (o.coders && typeof o.coders[name] === 'function') return { size, used, method: name };
+    if (name === 'Copy') used = () => (outSize >= 0 ? Math.min(size, outSize) : size);
+    else if (name === 'LZMA' || name === 'LZMA2' || name === 'BZip2') used = () => (s && s.ended && !s.error && Number.isFinite(s.consumed) ? s.consumed : null);
+    return { size, used, method: name };
+  }
+
+  /** For each packed stream of `folder` (in `packed` order), the coder that
+   *  reads it: `{ method, outSize }` (outSize -1 when not declared), or null
+   *  when the folder's graph does not say (check() refuses it). */
+  function packReaders(folder) {
+    const coders = (folder && folder.coders) || [];
+    const packed = (folder && folder.packed) || [];
+    const sizes = (folder && folder.unpackSizes) || [];
+    let nIn = 0, nOut = 0;
+    const at = [];
+    for (const c of coders) { at.push([nIn, nIn + (c.nIn || 0), nOut]); nIn += c.nIn || 0; nOut += c.nOut || 0; }
+    return packed.map((i) => {
+      const k = at.findIndex(([a, b]) => i >= a && i < b);
+      if (k < 0) return null;
+      const v = sizes[at[k][2]];
+      return { method: methodName(coders[k].id), outSize: Number.isFinite(v) && v >= 0 ? v : -1 };
+    });
   }
 
   // What a step of Held reads from the coder under it.
@@ -470,7 +518,7 @@ const SevenZFolder = (() => {
     }
   }
 
-  return Object.freeze({ open, check, methodName, hex, METHODS });
+  return Object.freeze({ open, check, methodName, hex, METHODS, packReaders });
 })();
 
 if (typeof window !== 'undefined') window.SevenZFolder = SevenZFolder;

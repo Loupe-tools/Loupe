@@ -299,6 +299,10 @@ class SevenZRenderer {
       const cut = (out.headerDamageKind === 'unread' && headerBytes.length > CAP) || out.encodedHeaderStop;
       if (!(cut && e.ended)) damage(e.kind, e.message);
     }
+    // How far into its next header the file list was read (bytes after it
+    // are a header error, said above): what a reader of the archive inside
+    // a program claims of it (src/renderers/sevenz-sfx.js).
+    out.listRead = c.p;
     if (reader.warn) damage('warning', reader.warn);
     out.files = reader.files();
     out.layout = reader.layout;
@@ -410,6 +414,7 @@ class SevenZRenderer {
       maxCoders: L.SEVENZ_HEADER_CODERS,
       bzip2: [],
       late: [],
+      packUse: [],
     };
     const unpack = f.mainSize;
     const folder = {
@@ -423,16 +428,28 @@ class SevenZRenderer {
     if (f.packStart + f.packed.length > si.packSizes.length) return res('unsupported', 'its packed streams are past the ones Loupe keeps');
     let at = 32 + si.dataOffset;
     for (let k = 0; k < f.packStart; k++) at += si.packSizes[k];
-    const packs = [];
+    const packs = [], packAt = [];
     for (let k = 0; k < f.packed.length; k++) {
       const size = si.packSizes[f.packStart + k];
       if (!(size >= 0) || at + size > bytes.length) return res('truncated', 'its packed data runs past the end of the file');
       packs.push(bytes.subarray(at, at + size));
-      // Where the file list's own packed streams are (what a reader of
-      // the archive inside a program read: src/renderers/sevenz-sfx.js).
-      (out.listPacks || (out.listPacks = [])).push([at, size]);
+      packAt.push(at);
       at += size;
     }
+    // What its coders read of the file list's own packed streams (what a
+    // reader of the archive inside a program read, and claims:
+    // src/renderers/sevenz-sfx.js): where each one's data ends, or all of
+    // it when its coder does not say. Bytes past that are no coder's.
+    let slack = 0;
+    const noteUse = () => {
+      packAt.forEach((a, k) => {
+        const u = opts.packUse[k];
+        const n = u ? u.used() : null;
+        const read = n === null ? packs[k].length : n;
+        if (read < packs[k].length) slack += packs[k].length - read;
+        if (read > 0) (out.listPacks || (out.listPacks = [])).push([a, read]);
+      });
+    };
     const big = typeof unpack !== 'number';
     // Past the cap, the first CAP bytes are decoded and listed.
     const want = big ? CAP : Math.min(unpack, CAP);
@@ -441,6 +458,7 @@ class SevenZRenderer {
     if (Date.now() > hb.deadline) return res('time', 'stopped: out of time for this file');
     const loadBefore = hb.load ? hb.load.used : 0;
     const r = Codecs.readAll(SevenZFolder.open(folder, packs, opts), want);
+    noteUse();
     const decoded = r.bytes;
     const overCap = `it declares ${unpack.toLocaleString('en-US')} bytes, over the ${Codecs.fmtSize(CAP)} Loupe decodes for a file list`;
     if (r.error) {
@@ -465,6 +483,9 @@ class SevenZRenderer {
     // A coder under a Copy coder that broke a rule after Copy had its
     // bytes: 7-Zip 26 reads the list and reports a header error.
     if (opts.late.length) return { bytes: decoded, warn: `a coder of its file list's folder: ${opts.late[0]}` };
+    // Bytes in its packed stream past where its data ends: 7-Zip reports
+    // a header error (and lists the files).
+    if (slack > 0) return { bytes: decoded, warn: `its file list's packed stream holds ${slack.toLocaleString('en-US')} byte${slack === 1 ? '' : 's'} past where its data ends` };
     return { bytes: decoded };
   }
 
@@ -474,10 +495,7 @@ class SevenZRenderer {
     const w = [];
     const files = parsed.files;
 
-    // 7z-specific metadata warnings.
-    if (parsed.hasEncryption) {
-      w.push({ sev: 'high', msg: '🔐 Archive uses AES-256 encryption — file content cannot be inspected without the password' });
-    }
+    // 7z-specific metadata warnings. (Encryption is `_assess`'s one row.)
     if (parsed.aggExhausted) {
       const aggBudget = (typeof window !== 'undefined' && window.app)
         ? window.app._archiveBudget : null;
