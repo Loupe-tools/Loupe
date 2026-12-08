@@ -79,14 +79,19 @@ const LoupeNodeAnalysis = (() => {
   // literal, or a regular expression through `safeRegex` (the page's guard
   // for user regexes). Runs here, in the analysis thread, so the server
   // can stop a pattern that runs away. At most `spec.limit` hits, after
-  // the first `spec.skip`; `total` counts them all. `^` and `$` match at
-  // line ends (the `m` flag), as a reader of a script expects. Each hit
-  // kept carries its line (from 1), counted here in one pass over its
-  // text, under the search's time limit, not on the server's thread.
+  // the first `spec.skip`; `total` counts them all. A pattern with `^` or
+  // `$` is matched within each line, where they are the line's ends and
+  // nothing crosses a line break: with the `m` flag over the whole body,
+  // `^\s*x` runs from every line start across all the blank lines after
+  // it (a body of blank lines takes the whole time limit in one call).
+  // Without them a pattern runs over the whole body and can cross lines.
+  // Each hit kept carries its line (from 1), counted here in one pass over
+  // its text, under the search's time limit, not on the server's thread.
   function search(spec) {
     const literal = !spec.regex;
     const src = literal ? String(spec.pattern).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : String(spec.pattern);
-    const made = safeRegex(src, 'gm' + (spec.caseSensitive ? '' : 'i'));
+    const byLine = !literal && hasLineAnchor(src);
+    const made = safeRegex(src, 'g' + (spec.caseSensitive ? '' : 'i'));
     if (!made.ok) return { error: made.error || 'invalid pattern', hits: [], total: 0 };
     const limit = Math.max(1, spec.limit | 0);
     const skip = Math.max(0, spec.skip | 0);
@@ -94,7 +99,7 @@ const LoupeNodeAnalysis = (() => {
     let total = 0;
     let cut = false;
     for (const t of spec.texts) {
-      const r = safeMatchAll(made.regex, t.text, 5000, 100000);
+      const r = byLine ? matchByLine(made.regex, t.text, 5000, 100000) : safeMatchAll(made.regex, t.text, 5000, 100000);
       if (r.timedOut || r.truncated) cut = true;
       let pos = 0;
       let line = 1;
@@ -108,7 +113,56 @@ const LoupeNodeAnalysis = (() => {
         }
       }
     }
-    return { hits, total, cut, warning: made.warning || null };
+    return { hits, total, cut, warning: made.warning || null, byLine };
+  }
+
+  // `^` or `$` outside a character class and not escaped.
+  function hasLineAnchor(src) {
+    let inClass = false;
+    for (let i = 0; i < src.length; i++) {
+      const c = src[i];
+      if (c === '\\') { i++; continue; }
+      if (inClass) { if (c === ']') inClass = false; continue; }
+      if (c === '[') inClass = true;
+      else if (c === '^' || c === '$') return true;
+    }
+    return false;
+  }
+
+  // `re` (global, no `m`) over each line of `str` on its own: lines end at
+  // CR LF, LF, CR, U+2028 and U+2029 (the `m` flag's line ends). Matches
+  // carry offsets in `str`. Same budget and cap as safeMatchAll, the time
+  // checked every 256 lines and every 256 matches.
+  function matchByLine(re, str, budgetMs, maxMatches) {
+    const matches = [];
+    const start = Date.now();
+    let n = 0;
+    let from = 0;
+    const len = str.length;
+    while (from <= len) {
+      let end = from;
+      while (end < len) {
+        const c = str.charCodeAt(end);
+        if (c === 10 || c === 13 || c === 0x2028 || c === 0x2029) break;
+        end++;
+      }
+      const line = str.slice(from, end);
+      re.lastIndex = 0;
+      let m;
+      while ((m = re.exec(line)) !== null) {
+        if (m.index === re.lastIndex) re.lastIndex++;
+        if (m[0].length) {
+          m.index += from;
+          matches.push(m);
+          if (matches.length >= maxMatches) return { matches, truncated: true, timedOut: false };
+        }
+        if ((++n & 0xFF) === 0 && Date.now() - start > budgetMs) return { matches, truncated: false, timedOut: true };
+      }
+      if ((++n & 0xFF) === 0 && Date.now() - start > budgetMs) return { matches, truncated: false, timedOut: true };
+      if (end >= len) break;
+      from = end + (str.charCodeAt(end) === 13 && str.charCodeAt(end + 1) === 10 ? 2 : 1);
+    }
+    return { matches, truncated: false, timedOut: false };
   }
 
   return Object.freeze({ analyse, search, CAPS: CAPS.map(c => ({ id: c.id, text: c.text })) });

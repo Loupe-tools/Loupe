@@ -441,7 +441,15 @@ test('loupe_search: ^ and $ are line ends; a refused pattern is quoted; context 
   assert.match(vb, /: 1 hit\b/);
   assert.match(vb, /at character 6 \(line 2\)/);
   const desc = tools.list().find(x => x.name === 'loupe_search').inputSchema.properties.regex.description;
-  assert.match(desc, /\^ and \$ match at the start and end of each line/);
+  assert.match(desc, /One with \^ or \$ is matched within each line/);
+  // `$` before a CR LF, and a pattern with no anchor still crosses lines.
+  const crlf = await madeText('loupe_search', 'crlf.vbs', 'Sub A()\r\nEnd Sub\r\n', { query: 'Sub$', regex: true, in: 'bodies' });
+  assert.match(crlf, /: 1 hit\b/);
+  const across = await madeText('loupe_search', 'crlf.vbs', 'Sub A()\r\nEnd Sub\r\n', { query: 'A\\(\\)\\s+End', regex: true, in: 'bodies' });
+  assert.match(across, /: 1 hit\b/);
+  // `^` in a class or escaped is not an anchor: the pattern may cross lines.
+  const cls = await madeText('loupe_search', 'crlf.vbs', 'Sub A()\r\nEnd Sub\r\n', { query: '\\)[^x]+End', regex: true, in: 'bodies' });
+  assert.match(cls, /: 1 hit\b/);
   const bad = await call('loupe_search', { path: 'windows-scripts/example.vbs', query: '([a-', regex: true });
   assert.equal(bad.isError, true);
   assert.match(bad.text, /^The pattern `\(\[a-` was refused: `[^`]+`\.$/);
@@ -475,6 +483,19 @@ test('the bytes, not the name, pick the analyser: text named as a program is rea
   const many = '\u202E\u2066\u202D'.repeat(25) + '.txt';
   const h = await madeText('loupe_artifact', many, 'x\n', { id: '/' });
   assert.equal((h.match(/changes the direction it is shown in/g) || []).length, 1);
+});
+
+test('loupe_search: a line-anchored pattern on a million blank lines answers in well under a second', { timeout: 300000 }, async () => {
+  // With the `m` flag over the whole body, `^\\s*x` ran from each line start
+  // across every blank line after it: the whole time limit in one call.
+  await madeText('loupe_open', 'blank.txt', '\n'.repeat(1000000));
+  for (const query of ['^\\s*x', '^\\s*Sub ', '\\s*x$', '^(\\s*)*$x']) {
+    const t0 = Date.now();
+    const t = await madeText('loupe_search', 'blank.txt', '\n'.repeat(1000000), { query, regex: true, in: 'bodies' });
+    const ms = Date.now() - t0;
+    assert.match(t, /: 0 hits\b/, query);
+    assert.ok(ms < 1000, query + ': ' + ms + ' ms');
+  }
 });
 
 test('loupe_search: a hit\'s line is counted once per text, and a hit a body long costs a snippet', { timeout: 300000 }, async () => {

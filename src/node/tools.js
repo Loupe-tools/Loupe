@@ -591,7 +591,7 @@ const LoupeTools = (() => {
           properties: {
             path: PATH,
             query: { type: 'string', minLength: 1, maxLength: 1000, description: 'What to find.' },
-            regex: { type: 'boolean', default: false, description: 'Treat query as a JavaScript regular expression; ^ and $ match at the start and end of each line.' },
+            regex: { type: 'boolean', default: false, description: 'Treat query as a JavaScript regular expression. One with ^ or $ is matched within each line (they are its start and end; no hit crosses a line break); one without runs over the whole text and can cross lines (\\n, [\\s\\S]).' },
             case_sensitive: { type: 'boolean', default: false },
             in: { type: 'string', enum: ['file', 'bodies', 'values', 'findings', 'all'], default: 'file', description: 'Where to look: "file" (bodies and values, the file\'s own data), "bodies", "values" (names, indicators, facts), "findings" (Loupe\'s finding sentences, which quote the file inside code spans), "all".' },
             id: Object.assign(ID('Search only this artifact and what it holds; "/" (default) is the whole file.'), { default: '/' }),
