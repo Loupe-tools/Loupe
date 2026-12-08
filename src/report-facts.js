@@ -765,10 +765,12 @@ const ReportFacts = (() => {
       if (r.script && r.target) {
         out.script({ label: 'Custom action script (' + r.script + ')', name: r.action, lang: r.script === 'VBScript' ? 'vbscript' : 'javascript', text: r.target });
       }
-      // A command line longer than a report value keeps: whole, as a text.
+      // A command line longer than a report value keeps: whole, as a
+      // text, the Target's own (0x22) too.
       const max = (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS.REPORT_MAX_STRING) || 2000;
-      if (typeof r.runs === 'string' && r.runs.length > max) {
-        out.script({ label: 'Custom action command line', name: r.action, lang: 'text', text: r.runs });
+      const line = typeof r.command === 'string' ? r.command : r.runs;
+      if (typeof line === 'string' && line.length > max) {
+        out.script({ label: 'Custom action command line', name: r.action, lang: 'text', text: line });
       }
     });
   }

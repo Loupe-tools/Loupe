@@ -562,6 +562,8 @@ class MsiRenderer {
         action, type: '0x' + type.toString(16).padStart(4, '0'), kind,
         source: source || null, target: target || null,
         runs: cmd && cmd !== target ? cmd : null,
+        // The command line as kept, whether or not it is the Target.
+        command: cmd || null,
         flags: flags.length ? flags.join(', ') : null, severity,
         script: script && run === 'script-inline' ? script.lang : null,
       },
