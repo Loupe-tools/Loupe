@@ -16,6 +16,7 @@ const ctx = loadModules([
   'vendor/jszip.min.js',
   'src/constants.js',
   'src/renderer-helpers.js',
+  'src/inner-files.js',
   'src/renderers/protobuf-reader.js',
   'src/renderers/x509-renderer.js',
   'src/renderers/browserext-renderer.js',

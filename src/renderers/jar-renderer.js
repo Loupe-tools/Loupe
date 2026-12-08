@@ -381,7 +381,7 @@ class JarRenderer {
       let u8 = null;
       if (comp * 1100 <= cap) {
         try { u8 = await entry.async('uint8array'); } catch (_) { u8 = null; } // loupe-allow:silent-catch — counted and reported as unreadable
-      } else u8 = await InnerFiles.readZipEntry(entry, cap);
+      } else u8 = await InnerFiles.readZipEntry(entry, cap).catch(() => null); // over the cap: counted as unreadable
       if (!u8) { unreadable++; continue; }
       bytes += u8.length;
       const p = JavaClass.read(u8);
@@ -485,7 +485,7 @@ class JarRenderer {
 
     const manifestEntry = zip.file('META-INF/MANIFEST.MF') || zip.file('meta-inf/manifest.mf');
     if (manifestEntry) {
-      try { manifestText = await manifestEntry.async('string'); } catch (e) { f.metadata['MANIFEST.MF'] = 'unreadable: ' + ((e && e.message) || e); }
+      try { manifestText = await InnerFiles.readZipText(manifestEntry, InnerFiles.textCap()); } catch (e) { f.metadata['MANIFEST.MF'] = 'unreadable: ' + ((e && e.message) || e); }
     }
     const manifest = manifestText ? this._parseManifest(manifestText) : null;
     const attrs = (manifest && manifest.attrs) || {};
@@ -500,15 +500,19 @@ class JarRenderer {
     }
 
     // The classes a launcher starts: the manifest's, and the descriptors
-    // of mod and plugin loaders and service providers.
+    // of mod and plugin loaders and service providers. Each is read up to
+    // 64 KiB of what really comes out, whatever its header declares, and
+    // the reads stop once 1 MiB has been inflated (what is tried counts).
     const texts = {};
     let textBytes = 0;
     for (const e of entries) {
       if (e.dir || !/^(?:fabric\.mod\.json|quilt\.mod\.json|plugin\.yml|paper-plugin\.yml|bungee\.yml|META-INF\/services\/[^/]+)$/.test(e.path)) continue;
-      if (e.size > 65536 || textBytes > 1024 * 1024) continue;
+      if (textBytes > 1024 * 1024) break;
       const te = zip.file(e.path);
       if (!te) continue;
-      try { texts[e.path] = await te.async('string'); textBytes += e.size; } catch (_) { /* names no entry class */ } // loupe-allow:silent-catch — a descriptor that cannot be read names no entry class
+      const got = {};
+      try { texts[e.path] = await InnerFiles.readZipText(te, 65536, got); } catch (_) { /* names no entry class */ } // loupe-allow:silent-catch — a descriptor that cannot be read names no entry class
+      textBytes += got.got || 0;
     }
     const launched = JavaBehaviour.entryClasses(attrs, texts);
 
@@ -534,12 +538,13 @@ class JarRenderer {
     // would otherwise see nothing of the code.
     const cpText = JarRenderer.yaraLines(rc.units, ContainerYara.MAX_TOTAL);
     const textParts = await ContainerYara.textParts(zip, ContainerYara.JAR_TEXT_PART);
+    ContainerYara.noteUnread(f, textParts);
     const aug = ContainerYara.buffer(bytes, [cpText].concat(textParts));
     if (aug) f.augmentedBuffer = aug;
 
     // The files inside, for the contents scan. Classes are left out: they
     // are analysed above as one body of code.
-    f._innerFiles = InnerFiles.fromZip(zip, p => JarRenderer.isClassEntry(p));
+    f._innerFiles = InnerFiles.fromZip(zip, p => JarRenderer.isClassEntry(p), { findings: f, label: 'the JAR' });
 
     const files = entries.filter(e => !e.dir);
     const nativeLibs = files.filter(e => JarRenderer.NATIVE_RE.test(e.path)).map(e => e.path);
@@ -694,7 +699,7 @@ class JarRenderer {
     let webXmlContent = null;
     const webXmlEntry = zip.file('WEB-INF/web.xml');
     if (webXmlEntry) {
-      try { webXmlContent = await webXmlEntry.async('string'); } catch (e) { webXmlContent = `(web.xml could not be read: ${(e && e.message) || e})`; }
+      try { webXmlContent = await InnerFiles.readZipText(webXmlEntry, InnerFiles.textCap()); } catch (e) { webXmlContent = `(web.xml could not be read: ${(e && e.message) || e})`; }
     }
     const manifest = info.manifest || null;
     const obfuscated = (info.obfuscation || []).length > 0;
@@ -768,11 +773,11 @@ class JarRenderer {
       const zipEntry = zip.file(path) || zip.file(path + JarRenderer.DIR_CLASS);
       if (!zipEntry) return;
       try {
-        const ab = await zipEntry.async('arraybuffer');
+        const ab = await InnerFiles.openZipEntry(zipEntry);
         const innerFile = new File([ab], path.split('/').pop());
         wrap.dispatchEvent(new CustomEvent('open-inner-file', { bubbles: true, detail: innerFile }));
       } catch (e) {
-        if (typeof window !== 'undefined' && window.app && window.app._reportNonFatal) window.app._reportNonFatal('jar-open-entry', e);
+        ZipRenderer.openFailed(path.split('/').pop(), e);
       }
     };
     const archTree = ArchiveTree.render({

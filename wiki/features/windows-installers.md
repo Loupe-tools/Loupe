@@ -55,6 +55,7 @@ Packages (`.msix`, `.appx`), bundles (`.msixbundle`, `.appxbundle`) and standalo
 - **You see** the identity and publisher, the capabilities, the applications with their entry points and extensions, and the manifest.
 - **The signer is compared** with the publisher the manifest names. A mismatch means the package was re-signed or repackaged.
 - **The files in a package** are files inside: click one to open it, and each gets its own verdict.
+- **A manifest Loupe cannot read** (damaged, or past 16 MiB) is said at `medium`, and the package's files are still analysed.
 
 | What is found | Rating |
 |---|---|
