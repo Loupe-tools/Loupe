@@ -487,8 +487,10 @@ test('the bytes, not the name, pick the analyser: text named as a program is rea
 
 test('a refanged host is a Domain, and keeps the registrable domain a URL on it would give', { timeout: 300000 }, async () => {
   const t = await madeText('loupe_indicators', 'refanged.txt', '$c2 = "www[.]evil-refang[.]com"\nbeacon sub[.]host[.]evil-two[.]net\n', { format: 'values' });
+  // Each value is a line of its own in the plain lists.
+  const lines = new Set(t.split('\n'));
   for (const v of ['www.evil-refang.com', 'evil-refang.com', 'sub.host.evil-two.net', 'evil-two.net']) {
-    assert.match(t, new RegExp('^' + v.replace(/\./g, '\\.') + '$', 'm'), v + ':\n' + t);
+    assert.ok(lines.has(v), v + ':\n' + t);
   }
 });
 

@@ -404,7 +404,7 @@ test('ioc-extract: a string escape on the end of a URL is not part of it', () =>
   // An escaped backslash before the letter is not an escape: a JSON
   // string's `\\n` is a backslash and an `n`.
   const j = valuesOfType(extractInterestingStringsCore('{"u":"https://a.example.com/b\\\\n"}\n').findings, IOC.URL);
-  assert.ok(!j.includes('https://a.example.com/b'), JSON.stringify(j));
+  assert.equal(j.filter(u => u === 'https://a.example.com/b').length, 0, JSON.stringify(j));
   // Linear: a long run of escapes.
   const t0 = Date.now();
   extractInterestingStringsCore('https://a.example.com/' + '\\n'.repeat(200000) + 'x');
