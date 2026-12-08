@@ -30,7 +30,7 @@ const ctx = loadModules([
   'src/codecs/codec-budget.js', 'src/codecs/lzma.js', 'src/codecs/filters.js', 'src/codecs/xz.js', 'src/codecs/bzip2.js',
   'src/codecs/inflate.js', 'src/codecs/sevenz-folder.js', 'src/renderers/seven7-renderer.js', 'src/renderers/sevenz-members.js',
   'src/renderers/sevenz-sfx.js', 'src/exe-wrappers.js', 'src/exe-contents.js', 'src/renderers/pe-renderer.js', 'src/report-facts.js',
-], { expose: ['PeRenderer', 'SevenZSfx', 'ReportFacts', 'PARSER_LIMITS', 'ArchiveBudget', 'CodecBudget', 'InnerFiles'] });
+], { expose: ['PeRenderer', 'SevenZSfx', 'ReportFacts', 'PARSER_LIMITS', 'ArchiveBudget', 'CodecBudget', 'InnerFiles', 'SevenZRenderer'] });
 const { SevenZSfx, ReportFacts } = ctx;
 
 const plain = (x) => JSON.parse(JSON.stringify(x === undefined ? null : x));
@@ -78,8 +78,8 @@ test('7z SFX: its archive\'s files and its configuration block are files inside 
   const cfg = block('Title="Fixture"\nBeginPrompt="Unpack?"\n; a comment\nRunProgram="setup.cmd /quiet"\nInstallPath="%TEMP%\\\\fixture"\n');
   const p = prog(cfg, arc(FILES));
   const f = await analyse(p.bytes);
-  assert.deepEqual(plain(members(f).map(e => [e.path, e.source, e.carried])),
-    [['[7z SFX configuration].txt', 'sevenz', true], ['readme.txt', 'sevenz', true], ['setup.cmd', 'sevenz', true]]);
+  assert.deepEqual(plain(members(f).map(e => [e.path, e.source])),
+    [['[7z SFX configuration].txt', 'sevenz'], ['readme.txt', 'sevenz'], ['setup.cmd', 'sevenz']]);
   const got = await readAll(members(f));
   assert.equal(got[0].bytes.toString('utf8'), cfg.toString('utf8'));
   assert.equal(got[1].bytes.toString(), FILES[0][1]);
@@ -285,4 +285,181 @@ test('7z SFX: a 7z inside a ZIP the ZIP readers read before the analyser is a fi
   } finally { delete ctx.window.app; }
   assert.equal(wrapper(f), null);
   assert.equal(bySource(f, 'sevenz').length, 0);
+});
+
+// ── The archive the stub opens ────────────────────────────────────────────
+
+const INNER = P.pe({}).bytes;   // an inert program: what must reach the scan
+// One folder of one file: coder `id` (and props) over `pack`, the file
+// `size` bytes (its CRC `crc`).
+const oneFolder = (id, props, pack, size, crc, name) => Buffer.from(S.folderArc([{ coders: [{ id, props: props || '', nIn: 1, nOut: 1 }], packed: [0], unpackSizes: [size], packs: [new Uint8Array(pack)], streams: [size], crcs: [crc === undefined ? null : crc] }], [{ name: name || 'a.txt' }]));
+const crcOf = (b) => S.crc32(new Uint8Array(b));
+
+test('7z SFX: the archive read is the one the stub opens, the first whose start header CRC holds from the file\'s first byte: one in a resource comes before one past the image', async () => {
+  const opened = arc([['run.vbs', 'WScript.Echo "inert"\r\n'], ['payload.exe', INNER]]);
+  const decoy = arc([['readme.txt', 'benign readme\r\n']]);
+  const rs = P.resources([{ type: 10, names: [{ name: 7, langs: [{ lang: 1033, data: Buffer.concat([Buffer.from('v1.0\0'), opened]) }] }] }]);
+  const p = P.pe({ rsrc: rs, overlay: Buffer.concat([block('RunProgram="run.vbs"\n'), decoy]) });
+  const f = await analyse(p.bytes);
+  const at = p.bytes.indexOf(opened);
+  assert.equal(f.exeInfo.sfx7z.archive.offset, at);
+  assert.deepEqual(plain(bySource(f, 'sevenz').map(e => e.path)), ['[7z SFX configuration].txt', 'run.vbs', 'payload.exe']);
+  const got = await readAll(bySource(f, 'sevenz'));
+  assert.equal(sha(got[2].bytes), sha(INNER));
+  // The other archive is a file inside it, as any archive a program
+  // carries; the resource is not listed again (what is left of it is
+  // under 16 bytes).
+  const other = bySource(f, 'overlay');
+  assert.deepEqual(plain(other.map(e => [e.offset, e.size, e.kindId])), [[p.bytes.length - decoy.length, decoy.length, 'sevenz']]);
+  assert.equal(bySource(f, 'resource').length, 0);
+  const w = wrapper(f);
+  assert.equal(w.unpacked, 'yes');
+  assert.equal(w.payload.offset, at);
+  assert.match(w.evidence.join(' '), /inside the image.*another 7z archive/);
+});
+
+test('7z SFX: one in the image whose file list does not read is still the one the stub opens: nothing of it is said unpacked, and the archive past the image is a file inside it', async () => {
+  const broken = Buffer.from(S.plainArc([new Uint8Array(Buffer.from('in the image\n'))], [N(['in-image.txt'])], 1, { badHeaderCrc: true }));
+  const good = arc(FILES);
+  // In the bytes between two sections that no section maps.
+  const rs = P.resources([{ type: 10, names: [{ name: 1, langs: [{ lang: 1033, data: Buffer.from('x') }] }] }]);
+  const p = P.pe({ rsrc: rs, gap: Buffer.concat([Buffer.alloc(64), broken, Buffer.alloc(64)]), overlay: good });
+  const f = await analyse(p.bytes);
+  const w = wrapper(f);
+  assert.equal(w.payload.offset, p.bytes.indexOf(broken));
+  assert.notEqual(w.unpacked, 'yes');
+  assert.match(w.why, /did not read in full/);
+  assert.ok(medium(f).some(x => /file list is damaged/.test(x.what)) || (f.externalRefs || []).some(r => /would not open/.test(r.url || '')));
+  assert.ok(!bySource(f, 'sevenz').some(e => e.path === 'readme.txt'));
+  assert.deepEqual(plain(bySource(f, 'overlay').map(e => [e.offset, e.kindId])), [[p.overlayAt, 'sevenz']]);
+});
+
+test('7z SFX: the files of the archive the stub unpacks are not what the program carries: an archive among them is rated by its files\' names, as any archive', async () => {
+  const inner = arc([['install.vbs', 'WScript.Echo 1\r\n'], ['payload.exe', INNER]]);
+  const z = Buffer.from(S.encode(S.plainArc([new Uint8Array(inner)], [N(['bundle.7z'])], 1)));
+  const f = await analyse(prog(z).bytes);
+  const m = bySource(f, 'sevenz');
+  assert.deepEqual(plain(m.map(e => e.path)), ['bundle.7z']);
+  // `carried` (file._loupeCarried in the contents scan) would rate
+  // bundle.7z by what its files do only.
+  assert.notEqual(m[0].carried, true);
+  // What sits past the archive is still the program's.
+  const g = await analyse(prog(z, rnd(300, 9)).bytes);
+  assert.ok(bySource(g, 'overlay').length === 1 && bySource(g, 'overlay')[0].carried === true);
+});
+
+// ── What it claims: what a coder read ─────────────────────────────────────
+
+test('7z SFX: a packed stream longer than its Copy coder reads, a pack no file is read from, an empty file whose pack holds a program: those bytes are listed, and the wrapper says the archive was unpacked in part', async () => {
+  const data = Buffer.from('the file, 20 bytes.\n');
+  const cases = {
+    slack: oneFolder('00', '', Buffer.concat([data, INNER]), data.length, crcOf(data)),
+    empty: oneFolder('00', '', INNER, 0, 0),
+  };
+  {
+    // Two packed streams, one folder reading the first.
+    const r = [0x06, ...S.num(0), ...S.num(2), 0x09, ...S.num(data.length), ...S.num(INNER.length), 0x00];
+    r.push(0x07, 0x0B, ...S.num(1), 0x00, ...S.num(1), 0x01, 0x00, 0x0C, ...S.num(data.length), 0x0A, 0x01);
+    r.push(...Buffer.alloc(4).fill(0).map((_, i) => (crcOf(data) >>> (8 * i)) & 0xFF), 0x00, 0x00);
+    cases.unused = Buffer.from(S.archive([new Uint8Array(data), new Uint8Array(INNER)], S.header({ main: Uint8Array.from(r), numFiles: 1, records: [N(['e.txt'])] })));
+  }
+  for (const [name, a] of Object.entries(cases)) {
+    const p = prog(block('RunProgram="setup.cmd"\n'), a);
+    const f = await analyse(p.bytes);
+    const at = p.bytes.lastIndexOf(INNER);
+    const own = bySource(f, 'overlay').find(e => e.offset === at);
+    assert.ok(own && own.size === INNER.length && own.kindId === 'pe', name + ': ' + JSON.stringify(plain(bySource(f, 'overlay').map(e => [e.offset, e.size, e.kindId]))));
+    assert.equal(sha(Buffer.from(await own.read())), sha(INNER), name);
+    const w = wrapper(f);
+    assert.equal(w.unpacked, 'partly', name);
+    assert.match(w.why, /1,024 bytes inside its archive that no coder reads/, name);
+  }
+});
+
+test('7z SFX: a compressed file list\'s packed stream past where its data ends: those bytes are listed, and 7-Zip\'s header error said', async () => {
+  const data = Buffer.from('listed file\r\n');
+  const s = S.copyStreams([new Uint8Array(data)]);
+  const hdr = Buffer.from(S.header({ main: s.info, numFiles: 1, records: [N(['b.txt'])] }));
+  const packed = Buffer.concat([hdr, INNER]);
+  const c = crcOf(hdr);
+  const r = [0x17, 0x06, ...S.num(s.pack.length), ...S.num(1), 0x09, ...S.num(packed.length), 0x00];
+  r.push(0x07, 0x0B, ...S.num(1), 0x00, ...S.num(1), 0x01, 0x00, 0x0C, ...S.num(hdr.length), 0x0A, 0x01);
+  r.push(c & 0xFF, (c >>> 8) & 0xFF, (c >>> 16) & 0xFF, (c >>> 24) & 0xFF, 0x00, 0x00);
+  const a = Buffer.from(S.archive([s.pack, new Uint8Array(packed)], Uint8Array.from(r)));
+  const p = prog(a);
+  const f = await analyse(p.bytes);
+  assert.deepEqual(plain(bySource(f, 'sevenz').map(e => e.path)), ['b.txt']);
+  const own = bySource(f, 'overlay').find(e => e.offset === p.bytes.lastIndexOf(INNER));
+  assert.ok(own && own.kindId === 'pe', JSON.stringify(plain(bySource(f, 'overlay').map(e => [e.offset, e.size]))));
+  assert.equal(wrapper(f).unpacked, 'partly');
+  assert.ok((f.externalRefs || []).some(x => /header error.*past where its data ends/.test(x.url || '')));
+});
+
+test('7z SFX: an LZMA stream that ends before its packed stream does: once its folder is read, the bytes it left are said (7-Zip reports a data error); a plain 7z says the same', async () => {
+  const data = Buffer.from('lzma file contents, a few bytes\r\n');
+  const z = S.lzmaOf(new Uint8Array(data));
+  const a = oneFolder('030101', z.props, Buffer.concat([Buffer.from(z.bytes), INNER]), data.length, crcOf(data));
+  const f = await analyse(prog(a).bytes);
+  assert.deepEqual(medium(f), []);
+  const got = await readAll(bySource(f, 'sevenz'));
+  assert.equal(got[0].bytes.toString(), data.toString());
+  const rows = medium(f).filter(x => /goes on past where its data ends/.test(x.what));
+  assert.equal(rows.length, 1, JSON.stringify(plain(f.incomplete)));
+  assert.match(rows[0].why, new RegExp('1,024 bytes of its packed data, from byte ' + (32 + z.bytes.length) + ' of the archive'));
+  // The same archive on its own; and one whose stream fills its pack says
+  // nothing.
+  for (const [arcBytes, n] of [[a, 1], [oneFolder('030101', z.props, z.bytes, data.length, crcOf(data)), 0]]) {
+    const g = { incomplete: [], externalRefs: [], interestingStrings: [], risk: 'low' };
+    const r = ctx.SevenZRenderer.members(new Uint8Array(arcBytes), 'x.7z', g);
+    await readAll(r.entries);
+    assert.equal(g.incomplete.filter(x => /goes on past where its data ends/.test(x.what)).length, n);
+  }
+});
+
+// ── Listed once ───────────────────────────────────────────────────────────
+
+test('7z SFX: a configuration block inside a resource is listed once, as the configuration text', async () => {
+  const cfg = block('RunProgram="from-resource.cmd"\n');
+  const rs = P.resources([{ type: 10, names: [{ name: 101, langs: [{ lang: 1033, data: cfg }] }] }]);
+  const p = P.pe({ rsrc: rs, overlay: arc(FILES) });
+  const f = await analyse(p.bytes);
+  assert.equal(f.exeInfo.sfx7z.config.state, 'config');
+  assert.deepEqual(plain(members(f).map(e => [e.path, e.source])), [['[7z SFX configuration].txt', 'sevenz'], ['readme.txt', 'sevenz'], ['setup.cmd', 'sevenz']]);
+  assert.ok(f.exeInfo.contents.notListed.some(x => /RCDATA\/101/.test(x.what) && /configuration block/.test(x.why)), JSON.stringify(plain(f.exeInfo.contents.notListed)));
+});
+
+// ── What it runs ──────────────────────────────────────────────────────────
+
+test('7z SFX: "Runs after unpacking" is what 7-Zip\'s stub runs: the first pair of each key, its name as written, ExecuteFile before RunProgram; nothing when the block does not parse', async () => {
+  const runs = async (body) => {
+    const f = await analyse(prog(block(body), arc(FILES)).bytes);
+    return { runs: plain(f.exeInfo.sfx7z.config.runs), info: plain(wrapper(f).info.filter(x => x[0] === 'Runs after unpacking')), c: f.exeInfo.sfx7z.config };
+  };
+  // Another case is another key; the first of a key is the one read, an
+  // empty value none.
+  let r = await runs('RUNPROGRAM="upper.cmd"\nrunprogram="lower.cmd"\nAutoInstall="a.cmd"\nRunProgram="first.cmd"\nRunProgram="second.cmd"\n');
+  assert.deepEqual(r.runs, [['RunProgram', 'first.cmd']]);
+  assert.deepEqual(r.info, [['Runs after unpacking', 'RunProgram: first.cmd']]);
+  r = await runs('RunProgram=""\nRunProgram="second.cmd"\n');
+  assert.deepEqual(r.runs, []);
+  assert.deepEqual(r.info, []);
+  r = await runs('RunProgram="setup.cmd"\nExecuteFile="tool.exe"\nExecuteParameters="/s"\n');
+  assert.deepEqual(r.runs, [['ExecuteFile', 'tool.exe'], ['ExecuteParameters', '/s']]);
+  // Pairs before where 7-Zip stops: the stub stops there, and runs and
+  // shows nothing.
+  r = await runs('Title="t"\nRunProgram="setup.cmd"\nBroken=value\n');
+  assert.equal(r.c.parsed, false);
+  assert.deepEqual(r.runs, []);
+  assert.deepEqual(r.info, []);
+  assert.equal(r.c.title, null);
+  assert.equal(r.c.pairs.length, 2);
+});
+
+test('7z SFX: an encrypted archive is one high row', async () => {
+  const d = Buffer.from('secret data 1234');
+  const folder = { coders: [{ id: '06f10701', props: '', nIn: 1, nOut: 1 }], packed: [0], unpackSizes: [d.length], packs: [new Uint8Array(d)], streams: [d.length], crcs: [null] };
+  const f = await analyse(prog(block('RunProgram="payload.exe"\n'), Buffer.from(S.folderArc([folder], [{ name: 'payload.exe' }]))).bytes);
+  const high = (f.externalRefs || []).filter(r => r.severity === 'high');
+  assert.equal(high.length, 1, JSON.stringify(plain(high)));
+  assert.match(high[0].url || high[0].value, /AES-256/);
 });

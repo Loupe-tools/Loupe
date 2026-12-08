@@ -110,11 +110,12 @@
 // the rest counted (and, above data, said where the verdict says what
 // was not read), `findings.exeInfo = { wrappers:
 // [], contents }` and `analysisIncomplete` rows for each cap reached and
-// each file too large to analyse. Every member it lists carries `carried`:
-// the contents scan passes that to the archive renderers
-// (`file._loupeCarried`), which then rate an archive the program carries
-// by what its files do, not by their names. `wrappers` stays empty until
-// the wrapper identification (exe-wrappers.js) joins.
+// each file too large to analyse. Every member it lists carries `carried`
+// (but the files of a self-extractor's archive, which are that archive's,
+// not the program's): the contents scan passes that to the archive
+// renderers (`file._loupeCarried`), which then rate an archive the program
+// carries by what its files do, not by their names. `wrappers` stays empty
+// until the wrapper identification (exe-wrappers.js) joins.
 //
 // No DOM. Depends on constants.js, inner-files.js, binary-overlay.js; uses
 // renderer-registry.js, file-format.js, dotnet-assembly.js,
@@ -1463,8 +1464,9 @@ const ExeContents = (() => {
     let sfx = null;
     let sfxHit = structural.find(x => x && x.kind === '7z-sfx');
     // A 7z inside a ZIP the ZIP readers read before the analyser ran is a
-    // file of that ZIP, not what a 7-Zip stub opens.
-    if (sfxHit && sfxHit.payload && (h.claims || []).some(c => c && c.start <= sfxHit.payload.offset && sfxHit.payload.offset < c.end)) {
+    // file of that ZIP, not what makes the program a 7-Zip self-extractor.
+    const namedAt = sfxHit && sfxHit.payload ? (Number.isFinite(sfxHit.namedAt) ? sfxHit.namedAt : sfxHit.payload.offset) : -1;
+    if (sfxHit && sfxHit.payload && (h.claims || []).some(c => c && c.start <= namedAt && namedAt < c.end)) {
       structural = structural.filter(x => x !== sfxHit);
       sfxHit = null;
     }
@@ -1495,10 +1497,10 @@ const ExeContents = (() => {
     let archives = [];
     let claims = [];
     try {
-      // What the self-extractor reader read, past the image (inside it, a
-      // block is the program's own data and claims nothing).
-      const past = h.overlay ? h.overlay[0] : bytes.length;
-      const sfxClaims = sfx ? sfx.claims.filter(c => c.start >= past).map(c => ({ start: c.start, end: c.end, by: 'sevenz', label: c.label, path: null })) : [];
+      // What the self-extractor reader read, wherever it lies: its stub
+      // reads the block and opens the archive inside the image too (a
+      // resource, padding), and what it lists as a file is listed once.
+      const sfxClaims = sfx ? sfx.claims.map(c => ({ start: c.start, end: c.end, by: 'sevenz', label: c.label, path: null })) : [];
       claims = joinClaims(readerClaims(findings, h, bytes.length).concat(sfxClaims, (h.claims || []).filter(c => c && c.end > c.start).map(c => ({ start: c.start, end: c.end, by: c.by || 'zip', label: c.label || 'an archive', path: c.path || null }))));
       const r = list(bytes, h, claims);
       mine = r.members;
@@ -1521,8 +1523,12 @@ const ExeContents = (() => {
       analysisIncomplete(findings, 'what the program carries in its resources and past its image was not listed', e.message, 'medium');
     }
     // Every file a program carries, whoever listed it: an archive among
-    // them is rated by what its files do, not by their names.
-    if (Array.isArray(findings._innerFiles)) for (const e of findings._innerFiles) if (e) e.carried = true;
+    // them is rated by what its files do, not by their names. The files of
+    // the archive a self-extractor's stub unpacks are not what the program
+    // carries but what that archive holds (the archive is the one carried,
+    // and its own rows are rated so: SevenZRenderer.assess): an archive
+    // among them is rated as any archive is.
+    if (Array.isArray(findings._innerFiles)) for (const e of findings._innerFiles) if (e && e.source !== 'sevenz') e.carried = true;
 
     // 3. The caps. The archive budget: an entry for each member, and the
     // bytes the contents scan may read of it (none for one it skips).
