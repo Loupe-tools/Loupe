@@ -101,7 +101,7 @@ const enc = loadModules([
   'vendor/pako.min.js', 'vendor/jszip.min.js', 'src/constants.js', 'src/file-format.js',
   'src/renderer-helpers.js', 'src/decompressor.js', 'src/tar-parser.js', 'src/inner-files.js',
   'src/archive-analysis.js', 'src/renderers/zip-renderer.js', 'src/zip-recover.js', 'src/render-route.js',
-], { expose: ['ZipRenderer', 'IOC', 'PARSER_LIMITS'] });
+], { expose: ['ZipRenderer', 'IOC', 'PARSER_LIMITS', 'InnerFiles'] });
 
 async function encrypted(names, opts) {
   const files = names.map(n => [n, 'encrypted-bytes-' + n.length, Object.assign({ store: true, flags: 1 }, opts || {})]);
@@ -131,4 +131,13 @@ test('encrypted ZIP: 10,001 entries list the first 10,000 and count the rest, an
   assert.equal(f._innerFiles.length, enc.PARSER_LIMITS.MAX_ENTRIES);
   assert.ok(f.externalRefs.some(r => /^Analysis incomplete: 1 of the 10,001 files in the encrypted archive are not listed \(past the first 10,000\)$/.test(r.url)),
     JSON.stringify(f.externalRefs.map(r => r.url)).slice(0, 400));
+});
+
+test('encrypted ZIP: a member stored in the clear beside an encrypted one says why it was not unpacked', async () => {
+  const z = ZD.zip([['secret.txt', 'encrypted-bytes', { store: true, flags: 1 }], ['plain.txt', 'in the clear\n', { store: true }]]);
+  const f = await new enc.ZipRenderer().analyzeForSecurity(ab(z), 'e.zip');
+  const why = Object.fromEntries(f._innerFiles.map(e => [e.path, e.skip]));
+  assert.deepEqual(JSON.parse(JSON.stringify(why)), { 'secret.txt': 'encrypted', 'plain.txt': 'inencrypted' });
+  // Not "a compression method Loupe does not unpack": it has none.
+  assert.match(enc.InnerFiles.WHY.inencrypted, /^Not encrypted itself, but in an encrypted archive/);
 });

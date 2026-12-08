@@ -1208,7 +1208,7 @@ class ZipRenderer {
         const all = cdEntries.filter(e => !e.name.endsWith('/'));
         const files = all.slice(0, PARSER_LIMITS.MAX_ENTRIES);
         const paths = InnerFiles.uniquePaths(files.map(e => e.name));
-        f._innerFiles = files.map((e, i) => InnerFiles.skipped(paths[i], e.uncompSize, e.encrypted ? 'encrypted' : 'unsupported'));
+        f._innerFiles = files.map((e, i) => InnerFiles.skipped(paths[i], e.uncompSize, e.encrypted ? 'encrypted' : 'inencrypted'));
         if (all.length > files.length) {
           analysisIncomplete(f, `${(all.length - files.length).toLocaleString('en-US')} of the ${all.length.toLocaleString('en-US')} files in the encrypted archive are not listed`,
             `past the first ${PARSER_LIMITS.MAX_ENTRIES.toLocaleString('en-US')}`, incompleteSeverity('zip'));

@@ -45,7 +45,7 @@ const LoupeReportSchema = (() => {
   const ref = (name) => ({ $ref: '#/$defs/' + name });
   const nullable = (schema) => ({ anyOfNull: schema });
 
-  const WHY = ['size', 'unreadable', 'unsupported', 'encrypted', 'empty', 'limit', 'depth', 'error', 'payload', 'time', 'unpacktime', 'budget'];
+  const WHY = ['size', 'unreadable', 'unsupported', 'encrypted', 'inencrypted', 'empty', 'limit', 'depth', 'error', 'payload', 'time', 'unpacktime', 'budget'];
 
   const SCHEMA = {
     $schema: 'https://json-schema.org/draft/2020-12/schema',

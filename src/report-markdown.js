@@ -464,7 +464,7 @@ const LoupeReportMarkdown = (() => {
   // Why a file inside was not analysed, in a few words (InnerFiles.WHY).
   const WHY_SHORT = {
     size: 'too large', unreadable: 'damaged or would not unpack', unsupported: 'in a form Loupe does not unpack',
-    encrypted: 'encrypted', empty: 'empty', limit: 'a read limit was spent first', depth: 'nested too deep',
+    encrypted: 'encrypted', inencrypted: 'in an encrypted archive', empty: 'empty', limit: 'a read limit was spent first', depth: 'nested too deep',
     error: 'its analysis failed', time: 'its analysis took too long', payload: 'an installed payload',
     unpacktime: 'unpacking took too long', budget: 'the decode budget ran out',
   };
