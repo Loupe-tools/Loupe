@@ -2,27 +2,85 @@
 
 [Loupe wiki](../README.md) › [FEATURES.md](../../FEATURES.md)
 
+What Loupe shows for a browser extension (CRX, XPI) and for an npm package, what it flags, and how it rates it. Both are packages: a manifest that says what the package may do, and the files that do it.
+
+- **The package's other files** are [files inside](cross-cutting-analysis.md#files-inside-files): each is analysed on its own, code first, with its verdict on its row. The listing works like an [archive's](archives.md).
+- **A rating on this page** is what the manifest supports. A [YARA rule](cross-cutting-analysis.md#yara-rules) or a file inside can raise the verdict above it: see [How a verdict comes about](cross-cutting-analysis.md#how-a-verdict-comes-about).
+
 ## Browser extensions
 
-| Capability | What you get |
+| Package | What Loupe reads |
 |---|---|
-| **CRX (Chrome / Chromium / Edge)** | Parses both v2 and v3 envelopes; derives the canonical Chrome extension ID, decodes declared-vs-computed IDs and flags mismatches, surfaces RSA-SHA256 / ECDSA-SHA256 signature counts, flags malformed or empty headers. |
-| **XPI (Firefox / Thunderbird)** | Plain ZIP; parses WebExtension `manifest.json` or legacy `install.rdf`. |
-| **Manifest analysis (MV2 & MV3)** | Name / version / ID / author / update URL / CSP / Key; MV3 service worker vs MV2 background scripts; content scripts with matched URL patterns; permissions tiered by risk (high: `<all_urls>` and other all-sites host grants, `debugger`, the enterprise / ChromeOS device APIs; medium: `nativeMessaging`, `management`, `proxy`, `privacy`, `cookies`, `history`, `webRequest` + `webRequestBlocking`, `declarativeNetRequest`, `tabCapture`, …); `externally_connectable`, `web_accessible_resources`, `content_security_policy` (flags `unsafe-eval` / `unsafe-inline` / plain-HTTP sources in `script-src`); `chrome_url_overrides`; `update_url` off-store detection. |
-| **Extension verdict** | The tier counts independent problems, not permissions. Broad reach on its own — an ad blocker or password manager with `<all_urls>`, `webRequestBlocking`, `nativeMessaging` — is medium. High needs a second, unrelated problem: an `externally_connectable` open to every site, an HTTP or throwaway-host `update_url`, a plain-HTTP script source, a broken or mismatched CRX envelope. An `externally_connectable` open to every site in an extension that holds `nativeMessaging` (any web page can reach a native binary) is critical. An unsigned XPI is listed but does not raise the tier. |
-| **Extension YARA coverage** | Rules for native-messaging bridges, broad host permissions, unsafe-eval CSP, wide externally-connectable, debugger / management APIs, proxy + cookies / history combos, non-store update URLs, legacy XUL bootstrap, wide `web_accessible_resources`, in-script `eval`. |
-| **Inner-file drill-down** | Manifest, scripts, icons are clickable for recursive analysis. Every file but the manifest and signature is analysed in the background with its verdict on its row, scripts and pages first. |
+| CRX (Chrome, Chromium, Edge), versions 2 and 3 | The header with its keys and signatures, then the manifest in the ZIP behind it |
+| XPI (Firefox, Thunderbird) | `manifest.json`, or the `install.rdf` of a legacy add-on, and whether Mozilla's signature files are there |
+
+### What an extension's view shows
+
+- **A summary**: name, version, manifest version (MV2 or MV3), author, update URL, whether it is signed, and the flags below.
+- **Chrome Extension ID**, worked out from the package's public key. A version 3 CRX also shows the ID its header declares, whether the two match, and how many RSA and ECDSA signatures it has.
+- **Declared Permissions**, sorted by risk. High: access to every site, `debugger`, the enterprise and ChromeOS device APIs. Medium: the likes of `nativeMessaging`, `proxy`, `cookies`, `history` and `webRequest`.
+- **Entry Points / Extension Surface**: the service worker (MV3) or background scripts (MV2), content scripts with the sites they run on, `web_accessible_resources`, the content security policy (CSP) and `externally_connectable`: who may send the extension messages.
+- **Package Contents**: every file, opened with a click.
+
+Loupe says whether a package is signed. It does not verify the signature.
+
+### What is flagged in an extension
+
+| Kind of problem | What is flagged | Severity |
+|---|---|---|
+| Reach | Host access to every site, a content script on every page, `debugger`, an enterprise or ChromeOS device permission | `high` |
+| Exposure | `externally_connectable` open to every site, or to every extension | `high` |
+| Exposure | The same, open to every site, in an extension that holds `nativeMessaging`: any web page can reach a native program | `critical` |
+| Exposure | `web_accessible_resources` open to every site | `medium` |
+| Code | A CSP that lets script load over plain HTTP | `high` |
+| Code | A CSP that allows `unsafe-eval` or `unsafe-inline` script | `medium` |
+| Updates | `update_url` over plain HTTP, or on a low-reputation host such as a tunnel or dynamic DNS | `high` |
+| Updates | `update_url` outside the browser stores | `medium` |
+| Package | A version 3 CRX header that is malformed, empty or unsigned, or declares an ID that matches none of its keys | `high` |
+| Legacy | A legacy Firefox add-on (`install.rdf`) | `medium` |
+
+### How an extension is rated
+
+The rating counts kinds of problem, not flags or permissions.
+
+- **One kind of `high` problem is `medium`.** Broad reach alone is what an ad blocker or a password manager has: `<all_urls>`, `webRequestBlocking`, `nativeMessaging`.
+- **Two kinds are `high`**: broad reach and an update URL over plain HTTP, say. Two kinds of `medium` problem are `medium`.
+- **The `critical` flag is `critical`** by itself.
+- **An unsigned XPI is [listed](glossary.md).** It does not change the rating.
+- **YARA rules for extensions** read the manifest, for much of what the table flags and for the `nativeMessaging`, `management`, `proxy`, cookie and history permissions. Most are `medium`; the rule for an `externally_connectable` open to every site is `high`.
 
 ## npm packages
 
-Accepts three input shapes — an `npm pack` gzip tarball (`.tgz`), a bare `package.json` manifest, or a `package-lock.json` / `npm-shrinkwrap.json`.
+Loupe reads three kinds of file: a package tarball as `npm pack` writes it (`.tgz`), a bare `package.json`, and a lockfile (`package-lock.json` or `npm-shrinkwrap.json`).
 
-| Capability | What you get |
-|---|---|
-| **Manifest view** | Name / version / description / license / author / repository / homepage / bugs URL, declared entry points (`main`, `module`, `types`, `exports` map, `bin` targets), `engines`, publishConfig registry, `files` allowlist, workspaces. |
-| **Lifecycle hook analysis** | Per-hook rows for `preinstall` / `install` / `postinstall` / `preuninstall` / `postuninstall` / `prepare` / `prepublish` / `postpublish`, each with severity. Only `preinstall` / `install` / `postinstall` run when the package is installed from the registry; a download in another hook is medium at most. Hook script bodies are scanned by YARA so malicious patterns surface as detections. |
-| **Dependency walk** | `dependencies`, `devDependencies`, `peerDependencies`, `optionalDependencies`, `bundledDependencies` listed per group; each package name is emitted as a clickable Package Name IOC. Non-registry `resolved` URLs (git / tarball / file / HTTP) are flagged. |
-| **Lockfile scan** | `package-lock.json` / `npm-shrinkwrap.json` walked for `resolved` integrity, git-commit / tarball / filesystem / plain-HTTP sources, and mismatched registry hosts; each resolved package surfaces as its own IOC row. |
-| **Permission & surface signals** | Plain-HTTP repository / bugs / homepage URLs, non-official `publishConfig.registry`, shell-wrapper `bin` targets, native `binding.gyp` / `.node` artefacts, dependency-count outliers, and entry-point outliers are flagged. |
-| **npm YARA coverage** | Rules for lifecycle-hook downloaders, hook `eval` / `child_process` chains, repo-exfil / bundle-stealer staging, `.npmrc` token exfil, env-var / wallet / clipboard harvesting, webhook beacons, obfuscated code, native-binary droppers, typosquat lookalike strings, bin shell-wrappers, lockfile non-registry `resolved`. |
-| **Inner-file drill-down** | For `.tgz` tarballs the archive browser lists every `package/*` entry; click any file to re-analyse it (manifest → JSON viewer, JS → script analysis, etc.). Every file but `package.json` is analysed in the background with its verdict on its row, scripts first. |
+### What a package's view shows
+
+- **A summary**: name, version, license, author, repository, homepage, bug tracker and publish registry.
+- **Install-time Execution**: each lifecycle hook with its command and severity.
+- **Entry Points**: `main`, `module`, `types`, the `exports` map and the `bin` targets.
+- **Dependencies** by group: runtime, dev, peer, optional and bundled. A lockfile lists every package it locks.
+- **Files**, in a tarball: every file, opened with a click.
+- **Indicators**: each dependency as a **Package Name**, up to a fixed number, and each `resolved` URL of a lockfile.
+
+### What is flagged in a package
+
+| Where | What is flagged | Severity |
+|---|---|---|
+| An install hook: `preinstall`, `install`, `postinstall` | It downloads with `curl` or `wget`, evaluates or decodes code, or starts a shell or a child process | `critical` |
+| An install hook | It reaches the network, installs something or writes files | `high` |
+| An install hook | Any other command but a bare `echo` or `exit 0` | `medium` |
+| Another hook, such as `prepare` or `prepack` | What would be `critical` or `high` in an install hook | `medium` |
+| Dependencies | A name on Loupe's list of lookalikes of popular packages (typosquats) | `high` |
+| Lockfile | A package fetched (`resolved`) from outside the official registries | `medium` |
+| Manifest | A repository URL over plain HTTP, or a `publishConfig.registry` outside the official registries | `medium` |
+| Manifest | A `bin` target that is a shell or Python script | `medium` |
+| Manifest | 200 or more runtime dependencies | `medium` |
+| Tarball | Pre-built native code, such as `.node`, `.so`, `.exe` or `.wasm` | `medium` |
+
+Only the install hooks run when someone installs the package from the registry. The others run when it is packed or published, or on an install from git.
+
+### How a package is rated
+
+- **Loupe adds the flags up.** Alone, a `critical` flag rates the package `high`, a `high` flag `medium` and a `medium` flag `low`. Each further flag adds to that.
+- **YARA rules for npm** read the manifest and, in a tarball, the script files its `scripts` commands name.
+- They cover hooks that download or `eval`, theft of `.npmrc` tokens, environment variables and wallets, clipboard address swapping, webhook beacons, obfuscated code, native-binary droppers, typosquat names and lockfile sources off the registry.
