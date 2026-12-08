@@ -30,6 +30,7 @@ const LoupeViews = (() => {
     const onPath = P.evidencePath(report, idx);
     const head = P.firstScreen(report, idx, {
       findingsAt: 'loupe_artifact with id ' + code('/') + ' lists them.',
+      insideAt: 'loupe_artifact with their ids lists them.',
       indicatorsAt: 'loupe_indicators lists them.',
       moreAt: ': loupe_artifact lists each artifact\'s findings.',
       sha256Only: true,

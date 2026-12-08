@@ -230,9 +230,50 @@ const LoupeReportMarkdown = (() => {
     const t = tierOf(n);
     if (!t) return '';
     if (st === 'incomplete' && t === 'low') return 'LOW (not fully read)';
-    if (n.kind === 'file' && t === 'low' && !n.detections.some(d => rankOf(d.severity) >= RANK.low)
-      && !n.indicators.some(r => !r.nicelisted)) return 'LOW (nothing found)';
+    if (n.kind === 'file' && t === 'low' && cleanBelow(n, idx)) return 'LOW (nothing found)';
     return WORD[t] || t;
+  }
+
+  // Whether nothing is found anywhere in `n` and what it holds: no finding
+  // above info, no indicator, every file inside analysed and the scan
+  // finished. Memoised on the index.
+  function cleanBelow(n, idx) {
+    const memo = idx ? (idx.clean || (idx.clean = new Map())) : new Map();
+    if (memo.has(n.id)) return memo.get(n.id);
+    const st = n.analysis ? n.analysis.status : 'part';
+    let ok = st !== 'skipped' && st !== 'pending' && st !== 'incomplete'
+      && !n.detections.some(d => rankOf(d.severity) >= RANK.low) && !n.indicators.some(r => !r.nicelisted)
+      && !(n.scan && (n.scan.state !== 'done' || n.scan.limit)) && !(n.truncated && n.truncated.children);
+    for (const c of n.children) if (ok && !cleanBelow(c, idx)) ok = false;
+    memo.set(n.id, ok);
+    return ok;
+  }
+
+  // What the files inside `r` hold that its own rows do not: findings
+  // above info (and the files they are in, worst first), indicators, and
+  // what was not analysed.
+  function insideOf(r, idx) {
+    const out = { dets: [], files: new Map(), inds: [], unread: 0, scan: null };
+    for (const e of idx.order) {
+      if (e.node === r || (e.owner === r && e.node.kind !== 'file')) continue;
+      const n = e.node;
+      const st = n.analysis ? n.analysis.status : 'part';
+      if (n.kind === 'file' && (st === 'skipped' || st === 'pending')) out.unread++;
+      if (n.truncated && n.truncated.children) out.unread += n.truncated.children;
+      const file = n.kind === 'file' ? n : (e.owner || n);
+      for (const d of n.detections) {
+        if (rankOf(d.severity) < RANK.low) continue;
+        out.dets.push(d);
+        const f = out.files.get(file.id) || { id: file.id, rank: -1, order: e.order };
+        f.rank = Math.max(f.rank, rankOf(d.severity));
+        out.files.set(file.id, f);
+      }
+      for (const x of n.indicators) if (!x.nicelisted) out.inds.push(x);
+    }
+    if (r.scan && r.scan.state !== 'done') out.scan = r.scan.state === 'skipped' ? 'Loupe did not look inside it' : 'the contents scan was still running';
+    else if (r.scan && r.scan.limit) out.scan = 'the contents scan stopped at its ' + plain(r.scan.limit) + ' limit';
+    if (r.truncated && r.truncated.children) out.unread += r.truncated.children;
+    return out;
   }
 
   // An indicator a driver is (an analyser rated a URL, a path, … above
@@ -786,8 +827,9 @@ const LoupeReportMarkdown = (() => {
     return out;
   }
 
-  // `opts.findingsAt`, `opts.moreAt`: where the reader finds the file's
-  // findings and the other reasons when the evidence does not follow (the
+  // `opts.findingsAt`, `opts.insideAt`, `opts.moreAt`: where the reader
+  // finds the file's findings, those of the files inside, and the other
+  // reasons when the evidence does not follow (the
   // MCP overview); `opts.sha256Only`: the other hashes are elsewhere.
   function firstScreen(report, idx, opts) {
     const o = opts || {};
@@ -852,25 +894,50 @@ const LoupeReportMarkdown = (() => {
         for (const x of e.node.indicators) if (!x.nicelisted) ownInds.push(x);
       }
     }
-    if (!drivers.length && tier === 'low' && counted.length) {
+    // What the files inside hold: never "nothing was found" over a
+    // finding or an indicator anywhere in the tree, or over files the
+    // scan did not analyse; say where they are.
+    const ins = insideOf(r, idx);
+    const unread = [];
+    if (ins.scan) unread.push(ins.scan);
+    if (ins.unread) unread.push(plural(ins.unread, 'file') + ' inside ' + (ins.unread === 1 ? 'was' : 'were') + ' not analysed');
+    const unreadText = unread.length ? ' Not all of it was analysed: ' + unread.join('; ') + '.' : '';
+    const insideWhere = () => {
+      const files = Array.from(ins.files.values()).sort((a, b) => (b.rank - a.rank) || (a.order - b.order));
+      return files.slice(0, 3).map(f => code(f.id)).join(', ') + (files.length > 3 ? ' and ' + plural(files.length - 3, 'more file') : '');
+    };
+    if (!drivers.length && tier === 'low' && !counted.length && ins.dets.length) {
+      const by = ['critical', 'high', 'medium', 'low'].map(sv => [sv, ins.dets.filter(d => d.severity === sv).length]).filter(x => x[1]);
+      out.push('**Why:** no finding raised the tier: the files inside hold ' + by.map(([sv, k]) => num(k) + ' ' + sv).join(', ')
+        + (ins.dets.length === 1 ? ' finding' : ' findings') + ' (in ' + insideWhere() + '), which their analysers rate low, '
+        + 'and no rule, decoded payload or file inside rates higher. ' + ((o.insideAt) || 'They are in the evidence below.') + unreadText);
+    } else if (!drivers.length && tier === 'low' && counted.length) {
       // Findings the analyser weighed as low: never "nothing was found".
       const by = ['critical', 'high', 'medium', 'low'].map(sv => [sv, counted.filter(d => d.severity === sv).length]).filter(x => x[1]);
       out.push('**Why:** no finding raised the tier: the format\'s analyser rates the file low with its '
         + by.map(([sv, k]) => num(k) + ' ' + sv).join(', ') + (counted.length === 1 ? ' finding' : ' findings')
-        + ', and no rule, decoded payload or file inside rates higher. ' + ((o.findingsAt) || 'They are in the evidence below.'));
-    } else if (!drivers.length && tier === 'low' && ownInds.length) {
+        + ', and no rule, decoded payload or file inside rates higher. ' + ((o.findingsAt) || 'They are in the evidence below.')
+        + (ins.dets.length ? ' The files inside hold ' + plural(ins.dets.length, 'finding') + ' more (in ' + insideWhere() + ').' : '') + unreadText);
+    } else if (!drivers.length && tier === 'low' && (ownInds.length || ins.inds.length)) {
       // Indicators are listed, not weighed: never "nothing was found".
-      const by = ['critical', 'high', 'medium', 'low', 'info'].map(sv => [sv, ownInds.filter(x => x.severity === sv).length]).filter(x => x[1]);
+      const all = ownInds.concat(ins.inds);
+      const by = ['critical', 'high', 'medium', 'low', 'info'].map(sv => [sv, all.filter(x => x.severity === sv).length]).filter(x => x[1]);
       out.push('**Why:** no finding: Loupe lists ' + by.map(([sv, k]) => num(k) + ' ' + sv).join(', ')
-        + (ownInds.length === 1 ? ' indicator' : ' indicators') + ' (URLs, addresses, names) found in it, which do not raise the tier by themselves. '
-        + ((o.indicatorsAt) || 'They are in the evidence below.'));
+        + (all.length === 1 ? ' indicator' : ' indicators') + ' (URLs, addresses, names) found in '
+        + (!ins.inds.length ? 'it' : !ownInds.length ? 'the files inside' : 'it and the files inside')
+        + ', which do not raise the tier by themselves. ' + ((o.indicatorsAt) || 'They are in the evidence below.') + unreadText);
+    } else if (!drivers.length && tier === 'low' && unread.length) {
+      out.push('**Why:** nothing Loupe checks for was found in what it analysed, but not all of it was analysed: ' + unread.join('; ') + '.');
     } else if (!drivers.length) {
       out.push('**Why:** nothing Loupe checks for was found' + (tier === 'low' ? '' : ' that it can name') + '.');
     } else {
       // A low file Loupe could not read all of: its drivers are what it
       // could not read.
       if (tier === 'low' && counted.length) out.push('**Why:** no finding raised the tier (the format analyser rates the file as a whole), but Loupe could not read all of it:');
-      else if (tier === 'low') out.push('**Why:** nothing Loupe checks for was found in what it could read, but it could not read all of this file:');
+      else if (tier === 'low' && ins.dets.length) out.push('**Why:** no finding raised the tier (the files inside hold ' + plural(ins.dets.length, 'finding') + ', in ' + insideWhere() + '), but Loupe could not read all of it:');
+      else if (tier === 'low' && (ownInds.length || ins.inds.length)) {
+        out.push('**Why:** no finding (Loupe lists ' + plural(ownInds.length + ins.inds.length, 'indicator') + ', which do not raise the tier by themselves), but Loupe could not read all of it:');
+      } else if (tier === 'low') out.push('**Why:** nothing Loupe checks for was found in what it could read, but it could not read all of this file:');
       else out.push('**Why**');
       out.push('');
       // Each driver is a line, or is written into the line of the driver

@@ -497,3 +497,26 @@ test('a character position counts from 0, in the body\'s own characters, line br
   }
   assert.fail('no budget cut the body');
 });
+
+test('"nothing found" is never said over a finding anywhere in the tree, or over files not analysed', () => {
+  const { nothingFoundProblems } = require('../helpers/first-screen.js');
+  // A member its analyser rates low with medium findings (an event log).
+  const log = { risk: 'low', externalRefs: [pattern('Audit log cleared', 'medium'), pattern('Account created', 'medium')], interestingStrings: [] };
+  const tar = Object.assign({ risk: 'low', externalRefs: [], interestingStrings: [] }, inner([member('a.evtx', log)]));
+  const r = LoupeReport.build({ findings: tar, name: 'x.tar', format: { id: 'tar' } });
+  for (const reader of ['page', 'tools', 'cli']) {
+    for (const budget of [2000, 64000]) {
+      const md = MD.render(r, { reader, budget });
+      assert.match(md, /\*\*Why:\*\* no finding raised the tier: the files inside hold 2 medium findings \(in `\/a\.evtx`\)/, reader);
+      assert.deepEqual(nothingFoundProblems(r, md), [], reader + ' ' + budget);
+      assert.doesNotMatch(md, /\*\*LOW \(nothing found\)\*\* PDF|^- \*\*LOW \(nothing found\)\*\* .*`\/`$/m);
+    }
+  }
+  // A scan that stopped at its limit, nothing found in what it analysed.
+  const many = Object.assign({ risk: 'low', externalRefs: [], interestingStrings: [] }, inner([member('a.txt', { risk: 'low', externalRefs: [], interestingStrings: [] })]));
+  many.inner.limit = 'files';
+  const r2 = LoupeReport.build({ findings: many, name: 'many.zip', format: { id: 'zip' } });
+  const md2 = MD.render(r2, {});
+  assert.match(md2, /\*\*Why:\*\* nothing Loupe checks for was found in what it analysed, but not all of it was analysed: the contents scan stopped at its files limit\./);
+  assert.deepEqual(nothingFoundProblems(r2, md2), []);
+});
