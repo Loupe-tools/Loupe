@@ -289,11 +289,12 @@ const PARSER_LIMITS = Object.freeze({
   //                      say how many. Each is checked all the same.
   //   EML_SCAN_CHARS     characters the MIME walk scans (each level of
   //                      nesting scans its part again), or four times
-  //                      the message when that is more: about a second
-  //                      of work in the page. A body past it is not
+  //                      the message when that is more: a second of
+  //                      work in the page at the most (the slowest text
+  //                      to search, measured). A body past it is not
   //                      opened, and the findings say so.
   EML_MAX_MEMBERS:                 2_000,
-  EML_SCAN_CHARS:                  256 * 1024 * 1024,
+  EML_SCAN_CHARS:                  160 * 1024 * 1024,
 
   // ── Registry files (src/renderers/reg-renderer.js) ──────────
   //   REG_MAX_LISTED     keys, values, deletions and warnings about one

@@ -10,7 +10,7 @@ Each count is of work done, so padding that costs nothing cannot spend it.
 
 | Constant | Value | What it bounds |
 |---|---|---|
-| `EML_SCAN_CHARS` | 256 Mi characters, or 4 times the message | Characters one e-mail's MIME walk scans |
+| `EML_SCAN_CHARS` | 160 Mi characters, or 4 times the message | Characters one e-mail's MIME walk scans |
 | `EML_MAX_MEMBERS` | 2,000 | Attachments that hold bytes listed for the contents scan, and as many with no bytes |
 | `INNER_MAX_BYTES` | 192 MiB | Attachment bytes decoded from one e-mail |
 | `REG_MAX_LISTED` | 2,000 | Keys, values and warnings listed from one `.reg` file, each |
@@ -43,7 +43,7 @@ Each count is of work done, so padding that costs nothing cannot spend it.
 ## E-mail
 
 - Every part is read, however many there are and however deep they nest.
-- Each level of nesting scans its part again. Past 256 Mi characters (or 4 times the message), a nested part is not read, and that is said (`medium`).
+- Each level of nesting scans its part again. Past 160 Mi characters (or 4 times the message), a nested part is not read, and that is said (`medium`).
 - Every attachment is checked by its name, and a `winmail.dat` by the names inside it, whether it is listed or not.
 - Attachments with no bytes are listed on a count of their own, so they never push out one that holds bytes.
 

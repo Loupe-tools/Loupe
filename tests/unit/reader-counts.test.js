@@ -747,15 +747,15 @@ test('eml: nesting is followed as deep as it goes; the walk stops at the charact
     assert.deepEqual(r.limits, [], `${depth}`);
   }
   // 2 MB at the bottom of 200 levels: each level scans it again, 400
-  // million characters in all; the walk stops at 256 Mi, and says so.
+  // million characters in all; the walk stops at 160 Mi, and says so.
   const big = emlParse(ctx, B.emlNestedLarge(200, 2_000_000, leaf));
   assert.deepEqual(big.names, []);
   assert.equal(big.read.notOpened, 1);
   assert.ok(big.read.scanned <= big.read.scanMax);
   assert.equal(big.read.scanMax, ctx.PARSER_LIMITS.EML_SCAN_CHARS);
-  assert.match(big.limits.join(), /^medium the message was read only in part: the MIME walk stopped at its budget: 1 nested multipart body of [\d,]+ characters was not read; the walk scans up to 268,435,456 characters, and each level of nesting scans its part again$/);
-  // At 100 levels it fits.
-  assert.deepEqual(emlParse(ctx, B.emlNestedLarge(100, 2_000_000, leaf)).names, ['deep.ps1']);
+  assert.match(big.limits.join(), /^medium the message was read only in part: the MIME walk stopped at its budget: 1 nested multipart body of [\d,]+ characters was not read; the walk scans up to 167,772,160 characters, and each level of nesting scans its part again$/);
+  // At 60 levels it fits.
+  assert.deepEqual(emlParse(ctx, B.emlNestedLarge(60, 2_000_000, leaf)).names, ['deep.ps1']);
   // A hundred thousand levels (boundaries that prefix one another): the
   // budget stops it, in well under a second.
   const t0 = Date.now();
@@ -846,7 +846,7 @@ test('Node build: the hostile cases report in seconds and say what was not read'
     ['settings.reg', B.regKeys(100_000), /info .*the registry file was listed only in part.*98,000 more keys not listed/],
     ['Info.plist', B.bplistArrayLying(100), /medium .*the property list is damaged: part of it was not read/],
     ['shared.plist', B.bplistSharedRefs(30), /info .*the property list was read only in part.*named again by reference/],
-    ['message.eml', B.emlMimeDepth(100_000), /medium .*the message was read only in part: the MIME walk stopped at its budget.*scans up to 268,435,456 characters/],
+    ['message.eml', B.emlMimeDepth(100_000), /medium .*the message was read only in part: the MIME walk stopped at its budget.*scans up to 167,772,160 characters/],
     ['attachments.eml', B.emlAttachments(100_000), /info .*the attachments were listed only in part.*98,000 more were not listed or analysed/],
     ['holder.zip', B.zipStored([['Info.plist', B.bplistSharedRefs(30)]]), /info .*the property list was read only in part/],
     ['slides.ppt', B.pptBackwardsRecord(), null],

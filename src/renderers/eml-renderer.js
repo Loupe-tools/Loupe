@@ -19,14 +19,19 @@ class EmlRenderer {
   static QR_ATT_CAP = 16;
 
   render(buffer) {
-    const text = new TextDecoder('utf-8', { fatal: false }).decode(
+    // The message as the analysis read it, when this renderer analysed
+    // the same bytes (the dispatch analyses, then renders, with one
+    // instance): the MIME walk runs once per load.
+    const parsed = this._parsed && this._parsed.buffer === buffer ? this._parsed : null;
+    this._parsed = null;
+    const text = parsed ? parsed.text : new TextDecoder('utf-8', { fatal: false }).decode(
       new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer)
     );
     const wrap = document.createElement('div');
     wrap.className = 'eml-view';
 
     try {
-      const email = this._parse(text);
+      const email = parsed ? parsed.email : this._parse(text);
 
       // Header table
       const tbl = document.createElement('table');
@@ -208,6 +213,7 @@ class EmlRenderer {
         new Uint8Array(buffer instanceof ArrayBuffer ? buffer : buffer.buffer)
       );
       const email = this._parse(text);
+      this._parsed = { buffer, text, email };
 
       f.metadata = {};
       if (email.from) f.metadata.from = email.from;
