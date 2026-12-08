@@ -6,21 +6,27 @@ Parser Limits, in 6 pages: [Parser limits](parser-limits.md) · [Contents scan, 
 
 The `.ppt`, binary property list, e-mail and `.reg` readers run on the page's thread, where no timer can stop them. A hostile file of a few kilobytes could freeze or crash the tab; their counts are their only bound.
 
+Each count is of work done, so padding that costs nothing cannot spend it.
+
 | Constant | Value | What it bounds |
 |---|---|---|
-| `MAX_DEPTH` | 32 | Nesting of a property list's values and of an e-mail's MIME parts |
-| `MAX_ENTRIES` | 10,000 | MIME parts of one e-mail read in full |
-| `EML_MAX_MEMBERS` | 2,000 | Attachments of one e-mail listed for the contents scan |
+| `EML_SCAN_CHARS` | 256 Mi characters, or 4 times the message | Characters one e-mail's MIME walk scans |
+| `EML_MAX_MEMBERS` | 2,000 | Attachments that hold bytes listed for the contents scan, and as many with no bytes |
 | `INNER_MAX_BYTES` | 192 MiB | Attachment bytes decoded from one e-mail |
 | `REG_MAX_LISTED` | 2,000 | Keys, values and warnings listed from one `.reg` file, each |
+| `PLIST_REPEAT_NODES`, `PLIST_REPEAT_CHARS` | 4 Mi nodes; 32 Mi characters | What objects named again by reference add to a property list |
 | `PLIST_TEXT_CHARS` | 4 Mi characters | Text written from a binary property list |
-| `MAX_OBJECTS`, `MAX_EMBEDDING_BYTES` | 64; 32 MiB | Objects embedded in a `.ppt` read, and the size of one ([Parser limits](parser-limits.md)) |
+| `MAX_DEPTH` | 32 | Nesting of a property list's values |
+| `MAX_OBJECTS`, `MAX_EMBEDDING_BYTES` | 64; 32 MiB | Compound files embedded in a `.ppt` read, and the size of one ([Parser limits](parser-limits.md)) |
+| `PPT_INFLATE_BUDGET` | 128 MiB | Bytes a `.ppt`'s embedded objects inflate to, in all |
+| `PPT_MAX_LOOKS`, `PPT_MAX_INFLATES` | 1,000,000; 65,536 | Compressed objects of a `.ppt` looked at, and inflated |
 
 ## Presentations (`.ppt`)
 
 - A record always moves the walk forward, so a lying length cannot loop it.
 - A record that runs past the end of its stream is said (`info`), and the view says where the text stops.
-- Embedded objects are read up to 64, each inflated to at most 32 MiB and 64 MiB in all. Past that, **Analysis incomplete** says how many were not read (`medium`: they can hold macros).
+- An embedded object is looked at by its first bytes. One that is not a compound file costs nothing.
+- A compound file is inflated to at most 32 MiB, and all of them to 128 MiB. Past a limit, **Analysis incomplete** says how many were not read (`medium`: they can hold macros).
 - The view draws 10,000 text blocks.
 
 ## Property lists
@@ -31,13 +37,15 @@ The `.ppt`, binary property list, e-mail and `.reg` readers run on the page's th
 - Every repeat is charged the text it writes, whatever its type: a string, a number, a date, data, or a dict's key.
 - A key that is not a string is written as its value would be: data as a short preview. The tree view cuts a long key as it cuts a long value.
 - References past the offset table, a top object past it, or no objects at all are damage, said once with a count (`medium`).
-- The tree view draws 10,000 nodes.
+- The tree view draws 10,000 nodes. A launch agent's card and warnings list 1,000 environment variables, then say how many more.
+- A key that many entries name gives one warning.
 
 ## E-mail
 
-- Nesting past 32 levels is not opened, and that is said.
-- Past 10,000 parts, a part is read for its headers only: an attachment's name is still checked, its body is not read.
-- An attachment past the 2,000 listed is still rated by its name, so a program behind 2,000 decoys still makes the message `high`.
+- Every part is read, however many there are and however deep they nest.
+- Each level of nesting scans its part again. Past 256 Mi characters (or 4 times the message), a nested part is not read, and that is said (`medium`).
+- Every attachment is checked by its name, and a `winmail.dat` by the names inside it, whether it is listed or not.
+- Attachments with no bytes are listed on a count of their own, so they never push out one that holds bytes.
 
 ## Registry files (`.reg`)
 
