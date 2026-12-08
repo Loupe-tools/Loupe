@@ -10,14 +10,23 @@ The [Renderer contract](renderer-contract.md) has the class and the rules it kee
 
 1. **Class.** `src/renderers/foo-renderer.js`, with `analyzeForSecurity(buffer, fileName)` and `render(buffer, fileName)` ([What a renderer is](renderer-contract.md#what-a-renderer-is)).
 2. **Load order.** List the file in `APP_JS_FILES` (`scripts/build/js_sources.py`), before `src/renderer-registry.js`.
-3. **Detection.** An entry in `RendererRegistry.ENTRIES` (`src/renderer-registry.js`) with a `magic` or `textSniff` test ([The bytes say what a file is](renderer-contract.md#the-bytes-say-what-a-file-is)).
+3. **Detection.** An entry in `RendererRegistry.ENTRIES` (`src/renderer-registry.js`) with a `magic` or `textSniff` test ([The bytes say what a file is](renderer-contract.md#the-bytes-say-what-a-file-is)). The first match wins: a format built on ZIP goes before the `zip` entry.
 4. **Handler.** A row in `SPEC` (`src/renderer-dispatch-factory.js`), or a handler written by hand in `src/app/app-load.js`.
 5. **Size cap.** A row in `PARSER_LIMITS.MAX_FILE_BYTES_BY_DISPATCH` (`src/constants.js`).
 6. **Manifest.** Run `python3 scripts/gen_dispatch_manifest.py`. The `dispatch-sync` gate fails an id without its handler, cap or manifest entry.
-7. **Styles.** The view's CSS, in `src/styles/viewers.css`.
-8. **Report.** Structured data gets a producer in `src/report-facts.js` ([Adding a format's facts](report-facts.md#adding-a-formats-facts)).
-9. **Test.** Run `python3 make.py test`.
-10. **Docs.** A row in [Supported formats](../features/supported-formats.md), the cap in [File size by format](../security/parser-limits.md#file-size-by-format), and what Loupe flags on the format's page under `../features/`. A new kind of file also gets a phrase in the "What it opens" table of `README.md`.
+7. **Label.** The format's display name, a row in `FORMAT_LABEL` (`src/file-format.js`).
+8. **YARA.** List the id in `YaraEngine.FORMAT_PREDICATES` (`src/yara-engine.js`): an `is_foo` entry, and `is_text_like` if the format is text. A rule's `applies_to` matches no id that is missing there, `any` included.
+9. **Styles.** The view's CSS, in `src/styles/viewers.css`.
+10. **Report.** Structured data gets a producer in `src/report-facts.js` ([Adding a format's facts](report-facts.md#adding-a-formats-facts)).
+11. **Test.** Add a sample in a folder of `examples/`: `tests/e2e-fixtures/corpus.spec.ts` fails a renderer that no fixture reaches. Record what it shows, read the diff of `tests/e2e-fixtures/expected.jsonl`, then run `python3 make.py test`.
+
+    ```bash
+    LOUPE_UPDATE=1 python3 scripts/run_tests_e2e.py tests/e2e-fixtures/corpus.spec.ts
+    python3 scripts/gen_expected.py
+    LOUPE_UPDATE=1 python3 scripts/run_tests_e2e.py tests/e2e-fixtures/node-parity.spec.ts
+    ```
+
+12. **Docs.** A row in [Supported formats](../features/supported-formats.md), the cap in [File size by format](../security/parser-limits.md#file-size-by-format), and what Loupe flags on the format's page under `../features/`. A new kind of file also gets a phrase in the "What it opens" table of `README.md`.
 
 ## YARA rule
 
@@ -88,7 +97,7 @@ The toolbar's **Export** menu is a list of items in `src/app/app-ui.js`. An expo
 
 ## Theme
 
-A theme sets CSS variables and nothing else: no other selector, no layout, no component rule. Every colour in the UI reads one ([UI design system](architecture.md#ui-design-system)).
+A theme sets CSS variables and nothing else: no other selector, no layout, no component rule. A colour that changes with the theme is a variable, which the component's rule reads ([UI design system](architecture.md#ui-design-system)).
 
 1. **The file.** `src/styles/themes/<id>.css`: one `body.theme-<id> { … }` block that re-declares variables of `src/styles/core.css` (accent, risk palette, hairlines, panels, text, banners).
 2. **Build.** List it in `CSS_FILES` (`scripts/build.py`).
@@ -100,9 +109,9 @@ A theme sets CSS variables and nothing else: no other selector, no layout, no co
 
 1. **Put the upstream file** at `vendor/<name>.js`, unmodified.
 2. **Take its SHA-256**: `sha256sum vendor/<name>.js`, or `Get-FileHash -Algorithm SHA256` in PowerShell.
-3. **Update its row in [`VENDORED.md`](../../VENDORED.md)** in the same commit: path, version, licence, SHA-256, upstream URL.
+3. **Add or update its row in [`VENDORED.md`](../../VENDORED.md)** in the same commit: path, version, licence, SHA-256, upstream URL.
 4. **Run `python3 make.py verify`**, as CI does. It fails a file in `vendor/` whose hash differs from its row, or that has no row.
-5. **A new library only:** read it in `scripts/build.py` and give it a script element there, as the other libraries have. List it in `NODE_VENDORS` (`scripts/build/js_sources.py`) for the Node build.
+5. **A new library only:** read it in `scripts/build.py` and give it a script element there, as the other libraries have. For the Node build, list it in `NODE_VENDORS` (`scripts/build/js_sources.py`) and in `_vendor_text` (`scripts/build.py`).
 
 ## Security-relevant default (CSP / parser limits / sandbox flags)
 
@@ -114,5 +123,6 @@ Change the code and the page that states the default in the same commit.
 | A parser limit | `PARSER_LIMITS` in `src/constants.js` | [Parser limits](../security/parser-limits.md), or the one of its five pages that holds the limit |
 | The sandbox preview's flags and its CSP | `src/sandbox-preview.js` | [How a preview is sandboxed](../security/threat-model.md#how-a-preview-is-sandboxed) |
 
+- A limit the workers also use is copied into their shims: run `python3 scripts/gen_worker_shims.py --write`, or the `shim-codegen` gate fails.
 - Where [Security design decisions](../security/security-design-decisions.md) gives the reason for a default, update that row too.
 - A change a user would notice also goes on its page under `../features/`.

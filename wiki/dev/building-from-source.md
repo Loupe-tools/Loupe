@@ -25,76 +25,29 @@ A gate is a script that reads the tree and fails the run when a rule is broken. 
 | `python make.py <step> [<step>…]` | The steps you name, in the order you give | Under a second for most gates |
 | `python scripts/build.py` | The 24 gates, then the page | Nearly as long |
 | `LOUPE_SKIP_GATES=1 python scripts/build.py` | The page alone | Seconds |
-| `python make.py test` | Gates, the test page, the tests ([Testing](testing.md)) | Minutes; needs Node |
+| `python make.py test` | The gates, the test page, the Node build, then the tests ([Testing](testing.md)) | Minutes; needs Node |
 | `python make.py lint` | ESLint over `src/`, then each worker bundle | Needs Node (`npx`) |
 
-- The `build`, `node-build` and `test-build` steps run the 24 gates themselves (`scripts/build/pipeline.py`), unless the same `make.py` call has already run a gate.
+- The `build`, `node-build` and `test-build` steps run the 24 gates themselves (`scripts/build/pipeline.py`), unless the same `make.py` call has already run a gate or `LOUPE_SKIP_GATES=1` is set.
 - Not in the default run: `sbom`, `perf`, `fuzz`, `bundle-metrics`, `lint` and the test steps.
 
 ## What `python make.py` runs
 
-`DEFAULT_STEPS` in `make.py`, in this order. The [Footguns cheat-sheet](footguns-cheat-sheet.md) has the rules the gates enforce.
+`DEFAULT_STEPS` in `make.py` lists the 31 steps, in four groups. [Gates and build steps](gates.md) has a row for each step and says how to run one alone.
 
-### Gates on inputs and generated files
-
-| # | Step | Passes when |
+| Steps | Group | What it covers |
 |---|---|---|
-| 1 | `verify` | Every file in `vendor/` matches its SHA-256 in `VENDORED.md` |
-| 2 | `regex` | Every `new RegExp(...)` is inside `safeRegex(...)` or has a `/* safeRegex: … */` note within 3 lines |
-| 3 | `shim-codegen` | The worker shims' generated blocks match `src/constants.js` |
-| 4 | `parity` | Constants and helpers the worker shims copy equal their originals |
-| 5 | `yara-lint` | YARA rules have no comments, and known meta keys in order |
-| 6 | `dispatch-sync` | Registry, handlers, size caps and `scripts/dispatch-manifest.toml` name the same ids |
-
-### Gates on the code rules
-
-| # | Step | Passes when |
-|---|---|---|
-| 7 | `decoder-ioc` | Decoders (`src/decoders/`) never write IOCs into findings |
-| 8 | `timeline-contract` | The Timeline has 9 canonical columns; `_sources` and its sibling fields are assigned only in their allowed files |
-| 9 | `renderer-ioc` | Renderers never push into `externalRefs` or `interestingStrings` |
-| 10 | `chokepoint-apis` | `new Worker`, `localStorage` and `URL.createObjectURL` stay in their allowed files |
-| 11 | `risk-pre-stamp` | Nothing assigns `.risk = '<tier>'`; `escalateRisk()` does |
-| 12 | `bare-ioc-types` | IOC types are `IOC.*` constants, not strings |
-| 13 | `pushioc-only` | IOCs are added through `pushIOC()` |
-| 14 | `raw-text-lf` | Every `_rawText = …` goes through `lfNormalize()` |
-| 15 | `worker-spawn` | Only `src/worker-manager.js` and `*.worker.js` call `new Worker(` |
-| 16 | `silent-catch` | `app-load.js` and `app-yara.js` hold no empty `catch (e) {}` |
-| 17 | `storage-access` | Only `src/storage.js` touches `localStorage` |
-| 18 | `extend-app` | Mixins use `extendApp()` / `extendTimelineView()`, not `Object.assign` |
-| 19 | `backtick-comment` | No block comment holds `*/` inside backticks |
-
-### Gates on the docs and the pipeline
-
-| # | Step | Passes when |
-|---|---|---|
-| 20 | `doc-size` | `README.md`, the three indexes and the wiki pages keep their caps ([Writing docs](writing-docs.md)) |
-| 21 | `doc-links` | Every relative link and `#anchor` resolves; no Markdown is under `docs/` |
-| 22 | `doc-wiki` | The Wiki tab builds from `wiki/`: every page listed, every link placed |
-| 23 | `gate-tests` | The gates' own unit tests pass (`scripts/test_*.py`) |
-| 24 | `pipeline-sync` | Every gate of `make.py` has its script, and `build.py` runs the same gates |
-
-### The two builds and their checks
-
-| # | Step | What it does |
-|---|---|---|
-| 25 | `build` | Writes `docs/index.html` |
-| 26 | `release-test-api` | Fails a page that holds the test API (`__loupeTest`) |
-| 27 | `fuzz-path-leak` | Fails a page that holds a fuzz-harness path |
-| 28 | `csp-script-hash` | Fails unless `script-src` is the hashes of the page's scripts, and nothing else |
-| 29 | `contract` | Repeats steps 11, 12 and 14 on `src/renderers/`; each renderer needs a class and a `render()` |
-| 30 | `node-build` | Writes `dist/loupe-mcp.js` ([The Node build](node-build.md)) |
-| 31 | `node-contract` | Fails unless it loads only `fs`, `path` and `worker_threads`: no network, processes or writes |
-
-- **After a registry or dispatch change,** run `python scripts/gen_dispatch_manifest.py` and commit the manifest ([Renderer registry](renderer-contract.md#renderer-registry)).
-- **`python scripts/lint_yara.py --fix`** rewrites what is safe to fix in a YARA rule.
+| 1 to 6 | Gates on inputs and generated files | Vendored hashes, regex notes, worker shims, YARA style, the dispatch manifest |
+| 7 to 19 | Gates on the code rules | How `src/` writes IOCs, risk, raw text, workers, storage and mixins |
+| 20 to 24 | Gates on the docs and the pipeline | Doc sizes, links, the Wiki tab, the gates' own tests |
+| 25 to 31 | The two builds and their checks | Writes `docs/index.html` and `dist/loupe-mcp.js`, then checks each |
 
 ## How the page is assembled
 
 `scripts/build.py` joins the sources into one HTML file with inline `<script>` blocks: no bundler, no modules.
 
 - **Fixed order,** set by `EARLY_JS_FILES`, `APP_JS_FILES` and `WORKER_BUNDLES` (`scripts/build/js_sources.py`), `CSS_FILES` and `YARA_FILES` (`scripts/build.py`). Read the comments beside a list before you reorder it.
-- **Comments go, names stay.** JS and CSS comments are removed and line breaks kept, so a stack trace still points at the line in `src/`. Identifiers are not renamed.
+- **Comments go, names stay.** JS and CSS comments are removed and line breaks kept, so line numbers within a file still match `src/`. Identifiers are not renamed.
 - **Four libraries wait.** SheetJS, pdf.js, its worker and highlight.js are stored as `text/plain`; `LoupeLazy.ensure()` compiles one the first time a file needs it.
 - **Experimental, not the release path:** `LOUPE_ESBUILD=full LOUPE_ESBUILD_MINIFY=1` joins the app into one script and minifies it with esbuild (needs `npx`).
 
@@ -106,7 +59,7 @@ The page's CSP lists the SHA-256 of every `<script>` element in place of `'unsaf
 2. **Code in `src/` never writes** an inline handler, a `javascript:` URL or a script element of its own: the browser refuses them.
 3. **A script must end at its own `</script>`.** The build refuses text where `<!--` with no `-->` after it is followed by `<script`. Write `'<!-' + '-'` in a string and `<!-{2}` in a regular expression.
 
-`build.py` reads each page it writes back and recomputes every hash (step 28 runs that alone). `tests/e2e-ui/csp-script-hash.spec.ts` compiles each waiting library under the hashes.
+`build.py` reads each page it writes back and recomputes every hash. `python make.py csp-script-hash` runs that check alone on the page, and `csp-script-hash-test` on the test page. `tests/e2e-ui/csp-script-hash.spec.ts` compiles each waiting library under the hashes.
 
 ## Determinism & `SOURCE_DATE_EPOCH`
 
@@ -134,7 +87,7 @@ A pull request must pass before it merges, and need not be rebased onto the late
 | `verify-vendored` | Every file in `vendor/` matches its pin in `VENDORED.md`. |
 | `yara-lint` | The YARA rules keep the house style. |
 | `static-checks` | The built page has its CSP with `default-src 'none'`, no `'unsafe-eval'`, no remote host, and no inline handlers. |
-| `lint` | ESLint (`scripts/lint_js.py`) finds no real bug: `no-eval`, `no-new-func`, undefined names. It does not check style; warnings fail. |
+| `lint` | ESLint (`scripts/lint_js.py`) passes with no warnings: real bugs only (`no-eval`, `no-new-func`, undefined names), not style. |
 | `unit` | `python make.py test-unit` and `fuzz-replay` pass on Node 24. |
 | `node22` | The Node build's tests (`tests/unit/node-*.test.js`) pass on Node 22. |
 | `e2e` | Playwright passes on the test page and the release page, both built in the job. |
@@ -161,6 +114,7 @@ If the commit's tag already exists, step 3 is skipped and the page is still depl
 - **Runs** on a push to `main` that changes `wiki/` or the publisher, and by hand (`gh workflow run wiki.yml`).
 - **Does:** `scripts/publish_wiki.py` replaces the wiki's content with the built pages, home page, sidebar and footer.
 - **Never edit the Wiki tab by hand:** the next publish replaces it.
+- **Page names and links** there are set by `scripts/build/wiki_tree.py`.
 - **Locally,** `python3 scripts/publish_wiki.py --out DIR` writes the same files.
 
 ### Other workflows

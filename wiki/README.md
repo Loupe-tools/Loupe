@@ -52,7 +52,8 @@ The threat model, the limits and the CSP. The policy itself (supported versions,
 Building, testing and the contracts the code keeps. Start page: [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 - [Footguns cheat-sheet](dev/footguns-cheat-sheet.md): The rules to read before opening a PR, each enforced by a gate or paid for at run time.
-- [Building from source](dev/building-from-source.md): `make.py` and its steps, the build's script hashes, determinism, and what CI and a release run.
+- [Building from source](dev/building-from-source.md): The commands, how the page is assembled, why the build is reproducible, and what CI, a release and the Wiki tab run.
+- [Gates and build steps](dev/gates.md): The 31 steps of `python make.py`, what each one checks, and how to run one alone.
 - [Testing](dev/testing.md): The test layers, how to run each, and the test build.
 - [Architecture & signal chain](dev/architecture.md): How a file travels from drop to sidebar, the UI design system, the render-epoch contract, drill-down and the sandbox helper.
 - [Workspace and scratchpad](dev/workspace-and-scratchpad.md): The list of open files and how loads, merges and hidden views work; how the scratchpad is built.

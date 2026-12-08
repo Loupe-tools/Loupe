@@ -20,7 +20,7 @@ The register of everything Loupe keeps in the browser between visits: preference
 | `loupe_hosted_dismissed` | `1` once the hosted-mode bar is dismissed | `_checkHostedMode` (`app-core.js`) |
 | `loupe_dev_breadcrumbs` | `1` shows the developer breadcrumbs panel | `_toggleDevBreadcrumbs` (`app-breadcrumbs.js`), called from devtools |
 
-`loupe_theme` is also read before the first paint, by a script in `scripts/build.py` that has its own list of theme ids ([Theme](adding-things.md#theme)).
+`loupe_theme` is also read before the first paint, by a script in `scripts/build.py` that has its own list of theme ids ([Theme](adding-things.md#theme)). With no valid value saved, both use `light` when the OS asks for a light theme, and `dark` otherwise.
 
 ## Nicelists
 
@@ -42,7 +42,7 @@ The register of everything Loupe keeps in the browser between visits: preference
 | `loupe_grid_drawer_w` | Width of a grid's row-details drawer, in px | `_saveDrawerWidth` (`grid-viewer.js`) |
 | `loupe_grid_colW_<gridKey>` | Column widths set by hand in one grid: `{"<column index>": px}` | `_saveUserColumnWidth` (`grid-viewer.js`) |
 
-`<gridKey>` is the grid's `gridKey` option, or else its `className` option. The Timeline passes `tl-grid-inner_` followed by the file key.
+`<gridKey>` is the grid's `gridKey` option, or else its `className` option. The Timeline passes `tl-grid-inner_` followed by the file key. Any character but a letter, a digit, `_` or `-` becomes `_` in the key.
 
 ## Timeline, for every file
 
@@ -70,23 +70,24 @@ Each of these keys holds one JSON object with an entry per file: `{"<fileKey>": 
 | `loupe_timeline_card_order` | Names of the top-value cards, in the order shown | `_saveCardOrderFor` |
 | `loupe_timeline_pinned_cols` | Names of the pinned top-value cards | `_savePinnedColsFor` |
 | `loupe_timeline_card_widths` | Widths of resized cards: `{"<card>": {span, src}}` | `_saveCardWidthsFor` |
-| `loupe_timeline_entity_pinned` | Pinned **Entities** cards: `["entity:<IOC type>"]` | `_saveEntPinnedFor` |
-| `loupe_timeline_entity_order` | Order of the **Entities** cards, as the same strings | `_saveEntOrderFor` |
+| `loupe_timeline_entity_pinned` | Indicator types of the pinned **Entities** cards, as their `IOC.*` strings: `["<IOC type>"]` | `_saveEntPinnedFor` |
+| `loupe_timeline_entity_order` | Indicator types of the **Entities** cards, in the order shown, as the same strings | `_saveEntOrderFor` |
 | `loupe_timeline_autoextract_toast_shown` | `true` once the auto-extract notice has been shown | `_saveAutoExtractToastShownFor` |
 | `loupe_timeline_geoip_done` | `true` once GeoIP enrichment has run | `_saveGeoipDoneFor` |
 
-- Columns are saved by name, never by index: an extracted column can come back at another index.
+- Column orders, hidden and pinned columns, card widths and 🚩 marks hold column names, not indexes: an extracted column can come back at another index.
+- In `loupe_timeline_card_widths`, `<card>` is a column name, or `entity:<IOC type>` for an **Entities** card.
 - Only columns extracted by regular expression are saved. Auto-extracted and JSON-path columns are not: the auto-extraction runs again on every open.
 - The Timeline's **Reset** button (`TimelineView._reset`) removes every `loupe_timeline_*` key, `loupe_grid_drawer_w` and every `loupe_grid_colW_tl-grid-inner*` key.
 
 ## Adding a key
 
-1. **Name it `loupe_<feature>…`.** A Timeline key is `loupe_timeline_…` and goes in `TIMELINE_KEYS`, so that **Reset** removes it.
+1. **Name it `loupe_<feature>…`.** A Timeline key starts with `loupe_timeline_`, so that **Reset** removes it, and goes in `TIMELINE_KEYS`.
 2. **Go through `safeStorage`** (`src/storage.js`). The `storage-access` gate fails a line of app code outside that file that names `localStorage`, unless the line carries `// loupe-allow:safe-storage`.
 3. **Read and write it through a named function** in the file that owns the feature.
 4. **Validate on read** and fall back to a hard-coded default. `safeStorage` never throws: when storage is blocked, `get` returns `null` and `set` returns `false`.
 5. **Add a row to this page** in the same pull request.
-6. **Do not reuse a retired name.** The code still removes `loupe_summary_chars`, `loupe_ioc_worker_disabled` and `loupe_timeline_autoextract_done` when it finds them.
+6. **Do not reuse a retired name.** The code still removes `loupe_summary_chars`, `loupe_ioc_worker_disabled` and `loupe_timeline_autoextract_done` when it finds them. Nothing removes `loupe_plaintext_highlight`, so an old value can still be in a browser.
 
 ## IndexedDB Stores
 

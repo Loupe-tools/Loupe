@@ -19,6 +19,7 @@ This file is the index of the developer guide. Each area below has a line or two
 
 - [Determinism & `SOURCE_DATE_EPOCH`](wiki/dev/building-from-source.md#determinism--source_date_epoch)
 - [Continuous Integration](wiki/dev/building-from-source.md#continuous-integration)
+- [Gates and build steps](wiki/dev/gates.md): what each step of `python make.py` checks
 
 ## Testing
 

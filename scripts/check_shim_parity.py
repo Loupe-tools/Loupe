@@ -19,6 +19,8 @@ because every worker that touches a Windows-style path needs it.
 
 Stdlib-only, deterministic. Invoked by `python make.py verify`.
 """
+from __future__ import annotations
+
 import re
 import sys
 from pathlib import Path

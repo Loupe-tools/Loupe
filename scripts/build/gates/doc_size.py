@@ -56,15 +56,11 @@ DOC_CAPS: tuple[DocCap, ...] = (
 # apply to them. A page leaves this list in the change that rewrites it,
 # and none is added.
 WIKI_PENDING: frozenset = frozenset({
-    'wiki/dev/adding-things.md',
-    'wiki/dev/building-from-source.md',
     'wiki/dev/encoded-content-pipeline.md',
     'wiki/dev/footguns-cheat-sheet.md',
     'wiki/dev/node-build.md',
-    'wiki/dev/persistence-keys.md',
     'wiki/dev/testing.md',
     'wiki/dev/workers-and-yara.md',
-    'wiki/dev/workspace-and-scratchpad.md',
 })
 
 
