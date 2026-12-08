@@ -39,9 +39,11 @@
 // A member whose folder stopped inside it reads as far as the stop (the
 // part the contents scan analysed, when the view opens it).
 //
-// After a folder's last file, its coders' packed streams are checked: bytes
-// past where an LZMA, LZMA2 or BZip2 stream ends are one medium row on the
-// container (7-Zip reports a data error; nothing reads them).
+// Once a folder's last stream is reached (the read of its last file with
+// bytes: the streams after it, if any, are empty), its coders' packed
+// streams are checked: bytes past where an LZMA, LZMA2, BZip2 or Deflate
+// stream ends are one medium row on the container (7-Zip reports an
+// error; nothing reads them).
 //
 // Solid folders: members keep archive order, and the decoder of the folder
 // last read is kept with its position, so reading a folder's members in
@@ -140,6 +142,18 @@ const SevenZMembers = (() => {
 
   const methodsOf = (fd) => fd.coders.map((k) => SevenZFolder.methodName(k.id));
 
+  /** The folder's last stream with bytes (its last stream when none has
+   *  any): once a read reaches its end, the folder's output is all out
+   *  (the streams after it are empty). Found once per folder. */
+  function lastFull(layout, fd) {
+    if (fd.lastFull === undefined) {
+      let k = fd.firstStream + fd.numStreams - 1;
+      while (k > fd.firstStream && !(layout.streams[k] && layout.streams[k].size > 0)) k--;
+      fd.lastFull = k;
+    }
+    return fd.lastFull;
+  }
+
   /** A folder's stop known before decoding: { why, message, method } or
    *  null. */
   function staticStop(fd, bytes) {
@@ -168,7 +182,7 @@ const SevenZMembers = (() => {
     unsupported: ['files in the 7-Zip archive are packed in a way Loupe does not unpack', 'info'],
     encrypted: ['files in the 7-Zip archive are encrypted', 'info'],
     limit: ['the 7-Zip archive was unpacked only in part', 'info'],
-    slack: ['a packed stream in the 7-Zip archive goes on past where its data ends: Loupe did not read those bytes (7-Zip reports a data error)', 'medium'],
+    slack: ['a packed stream in the 7-Zip archive goes on past where its data ends: Loupe did not read those bytes (7-Zip reports an error)', 'medium'],
   });
   // The member's reason (InnerFiles.WHY) for a stop: a cabinet's words
   // for the decode budget and for time.
@@ -430,9 +444,10 @@ const SevenZMembers = (() => {
         this._sayCut(path, st, n, dead.why, dead.message, dead.cause);
         return this._part(out, n);
       }
-      // The folder's last member read: what its coders left unread is
-      // said, and its decoder is not needed again.
-      if (index >= fd.firstStream + fd.numStreams - 1) {
+      // The folder's last stream reached (this member, or empty ones after
+      // it): what its coders left unread is said, and its decoder is not
+      // needed again.
+      if (index >= lastFull(this.layout, fd)) {
         this._atEnd(run, fd, path);
         run.drop();
       }
@@ -446,15 +461,16 @@ const SevenZMembers = (() => {
       return out;
     }
 
-    /** After a folder's last file: its stream read on to its end, then
-     *  the bytes its coders left of their packed streams, said (7-Zip
-     *  reports a data error for bytes past where a coder's data ends, and
-     *  nothing reads them). Only the coders whose end is found by decoding
-     *  (LZMA, LZMA2, BZip2: SevenZFolder's `packUse`): a Copy coder's
-     *  share is its declared size, known from the header, and a reader of
-     *  the archive inside a program claims no more of it
-     *  (src/renderers/sevenz-sfx.js). A folder whose output goes on past
-     *  its last file, or that stops there, is left as it was. */
+    /** Once a folder's last stream is reached: its stream read on to its
+     *  end, then the bytes its coders left of their packed streams, said
+     *  (7-Zip reports an error for bytes past where a coder's data ends,
+     *  and nothing reads them). Only the coders whose end is found by
+     *  decoding (LZMA, LZMA2, BZip2, Deflate: SevenZFolder's `packUse`,
+     *  `reads` 'end'): a Copy coder's or a filter's share is its declared
+     *  size, known from the header, and a reader of the archive inside a
+     *  program claims no more of it (src/renderers/sevenz-sfx.js). A
+     *  folder whose output goes on past its last stream, or that stops
+     *  there, is left as it was. */
     _atEnd(run, fd, path) {
       const s = run.stream;
       if (!s || !Array.isArray(run.uses)) return;
@@ -466,14 +482,20 @@ const SevenZMembers = (() => {
       }
       if (s.error || !s.ended) return;
       let left = 0, at = -1;
+      const open = [];
       run.uses.forEach((u, k) => {
-        if (!u || u.method === 'Copy' || !fd.packs[k]) return;
+        if (!u || u.reads !== 'end' || !fd.packs[k]) return;
         const n = u.used();
-        if (n === null || !(n < u.size)) return;
+        // Ended at its declared size, but its stream's end is not there
+        // (a Deflate stream that goes on, or is followed by bytes that are
+        // not Deflate data): where its data ends is not known.
+        if (n === null) { if (u.ended()) open.push(`the ${u.method} stream of its packed data at byte ${fd.packs[k][0].toLocaleString('en-US')} of the archive (${u.size.toLocaleString('en-US')} bytes) does not end where its declared size does, so where its data ends is not known`); return; }
+        if (!(n < u.size)) return;
         left += u.size - n;
         if (at < 0) at = fd.packs[k][0] + n;
       });
-      if (left > 0) this.say('slack', `${path} is the last file of its folder; ${left.toLocaleString('en-US')} byte${left === 1 ? '' : 's'} of its packed data, from byte ${at.toLocaleString('en-US')} of the archive, follow where its data ends`);
+      if (left > 0) this.say('slack', `${path} is the last file with data in its folder; ${left.toLocaleString('en-US')} byte${left === 1 ? '' : 's'} of its packed data, from byte ${at.toLocaleString('en-US')} of the archive, follow where its data ends`);
+      else if (open.length) this.say('slack', `${path} is the last file with data in its folder; ${open[0]}`);
     }
 
     /** The first `n` bytes of `out`, in a buffer of their own. */

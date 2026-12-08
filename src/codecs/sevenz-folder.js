@@ -47,13 +47,22 @@
 // What a folder's coders read of its packed streams (a reader claims the
 // bytes a decoder consumed, never the region a header gives a pack):
 // `SevenZFolder.packReaders(folder)` names the coder that reads each packed
-// stream and the output it declares, so a Copy coder's share is known from
-// the header (its declared size, at most the pack); `opts.packUse` (an
-// array), when given to `open`, receives for each packed stream k
-// `{ size, used(), method }`: `used()` is how many of its bytes the coder
-// read, once its stream has ended cleanly (LZMA, LZMA2, BZip2: where its
-// data ends; Copy: its declared size), else null (not ended, or a coder
-// whose end only its consumer knows: Deflate, BCJ2's inputs, a filter).
+// stream, the output it declares and how much of the pack it reads
+// (`reads`):
+//   'size'  Copy and the filters (BCJ, ARM64, Delta, …): as many bytes as
+//           they give, so their declared size (at most the pack), known
+//           from the header;
+//   'all'   BCJ2: each of its inputs to its end (a byte left stops it);
+//   'end'   LZMA, LZMA2, BZip2, Deflate: to where their data ends, which
+//           only decoding finds;
+//   null    any other coder: not known.
+// `opts.packUse` (an array), when given to `open`, receives for each
+// packed stream k `{ size, used(), ended(), method, reads }`: `ended()`
+// whether its coder's stream has ended cleanly; `used()` is how many
+// of its bytes the coder read, once its stream has ended cleanly (an 'end'
+// coder: where its data ends; a 'size' one: its declared size), else null
+// (not ended, BCJ2's inputs, a coder that does not say, a Deflate stream
+// that does not end where its declared output does).
 //
 // A BZip2 coder decodes one bzip2 stream, as 7-Zip does: bytes after it in
 // its input (another stream included) are not decoded, and 7-Zip calls
@@ -303,15 +312,28 @@ const SevenZFolder = (() => {
   function packUse(name, s, size, outSize, o) {
     let used = () => null;
     // (A caller's own coder: not known.)
-    if (o.coders && typeof o.coders[name] === 'function') return { size, used, method: name };
-    if (name === 'Copy') used = () => (outSize >= 0 ? Math.min(size, outSize) : size);
-    else if (name === 'LZMA' || name === 'LZMA2' || name === 'BZip2') used = () => (s && s.ended && !s.error && Number.isFinite(s.consumed) ? s.consumed : null);
-    return { size, used, method: name };
+    if (o.coders && typeof o.coders[name] === 'function') return { size, used, method: name, reads: null };
+    const reads = readsOf(name);
+    if (reads === 'size') used = () => (outSize >= 0 ? Math.min(size, outSize) : size);
+    // Deflate: where its stream ends (inflate.js `findEnd`), or null when
+    // it does not end where its declared output does.
+    else if (name === 'Deflate') used = () => (s && s.ended && !s.error && typeof s.findEnd === 'function' ? s.findEnd() : null);
+    else if (reads === 'end') used = () => (s && s.ended && !s.error && Number.isFinite(s.consumed) ? s.consumed : null);
+    return { size, used, method: name, reads, ended: () => !!(s && s.ended && !s.error) };
+  }
+
+  /** How much of a packed stream the coder `name` reads (see the header). */
+  function readsOf(name) {
+    if (name === 'Copy' || FILTERS.has(name)) return 'size';
+    if (name === 'BCJ2') return 'all';
+    if (name === 'LZMA' || name === 'LZMA2' || name === 'BZip2' || name === 'Deflate') return 'end';
+    return null;
   }
 
   /** For each packed stream of `folder` (in `packed` order), the coder that
-   *  reads it: `{ method, outSize }` (outSize -1 when not declared), or null
-   *  when the folder's graph does not say (check() refuses it). */
+   *  reads it: `{ method, outSize, reads }` (outSize -1 when not
+   *  declared; `reads` as the header says), or null when the folder's
+   *  graph does not say (check() refuses it). */
   function packReaders(folder) {
     const coders = (folder && folder.coders) || [];
     const packed = (folder && folder.packed) || [];
@@ -323,7 +345,8 @@ const SevenZFolder = (() => {
       const k = at.findIndex(([a, b]) => i >= a && i < b);
       if (k < 0) return null;
       const v = sizes[at[k][2]];
-      return { method: methodName(coders[k].id), outSize: Number.isFinite(v) && v >= 0 ? v : -1 };
+      const method = methodName(coders[k].id);
+      return { method, outSize: Number.isFinite(v) && v >= 0 ? v : -1, reads: readsOf(method) };
     });
   }
 

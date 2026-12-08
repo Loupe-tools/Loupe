@@ -463,3 +463,191 @@ test('7z SFX: an encrypted archive is one high row', async () => {
   assert.equal(high.length, 1, JSON.stringify(plain(high)));
   assert.match(high[0].url || high[0].value, /AES-256/);
 });
+
+// ── What it claims: only out of the piece its archive starts in ──────────
+
+// The stub's archive P: a start header, a packed stream that is `pack` (a
+// coder `method` declaring `unpack` bytes), its next header.
+function packAt(pack, method, unpack) {
+  const id = [...Buffer.from(method, 'hex')];
+  const r = [0x06, ...S.num(0), ...S.num(1), 0x09, ...S.num(pack.length), 0x00];
+  r.push(0x07, 0x0B, ...S.num(1), 0x00, ...S.num(1), id.length, ...id, 0x0C, ...S.num(unpack), 0x00, 0x00);
+  return Buffer.from(S.archive([new Uint8Array(pack)], S.header({ main: Uint8Array.from(r), numFiles: 1, records: [N(['a.bin'])] })));
+}
+// A program whose resource ends the image with `a`'s first 32 bytes (its
+// start header); the rest of `a` past the image.
+function straddle(a) {
+  const rsrcOf = (data) => P.resources([{ type: 10, names: [{ name: 101, langs: [{ lang: 1033, data }] }] }]);
+  const head = a.subarray(0, 32);
+  const d0 = Buffer.concat([Buffer.from('DATA'), head]);
+  const probe = P.pe({ rsrc: rsrcOf(d0) });
+  const pad = probe.imageEnd - (probe.bytes.indexOf(Buffer.from('DATA'), probe.rsrcOff) + d0.length);
+  const p = P.pe({ rsrc: rsrcOf(Buffer.concat([Buffer.from('DATA'), Buffer.alloc(pad), head])), overlay: a.subarray(32) });
+  assert.equal(p.bytes.indexOf(head), p.overlayAt - 32);
+  return p;
+}
+const ARC_Q = arc([['run.vbs', 'WScript.Echo "inert"\r\n'], ['payload.exe', INNER]]);
+
+test('7z SFX: an archive that starts in a resource takes nothing out of the bytes past the image, wherever its packed stream points: the archive there is a file inside it, from its first byte', async () => {
+  for (const [name, method] of [['Copy', '00'], ['BCJ', '03030103']]) {
+    const p = straddle(packAt(ARC_Q, method, 4));
+    const f = await analyse(p.bytes);
+    const w = wrapper(f);
+    assert.equal(w.payload.offset, p.overlayAt - 32, name);
+    assert.deepEqual(plain(bySource(f, 'sevenz').map(e => e.path)), ['a.bin'], name);
+    const q = bySource(f, 'overlay').find(e => e.offset === p.overlayAt);
+    assert.ok(q && q.kindId === 'sevenz' && q.size === p.bytes.length - p.overlayAt, name + ': ' + JSON.stringify(plain(bySource(f, 'overlay').map(e => [e.offset, e.size, e.kindId]))));
+    assert.equal(sha(Buffer.from(await q.read()).subarray(0, ARC_Q.length)), sha(ARC_Q), name);
+    assert.match(w.evidence.join(' '), /another 7z archive at byte [\d,]+, where the image ends, .*: a file inside it/, name);
+    assert.ok(!f.exeInfo.contents.notListed.some(x => x.offset >= p.overlayAt && /7z self-extractor/.test(x.why)), name);
+  }
+});
+
+test('7z SFX: an archive whose start header is in one resource takes nothing out of another resource its packed stream points at: that resource is listed whole', async () => {
+  for (const [name, method] of [['Copy', '00'], ['BCJ', '03030103']]) {
+    // Resource 101 holds the start header, 102 the packed stream (an
+    // archive of a script and a program), 103 the next header.
+    const build = (packPos, nho, hdrLen) => {
+      const id = [...Buffer.from(method, 'hex')];
+      const r = [0x06, ...S.num(packPos), ...S.num(1), 0x09, ...S.num(ARC_Q.length), 0x00, 0x07, 0x0B, ...S.num(1), 0x00, ...S.num(1), id.length, ...id, 0x0C, ...S.num(4), 0x00, 0x00];
+      const hdr = Buffer.from(S.header({ main: Uint8Array.from(r), numFiles: 1, records: [N(['p.bin'])] }));
+      const st = Buffer.alloc(32);
+      Buffer.from([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, 0, 4]).copy(st);
+      st.writeBigUInt64LE(BigInt(nho), 12); st.writeBigUInt64LE(BigInt(hdrLen || hdr.length), 20); st.writeUInt32LE(S.crc32(new Uint8Array(hdr)), 28);
+      st.writeUInt32LE(S.crc32(new Uint8Array(st.subarray(12, 32))), 8);
+      const rs = P.resources([{ type: 10, names: [{ name: 101, langs: [{ lang: 1033, data: Buffer.concat([Buffer.from('TEXT'), st]) }] }, { name: 102, langs: [{ lang: 1033, data: ARC_Q }] }, { name: 103, langs: [{ lang: 1033, data: Buffer.concat([hdr, Buffer.from('ENDTEXT')]) }] }] }]);
+      return { p: P.pe({ rsrc: rs, overlay: arc([['readme.txt', 'hello\r\n']]) }), st, hdr };
+    };
+    let b = build(0x1000, 0);
+    const at = b.p.bytes.indexOf(b.st.subarray(0, 8));
+    const r2 = b.p.bytes.indexOf(ARC_Q);
+    const h3 = b.p.bytes.indexOf(b.hdr);
+    b = build(r2 - (at + 32), h3 - (at + 32));
+    assert.equal(b.p.bytes.indexOf(ARC_Q), r2, name);
+    assert.equal(b.p.bytes.indexOf(b.hdr), h3, name);
+    const f = await analyse(b.p.bytes);
+    assert.equal(wrapper(f).payload.offset, at, name);
+    assert.deepEqual(plain(bySource(f, 'sevenz').map(e => e.path)), ['p.bin'], name);
+    const r = bySource(f, 'resource').find(e => e.offset === r2);
+    assert.ok(r && r.size === ARC_Q.length && r.kindId === 'sevenz', name + ': ' + JSON.stringify(plain(bySource(f, 'resource').map(e => [e.path, e.offset, e.size, e.kindId]))));
+  }
+});
+
+// ── What it claims: what each coder is known to read ──────────────────────
+
+test('7z SFX: a filter reads as many bytes as it gives: a program after a BCJ or ARM64 coder\'s data in its packed stream is listed, and the wrapper says the archive was unpacked in part', async () => {
+  const data = Buffer.from('the file, some bytes of text.\r\n');
+  for (const [name, id] of [['BCJ', '03030103'], ['ARM64', '0a']]) {
+    const p = prog(block('RunProgram="setup.cmd"\n'), oneFolder(id, '', Buffer.concat([data, INNER]), data.length, crcOf(data)));
+    const f = await analyse(p.bytes);
+    const at = p.bytes.lastIndexOf(INNER);
+    const own = bySource(f, 'overlay').find(e => e.offset === at);
+    assert.ok(own && own.size === INNER.length && own.kindId === 'pe', name + ': ' + JSON.stringify(plain(bySource(f, 'overlay').map(e => [e.offset, e.size, e.kindId]))));
+    const got = await readAll(bySource(f, 'sevenz'));
+    assert.equal(got[1].bytes.toString(), data.toString(), name);
+    const w = wrapper(f);
+    assert.equal(w.unpacked, 'partly', name);
+    assert.match(w.why, /1,024 bytes inside its archive that no coder reads/, name);
+    // 7-Zip unpacks it without an error: no row.
+    assert.deepEqual(plain(medium(f)), [], name);
+  }
+});
+
+test('7z SFX: a Deflate stream that ends before its packed stream does: once its folder is read, the bytes it left are said; a plain 7z says the same, and one whose stream fills its pack says nothing', async () => {
+  const data = Buffer.from('deflated file contents, a few bytes of text\r\n'.repeat(4));
+  const d = require('node:zlib').deflateRawSync(data);
+  const a = oneFolder('040108', '', Buffer.concat([d, INNER]), data.length, crcOf(data));
+  const f = await analyse(prog(block('RunProgram="setup.cmd"\n'), a).bytes);
+  assert.equal(wrapper(f).unpacked, 'yes');
+  assert.match(wrapper(f).why, /bytes past where a compressed stream's data ends are said when the contents scan reads that stream to its end/);
+  const got = await readAll(bySource(f, 'sevenz'));
+  assert.equal(got[1].bytes.toString(), data.toString());
+  const rows = medium(f).filter(x => /goes on past where its data ends/.test(x.what));
+  assert.equal(rows.length, 1, JSON.stringify(plain(f.incomplete)));
+  assert.match(rows[0].why, new RegExp('1,024 bytes of its packed data, from byte ' + (32 + d.length) + ' of the archive'));
+  for (const [arcBytes, n] of [[a, 1], [oneFolder('040108', '', d, data.length, crcOf(data)), 0]]) {
+    const g = { incomplete: [], externalRefs: [], interestingStrings: [], risk: 'low' };
+    const r = ctx.SevenZRenderer.members(new Uint8Array(arcBytes), 'x.7z', g);
+    await readAll(r.entries);
+    assert.equal(g.incomplete.filter(x => /goes on past where its data ends/.test(x.what)).length, n);
+  }
+});
+
+// ── The end of a folder ───────────────────────────────────────────────────
+
+test('7z SFX: the end of a folder is checked when its last stream is reached, also when that stream is empty: bytes after an LZMA stream\'s end are said', async () => {
+  const data = new Uint8Array(Buffer.from('the file, some bytes of text.\r\n'));
+  const z = S.lzmaOf(data);
+  const folder = (streams, crcs) => ({ coders: [{ id: '030101', props: z.props, nIn: 1, nOut: 1 }], packed: [0], unpackSizes: [data.length], packs: [S.cat([z.bytes, INNER])], streams, crcs });
+  // The empty file last, then first (its file with bytes is then the
+  // folder's last stream).
+  for (const [streams, crcs, names] of [[[data.length, 0], [S.crc32(data), 0], ['a.txt', 'z.txt']], [[0, data.length], [0, S.crc32(data)], ['z.txt', 'a.txt']]]) {
+    const a = Buffer.from(S.folderArc([folder(streams, crcs)], names.map(name => ({ name }))));
+    const f = await analyse(prog(block('RunProgram="setup.cmd"\n'), a).bytes);
+    // The contents scan reads the file with bytes; an empty one has
+    // nothing to read.
+    const got = await readAll(bySource(f, 'sevenz').filter(e => e.size > 0));
+    assert.equal(got.length, 2, names.join());
+    const rows = medium(f).filter(x => /goes on past where its data ends/.test(x.what));
+    assert.equal(rows.length, 1, names.join() + ': ' + JSON.stringify(plain(f.incomplete)));
+    assert.match(rows[0].why, /a\.txt is the last file with data in its folder; 1,024 bytes/);
+    const g = { incomplete: [], externalRefs: [], interestingStrings: [], risk: 'low' };
+    const r = ctx.SevenZRenderer.members(new Uint8Array(a), 'x.7z', g);
+    await readAll(r.entries.filter(e => e.size > 0));
+    assert.equal(g.incomplete.filter(x => /goes on past where its data ends/.test(x.what)).length, 1, names.join());
+  }
+});
+
+// ── What "Unpacked: yes" says ─────────────────────────────────────────────
+
+test('7z SFX: "Unpacked: yes" says what is known when it is written: that bytes past a compressed stream\'s end are said when it is read, only where one is; never where a row of the reading already says otherwise', async () => {
+  // A Copy archive: nothing is found later.
+  const f = await analyse(prog(arc(FILES)).bytes);
+  assert.equal(wrapper(f).unpacked, 'yes');
+  assert.doesNotMatch(wrapper(f).why, /compressed stream/);
+  // An LZMA one: what its end will say.
+  const data = Buffer.from('lzma file contents\r\n');
+  const z = S.lzmaOf(new Uint8Array(data));
+  const g = await analyse(prog(oneFolder('030101', z.props, z.bytes, data.length, crcOf(data))).bytes);
+  assert.equal(wrapper(g).unpacked, 'yes');
+  assert.match(wrapper(g).why, /said when the contents scan reads that stream to its end/);
+  // A row its reading said already.
+  const info = plain(g.exeInfo.sfx7z);
+  assert.equal(SevenZSfx.unpacked(info, []).unpacked, 'yes');
+  const u = SevenZSfx.unpacked(info, ['the 7-Zip archive\'s file list could not be read in full']);
+  assert.equal(u.unpacked, 'partly');
+  assert.match(u.why, /its reader says: the 7-Zip archive's file list could not be read in full/);
+});
+
+test('7z SFX (hostile): a Deflate stream that does not end where its declared size does is said; one whose end lies in the next step of input is found there and says nothing', async () => {
+  const zlib = require('node:zlib');
+  const data = Buffer.from('deflated file contents, a few bytes of text\r\n'.repeat(4));
+  const said = async (pack, size, crc) => {
+    const g = { incomplete: [], externalRefs: [], interestingStrings: [], risk: 'low' };
+    const r = ctx.SevenZRenderer.members(new Uint8Array(oneFolder('040108', '', pack, size, crc)), 'x.7z', g);
+    const got = await readAll(r.entries);
+    return { rows: g.incomplete.filter(x => /goes on past where its data ends/.test(x.what)), got };
+  };
+  // No final block (a sync flush), then a program: where the data ends is
+  // not known, and that is said.
+  const open = zlib.deflateRawSync(data, { finishFlush: zlib.constants.Z_SYNC_FLUSH });
+  let s = await said(Buffer.concat([open, INNER]), data.length, crcOf(data));
+  assert.equal(s.got[0].bytes.toString(), data.toString());
+  assert.equal(s.rows.length, 1);
+  // Output handed out a 64 KiB chunk at a time whose last byte comes from
+  // the last byte of a 4 KiB step of input (empty stored blocks in front
+  // put it there), the final block in the next step: the end is found
+  // there, and nothing said; with a program after it, its bytes are
+  // counted from there.
+  const st = (fin, d) => { const h = Buffer.alloc(5); h[0] = fin ? 1 : 0; h.writeUInt16LE(d.length, 1); h.writeUInt16LE(d.length ^ 0xFFFF, 3); return Buffer.concat([h, d]); };
+  const body = rnd(65536, 7);
+  const stored = Buffer.concat([...Array.from({ length: 4094 }, () => st(0, Buffer.alloc(0))), st(0, body.subarray(0, 65535)), st(0, body.subarray(65535)), st(1, Buffer.alloc(0))]);
+  assert.equal(stored.length - 6, 21 * 4096 - 1);
+  assert.equal(sha(zlib.inflateRawSync(stored)), sha(body));
+  s = await said(stored, body.length, crcOf(body));
+  assert.equal(sha(s.got[0].bytes), sha(body));
+  assert.equal(s.rows.length, 0, JSON.stringify(plain(s.rows)));
+  s = await said(Buffer.concat([stored, INNER]), body.length, crcOf(body));
+  assert.equal(s.rows.length, 1);
+  assert.match(s.rows[0].why, new RegExp('1,024 bytes of its packed data, from byte ' + (32 + stored.length).toLocaleString('en-US') + ' of the archive'));
+});

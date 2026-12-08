@@ -34,6 +34,8 @@
 //      covers (`source` 'resource', 'overlay', 'slice'). A reader claims
 //      the bytes it read (each member, its table, its trailer), not the
 //      region its header describes: what lies between is listed here.
+//      A self-extractor's archive takes its claims only out of the piece
+//      it starts in (`pieceAt`); every other piece is listed whole.
 //      An archive ZIP readers read (`host.claims` with a path) was listed
 //      by the load as a file inside: it is counted and listed (`source`
 //      'zip'), not said as bytes nobody listed.
@@ -939,6 +941,47 @@ const ExeContents = (() => {
     return out;
   }
 
+  // The stretches of bytes outside the image, and inside it where no
+  // structure is, that the listing looks at: { regions: [[start, end,
+  // label, path, source, inImage]], untrusted: ELF sections whose bytes
+  // are listed where no other structure covers them }.
+  function regionsOf(bytes, host) {
+    const regions = [];
+    let untrusted = [];
+    if (Array.isArray(host.regions)) for (const r of host.regions) regions.push(r);
+    else {
+      const end = host.overlay && host.overlay[1] > host.overlay[0] && host.overlay[0] > 0 ? host.overlay[0] : bytes.length;
+      if (host.format === 'pe') for (const g of peGaps(bytes, host.pe, end)) regions.push([g[0], g[1], g[2], null, null, true]);
+      if (host.format === 'macho') for (const g of machoGaps(bytes, host.macho, end)) regions.push([g[0], g[1], g[2], null, null, true]);
+      if (host.format === 'elf') {
+        const r = elfGaps(bytes, host.elf, end);
+        for (const g of r.gaps || []) regions.push([g[0], g[1], g[2], null, null, true]);
+        untrusted = r.untrusted || [];
+      }
+      if (end < bytes.length) regions.push([end, bytes.length, null]);
+    }
+    return { regions, untrusted };
+  }
+
+  // The piece of the program's listing that byte `at` lies in: the
+  // largest resource leaf that holds it (but the program itself, a leaf
+  // from its first byte), else the stretch outside the image or between
+  // its structures that holds it. [start, end], or null where a structure
+  // maps the byte (a section's raw data), which no piece holds.
+  function pieceAt(bytes, host, at) {
+    let best = null;
+    const res = host.pe && host.pe.resources;
+    if (res) {
+      for (const L of [].concat(Array.isArray(res.leaves) ? res.leaves : [], Array.isArray(res.big) ? res.big : [])) {
+        if (!L || !(L.size > 0) || !(L.fileOffset > 0) || L.fileOffset + L.size > bytes.length) continue;
+        if (L.fileOffset <= at && at < L.fileOffset + L.size && (!best || L.size > best[1] - best[0])) best = [L.fileOffset, L.fileOffset + L.size];
+      }
+    }
+    if (best) return best;
+    for (const r of regionsOf(bytes, host).regions) if (r[0] <= at && at < Math.min(r[1], bytes.length)) return [r[0], Math.min(r[1], bytes.length)];
+    return null;
+  }
+
   // Claims of one reader and label, joined where they touch.
   function joinClaims(claims) {
     const groups = new Map();
@@ -1180,19 +1223,8 @@ const ExeContents = (() => {
     }
 
     // ── Outside the image, and inside it where nothing is ─────────────────
-    const regions = [];
-    if (Array.isArray(host.regions)) for (const r of host.regions) regions.push(r);
-    else {
-      const end = host.overlay && host.overlay[1] > host.overlay[0] && host.overlay[0] > 0 ? host.overlay[0] : bytes.length;
-      if (host.format === 'pe') for (const g of peGaps(bytes, host.pe, end)) regions.push([g[0], g[1], g[2], null, null, true]);
-      if (host.format === 'macho') for (const g of machoGaps(bytes, host.macho, end)) regions.push([g[0], g[1], g[2], null, null, true]);
-      if (host.format === 'elf') {
-        const r = elfGaps(bytes, host.elf, end);
-        for (const g of r.gaps || []) regions.push([g[0], g[1], g[2], null, null, true]);
-        for (const s of r.untrusted || []) said('section ' + clean(s.name, '?'), s.offset, s.size, 'not what a section of its kind holds (it runs over a header table, or a string table holds other bytes): its bytes are listed where no other structure covers them');
-      }
-      if (end < bytes.length) regions.push([end, bytes.length, null]);
-    }
+    const { regions, untrusted } = regionsOf(bytes, host);
+    for (const s of untrusted) said('section ' + clean(s.name, '?'), s.offset, s.size, 'not what a section of its kind holds (it runs over a header table, or a string table holds other bytes): its bytes are listed where no other structure covers them');
     const cuts = [];
     const sig = host.format === 'pe' ? signature(bytes, host.pe) : { cuts: [], stuffed: [], headers: [], unsigned: [], raw: [], past: [], capped: 0, doubtCapped: 0 };
     if (sig.capped) limits.push('more than ' + fmt(sig.capped) + ' entries in the certificate table: the rest of the table, past the first ' + fmt(sig.capped) + ', is listed as one piece');
@@ -1471,6 +1503,9 @@ const ExeContents = (() => {
       sfxHit = null;
     }
     if (sfxHit && typeof SevenZSfx !== 'undefined') {
+      // The rows its reading says on the program, before the wrapper is
+      // settled.
+      const rows0 = Array.isArray(findings.incomplete) ? findings.incomplete.length : 0;
       try {
         sfx = SevenZSfx.read(bytes, sfxHit, { findings });
         const add = [];
@@ -1480,7 +1515,8 @@ const ExeContents = (() => {
         if (add.length) findings._innerFiles = (Array.isArray(findings._innerFiles) ? findings._innerFiles : []).concat(add);
         if (sfx.parsed && typeof SevenZRenderer !== 'undefined') SevenZRenderer.assess(sfx.parsed, findings);
         for (const x of sfx.incomplete) analysisIncomplete(findings, x.what, x.why, x.severity);
-        sfxHit.sfx = SevenZSfx.unpacked(sfx.info);
+        const rows = Array.isArray(findings.incomplete) ? findings.incomplete.slice(rows0).map(x => x.what) : [];
+        sfxHit.sfx = SevenZSfx.unpacked(sfx.info, rows);
         sfxHit.facts = 'sfx7z';
       } catch (e) {
         if (e && e.name === 'AbortError') throw e;
@@ -1497,10 +1533,21 @@ const ExeContents = (() => {
     let archives = [];
     let claims = [];
     try {
-      // What the self-extractor reader read, wherever it lies: its stub
-      // reads the block and opens the archive inside the image too (a
-      // resource, padding), and what it lists as a file is listed once.
-      const sfxClaims = sfx ? sfx.claims.map(c => ({ start: c.start, end: c.end, by: 'sevenz', label: c.label, path: null })) : [];
+      // What the self-extractor reader read: the block wherever it lies
+      // (it is listed as a file of its own, once), and of the archive what
+      // lies in the piece of the listing the archive starts in (a
+      // resource, the bytes past the image, a gap in the image). Every
+      // other piece (another resource, the bytes past the image, an
+      // archive there) is listed whole, wherever a packed stream's offset
+      // points: bytes two readers read may be analysed twice, but nothing
+      // the listing would list without the reader is cut or dropped.
+      const piece = sfx ? pieceAt(bytes, h, sfxHit.payload.offset) : null;
+      const sfxClaims = [];
+      for (const c of sfx ? sfx.claims : []) {
+        const s = c.archive ? (piece ? Math.max(c.start, piece[0]) : 0) : c.start;
+        const e = c.archive ? (piece ? Math.min(c.end, piece[1]) : 0) : c.end;
+        if (e > s) sfxClaims.push({ start: s, end: e, by: 'sevenz', label: c.label, path: null });
+      }
       claims = joinClaims(readerClaims(findings, h, bytes.length).concat(sfxClaims, (h.claims || []).filter(c => c && c.end > c.start).map(c => ({ start: c.start, end: c.end, by: c.by || 'zip', label: c.label || 'an archive', path: c.path || null }))));
       const r = list(bytes, h, claims);
       mine = r.members;
@@ -1635,6 +1682,13 @@ const ExeContents = (() => {
         facts: w.facts || null, factsTitle: w.facts ? FACT_TITLES[w.facts] || w.facts : null,
         info: (w.info || []).slice(0, 8),
       };
+      // A 7z archive past the image that named the program, when the stub
+      // opens another: "a file inside it" only where a listed piece holds
+      // it.
+      if (w.kind === '7z-sfx' && p && Number.isFinite(w.namedAt) && w.namedAt !== p.offset
+        && !members.some(e => e && (e.source === 'overlay' || e.source === 'resource') && e.offset <= w.namedAt && w.namedAt < e.offset + e.size)) {
+        x.evidence = x.evidence.map(s => (s.startsWith('another 7z archive at byte ') ? s.replace(/: a file inside it$/, ': not listed as a file inside it') : s));
+      }
       // Read as its unpacker by the 7z self-extractor reader: what its
       // configuration block runs, on the card and in the facts.
       if (x.payload && !x.unpacked && w.sfx) {
