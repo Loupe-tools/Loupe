@@ -431,3 +431,36 @@ test('RenderRoute._applyName: text named .com is not called "not that format"; t
   assert.match(f.externalRefs[0].url, /^Analysis incomplete: Loupe does not read a DOS program \(\.com\)/);
   assert.equal(f.externalRefs[0].severity, 'medium');
 });
+
+test('RenderRoute._nameDisplaced: what can make a name read differently, and what cannot', () => {
+  const { RenderRoute } = makeCtx();
+  const d = (n) => RenderRoute._nameDisplaced(n);
+  // Overrides, always.
+  assert.equal(d('invoice\u202Efdp.exe'), 0x202E);
+  assert.equal(d('a\u202Dbc.txt'), 0x202D);
+  // A right-to-left embedding or isolate with text it reverses.
+  assert.equal(d('report\u2067fdp.exe\u2069'), 0x2067);
+  assert.equal(d('x\u202Bcod.scr'), 0x202B);
+  // Isolates and marks around text an app wrote: nothing.
+  for (const n of ['WhatsApp Chat - \u2068John Smith\u2069.txt', 'plain\u202C.txt', 'report\u2068final\u2069.pdf.txt',
+    'a\u2066b\u2069.txt', 'a\u202Ab\u202C.txt', 'x\u200Ey\u200F.txt', 'x\u061C.txt', 'lone\u2069.txt',
+    // Right-to-left text in an isolate reads the same; one character cannot move.
+    'chat \u2067\u05E9\u05DC\u05D5\u05DD\u2069.txt', '\u2067a\u2069.txt',
+    // Arabic and Hebrew names.
+    '\u0641\u0627\u062A\u0648\u0631\u0629.pdf', '\u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05EA.docx']) {
+    assert.equal(d(n), null, JSON.stringify(n));
+  }
+  // An isolate closed before the text: nothing.
+  assert.equal(d('a\u2067\u2069bc.exe'), null);
+  // Hostile: 100,000 openers and terminators, linear.
+  const t0 = Date.now();
+  assert.equal(d('\u2067\u2069'.repeat(50000) + '.txt'), null);
+  assert.equal(d('\u2068'.repeat(100000) + 'ab'), null);
+  assert.equal(d('\u2067'.repeat(100000) + 'ab'), 0x2067);
+  assert.ok(Date.now() - t0 < 1000);
+  // Through _applyName: no finding for an isolate around a name.
+  const f = { risk: 'low', externalRefs: [], interestingStrings: [] };
+  RenderRoute._applyName(f, { name: 'WhatsApp Chat - \u2068John Smith\u2069.txt' }, { id: 'plaintext' });
+  assert.equal(f.externalRefs.length, 0);
+  assert.equal(f.risk, 'low');
+});

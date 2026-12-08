@@ -379,10 +379,46 @@ const RenderRoute = {
     findings._innerFiles = have.concat(r.members.filter(m => !paths.has(m.path)));
   },
 
-  // Characters that change the direction text is shown in: overrides,
-  // embeddings and isolates (`invoice<U+202E>fdp.exe` shows as
-  // `invoiceexe.pdf`).
-  NAME_DIRECTION: /[\u202A-\u202E\u2066-\u2069]/,
+  /**
+   * The character in a name that makes it read differently on screen
+   * from what it is, as its code point, or null. An override (U+202E,
+   * U+202D) always does (`invoice<U+202E>fdp.exe` shows as
+   * `invoiceexe.pdf`); a right-to-left embedding or isolate (U+202B,
+   * U+2067) does when at least two characters that are not right-to-left
+   * letters follow it inside it (they are shown reversed). Marks and
+   * terminators (U+200E, U+200F, U+061C, U+202C, U+2069), and a
+   * left-to-right or first-strong isolate or embedding around text
+   * (U+202A, U+2066, U+2068: chat exports and other apps write them
+   * around names), change nothing a reader would take for another name.
+   * One pass, a stack of the openers in force.
+   */
+  _nameDisplaced(name) {
+    const s = String(name || '');
+    const stack = [];
+    let rtlOpener = 0;
+    let moved = 0;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c === 0x202E || c === 0x202D) return c;
+      if (c === 0x202B || c === 0x2067) { stack.push(c); rtlOpener = c; moved = 0; continue; }
+      if (c === 0x202A || c === 0x2066 || c === 0x2068) { stack.push(c); continue; }
+      if (c === 0x202C || c === 0x2069) {
+        stack.pop();
+        const top = stack.length ? stack[stack.length - 1] : 0;
+        rtlOpener = top === 0x202B || top === 0x2067 ? top : 0;
+        moved = 0;
+        continue;
+      }
+      if (!rtlOpener || stack[stack.length - 1] !== rtlOpener) continue;
+      // Right-to-left letters (Hebrew, Arabic, Syriac, Thaana, NKo, …,
+      // and their presentation forms) read the same inside it; blanks
+      // and marks are not seen.
+      const rtl = (c >= 0x0590 && c <= 0x08FF) || (c >= 0xFB1D && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFF);
+      if (rtl || c === 0x20 || c === 0x200E || c === 0x200F || c === 0x061C) continue;
+      if (++moved >= 2) return rtlOpener;
+    }
+    return null;
+  },
 
   /**
    * The name of the analysed file, against its bytes: a name that claims a
@@ -412,9 +448,9 @@ const RenderRoute = {
     if (u) {
       analysisIncomplete(findings, 'Loupe does not read a DOS program (.' + u.ext + '), which has no header to check; its bytes were read as text', '', incompleteSeverity(u.id));
     }
-    const d = RenderRoute.NAME_DIRECTION.exec(name);
+    const d = RenderRoute._nameDisplaced(name);
     if (d) {
-      const cp = d[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0');
+      const cp = d.toString(16).toUpperCase().padStart(4, '0');
       const reason = 'The file name holds a character that changes the direction it is shown in (U+' + cp + '): on screen it reads differently from what it is';
       pushIOC(findings, { type: IOC.PATTERN, value: reason, severity: 'high', note: 'T1036.002 (Right-to-Left Override)', bucket: 'externalRefs' });
       escalateRisk(findings, 'high');
