@@ -555,6 +555,10 @@ const LoupeReport = (() => {
       };
       d.reason = clip(ctx, it.reason || null);
       d.cut.detail = true;
+      // A container whose own files the scan has not reached yet (it goes
+      // level by level): its verdict is not final.
+      const n = num(it.waiting);
+      if (n) d.scan = { state: 'pending', why: null, total: n, analysed: 0, skipped: 0, limit: null };
     } else {
       d.status = it.status === 'pending' ? 'pending' : 'skipped';
       d.why = it.status === 'pending' ? null : (it.why || 'error');

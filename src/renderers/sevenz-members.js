@@ -80,8 +80,9 @@
 // dropped first. Never dropped for room: the one reading, and the
 // decoders of the archives it is inside of (the containers whose members
 // the contents scan is analysing, `InnerFiles.active`, at most
-// INNER_MAX_DEPTH − 1 of them), whose next member is read as soon as the
-// scan inside comes back; nor for idleness while one of their members is
+// INNER_MAX_DEPTH − 1 of them; the scan goes level by level, so it is one
+// member, whose archive's next member is read as soon as that member's
+// own analysis is done); nor for idleness while one of their members is
 // analysed. So at most INNER_MAX_DEPTH folders' decoders are held past
 // SEVENZ_LIVE_BYTES, each within the SEVENZ_MEMBER_* caps. Reads are one
 // at a time across every archive, so a decoder is never dropped in the

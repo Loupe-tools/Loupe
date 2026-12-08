@@ -866,6 +866,10 @@ class CabRenderer {
       for (const k of Object.keys(stopped)) if (st[k]) stopped[k]++;
       return st.skip === 'unsupported' ? InnerFiles.skipped(e.path, e.size, 'unsupported') : InnerFiles.unreadable(e.path, e.size);
     });
+    // Read code first (`InnerFiles.rankCode`): a member behind its folder's
+    // reader starts from the checkpoint before it, so the order costs at
+    // most a checkpoint's work a member.
+    InnerFiles.rankCode(f._innerFiles);
     for (const fd of parsed.folders) CabRenderer._sayDamage(f, fd, !!fd._needed);
     const files = (n) => (n === 1 ? 'a file' : CabRenderer._fmt(n) + ' files');
     if (stopped.past) {

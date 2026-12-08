@@ -22,11 +22,13 @@
 // that is not the last part of `path` (two attachments with one name),
 // `skip`, a reason not to analyse it (`InnerFiles.skipped`), `overCap`, set
 // when its header declares more than the per-file cap (the scan then tries
-// it under a clock of its own and passes `read` that clock, `fromZip`),
-// and `owner`,
-// the reader it comes out of: while the contents scan analyses a member
-// (and what is inside it), the member is on `InnerFiles.active`, so a
-// reader can tell that its state is still needed (`InnerFiles.holding`).
+// it after the other members of its level, under a clock of its own, and
+// passes `read` that clock, `fromZip`), `rank`, the order the scan reads it
+// in among its container's members (`InnerFiles.rankCode`: code first; the
+// list keeps its own order), and `owner`,
+// the reader it comes out of: while the contents scan analyses a member,
+// the member is on `InnerFiles.active`, so a reader can tell that its state
+// is still needed (`InnerFiles.holding`).
 //
 // List every member the view shows as a file, including the ones that
 // cannot be read (`InnerFiles.unreadable`): their rows then say "not
@@ -84,9 +86,11 @@ const InnerFiles = {
   },
 
   // The members the contents scan is analysing now, outermost first: one
-  // is entered when its bytes have come out and left when its analysis,
-  // and the scan of what it holds, is done. Scans run depth first, so a
-  // read made meanwhile is of a file inside these.
+  // is entered when its bytes have come out and left when its own analysis
+  // is done. The scan goes level by level (src/app/app-inner-scan.js): the
+  // files inside a member are read at the next level, after it has left,
+  // and the next read is most often of the member after it in the same
+  // container, so the reader of a member on this list keeps its state.
   active: [],
 
   enter(entry) {
@@ -171,7 +175,11 @@ const InnerFiles = {
   // has run out, as a reader that trusts the header does. At most
   // MAX_ENTRIES are listed. `opts`:
   //   codeFirst  order the list with `InnerFiles.codeFirst` before the cut:
-  //              code first whatever its ratio.
+  //              code first whatever its ratio (a package).
+  //   rankCode   keep the list in that order, and mark each member's
+  //              `rank` (`InnerFiles.rankCode`): the contents scan reads
+  //              code first, and a list cut at MAX_ENTRIES keeps code
+  //              first (an archive whose members are read one by one).
   //   findings   the container's findings: a listing cut at MAX_ENTRIES,
   //              and a read that stops for a reason the member's row
   //              alone does not explain (the archive budget, a member
@@ -203,12 +211,18 @@ const InnerFiles = {
     const both = light.concat(heavy);
     const ordered = o.codeFirst ? InnerFiles.codeFirst(both) : both;
     const cap = InnerFiles.maxBytes();
-    const all = ordered.filter(x => !(x.declared > cap)).concat(ordered.filter(x => x.declared > cap));
+    let all = ordered.filter(x => !(x.declared > cap)).concat(ordered.filter(x => x.declared > cap));
+    if (o.rankCode && all.length > maxEntries) {
+      // The members listed are the first in scan order, listed in their own.
+      const keep = new Set(InnerFiles.codeFirst(all).slice(0, maxEntries));
+      all = all.filter(x => keep.has(x)).concat(all.filter(x => !keep.has(x)));
+    }
     const out = all.slice(0, maxEntries).map(({ path, declared, entry }) => {
       const e = InnerFiles.entry(path, 0, (clock) => InnerFiles._zipMember(entry, path, declared, agg, say, clock));
       if (declared > cap) e.overCap = true;
       return e;
     });
+    if (o.rankCode) InnerFiles.rankCode(out);
     if (all.length > out.length) {
       say('listed', `${all.length.toLocaleString('en-US')} files; the first ${out.length.toLocaleString('en-US')} are listed`);
     }
@@ -276,23 +290,41 @@ const InnerFiles = {
   },
 
   // A package's members in the order the contents scan should reach them
-  // when it cannot reach all (INNER_MAX_FILES): what runs first (scripts,
-  // pages, binaries), then other text and data, then images, fonts and
-  // media. Stable within each group. The order only decides what is
-  // analysed before a limit; each file is still analysed by its bytes.
+  // when it cannot reach all (INNER_MAX_FILES): what runs or carries other
+  // files first (scripts, pages, programs and libraries, Office documents,
+  // PDF, RTF, shortcuts, installers and packages, archives and disk images,
+  // e-mails), then other text and data, then images, fonts and media.
+  // Stable within each group. The order only decides what is analysed
+  // before a limit; each file is still analysed by its bytes, and the
+  // group comes from the name only because nothing has been read yet.
   // `isCode(entry)`: the container knows an entry is code whatever its
   // name says (a script it extracted).
   codeFirst(list, isCode) {
-    const CODE = /^(?:js|mjs|cjs|jsm|ts|html?|xhtml|xul|wasm|dll|exe|sys|node|so|dylib|ps1|psm1|bat|cmd|vbs|wsf|hta|sh|py|jar)$/;
-    const MEDIA = /^(?:png|jpe?g|gif|webp|ico|bmp|avif|tiff?|woff2?|ttf|otf|eot|mp[34]|webm|ogg|wav|flac|m4a)$/;
-    const ext = (p) => {
-      const s = String(p || '').replace(/^.*[\\/]/, '');
-      if (typeof FileFormat !== 'undefined' && FileFormat.ext) return FileFormat.ext(s);
-      const m = /\.([A-Za-z0-9]+)$/.exec(s);
-      return m ? m[1].toLowerCase() : '';
-    };
-    const rank = (e) => { if (isCode && isCode(e)) return 0; const x = ext(e.path); return CODE.test(x) ? 0 : MEDIA.test(x) ? 2 : 1; };
-    return (list || []).map((e, i) => [rank(e), i, e]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(t => t[2]);
+    return (list || []).map((e, i) => [InnerFiles._rank(e, isCode), i, e]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(t => t[2]);
+  },
+
+  // The same order for a container whose members are read one by one (a
+  // ZIP, JAR, TAR, ISO or cabinet), kept off the list: each entry gets its
+  // group as `rank`, the contents scan reads them in that order, and the
+  // list, its rows and the report keep the container's own order. Returns
+  // `list`. A solid archive (7z) has none: reading it out of order would
+  // start its decoder again.
+  rankCode(list, isCode) {
+    for (const e of (list || [])) if (e) e.rank = InnerFiles._rank(e, isCode);
+    return list;
+  },
+
+  CODE: /^(?:js|mjs|cjs|jsm|jse|ts|vbs|vbe|vba|bas|wsf|wsh|wsc|sct|hta|ps1|psm1|psd1|ps1xml|bat|cmd|sh|bash|zsh|ksh|csh|command|py|pyw|pyc|pyo|pyz|php|pl|rb|lua|ahk|au3|a3x|applescript|scpt|class|jar|war|ear|html?|xhtml|xht|shtml|mht|mhtml|xul|wasm|exe|dll|sys|drv|ocx|cpl|scr|com|pif|efi|node|so|dylib|xll|msc|chm|reg|inf|doc|docm|docx|dot|dotm|dotx|xls|xlsm|xlsx|xlsb|xla|xlam|xlt|xltm|ppt|pptm|pptx|pps|ppsm|ppsx|pot|potm|ppam|sldm|odt|ods|odp|one|onepkg|pub|vsd|vsdm|vsdx|iqy|slk|rtf|pdf|lnk|url|scf|website|desktop|library-ms|searchconnector-ms|settingcontent-ms|application|appref-ms|msi|msp|msu|msix|msixbundle|appx|appxbundle|appinstaller|pkg|mpkg|dmg|deb|rpm|apk|ipa|xpi|crx|vsix|nupkg|whl|egg|snap|appimage|zip|7z|rar|cab|tar|gz|tgz|bz2|tbz2?|xz|txz|zst|lz|lzma|lz4|cpio|arj|lzh|lha|ace|iso|img|vhdx?|vmdk|wim|eml|msg)$/,
+  MEDIA: /^(?:png|jpe?g|gif|webp|ico|bmp|avif|tiff?|woff2?|ttf|otf|eot|mp[34]|webm|ogg|wav|flac|m4a)$/,
+
+  // An entry's group: 0 code and carriers, 1 other, 2 media.
+  _rank(e, isCode) {
+    if (isCode && isCode(e)) return 0;
+    const s = String((e && e.path) || '').replace(/^.*[\\/]/, '');
+    let x;
+    if (typeof FileFormat !== 'undefined' && FileFormat.ext) x = FileFormat.ext(s);
+    else { const m = /\.([A-Za-z0-9-]+)$/.exec(s); x = m ? m[1].toLowerCase() : ''; }
+    return InnerFiles.CODE.test(x) ? 0 : InnerFiles.MEDIA.test(x) ? 2 : 1;
   },
 
   // The largest member the contents scan will extract.
