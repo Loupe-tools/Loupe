@@ -185,3 +185,35 @@ test('annotate: a domain derived from nicelisted URLs only is nicelisted with th
   assert.equal(by['Domain example.com'], false, 'a URL on it is not nicelisted');
   assert.equal(by['Domain microsoft.com.evil.example'], false);
 });
+
+test('annotate: a derived domain stays an indicator when any URL under it is not nicelisted, a trailing dot or many labels included', () => {
+  const ctx = fresh();
+  const deep = Array.from({ length: 40 }, (_, i) => 'l' + i).join('.') + '.login.microsoft.com';
+  for (const odd of ['https://login.microsoft.com./phish', 'https://LOGIN.MICROSOFT.COM../x', 'https://' + deep + '/x',
+    'https://' + 'a'.repeat(300) + '.microsoft.com/x', 'https://' + 'u'.repeat(400) + '@login.microsoft.com/x']) {
+    const findings = {
+      interestingStrings: [
+        { type: ctx.IOC.URL, url: 'http://schemas.microsoft.com/windows/2009/library' },
+        { type: ctx.IOC.URL, url: odd },
+        { type: ctx.IOC.DOMAIN, url: 'microsoft.com', note: 'derived from URL' },
+      ],
+    };
+    ctx.annotateNicelist(findings);
+    if (findings.interestingStrings[1]._nicelisted) continue; // the nicelist itself took it
+    assert.equal(findings.interestingStrings[2]._nicelisted, false, odd.slice(0, 80));
+  }
+  // A derived domain written with a trailing dot is the same name.
+  const f2 = { interestingStrings: [
+    { type: ctx.IOC.URL, url: 'https://evil.example.com/a' },
+    { type: ctx.IOC.DOMAIN, url: 'example.com.', note: 'derived from URL' },
+  ] };
+  ctx.annotateNicelist(f2);
+  assert.equal(f2.interestingStrings[1]._nicelisted, false);
+  // Hostile: 5,000 URLs with 100-label hosts, linear.
+  const many = [];
+  for (let i = 0; i < 5000; i++) many.push({ type: ctx.IOC.URL, url: 'https://' + 'x.'.repeat(100) + 'h' + i + '.example.org/' });
+  many.push({ type: ctx.IOC.DOMAIN, url: 'example.org', note: 'derived from URL' });
+  const t0 = Date.now();
+  ctx.annotateNicelist({ interestingStrings: many });
+  assert.ok(Date.now() - t0 < 3000);
+});
