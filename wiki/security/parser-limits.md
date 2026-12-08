@@ -75,7 +75,7 @@ The verdict, the Summary and the report carry every **Analysis incomplete** row.
 | 8 MiB | `.url`, ICS |
 
 - Plain text has no cap: it is the fallback.
-- A program (PE, ELF, Mach-O) over its cap is not read as text. Its headers and its wrapper are read from fixed places, and the rules and the decoders read its first 1 MiB (`exe-contents.js`).
+- A program (PE, ELF, Mach-O) over its cap is not read as text. Its headers and its wrapper are read, the rules and the decoders see its first 1 MiB, what it carries is not listed, and the verdict says the file was not read (`exe-contents.js`).
 - From 64 MiB, a file's hashes are computed in place, without a copy (`HASH_IN_PLACE_MIN_BYTES`, `hashes.js`).
 - The YARA tab still scans every byte of a file that is over its cap.
 

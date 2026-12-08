@@ -307,7 +307,7 @@ test('NSIS: naming it claims no bytes: the bytes past the image are listed from 
   assert.equal(list(f), list(bare));
 });
 
-test('NSIS: at the first 512-byte boundary past the image; not at any other place', () => {
+test('NSIS: at the overlay\'s start or a 512-byte boundary past it; not at any other place', () => {
   const pad = Buffer.alloc(0x100);
   const a = mkpe({ overlay: Buffer.concat([pad, nsisPayload()]) });
   // The image ends at a 512 boundary already: 0x100 in is no boundary.
@@ -315,9 +315,63 @@ test('NSIS: at the first 512-byte boundary past the image; not at any other plac
   // A firstheader inside a section's data, as an archive tool's DLL holds it.
   const b = mkpe({ sections: [code(), rdata(Buffer.concat([rnd(64, 1), nsisPayload(), rnd(64, 2)]))] });
   assert.equal(kinds(analyse(b.bytes)), '');
-  // Two boundaries past: no.
+  // Two boundaries past: named there, as the stub reads every 512-byte block.
   const c = mkpe({ overlay: Buffer.concat([Buffer.alloc(1024), nsisPayload()]) });
-  assert.equal(kinds(analyse(c.bytes)), '');
+  const fc = analyse(c.bytes);
+  assert.equal(kinds(fc), 'nsis');
+  assert.equal(wrapper(fc, 'nsis').payload.offset, c.imageEnd + 1024);
+});
+
+test('NSIS: the first header whose fields agree, at any 512-byte boundary to the end of the file', () => {
+  // Several boundaries on, past random bytes.
+  const far = mkpe({ overlay: Buffer.concat([rnd(512 * 37, 'far'), nsisPayload()]) });
+  const ff = analyse(far.bytes);
+  assert.equal(kinds(ff), 'nsis');
+  assert.equal(wrapper(ff, 'nsis').payload.offset, far.imageEnd + 512 * 37);
+  assert.ok(wrapper(ff, 'nsis').evidence[0].includes('a 512-byte boundary past the image'), wrapper(ff, 'nsis').evidence[0]);
+  assert.equal(ff.peInfo.installerType, 'NSIS');
+  // The bytes past the image are still listed from where they start.
+  const ov = (ff._innerFiles || []).filter(e => e.source === 'overlay');
+  assert.equal(ov.length, 1);
+  assert.equal(ov[0].offset, far.imageEnd);
+  // A signature at a boundary whose fields do not agree (a total past the
+  // file, unknown flags), then a real one: the real one is the installer.
+  const lies = Buffer.concat([nsisFirstHeader(0xFFFFFF00), Buffer.alloc(512 - 28), nsisFirstHeader(1000, 4096, 0x10), Buffer.alloc(512 - 28)]);
+  const two = mkpe({ overlay: Buffer.concat([lies, Buffer.alloc(512 * 3), nsisPayload()]) });
+  const ft = analyse(two.bytes);
+  assert.equal(kinds(ft), 'nsis');
+  assert.equal(wrapper(ft, 'nsis').payload.offset, two.imageEnd + 512 * 5);
+  // Only the lies: nothing named, no row.
+  const only = analyse(mkpe({ overlay: Buffer.concat([lies, rnd(4096, 'lies')]) }).bytes);
+  assert.equal(kinds(only), '');
+  assert.deepEqual(notInfo(only), []);
+  // A real header off the boundaries, several blocks on: not named.
+  for (const off of [1, 28, 511, 512 * 9 + 4, 512 * 9 + 256]) {
+    const x = mkpe({ overlay: Buffer.concat([Buffer.alloc(off), nsisPayload()]) });
+    assert.equal(kinds(analyse(x.bytes)), '', 'at ' + off);
+  }
+  // Cut just short of the boundary's header: not named, no throw.
+  const cut = Buffer.concat([Buffer.alloc(512 * 4), nsisPayload()]);
+  for (let k = 512 * 4; k <= cut.length; k += k < 512 * 4 + 64 ? 1 : 97) {
+    const x = mkpe({ overlay: cut.subarray(0, k) });
+    assert.equal(kinds(analyse(x.bytes)), '', 'cut at ' + k);
+  }
+  assert.equal(kinds(analyse(mkpe({ overlay: cut }).bytes)), 'nsis');
+  // A program over its size limit: the same boundary is found in the bounded read.
+  const o = ExeContents.overLimit(ab(far.bytes), 'pe', { cap: 1024 });
+  assert.equal(o.findings.exeInfo.wrappers.map(w => w.kind).join(','), 'nsis');
+  assert.equal(o.findings.exeInfo.wrappers[0].payload.offset, far.imageEnd + 512 * 37);
+});
+
+test('NSIS: a signature at every boundary of megabytes past the image costs one linear pass', () => {
+  const blk = Buffer.alloc(512);
+  nsisFirstHeader(0xFFFFFFF0).copy(blk, 0);
+  const ov = Buffer.concat(Array.from({ length: 16 * 1024 }, () => blk)); // 8 MiB
+  const { bytes } = mkpe({ overlay: ov });
+  const t0 = Date.now();
+  const hits = identifyPe(bytes);
+  assert.equal(hits.find(h => h.kind === 'nsis'), undefined);
+  assert.ok(Date.now() - t0 < 5000, (Date.now() - t0) + ' ms');
 });
 
 test('NSIS: the firstheader cut at every byte, and lengths that do not land, name nothing', () => {

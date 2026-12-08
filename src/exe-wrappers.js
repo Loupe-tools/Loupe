@@ -617,20 +617,23 @@ const ExeWrappers = (() => {
 
   // NSIS: the firstheader (flags, 0xDEADBEEF, "NullsoftInst", the header's
   // length, the length of all it heads, itself and the CRC included) where
-  // the stub reads it: at the overlay's start, or the first 512-byte
-  // boundary past it; what it heads must end inside the file.
+  // the stub looks for it: at the overlay's start, then at every 512-byte
+  // boundary past it to the end of the file (the stub reads the file in
+  // 512-byte blocks); what it heads must end inside the file. The first
+  // candidate whose fields agree is the installer. One 4-byte comparison
+  // per 512 bytes, in one pass, also in bounded mode (the file is in
+  // memory already, and no section is walked).
   function nsis(b, v, ctx) {
     if (v.overlay === null) return null;
-    const cands = [v.overlay];
     const al = Math.ceil(v.overlay / 512) * 512;
-    if (al !== v.overlay) cands.push(al);
-    for (const fh of cands) {
+    for (let fh = v.overlay, n = 0; fh + 28 <= v.size; fh = fh < al ? al : fh + 512, n++) {
+      if ((n & 4095) === 0) poll();
       if (u32(b, fh + 4) !== 0xDEADBEEF || !at(b, fh + 8, 'NullsoftInst')) continue;
       const flags = u32(b, fh), hlen = u32(b, fh + 20), total = u32(b, fh + 24);
       if (flags & ~0xF) continue;
       if (!(hlen > 0) || !(total >= 32) || fh + total > v.size) continue;
       const h = hit('nsis');
-      h.evidence.push('firstheader at byte ' + fmt(fh) + ' (' + (fh === v.overlay ? 'the start of the bytes past the image' : 'the first 512-byte boundary past the image') + '), heading ' + fmt(total) + ' bytes that end inside the file');
+      h.evidence.push('firstheader at byte ' + fmt(fh) + ' (' + (fh === v.overlay ? 'the start of the bytes past the image' : 'a 512-byte boundary past the image') + '), heading ' + fmt(total) + ' bytes that end inside the file');
       if (flags & 1) h.evidence.push('an uninstaller (firstheader flag)');
       const m = nsisMethod(b, fh + 28, fh + total, hlen);
       h.payload = { offset: fh, size: total, method: m.method };
