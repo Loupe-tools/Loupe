@@ -47,26 +47,33 @@ The `--permission` and `--allow-…` arguments are optional, and need Node 22.13
 
 | Tool | What it answers |
 |---|---|
-| `loupe_open` | The overview: what the file is, the verdict and why, and the tree of what it holds, with an id for each [artifact](glossary.md#what-loupe-reports) |
+| `loupe_open` | The overview: what the file is, the verdict and why, the tree of what it holds with an id for each [artifact](glossary.md#what-loupe-reports), and its indicators in a line |
 | `loupe_artifact` | One artifact by id: its verdict, detections, indicators, facts, the start of its text bodies, and the artifacts inside it |
-| `loupe_read` | A slice of one text body, by body id and character offset |
-| `loupe_indicators` | The indicators of the file, or of one artifact and what it holds: de-duplicated, worst first, each with where it was found |
-| `loupe_search` | Where a string or regular expression occurs in the text Loupe holds, as ids and character offsets |
-| `loupe_summary` | The whole [Summary](exports.md#summarize-button), at a size the assistant chooses |
+| `loupe_read` | A slice of one text body, by body id and character offset, counted from 0 |
+| `loupe_indicators` | The indicators of the file, or of one artifact and what it holds: de-duplicated, worst first, each with where it was found and what it is |
+| `loupe_search` | Where a string or regular expression occurs in the text Loupe holds, as ids and character offsets, a page at a time |
+| `loupe_summary` | The whole [Summary](exports.md#summarize-button), at a size the assistant chooses: the best first call for a small file |
 
-- **Every tool takes the file's path**, absolute or relative to the first `--root` folder.
+- **Every tool takes the file's path**, absolute or relative to the first `--root` folder, and analyses it on first use: none needs `loupe_open` first.
+- **A file inside another** is reached by its id, never by a path.
+- **A folder** under a root answers with the files it holds and their sizes.
 - **A text body** is text the report keeps for an artifact: a macro's or script's source, a decoded payload, an email's message, a document's text.
 - **Each reason for the verdict** in the overview names the artifact that set it.
-- **`loupe_indicators`** includes the SHA-256 of the file and of every file inside it. It answers as a table, or as plain lists per type for a blocklist.
+- **`loupe_indicators`** includes the SHA-256 of the file and of every file inside it. It answers as a table, or as plain lists per type for a blocklist, and says when the report holds fewer indicators than were found.
 - **Known-good infrastructure** on the [nicelist](glossary.md#what-loupe-reports) is left out of the indicators unless the assistant asks for it.
-- **`loupe_search`** looks in text bodies, names, indicators, detections and facts.
+- **`loupe_search`** looks in text bodies, names, indicators and facts, and in Loupe's own detection text when asked. A regular expression with `^` or `$` is matched within each line.
+- **What a search could not cover** is named: bodies the report cut or did not keep, files whose text it does not hold, rows the report left out.
 
 ## How it answers
 
 - **Same analysis as `loupe.html`.** It is built from the same sources: the file goes through the page's own analysers, YARA rules, decoders and [contents scan](glossary.md#files-inside-files), and the report is the page's report.
 - **Logs and tables too.** EVTX, CSV, PCAP, browser history and other files the page opens as a Timeline are analysed like any other file.
-- **Bounded answers.** Every answer has a default size, a parameter for more, and a line that says what was left out and how to get it.
-- **File text is fenced.** Text from the file is in code spans and fenced blocks, [as in the Summary](exports.md#text-from-the-file-is-fenced). The server's instructions tell the assistant how to read them.
+- **Bounded answers.** No answer, error or not, is longer than its size (`max_chars`, or the tool's default). What is left out is counted, with how to get it.
+- **Worst first.** Under a small size the verdict's path and the worst artifacts are kept; a file Loupe did not analyse counts as flagged.
+- **Numbers out of range** are taken as the nearest the parameter allows, and the answer says so. Paging stops at the most `offset` takes, and says how to narrow the request.
+- **No detection hidden.** A row stands for another only when its analyser says it restates it, or it is the same row twice; it is written into that row, never dropped.
+- **Written for its reader.** Answers never point at the page's buttons or name a body, an id or a step the report cannot serve. "Nothing found" means nothing anywhere in what the artifact holds, all of it analysed.
+- **File text is fenced.** Text from the file is in code spans and fenced blocks, [as in the Summary](exports.md#text-from-the-file-is-fenced), a fact's title and names too when the file wrote them. The server's instructions tell the assistant how to read them.
 - **Limits.** A file that is too large is refused, and an analysis that takes too long or too much memory is stopped. The answer names the limit and the option that raises it; `node loupe-mcp.js --help` lists them.
 - **Reports kept in memory**, 16 by default, so that the other tools answer at once. A file that changes on disk is analysed again, and the answer says so.
 
