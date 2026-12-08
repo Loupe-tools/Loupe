@@ -370,7 +370,9 @@ const LoupeNodeAnalysis = (() => {
       buffer = app._timelineUnwrapCloudTrail(buffer);
       if (!buffer) return { notRows: true };
     }
-    const { store, done } = await parseRows(res.ext, buffer, req.lastModified || 0, req.timeoutMs || PARSER_LIMITS.WORKER_TIMEOUT_MS);
+    // The host's limit on this job (`rowsMs`) is the one that stops it: the
+    // worker's own deadline is set past it.
+    const { store, done } = await parseRows(res.ext, buffer, req.lastModified || 0, (req.timeoutMs || PARSER_LIMITS.WORKER_TIMEOUT_MS) + 5000);
     const columns = store.columns.map(String);
     const events = Array.isArray(done.evtxEvents) ? done.evtxEvents : null;
     const out = {
@@ -445,19 +447,6 @@ const LoupeNodeAnalysis = (() => {
       return out;
     }
 
-    // The time column: the one the worker names, else the view's guess.
-    let timeCol = Number.isInteger(done.defaultTimeColIdx) ? done.defaultTimeColIdx
-      : workerKind === 'evtx' ? 0 : workerKind === 'pcap' ? 1 : null;
-    if (timeCol == null || timeCol < 0 || timeCol >= columns.length) timeCol = _tlAutoDetectTimestampCol(columns, store);
-    let times = null;
-    let numericTime = false;
-    const wantTimes = spec.countBy == null || sortCol === timeCol;
-    if (timeCol != null && timeCol >= 0 && wantTimes) {
-      numericTime = _tlColumnIsNumericAxis(store, timeCol);
-      times = timesOf(store, timeCol, numericTime);
-      out.time = { col: timeCol, name: cellOf(columns[timeCol], NAME_CHARS), numeric: numericTime };
-    }
-
     // The query.
     let pred = null;
     if (spec.query != null && String(spec.query).trim()) {
@@ -470,6 +459,19 @@ const LoupeNodeAnalysis = (() => {
       }
       if (usesIs(ast)) { out.queryRefused = 'is'; return out; }
       pred = _tlCompileAst(ast, { columns, _cellAt: (r, c) => store.getCell(r, c) });
+    }
+
+    // The time column: the one the worker names, else the view's guess.
+    let timeCol = Number.isInteger(done.defaultTimeColIdx) ? done.defaultTimeColIdx
+      : workerKind === 'evtx' ? 0 : workerKind === 'pcap' ? 1 : null;
+    if (timeCol == null || timeCol < 0 || timeCol >= columns.length) timeCol = _tlAutoDetectTimestampCol(columns, store);
+    let times = null;
+    let numericTime = false;
+    const wantTimes = spec.countBy == null || sortCol === timeCol;
+    if (timeCol != null && timeCol >= 0 && wantTimes) {
+      numericTime = _tlColumnIsNumericAxis(store, timeCol);
+      times = timesOf(store, timeCol, numericTime);
+      out.time = { col: timeCol, name: cellOf(columns[timeCol], NAME_CHARS), numeric: numericTime };
     }
 
     // Every row that matches, in file order; its time span.
