@@ -627,25 +627,76 @@ test('plist: reading the rated values through repeats is bounded apart, and a cu
   const ctx = plistCtx();
   const L = ctx.PARSER_LIMITS;
   assert.equal(L.PLIST_LOOKUP_UNITS, 16 * 1024 * 1024);
-  const CUT = 'medium the values the analysis looks up by name were read only in part (the values looked up by name (a launch agent\'s program, arguments and environment, URL schemes) are read up to 16,777,216 items and characters; the rest were not read)';
+  const why = (key) => key + ' is read up to 16,777,216 items and characters, through objects named again; the rest was not read';
+  const CUT = (key) => 'medium the value of ' + key + ' was read only in part (' + why(key) + ')';
   // Arguments that name a 16 KiB string 1,100 times: 18 Mi characters,
   // past the bound; what was read of them is at most the bound.
   const args = plistRated(ctx, B.bplistLongArgs(1_100, 16_384));
-  assert.ok(args.inc.includes(CUT), args.inc.join());
-  assert.ok(args.meta.programArguments.length <= L.PLIST_LOOKUP_UNITS, `${args.meta.programArguments.length}`);
-  assert.ok(args.warn.includes('medium Read only in part: ' + CUT.slice(CUT.indexOf('(') + 1, -1)), args.warn.join());
-  // Under it, all is read.
+  assert.deepEqual(args.inc.filter(i => i.startsWith('medium the value of')), [CUT('ProgramArguments')]);
+  assert.ok(args.warn.includes('medium Read only in part: ' + why('ProgramArguments')), args.warn.join());
+  // Under it, all is read: the arguments end with the shell.
   const fits = plistRated(ctx, B.bplistLongArgs(900, 16_384));
-  assert.ok(!fits.inc.includes(CUT));
-  assert.ok(fits.meta.programArguments.endsWith(' /bin/sh'));
+  assert.deepEqual(fits.inc, []);
+  assert.ok(fits.sig.includes('critical RunAtLoad Shell Execution'), fits.sig.join());
   // URL types that name one dict 20,000 times, whose schemes name one
   // scheme 20,000 times: 400 million items read through repeats, stopped
   // at the bound, in well under the test's limit.
   const t0 = Date.now();
   const url = plistRated(ctx, B.bplistUrlTypes(20_000, 20_000));
   assert.ok(Date.now() - t0 < 5_000, `${Date.now() - t0} ms`);
-  assert.ok(url.inc.includes(CUT), url.inc.join());
+  assert.deepEqual(url.inc.filter(i => i.startsWith('medium the value of')), [CUT('CFBundleURLTypes')]);
   assert.ok(url.sig.includes('low URL Scheme Registration'));
+});
+
+test('plist: each key looked up has its bound to itself: long arguments leave the environment read', () => {
+  const ctx = plistCtx();
+  const CUT = 'medium the value of ProgramArguments was read only in part (ProgramArguments is read up to 16,777,216 items and characters, through objects named again; the rest was not read)';
+  // Arguments that name one 12 KiB data object 1,024 times (16 Ki
+  // characters of Base64 each, 16 Mi in all, past the bound), then an
+  // environment that injects a library: the environment is read, in the
+  // analyser and in the view's warnings alike.
+  for (const refs of [1_024, 1_023]) {
+    const r = plistRated(ctx, B.bplistArgsThenEnv(refs, 12_288, 0x69));
+    assert.equal(r.risk, 'critical', `${refs}`);
+    assert.ok(r.sig.includes('critical DYLD_INSERT_LIBRARIES Injection'), `${refs}: ${r.sig.join()}`);
+    assert.ok(r.warn.includes('critical DYLD_INSERT_LIBRARIES injection'), `${refs}: ${r.warn.join()}`);
+    const cut = refs === 1_024;
+    assert.deepEqual(r.inc, cut ? [CUT] : [], `${refs}`);
+    assert.equal(r.warn.some(w => /^medium Read only in part: ProgramArguments /.test(w)), cut, `${refs}: ${r.warn.join()}`);
+    assert.ok(!r.warn.some(w => /Read only in part: EnvironmentVariables/.test(w)), r.warn.join());
+  }
+});
+
+test('plist: a value written into the metadata is cut at 500 characters, its length said; what is rated is not', () => {
+  const ctx = plistCtx();
+  // 64 references to 12 KiB of zero bytes (Base64 'AAAA…'), then /bin/sh:
+  // a megabyte of unbroken text the sidebar would lay out whole.
+  const refs = 64, b64 = 16_384;
+  const r = plistRated(ctx, B.bplistArgsThenEnv(refs, 12_288, 0));
+  const n = refs * (b64 + 1) + '/bin/sh'.length;
+  const tail = '\u2026 (' + n.toLocaleString('en-US') + ' characters)';
+  assert.equal(r.meta.programArguments.length, 500 + tail.length);
+  assert.equal(r.meta.programArguments, 'A'.repeat(500) + tail);
+  // The shell after the cut still rates the file, and nothing is said
+  // to be unread.
+  assert.ok(r.sig.includes('critical RunAtLoad Shell Execution'), r.sig.join());
+  assert.equal(r.risk, 'critical');
+  assert.deepEqual(r.inc, []);
+  // Every value from the file the analyser writes there is cut.
+  const o = [null, B.bpAscii('Label'), B.bpAscii('L'.repeat(600)), B.bpAscii('RunAtLoad'), Buffer.from([0x09]),
+    B.bpAscii('Program'), B.bpAscii('/bin/sh ' + 'P'.repeat(592))];
+  o[0] = B.bpDict([1, 3, 5], [2, 4, 6]);
+  const p = plistRated(ctx, B.bplist(o));
+  assert.equal(p.meta.label, 'L'.repeat(500) + '\u2026 (600 characters)');
+  assert.equal(p.meta.program, '/bin/sh ' + 'P'.repeat(492) + '\u2026 (600 characters)');
+  assert.ok(p.sig.includes('critical RunAtLoad Shell Execution'), p.sig.join());
+  for (const [k, v] of [['CFBundleIdentifier', 'bundleIdentifier'], ['CFBundleName', 'bundleName'], ['CFBundleExecutable', 'executable']]) {
+    const p = plistRated(ctx, B.bplist([B.bpDict([1], [2]), B.bpAscii(k), B.bpAscii('b'.repeat(501))]));
+    assert.equal(p.meta[v], 'b'.repeat(500) + '\u2026 (501 characters)', k);
+  }
+  // At 500 the value is whole.
+  const whole = plistRated(ctx, B.bplist([B.bpDict([1], [2]), B.bpAscii('Program'), B.bpAscii('w'.repeat(500))]));
+  assert.equal(whole.meta.program, 'w'.repeat(500));
 });
 
 test('plist: a key named by many entries is one warning; the view lists the environment and its warnings within its cap', () => {

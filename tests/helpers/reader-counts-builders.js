@@ -278,6 +278,22 @@ function bplistLongArgs(refs, chars) {
   o[0] = bpDict([1, 3, 7], [2, 4, 8]);
   return bplist(o);
 }
+// A launch agent whose ProgramArguments name one data object of
+// `dataBytes` bytes of `fill` `refs` times (its Base64 joined each time:
+// zero bytes are 'AAAA…', text slow to lay out), then /bin/sh, with
+// RunAtLoad; then an EnvironmentVariables dict that holds
+// DYLD_INSERT_LIBRARIES. Data writes only a preview in the tree, so no
+// repeat budget is spent: the arguments are read only by the lookups.
+function bplistArgsThenEnv(refs, dataBytes, fill) {
+  const o = [null, bpAscii('Label'), bpAscii('com.example.agent'), bpAscii('ProgramArguments'), null,
+    cat([bpHead(0x4, dataBytes), Buffer.alloc(dataBytes, fill || 0)]), bpAscii('/bin/sh'),
+    bpAscii('RunAtLoad'), Buffer.from([0x09]), bpAscii('EnvironmentVariables'), null,
+    bpAscii('DYLD_INSERT_LIBRARIES'), bpAscii('/usr/local/lib/x.dylib')];
+  o[4] = bpArray([...Array(refs).fill(5), 6]);
+  o[10] = bpDict([11], [12]);
+  o[0] = bpDict([1, 3, 7, 9], [2, 4, 8, 10]);
+  return bplist(o);
+}
 // An app's Info.plist whose CFBundleURLTypes names one dict `refs` times,
 // whose CFBundleURLSchemes names one scheme `schemes` times: read through
 // the repeats, refs × schemes items.
@@ -622,7 +638,7 @@ module.exports = {
   bplist, bpArray, bpDict, bpAscii, bpUtf16, bpInt, bpHead, uintBE,
   bplistArrayLying, bplistArray, bplistSharedRefs, bplistDepth, bplistCycle, bplistSharedString, bplistOverlap, bplistProtoKeys,
   bplistDataKey, bplistLeafKey, bplistLaunchAgent, bplistBadRefs, bplistCutRepeats, bplistEnv, bplistRepeatsThenEnv,
-  bplistRepeatCut, bplistLongArgs, bplistUrlTypes,
+  bplistRepeatCut, bplistLongArgs, bplistArgsThenEnv, bplistUrlTypes,
   emlMimeDepth, emlMimeDepthClean, emlAttachments, emlBigAttachments, emlCapThenProgram, emlAttaching,
   emlParts, emlAtt, tnefNaming, emlEmptyThen, emlBlankPartsThen, emlTextAttsThen, emlNestedLarge,
   zipStored, crc32,

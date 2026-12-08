@@ -15,7 +15,7 @@ Each count is of work done, so padding that costs nothing cannot spend it. Where
 | `INNER_MAX_BYTES` | 192 MiB | Attachment bytes decoded from one e-mail |
 | `REG_MAX_LISTED` | 2,000 | Keys, values and warnings listed from one `.reg` file, each |
 | `PLIST_REPEAT_NODES`, `PLIST_REPEAT_CHARS` | 4 Mi nodes; 16 Mi characters | What objects named again by reference add to a property list's tree and text |
-| `PLIST_LOOKUP_UNITS` | 16 Mi | Items and characters read from the values a property list's analysis looks up by name |
+| `PLIST_LOOKUP_UNITS` | 16 Mi | Items and characters read from each value a property list's analysis looks up by name |
 | `PLIST_TEXT_CHARS` | 4 Mi characters | Text written from a binary property list |
 | `MAX_DEPTH` | 32 | Nesting of a property list's values |
 | `MAX_OBJECTS`, `MAX_EMBEDDING_BYTES` | 64; 32 MiB | Compound files embedded in a `.ppt` read, and the size of one ([Parser limits](parser-limits.md)) |
@@ -37,7 +37,8 @@ Each count is of work done, so padding that costs nothing cannot spend it. Where
 - References and offsets of any width from 1 to 8 bytes are read, as Apple's reader and Python's `plistlib` read them.
 - An object named again by reference is counted each time, so a few hundred bytes cannot spell out billions of nodes.
 - That count bounds what is written out: the tree, the text, the strings the rules read. The values the analysis rates by name (a program, its arguments, the environment) are read from the objects themselves.
-- Read that way, those values are read up to 16 Mi items and characters; past it, that is said (`medium`).
+- Read that way, each of those values is read up to 16 Mi items and characters, apart from the others; past it, the row names the key (`medium`).
+- A value the analysis writes into the file's details (a label, a program, its arguments) is cut at 500 characters, with its length. The checks read the whole value.
 - Every repeat is charged the text it writes, whatever its type: a string, a number, a date, data, or a dict's key.
 - A key that is not a string is written as its value would be: data as a short preview. The tree view cuts a long key as it cuts a long value.
 - References past the offset table, a top object past it, or no objects at all are damage, said once with a count (`medium`).
