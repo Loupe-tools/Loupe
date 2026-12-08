@@ -2,140 +2,175 @@
 
 [Loupe wiki](../README.md) › [CONTRIBUTING.md](../../CONTRIBUTING.md)
 
-Requires **Python 3.8+**, stdlib only — no `pip install`.
+How Loupe is built and checked, on your machine and in CI. You need **Python 3.8+** and nothing else: the build uses the standard library only, so there is no `pip install`.
 
-```bash
-python make.py                   # default 31-step gate chain → build → contract
-python make.py <step> [<step>…]  # any subset, any order
+```mermaid
+flowchart LR
+    src["Sources<br/>src, vendor, wiki"] --> gates["24 gates<br/>read the sources"]
+    gates --> build["build<br/>scripts/build.py"]
+    build --> page["The page<br/>docs/index.html"]
+    page --> checks["Checks on<br/>the built page"]
+    gates --> nbuild["node-build<br/>scripts/build.py --node"]
+    nbuild --> mcp["dist/loupe-mcp.js"]
+    mcp --> ncheck["node-contract"]
 ```
 
-`make.py` is a thin orchestrator over `scripts/`. The shipped HTML is
-the source concatenated in a fixed order, with JS and CSS comments
-removed (replaced by whitespace so line numbers still match `src/`).
-Identifiers are not renamed. SheetJS, pdf.js, pdf.worker, and
-highlight.js are stored as `text/plain` and compiled by
-`LoupeLazy.ensure()` the first time a renderer needs them.
-**DEFAULT_STEPS** (in
-order): `verify`, `regex`, `shim-codegen`, `parity`, `yara-lint`,
-`dispatch-sync`, `decoder-ioc`, `timeline-contract`, `renderer-ioc`,
-`chokepoint-apis`, `risk-pre-stamp`, `bare-ioc-types`, `pushioc-only`,
-`raw-text-lf`, `worker-spawn`, `silent-catch`, `storage-access`,
-`extend-app`, `backtick-comment`, `doc-size`, `doc-links`, `doc-wiki`, `gate-tests`, `pipeline-sync`, `build`,
-`release-test-api`, `fuzz-path-leak`, `csp-script-hash`, `contract`,
-`node-build`, `node-contract` (the last two: [The Node build](node-build.md)).
-`doc-size` keeps `README.md` a front page, the three root docs indexes and the wiki's pages readable ([Writing docs](writing-docs.md)): it caps a file's bytes and, for the README and the pages, the
-words of any one bullet, paragraph, caption or table cell, counted without
-link targets, HTML tags and fenced code (`DOC_CAPS` in
-`scripts/build/gates/doc_size.py`, one row per capped doc). `doc-links` checks that every relative link and `#anchor` in the Markdown docs resolves, and that no Markdown is tracked under `docs/`. `doc-wiki` builds the Wiki tab from `wiki/` without writing it (see [Continuous Integration](#continuous-integration)): it fails for a page that `wiki/README.md` does not list or its root doc does not link, a page name the wiki cannot hold, and a link with no place there. JS concat order lives in
-`scripts/build/js_sources.py` (`EARLY_JS_FILES`, `APP_JS_FILES`,
-`_DETECTOR_FILES`). Direct `python scripts/build.py` runs pre-build gates via
-`scripts/build/pipeline.py` derived from `make.py` (skip with
-`LOUPE_SKIP_GATES=1`). Opt-in: `sbom`,
-`perf`, `fuzz`, `test`. `docs/index.html` is the single build output —
-gitignored, produced locally for smoke-testing or by CI for Pages /
-release signing.
+A gate is a script that reads the tree and fails the run when a rule is broken. Git ignores both outputs: never commit them.
 
-The source becomes inline `<script>` blocks, which HTML reads in states of
-its own: `<!--` with no `-->` after it, then `<script` followed by a space,
-`/` or `>`, leaves a block where its `</script>` no longer ends it, and the
-rest of the page is swallowed. `build.py` walks every script element (the
-app blocks, the vendors, the lazy slots) as the tokenizer does
-(`scripts/build/csp.py`) and refuses such a bundle; write `'<!-' + '-'` in
-a string and `<!-{2}` in a regular expression.
+## Commands
 
-The CSP's `script-src` is the SHA-256 of each of those elements' text, in
-place of `'unsafe-inline'` ([SECURITY.md § Full
-Content-Security-Policy](../security/content-security-policy.md)). Every
-`<script>` element is made in one place in `build.py`, in document order,
-and no step may change a script's text after it is hashed. `build.py`
-then reads the page it wrote back and recomputes every hash
-(`scripts/build/gates/csp_script_hash.py`); `python make.py
-csp-script-hash` (release page) and `csp-script-hash-test` (test page) run
-the same check alone. Code in `src/` never writes an inline handler, a
-`javascript:` URL or a script element of its own: the browser refuses
-them. `tests/e2e-ui/csp-script-hash.spec.ts` opens the release page over
-`file://` and compiles each lazy slot under the hashes.
+| Command | What it does | How long |
+|---|---|---|
+| `python make.py` | The 31 steps below; stops at the first failure | About half a minute |
+| `python make.py <step> [<step>…]` | The steps you name, in the order you give | Under a second for most gates |
+| `python scripts/build.py` | The 24 gates, then the page | Nearly as long |
+| `LOUPE_SKIP_GATES=1 python scripts/build.py` | The page alone | Seconds |
+| `python make.py test` | Gates, the test page, the tests ([Testing](testing.md)) | Minutes; needs Node |
+| `python make.py lint` | ESLint over `src/`, then each worker bundle | Needs Node (`npx`) |
 
-**Dispatch manifest:** after editing `RendererRegistry.ENTRIES`,
-`RendererDispatchFactory.SPEC`, or bespoke handlers in `app-load.js`,
-run `python scripts/gen_dispatch_manifest.py` and commit
-`scripts/dispatch-manifest.toml`. `python make.py dispatch-sync` (or
-the default chain) verifies registry, manifest, dispatch keys, and caps
-stay aligned.
+- The `build`, `node-build` and `test-build` steps run the 24 gates themselves (`scripts/build/pipeline.py`), unless the same `make.py` call has already run a gate.
+- Not in the default run: `sbom`, `perf`, `fuzz`, `bundle-metrics`, `lint` and the test steps.
 
-**Experimental bundle shrink:** `LOUPE_ESBUILD=full LOUPE_ESBUILD_MINIFY=1 python scripts/build.py`
-collapses the four App `<script>` blocks into one concat slice, then
-runs esbuild as a single-file minifier (whitespace + syntax only —
-preserves Loupe's flat-global concat semantics). Import-graph bundling
-(`LOUPE_ESBUILD=1`, per-block IIFE) remains for bisect only; it breaks
-cross-file globals. `LOUPE_ESBUILD=1` is legacy; prefer `full` + minify.
+## What `python make.py` runs
 
-Verify before any default cutover:
+`DEFAULT_STEPS` in `make.py`, in this order. The [Footguns cheat-sheet](footguns-cheat-sheet.md) has the rules the gates enforce.
 
-```bash
-LOUPE_ESBUILD=full LOUPE_ESBUILD_MINIFY=1 python make.py test-build
-LOUPE_BUNDLE_SMOKE=1 python make.py test-unit
-python make.py bundle-metrics
-```
+### Gates on inputs and generated files
 
-Concat remains the supported release path until the smoke test rides in
-the default test pipeline.
+| # | Step | Passes when |
+|---|---|---|
+| 1 | `verify` | Every file in `vendor/` matches its SHA-256 in `VENDORED.md` |
+| 2 | `regex` | Every `new RegExp(...)` is inside `safeRegex(...)` or has a `/* safeRegex: … */` note within 3 lines |
+| 3 | `shim-codegen` | The worker shims' generated blocks match `src/constants.js` |
+| 4 | `parity` | Constants and helpers the worker shims copy equal their originals |
+| 5 | `yara-lint` | YARA rules have no comments, and known meta keys in order |
+| 6 | `dispatch-sync` | Registry, handlers, size caps and `scripts/dispatch-manifest.toml` name the same ids |
+
+### Gates on the code rules
+
+| # | Step | Passes when |
+|---|---|---|
+| 7 | `decoder-ioc` | Decoders (`src/decoders/`) never write IOCs into findings |
+| 8 | `timeline-contract` | The Timeline has 9 canonical columns; `_sources` and its sibling fields are assigned only in their allowed files |
+| 9 | `renderer-ioc` | Renderers never push into `externalRefs` or `interestingStrings` |
+| 10 | `chokepoint-apis` | `new Worker`, `localStorage` and `URL.createObjectURL` stay in their allowed files |
+| 11 | `risk-pre-stamp` | Nothing assigns `.risk = '<tier>'`; `escalateRisk()` does |
+| 12 | `bare-ioc-types` | IOC types are `IOC.*` constants, not strings |
+| 13 | `pushioc-only` | IOCs are added through `pushIOC()` |
+| 14 | `raw-text-lf` | Every `_rawText = …` goes through `lfNormalize()` |
+| 15 | `worker-spawn` | Only `src/worker-manager.js` and `*.worker.js` call `new Worker(` |
+| 16 | `silent-catch` | `app-load.js` and `app-yara.js` hold no empty `catch (e) {}` |
+| 17 | `storage-access` | Only `src/storage.js` touches `localStorage` |
+| 18 | `extend-app` | Mixins use `extendApp()` / `extendTimelineView()`, not `Object.assign` |
+| 19 | `backtick-comment` | No block comment holds `*/` inside backticks |
+
+### Gates on the docs and the pipeline
+
+| # | Step | Passes when |
+|---|---|---|
+| 20 | `doc-size` | `README.md`, the three indexes and the wiki pages keep their caps ([Writing docs](writing-docs.md)) |
+| 21 | `doc-links` | Every relative link and `#anchor` resolves; no Markdown is under `docs/` |
+| 22 | `doc-wiki` | The Wiki tab builds from `wiki/`: every page listed, every link placed |
+| 23 | `gate-tests` | The gates' own unit tests pass (`scripts/test_*.py`) |
+| 24 | `pipeline-sync` | Every gate of `make.py` has its script, and `build.py` runs the same gates |
+
+### The two builds and their checks
+
+| # | Step | What it does |
+|---|---|---|
+| 25 | `build` | Writes `docs/index.html` |
+| 26 | `release-test-api` | Fails a page that holds the test API (`__loupeTest`) |
+| 27 | `fuzz-path-leak` | Fails a page that holds a fuzz-harness path |
+| 28 | `csp-script-hash` | Fails unless `script-src` is the hashes of the page's scripts, and nothing else |
+| 29 | `contract` | Repeats steps 11, 12 and 14 on `src/renderers/`; each renderer needs a class and a `render()` |
+| 30 | `node-build` | Writes `dist/loupe-mcp.js` ([The Node build](node-build.md)) |
+| 31 | `node-contract` | Fails unless it loads only `fs`, `path` and `worker_threads`: no network, processes or writes |
+
+- **After a registry or dispatch change,** run `python scripts/gen_dispatch_manifest.py` and commit the manifest ([Renderer registry](renderer-contract.md#renderer-registry)).
+- **`python scripts/lint_yara.py --fix`** rewrites what is safe to fix in a YARA rule.
+
+## How the page is assembled
+
+`scripts/build.py` joins the sources into one HTML file with inline `<script>` blocks: no bundler, no modules.
+
+- **Fixed order,** set by `EARLY_JS_FILES`, `APP_JS_FILES` and `WORKER_BUNDLES` (`scripts/build/js_sources.py`), `CSS_FILES` and `YARA_FILES` (`scripts/build.py`). Read the comments beside a list before you reorder it.
+- **Comments go, names stay.** JS and CSS comments are removed and line breaks kept, so a stack trace still points at the line in `src/`. Identifiers are not renamed.
+- **Four libraries wait.** SheetJS, pdf.js, its worker and highlight.js are stored as `text/plain`; `LoupeLazy.ensure()` compiles one the first time a file needs it.
+- **Experimental, not the release path:** `LOUPE_ESBUILD=full LOUPE_ESBUILD_MINIFY=1` joins the app into one script and minifies it with esbuild (needs `npx`).
+
+### Why its scripts may run
+
+The page's CSP lists the SHA-256 of every `<script>` element in place of `'unsafe-inline'` ([Content-Security-Policy](../security/content-security-policy.md#how-the-script-hashes-are-made-and-checked)). To keep that true:
+
+1. **One place makes script elements:** `_script_el` in `build.py`, in document order. Nothing changes a script's text after it is hashed.
+2. **Code in `src/` never writes** an inline handler, a `javascript:` URL or a script element of its own: the browser refuses them.
+3. **A script must end at its own `</script>`.** The build refuses text where `<!--` with no `-->` after it is followed by `<script`. Write `'<!-' + '-'` in a string and `<!-{2}` in a regular expression.
+
+`build.py` reads each page it writes back and recomputes every hash (step 28 runs that alone). `tests/e2e-ui/csp-script-hash.spec.ts` compiles each waiting library under the hashes.
 
 ## Determinism & `SOURCE_DATE_EPOCH`
 
-`build.py` is reproducible: same commit → byte-identical output. Only
-`LOUPE_VERSION` is time-derived: `SOURCE_DATE_EPOCH` env →
-`git log -1 --format=%ct HEAD` → `datetime.now()` last-resort. See
-[SECURITY.md § Reproducible Build](../../SECURITY.md#reproducible-build).
+The same commit builds to the same bytes, for the page and for `dist/loupe-mcp.js`. Only the version string, `LOUPE_VERSION`, comes from a time. `build.py` takes that time from the first of:
+
+1. the `SOURCE_DATE_EPOCH` environment variable, which CI and the release set to the commit's time;
+2. `git log -1 --format=%ct HEAD`, so a build in a checkout needs no variable;
+3. the clock, when git cannot answer (a source archive).
+
+What a change to the build must never use: [Determinism](footguns-and-tripwires.md#determinism-scriptsbuildpy-and-anything-it-calls). How to check a release against its source: [Reproducible Build](../../SECURITY.md#reproducible-build).
 
 ## Continuous Integration
 
-`.github/workflows/ci.yml` runs on every PR to `main`, **except** when
-the diff is `**/*.md` or `LICENSE` only (those cannot change the bundle,
-lint result, or vendored hashes). It does not run on pushes to `main`.
-PRs must pass before merge but need not be rebased onto the latest
-`main`; a release re-runs the full suite on `main` before it ships. Use `workflow_dispatch` on the Actions
-tab to run it by hand.
+`.github/workflows/ci.yml` runs:
 
-| Job | Guarantees |
+- on every pull request to `main`, except one that changes only `**/*.md` or `LICENSE`;
+- by hand (`workflow_dispatch`), and when a release calls it;
+- **not** on a push to `main`.
+
+A pull request must pass before it merges, and need not be rebased onto the latest `main`: a release runs the whole suite on `main` again.
+
+| Job | What it guarantees |
 |---|---|
-| `build` | `python make.py` succeeds (the page and `dist/loupe-mcp.js`); SHA-256 + size of both in summary; both uploaded as artefacts. |
-| `verify-vendored` | Every `vendor/*.js` matches its `VENDORED.md` SHA-256 pin (no missing, no unpinned). |
-| `yara-lint` | Comments, meta-key whitelist, canonical key order, severity values. |
-| `static-checks` | On the built `docs/index.html`: CSP meta present, `default-src 'none'` intact, no inline handlers, no `unsafe-eval`, no remote CSP hosts. |
-| `lint` | `python make.py lint`: ESLint 9, real foot-guns only (`no-eval`, `no-new-func`, `no-const-assign`, undefined names, unused locals), not style. One pass over `src/` against every top-level name in the tree, then one pass per worker bundle against only the names that bundle's files declare, so a helper missing from a worker fails here instead of throwing inside it. Warnings fail too. |
-| `unit` | Node `node:test` over `tests/unit/` in a `vm.Context`, and the Node build's tests against `dist/loupe-mcp.js` (Node 24). |
-| `node22` | The Node build's tests (`tests/unit/node-*.test.js`) on Node 22. |
-| `e2e` | Playwright over fixtures + UI; builds `docs/index.test.html` and `docs/index.html` inline (the release page is opened by `csp-script-hash.spec.ts`). |
+| `build` | `python make.py` passes; both outputs are uploaded, their SHA-256 and size in the summary. |
+| `verify-vendored` | Every file in `vendor/` matches its pin in `VENDORED.md`. |
+| `yara-lint` | The YARA rules keep the house style. |
+| `static-checks` | The built page has its CSP with `default-src 'none'`, no `'unsafe-eval'`, no remote host, and no inline handlers. |
+| `lint` | ESLint (`scripts/lint_js.py`) finds no real bug: `no-eval`, `no-new-func`, undefined names. It does not check style; warnings fail. |
+| `unit` | `python make.py test-unit` and `fuzz-replay` pass on Node 24. |
+| `node22` | The Node build's tests (`tests/unit/node-*.test.js`) pass on Node 22. |
+| `e2e` | Playwright passes on the test page and the release page, both built in the job. |
 
-`codeql.yml` (push-to-main + weekly) runs the `security-extended`
-query pack; `scorecard.yml` publishes weekly OpenSSF Scorecard results
-to the Security tab + the README badge endpoint.
+### Release
 
-`wiki.yml` keeps the repository's [Wiki tab](https://github.com/Loupe-tools/Loupe/wiki)
-a copy of `wiki/`. On a push to `main` that changes `wiki/` or the
-publisher (and by hand, `gh workflow run wiki.yml`) it runs
-`python3 scripts/publish_wiki.py --sync <clone of the wiki> --push`:
-the wiki's content is replaced by the built pages, home page, sidebar and
-footer, and a commit is made when that changed something. The Wiki tab is
-never edited by hand. `scripts/build/wiki_tree.py` says how a page is
-named and its links rewritten there; `python3 scripts/publish_wiki.py --out DIR`
-writes the same files locally.
+- **`release.yml` is manual:** `gh workflow run release.yml`, or Actions → Release → Run workflow.
+- **A merge ships nothing,** so several can land before one release.
+- **At most one release in 24 hours,** except to fix a hole in the released file that breaks a promise of `SECURITY.md`.
 
-`release.yml` is **manual** (`gh workflow run release.yml`, or Actions →
-Release → Run workflow), so several merges can land before one release.
-Releases are at most one in 24 hours, except to ship a fix for a hole in
-the released file that breaks a promise of `SECURITY.md`. A run on `main`:
+A run, which must be on `main`:
 
-1. calls `ci.yml` (full suite) against the current `main` commit;
-2. rebuilds `docs/index.html` (released as `loupe.html`) and
-   `dist/loupe-mcp.js` (released as `loupe-mcp.js`) deterministically,
-   signs both with Sigstore, attaches the SBOM and SLSA provenance, and
-   creates the GitHub Release
-   (skipped if that commit's tag already exists);
-3. deploys the same bytes to GitHub Pages.
+1. calls `ci.yml` on that commit;
+2. rebuilds `docs/index.html` (released as `loupe.html`) and `dist/loupe-mcp.js` (as `loupe-mcp.js`);
+3. signs both and the SBOM with Sigstore, adds SLSA provenance, and creates the GitHub Release, tagged `v` + `LOUPE_VERSION`;
+4. deploys the page to GitHub Pages.
 
-GitHub Actions are pinned by full 40-char commit SHA with the version
-in a trailing comment; Dependabot rotates them weekly. Loupe has zero
-runtime package dependencies; vendored libraries are hand-pinned by
-SHA-256 in `VENDORED.md`.
+If the commit's tag already exists, step 3 is skipped and the page is still deployed.
+
+### Wiki tab
+
+`wiki.yml` keeps the repository's [Wiki tab](https://github.com/Loupe-tools/Loupe/wiki) a copy of `wiki/`.
+
+- **Runs** on a push to `main` that changes `wiki/` or the publisher, and by hand (`gh workflow run wiki.yml`).
+- **Does:** `scripts/publish_wiki.py` replaces the wiki's content with the built pages, home page, sidebar and footer.
+- **Never edit the Wiki tab by hand:** the next publish replaces it.
+- **Locally,** `python3 scripts/publish_wiki.py --out DIR` writes the same files.
+
+### Other workflows
+
+| Workflow | Runs | Does |
+|---|---|---|
+| `codeql.yml` | Pushes and pull requests to `main`, weekly | CodeQL's `security-extended` queries |
+| `scorecard.yml` | Pushes to `main`, weekly, a branch-protection change | OpenSSF Scorecard, to the Security tab and the README badge |
+| `refresh-geoip.yml` | Monthly | Rebuilds `vendor/geoip-country-ipv4.bin` and opens a pull request |
+
+- Each also runs by hand from the Actions tab.
+- Actions are pinned by full commit SHA, with the version in a trailing comment; Dependabot updates them weekly.
+- Loupe has no runtime package dependencies. Vendored libraries are pinned by hand, by SHA-256, in `VENDORED.md`.
