@@ -757,7 +757,8 @@ APP_JS_FILES = [
     'src/renderers/go-binary.js',
     'src/renderers/go-view.js',
     # exe-contents.js — the one hook PE / ELF / Mach-O call from
-    # analyzeForSecurity: runs the readers above (.NET, Python, AutoIt),
+    # analyzeForSecurity: runs the readers above (.NET, Python, AutoIt,
+    # a 7-Zip self-extractor),
     # then lists the resources and overlay no reader claimed as files
     # inside (needs inner-files.js, binary-overlay.js; uses the registry
     # and file-format.js at call time); exe-contents-view.js — its

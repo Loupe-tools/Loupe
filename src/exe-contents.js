@@ -23,8 +23,12 @@
 // It runs, in order:
 //   1. The readers of what a program carries: the .NET program's files
 //      (PE), a Python program packed into it (python-packed.js), a
-//      compiled AutoIt script (autoit-script.js, PE). Each member they list
-//      gets `source` ('dotnet', 'python', 'autoit').
+//      compiled AutoIt script (autoit-script.js, PE), then, once the
+//      wrapper is identified, a 7-Zip self-extractor's archive and
+//      configuration block (renderers/sevenz-sfx.js). Each member they
+//      list gets `source` ('dotnet', 'python', 'autoit', 'sevenz'); the
+//      archive's files come after every other member, in archive order,
+//      and are capped by the archive's own caps, not EXE_MAX_MEMBERS.
 //   2. What no reader read: resource leaves (PE), the bytes past the image
 //      and the bytes inside it that no header, section, segment or table
 //      covers (`source` 'resource', 'overlay', 'slice'). A reader claims
@@ -114,7 +118,8 @@
 //
 // No DOM. Depends on constants.js, inner-files.js, binary-overlay.js; uses
 // renderer-registry.js, file-format.js, dotnet-assembly.js,
-// python-packed.js and autoit-script.js when they are loaded.
+// python-packed.js, autoit-script.js, sevenz-sfx.js and seven7-renderer.js
+// when they are loaded.
 // ════════════════════════════════════════════════════════════════════════════
 
 const ExeContents = (() => {
