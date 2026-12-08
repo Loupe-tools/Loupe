@@ -23,7 +23,7 @@ flowchart TD
 
 ## What happens at a limit
 
-- **Parser.** A parser that fails, runs out of time, or gets a file over its size cap is replaced by the plain-text view. The file says **Analysis incomplete**, with the format and the reason.
+- **Parser.** A parser that fails, runs out of time, or gets a file over its size cap is replaced by the plain-text view. A program over its cap is the exception (see [File size by format](#file-size-by-format)). The file says **Analysis incomplete**, with the format and the reason.
 - That row is medium for a format that can carry active content, so a file whose parser failed never rates lower than one whose parser succeeded. It is info for a passive format such as an image or a table.
 - **Background job.** A job stopped at its deadline is not run again on the page's thread, which would freeze on it. The file says **Analysis incomplete** at medium and names the job.
 - **Timeline.** A parse stopped at its deadline fails with an error.
@@ -75,6 +75,8 @@ The verdict, the Summary and the report carry every **Analysis incomplete** row.
 | 8 MiB | `.url`, ICS |
 
 - Plain text has no cap: it is the fallback.
+- A program (PE, ELF, Mach-O) over its cap is not read as text. Its headers and its wrapper are read from fixed places, and the rules and the decoders read its first 1 MiB (`exe-contents.js`).
+- From 64 MiB, a file's hashes are computed in place, without a copy (`HASH_IN_PLACE_MIN_BYTES`, `hashes.js`).
 - The YARA tab still scans every byte of a file that is over its cap.
 
 ## Time
