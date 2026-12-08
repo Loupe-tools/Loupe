@@ -120,7 +120,12 @@
   // domain, so the work is linear in the rows.
   function _inheritDerived(findings) {
     const all = [].concat(findings.externalRefs || [], findings.interestingStrings || []);
-    const name = (h) => String(h).toLowerCase().replace(/\.+$/, '');
+    const name = (h) => {
+      const t = String(h).toLowerCase();
+      let end = t.length;
+      while (end > 0 && t.charCodeAt(end - 1) === 0x2E) end--;
+      return t.slice(0, end);
+    };
     const derived = all.filter(r => r && r.type === 'Domain' && !r._nicelisted && r.note === 'derived from URL' && typeof r.url === 'string');
     if (!derived.length) return;
     const want = new Map();
