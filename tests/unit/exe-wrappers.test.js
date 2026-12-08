@@ -630,6 +630,50 @@ test('7z SFX: an archive that starts up to 8 MiB into the file, no further; 8 Mi
   assert.ok(Date.now() - t0 < 5000, 'took ' + (Date.now() - t0) + ' ms');
 });
 
+test('7z SFX: the archive the stub opens is the first whose start header CRC holds from the file\'s first byte, inside the image too; only one past the image names it', () => {
+  const z = sevenZ(200), y = sevenZ(64);
+  const image = rdata(Buffer.concat([Buffer.alloc(40), y, Buffer.alloc(40)]));
+  // One in a section, one past the image: the stub opens the first.
+  const p = mkpe({ sections: [code(), image], overlay: z });
+  const f = analyse(p.bytes);
+  assert.equal(kinds(f), '7z-sfx');
+  const w = wrapper(f, '7z-sfx');
+  assert.equal(w.payload.offset, p.bytes.indexOf(y));
+  assert.equal(w.payload.size, y.length);
+  assert.match(w.evidence.join(' '), /inside the image, the first from the file's start .* the one 7-Zip's stub opens.*another 7z archive at byte/);
+  // Its next header broken: still the one the stub opens (it then unpacks
+  // nothing); its payload is the extent its start header gives.
+  const yb = sevenZ(64, { badNextCrc: true });
+  const q = mkpe({ sections: [code(), rdata(Buffer.concat([Buffer.alloc(40), yb, Buffer.alloc(40)]))], overlay: z });
+  const g = wrapper(analyse(q.bytes), '7z-sfx');
+  assert.equal(g.payload.offset, q.bytes.indexOf(yb));
+  assert.match(g.evidence.join(' '), /file list does not read/);
+  // A start header whose CRC does not hold, or a blank one, is passed over,
+  // as the stub passes it.
+  for (const bad of [sevenZ(64, { badCrc: true }), Buffer.concat([Buffer.from([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, 0, 4]), Buffer.alloc(24)])]) {
+    const r = mkpe({ sections: [code(), rdata(Buffer.concat([Buffer.alloc(40), bad, Buffer.alloc(40)]))], overlay: z });
+    assert.equal(wrapper(analyse(r.bytes), '7z-sfx').payload.offset, r.imageEnd);
+  }
+  // Not widened: an archive inside the image names nothing on its own, nor
+  // with one past the image whose next header is broken.
+  assert.equal(kinds(analyse(mkpe({ sections: [code(), image] }).bytes)), '');
+  assert.equal(kinds(analyse(mkpe({ sections: [code(), image], overlay: Buffer.concat([Buffer.alloc(16), sevenZ(64, { badNextCrc: true })]) }).bytes)), '');
+  // Inside an NSIS payload, the archive that named it decides, wherever
+  // the stub's lies.
+  const nsisWith7z = nsisPayload(Buffer.concat([Buffer.from([0x5D, 0, 0, 0x80, 0]), rnd(500, 'n7'), z, rnd(100, 'n8')]));
+  assert.equal(kinds(analyse(mkpe({ sections: [code(), image], overlay: nsisWith7z }).bytes)), 'nsis');
+  // 8 MiB of signatures inside the image, the archive past it: the image
+  // is searched once the bytes past it named the program, in one pass.
+  const sig = Buffer.from([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, 0x00, 0x04]);
+  const n = Math.floor((8 * 1024 * 1024 - 8192) / sig.length);
+  const many = Buffer.alloc(n * sig.length).map((_, i) => sig[i % sig.length]);
+  const t0 = Date.now();
+  const big = mkpe({ sections: [code(), rdata(many)], overlay: z });
+  const h = analyse(big.bytes);
+  assert.equal(wrapper(h, '7z-sfx').payload.offset, big.imageEnd);
+  assert.ok(Date.now() - t0 < 5000, 'took ' + (Date.now() - t0) + ' ms');
+});
+
 test('7z SFX past a COFF symbol table at the image\'s end', () => {
   const z = sevenZ(200);
   const sym = Buffer.alloc(18 * 3 + 4 + 12);

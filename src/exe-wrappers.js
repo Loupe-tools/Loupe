@@ -902,42 +902,71 @@ const ExeWrappers = (() => {
 
   // A 7-Zip self-extractor: the 7z archive its stub opens, and the
   // configuration block its stub reads, each found as the stub finds it.
-  //   The archive: 7-Zip's SFX opens the first 7z start header whose CRC
-  //   holds, from the file's first byte to SFX_ARCHIVE_MAX; when that
-  //   archive's file list does not read, it opens nothing. Here the search
-  //   starts where the image ends (a 7z inside the image is the program's
-  //   own data, as everywhere in this file), and the archive is named only
-  //   when its next header lies in the file with its CRC holding.
+  //   What names it: the first 7z start header whose CRC holds past the
+  //   image's end, within SFX_ARCHIVE_MAX of the file's start, its next
+  //   header lying in the file with its CRC holding (`namedAt`). A 7z
+  //   inside the image alone names nothing: archive tools carry 7z
+  //   signatures as data.
+  //   The archive the stub opens (`payload`): 7-Zip's SFX opens the first
+  //   7z start header whose CRC holds from the file's first byte, wherever
+  //   it lies (in the image's padding, a resource, a section: measured
+  //   with 7-Zip 26's console SFX), and opens nothing when that archive's
+  //   file list does not read. So once the program is named, the image is
+  //   searched too: a start header there, before the one that named it,
+  //   is the payload (the one past the image is then a file inside it,
+  //   listed where it lies).
   //   The configuration block: `sfxConfig`. Its state never decides the
   //   name (a stub that refuses its block still carries the archive).
-  // The search is one pass over at most SFX_ARCHIVE_MAX bytes; each
+  // The searches together are one pass over at most SFX_ARCHIVE_MAX bytes
+  // (the image's only once the bytes past it named the program); each
   // signature found costs a CRC of 20 bytes.
   function sevenZSfx(b, v) {
     if (v.overlay === null || v.overlay === undefined) return null;
     const hi = Math.min(v.size, SFX_ARCHIVE_MAX + SEVENZ_SIG.length);
-    let p = -1;
-    for (let from = v.overlay, n = 0; ; n++) {
-      if ((n & 1023) === 0) poll();
-      const i = indexOf(b, SEVENZ_SIG, from, hi);
-      if (i < 0) break;
-      if (i + 32 <= b.length && crc32(b, i + 12, i + 32) === u32(b, i + 8)) { p = i; break; }
-      from = i + 1;
-    }
-    if (p < 0) return null;
-    const z = sevenZ(b, p);
-    if (!z) return null;
+    // The first start header whose CRC holds, starting in [from, to - 7].
+    const first = (from, to) => {
+      for (let n = 0; ; n++) {
+        if ((n & 1023) === 0) poll();
+        const i = indexOf(b, SEVENZ_SIG, from, to);
+        if (i < 0) return -1;
+        if (i + 32 <= b.length && crc32(b, i + 12, i + 32) === u32(b, i + 8)) return i;
+        from = i + 1;
+      }
+    };
+    const q = first(v.overlay, hi);
+    if (q < 0) return null;
+    const zq = sevenZ(b, q);
+    if (!zq) return null;
+    // A start header that begins before the image's end (its last bytes
+    // may lie past it).
+    const p0 = v.overlay > 0 ? first(0, Math.min(hi, v.overlay + SEVENZ_SIG.length - 1)) : -1;
+    const p = p0 >= 0 ? p0 : q;
+    const z = p === q ? zq : sevenZ(b, p);
     const ev = [];
     const config = sfxConfig(b);
     if (config.state === 'config') {
       ev.push('a configuration block (' + SFX_START + ', ' + fmt(config.end - config.offset) + ' bytes) at byte ' + fmt(config.offset)
         + (config.offset >= v.overlay ? '' : ', inside the image'));
     }
-    const h = hit('7z-sfx', { version: '7z format ' + z.version });
-    const gap = p - v.overlay;
-    ev.push('a 7z archive at byte ' + fmt(p) + (gap ? ', ' + fmt(gap) + ' bytes past the image\'s end' : ', where the image ends')
-      + ', the first whose start header CRC holds (where 7-Zip\'s stub opens it), its next header\'s CRC holding');
+    const h = hit('7z-sfx', { version: '7z format ' + (z || zq).version });
+    const gap = q - v.overlay;
+    if (p !== q) {
+      ev.push('a 7z archive at byte ' + fmt(p) + ', inside the image, the first from the file\'s start whose start header CRC holds: the one 7-Zip\'s stub opens'
+        + (z ? ', its next header\'s CRC holding' : ', though its file list does not read (the stub then unpacks nothing)'));
+      ev.push('another 7z archive at byte ' + fmt(q) + (gap ? ', ' + fmt(gap) + ' bytes past the image\'s end' : ', where the image ends') + ', whose start header and next header CRCs hold: a file inside it');
+    } else {
+      ev.push('a 7z archive at byte ' + fmt(p) + (gap ? ', ' + fmt(gap) + ' bytes past the image\'s end' : ', where the image ends')
+        + ', the first from the file\'s start whose start header CRC holds (where 7-Zip\'s stub opens it), its next header\'s CRC holding');
+    }
     h.evidence = ev;
-    h.payload = { offset: p, size: z.size, method: '7z archive' };
+    // The extent its start header gives, inside the file, when its next
+    // header does not read.
+    const extent = () => {
+      const n = 32 + u64(b, p + 12) + u64(b, p + 20);
+      return Number.isFinite(n) && n >= 32 ? Math.min(n, b.length - p) : Math.min(32, b.length - p);
+    };
+    h.payload = { offset: p, size: z ? z.size : extent(), method: '7z archive' };
+    h.namedAt = q;
     h.config = config;
     h.listedAs = 'sevenz';
     return h;
@@ -1554,10 +1583,11 @@ const ExeWrappers = (() => {
     // A 7z archive found past the image's start, inside another
     // installer's or self-extractor's payload, is a file of that payload
     // (an NSIS installer stores one), not a 7-Zip self-extractor.
+    // (Decided by the archive that named it, wherever the stub's lies.)
     const z = out.find(h => h.kind === '7z-sfx');
-    if (z && z.payload.offset > v.overlay) {
+    if (z && z.namedAt > v.overlay) {
       const inside = out.some(h => h !== z && h.payload && (h.family === 'installer' || h.family === 'sfx')
-        && h.payload.offset <= z.payload.offset && z.payload.offset < h.payload.offset + h.payload.size);
+        && h.payload.offset <= z.namedAt && z.namedAt < h.payload.offset + h.payload.size);
       if (inside) out.splice(out.indexOf(z), 1);
     }
     return out;
