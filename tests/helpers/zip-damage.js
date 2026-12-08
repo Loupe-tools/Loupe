@@ -35,7 +35,7 @@
 //   forge([entry, …], { comment, prefix })  an archive whose local and
 //                          central headers say what each entry asks:
 //     { name, data, method = 8, flags = 0, store, body (the compressed
-//       bytes as they are), lname / lflags / lmethod / lcsize (the local
+//       bytes as they are), lname / lflags / lmethod / lcsize / lusize (the local
 //       header's), cname / cflags / cmethod / ccsize / cusize (the central
 //       one's), lextra / cextra, after (bytes written after the entry's
 //       data), localOnly (no central record), extAttr }
@@ -230,7 +230,7 @@ function forgeLocal(e) {
   const lx = e.lextra || Buffer.alloc(0);
   const desc = !!(flags & 8);
   const head = Buffer.concat([u32(0x04034b50), u16(20), u16(flags), u16(method), u16(0), u16(0x5A21),
-    u32(desc ? 0 : crc), u32(desc ? 0 : (e.lcsize ?? body.length)), u32(desc ? 0 : data.length), u16(nm.length), u16(lx.length), nm, lx]);
+    u32(desc ? 0 : crc), u32(desc ? 0 : (e.lcsize ?? body.length)), u32(desc ? 0 : (e.lusize ?? data.length)), u16(nm.length), u16(lx.length), nm, lx]);
   const tail = desc ? Buffer.concat([u32(0x08074b50), u32(crc), u32(body.length), u32(data.length)]) : Buffer.alloc(0);
   return { bytes: Buffer.concat([head, body, tail, e.after || Buffer.alloc(0)]), body, crc, data, method, flags };
 }

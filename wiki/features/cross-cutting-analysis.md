@@ -79,13 +79,16 @@ What you see:
 - Logs and tables are analysed like any other file: a CSV for formula injection, an event log for its events, a capture for its traffic.
 - A ZIP with a password is scanned too, once Loupe has guessed the password or you have typed it.
 
+A text file longer than the scan reads is searched as far as that, and its row says the rest was not.
+
 A file that is not analysed never looks clean. Its row says "not analysed" and why:
 
 | The file inside | What the container's verdict says |
 |---|---|
 | Is damaged and will not come out, or its analysis failed | Analysis incomplete, at medium |
 | Is encrypted, packed in a way Loupe does not unpack, or took too long | Analysis incomplete, as a note |
-| Is too large, nested too deep, or past another of the scan's [limits](../security/scan-and-tool-limits.md#contents-scan) | Nothing more. Open the file to analyse it. |
+| Is too large, or past another of the scan's [limits](../security/scan-and-tool-limits.md#contents-scan) | Analysis incomplete, as a note. Open the file to analyse it. |
+| Is nested too deep | Nothing more. Open the file to analyse it. |
 | Is the program an MSI or a PKG installs | Nothing more. It is listed, not analysed file by file. |
 | Has the same bytes as a file it is inside | Nothing more. It is not analysed again. |
 

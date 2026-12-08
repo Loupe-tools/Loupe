@@ -1320,6 +1320,7 @@ extendApp({
       // Embedded OLE objects (word/embeddings/): verdicts, IOCs, and the
       // decoded data for YARA.
       const olePieces = OleObjects.apply(this.findings, parsed.oleObjects);
+      ContainerYara.noteUnread(this.findings, parsed.yaraParts);
       // YARA sees the decompressed XML parts, VBA source and embedded
       // object data after the file's bytes.
       const aug = ContainerYara.buffer(buffer, (parsed.yaraParts || []).concat((this.findings.modules || []).map(m => m.source), olePieces));

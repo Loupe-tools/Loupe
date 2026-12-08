@@ -19,6 +19,9 @@ class ZipRenderer {
 
   // IOC cap for .app bundle FILE_PATH emission — mirrors DMG renderer.
   static APP_IOC_CAP = 60;
+  // The most of a symbolic link's data read as its target: 4,096
+  // characters of UTF-8 (at most three bytes each).
+  static LINK_TARGET_BYTES = 3 * 4096;
 
   // Double-extension patterns attackers use (e.g. invoice.pdf.exe).
   // Aliased to the shared helper — see EXEC_EXTS above.
@@ -240,8 +243,9 @@ class ZipRenderer {
   }
 
   // `findings._innerFiles` for a ZIP (a JSZip instance).
+  // What a read of a member stops on is said on this archive's findings.
   _zipInner(zip) {
-    return InnerFiles.fromZip(zip);
+    return InnerFiles.fromZip(zip, null, { findings: this._findings || null, label: 'the ZIP archive' });
   }
 
   // `findings._innerFiles` for a TAR: every regular file with data.
@@ -403,6 +407,7 @@ class ZipRenderer {
   _renderZipContents(wrap, zip, buffer, fileName) {
     const entries = [];
     let truncated = false;
+    let total = 0;
     // Aggregate archive-expansion budget — shared across every renderer
     // in the recursive drill-down chain (H5). When exhausted we stop
     // appending rows and the analyse pass surfaces a single IOC.INFO.
@@ -410,15 +415,13 @@ class ZipRenderer {
       ? window.app._archiveBudget
       : null;
     let aggExhausted = false;
+    // Every entry is a row, whatever its compression ratio: what is read
+    // of it is bounded when it is read (InnerFiles.readZipEntry).
     zip.forEach((path, entry) => {
+      total++;
       if (entries.length >= PARSER_LIMITS.MAX_ENTRIES) { truncated = true; return; }
       const uncompSize = entry._data ? (entry._data.uncompressedSize || 0) : 0;
       const compSize = entry._data ? (entry._data.compressedSize || 0) : 0;
-      // Per-entry compression ratio check — skip entries with ratio > MAX_RATIO
-      if (compSize > 0 && uncompSize / compSize > PARSER_LIMITS.MAX_RATIO) {
-        truncated = true; // flag that some entries were skipped
-        return;
-      }
       // Aggregate-budget gate. JSZip exposes no early-exit from `.forEach`
       // so we just stop pushing once the budget is gone — the iterator
       // still drains, but at O(1) per entry.
@@ -444,7 +447,7 @@ class ZipRenderer {
       if (aggExhausted && aggBudget && aggBudget.exhausted) {
         d.textContent = `⚠ ${aggBudget.reason}`;
       } else {
-        d.textContent = `⚠ Archive processing was limited — entry count capped at ${PARSER_LIMITS.MAX_ENTRIES.toLocaleString()} or entries with compression ratio > ${PARSER_LIMITS.MAX_RATIO}× were skipped (potential zip bomb).`;
+        d.textContent = `⚠ The archive lists ${total.toLocaleString()} entries; the first ${PARSER_LIMITS.MAX_ENTRIES.toLocaleString()} are shown.`;
       }
       warnDiv.appendChild(d);
       wrap.appendChild(warnDiv);
@@ -495,17 +498,25 @@ class ZipRenderer {
   async _extractAndOpen(zip, path, wrap) {
     const entry = zip.file(path);
     if (!entry) return;
-
+    const name = path.split('/').pop();
     try {
-      const data = await entry.async('arraybuffer');
-      const name = path.split('/').pop();
+      // At most what Loupe unpacks to open one file, whatever the
+      // header declares.
+      const data = await InnerFiles.openZipEntry(entry);
       const file = new File([data], name, { type: 'application/octet-stream' });
       // Dispatch custom event for the app to handle
       wrap.dispatchEvent(new CustomEvent('open-inner-file', { bubbles: true, detail: file }));
     } catch (e) {
-      // May be encrypted or corrupted
-      console.warn('Failed to extract:', path, e.message);
+      ZipRenderer.openFailed(name, e);
     }
+  }
+
+  // A member the view could not open: said on the page.
+  static openFailed(name, err) {
+    const app = (typeof window !== 'undefined' && window.app) ? window.app : null;
+    const why = (err && err.message) || String(err);
+    if (app && typeof app._toast === 'function') app._toast(`Could not open ${name}: ${why}`, 'error');
+    else console.warn('Failed to extract:', name, why);
   }
 
   // ── Password-protected ZIP handling ───────────────────────────────────────
@@ -1008,11 +1019,12 @@ class ZipRenderer {
   }
 
   async _hasEncryptedEntries(zip) {
-    // Try to decompress the first non-directory entry
+    // Try to decompress the first non-directory entry: the first 64 KiB
+    // of it tell, whatever it inflates to.
     for (const [, entry] of Object.entries(zip.files)) {
       if (!entry.dir && entry._data && entry._data.compressedSize > 0) {
-        try { await entry.async('uint8array'); return false; }
-        catch (e) { return true; }
+        try { return !(await InnerFiles.readZipEntry(entry, 64 * 1024)); }
+        catch (e) { return !(e && e.innerWhy === 'size'); }
       }
     }
     return false;
@@ -1270,11 +1282,16 @@ class ZipRenderer {
       // under its name is written.
       if (typeof entry.unixPermissions === 'number' && (entry.unixPermissions & 0o170000) === 0o120000 && links.length < 1000) links.push([e, entry]);
     });
+    // A target is at most 4,096 characters (PATH_MAX): each link is read
+    // up to the bytes those can take in UTF-8, whatever its header
+    // declares, and the read stops there (`InnerFiles.readZipEntry`). A
+    // link costs at most that, whatever the links before it inflate, so
+    // the number of links bounds the work.
     for (const [e, entry] of links) {
       try {
-        const t = await entry.async('string');
+        const t = await InnerFiles.readZipText(entry, ZipRenderer.LINK_TARGET_BYTES);
         if (t && t.length <= 4096) e.linkName = t;
-      } catch (_) { /* a link whose target will not come out names nothing */ } // loupe-allow:silent-catch
+      } catch (_) { /* a link whose target will not come out, or is longer, names nothing */ } // loupe-allow:silent-catch
     }
 
     f._innerFiles = this._zipInner(zip);
@@ -1313,6 +1330,7 @@ class ZipRenderer {
       const staleBefore = new Date('1990-01-01').getTime();
       const MAX_PER_BUCKET = 40;
       const bombHits = [];
+      const packedHits = [];
       const commentHits = [];
       const permHits = [];
       const dateHits = [];
@@ -1323,6 +1341,8 @@ class ZipRenderer {
         const uncomp = entry._data && entry._data.uncompressedSize;
         if (comp && uncomp && comp > 0 && uncomp / comp > 1000) {
           bombHits.push({ path, ratio: Math.round(uncomp / comp), uncomp, comp });
+        } else if (comp && uncomp && comp > 0 && uncomp / comp > PARSER_LIMITS.MAX_RATIO) {
+          packedHits.push({ path, ratio: Math.round(uncomp / comp) });
         }
         // Per-entry comment — rarely set by legitimate tooling.
         if (entry.comment && String(entry.comment).trim()) {
@@ -1364,6 +1384,20 @@ class ZipRenderer {
       }
       if (bombHits.length > MAX_PER_BUCKET) {
         pushIOC(f, { type: IOC.INFO, value: `+${bombHits.length - MAX_PER_BUCKET} more zip-bomb candidate(s) truncated`, severity: 'info', bucket: 'externalRefs' });
+      }
+      // Declared sizes over MAX_RATIO times the stored ones (up to the
+      // bomb rows above): rare in real archives, and the shape of a file
+      // padded to look like something else. A fact, not a finding: the
+      // files are listed and analysed like any other.
+      if (packedHits.length) {
+        const names = packedHits.slice(0, 5).map(h => `${h.path} (${h.ratio}×)`).join(', ') + (packedHits.length > 5 ? ` and ${packedHits.length - 5} more` : '');
+        pushIOC(f, {
+          type: IOC.INFO,
+          value: `${packedHits.length} file${packedHits.length === 1 ? '' : 's'} in the archive declare${packedHits.length === 1 ? 's' : ''} more than ${PARSER_LIMITS.MAX_RATIO} times ${packedHits.length === 1 ? 'its' : 'their'} stored size: ${names}`,
+          severity: 'info',
+          highlightText: packedHits[0].path,
+          bucket: 'externalRefs',
+        });
       }
       for (const c of commentHits.slice(0, MAX_PER_BUCKET)) {
         const snip = c.comment.slice(0, 120) + (c.comment.length > 120 ? '…' : '');

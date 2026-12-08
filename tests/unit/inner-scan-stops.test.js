@@ -98,3 +98,45 @@ test('a container\'s read gives its reason one way: a null is damage, every othe
   e.unread = 'budget';
   assert.equal((await app._innerScanOne(scanOf(), e, 1, [])).why, 'unreadable');
 });
+
+test('ZIP members that declare more than the per-file cap share one clock in a scan; past it they are too large, not tried', async () => {
+  const app = Object.create(App.prototype);
+  app._reportNonFatal = () => {};
+  const limits = InnerScan.limits;
+  const L = limits();
+  assert.equal(L.overCapMs, 2000);
+  try {
+    // The test's clock: 5 ms left of it.
+    InnerScan.limits = () => Object.assign(limits(), { overCapMs: 5 });
+    const scan = scanOf();
+    const given = [];
+    const over = (path) => {
+      const e = InnerFiles.entry(path, 0, (clock) => { given.push(clock); throw InnerFiles.stop('size', 'past the cap'); });
+      e.overCap = true;
+      return e;
+    };
+    // Tried with a deadline at most what is left, and charged what it took.
+    const t = Date.now();
+    const a = await app._innerScanOne(scan, over('a.bin'), 1, []);
+    assert.equal(a.why, 'size');
+    assert.equal(given.length, 1);
+    assert.ok(given[0].deadline >= t && given[0].deadline <= Date.now() + 5, String(given[0].deadline - t));
+    assert.ok(scan.findings.inner.spent.overCapMs >= 1);
+    // Spent: the next is too large without a read, nested or not.
+    scan.findings.inner.spent.overCapMs = 5;
+    const b = await app._innerScanOne(scan, over('b.bin'), 2, []);
+    assert.equal(b.why, 'size');
+    assert.equal(given.length, 1);
+    // A member that declares less is read as ever, with no clock.
+    let args = null;
+    const plain = InnerFiles.entry('c.txt', 0, (...x) => { args = x; throw InnerFiles.stop('unreadable', 'damaged'); });
+    assert.equal((await app._innerScanOne(scan, plain, 1, [])).why, 'unreadable');
+    assert.deepEqual(args, []);
+    // None of it: none tried.
+    InnerScan.limits = () => Object.assign(limits(), { overCapMs: 0 });
+    assert.equal((await app._innerScanOne(scanOf(), over('d.bin'), 1, [])).why, 'size');
+    assert.equal(given.length, 1);
+  } finally {
+    InnerScan.limits = limits;
+  }
+});

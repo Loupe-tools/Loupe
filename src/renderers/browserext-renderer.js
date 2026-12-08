@@ -438,10 +438,10 @@ class BrowserExtRenderer {
     let parsed;
 
     if (manifestFile) {
-      try { manifestText = await manifestFile.async('string'); } catch (_) { manifestText = ''; }
+      try { manifestText = await InnerFiles.readZipText(manifestFile, InnerFiles.textCap()); } catch (_) { manifestText = ''; }
       parsed = this._parseManifest(manifestText);
     } else if (installRdfFile) {
-      try { manifestText = await installRdfFile.async('string'); } catch (_) { manifestText = ''; }
+      try { manifestText = await InnerFiles.readZipText(installRdfFile, InnerFiles.textCap()); } catch (_) { manifestText = ''; }
       parsed = this._parseInstallRdf(manifestText);
     } else {
       parsed = this._emptyParsed();
@@ -910,12 +910,12 @@ class BrowserExtRenderer {
       showDate: true,
       onOpen: async (entry) => {
         try {
-          const data = await zip.file(entry.path).async('arraybuffer');
+          const data = await InnerFiles.openZipEntry(zip.file(entry.path));
           const name = entry.path.split('/').pop();
           const file = new File([data], name, { type: 'application/octet-stream' });
           wrap.dispatchEvent(new CustomEvent('open-inner-file', { bubbles: true, detail: file }));
         } catch (err) {
-          console.warn('Failed to extract from browser extension:', entry.path, err && err.message);
+          ZipRenderer.openFailed(entry.path.split('/').pop(), err);
         }
       },
       expandAll: 'auto',
@@ -958,21 +958,25 @@ class BrowserExtRenderer {
       const zip = await JSZip.loadAsync(zipBuffer);
       const manifestFile = zip.file('manifest.json');
       const installRdfFile = zip.file('install.rdf');
-      if (manifestFile) {
-        manifestText = await manifestFile.async('string');
-        parsed = this._parseManifest(manifestText);
-      } else if (installRdfFile) {
-        manifestText = await installRdfFile.async('string');
-        parsed = this._parseInstallRdf(manifestText);
-      } else {
-        parsed = this._emptyParsed();
+      // The manifest is read on its own: one that will not come out (past
+      // the cap, damaged) is said, and the package's files are still
+      // listed and scanned below.
+      const manifest = manifestFile || installRdfFile;
+      let text = null;
+      if (manifest) {
+        try { text = await InnerFiles.readZipText(manifest, InnerFiles.textCap()); } catch (e) {
+          analysisIncomplete(f, `the extension's manifest (${manifest.name}) was not read`, (e && e.message) || String(e), 'medium');
+        }
       }
+      if (text == null) parsed = this._emptyParsed();
+      else if (manifestFile) { manifestText = text; parsed = this._parseManifest(manifestText); }
+      else { manifestText = text; parsed = this._parseInstallRdf(manifestText); }
       parsed.hasMozillaSig = !!zip.file('META-INF/mozilla.rsa') || !!zip.file('META-INF/mozilla.sf');
       parsed.hasCoseSig = !!zip.file('META-INF/cose.sig') || !!zip.file('META-INF/cose.manifest');
       parsed.hasChromeManifest = !!zip.file('chrome.manifest');
       // The package's files, for the contents scan: its scripts, pages,
       // images and binaries are what it runs.
-      if (typeof InnerFiles !== 'undefined') f._innerFiles = InnerFiles.fromZip(zip, BrowserExtRenderer.ownFile, { codeFirst: true });
+      if (typeof InnerFiles !== 'undefined') f._innerFiles = InnerFiles.fromZip(zip, BrowserExtRenderer.ownFile, { codeFirst: true, findings: f, label: 'the extension package' });
     } catch (e) {
       parsed = this._emptyParsed();
       // Its manifest and code were not read.

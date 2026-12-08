@@ -193,7 +193,7 @@ class MsixRenderer {
 
     let manifestText = null;
     if (manifestPath) {
-      try { manifestText = await zip.file(manifestPath).async('string'); }
+      try { manifestText = await InnerFiles.readZipText(zip.file(manifestPath), InnerFiles.textCap()); }
       catch (e) { /* fall through */ }
     }
 
@@ -686,12 +686,12 @@ class MsixRenderer {
       showDate: true,
       onOpen: async (entry) => {
         try {
-          const data = await zip.file(entry.path).async('arraybuffer');
+          const data = await InnerFiles.openZipEntry(zip.file(entry.path));
           const name = entry.path.split('/').pop();
           const file = new File([data], name, { type: 'application/octet-stream' });
           wrap.dispatchEvent(new CustomEvent('open-inner-file', { bubbles: true, detail: file }));
         } catch (err) {
-          console.warn('Failed to extract from MSIX:', entry.path, err && err.message);
+          ZipRenderer.openFailed(entry.path.split('/').pop(), err);
         }
       },
       expandAll: 'auto',
@@ -724,14 +724,22 @@ class MsixRenderer {
         const manifestPath = hasBundle
           ? (zip.file('AppxBundleManifest.xml') ? 'AppxBundleManifest.xml' : 'AppxMetadata/AppxBundleManifest.xml')
           : (zip.file('AppxManifest.xml') ? 'AppxManifest.xml' : null);
-        if (manifestPath) manifestText = await zip.file(manifestPath).async('string');
+        // The manifest is read on its own: one that will not come out (past
+        // the cap, damaged) is said, and the package's files are still
+        // listed and scanned below.
+        if (manifestPath) {
+          try { manifestText = await InnerFiles.readZipText(zip.file(manifestPath), InnerFiles.textCap()); } catch (e) {
+            manifestText = '';
+            analysisIncomplete(f, `the package's manifest (${manifestPath}) was not read`, (e && e.message) || String(e), 'medium');
+          }
+        }
         parsed = this._parseManifest(manifestText, hasBundle);
         parsed.hasSignature = !!zip.file('AppxSignature.p7x');
         parsed.hasCodeIntegrityCat = !!zip.file('AppxMetadata/CodeIntegrity.cat');
         parsed.hasBlockMap = !!zip.file('AppxBlockMap.xml');
         parsed.containerKind = hasBundle ? 'bundle' : 'package';
         // The package's files, for the contents scan.
-        if (typeof InnerFiles !== 'undefined') f._innerFiles = InnerFiles.fromZip(zip, MsixRenderer.ownFile, { codeFirst: true });
+        if (typeof InnerFiles !== 'undefined') f._innerFiles = InnerFiles.fromZip(zip, MsixRenderer.ownFile, { codeFirst: true, findings: f, label: 'the package' });
         // Mirror the render path: decorate with parsed p7x + computed
         // PublisherId so `_assess` (called below) emits the same
         // signer-mismatch / malformed-envelope risks here that the
@@ -1601,8 +1609,9 @@ class MsixRenderer {
     const entry = zip.file('AppxSignature.p7x');
     if (!entry) return null;
     try {
-      const buf = await entry.async('arraybuffer');
-      return this._parseP7x(new Uint8Array(buf));
+      const buf = await InnerFiles.readZipEntry(entry, InnerFiles.textCap());
+      if (!buf) return { present: true, malformed: true, size: 0 };
+      return this._parseP7x(buf);
     } catch (_) { return { present: true, malformed: true, size: 0 }; }
   }
 

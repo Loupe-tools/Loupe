@@ -37,8 +37,8 @@ The verdict, the Summary and the report carry every **Analysis incomplete** row.
 | Constant | Value | What it stops |
 |---|---|---|
 | `MAX_DEPTH` | 32 | Nesting without end: files opened one inside another, folders of an archive or a disk image, values of a property list |
-| `MAX_UNCOMPRESSED` | 256 MiB | Decompression bombs: the output of one decompressed stream or archive member |
-| `MAX_RATIO` | 100× | Zip bombs: a ZIP entry that declares a higher ratio is not listed, and a warning says so |
+| `MAX_UNCOMPRESSED` | 256 MiB | Decompression bombs: the output of one decompressed stream or archive member, also when you open a member from a listing |
+| `MAX_RATIO` | 100× | Not a limit: a ZIP entry that declares a higher ratio is noted, and analysed after the others of its kind |
 | `MAX_ENTRIES` | 10,000 | Entries listed from one archive |
 | `MAX_AGGREGATE_ENTRIES` | 50,000 | Archive budget: entries listed from all the archives of one opened file |
 | `MAX_AGGREGATE_DECOMPRESSED_BYTES` | 256 MiB | Archive budget: bytes unpacked from them |
@@ -54,11 +54,17 @@ The verdict, the Summary and the report carry every **Analysis incomplete** row.
 | Constant | Value | What it stops |
 |---|---|---|
 | `MAX_CONTAINER_TEXT` | 16 MiB | Unpacked content handed to YARA, for each kind: an Office or OpenDocument file's XML parts, its embedded objects, a PDF's object streams |
-| `MAX_PART` (`container-yara.js`) | 4 MiB | One such part of an Office file: a larger one is skipped |
+| `MAX_PART` (`container-yara.js`) | 4 MiB | One such part of an Office file: a larger one is not given to YARA, and counted |
 | `MAX_VBA_SOURCE` | 16 MiB | Macro source decompressed from one VBA project: modules past it are listed without source |
 | `MSI_CA_COMMAND_MAX` | 64 KiB | An MSI custom action's command line, built from its rows, read, rated and kept: a note says when it is cut |
-| `MAX_OBJECTS` (`ole-objects.js`) | 64 | Embedded OLE objects read from one document |
-| `MAX_EMBEDDING_BYTES` (`ole-objects.js`) | 32 MiB | One embedded object: a larger one is skipped |
+| `MAX_OBJECTS` (`ole-objects.js`) | 64 | Embedded OLE objects read from one document: the rest are named |
+| `MAX_EMBEDDING_BYTES` (`ole-objects.js`) | 32 MiB | One embedded object: a larger one is skipped and named, and twice this is read in all |
+| `PARTS_READ_MS` | 2 s | Reading the text parts of one file, and reading its embedded objects: each of the two stops when its time is up |
+
+- A part or an embedded object is read only as far as its limit, whatever size its header declares.
+- Parts and objects that unpack to the size their header declares are read first. The others are tried after them, so they cannot use up these limits.
+- Every read counts against `PARTS_READ_MS`, whatever it gives. A file that runs it out costs a reader that trusts the header about as long.
+- A note says how many text parts were not given to YARA, whatever kept them out, and names the objects not read, with the reason.
 
 ## File size by format
 
