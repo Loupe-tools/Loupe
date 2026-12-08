@@ -12,7 +12,7 @@ const { loadModules } = require('../helpers/load-bundle.js');
 const ctx = loadModules(
   ['vendor/pako.min.js', 'vendor/jszip.min.js', 'src/constants.js', 'src/decompressor.js',
     'src/renderers/ole-cfb-parser.js', 'src/vba-project.js', 'src/vba-utils.js', 'src/container-yara.js',
-    'src/ole-objects.js', 'src/renderers/doc-renderer.js', 'src/renderers/ppt-renderer.js'],
+    'src/inner-files.js', 'src/ole-objects.js', 'src/renderers/doc-renderer.js', 'src/renderers/ppt-renderer.js'],
   { expose: ['OleObjects', 'OleCfbParser', 'DocBinaryRenderer', 'PptBinaryRenderer', 'JSZip', 'IOC'] },
 );
 const { OleObjects: O, OleCfbParser: P, IOC } = ctx;

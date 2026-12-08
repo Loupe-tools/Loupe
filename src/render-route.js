@@ -197,14 +197,23 @@ const RenderRoute = {
     if (!ZipRecover.mayHold(bytes)) return null;
     const pk0 = bytes[0] === 0x50 && bytes[1] === 0x4B;
     // A CRX: its renderer reads the ZIP behind its header; only the names
-    // are read here.
+    // are read here, and the data JSZip reads as empty files or folders
+    // (a view of its own, as for any ZIP).
     if (decision && decision.id === 'browserext' && !pk0) {
       let crx = null;
       try { crx = ZipRecover.read(bytes); } catch (e) {
         if (typeof app._reportNonFatal === 'function') app._reportNonFatal('zip-recover', e, { silent: true });
       }
       const slips = crx ? RenderRoute._zipSlips(crx) : [];
-      return slips.length ? { buffer: null, rows: [], members: [], incomplete: [], slips } : null;
+      const hollow = crx ? crx.views.filter(v => v.key === 'hollow') : [];
+      const members = hollow.map((v) => {
+        const e = InnerFiles.entry('[' + v.label + ']', 0, () => ZipRecover.build(bytes, v.entries));
+        e.view = v.label;
+        e.kind = 'zip';
+        return e;
+      });
+      const rows = crx ? crx.issues.filter(r => r.key === 'hollow') : [];
+      return slips.length || members.length || rows.length ? { buffer: null, rows, members, incomplete: [], slips } : null;
     }
     const viaMagic = !!(decision && decision.via === 'magic');
     // Another format first: a program or a document with an archive
@@ -247,17 +256,21 @@ const RenderRoute = {
         ? { key: r.key, severity: 'medium', text: r.text.replace(res.prefix.label, label) }
         : r));
     }
+    // A view Loupe makes is a member named `[label]` (`view`: the label),
+    // `[label 2]` … when the name is taken (`_applyZip`: also by a file of
+    // the archive).
     const used = new Set();
     const member = (label, size, read) => {
       let path = '[' + label + ']';
       for (let n = 2; used.has(path); n++) path = '[' + label + ' ' + n + ']';
       used.add(path);
-      out.members.push(InnerFiles.entry(path, size, read));
+      const e = InnerFiles.entry(path, size, read);
+      e.view = label;
+      out.members.push(e);
     };
     const archive = (entries) => () => ZipRecover.build(bytes, entries);
-    const sizeOf = (entries) => entries.reduce((n, x) => n + (x.usize || 0), 0);
     if (onTop) {
-      member('ZIP archive at byte ' + res.start, sizeOf(res.entries), archive(res.entries));
+      member('ZIP archive at byte ' + res.start, 0, archive(res.entries));
       // Any ZIP tool opens the file as this archive: it is rated as the
       // archive it is (its names too), unless a reader read the program
       // as its unpacker (`_applyZip`). A program's own listing of what it
@@ -290,7 +303,9 @@ const RenderRoute = {
       member('data after the archive', res.trailing, () => bytes.slice(at));
     }
     for (const v of res.views) {
-      member(v.label, sizeOf(v.entries), archive(v.entries));
+      // Its size is not known until it is built: what its entries'
+      // headers declare is no measure of it, nor a reason to skip it.
+      member(v.label, 0, archive(v.entries));
       out.members[out.members.length - 1].kind = 'zip';
     }
     // Members in a method Loupe does not unpack: listed, not analysed.
@@ -400,7 +415,7 @@ const RenderRoute = {
     if (!r || !r.members.length) return;
     pushIOC(findings, {
       type: IOC.INFO, severity: 'info', bucket: 'externalRefs',
-      value: 'This file is ' + r.label + ': Word opens it as a document and runs the macros it carries. Loupe analysed the '
+      value: 'This file is ' + r.label + ': Word opens it as a document and runs the macros it carries. Loupe lists the '
         + (r.members.length === 1 ? 'file' : r.members.length + ' files') + ' inside it',
     });
     const have = Array.isArray(findings._innerFiles) ? findings._innerFiles : [];
@@ -553,7 +568,18 @@ const RenderRoute = {
     if (z.members.length) {
       const have = Array.isArray(findings._innerFiles) ? findings._innerFiles : [];
       const paths = new Set(have.map(e => e && e.path));
-      const add = z.members.filter(m => !paths.has(m.path));
+      const add = [];
+      for (const m of z.members) {
+        if (!paths.has(m.path)) { add.push(m); paths.add(m.path); continue; }
+        // A file of the archive named like one of Loupe's views does not
+        // take its place: the view takes the next free name.
+        if (!m.view) continue;
+        let p = m.path;
+        for (let n = 2; paths.has(p); n++) p = '[' + m.view + ' ' + n + ']';
+        m.path = p;
+        paths.add(p);
+        add.push(m);
+      }
       // A program's listing (src/exe-contents.js) orders what it carries
       // by kind: the archives ZIP readers read go in with the readers'
       // files of their kind, before the pieces the listing found itself.

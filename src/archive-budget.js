@@ -3,8 +3,8 @@
 // archive-budget.js — aggregate archive-expansion budget
 //
 // Each archive renderer enforces its own per-archive caps via
-// `PARSER_LIMITS.MAX_ENTRIES` (10 k rows) and the per-entry compression-ratio
-// check. Those caps are *single-renderer* invariants: one ZIP central
+// `PARSER_LIMITS.MAX_ENTRIES` (10 k rows) and the per-file cap on what a
+// member's read really unpacks. Those caps are *single-renderer* invariants: one ZIP central
 // directory cannot enumerate more than 10 k rows. They do nothing about the
 // **recursive drill-down** case where a top-level ZIP contains a JAR that
 // contains an MSIX that contains a 7z — each level individually within its

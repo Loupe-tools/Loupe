@@ -351,3 +351,21 @@ test('benign twins: a JAR full of data descriptors, a stored and a deflated arch
   const b = Z.forge([{ name: 'a.txt', data: NOTES, store: true }, { name: 'b.txt', data: EVIL, flags: 8 }, { name: './c/', data: '' }]);
   assert.deepEqual(rated(ZipRecover.read(u8(b))), []);
 });
+
+test('a row written when the archive is read says what Loupe lists, never that it analysed what the contents scan has not reached', () => {
+  const src = read('java/example.jar');
+  const cases = {
+    hidden: Z.hideEntry(src, 'com/evil/Payload.class', 'not really a class'),
+    duplicate: Z.zip([['a.txt', 'one'], ['a.txt', 'two']]),
+    'name-mismatch': Z.renameLocal(Z.zip([['a.txt', 'one'], ['b.txt', 'two']]), 'b.txt', 'b.exe'),
+    concatenated: Buffer.concat([Z.zip([['x.txt', 'first']]), Z.zip([['readme.txt', 'nothing to see']])]),
+    hollow: Z.forge([{ name: 'readme.txt', data: 'hello\n' }, { name: 'run.js', data: 'WScript.Echo(1)\n', extAttr: 0x10 }]),
+  };
+  for (const [key, bytes] of Object.entries(cases)) {
+    const r = ZipRecover.read(u8(bytes));
+    const row = r.issues.find(i => i.key === key);
+    assert.ok(row, key + ': ' + keys(r).join());
+    assert.match(row.text, /Loupe lists/, key);
+    assert.ok(!/analysed/.test(row.text), key + ': ' + row.text);
+  }
+});

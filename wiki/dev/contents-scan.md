@@ -34,7 +34,7 @@ findings._innerFiles = [InnerFiles.entry(path, size, read), …];   // src/inner
 | Field | What it is |
 |---|---|
 | `path` | The member's path in the container, unique within it |
-| `size` | Its size in bytes once unpacked; 0 when unknown |
+| `size` | Its size in bytes once unpacked; 0 when unknown, as it is when only a header declares it |
 | `read()` | Returns the member's bytes, or a Promise of them; `null` when the data is damaged |
 | `name` | Optional: the file name to analyse it under, when that is not the last part of `path` |
 | `skip` | A reason not to analyse it; `InnerFiles.skipped` sets it |
@@ -43,7 +43,7 @@ findings._innerFiles = [InnerFiles.entry(path, size, read), …];   // src/inner
 
 `InnerFiles.entry` takes `path`, `size` and `read`. Set an optional field on the entry it returns.
 
-Helpers: `InnerFiles.fromZip(zip, skip?)` lists a JSZip archive, `uniquePaths(names)` numbers repeated names, and `codeFirst(list)` puts scripts, pages and binaries first, then other text, then images, fonts and media.
+Helpers: `InnerFiles.fromZip(zip, skip?, { findings, label, codeFirst })` lists every member of a JSZip archive whatever its compression ratio, and says on `findings` what a read stopped on; `uniquePaths(names)` numbers repeated names, and `codeFirst(list)` puts scripts, pages and binaries first, then other text, then images, fonts and media.
 
 ## Listing members
 
@@ -57,7 +57,8 @@ Helpers: `InnerFiles.fromZip(zip, skip?)` lists a JSZip archive, `uniquePaths(na
 8. **`read()` bounds its own time.** The scan's per-file time limit covers the analysis, not the read. A reader that reaches its own time limit throws `InnerFiles.stop('unpacktime', …)`.
 9. **A reader that keeps state between members sets `owner`** on its entries. While the scan analyses a member and what is inside it, the entry is on `InnerFiles.active`; `InnerFiles.holding(owner, n)` then tells the reader to keep the state its next member needs.
 10. **A package lists its code first.** Browser extensions, MSIX / APPX and npm packages list every file but the ones their own analysis reads (manifest, signature, block map), in `InnerFiles.codeFirst` order. Their code is then analysed when a package has more files than `INNER_MAX_FILES`.
-11. **A view that learns its members later calls `App._innerScanReplace(findings, entries)`**: a ZIP opened with a typed password. The scan drops that container's earlier results and starts on the new list. It does nothing unless `findings` is the shown file's.
+11. **A declared size skips nothing.** The scan skips a member whose `size` is over `INNER_MAX_FILE_BYTES` before reading it, so give a size only when it is real. A ZIP member is read by `InnerFiles.readZipEntry`, which stops once what comes out passes the cap.
+12. **A view that learns its members later calls `App._innerScanReplace(findings, entries)`**: a ZIP opened with a typed password. The scan drops that container's earlier results and starts on the new list. It does nothing unless `findings` is the shown file's.
 
 `why` is a key of `InnerFiles.WHY`. A container gives one of these; the scan sets the others itself:
 
@@ -69,12 +70,13 @@ Helpers: `InnerFiles.fromZip(zip, skip?)` lists a JSZip archive, `uniquePaths(na
 | `unpacktime` | The reader's own time limit | `stop` |
 | `budget` | The load's decode budget | `stop` |
 | `limit` | Another of the load's limits | `skipped`, `stop` |
+| `size` | What came out passed the per-file cap | `stop` |
 
 ## Members the renderer does not list
 
 `RenderRoute` (`src/render-route.js`) adds members to the findings of whichever renderer ran:
 
-- **`src/zip-recover.js`**: what only another ZIP reader shows ([A ZIP as its readers see it](../features/archives.md#a-zip-as-its-readers-see-it)). Their paths are bracketed: `[data after the archive]`.
+- **`src/zip-recover.js`**: what only another ZIP reader shows ([A ZIP as its readers see it](../features/archives.md#a-zip-as-its-readers-see-it)). Their paths are bracketed: `[data after the archive]`. When a file of the archive already has that path, Loupe's member takes the next number: `[data after the archive 2]`.
 - **`src/office-flat.js`**: the binary parts of an [Office document saved as text](../features/cross-cutting-analysis.md#office-documents-saved-as-text).
 
 No tree row names these members: they show in the sidebar, the report and the Summary.

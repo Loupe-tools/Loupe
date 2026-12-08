@@ -209,7 +209,9 @@ class PptxRenderer {
       const olePieces = OleObjects.apply(f, this._ole);
       // YARA input: file bytes + decompressed XML parts + macro source +
       // embedded object data.
-      const aug = ContainerYara.buffer(buffer, (await ContainerYara.textParts(zip)).concat(f.modules.map(m => m.source), olePieces));
+      const parts = await ContainerYara.textParts(zip);
+      ContainerYara.noteUnread(f, parts);
+      const aug = ContainerYara.buffer(buffer, parts.concat(f.modules.map(m => m.source), olePieces));
       if (aug) f.augmentedBuffer = aug;
 
     } catch (e) {
