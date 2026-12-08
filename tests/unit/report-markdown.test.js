@@ -604,3 +604,22 @@ test('a file not analysed counts as flagged: never folded as "none of them flagg
     }
   }
 });
+
+test('cutLine: a line cut to any room leaves no code span open, and its time is linear', () => {
+  const cutLine = MD.parts.cutLine;
+  const pieces = ['PWNED`', '``PWNED', 'a`b``c```d', ' PWNED ', 'PWNED\\', '\u{1F600}PWNED', '`'];
+  const line = 'Reason one. Ids: ' + pieces.map(p => MD.code(p + 'x'.repeat(30))).join(', ') + ' and \\`plain\\` text ' + MD.code('PWNED'.repeat(80)) + '.';
+  for (let room = 1; room <= line.length + 2; room++) {
+    const t = cutLine(line, room);
+    assert.ok(t.length <= room, room + ': ' + t.length);
+    const own = MD.segments(t).filter(s => s.who === 'loupe').map(s => s.text).join('');
+    assert.ok(!own.includes('PWNED'), room + ': file text outside its span: ' + t);
+    if (room >= 12) assert.ok(t.startsWith('Reason one.') || room < 12, room);
+  }
+  // Runs of backticks that never close, and many spans: one pass.
+  for (const big of ['`'.repeat(1) + ' `` '.repeat(60000), '\\`'.repeat(100000), MD.code('x').repeat(40000)]) {
+    const t0 = process.hrtime.bigint();
+    cutLine(big, big.length - 10);
+    assert.ok(Number(process.hrtime.bigint() - t0) / 1e6 < 2000, 'linear');
+  }
+});

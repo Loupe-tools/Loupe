@@ -48,6 +48,7 @@ const LoupeTools = (() => {
 
   function create(env) {
     const MD = env.R.LoupeReportMarkdown;
+    const P = MD.parts;
     const V = env.R.LoupeViews;
     const LR = env.R.LoupeReport;
     const code = MD.code;
@@ -206,6 +207,10 @@ const LoupeTools = (() => {
       return out.slice(0, 24);
     }
 
+    // An id in an error or a list of suggestions: a long one shortened in
+    // the middle, inside its span (its two ends tell it apart).
+    const sid = (id, max) => code(id, { max: max || 120, middle: true });
+
     function resolveId(report, raw, what) {
       const ids = index(report);
       const id = String(raw == null ? '/' : raw).trim() || '/';
@@ -215,8 +220,8 @@ const LoupeTools = (() => {
         const nid = id.slice(0, id.indexOf('#'));
         return { id: nid, note: code(id) + ' is a body id; this tool takes the node ' + code(nid) + ' (read a body with loupe_read).' };
       }
-      throw new ToolError('No ' + what + ' ' + code(id) + ' in this report. Ids near it: '
-        + nearIds(report, id).map(x => code(x)).join(', ') + '. Ids are written exactly as in the overview: '
+      throw new ToolError('No ' + what + ' ' + sid(id, 200) + ' in this report. Ids near it: '
+        + nearIds(report, id).map(x => sid(x)).join(', ') + '. Ids are written exactly as in the overview: '
         + 'they start with `/`, and `/`, `%` and `#` inside a name are percent-encoded.');
     }
 
@@ -432,18 +437,18 @@ const LoupeTools = (() => {
               s = V.bodySlice(report, bid, offset, length);
               note = 'Took the only body of ' + code(n.id) + ', ' + code(bid) + '.\n\n';
             } else if (n) {
-              const desc = (b) => code(b.id) + ' (' + plain(b.label) + ', ' + num(b.length) + ' chars)';
+              const desc = (b) => sid(b.id) + ' (' + plain(b.label) + ', ' + num(b.length) + ' chars)';
               const inner = [];
               for (const c of n.children) for (const b of c.bodies) inner.push(desc(b));
-              throw new ToolError('No body ' + code(bid) + '. ' + (n.bodies.length
-                ? code(n.id) + ' has: ' + n.bodies.map(desc).join(', ') + '.'
+              throw new ToolError('No body ' + sid(bid, 200) + '. ' + (n.bodies.length
+                ? sid(n.id, 200) + ' has: ' + n.bodies.map(desc).join(', ') + '.'
                 : code(n.id) + ' has no text body' + (n.kind === 'file' && n.size === 0 ? ': the file is empty.'
                   : n.kind === 'file' ? ': Loupe holds no text of it (' + plain(n.label || 'a file') + '); loupe_artifact with id ' + code(n.id) + ' gives what it found.' : '.'))
                 + (inner.length ? ' Inside it: ' + inner.slice(0, 12).join(', ') + (inner.length > 12 ? ', …' : '') + '.' : ''));
             } else {
               const withBodies = [];
-              for (const x of ids.values()) for (const b of x.bodies) if (withBodies.length < 20) withBodies.push(code(b.id));
-              throw new ToolError('No body ' + code(bid) + ' in this report. Bodies it has: '
+              for (const x of ids.values()) for (const b of x.bodies) if (withBodies.length < 20) withBodies.push(sid(b.id));
+              throw new ToolError('No body ' + sid(bid, 200) + ' in this report. Bodies it has: '
                 + (withBodies.length ? withBodies.join(', ') : 'none') + '.');
             }
           }
@@ -805,7 +810,10 @@ const LoupeTools = (() => {
       const clamped = [];
       const { args: a, errs } = validate(t.inputSchema, args == null ? {} : args, clamped);
       const max = capOf(t, a);
-      const how = t.inputSchema.properties.max_chars ? null : 'read it in smaller slices (length)';
+      // What can make room: the answer's cap is max_chars, or for
+      // loupe_read the slice asked for plus a fixed room for its lines.
+      const how = t.inputSchema.properties.max_chars ? 'call again with a larger max_chars, or narrow the request'
+        : 'call again with a larger length (the answer may run to length plus ' + num(READ_EXTRA) + ' characters)';
       if (errs.length) return { text: fit('Invalid arguments for ' + name + ': ' + errs.join('; ') + '.', max, how), isError: true };
       // The clamp notes come out of the same budget: the tool gets what
       // is left of max_chars.
@@ -841,7 +849,7 @@ const LoupeTools = (() => {
     function fit(text, max, how) {
       if (text.length <= max) return text;
       const lines = text.split('\n');
-      const endOf = (n) => '\n(Cut to fit: ' + num(n) + ' more characters left out; ' + (how || 'call again with a larger max_chars, or narrow the request') + '.)\n';
+      const endOf = (n) => '\n(Cut to fit: ' + num(n) + ' more characters left out; ' + how + '.)\n';
       const end = endOf(text.length);
       let out = '';
       let fence = null;
@@ -849,13 +857,18 @@ const LoupeTools = (() => {
         const m = fence ? null : /^(`{3,})[a-z0-9]*$/.exec(line);
         const nextFence = fence ? (line === fence ? null : fence) : (m ? m[1] : null);
         const close = nextFence ? nextFence.length + 1 : 0;
-        if (out.length + line.length + 1 + close + end.length > max) break;
+        if (out.length + line.length + 1 + close + end.length > max) {
+          // Loupe's line that does not fit (a reason, a list of ids) is cut
+          // inside itself between code spans, so its first sentence stays;
+          // a line of a fenced block is left out whole.
+          const left = max - out.length - 1 - end.length;
+          if (!fence && !nextFence && left >= P.CUT_MIN && line.trim()) out += P.cutLine(line, left) + '\n';
+          break;
+        }
         out += line + '\n';
         fence = nextFence;
       }
       if (fence) out += fence + '\n';
-      // A first line longer than the room is left out whole: a line cut
-      // inside a code span would leave file text outside it.
       return out + endOf(Math.max(0, text.length - out.length));
     }
 

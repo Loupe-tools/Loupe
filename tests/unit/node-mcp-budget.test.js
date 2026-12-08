@@ -149,6 +149,49 @@ test('what an answer cuts to fit it counts', { timeout: 300000 }, async () => {
   assert.match(rd.text, /More: call loupe_read with body `\/#text` and offset [\d,]+/);
 });
 
+test('a cut keeps the first sentence: the reason of a refusal, the first reason of a verdict', { timeout: 300000 }, async () => {
+  const ZD = require('../helpers/zip-damage.js');
+  // 30 members whose names are 1,000 characters: an unknown id or body is
+  // answered with a list of long ids that does not fit.
+  const files = [];
+  for (let i = 0; i < 30; i++) files.push(['n' + String(i).padStart(2, '0') + '_' + 'L'.repeat(1000) + '.txt', 'text ' + i + '\n', { store: true }]);
+  fs.writeFileSync(path.join(dir, 'longnames.zip'), ZD.zip(files));
+  // A rule hit twelve archives deep, each named with 300 characters.
+  let inner = ZD.zip([['x.ps1', 'powershell.exe -EncodedCommand ' + Buffer.from('Write-Host hi', 'utf16le').toString('base64') + '\n', { store: true }]]);
+  for (let i = 11; i >= 0; i--) inner = ZD.zip([['lvl' + i + '_' + 'N'.repeat(300) + '.zip', inner, { store: true }]]);
+  fs.writeFileSync(path.join(dir, 'nest.zip'), inner);
+  const loupeOnly = (t) => MD.segments(t).filter(x => x.who === 'loupe').map(x => x.text).join('');
+  const check = (r, cap, first, label) => {
+    assert.ok(r.text.length <= cap, label + ': ' + r.text.length + ' > ' + cap);
+    assert.match(r.text, first, label + ': the first sentence is gone:\n' + r.text.slice(0, 600));
+    fencesClose(r.text, label);
+    assert.ok(!/L{200}/.test(loupeOnly(r.text)), label + ': a name outside its span');
+  };
+  const read = await tools.call('loupe_read', { path: 'longnames.zip', body: '/nope#x', length: 1 });
+  check(read, 4001, /^No body `\/nope#x` in this report\. Bodies it has: `\/n00_L+…L+\.txt#text` \(1,014 chars\)/, 'loupe_read');
+  // The advice names what can help: a larger length (the cap is length
+  // plus 4,000), never a smaller one.
+  assert.doesNotMatch(read.text, /smaller slices/);
+  if (/Cut to fit/.test(read.text)) assert.match(read.text, /call again with a larger length/);
+  for (const name of ['loupe_artifact', 'loupe_indicators', 'loupe_search']) {
+    const args = { path: 'longnames.zip', id: '/n0', max_chars: 2000 };
+    if (name === 'loupe_search') args.query = 'x';
+    const r = await tools.call(name, args);
+    assert.equal(r.isError, true);
+    check(r, 2000, /^No artifact `\/n0` in this report\. Ids near it: `\/`, `\/n00_L+…L+\.txt` \(1,009 chars\)/, name);
+    assert.match(r.text, /Cut to fit: [\d,]+ more characters left out; call again with a larger max_chars/);
+  }
+  // A long id asked for is shortened in its span too.
+  const long = await tools.call('loupe_artifact', { path: 'longnames.zip', id: '/' + 'Q'.repeat(1500), max_chars: 2000 });
+  check(long, 2000, /^No artifact `\/Q+…Q+` \(1,501 chars\) in this report\./, 'long id');
+  // The Summary of a file whose reasons name archives 12 deep, each
+  // with a 300-character name: the first reason is there, cut short.
+  for (const max of [2000, 3000]) {
+    const sum = await tools.call('loupe_summary', { path: 'nest.zip', max_chars: max });
+    check(sum, max, /\*\*Why\*\*\n\n- \*\*(critical|high|medium)\*\*: \S.{40,}/, 'summary ' + max);
+  }
+});
+
 test('paging never asks for an offset it cannot take', { timeout: 300000 }, async () => {
   // 12 members of 120,000 `a`: 100,000 hits counted in each (the search's
   // count per text), 1,200,000 in all, past the most `offset` takes.

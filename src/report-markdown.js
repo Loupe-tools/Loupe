@@ -150,7 +150,16 @@ const LoupeReportMarkdown = (() => {
     if (!t.length) return '(empty)';
     const max = o.max || INLINE_MAX;
     let more = '';
-    if (t.length > max) {
+    if (t.length > max && o.middle) {
+      // Its start and its end, the gap marked inside the span (an id in a
+      // list of suggestions: both ends tell it apart).
+      const head = cut(t, Math.ceil(max * 0.6));
+      let from = t.length - (max - head.length);
+      const c = t.charCodeAt(from);
+      if (c >= 0xDC00 && c <= 0xDFFF) from++;
+      more = ' (' + num(t.length) + ' chars)';
+      t = head + '…' + t.slice(from);
+    } else if (t.length > max) {
       more = '… (' + num(t.length) + ' chars)';
       t = cut(t, max);
     }
@@ -896,16 +905,94 @@ const LoupeReportMarkdown = (() => {
     return fitLines(head + tight, Math.max(0, budget - end.length)) + end;
   }
 
-  // Whole lines of `text`, as many as fit in `room` characters.
+  // Whole lines of `text`, as many as fit in `room` characters; the first
+  // that does not is cut inside itself (`cutLine`) when there is room for
+  // a sentence of it, so a reason is never dropped whole.
   function fitLines(text, room) {
     if (text.length <= room) return text;
     const lines = text.split('\n');
     let out = '';
     for (const line of lines) {
-      if (out.length + line.length + 1 > room) break;
+      if (out.length + line.length + 1 > room) {
+        const left = room - out.length - 1;
+        if (left >= CUT_MIN && line.trim()) out += cutLine(line, left) + '\n';
+        break;
+      }
       out += line + '\n';
     }
     return out;
+  }
+
+  // `line` (Loupe's Markdown: its own text with `\` escapes, the file's in
+  // code spans) cut to at most `room` characters at a place that leaves
+  // no code span open and splits no escape or surrogate pair, ending "…":
+  // between spans, or inside the span that crosses the room, closed there
+  // with its own backticks. Linear: each backtick run is looked at once.
+  const CUT_MIN = 60;
+  function cutLine(line, room) {
+    if (line.length <= room) return line;
+    const lim = room - 1;
+    if (lim <= 0) return '';
+    // Backtick runs, and for each length the runs of it in order.
+    const runs = [];
+    const byLen = new Map();
+    for (let i = 0; i < line.length;) {
+      if (line[i] !== '`') { i++; continue; }
+      let j = i;
+      while (line[j] === '`') j++;
+      const r = { at: i, end: j, len: j - i };
+      if (!byLen.has(r.len)) byLen.set(r.len, []);
+      byLen.get(r.len).push(runs.length);
+      runs.push(r);
+      i = j;
+    }
+    const nextOf = new Map();
+    const closer = (k) => {
+      const list = byLen.get(runs[k].len);
+      let p = nextOf.get(runs[k].len) || 0;
+      while (p < list.length && list[p] <= k) p++;
+      nextOf.set(runs[k].len, p);
+      return p < list.length ? runs[list[p]] : null;
+    };
+    let best = 0;
+    let i = 0;
+    let rk = 0;
+    while (i < line.length && i <= lim) {
+      const ch = line.charCodeAt(i);
+      if (ch === 92) { i += 2; if (i <= lim) best = i; continue; }
+      if (ch === 96) {
+        while (rk < runs.length && runs[rk].at < i) rk++;
+        // The rest of a run whose first backtick was escaped: literal.
+        if (rk >= runs.length || runs[rk].at !== i) { i++; continue; }
+        const close = closer(rk);
+        const after = close ? close.end : runs[rk].end;
+        if (close && after > lim) {
+          // The span runs past the room: cut inside it and close it there
+          // (its own run of backticks, which its text does not hold), when
+          // enough of it is left to say something.
+          const n = runs[rk].len;
+          const from = runs[rk].end;
+          let q = lim - n;
+          if (q - from >= 16) {
+            while (q > from && line.charCodeAt(q - 1) === 96) q--;
+            const c = line.charCodeAt(q - 1);
+            if (c >= 0xD800 && c <= 0xDBFF) q--;
+            if (q > from) return line.slice(0, q) + line.slice(runs[rk].at, from) + '…';
+          }
+        }
+        // Past the span (or the literal run) and the runs inside it.
+        while (rk < runs.length && runs[rk].at < after) rk++;
+        i = after;
+        if (i <= lim) best = i;
+        continue;
+      }
+      i++;
+      if (i <= lim && !(ch >= 0xD800 && ch <= 0xDBFF)) best = i;
+    }
+    // Blanks before the cut go (a loop: a regular expression anchored at
+    // the end would retry every run of them).
+    while (best > 0 && (line.charCodeAt(best - 1) === 32 || line.charCodeAt(best - 1) === 9)) best--;
+    return line.slice(0, best) + '…';
   }
 
   // `opts.findingsAt`, `opts.insideAt`, `opts.moreAt`: where the reader
@@ -1506,7 +1593,7 @@ const LoupeReportMarkdown = (() => {
   // tools pull a report one piece at a time and write each piece the way
   // the Summary does). Not used by the page.
   const parts = Object.freeze({
-    coverage, detailGone,
+    coverage, detailGone, cutLine, CUT_MIN,
     indexOf, evidencePath, flagged, firstScreen, outlineText, outlineLine, nodeItems, nodeHeader,
     nodeBlock, select, bodyText, fenceFor, num, plural, WHAT,
   });
