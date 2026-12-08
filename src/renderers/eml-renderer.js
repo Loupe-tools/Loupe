@@ -775,11 +775,12 @@ class EmlRenderer {
   // level of nesting scans its part again, so a large message nested deep
   // costs its length many times over, and what a character costs to scan
   // differs tenfold with the text. The clock is looked at before a body
-  // is split and before each part; past it the walk stops, and the parts
-  // it did not read are counted (`read.notRead`: those left at each level
-  // it was in, and a body it did not open counts as one). Between two
-  // looks it does one split of a body or one part's headers and decoding,
-  // each bounded by the message's length. (A small message nested
+  // is split and before each part that holds something to read; past it
+  // the walk stops, and the parts it did not read are counted
+  // (`read.notRead`: those left at each level it was in, and a body it
+  // did not open counts as one). Between two looks it does one split of
+  // a body, or passes parts with nothing in them and reads one part's
+  // headers and decoding, each bounded by the message's length. (A small message nested
   // thousands deep can still overflow the stack; the analyser catches
   // that and says so.) What is kept is bounded apart from that
   // (_attachment).
@@ -796,6 +797,15 @@ class EmlRenderer {
     for (let i = 1; i < parts.length; i++) {
       let part = parts[i];
       if (part.startsWith('--')) break; // closing delimiter
+
+      // Strip leading newline
+      if (part.startsWith('\n')) part = part.substring(1);
+
+      const sepIdx = part.indexOf('\n\n');
+      if (sepIdx < 0) continue;
+      // A part that is read looks at the clock first (one with no blank
+      // line holds nothing to read: passing it costs its length, as the
+      // split did).
       if (late()) {
         // This one and the rest of this body, up to its closing
         // delimiter, are not read.
@@ -804,12 +814,6 @@ class EmlRenderer {
         read.notRead += k - i;
         break;
       }
-
-      // Strip leading newline
-      if (part.startsWith('\n')) part = part.substring(1);
-
-      const sepIdx = part.indexOf('\n\n');
-      if (sepIdx < 0) continue;
 
       const partHeaderBlock = part.substring(0, sepIdx);
       const partBody = part.substring(sepIdx + 2);
