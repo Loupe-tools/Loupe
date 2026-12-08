@@ -118,7 +118,7 @@ The evaluators follow code whose path depends on values they do not know. An arm
 
 ## Adding and testing a construct
 
-1. **Choose it from counts** of what the JavaScript evaluator loses (`script_eval_counts.js`).
+1. **Choose it from counts** of what the JavaScript evaluator loses (`scripts/misc/script_eval_counts.js`).
 2. **Add a unit case** for what it resolves and what it leaves as written: `tests/unit/script-eval.test.js` (VBScript, JavaScript) or `ps-eval.test.js` (PowerShell, cmd.exe).
 3. **Add a hostile case** that makes it loop or grow: `tests/helpers/hostile-scripts.js` (PowerShell, cmd.exe, JavaScript) or `script-eval.test.js` (the others).
 4. **Run the tests and measures** on [Testing](testing.md#script-evaluator-tests).

@@ -91,5 +91,11 @@ The words this wiki uses, each in one sentence. Pages use these words and link h
 | Word | Meaning |
 |---|---|
 | Renderer | The code that reads one format and builds its view. |
+| Dispatch handler | The function that runs one format's renderer: the analysis first, then the view. |
+| Gate | A step of `python make.py` that reads the tree and fails the build when a rule is broken. |
+| Fixture | A sample file under `examples/` whose verdict and report the tests pin. |
+| Finder | Code that looks for one kind of encoded or obfuscated content in text. |
+| Evidence group | The one independent fact a row is evidence of. Rows of the same group count once. |
+| Shim | A stand-in for something the browser provides, so that the page's code runs unchanged in a worker or under Node. |
 | Findings | What an analysis collects about one file: its risk, detections, indicators and files inside. |
 | Worker | A background thread of the browser. Loupe runs YARA, the decoders and the Timeline parsers in workers. |

@@ -97,7 +97,7 @@ examples/              Fixture corpus.
 python3 make.py                    # all pre-build gates → build → contract (~30 s)
 LOUPE_SKIP_GATES=1 python3 make.py build contract   # quick re-verify after a src/ edit (~2 s, no gates)
 python3 make.py <gate>             # one gate; names are printed by the full run
-python3 make.py test               # gates → test build → unit → fuzz replay → e2e (~4 min)
+python3 make.py test               # gates → test build → unit → fuzz replay → e2e (~10 min)
 python3 make.py test-unit
 python3 scripts/run_tests_e2e.py tests/e2e-ui/workspace.spec.ts   # one spec
 python3 scripts/run_tests_e2e.py --grep "phishing"

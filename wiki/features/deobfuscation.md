@@ -26,7 +26,7 @@ What you see, in the sidebar's **Deobfuscation** section:
 - **A card for each finding**: its chain of layers, its size before and after, the indicators found in it. **▶ Load for analysis** opens a layer as a file of its own.
 - **🧩 Deobfuscated Script**, when a dropper splits one payload over several encodings: the decoded pieces stitched back into one script. **▶ Analyse Deobfuscated Script** opens it.
 - A very large stitched script is cut short, and its card says so.
-- Indicators that only appear after stitching are marked in the sidebar and in the STIX and MISP exports.
+- The card counts the indicators that only appear after stitching, and the STIX and MISP exports label them, except a URL whose domain or address was not listed before, and that domain or address.
 - **🔍 Decode selection** appears when you select text. It decodes just the selection, and tries harder: multi-byte XOR included.
 - Each layer is also scanned with [YARA rules](cross-cutting-analysis.md#yara-rules).
 

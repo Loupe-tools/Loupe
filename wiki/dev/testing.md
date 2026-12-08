@@ -24,15 +24,16 @@ flowchart LR
 | The Node build's tests (`tests/unit/node-*.test.js`) | `dist/loupe-mcp.js` gives the page's report for every fixture and keeps its MCP contract | Part of `test-unit` | Within that run | A change to `src/node/` or to a report |
 | End to end, fixtures (`tests/e2e-fixtures/`) | Real files from `examples/`, loaded in the test page through `App._loadFile`, show what is recorded for them | `python make.py test-e2e` | Four to six minutes, UI specs included | A change to a renderer, a rule or the load path |
 | End to end, UI (`tests/e2e-ui/`) | Every way in works (file picker, drag and drop, paste), and the views behave | Same command | Within that run | A change to the UI |
-| Fuzz replay (`tests/fuzz/`) | No parser or decoder throws or hangs on its seed inputs and 20 seeded mutations of each | `python make.py fuzz-replay` | Seconds | A change to a parser or a decoder |
+| Fuzz replay (`tests/fuzz/`) | No parser or decoder throws or hangs on its seed inputs and 20 seeded mutations of each | `python make.py fuzz-replay` | Under half a minute | A change to a parser or a decoder |
 | Fuzz harness, opt-in ([runbook](../../tests/fuzz/README.md)) | The same targets hold under open-ended fuzzing with Jazzer.js | `python make.py fuzz` | A minute per target by default | By hand, when you set out to fuzz |
 | Performance harness, opt-in ([runbook](../../tests/perf/README.md)) | Nothing: it reports how long the Timeline, or any file, takes to load | `python make.py perf` | Set by `--rows` and `--runs` | To measure a change's speed |
 
-- **`python make.py test` runs every layer but the two opt-in harnesses**: the 24 gates, the test page, the Node build, the unit tests, fuzz replay, then the end-to-end tests. It stops at the first failure.
+- **`python make.py test` runs every layer but the two opt-in harnesses**: the 24 gates, the test page, the Node build, the unit tests, fuzz replay, then the end-to-end tests. It stops at the first failure and takes about ten minutes.
 - **The gates come first,** so a tree that fails `decoder-ioc` or `dispatch-sync` cannot pass its tests.
 - **CI runs the same layers** on every pull request ([Continuous Integration](building-from-source.md#continuous-integration)).
 - **Before pushing,** run `python make.py` ([Commands](building-from-source.md#commands)), and add `test-unit` and `test-e2e` for a change to a renderer or the load path.
-- **The unit and end-to-end tests need Node 20 or later.** The first end-to-end run also needs `npm`: it installs Playwright and Chromium into `dist/test-deps/`.
+- **The unit tests, fuzz replay and the end-to-end tests need Node 20 or later.**
+- **The first end-to-end run and the first run of the fuzz harness also need `npm`.** They install Playwright and Jazzer.js into `dist/test-deps/`, and Playwright downloads Chromium into its own cache.
 
 ## Run part of a layer
 
@@ -42,9 +43,11 @@ node --test tests/unit/node-*.test.js                             # the Node bui
 python scripts/run_tests_e2e.py tests/e2e-ui/workspace.spec.ts    # one spec
 python scripts/run_tests_e2e.py --grep "phishing"                 # tests by name
 python scripts/run_fuzz.py --replay --quick text/ioc-extract      # one fuzz target
+python scripts/run_perf.py --rows 10000 --runs 1                  # a short Timeline measurement
+python scripts/run_perf.py --mode file --files <path>             # how long one file takes to load
 ```
 
-- `make.py test-e2e` passes no arguments on: call `scripts/run_tests_e2e.py` yourself.
+- `make.py` passes no arguments on to a runner: for one spec, one fuzz target or a harness option, call the script in `scripts/` yourself.
 - Unit tests read `src/` directly and need no page. The Node build's tests need `python make.py node-build` first when you run them with `node --test`.
 - The runners rebuild what is older than `src/`: `run_tests_e2e.py` the test page and the release page, `run_tests_unit.py` the Node build.
 
@@ -72,10 +75,10 @@ These tests assert on measured time. A machine that is busy with another job can
 
 | Test | What it times |
 |---|---|
-| `regex-linear.test.js` | How the time of every regex in `src/` and the YARA rules grows on long runs ([Regular expressions on file text](footguns-and-tripwires.md#regular-expressions-on-file-text)). About a minute on two cores. |
+| `regex-linear.test.js` | How the time of every regex in `src/` and the YARA rules grows on long runs ([Regular expressions on file text](footguns-and-tripwires.md#regular-expressions-on-file-text)). About a minute and a half. |
 | `hostile-runs.test.js` | How the time of the whole decoder pass grows on the same kind of runs |
 | `script-eval*.test.js`, `ps-eval.test.js` | Hostile scripts against a limit of a few seconds |
-| `autoit-hostile.test.js`, `codecs-hostile.test.js`, `codecs-cost.test.js`, `base64-hex-perf.test.js`, `yara-rules-perf.test.js` | Hostile input against a bound in milliseconds, set loose |
+| `autoit-hostile.test.js`, `codecs-hostile.test.js`, `codecs-cost.test.js`, `base64-hex-perf.test.js`, `yara-rules-perf.test.js` | Hostile input against a fixed time bound, set generously |
 | `tests/e2e-ui/autoit-hostile.spec.ts` | How long the page takes to load hostile compiled AutoIt scripts |
 
 - **The script evaluators stop on a clock of their own** (`PARSER_LIMITS.SCRIPT_EVAL_MS`). On a starved machine an evaluation ends early, and a test of what it resolves fails too.

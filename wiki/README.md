@@ -1,8 +1,11 @@
 # Loupe wiki
 
-Loupe's reference, one page per topic. The three files at the root of the repository are the start pages, and each lists its sections under the names they have always had: [FEATURES.md](../FEATURES.md) (what Loupe does), [SECURITY.md](../SECURITY.md) (the security policy and model), [CONTRIBUTING.md](../CONTRIBUTING.md) (working on the code).
+Loupe's reference, one page per topic, written for a person to read. [Writing docs](dev/writing-docs.md) has the rules a page follows.
 
-The pages are in the repository so that a page changes in the same commit as the code it describes. A new page gets a line here and an entry in its start page; `python make.py doc-links` checks every link and anchor. Nothing here goes under `docs/`: that folder is published with the app. The repository's [Wiki tab](https://github.com/Loupe-tools/Loupe/wiki) is a copy of these pages, generated on each merge to `main` and checked by `python make.py doc-wiki`: change a page here, never there.
+- **Start pages.** [FEATURES.md](../FEATURES.md), [SECURITY.md](../SECURITY.md) and [CONTRIBUTING.md](../CONTRIBUTING.md), at the root of the repository, index these pages.
+- **Edit here.** A page changes in the same commit as the code it describes. The repository's [Wiki tab](https://github.com/Loupe-tools/Loupe/wiki) is a copy, generated on each merge to `main`: never edit it there.
+- **A new page** gets a line here and an entry in its start page. `python make.py` checks the links, the sizes, and that the Wiki tab builds.
+- **Not under `docs/`.** That folder is published with the app.
 
 ## Features
 
@@ -54,16 +57,16 @@ Building, testing and the contracts the code keeps. Start page: [CONTRIBUTING.md
 - [Footguns cheat-sheet](dev/footguns-cheat-sheet.md): The rules to read before opening a PR, each enforced by a gate or paid for at run time.
 - [Building from source](dev/building-from-source.md): The commands, how the page is assembled, why the build is reproducible, and what CI, a release and the Wiki tab run.
 - [Gates and build steps](dev/gates.md): The 31 steps of `python make.py`, what each one checks, and how to run one alone.
-- [Testing](dev/testing.md): The test layers, how to run each, and the test build.
+- [Testing](dev/testing.md): The test layers, what each proves, how to run it, and how recorded files are re-recorded.
 - [Architecture & signal chain](dev/architecture.md): How a file travels from drop to sidebar, the UI design system, the render-epoch contract, drill-down and the sandbox helper.
-- [Workspace and scratchpad](dev/workspace-and-scratchpad.md): The list of open files and how loads, merges and hidden views work; how the scratchpad is built.
-- [The contents scan](dev/contents-scan.md): How the files inside a container are listed and analysed in the background, a Timeline's files among them.
+- [Workspace and scratchpad](dev/workspace-and-scratchpad.md): The list of open files and the rules of loads, merges and hidden views; how the scratchpad is built and the rules its steps keep.
+- [The contents scan](dev/contents-scan.md): How a container lists its files, how each is analysed in the background, and the rules a new container keeps.
 - [The report and the Summary](dev/report-and-summary.md): `LoupeReport`: one tree per analysed file, the shape of a node, the rules it keeps, and the Markdown Summary written from it.
 - [Report facts](dev/report-facts.md): What a renderer leaves on its findings for the report, and how to add a format's facts.
-- [The Node build (MCP server)](dev/node-build.md): `dist/loupe-mcp.js`: how the page's sources run under Node, its gates, its tools and the parity rule.
-- [Workers and the YARA cost model](dev/workers-and-yara.md): Where each YARA scan runs and what bounds it; how workers are spawned, kept alive and timed out.
-- [Encoded content and deobfuscation pipeline](dev/encoded-content-pipeline.md): Recursive decoding, the JS string-array resolver, script finders, the decoded-payload YARA gate and the reassembled script.
-- [Script evaluators](dev/script-evaluators.md): The sandboxed VBScript / VBA, JScript, PowerShell and cmd.exe evaluators: what they run, what they emit, how they are bounded.
+- [The Node build (MCP server)](dev/node-build.md): `dist/loupe-mcp.js`: how the page's sources run under Node, the files of `src/node/`, the parity rule, and how to add a tool.
+- [Workers and the YARA cost model](dev/workers-and-yara.md): Where each YARA scan runs and what bounds it; the worker channels, and the rules for a job in a worker.
+- [Encoded content and deobfuscation pipeline](dev/encoded-content-pipeline.md): How hidden content is found and decoded: finders, the recursion, decoded-layer YARA, and the stitched script.
+- [Script evaluators](dev/script-evaluators.md): The VBScript / VBA, JScript, PowerShell and cmd.exe evaluators: where they live and the rules a change must keep.
 - [Renderer contract](dev/renderer-contract.md): What a renderer is, the five rules it keeps, its optional hooks, capability rolls and the registry.
 - [RowStore and synthetic file roots](dev/rowstore-and-folder-roots.md): The contract of the row container behind large tables, and of a dropped folder opened as one container.
 - [Risk tier calibration](dev/risk-tier-calibration.md): How the verdict is computed, how a lost analysis is said, the renderer's tier, and evidence groups.
@@ -71,6 +74,6 @@ Building, testing and the contracts the code keeps. Start page: [CONTRIBUTING.md
 - [Program readers](dev/program-readers.md): The rules of the readers of what a program carries: .NET, Python, compiled AutoIt, and the files inside an executable.
 - [IOC conventions](dev/ioc-conventions.md): The IOC entry shape, `pushIOC` and its checklist, HOSTNAME vs DOMAIN, merging decoded IOCs, and nicelist tags.
 - [Footguns & tripwires](dev/footguns-and-tripwires.md): Build artefacts, regex safety, linear-time regular expressions on file text, renderer conventions and build determinism.
-- [Persistence keys](dev/persistence-keys.md): Every `localStorage` key and IndexedDB store, who writes it and its shape.
+- [Persistence keys](dev/persistence-keys.md): Every `localStorage` key and the IndexedDB store: what it holds, who writes it, and the rules for adding one.
 - [Writing docs](dev/writing-docs.md): How to write a page a person can read: the rules, the shape to pick, and the limits the gate enforces.
 - [Adding things](dev/adding-things.md): Recipes: a renderer, a YARA rule, a scratchpad operation, an export format, a theme, a vendored library, a security-relevant default.

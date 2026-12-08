@@ -54,7 +54,7 @@ The bounds are on [How an analysis is bounded](../security/mcp-server-security.m
 
 ## How it is built
 
-`python3 make.py node-build` runs `python3 scripts/build.py --node`. `scripts/build/node_bundle.py` writes one CommonJS file with no npm dependencies, from the lists in `scripts/build/js_sources.py`. The same sources give the same bytes.
+`python3 make.py node-build` runs `python3 scripts/build.py --node`. `scripts/build/node_bundle.py` assembles one CommonJS file with no npm dependencies, from the lists in `scripts/build/js_sources.py`. The same commit builds to the same bytes: [Determinism](building-from-source.md#determinism--source_date_epoch).
 
 | Part of the file | List | What it holds |
 |---|---|---|
@@ -92,6 +92,7 @@ git diff tests/fixtures/node-parity.jsonl
 - **Every entry is declared**: the fixture's report names the gap in `unavailable`, under its id in `CAPS`.
 - **Reports are compared without `tool.version` and `unavailable`** (`tests/helpers/node-parity.js`).
 - **A log or table the page opens as a Timeline** has no opened report there: only the first row applies.
+- **A fixture on `NODE_GAPS`** is exempt from the second row too.
 - **On a mismatch** the test writes the Node reports to `dist/node-parity/node/`. `LOUPE_DUMP=1` on the spec writes the page's to `dist/node-parity/page/`.
 - **Both sides analyse as of one fixed day** (`tests/helpers/fixed-clock.js`). A few findings depend on today's date: a certificate has expired, a key is more than ten years old.
 
