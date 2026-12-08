@@ -1554,21 +1554,44 @@ function pushIOC(findings, opts) {
 }
 
 /**
- * The server a UNC path (`\\host\share\…`, `//host/share`) names: an
- * `IOC.IP` for an address, else an `IOC.HOSTNAME` (with its registrable
- * `IOC.DOMAIN` when tldts knows one). Device paths (`\\?\`, `\\.\`)
- * name no server.
+ * The server a UNC path (`\\host\share\…`, `//host/share`, the long form
+ * `\\?\UNC\host\share`) names: an `IOC.IP` for an address, else an
+ * `IOC.HOSTNAME` (with its registrable `IOC.DOMAIN` when tldts knows
+ * one). An `ipv6-literal.net` name and a bracketed `[fe80::1]` are the
+ * IPv6 address they spell; dotted numbers are read as Windows reads them
+ * (an octet with a leading 0 is octal: `\\192.168.001.010` is
+ * 192.168.1.8). Other device paths (`\\?\C:\`, `\\.\pipe`) name no
+ * server. A server written as one number (`\\0x7f000001`) and a NetBIOS
+ * name with `_` are left as they are.
  */
 function emitUncHost(findings, path, bucket) {
-  const m = /^(?:\\\\|\/\/)([A-Za-z0-9][A-Za-z0-9.-]{0,252})(?=[\\/@:]|$)/.exec(String(path || ''));
+  const p = String(path || '');
+  const m = /^(?:\\\\|\/\/)(?:[?.][\\/]UNC[\\/])?(\[[0-9A-Fa-f:.%]{2,64}\]|[A-Za-z0-9][A-Za-z0-9.-]{0,252})(?=[\\/@:]|$)/.exec(p);
   if (!m) return;
   const host = m[1].replace(/\.$/, '');
   const tgt = bucket || 'interestingStrings';
   if (!Array.isArray(findings[tgt])) findings[tgt] = [];
   const has = (type, v) => findings[tgt].some(e => e && e.type === type && String(e.url).toLowerCase() === v.toLowerCase());
-  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
-    if (host.split('.').every(p => Number(p) <= 255) && !has(IOC.IP, host)) {
-      findings[tgt].push({ type: IOC.IP, url: host, severity: IOC_CANONICAL_SEVERITY[IOC.IP] || 'info', note: 'server of a UNC path' });
+  const ip = (v, note) => {
+    if (!has(IOC.IP, v)) findings[tgt].push({ type: IOC.IP, url: v, severity: IOC_CANONICAL_SEVERITY[IOC.IP] || 'info', note: note || 'server of a UNC path' });
+  };
+  // IPv6: bracketed, or spelled as an ipv6-literal.net name (`-` for `:`,
+  // `s` before a zone id).
+  const v6 = host.startsWith('[') ? host.slice(1, -1)
+    : (/^([0-9a-f-]{2,45})(?:s[0-9a-z]{1,16})?\.ipv6-literal\.net$/i.exec(host) || [])[1];
+  if (v6 !== undefined) {
+    const a = String(v6).replace(/-/g, ':').replace(/%.*$/, '').toLowerCase();
+    const groups = a.split(':');
+    if (/^[0-9a-f:]+$/.test(a) && a.indexOf(':::') < 0 && (a.match(/::/g) || []).length <= 1 && groups.length >= 3 && groups.length <= 8
+      && groups.every(g => g.length <= 4)) ip(a, 'server of a UNC path (IPv6)');
+    return;
+  }
+  if (/^\d{1,4}(?:\.\d{1,4}){3}$/.test(host)) {
+    // As Windows reads an address: a leading 0 makes an octet octal.
+    const parts = host.split('.').map(o => (o.length > 1 && o[0] === '0') ? (/^[0-7]+$/.test(o) ? parseInt(o, 8) : NaN) : Number(o));
+    if (parts.every(n => n >= 0 && n <= 255)) {
+      const v = parts.join('.');
+      ip(v, v === host ? null : 'server of a UNC path, written ' + host);
     }
     return;
   }

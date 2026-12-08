@@ -132,3 +132,24 @@ test('pushIOC: a UNC path names its server', () => {
   assert.ok(Date.now() - t0 < 2000);
   assert.equal(g.interestingStrings.filter(r => r.type === ctx.IOC.HOSTNAME).length, 0);
 });
+
+test('pushIOC: a UNC path\'s server in its long form, as an IPv6 name, and as Windows reads its numbers', () => {
+  const rows = (v) => {
+    const f = {};
+    ctx.pushIOC(f, { type: ctx.IOC.UNC_PATH, value: v });
+    return host(f.interestingStrings.filter(r => r.type !== ctx.IOC.UNC_PATH).map(r => r.type + ' ' + r.url)).sort();
+  };
+  assert.deepEqual(rows('\\\\?\\UNC\\files.example.com\\share\\i.ico'), ['Domain example.com', 'Hostname files.example.com']);
+  assert.deepEqual(rows('//?/UNC/files.example.com/s'), ['Domain example.com', 'Hostname files.example.com']);
+  // An IPv6 address spelled as a name, or in brackets: the address, no domain.
+  assert.deepEqual(rows('\\\\fe80--1.ipv6-literal.net\\share'), ['IP Address fe80::1']);
+  assert.deepEqual(rows('\\\\2001-db8--5s4.ipv6-literal.net\\share'), ['IP Address 2001:db8::5']);
+  assert.deepEqual(rows('\\\\[fe80::1]\\share'), ['IP Address fe80::1']);
+  assert.ok(!rows('\\\\zz--1.ipv6-literal.net\\s').some(r => r.startsWith('IP')));
+  // Leading zeros: octal, as Windows reads them; 08 is no octal number.
+  assert.deepEqual(rows('\\\\192.168.001.010\\s\\i.ico'), ['IP Address 192.168.1.8']);
+  assert.deepEqual(rows('\\\\010.0.0.08\\s'), []);
+  // Left as they are: one number, a NetBIOS name with `_`.
+  assert.deepEqual(rows('\\\\0x7f000001\\s'), ['Hostname 0x7f000001']);
+  assert.deepEqual(rows('\\\\EVIL_SRV\\share'), []);
+});
