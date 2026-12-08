@@ -105,6 +105,13 @@ What `analysis.status` says:
 
 - **Order of the sections:** [Summarize button](../features/exports.md#summarize-button). The first screen follows each driver through `verdict.drivers[].node` to the artifact that set it, and writes each entry of `unavailable` as a **Not checked here** line.
 - **Order inside a node:** detections above `info`, indicators, facts, bodies, `info` detections, `detail` facts, nicelisted indicators.
+- **The tree under a budget** is chosen worst first: the verdict's path, then by tier, with their containers, written in tree order. A node says how many it holds that are not listed, and a last line counts them by tier.
+- **"LOW (nothing found)"** is said only of a file with no finding above info and no indicator in it or anything it holds, every file inside analysed and its detail kept.
+- **A file not analysed, or whose detail the report dropped to fit,** counts as flagged: it is never folded into a count of clean files, and the first screen says how many and why.
+- **What a report does not cover** is one function, `parts.coverage`: files not analysed or not held, detail not kept, rows and bodies cut. The first screen and the MCP tools read it.
+- **A Why row that is an indicator** names its type and note before the value.
+- **A position in a body** counts its own characters from 0, as a `loupe_read` offset does.
+- **A line too long for the room** is cut inside itself (`parts.cutLine`): between code spans, or inside the span that crosses the room, closed there. A reason's first sentence stays.
 - **`CONVENTION`** is the paragraph at the top that tells the reader how the file's text is marked.
 - **`segments(md)`** splits a Summary back into Loupe's text and the file's. `tests/unit/report-markdown.test.js` runs a hostile corpus through every slot with it.
 - **What fencing guards against:** [Untrusted content in exported reports](../security/threat-model.md#untrusted-content-in-exported-reports).
