@@ -2,7 +2,7 @@
 
 [Loupe wiki](../README.md) › [SECURITY.md](../../SECURITY.md)
 
-Parser Limits, in 5 pages: [Parser limits](parser-limits.md) · [Contents scan, report and tools](scan-and-tool-limits.md) · [Archive and codec limits](archive-and-codec-limits.md) · [Limits on what is read from programs](program-reader-limits.md) · **Script evaluator limits**
+Parser Limits, in 6 pages: [Parser limits](parser-limits.md) · [Contents scan, report and tools](scan-and-tool-limits.md) · [Archive and codec limits](archive-and-codec-limits.md) · [Limits on what is read from programs](program-reader-limits.md) · [Readers on the page's thread](page-thread-reader-limits.md) · **Script evaluator limits**
 
 Loupe works out what an obfuscated script builds by evaluating its expressions in a small interpreter of its own. It never runs the script. This covers VBScript, VBA, JScript and other JavaScript, PowerShell and batch files.
 

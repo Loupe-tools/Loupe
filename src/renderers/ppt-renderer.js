@@ -24,11 +24,13 @@ class PptBinaryRenderer {
     wrap.appendChild(banner);
 
     let slides = [];
+    this._textCut = null;
     try {
       const cfb = new OleCfbParser(buffer).parse();
       const sec = OleObjects.renderSection(this._ole, wrap);
       if (sec) wrap.appendChild(sec);
       slides = this._extract(cfb);
+      if (PptBinaryRenderer._encrypted(cfb)) this._textCut = null;
     } catch (e) {
       const b = document.createElement('div'); b.className = 'error-box';
       const h = document.createElement('h3'); h.textContent = 'Failed to parse .ppt';
@@ -37,10 +39,21 @@ class PptBinaryRenderer {
       b.appendChild(p); wrap.appendChild(b); return wrap;
     }
 
+    // A record that runs past the end of its stream: the text after it
+    // was not read.
+    const cut = this._textCut;
+    const cutNote = () => {
+      const p = document.createElement('p'); p.className = 'zip-warning zip-warning-info';
+      p.textContent = `⚠ The text stops at byte ${cut.at.toLocaleString('en-US')} of its stream: the record there claims ${cut.len.toLocaleString('en-US')} bytes, past the end of the stream (byte ${cut.end.toLocaleString('en-US')}). The text after it was not read.`;
+      return p;
+    };
+
     if (!slides.length) {
       const p = document.createElement('p'); p.style.cssText = 'color:#888;padding:20px;text-align:center';
       p.textContent = 'No text content could be extracted from this presentation.';
-      wrap.appendChild(p); return wrap;
+      wrap.appendChild(p);
+      if (cut) wrap.appendChild(cutNote());
+      return wrap;
     }
 
     // Slide counter
@@ -48,27 +61,41 @@ class PptBinaryRenderer {
     counter.textContent = `${slides.length} slide${slides.length !== 1 ? 's' : ''} (text extracted)`;
     wrap.appendChild(counter);
 
-    // Render each slide's text
+    // Render each slide's text, up to MAX_TEXT_LINES_SMALL text blocks (a
+    // stream of nine-byte text records would otherwise be millions of
+    // elements); the rest are counted.
+    let left = RENDER_LIMITS.MAX_TEXT_LINES_SMALL;
+    let notShown = 0;
     for (let i = 0; i < slides.length; i++) {
+      const texts = slides[i];
+      if (left <= 0) { notShown += texts.length; continue; }
       const slideDiv = document.createElement('div'); slideDiv.className = 'ppt-slide-text';
       const header = document.createElement('div'); header.className = 'ppt-slide-header';
       header.textContent = `Slide ${i + 1}`;
       slideDiv.appendChild(header);
 
       const content = document.createElement('div'); content.className = 'ppt-slide-content';
-      const texts = slides[i];
       if (texts.length) {
         for (const t of texts) {
+          if (left <= 0) { notShown++; continue; }
+          left--;
           const p = document.createElement('p'); p.style.cssText = 'margin:2px 0;';
           p.textContent = t; content.appendChild(p);
         }
       } else {
+        left--;
         const p = document.createElement('p'); p.style.cssText = 'color:#888;font-style:italic';
         p.textContent = '(no text on this slide)'; content.appendChild(p);
       }
       slideDiv.appendChild(content);
       wrap.appendChild(slideDiv);
     }
+    if (notShown) {
+      const more = document.createElement('p'); more.style.cssText = 'color:#888;font-style:italic';
+      more.textContent = `… ${notShown.toLocaleString('en-US')} more text blocks not shown (the view shows ${RENDER_LIMITS.MAX_TEXT_LINES_SMALL.toLocaleString('en-US')})`;
+      wrap.appendChild(more);
+    }
+    if (cut) wrap.appendChild(cutNote());
 
     return wrap;
   }
@@ -119,7 +146,8 @@ class PptBinaryRenderer {
       // PowerPoint Document stream, not as CFB storages.
       const objs = [];
       const pptDoc = cfb.streams.get('powerpoint document');
-      for (const s of OleObjects.pptStorages(pptDoc)) {
+      const stg = {};
+      for (const s of OleObjects.pptStorages(pptDoc, stg, Date.now() + PARSER_LIMITS.PPT_WALK_MS)) {
         let sub;
         try { sub = new OleCfbParser(s.data).parse(); }
         catch (e) { continue; } // loupe-allow:silent-catch — damaged storage; the rest still scan
@@ -136,6 +164,11 @@ class PptBinaryRenderer {
         }
       }
       this._ole = objs;
+      // An encrypted presentation's records are not plain records: a
+      // length past the stream there is not damage (what an encrypted
+      // file holds is said elsewhere).
+      if (PptBinaryRenderer._encrypted(cfb)) stg.cut = null;
+      PptBinaryRenderer._noteStorages(f, stg);
       const pieces = OleObjects.apply(f, objs);
       const aug = ContainerYara.buffer(buffer, f.modules.map(m => m.source).concat(pieces));
       if (aug) f.augmentedBuffer = aug;
@@ -163,6 +196,45 @@ class PptBinaryRenderer {
     return f;
   }
 
+  // Whether the presentation is encrypted ([MS-PPT] 2.3.2: the Current
+  // User stream's CurrentUserAtom says so in its headerToken, 0xF3D1C4DF;
+  // an EncryptedSummary stream goes with it).
+  static _encrypted(cfb) {
+    if (cfb.streams.has('encryptedsummary')) return true;
+    const cu = cfb.streams.get('current user');
+    return !!cu && cu.length >= 16 && ((cu[12] | (cu[13] << 8) | (cu[14] << 16) | (cu[15] << 24)) >>> 0) === 0xF3D1C4DF;
+  }
+
+  // What the walk over the PowerPoint Document stream did not read
+  // (OleObjects.pptStorages): a record that runs past the end of the
+  // stream (the records after it, text and objects, are not read), and
+  // compound files among the embedded objects (where the VBA project is
+  // kept too): larger than the cap for one, that start as one and do not
+  // inflate, past MAX_OBJECTS, or past the walk's clock (PPT_WALK_MS).
+  // The first is info: the walk reads records one after another, which is
+  // not how PowerPoint finds them, and ordinary presentations (unused
+  // space after an edit, an atom marked as a container) lead it astray;
+  // a zlib stream it would have missed is still inflated by the
+  // encoded-content scan. The rest are medium: what was not read can
+  // carry macros.
+  static _noteStorages(f, r) {
+    const n = (x) => x.toLocaleString('en-US');
+    if (r.cut) {
+      analysisIncomplete(f, 'the presentation was read only in part: a record runs past the end of its PowerPoint Document stream',
+        `the record at byte ${n(r.cut.at)} claims ${n(r.cut.len)} bytes and the stream ends at byte ${n(r.cut.end)}; the records after it were not read`, 'info');
+    }
+    const mib = OleObjects.MAX_EMBEDDING_BYTES / (1024 * 1024);
+    const was = (k, one, many) => (k === 1 ? one : many);
+    const why = [];
+    if (r.over) why.push(`${n(r.over)} ${was(r.over, 'is', 'are')} larger than ${mib} MiB, the cap for one object`);
+    if (r.failed) why.push(`${n(r.failed)} ${was(r.failed, 'starts', 'start')} as a compound file and then ${was(r.failed, 'does', 'do')} not inflate`);
+    if (r.notRead) why.push(`${n(r.notRead)} more ${was(r.notRead, 'was', 'were')} not read (up to ${OleObjects.MAX_OBJECTS} are read)`);
+    if (r.stopped) {
+      why.push(`the walk over them stopped after ${n(PARSER_LIMITS.PPT_WALK_MS / 1000)} s, at byte ${n(r.stopped.at)} of the ${n(r.stopped.end)}-byte stream; the records after it were not read`);
+    }
+    if (why.length) analysisIncomplete(f, 'embedded objects of the presentation were not read', why.join('; '), 'medium');
+  }
+
   // ── Text extraction from PowerPoint binary ──────────────────────────────────
 
   _extract(cfb) {
@@ -179,9 +251,11 @@ class PptBinaryRenderer {
       const recVer = buf[pos] & 0x0F;
       const _recInst = ((buf[pos] >> 4) | (buf[pos + 1] << 4)) & 0xFFF;
       const recType = buf[pos + 2] | (buf[pos + 3] << 8);
-      const recLen = buf[pos + 4] | (buf[pos + 5] << 8) | (buf[pos + 6] << 16) | ((buf[pos + 7] << 24) >>> 0);
+      const recLen = PptBinaryRenderer._recLen(buf, pos);
 
-      if (recLen > buf.length - pos - 8) break; // Prevent overflow
+      // A record that runs past the stream: the text after it is not
+      // read, and the view says so (`_textCut`).
+      if (recLen > buf.length - pos - 8) { this._textCut = { at: pos, len: recLen, end: buf.length }; break; }
 
       // Container records — recurse into header
       const isContainer = (recVer === 0x0F);
@@ -265,9 +339,9 @@ class PptBinaryRenderer {
     let pos = 0;
     while (pos + 8 <= buf.length) {
       const recType = buf[pos + 2] | (buf[pos + 3] << 8);
-      const recLen = buf[pos + 4] | (buf[pos + 5] << 8) | (buf[pos + 6] << 16) | ((buf[pos + 7] << 24) >>> 0);
+      const recLen = PptBinaryRenderer._recLen(buf, pos);
       const recVer = buf[pos] & 0x0F;
-      if (recLen > buf.length - pos - 8) break;
+      if (recLen > buf.length - pos - 8) { this._textCut = { at: pos, len: recLen, end: buf.length }; break; }
       const isContainer = (recVer === 0x0F);
 
       if (recType === PptBinaryRenderer.RT_TextCharsAtom && !isContainer) {
@@ -287,6 +361,14 @@ class PptBinaryRenderer {
       else pos += 8 + recLen;
     }
     return texts;
+  }
+
+  // A record's length: an unsigned 32-bit number. (Read with `|` it is
+  // signed, and a length of 0x80000000 or more would move the walk back.)
+  // Every step of a walk moves on by the 8-byte header at least, so a walk
+  // ends after at most a stream's length / 8 records.
+  static _recLen(buf, pos) {
+    return (buf[pos + 4] | (buf[pos + 5] << 8) | (buf[pos + 6] << 16) | (buf[pos + 7] << 24)) >>> 0;
   }
 
   _decodeUTF16(buf) {

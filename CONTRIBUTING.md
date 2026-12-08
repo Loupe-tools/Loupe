@@ -29,6 +29,7 @@ This file is the index of the developer guide. Each area below has a line or two
 
 How a file travels from drop to sidebar, and the machinery around that path. Start with [Architecture & signal chain](wiki/dev/architecture.md).
 
+- [The parts](wiki/dev/architecture.md#the-parts)
 - [Signal chain (ingress → render → sidebar)](wiki/dev/architecture.md#signal-chain-ingress--render--sidebar)
 - [UI design system](wiki/dev/architecture.md#ui-design-system)
 - [Workspace](wiki/dev/workspace-and-scratchpad.md#workspace)

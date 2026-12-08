@@ -153,183 +153,339 @@ class PlistRenderer {
   //  Binary Plist Parser (bplist00)
   // ══════════════════════════════════════════════════════════════════════════
 
-  /** Parse a binary plist from Uint8Array, returns a JS value */
-  _parseBinaryPlist(bytes) {
+  /**
+   * Parse a binary plist (bplist00) into a JS value.
+   *
+   * Every count, offset and reference comes from the file, so each is
+   * checked against the bytes that must hold what it describes before
+   * anything is allocated: an object lies between the header and the
+   * offset table, and a count that claims more items than the bytes left
+   * there hold is read as far as the bytes go. An object is read once;
+   * reading them all costs at most twice the file (`read`) when they do
+   * not overlap; objects that overlap (indexes that name one place) are
+   * read until the reading has cost PLIST_REPEAT_NODES more, and the
+   * rest are not read. An object named again by reference is placed in
+   * the tree again (the same JS object), and every placement is counted:
+   * past PLIST_REPEAT_NODES nodes or PLIST_REPEAT_CHARS characters placed
+   * again (about a second of the walkers' work, whatever the file's size,
+   * so only input that costs them that much spends it), a repeat is
+   * listed as a stub, so a few hundred bytes of arrays that each hold the
+   * next one twice cannot spell out 2^30 nodes for the walkers below.
+   * That stub remembers the object it stands for (`_of`, one stub per
+   * object, not per reference, and not enumerable: no walker of the tree
+   * follows it), so what the analyser looks up by name is read from the
+   * object itself (_obj, _entries): the budgets bound what is written
+   * out, never what the analysis sees. The characters are those
+   * every node writes, whatever its type: a string's text, a number's
+   * digits, a date, data's preview, and a dict's keys (a key that is not
+   * a string is written as that value is, so data as its preview).
+   * Nesting stops at `MAX_DEPTH`, repeats included. What was not read
+   * goes on `notes` (`limits`: a cap, `damage`: structure that does not
+   * read), each kind once, with a count. A stub is one shared node per
+   * kind (PlistRenderer.STUB), never a string made per reference, and
+   * holds no text of the file (`_collectStrings` skips it).
+   */
+  _parseBinaryPlist(bytes, notes) {
+    notes = notes || { limits: [], damage: [] };
     if (bytes.length < 40) throw new Error('Binary plist too short');
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const len = bytes.length;
+    const fmt = (n) => Number(n).toLocaleString('en-US');
 
     // ── Trailer (last 32 bytes) ────────────────────────────────────────
+    // bytes 0-5: unused / sort version; 6: offset size; 7: ref size;
+    // 8-15: object count; 16-23: top object; 24-31: offset table start.
     const trailerOff = len - 32;
-    // bytes 0-4 of trailer: unused
-    // byte 5: sort version (unused)
-    const offsetSize = bytes[trailerOff + 6];     // size of offset table entries
-    const objectRefSize = bytes[trailerOff + 7];   // size of object references
-    // bytes 8-15: number of objects (64-bit, we use lower 32)
-    const numObjects = dv.getUint32(trailerOff + 12);
-    // bytes 16-23: top-level object index (64-bit, use lower 32)
-    const topObject = dv.getUint32(trailerOff + 20);
-    // bytes 24-31: offset table start (64-bit, use lower 32)
-    const offsetTableStart = dv.getUint32(trailerOff + 28);
+    const offsetSize = bytes[trailerOff + 6];
+    const objectRefSize = bytes[trailerOff + 7];
+    const numObjects = this._readSizedInt(bytes, trailerOff + 8, 8);
+    const topObject = this._readSizedInt(bytes, trailerOff + 16, 8);
+    const offsetTableStart = this._readSizedInt(bytes, trailerOff + 24, 8);
 
-    if (numObjects > 1000000) throw new Error('Binary plist: too many objects (' + numObjects + ')');
     if (offsetSize < 1 || offsetSize > 8) throw new Error('Binary plist: invalid offset size');
     if (objectRefSize < 1 || objectRefSize > 8) throw new Error('Binary plist: invalid object ref size');
-
-    // ── Offset table ───────────────────────────────────────────────────
-    const offsets = [];
-    for (let i = 0; i < numObjects; i++) {
-      offsets.push(this._readSizedInt(bytes, offsetTableStart + i * offsetSize, offsetSize));
+    if (offsetTableStart < 9 || offsetTableStart > trailerOff) {
+      throw new Error('Binary plist: the offset table (at byte ' + fmt(offsetTableStart) + ') lies outside the file');
     }
+    // Objects lie between the 8-byte header and the offset table.
+    const dataEnd = offsetTableStart;
+    const tableHolds = Math.floor((trailerOff - offsetTableStart) / offsetSize);
+    let count = numObjects;
+    if (count > tableHolds) {
+      notes.damage.push('its trailer declares ' + fmt(numObjects) + ' objects, but its offset table holds ' + fmt(tableHolds));
+      count = tableHolds;
+    }
+    if (count > 1000000) throw new Error('Binary plist: too many objects (' + count + ')');
+    const offsetOf = (idx) => this._readSizedInt(bytes, offsetTableStart + idx * offsetSize, offsetSize);
 
-    // ── Parse objects ──────────────────────────────────────────────────
-    const cache = new Array(numObjects);
-    const parseObj = (idx) => {
-      if (idx >= numObjects) return { _type: 'string', _value: '(invalid ref)' };
-      if (cache[idx] !== undefined) return cache[idx];
-      // Guard against cycles
-      cache[idx] = { _type: 'string', _value: '(circular ref)' };
-      const off = offsets[idx];
+    // ── Budgets ────────────────────────────────────────────────────────
+    // `read`: work of reading each object once (1, plus its items, bytes
+    // or characters). Objects that do not overlap cost at most twice the
+    // file; past that they overlap, and the rest are not read.
+    const st = {
+      read: 0, readMax: 2 * len + 64 + PARSER_LIMITS.PLIST_REPEAT_NODES,
+      repNodes: 0, repNodesMax: PARSER_LIMITS.PLIST_REPEAT_NODES,
+      repChars: 0, repCharsMax: PARSER_LIMITS.PLIST_REPEAT_CHARS,
+      repCut: 0, repCutBy: '', deep: 0, overlap: 0, lying: 0, lyingFirst: '', badOffset: 0, short: 0,
+      badRef: 0, unknown: 0,
+    };
+    const MAX_DEPTH = PARSER_LIMITS.MAX_DEPTH;
+    const STUB = PlistRenderer.STUB;
+    // The stub of an object named again past the repeat budgets, one per
+    // object (PlistRenderer._again).
+    const againAt = new Map();
+    const fits = (off, n) => off >= 8 && n >= 0 && off + n <= dataEnd;
+
+    // A count: the marker's low nibble, or (0xF) an integer object after
+    // it. `size` is the bytes one item takes; the count is cut to what the
+    // bytes left before the offset table hold.
+    const readCount = (off, lo, size, idx) => {
+      let cnt = lo, dataOff = off + 1;
+      if (lo === 0x0F) {
+        const m = bytes[off + 1];
+        if (off + 1 >= dataEnd || (m & 0xF0) !== 0x10 || (m & 0x0F) > 3) {
+          st.short++;
+          return { count: 0, dataOff: off + 2 };
+        }
+        const intLen = 1 << (m & 0x0F);
+        cnt = fits(off + 2, intLen) ? this._readSizedInt(bytes, off + 2, intLen) : 0;
+        dataOff = off + 2 + intLen;
+      }
+      const room = Math.max(0, dataEnd - dataOff);
+      if (cnt * size > room) {
+        const held = Math.floor(room / size);
+        if (!st.lying) st.lyingFirst = 'object ' + fmt(idx) + ' declares ' + fmt(cnt) + ' items, the bytes before the offset table hold ' + fmt(held);
+        st.lying++;
+        cnt = held;
+      }
+      return { count: cnt, dataOff };
+    };
+
+    // An object read is kept by its index: its node, the nodes and
+    // characters its tree holds when placed (`nAt`, `cAt`), its height
+    // (`hAt`), whether it is being read (`busyAt`: a reference back to it
+    // is a cycle) and whether it was read (`doneAt`). Indexes that name
+    // the same place in the file are read once each, and that work counts
+    // against `read` like objects that overlap. `place` returns the node
+    // to put in a container and leaves its weights in `got`.
+    const doneAt = new Uint8Array(count);
+    const nodeAt = new Array(count);
+    const nAt = new Float64Array(count), cAt = new Float64Array(count);
+    const hAt = new Uint8Array(count), busyAt = new Uint8Array(count);
+    const got = { n: 1, c: 0, h: 1 };
+    const leaf = (node) => { got.n = 1; got.c = 0; got.h = 1; return node; };
+
+    // The node to put in a container (or at the top) for object `idx`,
+    // at nesting `depth`.
+    const place = (idx, depth) => {
+      if (!(idx < count)) {
+        st.badRef++;
+        return leaf(STUB.badRef);
+      }
+      const off = offsetOf(idx);
+      if (!fits(off, 1)) {
+        st.badOffset++;
+        return leaf(STUB.badOffset);
+      }
+      if (doneAt[idx] || busyAt[idx]) {
+        if (busyAt[idx]) return leaf(STUB.circular);
+        if (depth + hAt[idx] > MAX_DEPTH + 1) {
+          st.deep++;
+          return leaf(STUB.deep);
+        }
+        if (st.repNodes + nAt[idx] > st.repNodesMax || st.repChars + cAt[idx] > st.repCharsMax) {
+          if (!st.repCut) st.repCutBy = st.repNodes + nAt[idx] > st.repNodesMax ? 'nodes' : 'chars';
+          st.repCut++;
+          let again = againAt.get(idx);
+          if (!again) againAt.set(idx, again = PlistRenderer._again(nodeAt[idx]));
+          return leaf(again);
+        }
+        st.repNodes += nAt[idx];
+        st.repChars += cAt[idx];
+        got.n = nAt[idx]; got.c = cAt[idx]; got.h = hAt[idx];
+        return nodeAt[idx];
+      }
+      if (depth > MAX_DEPTH) {
+        st.deep++;
+        return leaf(STUB.deep);
+      }
+      if (st.read >= st.readMax) {
+        st.overlap++;
+        return leaf(STUB.notRead);
+      }
+      busyAt[idx] = 1; nAt[idx] = 1; cAt[idx] = 0; hAt[idx] = 1;
+      const node = readObject(idx, off, depth, idx);
+      busyAt[idx] = 0; doneAt[idx] = 1;
+      nodeAt[idx] = node;
+      // A leaf is charged the text it writes (a container, its items'
+      // and keys' as they were placed, above).
+      if (node._type !== 'dict' && node._type !== 'array') cAt[idx] = PlistRenderer._leafText(node).length;
+      got.n = nAt[idx]; got.c = cAt[idx]; got.h = hAt[idx];
+      return node;
+    };
+
+    const readObject = (idx, off, depth, slot) => {
       const marker = bytes[off];
       const hi = (marker & 0xF0) >> 4;
       const lo = marker & 0x0F;
-      let result;
+      st.read += 1;
+      const cutShort = () => { st.short++; return STUB.cutShort; };
+      const items = (cnt, dataOff, isDict) => {
+        st.read += isDict ? 2 * cnt : cnt;
+        if (st.read > st.readMax) { st.overlap++; return null; }
+        return true;
+      };
 
       switch (hi) {
         case 0x0: // null / bool / fill
-          if (lo === 0x00) result = { _type: 'null', _value: null };
-          else if (lo === 0x08) result = { _type: 'boolean', _value: false };
-          else if (lo === 0x09) result = { _type: 'boolean', _value: true };
-          else if (lo === 0x0F) result = { _type: 'null', _value: null }; // fill
-          else result = { _type: 'null', _value: null };
-          break;
+          if (lo === 0x08) return { _type: 'boolean', _value: false };
+          if (lo === 0x09) return { _type: 'boolean', _value: true };
+          return { _type: 'null', _value: null };
 
         case 0x1: { // int
           const byteCount = 1 << lo;
-          result = { _type: 'integer', _value: this._readSizedInt(bytes, off + 1, byteCount) };
-          break;
+          if (!fits(off + 1, byteCount)) return cutShort();
+          return { _type: 'integer', _value: this._readSizedInt(bytes, off + 1, byteCount) };
         }
 
         case 0x2: { // real
           const byteCount = 1 << lo;
-          if (byteCount === 4) result = { _type: 'real', _value: dv.getFloat32(off + 1) };
-          else if (byteCount === 8) result = { _type: 'real', _value: dv.getFloat64(off + 1) };
-          else result = { _type: 'real', _value: 0 };
-          break;
+          if (!fits(off + 1, byteCount)) return cutShort();
+          if (byteCount === 4) return { _type: 'real', _value: dv.getFloat32(off + 1) };
+          if (byteCount === 8) return { _type: 'real', _value: dv.getFloat64(off + 1) };
+          return { _type: 'real', _value: 0 };
         }
 
         case 0x3: { // date (always 8-byte float, seconds from 2001-01-01)
+          if (!fits(off + 1, 8)) return cutShort();
           const ts = dv.getFloat64(off + 1);
           const date = new Date(Date.UTC(2001, 0, 1) + ts * 1000);
-          result = { _type: 'date', _value: date.toISOString() };
-          break;
+          return { _type: 'date', _value: isNaN(date.getTime()) ? '(invalid date)' : date.toISOString() };
         }
 
         case 0x4: { // data
-          const { count, dataOff } = this._readCount(bytes, off, lo);
-          const b64 = this._bytesToBase64(bytes.subarray(dataOff, dataOff + count));
-          result = { _type: 'data', _value: b64, _byteLength: count };
-          break;
+          const { count: cnt, dataOff } = readCount(off, lo, 1, idx);
+          if (!items(cnt)) return STUB.notRead;
+          const b64 = this._bytesToBase64(bytes.subarray(dataOff, dataOff + cnt));
+          return { _type: 'data', _value: b64, _byteLength: cnt };
         }
 
         case 0x5: { // ASCII string
-          const { count, dataOff } = this._readCount(bytes, off, lo);
-          const str = String.fromCharCode(...bytes.subarray(dataOff, dataOff + count));
-          result = { _type: 'string', _value: str };
-          break;
+          const { count: cnt, dataOff } = readCount(off, lo, 1, idx);
+          if (!items(cnt)) return STUB.notRead;
+          const str = PlistRenderer._latin1(bytes, dataOff, dataOff + cnt);
+          return { _type: 'string', _value: str };
         }
 
         case 0x6: { // Unicode string (UTF-16BE)
-          const { count, dataOff } = this._readCount(bytes, off, lo);
-          let str = '';
-          for (let i = 0; i < count; i++) {
-            str += String.fromCharCode(dv.getUint16(dataOff + i * 2));
+          const { count: cnt, dataOff } = readCount(off, lo, 2, idx);
+          if (!items(cnt)) return STUB.notRead;
+          const parts = [];
+          for (let i = 0; i < cnt; i += 8192) {
+            const n = Math.min(8192, cnt - i);
+            const units = new Array(n);
+            for (let j = 0; j < n; j++) units[j] = dv.getUint16(dataOff + (i + j) * 2);
+            parts.push(String.fromCharCode.apply(null, units));
           }
-          result = { _type: 'string', _value: str };
-          break;
+          const str = parts.join('');
+          return { _type: 'string', _value: str };
         }
 
         case 0x8: { // UID
           const n = lo + 1;
-          result = { _type: 'uid', _value: this._readSizedInt(bytes, off + 1, n) };
-          break;
+          if (!fits(off + 1, n)) return cutShort();
+          return { _type: 'uid', _value: this._readSizedInt(bytes, off + 1, n) };
         }
 
-        case 0xA: { // array
-          const { count, dataOff } = this._readCount(bytes, off, lo);
-          const items = [];
-          for (let i = 0; i < count; i++) {
+        case 0xA: // array
+        case 0xC: { // set (treat like array)
+          const { count: cnt, dataOff } = readCount(off, lo, objectRefSize, idx);
+          if (!items(cnt)) return STUB.notRead;
+          const list = [];
+          for (let i = 0; i < cnt; i++) {
             const ref = this._readSizedInt(bytes, dataOff + i * objectRefSize, objectRefSize);
-            items.push(parseObj(ref));
+            list.push(place(ref, depth + 1));
+            nAt[slot] += got.n; cAt[slot] += got.c;
+            if (got.h + 1 > hAt[slot]) hAt[slot] = got.h + 1;
           }
-          result = { _type: 'array', _items: items };
-          break;
-        }
-
-        case 0xC: // set (treat like array)
-        {
-          const { count, dataOff } = this._readCount(bytes, off, lo);
-          const items = [];
-          for (let i = 0; i < count; i++) {
-            const ref = this._readSizedInt(bytes, dataOff + i * objectRefSize, objectRefSize);
-            items.push(parseObj(ref));
-          }
-          result = { _type: 'array', _items: items };
-          break;
+          return { _type: 'array', _items: list };
         }
 
         case 0xD: { // dict
-          const { count, dataOff } = this._readCount(bytes, off, lo);
+          const { count: cnt, dataOff } = readCount(off, lo, 2 * objectRefSize, idx);
+          if (!items(cnt, dataOff, true)) return STUB.notRead;
           const entries = [];
-          const keyStart = dataOff;
-          const valStart = dataOff + count * objectRefSize;
-          for (let i = 0; i < count; i++) {
-            const keyRef = this._readSizedInt(bytes, keyStart + i * objectRefSize, objectRefSize);
+          const valStart = dataOff + cnt * objectRefSize;
+          for (let i = 0; i < cnt; i++) {
+            const keyRef = this._readSizedInt(bytes, dataOff + i * objectRefSize, objectRefSize);
             const valRef = this._readSizedInt(bytes, valStart + i * objectRefSize, objectRefSize);
-            const keyObj = parseObj(keyRef);
-            const keyStr = keyObj._value !== undefined ? String(keyObj._value) : '(unknown)';
-            entries.push({ key: keyStr, value: parseObj(valRef) });
+            const k = place(keyRef, depth + 1);
+            // A key is written as its value would be: a string as it
+            // is, data as its preview, a container as '(unknown)'. It
+            // is charged what it writes (`got.c`, its object's charge).
+            const keyStr = PlistRenderer._keyText(k);
+            nAt[slot] += got.n; cAt[slot] += got.c;
+            const v = place(valRef, depth + 1);
+            // A key that is a stub is not text of the file (`_keyStub`);
+            // one named again past the budgets keeps its object (`_keyOf`).
+            entries.push(!k._stub ? { key: keyStr, value: v }
+              : k._of ? { key: keyStr, value: v, _keyStub: true, _keyOf: k._of } : { key: keyStr, value: v, _keyStub: true });
+            nAt[slot] += got.n; cAt[slot] += got.c;
+            if (got.h + 1 > hAt[slot]) hAt[slot] = got.h + 1;
           }
-          result = { _type: 'dict', _entries: entries };
-          break;
+          return { _type: 'dict', _entries: entries };
         }
 
         default:
-          result = { _type: 'string', _value: `(unknown type 0x${marker.toString(16)})` };
+          st.unknown++;
+          return STUB.unknown;
       }
-
-      cache[idx] = result;
-      return result;
     };
 
-    return parseObj(topObject);
-  }
-
-  /** Read a count from a binary plist object marker. If lo == 0x0F, next byte is int marker for extended count. */
-  _readCount(bytes, off, lo) {
-    if (lo !== 0x0F) {
-      return { count: lo, dataOff: off + 1 };
+    let root;
+    if (topObject < count) root = place(topObject, 0);
+    else {
+      root = STUB.badRef;
+      if (count === 0) { if (numObjects === 0) notes.damage.push('it holds no objects'); }
+      else notes.damage.push('its top object is number ' + fmt(topObject) + ', past the ' + fmt(count) + ' objects of its offset table');
     }
-    // Extended count: next byte is an int marker
-    const intMarker = bytes[off + 1];
-    const intLen = 1 << (intMarker & 0x0F);
-    const count = this._readSizedInt(bytes, off + 2, intLen);
-    return { count, dataOff: off + 2 + intLen };
+
+    if (st.badRef) notes.damage.push(fmt(st.badRef) + (st.badRef === 1 ? ' reference names an object' : ' references name objects') + ' past the ' + fmt(count) + ' of its offset table');
+    if (st.unknown) notes.damage.push(fmt(st.unknown) + (st.unknown === 1 ? ' object is' : ' objects are') + ' of no known type');
+    if (st.lying) notes.damage.push(fmt(st.lying) + (st.lying === 1 ? ' object declares' : ' objects declare') + ' more items than the bytes hold, and ' + (st.lying === 1 ? 'was' : 'were') + ' read as far as the bytes go (' + st.lyingFirst + ')');
+    if (st.badOffset) notes.damage.push(fmt(st.badOffset) + (st.badOffset === 1 ? ' reference names an object' : ' references name objects') + ' outside the bytes that hold objects');
+    if (st.short) notes.damage.push(fmt(st.short) + (st.short === 1 ? ' object runs' : ' objects run') + ' past the bytes that hold objects');
+    if (st.overlap) notes.damage.push('its objects overlap: reading them came to ' + fmt(st.readMax) + ' items (twice the file and ' + fmt(PARSER_LIMITS.PLIST_REPEAT_NODES) + ' more), and ' + fmt(st.overlap) + ' were not read');
+    if (st.deep) notes.limits.push(fmt(st.deep) + (st.deep === 1 ? ' object nested' : ' objects nested') + ' deeper than ' + MAX_DEPTH + ' levels ' + (st.deep === 1 ? 'was' : 'were') + ' not read');
+    if (st.repCut) {
+      const cap = st.repCutBy === 'nodes'
+        ? fmt(st.repNodesMax) + ' nodes'
+        : fmt(st.repCharsMax) + ' characters of text';
+      notes.limits.push('an object named again by reference is listed again each time, until the repeats add ' + cap + '; ' + fmt(st.repCut) + ' more ' + (st.repCut === 1 ? 'reference was' : 'references were') + ' not listed');
+    }
+    return root;
   }
 
-  /** Read an integer of 1/2/4/8 bytes (big-endian) */
+  // Bytes as Latin-1 text, in pieces (a spread of a long run would pass
+  // more arguments than the engine takes).
+  static _latin1(bytes, start, end) {
+    if (end - start <= 8192) return String.fromCharCode.apply(null, bytes.subarray(start, end));
+    const parts = [];
+    for (let i = start; i < end; i += 8192) {
+      parts.push(String.fromCharCode.apply(null, bytes.subarray(i, Math.min(end, i + 8192))));
+    }
+    return parts.join('');
+  }
+
+  // An unsigned big-endian integer of 1 to 8 bytes, as Apple's reader and
+  // Python's plistlib read object references and offsets of any of those
+  // widths (3, 5, 6 and 7 too). Past 2^53 it is a Number close to it,
+  // which is past any table or file. 0 for other widths, or past the end.
   _readSizedInt(bytes, off, size) {
-    if (off + size > bytes.length) return 0;
-    if (size === 1) return bytes[off];
-    if (size === 2) return (bytes[off] << 8) | bytes[off + 1];
-    if (size === 4) return ((bytes[off] << 24) | (bytes[off + 1] << 16) | (bytes[off + 2] << 8) | bytes[off + 3]) >>> 0;
-    if (size === 8) {
-      // JS doesn't do 64-bit ints natively; use Number (safe up to 2^53)
-      const hi = ((bytes[off] << 24) | (bytes[off + 1] << 16) | (bytes[off + 2] << 8) | bytes[off + 3]) >>> 0;
-      const lo = ((bytes[off + 4] << 24) | (bytes[off + 5] << 16) | (bytes[off + 6] << 8) | bytes[off + 7]) >>> 0;
-      return hi * 0x100000000 + lo;
-    }
-    return 0;
+    if (!(size >= 1 && size <= 8) || off + size > bytes.length) return 0;
+    let v = 0;
+    for (let i = 0; i < size; i++) v = v * 256 + bytes[off + i];
+    return v;
   }
 
   /** Convert bytes to base64 */
@@ -343,42 +499,113 @@ class PlistRenderer {
   //  Plist → Text serialiser (for YARA scanning / raw text)
   // ══════════════════════════════════════════════════════════════════════════
 
-  /** Convert parsed plist value to readable text */
+  /**
+   * The parsed plist as readable text (the binary plist's text view). It
+   * counts what it writes and stops at `PLIST_TEXT_CHARS`, with a last
+   * line that says so.
+   */
+  // The stubs the binary reader places where an object is not read: one
+  // shared node per kind (a file with a million bad references holds a
+  // million references to one node, not a million strings). `_stub`:
+  // not text of the file, so not scanned.
+  static STUB = Object.freeze({
+    badRef: Object.freeze({ _type: 'string', _value: '(invalid ref)', _stub: true }),
+    badOffset: Object.freeze({ _type: 'string', _value: '(invalid offset)', _stub: true }),
+    circular: Object.freeze({ _type: 'string', _value: '(circular ref)', _stub: true }),
+    deep: Object.freeze({ _type: 'string', _value: '(depth limit reached)', _stub: true }),
+    again: Object.freeze({ _type: 'string', _value: '(named again: not listed)', _stub: true }),
+    notRead: Object.freeze({ _type: 'string', _value: '(not read)', _stub: true }),
+    cutShort: Object.freeze({ _type: 'string', _value: '(cut short)', _stub: true }),
+    unknown: Object.freeze({ _type: 'string', _value: '(unknown type)', _stub: true }),
+  });
+
+  // The stub placed for `node` where the repeat budgets are spent: it
+  // writes as STUB.again does, and keeps the object (`_of`) for what the
+  // analyser looks up by name. `_of` is not enumerable, so nothing that
+  // copies or walks the tree by its keys follows it.
+  static _again(node) {
+    const stub = { _type: 'string', _value: PlistRenderer.STUB.again._value, _stub: true };
+    Object.defineProperty(stub, '_of', { value: node });
+    return Object.freeze(stub);
+  }
+
+  // A dict's key as the tree writes it: a string as it is, data as its
+  // preview, a container as '(unknown)'.
+  static _keyText(k) {
+    return k._type === 'dict' || k._type === 'array' ? '(unknown)' : PlistRenderer._leafText(k);
+  }
+
+  // The text a value that is not a container writes in the text view: a
+  // string as it is, data as a preview of its Base64 (80 characters) and
+  // its size. A dict's key that is not a string is written the same way.
+  static _leafText(node) {
+    if (!node) return '(null)';
+    switch (node._type) {
+      case 'data': {
+        const v = String(node._value);
+        return '<data> ' + v.substring(0, 80) + (v.length > 80 ? '…' : '') + (node._byteLength ? ' (' + node._byteLength + ' bytes)' : '');
+      }
+      case 'boolean': return node._value ? 'true' : 'false';
+      case 'uid': return 'UID(' + node._value + ')';
+      case 'null': return '(null)';
+      case 'date':
+      case 'integer':
+      case 'real': return String(node._value);
+      default: return String(node._value || '');
+    }
+  }
+
   _toText(node, indent) {
-    indent = indent || 0;
+    const w = { lines: [], chars: 0, max: PARSER_LIMITS.PLIST_TEXT_CHARS, cut: false };
+    this._writeText(node, indent || 0, null, w);
+    if (w.cut) w.lines.push('… (the text stops here: at most ' + w.max.toLocaleString('en-US') + ' characters of a property list are written)');
+    return w.lines.join('\n');
+  }
+
+  // Writes `node` as lines at `indent`. `head`, when given, starts the
+  // first line in place of the indentation (a dict entry's "key = "), and
+  // that line's own leading blanks are dropped.
+  _writeText(node, indent, head, w) {
+    if (w.cut) return;
     const pad = '  '.repeat(indent);
-    if (!node) return pad + '(null)';
+    const line = (s) => {
+      if (w.cut) return false;
+      if (w.chars + s.length + 1 > w.max) {
+        const room = w.max - w.chars - 1;
+        if (room > 0) w.lines.push(s.slice(0, room));
+        w.chars = w.max;
+        w.cut = true;
+        return false;
+      }
+      w.lines.push(s);
+      w.chars += s.length + 1;
+      return true;
+    };
+    const first = (content) => line(head !== null ? head + String(content).trimStart() : pad + content);
+    if (!node) { first('(null)'); return; }
 
     switch (node._type) {
       case 'dict': {
-        if (!node._entries || node._entries.length === 0) return pad + '{}';
-        const lines = [pad + '{'];
+        if (!node._entries || node._entries.length === 0) { first('{}'); return; }
+        if (!first('{')) return;
         for (const { key, value } of node._entries) {
-          lines.push(pad + '  ' + key + ' = ' + this._toText(value, indent + 1).trimStart());
+          this._writeText(value, indent + 1, pad + '  ' + key + ' = ', w);
+          if (w.cut) return;
         }
-        lines.push(pad + '}');
-        return lines.join('\n');
+        line(pad + '}');
+        return;
       }
       case 'array': {
-        if (!node._items || node._items.length === 0) return pad + '[]';
-        const lines = [pad + '['];
+        if (!node._items || node._items.length === 0) { first('[]'); return; }
+        if (!first('[')) return;
         for (const item of node._items) {
-          lines.push(this._toText(item, indent + 1));
+          this._writeText(item, indent + 1, null, w);
+          if (w.cut) return;
         }
-        lines.push(pad + ']');
-        return lines.join('\n');
+        line(pad + ']');
+        return;
       }
-      case 'data': {
-        const preview = String(node._value).substring(0, 80);
-        return pad + '<data> ' + preview + (node._value.length > 80 ? '…' : '') + (node._byteLength ? ' (' + node._byteLength + ' bytes)' : '');
-      }
-      case 'date': return pad + String(node._value);
-      case 'boolean': return pad + (node._value ? 'true' : 'false');
-      case 'integer':
-      case 'real': return pad + String(node._value);
-      case 'uid': return pad + 'UID(' + node._value + ')';
-      case 'null': return pad + '(null)';
-      default: return pad + String(node._value || '');
+      default: first(PlistRenderer._leafText(node));
     }
   }
 
@@ -389,7 +616,7 @@ class PlistRenderer {
   /** Determine the purpose/type of a plist based on keys and filename */
   _classify(root, fileName) {
     if (!root || root._type !== 'dict') return { type: 'generic', label: 'Property List' };
-    const keys = new Set(root._entries.map(e => e.key));
+    const keys = new Set(root._entries.map(e => PlistRenderer._entryKey(e)));
     const fn = (fileName || '').toLowerCase();
 
     // LaunchAgent / LaunchDaemon
@@ -438,10 +665,91 @@ class PlistRenderer {
   //  Get value from parsed plist by key path
   // ══════════════════════════════════════════════════════════════════════════
 
-  _getValue(root, key) {
+  // ── What the analyser reads by name ────────────────────────────────
+  // The analyser, and the view's warnings and card, read what they rate
+  // by name (the launch keys, the environment, the program and its
+  // arguments, the URL schemes) from the objects themselves: an object
+  // named again past the repeat budgets is a stub that keeps it (`_of`,
+  // see _parseBinaryPlist), and these read through it. Read that way, a
+  // value can hold more than the file (an array that names one long
+  // string a million times, a list of dicts that each name one large
+  // dict), so a reading is bounded apart from the tree: `look`
+  // (_look(key), PLIST_LOOKUP_UNITS) is charged 1 for each item or entry
+  // read and a string's length for each one joined; past it the reading
+  // stops and `look.cut` is set. Each key looked up has a bound of its
+  // own (ProgramArguments, EnvironmentVariables, WatchPaths,
+  // CFBundleURLTypes with the schemes read inside it), so one key that
+  // names a large object many times cannot leave another unread; the
+  // analyser and the view's warnings take the same keys, so they agree.
+  // A lookup in the top dict is not charged: it reads the top dict's own
+  // entries, and a fixed number of lookups are made.
+  static _lookCutText(key) {
+    return key + ' is read up to ' + PARSER_LIMITS.PLIST_LOOKUP_UNITS.toLocaleString('en-US')
+      + ' items and characters, through objects named again; the rest was not read';
+  }
+  static _look(key) { return { key, left: PARSER_LIMITS.PLIST_LOOKUP_UNITS, cut: false }; }
+  // A value written into the metadata is cut as the tree cuts a string
+  // value, at 500 characters, and its length said: the sidebar lays the
+  // metadata out in a table, and megabytes of unbroken text there hold
+  // the page. What is rated is read from the objects, not from this.
+  static _metaValue(v) {
+    const s = String(v);
+    return s.length > 500 ? s.substring(0, 500) + '… (' + s.length.toLocaleString('en-US') + ' characters)' : s;
+  }
+  static _spend(look, n) {
+    if (!look) return true;
+    if (look.left < n) { look.left = 0; look.cut = true; return false; }
+    look.left -= n;
+    return true;
+  }
+  // The object a node stands for: itself, or the one a stub keeps.
+  static _obj(node) { return node && node._of ? node._of : node; }
+  // An entry's key, read from its object when the tree holds a stub.
+  static _entryKey(e) { return e._keyOf ? PlistRenderer._keyText(e._keyOf) : e.key; }
+  // A dict's entries ({ key, value }: the key's text, the value's
+  // object), at most `max`.
+  static _entries(dict, look, max) {
+    const out = [];
+    dict = PlistRenderer._obj(dict);
+    if (!dict || dict._type !== 'dict') return out;
+    const n = Math.min(dict._entries.length, max === undefined ? Infinity : max);
+    for (let i = 0; i < n; i++) {
+      if (!PlistRenderer._spend(look, 1)) break;
+      const e = dict._entries[i];
+      out.push({ key: PlistRenderer._entryKey(e), value: PlistRenderer._obj(e.value) });
+    }
+    return out;
+  }
+  // An array's items, each the object it names.
+  static _items(arr, look) {
+    const out = [];
+    arr = PlistRenderer._obj(arr);
+    if (!arr || arr._type !== 'array') return out;
+    for (const item of arr._items) {
+      if (!PlistRenderer._spend(look, 1)) break;
+      out.push(PlistRenderer._obj(item));
+    }
+    return out;
+  }
+  // An array's items' values (`_value`, '' for none) joined by `sep`.
+  static _joined(arr, sep, look) {
+    const parts = [];
+    for (const item of PlistRenderer._items(arr, look)) {
+      const t = String(item._value || '');
+      if (!PlistRenderer._spend(look, t.length)) break;
+      parts.push(t);
+    }
+    return parts.join(sep);
+  }
+
+  // The value of `key` in a dict, read from the objects (see above);
+  // `look` charged for the entries read when given.
+  _getValue(root, key, look) {
+    root = PlistRenderer._obj(root);
     if (!root || root._type !== 'dict') return undefined;
     for (const entry of root._entries) {
-      if (entry.key === key) return entry.value;
+      if (look && !PlistRenderer._spend(look, 1)) return undefined;
+      if (PlistRenderer._entryKey(entry) === key) return PlistRenderer._obj(entry.value);
     }
     return undefined;
   }
@@ -463,10 +771,10 @@ class PlistRenderer {
     if (!node) return;
     depth = depth | 0;
     if (depth > PARSER_LIMITS.MAX_DEPTH) return;
-    if (node._type === 'string' && node._value) out.push(node._value);
+    if (node._type === 'string' && node._value && !node._stub) out.push(node._value);
     if (node._type === 'dict') {
       for (const e of (node._entries || [])) {
-        out.push(e.key);
+        if (!e._keyStub) out.push(e.key);
         this._collectStrings(e.value, out, depth + 1);
       }
     }
@@ -482,7 +790,7 @@ class PlistRenderer {
     if (depth > PARSER_LIMITS.MAX_DEPTH) return;
     if (node._type === 'dict') {
       for (const e of (node._entries || [])) {
-        out.add(e.key);
+        out.add(PlistRenderer._entryKey(e));
         this._collectKeys(e.value, out, depth + 1);
       }
     }
@@ -505,10 +813,11 @@ class PlistRenderer {
     let root = null;
     let xmlSource = '';
     let parseError = null;
+    const notes = { limits: [], damage: [] };
 
     try {
       if (format.type === 'binary') {
-        root = this._parseBinaryPlist(bytes);
+        root = this._parseBinaryPlist(bytes, notes);
       } else if (format.type === 'xml') {
         const encoding = format.encoding || 'utf-8';
         xmlSource = new TextDecoder(encoding, { fatal: false }).decode(bytes);
@@ -574,6 +883,8 @@ class PlistRenderer {
     // ── Security warnings ────────────────────────────────────────────────
     if (root) {
       const warnings = this._generateWarnings(root, fileName);
+      for (const d of notes.damage) warnings.push({ sev: 'medium', label: 'Damaged: ' + d });
+      for (const l of notes.limits) warnings.push({ sev: 'info', label: 'Read only in part: ' + l });
       if (warnings.length > 0) {
         const warnDiv = document.createElement('div');
         warnDiv.className = 'zip-warnings';
@@ -621,6 +932,9 @@ class PlistRenderer {
         tbl.appendChild(tr);
       };
 
+      // What the card reads by name, each key within a bound of its own.
+      const looks = [];
+      const look = (key) => { const l = PlistRenderer._look(key); looks.push(l); return l; };
       const label = this._getStringValue(root, 'Label');
       addRow('Label', label || '(not set)', label && label.startsWith('.') ? '#f44' : null);
 
@@ -630,7 +944,7 @@ class PlistRenderer {
         addRow('Program', program, /\/tmp\/|\/var\/tmp\/|\/Users\/Shared\//.test(program) ? '#f44' : null);
       }
       if (progArgs && progArgs._type === 'array') {
-        const argStrings = progArgs._items.map(i => i._value || '').join(' ');
+        const argStrings = PlistRenderer._joined(progArgs, ' ', look('ProgramArguments'));
         addRow('ProgramArguments', argStrings, /\/bin\/(?:ba)?sh|curl|wget|osascript|python/.test(argStrings) ? 'var(--risk-high)' : null);
       }
 
@@ -645,16 +959,24 @@ class PlistRenderer {
 
       const watchPaths = this._getValue(root, 'WatchPaths');
       if (watchPaths && watchPaths._type === 'array') {
-        addRow('WatchPaths', watchPaths._items.map(i => i._value || '').join(', '));
+        addRow('WatchPaths', PlistRenderer._joined(watchPaths, ', ', look('WatchPaths')));
       }
 
+      // The environment, up to ENV_LISTED rows; a row says how many more
+      // there are (the tree view below lists them too).
       const envVars = this._getValue(root, 'EnvironmentVariables');
       if (envVars && envVars._type === 'dict') {
-        for (const e of envVars._entries) {
+        const max = PlistRenderer.ENV_LISTED;
+        const total = envVars._entries.length;
+        for (const e of PlistRenderer._entries(envVars, look('EnvironmentVariables'), max)) {
           const isDyld = e.key.startsWith('DYLD_');
-          addRow('Env: ' + e.key, e.value._value || '', isDyld ? '#f44' : null);
+          addRow('Env: ' + PlistRenderer._cutKey(e.key), e.value._value || '', isDyld ? '#f44' : null);
+        }
+        if (total > max) {
+          addRow('Env', `… ${(total - max).toLocaleString('en-US')} more not shown (the card shows ${max.toLocaleString('en-US')}; the tree below has them)`);
         }
       }
+      for (const l of looks) if (l.cut) addRow('Read', PlistRenderer._lookCutText(l.key));
 
       card.appendChild(tbl);
       wrap.appendChild(card);
@@ -669,7 +991,9 @@ class PlistRenderer {
 
       const treeWrap = document.createElement('div');
       treeWrap.className = 'plist-tree';
-      treeWrap.appendChild(this._renderNode(root, null, 0, true));
+      // The tree view shows at most MAX_TEXT_LINES_SMALL nodes; the rest
+      // are counted on the row where it stops.
+      treeWrap.appendChild(this._renderNode(root, null, 0, true, { left: RENDER_LIMITS.MAX_TEXT_LINES_SMALL }));
       wrap.appendChild(treeWrap);
     }
 
@@ -743,7 +1067,16 @@ class PlistRenderer {
   //  Tree view node renderer
   // ══════════════════════════════════════════════════════════════════════════
 
-  _renderNode(node, keyName, depth, open) {
+  // The view lists a launch agent's environment (the card's rows, the
+  // warnings about DYLD_ variables) up to this many, with a line for the
+  // rest: each is a row the page lays out, on top of the tree's 10,000.
+  static ENV_LISTED = 1_000;
+
+  // A key in the tree is cut as a string value is, at 500 characters.
+  static _cutKey(k) { return k.length > 500 ? k.substring(0, 500) + '…' : k; }
+
+  _renderNode(node, keyName, depth, open, budget) {
+    if (budget) budget.left--;
     if (!node) {
       const sp = document.createElement('span');
       sp.textContent = '(null)';
@@ -770,7 +1103,7 @@ class PlistRenderer {
       if (keyName !== null) {
         const kSpan = document.createElement('span');
         kSpan.className = 'plist-key' + (isSuspiciousKey ? ' plist-key-suspicious' : '') + (isIdentityKey ? ' plist-key-identity' : '');
-        kSpan.textContent = keyName;
+        kSpan.textContent = PlistRenderer._cutKey(keyName);
         sum.appendChild(kSpan);
         sum.appendChild(document.createTextNode(' '));
       }
@@ -785,14 +1118,18 @@ class PlistRenderer {
       const content = document.createElement('div');
       content.className = 'plist-node-content';
 
-      if (node._type === 'dict') {
-        for (const entry of node._entries) {
-          content.appendChild(this._renderNode(entry.value, entry.key, depth + 1, depth < 1));
+      const kids = node._type === 'dict' ? node._entries : node._items;
+      for (let idx = 0; idx < kids.length; idx++) {
+        if (budget && budget.left <= 0) {
+          const more = document.createElement('div');
+          more.className = 'plist-leaf';
+          more.style.paddingLeft = ((depth + 1) * 18) + 'px';
+          more.textContent = '… ' + (kids.length - idx).toLocaleString('en-US') + ' more not shown (the tree view shows ' + RENDER_LIMITS.MAX_TEXT_LINES_SMALL.toLocaleString('en-US') + ' nodes)';
+          content.appendChild(more);
+          break;
         }
-      } else {
-        node._items.forEach((item, idx) => {
-          content.appendChild(this._renderNode(item, '[' + idx + ']', depth + 1, depth < 1));
-        });
+        if (node._type === 'dict') content.appendChild(this._renderNode(kids[idx].value, kids[idx].key, depth + 1, depth < 1, budget));
+        else content.appendChild(this._renderNode(kids[idx], '[' + idx + ']', depth + 1, depth < 1, budget));
       }
 
       det.appendChild(content);
@@ -807,7 +1144,7 @@ class PlistRenderer {
     if (keyName !== null) {
       const kSpan = document.createElement('span');
       kSpan.className = 'plist-key' + (isSuspiciousKey ? ' plist-key-suspicious' : '') + (isIdentityKey ? ' plist-key-identity' : '');
-      kSpan.textContent = keyName;
+      kSpan.textContent = PlistRenderer._cutKey(keyName);
       row.appendChild(kSpan);
       row.appendChild(document.createTextNode(' '));
     }
@@ -862,6 +1199,8 @@ class PlistRenderer {
     this._collectStrings(root, allStrings);
     const allText = allStrings.join('\n');
 
+    const looks = [];
+    const look = (key) => { const l = PlistRenderer._look(key); looks.push(l); return l; };
     const label = this._getStringValue(root, 'Label');
     const runAtLoad = this._getValue(root, 'RunAtLoad');
     const progArgs = this._getValue(root, 'ProgramArguments');
@@ -877,7 +1216,7 @@ class PlistRenderer {
 
     // RunAtLoad + shell execution
     if (runAtLoad && runAtLoad._value === true) {
-      const argText = progArgs && progArgs._type === 'array' ? progArgs._items.map(i => String(i._value || '')).join(' ') : '';
+      const argText = progArgs && progArgs._type === 'array' ? PlistRenderer._joined(progArgs, ' ', look('ProgramArguments')) : '';
       const execTarget = program || argText;
       if (/\/bin\/(?:ba)?sh\b/.test(execTarget)) {
         warnings.push({ sev: 'critical', label: 'RunAtLoad with shell execution — launches shell on every login/boot' });
@@ -900,16 +1239,26 @@ class PlistRenderer {
       warnings.push({ sev: 'medium', label: 'Short StartInterval (' + interval._value + 's) — may indicate C2 beacon interval' });
     }
 
-    // Environment variable injection
+    // Environment variable injection: a warning once for each key
+    // however many entries name it, those for other DYLD_ keys up to
+    // ENV_LISTED, then one that says how many more there are.
     if (envVars && envVars._type === 'dict') {
-      for (const e of envVars._entries) {
+      const max = PlistRenderer.ENV_LISTED;
+      const seen = new Set();
+      let listed = 0, more = 0;
+      for (const e of PlistRenderer._entries(envVars, look('EnvironmentVariables'))) {
+        if (!e.key.startsWith('DYLD_') || seen.has(e.key)) continue;
+        seen.add(e.key);
         if (e.key === 'DYLD_INSERT_LIBRARIES') {
           warnings.push({ sev: 'critical', label: 'DYLD_INSERT_LIBRARIES injection — loads malicious dylib into all processes' });
-        } else if (e.key.startsWith('DYLD_')) {
-          warnings.push({ sev: 'high', label: 'DYLD environment variable: ' + e.key + ' — potential library hijacking' });
-        }
+        } else if (listed++ < max) {
+          warnings.push({ sev: 'high', label: 'DYLD environment variable: ' + PlistRenderer._cutKey(e.key) + ' — potential library hijacking' });
+        } else more++;
       }
+      if (more) warnings.push({ sev: 'high', label: `… ${more.toLocaleString('en-US')} more DYLD environment variables (the list shows ${max.toLocaleString('en-US')})` });
     }
+
+    for (const l of looks) if (l.cut) warnings.push({ sev: 'medium', label: 'Read only in part: ' + PlistRenderer._lookCutText(l.key) });
 
     // Suspicious paths in any string values
     if (/\/tmp\/|\/var\/tmp\/|\/Users\/Shared\//.test(allText)) {
@@ -948,9 +1297,10 @@ class PlistRenderer {
 
     // ── Parse ────────────────────────────────────────────────────────────
     let root = null;
+    const notes = { limits: [], damage: [] };
     try {
       if (format.type === 'binary') {
-        root = this._parseBinaryPlist(bytes);
+        root = this._parseBinaryPlist(bytes, notes);
         findings.metadata.format = 'Binary Property List (bplist' + format.version + ')';
       } else if (format.type === 'xml') {
         const encoding = format.encoding || 'utf-8';
@@ -965,39 +1315,51 @@ class PlistRenderer {
       }
     } catch (e) {
       findings.metadata.format = 'Property List (parse error)';
-      findings.metadata.parseError = e.message;
+      findings.metadata.parseError = PlistRenderer._metaValue(e.message);
       // Its keys (a launch agent's program, its arguments) were not read.
       analysisIncomplete(findings, 'the property list could not be read', e.message, 'medium');
       return findings;
     }
 
+    // Structure that did not read (medium) and caps reached (info).
+    if (notes.damage.length) analysisIncomplete(findings, 'the property list is damaged: part of it was not read', notes.damage.join('; '), 'medium');
+    if (notes.limits.length) analysisIncomplete(findings, 'the property list was read only in part', notes.limits.join('; '), 'info');
+
     if (!root) return findings;
 
     // ── Classification ───────────────────────────────────────────────────
     const classification = this._classify(root, fileName);
+    const meta = PlistRenderer._metaValue;
     findings.metadata.classification = classification.label;
     findings.metadata.topLevelType = root._type;
     if (root._type === 'dict') findings.metadata.keyCount = String(root._entries.length);
 
     // ── Extract identity info ────────────────────────────────────────────
+    // Each value from the file written into the metadata is cut
+    // (_metaValue); the checks below read the values themselves.
     const label = this._getStringValue(root, 'Label');
-    if (label) findings.metadata.label = label;
+    if (label) findings.metadata.label = meta(label);
 
     const bundleId = this._getStringValue(root, 'CFBundleIdentifier');
-    if (bundleId) findings.metadata.bundleIdentifier = bundleId;
+    if (bundleId) findings.metadata.bundleIdentifier = meta(bundleId);
 
     const bundleName = this._getStringValue(root, 'CFBundleName') || this._getStringValue(root, 'CFBundleDisplayName');
-    if (bundleName) findings.metadata.bundleName = bundleName;
+    if (bundleName) findings.metadata.bundleName = meta(bundleName);
 
     const bundleExec = this._getStringValue(root, 'CFBundleExecutable');
-    if (bundleExec) findings.metadata.executable = bundleExec;
+    if (bundleExec) findings.metadata.executable = meta(bundleExec);
 
     const program = this._getStringValue(root, 'Program');
-    if (program) findings.metadata.program = program;
+    if (program) findings.metadata.program = meta(program);
 
+    // What the analysis reads by name, each key within a bound of its own.
+    const looks = [];
+    const look = (key) => { const l = PlistRenderer._look(key); looks.push(l); return l; };
     const progArgs = this._getValue(root, 'ProgramArguments');
+    let argText = '';
     if (progArgs && progArgs._type === 'array') {
-      findings.metadata.programArguments = progArgs._items.map(i => String(i._value || '')).join(' ');
+      argText = PlistRenderer._joined(progArgs, ' ', look('ProgramArguments'));
+      findings.metadata.programArguments = meta(argText);
     }
 
     // ── Collect all strings for scanning ─────────────────────────────────
@@ -1065,7 +1427,7 @@ class PlistRenderer {
       // RunAtLoad + dangerous combo
       const runAtLoad = this._getValue(root, 'RunAtLoad');
       if (runAtLoad && runAtLoad._value === true) {
-        const execTarget = program || (findings.metadata.programArguments || '');
+        const execTarget = program || argText;
         if (/\/bin\/(?:ba)?sh\b/.test(execTarget)) {
           if (!matchedLabels.has('RunAtLoad Shell Execution')) {
             findings.signatureMatches.push({
@@ -1115,20 +1477,21 @@ class PlistRenderer {
 
     // ── DYLD injection check ─────────────────────────────────────────────
     const envVars = this._getValue(root, 'EnvironmentVariables');
+    // Once, however many entries name the key (the first is the sample).
     if (envVars && envVars._type === 'dict') {
-      for (const e of envVars._entries) {
-        if (e.key === 'DYLD_INSERT_LIBRARIES') {
-          findings.signatureMatches.push({
-            label: 'DYLD_INSERT_LIBRARIES Injection',
-            description: 'Injects a dynamic library into all child processes — classic macOS code injection technique',
-            mitre: 'T1574.006',
-            severity: 'critical',
-            count: 1,
-            sample: e.key + '=' + (e.value._value || '').substring(0, 100),
-            highlight: 'DYLD_INSERT_LIBRARIES',
-          });
-          criticalCount++;
-        }
+      const named = PlistRenderer._entries(envVars, look('EnvironmentVariables')).filter(e => e.key === 'DYLD_INSERT_LIBRARIES');
+      if (named.length) {
+        const e = named[0];
+        findings.signatureMatches.push({
+          label: 'DYLD_INSERT_LIBRARIES Injection',
+          description: 'Injects a dynamic library into all child processes — classic macOS code injection technique',
+          mitre: 'T1574.006',
+          severity: 'critical',
+          count: named.length,
+          sample: e.key + '=' + (e.value._value || '').substring(0, 100),
+          highlight: 'DYLD_INSERT_LIBRARIES',
+        });
+        criticalCount++;
       }
     }
 
@@ -1154,11 +1517,15 @@ class PlistRenderer {
     // ── URL scheme detection ─────────────────────────────────────────────
     const urlTypes = this._getValue(root, 'CFBundleURLTypes');
     if (urlTypes && urlTypes._type === 'array') {
-      for (const item of urlTypes._items) {
+      const urlLook = look('CFBundleURLTypes');
+      for (const item of PlistRenderer._items(urlTypes, urlLook)) {
         if (item._type === 'dict') {
-          const schemes = this._getValue(item, 'CFBundleURLSchemes');
+          const schemes = this._getValue(item, 'CFBundleURLSchemes', urlLook);
           if (schemes && schemes._type === 'array') {
-            const schemeNames = schemes._items.map(s => s._value || '').filter(Boolean);
+            const schemeNames = [];
+            for (const s of PlistRenderer._items(schemes, urlLook)) {
+              if (s._value && PlistRenderer._spend(urlLook, String(s._value).length)) schemeNames.push(s._value);
+            }
             if (schemeNames.length) {
               findings.signatureMatches.push({
                 label: 'URL Scheme Registration',
@@ -1173,6 +1540,12 @@ class PlistRenderer {
           }
         }
       }
+    }
+
+    // What was looked up by name and not read: it can be what rates the
+    // file (a program's arguments, the environment).
+    for (const l of looks) {
+      if (l.cut) analysisIncomplete(findings, 'the value of ' + l.key + ' was read only in part', PlistRenderer._lookCutText(l.key), 'medium');
     }
 
     // ── Extract IOCs ─────────────────────────────────────────────────────

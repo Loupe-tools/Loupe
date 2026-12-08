@@ -46,6 +46,7 @@ The threat model, the limits and the CSP. The policy itself (supported versions,
 - [Limits of the contents scan, the report and the tools](security/scan-and-tool-limits.md): The limits of the contents scan, the report, the scratchpad and the MCP server.
 - [Archive and codec limits](security/archive-and-codec-limits.md): The limits on the decompressors and on 7z, RAR 5 and cabinet reading, and how a damaged ZIP is read.
 - [Limits on what is read from programs](security/program-reader-limits.md): The limits on Java classes, .NET metadata, Python code, compiled AutoIt scripts, Go build info and the files an executable carries.
+- [Limits of the readers on the page's thread](security/page-thread-reader-limits.md): The counts that bound the `.ppt`, binary property list, e-mail and `.reg` readers, which no timer can stop.
 - [Script evaluator limits](security/script-evaluator-limits.md): The budgets of the VBScript / VBA, JScript, PowerShell and cmd.exe evaluators.
 - [Full Content-Security-Policy](security/content-security-policy.md): Every directive of the page's CSP and what it is for.
 - [Security design decisions](security/security-design-decisions.md): The decisions behind Loupe's security posture, each with its rationale.
@@ -58,7 +59,7 @@ Building, testing and the contracts the code keeps. Start page: [CONTRIBUTING.md
 - [Building from source](dev/building-from-source.md): The commands, how the page is assembled, why the build is reproducible, and what CI, a release and the Wiki tab run.
 - [Gates and build steps](dev/gates.md): The 31 steps of `python make.py`, what each one checks, and how to run one alone.
 - [Testing](dev/testing.md): The test layers, what each proves, how to run it, and how recorded files are re-recorded.
-- [Architecture & signal chain](dev/architecture.md): How a file travels from drop to sidebar, the UI design system, the render-epoch contract, drill-down and the sandbox helper.
+- [Architecture & signal chain](dev/architecture.md): The parts of Loupe on one map, how a file travels from drop to sidebar, the UI design system, the render-epoch contract, drill-down and the sandbox helper.
 - [Workspace and scratchpad](dev/workspace-and-scratchpad.md): The list of open files and the rules of loads, merges and hidden views; how the scratchpad is built and the rules its steps keep.
 - [The contents scan](dev/contents-scan.md): How a container lists its files, how each is analysed in the background, and the rules a new container keeps.
 - [The report and the Summary](dev/report-and-summary.md): `LoupeReport`: one tree per analysed file, the shape of a node, the rules it keeps, and the Markdown Summary written from it.

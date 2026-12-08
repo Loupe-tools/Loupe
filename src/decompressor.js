@@ -9,6 +9,11 @@
 //                                              (with a cap: inflateBounded)
 //   • inflateBounded(bytes, offset, format, cap) → sync pako, at most cap
 //                                              bytes out, null past it
+//   • inflateHead(bytes, offset, format, n)  → sync, in JS, the first n
+//                                              bytes out and no more
+//   • inflateCapped(bytes, offset, format, cap, stop) → sync pako, one call
+//                                              as inflateSync, stopped past
+//                                              cap or when stop() says so
 //   • inflate(bytes, format)                 → async wrapper around tryDecompress
 //   • inflateSync(bytes, format)             → NEW sync pako-only path for
 //                                              renderers that run inside
@@ -169,6 +174,302 @@ const Decompressor = {
     let pos = 0;
     for (const c of chunks) { data.set(c, pos); pos += c.length; }
     return cut ? { data, cut: true } : { data };
+  },
+
+  // Inflate `bytes` (from `offset`) as inflateSync does, pako's one call
+  // over all of the input, so it reads what inflateSync reads: a stream
+  // that ends and is followed by a byte other than 0 is read on into the
+  // next one, a stream cut short gives nothing. Two stops are looked at
+  // each time pako hands over a chunk of output (64 KiB, and the last
+  // one): the output passes `cap` ({ over: true }), or `stop()` is true
+  // ({ stopped: true }). { data } where inflateSync gives data; null
+  // where it gives null (an error, a stream cut short, no output) or
+  // without pako. Feeding pako its input a piece at a time would not do:
+  // a second stream that starts in a later piece then reads as an error.
+  inflateCapped(bytes, offset, format, cap, stop) {
+    if (!Decompressor._hasPako) return null;
+    const src = offset ? bytes.subarray(offset) : bytes;
+    if (!src.length) return null;
+    let inf;
+    try { inf = new pako.Inflate(format === 'deflate-raw' ? { raw: true } : undefined); } catch (_) { return null; }
+    const STOP = {};
+    const chunks = [];
+    let n = 0, why = '', ended = false, status = null;
+    inf.onData = (c) => {
+      n += c.length;
+      if (n > cap) { why = 'over'; throw STOP; }
+      if (stop && stop()) { why = 'stopped'; throw STOP; }
+      chunks.push(c);
+    };
+    inf.onEnd = (st) => { ended = true; status = st; };
+    try { inf.push(src); } catch (e) { if (e !== STOP) return null; }
+    if (why === 'over') return { over: true, data: null };
+    if (why) return { stopped: true, data: null };
+    if (!ended || status !== 0 || inf.err || !n) return null;
+    // One array of its own, as pako.inflate gives (a chunk is a view of
+    // pako's 64 KiB buffer).
+    const data = new Uint8Array(n);
+    let pos = 0;
+    for (const c of chunks) { data.set(c, pos); pos += c.length; }
+    return { data };
+  },
+
+  // The first `n` bytes (n <= 64) that a zlib ('zlib') or raw deflate
+  // ('deflate-raw') stream in `bytes` (from `offset`) gives, or null when
+  // it gives fewer: it ends, fails, or its input runs out first. Decoded
+  // here, without pako, and no further than those bytes need: a caller
+  // looks at what a stream holds (its magic) before it pays for the
+  // rest, and a look costs a microsecond or two and allocates nothing
+  // but its output (a pako decoder costs several times that to set up).
+  // It fails where zlib (pako) fails before giving `n` bytes: a bad
+  // header, a reserved block type, stored lengths that do not match,
+  // code sets that are over-subscribed or incomplete (a single code of
+  // one bit excepted), a missing end-of-block code, a code or distance
+  // that is not defined, a distance before the start, a wrong check
+  // (Adler-32; CRC-32 and length).
+  // As pako, 'zlib' takes a gzip stream too, and a stream that ends is
+  // followed into the next one when a byte other than 0 follows it.
+  inflateHead(bytes, offset, format, n) {
+    const T = Decompressor._headTables || (Decompressor._headTables = Decompressor._makeHeadTables());
+    const zlib = format === 'zlib';
+    if (!zlib && format !== 'deflate-raw') return null;
+    const end = bytes.length;
+    const out = new Uint8Array(n);
+    let pos = offset, buf = 0, cnt = 0, have = 0;
+    // `bits(k)` (k <= 13): the next k bits, low bit first; -1 once the
+    // input runs out.
+    const bits = (k) => {
+      while (cnt < k) {
+        if (pos >= end) return -1;
+        buf |= bytes[pos++] << cnt;
+        cnt += 8;
+      }
+      const v = buf & ((1 << k) - 1);
+      buf >>>= k; cnt -= k;
+      return v;
+    };
+    // A symbol of the canonical code `h`, its bits read one at a time
+    // (the code's first bit first) from the bit buffer, a byte loaded as
+    // needed (puff's decode); -1 at the end of input, -2 for a code the
+    // set does not define.
+    const decode = (h) => {
+      const count = h.count;
+      let code = 0, first = 0, index = 0, len = 1, b = buf, left = cnt;
+      for (;;) {
+        while (left-- > 0) {
+          code |= b & 1; b >>>= 1;
+          const c = count[len];
+          if (code - c < first) { buf = b; cnt = left; return h.symbol[index + (code - first)]; }
+          index += c; first += c;
+          first <<= 1; code <<= 1;
+          if (++len > 15) return -2;
+        }
+        if (pos >= end) return -1;
+        b = bytes[pos++]; left = 8;
+      }
+    };
+    let start = 0; // where this zlib stream's output starts (its window)
+    for (;;) {
+      // A zlib header, or a gzip one (pako takes either).
+      let gz = false;
+      if (zlib) {
+        if (pos + 2 > end) return null;
+        if (bytes[pos] === 0x1F && bytes[pos + 1] === 0x8B) {
+          gz = true;
+          if (pos + 10 > end) return null;
+          const flg = bytes[pos + 3];
+          if (bytes[pos + 2] !== 8 || (flg & 0xE0)) return null;
+          let p = pos + 10;
+          if (flg & 4) {
+            if (p + 2 > end) return null;
+            p += 2 + (bytes[p] | (bytes[p + 1] << 8));
+          }
+          for (const f of [8, 16]) {
+            if (!(flg & f)) continue;
+            while (p < end && bytes[p] !== 0) p++;
+            p++;
+          }
+          if (p > end) return null;
+          if (flg & 2) {
+            if (p + 2 > end) return null;
+            if ((Decompressor._headCrc(T, bytes, pos, p) & 0xFFFF) !== (bytes[p] | (bytes[p + 1] << 8))) return null;
+            p += 2;
+          }
+          pos = p;
+        } else {
+          const cmf = bytes[pos], flg = bytes[pos + 1];
+          pos += 2;
+          if (((cmf << 8) | flg) % 31 || (cmf & 0x0F) !== 8 || (cmf >> 4) > 7 || (flg & 0x20)) return null;
+        }
+      }
+      start = have;
+      let last = 0;
+      while (!last) {
+        last = bits(1);
+        const type = bits(2);
+        if (last < 0 || type < 0 || type === 3) return null;
+        if (type === 0) {
+          buf = 0; cnt = 0;
+          if (pos + 4 > end) return null;
+          const len = bytes[pos] | (bytes[pos + 1] << 8);
+          if ((len ^ 0xFFFF) !== (bytes[pos + 2] | (bytes[pos + 3] << 8))) return null;
+          pos += 4;
+          const take = Math.min(len, n - have);
+          if (pos + take > end) return null;
+          for (let i = 0; i < take; i++) out[have++] = bytes[pos + i];
+          if (have >= n) return out;
+          pos += len;
+          if (pos > end) return null;
+          continue;
+        }
+        let lencode = T.fixedLen, distcode = T.fixedDist;
+        if (type === 2) {
+          const nlen = bits(5) + 257, ndist = bits(5) + 1, ncode = bits(4) + 4;
+          if (nlen < 257 || ndist < 1 || ncode < 4) return null;
+          if (nlen > 286 || ndist > 30) return null;
+          const L = T.lengths;
+          L.fill(0, 0, 19);
+          for (let i = 0; i < ncode; i++) {
+            const v = bits(3);
+            if (v < 0) return null;
+            L[T.ORDER[i]] = v;
+          }
+          // The code-length code: complete, or no code at all (which zlib
+          // takes, and then fails on as a missing end-of-block code).
+          if (Decompressor._headCode(T, T.codecode, L, 0, 19) !== 0) return null;
+          let i = 0;
+          while (i < nlen + ndist) {
+            const sym = decode(T.codecode);
+            if (sym < 0) return null;
+            if (sym < 16) { L[i++] = sym; continue; }
+            let len = 0, rep;
+            if (sym === 16) {
+              if (i === 0) return null;
+              len = L[i - 1];
+              rep = bits(2); if (rep < 0) return null; rep += 3;
+            } else if (sym === 17) { rep = bits(3); if (rep < 0) return null; rep += 3; }
+            else { rep = bits(7); if (rep < 0) return null; rep += 11; }
+            if (i + rep > nlen + ndist) return null;
+            while (rep--) L[i++] = len;
+          }
+          if (L[256] === 0) return null;
+          // A set that is incomplete is refused unless it is one code of
+          // one bit (zlib's rule); a set with no distance code at all is
+          // taken, and fails if a distance is ever read.
+          const lr = Decompressor._headCode(T, T.lencode, L, 0, nlen);
+          if (lr < 0 || (lr > 0 && !Decompressor._headOneBit(T.lencode))) return null;
+          const dr = Decompressor._headCode(T, T.distcode, L, nlen, ndist);
+          if (dr < 0 || (dr > 0 && !Decompressor._headOneBit(T.distcode))) return null;
+          lencode = T.lencode; distcode = T.distcode;
+        }
+        for (;;) {
+          const sym = decode(lencode);
+          if (sym < 0) return null;
+          if (sym < 256) {
+            out[have++] = sym;
+            if (have >= n) return out;
+            continue;
+          }
+          if (sym === 256) break;
+          if (sym > 285) return null;
+          const li = sym - 257;
+          const le = bits(T.LEXT[li]);
+          if (le < 0) return null;
+          const len = T.LBASE[li] + le;
+          const ds = decode(distcode);
+          if (ds < 0 || ds > 29) return null;
+          const de = bits(T.DEXT[ds]);
+          if (de < 0) return null;
+          const dist = T.DBASE[ds] + de;
+          if (dist > have - start) return null;
+          for (let k = 0; k < len; k++) {
+            out[have] = out[have - dist];
+            if (++have >= n) return out;
+          }
+        }
+      }
+      if (!zlib) return null;
+      // The check after the last block: zlib's Adler-32 of the stream's
+      // output, gzip's CRC-32 and length.
+      buf = 0; cnt = 0;
+      const u32 = (p, le) => (le ? (bytes[p] | (bytes[p + 1] << 8) | (bytes[p + 2] << 16) | (bytes[p + 3] << 24))
+        : ((bytes[p] << 24) | (bytes[p + 1] << 16) | (bytes[p + 2] << 8) | bytes[p + 3])) >>> 0;
+      if (gz) {
+        if (pos + 8 > end) return null;
+        if (Decompressor._headCrc(T, out, start, have) !== u32(pos, true) || u32(pos + 4, true) !== have - start) return null;
+        pos += 8;
+      } else {
+        if (pos + 4 > end) return null;
+        let s1 = 1, s2 = 0;
+        for (let i = start; i < have; i++) { s1 += out[i]; s2 += s1; }
+        if (((((s2 % 65521) << 16) | (s1 % 65521)) >>> 0) !== u32(pos, false)) return null;
+        pos += 4;
+      }
+      // Another stream follows when the next byte is not 0 (pako reads
+      // on into it).
+      if (pos >= end || bytes[pos] === 0) return null;
+    }
+  },
+
+  // The tables inflateHead decodes with, made once.
+  _makeHeadTables() {
+    const code = (size) => ({ count: new Uint16Array(16), symbol: new Uint16Array(size) });
+    const T = {
+      LBASE: Uint16Array.of(3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258),
+      LEXT: Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0),
+      DBASE: Uint16Array.of(1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577),
+      DEXT: Uint8Array.of(0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13),
+      ORDER: Uint8Array.of(16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15),
+      lengths: new Uint8Array(320), offs: new Uint16Array(16), crc: new Uint32Array(256),
+      codecode: code(19), lencode: code(288), distcode: code(30),
+      fixedLen: code(288), fixedDist: code(32),
+    };
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+      T.crc[i] = c >>> 0;
+    }
+    const l = new Uint8Array(288);
+    l.fill(8, 0, 144); l.fill(9, 144, 256); l.fill(7, 256, 280); l.fill(8, 280, 288);
+    Decompressor._headCode(T, T.fixedLen, l, 0, 288);
+    Decompressor._headCode(T, T.fixedDist, new Uint8Array(32).fill(5), 0, 32);
+    return T;
+  },
+
+  // Make the canonical code `h` from `num` lengths at `off`: 0 when the
+  // set is complete (or holds no code), more than 0 when it is
+  // incomplete, less than 0 when it is over-subscribed.
+  _headCode(T, h, lengths, off, num) {
+    const count = h.count;
+    count.fill(0);
+    for (let s = 0; s < num; s++) count[lengths[off + s]]++;
+    if (count[0] === num) return 0;
+    let left = 1;
+    for (let len = 1; len <= 15; len++) {
+      left <<= 1;
+      left -= count[len];
+      if (left < 0) return left;
+    }
+    const offs = T.offs;
+    offs[1] = 0;
+    for (let len = 1; len < 15; len++) offs[len + 1] = offs[len] + count[len];
+    for (let s = 0; s < num; s++) if (lengths[off + s]) h.symbol[offs[lengths[off + s]]++] = s;
+    return left;
+  },
+
+  // The CRC-32 of bytes[from, to).
+  _headCrc(T, bytes, from, to) {
+    let c = 0xFFFFFFFF;
+    for (let i = from; i < to; i++) c = T.crc[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  },
+
+  // Whether the code `h` is one code of one bit (the only incomplete set
+  // zlib takes for literals, lengths and distances).
+  _headOneBit(h) {
+    if (h.count[1] !== 1) return false;
+    for (let len = 2; len <= 15; len++) if (h.count[len]) return false;
+    return true;
   },
 
   // Inflate one raw deflate stream that may give at most `max` bytes,

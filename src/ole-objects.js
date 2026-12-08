@@ -392,25 +392,58 @@ const OleObjects = {
   // ExOleObjStg record (type 0x1011) in the PowerPoint Document stream;
   // recInstance 1 means a u32 size followed by zlib data. Returns the
   // compound files, in stream order.
-  pptStorages(stream) {
+  //
+  // Every step moves on by a record's 8-byte header at least, so the walk
+  // ends within the stream's length / 8 steps. It keeps MAX_OBJECTS
+  // compound files, as before, each of at most MAX_EMBEDDING_BYTES. A
+  // compressed record is looked at by its first 8 bytes out
+  // (Decompressor.inflateHead, in JS) before anything is inflated: one
+  // that is not a compound file costs no more than that. One that is is
+  // inflated as inflateSync inflates it (Decompressor.inflateCapped: a
+  // stream followed by another reads as it does there), stopped past the
+  // cap. The walk's work is bounded by its clock: `deadline` (a Date.now()
+  // value; none when not given) is looked at before each record and for
+  // each 64 KiB an inflate gives; past it the walk stops there.
+  // What was not read goes on `read` when given: `over` (compound files
+  // larger than the cap), `failed` (records whose first bytes are a
+  // compound file's and whose inflate then fails), `notRead` (compound
+  // files past MAX_OBJECTS), `stopped` ({ at, end }: the record where the
+  // clock stopped the walk), `cut` ({ at, len, end }: a record that runs
+  // past the stream, after which nothing is read).
+  pptStorages(stream, read, deadline) {
     const out = [];
+    const r = read || {};
+    r.over = 0; r.failed = 0; r.notRead = 0; r.stopped = null; r.cut = null;
     if (!stream || stream.length < 8) return out;
     const dv = new DataView(stream.buffer, stream.byteOffset, stream.byteLength);
-    let pos = 0, steps = 0;
-    while (pos + 8 <= stream.length && steps++ < 1000000 && out.length < OleObjects.MAX_OBJECTS) {
+    const CAP = OleObjects.MAX_EMBEDDING_BYTES;
+    const MAGIC = OleObjects.CFB_MAGIC;
+    const inflater = typeof Decompressor !== 'undefined';
+    const late = deadline > 0 ? () => Date.now() > deadline : null;
+    let pos = 0;
+    while (pos + 8 <= stream.length) {
+      if (late && late()) { r.stopped = { at: pos, end: stream.length }; break; }
       const verInst = dv.getUint16(pos, true), type = dv.getUint16(pos + 2, true), len = dv.getUint32(pos + 4, true);
       if ((verInst & 0xF) === 0xF) { pos += 8; continue; } // container: walk its children
       const body = pos + 8, end = Math.min(stream.length, body + len);
+      if (len > stream.length - body) r.cut = { at: pos, len, end: stream.length };
       if (type === 0x1011 && end > body) {
         let data = stream.subarray(body, end);
-        if ((verInst >> 4) === 1 && data.length > 4 && typeof Decompressor !== 'undefined') {
-          data = Decompressor.inflateSync(data.subarray(4), 'zlib');
-        }
-        if (data && data.length <= OleObjects.MAX_EMBEDDING_BYTES && OleObjects._startsWith(data, OleObjects.CFB_MAGIC)) {
-          out.push({ offset: pos, data });
-        }
+        // A compressed one is a u32 size, then a zlib stream.
+        const compressed = (verInst >> 4) === 1;
+        let head = data;
+        if (compressed) head = inflater && data.length > 4 ? Decompressor.inflateHead(data, 4, 'zlib', MAGIC.length) : null;
+        if (!head || !OleObjects._startsWith(head, MAGIC)) data = null;
+        else if (out.length >= OleObjects.MAX_OBJECTS) { r.notRead++; data = null; }
+        else if (compressed) {
+          const z = Decompressor.inflateCapped(data, 4, 'zlib', CAP, late);
+          if (z && z.stopped) { r.stopped = { at: pos, end: stream.length }; break; }
+          data = z && z.data ? z.data : null;
+          if (z && z.over) r.over++;
+          else if (!data) r.failed++;
+        } else if (data.length > CAP) { r.over++; data = null; }
+        if (data && OleObjects._startsWith(data, MAGIC)) out.push({ offset: pos, data });
       }
-      if (len === 0 && type === 0) break;
       pos = body + len;
     }
     return out;
