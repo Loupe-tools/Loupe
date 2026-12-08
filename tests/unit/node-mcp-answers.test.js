@@ -485,6 +485,26 @@ test('the bytes, not the name, pick the analyser: text named as a program is rea
   assert.equal((h.match(/changes the direction it is shown in/g) || []).length, 1);
 });
 
+test('loupe_read: a read always advances, a surrogate pair whole even when that is one more than asked', { timeout: 300000 }, async () => {
+  const body = 'a\n\u{1F600}\u{1F601}b\u{1F602}\n';
+  await madeText('loupe_open', 'astral.txt', body);
+  const one = await madeText('loupe_read', 'astral.txt', body, { body: '/#text', offset: 2, length: 1 });
+  assert.match(one, /characters 2–4 of /);
+  assert.match(one, /offset 4 /);
+  // Paging one character at a time reaches the end, every step forward.
+  let offset = 0;
+  let steps = 0;
+  for (;;) {
+    const t = await madeText('loupe_read', 'astral.txt', body, { body: '/#text', offset, length: 1 });
+    const m = /More: call loupe_read with body `\/#text` and offset ([\d,]+)/.exec(t);
+    if (!m) break;
+    const next = Number(m[1].replace(/,/g, ''));
+    assert.ok(next > offset, 'from ' + offset + ' to ' + next);
+    offset = next;
+    assert.ok(++steps < 20);
+  }
+});
+
 test('loupe_search: a line-anchored pattern on a million blank lines answers in well under a second', { timeout: 300000 }, async () => {
   // With the `m` flag over the whole body, `^\\s*x` ran from each line start
   // across every blank line after it: the whole time limit in one call.

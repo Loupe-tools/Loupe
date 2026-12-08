@@ -229,7 +229,11 @@ const LoupeViews = (() => {
     let from = Math.max(0, Math.min(text.length, Math.floor(offset) || 0));
     if (from > 0 && from < text.length && text.charCodeAt(from) >= 0xDC00 && text.charCodeAt(from) <= 0xDFFF) from--;
     let to = Math.min(text.length, from + Math.max(1, Math.floor(length) || 0));
-    if (to < text.length && to > from && text.charCodeAt(to - 1) >= 0xD800 && text.charCodeAt(to - 1) <= 0xDBFF) to--;
+    // Never between the halves of a pair: the slice ends before it, or,
+    // when the pair is all it holds, takes it whole (one more character
+    // than asked), so a read always advances.
+    if (to < text.length && to > from && text.charCodeAt(to - 1) >= 0xD800 && text.charCodeAt(to - 1) <= 0xDBFF
+      && text.charCodeAt(to) >= 0xDC00 && text.charCodeAt(to) <= 0xDFFF) to += (to - 1 > from ? -1 : 1);
     const slice = text.slice(from, to);
     const lineOf = (k) => { let c = 1; for (let i = 0; i < k; i++) if (text.charCodeAt(i) === 10) c++; return c; };
     const body = P.bodyText(slice.replace(/\r\n?/g, '\n'));
