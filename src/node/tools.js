@@ -78,7 +78,7 @@ const LoupeTools = (() => {
         // A file analysed before and gone since: its report still answers.
         const gone = e.code === 'missing' && analyser.cachedByDisplay(LoupeFiles.absolute(roots, args.path));
         if (!gone) throw new ToolError(e.message);
-        return finish(gone, 'gone');
+        return finish(gone, 'gone', LoupeFiles.absolute(roots, args.path));
       }
       let got;
       try {
@@ -88,10 +88,14 @@ const LoupeTools = (() => {
         if (e instanceof LoupeAnalyser.AnalysisError) throw new ToolError(e.message + (e.detail ? ' It said: ' + code(e.detail) : ''));
         throw e;
       }
-      return finish(got.entry, got.note);
+      return finish(got.entry, got.note, loc.display);
     }
 
-    function finish(ent, note) {
+    // `display`: the path as this caller gave it. A report is kept once
+    // per file; the answer names the path it was asked for by, not the
+    // one it was first analysed under.
+    function finish(entry, note, display) {
+      const ent = Object.assign({}, entry, { display: display || entry.display });
       const notes = [];
       if (note === 'changed') {
         notes.push('**The file changed on disk since it was last analysed.** This answer is about its current '

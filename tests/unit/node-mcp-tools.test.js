@@ -424,6 +424,22 @@ test('the same requests give the same answers', { timeout: 120000 }, async () =>
   assert.deepEqual(a, b);
 });
 
+test('a file opened by another path is answered under the path given', { timeout: 120000 }, async () => {
+  const s = start(['--root', root]);
+  try {
+    await s.init();
+    assert.match((await s.call('loupe_open', { path: 'notes.txt' })).text, /^At `notes\.txt`\./m);
+    // The same file through a link inside the root: one report, the path asked for.
+    const viaLink = await s.call('loupe_open', { path: 'link-in.txt' });
+    assert.match(viaLink.text, /^At `link-in\.txt`\./m);
+    const art = await s.call('loupe_artifact', { path: 'link-in.txt', id: '/' });
+    assert.ok(art.text.includes('at `' + path.join(root, 'link-in.txt') + '`.'), art.text.slice(0, 400));
+    assert.match((await s.call('loupe_open', { path: 'notes.txt' })).text, /^At `notes\.txt`\./m);
+  } finally {
+    await s.close();
+  }
+});
+
 test('a file that changes is analysed again; one that goes is answered from its report', { timeout: 120000 }, async () => {
   const f = path.join(root, 'changing.txt');
   fs.writeFileSync(f, 'Nothing here.\n');

@@ -163,8 +163,19 @@ const LoupeAnalyser = (() => {
     // The cached entry for a path as given, for a file that has gone (its
     // real path can no longer be resolved).
     function cachedByDisplay(abs) {
-      for (const e of cache.values()) if (e.display === abs) return e;
+      for (const e of cache.values()) if (e.display === abs || (e.aliases && e.aliases.includes(abs))) return e;
       return null;
+    }
+
+    // The other paths a cached file was asked for by (a link to it, `..`
+    // in the path), so one that has gone still finds its report.
+    const ALIASES = 16;
+    function alias(entry, display) {
+      if (!display || display === entry.display) return;
+      const a = entry.aliases || (entry.aliases = []);
+      if (a.includes(display)) return;
+      a.push(display);
+      if (a.length > ALIASES) a.shift();
     }
 
     function touch(real, entry) {
@@ -190,8 +201,8 @@ const LoupeAnalyser = (() => {
       const have = cache.get(real);
       const now = LoupeFiles.current(o.roots, real);
       if (have && !o.refresh) {
-        if (now === have.identity) { touch(real, have); return { entry: have, note: null }; }
-        if (now === null) { touch(real, have); return { entry: have, note: 'gone' }; }
+        if (now === have.identity) { touch(real, have); alias(have, loc.display); return { entry: have, note: null }; }
+        if (now === null) { touch(real, have); alias(have, loc.display); return { entry: have, note: 'gone' }; }
       }
       if (inflight.has(real)) return inflight.get(real);
       const p = (async () => {
