@@ -36,7 +36,8 @@ flowchart LR
 | Secret | AWS access key IDs, GitHub and Slack tokens, live Stripe keys, Google API keys, the header of a PEM private key, JSON Web Tokens (JWT) | `high`; `medium` for a JWT |
 
 - Private, loopback and other reserved IP ranges are skipped, and so are numbers that are a version, not an address: three zero octets (`1.0.0.0`), a `v` on the number (`v1.2.3.4`), or after the word `version` (`FileVersion = 1.2.3.4`). A flag such as `nc -v 1.2.3.4` is an address.
-- A UNC path adds its server as a hostname or an IP address, its long form (`\\?\UNC\host`) and IPv6 names (`fe80--1.ipv6-literal.net`) included; an address with leading zeros is read as Windows reads it (octal). A server written as one number, or a NetBIOS name with `_`, is left as it is.
+- A UNC path adds its server as a hostname or an IP address, its long form (`\\?\UNC\host`) and IPv6 names (`fe80--1.ipv6-literal.net`) included. A server written as one number, or a NetBIOS name with `_`, is left as it is.
+- An address with an octet written with leading zeros (`192.168.001.010`) is listed as written, as a hostname: resolvers read such octets differently.
 - A string escape left on a URL's end (`…\n`) is cut off.
 - URLs and paths in a string an analyser put back together (an AppleScript command built from character codes, an MSI custom action's command line) are indicators, noted with where they came from.
 - A domain Loupe took only from nicelisted URLs is nicelisted with them.

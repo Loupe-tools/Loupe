@@ -133,7 +133,7 @@ test('pushIOC: a UNC path names its server', () => {
   assert.equal(g.interestingStrings.filter(r => r.type === ctx.IOC.HOSTNAME).length, 0);
 });
 
-test('pushIOC: a UNC path\'s server in its long form, as an IPv6 name, and as Windows reads its numbers', () => {
+test('pushIOC: a UNC path\'s server in its long form, as an IPv6 name, and its numbers as written', () => {
   const rows = (v) => {
     const f = {};
     ctx.pushIOC(f, { type: ctx.IOC.UNC_PATH, value: v });
@@ -146,9 +146,15 @@ test('pushIOC: a UNC path\'s server in its long form, as an IPv6 name, and as Wi
   assert.deepEqual(rows('\\\\2001-db8--5s4.ipv6-literal.net\\share'), ['IP Address 2001:db8::5']);
   assert.deepEqual(rows('\\\\[fe80::1]\\share'), ['IP Address fe80::1']);
   assert.ok(!rows('\\\\zz--1.ipv6-literal.net\\s').some(r => r.startsWith('IP')));
-  // Leading zeros: octal, as Windows reads them; 08 is no octal number.
-  assert.deepEqual(rows('\\\\192.168.001.010\\s\\i.ico'), ['IP Address 192.168.1.8']);
-  assert.deepEqual(rows('\\\\010.0.0.08\\s'), []);
+  // Leading zeros: resolvers read them differently, so no address is
+  // worked out; the server as written, with a note saying so.
+  assert.deepEqual(rows('\\\\192.168.001.010\\s\\i.ico'), ['Hostname 192.168.001.010']);
+  assert.deepEqual(rows('\\\\010.0.0.08\\s'), ['Hostname 010.0.0.08']);
+  const f = {};
+  ctx.pushIOC(f, { type: ctx.IOC.UNC_PATH, value: '\\\\192.168.001.010\\s' });
+  assert.match(f.interestingStrings.find(r => r.type === ctx.IOC.HOSTNAME).note, /leading zeros, which resolvers read differently/);
+  assert.ok(!f.interestingStrings.some(r => r.type === ctx.IOC.IP), 'no computed address');
+  assert.deepEqual(rows('\\\\192.168.1.10\\s'), ['IP Address 192.168.1.10']);
   // Left as they are: one number, a NetBIOS name with `_`.
   assert.deepEqual(rows('\\\\0x7f000001\\s'), ['Hostname 0x7f000001']);
   assert.deepEqual(rows('\\\\EVIL_SRV\\share'), []);

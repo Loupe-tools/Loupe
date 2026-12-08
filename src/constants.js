@@ -1587,12 +1587,18 @@ function emitUncHost(findings, path, bucket) {
     return;
   }
   if (/^\d{1,4}(?:\.\d{1,4}){3}$/.test(host)) {
-    // As Windows reads an address: a leading 0 makes an octet octal.
-    const parts = host.split('.').map(o => (o.length > 1 && o[0] === '0') ? (/^[0-7]+$/.test(o) ? parseInt(o, 8) : NaN) : Number(o));
-    if (parts.every(n => n >= 0 && n <= 255)) {
-      const v = parts.join('.');
-      ip(v, v === host ? null : 'server of a UNC path, written ' + host);
+    const parts = host.split('.');
+    // An octet with leading zeros: resolvers differ on it (octal for some,
+    // decimal for others), so no address is worked out. The server is
+    // listed as the file wrote it, and the note says why.
+    if (parts.some(o => o.length > 1 && o[0] === '0')) {
+      if (!has(IOC.HOSTNAME, host)) {
+        findings[tgt].push({ type: IOC.HOSTNAME, url: host, severity: IOC_CANONICAL_SEVERITY[IOC.HOSTNAME] || 'info',
+          note: 'server of a UNC path; an octet has leading zeros, which resolvers read differently (octal or decimal)' });
+      }
+      return;
     }
+    if (parts.every(o => Number(o) <= 255)) ip(host);
     return;
   }
   if (!has(IOC.HOSTNAME, host)) {
