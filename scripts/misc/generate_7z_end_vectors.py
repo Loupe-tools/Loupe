@@ -50,7 +50,7 @@ def main():
             p = os.path.join(work, name)
             with open(p, 'wb') as f:
                 f.write(data)
-            os.chmod(p, 0o644)
+            os.chmod(p, 0o600)   # 7-Zip records the mode: one fixed mode, the same bytes
             return name
 
         def seven(arc, names, args):
