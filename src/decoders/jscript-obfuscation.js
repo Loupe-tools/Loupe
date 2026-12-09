@@ -52,7 +52,15 @@ const JsEval = (() => {
   const lostObj = (v) => isUnk(v) && !!v.was;
   // A value not known, written back as `node`; a lost object stays one,
   // and the values it may be (or its bounds, `ivOf`) stay with it.
-  const unkAs = (v, node) => (v.was ? { t: 'unk', node, was: v.was } : v.may ? { t: 'unk', node, may: v.may } : v.iv ? { t: 'unk', node, iv: v.iv } : unk(node));
+  // (Where it came from, `o`, stays with it: see `Vm.tag`.)
+  const unkAs = (v, node) => {
+    const u = v.was ? { t: 'unk', node, was: v.was } : v.may ? { t: 'unk', node, may: v.may } : v.iv ? { t: 'unk', node, iv: v.iv } : unk(node);
+    if (v.o) u.o = v.o;
+    if (v.el) u.el = v.el;
+    return u;
+  };
+  // Two lists of origins the same (`Vm.tag`)?
+  const sameO = (x, y) => (!x || !y ? !x === !y : x.length === y.length && x.every(a => y.some(b => a.id === b.id && a.raw === b.raw)));
   // Arms that leave a variable or a property different, each known, leave
   // it one of their values: `{ t: 'unk', node, may: [...] }` (`Vm.join`),
   // primitives only, at most MAY_MAX of them and MAY_CHARS characters.
@@ -203,6 +211,23 @@ const JsEval = (() => {
   const LOOSE = Object.freeze({ loose: true });
   const MAX_LITERAL = 64 * 1024;
   const MAX_ARRAY = 1 << 20;
+  // Items of an array, arguments of a call, read for where they came
+  // from (`Vm.oOf`), at most.
+  const ORIGIN_ITEMS = 256;
+  // A host object's own value (a folder object's path, read when it is
+  // joined to text), and the state its model keeps, under names a
+  // script's own cannot be (`comKey`).
+  const H_VALUE = '\u0000value';
+  const H_REQ = '\u0000req', H_NEED = '\u0000need', H_BUF = '\u0000buf', H_PATH = '\u0000path', H_TS = '\u0000ts';
+  // A script's name for a COM object's member: any case is the same one,
+  // and none is the model's own state.
+  const comKey = (k) => { const x = k.toLowerCase(); return x.charCodeAt(0) === 0 ? ' ' + x : x; };
+  // A host object's state no longer known (`Vm.hg`); a request sent whose
+  // answer is not recorded (past the needs' cap).
+  const GONE = Object.freeze({ gone: true });
+  const SENT = Object.freeze({ sent: true });
+  // `WScript.Quit` reached: the script ends (`Vm.quit`).
+  const QUIT = Object.freeze({ quit: true });
 
   // ── Lexer ───────────────────────────────────────────────────────────────
 
@@ -1367,6 +1392,13 @@ const JsEval = (() => {
       this.finDepth = 0;          // `finally` blocks running now
       this.platform = null;       // built-ins that may have changed (`loseBuiltins`)
       this.protos = new Map();    // String.prototype … (`protoOf`)
+      // What the script reaches outside itself and what it would need
+      // (script-eval.js, `World`); the place a value not known came from
+      // is on it (`o`, `tag`).
+      this.world = ScriptEval.makeWorld(budget);
+      this.failO = null;          // where the operands of a failed operation came from (`binop`)
+      this.visiting = false;      // the visit pass runs (functions nothing called)
+      this.selfBytes = null;      // the file's own bytes, for a read of itself (`WScript.ScriptFullName`)
       this.global = this.scope(null, true);
       this.installGlobals();
       // (The constructors as installed: what `''.constructor` is.)
@@ -1395,6 +1427,60 @@ const JsEval = (() => {
       if (n !== undefined) m.set(k, n + 1);
       else if (m.size < NOT_MODELED_MAX) m.set(k, 1);
     }
+
+    // ── Where a value not known came from ──
+    // A value not known may carry `o`: the origins it was made from (a
+    // request's answer, an environment variable, a file's path; see
+    // script-eval.js, `World`). An operation whose result is not known
+    // and whose operands carry some gives its result theirs, derived
+    // (`tag(r, derive(…))`): a value read from the answer, decoded by
+    // the script's own loop, still says it came from the answer.
+    // Joining text keeps them as they are (`partial`); arms keep every
+    // one any of them had (`join`).
+
+    // The origins in `v`: a value not known, the pieces of a string known
+    // in part, an array's items (the first ORIGIN_ITEMS), a host object's
+    // value.
+    oOf(v) {
+      if (!v || typeof v !== 'object') return null;
+      if (v.t === 'unk') return v.o || null;
+      if (v.t === 'part') {
+        let os = null;
+        for (const x of v.p) if (typeof x !== 'string' && x.o) os = this.world.union(os, x.o);
+        return os;
+      }
+      if (v.t === 'arr') {
+        let os = null;
+        const n = Math.min(v.a.length, ORIGIN_ITEMS);
+        this.b.work(n);
+        for (let i = 0; i < n; i++) { const x = v.a[i]; if (x && typeof x === 'object' && (x.t === 'unk' || x.t === 'part')) { const y = this.oOf(x); if (y) os = this.world.union(os, y); } }
+        return os;
+      }
+      if (v.t === 'host' && v.p && v.p.has(H_VALUE)) return this.oOf(v.p.get(H_VALUE));
+      return null;
+    }
+
+    // Origins of several values (a call's arguments and what it was
+    // called on).
+    oOfAll(list, more) {
+      let os = more ? this.oOf(more) : null;
+      const n = Math.min((list && list.length) || 0, ORIGIN_ITEMS);
+      for (let i = 0; i < n; i++) { const y = this.oOf(list[i]); if (y) os = this.world.union(os, y); }
+      return os;
+    }
+
+    // `u` (a value not known) with origins `os` too.
+    tag(u, os) {
+      if (!os || !os.length || !isUnk(u)) return u;
+      const m = this.world.union(u.o, os);
+      if (m === u.o) return u;
+      // (An object whose state is not known is itself: it gains them.)
+      if (u.was && !Object.isFrozen(u)) { u.o = m; return u; }
+      return Object.assign({}, u, { o: m });
+    }
+
+    // The value of an operation on `os` that did not give one.
+    derived(node, os) { return this.tag(unk(node), this.world.derive(os)); }
 
     // A member name glued from literal pieces (`s["sp" + "lit"]`,
     // `a['l'+'e'+'ngth']`): code that hides its own names, which libraries
@@ -1717,7 +1803,10 @@ const JsEval = (() => {
       // `loseBuiltins`; what they hold is not known.)
       if (o.t === 'host' && o.proto) { this.touch(o); for (const k of Array.from(o.p.keys())) o.p.set(k, unk(LOST)); return; }
       if (o.t === 'native' || o.t === 'host') { this.anyKey(o); return; }
+      // (What its items came from, it holds still: `tag`.)
+      const os = o.t === 'arr' ? this.oOf(o) : null;
       this.touch(o);
+      if (os) o.o = this.world.union(o.o, os);
       if (o.t !== 'unk') o.was = o.t;
       o.t = 'unk';
       o.node = LOST;
@@ -2070,7 +2159,7 @@ const JsEval = (() => {
       // (`Object.is`, written out: this runs on every write an arm follows.)
       if (a === v) return a !== 0 || 1 / a === 1 / v;
       if (a !== a && v !== v) return true;
-      return isUnk(a) && isUnk(v) && !!a.miss === !!v.miss && sameMay(a.may, v.may) && sameIv(a.iv, v.iv);
+      return isUnk(a) && isUnk(v) && !!a.miss === !!v.miss && sameMay(a.may, v.may) && sameIv(a.iv, v.iv) && sameO(a.o, v.o);
     }
 
     // Values arms left (`vals`, not all the same): one of them each time,
@@ -2082,8 +2171,9 @@ const JsEval = (() => {
       const out = [];
       let chars = 0;
       // (Past what can be listed: not known, and, when one of them may be
-      // a property that is missing, said so, `miss`.)
-      const none = () => (vals.some(v => v === MISSING || maybeMissing(v)) ? { t: 'unk', node: LOST, miss: true } : unk(LOST));
+      // a property that is missing, said so, `miss`. Where any of them
+      // came from, it came from: `tag`.)
+      const none = () => this.tag(vals.some(v => v === MISSING || maybeMissing(v)) ? { t: 'unk', node: LOST, miss: true } : unk(LOST), this.joinO(vals));
       for (const v of vals) {
         const m = mayVals(v);
         if (!m) return none();
@@ -2098,6 +2188,15 @@ const JsEval = (() => {
       this.b.tick(out.length);
       if (out.length === 1 && out[0] !== MISSING) return out[0];
       return { t: 'unk', node: LOST, may: out };
+    }
+
+    // Where values arms left came from, together: itself only where
+    // every arm left that same value, else one of them, computed.
+    joinO(vals) {
+      let os = null;
+      for (const v of vals) { const x = this.oOf(v); if (x) os = this.world.union(os, x); }
+      if (os && !vals.every(v => isUnk(v) && sameO(v.o, os))) os = this.world.derive(os);
+      return os;
     }
 
     // ── Scopes ──
@@ -2207,6 +2306,10 @@ const JsEval = (() => {
     // MAX_NEST (an expression's count is `ev`'s).
     exec(st, scope) {
       this.b.tick(1);
+      // (Where a failed operation's operands came from is that
+      // operation's, read by the expression that failed: none is left
+      // over from another statement.)
+      this.failO = null;
       switch (st.k) {
         case 'expr': this.ev(st.x, scope); return null;
         case 'var':
@@ -2428,6 +2531,7 @@ const JsEval = (() => {
         if (e instanceof BudgetError || isStackError(e)) throw e;
         if (!(e instanceof Thrown || e === FAIL)) throw e;
         caught = e;
+        this.failO = null;
       } finally {
         this.writes = outer;
         if (outer) this.mergeWrites(w, outer);
@@ -2890,7 +2994,7 @@ const JsEval = (() => {
       if (narrow && fallThrough) opts.fall = null;
       this.branchUnknown(arms, fallThrough, scope, false, opts);
       opts.vals.forEach((x) => { if (isUnk(x) && !x.may) opts.plain = true; });
-      if (!opts.vals.length || opts.plain || fallThrough) return unk(node);
+      if (!opts.vals.length || opts.plain || fallThrough) return this.tag(unk(node), this.joinO(opts.vals));
       const v = opts.vals.every(x => this.same(x, opts.vals[0])) ? opts.vals[0] : this.join(opts.vals);
       return isUnk(v) ? unkAs(v, node) : v;
     }
@@ -3031,7 +3135,15 @@ const JsEval = (() => {
         const d0 = this.depth;
         if (d0 >= MAX_NEST) fail();
         this.depth = d0 + 1;
-        try { return fn.fn.call(this, thisV, args, node); } catch (e) { this.depth = d0; if (isStackError(e)) return unk(node); throw e; } finally { this.depth = d0; }
+        // (A built-in's value not known is computed from its arguments:
+        // `withOrigins`. Not one that runs code: a layer's function.)
+        if (fn.layerFn || fn.bound) {
+          try { return fn.fn.call(this, thisV, args, node); } catch (e) { this.depth = d0; if (isStackError(e)) return unk(node); throw e; } finally { this.depth = d0; }
+        }
+        try {
+          const r = fn.fn.call(this, thisV, args, node);
+          return isUnk(r) && !r.o ? this.withOrigins(r, thisV, args) : r;
+        } catch (e) { this.depth = d0; if (isStackError(e)) return unk(node); if (e === FAIL) this.failOrigins(thisV, args); throw e; } finally { this.depth = d0; }
       }
       if (!isT(fn, 'fn')) return unk(node);
       if (this.callDepth >= MAX_CALL_DEPTH) fail();
@@ -3126,7 +3238,9 @@ const JsEval = (() => {
           this.depth = d0;
           if (!(e === FAIL)) throw e;
           this.mayThrow();
-          v = unk(node);
+          // (An operation that failed on values not known: theirs.)
+          v = this.failO ? this.tag(unk(node), this.failO) : unk(node);
+          this.failO = null;
         }
         this.depth = d0;
       }
@@ -3304,13 +3418,13 @@ const JsEval = (() => {
       }
       const v = this.ev(node.x, scope);
       if (node.op === 'void') return undefined;
-      if (node.op === '!' && isUnk(v)) { const t = truthy(v); return t === null ? unk(node) : !t; }
+      if (node.op === '!' && isUnk(v)) { const t = truthy(v); return t === null ? this.derived(node, v.o) : !t; }
       if (isUnk(v) && v.iv) {
         if (node.op === '-') return ivMake(-v.iv[1], -v.iv[0], node);
         if (node.op === '+') return unkAs(v, node);
         if (node.op === '~') { const i = ivInt(v.iv); return i === undefined ? unk(node) : ~i; }
       }
-      if (isUnk(v)) return unk(node);
+      if (isUnk(v)) return this.derived(node, v.o);
       switch (node.op) {
         case '!': return !truthy(v);
         case '-': return -toNum(v);
@@ -3329,7 +3443,7 @@ const JsEval = (() => {
         this.assignTo(node.x, nv, scope);
         return node.prefix ? nv : old;
       }
-      if (isUnk(old)) { this.assignTo(node.x, unk(node), scope); return unk(node); }
+      if (isUnk(old)) { const u = this.derived(node, old.o); this.assignTo(node.x, u, scope); return u; }
       // (A conversion that fails here: the target is still written.)
       let n;
       try { n = toNum(old); } catch (e) { if (e !== FAIL) throw e; this.mayThrow(); this.assignTo(node.x, unk(node), scope); return unk(node); }
@@ -3356,7 +3470,7 @@ const JsEval = (() => {
         const r = h ? this.evHolding(h, node.x, scope) : this.ev(node.x, scope);
         // (What it gives not known: the target is written all the same, a
         // value not known.)
-        try { v = this.binop(node.op.slice(0, -1), cur, r); } catch (e) { if (e !== FAIL) throw e; this.mayThrow(); v = unk(node); }
+        try { v = this.binop(node.op.slice(0, -1), cur, r); } catch (e) { if (e !== FAIL) throw e; this.mayThrow(); v = this.failO ? this.tag(unk(node), this.failO) : unk(node); this.failO = null; }
       }
       this.assignTo(node.target, v, scope);
       return v;
@@ -3475,6 +3589,8 @@ const JsEval = (() => {
       if (isT(o, 'obj') || isT(o, 'fn') || isT(o, 'native') || isT(o, 'host')) {
         // (Its prototype replaced: what it inherits is not followed.)
         if (key === '__proto__' && (isT(o, 'obj') || isT(o, 'fn'))) { this.lose(o); return; }
+        // (A COM object's member: in any case, never the model's state.)
+        if (isT(o, 'host') && o.com) key = comKey(key);
         const has = o.p.has(key);
         if (has || literal || o.p.size < 4096) {
           // A new property keeps its name too (`o[s + i] = 1` with `s` a
@@ -3709,6 +3825,10 @@ const JsEval = (() => {
     }
 
     binop(op, a, b) {
+      // (A host object that stands for a value, a folder for its path:
+      // that value.)
+      if (isT(a, 'host') && a.p.has(H_VALUE)) a = a.p.get(H_VALUE);
+      if (isT(b, 'host') && b.p.has(H_VALUE)) b = b.p.get(H_VALUE);
       if (isUnk(a) && a.iv || isUnk(b) && b.iv) {
         const r = this.ivBinop(op, a, b);
         if (r !== undefined) return r;
@@ -3735,9 +3855,12 @@ const JsEval = (() => {
           }
         }
         if (op === '+' && (typeof a === 'string' || typeof b === 'string' || isT(a, 'part') || isT(b, 'part'))) return this.partial(a, b);
+        // (Its value not known: computed from where they came from. The
+        // expression that fails takes them, `ev`.)
+        this.failO = this.world.derive(this.world.union(this.oOf(a), this.oOf(b)));
         fail();
       }
-      if (isT(a, 'part') || isT(b, 'part')) { if (op === '+') return this.partial(a, b); fail(); }
+      if (isT(a, 'part') || isT(b, 'part')) { if (op === '+') return this.partial(a, b); this.failO = this.world.derive(this.world.union(this.oOf(a), this.oOf(b))); fail(); }
       // Comparing two long strings reads them.
       if (typeof a === 'string' && typeof b === 'string' && op !== '+' && a.length > 256 && b.length > 256) this.b.work(Math.min(a.length, b.length));
       switch (op) {
@@ -3801,7 +3924,8 @@ const JsEval = (() => {
       const piece = (v) => {
         if (typeof v === 'string') return [v];
         if (isT(v, 'part')) return v.p;
-        if (isUnk(v)) return [{ node: v.node }];
+        // (Where it came from stays with the piece: `tag`.)
+        if (isUnk(v)) return [v.o || v.el ? { node: v.node, o: v.o || null, el: v.el || null } : { node: v.node }];
         if (isPrim(v)) return [toStr(v)];
         fail();
         return null;
@@ -3919,7 +4043,7 @@ const JsEval = (() => {
           const code = args[0];
           // (Code not known, or an `eval` that may have been replaced: not
           // followed.)
-          if (isUnk(code) || isT(code, 'part') || (this.platform && this.platform.all)) { this.unfollowedCall(args); return unk(node); }
+          if (isUnk(code) || isT(code, 'part') || (this.platform && this.platform.all)) { this.codeSink(node, code, callee.name); this.unfollowedCall(args); return unk(node); }
           if (typeof code !== 'string') return code;
           const r = this.runLayer(node, code, 'eval', scope, node.args[0] && node.args[0].k !== 'lit');
           return r === undefined ? undefined : r;
@@ -3937,12 +4061,23 @@ const JsEval = (() => {
       }
       const f = this.ev(callee, scope);
       const args = this.argList(node.args, scope);
+      // (A COM object called: its default member.)
+      if (isT(f, 'host') && f.com) {
+        const r = this.comInvoke(f, args, node);
+        if (isUnk(r) && !this.modelled) this.miss(node);
+        this.modelled = false;
+        if (args.held) this.b.release(args.held);
+        return r;
+      }
       const known = isT(f, 'fn') || isT(f, 'native');
       if (!known) { this.miss(node); if (isUnk(f)) this.unfollowedCall(args); }
-      if (!args.held) return known ? this.call(f, undefined, args, node) : unk(node);
+      // (A function not known: its value is computed from its arguments,
+      // as far as anyone can say, `tag`.)
+      const none = () => (isUnk(f) ? this.derived(node, this.oOfAll(args)) : unk(node));
+      if (!args.held) return known ? this.call(f, undefined, args, node) : none();
       try {
         if (known) return this.call(f, undefined, args, node);
-        return unk(node);
+        return none();
       } finally { this.b.release(args.held); }
     }
 
@@ -3975,7 +4110,7 @@ const JsEval = (() => {
         this.miss(node);
         // (An array's own method on one whose items are not known changes
         // that array only, unless it is handed a function.)
-        if (lostObj(o) && o.was === 'arr' && !unkKey(k) && ARRAY_METHODS.has(toStr(k)) && !args.some(x => isUnk(x) || isT(x, 'fn') || isT(x, 'native'))) return unk(node);
+        if (lostObj(o) && o.was === 'arr' && !unkKey(k) && ARRAY_METHODS.has(toStr(k)) && !args.some(x => isUnk(x) || isT(x, 'fn') || isT(x, 'native'))) return this.derived(node, this.oOfAll(args, o));
         // (A method of a built-in the model does not have: `Reflect.set`,
         // `JSON.parse` with a reviver.)
         // (Or a method reached from a built-in's name whose value is not
@@ -3993,7 +4128,8 @@ const JsEval = (() => {
         if (!unkKey(k)) this.convMaybe(k);
         for (const x of args) this.convMaybe(x);
         this.unfollowedCall(args);
-        return unk(node);
+        // (Computed from what it was called on and with: `tag`.)
+        return this.derived(node, this.oOfAll(args, o));
       }
       const key = this.keyOf(k);
       // `document.write(html)`: a layer of the page.
@@ -4014,16 +4150,23 @@ const JsEval = (() => {
           if (isUnk(pf)) this.unfollowedCall(args);
           return unk(node);
         }
-        return this.primMethod(o, key, args, node);
+        let r;
+        try { r = this.primMethod(o, key, args, node); } catch (e) { if (e === FAIL) this.failOrigins(o, args); throw e; }
+        return isUnk(r) && !r.o ? this.withOrigins(r, o, args) : r;
       }
-      const f = this.getProp(o, key, node);
+      // (A COM object's method: called, not read first, unless the script
+      // put a function there.)
+      const f = isT(o, 'host') && o.com && !o.p.has(comKey(key)) ? undefined : this.getProp(o, key, node);
       if (isT(f, 'fn') || isT(f, 'native')) return this.call(f, o, args, node);
       if (isT(o, 'host')) {
         // (A host's method handed the script's objects or functions may
         // change or call them.)
         if (args.some(x => isT(x, 'obj') || isT(x, 'arr') || isT(x, 'fn') || isT(x, 'native') || (isT(x, 'host') && x.proto))) this.unfollowedCall(args);
         const r = this.hostCall(o, key, args, node);
-        if (isUnk(r)) this.miss(node, 'host:' + o.name.slice(0, 48) + '.' + key.slice(0, 32));
+        // (Not one the model has: counted. One it has may answer with a
+        // value not known, as the API would.)
+        if (isUnk(r) && !this.modelled) this.miss(node, 'host:' + o.name.slice(0, 48) + '.' + key.slice(0, 32));
+        this.modelled = false;
         return r;
       }
       this.miss(node);
@@ -4031,7 +4174,27 @@ const JsEval = (() => {
       // (A built-in's method the model does not have: `Object.assign`,
       // `Object.defineProperty`.)
       else if (f === undefined && isT(o, 'native')) { const r = this.unmodelledBuiltin(args, MODEL_GLOBALS.has(o.name) ? o.name + '.' + key : null); if (r !== undefined) return r; }
-      return unk(node);
+      return isUnk(f) ? this.derived(node, this.oOfAll(args)) : unk(node);
+    }
+
+    // Code not known handed to what runs code (`eval`, `Function`, a
+    // string timer): where it came from is run there.
+    codeSink(node, code, api) {
+      if (!this.oOf(code)) return;
+      this.world.run('eval', api, this.pieces(code), this.effOpt(node));
+    }
+
+    // A built-in's work on `o` and `args`: a value not known that it
+    // gives (`withOrigins`), or a failure (`failOrigins`), is computed
+    // from where they came from (`tag`).
+    withOrigins(r, o, args) {
+      const os = this.oOfAll(args, o);
+      return os ? this.tag(r, this.world.derive(os)) : r;
+    }
+    failOrigins(o, args) {
+      if (this.failO) return;
+      const os = this.oOfAll(args, o);
+      if (os) this.failO = this.world.derive(os);
     }
 
     // A built-in the model does not have (`name`, 'Object.assign', when
@@ -4223,8 +4386,20 @@ const JsEval = (() => {
       if (isUnk(o) && o.may && k === 'length' && o.may.every(x => typeof x === 'string' && x.length === o.may[0].length)) return o.may[0].length;
       // (Reading a property of a value not known may throw: it may be
       // null.)
-      if (isUnk(o)) { this.mayThrow(); this.convMaybe(k); return unk(node); }
-      if (unkKey(k)) { if (lostObj(k)) this.convLost(); return unk(node); }
+      if (isUnk(o)) { this.mayThrow(); this.convMaybe(k); return this.derived(node, this.world.union(o.o, unkKey(k) ? this.oOf(k) : null)); }
+      if (unkKey(k)) {
+        if (lostObj(k)) this.convLost();
+        // (Read at a place not known: from where that place came from.
+        // Read from a short list of strings: one of them, or not,
+        // `el`, which a request's address shows.)
+        const u = this.derived(node, this.oOf(k));
+        if (isT(o, 'arr') && o.a.length >= 2 && o.a.length <= 16) {
+          let n = 0;
+          for (const x of o.a) { if (typeof x !== 'string' || x.length > 256) { n = -1; break; } n += x.length; }
+          if (n > 0 && n <= 2048) { this.b.work(n); u.el = o.a.slice(); }
+        }
+        return u;
+      }
       const key = this.keyOf(k);
       // What a value inherits: its prototype, its constructor; a name a
       // prototype may have been given.
@@ -4298,7 +4473,12 @@ const JsEval = (() => {
         if (INHERITED.has(key)) return unk(node);
         return undefined;
       }
-      if (isT(o, 'host')) { if (!o.p.has(key)) return this.hostGet(o, key, node); const v = o.p.get(key); return maybeMissing(v) ? unk(node) : v; }
+      if (isT(o, 'host')) {
+        const ck = o.com ? comKey(key) : key;
+        if (!o.p.has(ck)) return this.hostGet(o, ck, node);
+        const v = o.p.get(ck);
+        return maybeMissing(v) ? unk(node) : v;
+      }
       if (isT(o, 're')) {
         if (key === 'source') return o.src;
         if (key === 'lastIndex') return o.re.lastIndex;
@@ -4348,7 +4528,8 @@ const JsEval = (() => {
         // An array it would change is not known now; a function not known
         // it would call is a call not followed. The arguments it converts
         // may have been converted (a `valueOf` of the script's runs).
-        if (isT(o, 'arr') && MUTATING.has(key)) this.lose(o);
+        // (What it was handed, it holds now: `tag`.)
+        if (isT(o, 'arr') && MUTATING.has(key)) { const os = this.oOfAll(a); this.lose(o); if (os) this.tag(o, this.world.derive(os)); }
         if (CALLS_BACK.has(key)) this.unfollowedCall(a);
         for (const x of a) this.convMaybe(x);
         return unk(node);
@@ -4661,38 +4842,369 @@ const JsEval = (() => {
     }
 
     // ── Host objects ──
+    //
+    // Windows Script Host's objects answer as their documentation has them
+    // (COM: a member's name in any case, `comKey`). What a call reaches
+    // outside the script is an effect, a value only the outside has is a
+    // need (script-eval.js, `World`):
+    //
+    //   MSXML2.XMLHTTP, ServerXMLHTTP, WinHttp.WinHttpRequest
+    //     open, setRequestHeader, send: a request (net); its answer
+    //     (responseText, responseBody, a header) is a need once sent;
+    //     readyState 4 after a synchronous send; send before open throws.
+    //   ADODB.Stream
+    //     Write / WriteText what it is given (known bytes, or where they
+    //     came from), Read / ReadText it back, SaveToFile (write),
+    //     LoadFromFile (read: what the script wrote there, the script's own
+    //     file, else a need), CopyTo.
+    //   WScript.Shell
+    //     Run / Exec (exec), ExpandEnvironmentStrings (each %NAME% a need
+    //     of its own), Environment, SpecialFolders, RegWrite / RegDelete
+    //     (registry), RegRead (a need), CreateShortcut … Save (write).
+    //   Scripting.FileSystemObject
+    //     GetSpecialFolder, GetTempName (a random name), BuildPath, GetFile
+    //     (its Path and ShortPath name that file), CreateTextFile /
+    //     OpenTextFile and their streams (write, read), CopyFile, MoveFile,
+    //     DeleteFile, CreateFolder (write).
+    //   Shell.Application ShellExecute, GetObject("winmgmts:…")
+    //     .Get("Win32_Process").Create (exec); GetObject("script:URL")
+    //     (load: a request whose answer runs).
+    //   WScript
+    //     CreateObject, Sleep (no time passes), Quit (the script ends, when
+    //     it is reached whatever happens), Echo, ScriptFullName (the
+    //     script's own path: read back, its own bytes).
+    //
+    // A member not listed gives a value not known, never undefined, and a
+    // call to one is counted by name (`miss`).
 
     hostGet(o, key, node) {
+      if (o.com) return this.comGet(o, key, node);
       // `Array.prototype.push`, `String.prototype.slice`: the method, on
       // whatever it is called on (`.call(b, …)`, `.apply(a, …)`).
       if ((o.name === 'prototype:Array' && (MUTATING.has(key) || ARRAY_PURE.has(key))) || (o.name === 'prototype:String' && STRING_METHODS.has(key))) {
         const empty = o.name === 'prototype:Array' ? { t: 'arr', a: [] } : '';
         return { t: 'native', name: key, fn: (t, a, n) => this.primOn(t === undefined || t === null ? o : t, empty, key, a, n), p: new Map() };
       }
-      if (o.name === 'activexobject:msxml2.domdocument' || o.name === 'dom-element') {
-        if (key === 'nodeTypedValue' && o.name === 'dom-element') return this.domValue(o);
-      }
       if (o.name === 'window' || o.name === 'global') return this.getVar(key, this.global, node);
       return unk(node);
     }
 
-
+    // (`modelled`: the call is the model's, its value what the API gives;
+    // one not modelled is counted, `method`.)
     hostCall(o, key, args, node) {
       const n = o.name;
-      if ((n === 'wscript' && key === 'CreateObject') || (n === 'window' && key === 'ActiveXObject')) {
+      this.modelled = false;
+      if (o.com) return this.comCall(o, String(key).toLowerCase(), args, node);
+      if (n === 'window' && key === 'ActiveXObject') {
         if (typeof args[0] === 'string') return this.newHost('activexobject:' + args[0].toLowerCase());
         return unk(node);
       }
-      if (/^activexobject:(?:msxml2\.domdocument(?:\.\d\.0)?|microsoft\.xmldom)$/.test(n) && key === 'createElement') return this.newHost('dom-element');
-      if (n === 'activexobject:adodb.stream') return this.streamCall(o, key, args, node);
       if (n === 'console') return undefined;
       return unk(node);
     }
 
-    newHost(name) { return { t: 'host', name, p: new Map() }; }
+    newHost(name) {
+      const com = name === 'wscript' || /^(?:activexobject|getobject):|^(?:wsh|fso|wmi|dom)-/.test(name);
+      return com ? { t: 'host', name, p: new Map(), com: true } : { t: 'host', name, p: new Map() };
+    }
+
+    // What kind of object a COM host is, by its ProgID or its maker.
+    hostKind(o) {
+      if (o.kind) return o.kind;
+      const n = o.name;
+      let k = n;
+      const id = n.slice(n.indexOf(':') + 1);
+      if (/^(?:activexobject|getobject):/.test(n)) {
+        if (/^(?:msxml2\.(?:server)?xmlhttp(?:\.\d\.0)?|microsoft\.xmlhttp|winhttp\.winhttprequest\.5\.1)$/.test(id)) k = 'xhr';
+        else if (id === 'adodb.stream') k = 'stream';
+        else if (id === 'wscript.shell') k = 'shell';
+        else if (id === 'scripting.filesystemobject') k = 'fso';
+        else if (id === 'shell.application') k = 'shellapp';
+        else if (/^(?:msxml2\.domdocument(?:\.\d\.0)?|microsoft\.xmldom)$/.test(id)) k = 'domdoc';
+        else if (/^winmgmts:/.test(id)) k = 'wmi';
+        else k = 'other';
+      }
+      o.kind = k;
+      return k;
+    }
+
+    // The model's own state of a host object, kept in its properties
+    // (arms put it back as they do a script's) under names a script's
+    // cannot be. A state not known (`havoc`) reads as none of the model's.
+    hs(o, k, v) { this.touch(o); if (!o.p.has(k)) this.slots(4); this.store(o.p.get(k), v); o.p.set(k, v); }
+    hg(o, k) { const v = o.p.get(k); return v && typeof v === 'object' && v.t === 'unk' ? GONE : v; }
+
+    // Where an effect happens: its offset in the code it is in, the layer
+    // (how many eval deep), and whether it runs: in a branch or a loop
+    // pass not known to run, 'may'; in a function nothing was seen to call
+    // (the visit pass), 'uncalled'.
+    effOpt(node) {
+      return { at: node && typeof node.s === 'number' ? node.s : 0, layer: this.layerStack.length, when: this.visiting ? 'uncalled' : this.specDepth > 0 ? 'may' : 'runs' };
+    }
+
+    // A value as the pieces `World` reads (script-eval.js): its known text,
+    // and for each part not known where it came from.
+    pieces(v) {
+      const W = 4096;
+      if (typeof v === 'string') { this.b.work(Math.min(v.length, W)); return [v.length > W ? v.slice(0, W) : v]; }
+      if (v === undefined || v === null || typeof v === 'number' || typeof v === 'boolean') return [String(v)];
+      if (isT(v, 'host') && v.p.has(H_VALUE)) return this.pieces(v.p.get(H_VALUE));
+      if (isT(v, 'part')) {
+        this.b.work(v.p.length);
+        return v.p.map(x => (typeof x === 'string' ? (x.length > W ? x.slice(0, W) : x) : { o: x.o || null, el: x.el || null }));
+      }
+      if (isUnk(v)) return [{ o: v.o || null, el: v.el || (v.may && v.may.length && v.may.every(x => typeof x === 'string' && x.length <= 256) ? v.may : null) }];
+      return [{ o: this.oOf(v), el: null }];
+    }
+
+    // A known string, or null.
+    strOf(v) { return typeof v === 'string' ? v : typeof v === 'number' ? String(v) : null; }
+
+    // Is `p` (pieces) this script's own path, read as it was given
+    // (`WScript.ScriptFullName`)?
+    isSelf(p) {
+      return p.length === 1 && typeof p[0] === 'object' && p[0].o && p[0].o.length === 1 && p[0].o[0].raw && p[0].o[0].kind === 'self';
+    }
+
+    // A value not known that came from `o` (origins), made where no
+    // text stands for it (the rewrite leaves its expression as written).
+    from(os) { const u = unk(LOST); if (os && os.length) u.o = os; return u; }
+
+    comGet(o, key, node) {
+      const W = this.world;
+      switch (this.hostKind(o)) {
+        case 'wscript':
+          // (The script's own path and name: what they are is not known,
+          // which file they name is.)
+          if (key === 'scriptfullname') return this.from([W.ref('self', 'self', 'this script\'s own path')].filter(Boolean));
+          if (key === 'scriptname') return this.from([W.ref('selfname', 'self', 'this script\'s name')].filter(Boolean));
+          if (key === 'stdout' || key === 'stderr') return this.newHost('wsh-out');
+          break;
+        case 'xhr':
+          if (/^response(?:text|body|stream|xml)$/.test(key)) { const n = this.hg(o, H_NEED); return n && n !== GONE && n !== SENT ? this.from([n]) : unk(node); }
+          if (key === 'readystate' && !o.name.includes('winhttp')) {
+            const st = this.hg(o, H_REQ), n = this.hg(o, H_NEED);
+            if (st === GONE || n === GONE) return unk(node);
+            if (!st) return 0;
+            if (!n) return 1;
+            return st.async === false ? 4 : unk(node);
+          }
+          break;
+        case 'stream': {
+          // (What a property the script did not set reads.)
+          if (key === 'type') return 2;
+          if (key === 'charset') return 'Unicode';
+          if (key === 'position') return 0;
+          const b = this.hg(o, H_BUF);
+          if (key === 'size') return b instanceof Uint8Array ? b.length : b === undefined ? 0 : unk(node);
+          // (A method read without its parentheses is called: COM's
+          // property get of a method, which JScript makes.)
+          if (key === 'readtext' || key === 'read') { const r = this.streamCall(o, key, [], node); this.modelled = false; return r; }
+          break;
+        }
+        case 'fso-file':
+          if (key === 'path' || key === 'shortpath') { const p = this.hg(o, H_PATH); return p && p !== GONE ? this.fileRef(p) : unk(node); }
+          break;
+        case 'fso-folder':
+          if (key === 'path' || key === 'shortpath') return o.p.get(H_VALUE);
+          break;
+        case 'fso-ts': {
+          const ts = this.hg(o, H_TS);
+          if (key === 'atendofstream' && ts && ts !== GONE && typeof ts.text === 'string') return ts.pos >= ts.text.length;
+          if (key === 'readall' || key === 'readline') { const r = this.tsCall(o, key, [], node); this.modelled = false; return r; }
+          break;
+        }
+        case 'shell':
+          if (key === 'environment') return this.newHost('wsh-env');
+          if (key === 'specialfolders') return this.newHost('wsh-folders');
+          break;
+        case 'dom-element':
+          if (key === 'nodetypedvalue') return this.domValue(o);
+          break;
+        default: break;
+      }
+      return unk(node);
+    }
+
+    comCall(o, key, args, node) {
+      const W = this.world;
+      this.modelled = true;
+      switch (this.hostKind(o)) {
+        case 'wscript':
+          if (key === 'createobject') return typeof args[0] === 'string' ? this.newHost('activexobject:' + args[0].toLowerCase()) : unk(node);
+          if (key === 'getobject') return this.getObject(args, node);
+          if (key === 'sleep' || key === 'echo') return undefined;
+          if (key === 'quit') return this.quit();
+          break;
+        case 'xhr': return this.xhrCall(o, key, args, node);
+        case 'stream': return this.streamCall(o, key, args, node);
+        case 'shell': return this.shellCall(o, key, args, node);
+        case 'fso': return this.fsoCall(o, key, args, node);
+        case 'fso-file': {
+          const p = this.hg(o, H_PATH);
+          if (!p || p === GONE) break;
+          if (key === 'copy' || key === 'move') { this.copyFile(key === 'copy' ? 'File.Copy' : 'File.Move', p, this.pieces(args[0]), node); return undefined; }
+          if (key === 'delete') { W.effect('write', 'File.Delete', [p], this.effOpt(node)); return undefined; }
+          if (key === 'openastextstream') return this.textStream(p, args[0] === 2 ? 'w' : args[0] === 8 ? 'a' : args[0] === undefined || args[0] === 1 ? 'r' : null, node);
+          break;
+        }
+        case 'fso-ts': return this.tsCall(o, key, args, node);
+        case 'wsh-env': if (key === 'item') return this.envValue(args[0]); break;
+        case 'wsh-folders': if (key === 'item') return this.folderValue(args[0]); break;
+        case 'wsh-out': if (key === 'write' || key === 'writeline' || key === 'writeblanklines') return undefined; break;
+        case 'wsh-exec': break;
+        case 'wsh-shortcut':
+          if (key === 'save') {
+            const t = o.p.get('targetpath'), a = o.p.get('arguments');
+            const line = this.pieces(t).concat(a === undefined ? [] : [' '].concat(this.pieces(a)));
+            W.effect('write', 'WScript.Shell.CreateShortcut.Save', [this.hg(o, H_PATH) || [{ o: null }], line], this.effOpt(node));
+            return undefined;
+          }
+          break;
+        case 'shellapp':
+          if (key === 'shellexecute') {
+            const line = this.pieces(args[0]).concat(args[1] === undefined ? [] : [' '].concat(this.pieces(args[1])));
+            W.run('exec', 'Shell.Application.ShellExecute', line, this.effOpt(node));
+            return undefined;
+          }
+          break;
+        case 'wmi': if (key === 'get' && typeof args[0] === 'string' && /^win32_process$/i.test(args[0])) return this.newHost('wmi-process'); break;
+        case 'wmi-process':
+          if (key === 'create') { W.run('exec', 'Win32_Process.Create', this.pieces(args[0]), this.effOpt(node)); return unk(node); }
+          break;
+        case 'domdoc': if (key === 'createelement') return this.newHost('dom-element'); break;
+        default: break;
+      }
+      this.modelled = false;
+      return unk(node);
+    }
+
+    // A COM object called as a function: its default member (an
+    // environment's `Item`: `sh.Environment('SYSTEM')('ComSpec')`).
+    comInvoke(o, args, node) {
+      this.modelled = true;
+      const k = this.hostKind(o);
+      if (k === 'wsh-env') return this.envValue(args[0]);
+      if (k === 'wsh-folders') return this.folderValue(args[0]);
+      this.modelled = false;
+      return unk(node);
+    }
+
+    // `GetObject(name)`: a WMI or other moniker; `script:URL` fetches a
+    // scriptlet and runs it.
+    getObject(args, node) {
+      const s = args[0];
+      if (typeof s === 'string' && /^script:/i.test(s)) {
+        const W = this.world;
+        const url = s.slice(7);
+        const n = W.need('net', 'GET ' + url.slice(0, 2048), { request: { method: 'GET', url: url.slice(0, 2048), headers: [], body: null } });
+        const opt = this.effOpt(node);
+        const ei = W.effect('load', 'GetObject', [[s]], opt);
+        if (n) W.use(n, 'eval', 'raw', ei, null, opt.when);
+        return unk(node);
+      }
+      if (typeof s === 'string') return this.newHost('getobject:' + s.toLowerCase());
+      return unk(node);
+    }
+
+    // `WScript.Quit`: the script ends, when nothing around the call may
+    // have gone another way (no branch, loop pass or `try` not known, not
+    // the visit pass); elsewhere it is passed over.
+    quit() {
+      if (!this.visiting && this.specDepth === 0 && this.loopDepth === 0 && !this.writes && !this.frame.maybeRet) throw QUIT;
+      return undefined;
+    }
+
+    // An environment variable's value (`%NAME%`), not known: a need.
+    envValue(name) {
+      if (typeof name !== 'string' || !name || name.length > 64) return unk(LOST);
+      return this.from([this.world.env(name.toUpperCase())].filter(Boolean));
+    }
+
+    // A special folder's path (`SpecialFolders('Startup')`), not known.
+    folderValue(name) {
+      if (typeof name !== 'string' || !name || name.length > 64) return unk(LOST);
+      return this.from([this.world.ref('folder', name.toLowerCase(), name + ' folder')].filter(Boolean));
+    }
+
+    // A file the script names, as `GetFile(p).Path` gives it: not known
+    // as text, known as that file (`World.run` follows it).
+    fileRef(p) {
+      const k = this.world.key(p);
+      if (k === null) return unk(LOST);
+      const o = this.world.ref('ref', k, this.world.text(p).text);
+      if (!o) return unk(LOST);
+      if (o.file === undefined) { o.file = k; o.d.file = k; }
+      return this.from([o]);
+    }
+
+    // `%NAME%` in a known string, each a need; the rest as written.
+    // (A string not known: computed from it.)
+    expand(v, node) {
+      if (typeof v !== 'string') return this.derived(node, this.oOf(v));
+      this.b.work(v.length);
+      const re = /%([^%\r\n]{1,64})%/g;
+      const out = [];
+      let at = 0, m;
+      while ((m = re.exec(v)) !== null) {
+        if (m.index > at) out.push(v.slice(at, m.index));
+        const e = this.world.env(m[1].toUpperCase());
+        out.push(e ? { node: LOST, o: [e] } : { node: LOST });
+        at = m.index + m[0].length;
+        if (out.length > 60) return unk(node);
+      }
+      if (!out.length) return v;
+      if (at < v.length) out.push(v.slice(at));
+      return { t: 'part', p: out };
+    }
+
+    // A command line run.
+    execEff(api, v, node) { this.world.run('exec', api, this.pieces(v), this.effOpt(node)); }
+
+    xhrCall(o, key, args, node) {
+      const W = this.world;
+      const id = o.name.slice(o.name.indexOf(':') + 1);
+      const name = id.startsWith('winhttp') ? 'WinHttp.WinHttpRequest' : id.startsWith('msxml2.serverxmlhttp') ? 'MSXML2.ServerXMLHTTP' : id.startsWith('microsoft') ? 'Microsoft.XMLHTTP' : 'MSXML2.XMLHTTP';
+      if (key === 'open') {
+        // (XMLHTTP opens asynchronous unless told; WinHttp synchronous.)
+        const a = args.length > 2 ? truthy(args[2]) : !id.startsWith('winhttp');
+        this.hs(o, H_REQ, { method: this.pieces(args[0]), url: this.pieces(args[1]), async: a === null ? null : !!a, headers: [] });
+        this.hs(o, H_NEED, null);
+        return undefined;
+      }
+      const st = this.hg(o, H_REQ);
+      if (key === 'setrequestheader') {
+        if (st === GONE) return undefined;
+        // (Before `open`: the object throws.)
+        if (!st) throw new Thrown(unk(node));
+        if (st.headers.length < 16) this.hs(o, H_REQ, Object.assign({}, st, { headers: st.headers.concat([[this.pieces(args[0]), this.pieces(args[1])]]) }));
+        return undefined;
+      }
+      if (key === 'send') {
+        if (st === GONE) { this.modelled = false; return unk(node); }
+        if (!st) throw new Thrown(unk(node));
+        const opt = this.effOpt(node);
+        const body = args.length && args[0] !== undefined && args[0] !== null ? this.pieces(args[0]) : null;
+        const method = W.text(st.method).text.toUpperCase();
+        const url = W.text(st.url).text;
+        const headers = st.headers.map(([a, b]) => [W.text(a).text, W.text(b).text]);
+        const n = W.need('net', method + ' ' + url, { request: { method, url, headers, body: body ? W.text(body).text : null } });
+        const ei = W.effect('net', name + '.send', [st.method, st.url].concat(body ? [body] : []), opt);
+        // (A request built from an earlier answer: that answer is used by
+        // it, the chain's next step.)
+        for (const x of W.originsIn(body ? st.url.concat(body) : st.url) || []) if (x.need) W.use(x, 'net', x.raw ? 'raw' : 'decoded', ei, null, opt.when);
+        this.hs(o, H_NEED, n || SENT);
+        return undefined;
+      }
+      if (key === 'getresponseheader' || key === 'getallresponseheaders') { const n = this.hg(o, H_NEED); return n && n !== GONE && n !== SENT ? this.from([n]) : unk(node); }
+      if (/^(?:abort|setoption|settimeouts|setproxy|setcredentials|setautologonpolicy|setclientcertificate)$/.test(key)) return undefined;
+      if (key === 'waitforresponse') return unk(node);
+      this.modelled = false;
+      return unk(node);
+    }
 
     domValue(o) {
-      const dt = String(o.p.get('dataType') || o.p.get('datatype') || '').toLowerCase();
+      const dt = String(o.p.get('datatype') || '').toLowerCase();
       const t = o.p.get('text');
       if (typeof t !== 'string' || dt !== 'bin.base64') fail();
       this.b.work(t.length);
@@ -4701,38 +5213,263 @@ const JsEval = (() => {
       return { t: 'bytes', b: bytes };
     }
 
-    // ADODB.Stream: what it holds (`_buf`) is followed through `Write` of
-    // known bytes; a call that may change it otherwise leaves it unknown.
+    // ADODB.Stream: what it holds (H_BUF) is known bytes, followed through
+    // `Write` of known bytes and `WriteText` of ASCII text in a charset
+    // that writes it one byte a character; otherwise `{ o }`, not known,
+    // with where it came from (what was written, a file it loaded).
     streamCall(o, key, args, node) {
-      const b0 = o.p.get('_buf');
-      if (key === 'Open' || key === 'Close' || key === 'SaveToFile') return undefined;
-      if ((b0 !== undefined && !(b0 instanceof Uint8Array)) || (key !== 'ReadText' && !(key === 'Write' && isT(args[0], 'bytes')))) {
-        if (key === 'ReadText') fail();
-        this.setProp(o, '_buf', unk(node));
+      const W = this.world;
+      const b0 = this.hg(o, H_BUF);
+      const buf = b0 === GONE ? { o: null } : b0;
+      const known = buf === undefined || buf instanceof Uint8Array;
+      const has = () => (buf instanceof Uint8Array ? buf : new Uint8Array(0));
+      const keep = (bytes) => {
+        if (bytes.length > this.b.maxString) fail();
+        this.b.work(bytes.length);
+        this.hs(o, H_BUF, bytes);
+      };
+      const append = (b) => {
+        const h = has();
+        if (h.length + b.length > this.b.maxString) fail();
+        const nb = new Uint8Array(h.length + b.length); nb.set(h); nb.set(b, h.length);
+        keep(nb);
+      };
+      switch (key) {
+        case 'open': case 'close': case 'flush': case 'seteos': case 'skipline': case 'cancel': return undefined;
+        case 'write': {
+          // Each write copies what the stream holds: work, and the
+          // stream's buffer grows where it is kept.
+          if (known && isT(args[0], 'bytes')) { append(args[0].b); return undefined; }
+          this.hs(o, H_BUF, { o: W.union(known ? null : buf.o, this.oOf(args[0])) });
+          return undefined;
+        }
+        case 'writetext': {
+          const s = args[0], cs = String(o.p.get('charset') || 'Unicode').toLowerCase();
+          if (known && typeof s === 'string' && s.length <= this.b.maxString && /^(?:us-ascii|ascii|iso-8859-1|windows-1252|utf-8)$/.test(cs) && !/[^\x00-\x7f]/.test(s)) {
+            // (UTF-8 begins a stream it writes from the start with a mark.)
+            const lead = cs === 'utf-8' && !has().length ? [0xEF, 0xBB, 0xBF] : [];
+            const b = new Uint8Array(lead.length + s.length);
+            b.set(lead);
+            for (let i = 0; i < s.length; i++) b[lead.length + i] = s.charCodeAt(i);
+            append(b);
+            return undefined;
+          }
+          this.hs(o, H_BUF, { o: W.union(known ? null : buf.o, this.oOf(s)) });
+          return undefined;
+        }
+        case 'read': case 'readtext': {
+          if (!known) return this.from(buf.o);
+          const p0 = o.p.get('position'), c0 = o.p.get('charset');
+          if ((p0 !== undefined && typeof p0 !== 'number') || (c0 !== undefined && typeof c0 !== 'string')) fail();
+          const bytes = has().subarray(Number(p0 || 0));
+          this.b.work(bytes.length);
+          if (key === 'read') return { t: 'bytes', b: bytes.slice() };
+          const cs = String(c0 || 'unicode').toLowerCase();
+          if (/^(?:unicode|utf-16|utf-16le)$/.test(cs)) return new TextDecoder('utf-16le').decode(bytes.length & 1 ? bytes.subarray(0, bytes.length - 1) : bytes);
+          if (cs === 'utf-8') return new TextDecoder('utf-8').decode(bytes);
+          return latin1(bytes);
+        }
+        case 'savetofile': {
+          const p = this.pieces(args[0]);
+          W.write('ADODB.Stream.SaveToFile', p, buf instanceof Uint8Array ? { bytes: buf } : { o: known ? null : buf.o }, this.effOpt(node));
+          return undefined;
+        }
+        case 'loadfromfile': {
+          const p = this.pieces(args[0]);
+          W.effect('read', 'ADODB.Stream.LoadFromFile', [p], this.effOpt(node));
+          const f = W.file(p);
+          if (this.isSelf(p)) this.hs(o, H_BUF, this.selfBytes || { o: null });
+          else if (f) this.hs(o, H_BUF, f.bytes || { o: f.o });
+          else { const n = W.need('file', 'file ' + W.text(p).text); this.hs(o, H_BUF, { o: n ? [n] : null }); }
+          return undefined;
+        }
+        case 'copyto': {
+          const d = args[0];
+          if (isT(d, 'host') && d.com && this.hostKind(d) === 'stream') {
+            const p0 = o.p.get('position');
+            if (known && (p0 === undefined || typeof p0 === 'number')) { const from = has().subarray(Number(p0 || 0)); const db = this.hg(d, H_BUF); if (db === undefined || db instanceof Uint8Array) { const h = db || new Uint8Array(0); const nb = new Uint8Array(h.length + from.length); nb.set(h); nb.set(from, h.length); this.b.work(nb.length); this.hs(d, H_BUF, nb); return undefined; } }
+            this.hs(d, H_BUF, { o: known ? null : buf.o });
+            return undefined;
+          }
+          break;
+        }
+        default: break;
+      }
+      this.modelled = false;
+      return unk(node);
+    }
+
+    shellCall(o, key, args, node) {
+      const W = this.world;
+      switch (key) {
+        case 'run':
+          this.execEff('WScript.Shell.Run', args[0], node);
+          // (It gives the command's exit code when told to wait for it.)
+          return args.length > 2 && truthy(args[2]) !== false ? unk(node) : 0;
+        case 'exec': this.execEff('WScript.Shell.Exec', args[0], node); return this.newHost('wsh-exec');
+        case 'expandenvironmentstrings': return this.expand(args[0], node);
+        case 'environment': return this.newHost('wsh-env');
+        case 'specialfolders': return args.length ? this.folderValue(args[0]) : this.newHost('wsh-folders');
+        case 'regwrite': {
+          const opt = this.effOpt(node);
+          const v = this.pieces(args[1]);
+          const ei = W.effect('registry', 'WScript.Shell.RegWrite', [this.pieces(args[0]), v], opt);
+          for (const x of W.originsIn(v) || []) if (x.need) W.use(x, 'registry', x.raw ? 'raw' : 'decoded', ei, null, opt.when);
+          return undefined;
+        }
+        case 'regdelete': W.effect('registry', 'WScript.Shell.RegDelete', [this.pieces(args[0])], this.effOpt(node)); return undefined;
+        case 'regread': {
+          const p = this.pieces(args[0]);
+          const n = W.need('registry', 'registry ' + W.text(p).text);
+          return this.from(n ? [n] : null);
+        }
+        case 'createshortcut': { const s = this.newHost('wsh-shortcut'); this.hs(s, H_PATH, this.pieces(args[0])); return s; }
+        case 'popup': return unk(node);
+        case 'sendkeys': case 'appactivate': case 'logevent': return unk(node);
+        default: break;
+      }
+      this.modelled = false;
+      return unk(node);
+    }
+
+    // A folder object (`GetSpecialFolder`): its value is its path.
+    folderHost(v) { const f = this.newHost('fso-folder'); f.p.set(H_VALUE, v); return f; }
+
+    fsoCall(o, key, args, node) {
+      const W = this.world;
+      switch (key) {
+        case 'getspecialfolder': {
+          const n = args[0];
+          // (The Temp folder is what %TMP% names.)
+          const v = n === 2 ? this.envValue('TMP') : n === 0 ? this.folderValue('Windows') : n === 1 ? this.folderValue('System') : unk(node);
+          return this.folderHost(v);
+        }
+        case 'gettempname': return this.from([W.fresh('random', 'a random name')].filter(Boolean));
+        case 'buildpath': {
+          const a = args[0] && isT(args[0], 'host') && args[0].p.has(H_VALUE) ? args[0].p.get(H_VALUE) : args[0];
+          const b = args[1];
+          // (A separator only where the first does not end with one; one
+          // not known is taken not to.)
+          const sep = typeof a === 'string' && /[\\/:]$/.test(a) ? '' : '\\';
+          if (typeof a === 'string' && typeof b === 'string') return a + sep + b;
+          try { return this.partial(this.partial(a, sep), b); } catch (e) { if (e !== FAIL) throw e; return this.derived(node, this.oOfAll(args)); }
+        }
+        case 'getfile': case 'getfolder': {
+          if (key === 'getfolder') return this.folderHost(args[0]);
+          const f = this.newHost('fso-file');
+          this.hs(f, H_PATH, this.pieces(args[0]));
+          return f;
+        }
+        case 'createtextfile': return this.textStream(this.pieces(args[0]), 'w', node);
+        case 'opentextfile': {
+          const m = args[1];
+          return this.textStream(this.pieces(args[0]), m === 2 ? 'w' : m === 8 ? 'a' : m === undefined || m === 1 ? 'r' : null, node);
+        }
+        case 'copyfile': case 'movefile': this.copyFile(key === 'copyfile' ? 'Scripting.FileSystemObject.CopyFile' : 'Scripting.FileSystemObject.MoveFile', this.pieces(args[0]), this.pieces(args[1]), node); return undefined;
+        case 'deletefile': case 'deletefolder': case 'createfolder':
+          W.effect('write', 'Scripting.FileSystemObject.' + { deletefile: 'DeleteFile', deletefolder: 'DeleteFolder', createfolder: 'CreateFolder' }[key], [this.pieces(args[0])], this.effOpt(node));
+          return key === 'createfolder' ? this.folderHost(args[0]) : undefined;
+        case 'fileexists': case 'folderexists': case 'driveexists': return unk(node);
+        default: break;
+      }
+      this.modelled = false;
+      return unk(node);
+    }
+
+    // A file copied: the copy holds what the first held.
+    copyFile(api, from, to, node) {
+      const W = this.world;
+      const opt = this.effOpt(node);
+      const f = W.file(from);
+      W.write(api, to, f ? (f.bytes ? { bytes: f.bytes } : { o: f.o }) : { o: null }, opt);
+    }
+
+    // A text stream of FileSystemObject on `p`: written (`w`, `a`), then
+    // saved when closed; or read (`r`), from what the script wrote there,
+    // its own file (its bytes, when they are ASCII: what any code page
+    // reads alike), or a need.
+    textStream(p, mode, node) {
+      if (!mode) return unk(node);
+      const W = this.world;
+      const s = this.newHost('fso-ts');
+      if (mode !== 'r') { this.hs(s, H_TS, { path: p, mode, chunks: [], len: 0, o: null, done: false }); return s; }
+      W.effect('read', 'Scripting.FileSystemObject.OpenTextFile', [p], this.effOpt(node));
+      let text = null, os = null;
+      const ascii = (b) => { for (let i = 0; i < b.length; i++) if (b[i] > 0x7f) return false; return true; };
+      const f = W.file(p);
+      if (this.isSelf(p)) {
+        if (this.selfBytes && ascii(this.selfBytes)) text = latin1(this.selfBytes);
+      } else if (f) {
+        if (typeof f.text === 'string') text = f.text;
+        else if (f.bytes && ascii(f.bytes)) text = latin1(f.bytes);
+        else os = f.o;
+      } else {
+        const n = W.need('file', 'file ' + W.text(p).text);
+        os = n ? [n] : null;
+      }
+      if (text !== null) { this.b.work(text.length); this.b.hold(text.length * 2); }
+      this.hs(s, H_TS, { path: p, mode, text, o: os, pos: 0 });
+      return s;
+    }
+
+    tsCall(o, key, args, node) {
+      const W = this.world;
+      const ts = this.hg(o, H_TS);
+      if (!ts || ts === GONE) { this.modelled = false; return unk(node); }
+      if (ts.mode !== 'r') {
+        if (key === 'write' || key === 'writeline' || key === 'writeblanklines') {
+          if (ts.done) throw new Thrown(unk(node));
+          const add = key === 'writeblanklines' ? [typeof args[0] === 'number' && args[0] >= 0 && args[0] <= 4096 ? '\r\n'.repeat(args[0]) : { o: null }] : this.pieces(args[0]).concat(key === 'writeline' ? ['\r\n'] : []);
+          let len = ts.len;
+          for (const x of add) if (typeof x === 'string') len += x.length;
+          if (len > this.b.maxString) fail();
+          this.b.work(len - ts.len);
+          // (A text known in full is kept; past what is known, where it
+          // came from.)
+          const chunks = ts.chunks && ts.chunks.length < 4096 ? ts.chunks.concat(add) : null;
+          const extra = W.originsIn(add);
+          this.hs(o, H_TS, Object.assign({}, ts, { chunks: chunks && !add.some(x => typeof x !== 'string') ? chunks : null, len, o: W.union(ts.o, extra) }));
+          return undefined;
+        }
+        if (key === 'close') {
+          if (!ts.done) {
+            const text = ts.chunks ? ts.chunks.join('') : null;
+            W.write('Scripting.FileSystemObject.TextStream.Close', ts.path, text !== null ? { text } : { o: ts.o }, this.effOpt(node));
+            this.hs(o, H_TS, Object.assign({}, ts, { done: true }));
+          }
+          return undefined;
+        }
+        this.modelled = false;
         return unk(node);
       }
-      const buf = b0 || new Uint8Array(0);
-      if (key === 'Write') {
-        // Each write copies what the stream holds: work, and the stream's
-        // buffer grows where it is kept.
-        if (buf.length + args[0].b.length > this.b.maxString) fail();
-        this.b.work(buf.length + args[0].b.length);
-        const nb = new Uint8Array(buf.length + args[0].b.length); nb.set(buf); nb.set(args[0].b, buf.length);
-        this.setProp(o, '_buf', nb);
-        return undefined;
+      // Read.
+      if (key === 'close') return undefined;
+      if (typeof ts.text !== 'string') {
+        if (/^(?:readall|readline|read)$/.test(key)) return this.from(key === 'readall' ? ts.o : W.derive(ts.o));
+        if (key === 'skipline' || key === 'skip') return undefined;
+        this.modelled = false;
+        return unk(node);
       }
-      if (key === 'ReadText') {
-        const p0 = o.p.get('Position'), c0 = o.p.get('Charset');
-        if ((p0 !== undefined && typeof p0 !== 'number') || (c0 !== undefined && typeof c0 !== 'string')) fail();
-        const pos = Number(p0 || 0);
-        const bytes = buf.subarray(pos);
-        this.b.work(bytes.length);
-        const cs = String(c0 || 'unicode').toLowerCase();
-        if (/^(?:unicode|utf-16|utf-16le)$/.test(cs)) return new TextDecoder('utf-16le').decode(bytes.length & 1 ? bytes.subarray(0, bytes.length - 1) : bytes);
-        if (cs === 'utf-8') return new TextDecoder('utf-8').decode(bytes);
-        return latin1(bytes);
-      }
-      return unk(node);
+      const t = ts.text;
+      let pos = ts.pos, r;
+      if (key === 'readall') { r = t.slice(pos); pos = t.length; }
+      else if (key === 'readline' || key === 'skipline') {
+        if (pos >= t.length) throw new Thrown(unk(node));
+        let e = t.indexOf('\n', pos);
+        if (e < 0) e = t.length;
+        r = t.slice(pos, e > pos && t[e - 1] === '\r' ? e - 1 : e);
+        pos = Math.min(t.length, e + 1);
+        if (key === 'skipline') r = undefined;
+      } else if (key === 'read' || key === 'skip') {
+        const n = toNum(args[0]);
+        if (!(n >= 0) || !Number.isFinite(n)) { this.modelled = false; return unk(node); }
+        r = t.slice(pos, pos + Math.trunc(n));
+        pos = Math.min(t.length, pos + Math.trunc(n));
+        if (key === 'skip') r = undefined;
+      } else { this.modelled = false; return unk(node); }
+      this.b.work((typeof r === 'string' ? r.length : 0) + (pos - ts.pos) / 64);
+      this.hs(o, H_TS, Object.assign({}, ts, { pos }));
+      return r;
     }
 
     // ── The global object ──
@@ -4895,7 +5632,7 @@ const JsEval = (() => {
       const timer = (name) => nat(name, (t, a, node) => {
         if (typeof a[0] === 'string') self.runLayer(node, a[0], name, self.global, true);
         else if (isT(a[0], 'fn') || isT(a[0], 'native')) self.call(a[0], undefined, a.slice(2), node);
-        else self.unfollowedCall(a);
+        else { self.codeSink(node, a[0], name); self.unfollowedCall(a); }
         return 1;
       });
       g.set('setTimeout', timer('setTimeout'));
@@ -4903,7 +5640,7 @@ const JsEval = (() => {
       const Ax = nat('ActiveXObject', (t, a, node) => unk(node));
       Ax.ctor = (a, node) => (typeof a[0] === 'string' ? self.newHost('activexobject:' + a[0].toLowerCase()) : unk(node));
       g.set('ActiveXObject', Ax);
-      g.set('GetObject', nat('GetObject', (t, a, node) => (typeof a[0] === 'string' ? self.newHost('getobject:' + a[0].toLowerCase()) : unk(node))));
+      g.set('GetObject', nat('GetObject', (t, a, node) => self.getObject(a, node)));
       g.set('WScript', this.newHost('wscript'));
       g.set('document', this.newHost('document'));
       g.set('console', this.newHost('console'));
@@ -4941,8 +5678,8 @@ const JsEval = (() => {
     // the function runs it when called.
     makeFunctionFromStrings(a, node) {
       // (Not text: converted, and the code it makes may not read; the
-      // call may throw.)
-      if (a.some(x => typeof x !== 'string')) fail();
+      // call may throw. Code not known that came from outside: run.)
+      if (a.some(x => typeof x !== 'string')) { if (a.length) this.codeSink(node, a[a.length - 1], 'Function'); fail(); }
       const body = a.length ? a[a.length - 1] : '';
       let plen = 0;
       for (let i = 0; i < a.length - 1; i++) plen += a[i].length;
@@ -5623,16 +6360,19 @@ const JsEval = (() => {
 
   // Run `sources` (one program each, read already when `parsed` holds
   // it) as one script.
-  function run(sources, budget, parsed) {
+  // `opts.self`: the file's own bytes, what the script reads when it
+  // reads itself (`WScript.ScriptFullName`), when it is the file.
+  function run(sources, budget, parsed, opts) {
     const savedBudget = RUN_BUDGET;
     RUN_BUDGET = budget;
-    try { return run0(sources, budget, parsed); } finally { RUN_BUDGET = savedBudget; }
+    try { return run0(sources, budget, parsed, opts || {}); } finally { RUN_BUDGET = savedBudget; }
   }
 
-  function run0(sources, budget, parsed) {
+  function run0(sources, budget, parsed, opts) {
     const vm = new Vm(budget);
+    if (opts.self instanceof Uint8Array && opts.self.length <= budget.maxString) vm.selfBytes = opts.self;
     const progs = [];
-    let stopped = null;
+    let stopped = null, quit = false;
     const savedVm = RUN_VM;
     RUN_VM = vm;
     try {
@@ -5644,17 +6384,20 @@ const JsEval = (() => {
       for (const prog of progs) {
         vm.currentProg = prog;
         vm.depth = 0;
-        try { vm.runProgram(prog, vm.global); } catch (e) { vm.depth = 0; if (e instanceof Thrown || e === FAIL) continue; throw e; }
+        // (`WScript.Quit`: the script ends; nothing after it runs.)
+        try { vm.runProgram(prog, vm.global); } catch (e) { vm.depth = 0; if (e instanceof Thrown || e === FAIL) continue; if (e === QUIT) { quit = true; break; } throw e; }
       }
       // One function never called, its arguments unknown. What it cannot
       // follow (`model`) ends that function's visit only.
       const visit = (f, node) => {
         try { vm.call(f, undefined, f.params.map(p => unk({ k: 'id', name: p, s: 0, e: 0 })), node); } catch (e) {
           vm.depth = 0;
+          vm.failO = null;
           if (e instanceof BudgetError && budget.kind === 'model') { budget.spent = null; budget.kind = null; return; }
           if (e instanceof BudgetError || isStackError(e)) throw e;
         }
       };
+      vm.visiting = true;
       budget.capped(ScriptEval.VISIT_STEPS, () => {
         // Functions the script defined and never called: once, arguments
         // unknown, so constant strings inside them still resolve.
@@ -5681,7 +6424,7 @@ const JsEval = (() => {
       if (e instanceof BudgetError) stopped = e.reason;
       else if (isStackError(e)) stopped = 'the script nests too deep';
       else if (!(e instanceof Thrown || e === FAIL)) throw e;
-    } finally { RUN_VM = savedVm; }
+    } finally { RUN_VM = savedVm; vm.visiting = false; }
     // A stop for what this run could not follow (`model`) is this run's:
     // the file's other scripts and evaluators go on.
     if (budget.kind === 'model') { budget.spent = null; budget.kind = null; }
@@ -5690,7 +6433,7 @@ const JsEval = (() => {
     // What the rewrites of this run write and remember, together.
     const room = { out: 0, noted: 0 };
     try {
-      return progs.map(prog => {
+      return progs.map((prog, pi) => {
         const rw = new Rewriter(rb, room);
         let text;
         try { text = rw.text(prog, prog.src); } catch (e) { if (e instanceof BudgetError || isStackError(e)) text = prog.src; else throw e; }
@@ -5716,7 +6459,12 @@ const JsEval = (() => {
         cw(layers);
         // Property names the script computes (`window[_0x1a(0x3)]`): a string
         // table, read through code. Enough of them is obfuscation in itself.
-        return { text, layers, resolved: rw.resolved.concat(codes), stopped, computedKeys: rw.keys, counts: vm.counts(prog) };
+        // What the run reached outside the script and what it would need
+        // (script-eval.js, `World`): the run's, on its first program.
+        const world = pi === 0 ? vm.world.result() : { effects: [], needs: [], more: { effects: 0, needs: 0, files: 0 } };
+        const counts = vm.counts(prog);
+        if (quit) counts.quit = true;
+        return { text, layers, resolved: rw.resolved.concat(codes), stopped, computedKeys: rw.keys, counts, effects: world.effects, needs: world.needs, worldMore: world.more };
       });
     } finally { budget.endRewrite(rb); }
   }
@@ -5949,7 +6697,11 @@ Object.assign(EncodedContentDetector.prototype, {
         budget.release(progs[0].held);
         return null;
       }
-      return JsEval.run(srcs, budget, progs);
+      // (The file's own bytes, for a script that reads itself: only
+      // when this text is the file, read whole, not a page's block.)
+      const fb = this._finderBudget;
+      const self = !page && fb && fb.selfText === text && fb.selfBytes instanceof Uint8Array ? fb.selfBytes : null;
+      return JsEval.run(srcs, budget, progs, { self });
     };
     let results;
     try {
@@ -5965,12 +6717,13 @@ Object.assign(EncodedContentDetector.prototype, {
       const raw = srcs[i];
       // (A text left as written may still have known pieces of strings
       // known in part to read: `notePieces`.)
-      if (r.text === raw && !r.layers.length && !r.stopped && !r.counts.loopsCut && !keepAll && !r.resolved.some(x => x && x.piece)) return;
+      if (r.text === raw && !r.layers.length && !r.stopped && !r.counts.loopsCut && !keepAll && !r.resolved.some(x => x && x.piece) && !r.effects.length && !r.needs.length) return;
       out.push({
         type: 'script-eval', lang: 'js', technique: 'JScript deobfuscation',
         raw, offset: reg.s, length: reg.e - reg.s,
         deobfuscated: r.text, layers: r.layers, resolved: r.resolved, stopped: r.stopped,
         computedKeys: r.computedKeys, counts: r.counts, hides, sinks: ScriptEval.sinks(text, 'js'), pageSinks: ScriptEval.pageSinks(text),
+        effects: r.effects, needs: r.needs, worldMore: r.worldMore,
       });
     });
     return out;

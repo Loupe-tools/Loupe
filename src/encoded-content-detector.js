@@ -376,6 +376,13 @@ class EncodedContentDetector {
     // count on it too; its clock starts after them.
     const isRootScan = !this._finderBudget;
     if (isRootScan) this._finderBudget = { start: 0, ms: 0, exhausted: false, reason: null };
+    // The file itself, for a script that reads its own text
+    // (jscript-obfuscation.js, `WScript.ScriptFullName`): the root text
+    // and its bytes; a decoded layer is not the file.
+    if (isRootScan && typeof textContent === 'string' && rawBytes instanceof Uint8Array) {
+      this._finderBudget.selfText = textContent;
+      this._finderBudget.selfBytes = rawBytes;
+    }
 
     // ── Primary finders: tight patterns, always run. ────────────────────
 
