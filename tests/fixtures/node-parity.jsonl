@@ -74,7 +74,7 @@
 {"path":"examples/encoded-payloads/python-obfuscation-suite.py","timeline":false,"tier":"critical","opened":"7e9f530e8019ffc205e7b5fd73d6e5e782ecc888d3924d1680507bfe4db4bd90","headless":"7e9f530e8019ffc205e7b5fd73d6e5e782ecc888d3924d1680507bfe4db4bd90"}
 {"path":"examples/encoded-payloads/shellcode-loader.py","timeline":false,"tier":"critical","opened":"06a18203f8c8e7534d658b1bdef5d6b42058d6a1cd5ad7540382b2fdabb3edec","headless":"06a18203f8c8e7534d658b1bdef5d6b42058d6a1cd5ad7540382b2fdabb3edec"}
 {"path":"examples/encoded-payloads/wrapped-base64-pe.txt","timeline":false,"tier":"high","opened":"396993f72012b11b083356636923d3706b43d729e4553321aca29838efb3e4a8","headless":"396993f72012b11b083356636923d3706b43d729e4553321aca29838efb3e4a8"}
-{"path":"examples/forensics/apache-access-example.log","timeline":true,"tier":"low","opened":null,"headless":"a3275ed7752b7b782a2f1879d58049263f844e91463b7de9236012794a13d90e"}
+{"path":"examples/forensics/apache-access-example.log","timeline":true,"tier":"low","opened":null,"headless":"34aa6ef8275852fc3572baf56a10c0a3642903fe713148d3cfbc0cc8e154a880"}
 {"path":"examples/forensics/chromehistory-example.sqlite","timeline":true,"tier":"low","opened":null,"headless":"e4013451370226a71e6e1f785c2de0ec4caca79486c36c1c811d2baed81cc433"}
 {"path":"examples/forensics/example-capture.pcap","timeline":true,"tier":"low","opened":null,"headless":"702571a73dba52b14b5c5c6b14f2b8849f4e0c11d4366944af4c106b95b6e6e1"}
 {"path":"examples/forensics/example-security.evtx","timeline":true,"tier":"low","opened":null,"headless":"12ac4971a80ae26a8776ea20f01bec4d10c7328c10983a124656a0e99c8e5140"}
@@ -129,7 +129,7 @@
 {"path":"examples/office/example.ppt","timeline":false,"tier":"low","opened":"410468eb11ba15cd4723dc4f6c3af31767e77f91796f83a5c9e7ff4b9a63d38f","headless":"410468eb11ba15cd4723dc4f6c3af31767e77f91796f83a5c9e7ff4b9a63d38f"}
 {"path":"examples/office/example.pptm","timeline":false,"tier":"critical","opened":"3a896eb8b24466aadb3eff8821bee2fad57d18f1edcedcb1fcdfc7f6fcaa8ffd","headless":"3a896eb8b24466aadb3eff8821bee2fad57d18f1edcedcb1fcdfc7f6fcaa8ffd"}
 {"path":"examples/office/example.pptx","timeline":false,"tier":"low","opened":"48a871130706fbbd915889c1ebc899b901f108feb3f36ee157cf96ce61ba7ecb","headless":"48a871130706fbbd915889c1ebc899b901f108feb3f36ee157cf96ce61ba7ecb"}
-{"path":"examples/office/example.rtf","timeline":false,"tier":"medium","opened":"e15e8eedae46cbc48ec3ad5f39a4a2eeafbd751d395968ca5bd9ddc35e2c5884","headless":"82f1ff24d54fabde43af7c486c57356b66d6092bbb810023dfb61137075db9b2"}
+{"path":"examples/office/example.rtf","timeline":false,"tier":"medium","opened":"1dfb45ec0c691f06ede33b36fd7a1ca5b61a3016595c7b5b2b9a71f7b1f4854b","headless":"82f1ff24d54fabde43af7c486c57356b66d6092bbb810023dfb61137075db9b2"}
 {"path":"examples/office/example.slk","timeline":false,"tier":"high","opened":"05b279a25905a5d1ad09bfa0bfaf19555af0a31e493d830ea9a9f8afc63e3847","headless":"05b279a25905a5d1ad09bfa0bfaf19555af0a31e493d830ea9a9f8afc63e3847"}
 {"path":"examples/office/example.tsv","timeline":true,"tier":"low","opened":null,"headless":"e0a02325a27cc48b1a4028a71f602b8dac40b06b90dde339c0447a455173e78c"}
 {"path":"examples/office/example.xls","timeline":false,"tier":"low","opened":"8ab7dce70f2d97aa9d75b808dc6bc69202d3b8ac4e3067f2c609b0f7c0ad44c6","headless":"8ab7dce70f2d97aa9d75b808dc6bc69202d3b8ac4e3067f2c609b0f7c0ad44c6"}
