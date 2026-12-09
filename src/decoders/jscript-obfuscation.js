@@ -2928,6 +2928,10 @@ const JsEval = (() => {
       layer.prog = prog;
       if (!seen && node.layers.length < 8) { this.b.hold(OBJECT_BYTES + sizeOf(code)); node.layers.push(layer); parent.push(layer); }
       if (kind === 'document.write') return undefined;
+      // (Code that would leave its text: a SyntaxError, before any of it
+      // runs; thrown by `eval`, by a timer where no `try` of the script
+      // is.)
+      if (leavesText(prog, false, this.b)) { if (kind === 'eval' || kind === 'execScript') throw new Thrown(unk(node)); return undefined; }
       this.layerDepth++;
       this.layerStack.push(seen || layer);
       try {
@@ -4857,6 +4861,8 @@ const JsEval = (() => {
         if (node.layers.length < 8) node.layers.push(layer);
         (this.layerStack.length ? this.layerStack[this.layerStack.length - 1].layers : this.rootLayers).push(layer);
       }
+      // (A body that would leave its text: a SyntaxError, here.)
+      if (leavesText(layer.prog, true, this.b)) throw new Thrown(unk(node));
       const vm = this;
       const fnNode = { k: 'fn', params, body: { k: 'block', body: layer.prog.body }, name: 'anonymous', arrow: false, s: 0, e: 0 };
       const f = this.makeFn(fnNode, this.global);
@@ -5192,6 +5198,41 @@ const JsEval = (() => {
     walk(c);
     st.fixed = ok;
     return ok;
+  }
+
+  // Would code `eval` (`asBody` false) or `Function` (true) runs leave
+  // its own text by a `break`, a `continue` or (eval) a `return`: one
+  // outside a loop or `switch` of the text, or to a label it does not
+  // have? The engine refuses such code before it runs any of it (a
+  // SyntaxError): a label, a loop and a function around the `eval` are
+  // not the text's. Read once per program.
+  function leavesText(prog, asBody, budget) {
+    const key = asBody ? 'leavesBody' : 'leavesEval';
+    if (prog[key] !== undefined) return prog[key];
+    let out = false, n = 0;
+    // (`c`: in a loop, in a switch, the labels around, those on loops, in
+    // a function.)
+    const walk = (x, c) => {
+      if (out || !x || typeof x !== 'object') return;
+      n++;
+      switch (x.k) {
+        case 'fn': walk(x.body, { loop: false, sw: false, labels: [], loopLabels: [], fn: true }); return;
+        case 'fdecl': walk(x.fn, c); return;
+        case 'break': if (x.label ? !c.labels.includes(x.label) : !(c.loop || c.sw)) out = true; return;
+        case 'continue': if (x.label ? !c.loopLabels.includes(x.label) : !c.loop) out = true; return;
+        case 'return': if (!c.fn) out = true; if (x.x) walk(x.x, c); return;
+        default: break;
+      }
+      let k = c;
+      if (LOOPS.has(x.k)) k = { loop: true, sw: c.sw, labels: c.labels.concat(x.labels || []), loopLabels: c.loopLabels.concat(x.labels || []), fn: c.fn };
+      else if (x.k === 'switch') k = { loop: c.loop, sw: true, labels: c.labels, loopLabels: c.loopLabels, fn: c.fn };
+      else if (x.k === 'label') k = { loop: c.loop, sw: c.sw, labels: c.labels.concat(x.name), loopLabels: c.loopLabels, fn: c.fn };
+      for (const y of childrenOf(x)) walk(y, k);
+    };
+    for (const st of prog.body) walk(st, { loop: false, sw: false, labels: [], loopLabels: [], fn: asBody });
+    budget.work(n);
+    prog[key] = out;
+    return out;
   }
 
   // Does a function read `arguments` (itself, through an arrow function
