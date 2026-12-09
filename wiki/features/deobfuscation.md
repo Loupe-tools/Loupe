@@ -38,11 +38,29 @@ Loupe works out the strings a script builds without running the script. The poin
 - **What it resolves.** Character codes, joined, reversed, replaced and sliced strings, values kept in variables and constants, Base64 through MSXML, and the string tables of javascript-obfuscator.
 - **What you get.** The script with every string it resolved written out, those from its own decoder functions included, and each `Execute` or `eval` replaced by the code it would run. That code is the next decoded layer, read the same way.
 - **What stays.** A value that cannot be known without running the script (an environment variable, a file's content, a COM object's answer) is left as written.
+- **Reading itself.** A JScript file that reads its own text (`WScript.ScriptFullName`), such as code hidden in its comment lines, gets its own text back when the file is plain ASCII.
 - **A command built in part.** A command line whose end is not known (`"powershell -c …" + WScript.ScriptFullName`) is read up to the unknown part, shown as `⟨unresolved⟩`. Nothing is computed from that part or read after it, and an indicator it cuts short is dropped.
 - **Numbers an engine rounds its own way.** A value built on `Math.sin`, `cos`, `atan2` or `log` is resolved only where every engine gives the same result, such as a loop counter `Math.round(sin² + cos² − 1)`.
 - **When it is reported.** Only when this reveals something the text does not show: an indicator, a shell, a COM object such as `WScript.Shell`.
 - **Macros.** A finding from a document's macros says so: its card reads `in the macros`.
 - **When it stops.** The work is [limited](../security/script-evaluator-limits.md). If it stops early on a script that looks like a dropper, with nothing to show, a note says that part was not read.
+
+### What a script does
+
+For JScript run by Windows Script Host, Loupe also follows what the script does with the objects it creates.
+
+| You get | What it says |
+|---|---|
+| **Behaviour** | Each call that reaches outside the script: a request, a command run, a file written or read, a registry value, with its arguments resolved |
+| **Next stage** | What the script would need from outside to go on, such as a request's answer, a file or an environment variable, and where that value goes |
+| **Download and run** | A high finding when the answer to a request is run: as code, as a command, or saved to a file the script then starts, decoded or not |
+| **Evaluation** | How far the evaluation went: a stop, statements it could not read, calls it could not follow |
+
+- A part of an argument Loupe cannot know is written `…`, or by what it stands for: `%TEMP%`, `[one of: …]` for an address picked from a list.
+- **Download and run** is said only where Loupe followed the answer from the request to what runs it. A script that fetches and only shows or compares the answer gets no such finding.
+- A call in a branch Loupe cannot decide is marked **maybe**; one in a function nothing calls is listed but never counted as run.
+- Loupe never sends the request. Whoever does is seen by the server, which may answer with a decoy.
+- The objects followed: `MSXML2.XMLHTTP`, `WinHttp.WinHttpRequest`, `ADODB.Stream`, `WScript.Shell`, `Scripting.FileSystemObject`, `Shell.Application`, WMI's `Win32_Process` and `GetObject("script:…")`.
 
 ### PowerShell
 

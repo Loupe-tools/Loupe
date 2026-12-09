@@ -46,6 +46,7 @@ The five files are in `src/decoders/`.
 1. **A script is never run.** An evaluator parses the text and computes its values itself, never through the host's `eval` or `Function`.
 2. **Nothing reaches the host.** Host objects, files, the network, the registry and processes are unknown values. A standard variable comes from a table in the code (`DEFAULT_ENV` in `cmd-eval.js`, `ENV_DEFAULTS` and `AUTO_VARS` in `ps-obfuscation.js`), never from the computer Loupe runs on.
 3. **Unknown stays unknown.** A value the evaluator cannot know (a host object's answer, `Environ`, a file read) is an `unk` value, written back as the script's own text. Never a guess.
+5. **A host object answers as its documentation says, or not at all.** A member the model does not have gives an unknown value and is counted by name (`miss`), never `undefined`.
 4. **Control-flow throws are plain objects** (`FAIL`, `ParseError`, `Thrown`). An `Error` would capture a stack trace for every unknown value.
 
 ### Everything is charged to the budget
@@ -109,6 +110,15 @@ The evaluators follow code whose path depends on values they do not know. An arm
 4. **A stop says so.** A candidate carries `stopped` and, in JavaScript and PowerShell, `counts`, with the loops cut and the arms not run for depth (`armsSkipped`). With no finding, `_scriptEvalNote` leaves a `script-eval-incomplete` stub, which becomes an `analysisIncomplete` row; so does a skip for size.
 5. **A library stays quiet.** The row needs a script that shows what libraries do not (`ScriptEval.hides`). For a cut loop the script must run or fetch what it builds (`ScriptEval.sinks`), or glue its member names from pieces.
 6. **A fault is always said.** An exception out of an evaluator that is not the budget's is a bug in it: `_scriptEvalFault` notes it, whatever the script looks like.
+
+### Effects and needs
+
+A JScript run records them in a `World` (`ScriptEval.makeWorld`, whose header has the shapes); the candidate carries `effects` and `needs`.
+
+1. **An unknown value carries its origins** (`o`): raw, or derived once an operation computed on it (`Vm.tag`). An origin lost on the way makes no statement.
+2. **A statement needs a followed path** (`ScriptEval.statements`) from a request to what runs it, outside a function nothing calls.
+3. **Host state lives in the object's properties** under names a script cannot write (`comKey`), so arms put it back.
+4. **The report reads `_behaviour`** off the finding (`scriptRun`, `src/report-facts.js`).
 
 ### The rewrite
 

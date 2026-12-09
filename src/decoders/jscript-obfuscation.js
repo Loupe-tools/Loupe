@@ -218,7 +218,7 @@ const JsEval = (() => {
   // joined to text), and the state its model keeps, under names a
   // script's own cannot be (`comKey`).
   const H_VALUE = '\u0000value';
-  const H_REQ = '\u0000req', H_NEED = '\u0000need', H_BUF = '\u0000buf', H_PATH = '\u0000path', H_TS = '\u0000ts';
+  const H_REQ = '\u0000req', H_NEED = '\u0000need', H_BUF = '\u0000buf', H_PATH = '\u0000path', H_TS = '\u0000ts', H_OPEN = '\u0000open';
   // A script's name for a COM object's member: any case is the same one,
   // and none is the model's own state.
   const comKey = (k) => { const x = k.toLowerCase(); return x.charCodeAt(0) === 0 ? ' ' + x : x; };
@@ -5158,8 +5158,19 @@ const JsEval = (() => {
       return { t: 'part', p: out };
     }
 
-    // A command line run.
-    execEff(api, v, node) { this.world.run('exec', api, this.pieces(v), this.effOpt(node)); }
+    // A command line run. (`Run` expands the %NAME% in it first.)
+    execEff(api, v, node) {
+      let p = this.pieces(v);
+      if (api === 'WScript.Shell.Run') {
+        const out = [];
+        for (const x of p) {
+          const e = typeof x === 'string' && x.includes('%') ? this.expand(x, LOST) : x;
+          if (isT(e, 'part')) { for (const y of e.p) out.push(typeof y === 'string' ? y : { o: y.o || null, el: null }); } else if (typeof e === 'string') out.push(e); else out.push(isUnk(e) ? { o: e.o || null, el: null } : e);
+        }
+        p = out;
+      }
+      this.world.run('exec', api, p, this.effOpt(node));
+    }
 
     xhrCall(o, key, args, node) {
       const W = this.world;
@@ -5234,8 +5245,13 @@ const JsEval = (() => {
         const nb = new Uint8Array(h.length + b.length); nb.set(h); nb.set(b, h.length);
         keep(nb);
       };
+      // (A stream not open throws on what reads or writes it.)
+      if (key === 'open') { this.hs(o, H_OPEN, true); return undefined; }
+      if (key === 'close') { this.hs(o, H_OPEN, false); return undefined; }
+      const open = this.hg(o, H_OPEN);
+      if (open !== true && open !== GONE && /^(?:write|writetext|read|readtext|savetofile|loadfromfile|copyto)$/.test(key)) throw new Thrown(unk(node));
       switch (key) {
-        case 'open': case 'close': case 'flush': case 'seteos': case 'skipline': case 'cancel': return undefined;
+        case 'flush': case 'seteos': case 'skipline': case 'cancel': return undefined;
         case 'write': {
           // Each write copies what the stream holds: work, and the
           // stream's buffer grows where it is kept.

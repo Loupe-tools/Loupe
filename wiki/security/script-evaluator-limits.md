@@ -37,6 +37,7 @@ Constants are in `PARSER_LIMITS` (`src/constants.js`) unless a file is named. Th
 - Call the browser's `eval` or `Function`. The evaluators never use them, and in the browser Loupe's [Content-Security-Policy](content-security-policy.md) refuses them.
 - Touch anything the script names: real COM objects, files, the network, the registry, processes. The evaluators have no access to them.
 - Carry out what the script asks for. A download, a file write, `WScript.Shell.Run` or `Start-Process` stays as the script wrote it, with its arguments resolved. What it would return is unknown.
+- Fetch what a script asks for. A request's answer is a need: Loupe says what to fetch and where the answer goes, and never fetches it.
 - Guess. A value it cannot know is left as written.
 
 ## The budgets
@@ -87,6 +88,23 @@ A script looks like a dropper when it shows what libraries do not: Windows Scrip
 - A JavaScript or PowerShell script over `LARGE` is evaluated only when it has a dropper's shapes, such as `eval`, `ActiveXObject`, `iex` or `FromBase64String`.
 - A batch file over `LARGE` is evaluated only when it shows signs of obfuscation, such as a substring of a variable (`%VAR:~1,2%`).
 - Loupe's own parser decides which text is JavaScript. Reading the text to decide counts against the budget.
+
+## What a script reaches
+
+What a JScript evaluation records of the calls that reach outside the script, per run. These are in `script-eval.js` (`World`).
+
+| Constant | Value | What it bounds |
+|---|---|---|
+| `EFFECTS_MAX` | 128 | Calls listed; the rest are counted |
+| `NEEDS_MAX` | 64 | Values needed from outside; the rest are counted |
+| `FILES_MAX` | 256 | Files the script writes that are followed to what runs them |
+| `ARG_CHARS` | 2,048 | Characters of one argument shown, cut with `…` |
+| `TEXT_ROOM` | 256 Ki characters | All arguments of a run together; past it each is cut to 64 |
+| `ORIGINS_MAX` | 8 | Sources one unknown value is followed back to |
+| `STATEMENTS_MAX` | 4 | **Download and run** findings from one run |
+
+- Every record charges the evaluation's steps.
+- A file the script reads back is its own text only when the file is the one analysed, not a decoded layer, and is plain ASCII.
 
 ## Loops
 

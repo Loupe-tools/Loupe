@@ -936,6 +936,72 @@ const ReportFacts = (() => {
     }
   }
 
+  // What a script evaluator followed a script doing
+  // (src/decoders/script-eval.js, `_scriptEvalBehaviour`), from the
+  // evaluator findings among the decoded layers (the first few): the calls
+  // that reach outside it (Behaviour), what it would need from outside and
+  // where that went (Next stage), and how far the evaluation went
+  // (Evaluation). Arguments, asks and paths are the script's text as
+  // resolved: a part not known is written `…` or by what it stands for
+  // (`%TEMP%`, `[one of: …]`).
+  const RUN_KIND = Object.freeze({ net: 'request', exec: 'runs a command', write: 'writes a file', read: 'reads a file', registry: 'registry', load: 'loads code', env: 'environment' });
+  const RUN_WHEN = Object.freeze({ runs: 'yes', may: 'maybe (a branch or loop not known to run)', uncalled: 'not seen (a function nothing calls)' });
+  function usedText(u) {
+    const file = u.file ? String(u.file) : '';
+    let t;
+    switch (u.sink) {
+      case 'write': t = (u.how === 'raw' ? 'saved to ' : 'decoded and saved to ') + file; break;
+      case 'exec': t = u.how === 'raw' ? 'run as a command' : u.how === 'decoded' ? 'decoded and run as a command'
+        : u.how === 'saved' ? 'saved to ' + file + ' and run' : 'decoded, saved to ' + file + ' and run'; break;
+      case 'eval': t = u.how === 'raw' ? 'run as code' : 'decoded and run as code'; break;
+      case 'net': t = u.how === 'raw' ? 'sent in another request' : 'decoded and sent in another request'; break;
+      case 'registry': t = 'written to the registry'; break;
+      default: t = String(u.sink || '');
+    }
+    return u.uncalled ? t + ' (in a function nothing calls)' : t;
+  }
+  function scriptRun(out, f) {
+    const found = [];
+    let seen = 0;
+    const walk = (list, depth) => {
+      for (const ef of arr(list)) {
+        if (!ef || typeof ef !== 'object' || ++seen > 512 || found.length >= 4) return;
+        const b = ef._behaviour;
+        if (b && typeof b === 'object' && (arr(b.effects).length || arr(b.needs).length)) found.push(b);
+        if (depth < 8) walk(ef.innerFindings, depth + 1);
+      }
+    };
+    walk(f.encodedContent, 0);
+    found.forEach((b, i) => {
+      const sfx = i ? '.' + (i + 1) : '';
+      const ttl = i ? ' (' + (i + 1) + ')' : '';
+      const effects = arr(b.effects);
+      const needs = arr(b.needs);
+      const askOf = new Map(needs.map(n => [n.id, n.ask]));
+      out.table('script.behaviour' + sfx, 'Behaviour' + ttl, ['What', 'Call', 'Arguments', 'Runs', 'Holds or uses'], effects.map(e => [
+        RUN_KIND[e.kind] || str(e.kind), str(e.api), arr(e.args).map(String).join(' · ') || null, RUN_WHEN[e.when] || str(e.when),
+        e.content ? String(e.content) : arr(e.from).length ? 'uses ' + arr(e.from).map(id => askOf.get(id) || id).join('; ') : null,
+      ]));
+      const shown = needs.filter(n => n.kind !== 'env' || arr(n.usedBy).length);
+      out.table('script.next' + sfx, 'Next stage' + ttl, ['Need', 'Ask', 'Used by'], shown.map(n => [
+        str(n.kind), str(n.ask), arr(n.usedBy).map(usedText).join('; ') || 'nothing that was followed',
+      ]));
+      const ev = b.evaluation || {};
+      const why = arr(ev.droppedWhy).map(x => (Array.isArray(x) ? x[0] + ' ×' + x[1] : String(x))).join(', ');
+      out.fields('script.evaluation' + sfx, 'Evaluation' + ttl, [
+        ['Language', b.lang === 'js' ? 'JScript' : str(b.lang)],
+        ['Stopped', str(ev.stopped)],
+        ['Statements not read', ev.dropped ? ev.dropped + (why ? ' (' + why + ')' : '') : null],
+        ['Calls not followed', arr(ev.notModeled).length ? arr(ev.notModeled).map(x => (Array.isArray(x) ? x[0] + ' ×' + x[1] : String(x))).join(', ') : null],
+        ['Loops cut short', ev.loopsCut || null],
+        ['Branches not followed', ev.armsSkipped || null],
+        ['Ended at WScript.Quit', ev.quit ? true : null],
+        ['Effects not listed', ev.effectsLeft || null],
+        ['Needs not listed', ev.needsLeft || null],
+      ]);
+    });
+  }
+
   // Bodies and scripts analysers recorded for the report.
   function recorded(out, f) {
     for (const b of arr(f.reportBodies)) if (b) out.body(b.key, b.label, b.lang, b.text);
@@ -943,7 +1009,7 @@ const ReportFacts = (() => {
 
   const PRODUCERS = Object.freeze([
     triage, pe, dotnet, elf, macho, pythonPacked, autoit, wrappers, sfx7z, exeContents, pyc, mitre, autoExec, x509, jar, clickOnce, msix, browserExt, msi, html, hta,
-    relabel, mof, xslt, scf, libraryMs, wasm, pcap, recorded,
+    relabel, mof, xslt, scf, libraryMs, wasm, pcap, scriptRun, recorded,
   ]);
 
   // Run every producer. One that throws loses its own facts only.

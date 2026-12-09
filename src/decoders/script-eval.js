@@ -1044,12 +1044,14 @@ const ScriptEval = (() => {
   //            args: text as resolved, a part not known written `…` or
   //            by what it stands for (`%TEMP%`), its places in `marks`
   //            ([start, end] pairs); at: the call's offset in the code
-  //            it is in, `layer` 0 for the script, n for the nth layer
-  //            run; when: 'runs' (on the script's way), 'may' (in a
+  //            it is in, `layer` how many layers (`eval`) deep it is;
+  //            when: 'runs' (on the script's way), 'may' (in a
   //            branch or a loop pass whose course is not known), or
   //            'uncalled' (in a function nothing was seen to call, run
   //            once with its arguments not known).
-  //   needs    [{ id, kind, ask, usedBy: [{ sink, how, effect }] }]
+  //            An effect a need reached says so (`from`: need ids); a
+  //            file written says what it holds (`content`).
+  //   needs    [{ id, kind, ask, usedBy: [{ sink, how, effect, file }] }]
   //            kind: net (the answer to a request) | file (a file the
   //            script did not write) | env | registry; ask: what to get,
   //            written so a person can get it (`GET http://…`, `file
@@ -1267,6 +1269,7 @@ const ScriptEval = (() => {
       if (n.usedBy.length >= USED_MAX) return;
       const u = { sink, how, effect: ei };
       if (file) u.file = file;
+      if (ei < 0 && this.api) u.api = this.api;
       if (when === 'uncalled') u.uncalled = true;
       if (n.usedBy.some(x => x.sink === u.sink && x.how === u.how && x.file === u.file && !!x.uncalled === !!u.uncalled)) return;
       n.usedBy.push(u);
@@ -1299,6 +1302,7 @@ const ScriptEval = (() => {
     // script saved in a file the command line names.
     run(kind, api, pieces, opt) {
       const ei = kind === 'exec' ? this.effect('exec', api, [pieces], opt) : -1;
+      this.api = api;
       const when = opt && opt.when;
       const sink = kind === 'exec' ? 'exec' : 'eval';
       for (const p of pieces || []) {
@@ -1373,7 +1377,7 @@ const ScriptEval = (() => {
       for (const u of n.usedBy || []) {
         if (u.uncalled || (u.sink !== 'exec' && u.sink !== 'eval')) continue;
         const e = effects[u.effect];
-        const by = e ? e.api : (u.sink === 'eval' ? 'eval' : 'a command');
+        const by = e ? e.api : u.api || (u.sink === 'eval' ? 'eval' : 'a command');
         let text = 'the answer to ' + n.ask;
         if (u.how === 'raw') text += u.sink === 'eval' ? ' is run as code' : ' is run as a command';
         else if (u.how === 'decoded') text += ' is decoded by this script and run' + (u.sink === 'eval' ? ' as code' : '');
