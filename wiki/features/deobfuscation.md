@@ -38,6 +38,7 @@ Loupe works out the strings a script builds without running the script. The poin
 - **What it resolves.** Character codes, joined, reversed, replaced and sliced strings, values kept in variables and constants, Base64 through MSXML, and the string tables of javascript-obfuscator.
 - **What you get.** The script with every string it resolved written out, those from its own decoder functions included, and each `Execute` or `eval` replaced by the code it would run. That code is the next decoded layer, read the same way.
 - **What stays.** A value that cannot be known without running the script (an environment variable, a file's content, a COM object's answer) is left as written.
+- **A command built in part.** A command line whose end is not known (`"powershell -c …" + WScript.ScriptFullName`) is still read from its start, with `⟨unresolved⟩` where the unknown part stands. Nothing with that mark in it is an indicator.
 - **Numbers an engine rounds its own way.** A value built on `Math.sin`, `cos`, `atan2` or `log` is resolved only where every engine gives the same result, such as a loop counter `Math.round(sin² + cos² − 1)`.
 - **When it is reported.** Only when this reveals something the text does not show: an indicator, a shell, a COM object such as `WScript.Shell`.
 - **Macros.** A finding from a document's macros says so: its card reads `in the macros`.
@@ -59,7 +60,7 @@ These are the techniques that tools such as Invoke-Obfuscation combine.
 ### cmd.exe
 
 - **Which scripts.** Batch files, and command lines that start cmd.exe or PowerShell inside other text: a shortcut's arguments, a string a macro builds, a line of a log.
-- **Notes holding a command.** Text that is not a batch file and has `for %p in (…)` is read as command lines, so the loop's variable keeps its value.
+- **Notes holding a command.** Text that is not a batch file and starts a command with `for %p in (…)` is read as command lines, so the loop's variable keeps its value. One `for %%p` loop makes it a batch file, and a `for` in a comment counts for nothing.
 - **Variables.** `%VAR%`, its substring and replace forms, chains of `set`, delayed expansion (`!VAR!`), and `call` for a second expansion.
 - **Standard variables.** Letters cut out of variables every Windows has, such as `%COMSPEC%` and `%PUBLIC%`.
 - **Noise and loops.** Carets and empty quotes inside words, `for` loops that build a command one character at a time, and a command echoed into another `cmd`.

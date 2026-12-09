@@ -36,10 +36,10 @@ flowchart LR
 | Secret | AWS access key IDs, GitHub and Slack tokens, live Stripe keys, Google API keys, the header of a PEM private key, JSON Web Tokens (JWT) | `high`; `medium` for a JWT |
 
 - Private, loopback and other reserved IP ranges are skipped, and so are numbers that are a version, not an address: three zero octets (`1.0.0.0`), a `v` on the number (`v1.2.3.4`), or after the word `version` (`FileVersion = 1.2.3.4`). A flag such as `nc -v 1.2.3.4` is an address.
-- A number right after a product's name, as in a User-Agent (`Chrome/4.0.249.0`), is a version, not an address.
+- A number right after a browser's, a browser engine's or an office suite's name, as a User-Agent or a document's generator writes it (`Chrome/4.0.249.0`, `LibreOffice/6.0.7.3`), is a version. After any other word (`DIRECT/198.51.100.23` in a proxy log) it stays an address.
 - A UNC path adds its server as a hostname or an IP address, its long form (`\\?\UNC\host`) and IPv6 names (`fe80--1.ipv6-literal.net`) included. A server written as one number, or a NetBIOS name with `_`, is left as it is.
 - An address with an octet written with leading zeros (`192.168.001.010`) is listed as written, as a hostname: resolvers read such octets differently.
-- A host that `curl` or `wget` fetches without a scheme (`curl -o x.hta dl.example.com/a`) is a URL, or a domain without a path; option values and file names are not.
+- A host that `curl` or `wget` fetches without a scheme (`curl -o x.hta dl.example.com/a`) is a URL, or a domain without a path. Only where every word before it is one of the tool's options, an option's value or another host: not prose ("curl up with…").
 - A string escape left on a URL's end (`…\n`) is cut off.
 - URLs and paths in a string an analyser put back together (an AppleScript command built from character codes, an MSI custom action's command line) are indicators, noted with where they came from.
 - A domain Loupe took only from nicelisted URLs is nicelisted with them.
