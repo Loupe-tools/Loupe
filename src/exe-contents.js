@@ -1524,8 +1524,12 @@ const ExeContents = (() => {
         const rows = Array.isArray(findings.incomplete) ? findings.incomplete.slice(rows0).map(x => x.what) : [];
         sfxHit.sfx = SevenZSfx.unpacked(sfx.info, rows);
         sfxHit.facts = 'sfx7z';
+        // Its archive did not read: the wrapper says the reader failed,
+        // not that there is none (`settle`).
+        if (!sfxHit.sfx) sfxHit.sfxFailed = (sfx.incomplete[0] && sfx.incomplete[0].why) || 'its archive did not read';
       } catch (e) {
         if (e && e.name === 'AbortError') throw e;
+        sfxHit.sfxFailed = (e && e.message) || 'unreadable';
         sfx = null;
         analysisIncomplete(findings, 'the 7z self-extractor was not read', e.message, 'medium');
       }
@@ -1739,7 +1743,9 @@ const ExeContents = (() => {
         } else {
           x.unpacked = 'no';
           const big = x.payload.size > maxBytes;
-          x.why = (w.family === 'packer' ? 'Loupe does not unpack ' + w.label.replace(/-(packed|protected) program$/, '') : 'Loupe has no ' + w.label + ' reader yet')
+          x.why = (w.family === 'packer' ? 'Loupe does not unpack ' + w.label.replace(/-(packed|protected) program$/, '')
+            : w.sfxFailed ? 'the 7z self-extractor reader did not read its archive (' + w.sfxFailed + ')'
+              : 'Loupe has no ' + w.label + ' reader yet')
             + (big && w.listedAs ? '; the archive is over the ' + fmt(maxBytes) + ' bytes the contents scan analyses of one file' : '');
         }
       }

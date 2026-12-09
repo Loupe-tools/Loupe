@@ -79,7 +79,8 @@ A 7z archive usually stores its list of files compressed, so Loupe decodes the l
 - A folder over one of the first three limits is not unpacked: its files are listed as such.
 - Every byte decoded counts against the decode budget, including bytes decoded only to reach a file.
 - A read also stops at the contents scan's time limits (`INNER_FILE_MS`, `INNER_TIME_MS`).
-- Once a folder is read to its declared size, each of its decoders must be done: all of its packed data read and nothing more to give. One that is not is flagged, as 7-Zip flags it; Loupe does not read what follows.
+- Once a folder is read to its declared size, each of its decoders must be done: all of its packed data read and nothing more to give. One that is not is flagged, and Loupe does not read what follows.
+- 7-Zip reports an error for such a folder too, except for a filter such as BCJ reading a packed stream longer than it needs.
 
 ## 7-Zip self-extractors
 

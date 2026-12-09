@@ -351,6 +351,26 @@ test('7z SFX: one in the image whose file list does not read is still the one th
   assert.deepEqual(plain(bySource(f, 'overlay').map(e => [e.offset, e.kindId])), [[p.overlayAt, 'sevenz']]);
 });
 
+test('7z SFX: one in the image whose file list lies past the end of the file: the wrapper says the reader did not read it, not that there is no reader', async () => {
+  // A start header whose CRC holds, its file list 1 MB on.
+  const start = Buffer.alloc(20);
+  start.writeBigUInt64LE(1000000n, 0);
+  start.writeBigUInt64LE(64n, 8);
+  const sh = Buffer.concat([Buffer.from([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, 0, 4]), Buffer.alloc(4), start]);
+  sh.writeUInt32LE(crcOf(start), 8);
+  // Inside a resource, after some text: no file the program lists starts
+  // with it.
+  const rs = P.resources([{ type: 10, names: [{ name: 1, langs: [{ lang: 1033, data: Buffer.concat([Buffer.from('some text first\r\n'), sh]) }] }] }]);
+  const p = P.pe({ rsrc: rs, overlay: arc(FILES) });
+  const f = await analyse(p.bytes);
+  const w = wrapper(f);
+  assert.equal(w.payload.offset, p.bytes.indexOf(sh));
+  assert.equal(w.unpacked, 'no', JSON.stringify(plain(w)));
+  assert.match(w.why, /^the 7z self-extractor reader did not read its archive \(End-header out of bounds/);
+  assert.doesNotMatch(w.why, /reader yet/);
+  assert.ok(medium(f).some(x => /could not be read/.test(x.what)), JSON.stringify(plain(f.incomplete)));
+});
+
 test('7z SFX: the files of the archive the stub unpacks are not what the program carries: an archive among them is rated by its files\' names, as any archive', async () => {
   const inner = arc([['install.vbs', 'WScript.Echo 1\r\n'], ['payload.exe', INNER]]);
   const z = Buffer.from(S.encode(S.plainArc([new Uint8Array(inner)], [N(['bundle.7z'])], 1)));
@@ -683,7 +703,14 @@ test('7z SFX: a filter reads as many bytes as it gives: a program after a BCJ or
     const rows = medium(f).filter(x => /goes on past where its data ends/.test(x.what));
     assert.equal(rows.length, 1, name + ': ' + JSON.stringify(plain(f.incomplete)));
     assert.match(rows[0].why, /1,024 bytes of its packed data, from byte 63 of the archive, follow where its data ends; its coders give data past its folder's declared size/, name);
+    // 7-Zip reads a filter to its declared size and reports nothing.
+    assert.match(rows[0].what, /\(7-Zip does not report it\)$/, name);
   }
+  // Under Copy, the same bytes are 7-Zip's error ("There are some data
+  // after the end of the payload data").
+  const r = await endRows(oneFolder('00', '', Buffer.concat([data, INNER]), data.length, crcOf(data)));
+  assert.equal(r.rows.length, 1);
+  assert.match(r.rows[0].what, /\(7-Zip reports an error\)$/);
 });
 
 test('7z SFX: a Deflate stream that ends before its packed stream does: once its folder is read, the bytes it left are said; a plain 7z says the same, and one whose stream fills its pack says nothing', async () => {
