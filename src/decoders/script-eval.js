@@ -1275,16 +1275,19 @@ Object.assign(EncodedContentDetector.prototype, {
       const iocs = (this._extractIOCsFromDecoded(b) || []).filter(i => i && i.url && !hasUnresolvedSentinel(i.url) && !ScriptEval.cutAtPlaceholder(t, i.url));
       // The known pieces of strings its text leaves as written (code from
       // outside the layer): what they say is the layer's, as in a text
-      // that could be written.
+      // that could be written. Each is read on its own, as a literal in
+      // that text would be: nothing is read across what is not known.
       let said = t;
       if (l.known && l.known.length) {
-        const k = l.known.join('\n');
-        said = t + '\n' + k;
+        said = t + '\n' + l.known.join('\n');
         const have = new Set(iocs.map(i => i.type + '\u0000' + i.url));
-        for (const i of (this._extractIOCsFromDecoded(bytesOf(k)) || [])) {
-          if (!i || !i.url || hasUnresolvedSentinel(i.url) || have.has(i.type + '\u0000' + i.url)) continue;
-          have.add(i.type + '\u0000' + i.url);
-          iocs.push(i);
+        for (const k of l.known) {
+          if (!/[.:/\\@]/.test(k)) continue;
+          for (const i of (this._extractIOCsFromDecoded(bytesOf(k)) || [])) {
+            if (!i || !i.url || hasUnresolvedSentinel(i.url) || have.has(i.type + '\u0000' + i.url)) continue;
+            have.add(i.type + '\u0000' + i.url);
+            iocs.push(i);
+          }
         }
       }
       const kids = depth < 12 ? (l.layers || []).map(c => layerFinding(c, depth + 1, LL)).filter(Boolean) : [];
