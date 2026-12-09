@@ -126,7 +126,9 @@ const NsisInstaller = (() => {
       if (input.length < 5 || typeof Lzma === 'undefined') return Codecs.failed(Codecs.ERR.TRUNCATED, 'the LZMA properties are cut short');
       const props = Lzma.parseProps(input.subarray(0, 5));
       if (!props) return Codecs.failed(Codecs.ERR.CORRUPT, 'the LZMA properties are not valid');
-      return Lzma.raw(input.subarray(5), { props, outSize: -1 }, opts);
+      const s = Lzma.raw(input.subarray(5), { props, outSize: -1 }, opts);
+      s.nsisBase = 5;
+      return s;
     }
     if (method === 'bzip2') return typeof Bzip2 !== 'undefined' ? Bzip2.nsis(input, opts) : Codecs.failed(Codecs.ERR.UNSUPPORTED, 'no bzip2 decoder');
     return typeof Inflate !== 'undefined' ? Inflate.raw(input, { outSize: -1 }, opts) : Codecs.failed(Codecs.ERR.UNSUPPORTED, 'no inflate');
@@ -468,6 +470,12 @@ const NsisInstaller = (() => {
   // A path for the listing of files inside: backslashes as slashes, empty
   // and "." parts dropped (".." kept: the path says where the script
   // writes).
+  // Without the separators it ends with (a loop: linear on any run).
+  function trimSlashes(s) {
+    let e = s.length;
+    while (e > 0 && (s.charCodeAt(e - 1) === 0x5C || s.charCodeAt(e - 1) === 0x2F)) e--;
+    return s.slice(0, e);
+  }
   function memberPath(s) {
     const parts = String(s).split(/[\\/]+/).filter(x => x && x !== '.');
     return parts.length ? parts.join('/') : 'file';
@@ -519,7 +527,7 @@ const NsisInstaller = (() => {
       else if (w === 20) {
         const name = S.resolve(e[2], false);
         const outdir = sub.has(OUTDIR) ? sub.get(OUTDIR) : '$OUTDIR';
-        const full = absolute(name, S.lead(e[2])) ? S.resolve(e[2], false, sub) : (outdir.replace(/[\\/]+$/, '') + '\\' + name);
+        const full = absolute(name, S.lead(e[2])) ? S.resolve(e[2], false, sub) : (trimSlashes(outdir) + '\\' + name);
         add({ kind: 'file', entry: i, name: full, data: e[3] >>> 0 });
       } else if (w === 62) {
         const name = S.resolve(e[1], false, sub);
@@ -646,7 +654,9 @@ const NsisInstaller = (() => {
     const [w, a, b, c, d, x, y] = e;
     const name = opName(w, m);
     const v = varName;
-    const jmp = (t) => (t === 0 ? 'next' : t > 0 ? '@' + (t - 1) : 'var' + v(-t - 1));
+    // A jump: to the next instruction, to an index, or to where a
+    // variable says.
+    const jmp = (t) => (t === 0 ? 'next' : t > 0 ? '@' + (t - 1) : v(-t - 1));
     // A row of the calls that matter: each value kept to VALUE_CHARS, at
     // most FACT_ROWS a list and FACT_CHARS in all; the counts are exact.
     const keep = (k, row) => {
@@ -771,7 +781,7 @@ const NsisInstaller = (() => {
     unreadable: ['a file in the NSIS installer did not unpack: its data is damaged', 'medium'],
     cut: ['a file in the NSIS installer is cut short: its data is damaged or ends early; Loupe analysed the part that came out', 'medium'],
     limit: ['the NSIS installer was unpacked only in part', 'info'],
-    slack: ['the NSIS installer\'s data goes on past what its script names: Loupe did not analyse those bytes', 'medium'],
+    slack: ['the NSIS installer\'s data holds bytes no file it names is read from: Loupe did not analyse them', 'medium'],
   });
 
   class Payload {
@@ -952,6 +962,12 @@ const NsisInstaller = (() => {
         if (!n) throw this.fail('unreadable', err.message, path);
         if (!exact) this.say('cut', path + ': ' + fmt(n) + ' bytes came out and were analysed; the rest did not (' + err.message + ')');
       }
+      // A stream with an end (deflate, bzip2) that ends inside its block:
+      // the rest of the block is nobody's.
+      if (!err && !exact) {
+        const left = len - endOf(s);
+        if (left > 0) this.say('slack', path + ': its data block holds ' + fmt(left) + ' bytes after the end of its compressed stream');
+      }
       return { out, next: off + 4 + len };
     }
 
@@ -1055,10 +1071,18 @@ const NsisInstaller = (() => {
         let extra = c.length;
         for (let k = 0; k < 64; k++) { const d = r.s.read(SLICE); if (!d) break; extra += d.length; }
         this.say('slack', path + ' is the last file the script names; the solid stream goes on for ' + fmt(extra) + (extra > 64 * SLICE ? ' bytes or more' : ' bytes') + ' after it');
+      } else if (c === null && !r.s.error) {
+        // A stream with an end (deflate, bzip2) that ends before where the
+        // firstheader puts its end: the bytes between are nobody's.
+        const left = (this.m.streamEnd - this.m.start) - endOf(r.s);
+        if (left > 0) this.say('slack', path + ' is the last file the script names; its solid stream ends ' + fmt(left) + ' bytes before where the firstheader puts the end of the data');
       }
       this.drop();
     }
   }
+
+  // Where a stream that ended stopped reading its input.
+  const endOf = (s) => (s.nsisBase || 0) + (Number.isFinite(s.inputEnd) ? s.inputEnd : Number.isFinite(s.consumed) ? s.consumed : 0);
 
   function join(parts, n) {
     if (parts.length === 1 && parts[0].length === n) return parts[0];
