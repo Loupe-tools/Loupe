@@ -383,6 +383,64 @@ const JsEval = (() => {
     return toks;
   }
 
+  // Does a statement the parser dropped (tokens `from` to `to`) hold a
+  // `break`, `continue` or `return` that may leave the code `eval` or
+  // `Function` runs (`leavesText`)? A `return` inside the braces of a
+  // method, getter, setter or constructor of a class, or of a function
+  // (`function (…) {`, `=> {`), does not: it is that function's. One in a
+  // class's `static { }` block, and any `break` or `continue`, may (the
+  // parser does not read the class), as may one in a template's `${…}`
+  // outside a function. Read on the tokens: a word in a string or a
+  // comment is none.
+  function droppedExits(t, from, to, src, budget) {
+    budget.work(to - from);
+    const isP = (x, v) => !!x && x.k === 'p' && x.v === v;
+    const isId = (x, v) => !!x && x.k === 'id' && x.v === v;
+    // The braces open around each token ('class': a class's body, the
+    // first brace after `class` outside brackets; 'fn': a function's or a
+    // member's body; 'block': any other), and the brackets.
+    const braces = [], opens = [];
+    let fns = 0, classAt = null, paramsEnd = -1, inner = false, odd = false;
+    for (let i = from; i < to; i++) {
+      const x = t[i];
+      if (x.k === 'id') {
+        if (x.v === 'class') { classAt = { braces: braces.length, opens: opens.length }; continue; }
+        if (x.v === 'break' || x.v === 'continue') return true;
+        if (x.v === 'return') { if (!fns) return true; inner = true; }
+        continue;
+      }
+      if (x.k === 'tpl') {
+        if (!fns && x.exprs && x.exprs.some(e => /\b(?:break|continue|return)\b/.test(src.slice(e.s, e.e)))) return true;
+        continue;
+      }
+      if (x.k !== 'p') continue;
+      if (x.v === '(' || x.v === '[') {
+        // (A function's parameters: after `function`, its name, a `*`.)
+        const a = t[i - 1], b = t[i - 2], c = t[i - 3];
+        const params = x.v === '(' && i > from && (isId(a, 'function') || (isP(a, '*') && isId(b, 'function')) || (a && a.k === 'id' && (isId(b, 'function') || (isP(b, '*') && isId(c, 'function')))));
+        opens.push(params);
+      } else if (x.v === ')' || x.v === ']') {
+        if (opens.pop() === true) paramsEnd = i;
+      } else if (x.v === '{') {
+        const top = braces[braces.length - 1];
+        const prev = t[i - 1];
+        let kind = 'block';
+        if (classAt && classAt.braces === braces.length && classAt.opens === opens.length) { kind = 'class'; classAt = null; }
+        else if (isP(prev, '=>') || (isP(prev, ')') && (paramsEnd === i - 1 || (top && top.kind === 'class')))) kind = 'fn';
+        braces.push({ kind, opens: opens.length });
+        if (kind === 'fn') fns++;
+      } else if (x.v === '}') {
+        const b = braces.pop();
+        if (!b) { odd = true; continue; }
+        if (b.kind === 'fn') fns--;
+        opens.length = Math.min(opens.length, b.opens);
+      }
+    }
+    // (Braces that do not pair: which function a `return` is in is not
+    // known.)
+    return inner && (odd || braces.length > 0);
+  }
+
   // ── Parser ──────────────────────────────────────────────────────────────
 
   const BINARY = {
@@ -477,7 +535,7 @@ const JsEval = (() => {
           this.dropped(before, this.p, at, e);
           // What it would have done is not followed (`Vm.unfollowed`).
           const a = this.t[before], z = this.t[this.p - 1];
-          if (a && z) out.push({ k: 'dropped', s: a.s, e: z.e });
+          if (a && z) out.push({ k: 'dropped', s: a.s, e: z.e, exits: droppedExits(this.t, before, this.p, this.src, this.b) });
         }
         if (this.p === before) this.p++;
         this.b.tick(1);
@@ -5254,13 +5312,12 @@ const JsEval = (() => {
   // SyntaxError): a label, a loop and a function around the `eval` are
   // not the text's. True, false, or null when it is not known: a
   // statement the parser dropped (a class, a destructuring default) holds
-  // a `break`, `continue` or `return` that may be such a one. Read once
-  // per program.
+  // a `break`, `continue` or `return` that may be such a one (a `return`
+  // in a class's method is not, `droppedExits`). Read once per program.
   function leavesText(prog, asBody, budget) {
     const key = asBody ? 'leavesBody' : 'leavesEval';
     if (prog[key] !== undefined) return prog[key];
     let out = false, n = 0;
-    const src = typeof prog.src === 'string' ? prog.src : '';
     // (`c`: in a loop, in a switch, the labels around, those on loops, in
     // a function.)
     const walk = (x, c) => {
@@ -5279,13 +5336,8 @@ const JsEval = (() => {
         case 'break': if (x.label ? !c.labels.includes(x.label) : !(c.loop || c.sw)) out = true; return;
         case 'continue': if (x.label ? !c.loopLabels.includes(x.label) : !c.loop) out = true; return;
         case 'return': if (!c.fn) out = true; if (x.x) walk(x.x, c); return;
-        case 'dropped': {
-          if (typeof x.s === 'number' && x.e > x.s) {
-            budget.work(x.e - x.s);
-            if (/\b(?:break|continue|return)\b/.test(src.slice(x.s, x.e))) out = null;
-          }
-          return;
-        }
+        // (Read on its tokens when it was dropped, `droppedExits`.)
+        case 'dropped': if (x.exits) out = null; return;
         default: break;
       }
       let k = c;
@@ -5410,7 +5462,7 @@ const JsEval = (() => {
     // is new against its literals as written (escapes and all), one that
     // reads variables against the whole source.
     // (`piece`: a known piece of a string known in part, not a whole
-    // string; the string's command line when it starts it, else true.)
+    // string; the string's known start when it starts it, else true.)
     note(v, n, src, piece) {
       if (this.resolved.length >= RESOLVED_MAX) return;
       const lits = [];
@@ -5430,17 +5482,19 @@ const JsEval = (() => {
     // The known pieces of a string known in part (`v`, the value of `n`),
     // each read for what it reveals (`note`). A piece is not a command
     // line: what is not known may be anything, a closing quote too. The
-    // piece that starts the string is the start of one: the string with
-    // what is not known as a placeholder where it stands (`⟨unresolved⟩`,
-    // no name: a name in it would be read for words, `WScript`), read as
-    // the command line it begins (script-eval.js, `_scriptEvalLaunches`);
-    // nothing with a placeholder in it is an indicator.
+    // piece that starts the string is the start of one: its `line` is the
+    // string up to the first unknown, nothing after it (text after an
+    // unknown is not a command line), and an unknown always follows it.
+    // The next evaluator reads it as a command line that runs on into
+    // what is not known (script-eval.js, `_scriptEvalLaunches`): no
+    // placeholder is written into it, so nothing computes on one.
     notePieces(v, n, src) {
       let line = null;
       if (typeof v.p[0] === 'string' && v.p[0].length >= 3) {
         line = '';
         for (const x of v.p) {
-          line += typeof x === 'string' ? x : '\u27E8unresolved\u27E9';
+          if (typeof x !== 'string') break;
+          line += x;
           if (line.length > LINE_MAX) { line = null; break; }
         }
         if (line !== null) this.b.work(line.length);

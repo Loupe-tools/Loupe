@@ -81,10 +81,12 @@ const CmdEval = (() => {
       this.batch = batch;
       this.forVars = null;      // Map: letter → value, inside a for loop
       this.stack = [];          // setlocal
+      this.wild = false;        // every variable unknown (`Runner.runCmd`)
     }
     child(delayed, budget) {
       if (budget) budget.work(this.env.size * 4);
       const c = new Ctx(new Map(this.env), delayed === undefined ? this.delayed : delayed, false);
+      c.wild = this.wild;
       return c;
     }
   }
@@ -102,11 +104,19 @@ const CmdEval = (() => {
       this.chars = 0;
       this.built = 0;           // commands written in an obfuscated line
       this.lineObf = false;
+      // The text runs on, past its end, into what is not known (a command
+      // line from the known start of a string a script built in part,
+      // script-eval.js `_scriptEvalLaunches`). A command that runs into it
+      // (`cut` on its node) is not known: a variable it sets is not, nor
+      // a PowerShell value it holds; what it shows ends where it does.
+      this.cut = !!(opts && opts.cut);
+      this.openLine = false;    // the line being parsed runs into it
     }
 
     // ── Phase 1: percent expansion ──
 
     lookup(ctx, name) {
+      if (ctx.wild) return UNKNOWN;
       const k = name.toLowerCase();
       if (ctx.env.has(k)) return ctx.env.get(k);
       if (Object.prototype.hasOwnProperty.call(DEFAULT_ENV, k)) return DEFAULT_ENV[k];
@@ -240,11 +250,14 @@ const CmdEval = (() => {
     // { k: 'block', seq }, and `if` / `for` whose body is the rest of the
     // line.
 
-    parseLine(s) {
+    // (`open`: `s` runs on into what is not known; the commands that
+    // reach its end are marked `cut`.)
+    parseLine(s, open) {
       this.b.work(s.length);
       const p = { s, i: 0, n: s.length };
-      const seq = this.parseSeq(p, false);
-      return seq;
+      const was = this.openLine;
+      this.openLine = !!open;
+      try { return this.parseSeq(p, false); } finally { this.openLine = was; }
     }
 
     parseSeq(p, inBlock) {
@@ -333,7 +346,7 @@ const CmdEval = (() => {
         p.i++;
       }
       flush(Math.min(p.i, p.n));
-      return { k: 'cmd', text };
+      return this.openLine && p.i >= p.n ? { k: 'cmd', text, cut: true } : { k: 'cmd', text };
     }
 
     peekWord(p) {
@@ -415,7 +428,9 @@ const CmdEval = (() => {
         p.i++;
       }
       push();
-      if (bodyAt < 0) return { k: 'cmd', text: head };
+      // (A head that runs into what is not known: its condition or set is
+      // not known, and nothing runs.)
+      if (bodyAt < 0) return this.openLine && p.i >= p.n ? { k: 'cmd', text: head, cut: true } : { k: 'cmd', text: head };
       this.skipDelims(p, false);
       let body;
       // The body is the rest of the line, a block first or not: `do (…)
@@ -475,6 +490,7 @@ const CmdEval = (() => {
       for (let li = 0; li < lines.length; li++) {
         this.b.tick(1);
         const line = lines[li];
+        const open = this.cut && depth === 0 && li === lines.length - 1;
         // The file's labels and comments stay in the listing, in their
         // place (at its top level).
         if (/^\s*(?::|@?rem(?:[\s.:]|$))/i.test(line)) { if (depth === 0 && !this.layerStack.length) this.note(line.trim()); continue; }
@@ -485,7 +501,7 @@ const CmdEval = (() => {
         // A line of more separators than a line may have commands is
         // not read (parseSeq would fail once it had built them all).
         if (separators(expanded) > MAX_LINES) continue;
-        try { seq = this.parseLine(expanded); } catch (e) { if (e === FAIL) continue; throw e; }
+        try { seq = this.parseLine(expanded, open); } catch (e) { if (e === FAIL) continue; throw e; }
         const r = this.runSeq(seq, ctx, depth, null);
         if (r && r.exit) return r;
         if (r && r.goto !== undefined) {
@@ -523,9 +539,11 @@ const CmdEval = (() => {
         const child = ctx.child(undefined, this.b);
         child.batch = false;
         const c = pipe.cmds[k];
-        const again = c.k === 'cmd' ? { k: 'cmd', text: this.percent(c.text, child) } : c;
+        const again = c.k === 'cmd' ? { k: 'cmd', text: this.percent(c.text, child), cut: c.cut } : c;
         this.runCmd(again, child, depth, sink, input);
         input = last ? null : sink;
+        // (What is not known may close a quote and run in this cmd.exe.)
+        if (c.cut) ctx.wild = true;
       }
       return null;
     }
@@ -535,6 +553,14 @@ const CmdEval = (() => {
       if (c.k === 'block') return this.runSeq(c.seq, ctx, depth, out);
       if (c.k === 'if') return this.runIf(c, ctx, depth, out);
       if (c.k === 'for') return this.runFor(c, ctx, depth, out);
+      if (!c.cut) return this.runCommand(c, ctx, depth, out, input, false);
+      // A command that runs into what is not known may be any command
+      // after its known start: once it has run (a loop runs it again), no
+      // variable is known.
+      try { return this.runCommand(c, ctx, depth, out, input, true); } finally { ctx.wild = true; }
+    }
+
+    runCommand(c, ctx, depth, out, input, cut) {
       let text = this.forExpand(c.text, ctx);
       text = this.delayedExpand(text, ctx);
       text = text.replace(/^[\s,;=@]+/, '');
@@ -544,16 +570,18 @@ const CmdEval = (() => {
       const name = commandKey(word);
       const rest = m ? text.slice(m[0].length) : text.slice(word.length);
       switch (name) {
-        case 'set': return this.runSet(rest, ctx);
+        case 'set': return cut ? null : this.runSet(rest, ctx);
         case 'echo': case 'echo.': {
           const t = name === 'echo.' ? rest : rest.slice(1);
           if (name === 'echo' && /^\s*(?:on|off)\s*$/i.test(rest)) return null;
+          // (What it writes for the next command to read is not known.)
+          if (out && cut) return null;
           if (out) {
             for (const l of t.split('\n')) { out.push(l); if (out.length > MAX_LINES) fail(); }
             this.b.hold(t.length * 2 + 64);
             return null;
           }
-          this.record(text, depth);
+          this.record(text, depth, false, cut);
           return null;
         }
         case 'call': {
@@ -563,13 +591,13 @@ const CmdEval = (() => {
           try {
             const again = this.percent(t, ctx);
             this.nest = 0;
-            const seq = this.parseLine(again);
+            const seq = this.parseLine(again, cut);
             this.runSeq(seq, ctx, depth, out);
           } finally { this.callDepth--; }
           return null;
         }
-        case 'cmd': return this.runCmdExe(text, rest, ctx, depth, out, input);
-        case 'powershell': case 'pwsh': this.record(text, depth, true); this.runPowerShell(text, rest, ctx, input); return null;
+        case 'cmd': return this.runCmdExe(text, rest, ctx, depth, out, input, cut);
+        case 'powershell': case 'pwsh': this.record(text, depth, true, cut); this.runPowerShell(text, rest, ctx, input, cut); return null;
         case 'start': {
           let t = rest.replace(/^[\s,;=]+/, '');
           for (;;) {
@@ -578,7 +606,7 @@ const CmdEval = (() => {
             t = t.slice(o[0].length);
           }
           if (!t) return null;
-          return this.runCmd({ k: 'cmd', text: t }, ctx, depth, out, input);
+          return this.runCmd({ k: 'cmd', text: t, cut }, ctx, depth, out, input);
         }
         case 'setlocal': {
           // cmd.exe refuses a 33rd level ("Maximum setlocal recursion
@@ -594,20 +622,22 @@ const CmdEval = (() => {
           return null;
         }
         case 'endlocal': { const s = ctx.stack.pop(); if (s) { ctx.env = s.env; ctx.delayed = s.delayed; this.b.release(s.held); } return null; }
-        case 'goto': { const l = rest.replace(/^[\s,;=]+:?/, '').split(/[\s,;=]/)[0].toLowerCase(); return { goto: l === 'eof' ? ':eof' : l }; }
+        // (To a label not known: where it goes is not known.)
+        case 'goto': { if (cut) return { exit: true }; const l = rest.replace(/^[\s,;=]+:?/, '').split(/[\s,;=]/)[0].toLowerCase(); return { goto: l === 'eof' ? ':eof' : l }; }
         case 'exit': return { exit: true };
         case 'rem': case 'title': case 'color': case 'cls': case 'pause': case 'chcp': case 'ver': case 'cd': case 'chdir': case 'pushd': case 'popd': case 'prompt':
           return null;
         default:
-          this.record(text, depth, true);
+          this.record(text, depth, true, cut);
           return null;
       }
     }
 
     // A command that runs, as the deobfuscated text shows it: empty
     // quote pairs inside words gone (`ce""rtutil` → `certutil`, as the
-    // program receives it).
-    record(text, depth, external) {
+    // program receives it). One that runs into what is not known (`cut`)
+    // keeps its end as it is, where that begins.
+    record(text, depth, external, cut) {
       if (this.records.length >= MAX_RECORDS) return;
       // A command whose name the file never writes (`c^ert^util`,
       // `%a:~3,4%…`), or written in a line built to hide it.
@@ -615,10 +645,11 @@ const CmdEval = (() => {
         const w = commandKey((/^[\s,;=@]*([^\s,;=]{0,256})/.exec(text) || ['', ''])[1].replace(/"/g, ''));
         if (this.lineObf || (w.length >= 3 && /^[a-z][\w.-]*$/.test(w) && this.srcLower && !this.srcLower.includes(w))) this.built++;
       }
-      const t = dropEmptyQuotes(text).trim();
+      const t = cut ? dropEmptyQuotes(text).replace(/^\s+/, '') : dropEmptyQuotes(text).trim();
       this.b.hold(t.length * 2 + 64);
-      this.records.push({ text: t, depth, layer: this.layerStack.length ? this.layerStack[this.layerStack.length - 1] : null });
-      if (this.chars < 1 << 20) { this.chars += t.length; this.resolved.push(t); }
+      const layer = this.layerStack.length ? this.layerStack[this.layerStack.length - 1] : null;
+      this.records.push(cut ? { text: t, depth, layer, cut: true } : { text: t, depth, layer });
+      if (this.chars < 1 << 20) { this.chars += t.length; this.resolved.push(cut ? { v: t, marks: [t.length] } : t); }
     }
 
     // A line kept as it is (a comment, a label).
@@ -797,7 +828,7 @@ const CmdEval = (() => {
 
     // `cmd [/v:on] [/c|/k|/r] …`: a new cmd.exe on the rest of the line;
     // without /c it reads its input (`… | cmd`).
-    runCmdExe(text, rest, ctx, depth, out, input) {
+    runCmdExe(text, rest, ctx, depth, out, input, cut) {
       let t = rest;
       let delayed = ctx.delayed;
       let run = null;
@@ -814,7 +845,8 @@ const CmdEval = (() => {
       const child = ctx.child(delayed, this.b);
       child.batch = false;
       if (run === null) {
-        if (!input) { this.record(text, depth); return null; }
+        // (Its options run into what is not known: `/c …` may follow.)
+        if (!input || cut) { this.record(text, depth, false, cut); return null; }
         // Each line of the input is a command line.
         const code = input.join('\n');
         if (code.length > this.b.maxString) fail();
@@ -836,7 +868,7 @@ const CmdEval = (() => {
         const line = this.percent(body, child);
         this.nest = 0;
         let seq;
-        try { seq = this.parseLine(line); } catch (e) { if (e === FAIL) return; throw e; }
+        try { seq = this.parseLine(line, cut); } catch (e) { if (e === FAIL) return; throw e; }
         this.runSeq(seq, child, depth + 1, out);
       });
       return null;
@@ -853,11 +885,11 @@ const CmdEval = (() => {
 
     // `powershell …`: the command line split as the program splits it,
     // handed to the PowerShell evaluator.
-    runPowerShell(text, rest, ctx, input) {
+    runPowerShell(text, rest, ctx, input, cut) {
       if (typeof PsEval === 'undefined') return;
-      const argv = PsEval.splitArgv(rest);
+      const argv = PsEval.splitArgv(rest, cut);
       if (!argv) return;
-      const res = PsEval.runCommandLine(argv, this.b, ctx.env, input ? input.join('\n') : null);
+      const res = PsEval.runCommandLine(argv, this.b, ctx.env, input ? input.join('\n') : null, cut);
       if (!res || !res.layers.length) return;
       this.built += res.builtNames || 0;
       // The command that started it shows the code it runs.
@@ -865,7 +897,12 @@ const CmdEval = (() => {
       if (rec && !rec.layers) rec.layers = res.layers;
       const parent = this.layerStack.length ? this.layerStack[this.layerStack.length - 1].layers : this.layers;
       for (const l of res.layers) if (parent.length < 16) parent.push(l);
-      for (const r of res.resolved) if (this.chars < 1 << 20 && typeof r === 'string') { this.chars += r.length; this.resolved.push(r); }
+      // (Strings, and the code that runs into what is not known with
+      // where it does, `marks`.)
+      for (const r of res.resolved) {
+        const v = typeof r === 'string' ? r : r && r.marks && typeof r.v === 'string' ? r.v : null;
+        if (v !== null && this.chars < 1 << 20) { this.chars += v.length; this.resolved.push(r); }
+      }
     }
   }
 
@@ -1138,8 +1175,10 @@ Object.assign(EncodedContentDetector.prototype, {
 
   // Command lines that start PowerShell or cmd.exe inside other text (a
   // shortcut's arguments, a string a macro built, a log line): each read
-  // as a command line, at most a few a file.
-  _findEmbeddedCommandLines(text) {
+  // as a command line, at most a few a file. (`cut`: the text runs on,
+  // past its end, into what is not known; so does the command line that
+  // reaches its end.)
+  _findEmbeddedCommandLines(text, cut) {
     if (!/\b(?:powershell|pwsh|cmd)(?:\.exe)?\b/i.test(text)) return [];
     const out = [];
     const re = /(?:^|[\s"'=(>|&])((?:[A-Za-z]:\\[^\r\n"'|&<>]{0,200}\\)?(?:powershell|pwsh|cmd)(?:\.exe)?[ \t,;]+[-/][^\r\n]{3,})/gim; /* safeRegex: builtin */
@@ -1147,10 +1186,11 @@ Object.assign(EncodedContentDetector.prototype, {
     while ((m = re.exec(text)) !== null && n++ < 64 && out.length < 8) {
       const s = m.index + m[0].length - m[1].length;
       let line = m[1];
+      const open = !!cut && s + line.length === text.length;
       if (line.length > 65536) line = line.slice(0, 65536);
       // The command line ends where its quotes close (a string in a
       // longer line of code).
-      const c = this._cmdEvalCandidate(line, s, line.length, true, true);
+      const c = this._cmdEvalCandidate(line, s, line.length, true, true, open && line.length === m[1].length);
       if (c) out.push(c);
       re.lastIndex = s + line.length;
     }
@@ -1159,12 +1199,14 @@ Object.assign(EncodedContentDetector.prototype, {
 
   // A candidate for `text` (at `offset` in the file): the commands it
   // runs, and the PowerShell it starts as layers. `layersOnly`: kept only
-  // when it starts something.
-  _cmdEvalCandidate(text, offset, length, commandLine, layersOnly) {
+  // when it starts something. `cut`: `text` runs on into what is not
+  // known (`_findEmbeddedCommandLines`); a command that reaches its end
+  // shows `ScriptEval.MARK` there.
+  _cmdEvalCandidate(text, offset, length, commandLine, layersOnly, cut) {
     const budget = this._scriptEvalBudget();
     let r;
     try {
-      r = CmdEval.run(text, budget, { commandLine, ps: true });
+      r = CmdEval.run(text, budget, { commandLine, ps: true, cut: !!cut });
     } catch (e) {
       this._scriptEvalFault('cmd', e, false);
       return null;
@@ -1182,7 +1224,7 @@ Object.assign(EncodedContentDetector.prototype, {
     const lines = [];
     let room = budget.maxOutput;
     for (const x of r.records) {
-      lines.push(x.text);
+      lines.push(x.cut ? x.text + ScriptEval.MARK : x.text);
       room -= x.text.length;
       for (const l of x.layers || []) {
         const t = String(l.text || l.code || '');
@@ -1222,10 +1264,21 @@ function convertCmdLayers(list, records) {
   const out = [];
   for (const l of list || []) {
     if (l.lang === 'cmd') {
-      const own = records.filter(x => x.layer === l).map(x => x.text);
+      const own = records.filter(x => x.layer === l);
       const kids = convertCmdLayers(l.layers, records);
       if (!own.length && !kids.length) continue;
-      out.push({ kind: l.kind, code: l.code, built: true, text: own.join('\n') || l.code, lang: 'cmd', layers: kids, final: true });
+      // (A command that runs into what is not known shows the mark where
+      // it does: `marks`, read by script-eval.js `cutAtPlaceholder`.)
+      let text = '';
+      const marks = [];
+      for (const x of own) {
+        if (text) text += '\n';
+        text += x.text;
+        if (x.cut) { marks.push(text.length); text += ScriptEval.MARK; }
+      }
+      const c = { kind: l.kind, code: l.code, built: true, text: text || l.code, lang: 'cmd', layers: kids, final: true };
+      if (marks.length) c.marks = marks;
+      out.push(c);
     } else out.push(l);
   }
   return out;

@@ -2335,7 +2335,7 @@ const VbsEval = (() => {
     // reads variables, against the whole source (a URL glued from a
     // constant host is not news).
     // (`piece`: a known piece of a string known in part, not a whole
-    // string; the string's command line when it starts it, else true.)
+    // string; the string's known start when it starts it, else true.)
     note(v, n, piece) {
       if (this.resolved.length >= RESOLVED_MAX) return;
       const lits = [];
@@ -2355,14 +2355,15 @@ const VbsEval = (() => {
 
     // The known pieces of a string known in part (`v`, the value of `n`),
     // each read for what it reveals; the one that starts the string is the
-    // start of a command line, what is not known a placeholder where it
-    // stands. As jscript-obfuscation.js `notePieces`.
+    // start of a command line, which ends at the first unknown. As
+    // jscript-obfuscation.js `notePieces`.
     notePieces(v, n, src) {
       let line = null;
       if (typeof v.p[0] === 'string' && v.p[0].length >= 3) {
         line = '';
         for (const x of v.p) {
-          line += typeof x === 'string' ? x : '\u27E8unresolved\u27E9';
+          if (typeof x !== 'string') break;
+          line += x;
           if (line.length > LINE_MAX) { line = null; break; }
         }
         if (line !== null) this.b.work(line.length);

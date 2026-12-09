@@ -6266,7 +6266,9 @@ const PsEval = (() => {
 
     // Run `code` as a layer: in this scope (Invoke-Expression), or in a
     // new session (`fresh`: powershell.exe). Its output goes to `out`.
-    runLayer(node, code, kind, scope, built, out, fresh) {
+    // (`cut`: `code` runs on, past its end, into what is not known,
+    // `runCommandLine`.)
+    runLayer(node, code, kind, scope, built, out, fresh, cut) {
       this.b.work(code.length);
       if (this.layerDepth >= this.b.maxLayers) {
         if (!this.stopped) this.stopped = 'Invoke-Expression nesting deeper than ' + this.b.maxLayers;
@@ -6279,6 +6281,21 @@ const PsEval = (() => {
       if (!prog) { if (out) out.unk = true; this.opaque(); this.mayThrow(); return; }
       this.noteAssigned(prog);
       const layer = this.recordLayer(node, code, kind, built, prog);
+      // Code that runs into what is not known runs up to the statement
+      // that does: that one, and any after the first the parser could not
+      // read (a string or a block left open runs on to the end), are not
+      // known and not run; a value in them is never computed on. The
+      // output is not known.
+      let body = prog.body, opaques = prog.opaques;
+      if (cut) {
+        layer.cut = true;
+        let k = 0;
+        while (k < body.length && body[k].k !== 'opaque') k++;
+        if (k === body.length && k > 0 && /^[ \t]*$/.test(code.slice(body[k - 1].e))) k--;
+        for (let j = k; j < body.length; j++) if (body[j].k === 'opaque') opaques--;
+        body = body.slice(0, k);
+        if (out) out.unk = true;
+      }
       const savedProg = this.currentProg;
       const savedGlobal = this.global;
       this.layerDepth++;
@@ -6287,13 +6304,13 @@ const PsEval = (() => {
       let sc = scope;
       if (fresh) { if (this.track) this.track.over = true; this.global = newScope(null, this); sc = this.global; this.freshDepth++; }
       const d0 = this.depth;
-      const trap = hasTrap(prog.body);
+      const trap = hasTrap(body);
       if (trap) this.traps++;
       try {
         // (Code part of which did not read: PowerShell may refuse all of
         // it, and run none. It runs as an arm.)
-        if (prog.opaques) { this.mayThrow(); if (out) out.unk = true; this.branchUnknown([{ k: 'block', body: prog.body }], true, sc, out); return; }
-        const r = this.execList(prog.body, sc, out);
+        if (opaques > 0) { this.mayThrow(); if (out) out.unk = true; this.branchUnknown([{ k: 'block', body }], true, sc, out); return; }
+        const r = this.execList(body, sc, out);
         if (r && r.unknown && out) out.unk = true;
       } catch (e) {
         this.depth = d0;
@@ -6318,16 +6335,20 @@ const PsEval = (() => {
     // powershell.exe's command line: its options, then the command
     // (`-Command`, the first word that is not an option, or Base64 of
     // UTF-16 after `-EncodedCommand`); `-` reads it from the input.
-    powershellArgs(args, node, scope, out, input) {
+    // (`cut`: its last argument runs on into what is not known: an option
+    // or Base64 there is not known; a command there is run up to it.)
+    powershellArgs(args, node, scope, out, input, cut) {
       let i = 0;
       while (i < args.length) {
         const a = args[i];
         if (a === null) return false;
+        if (cut && i === args.length - 1 && /^[-/]/.test(a)) return false;
         if (!/^[-/]/.test(a) || a === '-') break;
         const o = lower(a.slice(1));
         const opt = PS_OPTIONS.find(x => x.alias.includes(o)) || PS_OPTIONS.find(x => x.name.startsWith(o));
         if (!opt) return false;
         if (opt.name === 'encodedcommand') {
+          if (cut && i + 1 >= args.length - 1) return false;
           const b = args[i + 1] === undefined || args[i + 1] === null ? null : fromBase64(args[i + 1]);
           if (!b) return false;
           this.b.work(b.length);
@@ -6346,7 +6367,7 @@ const PsEval = (() => {
         code = input.a.map(x => this.str(x)).join('\n');
       }
       if (!code.trim()) return false;
-      this.runLayer(node, code, 'powershell -Command', scope, true, out, true);
+      this.runLayer(node, code, 'powershell -Command', scope, true, out, true, cut);
       return true;
     }
 
@@ -6910,14 +6931,16 @@ const PsEval = (() => {
   }));
 
   // CommandLineToArgvW: a command line split into arguments (quotes
-  // group, `\"` is a quote, `""` inside quotes is a quote).
-  function splitArgv(s) {
+  // group, `\"` is a quote, `""` inside quotes is a quote). (`cut`: the
+  // line runs on into what is not known: after a blank at its end, that
+  // is an argument of its own, the last, empty here.)
+  function splitArgv(s, cut) {
     const out = [];
     let i = 0;
     const n = s.length;
-    while (i < n) {
+    while (i < n || (cut && !out.length)) {
       while (i < n && (s[i] === ' ' || s[i] === '\t')) i++;
-      if (i >= n) break;
+      if (i >= n) { if (cut) out.push(''); break; }
       let arg = '';
       let q = false;
       while (i < n && (q || (s[i] !== ' ' && s[i] !== '\t'))) {
@@ -7318,6 +7341,9 @@ const PsEval = (() => {
         else if (l.cmdRecords && l.cmdRecords.length) t = l.cmdRecords.join('\n');
         else t = rw.layerText(l);
       } catch (e) { if (e instanceof BudgetError || isStackError(e)) t = l.code; else throw e; }
+      // (A layer that runs into what is not known shows the mark at its
+      // end, `marks`.)
+      if (l.cut) return { kind: l.kind, code: l.code, built: l.built, text: t + ScriptEval.MARK, marks: [t.length], lang: l.lang, layers: [], final: true, cut: true };
       return { kind: l.kind, code: l.code, built: l.built, text: t, lang: l.lang, layers: [], final: true };
     };
     const walk = (src, into, depth) => {
@@ -7336,15 +7362,16 @@ const PsEval = (() => {
 
   function layerCodes(layers) {
     const codes = [];
-    const cw = (list, d) => { if (d > 16) return; for (const l of list) { codes.push(l.code); cw(l.layers, d + 1); } };
+    const cw = (list, d) => { if (d > 16) return; for (const l of list) { codes.push(l.cut ? { v: l.code, marks: [l.code.length] } : l.code); cw(l.layers, d + 1); } };
     cw(layers, 0);
     return codes;
   }
 
   // powershell.exe started with `argv` (by a cmd.exe line), in an
   // environment cmd.exe set (`env`: lower-cased names), reading `stdin`
-  // for `-`: its layers.
-  function runCommandLine(argv, budget, env, stdin) {
+  // for `-`: its layers. (`cut`: the last argument runs on into what is
+  // not known, `powershellArgs`.)
+  function runCommandLine(argv, budget, env, stdin, cut) {
     const vm = new Vm(budget);
     if (env) for (const [k, v] of env) { if (typeof v === 'string') vm.env.set(k, v); else vm.envUnknown.add(k); }
     const node = { k: 'cmd', s: 0, e: 0 };
@@ -7352,7 +7379,7 @@ const PsEval = (() => {
     let input = null;
     if (typeof stdin === 'string') { input = new Out(); input.a.push(stdin); }
     try {
-      vm.powershellArgs(argv, node, vm.global, out, input);
+      vm.powershellArgs(argv, node, vm.global, out, input, !!cut);
     } catch (e) {
       if (!(e instanceof BudgetError || isStackError(e) || e === FAIL || e instanceof Thrown)) throw e;
       if (e instanceof BudgetError) vm.stopped = e.reason;
