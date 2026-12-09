@@ -3639,6 +3639,9 @@ class PeRenderer {
       interestingStrings: [],
       peInfo: null,
     };
+    // A high-entropy overlay that is an NSIS installer's payload: rated
+    // once its reader has run (below), unless it unpacked it whole.
+    let pendingOverlay = null;
 
     try {
       const pe = this._parse(bytes);
@@ -4234,6 +4237,16 @@ class PeRenderer {
           findings.metadata['Overlay Size'] = overlaySize.toLocaleString() + ' bytes';
           findings.metadata['Overlay Entropy'] = overlayEntropy.toFixed(3);
           if (overlayMagic) findings.metadata['Overlay Magic'] = overlayMagic.label;
+          // An NSIS installer's payload where the overlay starts is high
+          // entropy because it is compressed: whether that rates waits for
+          // its reader (src/exe-contents.js, after this analysis). Unpacked
+          // whole, it is the installer's files, not an unknown blob.
+          const nsisAt = (pe.wrappers || []).find(w => w.kind === 'nsis' && w.payload && w.payload.offset >= oStart && w.payload.offset < oStart + 4096);
+          const rateOverlay = (label, ioc) => {
+            if (nsisAt) { pendingOverlay = { label, ioc }; return; }
+            _bumpRisk(label, 2, 'high', 'overlay');
+            pushIOC(findings, ioc);
+          };
           if (besideSize) {
             const part = new Uint8Array(besideSize);
             let q = 0;
@@ -4243,8 +4256,7 @@ class PeRenderer {
             const magic = BinaryOverlay.sniffMagic(bytes.subarray(beside[0][0], Math.min(beside[0][1], beside[0][0] + 32)));
             const where = beside.map(([s, e]) => (e - s).toLocaleString() + ' B at ' + s).join(', ');
             if (pct > 10 && ent > 7.2 && !magic) {
-              _bumpRisk(`Large high-entropy data beside the Authenticode signature (${besideSize.toLocaleString()} B, ${pct.toFixed(1)}% of file, entropy ${ent.toFixed(2)}) with no recognised container magic — likely packed / encrypted payload`, 2, 'high', 'overlay');
-              pushIOC(findings, {
+              rateOverlay(`Large high-entropy data beside the Authenticode signature (${besideSize.toLocaleString()} B, ${pct.toFixed(1)}% of file, entropy ${ent.toFixed(2)}) with no recognised container magic — likely packed / encrypted payload`, {
                 type: IOC.PATTERN,
                 value: `High-entropy overlay [T1027.002]`,
                 severity: 'high',
@@ -4284,8 +4296,7 @@ class PeRenderer {
             const explained = (pe.wrappers || []).find(w => w.payload && w.family !== 'toolchain' && w.payload.offset >= oStart && w.payload.offset < oStart + 4096);
             if (large && highEntropy && unrecognised) {
               const what = explained ? `the ${explained.label}'s payload${explained.payload.method ? ' (' + explained.payload.method + ')' : ''}, not unpacked` : 'no recognised container magic — likely packed / encrypted payload';
-              _bumpRisk(`Large high-entropy overlay (${overlaySize.toLocaleString()} B, ${overlayPct.toFixed(1)}% of file, entropy ${overlayEntropy.toFixed(2)}): ${what}`, 2, 'high', 'overlay');
-              pushIOC(findings, {
+              rateOverlay(`Large high-entropy overlay (${overlaySize.toLocaleString()} B, ${overlayPct.toFixed(1)}% of file, entropy ${overlayEntropy.toFixed(2)}): ${what}`, {
                 type: IOC.PATTERN,
                 value: `High-entropy overlay [T1027.002]`,
                 severity: 'high',
@@ -4656,6 +4667,18 @@ class PeRenderer {
         claims: (opts && opts.claims) || [],
         wrappers: pe && Array.isArray(pe.wrappers) ? pe.wrappers : null,
       });
+    }
+    if (pendingOverlay) {
+      const w = ((findings.exeInfo && findings.exeInfo.wrappers) || []).find(x => x && x.kind === 'nsis');
+      if (w && w.unpacked === 'yes') {
+        findings.metadata['Overlay Type'] = 'the NSIS installer\'s payload, unpacked: its files and its script are files inside it';
+      } else {
+        findings.riskScore = (findings.riskScore || 0) + 2;
+        (findings.autoExec = Array.isArray(findings.autoExec) ? findings.autoExec : []).push(pendingOverlay.label);
+        if (typeof pushRiskReason === 'function') pushRiskReason(findings, { label: pendingOverlay.label, delta: 2, severity: 'high', category: 'overlay', source: 'pe' });
+        pushIOC(findings, pendingOverlay.ioc);
+        if (typeof BinaryClass !== 'undefined') escalateRisk(findings, BinaryClass.tierFromEvidence(findings.riskReasons).tier);
+      }
     }
 
     // Stash for render(): the shared _loadFile path calls analyzeForSecurity()
