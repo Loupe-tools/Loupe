@@ -1898,7 +1898,9 @@ function _tlIsoMs(str) {
   const m = _TL_RE_ISO_PLAIN.exec(norm);
   if (!m) return _tlLooseMs(str);
   const ms = Date.parse(m[1] ? norm : norm + 'Z');
-  return Number.isFinite(ms) ? ms : NaN;
+  // An offset ISO refuses (`+2400`) is read as `Date.parse` reads the
+  // text as written.
+  return Number.isFinite(ms) ? ms : _tlLooseMs(str);
 }
 
 // The last chance: a form only `Date.parse` takes (RFC 2822,
@@ -1936,41 +1938,51 @@ function _tlLooseMs(str) {
 // `s` without it: { min, rest }, or null when an offset is malformed (as
 // `Date.parse` refuses one). A zone is a word `Date.parse` knows (Z, UT,
 // UTC, GMT, EST, EDT, CST, CDT, MST, MDT, PST, PDT) wherever it stands,
-// or a signed offset (`+1`, `+01`, `+0100`, `+01:00`) after the time (its
-// digits, fraction or AM / PM) or right after such a word (`GMT+1`).
-// When there are several, the last one counts, as in `Date.parse`. No
-// zone: 0 (UTC).
+// or a signed offset (`+1`, `+01`, `+0100`, `+01:00`) anywhere after the
+// time (`10:00:00 -0500`, `10:00:00, -0500`, `Mon Jan 1 10:00:00 2024
+// -0500`, `10:00:00 01/01/2024 -0500`), as `Date.parse` takes one, or
+// right after such a word (`GMT+1`). Before the time a sign is a date's
+// separator or text; after it, a `-` right after a number that is not the
+// time's (`10:00 1/1/2024-05`) is still a date's separator, as in
+// `Date.parse`, and a `+` there is an offset. When there are several, the
+// last one counts, as in `Date.parse`. No zone: 0 (UTC).
 const _TL_ZONE_WORDS = { z: 0, ut: 0, utc: 0, gmt: 0, est: -300, edt: -240, cst: -360, cdt: -300, mst: -420, mdt: -360, pst: -480, pdt: -420 };
+// A comma between the time and its zone (`10:00:00, -0500`), which
+// `Date.parse` refuses there, is a blank once the zone is taken out.
+const _TL_RE_ZONE_COMMA = /^(\s*),(?=\s*$)/;
 const _TL_RE_ZONE_TOKEN = /([A-Za-z\u0080-\uffff]+)|([+-])(\d+)(?::(\d+))?|(\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?)/g;
 function _tlZoneOf(s) {
   let min = 0;
   let rest = '';
   let last = 0;
-  let afterTime = false;   // the token before (blanks aside) ends a time, AM / PM or a zone word
-  let zoneWord = false;    // ... is a zone word
+  let timeSeen = false;    // a time (h:mm) stands before this token
+  let zoneWord = false;    // the token before (blanks aside) is a zone word
+  let ownEnd = -1;         // where the last time, its AM / PM or an offset ends
+  let zoned = false;       // a zone was found before this token
   _TL_RE_ZONE_TOKEN.lastIndex = 0;
   let m;
   while ((m = _TL_RE_ZONE_TOKEN.exec(s)) !== null) {
     const gap = s.slice(last, m.index);
     const joined = !/\S/.test(gap);
-    if (!joined) { afterTime = false; zoneWord = false; }
+    if (!joined) zoneWord = false;
     if (m[1] !== undefined) {
       const w = m[1].toLowerCase();
       if (Object.prototype.hasOwnProperty.call(_TL_ZONE_WORDS, w)) {
         min = _TL_ZONE_WORDS[w];
-        rest += gap + ' ';
+        rest += (last === ownEnd ? gap.replace(_TL_RE_ZONE_COMMA, ' ') : gap) + ' ';
         last = m.index + m[0].length;
-        afterTime = true;
         zoneWord = true;
+        zoned = true;
         continue;
       }
-      const ampm = w === 'am' || w === 'pm';
-      afterTime = ampm && afterTime;
       zoneWord = false;
+      if (timeSeen && (w === 'am' || w === 'pm')) ownEnd = m.index + m[0].length;
     } else if (m[2] !== undefined) {
-      // A sign right after a digit is a date's separator (2024-01-01).
-      const glued = m.index > 0 && /\d/.test(s[m.index - 1]) && !afterTime;
-      if ((afterTime || zoneWord) && !glued) {
+      // A `-` right after a number that is not a time's or an offset's,
+      // or after a word that is not a zone's or AM / PM, is a date's
+      // separator (2024-01-01, 01-Jan-2024).
+      const glued = m[2] === '-' && !zoneWord && m.index !== ownEnd && /[0-9A-Za-z]/.test(s[m.index - 1] || '');
+      if ((timeSeen || zoneWord || (zoned && min === 0)) && !glued) {
         const d = m[3];
         let h;
         let mm;
@@ -1979,17 +1991,18 @@ function _tlZoneOf(s) {
           h = +d; mm = +m[4];
         } else if (d.length <= 2) { h = +d; mm = 0; } else if (d.length <= 4) { h = +d.slice(0, d.length - 2); mm = +d.slice(-2); } else return null;
         min = (m[2] === '-' ? -1 : 1) * (h * 60 + mm);
-        rest += gap + ' ';
+        rest += (last === ownEnd ? gap.replace(_TL_RE_ZONE_COMMA, ' ') : gap) + ' ';
         last = m.index + m[0].length;
-        afterTime = false;
+        ownEnd = last;
+        zoned = true;
         zoneWord = false;
         continue;
       }
-      afterTime = false;
       zoneWord = false;
     } else {
-      afterTime = true;
+      timeSeen = true;
       zoneWord = false;
+      ownEnd = m.index + m[0].length;
     }
     rest += gap + m[0];
     last = m.index + m[0].length;

@@ -91,6 +91,36 @@ test('the zone a cell names is found by the Timeline wherever it stands; a comme
   assert.ok(Number.isNaN(_tlParseTimestamp('Jan 1 2024 10:00:00 +12345')));
 });
 
+test('an offset or a zone after the date or the time reads as Date.parse reads it: after the year, after AM / PM, when the time comes first', () => {
+  // git's default form, and its kin.
+  assert.equal(_tlParseTimestamp('Mon Jan 1 10:00:00 2024 -0500'), T + 5 * 3600000);
+  assert.equal(_tlParseTimestamp('Jan 1 10:00:00 2024 +0100'), T - 3600000);
+  assert.equal(_tlParseTimestamp('10:00:00 01/01/2024 -0500'), T + 5 * 3600000);
+  assert.equal(_tlParseTimestamp('10:00:00 Jan 1 2024 -0500'), T + 5 * 3600000);
+  assert.equal(_tlParseTimestamp('1/1/2024 10:00:00 AM-05:00'), T + 5 * 3600000);
+  // A comma between the time and its zone, which Date.parse refuses.
+  assert.equal(_tlParseTimestamp('Jan 1 2024 10:00:00, -0500'), T + 5 * 3600000);
+  assert.equal(_tlParseTimestamp('1/1/2024 10:00:00, EST'), T + 5 * 3600000);
+  // A `-` after the date's numbers or its month is the date's, the time first.
+  assert.equal(_tlParseTimestamp('10:00 01-01-2024'), T);
+  assert.equal(_tlParseTimestamp('10:00 01-Jan-2024'), T);
+  // Every form below names its zone where Date.parse reads it (whatever
+  // the machine's zone), and the two agree on each one it reads.
+  const dates = ['Jan 1 2024', 'Mon Jan 1', '1 Jan 2024', '01-Jan-2024', '1/1/2024', 'Monday, January 1, 2024', '2024/01/01'];
+  const times = ['10:00', '10:00:00', '10:00:00.123', '2:30 PM', '2:30:00 am'];
+  const zones = [' -0500', ' +0530', ' +01', '+0100', ' -05:00', '-05:00', ' GMT-0500', ' UTC', ' EST', ' Z', ' +0000 (UTC)', ' -0500 (EST)', ' UTC +0100', ' EST -0100'];
+  let n = 0;
+  for (const d of dates) for (const t of times) for (const z of zones) {
+    for (const s of [d + ' ' + t + z, d + ' ' + t + ' 2024' + z, t + ' ' + d + z, d + ', ' + t + z]) {
+      const want = Date.parse(s);
+      if (!Number.isFinite(want)) continue;
+      n++;
+      assert.equal(_tlParseTimestamp(s), want, s);
+    }
+  }
+  assert.ok(n > 1000, n);
+});
+
 test('the same text gives the same time under nine zones, daylight-saving edges included', { timeout: 120000 }, () => {
   const dates = ['Jan 1 2024', 'Mar 10 2024', 'Mar 31 2024', 'Apr 7 2024', 'Sep 29 2024', 'Oct 27 2024', 'Nov 3 2024', '3/10/2024', '2024/03/31', '2024-03-10', 'Mon, 10 Mar 2024'];
   const times = ['02:30:00', '01:30', '2:30 AM', '02:45:00.5', '10'];
