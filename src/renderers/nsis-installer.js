@@ -1181,7 +1181,16 @@ const NsisInstaller = (() => {
     if (lst.timed) info.stops.push('the listing stopped: out of time');
     const scriptName = m.uninst ? '[NSIS uninstaller script].nsi' : '[NSIS script].nsi';
     const text = lst.text;
-    const script = InnerFiles.entry(scriptName, text.length, () => new TextEncoder().encode(text));
+    // Its size in UTF-8, counted without encoding it.
+    let utf8 = 0;
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      if (c < 0x80) utf8 += 1;
+      else if (c < 0x800) utf8 += 2;
+      else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < text.length && (text.charCodeAt(i + 1) & 0xFC00) === 0xDC00) { utf8 += 4; i++; }
+      else utf8 += 3;
+    }
+    const script = InnerFiles.entry(scriptName, utf8, () => new TextEncoder().encode(text));
     script.kind = 'text';
     script.nsisScript = true;
     out.script = script;
