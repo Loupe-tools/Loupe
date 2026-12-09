@@ -22,7 +22,11 @@
 //             memory: once it has grown by more than `memoryMb` since the
 //             job started, the analysis thread is terminated.
 //   • crash:  anything that ends the thread fails that request only. The
-//             next request starts a fresh thread.
+//             next request starts a fresh thread. A thread that was
+//             stopped can take a while to end (a large heap to free): its
+//             end fails its own jobs only, never the next one's.
+// A search (`searchMs`) and the rows of a log or table (`rowsMs`, the
+// parse and the query together) have time limits of their own.
 // Inside the thread PARSER_LIMITS still apply as in the page.
 //
 // Cache: reports by real path, at most `cacheEntries` and `cacheBytes`
@@ -43,7 +47,7 @@ const LoupeAnalyser = (() => {
   function create(cfg) {
     const c = Object.assign({
       timeoutMs: 120000, memoryMb: 1024, maxBytes: 64 * 1024 * 1024,
-      cacheEntries: 16, cacheBytes: 256 * 1024 * 1024, searchMs: 15000,
+      cacheEntries: 16, cacheBytes: 256 * 1024 * 1024, searchMs: 15000, rowsMs: 30000,
       log: () => {}, verbose: false, recycleAfter: 200,
       // How often the memory watch looks, in ms. Memory can be taken at
       // hundreds of MB a second, so this is what the bound overshoots by.
@@ -83,7 +87,7 @@ const LoupeAnalyser = (() => {
       });
       ready.catch(() => {});
       w.on('message', (m) => {
-        if (!m || m.ready || !pending.has(m.id)) return;
+        if (!m || m.ready || !pending.has(m.id) || pending.get(m.id).w !== w) return;
         const p = pending.get(m.id);
         pending.delete(m.id);
         if (m.ok) p.resolve(m.result);
@@ -92,15 +96,19 @@ const LoupeAnalyser = (() => {
       const fail = (err) => {
         if (worker === w) worker = null;
         const oom = err && err.code === 'ERR_WORKER_OUT_OF_MEMORY';
-        for (const [, p] of pending) {
+        // This thread's jobs only: a thread that was stopped may end
+        // (a large heap takes a while to free) after the next job has
+        // started on a fresh one.
+        for (const [id, p] of Array.from(pending)) {
+          if (p.w !== w) continue;
+          pending.delete(id);
           p.reject(new AnalysisError(oom ? 'memory' : 'crash', oom
             ? 'The analysis needed more than ' + c.memoryMb + ' MB of memory and was stopped (--memory-mb).'
             : 'The analysis stopped unexpectedly.', oom ? null : firstLine(err && err.message)));
         }
-        pending.clear();
       };
       w.on('error', (e) => { c.log('analysis thread error: ' + (e && e.message)); fail(e); });
-      w.on('exit', (code) => { if (worker === w) worker = null; if (pending.size) fail(new Error('exit ' + code)); });
+      w.on('exit', (code) => { if (worker === w) worker = null; fail(new Error('exit ' + code)); });
       return w;
     }
 
@@ -149,6 +157,7 @@ const LoupeAnalyser = (() => {
             }
           }, c.memoryPollMs);
           pending.set(id, {
+            w,
             resolve: (v) => { clearTimeout(timer); clearInterval(watch); resolve(v); },
             reject: (e) => { clearTimeout(timer); clearInterval(watch); reject(e); },
           });
@@ -208,10 +217,10 @@ const LoupeAnalyser = (() => {
       const p = (async () => {
         const { bytes, identity } = LoupeFiles.read(loc, c.maxBytes);
         const name = require('node:path').basename(loc.display);
-        const res = await job({ type: 'analyse', name, bytes }, [bytes], c.timeoutMs);
+        const res = await job({ type: 'analyse', name, bytes, memoryMb: c.memoryMb }, [bytes], c.timeoutMs);
         const entry = {
           real, display: loc.display, name, identity,
-          report: res.report || null, ms: res.ms || 0,
+          report: res.report || null, ms: res.ms || 0, rows: res.rows || null,
           bytes: res.report ? JSON.stringify(res.report).length : 256,
         };
         if (cache.has(real)) cacheBytes -= cache.get(real).bytes;
@@ -225,16 +234,41 @@ const LoupeAnalyser = (() => {
       try { return await p; } finally { inflight.delete(real); }
     }
 
+    // A limit in seconds as an answer gives it (0.3, 15).
+    const secs = (ms) => String(ms >= 100 ? Math.round(ms / 100) / 10 : ms / 1000);
+
     // A search over texts, in the analysis thread so a pattern that runs
     // away is stopped with it.
     function search(spec) {
       return job({ type: 'search', spec }, [], c.searchMs).catch((e) => {
         if (e && e.code === 'timeout') {
-          throw new AnalysisError('timeout', 'The search took longer than ' + Math.round(c.searchMs / 1000)
+          throw new AnalysisError('timeout', 'The search took longer than ' + secs(c.searchMs)
             + ' s and was stopped. Try a plainer pattern.');
         }
         throw e;
       });
+    }
+
+    // The rows of a log or table (loupe_rows): the file read again and
+    // parsed in the analysis thread, nothing kept. `spec` is the query
+    // (src/node/analyse.js `rows`). Resolves { result, name, changed }:
+    // `changed` when a report of the file is cached and the file is no
+    // longer what was analysed. Past `rowsMs` (the parse and the query
+    // together) the thread is ended, as for a search.
+    async function rows(loc, spec) {
+      const { bytes, identity, mtimeMs } = LoupeFiles.read(loc, c.maxBytes);
+      const have = cache.get(loc.real);
+      const name = require('node:path').basename(loc.display);
+      try {
+        const result = await job({ type: 'rows', name, bytes, lastModified: mtimeMs, timeoutMs: c.rowsMs, memoryMb: c.memoryMb, spec }, [bytes], c.rowsMs);
+        return { result, name, changed: !!(have && have.identity !== identity) };
+      } catch (e) {
+        if (e && e.code === 'timeout') {
+          throw new AnalysisError('timeout', 'Reading the rows took longer than ' + secs(c.rowsMs)
+            + ' s, the parse and the query together, and was stopped.');
+        }
+        throw e;
+      }
     }
 
     async function close() {
@@ -242,7 +276,7 @@ const LoupeAnalyser = (() => {
       if (worker) { const w = worker; worker = null; await w.terminate(); }
     }
 
-    return { open, search, close, cachedByDisplay, config: c };
+    return { open, search, rows, close, cachedByDisplay, config: c };
   }
 
   return Object.freeze({ create, AnalysisError });

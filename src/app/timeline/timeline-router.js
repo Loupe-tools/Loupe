@@ -4,8 +4,13 @@
 //
 // Split out of the legacy app-timeline.js monolith. Provides:
 //   _initTimelineState, _isTimelineExt, _sniffTimelineContent,
-//   _timelineTryHandle, _loadFileInTimeline,
-//   _buildTimelineViewFromWorker, _clearTimelineFile.
+//   _timelineTryHandle, _loadFileInTimeline, _timelineResolve,
+//   _timelineWorkerOpts, _buildTimelineViewFromWorker, _clearTimelineFile.
+//
+// `_timelineResolve` (which kind a file's bytes are, if any) and
+// `_timelineWorkerOpts` (what the parse is told) read no view state: the
+// Node build's `loupe_rows` (src/node/analyse.js) runs them, then the same
+// worker parse, without a view.
 //
 // A file with a Timeline name (CSV / TSV / EVTX / SQLite browser history /
 // logs) routes through the Timeline view via `_timelineTryHandle(file)`
@@ -130,10 +135,10 @@ extendApp({
       && bytes[9] === 0x72 && bytes[10] === 0x6D && bytes[11] === 0x61
       && bytes[12] === 0x74 && bytes[13] === 0x20 && bytes[14] === 0x33
       && bytes[15] === 0x00) {
+      // From the schema alone (`_browserOf`): the parse that reads the
+      // rows comes after, once.
       try {
-        const r = new SqliteRenderer();
-        const db = r._parseDb(new Uint8Array(buffer));
-        if (db.browserType) return 'sqlite';
+        if (new SqliteRenderer()._browserOf(new Uint8Array(buffer))) return 'sqlite';
       } catch (_) { /* parse failed — fall through */ }
       return null;
     }
@@ -588,25 +593,11 @@ extendApp({
       if (typeof window !== 'undefined' && window.__loupePerfMark) {
         window.__loupePerfMark('fileBufferReady');
       }
-      // Resolve the effective extension — may come from the filename or,
-      // for extensionless inputs, from the magic-byte / text sniff.
-      //
-      // `.log` is special-cased: real-world syslog files almost always
-      // carry a `.log` extension (e.g. `/var/log/messages`,
-      // `/var/log/auth.log`), so we run the content sniff over `.log`
-      // inputs as well and let it upgrade us to a more specific
-      // structured-log kind ('syslog3164', etc.) when the magic-prefix
-      // pattern matches. CLF stays the default for `.log` when no
-      // structured-log sniff fires.
-      let ext = timelineFileExt(file.name);
-      // A log or table name on something that is not rows (an executable,
-      // archive or document, an HTML page or a script under a harmless
-      // name): the delimited parser would turn it into rows and nothing
-      // would analyse it. Hand it to the regular pipeline instead.
-      // A binary log's name (`.evtx`, `.pcap`, `.sqlite`) on bytes that
-      // carry no format's signature (text named so): the same.
-      if (TIMELINE_TEXT_EXTS.has(ext) ? this._timelineNameMisleads(file, buffer)
-        : (TIMELINE_EXTS.has(ext) && this._timelineNameUnmet(file, buffer))) {
+      // Which Timeline kind the bytes are, or none: `_timelineResolve`
+      // (it may also replace the buffer: the CloudTrail unwrap). None
+      // hands the file back to the regular pipeline, which analyses it.
+      const resolved = this._timelineResolve(file, buffer);
+      if (!resolved) {
         if (isStale()) return;
         this._timelineMounting = null;
         this._setLoading(false);
@@ -618,97 +609,8 @@ extendApp({
         finally { this._skipTimelineRoute = false; }
         return;
       }
-      if (!TIMELINE_EXTS.has(ext)) {
-        const sniffed = this._sniffTimelineContent(buffer);
-        if (sniffed) ext = sniffed;
-      } else if (ext === 'log') {
-        const sniffed = this._sniffTimelineContent(buffer);
-        // Only upgrade — don't downgrade. If the sniff returned 'log'
-        // (CLF) or anything that's still in TIMELINE_EXTS, keep the
-        // filename ext. Structured-log sniffs return strings outside
-        // TIMELINE_EXTS ('syslog3164', etc.) so this filter promotes
-        // them while preserving the CLF default.
-        if (sniffed && !TIMELINE_EXTS.has(sniffed) && sniffed !== 'log') {
-          ext = sniffed;
-        }
-      } else if (ext === 'jsonl' || ext === 'ndjson') {
-        // The `.jsonl` / `.ndjson` extensions both unambiguously mean
-        // newline-delimited JSON. Re-sniff so CloudTrail JSONL
-        // (records carrying `eventName` + `eventTime`) gets promoted
-        // to the dedicated `'cloudtrail'` kind. Otherwise stay on
-        // generic JSONL — the parser handles invalid lines
-        // gracefully (returns `null` and the line is skipped).
-        const sniffed = this._sniffTimelineContent(buffer);
-        ext = (sniffed === 'cloudtrail') ? 'cloudtrail' : 'jsonl';
-      } else if (ext === 'cef') {
-        // `.cef` is the explicit CEF extension. No re-sniff — the
-        // tokeniser handles non-CEF lines gracefully (returns
-        // `null` and the line is skipped). Most CEF in the wild
-        // arrives without this extension (it's tunneled through
-        // `.log` syslog files); the `.log` sniff promotes those
-        // up via the structured-log branch above.
-        ext = 'cef';
-      } else if (ext === 'leef') {
-        // `.leef` — same shape as the `.cef` branch above. LEEF
-        // arrives in the wild via `.leef` files or tunnelled
-        // through syslog under a `.log` extension; the latter is
-        // promoted via the sniff branch.
-        ext = 'leef';
-      }
-      // CloudTrail wrapped form unwrap. The sniff returned
-      // 'cloudtrail-wrapped' for files shaped like
-      // `{"Records":[{event}, …]}` — a single JSON document, not
-      // line-delimited. Decode the buffer, parse the wrapper, and
-      // re-emit each record as its own line so the structured-log
-      // loop can ingest it via the same `'cloudtrail'` tokeniser
-      // used by the JSONL form. The decoded text is small enough
-      // (CloudTrail files are typically ≤10 MB) that a second
-      // encode-decode pass is acceptable; we keep the original
-      // bytes only as a fallback if the unwrap fails.
-      if (ext === 'cloudtrail-wrapped') {
-        try {
-          const txt = new TextDecoder('utf-8', { fatal: false })
-            .decode(new Uint8Array(buffer));
-          const obj = JSON.parse(
-            txt.charCodeAt(0) === 0xFEFF ? txt.slice(1) : txt);
-          if (obj && Array.isArray(obj.Records) && obj.Records.length) {
-            // Stringify each record on its own line. Skipping
-            // entries that aren't plain objects keeps a malformed
-            // record from poisoning the whole batch.
-            const lines = [];
-            for (let i = 0; i < obj.Records.length; i++) {
-              const rec = obj.Records[i];
-              if (rec && typeof rec === 'object' && !Array.isArray(rec)) {
-                try { lines.push(JSON.stringify(rec)); }
-                catch (_) { /* skip un-stringifiable record */ }
-              }
-            }
-            if (lines.length) {
-              const re = new TextEncoder().encode(lines.join('\n'));
-              // Replace the buffer with a fresh ArrayBuffer carrying
-              // the JSONL form. `re.buffer` has the right shape
-              // (ArrayBuffer of the encoded bytes); the worker will
-              // transfer it just like the original.
-              buffer = re.buffer.slice(re.byteOffset,
-                re.byteOffset + re.byteLength);
-              ext = 'cloudtrail';
-            } else {
-              ext = 'cloudtrail';   // unwrap produced 0 rows — let the parser report empty
-            }
-          } else {
-            ext = 'cloudtrail';     // wrapper missing / empty — proceed; parser yields 0 rows
-          }
-        } catch (_) {
-          // Malformed JSON: bail out of Timeline and let the regular
-          // pipeline (JsonRenderer / PlainTextRenderer) render it.
-          if (isStale()) return;
-          this._timelineMounting = null;
-          this._skipTimelineRoute = true;
-          try { await this._loadFile(file, buffer); }
-          finally { this._skipTimelineRoute = false; }
-          return;
-        }
-      }
+      const ext = resolved.ext;
+      buffer = resolved.buffer;
 
       this._fileMeta = {
         name: file.name, size: file.size,
@@ -906,6 +808,157 @@ extendApp({
     }
   },
 
+  // Which Timeline kind `buffer` is: `{ ext, buffer }`, where `ext` is the
+  // resolved kind (`csv`, `log`, `syslog3164`, `evtx`, `sqlite`, …) and
+  // `buffer` the bytes to parse (a new one after the CloudTrail unwrap),
+  // or null when the file is not rows and goes to the analyser. It reads
+  // the name and the bytes only (`file` is a File, or anything with a
+  // `name`), never the App's state, so a caller without a view can ask
+  // it too (src/node/analyse.js). The modification time matters only to
+  // the parse: `_timelineWorkerOpts`. With `opts.unwrap === false` a
+  // CloudTrail file in its wrapped form is not unwrapped: the answer is
+  // `{ ext: 'cloudtrail', buffer, wrapped: true }` (the unwrap can take
+  // many times the file's size: `_timelineUnwrapCloudTrail`).
+  _timelineResolve(file, buffer, opts) {
+    // Resolve the effective extension — may come from the filename or,
+    // for extensionless inputs, from the magic-byte / text sniff.
+    //
+    // `.log` is special-cased: real-world syslog files almost always
+    // carry a `.log` extension (e.g. `/var/log/messages`,
+    // `/var/log/auth.log`), so we run the content sniff over `.log`
+    // inputs as well and let it upgrade us to a more specific
+    // structured-log kind ('syslog3164', etc.) when the magic-prefix
+    // pattern matches. CLF stays the default for `.log` when no
+    // structured-log sniff fires.
+    let ext = timelineFileExt(file && file.name);
+    // A log or table name on something that is not rows (an executable,
+    // archive or document, an HTML page or a script under a harmless
+    // name): the delimited parser would turn it into rows and nothing
+    // would analyse it. Hand it to the regular pipeline instead.
+    // A binary log's name (`.evtx`, `.pcap`, `.sqlite`) on bytes that
+    // carry no format's signature (text named so): the same.
+    if (TIMELINE_TEXT_EXTS.has(ext) ? this._timelineNameMisleads(file, buffer)
+      : (TIMELINE_EXTS.has(ext) && this._timelineNameUnmet(file, buffer))) {
+      return null;
+    }
+    if (!TIMELINE_EXTS.has(ext)) {
+      // No Timeline name: rows only when the bytes say so.
+      const sniffed = this._sniffTimelineContent(buffer);
+      if (!sniffed) return null;
+      ext = sniffed;
+    } else if (ext === 'log') {
+      const sniffed = this._sniffTimelineContent(buffer);
+      // Only upgrade — don't downgrade. If the sniff returned 'log'
+      // (CLF) or anything that's still in TIMELINE_EXTS, keep the
+      // filename ext. Structured-log sniffs return strings outside
+      // TIMELINE_EXTS ('syslog3164', etc.) so this filter promotes
+      // them while preserving the CLF default.
+      if (sniffed && !TIMELINE_EXTS.has(sniffed) && sniffed !== 'log') {
+        ext = sniffed;
+      }
+    } else if (ext === 'jsonl' || ext === 'ndjson') {
+      // The `.jsonl` / `.ndjson` extensions both unambiguously mean
+      // newline-delimited JSON. Re-sniff so CloudTrail JSONL
+      // (records carrying `eventName` + `eventTime`) gets promoted
+      // to the dedicated `'cloudtrail'` kind. Otherwise stay on
+      // generic JSONL — the parser handles invalid lines
+      // gracefully (returns `null` and the line is skipped).
+      const sniffed = this._sniffTimelineContent(buffer);
+      ext = (sniffed === 'cloudtrail') ? 'cloudtrail' : 'jsonl';
+    }
+    // `.cef` and `.leef` are the explicit CEF / LEEF extensions: no
+    // re-sniff — the tokeniser skips lines that are not CEF / LEEF. Most
+    // of both arrives without them (tunnelled through `.log` syslog
+    // files); the `.log` sniff promotes those via the branch above.
+    //
+    // CloudTrail wrapped form unwrap. The sniff returned
+    // 'cloudtrail-wrapped' for files shaped like
+    // `{"Records":[{event}, …]}` — a single JSON document, not
+    // line-delimited. Decode the buffer, parse the wrapper, and
+    // re-emit each record as its own line so the structured-log
+    // loop can ingest it via the same `'cloudtrail'` tokeniser
+    // used by the JSONL form. The decoded text is small enough
+    // (CloudTrail files are typically ≤10 MB) that a second
+    // encode-decode pass is acceptable.
+    if (ext === 'cloudtrail-wrapped') {
+      if (opts && opts.unwrap === false) return { ext: 'cloudtrail', buffer, wrapped: true };
+      const unwrapped = this._timelineUnwrapCloudTrail(buffer);
+      if (!unwrapped) return null;
+      return { ext: 'cloudtrail', buffer: unwrapped };
+    }
+    return { ext, buffer };
+  },
+
+  // The line-delimited form of a CloudTrail file in its wrapped form
+  // (`{"Records":[{event}, …]}`): a new buffer with one record a line, the
+  // same buffer when the wrapper holds no records (the parser yields 0
+  // rows), or null when it is not JSON (not rows). The whole document is
+  // parsed at once, which takes many times its size in memory: a caller
+  // with a memory bound of its own asks `_timelineResolve` with
+  // `{ unwrap: false }` first and checks the size. `stats`, when given,
+  // gets `skipped`: the entries of `Records` left out (not objects).
+  _timelineUnwrapCloudTrail(buffer, stats) {
+    let obj;
+    try {
+      const txt = new TextDecoder('utf-8', { fatal: false })
+        .decode(new Uint8Array(buffer));
+      obj = JSON.parse(txt.charCodeAt(0) === 0xFEFF ? txt.slice(1) : txt);
+    } catch (_) {
+      // Malformed JSON: not rows; the regular pipeline (JsonRenderer /
+      // PlainTextRenderer) renders it.
+      return null;
+    }
+    if (!(obj && Array.isArray(obj.Records) && obj.Records.length)) return buffer;
+    // Stringify each record on its own line. Skipping entries that
+    // aren't plain objects keeps a malformed record from poisoning the
+    // whole batch.
+    const lines = [];
+    for (let i = 0; i < obj.Records.length; i++) {
+      const rec = obj.Records[i];
+      if (rec && typeof rec === 'object' && !Array.isArray(rec)) {
+        try { lines.push(JSON.stringify(rec)); }
+        catch (_) { /* skip un-stringifiable record */ }
+      }
+    }
+    if (stats) stats.skipped = obj.Records.length - lines.length;
+    if (!lines.length) return buffer;
+    // A fresh ArrayBuffer carrying the JSONL form; the worker transfers
+    // it just like the original.
+    const re = new TextEncoder().encode(lines.join('\n'));
+    return re.buffer.slice(re.byteOffset, re.byteOffset + re.byteLength);
+  },
+
+  // The options the Timeline worker takes for a resolved kind `ext`, other
+  // than the caller's own (`onBatch`, `timeoutMs`): for the delimited and
+  // structured-log kinds, the delimiter, the kind hint and the file's
+  // modification time (ms; it gives RFC 3164 timestamps their year).
+  //
+  // `.log` (Apache / Nginx CLF) is space-delimited; pass the delimiter
+  // explicitly because `CsvRenderer._delim` only probes `, ; \t |`.
+  // `kindHint: 'log'` switches the worker into log-mode: the bracketed
+  // CLF date cell is re-merged post-parse, the first row is treated as
+  // data (CLF has no header), and canonical column names are applied
+  // when the row width matches 9 (Combined) or 7 (Common).
+  //
+  // `kindHint: 'syslog3164'` (and the other structured-log hints) bypass
+  // CsvRenderer entirely and feed the buffer to a dedicated per-format
+  // tokeniser (the matching `if (kindHint === ...)` branch in
+  // `timeline.worker.js::_parseCsv`).
+  _timelineWorkerOpts(ext, lastModified) {
+    if (this._timelineWorkerKind(ext) !== 'csv') return {};
+    const structuredLog = (ext === 'syslog3164' || ext === 'syslog5424'
+                           || ext === 'zeek' || ext === 'jsonl'
+                           || ext === 'cloudtrail' || ext === 'cef'
+                           || ext === 'leef' || ext === 'logfmt'
+                           || ext === 'w3c' || ext === 'apache-error'
+                           || ext === 'access-log');
+    return {
+      explicitDelim: ext === 'tsv' ? '\t' : (ext === 'log' ? ' ' : null),
+      kindHint: ext === 'log' ? 'log' : (structuredLog ? ext : null),
+      fileLastModified: lastModified || 0,
+    };
+  },
+
   // Worker kind for a resolved Timeline extension / sniffed kind, or null.
   _timelineWorkerKind(ext) {
     if (ext === 'evtx') return 'evtx';
@@ -1072,35 +1125,10 @@ extendApp({
         Math.max(baseTimeout, ((file && file.size) || 0) / 1_000_000 * 500)
       );
 
-      // `.log` (Apache / Nginx CLF) is space-delimited; pass the
-      // delimiter explicitly because `CsvRenderer._delim` only
-      // probes `, ; \t |`. `kindHint: 'log'` switches the worker
-      // into log-mode: the bracketed CLF date cell is re-merged
-      // post-parse, the first row is treated as data (CLF has no
-      // header), and canonical column names are applied when the
-      // row width matches 9 (Combined) or 7 (Common).
-      //
-      // `kindHint: 'syslog3164'` (and the other structured-log
-      // hints introduced alongside) bypass CsvRenderer entirely
-      // and feed the buffer to a dedicated per-format tokeniser
-      // (see the matching `if (kindHint === ...)` branch in
-      // `timeline.worker.js::_parseCsv`). Structured-log loads
-      // also pass `fileLastModified` so the parser can infer the
-      // year for RFC 3164 timestamps deterministically.
-      const _structuredLog = (ext === 'syslog3164' || ext === 'syslog5424'
-                              || ext === 'zeek' || ext === 'jsonl'
-                              || ext === 'cloudtrail' || ext === 'cef'
-                              || ext === 'leef' || ext === 'logfmt'
-                              || ext === 'w3c' || ext === 'apache-error'
-                              || ext === 'access-log');
-      const opts = (workerKind === 'csv')
-        ? { explicitDelim: ext === 'tsv' ? '\t'
-              : (ext === 'log' ? ' ' : null),
-            kindHint:    ext === 'log' ? 'log'
-              : (_structuredLog ? ext : null),
-            fileLastModified: file && file.lastModified || 0,
-            onBatch, timeoutMs: sizeTimeout }
-        : { onBatch, timeoutMs: sizeTimeout };
+      // The delimiter, kind hint and modification time for this kind
+      // (`_timelineWorkerOpts`), with this call's sink and time limit.
+      const opts = Object.assign(this._timelineWorkerOpts(ext, file && file.lastModified),
+        { onBatch, timeoutMs: sizeTimeout });
       const msg = await window.WorkerManager.runTimeline(transfer, workerKind, opts);
       // Perf markers — terminal `done` resolved. Also stamp the
       // worker's self-reported `parseMs` (added in

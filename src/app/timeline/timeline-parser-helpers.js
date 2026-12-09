@@ -280,6 +280,68 @@ const _TL_JSONL_FLATTEN_MAX_DEPTH = 8;
 
 const _TL_JSONL_MAX_COLUMNS = 256;
 
+// Key text cap: each flattened key is its full dotted path, so one long
+// key over many leaves would be written once per leaf (a line of 100 KB
+// made 100 M characters of keys). A record's keys take at most
+// _TL_JSONL_KEY_CHARS_PER_CHAR characters per character of its line,
+// plus _TL_JSONL_KEY_CHARS_FLOOR; an object whose children's paths would
+// pass what is left is kept whole, as JSON in one cell, as an object past
+// the depth cap is, and the record is counted as cut. A record's own
+// top-level keys are always columns (their text is the line's). Sound
+// records take a few characters of key per character of line.
+const _TL_JSONL_KEY_CHARS_PER_CHAR = 8;
+const _TL_JSONL_KEY_CHARS_FLOOR = 256;
+
+// `obj` flattened to `path -> string` pairs (dotted paths; arrays, and
+// objects at the depth cap or past the key text cap, as JSON), within the
+// key text a line of `lineLen` characters allows. Returns { flat, cut }:
+// `cut` when an object was kept whole for that cap.
+function _tlJsonlFlatten(obj, lineLen) {
+  const out = Object.create(null);
+  let left = _TL_JSONL_KEY_CHARS_PER_CHAR * lineLen + _TL_JSONL_KEY_CHARS_FLOOR;
+  let cut = false;
+  const whole = (val) => {
+    try { return JSON.stringify(val); } catch (_) { return String(val); }
+  };
+  const walk = (val, path, depth) => {
+    if (val === null || val === undefined) {
+      if (path) out[path] = val === null ? 'null' : '';
+      return;
+    }
+    const t = typeof val;
+    if (t === 'string') { out[path] = val; return; }
+    if (t === 'number' || t === 'boolean' || t === 'bigint') {
+      out[path] = String(val); return;
+    }
+    if (Array.isArray(val) || depth >= _TL_JSONL_FLATTEN_MAX_DEPTH) {
+      out[path] = whole(val);
+      return;
+    }
+    if (t !== 'object') { out[path] = String(val); return; }
+    // Plain-ish object — recurse with dotted path.
+    const keys = Object.keys(val);
+    if (!keys.length && path) {
+      out[path] = '{}';
+      return;
+    }
+    // What its children's paths take, before any is made.
+    let cost = 0;
+    for (let i = 0; i < keys.length; i++) cost += (path ? path.length + 1 : 0) + keys[i].length;
+    if (path && cost > left) {
+      out[path] = whole(val);
+      cut = true;
+      return;
+    }
+    left -= cost;
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      walk(val[k], path ? path + '.' + k : k, depth + 1);
+    }
+  };
+  walk(obj, '', 0);
+  return { flat: out, cut };
+}
+
 
 
 // ── LEEF (Log Event Extended Format — IBM QRadar) tokeniser ──────

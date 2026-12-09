@@ -422,7 +422,8 @@ const LoupeFiles = (() => {
       // A path through a file (`a.zip/b.docm`): a file inside another is
       // reached by its id in the report, never by path. The id cannot be
       // known without the report: say how ids are found.
-      throw new FileError('missing', 'No file at ' + q(abs) + '. ' + q(w.host) + ' is a file: open it with loupe_open, '
+      // Its own code, so that loupe_rows can say what it does instead.
+      throw new FileError('inside', 'No file at ' + q(abs) + '. ' + q(w.host) + ' is a file: open it with loupe_open, '
         + 'whose overview lists what it holds with an id for each; the other tools reach a file inside by that id.');
     }
     if (w.stop === 'changed') throw new FileError('changed', q(abs) + ' changed while it was being looked up; try again.');
@@ -495,7 +496,7 @@ const LoupeFiles = (() => {
         off += n;
       }
       if (off !== buf.length) throw new FileError('changed', q(loc.display) + ' changed while it was being read; try again.');
-      return { bytes: buf.buffer, identity: identity(st), size: st.size };
+      return { bytes: buf.buffer, identity: identity(st), size: st.size, mtimeMs: Math.round(st.mtimeMs) };
     } finally {
       fs.closeSync(fd);
     }

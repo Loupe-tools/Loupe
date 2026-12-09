@@ -159,7 +159,7 @@ Want something to try it on? [`examples/`](examples/) has a harmless sample for 
 
 ## Use Loupe from an AI assistant
 
-`loupe-mcp.js` runs Loupe as a local [MCP](https://modelcontextprotocol.io) server: an AI assistant analyses a file and reads its report piece by piece. It is one Node file, signed with each release, and reads only under the folders you give it with `--root`.
+`loupe-mcp.js` runs Loupe as a local [MCP](https://modelcontextprotocol.io) server: an AI assistant analyses a file, reads its report piece by piece and queries a log's rows. It is one Node file, signed with each release, that reads only under the folders given with `--root`.
 
 A model can still be swayed by a file's text, so treat its conclusions as you would the sample. Setup, the tools and what the server guarantees are in [FEATURES.md](wiki/features/mcp-server.md).
 

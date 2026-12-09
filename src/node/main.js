@@ -69,7 +69,8 @@ const LoupeMain = (() => {
       try {
         let result;
         if (m.type === 'search') result = analysis.search(m.spec);
-        else result = await analysis.analyse({ name: m.name, bytes: m.bytes });
+        else if (m.type === 'rows') result = await analysis.rows(m);
+        else result = await analysis.analyse({ name: m.name, bytes: m.bytes, memoryMb: m.memoryMb });
         wt.parentPort.postMessage({ id: m.id, ok: true, result });
       } catch (e) {
         wt.parentPort.postMessage({ id: m.id, ok: false, error: String((e && e.message) || e) });
@@ -159,7 +160,8 @@ const LoupeMain = (() => {
       'Workflow: loupe_open with the file\'s path gives the verdict, the reasons and the tree of what the file holds, '
         + 'each artifact with an id. Follow the ids in the reasons with loupe_artifact; read macro, script and document '
         + 'text with loupe_read; take indicators for blocklists and searches from loupe_indicators; find a string with '
-        + 'loupe_search. For a small file loupe_summary gives everything in one answer. Every tool analyses the file '
+        + 'loupe_search. For a small file loupe_summary gives everything in one answer. For a log or table (EVTX, PCAP, CSV, '
+        + 'browser history, text logs) loupe_rows filters, counts and sorts its rows. Every tool analyses the file '
         + 'it is given, so none needs loupe_open first; a file inside another is reached by its id, never by path. '
         + 'A verdict of LOW is not a statement that the file is safe: see Verdicts below.',
       'Files: only under ' + roots.map(r => r.abs).join(', ') + ', up to ' + o.maxFileMb + ' MB. Anything else is '

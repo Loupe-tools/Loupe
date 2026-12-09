@@ -247,35 +247,36 @@ function _tlParseQuery(tokens, columnsResolver) {
     }
   };
 
-  // Resolve a field name to a column index, or -1 for "any column" sentinel.
-  // Matching is case-insensitive; exact match wins over prefix match.
-  //
-  // Synthetic alias: `source` resolves to `__source` (the canonical
-  // source-label column in merged Timelines). Typing the leading
-  // underscores is awkward so we accept both forms.
+  // Resolve a field name to a column index, or -1 for "any column"
+  // sentinel, by `_tlColumnResolver`: the column exactly as written first;
+  // a name in brackets or quotes is always a column; `*` / `any` and
+  // `source` (a merged Timeline's `__source`) are aliases; then any case,
+  // where a name that fits two columns is refused with both.
   const resolveField = (name, tok) => {
     const raw = String(name || '').trim();
     if (!raw) err('missing field name', tok);
-    if (raw === '*' || raw.toLowerCase() === 'any') return -1;
+    const quoted = !!(tok && tok.kind === 'STRING');
+    if (!quoted && (raw === '*' || raw.toLowerCase() === 'any') && !columnsResolver) return -1;
     if (!columnsResolver) err('no columns available', tok);
     const cols = columnsResolver();
-    const lc = raw.toLowerCase();
-    // Synthetic `source` → `__source` alias (canonical composite col).
-    if (lc === 'source') {
-      for (let i = 0; i < cols.length; i++) {
-        if (String(cols[i] || '').toLowerCase() === '__source') return i;
-      }
-      err('source: facet requires a merged Timeline', tok);
+    const r = resolverOf(cols)(name, quoted);
+    if (r.both) {
+      err(`"${raw}" fits two columns, "${cols[r.both[0]]}" and "${cols[r.both[1]]}": write the one meant as it is written`, tok);
     }
-    // Exact match first.
-    for (let i = 0; i < cols.length; i++) {
-      if (String(cols[i] || '').toLowerCase() === lc) return i;
+    if (r.none) {
+      if (raw.toLowerCase() === 'source' && !quoted) err('source: facet requires a merged Timeline', tok);
+      err(`unknown column: ${raw}`, tok);
     }
-    // Trailing-colon tolerance — some user types in a way that includes
-    // punctuation from the column name (e.g. EVTX "Event ID" vs. typed
-    // "event_id"). We don't try to be clever — just flag the error.
-    err(`unknown column: ${raw}`, tok);
-    return -1; // unreachable
+    return r.idx;
+  };
+  // A column of exactly this name, as written (`is:` then filters it).
+  const isColumn = (name) => !!columnsResolver && resolverOf(columnsResolver()).exact(name);
+  // The columns indexed once a parse (`_tlColumnResolver`).
+  let resolverCols = null;
+  let resolver = null;
+  const resolverOf = (cols) => {
+    if (cols !== resolverCols || !resolver) { resolverCols = cols; resolver = _tlColumnResolver(cols); }
+    return resolver;
   };
 
   // Parse a "value" — a single token that yields a scalar comparison value.
@@ -373,7 +374,8 @@ function _tlParseQuery(tokens, columnsResolver) {
       // `is:sus`, `is:detection`, `is=sus`, `is=detection` — virtual meta-field.
       // Intercept before `resolveField()` which would reject "is" as unknown.
       if (next && next.kind === 'OP' && (next.text === ':' || next.text === '=')
-        && t.kind === 'WORD' && (t.value || t.text || '').toLowerCase() === 'is') {
+        && t.kind === 'WORD' && (t.value || t.text || '').toLowerCase() === 'is'
+        && !isColumn(t.value || t.text || '')) {
         eat(); // consume 'is' field token
         eat(); // consume : or =
         const val = parseValue();
@@ -408,6 +410,12 @@ function _tlParseQuery(tokens, columnsResolver) {
             return { k: 'pred', colIdx, op, val: val.text, re: safe.regex };
           }
           if (op === 'lt' || op === 'le' || op === 'gt' || op === 'ge') {
+            // A comparison that cannot be made is refused, not answered
+            // with no rows: it takes one column, and a number or a time.
+            if (colIdx === -1) err('< and > compare one column: name it', fieldTok);
+            if (val.re != null || (!Number.isFinite(val.num) && !Number.isFinite(_tlQueryTimeMs(val.text)))) {
+              err('< and > compare numbers or times: "' + String(val.text) + '" is neither (a time with ":" goes in quotes)', val.tok);
+            }
             return { k: 'pred', colIdx, op, val: val.text, num: val.num };
           }
           // contains / eq / ne — ignore colIdx === -1 for eq/ne (any-column
@@ -588,16 +596,40 @@ function _tlCompileAst(ast, view) {
             return (di) => { re.lastIndex = 0; return re.test(cellAt(di, ci)); };
           }
           case 'lt': case 'le': case 'gt': case 'ge': {
-            const target = Number(node.num);
-            if (!Number.isFinite(target)) return () => false;
+            // On the time column the comparison is of times: the row's
+            // time as the view read it (`_timeMs`, its numbers on a
+            // numeric axis) against the value read as a time
+            // (`_tlQueryTimeMs`), whatever form the cells have. On any
+            // other column, a number against the cell as a number (else
+            // as a time), and a time against the cell read as a time.
+            const num = Number(node.num);
+            const timeTarget = _tlQueryTimeMs(node.val);
+            const onTime = () => view._timeMs && view._timeCol === ci && ci != null;
+            if (onTime() && view._timeIsNumeric && !Number.isFinite(num)) {
+              const e = new Error('the time column "' + String(view.columns[ci]) + '" holds numbers, not times: compare it with a number');
+              e.userMsg = e.message; e.col = 0; throw e;
+            }
             const cmp = node.op;
             return (di) => {
-              const raw = cellAt(di, ci);
-              if (raw === '') return false;
-              // Prefer numeric interpretation; if NaN, fall back to timestamp.
-              let x = Number(raw);
-              if (!Number.isFinite(x)) x = _tlParseTimestamp(raw);
-              if (!Number.isFinite(x)) return false;
+              let x;
+              let target;
+              if (onTime()) {
+                x = view._timeMs[di];
+                target = view._timeIsNumeric ? num : timeTarget;
+              } else {
+                const raw = cellAt(di, ci);
+                if (raw === '') return false;
+                if (Number.isFinite(num)) {
+                  // Prefer numeric interpretation; if NaN, fall back to timestamp.
+                  target = num;
+                  x = Number(raw);
+                  if (!Number.isFinite(x)) x = _tlParseTimestamp(raw);
+                } else {
+                  target = timeTarget;
+                  x = _tlParseTimestamp(raw);
+                }
+              }
+              if (!Number.isFinite(x) || !Number.isFinite(target)) return false;
               switch (cmp) {
                 case 'lt': return x < target;
                 case 'le': return x <= target;
@@ -616,6 +648,64 @@ function _tlCompileAst(ast, view) {
   return compile(ast);
 }
 
+
+// Columns by name: `_tlColumnResolver(cols)` gives `resolve(name, column)`,
+// which answers `{ idx }` (-1: any column), `{ both: [i, j] }` when the name
+// fits two columns that differ in case, or `{ none: true }`. The one way a
+// name is resolved: a query's field (`_tlParseQuery`) and the names
+// loupe_rows takes for columns, count_by and sort (src/node/analyse.js,
+// with `column` true). In order:
+//   1. the column whose name is exactly `name` (or `name` trimmed): the
+//      first of equal names;
+//   2. unless `column` (a name in brackets or quotes, or one that can only
+//      be a column), the aliases: `*` and `any` (every column), `source`
+//      (a merged Timeline's `__source`);
+//   3. the column whose name matches in any case, trimmed; when two
+//      columns that differ in case both match, neither: `both`.
+// The columns are indexed once (by name, and by name trimmed in lower
+// case), so each name costs a lookup, not a pass over the columns (a query
+// of many fields, or a thousand names, over a table of twenty thousand
+// columns). `resolve.exact(name)`: is a column called exactly that?
+function _tlColumnResolver(cols) {
+  const exact = new Map();
+  const lower = new Map();
+  let sourceIdx = -1;
+  for (let i = 0; i < cols.length; i++) {
+    const c = String(cols[i] == null ? '' : cols[i]);
+    if (!exact.has(c)) exact.set(c, i);
+    const lc = c.trim().toLowerCase();
+    const e = lower.get(lc);
+    if (!e) lower.set(lc, { idx: i, name: c, both: null });
+    else if (!e.both && e.name !== c) e.both = [e.idx, i];
+    if (sourceIdx < 0 && c.toLowerCase() === '__source') sourceIdx = i;
+  }
+  const resolve = (name, column) => {
+    const raw = String(name == null ? '' : name);
+    const t = raw.trim();
+    if (exact.has(raw)) return { idx: exact.get(raw) };
+    if (exact.has(t)) return { idx: exact.get(t) };
+    const lc = t.toLowerCase();
+    if (!column) {
+      if (t === '*' || lc === 'any') return { idx: -1 };
+      if (lc === 'source' && sourceIdx >= 0) return { idx: sourceIdx };
+    }
+    const e = lower.get(lc);
+    if (!e) return { none: true };
+    return e.both ? { both: e.both.slice() } : { idx: e.idx };
+  };
+  resolve.exact = (n) => exact.has(String(n));
+  return resolve;
+}
+
+// A value a query compares with a time, in ms: a number is epoch
+// milliseconds, or epoch seconds when it has ten digits (as a cell of ten
+// digits is read); anything else is read as a time cell is
+// (`_tlParseTimestamp`). NaN when it is no time.
+function _tlQueryTimeMs(text) {
+  const s = String(text == null ? '' : text).trim();
+  if (/^-?\d+(?:\.\d+)?$/.test(s)) return /^-?\d{10}$/.test(s) ? Number(s) * 1000 : Number(s);
+  return _tlParseTimestamp(s);
+}
 
 // Compile an AST into a predicate while EXCLUDING any predicate that
 // targets `excludeColIdx`. Used by `_indexIgnoringColumn` so the column
