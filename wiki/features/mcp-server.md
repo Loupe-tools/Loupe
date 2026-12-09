@@ -71,6 +71,7 @@ On Linux the server's check reads `/proc/self/fd`, hence the last `--allow-fs-re
 - **`loupe_rows`** takes the Timeline's [query language](timeline.md#query-language): `[Event ID]=4624 AND User:alice`, `CommandLine~/powershell/i`. Rows are numbered from 0 in file order.
 - **It reads the file again on each call** and keeps nothing between calls. `loupe_open` says a file has rows exactly when `loupe_rows` reads them.
 - **Its Cut line says what the file holds and was not read:** rows past the Timeline's limit, a history table past 50,000 rows, what the file's own headers count and Loupe could not read, bytes after the last packet read, lines that are no record.
+- **A damaged browser history says so** where SQLite's own integrity check would: rows out of order, a page reached twice, a damaged schema.
 - **Every answer that shows a row or states a count of them has the Cut line**, one row and the error past the last row included.
 - **`count_by` lists every frequent value** with its exact count; past 50,000 different values the answer says from which count down a value may be missing.
 - **What it cannot answer it says:** a database that is not a browser history, `is:sus` and `is:detection` (they need the page's view), a log inside an archive (unpack it under a root).
