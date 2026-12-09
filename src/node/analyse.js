@@ -61,21 +61,21 @@ const LoupeNodeAnalysis = (() => {
 
   let app = null;
 
-  // `req`: { name, bytes (ArrayBuffer) }. Resolves `{ report, rows }`:
-  // `rows` is beside the report, not in it (the report is the page's):
-  // `{ kind }` when the page would open the file as a Timeline and
-  // loupe_rows can query it, else null.
+  // `req`: { name, bytes (ArrayBuffer), memoryMb }. Resolves `{ report,
+  // rows }`: `rows` is beside the report, not in it (the report is the
+  // page's): `{ kind }` exactly when loupe_rows reads the file's rows
+  // (`rowsPlan`), else null.
   async function analyse(req) {
     if (!app) app = new App();
     const t0 = performance.now();
     const name = String(req.name || 'file');
     // Asked before the analysis, which may hand the bytes on.
-    const rowsKind = timelineKind(name, req.bytes);
+    const rowsKind = timelineKind(name, req.bytes, req.memoryMb);
     const out = await app._analyseFile(name, req.bytes, {
       version: typeof LOUPE_VERSION !== 'undefined' ? LOUPE_VERSION : null,
       unavailable,
     });
-    out.rows = rowsKind ? { kind: rowsKind } : null;
+    out.rows = rowsKind;
     // Stop what is still running, but keep the idle workers: the decoder
     // pass's thread and YARA's parsed rules serve the next file
     // (WorkerManager drops them after half a minute without work).
@@ -192,16 +192,22 @@ const LoupeNodeAnalysis = (() => {
   // view finds and parses them. Nothing is kept between calls: each call
   // parses the file again.
   //
+  // What the file holds and the parse did not read is said: the worker's
+  // `stops` (each place a Timeline parser ended before the file did, or
+  // left a record out: src/workers/timeline.worker.js) go back with the
+  // reply, as does the row cap.
+  //
   // Bounds. The host ends this thread past its own time limit (`rowsMs`,
   // parse and query together) and past `memoryMb`. The parse keeps at
   // most `MAX_TIMELINE_ROWS` rows (the worker's cap). What crosses back to
   // the server is bounded by the request, whatever the file holds: rows
   // and cells until `maxChars` characters, each cell cut at CELL_CHARS
   // (a whole row's at `maxChars`), column names at NAME_CHARS and at most
-  // NAMES of them. A count keeps at most COUNT_KEYS different values,
-  // each by its first KEY_CHARS characters, and counts the rows past that
-  // together; a text sort keeps a prefix of each key, shorter as there are
-  // more rows (SORT_CHARS in all). Every such cut is counted in the reply.
+  // NAMES of them, at most STOPS stops. A count holds at most COUNT_KEYS
+  // different values at a time, each by its first KEY_CHARS characters
+  // (`countBy`); a text sort keeps a prefix of each key, shorter as there
+  // are more rows (SORT_CHARS in all). Every such cut is counted in the
+  // reply.
   const CELL_CHARS = 200;
   const NAME_CHARS = 200;
   const NAMES = 1000;
@@ -209,31 +215,117 @@ const LoupeNodeAnalysis = (() => {
   const COUNT_KEYS = 50000;
   const KEY_CHARS = 200;
   const SORT_CHARS = 16 * 1024 * 1024;
+  const STOPS = 20;
   // A CloudTrail file in its wrapped form is parsed as one JSON document,
   // and each record written again on a line of its own, before its rows
-  // are read: the text, its copies, and an object and a line for each
-  // record. A file of empty records (3 bytes each) takes over 150 bytes a
-  // record (measured). The cost is reckoned before, at UNWRAP_BYTE a byte
-  // and UNWRAP_NODE an object or array (each `{` or `[`, strings
-  // included), and the file is read only while it stays within
-  // UNWRAP_SHARE of the thread's memory bound.
+  // are read: the text, its copies, an object and a line for each record,
+  // and each record flattened to its cells. What that takes is reckoned
+  // before, in one pass over the bytes (`unwrapCost`, outside strings):
+  // UNWRAP_BYTE a byte, UNWRAP_NODE an object or array, UNWRAP_ELEM an
+  // element of an array, UNWRAP_MEMBER a member of an object, and
+  // UNWRAP_WIDE one of an object of more than WIDE members (whose keys
+  // become columns or `_extra` text one by one: the costly shape). The
+  // file is read only while that stays within UNWRAP_SHARE of the
+  // thread's memory bound. Measured, as peak memory over the bytes of an
+  // 8 MB file, against shapes of many short keys, long arrays of small
+  // and of fractional numbers, of short strings, empty records, small
+  // nested records and real CloudTrail records: the reckoning is above
+  // each, and within 1.2 times the real records' (so a real file up to
+  // the server's file size limit is read at the default memory bound).
   const UNWRAP_BYTE = 4;
-  const UNWRAP_NODE = 200;
-  const UNWRAP_SHARE = 0.5;
+  const UNWRAP_NODE = 165;
+  const UNWRAP_ELEM = 75;
+  const UNWRAP_MEMBER = 200;
+  const UNWRAP_WIDE = 450;
+  const WIDE = 256;
+  const UNWRAP_SHARE = 0.85;
+  const UNWRAP_DEPTH = 4096;
+  function unwrapCost(u8) {
+    const kind = new Uint8Array(UNWRAP_DEPTH);
+    const cnt = new Float64Array(UNWRAP_DEPTH);
+    let d = 0;
+    let nodes = 0;
+    let members = 0;
+    let wide = 0;
+    let elems = 0;
+    let inStr = false;
+    const close = (k) => {
+      const n = cnt[k];
+      if (kind[k] === 1) { if (n > WIDE) wide += n; else members += n; } else elems += n;
+    };
+    for (let i = 0; i < u8.length; i++) {
+      const b = u8[i];
+      if (inStr) {
+        if (b === 0x5C) i++;
+        else if (b === 0x22) inStr = false;
+        continue;
+      }
+      if (b === 0x22) inStr = true;
+      else if (b === 0x7B || b === 0x5B) {
+        nodes++;
+        if (d < UNWRAP_DEPTH) { kind[d] = b === 0x7B ? 1 : 2; cnt[d] = b === 0x5B ? 1 : 0; }
+        d++;
+      } else if (b === 0x7D || b === 0x5D) {
+        if (d > 0) { d--; if (d < UNWRAP_DEPTH) close(d); }
+      } else if (b === 0x3A) {
+        if (d > 0 && d <= UNWRAP_DEPTH && kind[d - 1] === 1) cnt[d - 1]++;
+        else members++;
+      } else if (b === 0x2C) {
+        if (d > 0 && d <= UNWRAP_DEPTH && kind[d - 1] === 2) cnt[d - 1]++;
+      }
+    }
+    for (let k = Math.min(d, UNWRAP_DEPTH) - 1; k >= 0; k--) close(k);
+    const cost = u8.length * UNWRAP_BYTE + nodes * UNWRAP_NODE + elems * UNWRAP_ELEM + members * UNWRAP_MEMBER + wide * UNWRAP_WIDE;
+    return { nodes, members: members + wide, elems, cost };
+  }
   // A cell longer than this is no time: not given to the time parsers
   // (whose patterns are not linear in a long cell).
   const TIME_CHARS = 100;
 
-  // The Timeline kind of a file (`csv`, `log`, `syslog3164`, `evtx`,
-  // `sqlite`, …), or null when the page would not open it as one. A
-  // SQLite database is one only when it is a browser history.
-  function timelineKind(name, bytes) {
+  const isSqlite = (bytes) => {
+    const u8 = new Uint8Array(bytes, 0, Math.min(16, bytes.byteLength));
+    return u8.length === 16 && String.fromCharCode(...u8) === 'SQLite format 3\0';
+  };
+
+  // Which Timeline kind `bytes` are and what loupe_rows would parse: the
+  // one decision for "has rows", which loupe_open reports (`analyse`) and
+  // loupe_rows acts on (`rows`). `{ ext, buffer, skipped }` to parse
+  // (`skipped`: entries of a wrapped CloudTrail file's `Records` that are
+  // not records), `{ notRows, sqlite }` when the page would not open it as
+  // rows (`sqlite`: it is a SQLite database, not a browser history), or
+  // `{ ext, tooBig }` when the wrapped CloudTrail form would take more
+  // memory than this thread gives it.
+  function rowsPlan(name, bytes, memoryMb) {
+    const res = app._timelineResolve({ name }, bytes, { unwrap: false });
+    const workerKind = res ? app._timelineWorkerKind(res.ext) : null;
+    if (!workerKind) return { notRows: true, sqlite: isSqlite(bytes) };
+    // A SQLite database is rows only as a browser history (its schema
+    // says; `_browserOf` reads no table).
+    if (workerKind === 'sqlite') {
+      let browser = null;
+      try { browser = new SqliteRenderer()._browserOf(new Uint8Array(bytes)); } catch (_) { browser = null; }
+      if (!browser) return { notRows: true, sqlite: isSqlite(bytes) };
+    }
+    if (!res.wrapped) return { ext: res.ext, buffer: res.buffer, skipped: 0 };
+    // Parsed whole: refused before it is when what that would take
+    // passes a share of the thread's memory bound.
+    const u8 = new Uint8Array(res.buffer);
+    const c = unwrapCost(u8);
+    const most = Math.floor((memoryMb || 1024) * 1024 * 1024 * UNWRAP_SHARE);
+    if (c.cost > most) return { ext: res.ext, tooBig: { bytes: u8.length, nodes: c.nodes, items: c.members + c.elems, cost: c.cost, most } };
+    const stats = { skipped: 0 };
+    const buffer = app._timelineUnwrapCloudTrail(res.buffer, stats);
+    if (!buffer) return { notRows: true, sqlite: false };
+    return { ext: res.ext, buffer, skipped: stats.skipped || 0 };
+  }
+
+  // The kind loupe_open reports beside the report: `{ kind }` exactly
+  // when loupe_rows reads the file's rows (`rowsPlan`), else null.
+  function timelineKind(name, bytes, memoryMb) {
     if (!app) app = new App();
     try {
-      const res = app._timelineResolve({ name }, bytes, { unwrap: false });
-      if (!res || !app._timelineWorkerKind(res.ext)) return null;
-      if (app._timelineWorkerKind(res.ext) === 'sqlite' && app._sniffTimelineContent(bytes) !== 'sqlite') return null;
-      return res.ext;
+      const plan = rowsPlan(name, bytes, memoryMb);
+      return plan.notRows || plan.tooBig ? null : { kind: plan.ext };
     } catch (e) {
       app._reportNonFatal('rows-kind', e, { silent: true });
       return null;
@@ -242,7 +334,7 @@ const LoupeNodeAnalysis = (() => {
 
   // Parse `bytes` as kind `ext` in the Timeline worker. Resolves { store,
   // done } (`done`: the worker's terminal message: columns, truncated,
-  // originalRowCount, defaultTimeColIdx, evtxEvents, formatLabel).
+  // originalRowCount, defaultTimeColIdx, evtxEvents, formatLabel, stops).
   async function parseRows(ext, bytes, lastModified, timeoutMs) {
     const workerKind = app._timelineWorkerKind(ext);
     let builder = null;
@@ -282,6 +374,22 @@ const LoupeNodeAnalysis = (() => {
     return s.slice(0, k);
   }
 
+  // The worker's stops as the reply carries them: known shapes only, their
+  // numbers as numbers, a table's name cut; at most STOPS.
+  const STOP_NUMS = ['n', 'first', 'kept', 'more', 'chunk', 'bytes', 'at', 'left'];
+  function stopsOf(list) {
+    const out = [];
+    for (const s of Array.isArray(list) ? list : []) {
+      if (!s || typeof s.what !== 'string' || out.length >= STOPS) continue;
+      const o = { what: s.what.slice(0, 40) };
+      for (const k of STOP_NUMS) if (Number.isFinite(s[k])) o[k] = s[k];
+      if (typeof s.table === 'string') o.table = cellOf(s.table, NAME_CHARS);
+      if (s.blocks) o.blocks = true;
+      out.push(o);
+    }
+    return out;
+  }
+
   // `room` shared among values of these lengths: each one that fits its
   // share whole, the rest an equal share of what is left. The lengths given.
   function shares(lengths, room) {
@@ -296,23 +404,16 @@ const LoupeNodeAnalysis = (() => {
     return caps;
   }
 
-  // Columns by name, for the names a caller gives: exact, then in any case
-  // (as the query language resolves one); the first of equal names. Built
-  // once, so a thousand names against a wide table cost a lookup each.
-  function columnIndex(columns) {
-    const exact = new Map();
-    const lower = new Map();
-    columns.forEach((c, i) => {
-      if (!exact.has(c)) exact.set(c, i);
-      const lc = c.toLowerCase();
-      if (!lower.has(lc)) lower.set(lc, i);
-    });
-    return (want) => {
-      const w = String(want);
-      if (exact.has(w)) return exact.get(w);
-      const lc = w.trim().toLowerCase();
-      return lower.has(lc) ? lower.get(lc) : -1;
-    };
+  // A name the caller gave for columns, count_by or sort, as a column
+  // index: `_tlResolveColumn` (the query language's own resolution) with
+  // the name always a column; a name in brackets is the column inside
+  // them when no column is called with the brackets.
+  function columnOf(columns, want) {
+    const w = String(want);
+    let r = _tlResolveColumn(columns, w, true);
+    const t = w.trim();
+    if (r.none && t.length > 2 && t[0] === '[' && t[t.length - 1] === ']') r = _tlResolveColumn(columns, t.slice(1, -1), true);
+    return r;
   }
 
   // The time of every row (ms since 1970, or the number of a numeric
@@ -344,61 +445,112 @@ const LoupeNodeAnalysis = (() => {
     if (node.k === 'and' || node.k === 'or') return node.children.some(usesIs);
     return false;
   }
+  // Does it compare column `col` with < or > (which then reads its times)?
+  function compares(node, col) {
+    if (!node) return false;
+    if (node.k === 'pred') return node.colIdx === col && (node.op === 'lt' || node.op === 'le' || node.op === 'gt' || node.op === 'ge');
+    if (node.k === 'not') return compares(node.child, col);
+    if (node.k === 'and' || node.k === 'or') return node.children.some(c => compares(c, col));
+    return false;
+  }
 
-  // `req`: { name, bytes, lastModified, timeoutMs, spec }, spec: { query,
-  // columns, countBy, row, sort, offset, limit, maxChars }, as loupe_rows
-  // validated them (src/node/tools.js). The reply is what the answer needs
-  // and nothing more; see the bounds above.
+  // The values of column `col` over `matched` rows (`rowAt`), most
+  // frequent first, in two passes over the column, holding at most
+  // COUNT_KEYS values at a time. The first finds the candidates: the
+  // Misra-Gries summary (a value not yet held when COUNT_KEYS are takes
+  // one from every held value, and those at none are dropped), which
+  // keeps every value that occurs more than `bound` times, `bound` being
+  // the number of such rounds (0 when there are no more values than
+  // COUNT_KEYS: then every value is kept). The second counts the kept
+  // ones exactly. So the list is exact, and holds every value that occurs
+  // more than `bound` times; one that occurs `bound` times or fewer may be
+  // missing. Each round costs a pass over the held values and takes
+  // COUNT_KEYS + 1 rows' worth of count away, so the rounds cost no more
+  // than a pass over the rows. A value is counted by its first KEY_CHARS
+  // characters.
+  function countBy(store, col, matched, rowAt) {
+    const keyOf = (i) => {
+      const v = store.getCell(rowAt(i), col);
+      return v.length > KEY_CHARS ? cutPair(v, KEY_CHARS) : v;
+    };
+    const held = new Map();
+    let bound = 0;
+    for (let i = 0; i < matched; i++) {
+      const v = keyOf(i);
+      const n = held.get(v);
+      if (n !== undefined) held.set(v, n + 1);
+      else if (held.size < COUNT_KEYS) held.set(v, 1);
+      else {
+        bound++;
+        for (const [k, c] of held) {
+          if (c <= 1) held.delete(k);
+          else held.set(k, c - 1);
+        }
+      }
+    }
+    const exact = new Map();
+    for (const k of held.keys()) exact.set(k, 0);
+    held.clear();
+    let longKeys = 0;
+    for (let i = 0; i < matched; i++) {
+      const v = store.getCell(rowAt(i), col);
+      if (v.length > KEY_CHARS) longKeys++;
+      const k = v.length > KEY_CHARS ? cutPair(v, KEY_CHARS) : v;
+      const n = exact.get(k);
+      if (n !== undefined) exact.set(k, n + 1);
+    }
+    const list = Array.from(exact).sort((a, b) => (b[1] - a[1]) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    return { list, bound, longKeys };
+  }
+
+  // `req`: { name, bytes, lastModified, timeoutMs, memoryMb, spec }, spec:
+  // { query, columns, countBy, row, sort, offset, limit, maxChars }, as
+  // loupe_rows validated them (src/node/tools.js). The reply is what the
+  // answer needs and nothing more; see the bounds above.
   async function rows(req) {
     if (!app) app = new App();
     const t0 = performance.now();
     const spec = req.spec || {};
     const name = String(req.name || 'file');
-    const res = app._timelineResolve({ name }, req.bytes, { unwrap: false });
-    const workerKind = res ? app._timelineWorkerKind(res.ext) : null;
-    if (!workerKind) return { notRows: true };
-    let buffer = res.buffer;
-    if (res.wrapped) {
-      // Parsed whole: refused before it is when what that would take
-      // passes a share of the thread's memory bound.
-      const u8 = new Uint8Array(buffer);
-      let nodes = 0;
-      for (let i = 0; i < u8.length; i++) if (u8[i] === 0x7B || u8[i] === 0x5B) nodes++;
-      const cost = u8.length * UNWRAP_BYTE + nodes * UNWRAP_NODE;
-      const most = Math.floor((req.memoryMb || 1024) * 1024 * 1024 * UNWRAP_SHARE);
-      if (cost > most) return { kind: res.ext, tooBig: { bytes: u8.length, nodes, cost, most } };
-      buffer = app._timelineUnwrapCloudTrail(buffer);
-      if (!buffer) return { notRows: true };
-    }
+    const plan = rowsPlan(name, req.bytes, req.memoryMb);
+    if (plan.notRows) return { notRows: true, sqlite: !!plan.sqlite };
+    if (plan.tooBig) return { kind: plan.ext, tooBig: plan.tooBig };
+    const workerKind = app._timelineWorkerKind(plan.ext);
     // The host's limit on this job (`rowsMs`) is the one that stops it: the
     // worker's own deadline is set past it.
-    const { store, done } = await parseRows(res.ext, buffer, req.lastModified || 0, (req.timeoutMs || PARSER_LIMITS.WORKER_TIMEOUT_MS) + 5000);
+    const { store, done } = await parseRows(plan.ext, plan.buffer, req.lastModified || 0, (req.timeoutMs || PARSER_LIMITS.WORKER_TIMEOUT_MS) + 5000);
     const columns = store.columns.map(String);
     const events = Array.isArray(done.evtxEvents) ? done.evtxEvents : null;
+    const stops = (plan.skipped ? [{ what: 'records', n: plan.skipped }] : []).concat(Array.isArray(done.stops) ? done.stops : []);
     const out = {
-      kind: res.ext,
+      kind: plan.ext,
       label: typeof done.formatLabel === 'string' ? done.formatLabel.slice(0, NAME_CHARS) : null,
       rowCount: store.rowCount,
       truncated: !!done.truncated,
       originalRowCount: Number(done.originalRowCount) || store.rowCount,
+      rowCap: RENDER_LIMITS.MAX_TIMELINE_ROWS,
       colCount: columns.length,
       columns: columns.slice(0, NAMES).map(c => cellOf(c, NAME_CHARS)),
+      stops: stopsOf(stops),
     };
-    if (!store.rowCount && !(events && events.length)) {
+    out.parseMs = Math.round(performance.now() - t0);
+    // Read, and no row: said with what the parse left out, not refused.
+    if (!store.rowCount) {
       out.empty = true;
-      out.parseMs = Math.round(performance.now() - t0);
       return out;
     }
-    out.parseMs = Math.round(performance.now() - t0);
     const maxChars = Math.max(1000, spec.maxChars | 0);
 
     // Names the caller gave, as column indices.
     const unknown = [];
-    const colIndex = columnIndex(columns);
     const named = (list, what) => list.map((w) => {
-      const i = colIndex(w);
-      if (i < 0 && unknown.length < 20) unknown.push({ what, name: String(w).slice(0, NAME_CHARS) });
-      return i;
+      const r = columnOf(columns, w);
+      if (r.both) {
+        if (unknown.length < 20) unknown.push({ what, name: String(w).slice(0, NAME_CHARS), both: r.both.map(i => cellOf(columns[i], NAME_CHARS)) });
+        return -1;
+      }
+      if (r.none && unknown.length < 20) unknown.push({ what, name: String(w).slice(0, NAME_CHARS) });
+      return r.none ? -1 : r.idx;
     });
     const shown = Array.isArray(spec.columns) && spec.columns.length ? named(spec.columns.slice(0, NAMES), 'columns') : null;
     const countCol = spec.countBy != null ? named([spec.countBy], 'count_by')[0] : -1;
@@ -447,10 +599,16 @@ const LoupeNodeAnalysis = (() => {
       return out;
     }
 
-    // The query.
-    let pred = null;
+    // The time column: the one the worker names, else the view's guess.
+    let timeCol = Number.isInteger(done.defaultTimeColIdx) ? done.defaultTimeColIdx
+      : workerKind === 'evtx' ? 0 : workerKind === 'pcap' ? 1 : null;
+    if (timeCol == null || timeCol < 0 || timeCol >= columns.length) timeCol = _tlAutoDetectTimestampCol(columns, store);
+    if (timeCol == null || timeCol < 0) timeCol = null;
+
+    // The query (parsed before the times are read: a query that does not
+    // parse costs no pass over the column).
+    let ast = null;
     if (spec.query != null && String(spec.query).trim()) {
-      let ast;
       try {
         ast = _tlParseQuery(_tlTokenize(String(spec.query)), () => columns);
       } catch (e) {
@@ -458,20 +616,29 @@ const LoupeNodeAnalysis = (() => {
         return out;
       }
       if (usesIs(ast)) { out.queryRefused = 'is'; return out; }
-      pred = _tlCompileAst(ast, { columns, _cellAt: (r, c) => store.getCell(r, c) });
     }
 
-    // The time column: the one the worker names, else the view's guess.
-    let timeCol = Number.isInteger(done.defaultTimeColIdx) ? done.defaultTimeColIdx
-      : workerKind === 'evtx' ? 0 : workerKind === 'pcap' ? 1 : null;
-    if (timeCol == null || timeCol < 0 || timeCol >= columns.length) timeCol = _tlAutoDetectTimestampCol(columns, store);
+    // The times, when the answer or the query needs them.
     let times = null;
     let numericTime = false;
-    const wantTimes = spec.countBy == null || sortCol === timeCol;
-    if (timeCol != null && timeCol >= 0 && wantTimes) {
+    const wantTimes = spec.countBy == null || sortCol === timeCol || compares(ast, timeCol);
+    if (timeCol != null && wantTimes) {
       numericTime = _tlColumnIsNumericAxis(store, timeCol);
       times = timesOf(store, timeCol, numericTime);
       out.time = { col: timeCol, name: cellOf(columns[timeCol], NAME_CHARS), numeric: numericTime };
+    }
+
+    let pred = null;
+    if (ast) {
+      try {
+        pred = _tlCompileAst(ast, {
+          columns, _cellAt: (r, c) => store.getCell(r, c),
+          _timeCol: times ? timeCol : null, _timeMs: times, _timeIsNumeric: numericTime,
+        });
+      } catch (e) {
+        out.queryError = { message: String((e && (e.userMsg || e.message)) || e).slice(0, 400), at: null };
+        return out;
+      }
     }
 
     // Every row that matches, in file order; its time span.
@@ -479,6 +646,7 @@ const LoupeNodeAnalysis = (() => {
     let matched = 0;
     let tMin = Infinity;
     let tMax = -Infinity;
+    let untimed = 0;
     const hits = pred ? new Uint32Array(total) : null;
     for (let r = 0; r < total; r++) {
       if (pred && !pred(r)) continue;
@@ -488,37 +656,30 @@ const LoupeNodeAnalysis = (() => {
         const t = times[r];
         if (t < tMin) tMin = t;
         if (t > tMax) tMax = t;
+        if (!(t === t)) untimed++;
       }
     }
     out.matched = matched;
-    if (times && tMin <= tMax) { out.time.min = tMin; out.time.max = tMax; }
+    if (times) {
+      out.time.untimed = untimed;
+      if (tMin <= tMax) { out.time.min = tMin; out.time.max = tMax; }
+    }
     const rowAt = (i) => (hits ? hits[i] : i);
 
     // Counted by one column.
     if (countCol >= 0) {
-      const counts = new Map();
-      let other = 0;
-      let longKeys = 0;
-      for (let i = 0; i < matched; i++) {
-        let v = store.getCell(rowAt(i), countCol);
-        if (v.length > KEY_CHARS) { v = cutPair(v, KEY_CHARS); longKeys++; }
-        const n = counts.get(v);
-        if (n !== undefined) counts.set(v, n + 1);
-        else if (counts.size < COUNT_KEYS) counts.set(v, 1);
-        else other++;
-      }
-      const list = Array.from(counts).sort((a, b) => (b[1] - a[1]) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      const { list, bound, longKeys } = countBy(store, countCol, matched, rowAt);
       const offset = Math.max(0, spec.offset | 0);
       const limit = Math.max(1, spec.limit | 0);
       const values = [];
       let used = 0;
-      for (let i = offset; i < list.length && values.length < limit && used < maxChars; i++) {
+      for (let i = offset; i < list.length && values.length < limit && (used < maxChars || !values.length); i++) {
         values.push({ v: cellOf(list[i][0], CELL_CHARS), count: list[i][1] });
         used += Math.min(list[i][0].length, CELL_CHARS) + 20;
       }
       out.count = {
-        col: countCol, name: cellOf(columns[countCol], NAME_CHARS), distinct: counts.size, full: counts.size >= COUNT_KEYS,
-        other, longKeys, values, keys: COUNT_KEYS, keyChars: KEY_CHARS,
+        col: countCol, name: cellOf(columns[countCol], NAME_CHARS), listed: list.length, bound,
+        longKeys, values, keys: COUNT_KEYS, keyChars: KEY_CHARS,
       };
       out.ms = Math.round(performance.now() - t0);
       return out;
@@ -585,14 +746,15 @@ const LoupeNodeAnalysis = (() => {
     }
 
     // The page of rows asked for: cells cut at CELL_CHARS, rows until
-    // maxChars characters of cells; the first COLS_SHOWN columns unless
-    // the caller named them.
+    // maxChars characters of cells (and the first row whatever its size:
+    // the answer shows it cut); the first COLS_SHOWN columns unless the
+    // caller named them.
     const cols = shown || columns.slice(0, COLS_SHOWN).map((_, i) => i);
     const offset = Math.max(0, spec.offset | 0);
     const limit = Math.max(1, spec.limit | 0);
     const page = [];
     let used = 0;
-    for (let i = offset; i < matched && page.length < limit && used < maxChars; i++) {
+    for (let i = offset; i < matched && page.length < limit && (used < maxChars || !page.length); i++) {
       const r = order ? order[i] : rowAt(i);
       const cells = [];
       for (const c of cols.slice(0, NAMES)) {
@@ -609,5 +771,5 @@ const LoupeNodeAnalysis = (() => {
     return out;
   }
 
-  return Object.freeze({ analyse, search, rows, CAPS: CAPS.map(c => ({ id: c.id, text: c.text })) });
+  return Object.freeze({ analyse, search, rows, unwrapCost, CAPS: CAPS.map(c => ({ id: c.id, text: c.text })) });
 })();

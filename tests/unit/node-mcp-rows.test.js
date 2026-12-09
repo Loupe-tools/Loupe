@@ -194,14 +194,14 @@ test('loupe_open says a log or table has rows, beside its report', { timeout: 12
   assert.ok(!JSON.stringify(entry.report).includes('loupe_rows'));
 });
 
-test('a count over a column of unique values keeps a bounded number of them and says what it did not', { timeout: 120000 }, async () => {
+test('a count over a column of unique values holds a bounded number of them and says what it may miss', { timeout: 120000 }, async () => {
   const lines = ['id,kind'];
   for (let i = 0; i < 60000; i++) lines.push('v' + i + ',' + (i % 3));
   lines.push('x'.repeat(300) + ',9');
   write('unique.csv', lines.join('\n') + '\n');
   const t = await ok({ path: path.join(dir, 'unique.csv'), count_by: 'id', limit: 2 });
-  assert.match(t, /50,000 or more different values/);
-  assert.match(t, /past 50,000 different values the rest are not told apart: 10,001 rows hold one of them and are not counted above/);
+  assert.match(t, /more than 50,000 different values; every value that occurs more than once is listed/);
+  assert.match(t, /a value that occurs once or fewer may be missing from the list \(Loupe holds 50,000 values at a time\)/);
   const k = await ok({ path: path.join(dir, 'unique.csv'), count_by: 'kind' });
   assert.match(k, /4 different values/);
 });
@@ -249,8 +249,8 @@ test('a regular expression that runs away is stopped at the job\'s limit, and th
 });
 
 test('a wrapped CloudTrail file is refused before it is parsed when that would take too much memory', { timeout: 120000 }, async () => {
-  // 400,000 empty records: 1.2 MB of text, far more of memory once parsed.
-  const n = 400000;
+  // 800,000 empty records: 2.3 MB of text, far more of memory once parsed.
+  const n = 800000;
   const head = '{"Records":[{"eventTime":"2024-01-01T00:00:00Z","eventName":"x"}';
   fs.writeFileSync(path.join(dir, 'wrapped.json'), head + ',{}'.repeat(n) + ']}');
   const an = L.LoupeAnalyser.create({ timeoutMs: 60000, memoryMb: 128, log: () => {} });
@@ -258,14 +258,17 @@ test('a wrapped CloudTrail file is refused before it is parsed when that would t
   try {
     const r = await tl.call('loupe_rows', { path: 'wrapped.json' });
     assert.equal(r.isError, true, r.text);
-    assert.match(r.text, /in its wrapped form: one JSON document of 1\.1 MB with 400,003 objects and arrays.*past the 64 MB this server gives it \(half of --memory-mb\)/);
+    assert.match(r.text, /in its wrapped form: one JSON document of 2\.3 MB with 800,003 objects and arrays and [\d,]+ members and elements.*past the 108\.8 MB this server gives it \(85% of --memory-mb\)/);
     // The same records a line each are read.
     fs.writeFileSync(path.join(dir, 'lines.jsonl'), '{"eventTime":"2024-01-01T00:00:00Z","eventName":"x"}\n' + '{}\n'.repeat(1000));
     const l = await tl.call('loupe_rows', { path: 'lines.jsonl' });
     assert.equal(l.isError, false, l.text);
-    // loupe_open on the wrapped file does not unwrap it to say so.
-    const o = await tools.call('loupe_open', { path: path.join(dir, 'wrapped.json') });
-    assert.match(o.text, /\*\*Rows:\*\* it is an AWS CloudTrail log/);
+    // loupe_open says it has rows exactly when loupe_rows reads them: not
+    // at this memory bound, at the default one.
+    const o = await tl.call('loupe_open', { path: 'wrapped.json' });
+    assert.doesNotMatch(o.text, /\*\*Rows:\*\*/);
+    const o2 = await tools.call('loupe_open', { path: path.join(dir, 'wrapped.json') });
+    assert.match(o2.text, /\*\*Rows:\*\* it is an AWS CloudTrail log/);
   } finally {
     await an.close();
   }

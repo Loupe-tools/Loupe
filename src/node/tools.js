@@ -281,6 +281,47 @@ const LoupeTools = (() => {
       const d = new Date(v);
       return Number.isFinite(d.getTime()) ? d.toISOString() : String(v);
     }
+    // What the parse did not read, as the **Cut:** line: the row cap, then
+    // each place a Timeline parser ended before the file did or left a
+    // record out (src/node/analyse.js `stops`). Empty when it read all.
+    function stopText(s) {
+      const n = s.n;
+      switch (s.what) {
+        case 'table': return 'the history\'s table ' + cellText(s.table, 60) + ' holds about ' + num(s.kept + s.more)
+          + ' rows and Loupe reads its first ' + num(s.kept) + ', in the order the database keeps them';
+        case 'evtx-chunks': return P.plural(n, 'chunk') + ' of events after those Loupe walks (as many as a field of the file\'s header gives) '
+          + (n === 1 ? 'is' : 'are') + ' not read';
+        case 'evtx-cut-chunk': return 'the file ends ' + num(s.bytes) + ' bytes into chunk ' + num(s.chunk) + ', whose events are not read';
+        case 'evtx-unreadable': return P.plural(n, 'chunk') + ' without the chunk signature ' + (n === 1 ? 'is' : 'are') + ' not read';
+        case 'evtx-records': return P.plural(n, 'event') + ' that chunk headers count ' + (n === 1 ? 'was' : 'were') + ' not reached';
+        case 'evtx-cap': return 'Loupe reads at most ' + num(n) + ' events of a log';
+        case 'pcap-stop': return s.blocks
+          ? 'Loupe walks at most 200,000 blocks of a PCAPNG file and stopped at byte ' + num(s.at) + ': the last ' + num(s.left) + ' bytes are not read'
+          : 'the record at byte ' + num(s.at) + ' cannot be read (its length runs past the file, or past what Loupe reads in a packet): the last '
+            + num(s.left) + ' bytes are not read';
+        case 'pcap-skipped': return P.plural(n, 'packet block') + ' whose data does not fit the block ' + (n === 1 ? 'is' : 'are') + ' left out';
+        case 'lines': return P.plural(n, 'line') + ' that ' + (n === 1 ? 'is' : 'are') + ' no record of this kind ' + (n === 1 ? 'is' : 'are')
+          + ' left out (the first is line ' + num(s.first) + ')';
+        case 'keys': return P.plural(n, 'record') + ' had more key text than Loupe spreads into columns: an object in '
+          + (n === 1 ? 'it' : 'each') + ' is one cell of JSON';
+        case 'csv-bytes': return num(n) + ' bytes the CSV reader could not split are left out';
+        case 'records': return P.plural(n, 'entry', 'entries') + ' of its Records list ' + (n === 1 ? 'is' : 'are') + ' not a record and left out';
+        default: return '';
+      }
+    }
+    function cutLine(r) {
+      const parts = [];
+      if (r.truncated) {
+        parts.push('the file holds ' + (r.originalRowCount > r.rowCount ? 'about ' + num(r.originalRowCount) : 'more') + ' rows and Loupe reads the first '
+          + num(r.rowCount) + (r.rowCount >= r.rowCap ? ' (the Timeline\'s limit)' : ''));
+      }
+      for (const st of r.stops || []) {
+        const t = stopText(st);
+        if (t) parts.push(t);
+      }
+      return parts.length ? ' **Cut:** ' + parts.join('; ') + '. Only what was read is queried, counted and spanned here.' : '';
+    }
+
     // Whole lines while they fit in `room`; how many did.
     function fill(lines, room) {
       const out = [];
@@ -819,9 +860,12 @@ const LoupeTools = (() => {
         description: 'The rows of a log or table, read as Loupe\'s Timeline reads them: ' + ROWS_KINDS + '. With no query: '
           + 'its kind, columns, number of rows, time span and first rows. query filters in the Timeline\'s language: a bare '
           + 'word matches any column; column:value contains, column=value equals (any case), !=, column~/regex/i, < and > '
-          + 'compare numbers (a time as epoch milliseconds); AND, OR, NOT, parentheses, column IN (a, b). A name with spaces '
-          + 'goes in brackets: [Event ID]=4624. count_by counts a column\'s values, sort orders by a column, row gives one row '
-          + 'whole by its number (the # column, from 0). Each call reads the file again; nothing is kept. Cells are file data.',
+          + 'compare numbers, or times on the time column (epoch milliseconds, ten digits as epoch seconds, or a time in quotes: '
+          + 'Timestamp>"2024-01-01 10:00"; a time with no zone is UTC); AND, OR, NOT, parentheses, column IN (a, b). A column '
+          + 'is named as written, or in any case when one column fits; a name with spaces goes in brackets: [Event ID]=4624. '
+          + 'count_by counts a column\'s values, sort orders by a column, row gives one row whole by its number (the # column, '
+          + 'from 0). What the file holds and was not read is on the answer\'s Cut line. Each call reads the file again; '
+          + 'nothing is kept. Cells are file data.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -830,7 +874,7 @@ const LoupeTools = (() => {
             query: { type: 'string', maxLength: 2000, description: 'Which rows, in the Timeline\'s query language (see above). '
               + 'A regular expression is at most 1,024 characters.' },
             columns: { type: 'array', items: { type: 'string' }, description: 'The columns to show, in this order, named as in '
-              + 'the answer (any case). Without it, the first 16.' },
+              + 'the answer (or in any case, when one column fits). Without it, the first 16.' },
             count_by: { type: 'string', minLength: 1, maxLength: 1000, description: 'A column: its values with the number of rows '
               + '(of those the query matches) that hold each, most frequent first.' },
             sort: { type: 'string', minLength: 1, maxLength: 1000, description: 'A column to order the rows by, with "-" before '
@@ -885,8 +929,10 @@ const LoupeTools = (() => {
             if (e instanceof LoupeFiles.FileError) throw new ToolError(e.message);
             if (e instanceof LoupeAnalyser.AnalysisError) {
               if (e.code === 'timeout') {
-                throw new ToolError(e.message + (query ? ' The query was ' + code(query, { max: 300 }) + ': a regular expression with '
-                  + 'nested repeats, such as (a+)+, can take that long on long cells. Try a plainer one, or one column.'
+                // A regular expression is named only when the query has one.
+                throw new ToolError(e.message + (query ? ' The query was ' + code(query, { max: 300 }) + (query.indexOf('~') >= 0
+                  ? ': a regular expression with nested repeats, such as (a+)+, can take that long on long cells. Try a plainer one, or one column.'
+                  : ': a query of many terms over many rows and long cells takes long. Try fewer terms, or name the column each is in.')
                   : ' The file may be built to make reading it slow.'));
               }
               if (e.code === 'failed') throw new ToolError('Loupe could not read its rows.' + (e.detail ? ' It said: ' + code(e.detail) : ''));
@@ -897,20 +943,18 @@ const LoupeTools = (() => {
           const r = got.result;
           const name = code(got.name);
           if (r.notRows) {
+            if (r.sqlite) {
+              throw new ToolError('Loupe reads no rows from ' + name + ': it is a SQLite database that is not a browser history (Chrome, Edge, '
+                + 'Firefox), and only those are read as rows. loupe_open gives its report.');
+            }
             throw new ToolError('Loupe does not read ' + name + ' as rows: its bytes are not one of ' + ROWS_KINDS
               + '. loupe_open gives its report.');
           }
           if (r.tooBig) {
             throw new ToolError(name + ' is ' + kindOf(r.kind) + ' in its wrapped form: one JSON document of ' + LoupeFiles.mb(r.tooBig.bytes)
-              + ' with ' + num(r.tooBig.nodes) + ' objects and arrays, read whole before its rows. That would take about '
-              + LoupeFiles.mb(r.tooBig.cost) + ' of memory, past the ' + LoupeFiles.mb(r.tooBig.most) + ' this server gives it (half of '
-              + '--memory-mb). The same records one a line (JSON lines) are read without that.');
-          }
-          if (r.empty) {
-            throw new ToolError(r.kind === 'sqlite' || r.kind === 'db'
-              ? 'Loupe reads no rows from ' + name + ': it is a SQLite database that is not a browser history (Chrome, Edge, '
-                + 'Firefox), and only those are read as rows. loupe_open gives its report.'
-              : 'Loupe found no rows in ' + name + ', read as ' + kindOf(r.kind) + '. loupe_open gives its report.');
+              + ' with ' + num(r.tooBig.nodes) + ' objects and arrays and ' + num(r.tooBig.items) + ' members and elements, read whole before its rows. '
+              + 'That would take about ' + LoupeFiles.mb(r.tooBig.cost) + ' of memory, past the ' + LoupeFiles.mb(r.tooBig.most) + ' this server gives it '
+              + '(85% of --memory-mb). The same records one a line (JSON lines) are read without that.');
           }
           const names = (room) => {
             const parts = fill(r.columns.map(c => cellText(c, 60)), room);
@@ -918,8 +962,11 @@ const LoupeTools = (() => {
             return parts.join(', ').replace(/\n/g, ' ') + (more ? ', and ' + num(more) + ' more' : '');
           };
           if (r.unknown) {
-            throw new ToolError(r.unknown.map(u => 'No column ' + code(u.name, { max: 120 }) + ' (in ' + u.what + ')').join('; ')
-              + '. The columns are: ' + names(3000) + '. A name matches in any case.');
+            throw new ToolError(r.unknown.map(u => (u.both
+              ? code(u.name, { max: 120 }) + ' (in ' + u.what + ') fits two columns, ' + cellText(u.both[0], 60) + ' and ' + cellText(u.both[1], 60)
+                + ', which differ in case only: name the one meant as it is written'
+              : 'No column ' + code(u.name, { max: 120 }) + ' (in ' + u.what + ')')).join('; ')
+              + '. The columns are: ' + names(3000) + '. A name is matched as written, then in any case when one column fits.');
           }
           if (r.queryError) {
             throw new ToolError('The query ' + code(query, { max: 400 }) + ' did not parse: ' + code(r.queryError.message, { max: 400 })
@@ -936,12 +983,15 @@ const LoupeTools = (() => {
           const pre = head({ name: got.name, display: loc.display }, notes);
           const label = r.label && ['sqlite', 'db', 'zeek'].includes(r.kind) ? ' (' + code(r.label, { max: 80 }) + ')' : '';
           const what = '**Rows** of ' + name + ': ' + kindOf(r.kind) + label + ', ' + P.plural(r.rowCount, 'row') + ', '
-            + P.plural(r.colCount, 'column') + '.'
-            + (r.truncated ? ' **Cut:** the file holds ' + (r.originalRowCount > r.rowCount ? 'about ' + num(r.originalRowCount) : 'more')
-              + ' rows; Loupe reads the first ' + num(r.rowCount) + ' (the Timeline\'s limit), and only those can be queried here.' : '');
-          const span = r.time ? (r.time.min != null ? 'from ' + timeText(r.time.min, r.time.numeric) + ' to ' + timeText(r.time.max, r.time.numeric)
-            : 'no cell of it reads as ' + (r.time.numeric ? 'a number' : 'a time')) : '';
+            + P.plural(r.colCount, 'column') + '.' + cutLine(r);
+          // A row with no time in the time column is in no span.
+          const untimed = (n) => (n ? ' (' + P.plural(n, 'row') + ' with no ' + (r.time.numeric ? 'number' : 'time') + ' in it)' : '');
+          const span = r.time && r.time.min != null ? 'from ' + timeText(r.time.min, r.time.numeric) + ' to ' + timeText(r.time.max, r.time.numeric) : '';
           const timeCol = r.time ? 'time column ' + cellText(r.time.name, 80) : '';
+          if (r.empty) {
+            return pre + what + ' Loupe read it as ' + kindOf(r.kind) + ' and found no row in it.'
+              + (r.colCount ? '\n\n**Columns:** ' + names(Math.floor(max / 4)) + '.' : '') + '\n';
+          }
 
           // ── One row, whole.
           if (r.row) {
@@ -983,20 +1033,34 @@ const LoupeTools = (() => {
           }
 
           // ── Counted by one column.
+          const times = (n) => (n === 1 ? 'once' : num(n) + ' times');
           if (r.count) {
             const c = r.count;
             const over = query ? P.plural(r.matched, 'row') + ' that match ' + code(query, { max: 300 }) : 'all ' + P.plural(r.matched, 'row');
-            const top = pre + what + '\n\n**Count** by ' + cellText(c.name, 80) + ' over ' + over + ': ' + num(c.distinct)
-              + (c.full ? ' or more' : '') + ' different value' + (c.distinct === 1 ? '' : 's') + ', most frequent first';
+            // Exact counts; with more different values than it holds at a
+            // time, every value that occurs more than `bound` times is
+            // listed, and one that occurs `bound` times or fewer may not be.
+            const top = pre + what + '\n\n**Count** by ' + cellText(c.name, 80) + ' over ' + over + ': '
+              + (c.bound ? 'more than ' + num(c.keys) + ' different values; every value that occurs more than ' + times(c.bound)
+                + ' is listed, with its exact count, most frequent first'
+                : P.plural(c.listed, 'different value') + ', most frequent first');
             const lines = c.values.map(x => '| ' + num(x.count) + ' | ' + (x.v.n ? cellText(x.v, ROW_CELL, true) : '(empty)') + ' |');
-            const kept = fill(lines, max - top.length - 900);
+            let kept = fill(lines, max - top.length - 900);
+            // A value too long for the room is shown cut, not left out.
+            let cutFirst = false;
+            if (!kept.length && c.values.length) {
+              const x = c.values[0];
+              kept = ['| ' + num(x.count) + ' | ' + cellText(x.v, Math.max(20, Math.floor((max - top.length - 1000) / 9)), true) + ' |'];
+              cutFirst = true;
+            }
             const out = [top + (kept.length ? ', ' + num(kept.length) + ' from offset ' + num(offset) : '') + '.'];
             if (kept.length) out.push(['| Rows | ' + (cellText(c.name, 60, true) || '(no name)') + ' |', '|---|---|'].concat(kept).join('\n'));
-            else out.push(c.distinct && offset >= c.distinct ? 'Nothing at this offset.' : c.distinct ? 'The first value does not fit in max_chars.' : 'None.');
+            else out.push(c.listed && offset >= c.listed ? 'Nothing at this offset.' : 'None.');
             const left = [];
-            const rest = c.distinct - offset - kept.length;
-            if (rest > 0) left.push(P.plural(rest, 'more value') + ': ' + nextPage(offset + kept.length, 'or narrow with query', 'narrow with query'));
-            if (c.full) left.push('past ' + num(c.keys) + ' different values the rest are not told apart: ' + P.plural(c.other, 'row') + ' hold one of them and are not counted above; narrow with query to count them');
+            const rest = c.listed - offset - kept.length;
+            if (rest > 0) left.push(P.plural(rest, 'more value') + (c.bound ? ' listed' : '') + ': ' + nextPage(offset + kept.length, 'or narrow with query', 'narrow with query'));
+            if (c.bound) left.push('a value that occurs ' + times(c.bound) + ' or fewer may be missing from the list (Loupe holds ' + num(c.keys) + ' values at a time); narrow with query to count those');
+            if (cutFirst) left.push('the value is cut to fit max_chars (its length is shown): call again with a larger max_chars');
             if (c.longKeys) left.push(P.plural(c.longKeys, 'row') + ' with a value over ' + num(c.keyChars) + ' characters are counted by its first ' + num(c.keyChars));
             if (left.length) out.push('**Left out:** ' + left.join('; ') + '.');
             return out.join('\n\n') + '\n';
@@ -1005,11 +1069,15 @@ const LoupeTools = (() => {
           // ── The rows: the first ones, or those the query matches.
           const top = [pre + what];
           if (!query) {
-            if (r.time) top.push('The ' + timeCol + ' runs ' + span + '.');
+            if (r.time) {
+              top.push(span ? 'The ' + timeCol + ' runs ' + span + untimed(r.time.untimed) + '.'
+                : 'The ' + timeCol + ' holds no cell that reads as ' + (r.time.numeric ? 'a number.' : 'a time.'));
+            }
             if (!r.sorted && !spec.columns) top.push('**Columns:** ' + names(Math.floor(max / 4)) + '.');
           } else {
             top.push('**Query** ' + code(query, { max: 400 }) + ': ' + num(r.matched) + ' of ' + P.plural(r.rowCount, 'row') + (r.matched === 1 ? ' matches' : ' match')
-              + (r.time && r.matched ? '; by the ' + timeCol + ', ' + span : '') + '.');
+              + (r.time && r.matched ? (span ? '; by the ' + timeCol + ', ' + span + untimed(r.time.untimed) : '; the ' + timeCol + ' holds no '
+                + (r.time.numeric ? 'number' : 'time') + ' in them') : '') + '.');
           }
           if (r.sorted) {
             const how = { time: ['earliest', 'latest'], number: ['smallest', 'largest'], text: ['A to Z', 'Z to A'] }[r.sorted.how];
@@ -1021,9 +1089,22 @@ const LoupeTools = (() => {
           const header = '| # | ' + r.colNames.map(x => cellText(x, 60, true) || '(no name)').join(' | ') + ' |';
           const rule = '|---|' + r.colNames.map(() => '---|').join('');
           let cutCells = 0;
+          const room = max - head0.length - header.length - rule.length - 1200;
           const lines = r.page.map(p => '| ' + p.n + ' | ' + p.cells.map(x => cellText(x, ROW_CELL, true)).join(' | ') + ' |');
-          const kept = fill(lines, max - head0.length - header.length - rule.length - 1200);
-          for (let i = 0; i < kept.length; i++) for (const x of r.page[i].cells) if (x.n > ROW_CELL) cutCells++;
+          let kept = fill(lines, room);
+          let rowCap = ROW_CELL;
+          // A first row too long for the room is shown with its cells cut
+          // shorter, each to the same share, not left out: an answer shows
+          // something or says why not.
+          if (!kept.length && r.page.length) {
+            const cellsOf = (cap) => '| ' + r.page[0].n + ' | ' + r.page[0].cells.map(x => cellText(x, cap, true)).join(' | ') + ' |';
+            let cap = Math.max(1, Math.floor(room / (9 * r.page[0].cells.length + 1)));
+            let line = cellsOf(cap);
+            while (line.length > room && cap > 1) { cap = Math.max(1, Math.floor(cap / 2)); line = cellsOf(cap); }
+            kept = [line];
+            rowCap = cap;
+          }
+          for (let i = 0; i < kept.length; i++) for (const x of r.page[i].cells) if (x.n > rowCap) cutCells++;
           const out = [head0];
           if (kept.length) {
             out.push(num(kept.length) + ' of ' + num(r.matched) + ', from offset ' + num(offset) + (r.sorted ? '' : ', in file order')
@@ -1034,7 +1115,7 @@ const LoupeTools = (() => {
           const left = [];
           const rest = r.matched - offset - kept.length;
           if (rest > 0) left.push(P.plural(rest, 'more row') + ': ' + nextPage(offset + kept.length, 'or narrow with query', 'narrow with query'));
-          if (cutCells) left.push(P.plural(cutCells, 'cell') + ' cut to ' + num(ROW_CELL) + ' characters (their length is shown): row with the # gives a row whole');
+          if (cutCells) left.push(P.plural(cutCells, 'cell') + ' cut to ' + num(rowCap) + ' characters (their length is shown): row with the # gives a row whole');
           if (r.colNames.length < r.colCount && !spec.columns) left.push(P.plural(r.colCount - r.colNames.length, 'column') + ' not shown: name the ones to show with columns');
           if (left.length) out.push('**Left out:** ' + left.join('; ') + '.');
           if (!query && !r.sorted) out.push('**Next:** query filters the rows; count_by counts a column\'s values; sort orders them; row gives one whole.');

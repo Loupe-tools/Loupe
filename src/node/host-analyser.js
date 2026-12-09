@@ -217,7 +217,7 @@ const LoupeAnalyser = (() => {
       const p = (async () => {
         const { bytes, identity } = LoupeFiles.read(loc, c.maxBytes);
         const name = require('node:path').basename(loc.display);
-        const res = await job({ type: 'analyse', name, bytes }, [bytes], c.timeoutMs);
+        const res = await job({ type: 'analyse', name, bytes, memoryMb: c.memoryMb }, [bytes], c.timeoutMs);
         const entry = {
           real, display: loc.display, name, identity,
           report: res.report || null, ms: res.ms || 0, rows: res.rows || null,
@@ -234,12 +234,15 @@ const LoupeAnalyser = (() => {
       try { return await p; } finally { inflight.delete(real); }
     }
 
+    // A limit in seconds as an answer gives it (0.3, 15).
+    const secs = (ms) => String(ms >= 100 ? Math.round(ms / 100) / 10 : ms / 1000);
+
     // A search over texts, in the analysis thread so a pattern that runs
     // away is stopped with it.
     function search(spec) {
       return job({ type: 'search', spec }, [], c.searchMs).catch((e) => {
         if (e && e.code === 'timeout') {
-          throw new AnalysisError('timeout', 'The search took longer than ' + Math.round(c.searchMs / 1000)
+          throw new AnalysisError('timeout', 'The search took longer than ' + secs(c.searchMs)
             + ' s and was stopped. Try a plainer pattern.');
         }
         throw e;
@@ -261,7 +264,7 @@ const LoupeAnalyser = (() => {
         return { result, name, changed: !!(have && have.identity !== identity) };
       } catch (e) {
         if (e && e.code === 'timeout') {
-          throw new AnalysisError('timeout', 'Reading the rows took longer than ' + Math.round(c.rowsMs / 1000)
+          throw new AnalysisError('timeout', 'Reading the rows took longer than ' + secs(c.rowsMs)
             + ' s, the parse and the query together, and was stopped.');
         }
         throw e;
