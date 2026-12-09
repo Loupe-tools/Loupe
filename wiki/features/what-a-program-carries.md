@@ -52,7 +52,8 @@ Bytes a packer's reader did not read are not lost: they are listed like any othe
 - **The 📜 NSIS installer card** lists what the script runs, the plug-ins it calls with their arguments (`System::Call` strings too), and the files, registry values and shortcuts it writes.
 - **A 7z archive an NSIS installer stores**, too large for the background analysis, is opened where it lies: its files are files inside the program.
 - **An NSIS file's folder** is the one the script sets on every path that reaches it. Where paths disagree, or a plug-in or a call runs in between, it is listed under `$OUTDIR`.
-- **Unicode or ANSI strings, and NSIS 2 or 3**, are read as the installer's stub is built. Where the stub does not say, the card says the reading is a guess.
+- **A jump to an address a variable holds** is followed only where every path gives the variable the same number. Otherwise no folder is known.
+- **Unicode or ANSI strings, and NSIS 2 or 3**, are read as the installer's stub is built. Where the stub does not say, the card says the reading is a guess, and the verdict is at least medium.
 - **Bytes of an NSIS payload no decoder reads**, or bytes appended after it, are listed and rated like any other bytes past the program.
 - **The resource table** of a PE keeps its own click-to-open rows.
 - **The report** names every file under the program, where it came from, and what was not listed.

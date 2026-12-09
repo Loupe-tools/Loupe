@@ -34,6 +34,7 @@ How much the row weighs depends on the cause.
 - More files than `MAX_ENTRIES` in a 7z archive or a cabinet.
 - A cabinet file that lies past `MAX_UNCOMPRESSED` in its folder.
 - An NSIS header or file that does not read, or payload bytes no file the script names is read from.
+- NSIS strings read by a guess, where the installer's stub does not say how it reads them.
 
 **Noted, verdict unchanged (info):**
 
@@ -41,6 +42,7 @@ How much the row weighs depends on the cause.
 - A 7z method Loupe does not unpack, or a 7z folder over the folder limits below.
 - A RAR 5 cap on blocks or files.
 - An NSIS cap, clock or budget that stops its header, its script or its files.
+- Data in an NSIS solid stream that no instruction of its script reads.
 
 Either way, the verdict, the Summary and the report list what was not read.
 
@@ -117,7 +119,9 @@ An NSIS installer keeps its script and strings in a compressed header block, and
 - A listing stopped by the clock still lists every file; a row and a line in the listing say where it stopped.
 - Its contents scan has a clock of its own, shared by every installer inside it.
 - The uninstaller's icon data is read as it comes; only the uninstaller itself is kept.
-- Before the first file is handed out, the compressed data is read to its end once: bytes past a stream's end, or data no file is read from, are flagged.
+- Nothing is decoded before a file is asked for. Bytes past a stream's end are flagged when the file read from it is read.
+- A solid stream's end is read with its last file, at most `INNER_MAX_FILE_BYTES` more. Data no instruction reads is noted as the stream passes it.
+- The script as a file inside is at most `INNER_TEXT_BYTES`, what the contents scan analyses of a text. Its last line says where it was cut.
 - A file is decoded only when the contents scan reaches it or you open it, under the decode budget, the archive budget and the scan's time limits.
 - A solid installer is one stream: it is decoded once, front to back, in the order its files lie.
 
