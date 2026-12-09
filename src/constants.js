@@ -109,6 +109,18 @@ const PARSER_LIMITS = Object.freeze({
   //                       (an estimate: windows, tables, held outputs); past
   //                       it the oldest is dropped and restarts if read
   //                       again (charged again).
+  //   NSIS_*              an NSIS installer (src/renderers/nsis-installer.js):
+  //                       the header block decoded (its tables and strings;
+  //                       real ones are KBs to ~1.3 MB) and the clock for
+  //                       that decode; the clock for the two walks of its
+  //                       script (the files it writes, then the listing);
+  //                       the characters of the listing kept (the facts and
+  //                       the script file inside). Its files are read under
+  //                       the contents scan's caps and the load's budgets.
+  NSIS_HEADER_BYTES:               16 * 1024 * 1024,
+  NSIS_HEADER_MS:                  5_000,
+  NSIS_SCRIPT_MS:                  5_000,
+  NSIS_SCRIPT_CHARS:               8 * 1024 * 1024,
   SEVENZ_MEMBER_CODERS:            8,
   SEVENZ_MEMBER_HOLD:              32 * 1024 * 1024,
   SEVENZ_MEMBER_WINDOWS:           144 * 1024 * 1024,

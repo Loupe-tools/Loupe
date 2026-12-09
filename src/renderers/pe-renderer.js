@@ -2078,7 +2078,13 @@ class PeRenderer {
         }
         if (pe.installerType) {
           const v = pe.installerVersion ? ` ${this._esc(pe.installerVersion)}` : '';
-          parts.push(`<div>📦 <strong>${this._esc(pe.installerType)}${v} installer</strong> — its payload is not unpacked (the wrapper card says where it is)</div>`);
+          // Whether a reader unpacked it: the wrapper's own words.
+          const ws = (this._findings && this._findings.exeInfo && this._findings.exeInfo.wrappers) || [];
+          const w = ws.find(x => x && (x.kind === 'nsis' || x.kind === 'inno'));
+          const said = w && w.unpacked === 'yes' ? 'its payload is unpacked: its files and its script are files inside it'
+            : w && w.unpacked === 'partly' ? 'its payload is unpacked in part (the wrapper card says what was not)'
+              : 'its payload is not unpacked (the wrapper card says where it is)';
+          parts.push(`<div>📦 <strong>${this._esc(pe.installerType)}${v} installer</strong> — ${this._esc(said)}</div>`);
         }
         if (pe.isGoBinary) {
           const bits = GoView.badge(pe.goBuildInfo).map(b => `<span class="doc-meta-tag">${this._esc(b)}</span>`);
@@ -2328,6 +2334,15 @@ class PeRenderer {
         }
       }
 
+      // ── An NSIS installer's script (src/renderers/nsis-view.js) ──
+      try {
+        const ns = this._findings && this._findings.exeInfo && this._findings.exeInfo.nsis;
+        if (ns && typeof NsisView !== 'undefined') {
+          const script = (this._findings._innerFiles || []).find(e => e && e.source === 'nsis' && e.nsisScript);
+          for (const c of NsisView.sections(ns, this, { script })) wrap.appendChild(c);
+        }
+      } catch (_) { /* the card shows the analysis; the report says the same */ }
+
       // ── Which wrapper it is (src/renderers/exe-wrappers-view.js) ──
       try {
         const info = this._findings && this._findings.exeInfo;
@@ -2342,7 +2357,7 @@ class PeRenderer {
       try {
         const info = this._findings && this._findings.exeInfo;
         if (info && typeof ExeContentsView !== 'undefined') {
-          const members = (this._findings._innerFiles || []).filter(e => e && (e.source === 'resource' || e.source === 'overlay' || e.source === 'sevenz'));
+          const members = (this._findings._innerFiles || []).filter(e => e && (e.source === 'resource' || e.source === 'overlay' || e.source === 'sevenz' || e.source === 'nsis'));
           const card = ExeContentsView.section(info.contents, this, { members, bytes });
           if (card) wrap.appendChild(card);
         }
