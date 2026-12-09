@@ -117,8 +117,9 @@ A scan belongs to one container's `findings` object.
 | A file is loading | Pauses |
 | Another container is shown and has a scan to run | Stops (`_innerScanStop`) |
 | Its container is no longer open | Stops; the items it finished stay on the `findings` |
+| Stopped | Keeps its items, and the files that wait only within one room for the tab: [What a stopped scan keeps](contents-scan-order.md#what-a-stopped-scan-keeps) |
 
-1. **A container is open** while it is shown, is a parent of what is shown (on the nav stack, the breadcrumb trail), or sits in a hidden workspace entry (`_innerScanAlive`).
+1. **A container is open** while it is shown, is a parent of what is shown (on the nav stack, the breadcrumb trail), or sits in a hidden workspace entry (`_innerOpen`).
 2. **A drill-down loads with `_loadFile(file, buf, { drill: true })`**, as `App.openInnerFile` does ([Drill-down](architecture.md#drill-down-the-open-inner-file-event-protocol)); without the option the load adds a workspace entry. The container stays on the nav stack and its scan goes on.
 
 ## A Timeline's files

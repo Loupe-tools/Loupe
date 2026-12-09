@@ -22,8 +22,9 @@ These bound one contents scan, containers inside containers included.
 | `INNER_FILE_MS` | 30 s | One file: its analysis is stopped and the scan goes on |
 | `INNER_TEXT_BYTES` | 2 MiB | Text of one file inside given to the indicator and decoder passes: its row says when the rest was not searched |
 | `INNER_OVER_CAP_MS` | 2 s | Reading the ZIP entries whose header declares more than the per-file limit, all of them in one scan |
+| `INNER_STOPPED_WAIT_BYTES` | 64 MiB | Files waiting for their level that stopped scans keep, all of them in the tab together |
 
-- When the scan stops at a limit, its status line names it, and the container's verdict says its analysis is incomplete (a note).
+- When the scan stops at a limit, its status line names it, and the container's verdict says its analysis is incomplete (a note). That holds wherever in the tree the limit fell.
 - The files a Timeline shows are scanned the same way. One over the per-file limit is not read.
 - A ZIP entry is inflated only as far as the per-file limit, so a header that understates its size gains nothing.
 - A size a ZIP header declares is never taken as the entry's: an entry that declares more than the limit is still read.
@@ -31,6 +32,7 @@ These bound one contents scan, containers inside containers included.
 - Once `INNER_OVER_CAP_MS` is spent, the rest of them are too large to analyse here.
 - A file with the same bytes as a file it is inside is not analysed again, so an archive that holds itself ends at its first copy.
 - A container's files are read in its turn and wait as copies within the scan's 192 MiB. The container's own parsed state is let go before the next file is analysed.
+- A scan stopped by a drill-down or a hidden workspace view keeps its waiting files only within `INNER_STOPPED_WAIT_BYTES`. A scan that would need more starts again when its file is shown.
 - The program an installer installs (an MSI's embedded cabinet, a PKG's `Payload`) is listed, and not analysed here.
 
 ## Report

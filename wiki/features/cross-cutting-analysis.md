@@ -80,6 +80,8 @@ What you see:
 - A ZIP with a password is scanned too, once Loupe has guessed the password or you have typed it.
 - **The files nearest the opened one are read first**: all of a container's own files before the files inside them, and scripts, programs, documents and archives before other data. Within the scan's limits, a large nested archive cannot keep the files beside it from being read.
 - A container whose own files are still to come says "files inside not analysed yet", not "nothing found".
+- **Open a file inside, or another file, and come back**: the scan picks up where it was. One that was holding many files for later starts again instead, and ends with the same result.
+- When the scan stops at a limit anywhere in the tree, the opened file says it was not fully read.
 
 A text file longer than the scan reads is searched as far as that, and its row says the rest was not.
 

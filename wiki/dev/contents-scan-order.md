@@ -34,7 +34,22 @@ What waits is bytes, never a listing. In a nested container's turn its members a
 - A copy is never a view into a larger buffer: `InnerScan.own` copies what a reader gives.
 - The opened file keeps its listing: its view opens members through it, and its own members are read one by one in their turn.
 - The opened file's own members come before every copy. Reading one past a limit lets the latest copies go (`_innerEvict`), and their container says they were not analysed.
-- A stop keeps what waits. The file whose turn it cut short is analysed again on resume, with the scan's counts and budgets set back to before it.
+- A stop keeps what waits, within a room for the tab's stopped scans: [What a stopped scan keeps](#what-a-stopped-scan-keeps).
+
+## What a stopped scan keeps
+
+| A stopped scan | Keeps |
+|---|---|
+| Its finished items | Always, on its container's `findings.inner` |
+| Copies of files waiting for their level | Only within `INNER_STOPPED_WAIT_BYTES`, for all the tab's stopped scans together (`_innerPark`) |
+| Over that room | Nothing waits: it lets its copies go and is marked to start again (`_innerLetGo`) |
+| Its container closed | Nothing: its copies go the next time a view is shown (`_innerPrune`) |
+
+- A newer stop that fits takes the room from the scans stopped longest ago.
+- A scan that kept its copies resumes from them. The file whose turn the stop cut short is analysed again, with the counts, budgets and over-cap clock set back.
+- A scan marked to start again runs as a fresh scan from its container's listing when it is next started (`_innerScanAgain`). Its old rows are cleared when its view is painted, and new ones are painted as it makes them.
+- Either way, a file left and come back to ends with the result of an undisturbed scan.
+- A stopped run still finishing a file starts no worker job, and a new run of the same scan waits for it (`InnerScan.RUNS`).
 
 ## Which listers rank their members
 
