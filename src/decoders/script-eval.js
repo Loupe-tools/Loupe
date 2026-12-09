@@ -713,9 +713,16 @@ const ScriptEval = (() => {
   // on, so only what runs into one is asked about.)
   // (The text in lower case is kept for the next call: a text with many
   // indicators is asked about each.)
+  // A URL whose host is closed in what is known (a `/`, `?` or `#` after
+  // it) is that URL as far as it is known: what is not known can change
+  // its path or its query, not where it points
+  // (`iwr http://dl.example.invalid/a.php?id=` + unknown). It is kept; one
+  // that runs into what is not known inside its host is not.
+  const HOST_CLOSED = /^[a-z][a-z0-9+.-]{0,31}:\/\/[^/?#\s]{1,255}[/?#]/i;
   let cutText = null, cutLow = null;
   function cutAtPlaceholder(text, value, marks) {
     if (!value || !marks || !marks.length) return false;
+    if (HOST_CLOSED.test(value)) return false;
     if (text !== cutText) { cutText = text; cutLow = text.toLowerCase(); }
     const t = cutLow, v = value.toLowerCase();
     let i = t.indexOf(v), found = false, n = 0;
