@@ -700,9 +700,13 @@ const ScriptEval = (() => {
   // what is not known (`http://dl.exa⟨unresolved⟩mple…`): written in it
   // only against one? Such a value is not an indicator (constants.js,
   // `hasUnresolvedSentinel`).
+  // (The text in lower case is kept for the next call: a text with many
+  // indicators is asked about each.)
+  let cutText = null, cutLow = null;
   function cutAtPlaceholder(text, value) {
     if (!value || text.indexOf('\u27E8') < 0) return false;
-    const t = text.toLowerCase(), v = value.toLowerCase();
+    if (text !== cutText) { cutText = text; cutLow = text.toLowerCase(); }
+    const t = cutLow, v = value.toLowerCase();
     let i = t.indexOf(v), found = false, n = 0;
     while (i >= 0 && n++ < 4096) {
       found = true;
