@@ -25,20 +25,25 @@
 //      (PE), a Python program packed into it (python-packed.js), a
 //      compiled AutoIt script (autoit-script.js, PE), then, once the
 //      wrapper is identified, a 7-Zip self-extractor's archive and
-//      configuration block (renderers/sevenz-sfx.js). Each member they
-//      list gets `source` ('dotnet', 'python', 'autoit', 'sevenz'); the
-//      archive's files come after every other member, in archive order,
-//      and are capped by the archive's own caps, not EXE_MAX_MEMBERS.
+//      configuration block (renderers/sevenz-sfx.js) and an NSIS
+//      installer's files, uninstaller and script (renderers/
+//      nsis-installer.js). Each member they list gets `source` ('dotnet',
+//      'python', 'autoit', 'sevenz', 'nsis'); the archive's or
+//      installer's files come after every other member, in the order
+//      their data lies, and are capped by their reader's own caps, not
+//      EXE_MAX_MEMBERS.
 //   2. What no reader read: resource leaves (PE), the bytes past the image
 //      and the bytes inside it that no header, section, segment or table
 //      covers (`source` 'resource', 'overlay', 'slice'). A reader claims
 //      the bytes it read (each member, its table, its trailer), not the
 //      region its header describes: what lies between is listed here.
-//      A self-extractor's claims are taken out all together or not at
-//      all (`fits`): only when the piece its archive starts in begins
-//      with its start header or its block, and the rest of the listing is
-//      the same without them. Otherwise the listing is what it is without
-//      the reader, and the reader's files are listed beside it.
+//      A wrapper reader's claims (a self-extractor's, an installer's) are
+//      taken out all together or not at all (`fits`), one reader after
+//      the other: only when the piece its payload starts in begins with
+//      its first structure (a start header, a firstheader, a block), and
+//      the rest of the listing is the same without them. Otherwise the
+//      listing is what it is without the reader, and the reader's files
+//      are listed beside it.
 //      An archive ZIP readers read (`host.claims` with a path) was listed
 //      by the load as a file inside: it is counted and listed (`source`
 //      'zip'), not said as bytes nobody listed.
@@ -124,8 +129,8 @@
 //
 // No DOM. Depends on constants.js, inner-files.js, binary-overlay.js; uses
 // renderer-registry.js, file-format.js, dotnet-assembly.js,
-// python-packed.js, autoit-script.js, sevenz-sfx.js and seven7-renderer.js
-// when they are loaded.
+// python-packed.js, autoit-script.js, sevenz-sfx.js, nsis-installer.js and
+// seven7-renderer.js when they are loaded.
 // ════════════════════════════════════════════════════════════════════════════
 
 const ExeContents = (() => {
@@ -1630,10 +1635,11 @@ const ExeContents = (() => {
     }
     // Every file a program carries, whoever listed it: an archive among
     // them is rated by what its files do, not by their names. The files of
-    // the archive a self-extractor's stub unpacks are not what the program
-    // carries but what that archive holds (the archive is the one carried,
-    // and its own rows are rated so: SevenZRenderer.assess): an archive
-    // among them is rated as any archive is.
+    // the archive a self-extractor's stub unpacks, and those an NSIS
+    // installer's script writes, are not what the program carries but what
+    // that payload holds (an archive is the one carried, and its own rows
+    // are rated so: SevenZRenderer.assess): an archive among them is rated
+    // as any archive is.
     if (Array.isArray(findings._innerFiles)) for (const e of findings._innerFiles) if (e && e.source !== 'sevenz' && e.source !== 'nsis') e.carried = true;
 
     // 3. The caps. The archive budget: an entry for each member, and the
