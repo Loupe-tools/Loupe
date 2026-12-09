@@ -121,12 +121,13 @@ Object.assign(EncodedContentDetector.prototype, {
       // `FileVersion`) with only `=`, `:`, quotes or blanks between. A
       // flag (`nc -v 1.2.3.4`) or a word that only ends in those letters
       // (`conversion`) is not. Nor is a product's version (`Chrome/4.0.249.0`
-      // in a User-Agent): a capitalised name and a slash right before it. The indicator
-      // sweep (src/ioc-extract.js) reads the same rule.
+      // in a User-Agent): a name `UrlNormalizeUtil.isProductVersionBefore`
+      // knows and a slash right before it. The indicator sweep
+      // (src/ioc-extract.js) reads the same rule.
       const before = text.slice(Math.max(0, m.index - 24), m.index);
       if (/^\d{1,3}\.0\.0\.0$/.test(m[0]) || /(?:^|[^A-Za-z])[vV]$/.test(before)
         || /(?:^|[^A-Za-z0-9]|[A-Za-z0-9]_|[a-z0-9](?=V))(?:[Vv]ersion|VERSION)[\s=:"']*$/.test(before)
-        || /(?:^|[^\w/.:-])[A-Z][\w.-]{2,40}\/$/.test(before)) continue;
+        || (before.endsWith('/') && typeof UrlNormalizeUtil !== 'undefined' && UrlNormalizeUtil.isProductVersionBefore(text.slice(Math.max(0, m.index - 40), m.index)))) continue;
       if (parts.every(p => p <= 255) && !m[0].startsWith('0.') && parts.join('').length >= 5) add(IOC.IP, m[0], 'high');
     }
     // ReDoS-hardened: bounded quantifiers on path component / depth so
