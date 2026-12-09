@@ -78,7 +78,8 @@ How each log format is recognised, and the columns it gets: [Timeline log format
 | `is:detection` | Event-log rows whose event fired a detection |
 
 - The bar colours the syntax and suggests columns and values as you type. `Tab` accepts a suggestion.
-- A column is named as written, or in any case when only one column fits. A time with no zone is read as UTC.
+- A column is named as written, or in any case when only one column fits.
+- A time is read the same on every computer: with no zone it is UTC, and a zone it names (`EST`, `+0100`) counts wherever it stands. Text in parentheses is not a zone.
 - `Ctrl/⌘-↓` opens the history of your queries. `Ctrl/⌘-Z` undoes an edit, a clear or a history pick.
 - The **?** button in the bar lists the syntax.
 

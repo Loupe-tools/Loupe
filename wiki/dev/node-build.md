@@ -65,7 +65,8 @@ The bounds are on [How an analysis is bounded](../security/mcp-server-security.m
 - **The job has its own time limit**, `rowsMs` (30 s), and the thread's memory bound.
 - **`is:sus` and `is:detection` are refused.** They read the view's marks, which are not built here.
 - **`loupe_open` asks the same plan** (`rowsPlan` in `analyse.js`) and says a file has rows beside the report, never in it, exactly when `loupe_rows` would read them.
-- **Where a parser stops** (the worker's `stops`: a table read in part, chunks not walked, a record it cannot read, lines that are no record) goes back with the reply for the Cut line.
+- **Each parser accounts for its file when it ends** (the worker's `stops`): what it read against what the file's own structure declares and its length holds. What it did not read as records goes back with the reply for the Cut line.
+- **Each parser's accounting** is in a comment at its end: `_stopsOf` (EVTX), `_lostOf` (SQLite), `stopAt` and `otherBlocks` (PCAP and PCAPNG), `_tlSkipTally` (line logs).
 
 ## How it is built
 
