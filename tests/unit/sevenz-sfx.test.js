@@ -782,6 +782,113 @@ test('7z: at a folder\'s declared size each coder must be done: a Deflate, LZMA,
   }
 });
 
+// Archives 7-Zip 26 wrote (scripts/misc/generate_7z_end_vectors.py).
+const V = require('../helpers/codec-vectors.js');
+const SOUND = ['7z-end-methods.7z', '7z-end-bcj2-lzma.7z', '7z-end-bcj2-lzma-eos.7z', '7z-end-bcj2-mixed.7z', '7z-end-mx9-program.7z'];
+// A 7z number at b[i]: [value, next].
+function num7z(b, i) {
+  const f = b[i];
+  let n = 0;
+  while (n < 8 && (f & (0x80 >> n))) n++;
+  let v = 0;
+  for (let j = 0; j < n; j++) v += b[i + 1 + j] * 2 ** (8 * j);
+  if (n < 8) v += (f & ((0x80 >> n) - 1)) * 2 ** (8 * n);
+  return [v, i + 1 + n];
+}
+// The packed streams of an archive whose header is not compressed, and
+// the archive with stream k replaced by `bytes` (its size and the CRCs
+// written again).
+function packsOf(a) {
+  const b = Buffer.from(a);
+  const off = Number(b.readBigUInt64LE(12)), size = Number(b.readBigUInt64LE(20));
+  const h = b.subarray(32 + off, 32 + off + size);
+  assert.deepEqual([...h.subarray(0, 3)], [1, 4, 6], 'a plain header with its packed streams first');
+  let [pos, i] = num7z(h, 3);
+  let n;
+  [n, i] = num7z(h, i);
+  assert.equal(h[i++], 9);
+  const packs = [];
+  for (let k = 0, at = 32 + pos; k < n; k++) {
+    const [s, j] = num7z(h, i);
+    packs.push({ at, size: s, field: [i, j], bytes: b.subarray(at, at + s) });
+    at += s;
+    i = j;
+  }
+  return { b, off, h, packs };
+}
+function setPack(a, k, bytes) {
+  const { b, off, h, packs } = packsOf(a);
+  const p = packs[k];
+  const hdr = Buffer.concat([h.subarray(0, p.field[0]), Buffer.from(V.num(bytes.length)), h.subarray(p.field[1])]);
+  const data = Buffer.concat([b.subarray(32, p.at), Buffer.from(bytes), b.subarray(p.at + p.size, 32 + off)]);
+  const out = Buffer.concat([b.subarray(0, 32), data, hdr]);
+  out.writeBigUInt64LE(BigInt(data.length), 12);
+  out.writeBigUInt64LE(BigInt(hdr.length), 20);
+  out.writeUInt32LE(V.crc32(hdr), 28);
+  out.writeUInt32LE(V.crc32(out.subarray(12, 32)), 8);
+  return out;
+}
+const BCJ2_TEXT = 'A text file with no call or jump opcode in it, for BCJ2.\r\n';
+
+test('7z: archives 7-Zip writes say nothing at their folders\' ends: every method and filter, a solid folder with empty first and last files, BCJ2 whose empty CALL and JUMP streams are LZMA (with and without end markers), LZMA2, BZip2 or Deflate, and -mx=9 on a program', async () => {
+  for (const name of SOUND) {
+    const r = await endRows(V.bytesOf(name));
+    assert.deepEqual(plain(r.rows), [], name);
+    for (const e of r.got) {
+      if (/PPMd/.test(e.path)) { assert.equal(e.why, 'unsupported', name); continue; }
+      assert.ok(e.bytes && e.why === '', name + ': ' + e.path + ' ' + e.why);
+    }
+  }
+  const r = await endRows(V.bytesOf('7z-end-bcj2-lzma.7z'));
+  assert.equal(r.got[0].bytes.toString(), BCJ2_TEXT);
+  // As a program, the finding's shape: 7-Zip's -mx=9 on a program, after a
+  // configuration block.
+  for (const name of ['7z-end-mx9-program.7z', '7z-end-bcj2-lzma.7z']) {
+    const f = await analyse(prog(block('RunProgram="setup.cmd"\n'), V.bytesOf(name)).bytes);
+    assert.equal(wrapper(f).unpacked, 'yes', name);
+    await readAll(bySource(f, 'sevenz'));
+    assert.deepEqual(plain(medium(f)), [], name);
+  }
+});
+
+test('7z (hostile): an empty LZMA stream in a BCJ2 folder is read as 7-Zip reads it: its five bytes, or its end marker, and nothing else; every change 7-Zip calls a data error is said, and the file still comes out', async () => {
+  const lz = V.bytesOf('7z-end-bcj2-lzma.7z');
+  const eos = V.bytesOf('7z-end-bcj2-lzma-eos.7z');
+  // Streams 2 and 3 are the LZMA coders of BCJ2's CALL and JUMP streams
+  // (stream 1, BCJ2's own range coder, is 5 bytes in both).
+  assert.deepEqual(packsOf(lz).packs.slice(1).map(p => [...p.bytes]), [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0]]);
+  const marker = [...packsOf(eos).packs[2].bytes];
+  assert.deepEqual(packsOf(eos).packs.slice(1).map(p => p.size), [5, 10, 10]);
+  // [archive, stream, its bytes, what 7-Zip 26 `7z t` says: a row or not]
+  const cases = [];
+  for (const k of [2, 3]) {
+    cases.push([lz, k, [0, 0, 0, 0, 0], false], [lz, k, [1, 0, 0, 0, 0], true], [lz, k, [0, 0xFF, 0xFF, 0xFF, 0xFF], true],
+      [lz, k, [0, 0, 0, 0, 1], true], [lz, k, [0, 0xFF, 0xFF, 0xFF, 0xFE], true], [lz, k, [], true], [lz, k, [0, 0, 0, 0], true],
+      [lz, k, [0, 0, 0, 0, 0, 0], true]);
+  }
+  cases.push([eos, 2, marker, false], [eos, 2, marker.concat([0]), true], [eos, 2, marker.slice(0, 9), true],
+    [eos, 2, marker.map((x, i) => (i === 4 ? x ^ 1 : x)), true], [eos, 2, marker.map((x, i) => (i === 9 ? 1 : x)), true]);
+  for (const [a, k, bytes, said] of cases) {
+    const label = (a === lz ? 'LZMA ' : 'LZMA:eos ') + k + ' ' + Buffer.from(bytes).toString('hex');
+    const r = await endRows(setPack(a, k, bytes));
+    assert.equal(r.got[0].bytes && r.got[0].bytes.toString(), BCJ2_TEXT, label);
+    assert.equal(r.rows.length, said ? 1 : 0, label + ': ' + JSON.stringify(plain(r.rows)));
+    if (said) {
+      assert.equal(r.rows[0].severity, 'medium', label);
+      assert.match(r.rows[0].what, /\(7-Zip reports an error\)$/, label);
+    }
+  }
+  // What a bad one says: where its data ends is not known.
+  const r = await endRows(setPack(lz, 2, [1, 0, 0, 0, 0]));
+  assert.match(r.rows[0].why, /the LZMA stream of its packed data at byte [\d,]+ of the archive \(5 bytes\) does not end where its declared size does/);
+  // A program after the five bytes: said as bytes left, and listed.
+  const f = await analyse(prog(block('RunProgram="setup.cmd"\n'), setPack(lz, 3, Buffer.concat([Buffer.alloc(5), INNER]))).bytes);
+  await readAll(bySource(f, 'sevenz'));
+  const rows = medium(f).filter(x => /goes on past where its data ends/.test(x.what));
+  assert.equal(rows.length, 1, JSON.stringify(plain(f.incomplete)));
+  assert.match(rows[0].why, /1,024 bytes of its packed data, from byte [\d,]+ of the archive, follow where its data ends/);
+});
+
 test('7z SFX: a stream that goes on past its declared size: "Unpacked: yes" says it is said when read, and reading it says it; the program it holds is in the row, not silently claimed', async () => {
   for (const name of ['Deflate, stored blocks', 'LZMA2, chunks', 'LZMA', 'BZip2']) {
     const [id, props, past] = PAST[name];

@@ -62,7 +62,8 @@
 // of the pack its coder did not read, and whether it inflated data past
 // its declared size (Deflate, which stops handing out at that size);
 // null when its coder does not say where it ended (it has not ended, a
-// Deflate stream that does not end where its declared output does, a
+// Deflate stream that does not end where its declared output does, an
+// LZMA stream of no bytes whose five starting bytes do not hold, a
 // caller's own coder). A coder that goes on past its declared size in
 // any other way stops the folder's stream there (LZMA and LZMA2 at
 // rest or at an end marker only; BZip2, Copy and the filters by the
@@ -336,8 +337,17 @@ const SevenZFolder = (() => {
     }
     // LZMA and LZMA2 end at their declared size only at rest (or at an end
     // marker): more data there is their own stop. BZip2 at its stream's
-    // end. What they read, against the pack.
-    else if (reads === 'end') done = () => (clean() && Number.isFinite(s.consumed) ? { left: Math.max(0, size - s.consumed), over: false } : null);
+    // end. What they read, against the pack. An LZMA stream of no bytes
+    // still holds the five bytes its range coder starts with: they are
+    // read and checked here, as 7-Zip does (lzma.js `endEmpty`); when they
+    // do not hold, where it ends is not known.
+    else if (reads === 'end') {
+      done = () => {
+        if (!clean() || !Number.isFinite(s.consumed)) return null;
+        if (typeof s.endEmpty === 'function' && s.endEmpty()) return null;
+        return { left: Math.max(0, size - s.consumed), over: false };
+      };
+    }
     return { size, done, method: name, reads };
   }
 
