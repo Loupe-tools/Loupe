@@ -8,6 +8,12 @@
 // first, so 400 text files listed before a script do not either. Each
 // archive rates as the script does alone. The archives are built here
 // (tests/helpers/zip-damage.js) around examples/windows-scripts/example.vbs.
+//
+// A file left while its scan runs (drilled into several levels down, or
+// hidden behind other workspace views) and come back to ends with the
+// result of an undisturbed scan: its stopped scan kept the copies that
+// waited, or (room for stopped scans set to nothing) let them go and
+// started again.
 // ════════════════════════════════════════════════════════════════════════════
 
 import { test, expect, Page } from '@playwright/test';
@@ -85,4 +91,124 @@ test.describe('contents scan order', () => {
     expect(items.filter((it: any) => it.status === 'done').length).toBe(300);
     await expect(page.locator('#page-container .inner-status')).toContainText('Contents analysed: 300 files');
   });
+
+  // L0 holds L1 holds L2 holds L3, each beside a ZIP of text that takes the
+  // scan a while; the script is in L2, three levels down.
+  const text = (i: number) => Buffer.from(Array.from({ length: 40000 }, (_, j) => 'line ' + i + ' ' + j + ' of the notes').join('\n'));
+  const slow = (n = 4) => zip(Array.from({ length: n }, (_, i) => ['t' + i + '.txt', text(i)]));
+  const nested = () => {
+    const L3 = zip([['z.zip', slow()], ['end.txt', 'end\n']]);
+    const L2 = zip([['z.zip', slow()], ['L3.zip', L3], ['p.vbs', VBS]]);
+    const L1 = zip([['z.zip', slow()], ['L2.zip', L2]]);
+    return zip([['z.zip', slow(12)], ['L1.zip', L1], ['note.txt', 'notes\n']]);
+  };
+  // The root's report node, and the verdicts on its rows and status line.
+  const report = (page: Page) => page.evaluate(() => JSON.stringify({
+    root: (window as any).__loupeTest.dumpReport().root,
+    rows: Array.from(document.querySelectorAll('#page-container .inner-chip, #page-container .inner-status'), e => e.textContent),
+  }));
+  const done = (page: Page) => page.waitForFunction(() => {
+    const a = (window as any).app;
+    return document.getElementById('loading')!.classList.contains('hidden')
+      && a.findings && a.findings.inner && a.findings.inner.state === 'done' && !a._innerScan;
+  }, null, { timeout: 120_000 });
+  // Drop a file and wait for it to show, not for its scan.
+  async function open(page: Page, name: string, bytes: Buffer): Promise<void> {
+    await page.evaluate(async ({ name, b64 }) => {
+      const bin = atob(b64);
+      const u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      const dt = new DataTransfer();
+      dt.items.add(new File([u8], name, { lastModified: 1 }));
+      for (const t of ['dragenter', 'dragover', 'drop']) {
+        window.dispatchEvent(new DragEvent(t, { bubbles: true, cancelable: true, dataTransfer: dt }));
+      }
+      await new Promise(r => setTimeout(r, 0));
+      await (window as any).__loupeTest.waitForIdle();
+    }, { name, b64: bytes.toString('base64') });
+    await shown(page);
+  }
+  const shown = (page: Page) => page.waitForFunction(() => {
+    const a = (window as any).app;
+    return !a._openInnerFileInFlight && document.getElementById('loading')!.classList.contains('hidden');
+  }, null, { timeout: 60_000 });
+  // The room for stopped scans; counts the scans started again.
+  async function watch(page: Page, room: number | null): Promise<void> {
+    await page.evaluate((room) => {
+      const w = window as any;
+      w.__again = 0;
+      const again = w.app._innerScanAgain;
+      w.app._innerScanAgain = function (f: any) { if (f && f.inner && f.inner._restart) w.__again++; return again.call(this, f); };
+      if (room !== null) {
+        const limits = w.InnerScan.limits;
+        w.InnerScan.limits = () => Object.assign(limits(), { stoppedWait: room });
+      }
+    }, room);
+  }
+  // Until the shown file's scan has copies waiting for their level.
+  const waiting = (page: Page) => page.waitForFunction(() => {
+    const i = (window as any).app.findings.inner;
+    return i && i.state !== 'done' && i._wait && i._wait.files > 0;
+  }, null, { timeout: 60_000 });
+  const kept = (page: Page) => page.evaluate(() => {
+    const a = (window as any).app;
+    return (a._innerStopped || []).reduce((n: number, e: any) => n + e.inner._wait.bytes, 0);
+  });
+
+  for (const room of [null, 0]) {
+    const what = room === null ? 'its copies kept' : 'its copies let go, started again';
+    test(`a file drilled into three levels down and come back to ends as undisturbed (${what})`, async ({ page }) => {
+      test.setTimeout(300_000);
+      const bytes = nested();
+      await open(page, 'L0.zip', bytes);
+      await done(page);
+      const ref = await report(page);
+      expect(JSON.parse(ref).root.severity).toBe('critical');
+
+      await gotoBundle(page);
+      await watch(page, room);
+      await open(page, 'L0.zip', bytes);
+      const running: boolean[] = [];
+      for (const name of ['L1.zip', 'L2.zip', 'L3.zip']) {
+        if (name === 'L1.zip') await waiting(page);
+        running.push(await page.evaluate(() => (window as any).app.findings.inner.state !== 'done'));
+        await page.locator(`#page-container [data-arch-open="${name}"]`).first().click();
+        await page.waitForFunction((n) => (window as any).app._fileMeta && (window as any).app._fileMeta.name === n, name);
+        await shown(page);
+        expect(await kept(page)).toBeLessThanOrEqual(room === null ? 64 * 1024 * 1024 : 0);
+      }
+      // Left while its scan ran.
+      expect(running[0]).toBe(true);
+      await page.evaluate(() => (window as any).app._navJumpTo(0));
+      await done(page);
+      expect(await report(page)).toBe(ref);
+      const again = await page.evaluate(() => (window as any).__again);
+      if (room === null) expect(again).toBe(0);
+      else expect(again).toBeGreaterThan(0);
+    });
+  }
+
+  test('a file hidden behind other workspace views and shown again ends as undisturbed', async ({ page }) => {
+    test.setTimeout(300_000);
+    const bytes = nested();
+    await open(page, 'L0.zip', bytes);
+    await done(page);
+    const ref = await report(page);
+
+    await gotoBundle(page);
+    await watch(page, 0);
+    await open(page, 'L0.zip', bytes);
+    await waiting(page);
+    // Two more views: with the one shown at the switch, three hidden views
+    // keep their pages (LoupeWorkspace.MAX_LIVE_VIEWS), L0's included.
+    for (let i = 0; i < 2; i++) await open(page, 'w' + i + '.zip', zip([['z.zip', slow()], ['n.txt', 'n\n']]));
+    expect(await kept(page)).toBe(0);
+    const id = await page.evaluate(() => (window as any).app.workspace.entries.find((e: any) => e.name === 'L0.zip').id);
+    await page.evaluate((id) => (window as any).app._switchWorkspaceEntry(id), id);
+    await done(page);
+    expect(await report(page)).toBe(ref);
+    // Its own scan, started again, not the file analysed anew.
+    expect(await page.evaluate(() => (window as any).__again)).toBeGreaterThan(0);
+  });
 });
+
