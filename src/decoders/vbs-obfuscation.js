@@ -2270,7 +2270,7 @@ const VbsEval = (() => {
   const MAX_LAYER_RECORDS = 64;
 
   class Rewriter {
-    constructor(vm, budget, room) { this.vm = vm; this.b = budget; this.room = room; this.resolved = []; this.depth = 0; }
+    constructor(vm, budget, room) { this.vm = vm; this.b = budget; this.room = room; this.resolved = []; this.depth = 0; this.prog = null; }
 
     // A literal for `v`, while the rewrite has room for it.
     lit(v) {
@@ -2303,6 +2303,12 @@ const VbsEval = (() => {
       if (isObjOf(v, 'part')) {
         const parts = [];
         for (const x of v.p) {
+          // A piece not known is written as the code it came from; one that
+          // came from nowhere in the text (a procedure's argument when it
+          // was visited, arms that disagree), or from another program's
+          // text (code `Execute` ran), leaves the expression as it was
+          // written.
+          if (typeof x !== 'string' && (!x.node || typeof x.node.s !== 'number' || x.node.e <= x.node.s || !this.owns(x.node))) return null;
           const t = typeof x === 'string' ? this.lit(x) : this.text(x.node, src);
           if (t === null) return null;
           parts.push(t);
@@ -2311,7 +2317,7 @@ const VbsEval = (() => {
         const orig = src.slice(n.s, n.e);
         this.b.work(text.length + orig.length);
         if (text.replace(/\s+/g, '') === orig.replace(/\s+/g, '')) return null;
-        for (const x of v.p) if (typeof x === 'string' && x.length >= 3) this.note(x, n);
+        for (const x of v.p) if (typeof x === 'string' && x.length >= 3) this.note(x, n, true);
         return text;
       }
       return null;
@@ -2322,7 +2328,9 @@ const VbsEval = (() => {
     // literals (`"pow" & "ershell"`, `StrReverse("llehs…")`); one that
     // reads variables, against the whole source (a URL glued from a
     // constant host is not news).
-    note(v, n) {
+    // (`piece`: a known piece of a string known in part, not a whole
+    // string: never read as a command line, script-eval.js.)
+    note(v, n, piece) {
       if (this.resolved.length >= RESOLVED_MAX) return;
       const lits = [];
       let pure = true;
@@ -2336,7 +2344,34 @@ const VbsEval = (() => {
       };
       walk(n);
       this.b.work(seen * 8);
-      this.remember(pure ? { v, lits } : v);
+      this.remember(pure ? (piece ? { v, lits, piece } : { v, lits }) : piece ? { v, lits: null, piece } : v);
+    }
+
+    // Is `node` in the program whose text is being written? Its nodes are
+    // listed once, when a string known in part is first written in it.
+    owns(node) {
+      const p = this.prog;
+      if (!p) return false;
+      if (!p.nodes) {
+        const set = new Set();
+        const stack = [p, p.exprRoot];
+        while (stack.length) {
+          const x = stack.pop();
+          if (!x || typeof x !== 'object' || set.has(x)) continue;
+          set.add(x);
+          if (!(set.size & 1023)) this.b.work(4096);
+          for (const c of childrenOf(x)) stack.push(c);
+        }
+        p.nodes = set;
+      }
+      return p.nodes.has(node);
+    }
+
+    // `n` (or `root`, an Eval's expression) of program `p`.
+    progText(p, n) {
+      const was = this.prog;
+      this.prog = p;
+      try { return this.text(n, p.src); } finally { this.prog = was; }
     }
 
     text(n, src) {
@@ -2384,7 +2419,7 @@ const VbsEval = (() => {
       layer.text = layer.code; // while it is being written (a layer that runs itself)
       if (this.room.out + layer.code.length > REWRITE_OUT) return layer.text;
       const p = layer.prog;
-      const t = p.exprRoot ? this.text(p.exprRoot, p.src) : this.text(p, p.src);
+      const t = this.progText(p, p.exprRoot || p);
       this.room.out += t.length;
       layer.text = t;
       return t;
@@ -2429,7 +2464,7 @@ const VbsEval = (() => {
       for (const prog of progs) {
         const rw = new Rewriter(vm, rb, room);
         let text;
-        try { text = rw.text(prog, prog.src); } catch (e) { text = fallback(e, prog.src); }
+        try { text = rw.progText(prog, prog); } catch (e) { text = fallback(e, prog.src); }
         const layers = [];
         let records = 0;
         const conv = (l) => {

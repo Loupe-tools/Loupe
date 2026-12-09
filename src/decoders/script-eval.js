@@ -1111,7 +1111,7 @@ Object.assign(EncodedContentDetector.prototype, {
     for (const r of (cand.resolved || [])) {
       const v = typeof r === 'string' ? r : (r && typeof r.v === 'string' ? r.v : '');
       if (!v || budget <= 0) continue;
-      const lits = (typeof r === 'string') ? null : r.lits;
+      const lits = (typeof r === 'string') ? null : r.lits || null;
       let litLen = 0;
       if (lits) for (const l of lits) litLen += l.length;
       work -= v.length * 2 + litLen;
@@ -1125,7 +1125,7 @@ Object.assign(EncodedContentDetector.prototype, {
       const low = v.toLowerCase();
       if (inSrc(low)) continue;
       const hay = !lits ? src : lits.join('\n').toLowerCase();
-      const kwHere = (typeof r === 'string') ? srcKw : ScriptEval.keywordsIn(hay);
+      const kwHere = !lits ? srcKw : ScriptEval.keywordsIn(hay);
       let novel = false;
       for (const k of ScriptEval.keywordsIn(low)) if (!kwHere.has(k)) { keywords.add(k); novel = true; }
       const chunk = v.length > budget ? v.slice(0, budget) : v;
@@ -1139,14 +1139,14 @@ Object.assign(EncodedContentDetector.prototype, {
         if (!i || !i.url || hasUnresolvedSentinel(i.url)) continue;
         // A path glued from a folder variable and a name is what scripts
         // do; a path only counts when literals and functions alone hid it.
-        if (typeof r === 'string' && i.type !== IOC.URL && i.type !== IOC.IP && i.type !== IOC.UNC_PATH && i.type !== IOC.EMAIL) continue;
+        if (!lits && i.type !== IOC.URL && i.type !== IOC.IP && i.type !== IOC.UNC_PATH && i.type !== IOC.EMAIL) continue;
         if (work < 0) break;
         const core = ScriptEval.iocCore(i.url);
         if ((lits ? hay.includes(core) : inSrc(core)) || inSrc(i.url.toLowerCase())) continue;
         novel = true;
         if (!seenIoc.has(i.type + '\u0000' + i.url)) { seenIoc.add(i.type + '\u0000' + i.url); iocs.push(i); }
       }
-      if ((novel || typeof r !== 'string') && textLen + v.length <= ScriptEval.NOVEL_TEXT) { texts.push(v); textLen += v.length + 1; }
+      if ((novel || lits) && textLen + v.length <= ScriptEval.NOVEL_TEXT) { texts.push(v); textLen += v.length + 1; }
     }
     return { keywords: Array.from(keywords), iocs, text: texts.join('\n') };
   },
@@ -1159,6 +1159,9 @@ Object.assign(EncodedContentDetector.prototype, {
     const out = [];
     let seen = 0;
     for (const r of (cand.resolved || [])) {
+      // (A known piece of a string known in part is not a command line:
+      // what is not known may be anything, its closing quote too.)
+      if (r && r.piece) continue;
       const v = typeof r === 'string' ? r : (r && typeof r.v === 'string' ? r.v : '');
       if (!v || v.length > 65536 || ++seen > 4096) continue;
       if (!/\b(?:powershell|pwsh|cmd)(?:\.exe)?\b/i.test(v)) continue;

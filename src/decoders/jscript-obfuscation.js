@@ -5222,7 +5222,7 @@ const JsEval = (() => {
   const RESOLVED_CHARS = 4 * 1024 * 1024;
 
   class Rewriter {
-    constructor(budget, room) { this.b = budget; this.room = room; this.resolved = []; this.depth = 0; this.keys = 0; }
+    constructor(budget, room) { this.b = budget; this.room = room; this.resolved = []; this.depth = 0; this.keys = 0; this.prog = null; }
 
     // A literal for `v`, while the rewrite has room for it.
     lit(v) {
@@ -5274,7 +5274,10 @@ const JsEval = (() => {
           // A piece not known is written as the code it came from; one that
           // came from nowhere in the text (a loop cut short, arms that
           // disagree) leaves the expression as it was written.
-          if (typeof x !== 'string' && (!x.node || typeof x.node.s !== 'number' || x.node.e <= x.node.s)) return null;
+          // So does one whose code is in another program's text (a layer
+          // that `eval` ran, a function it defined): its offsets are not
+          // this text's.
+          if (typeof x !== 'string' && (!x.node || typeof x.node.s !== 'number' || x.node.e <= x.node.s || !this.owns(x.node))) return null;
           let t = typeof x === 'string' ? this.lit(x) : this.text(x.node, src);
           if (t === null) return null;
           if (typeof x !== 'string' && !PRIMARY.has(x.node.k)) t = '(' + t + ')';
@@ -5283,7 +5286,7 @@ const JsEval = (() => {
         const text = parts.join(' + ');
         this.b.work(text.length + (n.e - n.s));
         if (text.replace(/\s+/g, '') === src.slice(n.s, n.e).replace(/\s+/g, '')) return null;
-        for (const x of v.p) if (typeof x === 'string' && x.length >= 3) this.note(x, n, src);
+        for (const x of v.p) if (typeof x === 'string' && x.length >= 3) this.note(x, n, src, true);
         return '(' + text + ')';
       }
       return null;
@@ -5292,7 +5295,9 @@ const JsEval = (() => {
     // As vbs-obfuscation.js: an expression of literals and functions only
     // is new against its literals as written (escapes and all), one that
     // reads variables against the whole source.
-    note(v, n, src) {
+    // (`piece`: a known piece of a string known in part, not a whole
+    // string: never read as a command line, script-eval.js.)
+    note(v, n, src, piece) {
       if (this.resolved.length >= RESOLVED_MAX) return;
       const lits = [];
       let pure = true, seen = 0;
@@ -5305,11 +5310,36 @@ const JsEval = (() => {
       };
       walk(n);
       this.b.work(seen * 8);
-      this.remember(pure ? { v, lits } : v);
+      this.remember(pure ? (piece ? { v, lits, piece } : { v, lits }) : piece ? { v, lits: null, piece } : v);
+    }
+
+    // Is `node` in the program whose text is being written? Its nodes are
+    // listed once, when a string known in part is first written in it.
+    owns(node) {
+      const p = this.prog;
+      if (!p) return false;
+      if (!p.nodes) {
+        const set = new Set();
+        const stack = [p];
+        while (stack.length) {
+          const x = stack.pop();
+          if (!x || typeof x !== 'object' || set.has(x)) continue;
+          set.add(x);
+          if (!(set.size & 1023)) this.b.work(4096);
+          for (const c of childrenOf(x)) stack.push(c);
+        }
+        p.nodes = set;
+      }
+      return p.nodes.has(node);
     }
 
     text(n, src) {
       if (!n || typeof n.s !== 'number') return '';
+      if (n.k === 'prog' && n !== this.prog) {
+        const was = this.prog;
+        this.prog = n;
+        try { return this.text(n, src); } finally { this.prog = was; }
+      }
       if (++this.depth > 400) { this.depth--; return src.slice(n.s, n.e); }
       try {
         this.b.tick(1);
