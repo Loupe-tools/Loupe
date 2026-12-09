@@ -42,7 +42,7 @@ How much the row weighs depends on the cause.
 - A 7z method Loupe does not unpack, or a 7z folder over the folder limits below.
 - A RAR 5 cap on blocks or files.
 - An NSIS cap, clock or budget that stops its header, its script or its files.
-- Data in an NSIS solid stream that no instruction of its script reads.
+- Data in an NSIS solid stream that no instruction of its script reads, or a whole stream no listed file is read from (by its packed size).
 
 Either way, the verdict, the Summary and the report list what was not read.
 
@@ -121,6 +121,7 @@ An NSIS installer keeps its script and strings in a compressed header block, and
 - The uninstaller's icon data is read as it comes; only the uninstaller itself is kept.
 - Nothing is decoded before a file is asked for. Bytes past a stream's end are flagged when the file read from it is read.
 - A solid stream's end is read with its last file, at most `INNER_MAX_FILE_BYTES` more. Data no instruction reads is noted as the stream passes it.
+- A solid stream no listed file is read from is not unpacked: its bytes are listed and rated like any other bytes past the program.
 - The script as a file inside is at most `INNER_TEXT_BYTES`, what the contents scan analyses of a text. Its last line says where it was cut.
 - A file is decoded only when the contents scan reaches it or you open it, under the decode budget, the archive budget and the scan's time limits.
 - A solid installer is one stream: it is decoded once, front to back, in the order its files lie.

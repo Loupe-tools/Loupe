@@ -74,11 +74,12 @@
 // is a guess, and a medium row that the analysis rests on one. Nothing is taken from 7-Zip's NSIS reader (LGPL): 7-Zip is
 // the oracle for results only.
 //
-// A file's folder is $OUTDIR only as far as it is known: where every path
-// to the file gives it the same value (`outFlow`: a walk of the script's
-// control flow; a jump or a call through a variable is followed only where
-// every path gives the variable the same number, read as the stub reads
-// it); elsewhere the file is listed under $OUTDIR, no folder claimed.
+// A file's folder is the script's, not a run's: the last SetOutPath (or
+// StrCpy of $OUTDIR) that stands before its File in the script's order,
+// as makensis writes them (and 7-Zip lists them). Nothing follows jumps or
+// calls; where a script jumps, a file can be written elsewhere than listed,
+// and the facts, the wrapper and the listing's head say so (FOLDERS) for
+// every installer.
 //
 // Bounds (hostile input is the normal case):
 //   • The header block decodes to at most NSIS_HEADER_BYTES under a clock
@@ -313,7 +314,10 @@ const NsisInstaller = (() => {
         const r = readSome(s, hlen);
         if (r.error && (r.error.code === 'budget' || r.error.code === 'time')) return { error: 'the header block was not decoded: ' + r.error.message, limit: true };
         const model = r.out.length === hlen ? accept(r.out) : null;
-        if (model) return { model, solid: true, method: m, dataPos: 4 + hlen, read: [fh, streamEnd], streamEnd, payloadEnd };
+        // Whether the stream holds anything after the header (one read
+        // more): a stream no file is read from is claimed only if it ends
+        // with its header.
+        if (model) return { model, solid: true, method: m, dataPos: 4 + hlen, read: [fh, streamEnd], streamEnd, payloadEnd, after: probeEnd(s, streamEnd - start) };
         tried.push(METHOD_LABEL[m] + ' (solid): ' + (r.out.length === hlen ? 'its tables do not read' : r.error ? r.error.message : fmt(r.out.length) + ' bytes, not ' + fmt(hlen)));
       }
     }
@@ -467,7 +471,7 @@ const NsisInstaller = (() => {
       return put(c);
     };
     // `sub`: values of variables to put in (the files walk's $OUTDIR and
-    // $_OUTDIR, where they are known).
+    // $_OUTDIR, as the script last set them).
     function walk(ptr, display, depth, sub) {
       if (ptr < 0) {
         const id = -(ptr + 1);
@@ -537,50 +541,7 @@ const NsisInstaller = (() => {
       const c = at(p);
       return isCode(c) && c !== SKIP;
     };
-    // The number the stub reads from the string (util.c strtoiptr, as
-    // myatoi): a sign, then decimal, octal after a 0, or hex after 0x,
-    // read to the first character that is not a digit of its base, kept
-    // to 32 bits. null where the string is not known before that point (a
-    // variable, a folder or a language string comes first; a string
-    // outside the table; digits past what the stub's buffer holds).
-    const NUM_CHARS = 1000;
-    function number(ptr) {
-      const p = ptr | 0;
-      if (p < 0 || p >= nChars) return null;
-      let i = p;
-      // The next character as the stub sees it, -1 at its NUL, or null
-      // where it is not known (a value the stub puts in; past the table).
-      const next = () => {
-        if (i - p > NUM_CHARS || i >= nChars) return null;
-        const c = at(i++);
-        if (!c) return -1;
-        if (!isCode(c)) return c;
-        if (c !== SKIP || i >= nChars) return null;
-        return at(i++);
-      };
-      let c = next();
-      let sign = 1, base = 10, top = 0x39;
-      if (c === 0x2D) { sign = -1; c = next(); }
-      if (c === 0x30) {
-        c = next();
-        if (c !== null && c >= 0x30 && c <= 0x37) { base = 8; top = 0x37; }
-        if (c !== null && (c & ~0x20) === 0x58) { base = 16; c = next(); }
-      }
-      let v = 0;
-      for (;;) {
-        if (c === null) return null;
-        let d;
-        if (c >= 0x30 && c <= top) d = c - 0x30;
-        else if (base === 16 && (c & ~0x20) >= 0x41 && (c & ~0x20) <= 0x46) d = (c & 7) + 9;
-        else break;
-        v = (Math.imul(v, base) + d) >>> 0;
-        c = next();
-      }
-      return (sign * v) | 0;
-    }
-    // Whether the string is empty (its first character a NUL).
-    const empty = (ptr) => { const p = ptr | 0; return p >= 0 && p < nChars && !at(p); };
-    return { resolve, lead, number, empty, nChars, langPtr };
+    return { resolve, lead, nChars, langPtr };
   }
 
   // A guess, where the stub does not say: whether an ANSI table's codes
@@ -708,276 +669,23 @@ const NsisInstaller = (() => {
     return parts.length ? parts.join('/') : 'file';
   }
 
-  // ── Control flow ───────────────────────────────────────────────────────
-  // Where an instruction's jumps go: its argument (e[k]) holds an address
-  // plus one (0: the next instruction; below 0: the address a variable
-  // holds). exec.c: Goto (Nop) p0, Call p0, IfFileExists p1 p2, IfFlag p0
-  // p1, MessageBox p3 p5, StrCmp p2 p3, IntCmp p2 p3 p4, IsWindow p1 p2.
-  const JUMPS = Object.freeze({ 2: [1], 5: [1], 12: [2, 3], 14: [1, 2], 22: [4, 6], 26: [3, 4], 28: [3, 4, 5], 34: [2, 3] });
-  // The variables an instruction writes (e[k] holds the index), as exec.c
-  // writes var0 / var1; by name for those numbered after WriteUninstaller.
-  const WRITES = Object.freeze({
-    15: [1], 17: [2], 18: [1], 19: [1], 24: [1], 25: [1], 27: [1], 29: [1], 30: [1], 32: [1], 33: [1], 35: [1], 37: [1],
-    38: [1], 41: [2], 42: [1, 2], 43: [1, 2], 49: [1], 52: [1], 53: [1], 55: [1], 57: [2], 58: [2], 60: [1], 61: [1, 2],
-  });
-  const WRITES_AFTER = Object.freeze({ SectionSet: [2], InstTypeSet: [2], GetOSInfo: [2], FileReadUTF16LE: [2] });
-  const OUTDIR = 22, _OUTDIR = 31;
-  // The variables the instruction (which `w`, its arguments by `arg(k)`,
-  // k 1..6) writes: SetOutPath $OUTDIR, Pop its variable (Push and Exch
-  // none), the rest as WRITES says.
-  function written(w, arg, m) {
-    if (w === 11) return arg(2) ? [OUTDIR] : [];
-    if (w === 31) return arg(2) && !arg(3) ? [arg(1)] : [];
-    const k = w < OPS.length ? WRITES[w] : WRITES_AFTER[opName(w, m)];
-    return k ? k.map(j => arg(j)) : [];
-  }
-  // A plug-in call: code Loupe does not run, which may set any variable.
-  const isPlugin = (w, arg) => w === 44 && arg(3) === 0;
-  // Values of $OUTDIR kept (each a resolved path), in characters.
-  const OUT_CHARS = 2 * 1024 * 1024;
-  // Variables jumps and calls go through whose numbers the walk keeps (more:
-  // no folder is known), and the numbers it keeps in all (one a variable an
-  // instruction).
-  const JUMP_VARS = 8;
-  const JUMP_CELLS = 1 << 22;
-
-  // What $OUTDIR and $_OUTDIR hold before each instruction, as far as it is
-  // known: a forward walk of the script's control flow, each instruction's
-  // state the meet of what reaches it along every path (a value where every
-  // path gives the same one, else not known). A section or a function
-  // starts with nothing known (sections are chosen at run time; a function
-  // is called from anywhere), and so does code no path of these reaches
-  // after a Return (a function only a plug-in calls back). SetOutPath and
-  // StrCpy set them; any other write, a plug-in call, or a call to a
-  // function that may write them (its code, to the next start, writes one,
-  // calls a plug-in, jumps out or through a variable, or calls one that
-  // may) forgets them.
-  // A jump or a call to the address a variable holds (makensis writes
-  // GetLabelAddress and GetFunctionAddress as a StrCpy of the number, then
-  // Goto $0 or Call $0) goes where that number says, read as the stub reads
-  // it (S.number), only where every path to it gives the variable the same
-  // number: the walk keeps the numbers of those variables as it keeps
-  // $OUTDIR (a StrCpy of a number sets one; any other write, a plug-in call
-  // or a call that may write it forgets it). Where a path does not, the
-  // jump can land anywhere, and no folder is known (null). Linear: an
-  // instruction's state changes at most once a value it holds, plus once
-  // when it is first reached. Returns (i) → a Map of the known ones, or
-  // null.
-  function outFlow(m, S, late) {
-    const h = m.h;
-    const eOff = m.blocks[NB.ENTRIES].off, nEnt = Math.max(0, m.blocks[NB.ENTRIES].num);
-    const op = (i) => i32(h, eOff + 28 * i);
-    const argOf = (i) => (k) => i32(h, eOff + 28 * i + 4 * k);
-    // The variables jumps and calls go through: jump variable j is bit
-    // 1 + j of a mask, bit 0 $OUTDIR and $_OUTDIR.
-    const jv = new Map();
-    for (let i = 0; i < nEnt; i++) {
-      if ((i & 4095) === 0 && late()) throw LATE;
-      const js = JUMPS[op(i)];
-      if (!js) continue;
-      for (const k of js) {
-        const t = i32(h, eOff + 28 * i + 4 * k);
-        if (t >= 0 || jv.has(-t - 1)) continue;
-        if (jv.size >= JUMP_VARS) return null;
-        jv.set(-t - 1, jv.size);
-      }
-    }
-    const nV = jv.size;
-    if (nV * nEnt > JUMP_CELLS) return null;
-    const ALL = (2 << nV) - 1;
-    const maskOf = (vars) => {
-      let r = 0;
-      for (const x of vars) {
-        if (x === OUTDIR || x === _OUTDIR) r |= 1;
-        if (jv.has(x)) r |= 2 << jv.get(x);
-      }
-      return r;
-    };
-    // Where sections and functions start.
-    const start = new Uint8Array(nEnt);
-    const mark = (t) => { if (t >= 0 && t < nEnt) start[t] = 1; };
-    const sb = m.blocks[NB.SECTIONS];
-    for (let k = 0; k < sb.num; k++) {
-      if ((k & 4095) === 0 && late()) throw LATE;
-      mark(i32(h, sb.off + k * m.secSize + 12));
-    }
-    if (m.std) { const base = (m.wide ? 4 + 96 : 4 + 64) + 40; for (let k = 0; k < 10; k++) mark(i32(h, base + 4 * k)); }
-    const pb = m.blocks[NB.PAGES];
-    for (let k = 0; k < pb.num; k++) {
-      if ((k & 4095) === 0 && late()) throw LATE;
-      for (const o of [8, 12, 16]) mark(i32(h, pb.off + 64 * k + o));
-    }
-    for (let i = 0; i < nEnt; i++) {
-      if ((i & 4095) === 0 && late()) throw LATE;
-      const t = i32(h, eOff + 28 * i + 4);
-      if (op(i) === 5 && t > 0) mark(t - 1);
-    }
-    // Each start's range (to the next start), and what the function there
-    // may write (a mask).
-    const from = new Int32Array(nEnt);
-    let cur = -1;
-    for (let i = 0; i < nEnt; i++) { if (start[i]) cur = i; from[i] = cur; }
-    const dirty = new Int32Array(nEnt);
-    const calls = [];          // [callee start, caller start] pairs
-    for (let i = 0; i < nEnt; i++) {
-      if ((i & 4095) === 0 && late()) throw LATE;
-      const w = op(i), arg = argOf(i), f = from[i];
-      if (f < 0) continue;
-      // Code that runs on into the next start (a label a Call names in
-      // the middle of a function): what runs there is this one's too.
-      if (i + 1 < nEnt && start[i + 1] && !(w === 1 || w === 3 || w === 4 || w === 47 || (w === 2 && arg(1) !== 0))) calls.push(i + 1, f);
-      if (isPlugin(w, arg)) { dirty[f] = ALL; continue; }
-      dirty[f] |= maskOf(written(w, arg, m));
-      const js = JUMPS[w];
-      if (!js) continue;
-      if (w === 5) {
-        const t = arg(1);
-        if (t > 0 && t - 1 < nEnt) calls.push(t - 1, f);
-        else dirty[f] = ALL;
-        continue;
-      }
-      for (const k of js) {
-        const t = arg(k);
-        // Through a variable: anywhere; past the script: nowhere.
-        if (t < 0 || (t > 0 && t - 1 < nEnt && from[t - 1] !== f)) dirty[f] = ALL;
-      }
-    }
-    // A caller of one that may write may write it too.
-    const nCalls = calls.length >> 1;
-    const head = new Int32Array(nEnt).fill(-1), next = new Int32Array(nCalls);
-    for (let c = 0; c < nCalls; c++) { const g = calls[2 * c]; next[c] = head[g]; head[g] = c; }
-    const work = [];
-    for (let i = 0; i < nEnt; i++) if (dirty[i]) work.push(i);
-    let pops = 0;
-    while (work.length) {
-      if ((++pops & 4095) === 0 && late()) throw LATE;
-      const g = work.pop();
-      for (let c = head[g]; c >= 0; c = next[c]) {
-        const f = calls[2 * c + 1], d = dirty[f] | dirty[g];
-        if (d !== dirty[f]) { dirty[f] = d; work.push(f); }
-      }
-    }
-    // The walk. A, B: $OUTDIR's and $_OUTDIR's value (-2: not reached; -1:
-    // not known; else a value's index); K: the jump variables known (a
-    // mask), J their numbers.
-    const vals = [], ids = new Map();
-    let held = 0;
-    const intern = (v) => {
-      if (ids.has(v)) return ids.get(v);
-      if (held + v.length > OUT_CHARS) return -1;
-      held += v.length;
-      ids.set(v, vals.length);
-      vals.push(v);
-      return vals.length - 1;
-    };
-    const A = new Int32Array(nEnt).fill(-2), B = new Int32Array(nEnt).fill(-2);
-    const K = new Int32Array(nEnt), J = new Int32Array(nV * nEnt), cv = new Int32Array(Math.max(1, nV));
-    const inQ = new Uint8Array(nEnt), Q = new Int32Array(Math.max(1, nEnt));
-    let qh = 0, qt = 0, qn = 0;
-    // What reaches t: $OUTDIR a, $_OUTDIR b, the jump variables known k
-    // with their numbers in cv.
-    const meet = (t, a, b, k) => {
-      if (!(t >= 0 && t < nEnt)) return;
-      const o = t * nV;
-      if (A[t] === -2) {
-        A[t] = a; B[t] = b; K[t] = k;
-        for (let j = 0; j < nV; j++) J[o + j] = cv[j];
-      } else {
-        const na = A[t] === a ? a : -1, nb = B[t] === b ? b : -1;
-        let nk = K[t] & k;
-        for (let j = 0; j < nV; j++) if ((nk & (2 << j)) && J[o + j] !== cv[j]) nk &= ~(2 << j);
-        if (na === A[t] && nb === B[t] && nk === K[t]) return;
-        A[t] = na; B[t] = nb; K[t] = nk;
-      }
-      if (!inQ[t]) { inQ[t] = 1; Q[qt] = t; qt = (qt + 1) % Q.length; qn++; }
-    };
-    const known = (a, b) => {
-      const s0 = new Map();
-      if (a >= 0) s0.set(OUTDIR, vals[a]);
-      if (b >= 0) s0.set(_OUTDIR, vals[b]);
-      return s0;
-    };
-    // The number jump variable x holds before the instruction (k, cv), or
-    // null where a path gives it another or none.
-    const num = (x, k) => { const j = jv.get(x); return (k & (2 << j)) ? cv[j] : null; };
-    // Runs the walk to its end; false where a jump goes through a variable
-    // whose number is not known.
-    const run = () => {
-      while (qn) {
-        if ((++pops & 4095) === 0 && late()) throw LATE;
-        const i = Q[qh]; qh = (qh + 1) % Q.length; qn--; inQ[i] = 0;
-        let a = A[i], b = B[i], k = K[i];
-        for (let j = 0; j < nV; j++) cv[j] = J[i * nV + j];
-        const w = op(i), arg = argOf(i);
-        if (isPlugin(w, arg)) { meet(i + 1, -1, -1, 0); continue; }
-        if (w === 11 && arg(2)) a = intern(S.resolve(arg(1), false, known(a, b), PATH_CHARS));
-        else if (w === 25 && (arg(1) === OUTDIR || arg(1) === _OUTDIR)) {
-          const v = !arg(3) && !arg(4) ? intern(S.resolve(arg(2), false, known(a, b), PATH_CHARS)) : -1;
-          if (arg(1) === OUTDIR) a = v; else b = v;
-        }
-        for (const x of written(w, arg, m)) {
-          if (!(w === 11 || w === 25)) { if (x === OUTDIR) a = -1; if (x === _OUTDIR) b = -1; }
-          if (!jv.has(x)) continue;
-          const j = jv.get(x);
-          // A StrCpy of the whole string (its length empty, its start 0).
-          const n = w === 25 && S.empty(arg(3)) && S.number(arg(4)) === 0 ? S.number(arg(2)) : null;
-          if (n === null) k &= ~(2 << j);
-          else { k |= 2 << j; cv[j] = n; }
-        }
-        // Where control goes next.
-        if (w === 1 || w === 3 || w === 4 || w === 47) continue;
-        if (w === 5) {
-          const t = arg(1);
-          if (t < 0) {
-            const n = num(-t - 1, k);
-            if (n === null) return false;
-            // The stub calls address n - 1: none below 0 (nothing runs);
-            // the code there starts as a function does.
-            if (n - 1 < 0) { meet(i + 1, a, b, k); continue; }
-            meet(n - 1, -1, -1, 0);
-            meet(i + 1, -1, -1, 0);
-            continue;
-          }
-          const d = t > 0 && t - 1 < nEnt ? dirty[t - 1] : ALL;
-          if (d & 1) { a = -1; b = -1; }
-          meet(i + 1, a, b, k & ~d);
-          continue;
-        }
-        const js = JUMPS[w];
-        if (js) {
-          for (const kk of js) {
-            const t = arg(kk);
-            if (t > 0) meet(t - 1, a, b, k);
-            else if (t < 0) {
-              const n = num(-t - 1, k);
-              if (n === null) return false;
-              // 0: the next instruction; below: none (the stub's run of
-              // code ends there); past the script: none.
-              meet(n === 0 ? i + 1 : n - 1, a, b, k);
-            }
-          }
-          // A Goto does not go on.
-          if (w === 2 && arg(1) !== 0) continue;
-        }
-        meet(i + 1, a, b, k);
-      }
-      return true;
-    };
-    for (let i = 0; i < nEnt; i++) if (start[i]) meet(i, -1, -1, 0);
-    if (!run()) return null;
-    // Code after a Return that no path reached: a function only a plug-in
-    // calls back, or none.
-    for (let i = 0; i < nEnt; i++) if (A[i] === -2 && (i === 0 || op(i - 1) === 1)) meet(i, -1, -1, 0);
-    if (!run()) return null;
-    return (i) => (i >= 0 && i < nEnt ? known(A[i], B[i]) : new Map());
-  }
-
   // ── The script walk ────────────────────────────────────────────────────
+  // $OUTDIR and $_OUTDIR (where makensis keeps $OUTDIR while `File /r`
+  // descends), by their indexes among the variables.
+  const OUTDIR = 22, _OUTDIR = 31;
+  // What the listing says of the folders, once, for every installer: a
+  // file's folder is the script's, in its order, not a run's.
+  const FOLDERS = 'each file is listed under the folder its script sets before it, in the script\'s order; where the script jumps, a file can be written to another folder';
+
   // One pass over the entries for the files it writes (File,
-  // WriteUninstaller, binary registry data), under the files' clock. A
-  // file's folder is $OUTDIR as far as it is known (`outFlow`); where it is
-  // not, the file is listed under "$OUTDIR". Names are kept to
-  // PATH_CHARS, NAME_CHARS in all; at most `keepMax` files.
+  // WriteUninstaller, binary registry data), under the files' clock, in the
+  // script's order: a file's folder is the last SetOutPath (or StrCpy of
+  // $OUTDIR or $_OUTDIR) that stands before its File, as makensis writes
+  // them; none before it: "$OUTDIR". A StrCpy of part of a string (a
+  // length or a start, as makensis writes one: a string pointer that is
+  // not 0) leaves the folder "$OUTDIR". Nothing is followed: no jump, no
+  // call, no section's or function's start. Names are kept to PATH_CHARS,
+  // NAME_CHARS in all; at most `keepMax` files.
   function walkScript(m, S, deadline, keepMax) {
     const h = m.h;
     const eOff = m.blocks[NB.ENTRIES].off, nEnt = m.blocks[NB.ENTRIES].num;
@@ -1001,25 +709,28 @@ const NsisInstaller = (() => {
       seen.add(k);
       files.push(f);
     };
+    // The values $OUTDIR and $_OUTDIR were last set to (each a resolved
+    // path, PATH_CHARS at most), put in where a string names them.
+    const sub = new Map();
     let i = 0;
     const timedOut = () => stops.push('the script was walked for the files it writes only to instruction ' + fmt(i) + ' of ' + fmt(nEnt) + ' (out of time)');
-    const none = new Map();
     try {
-      const at = outFlow(m, S, late) || (() => none);
       for (; i < nEnt; i++) {
         if ((i & 63) === 0 && late()) { timedOut(); break; }
         const e = ent(i);
         const w = e[0];
-        if (w === 20) {
-          const known = at(i);
+        if (w === 11 && e[2]) sub.set(OUTDIR, S.resolve(e[1], false, sub, PATH_CHARS));
+        else if (w === 25 && (e[1] === OUTDIR || e[1] === _OUTDIR)) {
+          if (!e[3] && !e[4]) sub.set(e[1], S.resolve(e[2], false, sub, PATH_CHARS));
+          else sub.delete(e[1]);
+        } else if (w === 20) {
           const name = S.resolve(e[2], false, null, PATH_CHARS);
-          const full = absolute(name, S.lead(e[2])) ? S.resolve(e[2], false, known, PATH_CHARS)
-            : flat(trimSlashes(known.has(OUTDIR) ? known.get(OUTDIR) : '$OUTDIR') + '\\' + name);
+          const full = absolute(name, S.lead(e[2])) ? S.resolve(e[2], false, sub, PATH_CHARS)
+            : flat(trimSlashes(sub.has(OUTDIR) ? sub.get(OUTDIR) : '$OUTDIR') + '\\' + name);
           add({ kind: 'file', entry: i, name: full, data: e[3] >>> 0 });
         } else if (w === 62) {
-          const known = at(i);
-          const name = S.resolve(e[1], false, known, PATH_CHARS);
-          const full = absolute(name, S.lead(e[1])) ? name : S.resolve(e[4], false, known, PATH_CHARS);
+          const name = S.resolve(e[1], false, sub, PATH_CHARS);
+          const full = absolute(name, S.lead(e[1])) ? name : S.resolve(e[4], false, sub, PATH_CHARS);
           add({ kind: 'uninstaller', entry: i, name: full, data: e[2] >>> 0, icon: e[3] });
         } else if (w === 51 && e[5] === 3) {
           add({ kind: 'regbin', entry: i, name: flat('[registry data]\\' + rootName(e[1]) + '\\' + S.resolve(e[2], false, null, PATH_CHARS) + '\\' + S.resolve(e[3], false, null, PATH_CHARS)), data: e[4] >>> 0 });
@@ -1113,6 +824,7 @@ const NsisInstaller = (() => {
     add('; ' + (m.unicode ? 'Unicode' : 'ANSI') + ' strings' + (m.target64 ? ', 64-bit target' : '') + '; ' + fmt(pb.num) + ' pages, ' + fmt(sb.num) + ' sections, ' + fmt(nFn) + ' functions, ' + fmt(nEnt) + ' instructions');
     add('; Strings read as ' + (m.unicode ? 'Unicode' : 'ANSI') + ' with NSIS ' + m.codes + '\'s codes: ' + (stub && stub.unicode !== null && stub.codes !== null ? 'as its stub is built (its imports)' : 'a guess from the data where its stub does not say'));
     add('; Strings are shown resolved: $NAME a variable or folder, $$ a literal "$"; user variables are $var_N (their names are not kept)');
+    add('; Files inside: ' + FOLDERS);
     let inFn = false;
     let i = 0;
     try {
@@ -1786,7 +1498,7 @@ const NsisInstaller = (() => {
       offset: fh, size: total, flags, uninstaller: !!(flags & 1), silent: !!(flags & 2), crc: !(flags & 4) || !!(flags & 8),
       headerSize: hlen, method: null, solid: null, version: null, unicode: null, target64: null, log: false,
       counts: null, languages: [], language: null, installDir: null, files: 0, listed: 0, uninstallers: 0, calls: {},
-      stops: [], notRead: [], inArchive: null,
+      stops: [], notRead: [], inArchive: null, folders: FOLDERS,
     };
     const claim = (s, e, label) => { const a = Math.max(0, s), b = Math.min(bytes.length, e); if (b > a) out.claims.push({ start: a, end: b, label }); };
     const P = L();
@@ -2073,6 +1785,23 @@ const NsisInstaller = (() => {
     // place): left to the program's listing, and the wrapper says it was
     // unpacked only in part.
     else {
+      // A solid stream no listed file is read from (a script that names
+      // none) is not claimed, as the 7z reader leaves a pack no file is
+      // read from: it is left to the program's listing, said by its
+      // packed size, unless it ends with its header (then what follows
+      // its end is left and said, as a header block's is).
+      if (m.solid && named.size === 0) {
+        const e = ld.after || {};
+        const k = out.claims.findIndex(x => x.start === m.start && x.end === ld.streamEnd);
+        if (k >= 0) out.claims.splice(k, 1);
+        if (!e.more && !e.why && e.end !== null && e.end !== undefined) {
+          claim(m.start, m.start + e.end, 'the NSIS installer\'s solid stream');
+          if (m.start + e.end < ld.streamEnd) out.incomplete.push({ what: SAID.slack[0], why: 'the NSIS installer\'s solid stream holds ' + fmt(ld.streamEnd - m.start - e.end) + ' bytes after the end of its compressed stream, before where the firstheader puts the end of the data', severity: SAID.slack[1] });
+        } else {
+          info.noFileStream = ld.streamEnd - m.start;
+          out.incomplete.push({ what: SAID.unread[0], why: 'its solid stream (' + fmt(info.noFileStream) + ' bytes packed) holds data after its header that no file it lists is read from: not decoded, left to the program\'s listing', severity: SAID.unread[1] });
+        }
+      }
       info.unread = unreadIn(out.claims, fh, Math.min(bytes.length, fh + total));
       let last = -1;
       for (const o of named) if (o > last) last = o;
@@ -2120,20 +1849,21 @@ const NsisInstaller = (() => {
     const rows = Array.isArray(rows0) ? rows0.filter(r => r !== GUESS_ROW) : rows0;
     const left = [];
     for (const s of info.stops || []) left.push(s);
-    if (info.unread > 0) left.push(fmt(info.unread) + ' byte' + (info.unread === 1 ? '' : 's') + ' inside its payload that no decoder reads (between or around its data blocks, past where a stream ends, around a 7z archive read in place) are not unpacked: they are left to the program\'s listing');
+    if (info.noFileStream > 0) left.push('its solid stream (' + fmt(info.noFileStream) + ' bytes packed) holds data after its header that no file it lists is read from: it is not unpacked, and is left to the program\'s listing');
+    if (info.unread > 0 && !(info.noFileStream > 0)) left.push(fmt(info.unread) + ' byte' + (info.unread === 1 ? '' : 's') + ' inside its payload that no decoder reads (between or around its data blocks, past where a stream ends, around a 7z archive read in place) are not unpacked: they are left to the program\'s listing');
     const what = info.listed === 0 ? 'its script names no file' : (info.listed === 1 ? 'the one file its script names is a file inside it' : 'the ' + fmt(info.listed) + ' files its script names are files inside it');
     const z = info.inArchive ? '; the 7z archive ' + info.inArchive.path + ' in it is read in place: its ' + fmt(info.inArchive.listed) + ' files are files inside it' : '';
     if (!left.length && Array.isArray(rows) && rows.length) left.push('its reader says: ' + rows.slice(0, 3).join('; ') + (rows.length > 3 ? '; and ' + fmt(rows.length - 3) + ' more' : ''));
     const guess = Array.isArray(info.guess) && info.guess.length ? '; its strings are read as ' + (info.unicode ? 'Unicode' : 'ANSI') + ' with ' + info.version + '\'s codes by a guess from the data (' + info.guess.join(' and ') + '): its stub does not say' : '';
     const sf = info.scriptFile;
     const script = sf ? ' (its first ' + fmt(sf.bytes) + ' of ' + fmt(sf.of) + ' bytes, what the contents scan analyses of a text file)' : '';
-    const base = 'read by the NSIS installer reader (' + info.version + ', ' + (info.unicode ? 'Unicode' : 'ANSI') + ', ' + info.method + (info.solid ? ', solid' : '') + '): ' + what + z + '; its script is a file inside it' + script + ' and its facts' + guess;
+    const base = 'read by the NSIS installer reader (' + info.version + ', ' + (info.unicode ? 'Unicode' : 'ANSI') + ', ' + info.method + (info.solid ? ', solid' : '') + '): ' + what + z + '; ' + FOLDERS + '; its script is a file inside it' + script + ' and its facts' + guess;
     if (left.length) return { unpacked: 'partly', why: base + '; ' + left.join('; ') };
     // What a 'yes' knows when it is written: what a compressed stream
     // holds past the files read from it is found as the contents scan
     // reads them (a solid stream's end with its last file).
     const later = [];
-    if (info.method && info.method !== 'stored') later.push(info.solid
+    if (info.method && info.method !== 'stored' && info.listed > 0) later.push(info.solid
       ? 'data in its solid stream that no instruction reads, or a stream that does not end where the firstheader says, is said when the contents scan reads it to its end'
       : 'a data block that holds bytes after the end of its compressed stream is said when the contents scan reads the file in it');
     if (info.inArchive && info.inArchive.ends) later.push('a compressed stream of its 7z archive that does not end where the archive says is said when the contents scan reads it to its end');

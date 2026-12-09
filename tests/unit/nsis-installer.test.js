@@ -222,7 +222,7 @@ test('NSIS 2: an ANSI header written with NSIS 2\'s string codes (252..255) is r
 test('NSIS: the wrapper card and the facts say what was unpacked; the listing is read by the contents scan as text', async () => {
   const f = await analyse(prog(payload('lzma-solid-unicode'), STUB.u3).bytes);
   const w = wrapper(f);
-  assert.match(w.why, /^read by the NSIS installer reader \(NSIS 3, Unicode, LZMA, solid\): the \d+ files its script names are files inside it; its script is a file inside it and its facts; data in its solid stream that no instruction reads, or a stream that does not end where the firstheader says, is said when the contents scan reads it to its end$/);
+  assert.match(w.why, /^read by the NSIS installer reader \(NSIS 3, Unicode, LZMA, solid\): the \d+ files its script names are files inside it; each file is listed under the folder its script sets before it, in the script's order; where the script jumps, a file can be written to another folder; its script is a file inside it and its facts; data in its solid stream that no instruction reads, or a stream that does not end where the firstheader says, is said when the contents scan reads it to its end$/);
   const z = wrapper(await analyse(prog(payload('zlib-ansi'), STUB.a3).bytes));
   assert.match(z.why, /; a data block that holds bytes after the end of its compressed stream is said when the contents scan reads the file in it$/);
   assert.equal(w.info[0][0], 'Runs');
@@ -917,48 +917,7 @@ test('NSIS stub: an NSIS 2 build whose strings look like NSIS 3 codes is read wi
   assert.equal(g.exeInfo.nsis.version, 'NSIS 3');
 });
 
-// ── A path is shown as far as it is known ────────────────────────────────
-
-// The index of the first entry of `op` after `from` in a stored header.
-const findOp = (b, t, op, from) => { for (let i = from || 0; i < t.entries.num; i++) if (entry(b, t, i)[0] === op) return i; return -1; };
-
-test('NSIS paths: a file\'s folder is $OUTDIR as control reaches it: a jump over a SetOutPath, two ways that disagree, a plug-in call or a jump to an unknown address', async () => {
-  // stored-ansi's script: 0 SetOutPath $INSTDIR, 1 File, 2 File, 3 StrCpy
-  // $_OUTDIR $OUTDIR, 4 SetOutPath $_OUTDIR\docs, 5 File
-  // example.appinstaller, …, 15 Return.
-  const base = Buffer.from(payload('stored-ansi'));
-  const t = tables(base);
-  assert.deepEqual([0, 1, 3, 4, 5].map(i => entry(base, t, i)[0]), [11, 20, 25, 11, 20]);
-  const paths = async (b) => bySource(await analyse(prog(b, STUB.a3).bytes), 'nsis').filter(e => e.nsis === 'file').map(e => e.path);
-  assert.ok((await paths(base)).includes('$INSTDIR/docs/example.appinstaller'));
-  // A Goto over the SetOutPath to the File: the stub writes it where the
-  // first SetOutPath put $OUTDIR.
-  let b = Buffer.from(base);
-  setEntry(b, t, 3, [2, 6, 0, 0, 0, 0, 0]);
-  assert.ok((await paths(b)).includes('$INSTDIR/example.appinstaller'), (await paths(b)).join(', '));
-  // A jump that reaches the File one way and the SetOutPath the other:
-  // the folders disagree.
-  b = Buffer.from(base);
-  setEntry(b, t, 3, [12, 0, 6, 0, 0, 0, 0]);
-  assert.ok((await paths(b)).includes('$OUTDIR/example.appinstaller'), (await paths(b)).join(', '));
-  // A plug-in call before the StrCpy: $OUTDIR is not known after it.
-  b = Buffer.from(base);
-  setEntry(b, t, 2, [44, 0, 0, 0, 0, 0, 0]);
-  assert.ok((await paths(b)).includes('$OUTDIR/docs/example.appinstaller'), (await paths(b)).join(', '));
-  // A jump to the address a variable holds: control may land anywhere.
-  b = Buffer.from(base);
-  setEntry(b, t, t.entries.num - 1, [2, -1, 0, 0, 0, 0, 0]);
-  assert.ok((await paths(b)).includes('$OUTDIR/example.manifest'), (await paths(b)).join(', '));
-  // The same jump after a StrCpy of a number to that variable (as
-  // makensis writes GetLabelAddress) lands there only: here, on the first
-  // SetOutPath.
-  b = Buffer.from(base);
-  const at = strAt(b, t, 'Loupe vector');
-  Buffer.from('1\0', 'latin1').copy(b, t.strings.off + at);
-  setEntry(b, t, t.entries.num - 2, [25, 0, at, 0, 0, 0, 0]);
-  setEntry(b, t, t.entries.num - 1, [2, -1, 0, 0, 0, 0, 0]);
-  assert.ok((await paths(b)).includes('$INSTDIR/example.manifest'), (await paths(b)).join(', '));
-});
+// ── A file's folder is the script's, in its order ───────────────────────
 
 // stored-ansi with its script replaced: `ents` from instruction 0 (the
 // rest Return), each an entry or a name of one of its own: sopInst
@@ -980,63 +939,51 @@ function scripted(ents, strs) {
   return b;
 }
 const filePaths = async (b) => plain(bySource(await analyse(prog(b, STUB.a3).bytes), 'nsis').filter(e => e.nsis === 'file').map(e => e.path));
-// StrCpy $v "s", Goto $v, IfFileExists s at-1 at-2 (0: next), Call @at.
+// StrCpy $v "s", Goto $v.
 const strcpy = (v, s) => (S) => [25, v, S[s], 0, 0, 0, 0];
 const gotoVar = (v) => [2, -v - 1, 0, 0, 0, 0, 0];
 
-test('NSIS paths: a jump through a variable is followed only where every path gives the variable the same number, read as the stub reads it', async () => {
+test('NSIS paths: a file is listed under the folder the script sets before it, in the script\'s order: jumps, calls, plug-ins and where a section or function starts change nothing', async () => {
   const APP = 'example.appinstaller';
-  // Two paths reach the jump with two numbers: one lands on the File, the
-  // other on a SetOutPath before it. The instruction written just before
-  // the jump says one of them; the folder is not known.
+  // stored-ansi as makensis wrote it: SetOutPath $INSTDIR, File, File,
+  // StrCpy $_OUTDIR $OUTDIR, SetOutPath $_OUTDIR\docs, File …
+  assert.ok((await filePaths(payload('stored-ansi'))).includes('$INSTDIR/docs/' + APP));
+  // A Goto over the SetOutPath before the File: the script's order.
+  assert.deepEqual(await filePaths(scripted(['sopInst', [2, 4, 0, 0, 0, 0, 0], 'sopCopy', 'file'])), ['$INSTDIR/copy/' + APP]);
+  // A jump that reaches the File past the SetOutPath one way, through it
+  // the other.
+  assert.deepEqual(await filePaths(scripted(['sopInst', (S) => [12, S['x'], 4, 0, 0, 0, 0], 'sopCopy', 'file'], ['x'])), ['$INSTDIR/copy/' + APP]);
+  // A plug-in call between the SetOutPath and the File.
+  assert.deepEqual(await filePaths(scripted(['sopInst', [44, 0, 0, 0, 0, 0, 0], 'file'])), ['$INSTDIR/' + APP]);
+  // A jump through a variable set to two numbers on two paths.
   const two = (S) => [12, S['x'], 5, 0, 0, 0, 0];
-  let p = await filePaths(scripted(['sopInst', strcpy(0, '7'), two, strcpy(0, '6'), gotoVar(0), 'sopCopy', 'file'], ['7', '6', 'x']));
-  assert.deepEqual(p, ['$OUTDIR/' + APP]);
-  // One path: the jump lands on the File, under the folder before it.
-  p = await filePaths(scripted(['sopInst', strcpy(0, '7'), [2, 0, 0, 0, 0, 0, 0], [2, 0, 0, 0, 0, 0, 0], gotoVar(0), 'sopCopy', 'file'], ['7']));
-  assert.deepEqual(p, ['$INSTDIR/' + APP]);
-  // Numbers as the stub reads them: "012" is octal 10, "0xA" hex 10 (both
-  // instruction 9, a SetOutPath before the File); decimal 12 would be the
-  // Return after it, where the File is not reached.
-  const nop = [2, 0, 0, 0, 0, 0, 0];
-  const far = (s) => scripted(['sopInst', strcpy(0, s), gotoVar(0), nop, nop, nop, nop, nop, nop, 'sopCopy', 'file', 'ret'], [s]);
-  for (const s of ['012', '0xA', '0Xa', '10', '10$x']) assert.deepEqual(await filePaths(far(s)), ['$INSTDIR/copy/' + APP], s);
-  for (const s of ['12', '-10', '1x0']) assert.deepEqual(await filePaths(far(s)), ['$OUTDIR/' + APP], s);
-  // 0 is the next instruction; below 0, the run of code ends there.
-  const near = (s) => scripted(['sopInst', strcpy(0, s), gotoVar(0), 'sopCopy', 'file'], [s]);
-  assert.deepEqual(await filePaths(near('0')), ['$INSTDIR/copy/' + APP]);
-  assert.deepEqual(await filePaths(near('-1')), ['$OUTDIR/' + APP]);
-  // A variable put in where the digits are read: not known.
-  const withVar = '1\u0003\u0080\u0080';
-  p = await filePaths(scripted(['sopInst', strcpy(0, withVar), gotoVar(0), 'ret', 'ret', 'ret', 'ret', 'ret', 'ret', 'sopCopy', 'file', 'ret'], [withVar]));
-  assert.deepEqual(p, ['$OUTDIR/' + APP]);
-  // Set in a loop: the jump sees two numbers (the stub goes round once and
-  // lands on the File).
-  p = await filePaths(scripted(['sopInst', strcpy(0, '4'), gotoVar(0), strcpy(0, '6'), [2, 3, 0, 0, 0, 0, 0], 'file'], ['4', '6']));
-  assert.deepEqual(p, ['$OUTDIR/' + APP]);
-  // Written between the number and the jump by Pop, by IntOp, or by a
-  // function it calls: not known. A call to one that writes neither keeps it.
-  const between = (x) => scripted(['sopInst', strcpy(0, '5'), x, gotoVar(0), 'file', 'ret', [2, 0, 0, 0, 0, 0, 0], 'ret', (S) => [29, 0, S['5'], S['5'], 0, 0, 0], 'ret', [5, 9, 0, 0, 0, 0, 0], 'ret'], ['5']);
-  assert.deepEqual(await filePaths(between([31, 0, 1, 0, 0, 0, 0])), ['$OUTDIR/' + APP]);
-  assert.deepEqual(await filePaths(between((S) => [29, 0, S['5'], S['5'], 0, 0, 0])), ['$OUTDIR/' + APP]);
-  assert.deepEqual(await filePaths(between([5, 9, 0, 0, 0, 0, 0])), ['$OUTDIR/' + APP]);
-  assert.deepEqual(await filePaths(between([5, 7, 0, 0, 0, 0, 0])), ['$INSTDIR/' + APP]);
-  // Into the middle of another function, to a File only that jump reaches
-  // (after the function's Return): under the jumping code's folder.
-  p = await filePaths(scripted(['sopCopy', strcpy(0, '7'), gotoVar(0), 'ret', 'sopInst', 'ret', 'file', 'ret', [5, 5, 0, 0, 0, 0, 0], 'ret'], ['7']));
-  assert.deepEqual(p, ['$INSTDIR/copy/' + APP]);
-  // Onto a File its own function also reaches under another folder: not known.
-  p = await filePaths(scripted(['sopCopy', strcpy(0, '6'), gotoVar(0), 'ret', 'sopInst', 'file', 'ret', [5, 5, 0, 0, 0, 0, 0], 'ret'], ['6']));
-  assert.deepEqual(p, ['$OUTDIR/' + APP]);
-  // A call through a variable: the code there starts as a function does,
-  // and nothing is known after it.
-  p = await filePaths(scripted(['sopInst', strcpy(0, '5'), (S) => [5, -1, 0, 0, 0, 0, 0], 'file', 'ret'], ['5']));
-  assert.deepEqual(p, ['$OUTDIR/' + APP]);
-  // Jumps through more variables than the walk keeps: no folder is known.
+  assert.deepEqual(await filePaths(scripted(['sopInst', strcpy(0, '7'), two, strcpy(0, '6'), gotoVar(0), 'sopCopy', 'file'], ['7', '6', 'x'])), ['$INSTDIR/copy/' + APP]);
+  // Jumps through nine variables after the File.
   const many = [];
-  for (let v = 0; v < 9; v++) many.push([2, -v - 1, 0, 0, 0, 0, 0]);
-  p = await filePaths(scripted(['sopInst', 'file', 'ret'].concat(many)));
-  assert.deepEqual(p, ['$OUTDIR/' + APP]);
+  for (let v = 0; v < 9; v++) many.push(gotoVar(v));
+  assert.deepEqual(await filePaths(scripted(['sopInst', 'file', 'ret'].concat(many))), ['$INSTDIR/' + APP]);
+  // A File in a function (a Call names it) that has no SetOutPath of its
+  // own: the one before it in the script, in the code before the function.
+  assert.deepEqual(await filePaths(scripted(['sopCopy', 'ret', 'file', 'ret', [5, 3, 0, 0, 0, 0, 0]])), ['$INSTDIR/copy/' + APP]);
+  // No SetOutPath before the File: "$OUTDIR"; one after it changes nothing.
+  assert.deepEqual(await filePaths(scripted(['file', 'sopInst'])), ['$OUTDIR/' + APP]);
+  // StrCpy $OUTDIR "C:\dir": under it; with a length or a start, "$OUTDIR".
+  assert.deepEqual(await filePaths(scripted(['sopInst', (S) => [25, 22, S['C:\\dir'], 0, 0, 0, 0], 'file'], ['C:\\dir'])), ['C:/dir/' + APP]);
+  assert.deepEqual(await filePaths(scripted(['sopInst', (S) => [25, 22, S['C:\\dir'], S['1'], 0, 0, 0], 'file'], ['C:\\dir', '1'])), ['$OUTDIR/' + APP]);
+});
+
+const FOLDERS = 'each file is listed under the folder its script sets before it, in the script\'s order; where the script jumps, a file can be written to another folder';
+
+test('NSIS paths: every installer says once what its files\' folders are: in its facts, its wrapper and the head of its listing', async () => {
+  for (const [name, b] of [['lzma-solid-unicode', payload('lzma-solid-unicode')], ['no file', scripted(['sopInst'])]]) {
+    const f = await analyse(prog(b, name === 'no file' ? STUB.a3 : STUB.u3).bytes);
+    assert.equal(f.exeInfo.nsis.folders, FOLDERS, name);
+    const facts = Object.fromEntries(ReportFacts.collect(f, { format: 'pe' }).groups.find(x => x.key === 'nsis').pairs);
+    assert.equal(facts.Folders, FOLDERS, name);
+    assert.equal(wrapper(f).why.split(FOLDERS).length, 2, name);
+    const head = scriptText(f).split('\n').slice(0, 8);
+    assert.equal(head.filter(l => l === '; Files inside: ' + FOLDERS).length, 1, name);
+  }
 });
 
 // ── The uninstaller is what the stub writes ──────────────────────────────
@@ -1142,4 +1089,55 @@ test('NSIS claims: a whole item no instruction reads in a solid stream (makensis
   await readAll(bySource(f, 'nsis'));
   assert.ok((f.incomplete || []).some(x => /data no instruction reads/.test(x.what) && x.severity === 'info' && /1,404 bytes from byte [\d,]+ of its data that no instruction reads \(1 item\)/.test(x.why)), JSON.stringify(plain(f.incomplete)));
   assert.deepEqual(plain(medium(f)), []);
+});
+
+// zlib-solid-ansi with every instruction that names data made a Nop (no
+// file, uninstaller or registry data listed), and `after` put after its
+// header in the stream in place of its data; null: the stream holds the
+// header alone.
+function solidNoFiles(after) {
+  const p0 = payload('zlib-solid-ansi');
+  const total = u32(p0, 24);
+  const raw = zlib.inflateRawSync(p0.subarray(28, total - 4));
+  const hlen = u32(p0, 20);
+  const h = Buffer.from(raw.subarray(4, 4 + hlen));
+  const t = htables(h);
+  for (let i = 0; i < t.entries.num; i++) {
+    const at = t.entries.off + 28 * i;
+    const w = h.readInt32LE(at);
+    if (w === 20 || w === 62 || (w === 51 && h.readInt32LE(at + 24) === 3)) { h.fill(0, at, at + 28); h.writeInt32LE(2, at); }
+  }
+  const comp = zlib.deflateRawSync(Buffer.concat([raw.subarray(0, 4), h, after || Buffer.alloc(0)]));
+  const pay = Buffer.concat([p0.subarray(0, 28), comp, Buffer.alloc(4)]);
+  pay.writeUInt32LE(pay.length, 24);
+  return pay;
+}
+
+test('NSIS claims: a solid stream no listed file is read from is not claimed: left to the program\'s listing and rated, the wrapper says partly, an info row its packed size; one that holds the header alone is claimed', async () => {
+  const item = Buffer.concat([Buffer.alloc(4), crypto.randomBytes(256 * 1024)]);
+  item.writeUInt32LE(item.length - 4, 0);
+  const pay = solidNoFiles(item);
+  const f = await analyse(prog(pay, STUB.a3).bytes);
+  assert.deepEqual(plain(bySource(f, 'nsis').filter(e => !e.nsisScript)), []);
+  const w = wrapper(f);
+  assert.equal(w.unpacked, 'partly');
+  const packed = pay.length - 28 - 4;
+  assert.ok(w.why.includes('its solid stream (' + packed.toLocaleString('en-US') + ' bytes packed) holds data after its header that no file it lists is read from'), w.why);
+  const row = (f.incomplete || []).find(x => /data no instruction reads/.test(x.what));
+  assert.ok(row && row.severity === 'info' && row.why.includes('(' + packed.toLocaleString('en-US') + ' bytes packed)'), JSON.stringify(plain(f.incomplete)));
+  assert.ok(rated(f), 'the overlay row');
+  assert.ok(bySource(f, 'overlay').some(e => e.size >= packed), JSON.stringify(plain(bySource(f, 'overlay').map(e => [e.offset, e.size]))));
+  // The header alone: claimed, "yes", no row.
+  const g = await analyse(prog(solidNoFiles(null), STUB.a3).bytes);
+  assert.equal(wrapper(g).unpacked, 'yes', wrapper(g).why);
+  assert.ok(!rated(g));
+  assert.deepEqual(plain((g.incomplete || []).filter(x => /NSIS/.test(x.what))), []);
+  // The header alone, then bytes past the stream's end: those are left and said.
+  const p2 = solidNoFiles(null);
+  const junk = crypto.randomBytes(3000);
+  const c = Buffer.concat([p2.subarray(0, p2.length - 4), junk, p2.subarray(p2.length - 4)]);
+  c.writeUInt32LE(c.length, 24);
+  const k = await analyse(prog(c, STUB.a3).bytes);
+  assert.equal(wrapper(k).unpacked, 'partly');
+  assert.ok(medium(k).some(x => /bytes no file it names is read from/.test(x.what) && /3,000 bytes after the end of its compressed stream/.test(x.why)), JSON.stringify(plain(k.incomplete)));
 });

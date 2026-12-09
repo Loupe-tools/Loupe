@@ -530,6 +530,7 @@ const ReportFacts = (() => {
       ['Files named', n.version ? n.files : null],
       ['Uninstallers written', n.uninstallers || null],
       ['Files inside', n.version ? n.listed : null],
+      ['Folders', str(n.folders)],
       ['Data blocks no instruction names', n.unnamed || null],
       ['7z archive read in place', n.inArchive ? str(n.inArchive.path) + ', ' + n.inArchive.listed + ' files' : null],
       ['Runs', counted('exec')], ['Plug-in calls', counted('plugin')], ['System::Call strings', counted('system')],

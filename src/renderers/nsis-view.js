@@ -65,6 +65,7 @@ const NsisView = (() => {
     if (c.instructions !== undefined) rows.push(['Script', fmt(c.instructions) + ' instructions, ' + fmt(c.sections) + ' sections, ' + fmt(m.functions || 0) + ' functions, ' + fmt(c.pages) + ' pages' + (m.pageKinds && m.pageKinds.length ? ' (' + m.pageKinds.join(', ') + ')' : '')]);
     if (m.languages && m.languages.length) rows.push(['Languages', fmt(c.languages) + ' (shown in ' + m.language + ')']);
     rows.push(['Files', fmt(m.files) + ' named by File' + (m.uninstallers ? ', ' + fmt(m.uninstallers) + ' uninstaller' + (m.uninstallers === 1 ? '' : 's') : '') + (m.duplicates ? '; ' + fmt(m.duplicates) + ' more File instructions write a file already listed from the same data' : '') + (m.unnamed ? '; ' + fmt(m.unnamed) + ' data blocks no instruction names' : '')]);
+    if (m.folders) rows.push(['Folders', m.folders]);
     if (m.inArchive) rows.push(['7z archive read in place', m.inArchive.path + ': ' + fmt(m.inArchive.listed) + ' files']);
     if (m.flags & 2) rows.push(['Silent', 'yes (firstheader flag)']);
     if (m.stops && m.stops.length) rows.push(['Not read', m.stops.join('; ')]);
