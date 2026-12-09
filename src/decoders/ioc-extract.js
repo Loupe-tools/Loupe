@@ -107,6 +107,10 @@ Object.assign(EncodedContentDetector.prototype, {
       add(IOC.URL, url, 'high');
     }
 
+    // A host that curl or wget fetches, written without a scheme.
+    if (typeof UrlNormalizeUtil !== 'undefined' && UrlNormalizeUtil && UrlNormalizeUtil.fetchedWithoutScheme) {
+      for (const h of UrlNormalizeUtil.fetchedWithoutScheme(text)) add(h.value === h.host ? IOC.DOMAIN : IOC.URL, h.value, 'high', 'Fetched by curl or wget, no scheme');
+    }
     for (const m of text.matchAll(/\b[a-zA-Z0-9._%+\-]{2,64}@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,6}\b/g))
       add(IOC.EMAIL, m[0], 'medium');
     for (const m of text.matchAll(/(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?![\d.])/g)) {
@@ -116,11 +120,13 @@ Object.assign(EncodedContentDetector.prototype, {
       // itself or as the last part of an identifier (`server_version`,
       // `FileVersion`) with only `=`, `:`, quotes or blanks between. A
       // flag (`nc -v 1.2.3.4`) or a word that only ends in those letters
-      // (`conversion`) is not. The indicator sweep (src/ioc-extract.js)
-      // reads the same rule.
+      // (`conversion`) is not. Nor is a product's version (`Chrome/4.0.249.0`
+      // in a User-Agent): a capitalised name and a slash right before it. The indicator
+      // sweep (src/ioc-extract.js) reads the same rule.
       const before = text.slice(Math.max(0, m.index - 24), m.index);
       if (/^\d{1,3}\.0\.0\.0$/.test(m[0]) || /(?:^|[^A-Za-z])[vV]$/.test(before)
-        || /(?:^|[^A-Za-z0-9]|[A-Za-z0-9]_|[a-z0-9](?=V))(?:[Vv]ersion|VERSION)[\s=:"']*$/.test(before)) continue;
+        || /(?:^|[^A-Za-z0-9]|[A-Za-z0-9]_|[a-z0-9](?=V))(?:[Vv]ersion|VERSION)[\s=:"']*$/.test(before)
+        || /(?:^|[^\w/.:-])[A-Z][\w.-]{2,40}\/$/.test(before)) continue;
       if (parts.every(p => p <= 255) && !m[0].startsWith('0.') && parts.join('').length >= 5) add(IOC.IP, m[0], 'high');
     }
     // ReDoS-hardened: bounded quantifiers on path component / depth so

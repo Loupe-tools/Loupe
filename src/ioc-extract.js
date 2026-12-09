@@ -458,6 +458,13 @@ function extractInterestingStringsCore(text, opts) {
     return ans >= 0 && idx < urlSpans[ans][1];
   };
 
+  // ── Hosts curl or wget fetch, written without a scheme ─────────────────
+  if (typeof UrlNormalizeUtil !== 'undefined' && UrlNormalizeUtil && UrlNormalizeUtil.fetchedWithoutScheme) {
+    for (const h of UrlNormalizeUtil.fetchedWithoutScheme(full)) {
+      add(h.value === h.host ? IOC.DOMAIN : IOC.URL, h.value, 'info', 'Fetched by curl or wget, no scheme', { offset: h.offset, length: h.length });
+    }
+  }
+
   // ── Email extraction ───────────────────────────────────────────────────
   /* safeRegex: builtin */
   for (const m of _matchAll(full, /\b[a-zA-Z0-9._%+\-]{2,64}@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,6}\b/g)) {
@@ -492,10 +499,13 @@ function extractInterestingStringsCore(text, opts) {
     // `:`, quotes or blanks between, and the whole words `ver`, `build`,
     // `release`, `rev`, `revision`, `compiled`. A flag (`nc -v 1.2.3.4`)
     // or a word that only ends in those letters (`conversion`) is not.
-    // src/decoders/ioc-extract.js reads the same `v` and `version` rule.
+    // Nor is a product's version (`Chrome/4.0.249.0` in a User-Agent): a capitalised
+    // name and a slash right before it.
+    // src/decoders/ioc-extract.js reads the same `v`, `version` and product rule.
     const preceding = full.slice(Math.max(0, m.index - 24), m.index);
     if (/(?:^|[^A-Za-z])[vV]$/.test(preceding)
       || /(?:^|[^A-Za-z0-9]|[A-Za-z0-9]_|[a-z0-9](?=V))(?:[Vv]ersion|VERSION)[\s=:"']*$/.test(preceding)
+      || /(?:^|[^\w/.:-])[A-Z][\w.-]{2,40}\/$/.test(preceding)
       || /(?:^|[^A-Za-z0-9_])(?:ver|build|release|rev|revision|compiled)[\s.:#=_"'-]*$/i.test(preceding)) continue;
     const ipPart = m[0].split(':')[0];
     const parts = ipPart.split('.').map(Number);

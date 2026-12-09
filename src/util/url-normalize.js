@@ -348,8 +348,118 @@ const UrlNormalizeUtil = (function () {
     };
   }
 
+  // ── Hosts a download command names without a scheme ───────────────────
+  //
+  // `curl -sLko f.hta dl.example.com/a` and `wget host/p` fetch
+  // `http://dl.example.com/a`: curl and wget take an argument without a
+  // scheme as a URL. The arguments of each `curl` / `wget` command are read
+  // as those tools read them: options and the value an option takes
+  // (`-o file`, `-H 'x: y'`, `-sLko file`, `--output=file`) are skipped,
+  // and an argument left that is a host name with a letters top-level
+  // label (and maybe a port and a path) is one. A name whose last label
+  // is a file's extension (`out.txt`, `x.hta`) is not taken. Returns
+  // [{ value, host, offset, length }]: the value as written. Linear: each
+  // command is read once, to its end (`&`, `|`, `;`, `)`, a line end), at
+  // most CMD_CHARS characters.
+  const FETCH_CMD = /(?:^|[^\w.-])((?:curl|wget)(?:\.exe)?)(?=[ \t])/gi; /* safeRegex: builtin */
+  // Words after which the next word is a command (`cmd /c curl`, `sudo
+  // wget`, `do curl`); `echo curl …` is not one.
+  const LAUNCH_WORDS = new Set(['/c', '/k', '/r', 'start', 'call', 'sudo', 'exec', 'do', 'then', 'else', 'nohup', 'time', 'env', 'xargs', 'cmd', 'cmd.exe',
+    'powershell', 'powershell.exe', 'pwsh', 'pwsh.exe', '-c', '-command', 'busybox', 'command', 'doas', 'runas', '/b', '/min', '/wait']);
+  // Is the word at `at` (or the path it ends) where a command starts?
+  function atCommand(s, at) {
+    let i = at;
+    // (A path to it: `C:\Windows\System32\curl.exe`, `/usr/bin/curl`.)
+    if (i > 0 && (s[i - 1] === '\\' || s[i - 1] === '/')) { let n = 0; while (i > 0 && n++ < 260 && /[\w:\\/.-]/.test(s[i - 1])) i--; }
+    let n = 0;
+    while (i > 0 && n++ < 64 && (s[i - 1] === ' ' || s[i - 1] === '\t' || s[i - 1] === '"' || s[i - 1] === "'")) i--;
+    if (i === 0) return true;
+    const c = s[i - 1];
+    if (c === '\n' || c === '\r' || c === '&' || c === '|' || c === ';' || c === '(' || c === '`' || c === '{') return true;
+    let j = i;
+    n = 0;
+    while (j > 0 && n++ < 32 && !/[\s"'&|;(]/.test(s[j - 1])) j--;
+    return LAUNCH_WORDS.has(s.slice(j, i).toLowerCase());
+  }
+  // Options that take a value (the next word, or the rest of the word).
+  const CURL_SHORT_ARG = 'odDHAeuxXTFbcKmrwECUzyYPQt';
+  const CURL_LONG_ARG = new Set(['output', 'data', 'data-raw', 'data-binary', 'data-ascii', 'data-urlencode', 'header', 'user-agent', 'referer', 'user', 'proxy',
+    'request', 'upload-file', 'form', 'form-string', 'cookie', 'cookie-jar', 'config', 'max-time', 'connect-timeout', 'range', 'write-out', 'cert', 'cacert',
+    'capath', 'key', 'retry', 'retry-delay', 'retry-max-time', 'continue-at', 'proxy-user', 'time-cond', 'speed-limit', 'speed-time', 'ftp-port', 'quote',
+    'interface', 'resolve', 'connect-to', 'limit-rate', 'output-dir', 'max-filesize', 'max-redirs', 'dns-servers', 'local-port', 'ciphers', 'trace',
+    'trace-ascii', 'stderr', 'dump-header', 'proto', 'proto-redir', 'preproxy', 'socks4', 'socks4a', 'socks5', 'socks5-hostname', 'netrc-file', 'oauth2-bearer',
+    'pass', 'pinnedpubkey', 'proxy-header', 'unix-socket', 'variable', 'expand-url', 'json', 'url-query', 'aws-sigv4', 'header-file', 'ech', 'etag-save',
+    'etag-compare', 'hsts', 'alt-svc', 'krb', 'mail-from', 'mail-rcpt', 'mail-auth', 'login-options', 'sasl-authzid', 'service-name', 'tls-max', 'curves']);
+  const WGET_SHORT_ARG = 'oOaPUeitTwQlADRIXlB';
+  const WGET_LONG_ARG = new Set(['output-document', 'output-file', 'append-output', 'directory-prefix', 'user-agent', 'execute', 'input-file', 'tries',
+    'timeout', 'wait', 'quota', 'level', 'accept', 'reject', 'domains', 'exclude-domains', 'include-directories', 'exclude-directories', 'base', 'header',
+    'post-data', 'post-file', 'body-data', 'body-file', 'method', 'user', 'password', 'http-user', 'http-password', 'ftp-user', 'ftp-password',
+    'proxy-user', 'proxy-password', 'referer', 'load-cookies', 'save-cookies', 'certificate', 'private-key', 'ca-certificate', 'ca-directory',
+    'bind-address', 'limit-rate', 'dns-timeout', 'connect-timeout', 'read-timeout', 'waitretry', 'config', 'rejected-log', 'restrict-file-names']);
+  // Extensions of files, not top-level domains a script names.
+  const FILE_EXTS = new Set(['exe', 'dll', 'txt', 'hta', 'ps1', 'psm1', 'bat', 'cmd', 'vbs', 'vbe', 'js', 'jse', 'wsf', 'zip', 'rar', '7z', 'msi', 'lnk',
+    'dat', 'bin', 'log', 'tmp', 'json', 'xml', 'html', 'htm', 'png', 'jpg', 'jpeg', 'gif', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'iso', 'img',
+    'cab', 'jar', 'py', 'sh', 'sct', 'cfg', 'ini', 'conf', 'tar', 'gz', 'tgz', 'bz2', 'xz', 'apk', 'dmg', 'pkg', 'deb', 'rpm', 'scr', 'cpl', 'ocx', 'sys',
+    'csv', 'md', 'yml', 'yaml', 'pem', 'crt', 'key', 'out', 'so', 'dylib', 'php', 'asp', 'aspx', 'jsp', 'css', 'svg', 'ico', 'mp3', 'mp4', 'wav', 'avi',
+    'mov', 'db', 'sqlite', 'bak', 'old', 'lock', 'pid', 'sock', 'vhd', 'vhdx', 'chm', 'reg', 'inf', 'url', 'library', 'cs', 'c', 'h', 'go', 'rs', 'rb', 'pl']);
+  const CMD_CHARS = 4096;
+  const HOST_ARG = /^((?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.){1,8}([A-Za-z]{2,24}))(?::\d{1,5})?(?:[/?#][^\s"'`<>]{0,2048})?$/;
+
+  function fetchedWithoutScheme(text) {
+    const out = [];
+    if (typeof text !== 'string' || !/curl|wget/i.test(text)) return out;
+    const s = text;
+    FETCH_CMD.lastIndex = 0;
+    let m;
+    while ((m = FETCH_CMD.exec(s)) !== null && out.length < 64) {
+      if (!atCommand(s, m.index + m[0].length - m[1].length)) continue;
+      const wget = /^wget/i.test(m[1]);
+      const SHORT = wget ? WGET_SHORT_ARG : CURL_SHORT_ARG, LONG = wget ? WGET_LONG_ARG : CURL_LONG_ARG;
+      let i = m.index + m[0].length;
+      const stop = Math.min(s.length, i + CMD_CHARS);
+      let skip = false, n = 0;
+      // One word a pass: quoted runs are part of it, quotes gone.
+      while (i < stop && n++ < 64) {
+        while (i < stop && (s[i] === ' ' || s[i] === '\t')) i++;
+        if (i >= stop) break;
+        const c0 = s[i];
+        if (c0 === '\r' || c0 === '\n' || c0 === '&' || c0 === '|' || c0 === ';' || c0 === ')' || c0 === '<' || c0 === '>') break;
+        const start = i;
+        let w = '', q = null;
+        while (i < stop) {
+          const c = s[i];
+          if (q) { if (c === q) q = null; else w += c; i++; continue; }
+          if (c === '"' || c === "'") { q = c; i++; continue; }
+          if (c === ' ' || c === '\t' || c === '\r' || c === '\n' || c === '&' || c === '|' || c === ';' || c === ')' || c === '<' || c === '>') break;
+          w += c; i++;
+          if (w.length > 2100) break;
+        }
+        if (skip) { skip = false; continue; }
+        if (w.length > 1 && w[0] === '-') {
+          if (w[1] === '-') {
+            const name = w.slice(2).toLowerCase();
+            if (name === 'url') continue;   // its value is a URL: read as one below
+            if (name.indexOf('=') < 0 && LONG.has(name)) skip = true;
+            continue;
+          }
+          // A cluster of short options: the first that takes a value takes
+          // the rest of the word, or the next word.
+          for (let k = 1; k < w.length; k++) if (SHORT.indexOf(w[k]) >= 0) { if (k === w.length - 1) skip = true; break; }
+          continue;
+        }
+        if (!w || /[%$!{}\\\u27E8\u27E9]|:\/\//.test(w)) continue;
+        const h = HOST_ARG.exec(w);
+        if (!h || FILE_EXTS.has(h[2].toLowerCase())) continue;
+        out.push({ value: w, host: h[1], offset: start, length: i - start });
+      }
+      if (FETCH_CMD.lastIndex < i) FETCH_CMD.lastIndex = i;
+    }
+    return out;
+  }
+
   return {
     normalizeUrl,
+    fetchedWithoutScheme,
     // Exported for direct unit tests; not part of the public consumer API.
     _normalizeNumericHost,
     _decodeInlineEscapes,
