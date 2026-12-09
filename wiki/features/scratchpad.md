@@ -72,6 +72,7 @@ A decode added this way puts what the selection decodes to in its place and leav
 |---|---|
 | A VBScript / VBA, JScript, PowerShell or cmd.exe script that Loupe's evaluator resolves | One **Loupe: … deobfuscation** step for that language. It writes the script back with each layer's code in its place. |
 | One encoded span | A step for each of its layers, on the span alone: for example **From Base64**, **Text from UTF-16**, **Decompress (inflate / gzip)**, **XOR with a key** (the key the decoders found) |
+| A script inside that span that the evaluator resolves (a JScript in hex of gzip) | The span's steps, then that language's **Loupe: … deobfuscation** step; Auto stops there |
 | Several spans side by side | One **Loupe: decode every span in place** step |
 | A layer no step reproduces | A **Fixed result** step that holds what the decoders produced |
 
