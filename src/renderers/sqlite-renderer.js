@@ -69,7 +69,9 @@ class SqliteRenderer {
 
   // ── SQLite binary parsing ───────────────────────────────────────────────
 
-  // `db.cuts` lists the tables read only in part (`_readBTreeTable`).
+  // `db.cuts` lists the tables read only in part (`_readBTreeTable`);
+  // `db.lost` what of the file the reader did not read as rows and does
+  // not know to be something else (`_lostOf`).
   _parseDb(bytes) {
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
@@ -78,6 +80,8 @@ class SqliteRenderer {
     if (!magic.startsWith('SQLite format 3')) throw new Error('Not a valid SQLite database');
 
     this._cuts = [];
+    this._lost = { pages: 0, cells: 0, bytes: 0, tables: [], seen: new Set() };
+    this._owner = new Map();
     const pageSize = this._getPageSize(dv);
     const pageCount = dv.getUint32(28, false); // big-endian
     const textEncoding = dv.getUint32(56, false); // 1=UTF-8, 2=UTF-16le, 3=UTF-16be
@@ -91,6 +95,7 @@ class SqliteRenderer {
       historyEventRows: null, historyEventColumns: null,
       allTableData: {},
       cuts: this._cuts,
+      lost: this._lost,
     };
 
     // Parse schema from page 1 (sqlite_master table)
@@ -111,18 +116,76 @@ class SqliteRenderer {
       this._readGenericTables(bytes, dv, pageSize, db);
     }
 
+    this._lostOf(bytes, dv, pageSize, db);
     return db;
+  }
+
+  // ── What the reader read, against what the file declares ──────────────
+  //
+  // At the end of `_parseDb`, from what its walks already met (no second
+  // read): the header's page count (offset 28, which SQLite keeps true
+  // when the number at 92 equals the change counter at 24) against the
+  // pages the file's length holds, and a last page the file ends inside;
+  // and, counted as the walks went (`this._lost`), a page a table's tree
+  // points at that is not in the file, is no page of a table's tree, is
+  // pointed at twice or is another table's; a cell that does not read as
+  // a row; and the bytes of a page's records its cell list does not reach
+  // (`_pageAccount`). `db.lost` is then
+  //   { pages, cells, bytes, tables, declared, present, partial }
+  // (`tables`: the first few tables whose tree lost a page or a cell).
+  _lostOf(bytes, dv, pageSize, db) {
+    const lost = this._lost;
+    // A page size SQLite would not open (a power of two, 512 to 65536):
+    // the pages are not where the reader looks.
+    if (!(pageSize >= 512 && pageSize <= 65536 && (pageSize & (pageSize - 1)) === 0)) lost.badPageSize = pageSize;
+    lost.present = pageSize > 0 ? Math.floor(bytes.length / pageSize) : 0;
+    lost.partial = pageSize > 0 ? bytes.length % pageSize : 0;
+    lost.declared = 0;
+    if (bytes.length >= 100 && dv.getUint32(92, false) === dv.getUint32(24, false)) {
+      const n = dv.getUint32(28, false);
+      if (n > lost.present) lost.declared = n;
+    }
+    db.lost = lost;
+  }
+
+  // Bytes of a page's records its walk did not reach (`_pageAccount`).
+  _lossBytes(table, n, pageNum) {
+    const lost = this._lost;
+    if (!lost || lost.seen.has('bytes' + pageNum)) return;
+    lost.seen.add('bytes' + pageNum);
+    lost.bytes += n;
+    if (table && lost.tables.length < 8 && lost.tables.indexOf(table) < 0) lost.tables.push(table);
+  }
+
+  // One more page or cell a table's walk could not read, by where it is
+  // (`key`: a table read twice counts it once).
+  _loss(table, what, key) {
+    const lost = this._lost;
+    if (!lost || lost.seen.has(what + key)) return;
+    if (lost.seen.size < 100000) lost.seen.add(what + key);
+    lost[what]++;
+    if (table && lost.tables.length < 8 && lost.tables.indexOf(table) < 0) lost.tables.push(table);
   }
 
   // Which browser's history `bytes` is ('chrome', 'firefox') or null: the
   // answer `_parseDb(bytes).browserType` gives, from the schema alone (no
   // table is read, so a large history costs a page or so). Throws on a
-  // header that is not SQLite's, as `_parseDb` does.
+  // header that is not SQLite's, as `_parseDb` does. What the schema's
+  // walk could not read is left on `this.schemaLost` (as `db.lost`), so
+  // that a database whose schema is damaged is not taken for one that is
+  // no history.
   _browserOf(bytes) {
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const magic = String.fromCharCode(...bytes.subarray(0, 16));
     if (!magic.startsWith('SQLite format 3')) throw new Error('Not a valid SQLite database');
-    return this._detectBrowser(this._readSchema(bytes, dv, this._getPageSize(dv)));
+    this._lost = { pages: 0, cells: 0, bytes: 0, tables: [], seen: new Set() };
+    this._owner = new Map();
+    const pageSize = this._getPageSize(dv);
+    const tables = this._readSchema(bytes, dv, pageSize);
+    const db = {};
+    this._lostOf(bytes, dv, pageSize, db);
+    this.schemaLost = db.lost;
+    return this._detectBrowser(tables);
   }
 
   _getPageSize(dv) {
@@ -138,9 +201,11 @@ class SqliteRenderer {
     // The first 100 bytes are the file header, then the B-tree page header starts at offset 100
     const rows = this._readBTreeTable(bytes, dv, 1, pageSize, 100, 'sqlite_master');
     const tables = [];
-    for (const row of rows) {
+    for (let ri = 0; ri < rows.length; ri++) {
+      const row = rows[ri];
       // sqlite_master columns: type, name, tbl_name, rootpage, sql
-      if (row.length >= 5) {
+      if (row.length < 5) { this._loss('sqlite_master', 'cells', 'm' + ri); continue; }
+      {
         const type = String(row[0] || '');
         const name = String(row[1] || '');
         const tblName = String(row[2] || '');
@@ -163,7 +228,7 @@ class SqliteRenderer {
   _readBTreeTable(bytes, dv, pageNum, pageSize, headerOffset, table) {
     const rows = [];
     const visited = new Set();
-    const tally = { more: 0 };
+    const tally = { more: 0, table: String(table || ''), root: true };
     this._walkBTree(bytes, dv, pageNum, pageSize, headerOffset || 0, rows, visited, 50000, tally);
     if (tally.more > 0 && Array.isArray(this._cuts)) {
       this._cuts.push({ table: String(table || ''), kept: rows.length, more: tally.more });
@@ -172,22 +237,40 @@ class SqliteRenderer {
   }
 
   _walkBTree(bytes, dv, pageNum, pageSize, headerOffset, rows, visited, maxRows, tally) {
-    if (visited.has(pageNum) || (rows.length >= maxRows && !tally)) return;
+    if (rows.length >= maxRows && !tally) return;
+    // A page its tree points at twice, or one another table's tree holds:
+    // the tree is not sound, and what the pointer should have led to is
+    // not read.
+    if (visited.has(pageNum)) { if (tally) this._loss(tally.table, 'pages', 'twice' + pageNum); return; }
     visited.add(pageNum);
+    if (tally && this._owner) {
+      const o = this._owner.get(pageNum);
+      if (o === undefined) this._owner.set(pageNum, tally.table);
+      else if (o !== tally.table) { this._loss(tally.table, 'pages', 'owned' + pageNum); return; }
+    }
+    // The root of a table's tree, or a page an interior page points at.
+    const root = !!(tally && tally.root);
+    if (tally) tally.root = false;
+    const table = tally ? tally.table : '';
 
     const pageOff = (pageNum - 1) * pageSize;
-    if (pageOff + pageSize > bytes.length) return;
+    if (!(pageNum >= 1) || pageOff + pageSize > bytes.length) { this._loss(table, 'pages', pageNum); return; }
 
     const hdrOff = pageOff + headerOffset;
-    if (hdrOff + 8 > bytes.length) return;
+    if (hdrOff + 8 > bytes.length) { this._loss(table, 'pages', pageNum); return; }
 
     const pageType = bytes[hdrOff];
+    // An index tree's page (2, 10) is the root of a WITHOUT ROWID table:
+    // no rows of this reader's, and known to be so. Any other type is a
+    // page the tree points at that is none of its own.
+    if (pageType !== 13 && pageType !== 5 && !(root && (pageType === 2 || pageType === 10))) this._loss(table, 'pages', pageNum);
 
     if (pageType === 13) {
       // Leaf table B-tree page. Past the cap its cells are counted, not
       // read (a cell takes four bytes at least: so many per page at most).
-      const left = this._readLeafTablePage(bytes, dv, pageOff, headerOffset, pageSize, rows, maxRows);
+      const left = this._readLeafTablePage(bytes, dv, pageOff, headerOffset, pageSize, rows, maxRows, table);
       if (tally && left > 0) tally.more += Math.min(left, Math.floor(pageSize / 4));
+      else this._pageAccount(bytes, dv, pageOff, hdrOff, pageSize, 13, table, pageNum);
     } else if (pageType === 5) {
       // Interior table B-tree page
       const cellCount = dv.getUint16(hdrOff + 3, false);
@@ -196,21 +279,27 @@ class SqliteRenderer {
       // Read cell pointers
       const cellPtrOff = hdrOff + 12;
       const children = [];
-      for (let i = 0; i < cellCount && cellPtrOff + i * 2 + 1 < bytes.length; i++) {
+      for (let i = 0; i < cellCount; i++) {
+        if (cellPtrOff + i * 2 + 1 >= bytes.length) { this._loss(table, 'pages', 'c' + (cellPtrOff + i * 2)); continue; }
         const cellOff = dv.getUint16(cellPtrOff + i * 2, false);
         const absOff = pageOff + cellOff;
         if (absOff + 4 < bytes.length) {
           const childPage = dv.getUint32(absOff, false);
           children.push(childPage);
+        } else {
+          this._loss(table, 'pages', 'c' + absOff);
         }
       }
+
+      this._pageAccount(bytes, dv, pageOff, hdrOff, pageSize, 5, table, pageNum);
 
       // Recurse into children
       for (const child of children) {
         if (rows.length >= maxRows && !tally) break;
         this._walkBTree(bytes, dv, child, pageSize, 0, rows, visited, maxRows, tally);
       }
-      // Right-most child
+      // Right-most child (an interior page always has one: 0 is none)
+      if (!rightChild) this._loss(table, 'pages', 'r' + pageNum);
       if (rightChild && (rows.length < maxRows || tally)) {
         this._walkBTree(bytes, dv, rightChild, pageSize, 0, rows, visited, maxRows, tally);
       }
@@ -218,24 +307,80 @@ class SqliteRenderer {
     // Other page types (index pages 2, 10) — skip
   }
 
+  // A page's cell content area against what its header points at: the
+  // cells its pointers give, its free blocks and its fragmented bytes fill
+  // the area from the content start (header + 5) to the page's usable end
+  // exactly, in a page SQLite wrote (its integrity check holds it so). Less
+  // means cells the pointers do not reach, as when a cell count is lower
+  // than the cells there: those bytes are counted on `this._lost`. Reads
+  // only the headers of the page's cells (their varints), which the walk
+  // has just read.
+  _pageAccount(bytes, dv, pageOff, hdrOff, pageSize, type, table, pageNum) {
+    if (!this._lost) return;
+    const usable = pageSize - (bytes.length > 20 ? bytes[20] : 0);
+    if (usable < 480 || pageOff + usable > bytes.length) return;
+    const cellCount = dv.getUint16(hdrOff + 3, false);
+    const start = dv.getUint16(hdrOff + 5, false) || 65536;
+    if (start > usable) return;
+    const ptrs = hdrOff + (type === 5 ? 12 : 8);
+    let used = bytes[hdrOff + 7];
+    // Free blocks: a chain of (next, size) in ascending order.
+    let fb = dv.getUint16(hdrOff + 1, false);
+    for (let k = 0; fb && k < usable / 4; k++) {
+      if (fb < start || fb + 4 > usable) break;
+      used += dv.getUint16(pageOff + fb + 2, false);
+      const next = dv.getUint16(pageOff + fb, false);
+      if (next && next <= fb) break;
+      fb = next;
+    }
+    const maxLocal = usable - 35;
+    const minLocal = Math.floor((usable - 12) * 32 / 255) - 23;
+    for (let i = 0; i < cellCount && ptrs + 2 * i + 2 <= pageOff + usable; i++) {
+      const c = dv.getUint16(ptrs + 2 * i, false);
+      if (c < start || c >= usable) continue;
+      const ctx = { pos: pageOff + c };
+      if (type === 5) {
+        ctx.pos += 4;
+        this._readVarint(bytes, ctx);
+        used += ctx.pos - (pageOff + c);
+        continue;
+      }
+      const p = this._readVarint(bytes, ctx);
+      this._readVarint(bytes, ctx);
+      let local = p;
+      if (p > maxLocal) {
+        const k = minLocal + ((p - minLocal) % (usable - 4));
+        local = (k <= maxLocal ? k : minLocal) + 4;
+      }
+      used += ctx.pos - (pageOff + c) + local;
+    }
+    const area = usable - start;
+    if (used < area) this._lossBytes(table, area - used, pageNum);
+  }
+
   // Reads the page's cells into `rows` until it holds `maxRows`. Returns
   // the number of cells left unread because of that cap.
-  _readLeafTablePage(bytes, dv, pageOff, headerOffset, pageSize, rows, maxRows) {
+  // A cell that does not read as a row is counted on `this._lost`.
+  _readLeafTablePage(bytes, dv, pageOff, headerOffset, pageSize, rows, maxRows, table) {
     const hdrOff = pageOff + headerOffset;
     const cellCount = dv.getUint16(hdrOff + 3, false);
     const cellPtrOff = hdrOff + 8;
 
     for (let i = 0; i < cellCount; i++) {
       if (rows.length >= maxRows) return cellCount - i;
-      if (cellPtrOff + i * 2 + 1 >= bytes.length) break;
+      if (cellPtrOff + i * 2 + 1 >= bytes.length) {
+        for (let k = i; k < cellCount; k++) this._loss(table, 'cells', cellPtrOff + k * 2);
+        break;
+      }
       const cellOff = dv.getUint16(cellPtrOff + i * 2, false);
       const absOff = pageOff + cellOff;
-      if (absOff >= bytes.length) continue;
+      if (absOff >= bytes.length) { this._loss(table, 'cells', absOff); continue; }
 
       try {
         const row = this._readLeafCell(bytes, absOff, pageOff + pageSize);
         if (row) rows.push(row);
-      } catch (_) { /* skip malformed cell */ }
+        else this._loss(table, 'cells', absOff);
+      } catch (_) { this._loss(table, 'cells', absOff); /* a malformed cell: counted */ }
     }
     return 0;
   }

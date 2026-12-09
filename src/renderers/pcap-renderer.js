@@ -132,6 +132,12 @@ class PcapRenderer {
 
   static PCAPNG_BLOCK_SHB = 0x0a0d0d0a;
   static PCAPNG_BYTEORDER_MAGIC = 0x1a2b3c4d;
+  // PCAPNG blocks the walk knows to hold no packet: section header,
+  // interface description, name resolution, interface statistics,
+  // systemd journal export, decryption secrets, the two custom blocks and
+  // the Darwin process information block. (1, 2, 3, 6 are read.) A block
+  // of any other type is counted as not read (`otherBlocks`).
+  static PCAPNG_OTHER_BLOCKS = new Set([0x0a0d0d0a, 1, 2, 3, 4, 5, 6, 9, 10, 0x00000bad, 0x40000bad, 0x80000001]);
 
   // ── Link-layer type names (LINKTYPE_*) ────────────────────────────────
   // Wireshark / tcpdump / libpcap tap.h. We name a small subset; the
@@ -324,7 +330,11 @@ class PcapRenderer {
   // ── Top-level dispatch parse ──────────────────────────────────────────
   static _parse(bytes) {
     if (!bytes || bytes.length < 8) {
-      return PcapRenderer._emptyResult('File too small for any PCAP / PCAPNG header');
+      // (Its first bytes, as the routing found them, may be a capture's:
+      // nothing of it is read, from its first byte.)
+      const r = PcapRenderer._emptyResult('File too small for any PCAP / PCAPNG header');
+      r.stopAt = 0;
+      return r;
     }
     // PCAPNG starts with the SHB block-type 0x0a0d0d0a in BIG-ENDIAN
     // byte order on the wire. PCAPNG is the only block format whose
@@ -359,6 +369,8 @@ class PcapRenderer {
       // say; the walk itself does not change.
       stopAt: null,
       skipped: 0,
+      // PCAPNG blocks of a type the walk does not know (PCAPNG_OTHER_BLOCKS).
+      otherBlocks: 0,
       // Whole-second window for the existing summary block (legacy
       // shape — the summaries read firstTs/lastTs).
       firstTs: null,
@@ -397,6 +409,7 @@ class PcapRenderer {
 
     if (bytes.length < 24) {
       result.error = 'libpcap global header truncated (need 24 bytes)';
+      result.stopAt = 0;
       return result;
     }
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -477,6 +490,7 @@ class PcapRenderer {
     // endianness for every subsequent block in this section.
     if (bytes.length < 28) {
       result.error = 'PCAPNG SHB truncated';
+      result.stopAt = 0;
       return result;
     }
     // SHB layout (after the 4-byte block_type):
@@ -490,6 +504,7 @@ class PcapRenderer {
       const bomBE = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(8, false);
       if (bomBE !== PcapRenderer.PCAPNG_BYTEORDER_MAGIC) {
         result.error = 'PCAPNG byte-order magic invalid';
+        result.stopAt = 0;
         return result;
       }
     }
@@ -524,7 +539,11 @@ class PcapRenderer {
       blocks += 1;
       const blockType = dv.getUint32(p, le);
       const blockLen = dv.getUint32(p + 4, le);
-      if (blockLen < 12 || (blockLen & 3) !== 0 || p + blockLen > bytes.length) {
+      // A block's length is written at its end too: one that differs is
+      // a block that does not read (a length changed, or a walk that has
+      // lost the blocks' bounds).
+      if (blockLen < 12 || (blockLen & 3) !== 0 || p + blockLen > bytes.length
+          || dv.getUint32(p + blockLen - 4, le) !== blockLen) {
         result.error = `PCAPNG block at offset ${p}: invalid length ${blockLen}`;
         result.stopAt = p;
         break;
@@ -542,9 +561,11 @@ class PcapRenderer {
       if (blockType === PcapRenderer.PCAPNG_BLOCK_SHB) {
         // body already consumed for the first SHB; subsequent ones
         // start a new section but we keep the same endianness.
+        if (p > 0 && !PcapRenderer._pcapngBlockReads(dv, p, blockLen, blockType, le)) result.otherBlocks += 1;
       } else if (blockType === 1) {
         // IDB: linktype(2) reserved(2) snaplen(4) options(...)
-        if (blockLen >= 16) {
+        if (!PcapRenderer._pcapngBlockReads(dv, p, blockLen, 1, le)) result.otherBlocks += 1;
+        else if (blockLen >= 16) {
           interfaceLinktype = dv.getUint16(p + 8, le);
           const snap = dv.getUint32(p + 12, le);
           if (result.linktype === null) {
@@ -554,8 +575,10 @@ class PcapRenderer {
             result.snaplen = snap;
           }
         }
-      } else if (blockType === 6) {
+      } else if (blockType === 6 || blockType === 2) {
         // EPB: interface_id(4) ts_high(4) ts_low(4) cap_len(4) orig_len(4) data… opts… trailer
+        // The obsolete Packet Block (2) is laid out the same, its first
+        // word an interface id (2) and a drops count (2).
         if (blockLen >= 32) {
           const tsHigh = dv.getUint32(p + 12, le);
           const tsLow  = dv.getUint32(p + 16, le);
@@ -619,6 +642,12 @@ class PcapRenderer {
         } else {
           result.skipped += 1;
         }
+      } else if (!PcapRenderer.PCAPNG_OTHER_BLOCKS.has(blockType >>> 0)
+          || !PcapRenderer._pcapngBlockReads(dv, p, blockLen, blockType >>> 0, le)) {
+        // A block of a type that is neither a packet's nor one of those
+        // known to hold none, or one of those whose body does not read as
+        // its type: it may hold packets, and is not read. Counted.
+        result.otherBlocks += 1;
       }
       // skip every other block type via blockLen — we don't decode
       // NRB / ISB / DSB / custom for triage.
@@ -630,6 +659,37 @@ class PcapRenderer {
     result.httpHosts = Array.from(httpHostSet);
     result.tlsSnis = Array.from(tlsSniSet);
     return result;
+  }
+
+  // Does the body of a PCAPNG block known to hold no packet read as its
+  // type? Its fixed fields, then its records (a name resolution block's)
+  // and its options, each a code, a length and a value padded to 4 bytes,
+  // end where the block does (the end-of-options code, if any, last). A packet
+  // block whose type was changed to one of these does not: it is then
+  // counted, not taken for what its type says.
+  static _pcapngBlockReads(dv, p, blockLen, type, le) {
+    const end = p + blockLen - 4;
+    const tlv = (pos, stopAtZero) => {
+      for (let k = 0; pos < end && k < blockLen; k++) {
+        if (pos + 4 > end) return -1;
+        const code = dv.getUint16(pos, le);
+        const len = dv.getUint16(pos + 2, le);
+        pos += 4 + Math.ceil(len / 4) * 4;
+        if (pos > end) return -1;
+        if (code === 0 && (stopAtZero || len === 0)) return pos;
+      }
+      return pos;
+    };
+    const opts = (pos) => pos === end || (pos < end && tlv(pos, false) === end);
+    switch (type) {
+      case PcapRenderer.PCAPNG_BLOCK_SHB: return blockLen >= 28 && dv.getUint32(p + 8, le) === PcapRenderer.PCAPNG_BYTEORDER_MAGIC && opts(p + 24);
+      case 1: return blockLen >= 20 && opts(p + 16);
+      case 5: return blockLen >= 24 && opts(p + 20);
+      case 4: { const q = tlv(p + 8, true); return q >= 0 && opts(q); }
+      case 10: { if (blockLen < 20) return false; const q = p + 16 + Math.ceil(dv.getUint32(p + 12, le) / 4) * 4; return opts(q); }
+      case 0x80000001: return blockLen >= 16 && opts(p + 12);
+      default: return true;
+    }
   }
 
   // ── Per-packet dispatch (link-layer → IPv4/IPv6 → app-layer) ─────────

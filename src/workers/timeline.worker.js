@@ -1096,12 +1096,15 @@ function _parsePcap(buffer) {
     originalRowCount: allPkts.length,
     defaultTimeColIdx: PcapRenderer.TIMELINE_TIME_COL_IDX,
     defaultStackColIdx: PcapRenderer.TIMELINE_STACK_COL_IDX,
-    // Where the walk stopped before the file's end, and the packet
-    // records it stepped over (PcapRenderer `stopAt`, `skipped`).
+    // Where the walk stopped before the file's end (every byte up to its
+    // end is a record or a block read, or this says where it stopped),
+    // the packet records it stepped over, and the PCAPNG blocks of a type
+    // it does not know (PcapRenderer `stopAt`, `skipped`, `otherBlocks`).
     stops: [].concat(
       parsed.stopAt != null ? [{ what: 'pcap-stop', at: parsed.stopAt, left: bytes.length - parsed.stopAt,
         blocks: !!(parsed.truncated && parsed.kind === 'pcapng' && allPkts.length < PcapRenderer.MAX_PACKETS) }] : [],
-      parsed.skipped ? [{ what: 'pcap-skipped', n: parsed.skipped }] : []),
+      parsed.skipped ? [{ what: 'pcap-skipped', n: parsed.skipped }] : [],
+      parsed.otherBlocks ? [{ what: 'pcap-other', n: parsed.otherBlocks }] : []),
   };
 }
 
@@ -1124,12 +1127,15 @@ function _parseSqlite(buffer) {
       browserType: null,
       truncated: false, originalRowCount: 0,
       defaultTimeColIdx: null, defaultStackColIdx: null,
+      // The reader threw: nothing of the file is read as rows.
+      stops: [{ what: 'sqlite-unread', n: buffer.byteLength }],
     };
   }
 
   const useEvents = db.historyEventRows && db.historyEventRows.length > 0;
   const srcCols = useEvents ? db.historyEventColumns : db.historyColumns;
   const srcRows = useEvents ? db.historyEventRows : db.historyRows;
+  const stops = _sqliteStops(db, useEvents);
 
   if (!db.browserType || !srcRows || srcRows.length === 0) {
     return {
@@ -1138,6 +1144,7 @@ function _parseSqlite(buffer) {
       browserType: db.browserType || null,
       truncated: false, originalRowCount: 0,
       defaultTimeColIdx: null, defaultStackColIdx: null,
+      stops,
     };
   }
 
@@ -1173,16 +1180,6 @@ function _parseSqlite(buffer) {
   const timeColIdx = useEvents ? 0 : 3;
   const stackColIdx = useEvents ? 1 : null;
 
-  // The tables the reader read only in part (its 50,000 rows a table),
-  // each once.
-  const stops = [];
-  const seenTables = new Set();
-  for (const c of (Array.isArray(db.cuts) ? db.cuts : [])) {
-    if (seenTables.has(c.table)) continue;
-    seenTables.add(c.table);
-    stops.push({ what: 'table', table: String(c.table).slice(0, 200), kept: c.kept, more: c.more });
-  }
-
   return {
     columns,
     rows: [],                              // streamed via {event:'rows-chunk'}
@@ -1194,6 +1191,37 @@ function _parseSqlite(buffer) {
     defaultStackColIdx: stackColIdx,
     stops,
   };
+}
+
+// What of a history the reader did not read, for the parse's `stops`: the
+// tables it read only in part (its 50,000 rows a table), each once; the
+// pages the header counts past the file's end, or a last page the file
+// ends inside; the pages and cells its walks could not read
+// (SqliteRenderer `_lostOf`); and, when the history is shown as its URLs
+// (no visit read) while it has a visits table and something was lost, that
+// it is shown so for that reason.
+function _sqliteStops(db, useEvents) {
+  const stops = [];
+  const seenTables = new Set();
+  for (const c of (Array.isArray(db.cuts) ? db.cuts : [])) {
+    if (seenTables.has(c.table)) continue;
+    seenTables.add(c.table);
+    stops.push({ what: 'table', table: String(c.table).slice(0, 200), kept: c.kept, more: c.more });
+  }
+  const lost = db.lost || {};
+  if (lost.badPageSize !== undefined) stops.push({ what: 'sqlite-pagesize', n: lost.badPageSize });
+  if (lost.declared || lost.partial) {
+    stops.push({ what: 'sqlite-short', declared: lost.declared || 0, present: lost.present || 0, bytes: lost.partial || 0 });
+  }
+  if (lost.pages || lost.cells || lost.bytes) {
+    stops.push({ what: 'sqlite-lost', pages: lost.pages || 0, n: lost.cells || 0, bytes: lost.bytes || 0,
+      table: Array.isArray(lost.tables) && lost.tables.length ? String(lost.tables[0]).slice(0, 200) : '' });
+  }
+  const visits = db.browserType === 'firefox' ? 'moz_historyvisits' : 'visits';
+  if (db.browserType && !useEvents && (lost.declared || lost.partial || lost.pages || lost.cells || lost.bytes || lost.badPageSize !== undefined) && (db.tables || []).some(t => t && t.name === visits && t.type === 'table')) {
+    stops.push({ what: 'sqlite-visits', table: visits });
+  }
+  return stops;
 }
 
 // ── Dispatcher ──────────────────────────────────────────────────────────────

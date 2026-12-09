@@ -7,6 +7,9 @@
 // header, `sqlite_master` on page 1, leaf (13) and interior (5) table pages,
 // records of NULL, 64-bit integers and UTF-8 text. 64 KB pages.
 //
+// Cells sit at each page's end, down from its content start, as SQLite
+// writes them.
+//
 //   chromeHistory({ urls, visits }) → Buffer
 //     url i (1..urls): https://host<i % 97>.example.test/p/<i>, "Title <i>"
 //     visit i (1..visits): of url ((i - 1) % urls) + 1, at
@@ -67,13 +70,15 @@ function tablePages(first, cells) {
     const pg = Buffer.alloc(PAGE);
     pg[0] = 13;
     pg.writeUInt16BE(cs.length, 3);
-    let off = 8 + cs.length * 2;
+    // Cells from the page's end down, as SQLite writes them: the content
+    // area runs from the content start (offset 5) to the end exactly.
+    let off = PAGE;
     cs.forEach((c, i) => {
+      off -= c.bytes.length;
       pg.writeUInt16BE(off, 8 + i * 2);
       Buffer.from(c.bytes).copy(pg, off);
-      off += c.bytes.length;
     });
-    pg.writeUInt16BE(8 + cs.length * 2, 5);
+    pg.writeUInt16BE(off % PAGE, 5);
     return { pg, maxRowid: cs.length ? cs[cs.length - 1].rowid : 0 };
   });
   if (pages.length === 1) return { pages: [pages[0].pg], root: first };
@@ -82,14 +87,15 @@ function tablePages(first, cells) {
   const n = pages.length - 1;
   interior.writeUInt16BE(n, 3);
   interior.writeUInt32BE(first + pages.length - 1, 8);
-  let off = 12 + n * 2;
+  let off = PAGE;
   for (let i = 0; i < n; i++) {
     const cell = Buffer.from([0, 0, 0, 0, ...varint(pages[i].maxRowid)]);
     cell.writeUInt32BE(first + i, 0);
+    off -= cell.length;
     interior.writeUInt16BE(off, 12 + i * 2);
     cell.copy(interior, off);
-    off += cell.length;
   }
+  interior.writeUInt16BE(off % PAGE, 5);
   return { pages: pages.map(p => p.pg).concat([interior]), root: first + pages.length };
 }
 
@@ -121,13 +127,14 @@ function chromeHistory(opts) {
   p1.writeUInt32BE(3045000, 96);
   p1[100] = 13;
   p1.writeUInt16BE(master.length, 103);
-  let off = 100 + 8 + master.length * 2;
+  let off = PAGE;
   master.forEach((m, i) => {
     const c = Buffer.from(leafCell(i + 1, m));
+    off -= c.length;
     p1.writeUInt16BE(off, 108 + i * 2);
     c.copy(p1, off);
-    off += c.length;
   });
+  p1.writeUInt16BE(off, 105);
   return Buffer.concat([p1].concat(u.pages, v.pages));
 }
 

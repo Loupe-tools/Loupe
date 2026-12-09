@@ -65,26 +65,71 @@ test('EVTX: a sound log is read whole with no stop; both parses agree', async ()
   }
 });
 
-test('EVTX: chunks past those walked, a chunk the file ends inside, a chunk of no signature, records not reached', async () => {
+test('EVTX: the parse accounts for the file at its end: chunks the header counts, the slot the file ends in, slots that do not read', async () => {
   const ev = fs.readFileSync(path.join(EX, 'example-security.evtx'));
   const stops = async (buf) => { const r = new EvtxRenderer(); const e = await r._parseAsync(new Uint8Array(buf)); return [e.length, json(r.stops)]; };
+  // The header's block size (0x28, 4096 in every log) is not a count: the
+  // walk takes every slot the file holds, so all 126 events are read.
   const one = Buffer.from(ev);
   one.writeUInt16LE(1, 0x28);
-  assert.deepEqual(await stops(one), [102, json([{ what: 'evtx-chunks', n: 1 }])]);
-  assert.deepEqual(await stops(ev.subarray(0, 4096 + 65536 + 60000)), [102, json([{ what: 'evtx-cut-chunk', chunk: 2, bytes: 60000 }])]);
-  const bad = Buffer.from(ev);
-  bad.write('XXXXXXXX', 4096 + 65536, 'latin1');
-  assert.deepEqual(await stops(bad), [102, json([{ what: 'evtx-unreadable', n: 1 }])]);
+  assert.deepEqual(await stops(one), [126, '[]']);
+  // A log not closed cleanly counts fewer chunks (0x2A) than it uses:
+  // the chunks past the count are read.
+  const lag = Buffer.from(ev);
+  lag.writeUInt16LE(1, 0x2A);
+  assert.deepEqual(await stops(lag), [126, '[]']);
+  // Cut at the boundary of its second chunk: the header counts 2.
+  assert.deepEqual(await stops(ev.subarray(0, 4096 + 65536)), [102, json([{ what: 'evtx-missing', n: 1 }])]);
+  // Cut a few bytes into it, at any length.
+  for (const k of [1, 4, 7, 8, 60000]) {
+    assert.deepEqual(await stops(ev.subarray(0, 4096 + 65536 + k)), [102, json([{ what: 'evtx-cut-chunk', chunk: 2, bytes: k }])], 'cut ' + k);
+  }
+  // Cut inside the file header.
+  assert.deepEqual(await stops(ev.subarray(0, 3000)), [0, json([{ what: 'evtx-header', bytes: 3000 }, { what: 'evtx-missing', n: 2 }])]);
+  assert.deepEqual(await stops(ev.subarray(0, 20)), [0, json([{ what: 'evtx-header', bytes: 20 }])]);
+  // A slot inside the header's count whose signature is gone, whatever its
+  // first bytes are (zeroed included).
+  for (const sig of ['XXXXXXXX', '\0\0\0\0\0\0\0\0']) {
+    const bad = Buffer.from(ev);
+    bad.write(sig, 4096 + 65536, 'latin1');
+    assert.deepEqual(await stops(bad), [102, json([{ what: 'evtx-unreadable', n: 1 }])], json(sig));
+  }
+  // Past the count: a blank slot is unused; one with bytes in it, or a
+  // record where the first one starts, is not.
+  const past = Buffer.from(ev);
+  past.writeUInt32LE(0x2a2a, 4096 + 5 * 65536 + 0x200);
+  assert.deepEqual(await stops(past), [126, json([{ what: 'evtx-unreadable', n: 1 }])]);
+  // The header's next record number past the last event read.
+  const next = Buffer.from(ev);
+  next.writeUInt32LE(200, 0x18);
+  assert.deepEqual(await stops(next), [126, json([{ what: 'evtx-next', next: 200, last: 126 }])]);
+});
+
+test('EVTX: a record walk that stops before its chunk\'s end is said, whatever the chunk header\'s numbers claim', async () => {
+  const ev = fs.readFileSync(path.join(EX, 'example-security.evtx'));
+  const stops = async (buf) => { const r = new EvtxRenderer(); const e = await r._parseAsync(new Uint8Array(buf)); return [e.length, json(r.stops)]; };
   // The 10th record of the first chunk loses its signature: the walk of
-  // that chunk ends there, and the chunk's header counts 102.
-  const r0 = new EvtxRenderer();
-  const all = await r0._parseAsync(new Uint8Array(ev));
+  // that chunk ends there, short of the chunk's free-space offset.
   let off = 4096 + 0x200;
   for (let i = 0; i < 9; i++) off += ev.readUInt32LE(off + 4);
+  const free = 4096 + ev.readUInt32LE(4096 + 0x30);
   const rec = Buffer.from(ev);
   rec.writeUInt32LE(0, off);
-  assert.equal(all.length, 126);
-  assert.deepEqual(await stops(rec), [9 + 24, json([{ what: 'evtx-records', n: 93 }])]);
+  assert.deepEqual(await stops(rec), [9 + 24, json([{ what: 'evtx-records', n: 93, bytes: free - off, chunks: 1 }])]);
+  // The same with the chunk header's numbers saying one record, or their
+  // high words unequal: the bytes are still said.
+  const hdr1 = Buffer.from(rec);
+  hdr1.writeUInt32LE(hdr1.readUInt32LE(4096 + 0x08), 4096 + 0x10);
+  assert.deepEqual(await stops(hdr1), [33, json([{ what: 'evtx-records', n: 0, bytes: free - off, chunks: 1 }])]);
+  const hi = Buffer.from(rec);
+  hi.writeUInt32LE(7, 4096 + 0x14);
+  assert.deepEqual(await stops(hi), [33, json([{ what: 'evtx-records', n: 0, bytes: free - off, chunks: 1 }])]);
+  // A record whose size is one more: the next does not start where it
+  // says, and the walk stops there.
+  const size = Buffer.from(ev);
+  size.writeUInt32LE(size.readUInt32LE(off + 4) + 1, off + 4);
+  const [n, st] = await stops(size);
+  assert.ok(n < 126 && /evtx-records/.test(st), n + ' ' + st);
 });
 
 // libpcap of `n` packets of 50 bytes (records of 66); record `bad` claims 2 GB.
@@ -132,4 +177,81 @@ test('PCAP: where the walk stops before the end, and the packet blocks it steps 
   assert.equal(p.pkts.length, 1);
   assert.equal(p.skipped, 1);
   assert.equal(p.stopAt, null);
+});
+
+// PCAPNG of the blocks given: SHB and IDB first.
+function pcapng(blocks) {
+  const block = ([type, body]) => {
+    const len = 12 + body.length;
+    const b = Buffer.alloc(len);
+    b.writeUInt32LE(type, 0); b.writeUInt32LE(len, 4); body.copy(b, 8); b.writeUInt32LE(len, len - 4);
+    return b;
+  };
+  const shb = Buffer.alloc(16); shb.writeUInt32LE(0x1a2b3c4d, 0); shb.writeUInt16LE(1, 4); shb.writeInt32LE(-1, 8); shb.writeInt32LE(-1, 12);
+  const idb = Buffer.alloc(8); idb.writeUInt16LE(1, 0); idb.writeUInt32LE(65535, 4);
+  return Buffer.concat([[0x0a0d0d0a, shb], [1, idb]].concat(blocks).map(block));
+}
+// An EPB (6) or an obsolete Packet Block (2) of 52 bytes of data at second `i`.
+const pkt = (type, i) => {
+  const b = Buffer.alloc(20 + 52);
+  const ts = (1700000000 + i) * 1e6;
+  b.writeUInt32LE(Math.floor(ts / 2 ** 32), 4); b.writeUInt32LE(ts % 2 ** 32, 8);
+  b.writeUInt32LE(52, 12); b.writeUInt32LE(52, 16);
+  return [type, b];
+};
+
+test('PCAPNG: the obsolete Packet Block is read as a packet; a block of an unknown kind is counted', () => {
+  const blocks = [];
+  for (let i = 0; i < 30; i++) blocks.push(pkt(i >= 10 && i < 20 ? 2 : 6, i));
+  let p = PcapRenderer._parse(new Uint8Array(pcapng(blocks)));
+  assert.equal(p.pkts.length, 30);
+  assert.equal(p.stopAt, null);
+  assert.equal(p.otherBlocks, 0);
+  // Blocks that hold no packet, of the kinds a capture has: none counted.
+  p = PcapRenderer._parse(new Uint8Array(pcapng([pkt(6, 0), [4, Buffer.alloc(4)], [5, Buffer.alloc(12)], [10, Buffer.alloc(8)], [0xbad, Buffer.alloc(8)], pkt(6, 1)])));
+  assert.equal(p.pkts.length, 2);
+  assert.equal(p.otherBlocks, 0);
+  // A block of a type it does not know: counted.
+  p = PcapRenderer._parse(new Uint8Array(pcapng([pkt(6, 0), [0x77, Buffer.alloc(64)], pkt(6, 1)])));
+  assert.equal(p.pkts.length, 2);
+  assert.equal(p.otherBlocks, 1);
+});
+
+test('PCAPNG and PCAP: a block whose two lengths differ, and a file that ends inside its header, stop the walk where they are', () => {
+  const blocks = [];
+  for (let i = 0; i < 5; i++) blocks.push(pkt(6, i));
+  const ng = pcapng(blocks);
+  // The third packet block's length one more (still a multiple of 4 after
+  // the change of 4): its end no longer carries it.
+  const at = 28 + 20 + 2 * 84;
+  const bad = Buffer.from(ng);
+  bad.writeUInt32LE(88, at + 4);
+  let p = PcapRenderer._parse(new Uint8Array(bad));
+  assert.equal(p.pkts.length, 2);
+  assert.equal(p.stopAt, at);
+  // A capture that ends inside its header: said from its first byte.
+  p = PcapRenderer._parse(new Uint8Array(ng.subarray(0, 20)));
+  assert.equal(p.stopAt, 0);
+  p = PcapRenderer._parse(new Uint8Array(pcap(3, -1).subarray(0, 20)));
+  assert.equal(p.stopAt, 0);
+});
+
+test('SQLite: a history cut short says the pages its header counts past the file, and the pages its trees point at that are not there', () => {
+  const whole = chromeHistory({ urls: 2000, visits: 2000 });
+  const r = new SqliteRenderer();
+  const db = r._parseDb(new Uint8Array(whole));
+  assert.equal(db.historyEventRows.length, 2000);
+  assert.equal(json([db.lost.pages, db.lost.cells, db.lost.declared, db.lost.partial]), json([0, 0, 0, 0]));
+  // Cut at a page's end, then inside a page.
+  const pages = whole.length / 65536;
+  const half = r._parseDb(new Uint8Array(whole.subarray(0, Math.floor(pages / 2) * 65536)));
+  assert.equal(half.lost.declared, pages);
+  assert.ok(half.lost.pages > 0, json(half.lost));
+  const odd = r._parseDb(new Uint8Array(whole.subarray(0, Math.floor(pages / 2) * 65536 + 100)));
+  assert.equal(odd.lost.partial, 100);
+  // The sound fixtures: nothing lost.
+  for (const f of ['chromehistory-example.sqlite', 'example.sqlite']) {
+    const d = new SqliteRenderer()._parseDb(new Uint8Array(fs.readFileSync(path.join(EX, f))));
+    assert.equal(json([d.lost.pages, d.lost.cells, d.lost.declared, d.lost.partial]), json([0, 0, 0, 0]), f);
+  }
 });
