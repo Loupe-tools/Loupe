@@ -107,10 +107,17 @@ An NSIS installer keeps its script and strings in a compressed header block, and
 |---|---|---|
 | `NSIS_HEADER_BYTES` | 16 MiB | The header block decoded |
 | `NSIS_HEADER_MS` | 5 s | Decoding it |
-| `NSIS_SCRIPT_MS` | 5 s | Walking the script for the files it writes, then writing its listing |
-| `NSIS_SCRIPT_CHARS` | 8,388,608 characters | The script listing kept |
+| `NSIS_SCRIPT_MS` | 2 s | Walking the scripts of the opened file and every installer inside it: files first, then listings |
+| `NSIS_SCRIPT_CHARS` | 8,388,608 characters | One script listing kept |
+| `STRING_CHARS`, `STRING_WORK` (`nsis-installer.js`) | 8,192 / 262,144 characters | One string resolved, and the characters looked at for it |
+| `NAME_CHARS` (`nsis-installer.js`) | 2,097,152 characters | File names kept |
+| `MEMO_CHARS` (`nsis-installer.js`) | 4,194,304 characters | Strings kept for reuse |
 
 - At most `MAX_ENTRIES` files are listed. A list cut short by a cap or the clock leaves the payload listed as it is, beside its files.
+- A listing stopped by the clock still lists every file; a row and a line in the listing say where it stopped.
+- Its contents scan has a clock of its own, shared by every installer inside it.
+- The uninstaller's icon data is read as it comes; only the uninstaller itself is kept.
+- Before the first file is handed out, the compressed data is read to its end once: bytes past a stream's end, or data no file is read from, are flagged.
 - A file is decoded only when the contents scan reaches it or you open it, under the decode budget, the archive budget and the scan's time limits.
 - A solid installer is one stream: it is decoded once, front to back, in the order its files lie.
 
