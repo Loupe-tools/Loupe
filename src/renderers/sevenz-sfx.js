@@ -20,25 +20,26 @@
 //   config   the block as a file inside it (InnerFiles entry), or null
 //   members  the archive's files (InnerFiles entries), in archive order:
 //            each `read()` decodes its folder (sevenz-members.js)
-//   claims   [{ start, end, label, archive }]: what was read, wherever it
-//            lies (the stub reads the block and opens the archive inside
-//            the image too): the block (and its line end), the archive's
+//   claims   [{ start, end, label }]: what was read, wherever it lies
+//            (the stub reads the block and opens the archive inside the
+//            image too): the block (and its line end), the archive's
 //            start header, as much of its next header as the file list
 //            was read from, what a compressed file list's coders read of
 //            their packed streams, and of each folder a file is read from,
 //            what its coders are known to read (Copy and a filter their
 //            declared size; BCJ2 its inputs whole; LZMA, LZMA2, BZip2 and
-//            Deflate their packed stream, whose bytes past where its data
-//            ends the 7z reader says once it has read the folder to its
-//            end) or, for a folder Loupe does not unpack, its packed
-//            streams (the wrapper says those files were not unpacked).
-//            Never the region a header gives: bytes no coder reads (a
-//            pack's slack, a pack no file is read from, bytes around them)
-//            are left to the program's listing (src/exe-contents.js), and
-//            `info.archive.unread` counts those inside the archive, so the
-//            wrapper says it was unpacked in part. `archive`: a claim of
-//            the archive's reader (all but the block's), which the listing
-//            takes only out of the piece the archive starts in.
+//            Deflate their packed stream) or, for a folder Loupe does not
+//            unpack, its packed streams (the wrapper says those files were
+//            not unpacked). What a coder leaves of its packed stream, or
+//            gives past its declared size, the 7z reader says once it has
+//            read the folder to its end (sevenz-members.js). Never the
+//            region a header gives: bytes no coder reads (a pack's slack,
+//            a pack no file is read from, bytes around them) are left to
+//            the program's listing, and `info.archive.unread` counts those
+//            inside the archive, so the wrapper says it was unpacked in
+//            part. The listing takes the claims out all together or not
+//            at all (src/exe-contents.js, `sfxFits`; `info.apart` when
+//            not).
 //   parsed   SevenZRenderer's parse of the archive, for its own rows
 //            (SevenZRenderer.assess), or null when it did not read
 //
@@ -187,8 +188,7 @@ const SevenZSfx = (() => {
     const c = ctx || {};
     const out = { info: { archive: null, config: null }, config: null, members: [], incomplete: [], claims: [], parsed: null };
     const size = bytes.length;
-    // `archive`: read by the archive's reader (the block is not).
-    const claim = (r, label, archive) => { if (r) out.claims.push({ start: r[0], end: r[1], label, archive: archive !== false }); };
+    const claim = (r, label) => { if (r) out.claims.push({ start: r[0], end: r[1], label }); };
 
     // The configuration block, when the stub reads one: facts and a file.
     const cfg = hit && hit.config;
@@ -203,7 +203,7 @@ const SevenZSfx = (() => {
       entry.kind = 'text';
       entry.at = s;
       out.config = entry;
-      claim(span(s, e, size), 'the self-extractor\'s configuration block', false);
+      claim(span(s, e, size), 'the self-extractor\'s configuration block');
     }
 
     // The archive, from its signature, with the 7z reader.
@@ -236,7 +236,7 @@ const SevenZSfx = (() => {
       if (st && st.size > 0) read.add(st.folder);
     }
     const methods = new Set();
-    // A pack claimed to where its coder's data ends (found by decoding).
+    // A pack claimed whole for a coder whose end only decoding finds.
     let ends = false;
     // Folders whose LZMA dictionary, and output, are past the window Loupe
     // keeps (DECODE_MAX_WINDOW): a file past that point may not unpack (it
@@ -260,10 +260,10 @@ const SevenZSfx = (() => {
       // (SevenZFolder.packReaders `reads`): Copy and a filter as many
       // bytes as they give, their declared size (the rest of the pack is
       // no coder's); BCJ2 each input whole (a byte left stops it); LZMA,
-      // LZMA2, BZip2 and Deflate to where their data ends, which only
-      // decoding finds: the 7z reader says what they left once it has
-      // read the folder to its end (sevenz-members.js). A coder that does
-      // not say claims nothing.
+      // LZMA2, BZip2 and Deflate their packed stream, which they must read
+      // to its end by their declared size: the 7z reader says what one
+      // left, or gave past that size, once it has read the folder to its
+      // end (sevenz-members.js). A coder that does not say claims nothing.
       const readers = typeof SevenZFolder !== 'undefined' ? SevenZFolder.packReaders(fd) : [];
       (fd.packs || []).forEach(([o, n], k) => {
         if (typeof o !== 'number' || typeof n !== 'number') return;
@@ -313,9 +313,9 @@ const SevenZSfx = (() => {
     const base = 'read by the 7z self-extractor reader: ' + files + said;
     if (a.listed === 0 && left.length) return { unpacked: 'no', why: base + '; ' + left.join('; ') };
     if (left.length) return { unpacked: 'partly', why: base + '; ' + left.join('; ') };
-    // What a 'yes' knows: bytes past where a compressed stream's data ends
-    // are found when the contents scan reads that stream to its end.
-    return { unpacked: 'yes', why: base + (a.ends ? '; bytes past where a compressed stream\'s data ends are said when the contents scan reads that stream to its end' : '') };
+    // What a 'yes' knows: whether a compressed stream ends where the
+    // archive says is found when the contents scan reads it to its end.
+    return { unpacked: 'yes', why: base + (a.ends ? '; a compressed stream that does not end where the archive says (bytes left in its packed stream, or data past its declared size) is said when the contents scan reads it to its end' : '') };
   }
 
   return Object.freeze({ read, parseConfig, unpacked, CONFIG_PAIRS, VALUE_CHARS });

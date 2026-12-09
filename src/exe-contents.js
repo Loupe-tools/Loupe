@@ -34,8 +34,11 @@
 //      covers (`source` 'resource', 'overlay', 'slice'). A reader claims
 //      the bytes it read (each member, its table, its trailer), not the
 //      region its header describes: what lies between is listed here.
-//      A self-extractor's archive takes its claims only out of the piece
-//      it starts in (`pieceAt`); every other piece is listed whole.
+//      A self-extractor's claims are taken out all together or not at
+//      all (`sfxFits`): only when the piece its archive starts in begins
+//      with its start header or its block, and the rest of the listing is
+//      the same without them. Otherwise the listing is what it is without
+//      the reader, and the reader's files are listed beside it.
 //      An archive ZIP readers read (`host.claims` with a path) was listed
 //      by the load as a file inside: it is counted and listed (`source`
 //      'zip'), not said as bytes nobody listed.
@@ -941,45 +944,37 @@ const ExeContents = (() => {
     return out;
   }
 
-  // The stretches of bytes outside the image, and inside it where no
-  // structure is, that the listing looks at: { regions: [[start, end,
-  // label, path, source, inImage]], untrusted: ELF sections whose bytes
-  // are listed where no other structure covers them }.
-  function regionsOf(bytes, host) {
-    const regions = [];
-    let untrusted = [];
-    if (Array.isArray(host.regions)) for (const r of host.regions) regions.push(r);
-    else {
-      const end = host.overlay && host.overlay[1] > host.overlay[0] && host.overlay[0] > 0 ? host.overlay[0] : bytes.length;
-      if (host.format === 'pe') for (const g of peGaps(bytes, host.pe, end)) regions.push([g[0], g[1], g[2], null, null, true]);
-      if (host.format === 'macho') for (const g of machoGaps(bytes, host.macho, end)) regions.push([g[0], g[1], g[2], null, null, true]);
-      if (host.format === 'elf') {
-        const r = elfGaps(bytes, host.elf, end);
-        for (const g of r.gaps || []) regions.push([g[0], g[1], g[2], null, null, true]);
-        untrusted = r.untrusted || [];
-      }
-      if (end < bytes.length) regions.push([end, bytes.length, null]);
+  // Whether a self-extractor's claims may be taken out of the listing:
+  // `plain` is the listing without them, `cut` with them. The piece of
+  // `plain` the archive starts in (at `at`) must begin with bytes the
+  // reader lists (the start header at `at`, or the configuration block at
+  // `block`), so that what is read there without the reader is this
+  // archive, or the block's text; and every other member of `plain` must
+  // be in `cut` with the same bounds, and `cut` hold nothing else outside
+  // that piece. Members are compared by offset and size only.
+  function sfxFits(plain, cut, at, block) {
+    const end = (e) => e.offset + e.size;
+    const piece = plain.find(e => e && !e.skip && e.offset <= at && at < end(e) && (e.offset === at || e.offset === block));
+    if (!piece) return false;
+    const left = new Map();
+    for (const e of cut) {
+      const k = e.offset + ':' + e.size;
+      left.set(k, (left.get(k) || 0) + 1);
     }
-    return { regions, untrusted };
-  }
-
-  // The piece of the program's listing that byte `at` lies in: the
-  // largest resource leaf that holds it (but the program itself, a leaf
-  // from its first byte), else the stretch outside the image or between
-  // its structures that holds it. [start, end], or null where a structure
-  // maps the byte (a section's raw data), which no piece holds.
-  function pieceAt(bytes, host, at) {
-    let best = null;
-    const res = host.pe && host.pe.resources;
-    if (res) {
-      for (const L of [].concat(Array.isArray(res.leaves) ? res.leaves : [], Array.isArray(res.big) ? res.big : [])) {
-        if (!L || !(L.size > 0) || !(L.fileOffset > 0) || L.fileOffset + L.size > bytes.length) continue;
-        if (L.fileOffset <= at && at < L.fileOffset + L.size && (!best || L.size > best[1] - best[0])) best = [L.fileOffset, L.fileOffset + L.size];
-      }
+    for (const e of plain) {
+      if (e === piece) continue;
+      const k = e.offset + ':' + e.size;
+      const n = left.get(k) || 0;
+      if (!n) return false;
+      left.set(k, n - 1);
     }
-    if (best) return best;
-    for (const r of regionsOf(bytes, host).regions) if (r[0] <= at && at < Math.min(r[1], bytes.length)) return [r[0], Math.min(r[1], bytes.length)];
-    return null;
+    for (const e of cut) {
+      const k = e.offset + ':' + e.size;
+      if (!left.get(k)) continue;
+      left.set(k, left.get(k) - 1);
+      if (e.offset < piece.offset || end(e) > end(piece)) return false;
+    }
+    return true;
   }
 
   // Claims of one reader and label, joined where they touch.
@@ -1223,8 +1218,19 @@ const ExeContents = (() => {
     }
 
     // ── Outside the image, and inside it where nothing is ─────────────────
-    const { regions, untrusted } = regionsOf(bytes, host);
-    for (const s of untrusted) said('section ' + clean(s.name, '?'), s.offset, s.size, 'not what a section of its kind holds (it runs over a header table, or a string table holds other bytes): its bytes are listed where no other structure covers them');
+    const regions = [];
+    if (Array.isArray(host.regions)) for (const r of host.regions) regions.push(r);
+    else {
+      const end = host.overlay && host.overlay[1] > host.overlay[0] && host.overlay[0] > 0 ? host.overlay[0] : bytes.length;
+      if (host.format === 'pe') for (const g of peGaps(bytes, host.pe, end)) regions.push([g[0], g[1], g[2], null, null, true]);
+      if (host.format === 'macho') for (const g of machoGaps(bytes, host.macho, end)) regions.push([g[0], g[1], g[2], null, null, true]);
+      if (host.format === 'elf') {
+        const r = elfGaps(bytes, host.elf, end);
+        for (const g of r.gaps || []) regions.push([g[0], g[1], g[2], null, null, true]);
+        for (const s of r.untrusted || []) said('section ' + clean(s.name, '?'), s.offset, s.size, 'not what a section of its kind holds (it runs over a header table, or a string table holds other bytes): its bytes are listed where no other structure covers them');
+      }
+      if (end < bytes.length) regions.push([end, bytes.length, null]);
+    }
     const cuts = [];
     const sig = host.format === 'pe' ? signature(bytes, host.pe) : { cuts: [], stuffed: [], headers: [], unsigned: [], raw: [], past: [], capped: 0, doubtCapped: 0 };
     if (sig.capped) limits.push('more than ' + fmt(sig.capped) + ' entries in the certificate table: the rest of the table, past the first ' + fmt(sig.capped) + ', is listed as one piece');
@@ -1533,23 +1539,27 @@ const ExeContents = (() => {
     let archives = [];
     let claims = [];
     try {
-      // What the self-extractor reader read: the block wherever it lies
-      // (it is listed as a file of its own, once), and of the archive what
-      // lies in the piece of the listing the archive starts in (a
-      // resource, the bytes past the image, a gap in the image). Every
-      // other piece (another resource, the bytes past the image, an
-      // archive there) is listed whole, wherever a packed stream's offset
-      // points: bytes two readers read may be analysed twice, but nothing
-      // the listing would list without the reader is cut or dropped.
-      const piece = sfx ? pieceAt(bytes, h, sfxHit.payload.offset) : null;
-      const sfxClaims = [];
-      for (const c of sfx ? sfx.claims : []) {
-        const s = c.archive ? (piece ? Math.max(c.start, piece[0]) : 0) : c.start;
-        const e = c.archive ? (piece ? Math.min(c.end, piece[1]) : 0) : c.end;
-        if (e > s) sfxClaims.push({ start: s, end: e, by: 'sevenz', label: c.label, path: null });
+      const base = readerClaims(findings, h, bytes.length).concat((h.claims || []).filter(c => c && c.end > c.start).map(c => ({ start: c.start, end: c.end, by: c.by || 'zip', label: c.label || 'an archive', path: c.path || null })));
+      claims = joinClaims(base);
+      let r = list(bytes, h, claims);
+      // What the self-extractor reader read (the block, the archive's
+      // headers and what its coders read) is taken out of the listing all
+      // together, or not at all (`sfxFits`). Not taken, the listing is
+      // what it is without the reader, and the archive's files and the
+      // block's text are listed beside it: their bytes may be analysed
+      // twice, but nothing the listing has without the reader is cut or
+      // dropped.
+      if (sfx && sfx.claims.length) {
+        const withSfx = joinClaims(base.concat(sfx.claims.map(c => ({ start: c.start, end: c.end, by: 'sevenz', label: c.label, path: null }))));
+        const r2 = list(bytes, h, withSfx);
+        if (sfxFits(r.members, r2.members, sfxHit.payload.offset, sfx.config ? sfx.config.at : -1)) {
+          r = r2;
+          claims = withSfx;
+        } else {
+          sfx.info.apart = true;
+          if (sfxHit.sfx) sfxHit.sfx = Object.assign({}, sfxHit.sfx, { why: sfxHit.sfx.why + '; what it read is also listed as the program\'s listing lists it without this reader (taking it out would change another file the listing has), so some bytes are analysed twice' });
+        }
       }
-      claims = joinClaims(readerClaims(findings, h, bytes.length).concat(sfxClaims, (h.claims || []).filter(c => c && c.end > c.start).map(c => ({ start: c.start, end: c.end, by: c.by || 'zip', label: c.label || 'an archive', path: c.path || null }))));
-      const r = list(bytes, h, claims);
       mine = r.members;
       archives = r.archives;
       contents.listed = r.listed;
