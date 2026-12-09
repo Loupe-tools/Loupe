@@ -544,10 +544,10 @@ test('NSIS memory: 65,536 sections named by 8,192-character strings: the listing
   assert.ok(r.out.rows.some(x => /script listing stops before its end/.test(x)), JSON.stringify(r.out.rows));
 });
 
-test('NSIS memory: an uninstaller whose icon data the script says is 2 GiB, and is 192 MiB of zeros, is rebuilt reading the icon records as they come: nothing of it is held', { timeout: 150000 }, async () => {
+test('NSIS memory: an uninstaller whose icon data the script says is 2 GiB, and is 256 MiB of zeros, is rebuilt reading the icon records as they come: nothing of it is held', { timeout: 150000 }, async () => {
   const p0 = payload('zlib-ansi');
   const d = dataOf(p0);
-  const zeros = await zerosDeflate(192);
+  const zeros = await zerosDeflate(256);
   // The new icon item, then a copy of the uninstaller's data item (the
   // one after the old icon item), at the end of the data block.
   let un = null;
@@ -578,11 +578,12 @@ test('NSIS memory: an uninstaller whose icon data the script says is 2 GiB, and 
   assert.equal(r.status, 0, r.err);
   // The uninstaller comes out (the stub, and its data), and the process
   // grew by far less than the icon data (what it grows by is the decoded
-  // slices not yet collected, whatever their number; held, the icon data
-  // alone is 192 MiB).
+  // slices not yet collected, which the collector bounds whatever their
+  // number: 70 to 150 MB; held, the icon data alone is 256 MiB, and the
+  // read that held it grew by twice that).
   assert.equal(r.out.got.length, 1);
   assert.ok(typeof r.out.got[0][1] === 'number' && r.out.got[0][1] > 0, JSON.stringify(r.out.got));
-  assert.ok(r.out.maxRssMb - r.out.startRssMb < 128, 'grew by ' + Math.round(r.out.maxRssMb - r.out.startRssMb) + ' MB');
+  assert.ok(r.out.maxRssMb - r.out.startRssMb < 256, 'grew by ' + Math.round(r.out.maxRssMb - r.out.startRssMb) + ' MB');
 });
 
 // stored-ansi with `n` Delete instructions added, each naming a place of
