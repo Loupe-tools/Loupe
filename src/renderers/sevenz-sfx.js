@@ -184,6 +184,68 @@ const SevenZSfx = (() => {
     return n + Math.max(0, e - at);
   }
 
+  // What the 7z reader reads of an archive whose first byte is at `p` in
+  // the file (bytes before `end`), for a reader that claims it (this
+  // self-extractor's, an NSIS installer's that reads it in place):
+  // `claim(start, end, label)` for each part. The start header, as much of
+  // its next header as the file list was read from, what a compressed file
+  // list's coders read of their packed streams, and of the folders its
+  // files are read from, what their coders read: Copy and a filter as many
+  // bytes as they give, their declared size (the rest of the pack is no
+  // coder's); BCJ2 each input whole (a byte left stops it); LZMA, LZMA2,
+  // BZip2 and Deflate their packed stream, which they must read to its end
+  // by their declared size: the 7z reader says what one left, or gave past
+  // that size, once it has read the folder to its end (sevenz-members.js).
+  // A folder Loupe does not unpack (encrypted, a method it lacks): its
+  // packed streams, which the wrapper says were not unpacked. A coder that
+  // does not say claims nothing. Never the region a header gives: bytes no
+  // coder reads are left to the program's listing.
+  // Returns { methods, ends, wide, widest, wideFiles }.
+  function archiveReads(parsed, p, end, claim) {
+    const one = (a, b, label) => { const r = span(a, b, end); if (r) claim(r[0], r[1], label); };
+    one(p, p + 32, 'the 7z archive\'s headers');
+    if (Number.isFinite(parsed.headerStart) && Number.isFinite(parsed.listRead)) one(p + parsed.headerStart, p + parsed.headerStart + parsed.listRead, 'the 7z archive\'s headers');
+    for (const [o, n] of Array.isArray(parsed.listPacks) ? parsed.listPacks : []) if (Number.isFinite(o) && Number.isFinite(n)) one(p + o, p + o + n, 'the 7z archive\'s headers');
+    const layout = parsed.layout || { folders: [] };
+    // The folders a file with data is read from.
+    const read = new Set();
+    for (const f of parsed.files || []) {
+      const st = f && !f.isDir && f.stream !== undefined && layout.streams ? layout.streams[f.stream] : null;
+      if (st && st.size > 0) read.add(st.folder);
+    }
+    const methods = new Set();
+    // A pack claimed whole for a coder whose end only decoding finds.
+    let ends = false;
+    // Folders whose LZMA dictionary, and output, are past the window Loupe
+    // keeps (DECODE_MAX_WINDOW): a file past that point may not unpack (it
+    // says so when it is read).
+    const maxWindow = (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS.DECODE_MAX_WINDOW) || 128 * 1024 * 1024;
+    let wide = 0, widest = 0, wideFiles = 0;
+    (layout.folders || []).forEach((fd, fi) => {
+      let over = 0;
+      (fd.coders || []).forEach((k, i) => {
+        const name = typeof SevenZFolder !== 'undefined' ? SevenZFolder.methodName(k.id) : null;
+        if (name) methods.add(name);
+        const d = dictOf(name, k.props);
+        const outSize = Array.isArray(fd.unpackSizes) ? fd.unpackSizes[i] : 0;
+        if (d > maxWindow && !(outSize <= maxWindow)) over = Math.max(over, d);
+      });
+      if (over) { wide++; widest = Math.max(widest, over); wideFiles += fd.numStreams || 0; }
+      if (!read.has(fi)) return;
+      const readers = typeof SevenZFolder !== 'undefined' ? SevenZFolder.packReaders(fd) : [];
+      (fd.packs || []).forEach(([o, n], k) => {
+        if (typeof o !== 'number' || typeof n !== 'number') return;
+        if (fd.stop) { one(p + o, p + o + n, 'the 7z archive\'s packed streams Loupe does not unpack'); return; }
+        const r = readers[k];
+        const reads = r ? r.reads : null;
+        const used = reads === 'size' ? (r.outSize >= 0 ? Math.min(n, r.outSize) : n) : reads === 'all' || reads === 'end' ? n : 0;
+        if (reads === 'end' && used > 0) ends = true;
+        one(p + o, p + o + used, 'the 7z archive\'s packed streams');
+      });
+    });
+    return { methods, ends, wide, widest, wideFiles };
+  }
+
   function read(bytes, hit, ctx) {
     const c = ctx || {};
     const out = { info: { archive: null, config: null }, config: null, members: [], incomplete: [], claims: [], parsed: null };
@@ -220,61 +282,11 @@ const SevenZSfx = (() => {
     const parsed = r.parsed;
     out.parsed = parsed;
     out.members = r.entries;
-    // What it read: the start header, as much of its next header as the
-    // file list was read from, what a compressed file list's coders read
-    // of their packed streams, and of the folders its files are read
-    // from, what their coders read (below). Never the region a header
-    // gives: bytes no coder reads are left to the program's listing.
-    claim(span(p, p + 32, size), 'the 7z archive\'s headers');
-    if (Number.isFinite(parsed.headerStart) && Number.isFinite(parsed.listRead)) claim(span(p + parsed.headerStart, p + parsed.headerStart + parsed.listRead, size), 'the 7z archive\'s headers');
-    for (const [o, n] of Array.isArray(parsed.listPacks) ? parsed.listPacks : []) if (Number.isFinite(o) && Number.isFinite(n)) claim(span(p + o, p + o + n, size), 'the 7z archive\'s headers');
+    // What it read (`archiveReads`): never the region a header gives.
+    const rd = archiveReads(parsed, p, size, (s0, e0, label) => claim([s0, e0], label));
     const layout = parsed.layout || { folders: [] };
-    // The folders a file with data is read from.
-    const read = new Set();
-    for (const f of parsed.files || []) {
-      const st = f && !f.isDir && f.stream !== undefined && layout.streams ? layout.streams[f.stream] : null;
-      if (st && st.size > 0) read.add(st.folder);
-    }
-    const methods = new Set();
-    // A pack claimed whole for a coder whose end only decoding finds.
-    let ends = false;
-    // Folders whose LZMA dictionary, and output, are past the window Loupe
-    // keeps (DECODE_MAX_WINDOW): a file past that point may not unpack (it
-    // says so when it is read).
+    const { methods, ends, wide, widest, wideFiles } = rd;
     const maxWindow = (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS.DECODE_MAX_WINDOW) || 128 * 1024 * 1024;
-    let wide = 0, widest = 0, wideFiles = 0;
-    (layout.folders || []).forEach((fd, fi) => {
-      let over = 0;
-      (fd.coders || []).forEach((k, i) => {
-        const name = typeof SevenZFolder !== 'undefined' ? SevenZFolder.methodName(k.id) : null;
-        if (name) methods.add(name);
-        const d = dictOf(name, k.props);
-        const outSize = Array.isArray(fd.unpackSizes) ? fd.unpackSizes[i] : 0;
-        if (d > maxWindow && !(outSize <= maxWindow)) over = Math.max(over, d);
-      });
-      if (over) { wide++; widest = Math.max(widest, over); wideFiles += fd.numStreams || 0; }
-      if (!read.has(fi)) return;
-      // A folder Loupe does not unpack (encrypted, a method it lacks): its
-      // packed streams are what the wrapper says was not unpacked. Of one
-      // it unpacks, each coder is claimed for what it is known to read
-      // (SevenZFolder.packReaders `reads`): Copy and a filter as many
-      // bytes as they give, their declared size (the rest of the pack is
-      // no coder's); BCJ2 each input whole (a byte left stops it); LZMA,
-      // LZMA2, BZip2 and Deflate their packed stream, which they must read
-      // to its end by their declared size: the 7z reader says what one
-      // left, or gave past that size, once it has read the folder to its
-      // end (sevenz-members.js). A coder that does not say claims nothing.
-      const readers = typeof SevenZFolder !== 'undefined' ? SevenZFolder.packReaders(fd) : [];
-      (fd.packs || []).forEach(([o, n], k) => {
-        if (typeof o !== 'number' || typeof n !== 'number') return;
-        if (fd.stop) { claim(span(p + o, p + o + n, size), 'the 7z archive\'s packed streams Loupe does not unpack'); return; }
-        const r = readers[k];
-        const reads = r ? r.reads : null;
-        const used = reads === 'size' ? (r.outSize >= 0 ? Math.min(n, r.outSize) : n) : reads === 'all' || reads === 'end' ? n : 0;
-        if (reads === 'end' && used > 0) ends = true;
-        claim(span(p + o, p + o + used, size), 'the 7z archive\'s packed streams');
-      });
-    });
     const stops = {};
     for (const e of r.entries) if (e && e.skip) stops[e.skip] = (stops[e.skip] || 0) + 1;
     const files = (parsed.files || []).filter(f => f && !f.isDir).length;
@@ -318,7 +330,7 @@ const SevenZSfx = (() => {
     return { unpacked: 'yes', why: base + (a.ends ? '; a compressed stream that does not end where the archive says (bytes left in its packed stream, or data past its declared size) is said when the contents scan reads it to its end' : '') };
   }
 
-  return Object.freeze({ read, parseConfig, unpacked, CONFIG_PAIRS, VALUE_CHARS });
+  return Object.freeze({ read, parseConfig, unpacked, archiveReads, CONFIG_PAIRS, VALUE_CHARS });
 })();
 
 if (typeof window !== 'undefined') window.SevenZSfx = SevenZSfx;

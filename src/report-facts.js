@@ -482,6 +482,69 @@ const ReportFacts = (() => {
     }
   }
 
+  // An NSIS installer read by its reader (`exeInfo.nsis`,
+  // src/renderers/nsis-installer.js): what it is, how its payload is
+  // compressed, its script's size, and the calls that matter — what it
+  // runs, the plug-ins it calls with their arguments (System::Call strings
+  // included), the files, registry values and shortcuts it writes, what
+  // it deletes. Each list keeps NsisInstaller's FACT_ROWS rows; its count
+  // is exact. The values are the file's.
+  const NSIS_CALLS = [
+    ['exec', 'NSIS: what it runs', ['Instruction', 'Command or file', 'Parameters', 'Verb']],
+    ['plugin', 'NSIS: plug-in calls', ['Call', 'Arguments']],
+    ['system', 'NSIS: System::Call strings', ['Call']],
+    ['file', 'NSIS: files it writes', ['Name', 'Data']],
+    ['uninstaller', 'NSIS: uninstallers it writes', ['Path']],
+    ['registry', 'NSIS: registry values it writes', ['Instruction', 'Key', 'Value name', 'Data']],
+    ['regdel', 'NSIS: registry it deletes', ['Key', 'Value']],
+    ['shortcut', 'NSIS: shortcuts it creates', ['Link', 'Target', 'Parameters']],
+    ['delete', 'NSIS: files and folders it deletes', ['Path']],
+    ['copy', 'NSIS: files it copies', ['From', 'To']],
+    ['rename', 'NSIS: files it renames', ['From', 'To']],
+    ['ini', 'NSIS: INI values it writes', ['File', 'Section', 'Key', 'Value']],
+    ['regdll', 'NSIS: DLLs it registers', ['DLL', 'Function']],
+  ];
+  function nsis(out, f) {
+    const n = f.exeInfo && f.exeInfo.nsis;
+    if (!n) return;
+    const c = n.counts || {};
+    const calls = n.calls || {};
+    const counted = (k) => (calls[k] ? calls[k].n : null);
+    out.fields('nsis', 'NSIS installer', [
+      ['Version', str(n.version)],
+      ['Strings', n.unicode === null || n.unicode === undefined ? null : (n.unicode ? 'Unicode' : 'ANSI')],
+      // Whether the stub says how its strings are read, or Loupe guessed.
+      ['Read as', n.version ? (arr(n.guess).length ? 'a guess from the data (' + join(n.guess, ', ') + '): its stub does not say' : 'its stub is built (its imports)') : null],
+      ['Uninstaller', yes(n.uninstaller)],
+      ['Payload', n.size + ' bytes at byte ' + n.offset],
+      ['Compression', n.method ? str(n.method) + (n.solid === null ? '' : n.solid ? ', solid' : ', each item on its own') : null],
+      ['Header bytes', n.headerSize],
+      ['64-bit target', n.target64 ? true : null],
+      ['Name', str(n.name)],
+      ['Install folder', str(n.installDir)],
+      ['Instructions', c.instructions === undefined ? null : c.instructions],
+      ['Sections', c.sections === undefined ? null : c.sections],
+      ['Functions', n.functions === undefined ? null : n.functions],
+      ['Pages', arr(n.pageKinds).length ? join(n.pageKinds) : null],
+      ['Languages', arr(n.languages).length ? join(n.languages) : null],
+      ['Files named', n.version ? n.files : null],
+      ['Uninstallers written', n.uninstallers || null],
+      ['Files inside', n.version ? n.listed : null],
+      ['Folders', str(n.folders)],
+      ['Data blocks no instruction names', n.unnamed || null],
+      ['7z archive read in place', n.inArchive ? str(n.inArchive.path) + ', ' + n.inArchive.listed + ' files' : null],
+      ['Runs', counted('exec')], ['Plug-in calls', counted('plugin')], ['System::Call strings', counted('system')],
+      ['Not read', arr(n.stops).length ? join(n.stops, '; ') : null],
+      ['Script', n.scriptChars ? n.scriptChars + ' characters (the script file inside it' + (n.scriptFile ? ': its first ' + n.scriptFile.bytes + ' of ' + n.scriptFile.of + ' bytes, what the contents scan analyses of a text file' : '') + ')' : null],
+    ]);
+    for (const [k, title, cols] of NSIS_CALLS) {
+      const l = calls[k];
+      if (!l || !arr(l.rows).length) continue;
+      out.table('nsis.' + k, title, cols, arr(l.rows).map(r => cols.map((_, i) => str(r[i]))), { keys: 'file' });
+      if (l.n > l.rows.length) out.list('nsis.' + k + '.more', title + ', not kept', [(l.n - l.rows.length) + ' more (the script file inside it has them all)']);
+    }
+  }
+
   // What a PE / ELF / Mach-O carries (`exeInfo.contents`,
   // src/exe-contents.js): the files inside it by where they came from,
   // the resources and overlay pieces listed, and what was not listed and
@@ -942,7 +1005,7 @@ const ReportFacts = (() => {
   }
 
   const PRODUCERS = Object.freeze([
-    triage, pe, dotnet, elf, macho, pythonPacked, autoit, wrappers, sfx7z, exeContents, pyc, mitre, autoExec, x509, jar, clickOnce, msix, browserExt, msi, html, hta,
+    triage, pe, dotnet, elf, macho, pythonPacked, autoit, wrappers, sfx7z, nsis, exeContents, pyc, mitre, autoExec, x509, jar, clickOnce, msix, browserExt, msi, html, hta,
     relabel, mof, xslt, scf, libraryMs, wasm, pcap, recorded,
   ]);
 
