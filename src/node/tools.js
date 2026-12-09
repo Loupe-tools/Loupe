@@ -289,17 +289,35 @@ const LoupeTools = (() => {
       switch (s.what) {
         case 'table': return 'the history\'s table ' + cellText(s.table, 60) + ' holds about ' + num(s.kept + s.more)
           + ' rows and Loupe reads its first ' + num(s.kept) + ', in the order the database keeps them';
-        case 'evtx-chunks': return P.plural(n, 'chunk') + ' of events after those Loupe walks (as many as a field of the file\'s header gives) '
-          + (n === 1 ? 'is' : 'are') + ' not read';
+        case 'evtx-header': return 'the file ends ' + num(s.bytes) + ' bytes into its 4,096-byte header, before any chunk of events';
+        case 'evtx-missing': return 'the header counts ' + P.plural(n, 'more chunk') + ' of events than the file holds, whose events are not read';
         case 'evtx-cut-chunk': return 'the file ends ' + num(s.bytes) + ' bytes into chunk ' + num(s.chunk) + ', whose events are not read';
-        case 'evtx-unreadable': return P.plural(n, 'chunk') + ' without the chunk signature ' + (n === 1 ? 'is' : 'are') + ' not read';
-        case 'evtx-records': return P.plural(n, 'event') + ' that chunk headers count ' + (n === 1 ? 'was' : 'were') + ' not reached';
+        case 'evtx-unreadable': return P.plural(n, 'chunk') + ' the file holds ' + (n === 1 ? 'does' : 'do') + ' not read as a chunk of events (no chunk signature), and '
+          + (n === 1 ? 'its' : 'their') + ' events are not read';
+        case 'evtx-records': return 'in ' + P.plural(s.chunks, 'chunk') + ' the events stop before the chunk\'s end'
+          + (s.bytes ? ': ' + num(s.bytes) + ' bytes of events are not read' : '') + (n ? ' (' + P.plural(n, 'event') + ' by the chunk\'s own count)' : '');
+        case 'evtx-next': return 'the header gives ' + num(s.next) + ' as the next event\'s number, and the last event read is number ' + num(s.last)
+          + ': the events between are not in what was read';
         case 'evtx-cap': return 'Loupe reads at most ' + num(n) + ' events of a log';
         case 'pcap-stop': return s.blocks
           ? 'Loupe walks at most 200,000 blocks of a PCAPNG file and stopped at byte ' + num(s.at) + ': the last ' + num(s.left) + ' bytes are not read'
-          : 'the record at byte ' + num(s.at) + ' cannot be read (its length runs past the file, or past what Loupe reads in a packet): the last '
+          : s.at === 0 ? 'its header does not read as a capture\'s: none of its ' + num(s.left) + ' bytes is read'
+            : 'the record at byte ' + num(s.at) + ' cannot be read (its length runs past the file, does not match its end, or is past what Loupe reads in a packet): the last '
             + num(s.left) + ' bytes are not read';
         case 'pcap-skipped': return P.plural(n, 'packet block') + ' whose data does not fit the block ' + (n === 1 ? 'is' : 'are') + ' left out';
+        case 'pcap-other': return P.plural(n, 'block') + ' of a kind Loupe does not read ' + (n === 1 ? 'is' : 'are') + ' left out';
+        case 'sqlite-short': return (s.declared ? 'the header counts ' + num(s.declared) + ' pages and the file holds ' + num(s.present) : 'the file holds ' + num(s.present) + ' whole pages')
+          + (s.bytes ? ', and ends ' + num(s.bytes) + ' bytes into the next' : '') + ': it is cut short';
+        case 'sqlite-lost': {
+          const parts = [];
+          if (s.pages) parts.push(P.plural(s.pages, 'page') + ' that its tables point at ' + (s.pages === 1 ? 'is' : 'are') + ' missing or unreadable');
+          if (n) parts.push(P.plural(n, 'record') + ' on its pages ' + (n === 1 ? 'does' : 'do') + ' not read');
+          if (s.bytes) parts.push(num(s.bytes) + ' bytes of records on its pages are not reached by the pages\' own cell lists');
+          return parts.join(' and ') + (s.table && s.table.n ? ', the first in table ' + cellText(s.table, 60) : '') + ': the rows there are not read';
+        }
+        case 'sqlite-visits': return 'its visits table (' + cellText(s.table, 60) + ') gives no row, so the rows are the history\'s URLs, one a URL, not its visits';
+        case 'sqlite-pagesize': return 'its page size (' + num(n) + ') is not one SQLite uses, so its pages are not where Loupe reads them';
+        case 'sqlite-unread': return 'the database does not read as a history: none of its rows is read';
         case 'lines': return P.plural(n, 'line') + ' that ' + (n === 1 ? 'is' : 'are') + ' no record of this kind ' + (n === 1 ? 'is' : 'are')
           + ' left out (the first is line ' + num(s.first) + ')';
         case 'keys': return P.plural(n, 'record') + ' had more key text than Loupe spreads into columns: an object in '
@@ -943,6 +961,17 @@ const LoupeTools = (() => {
           const r = got.result;
           const name = code(got.name);
           if (r.notRows) {
+            if (r.sqlite && r.damaged) {
+              const d = r.damaged;
+              const why = [d.pageSize ? 'its page size is not one SQLite uses' : '',
+                d.declared ? 'its header counts ' + num(d.declared) + ' pages and the file holds ' + num(d.present) : '',
+                d.partial ? 'it ends ' + num(d.partial) + ' bytes into a page' : '',
+                d.pages ? P.plural(d.pages, 'page') + ' of its schema ' + (d.pages === 1 ? 'is' : 'are') + ' missing or unreadable' : '',
+                d.cells || d.bytes ? 'records of its schema do not read' : ''].filter(Boolean).join('; ');
+              throw new ToolError('Loupe reads no rows from ' + name + ': it is a SQLite database whose schema does not read whole (' + why
+                + '), so Loupe cannot tell whether it is a browser history (Chrome, Edge, Firefox), the only databases read as rows. '
+                + 'The file is cut short or damaged. loupe_open gives its report.');
+            }
             if (r.sqlite) {
               throw new ToolError('Loupe reads no rows from ' + name + ': it is a SQLite database that is not a browser history (Chrome, Edge, '
                 + 'Firefox), and only those are read as rows. loupe_open gives its report.');
@@ -982,6 +1011,10 @@ const LoupeTools = (() => {
             + 'loupe_open analyses it again.'] : [];
           const pre = head({ name: got.name, display: loc.display }, notes);
           const label = r.label && ['sqlite', 'db', 'zeek'].includes(r.kind) ? ' (' + code(r.label, { max: 80 }) + ')' : '';
+          // The one sentence that says how many rows the file gave, with
+          // the Cut line after it: every answer from here on that shows a
+          // row or states a count of them says it through `what`, so none
+          // states a cut count as the file's.
           const what = '**Rows** of ' + name + ': ' + kindOf(r.kind) + label + ', ' + P.plural(r.rowCount, 'row') + ', '
             + P.plural(r.colCount, 'column') + '.' + cutLine(r);
           // A row with no time in the time column is in no span.
@@ -996,10 +1029,9 @@ const LoupeTools = (() => {
           // ── One row, whole.
           if (r.row) {
             if (!r.row.cells) {
-              throw new ToolError('No row ' + num(r.row.n) + ': ' + name + ' has ' + P.plural(r.rowCount, 'row')
-                + ', numbered from 0 to ' + num(r.rowCount - 1) + '.');
+              throw new ToolError('No row ' + num(r.row.n) + '. ' + what + ' They are numbered from 0 to ' + num(r.rowCount - 1) + '.');
             }
-            const out = [pre + '**Row ' + num(r.row.n) + '** of ' + name + ' (' + kindOf(r.kind) + ', ' + P.plural(r.rowCount, 'row') + '), whole:', ''];
+            const out = [pre + what + '\n\n**Row ' + num(r.row.n) + '**, whole:', ''];
             // The cells come cut to their share of max_chars
             // (src/node/analyse.js); each is shown as it came, unless its
             // hidden characters (each shown as eight) make it longer.

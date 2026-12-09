@@ -291,8 +291,10 @@ const LoupeNodeAnalysis = (() => {
   // one decision for "has rows", which loupe_open reports (`analyse`) and
   // loupe_rows acts on (`rows`). `{ ext, buffer, skipped }` to parse
   // (`skipped`: entries of a wrapped CloudTrail file's `Records` that are
-  // not records), `{ notRows, sqlite }` when the page would not open it as
-  // rows (`sqlite`: it is a SQLite database, not a browser history), or
+  // not records), `{ notRows, sqlite, damaged }` when the page would not
+  // open it as rows (`sqlite`: it is a SQLite database, not a browser
+  // history; `damaged`: what of its schema did not read, when some did
+  // not, so that it may be a history cut short), or
   // `{ ext, tooBig }` when the wrapped CloudTrail form would take more
   // memory than this thread gives it.
   function rowsPlan(name, bytes, memoryMb) {
@@ -303,8 +305,18 @@ const LoupeNodeAnalysis = (() => {
     // says; `_browserOf` reads no table).
     if (workerKind === 'sqlite') {
       let browser = null;
-      try { browser = new SqliteRenderer()._browserOf(new Uint8Array(bytes)); } catch (_) { browser = null; }
-      if (!browser) return { notRows: true, sqlite: isSqlite(bytes) };
+      let lost = null;
+      try {
+        const sr = new SqliteRenderer();
+        browser = sr._browserOf(new Uint8Array(bytes));
+        lost = sr.schemaLost;
+      } catch (_) { browser = null; }
+      // A schema that did not read whole may be a history's: said so,
+      // not answered as a database that is no history.
+      const damaged = lost && (lost.pages || lost.cells || lost.bytes || lost.declared || lost.partial || lost.badPageSize !== undefined)
+        ? { pages: lost.pages | 0, cells: lost.cells | 0, bytes: lost.bytes | 0, declared: lost.declared | 0, present: lost.present | 0, partial: lost.partial | 0, pageSize: lost.badPageSize !== undefined }
+        : null;
+      if (!browser) return { notRows: true, sqlite: isSqlite(bytes), damaged };
     }
     if (!res.wrapped) return { ext: res.ext, buffer: res.buffer, skipped: 0 };
     // Parsed whole: refused before it is when what that would take
@@ -376,7 +388,7 @@ const LoupeNodeAnalysis = (() => {
 
   // The worker's stops as the reply carries them: known shapes only, their
   // numbers as numbers, a table's name cut; at most STOPS.
-  const STOP_NUMS = ['n', 'first', 'kept', 'more', 'chunk', 'bytes', 'at', 'left'];
+  const STOP_NUMS = ['n', 'first', 'kept', 'more', 'chunk', 'chunks', 'bytes', 'at', 'left', 'next', 'last', 'declared', 'present', 'pages'];
   function stopsOf(list) {
     const out = [];
     for (const s of Array.isArray(list) ? list : []) {
@@ -513,7 +525,7 @@ const LoupeNodeAnalysis = (() => {
     const spec = req.spec || {};
     const name = String(req.name || 'file');
     const plan = rowsPlan(name, req.bytes, req.memoryMb);
-    if (plan.notRows) return { notRows: true, sqlite: !!plan.sqlite };
+    if (plan.notRows) return { notRows: true, sqlite: !!plan.sqlite, damaged: plan.damaged || null };
     if (plan.tooBig) return { kind: plan.ext, tooBig: plan.tooBig };
     const workerKind = app._timelineWorkerKind(plan.ext);
     // The host's limit on this job (`rowsMs`) is the one that stops it: the

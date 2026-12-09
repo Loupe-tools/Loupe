@@ -131,7 +131,8 @@ test('what cannot be served is said: not rows, no rows, is:sus, a bad query, a m
   t = await fail({ path: 'forensics/example-security.evtx', count_by: 'Level', sort: 'Level' });
   assert.match(t, /takes no sort/);
   t = await fail({ path: 'forensics/example-security.evtx', row: 126 });
-  assert.match(t, /No row 126: `example-security\.evtx` has 126 rows, numbered from 0 to 125/);
+  assert.match(t, /No row 126\. \*\*Rows\*\* of `example-security\.evtx`: a Windows event log \(EVTX\), 126 rows, 7 columns\. They are numbered from 0 to 125\./);
+  assert.doesNotMatch(t, /Cut/);
   // A log inside an archive has no path of its own.
   fs.writeFileSync(path.join(dir, 'logs.zip'), Z.zip([['a.csv', Buffer.from('x,y\n1,2\n')]]));
   t = await fail({ path: path.join(dir, 'logs.zip', 'a.csv') });
@@ -165,7 +166,7 @@ test('count_by, sort, row, columns and paging; what each cut is counted', { time
   assert.match(t, /Nothing at this offset\./);
   // A row whole, with what the event holds besides its columns.
   t = await ok({ path: ev, row: 1 });
-  assert.match(t, /\*\*Row 1\*\* of `example-security\.evtx`/);
+  assert.match(t, /\*\*Rows\*\* of `example-security\.evtx`: a Windows event log \(EVTX\), 126 rows, 7 columns\.\n\n\*\*Row 1\*\*, whole:/);
   assert.match(t, /- `Event Data`: `SubjectUserSid=S-1-0-0 .* IpPort=-`\n/);
   assert.match(t, /The event holds besides:\n- recordId: `2`/);
   // A cell cut in the table says its length; the row gives it whole.

@@ -76,18 +76,64 @@ test('a browser history of more than 50,000 visits says the table it read in par
   assert.doesNotMatch(await ok({ path: small, limit: 1 }), /\*\*Cut:\*\*/);
 });
 
-test('EVTX: chunks past those walked, and a file that ends inside a chunk', { timeout: 120000 }, async () => {
+test('EVTX: a file cut at a chunk boundary, a few bytes into a chunk, or with a chunk whose signature is gone, says so', { timeout: 120000 }, async () => {
   const ev = fs.readFileSync(path.join(EX, 'forensics/example-security.evtx'));
   // A sound file: all its 126 events, nothing cut.
   assert.doesNotMatch(await ok({ path: 'forensics/example-security.evtx', limit: 1 }), /\*\*Cut:\*\*/);
-  // The 16-bit field the reader takes its chunk count from says one.
+  // The 16-bit field the reader once took its chunk count from (the
+  // header's block size) says one: every chunk is read all the same.
   const one = Buffer.from(ev);
   one.writeUInt16LE(1, 0x28);
   let t = await ok({ path: write('count1.evtx', one), limit: 1 });
-  assert.match(t, /, 102 rows, 7 columns\. \*\*Cut:\*\* 1 chunk of events after those Loupe walks \(as many as a field of the file's header gives\) is not read\./);
-  // Cut 60,000 bytes into its second chunk.
+  assert.match(t, /, 126 rows, 7 columns\./);
+  assert.doesNotMatch(t, /\*\*Cut:\*\*/);
+  // Cut 60,000 bytes into its second chunk, and 4.
   t = await ok({ path: write('cut.evtx', ev.subarray(0, 4096 + 65536 + 60000)), limit: 1 });
   assert.match(t, /, 102 rows, 7 columns\. \*\*Cut:\*\* the file ends 60,000 bytes into chunk 2, whose events are not read\./);
+  t = await ok({ path: write('cut4.evtx', ev.subarray(0, 4096 + 65536 + 4)), limit: 1 });
+  assert.match(t, /, 102 rows, 7 columns\. \*\*Cut:\*\* the file ends 4 bytes into chunk 2, whose events are not read\./);
+  // Cut exactly at the chunk boundary: the header counts two.
+  t = await ok({ path: write('cutb.evtx', ev.subarray(0, 4096 + 65536)), limit: 1 });
+  assert.match(t, /, 102 rows, 7 columns\. \*\*Cut:\*\* the header counts 1 more chunk of events than the file holds, whose events are not read\./);
+  // The second chunk's signature zeroed, its records intact.
+  const blank = Buffer.from(ev);
+  blank.fill(0, 4096 + 65536, 4096 + 65536 + 8);
+  t = await ok({ path: write('blanksig.evtx', blank), limit: 1 });
+  assert.match(t, /, 102 rows, 7 columns\. \*\*Cut:\*\* 1 chunk the file holds does not read as a chunk of events \(no chunk signature\), and its events are not read\./);
+  // A record's signature broken and the chunk header's numbers wrong too.
+  let off = 4096 + 0x200;
+  for (let i = 0; i < 49; i++) off += ev.readUInt32LE(off + 4);
+  const rec = Buffer.from(ev);
+  rec.writeUInt32LE(0, off);
+  rec.writeUInt32LE(rec.readUInt32LE(4096 + 0x08), 4096 + 0x10);
+  t = await ok({ path: write('recmagic.evtx', rec), limit: 1 });
+  assert.match(t, /, 73 rows, 7 columns\. \*\*Cut:\*\* in 1 chunk the events stop before the chunk's end: [\d,]+ bytes of events are not read\./);
+});
+
+test('a browser history cut short says so, and does not answer as a history without visits unsaid', { timeout: 120000 }, async () => {
+  const whole = chromeHistory({ urls: 2000, visits: 2000 });
+  assert.doesNotMatch(await ok({ path: write('h2k', whole), limit: 1 }), /\*\*Cut:\*\*/);
+  const t = await ok({ path: write('h2k-half', whole.subarray(0, whole.length / 2)), limit: 1 });
+  assert.match(t, /\*\*Cut:\*\* [^\n]*the header counts 8 pages and the file holds 4: it is cut short/);
+  assert.match(t, /missing or unreadable/);
+  // A history whose schema is cut: not taken for a database that is no
+  // history.
+  const ex = fs.readFileSync(path.join(EX, 'forensics/chromehistory-example.sqlite'));
+  const e = await fail({ path: write('schema-cut.sqlite', ex.subarray(0, 40000)) });
+  assert.match(e, /it is a SQLite database whose schema does not read whole \(its header counts 54 pages and the file holds 9; it ends 3,136 bytes into a page; [^)]*\), so Loupe cannot tell whether it is a browser history/);
+});
+
+test('every answer that shows rows or states a count says the Cut, the single row and the error past the last one included', { timeout: 120000 }, async () => {
+  const p = write('History-cut', chromeHistory({ urls: 100, visits: 60000 }));
+  const cut = /\*\*Cut:\*\* the history's table `visits` holds about 60,000 rows and Loupe reads its first 50,000/;
+  for (const args of [{ limit: 1 }, { query: 'Type=visit', limit: 1 }, { count_by: 'Type' }, { sort: '-Timestamp', limit: 1 },
+    { offset: 60000 }, { row: 49999 }, { row: 0, columns: ['URL'] }]) {
+    assert.match(await ok(Object.assign({ path: p }, args)), cut, JSON.stringify(args));
+  }
+  // Past the last row read: the count is what was read, and said to be.
+  const e = await fail({ path: p, row: 50000 });
+  assert.match(e, /No row 50,000\. \*\*Rows\*\* of `History-cut`: a browser history \(SQLite\) [^\n]*, 50,000 rows, 11 columns\. \*\*Cut:\*\* the history's table `visits`/);
+  assert.match(e, /They are numbered from 0 to 49,999\./);
 });
 
 // A libpcap file of `n` small UDP packets; record `bad` (if any) claims
@@ -117,7 +163,7 @@ function pcap(n, bad) {
 test('PCAP: a record that cannot be read ends the walk, and the answer says where', { timeout: 120000 }, async () => {
   assert.doesNotMatch(await ok({ path: write('fine.pcap', pcap(20, -1)), limit: 1 }), /\*\*Cut:\*\*/);
   const t = await ok({ path: write('bad.pcap', pcap(1000, 500)), limit: 1 });
-  assert.match(t, /a packet capture, 500 rows, 9 columns\. \*\*Cut:\*\* the record at byte 33,024 cannot be read \(its length runs past the file, or past what Loupe reads in a packet\): the last 33,000 bytes are not read\./);
+  assert.match(t, /a packet capture, 500 rows, 9 columns\. \*\*Cut:\*\* the record at byte 33,024 cannot be read \(its length runs past the file, does not match its end, or is past what Loupe reads in a packet\): the last 33,000 bytes are not read\./);
   // A file that ends inside a record's header.
   // A file that ends 10 bytes into its last record's header (records of 66 bytes).
   const whole = pcap(20, -1);
