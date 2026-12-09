@@ -38,7 +38,7 @@ Loupe works out the strings a script builds without running the script. The poin
 - **What it resolves.** Character codes, joined, reversed, replaced and sliced strings, values kept in variables and constants, Base64 through MSXML, and the string tables of javascript-obfuscator.
 - **What you get.** The script with every string it resolved written out, those from its own decoder functions included, and each `Execute` or `eval` replaced by the code it would run. That code is the next decoded layer, read the same way.
 - **What stays.** A value that cannot be known without running the script (an environment variable, a file's content, a COM object's answer) is left as written.
-- **A command built in part.** A command line whose end is not known (`"powershell -c …" + WScript.ScriptFullName`) is still read from its start, with `⟨unresolved⟩` where the unknown part stands. Nothing with that mark in it is an indicator.
+- **A command built in part.** A command line whose end is not known (`"powershell -c …" + WScript.ScriptFullName`) is read up to the unknown part, shown as `⟨unresolved⟩`. Nothing is computed from that part or read after it, and an indicator it cuts short is dropped.
 - **Numbers an engine rounds its own way.** A value built on `Math.sin`, `cos`, `atan2` or `log` is resolved only where every engine gives the same result, such as a loop counter `Math.round(sin² + cos² − 1)`.
 - **When it is reported.** Only when this reveals something the text does not show: an indicator, a shell, a COM object such as `WScript.Shell`.
 - **Macros.** A finding from a document's macros says so: its card reads `in the macros`.

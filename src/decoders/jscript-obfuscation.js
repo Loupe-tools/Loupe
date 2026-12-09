@@ -389,13 +389,14 @@ const JsEval = (() => {
   // method, getter, setter or constructor of a class, or of a function
   // (`function (…) {`, `=> {`), does not: it is that function's. One in a
   // class's `static { }` block, and any `break` or `continue`, may (the
-  // parser does not read the class), as may one in a template's `${…}`
-  // outside a function. Read on the tokens: a word in a string or a
-  // comment is none.
+  // parser does not read the class), as may one in a template's `${…}`,
+  // or any where the braces do not pair. Read on the tokens: a word in a
+  // string or a comment is none.
   function droppedExits(t, from, to, src, budget) {
     budget.work(to - from);
     const isP = (x, v) => !!x && x.k === 'p' && x.v === v;
-    const isId = (x, v) => !!x && x.k === 'id' && x.v === v;
+    // (A keyword, not a property's name: `o.class`, `o.function`.)
+    const isKw = (k, v) => k >= from && t[k].k === 'id' && t[k].v === v && !isP(t[k - 1], '.') && !isP(t[k - 1], '?.');
     // The braces open around each token ('class': a class's body, the
     // first brace after `class` outside brackets; 'fn': a function's or a
     // member's body; 'block': any other), and the brackets.
@@ -404,20 +405,21 @@ const JsEval = (() => {
     for (let i = from; i < to; i++) {
       const x = t[i];
       if (x.k === 'id') {
-        if (x.v === 'class') { classAt = { braces: braces.length, opens: opens.length }; continue; }
+        if (isKw(i, 'class')) { classAt = { braces: braces.length, opens: opens.length }; continue; }
         if (x.v === 'break' || x.v === 'continue') return true;
         if (x.v === 'return') { if (!fns) return true; inner = true; }
         continue;
       }
       if (x.k === 'tpl') {
-        if (!fns && x.exprs && x.exprs.some(e => /\b(?:break|continue|return)\b/.test(src.slice(e.s, e.e)))) return true;
+        if (x.exprs && x.exprs.some(e => /\b(?:break|continue|return)\b/.test(src.slice(e.s, e.e)))) return true;
         continue;
       }
       if (x.k !== 'p') continue;
-      if (x.v === '(' || x.v === '[') {
+      if (x.v === ';' && !braces.length) classAt = null;
+      else if (x.v === '(' || x.v === '[') {
         // (A function's parameters: after `function`, its name, a `*`.)
-        const a = t[i - 1], b = t[i - 2], c = t[i - 3];
-        const params = x.v === '(' && i > from && (isId(a, 'function') || (isP(a, '*') && isId(b, 'function')) || (a && a.k === 'id' && (isId(b, 'function') || (isP(b, '*') && isId(c, 'function')))));
+        const a = t[i - 1], b = t[i - 2];
+        const params = x.v === '(' && i > from && (isKw(i - 1, 'function') || (isP(a, '*') && isKw(i - 2, 'function')) || (a && a.k === 'id' && (isKw(i - 2, 'function') || (isP(b, '*') && isKw(i - 3, 'function')))));
         opens.push(params);
       } else if (x.v === ')' || x.v === ']') {
         if (opens.pop() === true) paramsEnd = i;

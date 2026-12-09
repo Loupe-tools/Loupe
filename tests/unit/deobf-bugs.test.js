@@ -333,6 +333,30 @@ test('what is not known: no evaluator computes on it (sliced, measured, compared
   }
   assert.equal(n, starts.length * tails.length * 4);
   assert.ok(read > 0, 'some command lines are read');
+
+  // The evaluators themselves, told that the text runs on into what is
+  // not known (`cut`): the statement that runs into it is not run, a
+  // backtick or a blank before it included; one a `;` ends is.
+  const ps = (code) => {
+    const r = L.PsEval.runCommandLine(['-nop', '-c', code], SE.makeBudget({ ms: 5000 }), new Map(), null, true);
+    return r.resolved.map(x => (typeof x === 'string' ? x : x.v));
+  };
+  const host = (v) => v.includes('http://x.example.invalid/');
+  assert.ok(!ps("$a='x.exa'+'mple.invalid'; $u='ht'+'tp://'+$a+'/' `").some(host));
+  assert.ok(!ps("$a='x.exa'+'mple.invalid'; $u='ht'+'tp://'+$a+'/' ").some(host));
+  assert.ok(ps("$a='x.exa'+'mple.invalid'; $u='ht'+'tp://'+$a+'/'; $k='").some(host));
+  assert.ok(ps("$a='x.exa'+'mple.invalid'; $u='ht'+'tp://'+$a+'/' # ").some(host));
+  // (An option, or Base64, that runs into it is not read.)
+  const argv = (s) => L.PsEval.runCommandLine(L.PsEval.splitArgv(s, true), SE.makeBudget({ ms: 5000 }), new Map(), null, true).layers.length;
+  assert.equal(argv('-enc SQBFAFgAIAAoACcAaAB0AHQAcAA6AC8ALwBkAGwALgBl'), 0);
+  assert.equal(argv('-nop -e'), 0);
+  assert.equal(argv('-nop -c iwr '), 1);
+  // A cmd.exe variable a command that runs into it sets, and every one
+  // after such a command (a loop runs it again), is not known.
+  const cmd = (s) => L.CmdEval.run(s, SE.makeBudget({ ms: 5000 }), { commandLine: true, ps: true, cut: true }).records.map(x => x.text).join('\n');
+  assert.equal(cmd('cmd /v:on /c "for /l %i in (1,1,2) do @echo !k!x & set k=http://w.example.invalid/'), 'echo !k!x\necho !k!x');
+  assert.equal(cmd('cmd /c "set k=abc&& call echo %k:~1,2%'), 'echo bc');
+  assert.equal(cmd('cmd /c "set k=abc&& call echo %k:~1,2%" & set k='), 'echo bc');
 });
 
 test('what is not known at the very end: the command before it is read, its layers and URL as without it', async () => {
@@ -476,6 +500,10 @@ test('labels: code given to eval or Function the parser does not read whole is n
     ['class C { static { return; } }', null],
     ['class C { m() { return 1; } ', null],
     ['var {a = `${ function(){ return 1 } }`} = {};', null],
+    ['class C { m() { `${ return 1 }` } }', null],
+    ['o.class; [a = 1] = [], { if (x) { return } }', null],
+    ['o.function(a) { return }', null],
+    ['class C { m() { return } } { if (x) { return } }', null],
     // A `return` in a class's method, or in a function, is its own.
     ['class C { m() { return 1; } }', 'ok-ran'],
     ['class C { constructor(a) { if (a) { return; } } get x() { return 1; } set x(v) { return; } static s() { return 2; } }', 'ok-ran'],

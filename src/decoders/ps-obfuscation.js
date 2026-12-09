@@ -6291,7 +6291,10 @@ const PsEval = (() => {
         layer.cut = true;
         let k = 0;
         while (k < body.length && body[k].k !== 'opaque') k++;
-        if (k === body.length && k > 0 && /^[ \t]*$/.test(code.slice(body[k - 1].e))) k--;
+        // (The statement before runs on into it, or into what did not
+        // read, unless a `;` or a line break ends it first, or a comment
+        // holds the end.)
+        if (k > 0) { const st = body[k - 1].s, to = k < body.length ? body[k].s : code.length; this.b.work(to - st); if (runsOn(code, st, to)) k--; }
         for (let j = k; j < body.length; j++) if (body[j].k === 'opaque') opaques--;
         body = body.slice(0, k);
         if (out) out.unk = true;
@@ -6417,6 +6420,33 @@ const PsEval = (() => {
         this.layerDepth--;
       }
     }
+  }
+
+  // Does the statement that starts at `from` in `code` run on past `to`:
+  // is it left open there, in a string, a bracket or a block comment, or
+  // not ended by a `;` or a line break (a backtick continues a line)? A
+  // line comment that holds `to` outside brackets ends it.
+  function runsOn(code, from, to) {
+    let q = null, depth = 0, line = false, block = false, ended = false;
+    for (let i = from; i < to; i++) {
+      const c = code[i];
+      if (line) { if (c === '\n' || c === '\r') { line = false; if (!depth) ended = true; } continue; }
+      if (block) { if (c === '#' && code[i + 1] === '>') { block = false; i++; } continue; }
+      if (q === "'") { if (c === "'" || c === '\u2018' || c === '\u2019') { if (code[i + 1] === c) i++; else q = null; } continue; }
+      if (q === '"') { if (c === '`') { i++; continue; } if (c === '"' || c === '\u201C' || c === '\u201D') { if (code[i + 1] === c) i++; else q = null; } continue; }
+      if (c === '`') { i++; ended = false; continue; }
+      if (c === "'" || c === '\u2018' || c === '\u2019') { q = "'"; ended = false; continue; }
+      if (c === '"' || c === '\u201C' || c === '\u201D') { q = '"'; ended = false; continue; }
+      if (c === '<' && code[i + 1] === '#') { block = true; i++; continue; }
+      if (c === '#' && (i === from || /[\s;(){}]/.test(code[i - 1]))) { line = true; continue; }
+      if (c === '(' || c === '{' || c === '[') depth++;
+      else if ((c === ')' || c === '}' || c === ']') && depth) depth--;
+      if (!depth && (c === ';' || c === '\n' || c === '\r')) ended = true;
+      else if (c !== ' ' && c !== '\t') ended = false;
+    }
+    if (q || block) return true;
+    if (line) return depth > 0;
+    return !ended;
   }
 
   // What a method that returns nothing returns (it writes nothing).
