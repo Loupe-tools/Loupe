@@ -23,13 +23,22 @@
 // It runs, in order:
 //   1. The readers of what a program carries: the .NET program's files
 //      (PE), a Python program packed into it (python-packed.js), a
-//      compiled AutoIt script (autoit-script.js, PE). Each member they list
-//      gets `source` ('dotnet', 'python', 'autoit').
+//      compiled AutoIt script (autoit-script.js, PE), then, once the
+//      wrapper is identified, a 7-Zip self-extractor's archive and
+//      configuration block (renderers/sevenz-sfx.js). Each member they
+//      list gets `source` ('dotnet', 'python', 'autoit', 'sevenz'); the
+//      archive's files come after every other member, in archive order,
+//      and are capped by the archive's own caps, not EXE_MAX_MEMBERS.
 //   2. What no reader read: resource leaves (PE), the bytes past the image
 //      and the bytes inside it that no header, section, segment or table
 //      covers (`source` 'resource', 'overlay', 'slice'). A reader claims
 //      the bytes it read (each member, its table, its trailer), not the
 //      region its header describes: what lies between is listed here.
+//      A self-extractor's claims are taken out all together or not at
+//      all (`sfxFits`): only when the piece its archive starts in begins
+//      with its start header or its block, and the rest of the listing is
+//      the same without them. Otherwise the listing is what it is without
+//      the reader, and the reader's files are listed beside it.
 //      An archive ZIP readers read (`host.claims` with a path) was listed
 //      by the load as a file inside: it is counted and listed (`source`
 //      'zip'), not said as bytes nobody listed.
@@ -106,15 +115,17 @@
 // the rest counted (and, above data, said where the verdict says what
 // was not read), `findings.exeInfo = { wrappers:
 // [], contents }` and `analysisIncomplete` rows for each cap reached and
-// each file too large to analyse. Every member it lists carries `carried`:
-// the contents scan passes that to the archive renderers
-// (`file._loupeCarried`), which then rate an archive the program carries
-// by what its files do, not by their names. `wrappers` stays empty until
-// the wrapper identification (exe-wrappers.js) joins.
+// each file too large to analyse. Every member it lists carries `carried`
+// (but the files of a self-extractor's archive, which are that archive's,
+// not the program's): the contents scan passes that to the archive
+// renderers (`file._loupeCarried`), which then rate an archive the program
+// carries by what its files do, not by their names. `wrappers` stays empty
+// until the wrapper identification (exe-wrappers.js) joins.
 //
 // No DOM. Depends on constants.js, inner-files.js, binary-overlay.js; uses
 // renderer-registry.js, file-format.js, dotnet-assembly.js,
-// python-packed.js and autoit-script.js when they are loaded.
+// python-packed.js, autoit-script.js, sevenz-sfx.js and seven7-renderer.js
+// when they are loaded.
 // ════════════════════════════════════════════════════════════════════════════
 
 const ExeContents = (() => {
@@ -124,8 +135,14 @@ const ExeContents = (() => {
   // Where a member came from, as its row and the facts say.
   const SOURCE_LABEL = Object.freeze({
     resource: 'resources', overlay: 'bytes outside the image', slice: 'other architectures', dotnet: '.NET program',
-    python: 'Python program', autoit: 'compiled AutoIt script',
+    python: 'Python program', autoit: 'compiled AutoIt script', sevenz: '7z self-extractor',
   });
+  // Where an archive reader's files go in the order the contents scan
+  // reaches what a program carries: after everything else (they can be
+  // thousands, and what sits beside the archive is what the
+  // self-extractor does not unpack), in the archive's own order (a solid
+  // folder is then decoded once).
+  const ARCHIVE_MEMBER_RANK = 4;
 
   // Resource types the loader or the UI reads: never a file anyone drops.
   const RT = Object.freeze({
@@ -927,6 +944,39 @@ const ExeContents = (() => {
     return out;
   }
 
+  // Whether a self-extractor's claims may be taken out of the listing:
+  // `plain` is the listing without them, `cut` with them. The piece of
+  // `plain` the archive starts in (at `at`) must begin with bytes the
+  // reader lists (the start header at `at`, or the configuration block at
+  // `block`), so that what is read there without the reader is this
+  // archive, or the block's text; and every other member of `plain` must
+  // be in `cut` with the same bounds, and `cut` hold nothing else outside
+  // that piece. Members are compared by offset and size only.
+  function sfxFits(plain, cut, at, block) {
+    const end = (e) => e.offset + e.size;
+    const piece = plain.find(e => e && !e.skip && e.offset <= at && at < end(e) && (e.offset === at || e.offset === block));
+    if (!piece) return false;
+    const left = new Map();
+    for (const e of cut) {
+      const k = e.offset + ':' + e.size;
+      left.set(k, (left.get(k) || 0) + 1);
+    }
+    for (const e of plain) {
+      if (e === piece) continue;
+      const k = e.offset + ':' + e.size;
+      const n = left.get(k) || 0;
+      if (!n) return false;
+      left.set(k, n - 1);
+    }
+    for (const e of cut) {
+      const k = e.offset + ':' + e.size;
+      if (!left.get(k)) continue;
+      left.set(k, left.get(k) - 1);
+      if (e.offset < piece.offset || end(e) > end(piece)) return false;
+    }
+    return true;
+  }
+
   // Claims of one reader and label, joined where they touch.
   function joinClaims(claims) {
     const groups = new Map();
@@ -945,7 +995,7 @@ const ExeContents = (() => {
     return (r && Array.isArray(r.leaves)) ? r.leaves : [];
   }
 
-  const READER_LABEL = Object.freeze({ python: 'the Python program reader', autoit: 'the AutoIt reader', dotnet: 'the .NET reader', zip: 'ZIP readers' });
+  const READER_LABEL = Object.freeze({ python: 'the Python program reader', autoit: 'the AutoIt reader', dotnet: 'the .NET reader', zip: 'ZIP readers', sevenz: 'the 7z self-extractor reader' });
 
   // ── Listing ─────────────────────────────────────────────────────────────
   // What no reader claimed, as members and facts. Pure: reads `bytes` and
@@ -1444,15 +1494,76 @@ const ExeContents = (() => {
     // (Naming claims no bytes: what the program carries is listed as it
     // is without it.)
 
+    // 1b. A 7-Zip self-extractor (src/renderers/sevenz-sfx.js): the 7z
+    // archive its stub opens, as files inside it, and the configuration
+    // block its stub reads, as facts and a text file inside it. The
+    // archive's own rows (encryption, a damaged file list) are said on the
+    // program, as they were on the archive.
+    let sfx = null;
+    let sfxHit = structural.find(x => x && x.kind === '7z-sfx');
+    // A 7z inside a ZIP the ZIP readers read before the analyser ran is a
+    // file of that ZIP, not what makes the program a 7-Zip self-extractor.
+    const namedAt = sfxHit && sfxHit.payload ? (Number.isFinite(sfxHit.namedAt) ? sfxHit.namedAt : sfxHit.payload.offset) : -1;
+    if (sfxHit && sfxHit.payload && (h.claims || []).some(c => c && c.start <= namedAt && namedAt < c.end)) {
+      structural = structural.filter(x => x !== sfxHit);
+      sfxHit = null;
+    }
+    if (sfxHit && typeof SevenZSfx !== 'undefined') {
+      // The rows its reading says on the program, before the wrapper is
+      // settled.
+      const rows0 = Array.isArray(findings.incomplete) ? findings.incomplete.length : 0;
+      try {
+        sfx = SevenZSfx.read(bytes, sfxHit, { findings });
+        const add = [];
+        if (sfx.config) add.push(sfx.config);
+        for (const e of sfx.members) { e.rank = ARCHIVE_MEMBER_RANK; add.push(e); }
+        for (const e of add) e.source = 'sevenz';
+        if (add.length) findings._innerFiles = (Array.isArray(findings._innerFiles) ? findings._innerFiles : []).concat(add);
+        if (sfx.parsed && typeof SevenZRenderer !== 'undefined') SevenZRenderer.assess(sfx.parsed, findings);
+        for (const x of sfx.incomplete) analysisIncomplete(findings, x.what, x.why, x.severity);
+        const rows = Array.isArray(findings.incomplete) ? findings.incomplete.slice(rows0).map(x => x.what) : [];
+        sfxHit.sfx = SevenZSfx.unpacked(sfx.info, rows);
+        sfxHit.facts = 'sfx7z';
+        // Its archive did not read: the wrapper says the reader failed,
+        // not that there is none (`settle`).
+        if (!sfxHit.sfx) sfxHit.sfxFailed = (sfx.incomplete[0] && sfx.incomplete[0].why) || 'its archive did not read';
+      } catch (e) {
+        if (e && e.name === 'AbortError') throw e;
+        sfxHit.sfxFailed = (e && e.message) || 'unreadable';
+        sfx = null;
+        analysisIncomplete(findings, 'the 7z self-extractor was not read', e.message, 'medium');
+      }
+    }
+
     // 2. What no reader read.
     const contents = { counts: {}, listed: [], notListed: [], limits: [], total: 0 };
     findings.exeInfo = { wrappers: [], contents };
+    if (sfx) findings.exeInfo.sfx7z = sfx.info;
     let mine = [];
     let archives = [];
     let claims = [];
     try {
-      claims = joinClaims(readerClaims(findings, h, bytes.length).concat((h.claims || []).filter(c => c && c.end > c.start).map(c => ({ start: c.start, end: c.end, by: c.by || 'zip', label: c.label || 'an archive', path: c.path || null }))));
-      const r = list(bytes, h, claims);
+      const base = readerClaims(findings, h, bytes.length).concat((h.claims || []).filter(c => c && c.end > c.start).map(c => ({ start: c.start, end: c.end, by: c.by || 'zip', label: c.label || 'an archive', path: c.path || null })));
+      claims = joinClaims(base);
+      let r = list(bytes, h, claims);
+      // What the self-extractor reader read (the block, the archive's
+      // headers and what its coders read) is taken out of the listing all
+      // together, or not at all (`sfxFits`). Not taken, the listing is
+      // what it is without the reader, and the archive's files and the
+      // block's text are listed beside it: their bytes may be analysed
+      // twice, but nothing the listing has without the reader is cut or
+      // dropped.
+      if (sfx && sfx.claims.length) {
+        const withSfx = joinClaims(base.concat(sfx.claims.map(c => ({ start: c.start, end: c.end, by: 'sevenz', label: c.label, path: null }))));
+        const r2 = list(bytes, h, withSfx);
+        if (sfxFits(r.members, r2.members, sfxHit.payload.offset, sfx.config ? sfx.config.at : -1)) {
+          r = r2;
+          claims = withSfx;
+        } else {
+          sfx.info.apart = true;
+          if (sfxHit.sfx) sfxHit.sfx = Object.assign({}, sfxHit.sfx, { why: sfxHit.sfx.why + '; the program\'s listing is left as it is without this reader (no file it lists starts with the archive or its block, or taking out what this reader read would change another one), so some bytes may be analysed twice' });
+        }
+      }
       mine = r.members;
       archives = r.archives;
       contents.listed = r.listed;
@@ -1473,8 +1584,12 @@ const ExeContents = (() => {
       analysisIncomplete(findings, 'what the program carries in its resources and past its image was not listed', e.message, 'medium');
     }
     // Every file a program carries, whoever listed it: an archive among
-    // them is rated by what its files do, not by their names.
-    if (Array.isArray(findings._innerFiles)) for (const e of findings._innerFiles) if (e) e.carried = true;
+    // them is rated by what its files do, not by their names. The files of
+    // the archive a self-extractor's stub unpacks are not what the program
+    // carries but what that archive holds (the archive is the one carried,
+    // and its own rows are rated so: SevenZRenderer.assess): an archive
+    // among them is rated as any archive is.
+    if (Array.isArray(findings._innerFiles)) for (const e of findings._innerFiles) if (e && e.source !== 'sevenz') e.carried = true;
 
     // 3. The caps. The archive budget: an entry for each member, and the
     // bytes the contents scan may read of it (none for one it skips).
@@ -1500,10 +1615,14 @@ const ExeContents = (() => {
     for (const e of others) if (e && e.rank === undefined) e.rank = rankOf(readerKind(e, bytes));
     let all = byRank(others.concat(mine));
     const max = lim('EXE_MAX_MEMBERS', 2000);
-    if (all.length > max) {
-      analysisIncomplete(findings, 'the files it carries were listed only in part', fmt(all.length) + ' files; the first ' + fmt(max) + ' are listed for the contents scan', 'info');
-      contents.cut = { found: all.length, listed: max };
-      all = all.slice(0, max);
+    // An archive reader's files are capped by that reader (the archive's
+    // own caps and the load's archive budget), not here.
+    const capped = all.filter(e => e.rank !== ARCHIVE_MEMBER_RANK);
+    if (capped.length > max) {
+      analysisIncomplete(findings, 'the files it carries were listed only in part', fmt(capped.length) + ' files; the first ' + fmt(max) + ' are listed for the contents scan', 'info');
+      contents.cut = { found: capped.length, listed: max };
+      const drop = new Set(capped.slice(max));
+      all = all.filter(e => !drop.has(e));
       const kept = new Set(all);
       contents.listed = contents.listed.filter(x => mine.some(e => e.path === x.path && kept.has(e)));
     }
@@ -1553,7 +1672,7 @@ const ExeContents = (() => {
   const READ_BY = Object.freeze({ sevenz: '7z', rar: 'RAR', zip: 'ZIP', cab: 'cabinet' });
   // Fact groups the readers write, by key: a wrapper they read points at
   // them.
-  const FACT_TITLES = Object.freeze({ python: 'Python program', autoit: 'Compiled AutoIt script', 'pe.ahk': 'Compiled AutoHotkey script', 'dotnet.host': '.NET apphost', dotnet: '.NET assembly', go: 'Go build info' });
+  const FACT_TITLES = Object.freeze({ python: 'Python program', autoit: 'Compiled AutoIt script', 'pe.ahk': 'Compiled AutoHotkey script', 'dotnet.host': '.NET apphost', dotnet: '.NET assembly', go: 'Go build info', sfx7z: '7-Zip self-extractor' });
 
   // Whether each wrapper's payload was unpacked, and the rows for those
   // that were not. Returns the hits as `exeInfo.wrappers` keeps them. A
@@ -1577,6 +1696,25 @@ const ExeContents = (() => {
         facts: w.facts || null, factsTitle: w.facts ? FACT_TITLES[w.facts] || w.facts : null,
         info: (w.info || []).slice(0, 8),
       };
+      // A 7z archive past the image that named the program, when the stub
+      // opens another: "a file inside it" only where a listed piece holds
+      // it.
+      if (w.kind === '7z-sfx' && p && Number.isFinite(w.namedAt) && w.namedAt !== p.offset
+        && !members.some(e => e && (e.source === 'overlay' || e.source === 'resource') && e.offset <= w.namedAt && w.namedAt < e.offset + e.size)) {
+        x.evidence = x.evidence.map(s => (s.startsWith('another 7z archive at byte ') ? s.replace(/: a file inside it$/, ': not listed as a file inside it') : s));
+      }
+      // Read as its unpacker by the 7z self-extractor reader: what its
+      // configuration block runs, on the card and in the facts.
+      if (x.payload && !x.unpacked && w.sfx) {
+        x.unpacked = w.sfx.unpacked;
+        x.why = w.sfx.why;
+        const c = findings && findings.exeInfo && findings.exeInfo.sfx7z && findings.exeInfo.sfx7z.config;
+        if (c && c.state === 'config' && c.runs.length) {
+          const short = (s) => (s.length > 300 ? s.slice(0, 300) + '…' : s);
+          const line = c.runs.slice(0, 4).map(([k, v]) => k + ': ' + short(v)).join('; ') + (c.runs.length > 4 ? '; and ' + (c.runs.length - 4) + ' more (see the facts)' : '');
+          x.info = [['Runs after unpacking', line]].concat(x.info).slice(0, 8);
+        }
+      }
       if (x.payload && !x.unpacked) {
         // Read by another reader from its first byte (a ZIP the ZIP
         // readers read before the analyser ran).
@@ -1594,7 +1732,7 @@ const ExeContents = (() => {
           const by = READ_BY[w.listedAs] || w.listedAs;
           if (w.kind === '7z-sfx' || w.kind === 'rar-sfx') {
             x.unpacked = 'partly';
-            x.why = 'the archive is a file inside it, which the contents scan reads with the ' + by + ' reader; ' + (w.kind === '7z-sfx' ? (w.config ? 'its configuration block (what the self-extractor runs) is not read' : 'no 7z self-extractor reader is built') : 'its SFX comment (what the self-extractor runs) is not read');
+            x.why = 'the archive is a file inside it, which the contents scan reads with the ' + by + ' reader; ' + (w.kind === '7z-sfx' ? 'the 7z self-extractor reader did not read it' : 'its SFX comment (what the self-extractor runs) is not read');
           } else if (hard.length) {
             x.unpacked = 'partly';
             x.why = 'the ' + by + ' is a file inside it, read by the ' + by + ' reader; its ' + hard.join(', ') + ' folders are not decoded';
@@ -1605,7 +1743,9 @@ const ExeContents = (() => {
         } else {
           x.unpacked = 'no';
           const big = x.payload.size > maxBytes;
-          x.why = (w.family === 'packer' ? 'Loupe does not unpack ' + w.label.replace(/-(packed|protected) program$/, '') : 'Loupe has no ' + w.label + ' reader yet')
+          x.why = (w.family === 'packer' ? 'Loupe does not unpack ' + w.label.replace(/-(packed|protected) program$/, '')
+            : w.sfxFailed ? 'the 7z self-extractor reader did not read its archive (' + w.sfxFailed + ')'
+              : 'Loupe has no ' + w.label + ' reader yet')
             + (big && w.listedAs ? '; the archive is over the ' + fmt(maxBytes) + ' bytes the contents scan analyses of one file' : '');
         }
       }

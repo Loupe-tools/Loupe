@@ -162,6 +162,77 @@ test('hostile: matches before the data, beyond the dictionary, and reps on nothi
   expectStop(V.drain(Lzma.raw(e.finish(), { props: e.props(1 << 16), outSize: 10 })), ['corrupt'], 'early end marker');
 });
 
+test('hostile: an LZMA stream that declares 0 bytes reads nothing; endEmpty() reads its five starting bytes as 7-Zip does, once, with a 4 KiB window whatever its dictionary', () => {
+  const big = new Uint8Array([0x5D, 0xFF, 0xFF, 0xFF, 0xFF]);   // a 4 GiB dictionary
+  const open = (bytes, props) => {
+    const s = Lzma.raw(new Uint8Array(bytes), { props: props || big, outSize: 0 });
+    const got = V.drain(s);
+    // Read as every caller reads it: nothing out, nothing taken in.
+    assert.equal(got.error, null);
+    assert.equal(got.bytes.length, 0);
+    assert.equal(s.consumed, 0);
+    assert.equal(s._core.win, null);
+    return s;
+  };
+  // What 7-Zip writes: five zero bytes; the coder at rest.
+  let s = open([0, 0, 0, 0, 0]);
+  assert.equal(s.endEmpty(), null);
+  assert.equal(s.consumed, 5);
+  assert.equal(s._core.win, null, 'a coder at rest decodes nothing');
+  assert.equal(s.endEmpty(), null, 'asked again');
+  // Bytes after them are the caller's to count.
+  s = open([0, 0, 0, 0, 0, 0, 0x41]);
+  assert.equal(s.endEmpty(), null);
+  assert.equal(s.consumed, 5);
+  // An end marker (7-Zip's LZMA:eos): read to its end.
+  const m = new LzmaCraft();
+  m.end();
+  const marker = m.finish();
+  s = open(marker, m.props(1 << 16));
+  assert.equal(s.endEmpty(), null);
+  assert.equal(s.consumed, marker.length);
+  assert.equal(s._core.win.length, 4096, 'the window for the marker: 4 KiB, not the dictionary');
+  // What 7-Zip 26 calls a data error (`7z t`, the stream in a BCJ2 folder).
+  const lit = new LzmaCraft();
+  lit.lit(0x41);
+  for (const [label, bytes, code] of [
+    ['a first byte not zero', [1, 0, 0, 0, 0], 'corrupt'],
+    ['an impossible code', [0, 0xFF, 0xFF, 0xFF, 0xFF], 'corrupt'],
+    // (Not at rest: the symbol that would end it needs bytes it lacks, or
+    // is not an end marker.)
+    ['a coder not at rest', [0, 0, 0, 0, 1], 'truncated'],
+    ['a coder far from rest', [0, 0xFF, 0xFF, 0xFF, 0xFE], 'corrupt'],
+    ['a literal where it must end', Array.from(lit.finish()), 'corrupt'],
+    ['four bytes', [0, 0, 0, 0], 'truncated'],
+    ['no bytes', [], 'truncated'],
+  ]) {
+    s = open(bytes);
+    const e = s.endEmpty();
+    assert.equal(e && e.code, code, label);
+    assert.equal(s.endEmpty(), e, label + ': asked again');
+    assert.ok(s._core.win === null || s._core.win.length <= 4096, label);
+  }
+  // A stream that declares bytes, or none, is not read again.
+  const c = new LzmaCraft();
+  c.lit(1).lit(2);
+  const two = c.finish();
+  s = Lzma.raw(two, { props: c.props(1 << 16), outSize: 2 });
+  assert.equal(V.drain(s).bytes.length, 2);
+  const used = s.consumed;
+  assert.equal(s.endEmpty(), null);
+  assert.equal(s.consumed, used);
+  s = Lzma.raw(marker, { props: m.props(1 << 16), outSize: -1 });
+  assert.equal(V.drain(s).error, null);
+  assert.equal(s.endEmpty(), null);
+  assert.equal(s.consumed, marker.length);
+  // A .lzma file that declares 0 bytes reads as before: nothing taken in.
+  const alone = new Uint8Array(13 + 5);
+  alone.set(big, 0);
+  const a = Lzma.alone(alone);
+  assert.equal(V.drain(a).bytes.length, 0);
+  assert.equal(a.consumed, 0);
+});
+
 // ── LZMA2 chunks ─────────────────────────────────────────────────────────
 function lzmaChunk(control, unpack, packed, propsByte) {
   const u = unpack - 1, p = packed.length - 1;

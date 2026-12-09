@@ -38,6 +38,22 @@ The `7z-bcj2-*.7z` archives hold BCJ2 streams written by 7-Zip 26.00
 
 In each the data ends in a jump opcode, whose bit 7-Zip codes and reads.
 
+The `7z-end-*.7z` archives are sound archives written by 7-Zip 26.00
+(Linux x64) with `scripts/misc/generate_7z_end_vectors.py`, from a few
+lines of text it writes and from `examples/pe/tls-callback.exe`:
+
+- `7z-end-methods.7z`: one folder a method (Copy, LZMA, LZMA with an end
+  marker, LZMA2, BZip2, Deflate, PPMd, and BCJ, ARM64, Delta, SPARC, ARMT
+  over a coder), and a solid folder with empty first and last files.
+- `7z-end-bcj2-lzma.7z`, `7z-end-bcj2-lzma-eos.7z`: BCJ2 over LZMA, its
+  CALL and JUMP streams empty (five bytes each; ten with end markers).
+- `7z-end-bcj2-mixed.7z`: BCJ2 over LZMA2, BZip2 and Deflate.
+- `7z-end-mx9-program.7z`: `-mx=9` on the program, which 7-Zip packs
+  with LZMA2, LZMA and BCJ2.
+
+`tests/unit/sevenz-sfx.test.js` checks that none is said to have a coder
+not done at its folder's end, and builds its broken cases from them.
+
 `libarchive-7zip-bcj2-lzma1.7z` is `test_read_format_7zip_bcj2_lzma1_2.7z`
 from libarchive's test suite (commit
 `d8f47bcb67378c00ec2000e5f2fd092dcd52351d`, `libarchive/test/`), kept as

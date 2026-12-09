@@ -498,6 +498,28 @@ const Lzma = (() => {
       return { code: ERR.CORRUPT, message: 'the LZMA stream does not end at its declared size' };
     }
 
+    /** A stream that declares 0 bytes ends in `_read` before its range
+     *  coder starts, so it reads nothing. 7-Zip still reads its five
+     *  starting bytes and checks them where its folder ends: a zero byte,
+     *  then the coder at rest or an end marker; anything else, or fewer
+     *  bytes, is a data error. This does that, once the stream has ended
+     *  cleanly, for the 7z folder that asks whether its coder is done
+     *  (sevenz-folder.js `packUse`); `consumed` then counts what it read.
+     *  Null when they hold, else the error. No other caller reads the
+     *  stream differently: `_read` is unchanged, and only that caller
+     *  calls this. */
+    endEmpty() {
+      if (this._emptyEnd !== undefined) return this._emptyEnd;
+      if (this._started || this.outSize !== 0 || !this.ended || this.error) return null;
+      this._started = true;
+      const core = this._core;
+      const st = core.initRc(this._in, 0, this._in.length);
+      this.consumed = Math.min(core.ip, this._in.length);
+      const e = st !== ST_LIMIT ? this._stopError(st) : this._finish();
+      this._emptyEnd = e.done ? null : e;
+      return this._emptyEnd;
+    }
+
     _flushPending() {
       const e = this._pending;
       this._pending = null;
