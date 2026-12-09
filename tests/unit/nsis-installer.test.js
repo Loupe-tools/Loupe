@@ -923,3 +923,18 @@ test('NSIS uninstaller: the stub copies its own headers, a certificate table ent
   assert.equal(sha(u.subarray(0, 0x200)), sha(p.bytes.subarray(0, 0x200)));
   assert.equal(u.length > p.overlayAt, true);
 });
+
+test('NSIS claims: a whole item no instruction reads in a solid stream (makensis writes one for ReserveFile with SetDatablockOptimize off) is said, not rated; bytes after the stream\'s end are rated', async () => {
+  const p0 = payload('zlib-solid-ansi');
+  const total = u32(p0, 24);
+  const raw = zlib.inflateRawSync(p0.subarray(28, total - 4));
+  const item = Buffer.concat([Buffer.alloc(4), Buffer.from('reserved data no instruction reads\n'.repeat(40))]);
+  item.writeUInt32LE(item.length - 4, 0);
+  const comp = zlib.deflateRawSync(Buffer.concat([raw, item]));
+  const pay = Buffer.concat([p0.subarray(0, 28), comp, Buffer.alloc(4)]);
+  pay.writeUInt32LE(pay.length, 24);
+  const f = await analyse(prog(pay, STUB.a3).bytes);
+  await members(f).find(e => e.nsisScript).read();
+  assert.ok((f.incomplete || []).some(x => /solid stream holds data no instruction reads/.test(x.what) && x.severity === 'info' && /1 item of 1,404 bytes/.test(x.why)), JSON.stringify(plain(f.incomplete)));
+  assert.deepEqual(plain(medium(f)), []);
+});

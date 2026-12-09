@@ -1162,6 +1162,7 @@ const NsisInstaller = (() => {
     slack: ['the NSIS installer\'s data holds bytes no file it names is read from: Loupe did not analyse them', 'medium'],
     damage: ['the NSIS installer\'s compressed data is damaged or ends early', 'medium'],
     unchecked: ['the NSIS installer\'s compressed data was not read to its end: whether bytes no file is read from lie in it is not known', 'info'],
+    unnamed: ['the NSIS installer\'s solid stream holds data no instruction reads: Loupe did not analyse it', 'info'],
   });
 
   // The uninstaller's icon data as it comes (exec.c EW_WRITEUNINSTALLER):
@@ -1326,7 +1327,11 @@ const NsisInstaller = (() => {
       const where = 'the NSIS installer\'s solid stream';
       if (s.error && !(s.error.code === 'truncated' && m.method === 'lzma')) { this._checkStop(s.error, where); return; }
       const parts = [];
-      if (!odd && nUnnamed) parts.push(fmt(nUnnamed) + ' item' + (nUnnamed === 1 ? '' : 's') + ' of ' + fmt(unnamed) + ' bytes that no instruction reads');
+      // Whole items no instruction reads: makensis writes them (ReserveFile
+      // data no File takes, with SetDatablockOptimize off); the stub never
+      // unpacks them. Said, not rated: a payload of an installer the stub
+      // unpacks is its files.
+      if (!odd && nUnnamed) this.say('unnamed', where + ' holds ' + fmt(nUnnamed) + ' item' + (nUnnamed === 1 ? '' : 's') + ' of ' + fmt(unnamed) + ' bytes that no instruction reads, which the stub never unpacks');
       if (ln || skip) parts.push('an item it declares that its stream ends ' + fmt(skip + (ln ? 4 - ln : 0)) + ' bytes short of');
       if (!s.error) {
         const left = (m.streamEnd - m.start) - endOf(s);
