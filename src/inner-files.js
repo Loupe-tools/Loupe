@@ -214,7 +214,8 @@ const InnerFiles = {
     let all = ordered.filter(x => !(x.declared > cap)).concat(ordered.filter(x => x.declared > cap));
     if (o.rankCode && all.length > maxEntries) {
       // The members listed are the first in scan order, listed in their own.
-      const keep = new Set(InnerFiles.codeFirst(all).slice(0, maxEntries));
+      const keep = new Set(all.map((x, i) => [InnerFiles._rank(x), i, x]).sort((p, q) => p[0] - q[0] || p[1] - q[1])
+        .slice(0, maxEntries).map(t => t[2]));
       all = all.filter(x => keep.has(x)).concat(all.filter(x => !keep.has(x)));
     }
     const out = all.slice(0, maxEntries).map(({ path, declared, entry }) => {
@@ -290,41 +291,69 @@ const InnerFiles = {
   },
 
   // A package's members in the order the contents scan should reach them
-  // when it cannot reach all (INNER_MAX_FILES): what runs or carries other
-  // files first (scripts, pages, programs and libraries, Office documents,
-  // PDF, RTF, shortcuts, installers and packages, archives and disk images,
-  // e-mails), then other text and data, then images, fonts and media.
-  // Stable within each group. The order only decides what is analysed
-  // before a limit; each file is still analysed by its bytes, and the
-  // group comes from the name only because nothing has been read yet.
+  // when it cannot reach all (INNER_MAX_FILES): what runs first (scripts,
+  // pages, binaries), then other text and data, then images, fonts and
+  // media. Stable within each group. The order only decides what is
+  // analysed before a limit; each file is still analysed by its bytes.
   // `isCode(entry)`: the container knows an entry is code whatever its
-  // name says (a script it extracted).
+  // name says (a script it extracted). The listers that use it (browser
+  // extensions, MSIX, npm, AutoIt, packed Python) list their members in
+  // this order: it is their list, so it does not change.
   codeFirst(list, isCode) {
-    return (list || []).map((e, i) => [InnerFiles._rank(e, isCode), i, e]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(t => t[2]);
+    const rank = (e) => {
+      if (isCode && isCode(e)) return 0;
+      const x = InnerFiles._ext(e.path);
+      return InnerFiles.PACKAGE_CODE.test(x) ? 0 : InnerFiles.MEDIA.test(x) ? 2 : 1;
+    };
+    return (list || []).map((e, i) => [rank(e), i, e]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(t => t[2]);
   },
 
-  // The same order for a container whose members are read one by one (a
-  // ZIP, JAR, TAR, ISO or cabinet), kept off the list: each entry gets its
-  // group as `rank`, the contents scan reads them in that order, and the
-  // list, its rows and the report keep the container's own order. Returns
-  // `list`. A solid archive (7z) has none: reading it out of order would
-  // start its decoder again.
+  // The order in which the contents scan reads the members of a container
+  // whose members are stored apart, each read without decoding the ones
+  // before it (a ZIP or JAR: each member from its own local header; a TAR
+  // or ISO: a slice of the bytes), kept off the list: each entry gets its
+  // group as `rank`, the scan reads them in that order, and the list, its
+  // rows and the report keep the container's own order. What runs or
+  // carries other files first (scripts, pages, programs and libraries,
+  // Office documents, PDF, RTF, shortcuts, installers and packages,
+  // archives and disk images, e-mails), then other text and data, then
+  // images, fonts and media. The group comes from the name only: nothing
+  // has been read yet. A container whose members are decoded from a
+  // shared stream (a 7z folder, a cabinet's folders) keeps its order:
+  // reading out of order would decode the stream again. Returns `list`.
   rankCode(list, isCode) {
     for (const e of (list || [])) if (e) e.rank = InnerFiles._rank(e, isCode);
     return list;
   },
 
+  // `codeFirst`'s kinds, as the packages that use it have them.
+  PACKAGE_CODE: /^(?:js|mjs|cjs|jsm|ts|html?|xhtml|xul|wasm|dll|exe|sys|node|so|dylib|ps1|psm1|bat|cmd|vbs|wsf|hta|sh|py|jar)$/,
   CODE: /^(?:js|mjs|cjs|jsm|jse|ts|vbs|vbe|vba|bas|wsf|wsh|wsc|sct|hta|ps1|psm1|psd1|ps1xml|bat|cmd|sh|bash|zsh|ksh|csh|command|py|pyw|pyc|pyo|pyz|php|pl|rb|lua|ahk|au3|a3x|applescript|scpt|class|jar|war|ear|html?|xhtml|xht|shtml|mht|mhtml|xul|wasm|exe|dll|sys|drv|ocx|cpl|scr|com|pif|efi|node|so|dylib|xll|msc|chm|reg|inf|doc|docm|docx|dot|dotm|dotx|xls|xlsm|xlsx|xlsb|xla|xlam|xlt|xltm|ppt|pptm|pptx|pps|ppsm|ppsx|pot|potm|ppam|sldm|odt|ods|odp|one|onepkg|pub|vsd|vsdm|vsdx|iqy|slk|rtf|pdf|lnk|url|scf|website|desktop|library-ms|searchconnector-ms|settingcontent-ms|application|appref-ms|msi|msp|msu|msix|msixbundle|appx|appxbundle|appinstaller|pkg|mpkg|dmg|deb|rpm|apk|ipa|xpi|crx|vsix|nupkg|whl|egg|snap|appimage|zip|7z|rar|cab|tar|gz|tgz|bz2|tbz2?|xz|txz|zst|lz|lzma|lz4|cpio|arj|lzh|lha|ace|iso|img|vhdx?|vmdk|wim|eml|msg)$/,
   MEDIA: /^(?:png|jpe?g|gif|webp|ico|bmp|avif|tiff?|woff2?|ttf|otf|eot|mp[34]|webm|ogg|wav|flac|m4a)$/,
 
-  // An entry's group: 0 code and carriers, 1 other, 2 media.
+  _ext(path) {
+    const s = String(path || '').replace(/^.*[\\/]/, '');
+    if (typeof FileFormat !== 'undefined' && FileFormat.ext) return FileFormat.ext(s);
+    const m = /\.([A-Za-z0-9-]+)$/.exec(s);
+    return m ? m[1].toLowerCase() : '';
+  },
+
+  // An entry's group for `rankCode`: 0 code and carriers, 1 other, 2 media.
   _rank(e, isCode) {
     if (isCode && isCode(e)) return 0;
-    const s = String((e && e.path) || '').replace(/^.*[\\/]/, '');
-    let x;
-    if (typeof FileFormat !== 'undefined' && FileFormat.ext) x = FileFormat.ext(s);
-    else { const m = /\.([A-Za-z0-9-]+)$/.exec(s); x = m ? m[1].toLowerCase() : ''; }
+    const x = InnerFiles._ext(e && e.path);
     return InnerFiles.CODE.test(x) ? 0 : InnerFiles.MEDIA.test(x) ? 2 : 1;
+  },
+
+  // A member whose bytes its container's listing already holds decoded
+  // (an e-mail's attachment, a PDF's): `read` gives them, and `held` says
+  // how many the listing keeps, so the contents scan counts them while it
+  // keeps the listing (src/app/app-inner-scan.js, LIST_BYTES).
+  bytes(path, data) {
+    const n = data && Number.isFinite(data.byteLength) ? data.byteLength : (data && data.length) || 0;
+    const e = InnerFiles.entry(path, n, () => data);
+    e.held = n;
+    return e;
   },
 
   // The largest member the contents scan will extract.

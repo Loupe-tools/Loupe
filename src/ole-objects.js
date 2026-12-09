@@ -607,7 +607,7 @@ const OleObjects = {
       const list = [];
       objects.forEach((o, oi) => o.payloads.forEach((p, pi) => {
         if (!p.data || !p.data.length) return;
-        const e = InnerFiles.entry(paths[oi][pi], p.data.length, () => p.data);
+        const e = InnerFiles.bytes(paths[oi][pi], p.data);
         e.name = p.name;
         list.push(e);
       }));

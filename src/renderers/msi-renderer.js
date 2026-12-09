@@ -402,7 +402,7 @@ class MsiRenderer {
             for (let n = 2; used.has(path); n++) path = 'CustomAction.' + sc.action + ' (' + n + ')' + sc.ext;
             used.add(path);
             const data = new TextEncoder().encode(sc.text);
-            f._innerFiles.push(InnerFiles.entry(path, data.length, () => data));
+            f._innerFiles.push(InnerFiles.bytes(path, data));
           }
         }
       }

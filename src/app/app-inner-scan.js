@@ -80,13 +80,15 @@
 // So the files nearest the opened one are read first, and a nested
 // container can spend the scan only on what its siblings left.
 //
-// A container member is analysed at its own level and waits for its files'
-// level: its item is pushed at once with the verdict of its own analysis
-// (`item.waiting`, the number of its files; its row says its files are not
-// analysed yet), and `InnerScan.HOLDS` keeps what finishing it needs: its
-// findings (with the readers of its files), its bytes, its analysis result
-// and its hashes. Once its files, and theirs, are done, its verdict is
-// computed again, its report node captured, and the hold let go
+// A container member is analysed once, at its own level, and waits for its
+// files' level: its item is pushed at once with the verdict of its own
+// analysis (`item.waiting`, the number of its files; its row says its files
+// are not analysed yet), and its hold (`InnerScan.HOLDS`) keeps what
+// finishing it needs, bounded: its report node's own part, what its verdict
+// reads, the rows reading its files writes on it, its bytes, and its
+// listing while that is small (else its lister lists it again when its
+// files' turn comes). Its findings are not kept. Once its files, and
+// theirs, are done, its verdict and report node are finished from those
 // (`_innerFinish`). The bytes held are bytes the scan read and counted
 // against INNER_MAX_BYTES. Items stay in the order their container lists
 // them, whatever order they were analysed in, so rows, the verdict's rows
@@ -110,8 +112,8 @@ const InnerScan = {
   // Why a file was not analysed, as shown on its row (src/inner-files.js).
   WHY: InnerFiles.WHY,
 
-  // A container member whose files wait for their level → what finishing
-  // it needs: { cf, res, buffer, digests, depth, chain, finishing }.
+  // A container member whose files wait for their level → its hold, what
+  // finishing it needs ("A container waiting for its files", below).
   HOLDS: new WeakMap(),
 
   // Run the indicator sweep over each member's text, as for an opened
@@ -196,87 +198,191 @@ const InnerScan = {
       .sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(t => t[2]);
   },
 
-  // Put `state.items` from index `from` on back in the order of `entries`
-  // (the container's list), whatever order they were analysed in. Items
-  // whose path is not listed stay last. In place; stable.
-  listOrder(state, entries, from) {
-    const all = state && state.items;
-    const start = from > 0 ? from : 0;
-    if (!Array.isArray(all) || all.length - start < 2) return;
-    const items = start ? all.slice(start) : all;
-    const at = new Map();
-    (entries || []).forEach((e, i) => { if (e && !at.has(e.path)) at.set(e.path, i); });
-    const key = it => (it && at.has(it.path) ? at.get(it.path) : Infinity);
+  // Each item's place in its container's list (an index into the
+  // entries it was analysed from), so the items can be put back in the
+  // list's order whatever order they were analysed in.
+  AT: new WeakMap(),
+
+  // Put `state.items` back in the order of their container's list
+  // (`InnerScan.AT`): items analysed late (code first, or members that
+  // declare more than the per-file cap) take their places among the
+  // others. Items without a place stay last. In place; stable.
+  listOrder(state) {
+    const items = state && state.items;
+    if (!Array.isArray(items) || items.length < 2) return;
+    const key = (it) => { const n = it ? InnerScan.AT.get(it) : undefined; return Number.isFinite(n) ? n : Infinity; };
     let sorted = true;
     for (let i = 1; i < items.length && sorted; i++) if (key(items[i - 1]) > key(items[i])) sorted = false;
     if (sorted) return;
-    const out = items.map((it, i) => [key(it), i, it]).sort((a, b) => (a[0] - b[0]) || (a[1] - b[1])).map(t => t[2]);
-    for (let i = 0; i < out.length; i++) all[start + i] = out[i];
+    const out = items.map((it, i) => [key(it), i, it]).sort((x, y) => (x[0] - y[0]) || (x[1] - y[1])).map(t => t[2]);
+    for (let i = 0; i < out.length; i++) items[i] = out[i];
   },
 
-  // How many held containers keep their findings, and with them the
-  // readers of their files, between their own analysis and their files'
-  // turn: one. With the container whose files are being read and the
-  // member being analysed, that is the three a depth-first scan held on
-  // its way down. The others keep their bytes and what their row was rated
-  // on, and are analysed again when their files' turn comes
-  // (`_innerAgain`): what is held grows with the bytes the scan read
-  // (INNER_MAX_BYTES), not with what parsing them built (a 32 MiB ZIP of
-  // 370,000 entries parses to some 200 MB).
-  KEEP: 1,
+  // ── A container waiting for its files ─────────────────────────────────
+  //
+  // A container member is analysed once, at its own level. What finishing
+  // it after its files needs is kept in its hold (`HOLDS`), bounded:
+  //
+  //   own      its report node's own part (`LoupeReport.captureOwn`),
+  //            retained in the scan's report budget like any node;
+  //   vkeep    what its verdict reads of its findings (`verdictKeep`);
+  //   extra    rows written on it after its analysis (`sink`, `drain`);
+  //   list     its listing, while kept (`LIST_BYTES`), else made again by
+  //            its lister alone when its files' turn comes;
+  //   buffer   its bytes (counted against INNER_MAX_BYTES when read).
+  //
+  // Its findings themselves are not kept: once these are taken, the
+  // object is emptied in place into the `sink`.
 
-  // What `Verdict.compute` reads of a container's findings, for its final
-  // verdict when they are not kept and cannot be had again (a scan limit
-  // is spent before it is done): the renderer's own tier, what makes it
-  // incomplete, and its rated rows, the most severe SHELL_ROWS of each
-  // kind. So the same tier and the same leading drivers; the report then
-  // has no more of the file than those rows. A row keeps its own values,
-  // not what it points at (a decoded payload).
-  SHELL_ROWS: 64,
+  // What `Verdict.compute` reads of a container's findings (src/verdict.js),
+  // kept from its analysis until its files are done: its tier, its rated
+  // rows with the fields the verdict reads of each, its decoded payloads'
+  // ratings and chains, its macros' facts, its scored reasons. What makes
+  // it incomplete is kept whole on its `extra` (readers write there too).
+  // Strings are copied, so nothing they were cut from is kept with them.
+  // Up to VERDICT_BYTES of their text: past that the most severe rows are
+  // kept, so the tier and its leading drivers are the same, and the count
+  // of drivers can be lower (`cut` says how many rows were not kept).
+  VERDICT_BYTES: 256 * 1024,
 
-  shell(cf) {
+  verdictKeep(cf) {
     const R = InnerScan.RANK;
     const f = cf || {};
-    const top = (a, keep) => {
-      const rows = (Array.isArray(a) ? a : []).filter(r => r && typeof r === 'object' && keep(r));
-      return rows.map((r, i) => [R[r.severity] || 0, i, r]).sort((x, y) => (y[0] - x[0]) || (x[1] - y[1]))
-        .slice(0, InnerScan.SHELL_ROWS).sort((x, y) => x[1] - y[1]).map(t => t[2]);
-    };
-    const own = (r) => {
+    const yaraType = (typeof IOC !== 'undefined') ? IOC.YARA : 'YARA Match';
+    const copy = (v) => (typeof v === 'string' && v.length > 12 ? JSON.parse(JSON.stringify(v)) : v);
+    const pick = (r, keys) => {
       const o = {};
-      for (const k of Object.keys(r)) if (r[k] === null || typeof r[k] !== 'object') o[k] = r[k];
+      for (const k of keys) if (r[k] !== undefined && (r[k] === null || typeof r[k] !== 'object')) o[k] = copy(r[k]);
       return o;
     };
+    const rows = [];
+    const add = (list, r, keys) => {
+      const o = pick(r, keys);
+      let size = 32;
+      for (const k of keys) if (typeof o[k] === 'string') size += o[k].length;
+      if (Array.isArray(o.chain)) for (const c of o.chain) size += String(c).length;
+      rows.push({ list, o, rank: R[r.severity] || 0, size, at: rows.length });
+      return o;
+    };
+    for (const r of (Array.isArray(f.externalRefs) ? f.externalRefs : [])) {
+      if (!r || typeof r !== 'object' || r._inner || r._incomplete || !R[r.severity]) continue;
+      add('ext', r, r.type === yaraType ? ['type', 'severity', '_yaraRuleName', 'ruleName', 'description']
+        : ['type', 'url', 'value', 'note', 'severity']);
+    }
+    for (const r of (Array.isArray(f.interestingStrings) ? f.interestingStrings : [])) {
+      if (!r || typeof r !== 'object' || !(R[r.severity] >= R.medium)) continue;
+      add('str', r, ['type', 'url', 'value', 'note', 'severity']);
+    }
+    for (const ef of (Array.isArray(f.encodedContent) ? f.encodedContent : [])) {
+      if (!ef || typeof ef !== 'object' || !R[ef.severity]) continue;
+      const o = add('enc', ef, ['severity', 'encoding', 'hint']);
+      if (Array.isArray(ef.chain)) o.chain = ef.chain.map(c => copy(String(c)));
+    }
+    for (const a of (Array.isArray(f.autoExec) ? f.autoExec : [])) {
+      if (!a || typeof a !== 'object' || !a.module || !Array.isArray(a.patterns)) continue;
+      const o = add('auto', Object.assign({}, a, { severity: 'high' }), ['module']);
+      delete o.severity;
+      o.patterns = a.patterns.map(x => copy(String(x)));
+    }
+    for (const r of (Array.isArray(f.riskReasons) ? f.riskReasons : [])) {
+      if (!r || typeof r !== 'object' || !r.label || !R[r.severity]) continue;
+      add('rr', r, ['label', 'severity', 'category']);
+    }
+    let total = 0;
+    for (const x of rows) total += x.size;
+    let keep = rows;
+    if (total > InnerScan.VERDICT_BYTES) {
+      keep = [];
+      let used = 0;
+      for (const x of rows.slice().sort((p, q) => (q.rank - p.rank) || (p.at - q.at))) {
+        if (used + x.size > InnerScan.VERDICT_BYTES) continue;
+        used += x.size;
+        keep.push(x);
+      }
+      keep.sort((p, q) => p.at - q.at);
+    }
+    const out = { risk: f.risk, hasMacros: f.hasMacros, ext: [], str: [], enc: [], auto: [], rr: [], cut: rows.length - keep.length };
+    for (const x of keep) out[x.list].push(x.o);
+    return out;
+  },
+
+  // The findings `Verdict.compute` reads for a finished container: what
+  // was kept of its own, the rows written on it since (`extra`, a
+  // findings-shaped object whose `incomplete` holds its own entries too),
+  // and its files (`state`).
+  verdictFindings(keep, extra, state) {
+    const k = keep || { ext: [], str: [], enc: [], auto: [], rr: [] };
+    const x = extra || {};
     return {
-      risk: f.risk,
-      externalRefs: top(f.externalRefs, r => R[r.severity] || r._incomplete).map(own),
-      interestingStrings: top(f.interestingStrings, r => R[r.severity] >= R.medium).map(own),
-      encodedContent: top(f.encodedContent, ef => R[ef.severity]).map(ef => ({
-        severity: ef.severity, chain: Array.isArray(ef.chain) ? ef.chain.slice(0, 16) : ef.chain, encoding: ef.encoding, hint: ef.hint,
-      })),
-      autoExec: top(f.autoExec, () => true),
-      hasMacros: f.hasMacros,
-      riskReasons: top(f.riskReasons, r => R[r.severity]).map(own),
-      incomplete: top(f.incomplete, () => true).map(own),
-      binaryData: f.binaryData, reportFileText: f.reportFileText,
+      risk: x.risk !== undefined ? x.risk : k.risk,
+      externalRefs: k.ext.concat(x.externalRefs || []),
+      interestingStrings: k.str.concat(x.interestingStrings || []),
+      encodedContent: k.enc,
+      autoExec: k.auto,
+      hasMacros: k.hasMacros,
+      riskReasons: k.rr.concat(x.riskReasons || []),
+      incomplete: (x.incomplete || []).slice(),
+      inner: state || null,
+      metadata: {},
     };
   },
 
-  // A findings object made from a shell, for one verdict and one report.
-  shellFindings(sh) {
-    const s = sh || {};
-    return Object.assign({ metadata: {} }, s, {
-      externalRefs: (s.externalRefs || []).slice(),
-      interestingStrings: (s.interestingStrings || []).slice(),
-      incomplete: (s.incomplete || []).slice(),
-    });
+  // A container's findings emptied in place, once what its verdict and
+  // report need has been taken from them: what remains is what a reader
+  // writes on them while its files are read (`analysisIncomplete`,
+  // `pushIOC`, `escalateRisk`: src/inner-files.js, the cabinet and 7z
+  // readers), which `drain` moves to the hold's `extra`. The readers keep
+  // the object; nothing else of the analysis stays with it. Its
+  // `incomplete` is the container's, so a reader's entry that repeats one
+  // is not written twice, as on the findings it was listed on.
+  sink(cf, extra) {
+    for (const k of Object.keys(cf)) delete cf[k];
+    cf.risk = extra.risk;
+    cf.incomplete = extra.incomplete.slice();
+    cf.externalRefs = [];
+    cf.interestingStrings = [];
+    cf.riskReasons = [];
+    return { findings: cf, base: cf.incomplete.length };
   },
 
-  // An analysis result without its findings and text: what the report
-  // needs of it besides them.
-  lightResult(res) {
-    const r = res || {};
-    return { findings: null, format: r.format || '', dispatchId: r.dispatchId || '', formatTag: r.formatTag || '', text: null };
+  // What was written on a hold's sink since it was last drained, moved to
+  // its `extra`.
+  drain(h) {
+    const s = h && h.sink;
+    if (!s) return;
+    const f = s.findings;
+    const x = h.extra;
+    const move = (from, to) => { if (Array.isArray(from)) for (const r of from) to.push(r); };
+    move(Array.isArray(f.incomplete) ? f.incomplete.slice(s.base) : [], x.incomplete);
+    move(f.externalRefs, x.externalRefs);
+    move(f.interestingStrings, x.interestingStrings);
+    move(f.riskReasons, x.riskReasons);
+    if ((InnerScan.RANK[f.risk] || 0) > (InnerScan.RANK[x.risk] || 0)) x.risk = f.risk;
+    f.externalRefs = [];
+    f.interestingStrings = [];
+    f.riskReasons = [];
+    s.base = Array.isArray(f.incomplete) ? f.incomplete.length : 0;
+  },
+
+  // Listings of containers that wait for their files are kept within
+  // LIST_BYTES, counted in what a listing holds: LIST_ENTRY_BYTES an entry
+  // (its reader's structures for it: a ZIP entry's parsed header, its
+  // name, the read function) and the bytes an entry keeps decoded
+  // (`entry.held`: an e-mail's attachments, a PDF's). Over the budget the
+  // largest listing is let go first, so adding containers cannot push out
+  // a small one: a listing is let go only when it is the largest of at
+  // most INNER_MAX_FILES held ones and they hold more than LIST_BYTES, so
+  // one of LIST_BYTES / INNER_MAX_FILES or less (218 KiB: some 200 entries,
+  // or 200 KiB of attachments) is never let go. The listing being read is
+  // outside the budget while it is read. A listing let go is made again by
+  // its lister when its files' turn comes (`_innerListing`).
+  LIST_BYTES: 64 * 1024 * 1024,
+  LIST_ENTRY_BYTES: 1024,
+
+  listCost(entries) {
+    let n = 0;
+    for (const e of (entries || [])) n += InnerScan.LIST_ENTRY_BYTES + (e && e.held > 0 ? e.held : 0);
+    return n;
   },
 
   // The scan's budgets as they stand, and set back to that.
@@ -284,7 +390,6 @@ const InnerScan = {
     const a = scan && scan.budget;
     const d = scan && scan.decodeBudget;
     return {
-      scan,
       archive: a && typeof a.snapshot === 'function' ? a.snapshot() : null,
       decode: d && typeof d.snapshot === 'function' ? d.snapshot() : null,
     };
@@ -302,7 +407,7 @@ const InnerScan = {
     if (why === 'files') return 'the contents scan stops after ' + L.files.toLocaleString('en-US') + ' files';
     if (why === 'bytes') return 'the contents scan stops after ' + Math.round(L.bytes / (1024 * 1024)) + ' MiB';
     if (why === 'time') return 'the contents scan stops after ' + Math.round(L.ms / 1000) + ' s';
-    return 'they were to be listed by a second analysis of it, which did not finish';
+    return 'listing them again, when their turn came, did not finish';
   },
 
   // Tier counts over a list of items, plus how many were not analysed.
@@ -594,93 +699,78 @@ extendApp({
       for (const fr of level) {
         if (fr.closed) continue;
         fr.done = true;
-        const kids = await this._innerFrameKids(fr);
+        const kids = this._innerFrameKids(fr);
         fr.kids = kids.length;
         for (const [it, h] of kids) next.push({ state: h.state, depth: h.depth, chain: h.chain, item: it, hold: h, parent: fr });
-        if (!fr.kids) await this._innerScanClose(scan, fr);
-        else if (fr.hold) this._innerHoldRelease(scan, fr.hold);
+        if (!fr.kids) this._innerScanClose(scan, fr);
       }
       level = next;
     }
   },
 
   // The containers among `fr`'s files whose own files wait: [item, hold].
-  async _innerFrameKids(fr) {
+  _innerFrameKids(fr) {
     const out = [];
     for (const it of fr.state.items) {
       const h = it && InnerScan.HOLDS.get(it);
-      if (!h) continue;
-      // Being finished by a scan that stopped meanwhile: done, unless that
-      // scan stopped before it could finish it.
-      if (h.finishing) await h.finishing;
-      if (InnerScan.HOLDS.get(it) === h) out.push([it, h]);
+      if (h) out.push([it, h]);
     }
     return out;
   },
 
   // One pass over a container's files at its level: the members that
   // declare more than the per-file cap when `late`, the others when not.
-  // A container whose files are then all done is finished at once.
+  // A held container's listing is the one it kept, or made again by its
+  // lister (`_innerListing`); once its files are read it is let go, and
+  // what reading them wrote on the container stays with its hold. A
+  // container whose files are then all done is finished at once.
   async _innerFramePass(scan, fr, late) {
     if (fr.closed) return;
     const h = fr.hold;
+    const top = scan.findings.inner;
     if (!h) {
       // The opened file's own files: all of them, a row each.
-      const from = late ? fr.state.items.length : 0;
       await this._innerScanList(scan, fr, fr.entries, late);
-      if (!scan.stopped) InnerScan.listOrder(fr.state, fr.entries, from);
+      if (!scan.stopped) InnerScan.listOrder(fr.state);
       return;
     }
-    if (late && !h.overLeft) return;
-    const from = fr.state.items.length;
-    const cf = await this._innerHoldFindings(scan, h, late);
-    if (scan.stopped) return;
-    if (cf) {
-      const entries = cf._innerFiles;
-      await this._innerScanList(scan, fr, entries, late);
+    if (late ? !h.overLeft : h.walked) return;
+    if (!h.why) {
+      const entries = await this._innerListing(scan, h);
       if (scan.stopped) return;
-      InnerScan.listOrder(fr.state, entries, late ? from : 0);
-      const have = new Set(fr.state.items.map(it => it.path));
-      h.overLeft = !late && !h.why && entries.some(e => e && e.overCap && !have.has(e.path));
-      if (h.overLeft) {
-        // Its over-cap members wait for the level's end: what they need if
-        // its findings go meanwhile is their names (`_innerHoldFindings`).
-        h.over = entries.filter(e => e && e.overCap && !have.has(e.path))
-          .map(e => ({ path: e.path, name: e.name, size: e.size, overCap: true, rank: e.rank, read: () => null }));
-        this._innerHoldRelease(scan, h);
-        return;
+      if (entries) {
+        this._innerListPin(top, h, true);
+        try {
+          await this._innerScanList(scan, fr, entries, late);
+        } finally {
+          this._innerListPin(top, h, false);
+        }
+        if (scan.stopped) return;
+        if (!late) {
+          const have = new Set(fr.state.items.map(it => it.path));
+          h.overLeft = !h.why && entries.some(e => e && e.overCap && !have.has(e.path));
+        }
       }
-    } else if (late && h.over && !h.why) {
-      // Over-cap members whose reader was let go: the over-cap clock is
-      // spent (`_innerHoldFindings`), so they are too large, as when tried.
-      await this._innerScanList(scan, fr, h.over, true);
-      if (scan.stopped) return;
-      InnerScan.listOrder(fr.state, h.over, from);
-      h.overLeft = false;
-    } else if (late) {
-      h.overLeft = false;
     }
-    if (late) h.over = null;
-    if (!(await this._innerFrameKids(fr)).length) {
+    if (!late) h.walked = true;
+    if (late || h.why) h.overLeft = false;
+    InnerScan.listOrder(h.state);
+    if (h.overLeft) return;
+    this._innerListLetGo(top, h);
+    if (!this._innerFrameKids(fr).length) {
       fr.done = true;
       fr.kids = 0;
-      await this._innerScanClose(scan, fr);
-      return;
+      this._innerScanClose(scan, fr);
     }
-    // Containers among its files wait for the next level, and it for them.
-    this._innerHoldRelease(scan, h);
   },
 
   // `fr`'s files are all done, theirs included: finish its container, then
   // each one above whose files are now all done too. The top's own state
   // is the run's.
-  async _innerScanClose(scan, fr) {
+  _innerScanClose(scan, fr) {
     for (let f = fr; f && f.item && !f.closed; f = f.parent) {
       const p = f.parent;
-      await this._innerFinish(scan, f.item);
-      // Stopped first: the container still waits, and a resumed scan
-      // finishes it.
-      if (scan.stopped) return;
+      this._innerFinish(scan, f.item);
       f.closed = true;
       f.hold = null;
       if (p && !p.item) this._innerPublish(scan, f.item, false);
@@ -690,18 +780,28 @@ extendApp({
 
   // Analyse the files of container `fr` in `entries` not yet in its items:
   // those whose header declares more than the per-file cap when `late`,
-  // the others when not, in scan order (`InnerScan.scanOrder`). In a
-  // container inside the opened file, once a scan limit is spent the rest
-  // get no row each: its finish says how many were not analysed.
+  // the others when not, in scan order (`InnerScan.scanOrder`). Such a
+  // member waits for `late` only while the scan's clock for them has time
+  // left: once it has none, the member is too large whatever it holds,
+  // and its row is made at once, without reading it. In a container
+  // inside the opened file, once a scan limit is spent the rest get no row
+  // each: its finish says how many were not analysed.
   async _innerScanList(scan, fr, entries, late) {
     const state = fr.state;
+    const top = scan.findings.inner;
+    const L = InnerScan.limits();
     const have = new Set(state.items.map(it => it.path));
+    const at = new Map();
+    (entries || []).forEach((e, i) => { if (e && !at.has(e)) at.set(e, i); });
     for (const entry of InnerScan.scanOrder(entries)) {
-      if (!entry || have.has(entry.path) || !!entry.overCap !== late) continue;
-      if (fr.hold && this._innerLimitSpent(scan)) { fr.hold.why = scan.findings.inner.limit; return; }
+      if (!entry || have.has(entry.path)) continue;
+      const overNow = !late && entry.overCap && !(L.overCapMs - (top.spent.overCapMs || 0) > 0);
+      if (!!entry.overCap !== late && !overNow) continue;
+      if (fr.hold && this._innerLimitSpent(scan)) { fr.hold.why = top.limit; return; }
       if (!(await this._innerScanGate(scan))) return;
       const item = await this._innerScanOne(scan, entry, fr.depth, fr.chain || []);
       if (scan.stopped) return;
+      InnerScan.AT.set(item, at.get(entry));
       state.items.push(item);
       if (fr.depth === 1) this._innerPublish(scan, item, false);
     }
@@ -718,65 +818,96 @@ extendApp({
     return which;
   },
 
-  // A held container's findings with the readers of its files: the ones
-  // it kept, or its bytes analysed again (`_innerAgain`). Null when they
-  // cannot be had: a scan limit is spent, the over-cap clock is (for its
-  // over-cap members, `late`), or the analysis did not finish; `h.why`
-  // then says why, unless it is the clock.
-  async _innerHoldFindings(scan, h, late) {
-    if (h.cf) return h.cf;
+  // A held container's listing: the one it kept, or made again by its
+  // lister (`_innerRelist`) when it was let go. Null when it cannot be had:
+  // a scan limit is spent, or listing it again did not finish; `h.why`
+  // then says which.
+  async _innerListing(scan, h) {
+    if (h.list) return h.list;
     const which = this._innerLimitSpent(scan);
     if (which) { h.why = which; return null; }
-    if (late) {
-      const L = InnerScan.limits();
-      if (!(L.overCapMs - (scan.findings.inner.spent.overCapMs || 0) > 0)) return null;
-    }
-    const res = await this._innerAgain(scan, h);
+    const cf = await this._innerRelist(scan, h);
     if (scan.stopped) return null;
-    if (!res || res === InnerScan.TIMED_OUT) { h.why = 'again'; return null; }
-    const cf = res.findings;
-    if (!Array.isArray(cf._innerFiles)) cf._innerFiles = [];
-    cf.inner = h.state;
-    h.cf = cf;
-    h.res = res;
-    return cf;
+    if (!cf) { h.why = 'relist'; return null; }
+    h.list = Array.isArray(cf._innerFiles) ? cf._innerFiles : [];
+    h.cost = InnerScan.listCost(h.list);
+    h.sink = InnerScan.sink(cf, h.extra);
+    h.relisted = (h.relisted || 0) + 1;
+    return h.list;
   },
 
-  // The findings of a held container that does not keep them go, once
-  // its files are listed, unless a place to keep them is free
-  // (`InnerScan.KEEP`): its bytes, row and verdict stay, and they are
-  // analysed again when needed.
-  _innerHoldRelease(scan, h) {
-    if (!h || !h.cf || h.kept) return;
-    const top = scan.findings.inner;
-    if ((top._kept || 0) < InnerScan.KEEP) {
-      h.kept = true;
-      top._kept = (top._kept || 0) + 1;
-      return;
-    }
-    h.cf = null;
-    h.res = InnerScan.lightResult(h.res);
-  },
-
-  // Analyse a held container's bytes again, as its first analysis did:
-  // the scan's budgets read as they did then and are left as they are now,
-  // so the second analysis neither finds less nor charges twice. Resolves
-  // `{ findings, … }`, TIMED_OUT, or null (scan stopped, or out of time).
-  async _innerAgain(scan, h) {
+  // List a held container's files again: its lister alone (the registry's
+  // detection and the dispatch handler's analysis, `_innerRoute`), not the
+  // rules, the decoders or its report. Under the budgets its first
+  // listing read under, which are then set back to what they are now, so
+  // the listing reads as it did and charges nothing twice; also after a
+  // stop and a resume, whose budgets are new. Within the per-file time.
+  // Resolves its findings (`_innerFiles` the listing), or null.
+  async _innerRelist(scan, h) {
     const L = InnerScan.limits();
-    if (this._innerScanElapsed(scan) >= L.ms) return null;
-    const same = h.snap && h.snap.scan === scan;
-    const now = same ? InnerScan.snapshot(scan) : null;
-    if (same) InnerScan.restore(scan, h.snap);
+    const now = InnerScan.snapshot(scan);
+    InnerScan.restore(scan, h.snap);
     try {
-      return await this._innerAnalyzeFile(scan, h.file, h.buffer);
+      let out = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const loadToken = this._loadToken;
+        out = await this._innerWithin(L.fileMs, () => this._innerRoute(scan, h.file, h.buffer));
+        if (scan.stopped || out === InnerScan.TIMED_OUT) return null;
+        if (this._loadToken === loadToken) break;
+        if (!(await this._innerScanGate(scan))) return null;
+      }
+      return out && out.ctx ? (out.ctx.findings || null) : null;
     } catch (err) {
       if (err && err.message === 'superseded') { scan.stopped = true; return null; }
-      this._reportNonFatal('inner-scan:again', err, { silent: true });
+      this._reportNonFatal('inner-scan:relist', err, { silent: true });
       return null;
     } finally {
-      if (same) InnerScan.restore(scan, now);
+      InnerScan.restore(scan, now);
     }
+  },
+
+  // Keep a held container's listing, within the budget for listings
+  // (`InnerScan.LIST_BYTES`): over it, the largest listing is let go
+  // first (of equals, the latest).
+  _innerListHold(top, h) {
+    if (!h || !h.list || h.pinned) return;
+    const reg = top._lists || (top._lists = { used: 0, held: [] });
+    if (reg.held.includes(h)) return;
+    reg.held.push(h);
+    reg.used += h.cost;
+    while (reg.used > InnerScan.LIST_BYTES && reg.held.length) {
+      let at = 0;
+      for (let i = 1; i < reg.held.length; i++) if (reg.held[i].cost >= reg.held[at].cost) at = i;
+      this._innerListLetGo(top, reg.held[at]);
+    }
+  },
+
+  // Let a held container's listing go: what its readers wrote on it stays
+  // with the hold (`InnerScan.drain`).
+  _innerListLetGo(top, h) {
+    if (!h) return;
+    const reg = top && top._lists;
+    const i = reg ? reg.held.indexOf(h) : -1;
+    if (i >= 0) { reg.held.splice(i, 1); reg.used -= h.cost; }
+    InnerScan.drain(h);
+    h.list = null;
+    h.sink = null;
+    h.cost = 0;
+  },
+
+  // The listing being read is outside the budget while it is read, and
+  // back in it after, while its container still needs it.
+  _innerListPin(top, h, on) {
+    if (!h) return;
+    if (on) {
+      const reg = top._lists;
+      const i = reg ? reg.held.indexOf(h) : -1;
+      if (i >= 0) { reg.held.splice(i, 1); reg.used -= h.cost; }
+      h.pinned = true;
+      return;
+    }
+    h.pinned = false;
+    this._innerListHold(top, h);
   },
 
   // `_innerAnalyze` of one file within the per-file time. A file that
@@ -798,55 +929,43 @@ extendApp({
     return res;
   },
 
-  // A container member whose files are all done: its verdict with them,
-  // its report node, and the hold let go. Once per member, whichever scan
-  // gets there first. Its findings are the ones it kept, or its bytes
-  // analysed again; when neither is to be had (the scan is out of time),
-  // its verdict is made from what its row was rated on (`InnerScan.shell`)
-  // and its report node keeps that and its files, without its own detail.
+  // A container member whose files are all done: its verdict with them
+  // and with what reading them wrote on it, its report node finished from
+  // its own part, and the hold let go. Files it lists that have no row (a
+  // scan limit was spent before them, or listing it again did not finish)
+  // are counted on its scan (`unreached`) and said on it.
   _innerFinish(scan, item) {
     const h = InnerScan.HOLDS.get(item);
-    if (!h) return null;
-    if (h.finishing) return h.finishing;
-    if (scan.stopped) return null;
+    if (!h) return;
     const top = scan.findings.inner;
-    h.finishing = (async () => {
-      let cf = h.cf;
-      let res = h.res;
-      // Past a scan limit nothing more is analysed, this neither.
-      if (!cf && !this._innerLimitSpent(scan)) {
-        const again = await this._innerAgain(scan, h);
-        if (scan.stopped) { h.finishing = null; return; }
-        if (again && again !== InnerScan.TIMED_OUT) { cf = again.findings; res = again; }
-      }
-      const shell = !cf;
-      if (shell) cf = InnerScan.shellFindings(h.shell);
+    this._innerListLetGo(top, h);
+    const x = h.extra;
+    h.state.state = 'done';
+    const left = Math.max(0, h.n - h.state.items.length);
+    if (left && h.why) {
+      if (h.why !== 'relist') h.state.limit = h.state.limit || h.why;
+      h.state.unreached = left;
+      analysisIncomplete(x, left === 1 ? 'a file inside was not analysed' : `${left.toLocaleString('en-US')} files inside were not analysed`,
+        InnerScan.unreachedWhy(h.why), 'info');
+    }
+    const vf = InnerScan.verdictFindings(h.vkeep, x, h.state);
+    delete item.waiting;
+    item.inner = InnerScan.counts(h.state.items);
+    this._innerVerdict(item, vf);
+    item.report = null;
+    if (h.own) {
       try {
-        cf.inner = h.state;
-        h.state.state = 'done';
-        // Files listed that no row stands for: a scan limit was spent
-        // before them, or its findings could not be had again for them.
-        const listed = Array.isArray(cf._innerFiles) ? cf._innerFiles.length : h.n;
-        const left = Math.max(0, Math.max(listed, h.n) - h.state.items.length);
-        if (left && h.why) {
-          if (h.why !== 'again') h.state.limit = h.state.limit || h.why;
-          analysisIncomplete(cf, left === 1 ? 'a file inside was not analysed' : `${left.toLocaleString('en-US')} files inside were not analysed`,
-            InnerScan.unreachedWhy(h.why), 'info');
-        }
-        delete item.waiting;
-        item.inner = InnerScan.counts(h.state.items);
-        this._innerVerdict(item, cf);
-        item.report = await this._innerReport(top, cf, res, item, h.buffer, h.digests);
-        if (shell && item.report && item.report.cut) item.report.cut.detail = true;
-      } finally {
-        InnerScan.HOLDS.delete(item);
-        if (h.kept) top._kept = Math.max(0, (top._kept || 0) - 1);
-        h.kept = false;
-        h.cf = null;
-        h.res = null;
+        const d = LoupeReport.captureFinish(h.own, {
+          findings: vf, members: LoupeReport.memberList(vf, {}, true), listed: h.n,
+          extra: { externalRefs: x.externalRefs, interestingStrings: x.interestingStrings, riskReasons: x.riskReasons },
+        });
+        if (h.vkeep && h.vkeep.cut) d.cut.detail = true;
+        item.report = top._report ? LoupeReport.retain(top._report, d) : d;
+      } catch (e) {
+        this._reportNonFatal('inner-scan:report', e, { silent: true });
       }
-    })();
-    return h.finishing;
+    }
+    InnerScan.HOLDS.delete(item);
   },
 
   // An analysed member's row: its tier, drivers and reason from its
@@ -952,8 +1071,8 @@ extendApp({
         return null;
       });
 
-      // The scan's budgets as this analysis finds them: a container
-      // analysed again (`_innerAgain`) finds them so again.
+      // The scan's budgets as this analysis finds them: a container listed
+      // again (`_innerRelist`) is listed under them.
       const snap = InnerScan.snapshot(scan);
       const res = await this._innerAnalyzeFile(scan, file, buffer);
       if (!res) return item;
@@ -965,22 +1084,28 @@ extendApp({
       // A container inside the container: its verdict includes its files,
       // which are analysed at their level (`_innerScanTree`). Until then
       // its row has the verdict of its own analysis and says that its files
-      // wait, and the hold keeps what finishing it needs. Its findings, and
-      // with them the readers of its files, are kept only while a place is
-      // free (`InnerScan.KEEP`).
+      // wait, and its hold keeps what finishing it needs (see "A container
+      // waiting for its files" in InnerScan); its findings go.
       if (Array.isArray(cf._innerFiles) && cf._innerFiles.length) {
         if (depth < L.depth) {
           const n = cf._innerFiles.length;
-          const h = {
-            state: InnerScan.state(n), n, buffer, file, digests, res, snap,
-            shell: InnerScan.shell(cf), cf, kept: false, depth: depth + 1, chain: (chain || []).concat([u8]),
-            why: '', over: null, overLeft: false, finishing: null,
-          };
-          cf.inner = h.state;
-          InnerScan.HOLDS.set(item, h);
           item.waiting = n;
           this._innerVerdict(item, cf);
-          this._innerHoldRelease(scan, h);
+          const own = await this._innerReportOwn(top, cf, res, item, buffer, digests);
+          if (scan.stopped) return item;
+          const extra = {
+            risk: cf.risk, incomplete: Array.isArray(cf.incomplete) ? cf.incomplete.slice() : [],
+            externalRefs: [], interestingStrings: [], riskReasons: [],
+          };
+          const h = {
+            state: InnerScan.state(n), n, buffer, file, snap, depth: depth + 1, chain: (chain || []).concat([u8]),
+            own, vkeep: InnerScan.verdictKeep(cf), extra,
+            list: cf._innerFiles, cost: InnerScan.listCost(cf._innerFiles), sink: null, pinned: false,
+            why: '', walked: false, overLeft: false, relisted: 0,
+          };
+          h.sink = InnerScan.sink(cf, extra);
+          InnerScan.HOLDS.set(item, h);
+          this._innerListHold(top, h);
           return item;
         }
         item.innerSkipped = 'depth';
@@ -1033,20 +1158,11 @@ extendApp({
   },
 
   // The report node of an analysed member (src/report-model.js), within
-  // the scan's budget. Captured after its own members, so a container's
-  // node holds theirs. A failure here costs the node its detail, never
+  // the scan's budget. A failure here costs the node its detail, never
   // the row its verdict.
   async _innerReport(top, cf, res, item, buffer, digests) {
     try {
-      const u8 = new Uint8Array(buffer);
-      const hashes = await digests;
-      const magic = this._detectMagic(u8);
-      const draft = LoupeReport.capture({
-        findings: cf, name: item.name, path: item.path, size: buffer.byteLength,
-        format: { id: res.dispatchId || null, tag: res.formatTag || null },
-        hashes, magic: magic ? magic.label : null, entropy: this._computeEntropy(u8),
-        text: res.text || null, innerSkipped: item.innerSkipped || null,
-      });
+      const draft = LoupeReport.capture(await this._innerReportInput(cf, res, item, buffer, digests));
       if (!top._report) top._report = LoupeReport.retainer();
       return LoupeReport.retain(top._report, draft);
     } catch (e) {
@@ -1055,14 +1171,38 @@ extendApp({
     }
   },
 
-  // Analyse `buffer` the way `_loadFile` does, minus the view. Resolves
-  // `{ findings, format }`; the findings carry the renderer's analysis,
-  // the YARA rows and the decoded payloads. `limits` defaults to the
-  // scan's (`InnerScan.limits()`); the Node build passes its own for the
-  // file it was given (src/node/analyse.js).
-  async _innerAnalyze(scan, file, buffer, limits, run) {
-    const L = limits || InnerScan.limits();
-    const abandoned = () => { if (run && run.late) throw new Error('inner-late'); };
+  // The own part of a container member's report node, captured when it
+  // is analysed (`LoupeReport.captureOwn`) and retained in the scan's
+  // budget; `_innerFinish` finishes it once its files are done. Null on a
+  // failure: its node is then its row.
+  async _innerReportOwn(top, cf, res, item, buffer, digests) {
+    try {
+      const own = LoupeReport.captureOwn(await this._innerReportInput(cf, res, item, buffer, digests));
+      if (!top._report) top._report = LoupeReport.retainer();
+      LoupeReport.retain(top._report, own.d);
+      return own;
+    } catch (e) {
+      this._reportNonFatal('inner-scan:report', e, { silent: true });
+      return null;
+    }
+  },
+
+  async _innerReportInput(cf, res, item, buffer, digests) {
+    const u8 = new Uint8Array(buffer);
+    const hashes = await digests;
+    const magic = this._detectMagic(u8);
+    return {
+      findings: cf, name: item.name, path: item.path, size: buffer.byteLength,
+      format: { id: res.dispatchId || null, tag: res.formatTag || null },
+      hashes, magic: magic ? magic.label : null, entropy: this._computeEntropy(u8),
+      text: res.text || null, innerSkipped: item.innerSkipped || null,
+    };
+  },
+
+  // The registry's detection and the dispatch handler's analysis of
+  // `buffer`, on a shadow of the App that shows nothing: what lists a
+  // container's files. Resolves `{ ctx, result }`.
+  async _innerRoute(scan, file, buffer) {
     const ctx = Object.create(this);
     ctx._headless = true;
     ctx.findings = RenderRoute._emptyFindings();
@@ -1083,13 +1223,23 @@ extendApp({
     const shownDecode = host._decodeBudget;
     if (scan.budget) host._archiveBudget = scan.budget;
     if (scan.decodeBudget) host._decodeBudget = scan.decodeBudget;
-    let result;
     try {
-      result = await RenderRoute.run(file, buffer, ctx, null, 0);
+      return { ctx, result: await RenderRoute.run(file, buffer, ctx, null, 0) };
     } finally {
       host._archiveBudget = shownBudget;
       host._decodeBudget = shownDecode;
     }
+  },
+
+  // Analyse `buffer` the way `_loadFile` does, minus the view. Resolves
+  // `{ findings, format }`; the findings carry the renderer's analysis,
+  // the YARA rows and the decoded payloads. `limits` defaults to the
+  // scan's (`InnerScan.limits()`); the Node build passes its own for the
+  // file it was given (src/node/analyse.js).
+  async _innerAnalyze(scan, file, buffer, limits, run) {
+    const L = limits || InnerScan.limits();
+    const abandoned = () => { if (run && run.late) throw new Error('inner-late'); };
+    const { ctx, result } = await this._innerRoute(scan, file, buffer);
     abandoned();
     const cf = ctx.findings || RenderRoute._emptyFindings();
     const format = (result && (result.formatTag || result.dispatchId)) || '';

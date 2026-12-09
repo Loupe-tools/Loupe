@@ -146,7 +146,7 @@ class PdfRenderer {
       const paths = PdfRenderer.attachmentPaths(files);
       f._innerFiles = files.map((e, i) => {
         if (!e.data || !e.data.length) return InnerFiles.skipped(paths[i], e.size || 0, f.metadata.passwordProtected ? 'encrypted' : 'unsupported');
-        const entry = InnerFiles.entry(paths[i], e.data.length, () => e.data);
+        const entry = InnerFiles.bytes(paths[i], e.data);
         entry.name = e.name || 'embedded';
         return entry;
       });

@@ -1159,7 +1159,7 @@ class EmlRenderer {
     const out = [];
     (attachments || []).forEach((a, i) => {
       if (!a || !a.data || !a.data.length) return;
-      const e = InnerFiles.entry(paths[i], a.data.length, () => a.data);
+      const e = InnerFiles.bytes(paths[i], a.data);
       e.name = String(nameOf(a) || 'attachment');
       out.push(e);
     });
