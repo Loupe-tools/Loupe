@@ -67,8 +67,9 @@ function nothingFoundProblems(report, text) {
   const head = firstScreen(text);
   let has = holds(report);
   const says = [];
-  if (/nothing Loupe checks for was found in what it analysed, but not all of it was analysed/.test(head)) {
-    // True only of a tree with nothing found in what was analysed.
+  if (/nothing Loupe checks for was found in what it analysed, but not all of it was analysed|nothing Loupe checks for was found in what it could read, but it could not read all of this file/.test(head)) {
+    // True only of a tree with nothing found in what was analysed (or
+    // read): files not analysed and a scan stopped at a limit are said.
     says.push('nothing found in what was analysed');
     has = has.filter(x => !/: (not analysed|its contents scan did not finish)$/.test(x));
   } else if (/nothing Loupe checks for is in what the report holds, but it does not hold all of it/.test(head)) {
