@@ -44,9 +44,9 @@ Bytes a packer's reader did not read are not lost: they are listed like any othe
 - **A 7-Zip self-extractor's** files and configuration block are in the **📦 Files inside** card. The block's settings, such as the program it runs once unpacked, are in its facts and on the **🧰 Wrapper** card.
 - **The self-extractor's archive** is the one 7-Zip's stub would open. Any other archive the program carries is a file inside it of its own.
 - **"Runs after unpacking"** shows what 7-Zip's stub would run, and nothing when the stub would refuse the block.
-- **Bytes of that archive no decoder reads** are listed like other bytes the program carries, and the **🧰 Wrapper** card says it was unpacked only in part. Bytes past the end of compressed data are flagged once that data is decoded.
-- **A resource or the overlay that the archive's data points into** is still listed whole, when the archive starts elsewhere. Those bytes may then be analysed twice.
-- **"Unpacked: yes"** means every file of the archive is a file inside the program. Bytes past the end of compressed data are flagged when the background analysis decodes it.
+- **Bytes of that archive no decoder reads** are listed like other bytes the program carries, and the **🧰 Wrapper** card says it was unpacked only in part.
+- **The archive's bytes are taken out of the listing** only where that changes nothing else it lists. Otherwise the listing stays as it would be without the archive's files, which are listed beside it; some bytes are then analysed twice.
+- **"Unpacked: yes"** means every file of the archive is a file inside the program. A compressed stream that does not end where the archive says is flagged when the background analysis decodes it.
 - **The resource table** of a PE keeps its own click-to-open rows.
 - **The report** names every file under the program, where it came from, and what was not listed.
 
