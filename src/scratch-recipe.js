@@ -391,7 +391,8 @@ const ScratchRecipe = (() => {
   }
 
   // The child to follow from finding `f`: the one whose own subtree goes
-  // deepest into readable layers, worst severity first.
+  // deepest into readable layers, worst severity first. (A script an
+  // evaluator resolved is not followed further: `auto` stops there.)
   const SEV = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };
   function depthOf(f, d) {
     if (!f || d > 12) return 0;
@@ -405,6 +406,9 @@ const ScratchRecipe = (() => {
     kids.sort((a, b) => (depthOf(b, 0) - depthOf(a, 0)) || ((SEV[b.severity] || 0) - (SEV[a.severity] || 0)));
     return kids[0];
   }
+
+  // A script one of the evaluators resolved: its own step.
+  const EVAL_STEPS = { vbs: ['deob-vbs', 'VBScript'], js: ['deob-js', 'JScript'], ps: ['deob-ps', 'PowerShell'], cmd: ['deob-cmd', 'cmd.exe'] };
 
   async function auto(value, ctx) {
     const ops = O();
@@ -422,7 +426,6 @@ const ScratchRecipe = (() => {
     // what it resolved and puts in the code each Execute / eval /
     // Invoke-Expression runs. What is still encoded in the result is for
     // the next Auto.
-    const EVAL_STEPS = { vbs: ['deob-vbs', 'VBScript'], js: ['deob-js', 'JScript'], ps: ['deob-ps', 'PowerShell'], cmd: ['deob-cmd', 'cmd.exe'] };
     const evald = eligible.find(f => EVAL_STEPS[f._scriptEval]);
     if (evald) {
       const [op, name] = EVAL_STEPS[evald._scriptEval];
@@ -481,8 +484,18 @@ const ScratchRecipe = (() => {
         }
       }
       let ok = false;
+      // A script an evaluator resolved, inside the span (a decompressed
+      // JScript): its evaluator's step, and Auto stops there. What it ran
+      // or started (an eval's code, a command line and its PowerShell) is
+      // written into its result, which holds what the script revealed;
+      // the layers under it are each a part of that, and the deepest is
+      // often the least of it (the command a dropper starts, not the URL
+      // it fetches). The next Auto goes on from the result.
+      const evalStep = f._scriptEval && EVAL_STEPS[f._scriptEval];
       try {
-        if (/^(?:gzip|deflate|deflate-raw|zlib|decompressed)$/i.test(f.encoding || '')) {
+        if (evalStep) {
+          ok = await push({ op: evalStep[0], params: {}, scope }, expect);
+        } else if (/^(?:gzip|deflate|deflate-raw|zlib|decompressed)$/i.test(f.encoding || '')) {
           ok = await push({ op: 'inflate', params: ops.defaults(ops.BY_ID.get('inflate'), { format: 'auto' }) }, expect);
         } else if (/^XOR \(key 0x([0-9a-fA-F]+)\)$/.test(f.encoding || '')) {
           const key = /0x([0-9a-fA-F]+)/.exec(f.encoding)[1];
@@ -504,6 +517,9 @@ const ScratchRecipe = (() => {
         await push({ op: 'fixed', params: ops.defaults(ops.BY_ID.get('fixed'), params), scope: null });
       }
       first = false;
+      if (evalStep) {
+        return { steps, message: steps.length + ' layer' + (steps.length === 1 ? '' : 's') + ' laid down as steps, the last ' + evalStep[1] + ' resolved by Loupe\'s evaluator; run Auto again on the result to go further.' };
+      }
       const next = nextLayer(f);
       // Loupe reads decoded UTF-16 bytes as text; so does the recipe.
       if (ops.isBytes(cur) && ops.looksUtf16(cur.bytes)) {
