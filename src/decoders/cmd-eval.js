@@ -1091,7 +1091,12 @@ Object.assign(EncodedContentDetector.prototype, {
     // there, where a batch file drops it. Obfuscators write for the
     // command line.
     const oneLine = !/[\r\n]/.test(text.trim());
-    const c = this._cmdEvalCandidate(text, 0, text.length, oneLine || (launcher && fmt !== 'bat' && fmt !== 'cmd'));
+    // A `for` whose variable has one percent (`for %p in (…)`) is a
+    // command line's: a batch file writes `%%p`, and reads `%p in (%` as
+    // a variable. Text that is not a batch file and has one is read as
+    // command lines (notes holding the command a page pasted).
+    const forLine = fmt !== 'bat' && fmt !== 'cmd' && /\bfor[ \t][^\r\n%]{0,128}%[A-Za-z][ \t]{1,16}in[ \t]{0,16}\(/i.test(text);
+    const c = this._cmdEvalCandidate(text, 0, text.length, oneLine || forLine || (launcher && fmt !== 'bat' && fmt !== 'cmd'));
     return c ? [c] : [];
   },
 
