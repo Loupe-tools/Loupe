@@ -757,7 +757,8 @@ APP_JS_FILES = [
     'src/renderers/go-binary.js',
     'src/renderers/go-view.js',
     # exe-contents.js — the one hook PE / ELF / Mach-O call from
-    # analyzeForSecurity: runs the readers above (.NET, Python, AutoIt),
+    # analyzeForSecurity: runs the readers above (.NET, Python, AutoIt,
+    # a 7-Zip self-extractor),
     # then lists the resources and overlay no reader claimed as files
     # inside (needs inner-files.js, binary-overlay.js; uses the registry
     # and file-format.js at call time); exe-contents-view.js — its
@@ -766,7 +767,10 @@ APP_JS_FILES = [
     # extractor, packer, bundle, compiled script, toolchain), by structure;
     # pure (needs util/bytes.js; uses Codecs.crc32 and SevenZRenderer at
     # call time). exe-wrappers-view.js — its card. Before exe-contents.js
-    # and pe / elf / macho, which call them.
+    # and pe / elf / macho, which call them. sevenz-sfx.js — a 7-Zip
+    # self-extractor's archive and configuration block (needs
+    # inner-files.js; SevenZRenderer at call time), run by exe-contents.js.
+    'src/renderers/sevenz-sfx.js',
     'src/exe-wrappers.js',
     'src/exe-contents.js',
     'src/renderers/exe-contents-view.js',

@@ -1459,7 +1459,7 @@ class MachoRenderer {
       try {
         const info = this._findings && this._findings.exeInfo;
         if (info && typeof ExeContentsView !== 'undefined') {
-          const members = (this._findings._innerFiles || []).filter(e => e && (e.source === 'resource' || e.source === 'overlay'));
+          const members = (this._findings._innerFiles || []).filter(e => e && (e.source === 'resource' || e.source === 'overlay' || e.source === 'sevenz'));
           const card = ExeContentsView.section(info.contents, this, { members, bytes });
           if (card) wrap.appendChild(card);
         }

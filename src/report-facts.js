@@ -450,6 +450,38 @@ const ReportFacts = (() => {
     }
   }
 
+  // A 7-Zip self-extractor read by its reader (`exeInfo.sfx7z`,
+  // src/renderers/sevenz-sfx.js): its archive, and the configuration block
+  // its stub reads — whether 7-Zip's stub would read it, what it runs, and
+  // every pair in it (keys and values are the file's).
+  function sfx7z(out, f) {
+    const s = f.exeInfo && f.exeInfo.sfx7z;
+    if (!s) return;
+    const a = s.archive, c = s.config || {};
+    const stops = a ? Object.keys(a.stops || {}).map(k => a.stops[k] + ' ' + k).join(', ') : '';
+    out.fields('sfx7z', '7-Zip self-extractor', [
+      ['Archive', a ? '7z ' + str(a.version) + ', ' + a.size + ' bytes at byte ' + a.offset : 'not read'],
+      ['Files in the archive', a ? a.files : null],
+      ['Files with data, listed', a ? a.listed : null],
+      ['Folders', a ? a.folders : null],
+      ['Methods', a ? join(a.methods) : null],
+      ['File list compressed', a ? yes(a.encodedHeader) : null],
+      ['Not unpacked', stops || null],
+      ['Dictionary past the window', a && a.wide ? a.wide.folders + ' folders (' + a.wide.files + ' files) declare ' + a.wide.dictionary + ' bytes; Loupe keeps ' + a.wide.window : null],
+      ['File list', a && a.damage ? str(a.damage) : null],
+      ['Configuration block', c.state === 'config' ? c.size + ' bytes at byte ' + c.offset + (c.open ? ', to the end of the file' : '')
+        : c.state === 'refused' ? 'a start marker at byte ' + c.offset + ' that 7-Zip\'s stub refuses: ' + str(c.why) : 'none'],
+      ['Read as 7-Zip reads it', c.state === 'config' ? (c.parsed ? 'yes' : 'no: ' + str(c.error) + '; 7-Zip\'s stub stops there ("Config failed") and unpacks nothing') : null],
+      ['Pairs', c.state === 'config' ? c.count : null],
+      ['Runs after unpacking', c.state === 'config' && arr(c.runs).length ? arr(c.runs).map(([k, v]) => k + ': ' + v).join('; ') : null],
+      ['Title', c.title], ['Prompt before unpacking', c.prompt], ['Install path', c.installPath], ['Directory', c.directory],
+    ]);
+    if (c.state === 'config') {
+      out.table('sfx7z.config', 'Self-extractor configuration', ['Key', 'Value'], arr(c.pairs).map(x => [str(x.key), str(x.value)]), { keys: 'file' });
+      if (c.more) out.list('sfx7z.more', 'Self-extractor configuration, not kept', [c.more + ' more pairs (the text file inside it has them all)']);
+    }
+  }
+
   // What a PE / ELF / Mach-O carries (`exeInfo.contents`,
   // src/exe-contents.js): the files inside it by where they came from,
   // the resources and overlay pieces listed, and what was not listed and
@@ -910,7 +942,7 @@ const ReportFacts = (() => {
   }
 
   const PRODUCERS = Object.freeze([
-    triage, pe, dotnet, elf, macho, pythonPacked, autoit, wrappers, exeContents, pyc, mitre, autoExec, x509, jar, clickOnce, msix, browserExt, msi, html, hta,
+    triage, pe, dotnet, elf, macho, pythonPacked, autoit, wrappers, sfx7z, exeContents, pyc, mitre, autoExec, x509, jar, clickOnce, msix, browserExt, msi, html, hta,
     relabel, mof, xslt, scf, libraryMs, wasm, pcap, recorded,
   ]);
 

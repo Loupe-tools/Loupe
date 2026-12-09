@@ -57,7 +57,7 @@ src/
   inner-files.js       InnerFiles.entry(): how a container lists the files it holds.
   exe-contents.js      ExeContents.apply: the one hook PE / ELF / Mach-O call from
                        analyzeForSecurity; runs the readers of what a program carries
-                       (.NET, Python, AutoIt), lists resources, overlay and unmapped
+                       (.NET, Python, AutoIt, a 7-Zip self-extractor), lists resources, overlay and unmapped
                        bytes no reader claimed as files inside (`source` on each
                        member); its header says what is listed and what is not
                        accounted byte by byte.
