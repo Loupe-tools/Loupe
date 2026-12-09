@@ -705,10 +705,11 @@ const NsisInstaller = (() => {
     const eOff = m.blocks[NB.ENTRIES].off, nEnt = Math.max(0, m.blocks[NB.ENTRIES].num);
     const op = (i) => i32(h, eOff + 28 * i);
     const argOf = (i) => (k) => i32(h, eOff + 28 * i + 4 * k);
-    // The target of the jump field `t` of instruction i, or -1 if none
-    // (next), or -2 if it is not known.
+    // The target of the jump field `t` of instruction i: -1 the next
+    // instruction, -2 not known (a variable's), -3 none (past the script:
+    // nothing runs there).
     const target = (i, t) => {
-      if (t > 0) return t - 1 < nEnt ? t - 1 : -2;
+      if (t > 0) return t - 1 < nEnt ? t - 1 : -3;
       if (t === 0) return -1;
       const q = eOff + 28 * (i - 1);
       const lit = i > 0 && i32(h, q) === 25 && i32(h, q + 4) === -t - 1 && !i32(h, q + 12) && !i32(h, q + 16) ? S.resolve(i32(h, q + 8), false, null, 12) : '';
@@ -735,7 +736,7 @@ const NsisInstaller = (() => {
       if (!js) continue;
       for (const k of js) {
         const t = target(i, i32(h, eOff + 28 * i + 4 * k));
-        if (t === -2 && i32(h, eOff + 28 * i + 4 * k) !== 0) return null;
+        if (t === -2) return null;
         if (w === 5) mark(t);
       }
     }
@@ -750,6 +751,9 @@ const NsisInstaller = (() => {
       if ((i & 4095) === 0 && late()) throw LATE;
       const w = op(i), arg = argOf(i), f = from[i];
       if (f < 0) continue;
+      // Code that runs on into the next start (a label a Call names in
+      // the middle of a function): what runs there is this one's too.
+      if (i + 1 < nEnt && start[i + 1] && !(w === 1 || w === 3 || w === 4 || w === 47 || (w === 2 && arg(1) !== 0))) calls.push(i + 1, f);
       if ((w === 11 && arg(2)) || (w === 25 && (arg(1) === OUTDIR || arg(1) === _OUTDIR)) || writesOut(w, arg, m) || isPlugin(w, arg)) { dirty[f] = 1; continue; }
       const js = JUMPS[w];
       if (!js) continue;
