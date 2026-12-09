@@ -245,12 +245,22 @@ function mexpr(d) {
   if (r < 0.97) return '(' + mexpr(d + 1) + ' ? ' + mexpr(d + 1) + ' : ' + mexpr(d + 1) + ')';
   return "['a','b','c'][" + mexpr(d + 1) + ']';
 }
-// The second engine of `--math` (see above), run before the program.
-const OTHER_ENGINE = '(function () { var s = 12345; function r() { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; }\n'
-  + '  var f = new Float64Array(1), u = new BigInt64Array(f.buffer);\n'
-  + '  function off(v) { if (!isFinite(v) || Math.abs(v) < 1e-300) return v; f[0] = v; u[0] += BigInt(Math.floor(r() * 9) - 4); return f[0]; }\n'
-  + "  ['sin', 'cos', 'log'].forEach(function (n) { var o = Math[n]; Math[n] = function (x0) { var x = Number(x0), v = o(x); return (n === 'log' && x === 1) || (n === 'cos' && x === 0) ? v : off(v); }; });\n"
-  + '  var a2 = Math.atan2; Math.atan2 = function (y, x) { return off(a2(y, x)); };\n})();\n';
+// The second engine of `--math` (see above): a Math whose sin, cos, log
+// and atan2 are off by up to four units in the last place, at random,
+// where ECMAScript does not fix the result. Seeded per program.
+function otherMath(seed) {
+  let s = seed >>> 0 || 1;
+  const r = () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; };
+  const f = new Float64Array(1), u = new BigInt64Array(f.buffer);
+  const off = (v) => { if (!Number.isFinite(v) || Math.abs(v) < 1e-300) return v; f[0] = v; u[0] += BigInt(Math.floor(r() * 9) - 4); return f[0]; };
+  const M = {};
+  for (const k of Object.getOwnPropertyNames(Math)) M[k] = Math[k];
+  M.sin = (x0) => { const x = Number(x0); return off(Math.sin(x)); };
+  M.cos = (x0) => { const x = Number(x0); return x === 0 ? Math.cos(x) : off(Math.cos(x)); };
+  M.log = (x0) => { const x = Number(x0); return x === 1 ? Math.log(x) : off(Math.log(x)); };
+  M.atan2 = (y, x) => off(Math.atan2(y, x));
+  return M;
+}
 function prog() {
   fnN = 0; lblN = 0;
   if (MATH) {
@@ -361,7 +371,9 @@ function fuzz(L, opts) {
         const lines = [];
         const ws = { Echo: (x) => lines.push(String(x)), Arguments: { length: n }, Quit: () => { throw new Error('quit'); } };
         if (EXT || ARMS) ws.Probe = () => {};
-        vm.runInNewContext((MATH && n ? OTHER_ENGINE : '') + src, { WScript: ws }, { timeout: 5000 });
+        const sandbox = { WScript: ws };
+        if (MATH && n) sandbox.Math = otherMath(seed);
+        vm.runInNewContext(src, sandbox, { timeout: 5000 });
         if (lines.length < K) throw new Error('fewer lines');
         return lines.slice(-K);
       };
