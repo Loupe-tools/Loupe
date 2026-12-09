@@ -47,10 +47,16 @@ let uid = 0;
 const file = (name, extra) => Object.assign({ name, id: ++uid }, extra || {});
 // `as`: the file's bytes are those of another spec (the same bytes twice).
 const named = new Map();
-const entryOf = (spec, log, container) => {
+const entryOf = (spec, log, container, said) => {
   const e = InnerFiles.entry(spec.name, 0, (clock) => {
     if (log) log.push('read ' + spec.name + (clock ? ' (clock)' : ''));
     if (spec.say && container) ctx.analysisIncomplete(container, spec.say, 'read', 'medium');
+    // A row its reader writes once (a cabinet's reader keeps that it said
+    // it): a new listing has a new reader.
+    if (spec.pattern && container && said && !said.has(spec.pattern)) {
+      said.add(spec.pattern);
+      container.externalRefs.push({ type: 'Pattern', url: spec.pattern, severity: 'medium' });
+    }
     if (spec.raise && container) ctx.escalateRisk(container, spec.raise, 'raised by reading ' + spec.name);
     return enc(spec.as ? named.get(spec.as) : spec);
   });
@@ -86,7 +92,8 @@ function harness(opts) {
     if (scan.decodeBudget) scan.decodeBudget.charge(1000);
     const findings = { risk: spec.tier || 'low', externalRefs: [], interestingStrings: [], metadata: {} };
     if (spec.tier) findings.externalRefs.push({ type: 'Pattern', url: spec.name + ' is ' + spec.tier, severity: spec.tier });
-    if (spec.files) findings._innerFiles = spec.files.map(s => entryOf(s, o.reads, findings));
+    const said = new Set();
+    if (spec.files) findings._innerFiles = spec.files.map(s => entryOf(s, o.reads, findings, said));
     if (o.onList) o.onList(spec, scan);
     return { ctx: { findings }, result: { dispatchId: 'x' } };
   };
@@ -437,7 +444,7 @@ test('a container is finished from what it kept: its node and verdict are the on
 test('a stopped scan resumes where it was: no file analysed twice, the same result', async () => {
   const tree = () => [
     file('A', { files: [file('a1'), file('B', { files: [file('b1', { tier: 'high' }), file('b2', { say: 'b2 said' })] })] }),
-    file('C', { files: [file('c1'), file('c2', { over: true })] }),
+    file('C', { files: [file('c1', { pattern: 'c1 trailing' }), file('c2', { over: true })] }),
     file('d', { tier: 'medium' }),
   ];
   for (const bytes of [64 * 1024 * 1024, 1]) {
@@ -463,9 +470,37 @@ test('a stopped scan resumes where it was: no file analysed twice, the same resu
       });
       assert.equal(f.inner.state, 'done');
       assert.equal(result(f), result(ref.f), 'stopped at ' + stopAt + ', listing budget ' + bytes);
+      // A row a reader writes once is there once, whatever was read again.
+      const C = f.inner.items.find(it => it.path === 'C');
+      assert.equal(Array.from(C.report.detections).filter(d => d.text === 'c1 trailing').length, 1, 'stopped at ' + stopAt);
       assert.ok(once(app), 'analysed once, stopped at ' + stopAt + ': ' + JSON.stringify(Object.fromEntries(app.analysed)));
     }
   }
+});
+
+test('a scan stopped while a file is analysed resumes with that file: a row its reader wrote is there once', async () => {
+  // Stopped in the middle of c1's analysis, after its reader wrote a row on
+  // C (as a page that moves to another file stops it): c1 is read again on
+  // resume, by a new listing of C whose reader writes the row again.
+  const tree = () => [file('C', { files: [file('c1', { pattern: 'c1 trailing' }), file('C2', { files: [file('c2')] })] }), file('d')];
+  uid = 0;
+  const ref = await withListBytes(1, () => scanOf(harness(), tree()));
+  uid = 0;
+  let n = 0;
+  let scan1 = null;
+  const app = harness({ onAnalyse: (spec) => { if (spec.name === 'c1' && ++n === 1) scan1.stopped = true; } });
+  const f = rootOf(tree());
+  await withListBytes(1, async () => {
+    scan1 = newScan(f);
+    await app._innerScanRun(scan1);
+    assert.equal(scan1.stopped, true);
+    await app._innerScanRun(newScan(f));
+  });
+  assert.equal(f.inner.state, 'done');
+  assert.equal(app.analysed.get('c1'), 2, 'c1 analysed again: its first analysis was cut short');
+  assert.equal(result(f), result(ref.f));
+  const C = f.inner.items[0];
+  assert.equal(Array.from(C.report.detections).filter(d => d.text === 'c1 trailing').length, 1);
 });
 
 test('the scan\'s time is each file\'s analysis once: a slow container is not analysed again for its files', async () => {

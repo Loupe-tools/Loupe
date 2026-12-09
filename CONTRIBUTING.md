@@ -38,6 +38,7 @@ How a file travels from drop to sidebar, and the machinery around that path. Sta
 - [IOC entry shape](wiki/dev/ioc-conventions.md#ioc-entry-shape)
 - [Drill-down: the `open-inner-file` event protocol](wiki/dev/architecture.md#drill-down-the-open-inner-file-event-protocol)
 - [The contents scan](wiki/dev/contents-scan.md)
+- [The contents scan's order](wiki/dev/contents-scan-order.md)
 - [The report](wiki/dev/report-and-summary.md#the-report)
 - [The Summary](wiki/dev/report-and-summary.md#the-summary)
 - [Report facts](wiki/dev/report-facts.md)

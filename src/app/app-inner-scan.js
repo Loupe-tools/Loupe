@@ -346,17 +346,31 @@ const InnerScan = {
   },
 
   // What was written on a hold's sink since it was last drained, moved to
-  // its `extra`.
+  // its `extra`. A reader says a thing once on the findings it was listed
+  // on; a container listed again has a new reader, which can say it again
+  // after a stop (the member it was reading is read again): a row `extra`
+  // already has is not added twice.
   drain(h) {
     const s = h && h.sink;
     if (!s) return;
     const f = s.findings;
     const x = h.extra;
-    const move = (from, to) => { if (Array.isArray(from)) for (const r of from) to.push(r); };
-    move(Array.isArray(f.incomplete) ? f.incomplete.slice(s.base) : [], x.incomplete);
-    move(f.externalRefs, x.externalRefs);
-    move(f.interestingStrings, x.interestingStrings);
-    move(f.riskReasons, x.riskReasons);
+    const seen = x._seen || (x._seen = new Set());
+    const key = (k, r) => k + '\u0000' + (r && typeof r === 'object'
+      ? [r.type, r.url, r.value, r.label, r.what, r.severity].map(v => (v === undefined || v === null ? '' : String(v))).join('\u0000') : String(r));
+    const move = (k, from, to) => {
+      if (!Array.isArray(from)) return;
+      for (const r of from) {
+        const id = key(k, r);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        to.push(r);
+      }
+    };
+    move('i', Array.isArray(f.incomplete) ? f.incomplete.slice(s.base) : [], x.incomplete);
+    move('e', f.externalRefs, x.externalRefs);
+    move('s', f.interestingStrings, x.interestingStrings);
+    move('r', f.riskReasons, x.riskReasons);
     if ((InnerScan.RANK[f.risk] || 0) > (InnerScan.RANK[x.risk] || 0)) x.risk = f.risk;
     f.externalRefs = [];
     f.interestingStrings = [];
