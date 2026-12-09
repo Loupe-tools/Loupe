@@ -24,7 +24,7 @@ const zlib = require('node:zlib');
 const { loadModules } = require('../helpers/load-bundle.js');
 const P = require('../helpers/pe-builder.js');
 
-const ctx = loadModules([
+const FILES = [
   'src/constants.js', 'src/hashes.js', 'src/mitre.js', 'src/trusted-cas.js', 'src/binary-reader.js',
   'src/renderer-helpers.js', 'src/binary-class.js', 'src/capabilities.js', 'src/binary-overlay.js',
   'src/binary-strings.js', 'src/binary-exports.js', 'src/renderers/x509-renderer.js', 'src/util/bytes.js',
@@ -36,7 +36,8 @@ const ctx = loadModules([
   'src/codecs/inflate.js', 'src/codecs/sevenz-folder.js', 'src/renderers/seven7-renderer.js', 'src/renderers/sevenz-members.js',
   'src/renderers/sevenz-sfx.js', 'src/renderers/nsis-installer.js', 'src/exe-wrappers.js', 'src/exe-contents.js',
   'src/renderers/pe-renderer.js', 'src/report-facts.js',
-], { expose: ['PeRenderer', 'NsisInstaller', 'ReportFacts', 'PARSER_LIMITS', 'ArchiveBudget', 'CodecBudget', 'InnerFiles'] });
+];
+const ctx = loadModules(FILES, { expose: ['PeRenderer', 'NsisInstaller', 'ReportFacts', 'PARSER_LIMITS', 'ArchiveBudget', 'CodecBudget', 'InnerFiles'] });
 const { NsisInstaller, ReportFacts } = ctx;
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -59,7 +60,17 @@ async function analyse(bytes, budgets) {
   ctx.window.app = Object.assign({ _archiveBudget: new ctx.ArchiveBudget(), _decodeBudget: new ctx.CodecBudget() }, budgets || {});
   try { return await new ctx.PeRenderer().analyzeForSecurity(ab(bytes), 'setup.exe'); } finally { delete ctx.window.app; }
 }
-const prog = (pay) => P.pe({ overlay: Buffer.from(pay) });
+const prog = (pay, stub) => P.pe(Object.assign({ overlay: Buffer.from(pay) }, stub || {}));
+// A stub that says how it was built (its imports: stubSays in the reader):
+// Unicode or ANSI (CreateFileW / CreateFileA), NSIS 3 (MoveFileEx
+// imported) or NSIS 2 (MoveFileExA looked up by name: the name in its
+// bytes, not imported).
+const STUB = {
+  u3: { imports: { 'KERNEL32.dll': ['CreateFileW', 'MoveFileExW', 'GetModuleHandleA'] } },
+  a3: { imports: { 'KERNEL32.dll': ['CreateFileA', 'MoveFileExA'] } },
+  a2: { imports: { 'KERNEL32.dll': ['CreateFileA', 'GetProcAddress'] }, text: Buffer.from('KERNEL32\0MoveFileExA\0', 'latin1') },
+};
+const stubFor = (name) => (/unicode|amd64/.test(name) ? STUB.u3 : STUB.a3);
 const wrapper = (f) => ((f.exeInfo && f.exeInfo.wrappers) || []).find(w => w.kind === 'nsis') || null;
 const members = (f) => (f._innerFiles || []);
 const bySource = (f, s) => members(f).filter(e => e.source === s);
@@ -74,7 +85,7 @@ async function readAll(list) {
 }
 const scriptText = (f) => {
   const s = members(f).find(e => e.nsisScript);
-  return s ? Buffer.from(s.read()).toString('utf8') : '';
+  return s ? s.text() : '';
 };
 
 // ── The stored installer's header, edited in place ────────────────────────
@@ -101,13 +112,15 @@ function strAt(b, t, text) {
 
 for (const name of NAMES) {
   test('NSIS ' + name + ': the files its script writes, the uninstaller and the binary registry value are files inside it, byte for byte; the script is a listing', async () => {
-    const p = prog(payload(name));
+    const p = prog(payload(name), stubFor(name));
     const f = await analyse(p.bytes);
     const w = wrapper(f);
     assert.equal(w.unpacked, 'yes', w.why);
     assert.equal(w.factsTitle, 'NSIS installer');
     const n = f.exeInfo.nsis;
     assert.equal(n.version, 'NSIS 3');
+    // The stub says how its strings are read.
+    assert.equal(n.guess, null);
     assert.equal(n.unicode, /unicode|amd64/.test(name));
     assert.equal(n.target64, /amd64/.test(name));
     assert.equal(n.solid, /solid/.test(name));
@@ -134,6 +147,9 @@ for (const name of NAMES) {
     assert.ok(u && u.bytes, 'uninstaller');
     assert.equal(list.find(e => e.path === '$INSTDIR/uninst.exe').kind, 'pe');
     assert.deepEqual(plain(u.bytes.subarray(0, 64)), plain(p.bytes.subarray(0, 64)));
+    // The stub's headers as they are, up to its firstheader (the stub
+    // copies itself), and the uninstaller's own data after them.
+    assert.equal(sha(u.bytes.subarray(0, p.overlayAt)), sha(p.bytes.subarray(0, p.overlayAt)));
     const uf = await analyse(u.bytes);
     assert.equal(uf.exeInfo.nsis.uninstaller, true);
     assert.match(scriptText(uf), /NSIS 3 uninstaller script[\s\S]*Delete "\$INSTDIR\\example\.manifest"[\s\S]*RMDir \/r "\$INSTDIR"/);
@@ -152,6 +168,9 @@ for (const name of NAMES) {
     assert.equal(Object.fromEntries(g.pairs)['Files inside'], list.length - 1);
     assert.ok(r.groups.find(x => x.key === 'nsis.registry' && x.keys === 'file'));
     assert.deepEqual(plain(medium(f)), []);
+    // Where its compressed data ends was read (before the first file was
+    // handed out): nothing said on a sound installer.
+    assert.deepEqual(plain((f.incomplete || []).filter(x => /NSIS/.test(x.what))), []);
   });
 }
 
@@ -193,16 +212,17 @@ test('NSIS 2: an ANSI header written with NSIS 2\'s string codes (252..255) is r
     const c = s[i];
     if (c >= 1 && c <= 3) { s[i] = 256 - c; i += 2; } else if (c === 4) { s[i] = 252; i += 1; }
   }
-  const f = await analyse(prog(b).bytes);
+  const f = await analyse(prog(b, STUB.a2).bytes);
   assert.equal(f.exeInfo.nsis.version, 'NSIS 2');
+  assert.equal(f.exeInfo.nsis.guess, null);
   assert.deepEqual(plain(bySource(f, 'nsis').map(e => e.path).filter(x => x.startsWith('$INSTDIR/docs'))), ['$INSTDIR/docs/example.appinstaller', '$INSTDIR/docs/more/license-head.txt']);
   assert.match(scriptText(f), /ExecWait "\$\\"\$INSTDIR\\example\.manifest\$\\" \/quiet" \$0/);
 });
 
 test('NSIS: the wrapper card and the facts say what was unpacked; the listing is read by the contents scan as text', async () => {
-  const f = await analyse(prog(payload('lzma-solid-unicode')).bytes);
+  const f = await analyse(prog(payload('lzma-solid-unicode'), STUB.u3).bytes);
   const w = wrapper(f);
-  assert.match(w.why, /^read by the NSIS installer reader \(NSIS 3, Unicode, LZMA, solid\): the \d+ files its script names are files inside it; its script is a file inside it and its facts$/);
+  assert.match(w.why, /^read by the NSIS installer reader \(NSIS 3, Unicode, LZMA, solid\): the \d+ files its script names are files inside it; its script is a file inside it and its facts; whether its compressed data ends where it should, with nothing in it that no file is read from, is read when the contents scan reads the first of its files, and said then$/);
   assert.equal(w.info[0][0], 'Runs');
   assert.match(w.info[0][1], /^ExecWait "\$INSTDIR\\example\.manifest" \/quiet/);
   const s = members(f).find(e => e.nsisScript);
@@ -386,7 +406,7 @@ test('NSIS hostile: bytes inside the payload no data block is read from are list
   const f = await analyse(p.bytes);
   const w = wrapper(f);
   assert.equal(w.unpacked, 'partly');
-  assert.match(w.why, /204,800 bytes inside its payload that no data block is read from are not unpacked/);
+  assert.match(w.why, /204,800 bytes inside its payload that no decoder reads \(between or around its data blocks/);
   const own = bySource(f, 'overlay');
   assert.ok(own.some(e => e.size >= junk.length), JSON.stringify(plain(own.map(e => [e.offset, e.size]))));
   const rated = (x) => JSON.stringify(plain((x.externalRefs || []).concat(x.interestingStrings || []))).includes('High-entropy overlay');
@@ -397,3 +417,476 @@ test('NSIS hostile: bytes inside the payload no data block is read from are list
   assert.ok(!rated(g));
 });
 
+
+// ── Payloads rebuilt ──────────────────────────────────────────────────────
+// A payload whose items are compressed one by one with zlib (zlib-ansi,
+// zlib-unicode): its header inflated, handed to `edit` (which may return
+// a new one), deflated back; `tail` bytes put after the header's stream
+// inside its block; `append` bytes added to the end of the data block
+// (before the CRC, which Loupe does not check). Returns the payload.
+function rebuildZlib(pay, o) {
+  const opt = o || {};
+  const fh = Buffer.from(pay.subarray(0, 28));
+  const len = u32(pay, 28) & 0x7FFFFFFF;
+  let hdr = zlib.inflateRawSync(pay.subarray(32, 32 + len));
+  if (opt.edit) hdr = opt.edit(Buffer.from(hdr)) || hdr;
+  let comp = zlib.deflateRawSync(hdr);
+  if (opt.tail) comp = Buffer.concat([comp, opt.tail]);
+  const crc = !(u32(fh, 0) & 4);
+  let data = pay.subarray(32 + len, u32(pay, 24) - (crc ? 4 : 0));
+  if (opt.append) data = Buffer.concat([data, opt.append]);
+  const lw = Buffer.alloc(4);
+  lw.writeUInt32LE((comp.length | 0x80000000) >>> 0);
+  fh.writeUInt32LE(hdr.length, 20);
+  const out = Buffer.concat([fh, lw, comp, data, Buffer.alloc(crc ? 4 : 0)]);
+  out.writeUInt32LE(out.length, 24);
+  return out;
+}
+// The tables of a header on its own (as `tables`, offsets in the header).
+function htables(h) {
+  const blk = (i) => ({ off: u32(h, 4 + 8 * i), num: h.readInt32LE(8 + 8 * i) });
+  return { pages: blk(0), sections: blk(1), entries: blk(2), strings: blk(3), langs: blk(4), colors: blk(5) };
+}
+// The data block of a zlib payload: where it starts, its length.
+const dataOf = (pay) => { const at = 32 + (u32(pay, 28) & 0x7FFFFFFF); return { at, end: u32(pay, 24) - ((u32(pay, 0) & 4) ? 0 : 4) }; };
+// A raw deflate stream of `mib` MiB of zeros, made a MiB at a time.
+async function zerosDeflate(mib) {
+  const d = zlib.createDeflateRaw({ level: 9 });
+  const parts = [];
+  d.on('data', (c) => parts.push(c));
+  const done = new Promise((r) => d.on('end', r));
+  const z = Buffer.alloc(1024 * 1024);
+  for (let i = 0; i < mib; i++) if (!d.write(z)) await new Promise((r) => d.once('drain', r));
+  d.end();
+  await done;
+  return Buffer.concat(parts);
+}
+// Runs `body` (a function's source, given `analyse(bytes)` and `readAll`)
+// on `bytes` in a node of its own with a heap of `heapMb`, and returns
+// what it prints as JSON, with the process's peak memory (`maxRssMb`,
+// `startRssMb`) and its exit code.
+function inChild(bytes, heapMb, body) {
+  const { spawnSync } = require('node:child_process');
+  const os = require('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-nsis-'));
+  try {
+    const f = path.join(dir, 'setup.exe');
+    fs.writeFileSync(f, bytes);
+    const src = `
+      const { loadModules } = require(${JSON.stringify(path.join(__dirname, '..', 'helpers', 'load-bundle.js'))});
+      const ctx = loadModules(${JSON.stringify(FILES)}, { expose: ['PeRenderer', 'ArchiveBudget', 'CodecBudget'] });
+      const start = process.resourceUsage().maxRSS / 1024;
+      const b = require('fs').readFileSync(${JSON.stringify(f)});
+      async function analyse(bytes) {
+        ctx.window.app = { _archiveBudget: new ctx.ArchiveBudget(), _decodeBudget: new ctx.CodecBudget() };
+        return new ctx.PeRenderer().analyzeForSecurity(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), 'setup.exe');
+      }
+      async function readAll(list) { const out = []; for (const e of list) { try { const x = await e.read(); out.push([e.path, x ? x.length : -1]); } catch (err) { out.push([e.path, err.innerWhy || err.message]); } } return out; }
+      (async () => { const r = await (${body})(b, analyse, readAll); r.startRssMb = start; r.maxRssMb = process.resourceUsage().maxRSS / 1024; console.log(JSON.stringify(r)); process.exit(0); })().catch(e => { console.error(e); process.exit(2); });`;
+    const r = spawnSync(process.execPath, ['--max-old-space-size=' + heapMb, '-e', src], { encoding: 'utf8', timeout: 120000, maxBuffer: 16 * 1024 * 1024 });
+    let out = null;
+    try { out = JSON.parse((r.stdout || '').trim().split('\n').pop()); } catch (_) { out = null; }
+    return { status: r.status, signal: r.signal, out, err: (r.stderr || '').slice(-2000) };
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+// ── What is kept is bounded by what is kept ──────────────────────────────
+
+// stored-ansi with `ns` sections, each named by a pointer into one long
+// string of variable codes (so each name resolves to STRING_CHARS
+// characters, a different string each), their code starts spread eight to
+// an instruction over Nops added for them.
+function manySections(ns) {
+  const b0 = payload('stored-ansi');
+  const t0 = tables(Buffer.from(b0));
+  const h = Buffer.from(b0.subarray(HDR, HDR + t0.hlen));
+  const t = htables(h);
+  const nEnt = t.entries.num;
+  const extra = Math.ceil(ns / 8);
+  const nops = Buffer.alloc(28 * extra);
+  for (let i = 0; i < extra; i++) nops.writeInt32LE(2, 28 * i);
+  const codes = ns + 4096;
+  const long = Buffer.alloc(3 * codes + 1);
+  for (let i = 0; i < codes; i++) { long[3 * i] = 3; long[3 * i + 1] = 0x80; long[3 * i + 2] = 0x80; }
+  const at = t.langs.off - t.strings.off;
+  const secs = Buffer.alloc(24 * ns);
+  for (let k = 0; k < ns; k++) { secs.writeInt32LE(at + 3 * k, 24 * k); secs.writeInt32LE(nEnt + (k >> 3), 24 * k + 12); }
+  const nh = Buffer.concat([h.subarray(0, t.sections.off), secs, h.subarray(t.entries.off, t.strings.off), nops,
+    h.subarray(t.strings.off, t.langs.off), long, h.subarray(t.langs.off)]);
+  const d1 = secs.length - (t.entries.off - t.sections.off), d2 = d1 + nops.length, d3 = d2 + long.length;
+  for (let k = 2; k < 8; k++) {
+    const off = u32(h, 4 + 8 * k);
+    if (!off) continue;
+    nh.writeUInt32LE(off + (off >= t.langs.off ? d3 : off >= t.strings.off ? d2 : d1), 4 + 8 * k);
+  }
+  nh.writeInt32LE(ns, 8 + 8 * 1);
+  nh.writeInt32LE(nEnt + extra, 8 + 8 * 2);
+  const fh = Buffer.from(b0.subarray(0, 28));
+  const len = Buffer.alloc(4);
+  len.writeUInt32LE(nh.length);
+  fh.writeUInt32LE(nh.length, 20);
+  const pay = Buffer.concat([fh, len, nh, b0.subarray(HDR + t0.hlen)]);
+  pay.writeUInt32LE(pay.length, 24);
+  return pay;
+}
+
+test('NSIS memory: 65,536 sections named by 8,192-character strings: the listing holds its marks as indexes and names them as it writes, so the read stays inside a 256 MB heap', { timeout: 150000 }, () => {
+  const pay = manySections(65536);
+  const r = inChild(prog(pay, STUB.a3).bytes, 256, `async (b, analyse, readAll) => {
+    const f = await analyse(b);
+    const s = (f._innerFiles || []).find(e => e.nsisScript);
+    return { sections: f.exeInfo.nsis.counts.sections, chars: s ? s.text().length : -1, rows: (f.incomplete || []).map(x => x.what), heapMb: process.memoryUsage().heapUsed / 1048576 };
+  }`);
+  assert.equal(r.status, 0, 'the read ran out of memory or failed: ' + r.err);
+  assert.equal(r.out.sections, 65536);
+  assert.ok(r.out.chars > 0 && r.out.chars <= ctx.PARSER_LIMITS.NSIS_SCRIPT_CHARS + 400, String(r.out.chars));
+  // Its listing stops (out of time or over its characters), and says so.
+  assert.ok(r.out.rows.some(x => /script listing stops before its end/.test(x)), JSON.stringify(r.out.rows));
+});
+
+test('NSIS memory: an uninstaller whose icon data the script says is 2 GiB, and is 96 MiB of zeros, is rebuilt reading the icon records as they come: nothing of it is held', { timeout: 150000 }, async () => {
+  const p0 = payload('zlib-ansi');
+  const d = dataOf(p0);
+  const zeros = await zerosDeflate(96);
+  // The new icon item, then a copy of the uninstaller's data item (the
+  // one after the old icon item), at the end of the data block.
+  let un = null;
+  const pay = rebuildZlib(p0, {
+    edit: (h) => {
+      const t = htables(h);
+      for (let i = 0; i < t.entries.num; i++) {
+        const p = t.entries.off + 28 * i;
+        if (h.readInt32LE(p) !== 62) continue;
+        const icon = h.readInt32LE(p + 8);
+        const iw = u32(p0, d.at + icon);
+        const next = d.at + icon + 4 + (iw & 0x7FFFFFFF);
+        un = p0.subarray(next, next + 4 + (u32(p0, next) & 0x7FFFFFFF));
+        h.writeInt32LE(d.end - d.at, p + 8);
+        h.writeInt32LE(0x7FFFFFFF, p + 12);
+      }
+      return h;
+    },
+    append: (() => { const w = Buffer.alloc(4); w.writeUInt32LE((zeros.length | 0x80000000) >>> 0); return Buffer.concat([w, zeros]); })(),
+  });
+  const full = rebuildZlib(pay, { append: un });
+  assert.ok(full.length < 400 * 1024);
+  const r = inChild(prog(full, STUB.a3).bytes, 512, `async (b, analyse, readAll) => {
+    const f = await analyse(b);
+    const got = await readAll((f._innerFiles || []).filter(e => e.source === 'nsis' && e.nsis === 'uninstaller'));
+    return { got };
+  }`);
+  assert.equal(r.status, 0, r.err);
+  // The uninstaller comes out (the stub, and its data), and the process
+  // grew by far less than the icon data.
+  assert.equal(r.out.got.length, 1);
+  assert.ok(typeof r.out.got[0][1] === 'number' && r.out.got[0][1] > 0, JSON.stringify(r.out.got));
+  assert.ok(r.out.maxRssMb - r.out.startRssMb < 64, 'grew by ' + Math.round(r.out.maxRssMb - r.out.startRssMb) + ' MB');
+});
+
+test('NSIS memory: strings are built flat and a cut is a copy: thousands of distinct 8,192-character strings cost what is kept', { timeout: 150000 }, () => {
+  // Every instruction's arguments point into one long string of variable
+  // codes, each at a place of its own.
+  const b = Buffer.from(manySections(8));
+  const t = tables(b);
+  const at = strAt(b, t, 'example.manifest');
+  void at;
+  const r = inChild(prog(b, STUB.a3).bytes, 192, `async (b, analyse) => {
+    const f = await analyse(b);
+    return { ok: !!f.exeInfo.nsis, heapMb: process.memoryUsage().heapUsed / 1048576 };
+  }`);
+  assert.equal(r.status, 0, r.err);
+  assert.ok(r.out.ok);
+});
+
+// ── One clock for the scripts of a load ──────────────────────────────────
+
+// stored-ansi whose DetailPrint arguments are each a language string that
+// refers 20,000 times to one that refers 20,000 times to an empty one:
+// 400 million characters to walk for one string, were each walked whole.
+function nestedLanguage(copies) {
+  const b0 = payload('stored-ansi');
+  const t0 = tables(Buffer.from(b0));
+  const h = Buffer.from(b0.subarray(HDR, HDR + t0.hlen));
+  const t = htables(h);
+  const nLang = Math.floor((u32(h, 4 + 8 * 4 + 0) && (t.colors.off - t.langs.off) / t.langs.num - 10) / 4);
+  assert.ok(nLang >= 3, 'language strings ' + nLang);
+  const ref = (id) => Buffer.from([1, 0x80 | (id & 0x7F), 0x80 | (id >> 7)]);
+  const s1 = Buffer.concat([Buffer.concat(Array(20000).fill(ref(nLang - 2))), Buffer.alloc(1)]);
+  const s2 = Buffer.concat([Buffer.concat(Array(20000).fill(ref(nLang - 1))), Buffer.alloc(1)]);
+  const at1 = t.langs.off - t.strings.off, at2 = at1 + s1.length;
+  const nh = Buffer.concat([h.subarray(0, t.langs.off), s1, s2, h.subarray(t.langs.off)]);
+  const grow = s1.length + s2.length;
+  for (let k = 4; k < 8; k++) { const off = u32(h, 4 + 8 * k); if (off) nh.writeUInt32LE(off + grow, 4 + 8 * k); }
+  const lt = t.langs.off + grow;
+  // In every language: string n-3 is s1, n-2 is s2, n-1 the empty one.
+  for (let l = 0; l < t.langs.num; l++) {
+    const base = lt + l * ((t.colors.off - t.langs.off) / t.langs.num) + 10;
+    nh.writeInt32LE(at1, base + 4 * (nLang - 3));
+    nh.writeInt32LE(at2, base + 4 * (nLang - 2));
+    nh.writeInt32LE(0, base + 4 * (nLang - 1));
+  }
+  // `copies` DetailPrints, each pointing at s1 at a place of its own (so
+  // none is a string resolved before), over the first Nop-able entries.
+  let n = 0;
+  for (let i = 0; i < t.entries.num && n < copies; i++) {
+    const p = t.entries.off + 28 * i;
+    if (nh.readInt32LE(p) !== 6) continue;
+    nh.writeInt32LE(at1 + 3 * (n % 1000), p + 4);
+    n++;
+  }
+  // A Name that is that language string too.
+  const fh = Buffer.from(b0.subarray(0, 28));
+  const len = Buffer.alloc(4);
+  len.writeUInt32LE(nh.length);
+  fh.writeUInt32LE(nh.length, 20);
+  const pay = Buffer.concat([fh, len, nh, b0.subarray(HDR + t0.hlen)]);
+  pay.writeUInt32LE(pay.length, 24);
+  return { pay, refs: n };
+}
+
+test('NSIS time: a string\'s walk looks at most at STRING_WORK characters, its language strings included, so nested language strings cost little even with a long clock', async () => {
+  const { pay, refs } = nestedLanguage(8);
+  assert.ok(refs >= 1, 'DetailPrints ' + refs);
+  const t0 = Date.now();
+  const f = await withLimits({ NSIS_SCRIPT_MS: 120000 }, () => analyse(prog(pay, STUB.a3).bytes));
+  assert.ok(Date.now() - t0 < 4000, 'took ' + (Date.now() - t0) + ' ms');
+  assert.ok(f.exeInfo.nsis);
+  assert.match(scriptText(f), /DetailPrint "…"|DetailPrint ""/);
+});
+
+test('NSIS time: the scripts of a load share one clock: what one installer\'s listing spends, the next one\'s listing does not get; its files are listed all the same, and its listing says where it stopped', async () => {
+  const db = new ctx.CodecBudget();
+  const { pay } = nestedLanguage(8);
+  // A clock of 300 ms for the load; the first listing is made to spend it.
+  await withLimits({ NSIS_SCRIPT_MS: 300 }, async () => {
+    // Without the string's work bound this one would spend it all; with
+    // it, a listing of many lines spends it instead.
+    await analyse(prog(manySections(65536), STUB.a3).bytes, { _decodeBudget: db });
+    assert.ok(db.scripts && db.scripts.all >= 300, JSON.stringify(db.scripts));
+    const f = await analyse(prog(payload('lzma-solid-ansi'), STUB.a3).bytes, { _decodeBudget: db });
+    const list = bySource(f, 'nsis').map(e => e.path);
+    for (const x of V.files) assert.ok(list.includes(x.path), x.path + ' in ' + list.join(', '));
+    assert.ok((f.incomplete || []).some(x => /script listing stops before its end/.test(x.what) && /every file it writes is listed/.test(x.why)), JSON.stringify(plain(f.incomplete)));
+    assert.match(scriptText(f), /; … the listing stopped here, at instruction 0 of \d+: out of time/);
+    // A new load has its clock again.
+    db.reset();
+    const g = await analyse(prog(payload('lzma-solid-ansi'), STUB.a3).bytes, { _decodeBudget: db });
+    assert.ok(!(g.incomplete || []).some(x => /script listing stops/.test(x.what)));
+  });
+  void pay;
+});
+
+// ── A claim is what a decoder read ───────────────────────────────────────
+
+const rated = (x) => JSON.stringify(plain((x.externalRefs || []).concat(x.interestingStrings || []))).includes('High-entropy overlay');
+
+test('NSIS claims: bytes after the header block\'s stream inside its declared length are a medium row and left to the program\'s listing; the wrapper says partly', async () => {
+  const junk = crypto.randomBytes(64 * 1024);
+  const f = await analyse(prog(rebuildZlib(payload('zlib-unicode'), { tail: junk }), STUB.u3).bytes);
+  const w = wrapper(f);
+  assert.equal(w.unpacked, 'partly');
+  assert.ok(medium(f).some(x => /header block holds bytes after the end of its compressed stream/.test(x.what) && /65,536 bytes/.test(x.why)), JSON.stringify(plain(f.incomplete)));
+  const own = bySource(f, 'overlay');
+  assert.ok(own.some(e => e.size >= junk.length), JSON.stringify(plain(own.map(e => [e.offset, e.size]))));
+  // The files still come out.
+  const got = await readAll(bySource(f, 'nsis'));
+  assert.ok(got.find(g => g.path === '$INSTDIR/example.manifest').bytes);
+});
+
+test('NSIS claims: data appended after the payload is rated as any overlay (the payload read is not)', async () => {
+  const junk = crypto.randomBytes(256 * 1024);
+  const f = await analyse(prog(Buffer.concat([payload('lzma-solid-unicode'), junk]), STUB.u3).bytes);
+  assert.ok(rated(f), 'the overlay row for the bytes outside the payload');
+  assert.match(JSON.stringify(plain(f.riskReasons || f.externalRefs)), /NSIS installer's reader did not read/);
+  // The payload alone: not rated.
+  const g = await analyse(prog(payload('lzma-solid-unicode'), STUB.u3).bytes);
+  assert.ok(!rated(g));
+});
+
+test('NSIS claims: a solid stream with bytes after its end says so before its first file is handed out, whether or not its last file is ever read', async () => {
+  for (const name of ['lzma-solid-unicode', 'zlib-solid-ansi', 'bzip2-solid-unicode']) {
+    const p0 = payload(name);
+    const t = u32(p0, 24);
+    const extra = crypto.randomBytes(3000);
+    const c = Buffer.concat([p0.subarray(0, t - 4), extra, p0.subarray(t - 4)]);
+    c.writeUInt32LE(t + extra.length, 24);
+    const f = await analyse(prog(c, stubFor(name)).bytes);
+    assert.equal(wrapper(f).unpacked, 'yes');
+    // Only the script is read (the contents scan stopped before the
+    // installer's files): the row is there.
+    const s = members(f).find(e => e.nsisScript);
+    await s.read();
+    assert.ok(medium(f).some(x => /bytes no file it names is read from/.test(x.what) && /after the end of its compressed stream/.test(x.why)), name + ' ' + JSON.stringify(plain(f.incomplete)));
+  }
+});
+
+test('NSIS claims: an item no instruction reads, in a solid stream, is said when the payload is first read; a last file over the per-file cap does not keep the stream\'s end from being read', async () => {
+  // The per-file cap below the largest file: its read stops for its size,
+  // and the check of the stream still reads to its end.
+  const f = await withLimits({ INNER_MAX_FILE_BYTES: 1600 }, async () => {
+    const p0 = payload('zlib-solid-ansi');
+    const t = u32(p0, 24);
+    const extra = crypto.randomBytes(2000);
+    const c = Buffer.concat([p0.subarray(0, t - 4), extra, p0.subarray(t - 4)]);
+    c.writeUInt32LE(t + extra.length, 24);
+    const g = await analyse(prog(c, STUB.a3).bytes);
+    await readAll(bySource(g, 'nsis'));
+    return g;
+  });
+  assert.ok(medium(f).some(x => /bytes no file it names is read from/.test(x.what)), JSON.stringify(plain(f.incomplete)));
+});
+
+test('NSIS claims: a 7z archive stored in a block and read in place claims what its reader reads, not the block: bytes after it are left to the program\'s listing and rated', async () => {
+  // stored-ansi, its first file's data a new stored block: a 7z archive,
+  // then 40 KB of random bytes.
+  const z = fs.readFileSync(path.join(ROOT, 'tests', 'fixtures', 'codecs', '7z-end-methods.7z'));
+  const junk = crypto.randomBytes(40 * 1024);
+  const b = Buffer.from(payload('stored-ansi'));
+  const t = tables(b);
+  const dataStart = HDR + t.hlen;
+  const crc = !(u32(b, 0) & 4);
+  const end = u32(b, 24) - (crc ? 4 : 0);
+  let fileEntry = -1;
+  for (let i = 0; i < t.entries.num; i++) if (entry(b, t, i)[0] === 20) { fileEntry = i; break; }
+  const e = entry(b, t, fileEntry);
+  e[3] = end - dataStart;
+  setEntry(b, t, fileEntry, e);
+  const blk = Buffer.concat([Buffer.alloc(4), z, junk]);
+  blk.writeUInt32LE(z.length + junk.length, 0);
+  const pay = Buffer.concat([b.subarray(0, end), blk, Buffer.alloc(crc ? 4 : 0)]);
+  pay.writeUInt32LE(pay.length, 24);
+  const f = await withLimits({ INNER_MAX_FILE_BYTES: 1024 }, () => analyse(prog(pay, STUB.a3).bytes));
+  const n = f.exeInfo.nsis;
+  assert.ok(n.inArchive, 'read in place');
+  assert.ok(bySource(f, 'nsis').some(x => x.nsis === 'archive'));
+  assert.equal(wrapper(f).unpacked, 'partly');
+  assert.ok(bySource(f, 'overlay').some(x => x.size >= junk.length), JSON.stringify(plain(bySource(f, 'overlay').map(x => [x.offset, x.size]))));
+});
+
+// ── The stub says Unicode or ANSI, NSIS 2 or 3 ───────────────────────────
+
+test('NSIS stub: a Unicode build whose string table starts with a character other than NUL is still read as Unicode when its stub is a Unicode one; with a stub that says nothing, the reading is called a guess', async () => {
+  const flip = rebuildZlib(payload('zlib-unicode'), { edit: (h) => { const t = htables(h); h[t.strings.off] = 0x20; return h; } });
+  const f = await analyse(prog(flip, STUB.u3).bytes);
+  assert.equal(f.exeInfo.nsis.unicode, true);
+  assert.equal(f.exeInfo.nsis.guess, null);
+  const list = bySource(f, 'nsis').map(e => e.path);
+  for (const x of V.files) assert.ok(list.includes(x.path), x.path + ' in ' + list.join(', '));
+  const g = await analyse(prog(flip).bytes);
+  assert.equal(g.exeInfo.nsis.unicode, false);
+  assert.deepEqual(plain(g.exeInfo.nsis.guess), ['Unicode or ANSI', 'NSIS 2 or 3']);
+  assert.match(wrapper(g).why, /by a guess from the data \(Unicode or ANSI and NSIS 2 or 3\): its stub does not say/);
+  assert.equal(Object.fromEntries(ReportFacts.collect(g, { format: 'pe' }).groups.find(x => x.key === 'nsis').pairs)['Read as'], 'a guess from the data (Unicode or ANSI, NSIS 2 or 3): its stub does not say');
+});
+
+test('NSIS stub: an ANSI build whose string table starts with two NULs is read as ANSI when its stub is an ANSI one', async () => {
+  const b = Buffer.from(payload('stored-ansi'));
+  const t = tables(b);
+  b[t.strings.off + 1] = 0;
+  const f = await analyse(prog(b, STUB.a3).bytes);
+  assert.equal(f.exeInfo.nsis.unicode, false);
+  const g = await analyse(prog(b).bytes);
+  assert.equal(g.exeInfo.nsis.unicode, true);
+  assert.ok(g.exeInfo.nsis.guess.includes('Unicode or ANSI'));
+});
+
+// The longest string of the ANSI table that holds no code (1..4): its
+// [start, end) in the payload.
+function plainRun(b, t) {
+  let best = [0, 0], s = t.strings.off;
+  for (let i = t.strings.off; i < t.langs.off; i++) {
+    const c = b[i];
+    if (c === 0 || (c >= 1 && c <= 4) || c >= 252) { if (i - s > best[1] - best[0]) best = [s, i]; s = i + 1; }
+  }
+  return best;
+}
+
+test('NSIS stub: an NSIS 3 build whose strings look like NSIS 2 codes is read with NSIS 3\'s codes when its stub is NSIS 3\'s', async () => {
+  const b = Buffer.from(payload('stored-ansi'));
+  const t = tables(b);
+  const [s0, e0] = plainRun(b, t);
+  assert.ok(e0 - s0 >= 120, 'a plain string of ' + (e0 - s0));
+  for (let i = s0; i + 3 <= e0; i += 3) { b[i] = 0xFF; b[i + 1] = 0x80; b[i + 2] = 0x80; }
+  const f = await analyse(prog(b, STUB.a3).bytes);
+  assert.equal(f.exeInfo.nsis.version, 'NSIS 3');
+  const list = bySource(f, 'nsis').map(e => e.path);
+  assert.ok(list.includes('$INSTDIR/example.manifest'), list.join(', '));
+  const g = await analyse(prog(b).bytes);
+  assert.equal(g.exeInfo.nsis.version, 'NSIS 2');
+  assert.ok(g.exeInfo.nsis.guess.includes('NSIS 2 or 3'));
+});
+
+test('NSIS stub: an NSIS 2 build whose strings look like NSIS 3 codes is read with NSIS 2\'s codes when its stub is NSIS 2\'s', async () => {
+  const b = Buffer.from(payload('stored-ansi'));
+  const t = tables(b);
+  const [s0, e0] = plainRun(b, t);
+  const s = b.subarray(t.strings.off, t.langs.off);
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c >= 1 && c <= 3) { s[i] = 256 - c; i += 2; } else if (c === 4) { s[i] = 252; i += 1; }
+  }
+  for (let i = s0; i + 3 <= e0; i += 3) { b[i] = 0x01; b[i + 1] = 0x80; b[i + 2] = 0x80; }
+  const f = await analyse(prog(b, STUB.a2).bytes);
+  assert.equal(f.exeInfo.nsis.version, 'NSIS 2');
+  assert.equal(f.exeInfo.nsis.guess, null);
+  const list = bySource(f, 'nsis').map(e => e.path);
+  assert.ok(list.includes('$INSTDIR/docs/example.appinstaller'), list.join(', '));
+  const g = await analyse(prog(b).bytes);
+  assert.equal(g.exeInfo.nsis.version, 'NSIS 3');
+});
+
+// ── A path is shown as far as it is known ────────────────────────────────
+
+// The index of the first entry of `op` after `from` in a stored header.
+const findOp = (b, t, op, from) => { for (let i = from || 0; i < t.entries.num; i++) if (entry(b, t, i)[0] === op) return i; return -1; };
+
+test('NSIS paths: a file\'s folder is $OUTDIR as control reaches it: a Goto over a SetOutPath, a jump that lands on the file from before it, a plug-in call or a jump to an unknown address leave it unknown', async () => {
+  const base = Buffer.from(payload('stored-ansi'));
+  const t = tables(base);
+  // The first SetOutPath and the first File after it.
+  const so = findOp(base, t, 11);
+  const fi = findOp(base, t, 20, so);
+  assert.ok(so >= 0 && fi > so);
+  const pathOf = async (b) => {
+    const f = await analyse(prog(b, STUB.a3).bytes);
+    return bySource(f, 'nsis').find(e => e.nsis === 'file').path;
+  };
+  assert.equal(await pathOf(base), '$INSTDIR/example.manifest');
+  // An instruction before the File, turned into a Goto to the File itself
+  // from before the SetOutPath: the File is reached two ways.
+  let b = Buffer.from(base);
+  setEntry(b, t, so - 1, [2, fi + 1, 0, 0, 0, 0, 0]);
+  assert.equal(await pathOf(b), '$OUTDIR/example.manifest');
+  // A plug-in call between the SetOutPath and the File.
+  b = Buffer.from(base);
+  if (fi - so >= 2) {
+    const e = entry(b, t, so + 1);
+    setEntry(b, t, so + 1, [44, e[1], e[2], 0, 0, 0, 0]);
+    assert.equal(await pathOf(b), '$OUTDIR/example.manifest');
+  }
+  // A jump to the address a variable holds, anywhere in the script.
+  b = Buffer.from(base);
+  const last = t.entries.num - 1;
+  setEntry(b, t, last, [2, -1, 0, 0, 0, 0, 0]);
+  assert.equal(await pathOf(b), '$OUTDIR/example.manifest');
+  // A conditional jump from after the SetOutPath to the File: both ways
+  // carry the same folder.
+  b = Buffer.from(base);
+  if (fi - so >= 2) {
+    setEntry(b, t, so + 1, [12, 0, fi + 1, 0, 0, 0, 0]);
+    assert.equal(await pathOf(b), '$INSTDIR/example.manifest');
+  }
+});
+
+// ── The uninstaller is what the stub writes ──────────────────────────────
+
+test('NSIS uninstaller: the stub copies its own headers, a certificate table entry included: the uninstaller rebuilt has the installer\'s bytes up to its firstheader, as they are', async () => {
+  const pay = payload('lzma-solid-unicode');
+  const p = P.pe(Object.assign({ overlay: Buffer.from(pay), cert: P.winCert(P.signedData(1200, 7)) }, STUB.u3));
+  const f = await analyse(p.bytes);
+  const u = (await readAll(bySource(f, 'nsis'))).find(g => g.path === '$INSTDIR/uninst.exe').bytes;
+  // The headers (the certificate directory among them) as the installer
+  // has them; the icon records only change the icon resources' bytes.
+  assert.equal(sha(u.subarray(0, 0x200)), sha(p.bytes.subarray(0, 0x200)));
+  assert.equal(u.length > p.overlayAt, true);
+});

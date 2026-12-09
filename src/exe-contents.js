@@ -1557,6 +1557,7 @@ const ExeContents = (() => {
           findings,
           archiveBudget: h.budget !== undefined ? h.budget : (app && app._archiveBudget) || null,
           decodeBudget: (app && app._decodeBudget) || null,
+          pe: h.format === 'pe' ? (h.pe || null) : null,
         });
         const add = [];
         if (nsis.script) add.push(nsis.script);
@@ -1608,6 +1609,10 @@ const ExeContents = (() => {
           r = r2;
           claims = withX;
           taken = taken.concat(x.claims.map(c => ({ start: c.start, end: c.end, by: x.by, label: c.label, path: null })));
+          // What it read, for the analyser that rates the bytes past the
+          // image (pe-renderer.js: an overlay is rated on what no reader
+          // read). Not part of the facts.
+          Object.defineProperty(x.info, 'taken', { value: union(x.claims.map(c => [c.start, c.end])), enumerable: false, configurable: true });
         } else {
           x.info.apart = true;
           const said = x.hit[x.key];

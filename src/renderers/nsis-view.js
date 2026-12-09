@@ -55,7 +55,7 @@ const NsisView = (() => {
     const box = document.createElement('div');
     const c = m.counts || {};
     const rows = [
-      ['Version', m.version + (m.unicode ? ', Unicode strings' : ', ANSI strings') + (m.target64 ? ', 64-bit target' : '') + (m.log ? ', a build with logging' : '')],
+      ['Version', m.version + (m.unicode ? ', Unicode strings' : ', ANSI strings') + (m.target64 ? ', 64-bit target' : '') + (m.log ? ', a build with logging' : '') + (Array.isArray(m.guess) && m.guess.length ? ' (read by a guess from the data: its stub does not say ' + m.guess.join(', nor ') + ')' : ' (as its stub is built)')],
       ['What it is', m.uninstaller ? 'an uninstaller' : 'an installer'],
       ['Payload', fmt(m.size) + ' bytes at byte ' + fmt(m.offset) + ': ' + (m.method || '?') + (m.solid === null ? '' : m.solid ? ', solid (one stream)' : ', each item compressed on its own')],
       ['Header', fmt(m.headerSize) + ' bytes'],
@@ -97,14 +97,10 @@ const NsisView = (() => {
     if (!m || !m.version) return out;
     out.push(r._renderSection('📜 NSIS ' + (m.uninstaller ? 'uninstaller' : 'installer') + ' · ' + m.version + ' · ' + fmt(m.listed || 0) + ' files', summary(m, r), 0, { cardId: 'nsis' }));
     const s = opts && opts.script;
-    if (s) {
-      let bytes = null;
-      try { bytes = s.read(); } catch (_) { bytes = null; } // loupe-allow:silent-catch — no listing to show; the facts say what was read
-      if (bytes && typeof bytes.length === 'number') {
-        const text = new TextDecoder('utf-8').decode(bytes);
-        out.push(r._renderSection('📜 NSIS script', listing(text), 0, { cardId: 'nsis' }));
-      }
-    }
+    // The listing's text as the reader wrote it (`text()`; its `read()`
+    // first reads where the payload's data ends, for the contents scan).
+    const text = s && typeof s.text === 'function' ? s.text() : null;
+    if (typeof text === 'string') out.push(r._renderSection('📜 NSIS script', listing(text), 0, { cardId: 'nsis' }));
     return out;
   }
 

@@ -513,6 +513,8 @@ const ReportFacts = (() => {
     out.fields('nsis', 'NSIS installer', [
       ['Version', str(n.version)],
       ['Strings', n.unicode === null || n.unicode === undefined ? null : (n.unicode ? 'Unicode' : 'ANSI')],
+      // Whether the stub says how its strings are read, or Loupe guessed.
+      ['Read as', n.version ? (arr(n.guess).length ? 'a guess from the data (' + join(n.guess, ', ') + '): its stub does not say' : 'its stub is built (its imports)') : null],
       ['Uninstaller', yes(n.uninstaller)],
       ['Payload', n.size + ' bytes at byte ' + n.offset],
       ['Compression', n.method ? str(n.method) + (n.solid === null ? '' : n.solid ? ', solid' : ', each item on its own') : null],
