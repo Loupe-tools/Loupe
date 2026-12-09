@@ -11,8 +11,12 @@
 //     reading its members out of order would decode them again.
 //   • A row that reading a member writes on its container (a ZIP member
 //     that does not unpack to the size its header declares) reaches that
-//     container's verdict and report node, whether the container kept its
-//     listing or had it made again.
+//     container's verdict and report node: its files are read in its turn,
+//     while its findings are live.
+//   • A container's node, finished from what the scan kept of it while its
+//     files waited, is the node the same file gets when it is opened: an
+//     e-mail with more rated links than a verdict names is not said to
+//     have lost detail.
 // ════════════════════════════════════════════════════════════════════════════
 
 const test = require('node:test');
@@ -104,3 +108,30 @@ test('a row reading a member writes on its container reaches the container\'s ve
     assert.deepEqual(files(b).map(k => k.path), ['b/inner.bin', 'b/notes.txt'], name);
   }
 });
+
+test('an e-mail of 1,200 links inside a ZIP: its node is the one it gets opened alone, no detail said lost', { timeout: 120000 }, async () => {
+  // Its links are rated medium (rows of some 300 KB, more than a verdict
+  // names). It holds a note, so it waits for its file.
+  const lines = [];
+  for (let i = 0; i < 1200; i++) {
+    lines.push('<a href="http://198.51.100.' + (i % 250) + '/p' + String(i).padStart(5, '0') + '/' + 'q'.repeat(80) + '.exe">https://login.example.com/' + i + '</a><br>');
+  }
+  const eml = Buffer.concat([
+    Buffer.from('From: a@example.invalid\r\nTo: b@example.invalid\r\nSubject: notes\r\nMIME-Version: 1.0\r\n'
+      + 'Content-Type: multipart/mixed; boundary="BB"\r\n\r\n--BB\r\nContent-Type: text/html\r\n\r\n'),
+    Buffer.from(lines.join('\r\n')),
+    Buffer.from('\r\n--BB\r\nContent-Type: text/plain; name="n.txt"\r\nContent-Disposition: attachment; filename="n.txt"\r\n'
+      + 'Content-Transfer-Encoding: base64\r\n\r\n' + Buffer.from('meeting notes\n').toString('base64') + '\r\n--BB--\r\n'),
+  ]);
+  const alone = await analyse('m.eml', eml);
+  const root = await analyse('vk.zip', Z.zip([['m.eml', eml]]));
+  const m = files(root).find(k => k.name === 'm.eml');
+  assert.ok(m.indicators.length >= 300, 'rated links: ' + m.indicators.length);
+  assert.equal(m.truncated.detail, undefined);
+  for (const k of ['severity', 'verdict', 'reason', 'analysis', 'truncated']) {
+    assert.equal(JSON.stringify(m[k]), JSON.stringify(alone[k]).split('/m.eml/').join('/vk.zip/m.eml/'), k);
+  }
+  assert.equal(m.detections.length, alone.detections.length);
+  assert.equal(m.indicators.length, alone.indicators.length);
+});
+

@@ -139,12 +139,10 @@ test('a 7z file list of millions of one-byte LZMA2 chunks costs its bytes: the Z
 
 test('containers waiting for their files keep their bytes, not what parsing them built: the file beside sixteen of 60,000 files each is analysed within 512 MB', { timeout: 240000 }, async () => {
   // The contents scan goes level by level, so the sixteen ZIPs are all
-  // analysed before any file inside them, and wait for their turn. Each
-  // parses to some 30 MB; kept whole they took the analysis past 512 MB.
-  // Each keeps its 5 MB of bytes and what its report node and verdict
-  // need; its listing (60,000 parsed entries, past the 8 MiB one waiting
-  // listing may hold) is made again by its lister when its files' turn
-  // comes.
+  // analysed before any file inside them. Each parses to some 30 MB; kept
+  // whole while they waited they took the analysis past 512 MB. Each now
+  // reads its files in its turn, as copies within the scan's files and
+  // bytes, and lets its listing, findings and bytes go.
   const L = require(BUNDLE);
   const Z = require('../helpers/zip-damage.js');
   const many = Z.zip(Array.from({ length: 60000 }, (_, i) => [i.toString(36), 'x', { store: true }]));
@@ -167,31 +165,68 @@ test('containers waiting for their files keep their bytes, not what parsing them
   }
 });
 
-test('waiting containers keep small listings: 250 ZIPs of 200 files each wait with theirs, within 512 MB', { timeout: 240000 }, async () => {
-  // A listing of 200 entries is within what is never let go (64 MiB of
-  // listings / 300 files): the 250 listings are kept while their ZIPs
-  // wait, about 50 MB, with each ZIP's report node and verdict.
-  const L = require(BUNDLE);
-  const Z = require('../helpers/zip-damage.js');
-  const vbs = fs.readFileSync(path.join(REPO, 'examples', 'windows-scripts', 'example.vbs'));
-  const small = (i) => Z.zip(Array.from({ length: 200 }, (_, j) => ['n' + i + '-' + j + '.txt', 'note ' + j + '\n', { store: true }]));
-  const file = path.join(tmp, 'many-small.zip');
-  fs.writeFileSync(file, Z.zip(Array.from({ length: 250 }, (_, i) => ['z' + i + '.zip', small(i), { store: true }]).concat([['payload.vbs', vbs]])));
-  assert.ok(fs.statSync(file).size < 8 * MB);
-  const roots = L.LoupeFiles.makeRoots([tmp]);
-  const an = L.LoupeAnalyser.create({ memoryMb: 512, timeoutMs: 200000 });
-  try {
-    const { entry } = await an.open(L.LoupeFiles.locate(roots, file), { roots });
-    const root = entry.report.root;
-    assert.equal(root.severity, 'critical');
-    const kids = root.children.filter(c => c.kind === 'file');
-    assert.equal(kids.find(c => c.name === 'payload.vbs').severity, 'critical');
-    // The first ZIP's files were reached before the scan's 300 files ran
-    // out; the others say how many of theirs were not.
-    const z0 = kids.find(c => c.name === 'z0.zip');
-    assert.equal(z0.scan.analysed + z0.scan.skipped, 200);
-    assert.ok(z0.scan.analysed > 0);
-  } finally {
-    await an.close();
-  }
-});
+// A packed Python program (PyInstaller's shape, inert: an empty script and a
+// module) whose compressed archive of modules (PYZ) inflates to `mb` MiB:
+// its reader keeps the inflated archive while its listing lives.
+function packedPython(mb) {
+  const Y = require('../helpers/python-builder.js');
+  const P = require('../helpers/pe-builder.js');
+  const mod = Buffer.from(Y.marshal(Y.code({ names: ['os'] }), 'py311'));
+  const main = { name: 'main', type: 's', data: Y.marshal(Y.code({ names: ['app'] })), compress: true };
+  const pyz = Buffer.from(Y.pyz([{ name: 'app', kind: 0, data: mod }, { name: 'pad', kind: 2, raw: new Uint8Array(mb * MB) }], { magic: 3531 }));
+  return Buffer.from(P.pe({ overlay: Buffer.from(Y.carchive([main, { name: 'PYZ-00.pyz', type: 'z', data: pyz, compress: true }], { pyver: 312, lib: 'python312.dll' })) }).bytes);
+}
+
+// A compiled AutoIt script (.a3x, inert: lines of numbers) a few KB long
+// that decompiles to about `mb` MiB of text: its reader keeps the text
+// while its listing lives.
+function compiledAutoIt(mb) {
+  const { loadModules } = require('../helpers/load-bundle.js');
+  const A = loadModules(['src/constants.js', 'src/util/bytes.js', 'src/inner-files.js', 'src/renderers/autoit-script.js'],
+    { expose: ['AutoItScript'] }).AutoItScript;
+  const B = require('../helpers/autoit-builder.js')(A);
+  const num = (v) => { const b = new Uint8Array(5); b[0] = 0x05; new DataView(b.buffer).setInt32(1, v, true); return b; };
+  const parts = [];
+  for (let i = 0; i < 200; i++) { parts.push(num(-2147483648)); parts.push(Uint8Array.of(0x40)); }
+  parts.push(Uint8Array.of(0x7F));
+  const unit = B.concat(parts);
+  const prefix = B.concat([B.u32(0xFFFFFFFF), unit]);
+  const tokens = Math.floor(mb * MB / 2.1);
+  const n = Math.floor((tokens - prefix.length) / unit.length) * unit.length;
+  const stored = B.fill('EA06', prefix, n, { dist: unit.length });
+  return Buffer.from(B.script('EA06', [B.entry('EA06', { stored, data: new Uint8Array(1), size: prefix.length + n })]));
+}
+
+// Ten programs keep 480 MiB of archives at once; sixteen scripts 256 MiB
+// of text, past what the scan reads (192 MiB), so only what it read waits.
+for (const [what, name, make, count, mb, memoryMb] of [
+  ['packed Python programs whose module archives inflate to 48 MiB each', 'programs.zip', packedPython, 10, 48, 512],
+  ['compiled AutoIt scripts that decompile to 16 MiB of text each', 'scripts.zip', compiledAutoIt, 16, 16, 512],
+]) {
+  test('a ZIP of ' + count + ' ' + what + ': each reader\'s state is let go after its turn, within ' + memoryMb + ' MB', { timeout: 240000 }, async () => {
+    // Level by level, every program is analysed before any file inside
+    // one. A program waiting for its files once kept its reader, and so
+    // all its decoded state at once, past the bound; now it reads its
+    // files in its turn and lets its reader go.
+    const L = require(BUNDLE);
+    const Z = require('../helpers/zip-damage.js');
+    const one = make(mb);
+    const file = path.join(tmp, name);
+    fs.writeFileSync(file, Z.zip(Array.from({ length: count }, (_, i) => [(name === 'programs.zip' ? 'app' + i + '.exe' : 's' + i + '.a3x'), one])));
+    assert.ok(fs.statSync(file).size < 4 * MB);
+    const roots = L.LoupeFiles.makeRoots([tmp]);
+    const an = L.LoupeAnalyser.create({ memoryMb, timeoutMs: 200000 });
+    try {
+      const { entry } = await an.open(L.LoupeFiles.locate(roots, file), { roots });
+      const kids = entry.report.root.children.filter(c => c.kind === 'file');
+      assert.equal(kids.length, count);
+      assert.ok(kids.every(c => c.analysis.status !== 'skipped'), 'every program is analysed');
+      // Each one's files were read in its turn and analysed, as far as the
+      // scan's bytes allow; past them, its node says so.
+      assert.ok(kids.every(c => c.scan && (c.scan.analysed > 0 || c.scan.limit === 'bytes')), JSON.stringify(kids.map(c => c.scan)));
+      assert.ok(kids.filter(c => c.scan.analysed > 0).length >= Math.min(count, Math.floor(192 / mb) - 1));
+    } finally {
+      await an.close();
+    }
+  });
+}

@@ -1,19 +1,22 @@
 'use strict';
 // inner-scan-order.test.js — the order in which the contents scan analyses
 // the files inside a file (src/app/app-inner-scan.js, "Order: level by
-// level"), and how a container waits for its files: its own files first,
-// then the files of the containers among them, level by level, under what
-// is left of the scan's limits; code first where the lister marks it, the
-// list's own order kept in the items; the ZIP members that declare more than
-// the per-file cap last of their level; each file analysed once; a waiting
-// container's listing kept within its budget or made again by its lister
-// alone, budgets charged once; what reading its files writes on it reaching
-// its verdict and its report node; a stopped scan resumed from what it held.
+// level"), and how a container's files wait: its own files first, then the
+// files of the containers among them, level by level, under what is left
+// of the scan's limits; code first where the lister marks it, the list's own
+// order kept in the items; the ZIP members that declare more than the
+// per-file cap last of their container; each file analysed once and each
+// member read once, in its container's turn, into a copy the scan owns;
+// the copies within the scan's files and bytes, the opened file's own files
+// taking room from them; what reading a member writes on its container
+// reaching its verdict and its node; a container finished from what it
+// kept as from its whole findings; a stopped scan resumed from what waits.
 //
 // Files here are JSON specs the test's lister reads back: a name, a tier,
 // and the files it holds. The analysis and the lister are the test's; the
 // scan, the verdict and the report are Loupe's. Readers that keep state
-// (the cabinet, ZIP rows) are run for real in inner-scan-readers.test.js.
+// (the cabinet, ZIP rows, packed programs) are run for real in
+// inner-scan-readers.test.js and node-memory-bound.test.js.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -27,9 +30,9 @@ const ctx = loadModules(
     expose: ['App', 'InnerScan', 'InnerFiles', 'ArchiveBudget', 'CodecBudget', 'PARSER_LIMITS', 'Verdict', 'LoupeReport', 'analysisIncomplete', 'escalateRisk'],
   },
 );
-const { App, InnerScan, InnerFiles, ArchiveBudget, CodecBudget, LoupeReport } = ctx;
-// The report node's hash, from WebCrypto: not this test's subject.
-ctx._hashHex = () => '';
+const { App, InnerScan, InnerFiles, LoupeReport, Verdict } = ctx;
+// The report node's hash, from WebCrypto as in the page.
+ctx._hashHex = (buf) => Buffer.from(buf).toString('hex');
 // The scan waits out a file that is loading (`#loading`): none here. A
 // chip is a few fields.
 ctx.document = {
@@ -39,36 +42,58 @@ ctx.document = {
 };
 
 const enc = (spec) => new TextEncoder().encode(JSON.stringify(spec));
+// A link row's text: 1,200 of them are some 300 KB of rated rows.
+const link = (i) => 'http://l' + i + '.example/' + 'p'.repeat(240);
 let uid = 0;
 // A file: { name, tier?, files?: [spec…], over?: true (declares more than
 // the per-file cap), rank?: n, say?: text (reading it writes that, at
-// medium, on its container), held?: n (its container keeps n bytes of it
-// decoded) }.
+// medium, on its container), pattern?: text (reading it writes that row on
+// its container, once a reader), raise?: tier (reading it raises its
+// container's tier), rows?: n (its analysis leaves n medium link rows),
+// view?: true (its reader gives a view into a larger buffer), scratch?:
+// true (its reader gives one buffer it reuses for every member), keeps?: n
+// (its reader keeps n bytes of it decoded, as an e-mail's or a PDF's
+// attachments: `entry.held`, which nothing here reads) }.
 const file = (name, extra) => Object.assign({ name, id: ++uid }, extra || {});
 // `as`: the file's bytes are those of another spec (the same bytes twice).
 const named = new Map();
+let scratch = null;
 const entryOf = (spec, log, container, said) => {
   const e = InnerFiles.entry(spec.name, 0, (clock) => {
     if (log) log.push('read ' + spec.name + (clock ? ' (clock)' : ''));
     if (spec.say && container) ctx.analysisIncomplete(container, spec.say, 'read', 'medium');
     // A row its reader writes once (a cabinet's reader keeps that it said
-    // it): a new listing has a new reader.
+    // it).
     if (spec.pattern && container && said && !said.has(spec.pattern)) {
       said.add(spec.pattern);
       container.externalRefs.push({ type: 'Pattern', url: spec.pattern, severity: 'medium' });
     }
     if (spec.raise && container) ctx.escalateRisk(container, spec.raise, 'raised by reading ' + spec.name);
-    return enc(spec.as ? named.get(spec.as) : spec);
+    const bytes = enc(spec.as ? named.get(spec.as) : spec);
+    if (spec.view) {
+      const big = new Uint8Array(bytes.length + 4096);
+      big.set(bytes, 2048);
+      return big.subarray(2048, 2048 + bytes.length);
+    }
+    if (spec.scratch) {
+      // The reader's own buffer, written over by its next read.
+      if (!scratch || scratch.length < bytes.length) scratch = new Uint8Array(4096);
+      scratch.fill(0x20);
+      scratch.set(bytes);
+      return scratch.subarray(0, bytes.length);
+    }
+    return bytes;
   });
   if (spec.over) e.overCap = true;
   if (Number.isFinite(spec.rank)) e.rank = spec.rank;
-  if (spec.held) e.held = spec.held;
+  if (spec.keeps) e.held = spec.keeps;
   return e;
 };
 
 // An App whose lister reads a member's spec: `analysed` counts each file's
-// analyses by name, `listed` the listings (an analysis lists, and so does
-// listing a container again); `log` the first analysis of each, in order.
+// analyses by name, `listed` its listings, `reads` the reads of each
+// member, `events` the listings and reads in the order they happen; `log`
+// the first analysis of each, in order.
 function harness(opts) {
   const o = opts || {};
   const a = Object.create(App.prototype);
@@ -80,20 +105,25 @@ function harness(opts) {
   a.gates = 0;
   a._innerScanAlive = () => !(++a.gates > o.aliveFor);
   a.log = [];
+  a.events = [];
   a.analysed = new Map();
   a.listed = new Map();
+  a.reads = new Map();
   const seen = new WeakSet();
+  const reads = { push: (s) => { a.events.push(s); const n = s.replace(/^read | \(clock\)$/g, ''); a.reads.set(n, (a.reads.get(n) || 0) + 1); if (o.reads) o.reads.push(s); } };
   // The registry and the dispatch handler: what lists a container.
   a._innerRoute = async (scan, f, buffer) => {
     const spec = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer)));
     a.listed.set(spec.name, (a.listed.get(spec.name) || 0) + 1);
+    a.events.push('list ' + spec.name);
     // What a listing charges: ten archive rows and 1,000 decoded bytes.
     if (scan.budget) scan.budget.consume(10, 0);
     if (scan.decodeBudget) scan.decodeBudget.charge(1000);
     const findings = { risk: spec.tier || 'low', externalRefs: [], interestingStrings: [], metadata: {} };
     if (spec.tier) findings.externalRefs.push({ type: 'Pattern', url: spec.name + ' is ' + spec.tier, severity: spec.tier });
+    for (let i = 0; i < (spec.rows || 0); i++) findings.interestingStrings.push({ type: 'URL', url: link(i), severity: 'medium', note: 'Link' });
     const said = new Set();
-    if (spec.files) findings._innerFiles = spec.files.map(s => entryOf(s, o.reads, findings, said));
+    if (spec.files) findings._innerFiles = spec.files.map(s => entryOf(s, reads, findings, said));
     if (o.onList) o.onList(spec, scan);
     return { ctx: { findings }, result: { dispatchId: 'x' } };
   };
@@ -110,8 +140,11 @@ function harness(opts) {
 }
 
 const now = () => ((typeof ctx.performance !== 'undefined') ? ctx.performance.now() : Date.now());
+// A run of the scan, as `_innerScanStart` makes one: the budgets are the
+// scan's state's, so a resumed run goes on with them.
 function newScan(f) {
-  return { findings: f, stopped: false, t0: now(), chain: [], budget: new ArchiveBudget(), decodeBudget: new CodecBudget() };
+  const b = InnerScan.budgetsOf ? InnerScan.budgetsOf(f.inner) : { archive: new ctx.ArchiveBudget(), decode: new ctx.CodecBudget() };
+  return { findings: f, stopped: false, t0: now(), chain: [], budget: b.archive, decodeBudget: b.decode };
 }
 function rootOf(root) {
   const f = { _innerFiles: root.map(s => entryOf(s)), externalRefs: [] };
@@ -126,15 +159,10 @@ async function scanOf(app, root, limits) {
   try { await app._innerScanRun(scan); } finally { InnerScan.limits = saved; }
   return { f, scan };
 }
-async function withListBytes(n, fn) {
-  const saved = InnerScan.LIST_BYTES;
-  InnerScan.LIST_BYTES = n;
-  try { return await fn(); } finally { InnerScan.LIST_BYTES = saved; }
-}
 
 // Arrays and objects made in the modules' realm, compared as this one's.
 const items = (state) => Array.from(state.items, it => it.path + ':' + (it.status === 'done' ? it.tier : it.why));
-const once = (app) => [...app.analysed.values()].every(n => n === 1);
+const once = (m) => [...m.values()].every(n => n === 1);
 // What a scan's result reads as: rows and report nodes.
 const result = (f) => JSON.stringify(LoupeReport.build({ findings: f, name: 'root', format: { id: 'zip' } }).root);
 
@@ -157,6 +185,8 @@ test('the files beside a container are analysed before the files in it', async (
   assert.equal(A.incomplete, 1);
   assert.match(A.reason, /2 files inside were not analysed \(the contents scan stops after 3 files\)/);
   assert.deepEqual({ ...A.report.scan }, { state: 'done', why: null, total: 3, analysed: 1, skipped: 2, limit: 'files' });
+  // What the scan counts is what it analysed; nothing waits.
+  assert.deepEqual({ files: f.inner.spent.files, waiting: InnerScan.waitOf(f.inner).list.length }, { files: 3, waiting: 0 });
 });
 
 test('level by level: siblings, then their files container by container, then the next level', async () => {
@@ -170,7 +200,7 @@ test('level by level: siblings, then their files container by container, then th
   app._innerPublish = (scan, item) => { if (item) seen.push(item.path + (item.waiting ? ' waiting ' + item.waiting : ' ' + item.tier)); };
   const { f } = await scanOf(app, root);
   assert.deepEqual(app.log, ['A', 'C', 'd', 'a1', 'B', 'c1', 'b1']);
-  assert.ok(once(app));
+  assert.ok(once(app.analysed));
   // A row is published as soon as its file is analysed, waiting for its
   // files if it has some, and again once they are done.
   assert.deepEqual(seen, ['A waiting 2', 'C waiting 1', 'd low', 'C medium', 'A critical']);
@@ -213,7 +243,7 @@ test('the listers that order their own list keep it: code first changes what is 
   assert.deepEqual(Array.from(list, e => e.path + ':' + e.rank), ['guide.pdf:0', 'setup.inf:0', 'background.js:0', 'icon.png:2', 'notes.txt:1']);
 });
 
-test('members that declare more than the per-file cap come last of their level, under one clock, and keep their place', async () => {
+test('members that declare more than the per-file cap are read last of their container, under one clock, and keep their place', async () => {
   const reads = [];
   const app = harness({ reads });
   const root = [
@@ -221,8 +251,8 @@ test('members that declare more than the per-file cap come last of their level, 
     file('B', { files: [file('b1')] }),
   ];
   const { f } = await scanOf(app, root);
-  assert.deepEqual(app.log, ['A', 'B', 'a1', 'a2', 'b1', 'big']);
-  assert.deepEqual(reads, ['read a1', 'read a2', 'read b1', 'read big (clock)']);
+  assert.deepEqual(app.log, ['A', 'B', 'a1', 'a2', 'big', 'b1']);
+  assert.deepEqual(reads, ['read a1', 'read a2', 'read big (clock)', 'read b1']);
   assert.ok(f.inner.spent.overCapMs >= 1);
   // Read last, listed where its container lists it.
   assert.deepEqual(Array.from(f.inner.items[0].report.children, c => c.name), ['big', 'a1', 'a2']);
@@ -237,108 +267,88 @@ test('members that declare more than the per-file cap come last of their level, 
   assert.deepEqual(Array.from(g.inner.items[0].report.children, c => c.name + ':' + c.status + '/' + c.why), ['huge:skipped/size', 'c1:analysed/null']);
 });
 
-test('each file is analysed once; a listing let go is made again by its lister alone, budgets charged once', async () => {
-  const root = () => [
-    file('A', { files: [file('a1', { tier: 'medium' })] }),
-    file('B', { files: [file('b1', { tier: 'high' }), file('B2', { files: [file('b2')] })] }),
-    file('C', { files: [file('c1')] }),
-  ];
-  const runs = {};
-  for (const [k, bytes] of [['kept', 64 * 1024 * 1024], ['none', 1]]) {
-    uid = 0;
-    const app = harness();
-    runs[k] = await withListBytes(bytes, async () => Object.assign({ app }, await scanOf(app, root())));
-  }
-  const { kept, none } = runs;
-  // Every file analysed once, however its container waited.
-  for (const r of [kept, none]) assert.deepEqual(Object.fromEntries(r.app.analysed), { A: 1, B: 1, C: 1, a1: 1, b1: 1, B2: 1, c1: 1, b2: 1 });
-  // Kept: listed once each. Let go: each container listed again by its
-  // lister when its files' turn came.
-  assert.deepEqual(Object.fromEntries(kept.app.listed), Object.fromEntries(kept.app.analysed));
-  assert.deepEqual(Object.fromEntries(none.app.listed), { A: 2, B: 2, C: 2, a1: 1, b1: 1, B2: 2, c1: 1, b2: 1 });
-  // The same rows and the same report either way.
-  assert.equal(result(none.f), result(kept.f));
-  // A second listing is not charged: the budgets read as for one each.
-  for (const r of [kept, none]) {
-    assert.equal(r.scan.budget.entries, 80);
-    assert.equal(r.scan.decodeBudget.used, 8000);
-  }
-  // Holds and listings are let go once their containers are done.
-  for (const r of [kept, none]) {
-    for (const it of r.f.inner.items) assert.equal(InnerScan.HOLDS.has(it), false);
-    assert.equal(r.f.inner._lists.used, 0);
-    assert.equal(r.f.inner._lists.held.length, 0);
-  }
-});
-
-test('a listing is listed again under the budgets its first listing read under', async () => {
-  // The lister lists what the archive budget lets it: a second listing
-  // that found the budget spent by the files read since would list less.
+test('every read happens in its container\'s turn: each container listed once, each member read once', async () => {
   const app = harness();
-  const route = app._innerRoute;
-  const at = new Map();
-  app._innerRoute = async (scan, f, buffer) => {
-    const spec = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer)));
-    const r = await route(scan, f, buffer);
-    if (spec.name === 'A') {
-      const seen = scan.budget.entries;
-      if (!at.has('A')) at.set('A', seen);
-      else assert.equal(seen, at.get('A'), 'listed again under the budget it was first listed under');
-    }
-    return r;
-  };
-  await withListBytes(1, () => scanOf(app, [file('A', { files: [file('a1'), file('a2')] }), file('b'), file('c')]));
-  assert.equal(app.listed.get('A'), 2);
+  const root = [
+    file('A', { files: [file('a1', { keeps: 40 * 1024 * 1024 }), file('A2', { files: [file('x', { tier: 'high' })] })] }),
+    file('b'),
+  ];
+  const { f, scan } = await scanOf(app, root);
+  // A's files are read right after A is analysed, before b; A2's right
+  // after A2 is analysed. Nothing is listed or read twice.
+  assert.deepEqual(app.events, ['list A', 'read a1', 'read A2', 'list b', 'list a1', 'list A2', 'read x', 'list x']);
+  assert.ok(once(app.listed) && once(app.reads) && once(app.analysed));
+  assert.equal(f.inner.items[0].tier, 'high');
+  // The budgets are charged for one listing of each.
+  assert.equal(scan.budget.entries, 50);
+  assert.equal(scan.decodeBudget.used, 5000);
 });
 
-test('waiting listings are kept within their budget, the largest let go first', async () => {
-  // Ten small containers and one that keeps 40 KiB of its file decoded,
-  // within a budget of 32 KiB: the large one goes, the small ones stay.
-  const small = Array.from({ length: 10 }, (_, i) => file('S' + i, { files: [file('s' + i)] }));
-  const big = file('BIG', { files: [file('x', { held: 40 * 1024 })] });
-  let most = 0;
-  const app = harness({
-    onList: (spec, scan) => { const l = scan.findings.inner._lists; if (l) most = Math.max(most, l.used); },
-  });
-  const { f } = await withListBytes(32 * 1024, () => scanOf(app, [big].concat(small)));
-  assert.ok(once(app));
-  assert.equal(app.listed.get('BIG'), 2);
-  for (let i = 0; i < 10; i++) assert.equal(app.listed.get('S' + i), 1, 'S' + i + ' kept its listing');
-  assert.ok(most <= 32 * 1024, 'listings held: ' + most);
-  assert.equal(f.inner.items.length, 11);
-  // A listing of LIST_BYTES / INNER_MAX_FILES or less is never let go,
-  // however many more containers wait beside it.
-  assert.ok(InnerScan.LIST_BYTES / ctx.PARSER_LIMITS.INNER_MAX_FILES >= 200 * InnerScan.LIST_ENTRY_BYTES);
-});
-
-test('what reading a member writes on its container reaches its row and its node, kept or listed again', async () => {
+test('what reading a member writes on its container reaches its row and its node', async () => {
   // B's member n.txt says, when read, that it does not unpack to its
   // declared size (as a ZIP's reader does): medium, on B.
   const root = () => [
     file('A', { files: [file('A2', { files: [file('x')] })] }),
     file('B', { files: [file('B2', { files: [file('y')] }), file('n.txt', { say: 'a file in B does not unpack to its size' })] }),
   ];
-  for (const bytes of [64 * 1024 * 1024, 1]) {
-    uid = 0;
-    const app = harness();
-    const { f } = await withListBytes(bytes, () => scanOf(app, root()));
-    const B = f.inner.items[1];
-    assert.equal(B.tier, 'medium', 'listing budget ' + bytes);
-    assert.match(B.reason, /does not unpack to its size/);
-    assert.equal(B.report.status, 'incomplete');
-    assert.ok(Array.from(B.report.detections, d => d.text).some(t => /does not unpack to its size/.test(t)));
-    assert.equal(f.inner.items[0].tier, 'low');
-    assert.ok(once(app));
-  }
+  uid = 0;
+  const app = harness();
+  const { f } = await scanOf(app, root());
+  const B = f.inner.items[1];
+  assert.equal(B.tier, 'medium');
+  assert.match(B.reason, /does not unpack to its size/);
+  assert.equal(B.report.status, 'incomplete');
+  assert.ok(Array.from(B.report.detections, d => d.text).some(t => /does not unpack to its size/.test(t)));
+  assert.equal(f.inner.items[0].tier, 'low');
+  assert.ok(once(app.analysed));
   // A reader that raises its container's tier: the verdict and the
   // node's reasons have it.
   uid = 0;
-  const app = harness();
-  const { f } = await scanOf(app, [file('C', { files: [file('C2', { files: [file('z')] }), file('t', { raise: 'medium' })] })]);
-  const C = f.inner.items[0];
+  const app2 = harness();
+  const { f: g } = await scanOf(app2, [file('C', { files: [file('C2', { files: [file('z')] }), file('t', { raise: 'medium' })] })]);
+  const C = g.inner.items[0];
   assert.equal(C.tier, 'medium');
   assert.equal(C.report.verdict.rendererTier, 'medium');
-  assert.ok(C.report.facts.some(g => g.key === 'riskReasons'));
+  assert.ok(C.report.facts.some(gr => gr.key === 'riskReasons'));
+});
+
+test('what waits is a copy the scan owns, and the hold keeps no listing, findings or reader', async () => {
+  // Stopped after the opened file's own files: A's files wait. One is a
+  // view into a larger buffer, the others come out of one buffer their
+  // reader writes over at each read.
+  uid = 0;
+  const app = harness({ aliveFor: 4 });
+  const f = rootOf([
+    file('A', { files: [file('v1', { view: true, tier: 'medium' }), file('s1', { scratch: true }), file('s2', { scratch: true, tier: 'high' })] }),
+    file('b'),
+  ]);
+  const scan1 = newScan(f);
+  await app._innerScanRun(scan1);
+  assert.equal(scan1.stopped, true);
+  const A = f.inner.items[0];
+  const h = InnerScan.HOLDS.get(A);
+  assert.deepEqual(Object.keys(h).sort(), ['chain', 'depth', 'n', 'own', 'queue', 'state', 'vpart', 'why']);
+  assert.deepEqual(Array.from(h.queue, r => r.name), ['v1', 's1', 's2']);
+  for (const r of h.queue) {
+    assert.ok(r.buffer instanceof ctx.ArrayBuffer || r.buffer instanceof ArrayBuffer);
+    assert.equal(r.buffer.byteLength, r.size, r.name + ': the member\'s bytes and no more');
+    assert.deepEqual(Object.keys(r).sort(), ['at', 'buffer', 'carried', 'digest', 'hold', 'name', 'ownData', 'path', 'scriptKind', 'size']);
+  }
+  // A is compared with its files by size and hash from now on.
+  assert.equal(typeof h.chain[h.chain.length - 1].sha256, 'string');
+  assert.equal(ArrayBuffer.isView(h.chain[h.chain.length - 1]), false);
+  // Counted while they wait, and on the scan's waiting list in order.
+  const w = InnerScan.waitOf(f.inner);
+  assert.deepEqual(Array.from(w.list, r => r.name), ['v1', 's1', 's2']);
+  assert.equal(f.inner.spent.files, 4);
+  // Resumed: each copy is the bytes its member had when read.
+  app._innerScanAlive = () => true;
+  await app._innerScanRun(newScan(f));
+  assert.deepEqual(Array.from(A.report.children, c => c.name + ':' + c.severity), ['v1:medium', 's1:low', 's2:high']);
+  assert.equal(A.tier, 'high');
+  assert.ok(once(app.reads));
+  assert.equal(w.list.length, 0);
+  assert.equal(InnerScan.HOLDS.has(A), false);
 });
 
 test('a limit spent halfway through a level: the rest of that level and the next get no row each', async () => {
@@ -363,160 +373,190 @@ test('a limit spent halfway through a level: the rest of that level and the next
   assert.deepEqual({ ...A.report.scan }, { state: 'done', why: null, total: 3, analysed: 2, skipped: 1, limit: 'files' });
   assert.deepEqual({ ...B.report.scan }, { state: 'done', why: null, total: 2, analysed: 0, skipped: 2, limit: 'files' });
   // Nothing more is analysed past the limit, and nothing is analysed twice.
-  assert.ok(once(app));
+  assert.ok(once(app.analysed));
 });
 
-test('what a container keeps for its verdict is bounded, copied, and rates it as its findings do', () => {
-  const V = ctx.Verdict;
-  const big = 'x'.repeat(64 * 1024);
-  const rows = Array.from({ length: 1000 }, (_, i) => ({ type: 'Pattern', url: 'row ' + i, severity: 'high', _encodedFinding: { decodedBytes: new Uint8Array(10) } }));
-  rows.splice(700, 0, { type: 'YARA Match', _yaraRuleName: 'Rule_X', severity: 'critical', description: 'x' });
-  const cf = {
-    risk: 'high', externalRefs: rows, interestingStrings: [{ type: 'URL', url: 'http://a.example/' + big, severity: 'high' }], metadata: {},
-    encodedContent: [{ severity: 'medium', chain: ['Base64'], decodedBytes: new Uint8Array(1 << 20) }],
-    incomplete: [{ what: 'part of it', why: 'cut', severity: 'info' }],
+test('the opened file\'s own files come first: copies read ahead of them make room, latest first', async () => {
+  // A's three files are read in its turn, while the scan has room; the
+  // files beside A come before them, so they take that room back: the
+  // scan analyses what the level order reaches, by files and by bytes.
+  for (const [limits, expect] of [
+    [{ files: 5 }, ['A', 'b', 'c', 'a1', 'a2']],
+    [{ files: 300, bytes: 0 }, null],
+  ]) {
+    uid = 0;
+    const root = [file('A', { files: [file('a1'), file('a2'), file('a3')] }), file('b'), file('c')];
+    if (limits.bytes === 0) {
+      // Room for A, b, c and one of A's files, in bytes: each file is its
+      // spec's JSON, about the same size.
+      const sizes = root.map(s => enc(s).length);
+      limits.bytes = sizes.reduce((x, y) => x + y, 0) + 1;
+    }
+    const app = harness();
+    const { f } = await scanOf(app, root, limits);
+    assert.deepEqual(app.log, expect || ['A', 'b', 'c', 'a1'], JSON.stringify(limits));
+    const A = f.inner.items[0];
+    // Read, then let go: each member read once all the same.
+    assert.ok(once(app.reads));
+    assert.equal(A.report.scan.analysed + A.report.scan.skipped, 3);
+    assert.match(A.reason, /files? inside (was|were) not analysed \(the contents scan stops after/);
+    assert.equal(f.inner.limit, limits.files === 5 ? 'files' : 'bytes');
+    assert.equal(InnerScan.waitOf(f.inner).list.length, 0);
+  }
+});
+
+test('a container with more rated rows than a verdict names: its node and verdict are exact, nothing said cut', async () => {
+  // 1,200 medium link rows, some 300 KB, on a container whose file inside
+  // is analysed at its level: the verdict counts all of them and the node
+  // has its detail (the rows it lists, as any node).
+  uid = 0;
+  const app = harness();
+  const { f } = await scanOf(app, [file('m.eml', { tier: 'medium', rows: 1200, files: [file('n.txt')] })]);
+  const M = f.inner.items[0];
+  assert.equal(M.tier, 'medium');
+  assert.equal(M.report.cut.detail, undefined);
+  assert.equal(M.report.verdict.driverCount, 1201);
+  // As the verdict over its whole findings with its file.
+  const whole = {
+    risk: 'medium', externalRefs: [{ type: 'Pattern', url: 'm.eml is medium', severity: 'medium' }],
+    interestingStrings: Array.from({ length: 1200 }, (_, i) => ({ type: 'URL', url: link(i), severity: 'medium', note: 'Link' })),
+    inner: { items: [{ path: 'n.txt', status: 'done', tier: 'low', reason: '' }] },
   };
-  const keep = InnerScan.verdictKeep(cf);
-  assert.ok(keep.ext.every(r => !('_encodedFinding' in r)));
-  assert.equal(keep.enc[0].decodedBytes, undefined);
-  const extra = { risk: cf.risk, incomplete: cf.incomplete.slice(), externalRefs: [], interestingStrings: [], riskReasons: [] };
-  const full = V.compute(cf), kept = V.compute(InnerScan.verdictFindings(keep, extra, null));
-  // Within the budget: the same verdict, drivers and count.
-  assert.equal(keep.cut, 0);
-  assert.equal(JSON.stringify(kept), JSON.stringify(full));
-  // Past it: the most severe kept, the same tier and leading drivers.
-  const saved = InnerScan.VERDICT_BYTES;
-  InnerScan.VERDICT_BYTES = 4096;
-  try {
-    const small = InnerScan.verdictKeep(cf);
-    assert.ok(small.cut > 0);
-    const v = V.compute(InnerScan.verdictFindings(small, extra, null));
-    assert.equal(v.tier, full.tier);
-    assert.deepEqual(Array.from(v.drivers.slice(0, 1), d => d.label), Array.from(full.drivers.slice(0, 1), d => d.label));
-  } finally { InnerScan.VERDICT_BYTES = saved; }
+  const v = Verdict.compute(whole);
+  assert.equal(JSON.stringify(Array.from(M.report.verdict.drivers, d => d.label)), JSON.stringify(v.drivers.map(d => d.label)));
+  assert.equal(M.report.verdict.driverCount, v.driverCount);
 });
 
 test('a container is finished from what it kept: its node and verdict are the ones its whole findings give', () => {
-  // A container's findings, its files' rows, and rows a reader wrote on it
-  // after its analysis. Captured at once from all of it (as when nothing
-  // waits), and in two steps from what the scan keeps: the same node.
+  // A container's findings, with the rows reading its files wrote on them,
+  // its files' rows, and the note of files a limit left unread. Captured
+  // at once from all of it, and in two steps as the scan does: the same.
   const kid = (path, tier, why) => (why ? { path, name: path, size: 1, status: 'skipped', why }
     : { path, name: path, size: 1, status: 'done', tier, reason: tier === 'low' ? '' : path + ' is ' + tier, reasonIsInner: false, drivers: [], format: 'x' });
-  const own = () => ({
-    risk: 'medium', metadata: { Title: 'k' },
-    externalRefs: [{ type: 'Pattern', url: 'own row', severity: 'medium' }, { type: 'YARA Match', _yaraRuleName: 'R', severity: 'medium', description: 'rule' },
-      { type: 'URL', url: 'http://x.example/', severity: 'info' }],
-    interestingStrings: [{ type: 'Domain', url: 'x.example', severity: 'medium' }, { type: 'URL', url: 'http://x.example/', severity: 'info' }],
-    riskReasons: [{ label: 'a reason', severity: 'medium', category: '', delta: 0 }],
-  });
-  const later = (f) => {
+  const own = () => {
+    const f = {
+      risk: 'medium', metadata: { Title: 'k' },
+      externalRefs: [{ type: 'Pattern', url: 'own row', severity: 'medium' }, { type: 'YARA Match', _yaraRuleName: 'R', severity: 'medium', description: 'rule' },
+        { type: 'URL', url: 'http://x.example/', severity: 'info' }],
+      interestingStrings: [{ type: 'Domain', url: 'x.example', severity: 'medium' }, { type: 'URL', url: 'http://x.example/', severity: 'info' }],
+      riskReasons: [{ label: 'a reason', severity: 'medium', category: '', delta: 0 }],
+    };
+    ctx.analysisIncomplete(f, 'own part not read', 'why', 'info');
+    // What reading its files wrote on it, in its turn.
     ctx.analysisIncomplete(f, 'a file in it does not unpack to its size', 'read', 'medium');
     f.externalRefs.push({ type: 'Pattern', url: 'a row a reader wrote', severity: 'high' });
     ctx.escalateRisk(f, 'high', 'raised by a reader');
+    return f;
   };
-  const state = () => ({ state: 'done', total: 3, limit: '', items: [kid('a', 'critical'), kid('b', 'low'), kid('c', null, 'unreadable')] });
+  const state = () => ({ state: 'done', total: 4, limit: 'files', unreached: 1, items: [kid('a', 'critical'), kid('b', 'low'), kid('c', null, 'unreadable')] });
+  const note = (f) => ctx.analysisIncomplete(f, 'a file inside was not analysed', 'the contents scan stops after 300 files', 'info');
   // At once: everything on the findings.
   const whole = own();
-  ctx.analysisIncomplete(whole, 'own part not read', 'why', 'info');
-  later(whole);
+  note(whole);
   whole.inner = state();
   const ref = LoupeReport.capture({ findings: whole, name: 'k.zip', path: 'k.zip', format: { id: 'zip' }, size: 9 });
-  // In two steps, as the scan does.
+  // In two steps, as the scan does: the part and the node's own part, the
+  // findings let go, then its files and the note.
   const cf = own();
-  ctx.analysisIncomplete(cf, 'own part not read', 'why', 'info');
   const o = LoupeReport.captureOwn({ findings: cf, name: 'k.zip', path: 'k.zip', format: { id: 'zip' }, size: 9 });
-  const keep = InnerScan.verdictKeep(cf);
-  const extra = { risk: cf.risk, incomplete: cf.incomplete.slice(), externalRefs: [], interestingStrings: [], riskReasons: [] };
-  const h = { extra, sink: InnerScan.sink(cf, extra) };
-  later(cf);
-  InnerScan.drain(h);
-  const vf = InnerScan.verdictFindings(keep, extra, state());
-  const d = LoupeReport.captureFinish(o, { findings: vf, members: LoupeReport.memberList(vf, {}, true), listed: 3,
-    extra: { externalRefs: extra.externalRefs, interestingStrings: extra.interestingStrings, riskReasons: extra.riskReasons } });
+  const p = JSON.parse(JSON.stringify(Verdict.part(cf)));
+  const x = { risk: 'low', incomplete: [], externalRefs: [], interestingStrings: [] };
+  note(x);
+  const st = state();
+  const v = Verdict.finish(p, st.items, x.incomplete);
+  const vf = { inner: st };
+  const d = LoupeReport.captureFinish(o, { findings: vf, verdict: v, members: LoupeReport.memberList(vf, {}, true), listed: 4,
+    extra: { externalRefs: x.externalRefs, interestingStrings: x.interestingStrings } });
   assert.equal(JSON.stringify(d), JSON.stringify(ref));
-  assert.equal(JSON.stringify(ctx.Verdict.compute(vf)), JSON.stringify(ctx.Verdict.compute(whole)));
+  assert.equal(JSON.stringify(v), JSON.stringify(Verdict.compute(whole)));
   assert.equal(d.severity, 'critical');
   assert.equal(d.status, 'incomplete');
-  // The emptied findings keep only what a reader writes on.
-  assert.deepEqual(Object.keys(cf).sort(), ['externalRefs', 'incomplete', 'interestingStrings', 'risk', 'riskReasons']);
+  assert.equal(d.cut.detail, undefined);
 });
 
-test('a stopped scan resumes where it was: no file analysed twice, the same result', async () => {
+test('a stopped scan resumes where it was, between two files or while a container\'s files are read: the same result', async () => {
   const tree = () => [
     file('A', { files: [file('a1'), file('B', { files: [file('b1', { tier: 'high' }), file('b2', { say: 'b2 said' })] })] }),
     file('C', { files: [file('c1', { pattern: 'c1 trailing' }), file('c2', { over: true })] }),
     file('d', { tier: 'medium' }),
   ];
-  for (const bytes of [64 * 1024 * 1024, 1]) {
+  for (const limits of [null, { files: 6 }]) {
     uid = 0;
     const whole = harness();
-    const ref = await withListBytes(bytes, () => scanOf(whole, tree()));
+    const ref = await scanOf(whole, tree(), limits);
     assert.ok(whole.gates > 8);
-    // Stopped between any two files, at any level.
+    // Stopped at every gate: between two files, at any level, and between
+    // two reads of a container's turn.
     for (let stopAt = 1; stopAt < whole.gates; stopAt++) {
       uid = 0;
       const app = harness({ aliveFor: stopAt });
       const f = rootOf(tree());
-      await withListBytes(bytes, async () => {
+      const saved = InnerScan.limits;
+      if (limits) InnerScan.limits = () => Object.assign(saved(), limits);
+      try {
         const scan1 = newScan(f);
         await app._innerScanRun(scan1);
         assert.equal(scan1.stopped, true, 'stopped at ' + stopAt);
         app._innerScanAlive = () => true;
-        const scan2 = newScan(f);
-        await app._innerScanRun(scan2);
-        // The resumed scan's budgets are charged for what it did, and a
-        // listing made again charges neither.
-        assert.ok(scan1.budget.entries + scan2.budget.entries <= ref.scan.budget.entries, 'budgets at ' + stopAt);
-      });
+        await app._innerScanRun(newScan(f));
+      } finally { InnerScan.limits = saved; }
+      const at = 'stopped at ' + stopAt + (limits ? ' with ' + JSON.stringify(limits) : '');
       assert.equal(f.inner.state, 'done');
-      assert.equal(result(f), result(ref.f), 'stopped at ' + stopAt + ', listing budget ' + bytes);
+      assert.equal(result(f), result(ref.f), at);
+      // The budgets and the counts read as for one undisturbed run.
+      assert.deepEqual([f.inner.spent.files, f.inner.spent.bytes, InnerScan.budgetsOf(f.inner).archive.entries, InnerScan.budgetsOf(f.inner).decode.used],
+        [ref.f.inner.spent.files, ref.f.inner.spent.bytes, ref.scan.budget.entries, ref.scan.decodeBudget.used], at);
       // A row a reader writes once is there once, whatever was read again.
       const C = f.inner.items.find(it => it.path === 'C');
-      assert.equal(Array.from(C.report.detections).filter(d => d.text === 'c1 trailing').length, 1, 'stopped at ' + stopAt);
-      assert.ok(once(app), 'analysed once, stopped at ' + stopAt + ': ' + JSON.stringify(Object.fromEntries(app.analysed)));
+      assert.equal(Array.from(C.report.detections).filter(dd => dd.text === 'c1 trailing').length, 1, at);
+      // Analysed again: at most the file whose turn the stop cut short.
+      const twice = [...app.analysed].filter(([, n]) => n > 1);
+      assert.ok(twice.length <= 1 && twice.every(([, n]) => n === 2), at + ': ' + JSON.stringify(twice));
+      assert.equal(InnerScan.waitOf(f.inner).list.length, 0, at);
     }
   }
 });
 
 test('a scan stopped while a file is analysed resumes with that file: a row its reader wrote is there once', async () => {
   // Stopped in the middle of c1's analysis, after its reader wrote a row on
-  // C (as a page that moves to another file stops it): c1 is read again on
-  // resume, by a new listing of C whose reader writes the row again.
+  // C in C's turn: c1 waits as a copy and is analysed on resume; C is not
+  // read again.
   const tree = () => [file('C', { files: [file('c1', { pattern: 'c1 trailing' }), file('C2', { files: [file('c2')] })] }), file('d')];
   uid = 0;
-  const ref = await withListBytes(1, () => scanOf(harness(), tree()));
+  const ref = await scanOf(harness(), tree());
   uid = 0;
   let n = 0;
   let scan1 = null;
   const app = harness({ onAnalyse: (spec) => { if (spec.name === 'c1' && ++n === 1) scan1.stopped = true; } });
   const f = rootOf(tree());
-  await withListBytes(1, async () => {
-    scan1 = newScan(f);
-    await app._innerScanRun(scan1);
-    assert.equal(scan1.stopped, true);
-    await app._innerScanRun(newScan(f));
-  });
+  scan1 = newScan(f);
+  await app._innerScanRun(scan1);
+  assert.equal(scan1.stopped, true);
+  await app._innerScanRun(newScan(f));
   assert.equal(f.inner.state, 'done');
   assert.equal(app.analysed.get('c1'), 2, 'c1 analysed again: its first analysis was cut short');
+  assert.equal(app.analysed.get('C'), 1);
+  assert.ok(once(app.reads));
   assert.equal(result(f), result(ref.f));
   const C = f.inner.items[0];
   assert.equal(Array.from(C.report.detections).filter(d => d.text === 'c1 trailing').length, 1);
 });
 
-test('the scan\'s time is each file\'s analysis once: a slow container is not analysed again for its files', async () => {
+test('the scan\'s time is each file\'s analysis and each read once: a slow container does not hold up the files beside it', async () => {
   // 22 containers that take 1.6 s of the test's clock to analyse, each
   // holding a container of a note; the last note is the payload. The
-  // scan's 90 s are enough for all of them once (35 s), not three times.
+  // scan's 90 s are enough for all of them once (35 s); reading a
+  // container's files in its turn costs their reads, once.
   let clock = 0;
   ctx.performance = { now: () => clock };
   try {
     const app = harness({ onAnalyse: (spec) => { clock += spec.slow ? 1600 : 1; } });
     const root = Array.from({ length: 22 }, (_, i) => file('m' + i + '.eml', {
-      slow: true, files: [file('z' + i + '.zip', { files: [file('n' + i + '.txt', i === 21 ? { tier: 'critical' } : {})] })],
+      slow: true, files: [file('z' + i + '.zip', { keeps: 40 * 1024 * 1024, files: [file('n' + i + '.txt', i === 21 ? { tier: 'critical' } : {})] })],
     }));
-    const { f } = await withListBytes(1, () => scanOf(app, root));
+    const { f } = await scanOf(app, root);
     assert.equal(f.inner.limit, '');
-    assert.ok(once(app));
+    assert.ok(once(app.analysed) && once(app.reads) && once(app.listed));
     assert.ok(clock < 22 * 1600 + 1000, 'took ' + clock + ' ms of the clock');
     assert.equal(f.inner.items[21].tier, 'critical');
   } finally { delete ctx.performance; }
@@ -539,21 +579,26 @@ test('a container listed thousands of times: one analysis each up to the limit, 
     assert.equal(it.report.scan.skipped, 1000);
   }
   assert.equal(nested, 0);
-  // Their listings, 1,000 entries each, were kept within the budget.
-  assert.ok(f.inner._lists.used <= InnerScan.LIST_BYTES);
+  // What the first container read in its turn was let go for the files
+  // beside it, which come first.
+  assert.equal(InnerScan.waitOf(f.inner).list.length, 0);
+  assert.equal(f.inner.spent.files, 300);
   assert.ok(Date.now() - t < 20000, 'took ' + (Date.now() - t) + ' ms');
 });
 
 test('the same bytes at several levels: siblings are analysed, a copy of a container above is not', async () => {
   const app = harness();
   named.set('leaf', file('same.txt'));
-  named.set('A', file('A', { files: [{ name: 'in-A.txt', as: 'leaf' }, { name: 'A-again', as: 'A' }] }));
+  named.set('A', file('A', { files: [{ name: 'in-A.txt', as: 'leaf' }, { name: 'A-again', as: 'A' }, { name: 'B', files: [{ name: 'A-deeper', as: 'A' }] }] }));
   const { f } = await scanOf(app, [{ name: 'one.txt', as: 'leaf' }, { name: 'A', as: 'A' }, { name: 'two.txt', as: 'leaf' }]);
   assert.deepEqual(items(f.inner), ['one.txt:low', 'A:low', 'two.txt:low']);
   // Inside A, the leaf's bytes again are analysed; A's own bytes are not
-  // followed (the self-copy rule), at any level.
-  assert.deepEqual(app.log, ['same.txt', 'A', 'same.txt', 'same.txt']);
+  // followed (the self-copy rule), at any level: inside B, by A's size and
+  // hash, its bytes let go by then.
+  assert.deepEqual(app.log, ['same.txt', 'A', 'same.txt', 'same.txt', 'B']);
   assert.equal(f.inner.items[1].inner.skipped, 1);
+  const B = f.inner.items[1].report.children.find(c => c.name === 'B');
+  assert.deepEqual(Array.from(B.children, c => c.name + ':' + c.why), ['A-deeper:depth']);
 });
 
 test('a node with thousands of members keeps drafts only for those it can list', () => {
