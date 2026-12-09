@@ -369,9 +369,31 @@ const Verdict = (() => {
     };
   }
 
+  // Why the contents scan did not analyse a file: the limit it stopped at.
+  function scanLimitWhy(limit) {
+    const L = (typeof PARSER_LIMITS !== 'undefined') ? PARSER_LIMITS : {};
+    if (limit === 'files') return 'the contents scan stops after ' + Number(L.INNER_MAX_FILES).toLocaleString('en-US') + ' files';
+    if (limit === 'bytes') return 'the contents scan stops after ' + Math.round(L.INNER_MAX_BYTES / (1024 * 1024)) + ' MiB';
+    return 'the contents scan stops after ' + Math.round(L.INNER_TIME_MS / 1000) + ' s';
+  }
+
+  // A scan that stopped at a limit leaves the file it scans not fully
+  // read, wherever in the tree the limit fell. At the file's own level its
+  // files past the limit say so (`limit` items); below it, in a container
+  // inside, only that container's row does, so the limit itself is noted.
+  // A container inside that the limit left with files unread says how
+  // many on its own findings (`unreached`, src/app/app-inner-scan.js).
+  function _scanLimit(f) {
+    const inner = f.inner;
+    if (!inner || !inner.limit || inner.unreached) return null;
+    const items = Array.isArray(inner.items) ? inner.items : [];
+    if (items.some(it => it && it.status === 'skipped' && it.why === 'limit')) return null;
+    return [{ what: 'files further inside were not analysed', why: scanLimitWhy(inner.limit), severity: 'info' }];
+  }
+
   function compute(findings) {
     const f = findings || {};
-    return finish(part(f), f.inner && Array.isArray(f.inner.items) ? f.inner.items : [], null);
+    return finish(part(f), f.inner && Array.isArray(f.inner.items) ? f.inner.items : [], _scanLimit(f));
   }
 
   const _PREFIX = Object.freeze({ critical: 'CRITICAL', high: 'HIGH RISK', medium: 'MEDIUM RISK' });

@@ -98,8 +98,9 @@
 // rows, the verdict's rows and the report tree read as they do when every
 // file is reached. The opened file keeps its listing (its view opens its
 // files through it); its own files are read one by one in their turn. A
-// stopped scan keeps its holds and their copies: a resumed one goes on
-// from them.
+// stopped scan keeps its holds and their copies, within a room for the
+// tab's stopped scans together, and a resumed one goes on from them; one
+// that had to let its copies go starts again ("Stopped scans", below).
 // ════════════════════════════════════════════════════════════════════════════
 
 const InnerScan = {
@@ -134,13 +135,27 @@ const InnerScan = {
     return {
       files: L.INNER_MAX_FILES, fileBytes: L.INNER_MAX_FILE_BYTES, bytes: L.INNER_MAX_BYTES,
       depth: L.INNER_MAX_DEPTH, ms: L.INNER_TIME_MS, fileMs: L.INNER_FILE_MS, textBytes: L.INNER_TEXT_BYTES,
-      overCapMs: L.INNER_OVER_CAP_MS,
+      overCapMs: L.INNER_OVER_CAP_MS, stoppedWait: L.INNER_STOPPED_WAIT_BYTES,
     };
   },
 
   state(total) {
     return { state: 'running', total: total || 0, items: [], limit: '', spent: { files: 0, bytes: 0, ms: 0, overCapMs: 0 } };
   },
+
+  // The state a run of the scan works on: the one it started with
+  // (`scan.inner`), even once its container's `findings.inner` is another
+  // (a scan started again, a new listing), so a run that is stopped and
+  // still finishing a file writes only into its own.
+  top(scan) {
+    return scan.inner || scan.findings.inner;
+  },
+
+  // A run of a state that was stopped and has not returned yet (its
+  // promise, which never rejects): a run of the same state started meanwhile
+  // waits for it, so the stopped one's setting back (`_innerUndo`) cannot
+  // undo what the new one counts.
+  RUNS: new WeakMap(),
 
   basename(path) {
     const parts = String(path || '').split(/[\\/]/);
@@ -453,10 +468,117 @@ extendApp({
   // whenever a view is shown. A no-op for a file that holds nothing.
   _innerScanKick() {
     const f = this.findings;
+    this._innerPrune(null);
     if (!f || !Array.isArray(f._innerFiles) || !f._innerFiles.length) return;
+    if (f.inner && f.inner._restart) this._innerScanAgain(f);
     if (!f.inner) f.inner = InnerScan.state(f._innerFiles.length);
     this._innerPaintAll();
     this._innerScanStart(f);
+  },
+
+  // ── Stopped scans ──────────────────────────────────────────────────────
+  //
+  // A stopped scan keeps what it finished, and the copies that wait for
+  // their level so that it goes on from them when its container is shown
+  // again. Every drill-down stops one, and every hidden workspace view
+  // holds one, so the copies stopped scans keep are bounded for the tab
+  // together: `PARSER_LIMITS.INNER_STOPPED_WAIT_BYTES`. A scan stopped with
+  // more waiting than there is room for lets its copies go
+  // (`_innerLetGo`); the scans stopped longest ago give way first to a
+  // newer stop that fits. A scan that let its copies go starts again from
+  // its container's listing when it is next started (`_innerScanAgain`):
+  // a fresh scan, whose results replace the old ones as it makes them.
+  // Either way the file ends with the result of an undisturbed scan.
+
+  // Stopped scans keeping copies, the one stopped longest ago first:
+  // [{ inner, findings }], one list for the App and its shadows (the tab).
+  _innerStoppedList() {
+    if (!this._innerStopped) this._innerStopped = [];
+    return this._innerStopped;
+  },
+
+  // A container's findings is open: shown, on the nav stack, or in a
+  // hidden workspace view. A Timeline's files (src/app/app-timeline-
+  // verdict.js) count as shown only while that Timeline is on screen.
+  _innerOpen(f) {
+    if (!f) return false;
+    if (f._timeline) {
+      const tl = this._timelineCurrent;
+      if (tl && !tl._destroyed && tl._verdictFindings === f) return true;
+    } else if (this.findings === f) return true;
+    const inStack = (stack) => (stack || []).some(fr => fr && fr.findings === f);
+    if (inStack(this._navStack)) return true;
+    const entries = (this.workspace && this.workspace.entries) || [];
+    return entries.some(e => e && e.view
+      && ((e.view.frame && e.view.frame.findings === f) || inStack(e.view.navStack)));
+  },
+
+  // A stopped scan whose container is no longer open, or whose container
+  // has another scan now, is let go: nothing resumes it. Whenever a view
+  // is shown and whenever a scan starts or stops.
+  _innerPrune(but) {
+    const list = this._innerStoppedList();
+    for (let i = list.length - 1; i >= 0; i--) {
+      const e = list[i];
+      if (e.inner === but) { list.splice(i, 1); continue; }
+      if (e.findings.inner === e.inner && this._innerOpen(e.findings)) continue;
+      list.splice(i, 1);
+      this._innerLetGo(e.inner);
+    }
+  },
+
+  // A scan has stopped (`scan.stopped`): keep its copies within the tab's
+  // room, or let them go. Once per scan.
+  _innerPark(scan) {
+    if (!scan || scan.parked || !scan.findings) return;
+    scan.parked = true;
+    const inner = InnerScan.top(scan);
+    const list = this._innerStoppedList();
+    this._innerPrune(inner);
+    if (!inner || inner.state === 'done' || inner._restart) return;
+    const bytes = InnerScan.waitOf(inner).bytes;
+    if (!bytes) return;
+    if (scan.findings.inner !== inner || !this._innerOpen(scan.findings)) { this._innerLetGo(inner); return; }
+    const room = InnerScan.limits().stoppedWait;
+    if (bytes > room) { this._innerLetGo(inner); return; }
+    let used = list.reduce((n, e) => n + InnerScan.waitOf(e.inner).bytes, 0);
+    while (list.length && used + bytes > room) {
+      const old = list.shift();
+      used -= InnerScan.waitOf(old.inner).bytes;
+      this._innerLetGo(old.inner);
+    }
+    list.push({ inner, findings: scan.findings });
+  },
+
+  // A stopped scan's copies are let go, and it is marked to start again.
+  // A run of it that is still finishing a file has its own references to
+  // that file only; nothing reads a copy once its scan has stopped.
+  _innerLetGo(inner) {
+    if (!inner || inner.state === 'done') return;
+    const w = InnerScan.waitOf(inner);
+    for (const rec of w.list) {
+      rec.buffer = null;
+      if (rec.hold) rec.hold.queue = [];
+    }
+    w.list = [];
+    w.files = 0;
+    w.bytes = 0;
+    Object.defineProperty(inner, '_restart', { value: true, writable: true, configurable: true });
+  },
+
+  // A scan whose copies were let go starts again: a fresh state, from the
+  // container's listing. The rows the old one painted are cleared the
+  // next time the view is painted (`_innerPaintAll`); its `_inner` rows
+  // go now.
+  _innerScanAgain(f) {
+    const old = f && f.inner;
+    if (!old || !old._restart) return;
+    const list = this._innerStoppedList();
+    for (let i = list.length - 1; i >= 0; i--) if (list[i].inner === old) list.splice(i, 1);
+    f.inner = InnerScan.state(Array.isArray(f._innerFiles) ? f._innerFiles.length : 0);
+    const stale = (old._stale || []).concat(old.items.map(it => it && it.path).filter(Boolean));
+    Object.defineProperty(f.inner, '_stale', { value: stale, writable: true, configurable: true });
+    InnerScan.mirror(f);
   },
 
   // A shown container that learns what it holds after it was analysed (a
@@ -475,13 +597,20 @@ extendApp({
   // shown file comes first: a scan of some other container is stopped,
   // and picked up again when this one ends (`_innerScanNext`).
   _innerScanStart(f) {
-    if (!f || !f.inner || f.inner.state === 'done') return;
+    if (!f || !f.inner) return;
+    if (f.inner._restart) this._innerScanAgain(f);
+    if (f.inner.state === 'done') return;
     const cur = this._innerScan;
     if (cur && cur.findings === f && !cur.stopped) return;
     if (cur) this._innerScanStop();
-    const budgets = InnerScan.budgetsOf(f.inner);
+    const inner = f.inner;
+    // Running now: its copies count in its own limits, not in the room
+    // for stopped scans.
+    this._innerPrune(inner);
+    const budgets = InnerScan.budgetsOf(inner);
     const scan = {
       findings: f,
+      inner,
       stopped: false,
       t0: (typeof performance !== 'undefined') ? performance.now() : Date.now(),
       budget: budgets.archive,
@@ -494,9 +623,23 @@ extendApp({
       chain: this._innerChain(f),
     };
     this._innerScan = scan;
-    scan.promise = this._innerScanRun(scan)
-      .catch((e) => { this._reportNonFatal('inner-scan', e, { silent: true }); })
+    // A stopped run of this state still finishing a file goes first.
+    const prev = InnerScan.RUNS.get(inner);
+    const run = prev
+      ? prev.then(() => {
+        if (scan.stopped) return undefined;
+        scan.t0 = (typeof performance !== 'undefined') ? performance.now() : Date.now();
+        return this._innerScanRun(scan);
+      })
+      : this._innerScanRun(scan);
+    const settled = run.catch((e) => { this._reportNonFatal('inner-scan', e, { silent: true }); });
+    InnerScan.RUNS.set(inner, settled);
+    scan.promise = settled
       .then(() => {
+        if (InnerScan.RUNS.get(inner) === settled) InnerScan.RUNS.delete(inner);
+        // Stopped some other way than `_innerScanStop` (its container is
+        // no longer open, a worker job of its superseded): its copies too.
+        if (scan.stopped) this._innerPark(scan);
         if (this._innerScan !== scan) return;
         this._innerScan = null;
         // Release the workers kept between files.
@@ -525,24 +668,15 @@ extendApp({
     scan.stopped = true;
     this._innerScan = null;
     if (window.WorkerManager && WorkerManager.cancelInner) WorkerManager.cancelInner();
+    this._innerPark(scan);
   },
 
   // True while the scan's container is still open somewhere: shown, a
-  // parent of what is shown, or in a workspace entry that is hidden. A
-  // Timeline's files (src/app/app-timeline-verdict.js) count as shown
-  // only while that Timeline is on screen.
+  // parent of what is shown, or in a workspace entry that is hidden
+  // (`_innerOpen`).
   _innerScanAlive(scan) {
     if (!scan || scan.stopped) return false;
-    const f = scan.findings;
-    if (f && f._timeline) {
-      const tl = this._timelineCurrent;
-      if (tl && !tl._destroyed && tl._verdictFindings === f) return true;
-    } else if (this.findings === f) return true;
-    const inStack = (stack) => (stack || []).some(fr => fr && fr.findings === f);
-    if (inStack(this._navStack)) return true;
-    const entries = (this.workspace && this.workspace.entries) || [];
-    return entries.some(e => e && e.view
-      && ((e.view.frame && e.view.frame.findings === f) || inStack(e.view.navStack)));
+    return this._innerOpen(scan.findings);
   },
 
   // The bytes of `f`'s file and of the files above it on the nav stack
@@ -568,7 +702,7 @@ extendApp({
 
   _innerScanElapsed(scan) {
     const now = (typeof performance !== 'undefined') ? performance.now() : Date.now();
-    return scan.findings.inner.spent.ms + (now - scan.t0);
+    return InnerScan.top(scan).spent.ms + (now - scan.t0);
   },
 
   // Between files: let the page breathe, wait out a file that is loading,
@@ -591,7 +725,7 @@ extendApp({
 
   async _innerScanRun(scan) {
     const f = scan.findings;
-    const inner = f.inner;
+    const inner = InnerScan.top(scan);
     inner.state = 'running';
     this._innerPublish(scan, null, true);
     try {
@@ -656,7 +790,7 @@ extendApp({
       return;
     }
     const L = InnerScan.limits();
-    const top = scan.findings.inner;
+    const top = InnerScan.top(scan);
     for (const rec of h.queue.slice()) {
       if (this._innerScanElapsed(scan) >= L.ms) {
         if (!top.limit) top.limit = 'time';
@@ -721,7 +855,7 @@ extendApp({
   // wait, which then make room for it (`_innerEvict`).
   _innerRoom(scan, ahead) {
     const L = InnerScan.limits();
-    const top = scan.findings.inner;
+    const top = InnerScan.top(scan);
     const w = InnerScan.waitOf(top);
     const files = top.spent.files - (ahead ? 0 : w.files);
     const bytes = top.spent.bytes - (ahead ? 0 : w.bytes);
@@ -732,15 +866,21 @@ extendApp({
   // What analysing one file is about to change on the scan's state, so a
   // stop in the middle sets it back (`_innerUndo`): the file is analysed
   // again on resume, its files read again, and nothing is counted twice.
+  // The clock of the members that declare more than the per-file cap is
+  // part of it: what reading one spent is spent again on resume.
   _innerTx(scan) {
-    const top = scan.findings.inner;
-    return { files: top.spent.files, bytes: top.spent.bytes, limit: top.limit, budgets: InnerScan.snapshot(scan) };
+    const top = InnerScan.top(scan);
+    return {
+      files: top.spent.files, bytes: top.spent.bytes, overCapMs: top.spent.overCapMs || 0,
+      limit: top.limit, budgets: InnerScan.snapshot(scan),
+    };
   },
 
   _innerUndo(scan, tx) {
-    const top = scan.findings.inner;
+    const top = InnerScan.top(scan);
     top.spent.files = tx.files;
     top.spent.bytes = tx.bytes;
+    top.spent.overCapMs = tx.overCapMs;
     top.limit = tx.limit;
     InnerScan.restore(scan, tx.budgets);
   },
@@ -750,7 +890,7 @@ extendApp({
   // (its files come after everything waiting already). A file of the
   // opened file's own comes before all of that, and takes its room first.
   _innerCommit(scan, state, item, own) {
-    const top = scan.findings.inner;
+    const top = InnerScan.top(scan);
     const h = InnerScan.HOLDS.get(item);
     if (h) {
       InnerScan.kidsOf(state).push(item);
@@ -784,7 +924,7 @@ extendApp({
   // them). Their containers say so when they finish.
   _innerEvict(scan) {
     const L = InnerScan.limits();
-    const top = scan.findings.inner;
+    const top = InnerScan.top(scan);
     const w = InnerScan.waitOf(top);
     if (!w.list.length || (top.spent.files <= L.files && top.spent.bytes < L.bytes)) return;
     let files = top.spent.files - w.files;
@@ -835,7 +975,7 @@ extendApp({
   _innerFinish(scan, item) {
     const h = InnerScan.HOLDS.get(item);
     if (!h) return;
-    const top = scan.findings.inner;
+    const top = InnerScan.top(scan);
     for (const rec of h.queue.slice()) {
       this._innerUnqueue(top, rec);
       top.spent.files--;
@@ -934,7 +1074,7 @@ extendApp({
   // gives it, and a spent limit is its row.
   async _innerTake(scan, entry, item, chain, ahead) {
     const L = InnerScan.limits();
-    const top = scan.findings.inner;
+    const top = InnerScan.top(scan);
     const skip = (why) => { item.status = 'skipped'; item.why = why; return null; };
 
     // A member the container lists but does not want analysed on its own.
@@ -999,7 +1139,7 @@ extendApp({
   // files now and waits for their level (`_innerHold`).
   async _innerAnalyseMember(scan, item, src, buffer, depth, chain, digest0) {
     const L = InnerScan.limits();
-    const top = scan.findings.inner;
+    const top = InnerScan.top(scan);
     const skip = (why) => { item.status = 'skipped'; item.why = why; return item; };
     try {
       const file = InnerScan.fileLike(item.name, buffer);
@@ -1057,7 +1197,7 @@ extendApp({
   // go when this returns. Until its files are done, its row has the
   // verdict of its own analysis and says that its files wait.
   async _innerHold(scan, item, cf, res, buffer, digests, depth, chain) {
-    const top = scan.findings.inner;
+    const top = InnerScan.top(scan);
     const n = cf._innerFiles.length;
     const u8 = new Uint8Array(buffer);
     const h = {
@@ -1236,7 +1376,12 @@ extendApp({
   // file it was given (src/node/analyse.js).
   async _innerAnalyze(scan, file, buffer, limits, run) {
     const L = limits || InnerScan.limits();
-    const abandoned = () => { if (run && run.late) throw new Error('inner-late'); };
+    // Abandoned past its time, or its scan stopped: it starts no worker job
+    // that would take the channel from the next file's, or another scan's.
+    const abandoned = () => {
+      if (run && run.late) throw new Error('inner-late');
+      if (scan && scan.stopped) throw new Error('superseded');
+    };
     const { ctx, result } = await this._innerRoute(scan, file, buffer);
     abandoned();
     const cf = ctx.findings || RenderRoute._emptyFindings();
@@ -1459,6 +1604,8 @@ extendApp({
   // repaint what changed.
   _innerPublish(scan, item, force) {
     const f = scan.findings;
+    // A run whose container has started again writes nowhere shown.
+    if (InnerScan.top(scan) !== f.inner) return;
     const sig = InnerScan.mirror(f);
     // A Timeline's files: the strip above the Timeline, no sidebar.
     if (f._timeline) {
@@ -1497,9 +1644,32 @@ extendApp({
     if (f && f._timeline) { this._timelineVerdictPaint(); return; }
     const docEl = this._innerDocEl();
     if (!f || !f.inner || !docEl) return;
+    // A scan started again: the rows the one before painted are cleared,
+    // and its own are painted as it makes them.
+    if (f.inner._stale) {
+      for (const path of f.inner._stale) this._innerClearItem(docEl, path);
+      f.inner._stale = null;
+    }
     for (const it of f.inner.items) this._innerPaintItem(docEl, it);
     this._innerPaintStatus(docEl, f.inner);
     this._innerRollUp(docEl);
+  },
+
+  // A member's row without a verdict, as before the scan reached it.
+  _innerClearItem(docEl, path) {
+    let placed = false;
+    docEl.querySelectorAll('.arch-view').forEach((root) => {
+      if (ArchiveTree.setVerdict(root, path, null, 0)) placed = true;
+    });
+    if (placed) return;
+    if (!docEl._innerSlots) {
+      docEl._innerSlots = new Map();
+      docEl.querySelectorAll('[data-inner-path]').forEach(el => docEl._innerSlots.set(el.dataset.innerPath, el));
+    }
+    const host = docEl._innerSlots.get(path);
+    const target = host && (host.querySelector('.zip-path') || host);
+    const old = target && target.querySelector(':scope > .inner-chip');
+    if (old) old.remove();
   },
 
   _innerPaintItem(docEl, item) {

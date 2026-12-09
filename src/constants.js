@@ -149,6 +149,11 @@ const PARSER_LIMITS = Object.freeze({
   //                        whose header declares more than
   //                        INNER_MAX_FILE_BYTES, all of them in one scan
   //                        together; those not tried by then are too large.
+  //   INNER_STOPPED_WAIT_BYTES copies of files waiting for their level that
+  //                        the tab's stopped scans keep together (a
+  //                        drill-down, a hidden workspace view); a scan
+  //                        stopped with more lets them go and starts again
+  //                        when it is next shown.
   INNER_MAX_FILES:                 300,
   INNER_MAX_FILE_BYTES:            32 * 1024 * 1024,
   INNER_MAX_BYTES:                 192 * 1024 * 1024,
@@ -157,6 +162,7 @@ const PARSER_LIMITS = Object.freeze({
   INNER_FILE_MS:                   30_000,
   INNER_TEXT_BYTES:                2 * 1024 * 1024,
   INNER_OVER_CAP_MS:               2_000,
+  INNER_STOPPED_WAIT_BYTES:        64 * 1024 * 1024,
 
   // ── Java archives (src/renderers/jar-renderer.js) ────────
   // Every class of a JAR is read for what its code does. Past any of

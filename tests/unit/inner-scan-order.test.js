@@ -136,7 +136,7 @@ function harness(opts) {
     const spec = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer)));
     if (!seen.has(buffer)) { seen.add(buffer); a.log.push(spec.name); }
     a.analysed.set(spec.name, (a.analysed.get(spec.name) || 0) + 1);
-    if (o.onAnalyse) o.onAnalyse(spec, scan);
+    if (o.onAnalyse) await o.onAnalyse(spec, scan);
     return { findings: c.findings, format: 'x', dispatchId: 'x' };
   };
   return a;
@@ -644,4 +644,227 @@ test('a node with thousands of members keeps drafts only for those it can list',
   assert.deepEqual(Array.from(r.root.children.slice(-10), c => c.name), its.slice(5000).map(it => it.name));
   assert.equal(r.root.children[0].name, 'skip0');
   assert.equal(r.root.truncated.children, its.length - ctx.PARSER_LIMITS.REPORT_MAX_ROWS);
+});
+
+// ── Stopped scans in the page ───────────────────────────────────────────
+//
+// The page's App around the scan: what is shown (`findings`), the nav
+// stack, the hidden workspace views; the scan's own start, stop and
+// resume (`_innerScanKick`), and its room for stopped scans' copies.
+
+function pageApp(opts) {
+  const app = harness(opts);
+  app._innerScanAlive = App.prototype._innerScanAlive;
+  app._navStack = [];
+  app.workspace = { entries: [] };
+  app.findings = null;
+  app._innerStopped = [];
+  app.again = 0;
+  const again = app._innerScanAgain;
+  app._innerScanAgain = function (f) { if (f && f.inner && f.inner._restart) app.again++; return again.call(this, f); };
+  return app;
+}
+const show = (app, f) => { app.findings = f; app._innerScanKick(); };
+// Drill into `child`: what is shown goes on the nav stack.
+const drill = (app, child) => { app._navStack.push({ findings: app.findings }); show(app, child); };
+const back = (app) => { show(app, app._navStack.pop().findings); };
+// Open `other` in a workspace view of its own: the shown one is hidden.
+const beside = (app, other) => {
+  app.workspace.entries.push({ view: { frame: { findings: app.findings }, navStack: app._navStack } });
+  app._navStack = [];
+  show(app, other);
+};
+const switchTo = (app, f) => {
+  const i = app.workspace.entries.findIndex(e => e.view.frame.findings === f);
+  const [e] = app.workspace.entries.splice(i, 1);
+  app.workspace.entries.push({ view: { frame: { findings: app.findings }, navStack: app._navStack } });
+  app._navStack = e.view.navStack;
+  show(app, f);
+};
+// Until no scan runs and none is about to start.
+async function settle(app) {
+  for (let i = 0; i < 100000; i++) {
+    const s = app._innerScan;
+    if (s) { await s.promise; continue; }
+    await new Promise(r => setTimeout(r, 5));
+    if (!app._innerScan) return;
+  }
+}
+// The copies the tab's stopped scans keep.
+const keptBytes = (app) => app._innerStoppedList().reduce((n, e) => n + InnerScan.waitOf(e.inner).bytes, 0);
+const withLimits = async (limits, fn) => {
+  const saved = InnerScan.limits;
+  if (limits) InnerScan.limits = () => Object.assign(saved(), limits);
+  try { return await fn(); } finally { InnerScan.limits = saved; }
+};
+
+test('a file left at any point and come back to ends as an undisturbed scan: copies kept, or let go and scanned again', async () => {
+  const tree = () => [
+    file('A', { files: [file('a1'), file('B', { files: [file('b1', { tier: 'high' }), file('b2', { say: 'b2 said' })] })] }),
+    file('C', { files: [file('c1', { pattern: 'c1 trailing' }), file('c2', { over: true })] }),
+    file('d', { tier: 'medium' }),
+  ];
+  // A container to drill into, with files of its own: its scan stops the
+  // one of the file left.
+  const other = () => rootOf([file('x', { files: [file('x1'), file('x2')] }), file('y')]);
+  for (const limits of [null, { files: 6 }]) {
+    uid = 0;
+    const ref = await withLimits(limits, () => scanOf(harness(), tree()));
+    uid = 0;
+    const probe = pageApp();
+    let gates = 0;
+    let analyses = 0;
+    const gate0 = probe._innerScanGate;
+    probe._innerScanGate = function (scan) { if (scan.findings.inner && scan.findings === probe.findings) gates++; return gate0.call(this, scan); };
+    const fp = rootOf(tree());
+    await withLimits(limits, async () => { show(probe, fp); await settle(probe); });
+    analyses = [...probe.analysed.values()].reduce((a, b) => a + b, 0);
+    assert.equal(result(fp), result(ref.f));
+    assert.ok(gates > 8 && analyses >= 6, gates + ' gates, ' + analyses + ' analyses');
+    let restarted = 0;
+    for (const room of [Infinity, 0]) {
+      // Back at once (the stopped run is still finishing its file), on a
+      // later turn, once the other file's scan is over, or a workspace view
+      // hidden and shown again.
+      for (const how of ['back-at-once', 'back', 'back-later', 'workspace']) {
+        // Stopped at each gate (between two files, at any level, between
+        // two reads of a container's turn), and in the middle of each
+        // file's analysis.
+        for (const [kind, n] of [['gate', gates], ['analysis', analyses]]) {
+          for (let k = 1; k <= n; k++) {
+            uid = 0;
+            const at = `${kind} ${k}, ${how}, room ${room}` + (limits ? ', ' + JSON.stringify(limits) : '');
+            let f = null;
+            let left = false;
+            // Left in the middle of a file's analysis, which then takes a
+            // while to return: a scan resumed meanwhile must not count what
+            // the stopped one sets back.
+            const app = pageApp({
+              onAnalyse: () => {
+                if (!(kind === 'analysis' && app.findings === f && ++seen === k)) return undefined;
+                leave();
+                return new Promise(r => setTimeout(r, 40));
+              },
+            });
+            let seen = 0;
+            const leave = () => {
+              if (left) return;
+              left = true;
+              const wait = InnerScan.waitOf(f.inner);
+              const had = wait.bytes;
+              const before = f.inner;
+              if (how === 'workspace') beside(app, other());
+              else drill(app, other());
+              // What the stopped scan keeps is within the room; what it
+              // let go is gone.
+              assert.ok(keptBytes(app) <= room, at);
+              if (had > room) {
+                assert.equal(before._restart, true, at);
+                assert.equal(InnerScan.waitOf(before).list.length, 0, at);
+              }
+              if (how === 'back-at-once') back(app);
+              if (how === 'back') setTimeout(() => back(app), 0);
+            };
+            const g0 = app._innerScanGate;
+            app._innerScanGate = function (scan) {
+              if (kind === 'gate' && scan.findings === f && app.findings === f && ++seen === k) leave();
+              return g0.call(this, scan);
+            };
+            f = rootOf(tree());
+            await withLimits({ ...(limits || {}), stoppedWait: room }, async () => {
+              show(app, f);
+              await settle(app);
+              if (how === 'back-later') { back(app); await settle(app); }
+              if (how === 'workspace') { switchTo(app, f); await settle(app); }
+            });
+            assert.ok(left, at);
+            assert.equal(f.inner.state, 'done', at);
+            assert.equal(result(f), result(ref.f), at);
+            assert.deepEqual([f.inner.spent.files, f.inner.spent.bytes, InnerScan.budgetsOf(f.inner).archive.entries, InnerScan.budgetsOf(f.inner).decode.used],
+              [ref.f.inner.spent.files, ref.f.inner.spent.bytes, ref.scan.budget.entries, ref.scan.decodeBudget.used], at);
+            assert.equal(InnerScan.waitOf(f.inner).list.length, 0, at);
+            // A row a reader writes once is there once.
+            const C = f.inner.items.find(it => it.path === 'C');
+            assert.equal(Array.from(C.report.detections).filter(dd => dd.text === 'c1 trailing').length, 1, at);
+            if (room === Infinity) assert.equal(app.again, 0, at + ': kept its copies, did not start again');
+            restarted += app.again;
+          }
+        }
+      }
+    }
+    assert.ok(restarted > 10, 'scans started again: ' + restarted);
+  }
+});
+
+test('stopped scans together keep at most the room: the one stopped longest ago gives way first', async () => {
+  // Three files, each with a container whose files wait: each left (a
+  // hidden workspace view) once the container's turn is over.
+  const tree = (t) => [file('Z' + t, { files: [file(t + '1'), file(t + '2'), file(t + '3')] }), file('n' + t), file('o' + t, { tier: 'high' })];
+  uid = 0;
+  const refs = [];
+  for (const t of ['p', 'q', 'r']) refs.push(await scanOf(harness(), tree(t)));
+  const one = InnerScan.waitOf(rootOf(tree('p')).inner).bytes;   // 0: nothing read yet
+  assert.equal(one, 0);
+  uid = 0;
+  const app = pageApp();
+  const fs = ['p', 'q', 'r'].map(t => rootOf(tree(t)));
+  // Leave each once its own first file (the container) is done.
+  const left = new Set();
+  const g0 = app._innerScanGate;
+  let room = 0;
+  app._innerScanGate = function (scan) {
+    const f = scan.findings;
+    const i = fs.indexOf(f);
+    if (i >= 0 && app.findings === f && !left.has(f) && f.inner.items.length === 1) {
+      left.add(f);
+      const bytes = InnerScan.waitOf(f.inner).bytes;
+      assert.ok(bytes > 0);
+      if (!room) room = Math.floor(bytes * 2.5);
+      if (i < 2) beside(app, fs[i + 1]);
+      else beside(app, rootOf([file('s')]));
+      assert.ok(keptBytes(app) <= room);
+    }
+    return g0.call(this, scan);
+  };
+  await withLimits({ get stoppedWait() { return room || Infinity; } }, async () => {
+    show(app, fs[0]);
+    await settle(app);
+    // p was stopped first: r's stop needed its room.
+    assert.equal(fs[0].inner._restart, true);
+    assert.ok(!fs[1].inner._restart && !fs[2].inner._restart);
+    assert.deepEqual(app._innerStoppedList().map(e => e.findings), [fs[1], fs[2]]);
+    for (const f of fs) { switchTo(app, f); await settle(app); }
+  });
+  assert.equal(app.again, 1);
+  for (let i = 0; i < 3; i++) {
+    assert.equal(fs[i].inner.state, 'done');
+    assert.equal(result(fs[i]), result(refs[i].f));
+  }
+  assert.equal(app._innerStoppedList().length, 0);
+});
+
+test('a stopped scan whose file is closed keeps nothing', async () => {
+  uid = 0;
+  const app = pageApp();
+  const f = rootOf([file('Z', { files: [file('z1'), file('z2')] }), file('n')]);
+  const g0 = app._innerScanGate;
+  let done = false;
+  app._innerScanGate = function (scan) {
+    if (!done && scan.findings === f && f.inner.items.length === 1) {
+      done = true;
+      // Drilled into, then Back from it: the file left is no longer open.
+      beside(app, rootOf([file('Y', { files: [file('y1')] }), file('m')]));
+      app.workspace.entries = [];
+    }
+    return g0.call(this, scan);
+  };
+  show(app, f);
+  await settle(app);
+  assert.ok(done);
+  // The next view shown: what the closed one kept is let go.
+  show(app, rootOf([file('q')]));
+  await settle(app);
+  assert.equal(f.inner.state, 'running');
+  assert.equal(f.inner._restart, true);
+  assert.equal(app._innerStoppedList().length, 0);
 });
