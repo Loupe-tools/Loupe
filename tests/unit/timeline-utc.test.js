@@ -66,6 +66,55 @@ test('a time with a zone written reads as written', () => {
   assert.equal(_tlParseTimestamp('Jan 1 2024 10:00:00 (UTC)'), T);
 });
 
+test('the zone a cell names is found by the Timeline wherever it stands; a comment holds none', () => {
+  // Date.parse ignores a zone word before the date, and a `(` it does not
+  // see closed hides the rest of the text: both read in the machine's zone.
+  assert.equal(_tlParseTimestamp('UTC 2024-01-01 10:00:00'), T);
+  assert.equal(_tlParseTimestamp('[UTC] Jan 1 2024 10:00:00'), T);
+  assert.equal(_tlParseTimestamp('EST Jan 1 2024 10:00:00'), T + 5 * 3600000);
+  assert.equal(_tlParseTimestamp('GMT+0100 Jan 1 2024 10:00'), T - 3600000);
+  assert.equal(_tlParseTimestamp('Jan 1 2024 EST 10:00'), T + 5 * 3600000);
+  assert.equal(_tlParseTimestamp('Jan 1 2024 10:00:00 (local time'), T);
+  assert.equal(_tlParseTimestamp('Mon Jan 01 2024 10:00:00 (Eastern'), T);
+  assert.equal(_tlParseTimestamp('1/1/2024 10:00 (server'), T);
+  assert.equal(_tlParseTimestamp('Jan 1 2024 10:00:00 ((a) b'), T);
+  // An offset inside a comment is no zone, closed or not.
+  assert.equal(_tlParseTimestamp('2024-01-01 10:00:00 (local time +0100'), T);
+  assert.equal(_tlParseTimestamp('2024-01-01 10:00:00 ((nested) +0100) GMT'), T);
+  // An ISO time followed by a zone word or an offset after a space.
+  assert.equal(_tlParseTimestampFast('2024-01-01 10:00:00 EST', 'iso'), T + 5 * 3600000);
+  assert.equal(_tlParseTimestampFast('2024-01-01T10:00:00 -0500', 'iso'), T + 5 * 3600000);
+  // The last zone written counts, as in Date.parse.
+  assert.equal(_tlParseTimestamp('Jan 1 2024 10:00:00 +0100 GMT'), T);
+  assert.equal(_tlParseTimestamp('Jan 1 2024 10:00:00 EST+1'), T - 3600000);
+  // A malformed offset is no time, as Date.parse has it.
+  assert.ok(Number.isNaN(_tlParseTimestamp('Jan 1 2024 10:00:00 +12345')));
+});
+
+test('the same text gives the same time under nine zones, daylight-saving edges included', { timeout: 120000 }, () => {
+  const dates = ['Jan 1 2024', 'Mar 10 2024', 'Mar 31 2024', 'Apr 7 2024', 'Sep 29 2024', 'Oct 27 2024', 'Nov 3 2024', '3/10/2024', '2024/03/31', '2024-03-10', 'Mon, 10 Mar 2024'];
+  const times = ['02:30:00', '01:30', '2:30 AM', '02:45:00.5', '10'];
+  const zones = ['', ' UTC', ' EST', ' +0100', ' GMT-05:00', ' (x', ' (EST)', ' (local +0100', 'Z'];
+  const strs = [];
+  for (const d of dates) for (const t of times) for (const z of zones) strs.push(d + ' ' + t + z, z.trim() + ' ' + d + ' ' + t);
+  const script = `
+    const { loadModules } = require(${JSON.stringify(path.join(REPO, 'tests', 'helpers', 'load-bundle.js'))});
+    const c = loadModules(['src/constants.js', 'src/app/timeline/timeline-parser-helpers.js', 'src/app/timeline/timeline-helpers.js'], { expose: ['_tlParseTimestamp', '_tlParseTimestampFast'] });
+    const strs = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+    process.stdout.write(JSON.stringify(strs.map(s => [c._tlParseTimestamp(s), c._tlParseTimestampFast(s, 'iso')].map(v => Number.isFinite(v) ? v : null))));`;
+  let first = null;
+  for (const tz of ['UTC', 'America/New_York', 'America/St_Johns', 'Asia/Kolkata', 'Australia/Lord_Howe', 'Etc/GMT+12', 'Europe/London', 'Pacific/Chatham', 'Pacific/Kiritimati']) {
+    const r = spawnSync(process.execPath, ['-e', script], { input: JSON.stringify(strs), env: Object.assign({}, process.env, { TZ: tz }), encoding: 'utf8', timeout: 60000 });
+    assert.equal(r.status, 0, r.stderr);
+    const got = JSON.parse(r.stdout);
+    if (!first) { first = got; continue; }
+    const differ = strs.filter((s, i) => JSON.stringify(got[i]) !== JSON.stringify(first[i]));
+    assert.deepEqual(differ, [], tz);
+  }
+  // Most of them are times.
+  assert.ok(first.filter(x => x[0] !== null).length > strs.length / 2);
+});
+
 test('text too long to be a time is none, and costs a bounded look', () => {
   // (Date.parse takes this: a comment in parentheses is skipped.)
   const padded = 'Jan 1 2024 10:00:00' + ' '.repeat(200) + '(x)';

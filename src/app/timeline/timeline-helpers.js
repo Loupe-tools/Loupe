@@ -1889,38 +1889,113 @@ function _tlParseTimestamp(s) {
 // breaking run determinism. If normalisation didn't leave an explicit
 // `Z` or `±HH[:]MM` offset, append `Z` to pin it to UTC. The slow path
 // and the fast path (`_tlParseTimestampFast`) both read it here.
+// Only a datetime that is ISO 8601 throughout after normalising goes to
+// `Date.parse` here; anything else after the time (a zone word,
+// a comment, text) goes to `_tlLooseMs`, which decides its zone itself.
+const _TL_RE_ISO_PLAIN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/;
 function _tlIsoMs(str) {
   const norm = _tlNormaliseIsoSuffix(str);
-  const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/.test(norm);
-  const ms = Date.parse(hasTz ? norm : norm + 'Z');
+  const m = _TL_RE_ISO_PLAIN.exec(norm);
+  if (!m) return _tlLooseMs(str);
+  const ms = Date.parse(m[1] ? norm : norm + 'Z');
   return Number.isFinite(ms) ? ms : NaN;
 }
 
 // The last chance: a form only `Date.parse` takes (RFC 2822,
-// `Jan 1 2024 10:00:00`, `4/18/2026 12:12:40`). Like an ISO datetime, a
-// time with no zone written is read as UTC: `Date.parse` alone reads it
-// in the machine's zone. A zone is written when the text (outside
-// parentheses, which `Date.parse` ignores) has a zone name or a numeric
-// offset after its time; then `Date.parse` reads it as written.
-// Otherwise the text is read with ` GMT` after it, or `Z`, and failing
-// both its local reading is turned into the same wall clock in UTC.
-// Text over _TL_LOOSE_CHARS characters is no time (and keeps the
-// patterns below to short input).
+// `Jan 1 2024 10:00:00`, `4/18/2026 12:12:40`). The zone is decided
+// here, never by the host's parser, which reads a time with no zone in
+// the machine's zone and ignores a zone word before the date or inside
+// a comment. So the text loses its comments first: a `(` to the `)`
+// that closes it, nested, or to the end when none does (as `Date.parse`
+// skips them). Then its zone is found and taken out (`_tlZoneOf`), and
+// what is left is read with ` GMT` after it (or `Z`, for the ISO forms
+// that take no word), so as UTC; the zone found is applied to that.
+// What `Date.parse` sees has no zone of the cell's and no comment, so the
+// same text gives the same time under every zone. Text over
+// _TL_LOOSE_CHARS characters is no time (and keeps the patterns below
+// to short input).
 const _TL_LOOSE_CHARS = 100;
-const _TL_RE_PARENS = /\([^()]*\)/g;
-const _TL_RE_ZONE_NAME = /(?:^|[^a-z])(?:z|ut|utc|gmt|[ecmp][sd]t)(?![a-z])/i;
-const _TL_RE_ZONE_OFFSET = /\d:\d\d(?::\d\d)?(?:[.,]\d+)?\s*(?:(?:[ap]m|gmt|utc?)\s*)*[+-]\d/i;
 function _tlLooseMs(str) {
   if (str.length > _TL_LOOSE_CHARS) return NaN;
-  const ms = Date.parse(str);
-  if (!Number.isFinite(ms)) return NaN;
-  const bare = str.replace(_TL_RE_PARENS, ' ');
-  if (_TL_RE_ZONE_NAME.test(bare) || _TL_RE_ZONE_OFFSET.test(bare)) return ms;
-  let utc = Date.parse(str + ' GMT');
-  if (!Number.isFinite(utc)) utc = Date.parse(str + 'Z');
-  if (Number.isFinite(utc)) return utc;
-  const d = new Date(ms);
-  return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds());
+  let bare = '';
+  let depth = 0;
+  for (let i = 0; i < str.length; i++) {
+    const c = str[i];
+    if (c === '(') { depth++; bare += ' '; } else if (depth) { if (c === ')') depth--; } else bare += c;
+  }
+  const z = _tlZoneOf(bare);
+  if (!z) return NaN;
+  const rest = z.rest.trim();
+  if (!rest) return NaN;
+  let ms = Date.parse(rest + ' GMT');
+  if (!Number.isFinite(ms)) ms = Date.parse(rest + 'Z');
+  return Number.isFinite(ms) ? ms - z.min * 60000 : NaN;
+}
+
+// The zone `s` (text with no comment) names, as minutes east of UTC, and
+// `s` without it: { min, rest }, or null when an offset is malformed (as
+// `Date.parse` refuses one). A zone is a word `Date.parse` knows (Z, UT,
+// UTC, GMT, EST, EDT, CST, CDT, MST, MDT, PST, PDT) wherever it stands,
+// or a signed offset (`+1`, `+01`, `+0100`, `+01:00`) after the time (its
+// digits, fraction or AM / PM) or right after such a word (`GMT+1`).
+// When there are several, the last one counts, as in `Date.parse`. No
+// zone: 0 (UTC).
+const _TL_ZONE_WORDS = { z: 0, ut: 0, utc: 0, gmt: 0, est: -300, edt: -240, cst: -360, cdt: -300, mst: -420, mdt: -360, pst: -480, pdt: -420 };
+const _TL_RE_ZONE_TOKEN = /([A-Za-z\u0080-\uffff]+)|([+-])(\d+)(?::(\d+))?|(\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?)/g;
+function _tlZoneOf(s) {
+  let min = 0;
+  let rest = '';
+  let last = 0;
+  let afterTime = false;   // the token before (blanks aside) ends a time, AM / PM or a zone word
+  let zoneWord = false;    // ... is a zone word
+  _TL_RE_ZONE_TOKEN.lastIndex = 0;
+  let m;
+  while ((m = _TL_RE_ZONE_TOKEN.exec(s)) !== null) {
+    const gap = s.slice(last, m.index);
+    const joined = !/\S/.test(gap);
+    if (!joined) { afterTime = false; zoneWord = false; }
+    if (m[1] !== undefined) {
+      const w = m[1].toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(_TL_ZONE_WORDS, w)) {
+        min = _TL_ZONE_WORDS[w];
+        rest += gap + ' ';
+        last = m.index + m[0].length;
+        afterTime = true;
+        zoneWord = true;
+        continue;
+      }
+      const ampm = w === 'am' || w === 'pm';
+      afterTime = ampm && afterTime;
+      zoneWord = false;
+    } else if (m[2] !== undefined) {
+      // A sign right after a digit is a date's separator (2024-01-01).
+      const glued = m.index > 0 && /\d/.test(s[m.index - 1]) && !afterTime;
+      if ((afterTime || zoneWord) && !glued) {
+        const d = m[3];
+        let h;
+        let mm;
+        if (m[4] !== undefined) {
+          if (d.length > 2 || m[4].length !== 2) return null;
+          h = +d; mm = +m[4];
+        } else if (d.length <= 2) { h = +d; mm = 0; } else if (d.length <= 4) { h = +d.slice(0, d.length - 2); mm = +d.slice(-2); } else return null;
+        min = (m[2] === '-' ? -1 : 1) * (h * 60 + mm);
+        rest += gap + ' ';
+        last = m.index + m[0].length;
+        afterTime = false;
+        zoneWord = false;
+        continue;
+      }
+      afterTime = false;
+      zoneWord = false;
+    } else {
+      afterTime = true;
+      zoneWord = false;
+    }
+    rest += gap + m[0];
+    last = m.index + m[0].length;
+  }
+  rest += s.slice(last);
+  return { min, rest };
 }
 
 // ── Fast-path timestamp parsing ────────────────────────────────────────────
