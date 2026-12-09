@@ -141,8 +141,9 @@ test('containers waiting for their files keep their bytes, not what parsing them
   // The contents scan goes level by level, so the sixteen ZIPs are all
   // analysed before any file inside them, and wait for their turn. Each
   // parses to some 30 MB; kept whole they took the analysis past 512 MB.
-  // One keeps its findings; the others keep their 5 MB of bytes and are
-  // analysed again when their files' turn comes.
+  // Each keeps its 5 MB of bytes and what its report node and verdict
+  // need; its listing (60,000 entries, past the 64 MiB kept for waiting
+  // listings) is made again by its lister when its files' turn comes.
   const L = require(BUNDLE);
   const Z = require('../helpers/zip-damage.js');
   const many = Z.zip(Array.from({ length: 60000 }, (_, i) => [i.toString(36), 'x', { store: true }]));
@@ -160,6 +161,35 @@ test('containers waiting for their files keep their bytes, not what parsing them
     assert.equal(kids.length, 17);
     assert.ok(kids.every(c => c.analysis.status !== 'skipped'), 'every file beside the others is analysed');
     assert.equal(kids.find(c => c.name === 'payload.vbs').severity, 'critical');
+  } finally {
+    await an.close();
+  }
+});
+
+test('waiting containers keep small listings: 250 ZIPs of 200 files each wait with theirs, within 512 MB', { timeout: 240000 }, async () => {
+  // A listing of 200 entries is within what is never let go (64 MiB of
+  // listings / 300 files): the 250 listings are kept while their ZIPs
+  // wait, about 50 MB, with each ZIP's report node and verdict.
+  const L = require(BUNDLE);
+  const Z = require('../helpers/zip-damage.js');
+  const vbs = fs.readFileSync(path.join(REPO, 'examples', 'windows-scripts', 'example.vbs'));
+  const small = (i) => Z.zip(Array.from({ length: 200 }, (_, j) => ['n' + i + '-' + j + '.txt', 'note ' + j + '\n', { store: true }]));
+  const file = path.join(tmp, 'many-small.zip');
+  fs.writeFileSync(file, Z.zip(Array.from({ length: 250 }, (_, i) => ['z' + i + '.zip', small(i), { store: true }]).concat([['payload.vbs', vbs]])));
+  assert.ok(fs.statSync(file).size < 8 * MB);
+  const roots = L.LoupeFiles.makeRoots([tmp]);
+  const an = L.LoupeAnalyser.create({ memoryMb: 512, timeoutMs: 200000 });
+  try {
+    const { entry } = await an.open(L.LoupeFiles.locate(roots, file), { roots });
+    const root = entry.report.root;
+    assert.equal(root.severity, 'critical');
+    const kids = root.children.filter(c => c.kind === 'file');
+    assert.equal(kids.find(c => c.name === 'payload.vbs').severity, 'critical');
+    // The first ZIP's files were reached before the scan's 300 files ran
+    // out; the others say how many of theirs were not.
+    const z0 = kids.find(c => c.name === 'z0.zip');
+    assert.equal(z0.scan.analysed + z0.scan.skipped, 200);
+    assert.ok(z0.scan.analysed > 0);
   } finally {
     await an.close();
   }

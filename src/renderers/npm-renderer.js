@@ -315,6 +315,8 @@ class NpmRenderer {
       const own = parsed.manifestPath || 'package/package.json';
       f._innerFiles = InnerFiles.codeFirst(parsed.tarEntries.filter(e => !e.dir && e.size > 0 && e.path !== own)
         .map(e => InnerFiles.entry(e.path, e.size, () => TarParser.extractEntry(tar, e))));
+      // The members are read from the decompressed TAR, which the listing keeps.
+      if (InnerFiles.share) InnerFiles.share(f._innerFiles, tar ? tar.length : 0);
     }
 
     const manifestText = parsed.manifestText || '';

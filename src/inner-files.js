@@ -198,7 +198,9 @@ const InnerFiles = {
     const say = InnerFiles._zipSay(o.findings, o.label);
     const light = [];
     const heavy = [];
+    let parsed = 0;
     zip.forEach((path, entry) => {
+      parsed++;
       if (entry.dir) return;
       if (skip && skip(path)) return;
       const declared = InnerFiles.declared(entry);
@@ -224,6 +226,8 @@ const InnerFiles = {
       return e;
     });
     if (o.rankCode) InnerFiles.rankCode(out);
+    // The records of the members not listed are kept with the ones listed.
+    InnerFiles.share(out, Math.max(0, parsed - out.length) * InnerFiles.ZIP_RECORD_BYTES);
     if (all.length > out.length) {
       say('listed', `${all.length.toLocaleString('en-US')} files; the first ${out.length.toLocaleString('en-US')} are listed`);
     }
@@ -345,16 +349,35 @@ const InnerFiles = {
     return InnerFiles.CODE.test(x) ? 0 : InnerFiles.MEDIA.test(x) ? 2 : 1;
   },
 
+  // `entry.held`: bytes a listing keeps for an entry besides the entry
+  // itself, which the contents scan counts while it keeps a waiting
+  // container's listing (src/app/app-inner-scan.js, LIST_BYTES): the
+  // member's bytes when the listing holds them decoded (`bytes`), or its
+  // share of what its reader keeps for the whole listing (`share`).
+
   // A member whose bytes its container's listing already holds decoded
-  // (an e-mail's attachment, a PDF's): `read` gives them, and `held` says
-  // how many the listing keeps, so the contents scan counts them while it
-  // keeps the listing (src/app/app-inner-scan.js, LIST_BYTES).
+  // (an e-mail's attachment, a PDF's): `read` gives them.
   bytes(path, data) {
     const n = data && Number.isFinite(data.byteLength) ? data.byteLength : (data && data.length) || 0;
     const e = InnerFiles.entry(path, n, () => data);
     e.held = n;
     return e;
   },
+
+  // `n` bytes a reader keeps for a whole listing (a TAR's decompressed
+  // bytes, the parsed records of a ZIP's members it does not list), spread
+  // over the listing's entries. Returns `list`.
+  share(list, n) {
+    const a = Array.isArray(list) ? list.filter(Boolean) : [];
+    if (!a.length || !(n > 0)) return list;
+    const each = Math.ceil(n / a.length);
+    for (const e of a) e.held = (e.held > 0 ? e.held : 0) + each;
+    return list;
+  },
+
+  // What a ZIP reader (JSZip) keeps for each member it parsed: its record
+  // and its name. A listing of some of its members keeps them all.
+  ZIP_RECORD_BYTES: 1024,
 
   // The largest member the contents scan will extract.
   maxBytes() {

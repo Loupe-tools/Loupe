@@ -866,9 +866,16 @@ const LoupeReport = (() => {
       rg = columnsGroup(ctx, 'riskReasons', 'Risk reasons', cols.map(c => c[0]), reasonRows.map(r => cols.map(c => c[1](r))));
       if (rg) facts.push(rg);
     }
+    // A gauge read within the verdict's range (a native binary's risk
+    // score): read again for the verdict `captureFinish` computes.
+    let gauge = null;
     for (const g of known.groups) {
       const x = specGroup(ctx, g);
       if (x) facts.push(x);
+      if (x && g.gauge && Array.isArray(x.fields)) {
+        const field = x.fields.find(fl => fl.key === g.gauge.field);
+        if (field && Number.isFinite(g.gauge.raw)) gauge = { field, raw: g.gauge.raw };
+      }
     }
     const skip = {};
     if (Array.isArray(f.oleObjects) && f.oleObjects.length) skip.embeddedObjects = true;
@@ -883,7 +890,7 @@ const LoupeReport = (() => {
     }
     return {
       d, ctx, objects, parts, base, rowFrom: { objAt }, decodedAt, rowAt,
-      reasons: { rows: reasonRows.slice(0, ctx.L.rows), n: reasonRows.length, has, at: reasonsAt, group: rg },
+      reasons: { rows: reasonRows.slice(0, ctx.L.rows), n: reasonRows.length, has, at: reasonsAt, group: rg }, gauge,
     };
   }
 
@@ -1005,6 +1012,9 @@ const LoupeReport = (() => {
     // Analysed, but not all of it could be read (`analysisIncomplete`, a
     // file inside that could not be read): the rows say what.
     d.status = Array.isArray(v.incomplete) && v.incomplete.length ? 'incomplete' : 'analysed';
+    if (own.gauge && typeof BinaryVerdict !== 'undefined' && BinaryVerdict.gauge) {
+      own.gauge.field.value = BinaryVerdict.gauge(own.gauge.raw, v.tier) + ' / 100';
+    }
     return d;
   }
 
