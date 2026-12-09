@@ -439,13 +439,16 @@ class SevenZRenderer {
     // What its coders read of the file list's own packed streams (what a
     // reader of the archive inside a program read, and claims:
     // src/renderers/sevenz-sfx.js): where each one's data ends, or all of
-    // it when its coder does not say. Bytes past that are no coder's.
-    let slack = 0;
+    // it when its coder does not say. Bytes past that are no coder's; a
+    // coder that does not say where it ended, or inflated past its
+    // declared size, does not end where the file list says.
+    let slack = 0, open = null;
     const noteUse = () => {
       packAt.forEach((a, k) => {
         const u = opts.packUse[k];
-        const n = u ? u.used() : null;
-        const read = n === null ? packs[k].length : n;
+        const d = u ? u.done() : null;
+        if (u && (d === null || d.over) && !open) open = u.method;
+        const read = d === null ? packs[k].length : packs[k].length - d.left;
         if (read < packs[k].length) slack += packs[k].length - read;
         if (read > 0) (out.listPacks || (out.listPacks = [])).push([a, read]);
       });
@@ -486,6 +489,7 @@ class SevenZRenderer {
     // Bytes in its packed stream past where its data ends: 7-Zip reports
     // a header error (and lists the files).
     if (slack > 0) return { bytes: decoded, warn: `its file list's packed stream holds ${slack.toLocaleString('en-US')} byte${slack === 1 ? '' : 's'} past where its data ends` };
+    if (open) return { bytes: decoded, warn: `its file list's ${open} stream does not end where its declared size does` };
     return { bytes: decoded };
   }
 

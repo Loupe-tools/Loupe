@@ -40,10 +40,11 @@
 // part the contents scan analysed, when the view opens it).
 //
 // Once a folder's last stream is reached (the read of its last file with
-// bytes: the streams after it, if any, are empty), its coders' packed
-// streams are checked: bytes past where an LZMA, LZMA2, BZip2 or Deflate
-// stream ends are one medium row on the container (7-Zip reports an
-// error; nothing reads them).
+// bytes: the streams after it, if any, are empty), its coders must be
+// done: one step past its declared size gives nothing, and each coder has
+// read all of its packed stream (for Deflate: and inflated no more than
+// its declared size). What is not is one medium row on the container
+// (7-Zip reports a data error; nothing reads those bytes).
 //
 // Solid folders: members keep archive order, and the decoder of the folder
 // last read is kept with its position, so reading a folder's members in
@@ -461,41 +462,55 @@ const SevenZMembers = (() => {
       return out;
     }
 
-    /** Once a folder's last stream is reached: its stream read on to its
-     *  end, then the bytes its coders left of their packed streams, said
-     *  (7-Zip reports an error for bytes past where a coder's data ends,
-     *  and nothing reads them). Only the coders whose end is found by
-     *  decoding (LZMA, LZMA2, BZip2, Deflate: SevenZFolder's `packUse`,
-     *  `reads` 'end'): a Copy coder's or a filter's share is its declared
-     *  size, known from the header, and a reader of the archive inside a
-     *  program claims no more of it (src/renderers/sevenz-sfx.js). A
-     *  folder whose output goes on past its last stream, or that stops
-     *  there, is left as it was. */
+    /** Once a folder's last stream is reached (its declared size: the
+     *  last stream ends there), each of its coders must be done, as 7-Zip
+     *  requires: nothing more to give, and all of its packed bytes read.
+     *  One step past that size is read (charged and timed as any other):
+     *  data there, or a coder's stop at its own end check (an LZMA stream
+     *  not at rest, an LZMA2 stream with no end byte, a coder over another
+     *  that gives more than it declares), is said; then, of each packed
+     *  stream, the bytes its coder did not read (SevenZFolder's `packUse`)
+     *  and Deflate data past its declared size. One medium row (7-Zip
+     *  reports a data error; nothing reads those bytes). A stop for the
+     *  budget or the clock in that step is said as such. */
     _atEnd(run, fd, path) {
       const s = run.stream;
       if (!s || !Array.isArray(run.uses)) return;
-      for (let i = 0; ; i++) {
-        if (i >= 4) return;
-        const c = s.read(1);
-        if (c === null) break;
-        if (c.length) return;
+      const fmt = (n) => n.toLocaleString('en-US');
+      const said = (what) => this.say('slack', `${path} is the last file with data in its folder; ${what}`);
+      let c = null;
+      for (let i = 0; i < 4; i++) {
+        c = s.read(1);
+        if (c === null || c.length) break;
       }
-      if (s.error || !s.ended) return;
+      // What the step past its declared size found.
+      let past = null;
+      if (c !== null) past = c.length ? 'its coders give data past its folder\'s declared size' : 'its coders do not say whether they end at its folder\'s declared size';
+      else if (s.error) {
+        const code = s.error.code;
+        if (code === 'budget' || code === 'time') {
+          this.say('limit', `${path}: whether its folder's data ends at its declared size was not checked (${s.error.message})`, code === 'time' ? 'time' : 'decode');
+          return;
+        }
+        past = `its data does not end at its folder's declared size (${s.error.message})`;
+      }
       let left = 0, at = -1;
-      const open = [];
+      const notes = [];
       run.uses.forEach((u, k) => {
-        if (!u || u.reads !== 'end' || !fd.packs[k]) return;
-        const n = u.used();
-        // Ended at its declared size, but its stream's end is not there
-        // (a Deflate stream that goes on, or is followed by bytes that are
-        // not Deflate data): where its data ends is not known.
-        if (n === null) { if (u.ended()) open.push(`the ${u.method} stream of its packed data at byte ${fd.packs[k][0].toLocaleString('en-US')} of the archive (${u.size.toLocaleString('en-US')} bytes) does not end where its declared size does, so where its data ends is not known`); return; }
-        if (!(n < u.size)) return;
-        left += u.size - n;
-        if (at < 0) at = fd.packs[k][0] + n;
+        if (!u || !fd.packs[k]) return;
+        const where = `the ${u.method} stream of its packed data at byte ${fmt(fd.packs[k][0])} of the archive (${fmt(u.size)} bytes)`;
+        const d = u.done();
+        // (A coder of a stream that stopped has not ended: said above.)
+        if (d === null) { if (!past) notes.push(`${where} does not end where its declared size does, so where its data ends is not known`); return; }
+        if (d.over) notes.push(`${where} inflates to more than its declared size`);
+        if (d.left > 0) {
+          left += d.left;
+          if (at < 0) at = fd.packs[k][0] + u.size - d.left;
+        }
       });
-      if (left > 0) this.say('slack', `${path} is the last file with data in its folder; ${left.toLocaleString('en-US')} byte${left === 1 ? '' : 's'} of its packed data, from byte ${at.toLocaleString('en-US')} of the archive, follow where its data ends`);
-      else if (open.length) this.say('slack', `${path} is the last file with data in its folder; ${open[0]}`);
+      if (past) notes.unshift(past);
+      if (left > 0) notes.unshift(`${fmt(left)} byte${left === 1 ? '' : 's'} of its packed data, from byte ${fmt(at)} of the archive, follow where its data ends`);
+      if (notes.length) said(notes.join('; '));
     }
 
     /** The first `n` bytes of `out`, in a buffer of their own. */

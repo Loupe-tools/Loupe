@@ -57,12 +57,17 @@
 //           only decoding finds;
 //   null    any other coder: not known.
 // `opts.packUse` (an array), when given to `open`, receives for each
-// packed stream k `{ size, used(), ended(), method, reads }`: `ended()`
-// whether its coder's stream has ended cleanly; `used()` is how many
-// of its bytes the coder read, once its stream has ended cleanly (an 'end'
-// coder: where its data ends; a 'size' one: its declared size), else null
-// (not ended, BCJ2's inputs, a coder that does not say, a Deflate stream
-// that does not end where its declared output does).
+// packed stream k `{ size, done(), method, reads }`. `done()`, once the
+// folder's stream has ended cleanly, is `{ left, over }`: how many bytes
+// of the pack its coder did not read, and whether it inflated data past
+// its declared size (Deflate, which stops handing out at that size);
+// null when its coder does not say where it ended (it has not ended, a
+// Deflate stream that does not end where its declared output does, a
+// caller's own coder). A coder that goes on past its declared size in
+// any other way stops the folder's stream there (LZMA and LZMA2 at
+// rest or at an end marker only; BZip2, Copy and the filters by the
+// stage over them), which the caller sees when it reads one step past
+// the folder's declared size.
 //
 // A BZip2 coder decodes one bzip2 stream, as 7-Zip does: bytes after it in
 // its input (another stream included) are not decoded, and 7-Zip calls
@@ -310,16 +315,30 @@ const SevenZFolder = (() => {
   /** What the coder `name` (its stream `s`) reads of a packed stream of
    *  `size` bytes: see the header (`opts.packUse`). */
   function packUse(name, s, size, outSize, o) {
-    let used = () => null;
+    let done = () => null;
     // (A caller's own coder: not known.)
-    if (o.coders && typeof o.coders[name] === 'function') return { size, used, method: name, reads: null };
+    if (o.coders && typeof o.coders[name] === 'function') return { size, done, method: name, reads: null };
     const reads = readsOf(name);
-    if (reads === 'size') used = () => (outSize >= 0 ? Math.min(size, outSize) : size);
-    // Deflate: where its stream ends (inflate.js `findEnd`), or null when
-    // it does not end where its declared output does.
-    else if (name === 'Deflate') used = () => (s && s.ended && !s.error && typeof s.findEnd === 'function' ? s.findEnd() : null);
-    else if (reads === 'end') used = () => (s && s.ended && !s.error && Number.isFinite(s.consumed) ? s.consumed : null);
-    return { size, used, method: name, reads, ended: () => !!(s && s.ended && !s.error) };
+    const clean = () => !!(s && s.ended && !s.error);
+    // Copy and a filter read as many bytes as they give: their declared
+    // size (what they give past it is the stream over them's to refuse).
+    if (reads === 'size') done = () => ({ left: outSize >= 0 ? Math.max(0, size - outSize) : 0, over: false });
+    // BCJ2 ends cleanly only with each input used up.
+    else if (reads === 'all') done = () => (clean() ? { left: 0, over: false } : null);
+    // Deflate: where its stream ends (inflate.js `findEnd`), and what it
+    // inflated up to there against its declared size.
+    else if (name === 'Deflate') {
+      done = () => {
+        const e = clean() && typeof s.findEnd === 'function' ? s.findEnd() : null;
+        if (e === null) return null;
+        return { left: Math.max(0, size - e), over: outSize >= 0 && s.outEnd > outSize };
+      };
+    }
+    // LZMA and LZMA2 end at their declared size only at rest (or at an end
+    // marker): more data there is their own stop. BZip2 at its stream's
+    // end. What they read, against the pack.
+    else if (reads === 'end') done = () => (clean() && Number.isFinite(s.consumed) ? { left: Math.max(0, size - s.consumed), over: false } : null);
+    return { size, done, method: name, reads };
   }
 
   /** How much of a packed stream the coder `name` reads (see the header). */

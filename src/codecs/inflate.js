@@ -34,13 +34,16 @@
 // stream's end is `corrupt` and input that runs out is `truncated`. A
 // data error is `corrupt` with pako's message. `inputEnd`, once the
 // deflate stream's end has been inflated, is where it ended in the input
-// (what pako left of the last step fed is past it); null before.
-// `consumed` counts the input fed, in steps. `findEnd()`, once the
-// declared output is out, looks for that end: in what was fed, else in
-// one more step of input (INPUT_STEP bytes; what they inflate to is
-// dropped, at most about a thousand times that); null when the stream
-// does not end there (it goes on, or what follows is not Deflate data). Without pako (a worker
-// bundle that lacks it) the stream stops with `unsupported`.
+// (what pako left of the last step fed is past it), and `outEnd` how many
+// bytes it inflated to (more than `outSize` when the stream goes on past
+// it); null before. `consumed` counts the input fed, in steps.
+// `findEnd()`, once the declared output is out, looks for that end: in
+// what was fed, else in one more step of input (INPUT_STEP bytes, charged
+// as work; what they inflate to is dropped and charged to the budget, at
+// most about a thousand times that); null when the stream does not end
+// there (it goes on, or what follows is not Deflate data), or the clock
+// or the budget stops that step. Without pako (a worker bundle that lacks
+// it) the stream stops with `unsupported`.
 // ════════════════════════════════════════════════════════════════════════════
 
 const Inflate = (() => {
@@ -67,6 +70,7 @@ const Inflate = (() => {
       this._stop = null;        // a stop met, said once the queue is out
       this.consumed = 0;
       this.inputEnd = null;
+      this.outEnd = null;
     }
 
     /** A stop met while feeding: what pako has inflated into its chunk
@@ -121,11 +125,7 @@ const Inflate = (() => {
       this.consumed += slice.length;
       if (!this._work(slice.length)) { this._defer(); return 0; }
       this._inf.push(slice, false);
-      if (this._status === 0 && this.inputEnd === null) {
-        const st = this._inf.strm;
-        const left = st && Number.isFinite(st.avail_in) ? st.avail_in : 0;
-        this.inputEnd = this.consumed - left;
-      }
+      if (this._status === 0 && this.inputEnd === null) this._ended();
       if (this._status !== null && this._status !== 0) {
         // A data error: what it inflated before it, then the error.
         const msg = (this._inf && this._inf.msg) || 'bad data';
@@ -184,6 +184,15 @@ const Inflate = (() => {
     }
   }
 
+  /** The deflate stream's end reached: where it ended in the input, and
+   *  how many bytes it inflated to (pako's count). */
+  InflateStream.prototype._ended = function _ended() {
+    const st = this._inf.strm;
+    const left = st && Number.isFinite(st.avail_in) ? st.avail_in : 0;
+    this.inputEnd = this.consumed - left;
+    this.outEnd = st && Number.isFinite(st.total_out) ? st.total_out : null;
+  };
+
   InflateStream.prototype.findEnd = function findEnd() {
     if (this.inputEnd !== null || this._probed || !this.ended || this.error || !this._in || !this._inf) return this.inputEnd;
     this._probed = true;
@@ -191,12 +200,13 @@ const Inflate = (() => {
     const slice = this._in.subarray(this._pos, Math.min(this._in.length, this._pos + INPUT_STEP));
     this._pos += slice.length;
     this.consumed += slice.length;
-    this._inf.onData = () => {};
+    // One step, charged as any other: its input as work, what it
+    // inflates (dropped) to the budget.
+    if (!this._work(slice.length)) return null;
+    const budget = this._budget;
+    this._inf.onData = (c) => { if (budget) budget.charge(c.length); };
     this._inf.push(slice, false);
-    if (this._status === 0) {
-      const st = this._inf.strm;
-      this.inputEnd = this.consumed - (st && Number.isFinite(st.avail_in) ? st.avail_in : 0);
-    }
+    if (this._status === 0) this._ended();
     return this.inputEnd;
   };
 
