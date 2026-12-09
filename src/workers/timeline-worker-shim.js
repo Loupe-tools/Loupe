@@ -356,29 +356,10 @@ function _tlTokenizeSyslog5424(line, _fileLastModifiedMs) {
 function _tlMakeJsonlTokenizer() {
   let schema = null;
   let schemaIndex = null;
-  const flatten = (val, path, out, depth) => {
-    if (val === null || val === undefined) {
-      if (path) out[path] = val === null ? 'null' : '';
-      return;
-    }
-    const t = typeof val;
-    if (t === 'string') { out[path] = val; return; }
-    if (t === 'number' || t === 'boolean' || t === 'bigint') {
-      out[path] = String(val); return;
-    }
-    if (Array.isArray(val) || depth >= _TL_JSONL_FLATTEN_MAX_DEPTH) {
-      try { out[path] = JSON.stringify(val); }
-      catch (_) { out[path] = String(val); }
-      return;
-    }
-    if (t !== 'object') { out[path] = String(val); return; }
-    const keys = Object.keys(val);
-    if (!keys.length && path) { out[path] = '{}'; return; }
-    for (let i = 0; i < keys.length; i++) {
-      const k = keys[i];
-      flatten(val[k], path ? path + '.' + k : k, out, depth + 1);
-    }
-  };
+  // Records whose key text passed the cap (`_tlJsonlFlatten`): an object
+  // in each is kept whole as JSON in one cell. Counted for the parse's
+  // `stops`.
+  let cutRecords = 0;
   const tokenize = (line, _mtime) => {
     if (!line) return null;
     let s = line;
@@ -388,8 +369,9 @@ function _tlMakeJsonlTokenizer() {
     let obj;
     try { obj = JSON.parse(s); } catch (_) { return null; }
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
-    const flat = Object.create(null);
-    flatten(obj, '', flat, 0);
+    const fl = _tlJsonlFlatten(obj, s.length);
+    const flat = fl.flat;
+    if (fl.cut) cutRecords++;
     if (!schema) {
       schema = Object.keys(flat).slice(0, _TL_JSONL_MAX_COLUMNS);
       schemaIndex = Object.create(null);
@@ -432,7 +414,8 @@ function _tlMakeJsonlTokenizer() {
     return null;
   };
   const getFormatLabel = () => 'JSONL';
-  return { tokenize, getColumns, getDefaultStackColIdx, getFormatLabel };
+  const getStops = () => (cutRecords ? [{ what: 'keys', n: cutRecords }] : []);
+  return { tokenize, getColumns, getDefaultStackColIdx, getFormatLabel, getStops };
 }
 function _tlMakeCloudTrailTokenizer() {
   const inner = _tlMakeJsonlTokenizer();
@@ -453,6 +436,7 @@ function _tlMakeCloudTrailTokenizer() {
     getColumns: (width) => inner.getColumns(width),
     getDefaultStackColIdx: () => _TL_CLOUDTRAIL_CANONICAL_COLS.indexOf('eventName'),
     getFormatLabel: () => 'AWS CloudTrail',
+    getStops: () => inner.getStops(),
   };
 }
 function _tlMakeCEFTokenizer() {

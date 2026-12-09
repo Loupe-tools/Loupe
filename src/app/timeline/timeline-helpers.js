@@ -566,36 +566,10 @@ function _tlMakeJsonlTokenizer() {
   let schema = null;          // string[] | null — set on first record
   let schemaIndex = null;     // Map<string, number>
 
-  // Recursively walk an object, emitting `path -> stringValue` pairs
-  // into the `out` map. Arrays + non-plain objects are JSON-encoded
-  // verbatim.
-  const flatten = (val, path, out, depth) => {
-    if (val === null || val === undefined) {
-      if (path) out[path] = val === null ? 'null' : '';
-      return;
-    }
-    const t = typeof val;
-    if (t === 'string') { out[path] = val; return; }
-    if (t === 'number' || t === 'boolean' || t === 'bigint') {
-      out[path] = String(val); return;
-    }
-    if (Array.isArray(val) || depth >= _TL_JSONL_FLATTEN_MAX_DEPTH) {
-      try { out[path] = JSON.stringify(val); }
-      catch (_) { out[path] = String(val); }
-      return;
-    }
-    if (t !== 'object') { out[path] = String(val); return; }
-    // Plain-ish object — recurse with dotted path.
-    const keys = Object.keys(val);
-    if (!keys.length && path) {
-      out[path] = '{}';
-      return;
-    }
-    for (let i = 0; i < keys.length; i++) {
-      const k = keys[i];
-      flatten(val[k], path ? path + '.' + k : k, out, depth + 1);
-    }
-  };
+  // Records whose key text passed the cap (`_tlJsonlFlatten`): an object
+  // in each is kept whole as JSON in one cell. Counted for the parse's
+  // `stops`.
+  let cutRecords = 0;
 
   const tokenize = (line, _mtime) => {
     if (!line) return null;
@@ -609,8 +583,9 @@ function _tlMakeJsonlTokenizer() {
     try { obj = JSON.parse(s); }
     catch (_) { return null; }
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
-    const flat = Object.create(null);
-    flatten(obj, '', flat, 0);
+    const fl = _tlJsonlFlatten(obj, s.length);
+    const flat = fl.flat;
+    if (fl.cut) cutRecords++;
     if (!schema) {
       // First valid record. Keys observed here become the canonical
       // schema. Cap to MAX_COLUMNS to avoid OOM on extreme records.
@@ -672,7 +647,8 @@ function _tlMakeJsonlTokenizer() {
 
   const getFormatLabel = () => 'JSONL';
 
-  return { tokenize, getColumns, getDefaultStackColIdx, getFormatLabel };
+  const getStops = () => (cutRecords ? [{ what: 'keys', n: cutRecords }] : []);
+  return { tokenize, getColumns, getDefaultStackColIdx, getFormatLabel, getStops };
 }
 function _tlMakeCloudTrailTokenizer() {
   // Build a JSONL tokeniser, but pre-seed the schema by feeding a
@@ -720,6 +696,7 @@ function _tlMakeCloudTrailTokenizer() {
       return _TL_CLOUDTRAIL_CANONICAL_COLS.indexOf('eventName');
     },
     getFormatLabel: () => 'AWS CloudTrail',
+    getStops: () => inner.getStops(),
   };
 }
 function _tlMakeCEFTokenizer() {
@@ -1806,19 +1783,7 @@ function _tlParseTimestamp(s) {
     // variants covered (bare `Z`, `±HHMM` / `±HH:MM` offsets, and the
     // word forms `UTC` / `GMT` with space / hyphen / underscore / no
     // separator, with or without surrounding brackets / parens).
-    const norm = _tlNormaliseIsoSuffix(str);
-    // A datetime with NO explicit timezone is interpreted by
-    // `Date.parse` as LOCAL time (ECMAScript: the `T`-separated, offset-
-    // less form is local; the space-separated form is implementation-
-    // defined). Loupe treats every timeline timestamp as UTC (syslog,
-    // CLF, Ivanti, .NET dates all use `Date.UTC`), so a tz-less value
-    // must also be read as UTC — otherwise the same log shifts by the
-    // analyst's local offset and parses differently across machines,
-    // breaking run determinism. If normalisation didn't leave an
-    // explicit `Z` or `±HH[:]MM` offset, append `Z` to pin it to UTC.
-    const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/.test(norm);
-    const ms = Date.parse(hasTz ? norm : norm + 'Z');
-    return Number.isFinite(ms) ? ms : NaN;
+    return _tlIsoMs(str);
   }
   // Pulse Secure / Ivanti Connect Secure (and similar hand-rolled
   // access log) timestamp: `YYYY-MM-DD--HH-MM-SS` — double-dash
@@ -1909,9 +1874,53 @@ function _tlParseTimestamp(s) {
     }
     return clfMs;
   }
-  // Fallback: anything Date.parse() will take (locale / RFC 2822 / etc.)
-  const ms = Date.parse(str);
+  // Fallback: anything Date.parse() will take (locale / RFC 2822 / etc.),
+  // a time with no zone written read as UTC (`_tlLooseMs`).
+  return _tlLooseMs(str);
+}
+
+// An ISO datetime (`_TL_RE_ISO`) in ms. A datetime with NO explicit
+// timezone is interpreted by `Date.parse` as LOCAL time (ECMAScript: the
+// `T`-separated, offset-less form is local; the space-separated form is
+// implementation-defined). Loupe treats every timeline timestamp as UTC
+// (syslog, CLF, Ivanti, .NET dates all use `Date.UTC`), so a tz-less
+// value must also be read as UTC — otherwise the same log shifts by the
+// analyst's local offset and parses differently across machines,
+// breaking run determinism. If normalisation didn't leave an explicit
+// `Z` or `±HH[:]MM` offset, append `Z` to pin it to UTC. The slow path
+// and the fast path (`_tlParseTimestampFast`) both read it here.
+function _tlIsoMs(str) {
+  const norm = _tlNormaliseIsoSuffix(str);
+  const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/.test(norm);
+  const ms = Date.parse(hasTz ? norm : norm + 'Z');
   return Number.isFinite(ms) ? ms : NaN;
+}
+
+// The last chance: a form only `Date.parse` takes (RFC 2822,
+// `Jan 1 2024 10:00:00`, `4/18/2026 12:12:40`). Like an ISO datetime, a
+// time with no zone written is read as UTC: `Date.parse` alone reads it
+// in the machine's zone. A zone is written when the text (outside
+// parentheses, which `Date.parse` ignores) has a zone name or a numeric
+// offset after its time; then `Date.parse` reads it as written.
+// Otherwise the text is read with ` GMT` after it, or `Z`, and failing
+// both its local reading is turned into the same wall clock in UTC.
+// Text over _TL_LOOSE_CHARS characters is no time (and keeps the
+// patterns below to short input).
+const _TL_LOOSE_CHARS = 100;
+const _TL_RE_PARENS = /\([^()]*\)/g;
+const _TL_RE_ZONE_NAME = /(?:^|[^a-z])(?:z|ut|utc|gmt|[ecmp][sd]t)(?![a-z])/i;
+const _TL_RE_ZONE_OFFSET = /\d:\d\d(?::\d\d)?(?:[.,]\d+)?\s*(?:(?:[ap]m|gmt|utc?)\s*)*[+-]\d/i;
+function _tlLooseMs(str) {
+  if (str.length > _TL_LOOSE_CHARS) return NaN;
+  const ms = Date.parse(str);
+  if (!Number.isFinite(ms)) return NaN;
+  const bare = str.replace(_TL_RE_PARENS, ' ');
+  if (_TL_RE_ZONE_NAME.test(bare) || _TL_RE_ZONE_OFFSET.test(bare)) return ms;
+  let utc = Date.parse(str + ' GMT');
+  if (!Number.isFinite(utc)) utc = Date.parse(str + 'Z');
+  if (Number.isFinite(utc)) return utc;
+  const d = new Date(ms);
+  return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds());
 }
 
 // ── Fast-path timestamp parsing ────────────────────────────────────────────
@@ -1996,10 +2005,9 @@ function _tlParseTimestampFast(s, fmt) {
     case 'iso': {
       if (_TL_RE_ISO.test(str)) {
         // Shared with the slow path — see `_tlNormaliseIsoSuffix` for
-        // the full set of trailing-timezone shapes we accept.
-        const norm = _tlNormaliseIsoSuffix(str);
-        const ms = Date.parse(norm);
-        return Number.isFinite(ms) ? ms : NaN;
+        // the full set of trailing-timezone shapes we accept, and
+        // `_tlIsoMs` for a time with none (UTC).
+        return _tlIsoMs(str);
       }
       break;
     }

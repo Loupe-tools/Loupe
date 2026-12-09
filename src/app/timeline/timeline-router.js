@@ -135,10 +135,10 @@ extendApp({
       && bytes[9] === 0x72 && bytes[10] === 0x6D && bytes[11] === 0x61
       && bytes[12] === 0x74 && bytes[13] === 0x20 && bytes[14] === 0x33
       && bytes[15] === 0x00) {
+      // From the schema alone (`_browserOf`): the parse that reads the
+      // rows comes after, once.
       try {
-        const r = new SqliteRenderer();
-        const db = r._parseDb(new Uint8Array(buffer));
-        if (db.browserType) return 'sqlite';
+        if (new SqliteRenderer()._browserOf(new Uint8Array(buffer))) return 'sqlite';
       } catch (_) { /* parse failed — fall through */ }
       return null;
     }
@@ -895,8 +895,9 @@ extendApp({
   // rows), or null when it is not JSON (not rows). The whole document is
   // parsed at once, which takes many times its size in memory: a caller
   // with a memory bound of its own asks `_timelineResolve` with
-  // `{ unwrap: false }` first and checks the size.
-  _timelineUnwrapCloudTrail(buffer) {
+  // `{ unwrap: false }` first and checks the size. `stats`, when given,
+  // gets `skipped`: the entries of `Records` left out (not objects).
+  _timelineUnwrapCloudTrail(buffer, stats) {
     let obj;
     try {
       const txt = new TextDecoder('utf-8', { fatal: false })
@@ -919,6 +920,7 @@ extendApp({
         catch (_) { /* skip un-stringifiable record */ }
       }
     }
+    if (stats) stats.skipped = obj.Records.length - lines.length;
     if (!lines.length) return buffer;
     // A fresh ArrayBuffer carrying the JSONL form; the worker transfers
     // it just like the original.

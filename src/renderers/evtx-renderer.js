@@ -41,15 +41,18 @@ class EvtxRenderer {
 
     const events = [];
     const maxEvents = RENDER_LIMITS.MAX_EVTX_EVENTS; // Safety limit
+    const st = { next: 0, unreadable: 0, missing: 0 };
 
     for (let ci = 0; ci < chunkCount && events.length < maxEvents; ci++) {
       throwIfAborted();
       const chunkOff = headerSize + ci * chunkSize;
       if (chunkOff + chunkSize > bytes.length) break;
+      st.next = ci + 1;
 
       // Validate chunk magic: "ElfChnk\0"
       const cMagic = String.fromCharCode(...bytes.subarray(chunkOff, chunkOff + 8));
-      if (cMagic !== 'ElfChnk\0') continue;
+      if (cMagic !== 'ElfChnk\0') { if (!this._isBlank(bytes, chunkOff)) st.unreadable++; continue; }
+      const before = events.length;
 
       // Parse string table from chunk header for BinXml string references
       const stringTable = this._parseChunkStringTable(bytes, dv, chunkOff);
@@ -88,7 +91,9 @@ class EvtxRenderer {
         events.push(ev);
         recOff += recSize;
       }
+      st.missing += this._chunkRecordsLeft(dv, chunkOff, events.length - before, events.length >= maxEvents);
     }
+    this.stops = this._stopsOf(bytes, st, events.length >= maxEvents);
     return events;
   }
 
@@ -113,6 +118,7 @@ class EvtxRenderer {
 
     const events = [];
     const maxEvents = RENDER_LIMITS.MAX_EVTX_EVENTS;
+    const st = { next: 0, unreadable: 0, missing: 0 };
 
     const yieldTick = () => new Promise(resolve => {
       if (typeof MessageChannel !== 'undefined') {
@@ -128,9 +134,11 @@ class EvtxRenderer {
       throwIfAborted();
       const chunkOff = headerSize + ci * chunkSize;
       if (chunkOff + chunkSize > bytes.length) break;
+      st.next = ci + 1;
 
       const cMagic = String.fromCharCode(...bytes.subarray(chunkOff, chunkOff + 8));
-      if (cMagic !== 'ElfChnk\0') continue;
+      if (cMagic !== 'ElfChnk\0') { if (!this._isBlank(bytes, chunkOff)) st.unreadable++; continue; }
+      const before = events.length;
 
       const stringTable = this._parseChunkStringTable(bytes, dv, chunkOff);
 
@@ -159,6 +167,7 @@ class EvtxRenderer {
         events.push(ev);
         recOff += recSize;
       }
+      st.missing += this._chunkRecordsLeft(dv, chunkOff, events.length - before, events.length >= maxEvents);
 
       // Yield to the event loop periodically so the UI stays responsive.
       if ((ci + 1) % YIELD_INTERVAL === 0 && ci + 1 < chunkCount) {
@@ -167,7 +176,61 @@ class EvtxRenderer {
       }
     }
     if (onProgress) onProgress(events.length, chunkCount);
+    this.stops = this._stopsOf(bytes, st, events.length >= maxEvents);
     return events;
+  }
+
+  // ── Where the parse stops ──────────────────────────────────────────────
+  //
+  // Both parses above leave on `this.stops` each place they ended before
+  // the file did or left records out, for the Timeline worker to pass on;
+  // what they read is not changed by it. The number of chunks they walk
+  // is the 16-bit field at 0x28 (the header's block size, 4096 in a sound
+  // file), so a file of more chunks than that, or one whose field says
+  // fewer, has chunks past it that are not read: counted when they carry
+  // the chunk signature. Also: the chunk a file ends inside, chunk slots
+  // that are neither a chunk nor blank, the records a chunk's header
+  // numbers that its walk did not reach, and the event cap.
+  //   [{ what: 'evtx-chunks', n } | { what: 'evtx-cut-chunk', chunk, bytes }
+  //    | { what: 'evtx-unreadable', n } | { what: 'evtx-records', n }
+  //    | { what: 'evtx-cap', n }]
+  _isBlank(bytes, off) {
+    for (let i = off; i < off + 8 && i < bytes.length; i++) if (bytes[i] !== 0) return false;
+    return true;
+  }
+
+  // Records a chunk's header numbers (its first and last event record
+  // number, at 0x08 and 0x10) past the `read` its walk read; 0 when the
+  // numbers do not make a chunk's worth (64 KB hold a few thousand
+  // records at most) or the event cap ended the walk.
+  _chunkRecordsLeft(dv, chunkOff, read, capped) {
+    if (capped) return 0;
+    if (dv.getUint32(chunkOff + 0x0C, true) !== dv.getUint32(chunkOff + 0x14, true)) return 0;
+    const listed = dv.getUint32(chunkOff + 0x10, true) - dv.getUint32(chunkOff + 0x08, true) + 1;
+    if (!(listed > 0 && listed <= 4096)) return 0;
+    return listed > read ? listed - read : 0;
+  }
+
+  _stopsOf(bytes, st, capped) {
+    const out = [];
+    const headerSize = 4096;
+    const chunkSize = 65536;
+    const isChunk = (off) => bytes[off] === 0x45 && String.fromCharCode(...bytes.subarray(off, off + 8)) === 'ElfChnk\0';
+    if (capped) {
+      out.push({ what: 'evtx-cap', n: RENDER_LIMITS.MAX_EVTX_EVENTS });
+    } else {
+      // The slots past the last one walked: whole chunks, then a part.
+      let more = 0;
+      let off = headerSize + st.next * chunkSize;
+      for (; off + chunkSize <= bytes.length; off += chunkSize) if (isChunk(off)) more++;
+      if (more) out.push({ what: 'evtx-chunks', n: more });
+      if (off + 8 <= bytes.length && isChunk(off)) {
+        out.push({ what: 'evtx-cut-chunk', chunk: (off - headerSize) / chunkSize + 1, bytes: bytes.length - off });
+      }
+    }
+    if (st.unreadable) out.push({ what: 'evtx-unreadable', n: st.unreadable });
+    if (st.missing) out.push({ what: 'evtx-records', n: st.missing });
+    return out;
   }
 
   // ── Chunk string table ──────────────────────────────────────────────────

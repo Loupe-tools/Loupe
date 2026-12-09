@@ -352,6 +352,13 @@ class PcapRenderer {
       linktypeName: null,
       packetCount: 0,
       truncated: false,
+      // Where the walk stopped before the file's end (a record it could
+      // not read, or the block cap), as a byte offset; and the packet
+      // records it stepped over without a row (a PCAPNG packet block
+      // whose data length does not fit it). For the Timeline worker to
+      // say; the walk itself does not change.
+      stopAt: null,
+      skipped: 0,
       // Whole-second window for the existing summary block (legacy
       // shape — the summaries read firstTs/lastTs).
       firstTs: null,
@@ -427,10 +434,12 @@ class PcapRenderer {
       const origLen = dv.getUint32(p + 12, le);
       if (inclLen > PcapRenderer.MAX_PACKET_BYTES) {
         result.error = `Packet ${n}: incl_len ${inclLen} > MAX_PACKET_BYTES (corrupt or wrong endianness)`;
+        result.stopAt = p;
         break;
       }
       if (p + 16 + inclLen > bytes.length) {
         result.error = `Packet ${n}: truncated at offset ${p}`;
+        result.stopAt = p;
         break;
       }
       if (n === 0) {
@@ -450,6 +459,7 @@ class PcapRenderer {
       p += 16 + inclLen;
       n += 1;
     }
+    if (result.stopAt === null && !result.truncated && p < bytes.length) result.stopAt = p;
     result.packetCount = n;
     result.dnsNames = Array.from(dnsSet);
     result.httpHosts = Array.from(httpHostSet);
@@ -508,6 +518,7 @@ class PcapRenderer {
       if (blocks >= PcapRenderer.MAX_PCAPNG_BLOCKS) {
         result.truncated = true;
         result.error = result.error || `PCAPNG block walk capped at ${PcapRenderer.MAX_PCAPNG_BLOCKS}`;
+        result.stopAt = p;
         break;
       }
       blocks += 1;
@@ -515,6 +526,7 @@ class PcapRenderer {
       const blockLen = dv.getUint32(p + 4, le);
       if (blockLen < 12 || (blockLen & 3) !== 0 || p + blockLen > bytes.length) {
         result.error = `PCAPNG block at offset ${p}: invalid length ${blockLen}`;
+        result.stopAt = p;
         break;
       }
       // PCAPNG spec § 4.1: each section's SHB declares its own
@@ -573,7 +585,11 @@ class PcapRenderer {
             }
             result.pkts.push(pkt);
             n += 1;
+          } else {
+            result.skipped += 1;
           }
+        } else {
+          result.skipped += 1;
         }
       } else if (blockType === 3) {
         // SPB: orig_len(4) data… trailer
@@ -597,13 +613,18 @@ class PcapRenderer {
             }
             result.pkts.push(pkt);
             n += 1;
+          } else {
+            result.skipped += 1;
           }
+        } else {
+          result.skipped += 1;
         }
       }
       // skip every other block type via blockLen — we don't decode
       // NRB / ISB / DSB / custom for triage.
       p += blockLen;
     }
+    if (result.stopAt === null && !result.truncated && p < bytes.length) result.stopAt = p;
     result.packetCount = n;
     result.dnsNames = Array.from(dnsSet);
     result.httpHosts = Array.from(httpHostSet);
