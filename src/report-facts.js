@@ -978,6 +978,8 @@ const ReportFacts = (() => {
       ]));
       const ev = b.evaluation || {};
       const why = arr(ev.droppedWhy).map(x => (Array.isArray(x) ? x[0] + ' ×' + x[1] : String(x))).join(', ');
+      // (Said when the evaluation left something out.)
+      if (!ev.stopped && !ev.dropped && !arr(ev.notModeled).length && !ev.loopsCut && !ev.armsSkipped && !ev.quit && !ev.effectsLeft && !ev.needsLeft) return;
       out.fields('script.evaluation' + sfx, 'Evaluation' + ttl, [
         ['Language', b.lang === 'js' ? 'JScript' : str(b.lang)],
         ['Stopped', str(ev.stopped)],
