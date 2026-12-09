@@ -370,6 +370,36 @@ test('cmd.exe: a `for %p` command line in notes (not a batch file) keeps its var
   assert.doesNotMatch(bat, /^curl -sLko "%LocalAppData%/m);
 });
 
+test('cmd.exe: a text is read one way: a `%%p` loop makes it a batch file; a `for %p` in a comment or after another word reads nothing', () => {
+  const tl = (text) => (cands('_findCmdEvalCandidates', text, 'plaintext')[0] || {}).deobfuscated || '';
+  const loops = [
+    'set a=dl.exa',
+    'set b=mple.invalid',
+    'for %%p in (%a%) do for %%q in (%b%) do cmd /c echo http://%%p%%q/f6',
+  ];
+  for (const extra of ['rem for %i in (x) do echo %i', ':: for %i in (x) do echo %i', 'for %i in (x) do echo %i', 'echo y & rem for %i in (x) do echo %i']) {
+    const t = tl(loops.concat(extra).join('\n'));
+    assert.match(t, /http:\/\/dl\.example\.invalid\/f6/, extra);
+    assert.doesNotMatch(t, /%dl\.exa%/, extra);
+  }
+  const d = new L.EncodedContentDetector();
+  // (Only where a command starts.)
+  assert.equal(d._cmdForLine('note: for %p in (a) do x'), false);
+  assert.equal(d._cmdForLine('echo for %p in (a) do x'), false);
+  assert.equal(d._cmdForLine('rem (for %p in (a) do x)'), false);
+  assert.equal(d._cmdForLine('@for %p in (a) do x'), true);
+  assert.equal(d._cmdForLine('x & for %p in (a) do x'), true);
+  assert.equal(d._cmdForLine('cmd /c "for %p in (a) do x"'), true);
+  assert.equal(d._cmdForLine('if 1==1 (for %p in (a) do x)'), true);
+  assert.equal(d._cmdForLine('for %p in (a) do x\nfor %%q in (b) do y'), false);
+  // Hostile: a megabyte of `for`s, of words before one, of lines.
+  for (const t of ['for '.repeat(250000), 'a '.repeat(500000) + 'for %p in (', ('x for %p in (\n').repeat(80000), ('rem for %p in (a)\n').repeat(60000)]) {
+    const t0 = Date.now();
+    d._cmdForLine(t);
+    assert.ok(Date.now() - t0 < 2000, 'took ' + (Date.now() - t0) + ' ms');
+  }
+});
+
 test('indicators: a host curl or wget fetches without a scheme is one; options, their values and file names are not', () => {
   const d = new L.EncodedContentDetector();
   const dec = (t) => Array.from(d._extractIOCsFromDecoded(new TextEncoder().encode(t)), i => i.type + ' ' + i.url).sort();

@@ -1093,11 +1093,47 @@ Object.assign(EncodedContentDetector.prototype, {
     const oneLine = !/[\r\n]/.test(text.trim());
     // A `for` whose variable has one percent (`for %p in (…)`) is a
     // command line's: a batch file writes `%%p`, and reads `%p in (%` as
-    // a variable. Text that is not a batch file and has one is read as
-    // command lines (notes holding the command a page pasted).
-    const forLine = fmt !== 'bat' && fmt !== 'cmd' && /\bfor[ \t][^\r\n%]{0,128}%[A-Za-z][ \t]{1,16}in[ \t]{0,16}\(/i.test(text);
+    // a variable. Text that is not a batch file and has one, where a
+    // command starts, is read as command lines (notes holding the command
+    // a page pasted); one `%%p` loop makes it a batch file throughout
+    // (`_cmdForLine`).
+    const forLine = fmt !== 'bat' && fmt !== 'cmd' && this._cmdForLine(text);
     const c = this._cmdEvalCandidate(text, 0, text.length, oneLine || forLine || (launcher && fmt !== 'bat' && fmt !== 'cmd'));
     return c ? [c] : [];
+  },
+
+  // Is `text` (not a batch file by its format) command lines? Read one
+  // way, as cmd.exe reads one or the other: a `for` with a `%%p` loop
+  // variable anywhere makes it a batch file; else a `for %p in (` where a
+  // command starts makes it command lines. Where a command starts: at the
+  // start of a line, after `&`, `|`, `(` or `@`, after `do` or `else`, or
+  // after cmd's `/c`, `/k`, `/r` (a quote between); never in a comment
+  // (`rem`, `::`, to the end of its line) nor after another word (`echo
+  // for %p in (`). cmd.exe says nothing of text that is both: a batch
+  // file is what `main` read, so `%%` wins.
+  _cmdForLine(text) {
+    if (!/%[A-Za-z][ \t]{1,16}in[ \t]{0,16}\(/i.test(text)) return false;
+    if (/\bfor[ \t][^\r\n%]{0,128}%%[A-Za-z][ \t]{1,16}in[ \t]{0,16}\(/i.test(text)) return false;
+    const re = /\bfor[ \t][^\r\n%]{0,128}%[A-Za-z][ \t]{1,16}in[ \t]{0,16}\(/gi; /* safeRegex: builtin */
+    let m, n = 0;
+    while ((m = re.exec(text)) !== null && n++ < 4096) {
+      const at = m.index;
+      // The command this `for` is in: from the line's start or the last
+      // `&` / `|` before it.
+      let i = at, k = 0;
+      while (i > 0 && k++ < 512 && text[i - 1] !== '\n' && text[i - 1] !== '\r' && text[i - 1] !== '&' && text[i - 1] !== '|') i--;
+      if (k > 512) continue;
+      if (/^[ \t@(]*(?:rem(?:[ \t]|$)|::)/i.test(text.slice(i, at + 4))) continue;
+      // What stands right before it.
+      let j = at;
+      while (j > i && (text[j - 1] === ' ' || text[j - 1] === '\t')) j--;
+      if (j > i && text[j - 1] === '"') { j--; while (j > i && (text[j - 1] === ' ' || text[j - 1] === '\t')) j--; }
+      if (j === i || '(@'.includes(text[j - 1])) return true;
+      let w = j;
+      while (w > i && !/[ \t"(@]/.test(text[w - 1]) && j - w < 8) w--;
+      if (/^(?:do|else|\/c|\/k|\/r)$/i.test(text.slice(w, j))) return true;
+    }
+    return false;
   },
 
   // Command lines that start PowerShell or cmd.exe inside other text (a
