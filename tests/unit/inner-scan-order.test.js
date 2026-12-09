@@ -58,9 +58,12 @@ const file = (name, extra) => Object.assign({ name, id: ++uid }, extra || {});
 // `as`: the file's bytes are those of another spec (the same bytes twice).
 const named = new Map();
 let scratch = null;
+// What a read with `slow: ms` costs the test's clock.
+const readCost = { fn: null };
 const entryOf = (spec, log, container, said) => {
   const e = InnerFiles.entry(spec.name, 0, (clock) => {
     if (log) log.push('read ' + spec.name + (clock ? ' (clock)' : ''));
+    if (spec.slow && readCost.fn) readCost.fn(spec.slow);
     if (spec.say && container) ctx.analysisIncomplete(container, spec.say, 'read', 'medium');
     // A row its reader writes once (a cabinet's reader keeps that it said
     // it).
@@ -560,6 +563,29 @@ test('the scan\'s time is each file\'s analysis and each read once: a slow conta
     assert.ok(clock < 22 * 1600 + 1000, 'took ' + clock + ' ms of the clock');
     assert.equal(f.inner.items[21].tier, 'critical');
   } finally { delete ctx.performance; }
+});
+
+test('reading a container\'s files in its turn is under the scan\'s clock: past it, the rest are counted, and nothing more is read', async () => {
+  // Each of A's files takes 10 s of the test's clock to read, as on any
+  // order: the scan's 90 s run out in A's turn.
+  let clock = 0;
+  ctx.performance = { now: () => clock };
+  readCost.fn = (ms) => { clock += ms; };
+  try {
+    uid = 0;
+    const app = harness({ onAnalyse: () => { clock += 1; } });
+    const { f } = await scanOf(app, [file('A', { files: Array.from({ length: 20 }, (_, i) => file('a' + i, { slow: 10000 })) }), file('b', { tier: 'high' })]);
+    assert.equal(f.inner.limit, 'time');
+    assert.ok(app.reads.size <= 10, 'read ' + app.reads.size);
+    const A = f.inner.items[0];
+    assert.match(A.reason, /files inside were not analysed \(the contents scan stops after 90 s\)/);
+    assert.equal(A.report.scan.analysed + A.report.scan.skipped, 20);
+    // The copies read before the clock ran out are not analysed past it,
+    // nor counted.
+    assert.equal(A.report.scan.analysed, 0);
+    assert.deepEqual([f.inner.spent.files, InnerScan.waitOf(f.inner).list.length], [1, 0]);
+    assert.deepEqual(items(f.inner), ['A:low', 'b:limit']);
+  } finally { delete ctx.performance; readCost.fn = null; }
 });
 
 test('a container listed thousands of times: one analysis each up to the limit, then a count', async () => {
