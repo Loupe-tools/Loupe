@@ -1213,12 +1213,12 @@ function _sqliteStops(db, useEvents) {
   if (lost.declared || lost.partial) {
     stops.push({ what: 'sqlite-short', declared: lost.declared || 0, present: lost.present || 0, bytes: lost.partial || 0 });
   }
-  if (lost.pages || lost.cells || lost.bytes) {
-    stops.push({ what: 'sqlite-lost', pages: lost.pages || 0, n: lost.cells || 0, bytes: lost.bytes || 0,
+  if (lost.pages || lost.cells || lost.bytes || lost.order) {
+    stops.push({ what: 'sqlite-lost', pages: lost.pages || 0, n: lost.cells || 0, bytes: lost.bytes || 0, order: lost.order || 0,
       table: Array.isArray(lost.tables) && lost.tables.length ? String(lost.tables[0]).slice(0, 200) : '' });
   }
   const visits = db.browserType === 'firefox' ? 'moz_historyvisits' : 'visits';
-  if (db.browserType && !useEvents && (lost.declared || lost.partial || lost.pages || lost.cells || lost.bytes || lost.badPageSize !== undefined) && (db.tables || []).some(t => t && t.name === visits && t.type === 'table')) {
+  if (db.browserType && !useEvents && (lost.declared || lost.partial || lost.pages || lost.cells || lost.bytes || lost.order || lost.badPageSize !== undefined) && (db.tables || []).some(t => t && t.name === visits && t.type === 'table')) {
     stops.push({ what: 'sqlite-visits', table: visits });
   }
   return stops;

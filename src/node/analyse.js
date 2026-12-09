@@ -314,8 +314,8 @@ const LoupeNodeAnalysis = (() => {
         browser = sr._browserOf(new Uint8Array(bytes));
         lost = sr.schemaLost;
       } catch (_) { browser = null; }
-      const damaged = lost && (lost.pages || lost.cells || lost.bytes || lost.declared || lost.partial || lost.badPageSize !== undefined)
-        ? { pages: lost.pages | 0, cells: lost.cells | 0, bytes: lost.bytes | 0, declared: lost.declared | 0, present: lost.present | 0, partial: lost.partial | 0, pageSize: lost.badPageSize !== undefined }
+      const damaged = lost && (lost.pages || lost.cells || lost.bytes || lost.order || lost.declared || lost.partial || lost.badPageSize !== undefined)
+        ? { pages: lost.pages | 0, cells: lost.cells | 0, bytes: lost.bytes | 0, order: lost.order | 0, declared: lost.declared | 0, present: lost.present | 0, partial: lost.partial | 0, pageSize: lost.badPageSize !== undefined }
         : null;
       if (!workerKind || !browser) return { notRows: true, sqlite, damaged };
     }
@@ -389,7 +389,7 @@ const LoupeNodeAnalysis = (() => {
 
   // The worker's stops as the reply carries them: known shapes only, their
   // numbers as numbers, a table's name cut; at most STOPS.
-  const STOP_NUMS = ['n', 'first', 'kept', 'more', 'chunk', 'chunks', 'bytes', 'at', 'left', 'next', 'last', 'declared', 'present', 'pages'];
+  const STOP_NUMS = ['n', 'first', 'kept', 'more', 'chunk', 'chunks', 'bytes', 'at', 'left', 'next', 'last', 'declared', 'present', 'pages', 'order'];
   function stopsOf(list) {
     const out = [];
     for (const s of Array.isArray(list) ? list : []) {

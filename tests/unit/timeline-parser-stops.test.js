@@ -286,3 +286,93 @@ test('SQLite: a history cut short says the pages its header counts past the file
     assert.equal(json([d.lost.pages, d.lost.cells, d.lost.declared, d.lost.partial]), json([0, 0, 0, 0]), f);
   }
 });
+
+test('SQLite: what SQLite\'s integrity check says of the pages a walk reads is counted, and the rows read are still given', () => {
+  const P = 65536;
+  const whole = chromeHistory({ urls: 50, visits: 6000 });
+  const pages = whole.length / P;
+  const vRoot = pages;                      // the visits tree's interior page, last
+  const uRoot = 2;                          // the urls table's one leaf
+  const at = (pg) => (pg - 1) * P;
+  const parse = (buf) => { const d = new SqliteRenderer()._parseDb(new Uint8Array(buf)); return [d.historyEventRows.length, d.lost]; };
+  const lostOf = (l) => json([l.pages, l.cells, l.bytes, l.order]);
+  // Sound: the root is an interior page over several leaves; nothing lost.
+  assert.equal(whole[at(vRoot)], 5);
+  const leaves = whole.readUInt16BE(at(vRoot) + 3) + 1;
+  assert.ok(leaves >= 3, leaves);
+  let [n, lost] = parse(whole);
+  assert.equal(n, 6000);
+  assert.equal(lostOf(lost), json([0, 0, 0, 0]));
+  const leaf1 = whole.readUInt32BE(at(vRoot) + whole.readUInt16BE(at(vRoot) + 12));
+  // Two cell pointers of a leaf swapped: its rowids out of order.
+  const swap = Buffer.from(whole);
+  const a = swap.readUInt16BE(at(leaf1) + 8);
+  swap.writeUInt16BE(swap.readUInt16BE(at(leaf1) + 10), at(leaf1) + 8);
+  swap.writeUInt16BE(a, at(leaf1) + 10);
+  [n, lost] = parse(swap);
+  assert.equal(n, 6000);
+  assert.equal(lostOf(lost), json([0, 0, 0, 1]));
+  // A cell count one too high: the pointer past the list (zero here) is
+  // outside the page's cell area, counted and not read.
+  const plus = Buffer.from(whole);
+  plus.writeUInt16BE(plus.readUInt16BE(at(leaf1) + 3) + 1, at(leaf1) + 3);
+  [n, lost] = parse(plus);
+  assert.equal(n, 6000);
+  assert.equal(lostOf(lost), json([0, 1, 0, 0]));
+  // ... or a duplicate of a cell before it: a rowid out of order, the row
+  // read twice and said so.
+  const dup = Buffer.from(plus);
+  const cnt = whole.readUInt16BE(at(leaf1) + 3);
+  dup.writeUInt16BE(dup.readUInt16BE(at(leaf1) + 8), at(leaf1) + 8 + 2 * cnt);
+  [n, lost] = parse(dup);
+  assert.equal(n, 6001);
+  assert.equal(lostOf(lost), json([0, 0, 0, 1]));
+  // The visits tree's right child turned to the urls table's root: that
+  // page is another tree's and is not read; the right child's rows are lost.
+  const rc = Buffer.from(whole);
+  const right = rc.readUInt32BE(at(vRoot) + 8);
+  const inRight = whole.readUInt16BE(at(right) + 3);
+  rc.writeUInt32BE(uRoot, at(vRoot) + 8);
+  [n, lost] = parse(rc);
+  assert.equal(n, 6000 - inRight);
+  assert.equal(lostOf(lost), json([1, 0, 0, 0]));
+  // An interior key lowered below the keys under its child: out of order.
+  const key = Buffer.from(whole);
+  const c0 = at(vRoot) + key.readUInt16BE(at(vRoot) + 12);
+  key[c0 + 4] = 1;                          // a one-byte varint: key 1
+  [n, lost] = parse(key);
+  assert.equal(n, 6000);
+  assert.equal(lost.order, 1);
+});
+
+test('SQLite: a schema SQLite would refuse as malformed is damaged, never "not a history"', () => {
+  const whole = chromeHistory({ urls: 20, visits: 20 });
+  const r = new SqliteRenderer();
+  assert.equal(r._browserOf(new Uint8Array(whole)), 'chrome');
+  assert.equal(json([r.schemaLost.pages, r.schemaLost.cells, r.schemaLost.order]), json([0, 0, 0]));
+  // The visits row's type, its root page past the file, its SQL: each a
+  // row SQLite refuses; the reader no longer finds the history and says
+  // why (`schemaLost`).
+  const visitsRow = whole.indexOf(Buffer.from('tablevisitsvisits', 'latin1'));
+  assert.ok(visitsRow > 0);
+  const edits = {
+    type: (b) => { b[visitsRow + 4] = 0x66; },                                  // 'tablf'
+    root: (b) => { b.writeUInt32BE(0x7fffffff, visitsRow + 17 + 4); },          // page 2^31
+    sql: (b) => { b.write('DROP', visitsRow + 17 + 8, 'latin1'); },
+  };
+  for (const [what, edit] of Object.entries(edits)) {
+    const bad = Buffer.from(whole);
+    edit(bad);
+    const s = new SqliteRenderer();
+    assert.equal(s._browserOf(new Uint8Array(bad)), null, what);
+    assert.equal(s.schemaLost.cells, 1, what);
+  }
+  // The schema's cell pointers swapped: its rowids out of order.
+  const sw = Buffer.from(whole);
+  const p0 = sw.readUInt16BE(108);
+  sw.writeUInt16BE(sw.readUInt16BE(110), 108);
+  sw.writeUInt16BE(p0, 110);
+  const s = new SqliteRenderer();
+  assert.equal(s._browserOf(new Uint8Array(sw)), 'chrome');
+  assert.equal(s.schemaLost.order, 1);
+});

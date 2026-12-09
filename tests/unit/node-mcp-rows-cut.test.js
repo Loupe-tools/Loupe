@@ -123,6 +123,26 @@ test('a browser history cut short says so, and does not answer as a history with
   assert.match(e, /it is a SQLite database whose schema does not read whole \(its header counts 54 pages and the file holds 9; it ends 3,136 bytes into a page; [^)]*\), so Loupe cannot tell whether it is a browser history/);
 });
 
+test('a history whose tree SQLite\'s integrity check would call out of order says rows may be missing or repeated; a malformed schema is damaged', { timeout: 120000 }, async () => {
+  const P = 65536;
+  const whole = chromeHistory({ urls: 50, visits: 6000 });
+  const root = whole.length / P;
+  const leaf = whole.readUInt32BE((root - 1) * P + whole.readUInt16BE((root - 1) * P + 12));
+  const at = (leaf - 1) * P;
+  // A leaf's cell count one more, its last pointer a copy of its first.
+  const dup = Buffer.from(whole);
+  const cnt = dup.readUInt16BE(at + 3);
+  dup.writeUInt16BE(cnt + 1, at + 3);
+  dup.writeUInt16BE(dup.readUInt16BE(at + 8), at + 8 + 2 * cnt);
+  const t = await ok({ path: write('h-dup', dup), limit: 1 });
+  assert.match(t, /6,001 rows[^\n]*\*\*Cut:\*\* 1 row is out of order in its table \(the database is damaged\), the first in table `visits`: rows there may be missing or repeated\./);
+  // A schema row SQLite refuses: damaged, not "no history".
+  const bad = Buffer.from(whole);
+  bad[bad.indexOf(Buffer.from('tablevisitsvisits', 'latin1')) + 4] = 0x66;
+  const e = await fail({ path: write('h-schema', bad) });
+  assert.match(e, /whose schema does not read whole \(records of its schema do not read\), so Loupe cannot tell whether it is a browser history/);
+});
+
 test('every answer that shows rows or states a count says the Cut, the single row and the error past the last one included', { timeout: 120000 }, async () => {
   const p = write('History-cut', chromeHistory({ urls: 100, visits: 60000 }));
   const cut = /\*\*Cut:\*\* the history's table `visits` holds about 60,000 rows and Loupe reads its first 50,000/;
