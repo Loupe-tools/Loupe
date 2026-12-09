@@ -1079,7 +1079,9 @@ extendApp({
       // Strings copied, so nothing they were cut from stays with them.
       h.vpart = JSON.parse(JSON.stringify(Verdict.part(cf)));
       item.waiting = n;
-      this._innerVerdict(item, Verdict.finish(h.vpart, [], null));
+      // Its row until its files are done: its own analysis, and the files
+      // its turn could not read (damaged, too large, …).
+      this._innerVerdict(item, Verdict.finish(h.vpart, h.state.items, null));
       h.own = await this._innerReportOwn(top, cf, res, item, buffer, digests);
       if (scan.stopped) return;
       // Its files are compared with it by size and SHA-256 from now on:
