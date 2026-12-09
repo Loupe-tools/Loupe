@@ -13,8 +13,10 @@
 //   • the PDF analyser does not ask pdf.js to draw a page into a canvas
 //     that cannot draw one (the Node build's): drawing decodes every image
 //     on the page, and a few hundred bytes of image can ask for gigabytes.
+//   • loupe_rows (the rows of a log or table) is bound the same way: a
+//     table whose parse needs more fails that call, not the server.
 //
-// Both files are made here: nothing in them is hostile outside this test.
+// The files are made here: nothing in them is hostile outside this test.
 // ════════════════════════════════════════════════════════════════════════════
 
 const test = require('node:test');
@@ -132,6 +134,29 @@ test('a 7z file list of millions of one-byte LZMA2 chunks costs its bytes: the Z
     const list = kids.find((k) => /b-list\.7z$/.test(k.id || ''));
     assert.ok(list, 'b-list.7z is in the report');
     assert.deepEqual((list.children || []).map((k) => k.name), ['notes.txt', 'data.bin']);
+  } finally {
+    await an.close();
+  }
+});
+
+test('a table whose rows need more than --memory-mb fails that loupe_rows call, and the next call is answered', { timeout: 120000 }, async () => {
+  const L = require(BUNDLE);
+  // One row of two 40 MB cells: the file's bytes and the row store's are
+  // each past 64 MB, whatever else the parse holds. (A cell that long is
+  // no time: the time parsers do not read it.)
+  const big = Buffer.alloc(80 * MB, 0x61);
+  big.write('x,y\n"', 0);
+  big.write('","', 40 * MB);
+  big.write('"\n', big.length - 2);
+  fs.writeFileSync(path.join(tmp, 'cell.csv'), big);
+  fs.writeFileSync(path.join(tmp, 'small.csv'), 'x,y\na,1\nb,2\n');
+  const roots = L.LoupeFiles.makeRoots([tmp]);
+  const an = L.LoupeAnalyser.create({ memoryMb: 64, timeoutMs: 60000, maxBytes: 128 * MB });
+  try {
+    await assert.rejects(an.rows(L.LoupeFiles.locate(roots, path.join(tmp, 'cell.csv')), { limit: 1, maxChars: 4000 }),
+      (e) => e.code === 'memory' && /64 MB/.test(e.message));
+    const ok = await an.rows(L.LoupeFiles.locate(roots, path.join(tmp, 'small.csv')), { limit: 5, maxChars: 4000 });
+    assert.equal(ok.result.rowCount, 2);
   } finally {
     await an.close();
   }

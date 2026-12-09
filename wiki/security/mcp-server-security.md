@@ -69,7 +69,9 @@ On Linux `tests/unit/node-mcp-race.test.js` runs thousands of calls against a sw
 - **Memory has two bounds** because a decoder's output is not on the JavaScript heap. The second is a watch at short intervals, so memory can pass the limit briefly before the thread is stopped.
 - **[Parser limits](parser-limits.md) apply** inside the thread as in the page.
 - **A PDF page is not drawn**, because this build cannot draw one. So the images on it are never decoded.
-- **A search** runs in the analysis thread under a time limit of its own.
+- **A search** runs in the analysis thread under a time limit of its own. So does `loupe_rows`, its parse and its query together: a regular expression that runs away is stopped with the thread.
+- **What a model asks of `loupe_rows` is bounded before it is built:** rows and cells sent back by `max_chars`, a count by the values it keeps, a sort by the length of its keys.
+- **A CloudTrail file in its wrapped form** is parsed whole before its rows: its cost is reckoned from its bytes first, and a file past 85% of `--memory-mb` is refused.
 - **One request cannot stop the server.** A batch of requests is run within a count and a size of its answers, and a request that fails gets an error while the others go on.
 
 The defaults are on [the server's limits](scan-and-tool-limits.md#mcp-server).
@@ -78,6 +80,7 @@ The defaults are on [the server's limits](scan-and-tool-limits.md#mcp-server).
 
 - **Loupe's report, never the file's bytes:** verdicts, detections, indicators, facts and the text bodies Loupe extracted, within [the report's caps](scan-and-tool-limits.md#report) and each answer's size.
 - **A plain-text file's report carries its text**, up to `REPORT_MAX_BODY` characters a body, as the Summary does.
+- **The rows of a log or table** under a root, through `loupe_rows`: read again from disk on each call and kept nowhere. Each cell and column name is file data, fenced like the rest.
 - **The file's text is fenced**, [as in the Summary](threat-model.md#untrusted-content-in-exported-reports). Answers are written with the Summary's helpers: that text is only in code spans and in fenced blocks after a **File data** line, with hidden characters shown as `⟨U+XXXX⟩`.
 - **Errors too.** An error message quotes paths and ids the same way, since a path may have come from a file's text through the model.
 - **The assistant is told how to read it.** The server's instructions carry the Summary's reading convention, and an answer from a report has it, or a one-line reminder, at its top.
@@ -95,7 +98,7 @@ This build cannot check everything the page does. Each report says what it misse
 - **A wrong conclusion.** The fencing marks the file's text; it does not make a model ignore it. Treat the model's conclusions as you would the sample.
 - **A badly chosen root.** The model may ask for any file under a root, and a text file's content is in its report. Choose roots that hold only the samples to analyse, not a home directory.
 
-What the server does is limit what following such an instruction can do through it: the model can only call the six read-only tools, under [the guarantees above](#what-it-guarantees).
+What the server does is limit what following such an instruction can do through it: the model can only call the seven read-only tools, under [the guarantees above](#what-it-guarantees).
 
 ## What checks it
 
@@ -104,3 +107,5 @@ What the server does is limit what following such an instruction can do through 
 | `node-contract` gate (`scripts/build/gates/node_contract.py`) | Fails the build if the server's own code loads any other module or names a call the gate lists (writing a file, fetching, loading code), or if the page's code is not run with the Node names hidden |
 | `tests/unit/node-mcp-contract.test.js` | Records every module a full session loads and every socket it opens |
 | `tests/unit/node-mcp-tools.test.js` | Checks the root scoping (`..`, links that lead out, FIFOs, folders and what their listing names, oversized files, NUL) and runs hostile files, with names and contents built to break out, through every tool |
+| `tests/unit/node-mcp-rows.test.js` | Runs `loupe_rows` on every Timeline fixture, a 66 MB table, a regular expression that runs away, a count over unique values and a wrapped CloudTrail file too large to parse |
+| `tests/unit/node-mcp-rows-cut.test.js` | Checks that each place a parser stops is on the Cut line, and the counts, names, time comparisons and has-rows answers a hostile review found wrong |

@@ -145,3 +145,78 @@ test('M7: modest nesting still parses fine', () => {
   const ast = _tlParseQuery(_tlTokenize(q), () => cols);
   assert.ok(ast && ast.k, 'parses to a real AST node');
 });
+
+// ── Names: one resolution (`_tlResolveColumn`) ──────────────────────────────
+// The column exactly as written first; a name in brackets or quotes is always
+// a column; `*` / `any` / `source` are aliases only when no column is so
+// written; a name that fits two columns by case alone is refused with both.
+
+test('names: the column exactly as written comes before an alias or another case', () => {
+  const view = makeView(['Source', 'any', 'is', 'note'], [['disk', 'x', 'y', 'a'], ['scm', 'z', 'y', 'x']]);
+  const hits = (q) => [0, 1].filter(i => compile(q, view)(i));
+  assert.deepEqual(hits('Source:disk'), [0]);
+  assert.deepEqual(hits('source:disk'), [0]);   // no merged `__source`: the column, in any case
+  assert.deepEqual(hits('any=x'), [0]);
+  assert.deepEqual(hits('[any]=x'), [0]);
+  assert.deepEqual(hits('*:x'), [0, 1]);
+  assert.deepEqual(hits('is=y'), [0, 1]);       // a column named `is` is that column
+  assert.deepEqual(hits('[is]:y'), [0, 1]);
+});
+
+test('names: `any` with no such column is every column; `source` is a merged Timeline\'s column', () => {
+  const view = makeView(['__source', 'Msg'], [['a.log', 'x'], ['b.log', 'y']]);
+  const hits = (q) => [0, 1].filter(i => compile(q, view)(i));
+  assert.deepEqual(hits('any:x'), [0]);
+  assert.deepEqual(hits('source:b'), [1]);
+  assert.throws(() => compile('[source]:b', makeView(['Msg'], [])), /unknown column: source/);
+});
+
+test('names: two columns that differ in case only are refused by a third case, with both', () => {
+  const view = makeView(['user', 'User', 'USER'], [['a', 'b', 'c']]);
+  assert.equal(compile('User=b', view)(0), true);
+  assert.equal(compile('USER=c', view)(0), true);
+  assert.throws(() => compile('uSer=a', view), (e) => /"uSer" fits two columns, "user" and "User"/.test(e.userMsg));
+  // Equal names are one column to a query: the first.
+  const same = makeView(['n', 'n'], [['1', '2']]);
+  assert.equal(compile('N=1', same)(0), true);
+});
+
+// ── < and >: times on the time column, refused when they cannot compare ─────
+
+function timeView(columns, rows, timeCol, numeric) {
+  const v = makeView(columns, rows);
+  const { _tlParseTimestamp } = loadModules(['src/constants.js', 'src/app/timeline/timeline-parser-helpers.js', 'src/app/timeline/timeline-helpers.js'], { expose: ['_tlParseTimestamp'] });
+  v._timeCol = timeCol;
+  v._timeIsNumeric = !!numeric;
+  v._timeMs = Float64Array.from(rows.map(r => (numeric ? Number(r[timeCol]) : (/^\d{10}$/.test(r[timeCol]) ? Number(r[timeCol]) * 1000 : _tlParseTimestamp(r[timeCol])))));
+  return v;
+}
+
+test('< and > on the time column compare times, whatever form the cells have', () => {
+  const rows = [['1700000000', 'a'], ['1700003600', 'b'], ['1700007200', 'c']];
+  const view = timeView(['ts', 'x'], rows, 0, false);
+  const hits = (q) => [0, 1, 2].filter(i => compile(q, view)(i));
+  assert.deepEqual(hits('ts > 1700003000000'), [1, 2]);       // epoch ms
+  assert.deepEqual(hits('ts > 1700003000'), [1, 2]);          // ten digits: epoch seconds
+  assert.deepEqual(hits('ts >= "2023-11-14T23:13:20Z"'), [1, 2]);
+  assert.deepEqual(hits('ts < "2023-11-14 23:00:00"'), [0]);  // no zone: UTC
+  const iso = timeView(['when'], [['2024-01-01 10:00:00'], ['2024-01-02 10:00:00']], 0, false);
+  assert.equal(compile('when > 1704103200000', iso)(1), true);
+  assert.equal(compile('when > 1704103200000', iso)(0), false);
+});
+
+test('< and > that cannot be made are refused, not answered with no rows', () => {
+  const view = timeView(['ts', 'x'], [['1700000000', '5']], 0, false);
+  assert.throws(() => compile('ts > soon', view), (e) => /"soon" is neither/.test(e.userMsg));
+  assert.throws(() => compile('ts > 2024-01-01T10:00:00Z', view), (e) => /is neither \(a time with ":" goes in quotes\)/.test(e.userMsg));
+  assert.throws(() => compile('* > 5', view), (e) => /compare one column/.test(e.userMsg));
+  assert.throws(() => compile('x > /a/', view));
+  const num = timeView(['id', 'x'], [['1', 'a'], ['2', 'b']], 0, true);
+  assert.equal(compile('id > 1', num)(1), true);
+  assert.throws(() => compile('id > "2024-01-01"', num), (e) => /holds numbers, not times/.test(e.userMsg));
+  // Another column compares a number with numbers and a time with times.
+  const other = makeView(['seen', 'n'], [['2024-03-01', '5'], ['2024-01-01', '50']]);
+  assert.equal(compile('seen > "2024-02-01"', other)(0), true);
+  assert.equal(compile('seen > "2024-02-01"', other)(1), false);
+  assert.equal(compile('n > 10', other)(1), true);
+});

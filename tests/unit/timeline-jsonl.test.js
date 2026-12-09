@@ -282,3 +282,41 @@ test('worker-shim copy of _tlMakeJsonlTokenizer matches main-bundle copy', () =>
   assert.strictEqual(a.label, b.label);
   assert.strictEqual(a.stackIdx, b.stackIdx);
 });
+
+// ── Key text cap (`_tlJsonlFlatten`) ─────────────────────────────────
+// Each flattened key is its full dotted path: one long key over many leaves
+// would be written once per leaf. A record's key text is bounded by its
+// line's length; past it an object is one cell of JSON and the record is
+// counted (`getStops`), in the main-bundle copy and the worker's alike.
+test('key text cap: a long key over many leaves is one cell of JSON, in bounded time', () => {
+  const key = 'k'.repeat(100000);
+  const leaves = Array.from({ length: 1000 }, (_, i) => '"a' + i + '":' + i).join(',');
+  const line = '{"' + key + '":{' + leaves + '},"t":"x"}';
+  const shim = loadModules(['src/app/timeline/timeline-parser-helpers.js', 'src/workers/timeline-worker-shim.js'], { expose: ['_tlMakeJsonlTokenizer'] });
+  for (const make of [_tlMakeJsonlTokenizer, shim._tlMakeJsonlTokenizer]) {
+    const tk = make();
+    const t0 = Date.now();
+    const cells = tk.tokenize(line, 0);
+    assert.ok(Date.now() - t0 < 1000, 'flatten in ' + (Date.now() - t0) + ' ms');
+    assert.equal(JSON.stringify(tk.getColumns(0).map(c => c.length)), '[100000,1,6]');
+    assert.equal(JSON.parse(cells[0]).a999, 999);
+    assert.equal(cells[1], 'x');
+    assert.equal(JSON.stringify(tk.getStops()), '[{"what":"keys","n":1}]');
+  }
+});
+
+test('key text cap: sound records, deep or wide, are spread into columns as before', () => {
+  const tk = _tlMakeJsonlTokenizer();
+  const rec = {
+    eventTime: '2024-01-01T00:00:00Z',
+    userIdentity: { type: 'IAMUser', sessionContext: { sessionIssuer: { userName: 'u', arn: 'a' }, attributes: { mfaAuthenticated: 'false' } } },
+    requestParameters: Object.fromEntries(Array.from({ length: 40 }, (_, i) => ['p' + i, i])),
+    a: { b: { c: { d: { e: { f: { g: 1 } } } } } },
+  };
+  tk.tokenize(JSON.stringify(rec), 0);
+  const cols = tk.getColumns(0);
+  assert.ok(cols.includes('userIdentity.sessionContext.sessionIssuer.userName'));
+  assert.ok(cols.includes('requestParameters.p39'));
+  assert.ok(cols.includes('a.b.c.d.e.f.g'));
+  assert.equal(JSON.stringify(tk.getStops()), '[]');
+});
