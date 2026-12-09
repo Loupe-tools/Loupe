@@ -1307,7 +1307,20 @@ const NsisInstaller = (() => {
     }
     for (const e of out.members) e.source = 'nsis';
     if (partial) out.claims.length = 0;
+    // Bytes of the payload no block is read from (between and after the
+    // data blocks of an installer whose items are compressed one by one):
+    // left to the program's listing, and the wrapper says it was unpacked
+    // only in part.
+    else info.unread = unreadIn(out.claims, fh, Math.min(bytes.length, fh + total));
     return out;
+  }
+
+  // Bytes of [s, e) no claim covers.
+  function unreadIn(claims, s, e) {
+    const r = claims.map(c => [Math.max(s, c.start), Math.min(e, c.end)]).filter(x => x[1] > x[0]).sort((a, b) => a[0] - b[0]);
+    let n = 0, at = s;
+    for (const [a, b] of r) { if (a > at) n += a - at; if (b > at) at = b; }
+    return n + Math.max(0, e - at);
   }
 
   // The data block offset of the item after an uninstaller's icon data
@@ -1326,6 +1339,7 @@ const NsisInstaller = (() => {
     if (!info || !info.version) return null;
     const left = [];
     for (const s of info.stops || []) left.push(s);
+    if (info.unread > 0) left.push(fmt(info.unread) + ' byte' + (info.unread === 1 ? '' : 's') + ' inside its payload that no data block is read from are not unpacked: they are left to the program\'s listing');
     const what = info.listed === 0 ? 'its script names no file' : (info.listed === 1 ? 'the one file its script names is a file inside it' : 'the ' + fmt(info.listed) + ' files its script names are files inside it');
     const z = info.inArchive ? '; the 7z archive ' + info.inArchive.path + ' in it is read in place: its ' + fmt(info.inArchive.listed) + ' files are files inside it' : '';
     if (!left.length && Array.isArray(rows) && rows.length) left.push('its reader says: ' + rows.slice(0, 3).join('; ') + (rows.length > 3 ? '; and ' + fmt(rows.length - 3) + ' more' : ''));

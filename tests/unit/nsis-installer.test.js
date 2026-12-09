@@ -375,3 +375,25 @@ test('NSIS hostile: a header of 16 MiB of strings that never end, and language s
   assert.ok(f.exeInfo.nsis);
   assert.ok(scriptText(f).length <= ctx.PARSER_LIMITS.NSIS_SCRIPT_CHARS + 200);
 });
+
+test('NSIS hostile: bytes inside the payload no data block is read from are listed where they lie, the wrapper says unpacked only in part, and a high-entropy payload is rated as before', async () => {
+  const p0 = payload('zlib-ansi');
+  const t = u32(p0, 24);
+  const junk = crypto.randomBytes(200 * 1024);
+  const b = Buffer.concat([p0.subarray(0, t - 4), junk, p0.subarray(t - 4)]);
+  b.writeUInt32LE(t + junk.length, 24);
+  const p = prog(b);
+  const f = await analyse(p.bytes);
+  const w = wrapper(f);
+  assert.equal(w.unpacked, 'partly');
+  assert.match(w.why, /204,800 bytes inside its payload that no data block is read from are not unpacked/);
+  const own = bySource(f, 'overlay');
+  assert.ok(own.some(e => e.size >= junk.length), JSON.stringify(plain(own.map(e => [e.offset, e.size]))));
+  const rated = (x) => JSON.stringify(plain((x.externalRefs || []).concat(x.interestingStrings || []))).includes('High-entropy overlay');
+  assert.ok(rated(f), 'the overlay row');
+  // Unpacked whole, the same payload is not rated for its entropy.
+  const g = await analyse(prog(payload('lzma-solid-ansi')).bytes);
+  assert.equal(wrapper(g).unpacked, 'yes');
+  assert.ok(!rated(g));
+});
+
