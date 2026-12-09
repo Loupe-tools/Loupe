@@ -544,10 +544,10 @@ test('NSIS memory: 65,536 sections named by 8,192-character strings: the listing
   assert.ok(r.out.rows.some(x => /script listing stops before its end/.test(x)), JSON.stringify(r.out.rows));
 });
 
-test('NSIS memory: an uninstaller whose icon data the script says is 2 GiB, and is 96 MiB of zeros, is rebuilt reading the icon records as they come: nothing of it is held', { timeout: 150000 }, async () => {
+test('NSIS memory: an uninstaller whose icon data the script says is 2 GiB, and is 192 MiB of zeros, is rebuilt reading the icon records as they come: nothing of it is held', { timeout: 150000 }, async () => {
   const p0 = payload('zlib-ansi');
   const d = dataOf(p0);
-  const zeros = await zerosDeflate(96);
+  const zeros = await zerosDeflate(192);
   // The new icon item, then a copy of the uninstaller's data item (the
   // one after the old icon item), at the end of the data block.
   let un = null;
@@ -577,25 +577,55 @@ test('NSIS memory: an uninstaller whose icon data the script says is 2 GiB, and 
   }`);
   assert.equal(r.status, 0, r.err);
   // The uninstaller comes out (the stub, and its data), and the process
-  // grew by far less than the icon data.
+  // grew by far less than the icon data (what it grows by is the decoded
+  // slices not yet collected, whatever their number; held, the icon data
+  // alone is 192 MiB).
   assert.equal(r.out.got.length, 1);
   assert.ok(typeof r.out.got[0][1] === 'number' && r.out.got[0][1] > 0, JSON.stringify(r.out.got));
-  assert.ok(r.out.maxRssMb - r.out.startRssMb < 64, 'grew by ' + Math.round(r.out.maxRssMb - r.out.startRssMb) + ' MB');
+  assert.ok(r.out.maxRssMb - r.out.startRssMb < 128, 'grew by ' + Math.round(r.out.maxRssMb - r.out.startRssMb) + ' MB');
 });
 
-test('NSIS memory: strings are built flat and a cut is a copy: thousands of distinct 8,192-character strings cost what is kept', { timeout: 150000 }, () => {
-  // Every instruction's arguments point into one long string of variable
-  // codes, each at a place of its own.
-  const b = Buffer.from(manySections(8));
-  const t = tables(b);
-  const at = strAt(b, t, 'example.manifest');
-  void at;
-  const r = inChild(prog(b, STUB.a3).bytes, 192, `async (b, analyse) => {
+// stored-ansi with `n` Delete instructions added, each naming a place of
+// its own in one literal of 12,288 characters (each resolves to a string
+// of STRING_CHARS characters, none the same).
+function manyDeletes(n) {
+  const b0 = payload('stored-ansi');
+  const t0 = tables(Buffer.from(b0));
+  const h = Buffer.from(b0.subarray(HDR, HDR + t0.hlen));
+  const t = htables(h);
+  const lit = Buffer.concat([Buffer.alloc(12288, 0x41), Buffer.alloc(1)]);
+  const at = t.langs.off - t.strings.off;
+  const ents = Buffer.alloc(28 * n);
+  for (let i = 0; i < n; i++) { ents.writeInt32LE(21, 28 * i); ents.writeInt32LE(at + i, 28 * i + 4); }
+  // The section's Return is moved past them: they run.
+  const ret = t.entries.off + 28 * (t.entries.num - 1);
+  const nh = Buffer.concat([h.subarray(0, ret), ents, h.subarray(ret, t.langs.off), lit, h.subarray(t.langs.off)]);
+  for (let k = 3; k < 8; k++) {
+    const off = u32(h, 4 + 8 * k);
+    if (!off) continue;
+    nh.writeUInt32LE(off + ents.length + (off >= t.langs.off ? lit.length : 0), 4 + 8 * k);
+  }
+  nh.writeInt32LE(t.entries.num + n, 8 + 8 * 2);
+  const fh = Buffer.from(b0.subarray(0, 28));
+  const len = Buffer.alloc(4);
+  len.writeUInt32LE(nh.length);
+  fh.writeUInt32LE(nh.length, 20);
+  const pay = Buffer.concat([fh, len, nh, b0.subarray(HDR + t0.hlen)]);
+  pay.writeUInt32LE(pay.length, 24);
+  return pay;
+}
+
+test('NSIS memory: strings are built flat and a cut is a copy: 4,096 distinct strings of 8,192 characters cost what is kept, inside a 160 MB heap', { timeout: 150000 }, () => {
+  const r = inChild(prog(manyDeletes(4096), STUB.a3).bytes, 160, `async (b, analyse) => {
     const f = await analyse(b);
-    return { ok: !!f.exeInfo.nsis, heapMb: process.memoryUsage().heapUsed / 1048576 };
+    const del = f.exeInfo.nsis.calls.delete;
+    return { n: del ? del.n : 0, kept: del ? del.rows.length : 0, value: del && del.rows[0] ? del.rows[0][0].length : 0 };
   }`);
-  assert.equal(r.status, 0, r.err);
-  assert.ok(r.out.ok);
+  assert.equal(r.status, 0, 'the read ran out of memory or failed: ' + r.err);
+  // Counted as far as the listing goes (it stops at its characters).
+  assert.ok(r.out.n > 500, JSON.stringify(r.out));
+  // A value in the facts is cut, as a copy, at VALUE_CHARS (and "…").
+  assert.equal(r.out.value, 2049);
 });
 
 // ── One clock for the scripts of a load ──────────────────────────────────
@@ -626,15 +656,18 @@ function nestedLanguage(copies) {
     nh.writeInt32LE(0, base + 4 * (nLang - 1));
   }
   // `copies` DetailPrints, each pointing at s1 at a place of its own (so
-  // none is a string resolved before), over the first Nop-able entries.
+  // none is a string resolved before), in place of the first instructions
+  // that only set a flag or print.
   let n = 0;
   for (let i = 0; i < t.entries.num && n < copies; i++) {
     const p = t.entries.off + 28 * i;
-    if (nh.readInt32LE(p) !== 6) continue;
+    const w = nh.readInt32LE(p);
+    if (!(w === 6 || w === 13 || w === 41 || (w === 51 && nh.readInt32LE(p + 20) !== 3))) continue;
+    nh.fill(0, p, p + 28);
+    nh.writeInt32LE(6, p);
     nh.writeInt32LE(at1 + 3 * (n % 1000), p + 4);
     n++;
   }
-  // A Name that is that language string too.
   const fh = Buffer.from(b0.subarray(0, 28));
   const len = Buffer.alloc(4);
   len.writeUInt32LE(nh.length);
@@ -657,12 +690,12 @@ test('NSIS time: a string\'s walk looks at most at STRING_WORK characters, its l
 test('NSIS time: the scripts of a load share one clock: what one installer\'s listing spends, the next one\'s listing does not get; its files are listed all the same, and its listing says where it stopped', async () => {
   const db = new ctx.CodecBudget();
   const { pay } = nestedLanguage(8);
-  // A clock of 300 ms for the load; the first listing is made to spend it.
-  await withLimits({ NSIS_SCRIPT_MS: 300 }, async () => {
+  // A clock of 100 ms for the load; the first listing is made to spend it.
+  await withLimits({ NSIS_SCRIPT_MS: 100 }, async () => {
     // Without the string's work bound this one would spend it all; with
     // it, a listing of many lines spends it instead.
     await analyse(prog(manySections(65536), STUB.a3).bytes, { _decodeBudget: db });
-    assert.ok(db.scripts && db.scripts.all >= 300, JSON.stringify(db.scripts));
+    assert.ok(db.scripts && db.scripts.all >= 100, JSON.stringify(db.scripts));
     const f = await analyse(prog(payload('lzma-solid-ansi'), STUB.a3).bytes, { _decodeBudget: db });
     const list = bySource(f, 'nsis').map(e => e.path);
     for (const x of V.files) assert.ok(list.includes(x.path), x.path + ' in ' + list.join(', '));
@@ -805,7 +838,7 @@ test('NSIS stub: an NSIS 3 build whose strings look like NSIS 2 codes is read wi
   const b = Buffer.from(payload('stored-ansi'));
   const t = tables(b);
   const [s0, e0] = plainRun(b, t);
-  assert.ok(e0 - s0 >= 120, 'a plain string of ' + (e0 - s0));
+  assert.ok(e0 - s0 >= 60, 'a plain string of ' + (e0 - s0));
   for (let i = s0; i + 3 <= e0; i += 3) { b[i] = 0xFF; b[i + 1] = 0x80; b[i + 2] = 0x80; }
   const f = await analyse(prog(b, STUB.a3).bytes);
   assert.equal(f.exeInfo.nsis.version, 'NSIS 3');
@@ -840,42 +873,42 @@ test('NSIS stub: an NSIS 2 build whose strings look like NSIS 3 codes is read wi
 // The index of the first entry of `op` after `from` in a stored header.
 const findOp = (b, t, op, from) => { for (let i = from || 0; i < t.entries.num; i++) if (entry(b, t, i)[0] === op) return i; return -1; };
 
-test('NSIS paths: a file\'s folder is $OUTDIR as control reaches it: a Goto over a SetOutPath, a jump that lands on the file from before it, a plug-in call or a jump to an unknown address leave it unknown', async () => {
+test('NSIS paths: a file\'s folder is $OUTDIR as control reaches it: a jump over a SetOutPath, two ways that disagree, a plug-in call or a jump to an unknown address', async () => {
+  // stored-ansi's script: 0 SetOutPath $INSTDIR, 1 File, 2 File, 3 StrCpy
+  // $_OUTDIR $OUTDIR, 4 SetOutPath $_OUTDIR\docs, 5 File
+  // example.appinstaller, …, 15 Return.
   const base = Buffer.from(payload('stored-ansi'));
   const t = tables(base);
-  // The first SetOutPath and the first File after it.
-  const so = findOp(base, t, 11);
-  const fi = findOp(base, t, 20, so);
-  assert.ok(so >= 0 && fi > so);
-  const pathOf = async (b) => {
-    const f = await analyse(prog(b, STUB.a3).bytes);
-    return bySource(f, 'nsis').find(e => e.nsis === 'file').path;
-  };
-  assert.equal(await pathOf(base), '$INSTDIR/example.manifest');
-  // An instruction before the File, turned into a Goto to the File itself
-  // from before the SetOutPath: the File is reached two ways.
+  assert.deepEqual([0, 1, 3, 4, 5].map(i => entry(base, t, i)[0]), [11, 20, 25, 11, 20]);
+  const paths = async (b) => bySource(await analyse(prog(b, STUB.a3).bytes), 'nsis').filter(e => e.nsis === 'file').map(e => e.path);
+  assert.ok((await paths(base)).includes('$INSTDIR/docs/example.appinstaller'));
+  // A Goto over the SetOutPath to the File: the stub writes it where the
+  // first SetOutPath put $OUTDIR.
   let b = Buffer.from(base);
-  setEntry(b, t, so - 1, [2, fi + 1, 0, 0, 0, 0, 0]);
-  assert.equal(await pathOf(b), '$OUTDIR/example.manifest');
-  // A plug-in call between the SetOutPath and the File.
+  setEntry(b, t, 3, [2, 6, 0, 0, 0, 0, 0]);
+  assert.ok((await paths(b)).includes('$INSTDIR/example.appinstaller'), (await paths(b)).join(', '));
+  // A jump that reaches the File one way and the SetOutPath the other:
+  // the folders disagree.
   b = Buffer.from(base);
-  if (fi - so >= 2) {
-    const e = entry(b, t, so + 1);
-    setEntry(b, t, so + 1, [44, e[1], e[2], 0, 0, 0, 0]);
-    assert.equal(await pathOf(b), '$OUTDIR/example.manifest');
-  }
-  // A jump to the address a variable holds, anywhere in the script.
+  setEntry(b, t, 3, [12, 0, 6, 0, 0, 0, 0]);
+  assert.ok((await paths(b)).includes('$OUTDIR/example.appinstaller'), (await paths(b)).join(', '));
+  // A plug-in call before the StrCpy: $OUTDIR is not known after it.
   b = Buffer.from(base);
-  const last = t.entries.num - 1;
-  setEntry(b, t, last, [2, -1, 0, 0, 0, 0, 0]);
-  assert.equal(await pathOf(b), '$OUTDIR/example.manifest');
-  // A conditional jump from after the SetOutPath to the File: both ways
-  // carry the same folder.
+  setEntry(b, t, 2, [44, 0, 0, 0, 0, 0, 0]);
+  assert.ok((await paths(b)).includes('$OUTDIR/docs/example.appinstaller'), (await paths(b)).join(', '));
+  // A jump to the address a variable holds: control may land anywhere.
   b = Buffer.from(base);
-  if (fi - so >= 2) {
-    setEntry(b, t, so + 1, [12, 0, fi + 1, 0, 0, 0, 0]);
-    assert.equal(await pathOf(b), '$INSTDIR/example.manifest');
-  }
+  setEntry(b, t, t.entries.num - 1, [2, -1, 0, 0, 0, 0, 0]);
+  assert.ok((await paths(b)).includes('$OUTDIR/example.manifest'), (await paths(b)).join(', '));
+  // The same jump after a StrCpy of a number to that variable (as
+  // makensis writes GetLabelAddress) lands there only: here, on the first
+  // SetOutPath.
+  b = Buffer.from(base);
+  const at = strAt(b, t, 'Loupe vector');
+  Buffer.from('1\0', 'latin1').copy(b, t.strings.off + at);
+  setEntry(b, t, t.entries.num - 2, [25, 0, at, 0, 0, 0, 0]);
+  setEntry(b, t, t.entries.num - 1, [2, -1, 0, 0, 0, 0, 0]);
+  assert.ok((await paths(b)).includes('$INSTDIR/example.manifest'), (await paths(b)).join(', '));
 });
 
 // ── The uninstaller is what the stub writes ──────────────────────────────

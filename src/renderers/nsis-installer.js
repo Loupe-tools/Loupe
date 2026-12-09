@@ -713,7 +713,8 @@ const NsisInstaller = (() => {
       if (t === 0) return -1;
       const q = eOff + 28 * (i - 1);
       const lit = i > 0 && i32(h, q) === 25 && i32(h, q + 4) === -t - 1 && !i32(h, q + 12) && !i32(h, q + 16) ? S.resolve(i32(h, q + 8), false, null, 12) : '';
-      return /^[0-9]{1,10}$/.test(lit) && +lit > 0 && +lit - 1 < nEnt ? +lit - 1 : -2;
+      if (!/^[0-9]{1,10}$/.test(lit)) return -2;
+      return +lit > 0 && +lit - 1 < nEnt ? +lit - 1 : (+lit === 0 ? -1 : -3);
     };
     // Where sections and functions start.
     const start = new Uint8Array(nEnt);
@@ -1516,7 +1517,8 @@ const NsisInstaller = (() => {
       const out = await this._take(r, n0, ctl, sink);
       const got = sink ? out.got : out.length;
       if (got < n0) {
-        if (!got) throw this._stopped(r, path, 0);
+        // Nothing of a read handed to `sink` is this member's bytes.
+        if (!got || sink) throw this._stopped(r, path, 0);
         this._stopped(r, path, got);
         return { out: sink ? new Uint8Array(0) : out, next: r.pos - this.m.dataPos };
       }
