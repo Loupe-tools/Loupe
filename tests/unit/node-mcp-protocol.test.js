@@ -53,7 +53,7 @@ test('handshake, tools/list, ping, and the error paths', { timeout: 120000 }, as
     // tools/list: few tools, each schema an object schema with known keys.
     const list = await s.request('tools/list', {});
     const tools = list.result.tools;
-    assert.deepEqual(tools.map(t => t.name), ['loupe_open', 'loupe_artifact', 'loupe_read', 'loupe_indicators', 'loupe_search', 'loupe_summary']);
+    assert.deepEqual(tools.map(t => t.name), ['loupe_open', 'loupe_artifact', 'loupe_read', 'loupe_indicators', 'loupe_search', 'loupe_summary', 'loupe_rows']);
     for (const t of tools) {
       assert.match(t.name, /^[a-z_]{1,64}$/);
       assert.ok(t.description.length > 80 && t.description.length < 1200, t.name + ' description length');
@@ -72,7 +72,8 @@ test('handshake, tools/list, ping, and the error paths', { timeout: 120000 }, as
           const m = /From ([\d,]+) to ([\d,]+); a value outside is taken as the nearest\./.exec(p.description);
           assert.ok(m, t.name + '.' + k + ' says its range');
           const [lo, hi] = [m[1], m[2]].map(x => Number(x.replace(/,/g, '')));
-          assert.ok(p.default >= lo && p.default <= hi, t.name + '.' + k + ' default in range');
+          // An integer with no default (loupe_rows' row) asks for a mode.
+          assert.ok(p.default === undefined ? k === 'row' : p.default >= lo && p.default <= hi, t.name + '.' + k + ' default in range');
         }
         if (p.enum) assert.ok(p.enum.includes(p.default));
       }

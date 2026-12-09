@@ -316,12 +316,14 @@ async function _parseStructuredLog(buffer, kindHint, fileLastModified) {
   let tokenizeLine, getColumns;
   let getDefaultStackColIdx = null;
   let getFormatLabel = null;
+  let getStops = null;
   if (typeof kindCfg.makeTokenizer === 'function') {
     const tk = kindCfg.makeTokenizer();
     tokenizeLine = tk.tokenize;
     getColumns = tk.getColumns;
     getDefaultStackColIdx = tk.getDefaultStackColIdx || null;
     getFormatLabel = tk.getFormatLabel || null;
+    getStops = tk.getStops || null;
   } else {
     tokenizeLine = kindCfg.tokenize;
     getColumns = kindCfg.columns;
@@ -368,6 +370,11 @@ async function _parseStructuredLog(buffer, kindHint, fileLastModified) {
     return cells;
   };
 
+  // Lines the tokeniser refused (not blank, not a `#` comment or
+  // directive): records of no shape it reads, left out. Counted, with
+  // the first one's line number, for the `stops` of the reply.
+  const skipped = _tlSkipTally();
+
   let tail = '';
   let firstChunk = true;
   outerLog:
@@ -388,9 +395,10 @@ async function _parseStructuredLog(buffer, kindHint, fileLastModified) {
       if (nl < 0) { tail = text.slice(lineStart); break; }
       const line = text.slice(lineStart, nl);
       lineStart = nl + 1;
+      skipped.line++;
       if (!line) continue;
       const cells = tokenizeLine(line, nowMs);
-      if (!cells) continue;
+      if (!cells) { skipped.refused(line); continue; }
       if (!headerSeen) {
         columns = getColumns(cells.length);
         colLen = columns.length;
@@ -405,7 +413,9 @@ async function _parseStructuredLog(buffer, kindHint, fileLastModified) {
     if (lineStart >= text.length) tail = '';
   }
   if (!truncated && tail) {
+    skipped.line++;
     const cells = tokenizeLine(tail, nowMs);
+    if (!cells) skipped.refused(tail);
     if (cells) {
       if (!headerSeen) {
         columns = getColumns(cells.length);
@@ -445,7 +455,26 @@ async function _parseStructuredLog(buffer, kindHint, fileLastModified) {
     // side. Stateful kinds may override via `getDefaultStackColIdx()`.
     defaultTimeColIdx: 0,
     defaultStackColIdx: Number.isInteger(dynStack) ? dynStack : 1,
+    stops: skipped.stops().concat(typeof getStops === 'function' ? getStops() : []),
   };
+}
+
+// Lines a line tokeniser refused, for a parse's `stops`: `line` is the
+// running line number (from 1), `refused(text)` counts one unless it is
+// blank or a `#` comment / directive (Zeek, W3C).
+function _tlSkipTally() {
+  const t = {
+    line: 0, n: 0, first: 0,
+    refused(text) {
+      let i = 0;
+      while (i < text.length && (text.charCodeAt(i) <= 0x20 || text.charCodeAt(i) === 0xFEFF)) i++;
+      if (i >= text.length || text.charCodeAt(i) === 0x23) return;
+      t.n++;
+      if (!t.first) t.first = t.line;
+    },
+    stops() { return t.n ? [{ what: 'lines', n: t.n, first: t.first }] : []; },
+  };
+  return t;
 }
 
 // Per-kind registry of structured-log tokenisers. Each entry binds a
@@ -689,6 +718,7 @@ async function _parseCsv(buffer, explicitDelim, kindHint) {
     let tail = '';
     let firstChunkLog = true;
     formatLabel = 'LOG';
+    const skipped = _tlSkipTally();
     outerLog:
     for (let pos = 0; pos < bytes.length; pos += DECODE_CHUNK) {
       const end = Math.min(pos + DECODE_CHUNK, bytes.length);
@@ -712,9 +742,10 @@ async function _parseCsv(buffer, explicitDelim, kindHint) {
         }
         const line = text.slice(lineStart, nl);
         lineStart = nl + 1;
+        skipped.line++;
         if (!line) continue;
         const cells = _tlTokenizeClfLine(line);
-        if (!cells) continue;             // skip malformed lines
+        if (!cells) { skipped.refused(line); continue; }   // skip malformed lines (counted)
         if (!headerSeen) {
           columns = _tlCanonicalLogColumns(cells.length);
           colLen = columns.length;
@@ -738,7 +769,9 @@ async function _parseCsv(buffer, explicitDelim, kindHint) {
     }
     // Flush trailing partial line (no newline at EOF).
     if (!truncated && tail) {
+      skipped.line++;
       const cells = _tlTokenizeClfLine(tail);
+      if (!cells) skipped.refused(tail);
       if (cells) {
         if (!headerSeen) {
           columns = _tlCanonicalLogColumns(cells.length);
@@ -764,6 +797,7 @@ async function _parseCsv(buffer, explicitDelim, kindHint) {
       formatLabel,
       truncated,
       originalRowCount: originalRowCountLog,
+      stops: skipped.stops(),
     };
   }
 
@@ -824,6 +858,8 @@ async function _parseCsv(buffer, explicitDelim, kindHint) {
   // shape is `{ fastPathRows: N, slowPathRows: N }`; parseChunk
   // increments either field per row — diagnostic only, no behaviour.
   const csvCounters = { fastPathRows: 0, slowPathRows: 0 };
+  // Decoded chunks the splitter threw on and that were left out (bytes).
+  let skippedBytes = 0;
 
   let firstDecodeStamped = false;
   outer:
@@ -868,7 +904,8 @@ async function _parseCsv(buffer, explicitDelim, kindHint) {
       // Pathological chunk — skip and continue. We deliberately don't
       // fall back to a whole-file forgiving split here as the legacy
       // code did: a single bad chunk should not lose the rest of the
-      // stream.
+      // stream. Counted for the reply's `stops`.
+      skippedBytes += end - pos;
     }
   }
   _workerMark('csvParseLoopEnd');
@@ -914,6 +951,7 @@ async function _parseCsv(buffer, explicitDelim, kindHint) {
     formatLabel,
     truncated,
     originalRowCount,
+    stops: skippedBytes ? [{ what: 'csv-bytes', n: skippedBytes }] : [],
   };
 }
 
@@ -989,6 +1027,8 @@ async function _parseEvtx(buffer) {
     originalRowCount: events.length,
     defaultTimeColIdx: 0,
     defaultStackColIdx: 1,
+    // Where the parse ended before the file did (EvtxRenderer._stopsOf).
+    stops: Array.isArray(r.stops) ? r.stops : [],
   };
 }
 
@@ -1056,6 +1096,15 @@ function _parsePcap(buffer) {
     originalRowCount: allPkts.length,
     defaultTimeColIdx: PcapRenderer.TIMELINE_TIME_COL_IDX,
     defaultStackColIdx: PcapRenderer.TIMELINE_STACK_COL_IDX,
+    // Where the walk stopped before the file's end (every byte up to its
+    // end is a record or a block read, or this says where it stopped),
+    // the packet records it stepped over, and the PCAPNG blocks of a type
+    // it does not know (PcapRenderer `stopAt`, `skipped`, `otherBlocks`).
+    stops: [].concat(
+      parsed.stopAt != null ? [{ what: 'pcap-stop', at: parsed.stopAt, left: bytes.length - parsed.stopAt,
+        blocks: !!(parsed.truncated && parsed.kind === 'pcapng' && allPkts.length < PcapRenderer.MAX_PACKETS) }] : [],
+      parsed.skipped ? [{ what: 'pcap-skipped', n: parsed.skipped }] : [],
+      parsed.otherBlocks ? [{ what: 'pcap-other', n: parsed.otherBlocks }] : []),
   };
 }
 
@@ -1078,12 +1127,15 @@ function _parseSqlite(buffer) {
       browserType: null,
       truncated: false, originalRowCount: 0,
       defaultTimeColIdx: null, defaultStackColIdx: null,
+      // The reader threw: nothing of the file is read as rows.
+      stops: [{ what: 'sqlite-unread', n: buffer.byteLength }],
     };
   }
 
   const useEvents = db.historyEventRows && db.historyEventRows.length > 0;
   const srcCols = useEvents ? db.historyEventColumns : db.historyColumns;
   const srcRows = useEvents ? db.historyEventRows : db.historyRows;
+  const stops = _sqliteStops(db, useEvents);
 
   if (!db.browserType || !srcRows || srcRows.length === 0) {
     return {
@@ -1092,6 +1144,7 @@ function _parseSqlite(buffer) {
       browserType: db.browserType || null,
       truncated: false, originalRowCount: 0,
       defaultTimeColIdx: null, defaultStackColIdx: null,
+      stops,
     };
   }
 
@@ -1136,7 +1189,39 @@ function _parseSqlite(buffer) {
     originalRowCount: srcRows.length,
     defaultTimeColIdx: timeColIdx,
     defaultStackColIdx: stackColIdx,
+    stops,
   };
+}
+
+// What of a history the reader did not read, for the parse's `stops`: the
+// tables it read only in part (its 50,000 rows a table), each once; the
+// pages the header counts past the file's end, or a last page the file
+// ends inside; the pages and cells its walks could not read
+// (SqliteRenderer `_lostOf`); and, when the history is shown as its URLs
+// (no visit read) while it has a visits table and something was lost, that
+// it is shown so for that reason.
+function _sqliteStops(db, useEvents) {
+  const stops = [];
+  const seenTables = new Set();
+  for (const c of (Array.isArray(db.cuts) ? db.cuts : [])) {
+    if (seenTables.has(c.table)) continue;
+    seenTables.add(c.table);
+    stops.push({ what: 'table', table: String(c.table).slice(0, 200), kept: c.kept, more: c.more });
+  }
+  const lost = db.lost || {};
+  if (lost.badPageSize !== undefined) stops.push({ what: 'sqlite-pagesize', n: lost.badPageSize });
+  if (lost.declared || lost.partial) {
+    stops.push({ what: 'sqlite-short', declared: lost.declared || 0, present: lost.present || 0, bytes: lost.partial || 0 });
+  }
+  if (lost.pages || lost.cells || lost.bytes || lost.order || lost.overlap) {
+    stops.push({ what: 'sqlite-lost', pages: lost.pages || 0, n: lost.cells || 0, bytes: lost.bytes || 0, order: lost.order || 0, overlap: lost.overlap || 0,
+      table: Array.isArray(lost.tables) && lost.tables.length ? String(lost.tables[0]).slice(0, 200) : '' });
+  }
+  const visits = db.browserType === 'firefox' ? 'moz_historyvisits' : 'visits';
+  if (db.browserType && !useEvents && (lost.declared || lost.partial || lost.pages || lost.cells || lost.bytes || lost.order || lost.overlap || lost.badPageSize !== undefined) && (db.tables || []).some(t => t && t.name === visits && t.type === 'table')) {
+    stops.push({ what: 'sqlite-visits', table: visits });
+  }
+  return stops;
 }
 
 // ── Dispatcher ──────────────────────────────────────────────────────────────

@@ -69,6 +69,10 @@ The limits of `dist/loupe-mcp.js`. [The MCP server](mcp-server-security.md) says
 | `--memory-mb` | 1 GiB | Memory of one analysis |
 | `--cache` | 16 reports, 256 MiB | Reports kept in memory: the least recently used goes first |
 | Search | 15 s | One search of a report |
+| Rows | 30 s | One `loupe_rows` call, the parse and the query together |
+| Rows read | 1,000,000 | Rows of one log or table (`MAX_TIMELINE_ROWS`, as the Timeline): the rest are counted, not queried |
+| Values counted | 50,000 | Different values one `count_by` holds at a time, each by its first 200 characters: every frequent value is still counted exactly |
+| Wrapped CloudTrail | 85% of `--memory-mb` | What parsing one such file whole is reckoned to take: a file past it is refused |
 | Message | 4 MiB | A longer protocol message is skipped unread |
 | Batch | 100 requests, 8 MiB of answers | Requests past either are not run, and each gets an error that says why |
 

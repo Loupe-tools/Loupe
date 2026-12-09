@@ -243,6 +243,8 @@ test('the descriptions say what a model needs before its first call', () => {
   for (const t of list) {
     assert.doesNotMatch(t.description, /opened file/, t.name + ': no tool needs loupe_open first');
     const p = t.inputSchema.properties.path.description;
+    // loupe_rows reads the rows of a file on disk again, and keeps no report.
+    if (t.name === 'loupe_rows') { assert.match(p, /A file on disk only: a log inside an archive or an email cannot be queried/); continue; }
     assert.match(p, /Every tool analyses it on first use .*loupe_open need not come first/);
     assert.match(p, /reach it by id/);
     for (const k of ['id', 'body']) {
