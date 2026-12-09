@@ -1563,6 +1563,8 @@ extendApp({
     ctx.currentResult = null;
     ctx._navStack = [];
     ctx._innerScan = null;
+    // Its scan never stops; the tab's stopped scans are not its.
+    ctx._innerStopped = [];
     ctx._archiveBudget = new ArchiveBudget();
     ctx._decodeBudget = new CodecBudget();
     const file = InnerScan.fileLike(name, buffer);
