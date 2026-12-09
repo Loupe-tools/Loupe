@@ -78,7 +78,7 @@ const NsisView = (() => {
     return box;
   }
 
-  function listing(text) {
+  function listing(text, m) {
     const box = document.createElement('div');
     let at = 0, n = 0;
     while (n < PREVIEW_LINES) { const k = text.indexOf('\n', at); if (k < 0) { at = text.length; break; } at = k + 1; n++; }
@@ -88,7 +88,8 @@ const NsisView = (() => {
     pre.className = 'pyc-text nsis-script';
     pre.textContent = more ? text.slice(0, at) : text;
     box.appendChild(pre);
-    if (more) box.appendChild(note('Showing the first ' + fmt(PREVIEW_LINES) + ' lines; the file inside has all of it.'));
+    const sf = m && m.scriptFile;
+    if (more) box.appendChild(note('Showing the first ' + fmt(PREVIEW_LINES) + ' lines; ' + (sf ? 'the file inside has its first ' + fmt(sf.bytes) + ' of ' + fmt(sf.of) + ' bytes, what the contents scan analyses of a text file.' : 'the file inside has all of it.')));
     return box;
   }
 
@@ -97,10 +98,10 @@ const NsisView = (() => {
     if (!m || !m.version) return out;
     out.push(r._renderSection('📜 NSIS ' + (m.uninstaller ? 'uninstaller' : 'installer') + ' · ' + m.version + ' · ' + fmt(m.listed || 0) + ' files', summary(m, r), 0, { cardId: 'nsis' }));
     const s = opts && opts.script;
-    // The listing's text as the reader wrote it (`text()`; its `read()`
-    // first reads where the payload's data ends, for the contents scan).
+    // The listing's text as the reader wrote it (`text()`; the file
+    // inside is cut at what the contents scan analyses of a text).
     const text = s && typeof s.text === 'function' ? s.text() : null;
-    if (typeof text === 'string') out.push(r._renderSection('📜 NSIS script', listing(text), 0, { cardId: 'nsis' }));
+    if (typeof text === 'string') out.push(r._renderSection('📜 NSIS script', listing(text, m), 0, { cardId: 'nsis' }));
     return out;
   }
 

@@ -222,7 +222,9 @@ test('NSIS 2: an ANSI header written with NSIS 2\'s string codes (252..255) is r
 test('NSIS: the wrapper card and the facts say what was unpacked; the listing is read by the contents scan as text', async () => {
   const f = await analyse(prog(payload('lzma-solid-unicode'), STUB.u3).bytes);
   const w = wrapper(f);
-  assert.match(w.why, /^read by the NSIS installer reader \(NSIS 3, Unicode, LZMA, solid\): the \d+ files its script names are files inside it; its script is a file inside it and its facts; whether its compressed data ends where it should, with nothing in it that no file is read from, is read when the contents scan reads the first of its files, and said then$/);
+  assert.match(w.why, /^read by the NSIS installer reader \(NSIS 3, Unicode, LZMA, solid\): the \d+ files its script names are files inside it; its script is a file inside it and its facts; data in its solid stream that no instruction reads, or a stream that does not end where the firstheader says, is said when the contents scan reads it to its end$/);
+  const z = wrapper(await analyse(prog(payload('zlib-ansi'), STUB.a3).bytes));
+  assert.match(z.why, /; a data block that holds bytes after the end of its compressed stream is said when the contents scan reads the file in it$/);
   assert.equal(w.info[0][0], 'Runs');
   assert.match(w.info[0][1], /^ExecWait "\$INSTDIR\\example\.manifest" \/quiet/);
   const s = members(f).find(e => e.nsisScript);
@@ -737,37 +739,83 @@ test('NSIS claims: data appended after the payload is rated as any overlay (the 
   assert.ok(!rated(g));
 });
 
-test('NSIS claims: a solid stream with bytes after its end says so before its first file is handed out, whether or not its last file is ever read', async () => {
+test('NSIS claims: nothing is decoded ahead of the files: a solid stream with bytes after its end says so when its last file is read, not before', async () => {
   for (const name of ['lzma-solid-unicode', 'zlib-solid-ansi', 'bzip2-solid-unicode']) {
     const p0 = payload(name);
     const t = u32(p0, 24);
     const extra = crypto.randomBytes(3000);
     const c = Buffer.concat([p0.subarray(0, t - 4), extra, p0.subarray(t - 4)]);
     c.writeUInt32LE(t + extra.length, 24);
-    const f = await analyse(prog(c, stubFor(name)).bytes);
+    const db = new ctx.CodecBudget();
+    const f = await analyse(prog(c, stubFor(name)).bytes, { _decodeBudget: db });
     assert.equal(wrapper(f).unpacked, 'yes');
-    // Only the script is read (the contents scan stopped before the
-    // installer's files): the row is there.
-    const s = members(f).find(e => e.nsisScript);
-    await s.read();
+    assert.match(wrapper(f).why, /is said when the contents scan reads it to its end$/);
+    // The script read: nothing decoded past the header, nothing said.
+    const header = db.used;
+    await members(f).find(e => e.nsisScript).read();
+    assert.equal(db.used, header, name);
+    assert.deepEqual(plain(medium(f)), [], name);
+    // The files read, the last one last: its end is read, and said.
+    await readAll(bySource(f, 'nsis').filter(e => !e.nsisScript));
     assert.ok(medium(f).some(x => /bytes no file it names is read from/.test(x.what) && /after the end of its compressed stream/.test(x.why)), name + ' ' + JSON.stringify(plain(f.incomplete)));
   }
 });
 
-test('NSIS claims: an item no instruction reads, in a solid stream, is said when the payload is first read; a last file over the per-file cap does not keep the stream\'s end from being read', async () => {
-  // The per-file cap below the largest file: its read stops for its size,
-  // and the check of the stream still reads to its end.
-  const f = await withLimits({ INNER_MAX_FILE_BYTES: 1600 }, async () => {
-    const p0 = payload('zlib-solid-ansi');
-    const t = u32(p0, 24);
-    const extra = crypto.randomBytes(2000);
-    const c = Buffer.concat([p0.subarray(0, t - 4), extra, p0.subarray(t - 4)]);
-    c.writeUInt32LE(t + extra.length, 24);
-    const g = await analyse(prog(c, STUB.a3).bytes);
-    await readAll(bySource(g, 'nsis'));
-    return g;
+test('NSIS claims: a stream that spends the load\'s decode budget after its last file does not keep its files from being analysed', async () => {
+  // A solid stream whose last item no instruction reads unpacks to 8 MiB
+  // of zeros; the load's budget is 4 MiB. The files come out; the stream's
+  // end is said as not read.
+  const p0 = payload('zlib-solid-ansi');
+  const total = u32(p0, 24);
+  const raw = zlib.inflateRawSync(p0.subarray(28, total - 4));
+  const big = Buffer.alloc(4 + 8 * 1024 * 1024);
+  big.writeUInt32LE(big.length - 4, 0);
+  const comp = zlib.deflateRawSync(Buffer.concat([raw, big]));
+  const pay = Buffer.concat([p0.subarray(0, 28), comp, Buffer.alloc(4)]);
+  pay.writeUInt32LE(pay.length, 24);
+  const db = new ctx.CodecBudget(4 * 1024 * 1024);
+  const f = await analyse(prog(pay, STUB.a3).bytes, { _decodeBudget: db });
+  const got = await readAll(bySource(f, 'nsis').filter(e => !e.nsisScript));
+  for (const g of got) assert.ok(g.bytes, g.path + ' ' + g.why);
+  assert.ok((f.incomplete || []).some(x => /data no instruction reads/.test(x.what) && x.severity === 'info'), JSON.stringify(plain(f.incomplete)) + JSON.stringify(got.map(g => [g.path, g.why])));
+  assert.deepEqual(plain(medium(f)), []);
+});
+
+test('NSIS claims: an item no instruction reads between two files of a solid stream is said when the stream passes it, whether or not the last file is read', async () => {
+  // zlib-solid-ansi with a 2,000-byte item put after its first file's
+  // item; the offsets the script names past it moved on.
+  const p0 = payload('zlib-solid-ansi');
+  const total = u32(p0, 24);
+  const raw = zlib.inflateRawSync(p0.subarray(28, total - 4));
+  const hlen = u32(p0, 20);
+  const h = Buffer.from(raw.subarray(4, 4 + hlen));
+  const t = htables(h);
+  const ents = [];
+  for (let i = 0; i < t.entries.num; i++) ents.push([0, 1, 2, 3, 4, 5, 6].map(k => h.readInt32LE(t.entries.off + 28 * i + 4 * k)));
+  const dataOf = (e) => (e[0] === 20 ? e[3] : e[0] === 62 ? e[2] : e[0] === 51 && e[5] === 3 ? e[4] : -1);
+  const offs = ents.map(dataOf).filter(x => x >= 0).sort((a, b) => a - b);
+  const second = offs.find(x => x > 0);
+  const extra = Buffer.concat([Buffer.alloc(4), crypto.randomBytes(2000)]);
+  extra.writeUInt32LE(2000, 0);
+  ents.forEach((e, i) => {
+    const at = e[0] === 20 ? 3 : e[0] === 62 ? 2 : e[0] === 51 && e[5] === 3 ? 4 : -1;
+    if (at > 0 && e[at] >= second) h.writeInt32LE(e[at] + extra.length, t.entries.off + 28 * i + 4 * at);
   });
-  assert.ok(medium(f).some(x => /bytes no file it names is read from/.test(x.what)), JSON.stringify(plain(f.incomplete)));
+  const data = raw.subarray(4 + hlen);
+  const body = Buffer.concat([raw.subarray(0, 4), h, data.subarray(0, second), extra, data.subarray(second)]);
+  const comp = zlib.deflateRawSync(body);
+  const pay = Buffer.concat([p0.subarray(0, 28), comp, Buffer.alloc(4)]);
+  pay.writeUInt32LE(pay.length, 24);
+  const f = await analyse(prog(pay, STUB.a3).bytes);
+  const list = bySource(f, 'nsis').filter(e => !e.nsisScript);
+  // One file after it only: the stream passes the item to reach it.
+  const g = await readAll(list.filter(e => e.path === '$INSTDIR/docs/example.appinstaller'));
+  assert.ok(g[0].bytes, g[0].why);
+  const row = (f.incomplete || []).find(x => /data no instruction reads/.test(x.what));
+  assert.ok(row && row.severity === 'info' && /2,004 bytes from byte [\d,]+ of its data that no instruction reads \(1 item\)/.test(row.why), JSON.stringify(plain(f.incomplete)));
+  // The files are what they were.
+  const all = await readAll(list);
+  for (const x of V.files) assert.ok(all.find(y => y.path === x.path && y.bytes && sha(y.bytes) === x.sha256), x.path);
 });
 
 test('NSIS claims: a 7z archive stored in a block and read in place claims what its reader reads, not the block: bytes after it are left to the program\'s listing and rated', async () => {
@@ -912,7 +960,163 @@ test('NSIS paths: a file\'s folder is $OUTDIR as control reaches it: a jump over
   assert.ok((await paths(b)).includes('$INSTDIR/example.manifest'), (await paths(b)).join(', '));
 });
 
+// stored-ansi with its script replaced: `ents` from instruction 0 (the
+// rest Return), each an entry or a name of one of its own: sopInst
+// (SetOutPath "$INSTDIR"), sopCopy (SetOutPath "$INSTDIR\copy"), file
+// (File example.appinstaller), ret; a function of the strings `strs`
+// (written over a language string's text) gives one that names them.
+function scripted(ents, strs) {
+  const b = Buffer.from(payload('stored-ansi'));
+  const t = tables(b);
+  const own = { sopInst: entry(b, t, 0), sopCopy: entry(b, t, 9), file: entry(b, t, 5), ret: [1, 0, 0, 0, 0, 0, 0] };
+  let at = strAt(b, t, 'Error decompressing data! Corrupted installer?');
+  const S = {};
+  for (const s of strs || []) { Buffer.from(s + '\0', 'latin1').copy(b, t.strings.off + at); S[s] = at; at += Buffer.byteLength(s, 'latin1') + 1; }
+  assert.ok(ents.length <= t.entries.num);
+  for (let i = 0; i < t.entries.num; i++) {
+    const e = i < ents.length ? ents[i] : 'ret';
+    setEntry(b, t, i, typeof e === 'string' ? own[e] : typeof e === 'function' ? e(S) : e);
+  }
+  return b;
+}
+const filePaths = async (b) => plain(bySource(await analyse(prog(b, STUB.a3).bytes), 'nsis').filter(e => e.nsis === 'file').map(e => e.path));
+// StrCpy $v "s", Goto $v, IfFileExists s at-1 at-2 (0: next), Call @at.
+const strcpy = (v, s) => (S) => [25, v, S[s], 0, 0, 0, 0];
+const gotoVar = (v) => [2, -v - 1, 0, 0, 0, 0, 0];
+
+test('NSIS paths: a jump through a variable is followed only where every path gives the variable the same number, read as the stub reads it', async () => {
+  const APP = 'example.appinstaller';
+  // Two paths reach the jump with two numbers: one lands on the File, the
+  // other on a SetOutPath before it. The instruction written just before
+  // the jump says one of them; the folder is not known.
+  const two = (S) => [12, S['x'], 5, 0, 0, 0, 0];
+  let p = await filePaths(scripted(['sopInst', strcpy(0, '7'), two, strcpy(0, '6'), gotoVar(0), 'sopCopy', 'file'], ['7', '6', 'x']));
+  assert.deepEqual(p, ['$OUTDIR/' + APP]);
+  // One path: the jump lands on the File, under the folder before it.
+  p = await filePaths(scripted(['sopInst', strcpy(0, '7'), [2, 0, 0, 0, 0, 0, 0], [2, 0, 0, 0, 0, 0, 0], gotoVar(0), 'sopCopy', 'file'], ['7']));
+  assert.deepEqual(p, ['$INSTDIR/' + APP]);
+  // Numbers as the stub reads them: "012" is octal 10, "0xA" hex 10 (both
+  // instruction 9, a SetOutPath before the File); decimal 12 would be the
+  // Return after it, where the File is not reached.
+  const nop = [2, 0, 0, 0, 0, 0, 0];
+  const far = (s) => scripted(['sopInst', strcpy(0, s), gotoVar(0), nop, nop, nop, nop, nop, nop, 'sopCopy', 'file', 'ret'], [s]);
+  for (const s of ['012', '0xA', '0Xa', '10', '10$x']) assert.deepEqual(await filePaths(far(s)), ['$INSTDIR/copy/' + APP], s);
+  for (const s of ['12', '-10', '1x0']) assert.deepEqual(await filePaths(far(s)), ['$OUTDIR/' + APP], s);
+  // 0 is the next instruction; below 0, the run of code ends there.
+  const near = (s) => scripted(['sopInst', strcpy(0, s), gotoVar(0), 'sopCopy', 'file'], [s]);
+  assert.deepEqual(await filePaths(near('0')), ['$INSTDIR/copy/' + APP]);
+  assert.deepEqual(await filePaths(near('-1')), ['$OUTDIR/' + APP]);
+  // A variable put in where the digits are read: not known.
+  const withVar = '1\u0003\u0080\u0080';
+  p = await filePaths(scripted(['sopInst', strcpy(0, withVar), gotoVar(0), 'ret', 'ret', 'ret', 'ret', 'ret', 'ret', 'sopCopy', 'file', 'ret'], [withVar]));
+  assert.deepEqual(p, ['$OUTDIR/' + APP]);
+  // Set in a loop: the jump sees two numbers (the stub goes round once and
+  // lands on the File).
+  p = await filePaths(scripted(['sopInst', strcpy(0, '4'), gotoVar(0), strcpy(0, '6'), [2, 3, 0, 0, 0, 0, 0], 'file'], ['4', '6']));
+  assert.deepEqual(p, ['$OUTDIR/' + APP]);
+  // Written between the number and the jump by Pop, by IntOp, or by a
+  // function it calls: not known. A call to one that writes neither keeps it.
+  const between = (x) => scripted(['sopInst', strcpy(0, '5'), x, gotoVar(0), 'file', 'ret', [2, 0, 0, 0, 0, 0, 0], 'ret', (S) => [29, 0, S['5'], S['5'], 0, 0, 0], 'ret', [5, 9, 0, 0, 0, 0, 0], 'ret'], ['5']);
+  assert.deepEqual(await filePaths(between([31, 0, 1, 0, 0, 0, 0])), ['$OUTDIR/' + APP]);
+  assert.deepEqual(await filePaths(between((S) => [29, 0, S['5'], S['5'], 0, 0, 0])), ['$OUTDIR/' + APP]);
+  assert.deepEqual(await filePaths(between([5, 9, 0, 0, 0, 0, 0])), ['$OUTDIR/' + APP]);
+  assert.deepEqual(await filePaths(between([5, 7, 0, 0, 0, 0, 0])), ['$INSTDIR/' + APP]);
+  // Into the middle of another function, to a File only that jump reaches
+  // (after the function's Return): under the jumping code's folder.
+  p = await filePaths(scripted(['sopCopy', strcpy(0, '7'), gotoVar(0), 'ret', 'sopInst', 'ret', 'file', 'ret', [5, 5, 0, 0, 0, 0, 0], 'ret'], ['7']));
+  assert.deepEqual(p, ['$INSTDIR/copy/' + APP]);
+  // Onto a File its own function also reaches under another folder: not known.
+  p = await filePaths(scripted(['sopCopy', strcpy(0, '6'), gotoVar(0), 'ret', 'sopInst', 'file', 'ret', [5, 5, 0, 0, 0, 0, 0], 'ret'], ['6']));
+  assert.deepEqual(p, ['$OUTDIR/' + APP]);
+  // A call through a variable: the code there starts as a function does,
+  // and nothing is known after it.
+  p = await filePaths(scripted(['sopInst', strcpy(0, '5'), (S) => [5, -1, 0, 0, 0, 0, 0], 'file', 'ret'], ['5']));
+  assert.deepEqual(p, ['$OUTDIR/' + APP]);
+  // Jumps through more variables than the walk keeps: no folder is known.
+  const many = [];
+  for (let v = 0; v < 9; v++) many.push([2, -v - 1, 0, 0, 0, 0, 0]);
+  p = await filePaths(scripted(['sopInst', 'file', 'ret'].concat(many)));
+  assert.deepEqual(p, ['$OUTDIR/' + APP]);
+});
+
 // ── The uninstaller is what the stub writes ──────────────────────────────
+
+test('NSIS claims: an item no instruction reads after an uninstaller whose icon item is longer than its icon is said, whatever the icon item looks like', async () => {
+  // zlib-solid-ansi: the uninstaller's icon item made to hold its data
+  // item (the stub reads the icon's size of it, then its data from there:
+  // the same bytes, a longer length word), and 20,000 bytes after it no
+  // instruction reads.
+  const p0 = payload('zlib-solid-ansi');
+  const total = u32(p0, 24);
+  const raw = Buffer.from(zlib.inflateRawSync(p0.subarray(28, total - 4)));
+  const hlen = u32(p0, 20);
+  const h = raw.subarray(4, 4 + hlen);
+  const t = htables(h);
+  let un = null;
+  for (let i = 0; i < t.entries.num; i++) if (h.readInt32LE(t.entries.off + 28 * i) === 62) un = { data: h.readInt32LE(t.entries.off + 28 * i + 8), icon: h.readInt32LE(t.entries.off + 28 * i + 12) };
+  const at = 4 + hlen + un.data;
+  const ic = raw.readUInt32LE(at);
+  assert.ok(ic >= un.icon && ic > 0);
+  const dl = raw.readUInt32LE(at + 4 + ic);
+  raw.writeUInt32LE(ic + 4 + dl, at);
+  const hid = Buffer.concat([Buffer.alloc(4), crypto.randomBytes(20000)]);
+  hid.writeUInt32LE(20000, 0);
+  const comp = zlib.deflateRawSync(Buffer.concat([raw.subarray(0, at + 4 + ic + 4 + dl), hid]));
+  const pay = Buffer.concat([p0.subarray(0, 28), comp, Buffer.alloc(4)]);
+  pay.writeUInt32LE(pay.length, 24);
+  const f = await analyse(prog(pay, STUB.a3).bytes);
+  const got = await readAll(bySource(f, 'nsis'));
+  assert.ok(got.find(g => g.path === '$INSTDIR/uninst.exe').bytes);
+  const row = (f.incomplete || []).find(x => /data no instruction reads/.test(x.what));
+  assert.ok(row && row.severity === 'info' && /20,004 bytes from byte [\d,]+ of its data that no instruction reads \(1 item\)/.test(row.why), JSON.stringify(plain(f.incomplete)));
+});
+
+test('NSIS stub: a stub that does not say how it reads its strings, or says both, is read by a guess: an incomplete analysis at medium, once; a stub that says gets no row', async () => {
+  const guessRow = (f) => (f.incomplete || []).filter(x => /strings were read by a guess/.test(x.what));
+  const both = { imports: { 'KERNEL32.dll': ['CreateFileA', 'CreateFileW', 'MoveFileExW'] } };
+  for (const stub of [both, null]) {
+    const f = await analyse(prog(payload('lzma-solid-unicode'), stub || undefined).bytes);
+    const rows = guessRow(f);
+    assert.equal(rows.length, 1, JSON.stringify(plain(f.incomplete)));
+    assert.equal(rows[0].severity, 'medium');
+    assert.match(rows[0].why, /its stub does not say Unicode or ANSI/);
+    // The wrapper says the guess in its own words, not as a part unread.
+    assert.equal(wrapper(f).unpacked, 'yes');
+    assert.match(wrapper(f).why, /by a guess from the data/);
+  }
+  for (const name of NAMES) assert.deepEqual(plain(guessRow(await analyse(prog(payload(name), stubFor(name)).bytes))), [], name);
+  assert.deepEqual(plain(guessRow(await analyse(prog(payload('stored-ansi'), STUB.a2).bytes))), []);
+});
+
+test('NSIS: the listing as a file inside is as long as the contents scan analyses of a text, cut at a line, and says so in its last line, its facts and the wrapper', async () => {
+  await withLimits({ INNER_TEXT_BYTES: 1024 }, async () => {
+    const f = await analyse(prog(payload('lzma-solid-ansi'), STUB.a3).bytes);
+    const s = members(f).find(e => e.nsisScript);
+    const whole = s.text();
+    assert.ok(Buffer.byteLength(whole) > 1024);
+    const b = Buffer.from(await s.read());
+    assert.ok(b.length <= 1024, String(b.length));
+    assert.equal(b.length, s.size);
+    const text = b.toString('utf8');
+    const lines = text.split('\n');
+    assert.equal(lines[lines.length - 1], '');
+    const last = lines[lines.length - 2];
+    assert.match(last, new RegExp('^; … the script file stops here, at byte [\\d,]+ of the listing\'s ' + Buffer.byteLength(whole).toLocaleString('en-US') + ' \\(' + whole.length.toLocaleString('en-US') + ' characters\\): the contents scan analyses the first 1 KiB of a text file$'));
+    // Cut at the end of a line of the listing.
+    assert.ok(whole.startsWith(text.slice(0, text.length - last.length - 1)));
+    assert.ok(whole[text.length - last.length - 2] === '\n');
+    const n = f.exeInfo.nsis;
+    assert.equal(n.scriptFile.of, Buffer.byteLength(whole));
+    assert.match(wrapper(f).why, /its script is a file inside it \(its first [\d,]+ of [\d,]+ bytes, what the contents scan analyses of a text file\) and its facts/);
+    const script = Object.fromEntries(ReportFacts.collect(f, { format: 'pe' }).groups.find(x => x.key === 'nsis').pairs).Script;
+    assert.match(String(script), /^\d+ characters \(the script file inside it: its first \d+ of \d+ bytes, what the contents scan analyses of a text file\)$/);
+  });
+  // Under the cap: the listing whole, nothing said.
+  const g = await analyse(prog(payload('lzma-solid-ansi'), STUB.a3).bytes);
+  const s = members(g).find(e => e.nsisScript);
+  assert.equal(Buffer.from(await s.read()).toString('utf8'), s.text());
+  assert.equal(g.exeInfo.nsis.scriptFile, null);
+});
 
 test('NSIS uninstaller: the stub copies its own headers, a certificate table entry included: the uninstaller rebuilt has the installer\'s bytes up to its firstheader, as they are', async () => {
   const pay = payload('lzma-solid-unicode');
@@ -935,7 +1139,7 @@ test('NSIS claims: a whole item no instruction reads in a solid stream (makensis
   const pay = Buffer.concat([p0.subarray(0, 28), comp, Buffer.alloc(4)]);
   pay.writeUInt32LE(pay.length, 24);
   const f = await analyse(prog(pay, STUB.a3).bytes);
-  await members(f).find(e => e.nsisScript).read();
-  assert.ok((f.incomplete || []).some(x => /solid stream holds data no instruction reads/.test(x.what) && x.severity === 'info' && /1 item of 1,404 bytes/.test(x.why)), JSON.stringify(plain(f.incomplete)));
+  await readAll(bySource(f, 'nsis'));
+  assert.ok((f.incomplete || []).some(x => /data no instruction reads/.test(x.what) && x.severity === 'info' && /1,404 bytes from byte [\d,]+ of its data that no instruction reads \(1 item\)/.test(x.why)), JSON.stringify(plain(f.incomplete)));
   assert.deepEqual(plain(medium(f)), []);
 });

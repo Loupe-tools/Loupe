@@ -534,7 +534,7 @@ const ReportFacts = (() => {
       ['7z archive read in place', n.inArchive ? str(n.inArchive.path) + ', ' + n.inArchive.listed + ' files' : null],
       ['Runs', counted('exec')], ['Plug-in calls', counted('plugin')], ['System::Call strings', counted('system')],
       ['Not read', arr(n.stops).length ? join(n.stops, '; ') : null],
-      ['Script', n.scriptChars ? n.scriptChars + ' characters (the script file inside it)' : null],
+      ['Script', n.scriptChars ? n.scriptChars + ' characters (the script file inside it' + (n.scriptFile ? ': its first ' + n.scriptFile.bytes + ' of ' + n.scriptFile.of + ' bytes, what the contents scan analyses of a text file' : '') + ')' : null],
     ]);
     for (const [k, title, cols] of NSIS_CALLS) {
       const l = calls[k];

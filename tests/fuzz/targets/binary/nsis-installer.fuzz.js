@@ -13,7 +13,8 @@
 //
 // Invariants: reading never throws; a member read resolves a byte array or
 // rejects with a reason (`innerWhy`) the contents scan knows; the script
-// listing stays under its cap; an unmutated payload gives every file's
+// file stays under what the scan analyses of a text, and its read decodes
+// nothing; an unmutated payload gives every file's
 // bytes back; an iteration ends in time.
 // ════════════════════════════════════════════════════════════════════════════
 
@@ -78,12 +79,16 @@ const fuzz = defineFuzzTarget({
     const findings = {};
     ctx.analysisIncomplete = (f, what, why, severity) => { (f.incomplete || (f.incomplete = [])).push({ what, why, severity }); };
     const t0 = Date.now();
-    const r = NsisInstaller.read(pay, hit, { findings, archiveBudget: new ArchiveBudget(), decodeBudget: new CodecBudget() });
+    const db = new CodecBudget();
+    const r = NsisInstaller.read(pay, hit, { findings, archiveBudget: new ArchiveBudget(), decodeBudget: db });
     if (r.script) {
-      // Its read first reads where the payload's data ends (the check).
+      // The listing as a file: no more than the contents scan analyses of
+      // a text, and nothing of the payload decoded to give it.
+      const used = db.used;
       const text = await r.script.read();
       if (!(text instanceof Uint8Array)) throw new Error('invariant: the script read gave ' + typeof text);
-      if (text.length > PARSER_LIMITS.NSIS_SCRIPT_CHARS * 3 + 4096) throw new Error('invariant: the listing is ' + text.length + ' bytes');
+      if (text.length > PARSER_LIMITS.INNER_TEXT_BYTES || text.length !== r.script.size) throw new Error('invariant: the listing is ' + text.length + ' bytes (its entry says ' + r.script.size + ')');
+      if (db.used !== used) throw new Error('invariant: the script read decoded ' + (db.used - used) + ' bytes');
     }
     const got = new Map();
     const read = async (e) => {
