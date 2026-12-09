@@ -131,6 +131,10 @@ const JsEval = (() => {
     return ivMake(r - e, r + e, node);
   }
 
+  // How many arguments each Math function the model has takes (`length`
+  // in the specification); `min` and `max` take them all.
+  const MATH_ARITY = { floor: 1, ceil: 1, round: 1, abs: 1, sqrt: 1, trunc: 1, sign: 1, pow: 2, sin: 1, cos: 1, log: 1, atan2: 2 };
+
   // Control flow, not errors: these are thrown often (every value that
   // cannot be known), so they carry no stack trace.
   const FAIL = Object.freeze({ jsFail: true });     // a runtime error: the value is unknown
@@ -2931,7 +2935,11 @@ const JsEval = (() => {
       // (Code that would leave its text: a SyntaxError, before any of it
       // runs; thrown by `eval`, by a timer where no `try` of the script
       // is.)
-      if (leavesText(prog, false, this.b)) { if (kind === 'eval' || kind === 'execScript') throw new Thrown(unk(node)); return undefined; }
+      // Code that may (`null`: a statement the parser dropped) is not
+      // known to have run: as code not known, not followed.
+      const leaves = leavesText(prog, false, this.b);
+      if (leaves) { if (kind === 'eval' || kind === 'execScript') throw new Thrown(unk(node)); return undefined; }
+      if (leaves === null) { this.unfollowedCall(null); if (kind === 'eval' || kind === 'execScript') { this.mayThrow(); return unk(node); } return undefined; }
       this.layerDepth++;
       this.layerStack.push(seen || layer);
       try {
@@ -4278,9 +4286,11 @@ const JsEval = (() => {
       if (this.platform && this.builtinChanged(key, protoKind(o))) { this.miss(node, 'changed:' + key.slice(0, 32)); return unk(node); }
       if (a.some(x => isUnk(x) || isT(x, 'part'))) {
         // An array it would change is not known now; a function not known
-        // it would call is a call not followed.
+        // it would call is a call not followed. The arguments it converts
+        // may have been converted (a `valueOf` of the script's runs).
         if (isT(o, 'arr') && MUTATING.has(key)) this.lose(o);
         if (CALLS_BACK.has(key)) this.unfollowedCall(a);
+        for (const x of a) this.convMaybe(x);
         return unk(node);
       }
       let r;
@@ -4328,13 +4338,19 @@ const JsEval = (() => {
           case 'slice': return cut(o.slice(toNum(a[0]) || 0, a[1] === undefined ? undefined : toNum(a[1])));
           case 'indexOf': case 'includes': {
             const p = toStr(a[0]);
-            const from = Math.max(0, Math.min(L, key === 'indexOf' ? (toNum(a[1]) || 0) : 0));
+            const from = Math.max(0, Math.min(L, toNum(a[1]) || 0));
             const at = o.indexOf(p, from);
             b.work((at < 0 ? L : at) - from + p.length);
             return key === 'indexOf' ? at : at >= 0;
           }
           case 'lastIndexOf': { const p = toStr(a[0]); b.work(L + p.length); return ScriptEval.lastIndex(o, p, a[1] === undefined ? undefined : toNum(a[1])); }
-          case 'startsWith': case 'endsWith': { const p = toStr(a[0]); b.work(p.length); return key === 'startsWith' ? o.startsWith(p) : o.endsWith(p); }
+          case 'startsWith': case 'endsWith': {
+            // (Where it looks: the second argument, converted.)
+            const p = toStr(a[0]);
+            const at = a[1] === undefined ? undefined : toNum(a[1]);
+            b.work(p.length);
+            return key === 'startsWith' ? o.startsWith(p, at) : o.endsWith(p, at);
+          }
           case 'toUpperCase': case 'toLocaleUpperCase': b.work(L); return o.toUpperCase();
           case 'toLowerCase': case 'toLocaleLowerCase': b.work(L); return o.toLowerCase();
           case 'trim': return cut(o.trim());
@@ -4443,18 +4459,24 @@ const JsEval = (() => {
             const t = a[0];
             if (typeof t === 'string' && t.length > 256) for (const x of arr) if (typeof x === 'string' && x.length === t.length) w += t.length;
             b.work(w);
-            return key === 'indexOf' ? arr.indexOf(t) : arr.includes(t);
+            // (Where it starts: the second argument, converted.)
+            const from = a[1] === undefined ? undefined : toNum(a[1]);
+            return key === 'indexOf' ? arr.indexOf(t, from) : arr.includes(t, from);
           }
           case 'toString': return joinArr(o, ',');
           case 'map': case 'forEach': case 'filter': case 'reduce': case 'some': case 'every': case 'find': {
             const f = a[0];
             if (!isT(f, 'fn') && !isT(f, 'native')) fail();
+            // (`this` in the callback: the second argument, an object; a
+            // primitive there is not followed.)
+            const thisArg = key === 'reduce' ? undefined : a[1];
+            if (thisArg !== undefined && !isT(thisArg, 'obj') && !isT(thisArg, 'arr') && !isT(thisArg, 'fn')) fail();
             // What `map` and `filter` collect is counted as it comes.
             // (As the engine: over the length it had at the start, holes
             // passed over except by `find`; `map` keeps them.)
             const out = [];
             const len = arr.length;
-            let i = 0, acc;
+            let i = 0, acc, lostAnswer = false;
             if (key === 'reduce') {
               if (a.length > 1) acc = a[1];
               else { while (i < len && !(i in arr)) i++; if (i >= len) fail(); acc = arr[i++]; }
@@ -4463,17 +4485,27 @@ const JsEval = (() => {
               b.tick(1);
               if (key !== 'find' && !(i in arr)) { if (key === 'map') { if (out.length >= MAX_ARRAY) fail(); this.slots(1); out.length++; } continue; }
               if (key === 'reduce') { acc = this.call(f, undefined, [acc, arr[i], i, o], node); continue; }
-              const r = this.call(f, undefined, [arr[i], i, o], node);
-              if (key === 'map' || (key === 'filter' && truthy(r))) {
+              const r = this.call(f, thisArg, [arr[i], i, o], node);
+              const yes = key === 'map' || key === 'forEach' ? false : truthy(r);
+              // A callback's answer not known: the result is not known.
+              // `filter` calls it on every item still; `some`, `every` and
+              // `find` may call it on the rest or not (`maybeCalls`).
+              if (yes === null) {
+                if (key === 'filter') { lostAnswer = true; continue; }
+                if (i + 1 < len) this.maybeCalls([f], 3);
+                return unk(node);
+              }
+              if (key === 'map' || (key === 'filter' && yes)) {
                 const x = key === 'map' ? r : arr[i];
                 if (out.length >= MAX_ARRAY) fail();
                 this.slots(1);
                 this.store(undefined, x);
                 out.push(x);
-              } else if (key === 'some' && truthy(r)) return true;
-              else if (key === 'every' && !truthy(r)) return false;
-              else if (key === 'find' && truthy(r)) return arr[i];
+              } else if (key === 'some' && yes) return true;
+              else if (key === 'every' && !yes) return false;
+              else if (key === 'find' && yes) return arr[i];
             }
+            if (lostAnswer) return unk(node);
             if (key === 'map' || key === 'filter') { this.slots(8); return this.stamp({ t: 'arr', a: out }); }
             if (key === 'reduce') return acc;
             if (key === 'some') return false;
@@ -4725,9 +4757,17 @@ const JsEval = (() => {
           default: return unk(node);
         }
       };
+      // Each converts the arguments it takes (`MATH_ARITY`; `min` and
+      // `max` all), in order, and no more: the others are evaluated, as
+      // the engine does, and left. One not known leaves the conversion of
+      // those after it maybe run (`convMaybe`: a `valueOf` there runs in
+      // the engine).
+      const taken = (k, a) => (MATH_ARITY[k] === undefined ? a : a.slice(0, MATH_ARITY[k]));
+      const unkArgs = (a, node) => { for (const x of a) self.convMaybe(x); return unk(node); };
       for (const k of ['floor', 'ceil', 'round', 'abs', 'min', 'max', 'pow', 'sqrt', 'trunc', 'sign']) {
-        Math_.p.set(k, nat(k, (t, a, node) => {
-          if (a.some(isUnk)) return mathIv(k, a, node);
+        Math_.p.set(k, nat(k, (t, all, node) => {
+          const a = taken(k, all);
+          if (a.some(isUnk)) { const r = mathIv(k, a, node); return isUnk(r) && !r.iv ? unkArgs(a, node) : r; }
           if (k === 'min' || k === 'max') {
             self.b.work(a.length);
             let r = k === 'min' ? Infinity : -Infinity;
@@ -4740,9 +4780,11 @@ const JsEval = (() => {
       // sin, cos, atan2 and log are approximated by each engine: the
       // results ECMAScript fixes are exact (NaN, the infinities, the zeros
       // it names, log(1)); any other, bounds (`approxNum`).
-      const approx = (k, f) => Math_.p.set(k, nat(k, (t, a, node) => {
-        if (a.some(isUnk)) return unk(node);
-        return f(toNum(self.toPrim(a[0], 'number')), toNum(self.toPrim(a[1], 'number')), node);
+      const approx = (k, f) => Math_.p.set(k, nat(k, (t, all, node) => {
+        const a = taken(k, all);
+        if (a.some(isUnk)) return unkArgs(a, node);
+        const x = toNum(self.toPrim(a[0], 'number'));
+        return f(x, a.length > 1 ? toNum(self.toPrim(a[1], 'number')) : NaN, node);
       }));
       approx('sin', (x, _, node) => (x === 0 || !Number.isFinite(x) ? Math.sin(x) : approxNum(Math.sin(x), x, node)));
       approx('cos', (x, _, node) => (!Number.isFinite(x) ? NaN : x === 0 ? 1 : approxNum(Math.cos(x), x, node)));
@@ -4759,15 +4801,17 @@ const JsEval = (() => {
       for (const k of ['PI', 'E', 'LN10', 'LN2', 'LOG10E', 'LOG2E', 'SQRT1_2', 'SQRT2']) Math_.p.set(k, Math[k]);
       g.set('Math', Math_);
       const text = (v, hint) => { const x = toStr(self.toPrim(v, hint || 'string')); self.b.work(x.length); return x; };
-      g.set('parseInt', nat('parseInt', (t, a, node) => { if (a.some(isUnk)) return unk(node); return parseInt(text(a[0]), a[1] === undefined ? undefined : toNum(a[1])); }));
-      g.set('parseFloat', nat('parseFloat', (t, a, node) => { if (a.some(isUnk)) return unk(node); return parseFloat(text(a[0])); }));
+      // (As the Math functions: the arguments each takes, no more.)
+      g.set('parseInt', nat('parseInt', (t, all, node) => { const a = all.slice(0, 2); if (a.some(isUnk)) return unkArgs(a, node); return parseInt(text(a[0]), a[1] === undefined ? undefined : toNum(a[1])); }));
+      g.set('parseFloat', nat('parseFloat', (t, all, node) => { if (isUnk(all[0])) return unk(node); return parseFloat(text(all[0])); }));
       g.set('isNaN', nat('isNaN', (t, a, node) => (isUnk(a[0]) ? (a[0].iv ? false : unk(node)) : isNaN(toNum(isPrim(a[0]) ? a[0] : self.toPrim(a[0], 'number'))))));
       g.set('isFinite', nat('isFinite', (t, a, node) => (isUnk(a[0]) ? (a[0].iv ? true : unk(node)) : isFinite(toNum(isPrim(a[0]) ? a[0] : self.toPrim(a[0], 'number'))))));
       g.set('Number', nat('Number', (t, a, node) => (isUnk(a[0]) ? unk(node) : !a.length ? 0 : toNum(isPrim(a[0]) ? a[0] : self.toPrim(a[0], 'number')))));
       g.set('Boolean', nat('Boolean', (t, a, node) => (isUnk(a[0]) ? unk(node) : !!truthy(a[0]))));
       // A function of one string; what it returns may be several times
       // longer (`escape`, `encodeURI`: up to nine characters for one).
-      const strFn = (name, f) => nat(name, (t, a, node) => {
+      const strFn = (name, f) => nat(name, (t, all, node) => {
+        const a = all.slice(0, 1);
         if (a.some(x => isUnk(x) || isT(x, 'part'))) return unk(node);
         const s = toStr(self.toPrim(a[0], 'string'));
         self.b.work(s.length * 2);
@@ -4809,7 +4853,7 @@ const JsEval = (() => {
       g.set('self', win);
       g.set('globalThis', win);
       g.set('this', win);
-      const RegExp_ = nat('RegExp', (t, a, node) => { if (a.some(isUnk)) return unk(node); return self.makeRegex(toStr(a[0]), a[1] === undefined ? '' : toStr(a[1])); });
+      const RegExp_ = nat('RegExp', (t, all, node) => { const a = all.slice(0, 2); if (a.some(isUnk)) return unkArgs(a, node); return self.makeRegex(toStr(a[0]), a[1] === undefined ? '' : toStr(a[1])); });
       RegExp_.ctor = (a, node) => RegExp_.fn(null, a, node);
       g.set('RegExp', RegExp_);
       // (`Object(o)` is `o` itself; a primitive's wrapper is not modelled.)
@@ -4862,7 +4906,9 @@ const JsEval = (() => {
         (this.layerStack.length ? this.layerStack[this.layerStack.length - 1].layers : this.rootLayers).push(layer);
       }
       // (A body that would leave its text: a SyntaxError, here.)
-      if (leavesText(layer.prog, true, this.b)) throw new Thrown(unk(node));
+      const leaves = leavesText(layer.prog, true, this.b);
+      if (leaves) throw new Thrown(unk(node));
+      if (leaves === null) { this.unfollowedCall(null); this.mayThrow(); return unk(node); }
       const vm = this;
       const fnNode = { k: 'fn', params, body: { k: 'block', body: layer.prog.body }, name: 'anonymous', arrow: false, s: 0, e: 0 };
       const f = this.makeFn(fnNode, this.global);
@@ -5203,30 +5249,52 @@ const JsEval = (() => {
   // Would code `eval` (`asBody` false) or `Function` (true) runs leave
   // its own text by a `break`, a `continue` or (eval) a `return`: one
   // outside a loop or `switch` of the text, or to a label it does not
-  // have? The engine refuses such code before it runs any of it (a
+  // have? Or does it name a label inside a statement of the same label?
+  // The engine refuses such code before it runs any of it (a
   // SyntaxError): a label, a loop and a function around the `eval` are
-  // not the text's. Read once per program.
+  // not the text's. True, false, or null when it is not known: a
+  // statement the parser dropped (a class, a destructuring default) holds
+  // a `break`, `continue` or `return` that may be such a one. Read once
+  // per program.
   function leavesText(prog, asBody, budget) {
     const key = asBody ? 'leavesBody' : 'leavesEval';
     if (prog[key] !== undefined) return prog[key];
     let out = false, n = 0;
+    const src = typeof prog.src === 'string' ? prog.src : '';
     // (`c`: in a loop, in a switch, the labels around, those on loops, in
     // a function.)
     const walk = (x, c) => {
-      if (out || !x || typeof x !== 'object') return;
+      if (out === true || !x || typeof x !== 'object') return;
       n++;
       switch (x.k) {
-        case 'fn': walk(x.body, { loop: false, sw: false, labels: [], loopLabels: [], fn: true }); return;
+        case 'fn': {
+          const f = { loop: false, sw: false, labels: [], loopLabels: [], fn: true };
+          // (A parameter's default is the function's: `a = function () {
+          // break; }`.)
+          if (x.params && x.params.defaults) for (const d of Object.values(x.params.defaults)) walk(d, f);
+          walk(x.body, f);
+          return;
+        }
         case 'fdecl': walk(x.fn, c); return;
         case 'break': if (x.label ? !c.labels.includes(x.label) : !(c.loop || c.sw)) out = true; return;
         case 'continue': if (x.label ? !c.loopLabels.includes(x.label) : !c.loop) out = true; return;
         case 'return': if (!c.fn) out = true; if (x.x) walk(x.x, c); return;
+        case 'dropped': {
+          if (typeof x.s === 'number' && x.e > x.s) {
+            budget.work(x.e - x.s);
+            if (/\b(?:break|continue|return)\b/.test(src.slice(x.s, x.e))) out = null;
+          }
+          return;
+        }
         default: break;
       }
       let k = c;
-      if (LOOPS.has(x.k)) k = { loop: true, sw: c.sw, labels: c.labels.concat(x.labels || []), loopLabels: c.loopLabels.concat(x.labels || []), fn: c.fn };
+      const own = x.k === 'label' ? [x.name] : LOOPS.has(x.k) ? (x.labels || []) : null;
+      // (A label inside a statement of the same label.)
+      if (own) for (let i = 0; i < own.length; i++) if (c.labels.includes(own[i]) || own.indexOf(own[i]) !== i) { out = true; return; }
+      if (LOOPS.has(x.k)) k = { loop: true, sw: c.sw, labels: c.labels.concat(own), loopLabels: c.loopLabels.concat(own), fn: c.fn };
       else if (x.k === 'switch') k = { loop: c.loop, sw: true, labels: c.labels, loopLabels: c.loopLabels, fn: c.fn };
-      else if (x.k === 'label') k = { loop: c.loop, sw: c.sw, labels: c.labels.concat(x.name), loopLabels: c.loopLabels, fn: c.fn };
+      else if (x.k === 'label') k = { loop: c.loop, sw: c.sw, labels: c.labels.concat(own), loopLabels: c.loopLabels, fn: c.fn };
       for (const y of childrenOf(x)) walk(y, k);
     };
     for (const st of prog.body) walk(st, { loop: false, sw: false, labels: [], loopLabels: [], fn: asBody });
@@ -5260,10 +5328,15 @@ const JsEval = (() => {
   // text), and the strings it hands on as resolved.
   const REWRITE_OUT = 1024 * 1024;
   const RESOLVED_MAX = 8192;
+  // The longest command line a string known in part is read as.
+  const LINE_MAX = 65536;
+  // Known pieces a layer keeps (`notePieces`), at most.
+  const LAYER_KNOWN = 256;
+  const LAYER_KNOWN_CHARS = 64 * 1024;
   const RESOLVED_CHARS = 4 * 1024 * 1024;
 
   class Rewriter {
-    constructor(budget, room) { this.b = budget; this.room = room; this.resolved = []; this.depth = 0; this.keys = 0; this.prog = null; }
+    constructor(budget, room) { this.b = budget; this.room = room; this.resolved = []; this.depth = 0; this.keys = 0; this.prog = null; this.layer = null; }
 
     // A literal for `v`, while the rewrite has room for it.
     lit(v) {
@@ -5275,7 +5348,7 @@ const JsEval = (() => {
     }
 
     remember(r) {
-      const len = typeof r === 'string' ? r.length : r.v.length;
+      const len = typeof r === 'string' ? r.length : r.v.length + (r.line ? r.line.length : 0);
       if (this.resolved.length >= RESOLVED_MAX || this.room.noted + len > RESOLVED_CHARS) return;
       this.room.noted += len;
       this.resolved.push(r);
@@ -5317,17 +5390,17 @@ const JsEval = (() => {
           // disagree) leaves the expression as it was written.
           // So does one whose code is in another program's text (a layer
           // that `eval` ran, a function it defined): its offsets are not
-          // this text's.
-          if (typeof x !== 'string' && (!x.node || typeof x.node.s !== 'number' || x.node.e <= x.node.s || !this.owns(x.node))) return null;
+          // this text's. What is known of it is still noted.
+          if (typeof x !== 'string' && (!x.node || typeof x.node.s !== 'number' || x.node.e <= x.node.s || !this.owns(x.node))) { this.notePieces(v, n, src); return null; }
           let t = typeof x === 'string' ? this.lit(x) : this.text(x.node, src);
-          if (t === null) return null;
+          if (t === null) { this.notePieces(v, n, src); return null; }
           if (typeof x !== 'string' && !PRIMARY.has(x.node.k)) t = '(' + t + ')';
           parts.push(t);
         }
         const text = parts.join(' + ');
         this.b.work(text.length + (n.e - n.s));
         if (text.replace(/\s+/g, '') === src.slice(n.s, n.e).replace(/\s+/g, '')) return null;
-        for (const x of v.p) if (typeof x === 'string' && x.length >= 3) this.note(x, n, src, true);
+        this.notePieces(v, n, src);
         return '(' + text + ')';
       }
       return null;
@@ -5337,7 +5410,7 @@ const JsEval = (() => {
     // is new against its literals as written (escapes and all), one that
     // reads variables against the whole source.
     // (`piece`: a known piece of a string known in part, not a whole
-    // string: never read as a command line, script-eval.js.)
+    // string; the string's command line when it starts it, else true.)
     note(v, n, src, piece) {
       if (this.resolved.length >= RESOLVED_MAX) return;
       const lits = [];
@@ -5351,7 +5424,42 @@ const JsEval = (() => {
       };
       walk(n);
       this.b.work(seen * 8);
-      this.remember(pure ? (piece ? { v, lits, piece } : { v, lits }) : piece ? { v, lits: null, piece } : v);
+      this.remember(!piece ? (pure ? { v, lits } : v) : { v, lits: pure ? lits : null, piece: true, line: typeof piece === 'string' ? piece : null });
+    }
+
+    // The known pieces of a string known in part (`v`, the value of `n`),
+    // each read for what it reveals (`note`). A piece is not a command
+    // line: what is not known may be anything, a closing quote too. The
+    // piece that starts the string is the start of one: the string with
+    // what is not known as a placeholder where it stands (`⟨unresolved⟩`,
+    // no name: a name in it would be read for words, `WScript`), read as
+    // the command line it begins (script-eval.js, `_scriptEvalLaunches`);
+    // nothing with a placeholder in it is an indicator.
+    notePieces(v, n, src) {
+      let line = null;
+      if (typeof v.p[0] === 'string' && v.p[0].length >= 3) {
+        line = '';
+        for (const x of v.p) {
+          line += typeof x === 'string' ? x : '\u27E8unresolved\u27E9';
+          if (line.length > LINE_MAX) { line = null; break; }
+        }
+        if (line !== null) this.b.work(line.length);
+      }
+      for (let i = 0; i < v.p.length; i++) {
+        const x = v.p[i];
+        if (typeof x === 'string' && x.length >= 3) this.note(x, n, src, i === 0 && line !== null ? line : true);
+      }
+      // (The layer being written keeps them too: its text may not show
+      // them, and its finding reads them, script-eval.js.)
+      const k = this.layer;
+      if (k) {
+        if (!k.known) k.known = [];
+        for (const x of v.p) {
+          if (typeof x !== 'string' || x.length < 3 || k.known.length >= LAYER_KNOWN || (k.knownLen || 0) + x.length > LAYER_KNOWN_CHARS) continue;
+          k.known.push(x);
+          k.knownLen = (k.knownLen || 0) + x.length;
+        }
+      }
     }
 
     // Is `node` in the program whose text is being written? Its nodes are
@@ -5442,7 +5550,10 @@ const JsEval = (() => {
       if (layer.text !== null) return layer.text;
       layer.text = layer.code;
       if (layer.kind === 'document.write' || this.room.out + layer.code.length > REWRITE_OUT) return layer.text;
-      const t = this.text(layer.prog, layer.prog.src);
+      const was = this.layer;
+      this.layer = layer;
+      let t;
+      try { t = this.text(layer.prog, layer.prog.src); } finally { this.layer = was; }
       this.room.out += t.length;
       layer.text = t;
       return t;
@@ -5532,7 +5643,7 @@ const JsEval = (() => {
         const conv = (l) => {
           let t;
           try { t = l.text !== null ? l.text : (l.prog ? rw.layerText(l) : l.code); } catch (e) { if (e instanceof BudgetError || isStackError(e)) t = l.code; else throw e; }
-          return { kind: l.kind, code: l.code, built: l.built, text: t, layers: [] };
+          return { kind: l.kind, code: l.code, built: l.built, text: t, known: l.known || null, layers: [] };
         };
         const walk = (list, into, depth) => {
           for (const l of list) {
@@ -5796,7 +5907,9 @@ Object.assign(EncodedContentDetector.prototype, {
     results.forEach((r, i) => {
       const reg = regions[i];
       const raw = srcs[i];
-      if (r.text === raw && !r.layers.length && !r.stopped && !r.counts.loopsCut && !keepAll) return;
+      // (A text left as written may still have known pieces of strings
+      // known in part to read: `notePieces`.)
+      if (r.text === raw && !r.layers.length && !r.stopped && !r.counts.loopsCut && !keepAll && !r.resolved.some(x => x && x.piece)) return;
       out.push({
         type: 'script-eval', lang: 'js', technique: 'JScript deobfuscation',
         raw, offset: reg.s, length: reg.e - reg.s,

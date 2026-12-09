@@ -696,6 +696,22 @@ const ScriptEval = (() => {
     return (m ? m[1] : v).toLowerCase();
   }
 
+  // Is `value`, an indicator read out of `text`, cut by a placeholder for
+  // what is not known (`http://dl.exa⟨unresolved⟩mple…`): written in it
+  // only against one? Such a value is not an indicator (constants.js,
+  // `hasUnresolvedSentinel`).
+  function cutAtPlaceholder(text, value) {
+    if (!value || text.indexOf('\u27E8') < 0) return false;
+    const t = text.toLowerCase(), v = value.toLowerCase();
+    let i = t.indexOf(v), found = false, n = 0;
+    while (i >= 0 && n++ < 4096) {
+      found = true;
+      if (t[i + v.length] !== '\u27E8' && t[i - 1] !== '\u27E9') return false;
+      i = t.indexOf(v, i + 1);
+    }
+    return found;
+  }
+
   // Mostly printable text (tab, line breaks and anything from space up,
   // bar DEL and the C1 controls).
   function isText(s) {
@@ -978,7 +994,7 @@ const ScriptEval = (() => {
   const LAYER_TEXT = 2 * 1024 * 1024;
 
   return {
-    BudgetError, makeBudget, sizeOf, own, lastIndex, TextBuf, isStackError, regexShape, regexCost, regexTree, regexWays, gramFilter, keywordsIn, iocCore, isText, telling, now, LARGE, VISIT_STEPS,
+    BudgetError, makeBudget, sizeOf, own, lastIndex, TextBuf, isStackError, regexShape, regexCost, regexTree, regexWays, gramFilter, keywordsIn, iocCore, cutAtPlaceholder, isText, telling, now, LARGE, VISIT_STEPS,
     codeSize, hides, sinks, pageSinks, SHAPES,
     TOKEN_BYTES, TREE_BYTES, SLOT_BYTES, OBJECT_BYTES, MAX_NEST, NOVELTY_WORK, NOVEL_TEXT, LAYER_TEXT,
   };
@@ -1146,7 +1162,7 @@ Object.assign(EncodedContentDetector.prototype, {
       if (!/[.:/\\@]/.test(chunk)) { const t = b64 || v; if (novel || lits) { if (textLen + t.length <= ScriptEval.NOVEL_TEXT) { texts.push(t); textLen += t.length + 1; } } continue; }
       work -= chunk.length * 8 + 4096;
       for (const i of (this._extractIOCsFromDecoded(new TextEncoder().encode(chunk)) || [])) {
-        if (!i || !i.url || hasUnresolvedSentinel(i.url)) continue;
+        if (!i || !i.url || hasUnresolvedSentinel(i.url) || ScriptEval.cutAtPlaceholder(chunk, i.url)) continue;
         // A path glued from a folder variable and a name is what scripts
         // do; a path only counts when literals and functions alone hid it.
         if (!lits && i.type !== IOC.URL && i.type !== IOC.IP && i.type !== IOC.UNC_PATH && i.type !== IOC.EMAIL) continue;
@@ -1183,9 +1199,11 @@ Object.assign(EncodedContentDetector.prototype, {
     let seen = 0;
     for (const r of (cand.resolved || [])) {
       // (A known piece of a string known in part is not a command line:
-      // what is not known may be anything, its closing quote too.)
-      if (r && r.piece) continue;
-      const v = typeof r === 'string' ? r : (r && typeof r.v === 'string' ? r.v : '');
+      // what is not known may be anything, its closing quote too. The
+      // piece that starts the string begins one: the string, what is not
+      // known a placeholder where it stands, `notePieces`.)
+      if (r && r.piece && typeof r.line !== 'string') continue;
+      const v = typeof r === 'string' ? r : (r && r.piece ? r.line : r && typeof r.v === 'string' ? r.v : '');
       if (!v || v.length > 65536 || ++seen > 4096) continue;
       if (!/\b(?:powershell|pwsh|cmd)(?:\.exe)?\b/i.test(v)) continue;
       for (const c of this._findEmbeddedCommandLines(v)) {
@@ -1254,10 +1272,24 @@ Object.assign(EncodedContentDetector.prototype, {
       const t = clip(l.text || l.code || '', Math.max(256, Math.min(max, eb.layerRoom)));
       eb.layerRoom -= t.length;
       const b = bytesOf(t);
-      const iocs = (this._extractIOCsFromDecoded(b) || []).filter(i => i && i.url && !hasUnresolvedSentinel(i.url));
+      const iocs = (this._extractIOCsFromDecoded(b) || []).filter(i => i && i.url && !hasUnresolvedSentinel(i.url) && !ScriptEval.cutAtPlaceholder(t, i.url));
+      // The known pieces of strings its text leaves as written (code from
+      // outside the layer): what they say is the layer's, as in a text
+      // that could be written.
+      let said = t;
+      if (l.known && l.known.length) {
+        const k = l.known.join('\n');
+        said = t + '\n' + k;
+        const have = new Set(iocs.map(i => i.type + '\u0000' + i.url));
+        for (const i of (this._extractIOCsFromDecoded(bytesOf(k)) || [])) {
+          if (!i || !i.url || hasUnresolvedSentinel(i.url) || have.has(i.type + '\u0000' + i.url)) continue;
+          have.add(i.type + '\u0000' + i.url);
+          iocs.push(i);
+        }
+      }
       const kids = depth < 12 ? (l.layers || []).map(c => layerFinding(c, depth + 1, LL)).filter(Boolean) : [];
       // A layer is rated by what it says: nothing telling, `info`.
-      let severity = (iocs.length || ScriptEval.telling(ScriptEval.keywordsIn(t))) ? this._scriptEvalSeverity(t, iocs, true) : 'info';
+      let severity = (iocs.length || ScriptEval.telling(ScriptEval.keywordsIn(said))) ? this._scriptEvalSeverity(said, iocs, true) : 'info';
       severity = EncodedContentDetector._propagateInnerFindings(severity, iocs, kids);
       return {
         type: 'encoded-content',
