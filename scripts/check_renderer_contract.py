@@ -85,6 +85,7 @@ HELPER_FILES = {
     'exe-contents-view.js',# the "Files inside" card of the binary views
     'exe-wrappers-view.js',# the wrapper card of the binary views
     'sevenz-members.js',   # a 7z archive's files out of their folders
+    'sevenz-sfx.js',       # a 7-Zip self-extractor's archive and configuration block
 }
 
 # ── Regexes (each mirrors a build-time gate from scripts/build.py) ────────

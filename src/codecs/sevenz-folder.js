@@ -44,6 +44,32 @@
 // reads on to its end. Each is what 7-Zip 26 does with such a size.
 // `opts.maxCoders` lowers the coder limit (64).
 //
+// What a folder's coders read of its packed streams (a reader claims the
+// bytes a decoder consumed, never the region a header gives a pack):
+// `SevenZFolder.packReaders(folder)` names the coder that reads each packed
+// stream, the output it declares and how much of the pack it reads
+// (`reads`):
+//   'size'  Copy and the filters (BCJ, ARM64, Delta, …): as many bytes as
+//           they give, so their declared size (at most the pack), known
+//           from the header;
+//   'all'   BCJ2: each of its inputs to its end (a byte left stops it);
+//   'end'   LZMA, LZMA2, BZip2, Deflate: to where their data ends, which
+//           only decoding finds;
+//   null    any other coder: not known.
+// `opts.packUse` (an array), when given to `open`, receives for each
+// packed stream k `{ size, done(), method, reads }`. `done()`, once the
+// folder's stream has ended cleanly, is `{ left, over }`: how many bytes
+// of the pack its coder did not read, and whether it inflated data past
+// its declared size (Deflate, which stops handing out at that size);
+// null when its coder does not say where it ended (it has not ended, a
+// Deflate stream that does not end where its declared output does, an
+// LZMA stream of no bytes whose five starting bytes do not hold, a
+// caller's own coder). A coder that goes on past its declared size in
+// any other way stops the folder's stream there (LZMA and LZMA2 at
+// rest or at an end marker only; BZip2, Copy and the filters by the
+// stage over them), which the caller sees when it reads one step past
+// the folder's declared size.
+//
 // A BZip2 coder decodes one bzip2 stream, as 7-Zip does: bytes after it in
 // its input (another stream included) are not decoded, and 7-Zip calls
 // them a header error in a file list. `opts.bzip2` (an array), when
@@ -274,9 +300,83 @@ const SevenZFolder = (() => {
         const bp = binds.find((b) => b[0] === inIdx);
         inputs.push({ stream: build(bp[1]), size: sizeOf(bp[1]) });
       }
-      return coder(c, methodName(c.id), inputs, sizeOf(outIdx), o);
+      const name = methodName(c.id);
+      const s = coder(c, name, inputs, sizeOf(outIdx), o);
+      if (Array.isArray(o.packUse)) {
+        for (let j = 0; j < c.nIn; j++) {
+          const k = packed.indexOf(inBase[ci] + j);
+          if (k >= 0) o.packUse[k] = packUse(name, s, packs[k].length, sizeOf(outIdx), o);
+        }
+      }
+      return s;
     };
     return build(main);
+  }
+
+  /** What the coder `name` (its stream `s`) reads of a packed stream of
+   *  `size` bytes: see the header (`opts.packUse`). */
+  function packUse(name, s, size, outSize, o) {
+    let done = () => null;
+    // (A caller's own coder: not known.)
+    if (o.coders && typeof o.coders[name] === 'function') return { size, done, method: name, reads: null };
+    const reads = readsOf(name);
+    const clean = () => !!(s && s.ended && !s.error);
+    // Copy and a filter read as many bytes as they give: their declared
+    // size (what they give past it is the stream over them's to refuse).
+    if (reads === 'size') done = () => ({ left: outSize >= 0 ? Math.max(0, size - outSize) : 0, over: false });
+    // BCJ2 ends cleanly only with each input used up.
+    else if (reads === 'all') done = () => (clean() ? { left: 0, over: false } : null);
+    // Deflate: where its stream ends (inflate.js `findEnd`), and what it
+    // inflated up to there against its declared size.
+    else if (name === 'Deflate') {
+      done = () => {
+        const e = clean() && typeof s.findEnd === 'function' ? s.findEnd() : null;
+        if (e === null) return null;
+        return { left: Math.max(0, size - e), over: outSize >= 0 && s.outEnd > outSize };
+      };
+    }
+    // LZMA and LZMA2 end at their declared size only at rest (or at an end
+    // marker): more data there is their own stop. BZip2 at its stream's
+    // end. What they read, against the pack. An LZMA stream of no bytes
+    // still holds the five bytes its range coder starts with: they are
+    // read and checked here, as 7-Zip does (lzma.js `endEmpty`); when they
+    // do not hold, where it ends is not known.
+    else if (reads === 'end') {
+      done = () => {
+        if (!clean() || !Number.isFinite(s.consumed)) return null;
+        if (typeof s.endEmpty === 'function' && s.endEmpty()) return null;
+        return { left: Math.max(0, size - s.consumed), over: false };
+      };
+    }
+    return { size, done, method: name, reads };
+  }
+
+  /** How much of a packed stream the coder `name` reads (see the header). */
+  function readsOf(name) {
+    if (name === 'Copy' || FILTERS.has(name)) return 'size';
+    if (name === 'BCJ2') return 'all';
+    if (name === 'LZMA' || name === 'LZMA2' || name === 'BZip2' || name === 'Deflate') return 'end';
+    return null;
+  }
+
+  /** For each packed stream of `folder` (in `packed` order), the coder that
+   *  reads it: `{ method, outSize, reads }` (outSize -1 when not
+   *  declared; `reads` as the header says), or null when the folder's
+   *  graph does not say (check() refuses it). */
+  function packReaders(folder) {
+    const coders = (folder && folder.coders) || [];
+    const packed = (folder && folder.packed) || [];
+    const sizes = (folder && folder.unpackSizes) || [];
+    let nIn = 0, nOut = 0;
+    const at = [];
+    for (const c of coders) { at.push([nIn, nIn + (c.nIn || 0), nOut]); nIn += c.nIn || 0; nOut += c.nOut || 0; }
+    return packed.map((i) => {
+      const k = at.findIndex(([a, b]) => i >= a && i < b);
+      if (k < 0) return null;
+      const v = sizes[at[k][2]];
+      const method = methodName(coders[k].id);
+      return { method, outSize: Number.isFinite(v) && v >= 0 ? v : -1, reads: readsOf(method) };
+    });
   }
 
   // What a step of Held reads from the coder under it.
@@ -470,7 +570,7 @@ const SevenZFolder = (() => {
     }
   }
 
-  return Object.freeze({ open, check, methodName, hex, METHODS });
+  return Object.freeze({ open, check, methodName, hex, METHODS, packReaders });
 })();
 
 if (typeof window !== 'undefined') window.SevenZFolder = SevenZFolder;

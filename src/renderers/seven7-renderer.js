@@ -299,6 +299,10 @@ class SevenZRenderer {
       const cut = (out.headerDamageKind === 'unread' && headerBytes.length > CAP) || out.encodedHeaderStop;
       if (!(cut && e.ended)) damage(e.kind, e.message);
     }
+    // How far into its next header the file list was read (bytes after it
+    // are a header error, said above): what a reader of the archive inside
+    // a program claims of it (src/renderers/sevenz-sfx.js).
+    out.listRead = c.p;
     if (reader.warn) damage('warning', reader.warn);
     out.files = reader.files();
     out.layout = reader.layout;
@@ -410,6 +414,7 @@ class SevenZRenderer {
       maxCoders: L.SEVENZ_HEADER_CODERS,
       bzip2: [],
       late: [],
+      packUse: [],
     };
     const unpack = f.mainSize;
     const folder = {
@@ -423,13 +428,31 @@ class SevenZRenderer {
     if (f.packStart + f.packed.length > si.packSizes.length) return res('unsupported', 'its packed streams are past the ones Loupe keeps');
     let at = 32 + si.dataOffset;
     for (let k = 0; k < f.packStart; k++) at += si.packSizes[k];
-    const packs = [];
+    const packs = [], packAt = [];
     for (let k = 0; k < f.packed.length; k++) {
       const size = si.packSizes[f.packStart + k];
       if (!(size >= 0) || at + size > bytes.length) return res('truncated', 'its packed data runs past the end of the file');
       packs.push(bytes.subarray(at, at + size));
+      packAt.push(at);
       at += size;
     }
+    // What its coders read of the file list's own packed streams (what a
+    // reader of the archive inside a program read, and claims:
+    // src/renderers/sevenz-sfx.js): where each one's data ends, or all of
+    // it when its coder does not say. Bytes past that are no coder's; a
+    // coder that does not say where it ended, or inflated past its
+    // declared size, does not end where the file list says.
+    let slack = 0, open = null;
+    const noteUse = () => {
+      packAt.forEach((a, k) => {
+        const u = opts.packUse[k];
+        const d = u ? u.done() : null;
+        if (u && (d === null || d.over) && !open) open = u.method;
+        const read = d === null ? packs[k].length : packs[k].length - d.left;
+        if (read < packs[k].length) slack += packs[k].length - read;
+        if (read > 0) (out.listPacks || (out.listPacks = [])).push([a, read]);
+      });
+    };
     const big = typeof unpack !== 'number';
     // Past the cap, the first CAP bytes are decoded and listed.
     const want = big ? CAP : Math.min(unpack, CAP);
@@ -438,6 +461,7 @@ class SevenZRenderer {
     if (Date.now() > hb.deadline) return res('time', 'stopped: out of time for this file');
     const loadBefore = hb.load ? hb.load.used : 0;
     const r = Codecs.readAll(SevenZFolder.open(folder, packs, opts), want);
+    noteUse();
     const decoded = r.bytes;
     const overCap = `it declares ${unpack.toLocaleString('en-US')} bytes, over the ${Codecs.fmtSize(CAP)} Loupe decodes for a file list`;
     if (r.error) {
@@ -462,6 +486,10 @@ class SevenZRenderer {
     // A coder under a Copy coder that broke a rule after Copy had its
     // bytes: 7-Zip 26 reads the list and reports a header error.
     if (opts.late.length) return { bytes: decoded, warn: `a coder of its file list's folder: ${opts.late[0]}` };
+    // Bytes in its packed stream past where its data ends: 7-Zip reports
+    // a header error (and lists the files).
+    if (slack > 0) return { bytes: decoded, warn: `its file list's packed stream holds ${slack.toLocaleString('en-US')} byte${slack === 1 ? '' : 's'} past where its data ends` };
+    if (open) return { bytes: decoded, warn: `its file list's ${open} stream does not end where its declared size does` };
     return { bytes: decoded };
   }
 
@@ -471,10 +499,7 @@ class SevenZRenderer {
     const w = [];
     const files = parsed.files;
 
-    // 7z-specific metadata warnings.
-    if (parsed.hasEncryption) {
-      w.push({ sev: 'high', msg: '🔐 Archive uses AES-256 encryption — file content cannot be inspected without the password' });
-    }
+    // 7z-specific metadata warnings. (Encryption is `_assess`'s one row.)
     if (parsed.aggExhausted) {
       const aggBudget = (typeof window !== 'undefined' && window.app)
         ? window.app._archiveBudget : null;
@@ -534,6 +559,56 @@ class SevenZRenderer {
       'End-header Size': fmtBytes(parsed.nextHeaderSize),
     };
 
+    this._assess(parsed, f);
+
+    // Every file with data, for the contents scan, in archive order (a
+    // solid folder is then decoded once). Read lazily; a stop is said on
+    // this findings object when it happens (sevenz-members.js).
+    const app = (typeof window !== 'undefined' && window.app) ? window.app : null;
+    f._innerFiles = SevenZMembers.list(bytes, parsed, {
+      findings: f,
+      archiveBudget: app ? app._archiveBudget : null,
+      decodeBudget: app ? app._decodeBudget : null,
+      paths: this._memberPaths(parsed),
+    });
+
+    // Warnings → externalRefs + risk
+    this._warn(parsed, f);
+
+    // Surface executable/script paths (only available when listing succeeded)
+    // (An archive a program carries: listed, not rated by the names.)
+    const dangerous = this._carried === true ? [] : parsed.files.filter(e => !e.isDir && SevenZRenderer.EXEC_EXTS.has((e.path || '').split('.').pop().toLowerCase()));
+    for (const e of dangerous.slice(0, 50)) {
+      pushIOC(f, { type: IOC.FILE_PATH, url: e.path, severity: 'high' , bucket: 'externalRefs' });
+    }
+
+    // Listing IOCs for every non-dangerous file, capped
+    const listingCap = 100;
+    const seen = new Set(dangerous.map(e => e.path));
+    let surfaced = 0;
+    for (const e of parsed.files) {
+      if (e.isDir || seen.has(e.path)) continue;
+      if (surfaced >= listingCap) break;
+      pushIOC(f, { type: IOC.FILE_PATH, url: e.path, severity: 'info' , bucket: 'externalRefs' });
+      surfaced++;
+    }
+    const over = parsed.files.length - listingCap - dangerous.length;
+    if (over > 0) {
+      pushIOC(f, { type: IOC.INFO, url: `+${over} more file path(s) truncated`, severity: 'info' , bucket: 'externalRefs' });
+    }
+
+    return f;
+  }
+
+  /** What the archive's own structure says, onto `f`: encryption, a file
+   *  list compressed, damaged, cut short or past the caps, the budget
+   *  spent while listing. The rows of the archive as a whole; its files'
+   *  stops are said by SevenZMembers. `opts.inProgram`: the archive a
+   *  self-extractor carries (src/exe-contents.js), whose rows go on the
+   *  program: the note that a compressed file list was decoded is left
+   *  out there. */
+  _assess(parsed, f, opts) {
+    const inProgram = !!(opts && opts.inProgram);
     if (parsed.hasEncryption) {
       pushIOC(f, {
         type: IOC.PATTERN,
@@ -544,7 +619,7 @@ class SevenZRenderer {
       escalateRisk(f, 'high');
     }
 
-    if (parsed.encodedHeader) {
+    if (parsed.encodedHeader && !(inProgram && parsed.encodedHeaderDecoded)) {
       const how = parsed.encodedHeaderMethods || 'compressed';
       const why = parsed.encodedHeaderDecodeError || 'unsupported coder chain';
       const msg = parsed.encodedHeaderDecoded
@@ -598,49 +673,27 @@ class SevenZRenderer {
         bucket: 'externalRefs',
       });
     }
+  }
 
-    // Every file with data, for the contents scan, in archive order (a
-    // solid folder is then decoded once). Read lazily; a stop is said on
-    // this findings object when it happens (sevenz-members.js).
-    const app = (typeof window !== 'undefined' && window.app) ? window.app : null;
-    f._innerFiles = SevenZMembers.list(bytes, parsed, {
-      findings: f,
-      archiveBudget: app ? app._archiveBudget : null,
-      decodeBudget: app ? app._decodeBudget : null,
-      paths: this._memberPaths(parsed),
-    });
-
-    // Warnings → externalRefs + risk
-    const warnings = this._checkWarnings(parsed);
-    for (const w of warnings) {
+  /** The warnings of `_checkWarnings`, as rows and a tier on `f`. */
+  _warn(parsed, f) {
+    for (const w of this._checkWarnings(parsed)) {
       pushIOC(f, { type: IOC.PATTERN, url: w.msg, severity: w.sev , bucket: 'externalRefs' });
       if (w.sev === 'high') escalateRisk(f, 'high');
       else if (w.sev === 'medium' && f.risk !== 'high') escalateRisk(f, 'medium');
     }
+  }
 
-    // Surface executable/script paths (only available when listing succeeded)
-    // (An archive a program carries: listed, not rated by the names.)
-    const dangerous = this._carried === true ? [] : parsed.files.filter(e => !e.isDir && SevenZRenderer.EXEC_EXTS.has((e.path || '').split('.').pop().toLowerCase()));
-    for (const e of dangerous.slice(0, 50)) {
-      pushIOC(f, { type: IOC.FILE_PATH, url: e.path, severity: 'high' , bucket: 'externalRefs' });
-    }
-
-    // Listing IOCs for every non-dangerous file, capped
-    const listingCap = 100;
-    const seen = new Set(dangerous.map(e => e.path));
-    let surfaced = 0;
-    for (const e of parsed.files) {
-      if (e.isDir || seen.has(e.path)) continue;
-      if (surfaced >= listingCap) break;
-      pushIOC(f, { type: IOC.FILE_PATH, url: e.path, severity: 'info' , bucket: 'externalRefs' });
-      surfaced++;
-    }
-    const over = parsed.files.length - listingCap - dangerous.length;
-    if (over > 0) {
-      pushIOC(f, { type: IOC.INFO, url: `+${over} more file path(s) truncated`, severity: 'info' , bucket: 'externalRefs' });
-    }
-
-    return f;
+  /** The archive's own rows (`_assess`, `_warn`) for an archive a
+   *  program carries and a reader of the program read as its unpacker
+   *  (a 7z self-extractor: src/exe-contents.js), onto the program's
+   *  findings `f`. Its files are rated by what they do, not by their
+   *  names; their paths are the program's files inside, not indicators. */
+  static assess(parsed, f) {
+    const r = new SevenZRenderer();
+    r._carried = true;
+    r._assess(parsed, f, { inProgram: true });
+    r._warn(parsed, f);
   }
 
   /** The path each file is listed under: its own, with `(2)`, `(3)` …
