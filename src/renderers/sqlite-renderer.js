@@ -80,7 +80,7 @@ class SqliteRenderer {
     if (!magic.startsWith('SQLite format 3')) throw new Error('Not a valid SQLite database');
 
     this._cuts = [];
-    this._lost = { pages: 0, cells: 0, bytes: 0, order: 0, tables: [], seen: new Set() };
+    this._lost = { pages: 0, cells: 0, bytes: 0, order: 0, overlap: 0, tables: [], seen: new Set() };
     this._owner = new Map();
     this._roots = null;
     const pageSize = this._getPageSize(dv);
@@ -132,13 +132,15 @@ class SqliteRenderer {
   // pointed at twice, is another table's or another tree's root (the
   // schema's root pages, `this._roots`); a cell that does not read as a
   // row, or whose pointer is outside its page's cell area; the bytes of a
-  // page's records its cell list does not reach (`_pageAccount`); and the
-  // keys (rowids) out of order in a table's tree (`order`), where rows
-  // may be missing or repeated. These are what SQLite's own integrity
-  // check reports of the pages a walk reads ("Rowid … out of order",
-  // "2nd reference to page", "Offset … out of range"); a page no tree
-  // reaches ("Page … never used") is not looked for. `db.lost` is then
-  //   { pages, cells, bytes, order, tables, declared, present, partial }
+  // page's records its cell list does not reach, and records that overlap
+  // one another or run past the page (`overlap`) (`_pageAccount`); and
+  // the keys (rowids) out of order in a table's tree (`order`), where
+  // rows may be missing or repeated. These are what SQLite's own
+  // integrity check reports of the pages a walk reads ("Rowid … out of
+  // order", "2nd reference to page", "Offset … out of range", "Multiple
+  // uses for byte"); a page no tree reaches ("Page … never used"), an
+  // index and an overflow chain are not looked at. `db.lost` is then
+  //   { pages, cells, bytes, order, overlap, tables, declared, present, partial }
   // (`tables`: the first few tables whose tree lost a page or a cell).
   _lostOf(bytes, dv, pageSize, db) {
     const lost = this._lost;
@@ -185,7 +187,7 @@ class SqliteRenderer {
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const magic = String.fromCharCode(...bytes.subarray(0, 16));
     if (!magic.startsWith('SQLite format 3')) throw new Error('Not a valid SQLite database');
-    this._lost = { pages: 0, cells: 0, bytes: 0, order: 0, tables: [], seen: new Set() };
+    this._lost = { pages: 0, cells: 0, bytes: 0, order: 0, overlap: 0, tables: [], seen: new Set() };
     this._owner = new Map();
     this._roots = null;
     const pageSize = this._getPageSize(dv);
@@ -396,11 +398,16 @@ class SqliteRenderer {
     if (start > usable) return;
     const ptrs = hdrOff + (type === 5 ? 12 : 8);
     let used = bytes[hdrOff + 7];
+    // Where each cell and free block lies: two that overlap, or one past
+    // the usable end, are what SQLite's check calls "Multiple uses for
+    // byte" and "Extends off end of page": a cell there is misread.
+    const ext = [];
     // Free blocks: a chain of (next, size) in ascending order.
     let fb = dv.getUint16(hdrOff + 1, false);
     for (let k = 0; fb && k < usable / 4; k++) {
       if (fb < start || fb + 4 > usable) break;
       used += dv.getUint16(pageOff + fb + 2, false);
+      ext.push(fb, fb + dv.getUint16(pageOff + fb + 2, false));
       const next = dv.getUint16(pageOff + fb, false);
       if (next && next <= fb) break;
       fb = next;
@@ -415,6 +422,7 @@ class SqliteRenderer {
         ctx.pos += 4;
         this._readVarint(bytes, ctx);
         used += ctx.pos - (pageOff + c);
+        ext.push(c, c + ctx.pos - (pageOff + c));
         continue;
       }
       const p = this._readVarint(bytes, ctx);
@@ -425,9 +433,19 @@ class SqliteRenderer {
         local = (k <= maxLocal ? k : minLocal) + 4;
       }
       used += ctx.pos - (pageOff + c) + local;
+      ext.push(c, c + Math.max(4, ctx.pos - (pageOff + c) + local));
     }
     const area = usable - start;
     if (used < area) this._lossBytes(table, area - used, pageNum);
+    // Sorted by start, each must begin at or past the end of those before.
+    const order = [];
+    for (let i = 0; i < ext.length; i += 2) order.push(i);
+    order.sort((x, y) => ext[x] - ext[y]);
+    let end = start;
+    for (const i of order) {
+      if (ext[i] < end || ext[i + 1] > usable) this._loss(table, 'overlap', 'o' + pageNum + '.' + ext[i]);
+      if (ext[i + 1] > end) end = ext[i + 1];
+    }
   }
 
   // Reads the page's cells into `rows` until it holds `maxRows`. Returns

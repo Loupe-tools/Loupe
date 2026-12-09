@@ -295,14 +295,14 @@ test('SQLite: what SQLite\'s integrity check says of the pages a walk reads is c
   const uRoot = 2;                          // the urls table's one leaf
   const at = (pg) => (pg - 1) * P;
   const parse = (buf) => { const d = new SqliteRenderer()._parseDb(new Uint8Array(buf)); return [d.historyEventRows.length, d.lost]; };
-  const lostOf = (l) => json([l.pages, l.cells, l.bytes, l.order]);
+  const lostOf = (l) => json([l.pages, l.cells, l.bytes, l.order, l.overlap]);
   // Sound: the root is an interior page over several leaves; nothing lost.
   assert.equal(whole[at(vRoot)], 5);
   const leaves = whole.readUInt16BE(at(vRoot) + 3) + 1;
   assert.ok(leaves >= 3, leaves);
   let [n, lost] = parse(whole);
   assert.equal(n, 6000);
-  assert.equal(lostOf(lost), json([0, 0, 0, 0]));
+  assert.equal(lostOf(lost), json([0, 0, 0, 0, 0]));
   const leaf1 = whole.readUInt32BE(at(vRoot) + whole.readUInt16BE(at(vRoot) + 12));
   // Two cell pointers of a leaf swapped: its rowids out of order.
   const swap = Buffer.from(whole);
@@ -311,22 +311,32 @@ test('SQLite: what SQLite\'s integrity check says of the pages a walk reads is c
   swap.writeUInt16BE(a, at(leaf1) + 10);
   [n, lost] = parse(swap);
   assert.equal(n, 6000);
-  assert.equal(lostOf(lost), json([0, 0, 0, 1]));
+  assert.equal(lostOf(lost), json([0, 0, 0, 1, 0]));
   // A cell count one too high: the pointer past the list (zero here) is
   // outside the page's cell area, counted and not read.
   const plus = Buffer.from(whole);
   plus.writeUInt16BE(plus.readUInt16BE(at(leaf1) + 3) + 1, at(leaf1) + 3);
   [n, lost] = parse(plus);
   assert.equal(n, 6000);
-  assert.equal(lostOf(lost), json([0, 1, 0, 0]));
-  // ... or a duplicate of a cell before it: a rowid out of order, the row
-  // read twice and said so.
+  assert.equal(lostOf(lost), json([0, 1, 0, 0, 0]));
+  // ... or a duplicate of a cell before it: a rowid out of order and two
+  // records on one place, the row read twice and said so.
   const dup = Buffer.from(plus);
   const cnt = whole.readUInt16BE(at(leaf1) + 3);
   dup.writeUInt16BE(dup.readUInt16BE(at(leaf1) + 8), at(leaf1) + 8 + 2 * cnt);
   [n, lost] = parse(dup);
   assert.equal(n, 6001);
-  assert.equal(lostOf(lost), json([0, 0, 0, 1]));
+  assert.equal(lostOf(lost), json([0, 0, 0, 1, 1]));
+  // A pointer moved one byte into its cell: misread, and said.
+  const moved = Buffer.from(whole);
+  moved.writeUInt16BE(moved.readUInt16BE(at(leaf1) + 10) + 1, at(leaf1) + 10);
+  [n, lost] = parse(moved);
+  assert.ok(lost.cells + lost.bytes + lost.order + lost.overlap > 0, lostOf(lost));
+  // One moved to a byte before the next cell: the two overlap.
+  const over = Buffer.from(whole);
+  over.writeUInt16BE(over.readUInt16BE(at(leaf1) + 8) - 1, at(leaf1) + 10);
+  [n, lost] = parse(over);
+  assert.ok(lost.overlap >= 1, lostOf(lost));
   // The visits tree's right child turned to the urls table's root: that
   // page is another tree's and is not read; the right child's rows are lost.
   const rc = Buffer.from(whole);
@@ -335,7 +345,7 @@ test('SQLite: what SQLite\'s integrity check says of the pages a walk reads is c
   rc.writeUInt32BE(uRoot, at(vRoot) + 8);
   [n, lost] = parse(rc);
   assert.equal(n, 6000 - inRight);
-  assert.equal(lostOf(lost), json([1, 0, 0, 0]));
+  assert.equal(lostOf(lost), json([1, 0, 0, 0, 0]));
   // An interior key lowered below the keys under its child: out of order.
   const key = Buffer.from(whole);
   const c0 = at(vRoot) + key.readUInt16BE(at(vRoot) + 12);

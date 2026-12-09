@@ -135,7 +135,7 @@ test('a history whose tree SQLite\'s integrity check would call out of order say
   dup.writeUInt16BE(cnt + 1, at + 3);
   dup.writeUInt16BE(dup.readUInt16BE(at + 8), at + 8 + 2 * cnt);
   const t = await ok({ path: write('h-dup', dup), limit: 1 });
-  assert.match(t, /6,001 rows[^\n]*\*\*Cut:\*\* 1 row is out of order in its table \(the database is damaged\), the first in table `visits`: rows there may be missing or repeated\./);
+  assert.match(t, /6,001 rows[^\n]*\*\*Cut:\*\* 1 row is out of order in its table and 1 record on its pages overlaps another \(the database is damaged\), the first in table `visits`: rows there may be missing, misread or repeated\./);
   // A schema row SQLite refuses: damaged, not "no history".
   const bad = Buffer.from(whole);
   bad[bad.indexOf(Buffer.from('tablevisitsvisits', 'latin1')) + 4] = 0x66;

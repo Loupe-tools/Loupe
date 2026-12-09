@@ -314,9 +314,11 @@ const LoupeTools = (() => {
           if (n) parts.push(P.plural(n, 'record') + ' on its pages ' + (n === 1 ? 'does' : 'do') + ' not read');
           if (s.bytes) parts.push(num(s.bytes) + ' bytes of records on its pages are not reached by the pages\' own cell lists');
           const unread = parts.length > 0;
-          if (s.order) parts.push(P.plural(s.order, 'row') + ' ' + (s.order === 1 ? 'is' : 'are') + ' out of order in ' + (s.order === 1 ? 'its' : 'their') + ' table (the database is damaged)');
-          return parts.join(' and ') + (s.table && s.table.n ? ', the first in table ' + cellText(s.table, 60) : '')
-            + (unread ? ': the rows there are not read' + (s.order ? ', and rows may be repeated' : '') : ': rows there may be missing or repeated');
+          if (s.order) parts.push(P.plural(s.order, 'row') + ' ' + (s.order === 1 ? 'is' : 'are') + ' out of order in ' + (s.order === 1 ? 'its' : 'their') + ' table');
+          if (s.overlap) parts.push(P.plural(s.overlap, 'record') + ' on its pages ' + (s.overlap === 1 ? 'overlaps' : 'overlap') + ' another');
+          const damaged = s.order || s.overlap;
+          return parts.join(' and ') + (damaged ? ' (the database is damaged)' : '') + (s.table && s.table.n ? ', the first in table ' + cellText(s.table, 60) : '')
+            + (unread ? ': the rows there are not read' + (damaged ? ', and rows may be misread or repeated' : '') : ': rows there may be missing, misread or repeated');
         }
         case 'sqlite-visits': return 'its visits table (' + cellText(s.table, 60) + ') gives no row, so the rows are the history\'s URLs, one a URL, not its visits';
         case 'sqlite-pagesize': return 'its page size (' + num(n) + ') is not one SQLite uses, so its pages are not where Loupe reads them';
@@ -971,7 +973,7 @@ const LoupeTools = (() => {
                 d.partial ? 'it ends ' + num(d.partial) + ' bytes into a page' : '',
                 d.pages ? P.plural(d.pages, 'page') + ' of its schema ' + (d.pages === 1 ? 'is' : 'are') + ' missing or unreadable' : '',
                 d.cells || d.bytes ? 'records of its schema do not read' : '',
-                d.order ? 'records of its schema are out of order' : ''].filter(Boolean).join('; ');
+                d.order || d.overlap ? 'records of its schema are out of order or overlap' : ''].filter(Boolean).join('; ');
               throw new ToolError('Loupe reads no rows from ' + name + ': it is a SQLite database whose schema does not read whole (' + why
                 + '), so Loupe cannot tell whether it is a browser history (Chrome, Edge, Firefox), the only databases read as rows. '
                 + 'The file is cut short or damaged. loupe_open gives its report.');
