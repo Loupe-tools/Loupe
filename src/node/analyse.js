@@ -300,10 +300,13 @@ const LoupeNodeAnalysis = (() => {
   function rowsPlan(name, bytes, memoryMb) {
     const res = app._timelineResolve({ name }, bytes, { unwrap: false });
     const workerKind = res ? app._timelineWorkerKind(res.ext) : null;
-    if (!workerKind) return { notRows: true, sqlite: isSqlite(bytes) };
     // A SQLite database is rows only as a browser history (its schema
-    // says; `_browserOf` reads no table).
-    if (workerKind === 'sqlite') {
+    // says; `_browserOf` reads no table). A schema that did not read
+    // whole may be a history's: what of it did not read goes back with
+    // the refusal (`damaged`), which says so rather than "no history".
+    if (!workerKind || workerKind === 'sqlite') {
+      const sqlite = isSqlite(bytes);
+      if (!sqlite && !workerKind) return { notRows: true, sqlite: false };
       let browser = null;
       let lost = null;
       try {
@@ -311,12 +314,10 @@ const LoupeNodeAnalysis = (() => {
         browser = sr._browserOf(new Uint8Array(bytes));
         lost = sr.schemaLost;
       } catch (_) { browser = null; }
-      // A schema that did not read whole may be a history's: said so,
-      // not answered as a database that is no history.
       const damaged = lost && (lost.pages || lost.cells || lost.bytes || lost.declared || lost.partial || lost.badPageSize !== undefined)
         ? { pages: lost.pages | 0, cells: lost.cells | 0, bytes: lost.bytes | 0, declared: lost.declared | 0, present: lost.present | 0, partial: lost.partial | 0, pageSize: lost.badPageSize !== undefined }
         : null;
-      if (!browser) return { notRows: true, sqlite: isSqlite(bytes), damaged };
+      if (!workerKind || !browser) return { notRows: true, sqlite, damaged };
     }
     if (!res.wrapped) return { ext: res.ext, buffer: res.buffer, skipped: 0 };
     // Parsed whole: refused before it is when what that would take
